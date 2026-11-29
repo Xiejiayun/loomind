@@ -3214,6 +3214,7 @@
   .lm-composer > textarea { min-height: 92px; padding: 14px 14px 8px; }
   .lm-composer-bar { gap: 6px; padding: 8px 10px; }
   .lm-composer-shortcut { display: none; }
+  .lm-attach-options { top: calc(100% + 6px); bottom: auto; }
   .lm-attach-trigger, .lm-attachment-icon { min-width: 44px; min-height: 44px; }
   .lm-attach-options button, .lm-attachment-chip-head > button:first-child, .lm-composer-submit { min-height: 44px; }
   .lm-composer-controls { flex: 1; min-width: 0; gap: 4px; }
