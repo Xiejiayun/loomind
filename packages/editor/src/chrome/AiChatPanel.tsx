@@ -596,11 +596,11 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
                 type="button"
                 aria-label={t.aiChat.closeAria}
                 onClick={onClose}
-                className={`inline-grid h-5 w-5 place-items-center rounded-[4px] transition ${
+                className={`inline-grid h-5 w-5 place-items-center rounded-[4px] transition max-md:h-9 max-md:w-9 max-md:rounded-[6px] ${
                   isDark ? "text-[#9ca3b0] hover:bg-white/[0.07] hover:text-white" : "text-[#525b6b] hover:bg-slate-200/70"
                 }`}
               >
-                <X className="h-3 w-3" />
+                <X className="h-3 w-3 max-md:h-4 max-md:w-4" />
               </button>
             )}
           </div>
@@ -907,7 +907,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
                       ? t.aiChat.inputPlaceholderTopic(activeTopicTitle)
                       : t.aiChat.inputPlaceholderFull
                   }
-                  className="block min-w-0 flex-1 resize-none bg-transparent text-[12.5px] leading-relaxed outline-none placeholder:text-[#646b78]"
+                  className="block min-w-0 flex-1 resize-none bg-transparent text-[12.5px] leading-relaxed outline-none placeholder:text-[#646b78] max-md:text-[16px]"
                 />
                 {busy ? (
                   <button
@@ -915,7 +915,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
                     onClick={() => abortRef.current?.abort()}
                     aria-label={t.aiChat.stopAria}
                     title={t.aiChat.stopAria}
-                    className={`inline-grid h-6 w-6 shrink-0 place-items-center rounded-[5px] transition ${
+                    className={`inline-grid h-6 w-6 shrink-0 place-items-center rounded-[5px] transition max-md:h-9 max-md:w-9 max-md:rounded-[7px] ${
                       isDark
                         ? "bg-red-500/25 text-red-200 hover:bg-red-500/35"
                         : "bg-red-600 text-white hover:bg-red-700"
@@ -929,13 +929,13 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
                     disabled={!input.trim()}
                     onClick={() => void executePrompt(input)}
                     aria-label={t.aiChat.sendAria}
-                    className={`inline-grid h-6 w-6 shrink-0 place-items-center rounded-[5px] transition disabled:opacity-35 ${
+                    className={`inline-grid h-6 w-6 shrink-0 place-items-center rounded-[5px] transition disabled:opacity-35 max-md:h-9 max-md:w-9 max-md:rounded-[7px] ${
                       isDark
                         ? "bg-[#ededef] text-[#0b0c0e] hover:bg-white"
                         : "bg-[#14161b] text-white hover:bg-[#282c35]"
                     }`}
                   >
-                    <ArrowUp className="h-3.5 w-3.5" />
+                    <ArrowUp className="h-3.5 w-3.5 max-md:h-4 max-md:w-4" />
                   </button>
                 )}
               </div>

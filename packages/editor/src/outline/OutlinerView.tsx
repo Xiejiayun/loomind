@@ -265,7 +265,7 @@ export const OutlinerView: React.FC<OutlinerViewProps> = ({
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder={t.outliner.searchPlaceholder}
-            className="min-w-0 flex-1 bg-transparent text-[11.5px] outline-none placeholder:text-[#646b78]"
+            className="min-w-0 flex-1 bg-transparent text-[11.5px] outline-none placeholder:text-[#646b78] max-md:text-[16px]"
           />
           {searchQuery && (
             <button
@@ -285,7 +285,7 @@ export const OutlinerView: React.FC<OutlinerViewProps> = ({
           onClick={() => setTasksOnly((v) => !v)}
           title={t.outliner.tasksOnly}
           aria-pressed={tasksOnly}
-          className={`inline-grid h-6 w-6 shrink-0 place-items-center rounded-[5px] border transition ${
+          className={`inline-grid h-6 w-6 shrink-0 place-items-center rounded-[5px] border transition max-md:h-9 max-md:w-9 max-md:rounded-[6px] ${
             tasksOnly
               ? isDark
                 ? "border-emerald-400/40 bg-emerald-500/20 text-emerald-300"
@@ -304,7 +304,7 @@ export const OutlinerView: React.FC<OutlinerViewProps> = ({
             type="button"
             onClick={handleToggleExpandAll}
             title={anyExpanded ? t.outliner.collapseAll : t.outliner.expandAll}
-            className={`inline-grid h-6 w-6 shrink-0 place-items-center rounded-[5px] border transition ${
+            className={`inline-grid h-6 w-6 shrink-0 place-items-center rounded-[5px] border transition max-md:h-9 max-md:w-9 max-md:rounded-[6px] ${
               isDark
                 ? "border-white/[0.08] text-[#9ca3b0] hover:bg-white/[0.07] hover:text-white"
                 : "border-slate-900/[0.08] text-[#525b6b] hover:bg-slate-100"
@@ -321,7 +321,7 @@ export const OutlinerView: React.FC<OutlinerViewProps> = ({
         {/* Shortcuts tooltip */}
         <span
           title={t.outliner.shortcutsHint}
-          className={`inline-grid h-6 w-6 shrink-0 cursor-help place-items-center rounded-[5px] ${mutedTextCls} hover:opacity-100`}
+          className={`inline-grid h-6 w-6 shrink-0 cursor-help place-items-center rounded-[5px] max-md:hidden ${mutedTextCls} hover:opacity-100`}
         >
           <HelpCircle className="h-3.5 w-3.5" />
         </span>
@@ -331,13 +331,13 @@ export const OutlinerView: React.FC<OutlinerViewProps> = ({
             type="button"
             onClick={onExpandFullscreen}
             title={t.outliner.openFullscreen}
-            className={`inline-grid h-6 w-6 shrink-0 place-items-center rounded-[5px] border transition ${
+            className={`inline-grid h-6 w-6 shrink-0 place-items-center rounded-[5px] border transition max-md:h-9 max-md:w-9 max-md:rounded-[6px] ${
               isDark
                 ? "border-white/[0.08] text-[#9ca3b0] hover:bg-white/[0.07] hover:text-white"
                 : "border-slate-900/[0.08] text-[#525b6b] hover:bg-slate-100"
             }`}
           >
-            <Maximize2 className="h-3 w-3" />
+            <Maximize2 className="h-3 w-3 max-md:h-3.5 max-md:w-3.5" />
           </button>
         )}
 
@@ -346,11 +346,11 @@ export const OutlinerView: React.FC<OutlinerViewProps> = ({
             type="button"
             onClick={onClose}
             aria-label={t.outliner.closeSidebarAria}
-            className={`inline-grid h-6 w-6 shrink-0 place-items-center rounded-[5px] transition ${
+            className={`inline-grid h-6 w-6 shrink-0 place-items-center rounded-[5px] transition max-md:h-9 max-md:w-9 max-md:rounded-[6px] ${
               isDark ? "text-[#9ca3b0] hover:bg-white/[0.07] hover:text-white" : "text-[#525b6b] hover:bg-slate-100"
             }`}
           >
-            <X className="h-3.5 w-3.5" />
+            <X className="h-3.5 w-3.5 max-md:h-4 max-md:w-4" />
           </button>
         )}
       </div>
@@ -476,7 +476,7 @@ export const OutlinerView: React.FC<OutlinerViewProps> = ({
           className={`flex shrink-0 items-center justify-between border-t px-3 py-1.5 text-[10.5px] ${borderCls} ${mutedTextCls}`}
         >
           <span>{t.outliner.totalTopics(rows.length)}</span>
-          <span className="truncate">Tab / ⇧Tab · Alt+↑↓</span>
+          <span className="hidden truncate md:inline">Tab / ⇧Tab · Alt+↑↓</span>
         </div>
       </div>
     );
@@ -724,7 +724,7 @@ const OutlineItem: React.FC<OutlineItemProps> = ({
                   onCommitEdit();
                 }
               }}
-              className={`w-full rounded border px-1.5 py-0.5 text-[12.5px] outline-none ${
+              className={`w-full rounded border px-1.5 py-0.5 text-[12.5px] outline-none max-md:text-[16px] ${
                 isDark
                   ? "border-indigo-400/60 bg-[#0b0c0e] text-white"
                   : "border-blue-400 bg-white text-slate-900"
@@ -794,6 +794,8 @@ const OutlineItem: React.FC<OutlineItemProps> = ({
               onAddChild();
             }}
             className={`shrink-0 rounded p-1 opacity-0 transition group-hover:opacity-100 ${
+              selected ? "max-md:opacity-100" : ""
+            } ${
               isDark
                 ? "text-[#9ca3b0] hover:bg-white/[0.08] hover:text-white"
                 : "text-slate-400 hover:bg-slate-200 hover:text-slate-700"
@@ -828,7 +830,7 @@ const OutlineItem: React.FC<OutlineItemProps> = ({
               placeholder={notePlaceholder}
               onClick={(e) => e.stopPropagation()}
               onBlur={(e) => onSaveNote(e.target.value)}
-              className={`block w-full resize-y rounded-[6px] border px-2.5 py-1.5 text-[11.5px] leading-relaxed outline-none ${
+              className={`block w-full resize-y rounded-[6px] border px-2.5 py-1.5 text-[11.5px] leading-relaxed outline-none max-md:text-[16px] ${
                 isDark
                   ? "border-white/[0.1] bg-[#0b0c0e] text-[#d5d9e2] focus:border-white/[0.24]"
                   : "border-slate-200 bg-slate-50 text-slate-700 focus:border-slate-400"

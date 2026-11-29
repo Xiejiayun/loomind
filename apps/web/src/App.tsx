@@ -1,11 +1,12 @@
 import { lazy, Suspense, useEffect, useState } from "react";
-import { ArrowDown, ArrowRight, Boxes, CheckCircle2, GitBranch, Sparkles } from "lucide-react";
+import { ArrowDown, ArrowRight, Boxes, GitBranch, Sparkles } from "lucide-react";
 import { LoginForm } from "./auth/LoginForm.js";
 import { useSession } from "./auth/session.js";
 import type { Session } from "./auth/shared.js";
 import { acceptInvite, previewInvite, type InvitePreview } from "./api.js";
 import { MAP_ID } from "./drafts/shared.js";
 import { useI18n } from "./i18n.js";
+import { FeatureCardVisual, LandingShowcase } from "./LandingShowcase.js";
 import { AppLink, navigate, useRoute } from "./navigation.js";
 import { Brand, LanguageToggle, LoomindMark, ThemeToggle, type UiTheme } from "./ui.js";
 import { PERSONAL, spacePath } from "./workspace-groups.js";
@@ -105,11 +106,7 @@ function PublicAtmosphere() {
 
 function Landing({ theme, toggle }: { theme: UiTheme; toggle: () => void }) {
   const { t, locale } = useI18n();
-  const [activePreviewNode, setActivePreviewNode] = useState<"leftTop" | "leftBottom" | "rightTop" | "rightBottom" | null>(null);
   const featureIcons = [Sparkles, GitBranch, Boxes];
-  const togglePreviewNode = (key: "leftTop" | "leftBottom" | "rightTop" | "rightBottom") => {
-    setActivePreviewNode((cur) => (cur === key ? null : key));
-  };
   return <div className="lm-public">
     <PublicAtmosphere />
     <header className="lm-site-header">
@@ -135,70 +132,7 @@ function Landing({ theme, toggle }: { theme: UiTheme; toggle: () => void }) {
         </div>
       </section>
 
-      <section className="lm-preview lm-preview-wide" aria-label={t.landing.previewAria}>
-        <div className="lm-preview-bar">
-          <div className="lm-preview-bar-left">
-            <LoomindMark size={18}/>
-            <strong>{t.landing.previewMapTitle}</strong>
-            <span className="lm-preview-chip">{t.landing.previewChatChip}</span>
-          </div>
-          <div className="lm-preview-segment">
-            <span className="is-active">{t.landing.previewMapTab}</span>
-            <span>{t.landing.previewOutlineTab}</span>
-          </div>
-          <div className="lm-preview-bar-right">
-            <span>{t.landing.previewExport}</span>
-            <span>{t.landing.previewFormat}</span>
-          </div>
-        </div>
-
-        <div className="lm-preview-body">
-          <aside className="lm-preview-chat">
-            <div className="lm-preview-chat-head">
-              <Sparkles size={12}/>
-              <span>{t.landing.previewChatChip}</span>
-            </div>
-            <div className="lm-preview-chat-msgs">
-              <div className="lm-preview-msg-user">{t.landing.previewUserMsg}</div>
-              <div className="lm-preview-msg-ai">
-                <p>{t.landing.previewAiMsg}</p>
-                <div className="lm-preview-mutation">
-                  <CheckCircle2 size={12}/>
-                  <span>{t.landing.previewMutation}</span>
-                </div>
-              </div>
-              {activePreviewNode && (
-                <div className="lm-preview-node-note">
-                  <strong>@ {t.landing.previewNodes[activePreviewNode]}</strong>
-                  <p>{t.landing.previewNodeDetails[activePreviewNode]}</p>
-                </div>
-              )}
-            </div>
-            <div className="lm-preview-prompt">
-              <span>{t.landing.previewPromptPlaceholder}</span>
-              <b>{t.landing.previewSend}</b>
-            </div>
-          </aside>
-
-          <div className="lm-preview-main">
-            <div className="lm-preview-tree">
-              <svg viewBox="0 0 760 320" preserveAspectRatio="none" aria-hidden="true">
-                <path d="M380 160 C310 160 300 72 215 72 M380 160 C310 160 300 248 215 248 M380 160 C450 160 460 72 545 72 M380 160 C450 160 460 248 545 248"/>
-              </svg>
-              <button type="button" className="lm-preview-node center" onClick={() => setActivePreviewNode(null)}>{t.landing.previewNodes.center}</button>
-              <button type="button" className={`lm-preview-node left top ${activePreviewNode === "leftTop" ? "is-active" : ""}`} onClick={() => togglePreviewNode("leftTop")}>{t.landing.previewNodes.leftTop}</button>
-              <button type="button" className={`lm-preview-node left bottom ${activePreviewNode === "leftBottom" ? "is-active" : ""}`} onClick={() => togglePreviewNode("leftBottom")}>{t.landing.previewNodes.leftBottom}</button>
-              <button type="button" className={`lm-preview-node right top ${activePreviewNode === "rightTop" ? "is-active" : ""}`} onClick={() => togglePreviewNode("rightTop")}>{t.landing.previewNodes.rightTop}</button>
-              <button type="button" className={`lm-preview-node right bottom ${activePreviewNode === "rightBottom" ? "is-active" : ""}`} onClick={() => togglePreviewNode("rightBottom")}>{t.landing.previewNodes.rightBottom}</button>
-            </div>
-            <div className="lm-preview-dock" aria-hidden="true">
-              <span>{t.landing.previewDock.subtopic}</span>
-              <span>{t.landing.previewDock.sibling}</span>
-              <span>{t.landing.previewDock.insert}</span>
-            </div>
-          </div>
-        </div>
-      </section>
+      <LandingShowcase />
 
       <section id="features" className="lm-features lm-container">
         <div className="lm-section-heading">
@@ -210,8 +144,11 @@ function Landing({ theme, toggle }: { theme: UiTheme; toggle: () => void }) {
             const Icon = featureIcons[idx] ?? Sparkles;
             return (
               <article key={feat.num}>
-                <span className="lm-feature-number">{feat.num}</span>
-                <Icon size={18}/>
+                <div className="lm-feature-card-head">
+                  <span className="lm-feature-number">{feat.num}</span>
+                  <Icon size={15}/>
+                </div>
+                <FeatureCardVisual index={idx} />
                 <h3>{feat.title}</h3>
                 <p>{feat.desc}</p>
               </article>

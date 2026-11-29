@@ -87,7 +87,15 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
     >
       {/* Left: Account / Navigation + Left AI Chat / Outline Sidebar Toggles */}
       <div className="flex min-w-0 items-center gap-1.5 overflow-x-auto max-md:contents">
-        {accountControl && <div className="col-span-full flex min-w-0 md:contents">{accountControl}</div>}
+        {accountControl && (
+          <div
+            className={`col-span-full flex min-w-0 md:contents max-md:border-b ${
+              isDark ? "max-md:border-white/[0.06]" : "max-md:border-slate-900/[0.06]"
+            }`}
+          >
+            {accountControl}
+          </div>
+        )}
         <div className="flex items-center gap-0.5 md:contents">
           {onToggleAi && (
             <button
@@ -95,7 +103,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
               onClick={onToggleAi}
               aria-pressed={leftPanel === "ai"}
               title={t.toolbar.toggleAiTitle}
-              className={`flex shrink-0 items-center gap-1.5 rounded-[6px] border px-2 py-1 text-[11.5px] font-medium transition ${focusCls} ${
+              className={`flex shrink-0 items-center gap-1.5 rounded-[6px] border px-2 py-1 text-[11.5px] font-medium transition max-md:border-transparent ${focusCls} ${
                 leftPanel === "ai"
                   ? isDark
                     ? "border-white/[0.14] bg-white/[0.1] text-[#f4f5f8]"
@@ -114,7 +122,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
               aria-label={t.toolbar.outlineSidebar}
               aria-pressed={leftPanel === "outline"}
               title={t.toolbar.toggleOutlineTitle}
-              className={`flex shrink-0 items-center gap-1.5 rounded-[6px] border px-2 py-1 text-[11.5px] font-medium transition ${focusCls} ${
+              className={`flex shrink-0 items-center gap-1.5 rounded-[6px] border px-2 py-1 text-[11.5px] font-medium transition max-md:border-transparent ${focusCls} ${
                 leftPanel === "outline"
                   ? isDark
                     ? "border-white/[0.14] bg-white/[0.1] text-[#f4f5f8]"
@@ -194,7 +202,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
             type="button"
             onClick={onOpenExport}
             aria-label={t.toolbar.export}
-            className={`flex items-center gap-1 rounded-[5px] border px-2 py-1 text-[11.5px] font-medium ${borderBtnCls} ${focusCls}`}
+            className={`flex items-center gap-1 rounded-[5px] border px-2 py-1 text-[11.5px] font-medium max-md:border-transparent ${borderBtnCls} ${focusCls}`}
           >
             <Download className="h-3 w-3" />
             <span className="hidden sm:inline">{t.toolbar.export}</span>

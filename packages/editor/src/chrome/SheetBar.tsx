@@ -68,7 +68,7 @@ export const SheetBar: React.FC<SheetBarProps> = ({ layout, isDark, viewportRef,
       }`}
     >
       {/* Multi-sheet tabs */}
-      <div className="flex items-center gap-1 overflow-x-auto">
+      <div className="flex min-w-0 items-center gap-1 overflow-x-auto">
         {doc.sheets.map((s) => {
           const active = s.id === doc.activeSheetId;
           return (
@@ -107,7 +107,7 @@ export const SheetBar: React.FC<SheetBarProps> = ({ layout, isDark, viewportRef,
                   className="w-20 rounded border border-white/30 bg-transparent px-1 text-[11px] outline-none"
                 />
               ) : (
-                <span>{s.title}</span>
+                <span className="max-sm:max-w-[110px] max-sm:truncate">{s.title}</span>
               )}
               {!readOnly && doc.sheets.length > 1 && (
                 <button
@@ -173,7 +173,7 @@ export const SheetBar: React.FC<SheetBarProps> = ({ layout, isDark, viewportRef,
           <button
             type="button"
             onClick={() => setMinimapOpen(!minimapOpen)}
-            className={`rounded p-1 transition ${
+            className={`rounded p-1 transition max-[360px]:hidden ${
               minimapOpen
                 ? isDark
                   ? "bg-white/[0.12] text-white"
