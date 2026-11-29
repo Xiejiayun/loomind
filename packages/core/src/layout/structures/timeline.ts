@@ -26,7 +26,8 @@ export const timelineStructurePlugin: StructureLayoutPlugin = {
 
     let cursorX = parentNode.box.x + parentNode.box.width + gapX;
     let bounds = parentNode.box;
-    let lastAnchorX = parentNode.contentBox.x + parentNode.contentBox.width + 24;
+    let spineStartX = parentNode.contentBox.x + parentNode.contentBox.width;
+    let lastAnchorX = spineStartX + 24;
 
     for (let i = 0; i < parent.children.length; i++) {
       const child = parent.children[i];
@@ -86,13 +87,13 @@ export const timelineStructurePlugin: StructureLayoutPlugin = {
         seed,
       });
 
+      spineStartX = Math.min(spineStartX, stemX);
       lastAnchorX = Math.max(lastAnchorX, stemX + 28);
       bounds = unionBox(bounds, subBox);
       cursorX = Math.max(cursorX + m.width, subBox.x + subBox.width) + gapX;
     }
 
     // Main horizontal timeline spine with subtle right arrow chevron
-    const spineStartX = parentNode.contentBox.x + parentNode.contentBox.width;
     const spinePath =
       `M ${r(spineStartX)} ${r(spineY)} H ${r(lastAnchorX)} ` +
       `M ${r(lastAnchorX - 8)} ${r(spineY - 6)} L ${r(lastAnchorX)} ${r(spineY)} L ${r(lastAnchorX - 8)} ${r(spineY + 6)}`;

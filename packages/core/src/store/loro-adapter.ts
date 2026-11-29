@@ -303,12 +303,20 @@ export class LoroSyncAdapter implements SyncAdapter {
       return;
     }
 
+    if (cmd.type === "topic/detachToFloating" ||
+        (cmd.type === "topic/reparent" && !this.topicIdToTreeId.has(cmd.newParentId))) {
+      // Floating and summary subtrees are already stored in sheet metadata, not in the attached tree.
+      const treeId = this.topicIdToTreeId.get(cmd.topicId);
+      if (treeId) this.tree.delete(treeId);
+      return;
+    }
+
     if (cmd.type === "topic/reparent") {
       const srcTreeId = this.topicIdToTreeId.get(cmd.topicId);
       const dstTreeId = this.topicIdToTreeId.get(cmd.newParentId);
       if (srcTreeId && dstTreeId) {
         this.tree.move(srcTreeId, dstTreeId, cmd.index);
-        return;
+        // Also sync payload changes below: the moved branch snaps to layout and the new parent opens.
       }
     }
 

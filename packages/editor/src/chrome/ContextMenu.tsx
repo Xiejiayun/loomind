@@ -1,4 +1,4 @@
-import React, { useEffect } from "react";
+import React, { useEffect, useLayoutEffect, useRef } from "react";
 import {
   Braces,
   ClipboardPaste,
@@ -12,6 +12,7 @@ import {
   Sparkles,
   SquareDashedBottom,
   Trash2,
+  Unlink2,
 } from "lucide-react";
 import { createRichText, createTopic, findTopicLocation, generateId } from "@mindmap/core";
 import {
@@ -29,6 +30,7 @@ interface ContextMenuProps {
   menu: { topicId: string; x: number; y: number } | null;
   isDark?: boolean;
   readOnly?: boolean;
+  onDetach: (topicId: string) => void;
   onClose: () => void;
   onOpenAiForTopic?: (topicId: string) => void;
 }
@@ -37,6 +39,7 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
   menu,
   isDark = false,
   readOnly = false,
+  onDetach,
   onClose,
   onOpenAiForTopic,
 }) => {
@@ -46,6 +49,13 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
   const setEditingTopicId = useMindmapStore((s) => s.setEditingTopicId);
   const setDrillRootId = useMindmapStore((s) => s.setDrillRootId);
   const { t } = useEditorI18n();
+  const menuRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const panel = menuRef.current;
+    if (!menu || !panel) return;
+    panel.style.left = `${Math.max(4, Math.min(menu.x, window.innerWidth - panel.offsetWidth - 4))}px`;
+    panel.style.top = `${Math.max(4, Math.min(menu.y, window.innerHeight - panel.offsetHeight - 4))}px`;
+  }, [menu]);
 
   useEffect(() => {
     if (!menu) return;
@@ -69,7 +79,8 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
 
   return (
     <div
-      className={`fixed z-50 min-w-[196px] rounded-lg border p-1 text-xs shadow-2xl ${
+      ref={menuRef}
+      className={`fixed z-50 max-h-[calc(100dvh-8px)] min-w-[196px] overflow-y-auto rounded-lg border p-1 text-xs shadow-2xl ${
         isDark
           ? "border-white/[0.12] bg-[#15171c] text-[#f4f5f8]"
           : "border-slate-900/[0.1] bg-white text-[#111318]"
@@ -122,6 +133,14 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
                   requestAnimationFrame(() => setEditingTopicId(newId));
                 })
               }
+            />
+          )}
+          {findTopicLocation(sheet, menu.topicId)?.parent && (
+            <MenuItem
+              icon={<Unlink2 className="h-3.5 w-3.5" />}
+              label={t.contextMenu.detachToFloating}
+              isDark={isDark}
+              onClick={() => run(() => onDetach(menu.topicId))}
             />
           )}
           <div className={sepCls} />

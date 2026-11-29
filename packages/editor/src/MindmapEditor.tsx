@@ -84,6 +84,7 @@ const MindmapEditorInner: React.FC<
   remotePeers,
 }) => {
   const doc = useMindmapStore((s) => s.doc);
+  const dispatch = useMindmapStore((s) => s.dispatch);
   const drillRootId = useMindmapStore((s) => s.drillRootId);
   const viewMode = useMindmapStore((s) => s.viewMode);
   const setViewMode = useMindmapStore((s) => s.setViewMode);
@@ -192,10 +193,11 @@ const MindmapEditorInner: React.FC<
     };
   }, []);
 
-  const layout = useMemo(
-    () => engineRef.current!.compute(doc, doc.activeSheetId, { drillRootId, appearance: chromeTheme }),
+  const placeLayout = useMemo(
+    () => engineRef.current!.prepare(doc, doc.activeSheetId, { drillRootId, appearance: chromeTheme }),
     [doc, drillRootId, chromeTheme],
   );
+  const layout = useMemo(() => placeLayout(), [placeLayout]);
 
   const exportLayout = useMemo(
     () =>
@@ -349,6 +351,7 @@ const MindmapEditorInner: React.FC<
                 viewportRef={viewportRef}
                 appearance={chromeTheme}
                 layout={layout}
+                getDragLayout={placeLayout}
                 readOnly={readOnly}
                 remotePeers={remotePeers}
                 searchMatchedIds={searchMatchedIds}
@@ -390,6 +393,11 @@ const MindmapEditorInner: React.FC<
 
       <ContextMenu
         menu={contextMenu}
+        onDetach={(topicId) => {
+          const sheetLayout = drillRootId ? engineRef.current!.compute(doc, activeSheet.id, { appearance: chromeTheme }) : layout;
+          const box = sheetLayout.nodes.get(topicId)?.box;
+          if (box) dispatch({ type: "topic/detachToFloating", sheetId: activeSheet.id, topicId, pos: { x: box.x, y: box.y } });
+        }}
         isDark={isDark}
         readOnly={readOnly}
         onClose={() => setContextMenu(null)}

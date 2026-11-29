@@ -8,6 +8,12 @@ export interface Point {
   y: number;
 }
 
+export interface BranchDragOffset {
+  topicId: string;
+  dx: number;
+  dy: number;
+}
+
 export interface LayoutBox {
   x: number;
   y: number;
@@ -145,6 +151,7 @@ export interface LayoutBuildContext {
     side: LayoutNode["side"],
     inheritedStructure: MindmapStructure,
   ) => LayoutBox;
+  includeVisualBounds: (box: LayoutBox) => void;
   makeLayoutNode: (
     topic: MindmapTopic,
     x: number,

@@ -10,6 +10,7 @@ import {
   getThemePalette,
   hex8ToCss,
   richTextToPlainText,
+  type BranchDragOffset,
   type LayoutBox,
   type MindmapLayoutResult,
   type PeerPresence,
@@ -28,7 +29,7 @@ import {
   setInternalTopicClipboard,
 } from "./clipboard.js";
 import { computePanToRevealNode, findNextTopicByArrow, type ArrowDirection } from "./navigation.js";
-import { resolveDropTarget, type DropIndicatorSide, type DropMode } from "./drop-target.js";
+import { positionDrop, resolveDropTarget, type DropTargetResolution } from "./drop-target.js";
 import { processImageFileForTopic } from "./image-utils.js";
 import { NodeLayer } from "./NodeLayer.js";
 import { SvgLayer } from "./SvgLayer.js";
@@ -42,19 +43,6 @@ import {
   type TouchPinchSample,
 } from "./viewport-camera.js";
 
-interface DragState {
-  topicId: string;
-  startClientX: number;
-  startClientY: number;
-  curClientX: number;
-  curClientY: number;
-  altKey: boolean;
-  active: boolean;
-  dropTargetId: string | null;
-  dropMode: DropMode;
-  indicatorSide: DropIndicatorSide;
-}
-
 interface MarqueeState {
   startX: number;
   startY: number;
@@ -66,6 +54,7 @@ interface HybridCanvasProps {
   appearance?: "dark" | "light";
   viewportRef?: React.RefObject<HTMLDivElement | null>;
   layout: MindmapLayoutResult;
+  getDragLayout: (offset: BranchDragOffset) => MindmapLayoutResult;
   readOnly?: boolean;
   remotePeers?: PeerPresence[];
   searchMatchedIds?: ReadonlySet<string>;
@@ -76,6 +65,7 @@ interface HybridCanvasProps {
 
 export const HybridCanvas: React.FC<HybridCanvasProps> = ({
   layout,
+  getDragLayout,
   viewportRef,
   appearance,
   readOnly = false,
@@ -91,8 +81,9 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
   const [viewportSize, setViewportSize] = useState({ width: 0, height: 0 });
   const [cameraReady, setCameraReady] = useState(false);
   const [initialEditChar, setInitialEditChar] = useState<string | undefined>(undefined);
-  const [dragState, setDragState] = useState<DragState | null>(null);
-  const [offsetPreview, setOffsetPreview] = useState<{ topicId: string; dx: number; dy: number } | null>(null);
+  const [dragState, setDragState] = useState<(BranchDragOffset & DropTargetResolution) | null>(null);
+  const cancelDragRef = useRef<(() => void) | null>(null);
+  const renderLayout = useMemo(() => dragState ? getDragLayout(dragState) : layout, [dragState, getDragLayout, layout]);
   const [widthPreview, setWidthPreview] = useState<{ topicId: string; width: number } | null>(null);
   const [marquee, setMarquee] = useState<MarqueeState | null>(null);
   const centeredSheetRef = useRef<string | null>(null);
@@ -141,6 +132,9 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
     [doc],
   );
   const topicMap = useMemo(() => collectAllTopics(sheet), [sheet]);
+  const sceneRef = useRef({ sheet, layout });
+  sceneRef.current = { sheet, layout };
+  useEffect(() => () => cancelDragRef.current?.(), [sheet.id, drillRootId, readOnly]);
   const selectedSet = useMemo(() => new Set(selectedTopicIds), [selectedTopicIds]);
   const deletedSet = useMemo(() => new Set(doc.deletedIds), [doc.deletedIds]);
   const theme = useMemo(() => ({ ...doc.theme, ...sheet.theme }), [doc.theme, sheet.theme]);
@@ -200,15 +194,14 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
 
   const screenToWorld = useCallback(
     (clientX: number, clientY: number) => {
-      const rect = containerRef.current?.getBoundingClientRect();
-      const sx = clientX - (rect?.left ?? 0);
-      const sy = clientY - (rect?.top ?? 0);
+      const origin = worldRef.current!.getBoundingClientRect();
+      const scale = cameraRef.current.scale;
       return {
-        x: (sx - camera.x) / camera.scale,
-        y: (sy - camera.y) / camera.scale,
+        x: (clientX - origin.left) / scale,
+        y: (clientY - origin.top) / scale,
       };
     },
-    [camera],
+    [],
   );
 
   // Dedicated native 2-finger Touch Pinch-Zoom + Safari Gesture lock:
@@ -371,7 +364,6 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
     },
   );
 
-  // Node drag-to-reparent / detach / Alt-drag manualOffset
   const handleStartDragTopic = useCallback(
     (topicId: string, e: React.PointerEvent) => {
       if (readOnly || pinchingRef.current || topicId === sheet.rootTopic.id) return;
@@ -379,130 +371,90 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
       const activePointerId = e.pointerId;
       const startX = e.clientX;
       const startY = e.clientY;
-      const altKey = e.altKey;
+      const grab = screenToWorld(startX, startY);
+      const loc = findTopicLocation(sheet, topicId);
+      if (!loc) return;
+      cancelDragRef.current?.();
+      const positionOnly = e.altKey || loc.isSummaryRoot;
       const dragThreshold = e.pointerType === "touch" ? 14 : 8;
-      const initTopic = topicMap.get(topicId);
-      const initOffset = initTopic?.manualOffset ?? { dx: 0, dy: 0 };
-
-      const state: DragState = {
-        topicId,
-        startClientX: startX,
-        startClientY: startY,
-        curClientX: startX,
-        curClientY: startY,
-        altKey,
-        active: false,
-        dropTargetId: null,
-        dropMode: "floating",
-        indicatorSide: "around",
+      let active = false;
+      let frame = 0;
+      let latest: PointerEvent;
+      const resolve = (ev: PointerEvent) => {
+        const world = screenToWorld(ev.clientX, ev.clientY);
+        const current = sceneRef.current;
+        const target = positionOnly ? positionDrop : resolveDropTarget(current.sheet, current.layout, topicId, world);
+        return { topicId, dx: world.x - grab.x, dy: world.y - grab.y, ...target };
       };
 
-      let pendingAltDx = 0;
-      let pendingAltDy = 0;
-
       const cleanup = () => {
+        cancelDragRef.current = null;
+        cancelAnimationFrame(frame);
         window.removeEventListener("pointermove", onMove);
         window.removeEventListener("pointerup", onUp);
         window.removeEventListener("pointercancel", onCancel);
       };
 
-      const onCancel = (ev: PointerEvent) => {
-        if (ev.pointerId !== activePointerId) return;
+      const cancel = () => {
         cleanup();
-        if (state.active) {
-          if (!pinchingRef.current) setInteractingDom(false);
-          setOffsetPreview(null);
-        }
+        if (active && !pinchingRef.current) setInteractingDom(false);
         setDragState(null);
+      };
+      const onCancel = (ev: PointerEvent) => {
+        if (ev.pointerId === activePointerId) cancel();
       };
 
       const onMove = (ev: PointerEvent) => {
         if (pinchingRef.current) {
-          cleanup();
-          setOffsetPreview(null);
-          setDragState(null);
+          cancel();
           return;
         }
         if (ev.pointerId !== activePointerId) return;
         const dist = Math.hypot(ev.clientX - startX, ev.clientY - startY);
-        if (!state.active && dist < dragThreshold) return;
-        if (!state.active) {
-          state.active = true;
+        if (!active && dist < dragThreshold) return;
+        if (!active) {
+          active = true;
           setInteractingDom(true);
         }
-        state.curClientX = ev.clientX;
-        state.curClientY = ev.clientY;
-
-        if (altKey) {
-          // Zero-layout-recompute live preview; commit single command on pointerup
-          pendingAltDx = (ev.clientX - startX) / cameraRef.current.scale;
-          pendingAltDy = (ev.clientY - startY) / cameraRef.current.scale;
-          setOffsetPreview({ topicId, dx: pendingAltDx, dy: pendingAltDy });
-          return;
-        }
-
-        const world = screenToWorld(ev.clientX, ev.clientY);
-        const resolved = resolveDropTarget(sheet, layout, topicId, world);
-        state.dropTargetId = resolved.dropTargetId;
-        state.dropMode = resolved.dropMode;
-        state.indicatorSide = resolved.indicatorSide;
-        setDragState({ ...state });
+        latest = ev;
+        if (!frame) frame = requestAnimationFrame(() => {
+          frame = 0;
+          setDragState(resolve(latest));
+        });
       };
 
       const onUp = (ev: PointerEvent) => {
         if (ev.pointerId !== activePointerId) return;
         cleanup();
-        if (state.active && !pinchingRef.current) {
+        if (active && !pinchingRef.current) {
           setInteractingDom(false);
-          if (altKey) {
-            setOffsetPreview(null);
-            dispatch({
-              type: "topic/setManualOffset",
-              sheetId: sheet.id,
-              topicId,
-              offset: { dx: initOffset.dx + pendingAltDx, dy: initOffset.dy + pendingAltDy },
-            });
+          const { dropTargetId, dropMode, dx, dy } = resolve(ev);
+          const command = { sheetId: sheet.id, topicId };
+          if (!dropTargetId) {
+            const rejection = dispatch({ ...command, type: "topic/moveBy", dx, dy });
+            if (!rejection) userMovedCameraRef.current = true;
+          } else if (dropMode === "child") {
+            dispatch({ ...command, type: "topic/reparent", newParentId: dropTargetId });
           } else {
-            if (state.dropTargetId) {
-              if (state.dropMode === "child") {
-                dispatch({
-                  type: "topic/reparent",
-                  sheetId: sheet.id,
-                  topicId,
-                  newParentId: state.dropTargetId,
-                });
-              } else {
-                const targetLoc = findTopicLocation(sheet, state.dropTargetId);
-                if (targetLoc?.parent) {
-                  const idx = state.dropMode === "before" ? targetLoc.index : targetLoc.index + 1;
-                  dispatch({
-                    type: "topic/reparent",
-                    sheetId: sheet.id,
-                    topicId,
-                    newParentId: targetLoc.parent.id,
-                    index: idx,
-                  });
-                }
-              }
-            } else {
-              const world = screenToWorld(ev.clientX, ev.clientY);
-              dispatch({
-                type: "topic/detachToFloating",
-                sheetId: sheet.id,
-                topicId,
-                pos: world,
-              });
+            const currentSheet = sceneRef.current.sheet;
+            const target = findTopicLocation(currentSheet, dropTargetId);
+            const source = findTopicLocation(currentSheet, topicId);
+            if (target?.parent && source) {
+              const insertion = target.index + (dropMode === "after" ? 1 : 0);
+              const index = insertion - (source.parent?.id === target.parent.id && source.index < insertion ? 1 : 0);
+              dispatch({ ...command, type: "topic/reparent", newParentId: target.parent.id, index });
             }
           }
         }
         setDragState(null);
       };
 
+      cancelDragRef.current = cancel;
       window.addEventListener("pointermove", onMove);
       window.addEventListener("pointerup", onUp);
       window.addEventListener("pointercancel", onCancel);
     },
-    [readOnly, sheet, topicMap, dispatch, layout, screenToWorld, setInteractingDom],
+    [readOnly, sheet, dispatch, screenToWorld, setInteractingDom],
   );
 
   // Right-edge custom width drag (live preview without per-frame layout recompute)
@@ -1045,7 +997,7 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
   };
 
   const dropTargetBox: LayoutBox | null =
-    dragState?.active && dragState.dropTargetId
+    dragState?.dropTargetId
       ? layout.nodes.get(dragState.dropTargetId)?.contentBox ?? null
       : null;
 
@@ -1111,7 +1063,7 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
       role="application"
       aria-roledescription={t.a11y.canvasRoleDesc}
       aria-label={t.a11y.canvasLabel(sheet.title, topicMap.size)}
-      className="mindmap-canvas-viewport relative h-full w-full flex-1 overflow-hidden touch-none overscroll-none"
+      className="mindmap-canvas-viewport relative h-full w-full flex-1 overflow-clip touch-none overscroll-none"
       style={{
         contain: "layout paint",
         isolation: "isolate",
@@ -1139,7 +1091,7 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
         }}
       >
         <SvgLayer
-          layout={layout}
+          layout={renderLayout}
           selectedRelationshipId={selectedRelationshipId}
           selectedBoundaryId={selectedBoundaryId}
           onSelectRelationship={selectRelationship}
@@ -1151,7 +1103,7 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
           sheetTitle={sheet.title}
           readOnly={readOnly}
           isDarkCanvas={palette.isDark}
-          layout={layout}
+          layout={renderLayout}
           topicMap={topicMap}
           assets={doc.assets}
           camera={camera}
@@ -1160,7 +1112,7 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
           remotePeers={remotePeers}
           searchMatchedIds={searchMatchedIds}
           activeSearchMatchId={activeSearchMatchId}
-          offsetPreview={offsetPreview}
+          draggedTopicId={dragState?.topicId}
           widthPreview={widthPreview}
           editingTopicId={editingTopicId}
           initialEditChar={initialEditChar}
@@ -1179,7 +1131,7 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
         {/* Drop Target Ghost Indicator */}
         {dropTargetBox && dragState && (
           <div
-            className="pointer-events-none absolute rounded-lg border-2 border-dashed border-blue-500 bg-blue-500/10"
+            className="pointer-events-none absolute z-40 rounded-lg border-2 border-dashed border-blue-500 bg-blue-500/10"
             style={
               dragState.indicatorSide === "around"
                 ? {
