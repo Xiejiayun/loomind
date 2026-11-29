@@ -30,19 +30,15 @@ export function WorkspaceTree({ groups, selected, mapId, onNavigate, onShare }: 
     }
     return <div key={id} className="lm-space-group">
       <div className={`lm-space-row ${current ? "is-selected" : ""}`}>
-        <button type="button" className={`lm-space-toggle ${open ? "is-expanded" : ""}`} aria-expanded={open}
+        <button type="button" className="lm-space-item" aria-expanded={open}
           aria-label={t.workspace.toggleSpaceMapsAria(name)} onClick={() => setExpanded((prev) => ({ ...prev, [id]: !prev[id] }))}>
-          <ChevronRight size={12}/>
-        </button>
-        <AppLink href={spacePath(id)} className={`lm-space-item ${current ? "is-selected" : ""}`} aria-label={name}
-          aria-current={current && !mapId && location.pathname === spacePath(id) ? "page" : undefined}
-          onClick={() => { setExpanded((prev) => ({ ...prev, [id]: true })); onNavigate(); }}>
+          <ChevronRight size={12} className="lm-space-chevron" aria-hidden="true"/>
           {id === PERSONAL ? <Layers size={13} className="lm-space-icon"/> : id === SHARED ? <Users size={13} className="lm-space-icon"/>
             : <span className="lm-space-glyph" aria-hidden="true">{name.slice(0, 1).toUpperCase()}</span>}
           <span className="lm-space-name">{name}</span>
           {count > 0 && <span className="lm-space-count">{count}</span>}
           {current && <span className="lm-space-active-dot" aria-hidden="true"/>}
-        </AppLink>
+        </button>
         {workspace?.role === "owner" && <button type="button" className="lm-space-share-btn" title={t.workspace.shareSpace}
           aria-label={`${t.workspace.shareSpace}: ${name}`} onClick={() => onShare(workspace)}><Share2 size={12}/></button>}
       </div>

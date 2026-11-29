@@ -52,6 +52,7 @@ interface MarqueeState {
 
 interface HybridCanvasProps {
   appearance?: "dark" | "light";
+  editorRootRef: React.RefObject<HTMLDivElement | null>;
   viewportRef?: React.RefObject<HTMLDivElement | null>;
   layout: MindmapLayoutResult;
   getDragLayout: (offset: BranchDragOffset) => MindmapLayoutResult;
@@ -63,9 +64,16 @@ interface HybridCanvasProps {
   onOpenAi?: () => void;
 }
 
+function acceptsCanvasInput(editor: HTMLElement | null) {
+  const focused = document.activeElement as HTMLElement | null;
+  if (!focused || focused === document.body) return true;
+  return editor?.contains(focused) && !focused.matches("input, textarea, select") && !focused.isContentEditable;
+}
+
 export const HybridCanvas: React.FC<HybridCanvasProps> = ({
   layout,
   getDragLayout,
+  editorRootRef,
   viewportRef,
   appearance,
   readOnly = false,
@@ -566,18 +574,13 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
 
   // Clipboard Copy / Cut / Paste (Topics, Markdown/Multi-line text, and Images)
   useEffect(() => {
-    const isInputFocused = () => {
-      const el = document.activeElement as HTMLElement | null;
-      return el?.tagName === "INPUT" || el?.tagName === "TEXTAREA" || Boolean(el?.isContentEditable);
-    };
-
     const hasActiveTextSelection = () => {
       const sel = window.getSelection();
       return Boolean(sel && sel.toString().length > 0);
     };
 
     const onCopy = (e: ClipboardEvent) => {
-      if (editingTopicId || pitchMode || isInputFocused() || hasActiveTextSelection()) return;
+      if (editingTopicId || pitchMode || !acceptsCanvasInput(editorRootRef.current) || hasActiveTextSelection()) return;
       if (selectedTopicIds.length === 0) return;
       const bundle = serializeTopicsForClipboard(sheet, selectedTopicIds, doc.assets);
       if (!bundle) return;
@@ -588,7 +591,7 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
     };
 
     const onCut = (e: ClipboardEvent) => {
-      if (readOnly || editingTopicId || pitchMode || isInputFocused() || hasActiveTextSelection()) return;
+      if (readOnly || editingTopicId || pitchMode || !acceptsCanvasInput(editorRootRef.current) || hasActiveTextSelection()) return;
       if (selectedTopicIds.length === 0) return;
       const bundle = serializeTopicsForClipboard(sheet, selectedTopicIds, doc.assets);
       if (!bundle) return;
@@ -605,7 +608,7 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
     };
 
     const onPaste = (e: ClipboardEvent) => {
-      if (readOnly || editingTopicId || pitchMode || isInputFocused()) return;
+      if (readOnly || editingTopicId || pitchMode || !acceptsCanvasInput(editorRootRef.current)) return;
       const targetId = selectedTopicIds[0];
       if (!targetId || !e.clipboardData) return;
 
@@ -677,16 +680,13 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
       window.removeEventListener("cut", onCut);
       window.removeEventListener("paste", onPaste);
     };
-  }, [readOnly, editingTopicId, pitchMode, selectedTopicIds, sheet, doc.assets, deletedSet, dispatch, reportRejection, selectTopics, t]);
+  }, [editorRootRef, readOnly, editingTopicId, pitchMode, selectedTopicIds, sheet, doc.assets, deletedSet, dispatch, reportRejection, selectTopics, t]);
 
   // Global keyboard matrix (with strict IME guard)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.isComposing || e.keyCode === 229) return;
-      if (editingTopicId || pitchMode) return;
-      const activeEl = document.activeElement as HTMLElement | null;
-      const activeTag = activeEl?.tagName;
-      if (activeTag === "INPUT" || activeTag === "TEXTAREA" || activeEl?.isContentEditable) return;
+      if (editingTopicId || pitchMode || !acceptsCanvasInput(editorRootRef.current)) return;
 
       const primaryId = selectedTopicIds[0];
 
@@ -899,6 +899,7 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
     applyTransformDom,
     computeFitCamera,
     containerRef,
+    editorRootRef,
     setCamera,
   ]);
 
