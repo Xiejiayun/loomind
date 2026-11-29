@@ -79,12 +79,12 @@ export function WorkspaceApp({ route, session, changeSession, theme, toggleTheme
   const [shareTarget, setShareTarget] = useState<ShareTarget | null>(null);
   const [workspaceDialogOpen, setWorkspaceDialogOpen] = useState(false);
   const [cmdkOpen, setCmdkOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const drawerClose = useRef<HTMLButtonElement>(null);
 
   const editorMatch = /^\/app\/mindmaps\/([^/]+)$/.exec(route.pathname);
   const mapId = editorMatch?.[1] ?? null;
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(Boolean(mapId));
 
   const toggleSidebar = useCallback(() => {
     if (window.matchMedia("(max-width: 800px)").matches) setMobileOpen((open) => !open);
@@ -107,16 +107,6 @@ export function WorkspaceApp({ route, session, changeSession, theme, toggleTheme
       }
     };
   }, [mobileOpen]);
-
-  // Auto-collapse sidebar when entering editor to maximize canvas; restore on workspace pages
-  const prevInEditor = useRef(Boolean(mapId));
-  useEffect(() => {
-    const inEditor = Boolean(mapId);
-    if (inEditor !== prevInEditor.current) {
-      setSidebarCollapsed(inEditor);
-      prevInEditor.current = inEditor;
-    }
-  }, [mapId]);
 
   useEffect(() => {
     let active = true;

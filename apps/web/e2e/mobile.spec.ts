@@ -59,7 +59,7 @@ test("phone panels stay below their toolbar and preserve a covered chat draft", 
   await expect(chat).toBeHidden();
 });
 
-test("open the workspace drawer from an edited map and reopen it from Personal", async ({ page }) => {
+test("workspace names toggle inside the phone drawer and selecting a map closes it", async ({ page }) => {
   await useLocalFixtures(page, true);
   await page.goto("/app");
   const title = "Mobile map with a deliberately long title";
@@ -76,16 +76,25 @@ test("open the workspace drawer from an edited map and reopen it from Personal",
   await expect(drawer).toBeHidden();
   await expect(opener).toBeFocused();
   await opener.tap();
-  await drawer.getByRole("link", { name: "Personal", exact: true }).tap();
-  const map = page.getByRole("main").getByRole("link", { name: title });
+  const editorUrl = page.url();
+  const personal = drawer.getByRole("button", { name: "Toggle mind maps in Personal" });
+  const map = drawer.getByRole("link", { name: title });
+  await expectTouchTarget(personal);
+  await drawer.getByText("Personal", { exact: true }).tap();
+  await expect(personal).toHaveAttribute("aria-expanded", "false");
+  await expect(map).toBeHidden();
+  await expect(page).toHaveURL(editorUrl);
+  await personal.tap();
   await expect(map).toBeInViewport({ ratio: 1 });
   expect((await map.boundingBox())!.width).toBeGreaterThan(80);
-  await page.getByRole("button", { name: "Open sidebar" }).tap();
+  await map.tap();
+  await expect(drawer).toBeHidden();
+  await expect(page.getByRole("application")).toBeVisible();
+  await opener.tap();
   await drawer.getByRole("button", { name: /Search/ }).tap();
   await expect(page.getByRole("dialog").getByRole("textbox")).toBeFocused();
   await page.keyboard.press("Escape");
-  await map.tap();
-  await expect(page.getByRole("application")).toBeVisible();
+  await expect(opener).toBeVisible();
 });
 
 test("shared viewers can navigate without editing controls covering the map", async ({ page }) => {
@@ -100,7 +109,10 @@ test("shared viewers can navigate without editing controls covering the map", as
   await expect(page.getByRole("button", { name: "Format", exact: true })).toBeHidden();
   await expectTouchTarget(page.getByRole("button", { name: "Export", exact: true }));
   await page.getByRole("button", { name: "Toggle sidebar" }).tap();
-  await page.getByRole("link", { name: "Shared", exact: true }).tap();
+  const drawer = page.locator("#lm-workspace-sidebar");
+  await expect(drawer.getByRole("link", { name: title })).toHaveAttribute("aria-current", "page");
+  await drawer.getByRole("button", { name: /Search/ }).tap();
+  await page.getByRole("button", { name: "Switch to workspace: Shared" }).tap();
   const main = page.getByRole("main");
   await expect(main.getByRole("link", { name: title })).toBeVisible();
   await expect(main.getByText("Read-only", { exact: true })).toBeVisible();
@@ -130,7 +142,9 @@ test("old Library links open Personal; Shared contains direct shares and joined 
   await expect(main.getByRole("button", { name: "Delete My plan" })).toBeAttached();
   await expect(main.getByText("Incoming 1", { exact: true })).toHaveCount(0);
   await sidebar.getByRole("button", { name: "Toggle mind maps in Shared" }).click();
-  await expect(sidebar.getByRole("link", { name: "Invited team" })).toBeVisible();
+  await sidebar.getByRole("button", { name: "Toggle mind maps in Invited team" }).click();
+  await expect(sidebar.getByRole("link", { name: "Team plan" })).toBeVisible();
+  await expect(page).toHaveURL(/\/app\/personal$/);
   await expect(sidebar.getByRole("link", { name: /^Incoming / })).toHaveCount(10);
   await sidebar.getByRole("link", { name: "View all 11" }).click();
   await expect(page).toHaveURL(/\/app\/shared$/);
@@ -141,7 +155,8 @@ test("old Library links open Personal; Shared contains direct shares and joined 
   await expect(main.getByRole("link", { name: "New Mind Map" })).toHaveCount(0);
   await page.goBack();
   await expect(main.getByRole("heading", { name: /Shared/ })).toBeVisible();
-  await sidebar.getByRole("link", { name: "Work", exact: true }).click();
+  await sidebar.getByRole("button", { name: /Search/ }).click();
+  await page.getByRole("button", { name: "Switch to workspace: Work" }).click();
   await main.getByRole("link", { name: "New Mind Map" }).click();
   await expect(main.getByRole("combobox", { name: "Save to space" })).toHaveValue(work);
   await page.goto(`/app?workspace=${team}`);
@@ -231,6 +246,54 @@ test("wide layouts still show chat beside the canvas", async ({ page }) => {
   expect(canvas!.x).toBeGreaterThanOrEqual(panel!.x + panel!.width);
 });
 
+test("desktop creation and map navigation share a persistent workspace sidebar", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await useLocalFixtures(page, true);
+  await page.goto("/app/create?mode=outline");
+  const sidebar = page.locator("#lm-workspace-sidebar");
+  const personal = sidebar.getByRole("button", { name: "Toggle mind maps in Personal" });
+  const draft = "Workspace navigation\n  - First branch";
+  const outline = page.locator("#lm-outline-input");
+  await outline.fill(draft);
+  await sidebar.getByText("Personal", { exact: true }).click();
+  await expect(personal).toHaveAttribute("aria-expanded", "false");
+  await expect(page).toHaveURL("/app/create?mode=outline");
+  await expect(outline).toHaveValue(draft);
+  await personal.press("Space");
+  await expect(personal).toHaveAttribute("aria-expanded", "true");
+
+  await page.getByRole("button", { name: "Create Map" }).click();
+  const canvas = page.getByRole("application");
+  const map = sidebar.getByRole("link", { name: "Workspace navigation", exact: true });
+  await expect(canvas).toBeVisible();
+  await expect(map).toBeInViewport();
+  const editorUrl = page.url();
+  await sidebar.getByRole("link", { name: /^New\b/ }).click();
+  await expect(page.locator("#lm-home-prompt")).toBeVisible();
+  await map.click();
+  await expect(page).toHaveURL(editorUrl);
+  const branch = canvas.getByRole("treeitem", { name: /^First branch,/ });
+  await expect(branch).toBeVisible();
+  await expect(map).toHaveAttribute("aria-current", "page");
+  const panel = await sidebar.boundingBox();
+  expect((await canvas.boundingBox())!.x).toBeGreaterThanOrEqual(panel!.x + panel!.width);
+
+  await branch.click();
+  await personal.press("Enter");
+  await expect(personal).toHaveAttribute("aria-expanded", "false");
+  await personal.press("Space");
+  await expect(map).toBeVisible();
+  await expect(canvas.getByRole("treeitem")).toHaveCount(2);
+
+  await sidebar.getByRole("button", { name: "Toggle sidebar" }).click();
+  await page.goBack();
+  await expect(page.locator("#lm-home-prompt")).toBeVisible();
+  await expect(sidebar).toBeHidden();
+  await page.goForward();
+  await expect(canvas).toBeVisible();
+  await expect(sidebar).toBeHidden();
+});
+
 test("desktop editor shows only one sidebar toggle icon whether expanded or collapsed", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await useLocalFixtures(page, true);
@@ -244,20 +307,17 @@ test("desktop editor shows only one sidebar toggle icon whether expanded or coll
   const sidebarToggle = page.locator(".lm-sidebar-collapse-btn");
   const editorToggle = page.locator(".lm-editor-sidebar-toggle");
 
-  // Collapsed by default in editor: only editor header toggle is visible
-  await expect(editorToggle).toBeVisible();
-  await expect(sidebarToggle).toBeHidden();
-  await expect(page.getByRole("button", { name: "Toggle sidebar" })).toHaveCount(1);
-
-  // Expand sidebar: only sidebar header toggle is visible
-  await editorToggle.click();
   await expect(sidebarToggle).toBeVisible();
   await expect(editorToggle).toBeHidden();
   await expect(page.getByRole("button", { name: "Toggle sidebar" })).toHaveCount(1);
 
-  // Collapse sidebar again: editor header toggle returns
   await sidebarToggle.click();
   await expect(editorToggle).toBeVisible();
   await expect(sidebarToggle).toBeHidden();
+  await expect(page.getByRole("button", { name: "Toggle sidebar" })).toHaveCount(1);
+
+  await editorToggle.click();
+  await expect(sidebarToggle).toBeVisible();
+  await expect(editorToggle).toBeHidden();
   await expect(page.getByRole("button", { name: "Toggle sidebar" })).toHaveCount(1);
 });

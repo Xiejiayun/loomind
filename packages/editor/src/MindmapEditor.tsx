@@ -348,6 +348,7 @@ const MindmapEditorInner: React.FC<
           {viewMode === "canvas" ? (
             <>
               <HybridCanvas
+                editorRootRef={editorRootRef}
                 viewportRef={viewportRef}
                 appearance={chromeTheme}
                 layout={layout}
