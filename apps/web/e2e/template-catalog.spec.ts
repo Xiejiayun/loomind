@@ -22,12 +22,10 @@ test("the full template catalog applies layouts to user content or creates a sep
     const aiRequests: string[] = [];
     page.on("request", (request) => { if (request.url().endsWith("/api/ai/stream")) aiRequests.push(request.method()); });
     await page.goto(`${cloud.origin}/app`);
-    const quick = page.getByRole("combobox", { name: locale === "en" ? "Layout template" : "布局模板" });
-    await expect(quick.locator("option")).toHaveText(TEMPLATES.map((template) => getTemplateInfo(template.id, locale).name));
-    await quick.selectOption("decision-tree");
+    await expect(page.getByRole("combobox", { name: locale === "en" ? "Layout template" : "布局模板" })).toHaveCount(0);
     await page.locator("#lm-home-prompt").fill("Design review\n  - Verify user research");
     const own = await saveNewMap(page, () => page.getByRole("button", { name: locale === "en" ? "Create from Outline" : "从大纲创建" }).click());
-    expect(own.sheets[0].structure).toBe("brace");
+    expect(own.sheets[0].structure).toBe(getTemplate("blank-organic").structure);
     expect(own.sheets[0].rootTopic.children.map((topic) => richTextToPlainText(topic.title))).toEqual(["Verify user research"]);
     const ownUrl = page.url();
     await page.goto(`${cloud.origin}/app/create?mode=outline`);

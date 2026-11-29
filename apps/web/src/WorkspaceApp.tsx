@@ -16,7 +16,7 @@ import {
   Users,
   X,
 } from "lucide-react";
-import { getIntlLocale, getTemplateInfo, TEMPLATES, type MindmapDocument } from "@mindmap/core";
+import { getIntlLocale, type MindmapDocument } from "@mindmap/core";
 import { authRequest } from "./auth/session.js";
 import type { Session } from "./auth/shared.js";
 import { createWorkspace, getWorkspaceOrder, listWorkspaces, moveMindmap, saveWorkspaceOrder, type WorkspaceSummary } from "./api.js";
@@ -41,6 +41,7 @@ import { consumeStagedTryChat, consumeStagedTryDocument } from "./try-handoff.js
 import { Brand, LanguageToggle, ThemeToggle, type UiTheme } from "./ui.js";
 
 const EditorWorkspace = lazy(() => import("./EditorWorkspace.js").then(({ EditorWorkspace }) => ({ default: EditorWorkspace })));
+const DEFAULT_TEMPLATE_ID = "blank-organic";
 
 interface Props {
   route: { pathname: string; search: string };
@@ -415,7 +416,7 @@ export function WorkspaceApp({ route, session, changeSession, theme, toggleTheme
       onToggleTheme={toggleTheme}
       onToggleLocale={() => { toggleLocale(); }}
       onQuickAiCreate={async (prompt) => {
-        const doc = documentFromTopic(prompt, "blank-organic");
+        const doc = documentFromTopic(prompt, DEFAULT_TEMPLATE_ID);
         await createMap(doc, activeWorkspaceId, prompt);
       }}
     />
@@ -432,7 +433,6 @@ function HomeComposerView({ owner, activeWorkspaceId, workspaces, recentMaps, on
   const { locale, t } = useI18n();
   const writable = workspaces.filter((space) => space.role !== "viewer");
   const [text, setText] = useState("");
-  const [templateId, setTemplateId] = useState("blank-organic");
   const [workspaceId, setWorkspaceId] = useState<string | null>(() =>
     writable.some((space) => space.id === activeWorkspaceId) ? activeWorkspaceId : null,
   );
@@ -514,7 +514,7 @@ function HomeComposerView({ owner, activeWorkspaceId, workspaces, recentMaps, on
     try {
       const ready = attachments.rows.flatMap((row) => row.value ? [row.value] : []);
       const title = text.trim() || ready[0]?.title || "";
-      const doc = parsedOutline ? documentFromOutline(parsedOutline, templateId) : documentFromTopic(title, templateId);
+      const doc = parsedOutline ? documentFromOutline(parsedOutline, DEFAULT_TEMPLATE_ID) : documentFromTopic(title, DEFAULT_TEMPLATE_ID);
       if (hasAttachments) await onCreate(withAttachments(doc, ready, locale), workspaceId);
       else await onCreate(doc, workspaceId, parsedOutline ? undefined : title);
     } catch (reason) {
@@ -586,12 +586,6 @@ function HomeComposerView({ owner, activeWorkspaceId, workspaces, recentMaps, on
           <div className="lm-composer-bar">
             <div className="lm-composer-controls">
               <AttachmentButton disabled={busy || Boolean(sourceMode)} onFiles={addFiles} onSource={setSourceMode}/>
-              <label className="lm-chip-select" title={t.home.templateTitle}>
-                <GitBranch size={12}/>
-                <select aria-label={t.home.templateAria} value={templateId} onChange={(e) => setTemplateId(e.target.value)}>
-                  {TEMPLATES.map((template) => <option key={template.id} value={template.id}>{getTemplateInfo(template.id, locale, template).name}</option>)}
-                </select>
-              </label>
               {writable.length > 0 && (
                 <label className="lm-chip-select" title={t.home.spaceTitle}>
                   <FolderOpen size={12}/>
