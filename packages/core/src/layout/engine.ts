@@ -1,4 +1,5 @@
 import RBush from "rbush";
+import { DEFAULT_FLOATING_POSITION } from "../model/document.js";
 import type {
   MindmapDocument,
   MindmapSheet,
@@ -28,6 +29,7 @@ import { timelineStructurePlugin } from "./structures/timeline.js";
 import { treeTableStructurePlugin } from "./structures/tree-table.js";
 import { buildBoundaryPath, buildCurlyBracePath, buildRoughSvgPath, fnv1aSeed } from "./svg-paths.js";
 import type {
+  BranchDragOffset,
   LayoutBoundary,
   LayoutBox,
   LayoutBuildContext,
@@ -92,6 +94,13 @@ function topicMeasureHash(topic: MindmapTopic, token: DepthStyleToken, hasTaskSu
   ]);
 }
 
+interface LayoutOptions {
+  drillRootId?: string | null;
+  appearance?: "dark" | "light";
+}
+
+const zeroOffset = { dx: 0, dy: 0 };
+
 export class LayoutEngine {
   private measureCache = new Map<string, { hash: string; measurement: NodeMeasurement }>();
   private measurer: TextMeasurer;
@@ -105,11 +114,16 @@ export class LayoutEngine {
     this.measureCache.clear();
   }
 
-  compute(
-    doc: MindmapDocument,
-    sheetId?: string,
-    opts?: { drillRootId?: string | null; appearance?: "dark" | "light" },
-  ): MindmapLayoutResult {
+  compute(doc: MindmapDocument, sheetId?: string, opts?: LayoutOptions): MindmapLayoutResult {
+    return this.place(this.measureSheet(doc, sheetId, opts));
+  }
+
+  prepare(doc: MindmapDocument, sheetId?: string, opts?: LayoutOptions) {
+    const measured = this.measureSheet(doc, sheetId, opts);
+    return (dragOffset?: BranchDragOffset) => this.place(measured, dragOffset);
+  }
+
+  private measureSheet(doc: MindmapDocument, sheetId?: string, opts?: LayoutOptions) {
     const sheet =
       doc.sheets.find((s) => s.id === (sheetId ?? doc.activeSheetId)) ?? doc.sheets[0];
     const theme: MindmapThemeConfig = { ...doc.theme, ...sheet.theme };
@@ -124,18 +138,25 @@ export class LayoutEngine {
 
     // Stage 1: Stats DFS
     const stats = new Map<string, TopicStats>();
+    const offsets = new Map<string, typeof zeroOffset>();
     const collectStats = (
       topic: MindmapTopic,
       depth: number,
       branchIndex: number,
+      inherited = zeroOffset,
     ): { done: number; total: number; totalDescendants: number } => {
+      const offset = topic.manualOffset ? {
+        dx: inherited.dx + topic.manualOffset.dx,
+        dy: inherited.dy + topic.manualOffset.dy,
+      } : inherited;
+      if (offset !== zeroOffset) offsets.set(topic.id, offset);
       let done = topic.task?.status === "done" ? 1 : 0;
       let total = topic.task ? 1 : 0;
       let desc = 0;
 
       for (let i = 0; i < topic.children.length; i++) {
         const childBranch = depth === 0 ? i : branchIndex;
-        const c = collectStats(topic.children[i], depth + 1, childBranch);
+        const c = collectStats(topic.children[i], depth + 1, childBranch, offset);
         done += c.done;
         total += c.total;
         desc += 1 + c.totalDescendants;
@@ -154,11 +175,9 @@ export class LayoutEngine {
     };
 
     collectStats(activeRoot, 0, 0);
-    for (let i = 0; i < sheet.floatingTopics.length; i++) {
-      collectStats(sheet.floatingTopics[i], 1, i);
-    }
-    for (let i = 0; i < sheet.summaries.length; i++) {
-      collectStats(sheet.summaries[i].topic, 1, i);
+    if (!opts?.drillRootId) {
+      sheet.floatingTopics.forEach((topic, index) => collectStats(topic, 1, index));
+      sheet.summaries.forEach((summary, index) => collectStats(summary.topic, 1, index));
     }
 
     // Stage 2: Incremental measurements
@@ -210,9 +229,26 @@ export class LayoutEngine {
       }
     }
 
+    return { sheet, theme, skeleton, palette, spacingScale, activeRoot, stats, offsets, measurements, styledTopics, tokenForDepth, opts };
+  }
+
+  private place(measured: ReturnType<LayoutEngine["measureSheet"]>, dragOffset?: BranchDragOffset): MindmapLayoutResult {
+    const { sheet, theme, skeleton, palette, spacingScale, activeRoot, stats, measurements, styledTopics, tokenForDepth, opts } = measured;
+    const offsets = dragOffset ? new Map(measured.offsets) : measured.offsets;
+    if (dragOffset) {
+      const branch = findTopicLocation(sheet, dragOffset.topicId)?.topic;
+      const shift = (topic: MindmapTopic) => {
+        const base = measured.offsets.get(topic.id) ?? zeroOffset;
+        offsets.set(topic.id, { dx: base.dx + dragOffset.dx, dy: base.dy + dragOffset.dy });
+        if (!topic.collapsed) topic.children.forEach(shift);
+      };
+      if (branch) shift(branch);
+    }
+
     // Stage 3: Recursive structure placement
     const nodes = new Map<string, LayoutNode>();
     const edges: LayoutEdge[] = [];
+    let displacedBounds: LayoutBox | undefined;
 
     const makeLayoutNode = (
       source: MindmapTopic,
@@ -338,52 +374,38 @@ export class LayoutEngine {
       };
     };
 
-    const translateSubtree = (topic: MindmapTopic, dx: number, dy: number) => {
-      const n = nodes.get(topic.id);
-      if (n) {
-        n.box = { ...n.box, x: n.box.x + dx, y: n.box.y + dy };
-        n.contentBox = { ...n.contentBox, x: n.contentBox.x + dx, y: n.contentBox.y + dy };
-        if (n.calloutBox) {
-          n.calloutBox = { ...n.calloutBox, x: n.calloutBox.x + dx, y: n.calloutBox.y + dy };
-        }
-      }
-      if (!topic.collapsed) {
-        for (const c of topic.children) translateSubtree(c, dx, dy);
-      }
+    // A structure lays out its descendants relative to its already-positioned root. Apply only
+    // the remaining offset, before the structure reads node anchors to draw its connectors.
+    const contextAt = (frame: typeof zeroOffset): LayoutBuildContext => {
+      const context: LayoutBuildContext = {
+        sheet, theme, skeleton, palette, spacingScale, stats, measurements, nodes, edges, measurer: this.measurer,
+        includeVisualBounds(box) {
+          displacedBounds = displacedBounds ? unionBox(displacedBounds, box) : box;
+        },
+        makeLayoutNode(topic, x, y, side) {
+          const offset = offsets.get(topic.id) ?? zeroOffset;
+          return makeLayoutNode(topic, x + (offset.dx - frame.dx), y + (offset.dy - frame.dy), side);
+        },
+        placeSubtree(topic, originX, originY, side, inheritedStructure) {
+          const node = context.makeLayoutNode(topic, originX, originY, side);
+          nodes.set(topic.id, node);
+          let box = node.box;
+          if (!topic.collapsed && topic.children.length > 0) {
+            const plugin = getStructurePlugin(topic.structure ?? inheritedStructure);
+            const offset = offsets.get(topic.id) ?? zeroOffset;
+            box = plugin.layoutChildren(topic, node, offset === frame ? context : contextAt(offset));
+          }
+          // Return the automatic slot for packing siblings; canvas bounds also include displaced geometry.
+          if (node.box.x !== originX || node.box.y !== originY) {
+            context.includeVisualBounds(box);
+            return { ...box, x: box.x - (node.box.x - originX), y: box.y - (node.box.y - originY) };
+          }
+          return box;
+        },
+      };
+      return context;
     };
-
-    const ctx: LayoutBuildContext = {
-      sheet,
-      theme,
-      skeleton,
-      palette,
-      measurer: this.measurer,
-      spacingScale,
-      stats,
-      measurements,
-      nodes,
-      edges,
-      makeLayoutNode,
-      placeSubtree: (topic, originX, originY, side, inheritedStructure) => {
-        const node = makeLayoutNode(topic, originX, originY, side);
-        nodes.set(topic.id, node);
-        let box = node.box;
-        if (!topic.collapsed && topic.children.length > 0) {
-          const effStruct = topic.structure ?? inheritedStructure;
-          const plugin = getStructurePlugin(effStruct);
-          box = plugin.layoutChildren(topic, node, ctx);
-        }
-        if (topic.manualOffset && (topic.manualOffset.dx !== 0 || topic.manualOffset.dy !== 0)) {
-          translateSubtree(topic, topic.manualOffset.dx, topic.manualOffset.dy);
-          box = {
-            ...box,
-            x: box.x + topic.manualOffset.dx,
-            y: box.y + topic.manualOffset.dy,
-          };
-        }
-        return box;
-      },
-    };
+    const ctx = contextAt(zeroOffset);
 
     const rootM = measurements.get(activeRoot.id)!;
     let totalBounds = ctx.placeSubtree(
@@ -400,7 +422,7 @@ export class LayoutEngine {
 
     if (!opts?.drillRootId) {
       for (const f of sheet.floatingTopics) {
-        const pos = f.floatingPos ?? { x: 260, y: -160 };
+        const pos = f.floatingPos ?? DEFAULT_FLOATING_POSITION;
         const fBox = ctx.placeSubtree(f, pos.x, pos.y, "right", f.structure ?? "logic");
         totalBounds = unionBox(totalBounds, fBox);
       }
@@ -491,7 +513,9 @@ export class LayoutEngine {
     // Stage 5: RBush spatial index + Relationship routing
     const spatialIndex = new RBush<SpatialItem>();
     const items: SpatialItem[] = [];
+    if (displacedBounds) totalBounds = unionBox(totalBounds, displacedBounds);
     for (const node of nodes.values()) {
+      if (offsets.has(node.id)) totalBounds = unionBox(totalBounds, node.box);
       items.push({
         minX: node.box.x,
         minY: node.box.y,

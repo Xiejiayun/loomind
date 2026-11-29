@@ -2,7 +2,7 @@ import type { MindmapTopic } from "../../model/document.js";
 import { mixHexWithAlpha } from "../../theme/tokens.js";
 import { fnv1aSeed } from "../svg-paths.js";
 import type { LayoutBox, LayoutBuildContext, LayoutNode, StructureLayoutPlugin } from "../types.js";
-import { unionBox } from "./flextree-util.js";
+import { anchorForSide, createStandardEdge, unionBox } from "./flextree-util.js";
 
 const r = (n: number) => Math.round(n * 10) / 10;
 
@@ -89,7 +89,7 @@ export const treeTableStructurePlugin: StructureLayoutPlugin = {
     // Place cells recursively with flush right-edge spanning for shallow leaves
     const gridLines: string[] = [`M ${r(tableLeft)} ${r(bodyTop)} H ${r(tableRight)}`];
 
-    const placeCell = (t: MindmapTopic, depth: number, rowY: number, allocatedH: number) => {
+    const placeCell = (t: MindmapTopic, depth: number, rowY: number, allocatedH: number, parentCell: LayoutNode) => {
       const colX = tableLeft + (colOffsets.get(depth) ?? 0);
       const isLeaf = t.collapsed || t.children.length === 0;
       const cellW = isLeaf ? tableRight - colX : (colWidths.get(depth) ?? minColW);
@@ -104,6 +104,10 @@ export const treeTableStructurePlugin: StructureLayoutPlugin = {
       if (!t.style?.strokeColor) node.strokeWidth = 0;
       node.underlineMode = false;
       ctx.nodes.set(t.id, node);
+      if (node.box.x !== nodeX || node.box.y !== nodeY) {
+        ctx.edges.push(createStandardEdge(parentCell, node, anchorForSide(parentCell, "right"),
+          anchorForSide(node, "left"), ctx, { forceKind: "elbow" }));
+      }
 
       // Subtle Level-1 rainbow left accent bar + faint tint
       if (depth === 1) {
@@ -154,7 +158,7 @@ export const treeTableStructurePlugin: StructureLayoutPlugin = {
             i === t.children.length - 1
               ? rowY + allocatedH - cy
               : (rowHeights.get(c.id) ?? minRowH) * scale;
-          placeCell(c, depth + 1, cy, ch);
+          placeCell(c, depth + 1, cy, ch, node);
           cy += ch;
         }
       }
@@ -163,7 +167,7 @@ export const treeTableStructurePlugin: StructureLayoutPlugin = {
     let cursorY = bodyTop;
     for (const child of parent.children) {
       const ch = rowHeights.get(child.id) ?? minRowH;
-      placeCell(child, 1, cursorY, ch);
+      placeCell(child, 1, cursorY, ch, parentNode);
       cursorY += ch;
     }
 

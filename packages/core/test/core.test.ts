@@ -100,6 +100,12 @@ describe("@mindmap/core model & store", () => {
 
     adapter.applyCommand({ type: "topic/detachToFloating", sheetId, topicId: "b4", pos: { x: 300, y: 200 } });
     expect(adapter.getDocument().sheets[0].floatingTopics.some((f) => f.id === "b4")).toBe(true);
+
+    adapter.applyCommand({ type: "topic/setManualOffset", sheetId, topicId: "b4", offset: { dx: -60, dy: 90 } });
+    const pos = { x: 400, y: 350 };
+    adapter.applyCommand({ type: "topic/detachToFloating", sheetId, topicId: "b4", pos });
+    expect(adapter.getDocument().sheets[0].floatingTopics.map((topic) => topic.id)).toEqual(["b4"]);
+    expect(computeSheetLayout(adapter.getDocument()).nodes.get("b4")?.box).toMatchObject(pos);
   });
 });
 

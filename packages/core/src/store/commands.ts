@@ -60,6 +60,7 @@ export type MindmapCommand =
       clear?: boolean;
     }
   | { type: "topic/setManualOffset"; sheetId: string; topicId: string; offset?: { dx: number; dy: number } }
+  | { type: "topic/moveBy"; sheetId: string; topicId: string; dx: number; dy: number }
   | { type: "topic/setCustomWidth"; sheetId: string; topicId: string; width?: number }
   | { type: "topic/toggleMarker"; sheetId: string; topicId: string; marker: string }
   | { type: "topic/setSticker"; sheetId: string; topicId: string; stickerId?: string }

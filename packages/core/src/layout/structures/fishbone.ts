@@ -70,7 +70,9 @@ export const fishboneStructurePlugin: StructureLayoutPlugin = {
 
         const cNode = ctx.makeLayoutNode(child, nodeX, nodeY, "left");
         ctx.nodes.set(child.id, cNode);
-        bounds = unionBox(bounds, cNode.box);
+        bounds = unionBox(bounds, { ...cNode.box, x: nodeX, y: nodeY });
+        const tipDxOffset = cNode.box.x - nodeX;
+        const tipDyOffset = cNode.box.y - nodeY;
 
         let ribLeftmostX = Math.min(nodeX, tipX);
 
@@ -78,7 +80,7 @@ export const fishboneStructurePlugin: StructureLayoutPlugin = {
         const spineInset = 1.2;
         const ribStartY = above ? spineY - spineInset : spineY + spineInset;
         const ribStartX = joinX - spineInset / tan60;
-        const ribPath = `M ${r(ribStartX)} ${r(ribStartY)} L ${r(tipX)} ${r(tipY)}`;
+        const ribPath = `M ${r(ribStartX)} ${r(ribStartY)} L ${r(tipX + tipDxOffset)} ${r(tipY + tipDyOffset)}`;
         const ribSeed = fnv1aSeed(`fish-rib:${child.id}`);
         ctx.edges.push({
           id: `e:${parent.id}->${child.id}`,
@@ -129,7 +131,11 @@ export const fishboneStructurePlugin: StructureLayoutPlugin = {
               subEndX = gNode.contentBox.x;
               gNode.underlineDrawnByEdge = true;
             }
-            const subPath = `M ${r(rx)} ${r(ry)} H ${r(subEndX)}`;
+            const junctionX = rx + t * tipDxOffset;
+            const junctionY = ry + t * tipDyOffset;
+            const anchorY = gNode.contentBox.y + (gNode.underlineMode ? gNode.contentBox.height - 1 : gNode.contentBox.height / 2);
+            const lead = r(junctionY) === r(anchorY) ? "" : ` L ${r(gNode.contentBox.x + gNode.contentBox.width)} ${r(anchorY)}`;
+            const subPath = `M ${r(junctionX)} ${r(junctionY)}${lead} H ${r(subEndX)}`;
             const subSeed = fnv1aSeed(`fish-sub:${grand.id}`);
             ctx.edges.push({
               id: `e:${child.id}->${grand.id}`,

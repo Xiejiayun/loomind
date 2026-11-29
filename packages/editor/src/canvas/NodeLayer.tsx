@@ -22,7 +22,7 @@ interface NodeLayerProps {
   remotePeers?: PeerPresence[];
   searchMatchedIds?: ReadonlySet<string>;
   activeSearchMatchId?: string | null;
-  offsetPreview?: { topicId: string; dx: number; dy: number } | null;
+  draggedTopicId?: string;
   widthPreview?: { topicId: string; width: number } | null;
   editingTopicId: string | null;
   initialEditChar?: string;
@@ -52,7 +52,7 @@ export const NodeLayer: React.FC<NodeLayerProps> = React.memo(
     remotePeers,
     searchMatchedIds,
     activeSearchMatchId,
-    offsetPreview,
+    draggedTopicId,
     widthPreview,
     editingTopicId,
     initialEditChar,
@@ -121,8 +121,6 @@ export const NodeLayer: React.FC<NodeLayerProps> = React.memo(
 
           const isEditing = editingTopicId === id;
           const isSelected = selectedIds.has(id);
-          const extraDx = offsetPreview?.topicId === id ? offsetPreview.dx : 0;
-          const extraDy = offsetPreview?.topicId === id ? offsetPreview.dy : 0;
           const previewW = widthPreview?.topicId === id ? widthPreview.width : undefined;
 
           return (
@@ -130,8 +128,8 @@ export const NodeLayer: React.FC<NodeLayerProps> = React.memo(
               key={id}
               className="mindmap-node-motion pointer-events-auto absolute"
               style={{
-                transform: `translate(${layoutNode.box.x + extraDx}px, ${layoutNode.box.y + extraDy}px)`,
-                zIndex: isEditing ? 40 : extraDx || extraDy || previewW ? 35 : isSelected ? 20 : 10,
+                transform: `translate(${layoutNode.box.x}px, ${layoutNode.box.y}px)`,
+                zIndex: isEditing ? 40 : draggedTopicId === id || previewW ? 35 : isSelected ? 20 : 10,
               }}
             >
               <TopicCard

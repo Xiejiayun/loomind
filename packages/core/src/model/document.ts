@@ -253,6 +253,8 @@ export function createTopic(
   };
 }
 
+export const DEFAULT_FLOATING_POSITION = { x: 260, y: -160 } as const;
+
 export const DEFAULT_THEME_CONFIG: MindmapThemeConfig = {
   skeletonId: "xmind-organic",
   paletteId: "workspace",

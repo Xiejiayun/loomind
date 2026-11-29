@@ -7,7 +7,7 @@ import {
   type MindmapTopic,
 } from "@mindmap/core";
 
-export type DropMode = "child" | "before" | "after" | "floating";
+export type DropMode = "child" | "before" | "after" | "position";
 export type DropIndicatorSide = "around" | "top" | "bottom" | "left" | "right";
 
 export interface DropTargetResolution {
@@ -15,6 +15,8 @@ export interface DropTargetResolution {
   dropMode: DropMode;
   indicatorSide: DropIndicatorSide;
 }
+
+export const positionDrop: DropTargetResolution = { dropTargetId: null, dropMode: "position", indicatorSide: "around" };
 
 function topicContainsId(topic: MindmapTopic, targetId: string): boolean {
   if (topic.id === targetId) return true;
@@ -99,7 +101,7 @@ export function resolveSiblingDropOrientation(
 }
 
 /**
- * Resolves the drag-and-drop target, insertion mode (`before`/`after`/`child`/`floating`),
+ * Resolves the drag-and-drop target, insertion mode (`before`/`after`/`child`/`position`),
  * and indicator placement for a dragged topic across all 9 mindmap structures.
  */
 export function resolveDropTarget(
@@ -110,23 +112,25 @@ export function resolveDropTarget(
 ): DropTargetResolution {
   const hits = layout.spatialIndex
     .search({
-      minX: worldPoint.x - 10,
-      minY: worldPoint.y - 10,
-      maxX: worldPoint.x + 10,
-      maxY: worldPoint.y + 10,
+      minX: worldPoint.x,
+      minY: worldPoint.y,
+      maxX: worldPoint.x,
+      maxY: worldPoint.y,
     })
     .filter((h) => !isTopicSelfOrDescendant(sheet, draggedTopicId, h.topicId));
 
   if (hits.length === 0) {
-    return { dropTargetId: null, dropMode: "floating", indicatorSide: "around" };
+    return positionDrop;
   }
 
   // Pick hit whose contentBox center is closest to the pointer
-  let bestTargetId = hits[0].topicId;
+  let bestTargetId: string | null = null;
   let bestDist = Infinity;
   for (const h of hits) {
     const n = layout.nodes.get(h.topicId);
     if (!n) continue;
+    const box = n.contentBox;
+    if (worldPoint.x < box.x || worldPoint.x > box.x + box.width || worldPoint.y < box.y || worldPoint.y > box.y + box.height) continue;
     const cx = n.contentBox.x + n.contentBox.width / 2;
     const cy = n.contentBox.y + n.contentBox.height / 2;
     const d = Math.hypot(worldPoint.x - cx, worldPoint.y - cy);
@@ -136,10 +140,11 @@ export function resolveDropTarget(
     }
   }
 
+  if (!bestTargetId) return positionDrop;
   const targetNode = layout.nodes.get(bestTargetId);
   const targetLoc = findTopicLocation(sheet, bestTargetId);
   if (!targetNode || !targetLoc) {
-    return { dropTargetId: null, dropMode: "floating", indicatorSide: "around" };
+    return positionDrop;
   }
 
   // Root, floating roots, and summary roots can only accept children (no sibling insertion)
