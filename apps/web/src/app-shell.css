@@ -988,31 +988,6 @@
 }
 .lm-chip-select option { background: var(--lm-bg-surface); color: var(--lm-text-primary); }
 
-.lm-suggestion-row {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 8px;
-  margin-top: 14px;
-}
-.lm-suggestion-row button {
-  display: inline-flex;
-  align-items: center;
-  height: 27px;
-  padding: 0 11px;
-  border: 1px solid var(--lm-border-subtle);
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--lm-bg-surface) 72%, transparent);
-  color: var(--lm-text-secondary);
-  font-size: 11.5px;
-  transition: border-color .14s var(--lm-ease), color .14s var(--lm-ease), background .14s var(--lm-ease);
-}
-.lm-suggestion-row button:hover {
-  border-color: var(--lm-border-strong);
-  background: var(--lm-bg-elevated);
-  color: var(--lm-text-primary);
-}
-
 .lm-home-recent {
   margin-top: 60px;
 }
