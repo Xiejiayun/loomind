@@ -599,14 +599,6 @@ function HomeComposerView({ owner, activeWorkspaceId, workspaces, recentMaps, on
         </form>
 
         {error && <p className="lm-form-error" role="alert">{error}</p>}
-
-        <div className="lm-suggestion-row">
-          {t.home.suggestions.map((idea) => (
-            <button key={idea} type="button" onClick={() => setText(idea)}>
-              {idea}
-            </button>
-          ))}
-        </div>
       </div>
 
       {recentMaps.length > 0 && (

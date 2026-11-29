@@ -9,13 +9,16 @@ test("choose files on a phone and reopen the saved image in a fresh mobile sessi
   const page = await cloud.openPage(context, "attachment-author");
   await page.goto(`${cloud.origin}/app`);
   const prompt = page.locator("#lm-home-prompt"), add = page.getByRole("button", { name: "Add attachments" });
+  await expect(prompt).toBeVisible();
+  await expect(page.getByRole("button", { name: /^(Calm Software|Knowledge System|System Design|Book Notes)$/ })).toHaveCount(0);
   await expect(page.getByRole("link", { name: "Create from source" })).toHaveCount(0);
   await add.tap();
   const choose = page.getByRole("button", { name: /Choose files or images/ });
   await expect(choose).toBeInViewport({ ratio: 1 });
   expect((await add.boundingBox())!.width).toBeGreaterThanOrEqual(44);
   await page.keyboard.press("Escape"); await expect(choose).toBeHidden(); await expect(add).toBeFocused();
-  await add.tap(); await page.locator(".lm-suggestion-row button").first().tap(); await expect(choose).toBeHidden();
+  await add.tap(); await expect(choose).toBeVisible();
+  await page.getByRole("heading", { level: 1 }).tap(); await expect(choose).toBeHidden();
   const png = await page.evaluate(() => {
     const canvas = document.createElement("canvas"); canvas.width = 20; canvas.height = 10;
     const brush = canvas.getContext("2d")!; brush.fillStyle = "#456"; brush.fillRect(0, 0, 20, 10);
