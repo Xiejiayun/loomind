@@ -25,7 +25,7 @@ import { AttachmentButton, AttachmentTray, useComposerAttachments } from "./Comp
 import { SourceAttachmentEditor, type SourceMode } from "./SourceAttachmentEditor.js";
 import { withAttachments } from "./composer-attachments.js";
 import { clearLocalAiChatCache, seedLocalAiChatCache } from "./drafts/ai-chat.js";
-import { deleteCloud, listCloud } from "./drafts/cloud.js";
+import { deleteCloud, listCloud, readCloud } from "./drafts/cloud.js";
 import { mapTitle, MAP_ID, type MindmapSummary } from "./drafts/shared.js";
 import { useI18n } from "./i18n.js";
 import { formatRelativeTime, WorkspaceMapsView } from "./WorkspaceMapsView.js";
@@ -35,7 +35,7 @@ import { MapThumbnail } from "./MapThumbnail.js";
 import { AppLink, navigate } from "./navigation.js";
 import { documentFromOutline, documentFromTopic, outlineNodeCount, parseOutline } from "./outline.js";
 import { OutlineTree } from "./OutlineTree.js";
-import { deleteLocal, listLocalMaps, loadLocal, saveLocal } from "./persistence.js";
+import { deleteLocal, listLocalMaps, loadLocal, putSyncedCas, saveLocal } from "./persistence.js";
 import { ShareDialog, type ShareTarget } from "./ShareDialog.js";
 import { consumeStagedTryChat, consumeStagedTryDocument } from "./try-handoff.js";
 import { Brand, LanguageToggle, ThemeToggle, type UiTheme } from "./ui.js";
@@ -450,7 +450,7 @@ function HomeComposerView({ owner, activeWorkspaceId, workspaces, recentMaps, on
     setWorkspaceId(writable.some((space) => space.id === activeWorkspaceId) ? activeWorkspaceId : null);
   }, [activeWorkspaceId, workspaces]);
 
-  const recentIdsKey = recentMaps.map((m) => m.id).join(",");
+  const recentIdsKey = recentMaps.map((m) => `${m.id}:${m.updatedAt}`).join(",");
   useEffect(() => {
     let active = true;
     if (!recentMaps.length) return;
@@ -470,6 +470,21 @@ function HomeComposerView({ owner, activeWorkspaceId, workspaces, recentMaps, on
         if (entry) next[entry[0]] = entry[1];
       }
       setLocalDocs(next);
+
+      const missing = recentMaps.filter((map) => !next[map.id] && !map.localOnly);
+      for (const map of missing) {
+        void readCloud(owner, map.id).then((cloud) => {
+          if (!active || !cloud.document) return;
+          const doc = cloud.document;
+          setLocalDocs((prev) => (prev[map.id] ? prev : { ...prev, [map.id]: doc }));
+          void putSyncedCas(owner, map.id, {
+            revision: cloud.revision,
+            document: doc,
+            workspaceId: map.workspaceId,
+            access: map.access,
+          }).catch(() => {});
+        }).catch(() => {});
+      }
     });
     return () => { active = false; };
   }, [owner, recentIdsKey]);
