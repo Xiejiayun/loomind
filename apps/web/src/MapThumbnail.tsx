@@ -1,10 +1,37 @@
 import { richTextToPlainText, type MindmapDocument, type MindmapTopic } from "@mindmap/core";
 
-function truncateLabel(text: string, maxChars: number) {
+function charWidth(ch: string): number {
+  const code = ch.codePointAt(0) ?? 0;
+  if (
+    (code >= 0x2e80 && code <= 0x9fff) ||
+    (code >= 0xac00 && code <= 0xd7af) ||
+    (code >= 0xf900 && code <= 0xfaff) ||
+    (code >= 0xfe30 && code <= 0xfe6f) ||
+    (code >= 0xff00 && code <= 0xff60) ||
+    (code >= 0xffe0 && code <= 0xffe6)
+  ) {
+    return 1.8;
+  }
+  return 1;
+}
+
+function truncateLabel(text: string, maxUnits: number) {
   const clean = text.replace(/\s+/g, " ").trim();
   if (!clean) return "";
   const chars = Array.from(clean);
-  return chars.length > maxChars ? `${chars.slice(0, maxChars - 1).join("")}…` : clean;
+  let total = 0;
+  for (const ch of chars) total += charWidth(ch);
+  if (total <= maxUnits) return clean;
+  const budget = Math.max(1, maxUnits - 1);
+  let used = 0;
+  let cut = 0;
+  for (let i = 0; i < chars.length; i += 1) {
+    const w = charWidth(chars[i]);
+    if (used + w > budget) break;
+    used += w;
+    cut = i + 1;
+  }
+  return `${chars.slice(0, Math.max(1, cut)).join("")}…`;
 }
 
 function hashSeed(input: string) {
@@ -64,7 +91,7 @@ function extractTree(doc: MindmapDocument | undefined, fallbackTitle: string, id
   }
 
   const capped = children.slice(0, oneSided ? 4 : 6).map((child) => ({
-    label: truncateLabel(richTextToPlainText(child.title), 7),
+    label: truncateLabel(richTextToPlainText(child.title), oneSided ? 10 : 7.5),
     subCount: Math.min(child.children?.length ?? 0, 3),
   }));
 
