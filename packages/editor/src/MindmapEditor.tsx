@@ -304,7 +304,7 @@ const MindmapEditorInner: React.FC<
       <div className="relative flex min-h-0 flex-1 overflow-hidden">
         {showLeftSidebar && (
           <aside
-            className={`absolute inset-y-0 left-0 z-40 ${formatCoversLeft ? "hidden" : "flex"} w-[340px] max-w-full shrink-0 flex-col border-r text-[12.5px] shadow-2xl md:static md:h-full md:shadow-none ${
+            className={`absolute inset-y-0 left-0 z-40 ${formatCoversLeft ? "hidden" : "flex"} w-[340px] max-w-full shrink-0 flex-col border-r text-[12.5px] shadow-2xl max-md:w-full max-md:border-r-0 md:static md:h-full md:shadow-none ${
               isDark
                 ? "border-white/[0.075] bg-[#121419] text-[#f4f5f8]"
                 : "border-slate-900/[0.08] bg-[#fafbfc] text-[#111318]"

@@ -64,7 +64,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({ open, onOpenChange, la
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs" />
-        <Dialog.Content className="fixed left-1/2 top-1/2 z-50 max-h-[90dvh] w-[560px] max-w-[92vw] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl">
+        <Dialog.Content className="fixed left-1/2 top-1/2 z-50 max-h-[90dvh] w-[560px] max-w-[92vw] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl max-sm:p-4">
           <div className="mb-4 flex items-center justify-between">
             <div>
               <Dialog.Title className="text-base font-bold text-slate-900">{t.exportModal.title}</Dialog.Title>
@@ -97,7 +97,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({ open, onOpenChange, la
 
           {/* Export Grid with format badges */}
           <div className="mb-2 text-[11px] font-semibold text-slate-500">{t.exportModal.exportHeading}</div>
-          <div className="grid grid-cols-2 gap-2.5 text-xs">
+          <div className="grid grid-cols-2 gap-2.5 text-xs max-sm:grid-cols-1">
             <ExportBtn
               badge="JSON"
               badgeClass="bg-indigo-50 text-indigo-600"
