@@ -3,6 +3,7 @@ import { getLocale } from "../i18n.js";
 import {
   createRichText,
   createTopic,
+  DEFAULT_FLOATING_POSITION,
   normalizeHexColor,
   quantizeCoord,
   type MindmapDocument,
@@ -616,6 +617,7 @@ export function applyMindmapCommand(doc: MindmapDocument, cmd: MindmapCommand): 
             rejected = err;
             break;
           }
+          delete src.topic.manualOffset;
           dirtyTopicIds.add(dst.topic.id);
           dirtyTopicIds.add(cmd.topicId);
           break;
@@ -689,9 +691,7 @@ export function applyMindmapCommand(doc: MindmapDocument, cmd: MindmapCommand): 
         if (cmd.topicId === sheet.rootTopic.id) break;
         const loc = findTopicLocation(sheet, cmd.topicId);
         if (!loc || loc.isSummaryRoot) break;
-        if (loc.isFloatingRoot) {
-          loc.topic.floatingPos = { x: quantizeCoord(cmd.pos.x), y: quantizeCoord(cmd.pos.y) };
-        } else {
+        if (!loc.isFloatingRoot) {
           if (loc.parent) {
             const blocksDetach = sheet.summaries.some(
               (s) => s.parentId === loc.parent!.id && s.startIndex === loc.index && s.endIndex === loc.index,
@@ -705,8 +705,6 @@ export function applyMindmapCommand(doc: MindmapDocument, cmd: MindmapCommand): 
             }
           }
           const [detached] = loc.container.splice(loc.index, 1);
-          delete detached.manualOffset;
-          detached.floatingPos = { x: quantizeCoord(cmd.pos.x), y: quantizeCoord(cmd.pos.y) };
           sheet.floatingTopics.push(detached);
           if (loc.parent) {
             for (const s of sheet.summaries) {
@@ -721,6 +719,8 @@ export function applyMindmapCommand(doc: MindmapDocument, cmd: MindmapCommand): 
             dirtyTopicIds.add(loc.parent.id);
           }
         }
+        delete loc.topic.manualOffset;
+        loc.topic.floatingPos = { x: quantizeCoord(cmd.pos.x), y: quantizeCoord(cmd.pos.y) };
         dirtyTopicIds.add(cmd.topicId);
         break;
       }
@@ -771,6 +771,22 @@ export function applyMindmapCommand(doc: MindmapDocument, cmd: MindmapCommand): 
           }
           dirtyTopicIds.add(id);
         }
+        break;
+      }
+      case "topic/moveBy": {
+        if (cmd.topicId === sheet.rootTopic.id || !Number.isFinite(cmd.dx) || !Number.isFinite(cmd.dy) || (!cmd.dx && !cmd.dy)) break;
+        const loc = findTopicLocation(sheet, cmd.topicId);
+        if (!loc) break;
+        const dx = (loc.topic.manualOffset?.dx ?? 0) + cmd.dx;
+        const dy = (loc.topic.manualOffset?.dy ?? 0) + cmd.dy;
+        if (loc.isFloatingRoot) {
+          const pos = loc.topic.floatingPos ?? DEFAULT_FLOATING_POSITION;
+          loc.topic.floatingPos = { x: quantizeCoord(pos.x + dx), y: quantizeCoord(pos.y + dy) };
+          delete loc.topic.manualOffset;
+        } else {
+          loc.topic.manualOffset = { dx: quantizeCoord(dx), dy: quantizeCoord(dy) };
+        }
+        dirtyTopicIds.add(cmd.topicId);
         break;
       }
       case "topic/setManualOffset": {

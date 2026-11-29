@@ -1,7 +1,7 @@
 import type { MindmapTopic } from "../../model/document.js";
 import { fnv1aSeed } from "../svg-paths.js";
 import type { LayoutBox, LayoutBuildContext, LayoutNode, StructureLayoutPlugin } from "../types.js";
-import { unionBox } from "./flextree-util.js";
+import { anchorForSide, createStandardEdge, unionBox } from "./flextree-util.js";
 
 const r = (n: number) => Math.round(n * 10) / 10;
 
@@ -85,8 +85,16 @@ export const matrixStructurePlugin: StructureLayoutPlugin = {
 
         // Rounded matrix cell border
         const rad = 10;
-        const x = cursorX;
-        const y = cursorY;
+        const x = headerNode.box.x - cellPad;
+        const y = headerNode.box.y - cellPad;
+        if (r(x) !== r(cursorX) || r(y) !== r(cursorY)) {
+          ctx.includeVisualBounds({ x, y, width: cw, height: rowH });
+          ctx.edges.push({
+            id: `matrix-link:${cell.topic.id}`, fromId: parent.id, toId: cell.topic.id, kind: "elbow",
+            svgPath: `M ${r(cursorX + cw / 2)} ${r(railY)} L ${r(x + cw / 2)} ${r(y)}`,
+            color: headerNode.accentColor, strokeWidth: 1.6, handdrawn: false, seed: fnv1aSeed(cell.topic.id),
+          });
+        }
         const cellPath =
           `M ${r(x + rad)} ${r(y)} H ${r(x + cw - rad)} Q ${r(x + cw)} ${r(y)} ${r(x + cw)} ${r(y + rad)} ` +
           `V ${r(y + rowH - rad)} Q ${r(x + cw)} ${r(y + rowH)} ${r(x + cw - rad)} ${r(y + rowH)} ` +
@@ -105,7 +113,7 @@ export const matrixStructurePlugin: StructureLayoutPlugin = {
           seed: fnv1aSeed(cell.topic.id),
         });
 
-        let itemY = headerNode.box.y + headerNode.box.height + 14;
+        let itemY = cursorY + cellPad + headerNode.box.height + 14;
         if (!cell.topic.collapsed) {
           for (const child of cell.topic.children) {
             const subBox = ctx.placeSubtree(
@@ -115,6 +123,11 @@ export const matrixStructurePlugin: StructureLayoutPlugin = {
               "right",
               child.structure ?? "indented",
             );
+            const item = ctx.nodes.get(child.id)!;
+            if (r(item.box.x) !== r(x + cellPad + 6) || r(item.box.y) !== r(itemY + (y - cursorY))) {
+              ctx.edges.push(createStandardEdge(headerNode, item, anchorForSide(headerNode, "bottom"),
+                anchorForSide(item, "top"), ctx, { forceKind: "elbow", verticalFirst: true }));
+            }
             itemY = subBox.y + subBox.height + 10;
             bounds = unionBox(bounds, subBox);
           }

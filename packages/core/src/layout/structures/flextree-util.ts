@@ -221,7 +221,7 @@ export function layoutHorizontalFlextree(
     const cNode = ctx.makeLayoutNode(t, x, y, side);
     ctx.nodes.set(t.id, cNode);
     placedNodes.set(t.id, cNode);
-    bounds = unionBox(bounds, cNode.box);
+    bounds = unionBox(bounds, { ...cNode.box, x, y });
 
     if (!opts?.skipEdges) {
       if (useSharedElbowBus) {

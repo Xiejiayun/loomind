@@ -44,6 +44,31 @@ function topic(page: Page, title: string) {
   return page.getByRole("application").getByRole("treeitem").filter({ hasText: title });
 }
 
+async function expectBranchConnectors(page: Page, attached: boolean) {
+  const pairs = attached ? [["Planning", "Research"], ["Research", "Delivery"]] : [["Research", "Delivery"]];
+  const paths = page.locator('[data-layer="tree-edges"] > path');
+  await expect(paths).toHaveCount(pairs.length, { timeout: 12_000 });
+  for (const [from, to] of pairs) {
+    await expect.poll(async () => {
+      const ends = await paths.evaluateAll((elements) => elements.map((element) => {
+        const path = element as SVGPathElement;
+        const length = path.getTotalLength();
+        const screenPoint = (distance: number) => {
+          const point = path.getPointAtLength(distance).matrixTransform(path.getScreenCTM()!);
+          return { x: point.x, y: point.y };
+        };
+        // A filled ribbon returns to its source; its tip is halfway around the outline.
+        return [screenPoint(0), screenPoint(path.getAttribute("fill") === "none" ? length : length / 2)];
+      }));
+      const boxes = await Promise.all([topic(page, from).boundingBox(), topic(page, to).boundingBox()]);
+      return ends.some((points) => points.every(({ x, y }, index) => {
+        const box = boxes[index];
+        return box && x >= box.x - 3 && x <= box.x + box.width + 3 && y >= box.y - 3 && y <= box.y + box.height + 3;
+      }));
+    }, { message: `SVG endpoints should meet ${from} and ${to}` }).toBe(true);
+  }
+}
+
 async function rename(page: Page, from: string, to: string) {
   await topic(page, from).dblclick();
   const field = page.locator(".ProseMirror[contenteditable=true]");
@@ -84,6 +109,67 @@ test("two independent editors see each other's unsaved changes and reopen the me
   const fresh = await reopen();
   await expect(topic(fresh, "Decision")).toBeVisible();
   await expect(topic(fresh, "Evidence")).toBeVisible();
+});
+
+test("blank-canvas dragging keeps the parent; only explicit detachment removes its connector", async ({ team: { author, reviewer, reopen } }) => {
+  const branch = topic(author, "Research");
+  const canvas = author.getByRole("application");
+  await topic(author, "Delivery").dragTo(branch);
+  await expect(topic(author, "Delivery")).toHaveAttribute("aria-level", "3");
+  await author.getByRole("button", { name: /^Zoom out/ }).click();
+  await branch.click();
+  const bounds = (await canvas.boundingBox())!;
+  const start = (await branch.boundingBox())!;
+  const grab = { x: 12, y: 10 };
+  const drop = { x: Math.round(bounds.x + bounds.width * 0.4), y: Math.round(bounds.y + bounds.height * 0.73) };
+  const atDrop = async () => {
+    const box = (await branch.boundingBox())!;
+    return Math.hypot(box.x + grab.x - drop.x, box.y + grab.y - drop.y);
+  };
+  const worldPosition = (page: Page) => topic(page, "Research").evaluate((card) => {
+    const matrix = new DOMMatrixReadOnly(card.parentElement!.style.transform);
+    return { x: matrix.e, y: matrix.f };
+  });
+
+  await author.mouse.move(start.x + grab.x, start.y + grab.y);
+  await author.mouse.down();
+  await author.mouse.move(drop.x, drop.y, { steps: 6 });
+  await expect.poll(atDrop).toBeLessThan(2);
+  await expectBranchConnectors(author, true);
+  await author.mouse.up();
+  await expect.poll(atDrop).toBeLessThan(2);
+  const placed = await worldPosition(author);
+  for (const editor of [reviewer, await reopen()]) {
+    await expect.poll(async () => {
+      const { x, y } = await worldPosition(editor);
+      return Math.hypot(x - placed.x, y - placed.y);
+    }, { timeout: 12_000 }).toBeLessThan(3);
+    await expectBranchConnectors(editor, true);
+  }
+
+  await branch.click({ button: "right" });
+  await author.getByRole("button", { name: "Convert to Floating Topic" }).click();
+  for (const editor of [author, reviewer]) {
+    await expect(topic(editor, "Research")).toHaveCount(1);
+    await expectBranchConnectors(editor, false);
+  }
+  const next = { x: Math.round(bounds.width * 0.60), y: Math.round(bounds.height * 0.69) };
+  await branch.dragTo(canvas, { sourcePosition: grab, targetPosition: next });
+  await expect.poll(async () => {
+    const box = (await branch.boundingBox())!;
+    return Math.hypot(box.x + grab.x - bounds.x - next.x, box.y + grab.y - bounds.y - next.y);
+  }).toBeLessThan(2);
+  await expectBranchConnectors(author, false);
+  await branch.dragTo(topic(author, "Planning"));
+  for (const editor of [author, reviewer]) {
+    await expect(topic(editor, "Delivery")).toHaveAttribute("aria-level", "3");
+    await expectBranchConnectors(editor, true);
+  }
+  await author.keyboard.down("Alt");
+  try { await topic(author, "Delivery").dragTo(topic(author, "Planning")); }
+  finally { await author.keyboard.up("Alt"); }
+  await expect(topic(author, "Delivery")).toHaveAttribute("aria-level", "3");
+  await expectBranchConnectors(author, true);
 });
 
 test("a late editor retries unacknowledged frames without another edit and syncs in both directions", async ({ team: { author, reviewer, mapApi, reopen } }) => {

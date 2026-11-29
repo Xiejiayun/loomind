@@ -8,10 +8,53 @@ import {
   LocalImmerSyncAdapter,
   richTextToPlainText,
   validateDocumentInvariants,
+  type MindmapCommand,
 } from "../src/index.js";
 import { LoroSyncAdapter } from "../src/store/loro-adapter.js";
 
 describe("LoroSyncAdapter (M4 CRDT collaborative sync)", () => {
+  it.each(["detach", "floating parent", "attached parent"])("keeps one copy of a repositioned branch after moving to %s", (target) => {
+    const leaf = createTopic("leaf", "Leaf");
+    const branch = createTopic("branch", "Branch", { children: [leaf], manualOffset: { dx: -60, dy: 90 } });
+    const parent = createTopic("parent", "Parent", { collapsed: true });
+    const root = createTopic("root", "Root", { children: [branch, parent] });
+    const sheet = createSheet("sheet", "Map", root, {
+      floatingTopics: [createTopic("float", "Float", { floatingPos: { x: 100, y: 200 } })],
+      relationships: [{ id: "link", fromId: leaf.id, toId: parent.id }],
+    });
+    const source = new LoroSyncAdapter(createDocument([sheet]));
+    const expected = new LocalImmerSyncAdapter(source.getDocument());
+    const peer = LoroSyncAdapter.fromSnapshot(source.exportSnapshot());
+    const sync = () => {
+      expect(validateDocumentInvariants(source.getDocument())).toEqual([]);
+      expect(source.getDocument()).toEqual(expected.getDocument());
+      expect(peer.importUpdates(source.exportUpdates(peer.getVersion()))).toBe(true);
+      expect(peer.getDocument()).toEqual(expected.getDocument());
+    };
+    const apply = (command: MindmapCommand) => {
+      source.applyCommand(command);
+      expected.applyCommand(command);
+      sync();
+    };
+    const ids = { sheetId: sheet.id, topicId: branch.id };
+    apply(target === "detach" ? { ...ids, type: "topic/detachToFloating", pos: { x: 270, y: 410 } }
+      : { ...ids, type: "topic/reparent", newParentId: target === "floating parent" ? "float" : parent.id });
+    source.undo(); expected.undo(); sync();
+    source.redo(); expected.redo(); sync();
+    apply({ ...ids, type: "topic/moveBy", dx: 30, dy: -10 });
+    if (target === "detach") {
+      expect(source.getDocument().sheets[0].floatingTopics.find((topic) => topic.id === branch.id)?.floatingPos).toEqual({ x: 300, y: 400 });
+    }
+    apply({ ...ids, type: "topic/reparent", newParentId: root.id, index: 0 });
+    const restored = source.getDocument().sheets[0];
+    expect(restored.rootTopic.children[0]).toMatchObject({ id: branch.id, children: [leaf] });
+    expect(restored.rootTopic.children[0].manualOffset).toBeUndefined();
+    expect(restored.relationships).toEqual(sheet.relationships);
+    apply({ ...ids, type: "topic/moveBy", dx: 50, dy: -70 });
+    expect(source.getDocument().sheets[0].rootTopic.children[0]).toMatchObject({ id: branch.id, manualOffset: { dx: 50, dy: -70 } });
+    expect(LoroSyncAdapter.fromSnapshot(source.exportSnapshot()).getDocument()).toEqual(expected.getDocument());
+  });
+
   it("replaces a generated tree without resurrecting removed topics in the canvas, peer or history", () => {
     const source = new LoroSyncAdapter(getTemplate("blank-organic").create());
     const before = source.getDocument();

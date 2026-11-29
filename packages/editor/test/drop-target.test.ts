@@ -86,7 +86,14 @@ describe("resolveDropTarget", () => {
       y: childBox.y + childBox.height / 2,
     });
     expect(res.dropTargetId).toBeNull();
-    expect(res.dropMode).toBe("floating");
+    expect(res.dropMode).toBe("position");
+  });
+
+  it("keeps the existing parent just outside a target card", () => {
+    const { sheet, layout } = buildLayout("logic");
+    const box = layout.nodes.get("b2")!.contentBox;
+    expect(resolveDropTarget(sheet, layout, "b3", { x: box.x - 1, y: box.y + box.height / 2 }))
+      .toEqual({ dropTargetId: null, dropMode: "position", indicatorSide: "around" });
   });
 
   it("always resolves root topic drop as child", () => {

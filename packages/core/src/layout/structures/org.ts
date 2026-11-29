@@ -85,7 +85,7 @@ export const orgStructurePlugin: StructureLayoutPlugin = {
       const cNode = ctx.makeLayoutNode(t, x, y, side);
       ctx.nodes.set(t.id, cNode);
       placed.set(t.id, cNode);
-      bounds = unionBox(bounds, cNode.box);
+      bounds = unionBox(bounds, { ...cNode.box, x, y });
       recordChild(pNode, cNode);
     });
 
