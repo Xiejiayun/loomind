@@ -18,7 +18,7 @@ npm install @loomind/core@daily
 npm install @loomind/editor@daily @loomind/core@daily react@^19 react-dom@^19
 ```
 
-`daily` 是北京时间每天构建的预发布标签，不覆盖稳定版 `latest`。三包锁定同一天的精确依赖版本；要可复现地升级，可指定已发布的完整版本并提交宿主 lockfile。工作流不会改动宿主项目，也不会自动升级已安装的依赖。首次授权和停发步骤见[发布说明](../packages/AGENTS.md)。
+`daily` 是预发布标签，不覆盖稳定版 `latest`。发布工作流计划在北京时间每天 08:00 启动，实际可安装时间取决于排队、构建和 npm 校验。三包锁定同一天的精确依赖版本；要可复现地升级，可指定已发布的完整版本并提交宿主 lockfile。工作流不会改动宿主项目，也不会自动升级已安装的依赖。首次授权和停发步骤见[发布说明](../packages/AGENTS.md)。
 
 ## 本地打包和安装
 

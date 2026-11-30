@@ -36,7 +36,7 @@
 
 ### 定时、重试与停发
 
-- 每日 UTC 01:17（北京时间 09:17；GitHub 可能延迟），即使代码未变也发布 `<基础版本>-daily.YYYYMMDD` 到 `daily`，不改 `latest`。日期取工作流首次创建时间的上海日期，而非重跑时间。安装 `@daily` 不会自动更改其他项目的 lockfile。
+- 每日 UTC 00:00（北京时间 08:00）触发工作流，GitHub 排队可能延迟。即使代码未变也发布 `<基础版本>-daily.YYYYMMDD` 到 `daily`，不改 `latest`。日期取工作流首次创建时间的上海日期，而非重跑时间。安装 `@daily` 不会自动更改其他项目的 lockfile。
 - 公开仓库连续 60 天没有仓库活动时，GitHub 会自动禁用定时工作流。检查 Actions 的运行历史，必要时在该工作流页点 **Enable workflow** 后手动运行 `publish`；不会补发错过的日期。参见 [GitHub schedule](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)。
 - 只有每日发布 job 能获取 GitHub OIDC 凭据；它不安装项目依赖或重打包。先检查所有包，再依次发布；每个包为 npm 扫描与 registry 可见性预留 20 分钟，核对 SHA-512、精确内部依赖、`daily` 和 npm provenance 记录。超时先查询公开版本和扫描状态，不要盲目重复上传。失败时优先在**原运行**选择 **Re-run failed jobs** 使用相同 artifact；同一天不覆盖不同内容，不将标签退回旧版本。不匹配时查看原 artifact 和 npm 记录，不要删除版本后重发。
 - 将 `NPM_DAILY_ENABLED` 设为 `false` 可暂停之后的定时发布；要紧急停发，还应取消正在运行的 job，并在 npm 移除各包的 trusted publisher。已发布版本不会被自动删除；受影响宿主应固定到上一个已验证的精确版本。修复后先手动验证，再恢复定时开关。
