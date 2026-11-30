@@ -114,14 +114,16 @@ Maintainers: see the [npm release runbook](packages/AGENTS.md) for initial autho
 ## Getting Started
 
 ### Prerequisites
-- Node.js >= 22.12
-- pnpm >= 9
+- Node.js 22.13+ within major 22 (CI baseline; `.nvmrc` selects 22), or major 24 / 26.
+- pnpm **12.21.0**, matching `packageManager` and the workflows.
+
+The PDF dependency requires Node 22.13 or later. CI and deployment use Node 22; the npm release workflow keeps Node 24.22.3 for its publishing CLI. Node 26 is also supported for local development. See [the engineering validation record](docs/ENGINEERING_VALIDATION.md) for tested versions and build commands.
 
 ### Local Development
 
 ```bash
-# Install dependencies
-pnpm install
+# Install the locked dependencies with pnpm 12.21.0
+pnpm install --frozen-lockfile
 
 # Initialize the local (not remote) D1 database
 pnpm --filter @mindmap/web run db:local

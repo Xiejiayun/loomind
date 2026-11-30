@@ -43,15 +43,15 @@ jobs:
         run: pnpm test
 
       - name: Build
-        run: pnpm build
+        run: pnpm run build:ci
 
       - name: Install test browsers
         run: pnpm exec playwright install --with-deps chromium webkit
 
       - name: Verify installable packages
         run: |
-          node --test scripts/npm-release.test.mjs
-          pnpm run test:packages
+          node --test scripts/build-ci.test.mjs scripts/npm-release.test.mjs
+          node scripts/test-packages.mjs
 
       - name: Verify mobile browser flows
         run: pnpm test:mobile
