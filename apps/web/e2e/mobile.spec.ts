@@ -165,9 +165,21 @@ test("old Library links open Personal; Shared contains direct shares and joined 
 });
 
 async function centerOf(row: Locator) {
+  await row.hover({ trial: true });
   const bounds = await row.boundingBox();
   if (!bounds) throw new Error("Workspace row is not visible");
   return { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 };
+}
+
+async function touchDragRow(source: Locator, target: Locator) {
+  const start = await centerOf(source);
+  const end = await centerOf(target);
+  const touches = [{ identifier: 1, clientX: start.x, clientY: start.y }];
+  const moved = [{ identifier: 1, clientX: end.x, clientY: end.y }];
+  await source.dispatchEvent("touchstart", { touches, changedTouches: touches });
+  await expect(source).toHaveCSS("cursor", "grabbing");
+  await source.dispatchEvent("touchmove", { touches: moved, changedTouches: moved });
+  await source.dispatchEvent("touchend", { touches: [], changedTouches: moved });
 }
 
 test("dragging a workspace row moves its expanded contents without navigating", async ({ page }) => {
@@ -188,12 +200,14 @@ test("dragging a workspace row moves its expanded contents without navigating", 
   const names = roots.locator(".lm-space-name");
   const row = (name: string) => sidebar.getByRole("button", { name: `Toggle mind maps in ${name}` });
   const moveWorkOver = async (target: string) => {
+    await expect(row("Work")).toHaveAttribute("data-sortable", "true");
     const start = await centerOf(row("Work"));
     const end = await centerOf(row(target));
     await page.mouse.move(start.x, start.y);
     await page.mouse.down();
     await page.mouse.move(end.x, end.y, { steps: 12 });
     await expect(sidebar.locator(".is-dragging").getByRole("link", { name: map.title })).toBeVisible();
+    await expect(sidebar.locator(".is-drop-target > .lm-space-row .lm-space-name")).toHaveText(target);
   };
 
   await expect(sidebar.getByRole("button", { name: "Reorder workspaces" })).toHaveCount(0);
@@ -222,9 +236,11 @@ test("sidebar row order can be retried and saved from a phone without changing o
   const work = crypto.randomUUID();
   let account = "first";
   const joined = ["Design", "Research"].map((name) => ({ id: crypto.randomUUID(), name, role: "viewer", createdAt: "" }));
+  const notes = { id: crypto.randomUUID(), title: "Research notes", workspaceId: joined[1].id, access: "viewer", updatedAt: "" };
   const orders = new Map<string, string[]>();
   let failNextSave = true;
   await page.route("**/api/auth/session", (route) => route.fulfill({ json: { user: { id: account, email: `${account}@example.test` }, expiresAt: null } }));
+  await page.route("**/api/mindmaps", (route) => route.fulfill({ json: [notes] }));
   await page.route("**/api/workspaces", (route) => route.fulfill({ json: [{ id: work, name: "Work", role: "owner", createdAt: "" }, ...joined] }));
   await page.route("**/api/workspaces/order", (route) => {
     expect(route.request().headers()["x-loomind-owner"]).toBe(account);
@@ -243,21 +259,18 @@ test("sidebar row order can be retried and saved from a phone without changing o
   await open();
   await expect(names).toHaveText(["Personal", "Shared", "Work"]);
   await expectTouchTarget(shared);
+  await shared.tap();
+  await row("Research").tap();
   await shared.press("Alt+ArrowUp");
   await expect(sidebar.getByRole("alert")).toHaveText("Could not save order");
   await expect(names).toHaveText(["Personal", "Shared", "Work"]);
 
-  const start = await centerOf(shared);
-  const end = await centerOf(row("Personal"));
-  const touches = [{ identifier: 1, clientX: start.x, clientY: start.y }];
-  const moved = [{ identifier: 1, clientX: end.x, clientY: end.y }];
-  await shared.dispatchEvent("touchstart", { touches, changedTouches: touches });
-  await expect(sidebar.locator(".is-dragging > .lm-space-row .lm-space-name")).toHaveText("Shared");
-  await shared.dispatchEvent("touchmove", { touches: moved, changedTouches: moved });
-  await shared.dispatchEvent("touchend", { touches: [], changedTouches: moved });
+  await touchDragRow(shared, row("Personal"));
   await expect(sidebar.getByRole("alert")).toHaveCount(0);
   await expect(names).toHaveText(["Shared", "Personal", "Work"]);
-  await shared.tap();
+  await expect(sidebar.locator(".lm-space-list > .lm-space-group").first().getByRole("link", { name: notes.title })).toBeVisible();
+  await touchDragRow(row("Research"), row("Personal"));
+  await expect(sidebar.locator(".lm-space-maps .lm-space-name")).toHaveText(["Design", "Research"]);
   await row("Research").press("Alt+ArrowUp");
   await expect(row("Research")).toBeFocused();
   await expect.poll(() => orders.get(account)).toEqual(["shared", "personal", work, joined[1].id, joined[0].id]);
@@ -266,6 +279,8 @@ test("sidebar row order can be retried and saved from a phone without changing o
   await expect(names).toHaveText(["Shared", "Personal", "Work"]);
   await sidebar.getByRole("button", { name: "Toggle mind maps in Shared" }).tap();
   await expect(sidebar.locator(".lm-space-maps .lm-space-name")).toHaveText(["Research", "Design"]);
+  await touchDragRow(row("Design"), row("Research"));
+  await expect.poll(() => orders.get(account)).toEqual(["shared", "personal", work, joined[0].id, joined[1].id]);
   account = "second";
   await page.reload();
   await open();

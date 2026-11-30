@@ -1358,6 +1358,7 @@
   flex-direction: column;
   gap: 2px;
 }
+.lm-space-children { display: contents; }
 .lm-space-group {
   display: flex;
   flex-direction: column;
@@ -1375,6 +1376,7 @@
   box-shadow: 0 0 0 1px var(--lm-accent-border);
 }
 .lm-space-group.is-dragging > .lm-space-row .lm-space-item { cursor: grabbing; }
+.lm-space-group.is-drop-target > .lm-space-row { box-shadow: inset 0 0 0 1px var(--lm-accent-border); }
 .lm-space-row {
   display: flex;
   align-items: center;

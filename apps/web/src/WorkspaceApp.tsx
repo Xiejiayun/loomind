@@ -234,14 +234,15 @@ export function WorkspaceApp({ route, session, changeSession, theme, toggleTheme
   }
 
   async function reorderWorkspaces(next: string[]) {
-    if (!workspaceOrder || savingOrder) return;
+    if (!workspaceOrder || savingOrder) return false;
     setSavingOrder(true);
     setOrderError("");
     setWorkspaceOrder(next);
-    try { setWorkspaceOrder(await saveWorkspaceOrder(owner, next)); }
+    try { setWorkspaceOrder(await saveWorkspaceOrder(owner, next)); return true; }
     catch (reason) {
       setWorkspaceOrder(workspaceOrder);
       setOrderError(errorText(reason, t.workspace.orderFailed));
+      return false;
     } finally { setSavingOrder(false); }
   }
 

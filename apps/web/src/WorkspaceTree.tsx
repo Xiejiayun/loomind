@@ -1,5 +1,5 @@
-import { useEffect, useState, type ReactNode } from "react";
-import { DndContext, MouseSensor, pointerWithin, TouchSensor, useSensor, useSensors, type UniqueIdentifier } from "@dnd-kit/core";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { DndContext, MouseSensor, pointerWithin, TouchSensor, useDndContext, useDndMonitor, useSensor, useSensors, type UniqueIdentifier } from "@dnd-kit/core";
 import { arrayMove, SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { ChevronRight, GitBranch, Layers, Share2, Users } from "lucide-react";
 import { useI18n } from "./i18n.js";
@@ -10,7 +10,7 @@ const MAP_LIMIT = 10;
 
 export function WorkspaceTree({ groups, selected, mapId, onNavigate, onShare, onReorder }: {
   groups: WorkspaceGroup[]; selected: WorkspaceGroup | undefined; mapId: string | null;
-  onNavigate: () => void; onShare: (space: WorkspaceSummary) => void; onReorder?: (order: string[]) => void;
+  onNavigate: () => void; onShare: (space: WorkspaceSummary) => void; onReorder?: (order: string[]) => Promise<boolean>;
 }) {
   const { t } = useI18n();
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
@@ -25,31 +25,57 @@ export function WorkspaceTree({ groups, selected, mapId, onNavigate, onShare, on
 
   function renderList(siblings: WorkspaceGroup[]): ReactNode {
     if (!siblings.length) return null;
-    function move(source: UniqueIdentifier, target: UniqueIdentifier) {
+    async function move(source: UniqueIdentifier, target: UniqueIdentifier) {
       const from = siblings.findIndex((group) => group.id === source);
       const to = siblings.findIndex((group) => group.id === target);
       if (!onReorder || from < 0 || to < 0 || from === to) return;
       const sorted = arrayMove(siblings, from, to);
       const order = siblings === groups ? [...sorted, ...groups.flatMap((group) => group.children)] : [...groups, ...sorted];
-      onReorder(order.map((group) => group.id));
-      setAnnouncement(t.workspace.orderPosition(siblings[from].name, to + 1, siblings.length));
+      setAnnouncement("");
+      if (await onReorder(order.map((group) => group.id))) {
+        setAnnouncement(t.workspace.orderPosition(siblings[from].name, to + 1, siblings.length));
+      }
     }
-    return <DndContext sensors={sensors} collisionDetection={pointerWithin}
-      onDragEnd={({ active, over }) => { if (over) move(active.id, over.id); }}>
-      <SortableContext items={siblings} strategy={verticalListSortingStrategy}>
+    return <DndContext sensors={sensors} collisionDetection={pointerWithin}>
+      <WorkspaceDropList groups={siblings} nested={siblings !== groups} onMove={move}>
         {siblings.map((group, index) => <WorkspaceBranch key={group.id} group={group} current={group.id === selectedId}
           open={!!expanded[group.id]} mapId={mapId} onNavigate={onNavigate} onShare={onShare}
           onToggle={() => setExpanded((prev) => ({ ...prev, [group.id]: !prev[group.id] }))}
           onStep={onReorder && siblings.length > 1 ? (offset) => {
             const target = siblings[index + offset];
-            if (target) move(group.id, target.id);
+            if (target) void move(group.id, target.id);
           } : undefined}>
           {expanded[group.id] && renderList(group.children)}
         </WorkspaceBranch>)}
-      </SortableContext>
+      </WorkspaceDropList>
     </DndContext>;
   }
-  return <div className="lm-space-list">{renderList(groups)}<span className="lm-sr-only" role="status">{announcement}</span></div>;
+  return <>{renderList(groups)}<span className="lm-sr-only" role="status">{announcement}</span></>;
+}
+
+function WorkspaceDropList({ groups, nested, onMove, children }: {
+  groups: WorkspaceGroup[]; nested: boolean; onMove: (source: UniqueIdentifier, target: UniqueIdentifier) => void; children: ReactNode;
+}) {
+  const { active, droppableRects } = useDndContext();
+  const releasedOver = useRef<UniqueIdentifier | null>(null);
+  useDndMonitor({
+    onDragStart() { releasedOver.current = null; },
+    onDragEnd({ active }) { if (releasedOver.current !== null) onMove(active.id, releasedOver.current); },
+  });
+  // A fast release can precede the last drag-over render. Use the actual release point and the unshifted sibling slots.
+  function captureRelease(point: { clientX: number; clientY: number } | undefined) {
+    if (!active || !point) return;
+    for (const [id, rect] of droppableRects) {
+      if (point.clientX >= rect.left && point.clientX <= rect.right && point.clientY >= rect.top && point.clientY <= rect.bottom) {
+        releasedOver.current = id;
+        break;
+      }
+    }
+  }
+  return <SortableContext items={groups} strategy={verticalListSortingStrategy}>
+    <div className={nested ? "lm-space-children" : "lm-space-list"} onMouseUpCapture={captureRelease}
+      onTouchEndCapture={(event) => captureRelease(event.changedTouches[0])}>{children}</div>
+  </SortableContext>;
 }
 
 function WorkspaceBranch({ group, current, open, mapId, onToggle, onNavigate, onShare, onStep, children }: {
@@ -58,7 +84,7 @@ function WorkspaceBranch({ group, current, open, mapId, onToggle, onNavigate, on
 }) {
   const { t } = useI18n();
   const { id, name, maps, workspace } = group;
-  const { setNodeRef, setActivatorNodeRef, listeners, transform, transition, isDragging } = useSortable({ id, disabled: !onStep });
+  const { setNodeRef, setActivatorNodeRef, listeners, transform, transition, isDragging, isOver } = useSortable({ id, disabled: !onStep });
   const count = maps.length + group.children.length;
   const visible = maps.slice(0, MAP_LIMIT);
   if (current && mapId && maps.length > MAP_LIMIT && !visible.some((map) => map.id === mapId)) {
@@ -66,7 +92,7 @@ function WorkspaceBranch({ group, current, open, mapId, onToggle, onNavigate, on
     if (active) visible[MAP_LIMIT - 1] = active;
   }
   const hint = onStep ? t.workspace.orderHint : undefined;
-  return <div ref={setNodeRef} className={`lm-space-group${isDragging ? " is-dragging" : ""}`}
+  return <div ref={setNodeRef} className={`lm-space-group${isDragging ? " is-dragging" : isOver ? " is-drop-target" : ""}`}
     style={{ transform: transform ? `translateY(${transform.y}px)` : undefined, transition }}>
     <div className={`lm-space-row ${current ? "is-selected" : ""}`}>
       <button ref={setActivatorNodeRef} {...listeners} type="button" className="lm-space-item" data-sortable={onStep ? true : undefined}
