@@ -1177,13 +1177,28 @@
   50% { transform: translate(22px, -6px); }
 }
 
+.lm-showcase.is-paused *,
+.lm-showcase.is-paused *::before,
+.lm-showcase.is-paused *::after {
+  animation-play-state: paused !important;
+}
+/* A direct layout choice is immediately readable, even while its timeline is paused. */
+.lm-showcase .is-manual-selection * {
+  animation: none !important;
+  transition: none !important;
+}
+.lm-showcase .is-manual-selection .lm-morph-draw { stroke-dashoffset: 0; }
 @media (prefers-reduced-motion: reduce) {
-  .lm-loom-target-ring,
-  .lm-drift-a,
-  .lm-drift-b,
-  .lm-drift-c {
+  .lm-showcase *,
+  .lm-showcase *::before,
+  .lm-showcase *::after,
+  .lm-feat-visual,
+  .lm-feat-visual * {
     animation: none !important;
+    transition: none !important;
   }
+  .lm-morph-draw { stroke-dashoffset: 0; }
+  .lm-showcase .lm-beam-path { display: none; }
 }
 .lm-closing { display: flex; align-items: center; justify-content: space-between; gap: 24px; padding-block: 64px 76px; }
 .lm-closing h2 {

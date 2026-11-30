@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Check,
   CheckCircle2,
@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { useI18n } from "./i18n.js";
 import { LoomindMark } from "./ui.js";
+import { usePageVisible, usePauseAnimations, usePlaybackTime, useReducedMotion } from "./showcase-playback.js";
 
 type SceneId = "weave" | "dialogue" | "morph";
 type PillarKey = "lt" | "lb" | "rt" | "rb";
@@ -45,23 +46,40 @@ function useCompactShowcase() {
 export function LandingShowcase() {
   const { t } = useI18n();
   const compact = useCompactShowcase();
+  const reducedMotion = useReducedMotion();
+  const visible = usePageVisible();
+  const root = useRef<HTMLElement>(null);
   const [activeScene, setActiveScene] = useState<SceneId>("weave");
-  const [isPlaying, setIsPlaying] = useState(true);
+  const [isPlaying, setIsPlaying] = useState(() => !reducedMotion);
+  const [hasStarted, setHasStarted] = useState(() => !reducedMotion);
   const [cycleKey, setCycleKey] = useState(0);
 
   const sc = t.landing.showcase;
   const activeTab = sc.tabs.find((tab) => tab.id === activeScene) ?? sc.tabs[0];
   const duration = SCENE_DURATIONS[activeScene];
+  const sceneKey = `${activeScene}-${cycleKey}-${sc.weave.prompt}`;
+  const staticPreview = reducedMotion && !hasStarted;
+  const playing = isPlaying && visible && !staticPreview;
+  const charStep = Math.max(22, Math.min(40, Math.floor(1550 / Math.max(1, sc.weave.prompt.length))));
+  const milestones = useMemo(() => [...new Set([
+    ...(activeScene === "weave" ? [1950, 2500, 3800, ...Array.from({ length: sc.weave.prompt.length }, (_, i) => (i + 1) * charStep)]
+      : activeScene === "dialogue" ? [850, 1800, 3000, 4200, 5350] : [2500, 5000, 7500, 10000]),
+    duration,
+  ])].filter((time) => time <= duration).sort((a, b) => a - b), [activeScene, charStep, duration, sc.weave.prompt.length]);
+  const elapsed = usePlaybackTime(sceneKey, milestones, playing);
+  const sceneTime = staticPreview ? duration - 1 : elapsed;
+  usePauseAnimations(root, playing, sceneKey);
 
   useEffect(() => {
-    if (!isPlaying) return;
-    const timer = window.setTimeout(() => {
-      const idx = SCENE_ORDER.indexOf(activeScene);
-      setActiveScene(SCENE_ORDER[(idx + 1) % SCENE_ORDER.length]);
-      setCycleKey((k) => k + 1);
-    }, duration);
-    return () => window.clearTimeout(timer);
-  }, [activeScene, isPlaying, duration, cycleKey]);
+    if (reducedMotion) { setIsPlaying(false); setHasStarted(false); }
+  }, [reducedMotion]);
+
+  useEffect(() => {
+    if (!playing || elapsed < duration) return;
+    const idx = SCENE_ORDER.indexOf(activeScene);
+    setActiveScene(SCENE_ORDER[(idx + 1) % SCENE_ORDER.length]);
+    setCycleKey((k) => k + 1);
+  }, [activeScene, playing, duration, elapsed]);
 
   const selectScene = (id: SceneId) => {
     setActiveScene(id);
@@ -69,6 +87,7 @@ export function LandingShowcase() {
   };
 
   const replayScene = () => {
+    setHasStarted(true);
     setCycleKey((k) => k + 1);
   };
 
@@ -77,7 +96,9 @@ export function LandingShowcase() {
   };
 
   return (
-    <section className="lm-showcase lm-preview-wide" aria-label={sc.ariaLabel}>
+    <section ref={root} className={`lm-showcase lm-preview-wide ${playing ? "" : "is-paused"}`}
+      data-scene={activeScene} data-playing={playing} data-scene-time={sceneTime}
+      data-reduced-motion={reducedMotion} aria-label={sc.ariaLabel}>
       <div className="lm-showcase-bar">
         <div className="lm-showcase-bar-left">
           <LoomindMark size={17} />
@@ -102,9 +123,9 @@ export function LandingShowcase() {
               >
                 <span className="lm-showcase-tab-num">{tab.num}</span>
                 <span>{tab.label}</span>
-                {isSelected && isPlaying && (
+                {isSelected && !staticPreview && (
                   <span
-                    key={`${activeScene}-${cycleKey}`}
+                    key={sceneKey}
                     className="lm-showcase-tab-progress"
                     style={{ animationDuration: `${duration}ms` }}
                     aria-hidden="true"
@@ -119,7 +140,10 @@ export function LandingShowcase() {
           <button
             type="button"
             className="lm-showcase-ctrl-btn"
-            onClick={() => setIsPlaying((p) => !p)}
+            onClick={() => {
+              if (!isPlaying && !hasStarted) { setHasStarted(true); setCycleKey((k) => k + 1); }
+              setIsPlaying((p) => !p);
+            }}
             aria-label={isPlaying ? sc.pauseLabel : sc.playLabel}
             title={isPlaying ? sc.pauseLabel : sc.playLabel}
           >
@@ -141,23 +165,26 @@ export function LandingShowcase() {
         <div className="lm-showcase-spotlight" aria-hidden="true" />
         {activeScene === "weave" && (
           <IdeasToMapScene
-            key={`weave-${cycleKey}`}
+            key={sceneKey}
             compact={compact}
+            elapsed={sceneTime}
+            charStep={charStep}
             onUserInteract={pauseAutoAdvance}
           />
         )}
         {activeScene === "dialogue" && (
           <DialogueStreamScene
-            key={`dialogue-${cycleKey}`}
+            key={sceneKey}
             compact={compact}
+            elapsed={sceneTime}
             onUserInteract={pauseAutoAdvance}
           />
         )}
         {activeScene === "morph" && (
           <StructureMorphScene
-            key={`morph-${cycleKey}`}
+            key={sceneKey}
             compact={compact}
-            isPlaying={isPlaying}
+            elapsed={sceneTime}
             onUserInteract={pauseAutoAdvance}
           />
         )}
@@ -202,45 +229,22 @@ function hBezier(x1: number, y1: number, x2: number, y2: number) {
 
 function IdeasToMapScene({
   compact,
+  elapsed,
+  charStep,
   onUserInteract,
 }: {
   compact: boolean;
+  elapsed: number;
+  charStep: number;
   onUserInteract: () => void;
 }) {
   const { t } = useI18n();
   const data = t.landing.showcase.weave;
   // phase: 0 = scattered + typing, 1 = submit + center crystallize, 2 = weaving threads + flying ideas, 3 = woven calm + pulses
-  const [phase, setPhase] = useState<0 | 1 | 2 | 3>(0);
-  const [typedLen, setTypedLen] = useState(0);
+  const phase = elapsed >= 3800 ? 3 : elapsed >= 2500 ? 2 : elapsed >= 1950 ? 1 : 0;
+  const typedLen = Math.min(data.prompt.length, Math.floor(elapsed / charStep));
   const [hoveredPillar, setHoveredPillar] = useState<PillarKey | null>(null);
   const [hoveredIdea, setHoveredIdea] = useState<string | null>(null);
-
-  useEffect(() => {
-    setPhase(0);
-    setTypedLen(0);
-
-    const charStep = Math.max(22, Math.min(40, Math.floor(1550 / Math.max(1, data.prompt.length))));
-    const typeInterval = window.setInterval(() => {
-      setTypedLen((prev) => {
-        if (prev >= data.prompt.length) {
-          window.clearInterval(typeInterval);
-          return prev;
-        }
-        return prev + 1;
-      });
-    }, charStep);
-
-    const t1 = window.setTimeout(() => setPhase(1), 1950);
-    const t2 = window.setTimeout(() => setPhase(2), 2500);
-    const t3 = window.setTimeout(() => setPhase(3), 3800);
-
-    return () => {
-      window.clearInterval(typeInterval);
-      window.clearTimeout(t1);
-      window.clearTimeout(t2);
-      window.clearTimeout(t3);
-    };
-  }, [data.prompt]);
 
   const activePillar: PillarKey | null =
     hoveredPillar ??
@@ -541,28 +545,18 @@ const DLG_LEAF_OFFSETS = [-30, 30];
 
 function DialogueStreamScene({
   compact,
+  elapsed,
   onUserInteract,
 }: {
   compact: boolean;
+  elapsed: number;
   onUserInteract: () => void;
 }) {
   const { t } = useI18n();
   const data = t.landing.showcase.dialogue;
   // step 0: user prompt, 1: root + thinking, 2: branch 1 + ai text, 3: branch 2, 4: branch 3, 5: mutation card + inline task check
-  const [step, setStep] = useState(0);
+  const step = [850, 1800, 3000, 4200, 5350].filter((time) => elapsed >= time).length;
   const [selectedBranch, setSelectedBranch] = useState<number | null>(null);
-
-  useEffect(() => {
-    setStep(0);
-    const timers = [
-      window.setTimeout(() => setStep(1), 850),
-      window.setTimeout(() => setStep(2), 1800),
-      window.setTimeout(() => setStep(3), 3000),
-      window.setTimeout(() => setStep(4), 4200),
-      window.setTimeout(() => setStep(5), 5350),
-    ];
-    return () => timers.forEach((id) => window.clearTimeout(id));
-  }, []);
 
   const activeBranchIdx = selectedBranch ?? (step >= 5 ? 1 : null);
   const activeBranch = activeBranchIdx !== null ? data.branches[activeBranchIdx] : null;
@@ -1023,31 +1017,25 @@ const LAYOUT_ICONS: Record<MorphLayoutId, typeof Network> = {
 
 function StructureMorphScene({
   compact,
-  isPlaying,
+  elapsed,
   onUserInteract,
 }: {
   compact: boolean;
-  isPlaying: boolean;
+  elapsed: number;
   onUserInteract: () => void;
 }) {
   const { t } = useI18n();
   const data = t.landing.showcase.morph;
-  const [layout, setLayout] = useState<MorphLayoutId>("mindmap");
-  const [manualLock, setManualLock] = useState(false);
-
-  useEffect(() => {
-    if (!isPlaying || manualLock) return;
-    const interval = window.setInterval(() => {
-      setLayout((cur) => MORPH_ORDER[(MORPH_ORDER.indexOf(cur) + 1) % MORPH_ORDER.length]);
-    }, 2500);
-    return () => window.clearInterval(interval);
-  }, [isPlaying, manualLock]);
+  const step = Math.floor(elapsed / 2500);
+  const [manual, setManual] = useState<{ layout: MorphLayoutId; step: number }>();
+  const layout = MORPH_ORDER[((manual ? MORPH_ORDER.indexOf(manual.layout) + step - manual.step : step) % MORPH_ORDER.length)];
+  const manualClass = manual?.step === step ? "is-manual-selection" : "";
 
   const coords = MORPH_LAYOUTS[layout];
 
   if (compact) {
     return (
-      <div className="lm-scene lm-m-scene lm-m-morph">
+      <div className={`lm-scene lm-m-scene lm-m-morph ${manualClass}`}>
         <div key={layout} className={`lm-m-morph-stage is-${layout} is-entered`}>
           <div className="lm-m-morph-root">
             <div className="lm-m-root-pill is-active">
@@ -1086,8 +1074,7 @@ function StructureMorphScene({
                 aria-pressed={active}
                 onClick={() => {
                   onUserInteract();
-                  setManualLock(true);
-                  setLayout(id);
+                  setManual({ layout: id, step });
                 }}
               >
                 <Icon size={12} />
@@ -1101,7 +1088,7 @@ function StructureMorphScene({
   }
 
   return (
-    <div className="lm-scene lm-scene-morph">
+    <div className={`lm-scene lm-scene-morph ${manualClass}`}>
       <div className="lm-stage-aspect">
         <svg
           className="lm-scene-svg"
@@ -1170,8 +1157,7 @@ function StructureMorphScene({
                 aria-pressed={active}
                 onClick={() => {
                   onUserInteract();
-                  setManualLock(true);
-                  setLayout(id);
+                  setManual({ layout: id, step });
                 }}
               >
                 <Icon size={12} />
@@ -1193,11 +1179,14 @@ function StructureMorphScene({
 export function FeatureCardVisual({ index }: { index: number }) {
   const { t } = useI18n();
   const v = t.landing.showcase.featureVisuals;
+  const root = useRef<HTMLDivElement>(null);
+  const visible = usePageVisible();
+  usePauseAnimations(root, visible, `feature-${index}`);
 
   if (index === 0) {
     // 01: Quiet dialogue -> live branching mindmap
     return (
-      <div className="lm-feat-visual" aria-hidden="true">
+      <div ref={root} className="lm-feat-visual" aria-hidden="true">
         <svg viewBox="0 0 320 96" className="lm-feat-svg">
           {/* Mini chat bubble lines on left */}
           <rect x="14" y="18" width="94" height="60" rx="8" className="lm-fv-card" />
@@ -1229,7 +1218,7 @@ export function FeatureCardVisual({ index }: { index: number }) {
   if (index === 1) {
     // 02: Markdown outline -> clean hierarchy
     return (
-      <div className="lm-feat-visual" aria-hidden="true">
+      <div ref={root} className="lm-feat-visual" aria-hidden="true">
         <svg viewBox="0 0 320 96" className="lm-feat-svg">
           {/* Left: Markdown outline syntax */}
           <rect x="14" y="16" width="108" height="64" rx="8" className="lm-fv-card" />
@@ -1258,7 +1247,7 @@ export function FeatureCardVisual({ index }: { index: number }) {
 
   // 03: Cloud sync + live collaborator cursors
   return (
-    <div className="lm-feat-visual" aria-hidden="true">
+    <div ref={root} className="lm-feat-visual" aria-hidden="true">
       <svg viewBox="0 0 320 96" className="lm-feat-svg">
         {/* Mini synced workspace map */}
         <path d="M 102 48 C 128 48, 130 28, 158 28" pathLength={1} className="lm-fv-edge" />
