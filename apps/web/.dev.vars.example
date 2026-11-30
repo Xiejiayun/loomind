@@ -3,6 +3,8 @@ GOOGLE_CLIENT_ID=
 TURNSTILE_SITE_KEY=
 TURNSTILE_SECRET=
 SESSION_SECRET=
+# Only needed for real Pro generation; Free never calls Tavily.
+TAVILY_API_KEY=
 PRO_LLM_BASE_URL=
 PRO_LLM_API_KEY=
 PRO_LLM_MODEL=gpt-6.2-sol

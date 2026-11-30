@@ -97,7 +97,8 @@ const zh = {
       restyle: { label: "智能排版", prompt: "根据主题内容智能推荐最适合的结构与配色" },
     },
     multiContext: (title: string, count: number) => `${title} 等 ${count} 个节点`,
-    pending: "正在分析并更新导图…",
+    pending: "正在等待结果…",
+    searchHint: "Pro 会先用 Tavily 搜索你的问题；未输入问题时，节点快捷操作只搜索该节点的标题。",
     canvasUpdated: (summary: string) => `画布已更新 · ${summary}`,
     generatedFull: (text: string) =>
       `已围绕「${text}」生成结构化导图。你可以选中任意节点继续追问，或让我拆解任务、补充备注。`,
@@ -138,6 +139,7 @@ const zh = {
     errorSummary: (steps: number) => `执行异常 · 已完成 ${steps} 步`,
     phaseLabels: {
       analyze: "分析",
+      search: "搜索",
       plan: "规划",
       execute: "执行",
       verify: "校验",
@@ -514,7 +516,8 @@ const en: typeof zh = {
       restyle: { label: "Restyle", prompt: "Recommend the best layout and palette for this topic" },
     },
     multiContext: (title: string, count: number) => `${title} +${count - 1} more`,
-    pending: "Analyzing and updating map…",
+    pending: "Waiting for results…",
+    searchHint: "Pro searches Tavily before answering. It sends your question, or just the topic title for a shortcut without a question.",
     canvasUpdated: (summary: string) => `Canvas updated · ${summary}`,
     generatedFull: (text: string) =>
       `Generated a structured mind map for "${text}". Select any node to ask follow-ups, break down tasks, or add notes.`,
@@ -556,6 +559,7 @@ const en: typeof zh = {
     errorSummary: (steps: number) => `Failed · ${steps} ${steps === 1 ? "step" : "steps"} completed`,
     phaseLabels: {
       analyze: "Analyze",
+      search: "Search",
       plan: "Plan",
       execute: "Execute",
       verify: "Verify",

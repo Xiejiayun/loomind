@@ -16,6 +16,7 @@
 | **R6** | **每日调用配额阈值** | `AI_FREE_DAILY_LIMIT`、`AI_PRO_DAILY_LIMIT` | 控制单 IP 免费体验次数与单登录用户付费调用次数 | 代码默认 `10`（免费） / `100`（付费） | 可选（已有默认值） |
 | **R7** | **生产关闭 Mock 开关** | `AI_ALLOW_MOCK`（Worker Var） | 控制缺失上游凭据时是否允许降级为 Mock | 不自动启用；仅本地演示或测试按需设为 `true` | **生产保持 `false`** |
 | **R8** | **线上 D1 执行 `0005` 迁移** | `apps/web/migrations/0005_ai_usage.sql` | 创建 `ai_usage_daily` 每日配额限流表 | 本地与单测自动执行；生产发布工作流会自动 apply | **生产必执行** |
+| **R9** | **Tavily 搜索密钥** | `TAVILY_API_KEY`（Worker Secret） | 真实 Pro 在调用模型前搜索一次 | Free 与 Mock 不搜索；真实 Pro 缺少密钥时不调用模型 | **仅真实 Pro 必填** |
 
 ---
 
@@ -30,6 +31,7 @@
 PRO_LLM_BASE_URL=https://你的代理域名/v1
 PRO_LLM_API_KEY=sk-你的真实密钥
 PRO_LLM_MODEL=你的模型ID
+TAVILY_API_KEY=你的开发环境搜索密钥
 
 # 可选：自定义免费体验模型与限流
 AI_FREE_MODEL=@cf/google/gemma-4-26b-a4b-it
@@ -43,7 +45,7 @@ AI_ALLOW_MOCK=false
 执行本地 D1 迁移后启动开发服务器：
 ```bash
 pnpm --filter @mindmap/web run db:local
-pnpm dev
+pnpm --filter @mindmap/web run dev:pro
 ```
 
 ### 2.2 生产环境（Cloudflare Workers Secrets & Vars）
@@ -53,6 +55,7 @@ pnpm dev
    cd apps/web
    npx wrangler secret put PRO_LLM_BASE_URL
    npx wrangler secret put PRO_LLM_API_KEY
+   npx wrangler secret put TAVILY_API_KEY
    ```
 2. **确认非敏感 Vars（`apps/web/wrangler.jsonc` 或 Cloudflare Dashboard）**：
    - 更换 `AI_FREE_MODEL` 前，在 `apps/web` 下用 `pnpm exec wrangler ai models list --search <模型名> --task "Text Generation"` 核对完整 ID，并用新模型实际完成一次节点扩展。`/api/ai/config` 的 `isMock: false` 只表示有 AI 绑定，不代表模型可以调用；
@@ -68,10 +71,11 @@ pnpm dev
 
 - [ ] 打开 `https://loomind.jeremyxie.com/try`（无痕窗口，未登录）：
   - [ ] 确认顶栏与 AI 面板显示「Cloudflare Workers AI 免费体验」，**不再出现 Mock 徽标**；
-  - [ ] 输入主题生成思维导图，确认节点实时逐枝流式生长；
+  - [ ] 输入主题生成思维导图，确认模型直接生成，不出现联网搜索步骤；
   - [ ] 连续调用超过 `AI_FREE_DAILY_LIMIT` 后收到清晰的 429 额度用尽与登录引导提示。
 - [ ] 使用 Google 账号登录进入 `/app` 与编辑器：
   - [ ] 确认 AI 面板显示「Pro 付费模型」及配置的 `PRO_LLM_MODEL`，**不再出现 Mock 徽标**；
+  - [ ] 确认模型输出前先完成一次 Tavily 搜索，执行步骤中可以查看来源；
   - [ ] 测试整图流式生成、6 项节点快捷操作（扩展 / 拆任务 / 概要 / 聚类 / 长备注 / 智能风格）及「停止生成」按钮；
   - [ ] 测试生成后按 `Ctrl+Z` 一键撤销，并确认云端 D1 同步成功无 422 / 413 报错；
   - [ ] 在 `/app/new` 的 Idea 模式创建并触发 Pro LLM 自动生成。

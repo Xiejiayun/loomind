@@ -1,5 +1,6 @@
 import { errors, jwtVerify, SignJWT } from "jose";
 import { HttpError, json, readJson, requireOrigin } from "./http.js";
+import { searchBeforeGeneration } from "./ai-search.js";
 import {
   allowMock,
   hasRealFreeConfig,
@@ -205,26 +206,17 @@ async function refundQuota(
 }
 
 function buildConfigStatus(env: Env, tier: WorkerAiTier, subject: string | undefined) {
-  const mockAllowed = allowMock(env);
-  if (tier === "pro") {
-    const real = hasRealProConfig(env);
-    const model = resolveProModel(env);
-    return {
-      available: Boolean(subject) && (real || mockAllowed),
-      isMock: !real && mockAllowed,
-      providerLabel: !real && mockAllowed ? "Loomind AI (Mock)" : "Loomind AI",
-      modelLabel: model,
-      requiresLogin: !subject,
-    };
-  }
-  const real = hasRealFreeConfig(env);
-  const model = resolveFreeModel(env);
+  const pro = tier === "pro";
+  const real = pro ? hasRealProConfig(env) : hasRealFreeConfig(env);
+  const isMock = !real && allowMock(env);
+  const searchUnavailable = pro && real && (!env.TAVILY_API_KEY?.trim() || !env.DB);
   return {
-    available: real || mockAllowed,
-    isMock: !real && mockAllowed,
-    providerLabel: !real && mockAllowed ? "Loomind AI (Mock)" : "Loomind AI",
-    modelLabel: model.replace(/^@cf\/[^/]+\//, ""),
-    requiresLogin: false,
+    available: (!pro || Boolean(subject)) && (real || isMock) && !searchUnavailable,
+    isMock,
+    searchUnavailable,
+    providerLabel: isMock ? "Loomind AI (Mock)" : "Loomind AI",
+    modelLabel: pro ? resolveProModel(env) : resolveFreeModel(env).replace(/^@cf\/[^/]+\//, ""),
+    requiresLogin: pro && !subject,
   };
 }
 
@@ -364,6 +356,9 @@ export async function handleAi(
   }
 
   const status = buildConfigStatus(env, req.tier, subject);
+  if (status.searchUnavailable) {
+    return json({ code: "UPSTREAM_ERROR", error: req.locale === "en" ? "Web search is unavailable. The model was not started." : "联网搜索不可用，未调用模型。" }, 503);
+  }
   if (!status.available) {
     return json(
       {
@@ -479,7 +474,7 @@ export async function handleAi(
 
   const encoder = new TextEncoder();
   const abortController = new AbortController();
-  request.signal.addEventListener("abort", () => abortController.abort(), { once: true });
+  const signal = AbortSignal.any([request.signal, abortController.signal]);
 
   const stream = new ReadableStream<Uint8Array>({
     start(controller) {
@@ -506,10 +501,13 @@ export async function handleAi(
           emit("status", { stage: "connecting" });
 
           if (status.isMock) {
-            await runMockAiStream(req, emit, abortController.signal);
+            await runMockAiStream(req, emit, signal);
           } else if (req.tier === "pro") {
-            await runProOpenAiStream(env, req, emit, abortController.signal);
+            const searchResults = await searchBeforeGeneration(env, req, emit, signal);
+            signal.throwIfAborted();
+            await runProOpenAiStream(env, { ...req, searchResults }, emit, signal);
           } else {
+            signal.throwIfAborted();
             await runWorkersAiStream(env, req, emit);
           }
         } catch (err) {
@@ -517,7 +515,7 @@ export async function handleAi(
           for (const b of consumedBuckets) {
             await refundQuota(env, b.bucketKey, b.dayKey, b.tier);
           }
-          if (!abortController.signal.aborted) {
+          if (!signal.aborted) {
             const msg = err instanceof Error ? err.message : "AI 服务生成失败，请稍后重试。";
             emit("error", { code: "UPSTREAM_ERROR", message: msg });
           }

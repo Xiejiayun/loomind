@@ -15,7 +15,7 @@
    | `LOOMIND_PRODUCTION_URL` | `https://loomind.jeremyxie.com` |
 
 3. 在 **production 环境的 Secrets** 设置 `CLOUDFLARE_API_TOKEN`。令牌必须属于上表账号，并允许读取现有 Worker deployment 和 secret 名称、读取 D1 Time Travel、应用 D1 迁移，以及部署 Worker 和现有自定义域名。按 Cloudflare 最小权限原则配置；不要把令牌放入仓库变量、`wrangler.jsonc` 或命令参数。
-4. 保持现有 Worker 的 `GOOGLE_CLIENT_ID`、`TURNSTILE_SECRET`、`SESSION_SECRET` 为 Cloudflare Worker secrets。工作流只核对名称和存在性，不读取或重写值。`AUTH_ORIGIN` 和 `TURNSTILE_SITE_KEY` 由受版本控制的 Wrangler 配置提供。
+4. 为现有 Worker 配置 `GOOGLE_CLIENT_ID`、`TURNSTILE_SECRET`、`SESSION_SECRET`。仅启用真实 Pro 时另配 `PRO_LLM_BASE_URL`、`PRO_LLM_API_KEY` 和 `TAVILY_API_KEY`：Pro 先搜索再调用模型，Free 和 Mock 均不搜索。工作流只核对 secret 名称；若已配置 Pro 模型密钥，发布前也必须存在 Tavily 密钥。使用专用 Tavily 密钥并关闭按量付费。`AUTH_ORIGIN` 和 `TURNSTILE_SITE_KEY` 由受版本控制的 Wrangler 配置提供。
 5. 为 `main` 设置分支保护，要求 GitHub Actions 的 **CI / Verify** 检查成功，并禁止跳过必要审查。PR 和每次 `main` push 都会执行冻结安装、类型检查、测试和构建。
 
 如果 GitHub 仓库计划不支持环境 required reviewers，先建立等效的人工作业审批控制再启用生产发布。仅创建一个名为 `production` 的环境不会自动产生审批门槛。

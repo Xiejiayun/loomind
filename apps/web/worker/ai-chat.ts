@@ -1,4 +1,5 @@
 import { MAP_ID, OWNER_HEADER } from "../src/drafts/shared.js";
+import { normalizeSearchSources } from "./ai-search.js";
 import { HttpError, json, readJson, requireOrigin } from "./http.js";
 import { canViewMindmap, database, mindmapPermission } from "./permissions.js";
 
@@ -63,7 +64,7 @@ function sanitizeIncomingMessage(raw: unknown, actor: string): {
     }
   }
   if (Array.isArray(obj.steps)) {
-    const validPhases = new Set(["analyze", "plan", "execute", "verify"]);
+    const validPhases = new Set(["analyze", "search", "plan", "execute", "verify"]);
     const validStatuses = new Set(["pending", "running", "done", "error"]);
     const steps = obj.steps
       .filter((s): s is Record<string, unknown> => Boolean(s && typeof s === "object" && !Array.isArray(s)))
@@ -84,6 +85,7 @@ function sanitizeIncomingMessage(raw: unknown, actor: string): {
           status,
           ...(topicId ? { topicId } : {}),
           ...(count !== undefined ? { count } : {}),
+          ...(phase === "search" && Array.isArray(s.sources) ? { sources: normalizeSearchSources(s.sources).map(({ title, url }) => ({ title, url })) } : {}),
         };
       })
       .filter((s) => s.title.length > 0);
