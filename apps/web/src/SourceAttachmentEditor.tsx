@@ -6,6 +6,15 @@ import { useI18n } from "./i18n.js";
 import { passageLocation, sourceAddress, sourcePassagesAsync, webpagePassages, type CitedPassage } from "./source-material.js";
 import type { WebpageSource } from "./webpage-contract.js";
 
+function PassagePreviewItem({ passage, location }: { passage: CitedPassage; location: string }) {
+  const [open, setOpen] = useState(false);
+  return <details onToggle={(event) => setOpen(event.currentTarget.open)}>
+    <summary>{location} · {passage.title}</summary>
+    {/* Closed passages can be very large; mount their full text only when requested. */}
+    {open && <p>{passage.quote}</p>}
+  </details>;
+}
+
 export function PassagePreview({ passages }: { passages: CitedPassage[] }) {
   const { locale, t } = useI18n();
   const [page, setPage] = useState(0);
@@ -16,9 +25,8 @@ export function PassagePreview({ passages }: { passages: CitedPassage[] }) {
   useEffect(() => { setPage(0); }, [passages]);
   return <div aria-label={t.source.preview}>
     <div className="lm-attachment-quotes" key={currentPage}>
-    {passages.slice(start, start + pageSize).map((passage) => <details key={`${passage.page ?? 0}:${passage.paragraph ?? passage.firstLine}`}>
-      <summary>{passageLocation(passage, locale)} · {passage.title}</summary><p>{passage.quote}</p>
-    </details>)}
+    {passages.slice(start, start + pageSize).map((passage) => <PassagePreviewItem key={`${passage.page ?? 0}:${passage.paragraph ?? passage.firstLine}`}
+      passage={passage} location={passageLocation(passage, locale)}/>)}
     </div>
     {lastPage > 0 && <nav className="lm-passage-pages" aria-label={t.source.previewPages}>
       <button type="button" aria-label={t.source.firstPage} disabled={!currentPage} onClick={() => setPage(0)}><ChevronsLeft size={16}/></button>
@@ -115,7 +123,8 @@ export function SourceAttachmentEditor({ mode, onAttach, onCancel }: {
       {webpage && <p role="status">{webpage.title} · {messages.webReady} {webpage.url}{webpage.truncated && <> · {messages.webTruncated}</>}</p>}
       {webpage && <small>{messages.webPrivacy}</small>}
     </> : <>
-      <label>{messages.text}<textarea autoFocus value={text} placeholder={messages.hint} onChange={(event) => setText(event.target.value)}/></label>
+      {/* Preserve source line breaks without synchronously laying out every soft-wrapped line on paste. */}
+      <label>{messages.text}<textarea autoFocus wrap="off" value={text} placeholder={messages.hint} onChange={(event) => setText(event.target.value)}/></label>
       <div className="lm-attachment-fields"><label>{messages.name}<input value={name} placeholder={preview.passages[0]?.title} maxLength={120} onChange={(event) => setName(event.target.value)}/></label>
         <label>{messages.url}<input inputMode="url" value={address} onChange={(event) => setAddress(event.target.value)}/></label></div>
     </>}
