@@ -22,7 +22,7 @@ npm install @loomind/editor@daily @loomind/core@daily react@^19 react-dom@^19
 
 ## 本地打包和安装
 
-在 Loomind 仓库根目录，用项目的 Node.js 22.12+ 和 pnpm（CI 使用 12.21.0）运行：
+在 Loomind 仓库根目录，使用 Node.js 22.13+（22 系列）或 Node.js 24 / 26，以及 pnpm 12.21.0 运行：
 
 ```sh
 pnpm install --frozen-lockfile

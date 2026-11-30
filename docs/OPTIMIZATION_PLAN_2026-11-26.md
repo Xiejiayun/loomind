@@ -345,3 +345,9 @@ loomind/
 - **PR #27 本地演示 AI 与文档规范差异**：`packages/ai/src/actions.ts`、`packages/editor/src/chrome/AiChatPanel.tsx` 与 `README.md:41` 的产品定位需由产品主人明确方向（保留演示模式、恢复“即将推出”提示或接入真实模型）。
 - **独立 UI 状态与快捷键线索**：`/app/library` 与 `/app/shared` 切换过滤状态（`apps/web/src/WorkspaceApp.tsx:355-358`、`LibraryView.tsx:36`）、只读工作区下 `WorkspaceCommandK` 建图入口（`WorkspaceApp.tsx:396-399`）、`ViewerEditor` `readOnly` 向下传递（`packages/editor/src/MindmapEditor.tsx:182-227`）、`MindmapEditor` `Ctrl/Cmd+I` 与 `HybridCanvas` 在 `PitchOverlay`/弹窗下的键盘事件边界、以及 `OutlinerView`/`SheetBar`/`AiChatPanel` IME 与 `Escape` 细节。
 - **其他运行时未知项**：浏览器 `pagehide` 异步 IndexedDB 写入可靠性、Turnstile 第 2 步过期恢复、Vector PDF 导出 CJK 字体渲染、`LoroSyncAdapter` 长期定位。
+
+---
+
+## 2026-11-30 状态入口
+
+本计划的 T1–T8 已分别合入 PR #34–#41。本文保留为历史实施记录；处理旧条目前请先查看 [历史评审状态索引](REVIEW_STATUS.md)，其中链接当前实现、后续修复和仍未验证的边界。
