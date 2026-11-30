@@ -22,7 +22,7 @@ import {
   type V2DraftRecord,
 } from "../persistence.js";
 import { documentFromTopic } from "../outline.js";
-import { CloudError, readCloud, writeCloud } from "./cloud.js";
+import { CloudError, readCloud, readRevision, writeCloud } from "./cloud.js";
 import { recoverLegacyBranches } from "./legacy-branches.js";
 import type { CloudDraft, DraftHistory, LocalDraft, MapAccess } from "./shared.js";
 
@@ -53,6 +53,7 @@ export interface WorkspaceStorage {
   loadLocal: (owner: string | null, id?: string) => Promise<LocalDraft | null>;
   saveLocal: (owner: string | null, draft: LocalDraft, id?: string) => Promise<void>;
   readCloud: (owner: string, id: string) => Promise<CloudDraft>;
+  readRevision?: (owner: string, id: string, revision: number) => Promise<{ revision: number; document: MindmapDocument }>;
   writeCloud: (owner: string, id: string, revision: number, document: MindmapDocument, workspaceId?: string | null) => Promise<number>;
   loadMapState?: (owner: string, mapId: string) => Promise<LoadedMapState>;
   putSyncedCas?: typeof putSyncedCas;
@@ -83,6 +84,7 @@ export const DEFAULT_STORAGE: WorkspaceStorage = {
   loadLocal,
   saveLocal,
   readCloud,
+  readRevision,
   writeCloud,
   loadMapState,
   putSyncedCas,
@@ -554,6 +556,20 @@ export class DraftWorkspace {
     void this.sync();
   }
 
+  private async matchesPublishedCreationDraft(owner: string, id: string, remoteRevision: number, localCanon: string) {
+    const source = this.otherDrafts.length === 1 ? this.otherDrafts[0] : undefined;
+    if (!this.storage.readRevision || remoteRevision <= 1 || this.localGen !== 1 || source?.baseRevision !== 0 ||
+        source.localGen !== 1 || source.document !== this.draft?.document) return false;
+    // Older clients left the creation prompt behind. A later AI title/layout change is not proof it was saved.
+    try {
+      const first = await this.storage.readRevision(owner, id, 1);
+      return first.revision === 1 && canonicalJson(first.document) === localCanon;
+    } catch (error) {
+      if (error instanceof CloudError && error.status === 404) return false;
+      throw error;
+    }
+  }
+
   async sync(useCloud = false) {
     if (
       !this.owner ||
@@ -612,6 +628,7 @@ export class DraftWorkspace {
         const mergedLive = !useCloud && !!this.storage.mergeLive?.(remote);
         if (mergedLive && remote.document) this.recordAcceptedRemote(remote.document);
 
+        let acceptRemote = useCloud || (!this.draft.dirty && remote.revision !== this.draft.revision);
         if (!useCloud && this.draft.dirty && remote.revision !== this.draft.revision) {
           const localCanon = canonicalJson(this.draft.document);
           if (remote.document && remoteCanon === localCanon) {
@@ -644,12 +661,15 @@ export class DraftWorkspace {
             };
             this.acceptedRemoteCanonicals.clear();
           } else {
-            throw new CloudError(409, this.conflictState().detail);
+            const published = remote.document && await this.matchesPublishedCreationDraft(reqOwner, reqId, remote.revision, localCanon);
+            if (this.closed || this.owner !== reqOwner) return;
+            if (!published || this.localGen !== beforeGen || this.draft.document !== beforeDoc) {
+              throw new CloudError(409, this.conflictState().detail);
+            }
+            acceptRemote = true;
           }
-        } else if (
-          remote.document &&
-          (useCloud || (!this.draft.dirty && remote.revision !== this.draft.revision))
-        ) {
+        }
+        if (remote.document && acceptRemote) {
           const currentCanon = canonicalJson(this.draft.document);
           if (!useCloud && remoteCanon !== currentCanon && remoteCanon !== null && (mergedLive || this.acceptedRemoteCanonicals.has(remoteCanon))) {
             // Cloud is at an earlier CRDT state already superseded locally by newer remote CRDT deltas:
@@ -672,7 +692,7 @@ export class DraftWorkspace {
             if (this.usesV2() && this.cacheReadable) {
               await this.confirmUpload(reqOwner, reqId, acceptGen, remote.revision, remote.document);
               if (this.closed || this.owner !== reqOwner) return;
-              this.needsLocalSave = false;
+              if (this.localGen === acceptGen) this.needsLocalSave = false;
             } else {
               this.needsLocalSave = true;
             }
