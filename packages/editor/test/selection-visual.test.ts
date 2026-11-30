@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createDocument, createMindmapStore, createSheet, createTopic, LayoutEngine } from "@mindmap/core";
+import { createDocument, createMindmapStore, createSheet, createTopic, LayoutEngine } from "@loomind/core";
 import { computeSelectionOverlay } from "../src/canvas/selection-visual.js";
 
 describe("topic selection visual state", () => {

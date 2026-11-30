@@ -1,6 +1,8 @@
 {
-  "name": "@mindmap/core",
+  "name": "@loomind/core",
+  "description": "Loomind's headless mind map model, editing commands, layouts and file formats.",
   "version": "0.1.0",
+  "repository": { "type": "git", "url": "git+https://github.com/Xiejiayun/loomind.git", "directory": "packages/core" },
   "type": "module",
   "main": "./src/index.ts",
   "types": "./src/index.ts",
@@ -10,12 +12,25 @@
     "./model": "./src/model/index.ts",
     "./loro": "./src/store/loro-adapter.ts"
   },
+  "files": ["dist"],
+  "publishConfig": {
+    "main": "./dist/index.js",
+    "types": "./dist/index.d.ts",
+    "exports": {
+      ".": "./dist/index.js",
+      "./ai-content-policy": "./dist/ai-content-policy.js",
+      "./model": "./dist/model/index.js",
+      "./loro": "./dist/store/loro-adapter.js"
+    }
+  },
   "scripts": {
-    "build": "tsc --noEmit",
+    "build": "tsc -p tsconfig.build.json",
+    "prepack": "node --run build",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "@noble/hashes": "2.4.0",
+    "@types/rbush": "^3.0.4",
     "d3-flextree": "^2.1.2",
     "fflate": "^0.8.2",
     "immer": "^10.1.1",
@@ -24,8 +39,5 @@
     "roughjs": "^4.6.6",
     "zod": "^3.24.2",
     "zustand": "^5.0.3"
-  },
-  "devDependencies": {
-    "@types/rbush": "^3.0.4"
   }
 }

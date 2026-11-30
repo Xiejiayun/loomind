@@ -13,7 +13,7 @@ import {
   richTextToPlainText,
   validateDocumentInvariants,
   type RichTextDoc,
-} from "@mindmap/core";
+} from "@loomind/core";
 import { LoroSyncAdapter } from "../../core/src/store/loro-adapter.js";
 import {
   DEFAULT_HIGHLIGHT_HEX8,

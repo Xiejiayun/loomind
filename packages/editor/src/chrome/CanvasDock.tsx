@@ -18,7 +18,7 @@ import {
   createTopic,
   findTopicLocation,
   generateId,
-} from "@mindmap/core";
+} from "@loomind/core";
 import { processImageFileForTopic } from "../canvas/image-utils.js";
 import { useMindmapStore } from "../context.js";
 import { useEditorI18n } from "../i18n.js";

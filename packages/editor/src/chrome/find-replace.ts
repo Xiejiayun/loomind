@@ -6,7 +6,7 @@ import {
   type RichTextDoc,
   type RichTextNode,
   type RichTextParagraph,
-} from "@mindmap/core";
+} from "@loomind/core";
 
 export interface SearchOptions {
   caseSensitive?: boolean;

@@ -30,10 +30,10 @@ importers:
         specifier: ^1.6.3
         version: 1.6.3(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@mindmap/core':
-        specifier: workspace:*
+        specifier: workspace:@loomind/core@*
         version: link:../../packages/core
       '@mindmap/editor':
-        specifier: workspace:*
+        specifier: workspace:@loomind/editor@*
         version: link:../../packages/editor
       '@react-oauth/google':
         specifier: ^0.13.5
@@ -90,7 +90,7 @@ importers:
 
   packages/ai:
     dependencies:
-      '@mindmap/core':
+      '@loomind/core':
         specifier: workspace:*
         version: link:../core
       ai:
@@ -105,6 +105,9 @@ importers:
       '@noble/hashes':
         specifier: 2.4.0
         version: 2.4.0
+      '@types/rbush':
+        specifier: ^3.0.4
+        version: 3.0.4
       d3-flextree:
         specifier: ^2.1.2
         version: 2.1.2
@@ -129,10 +132,6 @@ importers:
       zustand:
         specifier: ^5.0.3
         version: 5.1.0(@types/react@19.3.0)(immer@10.2.0)(react@19.3.1)(use-sync-external-store@1.7.0(react@19.3.1))
-    devDependencies:
-      '@types/rbush':
-        specifier: ^3.0.4
-        version: 3.0.4
 
   packages/editor:
     dependencies:
@@ -145,10 +144,10 @@ importers:
       '@dnd-kit/utilities':
         specifier: ^3.2.2
         version: 3.2.2(react@19.3.1)
-      '@mindmap/ai':
+      '@loomind/ai':
         specifier: workspace:*
         version: link:../ai
-      '@mindmap/core':
+      '@loomind/core':
         specifier: workspace:*
         version: link:../core
       '@radix-ui/react-context-menu':
@@ -202,12 +201,6 @@ importers:
       pptxgenjs:
         specifier: ^3.12.0
         version: 3.12.0
-      react:
-        specifier: ^19.0.0
-        version: 19.3.1
-      react-dom:
-        specifier: ^19.0.0
-        version: 19.3.1(react@19.3.1)
       svg2pdf.js:
         specifier: ^2.5.0
         version: 2.9.0(jspdf@2.5.2)
@@ -215,6 +208,9 @@ importers:
         specifier: ^5.0.3
         version: 5.1.0(@types/react@19.3.0)(immer@10.2.0)(react@19.3.1)(use-sync-external-store@1.7.0(react@19.3.1))
     devDependencies:
+      '@tailwindcss/vite':
+        specifier: ^4.0.6
+        version: 4.3.5(vite@6.4.6(@types/node@18.19.130)(jiti@2.7.0)(lightningcss@1.33.0))
       '@types/katex':
         specifier: ^0.16.7
         version: 0.16.8
@@ -224,6 +220,18 @@ importers:
       '@types/react-dom':
         specifier: ^19.0.0
         version: 19.3.0(@types/react@19.3.0)
+      react:
+        specifier: ^19.0.0
+        version: 19.3.1
+      react-dom:
+        specifier: ^19.0.0
+        version: 19.3.1(react@19.3.1)
+      tailwindcss:
+        specifier: ^4.0.6
+        version: 4.3.5
+      vite:
+        specifier: ^6.1.0
+        version: 6.4.6(@types/node@18.19.130)(jiti@2.7.0)(lightningcss@1.33.0)
 
 packages:
 

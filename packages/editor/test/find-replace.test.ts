@@ -8,7 +8,7 @@ import {
   richTextToPlainText,
   validateDocumentInvariants,
   type RichTextDoc,
-} from "@mindmap/core";
+} from "@loomind/core";
 import {
   buildReplaceCommandsForTopic,
   findAncestorTopicIds,

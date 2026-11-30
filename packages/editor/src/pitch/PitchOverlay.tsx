@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { ChevronLeft, ChevronRight, Download, FileText, X } from "lucide-react";
-import { getPalette, hex8ToCss } from "@mindmap/core";
+import { getPalette, hex8ToCss } from "@loomind/core";
 import { useMindmapStore } from "../context.js";
 import { useEditorI18n } from "../i18n.js";
 import { compilePitchDeck } from "./compiler.js";

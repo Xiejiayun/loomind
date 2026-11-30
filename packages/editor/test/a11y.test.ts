@@ -5,7 +5,7 @@ import {
   createSheet,
   createTopic,
   LayoutEngine,
-} from "@mindmap/core";
+} from "@loomind/core";
 import { buildSelectionAnnouncement, buildTopicAriaLabel } from "../src/canvas/a11y.js";
 import { getEditorMessages } from "../src/i18n.js";
 

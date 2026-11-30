@@ -16,7 +16,7 @@ import {
   serializeToSvg,
 } from "../src/index.js";
 
-describe("@mindmap/core I/O codecs", () => {
+describe("@loomind/core I/O codecs", () => {
   it("restores native JSON and rejects unsupported versions and broken references", () => {
     const original = getTemplate("reading-notes").create();
     expect(importLoomindBackup(JSON.stringify(original))).toEqual(original);

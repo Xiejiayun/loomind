@@ -18,7 +18,7 @@ import {
   collectAllTopics,
   richTextToPlainText,
   type MindmapLayoutResult,
-} from "@mindmap/core";
+} from "@loomind/core";
 import {
   AiClientError,
   executeRemoteAiStream,
@@ -26,7 +26,7 @@ import {
   type AiExecutionStep,
   type AiStreamEvent,
   type NodeAiActionKind,
-} from "@mindmap/ai";
+} from "@loomind/ai";
 import type { AiChatMessage, AiChatPersistence, EditorAiRuntime } from "../ai-runtime.js";
 import { useMindmapStore } from "../context.js";
 import { useEditorI18n } from "../i18n.js";

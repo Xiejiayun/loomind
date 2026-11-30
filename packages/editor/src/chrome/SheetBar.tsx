@@ -1,6 +1,6 @@
 import React, { useState } from "react";
 import { Map, Maximize, Minus, Plus, X } from "lucide-react";
-import { createSheet, generateId, type MindmapLayoutResult } from "@mindmap/core";
+import { createSheet, generateId, type MindmapLayoutResult } from "@loomind/core";
 import { computeFitCameraForBounds, resetZoomCentered, stepZoomCamera } from "../canvas/viewport-camera.js";
 import { useMindmapStore } from "../context.js";
 import { useEditorI18n } from "../i18n.js";

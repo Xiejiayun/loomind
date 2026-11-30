@@ -3,7 +3,7 @@ import {
   findTopicLocation,
   richTextToPlainText,
   type SyncAdapter,
-} from "@mindmap/core";
+} from "@loomind/core";
 import { AI_LIMITS } from "./protocol.js";
 import type { AiTopicNode, DeepPartial } from "./schema.js";
 

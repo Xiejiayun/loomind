@@ -6,7 +6,7 @@ import Color from "@tiptap/extension-color";
 import Highlight from "@tiptap/extension-highlight";
 import Link from "@tiptap/extension-link";
 import { Bold, Highlighter, Italic, Strikethrough } from "lucide-react";
-import type { RichTextDoc } from "@mindmap/core";
+import type { RichTextDoc } from "@loomind/core";
 import { useEditorI18n } from "../i18n.js";
 import {
   DEFAULT_HIGHLIGHT_HEX8,

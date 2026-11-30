@@ -1,4 +1,4 @@
-import { richTextToPlainText, type MeasuredText, type RichTextDoc, type TextMeasureOptions, type TextMeasurer } from "@mindmap/core";
+import { richTextToPlainText, type MeasuredText, type RichTextDoc, type TextMeasureOptions, type TextMeasurer } from "@loomind/core";
 
 export class DomTextMeasurer implements TextMeasurer {
   private ctx: CanvasRenderingContext2D | null = null;

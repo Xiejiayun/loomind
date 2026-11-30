@@ -1,5 +1,5 @@
 import React from "react";
-import type { MindmapStructure } from "@mindmap/core";
+import type { MindmapStructure } from "@loomind/core";
 
 interface StructureIconProps {
   structure: MindmapStructure;

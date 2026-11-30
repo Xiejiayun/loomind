@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createDocument, createSheet, createTopic, LayoutEngine, type MindmapStructure } from "@mindmap/core";
+import { createDocument, createSheet, createTopic, LayoutEngine, type MindmapStructure } from "@loomind/core";
 import { computePanToRevealNode, findNextTopicByArrow } from "../src/canvas/navigation.js";
 
 function buildTestSheet(structure: MindmapStructure) {

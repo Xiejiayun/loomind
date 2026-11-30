@@ -4,7 +4,7 @@ import {
   exportToOpml,
   exportToXMind,
   type MindmapLayoutResult,
-} from "@mindmap/core";
+} from "@loomind/core";
 import {
   downloadBlob,
   exportToPngFile,

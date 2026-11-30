@@ -1,4 +1,4 @@
-import type { RichTextDoc, RichTextMark, RichTextNode, RichTextParagraph } from "@mindmap/core";
+import type { RichTextDoc, RichTextMark, RichTextNode, RichTextParagraph } from "@loomind/core";
 
 export const DEFAULT_HIGHLIGHT_HEX8 = "#FEF08AFF";
 
