@@ -1,7 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
   ArrowRight,
-  ArrowUpDown,
   Command,
   FolderOpen,
   GitBranch,
@@ -29,7 +28,7 @@ import { deleteCloud, listCloud } from "./drafts/cloud.js";
 import { mapTitle, MAP_ID, type MindmapSummary } from "./drafts/shared.js";
 import { useI18n } from "./i18n.js";
 import { formatRelativeTime, WorkspaceMapsView } from "./WorkspaceMapsView.js";
-import { WorkspaceOrderDialog, WorkspaceTree } from "./WorkspaceTree.js";
+import { WorkspaceTree } from "./WorkspaceTree.js";
 import { buildWorkspaceGroups, mapGroupId, PERSONAL, SHARED, spaceFromPath, spacePath } from "./workspace-groups.js";
 import { RecentMapThumbnail } from "./RecentMapThumbnail.js";
 import { AppLink, navigate } from "./navigation.js";
@@ -74,7 +73,8 @@ export function WorkspaceApp({ route, session, changeSession, theme, toggleTheme
     catch { return null; }
   });
   const [workspaceOrder, setWorkspaceOrder] = useState<string[] | null>(null);
-  const [orderDialogOpen, setOrderDialogOpen] = useState(false);
+  const [savingOrder, setSavingOrder] = useState(false);
+  const [orderError, setOrderError] = useState("");
   const [pendingAiPrompt, setPendingAiPrompt] = useState<string | undefined>(undefined);
   const [shareTarget, setShareTarget] = useState<ShareTarget | null>(null);
   const [workspaceDialogOpen, setWorkspaceDialogOpen] = useState(false);
@@ -233,6 +233,19 @@ export function WorkspaceApp({ route, session, changeSession, theme, toggleTheme
     setActionError("");
   }
 
+  async function reorderWorkspaces(next: string[]) {
+    if (!workspaceOrder || savingOrder) return false;
+    setSavingOrder(true);
+    setOrderError("");
+    setWorkspaceOrder(next);
+    try { setWorkspaceOrder(await saveWorkspaceOrder(owner, next)); return true; }
+    catch (reason) {
+      setWorkspaceOrder(workspaceOrder);
+      setOrderError(errorText(reason, t.workspace.orderFailed));
+      return false;
+    } finally { setSavingOrder(false); }
+  }
+
   async function moveMap(map: MindmapSummary, workspaceId: string) {
     await moveMindmap(workspaceId, map.id);
     const local = await loadLocal(owner, map.id);
@@ -290,15 +303,13 @@ export function WorkspaceApp({ route, session, changeSession, theme, toggleTheme
         <section className="lm-sidebar-section" aria-label={t.workspace.selectSpaceAria}>
           <div className="lm-sidebar-section-title">
             <span>{t.workspace.spacesEyebrow}</span>
-            <div className="lm-space-tools">
-              <button type="button" className="lm-sidebar-section-action" title={t.workspace.reorder} aria-label={t.workspace.reorder}
-                disabled={!workspaceOrder} onClick={() => setOrderDialogOpen(true)}><ArrowUpDown size={13}/></button>
-              <button type="button" className="lm-sidebar-section-action" title={t.workspace.newSpace} aria-label={t.workspace.newSpace}
-                onClick={() => setWorkspaceDialogOpen(true)}><Plus size={12}/></button>
-            </div>
+            <button type="button" className="lm-sidebar-section-action" title={t.workspace.newSpace} aria-label={t.workspace.newSpace}
+              onClick={() => setWorkspaceDialogOpen(true)}><Plus size={12}/></button>
           </div>
           <WorkspaceTree groups={groups.roots} selected={selected} mapId={mapId} onNavigate={() => setMobileOpen(false)}
+            onReorder={workspaceOrder && !savingOrder ? reorderWorkspaces : undefined}
             onShare={(space) => setShareTarget({ type: "workspace", id: space.id, name: space.name })}/>
+          {orderError && <p className="lm-form-error" role="alert">{orderError}</p>}
         </section>
       </div>
 
@@ -397,8 +408,6 @@ export function WorkspaceApp({ route, session, changeSession, theme, toggleTheme
 
     <ShareDialog target={shareTarget} onClose={() => setShareTarget(null)}/>
     <CreateWorkspaceDialog open={workspaceDialogOpen} onClose={() => setWorkspaceDialogOpen(false)} onCreate={createSpace}/>
-    {orderDialogOpen && <WorkspaceOrderDialog roots={groups.roots} joined={groups.shared.children} onClose={() => setOrderDialogOpen(false)}
-      onSave={async (order) => setWorkspaceOrder(await saveWorkspaceOrder(owner, order))}/>}
     <WorkspaceCommandK
       open={cmdkOpen}
       maps={maps}

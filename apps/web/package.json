@@ -15,6 +15,8 @@
     "types:worker": "wrangler types --include-runtime=false --strict-vars=false worker/env.d.ts"
   },
   "dependencies": {
+    "@dnd-kit/core": "^6.3.1",
+    "@dnd-kit/sortable": "^10.0.0",
     "@marsidev/react-turnstile": "^1.6.3",
     "@mindmap/core": "workspace:*",
     "@mindmap/editor": "workspace:*",

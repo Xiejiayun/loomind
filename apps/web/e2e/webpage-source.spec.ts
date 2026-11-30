@@ -70,7 +70,7 @@ test("previews a webpage's source but reopens and exports only its text", async 
   await read.click();
   const details = author.locator("details");
   await expect(details).toHaveCount(2);
-  await expect(author.getByRole("status")).toContainText(`Field bulletin · Read from: ${publisher.origin}/news/evidence`);
+  await expect(author.getByRole("region", { name: "Import webpage" }).getByRole("status")).toContainText(`Field bulletin · Read from: ${publisher.origin}/news/evidence`);
   await expect(details.nth(1).locator("summary")).toContainText("Paragraph 2");
   await details.nth(1).locator("summary").click();
   await expect(details.nth(1).locator("p")).toHaveText(second);
