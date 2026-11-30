@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { createDocument } from "@loomind/core/model";
 import { LoroSyncAdapter } from "@loomind/core/loro";
@@ -34,10 +35,18 @@ try {
     await editor.fill("已验证");
     await editor.press("Enter");
     await expect(page.getByLabel("Markdown")).toContainText("已验证");
+    const fontRequests = [];
+    page.on("request", (request) => { if (/NotoSansSC-.*\.ttf/.test(request.url())) fontRequests.push(request.url()); });
+    await page.getByRole("button", { name: "导出", exact: true }).click();
+    const downloading = page.waitForEvent("download");
+    await page.getByRole("dialog").getByRole("button", { name: /真矢量 PDF/ }).click();
+    const download = await downloading;
+    assert.match(readFileSync(await download.path(), "latin1"), /\/FontFile2/);
+    assert.ok(fontRequests.length > 0, "The installed editor must serve the bundled Chinese font faces used by this map");
   } finally {
     await browser.close();
   }
 } finally {
   await server.close();
 }
-console.log("Packed SDK: Node entry points, AI stream, editor CSS and React edit callback passed.");
+console.log("Packed SDK: Node entry points, AI stream, editor CSS, React edit callback and Chinese PDF export passed.");

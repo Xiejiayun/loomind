@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useState } from "react";
 import {
   exportToMarkdown,
   exportToOpml,
@@ -19,6 +19,8 @@ import { FileDialog } from "./FileDialog.js";
 export const ExportModal: React.FC<{ layout: MindmapLayoutResult; onClose: () => void }> = ({ layout, onClose }) => {
   const doc = useMindmapStore((state) => state.doc);
   const { t } = useEditorI18n();
+  const [pdfPending, setPdfPending] = useState(false);
+  const [pdfError, setPdfError] = useState(false);
 
   const sheet = doc.sheets.find((s) => s.id === doc.activeSheetId) ?? doc.sheets[0];
   const baseName = sheet.title.replace(/[\\/:*?"<>|]/g, "_") || "mindmap";
@@ -47,9 +49,16 @@ export const ExportModal: React.FC<{ layout: MindmapLayoutResult; onClose: () =>
         <ExportBtn
           badge="PDF"
           badgeClass="bg-rose-50 text-rose-600"
-          label={t.exportModal.pdfLabel}
+          label={pdfPending ? t.exportModal.pdfExporting : t.exportModal.pdfLabel}
           desc={t.exportModal.pdfDesc}
-          onClick={() => void exportToVectorPdf(doc, layout, `${baseName}.pdf`)}
+          disabled={pdfPending}
+          onClick={() => {
+            setPdfPending(true);
+            setPdfError(false);
+            void exportToVectorPdf(doc, layout, `${baseName}.pdf`)
+              .catch((error: unknown) => { console.error("PDF export failed", error); setPdfError(true); })
+              .finally(() => setPdfPending(false));
+          }}
         />
         <ExportBtn
           badge="PNG 2×"
@@ -106,6 +115,7 @@ export const ExportModal: React.FC<{ layout: MindmapLayoutResult; onClose: () =>
           }}
         />
       </div>
+      {pdfError && <p role="alert" className="mt-3 text-xs text-red-600">{t.exportModal.pdfError}</p>}
     </FileDialog>
   );
 };
@@ -116,10 +126,12 @@ const ExportBtn: React.FC<{
   label: string;
   desc: string;
   onClick: () => void;
-}> = ({ badge, badgeClass, label, desc, onClick }) => (
+  disabled?: boolean;
+}> = ({ badge, badgeClass, label, desc, onClick, disabled }) => (
   <button
     type="button"
     onClick={onClick}
+    disabled={disabled}
     className="flex items-center gap-3 rounded-xl border border-slate-200/90 bg-white px-3 py-2.5 text-left transition hover:border-blue-500 hover:bg-blue-50/30 hover:shadow-xs"
   >
     <span className={`flex h-9 w-12 shrink-0 items-center justify-center rounded-lg font-mono text-[10px] font-bold ${badgeClass}`}>

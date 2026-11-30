@@ -3,6 +3,7 @@ import {
   type MindmapDocument,
   type MindmapLayoutResult,
 } from "@loomind/core";
+import { preparePdfFonts } from "./pdf-fonts.js";
 
 export function downloadBlob(blob: Blob, filename: string): void {
   const url = URL.createObjectURL(blob);
@@ -79,8 +80,11 @@ export async function exportToVectorPdf(
     orientation: width >= height ? "landscape" : "portrait",
     unit: "pt",
     format: [width, height],
+    putOnlyUsedFonts: true,
+    compress: true,
   });
 
+  await preparePdfFonts(svgEl, pdf);
   await svg2pdf(svgEl, pdf, { x: 0, y: 0, width, height });
   pdf.save(filename);
 }
