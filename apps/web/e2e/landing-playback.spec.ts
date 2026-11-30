@@ -106,6 +106,30 @@ test("page visibility pauses the timeline and preserves a user's explicit pause"
   await expect(showcase).toHaveAttribute("data-playing", "false");
 });
 
+test("resuming a hidden page completes a scene whose final timer was still queued", async ({ page }) => {
+  await openDemo(page);
+  const showcase = page.locator(".lm-showcase");
+  await page.clock.runFor(3800);
+  await expect(showcase).toHaveAttribute("data-scene-time", "3800");
+  await page.evaluate(() => {
+    // Simulate an overdue timer: the clock advances before its queued task can run.
+    const now = performance.now.bind(performance);
+    Object.defineProperty(performance, "now", { configurable: true, value: () => now() + 5401 });
+    Object.defineProperty(document, "hidden", { configurable: true, value: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await expect(showcase).toHaveAttribute("data-playing", "false");
+  await page.clock.runFor(10_000);
+  await expect(showcase).toHaveAttribute("data-scene", "weave");
+  await page.evaluate(() => {
+    Object.defineProperty(document, "hidden", { configurable: true, value: false });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await expect(showcase).toHaveAttribute("data-playing", "true");
+  await page.clock.runFor(1);
+  await expect(showcase).toHaveAttribute("data-scene", "dialogue");
+});
+
 test("reduced motion shows complete static scenes and never starts automatic playback", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await openDemo(page);

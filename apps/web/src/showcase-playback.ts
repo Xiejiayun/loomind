@@ -3,6 +3,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject }
 /** A single deadline queue for one scene; pausing never restarts a deadline. */
 export class PlaybackClock {
   private elapsed = 0;
+  private lastDelivered = 0;
   private startedAt: number | undefined;
   private timer: ReturnType<typeof setTimeout> | undefined;
 
@@ -26,11 +27,13 @@ export class PlaybackClock {
   }
 
   private schedule() {
-    const next = this.milestones.find((time) => time > this.elapsed);
+    // Pausing can cross a deadline before its queued timer has delivered the time.
+    const next = this.milestones.find((time) => time > this.lastDelivered);
     if (next === undefined) { this.startedAt = undefined; return; }
     this.timer = setTimeout(() => {
       this.elapsed = Math.max(next, this.time());
       this.startedAt = performance.now();
+      this.lastDelivered = this.elapsed;
       this.onTime(this.elapsed);
       this.schedule();
     }, Math.max(0, next - this.time()));
