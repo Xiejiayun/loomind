@@ -6,20 +6,20 @@ import {
   discardDraftCas,
   loadLocal,
   loadMapState,
-  markMigrated,
   putDraftCas,
   putSyncedCas,
   removeCleanSyncedCas,
   saveLocal,
+  selectMapDraft,
   type ConfirmUploadCasInput,
   type ConfirmUploadCasResult,
   type DiscardDraftCasResult,
   type LoadedMapState,
   type PutDraftCasInput,
+  type RecoverySource,
   type RemoveCleanSyncedResult,
   type V2CorruptRecord,
   type V2DraftRecord,
-  type V2SyncedRecord,
 } from "../persistence.js";
 import { documentFromTopic } from "../outline.js";
 import { CloudError, readCloud, writeCloud } from "./cloud.js";
@@ -55,11 +55,7 @@ export interface WorkspaceStorage {
   readCloud: (owner: string, id: string) => Promise<CloudDraft>;
   writeCloud: (owner: string, id: string, revision: number, document: MindmapDocument, workspaceId?: string | null) => Promise<number>;
   loadMapState?: (owner: string, mapId: string) => Promise<LoadedMapState>;
-  putSyncedCas?: (
-    owner: string,
-    mapId: string,
-    input: { revision: number; document: MindmapDocument; workspaceId?: string | null; access?: MapAccess },
-  ) => Promise<{ updated: boolean; current: V2SyncedRecord }>;
+  putSyncedCas?: typeof putSyncedCas;
   putDraftCas?: (
     owner: string,
     mapId: string,
@@ -81,7 +77,6 @@ export interface WorkspaceStorage {
   ) => Promise<DiscardDraftCasResult>;
   removeCleanSyncedCas?: (owner: string, mapId: string) => Promise<RemoveCleanSyncedResult>;
   discardCorruptRecord?: (corruptKey: string) => Promise<void>;
-  markMigrated?: (owner: string, mapId: string, sourceKey: string, sourceFingerprint: string) => Promise<void>;
 }
 
 export const DEFAULT_STORAGE: WorkspaceStorage = {
@@ -96,7 +91,6 @@ export const DEFAULT_STORAGE: WorkspaceStorage = {
   discardDraftCas,
   removeCleanSyncedCas,
   discardCorruptRecord,
-  markMigrated,
 };
 
 function syncMessages() {
@@ -129,6 +123,7 @@ export class DraftWorkspace {
   private localGen = 0;
   private ackedGen = 0;
   private confirmedBaseRevision = 0;
+  private recoveredFrom?: RecoverySource;
   private otherDrafts: V2DraftRecord[] = [];
   private corruptRecords: V2CorruptRecord[] = [];
   private localTimer?: ReturnType<typeof setTimeout>;
@@ -309,53 +304,25 @@ export class DraftWorkspace {
         const foreignDrafts = state.drafts.filter((d) => d.writerId !== this.writerId);
         this.otherDrafts = deduplicateDrafts(foreignDrafts);
 
-        if (state.drafts.length > 0) {
-          // Claim by copying into this instance's own writerId without deleting the other writer's key
-          const latest = state.drafts[0];
-          history = latest.history;
-          local = {
-            document: latest.document,
-            revision: latest.baseRevision,
-            dirty: true,
-            workspaceId: latest.workspaceId,
-            access: latest.access,
-          };
-          this.localGen = 1;
-          this.ackedGen = 0;
-          this.confirmedBaseRevision = latest.baseRevision;
-          this.hasBeenSyncedToCloud = latest.baseRevision > 0 || Boolean(state.synced && state.synced.revision > 0);
-          this.needsLocalSave = true;
-        } else if (state.legacy) {
-          local = state.legacy.draft;
-          this.hasBeenSyncedToCloud = local.revision > 0;
+        const selected = selectMapDraft(state);
+        if (selected) {
+          local = selected.draft;
+          history = selected.history;
+          this.recoveredFrom = selected.source;
+          this.hasBeenSyncedToCloud = local.revision > 0 || Boolean(state.synced?.revision);
           this.confirmedBaseRevision = local.revision;
           if (local.dirty) {
             this.localGen = 1;
             this.needsLocalSave = true;
-          } else if (local.revision > 0) {
-            await this.storage.putSyncedCas!(this.owner, this.id, {
-              revision: local.revision,
-              document: local.document,
-              workspaceId: local.workspaceId,
-              access: local.access,
+          } else if (selected.source && local.revision > 0) {
+            const { current } = await this.storage.putSyncedCas!(this.owner, this.id, {
+              revision: local.revision, document: local.document, workspaceId: local.workspaceId, access: local.access,
+              recoveredFrom: selected.source,
             });
+            local = { ...local, revision: current.revision, document: current.document };
+            this.confirmedBaseRevision = current.revision;
+            this.recoveredFrom = undefined;
           }
-          await this.storage.markMigrated?.(
-            this.owner,
-            this.id,
-            state.legacy.sourceKey,
-            state.legacy.sourceFingerprint,
-          );
-        } else if (state.synced) {
-          local = {
-            document: state.synced.document,
-            revision: state.synced.revision,
-            dirty: false,
-            workspaceId: state.synced.workspaceId,
-            access: state.synced.access,
-          };
-          this.confirmedBaseRevision = state.synced.revision;
-          this.hasBeenSyncedToCloud = state.synced.revision > 0;
         }
       } else {
         local = await this.storage.loadLocal(this.owner, this.id ?? undefined);
@@ -483,16 +450,21 @@ export class DraftWorkspace {
             ackedGen: flushAckedGen,
             baseRevision: flushBaseRevision,
             document: snapshot.document,
+            recoveredFrom: this.recoveredFrom,
             workspaceId: snapshot.workspaceId,
             access: snapshot.access,
           };
           const history = this.storage.captureHistory?.(snapshot.document);
           try {
-            await this.storage.putDraftCas!(reqOwner, reqId, this.writerId, { ...input, history });
+            const result = await this.storage.putDraftCas!(reqOwner, reqId, this.writerId, { ...input, history });
+            if (result.written) this.recoveredFrom = undefined;
           } catch (error) {
             if (!history || !(error instanceof DOMException) || error.name !== "QuotaExceededError") throw error;
             const result = await this.storage.putDraftCas!(reqOwner, reqId, this.writerId, input);
-            if (result.written) warning = syncMessages().localHistorySaveError;
+            if (result.written) {
+              this.recoveredFrom = undefined;
+              warning = syncMessages().localHistorySaveError;
+            }
           }
         } else if (flushBaseRevision > 0) {
           await this.storage.putSyncedCas!(reqOwner, reqId, {
@@ -514,6 +486,15 @@ export class DraftWorkspace {
     }
   }
 
+  private async confirmUpload(owner: string, id: string, sentGen: number, newRevision: number, document: MindmapDocument) {
+    const result = await this.storage.confirmUploadCas!(owner, id, this.writerId, {
+      sentGen, newRevision, document, workspaceId: this.draft?.workspaceId, access: this.draft?.access,
+      recoveredFrom: this.recoveredFrom,
+    });
+    this.recoveredFrom = undefined;
+    return result;
+  }
+
   private async finalizeUpload(
     reqOwner: string,
     reqId: string,
@@ -530,13 +511,7 @@ export class DraftWorkspace {
     this.acceptedRemoteCanonicals.clear();
 
     if (this.usesV2() && this.cacheReadable) {
-      const confirmResult = await this.storage.confirmUploadCas!(reqOwner, reqId, this.writerId, {
-        sentGen,
-        newRevision,
-        document: docSnapshot,
-        workspaceId: this.draft.workspaceId,
-        access: this.draft.access,
-      });
+      const confirmResult = await this.confirmUpload(reqOwner, reqId, sentGen, newRevision, docSnapshot);
       // Re-verify after awaiting IDB commit
       if (this.closed || this.owner !== reqOwner) return false;
 
@@ -646,13 +621,7 @@ export class DraftWorkspace {
             this.confirmedBaseRevision = Math.max(this.confirmedBaseRevision, remote.revision);
             this.acceptedRemoteCanonicals.clear();
             if (this.usesV2() && this.cacheReadable) {
-              const confirmed = await this.storage.confirmUploadCas!(reqOwner, reqId, this.writerId, {
-                sentGen: reconcileGen,
-                newRevision: remote.revision,
-                document: remote.document,
-                workspaceId: this.draft.workspaceId,
-                access: this.draft.access,
-              });
+              const confirmed = await this.confirmUpload(reqOwner, reqId, reconcileGen, remote.revision, remote.document);
               if (this.closed || this.owner !== reqOwner) return;
               const stillSame = this.localGen === reconcileGen && confirmed.draftCleared;
               this.draft = {
@@ -701,13 +670,7 @@ export class DraftWorkspace {
             }
             this.acceptedRemoteCanonicals.clear();
             if (this.usesV2() && this.cacheReadable) {
-              await this.storage.confirmUploadCas!(reqOwner, reqId, this.writerId, {
-                sentGen: acceptGen,
-                newRevision: remote.revision,
-                document: remote.document,
-                workspaceId: this.draft.workspaceId,
-                access: this.draft.access,
-              });
+              await this.confirmUpload(reqOwner, reqId, acceptGen, remote.revision, remote.document);
               if (this.closed || this.owner !== reqOwner) return;
               this.needsLocalSave = false;
             } else {

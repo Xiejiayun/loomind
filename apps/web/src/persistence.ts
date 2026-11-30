@@ -1,4 +1,4 @@
-import { canonicalJson, MindmapDocumentSchema, type MindmapDocument } from "@mindmap/core";
+import { canonicalJson, collectAllTopics, MindmapDocumentSchema, type MindmapDocument, type MindmapTopic } from "@mindmap/core";
 import type { DraftHistory, LocalDraft, MapAccess, MindmapSummary } from "./drafts/shared.js";
 import { MAP_ID, mapTitle } from "./drafts/shared.js";
 
@@ -64,12 +64,15 @@ export interface LoadedMapState {
   legacy: { sourceKey: string; sourceFingerprint: string; draft: LocalDraft } | null;
 }
 
+export type RecoverySource = Pick<V2MigratedRecord, "sourceKey" | "sourceFingerprint">;
+
 export interface PutDraftCasInput {
   localGen: number;
   ackedGen: number;
   baseRevision: number;
   document: MindmapDocument;
   history?: DraftHistory;
+  recoveredFrom?: RecoverySource;
   workspaceId?: string | null;
   access?: MapAccess;
 }
@@ -78,6 +81,7 @@ export interface ConfirmUploadCasInput {
   sentGen: number;
   newRevision: number;
   document: MindmapDocument;
+  recoveredFrom?: RecoverySource;
   workspaceId?: string | null;
   access?: MapAccess;
 }
@@ -127,6 +131,55 @@ export function v2CorruptPrefix(owner: string, mapId: string): string {
 
 export function v2MigratedKey(owner: string, sourceKey: string, sourceFingerprint: string): string {
   return `v2:migrated:${enc(owner)}:${enc(sourceKey)}:${enc(sourceFingerprint)}`;
+}
+
+function draftRecoverySource(draft: V2DraftRecord): RecoverySource {
+  return { sourceKey: v2DraftKey(draft.owner, draft.mapId, draft.writerId), sourceFingerprint: `${draft.localGen}:${draft.fingerprint}` };
+}
+
+function draftMigrationKey(draft: V2DraftRecord): string {
+  const { sourceKey, sourceFingerprint } = draftRecoverySource(draft);
+  return v2MigratedKey(draft.owner, sourceKey, sourceFingerprint);
+}
+
+function isSavedCreationSeed(draft: V2DraftRecord, synced: V2SyncedRecord | null): boolean {
+  if (!synced?.revision || draft.baseRevision !== 0 || draft.localGen !== 1 || draft.history || draft.updatedAt > synced.updatedAt) return false;
+  if (draft.document.sheets.length !== 1 || synced.document.sheets.length !== 1) return false;
+  // An old creation outline may lack a handoff receipt. Only ignore it if the saved map differs solely by added branches.
+  const originalTopics = collectAllTopics(draft.document.sheets[0]);
+  const [saved] = synced.document.sheets;
+  const originalBranches = (topic: MindmapTopic): MindmapTopic => ({
+    ...topic, children: topic.children.filter((child) => originalTopics.has(child.id)).map(originalBranches),
+  });
+  const projected = { ...synced.document, sheets: [{ ...saved, rootTopic: originalBranches(saved.rootTopic) }] };
+  return canonicalJson(draft.document) === canonicalJson(projected);
+}
+
+export function selectMapDraft({ drafts, legacy, synced }: LoadedMapState): {
+  draft: LocalDraft; history?: DraftHistory; source?: RecoverySource;
+} | null {
+  const pending = drafts.find((draft) => !isSavedCreationSeed(draft, synced));
+  if (pending) {
+    return {
+      draft: { document: pending.document, revision: pending.baseRevision, dirty: true, workspaceId: pending.workspaceId, access: pending.access },
+      history: pending.history,
+      source: draftRecoverySource(pending),
+    };
+  }
+  const legacySource = legacy ? { sourceKey: legacy.sourceKey, sourceFingerprint: legacy.sourceFingerprint } : undefined;
+  if (legacy && (legacy.draft.dirty || !synced || legacy.draft.revision >= synced.revision)) return { draft: legacy.draft, source: legacySource };
+  if (!synced) return null;
+  return {
+    draft: { document: synced.document, revision: synced.revision, dirty: false, workspaceId: synced.workspaceId, access: synced.access },
+    source: legacySource ?? (drafts.length ? draftRecoverySource(drafts[0]) : undefined),
+  };
+}
+
+function putMigration(store: IDBObjectStore, owner: string, mapId: string, source?: RecoverySource) {
+  if (!source) return;
+  const { sourceKey, sourceFingerprint } = source;
+  const record: V2MigratedRecord = { schema: 2, kind: "migrated", owner, mapId, sourceKey, sourceFingerprint, migratedAt: Date.now() };
+  store.put(record, v2MigratedKey(owner, sourceKey, sourceFingerprint));
 }
 
 /**
@@ -338,7 +391,7 @@ export async function loadMapState(owner: string, mapId: string): Promise<Loaded
     } else if (entry.key.startsWith(draftPref)) {
       const parsed = parseV2Draft(entry.value, owner, mapId);
       if (parsed) {
-        drafts.push(parsed);
+        if (!migratedKeys.has(draftMigrationKey(parsed))) drafts.push(parsed);
       } else {
         const fp = fingerprintRaw(entry.value);
         const mKey = v2MigratedKey(owner, entry.key, fp);
@@ -370,7 +423,6 @@ export async function loadMapState(owner: string, mapId: string): Promise<Loaded
       const store = tx.objectStore(STORE_NAME);
       for (const item of toQuarantine) {
         const cKey = v2CorruptKey(owner, mapId, item.sourceKey, item.sourceFingerprint);
-        const mKey = v2MigratedKey(owner, item.sourceKey, item.sourceFingerprint);
         const corruptRec: V2CorruptRecord = {
           schema: 2,
           kind: "corrupt",
@@ -383,17 +435,8 @@ export async function loadMapState(owner: string, mapId: string): Promise<Loaded
           error: item.error,
           capturedAt: now,
         };
-        const migratedRec: V2MigratedRecord = {
-          schema: 2,
-          kind: "migrated",
-          owner,
-          mapId,
-          sourceKey: item.sourceKey,
-          sourceFingerprint: item.sourceFingerprint,
-          migratedAt: now,
-        };
         store.put(corruptRec, cKey);
-        store.put(migratedRec, mKey);
+        putMigration(store, owner, mapId, item);
         corrupts.push(corruptRec);
       }
       tx.oncomplete = () => resolve();
@@ -406,35 +449,10 @@ export async function loadMapState(owner: string, mapId: string): Promise<Loaded
   return { synced, drafts, corrupts, legacy };
 }
 
-export async function markMigrated(
-  owner: string,
-  mapId: string,
-  sourceKey: string,
-  sourceFingerprint: string,
-): Promise<void> {
-  const db = await openDb();
-  const key = v2MigratedKey(owner, sourceKey, sourceFingerprint);
-  const record: V2MigratedRecord = {
-    schema: 2,
-    kind: "migrated",
-    owner,
-    mapId,
-    sourceKey,
-    sourceFingerprint,
-    migratedAt: Date.now(),
-  };
-  await new Promise<void>((resolve, reject) => {
-    const tx = db.transaction(STORE_NAME, "readwrite");
-    tx.objectStore(STORE_NAME).put(record, key);
-    tx.oncomplete = () => resolve();
-    tx.onabort = () => reject(tx.error ?? new Error("本机迁移标记写入失败。"));
-  });
-}
-
 export async function putSyncedCas(
   owner: string,
   mapId: string,
-  input: { revision: number; document: MindmapDocument; workspaceId?: string | null; access?: MapAccess },
+  input: { revision: number; document: MindmapDocument; workspaceId?: string | null; access?: MapAccess; recoveredFrom?: RecoverySource },
 ): Promise<{ updated: boolean; current: V2SyncedRecord }> {
   const db = await openDb();
   const key = v2SyncedKey(owner, mapId);
@@ -445,6 +463,7 @@ export async function putSyncedCas(
     let result: { updated: boolean; current: V2SyncedRecord } | undefined;
     getReq.onsuccess = () => {
       const existing = parseV2Synced(getReq.result, owner, mapId);
+      putMigration(store, owner, mapId, input.recoveredFrom);
       if (existing && existing.revision >= input.revision) {
         result = { updated: false, current: existing };
         return;
@@ -512,6 +531,7 @@ export async function putDraftCas(
       };
       store.put(next, key);
       result = { written: true, record: next };
+      putMigration(store, owner, mapId, input.recoveredFrom);
     };
     tx.oncomplete = () => resolve(result);
     tx.onabort = () => reject(tx.error ?? new Error("本机草稿保存失败。"));
@@ -540,6 +560,7 @@ export async function confirmUploadCas(
     };
 
     const finish = () => {
+      putMigration(store, owner, mapId, input.recoveredFrom);
       const syncedRevision = Math.max(existingSynced?.revision ?? 0, input.newRevision);
       if (!existingSynced || existingSynced.revision < input.newRevision) {
         const nextSynced: V2SyncedRecord = {
@@ -630,18 +651,20 @@ export async function removeCleanSyncedCas(owner: string, mapId: string): Promis
     const tx = db.transaction(STORE_NAME, "readwrite");
     const store = tx.objectStore(STORE_NAME);
     let hasPending = false;
-    const req = store.openCursor();
+    const req = store.openCursor(IDBKeyRange.bound(dPref, dPref + "\uffff"));
     req.onsuccess = () => {
       const cursor = req.result;
       if (!cursor) {
         if (!hasPending) store.delete(sKey);
         return;
       }
-      const key = String(cursor.key);
-      if (key.startsWith(dPref) && parseV2Draft(cursor.value, owner, mapId)) {
-        hasPending = true;
-      }
-      cursor.continue();
+      const draft = parseV2Draft(cursor.value, owner, mapId);
+      if (!draft) { cursor.continue(); return; }
+      const receipt = store.get(draftMigrationKey(draft));
+      receipt.onsuccess = () => {
+        if (receipt.result?.kind === "migrated" && receipt.result.schema === 2) cursor.continue();
+        else hasPending = true;
+      };
     };
     tx.oncomplete = () => resolve(hasPending ? { removed: false, reason: "has_pending_drafts" } : { removed: true });
     tx.onabort = () => reject(tx.error ?? new Error("清理本机缓存失败。"));
@@ -660,33 +683,8 @@ export async function discardCorruptRecord(corruptKey: string): Promise<void> {
 }
 
 export async function loadLocal(owner: string | null, id?: string): Promise<LocalDraft | null> {
+  if (owner && id) return selectMapDraft(await loadMapState(owner, id))?.draft ?? null;
   const db = await openDb();
-  if (owner && id) {
-    const state = await loadMapState(owner, id);
-    if (state.drafts.length > 0) {
-      const d = state.drafts[0];
-      return {
-        document: d.document,
-        revision: d.baseRevision,
-        dirty: true,
-        ...(d.workspaceId !== undefined ? { workspaceId: d.workspaceId } : {}),
-        ...(d.access !== undefined ? { access: d.access } : {}),
-      };
-    }
-    if (state.synced) {
-      return {
-        document: state.synced.document,
-        revision: state.synced.revision,
-        dirty: false,
-        ...(state.synced.workspaceId !== undefined ? { workspaceId: state.synced.workspaceId } : {}),
-        ...(state.synced.access !== undefined ? { access: state.synced.access } : {}),
-      };
-    }
-    if (state.legacy) {
-      return state.legacy.draft;
-    }
-    return null;
-  }
   const saved = await new Promise<unknown>((resolve, reject) => {
     const req = db.transaction(STORE_NAME).objectStore(STORE_NAME).get(legacyDocumentKey(owner, id));
     req.onsuccess = () => resolve(req.result);
@@ -747,14 +745,18 @@ export async function listLocalMaps(owner: string): Promise<MindmapSummary[]> {
 
   return new Promise((resolve, reject) => {
     const store = db.transaction(STORE_NAME, "readonly").objectStore(STORE_NAME);
-    const byId = new Map<string, MindmapSummary & { _priority: number }>();
+    const byId = new Map<string, MindmapSummary>();
     const migratedKeys = new Set<string>();
+    const draftCandidates: { key: string; updatedAt: number; summary: MindmapSummary }[] = [];
     const legacyCandidates: Array<{ key: string; id: string; value: unknown }> = [];
 
     const request = store.openCursor();
     request.onsuccess = () => {
       const cursor = request.result;
       if (!cursor) {
+        for (const draft of draftCandidates.sort((first, second) => first.updatedAt - second.updatedAt)) {
+          if (!migratedKeys.has(draft.key)) byId.set(draft.summary.id, draft.summary);
+        }
         for (const item of legacyCandidates) {
           const fp = fingerprintRaw(item.value);
           if (migratedKeys.has(v2MigratedKey(owner, item.key, fp))) continue;
@@ -770,35 +772,24 @@ export async function listLocalMaps(owner: string): Promise<MindmapSummary[]> {
                 workspaceId: typeof val.workspaceId === "string" ? val.workspaceId : null,
                 access: "owner",
                 hasPendingDraft: Boolean(val.dirty),
-                _priority: 1,
               });
             }
           }
         }
-        resolve(Array.from(byId.values()).map(({ _priority: _, ...summary }) => summary));
+        resolve(Array.from(byId.values()));
         return;
       }
 
       const key = String(cursor.key);
       if (key.startsWith(migratedPref)) {
-        migratedKeys.add(key);
+        if (cursor.value?.kind === "migrated" && cursor.value.schema === 2) migratedKeys.add(key);
       } else if (key.startsWith(syncedPref)) {
         const id = decodeURIComponent(key.slice(syncedPref.length));
         if (MAP_ID.test(id)) {
           const rec = parseV2Synced(cursor.value, owner, id);
           if (rec && (!rec.access || rec.access === "owner")) {
-            const existing = byId.get(id);
-            if (!existing || existing._priority < 2) {
-              byId.set(id, {
-                id,
-                title: mapTitle(rec.document),
-                updatedAt: "",
-                workspaceId: rec.workspaceId ?? null,
-                access: "owner",
-                hasPendingDraft: existing?.hasPendingDraft ?? false,
-                _priority: 2,
-              });
-            }
+            byId.set(id, { id, title: mapTitle(rec.document), updatedAt: "", workspaceId: rec.workspaceId ?? null,
+              access: "owner", hasPendingDraft: false });
           }
         }
       } else if (key.startsWith(draftPref)) {
@@ -809,15 +800,10 @@ export async function listLocalMaps(owner: string): Promise<MindmapSummary[]> {
           if (MAP_ID.test(id)) {
             const rec = parseV2Draft(cursor.value, owner, id);
             if (rec && (!rec.access || rec.access === "owner")) {
-              byId.set(id, {
-                id,
-                title: mapTitle(rec.document),
-                updatedAt: "",
-                workspaceId: rec.workspaceId ?? null,
-                access: "owner",
-                hasPendingDraft: true,
-                _priority: 3,
-              });
+              draftCandidates.push({ key: draftMigrationKey(rec), updatedAt: rec.updatedAt, summary: {
+                id, title: mapTitle(rec.document), updatedAt: "", workspaceId: rec.workspaceId ?? null,
+                access: "owner", hasPendingDraft: true,
+              } });
             }
           }
         }
@@ -838,6 +824,7 @@ export async function deleteLocal(owner: string, id: string): Promise<void> {
   const db = await openDb();
   const sKey = v2SyncedKey(owner, id);
   const dPref = v2DraftPrefix(owner, id);
+  const receiptPref = `v2:migrated:${enc(owner)}:${enc(dPref)}`;
   const legacyK = legacyDocumentKey(owner, id);
   await new Promise<void>((resolve, reject) => {
     const tx = db.transaction(STORE_NAME, "readwrite");
@@ -849,7 +836,7 @@ export async function deleteLocal(owner: string, id: string): Promise<void> {
       const cursor = req.result;
       if (!cursor) return;
       const key = String(cursor.key);
-      if (key.startsWith(dPref)) store.delete(cursor.key);
+      if (key.startsWith(dPref) || key.startsWith(receiptPref)) store.delete(cursor.key);
       cursor.continue();
     };
     tx.oncomplete = () => resolve();
