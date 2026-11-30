@@ -1,6 +1,7 @@
 import { createTopic, generateId, type InlineAsset, type Locale, type MindmapDocument, type MindmapTopic } from "@mindmap/core";
 import { getWebMessages } from "./i18n.js";
-import { contentFromSource, SOURCE_TEXT_LIMIT, sourcePassages, type PassageSource } from "./source-material.js";
+import { contentFromSource, sourcePassagesAsync, type PassageSource } from "./source-material.js";
+import { reportSourceProgress, waitForSourceRead, yieldSourceRead, type SourceReadOptions } from "./source-read.js";
 
 export const MAX_ATTACHMENTS = 4;
 const fileTypes: Record<string, string> = { pdf: "application/pdf", txt: "text/plain", md: "text/markdown", markdown: "text/markdown", png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp" };
@@ -14,7 +15,8 @@ interface ImageAttachment {
 }
 export type ComposerAttachment = SourceAttachment | ImageAttachment;
 
-export async function readAttachment(file: File, locale: Locale): Promise<ComposerAttachment> {
+export async function readAttachment(file: File, locale: Locale, options: SourceReadOptions = {}): Promise<ComposerAttachment> {
+  reportSourceProgress(options, { phase: "reading", completed: 0, total: file.size });
   const { attachments, source } = getWebMessages(locale);
   const extension = /\.([^.]+)$/.exec(file.name)?.[1].toLowerCase() ?? "";
   if (extension === "xmind") throw new Error(attachments.xmindHint);
@@ -22,25 +24,41 @@ export async function readAttachment(file: File, locale: Locale): Promise<Compos
   const name = file.name;
   const title = (name.replace(/\.[^.]+$/, "").trim() || name).slice(0, 120);
   if (mime === "application/pdf") {
-    const { readPdfSource } = await import("./pdf-source.js");
-    const pdf = await readPdfSource(file, locale);
+    const { readPdfSource } = await waitForSourceRead(import("./pdf-source.js"), options.signal);
+    options.signal?.throwIfAborted();
+    const pdf = await readPdfSource(file, locale, options);
+    options.signal?.throwIfAborted();
     return { kind: "source", origin: "pdf", name, title, address: "", passages: pdf.passages, summary: source.pdfSummary(pdf.pages, pdf.emptyPages) };
   }
   if (mime === "text/plain" || mime === "text/markdown" || (mime === "text/x-markdown" && fileTypes[extension] === "text/markdown")) {
-    if (file.size > SOURCE_TEXT_LIMIT * 4 + 3) throw new Error(source.tooLong);
-    const bytes = await file.arrayBuffer();
-    let text: string;
-    try { text = new TextDecoder("utf-8", { fatal: true }).decode(bytes); }
+    options.signal?.throwIfAborted();
+    const bytes = new Uint8Array(await waitForSourceRead(file.arrayBuffer(), options.signal));
+    options.signal?.throwIfAborted();
+    const decoder = new TextDecoder("utf-8", { fatal: true });
+    const fragments: string[] = [];
+    const chunkSize = 262_144;
+    for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+      let fragment: string;
+      try { fragment = decoder.decode(bytes.subarray(offset, offset + chunkSize), { stream: true }); }
+      catch { throw new Error(attachments.textInvalid); }
+      if (fragment.includes("\0")) throw new Error(attachments.textInvalid);
+      fragments.push(fragment);
+      reportSourceProgress(options, { phase: "reading", completed: Math.min(bytes.length, offset + chunkSize), total: bytes.length });
+      await yieldSourceRead(options.signal);
+    }
+    try { fragments.push(decoder.decode()); }
     catch { throw new Error(attachments.textInvalid); }
-    if (text.includes("\0")) throw new Error(attachments.textInvalid);
-    const passages = sourcePassages(text, locale);
+    const passages = await sourcePassagesAsync(fragments.join(""), options);
+    options.signal?.throwIfAborted();
     if (!passages.length) throw new Error(source.empty);
     return { kind: "source", origin: "text", name, title, address: "", passages };
   }
   if (mime !== "image/png" && mime !== "image/jpeg" && mime !== "image/webp") throw new Error(attachments.unsupported);
   if (file.size > 16 * 1024 * 1024) throw new Error(attachments.imageSize);
-  const { processImageFileForTopic } = await import("@mindmap/editor/image-utils");
-  const result = await processImageFileForTopic(file, mime);
+  const { processImageFileForTopic } = await waitForSourceRead(import("@mindmap/editor/image-utils"), options.signal);
+  options.signal?.throwIfAborted();
+  const result = await waitForSourceRead(processImageFileForTopic(file, mime), options.signal);
+  options.signal?.throwIfAborted();
   if (!result.ok) throw new Error(result.error === "IMAGE_TOO_LARGE" ? attachments.imageSize : attachments.unreadable);
   const resourceId = generateId("img");
   return { kind: "image", name, title, image: { resourceId, width: result.displayWidth, height: result.displayHeight, pos: "top" },
@@ -59,7 +77,7 @@ export function withAttachments(document: MindmapDocument, attachments: Composer
       } else {
         const content = contentFromSource(item, locale);
         if (attachments.length === 1) {
-          root.children.push(...content.children);
+          for (const child of content.children) root.children.push(child);
           if (content.href) root.href = content.href;
         } else root.children.push(createTopic(generateId("topic"), item.origin === "web" ? item.title : item.name, content));
       }
