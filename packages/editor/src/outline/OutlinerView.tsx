@@ -31,7 +31,7 @@ import {
   getPalette,
   richTextToPlainText,
   type MindmapTopic,
-} from "@mindmap/core";
+} from "@loomind/core";
 import { useMindmapStore } from "../context.js";
 import { useEditorI18n } from "../i18n.js";
 

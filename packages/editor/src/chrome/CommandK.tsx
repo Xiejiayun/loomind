@@ -8,7 +8,7 @@ import {
   richTextToPlainText,
   type MindmapLayoutResult,
   type MindmapStructure,
-} from "@mindmap/core";
+} from "@loomind/core";
 import { computeFitCameraForBounds, resetZoomCentered, stepZoomCamera } from "../canvas/viewport-camera.js";
 import { useMindmapStore } from "../context.js";
 import { useEditorI18n } from "../i18n.js";

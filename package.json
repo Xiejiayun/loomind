@@ -6,7 +6,9 @@
   "scripts": {
     "dev": "pnpm --filter @mindmap/web dev",
     "build": "pnpm -r build",
+    "pack:packages": "pnpm -r --filter \"./packages/*\" pack --pack-destination dist/packages",
     "test": "vitest run",
+    "test:packages": "node --run pack:packages && node scripts/test-packages.mjs",
     "test:mobile": "playwright test",
     "typecheck": "pnpm -r typecheck"
   },

@@ -1,0 +1,43 @@
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { createDocument } from "@loomind/core/model";
+import { LoroSyncAdapter } from "@loomind/core/loro";
+import { AI_CONTENT_POLICY } from "@loomind/core/ai-content-policy";
+import { exportToXMind, importFromMarkdown, importFromXMind, serializeToSvg } from "@loomind/core";
+import { parseSseStream } from "@loomind/ai";
+import { DomTextMeasurer } from "@loomind/editor/dom-measurer";
+import { MAX_DISPLAY_WIDTH } from "@loomind/editor/image-utils";
+import { preview } from "vite";
+
+assert.ok(new LoroSyncAdapter(createDocument()).getDocument().sheets.length);
+assert.ok(AI_CONTENT_POLICY.length);
+assert.match(serializeToSvg(importFromXMind(exportToXMind(importFromMarkdown("# SDK smoke")))), /SDK smoke/);
+assert.equal(typeof DomTextMeasurer, "function");
+assert.ok(MAX_DISPLAY_WIDTH > 0);
+const stream = new Response('event: message_delta\ndata: {"delta":"hello"}\n\n').body;
+const events = [];
+for await (const event of parseSseStream(stream)) events.push(event);
+assert.deepEqual(events, [{ event: "message_delta", data: { delta: "hello" } }]);
+
+const { chromium, expect } = createRequire(import.meta.url)(process.argv[2]);
+const server = await preview({ preview: { host: "127.0.0.1", port: 0 } });
+try {
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage();
+    await page.goto(server.resolvedUrls.local[0]);
+    const canvas = page.getByRole("application");
+    await expect(canvas).toHaveCSS("contain", "layout paint");
+    await expect(canvas).toHaveCSS("position", "relative");
+    await canvas.getByRole("treeitem").filter({ hasText: "需求" }).dblclick();
+    const editor = page.locator(".ProseMirror[contenteditable=true]");
+    await editor.fill("已验证");
+    await editor.press("Enter");
+    await expect(page.getByLabel("Markdown")).toContainText("已验证");
+  } finally {
+    await browser.close();
+  }
+} finally {
+  await server.close();
+}
+console.log("Packed SDK: Node entry points, AI stream, editor CSS and React edit callback passed.");

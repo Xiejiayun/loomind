@@ -1,4 +1,4 @@
-import { getPalette, type MindmapDocument } from "@mindmap/core";
+import { getPalette, type MindmapDocument } from "@loomind/core";
 import { compilePitchDeck, type PitchSlide } from "./compiler.js";
 
 function hex6(hex8: string): string {

@@ -6,7 +6,7 @@ import {
   type MindmapDocument,
   type MindmapSheet,
   type MindmapTopic,
-} from "@mindmap/core";
+} from "@loomind/core";
 import { getEditorMessages } from "../i18n.js";
 
 export type PitchSlideLayout = "cover" | "toc-grid" | "bullet-list" | "split-media";

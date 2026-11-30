@@ -15,7 +15,7 @@ import {
   type MindmapLayoutResult,
   type PeerPresence,
   type RichTextDoc,
-} from "@mindmap/core";
+} from "@loomind/core";
 import { useMindmapStore } from "../context.js";
 import { useEditorI18n } from "../i18n.js";
 import { buildSelectionAnnouncement } from "./a11y.js";

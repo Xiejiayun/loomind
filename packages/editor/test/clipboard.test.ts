@@ -5,7 +5,7 @@ import {
   createTopic,
   richTextToPlainText,
   type InlineAsset,
-} from "@mindmap/core";
+} from "@loomind/core";
 import {
   buildTakenTopicIds,
   deserializeClipboardPayload,

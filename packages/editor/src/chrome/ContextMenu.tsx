@@ -14,7 +14,7 @@ import {
   Trash2,
   Unlink2,
 } from "lucide-react";
-import { createRichText, createTopic, findTopicLocation, generateId } from "@mindmap/core";
+import { createRichText, createTopic, findTopicLocation, generateId } from "@loomind/core";
 import {
   buildTakenTopicIds,
   cloneTopicWithFreshIds,

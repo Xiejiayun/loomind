@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createDocument, createSheet, createTopic, LayoutEngine, type MindmapStructure } from "@mindmap/core";
+import { createDocument, createSheet, createTopic, LayoutEngine, type MindmapStructure } from "@loomind/core";
 import { resolveDropTarget } from "../src/canvas/drop-target.js";
 
 function buildLayout(structure: MindmapStructure) {

@@ -103,6 +103,10 @@ loomind/
 
 ---
 
+To reuse the engine or embed the React editor in another project, see the
+[SDK integration guide](docs/PACKAGES.md) and [standalone React example](examples/embedded-editor/).
+Maintainers: see the [npm release runbook](packages/AGENTS.md) for initial authorization and daily releases.
+
 ## Getting Started
 
 ### Prerequisites

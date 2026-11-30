@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { LanguageModelV1 } from "ai";
-import { computeSheetLayout, createDocument, createTopic, LocalImmerSyncAdapter, richTextToPlainText } from "@mindmap/core";
+import { computeSheetLayout, createDocument, createTopic, LocalImmerSyncAdapter, richTextToPlainText } from "@loomind/core";
 import {
   AiClientError,
   createHttpAiTransport,
@@ -32,7 +32,7 @@ function sseResponse(blocks: string[]): Response {
   });
 }
 
-describe("@mindmap/ai streaming & actions", () => {
+describe("@loomind/ai streaming & actions", () => {
   it("keeps path IDs stable within a stream but never reuses a previous run at the same time", async () => {
     const adapter = new LocalImmerSyncAdapter(createDocument());
     const transport = createHttpAiTransport("/api/ai/stream", async () => sseResponse([

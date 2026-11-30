@@ -13,7 +13,7 @@ import {
   type PaletteId,
   type SkeletonId,
   type SyncAdapter,
-} from "@mindmap/core";
+} from "@loomind/core";
 import {
   AI_LIMITS,
   AiClientError,
@@ -37,7 +37,7 @@ import {
   type AiTier,
   type AiTransport,
 } from "./protocol.js";
-import { AI_CONTENT_POLICY } from "@mindmap/core/ai-content-policy";
+import { AI_CONTENT_POLICY } from "@loomind/core/ai-content-policy";
 import { AiMindmapStreamSchema, type AiMindmapStream, type AiTopicNode, type DeepPartial } from "./schema.js";
 import { reconcileStreamingTree } from "./stream-patcher.js";
 

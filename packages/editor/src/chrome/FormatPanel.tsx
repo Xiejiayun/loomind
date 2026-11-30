@@ -12,7 +12,7 @@ import {
   type MindmapThemeConfig,
   type MindmapTopic,
   type TopicShape,
-} from "@mindmap/core";
+} from "@loomind/core";
 import { useMindmapStore } from "../context.js";
 import { useEditorI18n } from "../i18n.js";
 import { MARKER_CATALOG, STICKER_CATALOG } from "./markers-catalog.js";

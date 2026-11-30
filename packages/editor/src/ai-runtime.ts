@@ -6,7 +6,7 @@ import type {
   AiStreamMeta,
   AiTier,
   AiTransport,
-} from "@mindmap/ai";
+} from "@loomind/ai";
 
 export interface AiChatMessage {
   id: string;
@@ -57,4 +57,4 @@ export {
   type AiStreamMeta,
   type AiTier,
   type AiTransport,
-} from "@mindmap/ai";
+} from "@loomind/ai";

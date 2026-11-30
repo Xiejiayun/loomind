@@ -5,7 +5,7 @@ import {
   type MindmapSheet,
   type MindmapStructure,
   type MindmapTopic,
-} from "@mindmap/core";
+} from "@loomind/core";
 
 export type DropMode = "child" | "before" | "after" | "position";
 export type DropIndicatorSide = "around" | "top" | "bottom" | "left" | "right";

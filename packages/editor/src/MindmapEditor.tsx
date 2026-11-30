@@ -11,7 +11,7 @@ import {
   type MindmapStoreState,
   type PeerPresence,
   type SyncAdapter,
-} from "@mindmap/core";
+} from "@loomind/core";
 import { DomTextMeasurer } from "./canvas/DomMeasurer.js";
 import type { AiChatMessage, AiChatPersistence, EditorAiRuntime } from "./ai-runtime.js";
 import { HybridCanvas } from "./canvas/HybridCanvas.js";

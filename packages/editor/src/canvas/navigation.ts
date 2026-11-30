@@ -4,7 +4,7 @@ import {
   type LayoutNode,
   type MindmapLayoutResult,
   type MindmapSheet,
-} from "@mindmap/core";
+} from "@loomind/core";
 
 export type ArrowDirection = "ArrowUp" | "ArrowDown" | "ArrowLeft" | "ArrowRight";
 

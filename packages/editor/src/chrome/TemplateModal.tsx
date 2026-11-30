@@ -1,7 +1,7 @@
 import React from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { X } from "lucide-react";
-import { getPalette, getTemplateInfo, hex8ToCss, TEMPLATES } from "@mindmap/core";
+import { getPalette, getTemplateInfo, hex8ToCss, TEMPLATES } from "@loomind/core";
 import { useMindmapStore } from "../context.js";
 import { useEditorI18n } from "../i18n.js";
 import { StructureIcon } from "./structure-icons.js";

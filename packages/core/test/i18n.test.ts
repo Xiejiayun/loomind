@@ -13,7 +13,7 @@ import {
   toggleLocale,
 } from "../src/index.js";
 
-describe("@mindmap/core i18n", () => {
+describe("@loomind/core i18n", () => {
   afterEach(() => {
     setLocale("zh");
   });

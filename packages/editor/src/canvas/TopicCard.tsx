@@ -12,7 +12,7 @@ import {
   type MindmapTopic,
   type PeerPresence,
   type RichTextDoc,
-} from "@mindmap/core";
+} from "@loomind/core";
 import { MARKER_BY_ID, STICKER_BY_ID } from "../chrome/markers-catalog.js";
 import { useEditorI18n } from "../i18n.js";
 import { buildTopicAriaLabel } from "./a11y.js";

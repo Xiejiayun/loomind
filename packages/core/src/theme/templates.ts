@@ -176,13 +176,13 @@ export const TEMPLATES: MindmapTemplate[] = [
             "系统架构",
             createTopic("arch-root", "Mindmap 架构", {
               children: [
-                createTopic("arch-core", "@mindmap/core", {
+                createTopic("arch-core", "@loomind/core", {
                   children: [createTopic("arch-c1", "语义树模型"), createTopic("arch-c2", "多结构布局引擎")],
                 }),
-                createTopic("arch-ed", "@mindmap/editor", {
+                createTopic("arch-ed", "@loomind/editor", {
                   children: [createTopic("arch-e1", "四层混合画布"), createTopic("arch-e2", "大纲与演说视图")],
                 }),
-                createTopic("arch-ai", "@mindmap/ai", {
+                createTopic("arch-ai", "@loomind/ai", {
                   children: [createTopic("arch-a1", "Zod 流式树生成"), createTopic("arch-a2", "6 种节点级共创")],
                 }),
               ],

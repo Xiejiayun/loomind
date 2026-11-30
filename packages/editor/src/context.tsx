@@ -1,6 +1,6 @@
 import React, { createContext, useContext } from "react";
 import { useStore, type StoreApi } from "zustand";
-import type { MindmapStoreState } from "@mindmap/core";
+import type { MindmapStoreState } from "@loomind/core";
 
 export const MindmapStoreContext = createContext<StoreApi<MindmapStoreState> | null>(null);
 

@@ -1,4 +1,4 @@
-import { isAllowedImageMimeType, type InlineAsset } from "@mindmap/core";
+import { isAllowedImageMimeType, type InlineAsset } from "@loomind/core";
 
 export const MAX_DISPLAY_WIDTH = 220;
 export const MAX_DISPLAY_HEIGHT = 140;
