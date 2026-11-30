@@ -178,7 +178,7 @@ test("exports all 13 sections across bounded, continuously numbered TOC pages us
   await expect(exportPptx).toBeEnabled();
   const retry = page.waitForEvent("download");
   await exportPptx.click();
-  expect((await retry).suggestedFilename()).toBe("Quarterly review.pptx");
+  expect((await retry).suggestedFilename()).toBe(file.suggestedFilename());
   await expect(page.getByRole("alert")).toHaveCount(0);
   await expect(page.getByRole("status").filter({ hasText: "Your file is ready." })).toHaveText("Your file is ready. The download has started.");
 });
