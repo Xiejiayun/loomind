@@ -91,7 +91,7 @@ export interface AiExecutionPlan {
   steps: string[];
 }
 
-export type AiStepPhase = "analyze" | "plan" | "execute" | "verify";
+export type AiStepPhase = "analyze" | "search" | "plan" | "execute" | "verify";
 export type AiStepStatus = "pending" | "running" | "done" | "error";
 
 export interface AiExecutionStep {
@@ -102,6 +102,7 @@ export interface AiExecutionStep {
   status: AiStepStatus;
   topicId?: string;
   count?: number;
+  sources?: { title: string; url: string }[];
 }
 
 export interface AiExecutionHighlight {

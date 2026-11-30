@@ -159,6 +159,9 @@ jobs:
           for (const name of ['GOOGLE_CLIENT_ID', 'TURNSTILE_SECRET', 'SESSION_SECRET']) {
             if (!names.has(name)) throw new Error('Remote Worker secret is missing: ' + name);
           }
+          if (names.has('PRO_LLM_API_KEY') && !names.has('TAVILY_API_KEY')) {
+            throw new Error('Real Pro generation requires the TAVILY_API_KEY Worker secret');
+          }
           const bookmark = read('d1-before.json').bookmark;
           if (typeof bookmark !== 'string' || bookmark.length < 10) {
             throw new Error('Cannot record a D1 Time Travel bookmark');

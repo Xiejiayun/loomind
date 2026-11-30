@@ -22,7 +22,7 @@ export function requireOrigin(request: Request, env: Env) {
   }
 }
 
-export async function readJson(request: Request, limit: number, sizeError: string): Promise<unknown> {
+export async function readJson(request: Request | Response, limit: number, sizeError: string): Promise<unknown> {
   if (request.headers.get("Content-Type")?.split(";")[0].trim() !== "application/json") {
     throw new HttpError(415, "请求必须使用 JSON。");
   }

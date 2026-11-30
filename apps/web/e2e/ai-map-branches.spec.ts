@@ -64,6 +64,9 @@ test("edits a saved single-topic map in place even without any conversation hist
   const root = createTopic("existing-root", "Study", { note: { format: "markdown", text: "My field notes" } });
   const doc = createDocument([createSheet("sheet", "Study", root)]);
   expect((await page.request.put(api, { data: doc, headers: { ...headers, "If-Match": '"0"' } })).ok()).toBe(true);
+  await page.route("**/api/ai/config?tier=pro", route => route.fulfill({ json: {
+    tier: "pro", available: true, isMock: false, providerLabel: "Test fixture", modelLabel: "Fixture", dailyLimit: 100, remainingToday: 100, requiresLogin: false,
+  } }));
   await page.route("**/api/ai/stream", route => route.fulfill({ contentType: "text/event-stream", body:
     'event: commands\ndata: {"ops":[{"kind":"setTitle","targetTopicId":"existing-root","title":"Research"}]}\n\n' +
     'event: done\ndata: {"summary":"Renamed the topic","appliedCount":1}\n\n' }));
@@ -71,6 +74,7 @@ test("edits a saved single-topic map in place even without any conversation hist
   await expect(page.getByRole("button", { name: "Synced", exact: true })).toBeVisible();
   const chat = page.getByRole("complementary", { name: "AI Chat Assistant" });
   if (!await chat.isVisible()) await page.getByTitle("Toggle AI Chat Panel (⌘J)").click();
+  await expect(chat.getByText(/Pro searches Tavily/)).toBeVisible();
   const prompt = "Rename this topic to Research";
   await chat.getByRole("textbox").fill(prompt);
   page.once("dialog", dialog => dialog.dismiss());

@@ -9,6 +9,16 @@ test.beforeEach(async ({ page }) => {
   } }));
 });
 
+test("Free AI shows its trial allowance without a web search hint", async ({ page }) => {
+  await page.route("**/api/ai/config?tier=free", route => route.fulfill({ json: {
+    tier: "free", available: true, isMock: false, providerLabel: "Test fixture", modelLabel: "Fixture", dailyLimit: 3, remainingToday: 2, requiresLogin: false,
+  } }));
+  await page.goto("/try");
+  const chat = page.getByRole("complementary", { name: "AI Chat Assistant" });
+  await expect(chat.getByText("2 tries left")).toBeVisible();
+  await expect(chat.getByText(/Tavily|searches the web/i)).toHaveCount(0);
+});
+
 test("edits the selected topic in AI Chat with or without a written instruction", async ({ page }) => {
   const question = "请用法语画出水的三态";
   const title = "États de l’eau";

@@ -579,14 +579,6 @@ export async function executeRemoteAiStream(opts: {
     topicId: targetTopicId ?? rootId,
   });
 
-  // Phase 2: Plan (running until plan arrives or execution starts)
-  upsertStep({
-    id: "plan",
-    phase: "plan",
-    title: isEn ? "Formulating execution plan" : "正在规划结构与执行方案",
-    status: "running",
-  });
-
   let rootReset = false;
   let meta: AiStreamMeta | undefined;
   let plan: AiExecutionPlan | undefined;
@@ -614,6 +606,10 @@ export async function executeRemoteAiStream(opts: {
     signal,
   )) {
     onEvent?.(ev);
+    if (!stepsMap.has("plan") && ev.event !== "meta" && ev.event !== "step" && ev.event !== "error" &&
+        !(ev.event === "status" && ev.data.stage === "connecting")) {
+      upsertStep({ id: "plan", phase: "plan", status: "running", title: isEn ? "Formulating execution plan" : "正在规划结构与执行方案" });
+    }
     if (ev.event === "meta") {
       meta = ev.data;
     } else if (ev.event === "plan") {

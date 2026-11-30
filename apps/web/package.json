@@ -7,6 +7,8 @@
     "dev": "pnpm run --parallel \"/^dev:(web|auth)$/\"",
     "dev:web": "vite",
     "dev:auth": "wrangler dev --local --ip 127.0.0.1 --port 8787 --no-infer-origin-from-routes --assets ./public",
+    "dev:pro": "pnpm run --parallel \"/^dev:(web|auth-pro)$/\"",
+    "dev:auth-pro": "node scripts/prepare-local-pro.mjs && pnpm run dev:auth --config wrangler.pro-local.jsonc",
     "dev:voice": "pnpm run --parallel \"/^dev:(web|auth-with-ai)$/\"",
     "dev:auth-with-ai": "wrangler dev --ip 127.0.0.1 --port 8787 --no-infer-origin-from-routes --assets ./public",
     "build": "pnpm run typecheck && vite build",

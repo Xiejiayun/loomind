@@ -453,6 +453,12 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
                             {step.detail && (
                               <div className={`truncate text-[10.5px] ${mutedTextCls}`}>{step.detail}</div>
                             )}
+                            {step.phase === "search" && Array.isArray(step.sources) && step.sources.map(source =>
+                              source && typeof source.title === "string" && /^https?:\/\//i.test(source.url) && (
+                                <a key={source.url} href={source.url} target="_blank" rel="noopener noreferrer" title={source.url}
+                                  className="block truncate text-[11px] underline underline-offset-2">{source.title}</a>
+                              )
+                            )}
                           </div>
                         </div>
                         {canFocus && (
@@ -828,6 +834,9 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
               )}
 
               {/* Input Box */}
+              {aiRuntime?.tier === "pro" && aiRuntime.config?.available && !aiRuntime.config.isMock && (
+                <p className={`mb-1.5 text-[10.5px] ${mutedTextCls}`}>{t.aiChat.searchHint}</p>
+              )}
               <div
                 className={`flex items-end gap-1.5 rounded-[8px] border px-2.5 py-2 transition ${
                   isDark
