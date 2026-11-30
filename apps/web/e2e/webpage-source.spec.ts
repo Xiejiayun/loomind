@@ -102,7 +102,7 @@ test("previews a webpage's source but reopens and exports only its text", async 
     const updating = reader.waitForResponse((response) => response.url() === saved.url() && response.request().method() === "PUT" && JSON.stringify(response.request().postDataJSON().sheets ?? []).includes('"text":"Confirmed launch"'));
     await field.press("Enter"); expect((await updating).status()).toBe(200);
     await reader.getByRole("button", { name: "Export", exact: true }).click(); const downloading = reader.waitForEvent("download");
-    await reader.getByRole("dialog", { name: "Import & Export" }).getByRole("button", { name: /Pitch Slides/ }).click();
+    await reader.getByRole("dialog", { name: "Export map" }).getByRole("button", { name: /Pitch Slides/ }).click();
     const path = testInfo.outputPath("web-evidence.pptx"); await (await downloading).saveAs(path);
     const files = Object.entries(unzipSync(await readFile(path)));
     expect(files.some(([name, bytes]) => /^ppt\/slides\/slide\d+\.xml$/.test(name) && strFromU8(bytes).includes("Confirmed launch"))).toBe(true);

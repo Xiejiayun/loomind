@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createTopic, getTemplate, MindmapDocumentSchema, type MindmapDocument } from "@mindmap/core";
 import {
   confirmUploadCas,
+  createLocalMap,
   DB_NAME,
   discardCorruptRecord,
   discardDraftCas,
@@ -347,6 +348,65 @@ describe("T1 v2 draft isolation, CAS, causal watermark, remote-unavailable, and 
       expect(await loadLocal(owner, mapId)).toMatchObject({ dirty: true, revision: 2, document: edited });
       expect(cloud.state.document).toEqual(saved);
     } finally { finish.resolve(); workspace.close(); }
+  });
+
+  it("reopens the imported document rather than the blank creation draft after a successful save", async () => {
+    const owner = "alice";
+    const mapId = await createLocalMap(owner, documentFromTopic("Untitled"), null);
+    const cloud = createV2CloudHarness(0, null);
+    const editor = new DraftWorkspace(owner, mapId, vi.fn(), vi.fn(), vi.fn(), cloud.storage);
+    const imported = documentWith("Imported workbook");
+    try {
+      await editor.start();
+      expect((await loadMapState(owner, mapId)).drafts).toEqual([]);
+      editor.edit(imported);
+      await editor.flush();
+      await editor.sync();
+      expect(cloud.state.document).toEqual(imported);
+    } finally { editor.close(); }
+
+    const shown = vi.fn();
+    const status = vi.fn();
+    const reopened = new DraftWorkspace(owner, mapId, shown, status, vi.fn(), cloud.storage);
+    try {
+      await reopened.start();
+      expect(shown).toHaveBeenLastCalledWith(imported);
+      expect(status).toHaveBeenLastCalledWith(expect.objectContaining({ status: "synced", otherDraftCount: 0 }));
+      expect(cloud.writeCloud).toHaveBeenCalledTimes(2);
+    } finally { reopened.close(); }
+  });
+
+  it("keeps a new map offline until a real draft replaces it and preserves other tabs' edits", async () => {
+    const owner = "alice";
+    const workspaceId = crypto.randomUUID();
+    const blank = documentFromTopic("Untitled");
+    const mapId = await createLocalMap(owner, blank, workspaceId);
+    const cloud = createV2CloudHarness(0, null);
+    const offline = new CloudError(0, "offline");
+    cloud.readCloud.mockRejectedValueOnce(offline).mockRejectedValueOnce(offline);
+    const openEditor = () => new DraftWorkspace(owner, mapId, vi.fn(), vi.fn(), vi.fn(), cloud.storage, workspaceId);
+    const first = openEditor();
+    try {
+      await first.start();
+      await first.flush();
+      expect(first.getOtherDrafts()).toHaveLength(0);
+    } finally { first.close(); }
+    expect(await loadLocal(owner, mapId)).toMatchObject({ document: blank, dirty: true, workspaceId });
+
+    const editor = openEditor();
+    try {
+      await editor.start();
+      const imported = documentWith("Imported while offline");
+      editor.edit(imported);
+      await editor.flush();
+      expect((await loadMapState(owner, mapId)).drafts).toMatchObject([{ writerId: editor.writerId, document: imported }]);
+      const other = documentWith("Other tab's pending changes");
+      await putDraftCas(owner, mapId, "other-tab", { localGen: 1, ackedGen: 0, baseRevision: 0, document: other });
+      await editor.sync();
+      const state = await loadMapState(owner, mapId);
+      expect(state.synced).toMatchObject({ document: imported, workspaceId });
+      expect(state.drafts).toMatchObject([{ writerId: "other-tab", document: other }]);
+    } finally { editor.close(); }
   });
 
   it("keeps the JSON draft and warns when only its collaboration history exceeds the local quota", async () => {

@@ -2,6 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type
 import {
   ArrowRight,
   Command,
+  FilePlus2,
   FolderOpen,
   GitBranch,
   Languages,
@@ -36,7 +37,7 @@ import { AppLink, navigate } from "./navigation.js";
 import { aiSeedTitle, documentFromOutline, documentFromTopic, outlineNodeCount, parseOutline } from "./outline.js";
 import { useVoiceInput } from "./useVoiceInput.js";
 import { OutlineTree } from "./OutlineTree.js";
-import { deleteLocal, listLocalMaps, loadLocal, saveLocal } from "./persistence.js";
+import { createLocalMap, deleteLocal, listLocalMaps, loadLocal, saveLocal } from "./persistence.js";
 import { ShareDialog, type ShareTarget } from "./ShareDialog.js";
 import { consumeStagedTryChat, consumeStagedTryDocument } from "./try-handoff.js";
 import { Brand, LanguageToggle, ThemeToggle, type UiTheme } from "./ui.js";
@@ -151,8 +152,7 @@ export function WorkspaceApp({ route, session, changeSession, theme, toggleTheme
         const importedDoc = consumeStagedTryDocument();
         const importedChat = consumeStagedTryChat();
         if (importedDoc) {
-          const id = crypto.randomUUID();
-          await saveLocal(owner, { document: importedDoc, revision: 0, dirty: true, workspaceId: null, access: "owner" }, id);
+          const id = await createLocalMap(owner, importedDoc, null);
           if (importedChat?.length) {
             seedLocalAiChatCache(owner, id, importedChat);
           }
@@ -214,8 +214,7 @@ export function WorkspaceApp({ route, session, changeSession, theme, toggleTheme
   }, [browsedGroup]);
 
   async function createMap(document: MindmapDocument, workspaceId: string | null, aiPrompt?: string) {
-    const id = crypto.randomUUID();
-    await saveLocal(owner, { document, revision: 0, dirty: true, workspaceId, access: "owner" }, id);
+    const id = await createLocalMap(owner, document, workspaceId);
     openCreatedMap(id, mapTitle(document), workspaceId, aiPrompt);
   }
 
@@ -468,7 +467,9 @@ function HomeComposerView({ owner, theme, activeWorkspaceId, workspaces, recentM
   }, [text, isMultiLine]);
 
   const hasAttachments = attachments.rows.length > 0;
-  const canSubmit = !busy && !voice.active && !sourceMode && !attachments.blocked && (hasAttachments || Boolean(text.trim()));
+  const isBlank = !hasAttachments && !text.trim() && !sourceMode && !voice.active;
+  const canSubmit = !busy && !voice.active && !sourceMode && !attachments.blocked;
+  const submitLabel = hasAttachments || sourceMode ? t.attachments.create : isBlank ? t.common.createBlankMap : parsedOutline ? t.home.createFromOutline : t.home.createWithAi;
   function addFiles(files: File[]) {
     if (!busy && files.length) { setError(""); void attachments.addFiles(files); }
   }
@@ -479,6 +480,10 @@ function HomeComposerView({ owner, theme, activeWorkspaceId, workspaces, recentM
     setBusy(true);
     setError("");
     try {
+      if (isBlank) {
+        await onCreate(documentFromTopic(t.common.untitledMap, DEFAULT_TEMPLATE_ID), workspaceId);
+        return;
+      }
       const ready = attachments.rows.flatMap((row) => row.value ? [row.value] : []);
       const title = text.trim() || ready[0]?.title || "";
       const idea = !hasAttachments && !parsedOutline;
@@ -577,8 +582,8 @@ function HomeComposerView({ owner, theme, activeWorkspaceId, workspaces, recentM
             <div className="lm-composer-submit-group">
               <span className="lm-composer-shortcut" aria-hidden="true">{t.home.shortcutHint}</span>
               <button type="submit" className="lm-primary-button lm-composer-submit" disabled={!canSubmit}>
-                {hasAttachments || sourceMode ? <ArrowRight size={14}/> : <Sparkles size={13}/>}
-                {busy ? t.home.creating : hasAttachments || sourceMode ? t.attachments.create : parsedOutline ? t.home.createFromOutline : t.home.createWithAi}
+                {isBlank ? <FilePlus2 size={14}/> : hasAttachments || sourceMode || parsedOutline ? <ArrowRight size={14}/> : <Sparkles size={13}/>}
+                {busy ? t.home.creating : submitLabel}
               </button>
             </div>
           </div>

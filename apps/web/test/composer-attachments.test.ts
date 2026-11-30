@@ -32,6 +32,7 @@ describe("composer files", () => {
   it("rejects unsupported, empty, binary and oversized inputs rather than attaching a filename", async () => {
     for (const [file, error] of [
       [new File(["x"], "book.docx"), /Unsupported/],
+      [new File(["x"], "workbook.XMIND", { type: "application/zip" }), /Use Import in the editor/],
       [new File([" \n"], "empty.txt"), /passage/],
       [new File([new Uint8Array([255])], "binary.txt"), /UTF-8/],
       [new File(["\0"], "nul.md"), /UTF-8/],

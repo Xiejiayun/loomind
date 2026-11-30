@@ -4,6 +4,7 @@ import { MAP_ID, mapTitle } from "./drafts/shared.js";
 
 export const DB_NAME = "loomind-db";
 export const STORE_NAME = "docs";
+export const CREATION_SEED_WRITER = "new-map-seed";
 
 export interface V2SyncedRecord {
   schema: 2;
@@ -178,6 +179,10 @@ export function selectMapDraft({ drafts, legacy, synced }: LoadedMapState): {
 function putMigration(store: IDBObjectStore, owner: string, mapId: string, source?: RecoverySource) {
   if (!source) return;
   const { sourceKey, sourceFingerprint } = source;
+  if (sourceKey === v2DraftKey(owner, mapId, CREATION_SEED_WRITER)) {
+    store.delete(sourceKey);
+    return;
+  }
   const record: V2MigratedRecord = { schema: 2, kind: "migrated", owner, mapId, sourceKey, sourceFingerprint, migratedAt: Date.now() };
   store.put(record, v2MigratedKey(owner, sourceKey, sourceFingerprint));
 }
@@ -694,6 +699,14 @@ export async function loadLocal(owner: string | null, id?: string): Promise<Loca
   const parsed = parseLegacyDraft(owner, saved);
   if (!parsed.ok) throw new Error(parsed.error);
   return parsed.draft;
+}
+
+export async function createLocalMap(owner: string, document: MindmapDocument, workspaceId: string | null): Promise<string> {
+  const mapId = crypto.randomUUID();
+  await putDraftCas(owner, mapId, CREATION_SEED_WRITER, {
+    localGen: 1, ackedGen: 0, baseRevision: 0, document, workspaceId, access: "owner",
+  });
+  return mapId;
 }
 
 export async function saveLocal(owner: string | null, draft: LocalDraft, id?: string): Promise<void> {

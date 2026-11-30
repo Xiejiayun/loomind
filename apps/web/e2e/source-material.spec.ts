@@ -83,7 +83,7 @@ test("previews real PDF page numbers without saving or exporting them", async ({
     await expect(topic(reader, "Approved reserve").getByTitle(notes[1], { exact: true })).toHaveCount(1);
     await reader.getByRole("button", { name: "Export", exact: true }).click();
     const download = reader.waitForEvent("download");
-    await reader.getByRole("dialog", { name: "Import & Export" }).getByRole("button", { name: /Pitch Slides/ }).click();
+    await reader.getByRole("dialog", { name: "Export map" }).getByRole("button", { name: /Pitch Slides/ }).click();
     const path = testInfo.outputPath("pdf-evidence.pptx"); await (await download).saveAs(path);
     const archive = unzipSync(await readFile(path));
     const speaker = Object.entries(archive).filter(([name]) => /^ppt\/notesSlides\/notesSlide\d+\.xml$/.test(name)).map(([, bytes]) => strFromU8(bytes));
@@ -148,7 +148,7 @@ test("turns minutes into editable topics that retain their sources for an invite
     await expect(topic(member, "Release checklist")).toBeVisible();
     await author.getByRole("button", { name: "Export", exact: true }).click();
     const download = author.waitForEvent("download");
-    await author.getByRole("dialog", { name: "Import & Export" }).getByRole("button", { name: /Pitch Slides/ }).click();
+    await author.getByRole("dialog", { name: "Export map" }).getByRole("button", { name: /Pitch Slides/ }).click();
     const file = await download;
     expect(file.suggestedFilename()).toMatch(/\.pptx$/);
     const path = testInfo.outputPath(file.suggestedFilename());

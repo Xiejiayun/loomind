@@ -12,6 +12,7 @@ export function useEditorLocale(): Locale {
 }
 
 const zh = {
+  closeDialog: "关闭窗口",
   structures: {
     mindmap: "思维导图",
     logic: "逻辑图",
@@ -46,6 +47,7 @@ const zh = {
     pitchTitle: "演说模式",
     pitch: "演说",
     zenTitle: "禅模式",
+    import: "导入",
     export: "导出",
     formatTitle: "格式面板 (⌘I)",
     format: "格式",
@@ -193,15 +195,20 @@ const zh = {
     note: "备注 (Markdown)",
     notePlaceholder: "输入节点详细备注...",
   },
-  exportModal: {
-    title: "导入与导出",
-    desc: "支持 XMind 互通、矢量 PDF/SVG、高清图片、大纲文档与 PowerPoint 演示文稿",
-    importBtn: "导入备份或文件（JSON / XMind / Markdown / OPML）",
+  importModal: {
+    title: "导入导图",
+    desc: "选择新版 XMind 工作簿（.xmind）、Loomind 备份（.json）、Markdown 或 OPML 大纲。确认导入后，文件内容将替换当前导图的全部画布。",
+    chooseFile: "选择文件",
+    reading: "正在读取文件…",
+    unsupported: "无法导入此格式。请选择 XMind、Loomind 备份、Markdown 或 OPML 文件。",
     replaceConfirm: "导入将替换当前导图的全部画布。要保留当前内容，请先导出 Loomind 备份。继续导入？",
+    importError: (msg: string) => `导入失败：${msg}`,
+  },
+  exportModal: {
+    title: "导出导图",
+    desc: "下载可恢复的备份，或选择用于分享的文件格式。",
     backupLabel: "Loomind 完整备份",
     backupDesc: "保留所有画布、图片、公式和格式，可原样恢复",
-    importSuccess: (name: string) => `已成功导入 ${name}`,
-    importError: (msg: string) => `导入失败: ${msg}`,
     exportHeading: "选择导出格式",
     xmindLabel: "XMind 工作簿",
     xmindDesc: "可交换图片与公式源码；其他客户端可能改变格式",
@@ -422,6 +429,7 @@ const zh = {
 };
 
 const en: typeof zh = {
+  closeDialog: "Close dialog",
   structures: {
     mindmap: "Mind Map",
     logic: "Logic Chart",
@@ -456,6 +464,7 @@ const en: typeof zh = {
     pitchTitle: "Pitch Mode",
     pitch: "Pitch",
     zenTitle: "Zen Mode",
+    import: "Import",
     export: "Export",
     formatTitle: "Format Panel (⌘I)",
     format: "Format",
@@ -604,15 +613,20 @@ const en: typeof zh = {
     note: "Notes (Markdown)",
     notePlaceholder: "Enter detailed node notes...",
   },
-  exportModal: {
-    title: "Import & Export",
-    desc: "XMind compatibility, vector PDF/SVG, crisp PNG, outlines, and PowerPoint decks",
-    importBtn: "Import backup or file (JSON / XMind / Markdown / OPML)",
+  importModal: {
+    title: "Import map",
+    desc: "Choose a modern XMind workbook (.xmind), a Loomind backup (.json), or a Markdown or OPML outline. Confirming replaces all sheets in this map.",
+    chooseFile: "Choose file",
+    reading: "Reading file…",
+    unsupported: "This format cannot be imported. Choose an XMind workbook, Loomind backup, Markdown or OPML file.",
     replaceConfirm: "Importing replaces all sheets in this map. Export a Loomind backup first if you want to keep them. Continue?",
+    importError: (msg: string) => `Import failed: ${msg}`,
+  },
+  exportModal: {
+    title: "Export map",
+    desc: "Download a restorable backup or choose a format for sharing.",
     backupLabel: "Loomind full backup",
     backupDesc: "Restore all sheets, images, equations and formatting",
-    importSuccess: (name: string) => `Imported ${name}`,
-    importError: (msg: string) => `Import failed: ${msg}`,
     exportHeading: "Choose an export format",
     xmindLabel: "XMind Workbook",
     xmindDesc: "Includes images and equation source; other apps may change formatting",

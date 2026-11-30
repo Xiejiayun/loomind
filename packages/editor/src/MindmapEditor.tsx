@@ -21,6 +21,7 @@ import { CanvasDock } from "./chrome/CanvasDock.js";
 import { CommandK } from "./chrome/CommandK.js";
 import { ContextMenu } from "./chrome/ContextMenu.js";
 import { ExportModal } from "./chrome/ExportModal.js";
+import { ImportModal } from "./chrome/ImportModal.js";
 import { findTopicsInSheet } from "./chrome/find-replace.js";
 import { FindReplaceBar } from "./chrome/FindReplaceBar.js";
 import { FormatPanel } from "./chrome/FormatPanel.js";
@@ -150,7 +151,7 @@ const MindmapEditorInner: React.FC<
     : getPalette({ ...doc.theme, ...activeSheet.theme }.paletteId).isDark;
 
   const [cmdkOpen, setCmdkOpen] = useState(false);
-  const [exportOpen, setExportOpen] = useState(false);
+  const [fileAction, setFileAction] = useState<"import" | "export" | null>(null);
   const [findOpen, setFindOpen] = useState(false);
   const [showReplace, setShowReplace] = useState(false);
   const [findQuery, setFindQuery] = useState("");
@@ -205,10 +206,10 @@ const MindmapEditorInner: React.FC<
 
   const exportLayout = useMemo(
     () =>
-      exportOpen && chromeTheme === "dark" && (activeSheet.theme?.paletteId ?? doc.theme.paletteId) === "workspace"
+      fileAction === "export" && chromeTheme === "dark" && (activeSheet.theme?.paletteId ?? doc.theme.paletteId) === "workspace"
         ? engineRef.current!.compute(doc, doc.activeSheetId, { drillRootId })
         : layout,
-    [exportOpen, chromeTheme, activeSheet, doc, drillRootId, layout],
+    [fileAction, chromeTheme, activeSheet, doc, drillRootId, layout],
   );
 
   const toggleAiPanel = () => {
@@ -304,7 +305,8 @@ const MindmapEditorInner: React.FC<
         onToggleAi={canOpenAiPanel ? toggleAiPanel : undefined}
         onToggleOutlineSidebar={toggleOutlineSidebar}
         onToggleFormat={toggleFormatPanel}
-        onOpenExport={() => setExportOpen(true)}
+        onOpenImport={readOnly ? undefined : () => setFileAction("import")}
+        onOpenExport={() => setFileAction("export")}
       />
 
       <div className="relative flex min-h-0 flex-1 overflow-hidden">
@@ -409,7 +411,8 @@ const MindmapEditorInner: React.FC<
         onClose={() => setContextMenu(null)}
         onOpenAiForTopic={readOnly ? undefined : (topicId) => openAiChat({ type: "focus", topicId })}
       />
-      <ExportModal open={exportOpen} onOpenChange={setExportOpen} layout={exportLayout} readOnly={readOnly} />
+      {fileAction === "import" && !readOnly && <ImportModal onClose={() => setFileAction(null)} />}
+      {fileAction === "export" && <ExportModal layout={exportLayout} onClose={() => setFileAction(null)} />}
       <CommandK
         open={cmdkOpen}
         isDark={isDark}
