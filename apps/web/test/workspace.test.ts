@@ -2,7 +2,7 @@ import "fake-indexeddb/auto";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { getTemplate, MindmapDocumentSchema, type MindmapDocument } from "@mindmap/core";
+import { createTopic, getTemplate, MindmapDocumentSchema, type MindmapDocument } from "@mindmap/core";
 import {
   confirmUploadCas,
   DB_NAME,
@@ -12,7 +12,6 @@ import {
   listLocalMaps,
   loadLocal,
   loadMapState,
-  markMigrated,
   putDraftCas,
   putSyncedCas,
   removeCleanSyncedCas,
@@ -244,7 +243,6 @@ function createV2CloudHarness(initialRev = 1, initialDoc: MindmapDocument | null
       discardDraftCas,
       removeCleanSyncedCas,
       discardCorruptRecord,
-      markMigrated,
     },
   };
 }
@@ -252,6 +250,22 @@ function createV2CloudHarness(initialRev = 1, initialDoc: MindmapDocument | null
 describe("T1 v2 draft isolation, CAS, causal watermark, remote-unavailable, and rollback recovery", () => {
   beforeEach(async () => {
     await clearDb();
+  });
+
+  it("recognizes unchanged pre-handoff outlines but never treats a divergent local branch as a saved seed", async () => {
+    const owner = "alice", mapId = crypto.randomUUID();
+    const seed = documentWith("Outline");
+    seed.sheets[0].rootTopic.children = [createTopic("branch", "Original branch")];
+    const saved = structuredClone(seed);
+    saved.sheets[0].rootTopic.children[0].children.push(createTopic("detail", "New detail"));
+    const scope = { schema: 2, kind: "draft", owner, mapId, writerId: "previous", localGen: 1, ackedGen: 0, baseRevision: 0, updatedAt: 1 };
+    const key = v2DraftKey(owner, mapId, scope.writerId);
+    await rawPut(key, { ...scope, document: seed });
+    await putSyncedCas(owner, mapId, { revision: 3, document: saved });
+    expect(await loadLocal(owner, mapId)).toMatchObject({ dirty: false, revision: 3, document: saved });
+    seed.sheets[0].rootTopic.children[0].subtitle = "Local-only edit";
+    await rawPut(key, { ...scope, document: seed });
+    expect(await loadLocal(owner, mapId)).toMatchObject({ dirty: true, revision: 0, document: seed });
   });
 
   it("keeps the JSON draft and warns when only its collaboration history exceeds the local quota", async () => {
@@ -278,6 +292,38 @@ describe("T1 v2 draft isolation, CAS, causal watermark, remote-unavailable, and 
       expect(drafts[0].history).toBeUndefined();
       expect(warning).toHaveBeenLastCalledWith(getWebMessages().sync.localHistorySaveError);
     } finally { workspace.close(); }
+  });
+
+  it("retires only the recovered generation after a durable handoff and leaves the original record intact", async () => {
+    const owner = "alice", mapId = crypto.randomUUID(), writer = crypto.randomUUID();
+    const original = { localGen: 1, ackedGen: 0, baseRevision: 1, document: documentWith("original") };
+    const { record } = await putDraftCas(owner, mapId, writer, original);
+    const cloud = createV2CloudHarness();
+    cloud.readCloud.mockRejectedValueOnce(new CloudError(0, "offline"));
+    const save = vi.fn(putDraftCas).mockRejectedValueOnce(new DOMException("full", "QuotaExceededError"));
+    const resumed = new DraftWorkspace(owner, mapId, vi.fn(), vi.fn(), vi.fn(), { ...cloud.storage, putDraftCas: save });
+    try {
+      await resumed.start();
+      const continued = documentWith("continued");
+      resumed.edit(continued);
+      await resumed.flush();
+      expect((await loadMapState(owner, mapId)).drafts).toEqual([record]);
+      await resumed.flush();
+      expect((await loadMapState(owner, mapId)).drafts.map((draft) => draft.writerId)).toEqual([resumed.writerId]);
+      await resumed.sync();
+      expect((await loadLocal(owner, mapId))?.document).toEqual(continued);
+      expect(await listLocalMaps(owner)).toMatchObject([{ title: "continued", hasPendingDraft: false }]);
+      expect((await rawGetAll()).find(({ key }) => key === v2DraftKey(owner, mapId, writer))?.value).toEqual(record);
+      expect(await removeCleanSyncedCas(owner, mapId)).toEqual({ removed: true });
+      expect(await loadLocal(owner, mapId)).toBeNull();
+
+      const different = documentWith("another tab's change");
+      await putDraftCas(owner, mapId, writer, { ...original, document: different });
+      expect((await loadLocal(owner, mapId))?.document).toEqual(different);
+      await putDraftCas(owner, mapId, writer, { ...original, localGen: 2 });
+      expect((await loadMapState(owner, mapId)).drafts).toMatchObject([{ writerId: writer, localGen: 2, document: original.document }]);
+      expect(await removeCleanSyncedCas(owner, mapId)).toEqual({ removed: false, reason: "has_pending_drafts" });
+    } finally { resumed.close(); }
   });
 
   it("isolates two tabs sharing real fake-indexeddb so winner writeback never overwrites loser draft (before or after 409) and reload recovers it", async () => {

@@ -66,6 +66,97 @@ test("Recent revalidates a root-only cache and draws the same active-sheet branc
     [path.getAttribute("d"), path.getAttribute("stroke") ?? path.getAttribute("fill")])));
 });
 
+test("Recent follows the editor through an unsaved exit, a resumed edit and a cold reopen", async ({ cloud, context }) => {
+  test.setTimeout(60_000);
+  const page = await cloud.openPage(context, "returning-author");
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(`${cloud.origin}/app`);
+  await page.locator("#lm-home-prompt").fill("Architecture\n- Original branch\n  - Detail");
+  await page.getByRole("button", { name: "Create from Outline" }).click();
+  const synced = page.getByRole("button", { name: "Synced", exact: true });
+  await expect(synced).toBeVisible();
+  const mapPath = new URL(page.url()).pathname;
+  const api = `${cloud.origin}${mapPath.replace("/app/", "/api/")}`;
+  const card = page.locator(`.lm-recent-card[href="${mapPath}"]`);
+  const home = page.locator('.lm-sidebar-nav a[href="/app"]');
+  const topic = (text: string) => page.getByRole("application").getByRole("treeitem").filter({ hasText: text });
+  async function rename(from: string, to: string) {
+    await topic(from).click();
+    await page.keyboard.press(to[0]);
+    const field = page.locator(".ProseMirror[contenteditable=true]");
+    await expect(field).toBeFocused();
+    await expect(field).toHaveText(to[0]);
+    await page.keyboard.insertText(to.slice(1));
+    await expect(field).toHaveText(to);
+    await field.press("Enter");
+    await expect(topic(to)).toBeVisible();
+  }
+
+  await page.route(api, (route) => route.request().method() === "PUT" ? route.abort("internetdisconnected") : route.continue());
+  await rename("Original branch", "Unsynced branch");
+  await home.click();
+  await expect.poll(async () => (await artwork(card)).labels).toContain("Unsynced branch");
+  await page.unroute(api);
+  await card.click();
+  await expect(topic("Unsynced branch")).toBeVisible();
+  await expect(synced).toBeVisible();
+  await rename("Unsynced branch", "Final branch");
+  await expect(topic("Detail")).toBeVisible();
+  await topic("Final branch").click();
+  await page.keyboard.press("Space");
+  await expect(topic("Detail")).toHaveCount(0);
+  await expect(synced).toBeVisible();
+  await home.click();
+  await expect.poll(async () => (await artwork(card)).labels).toEqual(["Architecture", "Final branch"]);
+  await page.reload();
+  await expect.poll(async () => (await artwork(card)).labels).toEqual(["Architecture", "Final branch"]);
+  await card.click();
+  await expect(topic("Final branch")).toBeVisible();
+  await expect(topic("Final branch")).toHaveAttribute("aria-expanded", "false");
+  await expect(synced).toBeVisible();
+});
+
+test("Recent shows the editor's conflicting local branches until the user chooses the cloud version", async ({ cloud, context }) => {
+  test.setTimeout(60_000);
+  const owner = "conflicted-author", id = randomUUID();
+  const page = await cloud.openPage(context, owner);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const saved = createDocument([createSheet("sheet", "Architecture", createTopic("root", "Architecture"))]);
+  const api = `${cloud.origin}/api/mindmaps/${id}`;
+  const headers = { "X-Loomind-Owner": owner, Origin: cloud.origin, "If-Match": '"0"' };
+  expect((await page.request.put(api, { data: saved, headers })).ok()).toBe(true);
+  await page.goto(`${cloud.origin}/app`);
+  const card = page.locator(`.lm-recent-card[href$="${id}"]`);
+  await expect.poll(async () => (await artwork(card)).labels).toEqual(["Architecture"]);
+  const local = structuredClone(saved);
+  local.sheets[0].rootTopic.children.push(createTopic("local-child", "Local branch"));
+  await page.evaluate(({ owner, id, local }) => new Promise<void>((resolve, reject) => {
+    const open = indexedDB.open("loomind-db", 1);
+    open.onsuccess = () => {
+      const db = open.result, tx = db.transaction("docs", "readwrite");
+      tx.objectStore("docs").put({ schema: 2, kind: "draft", owner, mapId: id, writerId: "previous", localGen: 1,
+        ackedGen: 0, baseRevision: 0, updatedAt: 1, access: "owner", document: local }, `v2:draft:${owner}:${id}:previous`);
+      tx.oncomplete = () => { db.close(); resolve(); };
+      tx.onabort = () => reject(tx.error);
+    };
+    open.onerror = () => reject(open.error);
+  }), { owner, id, local });
+  await page.reload();
+  await expect.poll(async () => (await artwork(card)).labels).toEqual(["Architecture", "Local branch"]);
+  await card.click();
+  const branch = page.getByRole("application").getByRole("treeitem").filter({ hasText: "Local branch" });
+  await expect(branch).toBeVisible();
+  await page.getByRole("button", { name: "Conflict", exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  page.once("dialog", (confirm) => confirm.accept());
+  await dialog.getByRole("button", { name: /Open cloud version/ }).click();
+  await expect(dialog).not.toBeVisible();
+  await expect(page.getByRole("button", { name: "Synced", exact: true })).toBeVisible();
+  await expect(branch).toHaveCount(0);
+  await page.locator('.lm-sidebar-nav a[href="/app"]').click();
+  await expect.poll(async () => (await artwork(card)).labels).toEqual(["Architecture"]);
+});
+
 test("Recent shows pending local work and an honest placeholder for unavailable documents", async ({ page }) => {
   await useLocalFixtures(page, true);
   const pendingId = randomUUID(), savedId = randomUUID(), unavailableId = randomUUID();

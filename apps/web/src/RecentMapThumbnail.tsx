@@ -1,17 +1,17 @@
 import { useEffect, useState } from "react";
 import type { MindmapDocument } from "@mindmap/core/model";
 import { CloudError, readViewSnapshot } from "./drafts/cloud.js";
+import { recoverLegacyBranches } from "./drafts/legacy-branches.js";
 import type { LocalDraft, MindmapSummary } from "./drafts/shared.js";
 import { MapThumbnail } from "./MapThumbnail.js";
-import { loadMapState, putSyncedCas, type LoadedMapState } from "./persistence.js";
+import { loadMapState, putSyncedCas, selectMapDraft, type LoadedMapState } from "./persistence.js";
 import type { UiTheme } from "./ui.js";
 
-function localPreview({ drafts, synced, legacy }: LoadedMapState): LocalDraft | null {
-  // Creating a map leaves a first-generation draft under a different writer than the editor's later saves.
-  const pending = drafts.find((draft) => !(synced && synced.revision > 0 && draft.baseRevision === 0 &&
-    draft.localGen === 1 && !draft.history && draft.updatedAt <= synced.updatedAt));
-  if (pending) return { document: pending.document, revision: pending.baseRevision, dirty: true };
-  return synced ? { document: synced.document, revision: synced.revision, dirty: false } : legacy?.draft ?? null;
+function localPreview(state: LoadedMapState): LocalDraft | null {
+  const selected = selectMapDraft(state);
+  if (!selected) return null;
+  const { draft, history } = selected;
+  return draft.dirty && !history ? { ...draft, document: recoverLegacyBranches(draft.document) } : draft;
 }
 
 export function RecentMapThumbnail({ owner, map, appearance }: { owner: string; map: MindmapSummary; appearance: UiTheme }) {
