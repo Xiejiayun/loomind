@@ -1,4 +1,4 @@
-import { hex8ToCss, type LayoutNode, type PeerPresence } from "@mindmap/core";
+import { hex8ToCss, type LayoutNode, type PeerPresence } from "@loomind/core";
 
 export interface SelectionOverlaySpec {
   kind: "selected" | "search-active" | "search-match" | "remote-peer";

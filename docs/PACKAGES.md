@@ -1,0 +1,99 @@
+# 在其他项目中使用 Loomind
+
+按需要选择，不必复制 `apps/web` 或部署 Cloudflare Worker：
+
+| 需要什么 | 使用哪个包 |
+| --- | --- |
+| 创建和修改导图、布局、模板、Markdown / OPML / XMind 导入导出、生成 SVG | `@loomind/core`。不需要 React、DOM 或后端 |
+| 解析 AI 事件流、把响应应用到导图 | `@loomind/ai`，依赖 `core`。真实模型和鉴权由宿主服务提供 |
+| 把可交互的导图编辑器嵌进页面 | `@loomind/editor`，依赖前两个包，宿主使用 React 19 和 React DOM 19 |
+
+## 从 npm 安装
+
+首次公开发布并启用每日工作流后，只需要安装你直接使用的包：
+
+```sh
+npm install @loomind/core@daily
+# React 项目：如果也像下例一样直接导入 core，请同时列出 core
+npm install @loomind/editor@daily @loomind/core@daily react@^19 react-dom@^19
+```
+
+`daily` 是北京时间每天构建的预发布标签，不覆盖稳定版 `latest`。三包锁定同一天的精确依赖版本；要可复现地升级，可指定已发布的完整版本并提交宿主 lockfile。工作流不会改动宿主项目，也不会自动升级已安装的依赖。首次授权和停发步骤见[发布说明](../packages/AGENTS.md)。
+
+## 本地打包和安装
+
+在 Loomind 仓库根目录，用项目的 Node.js 22.12+ 和 pnpm（CI 使用 12.21.0）运行：
+
+```sh
+pnpm install --frozen-lockfile
+pnpm run pack:packages
+```
+
+`dist/packages/` 会生成三个带版本号的 `.tgz`，内含编译后的 ESM、TypeScript 类型声明，编辑器还包含预编译 CSS。此命令只打包，不上传到 registry。仓库开发仍直接使用源码，不必先构建。已有锁定依赖时也可运行 `node --run pack:packages`；两种入口都由 **pnpm pack** 转换 `workspace:*` 依赖和发布入口，不要用 `npm pack` 替代。
+
+把所需的 `.tgz` 复制到目标项目的 `vendor/` 目录。以下是 `0.1.0` 的安装示例；用本地产物时，在**同一条命令**中指定所有需要的 Loomind 包，避免 npm 去 registry 查找尚未发布的内部依赖。
+
+```sh
+# 只需要引擎
+npm install ./vendor/loomind-core-0.1.0.tgz
+
+# 需要完整编辑器（宿主已经使用 React 19 / React DOM 19）
+npm install ./vendor/loomind-core-0.1.0.tgz ./vendor/loomind-ai-0.1.0.tgz ./vendor/loomind-editor-0.1.0.tgz
+```
+
+如果只需要 AI，安装 `core` 和 `ai` 即可。将所引用的 tarball 和目标项目的 lockfile 一起交给 CI；更新版本时一起更换。网站内部的 `@mindmap/*` 是本地 workspace 别名，不是 npm 包名。
+
+## 示例一：Markdown 转 SVG，不加载编辑器
+
+```ts
+import { importFromMarkdown, serializeToSvg } from "@loomind/core";
+
+const doc = importFromMarkdown("# 项目计划\n- 需求\n- 验收");
+const svg = serializeToSvg(doc);
+```
+
+只需文档模型时可从 `@loomind/core/model` 导入。需要 CRDT 时再从 `@loomind/core/loro` 导入 `LoroSyncAdapter` 并传给编辑器的 `adapter`；传输、权限和存储仍由宿主负责。使用 Vite 接入 Loro 时，可参考 `apps/web/vite.config.ts` 中用于加载 WASM 的 `loro-crdt/base64` 别名；普通编辑器不需要这个别名。
+
+## 示例二：嵌入 React 编辑器
+
+```tsx
+import { MindmapEditor } from "@loomind/editor";
+import "@loomind/editor/styles.css";
+
+export function MapPanel() {
+  return (
+    <div style={{ height: 600 }}>
+      <MindmapEditor locale="zh" />
+    </div>
+  );
+}
+```
+
+编辑器在浏览器端使用，容器需要有明确高度。用 `initialDoc` 传入初始文档，用 `onDocumentChange` 接收编辑结果并保存。`initialDoc` 只在挂载时读取；切换到另一份文档时可用文档 ID 作为 React `key`。
+
+宿主不必安装 Tailwind：分发的 CSS 包含用到的工具类和全局 Preflight 重置。嵌入已有页面时，注意重置对宿主样式的影响；Loomind 的语言设置也是页面级的，会同步 `<html lang>`，不是每个编辑器实例独立的设置。
+
+`daily` 首次发布后可以直接运行[完整示例](../examples/embedded-editor/main.tsx)，双击修改节点，下方的 Markdown 会同步更新。首次发布前，用下方的「验证产物」命令运行同一个示例的本地 tarball 检查。
+
+```sh
+cd examples/embedded-editor
+npm install
+npm run dev
+```
+
+## 可选：连接自己的 AI 服务
+
+```tsx
+import { createHttpAiTransport, MindmapEditor } from "@loomind/editor";
+
+const transport = createHttpAiTransport("/api/map-ai");
+
+// 和上例一样导入样式，并放在有高度的容器中。
+<MindmapEditor aiRuntime={{ tier: "free", config: null, transport }} />;
+```
+
+该端点需实现 `@loomind/ai` 的 `AiStreamRequest` / `AiStreamEvent` SSE 协议，不是模型供应商的原始聊天接口。模型密钥留在服务端，服务端自行校验身份、权限和配额；客户端的 `tier` 或 `readOnly` 不是授权机制。登录、云端持久化和多人同步服务不随包分发。
+
+## 验证产物
+
+在仓库根目录运行 `pnpm exec playwright install chromium`（首次）和 `pnpm run test:packages`。检查会在工作区外创建临时项目，用 npm 安装实际 tarball，运行 Node 入口、类型检查和 Vite 生产构建，并在 Chromium 中验证样式和编辑回调。

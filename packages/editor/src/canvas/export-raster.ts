@@ -2,7 +2,7 @@ import {
   serializeToSvg,
   type MindmapDocument,
   type MindmapLayoutResult,
-} from "@mindmap/core";
+} from "@loomind/core";
 
 export function downloadBlob(blob: Blob, filename: string): void {
   const url = URL.createObjectURL(blob);

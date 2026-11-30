@@ -1,4 +1,4 @@
-import type { CameraState, LayoutBox } from "@mindmap/core";
+import type { CameraState, LayoutBox } from "@loomind/core";
 
 export const MIN_CAMERA_SCALE = 0.15;
 export const MAX_CAMERA_SCALE = 3;

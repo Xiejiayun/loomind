@@ -5,7 +5,7 @@ import {
   type Locale,
   type MindmapStructure,
   type TopicShape,
-} from "@mindmap/core";
+} from "@loomind/core";
 
 export function useEditorLocale(): Locale {
   return useSyncExternalStore(subscribeLocale, getLocale, getLocale);

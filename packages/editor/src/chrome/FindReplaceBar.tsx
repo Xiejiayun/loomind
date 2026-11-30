@@ -1,6 +1,6 @@
 import React, { useEffect, useRef } from "react";
 import { ChevronDown, ChevronRight, ChevronUp, Replace, ReplaceAll, Search, X } from "lucide-react";
-import { collectAllTopics } from "@mindmap/core";
+import { collectAllTopics } from "@loomind/core";
 import { useMindmapStore } from "../context.js";
 import { useEditorI18n } from "../i18n.js";
 import {

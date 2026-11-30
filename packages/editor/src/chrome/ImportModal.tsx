@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { FileUp } from "lucide-react";
-import { importFromMarkdown, importFromOpml, importFromXMind, importLoomindBackup, type MindmapDocument } from "@mindmap/core";
+import { importFromMarkdown, importFromOpml, importFromXMind, importLoomindBackup, type MindmapDocument } from "@loomind/core";
 import { useMindmapStore } from "../context.js";
 import { useEditorI18n } from "../i18n.js";
 import { FileDialog } from "./FileDialog.js";

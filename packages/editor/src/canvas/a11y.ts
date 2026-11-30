@@ -3,7 +3,7 @@ import {
   type LayoutNode,
   type MindmapLayoutResult,
   type MindmapTopic,
-} from "@mindmap/core";
+} from "@loomind/core";
 
 export interface TopicA11yLabels {
   untitledTopic: string;

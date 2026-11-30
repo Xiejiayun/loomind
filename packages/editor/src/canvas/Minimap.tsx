@@ -1,5 +1,5 @@
 import React from "react";
-import { getThemePalette, hex8ToCss, type MindmapLayoutResult } from "@mindmap/core";
+import { getThemePalette, hex8ToCss, type MindmapLayoutResult } from "@loomind/core";
 import { useMindmapStore } from "../context.js";
 
 interface MinimapProps {

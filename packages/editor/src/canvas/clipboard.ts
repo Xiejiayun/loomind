@@ -9,7 +9,7 @@ import {
   type InlineAsset,
   type MindmapSheet,
   type MindmapTopic,
-} from "@mindmap/core";
+} from "@loomind/core";
 
 export const LOOMIND_CLIPBOARD_MIME = "application/x-loomind-topics";
 const CLIPBOARD_FORMAT = "loomind-topics-v1";

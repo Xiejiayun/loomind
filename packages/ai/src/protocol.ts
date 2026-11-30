@@ -10,7 +10,7 @@ import {
   type MindmapTopic,
   type PaletteId,
   type SkeletonId,
-} from "@mindmap/core";
+} from "@loomind/core";
 import type { AiMindmapStream, AiTopicNode, DeepPartial } from "./schema.js";
 
 export type AiTier = "free" | "pro";

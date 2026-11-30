@@ -1,5 +1,5 @@
 import React from "react";
-import { hex8ToCss, type MindmapLayoutResult } from "@mindmap/core";
+import { hex8ToCss, type MindmapLayoutResult } from "@loomind/core";
 
 interface SvgLayerProps {
   layout: MindmapLayoutResult;

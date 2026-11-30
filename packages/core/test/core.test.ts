@@ -15,7 +15,7 @@ import {
   type MindmapStructure,
 } from "../src/index.js";
 
-describe("@mindmap/core model & store", () => {
+describe("@loomind/core model & store", () => {
   it("validates templates against Zod schema and invariants", () => {
     for (const tpl of TEMPLATES) {
       const doc = tpl.create();
@@ -109,7 +109,7 @@ describe("@mindmap/core model & store", () => {
   });
 });
 
-describe("@mindmap/core layout engine (all 9 structures & mixed branches)", () => {
+describe("@loomind/core layout engine (all 9 structures & mixed branches)", () => {
   const structures: MindmapStructure[] = [
     "mindmap",
     "logic",

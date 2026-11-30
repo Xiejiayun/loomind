@@ -6,7 +6,7 @@ import type {
   MindmapTopic,
   PeerPresence,
   RichTextDoc,
-} from "@mindmap/core";
+} from "@loomind/core";
 import { TopicCard } from "./TopicCard.js";
 
 interface NodeLayerProps {

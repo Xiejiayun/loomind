@@ -1,0 +1,135 @@
+name: Publish npm SDK
+
+on:
+  schedule:
+    - cron: '17 1 * * *'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Preview a daily, build stable tarballs, stage the first release for approval, or publish a daily
+        type: choice
+        required: true
+        default: preview
+        options: [preview, bootstrap, stage-initial, publish]
+
+permissions: {}
+
+jobs:
+  pack:
+    if: github.repository == 'Xiejiayun/loomind' && github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || vars.NPM_DAILY_ENABLED == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      version: ${{ steps.prepare.outputs.version }}
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+        with:
+          version: 12.21.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '24.22.3'
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - name: Test release logic and packages
+        run: |
+          node --test scripts/npm-release.test.mjs
+          pnpm exec vitest run packages
+      - name: Assign the release version in this checkout only
+        id: prepare
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MODE: ${{ inputs.mode || 'publish' }}
+        run: |
+          created=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .created_at)
+          version=$(node scripts/npm-release.mjs prepare "$MODE" "$created")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Pack and test the actual tarballs in a standalone app
+        run: |
+          pnpm exec playwright install --with-deps chromium
+          pnpm run test:packages
+      - name: Record verified tarball integrity
+        env:
+          VERSION: ${{ steps.prepare.outputs.version }}
+        run: node scripts/npm-release.mjs verify "$VERSION" >> "$GITHUB_STEP_SUMMARY"
+      - name: Save tested release tarballs
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: loomind-sdk-${{ steps.prepare.outputs.version }}-${{ github.run_attempt }}
+          path: dist/packages/*.tgz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+  stage-initial:
+    needs: pack
+    if: github.event_name == 'workflow_dispatch' && inputs.mode == 'stage-initial'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: npm
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        package: [core, ai, editor]
+    steps:
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '24.22.3'
+          package-manager-cache: false
+          registry-url: https://registry.npmjs.org/
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ needs.pack.outputs.artifact }}
+          merge-multiple: true
+          path: dist/packages
+          digest-mismatch: error
+      - name: Stage initial package for the npm owner's browser approval
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_BOOTSTRAP_STAGE_TOKEN }}
+          PACKAGE: ${{ matrix.package }}
+          VERSION: ${{ needs.pack.outputs.version }}
+        run: |
+          : "${NODE_AUTH_TOKEN:?Set the temporary stage-only npm environment secret before bootstrap}"
+          npm stage publish "./dist/packages/loomind-$PACKAGE-$VERSION.tgz" --registry=https://registry.npmjs.org/ --access public --tag latest --ignore-scripts
+
+  publish:
+    needs: pack
+    if: github.event_name == 'schedule' || inputs.mode == 'publish'
+    runs-on: ubuntu-latest
+    timeout-minutes: 85
+    environment: npm
+    concurrency:
+      group: loomind-npm-publish
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '24.22.3'
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ needs.pack.outputs.artifact }}
+          merge-multiple: true
+          path: dist/packages
+          digest-mismatch: error
+      - name: Publish with npm trusted publishing and verify registry metadata
+        env:
+          VERSION: ${{ needs.pack.outputs.version }}
+        run: node scripts/npm-release.mjs publish "$VERSION" | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash

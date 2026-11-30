@@ -45,7 +45,13 @@ jobs:
       - name: Build
         run: pnpm build
 
-      - name: Verify mobile browser flows
+      - name: Install test browsers
+        run: pnpm exec playwright install --with-deps chromium webkit
+
+      - name: Verify installable packages
         run: |
-          pnpm exec playwright install --with-deps chromium webkit
-          pnpm test:mobile
+          node --test scripts/npm-release.test.mjs
+          pnpm run test:packages
+
+      - name: Verify mobile browser flows
+        run: pnpm test:mobile
