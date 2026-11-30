@@ -249,7 +249,7 @@ test("Recent reuses rendered revisions and releases URLs, while shared caches st
   await expect.poll(async () => (await artwork(card)).labels).toEqual(["First revision"]);
   const first = (await source())!;
   await away();
-  expect(await page.evaluate((url) => (window as typeof window & { revokedThumbnails: Set<string> }).revokedThumbnails.has(url), first)).toBe(true);
+  await expect.poll(() => page.evaluate((url) => (window as typeof window & { revokedThumbnails: Set<string> }).revokedThumbnails.has(url), first)).toBe(true);
   await home();
   await expect.poll(async () => (await artwork(card)).labels).toEqual(["First revision"]);
   expect(snapshotReads).toBe(2);
