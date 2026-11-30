@@ -228,6 +228,12 @@ function buildConfigStatus(env: Env, tier: WorkerAiTier, subject: string | undef
   };
 }
 
+function parseTopicIds(raw: unknown, limit: number): string[] {
+  return Array.isArray(raw)
+    ? raw.filter((id): id is string => typeof id === "string" && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/.test(id)).slice(0, limit)
+    : [];
+}
+
 function parseStreamBody(raw: unknown): WorkerAiRequest {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     throw new HttpError(400, "无效的 AI 请求体。");
@@ -245,10 +251,17 @@ function parseStreamBody(raw: unknown): WorkerAiRequest {
     typeof obj.targetTopicId === "string" && obj.targetTopicId.trim()
       ? obj.targetTopicId.trim().slice(0, 120)
       : "root";
-  const context =
+  const rawContext =
     obj.context && typeof obj.context === "object" && !Array.isArray(obj.context)
-      ? (obj.context as WorkerAiRequest["context"])
+      ? obj.context as Record<string, unknown>
       : undefined;
+  const context = rawContext ? {
+    outline: rawContext.outline,
+    truncated: rawContext.truncated === true,
+    structure: typeof rawContext.structure === "string" ? rawContext.structure.slice(0, 40) : undefined,
+    paletteId: typeof rawContext.paletteId === "string" ? rawContext.paletteId.slice(0, 40) : undefined,
+    selectedTopicIds: parseTopicIds(rawContext.selectedTopicIds, 10),
+  } : undefined;
   const nodeShortcut = intent !== "generate_map" && intent !== "chat" && typeof obj.targetTopicId === "string"
     && obj.targetTopicId.trim() && context?.outline;
   if (typeof obj.prompt !== "string" || (!prompt && !nodeShortcut) || prompt.length > 2_000) {
@@ -263,11 +276,13 @@ function parseStreamBody(raw: unknown): WorkerAiRequest {
           const content = typeof h.content === "string" ? h.content.trim().slice(0, 400) : "";
           const planSummary = typeof h.planSummary === "string" ? h.planSummary.trim().slice(0, 220) : undefined;
           const resultSummary = typeof h.resultSummary === "string" ? h.resultSummary.trim().slice(0, 220) : undefined;
+          const topicIds = parseTopicIds(h.topicIds, 6);
           return {
             role,
             content,
             ...(planSummary ? { planSummary } : {}),
             ...(resultSummary ? { resultSummary } : {}),
+            ...(topicIds.length ? { topicIds } : {}),
           };
         })
         .filter((h) => h.content.length > 0)

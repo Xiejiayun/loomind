@@ -21,8 +21,7 @@ import {
 } from "@mindmap/core";
 import {
   AiClientError,
-  runNodeAiActionDetailed,
-  streamGenerateMindmap,
+  executeRemoteAiStream,
   type AiChatHistoryTurn,
   type AiExecutionStep,
   type AiStreamEvent,
@@ -40,6 +39,7 @@ interface AiChatPanelProps {
   open: boolean;
   isDark: boolean;
   layout: MindmapLayoutResult;
+  seedTitle?: string;
   queuedRequest?: QueuedAiRequest;
   aiRuntime?: EditorAiRuntime;
   chatPersistence?: AiChatPersistence;
@@ -65,9 +65,10 @@ function buildMultiTurnHistory(messages: AiChatMessage[]): AiChatHistoryTurn[] {
     .slice(-6)
     .map((m) => ({
       role: m.role,
-      content: m.content.slice(0, 400),
+      content: (m.contextLabel ? `@${m.contextLabel}: ${m.content}` : m.content).slice(0, 400),
       ...(m.plan?.goal ? { planSummary: m.plan.goal.slice(0, 200) } : {}),
       ...(m.outcome?.summary ? { resultSummary: m.outcome.summary.slice(0, 200) } : {}),
+      ...(m.outcome?.highlights?.length ? { topicIds: m.outcome.highlights.slice(0, 6).map(topic => topic.topicId) } : {}),
     }));
 }
 
@@ -75,6 +76,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
   open,
   isDark,
   layout,
+  seedTitle,
   queuedRequest,
   aiRuntime,
   chatPersistence,
@@ -143,6 +145,12 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
     [doc],
   );
   const topicMap = useMemo(() => collectAllTopics(sheet), [sheet]);
+  const isGenerationSeed = seedTitle !== undefined && topicMap.size === 1 &&
+    sheet.boundaries.length === 0 && sheet.relationships.length === 0 &&
+    richTextToPlainText(sheet.rootTopic.title) === seedTitle &&
+    Object.keys(sheet.rootTopic).every(key => key === "id" || key === "title" || key === "children") &&
+    !sheet.rootTopic.title.content.some(paragraph => paragraph.content?.some(node => node.marks?.length)) &&
+    !messages.some(message => message.mutation?.targetTopicId === sheet.rootTopic.id);
 
   const activeTopicId = !ignoreSelection && selectedTopicIds.length > 0 ? selectedTopicIds[0] : null;
   const activeTopic = activeTopicId ? topicMap.get(activeTopicId) : undefined;
@@ -185,15 +193,15 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
 
   const executePrompt = async (
     rawText: string | undefined,
-    explicitAction?: NodeAiActionKind,
-    forceFullMap = false,
+    explicitAction?: NodeAiActionKind | "generate_map",
   ) => {
     const question = rawText?.trim();
-    const text = question || (explicitAction ? t.aiChat.quickActions[explicitAction].prompt : "");
+    const text = question || (explicitAction && explicitAction !== "generate_map" ? t.aiChat.quickActions[explicitAction].prompt : "");
     if (!text || busy || readOnly) return;
 
-    const targetId = forceFullMap ? sheet.rootTopic.id : activeTopicId ?? sheet.rootTopic.id;
-    const contextLabel = !forceFullMap && activeTopicTitle
+    const intent = explicitAction ?? (isGenerationSeed ? "generate_map" : "chat");
+    const targetId = intent === "generate_map" ? undefined : activeTopicId ?? undefined;
+    const contextLabel = targetId && activeTopicTitle
       ? selectedTopicIds.length > 1
         ? t.aiChat.multiContext(activeTopicTitle, selectedTopicIds.length)
         : activeTopicTitle
@@ -244,88 +252,24 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
     };
 
     try {
-      let inferredAction: NodeAiActionKind | undefined = explicitAction;
-      if (!inferredAction && !forceFullMap) {
-        if (/任务|todo|待办|步骤|task|step/i.test(text)) inferredAction = "tasks";
-        else if (/概要|总结|归纳|summar/i.test(text)) inferredAction = "summarize";
-        else if (/外框|聚类|分组|cluster|boundary|group/i.test(text)) inferredAction = "cluster";
-        else if (/备注|说明|详情|笔记|note|elaborate/i.test(text)) inferredAction = "elaborateNote";
-        else if (/风格|配色|布局|排版|结构|style|palette|layout/i.test(text)) inferredAction = "restyle";
-        else if (activeTopicId && activeTopicId !== sheet.rootTopic.id) inferredAction = "expand";
-      }
-
-      if (inferredAction) {
-        const result = await runNodeAiActionDetailed(
-          adapter,
-          sheet.id,
-          targetId,
-          inferredAction,
-          locale,
-          {
-            transport: aiRuntime?.transport,
-            tier: aiRuntime?.tier,
-            prompt: question,
-            selectedTopicIds,
-            history,
-            signal: controller.signal,
-            onEvent,
-          },
-        );
-        setMessages((prev) => {
-          const next = prev.map((m) =>
-            m.id === assistantMsgId
-              ? {
-                  ...m,
-                  pending: false,
-                  status: "done" as const,
-                  content: result.message,
-                  plan: result.plan ?? m.plan,
-                  steps: result.steps ?? m.steps,
-                  outcome: result.outcome ?? m.outcome,
-                  mutation: {
-                    summary: t.aiChat.canvasUpdated(result.summary || result.message),
-                    targetTopicId: targetId,
-                  },
-                }
-              : m,
-          );
-          persistSnapshot(next);
-          return next;
+      const result = await executeRemoteAiStream({
+        adapter, sheetId: sheet.id, intent, prompt: question ?? "", locale,
+        transport: aiRuntime?.transport, tier: aiRuntime?.tier ?? "free",
+        targetTopicId: targetId, selectedTopicIds: targetId ? selectedTopicIds : [],
+        history, signal: controller.signal, onEvent,
+      });
+      setMessages((prev) => {
+        const next = prev.map((m) => m.id !== assistantMsgId ? m : {
+          ...m, pending: false, status: "done" as const, content: result.message,
+          plan: result.plan ?? m.plan, steps: result.steps ?? m.steps, outcome: result.outcome,
+          mutation: result.appliedCount > 0 ? {
+            summary: intent === "generate_map" ? result.summary : t.aiChat.canvasUpdated(result.summary || result.message),
+            targetTopicId: targetId ?? sheet.rootTopic.id,
+          } : undefined,
         });
-      } else {
-        const result = await streamGenerateMindmap({
-          adapter,
-          sheetId: sheet.id,
-          prompt: text,
-          locale,
-          transport: aiRuntime?.transport,
-          tier: aiRuntime?.tier,
-          history,
-          signal: controller.signal,
-          onEvent,
-        });
-        setMessages((prev) => {
-          const next = prev.map((m) =>
-            m.id === assistantMsgId
-              ? {
-                  ...m,
-                  pending: false,
-                  status: "done" as const,
-                  content: result.message,
-                  plan: result.plan ?? m.plan,
-                  steps: result.steps ?? m.steps,
-                  outcome: result.outcome ?? m.outcome,
-                  mutation: {
-                    summary: result.summary,
-                    targetTopicId: sheet.rootTopic.id,
-                  },
-                }
-              : m,
-          );
-          persistSnapshot(next);
-          return next;
-        });
-      }
+        persistSnapshot(next);
+        return next;
+      });
     } catch (err) {
       if (err instanceof AiClientError && err.code === "ABORTED") {
         setMessages((prev) => {
@@ -388,7 +332,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
       inputRef.current?.focus();
     } else {
       if (busy) return;
-      void executePrompt(queuedRequest.prompt, undefined, sheet.rootTopic.children.length === 0);
+      void executePrompt(queuedRequest.prompt);
     }
     onConsumeQueuedRequest?.();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -632,14 +576,14 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
                 {t.aiChat.trialEmptyHint}
               </p>
             )}
-            {!readOnly && topicMap.size <= 1 && (
+            {!readOnly && isGenerationSeed && (
               <div className="mt-4 grid grid-cols-1 gap-1.5">
                 {t.aiChat.starterIdeas.map((idea) => (
                   <button
                     key={idea}
                     type="button"
                     disabled={busy}
-                    onClick={() => void executePrompt(idea, undefined, true)}
+                    onClick={() => void executePrompt(idea)}
                     className={`group flex items-center justify-between gap-2 rounded-[7px] border px-2.5 py-2 text-left text-[12px] transition ${
                       isDark
                         ? "border-white/[0.075] bg-[#101114] text-[#d5d9e2] hover:border-white/[0.16] hover:bg-[#1c1f26]"
@@ -696,7 +640,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
                       <Sparkles className="h-3 w-3" /> {t.aiChat.upgradeCta}
                     </button>
                   )}
-                  {(msg.outcome || msg.mutation) && !msg.pending && (
+                  {(msg.mutation || (msg.outcome?.appliedCount ?? 0) > 0) && !msg.pending && (
                     <div
                       className={`rounded-[7px] border p-2.5 text-[11.5px] ${
                         isDark
@@ -903,7 +847,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
                     }
                   }}
                   placeholder={
-                    activeTopicTitle
+                    isGenerationSeed ? t.aiChat.inputPlaceholderNew : activeTopicTitle
                       ? t.aiChat.inputPlaceholderTopic(activeTopicTitle)
                       : t.aiChat.inputPlaceholderFull
                   }
@@ -939,6 +883,20 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
                   </button>
                 )}
               </div>
+              {!isGenerationSeed && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => {
+                    if (window.confirm(t.aiChat.regenerateConfirm)) {
+                      void executePrompt(input.trim() || richTextToPlainText(sheet.rootTopic.title) || t.a11y.untitledTopic, "generate_map");
+                    }
+                  }}
+                  className={`mt-1 px-1 py-1 text-[11px] hover:underline disabled:opacity-50 max-md:min-h-11 ${mutedTextCls}`}
+                >
+                  {t.aiChat.regenerate}
+                </button>
+              )}
             </>
           )}
         </div>

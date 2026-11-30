@@ -221,6 +221,23 @@ export function applyAiCommandsDetailed(
     const deletedSet = new Set(doc.deletedIds);
 
     switch (op.kind) {
+      case "setTitle": {
+        const loc = findTopicLocation(sheet, op.targetTopicId);
+        if (!loc || richTextToPlainText(loc.topic.title) === op.title) break;
+        const rejected = adapter.applyCommand(
+          { type: "topic/setTitle", sheetId, topicId: op.targetTopicId, title: createRichText(op.title) }, { coalesceKey },
+        );
+        if (rejected) break;
+        applied += 1;
+        updatedNodes += 1;
+        stepIdx += 1;
+        steps.push({
+          id: `cmd-${stepIdx}`, phase: "execute", title: isEn ? "Renamed topic" : "已重命名节点",
+          detail: op.title, status: "done", topicId: op.targetTopicId,
+        });
+        highlights.push({ topicId: op.targetTopicId, title: op.title });
+        break;
+      }
       case "addChildren": {
         const loc = findTopicLocation(sheet, op.targetTopicId);
         if (!loc) break;
@@ -454,7 +471,7 @@ export function applyAiCommands(
 export async function executeRemoteAiStream(opts: {
   adapter: SyncAdapter;
   sheetId: string;
-  transport: AiTransport;
+  transport?: AiTransport;
   tier: AiTier;
   intent: AiIntent;
   prompt: string;
@@ -481,6 +498,7 @@ export async function executeRemoteAiStream(opts: {
     onEvent,
   } = opts;
   const locale = opts.locale ?? getLocale();
+  if (!transport) throw missingProvider(tier, locale);
   const isEn = locale === "en";
   const startedAt = Date.now();
   const doc = adapter.getDocument();
@@ -536,6 +554,7 @@ export async function executeRemoteAiStream(opts: {
   let plan: AiExecutionPlan | undefined;
   let messageText = "";
   let doneSummary = "";
+  let proposedEdits = false;
   let appliedCount = 0;
   let addedNodes = 0;
   let updatedNodes = 0;
@@ -574,6 +593,9 @@ export async function executeRemoteAiStream(opts: {
     } else if (ev.event === "step") {
       stepsMap.set(ev.data.id, ev.data);
     } else if (ev.event === "map_patch") {
+      if (intent !== "generate_map") {
+        throw new AiClientError("INVALID_OUTPUT", isEn ? "An edit cannot replace the entire map." : "编辑请求不能替换整张导图。");
+      }
       if (stepsMap.get("plan")?.status === "running") {
         upsertStep({
           id: "plan",
@@ -651,6 +673,7 @@ export async function executeRemoteAiStream(opts: {
         });
       }
       const report = applyAiCommandsDetailed(adapter, sheetId, ev.data.ops, coalesceKey, locale);
+      if (ev.data.ops.length > 0) proposedEdits = true;
       appliedCount += report.appliedCount;
       addedNodes += report.addedNodes;
       updatedNodes += report.updatedNodes;
@@ -662,9 +685,6 @@ export async function executeRemoteAiStream(opts: {
       messageText += ev.data.delta;
     } else if (ev.event === "done") {
       doneSummary = ev.data.summary;
-      if (appliedCount === 0 && ev.data.appliedCount > 0) {
-        appliedCount = ev.data.appliedCount;
-      }
     }
   }
 
@@ -691,7 +711,7 @@ export async function executeRemoteAiStream(opts: {
   upsertStep({
     id: "verify",
     phase: "verify",
-    title: isEn ? "Canvas changes verified" : "画布变更已校验并落盘",
+    title: appliedCount ? (isEn ? "Canvas changes verified" : "画布变更已校验并落盘") : (isEn ? "Canvas unchanged" : "画布未改动"),
     detail: isEn
       ? `+${addedNodes} added${updatedNodes > 0 ? ` · ${updatedNodes} updated` : ""}`
       : `新增 ${addedNodes} 个节点${updatedNodes > 0 ? ` · 更新 ${updatedNodes} 处` : ""}`,
@@ -699,8 +719,10 @@ export async function executeRemoteAiStream(opts: {
     count: addedNodes + updatedNodes,
   });
 
-  const finalSummary = doneSummary || messageText.trim() || plan?.goal || highlights.map(({ title }) => title).join(" · ");
-  const finalMessage = messageText.trim() || finalSummary;
+  const unchanged = intent === "chat" && proposedEdits && !appliedCount
+    ? (isEn ? "The suggested edits did not change the current map. Check the target topic." : "建议的修改未对当前导图产生变更，请确认目标节点。") : "";
+  const finalSummary = unchanged || doneSummary || messageText.trim() || plan?.goal || highlights.map(({ title }) => title).join(" · ");
+  const finalMessage = unchanged || messageText.trim() || finalSummary;
 
   return {
     message: finalMessage,

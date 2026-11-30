@@ -49,6 +49,7 @@ export interface MindmapEditorProps {
   sidebar?: React.ReactNode;
   initialFormatPanelOpen?: boolean;
   initialAiPrompt?: string;
+  aiSeedTitle?: string;
   initialRightPanel?: "none" | "ai" | "format";
   readOnly?: boolean;
   locale?: Locale;
@@ -65,6 +66,7 @@ const MindmapEditorInner: React.FC<
     | "accountControl"
     | "chromeTheme"
     | "initialAiPrompt"
+    | "aiSeedTitle"
     | "initialRightPanel"
     | "readOnly"
     | "aiRuntime"
@@ -76,6 +78,7 @@ const MindmapEditorInner: React.FC<
   accountControl,
   chromeTheme,
   initialAiPrompt,
+  aiSeedTitle,
   initialRightPanel,
   readOnly = false,
   aiRuntime,
@@ -141,6 +144,7 @@ const MindmapEditorInner: React.FC<
   }, [viewMode, setFormatPanelOpen]);
 
   const activeSheet = doc.sheets.find((s) => s.id === doc.activeSheetId) ?? doc.sheets[0];
+  const initialRootId = useRef(activeSheet.rootTopic.id);
   const isDark = chromeTheme
     ? chromeTheme === "dark"
     : getPalette({ ...doc.theme, ...activeSheet.theme }.paletteId).isDark;
@@ -320,6 +324,7 @@ const MindmapEditorInner: React.FC<
                 isDark={isDark}
                 layout={layout}
                 queuedRequest={queuedAiRequest}
+                seedTitle={activeSheet.rootTopic.id === initialRootId.current ? aiSeedTitle : undefined}
                 aiRuntime={aiRuntime}
                 chatPersistence={chatPersistence}
                 readOnly={readOnly}
@@ -440,6 +445,7 @@ export const MindmapEditor: React.FC<MindmapEditorProps> = ({
   sidebar,
   initialFormatPanelOpen = false,
   initialAiPrompt,
+  aiSeedTitle,
   initialRightPanel,
   readOnly = false,
   locale,
@@ -488,6 +494,7 @@ export const MindmapEditor: React.FC<MindmapEditorProps> = ({
         accountControl={accountControl}
         chromeTheme={chromeTheme}
         initialAiPrompt={initialAiPrompt}
+        aiSeedTitle={aiSeedTitle ?? initialAiPrompt}
         initialRightPanel={initialRightPanel}
         readOnly={readOnly}
         aiRuntime={aiRuntime}

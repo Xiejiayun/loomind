@@ -1,9 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 import type { LanguageModelV1 } from "ai";
-import { createDocument, LocalImmerSyncAdapter, richTextToPlainText } from "@mindmap/core";
+import { createDocument, createTopic, LocalImmerSyncAdapter, richTextToPlainText } from "@mindmap/core";
 import {
   AiClientError,
   createHttpAiTransport,
+  executeRemoteAiStream,
   parsePartialJson,
   reconcileStreamingTree,
   runNodeAiAction,
@@ -191,6 +192,57 @@ describe("@mindmap/ai streaming & actions", () => {
     expect(raw).not.toContain("AAAA");
     expect(ctx.activeTopicId).toBe(sheet.rootTopic.children[0].id);
     expect(ctx.outline.children?.length).toBeGreaterThan(0);
+  });
+
+  it("bounds whole-map follow-up context and retains a selected branch beyond the budget", () => {
+    const doc = createDocument();
+    const sheet = doc.sheets[0];
+    sheet.rootTopic.children = Array.from({ length: 500 }, (_, index) => createTopic(`branch-${index}`, `Branch ${index}`));
+    const whole = serializeAiContext(doc, sheet.id, sheet.rootTopic.id, [], 1500);
+    expect(whole.truncated).toBe(true);
+    expect(whole.outline.truncatedChildren).toBe(500 - whole.outline.children!.length);
+    expect(JSON.stringify(whole.outline).length).toBeLessThan(1600);
+    const focused = serializeAiContext(doc, sheet.id, "branch-499", ["branch-499"], 1500);
+    expect(focused.outline.children?.at(-1)?.id).toBe("branch-499");
+  });
+
+  it("never applies a whole-map patch to a chat edit or node action", async () => {
+    const doc = createDocument();
+    const adapter = new LocalImmerSyncAdapter(doc);
+    const transport = createHttpAiTransport("/ai", async () => sseResponse([
+      'event: map_patch\ndata: {"partial":{"root":{"title":"Replacement"},"recommendedPalette":"aurora"}}\n\n',
+    ]));
+    for (const intent of ["chat", "expand"] as const) {
+      await expect(executeRemoteAiStream({ adapter, sheetId: doc.activeSheetId, transport, tier: "free", intent, prompt: "Continue" }))
+        .rejects.toMatchObject({ code: "INVALID_OUTPUT" });
+    }
+    expect(adapter.getDocument()).toEqual(doc);
+    expect(adapter.canUndo()).toBe(false);
+  });
+
+  it("counts applied edits rather than trusting a provider's claimed mutation count", async () => {
+    const doc = createDocument();
+    const adapter = new LocalImmerSyncAdapter(doc);
+    const transport = createHttpAiTransport("/ai", async () => sseResponse([
+      'event: message_delta\ndata: {"delta":"The map has three branches."}\n\n',
+      'event: done\ndata: {"summary":"Answer","appliedCount":1}\n\n',
+    ]));
+    const result = await executeRemoteAiStream({ adapter, sheetId: doc.activeSheetId, transport, tier: "free", intent: "chat", prompt: "How many branches?" });
+    expect(result).toMatchObject({ message: "The map has three branches.", appliedCount: 0, outcome: { appliedCount: 0 } });
+    expect(adapter.canUndo()).toBe(false);
+  });
+
+  it("does not report a successful edit for a target that no longer exists", async () => {
+    const doc = createDocument();
+    const adapter = new LocalImmerSyncAdapter(doc);
+    const transport = createHttpAiTransport("/ai", async () => sseResponse([
+      'event: commands\ndata: {"ops":[{"kind":"setTitle","targetTopicId":"removed","title":"Changed"}]}\n\n',
+      'event: done\ndata: {"summary":"Renamed the branch","appliedCount":1}\n\n',
+    ]));
+    const result = await executeRemoteAiStream({ adapter, sheetId: doc.activeSheetId, transport, tier: "free", intent: "chat", prompt: "Rename that branch", locale: "en" });
+    expect(result.appliedCount).toBe(0);
+    expect(result.message).toContain("did not change");
+    expect(adapter.getDocument()).toEqual(doc);
   });
 
   it("streams full mindmap via HTTP SSE transport with single-step undo and heartbeat skipping", async () => {

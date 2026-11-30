@@ -1,12 +1,15 @@
 import { expect, test } from "@playwright/test";
 
-test("edits the selected topic in AI Chat with or without a written instruction", async ({ page }) => {
+test.beforeEach(async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.route("https://fonts.googleapis.com/**", route => route.fulfill({ contentType: "text/css", body: "" }));
   await page.route("**/api/auth/session", route => route.fulfill({ json: { user: null, expiresAt: null } }));
   await page.route("**/api/ai/config?*", route => route.fulfill({ json: {
     tier: "free", available: true, isMock: true, providerLabel: "Test fixture", modelLabel: "Fixture", dailyLimit: 3, remainingToday: 3, requiresLogin: false,
   } }));
+});
+
+test("edits the selected topic in AI Chat with or without a written instruction", async ({ page }) => {
   const question = "请用法语画出水的三态";
   const title = "États de l’eau";
   const mapSummary = "Voici les trois états de l’eau.";
@@ -71,4 +74,60 @@ test("edits the selected topic in AI Chat with or without a written instruction"
   await expect(chat.getByText(japaneseSummary, { exact: true }).first()).toBeVisible();
   await expect(page.getByRole("treeitem", { name: /^氷,/ })).toBeVisible();
   expect(streamRequests).toBe(3);
+});
+
+test("continues a generated map after a manual edit and answers questions without changing the canvas", async ({ page }) => {
+  const first = "Draw a launch plan";
+  const edit = "把第一个分支改名，再给它加一个例子，不要重新生成";
+  const question = "这张图里有几个任务？只回答，不要改图。";
+  let branchId: string | null = null;
+  await page.route("**/api/ai/stream", route => {
+    const { prompt } = route.request().postDataJSON();
+    const events = prompt === first
+      ? [["map_patch", { partial: { root: { title: "Launch", children: [{ title: "Research" }, { title: "Delivery" }] } } }], ["done", { summary: "Plan drawn", appliedCount: 1 }]]
+      : prompt === edit
+        ? [["commands", { ops: [{ kind: "setTitle", targetTopicId: branchId, title: "Discovery" }, { kind: "addChildren", targetTopicId: branchId, items: [{ title: "Interview" }] }] }], ["done", { summary: "Branch updated", appliedCount: 2 }]]
+        : [["message_delta", { delta: "No tasks yet." }], ["done", { summary: "No tasks yet.", appliedCount: 0 }]];
+    return route.fulfill({ contentType: "text/event-stream", body: events.map(([name, data]) => `event: ${name}\ndata: ${JSON.stringify(data)}\n\n`).join("") });
+  });
+
+  await page.goto("/try");
+  const chat = page.getByRole("complementary", { name: "AI Chat Assistant" });
+  const composer = chat.getByRole("textbox");
+  async function send(text: string) {
+    await composer.fill(text);
+    const request = page.waitForRequest("**/api/ai/stream");
+    await composer.press("Enter");
+    return (await request).postDataJSON();
+  }
+  const topic = (name: string) => page.getByRole("treeitem", { name: new RegExp(`^${name},`) });
+  expect(await send(first)).toMatchObject({ intent: "generate_map" });
+  await expect(chat.getByText("Plan drawn", { exact: true }).first()).toBeVisible();
+  branchId = await topic("Research").getAttribute("data-topic-id");
+  const siblingId = await topic("Delivery").getAttribute("data-topic-id");
+  await page.keyboard.press("Control+j");
+  await topic("Delivery").dblclick();
+  const field = page.locator(".ProseMirror[contenteditable=true]");
+  await field.fill("Owner revision");
+  await field.press("Enter");
+  await expect(topic("Owner revision")).toBeVisible();
+  await page.keyboard.press("Control+j");
+  await expect(chat.getByText("Plan drawn", { exact: true }).first()).toBeVisible();
+  await chat.getByRole("button", { name: "Switch to full map context" }).click();
+
+  expect(await send(edit)).toMatchObject({ intent: "chat", history: [{ role: "user", content: first }, { role: "assistant", content: "Plan drawn", topicIds: [branchId, siblingId] }],
+    context: { selectedTopicIds: [], outline: { title: "Launch", children: [{ id: branchId, title: "Research" }, { id: siblingId, title: "Owner revision" }] } } });
+  await expect(topic("Discovery")).toHaveAttribute("data-topic-id", branchId!);
+  await expect(topic("Interview")).toHaveAttribute("aria-level", "3");
+  await expect(topic("Owner revision")).toHaveAttribute("data-topic-id", siblingId!);
+  expect(await send(question)).toMatchObject({ intent: "chat", context: { outline: { children: [
+    { id: branchId, title: "Discovery", children: [{ title: "Interview" }] }, { id: siblingId, title: "Owner revision" },
+  ] } } });
+  await expect(chat.getByText("No tasks yet.", { exact: true })).toBeVisible();
+  const undoChanges = chat.getByRole("button", { name: "Undo", exact: true });
+  await expect(undoChanges).toHaveCount(2);
+  await undoChanges.last().click();
+  await expect(topic("Research")).toHaveAttribute("data-topic-id", branchId!);
+  await expect(topic("Interview")).toHaveCount(0);
+  await expect(topic("Owner revision")).toHaveAttribute("data-topic-id", siblingId!);
 });

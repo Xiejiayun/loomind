@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useRef, useState, type MouseEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { ArrowRight, RotateCcw } from "lucide-react";
 import { richTextToPlainText, type MindmapDocument } from "@mindmap/core";
-import { MindmapEditor, type AiChatMessage } from "@mindmap/editor";
+import { MindmapEditor, type AiChatMessage, type AiChatPersistence } from "@mindmap/editor";
 import { useWebAiRuntime } from "./ai.js";
 import type { Session } from "./auth/shared.js";
 import { useI18n } from "./i18n.js";
@@ -43,6 +43,11 @@ export function TryPlaygroundPage({
   );
   const latestDocRef = useRef<MindmapDocument>(initialDoc);
   const latestAiMessagesRef = useRef<AiChatMessage[]>([]);
+  const chatPersistence = useMemo<AiChatPersistence>(() => ({
+    loadCached: () => latestAiMessagesRef.current,
+    saveMessages: (messages) => { latestAiMessagesRef.current = messages; },
+    clearMessages: () => { latestAiMessagesRef.current = []; },
+  }), []);
   const [hasContent, setHasContent] = useState(false);
   const [leaveModalOpen, setLeaveModalOpen] = useState(false);
   const leavingIntentionallyRef = useRef(false);
@@ -142,7 +147,8 @@ export function TryPlaygroundPage({
           initialFormatPanelOpen={false}
           locale={locale}
           aiRuntime={freeAiRuntime}
-          onAiMessagesChange={(msgs) => { latestAiMessagesRef.current = msgs; }}
+          aiSeedTitle={initialRootTitleRef.current}
+          chatPersistence={chatPersistence}
         />
       </div>
 
