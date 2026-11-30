@@ -55,3 +55,13 @@ jobs:
 
       - name: Verify mobile browser flows
         run: pnpm test:mobile
+
+      - name: Retain failed browser diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: browser-failure-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .tmp/mobile-tests
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 7

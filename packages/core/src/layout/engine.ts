@@ -55,8 +55,17 @@ const STRUCTURE_REGISTRY = new Map<MindmapStructure, StructureLayoutPlugin>([
   ["matrix", matrixStructurePlugin],
 ]);
 
+const BUILTIN_STRUCTURE_LAYOUTS = new Map(
+  [...STRUCTURE_REGISTRY].map(([id, plugin]) => [id, plugin.layoutChildren]),
+);
+
 export function registerStructurePlugin(plugin: StructureLayoutPlugin): void {
   STRUCTURE_REGISTRY.set(plugin.structure, plugin);
+}
+
+/** Custom plugins may use metadata that the built-in layouts ignore. */
+export function hasCustomStructurePlugins(): boolean {
+  return [...STRUCTURE_REGISTRY].some(([id, plugin]) => plugin.layoutChildren !== BUILTIN_STRUCTURE_LAYOUTS.get(id));
 }
 
 export function getStructurePlugin(structure: MindmapStructure): StructureLayoutPlugin {

@@ -13,6 +13,7 @@ import {
   type SyncAdapter,
 } from "@loomind/core";
 import { DomTextMeasurer } from "./canvas/DomMeasurer.js";
+import { createLayoutPreparer } from "./canvas/prepared-layout.js";
 import type { AiChatMessage, AiChatPersistence, EditorAiRuntime } from "./ai-runtime.js";
 import { HybridCanvas } from "./canvas/HybridCanvas.js";
 import { Minimap } from "./canvas/Minimap.js";
@@ -176,6 +177,7 @@ const MindmapEditorInner: React.FC<
   if (!engineRef.current) {
     engineRef.current = new LayoutEngine(new DomTextMeasurer());
   }
+  const prepareLayout = useMemo(() => createLayoutPreparer(engineRef.current!), []);
 
   // Prevent mobile browsers from triggering whole-page visual-viewport pinch zoom
   // when a multi-touch gesture starts near toolbars, dock, or canvas edges.
@@ -199,8 +201,8 @@ const MindmapEditorInner: React.FC<
   }, []);
 
   const placeLayout = useMemo(
-    () => engineRef.current!.prepare(doc, doc.activeSheetId, { drillRootId, appearance: chromeTheme }),
-    [doc, drillRootId, chromeTheme],
+    () => prepareLayout(doc, { drillRootId, appearance: chromeTheme }),
+    [doc, drillRootId, chromeTheme, prepareLayout],
   );
   const layout = useMemo(() => placeLayout(), [placeLayout]);
 
