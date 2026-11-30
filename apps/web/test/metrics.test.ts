@@ -1,0 +1,129 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import worker from "../worker/auth.js";
+import { metricRoute, RequestMetrics } from "../worker/metrics.js";
+import { captureMetrics } from "./fixtures/metrics.js";
+
+beforeEach(() => vi.spyOn(Math, "random").mockReturnValue(0));
+afterEach(() => vi.restoreAllMocks());
+
+describe("explicit Analytics Engine metrics", () => {
+  it.each([
+    ["/api/invites/credential", "/api/invites/:token"],
+    ["/api/invites/credential/accept", "/api/invites/:token/accept"],
+    ["/api/public-maps/private-id", "/api/public-maps/:id"],
+    ["/api/workspaces/private-id/templates/template-id/copies", "/api/workspaces/:id/templates/:id/copies"],
+    ["/api/mindmaps/private-id/revisions/12", "/api/mindmaps/:id/revisions/:revision"],
+    ["/api/mindmaps/private-id/comments/comment-id", "/api/mindmaps/:id/comments/:id"],
+    ["/api/unknown/credential", "unmatched"],
+  ])("normalizes %s to a fixed route template", (path, expected) => expect(metricRoute(path)).toBe(expected));
+
+  it("writes only ordered fields without credentials, content, arbitrary methods or incoming request IDs", async () => {
+    const captured = captureMetrics();
+    const secret = "sensitive-value@example.test";
+    const request = new Request(`https://loomind.test/api/invites/${secret}?token=${secret}`, {
+      method: "SECRET_METHOD", headers: { Authorization: `Bearer ${secret}`, Cookie: secret, "X-Request-Id": secret }, body: secret,
+    });
+    const metrics = new RequestMetrics(request, captured.dataset);
+    metrics.document(1234); metrics.version(8);
+    const response = metrics.respond(new Response("private response", { status: 403 }));
+    expect(await response.text()).toBe("private response");
+    expect(response.headers.get("X-Request-Id")).toMatch(/^[0-9a-f-]{36}$/);
+    expect(captured.points).toHaveLength(1);
+    const raw = JSON.stringify(captured.points);
+    expect(raw).not.toContain(secret); expect(raw).not.toContain("SECRET_METHOD"); expect(raw).not.toContain("private response");
+    expect(captured.points[0]).toEqual({
+      indexes: ["api_request:/api/invites/:token:rejected"],
+      blobs: ["1", "api_request", "/api/invites/:token", "OTHER", "rejected", metrics.requestId, "", ""],
+      doubles: [expect.any(Number), 403, 1234, 8, -1, -1, 10],
+    });
+  });
+
+  it("preserves multiple cookies and stream cancellation without reading or cloning the body", async () => {
+    const captured = captureMetrics();
+    const metrics = new RequestMetrics(new Request("https://loomind.test/api/auth/google"), captured.dataset);
+    const headers = new Headers(); headers.append("Set-Cookie", "one=1; Secure"); headers.append("Set-Cookie", "two=2; Secure");
+    const cancel = vi.fn();
+    const original = new Response(new ReadableStream({ cancel }), { headers });
+    const response = metrics.respond(original);
+    expect(response.body).toBe(original.body);
+    expect(response.headers.getSetCookie()).toEqual(["one=1; Secure", "two=2; Secure"]);
+    await response.body!.cancel("client stopped");
+    expect(cancel).toHaveBeenCalledExactlyOnceWith("client stopped");
+    metrics.respond(new Response(null, { status: 204 }));
+    expect(captured.points).toHaveLength(1);
+  });
+
+  it("records distinct request IDs and sanitized failures through the API boundary", async () => {
+    const captured = captureMetrics();
+    const env = { AUTH_ORIGIN: "https://loomind.test", SESSION_SECRET: "test-signing-secret-at-least-32-bytes", METRICS: captured.dataset } as Env;
+    const [a, b] = await Promise.all([
+      worker.fetch(new Request("https://loomind.test/api/auth/session?secret=never-log"), env),
+      worker.fetch(new Request("https://loomind.test/api/unknown/never-log"), env),
+    ]);
+    expect(a.status).toBe(200); expect(b.status).toBe(404);
+    expect(a.headers.get("X-Request-Id")).not.toBe(b.headers.get("X-Request-Id"));
+    Object.defineProperty(env, "SESSION_SECRET", { get() { const e = new Error("private-message"); e.name = "private-name"; throw e; } });
+    const failed = await worker.fetch(new Request("https://loomind.test/api/auth/session", { headers: { Cookie: "__Host-loomind-session=never-log" } }), env);
+    expect(failed.status).toBe(503); expect(captured.points).toHaveLength(3);
+    expect(JSON.stringify(captured.points)).not.toMatch(/never-log|private-message|private-name|test-signing-secret/);
+    expect(captured.records()[2]).toMatchObject({ event: "api_request", status: 503, outcome: "server_error" });
+  });
+
+  it("records one AI outcome with first substantive text time and the same request correlation", () => {
+    let now = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    const captured = captureMetrics();
+    const metrics = new RequestMetrics(new Request("https://loomind.test/api/ai/stream"), captured.dataset);
+    const generation = metrics.startAi("free", "workers_ai");
+    metrics.respond(new Response(null));
+    generation.text(" \n"); now = 250; generation.text("private model output"); now = 500;
+    generation.finish("cancelled", 20); generation.finish("completed", 99);
+    expect(captured.points).toHaveLength(2);
+    expect(captured.records()[1]).toMatchObject({ event: "ai_generation", provider: "workers_ai", tier: "free", request_id: metrics.requestId,
+      outcome: "cancelled", first_text_ms: 250, duration_ms: 500, output_bytes: 20, status: -1, app_sample_interval: 10 });
+    expect(captured.records()[0].request_id).toBe(captured.records()[1].request_id);
+    expect(JSON.stringify(captured.points)).not.toContain("private model output");
+  });
+
+  it("uses explicit sentinels for unavailable fields instead of reporting zero", () => {
+    const captured = captureMetrics();
+    const metrics = new RequestMetrics(new Request("https://loomind.test/api/ai/stream"), captured.dataset);
+    metrics.document(-5); metrics.version(Number.NaN);
+    metrics.startAi("pro", "pro").finish("timeout", 0);
+    expect(captured.records()[0]).toMatchObject({ first_text_ms: -1, output_bytes: 0, document_bytes: -1, revision: -1, status: -1 });
+  });
+
+  it.each([0.0999, 0.1, 0.9999])("makes one 10%% sampling decision per request at %s", (random) => {
+    const choose = vi.mocked(Math.random).mockReturnValue(random);
+    const captured = captureMetrics();
+    const metrics = new RequestMetrics(new Request("https://loomind.test/api/ai/stream"), captured.dataset);
+    metrics.respond(new Response(null));
+    metrics.startAi("free", "workers_ai").finish("completed", 1);
+    expect(choose).toHaveBeenCalledTimes(1);
+    expect(captured.points).toHaveLength(random < 0.1 ? 2 : 0);
+  });
+
+  it("keeps sampling indexes bounded even for the longest route and never indexes a UUID", () => {
+    const captured = captureMetrics();
+    const metrics = new RequestMetrics(new Request("https://loomind.test/api/workspaces/private/templates/private/copies"), captured.dataset);
+    metrics.respond(new Response(null, { status: 503 }));
+    const index = String(captured.points[0].indexes![0]);
+    expect(new TextEncoder().encode(index).byteLength).toBeLessThanOrEqual(96);
+    expect(index).toBe("api_request:/api/workspaces/:id/templates/:id/copies:server_error");
+    expect(index).not.toContain(metrics.requestId);
+  });
+
+  it("keeps responses and AI completion working when the binding is missing or throws", async () => {
+    const info = vi.spyOn(console, "info"); const error = vi.spyOn(console, "error");
+    const write = vi.fn(() => { throw new Error("sensitive binding failure"); });
+    for (const dataset of [undefined, { writeDataPoint: write }]) {
+      const metrics = new RequestMetrics(new Request("https://loomind.test/api/ai/stream"), dataset);
+      expect(await metrics.respond(new Response("still works")).text()).toBe("still works");
+      const generation = metrics.startAi("free", "workers_ai");
+      expect(() => generation.finish("completed", 1)).not.toThrow();
+      generation.finish("completed", 1);
+    }
+    expect(write).toHaveBeenCalledTimes(2);
+    expect(info).not.toHaveBeenCalled(); expect(error).not.toHaveBeenCalled();
+  });
+});

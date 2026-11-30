@@ -4,6 +4,8 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { getPlatformProxy, type PlatformProxy } from "wrangler";
 import { handleAi } from "../worker/ai.js";
 import { AI_STREAM_LIMITS } from "../worker/ai-lifecycle.js";
+import { RequestMetrics } from "../worker/metrics.js";
+import { captureMetrics } from "./fixtures/metrics.js";
 
 const origin = "https://refunds.test";
 const answer = JSON.stringify({ message: "A completed answer", ops: [] });
@@ -20,6 +22,8 @@ afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(
 
 describe.each(["free", "pro"] as const)("%s stream quota cleanup with local D1", (tier) => {
   it.each(["timeout", "invalid", "cancel-body", "cancel-request"])("refunds only the failed %s request and keeps previous usage", async (failure) => {
+    const captured = captureMetrics();
+    vi.spyOn(Math, "random").mockReturnValue(0);
     const realFetch = globalThis.fetch;
     const jobs: Promise<unknown>[] = [];
     const ctx = { waitUntil: vi.fn((promise: Promise<unknown>) => { jobs.push(promise); }) };
@@ -51,11 +55,14 @@ describe.each(["free", "pro"] as const)("%s stream quota cleanup with local D1",
     const configuration = await handleAi(new Request(`${origin}/api/ai/config?tier=${tier}`), env, "refund-user", "/api/ai/config");
     const cookie = configuration.headers.get("Set-Cookie")?.split(";")[0] ?? "";
     const client = new AbortController();
-    const invoke = () => handleAi(new Request(`${origin}/api/ai/stream`, {
-      method: "POST", signal: client.signal,
-      headers: { Origin: origin, Cookie: cookie, "Content-Type": "application/json", "CF-Connecting-IP": "203.0.113.90" },
-      body: JSON.stringify({ tier, intent: "chat", targetTopicId: "root", prompt: "Explain this map", locale: "en" }),
-    }), env, "refund-user", "/api/ai/stream", ctx);
+    const invoke = () => {
+      const request = new Request(`${origin}/api/ai/stream`, {
+        method: "POST", signal: client.signal,
+        headers: { Origin: origin, Cookie: cookie, "Content-Type": "application/json", "CF-Connecting-IP": "203.0.113.90" },
+        body: JSON.stringify({ tier, intent: "chat", targetTopicId: "root", prompt: "Explain this map", locale: "en" }),
+      });
+      return handleAi(request, env, "refund-user", "/api/ai/stream", ctx, new RequestMetrics(request, captured.dataset));
+    };
     const usage = async () => (await env.DB.prepare("SELECT bucket_key, request_count FROM ai_usage_daily WHERE bucket_key != 'search:tavily' ORDER BY bucket_key").all<{ bucket_key: string; request_count: number }>()).results;
 
     expect(await (await invoke()).text()).toContain("event: done");
@@ -99,7 +106,36 @@ describe.each(["free", "pro"] as const)("%s stream quota cleanup with local D1",
     expect(await usage()).toEqual(baseline);
     const search = await env.DB.prepare("SELECT request_count FROM ai_usage_daily WHERE bucket_key = 'search:tavily'").first<number>("request_count");
     expect(search ?? 0).toBe(tier === "pro" ? 2 : 0);
+    const records = captured.records();
+    expect(records).toHaveLength(2);
+    expect(records[0]).toMatchObject({ event: "ai_generation", tier, outcome: "completed", output_bytes: new TextEncoder().encode(answer).byteLength });
+    expect(records[1]).toMatchObject({ event: "ai_generation", tier, outcome: failure === "timeout" ? "timeout" : failure === "invalid" ? "invalid_output" : "cancelled" });
+    expect(records[0].request_id).not.toBe(records[1].request_id);
+    expect(JSON.stringify(records)).not.toMatch(/A completed answer|fixture-model-key|fixture-search-key|refund-user|203\.0\.113\.90|Explain this map/);
   });
+});
+
+it("preserves completed output and failed-request refunds when metrics writes throw", async () => {
+  vi.spyOn(Math, "random").mockReturnValue(0);
+  const jobs: Promise<unknown>[] = [];
+  let valid = true;
+  const run = vi.fn(async () => ({ response: valid ? answer : "invalid model output" }));
+  const writeDataPoint = vi.fn(() => { throw new Error("private metrics failure"); });
+  const env = { ...platform.env, AUTH_ORIGIN: origin, SESSION_SECRET: "fixture-only", AI: { run } } as unknown as Env;
+  const invoke = () => {
+    const request = new Request(`${origin}/api/ai/stream`, {
+      method: "POST", headers: { Origin: origin, "Content-Type": "application/json" },
+      body: JSON.stringify({ tier: "free", intent: "chat", prompt: "Explain", locale: "en" }),
+    });
+    return handleAi(request, env, undefined, "/api/ai/stream", { waitUntil: (promise) => { jobs.push(promise); } },
+      new RequestMetrics(request, { writeDataPoint }));
+  };
+  expect(await (await invoke()).text()).toContain("event: done");
+  valid = false;
+  expect(await (await invoke()).text()).toContain('"code":"INVALID_OUTPUT"');
+  await Promise.all(jobs);
+  expect(writeDataPoint).toHaveBeenCalledTimes(2);
+  expect(await env.DB.prepare("SELECT SUM(request_count) FROM ai_usage_daily").first<number>("SUM(request_count)")).toBe(1);
 });
 
 it("bounds repeated map previews and refunds when their combined output exceeds the response budget", async () => {

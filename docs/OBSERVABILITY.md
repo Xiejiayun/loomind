@@ -1,0 +1,89 @@
+# API and AI measurements
+
+The Worker writes explicit, ordered data points to the `METRICS` Analytics Engine binding (`loomind_metrics`). Workers Logs, invocation logs and traces are explicitly disabled in `apps/web/wrangler.jsonc`: request URLs can contain invitation credentials, so the application does not use automatically enriched log records for these measurements. The data points contain fixed route templates, enumerated outcomes and numeric measurements; they do not contain raw URLs, query strings, headers, IP addresses, account/map IDs, prompts, documents, model text or error messages.
+
+Cloudflare [creates a dataset on the first write](https://developers.cloudflare.com/analytics/analytics-engine/get-started/); no separate create command is required. `writeDataPoint()` returns immediately and the runtime owns the background write, so it is neither awaited nor wrapped in `waitUntil`. A missing binding or synchronous write failure is ignored without logging the raw error. Delivery is best effort, not an audit trail or billing ledger. The application makes at most one write attempt for each API response and one for each started AI generation; Analytics Engine ingestion is not an exactly-once guarantee.
+
+The binding has `remote: false` for local development. Local validation must not enable remote Analytics Engine writes. Named Wrangler environments must declare their own dataset binding because bindings are not inherited. Production changes use the existing [deployment workflow](DEPLOYMENT.md).
+
+## Sampling and correlation
+
+Each request makes one independent random decision with inclusion probability 0.1. That same decision governs its API and AI records. Every attempted record stores `app_sample_interval = 10`, the inverse inclusion probability. Authentication/validation failures can have an API record without an AI record. All outcomes, including failures, use the same application sample rate; rare failures can be absent from a short observation window.
+
+Analytics Engine can additionally sample at ingestion and query time; its `_sample_interval` describes that sampling, not the application's 10% decision. Correct counts and aggregates must account for both. The sampling index is `event:route:outcome`, using fixed values of at most 96 UTF-8 bytes. It groups comparable outcomes rather than assigning a unique index to every request.
+
+The server generates a fresh request UUID, returns it as `X-Request-Id`, and uses it in AI `meta.requestId` and both metric records. Incoming request IDs are ignored. UUID correlation is opportunistic: application and Analytics Engine sampling, write failures and retention can prevent either record from being found. Do not promise reconstruction of an individual request or a complete sequence of events.
+
+## Schema version 1
+
+Analytics Engine supplies `timestamp` and `_sample_interval`. The following positions are part of the application contract. Do not reorder or repurpose them under the same schema version. Unused string dimensions are empty strings. Missing, invalid or inapplicable numeric measurements are `-1`, never a fabricated zero. Exclude the sentinel before aggregating optional measurements.
+
+| Column | Meaning |
+| --- | --- |
+| `index1` | `event:route:outcome`, for example `api_request:/api/mindmaps/:id:ok` |
+| `blob1` | Schema version, currently `1` |
+| `blob2` | Event: `api_request` or `ai_generation` |
+| `blob3` | Fixed route template, or `unmatched` |
+| `blob4` | Method: `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`, `OPTIONS`, or `OTHER` |
+| `blob5` | API outcome: `ok`, `rejected` (4xx), `server_error` (5xx); AI outcome: `completed`, `cancelled`, `timeout`, `invalid_output`, `upstream_error` |
+| `blob6` | Server-generated request UUID |
+| `blob7` | AI tier: `free` or `pro`; empty for API records |
+| `blob8` | AI provider family: `workers_ai`, `pro`, or `mock`; empty for API records |
+| `double1` | Duration in milliseconds, with the event-specific boundaries below |
+| `double2` | HTTP response status for API records; `-1` for AI records |
+| `double3` | Validated document JSON UTF-8 bytes, when packing a save reached that stage; otherwise `-1` |
+| `double4` | Known returned revision from a successful save, live read, or numeric response ETag; otherwise `-1` |
+| `double5` | AI first substantive model-text time in milliseconds; `-1` if none arrived or for API records |
+| `double6` | Accepted decoded model-text UTF-8 bytes for AI records; `-1` for API records |
+| `double7` | Application sample interval, currently `10` |
+
+The schema does not expose token usage. Zero AI output bytes means no decoded text was accepted before termination, not that an upstream generated or billed zero tokens. An oversized chunk rejected by the input/text budget is excluded from accepted bytes. SSE framing, heartbeats, error bodies and repeated map previews are excluded. Split surrogate pairs are counted as the UTF-8 bytes of joined model text. Mock mode counts its emitted message deltas rather than a provider JSON response; compare mock and real providers separately.
+
+`api_request.duration_ms` runs from entry into the API handler through response creation. It includes authorization, request parsing and awaited storage work. For streaming responses it stops when the response is returned, not when the body finishes; an HTTP 200 does not establish AI success. `ai_generation.duration_ms` starts after quota reservation, before Pro search and provider setup, and ends after generation and any refund cleanup. It excludes request validation and quota reservation. `first_text_ms` uses that same start and the first accepted non-whitespace decoded model text, including structured JSON characters; it measures neither the first network byte nor the first browser-rendered answer. It therefore includes Pro search time and differs from the model-only deadlines in [AI_STREAM_LIMITS.md](AI_STREAM_LIMITS.md).
+
+## Weighted SQL examples
+
+Use the [SQL API](https://developers.cloudflare.com/analytics/analytics-engine/sql-api/) with an account token authorized for Analytics read access. Keep the token in the operator's credential store. These examples use the stored application interval for counts and the documented [weighted aggregate functions](https://developers.cloudflare.com/analytics/analytics-engine/sql-reference/aggregate-functions/).
+
+API request estimates by route and outcome over the last day:
+
+```sql
+SELECT blob3 AS route, blob5 AS outcome,
+       count() AS retained_sample_rows,
+       sum(_sample_interval) AS engine_weighted_points,
+       sum(_sample_interval * double7) AS estimated_requests,
+       sum(double1 * _sample_interval * double7)
+         / sum(_sample_interval * double7) AS mean_response_ms,
+       quantileExactWeighted(0.95)(double1, _sample_interval) AS p95_response_ms
+FROM loomind_metrics
+WHERE timestamp >= NOW() - INTERVAL '1' DAY
+  AND blob1 = '1' AND blob2 = 'api_request' AND double7 = 10
+GROUP BY route, outcome
+ORDER BY estimated_requests DESC
+```
+
+`sum(_sample_interval)` estimates points submitted after application sampling. Multiplying each row's weight by `double7` estimates the original requests. For this uniformly sampled version, the factor of 10 cancels from means, rates and weighted quantiles, so `_sample_interval` alone is the correct relative weight for p95. Never multiply a latency percentile by 10. If the application sample rate changes, keep queries separated by `double7` or use the combined per-row weight in every aggregate, including quantiles; do not mix rates with the query above.
+
+AI first-text latency, excluding generations with no accepted text:
+
+```sql
+SELECT blob7 AS tier, blob8 AS provider,
+       count() AS retained_sample_rows,
+       sum(_sample_interval * double7) AS estimated_generations_with_text,
+       quantileExactWeighted(0.95)(double5, _sample_interval) AS p95_first_text_ms
+FROM loomind_metrics
+WHERE timestamp >= NOW() - INTERVAL '1' DAY
+  AND blob1 = '1' AND blob2 = 'ai_generation'
+  AND double5 >= 0 AND double7 = 10
+GROUP BY tier, provider
+```
+
+Inspect AI outcomes with a separate query grouped by `blob5`, including rows where `double5 = -1`. Otherwise a fast percentile can hide timeouts that never produced text. Always show retained sample counts alongside estimates; sparse subgroups cannot support reliable tail-latency or failure-rate conclusions.
+
+## Operations and validation limits
+
+Check current [retention and limits](https://developers.cloudflare.com/analytics/analytics-engine/limits/) and [pricing](https://developers.cloudflare.com/analytics/analytics-engine/pricing/) before enabling a new environment or changing sampling. At the documentation check on 2026-11-30, retention was three months. Pricing, included quotas and billing rollout can change; this integration makes no permanent free-service guarantee. Record the deployed commit, time window, sample counts and schema version with operational comparisons.
+
+Tests capture the exact `writeDataPoint` arguments and exercise real local D1 save, completion, failure, timeout and cancellation paths. They verify stream/cookie preservation, per-request sampling, optional-field sentinels, and that a throwing binding does not break user operations. These checks establish application payload/control-flow behavior. They do not establish production ingestion, provider retention, platform-wide privacy properties or deployed query accuracy. No production Analytics Engine points are written during these tests. After an authorized deployment, verify the dataset schema and weighted queries against sampled real traffic through the normal operational process.
+
+For repeatable local editor stage measurements, see [PERFORMANCE.md](PERFORMANCE.md).

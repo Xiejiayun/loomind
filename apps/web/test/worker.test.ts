@@ -9,6 +9,7 @@ import { LoroSyncAdapter } from "@mindmap/core/loro";
 import worker from "../worker/auth.js";
 import { encodeVoiceWav, VOICE_MAX_BYTES } from "../src/voice-audio.js";
 import { DRAFT_LIMIT, LIVE_HEADER, OWNER_HEADER, type LiveCheckpoint } from "../src/drafts/shared.js";
+import { captureMetrics } from "./fixtures/metrics.js";
 
 const origin = "https://loomind.test";
 const client = "unit-test.apps.googleusercontent.com";
@@ -838,6 +839,9 @@ describe("dual-tier AI API (free Workers AI + logged-in Pro LLM)", () => {
 
   it("uses the deployed Workers AI model by default for guest node expansion", async () => {
     const config = unstable_readConfig({ config: fileURLToPath(new URL("../wrangler.jsonc", import.meta.url)) });
+    expect(config.observability).toMatchObject({ enabled: false,
+      logs: { enabled: false, invocation_logs: false }, traces: { enabled: false } });
+    expect(config.analytics_engine_datasets).toEqual([{ binding: "METRICS", dataset: "loomind_metrics", remote: false }]);
     const model = "@cf/google/gemma-4-26b-a4b-it";
     expect(config.vars.AI_FREE_MODEL).toBe(model);
     expect(config.vars.AI_FREE_DAILY_LIMIT).toBe("3");
@@ -1563,4 +1567,37 @@ describe("AI chat persistence & streaming plan API (D1)", () => {
     ).bind(mapId).first<{ count: number }>();
     expect(leftMsgs?.count).toBe(0);
   });
+});
+
+it("records map-save outcomes and existing byte counts without document or account data", async () => {
+  const owner = "metrics-private-owner";
+  const cookie = await login(owner);
+  const doc = getTemplate("blank-organic").create();
+  doc.sheets[0].rootTopic.note = { format: "markdown", text: "private document note" };
+  const id = crypto.randomUUID();
+  const captured = captureMetrics();
+  const previous = env.METRICS;
+  env.METRICS = captured.dataset;
+  const sampling = vi.spyOn(Math, "random").mockReturnValue(0);
+  try {
+    const headers = { [OWNER_HEADER]: owner, "If-Match": '"0"' };
+    const saved = await request(`mindmaps/${id}`, "PUT", cookie, doc, headers);
+    expect(saved.status).toBe(200);
+    expect(saved.headers.get("X-Request-Id")).toBe(captured.records()[0].request_id);
+    expect(captured.records()[0]).toMatchObject({ route: "/api/mindmaps/:id", method: "PUT", status: 200, revision: 1,
+      document_bytes: new TextEncoder().encode(JSON.stringify(doc)).byteLength });
+    expect((await request(`mindmaps/${id}`, "PUT", cookie, doc, headers)).status).toBe(409);
+    expect((await request(`mindmaps/${id}`, "PUT", cookie, doc, { ...headers, "If-Match": '"1"', "Content-Length": String(DRAFT_LIMIT + 1) })).status).toBe(413);
+    const entries = captured.records();
+    expect(entries.map((entry) => entry.status)).toEqual([200, 409, 413]);
+    expect(entries[1].revision).toBe(-1);
+    expect(entries[2].document_bytes).toBe(-1);
+    expect(JSON.stringify(captured.points)).not.toContain(owner);
+    expect(JSON.stringify(captured.points)).not.toContain(id);
+    expect(JSON.stringify(captured.points)).not.toContain("private document note");
+    env.METRICS = { writeDataPoint() { throw new Error("private analytics failure"); } };
+    const next = await request(`mindmaps/${id}`, "PUT", cookie, doc, { ...headers, "If-Match": '"1"' });
+    expect(next.status).toBe(200);
+    expect(await next.json()).toMatchObject({ revision: 2 });
+  } finally { env.METRICS = previous; sampling.mockRestore(); }
 });

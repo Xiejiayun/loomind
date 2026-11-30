@@ -1,0 +1,97 @@
+// Only fixed route templates and enumerated dimensions reach Analytics Engine.
+// Ordered columns and the -1 missing-value sentinel are documented in OBSERVABILITY.md.
+const APP_SAMPLE_INTERVAL = 10;
+const fixedRoutes = new Set([
+  "/api/auth/session", "/api/auth/challenge", "/api/auth/google", "/api/auth/logout",
+  "/api/ai/config", "/api/ai/stream", "/api/ai/transcribe", "/api/sources/webpage",
+  "/api/mindmaps", "/api/workspaces", "/api/workspaces/order", "/api/shares",
+]);
+const dynamicRoutes: Array<[RegExp, string]> = [
+  [/^\/api\/mindmaps\/[^/]+$/, "/api/mindmaps/:id"],
+  ...["public-link", "comments", "revisions", "collab", "ai-chat"].map((part): [RegExp, string] =>
+    [new RegExp(`^/api/mindmaps/[^/]+/${part}$`), `/api/mindmaps/:id/${part}`]),
+  [/^\/api\/mindmaps\/[^/]+\/comments\/[^/]+$/, "/api/mindmaps/:id/comments/:id"],
+  [/^\/api\/mindmaps\/[^/]+\/revisions\/[^/]+$/, "/api/mindmaps/:id/revisions/:revision"],
+  [/^\/api\/public-maps\/[^/]+$/, "/api/public-maps/:id"],
+  [/^\/api\/workspaces\/[^/]+\/mindmaps$/, "/api/workspaces/:id/mindmaps"],
+  [/^\/api\/workspaces\/[^/]+\/templates$/, "/api/workspaces/:id/templates"],
+  [/^\/api\/workspaces\/[^/]+\/templates\/[^/]+$/, "/api/workspaces/:id/templates/:id"],
+  [/^\/api\/workspaces\/[^/]+\/templates\/[^/]+\/copies$/, "/api/workspaces/:id/templates/:id/copies"],
+  [/^\/api\/shares\/[^/]+$/, "/api/shares/:id"],
+  [/^\/api\/invites\/[^/]+$/, "/api/invites/:token"],
+  [/^\/api\/invites\/[^/]+\/accept$/, "/api/invites/:token/accept"],
+];
+
+export function metricRoute(path: string): string {
+  return fixedRoutes.has(path) ? path : dynamicRoutes.find(([pattern]) => pattern.test(path))?.[1] ?? "unmatched";
+}
+
+function safeNumber(value: number): number | undefined {
+  return Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+}
+
+export type AiMetricOutcome = "completed" | "cancelled" | "timeout" | "invalid_output" | "upstream_error";
+export type AiMetricProvider = "workers_ai" | "pro" | "mock";
+
+export class RequestMetrics {
+  readonly requestId = crypto.randomUUID();
+  private readonly started = performance.now();
+  private readonly route: string;
+  private readonly method: string;
+  private finished = false;
+  private documentBytes?: number;
+  private revision?: number;
+  private readonly sampled = Math.random() < 1 / APP_SAMPLE_INTERVAL;
+
+  constructor(request: Request, private readonly dataset?: AnalyticsEngineDataset) {
+    this.route = metricRoute(new URL(request.url).pathname);
+    this.method = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"].includes(request.method) ? request.method : "OTHER";
+  }
+
+  document(bytes: number) { this.documentBytes = safeNumber(bytes); }
+  version(revision: number) { this.revision = safeNumber(revision); }
+
+  private write(event: "api_request" | "ai_generation", outcome: string, duration: number,
+    status = -1, firstTextMs = -1, outputBytes = -1, tier = "", provider = "") {
+    if (!this.sampled || !this.dataset) return;
+    try {
+      // The sampling index groups events, never individual requests or users.
+      this.dataset.writeDataPoint({
+        indexes: [`${event}:${this.route}:${outcome}`],
+        blobs: ["1", event, this.route, this.method, outcome, this.requestId, tier, provider],
+        doubles: [duration, status, this.documentBytes ?? -1, this.revision ?? -1, firstTextMs, outputBytes, APP_SAMPLE_INTERVAL],
+      });
+    } catch {
+      // Metrics are best effort. Do not fail the request or log the raw binding error.
+    }
+  }
+
+  respond(response: Response): Response {
+    const result = new Response(response.body, response);
+    result.headers.set("X-Request-Id", this.requestId);
+    const etag = /^"([1-9]\d{0,14})"$/.exec(response.headers.get("ETag") ?? "");
+    if (etag) this.version(Number(etag[1]));
+    if (!this.finished) {
+      this.finished = true;
+      this.write("api_request", response.status >= 500 ? "server_error" : response.status >= 400 ? "rejected" : "ok",
+        Math.round(performance.now() - this.started), response.status);
+    }
+    return result;
+  }
+
+  startAi(tier: "free" | "pro", provider: AiMetricProvider) {
+    const started = performance.now();
+    let firstTextMs: number | undefined, finished = false;
+    return {
+      text: (text: string) => {
+        if (firstTextMs === undefined && text.trim()) firstTextMs = Math.round(performance.now() - started);
+      },
+      finish: (outcome: AiMetricOutcome, outputBytes: number) => {
+        if (finished) return;
+        finished = true;
+        this.write("ai_generation", outcome, Math.round(performance.now() - started), -1,
+          firstTextMs ?? -1, safeNumber(outputBytes) ?? -1, tier, provider);
+      },
+    };
+  }
+}

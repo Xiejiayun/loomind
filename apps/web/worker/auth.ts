@@ -11,6 +11,7 @@ import { handleShare, handleInvite } from "./sharing.js";
 import { handleWorkspace } from "./workspaces.js";
 import { handleWebpage } from "./webpage.js";
 import { handleVoice } from "./voice.js";
+import { RequestMetrics } from "./metrics.js";
 
 const googleKeys = createRemoteJWKSet(new URL("https://www.googleapis.com/oauth2/v3/certs"));
 const challengeCookie = "__Host-loomind-login";
@@ -88,7 +89,7 @@ async function verifyGoogle(env: Env, credential: string, nonce: string): Promis
   return { id: payload.sub, email: payload.email };
 }
 
-async function handle(request: Request, env: Env, ctx?: ExecutionContext) {
+async function handle(request: Request, env: Env, metrics: RequestMetrics, ctx?: ExecutionContext) {
   const url = new URL(request.url);
   const path = url.pathname;
   if (path.startsWith("/api/public-maps/")) return readPublicMap(request, env, path.slice("/api/public-maps/".length));
@@ -98,10 +99,10 @@ async function handle(request: Request, env: Env, ctx?: ExecutionContext) {
   }
   if (path === "/api/mindmaps" || path.startsWith("/api/mindmaps/")) {
     const session = await readCookie(request, env, sessionCookie);
-    if (path === "/api/mindmaps") return handleDraft(request, env, session?.sub);
+    if (path === "/api/mindmaps") return handleDraft(request, env, session?.sub, undefined, metrics);
     const rest = path.slice("/api/mindmaps/".length);
     const segments = rest.split("/");
-    if (segments.length === 1) return handleDraft(request, env, session?.sub, segments[0]);
+    if (segments.length === 1) return handleDraft(request, env, session?.sub, segments[0], metrics);
     if (segments[1] === "public-link" && segments.length === 2) return managePublicLink(request, env, session?.sub, segments[0]);
     if (segments[1] === "comments" && (segments.length === 2 || segments.length === 3)) {
       return handleNodeReviews(request, env, session?.sub, session?.email, segments[0], segments[2]);
@@ -135,7 +136,7 @@ async function handle(request: Request, env: Env, ctx?: ExecutionContext) {
   }
   if (path === "/api/ai/config" || path === "/api/ai/stream") {
     const session = await readCookie(request, env, sessionCookie);
-    return handleAi(request, env, session?.sub, path, ctx);
+    return handleAi(request, env, session?.sub, path, ctx, metrics);
   }
   if (!["/api/auth/session", "/api/auth/challenge", "/api/auth/google", "/api/auth/logout"].includes(path)) {
     return json({ error: "接口不存在。" }, 404);
@@ -173,10 +174,10 @@ async function handle(request: Request, env: Env, ctx?: ExecutionContext) {
 
 export default {
   async fetch(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
-    try { return await handle(request, env, ctx); } catch (err) {
-      if (err instanceof HttpError) return json({ error: err.message }, err.status);
-      console.error("Loomind API error", err instanceof Error ? err.name : "unknown");
-      return json({ error: "服务暂不可用，请稍后重试。" }, 503);
+    const metrics = new RequestMetrics(request, env.METRICS);
+    try { return metrics.respond(await handle(request, env, metrics, ctx)); } catch (err) {
+      if (err instanceof HttpError) return metrics.respond(json({ error: err.message }, err.status));
+      return metrics.respond(json({ error: "服务暂不可用，请稍后重试。" }, 503));
     }
   },
 };
