@@ -1,11 +1,12 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { ChevronLeft, ChevronRight, Download, FileText, X } from "lucide-react";
-import { getPalette, hex8ToCss } from "@loomind/core";
+import { getThemePalette, hex8ToCss } from "@loomind/core";
 import { useMindmapStore } from "../context.js";
 import { useEditorI18n } from "../i18n.js";
 import { compilePitchDeck } from "./compiler.js";
 import { exportPitchToPptx } from "./pptx-export.js";
+import { useExportAction } from "../use-export-action.js";
 
 export const PitchOverlay: React.FC = () => {
   const pitchMode = useMindmapStore((s) => s.pitchMode);
@@ -16,9 +17,11 @@ export const PitchOverlay: React.FC = () => {
   const [slideIdx, setSlideIdx] = useState(0);
   const [revealStep, setRevealStep] = useState(1);
   const [notesOpen, setNotesOpen] = useState(false);
+  const { status, runExport } = useExportAction();
 
   const slides = useMemo(() => (pitchMode ? compilePitchDeck(doc, undefined, locale) : []), [doc, pitchMode, locale]);
-  const palette = getPalette(doc.theme.paletteId);
+  const sheet = doc.sheets.find((s) => s.id === doc.activeSheetId) ?? doc.sheets[0];
+  const palette = getThemePalette({ ...doc.theme, ...sheet.theme });
 
   useEffect(() => {
     if (pitchMode) {
@@ -95,8 +98,9 @@ export const PitchOverlay: React.FC = () => {
           </button>
           <button
             type="button"
-            onClick={() => void exportPitchToPptx(doc, `${doc.sheets[0].title}.pptx`, slides)}
-            className="flex items-center gap-1 rounded-full border border-current/20 px-3 py-1 hover:bg-black/5"
+            disabled={status === "exporting"}
+            onClick={() => void runExport(() => exportPitchToPptx(doc, `${sheet.title.replace(/[\\/:*?"<>|]/g, "_") || "mindmap"}.pptx`, slides))}
+            className="flex items-center gap-1 rounded-full border border-current/20 px-3 py-1 hover:bg-black/5 disabled:cursor-wait disabled:opacity-50"
           >
             <Download className="h-3.5 w-3.5" /> {t.pitch.exportPptx}
           </button>
@@ -110,6 +114,10 @@ export const PitchOverlay: React.FC = () => {
           </button>
         </div>
       </div>
+
+      {status === "exporting" && <p role="status" className="px-8 text-xs">{t.exportModal.exporting}</p>}
+      {status === "success" && <p role="status" className="px-8 text-xs">{t.exportModal.downloadStarted}</p>}
+      {status === "error" && <p role="alert" className="px-8 text-xs">{t.exportModal.exportError}</p>}
 
       {/* Main Slide Canvas */}
       <div className="relative flex flex-1 items-center justify-center px-12 pb-16">
@@ -160,7 +168,8 @@ export const PitchOverlay: React.FC = () => {
                 <h2 className="mb-8 text-3xl font-bold">{slide.title}</h2>
                 <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
                   {slide.bullets.map((b, i) => {
-                    const bColor = hex8ToCss(palette.branches[i % palette.branches.length]);
+                    const branchIndex = (slide.tocStartIndex ?? 0) + i;
+                    const bColor = hex8ToCss(palette.branches[branchIndex % palette.branches.length]);
                     return (
                       <div
                         key={b.id}
@@ -171,7 +180,7 @@ export const PitchOverlay: React.FC = () => {
                         }}
                       >
                         <div className="mb-2 text-lg font-bold" style={{ color: bColor }}>
-                          0{i + 1}. {b.text}
+                          {String(branchIndex + 1).padStart(2, "0")}. {b.text}
                         </div>
                         <ul className="space-y-1 text-sm opacity-75">
                           {b.subItems.map((sub, si) => (

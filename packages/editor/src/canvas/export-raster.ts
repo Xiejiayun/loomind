@@ -5,13 +5,24 @@ import {
 } from "@loomind/core";
 import { preparePdfFonts } from "./pdf-fonts.js";
 
+// Bound the output bitmap to 64 MiB of RGBA pixels, before canvas allocation.
+// Browser/device limits can be lower; encoding failures still remain retryable.
+const MAX_PNG_PIXELS = 16_777_216;
+const MAX_PNG_DIMENSION = 16_384;
+export class PngExportLimitError extends Error {
+  constructor() { super("PNG dimensions exceed the bitmap budget"); }
+}
+
 export function downloadBlob(blob: Blob, filename: string): void {
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
   a.download = filename;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  try {
+    a.click();
+  } finally {
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
 }
 
 export function exportToSvgFile(
@@ -27,7 +38,7 @@ export function exportToSvgFile(
 export async function exportToPngFile(
   doc: MindmapDocument,
   layout: MindmapLayoutResult,
-  opts?: { scale?: 2 | 3; transparentBg?: boolean; filename?: string },
+  opts?: { scale?: 1 | 2 | 3; transparentBg?: boolean; filename?: string },
 ): Promise<void> {
   const scale = opts?.scale ?? 2;
   const svgStr = serializeToSvg(doc, { layout, transparentBg: opts?.transparentBg });
@@ -35,27 +46,44 @@ export async function exportToPngFile(
   const svgEl = parser.parseFromString(svgStr, "image/svg+xml").documentElement;
   const width = Number(svgEl.getAttribute("width") ?? 1200);
   const height = Number(svgEl.getAttribute("height") ?? 800);
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+    throw new Error("Cannot export a PNG with invalid dimensions");
+  }
+  const pixelWidth = Math.ceil(width * scale), pixelHeight = Math.ceil(height * scale);
+  if (!Number.isFinite(pixelWidth * pixelHeight) || pixelWidth <= 0 || pixelHeight <= 0
+    || pixelWidth > MAX_PNG_DIMENSION || pixelHeight > MAX_PNG_DIMENSION || pixelWidth * pixelHeight > MAX_PNG_PIXELS) {
+    throw new PngExportLimitError();
+  }
 
   const img = new Image();
+  const canvas = document.createElement("canvas");
   const svgBlob = new Blob([svgStr], { type: "image/svg+xml;charset=utf-8" });
   const url = URL.createObjectURL(svgBlob);
 
-  await new Promise<void>((resolve, reject) => {
-    img.onload = () => resolve();
-    img.onerror = (err) => reject(err);
-    img.src = url;
-  });
+  try {
+    await new Promise<void>((resolve, reject) => {
+      img.onload = () => resolve();
+      img.onerror = () => reject(new Error("Could not load the SVG for PNG export"));
+      img.src = url;
+    });
 
-  const canvas = document.createElement("canvas");
-  canvas.width = Math.ceil(width * scale);
-  canvas.height = Math.ceil(height * scale);
-  const ctx = canvas.getContext("2d")!;
-  ctx.scale(scale, scale);
-  ctx.drawImage(img, 0, 0, width, height);
-  URL.revokeObjectURL(url);
+    canvas.width = pixelWidth;
+    canvas.height = pixelHeight;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("Could not create a canvas for PNG export");
+    ctx.scale(scale, scale);
+    ctx.drawImage(img, 0, 0, width, height);
 
-  const blob = await new Promise<Blob | null>((res) => canvas.toBlob(res, "image/png"));
-  if (blob) downloadBlob(blob, opts?.filename ?? `mindmap-${scale}x.png`);
+    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
+    if (!blob) throw new Error("Could not encode the PNG image");
+    downloadBlob(blob, opts?.filename ?? `mindmap-${scale}x.png`);
+  } finally {
+    img.onload = null;
+    img.onerror = null;
+    URL.revokeObjectURL(url);
+    canvas.width = 0;
+    canvas.height = 0;
+  }
 }
 
 /**
