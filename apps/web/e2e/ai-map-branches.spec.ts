@@ -55,6 +55,38 @@ const cases = {
   pending: "reopening a pending AI map keeps acknowledged branch identities when its collaboration frames replay",
   legacy: "a pre-fix JSON draft with duplicated branches reopens against its original published updates",
 };
+
+test("edits a saved single-topic map in place even without any conversation history", async ({ cloud, context }) => {
+  const page = await cloud.openPage(context, "map-author");
+  const mapId = randomUUID();
+  const api = `${cloud.origin}/api/mindmaps/${mapId}`;
+  const headers = { "X-Loomind-Owner": "map-author", Origin: cloud.origin };
+  const root = createTopic("existing-root", "Study", { note: { format: "markdown", text: "My field notes" } });
+  const doc = createDocument([createSheet("sheet", "Study", root)]);
+  expect((await page.request.put(api, { data: doc, headers: { ...headers, "If-Match": '"0"' } })).ok()).toBe(true);
+  await page.route("**/api/ai/stream", route => route.fulfill({ contentType: "text/event-stream", body:
+    'event: commands\ndata: {"ops":[{"kind":"setTitle","targetTopicId":"existing-root","title":"Research"}]}\n\n' +
+    'event: done\ndata: {"summary":"Renamed the topic","appliedCount":1}\n\n' }));
+  await page.goto(`${cloud.origin}/app/mindmaps/${mapId}`);
+  await expect(page.getByRole("button", { name: "Synced", exact: true })).toBeVisible();
+  const chat = page.getByRole("complementary", { name: "AI Chat Assistant" });
+  if (!await chat.isVisible()) await page.getByTitle("Toggle AI Chat Panel (⌘J)").click();
+  const prompt = "Rename this topic to Research";
+  await chat.getByRole("textbox").fill(prompt);
+  page.once("dialog", dialog => dialog.dismiss());
+  await chat.getByRole("button", { name: "Regenerate entire map…" }).click();
+  await expect(chat.getByRole("textbox")).toHaveValue(prompt);
+  const request = page.waitForRequest("**/api/ai/stream");
+  const saved = page.waitForResponse(response => response.url() === api && response.request().method() === "PUT" && response.ok());
+  await chat.getByRole("button", { name: "Send" }).click();
+  const body = (await request).postDataJSON();
+  expect(body).toMatchObject({ intent: "chat", context: { outline: { id: root.id, title: "Study", note: "My field notes" } } });
+  expect(body.history).toBeUndefined();
+  await saved;
+  const { document } = await (await page.request.get(api, { headers })).json();
+  expect(document.sheets[0].rootTopic).toEqual(createTopic(root.id, "Research", { note: root.note }));
+});
+
 for (const [mode, description] of Object.entries(cases)) test(description, async ({ cloud, context, browser }) => {
   test.setTimeout(60_000);
   const recover = mode !== "regenerate";
@@ -68,6 +100,7 @@ for (const [mode, description] of Object.entries(cases)) test(description, async
   }))]);
   expect((await page.request.put(api, { data: original, headers: { ...headers, "If-Match": '"0"' } })).status()).toBe(200);
   await page.route("**/api/ai/stream", (route) => {
+    expect(route.request().postDataJSON().intent).toBe("generate_map");
     const events = [branches.slice(0, 2), branches, branches].map((children) =>
       `event: map_patch\ndata: ${JSON.stringify({ partial: { root: { title: rootTitle, children } } })}\n\n`);
     return route.fulfill({ contentType: "text/event-stream", body: events.join("") + 'event: done\ndata: {"summary":"Fixture complete","appliedCount":1}\n\n' });
@@ -83,7 +116,8 @@ for (const [mode, description] of Object.entries(cases)) test(description, async
   const pendingWrite = recover ? page.waitForRequest((req) => req.url() === api && req.method() === "PUT") : undefined;
   const published = recover ? page.waitForResponse((response) => response.url() === api + "/collab" && response.request().method() === "POST"
     && !!response.request().postDataJSON().updateB64 && response.ok()) : undefined;
-  await chat.getByRole("button", { name: "Send" }).click();
+  page.once("dialog", dialog => dialog.accept());
+  await chat.getByRole("button", { name: "Regenerate entire map…" }).click();
   await expect(chat.getByText("Fixture complete", { exact: true }).first()).toBeVisible();
   await checkCanvas(page);
   if (recover) {

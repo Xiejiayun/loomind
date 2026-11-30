@@ -16,6 +16,7 @@ export interface WorkerAiHistoryTurn {
   content: string;
   planSummary?: string;
   resultSummary?: string;
+  topicIds?: string[];
 }
 
 export interface WorkerAiRequest {
@@ -29,6 +30,7 @@ export interface WorkerAiRequest {
     structure?: string;
     paletteId?: string;
     activeTopicId?: string | null;
+    selectedTopicIds?: string[];
     outline?: unknown;
     truncated?: boolean;
   };
@@ -87,10 +89,16 @@ function buildSystemPrompt(req: WorkerAiRequest): string {
   return [
     "You are Loomind AI, an expert mind-mapping co-creator.",
     AI_CONTENT_POLICY,
-    "Use the supplied target topic ID when emitting operations. Keep JSON keys, identifiers and enum values unchanged.",
+    ...(req.intent === "chat" ? [
+      "Continue working on the existing map. The live outline is the source of truth, including manual edits since previous turns. Resolve references using the user's selection and recent history; verify referenced topic IDs against the current outline.",
+      "Target the specific existing topics the user means, not always the root. Apply only the requested changes; never rebuild the map or duplicate untouched branches.",
+      "For a question, answer in message with ops: []. If the target is missing or ambiguous, ask for clarification instead of guessing. For an entire replacement, direct the user to the regenerate-entire-map button.",
+    ] : ["Use the supplied target topic ID when emitting operations."]),
+    "Keep JSON keys, identifiers and enum values unchanged.",
     "Output ONLY a single valid JSON object (no markdown fences, no commentary) with keys in this exact order so the plan streams first:",
     "plan (goal, optional approach, steps as an array of strings), message (a short user-facing explanation), summary (a short mutation summary), ops (an array of operations).",
     "Allowed op shapes in ops array:",
+    '- {"kind":"setTitle","targetTopicId":"<id>","title":"<new title>"}',
     '- {"kind":"addChildren","targetTopicId":"<id>","items":[{"title":"...","subtitle":"optional","labels":["optional"],"task":"optional todo"}]}',
     '- {"kind":"setSummary","targetTopicId":"<id>","title":"...","note":"optional markdown"}',
     '- {"kind":"setBoundary","targetTopicId":"<id>","title":"..."}',
@@ -109,14 +117,20 @@ function buildUserPrompt(req: WorkerAiRequest): string {
       const extras = [
         turn.planSummary ? `plan=${turn.planSummary}` : "",
         turn.resultSummary ? `result=${turn.resultSummary}` : "",
+        turn.topicIds?.length ? `topic IDs=${JSON.stringify(turn.topicIds)}` : "",
       ].filter(Boolean);
       return `${prefix}: ${turn.content}${extras.length ? ` (${extras.join("; ")})` : ""}`;
     });
     parts.push(`Recent conversation history:\n${historyLines.join("\n")}`);
   }
   if (req.context?.outline) {
-    const serialized = JSON.stringify(req.context.outline).slice(0, 10_000);
-    parts.push(`Current mind map outline JSON: ${serialized}`);
+    const serialized = JSON.stringify(req.context.outline);
+    parts.push(`Current mind map outline JSON: ${serialized.slice(0, 16_000)}`);
+    if (req.context.truncated || serialized.length > 16_000) parts.push("The outline is partial; omitted topics are not deleted.");
+    if (req.intent === "chat") {
+      const { structure, paletteId, selectedTopicIds } = req.context;
+      parts.push(`Canvas context: ${JSON.stringify({ structure, paletteId, selectedTopicIds })}`);
+    }
   }
   parts.push(req.prompt ? `Current user request: ${req.prompt}` : "Editor shortcut; no written question.");
   return parts.join("\n\n");
@@ -327,11 +341,14 @@ async function consumeTextTokenStream(
     return;
   }
 
+  const message = (typeof finalObj.message === "string" ? finalObj.message.trim() : "") || modelSummary;
+  if (req.intent === "chat" && (!Array.isArray(finalObj.ops) || finalObj.root || (!finalObj.ops.length && !message))) {
+    throw new Error(req.locale === "en" ? "Expected edits or an answer about the current map." : "预期返回对当前导图的修改或回答。");
+  }
   const ops = Array.isArray(finalObj.ops) ? finalObj.ops : [];
   if (ops.length > 0) {
     emit("commands", { ops });
   }
-  const message = (typeof finalObj.message === "string" ? finalObj.message.trim() : "") || modelSummary;
   if (message) emit("message_delta", { delta: message });
   emit("done", { summary: modelSummary || message, appliedCount: ops.length });
 }
@@ -679,6 +696,11 @@ export async function runMockAiStream(
   let message = "";
 
   switch (req.intent) {
+    case "chat": {
+      ops = [];
+      message = isEn ? "Mock preview: free-form editing needs a connected model. Your map is unchanged." : "Mock 预览：自由对话编辑需要连接模型，当前导图未改动。";
+      break;
+    }
     case "tasks": {
       ops = [
         {

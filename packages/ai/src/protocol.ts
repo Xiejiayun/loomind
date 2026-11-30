@@ -123,6 +123,7 @@ export interface AiChatHistoryTurn {
   content: string;
   planSummary?: string;
   resultSummary?: string;
+  topicIds?: string[];
 }
 
 export interface AiStreamRequest {
@@ -188,6 +189,11 @@ const STREAM_PALETTES = new Set<AiMindmapStream["recommendedPalette"]>([
 ]);
 
 export const AiSafeCommandSchema = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("setTitle"),
+    targetTopicId: z.string().min(1).max(120),
+    title: z.string().trim().min(1).max(120),
+  }),
   z.object({
     kind: z.literal("addChildren"),
     targetTopicId: z.string().min(1).max(120),
@@ -355,11 +361,10 @@ export function serializeAiContext(
         const out: CompactTopicNode[] = [];
         for (let i = 0; i < topic.children.length; i++) {
           const child = topic.children[i];
-          const childImportant = nextFocus || ancestorIds.has(child.id);
-          if (!childImportant && budget <= 200) {
-            node.truncatedChildren = topic.children.length - i;
+          if (budget <= 200 && !ancestorIds.has(child.id)) {
+            node.truncatedChildren = (node.truncatedChildren ?? 0) + 1;
             truncated = true;
-            break;
+            continue;
           }
           out.push(pack(child, depth + 1, nextFocus));
         }
@@ -369,7 +374,7 @@ export function serializeAiContext(
     return node;
   };
 
-  const outline = pack(sheet.rootTopic, 0, activeTopicId === sheet.rootTopic.id);
+  const outline = pack(sheet.rootTopic, 0, !activeTopicId || activeTopicId === sheet.rootTopic.id);
   return {
     sheetId: sheet.id,
     structure: sheet.structure,

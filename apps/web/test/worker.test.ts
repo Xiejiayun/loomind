@@ -582,6 +582,26 @@ describe("dual-tier AI API (free Workers AI + logged-in Pro LLM)", () => {
     expect(stream).not.toContain("event: plan");
   });
 
+  it("grounds chat edits in the live outline and sends targeted commands, not a replacement tree", async () => {
+    const ops = [{ kind: "setTitle", targetTopicId: "research", title: "Discovery" }];
+    const run = vi.fn(async (_model: string, _input: { messages: { content: string }[] }) => ({ response: JSON.stringify({ message: "Renamed the branch.", ops }) }));
+    const response = await worker.fetch(new Request(`${origin}/api/ai/stream`, {
+      method: "POST", headers: { Origin: origin, "Content-Type": "application/json", "CF-Connecting-IP": "203.0.113.91" },
+      body: JSON.stringify({ tier: "free", intent: "chat", prompt: "Rename that branch", targetTopicId: "root", locale: "en",
+        history: [{ role: "assistant", content: "Created a research plan", topicIds: ["research", "not an id"] }],
+        context: { selectedTopicIds: [], outline: { id: "root", title: "Plan", children: [{ id: "research", title: "Manual revision" }] } } }),
+    }), { ...env, AI: { run } as unknown as Ai });
+    const stream = await response.text();
+    const [system, user] = run.mock.calls[0][1].messages;
+    expect(system.content).toContain("live outline");
+    expect(system.content).toContain('"kind":"setTitle"');
+    expect(user.content).toContain("Created a research plan");
+    expect(user.content).toContain('topic IDs=["research"]');
+    expect(user.content).toContain('"id":"research","title":"Manual revision"');
+    expect(stream).toContain(`event: commands\ndata: ${JSON.stringify({ ops })}`);
+    expect(stream).not.toContain("event: map_patch");
+  });
+
   it("uses map context instead of interface text for a node shortcut and rejects empty questions", async () => {
     const run = vi.fn(async (_model: string, _input: { messages: { content: string }[] }) => ({ response: JSON.stringify({ message: "秋の季語", ops: [] }) }));
     const body = { tier: "free", intent: "expand", prompt: "", locale: "en", targetTopicId: "haiku", context: { outline: { id: "haiku", title: "俳句" } } };
