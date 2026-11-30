@@ -251,6 +251,7 @@ function EditableEditor({ map, owner, session, changeSession, theme, initialAiPr
       owner={owner}
       mapId={map.id}
       mapTitle={map.title}
+      theme={theme}
       onRestore={restoreRevision}
       onClose={() => setHistoryOpen(false)}
     />
@@ -286,6 +287,7 @@ function ViewerEditor({ map, owner, theme, onToggleSidebar, listError }: {
       owner={owner}
       mapId={map.id}
       mapTitle={historyTitle ?? map.title}
+      theme={theme}
       readOnly
       onClose={() => setHistoryTitle(null)}
     />

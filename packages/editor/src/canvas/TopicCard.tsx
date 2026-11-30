@@ -1,7 +1,7 @@
 import React, { useState } from "react";
 import { Check, ExternalLink, FileText, Minus, X } from "lucide-react";
 import {
-  buildCloudBoundaryPath,
+  buildTopicShapePath,
   hex8ToCss,
   isDarkFill,
   isSingleLineTitle,
@@ -147,13 +147,10 @@ export const TopicCard: React.FC<TopicCardProps> = React.memo(
 
     const relContentTop = layoutNode.contentBox.y - layoutNode.box.y;
 
-    const isSvgShape =
-      layoutNode.shape === "diamond" ||
-      layoutNode.shape === "hexagon" ||
-      layoutNode.shape === "cloud";
-
     const cardW = previewWidth ?? layoutNode.contentBox.width;
     const cardH = layoutNode.contentBox.height;
+    const shapePath = buildTopicShapePath(layoutNode.shape, cardW, cardH);
+    const isSvgShape = Boolean(shapePath);
 
     const cardStyle: React.CSSProperties = {
       width: cardW,
@@ -363,33 +360,7 @@ export const TopicCard: React.FC<TopicCardProps> = React.memo(
               height={cardH}
               viewBox={`0 0 ${cardW} ${cardH}`}
             >
-              {layoutNode.shape === "diamond" && (
-                <polygon
-                  points={`${cardW / 2},1 ${cardW - 1},${cardH / 2} ${cardW / 2},${cardH - 1} 1,${cardH / 2}`}
-                  fill={fillCss}
-                  stroke={strokeCss}
-                  strokeWidth={Math.max(1.5, layoutNode.strokeWidth)}
-                  strokeLinejoin="round"
-                />
-              )}
-              {layoutNode.shape === "hexagon" && (
-                <polygon
-                  points={`${Math.min(18, cardW * 0.16)},1 ${cardW - Math.min(18, cardW * 0.16)},1 ${cardW - 1},${cardH / 2} ${cardW - Math.min(18, cardW * 0.16)},${cardH - 1} ${Math.min(18, cardW * 0.16)},${cardH - 1} 1,${cardH / 2}`}
-                  fill={fillCss}
-                  stroke={strokeCss}
-                  strokeWidth={Math.max(1.5, layoutNode.strokeWidth)}
-                  strokeLinejoin="round"
-                />
-              )}
-              {layoutNode.shape === "cloud" && (
-                <path
-                  d={buildCloudBoundaryPath({ x: 3, y: 3, width: Math.max(20, cardW - 6), height: Math.max(16, cardH - 6) }, 16)}
-                  fill={fillCss}
-                  stroke={strokeCss}
-                  strokeWidth={Math.max(1.5, layoutNode.strokeWidth)}
-                  strokeLinejoin="round"
-                />
-              )}
+              <path d={shapePath} fill={fillCss} stroke={strokeCss} strokeWidth={Math.max(1.5, layoutNode.strokeWidth)} strokeLinejoin="round" />
             </svg>
           )}
 

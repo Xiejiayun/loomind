@@ -25,17 +25,17 @@ import { AttachmentButton, AttachmentTray, useComposerAttachments } from "./Comp
 import { SourceAttachmentEditor, type SourceMode } from "./SourceAttachmentEditor.js";
 import { withAttachments } from "./composer-attachments.js";
 import { clearLocalAiChatCache, seedLocalAiChatCache } from "./drafts/ai-chat.js";
-import { deleteCloud, listCloud, readCloud } from "./drafts/cloud.js";
+import { deleteCloud, listCloud } from "./drafts/cloud.js";
 import { mapTitle, MAP_ID, type MindmapSummary } from "./drafts/shared.js";
 import { useI18n } from "./i18n.js";
 import { formatRelativeTime, WorkspaceMapsView } from "./WorkspaceMapsView.js";
 import { WorkspaceOrderDialog, WorkspaceTree } from "./WorkspaceTree.js";
 import { buildWorkspaceGroups, mapGroupId, PERSONAL, SHARED, spaceFromPath, spacePath } from "./workspace-groups.js";
-import { MapThumbnail } from "./MapThumbnail.js";
+import { RecentMapThumbnail } from "./RecentMapThumbnail.js";
 import { AppLink, navigate } from "./navigation.js";
 import { documentFromOutline, documentFromTopic, outlineNodeCount, parseOutline } from "./outline.js";
 import { OutlineTree } from "./OutlineTree.js";
-import { deleteLocal, listLocalMaps, loadLocal, putSyncedCas, saveLocal } from "./persistence.js";
+import { deleteLocal, listLocalMaps, loadLocal, saveLocal } from "./persistence.js";
 import { ShareDialog, type ShareTarget } from "./ShareDialog.js";
 import { consumeStagedTryChat, consumeStagedTryDocument } from "./try-handoff.js";
 import { Brand, LanguageToggle, ThemeToggle, type UiTheme } from "./ui.js";
@@ -379,6 +379,7 @@ export function WorkspaceApp({ route, session, changeSession, theme, toggleTheme
           ) : route.pathname === "/app" ? (
             <HomeComposerView
               owner={owner}
+              theme={theme}
               activeWorkspaceId={activeWorkspaceId}
               workspaces={workspaces}
               recentMaps={recent}
@@ -413,8 +414,9 @@ export function WorkspaceApp({ route, session, changeSession, theme, toggleTheme
   </div>;
 }
 
-function HomeComposerView({ owner, activeWorkspaceId, workspaces, recentMaps, onCreate }: {
+function HomeComposerView({ owner, theme, activeWorkspaceId, workspaces, recentMaps, onCreate }: {
   owner: string;
+  theme: UiTheme;
   activeWorkspaceId: string | null;
   workspaces: WorkspaceSummary[];
   recentMaps: MindmapSummary[];
@@ -434,50 +436,10 @@ function HomeComposerView({ owner, activeWorkspaceId, workspaces, recentMaps, on
   const prompt = useRef<HTMLTextAreaElement>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [localDocs, setLocalDocs] = useState<Record<string, MindmapDocument>>({});
 
   useEffect(() => {
     setWorkspaceId(writable.some((space) => space.id === activeWorkspaceId) ? activeWorkspaceId : null);
   }, [activeWorkspaceId, workspaces]);
-
-  const recentIdsKey = recentMaps.map((m) => `${m.id}:${m.updatedAt}`).join(",");
-  useEffect(() => {
-    let active = true;
-    if (!recentMaps.length) return;
-    void Promise.all(
-      recentMaps.map(async (map) => {
-        try {
-          const local = await loadLocal(owner, map.id);
-          return local?.document ? ([map.id, local.document] as const) : null;
-        } catch {
-          return null;
-        }
-      }),
-    ).then((entries) => {
-      if (!active) return;
-      const next: Record<string, MindmapDocument> = {};
-      for (const entry of entries) {
-        if (entry) next[entry[0]] = entry[1];
-      }
-      setLocalDocs(next);
-
-      const missing = recentMaps.filter((map) => !next[map.id] && !map.localOnly);
-      for (const map of missing) {
-        void readCloud(owner, map.id).then((cloud) => {
-          if (!active || !cloud.document) return;
-          const doc = cloud.document;
-          setLocalDocs((prev) => (prev[map.id] ? prev : { ...prev, [map.id]: doc }));
-          void putSyncedCas(owner, map.id, {
-            revision: cloud.revision,
-            document: doc,
-            workspaceId: map.workspaceId,
-            access: map.access,
-          }).catch(() => {});
-        }).catch(() => {});
-      }
-    });
-    return () => { active = false; };
-  }, [owner, recentIdsKey]);
 
   const isMultiLine = text.includes("\n");
   const parsedOutline = useMemo(() => {
@@ -610,7 +572,7 @@ function HomeComposerView({ owner, activeWorkspaceId, workspaces, recentMaps, on
             {recentMaps.map((map) => (
               <AppLink key={map.id} href={`/app/mindmaps/${map.id}`} className="lm-recent-card" role="listitem">
                 <div className="lm-recent-thumb">
-                  <MapThumbnail doc={localDocs[map.id]} title={map.title} mapId={map.id}/>
+                  <RecentMapThumbnail owner={owner} map={map} appearance={theme}/>
                 </div>
                 <div className="lm-recent-card-meta">
                   <strong>{map.title}</strong>

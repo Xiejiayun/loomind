@@ -319,6 +319,8 @@ const zh = {
     createError: "创建导图失败，请重试。",
     recentAria: "最近编辑",
     recentHeading: "最近编辑",
+    loadingPreview: "正在加载预览…",
+    previewUnavailable: "预览暂不可用",
     viewAll: "查看全部",
   },
   cmdk: {
@@ -879,6 +881,8 @@ const en: typeof zh = {
     createError: "Failed to create mind map. Please try again.",
     recentAria: "Recent mind maps",
     recentHeading: "Recent",
+    loadingPreview: "Loading preview…",
+    previewUnavailable: "Preview unavailable",
     viewAll: "View all",
   },
   cmdk: {
