@@ -4,6 +4,14 @@ import {
   type MindmapLayoutResult,
 } from "@loomind/core";
 
+// Bound the output bitmap to 64 MiB of RGBA pixels, before canvas allocation.
+// Browser/device limits can be lower; encoding failures still remain retryable.
+const MAX_PNG_PIXELS = 16_777_216;
+const MAX_PNG_DIMENSION = 16_384;
+export class PngExportLimitError extends Error {
+  constructor() { super("PNG dimensions exceed the bitmap budget"); }
+}
+
 export function downloadBlob(blob: Blob, filename: string): void {
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
@@ -29,7 +37,7 @@ export function exportToSvgFile(
 export async function exportToPngFile(
   doc: MindmapDocument,
   layout: MindmapLayoutResult,
-  opts?: { scale?: 2 | 3; transparentBg?: boolean; filename?: string },
+  opts?: { scale?: 1 | 2 | 3; transparentBg?: boolean; filename?: string },
 ): Promise<void> {
   const scale = opts?.scale ?? 2;
   const svgStr = serializeToSvg(doc, { layout, transparentBg: opts?.transparentBg });
@@ -39,6 +47,11 @@ export async function exportToPngFile(
   const height = Number(svgEl.getAttribute("height") ?? 800);
   if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
     throw new Error("Cannot export a PNG with invalid dimensions");
+  }
+  const pixelWidth = Math.ceil(width * scale), pixelHeight = Math.ceil(height * scale);
+  if (!Number.isFinite(pixelWidth * pixelHeight) || pixelWidth <= 0 || pixelHeight <= 0
+    || pixelWidth > MAX_PNG_DIMENSION || pixelHeight > MAX_PNG_DIMENSION || pixelWidth * pixelHeight > MAX_PNG_PIXELS) {
+    throw new PngExportLimitError();
   }
 
   const img = new Image();
@@ -53,8 +66,8 @@ export async function exportToPngFile(
       img.src = url;
     });
 
-    canvas.width = Math.ceil(width * scale);
-    canvas.height = Math.ceil(height * scale);
+    canvas.width = pixelWidth;
+    canvas.height = pixelHeight;
     const ctx = canvas.getContext("2d");
     if (!ctx) throw new Error("Could not create a canvas for PNG export");
     ctx.scale(scale, scale);

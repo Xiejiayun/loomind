@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MindmapDocument, MindmapLayoutResult } from "@loomind/core";
-import { downloadBlob, exportToPngFile } from "../src/canvas/export-raster.js";
+import { downloadBlob, exportToPngFile, PngExportLimitError } from "../src/canvas/export-raster.js";
 
 vi.mock("@loomind/core", () => ({ serializeToSvg: () => '<svg width="120" height="80" />' }));
 
@@ -61,5 +61,22 @@ describe("PNG failure cleanup", () => {
     expect(() => downloadBlob(new Blob(["content"]), "test.txt")).toThrow("Download failed");
     vi.runAllTimers();
     expect(revoke).toHaveBeenCalledExactlyOnceWith("blob:export-test");
+  });
+
+  it.each([[4097, 4096], [16385, 1]])("rejects %i × %i before allocating an image URL or canvas buffer", async (width, height) => {
+    dimensions = { width: String(width), height: String(height) };
+    await expect(exportToPngFile(doc, layout, { scale: 1 })).rejects.toBeInstanceOf(PngExportLimitError);
+    expect(URL.createObjectURL).not.toHaveBeenCalled();
+    expect(canvas.getContext).not.toHaveBeenCalled();
+  });
+
+  it("accepts the exact pixel budget and a lower-scale retry", async () => {
+    vi.useFakeTimers();
+    canvas.toBlob.mockImplementation((callback: BlobCallback) => callback(new Blob(["PNG"], { type: "image/png" })));
+    dimensions = { width: "4096", height: "4096" };
+    await expect(exportToPngFile(doc, layout, { scale: 2 })).rejects.toBeInstanceOf(PngExportLimitError);
+    await expect(exportToPngFile(doc, layout, { scale: 1 })).resolves.toBeUndefined();
+    expect(click).toHaveBeenCalledTimes(1);
+    vi.runAllTimers();
   });
 });

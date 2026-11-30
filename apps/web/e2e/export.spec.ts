@@ -4,6 +4,31 @@ import { createDocument, createSheet, createTopic } from "@mindmap/core/model";
 import { strFromU8, unzipSync } from "fflate";
 import { openFileDialog, useLocalFixtures } from "./fixtures.js";
 
+test("offers a lower PNG scale when the bitmap budget is exceeded", async ({ page }) => {
+  await useLocalFixtures(page);
+  await page.goto("/try");
+  const dialog = await openFileDialog(page, "Export");
+  await page.evaluate(() => {
+    const original = DOMParser.prototype.parseFromString;
+    DOMParser.prototype.parseFromString = function (...args) {
+      const doc = original.apply(this, args);
+      // Inject an oversized SVG response once; no large bitmap is allocated.
+      if (args[1] === "image/svg+xml") {
+        doc.documentElement.setAttribute("width", "4097");
+        doc.documentElement.setAttribute("height", "4096");
+        DOMParser.prototype.parseFromString = original;
+      }
+      return doc;
+    };
+  });
+  await dialog.getByRole("button", { name: /HD Image/ }).click();
+  await expect(dialog.getByRole("alert")).toHaveText("The image is too large at this scale. Try PNG 1×, SVG, or PDF.");
+  const download = page.waitForEvent("download");
+  await dialog.getByRole("button", { name: /Standard Image/ }).click();
+  expect((await download).suggestedFilename()).toMatch(/@1x\.png$/);
+  await expect(dialog.getByRole("status")).toHaveText("Your file is ready. The download has started.");
+});
+
 test("reports PNG encoding failure, prevents concurrent exports, and allows a real download on retry", async ({ page }, testInfo) => {
   const pageErrors: string[] = [];
   const downloads: string[] = [];
