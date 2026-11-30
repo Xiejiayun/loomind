@@ -1795,6 +1795,10 @@
   background: color-mix(in srgb, var(--lm-bg-app) 45%, var(--lm-bg-surface));
 }
 .lm-attach-control { position: relative; flex: none; }
+.lm-voice-feedback { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 14px 10px; font-size: 13px; }
+.lm-voice-feedback:not(.lm-form-error) { color: var(--lm-text-secondary); }
+.lm-voice-feedback span { flex-basis: 100%; }
+.lm-voice-feedback .lm-text-button { margin: 0; }
 .lm-attachment-icon { display: inline-grid; place-items: center; flex: none; width: 28px; height: 28px; border: 0; border-radius: 7px; color: var(--lm-text-secondary); background: transparent; }
 .lm-attach-trigger { width: 34px; height: 34px; border: 1px solid var(--lm-border-subtle); border-radius: 50%; }
 .lm-attachment-icon:hover, .lm-attach-trigger[aria-expanded="true"] { color: var(--lm-text-primary); background: var(--lm-bg-elevated); }
@@ -3179,6 +3183,7 @@
   .lm-composer-shortcut { display: none; }
   .lm-attach-options { top: calc(100% + 6px); bottom: auto; }
   .lm-attach-trigger, .lm-attachment-icon { min-width: 44px; min-height: 44px; }
+  .lm-voice-feedback button { min-height: 44px; min-width: 44px; }
   .lm-attach-options button, .lm-attachment-chip-head > button:first-child, .lm-composer-submit { min-height: 44px; }
   .lm-composer-controls { flex: 1; min-width: 0; gap: 4px; }
   .lm-chip-select { height: 34px; padding: 0 6px; }

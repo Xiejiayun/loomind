@@ -1,12 +1,13 @@
 import { readFile } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { getPlatformProxy, unstable_readConfig, type PlatformProxy } from "wrangler";
 import { createRichText, getTemplate } from "@mindmap/core";
 import { LoroSyncAdapter } from "@mindmap/core/loro";
 import worker from "../worker/auth.js";
+import { encodeVoiceWav, VOICE_MAX_BYTES } from "../src/voice-audio.js";
 import { runProOpenAiStream } from "../worker/ai-providers.js";
 import { DRAFT_LIMIT, LIVE_HEADER, OWNER_HEADER, type LiveCheckpoint } from "../src/drafts/shared.js";
 
@@ -127,6 +128,65 @@ beforeAll(async () => {
 }, 30_000);
 
 afterAll(async () => { vi.unstubAllGlobals(); await platform?.dispose(); });
+
+describe("voice transcription (real sessions and D1, fixture Whisper)", () => {
+  beforeEach(async () => { await env.DB.prepare("DELETE FROM ai_usage_daily WHERE bucket_key GLOB 'voice:*'").run(); });
+  const audio = encodeVoiceWav(new Float32Array([0, 0.5, -0.5]));
+  const whisper = () => vi.fn(async () => ({ text: "  中文想法\n分成三个分支。 " }));
+  function transcribe(cookie: string, run: ReturnType<typeof whisper>, body = audio, headers: Record<string, string> = {}) {
+    return worker.fetch(new Request(`${origin}/api/ai/transcribe`, {
+      method: "POST", headers: { Cookie: cookie, Origin: origin, "Content-Type": "audio/wav", ...headers }, body,
+    }), { ...env, AI: { run } as unknown as Ai });
+  }
+
+  it("checks session, origin, type, real byte limit and PCM duration before inference", async () => {
+    const cookie = await login("voice-validation");
+    const run = whisper();
+    expect((await request("ai/transcribe", "GET", cookie)).headers.get("Allow")).toBe("POST");
+    expect((await transcribe("", run)).status).toBe(401);
+    expect((await transcribe(cookie, run, audio, { Origin: "https://other.test" })).status).toBe(403);
+    expect((await transcribe(cookie, run, audio, { "Content-Type": "audio/mpeg" })).status).toBe(415);
+    expect((await transcribe(cookie, run, new Uint8Array())).status).toBe(400);
+    const wrongRate = audio.slice(); new DataView(wrongRate.buffer).setUint32(24, 8000, true);
+    expect((await transcribe(cookie, run, wrongRate)).status).toBe(400);
+    expect((await transcribe(cookie, run, audio.subarray(0, -2))).status).toBe(400);
+    expect((await transcribe(cookie, run, new Uint8Array(VOICE_MAX_BYTES + 1))).status).toBe(413);
+    expect((await transcribe(cookie, run, new Uint8Array(VOICE_MAX_BYTES + 1), { "Content-Length": "8" })).status).toBe(413);
+    expect((await transcribe(cookie, run, audio, { "Content-Length": String(VOICE_MAX_BYTES + 1) })).status).toBe(413);
+    expect(run).not.toHaveBeenCalled();
+    expect((await request("ai/transcribe", "POST", cookie)).status).toBe(503);
+  });
+
+  it("sends only WAV to Whisper, returns editable text, and never substitutes another provider", async () => {
+    const cookie = await login("voice-result");
+    const run = whisper();
+    const response = await transcribe(cookie, run);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Cache-Control")).toBe("no-store");
+    expect(await response.json()).toEqual({ text: "中文想法 分成三个分支。" });
+    expect(run).toHaveBeenCalledWith("@cf/openai/whisper-large-v3-turbo", { audio: Buffer.from(audio).toString("base64"), task: "transcribe", vad_filter: true }, { signal: expect.anything() });
+    run.mockResolvedValueOnce({ text: " " }).mockRejectedValueOnce(new Error("private upstream details"));
+    expect((await transcribe(cookie, run)).status).toBe(422);
+    const failure = await transcribe(cookie, run);
+    expect(failure.status).toBe(503); expect(await failure.json()).toEqual({ error: "unavailable" });
+  });
+
+  it("atomically caps concurrent attempts per user and across users without spending map quota", async () => {
+    const run = whisper();
+    const cookie = await login("voice-capped");
+    const attempts = await Promise.all(Array.from({ length: 6 }, () => transcribe(cookie, run)));
+    expect(attempts.map(response => response.status).sort()).toEqual([200, 200, 200, 200, 200, 429]);
+    expect(run).toHaveBeenCalledTimes(5);
+    const day = new Date().toISOString().slice(0, 10);
+    await env.DB.prepare("UPDATE ai_usage_daily SET request_count = 29 WHERE bucket_key = 'voice:app' AND day_utc = ?").bind(day).run();
+    const cookies = await Promise.all([login("voice-last-a"), login("voice-last-b")]);
+    const last = await Promise.all(cookies.map(value => transcribe(value, run)));
+    expect(last.map(response => response.status).sort()).toEqual([200, 429]);
+    expect(run).toHaveBeenCalledTimes(6);
+    expect(await env.DB.prepare("SELECT SUM(request_count) FROM ai_usage_daily WHERE bucket_key LIKE 'voice:user:voice-last-%' AND day_utc = ?").bind(day).first("SUM(request_count)")).toBe(1);
+    expect(await env.DB.prepare("SELECT request_count FROM ai_usage_daily WHERE bucket_key = 'sub:voice-capped' AND day_utc = ?").bind(day).first()).toBeNull();
+  });
+});
 
 describe("Worker login (fixture Google JWKS and mock Siteverify)", () => {
   it("issues a signed, private session and clears both cookies at logout", async () => {

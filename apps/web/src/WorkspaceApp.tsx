@@ -7,6 +7,7 @@ import {
   Languages,
   LogOut,
   Menu,
+  Mic,
   PanelLeft,
   Plus,
   Search,
@@ -32,7 +33,8 @@ import { WorkspaceTree } from "./WorkspaceTree.js";
 import { buildWorkspaceGroups, mapGroupId, PERSONAL, SHARED, spaceFromPath, spacePath } from "./workspace-groups.js";
 import { RecentMapThumbnail } from "./RecentMapThumbnail.js";
 import { AppLink, navigate } from "./navigation.js";
-import { documentFromOutline, documentFromTopic, outlineNodeCount, parseOutline } from "./outline.js";
+import { aiSeedTitle, documentFromOutline, documentFromTopic, outlineNodeCount, parseOutline } from "./outline.js";
+import { useVoiceInput } from "./useVoiceInput.js";
 import { OutlineTree } from "./OutlineTree.js";
 import { deleteLocal, listLocalMaps, loadLocal, saveLocal } from "./persistence.js";
 import { ShareDialog, type ShareTarget } from "./ShareDialog.js";
@@ -443,6 +445,10 @@ function HomeComposerView({ owner, theme, activeWorkspaceId, workspaces, recentM
   const [dragging, setDragging] = useState(false);
   const dragDepth = useRef(0);
   const prompt = useRef<HTMLTextAreaElement>(null);
+  const voice = useVoiceInput(transcript => {
+    setText(current => current ? `${current}${/\s$/u.test(current) ? "" : " "}${transcript}` : transcript);
+    prompt.current?.focus();
+  });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
@@ -462,7 +468,7 @@ function HomeComposerView({ owner, theme, activeWorkspaceId, workspaces, recentM
   }, [text, isMultiLine]);
 
   const hasAttachments = attachments.rows.length > 0;
-  const canSubmit = !busy && !sourceMode && !attachments.blocked && (hasAttachments || Boolean(text.trim()));
+  const canSubmit = !busy && !voice.active && !sourceMode && !attachments.blocked && (hasAttachments || Boolean(text.trim()));
   function addFiles(files: File[]) {
     if (!busy && files.length) { setError(""); void attachments.addFiles(files); }
   }
@@ -475,7 +481,9 @@ function HomeComposerView({ owner, theme, activeWorkspaceId, workspaces, recentM
     try {
       const ready = attachments.rows.flatMap((row) => row.value ? [row.value] : []);
       const title = text.trim() || ready[0]?.title || "";
-      const doc = parsedOutline ? documentFromOutline(parsedOutline, DEFAULT_TEMPLATE_ID) : documentFromTopic(title, DEFAULT_TEMPLATE_ID);
+      const idea = !hasAttachments && !parsedOutline;
+      if (idea && title.length > 2000) throw new Error(t.voice.promptLimit);
+      const doc = parsedOutline ? documentFromOutline(parsedOutline, DEFAULT_TEMPLATE_ID) : documentFromTopic(idea ? aiSeedTitle(title) : title, DEFAULT_TEMPLATE_ID);
       if (hasAttachments) await onCreate(withAttachments(doc, ready, locale), workspaceId);
       else await onCreate(doc, workspaceId, parsedOutline ? undefined : title);
     } catch (reason) {
@@ -523,6 +531,12 @@ function HomeComposerView({ owner, theme, activeWorkspaceId, workspaces, recentM
             }}
             placeholder={hasAttachments ? t.attachments.prompt : t.home.promptPlaceholder}
           />
+          {voice.problem && <p className="lm-voice-feedback lm-form-error" role="alert">{t.voice[voice.problem]}</p>}
+          {voice.phase !== "idle" && <div className="lm-voice-feedback">
+            <span role="status">{t.voice[voice.phase]}</span>
+            {(voice.phase === "recording" || voice.phase === "ready") && <button type="button" className="lm-secondary-button" onClick={voice.transcribe}>{t.voice.send}</button>}
+            {voice.active && <button type="button" className="lm-text-button" onClick={voice.cancel}>{t.voice.cancel}</button>}
+          </div>}
           <AttachmentTray draft={attachments} disabled={busy}/>
           {sourceMode && <SourceAttachmentEditor mode={sourceMode} onCancel={closeSource} onAttach={(source) => {
             if (attachments.addSource(source)) closeSource();
@@ -547,6 +561,8 @@ function HomeComposerView({ owner, theme, activeWorkspaceId, workspaces, recentM
           <div className="lm-composer-bar">
             <div className="lm-composer-controls">
               <AttachmentButton disabled={busy || Boolean(sourceMode)} onFiles={addFiles} onSource={setSourceMode}/>
+              <button type="button" className="lm-attachment-icon lm-attach-trigger" disabled={busy || voice.active || Boolean(sourceMode)}
+                aria-label={t.voice.start} title={t.voice.start} onClick={() => void voice.start()}><Mic size={16}/></button>
               {writable.length > 0 && (
                 <label className="lm-chip-select" title={t.home.spaceTitle}>
                   <FolderOpen size={12}/>

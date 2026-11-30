@@ -1,6 +1,8 @@
 import type { PeerPresence } from "@mindmap/core";
 import type { LoroSyncAdapter } from "@mindmap/core/loro";
 import { OWNER_HEADER, ROOM_HEADER } from "./shared.js";
+import { bytesToBase64 } from "../base64.js";
+export { bytesToBase64 } from "../base64.js";
 
 const PEER_COLORS = [
   "#3B82F6FF",
@@ -18,15 +20,6 @@ function hashColor(seed: string): string {
     h = ((h << 5) - h + seed.charCodeAt(i)) | 0;
   }
   return PEER_COLORS[Math.abs(h) % PEER_COLORS.length];
-}
-
-export function bytesToBase64(bytes: Uint8Array): string {
-  let bin = "";
-  const chunk = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunk) {
-    bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
-  }
-  return btoa(bin);
 }
 
 export function base64ToBytes(b64: string): Uint8Array {
