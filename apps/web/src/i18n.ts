@@ -6,6 +6,16 @@ export function useWebLocale(): Locale {
 }
 
 const zh = {
+  voice: {
+    start: "语音输入", permission: "请允许浏览器使用麦克风。", send: "转成文字", cancel: "取消",
+    recording: "正在录音，最多 60 秒。点「转成文字」才会把录音发送给 Cloudflare；Loomind 不保存录音。",
+    ready: "录音已停止，尚未上传。可以转成文字或取消。", transcribing: "正在转写…", review: "文字已填入。可以先修改，再点「开始」。",
+    unsupported: "当前环境不支持录音。请用支持麦克风的浏览器通过 HTTPS 或 localhost 打开，也可以直接输入文字。",
+    denied: "未获麦克风权限。请在浏览器中允许录音，或直接输入文字。", captureError: "未能读取录音。请检查麦克风后重试，或直接输入文字。",
+    size: "录音太长，请分段录制，每段最多 60 秒。", signin: "请先登录，再使用语音输入。",
+    limit: "今日语音转写额度已用完（UTC 零点重置）。仍可输入文字生成导图。", noSpeech: "没有检测到语音，请重新录音。",
+    unavailable: "语音转写暂不可用。可以稍后重试，或直接输入文字。", promptLimit: "请把用于生成导图的想法缩短至 2,000 字以内。",
+  },
   attachments: {
     add: "添加附件", files: "选择文件或图片", formats: "PDF、TXT、Markdown、PNG、JPEG、WebP",
     reading: "正在本机读取…", remove: (name: string) => `移除 ${name}`, preview: (name: string) => `预览 ${name}`,
@@ -565,6 +575,16 @@ const zh = {
 };
 
 const en: typeof zh = {
+  voice: {
+    start: "Voice input", permission: "Allow microphone access in your browser.", send: "Transcribe", cancel: "Cancel",
+    recording: "Recording, up to 60 seconds. Only Transcribe sends audio to Cloudflare; Loomind does not save it.",
+    ready: "Recording stopped. Nothing has been uploaded. Transcribe or cancel.", transcribing: "Transcribing…", review: "Text added. Edit it, then choose Start.",
+    unsupported: "Recording is unavailable here. Use a microphone-enabled browser on HTTPS or localhost, or type instead.",
+    denied: "Microphone permission denied. Allow microphone access in your browser or type instead.", captureError: "Could not read the recording. Check your microphone and try again, or type instead.",
+    size: "Recording is too long. Record up to 60 seconds at a time.", signin: "Sign in to use voice input.",
+    limit: "Today's voice allowance is used up (resets at midnight UTC). You can still type your idea.", noSpeech: "No speech detected. Please record again.",
+    unavailable: "Transcription is unavailable. Try again later or type your idea.", promptLimit: "Shorten your idea to 2,000 characters before generating a map.",
+  },
   attachments: {
     add: "Add attachments", files: "Choose files or images", formats: "PDF, TXT, Markdown, PNG, JPEG, WebP",
     reading: "Reading on this device…", remove: (name: string) => `Remove ${name}`, preview: (name: string) => `Preview ${name}`,

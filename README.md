@@ -122,6 +122,16 @@ pnpm dev
 
 Guest editing on `/try` needs no credentials. For a real local login, copy `apps/web/.dev.vars.example` to the ignored `apps/web/.dev.vars`. Set `AUTH_ORIGIN` to the exact Vite origin, register that origin with Google, and use a separate Turnstile widget permitting `localhost`. To use another Vite port, set `LOOMIND_DEV_PORT` and match `AUTH_ORIGIN`. Do not reuse production secrets locally. The tests use a local D1 runtime and explicit Google/Turnstile fixtures, not live provider logins.
 
+### Voice input (signed-in workspace)
+
+On `/app`, choose the microphone, dictate up to 60 seconds, and choose **Transcribe**. Audio stays in the browser until that click; canceling first discards it. Edit the resulting text and choose **Start** to generate a map. Transcription does not create a map or change the existing map-generation provider or quota. Recording requires HTTPS or localhost and microphone permission.
+
+`POST /api/ai/transcribe` uses the existing `AI` binding and Cloudflare's hosted `@cf/openai/whisper-large-v3-turbo`; there is no Whisper instance, separate API key, or paid fallback. Loomind does not persist audio or log transcripts. The Worker validates mono 16 kHz PCM WAV and reserves at most 5 inference attempts per signed-in user and 30 across the app per UTC day, independently of map generation. Attempts count once submitted to inference, even if no speech is detected.
+
+For **no overage charges**, keep the Cloudflare account on **Workers Free**. The account's [Workers AI free allocation](https://developers.cloudflare.com/workers-ai/platform/pricing/) is shared with other models and Workers; app limits are not an account billing cap on a paid plan. Live inference, even from a local Worker with a remote AI binding, uses that account. The automated tests use no cloud inference.
+
+For a live local test, first confirm Workers Free in the Cloudflare dashboard, authenticate Wrangler for the configured account, and configure local login and D1 as above. Run `pnpm --filter @mindmap/web run dev:voice` **instead of** `pnpm dev`, then sign in at `http://localhost:5173/app`. Only the AI binding is remote; D1 stays local. Normal `pnpm dev` disables remote bindings, so it cannot transcribe with Whisper.
+
 ### Scripts
 
 ```bash

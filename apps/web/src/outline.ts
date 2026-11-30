@@ -93,6 +93,11 @@ export function documentFromOutline(outline: OutlineNode, templateId: string): M
   return document;
 }
 
+export function aiSeedTitle(prompt: string): string {
+  const title = prompt.trim();
+  return title.length <= 120 ? title : `${title.slice(0, 119).replace(/[\uD800-\uDBFF]$/u, "").trimEnd()}…`;
+}
+
 export function documentFromTopic(title: string, templateId = "blank-organic"): MindmapDocument {
   const clean = title.trim();
   if (!clean || clean.length > 120) throw new Error(getWebMessages().errors.topicLength);

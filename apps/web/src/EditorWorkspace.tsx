@@ -19,6 +19,7 @@ import { LiveDraft } from "./drafts/live-draft.js";
 import { mapTitle, type MindmapSummary } from "./drafts/shared.js";
 import { DEFAULT_STORAGE, DraftWorkspace, type SyncState } from "./drafts/workspace.js";
 import { getWebMessages, useI18n } from "./i18n.js";
+import { aiSeedTitle } from "./outline.js";
 import { navigate } from "./navigation.js";
 import type { UiTheme } from "./ui.js";
 import { VersionHistoryDialog } from "./VersionHistoryDialog.js";
@@ -202,6 +203,7 @@ function EditableEditor({ map, owner, session, changeSession, theme, initialAiPr
       chromeTheme={theme}
       initialFormatPanelOpen={false}
       initialAiPrompt={promptOnce.current}
+      aiSeedTitle={promptOnce.current ? aiSeedTitle(promptOnce.current) : undefined}
       aiRuntime={proAiRuntime}
       chatPersistence={chatPersistence}
       accountControl={<div className="lm-editor-navigation">

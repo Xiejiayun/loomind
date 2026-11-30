@@ -17,7 +17,8 @@
     "AI_ALLOW_MOCK": "false"
   },
   "ai": {
-    "binding": "AI"
+    "binding": "AI",
+    "remote": true
   },
   "ratelimits": [
     { "name": "WEB_SOURCE_LIMIT", "namespace_id": "741932", "simple": { "limit": 10, "period": 60 } }

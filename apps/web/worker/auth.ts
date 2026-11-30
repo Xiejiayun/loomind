@@ -10,6 +10,7 @@ import { handleNodeReviews } from "./reviews.js";
 import { handleShare, handleInvite } from "./sharing.js";
 import { handleWorkspace } from "./workspaces.js";
 import { handleWebpage } from "./webpage.js";
+import { handleVoice } from "./voice.js";
 
 const googleKeys = createRemoteJWKSet(new URL("https://www.googleapis.com/oauth2/v3/certs"));
 const challengeCookie = "__Host-loomind-login";
@@ -127,6 +128,10 @@ async function handle(request: Request, env: Env) {
   if (path.startsWith("/api/invites/")) {
     const session = request.method === "GET" ? null : await readCookie(request, env, sessionCookie);
     return handleInvite(request, env, session?.sub, path);
+  }
+  if (path === "/api/ai/transcribe") {
+    const session = await readCookie(request, env, sessionCookie);
+    return handleVoice(request, env, session?.sub);
   }
   if (path === "/api/ai/config" || path === "/api/ai/stream") {
     const session = await readCookie(request, env, sessionCookie);
