@@ -60,3 +60,11 @@ Node 22 本机单次计时：SDK 构建 **20.05s**、web assets **43.21s**、立
 - 完成三次无界面编辑器基准，保留提交、运行时与每阶段样本记录。这些是同一组合提交的诊断基线，不构成浏览器交互、生产性能或 GitHub CI 提速结论；基准范围见 [PERFORMANCE.md](PERFORMANCE.md)。
 
 P10 的最终状态以本 PR 对应提交的 GitHub 检查为准；合并、部署和生产检查分别记录在 [REVIEW_STATUS.md](REVIEW_STATUS.md)。
+
+## 2026-12-01：P10 正式分支的本地验证
+
+最后一项从已合并 P9 的 `b454531a047abf1d4cd3d8cb4dc0c84d08671c87` 开始，在 Node **22.23.5**、pnpm **12.21.0** 下重新完成冻结安装、全量类型检查、45 个文件的 **384 项 Vitest**、**14 项脚本测试**、公共 `pnpm build`、`pnpm run build:ci` 和 Actionlint。
+
+随后将该次 `build:ci` 刚生成的三个 tarball 安装到工作区外，验证 Node 导出入口、AI 流、编辑器 CSS、React 编辑回调与中文 PDF 导出，均通过。本次 SDK／web assets／立即打包的本机诊断计时分别为 33.39／30.06／0.96 秒；它们不构成 CI 提速比例。临时镜像 URL 已逐字节恢复，供应链校验保持启用。
+
+这些是本次正式分支的本地结果；本 PR 仍需在最终提交上通过完整 CI（包含 Chromium/WebKit 浏览器套件）后才能合并，生产发布结果由独立的发布工作流确认。
