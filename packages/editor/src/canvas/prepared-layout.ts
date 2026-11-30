@@ -1,4 +1,4 @@
-import { type LayoutEngine, type MindmapDocument, type MindmapSheet, type MindmapTopic } from "@loomind/core";
+import { getSkeleton, getThemePalette, hasCustomStructurePlugins, type LayoutEngine, type MindmapDocument, type MindmapSheet, type MindmapTopic } from "@loomind/core";
 
 type Options = Parameters<LayoutEngine["prepare"]>[2];
 type PlaceLayout = ReturnType<LayoutEngine["prepare"]>;
@@ -51,15 +51,21 @@ function activeSheet(doc: MindmapDocument): MindmapSheet {
 }
 
 export function createLayoutPreparer(engine: LayoutEngine) {
-  let previous: { doc: MindmapDocument; options: Options; place: PlaceLayout } | undefined;
+  let previous: { doc: MindmapDocument; options: Options; styleSignature: string; place: PlaceLayout } | undefined;
   return (doc: MindmapDocument, options?: Options): PlaceLayout => {
+    const sheet = activeSheet(doc), theme = { ...doc.theme, ...sheet.theme };
+    const builtInStructures = !hasCustomStructurePlugins();
+    // Public palette/skeleton definitions can change without changing their IDs.
+    const styleSignature = JSON.stringify([getSkeleton(theme.skeletonId), getThemePalette(theme, options?.appearance)]);
     // Assets contain image bytes; geometry uses the dimensions on each topic.
     // Compare every other field by default so new layout inputs invalidate safely.
-    const reuse = previous && equalValue(previous.options, options)
+    // A custom structure receives the complete topic/sheet, including metadata.
+    const reuse = previous && builtInStructures && previous.styleSignature === styleSignature
+      && equalValue(previous.options, options)
       && equalFields(previous.doc, doc, ["sheets", "assets", "deletedIds"])
-      && sameSheet(activeSheet(previous.doc), activeSheet(doc));
+      && sameSheet(activeSheet(previous.doc), sheet);
     const place = reuse ? previous!.place : engine.prepare(doc, doc.activeSheetId, options);
-    previous = { doc, options, place };
+    previous = builtInStructures ? { doc, options, styleSignature, place } : undefined;
     return place;
   };
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { createDocument, createRichText, createSheet, createTopic, LayoutEngine, type MindmapDocument } from "@loomind/core";
+import { createDocument, createRichText, createSheet, createTopic, getSkeleton, getStructurePlugin, getThemePalette, LayoutEngine, registerStructurePlugin, type MindmapDocument } from "@loomind/core";
 import { LoroSyncAdapter } from "@loomind/core/loro";
 import { createLayoutPreparer } from "../src/canvas/prepared-layout.js";
 
@@ -86,5 +86,73 @@ describe("editor prepared geometry", () => {
     expect(prepare(adapter.getDocument())).toBe(first);
     adapter.applyCommand({ type: "topic/setTitle", sheetId: "sheet", topicId: "root", title: createRichText("New title") });
     expect(prepare(adapter.getDocument())).not.toBe(first);
+  });
+
+  it("keeps metadata available to registered custom structures and invalidates when restored", () => {
+    const original = getStructurePlugin("logic"), doc = fixture();
+    doc.sheets[0].structure = "logic";
+    const prepare = createLayoutPreparer(new LayoutEngine()), builtIn = prepare(doc);
+    registerStructurePlugin({
+      structure: "logic",
+      layoutChildren(parent, node, ctx) {
+        const spacingScale = ctx.sheet.title.length + (parent.note?.text.length ?? 0) + (parent.href?.target.length ?? 0);
+        return original.layoutChildren(parent, node, { ...ctx, spacingScale });
+      },
+    });
+    try {
+      let current = doc, previous = builtIn;
+      for (const update of [
+        (d: MindmapDocument) => { d.sheets[0].rootTopic.note!.text += "More note content"; },
+        (d: MindmapDocument) => { d.sheets[0].rootTopic.href!.target += "/new-target"; },
+        (d: MindmapDocument) => { d.sheets[0].title += "Renamed sheet"; },
+      ]) {
+        const next = structuredClone(current);
+        update(next);
+        const placed = prepare(next);
+        expect(placed).not.toBe(previous);
+        expect(placed().nodes).toEqual(new LayoutEngine().compute(next).nodes);
+        current = next;
+        previous = placed;
+      }
+      registerStructurePlugin(original);
+      const restored = prepare(current);
+      expect(restored).not.toBe(previous);
+      expect(restored().nodes).toEqual(new LayoutEngine().compute(current).nodes);
+      expect(prepare(structuredClone(current))).toBe(restored);
+    } finally {
+      registerStructurePlugin(original);
+    }
+  });
+
+  it("detects direct replacement of an exposed structure's layout function", () => {
+    const plugin = getStructurePlugin("logic"), layoutChildren = plugin.layoutChildren, doc = fixture();
+    doc.sheets[0].structure = "logic";
+    const prepare = createLayoutPreparer(new LayoutEngine()), before = prepare(doc);
+    plugin.layoutChildren = (parent, node, ctx) => layoutChildren(parent, node, { ...ctx, spacingScale: 3 });
+    try {
+      const changed = prepare(structuredClone(doc));
+      expect(changed).not.toBe(before);
+      expect(changed().nodes).toEqual(new LayoutEngine().compute(doc).nodes);
+    } finally {
+      plugin.layoutChildren = layoutChildren;
+    }
+  });
+
+  it.each(["palette", "skeleton"] as const)("invalidates when the resolved %s changes under the same ID", (kind) => {
+    const doc = fixture(), prepare = createLayoutPreparer(new LayoutEngine()), before = prepare(doc);
+    const palette = getThemePalette(doc.theme), skeleton = getSkeleton(doc.theme.skeletonId);
+    const rootFill = palette.rootFill, paddingX = skeleton.depth0.paddingX;
+    try {
+      if (kind === "palette") palette.rootFill = "#123456FF";
+      else skeleton.depth0.paddingX += 20;
+      const next = structuredClone(doc);
+      next.sheets[0].title += "Renamed sheet";
+      const changed = prepare(next);
+      expect(changed).not.toBe(before);
+      expect(changed().nodes).toEqual(new LayoutEngine().compute(next).nodes);
+    } finally {
+      palette.rootFill = rootFill;
+      skeleton.depth0.paddingX = paddingX;
+    }
   });
 });
