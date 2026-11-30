@@ -19,6 +19,31 @@ test("Free AI shows its trial allowance without a web search hint", async ({ pag
   await expect(chat.getByText(/Tavily|searches the web/i)).toHaveCount(0);
 });
 
+for (const code of ["UPSTREAM_TIMEOUT", "INVALID_OUTPUT"]) {
+  test(`refreshes the refunded allowance after ${code}`, async ({ page }) => {
+    let configRequests = 0;
+    await page.route("**/api/ai/config?*", route => {
+      configRequests++;
+      return route.fulfill({ json: {
+        tier: "free", available: true, isMock: false, providerLabel: "Test fixture", modelLabel: "Fixture", dailyLimit: 3, remainingToday: 3,
+      } });
+    });
+    await page.route("**/api/ai/stream", route => route.fulfill({ contentType: "text/event-stream", body: [
+      `event: meta\ndata: ${JSON.stringify({ requestId: "fixture", tier: "free", providerLabel: "Test fixture", modelLabel: "Fixture", isMock: false, remainingToday: 2, dailyLimit: 3 })}\n\n`,
+      `event: error\ndata: ${JSON.stringify({ code, message: "Fixture generation failure" })}\n\n`,
+    ].join("") }));
+    await page.goto("/try");
+    const chat = page.getByRole("complementary", { name: "AI Chat Assistant" });
+    await expect(chat.getByText("3 tries left")).toBeVisible();
+    const initialRequests = configRequests;
+    await chat.getByRole("textbox").fill("Draw a plan");
+    await chat.getByRole("button", { name: "Send" }).click();
+    await expect(chat.getByText(/Fixture generation failure/)).toBeVisible();
+    await expect.poll(() => configRequests).toBeGreaterThan(initialRequests);
+    await expect(chat.getByText("3 tries left")).toBeVisible();
+  });
+}
+
 test("edits the selected topic in AI Chat with or without a written instruction", async ({ page }) => {
   const question = "请用法语画出水的三态";
   const title = "États de l’eau";
