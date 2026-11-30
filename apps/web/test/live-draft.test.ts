@@ -3,6 +3,7 @@ import { getTemplate } from "@mindmap/core";
 import { LoroSyncAdapter } from "@mindmap/core/loro";
 import { LiveDraft } from "../src/drafts/live-draft.js";
 import { MAX_CHECKPOINT_B64 } from "../src/drafts/shared.js";
+import { CollabSession } from "../src/drafts/collab.js";
 
 function localSession() {
   const id = crypto.randomUUID();
@@ -16,6 +17,55 @@ function localSession() {
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe("live draft recovery", () => {
+  it("exports one snapshot per version for local recovery and cloud saves, with caller-owned bytes", async () => {
+    vi.spyOn(CollabSession.prototype, "start").mockImplementation(() => {});
+    const { live, id, adapter } = localSession();
+    const exported = vi.spyOn(adapter, "exportSnapshot");
+    const doc = adapter.getDocument();
+    const first = live.captureHistory(doc)!;
+    const expected = first.snapshot.slice();
+    first.snapshot.fill(0);
+    expect(live.captureHistory(doc)!.snapshot).toEqual(expected);
+    const request = vi.fn(async (_url: unknown, init: RequestInit) => {
+      const body = JSON.parse(init.body as string);
+      expect(Buffer.from(body.checkpoint.snapshot, "base64")).toEqual(Buffer.from(expected));
+      return Response.json({ revision: 1, room: body.checkpoint.room });
+    });
+    vi.stubGlobal("fetch", request);
+    await live.write("owner", id, 0, doc);
+    expect(exported).toHaveBeenCalledTimes(1);
+    expect(request).toHaveBeenCalledTimes(1);
+    live.close();
+  });
+
+  it("invalidates snapshot cache on edit, undo, remote history and adapter replacement", () => {
+    const { live, adapter, open } = localSession();
+    const exported = vi.spyOn(adapter, "exportSnapshot");
+    const capture = () => live.captureHistory(adapter.getDocument());
+    capture(); capture();
+    expect(exported).toHaveBeenCalledTimes(1);
+    const sheet = adapter.getDocument().sheets[0];
+    adapter.applyCommand({ type: "topic/setNote", sheetId: sheet.id, topicId: sheet.rootTopic.id, text: "New note" });
+    capture(); capture();
+    expect(exported).toHaveBeenCalledTimes(2);
+    adapter.undo();
+    capture();
+    expect(exported).toHaveBeenCalledTimes(3);
+    const peer = LoroSyncAdapter.fromSnapshot(exported.mock.results.at(-1)!.value);
+    peer.applyCommand({ type: "topic/setNote", sheetId: sheet.id, topicId: sheet.rootTopic.id, text: "Remote note" });
+    adapter.importUpdates(peer.exportUpdates(adapter.getVersion()));
+    const history = capture()!;
+    expect(exported).toHaveBeenCalledTimes(4);
+    expect(LoroSyncAdapter.fromSnapshot(history.snapshot).getDocument()).toEqual(adapter.getDocument());
+    const current = adapter.getDocument();
+    live.show(current, history);
+    const replacement = open.mock.calls.at(-1)![0];
+    const nextExport = vi.spyOn(replacement, "exportSnapshot");
+    live.captureHistory(replacement.getDocument());
+    expect(nextExport).toHaveBeenCalledTimes(1);
+    live.close();
+  });
+
   it("keeps local edits when real snapshot content differs from the cloud JSON or cannot be decoded", async () => {
     const { live, id, local, adapter, open } = localSession();
     const different = new LoroSyncAdapter(getTemplate("quarterly-okr").create());

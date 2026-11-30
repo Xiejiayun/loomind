@@ -16,8 +16,7 @@ interface Handlers {
 function invalidCheckpoint() { return new CloudError(502, getWebMessages().editorWorkspace.invalidCheckpoint); }
 function same(first: MindmapDocument, second: MindmapDocument) { return first === second || canonicalJson(first) === canonicalJson(second); }
 
-function makeCheckpoint(adapter: LoroSyncAdapter, room: string, cursor: number): LiveCheckpoint {
-  const bytes = adapter.exportSnapshot();
+function makeCheckpoint(bytes: Uint8Array, room: string, cursor: number): LiveCheckpoint {
   if (Math.ceil(bytes.byteLength / 3) * 4 > MAX_CHECKPOINT_B64) throw new CloudError(413, getWebMessages().editorWorkspace.fullHistory);
   return { room, cursor, snapshot: bytesToBase64(bytes) };
 }
@@ -28,6 +27,7 @@ export class LiveDraft {
   private unsubscribe?: () => void;
   private closed = false;
   private mergingCheckpoint = false;
+  private snapshot?: { adapter: LoroSyncAdapter; version: ReturnType<LoroSyncAdapter["getVersion"]>; bytes: Uint8Array };
   session?: CollabSession;
 
   constructor(private readonly ctor: typeof LoroSyncAdapter, private readonly owner: string, private readonly id: string,
@@ -35,8 +35,17 @@ export class LiveDraft {
 
   captureHistory = (doc: MindmapDocument): DraftHistory | undefined => {
     if (!this.active || !same(this.active.adapter.getDocument(), doc)) return undefined;
-    return { room: this.active.room, snapshot: this.active.adapter.exportSnapshot() };
+    // The caller owns its bytes; never expose the cached buffer for mutation.
+    return { room: this.active.room, snapshot: this.snapshotBytes(this.active.adapter).slice() };
   };
+
+  private snapshotBytes(adapter: LoroSyncAdapter): Uint8Array {
+    const version = adapter.getVersion();
+    if (!this.snapshot || this.snapshot.adapter !== adapter || this.snapshot.version.compare(version) !== 0) {
+      this.snapshot = { adapter, version, bytes: adapter.exportSnapshot() };
+    }
+    return this.snapshot.bytes;
+  }
 
   show = (doc: MindmapDocument, history?: DraftHistory) => {
     if (history) {
@@ -57,6 +66,7 @@ export class LiveDraft {
     this.session = undefined;
     this.unsubscribe?.();
     this.active = { adapter, room };
+    this.snapshot = undefined;
     this.unsubscribe = adapter.subscribe((doc) => this.handlers.change(doc, this.mergingCheckpoint || (this.session?.isApplyingRemote() ?? false)));
     this.handlers.open(adapter);
     if (checkpoint) this.connect(revision, checkpoint.cursor);
@@ -69,14 +79,14 @@ export class LiveDraft {
     this.session.start(unsentSince);
   }
 
-  close() { this.closed = true; this.unsubscribe?.(); this.session?.close(); }
+  close() { this.closed = true; this.unsubscribe?.(); this.session?.close(); this.snapshot = undefined; }
 
   read = async (owner: string, id: string): Promise<CloudDraft> => {
     let remote = await readCloud(owner, id, true);
     if (this.closed || !remote.document) return remote;
     if (remote.checkpoint === null) {
       const seed = new this.ctor(remote.document);
-      const checkpoint = makeCheckpoint(seed, crypto.randomUUID(), 0);
+      const checkpoint = makeCheckpoint(seed.exportSnapshot(), crypto.randomUUID(), 0);
       try {
         await seedCloud(owner, id, remote.revision, checkpoint);
         remote = { ...remote, checkpoint };
@@ -135,7 +145,7 @@ export class LiveDraft {
     if (!this.session && revision && this.loaded?.draft.revision === revision) await this.keepLocal(this.loaded.draft, doc, false);
     const active = this.active;
     if (!same(active.adapter.getDocument(), doc)) throw new CloudError(409, getWebMessages().editorWorkspace.invalidCheckpoint);
-    const checkpoint = makeCheckpoint(active.adapter, active.room, this.session?.cursor ?? 0);
+    const checkpoint = makeCheckpoint(this.snapshotBytes(active.adapter), active.room, this.session?.cursor ?? 0);
     const version = active.adapter.getVersion();
     const watermark = this.session?.queueWatermark();
     const result = await writeCloud(owner, id, revision, doc, workspaceId, checkpoint);
