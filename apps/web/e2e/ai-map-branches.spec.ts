@@ -122,3 +122,47 @@ for (const [mode, description] of Object.entries(cases)) test(description, async
     await checkCanvas(fresh);
   } finally { await freshContext.close(); }
 });
+
+test("reopening a generated map with its old creation draft shows the saved branches without a new revision", async ({ cloud, context }) => {
+  test.setTimeout(60_000);
+  const owner = "creation-author", prompt = "Analyze the architecture";
+  const page = await cloud.openPage(context, owner);
+  const firstSave = Promise.withResolvers<void>();
+  await page.route("**/api/ai/stream", async (route) => {
+    await firstSave.promise;
+    const partial = { root: { title: rootTitle, children: branches } };
+    await route.fulfill({ contentType: "text/event-stream", body: `event: map_patch\ndata: ${JSON.stringify({ partial })}\n\nevent: done\ndata: {"summary":"Fixture complete","appliedCount":1}\n\n` });
+  });
+  await page.goto(`${cloud.origin}/app`);
+  await page.locator("#lm-home-prompt").fill(prompt);
+  await page.getByRole("button", { name: "Start", exact: true }).click();
+  const synced = page.getByRole("button", { name: "Synced", exact: true });
+  await expect(synced).toBeVisible();
+  const id = new URL(page.url()).pathname.split("/").at(-1)!;
+  const api = `${cloud.origin}/api/mindmaps/${id}`, headers = { "X-Loomind-Owner": owner };
+  const first = await page.request.get(`${api}/revisions/1`, { headers });
+  expect(first.ok()).toBe(true);
+  const { document: seed } = await first.json();
+  expect(seed.sheets[0].rootTopic.children).toHaveLength(0);
+  firstSave.resolve();
+  await checkCanvas(page);
+  await expect(synced).toBeVisible();
+  const saved = await (await page.request.get(api, { headers })).json();
+  expect(saved.revision).toBeGreaterThan(1);
+
+  await page.evaluate(({ owner, id, seed }) => new Promise<void>((resolve, reject) => {
+    const open = indexedDB.open("loomind-db", 1);
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      const db = open.result, tx = db.transaction("docs", "readwrite");
+      tx.objectStore("docs").put({ schema: 2, kind: "draft", owner, mapId: id, writerId: "before-handoff", localGen: 1,
+        ackedGen: 0, baseRevision: 0, updatedAt: 1, access: "owner", document: seed }, `v2:draft:${owner}:${id}:before-handoff`);
+      tx.oncomplete = () => { db.close(); resolve(); };
+      tx.onabort = () => reject(tx.error);
+    };
+  }), { owner, id, seed });
+  await page.reload();
+  await expect(synced).toBeVisible();
+  await checkCanvas(page);
+  expect(await (await page.request.get(api, { headers })).json()).toEqual(saved);
+});

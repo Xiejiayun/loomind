@@ -23,6 +23,7 @@ import {
 } from "../src/persistence.js";
 import { CloudError } from "../src/drafts/cloud.js";
 import { getWebMessages } from "../src/i18n.js";
+import { documentFromTopic } from "../src/outline.js";
 import { MAP_ID, mapTitle, type CloudDraft, type LocalDraft } from "../src/drafts/shared.js";
 import { DraftWorkspace, type SyncState } from "../src/drafts/workspace.js";
 
@@ -266,6 +267,86 @@ describe("T1 v2 draft isolation, CAS, causal watermark, remote-unavailable, and 
     seed.sheets[0].rootTopic.children[0].subtitle = "Local-only edit";
     await rawPut(key, { ...scope, document: seed });
     expect(await loadLocal(owner, mapId)).toMatchObject({ dirty: true, revision: 0, document: seed });
+  });
+
+  it("reopens an AI-renamed map instead of reviving its already published creation prompt", async () => {
+    const owner = "alice", mapId = crypto.randomUUID();
+    const seed = documentFromTopic("Analyze the market");
+    const saved = structuredClone(seed);
+    saved.sheets[0].rootTopic = createTopic(seed.sheets[0].rootTopic.id, "Market analysis", { children: [createTopic("branch", "Competitors")] });
+    await saveLocal(owner, { document: seed, dirty: true, revision: 0 }, mapId);
+    const cloud = createV2CloudHarness(3, saved);
+    const readRevision = vi.fn(async () => ({ revision: 1, document: structuredClone(seed) }));
+    const storage = { ...cloud.storage, readRevision };
+    const show = vi.fn(), status = vi.fn();
+    for (let visit = 0; visit < 2; visit++) {
+      const workspace = new DraftWorkspace(owner, mapId, show, status, vi.fn(), storage);
+      try {
+        await workspace.start();
+        expect(status.mock.lastCall?.[0].status).toBe("synced");
+        expect(show).toHaveBeenLastCalledWith(saved);
+        expect(await loadLocal(owner, mapId)).toMatchObject({ dirty: false, revision: 3, document: saved });
+      } finally { workspace.close(); }
+    }
+    expect(readRevision).toHaveBeenCalledExactlyOnceWith(owner, mapId, 1);
+    expect(cloud.writeCloud).not.toHaveBeenCalled();
+  });
+
+  it.each(["divergent", "pruned", "edited while checking"])("preserves local work when verifying an old creation draft: %s", async (scenario) => {
+    const owner = "alice", mapId = crypto.randomUUID();
+    const seed = documentFromTopic("Research prompt");
+    const local = structuredClone(seed);
+    if (scenario === "divergent") local.sheets[0].rootTopic.note = { format: "markdown", text: "Unpublished note" };
+    await saveLocal(owner, { document: local, dirty: true, revision: 0 }, mapId);
+    const cloud = createV2CloudHarness(3, documentWith("Generated map"));
+    const checking = Promise.withResolvers<void>();
+    const history = Promise.withResolvers<{ revision: number; document: MindmapDocument }>();
+    const readRevision = vi.fn(() => { checking.resolve(); return history.promise; });
+    const status = vi.fn();
+    const workspace = new DraftWorkspace(owner, mapId, vi.fn(), status, vi.fn(), { ...cloud.storage, readRevision });
+    try {
+      const opening = workspace.start();
+      await Promise.race([checking.promise, opening]);
+      expect(readRevision).toHaveBeenCalledExactlyOnceWith(owner, mapId, 1);
+      const expected = scenario === "edited while checking" ? documentWith("Typed before history arrived") : local;
+      if (scenario === "edited while checking") workspace.edit(expected);
+      if (scenario === "pruned") history.reject(new CloudError(404, "Missing revision"));
+      else history.resolve({ revision: 1, document: seed });
+      await opening;
+      expect(status.mock.lastCall?.[0].status).toBe("conflict");
+      expect(JSON.parse(workspace.exportCurrentJson()!)).toEqual(expected);
+      expect(cloud.writeCloud).not.toHaveBeenCalled();
+      await workspace.flush();
+      expect(await loadLocal(owner, mapId)).toMatchObject({ dirty: true, document: expected });
+    } finally { workspace.close(); }
+  });
+
+  it("keeps edits made to the reopened map while its recovery receipt is committing", async () => {
+    const owner = "alice", mapId = crypto.randomUUID();
+    const seed = documentFromTopic("Creation prompt"), saved = documentWith("Generated map");
+    await saveLocal(owner, { document: seed, dirty: true, revision: 0 }, mapId);
+    const cloud = createV2CloudHarness(2, saved);
+    const committing = Promise.withResolvers<void>(), finish = Promise.withResolvers<void>();
+    const show = vi.fn();
+    const workspace = new DraftWorkspace(owner, mapId, show, vi.fn(), vi.fn(), {
+      ...cloud.storage,
+      readRevision: async () => ({ revision: 1, document: seed }),
+      async confirmUploadCas(...args) { committing.resolve(); await finish.promise; return confirmUploadCas(...args); },
+    });
+    try {
+      const opening = workspace.start();
+      await Promise.race([opening, committing.promise]);
+      expect(show).toHaveBeenLastCalledWith(saved);
+      const edited = structuredClone(saved);
+      edited.sheets[0].rootTopic.children.push(createTopic("local-child", "Keep this offline edit"));
+      workspace.edit(edited);
+      cloud.writeCloud.mockRejectedValueOnce(new CloudError(0, "offline"));
+      finish.resolve();
+      await opening;
+      await workspace.flush();
+      expect(await loadLocal(owner, mapId)).toMatchObject({ dirty: true, revision: 2, document: edited });
+      expect(cloud.state.document).toEqual(saved);
+    } finally { finish.resolve(); workspace.close(); }
   });
 
   it("keeps the JSON draft and warns when only its collaboration history exceeds the local quota", async () => {
