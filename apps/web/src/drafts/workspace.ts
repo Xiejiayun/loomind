@@ -2,6 +2,7 @@ import { canonicalJson, getTemplate, type MindmapDocument } from "@mindmap/core"
 import { getWebMessages } from "../i18n.js";
 import {
   confirmUploadCas,
+  CREATION_SEED_WRITER,
   discardCorruptRecord,
   discardDraftCas,
   loadLocal,
@@ -11,6 +12,7 @@ import {
   removeCleanSyncedCas,
   saveLocal,
   selectMapDraft,
+  v2DraftKey,
   type ConfirmUploadCasInput,
   type ConfirmUploadCasResult,
   type DiscardDraftCasResult,
@@ -270,7 +272,7 @@ export class DraftWorkspace {
       access: "owner",
     };
     if (this.storage.putDraftCas) {
-      await this.storage.putDraftCas(this.owner, newId, crypto.randomUUID(), {
+      await this.storage.putDraftCas(this.owner, newId, CREATION_SEED_WRITER, {
         localGen: 1,
         ackedGen: 0,
         baseRevision: 0,
@@ -303,7 +305,7 @@ export class DraftWorkspace {
         if (state.corrupts.length > 0) {
           this.localError(syncMessages().localCorruptDetected);
         }
-        const foreignDrafts = state.drafts.filter((d) => d.writerId !== this.writerId);
+        const foreignDrafts = state.drafts.filter((d) => d.writerId !== this.writerId && d.writerId !== CREATION_SEED_WRITER);
         this.otherDrafts = deduplicateDrafts(foreignDrafts);
 
         const selected = selectMapDraft(state);
@@ -315,7 +317,7 @@ export class DraftWorkspace {
           this.confirmedBaseRevision = local.revision;
           if (local.dirty) {
             this.localGen = 1;
-            this.needsLocalSave = true;
+            this.needsLocalSave = selected.source?.sourceKey !== v2DraftKey(this.owner, this.id, CREATION_SEED_WRITER);
           } else if (selected.source && local.revision > 0) {
             const { current } = await this.storage.putSyncedCas!(this.owner, this.id, {
               revision: local.revision, document: local.document, workspaceId: local.workspaceId, access: local.access,

@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { AlignLeft, ArrowRight, Braces, FileText, GitBranch, Grid2x2, ListTree, Milestone, Network, Sparkles, Table2 } from "lucide-react";
+import { AlignLeft, ArrowRight, Braces, FilePlus2, FileText, GitBranch, Grid2x2, ListTree, Milestone, Network, Sparkles, Table2 } from "lucide-react";
 import { getTemplate, getTemplateInfo, richTextToPlainText, TEMPLATES, type MindmapDocument, type MindmapTopic } from "@mindmap/core";
 import type { WorkspaceSummary } from "./api.js";
 import { useI18n } from "./i18n.js";
@@ -42,12 +42,13 @@ export function CreateView({ mode, initialPrompt, activeWorkspaceId, workspaces,
   }, [outlineText, t.createView.parseError]);
   const preview = sample ? templateOutline(sample.sheets[0].rootTopic) : mode === "outline" ? parsed.outline : null;
 
-  async function create() {
+  async function create(kind: "blank" | "content" = "content") {
     if (busy) return;
     setError("");
     setBusy(true);
     try {
-      if (sample) { await onCreate(sample, workspaceId); return; }
+      const prepared = kind === "blank" ? documentFromTopic(t.common.untitledMap, templateId) : sample;
+      if (prepared) { await onCreate(prepared, workspaceId); return; }
       const document = mode === "outline"
         ? documentFromOutline(parsed.outline ?? parseOutline(outlineText), templateId)
         : documentFromTopic(prompt, templateId);
@@ -58,7 +59,10 @@ export function CreateView({ mode, initialPrompt, activeWorkspaceId, workspaces,
 
   return <div className="lm-content lm-create-view">
     <div className="lm-page-heading"><div><span className="lm-eyebrow">{t.createView.eyebrow}</span><h1>{t.createView.title}</h1><p>{t.createView.desc}</p></div>
-      <AppLink href="/app" className="lm-secondary-button">{t.createView.backWorkspace}</AppLink></div>
+      <div className="flex flex-wrap gap-2">
+        {empty && <button type="button" className="lm-primary-button max-md:min-h-11" disabled={busy} onClick={() => void create("blank")}><FilePlus2 size={16}/> {t.common.createBlankMap}</button>}
+        <AppLink href="/app" className="lm-secondary-button max-md:min-h-11">{t.createView.backWorkspace}</AppLink>
+      </div></div>
     <div className="lm-create-tabs" role="tablist" aria-label={t.createView.tabsAria}>
       <button type="button" role="tab" aria-selected={mode === "idea"} onClick={() => { setError(""); onModeChange("idea"); }}><Sparkles size={16}/> {t.createView.tabIdea}</button>
       <button type="button" role="tab" aria-selected={mode === "outline"} onClick={() => { setError(""); onModeChange("outline"); }}><ListTree size={16}/> {t.createView.tabOutline}</button>

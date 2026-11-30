@@ -9,6 +9,7 @@ import {
   Redo2,
   Sparkles,
   Undo2,
+  Upload,
 } from "lucide-react";
 import { useMindmapStore } from "../context.js";
 import { useEditorI18n } from "../i18n.js";
@@ -21,6 +22,7 @@ interface TopToolbarProps {
   onToggleAi?: () => void;
   onToggleOutlineSidebar?: () => void;
   onToggleFormat?: () => void;
+  onOpenImport?: () => void;
   onOpenExport?: () => void;
 }
 
@@ -32,6 +34,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
   onToggleAi,
   onToggleOutlineSidebar,
   onToggleFormat,
+  onOpenImport,
   onOpenExport,
 }) => {
   const viewMode = useMindmapStore((s) => s.viewMode);
@@ -78,7 +81,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
   return (
     <header
       className={`flex h-12 shrink-0 items-center justify-between gap-2 border-b px-3 text-xs transition-colors
-        max-md:grid max-md:h-auto max-md:grid-cols-[auto_1fr_auto] max-md:gap-0 max-md:px-2
+        max-md:grid max-md:h-auto max-md:grid-cols-[auto_1fr_auto] max-md:gap-0 max-md:px-2 max-[380px]:px-1
         max-md:[&_button]:min-h-11 max-md:[&_button]:min-w-11 max-md:[&_button]:justify-center max-md:[&_button>svg]:size-4 ${
         isDark
           ? "border-white/[0.075] bg-[#0b0c0e] text-[#f4f5f8]"
@@ -96,11 +99,12 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
             {accountControl}
           </div>
         )}
-        <div className="flex items-center gap-0.5 md:contents">
+        <div className="flex items-center gap-0.5 max-[380px]:gap-0 md:contents">
           {onToggleAi && (
             <button
               type="button"
               onClick={onToggleAi}
+              aria-label={t.aiChat.title}
               aria-pressed={leftPanel === "ai"}
               title={t.toolbar.toggleAiTitle}
               className={`flex shrink-0 items-center gap-1.5 rounded-[6px] border px-2 py-1 text-[11.5px] font-medium transition max-md:border-transparent ${focusCls} ${
@@ -112,7 +116,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
               }`}
             >
               <Sparkles className="h-3 w-3 opacity-80" />
-              <span>{t.aiChat.title}</span>
+              <span className="max-[380px]:hidden">{t.aiChat.title}</span>
             </button>
           )}
           {onToggleOutlineSidebar && viewMode === "canvas" && (
@@ -177,8 +181,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
         )}
       </div>
 
-      {/* Right: Pitch / Zen / Export / Format */}
-      <div className="flex items-center gap-1">
+      <div className="flex items-center gap-1 max-[380px]:gap-0">
         <button
           type="button"
           onClick={() => setPitchMode(true)}
@@ -197,11 +200,25 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
           <Maximize2 className="h-3.5 w-3.5" />
         </button>
 
+        {onOpenImport && (
+          <button
+            type="button"
+            onClick={onOpenImport}
+            aria-label={t.toolbar.import}
+            title={t.toolbar.import}
+            className={`flex items-center gap-1 rounded-[5px] border px-2 py-1 text-[11.5px] font-medium max-md:border-transparent ${borderBtnCls} ${focusCls}`}
+          >
+            <Upload className="h-3 w-3" />
+            <span className="hidden sm:inline">{t.toolbar.import}</span>
+          </button>
+        )}
+
         {onOpenExport && (
           <button
             type="button"
             onClick={onOpenExport}
             aria-label={t.toolbar.export}
+            title={t.toolbar.export}
             className={`flex items-center gap-1 rounded-[5px] border px-2 py-1 text-[11.5px] font-medium max-md:border-transparent ${borderBtnCls} ${focusCls}`}
           >
             <Download className="h-3 w-3" />

@@ -68,6 +68,7 @@ test("workspace names toggle inside the phone drawer and selecting a map closes 
   await expect(page.getByRole("application")).toBeVisible();
   const opener = page.getByRole("button", { name: "Toggle sidebar" });
   await expectTouchTarget(opener);
+  await expectTouchTarget(page.getByRole("button", { name: "Import", exact: true }));
   await expectTouchTarget(page.getByRole("button", { name: "Export", exact: true }));
   await opener.tap();
   const drawer = page.locator("#lm-workspace-sidebar");
@@ -107,6 +108,7 @@ test("shared viewers can navigate without editing controls covering the map", as
   await expect(page.getByRole("application")).toBeVisible();
   await expect(page.getByRole("toolbar", { name: "Canvas quick actions" })).toBeHidden();
   await expect(page.getByRole("button", { name: "Format", exact: true })).toBeHidden();
+  await expect(page.getByRole("button", { name: "Import", exact: true })).toHaveCount(0);
   await expectTouchTarget(page.getByRole("button", { name: "Export", exact: true }));
   await page.getByRole("button", { name: "Toggle sidebar" }).tap();
   const drawer = page.locator("#lm-workspace-sidebar");

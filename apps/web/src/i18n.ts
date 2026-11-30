@@ -18,6 +18,7 @@ const zh = {
   },
   attachments: {
     add: "添加附件", files: "选择文件或图片", formats: "PDF、TXT、Markdown、PNG、JPEG、WebP",
+    xmindHint: "XMind 工作簿请在编辑器中「导入」，不能作为素材附件。要新建空白导图，请先移除附件并留空输入框。",
     reading: "正在本机读取…", remove: (name: string) => `移除 ${name}`, preview: (name: string) => `预览 ${name}`,
     limit: (count: number) => `每张导图最多可添加 ${count} 个附件。`, unsupported: "不支持此格式。请选择 PDF、TXT、Markdown、PNG、JPEG 或 WebP。",
     textInvalid: "请选择 UTF-8 编码的文本文件。", imageSize: "图片过大，请缩小后再添加（原图最多 16 MiB）。", unreadable: "无法读取这个文件，请检查后重新选择。",
@@ -54,6 +55,7 @@ const zh = {
     cancel: "取消",
     back: "返回",
     untitledMap: "未命名导图",
+    createBlankMap: "新建空白导图",
     myMaps: "个人空间",
     owner: "所有者",
     editor: "编辑",
@@ -312,7 +314,7 @@ const zh = {
     headingAccent: "什么脉络？",
     subtitle: "输入一个想法以对话流式织图，或直接粘贴 Markdown / 缩进大纲。",
     promptLabel: "想法或大纲",
-    promptPlaceholder: "输入想法，或粘贴大纲…",
+    promptPlaceholder: "输入想法、粘贴大纲，或留空新建空白导图…",
     outlineDetected: (nodes: number, branches: number) =>
       `已自动识别为大纲：${nodes} 个节点 · ${branches} 个一级分支`,
     hidePreview: "收起预览",
@@ -390,7 +392,7 @@ const zh = {
   createView: {
     eyebrow: "NEW MINDMAP / CREATE",
     title: "新建导图",
-    desc: "先确定要梳理的内容，再选择适合的结构。你可以随时回到编辑器继续调整。",
+    desc: "可以从一张空白导图开始，也可以用想法、大纲或模板创建。",
     backWorkspace: "返回工作区",
     tabsAria: "创建方式",
     tabIdea: "从想法开始",
@@ -587,6 +589,7 @@ const en: typeof zh = {
   },
   attachments: {
     add: "Add attachments", files: "Choose files or images", formats: "PDF, TXT, Markdown, PNG, JPEG, WebP",
+    xmindHint: "Use Import in the editor to open an XMind workbook. To create a blank map here, remove the attachments and leave the prompt empty.",
     reading: "Reading on this device…", remove: (name: string) => `Remove ${name}`, preview: (name: string) => `Preview ${name}`,
     limit: (count: number) => `Add up to ${count} attachments per map.`, unsupported: "Unsupported file. Choose PDF, TXT, Markdown, PNG, JPEG or WebP.",
     textInvalid: "Choose a UTF-8 text file.", imageSize: "Resize this image and try again (16 MiB maximum input).", unreadable: "Could not read this file. Check it and try again.",
@@ -623,6 +626,7 @@ const en: typeof zh = {
     cancel: "Cancel",
     back: "Back",
     untitledMap: "Untitled Mind Map",
+    createBlankMap: "Create blank map",
     myMaps: "Personal",
     owner: "Owner",
     editor: "Editor",
@@ -881,7 +885,7 @@ const en: typeof zh = {
     headingAccent: "weave?",
     subtitle: "Think aloud to stream a mind map in dialogue, or paste Markdown / an indented outline.",
     promptLabel: "Idea or outline",
-    promptPlaceholder: "Type an idea, or paste an outline…",
+    promptPlaceholder: "Type an idea, paste an outline, or leave this blank to start from scratch…",
     outlineDetected: (nodes: number, branches: number) =>
       `Outline detected: ${nodes} ${nodes === 1 ? "node" : "nodes"} · ${branches} top-level ${branches === 1 ? "branch" : "branches"}`,
     hidePreview: "Hide preview",
@@ -960,7 +964,7 @@ const en: typeof zh = {
   createView: {
     eyebrow: "NEW MINDMAP / CREATE",
     title: "New Mind Map",
-    desc: "Start with what you want to organize, then pick a structure. You can always adjust it later in the editor.",
+    desc: "Start with a blank map, or create one from an idea, an outline or a template.",
     backWorkspace: "Back to Workspace",
     tabsAria: "Creation mode",
     tabIdea: "Start with an Idea",

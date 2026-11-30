@@ -1,5 +1,10 @@
 import type { Page } from "@playwright/test";
 
+export async function openFileDialog(page: Page, action: "Import" | "Export") {
+  await page.getByRole("button", { name: action, exact: true }).click();
+  return page.getByRole("dialog", { name: action + " map", exact: true });
+}
+
 export async function useLocalFixtures(page: Page, signedIn = false) {
   await page.route("https://fonts.googleapis.com/**", (route) => route.fulfill({ contentType: "text/css", body: "" }));
   await page.route("**/api/**", (route) => {

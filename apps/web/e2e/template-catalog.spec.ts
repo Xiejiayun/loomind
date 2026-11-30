@@ -3,6 +3,8 @@ import { getTemplate, getTemplateInfo, richTextToPlainText, TEMPLATES } from "@m
 import { MindmapDocumentSchema } from "@mindmap/core/model";
 import { cloudBrowser, test } from "./cloud-worker.js";
 
+test.use(cloudBrowser);
+
 async function saveNewMap(page: Page, create: () => Promise<void>) {
   const saved = page.waitForResponse((response) => response.request().method() === "PUT" && /\/api\/mindmaps\/[^/]+$/.test(response.url()) && Array.isArray(response.request().postDataJSON().sheets));
   await create();
@@ -12,6 +14,39 @@ async function saveNewMap(page: Page, create: () => Promise<void>) {
   expect(snapshot.status()).toBe(200);
   return MindmapDocumentSchema.parse((await snapshot.json()).document);
 }
+
+test("both creation pages save distinct blank maps to the selected workspace without sample branches or AI", async ({ context, cloud }) => {
+  const page = await cloud.openPage(context, "planner");
+  const space = await page.request.post(cloud.origin + "/api/workspaces", { headers: { Origin: cloud.origin }, data: { name: "Planning team" } });
+  expect(space.status()).toBe(201);
+  const { id: workspace } = await space.json();
+  const generations: string[] = [];
+  page.on("request", (request) => { if (request.url().endsWith("/api/ai/stream")) generations.push(request.url()); });
+  const mapIds: string[] = [];
+  for (const route of ["/app", "/app/create"]) {
+    await page.goto(cloud.origin + route);
+    if (route === "/app") {
+      await page.getByRole("combobox", { name: "Save to space" }).selectOption(workspace);
+    } else {
+      await page.locator(".lm-template-grid").getByRole("button", { name: /Decision Evaluation/ }).click();
+      await page.getByLabel("Save to", { exact: true }).selectOption(workspace);
+      await expect(page.getByRole("button", { name: "Create from Template" })).toBeVisible();
+    }
+    const saved = await saveNewMap(page, () => page.getByRole("button", { name: "Create blank map", exact: true }).click());
+    expect(saved.sheets).toHaveLength(1);
+    expect(saved.sheets[0].structure).toBe(route === "/app" ? getTemplate("blank-organic").structure : "brace");
+    expect(saved.sheets[0].rootTopic.children).toEqual([]);
+    expect(richTextToPlainText(saved.sheets[0].rootTopic.title)).toBe("Untitled Mind Map");
+    mapIds.push(new URL(page.url()).pathname.split("/").at(-1)!);
+    await page.reload();
+    await expect(page.getByRole("application").getByRole("treeitem")).toHaveCount(1);
+  }
+  expect(new Set(mapIds).size).toBe(2);
+  const listing = await page.request.get(cloud.origin + "/api/mindmaps", { headers: { "X-Loomind-Owner": "planner" } });
+  expect(listing.status()).toBe(200);
+  expect(await listing.json()).toEqual(expect.arrayContaining(mapIds.map((id) => expect.objectContaining({ id, workspaceId: workspace }))));
+  expect(generations).toEqual([]);
+});
 
 test("the full template catalog applies layouts to user content or creates a separate copy of the sample", async ({ browser, browserName, cloud }) => {
   test.setTimeout(90_000);

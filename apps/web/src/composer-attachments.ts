@@ -17,6 +17,7 @@ export type ComposerAttachment = SourceAttachment | ImageAttachment;
 export async function readAttachment(file: File, locale: Locale): Promise<ComposerAttachment> {
   const { attachments, source } = getWebMessages(locale);
   const extension = /\.([^.]+)$/.exec(file.name)?.[1].toLowerCase() ?? "";
+  if (extension === "xmind") throw new Error(attachments.xmindHint);
   const mime = !file.type || file.type === "application/octet-stream" ? fileTypes[extension] : file.type;
   const name = file.name;
   const title = (name.replace(/\.[^.]+$/, "").trim() || name).slice(0, 120);

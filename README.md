@@ -32,7 +32,8 @@ Switch layout structures per branch on a single canvas to fit every stage from b
 - **Timeline** · **Fishbone Diagram** · **Matrix**
 - **Tree Table** · **Indented List**
 - **14 curated starter templates** spanning all 9 structures (OKRs, SWOT Matrix, Annual Roadmap, System Architecture, Reading Notes, Fishbone RCA, Org Chart, Product Launch Tree Table, Meeting Minutes, Project WBS, Decision Evaluation, Sprint Retro, and Course Study Guide).
-- The workspace composer and **Create** page both offer the full catalog. Enter your own topic or outline to apply the selected layout and palette without copying sample branches. On **Create**, leave the inputs empty to preview and create a separate map with the original Chinese example content, notes and annotations; this does not call AI or replace an existing map.
+- **Blank maps**: Leave the workspace prompt empty and choose **Create blank map**. It starts with one editable center topic in the selected space, without sample branches or AI. On the **Create** page, you can also choose a layout before starting blank.
+- The **Create** page offers the full template catalog. Enter your own topic or outline to use the selected layout and palette without copying sample branches. With the inputs empty, **Create from Template** copies the original Chinese example content, notes and annotations to a new map without calling AI.
 
 ### Keyboard-First Canvas, Trackpad Gestures & Accessibility
 - **Structure-aware arrow-key navigation** (`↑ ↓ ← →`) across all 9 layouts with automatic viewport pan-to-reveal.
@@ -76,7 +77,8 @@ Switch layout structures per branch on a single canvas to fit every stage from b
 - **Dual-View Sync**: Switch seamlessly between the infinite canvas, docked outline sidebar (`⌘O`), and fullscreen Outliner, complete with Zen focus mode, Markdown note cards, and task filtering.
 
 ### Lossless Import & Export
-- **Loomind full backup (`.loomind.json`)**: In **Export**, save a complete editable copy with every sheet, image, equation and text style. To restore it (or an existing map/revision JSON download), open a blank map, select **Export → Import backup or file**, then confirm replacement. No cloud connection is required once the editor is loaded.
+- **Import a map**: In an editable map, choose **Import → Choose file** for an XMind workbook, Loomind JSON backup, Markdown outline or OPML outline. Confirming replaces all sheets in the current map. To keep an existing map, create a blank map first. The workspace **+** button adds source material; it does not open workbooks.
+- **Loomind full backup (`.loomind.json`)**: In **Export**, save a complete editable copy with every sheet, image, equation and text style. Restore it (or an existing map/revision JSON download) with **Import**. No cloud connection is required once the editor is loaded.
 - **`.xmind`**: Imports modern `content.json` workbooks as editable maps. Each sheet keeps its own canvas color, branch palette, and supported topic fonts, sizes, fills, outlines and connectors. Clockwise maps preserve reading order; an explicit right-side count takes precedence over automatic balancing. Unavailable fonts use local fallbacks, and hand-drawn lines and hatching are approximations, not pixel-exact copies. The codec also exchanges notes, tasks, summaries, floating topics, relationships, embedded images, rich titles and equation source. Use a Loomind backup for full fidelity; editing and resaving in Xmind desktop is not guaranteed lossless.
 - **Markdown / OPML 2.0**: Bi-directional conversion preserving hierarchy, multi-root OPML documents, notes, and task states.
 - **Pure Vector SVG / Vector PDF / PNG / PPTX**: Native `<text>/<tspan>` SVG serialization with zero `foreignObject` distortion.
