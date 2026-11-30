@@ -20,6 +20,12 @@
 
 如果 GitHub 仓库计划不支持环境 required reviewers，先建立等效的人工作业审批控制再启用生产发布。仅创建一个名为 `production` 的环境不会自动产生审批门槛。
 
+## Cloudflare 账号一次性配置
+
+部署 `METRICS` 绑定前，在[目标账号的 Analytics Engine 页面](https://dash.cloudflare.com/9198bde6a94accd267e7ead951ed037e/workers/analytics-engine)核对账号与 `apps/web/wrangler.jsonc` 一致；服务尚未启用时点击 **Enable**。这是账号级的一次性设置，同一账号后续发布无需重复开通。启用时核对当前[价格与额度](https://developers.cloudflare.com/analytics/analytics-engine/pricing/)及界面提示；如果出现新增付费、升级或条款确认，按实际内容另行确认其授权范围。
+
+启用后即使显示 **Create Dataset**，也不需要手动创建 `loomind_metrics`。成功部署已配置绑定的 Worker 后，[首次写入会自动创建数据集](https://developers.cloudflare.com/analytics/analytics-engine/get-started/)。本地绑定的 `remote: false`、部署 dry-run 和 CI 通过均不能证明目标账号已启用服务或生产写入已成功；生产数据核验遵循[观测说明](OBSERVABILITY.md#operations-and-validation-limits)。
+
 ## 发布顺序
 
 1. 在合并前完成 PR 审查、CI 和端到端验收，并记录验收 SHA。至少检查首页、登录、工作区创建和切换导图、保存重开、退出；同步变更还需验证独立账号并发编辑、断网重连后两份修改都保留、全新浏览器能打开最终版本。
@@ -36,6 +42,7 @@ PR 本身不发布。引入实时协作快照时，必须在部署新 Worker 前
 
 从失败的 Actions Job summary 读取发布前 Worker 版本和 D1 bookmark。先确定失败发生在远端迁移前、迁移后还是 Worker 部署后；迁移成功后即使部署失败，数据库也可能已变更，不要盲目重复发布。
 
+- **Analytics Engine 未启用（`10089: You need to enable Analytics Engine`）：**按[账号一次性配置](#cloudflare-账号一次性配置)在目标账号启用服务。该错误可能发生在 D1 迁移成功后的 Worker 部署阶段；先核对失败作业的迁移结果、发布前 Worker 版本和 D1 bookmark，再通过既有 **Deploy production** 工作流重试，保留 `main`/SHA 复核与部署后健康检查。
 - **仅 Worker 版本有问题，且旧版本兼容当前 D1 结构时：**在受信任的终端用目标账号的 API Token 登录，进入 `apps/web`，运行 `pnpm exec wrangler rollback <PREVIOUS_WORKER_VERSION> --name loomind`，然后复核首页、登录及导图读写。Token 通过受保护的环境变量提供，不写在命令行。
 - **迁移破坏了数据或旧 Worker 依赖已删除的表时：**先制定 Worker 与 D1 的配套恢复顺序，再由有权限的操作员确认后运行 `pnpm exec wrangler d1 time-travel restore DB --bookmark <D1_BOOKMARK>`。D1 Time Travel 恢复会原地覆盖 bookmark 之后的写入并中断进行中的查询；不要把代码回滚当成数据回滚。当前 Workers Free 计划的 Time Travel 窗口是 7 天，bookmark 必须在有效期内。
 - **恢复后：**重新检查生产域名与真实登录、导图保存/重开，并记录新的部署和数据库状态。Cloudflare Worker 回滚的传播和静态资源版本可能短暂不一致。
