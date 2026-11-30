@@ -51,6 +51,10 @@ test("previews real PDF page numbers without saving or exporting them", async ({
   await expect(details).toHaveCount(2);
   await details.filter({ hasText: "Page 3" }).locator("summary").click();
   await expect(author.locator("details[open] p")).toContainText(last);
+  for (const detail of await details.all()) {
+    if (await detail.getAttribute("open") === null) await detail.locator("summary").click();
+    await expect(detail.locator("p")).toBeVisible();
+  }
   const quotes = await details.locator("p").allTextContents();
   await prompt.fill("Field review");
   author.off("request", observe);

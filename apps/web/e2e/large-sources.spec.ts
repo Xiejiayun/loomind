@@ -33,6 +33,52 @@ test("replaces an unfinished pasted preview and cancels it when the source panel
   await expect(page.getByRole("button", { name: /Preview (Cancelled|Discarded|Latest)/ })).toHaveCount(0);
 });
 
+test("keeps long Unicode source lines contained and renders preview text only while expanded", async ({ context, cloud }) => {
+  const page = await cloud.openPage(context, "source-line-author");
+  await page.goto(`${cloud.origin}/app`);
+  await page.getByRole("button", { name: "Add attachments" }).click();
+  await page.getByRole("button", { name: "Paste text", exact: true }).click();
+  const source = page.getByRole("region", { name: "Paste text", exact: true });
+  const input = source.getByRole("textbox", { name: "Source text", exact: true });
+  const first = `${"源😀𠮷".repeat(4096)}\nThe source's explicit second line.`;
+  const passages = [first, ...Array.from({ length: 20 }, (_, index) => `Paragraph ${index + 2}.`)];
+  const text = passages.join("\n\n");
+  await input.fill(text);
+  await expect(input).toHaveValue(text);
+  await expect(source.getByRole("button", { name: "Add to composer", exact: true })).toBeEnabled();
+  await expect(source.locator("details")).toHaveCount(20);
+  await expect(source.locator("details p")).toHaveCount(0);
+  expect(await input.evaluate((element) => element.scrollWidth > element.clientWidth)).toBe(true);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  const firstPreview = source.locator("details").first();
+  await firstPreview.locator("summary").click();
+  await expect(firstPreview.locator("p")).toHaveText(first);
+  expect(await firstPreview.locator("p").evaluate((element) => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
+  await firstPreview.locator("summary").click();
+  await expect(firstPreview.locator("p")).toHaveCount(0);
+  await firstPreview.evaluate((element) => {
+    const details = element as HTMLDetailsElement;
+    details.open = true; details.open = false;
+  });
+  await expect(firstPreview).toHaveJSProperty("open", false);
+  await expect(firstPreview.locator("p")).toHaveCount(0);
+  await firstPreview.evaluate((element) => {
+    const details = element as HTMLDetailsElement;
+    details.open = true; details.open = false; details.open = true;
+  });
+  await expect(firstPreview.locator("p")).toHaveText(first);
+  await source.getByRole("button", { name: "Last page", exact: true }).click();
+  await expect(source.locator("details")).toHaveCount(1);
+  await expect(source.locator("details p")).toHaveCount(0);
+  await source.locator("summary").click();
+  await expect(source.locator("details p")).toHaveText(passages[20]);
+  await source.getByRole("button", { name: "First page", exact: true }).click();
+  await expect(source.locator("details")).toHaveCount(20);
+  await expect(source.locator("details p")).toHaveCount(0);
+  await source.locator("summary").first().click();
+  await expect(source.locator("details p")).toHaveText(first);
+});
+
 test("paginates a large pasted source and saves every passage from the last preview page", async ({ context, cloud }) => {
   test.setTimeout(60_000);
   const page = await cloud.openPage(context, "large-paste-author");
