@@ -201,3 +201,80 @@ test("Recent shows pending local work and an honest placeholder for unavailable 
   await expect(unavailable).toContainText("Preview unavailable");
   await expect(unavailable.locator("img,svg")).toHaveCount(0);
 });
+
+test("Recent reuses rendered revisions and releases URLs, while shared caches still require authorization", async ({ page }) => {
+  await useLocalFixtures(page, true);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const id = randomUUID(), workspaceId = randomUUID();
+  await page.addInitScript((workspaceId) => {
+    localStorage.setItem("loomind:space:mobile-test", workspaceId);
+    const state = window as typeof window & { thumbnailBlobs: Map<string, Blob>; revokedThumbnails: Set<string> };
+    state.thumbnailBlobs = new Map(); state.revokedThumbnails = new Set();
+    const create = URL.createObjectURL.bind(URL), revoke = URL.revokeObjectURL.bind(URL);
+    URL.createObjectURL = (blob) => {
+      const url = create(blob);
+      if (blob instanceof Blob && blob.type.startsWith("image/svg+xml")) state.thumbnailBlobs.set(url, blob);
+      return url;
+    };
+    URL.revokeObjectURL = (url) => { state.revokedThumbnails.add(url); revoke(url); };
+  }, workspaceId);
+  let revision = 1, allowed = true, snapshotReads = 0;
+  let waitForPermission: Promise<void> | undefined;
+  let doc = createDocument([createSheet("sheet", "Shared", createTopic("root", "First revision"))]);
+  await page.route("**/api/workspaces", (route) => route.fulfill({ json: [
+    { id: workspaceId, name: "Shared project", role: "editor", createdAt: "2026-01-01" },
+  ] }));
+  await page.route("**/api/mindmaps", (route) => route.fulfill({ json: [
+    { id, title: "Shared", workspaceId, access: "editor", updatedAt: "2026-01-01" },
+  ] }));
+  await page.route(`**/api/mindmaps/${id}`, async (route) => {
+    snapshotReads++;
+    await waitForPermission;
+    if (!allowed) return route.fulfill({ status: 403, json: { error: "Access revoked fixture" } });
+    // WebKit cannot fulfill a mocked 304; the real Worker test above covers conditional responses.
+    return route.fulfill({ json: { revision, document: doc } });
+  });
+  await page.goto("/app");
+  const card = page.locator(`.lm-recent-card[href$="${id}"]`);
+  const source = () => card.locator("img").getAttribute("src");
+  const away = async () => {
+    await page.locator(".lm-home-recent-head a").click();
+    await expect(card).toHaveCount(0);
+  };
+  const home = () => page.locator('.lm-sidebar-nav a[href="/app"]').click();
+  const sameBlob = (first: string, second: string) => page.evaluate(({ first, second }) => {
+    const state = window as typeof window & { thumbnailBlobs: Map<string, Blob> };
+    return state.thumbnailBlobs.get(first) === state.thumbnailBlobs.get(second);
+  }, { first, second });
+  await expect.poll(async () => (await artwork(card)).labels).toEqual(["First revision"]);
+  const first = (await source())!;
+  await away();
+  expect(await page.evaluate((url) => (window as typeof window & { revokedThumbnails: Set<string> }).revokedThumbnails.has(url), first)).toBe(true);
+  await home();
+  await expect.poll(async () => (await artwork(card)).labels).toEqual(["First revision"]);
+  expect(snapshotReads).toBe(2);
+  expect(await sameBlob(first, (await source())!)).toBe(true);
+  await page.getByRole("button", { name: "Switch to light mode" }).click();
+  await expect(card.locator("img")).not.toHaveCSS("background-color", "rgb(14, 16, 21)");
+  expect(await sameBlob(first, (await source())!)).toBe(false);
+  await page.getByRole("button", { name: "Switch to dark mode" }).click();
+  await expect.poll(() => source().then((url) => sameBlob(first, url!))).toBe(true);
+
+  await away();
+  revision = 2;
+  doc = createDocument([createSheet("sheet", "Shared", createTopic("root", "Second revision"))]);
+  await home();
+  await expect.poll(async () => (await artwork(card)).labels).toEqual(["Second revision"]);
+  expect(await sameBlob(first, (await source())!)).toBe(false);
+  await away();
+  allowed = false;
+  let release!: () => void;
+  waitForPermission = new Promise((resolve) => { release = resolve; });
+  await home();
+  try {
+    await expect(card).toContainText("Loading preview");
+    await expect(card.locator("img")).toHaveCount(0);
+  } finally { release(); }
+  await expect(card).toContainText("Preview unavailable");
+  await expect(card.locator("img")).toHaveCount(0);
+});
