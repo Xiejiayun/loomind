@@ -90,10 +90,11 @@ describe("AI provider SSE integration", () => {
   it("accepts multi-line JSON data and reports a truncated first event as invalid output", async () => {
     const payload = JSON.stringify({ response: JSON.stringify(output) }, null, 2).split("\n").map((line) => `data: ${line}`).join("\r\n");
     const { events, emit } = collectedEvents();
-    const env = { AI: { run: async () => stream([encoder.encode(`${payload}\r\n\r\n`)]) } } as unknown as Env;
+    const run = vi.fn(async () => stream([encoder.encode(`${payload}\r\n\r\n`)]));
+    const env = { AI: { run } } as unknown as Env;
     await runWorkersAiStream(env, request, emit);
     expectCompleted(events);
-    env.AI.run = (async () => stream([encoder.encode(`${payload}\r\n`)])) as typeof env.AI.run;
+    run.mockResolvedValueOnce(stream([encoder.encode(`${payload}\r\n`)]));
     const truncated = collectedEvents();
     await expect(runWorkersAiStream(env, request, truncated.emit)).rejects.toThrow("模型未返回有效的导图 JSON 结构。");
     expect(truncated.events.some((event) => event.event === "done")).toBe(false);
