@@ -179,27 +179,6 @@ const MindmapEditorInner: React.FC<
   }
   const prepareLayout = useMemo(() => createLayoutPreparer(engineRef.current!), []);
 
-  // Prevent mobile browsers from triggering whole-page visual-viewport pinch zoom
-  // when a multi-touch gesture starts near toolbars, dock, or canvas edges.
-  useEffect(() => {
-    const rootEl = editorRootRef.current;
-    if (!rootEl) return;
-    const blockMultiTouch = (e: TouchEvent) => {
-      if (e.touches.length >= 2) e.preventDefault();
-    };
-    const blockGesture = (e: Event) => e.preventDefault();
-    rootEl.addEventListener("touchmove", blockMultiTouch, { passive: false });
-    rootEl.addEventListener("gesturestart", blockGesture, { passive: false });
-    rootEl.addEventListener("gesturechange", blockGesture, { passive: false });
-    rootEl.addEventListener("gestureend", blockGesture, { passive: false });
-    return () => {
-      rootEl.removeEventListener("touchmove", blockMultiTouch);
-      rootEl.removeEventListener("gesturestart", blockGesture);
-      rootEl.removeEventListener("gesturechange", blockGesture);
-      rootEl.removeEventListener("gestureend", blockGesture);
-    };
-  }, []);
-
   const placeLayout = useMemo(
     () => prepareLayout(doc, { drillRootId, appearance: chromeTheme }),
     [doc, drillRootId, chromeTheme, prepareLayout],
