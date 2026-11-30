@@ -84,6 +84,10 @@ function WorkspaceBranch({ group, current, open, mapId, onToggle, onNavigate, on
 }) {
   const { t } = useI18n();
   const { id, name, maps, workspace } = group;
+  const suppressPointerClick = useRef(false);
+  useDndMonitor({
+    onDragStart({ active }) { if (active.id === id) suppressPointerClick.current = true; },
+  });
   const { setNodeRef, setActivatorNodeRef, listeners, transform, transition, isDragging, isOver } = useSortable({ id, disabled: !onStep });
   const count = maps.length + group.children.length;
   const visible = maps.slice(0, MAP_LIMIT);
@@ -97,7 +101,18 @@ function WorkspaceBranch({ group, current, open, mapId, onToggle, onNavigate, on
     <div className={`lm-space-row ${current ? "is-selected" : ""}`}>
       <button ref={setActivatorNodeRef} {...listeners} type="button" className="lm-space-item" data-sortable={onStep ? true : undefined}
         aria-expanded={open} aria-label={t.workspace.toggleSpaceMapsAria(name)} aria-description={hint} title={hint}
-        aria-keyshortcuts={onStep ? "Alt+ArrowUp Alt+ArrowDown" : undefined} onClick={onToggle} onKeyDown={(event) => {
+        aria-keyshortcuts={onStep ? "Alt+ArrowUp Alt+ArrowDown" : undefined}
+        onPointerDownCapture={(event) => { if (event.isPrimary) suppressPointerClick.current = false; }}
+        onClick={(event) => {
+          // Escape can end a drag long before pointer release. Suppress that gesture's
+          // click even after dnd-kit's short guard expires; new presses and keyboard activation still work.
+          if (suppressPointerClick.current && event.detail > 0) {
+            suppressPointerClick.current = false;
+            event.preventDefault();
+            return;
+          }
+          onToggle();
+        }} onKeyDown={(event) => {
           if (!onStep || !event.altKey || (event.key !== "ArrowUp" && event.key !== "ArrowDown")) return;
           event.preventDefault();
           event.stopPropagation();

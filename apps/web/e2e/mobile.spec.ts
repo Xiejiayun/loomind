@@ -233,6 +233,62 @@ test("dragging a workspace row moves its expanded contents without navigating", 
   await expect.poll(() => writes.length).toBe(2);
 });
 
+test("cancelling a workspace drag suppresses its late click but keeps later activation working", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await useLocalFixtures(page, true);
+  const work = crypto.randomUUID();
+  const map = { id: crypto.randomUUID(), title: "Project notes", access: "owner", workspaceId: work, updatedAt: "" };
+  await page.route("**/api/workspaces", (route) => route.fulfill({ json: [{ id: work, name: "Work", role: "owner", createdAt: "" }] }));
+  await page.route("**/api/mindmaps", (route) => route.fulfill({ json: [map] }));
+  await page.goto(`/app/workspaces/${work}`);
+  const sidebar = page.locator("#lm-workspace-sidebar");
+  const row = sidebar.getByRole("button", { name: "Toggle mind maps in Work" });
+  const link = sidebar.getByRole("link", { name: map.title });
+  await expect(row).toHaveAttribute("aria-expanded", "true");
+  await page.clock.install();
+  const dragInsideRow = async () => {
+    const start = await centerOf(row);
+    await row.hover();
+    await page.mouse.down();
+    // Activate a real drag while keeping the eventual release inside the same button.
+    await page.mouse.move(start.x + 10, start.y, { steps: 2 });
+    await expect(sidebar.locator(".is-dragging").getByRole("link", { name: map.title })).toBeVisible();
+  };
+  await dragInsideRow();
+  await page.keyboard.press("Escape");
+  await expect(sidebar.locator(".is-dragging")).toHaveCount(0);
+  // A user can hold the button beyond the drag library's short click guard.
+  await page.clock.fastForward(1_000);
+  await page.mouse.up();
+  await expect(row).toHaveAttribute("aria-expanded", "true");
+  await expect(link).toBeVisible();
+
+  await row.click();
+  await expect(row).toHaveAttribute("aria-expanded", "false");
+  await row.tap();
+  await expect(row).toHaveAttribute("aria-expanded", "true");
+
+  await dragInsideRow();
+  // Keep time paused so this release is consumed by dnd-kit's own click guard.
+  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1_000));
+  await page.keyboard.press("Escape");
+  await expect(sidebar.locator(".is-dragging")).toHaveCount(0);
+  await page.mouse.up();
+  await expect(row).toHaveAttribute("aria-expanded", "true");
+  await page.clock.fastForward(1_000);
+  await page.clock.resume();
+  await row.press("Enter");
+  await expect(row).toHaveAttribute("aria-expanded", "false");
+  await row.press("Space");
+  await expect(row).toHaveAttribute("aria-expanded", "true");
+  await row.click();
+  await expect(row).toHaveAttribute("aria-expanded", "false");
+  await row.tap();
+  await expect(row).toHaveAttribute("aria-expanded", "true");
+  await expect(link).toBeVisible();
+  await expect(page).toHaveURL(`/app/workspaces/${work}`);
+});
+
 test("sidebar row order can be retried and saved from a phone without changing other accounts", async ({ page }) => {
   await useLocalFixtures(page, true);
   const work = crypto.randomUUID();
