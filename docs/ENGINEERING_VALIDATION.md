@@ -9,7 +9,7 @@
 | 本地开发替代版本 | Node 24 或 26 | 根 `engines` 明确允许的偶数主版本；不把未来主版本自动纳入支持 |
 | 包管理器 | pnpm 12.21.0 | 根 `packageManager`、`engines.pnpm` 与现有工作流一致 |
 
-根目录是私有开发工作区；此处的 Node 约定不是浏览器 SDK 的运行时要求。应用依赖没有升级，Git 中的原应用依赖锁文档逐字不变。声明 `packageManager` 后，pnpm 12 原生生成了 167 行独立 YAML 文档，锁定 pnpm 12.21.0 及各平台 `@pnpm/exe` 的版本与 integrity；保留这段 `packageManagerDependencies` 元数据，使首次运行不再补写管理器锁。
+根目录是私有开发工作区；此处的 Node 约定不是浏览器 SDK 的运行时要求。P10 准备提交相对其基线没有升级应用依赖，原应用依赖锁文档逐字不变。声明 `packageManager` 后，pnpm 12 原生生成了 167 行独立 YAML 文档，锁定 pnpm 12.21.0 及各平台 `@pnpm/exe` 的版本与 integrity；保留这段 `packageManagerDependencies` 元数据，使首次运行不再补写管理器锁。
 
 ## CI 重复工作的证据
 
@@ -36,9 +36,11 @@ CI 仍按以下顺序运行：冻结安装 → 全量类型检查 → 单测 →
 
 公共 `pnpm build`、各包 `prepack`、`pnpm run pack:packages` 和 `pnpm run test:packages` 保留原有完整行为；直接调用 `build:assets` 只生成前端资源，不能替代类型检查。生产工作流继续在 reusable CI 通过后重建已校验提交，保留 main/SHA 复核、数据库恢复点和部署后健康检查。npm 发布工作流不变。
 
-## 本地验证
+## 准备提交的本地验证
 
-本轮用独立 Windows 工作树验证，Node 22.23.5 从官方发布站下载并核对 SHA-256，Node 26.13.0 为现有开发运行时。官方 npm registry 在本机不可达，pnpm 验证使用已锁定版本和 integrity 对应的可达镜像；临时 URL 替换在 `finally` 中逐字节恢复，保留全部依赖策略检查。
+以下数字来自 P10 准备提交 `62566c4d8f22fd0d919f71ba81472c15d5034455`（基于 `1073aa1`）的整合前验证，不代表纳入 P2–P9 后最终提交的测试总数或 CI 结果。最终 PR、提交和验证状态在 [REVIEW_STATUS.md](REVIEW_STATUS.md) 更新。
+
+准备阶段用独立 Windows 工作树验证，Node 22.23.5 从官方发布站下载并核对 SHA-256，Node 26.13.0 为现有开发运行时。官方 npm registry 在本机不可达，pnpm 验证使用已锁定版本和 integrity 对应的可达镜像；临时 URL 替换在 `finally` 中逐字节恢复，保留全部依赖策略检查。
 
 - Node **22.23.5**：全工作区类型检查通过；35 个 Vitest 文件、258 项用例通过；14 项构建生命周期/发布脚本测试通过；优化构建、常规 `prepack` 和工作区外安装包的 React 构建/Chromium 编辑检查通过。
 - Node **26.13.0**：全工作区类型检查、35 个 Vitest 文件的 258 项用例、14 项脚本测试、公共 `pnpm build`（含 web typecheck）与完整 `pnpm run test:packages` 全部通过；后者包含工作区外 React 构建和 Chromium 编辑/CSS 检查。
