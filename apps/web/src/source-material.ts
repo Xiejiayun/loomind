@@ -1,8 +1,7 @@
 import { createDocument, createSheet, createTopic, generateId, type Locale } from "@mindmap/core";
 import { getWebMessages } from "./i18n.js";
-import { SOURCE_PASSAGE_LIMIT, SOURCE_TEXT_LIMIT } from "./webpage-contract.js";
+import { reportSourceProgress, yieldSourceRead, type SourceReadOptions } from "./source-read.js";
 
-export { SOURCE_PASSAGE_LIMIT, SOURCE_TEXT_LIMIT } from "./webpage-contract.js";
 const marker = /^\s*(?:#{1,6}\s+|[-*+•]\s+|\d+[.)]\s+|\d+、\s*)/u;
 
 export interface SourcePassage { title: string; quote: string; firstLine: number; lastLine: number }
@@ -16,17 +15,20 @@ export function passageLocation(passage: CitedPassage, locale: Locale) {
 }
 
 function passageTitle(text: string) {
-  const characters = Array.from(text);
-  return characters.length > 72 ? `${characters.slice(0, 71).join("")}…` : text;
+  if (text.length <= 72) return text;
+  const prefix: string[] = [];
+  for (const character of text) {
+    if (prefix.length === 72) return `${prefix.slice(0, 71).join("")}…`;
+    prefix.push(character);
+  }
+  return text;
 }
 
 export function webpagePassages(paragraphs: string[]): CitedPassage[] {
   return paragraphs.map((quote, index) => ({ title: passageTitle(quote), quote, paragraph: index + 1, firstLine: 1, lastLine: 1 }));
 }
 
-export function sourcePassages(text: string, locale: Locale): SourcePassage[] {
-  const messages = getWebMessages(locale).source;
-  if (text.length > SOURCE_TEXT_LIMIT) throw new Error(messages.tooLong);
+function* parseSourcePassages(text: string): Generator<number, SourcePassage[]> {
   const passages: SourcePassage[] = [];
   let lines: string[] = [];
   let firstLine = 0;
@@ -37,15 +39,48 @@ export function sourcePassages(text: string, locale: Locale): SourcePassage[] {
     passages.push({ title: passageTitle(first), quote, firstLine, lastLine: firstLine + lines.length - 1 });
     lines = [];
   }
-  text.split(/\r\n?|\n/).forEach((line, index) => {
+  function addLine(line: string, number: number) {
     if (!line.trim()) { flush(); return; }
     if (marker.test(line)) flush();
-    if (!lines.length) firstLine = index + 1;
+    if (!lines.length) firstLine = number;
     lines.push(line);
-  });
+  }
+  let lineStart = 0;
+  let lineNumber = 1;
+  let checkpoint = 65_536;
+  // Scan in bounded chunks, including a single very long line. Slices only occur at
+  // line endings, preserving Unicode and the source's original line numbering.
+  for (let index = 0; index < text.length; index++) {
+    const character = text.charCodeAt(index);
+    if (character === 10 || character === 13) {
+      addLine(text.slice(lineStart, index), lineNumber++);
+      if (character === 13 && text.charCodeAt(index + 1) === 10) index++;
+      lineStart = index + 1;
+    }
+    if (index >= checkpoint) { yield index; checkpoint = index + 65_536; }
+  }
+  addLine(text.slice(lineStart), lineNumber);
   flush();
-  if (passages.length > SOURCE_PASSAGE_LIMIT) throw new Error(messages.tooMany);
   return passages;
+}
+
+export function sourcePassages(text: string, _locale?: Locale): SourcePassage[] {
+  const parser = parseSourcePassages(text);
+  let step = parser.next();
+  while (!step.done) step = parser.next();
+  return step.value;
+}
+
+export async function sourcePassagesAsync(text: string, options: SourceReadOptions = {}): Promise<SourcePassage[]> {
+  reportSourceProgress(options, { phase: "text", completed: 0, total: text.length });
+  const parser = parseSourcePassages(text);
+  for (;;) {
+    options.signal?.throwIfAborted();
+    const step = parser.next();
+    reportSourceProgress(options, { phase: "text", completed: step.done ? text.length : step.value, total: text.length });
+    if (step.done) return step.value;
+    await yieldSourceRead(options.signal);
+  }
 }
 
 export function sourceAddress(value: string, locale: Locale) {

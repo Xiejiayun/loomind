@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { MindmapDocumentSchema, richTextToPlainText, validateDocumentInvariants } from "@mindmap/core/model";
-import { contentFromSource, documentFromSource, passageLocation, SOURCE_PASSAGE_LIMIT, SOURCE_TEXT_LIMIT, sourceAddress, sourcePassages, webpagePassages } from "../src/source-material.js";
+import { contentFromSource, documentFromSource, passageLocation, sourceAddress, sourcePassages, sourcePassagesAsync, webpagePassages } from "../src/source-material.js";
 
 describe("source-linked map creation", () => {
   it("previews paragraph numbers but keeps only the webpage's unmodified prose", () => {
@@ -44,8 +44,42 @@ describe("source-linked map creation", () => {
     expect(sourceAddress("", "en")).toBeUndefined();
     expect(() => sourceAddress("file:///local/notes", "en")).toThrow(/HTTP/);
     expect(() => sourceAddress("https://someone@example.test/notes", "en")).toThrow(/credentials/);
-    expect(() => sourcePassages("x".repeat(SOURCE_TEXT_LIMIT + 1), "en")).toThrow(/16,000/);
-    expect(() => sourcePassages("- one\n".repeat(SOURCE_PASSAGE_LIMIT + 1), "en")).toThrow(/80/);
     expect(documentFromSource("Notes", "- one", "", "en").sheets[0].rootTopic.children[0].note?.text).toBe("Notes · Line 1\n\n- one");
+  });
+  it("preserves every passage, Unicode character and source line beyond the former local limits", async () => {
+    const quotes = Array.from({ length: 101 }, (_, i) => `- ${i + 1} ${"研究😀𠮷".repeat(40)}\n  Exact spacing stays.  `);
+    const source = `\r\n${quotes.map((quote) => quote.replaceAll("\n", "\r\n")).join("\r\n\r\n")}`;
+    const passages = await sourcePassagesAsync(source);
+    expect(passages).toEqual(sourcePassages(source));
+    expect(passages.map((passage) => passage.quote)).toEqual(quotes);
+    expect(passages.map((passage) => [passage.firstLine, passage.lastLine])).toEqual(quotes.map((_, i) => [i * 3 + 2, i * 3 + 3]));
+    expect(Array.from(passages[0].title)).toHaveLength(72);
+    expect(passages[0].title).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/u);
+    const doc = documentFromSource("Complete source", source, "", "en");
+    expect(doc.sheets[0].rootTopic.children).toHaveLength(101);
+    expect(doc.sheets[0].rootTopic.children.at(-1)?.note?.text).toBe(`Complete source · Lines 302–303\n\n${quotes[100]}`);
+  });
+  it("yields during a long single line and aborts without returning partial passages", async () => {
+    const controller = new AbortController();
+    const completed: number[] = [];
+    const text = "😀".repeat(200_000);
+    const parsing = sourcePassagesAsync(text, {
+      signal: controller.signal,
+      onProgress: (progress) => {
+        completed.push(progress.completed);
+        if (progress.completed > 0) setTimeout(() => controller.abort(), 0);
+      },
+    });
+    await expect(parsing).rejects.toMatchObject({ name: "AbortError" });
+    expect(completed.some((count) => count > 0 && count < text.length)).toBe(true);
+    expect(completed).not.toContain(text.length);
+  });
+  it("normalizes mixed line endings, including CRLF at a processing boundary", async () => {
+    const first = "x".repeat(65_536);
+    expect(await sourcePassagesAsync(`${first}\r\n- 😀\r  quote\n\nFinal`)).toEqual([
+      { title: `${"x".repeat(71)}…`, quote: first, firstLine: 1, lastLine: 1 },
+      { title: "😀", quote: "- 😀\n  quote", firstLine: 2, lastLine: 3 },
+      { title: "Final", quote: "Final", firstLine: 5, lastLine: 5 },
+    ]);
   });
 });

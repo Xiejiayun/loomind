@@ -1833,6 +1833,15 @@
 .lm-attachment-quotes details { padding-block: 4px; }
 .lm-attachment-quotes summary { color: var(--lm-text-primary); cursor: pointer; }
 .lm-attachment-quotes p { margin: 4px 0; white-space: pre-wrap; }
+.lm-passage-pages { display: flex; align-items: center; justify-content: space-between; gap: 4px; margin-top: 6px; font-size: 11px; }
+.lm-passage-pages button { display: inline-flex; align-items: center; justify-content: center; min-width: 30px; min-height: 30px; border: 1px solid var(--lm-border-subtle); border-radius: 6px; color: var(--lm-text-primary); background: var(--lm-bg-canvas); }
+.lm-passage-pages button:disabled { opacity: .4; }
+.lm-passage-pages span { text-align: center; }
+@media (max-width: 600px) {
+  .lm-passage-pages { flex-wrap: wrap; justify-content: center; }
+  .lm-passage-pages span { order: -1; flex-basis: 100%; }
+  .lm-passage-pages button { min-width: 44px; min-height: 44px; }
+}
 .lm-attachment-image { max-width: 100%; max-height: 160px; object-fit: contain; }
 .lm-composer-controls {
   display: flex;
