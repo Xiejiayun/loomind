@@ -68,8 +68,9 @@ function SessionRoutes({ route, theme, toggle }: { route: ReturnType<typeof useR
     else if (!session.user && route.pathname.startsWith("/app")) navigate(`/login?next=${encodeURIComponent(route.pathname + route.search)}`, true);
   }, [session, route.pathname, route.search]);
 
-  if (!session) return <div className="lm-theme lm-loading">{t.common.loadingApp}</div>;
   const notice = sessionError && <div className="lm-session-notice" role="alert">{sessionError} <button type="button" onClick={() => void refresh()}>{t.common.retry}</button></div>;
+  if (route.pathname === "/" && !session?.user) return <div className="lm-theme" data-theme={theme}>{notice}<Landing theme={theme} toggle={toggle}/></div>;
+  if (!session) return <div className="lm-theme lm-loading">{t.common.loadingApp}</div>;
   if (route.pathname === "/try") return <div className="lm-theme" data-theme={theme}>
     {notice}<Suspense fallback={<div className="lm-loading">{t.common.loadingApp}</div>}>
       <TryPlaygroundPage session={session} theme={theme} toggleTheme={toggle}/>
@@ -91,7 +92,6 @@ function SessionRoutes({ route, theme, toggle }: { route: ReturnType<typeof useR
   if (route.pathname === "/login") return <div className="lm-theme" data-theme={theme}>
     {notice}<LoginPage theme={theme} toggle={toggle} next={safeNext(route.search)} changeSession={changeSession}/>
   </div>;
-  if (route.pathname === "/") return <div className="lm-theme" data-theme={theme}>{notice}<Landing theme={theme} toggle={toggle}/></div>;
   return <div className="lm-theme" data-theme={theme}><NotFound to="/" /></div>;
 }
 
