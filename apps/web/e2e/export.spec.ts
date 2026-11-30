@@ -106,7 +106,8 @@ test("exports all 13 sections across bounded, continuously numbered TOC pages us
   const downloading = page.waitForEvent("download");
   await dialog.getByRole("button", { name: /Pitch Slides/ }).click();
   const file = await downloading;
-  expect(file.suggestedFilename()).toBe("Quarterly review.pptx");
+  // Linux WebKit normalizes spaces in download names; both retain the active sheet title.
+  expect(["Quarterly review.pptx", "Quarterly_review.pptx"]).toContain(file.suggestedFilename());
   const output = testInfo.outputPath(file.suggestedFilename());
   await file.saveAs(output);
   const archive = unzipSync(await readFile(output));
