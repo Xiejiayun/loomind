@@ -259,6 +259,8 @@ function parseStreamBody(raw: unknown): WorkerAiRequest {
     outline: rawContext.outline,
     truncated: rawContext.truncated === true,
     structure: typeof rawContext.structure === "string" ? rawContext.structure.slice(0, 40) : undefined,
+    direction: typeof rawContext.direction === "string" ? rawContext.direction.slice(0, 40) : undefined,
+    branchOrder: rawContext.branchOrder === "clockwise" ? "clockwise" : undefined,
     paletteId: typeof rawContext.paletteId === "string" ? rawContext.paletteId.slice(0, 40) : undefined,
     selectedTopicIds: parseTopicIds(rawContext.selectedTopicIds, 10),
   } : undefined;

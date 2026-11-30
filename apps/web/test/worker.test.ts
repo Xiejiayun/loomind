@@ -662,6 +662,25 @@ describe("dual-tier AI API (free Workers AI + logged-in Pro LLM)", () => {
     expect(stream).not.toContain("event: map_patch");
   });
 
+  it("offers a top-to-bottom branch arrangement to the provider and forwards the resulting edit", async () => {
+    const ops = [{ kind: "arrangeRootBranches", targetTopicId: "root", left: ["two"], right: ["one"] }];
+    const run = vi.fn(async (_model: string, _input: { messages: { content: string }[] }) => ({ response: JSON.stringify({ ops, message: "已调整" }) }));
+    const response = await worker.fetch(new Request(`${origin}/api/ai/stream`, {
+      method: "POST", headers: { Origin: origin, "Content-Type": "application/json", "CF-Connecting-IP": "203.0.113.92" },
+      body: JSON.stringify({ tier: "free", intent: "chat", prompt: "你帮我调整一下", targetTopicId: "root",
+        context: { structure: "mindmap", direction: "bilateral", branchOrder: "clockwise", outline: { id: "root", title: "Central Topic",
+          children: [{ id: "one", title: "Topic 1", side: "left", subtreeSize: 2 }, { id: "two", title: "Topic 2", side: "right", subtreeSize: 3 }] } } }),
+    }), { ...env, AI: { run } as unknown as Ai });
+    const stream = await response.text();
+    const [system, user] = run.mock.calls[0][1].messages;
+    expect(system.content).toContain('"kind":"arrangeRootBranches"');
+    expect(system.content).toContain("top-to-bottom");
+    expect(user.content).toContain('"direction":"bilateral","branchOrder":"clockwise"');
+    expect(user.content).toContain('"side":"left","subtreeSize":2');
+    expect(stream).toContain(`event: commands\ndata: ${JSON.stringify({ ops })}`);
+    expect(stream).not.toContain("event: map_patch");
+  });
+
   it("uses map context instead of interface text for a node shortcut and rejects empty questions", async () => {
     const run = vi.fn(async (_model: string, _input: { messages: { content: string }[] }) => ({ response: JSON.stringify({ message: "秋の季語", ops: [] }) }));
     const body = { tier: "free", intent: "expand", prompt: "", locale: "en", targetTopicId: "haiku", context: { outline: { id: "haiku", title: "俳句" } } };

@@ -6,7 +6,9 @@ import {
   generateId,
   getLocale,
   richTextToPlainText,
+  type CommandRejection,
   type Locale,
+  type MindmapLayoutResult,
   type MindmapStructure,
   type PaletteId,
   type SkeletonId,
@@ -185,12 +187,25 @@ function buildLocalDemoPlan(prompt: string, locale: Locale): AiMindmapStream {
 
 export interface ApplyAiCommandsReport {
   appliedCount: number;
+  editNotice?: string;
   addedNodes: number;
   updatedNodes: number;
   layoutChanged?: string;
   paletteChanged?: string;
   steps: AiExecutionStep[];
   highlights: AiExecutionHighlight[];
+}
+
+function branchArrangementNotice(rejected: CommandRejection | void, locale: Locale): string {
+  if (!rejected) return locale === "en" ? "The main branches are already in that arrangement." : "一级分支已经是这个排列。";
+  if (locale === "en") {
+    switch (rejected.code) {
+      case "BRANCH_LAYOUT_UNSUPPORTED": return "Left/right arrangement requires a bilateral mind map.";
+      case "BRANCH_RANGE_BROKEN": return "Branches were not moved: keep the topics covered by a summary or boundary together.";
+      case "BRANCH_SET_MISMATCH": return "Branches were not moved: the proposed IDs do not match the current main branches. Try again with the current map.";
+    }
+  }
+  return rejected.message;
 }
 
 export function applyAiCommandsDetailed(
@@ -202,6 +217,7 @@ export function applyAiCommandsDetailed(
 ): ApplyAiCommandsReport {
   const isEn = locale === "en";
   let applied = 0;
+  let editNotice: string | undefined;
   let addedNodes = 0;
   let updatedNodes = 0;
   let layoutChanged: string | undefined;
@@ -221,6 +237,27 @@ export function applyAiCommandsDetailed(
     const deletedSet = new Set(doc.deletedIds);
 
     switch (op.kind) {
+      case "arrangeRootBranches": {
+        const { targetTopicId, left, right } = op;
+        const rejected = adapter.applyCommand({ type: "sheet/arrangeRootBranches", sheetId, targetTopicId, left, right }, { coalesceKey });
+        const after = adapter.getDocument().sheets.find(candidate => candidate.id === sheetId);
+        const changed = after?.rootTopic.children.filter((child, index) => {
+          const previous = sheet.rootTopic.children[index];
+          return previous?.id !== child.id || previous.direction !== child.direction || (previous.manualOffset && !child.manualOffset);
+        }).length ?? 0;
+        if (rejected || !changed) {
+          const notice = branchArrangementNotice(rejected, locale);
+          if (rejected || !editNotice) editNotice = notice;
+          steps.push({ id: `cmd-${++stepIdx}`, phase: "execute", title: notice, status: rejected ? "error" : "done" });
+          break;
+        }
+        applied += 1;
+        updatedNodes += changed;
+        steps.push({ id: `cmd-${++stepIdx}`, phase: "execute", title: isEn ? "Arranged main branches" : "已排列一级分支",
+          detail: isEn ? `Left: ${left.length} · Right: ${right.length}` : `左侧 ${left.length} 个 · 右侧 ${right.length} 个`,
+          status: "done", topicId: targetTopicId, count: changed });
+        break;
+      }
       case "setTitle": {
         const loc = findTopicLocation(sheet, op.targetTopicId);
         if (!loc || richTextToPlainText(loc.topic.title) === op.title) break;
@@ -448,7 +485,7 @@ export function applyAiCommandsDetailed(
     }
   }
 
-  return { appliedCount: applied, addedNodes, updatedNodes, layoutChanged, paletteChanged, steps, highlights };
+  return { appliedCount: applied, editNotice, addedNodes, updatedNodes, layoutChanged, paletteChanged, steps, highlights };
 }
 
 /**
@@ -471,6 +508,7 @@ export function applyAiCommands(
 export async function executeRemoteAiStream(opts: {
   adapter: SyncAdapter;
   sheetId: string;
+  layout?: MindmapLayoutResult;
   transport?: AiTransport;
   tier: AiTier;
   intent: AiIntent;
@@ -514,7 +552,7 @@ export async function executeRemoteAiStream(opts: {
   const rootId = sheet.rootTopic.id;
   const prefix = `ai-${crypto.randomUUID()}`;
   const coalesceKey = `copilot:${prefix}`;
-  const context = serializeAiContext(doc, sheetId, targetTopicId ?? null, selectedTopicIds ?? []);
+  const context = serializeAiContext(doc, sheetId, targetTopicId ?? null, selectedTopicIds ?? [], AI_LIMITS.MAX_CONTEXT_CHARS, opts.layout);
   const targetLoc = targetTopicId ? findTopicLocation(sheet, targetTopicId) : null;
   const targetLabel = targetLoc ? richTextToPlainText(targetLoc.topic.title) : richTextToPlainText(sheet.rootTopic.title);
 
@@ -555,6 +593,7 @@ export async function executeRemoteAiStream(opts: {
   let messageText = "";
   let doneSummary = "";
   let proposedEdits = false;
+  let editNotice: string | undefined;
   let appliedCount = 0;
   let addedNodes = 0;
   let updatedNodes = 0;
@@ -663,6 +702,9 @@ export async function executeRemoteAiStream(opts: {
       }
       onStep?.(sanitized);
     } else if (ev.event === "commands") {
+      if (intent !== "chat" && ev.data.ops.some(op => op?.kind === "arrangeRootBranches")) {
+        throw new AiClientError("INVALID_OUTPUT", isEn ? "This action cannot rearrange the map's main branches." : "此操作不能调整整张导图的一级分支。");
+      }
       if (stepsMap.get("plan")?.status === "running") {
         upsertStep({
           id: "plan",
@@ -674,6 +716,7 @@ export async function executeRemoteAiStream(opts: {
       }
       const report = applyAiCommandsDetailed(adapter, sheetId, ev.data.ops, coalesceKey, locale);
       if (ev.data.ops.length > 0) proposedEdits = true;
+      if (report.editNotice) editNotice = report.editNotice;
       appliedCount += report.appliedCount;
       addedNodes += report.addedNodes;
       updatedNodes += report.updatedNodes;
@@ -721,8 +764,11 @@ export async function executeRemoteAiStream(opts: {
 
   const unchanged = intent === "chat" && proposedEdits && !appliedCount
     ? (isEn ? "The suggested edits did not change the current map. Check the target topic." : "建议的修改未对当前导图产生变更，请确认目标节点。") : "";
-  const finalSummary = unchanged || doneSummary || messageText.trim() || plan?.goal || highlights.map(({ title }) => title).join(" · ");
-  const finalMessage = unchanged || messageText.trim() || finalSummary;
+  const notice = editNotice && appliedCount
+    ? (isEn ? `Other edits applied: ${appliedCount}. ${editNotice}` : `已应用其他 ${appliedCount} 项修改。${editNotice}`)
+    : editNotice || unchanged;
+  const finalSummary = notice || doneSummary || messageText.trim() || plan?.goal || highlights.map(({ title }) => title).join(" · ");
+  const finalMessage = notice || messageText.trim() || finalSummary;
 
   return {
     message: finalMessage,

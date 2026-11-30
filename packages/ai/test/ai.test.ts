@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { LanguageModelV1 } from "ai";
-import { createDocument, createTopic, LocalImmerSyncAdapter, richTextToPlainText } from "@mindmap/core";
+import { computeSheetLayout, createDocument, createTopic, LocalImmerSyncAdapter, richTextToPlainText } from "@mindmap/core";
 import {
   AiClientError,
   createHttpAiTransport,
@@ -206,6 +206,20 @@ describe("@mindmap/ai streaming & actions", () => {
     expect(focused.outline.children?.at(-1)?.id).toBe("branch-499");
   });
 
+  it("retains the main branch roster and sizes when a large imported subtree exhausts the outline budget", () => {
+    const doc = createDocument();
+    const sheet = doc.sheets[0];
+    const branches = Array.from({ length: 10 }, (_, index) => createTopic(`branch-${index}`, `Main Topic ${index + 1}`));
+    branches[0].children = Array.from({ length: 100 }, (_, index) => createTopic(`leaf-${index}`, "Long leaf title".repeat(7)));
+    sheet.rootTopic.children = branches;
+    const context = serializeAiContext(doc, sheet.id, sheet.rootTopic.id, [], 1500);
+    expect(context.truncated).toBe(true);
+    expect(context.outline.truncatedChildren).toBeUndefined();
+    expect(context.outline.children?.map(branch => branch.id)).toEqual(branches.map(branch => branch.id));
+    expect(context.outline.children?.[0].subtreeSize).toBe(101);
+    expect(context.outline.children?.[0].truncatedChildren).toBeGreaterThan(0);
+  });
+
   it("never applies a whole-map patch to a chat edit or node action", async () => {
     const doc = createDocument();
     const adapter = new LocalImmerSyncAdapter(doc);
@@ -218,6 +232,38 @@ describe("@mindmap/ai streaming & actions", () => {
     }
     expect(adapter.getDocument()).toEqual(doc);
     expect(adapter.canUndo()).toBe(false);
+  });
+
+  it("uses rendered sides for automatic branches and only reports arrangements that changed the live map", async () => {
+    const doc = createDocument();
+    const sheet = doc.sheets[0];
+    sheet.branchOrder = "clockwise";
+    const [first, second, third] = sheet.rootTopic.children;
+    first.children.push(createTopic("leaf", "Unchanged"));
+    const adapter = new LocalImmerSyncAdapter(doc);
+    const layout = computeSheetLayout(doc);
+    const outline = serializeAiContext(doc, sheet.id, sheet.rootTopic.id, [], 16_000, layout).outline;
+    expect(outline.children?.map(child => [child.side, child.subtreeSize])).toEqual(
+      [first, second, third].map(branch => [layout.nodes.get(branch.id)!.side, 1 + branch.children.length]),
+    );
+    const run = (left: string[], right: string[], intent: "chat" | "expand" = "chat") => executeRemoteAiStream({ adapter, sheetId: sheet.id, tier: "free", intent, locale: "en", prompt: "Apply that arrangement",
+      transport: createHttpAiTransport("/ai", async () => sseResponse([
+        `event: commands\ndata: ${JSON.stringify({ ops: [{ kind: "arrangeRootBranches", targetTopicId: sheet.rootTopic.id, left, right }] })}\n\n`,
+        'event: done\ndata: {"summary":"Moved the branches","appliedCount":1}\n\n',
+      ])),
+    });
+    const rejected = await run([first.id], [second.id, "leaf"]);
+    expect(rejected).toMatchObject({ appliedCount: 0, message: expect.stringContaining("not moved") });
+    expect(adapter.canUndo()).toBe(false);
+    const left = [first.id, second.id], right = [third.id];
+    await expect(run(left, right, "expand")).rejects.toMatchObject({ code: "INVALID_OUTPUT" });
+    expect(adapter.getDocument()).toEqual(doc);
+    const changed = await run(left, right);
+    expect(changed.outcome).toMatchObject({ appliedCount: 1, stats: { addedNodes: 0, updatedNodes: 3 } });
+    expect(adapter.getDocument().sheets[0].rootTopic.children.map(child => child.id)).toEqual([third.id, second.id, first.id]);
+    expect(await run(left, right)).toMatchObject({ appliedCount: 0, message: expect.stringContaining("already") });
+    adapter.undo();
+    expect(adapter.getDocument()).toEqual(doc);
   });
 
   it("counts applied edits rather than trusting a provider's claimed mutation count", async () => {

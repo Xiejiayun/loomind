@@ -83,6 +83,7 @@ export type MindmapCommand =
   | { type: "sheet/switch"; sheetId: string }
   | { type: "sheet/rename"; sheetId: string; title: string }
   | { type: "sheet/remove"; sheetId: string }
+  | { type: "sheet/arrangeRootBranches"; sheetId: string; targetTopicId: string; left: readonly string[]; right: readonly string[] }
   | {
       type: "sheet/setLayout";
       sheetId: string;

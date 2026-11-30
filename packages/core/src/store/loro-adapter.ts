@@ -332,6 +332,7 @@ export class LoroSyncAdapter implements SyncAdapter {
     }
 
     // Reconcile sheet tree nodes incrementally against LoroTree
+    const reorderSiblings = cmd.type === "sheet/arrangeRootBranches" || cmd.type === "topic/reorder";
     for (const sheet of nextDoc.sheets) {
       const syncTopic = (topic: MindmapTopic, parentTreeId?: TreeID, index?: number) => {
         let tid = this.topicIdToTreeId.get(topic.id);
@@ -344,7 +345,7 @@ export class LoroSyncAdapter implements SyncAdapter {
           const existing = this.tree.getNodeByID(tid);
           if (existing) {
             const curParentId = existing.parent()?.id;
-            if (parentTreeId && curParentId !== parentTreeId) {
+            if (parentTreeId && (curParentId !== parentTreeId || (reorderSiblings && existing.index() !== index))) {
               this.tree.move(tid, parentTreeId, index);
             }
             const { children: _c, ...rest } = topic;

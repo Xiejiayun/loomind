@@ -4,6 +4,8 @@ import {
   richTextToPlainText,
   type Locale,
   type MindmapDocument,
+  type MindmapLayoutResult,
+  type MindmapSheet,
   type MindmapStructure,
   type MindmapTopic,
   type PaletteId,
@@ -61,6 +63,8 @@ export interface AiConfigResponse {
 export interface CompactTopicNode {
   id: string;
   title: string;
+  side?: "left" | "right";
+  subtreeSize?: number;
   subtitle?: string;
   labels?: string[];
   task?: "todo" | "done";
@@ -72,6 +76,8 @@ export interface CompactTopicNode {
 export interface AiContextSnapshot {
   sheetId: string;
   structure: MindmapStructure;
+  direction?: MindmapSheet["direction"];
+  branchOrder?: MindmapSheet["branchOrder"];
   paletteId: PaletteId;
   activeTopicId: string | null;
   selectedTopicIds: string[];
@@ -188,7 +194,15 @@ const STREAM_PALETTES = new Set<AiMindmapStream["recommendedPalette"]>([
   "forest-calm",
 ]);
 
+const branchIdList = z.array(z.string().min(1).max(120)).max(240);
+
 export const AiSafeCommandSchema = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("arrangeRootBranches"),
+    targetTopicId: z.string().min(1).max(120),
+    left: branchIdList,
+    right: branchIdList,
+  }),
   z.object({
     kind: z.literal("setTitle"),
     targetTopicId: z.string().min(1).max(120),
@@ -304,8 +318,14 @@ export function serializeAiContext(
   activeTopicId: string | null,
   selectedTopicIds: string[] = [],
   maxChars: number = AI_LIMITS.MAX_CONTEXT_CHARS,
+  layout?: MindmapLayoutResult,
 ): AiContextSnapshot {
   const sheet = doc.sheets.find((s) => s.id === sheetId) ?? doc.sheets[0];
+  const structure = sheet.rootTopic.structure ?? sheet.structure;
+  const bilateral = structure === "mindmap" && sheet.direction === "bilateral";
+  const wholeMap = !activeTopicId || activeTopicId === sheet.rootTopic.id;
+  const expandMainBranches: Array<() => void> = [];
+  const canvasNodes = layout?.sheetId === sheet.id && layout.nodes.get(sheet.rootTopic.id)?.side === "center" ? layout.nodes : undefined;
   const ancestorIds = new Set<string>();
 
   if (activeTopicId) {
@@ -327,6 +347,15 @@ export function serializeAiContext(
     const title = richTextToPlainText(topic.title).trim().slice(0, AI_LIMITS.MAX_TITLE_CHARS);
     const node: CompactTopicNode = { id: topic.id, title };
     budget -= title.length + topic.id.length + 24;
+    if (depth === 1 && bilateral) {
+      const side = canvasNodes?.get(topic.id)?.side ?? topic.direction;
+      if (side === "left" || side === "right") {
+        node.side = side;
+        budget -= 16;
+      }
+      node.subtreeSize = countBranchTopics(topic);
+      budget -= 20;
+    }
 
     if (topic.subtitle && budget > 120) {
       const sub = topic.subtitle.trim().slice(0, 80);
@@ -351,39 +380,56 @@ export function serializeAiContext(
       }
     }
 
-    if (topic.children.length > 0) {
-      const nextFocus = inFocusBranch || topic.id === activeTopicId;
-      const allowExpand = nextFocus || ancestorIds.has(topic.id) || (depth < 3 && budget > 800);
-      if (!allowExpand || depth >= AI_LIMITS.MAX_DEPTH) {
-        node.truncatedChildren = topic.children.length;
-        truncated = true;
-      } else {
-        const out: CompactTopicNode[] = [];
-        for (let i = 0; i < topic.children.length; i++) {
-          const child = topic.children[i];
-          if (budget <= 200 && !ancestorIds.has(child.id)) {
-            node.truncatedChildren = (node.truncatedChildren ?? 0) + 1;
-            truncated = true;
-            continue;
-          }
-          out.push(pack(child, depth + 1, nextFocus));
-        }
-        if (out.length > 0) node.children = out;
-      }
+    if (topic.children.length) {
+      // Keep the main branch IDs available before spending the whole-map budget on descendants.
+      if (depth === 1 && bilateral && wholeMap) expandMainBranches.push(() => packChildren(topic, node, depth, inFocusBranch));
+      else packChildren(topic, node, depth, inFocusBranch);
     }
     return node;
   };
 
-  const outline = pack(sheet.rootTopic, 0, !activeTopicId || activeTopicId === sheet.rootTopic.id);
+  function packChildren(topic: MindmapTopic, node: CompactTopicNode, depth: number, inFocusBranch: boolean) {
+    const nextFocus = inFocusBranch || topic.id === activeTopicId;
+    const allowExpand = nextFocus || ancestorIds.has(topic.id) || (depth < 3 && budget > 800);
+    if (!allowExpand || depth >= AI_LIMITS.MAX_DEPTH) {
+      node.truncatedChildren = topic.children.length;
+      truncated = true;
+      return;
+    }
+    for (const child of topic.children) {
+      if (budget <= 200 && !ancestorIds.has(child.id)) {
+        node.truncatedChildren = (node.truncatedChildren ?? 0) + 1;
+        truncated = true;
+      } else {
+        (node.children ??= []).push(pack(child, depth + 1, nextFocus));
+      }
+    }
+  }
+
+  const outline = pack(sheet.rootTopic, 0, wholeMap);
+  for (const expand of expandMainBranches) expand();
   return {
     sheetId: sheet.id,
-    structure: sheet.structure,
+    structure,
+    direction: sheet.direction,
+    branchOrder: sheet.branchOrder,
     paletteId: sheet.theme?.paletteId ?? doc.theme.paletteId,
     activeTopicId,
     selectedTopicIds: selectedTopicIds.slice(0, 10),
     outline,
     truncated,
   };
+}
+
+function countBranchTopics(root: MindmapTopic): number {
+  const pending = [root];
+  let count = 0;
+  while (pending.length) {
+    const topic = pending.pop()!;
+    count++;
+    for (const child of topic.children) pending.push(child);
+  }
+  return count;
 }
 
 export function sanitizeAiPlan(raw: unknown): AiExecutionPlan | null {

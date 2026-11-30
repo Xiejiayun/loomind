@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { chromium, expect, webkit, type Page } from "@playwright/test";
+import { chromium, expect, webkit, type Locator, type Page } from "@playwright/test";
 import { strToU8, zipSync } from "fflate";
 import { createDocument, createSheet, createTopic, type MindmapDocument } from "@mindmap/core/model";
 import { nativeSheet } from "../../../packages/core/test/fixtures/xmind-appearance.js";
@@ -10,6 +10,17 @@ import { openFileDialog } from "./fixtures.js";
 const desktop = { ...cloudBrowser, isMobile: false, hasTouch: false, viewport: { width: 1280, height: 800 } };
 const workbookFixture = fileURLToPath(new URL("./fixtures/xmind-generator-image.xmind", import.meta.url));
 test.use(desktop);
+
+function readBranchSides(tree: Locator) {
+  return tree.getByRole("treeitem").evaluateAll(nodes => {
+    const root = nodes.find(node => node.getAttribute("aria-level") === "1")?.getBoundingClientRect();
+    if (!root || !root.width || !root.height) return null;
+    const branches = nodes.filter(node => node.getAttribute("aria-level") === "2").map(node => {
+      const { x, y } = node.getBoundingClientRect(); return { id: node.getAttribute("data-topic-id"), x, y };
+    }).sort((first, second) => first.y - second.y);
+    return { left: branches.filter(node => node.x < root.x).map(node => node.id), right: branches.filter(node => node.x > root.x).map(node => node.id) };
+  });
+}
 
 async function openSavedMap(page: Page, origin: string, subject: string, document: MindmapDocument) {
   const mapId = randomUUID();
@@ -97,15 +108,59 @@ test("renders native sheet styles and clockwise branches after import, save and 
     await expect(edges.first()).toBeVisible();
     const labels = sheet.rootTopic.children.attached.map((topic) => topic.id);
     const split = index ? 4 : 3;
-    await expect.poll(() => tree.getByRole("treeitem").evaluateAll((nodes) => {
-      const root = nodes.find((node) => node.getAttribute("aria-level") === "1")?.getBoundingClientRect();
-      if (!root || !root.width || !root.height) return null;
-      const positions = nodes.filter((node) => node.getAttribute("aria-level") === "2").map((node) => {
-        const { x, y } = node.getBoundingClientRect(); return { id: node.getAttribute("data-topic-id"), x, y };
-      }).sort((a, b) => a.y - b.y);
-      return [positions.filter((node) => node.x > root.x), positions.filter((node) => node.x < root.x)].map((side) => side.map((node) => node.id));
-    })).toEqual([labels.slice(0, split), labels.slice(split).reverse()]);
+    await expect.poll(() => readBranchSides(tree)).toEqual({ right: labels.slice(0, split), left: labels.slice(split).reverse() });
   }
+});
+
+test("AI chat applies an agreed left/right arrangement to an imported XMind workbook", async ({ context, cloud }) => {
+  test.setTimeout(60_000);
+  const page = await cloud.openPage(context, "branch-editor");
+  const { api } = await openSavedMap(page, cloud.origin, "branch-editor", createDocument());
+  const synced = page.getByRole("button", { name: "Synced", exact: true });
+  await expect(synced).toBeVisible();
+  const dialog = await openFileDialog(page, "Import");
+  const branches = Array.from({ length: 10 }, (_, index) => ({ id: `b${index + 1}`, title: `Main Topic ${index + 1}`,
+    children: { attached: [{ id: `leaf${index + 1}`, title: `Original child ${index + 1}` }] } }));
+  const workbook = [{ id: "imported", title: "Workbook", rootTopic: { id: "central", title: "Central Topic",
+    structureClass: "org.xmind.ui.map.unbalanced", extensions: [{ provider: "org.xmind.ui.map.unbalanced", content: [{ name: "right-number", content: "8" }] }],
+    children: { attached: branches } } }];
+  const imported = page.waitForResponse(response => response.url() === api && response.request().method() === "PUT" && response.request().postDataJSON().sheets?.[0]?.id === "imported");
+  page.once("dialog", confirmation => confirmation.accept());
+  await dialog.locator("input[type=file]").setInputFiles({ name: "branches.xmind", mimeType: "application/zip",
+    buffer: Buffer.from(zipSync({ "content.json": strToU8(JSON.stringify(workbook)) })) });
+  expect((await imported).status()).toBe(200);
+  const tree = page.getByRole("application").getByRole("tree", { name: "Workbook", exact: true });
+  const original = { left: ["b10", "b9"], right: branches.slice(0, 8).map(branch => branch.id) };
+  await expect.poll(() => readBranchSides(tree)).toEqual(original);
+
+  const requested = { left: ["b1", "b3", "b6", "b8", "b9"], right: ["b2", "b4", "b5", "b7", "b10"] };
+  const proposal = "建议左侧放 Main Topic 1、3、6、8、9，右侧放 2、4、5、7、10。";
+  await page.route("**/api/ai/stream", route => {
+    const apply = route.request().postDataJSON().prompt === "你帮我调整一下";
+    const ops = [{ kind: "arrangeRootBranches", targetTopicId: "central", ...requested }];
+    return route.fulfill({ contentType: "text/event-stream", body:
+      (apply ? `event: commands\ndata: ${JSON.stringify({ ops })}\n\n` : "") +
+      `event: done\ndata: ${JSON.stringify({ summary: apply ? "已调整左右分支" : proposal, appliedCount: apply ? 1 : 0 })}\n\n` });
+  });
+  const chat = page.getByRole("complementary", { name: "AI Chat Assistant" });
+  if (!await chat.isVisible()) await page.getByTitle("Toggle AI Chat Panel (⌘J)").click();
+  await chat.getByRole("textbox").fill("左右两边不均衡，按一级分支名字怎么排？");
+  await chat.getByRole("button", { name: "Send" }).click();
+  await expect(chat.getByText(proposal, { exact: true })).toBeVisible();
+  const request = page.waitForRequest("**/api/ai/stream");
+  const saved = page.waitForResponse(response => response.url() === api && response.request().method() === "PUT" && response.request().postDataJSON().sheets?.[0]?.rootTopic.children[0]?.id === "b2");
+  await chat.getByRole("textbox").fill("你帮我调整一下");
+  await chat.getByRole("button", { name: "Send" }).click();
+  const body = (await request).postDataJSON();
+  expect(body).toMatchObject({ intent: "chat", context: { direction: "bilateral", branchOrder: "clockwise" } });
+  expect(body.context.outline.children[9]).toMatchObject({ id: "b10", side: "left", subtreeSize: 2 });
+  expect(body.history).toContainEqual(expect.objectContaining({ role: "assistant", content: proposal }));
+  await expect.poll(() => readBranchSides(tree)).toEqual(requested);
+  expect((await saved).status()).toBe(200);
+  await page.reload();
+  await expect(synced).toBeVisible();
+  await expect.poll(() => readBranchSides(tree)).toEqual(requested);
+  await expect(tree.getByRole("treeitem", { level: 3 })).toHaveCount(10);
 });
 
 test("transfers both sheets, editable rich titles, equation source and identical image bytes to another browser", async ({ browserName, context, cloud }, testInfo) => {

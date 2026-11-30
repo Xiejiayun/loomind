@@ -31,7 +31,8 @@ export function isAllowedImageMimeType(
 }
 
 export interface CommandRejection {
-  code: "SUMMARY_RANGE_BROKEN" | "SUMMARY_CANNOT_DETACH" | "UNSUPPORTED_IMAGE_MIME";
+  code: "SUMMARY_RANGE_BROKEN" | "SUMMARY_CANNOT_DETACH" | "UNSUPPORTED_IMAGE_MIME"
+    | "BRANCH_LAYOUT_UNSUPPORTED" | "BRANCH_SET_MISMATCH" | "BRANCH_RANGE_BROKEN";
   message: string;
 }
 
@@ -368,6 +369,58 @@ function moveAcrossParentsWithSummaries(
   return null;
 }
 
+function arrangeRootBranches(
+  sheet: MindmapSheet, cmd: Extract<MindmapCommand, { type: "sheet/arrangeRootBranches" }>, dirty: Set<string>,
+): CommandRejection | undefined {
+  const root = sheet.rootTopic;
+  if ((root.structure ?? sheet.structure) !== "mindmap" || sheet.direction !== "bilateral") {
+    return { code: "BRANCH_LAYOUT_UNSUPPORTED", message: "只有双向思维导图支持按左右两侧排列一级分支。" };
+  }
+  const byId = new Map(root.children.map(child => [child.id, child]));
+  const ids = [...cmd.right, ...cmd.left];
+  if (root.id !== cmd.targetTopicId || !ids.length || ids.length !== root.children.length ||
+      new Set(ids).size !== ids.length || ids.some(id => !byId.has(id))) {
+    return { code: "BRANCH_SET_MISMATCH", message: "排序名单与当前一级分支不一致，未调整分支。请根据最新导图重试。" };
+  }
+
+  const left = new Set(cmd.left);
+  let leftIndex = 0, rightIndex = 0;
+  // XMind reads the left side bottom-up; native bilateral sheets keep their interleaved outline slots.
+  const ordered = sheet.branchOrder === "clockwise"
+    ? [...cmd.right, ...[...cmd.left].reverse()]
+    : root.children.map(child => left.has(child.id) ? cmd.left[leftIndex++] : cmd.right[rightIndex++]);
+  const positions = new Map(ordered.map((id, index) => [id, index]));
+  const ranges = [
+    ...sheet.summaries.filter(summary => summary.parentId === root.id),
+    ...sheet.boundaries.flatMap(({ target }) => target.kind === "range" && target.parentId === root.id ? [target] : []),
+  ];
+  const rangeError: CommandRejection = { code: "BRANCH_RANGE_BROKEN", message: "未调整分支：概要或外框覆盖的主题必须保持相邻。" };
+  for (const range of ranges) {
+    if (!Number.isInteger(range.startIndex) || !Number.isInteger(range.endIndex) || range.startIndex < 0 ||
+        range.endIndex >= ordered.length || range.startIndex > range.endIndex) return rangeError;
+    let first = ordered.length, last = -1;
+    for (let index = range.startIndex; index <= range.endIndex; index++) {
+      const position = positions.get(root.children[index].id)!;
+      first = Math.min(first, position);
+      last = Math.max(last, position);
+    }
+    if (last - first !== range.endIndex - range.startIndex) return rangeError;
+    range.startIndex = first;
+    range.endIndex = last;
+  }
+  ordered.forEach((id, index) => {
+    const child = byId.get(id)!;
+    const side = left.has(id) ? "left" : "right";
+    if (child.direction !== side || root.children[index].id !== id || child.manualOffset) {
+      child.direction = side;
+      delete child.manualOffset;
+      root.children[index] = child;
+      dirty.add(id);
+    }
+  });
+  if (dirty.size) dirty.add(root.id);
+}
+
 function gcUnreferencedAssets(doc: MindmapDocument): void {
   const assetKeys = Object.keys(doc.assets);
   if (assetKeys.length === 0) return;
@@ -438,6 +491,10 @@ export function applyMindmapCommand(doc: MindmapDocument, cmd: MindmapCommand): 
     if (!sheet) return;
 
     switch (cmd.type) {
+      case "sheet/arrangeRootBranches": {
+        rejected = arrangeRootBranches(sheet, cmd, dirtyTopicIds);
+        break;
+      }
       case "sheet/setLayout": {
         if (cmd.structure) sheet.structure = cmd.structure;
         if (cmd.direction) sheet.direction = cmd.direction;
