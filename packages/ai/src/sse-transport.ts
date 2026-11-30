@@ -41,6 +41,7 @@ export async function* parseSseStream(
   const reader = stream.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
+  let finished = false;
 
   const abortError = () => new AiClientError("ABORTED", "Request aborted");
 
@@ -53,12 +54,14 @@ export async function* parseSseStream(
     for (;;) {
       if (signal?.aborted) throw abortError();
       const { done, value } = await reader.read();
-      if (done) break;
+      if (signal?.aborted) throw abortError();
+      if (done) { finished = true; break; }
       buffer += decoder.decode(value, { stream: true });
       buffer = buffer.replace(/\r\n/g, "\n");
 
       let sepIndex: number;
       while ((sepIndex = buffer.indexOf("\n\n")) !== -1) {
+        if (signal?.aborted) throw abortError();
         const rawBlock = buffer.slice(0, sepIndex);
         buffer = buffer.slice(sepIndex + 2);
         const parsed = parseSseBlock(rawBlock);
@@ -81,6 +84,7 @@ export async function* parseSseStream(
     );
   } finally {
     signal?.removeEventListener("abort", onAbort);
+    if (!finished) void reader.cancel().catch(() => { /* Preserve the original interruption. */ });
     reader.releaseLock();
   }
 }

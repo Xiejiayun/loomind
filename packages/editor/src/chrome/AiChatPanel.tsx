@@ -296,7 +296,8 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
           aiRuntime?.tier === "free" &&
           Boolean(aiRuntime.onUpgradeToPro) &&
           isRateLimited;
-        if (aiRuntime?.onRefreshConfig && (isRateLimited || (err instanceof AiClientError && err.code === "UPSTREAM_ERROR"))) {
+        if (aiRuntime?.onRefreshConfig && (isRateLimited || (err instanceof AiClientError &&
+            ["UPSTREAM_ERROR", "UPSTREAM_TIMEOUT", "INVALID_OUTPUT"].includes(err.code)))) {
           aiRuntime.onRefreshConfig();
         }
         setMessages((prev) => {

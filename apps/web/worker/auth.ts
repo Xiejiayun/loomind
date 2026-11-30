@@ -88,7 +88,7 @@ async function verifyGoogle(env: Env, credential: string, nonce: string): Promis
   return { id: payload.sub, email: payload.email };
 }
 
-async function handle(request: Request, env: Env) {
+async function handle(request: Request, env: Env, ctx?: ExecutionContext) {
   const url = new URL(request.url);
   const path = url.pathname;
   if (path.startsWith("/api/public-maps/")) return readPublicMap(request, env, path.slice("/api/public-maps/".length));
@@ -135,7 +135,7 @@ async function handle(request: Request, env: Env) {
   }
   if (path === "/api/ai/config" || path === "/api/ai/stream") {
     const session = await readCookie(request, env, sessionCookie);
-    return handleAi(request, env, session?.sub, path);
+    return handleAi(request, env, session?.sub, path, ctx);
   }
   if (!["/api/auth/session", "/api/auth/challenge", "/api/auth/google", "/api/auth/logout"].includes(path)) {
     return json({ error: "接口不存在。" }, 404);
@@ -172,8 +172,8 @@ async function handle(request: Request, env: Env) {
 }
 
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
-    try { return await handle(request, env); } catch (err) {
+  async fetch(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
+    try { return await handle(request, env, ctx); } catch (err) {
       if (err instanceof HttpError) return json({ error: err.message }, err.status);
       console.error("Loomind API error", err instanceof Error ? err.name : "unknown");
       return json({ error: "服务暂不可用，请稍后重试。" }, 503);

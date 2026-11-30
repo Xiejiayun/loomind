@@ -1,6 +1,7 @@
 import { errors, jwtVerify, SignJWT } from "jose";
 import { HttpError, json, readJson, requireOrigin } from "./http.js";
 import { searchBeforeGeneration } from "./ai-search.js";
+import { AI_STREAM_LIMITS, AiGenerationError, outputLimitError } from "./ai-lifecycle.js";
 import {
   allowMock,
   hasRealFreeConfig,
@@ -290,6 +291,7 @@ export async function handleAi(
   env: Env,
   subject: string | undefined,
   path: string,
+  ctx?: Pick<ExecutionContext, "waitUntil">,
 ): Promise<Response> {
   if (path === "/api/ai/config") {
     if (request.method !== "GET") {
@@ -475,27 +477,37 @@ export async function handleAi(
   const encoder = new TextEncoder();
   const abortController = new AbortController();
   const signal = AbortSignal.any([request.signal, abortController.signal]);
+  let generation: Promise<void>;
 
   const stream = new ReadableStream<Uint8Array>({
     start(controller) {
       let closed = false;
-      const safeEnqueue = (chunk: string) => {
-        if (closed) return;
+      let completed = false;
+      let emittedBytes = 0;
+      const safeEnqueue = (chunk: string, bounded = false) => {
+        if (closed || signal.aborted) return false;
+        const bytes = encoder.encode(chunk);
+        if (bounded && emittedBytes + bytes.byteLength > AI_STREAM_LIMITS.emittedBytes) throw outputLimitError();
         try {
-          controller.enqueue(encoder.encode(chunk));
+          controller.enqueue(bytes);
+          emittedBytes += bytes.byteLength;
+          return true;
         } catch {
           closed = true;
+          abortController.abort();
+          return false;
         }
       };
       const emit = (event: string, data: unknown) => {
-        safeEnqueue(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+        signal.throwIfAborted();
+        if (safeEnqueue(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`, event !== "error") && event === "done") completed = true;
       };
 
       const heartbeat = setInterval(() => {
         safeEnqueue(": ping\n\n");
       }, 15_000);
 
-      void (async () => {
+      generation = (async () => {
         try {
           emit("meta", meta);
           emit("status", { stage: "connecting" });
@@ -508,16 +520,20 @@ export async function handleAi(
             await runProOpenAiStream(env, { ...req, searchResults }, emit, signal);
           } else {
             signal.throwIfAborted();
-            await runWorkersAiStream(env, req, emit);
+            await runWorkersAiStream(env, req, emit, signal);
           }
+          if (!completed) signal.throwIfAborted();
         } catch (err) {
-          // Refund quota if generation failed so users don't lose a trial on upstream errors
-          for (const b of consumedBuckets) {
+          // One failure path owns the reservation, including cancellation before completion.
+          for (const b of completed ? [] : consumedBuckets) {
             await refundQuota(env, b.bucketKey, b.dayKey, b.tier);
           }
           if (!signal.aborted) {
-            const msg = err instanceof Error ? err.message : "AI 服务生成失败，请稍后重试。";
-            emit("error", { code: "UPSTREAM_ERROR", message: msg });
+            const code = err instanceof AiGenerationError ? err.code : "UPSTREAM_ERROR";
+            const msg = code === "INVALID_OUTPUT"
+              ? req.locale === "en" ? "The model response was invalid or too large. Please narrow the request and retry." : "模型输出无效或过大，请缩小问题后重试。"
+              : err instanceof Error ? err.message : "AI 服务生成失败，请稍后重试。";
+            emit("error", { code, message: msg });
           }
         } finally {
           clearInterval(heartbeat);
@@ -531,9 +547,11 @@ export async function handleAi(
           }
         }
       })();
+      ctx?.waitUntil(generation);
     },
     cancel() {
       abortController.abort();
+      return generation;
     },
   });
 

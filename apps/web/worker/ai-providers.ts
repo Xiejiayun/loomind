@@ -1,6 +1,7 @@
 import { AI_CONTENT_POLICY } from "@mindmap/core/ai-content-policy";
 import type { SearchSource } from "./ai-search.js";
 import { readSseFrames } from "./sse.js";
+import { abortable, AI_STREAM_LIMITS, AiGenerationError, cancelAiBody, createTextBudget, readAiText, withinAiDeadline, type AiGenerationLifetime } from "./ai-lifecycle.js";
 
 export type WorkerAiTier = "free" | "pro";
 export type WorkerAiIntent =
@@ -286,8 +287,10 @@ async function consumeTextTokenStream(
   tokens: AsyncIterable<string>,
   req: WorkerAiRequest,
   emit: StreamEmit,
+  lifetime: AiGenerationLifetime,
 ): Promise<void> {
   let accumulated = "";
+  const checkTextBudget = createTextBudget();
   let lastPatchAt = 0;
   let lastPatchJson = "";
   let lastPlanAt = 0;
@@ -297,7 +300,10 @@ async function consumeTextTokenStream(
   emit("status", { stage: "streaming" });
 
   for await (const delta of tokens) {
+    lifetime.signal.throwIfAborted();
     if (!delta) continue;
+    lifetime.onText(delta);
+    checkTextBudget(delta);
     accumulated += delta;
 
     const now = Date.now();
@@ -328,9 +334,10 @@ async function consumeTextTokenStream(
     }
   }
 
+  lifetime.signal.throwIfAborted();
   const finalObj = parsePartialJsonLoose(accumulated) as Record<string, unknown> | null;
   if (!finalObj || typeof finalObj !== "object") {
-    throw new Error(req.locale === "en" ? "Model returned invalid structured JSON." : "模型未返回有效的导图 JSON 结构。");
+    throw new AiGenerationError("INVALID_OUTPUT", req.locale === "en" ? "Model returned invalid structured JSON." : "模型未返回有效的导图 JSON 结构。");
   }
 
   const finalPlan = sanitizeWorkerPlan(finalObj.plan);
@@ -342,7 +349,7 @@ async function consumeTextTokenStream(
   if (req.intent === "generate_map") {
     const rootTitle = (finalObj.root as { title?: unknown } | null)?.title;
     if (typeof rootTitle !== "string" || !rootTitle.trim()) {
-      throw new Error(req.locale === "en" ? "Generated map is missing a root topic." : "生成结果缺少中心主题结构。");
+      throw new AiGenerationError("INVALID_OUTPUT", req.locale === "en" ? "Generated map is missing a root topic." : "生成结果缺少中心主题结构。");
     }
     const serialized = JSON.stringify(finalObj);
     if (serialized !== lastPatchJson) {
@@ -357,7 +364,7 @@ async function consumeTextTokenStream(
 
   const message = (typeof finalObj.message === "string" ? finalObj.message.trim() : "") || modelSummary;
   if (req.intent === "chat" && (!Array.isArray(finalObj.ops) || finalObj.root || (!finalObj.ops.length && !message))) {
-    throw new Error(req.locale === "en" ? "Expected edits or an answer about the current map." : "预期返回对当前导图的修改或回答。");
+    throw new AiGenerationError("INVALID_OUTPUT", req.locale === "en" ? "Expected edits or an answer about the current map." : "预期返回对当前导图的修改或回答。");
   }
   const ops = Array.isArray(finalObj.ops) ? finalObj.ops : [];
   if (ops.length > 0) {
@@ -370,8 +377,10 @@ async function consumeTextTokenStream(
 async function* iterateSseTextDeltas(
   body: ReadableStream<Uint8Array>,
   extractor: (eventName: string, payload: unknown) => string | null,
+  signal: AbortSignal,
 ): AsyncGenerator<string> {
-  for await (const frame of readSseFrames(body)) {
+  for await (const frame of readSseFrames(body, signal)) {
+    signal.throwIfAborted();
     const raw = frame.data.trim();
     if (!raw || raw === "[DONE]") continue;
     let payload: unknown;
@@ -386,6 +395,16 @@ export async function runWorkersAiStream(
   env: Env,
   req: WorkerAiRequest,
   emit: StreamEmit,
+  signal: AbortSignal = new AbortController().signal,
+): Promise<void> {
+  return withinAiDeadline(signal, req.locale, (lifetime) => runWorkersAiWithLifetime(env, req, emit, lifetime));
+}
+
+async function runWorkersAiWithLifetime(
+  env: Env,
+  req: WorkerAiRequest,
+  emit: StreamEmit,
+  lifetime: AiGenerationLifetime,
 ): Promise<void> {
   if (!env.AI) throw new Error("Workers AI binding unavailable");
   const model = resolveFreeModel(env);
@@ -395,11 +414,13 @@ export async function runWorkersAiStream(
   ];
 
   emit("status", { stage: "thinking" });
-  const result = await (env.AI.run as (m: string, input: Record<string, unknown>) => Promise<unknown>)(model, {
+  const result = await abortable((env.AI.run as (m: string, input: Record<string, unknown>, options: AiOptions) => Promise<unknown>)(model, {
     messages,
     stream: true,
     max_tokens: 1800,
     temperature: 0.4,
+  }, { signal: lifetime.signal }), lifetime.signal, (late) => {
+    if (late instanceof ReadableStream) cancelAiBody(late, lifetime.signal.reason);
   });
 
   if (result instanceof ReadableStream) {
@@ -411,8 +432,8 @@ export async function runWorkersAiStream(
         if (typeof choices?.[0]?.delta?.content === "string") return choices[0].delta.content;
       }
       return null;
-    });
-    await consumeTextTokenStream(tokens, req, emit);
+    }, lifetime.signal);
+    await consumeTextTokenStream(tokens, req, emit, lifetime);
     return;
   }
 
@@ -426,7 +447,7 @@ export async function runWorkersAiStream(
   async function* singleChunk() {
     if (text) yield text;
   }
-  await consumeTextTokenStream(singleChunk(), req, emit);
+  await consumeTextTokenStream(singleChunk(), req, emit, lifetime);
 }
 
 export async function runProOpenAiStream(
@@ -435,6 +456,16 @@ export async function runProOpenAiStream(
   emit: StreamEmit,
   signal: AbortSignal,
 ): Promise<void> {
+  return withinAiDeadline(signal, req.locale, (lifetime) => runProAiWithLifetime(env, req, emit, lifetime));
+}
+
+async function runProAiWithLifetime(
+  env: Env,
+  req: GroundedAiRequest,
+  emit: StreamEmit,
+  lifetime: AiGenerationLifetime,
+): Promise<void> {
+  const { signal } = lifetime;
   const baseUrl = env.PRO_LLM_BASE_URL!.trim().replace(/\/+$/, "");
   const apiKey = env.PRO_LLM_API_KEY!.trim();
   const model = resolveProModel(env);
@@ -451,7 +482,7 @@ export async function runProOpenAiStream(
   emit("status", { stage: "thinking" });
 
   const callResponses = () =>
-    fetch(`${baseUrl}/responses`, {
+    abortable(fetch(`${baseUrl}/responses`, {
       method: "POST",
       headers,
       signal,
@@ -461,10 +492,10 @@ export async function runProOpenAiStream(
         input: userPrompt,
         stream: true,
       }),
-    });
+    }), signal, (late) => cancelAiBody(late.body, signal.reason));
 
   const callChat = () =>
-    fetch(`${baseUrl}/chat/completions`, {
+    abortable(fetch(`${baseUrl}/chat/completions`, {
       method: "POST",
       headers,
       signal,
@@ -477,13 +508,13 @@ export async function runProOpenAiStream(
         stream: true,
         temperature: 0.4,
       }),
-    });
+    }), signal, (late) => cancelAiBody(late.body, signal.reason));
 
   let useResponses = mode !== "chat";
   let upstream = useResponses ? await callResponses() : await callChat();
 
   if (mode === "auto" && !upstream.ok && (upstream.status === 400 || upstream.status === 404)) {
-    const errPreview = await upstream.text().catch(() => "");
+    const errPreview = await readAiText(upstream, signal, AI_STREAM_LIMITS.errorBytes);
     if (
       upstream.status === 404 ||
       /unsupported_api_for_model|not accessible via|unknown url|responses/i.test(errPreview)
@@ -496,7 +527,7 @@ export async function runProOpenAiStream(
   }
 
   if (!upstream.ok) {
-    const errText = await upstream.text().catch(() => "");
+    const errText = await readAiText(upstream, signal, AI_STREAM_LIMITS.errorBytes);
     throw new Error(`Pro LLM HTTP ${upstream.status}${errText ? `: ${errText.slice(0, 180)}` : ""}`);
   }
 
@@ -513,13 +544,16 @@ export async function runProOpenAiStream(
       }
       const choices = obj.choices as Array<{ delta?: { content?: string } }> | undefined;
       return typeof choices?.[0]?.delta?.content === "string" ? choices[0].delta.content : null;
-    });
-    await consumeTextTokenStream(tokens, req, emit);
+    }, signal);
+    await consumeTextTokenStream(tokens, req, emit, lifetime);
     return;
   }
 
   // Fallback for non-SSE JSON response
-  const data = (await upstream.json().catch(() => null)) as Record<string, unknown> | null;
+  const raw = await readAiText(upstream, signal, AI_STREAM_LIMITS.responseBytes);
+  let data: Record<string, unknown> | null;
+  try { data = JSON.parse(raw) as Record<string, unknown> | null; }
+  catch { throw new AiGenerationError("INVALID_OUTPUT", "Model returned an invalid JSON response."); }
   let fullText = "";
   if (data) {
     if (typeof data.output_text === "string") {
@@ -538,10 +572,14 @@ export async function runProOpenAiStream(
   async function* singleChunk() {
     if (fullText) yield fullText;
   }
-  await consumeTextTokenStream(singleChunk(), req, emit);
+  await consumeTextTokenStream(singleChunk(), req, emit, lifetime);
 }
 
-const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
+async function delay(ms: number, signal: AbortSignal) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try { await abortable(new Promise<void>((resolve) => { timer = setTimeout(resolve, ms); }), signal); }
+  finally { if (timer !== undefined) clearTimeout(timer); }
+}
 
 export async function runMockAiStream(
   req: WorkerAiRequest,
@@ -656,19 +694,19 @@ export async function runMockAiStream(
         : "按「目标定义 → 模块拆解 → 执行路线 → 风险指标」四个维度逐层展开并流式写入画布。",
       steps: branches.map((b) => (isEn ? `Build branch "${b.title}"` : `展开分支「${b.title}」`)),
     });
-    await delay(40);
+    await delay(40, signal);
 
     for (const branch of branches) {
-      if (signal.aborted) return;
+      signal.throwIfAborted();
       const bNode = { title: branch.title, labels: branch.labels, children: [] as unknown[] };
       progressive.root.children.push(bNode);
       emit("map_patch", { partial: structuredClone(progressive) });
-      await delay(55);
+      await delay(55, signal);
       for (const leaf of branch.children) {
-        if (signal.aborted) return;
+        signal.throwIfAborted();
         bNode.children.push(leaf);
         emit("map_patch", { partial: structuredClone(progressive) });
-        await delay(40);
+        await delay(40, signal);
       }
     }
 
@@ -802,8 +840,8 @@ export async function runMockAiStream(
       : ["分析目标节点上下文", "生成结构化画布指令", "写入画布并汇总结果"],
   });
 
-  await delay(80);
-  if (signal.aborted) return;
+  await delay(80, signal);
+  signal.throwIfAborted();
   emit("commands", { ops });
   emit("message_delta", { delta: message });
   emit("done", { summary: message, appliedCount: ops.length });

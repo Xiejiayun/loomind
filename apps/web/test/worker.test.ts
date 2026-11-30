@@ -852,7 +852,7 @@ describe("dual-tier AI API (free Workers AI + logged-in Pro LLM)", () => {
     }), { ...env, AI: { run } as unknown as Ai, AI_ALLOW_MOCK: "false" });
 
     const stream = await response.text();
-    expect(run).toHaveBeenCalledWith(model, expect.objectContaining({ stream: true }));
+    expect(run).toHaveBeenCalledWith(model, expect.objectContaining({ stream: true }), { signal: expect.any(AbortSignal) });
     expect(stream).toContain(`event: commands\ndata: ${JSON.stringify({ ops })}`);
     expect(stream).toContain("event: done");
 
