@@ -1,5 +1,6 @@
 import { AI_CONTENT_POLICY } from "@mindmap/core/ai-content-policy";
 import type { SearchSource } from "./ai-search.js";
+import { readSseFrames } from "./sse.js";
 
 export type WorkerAiTier = "free" | "pro";
 export type WorkerAiIntent =
@@ -370,39 +371,14 @@ async function* iterateSseTextDeltas(
   body: ReadableStream<Uint8Array>,
   extractor: (eventName: string, payload: unknown) => string | null,
 ): AsyncGenerator<string> {
-  const reader = body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = "";
-
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
-      let sep: number;
-      while ((sep = buffer.indexOf("\n\n")) !== -1) {
-        const block = buffer.slice(0, sep);
-        buffer = buffer.slice(sep + 2);
-        let eventName = "";
-        const dataLines: string[] = [];
-        for (const line of block.split("\n")) {
-          if (!line || line.startsWith(":")) continue;
-          if (line.startsWith("event:")) eventName = line.slice(6).trim();
-          else if (line.startsWith("data:")) dataLines.push(line.slice(5).trimStart());
-        }
-        const raw = dataLines.join("\n").trim();
-        if (!raw || raw === "[DONE]") continue;
-        try {
-          const parsed = JSON.parse(raw);
-          const text = extractor(eventName, parsed);
-          if (text) yield text;
-        } catch {
-          // ignore malformed non-JSON SSE keepalive frames
-        }
-      }
-    }
-  } finally {
-    reader.releaseLock();
+  for await (const frame of readSseFrames(body)) {
+    const raw = frame.data.trim();
+    if (!raw || raw === "[DONE]") continue;
+    let payload: unknown;
+    try { payload = JSON.parse(raw); }
+    catch { continue; } // Some providers emit non-JSON keepalive data.
+    const text = extractor(frame.event, payload);
+    if (text) yield text;
   }
 }
 
