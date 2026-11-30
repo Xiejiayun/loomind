@@ -1,50 +1,63 @@
 import { useEffect, useState } from "react";
-import type { MindmapDocument } from "@mindmap/core/model";
 import { CloudError, readViewSnapshot } from "./drafts/cloud.js";
 import { recoverLegacyBranches } from "./drafts/legacy-branches.js";
 import type { LocalDraft, MindmapSummary } from "./drafts/shared.js";
 import { MapThumbnail } from "./MapThumbnail.js";
 import { loadMapState, putSyncedCas, selectMapDraft, type LoadedMapState } from "./persistence.js";
+import { thumbnailKey } from "./thumbnail-cache.js";
 import type { UiTheme } from "./ui.js";
 
-function localPreview(state: LoadedMapState): LocalDraft | null {
+interface PreviewDocument { draft: LocalDraft; cacheKey: string }
+
+function localPreview(owner: string, id: string, state: LoadedMapState): PreviewDocument | null {
   const selected = selectMapDraft(state);
   if (!selected) return null;
-  const { draft, history } = selected;
-  return draft.dirty && !history ? { ...draft, document: recoverLegacyBranches(draft.document) } : draft;
+  const { draft, history, source } = selected;
+  // Use the stored generation/fingerprint, including the legacy receipt when applicable.
+  // A synced revision identifies immutable content without hashing the document again.
+  const version = draft.document === state.synced?.document
+    ? ["synced", draft.revision]
+    : ["local", source?.sourceKey, source?.sourceFingerprint, Boolean(history)];
+  return { draft: draft.dirty && !history ? { ...draft, document: recoverLegacyBranches(draft.document) } : draft,
+    cacheKey: thumbnailKey(owner, id, version) };
 }
 
 export function RecentMapThumbnail({ owner, map, appearance }: { owner: string; map: MindmapSummary; appearance: UiTheme }) {
   const { id, updatedAt, localOnly, access, workspaceId } = map;
-  const [doc, setDoc] = useState<MindmapDocument | null>();
+  const scope = JSON.stringify([owner, id, updatedAt, localOnly, access, workspaceId]);
+  const [state, setState] = useState<{ scope: string; preview: PreviewDocument | null }>();
+  const preview = state?.scope === scope ? state.preview : undefined;
 
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
-    setDoc(undefined);
+    setState(undefined);
+    const show = (preview: PreviewDocument | null) => setState({ scope, preview });
     void (async () => {
-      const local = await loadMapState(owner, id).then(localPreview).catch(() => null);
+      const local = await loadMapState(owner, id).then((state) => localPreview(owner, id, state)).catch(() => null);
       if (signal.aborted) return;
-      const pending = local?.dirty && access !== "viewer" ? local.document : null;
+      const pending = local?.draft.dirty && access !== "viewer" ? local : null;
       if (access === "owner" && (localOnly || pending)) {
-        setDoc(local?.document ?? null);
+        show(local);
         return;
       }
-      const cached = local?.dirty ? null : local;
-      if (access === "owner" && cached) setDoc(cached.document);
+      const cached = local?.draft.dirty ? null : local;
+      if (access === "owner" && cached) show(cached);
       try {
-        const remote = await readViewSnapshot(id, { owner }, cached?.revision ?? 0, signal);
+        const remote = await readViewSnapshot(id, { owner }, cached?.draft.revision ?? 0, signal);
         if (signal.aborted) return;
-        if (!remote) { setDoc(pending ?? cached?.document ?? null); return; }
+        if (!remote) { show(pending ?? cached ?? null); return; }
         const { current } = await putSyncedCas(owner, id, { ...remote, workspaceId, access }).catch(() => ({ current: remote }));
-        if (!signal.aborted) setDoc(pending ?? current.document);
+        if (!signal.aborted) show(pending ?? { draft: { ...current, dirty: false },
+          cacheKey: thumbnailKey(owner, id, ["synced", current.revision]) });
       } catch (reason) {
         const denied = reason instanceof CloudError && [401, 403, 404].includes(reason.status);
-        if (!signal.aborted) setDoc(access === "owner" && !denied && cached ? cached.document : null);
+        if (!signal.aborted) show(access === "owner" && !denied && cached ? cached : null);
       }
     })();
     return () => controller.abort();
-  }, [owner, id, updatedAt, localOnly, access, workspaceId]);
+  }, [owner, id, updatedAt, localOnly, access, workspaceId, scope]);
 
-  return <MapThumbnail doc={doc} appearance={appearance} />;
+  return <MapThumbnail doc={preview === undefined ? undefined : preview?.draft.document ?? null}
+    cacheKey={preview?.cacheKey} appearance={appearance} />;
 }

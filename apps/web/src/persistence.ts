@@ -238,6 +238,37 @@ function openDb(): Promise<IDBDatabase> {
   }).catch((error) => { connection = undefined; throw error; });
 }
 
+function prefixRange(prefix: string): IDBKeyRange {
+  return IDBKeyRange.bound(prefix, prefix + "\uffff");
+}
+
+async function readEntries(db: IDBDatabase, keys: string[], prefixes: string[]): Promise<Array<{ key: string; value: unknown }>> {
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_NAME, "readonly");
+    const store = tx.objectStore(STORE_NAME);
+    const items: Array<{ key: string; value: unknown }> = [];
+    // Enqueue every query in the same transaction so documents and recovery receipts agree.
+    for (const key of keys) {
+      // An exact getAll distinguishes a missing key from an invalid stored undefined value.
+      const request = store.getAll(key, 1);
+      request.onsuccess = () => {
+        if (request.result.length) items.push({ key, value: request.result[0] });
+      };
+    }
+    for (const prefix of prefixes) {
+      const request = store.openCursor(prefixRange(prefix));
+      request.onsuccess = () => {
+        const cursor = request.result;
+        if (!cursor) return;
+        items.push({ key: String(cursor.key), value: cursor.value });
+        cursor.continue();
+      };
+    }
+    tx.oncomplete = () => resolve(items);
+    tx.onabort = () => reject(tx.error ?? new Error("读取本机导图失败。"));
+  });
+}
+
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
@@ -345,32 +376,18 @@ export async function loadMapState(owner: string, mapId: string): Promise<Loaded
   const corruptPref = v2CorruptPrefix(owner, mapId);
   const legacyK = legacyDocumentKey(owner, mapId);
 
-  const rawEntries: Array<{ key: string; value: unknown }> = await new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE_NAME, "readonly");
-    const store = tx.objectStore(STORE_NAME);
-    const items: Array<{ key: string; value: unknown }> = [];
-    const req = store.openCursor();
-    req.onsuccess = () => {
-      const cursor = req.result;
-      if (!cursor) { resolve(items); return; }
-      const key = String(cursor.key);
-      if (
-        key === syncedK ||
-        key === legacyK ||
-        key.startsWith(draftPref) ||
-        key.startsWith(corruptPref) ||
-        key.startsWith(`v2:migrated:${enc(owner)}:`)
-      ) {
-        items.push({ key, value: cursor.value });
-      }
-      cursor.continue();
-    };
-    req.onerror = () => reject(req.error);
-  });
+  const migratedPref = `v2:migrated:${enc(owner)}:`;
+  const rawEntries = await readEntries(db, [syncedK, legacyK], [
+    draftPref, corruptPref,
+    `${migratedPref}${enc(syncedK)}:`,
+    `${migratedPref}${enc(legacyK)}:`,
+    // The source key is encoded again inside a receipt; include all writers of this map.
+    `${migratedPref}${enc(draftPref)}`,
+  ]);
 
   const migratedKeys = new Set<string>();
   for (const entry of rawEntries) {
-    if (entry.key.startsWith(`v2:migrated:${enc(owner)}:`) && isObject(entry.value) && entry.value.schema === 2 && entry.value.kind === "migrated") {
+    if (entry.key.startsWith(migratedPref) && isObject(entry.value) && entry.value.schema === 2 && entry.value.kind === "migrated") {
       migratedKeys.add(entry.key);
     }
   }
@@ -656,7 +673,7 @@ export async function removeCleanSyncedCas(owner: string, mapId: string): Promis
     const tx = db.transaction(STORE_NAME, "readwrite");
     const store = tx.objectStore(STORE_NAME);
     let hasPending = false;
-    const req = store.openCursor(IDBKeyRange.bound(dPref, dPref + "\uffff"));
+    const req = store.openCursor(prefixRange(dPref));
     req.onsuccess = () => {
       const cursor = req.result;
       if (!cursor) {
@@ -757,79 +774,83 @@ export async function listLocalMaps(owner: string): Promise<MindmapSummary[]> {
   const legacyPref = `google:${owner}:`;
 
   return new Promise((resolve, reject) => {
-    const store = db.transaction(STORE_NAME, "readonly").objectStore(STORE_NAME);
+    const tx = db.transaction(STORE_NAME, "readonly");
+    const store = tx.objectStore(STORE_NAME);
     const byId = new Map<string, MindmapSummary>();
     const migratedKeys = new Set<string>();
     const draftCandidates: { key: string; updatedAt: number; summary: MindmapSummary }[] = [];
     const legacyCandidates: Array<{ key: string; id: string; value: unknown }> = [];
 
-    const request = store.openCursor();
-    request.onsuccess = () => {
-      const cursor = request.result;
-      if (!cursor) {
-        for (const draft of draftCandidates.sort((first, second) => first.updatedAt - second.updatedAt)) {
-          if (!migratedKeys.has(draft.key)) byId.set(draft.summary.id, draft.summary);
-        }
-        for (const item of legacyCandidates) {
-          const fp = fingerprintRaw(item.value);
-          if (migratedKeys.has(v2MigratedKey(owner, item.key, fp))) continue;
-          if (byId.has(item.id)) continue;
-          const val = item.value as Record<string, unknown> | null;
-          if (val && (!val.access || val.access === "owner")) {
-            const parsed = MindmapDocumentSchema.safeParse(val.document);
-            if (parsed.success) {
-              byId.set(item.id, {
-                id: item.id,
-                title: mapTitle(parsed.data),
-                updatedAt: "",
-                workspaceId: typeof val.workspaceId === "string" ? val.workspaceId : null,
-                access: "owner",
-                hasPendingDraft: Boolean(val.dirty),
-              });
-            }
-          }
-        }
-        resolve(Array.from(byId.values()));
-        return;
+    tx.oncomplete = () => {
+      for (const draft of draftCandidates.sort((first, second) => first.updatedAt - second.updatedAt)) {
+        if (!migratedKeys.has(draft.key)) byId.set(draft.summary.id, draft.summary);
       }
-
-      const key = String(cursor.key);
-      if (key.startsWith(migratedPref)) {
-        if (cursor.value?.kind === "migrated" && cursor.value.schema === 2) migratedKeys.add(key);
-      } else if (key.startsWith(syncedPref)) {
-        const id = decodeURIComponent(key.slice(syncedPref.length));
-        if (MAP_ID.test(id)) {
-          const rec = parseV2Synced(cursor.value, owner, id);
-          if (rec && (!rec.access || rec.access === "owner")) {
-            byId.set(id, { id, title: mapTitle(rec.document), updatedAt: "", workspaceId: rec.workspaceId ?? null,
-              access: "owner", hasPendingDraft: false });
+      for (const item of legacyCandidates) {
+        const fp = fingerprintRaw(item.value);
+        if (migratedKeys.has(v2MigratedKey(owner, item.key, fp))) continue;
+        if (byId.has(item.id)) continue;
+        const val = item.value as Record<string, unknown> | null;
+        if (val && (!val.access || val.access === "owner")) {
+          const parsed = MindmapDocumentSchema.safeParse(val.document);
+          if (parsed.success) {
+            byId.set(item.id, {
+              id: item.id,
+              title: mapTitle(parsed.data),
+              updatedAt: "",
+              workspaceId: typeof val.workspaceId === "string" ? val.workspaceId : null,
+              access: "owner",
+              hasPendingDraft: Boolean(val.dirty),
+            });
           }
-        }
-      } else if (key.startsWith(draftPref)) {
-        const rest = key.slice(draftPref.length);
-        const sep = rest.indexOf(":");
-        if (sep > 0) {
-          const id = decodeURIComponent(rest.slice(0, sep));
-          if (MAP_ID.test(id)) {
-            const rec = parseV2Draft(cursor.value, owner, id);
-            if (rec && (!rec.access || rec.access === "owner")) {
-              draftCandidates.push({ key: draftMigrationKey(rec), updatedAt: rec.updatedAt, summary: {
-                id, title: mapTitle(rec.document), updatedAt: "", workspaceId: rec.workspaceId ?? null,
-                access: "owner", hasPendingDraft: true,
-              } });
-            }
-          }
-        }
-      } else if (key.startsWith(legacyPref)) {
-        const id = key.slice(legacyPref.length);
-        if (MAP_ID.test(id)) {
-          legacyCandidates.push({ key, id, value: cursor.value });
         }
       }
-
-      cursor.continue();
+      resolve(Array.from(byId.values()));
     };
-    request.onerror = () => reject(request.error);
+    tx.onabort = () => reject(tx.error ?? new Error("读取本机导图列表失败。"));
+
+    for (const prefix of [syncedPref, draftPref, migratedPref, legacyPref]) {
+      const request = store.openCursor(prefixRange(prefix));
+      request.onsuccess = () => {
+        const cursor = request.result;
+        if (!cursor) return;
+
+        const key = String(cursor.key);
+        if (key.startsWith(migratedPref)) {
+          if (cursor.value?.kind === "migrated" && cursor.value.schema === 2) migratedKeys.add(key);
+        } else if (key.startsWith(syncedPref)) {
+          const id = decodeURIComponent(key.slice(syncedPref.length));
+          if (MAP_ID.test(id)) {
+            const rec = parseV2Synced(cursor.value, owner, id);
+            if (rec && (!rec.access || rec.access === "owner")) {
+              byId.set(id, { id, title: mapTitle(rec.document), updatedAt: "", workspaceId: rec.workspaceId ?? null,
+                access: "owner", hasPendingDraft: false });
+            }
+          }
+        } else if (key.startsWith(draftPref)) {
+          const rest = key.slice(draftPref.length);
+          const sep = rest.indexOf(":");
+          if (sep > 0) {
+            const id = decodeURIComponent(rest.slice(0, sep));
+            if (MAP_ID.test(id)) {
+              const rec = parseV2Draft(cursor.value, owner, id);
+              if (rec && (!rec.access || rec.access === "owner")) {
+                draftCandidates.push({ key: draftMigrationKey(rec), updatedAt: rec.updatedAt, summary: {
+                  id, title: mapTitle(rec.document), updatedAt: "", workspaceId: rec.workspaceId ?? null,
+                  access: "owner", hasPendingDraft: true,
+                } });
+              }
+            }
+          }
+        } else if (key.startsWith(legacyPref)) {
+          const id = key.slice(legacyPref.length);
+          if (MAP_ID.test(id)) {
+            legacyCandidates.push({ key, id, value: cursor.value });
+          }
+        }
+
+        cursor.continue();
+      };
+    }
   });
 }
 
@@ -844,14 +865,15 @@ export async function deleteLocal(owner: string, id: string): Promise<void> {
     const store = tx.objectStore(STORE_NAME);
     store.delete(sKey);
     store.delete(legacyK);
-    const req = store.openCursor();
-    req.onsuccess = () => {
-      const cursor = req.result;
-      if (!cursor) return;
-      const key = String(cursor.key);
-      if (key.startsWith(dPref) || key.startsWith(receiptPref)) store.delete(cursor.key);
-      cursor.continue();
-    };
+    for (const prefix of [dPref, receiptPref]) {
+      const req = store.openCursor(prefixRange(prefix));
+      req.onsuccess = () => {
+        const cursor = req.result;
+        if (!cursor) return;
+        cursor.delete();
+        cursor.continue();
+      };
+    }
     tx.oncomplete = () => resolve();
     tx.onabort = () => reject(tx.error ?? new Error("本机导图删除失败。"));
   });

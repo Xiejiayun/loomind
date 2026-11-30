@@ -7,9 +7,11 @@ import {
   confirmUploadCas,
   createLocalMap,
   DB_NAME,
+  deleteLocal,
   discardCorruptRecord,
   discardDraftCas,
   fingerprintDocument,
+  legacyDocumentKey,
   listLocalMaps,
   loadLocal,
   loadMapState,
@@ -20,6 +22,8 @@ import {
   saveLocal,
   STORE_NAME,
   v2DraftKey,
+  v2CorruptKey,
+  v2MigratedKey,
   v2SyncedKey,
 } from "../src/persistence.js";
 import { CloudError } from "../src/drafts/cloud.js";
@@ -252,6 +256,99 @@ function createV2CloudHarness(initialRev = 1, initialDoc: MindmapDocument | null
 describe("T1 v2 draft isolation, CAS, causal watermark, remote-unavailable, and rollback recovery", () => {
   beforeEach(async () => {
     await clearDb();
+  });
+
+  it.each([10, 100, 500])("reads only the selected map among %i unrelated cached maps, including encoded recovery receipts", async (count) => {
+    const owner = "alice:词%", mapId = crypto.randomUUID(), writer = "writer:词%";
+    const document = documentWith("pending");
+    await putSyncedCas(owner, mapId, { revision: 4, document });
+    const old = (await putDraftCas(owner, mapId, writer, { localGen: 1, ackedGen: 0, baseRevision: 4, document })).record!;
+    await putDraftCas(owner, mapId, "resumed", { localGen: 2, ackedGen: 0, baseRevision: 4, document,
+      recoveredFrom: { sourceKey: v2DraftKey(owner, mapId, writer), sourceFingerprint: `1:${old.fingerprint}` } });
+    const badKey = v2DraftKey(owner, mapId, "bad");
+    await rawPut(badKey, undefined);
+    expect((await loadMapState(owner, mapId)).corrupts).toHaveLength(1);
+    const db = await new Promise<IDBDatabase>((resolve) => { const req = indexedDB.open(DB_NAME); req.onsuccess = () => resolve(req.result); });
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, "readwrite"), store = tx.objectStore(STORE_NAME);
+      for (let i = 0; i < count; i++) {
+        const unrelated = crypto.randomUUID();
+        for (const account of [owner, owner + "-other"]) {
+          const source = v2DraftKey(account, unrelated, writer);
+          for (const key of [v2SyncedKey(account, unrelated), source, legacyDocumentKey(account, unrelated),
+            v2CorruptKey(account, unrelated, source, "invalid"), v2MigratedKey(account, source, "invalid")]) store.put({}, key);
+        }
+      }
+      tx.oncomplete = () => resolve(); tx.onabort = () => reject(tx.error);
+    });
+    db.close();
+    const visited: string[] = [];
+    const advance = IDBCursor.prototype.continue;
+    const spy = vi.spyOn(IDBCursor.prototype, "continue").mockImplementation(function(this: IDBCursor, key?: IDBValidKey) {
+      visited.push(String(this.key)); advance.call(this, key);
+    });
+    try {
+      const state = await loadMapState(owner, mapId);
+      expect(state.synced?.revision).toBe(4);
+      expect(state.drafts.map((draft) => draft.writerId)).toEqual(["resumed"]);
+      expect(state.corrupts).toHaveLength(1);
+      // Three draft records, two receipts and one quarantined record; exact synced/legacy gets visit no cursor.
+      expect(visited).toHaveLength(6);
+      expect(visited.every((key) => key.includes(mapId))).toBe(true);
+    } finally { spy.mockRestore(); }
+    await putDraftCas(owner, mapId, writer, { localGen: 2, ackedGen: 0, baseRevision: 4, document });
+    expect((await loadMapState(owner, mapId)).drafts.map((draft) => draft.writerId).sort()).toEqual(["resumed", writer].sort());
+  });
+
+  it("limits map listing to the owner's record prefixes without visiting other owners or quarantines", async () => {
+    const owner = "listing:词%", mapId = crypto.randomUUID();
+    await putSyncedCas(owner, mapId, { revision: 1, document: documentWith("saved") });
+    await putDraftCas(owner, mapId, "writer", { localGen: 1, ackedGen: 0, baseRevision: 1, document: documentWith("pending") });
+    await rawPut(v2CorruptKey(owner, mapId, "source", "fingerprint"), {});
+    for (let i = 0; i < 100; i++) {
+      const id = crypto.randomUUID();
+      await rawPut(v2SyncedKey("other", id), {});
+      await rawPut(legacyDocumentKey("other", id), {});
+    }
+    const visited: string[] = [];
+    const advance = IDBCursor.prototype.continue;
+    const spy = vi.spyOn(IDBCursor.prototype, "continue").mockImplementation(function(this: IDBCursor, key?: IDBValidKey) {
+      visited.push(String(this.key)); advance.call(this, key);
+    });
+    try {
+      expect(await listLocalMaps(owner)).toMatchObject([{ id: mapId, title: "pending", hasPendingDraft: true }]);
+      expect(visited.sort()).toEqual([v2SyncedKey(owner, mapId), v2DraftKey(owner, mapId, "writer")].sort());
+    } finally { spy.mockRestore(); }
+  });
+
+  it("finds exact synced and legacy quarantine receipts after the corrupt copies are dismissed", async () => {
+    const owner = "receipt:词%", mapId = crypto.randomUUID();
+    await rawPut(v2SyncedKey(owner, mapId), undefined);
+    await rawPut(legacyDocumentKey(owner, mapId), { document: "invalid" });
+    const first = await loadMapState(owner, mapId);
+    expect(first.corrupts).toHaveLength(2);
+    for (const corrupt of first.corrupts) await discardCorruptRecord(corrupt.corruptKey);
+    expect(await loadMapState(owner, mapId)).toEqual({ synced: null, drafts: [], corrupts: [], legacy: null });
+  });
+
+  it("deletes only the selected map's drafts and receipts while retaining quarantined recovery copies", async () => {
+    const owner = "delete:词%", mapId = crypto.randomUUID(), otherId = crypto.randomUUID();
+    const source = v2DraftKey(owner, mapId, "writer");
+    const receipt = v2MigratedKey(owner, source, "1:fp");
+    const corrupt = v2CorruptKey(owner, mapId, source, "fp");
+    for (const key of [v2SyncedKey(owner, mapId), legacyDocumentKey(owner, mapId), source, receipt, corrupt,
+      v2DraftKey(owner, otherId, "writer"), v2MigratedKey(owner, v2DraftKey(owner, otherId, "writer"), "1:fp")]) await rawPut(key, {});
+    const visited: string[] = [];
+    const advance = IDBCursor.prototype.continue;
+    const spy = vi.spyOn(IDBCursor.prototype, "continue").mockImplementation(function(this: IDBCursor, key?: IDBValidKey) {
+      visited.push(String(this.key)); advance.call(this, key);
+    });
+    try {
+      await deleteLocal(owner, mapId);
+      expect(visited.sort()).toEqual([source, receipt].sort());
+    } finally { spy.mockRestore(); }
+    expect((await rawGetAll()).map(({ key }) => key).sort()).toEqual([corrupt,
+      v2DraftKey(owner, otherId, "writer"), v2MigratedKey(owner, v2DraftKey(owner, otherId, "writer"), "1:fp")].sort());
   });
 
   it("recognizes unchanged pre-handoff outlines but never treats a divergent local branch as a saved seed", async () => {

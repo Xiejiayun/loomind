@@ -1,4 +1,4 @@
-import React, { useRef, useState } from "react";
+import React, { useLayoutEffect, useRef, useState } from "react";
 import { useEditor, EditorContent } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import TextStyle from "@tiptap/extension-text-style";
@@ -55,11 +55,19 @@ export const TopicEditor: React.FC<TopicEditorProps> = ({
     content: initialChar
       ? { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: initialChar }] }] }
       : richTextDocToTipTapJson(initialDoc),
-    autofocus: "end",
+    autofocus: false,
     onSelectionUpdate: ({ editor: ed }) => {
       setHasSelection(!ed.state.selection.empty);
     },
   });
+
+  useLayoutEffect(() => {
+    if (!editor || editor.isDestroyed) return;
+    // TipTap's deferred autofocus can expose a native caret at the start on
+    // WebKit. Its selection command clamps this position to the last text block.
+    editor.commands.setTextSelection(editor.state.doc.content.size);
+    editor.view.focus();
+  }, [editor]);
 
   const finishCommit = () => {
     if (committedRef.current || !editor) return;
