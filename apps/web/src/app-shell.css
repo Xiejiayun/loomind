@@ -1661,7 +1661,7 @@
 .lm-home {
   position: relative;
   z-index: 1;
-  width: min(880px, 100%);
+  width: min(1080px, 100%);
   padding-top: clamp(64px, 11vh, 116px);
   padding-bottom: 72px;
 }
@@ -1910,53 +1910,25 @@
   position: relative;
   display: grid;
   place-items: center;
-  height: 132px;
+  aspect-ratio: 2 / 1;
+  max-height: 180px;
   overflow: hidden;
   background-color: var(--lm-bg-canvas);
-  background-image: radial-gradient(var(--lm-border-strong) .8px, transparent .8px);
-  background-size: 16px 16px;
 }
-.lm-thumb-svg {
+.lm-thumb-image {
+  position: absolute;
+  inset: 0;
+  display: block;
   width: 100%;
   height: 100%;
-  display: block;
+  padding: 7px;
+  object-fit: scale-down;
+  background-image: radial-gradient(rgba(127, 140, 159, .15) .6px, transparent .6px);
+  background-size: 12px 12px;
 }
-.lm-thumb-svg.is-schematic { opacity: .78; }
-.lm-thumb-edge {
-  fill: none;
-  stroke: var(--lm-border-strong);
-  stroke-width: 1.25;
-}
-.lm-thumb-sub-edge {
-  fill: none;
-  stroke: var(--lm-border-subtle);
-  stroke-width: 1;
-}
-.lm-thumb-root {
-  fill: var(--lm-bg-elevated);
-  stroke: var(--lm-border-strong);
-  stroke-width: 1.1;
-}
-.lm-thumb-node {
-  fill: var(--lm-bg-surface);
-  stroke: var(--lm-border-subtle);
-  stroke-width: 1;
-}
-.lm-thumb-root-text {
-  fill: var(--lm-text-primary);
-  font-size: 7.5px;
-  font-weight: 600;
-}
-.lm-thumb-node-text {
-  fill: var(--lm-text-secondary);
-  font-size: 6.2px;
-  font-weight: 500;
-}
-.lm-thumb-placeholder-line {
-  stroke: var(--lm-border-strong);
-  stroke-width: 1.5;
-  stroke-linecap: round;
-  opacity: .55;
+.lm-thumb-status {
+  color: var(--lm-text-muted);
+  font-size: 12px;
 }
 .lm-recent-card-meta {
   display: flex;
@@ -3479,11 +3451,14 @@
   background: var(--lm-bg-app);
 }
 .lm-history-thumb {
+  position: relative;
+  display: grid;
+  place-items: center;
+  aspect-ratio: 2 / 1;
   border: 1px solid var(--lm-border-subtle);
   border-radius: var(--lm-radius-md);
   overflow: hidden;
   background: var(--lm-bg-surface);
-  padding: 8px;
 }
 .lm-history-meta {
   display: flex;

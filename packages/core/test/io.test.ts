@@ -1,5 +1,9 @@
+import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
+  createDocument,
+  createSheet,
+  createTopic,
   exportToMarkdown,
   exportToOpml,
   exportToXMind,
@@ -62,5 +66,24 @@ describe("@mindmap/core I/O codecs", () => {
     expect(svg).toContain("<text");
     expect(svg).toContain("<tspan");
     expect(svg).not.toContain("foreignObject");
+  });
+
+  it("keeps topic shapes, wrapped labels and shared images in a fitted thumbnail", () => {
+    const image = { resourceId: "photo", width: 40, height: 20, pos: "top" as const };
+    const root = createTopic("root", "Plan <A> & B", { image, shape: "diamond", children: [
+      createTopic("detail", "A long title that needs several lines", { customWidth: 80, shape: "hexagon", subtitle: "Details", image: { ...image, pos: "left" } }),
+    ] });
+    const doc = createDocument([createSheet("sheet", "Preview", root)]);
+    const bytes = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><rect width="40" height="20" fill="red"/></svg>');
+    doc.assets.photo = { resourceId: "photo", width: 40, height: 20, mimeType: "image/svg+xml",
+      dataBase64: bytes.toString("base64"), sha256: createHash("sha256").update(bytes).digest("hex") };
+    const svg = serializeToSvg(doc, { thumbnailSize: { width: 320, height: 160 } });
+    expect(svg).toContain("Plan &lt;A&gt; &amp; B");
+    expect(svg).toContain(">Details</tspan>");
+    expect(svg).not.toContain("A long title that needs several lines</tspan>");
+    expect(svg.match(/transform="translate\(/g)).toHaveLength(2);
+    expect(svg.match(/data:image\/svg\+xml;base64,/g)).toHaveLength(1);
+    expect(svg.match(/<use href="#thumbnail-image-0"/g)).toHaveLength(2);
+    expect(serializeToSvg(doc)).not.toContain("data:image/");
   });
 });

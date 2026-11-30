@@ -1,3 +1,4 @@
+import type { TopicShape } from "../model/document.js";
 import type { LayoutBox, Point } from "./types.js";
 
 /** Deterministic FNV-1a 32-bit hash for non-flickering roughjs seed */
@@ -137,6 +138,15 @@ export function buildCloudBoundaryPath(box: LayoutBox, step = 26): string {
   addSide(x, y + height, x, y);
   parts.push("Z");
   return parts.join(" ");
+}
+
+export function buildTopicShapePath(shape: TopicShape, width: number, height: number): string | undefined {
+  if (shape === "diamond") return `M ${width / 2} 1 L ${width - 1} ${height / 2} L ${width / 2} ${height - 1} L 1 ${height / 2} Z`;
+  if (shape === "hexagon") {
+    const inset = Math.min(18, width * 0.16);
+    return `M ${inset} 1 H ${width - inset} L ${width - 1} ${height / 2} L ${width - inset} ${height - 1} H ${inset} L 1 ${height / 2} Z`;
+  }
+  if (shape === "cloud") return buildCloudBoundaryPath({ x: 3, y: 3, width: Math.max(20, width - 6), height: Math.max(16, height - 6) }, 16);
 }
 
 export function buildBoundaryPath(

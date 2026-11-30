@@ -9,6 +9,7 @@ import {
 } from "./drafts/cloud.js";
 import { useI18n } from "./i18n.js";
 import { MapThumbnail } from "./MapThumbnail.js";
+import type { UiTheme } from "./ui.js";
 
 function countDocumentTopics(doc: MindmapDocument): number {
   return doc.sheets.reduce((sum, s) => sum + collectAllTopics(s).size, 0);
@@ -19,6 +20,7 @@ export function VersionHistoryDialog({
   owner,
   mapId,
   mapTitle,
+  theme,
   readOnly = false,
   onRestore,
   onClose,
@@ -27,6 +29,7 @@ export function VersionHistoryDialog({
   owner: string;
   mapId: string;
   mapTitle: string;
+  theme: UiTheme;
   readOnly?: boolean;
   onRestore?: (doc: MindmapDocument) => void;
   onClose: () => void;
@@ -174,7 +177,7 @@ export function VersionHistoryDialog({
               ) : snapshot ? (
                 <>
                   <div className="lm-history-thumb">
-                    <MapThumbnail doc={snapshot.document} title={snapshot.title} mapId={`${mapId}-v${snapshot.revision}`} />
+                    <MapThumbnail doc={snapshot.document} appearance={theme} />
                   </div>
                   <div className="lm-history-meta">
                     <strong>v{snapshot.revision} · {snapshot.title}</strong>

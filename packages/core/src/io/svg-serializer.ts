@@ -1,4 +1,7 @@
-import { computeSheetLayout } from "../layout/engine.js";
+import { LayoutEngine } from "../layout/engine.js";
+import { HeadlessTextMeasurer, type TextMeasurer } from "../layout/measurer.js";
+import { isSingleLineTitle } from "../layout/box-anatomy.js";
+import { buildTopicShapePath } from "../layout/svg-paths.js";
 import type { MindmapLayoutResult } from "../layout/types.js";
 import {
   richTextToPlainText,
@@ -18,27 +21,57 @@ function escapeXml(s: string): string {
     .replace(/'/g, "&apos;");
 }
 
+function textBlock(lines: string[], x: number, y: number, fontSize: number, attributes: string): string {
+  const lineHeight = Math.round(fontSize * 1.42);
+  return `<text x="${x}" y="${y + fontSize}" font-size="${fontSize}" ${attributes}>` +
+    lines.map((line, index) => `<tspan x="${x}" dy="${index ? lineHeight : 0}">${escapeXml(line)}</tspan>`).join("") + `</text>`;
+}
+
+function thumbnailImage(doc: MindmapDocument, topic: MindmapTopic, refs: Map<string, string>, svg: string[]) {
+  const image = topic.image;
+  const asset = image && doc.assets[image.resourceId];
+  if (!image || !asset) return;
+  let ref = refs.get(image.resourceId);
+  if (!ref) {
+    ref = `thumbnail-image-${refs.size}`;
+    refs.set(image.resourceId, ref);
+    svg.push(`<defs><symbol id="${ref}" viewBox="0 0 ${asset.width} ${asset.height}"><image width="${asset.width}" height="${asset.height}" href="data:${asset.mimeType};base64,${escapeXml(asset.dataBase64)}" /></symbol></defs>`);
+  }
+  const top = image.pos === "top";
+  const scale = Math.min(1, Math.min(image.width, top ? 220 : 160) / asset.width, Math.min(image.height, top ? 140 : 120) / asset.height);
+  return { ref, pos: image.pos, width: asset.width * scale, height: asset.height * scale };
+}
+
 /**
  * Pure vector SVG serializer with ZERO <foreignObject>.
  * All text is emitted as native <text>/<tspan> elements so svg2pdf.js produces
  * crisp, searchable, selectable vector PDFs.
  */
-export function serializeToSvg(
-  doc: MindmapDocument,
-  opts?: { sheetId?: string; layout?: MindmapLayoutResult; transparentBg?: boolean; padding?: number },
-): string {
+export function serializeToSvg(doc: MindmapDocument, opts?: {
+  sheetId?: string;
+  layout?: MindmapLayoutResult;
+  transparentBg?: boolean;
+  padding?: number;
+  appearance?: "light" | "dark";
+  measurer?: TextMeasurer;
+  thumbnailSize?: { width: number; height: number };
+}): string {
   const sheet =
     doc.sheets.find((s) => s.id === (opts?.sheetId ?? doc.activeSheetId)) ?? doc.sheets[0];
-  const layout = opts?.layout ?? computeSheetLayout(doc, sheet.id);
+  const measurer = opts?.measurer ?? new HeadlessTextMeasurer();
+  const layout = opts?.layout ?? new LayoutEngine(measurer).compute(doc, sheet.id, { appearance: opts?.appearance });
   const theme = { ...doc.theme, ...sheet.theme };
-  const palette = getThemePalette(theme);
+  const palette = getThemePalette(theme, opts?.appearance);
   const topicMap = collectAllTopics(sheet);
+  const imageRefs = new Map<string, string>();
 
   const pad = opts?.padding ?? 48;
   const vx = Math.floor(layout.bounds.x - pad);
   const vy = Math.floor(layout.bounds.y - pad);
   const vw = Math.ceil(layout.bounds.width + pad * 2);
   const vh = Math.ceil(layout.bounds.height + pad * 2);
+  const minStroke = opts?.thumbnailSize ? 0.8 * Math.max(vw / Math.max(1, opts.thumbnailSize.width), vh / Math.max(1, opts.thumbnailSize.height)) : 0;
+  const strokeWidth = (width: number) => width > 0 ? Math.max(width, minStroke) : 0;
 
   const lines: string[] = [];
   lines.push(
@@ -70,10 +103,11 @@ export function serializeToSvg(
   // Edges
   for (const e of layout.edges) {
     if (e.fillPath) {
-      lines.push(`<path d="${e.fillPath}" fill="${hex8ToCss(e.color)}" />`);
+      const outline = minStroke > 1 && e.strokeWidth > 0 ? ` stroke="${hex8ToCss(e.color)}" stroke-width="${minStroke * 0.5}" stroke-linejoin="round"` : "";
+      lines.push(`<path d="${e.fillPath}" fill="${hex8ToCss(e.color)}"${outline} />`);
     } else {
       lines.push(
-        `<path d="${e.svgPath}" fill="none" stroke="${hex8ToCss(e.color)}" stroke-width="${e.strokeWidth}" stroke-linecap="round" stroke-linejoin="round" />`,
+        `<path d="${e.svgPath}" fill="none" stroke="${hex8ToCss(e.color)}" stroke-width="${strokeWidth(e.strokeWidth)}" stroke-linecap="round" stroke-linejoin="round" />`,
       );
     }
   }
@@ -93,7 +127,7 @@ export function serializeToSvg(
     );
     if (r.labelPos && r.title) {
       lines.push(
-        `<text x="${r.labelPos.x}" y="${r.labelPos.y}" text-anchor="middle" font-family="sans-serif" font-size="11" fill="#0F172A">${escapeXml(r.title)}</text>`,
+        `<text x="${r.labelPos.x}" y="${r.labelPos.y}" text-anchor="middle" font-family="sans-serif" font-size="11" fill="${hex8ToCss(r.color)}">${escapeXml(r.title)}</text>`,
       );
     }
   }
@@ -117,10 +151,13 @@ export function serializeToSvg(
       );
     }
 
-    if (node.underlineMode) {
+    const shapePath = buildTopicShapePath(node.shape, b.width, b.height);
+    if (shapePath) {
+      lines.push(`<path d="${shapePath}" transform="translate(${b.x} ${b.y})" fill="${fillCss}" stroke="${strokeCss}" stroke-width="${Math.max(1.5, node.strokeWidth)}" stroke-linejoin="round" />`);
+    } else if (node.underlineMode) {
       if (!node.underlineDrawnByEdge) {
         lines.push(
-          `<line x1="${b.x}" y1="${b.y + b.height - 1}" x2="${b.x + b.width}" y2="${b.y + b.height - 1}" stroke="${strokeCss}" stroke-width="${Math.max(1.2, node.strokeWidth)}" />`,
+          `<line x1="${b.x}" y1="${b.y + b.height - 1}" x2="${b.x + b.width}" y2="${b.y + b.height - 1}" stroke="${strokeCss}" stroke-width="${strokeWidth(Math.max(1.2, node.strokeWidth))}" />`,
         );
       }
     } else {
@@ -132,19 +169,30 @@ export function serializeToSvg(
       if (node.fillPattern === "hachure") lines.push(`<rect x="${b.x}" y="${b.y}" width="${b.width}" height="${b.height}" rx="${rx}" fill="url(#topic-hachure)" />`);
     }
 
-    const textLines = richTextToPlainText(topic.title).split("\n");
-    const lineH = Math.round(node.fontSize * 1.4);
-    const startY = b.y + (b.height - textLines.length * lineH) / 2 + node.fontSize;
-    const textX = b.x + (node.depth === 0 ? b.width / 2 : 12);
-    const anchor = node.depth === 0 ? "middle" : "start";
-
-    lines.push(
-      `<text x="${textX}" y="${startY}" text-anchor="${anchor}" font-family="${escapeXml(node.fontFamily ?? "sans-serif")}" font-size="${node.fontSize}" font-weight="${node.fontWeight}" fill="${textCss}">` +
-        textLines
-          .map((line, i) => `<tspan x="${textX}" dy="${i === 0 ? 0 : lineH}">${escapeXml(line)}</tspan>`)
-          .join("") +
-        `</text>`,
-    );
+    const image = opts?.thumbnailSize && thumbnailImage(doc, topic, imageRefs, lines);
+    const sideWidth = image && image.pos !== "top" ? image.width + 8 : 0;
+    const topHeight = image?.pos === "top" ? image.height + 8 : 0;
+    const maxWidth = b.width - 2 * node.paddingX;
+    const title = measurer.measureRichText(topic.title, { fontSize: node.fontSize, fontWeight: node.fontWeight,
+      fontFamily: node.fontFamily, maxWidth: isSingleLineTitle(topic) ? Infinity : maxWidth - sideWidth });
+    const subtitle = topic.subtitle ? measurer.measurePlainText(topic.subtitle, { fontSize: 11, fontWeight: 400, maxWidth }) : null;
+    const rowHeight = Math.max(title.height, image && image.pos !== "top" ? image.height : 0);
+    const top = b.y + (b.height - rowHeight - topHeight - (subtitle ? subtitle.height + 4 : 0)) / 2;
+    const centered = !node.underlineMode && (!node.fillColor.endsWith("00") || (node.flatStyle && node.depth === 0));
+    const rowX = b.x + (centered ? (b.width - title.width - sideWidth) / 2 : node.paddingX);
+    if (image) {
+      const imageX = image.pos === "top" ? b.x + (b.width - image.width) / 2 : image.pos === "left" ? rowX : rowX + title.width + 8;
+      const imageY = image.pos === "top" ? top : top + (rowHeight - image.height) / 2;
+      lines.push(`<use href="#${image.ref}" x="${imageX}" y="${imageY}" width="${image.width}" height="${image.height}" />`);
+    }
+    const textX = rowX + (image?.pos === "left" ? sideWidth : 0) + (centered ? title.width / 2 : 0);
+    lines.push(textBlock(title.lines, textX, top + topHeight + (rowHeight - title.height) / 2, node.fontSize,
+      `text-anchor="${centered ? "middle" : "start"}" font-family="${escapeXml(node.fontFamily ?? "sans-serif")}" font-weight="${node.fontWeight}" fill="${textCss}"`));
+    if (subtitle) {
+      const subtitleX = centered ? b.x + (b.width - subtitle.width) / 2 : rowX;
+      lines.push(textBlock(subtitle.lines, subtitleX, top + topHeight + rowHeight + 4, 11,
+        `font-family="sans-serif" fill="${textCss}" fill-opacity="0.75"`));
+    }
   }
 
   lines.push(`</svg>`);
