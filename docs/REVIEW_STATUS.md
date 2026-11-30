@@ -35,9 +35,9 @@ XMind 自动 codec 往返测试不等于原生 XMind 客户端验证；本地 D1
 - **SVG 缩略图：部分旧缺口已覆盖，普通导出仍有边界。** [#111](https://github.com/Xiejiayun/loomind/pull/111) 的缩略图支持主题形状、副标题、自动换行和共享图片。当前 [serializer](../packages/core/src/io/svg-serializer.ts) 仅在 `thumbnailSize` 模式嵌入图片；[IO tests](../packages/core/test/io.test.ts) 明确断言普通 SVG 不嵌入图片。主题的 `labels` 标签未在此 serializer 输出，因此不能将“所有导出内容保真”标为完成。
 - **多候选布局、自定义讲述顺序和品牌平台：仍属产品提案。** 它们不因本轮修复而变成已实现需求。需要明确使用场景和验收后再单独排期；不通过无关组件拆分替代产品决策。
 
-## 2026-11-30：本轮十项优化的实现与验证
+## 2026-12-01：本轮十项优化的实现与验证
 
-下表记录准备此文档补充时的实际状态；P7 的后续修复、P8–P10 的最终提交和 CI 结果仍待整合更新。本地测试通过、PR 合并和生产验证是不同状态，不能相互替代。
+下表记录截至 2026-12-01（Asia/Shanghai）准备此文档补充时的实际状态；P7 的补充修复已合并并通过生产发布检查，P8 的部署、P9 的 CI 和 P10 本 PR 的最终结果仍待更新。本地测试通过、PR 合并和生产验证是不同状态，不能相互替代。
 
 | 优先级 | PR／合并状态 | 实现与验证范围 |
 | --- | --- | --- |
@@ -47,14 +47,16 @@ XMind 自动 codec 往返测试不等于原生 XMind 客户端验证；本地 D1
 | P4 本地读取与缩略图 | [#126](https://github.com/Xiejiayun/loomind/pull/126)，已合并，生产发布检查通过 | 用精确读取和限定 owner/map 的游标避免扫描无关记录；增加有容量限制的 Blob 缓存并明确 URL 生命周期，共享预览仍重新检查权限；修复重新打开导图后的原生光标位置。存储、缓存、编辑、恢复和安装包验证通过。真实 Chromium 中 500 张图、1,504 条记录、45 对样本的目标图读取中位数为 211.8 → 2.4 ms；游标访问为 1,504 → 6 条，另有 2 次精确 getAll。该结果限于共享 Windows 主机的热缓存读取，不代表整页或生产提速。 |
 | P5 AI 生命周期 | [#127](https://github.com/Xiejiayun/loomind/pull/127)，已合并，生产发布检查通过 | 首个有效文本限时 60 秒、模型请求限时 180 秒；约束帧、响应体、累计文本与输出；断开时取消上游读取，Pro fallback 共用期限。未完成生成统一尽力退款，完成输出保留扣费，前端刷新额度。受控时钟、模型夹具、本地 D1、类型、构建及双引擎 AI 流程已验证；真实托管推理取消与供应商账单未验证。见 [AI_STREAM_LIMITS.md](AI_STREAM_LIMITS.md)。 |
 | P6 几何与快照复用 | [#128](https://github.com/Xiejiayun/loomind/pull/128)，已合并，生产发布检查通过 | 在不可变编辑器状态边界复用未变化的几何，同时渲染当前内容；每个适配器版本复用一份快照，本地恢复获得独立副本。自定义布局插件时禁用复用，同 ID 的 palette／skeleton 定义变化也触发失效。25 项几何缓存、4 项快照测试及相关类型、构建、浏览器编辑／协作／离线恢复验证通过。同 PR 补充修复 Escape 取消拖动后的迟到 click 误折叠 workspace；旧版 Chromium/WebKit 均复现失败，修复后 27 次浏览器验证通过，原有断言保留。证据是失效条件、调用次数和隔离性，不是延迟提速百分比。 |
-| P7 大文件导入 | [#129](https://github.com/Xiejiayun/loomind/pull/129)，已合并；发布前重复 CI 失败，部署未执行 | 读取完整本地 PDF／文本，提供进度和有界分页预览；移除、关闭或卸载时取消排队及进行中的读取，并忽略迟到结果。源内容／附件测试、类型、构建及本地 16 项 Chromium/WebKit 检查通过，包含实际超过 16 MiB、101 页 PDF 和末页内容保留。PR 完整 CI 通过；合并后的大文本替换用例超时仍在定位，见下方记录。可处理规模仍受设备资源约束。 |
-| P8 演示与可访问性 | [#130](https://github.com/Xiejiayun/loomind/pull/130)，PR 开放；完整 CI 被同一大文本用例阻塞 | 演示共用保留剩余时间的可暂停时钟，隐藏页面时暂停；修复最终截止点已过但回调未交付时暂停／恢复永久卡住的竞态。减少动态效果偏好默认显示完整静态场景，恢复画布外浏览器缩放并保留画布内部手势。12 项单测、相关类型、构建、16 项新增和 10 项相关双引擎场景通过；上述竞态的旧版单测与双引擎回归均能失败。页面隐藏和捏合测试使用事件／合成手势，不代表实体 iOS 后台或触控行为。 |
-| P9 可观测性与基准 | 已有准备提交，最终 PR／CI／合并待处理 | API／AI 共用一次 10% 抽样决定与固定版本字段，区分响应创建、首个有效文本和生成完成；仅写允许的维度，指标失败不影响业务。为避免请求路径中的邀请凭据进入日志，关闭自动日志和 traces。准备阶段 110 项本地测试、类型、构建、Wrangler dry-run 及编辑器分阶段基准通过；这些不是最终整合提交的验证结果。生产 Analytics Engine ingestion／查询准确性未验证；抽样数据不能作为审计或账单。Node 基准不覆盖 DOM、React、图片、IndexedDB 或网络。见 [OBSERVABILITY.md](OBSERVABILITY.md)、[PERFORMANCE.md](PERFORMANCE.md)。 |
-| P10 工程约定与 CI | 已有准备提交，最终 PR／CI／合并待处理 | 增加受生命周期守卫保护的 build:ci，减少重复类型检查／SDK 打包构建，保留完整质量门槛、公共命令和发布控制。准备提交在 Node 22.23.5、26.13.0 分别通过冻结安装、全部类型、258 项 Vitest、14 项脚本测试、构建和外部安装包／Chromium 检查；打包哈希一致，Actionlint 通过。这些数字不代表最终整合提交。应用依赖锁数据未变，仅增加 pnpm 管理器元数据。Node 24 发布 CLI 未额外运行；本地诊断耗时不能推导 GitHub CI 提速比例。见 [ENGINEERING_VALIDATION.md](ENGINEERING_VALIDATION.md)。 |
+| P7 大文件导入 | [#129](https://github.com/Xiejiayun/loomind/pull/129) 与补充修复 [#131](https://github.com/Xiejiayun/loomind/pull/131) 均已合并；#131 生产发布检查通过 | 读取完整本地 PDF／文本，提供进度和有界分页预览；移除、关闭或卸载时取消排队及进行中的读取，并忽略迟到结果。源内容／附件测试、类型、构建及本地 16 项 Chromium/WebKit 检查通过，包含实际超过 16 MiB、101 页 PDF 和末页内容保留。#131 进一步取消粘贴框软换行、仅在展开时挂载预览正文，保留显式换行和完整内容；18 项双引擎回归及完整 CI 通过，解决 #129 发布前重复 CI 的大文本超时。性能实测和主动展开边界见下方记录。 |
+| P8 演示与可访问性 | [#130](https://github.com/Xiejiayun/loomind/pull/130)，完整 CI 通过，已合并；部署进行中 | 演示共用保留剩余时间的可暂停时钟，隐藏页面时暂停；修复最终截止点已过但回调未交付时暂停／恢复永久卡住的竞态。减少动态效果偏好默认显示完整静态场景，恢复画布外浏览器缩放并保留画布内部手势。12 项单测、相关类型、构建、16 项新增和 10 项相关双引擎场景通过；上述竞态的旧版单测与双引擎回归均能失败。页面隐藏和捏合测试使用事件／合成手势，不代表实体 iOS 后台或触控行为。 |
+| P9 可观测性与基准 | [#132](https://github.com/Xiejiayun/loomind/pull/132)，CI 进行中，尚未合并 | API／AI 共用一次 10% 抽样决定与固定版本字段，区分响应创建、首个有效文本和生成完成；仅写允许的维度，指标失败不影响业务。为避免请求路径中的邀请凭据进入日志，关闭自动日志和 traces。当前 PR 提交 `6565550b0c7e0ff17f13709afb7928db6d182aae` 的本地 110 项定向测试、全量类型检查、Vite 构建、Wrangler dry-run 和 Node 22 编辑器基准通过。按项目脚本重新生成 Worker 类型后仅有文件尾换行差异，保留仓库格式。生产 Analytics Engine ingestion／查询准确性未验证；抽样数据不能作为审计或账单。Node 基准不覆盖 DOM、React、图片、IndexedDB 或网络。见 [OBSERVABILITY.md](OBSERVABILITY.md)、[PERFORMANCE.md](PERFORMANCE.md)。 |
+| P10 工程约定与 CI | 本 PR，最终状态以 GitHub 检查为准 | 增加受生命周期守卫保护的 build:ci，减少重复类型检查／SDK 打包构建，保留完整质量门槛、公共命令和发布控制。早期准备提交在 Node 22.23.5、26.13.0 分别通过冻结安装、全部类型、258 项 Vitest、14 项脚本测试、构建和外部安装包／Chromium 检查；打包哈希一致，Actionlint 通过。后续组合准备验证另见下文，不能代替本 PR 最终提交的 CI。应用依赖锁数据未变，仅增加 pnpm 管理器元数据。Node 24 发布 CLI 未额外运行；本地诊断耗时不能推导 GitHub CI 提速比例。见 [ENGINEERING_VALIDATION.md](ENGINEERING_VALIDATION.md)。 |
 
-**P7／P8 当前验证缺口：** P7 的 [PR CI 46441739200](https://github.com/Xiejiayun/loomind/actions/runs/46441739200) 通过；合并后的 [发布 run 46444221241](https://github.com/Xiejiayun/loomind/actions/runs/46444221241) 在部署前复用 CI 中出现 165 通过、1 失败，因此未执行部署。失败 trace 显示首次向 textarea 填入 380,000 个 UTF-16 code units 耗时约 27.9 秒，随后第二次替换触及测试的 30 秒总预算；这不能单独证明解析器或第二次 fill 是根因。P8 的 [CI 46444676446](https://github.com/Xiejiayun/loomind/actions/runs/46444676446) 同一用例失败，其余 181 项通过。修复与重新验证仍在进行，当前已确认成功的生产版本为 P6。
+**P7 大文本超时的解决与边界：** #129 的 [PR CI 46441739200](https://github.com/Xiejiayun/loomind/actions/runs/46441739200) 通过，但合并后的 [发布 run 46444221241](https://github.com/Xiejiayun/loomind/actions/runs/46444221241) 在部署前复用 CI 中出现 165 通过、1 失败，未执行部署。失败 trace 显示首次向 textarea 填入 380,000 个 UTF-16 code units 耗时约 27.9 秒，随后第二次替换触及测试的 30 秒总预算；P8 的早期 [CI 46444676446](https://github.com/Xiejiayun/loomind/actions/runs/46444676446) 也在同一用例失败。补充修复 #131 将粘贴框设为 `wrap="off"`，长行水平滚动，并将收起的预览正文改为按需挂载。相同本地主机、文本规模及 trace 设置的输入对照为 **16.625 → 0.386 秒**；这组诊断计时不能与 GitHub runner 的 27.9 秒直接比较，也不是跨设备提速承诺。主动展开同样规模的单段正文仍需完整排版，本地约 **10.97 秒**，没有通过截断正文消除这一边界。
 
-组合预检另有独立记录，不能当作每个 PR 都执行了同一套完整检查：早期组合通过 166 项完整浏览器测试；纳入 P9/P10 的准备组合通过 378 项单测、14 项脚本测试和 38 项定向浏览器测试。逐项合并仍以对应提交的实际 CI 为准。原生 XMind、实体 iOS／真实 IME、生产故障恢复和全部导出格式保真，均未因这些验证而自动得到证明。
+#131 的 [CI 46450897527](https://github.com/Xiejiayun/loomind/actions/runs/46450897527) 通过，合并提交为 `b526e55cd647e235f451a8e1bbbc8f8d6422bf7d`；[部署 46453194661](https://github.com/Xiejiayun/loomind/actions/runs/46453194661) 也通过，包含 production smoke 与已激活版本确认。此前 #129 的发布前失败已由该跟进解决。P8 的 [CI 46453333613](https://github.com/Xiejiayun/loomind/actions/runs/46453333613) 通过，合并提交为 `fa23cbe50ea8c50a1367ef676047e199d424ba1f`；[部署 46456239925](https://github.com/Xiejiayun/loomind/actions/runs/46456239925) 进行中。P9 的 [CI 46456981219](https://github.com/Xiejiayun/loomind/actions/runs/46456981219) 进行中；这里不预先标记部署或合并成功。
+
+组合预检另有独立记录，不能当作每个 PR 都执行了同一套完整检查：早期组合通过 166 项完整浏览器测试；后续准备组合曾通过 378 项单测、14 项脚本测试和 38 项定向浏览器测试。最新组合准备提交 `bc7f6b22ac266a2f6b168658f661bf53b95327d5` 在 Node 22.23.5 下通过冻结安装、全量类型检查、384 项 Vitest、14 项脚本测试、Actionlint、`build:ci` 和新生成 tarball 的工作区外消费者验证，包含中文 PDF；另完成三次无界面编辑器基准。该组合不是最终 main，也不替代逐项 PR 的实际 CI。详见 [工程验证记录](ENGINEERING_VALIDATION.md)。原生 XMind、实体 iOS／真实 IME、生产故障恢复和全部导出格式保真，均未因这些验证而自动得到证明。
 
 ## 后续候选与已消除热点
 
