@@ -6,12 +6,14 @@ export function useExportAction() {
   const inFlight = useRef(false);
   const [status, setStatus] = useState<"idle" | "exporting" | "success" | "error">("idle");
   const [imageTooLarge, setImageTooLarge] = useState(false);
+  const [format, setFormat] = useState<"pdf">();
 
-  async function runExport(action: () => void | Promise<void>) {
+  async function runExport(action: () => void | Promise<void>, nextFormat?: "pdf") {
     if (inFlight.current) return;
     inFlight.current = true;
     setStatus("exporting");
     setImageTooLarge(false);
+    setFormat(nextFormat);
     try {
       await action();
       setStatus("success");
@@ -23,5 +25,5 @@ export function useExportAction() {
     }
   }
 
-  return { status, imageTooLarge, runExport };
+  return { status, imageTooLarge, format, runExport };
 }

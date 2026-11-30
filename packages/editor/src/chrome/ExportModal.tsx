@@ -20,7 +20,7 @@ import { FileDialog } from "./FileDialog.js";
 export const ExportModal: React.FC<{ layout: MindmapLayoutResult; onClose: () => void }> = ({ layout, onClose }) => {
   const doc = useMindmapStore((state) => state.doc);
   const { t } = useEditorI18n();
-  const { status, imageTooLarge, runExport } = useExportAction();
+  const { status, imageTooLarge, format, runExport } = useExportAction();
 
   const sheet = doc.sheets.find((s) => s.id === doc.activeSheetId) ?? doc.sheets[0];
   const baseName = sheet.title.replace(/[\\/:*?"<>|]/g, "_") || "mindmap";
@@ -49,9 +49,9 @@ export const ExportModal: React.FC<{ layout: MindmapLayoutResult; onClose: () =>
         <ExportBtn
           badge="PDF"
           badgeClass="bg-rose-50 text-rose-600"
-          label={t.exportModal.pdfLabel}
+          label={status === "exporting" && format === "pdf" ? t.exportModal.pdfExporting : t.exportModal.pdfLabel}
           desc={t.exportModal.pdfDesc}
-          onClick={() => void runExport(() => exportToVectorPdf(doc, layout, `${baseName}.pdf`))}
+          onClick={() => void runExport(() => exportToVectorPdf(doc, layout, `${baseName}.pdf`), "pdf")}
         />
         <ExportBtn
           badge="PNG 1×"
@@ -117,7 +117,7 @@ export const ExportModal: React.FC<{ layout: MindmapLayoutResult; onClose: () =>
       </fieldset>
       {status === "exporting" && <p role="status" className="mt-3 text-sm text-slate-600">{t.exportModal.exporting}</p>}
       {status === "success" && <p role="status" className="mt-3 text-sm text-slate-600">{t.exportModal.downloadStarted}</p>}
-      {status === "error" && <p role="alert" className="mt-3 text-sm text-red-700">{imageTooLarge ? t.exportModal.imageTooLarge : t.exportModal.exportError}</p>}
+      {status === "error" && <p role="alert" className="mt-3 text-sm text-red-700">{imageTooLarge ? t.exportModal.imageTooLarge : format === "pdf" ? t.exportModal.pdfError : t.exportModal.exportError}</p>}
     </FileDialog>
   );
 };
