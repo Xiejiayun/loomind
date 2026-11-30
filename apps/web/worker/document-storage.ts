@@ -13,7 +13,7 @@ export async function packDocument(text: string, title: string) {
   if (bytes > DRAFT_LIMIT) throw new HttpError(413, DRAFT_SIZE_ERROR);
   const titleBytes = encoder.encode(title).byteLength;
   const indexTitle = titleBytes <= INLINE_BYTES ? title : title.slice(0, 512).replace(/[\uD800-\uDBFF]$/, "");
-  if (bytes <= INLINE_BYTES && bytes + titleBytes <= INLINE_ROW_BUDGET) return { stored: text, blocks, indexTitle };
+  if (bytes <= INLINE_BYTES && bytes + titleBytes <= INLINE_ROW_BUDGET) return { stored: text, blocks, indexTitle, bytes };
 
   const digests: string[] = [];
   // Split from the end: editing a title near the start need not rewrite the trailing image data.
@@ -27,7 +27,7 @@ export async function packDocument(text: string, title: string) {
     blocks.set(digest, content);
     end = start;
   }
-  return { stored: JSON.stringify(digests.reverse()), blocks, indexTitle };
+  return { stored: JSON.stringify(digests.reverse()), blocks, indexTitle, bytes };
 }
 
 export async function unpackDocument(db: D1Database, id: string, stored: string): Promise<MindmapDocument> {

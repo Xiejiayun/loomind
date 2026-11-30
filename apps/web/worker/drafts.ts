@@ -5,6 +5,7 @@ import { HttpError, json, readJson, requireOrigin } from "./http.js";
 import { packDocument, pruneBlocks, unpackDocument, writeBlocks } from "./document-storage.js";
 import { database, mapAccessSql, mindmapPermission, visibleMindmap, visibleMindmapQuery, workspaceRole, type Access } from "./permissions.js";
 import { knownRevision, snapshotResponse } from "./snapshot-response.js";
+import type { RequestMetrics } from "./metrics.js";
 
 const workspaceHeader = "X-Loomind-Workspace";
 const MAX_REVISIONS_PER_MAP = 20;
@@ -17,7 +18,7 @@ export interface StoredRevisionSummary {
   createdAt: string;
 }
 
-export async function handleDraft(request: Request, env: Env, subject: string | undefined, id?: string) {
+export async function handleDraft(request: Request, env: Env, subject: string | undefined, id?: string, metrics?: RequestMetrics) {
   const allowed = id ? "GET, PUT, DELETE" : "GET";
   if (!allowed.split(", ").includes(request.method)) return json({ error: "请求方法不支持。" }, 405, [], { Allow: allowed });
   if (!subject) throw new HttpError(401, "登录已过期，请重新登录后同步。");
@@ -52,6 +53,7 @@ export async function handleDraft(request: Request, env: Env, subject: string | 
     if (request.headers.has(LIVE_HEADER)) {
       const [head, parts] = await db.batch([visibleMindmapQuery(db, subject, id), checkpointQuery(db, subject, id)]);
       const row = head.results[0] as { revision: number; document: string } | undefined;
+      if (row) metrics?.version(row.revision);
       return json(row ? { revision: row.revision, document: await unpackDocument(db, id, row.document), checkpoint: assembleCheckpoint(parts.results as { room: string; cursor: number; payload: string }[]) } : { revision: 0, document: null });
     }
     const known = knownRevision(request);
@@ -112,7 +114,8 @@ export async function handleDraft(request: Request, env: Env, subject: string | 
     throw error;
   }
 
-  const { stored, blocks, indexTitle } = await packDocument(document, title);
+  const { stored, blocks, indexTitle, bytes } = await packDocument(document, title);
+  metrics?.document(bytes);
   let save: D1PreparedStatement;
   if (revision === 0 && requestedWorkspace !== null) {
     save = db.prepare(`
@@ -152,6 +155,7 @@ export async function handleDraft(request: Request, env: Env, subject: string | 
     ] : []),
   ]);
   if (!result.meta.changes) throw new HttpError(409, "另一处已修改云端草稿，未覆盖任何云端内容。");
+  metrics?.version(nextRevision);
   return json({ revision: nextRevision, ...(checkpoint && { room: checkpoint.room }) });
 }
 

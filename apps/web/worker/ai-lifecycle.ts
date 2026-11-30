@@ -69,7 +69,7 @@ export function cancelAiBody(body: ReadableStream<Uint8Array> | null, reason?: u
 
 export interface AiGenerationLifetime {
   signal: AbortSignal;
-  onText: (text: string) => void;
+  onText: (text: string, bytes: number) => void;
 }
 
 export async function withinAiDeadline<T>(

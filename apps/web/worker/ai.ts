@@ -2,6 +2,7 @@ import { errors, jwtVerify, SignJWT } from "jose";
 import { HttpError, json, readJson, requireOrigin } from "./http.js";
 import { searchBeforeGeneration } from "./ai-search.js";
 import { AI_STREAM_LIMITS, AiGenerationError, outputLimitError } from "./ai-lifecycle.js";
+import type { AiMetricOutcome, RequestMetrics } from "./metrics.js";
 import {
   allowMock,
   hasRealFreeConfig,
@@ -292,6 +293,7 @@ export async function handleAi(
   subject: string | undefined,
   path: string,
   ctx?: Pick<ExecutionContext, "waitUntil">,
+  metrics?: RequestMetrics,
 ): Promise<Response> {
   if (path === "/api/ai/config") {
     if (request.method !== "GET") {
@@ -465,7 +467,7 @@ export async function handleAi(
   }
 
   const meta: ProviderMeta = {
-    requestId: crypto.randomUUID(),
+    requestId: metrics?.requestId ?? crypto.randomUUID(),
     tier: req.tier,
     providerLabel: status.providerLabel,
     modelLabel: status.modelLabel,
@@ -478,11 +480,15 @@ export async function handleAi(
   const abortController = new AbortController();
   const signal = AbortSignal.any([request.signal, abortController.signal]);
   let generation: Promise<void>;
+  const measurement = metrics?.startAi(req.tier, status.isMock ? "mock" : req.tier === "pro" ? "pro" : "workers_ai");
+  let modelOutputBytes = 0;
+  const observeText = (text: string, bytes: number) => { modelOutputBytes = bytes; measurement?.text(text); };
 
   const stream = new ReadableStream<Uint8Array>({
     start(controller) {
       let closed = false;
       let completed = false;
+      let outcome: AiMetricOutcome = "upstream_error";
       let emittedBytes = 0;
       const safeEnqueue = (chunk: string, bounded = false) => {
         if (closed || signal.aborted) return false;
@@ -500,6 +506,9 @@ export async function handleAi(
       };
       const emit = (event: string, data: unknown) => {
         signal.throwIfAborted();
+        if (status.isMock && event === "message_delta" && data && typeof data === "object" && "delta" in data && typeof data.delta === "string") {
+          observeText(data.delta, modelOutputBytes + encoder.encode(data.delta).byteLength);
+        }
         if (safeEnqueue(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`, event !== "error") && event === "done") completed = true;
       };
 
@@ -517,13 +526,16 @@ export async function handleAi(
           } else if (req.tier === "pro") {
             const searchResults = await searchBeforeGeneration(env, req, emit, signal);
             signal.throwIfAborted();
-            await runProOpenAiStream(env, { ...req, searchResults }, emit, signal);
+            await runProOpenAiStream(env, { ...req, searchResults }, emit, signal, observeText);
           } else {
             signal.throwIfAborted();
-            await runWorkersAiStream(env, req, emit, signal);
+            await runWorkersAiStream(env, req, emit, signal, observeText);
           }
           if (!completed) signal.throwIfAborted();
+          outcome = completed ? "completed" : "upstream_error";
         } catch (err) {
+          outcome = completed ? "completed" : signal.aborted ? "cancelled"
+            : err instanceof AiGenerationError ? err.code === "UPSTREAM_TIMEOUT" ? "timeout" : "invalid_output" : "upstream_error";
           // One failure path owns the reservation, including cancellation before completion.
           for (const b of completed ? [] : consumedBuckets) {
             await refundQuota(env, b.bucketKey, b.dayKey, b.tier);
@@ -536,6 +548,7 @@ export async function handleAi(
             emit("error", { code, message: msg });
           }
         } finally {
+          measurement?.finish(outcome, modelOutputBytes);
           clearInterval(heartbeat);
           if (!closed) {
             closed = true;

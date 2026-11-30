@@ -302,8 +302,8 @@ async function consumeTextTokenStream(
   for await (const delta of tokens) {
     lifetime.signal.throwIfAborted();
     if (!delta) continue;
-    lifetime.onText(delta);
-    checkTextBudget(delta);
+    const textBytes = checkTextBudget(delta);
+    lifetime.onText(delta, textBytes);
     accumulated += delta;
 
     const now = Date.now();
@@ -396,8 +396,11 @@ export async function runWorkersAiStream(
   req: WorkerAiRequest,
   emit: StreamEmit,
   signal: AbortSignal = new AbortController().signal,
+  observeText?: (text: string, bytes: number) => void,
 ): Promise<void> {
-  return withinAiDeadline(signal, req.locale, (lifetime) => runWorkersAiWithLifetime(env, req, emit, lifetime));
+  return withinAiDeadline(signal, req.locale, (lifetime) => runWorkersAiWithLifetime(env, req, emit, {
+    ...lifetime, onText: (text, bytes) => { lifetime.onText(text, bytes); observeText?.(text, bytes); },
+  }));
 }
 
 async function runWorkersAiWithLifetime(
@@ -455,8 +458,11 @@ export async function runProOpenAiStream(
   req: GroundedAiRequest,
   emit: StreamEmit,
   signal: AbortSignal,
+  observeText?: (text: string, bytes: number) => void,
 ): Promise<void> {
-  return withinAiDeadline(signal, req.locale, (lifetime) => runProAiWithLifetime(env, req, emit, lifetime));
+  return withinAiDeadline(signal, req.locale, (lifetime) => runProAiWithLifetime(env, req, emit, {
+    ...lifetime, onText: (text, bytes) => { lifetime.onText(text, bytes); observeText?.(text, bytes); },
+  }));
 }
 
 async function runProAiWithLifetime(
