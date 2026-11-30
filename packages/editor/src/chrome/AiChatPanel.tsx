@@ -253,7 +253,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
 
     try {
       const result = await executeRemoteAiStream({
-        adapter, sheetId: sheet.id, intent, prompt: question ?? "", locale,
+        adapter, sheetId: sheet.id, layout, intent, prompt: question ?? "", locale,
         transport: aiRuntime?.transport, tier: aiRuntime?.tier ?? "free",
         targetTopicId: targetId, selectedTopicIds: targetId ? selectedTopicIds : [],
         history, signal: controller.signal, onEvent,
