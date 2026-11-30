@@ -1,4 +1,4 @@
-import { getPalette, type MindmapDocument } from "@loomind/core";
+import { getThemePalette, type MindmapDocument } from "@loomind/core";
 import { compilePitchDeck, type PitchSlide } from "./compiler.js";
 
 function hex6(hex8: string): string {
@@ -12,7 +12,8 @@ export async function exportPitchToPptx(
 ): Promise<void> {
   const { default: PptxGenJS } = await import("pptxgenjs");
   const slides = slidesOverride ?? compilePitchDeck(doc);
-  const palette = getPalette(doc.theme.paletteId);
+  const sheet = doc.sheets.find((s) => s.id === doc.activeSheetId) ?? doc.sheets[0];
+  const palette = getThemePalette({ ...doc.theme, ...sheet.theme });
   const pptx = new PptxGenJS();
   pptx.layout = "LAYOUT_16x9";
 
@@ -72,7 +73,8 @@ export async function exportPitchToPptx(
         const row = Math.floor(i / cols);
         const x = 0.6 + col * (cardW + 0.25);
         const y = 1.5 + row * 1.65;
-        const bAccent = hex6(palette.branches[i % palette.branches.length]);
+        const branchIndex = (s.tocStartIndex ?? 0) + i;
+        const bAccent = hex6(palette.branches[branchIndex % palette.branches.length]);
         slide.addShape(pptx.ShapeType.roundRect, {
           x,
           y,
@@ -81,7 +83,7 @@ export async function exportPitchToPptx(
           fill: { color: hex6(palette.cardBg) },
           line: { color: bAccent, width: 1.5 },
         });
-        slide.addText(`${i + 1}. ${b.text}`, {
+        slide.addText(`${branchIndex + 1}. ${b.text}`, {
           x: x + 0.15,
           y: y + 0.15,
           w: cardW - 0.3,

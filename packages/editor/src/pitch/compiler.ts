@@ -27,6 +27,8 @@ export interface PitchSlide {
   note?: string;
   imageDataUrl?: string;
   accentIndex: number;
+  /** Zero-based branch offset so paginated TOCs keep their numbering and colors. */
+  tocStartIndex?: number;
 }
 
 const MAX_BULLETS_PER_SLIDE = 6;
@@ -58,19 +60,22 @@ export function compilePitchDeck(doc: MindmapDocument, sheetId?: string, locale:
     accentIndex: 0,
   });
 
-  // 2. TOC Grid slide
-  if (root.children.length > 0) {
+  // 2. TOC grids fit two rows of three cards in the exported slide.
+  const tocPages = Math.ceil(root.children.length / MAX_BULLETS_PER_SLIDE);
+  for (let p = 0; p < tocPages; p++) {
+    const startIndex = p * MAX_BULLETS_PER_SLIDE;
     slides.push({
-      id: `slide-toc-${sheet.id}`,
+      id: `slide-toc-${sheet.id}-${p}`,
       layout: "toc-grid",
-      title: t.pitch.tocTitle,
+      title: tocPages > 1 ? `${t.pitch.tocTitle} (${p + 1}/${tocPages})` : t.pitch.tocTitle,
       subtitle: richTextToPlainText(root.title),
-      bullets: root.children.map((c) => ({
+      bullets: root.children.slice(startIndex, startIndex + MAX_BULLETS_PER_SLIDE).map((c) => ({
         id: c.id,
         text: richTextToPlainText(c.title),
         subItems: c.children.slice(0, 3).map((g) => richTextToPlainText(g.title)),
       })),
       accentIndex: 0,
+      tocStartIndex: startIndex,
     });
   }
 
