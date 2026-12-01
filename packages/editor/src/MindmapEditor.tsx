@@ -360,7 +360,7 @@ const MindmapEditorInner: React.FC<
                 onClose={() => setFindOpen(false)}
               />
               {!readOnly && <CanvasDock isDark={isDark} />}
-              <Minimap layout={layout} appearance={chromeTheme} />
+              <Minimap layout={layout} appearance={chromeTheme} viewportRef={viewportRef} />
               {!zenMode && <ShortcutsHelp isDark={isDark} />}
             </>
           ) : (
