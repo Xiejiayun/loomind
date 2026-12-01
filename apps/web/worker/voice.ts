@@ -1,8 +1,7 @@
-import { bytesToBase64 } from "../src/base64.js";
-import { isVoiceWav, VOICE_MAX_BYTES } from "../src/voice-audio.js";
+import { isVoiceWav, VOICE_HEADER_BYTES, VOICE_MAX_BYTES, VOICE_TRANSCRIBE_TIMEOUT_MS } from "../src/voice-audio.js";
+import { transcribeFlux } from "./deepgram-flux.js";
 import { HttpError, json, requireOrigin } from "./http.js";
 
-const MODEL = "@cf/openai/whisper-large-v3-turbo";
 const USER_DAILY_LIMIT = 5;
 const APP_DAILY_LIMIT = 30;
 
@@ -46,14 +45,15 @@ export async function handleVoice(request: Request, env: Env, subject?: string) 
   if (request.method !== "POST") return json({ error: "method" }, 405, [], { Allow: "POST" });
   if (!subject) throw new HttpError(401, "signin");
   requireOrigin(request, env);
-  if (!env.AI || !env.DB) throw new HttpError(503, "unavailable");
+  const apiKey = env.DEEPGRAM_API_KEY?.trim();
+  if (!apiKey || !env.DB) throw new HttpError(503, "unavailable");
   const audio = await readRecording(request);
+  request.signal.throwIfAborted();
   if (!await reserveVoiceAttempt(env.DB, subject)) throw new HttpError(429, "limit");
   let text: string;
   try {
-    const result = await env.AI.run(MODEL, { audio: bytesToBase64(audio), task: "transcribe", vad_filter: true },
-      { signal: AbortSignal.any([request.signal, AbortSignal.timeout(45_000)]) });
-    text = result.text.replace(/\s+/gu, " ").trim();
+    text = await transcribeFlux(audio.subarray(VOICE_HEADER_BYTES), apiKey,
+      AbortSignal.any([request.signal, AbortSignal.timeout(VOICE_TRANSCRIBE_TIMEOUT_MS)]));
   } catch {
     throw new HttpError(503, "unavailable");
   }

@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page, type Route } from "@playwright/test";
 import { isVoiceWav } from "../src/voice-audio.js";
 import { useLocalFixtures } from "./fixtures.js";
 
@@ -43,8 +43,8 @@ async function syntheticMicrophone(page: Page, deny = false) {
 test("transcribes fixture audio only on request, and generates only from the edited text", async ({ page, browserName }) => {
   await useLocalFixtures(page, true);
   await syntheticMicrophone(page);
-  const sentence = "请把学习计划分成数学、阅读和复习三个分支。".repeat(7);
-  const transcript = `${sentence}\n最后列出每周的目标。`;
+  const sentence = "Divide my study plan into math, reading, and review. ".repeat(7).trim();
+  const transcript = `${sentence}\nThen list the goals for each week.`;
   const recordings: Buffer[] = [];
   const prompts: unknown[] = [];
   await page.route("**/api/ai/transcribe", route => {
@@ -62,13 +62,15 @@ test("transcribes fixture audio only on request, and generates only from the edi
   await prompt.fill("原来的想法：");
   await mic.click();
   await expect(page.getByRole("button", { name: "Transcribe", exact: true })).toBeVisible();
+  await expect(page.getByText(/Only Transcribe sends audio to Deepgram/)).toBeVisible();
+  await expect(page.getByText(/Chinese is not supported/)).toBeVisible();
   await expect(start).toBeDisabled();
   await prompt.press("Control+Enter");
   await expect.poll(() => page.evaluate(() => window.loomindVoiceFixture?.audio.currentTime ?? 0)).toBeGreaterThan(0.6);
   if (browserName === "chromium") expect(await page.evaluate(() => window.loomindVoiceFixture?.native)).toBe(true);
   expect(recordings).toHaveLength(0);
   await page.getByRole("button", { name: "Transcribe", exact: true }).click();
-  const draft = `原来的想法： ${sentence} 最后列出每周的目标。`;
+  const draft = `原来的想法： ${sentence} Then list the goals for each week.`;
   await expect(prompt).toHaveValue(draft);
   expect(recordings).toHaveLength(1); expect(isVoiceWav(recordings[0])).toBe(true);
   await expect.poll(() => page.evaluate(() => window.loomindVoiceFixture?.track.readyState)).toBe("ended");
@@ -90,6 +92,23 @@ test("canceling a recording sends nothing and keeps the original idea", async ({
   await expect(prompt).toHaveValue("Keep this"); await expect(page.getByRole("button", { name: "Start", exact: true })).toBeEnabled();
   expect(await page.evaluate(() => window.loomindVoiceFixture?.track.readyState)).toBe("ended");
   expect(requests).toEqual([]);
+});
+
+test("waits long enough for a full-length Flux stream before adding its text", async ({ page }) => {
+  await useLocalFixtures(page, true); await syntheticMicrophone(page);
+  let pending: Route | undefined;
+  await page.route("**/api/ai/transcribe", route => { pending = route; });
+  await page.clock.install(); await page.goto("/app");
+  await page.getByRole("button", { name: "Voice input" }).click();
+  await expect(page.getByRole("button", { name: "Transcribe", exact: true })).toBeVisible();
+  await expect.poll(() => page.evaluate(() => window.loomindVoiceFixture?.audio.currentTime ?? 0)).toBeGreaterThan(0.6);
+  await page.getByRole("button", { name: "Transcribe", exact: true }).click();
+  await expect.poll(() => Boolean(pending)).toBe(true);
+  // A 60-second clip must not hit the former 55-second browser deadline.
+  await page.clock.fastForward(61_000);
+  await expect(page.getByRole("status").filter({ hasText: "Transcribing" })).toBeVisible();
+  await pending!.fulfill({ json: { text: "Plan one book each week." } });
+  await expect(page.locator("#lm-home-prompt")).toHaveValue("Plan one book each week.");
 });
 
 test("microphone permission denial leaves typing available", async ({ page }) => {
