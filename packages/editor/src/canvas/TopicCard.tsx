@@ -16,6 +16,7 @@ import {
 import { MARKER_BY_ID, STICKER_BY_ID } from "../chrome/markers-catalog.js";
 import { useEditorI18n } from "../i18n.js";
 import { buildTopicAriaLabel } from "./a11y.js";
+import { pickReadableTextColor, sanitizeSafeHref } from "./contrast.js";
 import { EquationView } from "./EquationView.js";
 import { computeHoverOverlayGeometry, computeSelectionOverlay } from "./selection-visual.js";
 import { TopicEditor } from "./TopicEditor.js";
@@ -49,13 +50,20 @@ const STICKER_EMOJI: Record<string, string> = {
   sparkles: "✨",
 };
 
-function renderRichText(doc: RichTextDoc, nowrap: boolean): React.ReactNode {
+function renderRichText(
+  doc: RichTextDoc,
+  nowrap: boolean,
+  effectiveDarkBg: boolean,
+  surfaceBackdropHex: string,
+): React.ReactNode {
   return doc.content.map((p, pi) => (
     <div key={pi} className={nowrap ? "whitespace-nowrap" : "whitespace-pre-wrap break-words"}>
       {p.content && p.content.length > 0
         ? p.content.map((node, ni) => {
             let el: React.ReactNode = node.text;
             const style: React.CSSProperties = {};
+            let explicitColor: string | undefined;
+            let highlightHex: string | undefined;
             if (node.marks) {
               for (const m of node.marks) {
                 if (m.type === "bold") el = <strong key={`b-${ni}`}>{el}</strong>;
@@ -63,14 +71,49 @@ function renderRichText(doc: RichTextDoc, nowrap: boolean): React.ReactNode {
                 else if (m.type === "strike") el = <s key={`s-${ni}`}>{el}</s>;
                 else if (m.type === "code")
                   el = (
-                    <code key={`c-${ni}`} className="rounded bg-black/10 px-1 font-mono text-[0.9em]">
+                    <code
+                      key={`c-${ni}`}
+                      className={`rounded px-1 font-mono text-[0.9em] ${
+                        effectiveDarkBg ? "bg-white/15" : "bg-black/10"
+                      }`}
+                    >
                       {el}
                     </code>
                   );
-                else if (m.type === "textStyle" && m.attrs?.color) style.color = hex8ToCss(m.attrs.color);
-                else if (m.type === "highlight")
-                  style.backgroundColor = hex8ToCss(m.attrs?.backgroundColor ?? m.attrs?.color ?? "#FEF08AFF");
+                else if (m.type === "link") {
+                  const safeHref = sanitizeSafeHref(m.attrs?.href);
+                  if (safeHref) {
+                    el = (
+                      <a
+                        key={`l-${ni}`}
+                        href={safeHref}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="underline decoration-current/70 underline-offset-2 hover:decoration-current"
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        {el}
+                      </a>
+                    );
+                  }
+                } else if (m.type === "textStyle" && m.attrs?.color) {
+                  explicitColor = m.attrs.color;
+                  style.color = hex8ToCss(m.attrs.color);
+                } else if (m.type === "highlight") {
+                  highlightHex = m.attrs?.backgroundColor ?? m.attrs?.color ?? "#FEF08AFF";
+                  style.backgroundColor = hex8ToCss(highlightHex);
+                  style.borderRadius = "3px";
+                  style.paddingInline = "2px";
+                }
               }
+            }
+            if (highlightHex && !explicitColor) {
+              style.color = pickReadableTextColor(highlightHex, {
+                backdropHex: surfaceBackdropHex,
+                dark: "#0F172A",
+                light: "#FFFFFF",
+              });
             }
             return (
               <span key={ni} style={style}>
@@ -140,10 +183,24 @@ export const TopicCard: React.FC<TopicCardProps> = React.memo(
     const darkBg =
       layoutNode.isDarkBg ??
       (!layoutNode.underlineMode && !isTransparentFill && isDarkFill(layoutNode.fillColor));
+    const effectiveDarkBg = layoutNode.underlineMode || isTransparentFill ? isDarkCanvas : darkBg;
+    const surfaceBackdropHex =
+      layoutNode.underlineMode || isTransparentFill
+        ? isDarkCanvas
+          ? "#101114"
+          : "#FFFFFF"
+        : layoutNode.fillColor;
     const fillCss = layoutNode.underlineMode || isTransparentFill ? "transparent" : hex8ToCss(layoutNode.fillColor);
     const strokeCss = hex8ToCss(layoutNode.strokeColor);
     const textCss = hex8ToCss(layoutNode.textColor);
     const accentCss = hex8ToCss(layoutNode.accentColor);
+    const badgeBgHex = effectiveDarkBg ? "#1E293B" : "#FFFFFF";
+    const badgeFgCss = pickReadableTextColor(badgeBgHex, {
+      preferred: effectiveDarkBg ? "#F8FAFC" : layoutNode.accentColor,
+      dark: "#0F172A",
+      light: "#F8FAFC",
+      minContrast: 4.5,
+    });
 
     const relContentTop = layoutNode.contentBox.y - layoutNode.box.y;
 
@@ -480,7 +537,7 @@ export const TopicCard: React.FC<TopicCardProps> = React.memo(
                   onCancel={onCancelEdit}
                 />
               ) : (
-                renderRichText(topic.title, isSingleLineTitle(topic))
+                renderRichText(topic.title, isSingleLineTitle(topic), effectiveDarkBg, surfaceBackdropHex)
               )}
             </div>
 
@@ -523,8 +580,8 @@ export const TopicCard: React.FC<TopicCardProps> = React.memo(
                   key={label}
                   className="rounded px-1.5 py-0.5 text-[10px] font-medium"
                   style={{
-                    backgroundColor: darkBg ? "rgba(255,255,255,0.16)" : "rgba(15,23,42,0.07)",
-                    color: darkBg ? "#F8FAFC" : "#334155",
+                    backgroundColor: effectiveDarkBg ? "rgba(255,255,255,0.16)" : "rgba(15,23,42,0.08)",
+                    color: effectiveDarkBg ? "#F8FAFC" : "#1E293B",
                   }}
                 >
                   {label}
@@ -537,7 +594,7 @@ export const TopicCard: React.FC<TopicCardProps> = React.memo(
           {!lodLow && topic.subtitle && (
             <div
               className="mt-1 text-[11px]"
-              style={{ color: darkBg ? "rgba(248,250,252,0.75)" : "rgba(71,85,105,0.8)" }}
+              style={{ color: effectiveDarkBg ? "rgba(248,250,252,0.85)" : "rgba(51,65,85,0.92)" }}
             >
               {topic.subtitle}
             </div>
@@ -577,11 +634,11 @@ export const TopicCard: React.FC<TopicCardProps> = React.memo(
               } ${
                 topic.collapsed
                   ? "opacity-100"
-                  : "opacity-0 group-hover:opacity-100"
+                  : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100"
               }`}
               style={{
-                backgroundColor: darkBg ? "#334155" : "#FFFFFF",
-                color: darkBg ? "#F8FAFC" : accentCss,
+                backgroundColor: badgeBgHex,
+                color: badgeFgCss,
                 border: `1.5px solid ${accentCss}`,
               }}
               title={topic.collapsed ? t.topic.expandBranchTitle : t.topic.collapseBranchTitle}
