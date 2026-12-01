@@ -30,6 +30,8 @@ it("records isolated stages for fixed 1,001- and 3,001-topic maps", () => {
     const prepared = prepare(metadata);
     const stages: Record<string, () => unknown> = {
       command_rename: () => adapter.applyCommand({ type: "topic/setTitle", sheetId: "sheet", topicId: `leaf-${branches - 1}-8`, title: createRichText(`Title ${++revision}`) }),
+      command_set_note: () => adapter.applyCommand({ type: "topic/setNote", sheetId: "sheet", topicId: `leaf-${branches - 1}-8`, text: `Note ${++revision}` }),
+      command_toggle_collapse: () => adapter.applyCommand({ type: "topic/toggleCollapse", sheetId: "sheet", topicId: `branch-${branches - 1}` }),
       layout_prepare: () => engine.prepare(doc),
       layout_place: () => place(),
       metadata_layout: () => {

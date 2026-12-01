@@ -264,4 +264,68 @@ describe("LoroSyncAdapter (M4 CRDT collaborative sync)", () => {
     expect(adapter.getPeerPresences()).toHaveLength(1);
     expect(adapter.getPeerPresences()[0].name).toBe("Alice");
   });
+
+  it("preserves structural sharing and avoids reparsing untouched branches and assets across non-rename commands", () => {
+    const initial = getTemplate("blank-organic").create();
+    const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><circle r="4"/></svg>');
+    initial.assets["img-1"] = {
+      resourceId: "img-1",
+      width: 10,
+      height: 10,
+      mimeType: "image/svg+xml",
+      sha256: "0".repeat(64),
+      dataBase64: svg.toString("base64"),
+    };
+    initial.sheets[0].rootTopic.children[1].image = { resourceId: "img-1", width: 10, height: 10, pos: "top" };
+
+    const adapter = new LoroSyncAdapter(initial, 1n);
+    const peer = LoroSyncAdapter.fromSnapshot(adapter.exportSnapshot(), 2n);
+    const expected = new LocalImmerSyncAdapter(adapter.getDocument());
+    const sheetId = initial.activeSheetId;
+    const before = adapter.getDocument();
+    const untouchedSibling = before.sheets[0].rootTopic.children[1];
+    const untouchedAsset = before.assets["img-1"];
+
+    const commands: MindmapCommand[] = [
+      { type: "topic/setNote", sheetId, topicId: "b1", text: "Detailed research note" },
+      { type: "topic/toggleCollapse", sheetId, topicId: "b1" },
+      { type: "topic/toggleTask", sheetId, topicId: "b1", status: "todo" },
+      { type: "topic/setStyle", sheetId, topicIds: ["b1"], style: { fillColor: "#EFF6FFFF" } },
+      { type: "topic/addChild", sheetId, parentId: "b1", newId: "child-inc", title: createRichText("Incremental child") },
+      { type: "topic/addParent", sheetId, targetId: "child-inc", newId: "wrap-parent", title: createRichText("Wrapper") },
+      { type: "topic/delete", sheetId, topicIds: ["wrap-parent"] },
+    ];
+
+    for (const cmd of commands) {
+      adapter.applyCommand(cmd);
+      expected.applyCommand(cmd);
+      const after = adapter.getDocument();
+      // Structural sharing preserved for untouched sibling and image asset reference!
+      expect(after.sheets[0].rootTopic.children[1]).toBe(untouchedSibling);
+      expect(after.assets["img-1"]).toBe(untouchedAsset);
+      expect(after).toEqual(expected.getDocument());
+      expect(peer.importUpdates(adapter.exportUpdates(peer.getVersion()))).toBe(true);
+      expect(peer.getDocument()).toEqual(expected.getDocument());
+      expect(LoroSyncAdapter.fromSnapshot(adapter.exportSnapshot()).getDocument()).toEqual(expected.getDocument());
+    }
+
+    // Undo / redo still keep full parity and asset cache identity
+    adapter.undo();
+    expected.undo();
+    expect(adapter.getDocument()).toEqual(expected.getDocument());
+    expect(adapter.getDocument().assets["img-1"]).toBe(untouchedAsset);
+    adapter.redo();
+    expected.redo();
+    expect(adapter.getDocument()).toEqual(expected.getDocument());
+
+    // Sheet add and remove stay in sync with LoroTree
+    const extraSheet = createSheet("sheet-extra", "Extra", createTopic("extra-root", "Extra Root"));
+    adapter.applyCommand({ type: "sheet/add", sheet: extraSheet });
+    expected.applyCommand({ type: "sheet/add", sheet: extraSheet });
+    expect(adapter.getDocument()).toEqual(expected.getDocument());
+    adapter.applyCommand({ type: "sheet/remove", sheetId: "sheet-extra" });
+    expected.applyCommand({ type: "sheet/remove", sheetId: "sheet-extra" });
+    expect(adapter.getDocument()).toEqual(expected.getDocument());
+    expect(LoroSyncAdapter.fromSnapshot(adapter.exportSnapshot()).getDocument()).toEqual(expected.getDocument());
+  });
 });

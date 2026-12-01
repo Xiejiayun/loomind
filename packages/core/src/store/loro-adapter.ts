@@ -31,12 +31,52 @@ interface SheetMeta {
   relationships: MindmapRelationship[];
 }
 
+function sameOwnFields(a: MindmapTopic, b: MindmapTopic): boolean {
+  if (a === b) return true;
+  const keysA = Object.keys(a);
+  const keysB = Object.keys(b);
+  if (keysA.length !== keysB.length) return false;
+  for (const key of keysA) {
+    if (key === "children") continue;
+    if (!Object.hasOwn(b, key) || (a as unknown as Record<string, unknown>)[key] !== (b as unknown as Record<string, unknown>)[key]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function sheetMetadataChanged(prev: MindmapDocument, next: MindmapDocument): boolean {
+  if (prev.sheets.length !== next.sheets.length) return true;
+  for (let i = 0; i < next.sheets.length; i += 1) {
+    const a = prev.sheets[i];
+    const b = next.sheets[i];
+    if (
+      a.id !== b.id ||
+      a.title !== b.title ||
+      a.structure !== b.structure ||
+      a.direction !== b.direction ||
+      a.spacing !== b.spacing ||
+      a.branchOrder !== b.branchOrder ||
+      a.theme !== b.theme ||
+      a.rootTopic.id !== b.rootTopic.id ||
+      a.floatingTopics !== b.floatingTopics ||
+      a.boundaries !== b.boundaries ||
+      a.summaries !== b.summaries ||
+      a.relationships !== b.relationships
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export class LoroSyncAdapter implements SyncAdapter {
   private loro: LoroDoc;
   private tree: LoroTree;
   private undoManager: UndoManager;
   private cachedDoc: MindmapDocument;
   private topicIdToTreeId = new Map<string, TreeID>();
+  private parsedAssetCache = new Map<string, { encoded: string; asset: InlineAsset }>();
   private listeners = new Set<(doc: MindmapDocument, dirtyTopicIds: ReadonlySet<string>) => void>();
   private presences = new Map<string, PeerPresence>();
   private presenceListeners = new Set<(peers: PeerPresence[]) => void>();
@@ -139,7 +179,8 @@ export class LoroSyncAdapter implements SyncAdapter {
   }
 
   applyCommand(cmd: MindmapCommand, _options?: { coalesceKey?: string }): CommandRejection | undefined {
-    const { nextDoc, patches, dirtyTopicIds, rejected } = applyMindmapCommand(this.cachedDoc, cmd);
+    const prevDoc = this.cachedDoc;
+    const { nextDoc, patches, dirtyTopicIds, rejected } = applyMindmapCommand(prevDoc, cmd);
     if (rejected) return rejected;
     if (patches.length === 0) return undefined;
 
@@ -150,14 +191,9 @@ export class LoroSyncAdapter implements SyncAdapter {
       patches[0].path[2] === "rootTopic" &&
       patches[0].path.at(-1) === "title" &&
       this.syncTreeTitle(cmd.topicId, cmd.title);
-    if (!syncedTreeTitle) this.syncCommandToLoro(cmd, nextDoc);
+    if (!syncedTreeTitle) this.syncCommandToLoro(cmd, prevDoc, nextDoc);
     this.loro.commit();
-    if (syncedTreeTitle) {
-      this.cachedDoc = nextDoc;
-    } else {
-      this.rebuildIndexFromTree();
-      this.cachedDoc = this.readDocumentFromLoro();
-    }
+    this.cachedDoc = nextDoc;
     this.notify(dirtyTopicIds);
     return undefined;
   }
@@ -214,39 +250,70 @@ export class LoroSyncAdapter implements SyncAdapter {
     for (const l of this.listeners) l(this.cachedDoc, dirty);
   }
 
-  private writeMetaToLoro(doc: MindmapDocument): void {
+  private writeMetaToLoro(doc: MindmapDocument, prevDoc?: MindmapDocument): void {
     const meta = this.loro.getMap("meta");
     const setChanged = (key: string, value: string) => { if (meta.get(key) !== value) meta.set(key, value); };
-    setChanged("activeSheetId", doc.activeSheetId);
-    setChanged("theme", JSON.stringify(doc.theme));
-    if (typeof meta.get("assets") === "string") {
-      setChanged("assets", JSON.stringify(doc.assets));
-    } else {
-      const byId = this.loro.getMap("assetsById");
-      const existing = new Set(byId.keys());
-      for (const id of existing) if (!Object.hasOwn(doc.assets, id)) byId.delete(id);
-      for (const [id, asset] of Object.entries(doc.assets)) {
-        if (existing.has(id) && this.cachedDoc.assets[id] === asset) continue;
-        const encoded = JSON.stringify(asset);
-        if (byId.get(id) !== encoded) byId.set(id, encoded);
+    if (!prevDoc || doc.activeSheetId !== prevDoc.activeSheetId) {
+      setChanged("activeSheetId", doc.activeSheetId);
+    }
+    if (!prevDoc || doc.theme !== prevDoc.theme) {
+      setChanged("theme", JSON.stringify(doc.theme));
+    }
+    if (!prevDoc || doc.assets !== prevDoc.assets) {
+      if (typeof meta.get("assets") === "string") {
+        setChanged("assets", JSON.stringify(doc.assets));
+      } else {
+        const byId = this.loro.getMap("assetsById");
+        const existing = new Set(byId.keys());
+        for (const id of existing) {
+          if (!Object.hasOwn(doc.assets, id)) {
+            byId.delete(id);
+            this.parsedAssetCache.delete(id);
+          }
+        }
+        for (const [id, asset] of Object.entries(doc.assets)) {
+          if (existing.has(id) && prevDoc?.assets[id] === asset) continue;
+          const encoded = JSON.stringify(asset);
+          if (byId.get(id) !== encoded) byId.set(id, encoded);
+          this.parsedAssetCache.set(id, { encoded, asset });
+        }
       }
     }
-    setChanged("deletedIds", JSON.stringify(doc.deletedIds));
-    const sheetsMeta: SheetMeta[] = doc.sheets.map((s) => ({
-      id: s.id,
-      title: s.title,
-      structure: s.structure,
-      direction: s.direction,
-      spacing: s.spacing,
-      branchOrder: s.branchOrder,
-      theme: s.theme,
-      rootTopicId: s.rootTopic.id,
-      floatingTopics: s.floatingTopics,
-      boundaries: s.boundaries,
-      summaries: s.summaries,
-      relationships: s.relationships,
-    }));
-    setChanged("sheetsMeta", JSON.stringify(sheetsMeta));
+    if (!prevDoc || doc.deletedIds !== prevDoc.deletedIds) {
+      setChanged("deletedIds", JSON.stringify(doc.deletedIds));
+    }
+    if (!prevDoc || sheetMetadataChanged(prevDoc, doc)) {
+      const sheetsMeta: SheetMeta[] = doc.sheets.map((s) => ({
+        id: s.id,
+        title: s.title,
+        structure: s.structure,
+        direction: s.direction,
+        spacing: s.spacing,
+        branchOrder: s.branchOrder,
+        theme: s.theme,
+        rootTopicId: s.rootTopic.id,
+        floatingTopics: s.floatingTopics,
+        boundaries: s.boundaries,
+        summaries: s.summaries,
+        relationships: s.relationships,
+      }));
+      setChanged("sheetsMeta", JSON.stringify(sheetsMeta));
+    }
+  }
+
+  private removeTreeSubtreeFromIndex(node: LoroTreeNode): void {
+    const topicId = node.data.get("topicId");
+    if (typeof topicId === "string") this.topicIdToTreeId.delete(topicId);
+    for (const child of node.children() ?? []) this.removeTreeSubtreeFromIndex(child);
+  }
+
+  private deleteTreeSubtree(topicId: string): void {
+    const tid = this.topicIdToTreeId.get(topicId);
+    if (!tid) return;
+    const node = this.tree.getNodeByID(tid);
+    if (node) this.removeTreeSubtreeFromIndex(node);
+    else this.topicIdToTreeId.delete(topicId);
+    this.tree.delete(tid);
   }
 
   private setNodePayload(node: LoroTreeNode, sheetId: string, topic: MindmapTopic): void {
@@ -295,19 +362,25 @@ export class LoroSyncAdapter implements SyncAdapter {
    * Maps MindmapCommand mutations onto LoroTree operations (createNode, move, delete)
    * so concurrent edits & reparents merge conflict-free via Loro's Movable Tree CRDT.
    */
-  private syncCommandToLoro(cmd: MindmapCommand, nextDoc: MindmapDocument): void {
-    this.writeMetaToLoro(nextDoc);
+  private syncCommandToLoro(cmd: MindmapCommand, prevDoc: MindmapDocument, nextDoc: MindmapDocument): void {
+    this.writeMetaToLoro(nextDoc, prevDoc);
 
     if (cmd.type === "doc/replaceSheetRoot") {
       this.reconcileTree(nextDoc);
+      this.rebuildIndexFromTree();
+      return;
+    }
+
+    if (cmd.type === "sheet/remove") {
+      const removedSheet = prevDoc.sheets.find((s) => s.id === cmd.sheetId);
+      if (removedSheet) this.deleteTreeSubtree(removedSheet.rootTopic.id);
       return;
     }
 
     if (cmd.type === "topic/detachToFloating" ||
         (cmd.type === "topic/reparent" && !this.topicIdToTreeId.has(cmd.newParentId))) {
       // Floating and summary subtrees are already stored in sheet metadata, not in the attached tree.
-      const treeId = this.topicIdToTreeId.get(cmd.topicId);
-      if (treeId) this.tree.delete(treeId);
+      this.deleteTreeSubtree(cmd.topicId);
       return;
     }
 
@@ -322,32 +395,40 @@ export class LoroSyncAdapter implements SyncAdapter {
 
     if (cmd.type === "topic/delete") {
       for (const id of cmd.topicIds) {
-        const tid = this.topicIdToTreeId.get(id);
-        if (tid) {
-          this.tree.delete(tid);
-          this.topicIdToTreeId.delete(id);
-        }
+        this.deleteTreeSubtree(id);
       }
       return;
     }
 
-    // Reconcile sheet tree nodes incrementally against LoroTree
+    // Reconcile only changed sheet subtrees incrementally against LoroTree using Immer structural sharing.
     const reorderSiblings = cmd.type === "sheet/arrangeRootBranches" || cmd.type === "topic/reorder";
+    const prevSheetsById = new Map(prevDoc.sheets.map((s) => [s.id, s]));
     for (const sheet of nextDoc.sheets) {
-      const syncTopic = (topic: MindmapTopic, parentTreeId?: TreeID, index?: number) => {
+      const prevSheet = prevSheetsById.get(sheet.id);
+      if (prevSheet && prevSheet.rootTopic === sheet.rootTopic) continue;
+      const syncTopic = (
+        topic: MindmapTopic,
+        prevTopic: MindmapTopic | undefined,
+        parentTreeId?: TreeID,
+        index?: number,
+      ) => {
         let tid = this.topicIdToTreeId.get(topic.id);
         if (!tid) {
           const created = this.tree.createNode(parentTreeId, index);
           this.setNodePayload(created, sheet.id, topic);
           this.topicIdToTreeId.set(topic.id, created.id);
           tid = created.id;
-        } else {
-          const existing = this.tree.getNodeByID(tid);
-          if (existing) {
-            const curParentId = existing.parent()?.id;
-            if (parentTreeId && (curParentId !== parentTreeId || (reorderSiblings && existing.index() !== index))) {
-              this.tree.move(tid, parentTreeId, index);
-            }
+          topic.children.forEach((c, idx) => syncTopic(c, undefined, tid, idx));
+          return;
+        }
+        const existing = this.tree.getNodeByID(tid);
+        if (existing) {
+          const curParentId = existing.parent()?.id;
+          if (parentTreeId && (curParentId !== parentTreeId || (reorderSiblings && existing.index() !== index))) {
+            this.tree.move(tid, parentTreeId, index);
+          }
+          if (prevTopic === topic) return;
+          if (!prevTopic || !sameOwnFields(prevTopic, topic)) {
             const { children: _c, ...rest } = topic;
             const nextPayload = JSON.stringify(rest);
             if (existing.data.get("payload") !== nextPayload) {
@@ -355,9 +436,14 @@ export class LoroSyncAdapter implements SyncAdapter {
             }
           }
         }
-        topic.children.forEach((c, idx) => syncTopic(c, tid, idx));
+        if (prevTopic === topic) return;
+        if (prevTopic && prevTopic.children === topic.children) return;
+        const prevById = prevTopic
+          ? new Map(prevTopic.children.map((c) => [c.id, c]))
+          : undefined;
+        topic.children.forEach((c, idx) => syncTopic(c, prevById?.get(c.id), tid, idx));
       };
-      syncTopic(sheet.rootTopic);
+      syncTopic(sheet.rootTopic, prevSheet?.rootTopic);
     }
   }
 
@@ -378,8 +464,28 @@ export class LoroSyncAdapter implements SyncAdapter {
       ? JSON.parse(String(meta.get("theme")))
       : DEFAULT_THEME_CONFIG;
     const legacyAssets = meta.get("assets");
-    const assets: Record<string, InlineAsset> = typeof legacyAssets === "string" ? JSON.parse(legacyAssets)
-      : Object.fromEntries(this.loro.getMap("assetsById").entries().map(([id, encoded]) => [id, JSON.parse(String(encoded))]));
+    let assets: Record<string, InlineAsset>;
+    if (typeof legacyAssets === "string") {
+      assets = JSON.parse(legacyAssets);
+    } else {
+      assets = {};
+      const activeIds = new Set<string>();
+      for (const [id, raw] of this.loro.getMap("assetsById").entries()) {
+        const encoded = String(raw);
+        activeIds.add(id);
+        const cached = this.parsedAssetCache.get(id);
+        if (cached && cached.encoded === encoded) {
+          assets[id] = cached.asset;
+        } else {
+          const asset = JSON.parse(encoded) as InlineAsset;
+          this.parsedAssetCache.set(id, { encoded, asset });
+          assets[id] = asset;
+        }
+      }
+      for (const id of this.parsedAssetCache.keys()) {
+        if (!activeIds.has(id)) this.parsedAssetCache.delete(id);
+      }
+    }
     const deletedIds: string[] = meta.get("deletedIds")
       ? JSON.parse(String(meta.get("deletedIds")))
       : [];
