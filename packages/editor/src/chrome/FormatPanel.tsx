@@ -167,81 +167,52 @@ export const FormatPanel: React.FC<{ isDark: boolean }> = ({ isDark }) => {
           ? selectedTopicIds
           : Array.from(topicMap.keys());
 
-  const activeBtnCls = isDark
-    ? "border-white/[0.28] bg-white/[0.11] font-semibold text-[#f4f5f8]"
-    : "border-slate-900/30 bg-slate-900/[0.07] font-semibold text-[#111318] shadow-2xs";
-  const idleBtnCls = isDark
-    ? "border-white/[0.08] bg-[#1c1f26] text-[#c7cdd8] hover:border-white/[0.18] hover:bg-[#242832] hover:text-[#f4f5f8]"
-    : "border-slate-900/[0.1] bg-white text-[#525b6b] hover:border-slate-900/[0.2] hover:bg-slate-50 hover:text-[#111318]";
-  const actionBtnCls = isDark
-    ? "border-white/[0.08] bg-[#1c1f26] text-[#d5d9e2] hover:border-white/[0.18] hover:bg-[#242832] hover:text-white"
-    : "border-slate-900/[0.1] bg-white text-[#2c3340] hover:border-slate-900/[0.2] hover:bg-slate-50 hover:text-[#111318]";
-  const inputCls = isDark
-    ? "border-white/[0.1] bg-[#1c1f26] text-[#f4f5f8] placeholder:text-[#646b78] focus:border-white/[0.28]"
-    : "border-slate-900/[0.12] bg-white text-[#111318] placeholder:text-[#8c95a4] focus:border-slate-900/35";
-  const swatchCls = isDark
-    ? "border-white/[0.16] hover:border-white/40"
-    : "border-slate-900/[0.14] hover:border-slate-900/35";
-  const scopeTrackCls = isDark ? "bg-[#0b0c0e]" : "bg-slate-100";
-  const scopeActiveCls = isDark
-    ? "bg-[#242832] text-[#f4f5f8] shadow-2xs"
-    : "bg-white text-[#111318] shadow-2xs";
-  const scopeIdleCls = isDark
-    ? "text-[#9ca3b0] hover:text-[#f4f5f8]"
-    : "text-[#525b6b] hover:text-[#111318]";
-  const switchOnCls = isDark ? "bg-[#ededef]" : "bg-[#14161b]";
+  const activeBtnCls =
+    "border-[var(--lm-accent-border)] bg-[var(--lm-accent-soft)] font-semibold text-[var(--lm-text-primary)] shadow-2xs";
+  const idleBtnCls =
+    "border-[var(--lm-border-subtle)] bg-[var(--lm-bg-elevated)] text-[var(--lm-text-secondary)] hover:border-[var(--lm-border-strong)] hover:bg-[var(--lm-bg-hover)] hover:text-[var(--lm-text-primary)]";
+  const actionBtnCls =
+    "border-[var(--lm-border-subtle)] bg-[var(--lm-bg-elevated)] text-[var(--lm-text-primary)] hover:border-[var(--lm-border-strong)] hover:bg-[var(--lm-bg-hover)]";
+  const inputCls =
+    "border-[var(--lm-border-subtle)] bg-[var(--lm-bg-elevated)] text-[var(--lm-text-primary)] placeholder:text-[var(--lm-text-muted)] focus:border-[var(--lm-accent-border)]";
+  const swatchCls =
+    "border-[var(--lm-border-strong)] hover:border-[var(--lm-accent-border)]";
+  const scopeTrackCls = "bg-[var(--lm-bg-app)]";
+  const scopeActiveCls =
+    "bg-[var(--lm-bg-hover)] text-[var(--lm-text-primary)] shadow-2xs";
+  const scopeIdleCls =
+    "text-[var(--lm-text-secondary)] hover:text-[var(--lm-text-primary)]";
+  const switchOnCls = "bg-[var(--lm-button)]";
   const switchOffCls = isDark ? "bg-white/[0.16]" : "bg-slate-300";
   const switchThumbCls = (checked: boolean) =>
     checked
-      ? isDark
-        ? "translate-x-4 bg-[#0b0c0e]"
-        : "translate-x-4 bg-white"
+      ? "translate-x-4 bg-[var(--lm-button-text)]"
       : isDark
         ? "translate-x-0 bg-[#d5d9e2]"
         : "translate-x-0 bg-white";
 
   return (
     <aside
-      className={`absolute inset-y-0 right-0 z-40 flex w-[300px] max-w-full shrink-0 flex-col border-l text-xs shadow-xl transition-colors max-md:w-full max-md:border-l-0 md:static md:h-full md:shadow-none ${
-        isDark
-          ? "border-white/[0.075] bg-[#15171c] text-[#f4f5f8]"
-          : "border-slate-900/[0.08] bg-white text-[#111318]"
-      }`}
+      className="absolute inset-y-0 right-0 z-40 flex w-[300px] max-w-full shrink-0 flex-col border-l border-[var(--lm-border-subtle)] bg-[var(--lm-bg-surface)] text-xs text-[var(--lm-text-primary)] shadow-xl transition-colors max-md:w-full max-md:border-l-0 md:static md:h-full md:shadow-none"
     >
       <Tabs.Root defaultValue="canvas" className="flex h-full flex-col">
-        <div
-          className={`flex items-center border-b ${
-            isDark ? "border-white/[0.075] bg-[#0b0c0e]" : "border-slate-900/[0.08] bg-[#f7f8fa]"
-          }`}
-        >
+        <div className="flex items-center border-b border-[var(--lm-border-subtle)] bg-[var(--lm-bg-app)]">
           <Tabs.List className="grid flex-1 grid-cols-3 p-1">
             <Tabs.Trigger
               value="style"
-              className={`rounded-[5px] py-1.5 text-[11px] font-medium transition max-md:py-2.5 max-md:text-[12px] ${
-                isDark
-                  ? "text-[#9ca3b0] data-[state=active]:bg-[#1c1f26] data-[state=active]:text-[#f4f5f8]"
-                  : "text-[#525b6b] data-[state=active]:bg-white data-[state=active]:text-[#111318] data-[state=active]:shadow-2xs"
-              }`}
+              className="rounded-[5px] py-1.5 text-[11px] font-medium text-[var(--lm-text-secondary)] transition data-[state=active]:bg-[var(--lm-bg-elevated)] data-[state=active]:text-[var(--lm-text-primary)] data-[state=active]:shadow-2xs max-md:py-2.5 max-md:text-[12px]"
             >
               {t.format.tabStyle}
             </Tabs.Trigger>
             <Tabs.Trigger
               value="canvas"
-              className={`rounded-[5px] py-1.5 text-[11px] font-medium transition max-md:py-2.5 max-md:text-[12px] ${
-                isDark
-                  ? "text-[#9ca3b0] data-[state=active]:bg-[#1c1f26] data-[state=active]:text-[#f4f5f8]"
-                  : "text-[#525b6b] data-[state=active]:bg-white data-[state=active]:text-[#111318] data-[state=active]:shadow-2xs"
-              }`}
+              className="rounded-[5px] py-1.5 text-[11px] font-medium text-[var(--lm-text-secondary)] transition data-[state=active]:bg-[var(--lm-bg-elevated)] data-[state=active]:text-[var(--lm-text-primary)] data-[state=active]:shadow-2xs max-md:py-2.5 max-md:text-[12px]"
             >
               {t.format.tabCanvas}
             </Tabs.Trigger>
             <Tabs.Trigger
               value="markers"
-              className={`rounded-[5px] py-1.5 text-[11px] font-medium transition max-md:py-2.5 max-md:text-[12px] ${
-                isDark
-                  ? "text-[#9ca3b0] data-[state=active]:bg-[#1c1f26] data-[state=active]:text-[#f4f5f8]"
-                  : "text-[#525b6b] data-[state=active]:bg-white data-[state=active]:text-[#111318] data-[state=active]:shadow-2xs"
-              }`}
+              className="rounded-[5px] py-1.5 text-[11px] font-medium text-[var(--lm-text-secondary)] transition data-[state=active]:bg-[var(--lm-bg-elevated)] data-[state=active]:text-[var(--lm-text-primary)] data-[state=active]:shadow-2xs max-md:py-2.5 max-md:text-[12px]"
             >
               {t.format.tabMarkers}
             </Tabs.Trigger>
@@ -250,11 +221,7 @@ export const FormatPanel: React.FC<{ isDark: boolean }> = ({ isDark }) => {
             type="button"
             onClick={() => setFormatPanelOpen(false)}
             aria-label={t.aiChat.closeAria}
-            className={`mr-1 inline-grid size-10 shrink-0 place-items-center rounded-[6px] transition md:hidden ${
-              isDark
-                ? "text-[#9ca3b0] hover:bg-white/[0.07] hover:text-white"
-                : "text-[#525b6b] hover:bg-slate-200/70"
-            }`}
+            className="mr-1 inline-grid size-10 shrink-0 place-items-center rounded-[6px] text-[var(--lm-text-secondary)] transition hover:bg-[var(--lm-bg-hover)] hover:text-[var(--lm-text-primary)] md:hidden"
           >
             <X className="h-4 w-4" />
           </button>
@@ -526,10 +493,10 @@ export const FormatPanel: React.FC<{ isDark: boolean }> = ({ isDark }) => {
                       active ? activeBtnCls : idleBtnCls
                     }`}
                   >
-                    <div className={`font-semibold ${isDark ? "text-[#f4f5f8]" : "text-[#111318]"}`}>
+                    <div className="font-semibold text-[var(--lm-text-primary)]">
                       {info.name}
                     </div>
-                    <div className={`text-[10px] font-normal ${isDark ? "text-[#9ca3b0]" : "text-[#525b6b]"}`}>
+                    <div className="text-[10px] font-normal text-[var(--lm-text-secondary)]">
                       {info.description}
                     </div>
                   </button>
@@ -574,16 +541,10 @@ export const FormatPanel: React.FC<{ isDark: boolean }> = ({ isDark }) => {
           </Section>
 
           <Section title={t.format.styleSwitches} isDark={isDark}>
-            <div
-              className={`space-y-2 rounded-xl border p-2.5 ${
-                isDark
-                  ? "border-white/[0.08] bg-[#1c1f26]"
-                  : "border-slate-900/[0.08] bg-[#f7f8fa]"
-              }`}
-            >
+            <div className="space-y-2 rounded-xl border border-[var(--lm-border-subtle)] bg-[var(--lm-bg-elevated)] p-2.5">
               <label className="flex cursor-pointer items-center justify-between">
-                <span className={`flex items-center gap-2 font-medium ${isDark ? "text-[#e4e6eb]" : "text-[#2c3340]"}`}>
-                  <Palette className={`h-3.5 w-3.5 ${isDark ? "text-[#9ca3b0]" : "text-[#525b6b]"}`} /> {t.format.rainbowBranches}
+                <span className="flex items-center gap-2 font-medium text-[var(--lm-text-primary)]">
+                  <Palette className="h-3.5 w-3.5 text-[var(--lm-text-secondary)]" /> {t.format.rainbowBranches}
                 </span>
                 <button
                   type="button"
@@ -602,8 +563,8 @@ export const FormatPanel: React.FC<{ isDark: boolean }> = ({ isDark }) => {
                 </button>
               </label>
               <label className="flex cursor-pointer items-center justify-between">
-                <span className={`flex items-center gap-2 font-medium ${isDark ? "text-[#e4e6eb]" : "text-[#2c3340]"}`}>
-                  <Pencil className={`h-3.5 w-3.5 ${isDark ? "text-[#9ca3b0]" : "text-[#525b6b]"}`} /> {t.format.handdrawn}
+                <span className="flex items-center gap-2 font-medium text-[var(--lm-text-primary)]">
+                  <Pencil className="h-3.5 w-3.5 text-[var(--lm-text-secondary)]" /> {t.format.handdrawn}
                 </span>
                 <button
                   type="button"
@@ -764,13 +725,12 @@ export const FormatPanel: React.FC<{ isDark: boolean }> = ({ isDark }) => {
   );
 };
 
-const Section: React.FC<{ title: string; isDark: boolean; children: React.ReactNode }> = ({
+const Section: React.FC<{ title: string; isDark?: boolean; children: React.ReactNode }> = ({
   title,
-  isDark,
   children,
 }) => (
   <div className="space-y-1.5">
-    <div className={`text-[11px] font-semibold ${isDark ? "text-[#9ca3b0]" : "text-[#525b6b]"}`}>
+    <div className="text-[11px] font-semibold text-[var(--lm-text-secondary)]">
       {title}
     </div>
     {children}

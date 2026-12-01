@@ -224,9 +224,9 @@ export const OutlinerView: React.FC<OutlinerViewProps> = ({
     }
   };
 
-  const borderCls = isDark ? "border-white/[0.075]" : "border-slate-900/[0.08]";
-  const subtleTextCls = isDark ? "text-[#9ca3b0]" : "text-[#525b6b]";
-  const mutedTextCls = isDark ? "text-[#646b78]" : "text-[#8c95a4]";
+  const borderCls = "border-[var(--lm-border-subtle)]";
+  const subtleTextCls = "text-[var(--lm-text-secondary)]";
+  const mutedTextCls = "text-[var(--lm-text-muted)]";
 
   const toolbar = (
     <div
@@ -253,19 +253,13 @@ export const OutlinerView: React.FC<OutlinerViewProps> = ({
 
       <div className={`flex items-center gap-1 ${isSidebar ? "w-full" : "flex-wrap"}`}>
         {/* Filter input */}
-        <div
-          className={`flex min-w-0 flex-1 items-center gap-1.5 rounded-[6px] border px-2 py-1 text-[11.5px] ${
-            isDark
-              ? "border-white/[0.09] bg-[#101114] text-[#f4f5f8] focus-within:border-white/[0.22]"
-              : "border-slate-900/[0.1] bg-white text-[#111318] focus-within:border-slate-900/[0.25]"
-          }`}
-        >
+        <div className="flex min-w-0 flex-1 items-center gap-1.5 rounded-[6px] border border-[var(--lm-border-subtle)] bg-[var(--lm-bg-canvas)] px-2 py-1 text-[11.5px] text-[var(--lm-text-primary)] focus-within:border-[var(--lm-accent-border)]">
           <Search className={`h-3 w-3 shrink-0 ${mutedTextCls}`} />
           <input
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder={t.outliner.searchPlaceholder}
-            className="min-w-0 flex-1 bg-transparent text-[11.5px] outline-none placeholder:text-[#646b78] max-md:text-[16px]"
+            className="min-w-0 flex-1 bg-transparent text-[11.5px] outline-none placeholder:text-[var(--lm-text-muted)] max-md:text-[16px]"
           />
           {searchQuery && (
             <button
@@ -290,9 +284,7 @@ export const OutlinerView: React.FC<OutlinerViewProps> = ({
               ? isDark
                 ? "border-emerald-400/40 bg-emerald-500/20 text-emerald-300"
                 : "border-emerald-500/40 bg-emerald-50 text-emerald-700"
-              : isDark
-                ? "border-white/[0.08] text-[#9ca3b0] hover:bg-white/[0.07] hover:text-white"
-                : "border-slate-900/[0.08] text-[#525b6b] hover:bg-slate-100"
+              : "border-[var(--lm-border-subtle)] text-[var(--lm-text-secondary)] hover:bg-[var(--lm-bg-hover)] hover:text-[var(--lm-text-primary)]"
           }`}
         >
           <ListChecks className="h-3.5 w-3.5" />
@@ -304,11 +296,7 @@ export const OutlinerView: React.FC<OutlinerViewProps> = ({
             type="button"
             onClick={handleToggleExpandAll}
             title={anyExpanded ? t.outliner.collapseAll : t.outliner.expandAll}
-            className={`inline-grid h-6 w-6 shrink-0 place-items-center rounded-[5px] border transition max-md:h-9 max-md:w-9 max-md:rounded-[6px] ${
-              isDark
-                ? "border-white/[0.08] text-[#9ca3b0] hover:bg-white/[0.07] hover:text-white"
-                : "border-slate-900/[0.08] text-[#525b6b] hover:bg-slate-100"
-            }`}
+            className="inline-grid h-6 w-6 shrink-0 place-items-center rounded-[5px] border border-[var(--lm-border-subtle)] text-[var(--lm-text-secondary)] transition hover:bg-[var(--lm-bg-hover)] hover:text-[var(--lm-text-primary)] max-md:h-9 max-md:w-9 max-md:rounded-[6px]"
           >
             {anyExpanded ? (
               <ChevronsDownUp className="h-3.5 w-3.5" />
@@ -331,11 +319,7 @@ export const OutlinerView: React.FC<OutlinerViewProps> = ({
             type="button"
             onClick={onExpandFullscreen}
             title={t.outliner.openFullscreen}
-            className={`inline-grid h-6 w-6 shrink-0 place-items-center rounded-[5px] border transition max-md:h-9 max-md:w-9 max-md:rounded-[6px] ${
-              isDark
-                ? "border-white/[0.08] text-[#9ca3b0] hover:bg-white/[0.07] hover:text-white"
-                : "border-slate-900/[0.08] text-[#525b6b] hover:bg-slate-100"
-            }`}
+            className="inline-grid h-6 w-6 shrink-0 place-items-center rounded-[5px] border border-[var(--lm-border-subtle)] text-[var(--lm-text-secondary)] transition hover:bg-[var(--lm-bg-hover)] hover:text-[var(--lm-text-primary)] max-md:h-9 max-md:w-9 max-md:rounded-[6px]"
           >
             <Maximize2 className="h-3 w-3 max-md:h-3.5 max-md:w-3.5" />
           </button>
@@ -346,9 +330,7 @@ export const OutlinerView: React.FC<OutlinerViewProps> = ({
             type="button"
             onClick={onClose}
             aria-label={t.outliner.closeSidebarAria}
-            className={`inline-grid h-6 w-6 shrink-0 place-items-center rounded-[5px] transition max-md:h-9 max-md:w-9 max-md:rounded-[6px] ${
-              isDark ? "text-[#9ca3b0] hover:bg-white/[0.07] hover:text-white" : "text-[#525b6b] hover:bg-slate-100"
-            }`}
+            className="inline-grid h-6 w-6 shrink-0 place-items-center rounded-[5px] text-[var(--lm-text-secondary)] transition hover:bg-[var(--lm-bg-hover)] hover:text-[var(--lm-text-primary)] max-md:h-9 max-md:w-9 max-md:rounded-[6px]"
           >
             <X className="h-3.5 w-3.5 max-md:h-4 max-md:w-4" />
           </button>
@@ -483,18 +465,8 @@ export const OutlinerView: React.FC<OutlinerViewProps> = ({
   }
 
   return (
-    <div
-      className={`editor-outline flex-1 overflow-y-auto px-4 py-6 sm:px-6 sm:py-8 ${
-        isDark ? "bg-[#0e1014] text-[#f4f5f8]" : "bg-[#f6f7f9] text-[#111318]"
-      }`}
-    >
-      <div
-        className={`mx-auto max-w-3xl rounded-xl border px-5 py-6 sm:px-8 sm:py-7 ${
-          isDark
-            ? "border-white/[0.08] bg-[#14171d] shadow-2xl"
-            : "border-slate-900/[0.08] bg-white shadow-xs"
-        }`}
-      >
+    <div className="editor-outline flex-1 overflow-y-auto bg-[var(--lm-bg-app)] px-4 py-6 text-[var(--lm-text-primary)] sm:px-6 sm:py-8">
+      <div className="mx-auto max-w-3xl rounded-xl border border-[var(--lm-border-subtle)] bg-[var(--lm-bg-surface)] px-5 py-6 shadow-xs sm:px-8 sm:py-7">
         {toolbar}
         {listBody}
       </div>
