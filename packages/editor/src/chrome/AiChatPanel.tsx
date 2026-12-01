@@ -341,8 +341,8 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
 
   if (!open) return null;
 
-  const borderCls = isDark ? "border-white/[0.075]" : "border-slate-900/[0.08]";
-  const mutedTextCls = isDark ? "text-[#9ca3b0]" : "text-[#525b6b]";
+  const borderCls = "border-[var(--lm-border-subtle)]";
+  const mutedTextCls = "text-[var(--lm-text-secondary)]";
   const isTrialMode = aiRuntime?.tier === "free";
   const trialRemaining = !readOnly && isTrialMode && aiRuntime?.config ? aiRuntime.config.remainingToday : null;
   const trialExhausted = trialRemaining !== null && trialRemaining <= 0;
@@ -509,9 +509,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
               type="button"
               aria-label={t.aiChat.closeAria}
               onClick={onClose}
-              className={`inline-grid h-6 w-6 place-items-center rounded-[5px] transition ${
-                isDark ? "text-[#9ca3b0] hover:bg-white/[0.07] hover:text-white" : "text-[#525b6b] hover:bg-slate-100"
-              }`}
+              className="inline-grid h-6 w-6 place-items-center rounded-[5px] text-[var(--lm-text-secondary)] transition hover:bg-[var(--lm-bg-hover)] hover:text-[var(--lm-text-primary)]"
             >
               <X className="h-3.5 w-3.5" />
             </button>
@@ -531,11 +529,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
               <span className={`truncate text-[11px] ${mutedTextCls}`}>{t.aiChat.readOnlyHint}</span>
             ) : trialRemaining !== null ? (
               <span
-                className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-medium ${
-                  isDark
-                    ? "border-white/[0.1] bg-white/[0.04] text-[#d5d9e2]"
-                    : "border-slate-900/[0.1] bg-slate-900/[0.04] text-[#2c3340]"
-                }`}
+                className="inline-flex items-center rounded-full border border-[var(--lm-border-subtle)] bg-[var(--lm-bg-elevated)] px-2 py-0.5 text-[11px] font-medium text-[var(--lm-text-primary)]"
               >
                 {t.aiChat.trialRemaining(trialRemaining)}
               </span>
@@ -547,9 +541,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
                 type="button"
                 aria-label={t.aiChat.closeAria}
                 onClick={onClose}
-                className={`inline-grid h-5 w-5 place-items-center rounded-[4px] transition max-md:h-9 max-md:w-9 max-md:rounded-[6px] ${
-                  isDark ? "text-[#9ca3b0] hover:bg-white/[0.07] hover:text-white" : "text-[#525b6b] hover:bg-slate-200/70"
-                }`}
+                className="inline-grid h-5 w-5 place-items-center rounded-[4px] text-[var(--lm-text-secondary)] transition hover:bg-[var(--lm-bg-hover)] hover:text-[var(--lm-text-primary)] max-md:h-9 max-md:w-9 max-md:rounded-[6px]"
               >
                 <X className="h-3 w-3 max-md:h-4 max-md:w-4" />
               </button>
@@ -566,13 +558,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
               readOnly || topicMap.size > 1 ? "items-center text-center" : ""
             }`}
           >
-            <div
-              className={`mb-3 inline-flex h-8 w-8 items-center justify-center rounded-[8px] border ${
-                isDark
-                  ? "border-white/[0.1] bg-white/[0.05] text-[#d5d9e2]"
-                  : "border-slate-900/[0.1] bg-slate-900/[0.04] text-[#2c3340]"
-              }`}
-            >
+            <div className="mb-3 inline-flex h-8 w-8 items-center justify-center rounded-[8px] border border-[var(--lm-border-subtle)] bg-[var(--lm-bg-elevated)] text-[var(--lm-text-primary)]">
               <Sparkles className="h-4 w-4" />
             </div>
             <p className="text-[13.5px] font-semibold">
@@ -591,11 +577,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
                     type="button"
                     disabled={busy}
                     onClick={() => void executePrompt(idea)}
-                    className={`group flex items-center justify-between gap-2 rounded-[7px] border px-2.5 py-2 text-left text-[12px] transition ${
-                      isDark
-                        ? "border-white/[0.075] bg-[#101114] text-[#d5d9e2] hover:border-white/[0.16] hover:bg-[#1c1f26]"
-                        : "border-slate-900/[0.08] bg-[#f7f8fa] text-[#2c3340] hover:border-slate-900/[0.16] hover:bg-slate-100"
-                    }`}
+                    className="group flex items-center justify-between gap-2 rounded-[7px] border border-[var(--lm-border-subtle)] bg-[var(--lm-bg-canvas)] px-2.5 py-2 text-left text-[12px] text-[var(--lm-text-primary)] transition hover:border-[var(--lm-border-strong)] hover:bg-[var(--lm-bg-elevated)]"
                   >
                     <span className="flex items-center gap-2">
                       <Sparkles className="h-3 w-3 shrink-0 opacity-65" />
@@ -614,11 +596,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
               className={`flex flex-col ${msg.role === "user" ? "items-end" : "items-start"}`}
             >
               {msg.role === "user" ? (
-                <div
-                  className={`max-w-[90%] rounded-[8px] px-3 py-2 text-[12.5px] leading-relaxed ${
-                    isDark ? "bg-[#1c1f26] text-[#f4f5f8]" : "bg-[#f1f3f6] text-[#111318]"
-                  }`}
-                >
+                <div className="max-w-[90%] rounded-[8px] bg-[var(--lm-bg-elevated)] px-3 py-2 text-[12.5px] leading-relaxed text-[var(--lm-text-primary)]">
                   {msg.contextLabel && (
                     <div className={`mb-1 text-[10.5px] ${mutedTextCls}`}>@{msg.contextLabel}</div>
                   )}
@@ -638,53 +616,31 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
                     <button
                       type="button"
                       onClick={aiRuntime.onUpgradeToPro}
-                      className={`inline-flex items-center gap-1.5 rounded-[6px] px-3 py-1.5 text-[11.5px] font-medium transition ${
-                        isDark
-                          ? "bg-[#ededef] text-[#0b0c0e] hover:bg-white"
-                          : "bg-[#14161b] text-white hover:bg-[#282c35]"
-                      }`}
+                      className="inline-flex items-center gap-1.5 rounded-[6px] bg-[var(--lm-button)] px-3 py-1.5 text-[11.5px] font-medium text-[var(--lm-button-text)] transition hover:bg-[var(--lm-button-hover)]"
                     >
                       <Sparkles className="h-3 w-3" /> {t.aiChat.upgradeCta}
                     </button>
                   )}
                   {(msg.mutation || (msg.outcome?.appliedCount ?? 0) > 0) && !msg.pending && (
-                    <div
-                      className={`rounded-[7px] border p-2.5 text-[11.5px] ${
-                        isDark
-                          ? "border-white/[0.08] bg-[#101114]"
-                          : "border-slate-900/[0.08] bg-[#f7f8fa]"
-                      }`}
-                    >
+                    <div className="rounded-[7px] border border-[var(--lm-border-subtle)] bg-[var(--lm-bg-canvas)] p-2.5 text-[11.5px]">
                       <div className="flex items-center gap-1.5 font-medium">
-                        <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[#46a758]" />
+                        <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[var(--lm-status-ok)]" />
                         <span className="truncate">{msg.mutation?.summary || msg.outcome?.summary}</span>
                       </div>
                       {msg.outcome && (
                         <div className={`mt-1.5 flex flex-wrap items-center gap-1.5 text-[10.5px] ${mutedTextCls}`}>
                           {msg.outcome.stats.addedNodes > 0 && (
-                            <span
-                              className={`rounded px-1.5 py-0.5 ${
-                                isDark ? "bg-white/[0.06]" : "bg-slate-200/70"
-                              }`}
-                            >
+                            <span className="rounded bg-[var(--lm-bg-elevated)] px-1.5 py-0.5">
                               {t.aiChat.statsAdded(msg.outcome.stats.addedNodes)}
                             </span>
                           )}
                           {msg.outcome.stats.updatedNodes > 0 && (
-                            <span
-                              className={`rounded px-1.5 py-0.5 ${
-                                isDark ? "bg-white/[0.06]" : "bg-slate-200/70"
-                              }`}
-                            >
+                            <span className="rounded bg-[var(--lm-bg-elevated)] px-1.5 py-0.5">
                               {t.aiChat.statsUpdated(msg.outcome.stats.updatedNodes)}
                             </span>
                           )}
                           {msg.outcome.stats.layoutChanged && (
-                            <span
-                              className={`rounded px-1.5 py-0.5 ${
-                                isDark ? "bg-white/[0.06]" : "bg-slate-200/70"
-                              }`}
-                            >
+                            <span className="rounded bg-[var(--lm-bg-elevated)] px-1.5 py-0.5">
                               {t.aiChat.statsLayout(msg.outcome.stats.layoutChanged)}
                             </span>
                           )}
@@ -700,11 +656,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
                                 key={h.topicId}
                                 type="button"
                                 onClick={() => focusTopic(h.topicId)}
-                                className={`max-w-[140px] truncate rounded-[5px] border px-1.5 py-0.5 text-[10.5px] transition ${
-                                  isDark
-                                    ? "border-white/[0.08] bg-[#181b22] text-[#d5d9e2] hover:border-white/[0.18] hover:text-white"
-                                    : "border-slate-900/[0.08] bg-white text-[#2c3340] hover:bg-slate-100"
-                                }`}
+                                className="max-w-[140px] truncate rounded-[5px] border border-[var(--lm-border-subtle)] bg-[var(--lm-bg-elevated)] px-1.5 py-0.5 text-[10.5px] text-[var(--lm-text-secondary)] transition hover:border-[var(--lm-border-strong)] hover:text-[var(--lm-text-primary)]"
                               >
                                 {h.title}
                               </button>
@@ -716,11 +668,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
                           <button
                             type="button"
                             onClick={() => focusTopic(msg.mutation!.targetTopicId!)}
-                            className={`inline-flex items-center gap-1 rounded-[5px] border px-2 py-0.5 text-[11px] transition ${
-                              isDark
-                                ? "border-white/[0.1] bg-[#1c1f26] text-[#d5d9e2] hover:text-white"
-                                : "border-slate-900/[0.1] bg-white text-[#2c3340] hover:bg-slate-50"
-                            }`}
+                            className="inline-flex items-center gap-1 rounded-[5px] border border-[var(--lm-border-subtle)] bg-[var(--lm-bg-elevated)] px-2 py-0.5 text-[11px] text-[var(--lm-text-secondary)] transition hover:border-[var(--lm-border-strong)] hover:text-[var(--lm-text-primary)]"
                           >
                             <Crosshair className="h-3 w-3" /> {t.aiChat.locateNode}
                           </button>
@@ -729,9 +677,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
                           <button
                             type="button"
                             onClick={undo}
-                            className={`inline-flex items-center gap-1 rounded-[5px] px-2 py-0.5 text-[11px] transition ${
-                              isDark ? "text-[#9ca3b0] hover:bg-white/[0.07] hover:text-white" : "text-[#525b6b] hover:bg-slate-200/70"
-                            }`}
+                            className="inline-flex items-center gap-1 rounded-[5px] px-2 py-0.5 text-[11px] text-[var(--lm-text-secondary)] transition hover:bg-[var(--lm-bg-hover)] hover:text-[var(--lm-text-primary)]"
                           >
                             <RotateCcw className="h-3 w-3" /> {t.aiChat.undoChange}
                           </button>
@@ -750,13 +696,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
       {!readOnly && (
         <div className={`shrink-0 border-t p-2.5 ${borderCls}`}>
           {trialExhausted && aiRuntime?.onUpgradeToPro ? (
-            <div
-              className={`rounded-[8px] border p-3 ${
-                isDark
-                  ? "border-white/[0.1] bg-[#15171c] text-[#f4f5f8]"
-                  : "border-slate-900/[0.1] bg-[#f7f8fa] text-[#111318]"
-              }`}
-            >
+            <div className="rounded-[8px] border border-[var(--lm-border-subtle)] bg-[var(--lm-bg-surface)] p-3 text-[var(--lm-text-primary)]">
               <p className="text-[12.5px] font-semibold">{t.aiChat.trialExhaustedTitle}</p>
               <p className={`mt-1 text-[11.5px] leading-relaxed ${mutedTextCls}`}>
                 {t.aiChat.trialExhaustedDesc}
@@ -764,11 +704,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
               <button
                 type="button"
                 onClick={aiRuntime.onUpgradeToPro}
-                className={`mt-2.5 inline-flex w-full items-center justify-center gap-1.5 rounded-[6px] px-3 py-1.5 text-[12px] font-medium transition ${
-                  isDark
-                    ? "bg-[#ededef] text-[#0b0c0e] hover:bg-white"
-                    : "bg-[#14161b] text-white hover:bg-[#282c35]"
-                }`}
+                className="mt-2.5 inline-flex w-full items-center justify-center gap-1.5 rounded-[6px] bg-[var(--lm-button)] px-3 py-1.5 text-[12px] font-medium text-[var(--lm-button-text)] transition hover:bg-[var(--lm-button-hover)]"
               >
                 <Sparkles className="h-3.5 w-3.5" /> {t.aiChat.upgradeCta}
               </button>
@@ -778,13 +714,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
               {/* Context Chip Bar (only when a node is selected) */}
               {activeTopicTitle && (
                 <div className="mb-2 flex flex-wrap items-center gap-1.5">
-                  <span
-                    className={`inline-flex max-w-full items-center gap-1 rounded-[5px] border px-2 py-0.5 text-[11px] font-medium ${
-                      isDark
-                        ? "border-white/[0.12] bg-white/[0.08] text-[#f4f5f8]"
-                        : "border-slate-900/[0.12] bg-slate-900/[0.06] text-[#111318]"
-                    }`}
-                  >
+                  <span className="inline-flex max-w-full items-center gap-1 rounded-[5px] border border-[var(--lm-border-strong)] bg-[var(--lm-accent-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--lm-text-primary)]">
                     <span className="truncate">
                       @ {activeTopicTitle}
                       {selectedTopicIds.length > 1 ? ` +${selectedTopicIds.length - 1}` : ""}
@@ -815,14 +745,15 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
                         sideOffset={4}
                         collisionPadding={8}
                         aria-label={t.aiChat.topicActions}
-                        className={`z-50 grid max-h-[var(--radix-popover-content-available-height)] min-w-32 overflow-y-auto rounded-lg border p-1 text-xs shadow-lg ${borderCls} ${isDark ? "bg-[#15171c] text-[#f4f5f8]" : "bg-white text-[#111318]"}`}
+                        data-editor-theme={isDark ? "dark" : "light"}
+                        className="lm-editor-theme z-50 grid max-h-[var(--radix-popover-content-available-height)] min-w-32 overflow-y-auto rounded-lg border border-[var(--lm-border-strong)] bg-[var(--lm-bg-surface)] p-1 text-xs text-[var(--lm-text-primary)] shadow-lg"
                       >
                         {(Object.keys(t.aiChat.quickActions) as NodeAiActionKind[]).map((action) => (
                           <Popover.Close asChild key={action}>
                             <button
                               type="button"
                               onClick={() => void executePrompt(input, action)}
-                              className={`rounded px-2 py-1.5 text-left max-md:min-h-11 ${isDark ? "hover:bg-white/[0.08]" : "hover:bg-slate-100"}`}
+                              className="rounded px-2 py-1.5 text-left hover:bg-[var(--lm-bg-hover)] max-md:min-h-11"
                             >
                               {t.aiChat.quickActions[action].label}
                             </button>
@@ -838,13 +769,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
               {aiRuntime?.tier === "pro" && aiRuntime.config?.available && !aiRuntime.config.isMock && (
                 <p className={`mb-1.5 text-[10.5px] ${mutedTextCls}`}>{t.aiChat.searchHint}</p>
               )}
-              <div
-                className={`flex items-end gap-1.5 rounded-[8px] border px-2.5 py-2 transition ${
-                  isDark
-                    ? "border-white/[0.1] bg-[#101114] focus-within:border-white/[0.26]"
-                    : "border-slate-900/[0.12] bg-[#f7f8fa] focus-within:border-slate-900/[0.3]"
-                }`}
-              >
+              <div className="flex items-end gap-1.5 rounded-[8px] border border-[var(--lm-border-subtle)] bg-[var(--lm-bg-canvas)] px-2.5 py-2 transition focus-within:border-[var(--lm-accent-border)]">
                 <textarea
                   ref={inputRef}
                   rows={2}
@@ -861,7 +786,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
                       ? t.aiChat.inputPlaceholderTopic(activeTopicTitle)
                       : t.aiChat.inputPlaceholderFull
                   }
-                  className="block min-w-0 flex-1 resize-none bg-transparent text-[12.5px] leading-relaxed outline-none placeholder:text-[#646b78] max-md:text-[16px]"
+                  className="block min-w-0 flex-1 resize-none bg-transparent text-[12.5px] leading-relaxed outline-none placeholder:text-[var(--lm-text-muted)] max-md:text-[16px]"
                 />
                 {busy ? (
                   <button
@@ -883,11 +808,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
                     disabled={!input.trim()}
                     onClick={() => void executePrompt(input)}
                     aria-label={t.aiChat.sendAria}
-                    className={`inline-grid h-6 w-6 shrink-0 place-items-center rounded-[5px] transition disabled:opacity-35 max-md:h-9 max-md:w-9 max-md:rounded-[7px] ${
-                      isDark
-                        ? "bg-[#ededef] text-[#0b0c0e] hover:bg-white"
-                        : "bg-[#14161b] text-white hover:bg-[#282c35]"
-                    }`}
+                    className="inline-grid h-6 w-6 shrink-0 place-items-center rounded-[5px] bg-[var(--lm-button)] text-[var(--lm-button-text)] transition hover:bg-[var(--lm-button-hover)] disabled:opacity-35 max-md:h-9 max-md:w-9 max-md:rounded-[7px]"
                   >
                     <ArrowUp className="h-3.5 w-3.5 max-md:h-4 max-md:w-4" />
                   </button>

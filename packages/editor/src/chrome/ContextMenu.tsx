@@ -76,16 +76,13 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
     onClose();
   };
 
-  const sepCls = isDark ? "my-1 h-px bg-white/[0.075]" : "my-1 h-px bg-slate-900/[0.08]";
+  const sepCls = "my-1 h-px bg-[var(--lm-border-subtle)]";
 
   return (
     <div
       ref={menuRef}
-      className={`fixed z-50 max-h-[calc(100dvh-8px)] min-w-[196px] overflow-y-auto rounded-lg border p-1 text-xs shadow-2xl ${
-        isDark
-          ? "border-white/[0.12] bg-[#15171c] text-[#f4f5f8]"
-          : "border-slate-900/[0.1] bg-white text-[#111318]"
-      }`}
+      data-editor-theme={isDark ? "dark" : "light"}
+      className="lm-editor-theme fixed z-50 max-h-[calc(100dvh-8px)] min-w-[196px] overflow-y-auto rounded-lg border border-[var(--lm-border-strong)] bg-[var(--lm-bg-surface)] p-1 text-xs text-[var(--lm-text-primary)] shadow-2xl"
       style={{ left: menu.x, top: menu.y }}
       onClick={(e) => e.stopPropagation()}
     >
@@ -357,9 +354,7 @@ const MenuItem: React.FC<{
           ? isDark
             ? "font-medium text-[#a5b0ff] hover:bg-[#5e6ad2]/20"
             : "font-medium text-[#4f5bd5] hover:bg-[#4f5bd5]/10"
-          : isDark
-            ? "text-[#d5d9e2] hover:bg-white/[0.07] hover:text-white"
-            : "text-[#2c3340] hover:bg-slate-900/[0.05] hover:text-[#111318]"
+          : "text-[var(--lm-text-secondary)] hover:bg-[var(--lm-bg-hover)] hover:text-[var(--lm-text-primary)]"
     }`}
   >
     {icon}
