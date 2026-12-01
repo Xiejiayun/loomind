@@ -1,6 +1,8 @@
 export const VOICE_SAMPLE_RATE = 16_000;
 export const VOICE_MAX_SECONDS = 60;
-const HEADER_BYTES = 44;
+export const VOICE_TRANSCRIBE_TIMEOUT_MS = (VOICE_MAX_SECONDS + 30) * 1000;
+export const VOICE_HEADER_BYTES = 44;
+const HEADER_BYTES = VOICE_HEADER_BYTES;
 export const VOICE_MAX_BYTES = HEADER_BYTES + VOICE_SAMPLE_RATE * VOICE_MAX_SECONDS * 2;
 
 function wavHeader(dataBytes: number) {

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { encodeVoiceWav, VOICE_MAX_SECONDS, VOICE_SAMPLE_RATE } from "./voice-audio.js";
+import { encodeVoiceWav, VOICE_MAX_SECONDS, VOICE_SAMPLE_RATE, VOICE_TRANSCRIBE_TIMEOUT_MS } from "./voice-audio.js";
 
 type Phase = "idle" | "permission" | "recording" | "ready" | "transcribing" | "review";
 type Problem = "unsupported" | "denied" | "captureError" | "size" | "signin" | "limit" | "noSpeech" | "unavailable";
@@ -52,7 +52,7 @@ export function useVoiceInput(onText: (text: string) => void) {
       wav = encodeVoiceWav(audio.getChannelData(0).subarray(0, VOICE_MAX_SECONDS * VOICE_SAMPLE_RATE));
     } catch { return finish(capture, "captureError"); }
     if (signal.aborted) return;
-    capture.timer = window.setTimeout(() => finish(capture, "unavailable"), 55_000);
+    capture.timer = window.setTimeout(() => finish(capture, "unavailable"), VOICE_TRANSCRIBE_TIMEOUT_MS + 10_000);
     try {
       const response = await fetch("/api/ai/transcribe", {
         method: "POST", credentials: "same-origin", headers: { "Content-Type": "audio/wav" }, body: wav, signal,

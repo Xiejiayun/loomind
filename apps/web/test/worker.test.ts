@@ -10,6 +10,7 @@ import worker from "../worker/auth.js";
 import { encodeVoiceWav, VOICE_MAX_BYTES } from "../src/voice-audio.js";
 import { DRAFT_LIMIT, LIVE_HEADER, OWNER_HEADER, type LiveCheckpoint } from "../src/drafts/shared.js";
 import { captureMetrics } from "./fixtures/metrics.js";
+import { FluxSocketFixture, fluxUpgrade } from "./fixtures/deepgram.js";
 
 const origin = "https://loomind.test";
 const client = "unit-test.apps.googleusercontent.com";
@@ -18,6 +19,12 @@ const publicKey = { ...await exportJWK(tokenKey.publicKey), alg: "RS256", kid: "
 let platform: PlatformProxy<Env>;
 let env: Env;
 const used = new Set<string>();
+const deepgramSockets: FluxSocketFixture[] = [];
+const deepgramFetch = vi.fn(async (_url: string, _init?: RequestInit) => {
+  const socket = new FluxSocketFixture();
+  deepgramSockets.push(socket);
+  return fluxUpgrade(socket);
+});
 const tavilyResult = { title: "Fixture reference", url: "https://reference.test/page", content: "Evidence from the search fixture." };
 const tavilySearch = vi.fn(async (_init?: RequestInit) => Response.json({ results: [tavilyResult] }));
 const proModel = vi.fn(async (_url: string, _init?: RequestInit) => new Response([
@@ -123,6 +130,7 @@ beforeAll(async () => {
     const host = new URL(input instanceof Request ? input.url : url).hostname;
     if (url === "https://api.tavily.com/search") return tavilySearch(init);
     if (host === "pro-llm.test") return proModel(url, init);
+    if (host === "api.deepgram.com") return deepgramFetch(url, init);
     if (host === "127.0.0.1" || host === "localhost" || host === "[::1]") return realFetch(input, init);
     throw new Error("Unexpected outbound request during isolated test");
   });
@@ -130,60 +138,71 @@ beforeAll(async () => {
 
 afterAll(async () => { vi.unstubAllGlobals(); await platform?.dispose(); });
 
-describe("voice transcription (real sessions and D1, fixture Whisper)", () => {
-  beforeEach(async () => { await env.DB.prepare("DELETE FROM ai_usage_daily WHERE bucket_key GLOB 'voice:*'").run(); });
+describe("voice transcription (real sessions and D1, fixture Deepgram Flux)", () => {
+  beforeEach(async () => {
+    await env.DB.prepare("DELETE FROM ai_usage_daily WHERE bucket_key GLOB 'voice:*'").run();
+    deepgramFetch.mockClear();
+    deepgramSockets.length = 0;
+  });
   const audio = encodeVoiceWav(new Float32Array([0, 0.5, -0.5]));
-  const whisper = () => vi.fn(async () => ({ text: "  中文想法\n分成三个分支。 " }));
-  function transcribe(cookie: string, run: ReturnType<typeof whisper>, body = audio, headers: Record<string, string> = {}) {
+  function transcribe(cookie: string, body = audio, headers: Record<string, string> = {}) {
     return worker.fetch(new Request(`${origin}/api/ai/transcribe`, {
       method: "POST", headers: { Cookie: cookie, Origin: origin, "Content-Type": "audio/wav", ...headers }, body,
-    }), { ...env, AI: { run } as unknown as Ai });
+    }), { ...env, DEEPGRAM_API_KEY: "test-only-deepgram-key" });
   }
 
-  it("checks session, origin, type, real byte limit and PCM duration before inference", async () => {
+  it("checks session, origin, type, real byte limit and PCM duration before opening Deepgram", async () => {
     const cookie = await login("voice-validation");
-    const run = whisper();
     expect((await request("ai/transcribe", "GET", cookie)).headers.get("Allow")).toBe("POST");
-    expect((await transcribe("", run)).status).toBe(401);
-    expect((await transcribe(cookie, run, audio, { Origin: "https://other.test" })).status).toBe(403);
-    expect((await transcribe(cookie, run, audio, { "Content-Type": "audio/mpeg" })).status).toBe(415);
-    expect((await transcribe(cookie, run, new Uint8Array())).status).toBe(400);
+    expect((await transcribe("")).status).toBe(401);
+    expect((await transcribe(cookie, audio, { Origin: "https://other.test" })).status).toBe(403);
+    expect((await transcribe(cookie, audio, { "Content-Type": "audio/mpeg" })).status).toBe(415);
+    expect((await transcribe(cookie, new Uint8Array())).status).toBe(400);
     const wrongRate = audio.slice(); new DataView(wrongRate.buffer).setUint32(24, 8000, true);
-    expect((await transcribe(cookie, run, wrongRate)).status).toBe(400);
-    expect((await transcribe(cookie, run, audio.subarray(0, -2))).status).toBe(400);
-    expect((await transcribe(cookie, run, new Uint8Array(VOICE_MAX_BYTES + 1))).status).toBe(413);
-    expect((await transcribe(cookie, run, new Uint8Array(VOICE_MAX_BYTES + 1), { "Content-Length": "8" })).status).toBe(413);
-    expect((await transcribe(cookie, run, audio, { "Content-Length": String(VOICE_MAX_BYTES + 1) })).status).toBe(413);
-    expect(run).not.toHaveBeenCalled();
+    expect((await transcribe(cookie, wrongRate)).status).toBe(400);
+    expect((await transcribe(cookie, audio.subarray(0, -2))).status).toBe(400);
+    expect((await transcribe(cookie, new Uint8Array(VOICE_MAX_BYTES + 1))).status).toBe(413);
+    expect((await transcribe(cookie, new Uint8Array(VOICE_MAX_BYTES + 1), { "Content-Length": "8" })).status).toBe(413);
+    expect((await transcribe(cookie, audio, { "Content-Length": String(VOICE_MAX_BYTES + 1) })).status).toBe(413);
+    expect(deepgramFetch).not.toHaveBeenCalled();
     expect((await request("ai/transcribe", "POST", cookie)).status).toBe(503);
+    expect(await env.DB.prepare("SELECT request_count FROM ai_usage_daily WHERE bucket_key = 'voice:app'").first()).toBeNull();
   });
 
-  it("sends only WAV to Whisper, returns editable text, and never substitutes another provider", async () => {
+  it("sends raw PCM with server-only credentials and returns the flushed, editable text", async () => {
     const cookie = await login("voice-result");
-    const run = whisper();
-    const response = await transcribe(cookie, run);
+    const response = await transcribe(cookie);
     expect(response.status).toBe(200);
     expect(response.headers.get("Cache-Control")).toBe("no-store");
-    expect(await response.json()).toEqual({ text: "中文想法 分成三个分支。" });
-    expect(run).toHaveBeenCalledWith("@cf/openai/whisper-large-v3-turbo", { audio: Buffer.from(audio).toString("base64"), task: "transcribe", vad_filter: true }, { signal: expect.anything() });
-    run.mockResolvedValueOnce({ text: " " }).mockRejectedValueOnce(new Error("private upstream details"));
-    expect((await transcribe(cookie, run)).status).toBe(422);
-    const failure = await transcribe(cookie, run);
+    expect(await response.json()).toEqual({ text: "Plan a reading schedule." });
+    const [url, init] = deepgramFetch.mock.calls[0];
+    expect(new URL(url).origin + new URL(url).pathname).toBe("https://api.deepgram.com/v2/listen");
+    expect(Object.fromEntries(new URL(url).searchParams)).toEqual({
+      model: "flux-general-multi", eot_threshold: "0.7", eot_timeout_ms: "5000", encoding: "linear16", sample_rate: "16000",
+    });
+    expect(new Headers(init?.headers).get("Authorization")).toBe("Token test-only-deepgram-key");
+    expect(new Headers(init?.headers).get("Upgrade")).toBe("websocket");
+    expect(deepgramSockets[0].sent.map(packet => packet.data)).toEqual([audio.subarray(44), JSON.stringify({ type: "CloseStream" })]);
+    deepgramFetch.mockImplementationOnce(async () => {
+      const socket = new FluxSocketFixture(); socket.transcript = " "; return fluxUpgrade(socket);
+    }).mockRejectedValueOnce(new Error("private upstream details"));
+    expect((await transcribe(cookie)).status).toBe(422);
+    const failure = await transcribe(cookie);
     expect(failure.status).toBe(503); expect(await failure.json()).toEqual({ error: "unavailable" });
+    expect(deepgramFetch).toHaveBeenCalledTimes(3);
   });
 
   it("atomically caps concurrent attempts per user and across users without spending map quota", async () => {
-    const run = whisper();
     const cookie = await login("voice-capped");
-    const attempts = await Promise.all(Array.from({ length: 6 }, () => transcribe(cookie, run)));
+    const attempts = await Promise.all(Array.from({ length: 6 }, () => transcribe(cookie)));
     expect(attempts.map(response => response.status).sort()).toEqual([200, 200, 200, 200, 200, 429]);
-    expect(run).toHaveBeenCalledTimes(5);
+    expect(deepgramFetch).toHaveBeenCalledTimes(5);
     const day = new Date().toISOString().slice(0, 10);
     await env.DB.prepare("UPDATE ai_usage_daily SET request_count = 29 WHERE bucket_key = 'voice:app' AND day_utc = ?").bind(day).run();
     const cookies = await Promise.all([login("voice-last-a"), login("voice-last-b")]);
-    const last = await Promise.all(cookies.map(value => transcribe(value, run)));
+    const last = await Promise.all(cookies.map(value => transcribe(value)));
     expect(last.map(response => response.status).sort()).toEqual([200, 429]);
-    expect(run).toHaveBeenCalledTimes(6);
+    expect(deepgramFetch).toHaveBeenCalledTimes(6);
     expect(await env.DB.prepare("SELECT SUM(request_count) FROM ai_usage_daily WHERE bucket_key LIKE 'voice:user:voice-last-%' AND day_utc = ?").bind(day).first("SUM(request_count)")).toBe(1);
     expect(await env.DB.prepare("SELECT request_count FROM ai_usage_daily WHERE bucket_key = 'sub:voice-capped' AND day_utc = ?").bind(day).first()).toBeNull();
   });
