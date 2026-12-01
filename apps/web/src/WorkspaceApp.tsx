@@ -539,6 +539,7 @@ function HomeComposerView({ owner, theme, activeWorkspaceId, workspaces, recentM
           {voice.problem && <p className="lm-voice-feedback lm-form-error" role="alert">{t.voice[voice.problem]}</p>}
           {voice.phase !== "idle" && <div className="lm-voice-feedback">
             <span role="status">{t.voice[voice.phase]}</span>
+            <span>{t.voice.languages}</span>
             {(voice.phase === "recording" || voice.phase === "ready") && <button type="button" className="lm-secondary-button" onClick={voice.transcribe}>{t.voice.send}</button>}
             {voice.active && <button type="button" className="lm-text-button" onClick={voice.cancel}>{t.voice.cancel}</button>}
           </div>}
