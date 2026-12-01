@@ -1,0 +1,177 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { GitBranch, Languages, Plus, Search, Sparkles, Users } from "lucide-react";
+import { getIntlLocale } from "@mindmap/core/i18n";
+import type { MindmapSummary } from "./drafts/shared.js";
+import { useI18n } from "./i18n.js";
+import { navigate } from "./navigation.js";
+import { spacePath, type WorkspaceSummary } from "./workspace-groups.js";
+import { formatRelativeTime } from "./WorkspaceMapsView.js";
+import {
+  buildWorkspaceCommandItems,
+  stepCommandIndex,
+  type WorkspaceCommandGroup,
+  type WorkspaceCommandItem,
+} from "./workspace-commandk.js";
+
+export function WorkspaceCommandK({ open, maps, workspaces, onClose, onToggleTheme, onToggleLocale, onQuickAiCreate }: {
+  open: boolean;
+  maps: MindmapSummary[];
+  workspaces: WorkspaceSummary[];
+  onClose: () => void;
+  onToggleTheme: () => void;
+  onToggleLocale: () => void;
+  onQuickAiCreate: (prompt: string) => Promise<void>;
+}) {
+  const { locale, t } = useI18n();
+  const intlLocale = getIntlLocale(locale);
+  const [query, setQuery] = useState("");
+  const [activeIndex, setActiveIndex] = useState(0);
+  const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const returnFocusRef = useRef<HTMLElement | null>(null);
+
+  const items = useMemo(
+    () =>
+      buildWorkspaceCommandItems({
+        query,
+        intlLocale,
+        maps,
+        workspaces,
+        labels: {
+          myMaps: t.common.myMaps,
+          sharedMaps: t.workspace.navShared,
+          createWithAi: t.cmdk.createWithAi,
+          newMap: t.cmdk.newMap,
+          toggleTheme: t.cmdk.toggleTheme,
+          toggleLang: t.cmdk.toggleLang,
+          switchSpace: t.cmdk.switchSpace,
+        },
+        formatTime: (updatedAt) => formatRelativeTime(updatedAt, locale),
+      }),
+    [query, intlLocale, maps, workspaces, t, locale],
+  );
+
+  useEffect(() => {
+    if (!open) {
+      setQuery("");
+      setActiveIndex(0);
+      return;
+    }
+    returnFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      const target = returnFocusRef.current;
+      if (target?.isConnected) target.focus({ preventScroll: true });
+    };
+  }, [open, onClose]);
+
+  useEffect(() => {
+    setActiveIndex(0);
+  }, [query]);
+
+  const clampedIndex = items.length > 0 ? Math.min(activeIndex, items.length - 1) : -1;
+
+  useEffect(() => {
+    if (!open || clampedIndex < 0) return;
+    itemRefs.current[clampedIndex]?.scrollIntoView({ block: "nearest" });
+  }, [open, clampedIndex]);
+
+  if (!open) return null;
+
+  const runItem = (item: WorkspaceCommandItem) => {
+    onClose();
+    if (item.kind === "ai" && item.prompt) void onQuickAiCreate(item.prompt);
+    else if (item.kind === "map" && item.mapId) navigate(`/app/mindmaps/${item.mapId}`);
+    else if (item.kind === "new-map") navigate("/app");
+    else if (item.kind === "theme") onToggleTheme();
+    else if (item.kind === "locale") onToggleLocale();
+    else if (item.kind === "space" && item.spaceId) navigate(spacePath(item.spaceId));
+  };
+
+  const renderIcon = (kind: WorkspaceCommandItem["kind"]) => {
+    if (kind === "ai") return <Sparkles size={14}/>;
+    if (kind === "map") return <GitBranch size={13}/>;
+    if (kind === "new-map") return <Plus size={13}/>;
+    if (kind === "theme") return <Sparkles size={13}/>;
+    if (kind === "locale") return <Languages size={13}/>;
+    return <Users size={13}/>;
+  };
+
+  const groupTitles: Record<WorkspaceCommandGroup, string> = {
+    ai: t.cmdk.groupAi,
+    maps: t.cmdk.groupMaps,
+    actions: t.cmdk.groupActions,
+  };
+
+  const activeItem = clampedIndex >= 0 ? items[clampedIndex] : undefined;
+  let lastGroup: WorkspaceCommandGroup | null = null;
+
+  return <div className="lm-cmdk-overlay" onClick={onClose}>
+    <div
+      className="lm-cmdk-box"
+      onClick={(e) => e.stopPropagation()}
+      role="dialog"
+      aria-modal="true"
+      aria-label={t.cmdk.dialogAria}
+    >
+      <div className="lm-cmdk-input-row">
+        <Search size={15}/>
+        <input
+          autoFocus
+          role="combobox"
+          aria-expanded="true"
+          aria-controls="lm-cmdk-listbox"
+          aria-activedescendant={activeItem ? `lm-cmdk-opt-${activeItem.id}` : undefined}
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder={t.cmdk.placeholder}
+          onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing) return;
+            const next = stepCommandIndex(clampedIndex < 0 ? 0 : clampedIndex, e.key, items.length);
+            if (next !== null) {
+              e.preventDefault();
+              setActiveIndex(next);
+              return;
+            }
+            if (e.key === "Enter" && activeItem) {
+              e.preventDefault();
+              runItem(activeItem);
+            }
+          }}
+        />
+      </div>
+      <div id="lm-cmdk-listbox" className="lm-cmdk-list" role="listbox">
+        {items.map((item, idx) => {
+          const showHeading = item.group !== lastGroup;
+          lastGroup = item.group;
+          const isSelected = idx === clampedIndex;
+          return (
+            <div key={item.id}>
+              {showHeading && <div className="lm-cmdk-group-title">{groupTitles[item.group]}</div>}
+              <button
+                ref={(el) => { itemRefs.current[idx] = el; }}
+                id={`lm-cmdk-opt-${item.id}`}
+                type="button"
+                role="option"
+                aria-selected={isSelected}
+                className={`lm-cmdk-item${item.accent ? " is-accent" : ""}${isSelected ? " is-selected" : ""}`}
+                onMouseEnter={() => setActiveIndex(idx)}
+                onClick={() => runItem(item)}
+              >
+                {renderIcon(item.kind)}
+                <span>{item.label}</span>
+                {item.meta && <small>{item.meta}</small>}
+              </button>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  </div>;
+}

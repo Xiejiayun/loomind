@@ -6,9 +6,11 @@
   "type": "module",
   "main": "./src/index.ts",
   "types": "./src/index.ts",
+  "sideEffects": ["./src/i18n.ts", "./dist/i18n.js"],
   "exports": {
     ".": "./src/index.ts",
     "./ai-content-policy": "./src/ai-content-policy.ts",
+    "./i18n": "./src/i18n.ts",
     "./model": "./src/model/index.ts",
     "./loro": "./src/store/loro-adapter.ts"
   },
@@ -19,6 +21,7 @@
     "exports": {
       ".": "./dist/index.js",
       "./ai-content-policy": "./dist/ai-content-policy.js",
+      "./i18n": "./dist/i18n.js",
       "./model": "./dist/model/index.js",
       "./loro": "./dist/store/loro-adapter.js"
     }

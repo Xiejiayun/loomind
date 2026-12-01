@@ -4,8 +4,6 @@ import {
   Command,
   FilePlus2,
   FolderOpen,
-  GitBranch,
-  Languages,
   LogOut,
   Menu,
   Mic,
@@ -14,10 +12,9 @@ import {
   Search,
   Sparkles,
   SquarePen,
-  Users,
   X,
 } from "lucide-react";
-import { getIntlLocale, type MindmapDocument } from "@mindmap/core";
+import type { MindmapDocument } from "@mindmap/core/model";
 import { authRequest } from "./auth/session.js";
 import type { Session } from "./auth/shared.js";
 import { createWorkspace, getWorkspaceOrder, listWorkspaces, moveMindmap, saveWorkspaceOrder, type WorkspaceSummary } from "./api.js";
@@ -30,6 +27,7 @@ import { deleteCloud, listCloud } from "./drafts/cloud.js";
 import { mapTitle, MAP_ID, type MindmapSummary } from "./drafts/shared.js";
 import { useI18n } from "./i18n.js";
 import { formatRelativeTime, WorkspaceMapsView } from "./WorkspaceMapsView.js";
+import { WorkspaceCommandK } from "./WorkspaceCommandK.js";
 import { WorkspaceTree } from "./WorkspaceTree.js";
 import { buildWorkspaceGroups, mapGroupId, PERSONAL, SHARED, spaceFromPath, spacePath } from "./workspace-groups.js";
 import { RecentMapThumbnail } from "./RecentMapThumbnail.js";
@@ -89,8 +87,10 @@ export function WorkspaceApp({ route, session, changeSession, theme, toggleTheme
   const editorMatch = /^\/app\/mindmaps\/([^/]+)$/.exec(route.pathname);
   const mapId = editorMatch?.[1] ?? null;
 
+const COMPACT_SHELL_QUERY = "(width < 48rem)";
+
   const toggleSidebar = useCallback(() => {
-    if (window.matchMedia("(max-width: 800px)").matches) setMobileOpen((open) => !open);
+    if (window.matchMedia(COMPACT_SHELL_QUERY).matches) setMobileOpen((open) => !open);
     else setSidebarCollapsed((collapsed) => !collapsed);
   }, []);
 
@@ -99,7 +99,7 @@ export function WorkspaceApp({ route, session, changeSession, theme, toggleTheme
     const opener = document.querySelector<HTMLButtonElement>('.lm-app-column [aria-controls="lm-workspace-sidebar"]');
     const drawer = drawerClose.current?.closest("aside");
     drawerClose.current?.focus();
-    const mobile = window.matchMedia("(max-width: 800px)");
+    const mobile = window.matchMedia(COMPACT_SHELL_QUERY);
     const closeOnDesktop = () => { if (!mobile.matches) setMobileOpen(false); };
     mobile.addEventListener("change", closeOnDesktop);
     return () => {
@@ -614,106 +614,6 @@ function HomeComposerView({ owner, theme, activeWorkspaceId, workspaces, recentM
           </div>
         </section>
       )}
-    </div>
-  </div>;
-}
-
-function WorkspaceCommandK({ open, maps, workspaces, onClose, onToggleTheme, onToggleLocale, onQuickAiCreate }: {
-  open: boolean;
-  maps: MindmapSummary[];
-  workspaces: WorkspaceSummary[];
-  onClose: () => void;
-  onToggleTheme: () => void;
-  onToggleLocale: () => void;
-  onQuickAiCreate: (prompt: string) => Promise<void>;
-}) {
-  const { locale, t } = useI18n();
-  const intlLocale = getIntlLocale(locale);
-  const [query, setQuery] = useState("");
-
-  useEffect(() => {
-    if (!open) { setQuery(""); return; }
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [open, onClose]);
-
-  const filteredMaps = useMemo(() => {
-    const q = query.trim().toLocaleLowerCase(intlLocale);
-    return (q ? maps.filter((m) => m.title.toLocaleLowerCase(intlLocale).includes(q)) : maps).slice(0, 6);
-  }, [maps, query, intlLocale]);
-
-  if (!open) return null;
-
-  return <div className="lm-cmdk-overlay" onClick={onClose}>
-    <div className="lm-cmdk-box" onClick={(e) => e.stopPropagation()} role="dialog" aria-label={t.cmdk.dialogAria}>
-      <div className="lm-cmdk-input-row">
-        <Search size={15}/>
-        <input
-          autoFocus
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder={t.cmdk.placeholder}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && query.trim() && filteredMaps.length === 0) {
-              e.preventDefault();
-              onClose();
-              void onQuickAiCreate(query.trim());
-            }
-          }}
-        />
-      </div>
-      <div className="lm-cmdk-list">
-        {query.trim() && (
-          <>
-            <div className="lm-cmdk-group-title">{t.cmdk.groupAi}</div>
-            <button
-              type="button"
-              className="lm-cmdk-item is-accent"
-              onClick={() => { onClose(); void onQuickAiCreate(query.trim()); }}
-            >
-              <Sparkles size={14}/>
-              <span>{t.cmdk.createWithAi(query.trim())}</span>
-            </button>
-          </>
-        )}
-
-        {filteredMaps.length > 0 && (
-          <>
-            <div className="lm-cmdk-group-title">{t.cmdk.groupMaps}</div>
-            {filteredMaps.map((m) => (
-              <button
-                key={m.id}
-                type="button"
-                className="lm-cmdk-item"
-                onClick={() => { onClose(); navigate(`/app/mindmaps/${m.id}`); }}
-              >
-                <GitBranch size={13}/>
-                <span>{m.title}</span>
-                <small>{formatRelativeTime(m.updatedAt, locale)}</small>
-              </button>
-            ))}
-          </>
-        )}
-
-        <div className="lm-cmdk-group-title">{t.cmdk.groupActions}</div>
-        <button type="button" className="lm-cmdk-item" onClick={() => { onClose(); navigate("/app"); }}>
-          <Plus size={13}/><span>{t.cmdk.newMap}</span>
-        </button>
-        <button type="button" className="lm-cmdk-item" onClick={() => { onToggleTheme(); onClose(); }}>
-          <Sparkles size={13}/><span>{t.cmdk.toggleTheme}</span>
-        </button>
-        <button type="button" className="lm-cmdk-item" onClick={() => { onToggleLocale(); onClose(); }}>
-          <Languages size={13}/><span>{t.cmdk.toggleLang}</span>
-        </button>
-        {[{ id: PERSONAL, name: t.common.myMaps }, { id: SHARED, name: t.workspace.navShared }, ...workspaces].map((ws) => (
-          <button key={ws.id} type="button" className="lm-cmdk-item" onClick={() => { onClose(); navigate(spacePath(ws.id)); }}>
-            <Users size={13}/><span>{t.cmdk.switchSpace(ws.name)}</span>
-          </button>
-        ))}
-      </div>
     </div>
   </div>;
 }

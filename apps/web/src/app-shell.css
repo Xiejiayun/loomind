@@ -1263,7 +1263,7 @@
 .lm-app-shell.is-sidebar-collapsed {
   grid-template-columns: 0px minmax(0, 1fr);
 }
-@media (width > 800px) {
+@media (width >= 48rem) {
   .lm-app-shell.is-sidebar-collapsed > .lm-sidebar { visibility: hidden; }
   .lm-app-shell:not(.is-sidebar-collapsed) .lm-editor-sidebar-toggle { display: none; }
 }
@@ -2601,7 +2601,7 @@
     font-size: 10.5px;
   }
 }
-@media (max-width: 800px) {
+@media (width < 48rem) {
   .lm-showcase {
     margin-top: 28px;
     margin-bottom: 52px;

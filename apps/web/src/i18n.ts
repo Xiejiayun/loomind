@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import { getLocale, subscribeLocale, toggleLocale, type Locale } from "@mindmap/core";
+import { getLocale, subscribeLocale, toggleLocale, type Locale } from "@mindmap/core/i18n";
 
 export function useWebLocale(): Locale {
   return useSyncExternalStore(subscribeLocale, getLocale, getLocale);
