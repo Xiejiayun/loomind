@@ -1,0 +1,158 @@
+import { DRAFT_SIZE_ERROR } from "../src/drafts/shared.js";
+
+export type WorkerLocale = "zh" | "en";
+
+const EN_ERRORS: Readonly<Record<string, string>> = {
+  "请求方法不支持。": "Method not allowed.",
+  "接口不存在。": "Endpoint not found.",
+  "服务暂不可用，请稍后重试。": "Service temporarily unavailable. Please try again later.",
+  "云存储尚未连接。": "Cloud storage is not connected.",
+  "账号登录尚未配置。游客编辑不受影响。": "Account sign-in is not configured. Guest editing still works.",
+  "请从已配置的 Loomind 站点重试。": "Please retry from the configured Loomind site.",
+  "请求必须使用 JSON。": "Request must use JSON.",
+  "缺少请求内容。": "Request body is missing.",
+  "无效的 JSON。": "Invalid JSON.",
+  "请求过大。": "Request body is too large.",
+  "登录请求过大。": "Sign-in request is too large.",
+  "缺少或无效的登录凭证。": "Missing or invalid sign-in credentials.",
+  "暂时无法验证人机挑战，请稍后重试。": "Unable to verify human check right now. Please retry.",
+  "人机验证失败或已过期，请重新验证。": "Human verification failed or expired. Please try again.",
+  "Google 登录凭证无效或已过期，请重新登录。": "Google sign-in credential is invalid or expired. Please sign in again.",
+  "暂时无法向 Google 验证身份，请稍后重试。": "Unable to verify identity with Google right now. Please retry.",
+  "登录请求已过期，请重试。": "Sign-in session expired. Please try again.",
+  "登录已过期，请重新登录后同步。": "Session expired. Please sign in again to sync.",
+  "账号已切换，请刷新页面后重试。": "Account changed. Please refresh and try again.",
+  "导图 ID 无效。": "Invalid mind map ID.",
+  "导图不存在或无权访问。": "Mind map not found or access denied.",
+  "导图不存在或无权删除。": "Mind map not found or you cannot delete it.",
+  "导图不存在或无权分享。": "Mind map not found or you cannot share it.",
+  "导图不存在或无权移动。": "Mind map not found or you cannot move it.",
+  "请先读取云端版本。": "Please read the cloud version first.",
+  "仅新建导图时可指定有效的工作空间 ID。": "A valid workspace ID can only be specified when creating a new mind map.",
+  "没有在该工作空间新建导图的权限。": "You do not have permission to create mind maps in this workspace.",
+  "没有编辑该导图的权限。": "You do not have permission to edit this mind map.",
+  "协作快照请求无效。": "Invalid collaboration checkpoint request.",
+  "初始协作快照的游标必须为零。": "Initial collaboration checkpoint cursor must be zero.",
+  "请重新读取协作快照。": "Please reload the collaboration checkpoint.",
+  "导图格式无效，未写入云端。": "Invalid mind map format; cloud copy was not modified.",
+  "导图层级过深，未写入云端。": "Mind map nesting is too deep; cloud copy was not modified.",
+  "另一处已修改云端草稿，未覆盖任何云端内容。": "The cloud draft was modified elsewhere; no cloud content was overwritten.",
+  "版本号无效。": "Invalid revision number.",
+  "导图或历史版本不可用。": "Mind map or revision history is unavailable.",
+  "云端导图数据不完整，请保留本机副本并重试。": "Cloud mind map data is incomplete. Keep your local copy and retry.",
+  "协作快照格式无效。": "Invalid collaboration checkpoint format.",
+  "协作快照超过大小限制。": "Collaboration checkpoint exceeds the size limit.",
+  "协作快照编码无效。": "Invalid collaboration checkpoint encoding.",
+  "无效的协作房间。": "Invalid collaboration room.",
+  "协作历史已更新，请同步云端版本。": "Collaboration history has changed. Please sync with the cloud version.",
+  "协作同步数据过大。": "Collaboration sync payload is too large.",
+  "协作同步请求无效。": "Invalid collaboration sync request.",
+  "无效的协作者标识。": "Invalid collaborator identifier.",
+  "只读协作者不能提交编辑更新。": "Read-only collaborators cannot submit edits.",
+  "无效的 CRDT 更新数据。": "Invalid CRDT update payload.",
+  "请先登录后查看评论。": "Please sign in to view comments.",
+  "评论请求过大。": "Comment request is too large.",
+  "评论请求无效。": "Invalid comment request.",
+  "讨论编号无效。": "Invalid discussion ID.",
+  "讨论不存在或已移除。": "Discussion not found or removed.",
+  "只有所有者可以更改评论权限。": "Only the owner can change comment permissions.",
+  "评论权限设置无效。": "Invalid comment permission setting.",
+  "只有编辑者和所有者可以处理讨论。": "Only editors and owners can resolve discussions.",
+  "讨论状态无效。": "Invalid discussion state.",
+  "所有者尚未允许查看者发表评论。": "The owner has not enabled comments for viewers.",
+  "讨论已解决或权限已更改，请刷新后重试。": "Discussion is resolved or permissions changed. Please refresh and retry.",
+  "节点或工作表编号无效。": "Invalid topic or sheet ID.",
+  "请先将该节点保存到云端，再发起讨论。": "Save this topic to the cloud before starting a discussion.",
+  "导图或权限已更改，请刷新后重试。": "Mind map or permissions changed. Please refresh and retry.",
+  "分享链接未启用或已撤销。": "Share link is disabled or revoked.",
+  "该分享仅供查看。": "This shared link is read-only.",
+  "请先登录后管理分享。": "Please sign in to manage sharing.",
+  "分享资源无效。": "Invalid share resource.",
+  "资源不存在或无权分享。": "Resource not found or you cannot share it.",
+  "分享请求过大。": "Share request is too large.",
+  "分享权限无效。": "Invalid share role.",
+  "邀请 ID 无效。": "Invalid invite ID.",
+  "邀请不存在或无权撤销。": "Invite not found or you cannot revoke it.",
+  "邀请不存在或已过期。": "Invite not found or has expired.",
+  "请先登录后接受邀请。": "Please sign in to accept this invite.",
+  "成员标识无效。": "Invalid member identifier.",
+  "成员管理请求过大。": "Member management request is too large.",
+  "成员管理参数无效。": "Invalid member management parameters.",
+  "成员权限无效。": "Invalid member role.",
+  "成员不存在或无权修改权限。": "Member not found or you cannot update their role.",
+  "成员不存在或无权移除。": "Member not found or you cannot remove them.",
+  "请先登录后访问工作空间。": "Please sign in to access workspaces.",
+  "工作区排序过长。": "Workspace order payload is too large.",
+  "工作区排序无效。": "Invalid workspace order.",
+  "工作区列表已更改，请刷新后重试。": "Workspace list changed. Please refresh and retry.",
+  "工作空间名称过长。": "Workspace name is too long.",
+  "工作空间名称须为 1 至 80 个字符。": "Workspace name must be between 1 and 80 characters.",
+  "工作空间 ID 无效。": "Invalid workspace ID.",
+  "工作空间不存在或无权访问。": "Workspace not found or access denied.",
+  "工作空间不存在或无权删除。": "Workspace not found or you cannot delete it.",
+  "未加入该工作空间或你是所有者。": "You are not a member of this workspace or you are its owner.",
+  "没有向该工作空间添加导图的权限。": "You do not have permission to add mind maps to this workspace.",
+  "模板不存在。": "Template not found.",
+  "只有该工作空间的编辑者可以管理模板或创建副本。": "Only workspace editors can manage templates or create copies.",
+  "无效的来源导图。": "Invalid source mind map.",
+  "工作空间已保存 50 个模板，请先删除旧模板。": "This workspace already has 50 templates. Delete an old template first.",
+  "未找到该工作空间内已保存的导图。": "Saved mind map not found in this workspace.",
+  "模板不存在或无权创建副本。": "Template not found or you cannot create a copy.",
+  "只读协作者不能修改 AI 对话记录。": "Read-only collaborators cannot modify AI chat history.",
+  "AI 对话数据过大。": "AI chat payload is too large.",
+  "无效的 AI 对话请求体。": "Invalid AI chat request.",
+  "缺少要保存的消息列表。": "Messages list is required.",
+  "没有有效的消息可保存。": "No valid messages to save.",
+  "无效的 AI 请求体。": "Invalid AI request body.",
+  "缺少有效的 AI 档位 (free / pro)。": "Missing valid AI tier (free / pro).",
+  "不支持的 AI 意图类型。": "Unsupported AI intent.",
+  "请提供有效的提问或节点快捷操作，提示词不能超过 2000 字。": "Please provide a valid prompt or topic shortcut (max 2,000 characters).",
+  "AI 请求上下文过大（上限 64 KiB）。": "AI request context is too large (limit 64 KiB).",
+  "请先登录 Loomind 账号后继续使用 AI。": "Please sign in to your Loomind account to use AI.",
+  "AI 服务暂不可用，请稍后重试。": "AI service is temporarily unavailable. Please try again later.",
+  "服务暂时繁忙，请稍后重试。": "Service is temporarily busy. Please try again later.",
+  "今日 AI 调用额度已达上限，明天自动重置。": "Daily AI quota reached. It resets automatically tomorrow (UTC).",
+  "体验次数已用完，登录账号即可保存导图并继续使用 AI。": "Trial limit reached. Sign in to save maps and continue using AI.",
+  "当前网络体验次数已达上限，登录账号即可保存导图并继续使用 AI。": "Network trial limit reached. Sign in to save maps and continue using AI.",
+  [DRAFT_SIZE_ERROR]: "Mind map exceeds the cloud size limit.",
+};
+
+export function resolveRequestLocale(request: Request): WorkerLocale {
+  const explicit = request.headers.get("X-Loomind-Locale")?.trim().toLowerCase();
+  if (explicit === "en" || explicit?.startsWith("en-")) return "en";
+  if (explicit === "zh" || explicit?.startsWith("zh-")) return "zh";
+  const accept = request.headers.get("Accept-Language")?.trim().toLowerCase();
+  if (!accept) return "zh";
+  const first = accept.split(",")[0]?.trim() ?? "";
+  return first.startsWith("en") ? "en" : "zh";
+}
+
+export function localizeWorkerError(message: string, locale: WorkerLocale): string {
+  if (locale === "zh") return message;
+  const direct = EN_ERRORS[message];
+  if (direct) return direct;
+  const reviewLen = /^评论须为 1–(\d+) 个字符。$/.exec(message);
+  if (reviewLen) return `Comment must be between 1 and ${reviewLen[1]} characters.`;
+  return message;
+}
+
+export async function localizeErrorResponse(response: Response, locale: WorkerLocale): Promise<Response> {
+  if (locale === "zh" || response.status < 400) return response;
+  const contentType = response.headers.get("Content-Type") ?? "";
+  if (!contentType.includes("application/json")) return response;
+  try {
+    const body = await response.clone().json() as Record<string, unknown>;
+    if (!body || typeof body !== "object" || typeof body.error !== "string") return response;
+    const translated = localizeWorkerError(body.error, locale);
+    if (translated === body.error) return response;
+    const headers = new Headers(response.headers);
+    headers.delete("Content-Length");
+    return new Response(JSON.stringify({ ...body, error: translated }), {
+      status: response.status,
+      statusText: response.statusText,
+      headers,
+    });
+  } catch {
+    return response;
+  }
+}

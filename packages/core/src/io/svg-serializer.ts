@@ -27,6 +27,37 @@ function textBlock(lines: string[], x: number, y: number, fontSize: number, attr
     lines.map((line, index) => `<tspan x="${x}" dy="${index ? lineHeight : 0}">${escapeXml(line)}</tspan>`).join("") + `</text>`;
 }
 
+function richTextHasMarks(topic: MindmapTopic): boolean {
+  return topic.title.content.some((p) => p.content?.some((run) => Boolean(run.marks?.length)));
+}
+
+function richTextBlock(
+  topic: MindmapTopic,
+  x: number,
+  y: number,
+  fontSize: number,
+  attributes: string,
+): string {
+  const lineHeight = Math.round(fontSize * 1.42);
+  const paragraphs = topic.title.content.map((p, pIdx) => {
+    const runs = (p.content ?? []).map((run) => {
+      const attrs: string[] = [];
+      for (const m of run.marks ?? []) {
+        if (m.type === "bold") attrs.push('font-weight="700"');
+        else if (m.type === "italic") attrs.push('font-style="italic"');
+        else if (m.type === "strike") attrs.push('text-decoration="line-through"');
+        else if (m.type === "code") attrs.push('font-family="monospace"');
+        else if (m.type === "textStyle" && m.attrs?.color) attrs.push(`fill="${hex8ToCss(m.attrs.color)}"`);
+      }
+      return attrs.length
+        ? `<tspan ${attrs.join(" ")}>${escapeXml(run.text)}</tspan>`
+        : escapeXml(run.text);
+    });
+    return `<tspan x="${x}" dy="${pIdx ? lineHeight : 0}">${runs.join("") || " "}</tspan>`;
+  });
+  return `<text x="${x}" y="${y + fontSize}" font-size="${fontSize}" ${attributes}>${paragraphs.join("")}</text>`;
+}
+
 function thumbnailImage(doc: MindmapDocument, topic: MindmapTopic, refs: Map<string, string>, svg: string[]) {
   const image = topic.image;
   const asset = image && doc.assets[image.resourceId];
@@ -55,6 +86,7 @@ export function serializeToSvg(doc: MindmapDocument, opts?: {
   appearance?: "light" | "dark";
   measurer?: TextMeasurer;
   thumbnailSize?: { width: number; height: number };
+  embedImages?: boolean;
 }): string {
   const sheet =
     doc.sheets.find((s) => s.id === (opts?.sheetId ?? doc.activeSheetId)) ?? doc.sheets[0];
@@ -120,14 +152,30 @@ export function serializeToSvg(doc: MindmapDocument, opts?: {
   }
 
   // Relationships
+  const relColors = Array.from(new Set(layout.relationships.map((r) => hex8ToCss(r.color))));
+  if (relColors.length > 0) {
+    lines.push("<defs>");
+    relColors.forEach((css, idx) => {
+      lines.push(
+        `<marker id="rel-arrow-${idx}" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="${css}" /></marker>`,
+      );
+    });
+    lines.push("</defs>");
+  }
   for (const r of layout.relationships) {
+    const colorCss = hex8ToCss(r.color);
     const dash = r.dash === "dashed" ? ` stroke-dasharray="6 4"` : r.dash === "dotted" ? ` stroke-dasharray="2 4"` : "";
+    const arrowIdx = relColors.indexOf(colorCss);
     lines.push(
-      `<path d="${r.svgPath}" fill="none" stroke="${hex8ToCss(r.color)}" stroke-width="${r.strokeWidth}"${dash} />`,
+      `<path d="${r.svgPath}" fill="none" stroke="${colorCss}" stroke-width="${r.strokeWidth}"${dash} marker-end="url(#rel-arrow-${arrowIdx})" />`,
     );
     if (r.labelPos && r.title) {
+      const pillW = Math.max(48, r.title.length * 10 + 16);
       lines.push(
-        `<text x="${r.labelPos.x}" y="${r.labelPos.y}" text-anchor="middle" font-family="sans-serif" font-size="11" fill="${hex8ToCss(r.color)}">${escapeXml(r.title)}</text>`,
+        `<rect x="${r.labelPos.x - pillW / 2}" y="${r.labelPos.y - 11}" width="${pillW}" height="22" rx="6" fill="#FFFFFF" stroke="${colorCss}" stroke-width="1" />`,
+      );
+      lines.push(
+        `<text x="${r.labelPos.x}" y="${r.labelPos.y + 4}" text-anchor="middle" font-family="sans-serif" font-size="11" fill="#0F172A">${escapeXml(r.title)}</text>`,
       );
     }
   }
@@ -169,29 +217,78 @@ export function serializeToSvg(doc: MindmapDocument, opts?: {
       if (node.fillPattern === "hachure") lines.push(`<rect x="${b.x}" y="${b.y}" width="${b.width}" height="${b.height}" rx="${rx}" fill="url(#topic-hachure)" />`);
     }
 
-    const image = opts?.thumbnailSize && thumbnailImage(doc, topic, imageRefs, lines);
-    const sideWidth = image && image.pos !== "top" ? image.width + 8 : 0;
+    const image = (opts?.thumbnailSize || opts?.embedImages) ? thumbnailImage(doc, topic, imageRefs, lines) : undefined;
+    const hasTaskIcon = Boolean(node.taskSummary || topic.task);
+    const taskIconWidth = hasTaskIcon ? 20 : 0;
+    const sideWidth = (image && image.pos !== "top" ? image.width + 8 : 0) + taskIconWidth;
     const topHeight = image?.pos === "top" ? image.height + 8 : 0;
     const maxWidth = b.width - 2 * node.paddingX;
     const title = measurer.measureRichText(topic.title, { fontSize: node.fontSize, fontWeight: node.fontWeight,
-      fontFamily: node.fontFamily, maxWidth: isSingleLineTitle(topic) ? Infinity : maxWidth - sideWidth });
+      fontFamily: node.fontFamily, maxWidth: isSingleLineTitle(topic) ? Infinity : Math.max(24, maxWidth - sideWidth) });
     const subtitle = topic.subtitle ? measurer.measurePlainText(topic.subtitle, { fontSize: 11, fontWeight: 400, maxWidth }) : null;
-    const rowHeight = Math.max(title.height, image && image.pos !== "top" ? image.height : 0);
-    const top = b.y + (b.height - rowHeight - topHeight - (subtitle ? subtitle.height + 4 : 0)) / 2;
+    const hasLabels = Boolean(topic.labels?.length && !opts?.thumbnailSize);
+    const hasEquation = Boolean(topic.equation?.latex && !opts?.thumbnailSize);
+    const labelsHeight = hasLabels ? 20 : 0;
+    const equationHeight = hasEquation ? 18 : 0;
+    const rowHeight = Math.max(title.height, image && image.pos !== "top" ? image.height : 0, hasTaskIcon ? 16 : 0);
+    const totalInnerHeight = rowHeight + topHeight + (subtitle ? subtitle.height + 4 : 0) + labelsHeight + equationHeight;
+    const top = b.y + Math.max(node.paddingY / 2, (b.height - totalInnerHeight) / 2);
     const centered = !node.underlineMode && (!node.fillColor.endsWith("00") || (node.flatStyle && node.depth === 0));
     const rowX = b.x + (centered ? (b.width - title.width - sideWidth) / 2 : node.paddingX);
+    const rowMidY = top + topHeight + rowHeight / 2;
     if (image) {
-      const imageX = image.pos === "top" ? b.x + (b.width - image.width) / 2 : image.pos === "left" ? rowX : rowX + title.width + 8;
+      const imageX = image.pos === "top" ? b.x + (b.width - image.width) / 2 : image.pos === "left" ? rowX : rowX + taskIconWidth + title.width + 8;
       const imageY = image.pos === "top" ? top : top + (rowHeight - image.height) / 2;
       lines.push(`<use href="#${image.ref}" x="${imageX}" y="${imageY}" width="${image.width}" height="${image.height}" />`);
     }
-    const textX = rowX + (image?.pos === "left" ? sideWidth : 0) + (centered ? title.width / 2 : 0);
-    lines.push(textBlock(title.lines, textX, top + topHeight + (rowHeight - title.height) / 2, node.fontSize,
-      `text-anchor="${centered ? "middle" : "start"}" font-family="${escapeXml(node.fontFamily ?? "sans-serif")}" font-weight="${node.fontWeight}" fill="${textCss}"`));
+    const leftOffset = (image?.pos === "left" ? image.width + 8 : 0);
+    if (node.taskSummary) {
+      const cx = rowX + leftOffset + 8;
+      const cy = rowMidY;
+      const progress = (node.taskSummary.done / Math.max(1, node.taskSummary.total)) * 37.7;
+      lines.push(`<circle cx="${cx}" cy="${cy}" r="6" fill="none" stroke="${textCss}" stroke-opacity="0.25" stroke-width="2" />`);
+      lines.push(`<circle cx="${cx}" cy="${cy}" r="6" fill="none" stroke="#10B981" stroke-width="2" stroke-dasharray="${progress.toFixed(1)} 37.7" transform="rotate(-90 ${cx} ${cy})" />`);
+    } else if (topic.task) {
+      const tx = rowX + leftOffset + 1;
+      const ty = rowMidY - 7;
+      if (topic.task.status === "done") {
+        lines.push(`<rect x="${tx}" y="${ty}" width="14" height="14" rx="3" fill="#10B981" stroke="#10B981" stroke-width="1.2" />`);
+        lines.push(`<path d="M ${tx + 3.5} ${ty + 7.2} L ${tx + 6} ${ty + 9.8} L ${tx + 10.5} ${ty + 4.4}" fill="none" stroke="#FFFFFF" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />`);
+      } else {
+        lines.push(`<rect x="${tx}" y="${ty}" width="14" height="14" rx="3" fill="none" stroke="${textCss}" stroke-opacity="0.55" stroke-width="1.2" />`);
+      }
+    }
+    const textStartX = rowX + leftOffset + taskIconWidth;
+    const textX = textStartX + (centered ? title.width / 2 : 0);
+    const titleAttrs = `text-anchor="${centered ? "middle" : "start"}" font-family="${escapeXml(node.fontFamily ?? "sans-serif")}" font-weight="${node.fontWeight}" fill="${textCss}"`;
+    const titleY = top + topHeight + (rowHeight - title.height) / 2;
+    if (richTextHasMarks(topic) && title.lines.length === topic.title.content.length) {
+      lines.push(richTextBlock(topic, textX, titleY, node.fontSize, titleAttrs));
+    } else {
+      lines.push(textBlock(title.lines, textX, titleY, node.fontSize, titleAttrs));
+    }
+    let cursorY = top + topHeight + rowHeight;
     if (subtitle) {
       const subtitleX = centered ? b.x + (b.width - subtitle.width) / 2 : rowX;
-      lines.push(textBlock(subtitle.lines, subtitleX, top + topHeight + rowHeight + 4, 11,
+      lines.push(textBlock(subtitle.lines, subtitleX, cursorY + 4, 11,
         `font-family="sans-serif" fill="${textCss}" fill-opacity="0.75"`));
+      cursorY += subtitle.height + 4;
+    }
+    if (hasEquation && topic.equation) {
+      const eqText = topic.equation.latex.slice(0, 80);
+      lines.push(`<text x="${rowX}" y="${cursorY + 13}" font-family="monospace" font-size="10" fill="${textCss}" fill-opacity="0.85">${escapeXml(eqText)}</text>`);
+      cursorY += equationHeight;
+    }
+    if (hasLabels && topic.labels) {
+      let lx = rowX;
+      const ly = cursorY + 4;
+      for (const label of topic.labels) {
+        const lw = Math.min(maxWidth, Math.max(24, label.length * 7 + 12));
+        if (lx + lw > b.x + b.width - node.paddingX / 2) break;
+        lines.push(`<rect x="${lx}" y="${ly}" width="${lw}" height="15" rx="4" fill="${hex8ToCss(node.accentColor)}" fill-opacity="0.16" />`);
+        lines.push(`<text x="${lx + lw / 2}" y="${ly + 11}" text-anchor="middle" font-family="sans-serif" font-size="9.5" fill="${textCss}">${escapeXml(label)}</text>`);
+        lx += lw + 4;
+      }
     }
   }
 

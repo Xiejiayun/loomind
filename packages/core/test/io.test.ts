@@ -85,5 +85,41 @@ describe("@loomind/core I/O codecs", () => {
     expect(svg.match(/data:image\/svg\+xml;base64,/g)).toHaveLength(1);
     expect(svg.match(/<use href="#thumbnail-image-0"/g)).toHaveLength(2);
     expect(serializeToSvg(doc)).not.toContain("data:image/");
+    expect(serializeToSvg(doc, { embedImages: true })).toContain("data:image/svg+xml;base64,");
+  });
+
+  it("renders relationship arrowheads, task checkboxes/progress rings, labels, equations, and rich text marks in pure vector SVG", () => {
+    const richTitle = {
+      type: "doc" as const,
+      content: [{
+        type: "paragraph" as const,
+        content: [
+          { type: "text" as const, text: "Bold", marks: [{ type: "bold" as const }] },
+          { type: "text" as const, text: " Italic", marks: [{ type: "italic" as const }] },
+        ],
+      }],
+    };
+    const childDone = createTopic("done-1", "Finished", {
+      task: { status: "done" },
+      labels: ["P0", "Security"],
+      equation: { latex: "E = mc^2" },
+    });
+    const childTodo = createTopic("todo-1", "Pending", { task: { status: "todo" } });
+    const root = createTopic("root", "Root", { children: [childDone, childTodo] });
+    root.title = richTitle;
+    const sheet = createSheet("sheet", "Fidelity", root, {
+      relationships: [{ id: "r1", fromId: "done-1", toId: "todo-1", title: "blocks" }],
+    });
+    const svg = serializeToSvg(createDocument([sheet]));
+    expect(svg).not.toContain("foreignObject");
+    expect(svg).toContain('<marker id="rel-arrow-0"');
+    expect(svg).toContain('marker-end="url(#rel-arrow-0)"');
+    expect(svg).toContain(">blocks</text>");
+    expect(svg).toContain('font-weight="700">Bold</tspan>');
+    expect(svg).toContain('font-style="italic"> Italic</tspan>');
+    expect(svg).toContain(">P0</text>");
+    expect(svg).toContain(">Security</text>");
+    expect(svg).toContain(">E = mc^2</text>");
+    expect(svg).toContain('fill="#10B981"');
   });
 });
