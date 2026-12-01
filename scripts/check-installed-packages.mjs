@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { createDocument } from "@loomind/core/model";
+import { getLocale } from "@loomind/core/i18n";
 import { LoroSyncAdapter } from "@loomind/core/loro";
 import { AI_CONTENT_POLICY } from "@loomind/core/ai-content-policy";
 import { exportToXMind, importFromMarkdown, importFromXMind, serializeToSvg } from "@loomind/core";
@@ -10,6 +11,7 @@ import { DomTextMeasurer } from "@loomind/editor/dom-measurer";
 import { MAX_DISPLAY_WIDTH } from "@loomind/editor/image-utils";
 import { preview } from "vite";
 
+assert.ok(getLocale() === "zh" || getLocale() === "en");
 assert.ok(new LoroSyncAdapter(createDocument()).getDocument().sheets.length);
 assert.ok(AI_CONTENT_POLICY.length);
 assert.match(serializeToSvg(importFromXMind(exportToXMind(importFromMarkdown("# SDK smoke")))), /SDK smoke/);

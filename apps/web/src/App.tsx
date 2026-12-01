@@ -1,6 +1,5 @@
 import { lazy, Suspense, useEffect, useState } from "react";
 import { ArrowDown, ArrowRight, Boxes, GitBranch, Sparkles } from "lucide-react";
-import { LoginForm } from "./auth/LoginForm.js";
 import { useSession } from "./auth/session.js";
 import type { Session } from "./auth/shared.js";
 import { acceptInvite, previewInvite, type InvitePreview } from "./api.js";
@@ -12,6 +11,7 @@ import { Brand, LanguageToggle, LoomindMark, ThemeToggle, type UiTheme } from ".
 import { PERSONAL, spacePath } from "./workspace-groups.js";
 
 const themeKey = "loomind-ui-theme";
+const LoginForm = lazy(() => import("./auth/LoginForm.js").then(({ LoginForm }) => ({ default: LoginForm })));
 const WorkspaceApp = lazy(() => import("./WorkspaceApp.js").then(({ WorkspaceApp }) => ({ default: WorkspaceApp })));
 const PublicViewer = lazy(() => import("./ReadOnlyMap.js").then(({ ReadOnlyMap }) => ({ default: ReadOnlyMap })));
 const TryPlaygroundPage = lazy(() => import("./TryPlaygroundPage.js").then(({ TryPlaygroundPage }) => ({ default: TryPlaygroundPage })));
@@ -180,7 +180,9 @@ function LoginPage({ theme, toggle, next, changeSession }: { theme: UiTheme; tog
     </header>
     <main className="lm-login-main lm-public-main"><div className="lm-login-card"><div className="lm-login-symbol"><LoomindMark size={38}/></div>
       <p className="lm-eyebrow">LOOMIND</p><h1>{t.login.title}</h1><p className="lm-login-intro">{t.login.intro}</p>
-      <LoginForm theme={theme} onSessionChange={changeSession} onSuccess={() => navigate(next, true)}/>
+      <Suspense fallback={<p className="lm-muted">{t.common.loadingApp}</p>}>
+        <LoginForm theme={theme} onSessionChange={changeSession} onSuccess={() => navigate(next, true)}/>
+      </Suspense>
     </div></main>
   </div>;
 }

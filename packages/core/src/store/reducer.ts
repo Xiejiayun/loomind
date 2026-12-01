@@ -15,7 +15,13 @@ import {
 } from "../model/document.js";
 import type { MindmapCommand } from "./commands.js";
 
-enablePatches();
+let patchesEnabled = false;
+function ensureImmerPatches(): void {
+  if (!patchesEnabled) {
+    enablePatches();
+    patchesEnabled = true;
+  }
+}
 
 export const ALLOWED_IMAGE_MIME_TYPES = new Set<string>([
   "image/png",
@@ -445,6 +451,7 @@ function gcUnreferencedAssets(doc: MindmapDocument): void {
 }
 
 export function applyMindmapCommand(doc: MindmapDocument, cmd: MindmapCommand): ReduceResult {
+  ensureImmerPatches();
   const dirtyTopicIds = new Set<string>();
   let rejected: CommandRejection | undefined;
 

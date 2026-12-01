@@ -52,7 +52,7 @@ const doc = importFromMarkdown("# 项目计划\n- 需求\n- 验收");
 const svg = serializeToSvg(doc);
 ```
 
-只需文档模型时可从 `@loomind/core/model` 导入。需要 CRDT 时再从 `@loomind/core/loro` 导入 `LoroSyncAdapter` 并传给编辑器的 `adapter`；传输、权限和存储仍由宿主负责。使用 Vite 接入 Loro 时，可参考 `apps/web/vite.config.ts` 中用于加载 WASM 的 `loro-crdt/base64` 别名；普通编辑器不需要这个别名。
+只需文档模型时可从 `@loomind/core/model` 导入；只需语言状态时可从 `@loomind/core/i18n` 导入。需要 CRDT 时再从 `@loomind/core/loro` 导入 `LoroSyncAdapter` 并传给编辑器的 `adapter`；传输、权限和存储仍由宿主负责。使用 Vite 接入 Loro 时，可参考 `apps/web/vite.config.ts` 中用于加载 WASM 的 `loro-crdt/base64` 别名；普通编辑器不需要这个别名。
 
 ## 示例二：嵌入 React 编辑器
 
