@@ -31,7 +31,7 @@ export function exportToSvgFile(
   filename = "mindmap.svg",
   transparentBg = false,
 ): void {
-  const svg = serializeToSvg(doc, { layout, transparentBg });
+  const svg = serializeToSvg(doc, { layout, transparentBg, embedImages: true });
   downloadBlob(new Blob([svg], { type: "image/svg+xml;charset=utf-8" }), filename);
 }
 
@@ -41,7 +41,7 @@ export async function exportToPngFile(
   opts?: { scale?: 1 | 2 | 3; transparentBg?: boolean; filename?: string },
 ): Promise<void> {
   const scale = opts?.scale ?? 2;
-  const svgStr = serializeToSvg(doc, { layout, transparentBg: opts?.transparentBg });
+  const svgStr = serializeToSvg(doc, { layout, transparentBg: opts?.transparentBg, embedImages: true });
   const parser = new DOMParser();
   const svgEl = parser.parseFromString(svgStr, "image/svg+xml").documentElement;
   const width = Number(svgEl.getAttribute("width") ?? 1200);

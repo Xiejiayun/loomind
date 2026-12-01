@@ -1,3 +1,4 @@
+import { getLocale } from "@mindmap/core/i18n";
 import { MindmapDocumentSchema, type MindmapDocument } from "@mindmap/core/model";
 import { getWebMessages } from "../i18n.js";
 import { DRAFT_LIMIT, LIVE_HEADER, MAP_ID, OWNER_HEADER, type CloudDraft, type LiveCheckpoint, type MindmapSummary } from "./shared.js";
@@ -16,7 +17,7 @@ async function request(owner: string, id?: string, init?: RequestInit): Promise<
   const err = getWebMessages().errors;
   if (id && !MAP_ID.test(id)) throw new CloudError(400, err.invalidMapId);
   const response = await fetch(`/api/mindmaps${id ? `/${id}` : ""}`, {
-    ...init, headers: { [OWNER_HEADER]: owner, ...init?.headers }, credentials: "same-origin", cache: "no-store",
+    ...init, headers: { [OWNER_HEADER]: owner, "X-Loomind-Locale": getLocale(), ...init?.headers }, credentials: "same-origin", cache: "no-store",
     signal: AbortSignal.timeout(id && (!init?.method || init.method === "PUT") ? DOCUMENT_TIMEOUT_MS : 12_000),
   }).catch(() => { throw new CloudError(0, err.cloudConnect); });
   const data: unknown = await response.json().catch(() => { throw new CloudError(503, err.cloudUnavailable); });

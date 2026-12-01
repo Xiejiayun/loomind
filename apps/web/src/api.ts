@@ -1,3 +1,4 @@
+import { getLocale } from "@mindmap/core/i18n";
 import { getWebMessages } from "./i18n.js";
 import { OWNER_HEADER } from "./drafts/shared.js";
 import type { ReviewDetail, ReviewList } from "./drafts/reviews.js";
@@ -19,6 +20,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   try {
     response = await fetch(path, {
       ...init,
+      headers: { "X-Loomind-Locale": getLocale(), ...init?.headers },
       credentials: "same-origin",
       cache: "no-store",
       signal: AbortSignal.timeout(15_000),

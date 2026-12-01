@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { getLocale } from "@mindmap/core/i18n";
 import { getWebMessages } from "../i18n.js";
 import type { Session } from "./shared.js";
 
@@ -8,7 +9,8 @@ export async function authRequest<T>(route: string, method: "POST" | "GET" = "PO
   try {
     response = await fetch(`/api/auth/${route}`, {
       method, credentials: "same-origin", cache: "no-store", signal: AbortSignal.timeout(15_000),
-      ...(body !== undefined && { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
+      headers: { "X-Loomind-Locale": getLocale(), ...(body !== undefined && { "Content-Type": "application/json" }) },
+      ...(body !== undefined && { body: JSON.stringify(body) }),
     });
   } catch {
     throw new Error(t.authConnectError);

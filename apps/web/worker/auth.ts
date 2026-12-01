@@ -12,6 +12,7 @@ import { handleWorkspace } from "./workspaces.js";
 import { handleWebpage } from "./webpage.js";
 import { handleVoice } from "./voice.js";
 import { RequestMetrics } from "./metrics.js";
+import { localizeErrorResponse, localizeWorkerError, resolveRequestLocale } from "./error-i18n.js";
 
 const googleKeys = createRemoteJWKSet(new URL("https://www.googleapis.com/oauth2/v3/certs"));
 const challengeCookie = "__Host-loomind-login";
@@ -175,15 +176,21 @@ async function handle(request: Request, env: Env, metrics: RequestMetrics, ctx?:
 export default {
   async fetch(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
     const metrics = new RequestMetrics(request, env.METRICS);
-    try { return metrics.respond(await handle(request, env, metrics, ctx)); } catch (err) {
-      if (err instanceof HttpError) return metrics.respond(json({ error: err.message }, err.status));
+    const locale = resolveRequestLocale(request);
+    try {
+      const response = await handle(request, env, metrics, ctx);
+      return metrics.respond(await localizeErrorResponse(response, locale));
+    } catch (err) {
+      if (err instanceof HttpError) {
+        return metrics.respond(json({ error: localizeWorkerError(err.message, locale) }, err.status));
+      }
       console.error(JSON.stringify({
         event: "unhandled_api_error",
         requestId: metrics.requestId,
         route: metrics.routeTemplate,
         method: request.method,
       }));
-      return metrics.respond(json({ error: "服务暂不可用，请稍后重试。" }, 503));
+      return metrics.respond(json({ error: localizeWorkerError("服务暂不可用，请稍后重试。", locale) }, 503));
     }
   },
 };

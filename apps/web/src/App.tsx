@@ -36,7 +36,11 @@ function safeNext(search: string) {
 export function App() {
   const route = useRoute();
   const { theme, toggle } = useTheme();
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
+
+  useEffect(() => {
+    document.documentElement.lang = locale === "en" ? "en" : "zh-CN";
+  }, [locale]);
 
   useEffect(() => {
     document.title = route.pathname.startsWith("/view/") ? t.shareDialog.publicTitle

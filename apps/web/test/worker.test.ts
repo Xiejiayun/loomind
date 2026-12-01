@@ -1702,6 +1702,32 @@ describe("Member management, access revocation, and workspace lifecycle (D1)", (
     const rowB = await env.DB.prepare("SELECT workspace_id AS workspaceId FROM mindmaps WHERE id = ?").bind(mapB).first<{ workspaceId: string | null }>();
     expect(rowB?.workspaceId).toBeNull();
   });
+
+  it("localizes Worker API error responses into English when X-Loomind-Locale or Accept-Language requests English", async () => {
+    const enHeader = { "X-Loomind-Locale": "en" };
+    const unauth = await request("mindmaps", "GET", "", undefined, enHeader);
+    expect(unauth.status).toBe(401);
+    expect(await unauth.json()).toEqual({ error: "Session expired. Please sign in again to sync." });
+
+    const notFound = await request("unknown-route", "GET", "", undefined, { "Accept-Language": "en-US,en;q=0.9" });
+    expect(notFound.status).toBe(404);
+    expect(await notFound.json()).toEqual({ error: "Endpoint not found." });
+
+    const defaultZh = await request("unknown-route", "GET", "");
+    expect(defaultZh.status).toBe(404);
+    expect(await defaultZh.json()).toEqual({ error: "接口不存在。" });
+
+    const owner = "i18n-owner";
+    const cookie = await login(owner);
+    const badSpace = await request("workspaces", "POST", cookie, { name: "" }, enHeader);
+    expect(badSpace.status).toBe(400);
+    expect(await badSpace.json()).toEqual({ error: "Workspace name must be between 1 and 80 characters." });
+
+    // Machine-readable error codes on webpage/voice endpoints remain untouched.
+    const voiceUnauth = await request("ai/transcribe", "POST", "", undefined, enHeader);
+    expect(voiceUnauth.status).toBe(401);
+    expect(await voiceUnauth.json()).toEqual({ error: "signin" });
+  });
 });
 
 it("records map-save outcomes and existing byte counts without document or account data", async () => {
