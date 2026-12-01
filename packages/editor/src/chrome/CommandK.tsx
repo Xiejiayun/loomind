@@ -21,6 +21,7 @@ import { useEditorI18n } from "../i18n.js";
 interface CommandKProps {
   open: boolean;
   isDark?: boolean;
+  readOnly?: boolean;
   onOpenChange: (open: boolean) => void;
   layout: MindmapLayoutResult;
   viewportRef?: React.RefObject<HTMLDivElement | null>;
@@ -43,6 +44,7 @@ const STRUCTURE_IDS: MindmapStructure[] = [
 export const CommandK: React.FC<CommandKProps> = ({
   open,
   isDark = false,
+  readOnly = false,
   onOpenChange,
   layout,
   viewportRef,
@@ -265,35 +267,39 @@ export const CommandK: React.FC<CommandKProps> = ({
               </Command.Item>
             </Command.Group>
 
-            <Command.Group heading={t.cmdk.groupStructure} className={headingCls}>
-              {STRUCTURE_IDS.map((structureId) => (
-                <Command.Item
-                  key={structureId}
-                  onSelect={() => {
-                    dispatch({ type: "sheet/setLayout", sheetId: sheet.id, structure: structureId });
-                    onOpenChange(false);
-                  }}
-                  className={itemCls}
-                >
-                  <GitBranch className="h-3.5 w-3.5" /> {t.cmdk.switchStructure(t.structures[structureId])}
-                </Command.Item>
-              ))}
-            </Command.Group>
+            {!readOnly && (
+              <>
+                <Command.Group heading={t.cmdk.groupStructure} className={headingCls}>
+                  {STRUCTURE_IDS.map((structureId) => (
+                    <Command.Item
+                      key={structureId}
+                      onSelect={() => {
+                        dispatch({ type: "sheet/setLayout", sheetId: sheet.id, structure: structureId });
+                        onOpenChange(false);
+                      }}
+                      className={itemCls}
+                    >
+                      <GitBranch className="h-3.5 w-3.5" /> {t.cmdk.switchStructure(t.structures[structureId])}
+                    </Command.Item>
+                  ))}
+                </Command.Group>
 
-            <Command.Group heading={t.cmdk.groupPalette} className={headingCls}>
-              {PALETTE_LIST.map((p) => (
-                <Command.Item
-                  key={p.id}
-                  onSelect={() => {
-                    dispatch({ type: "theme/set", sheetId: sheet.theme ? sheet.id : undefined, patch: { paletteId: p.id } });
-                    onOpenChange(false);
-                  }}
-                  className={itemCls}
-                >
-                  <Palette className="h-3.5 w-3.5" /> {t.cmdk.switchPalette(getPaletteLabel(p.id, locale))}
-                </Command.Item>
-              ))}
-            </Command.Group>
+                <Command.Group heading={t.cmdk.groupPalette} className={headingCls}>
+                  {PALETTE_LIST.map((p) => (
+                    <Command.Item
+                      key={p.id}
+                      onSelect={() => {
+                        dispatch({ type: "theme/set", sheetId: sheet.theme ? sheet.id : undefined, patch: { paletteId: p.id } });
+                        onOpenChange(false);
+                      }}
+                      className={itemCls}
+                    >
+                      <Palette className="h-3.5 w-3.5" /> {t.cmdk.switchPalette(getPaletteLabel(p.id, locale))}
+                    </Command.Item>
+                  ))}
+                </Command.Group>
+              </>
+            )}
           </Command.List>
         </Command>
       </div>

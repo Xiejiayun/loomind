@@ -35,6 +35,7 @@ import { MindmapStoreContext, useMindmapStore } from "./context.js";
 import { useEditorI18n } from "./i18n.js";
 import { OutlinerView } from "./outline/OutlinerView.js";
 import { PitchOverlay } from "./pitch/PitchOverlay.js";
+import { createReadOnlyGuardAdapter } from "./readonly-adapter.js";
 
 const compactEditorQuery = "(width < 48rem)";
 const isCompactEditor = () => window.matchMedia(compactEditorQuery).matches;
@@ -389,6 +390,7 @@ const MindmapEditorInner: React.FC<
       <CommandK
         open={cmdkOpen}
         isDark={isDark}
+        readOnly={readOnly}
         onOpenChange={setCmdkOpen}
         layout={layout}
         viewportRef={viewportRef}
@@ -439,11 +441,29 @@ export const MindmapEditor: React.FC<MindmapEditorProps> = ({
     if (locale) setLocale(locale);
   }, [locale]);
 
+  const readOnlyRef = useRef(readOnly);
+  readOnlyRef.current = readOnly;
+
   const storeRef = useRef<StoreApi<MindmapStoreState> | null>(null);
   if (!storeRef.current) {
-    storeRef.current = createMindmapStore(adapter ?? initialDoc ?? getTemplate("blank-organic").create());
-    storeRef.current.getState().setFormatPanelOpen(initialFormatPanelOpen);
+    const guarded = createReadOnlyGuardAdapter(
+      adapter ?? initialDoc ?? getTemplate("blank-organic").create(),
+      () => readOnlyRef.current,
+    );
+    storeRef.current = createMindmapStore(guarded);
+    storeRef.current.getState().setFormatPanelOpen(readOnly ? false : initialFormatPanelOpen);
   }
+
+  useEffect(() => {
+    if (!storeRef.current) return;
+    if (readOnly) {
+      storeRef.current.getState().setEditingTopicId(null);
+      storeRef.current.setState({ canUndo: false, canRedo: false });
+    } else {
+      const a = storeRef.current.getState().adapter;
+      storeRef.current.setState({ canUndo: a.canUndo(), canRedo: a.canRedo() });
+    }
+  }, [readOnly]);
 
   useEffect(() => {
     if (!onDocumentChange || !storeRef.current) return;
