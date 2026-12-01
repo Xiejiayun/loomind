@@ -14,6 +14,7 @@ import {
 } from "@loomind/core";
 import { DomTextMeasurer } from "./canvas/DomMeasurer.js";
 import { createLayoutPreparer } from "./canvas/prepared-layout.js";
+import { computeCenterCameraForBox } from "./canvas/viewport-camera.js";
 import type { AiChatMessage, AiChatPersistence, EditorAiRuntime } from "./ai-runtime.js";
 import { HybridCanvas } from "./canvas/HybridCanvas.js";
 import { Minimap } from "./canvas/Minimap.js";
@@ -21,6 +22,7 @@ import { AiChatPanel, type QueuedAiRequest } from "./chrome/AiChatPanel.js";
 import { CanvasDock } from "./chrome/CanvasDock.js";
 import { CommandK } from "./chrome/CommandK.js";
 import { ContextMenu } from "./chrome/ContextMenu.js";
+import { resolveEditorGlobalShortcut } from "./chrome/editor-shortcuts.js";
 import { ExportModal } from "./chrome/ExportModal.js";
 import { ImportModal } from "./chrome/ImportModal.js";
 import { findTopicsInSheet } from "./chrome/find-replace.js";
@@ -230,10 +232,7 @@ const MindmapEditorInner: React.FC<
       const rect = viewportRef.current?.getBoundingClientRect();
       const vw = Math.max(320, rect?.width ?? window.innerWidth - 360);
       const vh = Math.max(320, rect?.height ?? window.innerHeight - 80);
-      setCamera({
-        x: vw / 2 - (node.contentBox.x + node.contentBox.width / 2) * camera.scale,
-        y: vh / 2 - (node.contentBox.y + node.contentBox.height / 2) * camera.scale,
-      });
+      setCamera(computeCenterCameraForBox(node.contentBox, camera.scale, vw, vh));
     },
     [layout, camera.scale, setCamera],
   );
@@ -241,26 +240,24 @@ const MindmapEditorInner: React.FC<
   // Global editor shortcuts: Esc (zen), Cmd/Ctrl+F/H (Find/Replace), Cmd/Ctrl+J (AI), Cmd/Ctrl+O (Outline), Cmd/Ctrl+I (Format)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && zenMode) {
+      const action = resolveEditorGlobalShortcut(e, { zenMode, readOnly, viewMode });
+      if (!action) return;
+      if (action === "exit-zen") {
         setZenMode(false);
         return;
       }
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "f" && !e.shiftKey && !e.altKey) {
-        e.preventDefault();
+      e.preventDefault();
+      if (action === "find") {
         setFindOpen(true);
         setShowReplace(false);
-      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "h" && !e.shiftKey && !e.altKey && !readOnly) {
-        e.preventDefault();
+      } else if (action === "replace") {
         setFindOpen(true);
         setShowReplace(true);
-      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "j" && !e.shiftKey && !e.altKey && !readOnly) {
-        e.preventDefault();
+      } else if (action === "toggle-ai") {
         toggleAiPanel();
-      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "o") {
-        e.preventDefault();
+      } else if (action === "toggle-outline") {
         toggleOutlineSidebar();
-      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "i" && !readOnly && viewMode === "canvas") {
-        e.preventDefault();
+      } else if (action === "toggle-format") {
         toggleFormatPanel();
       }
     };

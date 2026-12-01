@@ -9,7 +9,12 @@ import {
   type MindmapLayoutResult,
   type MindmapStructure,
 } from "@loomind/core";
-import { computeFitCameraForBounds, resetZoomCentered, stepZoomCamera } from "../canvas/viewport-camera.js";
+import {
+  computeCenterCameraForBox,
+  computeFitCameraForBounds,
+  resetZoomCentered,
+  stepZoomCamera,
+} from "../canvas/viewport-camera.js";
 import { useMindmapStore } from "../context.js";
 import { useEditorI18n } from "../i18n.js";
 
@@ -83,12 +88,10 @@ export const CommandK: React.FC<CommandKProps> = ({
     selectTopics([topicId]);
     const node = layout.nodes.get(topicId);
     if (node) {
-      const vw = window.innerWidth - 360;
-      const vh = window.innerHeight - 80;
-      setCamera({
-        x: vw / 2 - (node.contentBox.x + node.contentBox.width / 2) * camera.scale,
-        y: vh / 2 - (node.contentBox.y + node.contentBox.height / 2) * camera.scale,
-      });
+      const rect = viewportRef?.current?.getBoundingClientRect();
+      const vw = rect?.width || window.innerWidth;
+      const vh = rect?.height || window.innerHeight;
+      setCamera(computeCenterCameraForBox(node.contentBox, camera.scale, vw, vh));
     }
     onOpenChange(false);
   };

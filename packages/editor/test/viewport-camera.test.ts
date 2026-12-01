@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   applyTouchPinchStep,
   applyWheelGesture,
+  computeCenterCameraForBox,
   computeFitCameraForBounds,
   computePinchCameraStep,
   isValidCamera,
@@ -90,6 +91,14 @@ describe("viewport camera gestures", () => {
     expect(fit.scale).toBeCloseTo(2, 5);
     expect(fit.x).toBeCloseTo(436, 5);
     expect(fit.y).toBeCloseTo(236, 5);
+  });
+
+  it("centers a target topic box inside the actual viewport dimensions", () => {
+    const cam = computeCenterCameraForBox({ x: 300, y: 120, width: 140, height: 40 }, 1.5, 1000, 600);
+    // Box center is (370, 140); at scale 1.5 it should map to viewport center (500, 300).
+    expect(cam.scale).toBe(1.5);
+    expect(cam.x + 370 * cam.scale).toBeCloseTo(500, 5);
+    expect(cam.y + 140 * cam.scale).toBeCloseTo(300, 5);
   });
 
   it("steps zoom through presets and resets to 100% around viewport center", () => {
