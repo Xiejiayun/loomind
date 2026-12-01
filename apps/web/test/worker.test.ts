@@ -115,6 +115,10 @@ beforeAll(async () => {
   for (const statement of memberEmailsMigration.split(";").map((part) => part.trim()).filter(Boolean)) {
     await platform.env.DB.prepare(statement).run();
   }
+  const collabRoomIndex = await readFile(new URL("../migrations/0016_collab_room_index.sql", import.meta.url), "utf8");
+  for (const statement of collabRoomIndex.split(";").map((part) => part.trim()).filter(Boolean)) {
+    await platform.env.DB.prepare(statement).run();
+  }
   expect(await platform.env.DB.prepare("SELECT space_order FROM workspace_sidebar_orders WHERE subject = ?").bind("legacy").first("space_order")).toBe(legacyOrder);
   expect(await platform.env.DB.prepare("SELECT revision, document, workspace_id AS workspaceId FROM mindmaps WHERE owner = ?")
     .bind("legacy").first()).toEqual({ revision: 3, document: JSON.stringify(legacyDocument), workspaceId: null });
@@ -194,6 +198,10 @@ describe("voice transcription (real sessions and D1, fixture Deepgram Flux)", ()
     const failure = await transcribe(cookie);
     expect(failure.status).toBe(503); expect(await failure.json()).toEqual({ error: "unavailable" });
     expect(deepgramFetch).toHaveBeenCalledTimes(3);
+    // Failed (503) and empty-speech (422) transcriptions refund both user and app daily voice quota.
+    const day = new Date().toISOString().slice(0, 10);
+    expect(await env.DB.prepare("SELECT request_count FROM ai_usage_daily WHERE bucket_key = 'voice:user:voice-result' AND day_utc = ?").bind(day).first<number>("request_count")).toBe(1);
+    expect(await env.DB.prepare("SELECT request_count FROM ai_usage_daily WHERE bucket_key = 'voice:app' AND day_utc = ?").bind(day).first<number>("request_count")).toBe(1);
   });
 
   it("atomically caps concurrent attempts per user and across users without spending map quota", async () => {

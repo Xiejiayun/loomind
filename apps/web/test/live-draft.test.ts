@@ -88,4 +88,40 @@ describe("live draft recovery", () => {
     expect(adapter.getDocument()).toEqual(local);
     live.close();
   });
+
+  it("coalesces bursts of small local deltas into a single collab POST", async () => {
+    vi.useFakeTimers();
+    try {
+      const id = crypto.randomUUID();
+      const doc = getTemplate("blank-organic").create();
+      const adapter = new LoroSyncAdapter(doc, 1n);
+      const peer = LoroSyncAdapter.fromSnapshot(adapter.exportSnapshot(), 2n);
+      const postedDeltas: string[] = [];
+      let seq = 0;
+      vi.stubGlobal("fetch", vi.fn(async (_url: unknown, init?: RequestInit) => {
+        if (init?.method === "POST") {
+          const body = JSON.parse(String(init.body)) as { updateB64?: string };
+          if (body.updateB64) {
+            postedDeltas.push(body.updateB64);
+            seq += 1;
+            return Response.json({ seq, peers: [] });
+          }
+          return Response.json({ seq: 0, peers: [] });
+        }
+        return Response.json({ latestSeq: seq, updates: [], peers: [] });
+      }));
+      const session = new CollabSession("owner", id, "Owner", adapter, false, vi.fn(), crypto.randomUUID(), 0, 1, vi.fn());
+      session.start();
+      for (let i = 0; i < 6; i += 1) {
+        adapter.applyCommand({ type: "topic/setNote", sheetId: doc.activeSheetId, topicId: "b1", text: `Burst ${i}` });
+      }
+      await vi.advanceTimersByTimeAsync(350);
+      expect(postedDeltas).toHaveLength(1);
+      expect(peer.importUpdates(Buffer.from(postedDeltas[0], "base64"))).toBe(true);
+      expect(peer.getDocument()).toEqual(adapter.getDocument());
+      session.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
