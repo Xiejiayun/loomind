@@ -8,6 +8,8 @@ afterEach(() => vi.restoreAllMocks());
 
 describe("explicit Analytics Engine metrics", () => {
   it.each([
+    ["/api/invites/preview", "/api/invites/preview"],
+    ["/api/invites/accept", "/api/invites/accept"],
     ["/api/invites/credential", "/api/invites/:token"],
     ["/api/invites/credential/accept", "/api/invites/:token/accept"],
     ["/api/shares/members", "/api/shares/members"],
@@ -57,6 +59,7 @@ describe("explicit Analytics Engine metrics", () => {
   });
 
   it("records distinct request IDs and sanitized failures through the API boundary", async () => {
+    const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
     const captured = captureMetrics();
     const env = { AUTH_ORIGIN: "https://loomind.test", SESSION_SECRET: "test-signing-secret-at-least-32-bytes", METRICS: captured.dataset } as Env;
     const [a, b] = await Promise.all([
@@ -65,11 +68,25 @@ describe("explicit Analytics Engine metrics", () => {
     ]);
     expect(a.status).toBe(200); expect(b.status).toBe(404);
     expect(a.headers.get("X-Request-Id")).not.toBe(b.headers.get("X-Request-Id"));
+    expect(a.headers.get("X-Frame-Options")).toBe("DENY");
+    expect(a.headers.get("Referrer-Policy")).toBe("no-referrer");
     Object.defineProperty(env, "SESSION_SECRET", { get() { const e = new Error("private-message"); e.name = "private-name"; throw e; } });
     const failed = await worker.fetch(new Request("https://loomind.test/api/auth/session", { headers: { Cookie: "__Host-loomind-session=never-log" } }), env);
     expect(failed.status).toBe(503); expect(captured.points).toHaveLength(3);
     expect(JSON.stringify(captured.points)).not.toMatch(/never-log|private-message|private-name|test-signing-secret/);
-    expect(captured.records()[2]).toMatchObject({ event: "api_request", status: 503, outcome: "server_error" });
+    expect(captured.records()[2]).toMatchObject({ event: "api_request", status: 503, outcome: "server_error", app_sample_interval: 1 });
+    expect(errorLog).toHaveBeenCalledTimes(1);
+    expect(String(errorLog.mock.calls[0][0])).not.toMatch(/never-log|private-message|private-name|test-signing-secret/);
+    expect(JSON.parse(String(errorLog.mock.calls[0][0]))).toMatchObject({ event: "unhandled_api_error", route: "/api/auth/session", method: "GET" });
+  });
+
+  it("always records 5xx server_error events at sample interval 1 even when random sampling rejects", () => {
+    vi.mocked(Math.random).mockReturnValue(0.9999);
+    const captured = captureMetrics();
+    const metrics = new RequestMetrics(new Request("https://loomind.test/api/mindmaps"), captured.dataset);
+    metrics.respond(new Response(null, { status: 503 }));
+    expect(captured.points).toHaveLength(1);
+    expect(captured.records()[0]).toMatchObject({ event: "api_request", status: 503, outcome: "server_error", app_sample_interval: 1 });
   });
 
   it("records one AI outcome with first substantive text time and the same request correlation", () => {

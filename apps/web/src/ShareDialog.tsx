@@ -138,7 +138,7 @@ export function ShareDialog({ target, onClose }: { target: ShareTarget | null; o
         <button type="button" aria-pressed={role === "viewer"} onClick={() => setRole("viewer")}><strong>{t.common.canView}</strong><span>{t.shareDialog.viewerDesc}</span></button>
       </div>
       <button type="button" className="lm-primary-button lm-wide-button" disabled={busy} onClick={() => void create()}><Link2 size={16}/> {t.shareDialog.createLink}</button>
-      {created && <LinkField key={created.id} id="lm-share-url" label={t.shareDialog.newLinkLabel} copyLabel={t.shareDialog.copyAria} url={`${location.origin}/invite/${created.token}`}/>}
+      {created && <LinkField key={created.id} id="lm-share-url" label={t.shareDialog.newLinkLabel} copyLabel={t.shareDialog.copyAria} url={`${location.origin}/invite#${created.token}`}/>}
       {!!members.length && <div className="lm-share-existing"><span className="lm-eyebrow">{t.shareDialog.membersHeading(members.length)}</span>
         {members.map((member) => {
           const label = member.email || member.subject;

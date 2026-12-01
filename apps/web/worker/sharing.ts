@@ -170,18 +170,41 @@ export async function handleShare(request: Request, env: Env, subject: string | 
   return json({ revoked: true });
 }
 
+function bearerInviteToken(request: Request): string {
+  const authorization = request.headers.get("Authorization") ?? "";
+  if (!authorization.startsWith("Bearer ") || authorization.length > 256) {
+    throw new HttpError(404, "邀请不存在或已过期。");
+  }
+  return authorization.slice(7).trim();
+}
+
 export async function handleInvite(request: Request, env: Env, subject: string | undefined, email: string | undefined, path: string): Promise<Response> {
-  const match = /^\/api\/invites\/([^/]+)(\/accept)?$/.exec(path);
-  if (!match) return json({ error: "接口不存在。" }, 404);
-  const accepting = Boolean(match[2]);
-  const allowed = accepting ? "POST" : "GET";
-  if (request.method !== allowed) return json({ error: "请求方法不支持。" }, 405, [], { Allow: allowed });
-  if (accepting) {
+  let accepting: boolean;
+  let token: string;
+  if (path === "/api/invites/preview") {
+    accepting = false;
+    if (request.method !== "GET") return json({ error: "请求方法不支持。" }, 405, [], { Allow: "GET" });
+    token = bearerInviteToken(request);
+  } else if (path === "/api/invites/accept") {
+    accepting = true;
+    if (request.method !== "POST") return json({ error: "请求方法不支持。" }, 405, [], { Allow: "POST" });
     if (!subject) throw new HttpError(401, "请先登录后接受邀请。");
     requireOrigin(request, env);
+    token = bearerInviteToken(request);
+  } else {
+    // Legacy path-token compatibility for previously shared 7-day invite links.
+    const match = /^\/api\/invites\/([^/]+)(\/accept)?$/.exec(path);
+    if (!match) return json({ error: "接口不存在。" }, 404);
+    accepting = Boolean(match[2]);
+    const allowed = accepting ? "POST" : "GET";
+    if (request.method !== allowed) return json({ error: "请求方法不支持。" }, 405, [], { Allow: allowed });
+    if (accepting) {
+      if (!subject) throw new HttpError(401, "请先登录后接受邀请。");
+      requireOrigin(request, env);
+    }
+    token = match[1];
   }
   const db = database(env);
-  const token = match[1];
   const invite = await activeInvitation(db, token);
   if (!accepting) {
     return json({ type: invite.type, id: invite.resourceId, name: invite.name, role: invite.role,

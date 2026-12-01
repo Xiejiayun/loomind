@@ -177,6 +177,12 @@ export default {
     const metrics = new RequestMetrics(request, env.METRICS);
     try { return metrics.respond(await handle(request, env, metrics, ctx)); } catch (err) {
       if (err instanceof HttpError) return metrics.respond(json({ error: err.message }, err.status));
+      console.error(JSON.stringify({
+        event: "unhandled_api_error",
+        requestId: metrics.requestId,
+        route: metrics.routeTemplate,
+        method: request.method,
+      }));
       return metrics.respond(json({ error: "服务暂不可用，请稍后重试。" }, 503));
     }
   },
