@@ -10,7 +10,7 @@ The binding has `remote: false` for local development. Local validation must not
 
 ## Sampling and correlation
 
-Each request makes one independent random decision with inclusion probability 0.1. That same decision governs its API and AI records. Every attempted record stores `app_sample_interval = 10`, the inverse inclusion probability. Authentication/validation failures can have an API record without an AI record. All outcomes, including failures, use the same application sample rate; rare failures can be absent from a short observation window.
+Each request makes one independent random decision with inclusion probability 0.1. That same decision governs its API and AI records (`app_sample_interval = 10`). HTTP 5xx `server_error` API records are always written with `app_sample_interval = 1` so rare server failures are never dropped by sampling; SQL queries should weight counts by `sum(_sample_interval * double7)`. Authentication/validation failures can have an API record without an AI record. New invite preview/accept calls send credentials via URL fragments (`/invite#<token>`) and `Authorization: Bearer` headers (`/api/invites/preview`, `/api/invites/accept`) instead of URL paths; legacy `/api/invites/:token` remains supported temporarily for previously issued links.
 
 Analytics Engine can additionally sample at ingestion and query time; its `_sample_interval` describes that sampling, not the application's 10% decision. Correct counts and aggregates must account for both. The sampling index is `event:route:outcome`, using fixed values of at most 96 UTF-8 bytes. It groups comparable outcomes rather than assigning a unique index to every request.
 

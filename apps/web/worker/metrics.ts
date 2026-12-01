@@ -5,6 +5,7 @@ const fixedRoutes = new Set([
   "/api/auth/session", "/api/auth/challenge", "/api/auth/google", "/api/auth/logout",
   "/api/ai/config", "/api/ai/stream", "/api/ai/transcribe", "/api/sources/webpage",
   "/api/mindmaps", "/api/workspaces", "/api/workspaces/order", "/api/shares", "/api/shares/members",
+  "/api/invites/preview", "/api/invites/accept",
 ]);
 const dynamicRoutes: Array<[RegExp, string]> = [
   [/^\/api\/mindmaps\/[^/]+$/, "/api/mindmaps/:id"],
@@ -37,6 +38,7 @@ export type AiMetricProvider = "workers_ai" | "pro" | "mock";
 
 export class RequestMetrics {
   readonly requestId = crypto.randomUUID();
+  readonly routeTemplate: string;
   private readonly started = performance.now();
   private readonly route: string;
   private readonly method: string;
@@ -47,6 +49,7 @@ export class RequestMetrics {
 
   constructor(request: Request, private readonly dataset?: AnalyticsEngineDataset) {
     this.route = metricRoute(new URL(request.url).pathname);
+    this.routeTemplate = this.route;
     this.method = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"].includes(request.method) ? request.method : "OTHER";
   }
 
@@ -54,14 +57,15 @@ export class RequestMetrics {
   version(revision: number) { this.revision = safeNumber(revision); }
 
   private write(event: "api_request" | "ai_generation", outcome: string, duration: number,
-    status = -1, firstTextMs = -1, outputBytes = -1, tier = "", provider = "") {
-    if (!this.sampled || !this.dataset) return;
+    status = -1, firstTextMs = -1, outputBytes = -1, tier = "", provider = "", sampleInterval = APP_SAMPLE_INTERVAL) {
+    const include = sampleInterval === 1 || this.sampled;
+    if (!include || !this.dataset) return;
     try {
       // The sampling index groups events, never individual requests or users.
       this.dataset.writeDataPoint({
         indexes: [`${event}:${this.route}:${outcome}`],
         blobs: ["1", event, this.route, this.method, outcome, this.requestId, tier, provider],
-        doubles: [duration, status, this.documentBytes ?? -1, this.revision ?? -1, firstTextMs, outputBytes, APP_SAMPLE_INTERVAL],
+        doubles: [duration, status, this.documentBytes ?? -1, this.revision ?? -1, firstTextMs, outputBytes, sampleInterval],
       });
     } catch {
       // Metrics are best effort. Do not fail the request or log the raw binding error.
@@ -75,8 +79,10 @@ export class RequestMetrics {
     if (etag) this.version(Number(etag[1]));
     if (!this.finished) {
       this.finished = true;
-      this.write("api_request", response.status >= 500 ? "server_error" : response.status >= 400 ? "rejected" : "ok",
-        Math.round(performance.now() - this.started), response.status);
+      const isServerError = response.status >= 500;
+      this.write("api_request", isServerError ? "server_error" : response.status >= 400 ? "rejected" : "ok",
+        Math.round(performance.now() - this.started), response.status, -1, -1, "", "",
+        isServerError ? 1 : APP_SAMPLE_INTERVAL);
     }
     return result;
   }

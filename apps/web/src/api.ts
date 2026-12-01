@@ -67,8 +67,13 @@ export const removeShareMember = (type: "workspace" | "mindmap", resourceId: str
   send<{ removed: boolean }>("/api/shares/members", { type, resourceId, subject }, "DELETE");
 export const publicLink = (id: string, method: "GET" | "PUT" | "DELETE") =>
   request<{ token: string | null }>(`/api/mindmaps/${encodeURIComponent(id)}/public-link`, { method });
-export const previewInvite = (token: string) => request<InvitePreview>(`/api/invites/${encodeURIComponent(token)}`);
-export const acceptInvite = (token: string) => send<{ type: "workspace" | "mindmap"; id: string }>(`/api/invites/${encodeURIComponent(token)}/accept`, {});
+export const previewInvite = (token: string) =>
+  request<InvitePreview>("/api/invites/preview", { headers: { Authorization: `Bearer ${token}` } });
+export const acceptInvite = (token: string) =>
+  request<{ type: "workspace" | "mindmap"; id: string }>("/api/invites/accept", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}` },
+  });
 
 export function nodeReviewApi(owner: string, mapId: string) {
   const path = `/api/mindmaps/${encodeURIComponent(mapId)}/comments`;

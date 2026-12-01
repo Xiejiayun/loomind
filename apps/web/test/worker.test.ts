@@ -1603,7 +1603,10 @@ describe("Member management, access revocation, and workspace lifecycle (D1)", (
     const inviteRes = await request("shares", "POST", ownerCookie, { type: "mindmap", resourceId: mapId, role: "editor" });
     expect(inviteRes.status).toBe(201);
     const { token } = await inviteRes.json() as { token: string };
-    expect((await request(`invites/${token}/accept`, "POST", editorCookie)).status).toBe(200);
+    const preview = await request("invites/preview", "GET", "", undefined, { Authorization: `Bearer ${token}` });
+    expect(preview.status).toBe(200);
+    expect(await preview.json()).toMatchObject({ type: "mindmap", id: mapId, role: "editor" });
+    expect((await request("invites/accept", "POST", editorCookie, undefined, { Authorization: `Bearer ${token}` })).status).toBe(200);
 
     // Owner sees member with verified email; non-owners are rejected.
     expect((await request(`shares/members?type=mindmap&resourceId=${mapId}`, "GET", editorCookie)).status).toBe(404);

@@ -12,6 +12,8 @@ export function json(data: unknown, status = 200, cookies: string[] = [], extraH
   const headers = new Headers(extraHeaders);
   headers.set("Cache-Control", "no-store");
   headers.set("X-Content-Type-Options", "nosniff");
+  headers.set("X-Frame-Options", "DENY");
+  headers.set("Referrer-Policy", "no-referrer");
   for (const cookie of cookies) headers.append("Set-Cookie", cookie);
   return Response.json(data, { status, headers });
 }

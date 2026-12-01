@@ -76,9 +76,13 @@ function SessionRoutes({ route, theme, toggle }: { route: ReturnType<typeof useR
       <TryPlaygroundPage session={session} theme={theme} toggleTheme={toggle}/>
     </Suspense>
   </div>;
-  if (route.pathname.startsWith("/invite/")) return <div className="lm-theme" data-theme={theme}>
-    {notice}<InvitePage key={route.pathname} token={route.pathname.slice("/invite/".length)} session={session} theme={theme} toggle={toggle}/>
-  </div>;
+  if (route.pathname === "/invite" || route.pathname.startsWith("/invite/")) {
+    const legacyToken = route.pathname.startsWith("/invite/") ? route.pathname.slice("/invite/".length) : "";
+    const token = legacyToken || route.hash.slice(1);
+    return <div className="lm-theme" data-theme={theme}>
+      {notice}<InvitePage key={token} token={token} scrubLegacyPath={Boolean(legacyToken)} session={session} theme={theme} toggle={toggle}/>
+    </div>;
+  }
   if (session.user) {
     if (route.pathname === "/" || route.pathname === "/login") return <div className="lm-theme lm-loading" data-theme={theme}>{t.common.enteringWorkspace}</div>;
     if (route.pathname.startsWith("/app")) return <div className="lm-theme" data-theme={theme}>
@@ -89,9 +93,13 @@ function SessionRoutes({ route, theme, toggle }: { route: ReturnType<typeof useR
     return <div className="lm-theme" data-theme={theme}><NotFound to="/app" /></div>;
   }
   if (route.pathname.startsWith("/app")) return <div className="lm-theme lm-loading" data-theme={theme}>{t.common.openingLogin}</div>;
-  if (route.pathname === "/login") return <div className="lm-theme" data-theme={theme}>
-    {notice}<LoginPage theme={theme} toggle={toggle} next={safeNext(route.search)} changeSession={changeSession}/>
-  </div>;
+  if (route.pathname === "/login") {
+    const nextPath = safeNext(route.search);
+    const nextTarget = nextPath === "/invite" && route.hash ? `/invite${route.hash}` : nextPath;
+    return <div className="lm-theme" data-theme={theme}>
+      {notice}<LoginPage theme={theme} toggle={toggle} next={nextTarget} changeSession={changeSession}/>
+    </div>;
+  }
   return <div className="lm-theme" data-theme={theme}><NotFound to="/" /></div>;
 }
 
@@ -187,11 +195,14 @@ function LoginPage({ theme, toggle, next, changeSession }: { theme: UiTheme; tog
   </div>;
 }
 
-function InvitePage({ token, session, theme, toggle }: { token: string; session: Session; theme: UiTheme; toggle: () => void }) {
+function InvitePage({ token, scrubLegacyPath, session, theme, toggle }: { token: string; scrubLegacyPath?: boolean; session: Session; theme: UiTheme; toggle: () => void }) {
   const { t } = useI18n();
   const [invite, setInvite] = useState<InvitePreview | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    if (scrubLegacyPath && token) history.replaceState(null, "", `/invite#${token}`);
+  }, [scrubLegacyPath, token]);
   useEffect(() => {
     let active = true;
     void previewInvite(token).then((value) => { if (active) setInvite(value); }).catch((reason) => {
@@ -222,7 +233,7 @@ function InvitePage({ token, session, theme, toggle }: { token: string; session:
       {error && <p className="lm-form-error" role="alert">{error}</p>}
       {!invite && !error && <p className="lm-muted">{t.invite.loading}</p>}
       {invite && (session.user ? <button type="button" className="lm-primary-button" disabled={busy} onClick={() => void accept()}>{busy ? t.invite.joining : t.invite.accept}<ArrowRight size={16}/></button>
-        : <AppLink href={`/login?next=${encodeURIComponent(`/invite/${token}`)}`} className="lm-primary-button">{t.invite.loginToJoin} <ArrowRight size={16}/></AppLink>)}
+        : <AppLink href={`/login?next=${encodeURIComponent("/invite")}#${token}`} className="lm-primary-button">{t.invite.loginToJoin} <ArrowRight size={16}/></AppLink>)}
     </div></main>
   </div>;
 }
