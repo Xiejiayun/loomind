@@ -346,9 +346,12 @@ export class DraftWorkspace {
     if (history) {
       try { this.show(this.draft.document, history); }
       catch (reason) {
+        if (this.draft.dirty) {
+          this.draft = { ...this.draft, document: recoverLegacyBranches(this.draft.document) };
+        }
+        this.needsLocalSave = true;
         this.show(this.draft.document);
         this.localError(reason instanceof Error ? reason.message : syncMessages().localReadError);
-        return;
       }
     } else this.show(this.draft.document);
     if (this.owner) await this.sync();
