@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, Download, FileText, X } from "lucide-react";
 import { getThemePalette, hex8ToCss } from "@loomind/core";
 import { useMindmapStore } from "../context.js";
@@ -7,7 +7,7 @@ import { compilePitchDeck } from "./compiler.js";
 import { exportPitchToPptx } from "./pptx-export.js";
 import { useExportAction } from "../use-export-action.js";
 
-export const PitchOverlay: React.FC = () => {
+export const PitchOverlay: React.FC<{ appearance?: "dark" | "light" }> = ({ appearance }) => {
   const pitchMode = useMindmapStore((s) => s.pitchMode);
   const setPitchMode = useMindmapStore((s) => s.setPitchMode);
   const doc = useMindmapStore((s) => s.doc);
@@ -17,16 +17,25 @@ export const PitchOverlay: React.FC = () => {
   const [revealStep, setRevealStep] = useState(1);
   const [notesOpen, setNotesOpen] = useState(false);
   const { status, runExport } = useExportAction();
+  const rootRef = useRef<HTMLDivElement>(null);
+  const returnFocusRef = useRef<HTMLElement | null>(null);
 
   const slides = useMemo(() => (pitchMode ? compilePitchDeck(doc, undefined, locale) : []), [doc, pitchMode, locale]);
   const sheet = doc.sheets.find((s) => s.id === doc.activeSheetId) ?? doc.sheets[0];
-  const palette = getThemePalette({ ...doc.theme, ...sheet.theme });
+  const palette = getThemePalette({ ...doc.theme, ...sheet.theme }, appearance);
 
   useEffect(() => {
     if (pitchMode) {
       setSlideIdx(0);
       setRevealStep(1);
       setNotesOpen(false);
+      returnFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      requestAnimationFrame(() => rootRef.current?.focus({ preventScroll: true }));
+      return () => {
+        if (returnFocusRef.current?.isConnected) {
+          returnFocusRef.current.focus({ preventScroll: true });
+        }
+      };
     }
   }, [pitchMode]);
 
@@ -68,7 +77,12 @@ export const PitchOverlay: React.FC = () => {
 
   return (
     <div
-      className="fixed inset-0 z-50 flex flex-col overflow-hidden"
+      ref={rootRef}
+      role="dialog"
+      aria-modal="true"
+      aria-label={t.toolbar.pitchTitle}
+      tabIndex={-1}
+      className="fixed inset-0 z-50 flex flex-col overflow-hidden outline-none"
       style={{
         backgroundColor: hex8ToCss(palette.canvasBg),
         color: hex8ToCss(palette.textPrimary),
@@ -83,7 +97,7 @@ export const PitchOverlay: React.FC = () => {
       </div>
 
       {/* Top HUD */}
-      <div className="flex items-center justify-between px-8 py-4 text-xs">
+      <div className="flex shrink-0 items-center justify-between gap-2 px-4 py-3 text-xs sm:px-8 sm:py-4">
         <div className="rounded-full bg-black/5 px-3 py-1 font-mono font-semibold opacity-80">
           {slideIdx + 1} / {slides.length}
         </div>
@@ -119,10 +133,10 @@ export const PitchOverlay: React.FC = () => {
       {status === "error" && <p role="alert" className="px-8 text-xs">{t.exportModal.exportError}</p>}
 
       {/* Main Slide Canvas */}
-      <div className="relative flex flex-1 items-center justify-center px-12 pb-16">
+      <div className="relative flex min-h-0 flex-1 overflow-y-auto px-5 pb-20 pt-4 sm:px-12">
         <div
           key={slide.id}
-          className="mindmap-pitch-slide w-full max-w-5xl"
+          className="mindmap-pitch-slide mx-auto my-auto w-full max-w-5xl"
         >
             {slide.layout === "cover" && (
               <div className="mx-auto max-w-3xl text-center">
@@ -198,7 +212,7 @@ export const PitchOverlay: React.FC = () => {
                   </div>
                 </div>
 
-                <div className={slide.layout === "split-media" ? "grid grid-cols-2 gap-8" : ""}>
+                <div className={slide.layout === "split-media" ? "grid grid-cols-1 gap-6 md:grid-cols-2 md:gap-8" : ""}>
                   <ul className="space-y-4">
                     {slide.bullets.map((b, i) => {
                       const visible = i < revealStep;

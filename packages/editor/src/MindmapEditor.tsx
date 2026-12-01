@@ -422,7 +422,7 @@ const MindmapEditorInner: React.FC<
         }}
         onOpenAi={readOnly ? undefined : (prompt) => openAiChat(prompt ? { type: "prompt", prompt } : undefined)}
       />
-      <PitchOverlay />
+      <PitchOverlay appearance={chromeTheme} />
       {lastRejection && (
         <div
           role="status"

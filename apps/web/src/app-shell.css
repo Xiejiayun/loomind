@@ -2659,7 +2659,8 @@
   .lm-mobile-menu, .lm-mobile-close { display: inline-grid; place-items: center; width: 44px; height: 44px; color: var(--lm-text-secondary); }
   .lm-mobile-close { border: 0; background: transparent; }
   .lm-mobile-menu { top: calc(12px + env(safe-area-inset-top)); left: calc(14px + env(safe-area-inset-left)); }
-  .lm-content-wide { padding-top: 56px; }
+  .lm-content, .lm-content-wide { padding-top: 64px; }
+  .lm-create-textarea, .lm-create-settings select { font-size: 16px; }
   .lm-recent-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .lm-library-actions { opacity: 1; }
   .lm-library-search { width: 100%; }

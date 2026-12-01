@@ -82,7 +82,7 @@ export const SheetBar: React.FC<SheetBarProps> = ({ layout, isDark, viewportRef,
   return (
     <footer
       className="flex h-8 shrink-0 items-center justify-between border-t border-[var(--lm-border-subtle)] bg-[var(--lm-bg-app)] px-2.5 text-[11px] text-[var(--lm-text-secondary)] transition-colors
-        max-sm:h-auto max-sm:px-1 max-sm:[&_button]:min-h-11 max-sm:[&_button]:min-w-9"
+        max-md:h-auto max-md:px-1.5 max-md:[&_button]:min-h-11 max-md:[&_button]:min-w-10"
     >
       {/* Multi-sheet tabs */}
       <div role="tablist" aria-label={t.sheetBar.tabsAria} className="flex min-w-0 items-center gap-1 overflow-x-auto">
@@ -121,7 +121,7 @@ export const SheetBar: React.FC<SheetBarProps> = ({ layout, isDark, viewportRef,
                   tabs?.[nextIdx]?.focus();
                 }
               }}
-              className={`group flex cursor-pointer items-center gap-1.5 rounded-[5px] px-2 py-0.5 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--lm-accent-border)] max-sm:min-h-11 max-sm:shrink-0 ${
+              className={`group flex cursor-pointer items-center gap-1.5 rounded-[5px] px-2 py-0.5 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--lm-accent-border)] max-md:min-h-11 max-md:shrink-0 ${
                 active
                   ? "bg-[var(--lm-bg-elevated)] font-medium text-[var(--lm-text-primary)] ring-1 ring-[var(--lm-border-subtle)]"
                   : "text-[var(--lm-text-secondary)] hover:bg-[var(--lm-bg-hover)] hover:text-[var(--lm-text-primary)]"

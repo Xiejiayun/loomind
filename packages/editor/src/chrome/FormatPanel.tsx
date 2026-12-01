@@ -199,7 +199,7 @@ export const FormatPanel: React.FC<{ isDark: boolean }> = ({ isDark }) => {
   const actionBtnCls =
     "border-[var(--lm-border-subtle)] bg-[var(--lm-bg-elevated)] text-[var(--lm-text-primary)] hover:border-[var(--lm-border-strong)] hover:bg-[var(--lm-bg-hover)]";
   const inputCls =
-    "border-[var(--lm-border-subtle)] bg-[var(--lm-bg-elevated)] text-[var(--lm-text-primary)] placeholder:text-[var(--lm-text-muted)] focus:border-[var(--lm-accent-border)]";
+    "border-[var(--lm-border-subtle)] bg-[var(--lm-bg-elevated)] text-[var(--lm-text-primary)] placeholder:text-[var(--lm-text-muted)] focus:border-[var(--lm-accent-border)] max-md:text-[16px]";
   const swatchCls =
     "border-[var(--lm-border-strong)] hover:border-[var(--lm-accent-border)]";
   const scopeTrackCls = "bg-[var(--lm-bg-app)]";

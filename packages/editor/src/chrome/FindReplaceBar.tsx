@@ -115,7 +115,7 @@ export const FindReplaceBar: React.FC<FindReplaceBarProps> = ({
   };
 
   const inputCls =
-    "h-7 min-w-0 flex-1 rounded-[5px] border border-[var(--lm-border-subtle)] bg-[var(--lm-bg-elevated)] px-2 text-xs text-[var(--lm-text-primary)] placeholder:text-[var(--lm-text-muted)] outline-none focus:border-[var(--lm-accent-border)]";
+    "h-7 min-w-0 flex-1 rounded-[5px] border border-[var(--lm-border-subtle)] bg-[var(--lm-bg-elevated)] px-2 text-xs text-[var(--lm-text-primary)] placeholder:text-[var(--lm-text-muted)] outline-none focus:border-[var(--lm-accent-border)] max-md:h-9 max-md:text-[16px]";
 
   const iconBtnCls =
     "flex h-6 w-6 shrink-0 items-center justify-center rounded-[5px] text-[var(--lm-text-secondary)] transition hover:bg-[var(--lm-bg-hover)] hover:text-[var(--lm-text-primary)] disabled:opacity-30";
