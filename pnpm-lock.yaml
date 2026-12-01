@@ -1762,7 +1762,7 @@ packages:
       vite: ^5.2.0 || ^6 || ^7 || ^8
 
   '@tiptap/core@2.27.3':
-    resolution: {integrity: sha1-MWpk2i4khUOWfCZW+KgpCkUlzBI=, tarball: https://ms-feed-25.pkgs.visualstudio.com/1es-public/_packaging/npm-public/npm/registry/@tiptap/core/-/core-2.27.3.tgz}
+    resolution: {integrity: sha1-MWpk2i4khUOWfCZW+KgpCkUlzBI=, tarball: https://registry.npmjs.org/@tiptap/core/-/core-2.27.3.tgz}
     peerDependencies:
       '@tiptap/pm': ^2.7.0
 
@@ -1896,7 +1896,7 @@ packages:
       '@tiptap/core': ^2.7.0
 
   '@tiptap/pm@2.27.3':
-    resolution: {integrity: sha1-YYTryxhKWGUBwHCbPfSKksZdjRA=, tarball: https://ms-feed-25.pkgs.visualstudio.com/1es-public/_packaging/npm-public/npm/registry/@tiptap/pm/-/pm-2.27.3.tgz}
+    resolution: {integrity: sha1-YYTryxhKWGUBwHCbPfSKksZdjRA=, tarball: https://registry.npmjs.org/@tiptap/pm/-/pm-2.27.3.tgz}
 
   '@tiptap/react@2.27.3':
     resolution: {integrity: sha1-lP2YVaETZ0xmA8ppngBROiN3h4w=, tarball: https://registry.npmjs.org/@tiptap/react/-/react-2.27.3.tgz}
@@ -1946,7 +1946,7 @@ packages:
     resolution: {integrity: sha1-1Dh4tbICImghY65viXsgRHIzvf0=, tarball: https://registry.npmjs.org/@types/mdurl/-/mdurl-2.0.0.tgz}
 
   '@types/node@18.19.130':
-    resolution: {integrity: sha1-2kxjJHk6ed77emLLo5R+xa3QDVk=, tarball: https://ms-feed-25.pkgs.visualstudio.com/1es-public/_packaging/npm-public/npm/registry/@types/node/-/node-18.19.130.tgz}
+    resolution: {integrity: sha1-2kxjJHk6ed77emLLo5R+xa3QDVk=, tarball: https://registry.npmjs.org/@types/node/-/node-18.19.130.tgz}
 
   '@types/raf@3.4.3':
     resolution: {integrity: sha1-hfHR0XVpsouNtF4W6ZZAelawqwQ=, tarball: https://registry.npmjs.org/@types/raf/-/raf-3.4.3.tgz}
@@ -1960,7 +1960,7 @@ packages:
       '@types/react': ^19.3.0
 
   '@types/react@19.3.0':
-    resolution: {integrity: sha1-Ozzo2MFif7XM1NrdV+9EXFoVO3c=, tarball: https://ms-feed-25.pkgs.visualstudio.com/1es-public/_packaging/npm-public/npm/registry/@types/react/-/react-19.3.0.tgz}
+    resolution: {integrity: sha1-Ozzo2MFif7XM1NrdV+9EXFoVO3c=, tarball: https://registry.npmjs.org/@types/react/-/react-19.3.0.tgz}
 
   '@types/use-sync-external-store@0.0.6':
     resolution: {integrity: sha1-YL6NIbqrjDBRMuucuRLtSXhSqtw=, tarball: https://registry.npmjs.org/@types/use-sync-external-store/-/use-sync-external-store-0.0.6.tgz}
@@ -2251,7 +2251,7 @@ packages:
     resolution: {integrity: sha1-nbHb0Pr43m++D13V5Wu2BigN5ps=, tarball: https://registry.npmjs.org/immediate/-/immediate-3.0.6.tgz}
 
   immer@10.2.0:
-    resolution: {integrity: sha1-iKTOBqGvZBctJUtw98sE31HIcbE=, tarball: https://ms-feed-25.pkgs.visualstudio.com/1es-public/_packaging/npm-public/npm/registry/immer/-/immer-10.2.0.tgz}
+    resolution: {integrity: sha1-iKTOBqGvZBctJUtw98sE31HIcbE=, tarball: https://registry.npmjs.org/immer/-/immer-10.2.0.tgz}
 
   inherits@2.0.4:
     resolution: {integrity: sha1-D6LGT5MpF8NDOg3tVTY6rjdBa3w=, tarball: https://registry.npmjs.org/inherits/-/inherits-2.0.4.tgz}
@@ -2260,7 +2260,7 @@ packages:
     resolution: {integrity: sha1-u5NdSFgsuhaMBoNJV6VKPgcSTxE=, tarball: https://registry.npmjs.org/isarray/-/isarray-1.0.0.tgz}
 
   jiti@2.7.0:
-    resolution: {integrity: sha1-l0Io8vTKK8IYhaF5e0X+po6VDGQ=, tarball: https://ms-feed-25.pkgs.visualstudio.com/1es-public/_packaging/npm-public/npm/registry/jiti/-/jiti-2.7.0.tgz}
+    resolution: {integrity: sha1-l0Io8vTKK8IYhaF5e0X+po6VDGQ=, tarball: https://registry.npmjs.org/jiti/-/jiti-2.7.0.tgz}
     hasBin: true
 
   jose@6.2.17:
@@ -2378,7 +2378,7 @@ packages:
     os: [win32]
 
   lightningcss@1.33.0:
-    resolution: {integrity: sha1-wIhn1xp5OFxuGQIU/XL+8+X5Xws=, tarball: https://ms-feed-25.pkgs.visualstudio.com/1es-public/_packaging/npm-public/npm/registry/lightningcss/-/lightningcss-1.33.0.tgz}
+    resolution: {integrity: sha1-wIhn1xp5OFxuGQIU/XL+8+X5Xws=, tarball: https://registry.npmjs.org/lightningcss/-/lightningcss-1.33.0.tgz}
     engines: {node: '>= 12.0.0'}
 
   linkify-it@5.0.2:
@@ -2608,7 +2608,7 @@ packages:
         optional: true
 
   react@19.3.1:
-    resolution: {integrity: sha512-QNhWdt7nrgVWWQG58QuGsAR3jv3Hbe4mb4vz7w2csnHavciZJgda1CPNaldF6eVxv90ud3jUXpKlHL69gO38yw==, tarball: https://ms-feed-25.pkgs.visualstudio.com/1es-public/_packaging/npm-public/npm/registry/react/-/react-19.3.1.tgz}
+    resolution: {integrity: sha512-QNhWdt7nrgVWWQG58QuGsAR3jv3Hbe4mb4vz7w2csnHavciZJgda1CPNaldF6eVxv90ud3jUXpKlHL69gO38yw==, tarball: https://registry.npmjs.org/react/-/react-19.3.1.tgz}
     engines: {node: '>=0.10.0'}
 
   readable-stream@2.3.8:
@@ -2690,7 +2690,7 @@ packages:
     resolution: {integrity: sha1-IiskPdLUnAvNDeiQatvYQXcZYDI=, tarball: https://registry.npmjs.org/strip-literal/-/strip-literal-3.1.0.tgz}
 
   supports-color@10.2.2:
-    resolution: {integrity: sha1-RmwpeMxc0AUtVCoLV2RhwrgC67Q=, tarball: https://ms-feed-25.pkgs.visualstudio.com/1es-public/_packaging/npm-public/npm/registry/supports-color/-/supports-color-10.2.2.tgz}
+    resolution: {integrity: sha1-RmwpeMxc0AUtVCoLV2RhwrgC67Q=, tarball: https://registry.npmjs.org/supports-color/-/supports-color-10.2.2.tgz}
     engines: {node: '>=18'}
 
   svg-pathdata@6.0.3:
@@ -2797,7 +2797,7 @@ packages:
         optional: true
 
   use-sync-external-store@1.7.0:
-    resolution: {integrity: sha1-bctm71aeAvGGr2s9V19BTOdG4Y8=, tarball: https://ms-feed-25.pkgs.visualstudio.com/1es-public/_packaging/npm-public/npm/registry/use-sync-external-store/-/use-sync-external-store-1.7.0.tgz}
+    resolution: {integrity: sha1-bctm71aeAvGGr2s9V19BTOdG4Y8=, tarball: https://registry.npmjs.org/use-sync-external-store/-/use-sync-external-store-1.7.0.tgz}
     peerDependencies:
       react: ^16.8.0 || ^17.0.0 || ^18.0.0 || ^19.0.0
 
