@@ -50,52 +50,37 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
   const redo = useMindmapStore((s) => s.redo);
   const { t } = useEditorI18n();
 
-  const focusCls = isDark
-    ? "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/30 focus-visible:ring-offset-1 focus-visible:ring-offset-[#0b0c0e]"
-    : "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900/30 focus-visible:ring-offset-1 focus-visible:ring-offset-white";
+  const focusCls =
+    "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--lm-accent-border)] focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--lm-bg-app)]";
 
   if (zenMode) {
     return (
       <button
         type="button"
         onClick={() => setZenMode(false)}
-        className={`fixed right-4 top-3 z-50 rounded-full border px-3 py-1.5 text-xs font-medium shadow-md backdrop-blur ${focusCls} ${
-          isDark
-            ? "border-white/[0.12] bg-[#15171c]/95 text-[#f4f5f8] hover:bg-[#1c1f26]"
-            : "border-slate-900/[0.12] bg-white/95 text-[#111318] hover:bg-slate-50"
-        }`}
+        className={`fixed right-4 top-3 z-50 rounded-full border border-[var(--lm-border-strong)] bg-[var(--lm-bg-surface)]/95 px-3 py-1.5 text-xs font-medium text-[var(--lm-text-primary)] shadow-md backdrop-blur hover:bg-[var(--lm-bg-elevated)] ${focusCls}`}
       >
         {t.toolbar.exitZen}
       </button>
     );
   }
 
-  const hoverCls = isDark
-    ? "text-[#9ca3b0] hover:bg-white/[0.07] hover:text-[#f4f5f8]"
-    : "text-[#525b6b] hover:bg-slate-900/[0.05] hover:text-[#111318]";
+  const hoverCls =
+    "text-[var(--lm-text-secondary)] hover:bg-[var(--lm-bg-hover)] hover:text-[var(--lm-text-primary)]";
 
-  const borderBtnCls = isDark
-    ? "border-white/[0.08] bg-transparent text-[#d5d9e2] hover:border-white/[0.15] hover:bg-white/[0.06] hover:text-white"
-    : "border-slate-900/[0.1] bg-white text-[#2c3340] hover:border-slate-900/[0.18] hover:bg-slate-50";
+  const borderBtnCls =
+    "border-[var(--lm-border-subtle)] bg-transparent text-[var(--lm-text-primary)] hover:border-[var(--lm-border-strong)] hover:bg-[var(--lm-bg-hover)]";
 
   return (
     <header
-      className={`flex h-12 shrink-0 items-center justify-between gap-2 border-b px-3 text-xs transition-colors
+      className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-[var(--lm-border-subtle)] bg-[var(--lm-bg-app)] px-3 text-xs text-[var(--lm-text-primary)] transition-colors
         max-md:grid max-md:h-auto max-md:grid-cols-[auto_1fr_auto] max-md:gap-0 max-md:px-2 max-[380px]:px-1
-        max-md:[&_button]:min-h-11 max-md:[&_button]:min-w-11 max-md:[&_button]:justify-center max-md:[&_button>svg]:size-4 ${
-        isDark
-          ? "border-white/[0.075] bg-[#0b0c0e] text-[#f4f5f8]"
-          : "border-slate-900/[0.08] bg-[#f7f8fa] text-[#111318]"
-      }`}
+        max-md:[&_button]:min-h-11 max-md:[&_button]:min-w-11 max-md:[&_button]:justify-center max-md:[&_button>svg]:size-4"
     >
       {/* Left: Account / Navigation + Left AI Chat / Outline Sidebar Toggles */}
       <div className="flex min-w-0 items-center gap-1.5 overflow-x-auto max-md:contents">
         {accountControl && (
-          <div
-            className={`col-span-full flex min-w-0 md:contents max-md:border-b ${
-              isDark ? "max-md:border-white/[0.06]" : "max-md:border-slate-900/[0.06]"
-            }`}
-          >
+          <div className="col-span-full flex min-w-0 md:contents max-md:border-b max-md:border-[var(--lm-border-subtle)]">
             {accountControl}
           </div>
         )}
@@ -109,9 +94,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
               title={t.toolbar.toggleAiTitle}
               className={`flex shrink-0 items-center gap-1.5 rounded-[6px] border px-2 py-1 text-[11.5px] font-medium transition max-md:border-transparent ${focusCls} ${
                 leftPanel === "ai"
-                  ? isDark
-                    ? "border-white/[0.14] bg-white/[0.1] text-[#f4f5f8]"
-                    : "border-slate-900/[0.14] bg-slate-900/[0.08] text-[#111318]"
+                  ? "border-[var(--lm-border-strong)] bg-[var(--lm-accent-soft)] text-[var(--lm-text-primary)]"
                   : borderBtnCls
               }`}
             >
@@ -128,9 +111,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
               title={t.toolbar.toggleOutlineTitle}
               className={`flex shrink-0 items-center gap-1.5 rounded-[6px] border px-2 py-1 text-[11.5px] font-medium transition max-md:border-transparent ${focusCls} ${
                 leftPanel === "outline"
-                  ? isDark
-                    ? "border-white/[0.14] bg-white/[0.1] text-[#f4f5f8]"
-                    : "border-slate-900/[0.14] bg-slate-900/[0.08] text-[#111318]"
+                  ? "border-[var(--lm-border-strong)] bg-[var(--lm-accent-soft)] text-[var(--lm-text-primary)]"
                   : borderBtnCls
               }`}
             >
@@ -157,7 +138,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
         {!readOnly && (
           <>
             {viewMode === "outline" && (
-              <div className={`h-3.5 w-px ${isDark ? "bg-white/[0.08]" : "bg-slate-900/[0.1]"}`} />
+              <div className="h-3.5 w-px bg-[var(--lm-border-subtle)]" />
             )}
             <button
               type="button"
@@ -234,9 +215,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
             aria-pressed={formatPanelOpen}
             className={`flex items-center gap-1 rounded-[5px] px-2 py-1 text-[11.5px] font-medium transition ${focusCls} ${
               formatPanelOpen
-                ? isDark
-                  ? "bg-white/[0.1] text-white"
-                  : "bg-slate-900/[0.08] text-[#111318]"
+                ? "bg-[var(--lm-accent-soft)] text-[var(--lm-text-primary)]"
                 : hoverCls
             }`}
             title={t.toolbar.formatTitle}

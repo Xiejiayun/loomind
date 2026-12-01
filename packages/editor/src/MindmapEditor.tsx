@@ -271,9 +271,8 @@ const MindmapEditorInner: React.FC<
   return (
     <div
       ref={editorRootRef}
-      className={`flex h-full w-full flex-col overflow-hidden overscroll-none touch-manipulation font-sans ${
-        isDark ? "bg-[#101114]" : "bg-[#ffffff]"
-      }`}
+      data-editor-theme={isDark ? "dark" : "light"}
+      className="lm-editor-theme flex h-full w-full flex-col overflow-hidden overscroll-none touch-manipulation bg-[var(--lm-bg-canvas)] text-[var(--lm-text-primary)] font-sans"
     >
       <TopToolbar
         isDark={isDark}
@@ -290,11 +289,7 @@ const MindmapEditorInner: React.FC<
       <div className="relative flex min-h-0 flex-1 overflow-hidden">
         {showLeftSidebar && (
           <aside
-            className={`absolute inset-y-0 left-0 z-40 ${formatCoversLeft ? "hidden" : "flex"} w-[340px] max-w-full shrink-0 flex-col border-r text-[12.5px] shadow-2xl max-md:w-full max-md:border-r-0 md:static md:h-full md:shadow-none ${
-              isDark
-                ? "border-white/[0.075] bg-[#121419] text-[#f4f5f8]"
-                : "border-slate-900/[0.08] bg-[#fafbfc] text-[#111318]"
-            }`}
+            className={`absolute inset-y-0 left-0 z-40 ${formatCoversLeft ? "hidden" : "flex"} w-[340px] max-w-full shrink-0 flex-col border-r border-[var(--lm-border-subtle)] bg-[var(--lm-bg-sidebar)] text-[12.5px] text-[var(--lm-text-primary)] shadow-2xl max-md:w-full max-md:border-r-0 md:static md:h-full md:shadow-none`}
             aria-label={leftPanel === "ai" ? t.aiChat.ariaLabel : t.outliner.title}
           >
             {leftPanel === "ai" && canOpenAiPanel ? (
@@ -389,8 +384,8 @@ const MindmapEditorInner: React.FC<
         onClose={() => setContextMenu(null)}
         onOpenAiForTopic={readOnly ? undefined : (topicId) => openAiChat({ type: "focus", topicId })}
       />
-      {fileAction === "import" && !readOnly && <ImportModal onClose={() => setFileAction(null)} />}
-      {fileAction === "export" && <ExportModal layout={exportLayout} onClose={() => setFileAction(null)} />}
+      {fileAction === "import" && !readOnly && <ImportModal isDark={isDark} onClose={() => setFileAction(null)} />}
+      {fileAction === "export" && <ExportModal isDark={isDark} layout={exportLayout} onClose={() => setFileAction(null)} />}
       <CommandK
         open={cmdkOpen}
         isDark={isDark}

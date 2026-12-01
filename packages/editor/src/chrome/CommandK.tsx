@@ -96,13 +96,11 @@ export const CommandK: React.FC<CommandKProps> = ({
     onOpenChange(false);
   };
 
-  const itemCls = isDark
-    ? "flex cursor-pointer items-center gap-2 rounded-[6px] px-2.5 py-2 text-[#d5d9e2] aria-selected:bg-white/[0.08] aria-selected:text-white"
-    : "flex cursor-pointer items-center gap-2 rounded-[6px] px-2.5 py-2 text-[#2c3340] aria-selected:bg-slate-900/[0.06] aria-selected:text-[#111318]";
+  const itemCls =
+    "flex cursor-pointer items-center gap-2 rounded-[6px] px-2.5 py-2 text-[var(--lm-text-secondary)] aria-selected:bg-[var(--lm-bg-hover)] aria-selected:text-[var(--lm-text-primary)]";
 
-  const headingCls = isDark
-    ? "mb-1.5 px-1 text-[10px] font-medium tracking-wider text-[#646b78] uppercase"
-    : "mb-1.5 px-1 text-[10px] font-medium tracking-wider text-[#8c95a4] uppercase";
+  const headingCls =
+    "mb-1.5 px-1 text-[10px] font-medium tracking-wider text-[var(--lm-text-muted)] uppercase";
 
   return (
     <div
@@ -112,44 +110,27 @@ export const CommandK: React.FC<CommandKProps> = ({
       onClick={() => onOpenChange(false)}
     >
       <div
-        className={`w-[540px] max-w-[92vw] overflow-hidden rounded-[10px] border shadow-2xl ${
-          isDark
-            ? "border-white/[0.12] bg-[#15171c] text-[#f4f5f8]"
-            : "border-slate-900/[0.12] bg-white text-[#111318]"
-        }`}
+        data-editor-theme={isDark ? "dark" : "light"}
+        className="lm-editor-theme w-[540px] max-w-[92vw] overflow-hidden rounded-[10px] border border-[var(--lm-border-strong)] bg-[var(--lm-bg-surface)] text-[var(--lm-text-primary)] shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         <Command label={t.cmdk.ariaLabel}>
-          <div
-            className={`flex items-center border-b px-3.5 ${
-              isDark ? "border-white/[0.075]" : "border-slate-900/[0.08]"
-            }`}
-          >
-            <Search className="mr-2.5 h-4 w-4 shrink-0 text-[#646b78]" />
+          <div className="flex items-center border-b border-[var(--lm-border-subtle)] px-3.5">
+            <Search className="mr-2.5 h-4 w-4 shrink-0 text-[var(--lm-text-muted)]" />
             <Command.Input
               autoFocus
               value={search}
               onValueChange={setSearch}
               placeholder={t.cmdk.placeholder}
-              className={`h-11 w-full bg-transparent text-[13px] outline-none ${
-                isDark
-                  ? "text-[#f4f5f8] placeholder:text-[#646b78]"
-                  : "text-[#111318] placeholder:text-[#8c95a4]"
-              }`}
+              className="h-11 w-full bg-transparent text-[13px] text-[var(--lm-text-primary)] placeholder:text-[var(--lm-text-muted)] outline-none"
             />
-            <kbd
-              className={`ml-2 rounded border px-1.5 py-0.5 font-mono text-[10px] ${
-                isDark
-                  ? "border-white/[0.1] bg-[#1c1f26] text-[#9ca3b0]"
-                  : "border-slate-900/[0.1] bg-[#f7f8fa] text-[#525b6b]"
-              }`}
-            >
+            <kbd className="ml-2 rounded border border-[var(--lm-border-subtle)] bg-[var(--lm-bg-elevated)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--lm-text-secondary)]">
               ESC
             </kbd>
           </div>
 
           <Command.List className="max-h-80 overflow-y-auto p-1.5 text-[12px]">
-            <Command.Empty className="py-6 text-center text-[#646b78]">{t.cmdk.empty}</Command.Empty>
+            <Command.Empty className="py-6 text-center text-[var(--lm-text-muted)]">{t.cmdk.empty}</Command.Empty>
 
             {onOpenAi && search.trim() && (
               <Command.Group heading={t.cmdk.groupAi} className={headingCls}>

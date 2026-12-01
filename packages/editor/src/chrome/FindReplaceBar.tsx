@@ -114,13 +114,11 @@ export const FindReplaceBar: React.FC<FindReplaceBarProps> = ({
     }
   };
 
-  const inputCls = isDark
-    ? "h-7 min-w-0 flex-1 rounded-[5px] border border-white/[0.1] bg-[#101216] px-2 text-xs text-[#f4f5f8] placeholder:text-[#646b78] outline-none focus:border-blue-400/60"
-    : "h-7 min-w-0 flex-1 rounded-[5px] border border-slate-900/[0.12] bg-[#f8f9fb] px-2 text-xs text-[#111318] placeholder:text-[#8c95a4] outline-none focus:border-blue-500/60";
+  const inputCls =
+    "h-7 min-w-0 flex-1 rounded-[5px] border border-[var(--lm-border-subtle)] bg-[var(--lm-bg-elevated)] px-2 text-xs text-[var(--lm-text-primary)] placeholder:text-[var(--lm-text-muted)] outline-none focus:border-[var(--lm-accent-border)]";
 
-  const iconBtnCls = isDark
-    ? "flex h-6 w-6 shrink-0 items-center justify-center rounded-[5px] text-[#9ca3b0] transition hover:bg-white/[0.08] hover:text-white disabled:opacity-30"
-    : "flex h-6 w-6 shrink-0 items-center justify-center rounded-[5px] text-[#525b6b] transition hover:bg-slate-900/[0.06] hover:text-[#111318] disabled:opacity-30";
+  const iconBtnCls =
+    "flex h-6 w-6 shrink-0 items-center justify-center rounded-[5px] text-[var(--lm-text-secondary)] transition hover:bg-[var(--lm-bg-hover)] hover:text-[var(--lm-text-primary)] disabled:opacity-30";
 
   const displayIdx = matches.length > 0 ? Math.min(activeIndex, matches.length - 1) + 1 : 0;
 
@@ -128,11 +126,7 @@ export const FindReplaceBar: React.FC<FindReplaceBarProps> = ({
     <div
       role="search"
       aria-label={t.findReplace.ariaLabel}
-      className={`absolute right-4 top-3 z-40 w-[340px] max-w-[calc(100vw-32px)] rounded-[10px] border p-2 text-xs shadow-2xl backdrop-blur-md ${
-        isDark
-          ? "border-white/[0.12] bg-[#15171c]/95 text-[#f4f5f8]"
-          : "border-slate-900/[0.12] bg-white/95 text-[#111318]"
-      }`}
+      className="absolute right-4 top-3 z-40 w-[340px] max-w-[calc(100vw-32px)] rounded-[10px] border border-[var(--lm-border-strong)] bg-[var(--lm-bg-surface)]/95 p-2 text-xs text-[var(--lm-text-primary)] shadow-2xl backdrop-blur-md"
       onKeyDown={(e) => {
         if (e.key === "Escape") {
           e.preventDefault();

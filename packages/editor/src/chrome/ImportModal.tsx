@@ -13,7 +13,7 @@ const readers: Record<string, (file: File) => Promise<MindmapDocument>> = {
   ".md": readMarkdown, ".markdown": readMarkdown, ".opml": readOpml, ".xml": readOpml,
 };
 
-export function ImportModal({ onClose }: { onClose: () => void }) {
+export function ImportModal({ isDark = false, onClose }: { isDark?: boolean; onClose: () => void }) {
   const { t: { importModal: messages } } = useEditorI18n();
   const replaceDocument = useMindmapStore((state) => state.replaceDocument);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -38,11 +38,11 @@ export function ImportModal({ onClose }: { onClose: () => void }) {
     } finally { setReading(false); }
   }
 
-  return <FileDialog title={messages.title} description={messages.desc} onClose={onClose}>
+  return <FileDialog title={messages.title} description={messages.desc} isDark={isDark} onClose={onClose}>
     <input hidden ref={fileRef} type="file" accept={Object.keys(readers).join(",")} onChange={(event) => void importFile(event.currentTarget)} />
-    <button type="button" disabled={reading} onClick={() => fileRef.current?.click()} className="flex min-h-11 w-full items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-700 hover:border-blue-400 hover:text-blue-600 disabled:opacity-50">
+    <button type="button" disabled={reading} onClick={() => fileRef.current?.click()} className="flex min-h-11 w-full items-center justify-center gap-2 rounded-lg border border-[var(--lm-border-strong)] bg-[var(--lm-bg-elevated)] px-3 py-2 text-sm font-semibold text-[var(--lm-text-primary)] transition hover:border-[var(--lm-accent-border)] hover:bg-[var(--lm-bg-hover)] disabled:opacity-50">
       <FileUp className="h-4 w-4" /> {reading ? messages.reading : messages.chooseFile}
     </button>
-    {error && <p role="alert" className="mt-3 text-sm text-red-700">{error}</p>}
+    {error && <p role="alert" className={`mt-3 text-sm ${isDark ? "text-red-400" : "text-red-700"}`}>{error}</p>}
   </FileDialog>;
 }
