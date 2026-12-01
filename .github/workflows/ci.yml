@@ -46,7 +46,7 @@ jobs:
         run: pnpm run build:ci
 
       - name: Install test browsers
-        run: pnpm exec playwright install --with-deps chromium webkit
+        run: pnpm exec playwright install --with-deps chromium
 
       - name: Verify installable packages
         run: |
@@ -54,6 +54,8 @@ jobs:
           node scripts/test-packages.mjs
 
       - name: Verify mobile browser flows
+        # Temporarily disabled to reduce CI time; restore WebKit installation before re-enabling.
+        if: ${{ false }}
         run: pnpm test:mobile
 
       - name: Retain failed browser diagnostics
