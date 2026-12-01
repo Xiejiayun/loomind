@@ -219,7 +219,7 @@ test("Recent reuses rendered revisions and releases URLs, while shared caches st
     URL.revokeObjectURL = (url) => { state.revokedThumbnails.add(url); revoke(url); };
   }, workspaceId);
   let revision = 1, allowed = true, snapshotReads = 0;
-  let waitForPermission: Promise<void> | undefined;
+  let waitForPermission = Promise.resolve();
   let doc = createDocument([createSheet("sheet", "Shared", createTopic("root", "First revision"))]);
   await page.route("**/api/workspaces", (route) => route.fulfill({ json: [
     { id: workspaceId, name: "Shared project", role: "editor", createdAt: "2026-01-01" },

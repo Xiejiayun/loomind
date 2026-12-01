@@ -43,8 +43,9 @@ export function useSession() {
       channel.current.onmessage = refresh;
     }
     window.addEventListener("focus", refresh);
+    const cancelPending = () => { ++version.current; };
     return () => {
-      ++version.current;
+      cancelPending();
       window.removeEventListener("focus", refresh);
       channel.current?.close();
       channel.current = null;

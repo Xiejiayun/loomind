@@ -45,7 +45,8 @@ export function LoginForm({ theme, onSessionChange, onSuccess }: {
   }, [t.login.prepareError]);
 
   useEffect(() => {
-    return () => { ++attempt.current; };
+    const cancelPending = () => { ++attempt.current; };
+    return cancelPending;
   }, []);
 
   const handleStartGoogle = () => {

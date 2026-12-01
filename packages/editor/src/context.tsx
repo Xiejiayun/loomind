@@ -1,4 +1,4 @@
-import React, { createContext, useContext } from "react";
+import { createContext, useContext } from "react";
 import { useStore, type StoreApi } from "zustand";
 import type { MindmapStoreState } from "@loomind/core";
 

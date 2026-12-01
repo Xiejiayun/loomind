@@ -106,7 +106,7 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
 
   const setInteractingDom = useCallback((active: boolean) => {
     containerRef.current?.classList.toggle("is-interacting", active);
-  }, []);
+  }, [containerRef]);
 
   const applyTransformDom = useCallback((c: { x: number; y: number; scale: number }) => {
     const safe = sanitizeCamera(c, cameraRef.current);
@@ -176,7 +176,7 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
     });
     ro.observe(el);
     return () => ro.disconnect();
-  }, [computeFitCamera, applyTransformDom, setCamera]);
+  }, [containerRef, computeFitCamera, applyTransformDom, setCamera]);
 
   // Synchronous pre-paint auto-fit on initial mount or sheet/structure/spacing change (zero jump!)
   const layoutKey = `${sheet.id}:${sheet.structure}:${sheet.spacing}:${drillRootId ?? ""}`;
@@ -198,7 +198,7 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
     applyTransformDom(next);
     setCamera(next);
     if (!cameraReady) setCameraReady(true);
-  }, [layoutKey, cameraReady, computeFitCamera, setCamera, applyTransformDom]);
+  }, [containerRef, layoutKey, cameraReady, computeFitCamera, setCamera, applyTransformDom]);
 
   const screenToWorld = useCallback(
     (clientX: number, clientY: number) => {

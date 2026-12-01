@@ -26,11 +26,11 @@ import { withAttachments } from "./composer-attachments.js";
 import { clearLocalAiChatCache, seedLocalAiChatCache } from "./drafts/ai-chat.js";
 import { deleteCloud, listCloud } from "./drafts/cloud.js";
 import { mapTitle, MAP_ID, type MindmapSummary } from "./drafts/shared.js";
-import { useI18n } from "./i18n.js";
+import { getWebMessages, useI18n } from "./i18n.js";
 import { formatRelativeTime, WorkspaceMapsView } from "./WorkspaceMapsView.js";
 import { WorkspaceCommandK } from "./WorkspaceCommandK.js";
 import { WorkspaceTree } from "./WorkspaceTree.js";
-import { buildWorkspaceGroups, mapGroupId, PERSONAL, SHARED, spaceFromPath, spacePath } from "./workspace-groups.js";
+import { buildWorkspaceGroups, mapGroupId, PERSONAL, spaceFromPath, spacePath } from "./workspace-groups.js";
 import { RecentMapThumbnail } from "./RecentMapThumbnail.js";
 import { AppLink, navigate } from "./navigation.js";
 import { aiSeedTitle, documentFromOutline, documentFromTopic, outlineNodeCount, parseOutline } from "./outline.js";
@@ -117,6 +117,7 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
     void (async () => {
       let local: MindmapSummary[] = [];
       const failures: string[] = [];
+      const messages = getWebMessages().workspace;
       try {
         local = await listLocalMaps(owner);
         const legacy = await loadLocal(owner);
@@ -125,13 +126,13 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
           await saveLocal(owner, { ...legacy, workspaceId: null, access: "owner" }, id);
           local = [{ id, title: mapTitle(legacy.document), updatedAt: "", workspaceId: null, access: "owner" }];
         }
-      } catch (reason) { failures.push(errorText(reason, t.workspace.readLocalError)); }
+      } catch (reason) { failures.push(errorText(reason, messages.readLocalError)); }
       let remote: MindmapSummary[] | null = null;
       try { remote = await listCloud(owner); }
-      catch (reason) { failures.push(errorText(reason, t.workspace.readCloudError)); }
+      catch (reason) { failures.push(errorText(reason, messages.readCloudError)); }
       const [spaces, order] = await Promise.all([
-        listWorkspaces().catch((reason) => { failures.push(errorText(reason, t.workspace.readSpacesError)); return null; }),
-        getWorkspaceOrder(owner).catch((reason) => { failures.push(errorText(reason, t.workspace.orderFailed)); return null; }),
+        listWorkspaces().catch((reason) => { failures.push(errorText(reason, messages.readSpacesError)); return null; }),
+        getWorkspaceOrder(owner).catch((reason) => { failures.push(errorText(reason, messages.orderFailed)); return null; }),
       ]);
       if (!active) return;
       const merged = remote
@@ -438,7 +439,7 @@ function HomeComposerView({ owner, theme, activeWorkspaceId, workspaces, recentM
   onCreate: (document: MindmapDocument, workspaceId: string | null, aiPrompt?: string) => Promise<void>;
 }) {
   const { locale, t } = useI18n();
-  const writable = workspaces.filter((space) => space.role !== "viewer");
+  const writable = useMemo(() => workspaces.filter((space) => space.role !== "viewer"), [workspaces]);
   const [text, setText] = useState("");
   const [workspaceId, setWorkspaceId] = useState<string | null>(() =>
     writable.some((space) => space.id === activeWorkspaceId) ? activeWorkspaceId : null,
@@ -458,7 +459,7 @@ function HomeComposerView({ owner, theme, activeWorkspaceId, workspaces, recentM
 
   useEffect(() => {
     setWorkspaceId(writable.some((space) => space.id === activeWorkspaceId) ? activeWorkspaceId : null);
-  }, [activeWorkspaceId, workspaces]);
+  }, [activeWorkspaceId, writable]);
 
   const isMultiLine = text.includes("\n");
   const parsedOutline = useMemo(() => {

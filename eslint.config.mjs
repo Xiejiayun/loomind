@@ -1,0 +1,76 @@
+import js from "@eslint/js";
+import reactHooks from "eslint-plugin-react-hooks";
+import globals from "globals";
+import tseslint from "typescript-eslint";
+
+export default tseslint.config(
+  {
+    ignores: [
+      "**/dist/**",
+      "**/.tmp/**",
+      "**/node_modules/**",
+      "apps/web/worker/env.d.ts",
+      "docs/**",
+    ],
+  },
+  js.configs.recommended,
+  ...tseslint.configs.recommended,
+  {
+    files: ["**/*.{ts,tsx,mjs,js}"],
+    languageOptions: {
+      ecmaVersion: 2024,
+      sourceType: "module",
+      globals: {
+        ...globals.browser,
+        ...globals.es2024,
+      },
+    },
+    rules: {
+      "no-unused-vars": "off",
+      "@typescript-eslint/no-unused-vars": [
+        "error",
+        {
+          argsIgnorePattern: "^_",
+          varsIgnorePattern: "^_",
+          caughtErrorsIgnorePattern: "^_",
+        },
+      ],
+    },
+  },
+  {
+    files: ["packages/editor/src/**/*.{ts,tsx}", "apps/web/src/**/*.{ts,tsx}", "examples/**/*.{ts,tsx}"],
+    plugins: {
+      "react-hooks": reactHooks,
+    },
+    rules: {
+      "react-hooks/rules-of-hooks": "error",
+      "react-hooks/exhaustive-deps": "error",
+    },
+  },
+  {
+    files: [
+      "scripts/**/*.{js,mjs}",
+      "apps/web/scripts/**/*.{js,mjs}",
+      "apps/web/e2e/**/*.ts",
+      "apps/web/test/**/*.ts",
+      "packages/*/test/**/*.ts",
+      "benchmarks/**/*.ts",
+      "*.config.{ts,mjs,js}",
+      "apps/web/*.config.{ts,mjs,js}",
+      "packages/*/*.config.{ts,mjs,js}",
+    ],
+    languageOptions: {
+      globals: {
+        ...globals.node,
+        ...globals.es2024,
+      },
+    },
+  },
+  {
+    files: ["apps/web/e2e/**/*.ts"],
+    rules: {
+      // Playwright fixture definitions require an empty object pattern when taking no fixtures.
+      "no-empty-pattern": "off",
+    },
+  },
+);

@@ -166,7 +166,7 @@ export function createMapAiChatPersistence(
 
     async flushPending() {
       if (readOnly) return;
-      let isPending = false;
+      let isPending: boolean;
       try {
         isPending = localStorage.getItem(pKey) === "1";
       } catch {

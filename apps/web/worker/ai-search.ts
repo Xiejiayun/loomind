@@ -104,7 +104,7 @@ export async function searchBeforeGeneration(env: Env, req: WorkerAiRequest, emi
     if (error instanceof SearchQuotaReached) {
       const title = isEn ? "Web search quota reached" : "联网搜索额度已用完";
       emit("step", { ...step, status: "error", title });
-      throw new Error(isEn ? `${title}. The model was not started.` : `${title}，未调用模型。`);
+      throw new Error(isEn ? `${title}. The model was not started.` : `${title}，未调用模型。`, { cause: error });
     }
     const title = deadline.aborted ? (isEn ? "Web search timed out" : "联网搜索超时") : (isEn ? "Web search failed" : "联网搜索失败");
     emit("step", { ...step, status: "error", title });

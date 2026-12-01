@@ -12,6 +12,48 @@ interface CloudWorker {
   pruneUpdates(mapId: string): Promise<number>;
 }
 
+interface CloudServer {
+  url: URL;
+  secret: string;
+  db: D1Database;
+}
+
+// Ordered child-before-parent so foreign keys without ON DELETE CASCADE stay valid.
+const CLOUD_TABLES = [
+  "workspace_template_blocks",
+  "workspace_templates",
+  "mindmap_live_parts",
+  "mindmap_review_replies",
+  "mindmap_review_threads",
+  "mindmap_document_blocks",
+  "workspace_sidebar_orders",
+  "mindmap_ai_messages",
+  "mindmap_presence",
+  "mindmap_crdt_updates",
+  "mindmap_revisions",
+  "share_invites",
+  "mindmap_members",
+  "workspace_members",
+  "mindmaps",
+  "workspaces",
+  "ai_usage_daily",
+] as const;
+
+async function assertAllTablesCovered(db: D1Database) {
+  const { results } = await db
+    .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' AND name != 'd1_migrations'")
+    .all<{ name: string }>();
+  const covered = new Set<string>(CLOUD_TABLES);
+  const missing = results.map((row) => row.name).filter((name) => !covered.has(name));
+  if (missing.length > 0) {
+    throw new Error(`Update cloud-worker.ts CLOUD_TABLES to include newly migrated D1 table(s): ${missing.join(", ")}`);
+  }
+}
+
+async function resetCloudDatabase(db: D1Database) {
+  await db.batch(CLOUD_TABLES.map((table) => db.prepare(`DELETE FROM "${table}"`)));
+}
+
 export function cloudPages(url: URL, secret: string): Pick<CloudWorker, "origin" | "openPage"> {
   return { origin: url.origin, async openPage(context, subject) {
     if (subject) {
@@ -25,8 +67,8 @@ export function cloudPages(url: URL, secret: string): Pick<CloudWorker, "origin"
   } };
 }
 
-export const test = base.extend<{ cloud: CloudWorker }>({
-  cloud: async ({}, use) => {
+export const test = base.extend<{ cloud: CloudWorker }, { cloudServer: CloudServer }>({
+  cloudServer: [async ({}, use) => {
     const secret = randomBytes(32).toString("hex");
     const configPath = fileURLToPath(new URL("./wrangler.jsonc", import.meta.url));
     const worker = { configPath, secrets: { SESSION_SECRET: secret } };
@@ -35,11 +77,19 @@ export const test = base.extend<{ cloud: CloudWorker }>({
       const { url } = await server.listen();
       await server.update({ workers: [{ ...worker, vars: { AUTH_ORIGIN: url.origin } }] });
       await server.getWorker().applyD1Migrations("DB");
-      await use({ ...cloudPages(url, secret), async pruneUpdates(mapId) {
-        const { DB } = await server.getWorker<{ DB: D1Database }>().getEnv();
-        const result = await DB.prepare("DELETE FROM mindmap_crdt_updates WHERE mindmap_id = ?").bind(mapId).run();
+      const { DB: db } = await server.getWorker<{ DB: D1Database }>().getEnv();
+      await assertAllTablesCovered(db);
+      await use({ url, secret, db });
+    } finally { await server.close(); }
+  }, { scope: "worker" }],
+
+  cloud: async ({ cloudServer }, use) => {
+    await resetCloudDatabase(cloudServer.db);
+    try {
+      await use({ ...cloudPages(cloudServer.url, cloudServer.secret), async pruneUpdates(mapId) {
+        const result = await cloudServer.db.prepare("DELETE FROM mindmap_crdt_updates WHERE mindmap_id = ?").bind(mapId).run();
         return result.meta.changes;
       } });
-    } finally { await server.close(); }
+    } finally { await resetCloudDatabase(cloudServer.db); }
   },
 });

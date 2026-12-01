@@ -50,8 +50,8 @@ export async function readPdfSource(file: File, locale: Locale, options: SourceR
     return { filename: file.name, pages: pdf.numPages, emptyPages, passages };
   } catch (reason) {
     options.signal?.throwIfAborted();
-    if (reason instanceof Error && reason.name === "PasswordException") throw new Error(messages.pdfPassword);
-    if (reason instanceof Error && reason.name === "InvalidPDFException") throw new Error(messages.pdfInvalid);
+    if (reason instanceof Error && reason.name === "PasswordException") throw new Error(messages.pdfPassword, { cause: reason });
+    if (reason instanceof Error && reason.name === "InvalidPDFException") throw new Error(messages.pdfInvalid, { cause: reason });
     throw reason;
   } finally {
     options.signal?.removeEventListener("abort", abort);

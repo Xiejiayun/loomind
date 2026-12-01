@@ -21,35 +21,6 @@ import { EquationView } from "./EquationView.js";
 import { computeHoverOverlayGeometry, computeSelectionOverlay } from "./selection-visual.js";
 import { TopicEditor } from "./TopicEditor.js";
 
-const MARKER_MAP: Record<string, { label: string; bg: string; fg: string }> = {
-  "priority:1": { label: "1", bg: "#EF4444", fg: "#FFF" },
-  "priority:2": { label: "2", bg: "#F97316", fg: "#FFF" },
-  "priority:3": { label: "3", bg: "#EAB308", fg: "#FFF" },
-  "priority:4": { label: "4", bg: "#22C55E", fg: "#FFF" },
-  "priority:5": { label: "5", bg: "#3B82F6", fg: "#FFF" },
-  "priority:6": { label: "6", bg: "#8B5CF6", fg: "#FFF" },
-  "priority:7": { label: "7", bg: "#64748B", fg: "#FFF" },
-  "flag:red": { label: "⚑", bg: "#FEE2E2", fg: "#DC2626" },
-  "flag:blue": { label: "⚑", bg: "#DBEAFE", fg: "#2563EB" },
-  "flag:green": { label: "⚑", bg: "#DCFCE7", fg: "#16A34A" },
-  "flag:yellow": { label: "⚑", bg: "#FEF9C3", fg: "#CA8A04" },
-  "star:gold": { label: "★", bg: "#FEF3C7", fg: "#D97706" },
-  "progress:start": { label: "◔", bg: "#E0F2FE", fg: "#0284C7" },
-  "progress:half": { label: "◑", bg: "#DBEAFE", fg: "#2563EB" },
-  "progress:done": { label: "●", bg: "#DCFCE7", fg: "#16A34A" },
-};
-
-const STICKER_EMOJI: Record<string, string> = {
-  rocket: "🚀",
-  lightbulb: "💡",
-  target: "🎯",
-  fire: "🔥",
-  trophy: "🏆",
-  chart: "📈",
-  brain: "🧠",
-  sparkles: "✨",
-};
-
 function renderRichText(
   doc: RichTextDoc,
   nowrap: boolean,

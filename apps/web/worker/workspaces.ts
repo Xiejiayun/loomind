@@ -47,6 +47,7 @@ export async function handleWorkspace(request: Request, env: Env, subject: strin
     const input = await readJson(request, 1024, "工作空间名称过长。");
     const name = input && typeof input === "object" && !Array.isArray(input) && "name" in input && typeof input.name === "string"
       ? input.name.trim() : "";
+    // eslint-disable-next-line no-control-regex
     if (!name || [...name].length > 80 || new TextEncoder().encode(name).length > 240 || /[\u0000-\u001f\u007f]/u.test(name)) {
       throw new HttpError(400, "工作空间名称须为 1 至 80 个字符。");
     }

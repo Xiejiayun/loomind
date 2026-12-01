@@ -33,6 +33,7 @@ function loadFont(style: FontStyle): Promise<string> {
 /** Embed Unicode fonts only for text that cannot use the standard PDF fonts. */
 export async function preparePdfFonts(svg: Element, pdf: jsPDF): Promise<void> {
   const texts = Array.from(svg.querySelectorAll("text"))
+    // eslint-disable-next-line no-control-regex
     .filter((text) => /[^\u0000-\u00ff]/u.test(text.textContent ?? ""));
   const styles = new Set<FontStyle>();
   for (const text of texts) {

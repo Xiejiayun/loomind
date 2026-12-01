@@ -5,6 +5,7 @@ const baseURL = "http://127.0.0.1:4197";
 export default defineConfig({
   testDir: "./apps/web/e2e",
   outputDir: "./.tmp/mobile-tests",
+  fullyParallel: true,
   use: { baseURL, locale: "en-US", isMobile: true, hasTouch: true,
     screenshot: "only-on-failure", trace: process.env.CI ? "retain-on-failure" : "off" },
   projects: [
