@@ -1,12 +1,12 @@
 import { useMemo, useState } from "react";
-import { BookCopy, FilePlus2, GitBranch, MoveRight, Search, Share2, Trash2, Users } from "lucide-react";
+import { BookCopy, FilePlus2, GitBranch, LogOut, MoveRight, Search, Share2, Trash2, Users } from "lucide-react";
 import { getIntlLocale, getLocale, type Locale } from "@mindmap/core";
 import { saveTeamTemplate, type WorkspaceSummary } from "./api.js";
 import type { MindmapSummary } from "./drafts/shared.js";
 import { getWebMessages, useI18n } from "./i18n.js";
 import { AppLink } from "./navigation.js";
 import { TeamTemplates, type OpenTemplateCopy } from "./TeamTemplates.js";
-import { SHARED, spacePath, type WorkspaceGroup } from "./workspace-groups.js";
+import { PERSONAL, SHARED, spacePath, type WorkspaceGroup } from "./workspace-groups.js";
 
 export function formatRelativeTime(value: string, locale: Locale = getLocale()) {
   const t = getWebMessages(locale).mapList;
@@ -24,23 +24,35 @@ export function formatRelativeTime(value: string, locale: Locale = getLocale()) 
   return new Intl.DateTimeFormat(getIntlLocale(locale), { month: "short", day: "numeric" }).format(date);
 }
 
-export function WorkspaceMapsView({ group, workspaces, onShare, onMove, onDelete, onTemplateCopy }: {
+export function WorkspaceMapsView({ group, workspaces, onShare, onMove, onDelete, onTemplateCopy, onDeleteSpace, onLeaveSpace }: {
   group: WorkspaceGroup;
   workspaces: WorkspaceSummary[];
   onShare: (map: MindmapSummary) => void;
   onMove: (map: MindmapSummary, workspaceId: string) => Promise<void>;
   onDelete: (map: MindmapSummary) => Promise<void>;
   onTemplateCopy: OpenTemplateCopy;
+  onDeleteSpace?: (space: WorkspaceSummary) => Promise<void>;
+  onLeaveSpace?: (space: WorkspaceSummary) => Promise<void>;
 }) {
   const { locale, t } = useI18n();
   const intlLocale = getIntlLocale(locale);
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState<"recent" | "title">("recent");
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [spaceBusy, setSpaceBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [templateVersion, setTemplateVersion] = useState(0);
   const space = group.workspace;
+
+  async function runSpaceAction(action: () => Promise<void>) {
+    setSpaceBusy(true);
+    setNotice("");
+    setError("");
+    try { await action(); }
+    catch (reason) { setError(reason instanceof Error ? reason.message : t.mapList.actionFailed); }
+    finally { setSpaceBusy(false); }
+  }
 
   const needle = query.trim().toLocaleLowerCase(intlLocale);
   const children = group.children.filter((child) => child.name.toLocaleLowerCase(intlLocale).includes(needle));
@@ -66,7 +78,29 @@ export function WorkspaceMapsView({ group, workspaces, onShare, onMove, onDelete
   return <div className="lm-content-wide lm-library-page">
     <div className="lm-library-header">
       <h1>{group.name}<span className="lm-library-count">{children.length + visible.length}</span></h1>
-      {canCreate && <AppLink href="/app" className="lm-primary-button"><FilePlus2 size={14}/> {t.mapList.newMap}</AppLink>}
+      <div className="lm-library-header-actions">
+        {space && space.role === "owner" && onDeleteSpace && (
+          <button
+            type="button"
+            className="lm-secondary-button"
+            disabled={spaceBusy}
+            onClick={() => { if (window.confirm(t.mapList.deleteSpaceConfirm(space.name))) void runSpaceAction(() => onDeleteSpace(space)); }}
+          >
+            <Trash2 size={14}/> {t.mapList.deleteSpace}
+          </button>
+        )}
+        {space && space.role !== "owner" && onLeaveSpace && (
+          <button
+            type="button"
+            className="lm-secondary-button"
+            disabled={spaceBusy}
+            onClick={() => { if (window.confirm(t.mapList.leaveSpaceConfirm(space.name))) void runSpaceAction(() => onLeaveSpace(space)); }}
+          >
+            <LogOut size={14}/> {t.mapList.leaveSpace}
+          </button>
+        )}
+        {canCreate && <AppLink href="/app" className="lm-primary-button"><FilePlus2 size={14}/> {t.mapList.newMap}</AppLink>}
+      </div>
     </div>
 
     <div className="lm-library-toolbar">
@@ -96,7 +130,10 @@ export function WorkspaceMapsView({ group, workspaces, onShare, onMove, onDelete
     </nav>}
     <div className="lm-library-list" role="list" aria-label={t.mapList.listAria}>
       {visible.map((map) => {
-        const moveTargets = workspaces.filter((space) => space.role !== "viewer" && space.id !== map.workspaceId);
+        const moveTargets = [
+          ...(map.workspaceId ? [{ id: PERSONAL, name: t.common.myMaps }] : []),
+          ...workspaces.filter((space) => space.role !== "viewer" && space.id !== map.workspaceId),
+        ];
         return <div key={map.id} className="lm-library-row" role="listitem">
           <span className="lm-map-icon" aria-hidden="true"><GitBranch size={14}/></span>
           <AppLink href={`/app/mindmaps/${map.id}`} className="lm-library-title">{map.title}</AppLink>

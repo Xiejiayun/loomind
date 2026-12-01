@@ -59,9 +59,68 @@ async function activeInvitation(db: D1Database, token: string): Promise<Invitati
   return row;
 }
 
+function parseMemberSubject(value: unknown): string {
+  if (typeof value !== "string" || !value.trim() || value.length > 255) {
+    throw new HttpError(400, "成员标识无效。");
+  }
+  return value.trim();
+}
+
 export async function handleShare(request: Request, env: Env, subject: string | undefined, path: string): Promise<Response> {
   if (!subject) throw new HttpError(401, "请先登录后管理分享。");
   const db = database(env);
+  if (path === "/api/shares/members") {
+    if (!["GET", "PATCH", "DELETE"].includes(request.method)) {
+      return json({ error: "请求方法不支持。" }, 405, [], { Allow: "GET, PATCH, DELETE" });
+    }
+    if (request.method === "GET") {
+      const url = new URL(request.url);
+      const { type, resourceId } = parseResource(url.searchParams.get("type"), url.searchParams.get("resourceId"));
+      await requireResourceOwner(db, type, resourceId, subject);
+      const query = type === "workspace"
+        ? "SELECT subject, email, role FROM workspace_members WHERE workspace_id = ? ORDER BY COALESCE(email, subject) ASC"
+        : "SELECT subject, email, role FROM mindmap_members WHERE mindmap_id = ? ORDER BY COALESCE(email, subject) ASC";
+      const rows = await db.prepare(query).bind(resourceId).all<{ subject: string; email: string | null; role: ShareRole }>();
+      return json(rows.results);
+    }
+    requireOrigin(request, env);
+    const input = await readJson(request, 2048, "成员管理请求过大。");
+    if (!input || typeof input !== "object" || Array.isArray(input) || !("type" in input) || !("resourceId" in input) || !("subject" in input)) {
+      throw new HttpError(400, "成员管理参数无效。");
+    }
+    const { type, resourceId } = parseResource(input.type, input.resourceId);
+    const memberSubject = parseMemberSubject(input.subject);
+    if (request.method === "PATCH") {
+      if (!("role" in input) || (input.role !== "viewer" && input.role !== "editor")) {
+        throw new HttpError(400, "成员权限无效。");
+      }
+      const updateQuery = type === "workspace"
+        ? `UPDATE workspace_members SET role = ? WHERE workspace_id = ? AND subject = ?
+           AND EXISTS (SELECT 1 FROM workspaces WHERE id = ? AND owner = ?)`
+        : `UPDATE mindmap_members SET role = ? WHERE mindmap_id = ? AND subject = ?
+           AND EXISTS (SELECT 1 FROM mindmaps WHERE id = ? AND owner = ?)`;
+      const result = await db.prepare(updateQuery).bind(input.role, resourceId, memberSubject, resourceId, subject).run();
+      if (!result.meta.changes) throw new HttpError(404, "成员不存在或无权修改权限。");
+      return json({ subject: memberSubject, role: input.role });
+    }
+    const batch = type === "workspace"
+      ? [
+          db.prepare(`DELETE FROM workspace_members WHERE workspace_id = ? AND subject = ?
+            AND EXISTS (SELECT 1 FROM workspaces WHERE id = ? AND owner = ?)`).bind(resourceId, memberSubject, resourceId, subject),
+          db.prepare(`DELETE FROM mindmap_presence WHERE actor = ? AND mindmap_id IN (
+            SELECT id FROM mindmaps WHERE workspace_id = ?
+          ) AND EXISTS (SELECT 1 FROM workspaces WHERE id = ? AND owner = ?)`).bind(memberSubject, resourceId, resourceId, subject),
+        ]
+      : [
+          db.prepare(`DELETE FROM mindmap_members WHERE mindmap_id = ? AND subject = ?
+            AND EXISTS (SELECT 1 FROM mindmaps WHERE id = ? AND owner = ?)`).bind(resourceId, memberSubject, resourceId, subject),
+          db.prepare(`DELETE FROM mindmap_presence WHERE mindmap_id = ? AND actor = ?
+            AND EXISTS (SELECT 1 FROM mindmaps WHERE id = ? AND owner = ?)`).bind(resourceId, memberSubject, resourceId, subject),
+        ];
+    const [removed] = await db.batch(batch);
+    if (!removed.meta.changes) throw new HttpError(404, "成员不存在或无权移除。");
+    return json({ removed: true });
+  }
   if (path === "/api/shares") {
     if (request.method === "GET") {
       const url = new URL(request.url);
@@ -111,7 +170,7 @@ export async function handleShare(request: Request, env: Env, subject: string | 
   return json({ revoked: true });
 }
 
-export async function handleInvite(request: Request, env: Env, subject: string | undefined, path: string): Promise<Response> {
+export async function handleInvite(request: Request, env: Env, subject: string | undefined, email: string | undefined, path: string): Promise<Response> {
   const match = /^\/api\/invites\/([^/]+)(\/accept)?$/.exec(path);
   if (!match) return json({ error: "接口不存在。" }, 404);
   const accepting = Boolean(match[2]);
@@ -130,23 +189,25 @@ export async function handleInvite(request: Request, env: Env, subject: string |
   }
   if (invite.createdBy !== subject) {
     const query = invite.type === "workspace" ? `
-      INSERT INTO workspace_members (workspace_id, subject, role)
-      SELECT i.resource_id, ?, i.role FROM share_invites i
+      INSERT INTO workspace_members (workspace_id, subject, role, email)
+      SELECT i.resource_id, ?, i.role, ? FROM share_invites i
       JOIN workspaces w ON w.id = i.resource_id AND w.owner = i.created_by
       WHERE i.id = ? AND i.token_hash = ? AND i.type = 'workspace'
         AND i.revoked_at IS NULL AND i.expires_at > ?
-      ON CONFLICT(workspace_id, subject) DO UPDATE SET role =
-        CASE WHEN workspace_members.role = 'editor' OR excluded.role = 'editor' THEN 'editor' ELSE 'viewer' END
+      ON CONFLICT(workspace_id, subject) DO UPDATE SET
+        role = CASE WHEN workspace_members.role = 'editor' OR excluded.role = 'editor' THEN 'editor' ELSE 'viewer' END,
+        email = COALESCE(excluded.email, workspace_members.email)
     ` : `
-      INSERT INTO mindmap_members (mindmap_id, subject, role)
-      SELECT i.resource_id, ?, i.role FROM share_invites i
+      INSERT INTO mindmap_members (mindmap_id, subject, role, email)
+      SELECT i.resource_id, ?, i.role, ? FROM share_invites i
       JOIN mindmaps m ON m.id = i.resource_id AND m.owner = i.created_by
       WHERE i.id = ? AND i.token_hash = ? AND i.type = 'mindmap'
         AND i.revoked_at IS NULL AND i.expires_at > ?
-      ON CONFLICT(mindmap_id, subject) DO UPDATE SET role =
-        CASE WHEN mindmap_members.role = 'editor' OR excluded.role = 'editor' THEN 'editor' ELSE 'viewer' END
+      ON CONFLICT(mindmap_id, subject) DO UPDATE SET
+        role = CASE WHEN mindmap_members.role = 'editor' OR excluded.role = 'editor' THEN 'editor' ELSE 'viewer' END,
+        email = COALESCE(excluded.email, mindmap_members.email)
     `;
-    const result = await db.prepare(query).bind(subject, invite.id, await tokenHash(token), Date.now()).run();
+    const result = await db.prepare(query).bind(subject, email ?? null, invite.id, await tokenHash(token), Date.now()).run();
     if (!result.meta.changes) throw new HttpError(404, "邀请不存在或已过期。");
   }
   return json({ accepted: true, type: invite.type, id: invite.resourceId }, 200, [], noReferrer);

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Check, Copy, Link2, X } from "lucide-react";
 import { getIntlLocale } from "@mindmap/core";
-import { createShare, listShares, publicLink, revokeShare, type CreatedShare, type ShareSummary } from "./api.js";
+import { createShare, listShareMembers, listShares, publicLink, removeShareMember, revokeShare, updateShareMemberRole, type CreatedShare, type ShareMember, type ShareSummary } from "./api.js";
 import { useI18n } from "./i18n.js";
 
 export interface ShareTarget { type: "workspace" | "mindmap"; id: string; name: string }
@@ -55,6 +55,7 @@ export function ShareDialog({ target, onClose }: { target: ShareTarget | null; o
   const dialog = useRef<HTMLDialogElement>(null);
   const [role, setRole] = useState<"viewer" | "editor">("editor");
   const [links, setLinks] = useState<ShareSummary[]>([]);
+  const [members, setMembers] = useState<ShareMember[]>([]);
   const [created, setCreated] = useState<CreatedShare | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -69,9 +70,12 @@ export function ShareDialog({ target, onClose }: { target: ShareTarget | null; o
     setCreated(null);
     setError("");
     setLinks([]);
-    void listShares(targetType, targetId).then((value) => { if (active) setLinks(value); }).catch((reason) => {
-      if (active) setError(reason instanceof Error ? reason.message : t.shareDialog.listError);
-    });
+    setMembers([]);
+    void Promise.all([listShares(targetType, targetId), listShareMembers(targetType, targetId)])
+      .then(([nextLinks, nextMembers]) => { if (active) { setLinks(nextLinks); setMembers(nextMembers); } })
+      .catch((reason) => {
+        if (active) setError(reason instanceof Error ? reason.message : t.shareDialog.listError);
+      });
     return () => { active = false; };
   }, [targetType, targetId, t.shareDialog.listError]);
 
@@ -99,6 +103,30 @@ export function ShareDialog({ target, onClose }: { target: ShareTarget | null; o
     finally { setBusy(false); }
   }
 
+  async function changeMemberRole(member: ShareMember, nextRole: "viewer" | "editor") {
+    if (!target || busy || member.role === nextRole) return;
+    setBusy(true);
+    setError("");
+    try {
+      await updateShareMemberRole(target.type, target.id, member.subject, nextRole);
+      setMembers((current) => current.map((item) => item.subject === member.subject ? { ...item, role: nextRole } : item));
+    } catch (reason) { setError(reason instanceof Error ? reason.message : t.shareDialog.memberRoleError); }
+    finally { setBusy(false); }
+  }
+
+  async function removeMember(member: ShareMember) {
+    if (!target || busy) return;
+    const label = member.email || member.subject;
+    if (!window.confirm(t.shareDialog.removeMemberConfirm(label))) return;
+    setBusy(true);
+    setError("");
+    try {
+      await removeShareMember(target.type, target.id, member.subject);
+      setMembers((current) => current.filter((item) => item.subject !== member.subject));
+    } catch (reason) { setError(reason instanceof Error ? reason.message : t.shareDialog.memberRemoveError); }
+    finally { setBusy(false); }
+  }
+
   return <dialog ref={dialog} className="lm-modal" aria-labelledby="lm-share-title" onClose={onClose}>
     {target && <div className="lm-modal-inner">
       <div className="lm-modal-heading"><div><span className="lm-eyebrow">{t.shareDialog.eyebrow}</span><h2 id="lm-share-title">{target.type === "workspace" ? t.shareDialog.shareWorkspace : t.shareDialog.shareMap}</h2></div>
@@ -111,6 +139,26 @@ export function ShareDialog({ target, onClose }: { target: ShareTarget | null; o
       </div>
       <button type="button" className="lm-primary-button lm-wide-button" disabled={busy} onClick={() => void create()}><Link2 size={16}/> {t.shareDialog.createLink}</button>
       {created && <LinkField key={created.id} id="lm-share-url" label={t.shareDialog.newLinkLabel} copyLabel={t.shareDialog.copyAria} url={`${location.origin}/invite/${created.token}`}/>}
+      {!!members.length && <div className="lm-share-existing"><span className="lm-eyebrow">{t.shareDialog.membersHeading(members.length)}</span>
+        {members.map((member) => {
+          const label = member.email || member.subject;
+          return <div key={member.subject} className="lm-share-member-row">
+            <span className="lm-share-member-name" title={label}>{label}</span>
+            <div className="lm-share-member-actions">
+              <select
+                aria-label={t.shareDialog.memberRoleAria(label)}
+                value={member.role}
+                disabled={busy}
+                onChange={(event) => void changeMemberRole(member, event.target.value as "viewer" | "editor")}
+              >
+                <option value="editor">{t.common.canEdit}</option>
+                <option value="viewer">{t.common.canView}</option>
+              </select>
+              <button type="button" disabled={busy} onClick={() => void removeMember(member)}>{t.shareDialog.removeMember}</button>
+            </div>
+          </div>;
+        })}
+      </div>}
       {!!links.length && <div className="lm-share-existing"><span className="lm-eyebrow">ACTIVE LINKS / {links.length}</span>
         {links.map((link) => <div key={link.id}><span>{link.role === "editor" ? t.common.canEdit : t.common.canView} · {t.shareDialog.expiresOn(new Date(link.expiresAt).toLocaleDateString(getIntlLocale(locale)))}</span>
           <button type="button" disabled={busy} onClick={() => void revoke(link.id)}>{t.shareDialog.revoke}</button></div>)}

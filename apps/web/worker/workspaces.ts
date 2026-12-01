@@ -58,15 +58,61 @@ export async function handleWorkspace(request: Request, env: Env, subject: strin
     return json({ id, name, role: "owner", createdAt } satisfies WorkspaceSummary, 201);
   }
 
+  const singleSpace = /^\/api\/workspaces\/([^/]+)$/.exec(path);
+  if (singleSpace) {
+    if (request.method !== "DELETE") return json({ error: "请求方法不支持。" }, 405, [], { Allow: "DELETE" });
+    requireOrigin(request, env);
+    const workspaceId = singleSpace[1];
+    if (!MAP_ID.test(workspaceId)) throw new HttpError(400, "工作空间 ID 无效。");
+    const results = await db.batch([
+      db.prepare(`DELETE FROM mindmap_presence WHERE mindmap_id IN (
+        SELECT id FROM mindmaps WHERE workspace_id = ?
+      ) AND EXISTS (SELECT 1 FROM workspaces WHERE id = ? AND owner = ?)`).bind(workspaceId, workspaceId, subject),
+      db.prepare(`UPDATE mindmaps SET workspace_id = NULL WHERE workspace_id = ?
+        AND EXISTS (SELECT 1 FROM workspaces WHERE id = ? AND owner = ?)`).bind(workspaceId, workspaceId, subject),
+      db.prepare("DELETE FROM share_invites WHERE type = 'workspace' AND resource_id = ? AND created_by = ?").bind(workspaceId, subject),
+      db.prepare("DELETE FROM workspaces WHERE id = ? AND owner = ?").bind(workspaceId, subject),
+    ]);
+    if (!results[3].meta.changes) throw new HttpError(404, "工作空间不存在或无权删除。");
+    return json({ deleted: true });
+  }
+
+  const leaveMatch = /^\/api\/workspaces\/([^/]+)\/leave$/.exec(path);
+  if (leaveMatch) {
+    if (request.method !== "POST") return json({ error: "请求方法不支持。" }, 405, [], { Allow: "POST" });
+    requireOrigin(request, env);
+    const workspaceId = leaveMatch[1];
+    if (!MAP_ID.test(workspaceId)) throw new HttpError(400, "工作空间 ID 无效。");
+    const [left] = await db.batch([
+      db.prepare("DELETE FROM workspace_members WHERE workspace_id = ? AND subject = ?").bind(workspaceId, subject),
+      db.prepare(`DELETE FROM mindmap_presence WHERE actor = ? AND mindmap_id IN (
+        SELECT id FROM mindmaps WHERE workspace_id = ?
+      )`).bind(subject, workspaceId),
+    ]);
+    if (!left.meta.changes) throw new HttpError(404, "未加入该工作空间或你是所有者。");
+    return json({ left: true });
+  }
+
   const match = /^\/api\/workspaces\/([^/]+)\/mindmaps$/.exec(path);
   if (!match) return json({ error: "接口不存在。" }, 404);
   if (request.method !== "POST") return json({ error: "请求方法不支持。" }, 405, [], { Allow: "POST" });
   requireOrigin(request, env);
   const workspaceId = match[1];
-  if (!MAP_ID.test(workspaceId)) throw new HttpError(400, "工作空间 ID 无效。");
   const input = await readJson(request, 2048, "请求过大。");
   const mindmapId = input && typeof input === "object" && !Array.isArray(input) && "mindmapId" in input ? input.mindmapId : null;
   if (typeof mindmapId !== "string" || !MAP_ID.test(mindmapId)) throw new HttpError(400, "导图 ID 无效。");
+  if (workspaceId === PERSONAL) {
+    const [moved] = await db.batch([
+      db.prepare(`UPDATE mindmaps SET workspace_id = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+        WHERE id = ? AND owner = ?`).bind(mindmapId, subject),
+      db.prepare(`DELETE FROM mindmap_presence WHERE mindmap_id = ? AND actor != ?
+        AND actor NOT IN (SELECT subject FROM mindmap_members WHERE mindmap_id = ?)
+        AND EXISTS (SELECT 1 FROM mindmaps WHERE id = ? AND owner = ?)`).bind(mindmapId, subject, mindmapId, mindmapId, subject),
+    ]);
+    if (!moved.meta.changes) throw new HttpError(404, "导图不存在或无权移动。");
+    return json({ id: mindmapId, workspaceId: null });
+  }
+  if (!MAP_ID.test(workspaceId)) throw new HttpError(400, "工作空间 ID 无效。");
   const role = await workspaceRole(db, subject, workspaceId);
   if (role !== "owner" && role !== "editor") throw new HttpError(403, "没有向该工作空间添加导图的权限。");
   const result = await db.prepare(`

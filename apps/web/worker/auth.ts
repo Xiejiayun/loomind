@@ -128,7 +128,7 @@ async function handle(request: Request, env: Env, metrics: RequestMetrics, ctx?:
   }
   if (path.startsWith("/api/invites/")) {
     const session = request.method === "GET" ? null : await readCookie(request, env, sessionCookie);
-    return handleInvite(request, env, session?.sub, path);
+    return handleInvite(request, env, session?.sub, typeof session?.email === "string" ? session.email : undefined, path);
   }
   if (path === "/api/ai/transcribe") {
     const session = await readCookie(request, env, sessionCookie);

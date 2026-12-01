@@ -115,5 +115,22 @@ test("public and invited viewers follow saved edits; revoking the public link ke
     await member.reload();
     await expect(topic(member, "Reviewed proposal")).toBeVisible();
     await expect(member.getByRole("button", { name: "Format", exact: true })).toHaveCount(0);
+
+    // Owner manages members in Share dialog: upgrade viewer -> editor, downgrade -> viewer, then remove member.
+    await expect(sharing.getByText("reviewer@example.test")).toBeVisible();
+    const roleSelect = sharing.getByRole("combobox", { name: "Change role for reviewer@example.test" });
+    await expect(roleSelect).toHaveValue("viewer");
+    await roleSelect.selectOption("editor");
+    await expect(roleSelect).toHaveValue("editor");
+    await member.reload();
+    await expect(member.getByRole("button", { name: "Format", exact: true })).toBeVisible();
+
+    await roleSelect.selectOption("viewer");
+    await expect(roleSelect).toHaveValue("viewer");
+    writer.once("dialog", (dialog) => dialog.accept());
+    await sharing.getByRole("button", { name: "Remove", exact: true }).click();
+    await expect(sharing.getByText("reviewer@example.test")).toHaveCount(0);
+    await member.reload();
+    await expect(member.getByRole("heading", { name: "Mind map not found" })).toBeVisible({ timeout: 15_000 });
   } finally { await guestBrowser.close(); await memberContext.close(); }
 });

@@ -2449,6 +2449,11 @@
 .lm-share-existing > div + div { border-top: 1px solid var(--lm-border-subtle); }
 .lm-share-existing button { border: 0; background: transparent; color: var(--lm-text-muted); font-size: 11.5px; text-decoration: underline; }
 .lm-share-existing button:hover { color: var(--lm-text-primary); }
+.lm-share-member-row { gap: 8px; }
+.lm-share-member-name { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--lm-text-primary); }
+.lm-share-member-actions { display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
+.lm-share-member-actions select { padding: 3px 6px; border: 1px solid var(--lm-border-subtle); border-radius: var(--lm-radius-sm); background: var(--lm-bg-elevated); color: var(--lm-text-primary); font-size: 11.5px; }
+.lm-library-header-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 
 /* Account dialog (fixed dark/light tokens) */
 .lm-account-dialog { padding: 20px; width: min(380px, calc(100vw - 28px)); font-size: 12.5px; }

@@ -18,7 +18,7 @@ import {
 import type { MindmapDocument } from "@mindmap/core/model";
 import { authRequest } from "./auth/session.js";
 import type { Session } from "./auth/shared.js";
-import { createWorkspace, getWorkspaceOrder, listWorkspaces, moveMindmap, saveWorkspaceOrder, type WorkspaceSummary } from "./api.js";
+import { createWorkspace, deleteWorkspace, getWorkspaceOrder, leaveWorkspace, listWorkspaces, moveMindmap, saveWorkspaceOrder, type WorkspaceSummary } from "./api.js";
 import { CreateView } from "./CreateView.js";
 import { AttachmentButton, AttachmentTray, useComposerAttachments } from "./ComposerAttachments.js";
 import { SourceAttachmentEditor, type SourceMode } from "./SourceAttachmentEditor.js";
@@ -30,7 +30,7 @@ import { getWebMessages, useI18n } from "./i18n.js";
 import { formatRelativeTime, WorkspaceMapsView } from "./WorkspaceMapsView.js";
 import { WorkspaceCommandK } from "./WorkspaceCommandK.js";
 import { WorkspaceTree } from "./WorkspaceTree.js";
-import { buildWorkspaceGroups, mapGroupId, PERSONAL, spaceFromPath, spacePath } from "./workspace-groups.js";
+import { buildWorkspaceGroups, mapGroupId, PERSONAL, SHARED, spaceFromPath, spacePath } from "./workspace-groups.js";
 import { RecentMapThumbnail } from "./RecentMapThumbnail.js";
 import { AppLink, navigate } from "./navigation.js";
 import { aiSeedTitle, documentFromOutline, documentFromTopic, outlineNodeCount, parseOutline } from "./outline.js";
@@ -250,10 +250,29 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
   }
 
   async function moveMap(map: MindmapSummary, workspaceId: string) {
+    const nextSpaceId = workspaceId === PERSONAL ? null : workspaceId;
     await moveMindmap(workspaceId, map.id);
     const local = await loadLocal(owner, map.id);
-    if (local) await saveLocal(owner, { ...local, workspaceId }, map.id);
-    setMaps((current) => current.map((item) => item.id === map.id ? { ...item, workspaceId } : item));
+    if (local) await saveLocal(owner, { ...local, workspaceId: nextSpaceId }, map.id);
+    setMaps((current) => current.map((item) => item.id === map.id ? { ...item, workspaceId: nextSpaceId } : item));
+  }
+
+  async function deleteSpace(space: WorkspaceSummary) {
+    await deleteWorkspace(space.id);
+    setWorkspaces((current) => current.filter((item) => item.id !== space.id));
+    setMaps((current) => current.map((item) => item.workspaceId === space.id ? { ...item, workspaceId: null } : item));
+    setWorkspaceOrder((current) => current ? current.filter((id) => id !== space.id) : current);
+    if (activeWorkspaceId === space.id) setActiveWorkspaceId(null);
+    navigate(spacePath(PERSONAL), true);
+  }
+
+  async function leaveSpace(space: WorkspaceSummary) {
+    await leaveWorkspace(space.id);
+    setWorkspaces((current) => current.filter((item) => item.id !== space.id));
+    setMaps((current) => current.filter((item) => item.workspaceId !== space.id || item.access === "owner"));
+    setWorkspaceOrder((current) => current ? current.filter((id) => id !== space.id) : current);
+    if (activeWorkspaceId === space.id) setActiveWorkspaceId(null);
+    navigate(spacePath(SHARED), true);
   }
 
   async function deleteMap(map: MindmapSummary) {
@@ -384,7 +403,8 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
 
           {pageGroup ? (
             <WorkspaceMapsView key={pageGroup.id} group={pageGroup} workspaces={workspaces}
-              onShare={(map) => setShareTarget({ type: "mindmap", id: map.id, name: map.title })} onMove={moveMap} onDelete={deleteMap} onTemplateCopy={openCreatedMap}/>
+              onShare={(map) => setShareTarget({ type: "mindmap", id: map.id, name: map.title })} onMove={moveMap} onDelete={deleteMap} onTemplateCopy={openCreatedMap}
+              onDeleteSpace={deleteSpace} onLeaveSpace={leaveSpace}/>
           ) : isCreate ? (
             <CreateView
               mode={createMode}

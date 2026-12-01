@@ -111,6 +111,10 @@ beforeAll(async () => {
   for (const statement of templatesMigration.split(";").map((part) => part.trim()).filter(Boolean)) {
     await platform.env.DB.prepare(statement).run();
   }
+  const memberEmailsMigration = await readFile(new URL("../migrations/0015_member_emails.sql", import.meta.url), "utf8");
+  for (const statement of memberEmailsMigration.split(";").map((part) => part.trim()).filter(Boolean)) {
+    await platform.env.DB.prepare(statement).run();
+  }
   expect(await platform.env.DB.prepare("SELECT space_order FROM workspace_sidebar_orders WHERE subject = ?").bind("legacy").first("space_order")).toBe(legacyOrder);
   expect(await platform.env.DB.prepare("SELECT revision, document, workspace_id AS workspaceId FROM mindmaps WHERE owner = ?")
     .bind("legacy").first()).toEqual({ revision: 3, document: JSON.stringify(legacyDocument), workspaceId: null });
@@ -1585,6 +1589,91 @@ describe("AI chat persistence & streaming plan API (D1)", () => {
       "SELECT COUNT(*) AS count FROM mindmap_ai_messages WHERE mindmap_id = ?",
     ).bind(mapId).first<{ count: number }>();
     expect(leftMsgs?.count).toBe(0);
+  });
+});
+
+describe("Member management, access revocation, and workspace lifecycle (D1)", () => {
+  it("lists, downgrades, upgrades, and removes mindmap members while clearing presence and revoking access", async () => {
+    const owner = "revoke-owner", editor = "revoke-editor", outsider = "revoke-outsider";
+    const [ownerCookie, editorCookie, outsiderCookie] = await Promise.all([owner, editor, outsider].map(login));
+    const mapId = crypto.randomUUID();
+    const doc = getTemplate("blank-organic").create();
+    expect((await request(`mindmaps/${mapId}`, "PUT", ownerCookie, doc, { [OWNER_HEADER]: owner, "If-Match": '"0"' })).status).toBe(200);
+
+    const inviteRes = await request("shares", "POST", ownerCookie, { type: "mindmap", resourceId: mapId, role: "editor" });
+    expect(inviteRes.status).toBe(201);
+    const { token } = await inviteRes.json() as { token: string };
+    expect((await request(`invites/${token}/accept`, "POST", editorCookie)).status).toBe(200);
+
+    // Owner sees member with verified email; non-owners are rejected.
+    expect((await request(`shares/members?type=mindmap&resourceId=${mapId}`, "GET", editorCookie)).status).toBe(404);
+    expect((await request(`shares/members?type=mindmap&resourceId=${mapId}`, "GET", outsiderCookie)).status).toBe(404);
+    const listed = await request(`shares/members?type=mindmap&resourceId=${mapId}`, "GET", ownerCookie);
+    expect(listed.status).toBe(200);
+    expect(await listed.json()).toEqual([{ subject: editor, email: `${editor}@example.test`, role: "editor" }]);
+
+    // Record live presence for editor.
+    expect((await request(`mindmaps/${mapId}/collab`, "POST", editorCookie, { peerId: "peer-ed", name: "Editor" }, { [OWNER_HEADER]: editor })).status).toBe(200);
+
+    // Owner downgrades editor -> viewer: writes are immediately blocked while reads still succeed.
+    expect((await request("shares/members", "PATCH", editorCookie, { type: "mindmap", resourceId: mapId, subject: editor, role: "viewer" })).status).toBe(404);
+    const downgraded = await request("shares/members", "PATCH", ownerCookie, { type: "mindmap", resourceId: mapId, subject: editor, role: "viewer" });
+    expect(downgraded.status).toBe(200);
+    expect(await downgraded.json()).toEqual({ subject: editor, role: "viewer" });
+    expect((await request(`mindmaps/${mapId}`, "PUT", editorCookie, doc, { [OWNER_HEADER]: editor, "If-Match": '"1"' })).status).toBe(403);
+    expect((await request(`mindmaps/${mapId}`, "GET", editorCookie, undefined, { [OWNER_HEADER]: editor })).status).toBe(200);
+
+    // Owner removes member: access and live presence are immediately revoked.
+    expect((await request("shares/members", "DELETE", outsiderCookie, { type: "mindmap", resourceId: mapId, subject: editor })).status).toBe(404);
+    const removed = await request("shares/members", "DELETE", ownerCookie, { type: "mindmap", resourceId: mapId, subject: editor });
+    expect(removed.status).toBe(200);
+    expect(await removed.json()).toEqual({ removed: true });
+    expect(await (await request(`shares/members?type=mindmap&resourceId=${mapId}`, "GET", ownerCookie)).json()).toEqual([]);
+    expect(await (await request(`mindmaps/${mapId}`, "GET", editorCookie, undefined, { [OWNER_HEADER]: editor })).json()).toEqual({ revision: 0, document: null });
+    expect((await request(`mindmaps/${mapId}/collab`, "GET", editorCookie, undefined, { [OWNER_HEADER]: editor })).status).toBe(404);
+    const presenceLeft = await env.DB.prepare("SELECT COUNT(*) AS count FROM mindmap_presence WHERE mindmap_id = ? AND actor = ?").bind(mapId, editor).first<number>("count");
+    expect(presenceLeft).toBe(0);
+  });
+
+  it("supports workspace member removal, self-leave, moving maps back to personal, and deleting workspaces without losing maps", async () => {
+    const owner = "ws-life-owner", alice = "ws-life-alice", bob = "ws-life-bob";
+    const [ownerCookie, aliceCookie, bobCookie] = await Promise.all([owner, alice, bob].map(login));
+    const spaceRes = await request("workspaces", "POST", ownerCookie, { name: "Lifecycle Team" });
+    expect(spaceRes.status).toBe(201);
+    const { id: spaceId } = await spaceRes.json() as { id: string };
+
+    const shareRes = await request("shares", "POST", ownerCookie, { type: "workspace", resourceId: spaceId, role: "editor" });
+    const { token } = await shareRes.json() as { token: string };
+    expect((await request(`invites/${token}/accept`, "POST", aliceCookie)).status).toBe(200);
+    expect((await request(`invites/${token}/accept`, "POST", bobCookie)).status).toBe(200);
+
+    const mapA = crypto.randomUUID(), mapB = crypto.randomUUID();
+    const doc = getTemplate("blank-organic").create();
+    expect((await request(`mindmaps/${mapA}`, "PUT", ownerCookie, doc, { [OWNER_HEADER]: owner, "If-Match": '"0"', "X-Loomind-Workspace": spaceId })).status).toBe(200);
+    expect((await request(`mindmaps/${mapB}`, "PUT", ownerCookie, doc, { [OWNER_HEADER]: owner, "If-Match": '"0"', "X-Loomind-Workspace": spaceId })).status).toBe(200);
+
+    // Moving mapA back to personal space revokes workspace members' access to mapA immediately.
+    const movedPersonal = await request("workspaces/personal/mindmaps", "POST", ownerCookie, { mindmapId: mapA });
+    expect(movedPersonal.status).toBe(200);
+    expect(await movedPersonal.json()).toEqual({ id: mapA, workspaceId: null });
+    expect(await (await request(`mindmaps/${mapA}`, "GET", aliceCookie, undefined, { [OWNER_HEADER]: alice })).json()).toEqual({ revision: 0, document: null });
+
+    // Alice leaves the workspace herself.
+    expect((await request(`workspaces/${spaceId}/leave`, "POST", ownerCookie)).status).toBe(404);
+    expect((await request(`workspaces/${spaceId}/leave`, "POST", aliceCookie)).status).toBe(200);
+    expect(await (await request(`mindmaps/${mapB}`, "GET", aliceCookie, undefined, { [OWNER_HEADER]: alice })).json()).toEqual({ revision: 0, document: null });
+
+    // Owner removes Bob, then deletes the workspace; mapB is detached to owner's personal space and preserved.
+    expect((await request("shares/members", "DELETE", ownerCookie, { type: "workspace", resourceId: spaceId, subject: bob })).status).toBe(200);
+    expect(await (await request(`mindmaps/${mapB}`, "GET", bobCookie, undefined, { [OWNER_HEADER]: bob })).json()).toEqual({ revision: 0, document: null });
+
+    expect((await request(`workspaces/${spaceId}`, "DELETE", bobCookie)).status).toBe(404);
+    expect((await request(`workspaces/${spaceId}`, "DELETE", ownerCookie)).status).toBe(200);
+    const savedB = await request(`mindmaps/${mapB}`, "GET", ownerCookie, undefined, { [OWNER_HEADER]: owner });
+    expect(savedB.status).toBe(200);
+    expect(await savedB.json()).toMatchObject({ revision: 1 });
+    const rowB = await env.DB.prepare("SELECT workspace_id AS workspaceId FROM mindmaps WHERE id = ?").bind(mapB).first<{ workspaceId: string | null }>();
+    expect(rowB?.workspaceId).toBeNull();
   });
 });
 
