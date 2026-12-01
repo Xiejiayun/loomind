@@ -264,4 +264,33 @@ describe("T2 Core structural commands, summary semantics & referential integrity
     const violations = validateDocumentInvariants(doc);
     expect(violations.filter((v) => v.code === "DANGLING_REFERENCE")).toHaveLength(2);
   });
+
+  it("enforces document depth, topic count, sheet count, and equation length bounds", () => {
+    // Deep nesting > 64 levels
+    let cursor = createTopic("deep-0", "Root");
+    const deepRoot = cursor;
+    for (let d = 1; d <= 66; d += 1) {
+      const next = createTopic(`deep-${d}`, `D${d}`);
+      cursor.children.push(next);
+      cursor = next;
+    }
+    const deepDoc = createDocument([createSheet("s-deep", "Deep", deepRoot)]);
+    expect(validateDocumentInvariants(deepDoc).some((v) => v.code === "DOCUMENT_LIMIT_EXCEEDED" && /depth/i.test(v.message))).toBe(true);
+
+    // Oversized equation > 4,000 chars
+    const eqDoc = createDocument([createSheet("s-eq", "Eq", createTopic("r-eq", "Eq", { equation: { latex: "x+".repeat(2500) } }))]);
+    expect(validateDocumentInvariants(eqDoc).some((v) => v.code === "DOCUMENT_LIMIT_EXCEEDED" && /equation/i.test(v.message))).toBe(true);
+
+    // Excessive sheets > 50
+    const manySheets = Array.from({ length: 51 }, (_, i) => createSheet(`sheet-${i}`, `S${i}`, createTopic(`root-${i}`, `R${i}`)));
+    const sheetDoc = createDocument(manySheets);
+    expect(validateDocumentInvariants(sheetDoc).some((v) => v.code === "DOCUMENT_LIMIT_EXCEEDED" && /sheets/i.test(v.message))).toBe(true);
+
+    // Excessive topics > 10,000
+    const manyTopics = createTopic("root-many", "Many", {
+      children: Array.from({ length: 10_001 }, (_, i) => createTopic(`t-${i}`, `T${i}`)),
+    });
+    const topicDoc = createDocument([createSheet("s-many", "Many", manyTopics)]);
+    expect(validateDocumentInvariants(topicDoc).some((v) => v.code === "DOCUMENT_LIMIT_EXCEEDED" && /topics/i.test(v.message))).toBe(true);
+  });
 });

@@ -1,5 +1,10 @@
 import type { MindmapDocument, MindmapSheet, MindmapTopic } from "./document.js";
 
+export const MAX_SHEETS_PER_DOCUMENT = 50;
+export const MAX_DOCUMENT_TOPICS = 10_000;
+export const MAX_TOPIC_DEPTH = 64;
+export const MAX_EQUATION_LATEX_LENGTH = 4_000;
+
 export interface InvariantViolation {
   code:
     | "DUPLICATE_ID"
@@ -7,7 +12,8 @@ export interface InvariantViolation {
     | "INVALID_ACTIVE_SHEET"
     | "INVALID_SUMMARY_RANGE"
     | "INVALID_HEX_COLOR"
-    | "DANGLING_REFERENCE";
+    | "DANGLING_REFERENCE"
+    | "DOCUMENT_LIMIT_EXCEEDED";
   message: string;
 }
 
@@ -55,6 +61,13 @@ export function validateDocumentInvariants(doc: MindmapDocument): InvariantViola
     }
   };
 
+  if (doc.sheets.length > MAX_SHEETS_PER_DOCUMENT) {
+    violations.push({
+      code: "DOCUMENT_LIMIT_EXCEEDED",
+      message: `Document exceeds maximum of ${MAX_SHEETS_PER_DOCUMENT} sheets`,
+    });
+  }
+
   if (!doc.sheets.some((s) => s.id === doc.activeSheetId)) {
     violations.push({
       code: "INVALID_ACTIVE_SHEET",
@@ -62,13 +75,44 @@ export function validateDocumentInvariants(doc: MindmapDocument): InvariantViola
     });
   }
 
+  let totalTopics = 0;
+  let topicLimitReported = false;
+  let depthLimitReported = false;
+
   for (const sheet of doc.sheets) {
     registerId(sheet.id, "sheet");
     const topicMap = new Map<string, MindmapTopic>();
 
-    const walkTopic = (topic: MindmapTopic) => {
+    const walkTopic = (topic: MindmapTopic, depth: number) => {
+      totalTopics += 1;
+      if (totalTopics > MAX_DOCUMENT_TOPICS) {
+        if (!topicLimitReported) {
+          topicLimitReported = true;
+          violations.push({
+            code: "DOCUMENT_LIMIT_EXCEEDED",
+            message: `Document exceeds maximum of ${MAX_DOCUMENT_TOPICS} topics`,
+          });
+        }
+        return;
+      }
+      if (depth > MAX_TOPIC_DEPTH) {
+        if (!depthLimitReported) {
+          depthLimitReported = true;
+          violations.push({
+            code: "DOCUMENT_LIMIT_EXCEEDED",
+            message: `Topic "${topic.id}" exceeds maximum depth of ${MAX_TOPIC_DEPTH}`,
+          });
+        }
+        return;
+      }
       registerId(topic.id, "topic");
       topicMap.set(topic.id, topic);
+      if (topic.equation && topic.equation.latex.length > MAX_EQUATION_LATEX_LENGTH) {
+        violations.push({
+          code: "DOCUMENT_LIMIT_EXCEEDED",
+          message: `Topic "${topic.id}" equation exceeds ${MAX_EQUATION_LATEX_LENGTH} characters`,
+        });
+      }
       if (topic.style) {
         checkColor(topic.style.fillColor, `topic(${topic.id}).style.fillColor`);
         checkColor(topic.style.strokeColor, `topic(${topic.id}).style.strokeColor`);
@@ -77,14 +121,14 @@ export function validateDocumentInvariants(doc: MindmapDocument): InvariantViola
       if (topic.callout) {
         registerId(topic.callout.id, "callout");
       }
-      for (const child of topic.children) walkTopic(child);
+      for (const child of topic.children) walkTopic(child, depth + 1);
     };
 
-    walkTopic(sheet.rootTopic);
-    for (const f of sheet.floatingTopics) walkTopic(f);
+    walkTopic(sheet.rootTopic, 0);
+    for (const f of sheet.floatingTopics) walkTopic(f, 0);
     for (const s of sheet.summaries) {
       registerId(s.id, "summary");
-      walkTopic(s.topic);
+      walkTopic(s.topic, 0);
     }
 
     for (const s of sheet.summaries) {

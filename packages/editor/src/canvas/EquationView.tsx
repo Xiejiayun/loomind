@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import { MAX_EQUATION_LATEX_LENGTH } from "@loomind/core";
 
 interface EquationViewProps {
   latex: string;
@@ -6,8 +7,13 @@ interface EquationViewProps {
 
 export const EquationView: React.FC<EquationViewProps> = React.memo(({ latex }) => {
   const [html, setHtml] = useState<string | null>(null);
+  const tooLong = latex.length > MAX_EQUATION_LATEX_LENGTH;
 
   useEffect(() => {
+    if (tooLong) {
+      setHtml(null);
+      return;
+    }
     let cancelled = false;
     Promise.all([import("katex"), import("katex/dist/katex.min.css")])
       .then(([katexMod]) => {
@@ -16,6 +22,8 @@ export const EquationView: React.FC<EquationViewProps> = React.memo(({ latex }) 
         const rendered = katex.renderToString(latex, {
           throwOnError: false,
           displayMode: false,
+          maxExpand: 500,
+          maxSize: 20,
         });
         setHtml(rendered);
       })
@@ -25,12 +33,12 @@ export const EquationView: React.FC<EquationViewProps> = React.memo(({ latex }) 
     return () => {
       cancelled = true;
     };
-  }, [latex]);
+  }, [latex, tooLong]);
 
   if (!html) {
     return (
       <div className="mt-1 rounded bg-black/5 px-1.5 py-0.5 font-mono text-[11px]">
-        {latex}
+        {tooLong ? `${latex.slice(0, 120)}…` : latex}
       </div>
     );
   }
