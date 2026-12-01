@@ -60,12 +60,8 @@ export const SheetBar: React.FC<SheetBarProps> = ({ layout, isDark, viewportRef,
 
   return (
     <footer
-      className={`flex h-8 shrink-0 items-center justify-between border-t px-2.5 text-[11px] transition-colors
-        max-sm:h-auto max-sm:px-1 max-sm:[&_button]:min-h-11 max-sm:[&_button]:min-w-9 ${
-        isDark
-          ? "border-white/[0.075] bg-[#0b0c0e] text-[#9ca3b0]"
-          : "border-slate-900/[0.08] bg-[#f7f8fa] text-[#525b6b]"
-      }`}
+      className="flex h-8 shrink-0 items-center justify-between border-t border-[var(--lm-border-subtle)] bg-[var(--lm-bg-app)] px-2.5 text-[11px] text-[var(--lm-text-secondary)] transition-colors
+        max-sm:h-auto max-sm:px-1 max-sm:[&_button]:min-h-11 max-sm:[&_button]:min-w-9"
     >
       {/* Multi-sheet tabs */}
       <div className="flex min-w-0 items-center gap-1 overflow-x-auto">
@@ -81,12 +77,8 @@ export const SheetBar: React.FC<SheetBarProps> = ({ layout, isDark, viewportRef,
               }}
               className={`group flex cursor-pointer items-center gap-1.5 rounded-[5px] px-2 py-0.5 transition max-sm:min-h-11 max-sm:shrink-0 ${
                 active
-                  ? isDark
-                    ? "bg-[#1c1f26] font-medium text-[#f4f5f8]"
-                    : "bg-white font-medium text-[#111318] shadow-2xs ring-1 ring-slate-900/10"
-                  : isDark
-                    ? "text-[#9ca3b0] hover:bg-white/[0.05] hover:text-[#f4f5f8]"
-                    : "text-[#525b6b] hover:bg-slate-900/[0.04] hover:text-[#111318]"
+                  ? "bg-[var(--lm-bg-elevated)] font-medium text-[var(--lm-text-primary)] ring-1 ring-[var(--lm-border-subtle)]"
+                  : "text-[var(--lm-text-secondary)] hover:bg-[var(--lm-bg-hover)] hover:text-[var(--lm-text-primary)]"
               }`}
             >
               {renamingId === s.id ? (

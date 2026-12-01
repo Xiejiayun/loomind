@@ -11,11 +11,7 @@ export const ShortcutsHelp: React.FC<{ isDark: boolean }> = ({ isDark }) => {
         <button
           type="button"
           title={t.shortcuts.buttonTitle}
-          className={`absolute bottom-3 left-3 z-30 flex h-8 w-8 items-center justify-center rounded-[7px] border transition max-sm:hidden ${
-            isDark
-              ? "border-white/[0.1] bg-[#15171c]/90 text-[#9ca3b0] hover:border-white/[0.18] hover:bg-[#1c1f26] hover:text-white"
-              : "border-slate-900/[0.1] bg-white/95 text-[#525b6b] hover:border-slate-900/[0.18] hover:text-[#111318]"
-          }`}
+          className="absolute bottom-3 left-3 z-30 flex h-8 w-8 items-center justify-center rounded-[7px] border border-[var(--lm-border-subtle)] bg-[var(--lm-bg-surface)]/95 text-[var(--lm-text-secondary)] transition hover:border-[var(--lm-border-strong)] hover:bg-[var(--lm-bg-elevated)] hover:text-[var(--lm-text-primary)] max-sm:hidden"
         >
           <HelpCircle className="h-3.5 w-3.5" />
         </button>
@@ -25,24 +21,15 @@ export const ShortcutsHelp: React.FC<{ isDark: boolean }> = ({ isDark }) => {
           side="top"
           align="start"
           sideOffset={8}
-          className={`z-50 w-64 rounded-[10px] border p-3.5 text-xs shadow-2xl ${
-            isDark
-              ? "border-white/[0.12] bg-[#15171c] text-[#f4f5f8]"
-              : "border-slate-900/[0.1] bg-white text-[#111318]"
-          }`}
+          data-editor-theme={isDark ? "dark" : "light"}
+          className="lm-editor-theme z-50 w-64 rounded-[10px] border border-[var(--lm-border-strong)] bg-[var(--lm-bg-surface)] p-3.5 text-xs text-[var(--lm-text-primary)] shadow-2xl"
         >
           <div className="mb-2.5 text-[12px] font-semibold">{t.shortcuts.heading}</div>
           <div className="space-y-1.5">
             {t.shortcuts.items.map(([k, desc]) => (
               <div key={k} className="flex items-center justify-between gap-2">
-                <span className={isDark ? "text-[#9ca3b0]" : "text-[#525b6b]"}>{desc}</span>
-                <kbd
-                  className={`rounded border px-1.5 py-0.5 font-mono text-[10px] ${
-                    isDark
-                      ? "border-white/[0.1] bg-[#1c1f26] text-[#d5d9e2]"
-                      : "border-slate-900/[0.1] bg-[#f7f8fa] text-[#2c3340]"
-                  }`}
-                >
+                <span className="text-[var(--lm-text-secondary)]">{desc}</span>
+                <kbd className="rounded border border-[var(--lm-border-subtle)] bg-[var(--lm-bg-elevated)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--lm-text-primary)]">
                   {k}
                 </kbd>
               </div>

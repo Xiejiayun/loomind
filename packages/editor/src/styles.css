@@ -1,6 +1,63 @@
 @import "tailwindcss" source(none);
 @source ".";
 
+:where(.lm-editor-theme[data-editor-theme="dark"]) {
+  --lm-bg-app: #0b0c0e;
+  --lm-bg-canvas: #101114;
+  --lm-bg-surface: #15171c;
+  --lm-bg-sidebar: #121419;
+  --lm-bg-elevated: #1c1f26;
+  --lm-bg-hover: #242832;
+  --lm-border-subtle: rgba(255, 255, 255, 0.08);
+  --lm-border-strong: rgba(255, 255, 255, 0.16);
+  --lm-text-primary: #f4f5f8;
+  --lm-text-secondary: #9ca3b0;
+  --lm-text-muted: #646b78;
+  --lm-accent-soft: rgba(255, 255, 255, 0.1);
+  --lm-accent-border: rgba(255, 255, 255, 0.26);
+  --lm-accent-text: #f4f5f8;
+  color-scheme: dark;
+}
+
+:where(.lm-editor-theme[data-editor-theme="light"]) {
+  --lm-bg-app: #f7f8fa;
+  --lm-bg-canvas: #ffffff;
+  --lm-bg-surface: #ffffff;
+  --lm-bg-sidebar: #fafbfc;
+  --lm-bg-elevated: #f1f3f6;
+  --lm-bg-hover: #e7eaf0;
+  --lm-border-subtle: rgba(15, 23, 42, 0.08);
+  --lm-border-strong: rgba(15, 23, 42, 0.16);
+  --lm-text-primary: #111318;
+  --lm-text-secondary: #525b6b;
+  --lm-text-muted: #8c95a4;
+  --lm-accent-soft: rgba(15, 23, 42, 0.07);
+  --lm-accent-border: rgba(15, 23, 42, 0.26);
+  --lm-accent-text: #111318;
+  color-scheme: light;
+}
+
+@keyframes mindmap-pitch-slide-in {
+  from {
+    opacity: 0;
+    transform: translateY(18px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.mindmap-pitch-slide {
+  animation: mindmap-pitch-slide-in 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mindmap-pitch-slide {
+    animation: none;
+  }
+}
+
 .mindmap-canvas-viewport {
   contain: layout paint;
   isolation: isolate;

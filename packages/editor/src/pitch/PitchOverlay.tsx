@@ -1,5 +1,4 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { AnimatePresence, motion } from "motion/react";
 import { ChevronLeft, ChevronRight, Download, FileText, X } from "lucide-react";
 import { getThemePalette, hex8ToCss } from "@loomind/core";
 import { useMindmapStore } from "../context.js";
@@ -121,15 +120,10 @@ export const PitchOverlay: React.FC = () => {
 
       {/* Main Slide Canvas */}
       <div className="relative flex flex-1 items-center justify-center px-12 pb-16">
-        <AnimatePresence mode="wait">
-          <motion.div
-            key={slide.id}
-            initial={{ opacity: 0, y: 18 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -18 }}
-            transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
-            className="w-full max-w-5xl"
-          >
+        <div
+          key={slide.id}
+          className="mindmap-pitch-slide w-full max-w-5xl"
+        >
             {slide.layout === "cover" && (
               <div className="mx-auto max-w-3xl text-center">
                 <div
@@ -257,8 +251,7 @@ export const PitchOverlay: React.FC = () => {
                 </div>
               </div>
             )}
-          </motion.div>
-        </AnimatePresence>
+        </div>
       </div>
 
       {/* Bottom Controls */}
@@ -290,9 +283,16 @@ export const PitchOverlay: React.FC = () => {
 
       {/* Speaker Notes Drawer */}
       {notesOpen && (
-        <div className="fixed bottom-16 right-6 z-50 w-80 rounded-2xl border border-slate-200 bg-white p-4 text-xs text-slate-700 shadow-2xl">
-          <div className="mb-2 font-bold text-slate-900">{t.pitch.speakerNotesTitle}</div>
-          <div className="max-h-52 overflow-y-auto whitespace-pre-wrap leading-relaxed">
+        <div
+          className="fixed bottom-16 right-6 z-50 w-80 rounded-2xl border p-4 text-xs shadow-2xl"
+          style={{
+            backgroundColor: hex8ToCss(palette.cardBg),
+            borderColor: hex8ToCss(palette.cardBorder),
+            color: hex8ToCss(palette.textPrimary),
+          }}
+        >
+          <div className="mb-2 font-bold">{t.pitch.speakerNotesTitle}</div>
+          <div className="max-h-52 overflow-y-auto whitespace-pre-wrap leading-relaxed opacity-80">
             {slide.note || t.pitch.noNotes}
           </div>
         </div>
