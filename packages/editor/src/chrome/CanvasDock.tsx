@@ -41,7 +41,7 @@ export const CanvasDock: React.FC<CanvasDockProps> = ({ isDark }) => {
 
   const sheet = doc.sheets.find((s) => s.id === doc.activeSheetId) ?? doc.sheets[0];
 
-  if (zenMode) return null;
+  if (zenMode || selectedTopicIds.length > 1) return null;
 
   const primaryId = selectedTopicIds[0] ?? sheet.rootTopic.id;
   const primaryTopic = findTopicLocation(sheet, primaryId)?.topic;

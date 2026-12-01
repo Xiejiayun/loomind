@@ -93,7 +93,7 @@ function ReviewDialog({ owner, mapId, onClose }: Target & { onClose: () => void 
     <button type="submit" className="lm-primary-button" disabled={busy || !body.trim()}>{thread ? msg.send : msg.start}</button>
   </form>;
 
-  return createPortal(<dialog ref={dialog} className="lm-modal lm-review-dialog" aria-labelledby="lm-review-title" onClose={onClose}
+  return createPortal(<dialog ref={dialog} className="lm-modal lm-review-dialog lm-portal-scope" aria-labelledby="lm-review-title" onClose={onClose}
     onKeyDown={(event) => event.stopPropagation()} onCopy={(event) => event.stopPropagation()} onCut={(event) => event.stopPropagation()} onPaste={(event) => event.stopPropagation()}>
     <div className="lm-modal-inner">
       <div className="lm-modal-heading"><h2 id="lm-review-title">{msg.title}</h2><div className="lm-review-actions">

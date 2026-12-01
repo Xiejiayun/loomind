@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import * as Tabs from "@radix-ui/react-tabs";
 import { ClipboardCopy, ClipboardPaste, Eraser, Palette, Pencil, X } from "lucide-react";
 import {
@@ -15,6 +15,7 @@ import {
 } from "@loomind/core";
 import { useMindmapStore } from "../context.js";
 import { useEditorI18n } from "../i18n.js";
+import { formatLabelsInput, isImeComposingEvent, labelsEqual, parseLabelsInput } from "./input-guards.js";
 import { MARKER_CATALOG, STICKER_CATALOG } from "./markers-catalog.js";
 import { StructureIcon } from "./structure-icons.js";
 
@@ -149,14 +150,38 @@ export const FormatPanel: React.FC<{ isDark: boolean }> = ({ isDark }) => {
   const styleScope: "selected" | "level" | "all" =
     manualScope ?? (selectedTopicIds.length > 0 ? "selected" : "all");
 
-  if (!open || zenMode || viewMode === "outline") return null;
-
   const sheet = doc.sheets.find((s) => s.id === doc.activeSheetId) ?? doc.sheets[0];
   const theme = { ...doc.theme, ...sheet.theme };
   const setTheme = (patch: Partial<MindmapThemeConfig>) => dispatch({ type: "theme/set", sheetId: sheet.theme ? sheet.id : undefined, patch });
   const topicMap = collectAllTopics(sheet);
   const primaryId = selectedTopicIds[0] ?? sheet.rootTopic.id;
   const primaryTopic = topicMap.get(primaryId);
+  const canonicalLabels = formatLabelsInput(primaryTopic?.labels);
+  const [labelsDraft, setLabelsDraft] = useState(canonicalLabels);
+  const labelsFocusedRef = useRef(false);
+  const labelsComposingRef = useRef(false);
+  const labelsCancelledRef = useRef(false);
+
+  useEffect(() => {
+    if (!labelsFocusedRef.current) {
+      setLabelsDraft(canonicalLabels);
+    }
+  }, [primaryId, canonicalLabels]);
+
+  if (!open || zenMode || viewMode === "outline") return null;
+
+  const commitLabelsDraft = (raw: string) => {
+    const parsed = parseLabelsInput(raw);
+    if (!labelsEqual(parsed, primaryTopic?.labels)) {
+      dispatch({
+        type: "topic/setLabels",
+        sheetId: sheet.id,
+        topicId: primaryId,
+        labels: parsed,
+      });
+    }
+    setLabelsDraft(formatLabelsInput(parsed));
+  };
   const primaryDepth = Math.max(0, findTopicDepth(sheet.rootTopic, primaryId));
   const targetIds =
     styleScope === "all"
@@ -174,7 +199,7 @@ export const FormatPanel: React.FC<{ isDark: boolean }> = ({ isDark }) => {
   const actionBtnCls =
     "border-[var(--lm-border-subtle)] bg-[var(--lm-bg-elevated)] text-[var(--lm-text-primary)] hover:border-[var(--lm-border-strong)] hover:bg-[var(--lm-bg-hover)]";
   const inputCls =
-    "border-[var(--lm-border-subtle)] bg-[var(--lm-bg-elevated)] text-[var(--lm-text-primary)] placeholder:text-[var(--lm-text-muted)] focus:border-[var(--lm-accent-border)]";
+    "border-[var(--lm-border-subtle)] bg-[var(--lm-bg-elevated)] text-[var(--lm-text-primary)] placeholder:text-[var(--lm-text-muted)] focus:border-[var(--lm-accent-border)] max-md:text-[16px]";
   const swatchCls =
     "border-[var(--lm-border-strong)] hover:border-[var(--lm-accent-border)]";
   const scopeTrackCls = "bg-[var(--lm-bg-app)]";
@@ -220,7 +245,7 @@ export const FormatPanel: React.FC<{ isDark: boolean }> = ({ isDark }) => {
           <button
             type="button"
             onClick={() => setFormatPanelOpen(false)}
-            aria-label={t.aiChat.closeAria}
+            aria-label={t.format.closeAria}
             className="mr-1 inline-grid size-10 shrink-0 place-items-center rounded-[6px] text-[var(--lm-text-secondary)] transition hover:bg-[var(--lm-bg-hover)] hover:text-[var(--lm-text-primary)] md:hidden"
           >
             <X className="h-4 w-4" />
@@ -690,15 +715,43 @@ export const FormatPanel: React.FC<{ isDark: boolean }> = ({ isDark }) => {
             <input
               type="text"
               placeholder={t.format.labelsPlaceholder}
-              value={(primaryTopic?.labels ?? []).join(", ")}
-              onChange={(e) =>
-                dispatch({
-                  type: "topic/setLabels",
-                  sheetId: sheet.id,
-                  topicId: primaryId,
-                  labels: e.target.value.split(/[,，]/),
-                })
-              }
+              value={labelsDraft}
+              onFocus={() => {
+                labelsFocusedRef.current = true;
+                labelsCancelledRef.current = false;
+              }}
+              onCompositionStart={() => {
+                labelsComposingRef.current = true;
+              }}
+              onCompositionEnd={() => {
+                labelsComposingRef.current = false;
+              }}
+              onChange={(e) => setLabelsDraft(e.target.value)}
+              onBlur={() => {
+                labelsFocusedRef.current = false;
+                labelsComposingRef.current = false;
+                if (labelsCancelledRef.current) {
+                  labelsCancelledRef.current = false;
+                  setLabelsDraft(canonicalLabels);
+                  return;
+                }
+                commitLabelsDraft(labelsDraft);
+              }}
+              onKeyDown={(e) => {
+                if (isImeComposingEvent(e, labelsComposingRef.current)) return;
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  commitLabelsDraft(labelsDraft);
+                  e.currentTarget.blur();
+                } else if (e.key === "Escape") {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  labelsCancelledRef.current = true;
+                  setLabelsDraft(canonicalLabels);
+                  e.currentTarget.blur();
+                }
+              }}
               className={`w-full rounded border px-2 py-1.5 text-[11px] outline-none transition ${inputCls}`}
             />
           </Section>

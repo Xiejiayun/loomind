@@ -1,5 +1,6 @@
 import React from "react";
 import { hex8ToCss, type MindmapLayoutResult } from "@loomind/core";
+import { pickReadableTextColor } from "./contrast.js";
 
 interface SvgLayerProps {
   layout: MindmapLayoutResult;
@@ -30,6 +31,8 @@ export const SvgLayer: React.FC<SvgLayerProps> = React.memo(
     const height = Math.max(600, layout.bounds.height + pad * 2);
 
     const hasNeon = Array.from(layout.nodes.values()).some((n) => n.neonGlow);
+    const relColors = Array.from(new Set(layout.relationships.map((r) => hex8ToCss(r.color))));
+    const markerIdForColor = (css: string) => `rel-arrow-${relColors.indexOf(css)}`;
 
     return (
       <svg
@@ -44,17 +47,20 @@ export const SvgLayer: React.FC<SvgLayerProps> = React.memo(
         viewBox={`${minX} ${minY} ${width} ${height}`}
       >
         <defs>
-          <marker
-            id="rel-arrow"
-            viewBox="0 0 10 10"
-            refX="8"
-            refY="5"
-            markerWidth="6"
-            markerHeight="6"
-            orient="auto-start-reverse"
-          >
-            <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="currentColor" />
-          </marker>
+          {relColors.map((css, idx) => (
+            <marker
+              key={css}
+              id={`rel-arrow-${idx}`}
+              viewBox="0 0 10 10"
+              refX="8"
+              refY="5"
+              markerWidth="6"
+              markerHeight="6"
+              orient="auto-start-reverse"
+            >
+              <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill={css} />
+            </marker>
+          ))}
         </defs>
 
         {/* Boundaries */}
@@ -93,7 +99,7 @@ export const SvgLayer: React.FC<SvgLayerProps> = React.memo(
                       textAnchor="middle"
                       fontSize={11}
                       fontWeight={600}
-                      fill="#FFFFFF"
+                      fill={pickReadableTextColor(b.badgeColor, { dark: "#0F172A", light: "#FFFFFF" })}
                     >
                       {b.title}
                     </text>
@@ -161,7 +167,7 @@ export const SvgLayer: React.FC<SvgLayerProps> = React.memo(
                   stroke={hex8ToCss(rel.color)}
                   strokeWidth={isSel ? rel.strokeWidth + 1 : rel.strokeWidth}
                   strokeDasharray={dashArray}
-                  markerEnd="url(#rel-arrow)"
+                  markerEnd={`url(#${markerIdForColor(hex8ToCss(rel.color))})`}
                 />
                 {rel.labelPos && rel.title && (
                   <g>

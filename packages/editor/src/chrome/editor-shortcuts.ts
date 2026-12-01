@@ -21,6 +21,8 @@ export interface EditorShortcutContext {
   zenMode: boolean;
   readOnly: boolean;
   viewMode: "canvas" | "outline";
+  pitchMode?: boolean;
+  hasTopmostOverlay?: boolean;
 }
 
 export function isEditableShortcutTarget(target: EventTarget | null): boolean {
@@ -45,8 +47,8 @@ export function resolveEditorGlobalShortcut(
   event: EditorShortcutEventLike,
   ctx: EditorShortcutContext,
 ): EditorGlobalShortcut | null {
-  if (event.defaultPrevented || event.isComposing) return null;
-  if (event.key === "Escape" && ctx.zenMode) return "exit-zen";
+  if (event.defaultPrevented || event.isComposing || ctx.pitchMode) return null;
+  if (event.key === "Escape" && ctx.zenMode && !ctx.hasTopmostOverlay) return "exit-zen";
 
   if (!(event.metaKey || event.ctrlKey) || event.shiftKey || event.altKey) return null;
   const key = event.key.toLowerCase();

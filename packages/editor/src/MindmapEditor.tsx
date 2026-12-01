@@ -35,6 +35,7 @@ import { MindmapStoreContext, useMindmapStore } from "./context.js";
 import { useEditorI18n } from "./i18n.js";
 import { OutlinerView } from "./outline/OutlinerView.js";
 import { PitchOverlay } from "./pitch/PitchOverlay.js";
+import { createReadOnlyGuardAdapter } from "./readonly-adapter.js";
 
 const compactEditorQuery = "(width < 48rem)";
 const isCompactEditor = () => window.matchMedia(compactEditorQuery).matches;
@@ -99,6 +100,7 @@ const MindmapEditorInner: React.FC<
   const setCamera = useMindmapStore((s) => s.setCamera);
   const zenMode = useMindmapStore((s) => s.zenMode);
   const setZenMode = useMindmapStore((s) => s.setZenMode);
+  const pitchMode = useMindmapStore((s) => s.pitchMode);
   const formatPanelOpen = useMindmapStore((s) => s.formatPanelOpen);
   const setFormatPanelOpen = useMindmapStore((s) => s.setFormatPanelOpen);
   const compact = useSyncExternalStore(subscribeToEditorWidth, isCompactEditor, () => false);
@@ -237,10 +239,31 @@ const MindmapEditorInner: React.FC<
     [layout, camera.scale, setCamera],
   );
 
-  // Global editor shortcuts: Esc (zen), Cmd/Ctrl+F/H (Find/Replace), Cmd/Ctrl+J (AI), Cmd/Ctrl+O (Outline), Cmd/Ctrl+I (Format)
+  // Global editor shortcuts & topmost Escape stack:
+  // contextMenu > CommandK > FindReplaceBar > ZenMode (all paused while PitchMode is active)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const action = resolveEditorGlobalShortcut(e, { zenMode, readOnly, viewMode });
+      if (e.defaultPrevented || e.isComposing || pitchMode) return;
+      if (e.key === "Escape") {
+        if (contextMenu) {
+          e.preventDefault();
+          setContextMenu(null);
+          return;
+        }
+        if (cmdkOpen) return;
+        if (findOpen) {
+          e.preventDefault();
+          setFindOpen(false);
+          return;
+        }
+      }
+      const action = resolveEditorGlobalShortcut(e, {
+        zenMode,
+        readOnly,
+        viewMode,
+        pitchMode,
+        hasTopmostOverlay: Boolean(contextMenu || cmdkOpen || findOpen),
+      });
       if (!action) return;
       if (action === "exit-zen") {
         setZenMode(false);
@@ -264,7 +287,7 @@ const MindmapEditorInner: React.FC<
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [zenMode, formatPanelOpen, formatCoversLeft, canOpenAiPanel, readOnly, viewMode]);
+  }, [zenMode, pitchMode, contextMenu, cmdkOpen, findOpen, formatPanelOpen, formatCoversLeft, canOpenAiPanel, readOnly, viewMode]);
 
   const showLeftSidebar = !zenMode && leftPanel !== "none" && !(leftPanel === "ai" && !canOpenAiPanel);
 
@@ -359,7 +382,7 @@ const MindmapEditorInner: React.FC<
                 onClose={() => setFindOpen(false)}
               />
               {!readOnly && <CanvasDock isDark={isDark} />}
-              <Minimap layout={layout} appearance={chromeTheme} />
+              <Minimap layout={layout} appearance={chromeTheme} viewportRef={viewportRef} />
               {!zenMode && <ShortcutsHelp isDark={isDark} />}
             </>
           ) : (
@@ -389,6 +412,7 @@ const MindmapEditorInner: React.FC<
       <CommandK
         open={cmdkOpen}
         isDark={isDark}
+        readOnly={readOnly}
         onOpenChange={setCmdkOpen}
         layout={layout}
         viewportRef={viewportRef}
@@ -398,12 +422,16 @@ const MindmapEditorInner: React.FC<
         }}
         onOpenAi={readOnly ? undefined : (prompt) => openAiChat(prompt ? { type: "prompt", prompt } : undefined)}
       />
-      <PitchOverlay />
+      <PitchOverlay appearance={chromeTheme} />
       {lastRejection && (
         <div
           role="status"
           aria-live="polite"
-          className="pointer-events-none fixed bottom-12 left-1/2 z-50 -translate-x-1/2 rounded-lg border border-amber-300/60 bg-amber-50/95 px-3.5 py-2 text-xs font-medium text-amber-950 shadow-lg backdrop-blur dark:border-amber-500/40 dark:bg-amber-950/90 dark:text-amber-100"
+          className={`pointer-events-none fixed bottom-12 left-1/2 z-50 -translate-x-1/2 rounded-lg border px-3.5 py-2 text-xs font-medium shadow-lg backdrop-blur ${
+            isDark
+              ? "border-amber-500/40 bg-amber-950/90 text-amber-100"
+              : "border-amber-300/60 bg-amber-50/95 text-amber-950"
+          }`}
         >
           {t.rejections[lastRejection.code] ?? lastRejection.message}
         </div>
@@ -435,11 +463,29 @@ export const MindmapEditor: React.FC<MindmapEditorProps> = ({
     if (locale) setLocale(locale);
   }, [locale]);
 
+  const readOnlyRef = useRef(readOnly);
+  readOnlyRef.current = readOnly;
+
   const storeRef = useRef<StoreApi<MindmapStoreState> | null>(null);
   if (!storeRef.current) {
-    storeRef.current = createMindmapStore(adapter ?? initialDoc ?? getTemplate("blank-organic").create());
-    storeRef.current.getState().setFormatPanelOpen(initialFormatPanelOpen);
+    const guarded = createReadOnlyGuardAdapter(
+      adapter ?? initialDoc ?? getTemplate("blank-organic").create(),
+      () => readOnlyRef.current,
+    );
+    storeRef.current = createMindmapStore(guarded);
+    storeRef.current.getState().setFormatPanelOpen(readOnly ? false : initialFormatPanelOpen);
   }
+
+  useEffect(() => {
+    if (!storeRef.current) return;
+    if (readOnly) {
+      storeRef.current.getState().setEditingTopicId(null);
+      storeRef.current.setState({ canUndo: false, canRedo: false });
+    } else {
+      const a = storeRef.current.getState().adapter;
+      storeRef.current.setState({ canUndo: a.canUndo(), canRedo: a.canRedo() });
+    }
+  }, [readOnly]);
 
   useEffect(() => {
     if (!onDocumentChange || !storeRef.current) return;

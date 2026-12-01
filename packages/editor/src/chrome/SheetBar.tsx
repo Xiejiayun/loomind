@@ -1,9 +1,10 @@
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
 import { Map, Maximize, Minus, Plus, X } from "lucide-react";
 import { createSheet, generateId, type MindmapLayoutResult } from "@loomind/core";
 import { computeFitCameraForBounds, resetZoomCentered, stepZoomCamera } from "../canvas/viewport-camera.js";
 import { useMindmapStore } from "../context.js";
 import { useEditorI18n } from "../i18n.js";
+import { isImeComposingEvent } from "./input-guards.js";
 
 interface SheetBarProps {
   viewportRef: React.RefObject<HTMLDivElement | null>;
@@ -24,8 +25,28 @@ export const SheetBar: React.FC<SheetBarProps> = ({ layout, isDark, viewportRef,
   const { t } = useEditorI18n();
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameText, setRenameText] = useState("");
+  const renameComposingRef = useRef(false);
+  const renameSettledRef = useRef(false);
 
   if (zenMode) return null;
+
+  const commitRename = (sheetId: string, originalTitle: string) => {
+    if (renameSettledRef.current) return;
+    renameSettledRef.current = true;
+    renameComposingRef.current = false;
+    const nextTitle = renameText.trim() || originalTitle;
+    if (nextTitle !== originalTitle) {
+      dispatch({ type: "sheet/rename", sheetId, title: nextTitle });
+    }
+    setRenamingId(null);
+  };
+
+  const cancelRename = () => {
+    if (renameSettledRef.current) return;
+    renameSettledRef.current = true;
+    renameComposingRef.current = false;
+    setRenamingId(null);
+  };
 
   const handleAddSheet = () => {
     const id = generateId("sheet", new Set(doc.deletedIds));
@@ -61,21 +82,46 @@ export const SheetBar: React.FC<SheetBarProps> = ({ layout, isDark, viewportRef,
   return (
     <footer
       className="flex h-8 shrink-0 items-center justify-between border-t border-[var(--lm-border-subtle)] bg-[var(--lm-bg-app)] px-2.5 text-[11px] text-[var(--lm-text-secondary)] transition-colors
-        max-sm:h-auto max-sm:px-1 max-sm:[&_button]:min-h-11 max-sm:[&_button]:min-w-9"
+        max-md:h-auto max-md:px-1.5 max-md:[&_button]:min-h-11 max-md:[&_button]:min-w-10"
     >
       {/* Multi-sheet tabs */}
-      <div className="flex min-w-0 items-center gap-1 overflow-x-auto">
-        {doc.sheets.map((s) => {
+      <div role="tablist" aria-label={t.sheetBar.tabsAria} className="flex min-w-0 items-center gap-1 overflow-x-auto">
+        {doc.sheets.map((s, idx) => {
           const active = s.id === doc.activeSheetId;
           return (
             <div
               key={s.id}
+              role="tab"
+              aria-selected={active}
+              tabIndex={active ? 0 : -1}
               onClick={() => dispatch({ type: "sheet/switch", sheetId: s.id })}
               onDoubleClick={readOnly ? undefined : () => {
+                renameSettledRef.current = false;
+                renameComposingRef.current = false;
                 setRenamingId(s.id);
                 setRenameText(s.title);
               }}
-              className={`group flex cursor-pointer items-center gap-1.5 rounded-[5px] px-2 py-0.5 transition max-sm:min-h-11 max-sm:shrink-0 ${
+              onKeyDown={(e) => {
+                if (renamingId === s.id) return;
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  dispatch({ type: "sheet/switch", sheetId: s.id });
+                } else if (e.key === "F2" && !readOnly) {
+                  e.preventDefault();
+                  renameSettledRef.current = false;
+                  renameComposingRef.current = false;
+                  setRenamingId(s.id);
+                  setRenameText(s.title);
+                } else if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+                  e.preventDefault();
+                  const nextIdx = (idx + (e.key === "ArrowRight" ? 1 : -1) + doc.sheets.length) % doc.sheets.length;
+                  const nextSheet = doc.sheets[nextIdx];
+                  dispatch({ type: "sheet/switch", sheetId: nextSheet.id });
+                  const tabs = e.currentTarget.parentElement?.querySelectorAll<HTMLElement>('[role="tab"]');
+                  tabs?.[nextIdx]?.focus();
+                }
+              }}
+              className={`group flex cursor-pointer items-center gap-1.5 rounded-[5px] px-2 py-0.5 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--lm-accent-border)] max-md:min-h-11 max-md:shrink-0 ${
                 active
                   ? "bg-[var(--lm-bg-elevated)] font-medium text-[var(--lm-text-primary)] ring-1 ring-[var(--lm-border-subtle)]"
                   : "text-[var(--lm-text-secondary)] hover:bg-[var(--lm-bg-hover)] hover:text-[var(--lm-text-primary)]"
@@ -86,17 +132,26 @@ export const SheetBar: React.FC<SheetBarProps> = ({ layout, isDark, viewportRef,
                   value={renameText}
                   autoFocus
                   onChange={(e) => setRenameText(e.target.value)}
-                  onBlur={() => {
-                    dispatch({ type: "sheet/rename", sheetId: s.id, title: renameText || s.title });
-                    setRenamingId(null);
+                  onCompositionStart={() => {
+                    renameComposingRef.current = true;
                   }}
+                  onCompositionEnd={() => {
+                    renameComposingRef.current = false;
+                  }}
+                  onBlur={() => commitRename(s.id, s.title)}
                   onKeyDown={(e) => {
+                    if (isImeComposingEvent(e, renameComposingRef.current)) return;
                     if (e.key === "Enter") {
-                      dispatch({ type: "sheet/rename", sheetId: s.id, title: renameText || s.title });
-                      setRenamingId(null);
+                      e.preventDefault();
+                      e.stopPropagation();
+                      commitRename(s.id, s.title);
+                    } else if (e.key === "Escape") {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      cancelRename();
                     }
                   }}
-                  className="w-20 rounded border border-white/30 bg-transparent px-1 text-[11px] outline-none"
+                  className="w-20 rounded border border-[var(--lm-accent-border)] bg-transparent px-1 text-[11px] outline-none"
                 />
               ) : (
                 <span className="max-sm:max-w-[110px] max-sm:truncate">{s.title}</span>
@@ -104,11 +159,13 @@ export const SheetBar: React.FC<SheetBarProps> = ({ layout, isDark, viewportRef,
               {!readOnly && doc.sheets.length > 1 && (
                 <button
                   type="button"
+                  aria-label={t.sheetBar.removeSheetAria(s.title)}
+                  title={t.sheetBar.removeSheetAria(s.title)}
                   onClick={(e) => {
                     e.stopPropagation();
                     dispatch({ type: "sheet/remove", sheetId: s.id });
                   }}
-                  className="opacity-0 hover:text-red-400 group-hover:opacity-100"
+                  className="opacity-0 hover:text-red-400 focus-visible:opacity-100 group-hover:opacity-100"
                 >
                   <X className="h-3 w-3" />
                 </button>

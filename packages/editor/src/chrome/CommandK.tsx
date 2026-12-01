@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Command } from "cmdk";
 import { GitBranch, ListTree, Maximize, Palette, Play, Search, Sparkles, ZoomIn, ZoomOut } from "lucide-react";
 import {
@@ -21,6 +21,7 @@ import { useEditorI18n } from "../i18n.js";
 interface CommandKProps {
   open: boolean;
   isDark?: boolean;
+  readOnly?: boolean;
   onOpenChange: (open: boolean) => void;
   layout: MindmapLayoutResult;
   viewportRef?: React.RefObject<HTMLDivElement | null>;
@@ -43,6 +44,7 @@ const STRUCTURE_IDS: MindmapStructure[] = [
 export const CommandK: React.FC<CommandKProps> = ({
   open,
   isDark = false,
+  readOnly = false,
   onOpenChange,
   layout,
   viewportRef,
@@ -54,26 +56,42 @@ export const CommandK: React.FC<CommandKProps> = ({
   const selectTopics = useMindmapStore((s) => s.selectTopics);
   const setCamera = useMindmapStore((s) => s.setCamera);
   const setViewMode = useMindmapStore((s) => s.setViewMode);
+  const pitchMode = useMindmapStore((s) => s.pitchMode);
   const setPitchMode = useMindmapStore((s) => s.setPitchMode);
   const camera = useMindmapStore((s) => s.camera);
   const { locale, t } = useEditorI18n();
   const [search, setSearch] = useState("");
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const returnFocusRef = useRef<HTMLElement | null>(null);
+  const skipFocusRestoreRef = useRef(false);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (pitchMode) return;
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         onOpenChange(!open);
       } else if (e.key === "Escape" && open) {
+        e.preventDefault();
+        e.stopImmediatePropagation?.();
         onOpenChange(false);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [open, onOpenChange]);
+  }, [open, pitchMode, onOpenChange]);
 
   useEffect(() => {
-    if (!open) setSearch("");
+    if (open) {
+      skipFocusRestoreRef.current = false;
+      returnFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      return () => {
+        if (!skipFocusRestoreRef.current && returnFocusRef.current?.isConnected) {
+          returnFocusRef.current.focus({ preventScroll: true });
+        }
+      };
+    }
+    setSearch("");
   }, [open]);
 
   const sheet = useMemo(
@@ -85,6 +103,7 @@ export const CommandK: React.FC<CommandKProps> = ({
   if (!open) return null;
 
   const jumpToTopic = (topicId: string) => {
+    skipFocusRestoreRef.current = true;
     selectTopics([topicId]);
     const node = layout.nodes.get(topicId);
     if (node) {
@@ -94,6 +113,10 @@ export const CommandK: React.FC<CommandKProps> = ({
       setCamera(computeCenterCameraForBox(node.contentBox, camera.scale, vw, vh));
     }
     onOpenChange(false);
+    requestAnimationFrame(() => {
+      const el = viewportRef?.current?.querySelector<HTMLElement>(`[data-topic-id="${CSS.escape(topicId)}"]`);
+      el?.focus({ preventScroll: true });
+    });
   };
 
   const itemCls =
@@ -110,9 +133,31 @@ export const CommandK: React.FC<CommandKProps> = ({
       onClick={() => onOpenChange(false)}
     >
       <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label={t.cmdk.ariaLabel}
         data-editor-theme={isDark ? "dark" : "light"}
         className="lm-editor-theme w-[540px] max-w-[92vw] overflow-hidden rounded-[10px] border border-[var(--lm-border-strong)] bg-[var(--lm-bg-surface)] text-[var(--lm-text-primary)] shadow-2xl"
         onClick={(e) => e.stopPropagation()}
+        onKeyDown={(e) => {
+          if (e.key !== "Tab" || !dialogRef.current) return;
+          const focusable = Array.from(
+            dialogRef.current.querySelectorAll<HTMLElement>(
+              'input, button:not([disabled]), [tabindex]:not([tabindex="-1"])',
+            ),
+          );
+          if (focusable.length === 0) return;
+          const first = focusable[0];
+          const last = focusable[focusable.length - 1];
+          if (e.shiftKey && document.activeElement === first) {
+            e.preventDefault();
+            last.focus();
+          } else if (!e.shiftKey && document.activeElement === last) {
+            e.preventDefault();
+            first.focus();
+          }
+        }}
       >
         <Command label={t.cmdk.ariaLabel}>
           <div className="flex items-center border-b border-[var(--lm-border-subtle)] px-3.5">
@@ -265,35 +310,39 @@ export const CommandK: React.FC<CommandKProps> = ({
               </Command.Item>
             </Command.Group>
 
-            <Command.Group heading={t.cmdk.groupStructure} className={headingCls}>
-              {STRUCTURE_IDS.map((structureId) => (
-                <Command.Item
-                  key={structureId}
-                  onSelect={() => {
-                    dispatch({ type: "sheet/setLayout", sheetId: sheet.id, structure: structureId });
-                    onOpenChange(false);
-                  }}
-                  className={itemCls}
-                >
-                  <GitBranch className="h-3.5 w-3.5" /> {t.cmdk.switchStructure(t.structures[structureId])}
-                </Command.Item>
-              ))}
-            </Command.Group>
+            {!readOnly && (
+              <>
+                <Command.Group heading={t.cmdk.groupStructure} className={headingCls}>
+                  {STRUCTURE_IDS.map((structureId) => (
+                    <Command.Item
+                      key={structureId}
+                      onSelect={() => {
+                        dispatch({ type: "sheet/setLayout", sheetId: sheet.id, structure: structureId });
+                        onOpenChange(false);
+                      }}
+                      className={itemCls}
+                    >
+                      <GitBranch className="h-3.5 w-3.5" /> {t.cmdk.switchStructure(t.structures[structureId])}
+                    </Command.Item>
+                  ))}
+                </Command.Group>
 
-            <Command.Group heading={t.cmdk.groupPalette} className={headingCls}>
-              {PALETTE_LIST.map((p) => (
-                <Command.Item
-                  key={p.id}
-                  onSelect={() => {
-                    dispatch({ type: "theme/set", sheetId: sheet.theme ? sheet.id : undefined, patch: { paletteId: p.id } });
-                    onOpenChange(false);
-                  }}
-                  className={itemCls}
-                >
-                  <Palette className="h-3.5 w-3.5" /> {t.cmdk.switchPalette(getPaletteLabel(p.id, locale))}
-                </Command.Item>
-              ))}
-            </Command.Group>
+                <Command.Group heading={t.cmdk.groupPalette} className={headingCls}>
+                  {PALETTE_LIST.map((p) => (
+                    <Command.Item
+                      key={p.id}
+                      onSelect={() => {
+                        dispatch({ type: "theme/set", sheetId: sheet.theme ? sheet.id : undefined, patch: { paletteId: p.id } });
+                        onOpenChange(false);
+                      }}
+                      className={itemCls}
+                    >
+                      <Palette className="h-3.5 w-3.5" /> {t.cmdk.switchPalette(getPaletteLabel(p.id, locale))}
+                    </Command.Item>
+                  ))}
+                </Command.Group>
+              </>
+            )}
           </Command.List>
         </Command>
       </div>

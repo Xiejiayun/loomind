@@ -1,18 +1,69 @@
-import React from "react";
+import React, { useEffect, useState } from "react";
 import { getThemePalette, hex8ToCss, type MindmapLayoutResult } from "@loomind/core";
 import { useMindmapStore } from "../context.js";
+
+export interface MinimapViewBox {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/**
+ * Maps a pointer coordinate relative to an SVG using `preserveAspectRatio="xMidYMid meet"`
+ * back into world coordinates, accounting for centered letterboxing offsets.
+ */
+export function mapMinimapPointToWorld(
+  localX: number,
+  localY: number,
+  svgWidth: number,
+  svgHeight: number,
+  viewBox: MinimapViewBox,
+): { x: number; y: number } {
+  const safeW = Math.max(1, svgWidth);
+  const safeH = Math.max(1, svgHeight);
+  const scale = Math.min(safeW / viewBox.width, safeH / viewBox.height);
+  const offsetX = (safeW - viewBox.width * scale) / 2;
+  const offsetY = (safeH - viewBox.height * scale) / 2;
+  return {
+    x: viewBox.x + (localX - offsetX) / scale,
+    y: viewBox.y + (localY - offsetY) / scale,
+  };
+}
 
 interface MinimapProps {
   appearance?: "dark" | "light";
   layout: MindmapLayoutResult;
+  viewportRef?: React.RefObject<HTMLDivElement | null>;
 }
 
-export const Minimap: React.FC<MinimapProps> = ({ layout, appearance }) => {
+export const Minimap: React.FC<MinimapProps> = ({ layout, appearance, viewportRef }) => {
   const open = useMindmapStore((s) => s.minimapOpen);
   const doc = useMindmapStore((s) => s.doc);
   const camera = useMindmapStore((s) => s.camera);
   const setCamera = useMindmapStore((s) => s.setCamera);
-  const formatPanelOpen = useMindmapStore((s) => s.formatPanelOpen);
+  const [viewportSize, setViewportSize] = useState<{ width: number; height: number } | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const el = viewportRef?.current;
+    if (!el) return;
+    const update = () => {
+      const rect = el.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        setViewportSize((prev) =>
+          prev && prev.width === rect.width && prev.height === rect.height
+            ? prev
+            : { width: rect.width, height: rect.height },
+        );
+      }
+    };
+    update();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(update);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [open, viewportRef]);
 
   if (!open) return null;
 
@@ -22,14 +73,21 @@ export const Minimap: React.FC<MinimapProps> = ({ layout, appearance }) => {
   const w = 188;
   const h = 124;
   const pad = 48;
-  const bx = layout.bounds.x - pad;
-  const by = layout.bounds.y - pad;
-  const bw = Math.max(200, layout.bounds.width + pad * 2);
-  const bh = Math.max(150, layout.bounds.height + pad * 2);
-  const scale = Math.min(w / bw, h / bh);
+  const viewBox: MinimapViewBox = {
+    x: layout.bounds.x - pad,
+    y: layout.bounds.y - pad,
+    width: Math.max(200, layout.bounds.width + pad * 2),
+    height: Math.max(150, layout.bounds.height + pad * 2),
+  };
+  const scale = Math.min(w / viewBox.width, h / viewBox.height);
 
-  const vw = typeof window !== "undefined" ? window.innerWidth - (formatPanelOpen ? 280 : 0) : 1200;
-  const vh = typeof window !== "undefined" ? window.innerHeight - 76 : 800;
+  const measuredRect = viewportRef?.current?.getBoundingClientRect();
+  const vw =
+    (measuredRect && measuredRect.width > 0 ? measuredRect.width : viewportSize?.width) ??
+    (typeof window !== "undefined" ? window.innerWidth : 1200);
+  const vh =
+    (measuredRect && measuredRect.height > 0 ? measuredRect.height : viewportSize?.height) ??
+    (typeof window !== "undefined" ? window.innerHeight : 800);
 
   // Current viewport rectangle in world coordinates
   const vpX = -camera.x / camera.scale;
@@ -38,30 +96,45 @@ export const Minimap: React.FC<MinimapProps> = ({ layout, appearance }) => {
   const vpH = vh / camera.scale;
 
   const handleClick = (e: React.MouseEvent<SVGSVGElement>) => {
-    const rect = e.currentTarget.getBoundingClientRect();
-    const wx = bx + (e.clientX - rect.left) / scale;
-    const wy = by + (e.clientY - rect.top) / scale;
+    const svg = e.currentTarget;
+    const rect = svg.getBoundingClientRect();
+    let world: { x: number; y: number };
+    const ctm = typeof svg.getScreenCTM === "function" ? svg.getScreenCTM() : null;
+    if (ctm && typeof svg.createSVGPoint === "function") {
+      const pt = svg.createSVGPoint();
+      pt.x = e.clientX;
+      pt.y = e.clientY;
+      const mapped = pt.matrixTransform(ctm.inverse());
+      world = { x: mapped.x, y: mapped.y };
+    } else {
+      world = mapMinimapPointToWorld(
+        e.clientX - rect.left,
+        e.clientY - rect.top,
+        rect.width || w,
+        rect.height || h,
+        viewBox,
+      );
+    }
+    const currentRect = viewportRef?.current?.getBoundingClientRect();
+    const clickVw = currentRect && currentRect.width > 0 ? currentRect.width : vw;
+    const clickVh = currentRect && currentRect.height > 0 ? currentRect.height : vh;
     setCamera({
-      x: vw / 2 - wx * camera.scale,
-      y: vh / 2 - wy * camera.scale,
+      x: clickVw / 2 - world.x * camera.scale,
+      y: clickVh / 2 - world.y * camera.scale,
     });
   };
 
   return (
     <div
-      className={`fixed bottom-11 z-30 overflow-hidden rounded-xl border p-1.5 shadow-lg backdrop-blur transition-all max-sm:absolute max-sm:right-2 max-sm:bottom-16 ${
-        formatPanelOpen ? "right-4 md:right-[296px]" : "right-4"
-      } ${
-        palette.isDark
-          ? "border-slate-700/80 bg-slate-900/90"
-          : "border-slate-200 bg-white/95"
-      }`}
+      className="absolute bottom-3 right-3 z-30 overflow-hidden rounded-xl border border-[var(--lm-border-strong)] bg-[var(--lm-bg-surface)]/95 p-1.5 shadow-lg backdrop-blur transition-all max-sm:right-2 max-sm:bottom-14"
+      data-palette-dark={palette.isDark ? "true" : "false"}
     >
       <svg
         width={w}
         height={h}
-        viewBox={`${bx} ${by} ${bw} ${bh}`}
-        className="cursor-pointer"
+        viewBox={`${viewBox.x} ${viewBox.y} ${viewBox.width} ${viewBox.height}`}
+        preserveAspectRatio="xMidYMid meet"
+        className="block cursor-pointer"
         onClick={handleClick}
       >
         {Array.from(layout.nodes.values()).map((n) => (

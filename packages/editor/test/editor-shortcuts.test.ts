@@ -67,5 +67,8 @@ describe("editor global shortcuts", () => {
     expect(resolveEditorGlobalShortcut(keyEvent({ key: "h", ctrlKey: true, target: inputNode }), DEFAULT_CTX)).toBe("replace");
     expect(resolveEditorGlobalShortcut(keyEvent({ key: "j", metaKey: true, target: inputNode }), DEFAULT_CTX)).toBe("toggle-ai");
     expect(resolveEditorGlobalShortcut(keyEvent({ key: "Escape" }), { ...DEFAULT_CTX, zenMode: true })).toBe("exit-zen");
+    expect(resolveEditorGlobalShortcut(keyEvent({ key: "Escape" }), { ...DEFAULT_CTX, zenMode: true, hasTopmostOverlay: true })).toBeNull();
+    expect(resolveEditorGlobalShortcut(keyEvent({ key: "f", metaKey: true }), { ...DEFAULT_CTX, pitchMode: true })).toBeNull();
+    expect(resolveEditorGlobalShortcut(keyEvent({ key: "Escape" }), { ...DEFAULT_CTX, zenMode: true, pitchMode: true })).toBeNull();
   });
 });

@@ -15,7 +15,7 @@
   /* Text Hierarchy */
   --lm-text-primary: #f4f5f8;
   --lm-text-secondary: #9ca3b0;
-  --lm-text-muted: #646b78;
+  --lm-text-muted: #8b93a2;
 
   /* Accent (Monochrome High-Contrast Neutral) */
   --lm-accent: #e4e6eb;
@@ -68,7 +68,7 @@
 
   --lm-text-primary: #111318;
   --lm-text-secondary: #525b6b;
-  --lm-text-muted: #8c95a4;
+  --lm-text-muted: #5e6778;
 
   --lm-accent: #181a20;
   --lm-accent-hover: #2b2f38;
