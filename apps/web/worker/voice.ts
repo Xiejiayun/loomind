@@ -28,8 +28,7 @@ async function readRecording(request: Request) {
   return bytes;
 }
 
-async function reserveVoiceAttempt(db: D1Database, subject: string) {
-  const day = new Date().toISOString().slice(0, 10);
+async function reserveVoiceAttempt(db: D1Database, subject: string, day: string) {
   const result = await db.prepare(`WITH buckets(key, cap) AS (VALUES (?, ?), ('voice:app', ?))
     INSERT INTO ai_usage_daily (bucket_key, day_utc, tier, request_count)
     SELECT key, ?, 'free', 1 FROM buckets WHERE NOT EXISTS (
@@ -41,7 +40,20 @@ async function reserveVoiceAttempt(db: D1Database, subject: string) {
   return result.meta.changes === 2;
 }
 
-export async function handleVoice(request: Request, env: Env, subject?: string) {
+async function refundVoiceAttempt(db: D1Database, subject: string, day: string) {
+  try {
+    await db.batch([
+      db.prepare(`UPDATE ai_usage_daily SET request_count = MAX(0, request_count - 1), updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+        WHERE bucket_key = ? AND day_utc = ? AND tier = 'free'`).bind(`voice:user:${subject}`, day),
+      db.prepare(`UPDATE ai_usage_daily SET request_count = MAX(0, request_count - 1), updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+        WHERE bucket_key = 'voice:app' AND day_utc = ? AND tier = 'free'`).bind(day),
+    ]);
+  } catch {
+    // Best-effort refund if D1 is unavailable.
+  }
+}
+
+export async function handleVoice(request: Request, env: Env, subject?: string, ctx?: Pick<ExecutionContext, "waitUntil">) {
   if (request.method !== "POST") return json({ error: "method" }, 405, [], { Allow: "POST" });
   if (!subject) throw new HttpError(401, "signin");
   requireOrigin(request, env);
@@ -49,14 +61,24 @@ export async function handleVoice(request: Request, env: Env, subject?: string) 
   if (!apiKey || !env.DB) throw new HttpError(503, "unavailable");
   const audio = await readRecording(request);
   request.signal.throwIfAborted();
-  if (!await reserveVoiceAttempt(env.DB, subject)) throw new HttpError(429, "limit");
+  const day = new Date().toISOString().slice(0, 10);
+  if (!await reserveVoiceAttempt(env.DB, subject, day)) throw new HttpError(429, "limit");
+  const refund = () => {
+    const work = refundVoiceAttempt(env.DB!, subject, day);
+    ctx?.waitUntil(work);
+    return work;
+  };
   let text: string;
   try {
     text = await transcribeFlux(audio.subarray(VOICE_HEADER_BYTES), apiKey,
       AbortSignal.any([request.signal, AbortSignal.timeout(VOICE_TRANSCRIBE_TIMEOUT_MS)]));
   } catch {
+    await refund();
     throw new HttpError(503, "unavailable");
   }
-  if (!text) throw new HttpError(422, "noSpeech");
+  if (!text) {
+    await refund();
+    throw new HttpError(422, "noSpeech");
+  }
   return json({ text });
 }

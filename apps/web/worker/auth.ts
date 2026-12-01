@@ -132,7 +132,7 @@ async function handle(request: Request, env: Env, metrics: RequestMetrics, ctx?:
   }
   if (path === "/api/ai/transcribe") {
     const session = await readCookie(request, env, sessionCookie);
-    return handleVoice(request, env, session?.sub);
+    return handleVoice(request, env, session?.sub, ctx);
   }
   if (path === "/api/ai/config" || path === "/api/ai/stream") {
     const session = await readCookie(request, env, sessionCookie);

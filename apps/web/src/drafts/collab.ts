@@ -54,6 +54,15 @@ export function fetchRoomUpdates(owner: string, mapId: string, room: string, cur
   });
 }
 
+const MAX_COALESCED_DELTA_BYTES = 256 * 1024;
+const IDLE_BACKOFF_MS = 60_000;
+
+interface QueuedDelta {
+  fromVersion: ReturnType<LoroSyncAdapter["getVersion"]>;
+  bytes: Uint8Array;
+  attempted: boolean;
+}
+
 export class CollabSession {
   readonly peerId = crypto.randomUUID();
   readonly color: string;
@@ -62,13 +71,14 @@ export class CollabSession {
   private pushing = false;
   private applyingRemote = false;
   private closed = false;
-  private pendingPushTimer: number | null = null;
-  private pollTimer: number | null = null;
+  private pendingPushTimer: ReturnType<typeof setTimeout> | null = null;
+  private pollTimer: ReturnType<typeof setTimeout> | null = null;
   private localSelection: string[] = [];
   private peerMap = new Map<string, PeerPresence>();
   private unsubAdapter: (() => void) | null = null;
   private lastSentVersion: ReturnType<LoroSyncAdapter["getVersion"]>;
-  private pendingDeltaBytes: Uint8Array[] = [];
+  private pendingDeltaBytes: QueuedDelta[] = [];
+  private lastActivityAt = Date.now();
 
   constructor(
     private readonly owner: string,
@@ -93,10 +103,12 @@ export class CollabSession {
     const publish = () => {
       if (this.applyingRemote) return;
       if (this.readOnly) return;
-      const delta = this.adapter.exportUpdates(this.lastSentVersion);
+      const fromVersion = this.lastSentVersion;
+      const delta = this.adapter.exportUpdates(fromVersion);
       this.lastSentVersion = this.adapter.getVersion();
       if (delta.byteLength === 0) return;
 
+      this.lastActivityAt = Date.now();
       const updateB64 = bytesToBase64(delta);
       this.broadcast({
         kind: "update",
@@ -106,7 +118,7 @@ export class CollabSession {
         selectedTopicIds: this.localSelection,
         updateB64,
       });
-      this.pendingDeltaBytes.push(delta);
+      this.pendingDeltaBytes.push({ fromVersion, bytes: delta, attempted: false });
       this.schedulePush();
     };
     this.unsubAdapter = this.adapter.subscribe(publish);
@@ -174,11 +186,11 @@ export class CollabSession {
     this.unsubAdapter?.();
     this.unsubAdapter = null;
     if (this.pendingPushTimer !== null) {
-      window.clearTimeout(this.pendingPushTimer);
+      globalThis.clearTimeout(this.pendingPushTimer);
       this.pendingPushTimer = null;
     }
     if (this.pollTimer !== null) {
-      window.clearTimeout(this.pollTimer);
+      globalThis.clearTimeout(this.pollTimer);
       this.pollTimer = null;
     }
     if (typeof document !== "undefined") {
@@ -191,6 +203,7 @@ export class CollabSession {
   private handleVisibility = () => {
     if (this.closed) return;
     if (typeof document !== "undefined" && !document.hidden) {
+      this.lastActivityAt = Date.now();
       void this.pollNow();
     }
   };
@@ -219,7 +232,7 @@ export class CollabSession {
 
   private schedulePush(delayMs = 250): void {
     if (this.closed || this.pendingPushTimer !== null) return;
-    this.pendingPushTimer = window.setTimeout(() => {
+    this.pendingPushTimer = globalThis.setTimeout(() => {
       this.pendingPushTimer = null;
       void this.flushPending();
     }, delayMs);
@@ -230,9 +243,35 @@ export class CollabSession {
     this.pushing = true;
     try {
       do {
+        if (this.pendingDeltaBytes.length === 0) {
+          await this.postUpdate(null);
+          break;
+        }
+        // Coalesce consecutive unattempted small edits into a single frame before their first send,
+        // while retrying any already-attempted unacknowledged frame verbatim.
+        if (!this.pendingDeltaBytes[0].attempted && this.pendingDeltaBytes.length > 1) {
+          let totalBytes = 0;
+          let allUnattempted = true;
+          for (const entry of this.pendingDeltaBytes) {
+            if (entry.attempted) { allUnattempted = false; break; }
+            totalBytes += entry.bytes.byteLength;
+          }
+          if (allUnattempted && totalBytes <= MAX_COALESCED_DELTA_BYTES) {
+            const head = this.pendingDeltaBytes[0];
+            const merged = this.adapter.exportUpdates(head.fromVersion);
+            if (merged.byteLength <= MAX_COALESCED_DELTA_BYTES) {
+              this.pendingDeltaBytes.splice(0, this.pendingDeltaBytes.length, {
+                fromVersion: head.fromVersion,
+                bytes: merged,
+                attempted: false,
+              });
+            }
+          }
+        }
         const frame = this.pendingDeltaBytes[0];
-        if (!await this.postUpdate(frame ? bytesToBase64(frame) : null)) break;
-        if (frame && this.pendingDeltaBytes[0] === frame) this.pendingDeltaBytes.shift();
+        frame.attempted = true;
+        if (!await this.postUpdate(bytesToBase64(frame.bytes))) break;
+        if (this.pendingDeltaBytes[0] === frame) this.pendingDeltaBytes.shift();
       } while (!this.closed && this.pendingDeltaBytes.length);
     } finally {
       this.pushing = false;
@@ -240,9 +279,9 @@ export class CollabSession {
     }
   }
 
-  queueWatermark() { return this.pendingDeltaBytes.at(-1); }
+  queueWatermark(): QueuedDelta | undefined { return this.pendingDeltaBytes.at(-1); }
 
-  saved(revision: number, watermark: Uint8Array | undefined) {
+  saved(revision: number, watermark: QueuedDelta | undefined) {
     this.revision = Math.max(revision, this.revision);
     const index = watermark ? this.pendingDeltaBytes.indexOf(watermark) : -1;
     if (index >= 0) this.pendingDeltaBytes.splice(0, index + 1);
@@ -285,7 +324,7 @@ export class CollabSession {
   private async pollNow(): Promise<void> {
     if (this.closed || this.polling) return;
     if (this.pollTimer !== null) {
-      window.clearTimeout(this.pollTimer);
+      globalThis.clearTimeout(this.pollTimer);
       this.pollTimer = null;
     }
 
@@ -323,8 +362,8 @@ export class CollabSession {
   private scheduleNextPoll(): void {
     if (this.closed) return;
     const hasOthers = this.getRemotePeers().length > 0;
-    const interval = hasOthers ? 2_000 : 5_000;
-    this.pollTimer = window.setTimeout(() => {
+    const interval = hasOthers ? 2_000 : Date.now() - this.lastActivityAt > IDLE_BACKOFF_MS ? 10_000 : 5_000;
+    this.pollTimer = globalThis.setTimeout(() => {
       this.pollTimer = null;
       void this.pollNow();
     }, interval);

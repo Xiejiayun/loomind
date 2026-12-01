@@ -1,6 +1,6 @@
 import { MAP_ID, OWNER_HEADER, ROOM_HEADER } from "../src/drafts/shared.js";
 import { HttpError, json, readJson, requireOrigin } from "./http.js";
-import { canViewMindmap, database, mapAccessSql, mindmapPermission } from "./permissions.js";
+import { database, mapAccessSql, mindmapPermission } from "./permissions.js";
 
 const MAX_UPDATE_B64_LEN = 1536 * 1024;
 const MAX_COLLAB_BODY = MAX_UPDATE_B64_LEN + 8 * 1024;
@@ -54,23 +54,24 @@ function parsePeerRow(row: {
   };
 }
 
-async function listActivePeers(db: D1Database, subject: string, mapId: string, nowMs: number): Promise<CollabPeerRecord[]> {
+function activePeersQuery(db: D1Database, subject: string, mapId: string, nowMs: number) {
   const cutoff = nowMs - PRESENCE_TTL_MS;
-  const rows = await db.prepare(`
+  return db.prepare(`
     SELECT peer_id AS peerId, display_name AS displayName, color, selected_json AS selectedJson, updated_at AS updatedAt
     FROM mindmap_presence
     WHERE mindmap_id = ? AND updated_at >= ? AND EXISTS (SELECT 1 FROM mindmaps m WHERE m.id = mindmap_id AND ${mapAccessSql()})
     ORDER BY updated_at DESC
     LIMIT 24
-  `).bind(mapId, cutoff, subject, subject, subject, subject).all<{
-    peerId: string;
-    displayName: string;
-    color: string;
-    selectedJson: string;
-    updatedAt: number;
-  }>();
-  return rows.results.map(parsePeerRow);
+  `).bind(mapId, cutoff, subject, subject, subject, subject);
 }
+
+type RawPeerRow = {
+  peerId: string;
+  displayName: string;
+  color: string;
+  selectedJson: string;
+  updatedAt: number;
+};
 
 export async function handleCollab(
   request: Request,
@@ -90,18 +91,23 @@ export async function handleCollab(
   const nowMs = Date.now();
   const room = request.headers.get(ROOM_HEADER);
   if (room !== null && !MAP_ID.test(room)) throw new HttpError(400, "无效的协作房间。");
-  const permit = request.method === "POST" ? await mindmapPermission(db, subject, id) : null;
-  if (!(request.method === "GET" ? await canViewMindmap(db, subject, id) : permit?.access)) throw new HttpError(404, "导图不存在或无权访问。");
-  const head = room ? await db.prepare(`SELECT map.revision, part.room FROM mindmaps AS map LEFT JOIN mindmap_live_parts AS part
-    ON part.mindmap_id = map.id AND part.token = map.checkpoint_token AND part.revision = map.revision AND part.part = 0 WHERE map.id = ?`).bind(id).first<{ revision: number; room: string | null }>() : null;
-  if (room && room !== head?.room) throw new HttpError(409, "协作历史已更新，请同步云端版本。");
 
   if (request.method === "GET") {
+    const head = await db.prepare(`
+      SELECT m.revision, part.room
+      FROM mindmaps AS m
+      LEFT JOIN mindmap_live_parts AS part
+        ON part.mindmap_id = m.id AND part.token = m.checkpoint_token AND part.revision = m.revision AND part.part = 0
+      WHERE m.id = ? AND ${mapAccessSql()}
+    `).bind(id, subject, subject, subject, subject).first<{ revision: number; room: string | null }>();
+    if (!head) throw new HttpError(404, "导图不存在或无权访问。");
+    if (room && room !== head.room) throw new HttpError(409, "协作历史已更新，请同步云端版本。");
+
     const url = new URL(request.url);
     const sinceRaw = url.searchParams.get("since") ?? "0";
     const since = /^\d{1,15}$/.test(sinceRaw) ? Number(sinceRaw) : 0;
 
-    const [updatesRes, peers] = await Promise.all([
+    const [updatesRes, peersRes] = await db.batch([
       db.prepare(`
         WITH candidates AS (
           SELECT seq, octet_length(update_b64) AS size FROM mindmap_crdt_updates
@@ -114,14 +120,21 @@ export async function handleCollab(
         SELECT entry.seq, entry.peer_id AS peerId, entry.actor, entry.update_b64 AS updateB64
         FROM page JOIN mindmap_crdt_updates AS entry ON entry.seq = page.seq
         WHERE page.bytes <= ? ORDER BY entry.seq
-      `).bind(id, room, since, subject, subject, subject, subject, room, room, MAX_UPDATE_B64_LEN).all<CollabUpdateRow>(),
-      listActivePeers(db, subject, id, nowMs),
+      `).bind(id, room, since, subject, subject, subject, subject, room, room, MAX_UPDATE_B64_LEN),
+      activePeersQuery(db, subject, id, nowMs),
     ]);
 
-    const updates = updatesRes.results;
+    const updates = updatesRes.results as CollabUpdateRow[];
+    const peers = (peersRes.results as RawPeerRow[]).map(parsePeerRow);
     const latestSeq = updates.length > 0 ? updates[updates.length - 1].seq : since;
-    return json({ latestSeq, updates, peers, ...(head && { revision: head.revision }) });
+    return json({ latestSeq, updates, peers, ...(room && { revision: head.revision }) });
   }
+
+  const permit = await mindmapPermission(db, subject, id);
+  if (!permit?.access) throw new HttpError(404, "导图不存在或无权访问。");
+  const head = room ? await db.prepare(`SELECT map.revision, part.room FROM mindmaps AS map LEFT JOIN mindmap_live_parts AS part
+    ON part.mindmap_id = map.id AND part.token = map.checkpoint_token AND part.revision = map.revision AND part.part = 0 WHERE map.id = ?`).bind(id).first<{ revision: number; room: string | null }>() : null;
+  if (room && room !== head?.room) throw new HttpError(409, "协作历史已更新，请同步云端版本。");
 
   // POST: publish CRDT delta and/or heartbeat presence
   const body = await readJson(request, MAX_COLLAB_BODY, "协作同步数据过大。");
@@ -180,9 +193,10 @@ export async function handleCollab(
     );
   }
 
+  batch.push(activePeersQuery(db, subject, id, nowMs));
   const results = await db.batch(batch);
   if (updateB64 && !results[0].meta.changes) throw new HttpError(409, "协作历史已更新，请同步云端版本。");
   const seq = updateB64 ? Number(results[0].meta.last_row_id) : 0;
-  const peers = await listActivePeers(db, subject, id, nowMs);
+  const peers = (results[results.length - 1].results as RawPeerRow[]).map(parsePeerRow);
   return json({ seq, peers });
 }
