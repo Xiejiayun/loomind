@@ -753,6 +753,12 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
               setCamera(nextCam);
             }
           }
+          requestAnimationFrame(() => {
+            const el = containerRef.current?.querySelector<HTMLElement>(
+              `[data-topic-id="${CSS.escape(nextId)}"]`,
+            );
+            el?.focus({ preventScroll: true });
+          });
         }
         return;
       }
@@ -860,9 +866,10 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
         return;
       }
 
-      // Direct printable character typing -> start TipTap immediately
+      // Direct printable character typing -> start TipTap immediately (only when focus is inside canvas)
       if (
         primaryId &&
+        containerRef.current?.contains(document.activeElement) &&
         e.key.length === 1 &&
         !e.ctrlKey &&
         !e.metaKey &&

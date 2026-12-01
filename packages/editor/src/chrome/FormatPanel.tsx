@@ -245,7 +245,7 @@ export const FormatPanel: React.FC<{ isDark: boolean }> = ({ isDark }) => {
           <button
             type="button"
             onClick={() => setFormatPanelOpen(false)}
-            aria-label={t.aiChat.closeAria}
+            aria-label={t.format.closeAria}
             className="mr-1 inline-grid size-10 shrink-0 place-items-center rounded-[6px] text-[var(--lm-text-secondary)] transition hover:bg-[var(--lm-bg-hover)] hover:text-[var(--lm-text-primary)] md:hidden"
           >
             <X className="h-4 w-4" />

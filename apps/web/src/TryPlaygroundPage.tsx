@@ -50,7 +50,27 @@ export function TryPlaygroundPage({
   }), []);
   const [hasContent, setHasContent] = useState(false);
   const [leaveModalOpen, setLeaveModalOpen] = useState(false);
+  const leaveReturnFocusRef = useRef<HTMLElement | null>(null);
   const leavingIntentionallyRef = useRef(false);
+
+  useEffect(() => {
+    if (!leaveModalOpen) return;
+    leaveReturnFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopImmediatePropagation?.();
+        setLeaveModalOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => {
+      window.removeEventListener("keydown", onKey, true);
+      if (leaveReturnFocusRef.current?.isConnected) {
+        leaveReturnFocusRef.current.focus({ preventScroll: true });
+      }
+    };
+  }, [leaveModalOpen]);
 
   // Clean up any legacy localStorage draft from earlier versions so every visit starts fresh
   useEffect(() => {
@@ -166,6 +186,7 @@ export function TryPlaygroundPage({
             <div className="lm-try-modal-actions">
               <button
                 type="button"
+                autoFocus
                 className="lm-secondary-button"
                 onClick={() => setLeaveModalOpen(false)}
               >

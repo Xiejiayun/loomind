@@ -576,7 +576,7 @@ const OutlineItem: React.FC<OutlineItemProps> = ({
           }
         }}
         tabIndex={0}
-        className={`group relative flex items-center gap-1.5 rounded-[7px] pr-1.5 outline-none transition-colors ${
+        className={`group relative flex items-center gap-1.5 rounded-[7px] pr-1.5 outline-none transition-colors focus-visible:ring-2 focus-visible:ring-[var(--lm-accent-border)] ${
           isRoot && !isSidebar
             ? `mb-2 border-b pb-3 pt-1 ${isDark ? "border-white/[0.08]" : "border-slate-900/[0.08]"}`
             : isSidebar

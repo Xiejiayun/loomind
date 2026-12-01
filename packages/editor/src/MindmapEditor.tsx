@@ -100,6 +100,7 @@ const MindmapEditorInner: React.FC<
   const setCamera = useMindmapStore((s) => s.setCamera);
   const zenMode = useMindmapStore((s) => s.zenMode);
   const setZenMode = useMindmapStore((s) => s.setZenMode);
+  const pitchMode = useMindmapStore((s) => s.pitchMode);
   const formatPanelOpen = useMindmapStore((s) => s.formatPanelOpen);
   const setFormatPanelOpen = useMindmapStore((s) => s.setFormatPanelOpen);
   const compact = useSyncExternalStore(subscribeToEditorWidth, isCompactEditor, () => false);
@@ -238,10 +239,31 @@ const MindmapEditorInner: React.FC<
     [layout, camera.scale, setCamera],
   );
 
-  // Global editor shortcuts: Esc (zen), Cmd/Ctrl+F/H (Find/Replace), Cmd/Ctrl+J (AI), Cmd/Ctrl+O (Outline), Cmd/Ctrl+I (Format)
+  // Global editor shortcuts & topmost Escape stack:
+  // contextMenu > CommandK > FindReplaceBar > ZenMode (all paused while PitchMode is active)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const action = resolveEditorGlobalShortcut(e, { zenMode, readOnly, viewMode });
+      if (e.defaultPrevented || e.isComposing || pitchMode) return;
+      if (e.key === "Escape") {
+        if (contextMenu) {
+          e.preventDefault();
+          setContextMenu(null);
+          return;
+        }
+        if (cmdkOpen) return;
+        if (findOpen) {
+          e.preventDefault();
+          setFindOpen(false);
+          return;
+        }
+      }
+      const action = resolveEditorGlobalShortcut(e, {
+        zenMode,
+        readOnly,
+        viewMode,
+        pitchMode,
+        hasTopmostOverlay: Boolean(contextMenu || cmdkOpen || findOpen),
+      });
       if (!action) return;
       if (action === "exit-zen") {
         setZenMode(false);
@@ -265,7 +287,7 @@ const MindmapEditorInner: React.FC<
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [zenMode, formatPanelOpen, formatCoversLeft, canOpenAiPanel, readOnly, viewMode]);
+  }, [zenMode, pitchMode, contextMenu, cmdkOpen, findOpen, formatPanelOpen, formatCoversLeft, canOpenAiPanel, readOnly, viewMode]);
 
   const showLeftSidebar = !zenMode && leftPanel !== "none" && !(leftPanel === "ai" && !canOpenAiPanel);
 

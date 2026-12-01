@@ -160,6 +160,7 @@ const zh = {
     continueBtn: "继续编辑",
   },
   format: {
+    closeAria: "关闭格式面板",
     tabStyle: "样式",
     tabCanvas: "画布",
     tabMarkers: "图标贴纸",
@@ -311,7 +312,9 @@ const zh = {
     ] as Array<[string, string]>,
   },
   sheetBar: {
+    tabsAria: "画布标签页",
     newSheetName: (idx: number) => `画布 ${idx}`,
+    removeSheetAria: (title: string) => `删除画布「${title}」`,
     addSheetTitle: "新建画布",
     zoomOut: "缩小 (Ctrl+-)",
     resetZoom: "重置 100% (Ctrl+1)",
@@ -591,6 +594,7 @@ const en: typeof zh = {
     continueBtn: "Continue editing",
   },
   format: {
+    closeAria: "Close format panel",
     tabStyle: "Style",
     tabCanvas: "Canvas",
     tabMarkers: "Markers",
@@ -742,7 +746,9 @@ const en: typeof zh = {
     ],
   },
   sheetBar: {
+    tabsAria: "Sheets",
     newSheetName: (idx: number) => `Sheet ${idx}`,
+    removeSheetAria: (title: string) => `Delete sheet ${title}`,
     addSheetTitle: "New sheet",
     zoomOut: "Zoom out (Ctrl+-)",
     resetZoom: "Reset 100% (Ctrl+1)",

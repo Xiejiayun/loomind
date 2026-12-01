@@ -50,6 +50,10 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
   const setDrillRootId = useMindmapStore((s) => s.setDrillRootId);
   const { t } = useEditorI18n();
   const menuRef = useRef<HTMLDivElement>(null);
+  const returnFocusRef = useRef<HTMLElement | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
   useLayoutEffect(() => {
     const panel = menuRef.current;
     if (!menu || !panel) return;
@@ -59,10 +63,29 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
 
   useEffect(() => {
     if (!menu) return;
-    const hide = () => onClose();
+    returnFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    requestAnimationFrame(() => {
+      const firstBtn = menuRef.current?.querySelector<HTMLElement>("button:not([disabled])");
+      (firstBtn ?? menuRef.current)?.focus({ preventScroll: true });
+    });
+    const hide = () => onCloseRef.current();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopImmediatePropagation?.();
+        onCloseRef.current();
+      }
+    };
     window.addEventListener("click", hide);
-    return () => window.removeEventListener("click", hide);
-  }, [menu, onClose]);
+    window.addEventListener("keydown", onKey, true);
+    return () => {
+      window.removeEventListener("click", hide);
+      window.removeEventListener("keydown", onKey, true);
+      if (returnFocusRef.current?.isConnected) {
+        returnFocusRef.current.focus({ preventScroll: true });
+      }
+    };
+  }, [menu]);
 
   if (!menu) return null;
 
@@ -81,8 +104,10 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
   return (
     <div
       ref={menuRef}
+      role="menu"
+      tabIndex={-1}
       data-editor-theme={isDark ? "dark" : "light"}
-      className="lm-editor-theme fixed z-50 max-h-[calc(100dvh-8px)] min-w-[196px] overflow-y-auto rounded-lg border border-[var(--lm-border-strong)] bg-[var(--lm-bg-surface)] p-1 text-xs text-[var(--lm-text-primary)] shadow-2xl"
+      className="lm-editor-theme fixed z-50 max-h-[calc(100dvh-8px)] min-w-[196px] overflow-y-auto rounded-lg border border-[var(--lm-border-strong)] bg-[var(--lm-bg-surface)] p-1 text-xs text-[var(--lm-text-primary)] shadow-2xl outline-none"
       style={{ left: menu.x, top: menu.y }}
       onClick={(e) => e.stopPropagation()}
     >

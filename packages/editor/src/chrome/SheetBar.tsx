@@ -85,12 +85,15 @@ export const SheetBar: React.FC<SheetBarProps> = ({ layout, isDark, viewportRef,
         max-sm:h-auto max-sm:px-1 max-sm:[&_button]:min-h-11 max-sm:[&_button]:min-w-9"
     >
       {/* Multi-sheet tabs */}
-      <div className="flex min-w-0 items-center gap-1 overflow-x-auto">
-        {doc.sheets.map((s) => {
+      <div role="tablist" aria-label={t.sheetBar.tabsAria} className="flex min-w-0 items-center gap-1 overflow-x-auto">
+        {doc.sheets.map((s, idx) => {
           const active = s.id === doc.activeSheetId;
           return (
             <div
               key={s.id}
+              role="tab"
+              aria-selected={active}
+              tabIndex={active ? 0 : -1}
               onClick={() => dispatch({ type: "sheet/switch", sheetId: s.id })}
               onDoubleClick={readOnly ? undefined : () => {
                 renameSettledRef.current = false;
@@ -98,7 +101,27 @@ export const SheetBar: React.FC<SheetBarProps> = ({ layout, isDark, viewportRef,
                 setRenamingId(s.id);
                 setRenameText(s.title);
               }}
-              className={`group flex cursor-pointer items-center gap-1.5 rounded-[5px] px-2 py-0.5 transition max-sm:min-h-11 max-sm:shrink-0 ${
+              onKeyDown={(e) => {
+                if (renamingId === s.id) return;
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  dispatch({ type: "sheet/switch", sheetId: s.id });
+                } else if (e.key === "F2" && !readOnly) {
+                  e.preventDefault();
+                  renameSettledRef.current = false;
+                  renameComposingRef.current = false;
+                  setRenamingId(s.id);
+                  setRenameText(s.title);
+                } else if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+                  e.preventDefault();
+                  const nextIdx = (idx + (e.key === "ArrowRight" ? 1 : -1) + doc.sheets.length) % doc.sheets.length;
+                  const nextSheet = doc.sheets[nextIdx];
+                  dispatch({ type: "sheet/switch", sheetId: nextSheet.id });
+                  const tabs = e.currentTarget.parentElement?.querySelectorAll<HTMLElement>('[role="tab"]');
+                  tabs?.[nextIdx]?.focus();
+                }
+              }}
+              className={`group flex cursor-pointer items-center gap-1.5 rounded-[5px] px-2 py-0.5 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--lm-accent-border)] max-sm:min-h-11 max-sm:shrink-0 ${
                 active
                   ? "bg-[var(--lm-bg-elevated)] font-medium text-[var(--lm-text-primary)] ring-1 ring-[var(--lm-border-subtle)]"
                   : "text-[var(--lm-text-secondary)] hover:bg-[var(--lm-bg-hover)] hover:text-[var(--lm-text-primary)]"
@@ -136,11 +159,13 @@ export const SheetBar: React.FC<SheetBarProps> = ({ layout, isDark, viewportRef,
               {!readOnly && doc.sheets.length > 1 && (
                 <button
                   type="button"
+                  aria-label={t.sheetBar.removeSheetAria(s.title)}
+                  title={t.sheetBar.removeSheetAria(s.title)}
                   onClick={(e) => {
                     e.stopPropagation();
                     dispatch({ type: "sheet/remove", sheetId: s.id });
                   }}
-                  className="opacity-0 hover:text-red-400 group-hover:opacity-100"
+                  className="opacity-0 hover:text-red-400 focus-visible:opacity-100 group-hover:opacity-100"
                 >
                   <X className="h-3 w-3" />
                 </button>
