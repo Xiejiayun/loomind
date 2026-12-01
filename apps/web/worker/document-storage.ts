@@ -1,4 +1,4 @@
-import type { MindmapDocument } from "@mindmap/core/model";
+import type { MindmapDocument, MindmapSheet } from "@mindmap/core/model";
 import { DRAFT_LIMIT, DRAFT_SIZE_ERROR } from "../src/drafts/shared.js";
 import { HttpError } from "./http.js";
 
@@ -39,6 +39,121 @@ export async function unpackDocument(db: D1Database, id: string, stored: string)
   `).bind(stored, id).all<{ content: string | null }>();
   if (!results.length || results.some((part) => part.content === null)) throw new HttpError(503, "云端导图数据不完整，请保留本机副本并重试。");
   return JSON.parse(results.map((part) => part.content).join(""));
+}
+
+/**
+ * Extracts the top-level `"sheets": [...]` JSON array from a prefix of a serialized document
+ * without parsing trailing `"assets"` base64 payloads. Returns null if the array is incomplete
+ * or if the prefix does not match top-level JSON structure.
+ */
+export function extractSheetsArrayJson(prefix: string): string | null {
+  let i = 0;
+  const len = prefix.length;
+  const skipWs = () => {
+    while (i < len && (prefix[i] === " " || prefix[i] === "\n" || prefix[i] === "\r" || prefix[i] === "\t")) i += 1;
+  };
+  const readString = (): string | null => {
+    if (prefix[i] !== '"') return null;
+    const start = i;
+    i += 1;
+    while (i < len) {
+      const ch = prefix[i++];
+      if (ch === "\\") {
+        if (i >= len) return null;
+        i += 1;
+      } else if (ch === '"') {
+        return prefix.slice(start + 1, i - 1);
+      }
+    }
+    return null;
+  };
+  const skipValue = (): boolean => {
+    skipWs();
+    if (i >= len) return false;
+    const ch = prefix[i];
+    if (ch === '"') return readString() !== null;
+    if (ch === "{" || ch === "[") {
+      const open = ch;
+      const close = ch === "{" ? "}" : "]";
+      let depth = 0;
+      let inStr = false;
+      while (i < len) {
+        const c = prefix[i++];
+        if (inStr) {
+          if (c === "\\") {
+            if (i >= len) return false;
+            i += 1;
+          } else if (c === '"') {
+            inStr = false;
+          }
+        } else if (c === '"') {
+          inStr = true;
+        } else if (c === open) {
+          depth += 1;
+        } else if (c === close) {
+          depth -= 1;
+          if (depth === 0) return true;
+        }
+      }
+      return false;
+    }
+    while (i < len && !",}] \n\r\t".includes(prefix[i])) i += 1;
+    return i < len;
+  };
+
+  skipWs();
+  if (prefix[i] !== "{") return null;
+  i += 1;
+  while (i < len) {
+    skipWs();
+    if (prefix[i] === "}") return null;
+    const key = readString();
+    if (key === null) return null;
+    skipWs();
+    if (prefix[i] !== ":") return null;
+    i += 1;
+    skipWs();
+    if (key === "sheets") {
+      if (prefix[i] !== "[") return null;
+      const start = i;
+      if (!skipValue()) return null;
+      return prefix.slice(start, i);
+    }
+    if (!skipValue()) return null;
+    skipWs();
+    if (prefix[i] === ",") {
+      i += 1;
+      continue;
+    }
+    return null;
+  }
+  return null;
+}
+
+/**
+ * Loads only `sheets` for topic lookup (e.g. review comments), reading chunked D1 blocks
+ * incrementally and stopping before fetching trailing multi-MiB image asset blocks.
+ */
+export async function unpackDocumentSheets(db: D1Database, id: string, stored: string): Promise<MindmapSheet[]> {
+  if (!stored.startsWith("[")) {
+    const slice = extractSheetsArrayJson(stored);
+    if (slice) return JSON.parse(slice) as MindmapSheet[];
+    return (JSON.parse(stored) as MindmapDocument).sheets;
+  }
+  const digests = JSON.parse(stored) as string[];
+  if (!Array.isArray(digests) || digests.length === 0) {
+    throw new HttpError(503, "云端导图数据不完整，请保留本机副本并重试。");
+  }
+  let prefix = "";
+  for (const digest of digests) {
+    const row = await db.prepare("SELECT content FROM mindmap_document_blocks WHERE mindmap_id = ? AND digest = ?")
+      .bind(id, digest).first<{ content: string }>();
+    if (!row) throw new HttpError(503, "云端导图数据不完整，请保留本机副本并重试。");
+    prefix += row.content;
+    const slice = extractSheetsArrayJson(prefix);
+    if (slice) return JSON.parse(slice) as MindmapSheet[];
+  }
+  return (JSON.parse(prefix) as MindmapDocument).sheets;
 }
 
 export function writeBlocks(db: D1Database, id: string, token: string, blocks: Map<string, string>) {

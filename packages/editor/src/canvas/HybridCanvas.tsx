@@ -1189,6 +1189,8 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
       >
         <SvgLayer
           layout={svgLayout}
+          camera={camera}
+          viewportSize={viewportSize}
           selectedRelationshipId={selectedRelationshipId}
           selectedBoundaryId={selectedBoundaryId}
           onSelectRelationship={selectRelationship}

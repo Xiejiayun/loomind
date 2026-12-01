@@ -7,6 +7,7 @@ import { getPlatformProxy, unstable_readConfig, type PlatformProxy } from "wrang
 import { createRichText, getTemplate } from "@mindmap/core";
 import { LoroSyncAdapter } from "@mindmap/core/loro";
 import worker from "../worker/auth.js";
+import { extractSheetsArrayJson } from "../worker/document-storage.js";
 import { encodeVoiceWav, VOICE_MAX_BYTES } from "../src/voice-audio.js";
 import { DRAFT_LIMIT, LIVE_HEADER, OWNER_HEADER, type LiveCheckpoint } from "../src/drafts/shared.js";
 import { captureMetrics } from "./fixtures/metrics.js";
@@ -1145,6 +1146,21 @@ describe("Version history API (D1 snapshots & pruning)", () => {
     expect((await request(`${path}/revisions/2`, "GET", session, undefined, headers)).status).toBe(404);
     expect((await write(22, original)).status).toBe(200);
     expect(await blockCount()).toBeGreaterThan(0);
+    // Review creation uses unpackDocumentSheets and skips trailing image asset blocks.
+    const trailingDigest = first[first.length - 1];
+    expect(trailingDigest).not.toBe(first[0]);
+    await env.DB.prepare("DELETE FROM mindmap_document_blocks WHERE mindmap_id = ? AND digest = ?").bind(mapId, trailingDigest).run();
+    const commentOnChunked = await request(`${path}/comments`, "POST", session, {
+      sheetId: original.activeSheetId,
+      topicId: original.sheets[0].rootTopic.id,
+      body: "Comment verified without reading trailing image blocks",
+    }, headers);
+    expect(commentOnChunked.status).toBe(201);
+    const trickyDoc = getTemplate("blank-organic").create();
+    trickyDoc.sheets[0].rootTopic.note = { format: "markdown", text: 'contains "assets": {} and [brackets]' };
+    const extracted = extractSheetsArrayJson(JSON.stringify(trickyDoc));
+    expect(extracted).toBeTruthy();
+    expect(JSON.parse(extracted!)).toEqual(trickyDoc.sheets);
     await env.DB.prepare("DELETE FROM mindmap_document_blocks WHERE mindmap_id = ? AND digest = ?").bind(mapId, first[0]).run();
     expect((await request(path, "GET", session, undefined, headers)).status).toBe(503);
     expect((await request(`${path}/revisions/23`, "GET", session, undefined, headers)).status).toBe(503);

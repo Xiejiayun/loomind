@@ -1,7 +1,7 @@
 import { collectAllTopics, IdSchema, richTextToPlainText } from "@mindmap/core/model";
 import { REVIEW_BODY_LIMIT, type ReviewMessage, type ReviewThread } from "../src/drafts/reviews.js";
 import { MAP_ID, OWNER_HEADER } from "../src/drafts/shared.js";
-import { unpackDocument } from "./document-storage.js";
+import { unpackDocumentSheets } from "./document-storage.js";
 import { HttpError, json, readJson, requireOrigin } from "./http.js";
 import { database, mapPermissionSql, mindmapPermission, visibleMindmap } from "./permissions.js";
 
@@ -105,8 +105,8 @@ export async function handleNodeReviews(request: Request, env: Env, subject: str
   if (!sheetId.success || !topicId.success) throw new HttpError(400, "节点或工作表编号无效。");
   const saved = await visibleMindmap(db, subject, mapId);
   if (!saved) throw missing();
-  const doc = await unpackDocument(db, mapId, saved.document);
-  const sheet = doc.sheets.find((item) => item.id === sheetId.data);
+  const sheets = await unpackDocumentSheets(db, mapId, saved.document);
+  const sheet = sheets.find((item) => item.id === sheetId.data);
   const topic = sheet && collectAllTopics(sheet).get(topicId.data);
   if (!topic) throw new HttpError(409, "请先将该节点保存到云端，再发起讨论。");
   const created = await guarded(`INSERT INTO mindmap_review_threads(mindmap_id, sheet_id, topic_id, topic_title, body, author)

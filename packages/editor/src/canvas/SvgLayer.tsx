@@ -1,9 +1,54 @@
-import React from "react";
-import { hex8ToCss, type MindmapLayoutResult } from "@loomind/core";
+import React, { useId, useMemo } from "react";
+import { hex8ToCss, type CameraState, type LayoutEdge, type MindmapLayoutResult } from "@loomind/core";
 import { pickReadableTextColor } from "./contrast.js";
+
+export function selectVisibleEdges(
+  layout: MindmapLayoutResult,
+  camera?: CameraState,
+  viewportSize?: { width: number; height: number },
+): LayoutEdge[] {
+  if (
+    !camera ||
+    !viewportSize ||
+    !Number.isFinite(camera.x) ||
+    !Number.isFinite(camera.y) ||
+    !Number.isFinite(camera.scale) ||
+    camera.scale <= 0 ||
+    viewportSize.width <= 0 ||
+    viewportSize.height <= 0
+  ) {
+    return layout.edges;
+  }
+  const safeScale = Math.max(0.15, camera.scale);
+  const buffer = 600 / safeScale;
+  const viewMinX = -camera.x / safeScale - buffer;
+  const viewMinY = -camera.y / safeScale - buffer;
+  const viewMaxX = (viewportSize.width - camera.x) / safeScale + buffer;
+  const viewMaxY = (viewportSize.height - camera.y) / safeScale + buffer;
+
+  const visible: LayoutEdge[] = [];
+  for (const edge of layout.edges) {
+    const from = layout.nodes.get(edge.fromId)?.box;
+    const to = layout.nodes.get(edge.toId)?.box;
+    if (!from || !to) {
+      visible.push(edge);
+      continue;
+    }
+    const edgeMinX = Math.min(from.x, to.x);
+    const edgeMinY = Math.min(from.y, to.y);
+    const edgeMaxX = Math.max(from.x + from.width, to.x + to.width);
+    const edgeMaxY = Math.max(from.y + from.height, to.y + to.height);
+    if (edgeMaxX >= viewMinX && edgeMinX <= viewMaxX && edgeMaxY >= viewMinY && edgeMinY <= viewMaxY) {
+      visible.push(edge);
+    }
+  }
+  return visible;
+}
 
 interface SvgLayerProps {
   layout: MindmapLayoutResult;
+  camera?: CameraState;
+  viewportSize?: { width: number; height: number };
   selectedRelationshipId: string | null;
   selectedBoundaryId: string | null;
   onSelectRelationship: (id: string) => void;
@@ -18,21 +63,39 @@ interface SvgLayerProps {
 export const SvgLayer: React.FC<SvgLayerProps> = React.memo(
   ({
     layout,
+    camera,
+    viewportSize,
     selectedRelationshipId,
     selectedBoundaryId,
     onSelectRelationship,
     onSelectBoundary,
     onStartDragControl,
   }) => {
+    const rawId = useId();
+    const markerPrefix = rawId.replace(/[^A-Za-z0-9_-]/g, "");
     const pad = 400;
     const minX = layout.bounds.x - pad;
     const minY = layout.bounds.y - pad;
     const width = Math.max(800, layout.bounds.width + pad * 2);
     const height = Math.max(600, layout.bounds.height + pad * 2);
 
-    const hasNeon = Array.from(layout.nodes.values()).some((n) => n.neonGlow);
-    const relColors = Array.from(new Set(layout.relationships.map((r) => hex8ToCss(r.color))));
-    const markerIdForColor = (css: string) => `rel-arrow-${relColors.indexOf(css)}`;
+    const hasNeon = useMemo(() => {
+      for (const node of layout.nodes.values()) {
+        if (node.neonGlow) return true;
+      }
+      return false;
+    }, [layout.nodes]);
+
+    const visibleEdges = useMemo(
+      () => selectVisibleEdges(layout, camera, viewportSize),
+      [layout, camera, viewportSize],
+    );
+
+    const relColors = useMemo(
+      () => Array.from(new Set(layout.relationships.map((r) => hex8ToCss(r.color)))),
+      [layout.relationships],
+    );
+    const markerIdForColor = (css: string) => `${markerPrefix}-rel-arrow-${relColors.indexOf(css)}`;
 
     return (
       <svg
@@ -50,7 +113,7 @@ export const SvgLayer: React.FC<SvgLayerProps> = React.memo(
           {relColors.map((css, idx) => (
             <marker
               key={css}
-              id={`rel-arrow-${idx}`}
+              id={`${markerPrefix}-rel-arrow-${idx}`}
               viewBox="0 0 10 10"
               refX="8"
               refY="5"
@@ -112,7 +175,7 @@ export const SvgLayer: React.FC<SvgLayerProps> = React.memo(
 
         {/* Tree Edges */}
         <g data-layer="tree-edges">
-          {layout.edges.map((edge) =>
+          {visibleEdges.map((edge) =>
             edge.fillPath ? (
               <path key={edge.id} d={edge.fillPath} fill={hex8ToCss(edge.color)} />
             ) : (
