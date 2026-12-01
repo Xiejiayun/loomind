@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createDocument, createMindmapStore, createSheet, createTopic, LayoutEngine } from "@loomind/core";
-import { computeSelectionOverlay } from "../src/canvas/selection-visual.js";
+import { computeHoverOverlayGeometry, computeSelectionOverlay } from "../src/canvas/selection-visual.js";
 
 describe("topic selection visual state", () => {
   it("renders a crisp selection overlay on root, main branch, and underline leaf nodes in light and dark themes", () => {
@@ -83,5 +83,27 @@ describe("topic selection visual state", () => {
     const doc = createDocument();
     const store = createMindmapStore(doc);
     expect(store.getState().selectedTopicIds).toEqual([doc.sheets[0].rootTopic.id]);
+  });
+
+  it("keeps every highlight on CSS card edges, including transparent cards and pill corners", () => {
+    for (const shape of ["rounded", "capsule", "pill"] as const) {
+      for (const fillColor of ["#22D3EE38", "#FFFFFFFF", "#00000000"]) {
+        const cornerRadius = shape === "pill" ? 9999 : shape === "capsule" ? 18 : 6;
+        const layoutNode = { shape, cornerRadius, underlineMode: false, fillColor };
+        for (const state of [
+          { selected: true, editing: false },
+          { selected: true, editing: true },
+          { selected: false, searchHighlight: "active" as const },
+          { selected: false, searchHighlight: "match" as const },
+          { selected: false, remotePeer: { color: "#10B981FF" } },
+        ]) {
+          for (const isDarkCanvas of [false, true]) {
+            expect(computeSelectionOverlay({ editing: false, layoutNode, isDarkCanvas, ...state }))
+              .toMatchObject({ inset: 0, borderRadius: cornerRadius });
+          }
+        }
+        expect(computeHoverOverlayGeometry(layoutNode)).toEqual({ inset: 0, borderRadius: cornerRadius });
+      }
+    }
   });
 });

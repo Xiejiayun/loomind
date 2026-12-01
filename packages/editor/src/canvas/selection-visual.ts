@@ -18,6 +18,17 @@ export interface SelectionVisualInput {
   remotePeer?: Pick<PeerPresence, "color">;
 }
 
+function overlayGeometry(
+  layoutNode: Pick<LayoutNode, "shape" | "cornerRadius" | "underlineMode">,
+  outerInset: number,
+): Pick<SelectionOverlaySpec, "inset" | "borderRadius"> {
+  const isSvgShape = ["diamond", "hexagon", "cloud"].includes(layoutNode.shape);
+  if (layoutNode.underlineMode || isSvgShape) return { inset: outerInset, borderRadius: 8 };
+  // CSS card outlines share the same border box as connector endpoints. Expanding
+  // the outline would leave a visible connector segment inside the highlight.
+  return { inset: 0, borderRadius: layoutNode.cornerRadius };
+}
+
 /**
  * Computes dedicated overlay ring styles for selected, search-matched, and remote-peer
  * focused topic cards. Rendering on an overlay avoids CSS `box-shadow` / `border-radius`
@@ -25,20 +36,10 @@ export interface SelectionVisualInput {
  */
 export function computeSelectionOverlay(input: SelectionVisualInput): SelectionOverlaySpec | null {
   const { layoutNode, selected, editing, isDarkCanvas, searchHighlight, remotePeer } = input;
-  const isSvgShape =
-    layoutNode.shape === "diamond" ||
-    layoutNode.shape === "hexagon" ||
-    layoutNode.shape === "cloud";
   const isTransparentFill = layoutNode.fillColor.toUpperCase().endsWith("00");
   const isFrameless = layoutNode.underlineMode || isTransparentFill;
 
-  const inset = isFrameless ? -4 : -3;
-  const borderRadius =
-    layoutNode.underlineMode || isSvgShape
-      ? 8
-      : layoutNode.cornerRadius >= 999
-        ? 9999
-        : Math.max(6, layoutNode.cornerRadius + Math.abs(inset));
+  const geometry = overlayGeometry(layoutNode, isFrameless ? -4 : -3);
 
   if (selected) {
     const stroke = isDarkCanvas ? "#60A5FA" : "#2563EB";
@@ -57,8 +58,7 @@ export function computeSelectionOverlay(input: SelectionVisualInput): SelectionO
 
     return {
       kind: "selected",
-      inset,
-      borderRadius,
+      ...geometry,
       border: `2.5px solid ${stroke}`,
       boxShadow: halo,
       backgroundColor: tint,
@@ -68,8 +68,7 @@ export function computeSelectionOverlay(input: SelectionVisualInput): SelectionO
   if (searchHighlight === "active") {
     return {
       kind: "search-active",
-      inset,
-      borderRadius,
+      ...geometry,
       border: "2.5px solid #F59E0B",
       boxShadow: isDarkCanvas
         ? "0 0 0 4px rgba(245, 158, 11, 0.32)"
@@ -81,8 +80,7 @@ export function computeSelectionOverlay(input: SelectionVisualInput): SelectionO
   if (searchHighlight === "match") {
     return {
       kind: "search-match",
-      inset: -3,
-      borderRadius,
+      ...overlayGeometry(layoutNode, -3),
       border: "2px solid rgba(245, 158, 11, 0.78)",
       boxShadow: "0 0 0 2px rgba(245, 158, 11, 0.16)",
       backgroundColor: isFrameless ? "rgba(245, 158, 11, 0.08)" : undefined,
@@ -93,8 +91,7 @@ export function computeSelectionOverlay(input: SelectionVisualInput): SelectionO
     const peerCss = hex8ToCss(remotePeer.color);
     return {
       kind: "remote-peer",
-      inset: -3,
-      borderRadius,
+      ...overlayGeometry(layoutNode, -3),
       border: `2px solid ${peerCss}`,
       boxShadow: `0 0 0 2px color-mix(in srgb, ${peerCss} 22%, transparent)`,
     };
@@ -103,13 +100,8 @@ export function computeSelectionOverlay(input: SelectionVisualInput): SelectionO
   return null;
 }
 
-export function computeHoverOverlayRadius(
+export function computeHoverOverlayGeometry(
   layoutNode: Pick<LayoutNode, "shape" | "cornerRadius" | "underlineMode">,
-): number {
-  const isSvgShape =
-    layoutNode.shape === "diamond" ||
-    layoutNode.shape === "hexagon" ||
-    layoutNode.shape === "cloud";
-  if (layoutNode.underlineMode || isSvgShape) return 8;
-  return layoutNode.cornerRadius >= 999 ? 9999 : Math.max(6, layoutNode.cornerRadius + 2);
+): Pick<SelectionOverlaySpec, "inset" | "borderRadius"> {
+  return overlayGeometry(layoutNode, -2);
 }

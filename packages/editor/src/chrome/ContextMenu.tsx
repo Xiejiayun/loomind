@@ -68,6 +68,7 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
 
   const sheet = doc.sheets.find((s) => s.id === doc.activeSheetId) ?? doc.sheets[0];
   const isRoot = menu.topicId === sheet.rootTopic.id;
+  const topic = findTopicLocation(sheet, menu.topicId)?.topic;
   const deletedSet = new Set(doc.deletedIds);
 
   const run = (fn: () => void) => {
@@ -322,6 +323,15 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
             }
           />
         </>
+      )}
+      {!readOnly && topic?.image && (
+        <MenuItem
+          icon={<Trash2 className="h-3.5 w-3.5 text-red-400" />}
+          label={t.topic.deleteImage}
+          danger
+          isDark={isDark}
+          onClick={() => run(() => dispatch({ type: "topic/setImage", sheetId: sheet.id, topicId: menu.topicId }))}
+        />
       )}
     </div>
   );
