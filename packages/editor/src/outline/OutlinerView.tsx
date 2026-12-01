@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   DndContext,
   PointerSensor,
@@ -34,6 +34,7 @@ import {
 } from "@loomind/core";
 import { useMindmapStore } from "../context.js";
 import { useEditorI18n } from "../i18n.js";
+import { isImeComposingEvent } from "../chrome/input-guards.js";
 
 export interface OutlinerViewProps {
   isDark?: boolean;
@@ -377,12 +378,17 @@ export const OutlinerView: React.FC<OutlinerViewProps> = ({
                       setEditingId(null);
                       return;
                     }
-                    dispatch({
-                      type: "topic/setTitle",
-                      sheetId: sheet.id,
-                      topicId: row.topic.id,
-                      title: createRichText(draftText),
-                    });
+                    if (draftText !== richTextToPlainText(row.topic.title)) {
+                      dispatch({
+                        type: "topic/setTitle",
+                        sheetId: sheet.id,
+                        topicId: row.topic.id,
+                        title: createRichText(draftText),
+                      });
+                    }
+                    setEditingId(null);
+                  }}
+                  onCancelEdit={() => {
                     setEditingId(null);
                   }}
                   onToggleCollapse={() =>
@@ -489,6 +495,7 @@ interface OutlineItemProps {
   onSelect: () => void;
   onStartEdit: () => void;
   onCommitEdit: () => void;
+  onCancelEdit: () => void;
   onToggleCollapse: () => void;
   onToggleTask: () => void;
   onToggleNote: () => void;
@@ -515,6 +522,7 @@ const OutlineItem: React.FC<OutlineItemProps> = ({
   onSelect,
   onStartEdit,
   onCommitEdit,
+  onCancelEdit,
   onToggleCollapse,
   onToggleTask,
   onToggleNote,
@@ -529,6 +537,15 @@ const OutlineItem: React.FC<OutlineItemProps> = ({
     id: row.topic.id,
     disabled: isRoot || readOnly,
   });
+  const editSettledRef = useRef(false);
+  const editComposingRef = useRef(false);
+
+  useEffect(() => {
+    if (editing) {
+      editSettledRef.current = false;
+      editComposingRef.current = false;
+    }
+  }, [editing]);
 
   const hasNote = Boolean(row.topic.note?.text?.trim());
   const style: React.CSSProperties = {
@@ -688,12 +705,32 @@ const OutlineItem: React.FC<OutlineItemProps> = ({
               value={draftText}
               autoFocus
               onChange={(e) => onDraftChange(e.target.value)}
-              onBlur={onCommitEdit}
+              onCompositionStart={() => {
+                editComposingRef.current = true;
+              }}
+              onCompositionEnd={() => {
+                editComposingRef.current = false;
+              }}
+              onBlur={() => {
+                if (editSettledRef.current) return;
+                editSettledRef.current = true;
+                editComposingRef.current = false;
+                onCommitEdit();
+              }}
               onKeyDown={(e) => {
-                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-                if (e.key === "Enter" || e.key === "Escape") {
+                if (isImeComposingEvent(e, editComposingRef.current)) return;
+                if (e.key === "Enter") {
                   e.preventDefault();
+                  e.stopPropagation();
+                  if (editSettledRef.current) return;
+                  editSettledRef.current = true;
                   onCommitEdit();
+                } else if (e.key === "Escape") {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  if (editSettledRef.current) return;
+                  editSettledRef.current = true;
+                  onCancelEdit();
                 }
               }}
               className={`w-full rounded border px-1.5 py-0.5 text-[12.5px] outline-none max-md:text-[16px] ${

@@ -30,6 +30,7 @@ import {
 import type { AiChatMessage, AiChatPersistence, EditorAiRuntime } from "../ai-runtime.js";
 import { useMindmapStore } from "../context.js";
 import { useEditorI18n } from "../i18n.js";
+import { isImeComposingEvent } from "./input-guards.js";
 
 export type { AiChatMessage };
 
@@ -103,6 +104,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
   const [ignoreSelection, setIgnoreSelection] = useState(false);
   const listRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const composingRef = useRef(false);
   const abortRef = useRef<AbortController | null>(null);
   const messagesRef = useRef<AiChatMessage[]>(messages);
   messagesRef.current = messages;
@@ -775,7 +777,14 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
                   rows={2}
                   value={input}
                   onChange={(e) => setInput(e.target.value)}
+                  onCompositionStart={() => {
+                    composingRef.current = true;
+                  }}
+                  onCompositionEnd={() => {
+                    composingRef.current = false;
+                  }}
                   onKeyDown={(e) => {
+                    if (isImeComposingEvent(e, composingRef.current)) return;
                     if (e.key === "Enter" && !e.shiftKey) {
                       e.preventDefault();
                       void executePrompt(input);

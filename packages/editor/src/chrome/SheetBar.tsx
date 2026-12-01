@@ -1,9 +1,10 @@
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
 import { Map, Maximize, Minus, Plus, X } from "lucide-react";
 import { createSheet, generateId, type MindmapLayoutResult } from "@loomind/core";
 import { computeFitCameraForBounds, resetZoomCentered, stepZoomCamera } from "../canvas/viewport-camera.js";
 import { useMindmapStore } from "../context.js";
 import { useEditorI18n } from "../i18n.js";
+import { isImeComposingEvent } from "./input-guards.js";
 
 interface SheetBarProps {
   viewportRef: React.RefObject<HTMLDivElement | null>;
@@ -24,8 +25,28 @@ export const SheetBar: React.FC<SheetBarProps> = ({ layout, isDark, viewportRef,
   const { t } = useEditorI18n();
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameText, setRenameText] = useState("");
+  const renameComposingRef = useRef(false);
+  const renameSettledRef = useRef(false);
 
   if (zenMode) return null;
+
+  const commitRename = (sheetId: string, originalTitle: string) => {
+    if (renameSettledRef.current) return;
+    renameSettledRef.current = true;
+    renameComposingRef.current = false;
+    const nextTitle = renameText.trim() || originalTitle;
+    if (nextTitle !== originalTitle) {
+      dispatch({ type: "sheet/rename", sheetId, title: nextTitle });
+    }
+    setRenamingId(null);
+  };
+
+  const cancelRename = () => {
+    if (renameSettledRef.current) return;
+    renameSettledRef.current = true;
+    renameComposingRef.current = false;
+    setRenamingId(null);
+  };
 
   const handleAddSheet = () => {
     const id = generateId("sheet", new Set(doc.deletedIds));
@@ -72,6 +93,8 @@ export const SheetBar: React.FC<SheetBarProps> = ({ layout, isDark, viewportRef,
               key={s.id}
               onClick={() => dispatch({ type: "sheet/switch", sheetId: s.id })}
               onDoubleClick={readOnly ? undefined : () => {
+                renameSettledRef.current = false;
+                renameComposingRef.current = false;
                 setRenamingId(s.id);
                 setRenameText(s.title);
               }}
@@ -86,17 +109,26 @@ export const SheetBar: React.FC<SheetBarProps> = ({ layout, isDark, viewportRef,
                   value={renameText}
                   autoFocus
                   onChange={(e) => setRenameText(e.target.value)}
-                  onBlur={() => {
-                    dispatch({ type: "sheet/rename", sheetId: s.id, title: renameText || s.title });
-                    setRenamingId(null);
+                  onCompositionStart={() => {
+                    renameComposingRef.current = true;
                   }}
+                  onCompositionEnd={() => {
+                    renameComposingRef.current = false;
+                  }}
+                  onBlur={() => commitRename(s.id, s.title)}
                   onKeyDown={(e) => {
+                    if (isImeComposingEvent(e, renameComposingRef.current)) return;
                     if (e.key === "Enter") {
-                      dispatch({ type: "sheet/rename", sheetId: s.id, title: renameText || s.title });
-                      setRenamingId(null);
+                      e.preventDefault();
+                      e.stopPropagation();
+                      commitRename(s.id, s.title);
+                    } else if (e.key === "Escape") {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      cancelRename();
                     }
                   }}
-                  className="w-20 rounded border border-white/30 bg-transparent px-1 text-[11px] outline-none"
+                  className="w-20 rounded border border-[var(--lm-accent-border)] bg-transparent px-1 text-[11px] outline-none"
                 />
               ) : (
                 <span className="max-sm:max-w-[110px] max-sm:truncate">{s.title}</span>
