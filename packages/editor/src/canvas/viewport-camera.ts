@@ -220,6 +220,26 @@ export function computePinchCameraStep(
 }
 
 /**
+ * Computes a camera that centers `box` inside `(viewportWidth, viewportHeight)`
+ * while preserving `scale`.
+ */
+export function computeCenterCameraForBox(
+  box: LayoutBox,
+  scale: number,
+  viewportWidth: number,
+  viewportHeight: number,
+): CameraState {
+  const safeScale = clampCameraScale(scale);
+  const vw = Math.max(160, Number.isFinite(viewportWidth) ? viewportWidth : 360);
+  const vh = Math.max(160, Number.isFinite(viewportHeight) ? viewportHeight : 360);
+  return sanitizeCamera({
+    x: vw / 2 - (box.x + box.width / 2) * safeScale,
+    y: vh / 2 - (box.y + box.height / 2) * safeScale,
+    scale: safeScale,
+  });
+}
+
+/**
  * Computes a camera that centers and fits `bounds` inside `(viewportWidth, viewportHeight)`.
  */
 export function computeFitCameraForBounds(

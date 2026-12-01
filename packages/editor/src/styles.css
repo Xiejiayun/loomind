@@ -27,37 +27,6 @@
   transition: none !important;
 }
 
-/* Unified Linear dark-panel overrides for editor FormatPanel */
-.dark-panel .border-slate-200,
-.dark-panel .border-slate-100 {
-  border-color: var(--lm-border-subtle, rgba(255, 255, 255, 0.075));
-}
-.dark-panel .bg-white,
-.dark-panel .bg-slate-50,
-.dark-panel .bg-slate-50\/70,
-.dark-panel .bg-slate-100 {
-  background-color: var(--lm-bg-elevated, #1c1f26);
-}
-.dark-panel .bg-blue-50,
-.dark-panel .bg-blue-50\/90 {
-  background-color: var(--lm-accent-soft, rgba(255, 255, 255, 0.08));
-}
-.dark-panel .text-slate-800,
-.dark-panel .text-slate-700,
-.dark-panel .text-slate-600 {
-  color: var(--lm-text-primary, #f4f5f8);
-}
-.dark-panel .text-slate-500 {
-  color: var(--lm-text-secondary, #9ca3b0);
-}
-.dark-panel .text-blue-700,
-.dark-panel .text-blue-600 {
-  color: var(--lm-accent-text, #f4f5f8);
-}
-.dark-panel button:hover {
-  border-color: var(--lm-border-strong, rgba(255, 255, 255, 0.15));
-}
-
 .mindmap-tiptap .ProseMirror {
   outline: none;
   min-width: 24px;
