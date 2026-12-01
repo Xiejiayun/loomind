@@ -12,6 +12,7 @@ import {
   Share2,
   Sigma,
   SquareDashedBottom,
+  Trash2,
 } from "lucide-react";
 import {
   createRichText,
@@ -43,6 +44,7 @@ export const CanvasDock: React.FC<CanvasDockProps> = ({ isDark }) => {
   if (zenMode) return null;
 
   const primaryId = selectedTopicIds[0] ?? sheet.rootTopic.id;
+  const primaryTopic = findTopicLocation(sheet, primaryId)?.topic;
   const deletedSet = new Set(doc.deletedIds);
 
   const handleAddChild = () => {
@@ -240,6 +242,14 @@ export const CanvasDock: React.FC<CanvasDockProps> = ({ isDark }) => {
             <div className={`my-1 h-px ${isDark ? "bg-white/[0.075]" : "bg-slate-900/[0.08]"}`} />
             <div className={groupTitleCls}>{t.dock.richMediaGroup}</div>
             <PopItem icon={<ImagePlus className="h-3.5 w-3.5" />} label={t.dock.uploadImage} onClick={() => imgInputRef.current?.click()} hoverCls={hoverCls} />
+            {primaryTopic?.image && (
+              <PopItem
+                icon={<Trash2 className="h-3.5 w-3.5" />}
+                label={t.topic.deleteImage}
+                onClick={() => dispatch({ type: "topic/setImage", sheetId: sheet.id, topicId: primaryId })}
+                hoverCls={hoverCls}
+              />
+            )}
             <PopItem
               icon={<Sigma className="h-3.5 w-3.5" />}
               label={t.dock.equation}

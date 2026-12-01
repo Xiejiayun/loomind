@@ -17,7 +17,7 @@ import { MARKER_BY_ID, STICKER_BY_ID } from "../chrome/markers-catalog.js";
 import { useEditorI18n } from "../i18n.js";
 import { buildTopicAriaLabel } from "./a11y.js";
 import { EquationView } from "./EquationView.js";
-import { computeHoverOverlayRadius, computeSelectionOverlay } from "./selection-visual.js";
+import { computeHoverOverlayGeometry, computeSelectionOverlay } from "./selection-visual.js";
 import { TopicEditor } from "./TopicEditor.js";
 
 const MARKER_MAP: Record<string, { label: string; bg: string; fg: string }> = {
@@ -219,7 +219,7 @@ export const TopicCard: React.FC<TopicCardProps> = React.memo(
       searchHighlight,
       remotePeer,
     });
-    const hoverRadius = computeHoverOverlayRadius(layoutNode);
+    const hoverGeometry = computeHoverOverlayGeometry(layoutNode);
 
     return (
       <div
@@ -317,15 +317,9 @@ export const TopicCard: React.FC<TopicCardProps> = React.memo(
           </div>
         )}
 
-        {/* Main Topic Card */}
-        <div
-          className="relative box-border flex flex-col justify-center"
-          style={{
-            ...cardStyle,
-            padding: `${layoutNode.paddingY + padExtraY}px ${layoutNode.paddingX + padExtraX}px`,
-            alignItems: centerAlign ? "center" : undefined,
-          }}
-        >
+        {/* Unbordered wrapper keeps highlight coordinates on the card's outer edge,
+            independent of its stroke width and actual content height. */}
+        <div className="relative" style={{ width: cardW }}>
           {/* Dedicated Selection / Search / Collaborator Highlight Ring (immune to card boxShadow & borderRadius) */}
           {selectionOverlay ? (
             <div
@@ -342,16 +336,27 @@ export const TopicCard: React.FC<TopicCardProps> = React.memo(
             />
           ) : (
             <div
+              data-hover-ring="true"
               aria-hidden="true"
-              className="pointer-events-none absolute -inset-[2px] z-20 opacity-0 transition-opacity duration-120 group-hover:opacity-100"
+              className="pointer-events-none absolute z-20 opacity-0 transition-opacity duration-120 group-hover:opacity-100"
               style={{
-                borderRadius: hoverRadius,
+                ...hoverGeometry,
                 border: isDarkCanvas
                   ? "1.5px solid rgba(147, 197, 253, 0.55)"
                   : "1.5px solid rgba(59, 130, 246, 0.45)",
               }}
             />
           )}
+          {/* Main Topic Card */}
+          <div
+            data-topic-card="true"
+            className="relative box-border flex flex-col justify-center"
+            style={{
+              ...cardStyle,
+              padding: `${layoutNode.paddingY + padExtraY}px ${layoutNode.paddingX + padExtraX}px`,
+              alignItems: centerAlign ? "center" : undefined,
+            }}
+          >
           {/* Crisp SVG vector background for Diamond / Hexagon / Cloud */}
           {isSvgShape && (
             <svg
@@ -590,6 +595,7 @@ export const TopicCard: React.FC<TopicCardProps> = React.memo(
               )}
             </button>
           )}
+          </div>
         </div>
       </div>
     );
