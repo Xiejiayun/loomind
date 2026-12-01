@@ -124,10 +124,6 @@ export function WorkspaceCommandK({ open, maps, workspaces, onClose, onToggleThe
         <Search size={15}/>
         <input
           autoFocus
-          role="combobox"
-          aria-expanded="true"
-          aria-controls="lm-cmdk-listbox"
-          aria-activedescendant={activeItem ? `lm-cmdk-opt-${activeItem.id}` : undefined}
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           placeholder={t.cmdk.placeholder}
@@ -146,7 +142,7 @@ export function WorkspaceCommandK({ open, maps, workspaces, onClose, onToggleThe
           }}
         />
       </div>
-      <div id="lm-cmdk-listbox" className="lm-cmdk-list" role="listbox">
+      <div id="lm-cmdk-listbox" className="lm-cmdk-list">
         {items.map((item, idx) => {
           const showHeading = item.group !== lastGroup;
           lastGroup = item.group;
@@ -158,8 +154,7 @@ export function WorkspaceCommandK({ open, maps, workspaces, onClose, onToggleThe
                 ref={(el) => { itemRefs.current[idx] = el; }}
                 id={`lm-cmdk-opt-${item.id}`}
                 type="button"
-                role="option"
-                aria-selected={isSelected}
+                aria-current={isSelected ? "true" : undefined}
                 className={`lm-cmdk-item${item.accent ? " is-accent" : ""}${isSelected ? " is-selected" : ""}`}
                 onMouseEnter={() => setActiveIndex(idx)}
                 onClick={() => runItem(item)}

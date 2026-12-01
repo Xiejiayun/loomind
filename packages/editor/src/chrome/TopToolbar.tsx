@@ -1,9 +1,11 @@
 import React from "react";
+import * as Popover from "@radix-ui/react-popover";
 import {
   Download,
   GitBranch,
   ListTree,
   Maximize2,
+  MoreHorizontal,
   PanelRight,
   Play,
   Redo2,
@@ -68,23 +70,33 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
   const hoverCls =
     "text-[var(--lm-text-secondary)] hover:bg-[var(--lm-bg-hover)] hover:text-[var(--lm-text-primary)]";
 
-  const borderBtnCls =
-    "border-[var(--lm-border-subtle)] bg-transparent text-[var(--lm-text-primary)] hover:border-[var(--lm-border-strong)] hover:bg-[var(--lm-bg-hover)]";
+  const ghostBtnCls =
+    "text-[var(--lm-text-secondary)] hover:bg-[var(--lm-bg-hover)] hover:text-[var(--lm-text-primary)]";
+
+  const activePillCls =
+    "bg-[var(--lm-accent-soft)] text-[var(--lm-text-primary)]";
+
+  const menuItemCls =
+    "flex w-full items-center gap-2 rounded-[6px] px-2.5 py-1.5 text-left text-xs text-[var(--lm-text-secondary)] transition hover:bg-[var(--lm-bg-hover)] hover:text-[var(--lm-text-primary)] max-md:min-h-11";
+
+  const dividerCls = "hidden h-4 w-px shrink-0 bg-[var(--lm-border-subtle)] md:block";
+  const hasLeftPanelToggles = Boolean(onToggleAi || (onToggleOutlineSidebar && viewMode === "canvas"));
 
   return (
     <header
       className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-[var(--lm-border-subtle)] bg-[var(--lm-bg-app)] px-3 text-xs text-[var(--lm-text-primary)] transition-colors
-        max-md:grid max-md:h-auto max-md:grid-cols-[auto_1fr_auto] max-md:gap-0 max-md:px-2 max-[380px]:px-1
+        max-md:grid max-md:h-auto max-md:grid-cols-[auto_1fr_auto] max-md:gap-0 max-md:px-1.5 max-[380px]:px-1
         max-md:[&_button]:min-h-11 max-md:[&_button]:min-w-11 max-md:[&_button]:justify-center max-md:[&_button>svg]:size-4"
     >
-      {/* Left: Account / Navigation + Left AI Chat / Outline Sidebar Toggles */}
+      {/* Left: Host Context + Panel Toggles */}
       <div className="flex min-w-0 items-center gap-1.5 overflow-x-auto max-md:contents">
         {accountControl && (
           <div className="col-span-full flex min-w-0 md:contents max-md:border-b max-md:border-[var(--lm-border-subtle)]">
             {accountControl}
           </div>
         )}
-        <div className="flex items-center gap-0.5 max-[380px]:gap-0 md:contents">
+        {accountControl && hasLeftPanelToggles && <div className={dividerCls} aria-hidden="true" />}
+        <div className="flex items-center gap-1 max-md:gap-0 md:contents">
           {onToggleAi && (
             <button
               type="button"
@@ -92,14 +104,12 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
               aria-label={t.aiChat.title}
               aria-pressed={leftPanel === "ai"}
               title={t.toolbar.toggleAiTitle}
-              className={`flex shrink-0 items-center gap-1.5 rounded-[6px] border px-2 py-1 text-[11.5px] font-medium transition max-md:border-transparent ${focusCls} ${
-                leftPanel === "ai"
-                  ? "border-[var(--lm-border-strong)] bg-[var(--lm-accent-soft)] text-[var(--lm-text-primary)]"
-                  : borderBtnCls
+              className={`flex shrink-0 items-center gap-1.5 rounded-[6px] px-2 py-1 text-[11.5px] font-medium transition ${focusCls} ${
+                leftPanel === "ai" ? activePillCls : ghostBtnCls
               }`}
             >
-              <Sparkles className="h-3 w-3 opacity-80" />
-              <span className="max-[380px]:hidden">{t.aiChat.title}</span>
+              <Sparkles className="h-3.5 w-3.5 opacity-85" />
+              <span className="hidden sm:inline">{t.aiChat.title}</span>
             </button>
           )}
           {onToggleOutlineSidebar && viewMode === "canvas" && (
@@ -109,42 +119,40 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
               aria-label={t.toolbar.outlineSidebar}
               aria-pressed={leftPanel === "outline"}
               title={t.toolbar.toggleOutlineTitle}
-              className={`flex shrink-0 items-center gap-1.5 rounded-[6px] border px-2 py-1 text-[11.5px] font-medium transition max-md:border-transparent ${focusCls} ${
-                leftPanel === "outline"
-                  ? "border-[var(--lm-border-strong)] bg-[var(--lm-accent-soft)] text-[var(--lm-text-primary)]"
-                  : borderBtnCls
+              className={`${readOnly ? "flex" : "hidden sm:flex"} shrink-0 items-center gap-1.5 rounded-[6px] px-2 py-1 text-[11.5px] font-medium transition ${focusCls} ${
+                leftPanel === "outline" ? activePillCls : ghostBtnCls
               }`}
             >
-              <ListTree className="h-3 w-3 opacity-80" />
-              <span className="hidden sm:inline">{t.toolbar.outlineSidebar}</span>
+              <ListTree className="h-3.5 w-3.5 opacity-85" />
+              <span className="hidden lg:inline">{t.toolbar.outlineSidebar}</span>
             </button>
           )}
         </div>
       </div>
 
       {/* Center: Back-to-Map (when in fullscreen outline) + Undo/Redo */}
-      <div className="flex items-center gap-1.5 max-md:justify-center max-md:gap-0">
+      <div className="flex items-center gap-1 max-md:justify-center max-md:gap-0">
         {viewMode === "outline" && (
           <button
             type="button"
             onClick={() => setViewMode("canvas")}
             aria-label={t.outliner.backToMap}
-            className={`flex items-center gap-1.5 rounded-[6px] border px-2.5 py-1 text-[11.5px] font-medium transition ${borderBtnCls} ${focusCls}`}
+            className={`flex items-center gap-1.5 rounded-[6px] border border-[var(--lm-border-subtle)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--lm-text-primary)] transition hover:border-[var(--lm-border-strong)] hover:bg-[var(--lm-bg-hover)] ${focusCls}`}
           >
-            <GitBranch className="h-3 w-3" /> <span className="hidden sm:inline">{t.outliner.backToMap}</span>
+            <GitBranch className="h-3.5 w-3.5" /> <span className="hidden sm:inline">{t.outliner.backToMap}</span>
           </button>
         )}
 
         {!readOnly && (
           <>
             {viewMode === "outline" && (
-              <div className="h-3.5 w-px bg-[var(--lm-border-subtle)]" />
+              <div className="mx-0.5 h-3.5 w-px bg-[var(--lm-border-subtle)]" />
             )}
             <button
               type="button"
               disabled={!canUndo}
               onClick={undo}
-              className={`rounded-[5px] p-1.5 disabled:opacity-30 ${hoverCls} ${focusCls}`}
+              className={`rounded-[6px] p-1.5 disabled:opacity-30 ${hoverCls} ${focusCls}`}
               title={t.toolbar.undo}
             >
               <Undo2 className="h-3.5 w-3.5" />
@@ -153,7 +161,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
               type="button"
               disabled={!canRedo}
               onClick={redo}
-              className={`rounded-[5px] p-1.5 disabled:opacity-30 ${hoverCls} ${focusCls}`}
+              className={`rounded-[6px] p-1.5 disabled:opacity-30 ${hoverCls} ${focusCls}`}
               title={t.toolbar.redo}
             >
               <Redo2 className="h-3.5 w-3.5" />
@@ -162,11 +170,12 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
         )}
       </div>
 
-      <div className="flex items-center gap-1 max-[380px]:gap-0">
+      {/* Right: Present / File / Inspector + Compact Overflow Menu */}
+      <div className="flex items-center gap-1 max-md:gap-0">
         <button
           type="button"
           onClick={() => setPitchMode(true)}
-          className={`hidden items-center gap-1 rounded-[5px] px-2 py-1 text-[11.5px] font-medium md:inline-flex ${hoverCls} ${focusCls}`}
+          className={`hidden items-center gap-1 rounded-[6px] px-2 py-1 text-[11.5px] font-medium xl:inline-flex ${hoverCls} ${focusCls}`}
           title={t.toolbar.pitchTitle}
         >
           <Play className="h-3 w-3" /> {t.toolbar.pitch}
@@ -175,11 +184,15 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
         <button
           type="button"
           onClick={() => setZenMode(true)}
-          className={`hidden rounded-[5px] p-1.5 sm:inline-flex ${hoverCls} ${focusCls}`}
+          className={`hidden rounded-[6px] p-1.5 xl:inline-flex ${hoverCls} ${focusCls}`}
           title={t.toolbar.zenTitle}
         >
           <Maximize2 className="h-3.5 w-3.5" />
         </button>
+
+        {(onOpenImport || onOpenExport) && (
+          <div className="mx-0.5 hidden h-4 w-px shrink-0 bg-[var(--lm-border-subtle)] xl:block" aria-hidden="true" />
+        )}
 
         {onOpenImport && (
           <button
@@ -187,10 +200,10 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
             onClick={onOpenImport}
             aria-label={t.toolbar.import}
             title={t.toolbar.import}
-            className={`flex items-center gap-1 rounded-[5px] border px-2 py-1 text-[11.5px] font-medium max-md:border-transparent ${borderBtnCls} ${focusCls}`}
+            className={`flex items-center gap-1.5 rounded-[6px] px-2 py-1 text-[11.5px] font-medium transition ${ghostBtnCls} ${focusCls}`}
           >
-            <Upload className="h-3 w-3" />
-            <span className="hidden sm:inline">{t.toolbar.import}</span>
+            <Upload className="h-3.5 w-3.5" />
+            <span className="hidden lg:inline">{t.toolbar.import}</span>
           </button>
         )}
 
@@ -200,30 +213,90 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
             onClick={onOpenExport}
             aria-label={t.toolbar.export}
             title={t.toolbar.export}
-            className={`flex items-center gap-1 rounded-[5px] border px-2 py-1 text-[11.5px] font-medium max-md:border-transparent ${borderBtnCls} ${focusCls}`}
+            className={`flex items-center gap-1.5 rounded-[6px] px-2 py-1 text-[11.5px] font-medium transition ${ghostBtnCls} ${focusCls}`}
           >
-            <Download className="h-3 w-3" />
-            <span className="hidden sm:inline">{t.toolbar.export}</span>
+            <Download className="h-3.5 w-3.5" />
+            <span className="hidden lg:inline">{t.toolbar.export}</span>
           </button>
         )}
 
         {!readOnly && viewMode === "canvas" && (
-          <button
-            type="button"
-            onClick={() => (onToggleFormat ? onToggleFormat() : setFormatPanelOpen(!formatPanelOpen))}
-            aria-label={t.toolbar.format}
-            aria-pressed={formatPanelOpen}
-            className={`flex items-center gap-1 rounded-[5px] px-2 py-1 text-[11.5px] font-medium transition ${focusCls} ${
-              formatPanelOpen
-                ? "bg-[var(--lm-accent-soft)] text-[var(--lm-text-primary)]"
-                : hoverCls
-            }`}
-            title={t.toolbar.formatTitle}
-          >
-            <PanelRight className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">{t.toolbar.format}</span>
-          </button>
+          <>
+            <div className={dividerCls} aria-hidden="true" />
+            <button
+              type="button"
+              onClick={() => (onToggleFormat ? onToggleFormat() : setFormatPanelOpen(!formatPanelOpen))}
+              aria-label={t.toolbar.format}
+              aria-pressed={formatPanelOpen}
+              className={`flex items-center gap-1.5 rounded-[6px] px-2 py-1 text-[11.5px] font-medium transition ${focusCls} ${
+                formatPanelOpen ? activePillCls : ghostBtnCls
+              }`}
+              title={t.toolbar.formatTitle}
+            >
+              <PanelRight className="h-3.5 w-3.5" />
+              <span className="hidden lg:inline">{t.toolbar.format}</span>
+            </button>
+          </>
         )}
+
+        <Popover.Root>
+          <Popover.Trigger asChild>
+            <button
+              type="button"
+              aria-label={t.toolbar.more}
+              title={t.toolbar.more}
+              className={`inline-flex items-center justify-center rounded-[6px] p-1.5 transition xl:hidden ${hoverCls} ${focusCls}`}
+            >
+              <MoreHorizontal className="h-4 w-4" />
+            </button>
+          </Popover.Trigger>
+          <Popover.Portal>
+            <Popover.Content
+              side="bottom"
+              align="end"
+              sideOffset={6}
+              collisionPadding={8}
+              data-editor-theme={isDark ? "dark" : "light"}
+              className="lm-editor-theme z-50 w-44 rounded-[10px] border border-[var(--lm-border-strong)] bg-[var(--lm-bg-surface)] p-1 text-xs text-[var(--lm-text-primary)] shadow-2xl"
+            >
+              <div className="px-2.5 pb-1 pt-1 text-[10px] font-medium uppercase tracking-wider text-[var(--lm-text-muted)]">
+                {t.toolbar.viewSection}
+              </div>
+              {!readOnly && onToggleOutlineSidebar && viewMode === "canvas" && (
+                <Popover.Close asChild>
+                  <button
+                    type="button"
+                    onClick={onToggleOutlineSidebar}
+                    className={`sm:hidden ${menuItemCls} ${leftPanel === "outline" ? activePillCls : ""}`}
+                  >
+                    <ListTree className="h-3.5 w-3.5 shrink-0" />
+                    <span>{t.toolbar.outlineSidebar}</span>
+                  </button>
+                </Popover.Close>
+              )}
+              <Popover.Close asChild>
+                <button
+                  type="button"
+                  onClick={() => setPitchMode(true)}
+                  className={menuItemCls}
+                >
+                  <Play className="h-3.5 w-3.5 shrink-0" />
+                  <span>{t.toolbar.pitch}</span>
+                </button>
+              </Popover.Close>
+              <Popover.Close asChild>
+                <button
+                  type="button"
+                  onClick={() => setZenMode(true)}
+                  className={menuItemCls}
+                >
+                  <Maximize2 className="h-3.5 w-3.5 shrink-0" />
+                  <span>{t.toolbar.zenTitle}</span>
+                </button>
+              </Popover.Close>
+            </Popover.Content>
+          </Popover.Portal>
+        </Popover.Root>
       </div>
     </header>
   );

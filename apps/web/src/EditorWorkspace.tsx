@@ -214,11 +214,11 @@ function EditableEditor({ map, owner, session, changeSession, theme, initialAiPr
         <PeerPresenceStrip peers={remotePeers} label={t.editorWorkspace.onlinePeers} />
         {session.user && <NodeReview key={`${owner}:${map.id}`} owner={owner} mapId={map.id}/>}
         <button type="button" className="lm-editor-nav-btn" onClick={() => setHistoryOpen(true)} title={t.editorWorkspace.historyBtn}>
-          <History size={12}/> <span className="max-sm:sr-only">{t.editorWorkspace.historyBtn}</span>
+          <History size={13}/> <span className="max-xl:sr-only">{t.editorWorkspace.historyBtn}</span>
         </button>
         {map.access === "owner" && (
           <button type="button" className="lm-editor-nav-btn" onClick={onShare} title={t.editorWorkspace.shareBtn}>
-            <Share2 size={12}/> <span className="max-sm:sr-only">{t.editorWorkspace.shareBtn}</span>
+            <Share2 size={13}/> <span className="max-xl:sr-only">{t.editorWorkspace.shareBtn}</span>
           </button>
         )}
         <AccountControl
@@ -281,7 +281,7 @@ function ViewerEditor({ map, owner, theme, onToggleSidebar, listError }: {
         <span className="lm-editor-map-title" title={title}>{title}</span>
         <NodeReview key={`${owner}:${map.id}`} owner={owner} mapId={map.id}/>
         <button type="button" className="lm-editor-nav-btn" onClick={() => setHistoryTitle(title)} title={t.editorWorkspace.historyBtn}>
-          <History size={12}/> <span className="max-sm:sr-only">{t.editorWorkspace.historyBtn}</span>
+          <History size={13}/> <span className="max-xl:sr-only">{t.editorWorkspace.historyBtn}</span>
         </button>
       </>}>
     <VersionHistoryDialog

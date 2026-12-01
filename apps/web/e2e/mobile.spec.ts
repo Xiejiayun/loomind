@@ -452,3 +452,23 @@ test("desktop editor shows only one sidebar toggle icon whether expanded or coll
   await expect(editorToggle).toBeHidden();
   await expect(page.getByRole("button", { name: "Toggle sidebar" })).toHaveCount(1);
 });
+
+test("compact toolbar keeps touch targets inside viewport and exposes overflow view actions", async ({ page }) => {
+  await useLocalFixtures(page);
+  await page.goto("/try");
+  await expect(page.getByRole("application")).toBeVisible();
+
+  const more = page.getByRole("button", { name: "More actions", exact: true });
+  await expectTouchTarget(more);
+  await more.tap();
+
+  await expect(page.getByRole("button", { name: "Outline", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Pitch", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Zen Mode", exact: true }).tap();
+  await expect(page.getByRole("button", { name: "Exit Zen Mode (Esc)" })).toBeVisible();
+  await page.getByRole("button", { name: "Exit Zen Mode (Esc)" }).tap();
+
+  await more.tap();
+  await page.getByRole("button", { name: "Outline", exact: true }).tap();
+  await expect(page.getByRole("complementary", { name: "Outline" })).toBeVisible();
+});
