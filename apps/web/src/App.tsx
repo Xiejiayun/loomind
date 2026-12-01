@@ -70,7 +70,7 @@ function SessionRoutes({ route, theme, toggle }: { route: ReturnType<typeof useR
 
   const notice = sessionError && <div className="lm-session-notice" role="alert">{sessionError} <button type="button" onClick={() => void refresh()}>{t.common.retry}</button></div>;
   if (route.pathname === "/" && !session?.user) return <div className="lm-theme" data-theme={theme}>{notice}<Landing theme={theme} toggle={toggle}/></div>;
-  if (!session) return <div className="lm-theme lm-loading">{t.common.loadingApp}</div>;
+  if (!session) return <div className="lm-theme lm-loading" data-theme={theme}>{t.common.loadingApp}</div>;
   if (route.pathname === "/try") return <div className="lm-theme" data-theme={theme}>
     {notice}<Suspense fallback={<div className="lm-loading">{t.common.loadingApp}</div>}>
       <TryPlaygroundPage session={session} theme={theme} toggleTheme={toggle}/>
@@ -80,7 +80,7 @@ function SessionRoutes({ route, theme, toggle }: { route: ReturnType<typeof useR
     {notice}<InvitePage key={route.pathname} token={route.pathname.slice("/invite/".length)} session={session} theme={theme} toggle={toggle}/>
   </div>;
   if (session.user) {
-    if (route.pathname === "/" || route.pathname === "/login") return <div className="lm-theme lm-loading">{t.common.enteringWorkspace}</div>;
+    if (route.pathname === "/" || route.pathname === "/login") return <div className="lm-theme lm-loading" data-theme={theme}>{t.common.enteringWorkspace}</div>;
     if (route.pathname.startsWith("/app")) return <div className="lm-theme" data-theme={theme}>
       {notice}<Suspense fallback={<div className="lm-loading">{t.common.openingWorkspace}</div>}>
         <WorkspaceApp key={session.user.id} route={route} session={session} changeSession={changeSession} theme={theme} toggleTheme={toggle}/>
@@ -88,7 +88,7 @@ function SessionRoutes({ route, theme, toggle }: { route: ReturnType<typeof useR
     </div>;
     return <div className="lm-theme" data-theme={theme}><NotFound to="/app" /></div>;
   }
-  if (route.pathname.startsWith("/app")) return <div className="lm-theme lm-loading">{t.common.openingLogin}</div>;
+  if (route.pathname.startsWith("/app")) return <div className="lm-theme lm-loading" data-theme={theme}>{t.common.openingLogin}</div>;
   if (route.pathname === "/login") return <div className="lm-theme" data-theme={theme}>
     {notice}<LoginPage theme={theme} toggle={toggle} next={safeNext(route.search)} changeSession={changeSession}/>
   </div>;
