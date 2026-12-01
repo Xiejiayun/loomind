@@ -60,6 +60,7 @@ const IDLE_BACKOFF_MS = 60_000;
 interface QueuedDelta {
   fromVersion: ReturnType<LoroSyncAdapter["getVersion"]>;
   bytes: Uint8Array;
+  attempted: boolean;
 }
 
 export class CollabSession {
@@ -117,7 +118,7 @@ export class CollabSession {
         selectedTopicIds: this.localSelection,
         updateB64,
       });
-      this.pendingDeltaBytes.push({ fromVersion, bytes: delta });
+      this.pendingDeltaBytes.push({ fromVersion, bytes: delta, attempted: false });
       this.schedulePush();
     };
     this.unsubAdapter = this.adapter.subscribe(publish);
@@ -246,18 +247,29 @@ export class CollabSession {
           await this.postUpdate(null);
           break;
         }
-        const totalBytes = this.pendingDeltaBytes.reduce((sum, entry) => sum + entry.bytes.byteLength, 0);
-        if (this.pendingDeltaBytes.length > 1 && totalBytes <= MAX_COALESCED_DELTA_BYTES) {
-          const snapshotCount = this.pendingDeltaBytes.length;
-          const head = this.pendingDeltaBytes[0];
-          const merged = this.adapter.exportUpdates(head.fromVersion);
-          if (merged.byteLength <= MAX_COALESCED_DELTA_BYTES) {
-            if (!await this.postUpdate(bytesToBase64(merged))) break;
-            if (this.pendingDeltaBytes[0] === head) this.pendingDeltaBytes.splice(0, snapshotCount);
-            continue;
+        // Coalesce consecutive unattempted small edits into a single frame before their first send,
+        // while retrying any already-attempted unacknowledged frame verbatim.
+        if (!this.pendingDeltaBytes[0].attempted && this.pendingDeltaBytes.length > 1) {
+          let totalBytes = 0;
+          let allUnattempted = true;
+          for (const entry of this.pendingDeltaBytes) {
+            if (entry.attempted) { allUnattempted = false; break; }
+            totalBytes += entry.bytes.byteLength;
+          }
+          if (allUnattempted && totalBytes <= MAX_COALESCED_DELTA_BYTES) {
+            const head = this.pendingDeltaBytes[0];
+            const merged = this.adapter.exportUpdates(head.fromVersion);
+            if (merged.byteLength <= MAX_COALESCED_DELTA_BYTES) {
+              this.pendingDeltaBytes.splice(0, this.pendingDeltaBytes.length, {
+                fromVersion: head.fromVersion,
+                bytes: merged,
+                attempted: false,
+              });
+            }
           }
         }
         const frame = this.pendingDeltaBytes[0];
+        frame.attempted = true;
         if (!await this.postUpdate(bytesToBase64(frame.bytes))) break;
         if (this.pendingDeltaBytes[0] === frame) this.pendingDeltaBytes.shift();
       } while (!this.closed && this.pendingDeltaBytes.length);
