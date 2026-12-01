@@ -51,6 +51,8 @@ const zh = {
     export: "导出",
     formatTitle: "格式面板 (⌘I)",
     format: "格式",
+    more: "更多操作",
+    viewSection: "视图与演示",
   },
   dock: {
     toolbarAria: "画布快捷操作",
@@ -479,6 +481,8 @@ const en: typeof zh = {
     export: "Export",
     formatTitle: "Format Panel (⌘I)",
     format: "Format",
+    more: "More actions",
+    viewSection: "View & Present",
   },
   dock: {
     toolbarAria: "Canvas quick actions",

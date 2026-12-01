@@ -14,7 +14,7 @@ export function NodeReview(target: Target) {
   const [open, setOpen] = useState(false);
   return <>
     <button type="button" className="lm-editor-nav-btn" title={t.review.title} onClick={() => setOpen(true)}>
-      <MessageSquare size={12}/><span className="max-sm:sr-only">{t.review.title}</span>
+      <MessageSquare size={13}/><span className="max-xl:sr-only">{t.review.title}</span>
     </button>
     {open && <ReviewDialog {...target} onClose={() => setOpen(false)}/>}
   </>;
