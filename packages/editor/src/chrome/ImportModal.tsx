@@ -5,6 +5,8 @@ import { useMindmapStore } from "../context.js";
 import { useEditorI18n } from "../i18n.js";
 import { FileDialog } from "./FileDialog.js";
 
+const MAX_XMIND_FILE_BYTES = 32 * 1024 * 1024;
+const MAX_TEXT_IMPORT_BYTES = 16 * 1024 * 1024;
 const readMarkdown = async (file: File) => importFromMarkdown(await file.text());
 const readOpml = async (file: File) => importFromOpml(await file.text());
 const readers: Record<string, (file: File) => Promise<MindmapDocument>> = {
@@ -24,8 +26,14 @@ export function ImportModal({ isDark = false, onClose }: { isDark?: boolean; onC
     const file = input.files?.[0];
     if (!file || reading) return;
     input.value = "";
-    const read = readers[file.name.slice(file.name.lastIndexOf(".")).toLowerCase()];
+    const ext = file.name.slice(file.name.lastIndexOf(".")).toLowerCase();
+    const read = readers[ext];
     if (!read) { setError(messages.unsupported); return; }
+    const limit = ext === ".xmind" ? MAX_XMIND_FILE_BYTES : MAX_TEXT_IMPORT_BYTES;
+    if (file.size > limit) {
+      setError(messages.fileTooLarge(Math.round(limit / (1024 * 1024))));
+      return;
+    }
     setError("");
     setReading(true);
     try {

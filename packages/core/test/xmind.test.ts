@@ -176,4 +176,30 @@ describe("T5 XMind import/export fidelity & validation gate", () => {
     expect(() => importFromXMind(zipSync({ "content.json": strToU8("[]") }))).toThrow(/at least one sheet/i);
     expect(() => importFromXMind(zipSync({ "content.json": strToU8("[{}]") }))).toThrow(/missing rootTopic/i);
   });
+
+  it("rejects oversized decompressed archives, excessive entries, and active SVG resources", () => {
+    // Highly compressible 17 MiB entry compresses to ~17 KiB (ZIP bomb)
+    const bombZip = zipSync({ "content.json": new Uint8Array(17 * 1024 * 1024) });
+    expect(bombZip.byteLength).toBeLessThan(128 * 1024);
+    expect(() => importFromXMind(bombZip)).toThrow(/size limit/i);
+
+    const manyEntries: Record<string, Uint8Array> = { "content.json": strToU8("[]") };
+    for (let i = 0; i < 501; i += 1) manyEntries[`resources/f-${i}.txt`] = strToU8("x");
+    expect(() => importFromXMind(zipSync(manyEntries))).toThrow(/too many entries/i);
+
+    const evilSvg = strToU8('<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"><script>alert(1)</script></svg>');
+    const content = [{ id: "sheet", title: "Workbook", rootTopic: { id: "root", title: "Bad", image: { src: "xap:resources/evil.svg" } } }];
+    expect(() => importFromXMind(zipSync({ "content.json": strToU8(JSON.stringify(content)), "resources/evil.svg": evilSvg }))).toThrow(/Unsafe XMind SVG/i);
+
+    const doc = createDocument([createSheet("s1", "S1", createTopic("r1", "Root"))]);
+    doc.assets.evil = {
+      resourceId: "evil",
+      mimeType: "image/svg+xml",
+      width: 10,
+      height: 10,
+      sha256: "0".repeat(64),
+      dataBase64: Buffer.from(evilSvg).toString("base64"),
+    };
+    expect(MindmapDocumentSchema.safeParse(doc).success).toBe(false);
+  });
 });

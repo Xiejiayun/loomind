@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { MindmapDocument, MindmapTopic } from "./document.js";
+import { decodeBase64Utf8, isSafeSvgContent } from "./svg-safety.js";
 
 const IdRegex = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/;
 const HexColorRegex = /^#[0-9A-F]{8}$/;
@@ -222,6 +223,16 @@ export const InlineAssetSchema = z.object({
   height: z.number().positive(),
   sha256: z.string(),
   dataBase64: z.string(),
+}).superRefine((asset, ctx) => {
+  if (asset.mimeType !== "image/svg+xml") return;
+  const decoded = decodeBase64Utf8(asset.dataBase64);
+  if (decoded === null || !isSafeSvgContent(decoded)) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["dataBase64"],
+      message: "SVG asset contains disallowed active or external content",
+    });
+  }
 });
 
 export const MindmapDocumentSchema: z.ZodType<MindmapDocument> = z.object({

@@ -4,6 +4,7 @@ export * from "./i18n.js";
 export * from "./model/document.js";
 export * from "./model/schema.js";
 export * from "./model/invariants.js";
+export * from "./model/svg-safety.js";
 
 export * from "./store/commands.js";
 export * from "./store/reducer.js";

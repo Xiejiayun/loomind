@@ -11,7 +11,7 @@
  *    client compatibility is unverified.
  * 4. Every imported document passes `MindmapDocumentSchema.safeParse` and `validateDocumentInvariants`.
  */
-import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
+import { strFromU8, strToU8, Unzip, UnzipInflate, UnzipPassThrough, zipSync } from "fflate";
 import {
   createDocument,
   createRichText,
@@ -470,13 +470,81 @@ function collectSheetTopicIds(sheet: { rootTopic: MindmapTopic; floatingTopics: 
   return out;
 }
 
-export function importFromXMind(zipBytes: Uint8Array): MindmapDocument {
-  let entries: Record<string, Uint8Array>;
-  try {
-    entries = unzipSync(zipBytes);
-  } catch {
+const MAX_XMIND_ZIP_BYTES = 32 * 1024 * 1024;
+const MAX_XMIND_ENTRIES = 500;
+const MAX_XMIND_ENTRY_BYTES = 16 * 1024 * 1024;
+const MAX_XMIND_UNCOMPRESSED_BYTES = 48 * 1024 * 1024;
+
+function isRelevantXMindEntry(name: string): boolean {
+  return name === "content.json" || name === "manifest.json" || name === "metadata.json" || name.startsWith("resources/");
+}
+
+function unzipXMindBounded(zipBytes: Uint8Array): Record<string, Uint8Array> {
+  if (zipBytes.byteLength < 22 || zipBytes[0] !== 0x50 || zipBytes[1] !== 0x4b) {
     throw new Error("Invalid .xmind archive: failed to unzip");
   }
+  if (zipBytes.byteLength > MAX_XMIND_ZIP_BYTES) {
+    throw new Error("Invalid .xmind archive: archive exceeds 32 MiB limit");
+  }
+  const entries: Record<string, Uint8Array> = Object.create(null);
+  let entryCount = 0;
+  let totalBytes = 0;
+  let failure: Error | null = null;
+
+  const unzipper = new Unzip((file) => {
+    if (failure) return;
+    entryCount += 1;
+    if (entryCount > MAX_XMIND_ENTRIES) {
+      failure = new Error("Invalid .xmind archive: too many entries");
+      return;
+    }
+    if (!isRelevantXMindEntry(file.name)) return;
+    if (file.originalSize !== undefined && file.originalSize > MAX_XMIND_ENTRY_BYTES) {
+      failure = new Error("Invalid .xmind archive: entry exceeds size limit");
+      return;
+    }
+    const chunks: Uint8Array[] = [];
+    let fileBytes = 0;
+    file.ondata = (err, chunk, final) => {
+      if (failure) return;
+      if (err) {
+        failure = new Error("Invalid .xmind archive: failed to unzip", { cause: err });
+        return;
+      }
+      fileBytes += chunk.byteLength;
+      totalBytes += chunk.byteLength;
+      if (fileBytes > MAX_XMIND_ENTRY_BYTES || totalBytes > MAX_XMIND_UNCOMPRESSED_BYTES) {
+        failure = new Error("Invalid .xmind archive: decompressed content exceeds size limit");
+        file.terminate();
+        return;
+      }
+      chunks.push(chunk);
+      if (final) {
+        const merged = new Uint8Array(fileBytes);
+        let offset = 0;
+        for (const part of chunks) {
+          merged.set(part, offset);
+          offset += part.byteLength;
+        }
+        entries[file.name] = merged;
+      }
+    };
+    file.start();
+  });
+  unzipper.register(UnzipPassThrough);
+  unzipper.register(UnzipInflate);
+  try {
+    unzipper.push(zipBytes, true);
+  } catch (err) {
+    if (failure) throw failure;
+    throw new Error("Invalid .xmind archive: failed to unzip", { cause: err });
+  }
+  if (failure) throw failure;
+  return entries;
+}
+
+export function importFromXMind(zipBytes: Uint8Array): MindmapDocument {
+  const entries = unzipXMindBounded(zipBytes);
   const contentEntry = entries["content.json"];
   if (!contentEntry) {
     throw new Error("Invalid .xmind archive: missing content.json");

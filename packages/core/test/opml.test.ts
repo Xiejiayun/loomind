@@ -83,4 +83,10 @@ describe("T6 OPML import multi-root preservation & validation", () => {
     expect(() => importFromOpml('<opml><body><outline text="Unclosed"></body></opml>')).toThrow(/unclosed/i);
     expect(() => importFromOpml("<opml><body></outline></body></opml>")).toThrow(/unexpected closing/i);
   });
+
+  it("replaces out-of-range or surrogate numeric XML entities instead of throwing RangeError", () => {
+    const opml = `<opml version="2.0"><body><outline text="Bad &#9999999; &#x110000; &#xD800; &#0; OK &#65;" /></body></opml>`;
+    const imported = importFromOpml(opml);
+    expect(richTextToPlainText(imported.sheets[0].rootTopic.title)).toBe("Bad \uFFFD \uFFFD \uFFFD \uFFFD OK A");
+  });
 });

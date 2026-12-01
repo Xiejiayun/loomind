@@ -44,4 +44,19 @@ describe("image-utils", () => {
     const res = await processImageFileForTopic(gifBlob, "image/gif");
     expect(res).toEqual({ ok: false, error: "UNSUPPORTED_IMAGE_MIME" });
   });
+
+  it("rejects active or external SVG uploads while allowing clean static SVGs", async () => {
+    for (const bad of [
+      '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>',
+      '<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"></svg>',
+      '<svg xmlns="http://www.w3.org/2000/svg"><foreignObject><div>x</div></foreignObject></svg>',
+      '<svg xmlns="http://www.w3.org/2000/svg"><image href="https://evil.example/a.png"/></svg>',
+    ]) {
+      const res = await processImageFileForTopic(new Blob([bad], { type: "image/svg+xml" }), "image/svg+xml");
+      expect(res).toEqual({ ok: false, error: "UNSUPPORTED_IMAGE_MIME" });
+    }
+    const clean = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 40"><rect width="80" height="40"/></svg>';
+    const ok = await processImageFileForTopic(new Blob([clean], { type: "image/svg+xml" }), "image/svg+xml");
+    expect(ok).toMatchObject({ ok: true, mimeType: "image/svg+xml", assetWidth: 80, assetHeight: 40 });
+  });
 });
