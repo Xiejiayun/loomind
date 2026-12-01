@@ -101,7 +101,7 @@ test("renders native sheet styles and clockwise branches after import, save and 
       return !!card && card.width > 0 && card.height > 0 && text.width > 0 && text.height > 0 &&
         text.left >= card.left && text.right <= card.right + 1;
     }), { message: `${sheet.title}: the title must fit inside the root topic` }).toBe(true);
-    const main = tree.locator(`[role="treeitem"][data-topic-id="${sheet.id}-0"] > div`).first();
+    const main = tree.locator(`[role="treeitem"][data-topic-id="${sheet.id}-0"] [data-topic-card]`);
     await expect(main).toHaveCSS("background-color", index ? "rgb(249, 66, 58)" : "rgba(0, 0, 0, 0)");
     await expect(main).toHaveCSS("background-image", index ? /repeating-linear-gradient/ : "none");
     const edges = canvas.locator(index ? 'svg path[fill="rgb(249, 66, 58)"]' : 'svg path[stroke="rgb(249, 66, 58)"][d*=" L "]');

@@ -344,6 +344,7 @@ const zh = {
     strike: "删除线",
     highlight: "高亮",
     unsupportedImageMime: "仅支持 PNG、JPEG、WebP 或 SVG 图片格式。",
+    deleteImage: "删除图片",
     imageTooLarge: "图片压缩后仍超过 512 KB，请裁剪或换用更小的图片。",
   },
   findReplace: {
@@ -772,6 +773,7 @@ const en: typeof zh = {
     strike: "Strikethrough",
     highlight: "Highlight",
     unsupportedImageMime: "Only PNG, JPEG, WebP, or SVG images are supported.",
+    deleteImage: "Delete Image",
     imageTooLarge: "Image still exceeds 512 KB after compression. Please use a smaller image.",
   },
   findReplace: {
