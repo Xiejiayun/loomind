@@ -105,14 +105,18 @@ export const fishboneStructurePlugin: StructureLayoutPlugin = {
           let curDistFromSpine = 24;
           for (const { topic: grand, est, m: gm } of grandSizes) {
             const centerDist = curDistFromSpine + est.height / 2;
-            const t = Math.min(0.88, centerDist / ribHeight);
+            // Reserve the text's slot before choosing its connector anchor. Aligning an
+            // underline to the slot center shifts tall nodes into the spine or a sibling.
+            const gy = spineY + (above ? -centerDist : centerDist) - gm.height / 2;
+            const probeNode = ctx.makeLayoutNode(grand, 0, gy, "left");
+            const anchorOffset = gm.height - (probeNode.underlineMode ? 1 : gm.contentHeight / 2);
+            const ry = gy + anchorOffset;
+            const t = (ry - spineY) / (tipY - spineY);
             const rx = joinX + (tipX - joinX) * t;
-            const ry = spineY + (tipY - spineY) * t;
 
-            const gx = rx - 24 - gm.width;
-            // Preview whether grand uses underlineMode so we align its underline directly onto ry
-            const probeNode = ctx.makeLayoutNode(grand, gx, ry, "left");
-            const gy = probeNode.underlineMode ? ry - gm.height + 1 : ry - gm.height / 2;
+            // Keep the entire box to the left of the slanted rib, including callouts.
+            const ribClearance = 24 + (above ? anchorOffset : gm.height - anchorOffset) / tan60;
+            const gx = rx - ribClearance - gm.width;
 
             const subBox = ctx.placeSubtree(
               grand,
