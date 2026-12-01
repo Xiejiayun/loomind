@@ -7,6 +7,7 @@ import type { WorkspaceSummary } from "./workspace-groups.js";
 export type { WorkspaceSummary } from "./workspace-groups.js";
 export interface ShareSummary { id: string; role: "editor" | "viewer"; expiresAt: string }
 export interface CreatedShare extends ShareSummary { token: string }
+export interface ShareMember { subject: string; email: string | null; role: "editor" | "viewer" }
 export interface InvitePreview { type: "workspace" | "mindmap"; id: string; name: string; role: "editor" | "viewer"; expiresAt: string }
 
 export class ApiError extends Error {
@@ -50,12 +51,20 @@ export const saveWorkspaceOrder = (owner: string, order: string[]) => request<st
   method: "PUT", headers: { "Content-Type": "application/json", [OWNER_HEADER]: owner }, body: JSON.stringify(order),
 });
 export const createWorkspace = (name: string) => send<WorkspaceSummary>("/api/workspaces", { name });
-export const moveMindmap = (workspaceId: string, mindmapId: string) => send<{ workspaceId: string }>(`/api/workspaces/${encodeURIComponent(workspaceId)}/mindmaps`, { mindmapId });
+export const deleteWorkspace = (workspaceId: string) => request<{ deleted: boolean }>(`/api/workspaces/${encodeURIComponent(workspaceId)}`, { method: "DELETE" });
+export const leaveWorkspace = (workspaceId: string) => send<{ left: boolean }>(`/api/workspaces/${encodeURIComponent(workspaceId)}/leave`, {});
+export const moveMindmap = (workspaceId: string, mindmapId: string) => send<{ workspaceId: string | null }>(`/api/workspaces/${encodeURIComponent(workspaceId)}/mindmaps`, { mindmapId });
 export const createShare = (type: "workspace" | "mindmap", resourceId: string, role: "viewer" | "editor") =>
   send<CreatedShare>("/api/shares", { type, resourceId, role });
 export const listShares = (type: "workspace" | "mindmap", resourceId: string) =>
   request<ShareSummary[]>(`/api/shares?type=${type}&resourceId=${encodeURIComponent(resourceId)}`);
 export const revokeShare = (id: string) => request<{ revoked: boolean }>(`/api/shares/${encodeURIComponent(id)}`, { method: "DELETE" });
+export const listShareMembers = (type: "workspace" | "mindmap", resourceId: string) =>
+  request<ShareMember[]>(`/api/shares/members?type=${type}&resourceId=${encodeURIComponent(resourceId)}`);
+export const updateShareMemberRole = (type: "workspace" | "mindmap", resourceId: string, subject: string, role: "viewer" | "editor") =>
+  send<{ subject: string; role: "viewer" | "editor" }>("/api/shares/members", { type, resourceId, subject, role }, "PATCH");
+export const removeShareMember = (type: "workspace" | "mindmap", resourceId: string, subject: string) =>
+  send<{ removed: boolean }>("/api/shares/members", { type, resourceId, subject }, "DELETE");
 export const publicLink = (id: string, method: "GET" | "PUT" | "DELETE") =>
   request<{ token: string | null }>(`/api/mindmaps/${encodeURIComponent(id)}/public-link`, { method });
 export const previewInvite = (token: string) => request<InvitePreview>(`/api/invites/${encodeURIComponent(token)}`);

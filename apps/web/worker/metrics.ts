@@ -4,7 +4,7 @@ const APP_SAMPLE_INTERVAL = 10;
 const fixedRoutes = new Set([
   "/api/auth/session", "/api/auth/challenge", "/api/auth/google", "/api/auth/logout",
   "/api/ai/config", "/api/ai/stream", "/api/ai/transcribe", "/api/sources/webpage",
-  "/api/mindmaps", "/api/workspaces", "/api/workspaces/order", "/api/shares",
+  "/api/mindmaps", "/api/workspaces", "/api/workspaces/order", "/api/shares", "/api/shares/members",
 ]);
 const dynamicRoutes: Array<[RegExp, string]> = [
   [/^\/api\/mindmaps\/[^/]+$/, "/api/mindmaps/:id"],
@@ -13,6 +13,8 @@ const dynamicRoutes: Array<[RegExp, string]> = [
   [/^\/api\/mindmaps\/[^/]+\/comments\/[^/]+$/, "/api/mindmaps/:id/comments/:id"],
   [/^\/api\/mindmaps\/[^/]+\/revisions\/[^/]+$/, "/api/mindmaps/:id/revisions/:revision"],
   [/^\/api\/public-maps\/[^/]+$/, "/api/public-maps/:id"],
+  [/^\/api\/workspaces\/[^/]+$/, "/api/workspaces/:id"],
+  [/^\/api\/workspaces\/[^/]+\/leave$/, "/api/workspaces/:id/leave"],
   [/^\/api\/workspaces\/[^/]+\/mindmaps$/, "/api/workspaces/:id/mindmaps"],
   [/^\/api\/workspaces\/[^/]+\/templates$/, "/api/workspaces/:id/templates"],
   [/^\/api\/workspaces\/[^/]+\/templates\/[^/]+$/, "/api/workspaces/:id/templates/:id"],

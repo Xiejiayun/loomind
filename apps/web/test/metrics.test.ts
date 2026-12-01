@@ -10,7 +10,10 @@ describe("explicit Analytics Engine metrics", () => {
   it.each([
     ["/api/invites/credential", "/api/invites/:token"],
     ["/api/invites/credential/accept", "/api/invites/:token/accept"],
+    ["/api/shares/members", "/api/shares/members"],
     ["/api/public-maps/private-id", "/api/public-maps/:id"],
+    ["/api/workspaces/private-id", "/api/workspaces/:id"],
+    ["/api/workspaces/private-id/leave", "/api/workspaces/:id/leave"],
     ["/api/workspaces/private-id/templates/template-id/copies", "/api/workspaces/:id/templates/:id/copies"],
     ["/api/mindmaps/private-id/revisions/12", "/api/mindmaps/:id/revisions/:revision"],
     ["/api/mindmaps/private-id/comments/comment-id", "/api/mindmaps/:id/comments/:id"],
