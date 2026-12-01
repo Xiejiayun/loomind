@@ -768,6 +768,58 @@ describe("T1 v2 draft isolation, CAS, causal watermark, remote-unavailable, and 
     wsOffline.close();
   });
 
+  it("continues into cloud sync after falling back from a corrupted local Loro history snapshot", async () => {
+    const owner = "alice";
+    const mapId = "55555555-5555-4555-8555-555555555555";
+    const baseDoc = documentWith("base-v1");
+    const editedDoc = documentWith("edited-with-corrupt-history");
+    await putDraftCas(owner, mapId, "old-writer", {
+      localGen: 1,
+      ackedGen: 0,
+      baseRevision: 1,
+      document: editedDoc,
+      history: { room: crypto.randomUUID(), snapshot: new Uint8Array([0xff, 0x00, 0xde, 0xad]) },
+    });
+
+    // Case 1: Cloud is still at rev 1 -> fallback recovers local JSON and syncs to rev 2 cleanly.
+    const cloudSame = createV2CloudHarness(1, baseDoc);
+    const sameStatuses: SyncState[] = [];
+    const sameErrors: string[] = [];
+    const showSame = vi.fn((_doc, history) => {
+      if (history) throw new CloudError(502, "corrupt local snapshot");
+    });
+    const wsSame = new DraftWorkspace(owner, mapId, showSame, (s) => sameStatuses.push(s), (m) => sameErrors.push(m), cloudSame.storage);
+    await wsSame.start();
+    expect(showSame).toHaveBeenCalledTimes(2);
+    expect(sameErrors).toEqual(["corrupt local snapshot"]);
+    expect(cloudSame.state.revision).toBe(2);
+    expect(cloudSame.state.document).toEqual(editedDoc);
+    expect(sameStatuses.at(-1)?.status).toBe("synced");
+    wsSame.close();
+
+    // Case 2: Cloud moved ahead to rev 2 -> fallback detects conflict instead of stalling in connecting.
+    const conflictMapId = "66666666-6666-4666-8666-666666666666";
+    await putDraftCas(owner, conflictMapId, "old-writer", {
+      localGen: 1,
+      ackedGen: 0,
+      baseRevision: 1,
+      document: editedDoc,
+      history: { room: crypto.randomUUID(), snapshot: new Uint8Array([0x01, 0x02]) },
+    });
+    const cloudAhead = createV2CloudHarness(2, documentWith("cloud-v2"));
+    const conflictStatuses: SyncState[] = [];
+    const conflictErrors: string[] = [];
+    const showConflict = vi.fn((_doc, history) => {
+      if (history) throw new CloudError(502, "corrupt local snapshot");
+    });
+    const wsConflict = new DraftWorkspace(owner, conflictMapId, showConflict, (s) => conflictStatuses.push(s), (m) => conflictErrors.push(m), cloudAhead.storage);
+    await wsConflict.start();
+    expect(conflictErrors).toEqual(["corrupt local snapshot"]);
+    expect(conflictStatuses.at(-1)?.status).toBe("conflict");
+    expect(cloudAhead.writeCloud).not.toHaveBeenCalled();
+    wsConflict.close();
+  });
+
   it("quarantines corrupt local records into v2:corrupt with raw JSON export and idempotent migration", async () => {
     const owner = "alice";
     const mapId = "55555555-5555-4555-8555-555555555555";
