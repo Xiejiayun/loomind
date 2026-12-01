@@ -33,7 +33,7 @@ describe("arranging first-level branches in visual order", () => {
         const branches = sheet.rootTopic.children.filter(child => nodes.get(child.id)?.side === side);
         expect(branches.sort((first, second) => nodes.get(first.id)!.box.y - nodes.get(second.id)!.box.y).map(child => child.id)).toEqual(arrange[side]);
         for (const child of branches) {
-          const { manualOffset, ...contents } = before.sheets[0].rootTopic.children.find(old => old.id === child.id)!;
+          const { manualOffset: _manualOffset, ...contents } = before.sheets[0].rootTopic.children.find(old => old.id === child.id)!;
           expect(child).toEqual({ ...contents, direction: side });
         }
       }

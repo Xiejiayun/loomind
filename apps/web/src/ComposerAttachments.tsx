@@ -24,10 +24,11 @@ export function useComposerAttachments(locale: Locale) {
   const messages = getWebMessages(locale).attachments;
   useEffect(() => {
     mounted.current = true;
+    const activeReaders = readers.current;
     return () => {
       mounted.current = false;
-      for (const controller of readers.current.values()) controller.abort();
-      readers.current.clear();
+      for (const controller of activeReaders.values()) controller.abort();
+      activeReaders.clear();
     };
   }, []);
   function updateRows(update: (rows: AttachmentRow[]) => AttachmentRow[]) {

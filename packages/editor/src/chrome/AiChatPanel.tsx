@@ -158,9 +158,10 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
   const activeTopic = activeTopicId ? topicMap.get(activeTopicId) : undefined;
   const activeTopicTitle = activeTopic ? richTextToPlainText(activeTopic.title) || t.a11y.untitledTopic : null;
 
+  const selectedTopicKey = selectedTopicIds.join(",");
   useEffect(() => {
     setIgnoreSelection(false);
-  }, [selectedTopicIds.join(",")]);
+  }, [selectedTopicKey]);
 
   useEffect(() => {
     if (listRef.current) {

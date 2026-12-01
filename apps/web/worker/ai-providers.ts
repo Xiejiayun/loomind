@@ -725,8 +725,8 @@ export async function runMockAiStream(
   }
 
   const targetId = req.targetTopicId;
-  let ops: unknown[] = [];
-  let message = "";
+  let ops: unknown[];
+  let message: string;
 
   switch (req.intent) {
     case "chat": {

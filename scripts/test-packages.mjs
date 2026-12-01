@@ -9,6 +9,7 @@ import { inspectArchives } from "./npm-release.mjs";
 const root = fileURLToPath(new URL("../", import.meta.url));
 const temp = realpathSync(tmpdir());
 const sandbox = mkdtempSync(join(temp, "loomind-sdk-"));
+if (dirname(realpathSync(sandbox)) !== temp) throw new Error(`Unexpected cleanup target: ${sandbox}`);
 try {
   const consumer = join(sandbox, "examples", "embedded-editor");
   const packages = join(sandbox, "dist", "packages");
@@ -32,6 +33,7 @@ try {
   const playwright = createRequire(import.meta.url).resolve("@playwright/test");
   execFileSync(process.execPath, ["check.mjs", playwright], options);
 } finally {
-  if (dirname(realpathSync(sandbox)) !== temp) throw new Error(`Unexpected cleanup target: ${sandbox}`);
-  rmSync(sandbox, { recursive: true, force: true, maxRetries: 3 });
+  if (dirname(realpathSync(sandbox)) === temp) {
+    rmSync(sandbox, { recursive: true, force: true, maxRetries: 3 });
+  }
 }

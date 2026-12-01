@@ -86,8 +86,9 @@ export function SourceAttachmentEditor({ mode, onAttach, onCancel }: {
   useEffect(() => {
     if (!isWeb) return;
     let active = true;
+    const cancelPending = () => { version.current++; };
     webpageOrigins().then((items) => { if (active) setPublishers(items); }, () => { if (active) setPublisherError(messages.webErrors.unavailable); });
-    return () => { active = false; version.current++; };
+    return () => { active = false; cancelPending(); };
   }, [isWeb, messages]);
 
   async function read() {

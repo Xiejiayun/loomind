@@ -306,7 +306,7 @@ export async function handleAi(
     const limit = getQuotaLimit(env, tier);
     const cookies: string[] = [];
 
-    let remaining = limit;
+    let remaining: number;
     try {
       if (tier === "pro") {
         const used = subject ? await readUsage(env, `sub:${subject}`, utcDayKey(), "pro") : 0;
@@ -376,7 +376,7 @@ export async function handleAi(
   const limit = getQuotaLimit(env, req.tier);
   const setCookies: string[] = [];
   const consumedBuckets: Array<{ bucketKey: string; dayKey: string; tier: WorkerAiTier }> = [];
-  let remainingAfterConsume = 0;
+  let remainingAfterConsume: number;
 
   if (req.tier === "pro") {
     const bucketKey = `sub:${subject!}`;

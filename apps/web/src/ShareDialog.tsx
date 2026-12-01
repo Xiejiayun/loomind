@@ -59,18 +59,21 @@ export function ShareDialog({ target, onClose }: { target: ShareTarget | null; o
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
+  const targetType = target?.type;
+  const targetId = target?.id;
+
   useEffect(() => {
-    if (!target) { dialog.current?.close(); return; }
+    if (!targetType || !targetId) { dialog.current?.close(); return; }
     dialog.current?.showModal();
     let active = true;
     setCreated(null);
     setError("");
     setLinks([]);
-    void listShares(target.type, target.id).then((value) => { if (active) setLinks(value); }).catch((reason) => {
+    void listShares(targetType, targetId).then((value) => { if (active) setLinks(value); }).catch((reason) => {
       if (active) setError(reason instanceof Error ? reason.message : t.shareDialog.listError);
     });
     return () => { active = false; };
-  }, [target?.type, target?.id, t.shareDialog.listError]);
+  }, [targetType, targetId, t.shareDialog.listError]);
 
   async function create() {
     if (!target || busy) return;

@@ -65,7 +65,7 @@ export function importFromMarkdown(markdown: string): MindmapDocument {
       continue;
     }
 
-    let depth = 1;
+    let depth: number;
     let text = trimmed;
     let task: MindmapTopic["task"] | undefined;
 

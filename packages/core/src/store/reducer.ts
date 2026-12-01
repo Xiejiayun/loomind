@@ -245,7 +245,7 @@ function cascadeCleanup(doc: MindmapDocument, sheet: MindmapSheet, initialRemove
     });
 
     sheet.boundaries = sheet.boundaries.filter((b) => {
-      let drop = false;
+      let drop: boolean;
       if (b.target.kind === "subtree") {
         drop = removed.has(b.target.topicId) || !findTopicLocation(sheet, b.target.topicId);
       } else {

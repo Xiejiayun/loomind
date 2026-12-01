@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { createServer } from "node:http";
@@ -15,8 +15,11 @@ const first = "The field team confirmed the launch date.";
 const second = "预算通过：A & B。";
 const bulletin = `<!doctype html><html><head><title>Field bulletin</title></head><body><nav><p>Navigation copy</p></nav><main><p>Promoted content outside the article</p><article><h1>Field bulletin</h1><p>The field team <em>confirmed</em> the launch date.</p><aside><p>Advertisement</p></aside><p>预算通过：A &amp; B。</p><p hidden>Hidden words</p><script src="/not-content.js"></script></article></main><footer><p>Footer copy</p></footer></body></html>`;
 type Publisher = { origin: string; reads: { path: string; cookie?: string; authorization?: string }[] };
-const test = base.extend<{ publisher: Publisher; cloud: ReturnType<typeof cloudPages> }>({
-  publisher: async ({}, use) => {
+const test = base.extend<
+  { publisher: Publisher; cloud: ReturnType<typeof cloudPages> },
+  { publisherServer: Publisher; cloudServer: ReturnType<typeof cloudPages> }
+>({
+  publisherServer: [async ({}, use) => {
     const reads: Publisher["reads"] = [];
     const server = createServer((request, response) => {
       const path = request.url!;
@@ -32,22 +35,31 @@ const test = base.extend<{ publisher: Publisher; cloud: ReturnType<typeof cloudP
     await new Promise<void>((ready) => server.listen(0, "127.0.0.1", ready));
     try { await use({ origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, reads }); }
     finally { await new Promise<void>((done, reject) => { server.close((error) => error ? reject(error) : done()); server.closeAllConnections(); }); }
-  },
-  cloud: async ({ publisher }, use, testInfo) => {
+  }, { scope: "worker" }],
+  cloudServer: [async ({ publisherServer }, use, workerInfo) => {
     const config = fileURLToPath(new URL("./wrangler.jsonc", import.meta.url));
-    await mkdir(testInfo.project.outputDir, { recursive: true });
-    const persistTo = await mkdtemp(join(testInfo.project.outputDir, "web-"));
-    await promisify(execFile)(process.execPath, [fileURLToPath(new URL("../node_modules/wrangler/bin/wrangler.js", import.meta.url)), "d1", "migrations", "apply", "DB", "--local", "--config", config, "--persist-to", persistTo]);
-    const socket = createSocket(); await new Promise<void>((ready) => socket.listen(0, "127.0.0.1", ready));
-    const port = (socket.address() as AddressInfo).port; await new Promise<void>((done) => socket.close(() => done()));
-    const url = new URL(`https://127.0.0.1:${port}`), secret = randomBytes(32).toString("hex");
-    // Native workerd exposes each redirect; createTestHarness's Node transport follows it before the Worker sees it.
-    const worker = await unstable_dev(fileURLToPath(new URL("../worker/auth.ts", import.meta.url)), {
-      config, ip: url.hostname, port, local: true, localProtocol: "https", inspect: false, logLevel: "error", persist: true, persistTo,
-      vars: { AUTH_ORIGIN: url.origin, SESSION_SECRET: secret, SOURCE_WEB_ORIGINS: publisher.origin },
-      experimental: { disableExperimentalWarning: true, disableDevRegistry: true, watch: false },
-    });
-    try { await use(cloudPages(url, secret)); } finally { await worker.stop(); }
+    await mkdir(workerInfo.project.outputDir, { recursive: true });
+    const persistTo = await mkdtemp(join(workerInfo.project.outputDir, "web-"));
+    try {
+      await promisify(execFile)(process.execPath, [fileURLToPath(new URL("../node_modules/wrangler/bin/wrangler.js", import.meta.url)), "d1", "migrations", "apply", "DB", "--local", "--config", config, "--persist-to", persistTo]);
+      const socket = createSocket(); await new Promise<void>((ready) => socket.listen(0, "127.0.0.1", ready));
+      const port = (socket.address() as AddressInfo).port; await new Promise<void>((done) => socket.close(() => done()));
+      const url = new URL(`https://127.0.0.1:${port}`), secret = randomBytes(32).toString("hex");
+      // Native workerd exposes each redirect; createTestHarness's Node transport follows it before the Worker sees it.
+      const worker = await unstable_dev(fileURLToPath(new URL("../worker/auth.ts", import.meta.url)), {
+        config, ip: url.hostname, port, local: true, localProtocol: "https", inspect: false, logLevel: "error", persist: true, persistTo,
+        vars: { AUTH_ORIGIN: url.origin, SESSION_SECRET: secret, SOURCE_WEB_ORIGINS: publisherServer.origin },
+        experimental: { disableExperimentalWarning: true, disableDevRegistry: true, watch: false },
+      });
+      try { await use(cloudPages(url, secret)); } finally { await worker.stop(); }
+    } finally { await rm(persistTo, { recursive: true, force: true }); }
+  }, { scope: "worker" }],
+  publisher: async ({ publisherServer }, use) => {
+    publisherServer.reads.length = 0;
+    await use(publisherServer);
+  },
+  cloud: async ({ cloudServer }, use) => {
+    await use(cloudServer);
   },
 });
 

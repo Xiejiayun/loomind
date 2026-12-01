@@ -207,7 +207,7 @@ export function parsePastedTextToTopics(
     const headingMatch = /^(\s*)(#{1,6})\s+(.+)$/.exec(expanded);
     const listMatch = /^(\s*)(?:[-*+]|\d+[.)])\s+(.+)$/.exec(expanded);
 
-    let level = 0;
+    let level: number;
     let text = trimmed;
     let task: MindmapTopic["task"] | undefined;
 
