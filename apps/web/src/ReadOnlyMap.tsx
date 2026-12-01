@@ -82,11 +82,14 @@ export function ReadOnlyMap({ id, access, theme, navigation, chatPersistence, li
     <p role="alert">{t.editorWorkspace.mapUnavailable}</p><AppLink href={owner ? "/app" : "/"} className="lm-primary-button">{owner ? t.notFound.backToWorkspace : t.login.backHome}</AppLink></div>;
   if (!view) return <div className="lm-loading" role="status">{status === "retrying" ? t.editorWorkspace.retrying : t.editorWorkspace.loadingShared}</div>;
   return <div className="lm-editor-host lm-viewer-editor">
-    {(status === "retrying" || listError) && <div className="lm-editor-error" role="status">{status === "retrying" ? t.editorWorkspace.retrying : listError}</div>}
-    <span className="lm-readonly-badge max-md:sr-only">{t.editorWorkspace.readonlyBanner}</span>
+    {(status === "retrying" || listError) && (
+      <div className="lm-editor-alerts">
+        <div className="lm-editor-error" role="status">{status === "retrying" ? t.editorWorkspace.retrying : listError}</div>
+      </div>
+    )}
     <MindmapEditor adapter={view.adapter} chromeTheme={theme} readOnly chatPersistence={chatPersistence}
       accountControl={<div className="lm-editor-navigation">{navigation ? navigation(view.title) : <><Brand to="/" compact/><span className="lm-editor-map-title" title={view.title}>{view.title}</span></>}
-        <span className="lm-editor-viewer-label">{t.common.readOnly}</span></div>}/>
+        <span className="lm-editor-viewer-label" title={t.editorWorkspace.readonlyBanner}>{t.common.readOnly}</span></div>}/>
     {children}
   </div>;
 }

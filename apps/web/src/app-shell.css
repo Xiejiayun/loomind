@@ -1,17 +1,20 @@
-.lm-theme {
-  min-height: 100dvh;
-  background: var(--lm-bg-app);
+.lm-theme, .lm-portal-scope {
   color: var(--lm-text-primary);
   font-family: Inter, -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", sans-serif;
   font-size: 13px;
   -webkit-font-smoothing: antialiased;
 }
-.lm-theme * { box-sizing: border-box; }
-.lm-theme button, .lm-theme input, .lm-theme select, .lm-theme textarea { font: inherit; }
-.lm-theme button { cursor: pointer; }
-.lm-theme button:disabled { cursor: not-allowed; opacity: .45; }
-.lm-theme :focus-visible { outline: 2px solid var(--lm-accent); outline-offset: 2px; }
-.lm-theme .outline-none:focus-visible { outline: none; }
+.lm-theme {
+  min-height: 100dvh;
+  background: var(--lm-bg-app);
+}
+.lm-theme *, .lm-portal-scope * { box-sizing: border-box; }
+.lm-theme button, .lm-theme input, .lm-theme select, .lm-theme textarea,
+.lm-portal-scope button, .lm-portal-scope input, .lm-portal-scope select, .lm-portal-scope textarea { font: inherit; }
+.lm-theme button, .lm-portal-scope button { cursor: pointer; }
+.lm-theme button:disabled, .lm-portal-scope button:disabled { cursor: not-allowed; opacity: .45; }
+.lm-theme :focus-visible, .lm-portal-scope :focus-visible { outline: 2px solid var(--lm-accent); outline-offset: 2px; }
+.lm-theme .outline-none:focus-visible, .lm-portal-scope .outline-none:focus-visible { outline: none; }
 .lm-theme a { color: inherit; text-decoration: none; }
 .lm-theme h1, .lm-theme h2, .lm-theme h3, .lm-theme p { margin-top: 0; }
 .lm-sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }
@@ -2504,16 +2507,17 @@
 .lm-sync-dot.is-ok { background: var(--lm-status-ok); }
 .lm-sync-dot.is-warn { background: var(--lm-status-warn); }
 
+.lm-editor-alerts {
+  position: absolute; bottom: 42px; left: 16px; z-index: 70;
+  display: flex; flex-direction: column; gap: 8px;
+  max-width: min(420px, calc(100vw - 32px));
+  pointer-events: none;
+}
 .lm-editor-error {
-  position: absolute; bottom: 42px; left: 16px; z-index: 70; max-width: 420px;
+  pointer-events: auto;
   padding: 9px 12px; border: 1px solid rgba(229, 72, 77, .45); border-radius: var(--lm-radius-md);
   background: var(--lm-bg-surface); color: var(--lm-status-danger); font-size: 12px;
   box-shadow: 0 10px 30px rgba(0, 0, 0, .25);
-}
-.lm-readonly-badge {
-  position: absolute; top: 52px; right: 16px; z-index: 70;
-  padding: 4px 8px; border: 1px solid var(--lm-border-strong); border-radius: var(--lm-radius-sm);
-  background: var(--lm-bg-surface); color: var(--lm-text-secondary); font-size: 11px;
 }
 .lm-editor-host .editor-start-hint {
   display: none;

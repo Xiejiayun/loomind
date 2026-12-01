@@ -21,8 +21,9 @@ export const ShortcutsHelp: React.FC<{ isDark: boolean }> = ({ isDark }) => {
           side="top"
           align="start"
           sideOffset={8}
+          collisionPadding={12}
           data-editor-theme={isDark ? "dark" : "light"}
-          className="lm-editor-theme z-50 w-64 rounded-[10px] border border-[var(--lm-border-strong)] bg-[var(--lm-bg-surface)] p-3.5 text-xs text-[var(--lm-text-primary)] shadow-2xl"
+          className="lm-editor-theme z-50 max-h-[min(var(--radix-popover-content-available-height,calc(100dvh-24px)),calc(100dvh-24px))] w-64 overflow-y-auto rounded-[10px] border border-[var(--lm-border-strong)] bg-[var(--lm-bg-surface)] p-3.5 text-xs text-[var(--lm-text-primary)] shadow-2xl"
         >
           <div className="mb-2.5 text-[12px] font-semibold">{t.shortcuts.heading}</div>
           <div className="space-y-1.5">

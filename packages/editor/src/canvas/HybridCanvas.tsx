@@ -1190,37 +1190,37 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
 
       {/* Drill Down Breadcrumb (F6) */}
       {drillRootId && (
-        <div className="absolute left-4 top-3 z-30 flex items-center gap-2 rounded-full border border-slate-200 bg-white/95 px-3 py-1.5 text-xs font-medium text-slate-700 shadow-md backdrop-blur">
+        <div className="absolute left-4 top-3 z-30 flex items-center gap-2 rounded-full border border-[var(--lm-border-strong)] bg-[var(--lm-bg-surface)]/95 px-3 py-1.5 text-xs font-medium text-[var(--lm-text-primary)] shadow-md backdrop-blur">
           <button
             type="button"
             onClick={() => setDrillRootId(null)}
-            className="flex items-center gap-1 text-blue-600 hover:underline"
+            className="flex items-center gap-1 text-[var(--lm-accent-text)] hover:underline"
           >
             <ArrowLeft className="h-3.5 w-3.5" />
             {t.canvas.backToFullMap}
           </button>
-          <span className="text-slate-400">/</span>
+          <span className="text-[var(--lm-text-muted)]">/</span>
           <span>
             {topicMap.get(drillRootId) ? richTextToPlainText(topicMap.get(drillRootId)!.title) : t.canvas.drilledFallback}
           </span>
         </div>
       )}
 
-      {/* Multi-selection Floating Action Bar */}
+      {/* Multi-selection Floating Action Bar (replaces CanvasDock while >1 topics selected) */}
       {!readOnly && selectedTopicIds.length > 1 && (
-        <div className="absolute bottom-6 left-1/2 z-30 flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-slate-200 bg-white/95 px-3 py-1.5 text-xs font-medium text-slate-700 shadow-lg backdrop-blur">
-          <span className="px-1 text-slate-400">{t.canvas.selectedCount(selectedTopicIds.length)}</span>
+        <div className="pointer-events-auto absolute bottom-3 left-1/2 z-30 flex max-w-[calc(100%-32px)] -translate-x-1/2 items-center gap-1 overflow-x-auto whitespace-nowrap rounded-[9px] border border-[var(--lm-border-strong)] bg-[var(--lm-bg-surface)]/95 px-2.5 py-1.5 text-xs font-medium text-[var(--lm-text-primary)] shadow-2xl backdrop-blur-md max-sm:bottom-2">
+          <span className="px-1 text-[var(--lm-text-muted)]">{t.canvas.selectedCount(selectedTopicIds.length)}</span>
           <button
             type="button"
             onClick={addBoundaryForSelection}
-            className="flex items-center gap-1 rounded-full px-2.5 py-1 hover:bg-slate-100"
+            className="flex items-center gap-1 rounded-[6px] px-2 py-1 text-[var(--lm-text-secondary)] transition hover:bg-[var(--lm-bg-hover)] hover:text-[var(--lm-text-primary)]"
           >
             <SquareDashedBottom className="h-3.5 w-3.5" /> {t.canvas.addBoundary}
           </button>
           <button
             type="button"
             onClick={addSummaryForSelection}
-            className="flex items-center gap-1 rounded-full px-2.5 py-1 hover:bg-slate-100"
+            className="flex items-center gap-1 rounded-[6px] px-2 py-1 text-[var(--lm-text-secondary)] transition hover:bg-[var(--lm-bg-hover)] hover:text-[var(--lm-text-primary)]"
           >
             <BoxSelect className="h-3.5 w-3.5" /> {t.canvas.addSummary}
           </button>
@@ -1234,7 +1234,7 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
                 style: { fillColor: "#EFF6FFFF", strokeColor: "#3B82F6FF", strokeWidth: 1.5 },
               })
             }
-            className="flex items-center gap-1 rounded-full px-2.5 py-1 hover:bg-slate-100"
+            className="flex items-center gap-1 rounded-[6px] px-2 py-1 text-[var(--lm-text-secondary)] transition hover:bg-[var(--lm-bg-hover)] hover:text-[var(--lm-text-primary)]"
           >
             <Palette className="h-3.5 w-3.5" /> {t.canvas.recolor}
           </button>
@@ -1242,7 +1242,7 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
             <button
               type="button"
               onClick={onOpenAi}
-              className="flex items-center gap-1 rounded-full bg-violet-50 px-2.5 py-1 text-violet-700 hover:bg-violet-100"
+              className="flex items-center gap-1 rounded-[6px] bg-[var(--lm-accent-soft)] px-2 py-1 text-[var(--lm-accent-text)] transition hover:bg-[var(--lm-bg-hover)]"
             >
               <Sparkles className="h-3.5 w-3.5" /> {t.aiChat.title}
             </button>

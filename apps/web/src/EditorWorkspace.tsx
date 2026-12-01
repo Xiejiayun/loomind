@@ -192,8 +192,12 @@ function EditableEditor({ map, owner, session, changeSession, theme, initialAiPr
   if (!initial || !editorAdapter) return <div className="lm-loading">{t.common.openingMap}</div>;
 
   return <div className="lm-editor-host">
-    {!loroReady.ctor && <div className="lm-editor-error" role="status">{t.editorWorkspace.liveUnavailable}</div>}
-    {(localError || listError) && <div className="lm-editor-error" role="alert">{localError || listError}</div>}
+    {(!loroReady.ctor || localError || listError) && (
+      <div className="lm-editor-alerts">
+        {!loroReady.ctor && <div className="lm-editor-error" role="status">{t.editorWorkspace.liveUnavailable}</div>}
+        {(localError || listError) && <div className="lm-editor-error" role="alert">{localError || listError}</div>}
+      </div>
+    )}
     <MindmapEditor
       key={initial.key}
       adapter={editorAdapter}
