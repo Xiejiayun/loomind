@@ -49,6 +49,87 @@ function estimateStringWidth(text: string, fontSize: number, fontWeight: number)
   return w * weightFactor;
 }
 
+const WRAP_TOKEN_RE =
+  /[\u3000-\u303F\u3040-\u30FF\u3400-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF\uFF00-\uFFEF]|\s+|[^\s\u3000-\u303F\u3040-\u30FF\u3400-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF\uFF00-\uFFEF/-]+[/-]?|[/-]/g;
+
+/**
+ * Wraps plain text into lines matching CSS `whitespace-pre-wrap break-words`:
+ * keeps Latin words intact across line breaks, wraps CJK per character, and
+ * falls back to mid-word breaking only when a single token exceeds `maxWidth`.
+ */
+export function wrapTextLines(
+  text: string,
+  maxWidth: number,
+  measureWidth: (s: string) => number,
+): string[] {
+  const rawLines = (text || " ").split("\n");
+  const lines: string[] = [];
+  const maxW = Math.max(40, maxWidth);
+
+  for (const raw of rawLines) {
+    if (raw.length === 0) {
+      lines.push("");
+      continue;
+    }
+    if (!Number.isFinite(maxW) || measureWidth(raw) <= maxW) {
+      lines.push(raw);
+      continue;
+    }
+
+    const tokens = raw.match(WRAP_TOKEN_RE) ?? [raw];
+    let current = "";
+    for (const token of tokens) {
+      const isSpace = /^\s+$/.test(token);
+      if (current.length === 0) {
+        if (measureWidth(token) <= maxW) {
+          current = token;
+        } else {
+          // Single token wider than maxW: break mid-word like CSS `break-words`.
+          let chunk = "";
+          for (const ch of token) {
+            const next = chunk + ch;
+            if (chunk.length > 0 && measureWidth(next) > maxW) {
+              lines.push(chunk);
+              chunk = ch;
+            } else {
+              chunk = next;
+            }
+          }
+          current = chunk;
+        }
+        continue;
+      }
+
+      if (measureWidth(current + token) <= maxW) {
+        current += token;
+      } else {
+        const committed = current.trimEnd();
+        lines.push(committed.length > 0 ? committed : current);
+        if (isSpace) {
+          current = "";
+        } else if (measureWidth(token) <= maxW) {
+          current = token;
+        } else {
+          let chunk = "";
+          for (const ch of token) {
+            const next = chunk + ch;
+            if (chunk.length > 0 && measureWidth(next) > maxW) {
+              lines.push(chunk);
+              chunk = ch;
+            } else {
+              chunk = next;
+            }
+          }
+          current = chunk;
+        }
+      }
+    }
+    if (current.length > 0) lines.push(current);
+  }
+
+  return lines.length > 0 ? lines : [" "];
+}
+
 export class HeadlessTextMeasurer implements TextMeasurer {
   measureRichText(
     doc: RichTextDoc,
@@ -61,36 +142,10 @@ export class HeadlessTextMeasurer implements TextMeasurer {
     text: string,
     opts: { fontSize: number; fontWeight: number; maxWidth: number },
   ): MeasuredText {
-    const rawLines = (text || " ").split("\n");
-    const lines: string[] = [];
     const maxW = Math.max(40, opts.maxWidth);
-
-    for (const raw of rawLines) {
-      if (raw.length === 0) {
-        lines.push("");
-        continue;
-      }
-      let current = "";
-      let currentW = 0;
-      for (const ch of raw) {
-        const chW = estimateStringWidth(ch, opts.fontSize, opts.fontWeight);
-        if (current.length > 0 && currentW + chW > maxW) {
-          lines.push(current);
-          current = ch;
-          currentW = chW;
-        } else {
-          current += ch;
-          currentW += chW;
-        }
-      }
-      if (current.length > 0) lines.push(current);
-    }
-
-    const finalLines = lines.length > 0 ? lines : [" "];
-    const width = Math.min(
-      maxW,
-      Math.max(24, ...finalLines.map((l) => estimateStringWidth(l, opts.fontSize, opts.fontWeight))),
-    );
+    const measure = (s: string) => estimateStringWidth(s, opts.fontSize, opts.fontWeight);
+    const finalLines = wrapTextLines(text, maxW, measure);
+    const width = Math.min(maxW, Math.max(24, ...finalLines.map(measure)));
     const lineHeight = Math.round(opts.fontSize * 1.4);
     const height = Math.max(lineHeight, finalLines.length * lineHeight);
     return { width: Math.ceil(width), height: Math.ceil(height), lines: finalLines };

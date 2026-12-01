@@ -62,11 +62,30 @@ export function measureTopicBox(
     bodyHeight += imgH + 8;
   }
 
-  // Labels row
+  // Labels row(s) — simulate flex-wrap row packing so multi-label topics never overflow vertically
   if (topic.labels && topic.labels.length > 0) {
-    const labelsW = topic.labels.reduce((acc, l) => acc + l.length * 8 + 16, 0) + (topic.labels.length - 1) * 4;
-    bodyWidth = Math.max(bodyWidth, Math.min(labelsW, maxTextWidth + 40));
-    bodyHeight += 22;
+    const maxLabelLineW = Math.max(120, maxTextWidth + 40);
+    let labelRows = 1;
+    let curRowW = 0;
+    let maxRowW = 0;
+    for (const label of topic.labels) {
+      const measured = measurer.measurePlainText(label, {
+        fontSize: 10,
+        fontWeight: 500,
+        maxWidth: maxLabelLineW,
+      });
+      const pillW = Math.min(maxLabelLineW, measured.width + 12);
+      if (curRowW > 0 && curRowW + 4 + pillW > maxLabelLineW) {
+        maxRowW = Math.max(maxRowW, curRowW);
+        labelRows += 1;
+        curRowW = pillW;
+      } else {
+        curRowW = curRowW === 0 ? pillW : curRowW + 4 + pillW;
+      }
+    }
+    maxRowW = Math.max(maxRowW, curRowW);
+    bodyWidth = Math.max(bodyWidth, maxRowW);
+    bodyHeight += labelRows * 20 + (labelRows - 1) * 4 + 4;
   }
 
   // Subtitle
@@ -80,11 +99,15 @@ export function measureTopicBox(
     bodyHeight += sub.height + 4;
   }
 
-  // Equation
+  // Equation — scale height for fractions, tall operators, and multiline environments
   if (topic.equation?.latex) {
-    const eqW = Math.min(260, Math.max(48, topic.equation.latex.length * 8.5 + 16));
+    const latex = topic.equation.latex;
+    const eqW = Math.min(320, Math.max(48, latex.length * 8.5 + 16));
+    const hasTallOp = /\\(?:d?frac|sum|int|prod|lim|binom|begin\{)/i.test(latex);
+    const extraBreaks = (latex.match(/\\\\/g) ?? []).length;
+    const eqH = Math.min(180, 30 + (hasTallOp ? 18 : 0) + extraBreaks * 24);
     bodyWidth = Math.max(bodyWidth, eqW);
-    bodyHeight += 28;
+    bodyHeight += eqH;
   }
 
   const strokeW = topic.style?.strokeWidth ?? token.strokeWidth;

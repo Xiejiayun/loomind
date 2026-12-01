@@ -1,4 +1,11 @@
-import { richTextToPlainText, type MeasuredText, type RichTextDoc, type TextMeasureOptions, type TextMeasurer } from "@loomind/core";
+import {
+  richTextToPlainText,
+  wrapTextLines,
+  type MeasuredText,
+  type RichTextDoc,
+  type TextMeasureOptions,
+  type TextMeasurer,
+} from "@loomind/core";
 
 export class DomTextMeasurer implements TextMeasurer {
   private ctx: CanvasRenderingContext2D | null = null;
@@ -30,8 +37,6 @@ export class DomTextMeasurer implements TextMeasurer {
     text: string,
     opts: TextMeasureOptions,
   ): MeasuredText {
-    const rawLines = (text || " ").split("\n");
-    const lines: string[] = [];
     const maxW = Math.max(40, opts.maxWidth);
 
     if (this.ctx) {
@@ -43,29 +48,7 @@ export class DomTextMeasurer implements TextMeasurer {
       return s.length * opts.fontSize * 0.78;
     };
 
-    for (const raw of rawLines) {
-      if (raw.length === 0) {
-        lines.push("");
-        continue;
-      }
-      if (measureStr(raw) <= maxW) {
-        lines.push(raw);
-        continue;
-      }
-      let cur = "";
-      for (const ch of raw) {
-        const next = cur + ch;
-        if (cur.length > 0 && measureStr(next) > maxW) {
-          lines.push(cur);
-          cur = ch;
-        } else {
-          cur = next;
-        }
-      }
-      if (cur.length > 0) lines.push(cur);
-    }
-
-    const finalLines = lines.length > 0 ? lines : [" "];
+    const finalLines = wrapTextLines(text, maxW, measureStr);
     const width = Math.min(maxW, Math.max(24, ...finalLines.map(measureStr)));
     const lineHeight = Math.round(opts.fontSize * 1.42);
     const height = Math.max(lineHeight, finalLines.length * lineHeight);
