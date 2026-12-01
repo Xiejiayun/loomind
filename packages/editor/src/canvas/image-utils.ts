@@ -1,4 +1,4 @@
-import { isAllowedImageMimeType, type InlineAsset } from "@loomind/core";
+import { isAllowedImageMimeType, isSafeSvgContent, type InlineAsset } from "@loomind/core";
 
 export const MAX_DISPLAY_WIDTH = 220;
 export const MAX_DISPLAY_HEIGHT = 140;
@@ -127,24 +127,33 @@ export async function processImageFileForTopic(file: Blob, rawMimeType?: string)
     return { ok: false, error: "UNSUPPORTED_IMAGE_MIME" };
   }
 
-  let dataUrl: string;
-  try {
-    dataUrl = await readBlobAsDataUrl(file);
-  } catch {
-    return { ok: false, error: "IMAGE_DECODE_FAILED" };
-  }
-
-  const origBase64 = dataUrl.split(",")[1];
-  if (!origBase64) return { ok: false, error: "IMAGE_DECODE_FAILED" };
-
   if (mimeType === "image/svg+xml") {
-    if (estimateBase64ByteLength(origBase64) > MAX_ENCODED_IMAGE_BYTES) {
+    let rawBytes: Uint8Array;
+    try {
+      rawBytes = new Uint8Array(await file.arrayBuffer());
+    } catch {
+      return { ok: false, error: "IMAGE_DECODE_FAILED" };
+    }
+    if (rawBytes.byteLength > MAX_ENCODED_IMAGE_BYTES) {
       return { ok: false, error: "IMAGE_TOO_LARGE" };
     }
-    const svgText = await file.text().catch(() => "");
+    let svgText: string;
+    try {
+      svgText = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(rawBytes);
+    } catch {
+      return { ok: false, error: "IMAGE_DECODE_FAILED" };
+    }
+    if (!isSafeSvgContent(svgText)) {
+      return { ok: false, error: "UNSUPPORTED_IMAGE_MIME" };
+    }
     const natural = parseSvgDimensions(svgText);
     const display = fitDimensionsPreservingAspect(natural.width, natural.height, MAX_DISPLAY_WIDTH, MAX_DISPLAY_HEIGHT);
-    const sha256 = await computeSha256Hex(base64ToBytes(origBase64));
+    const chunks: string[] = [];
+    for (let offset = 0; offset < rawBytes.byteLength; offset += 8192) {
+      chunks.push(String.fromCharCode(...rawBytes.subarray(offset, offset + 8192)));
+    }
+    const origBase64 = btoa(chunks.join(""));
+    const sha256 = await computeSha256Hex(rawBytes);
     return {
       ok: true,
       displayWidth: display.width,
@@ -156,6 +165,16 @@ export async function processImageFileForTopic(file: Blob, rawMimeType?: string)
       sha256,
     };
   }
+
+  let dataUrl: string;
+  try {
+    dataUrl = await readBlobAsDataUrl(file);
+  } catch {
+    return { ok: false, error: "IMAGE_DECODE_FAILED" };
+  }
+
+  const origBase64 = dataUrl.split(",")[1];
+  if (!origBase64) return { ok: false, error: "IMAGE_DECODE_FAILED" };
 
   let img: HTMLImageElement;
   try {

@@ -3,6 +3,7 @@ import { bytesToHex } from "@noble/hashes/utils.js";
 import { strFromU8, strToU8 } from "fflate";
 import { createRichText, richTextToPlainText, type InlineAsset, type MindmapTopic, type RichTextDoc, type RichTextMark } from "../model/document.js";
 import { canonicalJson, RichTextDocSchema } from "../model/schema.js";
+import { isSafeSvgContent } from "../model/svg-safety.js";
 
 type TitleRun = { text: string; "fo:font-weight"?: string; "fo:font-style"?: string };
 export type XMindImage = { src: string; width?: number; height?: number; isMathJaxImage?: boolean };
@@ -76,6 +77,12 @@ export function imageReader(entries: Record<string, Uint8Array>) {
     if (!payload) {
       const bytes = entries[path];
       if (!bytes?.length) throw new Error(`Missing XMind image: ${path}`);
+      if (mimeType === "image/svg+xml") {
+        let svgText: string;
+        try { svgText = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(bytes); }
+        catch { throw new Error(`Invalid XMind SVG image: ${path}`); }
+        if (!isSafeSvgContent(svgText)) throw new Error(`Unsafe XMind SVG image: ${path}`);
+      }
       payload = { mimeType, sha256: bytesToHex(sha256(bytes)), dataBase64: btoa(strFromU8(bytes, true)) };
       payloads.set(path, payload);
     }
