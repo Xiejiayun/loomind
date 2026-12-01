@@ -136,8 +136,10 @@ function WorkspaceBranch({ group, current, open, mapId, onToggle, onNavigate, on
         className={`lm-space-map-item ${map.id === mapId ? "is-active" : ""}`} aria-current={map.id === mapId ? "page" : undefined}>
         <GitBranch size={12} className="lm-space-map-icon" aria-hidden="true"/><span>{map.title}</span>
       </AppLink>)}
-      {maps.length > MAP_LIMIT && <AppLink className="lm-space-map-more" href={spacePath(id)} onClick={onNavigate}>{t.workspace.viewAllInSpace(maps.length)}</AppLink>}
       {!count && <div className="lm-space-maps-empty">{t.workspace.emptySpaceMaps}</div>}
+      <AppLink className="lm-space-map-more" href={spacePath(id)} onClick={onNavigate}>
+        {maps.length > MAP_LIMIT ? t.workspace.viewAllInSpace(maps.length) : t.workspace.openSpaceList}
+      </AppLink>
     </div>}
   </div>;
 }

@@ -4,6 +4,7 @@ import {
   Command,
   FilePlus2,
   FolderOpen,
+  LayoutTemplate,
   LogOut,
   Menu,
   Mic,
@@ -298,6 +299,10 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
         <AppLink href="/app" className={`lm-nav-item ${route.pathname === "/app" ? "is-active" : ""}`} onClick={() => setMobileOpen(false)}>
           <SquarePen size={14}/><span>{t.workspace.navHome}</span><kbd>N</kbd>
         </AppLink>
+        <AppLink href={activeWorkspaceId ? `/app/create?workspace=${encodeURIComponent(activeWorkspaceId)}` : "/app/create"}
+          className={`lm-nav-item ${isCreate ? "is-active" : ""}`} onClick={() => setMobileOpen(false)}>
+          <LayoutTemplate size={14}/><span>{t.workspace.navTemplates}</span>
+        </AppLink>
       </nav>
 
       <div className="lm-sidebar-scroll">
@@ -569,6 +574,9 @@ function HomeComposerView({ owner, theme, activeWorkspaceId, workspaces, recentM
               <AttachmentButton disabled={busy || Boolean(sourceMode)} onFiles={addFiles} onSource={setSourceMode}/>
               <button type="button" className="lm-attachment-icon lm-attach-trigger" disabled={busy || voice.active || Boolean(sourceMode)}
                 aria-label={t.voice.start} title={t.voice.start} onClick={() => void voice.start()}><Mic size={16}/></button>
+              <AppLink href={workspaceId ? `/app/create?workspace=${encodeURIComponent(workspaceId)}` : "/app/create"} className="lm-chip-select">
+                <LayoutTemplate size={12}/><span>{t.workspace.navTemplates}</span>
+              </AppLink>
               {writable.length > 0 && (
                 <label className="lm-chip-select" title={t.home.spaceTitle}>
                   <FolderOpen size={12}/>
