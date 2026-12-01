@@ -32,6 +32,7 @@ import { computePanToRevealNode, findNextTopicByArrow, type ArrowDirection } fro
 import { positionDrop, resolveDropTarget, type DropTargetResolution } from "./drop-target.js";
 import { processImageFileForTopic } from "./image-utils.js";
 import { NodeLayer } from "./NodeLayer.js";
+import { applyRelationshipControlPreview, type RelationshipControlPreview } from "./relationship-preview.js";
 import { SvgLayer } from "./SvgLayer.js";
 import {
   applyWheelGesture,
@@ -91,7 +92,13 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
   const [initialEditChar, setInitialEditChar] = useState<string | undefined>(undefined);
   const [dragState, setDragState] = useState<(BranchDragOffset & DropTargetResolution) | null>(null);
   const cancelDragRef = useRef<(() => void) | null>(null);
+  const cancelPointerOpRef = useRef<(() => void) | null>(null);
+  const [relControlPreview, setRelControlPreview] = useState<RelationshipControlPreview | null>(null);
   const renderLayout = useMemo(() => dragState ? getDragLayout(dragState) : layout, [dragState, getDragLayout, layout]);
+  const svgLayout = useMemo(
+    () => applyRelationshipControlPreview(renderLayout, relControlPreview),
+    [renderLayout, relControlPreview],
+  );
   const [widthPreview, setWidthPreview] = useState<{ topicId: string; width: number } | null>(null);
   const [marquee, setMarquee] = useState<MarqueeState | null>(null);
   const centeredSheetRef = useRef<string | null>(null);
@@ -142,7 +149,10 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
   const topicMap = useMemo(() => collectAllTopics(sheet), [sheet]);
   const sceneRef = useRef({ sheet, layout });
   sceneRef.current = { sheet, layout };
-  useEffect(() => () => cancelDragRef.current?.(), [sheet.id, drillRootId, readOnly]);
+  useEffect(() => () => {
+    cancelDragRef.current?.();
+    cancelPointerOpRef.current?.();
+  }, [sheet.id, drillRootId, readOnly]);
   const selectedSet = useMemo(() => new Set(selectedTopicIds), [selectedTopicIds]);
   const deletedSet = useMemo(() => new Set(doc.deletedIds), [doc.deletedIds]);
   const theme = useMemo(() => ({ ...doc.theme, ...sheet.theme }), [doc.theme, sheet.theme]);
@@ -471,104 +481,183 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
       if (readOnly) return;
       const node = layout.nodes.get(topicId);
       if (!node) return;
+      cancelPointerOpRef.current?.();
+      const activePointerId = e.pointerId;
       const startX = e.clientX;
       const startW = node.contentBox.width;
       let latestW = startW;
+      let frame = 0;
       setInteractingDom(true);
 
-      const onMove = (ev: PointerEvent) => {
-        latestW = Math.max(80, Math.min(640, startW + (ev.clientX - startX) / cameraRef.current.scale));
-        setWidthPreview({ topicId, width: latestW });
-      };
-      const onUp = () => {
-        setInteractingDom(false);
-        setWidthPreview(null);
+      const cleanup = () => {
+        if (cancelPointerOpRef.current === cancel) cancelPointerOpRef.current = null;
+        cancelAnimationFrame(frame);
         window.removeEventListener("pointermove", onMove);
         window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("pointercancel", onCancel);
+      };
+      const cancel = () => {
+        cleanup();
+        setInteractingDom(false);
+        setWidthPreview(null);
+      };
+      const onCancel = (ev: PointerEvent) => {
+        if (ev.pointerId === activePointerId) cancel();
+      };
+      const onMove = (ev: PointerEvent) => {
+        if (ev.pointerId !== activePointerId) return;
+        latestW = Math.max(80, Math.min(640, startW + (ev.clientX - startX) / cameraRef.current.scale));
+        if (!frame) {
+          frame = requestAnimationFrame(() => {
+            frame = 0;
+            setWidthPreview({ topicId, width: latestW });
+          });
+        }
+      };
+      const onUp = (ev: PointerEvent) => {
+        if (ev.pointerId !== activePointerId) return;
+        cleanup();
+        setInteractingDom(false);
+        setWidthPreview(null);
         if (Math.abs(latestW - startW) >= 1) {
           dispatch({ type: "topic/setCustomWidth", sheetId: sheet.id, topicId, width: latestW });
         }
       };
+      cancelPointerOpRef.current = cancel;
       window.addEventListener("pointermove", onMove);
       window.addEventListener("pointerup", onUp);
+      window.addEventListener("pointercancel", onCancel);
     },
     [readOnly, layout.nodes, dispatch, sheet.id, setInteractingDom],
   );
 
-  // Relationship control handle drag
+  // Relationship control handle drag (live SVG preview; commits once on pointerup)
   const handleStartDragControl = useCallback(
     (relId: string, handle: "c1" | "c2", e: React.PointerEvent<SVGCircleElement>) => {
+      if (readOnly) return;
       const rel = sheet.relationships.find((r) => r.id === relId);
       const layoutRel = layout.relationships.find((r) => r.id === relId);
       if (!rel || !layoutRel) return;
+      cancelPointerOpRef.current?.();
+      const activePointerId = e.pointerId;
       setInteractingDom(true);
       const startX = e.clientX;
       const startY = e.clientY;
-      const baseOff =
-        handle === "c1"
-          ? rel.control1Offset ?? {
-              dx: layoutRel.c1.x - (layoutRel.p0.x + (layoutRel.p3.x - layoutRel.p0.x) * 0.33),
-              dy: layoutRel.c1.y - (layoutRel.p0.y + (layoutRel.p3.y - layoutRel.p0.y) * 0.33),
-            }
-          : rel.control2Offset ?? {
-              dx: layoutRel.c2.x - (layoutRel.p0.x + (layoutRel.p3.x - layoutRel.p0.x) * 0.67),
-              dy: layoutRel.c2.y - (layoutRel.p0.y + (layoutRel.p3.y - layoutRel.p0.y) * 0.67),
-            };
+      const baseC1 = rel.control1Offset ?? {
+        dx: layoutRel.c1.x - (layoutRel.p0.x + (layoutRel.p3.x - layoutRel.p0.x) * 0.33),
+        dy: layoutRel.c1.y - (layoutRel.p0.y + (layoutRel.p3.y - layoutRel.p0.y) * 0.33),
+      };
+      const baseC2 = rel.control2Offset ?? {
+        dx: layoutRel.c2.x - (layoutRel.p0.x + (layoutRel.p3.x - layoutRel.p0.x) * 0.67),
+        dy: layoutRel.c2.y - (layoutRel.p0.y + (layoutRel.p3.y - layoutRel.p0.y) * 0.67),
+      };
+      const baseOff = handle === "c1" ? baseC1 : baseC2;
+      let latestOffset = { ...baseOff };
+      let moved = false;
+      let frame = 0;
 
+      const cleanup = () => {
+        if (cancelPointerOpRef.current === cancel) cancelPointerOpRef.current = null;
+        cancelAnimationFrame(frame);
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("pointercancel", onCancel);
+      };
+      const cancel = () => {
+        cleanup();
+        setInteractingDom(false);
+        setRelControlPreview(null);
+      };
+      const onCancel = (ev: PointerEvent) => {
+        if (ev.pointerId === activePointerId) cancel();
+      };
       const onMove = (ev: PointerEvent) => {
-        const dx = baseOff.dx + (ev.clientX - startX) / camera.scale;
-        const dy = baseOff.dy + (ev.clientY - startY) / camera.scale;
-        dispatch(
-          {
+        if (ev.pointerId !== activePointerId) return;
+        const scale = cameraRef.current.scale;
+        latestOffset = {
+          dx: baseOff.dx + (ev.clientX - startX) / scale,
+          dy: baseOff.dy + (ev.clientY - startY) / scale,
+        };
+        moved = true;
+        if (!frame) {
+          frame = requestAnimationFrame(() => {
+            frame = 0;
+            setRelControlPreview({ relId, handle, offset: latestOffset });
+          });
+        }
+      };
+      const onUp = (ev: PointerEvent) => {
+        if (ev.pointerId !== activePointerId) return;
+        cleanup();
+        setInteractingDom(false);
+        setRelControlPreview(null);
+        if (moved) {
+          dispatch({
             type: "relationship/upsert",
             sheetId: sheet.id,
             relationship: {
               ...rel,
-              ...(handle === "c1" ? { control1Offset: { dx, dy } } : { control2Offset: { dx, dy } }),
+              control1Offset: handle === "c1" ? latestOffset : baseC1,
+              control2Offset: handle === "c2" ? latestOffset : baseC2,
             },
-          },
-          { coalesceKey: `rel-ctrl:${relId}:${handle}` },
-        );
+          });
+        }
       };
-      const onUp = () => {
-        setInteractingDom(false);
-        window.removeEventListener("pointermove", onMove);
-        window.removeEventListener("pointerup", onUp);
-      };
+      cancelPointerOpRef.current = cancel;
       window.addEventListener("pointermove", onMove);
       window.addEventListener("pointerup", onUp);
+      window.addEventListener("pointercancel", onCancel);
     },
-    [sheet.id, sheet.relationships, layout.relationships, camera.scale, dispatch, setInteractingDom],
+    [readOnly, sheet.id, sheet.relationships, layout.relationships, dispatch, setInteractingDom],
   );
 
   // Shift+Drag Marquee selection
   const handleCanvasPointerDown = (e: React.PointerEvent) => {
     if ((e.target as HTMLElement).closest("[data-topic-id]")) return;
     if (e.shiftKey && e.button === 0) {
+      cancelPointerOpRef.current?.();
+      const activePointerId = e.pointerId;
       const rect = containerRef.current!.getBoundingClientRect();
       const startX = e.clientX - rect.left;
       const startY = e.clientY - rect.top;
       const m: MarqueeState = { startX, startY, curX: startX, curY: startY };
       setMarquee(m);
 
+      const cleanup = () => {
+        if (cancelPointerOpRef.current === cancel) cancelPointerOpRef.current = null;
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("pointercancel", onCancel);
+      };
+      const cancel = () => {
+        cleanup();
+        setMarquee(null);
+      };
+      const onCancel = (ev: PointerEvent) => {
+        if (ev.pointerId === activePointerId) cancel();
+      };
       const onMove = (ev: PointerEvent) => {
+        if (ev.pointerId !== activePointerId) return;
         m.curX = ev.clientX - rect.left;
         m.curY = ev.clientY - rect.top;
         setMarquee({ ...m });
       };
-      const onUp = () => {
-        window.removeEventListener("pointermove", onMove);
-        window.removeEventListener("pointerup", onUp);
-        const minX = (Math.min(m.startX, m.curX) - camera.x) / camera.scale;
-        const minY = (Math.min(m.startY, m.curY) - camera.y) / camera.scale;
-        const maxX = (Math.max(m.startX, m.curX) - camera.x) / camera.scale;
-        const maxY = (Math.max(m.startY, m.curY) - camera.y) / camera.scale;
-        const hits = layout.spatialIndex.search({ minX, minY, maxX, maxY }).map((h) => h.topicId);
+      const onUp = (ev: PointerEvent) => {
+        if (ev.pointerId !== activePointerId) return;
+        cleanup();
+        const cam = cameraRef.current;
+        const minX = (Math.min(m.startX, m.curX) - cam.x) / cam.scale;
+        const minY = (Math.min(m.startY, m.curY) - cam.y) / cam.scale;
+        const maxX = (Math.max(m.startX, m.curX) - cam.x) / cam.scale;
+        const maxY = (Math.max(m.startY, m.curY) - cam.y) / cam.scale;
+        const hits = sceneRef.current.layout.spatialIndex.search({ minX, minY, maxX, maxY }).map((h) => h.topicId);
         selectTopics(hits);
         setMarquee(null);
       };
+      cancelPointerOpRef.current = cancel;
       window.addEventListener("pointermove", onMove);
       window.addEventListener("pointerup", onUp);
+      window.addEventListener("pointercancel", onCancel);
     }
   };
 
@@ -1099,7 +1188,7 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
         }}
       >
         <SvgLayer
-          layout={renderLayout}
+          layout={svgLayout}
           selectedRelationshipId={selectedRelationshipId}
           selectedBoundaryId={selectedBoundaryId}
           onSelectRelationship={selectRelationship}
