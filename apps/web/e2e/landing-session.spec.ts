@@ -168,8 +168,8 @@ for (const legacyPath of ["/try", "/try/"]) {
     page.on("request", (request) => {
       if (/\/api\/ai(?:[/?]|$)/.test(request.url())) aiRequests.push(request.url());
     });
-    await page.goto("/app/create");
-    await expect(page.getByRole("heading", { name: "New Mind Map" })).toBeVisible();
+    await page.goto("/app/workspaces/personal");
+    await expect(page.getByRole("heading", { name: "Personal" })).toBeVisible();
     await page.goto(legacyPath);
 
     await expect(page).toHaveURL("/app");
@@ -179,7 +179,7 @@ for (const legacyPath of ["/try", "/try/"]) {
     expect(await countLocalDraftMaps(page)).toBe(0);
 
     await page.goBack();
-    await expect(page).toHaveURL("/app/create");
+    await expect(page).toHaveURL("/app/workspaces/personal");
   });
 }
 

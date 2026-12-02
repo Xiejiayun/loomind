@@ -68,8 +68,9 @@ function SessionRoutes({ route, theme, toggle }: { route: ReturnType<typeof useR
     }
     if (!session) return;
     const legacySpace = route.pathname === "/app" || route.pathname === "/app/library" ? new URLSearchParams(route.search).get("workspace") : null;
+    const isLegacyCreate = route.pathname === "/app/create" || route.pathname.startsWith("/app/create/");
     if (session.user && (route.pathname === "/" || route.pathname === "/login")) navigate("/app", true);
-    else if (session.user && route.pathname === "/app/create/source") navigate("/app", true);
+    else if (session.user && isLegacyCreate) navigate("/app", true);
     else if (session.user && legacySpace && MAP_ID.test(legacySpace)) navigate(spacePath(legacySpace), true);
     else if (session.user && route.pathname === "/app/library") navigate(spacePath(PERSONAL), true);
     else if (!session.user && route.pathname.startsWith("/app")) navigate(`/login?next=${encodeURIComponent(route.pathname + route.search)}`, true);
@@ -87,7 +88,9 @@ function SessionRoutes({ route, theme, toggle }: { route: ReturnType<typeof useR
     </div>;
   }
   if (session.user) {
-    if (route.pathname === "/" || route.pathname === "/login") return <div className="lm-theme lm-loading" data-theme={theme}>{t.common.enteringWorkspace}</div>;
+    if (route.pathname === "/" || route.pathname === "/login" || route.pathname === "/app/create" || route.pathname.startsWith("/app/create/")) {
+      return <div className="lm-theme lm-loading" data-theme={theme}>{t.common.enteringWorkspace}</div>;
+    }
     if (route.pathname.startsWith("/app")) return <div className="lm-theme" data-theme={theme}>
       {notice}<Suspense fallback={<div className="lm-loading">{t.common.openingWorkspace}</div>}>
         <WorkspaceApp key={session.user.id} route={route} session={session} changeSession={changeSession} theme={theme} toggleTheme={toggle}/>

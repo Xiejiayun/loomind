@@ -4,7 +4,6 @@ import {
   Command,
   FilePlus2,
   FolderOpen,
-  LayoutTemplate,
   LogOut,
   Mail,
   Menu,
@@ -33,7 +32,6 @@ import {
   type InboxInvite,
   type WorkspaceSummary,
 } from "./api.js";
-import { CreateView } from "./CreateView.js";
 import { AttachmentButton, AttachmentTray, useComposerAttachments } from "./ComposerAttachments.js";
 import { SourceAttachmentEditor, type SourceMode } from "./SourceAttachmentEditor.js";
 import { withAttachments } from "./composer-attachments.js";
@@ -107,8 +105,6 @@ export function WorkspaceApp({ route, session, changeSession, theme, toggleTheme
   const [listError, setListError] = useState("");
   const [actionError, setActionError] = useState("");
   const [activeWorkspaceId, setActiveWorkspaceId] = useState<string | null>(() => {
-    const requested = route.pathname.startsWith("/app/create") ? new URLSearchParams(route.search).get("workspace") : null;
-    if (requested && MAP_ID.test(requested)) return requested;
     try { return localStorage.getItem(`loomind:space:${owner}`) || null; }
     catch { return null; }
   });
@@ -375,8 +371,6 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
 
   if (loading) return <div className="lm-loading">{t.common.openingWorkspace}</div>;
 
-  const isCreate = route.pathname === "/app/create";
-  const createMode = new URLSearchParams(route.search).get("mode") === "outline" ? "outline" : "idea";
   return <div className={`lm-app-shell ${sidebarCollapsed ? "is-sidebar-collapsed" : ""}`}>
     <aside id="lm-workspace-sidebar" className={`lm-sidebar ${mobileOpen ? "is-open" : ""}`} aria-label={t.workspace.sidebarAria}
       onKeyDown={(event) => { if (mobileOpen && event.key === "Escape") setMobileOpen(false); }}>
@@ -392,10 +386,6 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
         </button>
         <AppLink href="/app" className={`lm-nav-item ${route.pathname === "/app" ? "is-active" : ""}`} onClick={() => setMobileOpen(false)}>
           <SquarePen size={14}/><span>{t.workspace.navHome}</span><kbd>N</kbd>
-        </AppLink>
-        <AppLink href={activeWorkspaceId ? `/app/create?workspace=${encodeURIComponent(activeWorkspaceId)}` : "/app/create"}
-          className={`lm-nav-item ${isCreate ? "is-active" : ""}`} onClick={() => setMobileOpen(false)}>
-          <LayoutTemplate size={14}/><span>{t.workspace.navTemplates}</span>
         </AppLink>
       </nav>
 
@@ -487,15 +477,6 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
               pendingInvites={inboxInvites} onAcceptInvite={acceptDirectInvite} onDeclineInvite={declineDirectInvite}
               onShare={(map) => setShareTarget({ type: "mindmap", id: map.id, name: map.title })} onMove={moveMap} onDelete={deleteMap} onTemplateCopy={openCreatedMap}
               onDeleteSpace={deleteSpace} onLeaveSpace={leaveSpace}/>
-          ) : isCreate ? (
-            <CreateView
-              mode={createMode}
-              initialPrompt=""
-              activeWorkspaceId={activeWorkspaceId}
-              workspaces={workspaces}
-              onModeChange={(mode) => navigate(`/app/create${mode === "outline" ? "?mode=outline" : ""}`, true)}
-              onCreate={(doc, wsId, aiPrompt) => createMap(doc, wsId, aiPrompt)}
-            />
           ) : route.pathname === "/app" ? (
             <HomeComposerView
               owner={owner}
@@ -677,9 +658,6 @@ function HomeComposerView({ owner, theme, activeWorkspaceId, workspaces, recentM
               <AttachmentButton disabled={busy || Boolean(sourceMode)} onFiles={addFiles} onSource={setSourceMode}/>
               <button type="button" className="lm-attachment-icon lm-attach-trigger" disabled={busy || voice.active || Boolean(sourceMode)}
                 aria-label={t.voice.start} title={t.voice.start} onClick={() => void voice.start()}><Mic size={16}/></button>
-              <AppLink href={workspaceId ? `/app/create?workspace=${encodeURIComponent(workspaceId)}` : "/app/create"} className="lm-chip-select">
-                <LayoutTemplate size={12}/><span>{t.workspace.navTemplates}</span>
-              </AppLink>
               {writable.length > 0 && (
                 <label className="lm-chip-select" title={t.home.spaceTitle}>
                   <FolderOpen size={12}/>
