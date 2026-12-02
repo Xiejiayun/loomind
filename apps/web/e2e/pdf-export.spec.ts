@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { expect, test, type Page } from "@playwright/test";
 import { createDocument, createTopic, type MindmapDocument } from "@mindmap/core/model";
 import { getDocument } from "pdfjs-dist/legacy/build/pdf.mjs";
-import { openFileDialog, useLocalFixtures } from "./fixtures.js";
+import { openBlankEditor, openFileDialog } from "./fixtures.js";
 
 test.use({ isMobile: false, hasTouch: false, viewport: { width: 1280, height: 800 } });
 
@@ -24,8 +24,7 @@ function chineseDocument() {
 }
 
 async function openDocument(page: Page, doc: MindmapDocument) {
-  await useLocalFixtures(page);
-  await page.goto("/try");
+  await openBlankEditor(page);
   const dialog = await openFileDialog(page, "Import");
   page.once("dialog", (confirmation) => confirmation.accept());
   await dialog.locator("input[type=file]").setInputFiles({ name: "pdf-test.loomind.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(doc)) });

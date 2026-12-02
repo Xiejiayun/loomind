@@ -21,6 +21,8 @@ test("member node reviews survive renames and deletion without granting map edit
   await writer.getByRole("button", { name: "Share", exact: true }).click();
   const sharing = writer.getByRole("dialog", { name: "Share Mind Map" });
   const commentsUrl = `${cloud.origin}/api/mindmaps/${new URL(writer.url()).pathname.split("/").at(-1)}/comments`;
+  await sharing.getByRole("button", { name: "Enable read-only link" }).click();
+  const publicLink = await sharing.locator("#lm-public-url").inputValue();
   await sharing.getByRole("button", { name: /^Can view/i }).click();
   await sharing.getByRole("button", { name: "Create Invite Link" }).click();
   const invitation = await sharing.locator("#lm-share-url").inputValue();
@@ -120,8 +122,9 @@ test("member node reviews survive renames and deletion without granting map edit
     const guest = await cloud.openPage(publicContext);
     let reviewReads = 0;
     guest.on("request", (request) => { if (/\/comments(?:[/?]|$)/.test(new URL(request.url()).pathname)) reviewReads++; });
-    await guest.goto(`${cloud.origin}/try`);
+    await guest.goto(publicLink);
     await expect(guest.getByRole("application")).toBeVisible();
+    await expect(topic(guest, "Pricing")).toBeVisible();
     await expect(guest.getByRole("button", { name: "Node comments" })).toHaveCount(0);
     await expect(guest.getByText(question, { exact: true })).toHaveCount(0);
     expect(reviewReads).toBe(0);

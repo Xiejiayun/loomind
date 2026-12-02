@@ -4,7 +4,7 @@ export class HttpError extends Error {
 
 export function signingKey(env: Env) {
   const key = new TextEncoder().encode(env.SESSION_SECRET);
-  if (key.length < 32) throw new HttpError(503, "账号登录尚未配置。游客编辑不受影响。");
+  if (key.length < 32) throw new HttpError(503, "账号登录尚未配置。");
   return key;
 }
 

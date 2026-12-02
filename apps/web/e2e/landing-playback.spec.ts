@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { useLocalFixtures } from "./fixtures.js";
+import { openBlankEditor, useLocalFixtures } from "./fixtures.js";
 
 async function openDemo(page: Page) {
   await useLocalFixtures(page);
@@ -172,7 +172,7 @@ test("public pages and forms allow zoom while the canvas owns its pinch and reco
   expect(await allowsBrowserGesture(page.locator("main"))).toBe(true);
   await page.goto("/login");
   expect(await allowsBrowserGesture(page.locator("main"))).toBe(true);
-  await page.goto("/try");
+  await openBlankEditor(page);
   const canvas = page.locator(".mindmap-canvas-viewport");
   await expect(canvas).toBeVisible();
   await expect(canvas).toHaveCSS("touch-action", "none");
@@ -206,7 +206,6 @@ test("public pages and forms allow zoom while the canvas owns its pinch and reco
   await editor.fill("After pinch cancellation");
   await editor.press("Enter");
   await expect(canvas.getByText("After pinch cancellation", { exact: true }).first()).toBeVisible();
-  await useLocalFixtures(page, true);
   await page.goto("/app/create?mode=outline");
   expect(await allowsBrowserGesture(page.locator("#lm-outline-input"))).toBe(true);
 });

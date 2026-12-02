@@ -1,11 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AI_STREAM_LIMITS, createTextBudget, readAiText } from "../worker/ai-lifecycle.js";
-import { runProOpenAiStream, runWorkersAiStream, type WorkerAiRequest } from "../worker/ai-providers.js";
+import { runProOpenAiStream, type WorkerAiRequest } from "../worker/ai-providers.js";
 import { readSseFrames } from "../worker/sse.js";
 
 const encoder = new TextEncoder();
-const request: WorkerAiRequest = { tier: "free", intent: "chat", prompt: "Explain this map", targetTopicId: "root", locale: "en" };
-const providerKinds = ["free", "responses", "chat"] as const;
+const request: WorkerAiRequest = { tier: "pro", intent: "chat", prompt: "Explain this map", targetTopicId: "root", locale: "en" };
+const providerKinds = ["responses", "chat"] as const;
 type ProviderKind = typeof providerKinds[number];
 
 function deferred<T>() {
@@ -25,8 +25,7 @@ function pendingBody(initial = "") {
 }
 
 function textFrame(kind: ProviderKind, text: string) {
-  const payload = kind === "free" ? { response: text }
-    : kind === "chat" ? { choices: [{ delta: { content: text } }] }
+  const payload = kind === "chat" ? { choices: [{ delta: { content: text } }] }
     : { type: "response.output_text.delta", delta: text };
   return `data: ${JSON.stringify(payload)}\n\n`;
 }
@@ -34,15 +33,13 @@ function textFrame(kind: ProviderKind, text: string) {
 function startProvider(kind: ProviderKind, body: Promise<ReadableStream<Uint8Array>>, clientSignal = new AbortController().signal) {
   let signal!: AbortSignal;
   const emit = vi.fn();
-  const run = vi.fn((_model: string, _input: unknown, options: AiOptions) => { signal = options.signal!; return body; });
   const fetch = vi.fn((_input: unknown, init?: RequestInit) => {
     signal = init!.signal!;
     return body.then((value) => new Response(value, { headers: { "Content-Type": "text/event-stream" } }));
   });
   vi.stubGlobal("fetch", fetch);
-  const env = { AI: { run }, PRO_LLM_BASE_URL: "https://fixture.test/v1", PRO_LLM_API_KEY: "fixture-only", PRO_LLM_API_MODE: kind } as unknown as Env;
-  const work = kind === "free" ? runWorkersAiStream(env, request, emit, clientSignal)
-    : runProOpenAiStream(env, { ...request, tier: "pro", searchResults: [] }, emit, clientSignal);
+  const env = { PRO_LLM_BASE_URL: "https://fixture.test/v1", PRO_LLM_API_KEY: "fixture-only", PRO_LLM_API_MODE: kind } as unknown as Env;
+  const work = runProOpenAiStream(env, { ...request, searchResults: [] }, emit, clientSignal);
   return { work, emit, signal: () => signal };
 }
 
@@ -187,13 +184,6 @@ describe("bounded upstream output", () => {
     append("\ud83d");
     expect(() => append("\ude42")).not.toThrow();
     expect(() => append("x")).toThrowError(expect.objectContaining({ code: "INVALID_OUTPUT" }));
-  });
-
-  it("rejects oversized binding fallback text before parsing or emitting completion", async () => {
-    const run = vi.fn(async () => ({ response: "x".repeat(AI_STREAM_LIMITS.textBytes + 1) }));
-    const emit = vi.fn();
-    await expect(runWorkersAiStream({ AI: { run } } as unknown as Env, request, emit)).rejects.toMatchObject({ code: "INVALID_OUTPUT" });
-    expect(emit.mock.calls.some(([event]) => event === "done")).toBe(false);
   });
 
   it.each(["error", "fallback"])("bounds Pro %s bodies while they are being read", async (kind) => {

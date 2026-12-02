@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { runProOpenAiStream, runWorkersAiStream, type StreamEmit, type WorkerAiRequest } from "../worker/ai-providers.js";
+import { runProOpenAiStream, type StreamEmit, type WorkerAiRequest } from "../worker/ai-providers.js";
 import { readSseFrames } from "../worker/sse.js";
 
 const encoder = new TextEncoder();
@@ -18,7 +18,7 @@ async function frames(chunks: Uint8Array[]) {
   return result;
 }
 
-const request: WorkerAiRequest = { tier: "free", intent: "generate_map", prompt: "画导图", targetTopicId: "root", locale: "zh" };
+const request: WorkerAiRequest = { tier: "pro", intent: "generate_map", prompt: "画导图", targetTopicId: "root", locale: "zh" };
 const output = { root: { title: "导图 🌳", children: [{ title: "分支" }] }, summary: "完成" };
 function collectedEvents() {
   const events: Array<{ event: string; data: unknown }> = [];
@@ -59,14 +59,16 @@ describe("SSE network framing", () => {
 });
 
 describe("AI provider SSE integration", () => {
-  it.each(["\n", "\r\n"])("delivers the Free map at every byte split with %j lines", async (eol) => {
-    const payload = JSON.stringify({ response: JSON.stringify(output) });
-    const wire = encoder.encode(`: ping${eol}${eol}data: ${payload}${eol}${eol}data: [DONE]${eol}${eol}`);
+  it.each(["\n", "\r\n"])("delivers the Pro map at every byte split with %j lines", async (eol) => {
+    const payload = JSON.stringify({ type: "response.output_text.delta", delta: JSON.stringify(output) });
+    const wire = encoder.encode(`: ping${eol}${eol}event: response.output_text.delta${eol}data: ${payload}${eol}${eol}data: [DONE]${eol}${eol}`);
+    const env = { PRO_LLM_BASE_URL: "https://model.test/v1", PRO_LLM_API_KEY: "test-fixture", PRO_LLM_API_MODE: "responses" } as Env;
     for (let split = 1; split < wire.length; split++) {
+      vi.stubGlobal("fetch", vi.fn(async () => new Response(stream([wire.slice(0, split), wire.slice(split)]), {
+        headers: { "Content-Type": "text/event-stream" },
+      })));
       const { events, emit } = collectedEvents();
-      // Explicit local binding fixture: no hosted inference is invoked.
-      const env = { AI: { run: async () => stream([wire.slice(0, split), wire.slice(split)]) } } as unknown as Env;
-      await runWorkersAiStream(env, request, emit);
+      await runProOpenAiStream(env, { ...request, searchResults: [] }, emit, new AbortController().signal);
       expectCompleted(events);
     }
   });
@@ -82,21 +84,23 @@ describe("AI provider SSE integration", () => {
     vi.stubGlobal("fetch", fetch);
     const env = { PRO_LLM_BASE_URL: "https://model.test/v1", PRO_LLM_API_KEY: "test-fixture", PRO_LLM_API_MODE: mode } as Env;
     const { events, emit } = collectedEvents();
-    await runProOpenAiStream(env, { ...request, tier: "pro", searchResults: [] }, emit, new AbortController().signal);
+    await runProOpenAiStream(env, { ...request, searchResults: [] }, emit, new AbortController().signal);
     expect(fetch).toHaveBeenCalledOnce();
     expectCompleted(events);
   });
 
   it("accepts multi-line JSON data and reports a truncated first event as invalid output", async () => {
-    const payload = JSON.stringify({ response: JSON.stringify(output) }, null, 2).split("\n").map((line) => `data: ${line}`).join("\r\n");
+    const payload = JSON.stringify({ choices: [{ delta: { content: JSON.stringify(output) } }] }, null, 2).split("\n").map((line) => `data: ${line}`).join("\r\n");
+    const env = { PRO_LLM_BASE_URL: "https://model.test/v1", PRO_LLM_API_KEY: "test-fixture", PRO_LLM_API_MODE: "chat" } as Env;
     const { events, emit } = collectedEvents();
-    const run = vi.fn(async () => stream([encoder.encode(`${payload}\r\n\r\n`)]));
-    const env = { AI: { run } } as unknown as Env;
-    await runWorkersAiStream(env, request, emit);
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(new Response(stream([encoder.encode(`${payload}\r\n\r\n`)]), { headers: { "Content-Type": "text/event-stream" } }))
+      .mockResolvedValueOnce(new Response(stream([encoder.encode(`${payload}\r\n`)]), { headers: { "Content-Type": "text/event-stream" } }));
+    vi.stubGlobal("fetch", fetch);
+    await runProOpenAiStream(env, { ...request, searchResults: [] }, emit, new AbortController().signal);
     expectCompleted(events);
-    run.mockResolvedValueOnce(stream([encoder.encode(`${payload}\r\n`)]));
     const truncated = collectedEvents();
-    await expect(runWorkersAiStream(env, request, truncated.emit)).rejects.toThrow("模型未返回有效的导图 JSON 结构。");
+    await expect(runProOpenAiStream(env, { ...request, searchResults: [] }, truncated.emit, new AbortController().signal)).rejects.toThrow("模型未返回有效的导图 JSON 结构。");
     expect(truncated.events.some((event) => event.event === "done")).toBe(false);
   });
 });

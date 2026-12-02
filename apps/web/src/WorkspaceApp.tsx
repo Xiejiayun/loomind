@@ -52,8 +52,31 @@ import { useVoiceInput } from "./useVoiceInput.js";
 import { OutlineTree } from "./OutlineTree.js";
 import { createLocalMap, deleteLocal, listLocalMaps, loadLocal, saveLocal } from "./persistence.js";
 import { ShareDialog, type ShareTarget } from "./ShareDialog.js";
-import { consumeStagedTryChat, consumeStagedTryDocument } from "./try-handoff.js";
+import { clearStagedTryImport, readStagedTryChat, readStagedTryDocument } from "./try-handoff.js";
 import { Brand, LanguageToggle, ThemeToggle, type UiTheme } from "./ui.js";
+
+let inFlightTryImport: Promise<{ id: string; doc: MindmapDocument } | null> | null = null;
+
+function importStagedTryOnce(owner: string): Promise<{ id: string; doc: MindmapDocument } | null> {
+  if (inFlightTryImport) return inFlightTryImport;
+  const importedDoc = readStagedTryDocument();
+  const importedChat = importedDoc ? readStagedTryChat() : null;
+  if (!importedDoc) {
+    clearStagedTryImport();
+    return Promise.resolve(null);
+  }
+  inFlightTryImport = (async () => {
+    const id = await createLocalMap(owner, importedDoc, null);
+    if (importedChat?.length) {
+      seedLocalAiChatCache(owner, id, importedChat);
+    }
+    clearStagedTryImport();
+    return { id, doc: importedDoc };
+  })().finally(() => {
+    inFlightTryImport = null;
+  });
+  return inFlightTryImport;
+}
 
 const EditorWorkspace = lazy(() => import("./EditorWorkspace.js").then(({ EditorWorkspace }) => ({ default: EditorWorkspace })));
 const DEFAULT_TEMPLATE_ID = "blank-organic";
@@ -168,22 +191,24 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
       setLoading(false);
 
       if (new URLSearchParams(window.location.search).get("importTry") === "1") {
-        const importedDoc = consumeStagedTryDocument();
-        const importedChat = consumeStagedTryChat();
-        if (importedDoc) {
-          const id = await createLocalMap(owner, importedDoc, null);
-          if (importedChat?.length) {
-            seedLocalAiChatCache(owner, id, importedChat);
-          }
+        try {
+          const imported = await importStagedTryOnce(owner);
           if (!active) return;
-          setMaps((current) => sortMaps([
-            { id, title: mapTitle(importedDoc), updatedAt: new Date().toISOString(), workspaceId: null, access: "owner" },
-            ...current,
-          ]));
-          setActiveWorkspaceId(null);
-          navigate(`/app/mindmaps/${id}`, true);
-        } else {
-          navigate("/app", true);
+          if (imported) {
+            setMaps((current) => sortMaps([
+              { id: imported.id, title: mapTitle(imported.doc), updatedAt: new Date().toISOString(), workspaceId: null, access: "owner" },
+              ...current.filter((item) => item.id !== imported.id),
+            ]));
+            setActiveWorkspaceId(null);
+            navigate(`/app/mindmaps/${imported.id}`, true);
+          } else {
+            navigate("/app", true);
+          }
+        } catch (reason) {
+          if (active) {
+            const detail = errorText(reason, messages.readLocalError);
+            setListError((current) => [current, detail].filter(Boolean).join(" "));
+          }
         }
       }
     })();

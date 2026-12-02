@@ -155,7 +155,7 @@ async function handle(request: Request, env: Env, metrics: RequestMetrics, ctx?:
     return json(session);
   }
   if (path !== "/api/auth/logout" && (!env.GOOGLE_CLIENT_ID || !env.TURNSTILE_SITE_KEY || !env.TURNSTILE_SECRET)) {
-    throw new HttpError(503, "账号登录尚未配置。游客编辑不受影响。");
+    throw new HttpError(503, "账号登录尚未配置。");
   }
   requireOrigin(request, env);
   if (path === "/api/auth/logout") return json(guest, 200, [cookie(sessionCookie), cookie(challengeCookie)]);

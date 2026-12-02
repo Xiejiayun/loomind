@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { createDocument, createTopic } from "@mindmap/core/model";
-import { openFileDialog, useLocalFixtures } from "./fixtures.js";
+import { openBlankEditor, openFileDialog } from "./fixtures.js";
 
 async function observeInitialCaret(page: Page) {
   await page.addInitScript(() => {
@@ -54,9 +54,8 @@ test("composing Enter keeps editing and blur commits without stealing focus late
 });
 
 async function openTopic(page: Page) {
-  await useLocalFixtures(page);
   await observeInitialCaret(page);
-  await page.goto("/try");
+  await openBlankEditor(page);
   const doc = createDocument();
   doc.sheets[0].rootTopic.children = [createTopic("focus-target", "First paragraph")];
   doc.sheets[0].rootTopic.children[0].title.content.push({ type: "paragraph", content: [{ type: "text", text: "末尾😀" }] });

@@ -19,15 +19,9 @@
     "AUTH_ORIGIN": "https://loomind.jeremyxie.com",
     "SOURCE_WEB_ORIGINS": "https://developer.mozilla.org,https://www.w3.org,https://en.wikipedia.org,https://zh.wikipedia.org",
     "TURNSTILE_SITE_KEY": "0x4AAAAAAGSMsKL2gyj9cijh",
-    "AI_FREE_MODEL": "@cf/google/gemma-4-26b-a4b-it",
     "PRO_LLM_MODEL": "gpt-6.2-sol",
-    "AI_FREE_DAILY_LIMIT": "3",
-    "AI_FREE_IP_DAILY_LIMIT": "30",
     "AI_PRO_DAILY_LIMIT": "100",
     "AI_ALLOW_MOCK": "false"
-  },
-  "ai": {
-    "binding": "AI"
   },
   "ratelimits": [
     { "name": "WEB_SOURCE_LIMIT", "namespace_id": "741932", "simple": { "limit": 10, "period": 60 } }

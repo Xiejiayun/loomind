@@ -1,7 +1,34 @@
 import { expect, test, type Page } from "@playwright/test";
+import { createDocument, createSheet, createTopic } from "@mindmap/core/model";
 import { useLocalFixtures } from "./fixtures.js";
 
 const landingTitle = "Weave scattered thoughts into quiet clarity.";
+
+async function countLocalDraftMaps(page: Page) {
+  return page.evaluate(() => new Promise<number>((resolve, reject) => {
+    const open = indexedDB.open("loomind-db", 1);
+    open.onerror = () => reject(open.error);
+    open.onupgradeneeded = () => {
+      if (!open.result.objectStoreNames.contains("docs")) open.result.createObjectStore("docs");
+    };
+    open.onsuccess = () => {
+      const db = open.result;
+      if (!db.objectStoreNames.contains("docs")) { db.close(); resolve(0); return; }
+      const tx = db.transaction("docs", "readonly");
+      const ids = new Set<string>();
+      const req = tx.objectStore("docs").openCursor();
+      req.onsuccess = () => {
+        const cursor = req.result;
+        if (!cursor) return;
+        const val = cursor.value as { kind?: string; mapId?: string } | undefined;
+        if (val?.kind === "draft" && val.mapId) ids.add(val.mapId);
+        cursor.continue();
+      };
+      tx.oncomplete = () => { db.close(); resolve(ids.size); };
+      tx.onabort = () => { db.close(); reject(tx.error); };
+    };
+  }));
+}
 
 async function holdSession(page: Page) {
   let release!: () => void;
@@ -25,7 +52,12 @@ test("the public homepage stays interactive while the session request is pending
   await expect(page.getByRole("heading", { name: landingTitle })).toBeVisible();
   await expect(page.getByText("Loading Loomind…", { exact: true })).toHaveCount(0);
   const header = page.locator(".lm-site-header");
-  await expect(header.getByRole("link", { name: "Try Free AI" })).toHaveAttribute("href", "/try");
+  await expect(header.getByRole("link", { name: "Enter workspace" })).toHaveAttribute("href", "/app");
+  await expect(page.locator(".lm-hero-actions").getByRole("link", { name: "Enter workspace" })).toHaveAttribute("href", "/app");
+  await expect(page.locator(".lm-hero-actions").getByRole("link", { name: "Explore principles" })).toHaveAttribute("href", "#features");
+  await expect(page.locator(".lm-closing").getByRole("link", { name: "Enter workspace" })).toHaveAttribute("href", "/app");
+  await expect(page.locator('a[href="/try"], a[href="/try/"]')).toHaveCount(0);
+  await expect(page.locator(".lm-showcase")).toBeVisible();
   await header.getByRole("button", { name: "Switch to light mode" }).click();
   await expect(page.locator(".lm-theme")).toHaveAttribute("data-theme", "light");
 
@@ -108,3 +140,92 @@ for (const path of ["/app", "/app/mindmaps/b20d682c-988a-48e2-8278-01796ed4faab?
     expect(workspaceRequests).toEqual([]);
   });
 }
+
+for (const legacyPath of ["/try", "/try/"]) {
+  test(`legacy ${legacyPath} replaces history and redirects signed-out visitors to login without 404 or AI calls`, async ({ page }) => {
+    await useLocalFixtures(page);
+    const forbiddenRequests: string[] = [];
+    page.on("request", (request) => {
+      if (/\/api\/(ai|mindmaps)(?:[/?]|$)/.test(request.url())) forbiddenRequests.push(request.url());
+    });
+    await page.goto("/");
+    await expect(page.getByRole("heading", { name: landingTitle })).toBeVisible();
+    await page.goto(legacyPath);
+
+    await expect(page).toHaveURL("/login?next=%2Fapp");
+    await expect(page.getByRole("heading", { name: "Sign in to keep thinking." })).toBeVisible();
+    await expect(page.getByText("404", { exact: true })).toHaveCount(0);
+    expect(forbiddenRequests).toEqual([]);
+
+    await page.goBack();
+    await expect(page).toHaveURL("/");
+    await expect(page.getByRole("heading", { name: landingTitle })).toBeVisible();
+  });
+
+  test(`legacy ${legacyPath} replaces history to /app for signed-in visitors without creating maps or calling AI`, async ({ page }) => {
+    await useLocalFixtures(page, true);
+    const aiRequests: string[] = [];
+    page.on("request", (request) => {
+      if (/\/api\/ai(?:[/?]|$)/.test(request.url())) aiRequests.push(request.url());
+    });
+    await page.goto("/app/create");
+    await expect(page.getByRole("heading", { name: "New Mind Map" })).toBeVisible();
+    await page.goto(legacyPath);
+
+    await expect(page).toHaveURL("/app");
+    await expect(page.locator("#lm-home-prompt")).toBeVisible();
+    await expect(page.getByText("404", { exact: true })).toHaveCount(0);
+    expect(aiRequests).toEqual([]);
+    expect(await countLocalDraftMaps(page)).toBe(0);
+
+    await page.goBack();
+    await expect(page).toHaveURL("/app/create");
+  });
+}
+
+test("transitional /app?importTry=1 imports a staged draft and chat once, clears storage after success, and does not duplicate on reload or revisit", async ({ page }) => {
+  await useLocalFixtures(page, true);
+  const stagedDoc = createDocument([
+    createSheet("sheet-try", "Staged from try", createTopic("root", "Staged from try", {
+      children: [createTopic("branch-1", "Saved branch")],
+    })),
+  ]);
+  const stagedChat = [{ id: "try-msg-1", role: "user", content: "Keep this try question" }];
+
+  await page.goto("/app");
+  await expect(page.locator("#lm-home-prompt")).toBeVisible();
+  await page.evaluate(({ doc, chat }) => {
+    sessionStorage.setItem("loomind:try-import:v1", JSON.stringify(doc));
+    sessionStorage.setItem("loomind:try-chat-import:v1", JSON.stringify(chat));
+  }, { doc: stagedDoc, chat: stagedChat });
+
+  await page.goto("/app?importTry=1");
+  await expect(page).toHaveURL(/\/app\/mindmaps\/[0-9a-f-]+$/);
+  const mapUrl = page.url();
+  const canvas = page.getByRole("application");
+  await expect(canvas.getByText("Staged from try", { exact: true }).first()).toBeVisible();
+  await expect(canvas.getByText("Saved branch", { exact: true }).first()).toBeVisible();
+
+  // Staged sessionStorage entries are cleared once import succeeds
+  expect(await page.evaluate(() => ({
+    doc: sessionStorage.getItem("loomind:try-import:v1"),
+    chat: sessionStorage.getItem("loomind:try-chat-import:v1"),
+  }))).toEqual({ doc: null, chat: null });
+
+  const chat = page.getByRole("complementary", { name: "AI Chat Assistant" });
+  if (!await chat.isVisible()) await page.getByTitle("Toggle AI Chat Panel (⌘J)").click();
+  await expect(chat.getByText("Keep this try question", { exact: true })).toBeVisible();
+  expect(await countLocalDraftMaps(page)).toBe(1);
+
+  // Reload keeps the same map and creates no duplicate
+  await page.reload();
+  await expect(page).toHaveURL(mapUrl);
+  await expect(canvas.getByText("Staged from try", { exact: true }).first()).toBeVisible();
+  expect(await countLocalDraftMaps(page)).toBe(1);
+
+  // Revisiting /app?importTry=1 after clearing creates no duplicate
+  await page.goto("/app?importTry=1");
+  await expect(page).toHaveURL("/app");
+  await expect(page.locator("#lm-home-prompt")).toBeVisible();
+  expect(await countLocalDraftMaps(page)).toBe(1);
+});

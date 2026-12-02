@@ -1,58 +1,56 @@
 import { MindmapDocumentSchema, type MindmapDocument } from "@mindmap/core";
 import type { AiChatMessage } from "@mindmap/editor";
 
+// Temporary read-only compatibility for users who clicked "Sign in to save" from /try
+// before its removal; safe to delete after the two-week transition window.
 const TRY_IMPORT_KEY = "loomind:try-import:v1";
 const TRY_CHAT_IMPORT_KEY = "loomind:try-chat-import:v1";
-const MAX_IMPORT_BYTES = 512 * 1024;
-const MAX_CHAT_IMPORT_BYTES = 160 * 1024;
 
-export function stageTryDocumentForImport(doc: MindmapDocument): boolean {
-  try {
-    const raw = JSON.stringify(doc);
-    if (raw.length > MAX_IMPORT_BYTES) return false;
-    sessionStorage.setItem(TRY_IMPORT_KEY, raw);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-export function consumeStagedTryDocument(): MindmapDocument | null {
+export function readStagedTryDocument(): MindmapDocument | null {
   try {
     const raw = sessionStorage.getItem(TRY_IMPORT_KEY);
     if (!raw) return null;
-    sessionStorage.removeItem(TRY_IMPORT_KEY);
     const parsed = MindmapDocumentSchema.safeParse(JSON.parse(raw));
-    return parsed.success ? parsed.data : null;
+    if (!parsed.success) {
+      sessionStorage.removeItem(TRY_IMPORT_KEY);
+      return null;
+    }
+    return parsed.data;
   } catch {
+    try {
+      sessionStorage.removeItem(TRY_IMPORT_KEY);
+    } catch {
+      // Ignore storage access errors
+    }
     return null;
   }
 }
 
-export function stageTryChatForImport(messages: AiChatMessage[]): boolean {
-  const clean = messages
-    .filter((m) => !m.pending)
-    .slice(-40)
-    .map(({ pending: _p, upgradePrompt: _u, ...rest }) => rest);
-  if (clean.length === 0) return false;
-  try {
-    const raw = JSON.stringify(clean);
-    if (raw.length > MAX_CHAT_IMPORT_BYTES) return false;
-    sessionStorage.setItem(TRY_CHAT_IMPORT_KEY, raw);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-export function consumeStagedTryChat(): AiChatMessage[] | null {
+export function readStagedTryChat(): AiChatMessage[] | null {
   try {
     const raw = sessionStorage.getItem(TRY_CHAT_IMPORT_KEY);
     if (!raw) return null;
-    sessionStorage.removeItem(TRY_CHAT_IMPORT_KEY);
     const parsed = JSON.parse(raw) as unknown;
-    return Array.isArray(parsed) && parsed.length > 0 ? (parsed as AiChatMessage[]) : null;
+    if (!Array.isArray(parsed) || parsed.length === 0) {
+      sessionStorage.removeItem(TRY_CHAT_IMPORT_KEY);
+      return null;
+    }
+    return parsed as AiChatMessage[];
   } catch {
+    try {
+      sessionStorage.removeItem(TRY_CHAT_IMPORT_KEY);
+    } catch {
+      // Ignore storage access errors
+    }
     return null;
+  }
+}
+
+export function clearStagedTryImport(): void {
+  try {
+    sessionStorage.removeItem(TRY_IMPORT_KEY);
+    sessionStorage.removeItem(TRY_CHAT_IMPORT_KEY);
+  } catch {
+    // Ignore storage access errors
   }
 }

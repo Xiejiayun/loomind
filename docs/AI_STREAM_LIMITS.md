@@ -1,6 +1,6 @@
 # Hosted AI request limits
 
-Free Workers AI and Pro generation allow 60 seconds for the first non-whitespace model text and 180 seconds for the entire model request. Heartbeats, reasoning metadata, and status events do not extend the first-text deadline. Pro's Responses-to-Chat fallback shares both deadlines. Tavily search keeps its separate 10-second deadline and runs before model generation.
+Pro generation allows 60 seconds for the first non-whitespace model text and 180 seconds for the entire model request. Heartbeats, reasoning metadata, and status events do not extend the first-text deadline. Pro's Responses-to-Chat fallback shares both deadlines. Tavily search keeps its separate 10-second deadline and runs before model generation.
 
 The Worker enforces these UTF-8 budgets while reading and generating output:
 
@@ -12,7 +12,7 @@ The Worker enforces these UTF-8 budgets while reading and generating output:
 | Pro HTTP error body | 16 KiB |
 | Emitted SSE events, including repeated map previews | 16 MiB |
 
-SSE frame size uses normalized one-byte line endings and excludes the final blank separator. A final error event can exceed the emitted-event budget by its small message size so clients receive the reason for failure. Binding object fallbacks are already deserialized by Workers AI; their extracted text is still checked before parsing. These transport limits complement the editor's node and field limits. Exceeding a limit fails with `INVALID_OUTPUT`; the Worker does not truncate structured model JSON. Deadline failures emit `UPSTREAM_TIMEOUT`.
+SSE frame size uses normalized one-byte line endings and excludes the final blank separator. A final error event can exceed the emitted-event budget by its small message size so clients receive the reason for failure. These transport limits complement the editor's node and field limits. Exceeding a limit fails with `INVALID_OUTPUT`; the Worker does not truncate structured model JSON. Deadline failures emit `UPSTREAM_TIMEOUT`.
 
 Client disconnects and cancellation abort the upstream request and cancel the response reader. Pending reads stop locally even if the provider ignores cancellation; a late response body is cancelled. Timers and event listeners are removed when the operation ends. Request cleanup is registered with `ExecutionContext.waitUntil`, subject to Cloudflare's post-disconnect lifetime limit.
 
