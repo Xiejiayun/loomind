@@ -71,9 +71,10 @@ export async function handleWorkspace(request: Request, env: Env, subject: strin
       db.prepare(`UPDATE mindmaps SET workspace_id = NULL WHERE workspace_id = ?
         AND EXISTS (SELECT 1 FROM workspaces WHERE id = ? AND owner = ?)`).bind(workspaceId, workspaceId, subject),
       db.prepare("DELETE FROM share_invites WHERE type = 'workspace' AND resource_id = ? AND created_by = ?").bind(workspaceId, subject),
+      db.prepare("DELETE FROM direct_invites WHERE type = 'workspace' AND resource_id = ? AND inviter_subject = ?").bind(workspaceId, subject),
       db.prepare("DELETE FROM workspaces WHERE id = ? AND owner = ?").bind(workspaceId, subject),
     ]);
-    if (!results[3].meta.changes) throw new HttpError(404, "工作空间不存在或无权删除。");
+    if (!results[4].meta.changes) throw new HttpError(404, "工作空间不存在或无权删除。");
     return json({ deleted: true });
   }
 

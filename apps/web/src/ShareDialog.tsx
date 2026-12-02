@@ -1,7 +1,22 @@
-import { useEffect, useRef, useState } from "react";
-import { Check, Copy, Link2, X } from "lucide-react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { Check, Copy, Link2, Mail, X } from "lucide-react";
 import { getIntlLocale } from "@mindmap/core";
-import { createShare, listShareMembers, listShares, publicLink, removeShareMember, revokeShare, updateShareMemberRole, type CreatedShare, type ShareMember, type ShareSummary } from "./api.js";
+import {
+  createDirectShare,
+  createShare,
+  listDirectShares,
+  listShareMembers,
+  listShares,
+  publicLink,
+  removeShareMember,
+  revokeDirectShare,
+  revokeShare,
+  updateShareMemberRole,
+  type CreatedShare,
+  type DirectShareSummary,
+  type ShareMember,
+  type ShareSummary,
+} from "./api.js";
 import { useI18n } from "./i18n.js";
 
 export interface ShareTarget { type: "workspace" | "mindmap"; id: string; name: string }
@@ -54,6 +69,9 @@ export function ShareDialog({ target, onClose }: { target: ShareTarget | null; o
   const { locale, t } = useI18n();
   const dialog = useRef<HTMLDialogElement>(null);
   const [role, setRole] = useState<"viewer" | "editor">("editor");
+  const [inviteEmail, setInviteEmail] = useState("");
+  const [directInvites, setDirectInvites] = useState<DirectShareSummary[]>([]);
+  const [directNotice, setDirectNotice] = useState("");
   const [links, setLinks] = useState<ShareSummary[]>([]);
   const [members, setMembers] = useState<ShareMember[]>([]);
   const [created, setCreated] = useState<CreatedShare | null>(null);
@@ -68,21 +86,66 @@ export function ShareDialog({ target, onClose }: { target: ShareTarget | null; o
     dialog.current?.showModal();
     let active = true;
     setCreated(null);
+    setInviteEmail("");
+    setDirectNotice("");
     setError("");
     setLinks([]);
     setMembers([]);
-    void Promise.all([listShares(targetType, targetId), listShareMembers(targetType, targetId)])
-      .then(([nextLinks, nextMembers]) => { if (active) { setLinks(nextLinks); setMembers(nextMembers); } })
+    setDirectInvites([]);
+    void Promise.all([
+      listShares(targetType, targetId),
+      listShareMembers(targetType, targetId),
+      listDirectShares(targetType, targetId),
+    ])
+      .then(([nextLinks, nextMembers, nextDirect]) => {
+        if (active) {
+          setLinks(nextLinks);
+          setMembers(nextMembers);
+          setDirectInvites(nextDirect);
+        }
+      })
       .catch((reason) => {
         if (active) setError(reason instanceof Error ? reason.message : t.shareDialog.listError);
       });
     return () => { active = false; };
   }, [targetType, targetId, t.shareDialog.listError]);
 
+  async function sendDirectInvite(event: FormEvent) {
+    event.preventDefault();
+    if (!target || busy) return;
+    const email = inviteEmail.trim();
+    if (!email) return;
+    setBusy(true);
+    setError("");
+    setDirectNotice("");
+    try {
+      const invite = await createDirectShare(target.type, target.id, email, role);
+      setDirectInvites((current) => [invite, ...current.filter((item) => item.id !== invite.id)]);
+      setInviteEmail("");
+      setDirectNotice(t.shareDialog.directSent(invite.email));
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : t.shareDialog.directSendError);
+    } finally { setBusy(false); }
+  }
+
+  async function revokeDirect(invite: DirectShareSummary) {
+    if (!window.confirm(t.shareDialog.revokeDirectConfirm(invite.email))) return;
+    setBusy(true);
+    setError("");
+    setDirectNotice("");
+    try {
+      await revokeDirectShare(invite.id);
+      setDirectInvites((current) => current.filter((item) => item.id !== invite.id));
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : t.shareDialog.directRevokeError);
+    } finally { setBusy(false); }
+  }
+
   async function create() {
     if (!target || busy) return;
     setBusy(true);
     setError("");
+    setDirectNotice("");
     try {
       const link = await createShare(target.type, target.id, role);
       setCreated(link);
@@ -137,8 +200,32 @@ export function ShareDialog({ target, onClose }: { target: ShareTarget | null; o
         <button type="button" aria-pressed={role === "editor"} onClick={() => setRole("editor")}><strong>{t.common.canEdit}</strong><span>{t.shareDialog.editorDesc}</span></button>
         <button type="button" aria-pressed={role === "viewer"} onClick={() => setRole("viewer")}><strong>{t.common.canView}</strong><span>{t.shareDialog.viewerDesc}</span></button>
       </div>
-      <button type="button" className="lm-primary-button lm-wide-button" disabled={busy} onClick={() => void create()}><Link2 size={16}/> {t.shareDialog.createLink}</button>
+      <form className="lm-direct-invite-form" onSubmit={(event) => void sendDirectInvite(event)}>
+        <label htmlFor="lm-direct-invite-email">{t.shareDialog.directEmailLabel}</label>
+        <div className="lm-direct-invite-row">
+          <input
+            id="lm-direct-invite-email"
+            type="email"
+            value={inviteEmail}
+            onChange={(event) => setInviteEmail(event.target.value)}
+            placeholder={t.shareDialog.directEmailPlaceholder}
+            disabled={busy}
+          />
+          <button type="submit" className="lm-primary-button" disabled={busy || !inviteEmail.trim()}>
+            <Mail size={14}/> {t.shareDialog.sendInvite}
+          </button>
+        </div>
+      </form>
+      {directNotice && <p className="lm-share-notice" role="status">{directNotice}</p>}
+      <div className="lm-share-link-divider"><span>{t.shareDialog.orInviteLink}</span></div>
+      <button type="button" className="lm-secondary-button lm-wide-button" disabled={busy} onClick={() => void create()}><Link2 size={16}/> {t.shareDialog.createLink}</button>
       {created && <LinkField key={created.id} id="lm-share-url" label={t.shareDialog.newLinkLabel} copyLabel={t.shareDialog.copyAria} url={`${location.origin}/invite#${created.token}`}/>}
+      {!!directInvites.length && <div className="lm-share-existing"><span className="lm-eyebrow">{t.shareDialog.directInvitesHeading(directInvites.length)}</span>
+        {directInvites.map((invite) => <div key={invite.id} className="lm-share-member-row">
+          <span className="lm-share-member-name" title={invite.email}>{invite.email} · {invite.role === "editor" ? t.common.canEdit : t.common.canView} · {t.shareDialog.expiresOn(new Date(invite.expiresAt).toLocaleDateString(getIntlLocale(locale)))}</span>
+          <button type="button" disabled={busy} onClick={() => void revokeDirect(invite)}>{t.shareDialog.revoke}</button>
+        </div>)}
+      </div>}
       {!!members.length && <div className="lm-share-existing"><span className="lm-eyebrow">{t.shareDialog.membersHeading(members.length)}</span>
         {members.map((member) => {
           const label = member.email || member.subject;

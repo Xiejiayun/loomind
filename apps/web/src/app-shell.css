@@ -2453,6 +2453,29 @@
 .lm-share-member-name { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--lm-text-primary); }
 .lm-share-member-actions { display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
 .lm-share-member-actions select { padding: 3px 6px; border: 1px solid var(--lm-border-subtle); border-radius: var(--lm-radius-sm); background: var(--lm-bg-elevated); color: var(--lm-text-primary); font-size: 11.5px; }
+.lm-direct-invite-form { margin-top: 12px; display: flex; flex-direction: column; gap: 6px; }
+.lm-direct-invite-form label { font-size: 12px; font-weight: 500; color: var(--lm-text-secondary); }
+.lm-direct-invite-row { display: flex; gap: 8px; }
+.lm-direct-invite-row input { min-width: 0; flex: 1; height: 34px; padding: 0 10px; border: 1px solid var(--lm-border-strong); border-radius: var(--lm-radius-md); background: var(--lm-bg-canvas); color: var(--lm-text-primary); font-size: 12.5px; }
+.lm-direct-invite-row input:focus { outline: none; border-color: var(--lm-accent-border); }
+.lm-direct-invite-row button { flex-shrink: 0; height: 34px; padding: 0 12px; font-size: 12px; }
+.lm-share-notice { margin-top: 8px; padding: 7px 10px; border-radius: var(--lm-radius-sm); background: var(--lm-accent-soft); color: var(--lm-text-primary); font-size: 12px; }
+.lm-share-link-divider { display: flex; align-items: center; gap: 10px; margin: 14px 0 10px; color: var(--lm-text-muted); font-size: 11px; }
+.lm-share-link-divider::before, .lm-share-link-divider::after { content: ""; flex: 1; height: 1px; background: var(--lm-border-subtle); }
+.lm-invite-badge { display: inline-flex; align-items: center; justify-content: center; min-width: 17px; height: 17px; padding: 0 5px; border-radius: 999px; background: var(--lm-button); color: var(--lm-button-text); font-size: 10.5px; font-weight: 600; line-height: 1; }
+.lm-inbox-banner { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 12px auto 0; max-width: 960px; width: calc(100% - 32px); padding: 9px 14px; border: 1px solid var(--lm-accent-border); border-radius: var(--lm-radius-md); background: var(--lm-bg-surface); color: var(--lm-text-primary); font-size: 12.5px; }
+.lm-inbox-banner > span { display: inline-flex; align-items: center; gap: 8px; }
+.lm-inbox-banner a { height: 28px; padding: 0 10px; font-size: 12px; }
+.lm-inbox-section { margin-bottom: 20px; padding: 14px 16px; border: 1px solid var(--lm-accent-border); border-radius: var(--lm-radius-lg); background: var(--lm-bg-surface); }
+.lm-inbox-heading-row { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; color: var(--lm-text-primary); }
+.lm-inbox-heading-row h2 { margin: 0; font-size: 13.5px; font-weight: 600; }
+.lm-inbox-list { display: flex; flex-direction: column; gap: 8px; }
+.lm-inbox-card { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px; border: 1px solid var(--lm-border-subtle); border-radius: var(--lm-radius-md); background: var(--lm-bg-elevated); }
+.lm-inbox-card-main { min-width: 0; flex: 1; }
+.lm-inbox-card-title { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--lm-text-primary); }
+.lm-inbox-card-meta { margin: 4px 0 0; font-size: 11.5px; color: var(--lm-text-secondary); }
+.lm-inbox-card-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.lm-inbox-card-actions button { height: 30px; padding: 0 12px; font-size: 12px; }
 .lm-library-header-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 
 /* Account dialog (fixed dark/light tokens) */

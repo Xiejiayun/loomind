@@ -16,7 +16,19 @@ type Invitation = {
 
 const invitationTtl = 7 * 24 * 60 * 60 * 1000;
 const tokenPattern = /^[0-9a-f]{64}$/;
+const emailPattern = /^[^\s@<>,"'\\]+@[^\s@<>,"'\\]+\.[^\s@<>,"'\\]{2,}$/;
+const MAX_DIRECT_INVITES_PER_RESOURCE = 50;
+const MAX_DIRECT_INVITES_PER_INVITER = 200;
 const noReferrer = { "Referrer-Policy": "no-referrer" };
+
+function parseEmailAddress(value: unknown): string {
+  const normalized = typeof value === "string" ? value.trim().toLowerCase() : "";
+  // eslint-disable-next-line no-control-regex
+  if (!normalized || normalized.length > 254 || /[\u0000-\u001f\u007f]/u.test(normalized) || !emailPattern.test(normalized)) {
+    throw new HttpError(400, "请输入有效的邮箱地址。");
+  }
+  return normalized;
+}
 
 function parseResource(type: unknown, resourceId: unknown): { type: ShareType; resourceId: string } {
   if ((type !== "workspace" && type !== "mindmap") || typeof resourceId !== "string" || !MAP_ID.test(resourceId)) {
@@ -66,9 +78,104 @@ function parseMemberSubject(value: unknown): string {
   return value.trim();
 }
 
-export async function handleShare(request: Request, env: Env, subject: string | undefined, path: string): Promise<Response> {
+export async function handleShare(
+  request: Request,
+  env: Env,
+  subject: string | undefined,
+  inviterEmail: string | undefined,
+  path: string,
+): Promise<Response> {
   if (!subject) throw new HttpError(401, "请先登录后管理分享。");
   const db = database(env);
+  if (path === "/api/shares/direct") {
+    if (request.method === "GET") {
+      const url = new URL(request.url);
+      const { type, resourceId } = parseResource(url.searchParams.get("type"), url.searchParams.get("resourceId"));
+      await requireResourceOwner(db, type, resourceId, subject);
+      const rows = await db.prepare(`
+        SELECT id, invitee_email AS email, role, created_at AS createdAt, expires_at AS expiresAt
+        FROM direct_invites
+        WHERE type = ? AND resource_id = ? AND inviter_subject = ? AND status = 'pending' AND expires_at > ?
+        ORDER BY created_at DESC, id
+      `).bind(type, resourceId, subject, Date.now())
+        .all<{ id: string; email: string; role: ShareRole; createdAt: string; expiresAt: number }>();
+      return json(rows.results.map((row) => ({ ...row, type, resourceId, expiresAt: new Date(row.expiresAt).toISOString() })));
+    }
+    if (request.method !== "POST") return json({ error: "请求方法不支持。" }, 405, [], { Allow: "GET, POST" });
+    requireOrigin(request, env);
+    const input = await readJson(request, 2048, "分享请求过大。");
+    if (!input || typeof input !== "object" || Array.isArray(input) || !("type" in input) || !("resourceId" in input) || !("email" in input)) {
+      throw new HttpError(400, "分享资源无效。");
+    }
+    const { type, resourceId } = parseResource(input.type, input.resourceId);
+    if (!("role" in input) || (input.role !== "viewer" && input.role !== "editor")) throw new HttpError(400, "分享权限无效。");
+    const inviteeEmail = parseEmailAddress(input.email);
+    const normalizedInviter = inviterEmail?.trim().toLowerCase() ?? "";
+    if (!normalizedInviter) throw new HttpError(401, "请先登录后管理分享。");
+    if (inviteeEmail === normalizedInviter) throw new HttpError(400, "不能向自己发送邀请。");
+    await requireResourceOwner(db, type, resourceId, subject);
+
+    const memberCheckSql = type === "workspace"
+      ? "SELECT 1 AS found FROM workspace_members WHERE workspace_id = ? AND lower(email) = ? LIMIT 1"
+      : "SELECT 1 AS found FROM mindmap_members WHERE mindmap_id = ? AND lower(email) = ? LIMIT 1";
+    if (await db.prepare(memberCheckSql).bind(resourceId, inviteeEmail).first()) {
+      throw new HttpError(409, "该账号已是成员，可直接在成员列表中调整权限。");
+    }
+
+    const now = Date.now();
+    const createdAt = new Date(now).toISOString();
+    const expiresAt = now + invitationTtl;
+    const existing = await db.prepare(`
+      SELECT id FROM direct_invites
+      WHERE type = ? AND resource_id = ? AND inviter_subject = ? AND invitee_email = ? AND status = 'pending'
+      LIMIT 1
+    `).bind(type, resourceId, subject, inviteeEmail).first<{ id: string }>();
+
+    if (existing) {
+      await db.prepare(`
+        UPDATE direct_invites SET role = ?, inviter_email = ?, created_at = ?, expires_at = ?
+        WHERE id = ? AND inviter_subject = ? AND status = 'pending'
+      `).bind(input.role, normalizedInviter, createdAt, expiresAt, existing.id, subject).run();
+      return json({ id: existing.id, type, resourceId, email: inviteeEmail, role: input.role, createdAt, expiresAt: new Date(expiresAt).toISOString() }, 200);
+    }
+
+    const [resourceCount, inviterCount] = await db.batch([
+      db.prepare("SELECT COUNT(*) AS count FROM direct_invites WHERE type = ? AND resource_id = ? AND status = 'pending' AND expires_at > ?")
+        .bind(type, resourceId, now),
+      db.prepare("SELECT COUNT(*) AS count FROM direct_invites WHERE inviter_subject = ? AND status = 'pending' AND expires_at > ?")
+        .bind(subject, now),
+    ]);
+    if (Number((resourceCount.results[0] as { count?: number } | undefined)?.count ?? 0) >= MAX_DIRECT_INVITES_PER_RESOURCE) {
+      throw new HttpError(409, "该资源的待接受账号邀请已达上限，请先撤回旧邀请。");
+    }
+    if (Number((inviterCount.results[0] as { count?: number } | undefined)?.count ?? 0) >= MAX_DIRECT_INVITES_PER_INVITER) {
+      throw new HttpError(429, "待接受的账号邀请数量过多，请稍后再试。");
+    }
+
+    const id = crypto.randomUUID();
+    await db.prepare(`
+      INSERT INTO direct_invites (id, type, resource_id, role, inviter_subject, inviter_email, invitee_email, status, created_at, expires_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)
+    `).bind(id, type, resourceId, input.role, subject, normalizedInviter, inviteeEmail, createdAt, expiresAt).run();
+    return json({ id, type, resourceId, email: inviteeEmail, role: input.role, createdAt, expiresAt: new Date(expiresAt).toISOString() }, 201);
+  }
+
+  const directMatch = /^\/api\/shares\/direct\/([^/]+)$/.exec(path);
+  if (directMatch) {
+    if (request.method !== "DELETE") return json({ error: "请求方法不支持。" }, 405, [], { Allow: "DELETE" });
+    requireOrigin(request, env);
+    if (!MAP_ID.test(directMatch[1])) throw new HttpError(400, "邀请 ID 无效。");
+    const result = await db.prepare(`
+      UPDATE direct_invites SET status = 'revoked', responded_at = ?
+      WHERE id = ? AND inviter_subject = ? AND status = 'pending' AND (
+        (type = 'workspace' AND EXISTS (SELECT 1 FROM workspaces WHERE id = resource_id AND owner = ?)) OR
+        (type = 'mindmap' AND EXISTS (SELECT 1 FROM mindmaps WHERE id = resource_id AND owner = ?))
+      )
+    `).bind(Date.now(), directMatch[1], subject, subject, subject).run();
+    if (!result.meta.changes) throw new HttpError(404, "邀请不存在或无权撤销。");
+    return json({ revoked: true });
+  }
+
   if (path === "/api/shares/members") {
     if (!["GET", "PATCH", "DELETE"].includes(request.method)) {
       return json({ error: "请求方法不支持。" }, 405, [], { Allow: "GET, PATCH, DELETE" });
@@ -234,4 +341,109 @@ export async function handleInvite(request: Request, env: Env, subject: string |
     if (!result.meta.changes) throw new HttpError(404, "邀请不存在或已过期。");
   }
   return json({ accepted: true, type: invite.type, id: invite.resourceId }, 200, [], noReferrer);
+}
+
+export async function handleInboxInvite(
+  request: Request,
+  env: Env,
+  subject: string | undefined,
+  email: string | undefined,
+  path: string,
+): Promise<Response> {
+  const normalizedEmail = email?.trim().toLowerCase() ?? "";
+  if (!subject || !normalizedEmail) throw new HttpError(401, "请先登录后查看邀请。");
+  const db = database(env);
+
+  if (path === "/api/invites/inbox") {
+    if (request.method !== "GET") return json({ error: "请求方法不支持。" }, 405, [], { Allow: "GET" });
+    const rows = await db.prepare(`
+      SELECT i.id, i.type, i.resource_id AS resourceId, i.role, i.inviter_email AS inviterEmail,
+        i.created_at AS createdAt, i.expires_at AS expiresAt, COALESCE(w.name, m.title) AS name
+      FROM direct_invites i
+      LEFT JOIN workspaces w ON i.type = 'workspace' AND w.id = i.resource_id AND w.owner = i.inviter_subject
+      LEFT JOIN mindmaps m ON i.type = 'mindmap' AND m.id = i.resource_id AND m.owner = i.inviter_subject
+      WHERE i.invitee_email = ? AND i.status = 'pending' AND i.expires_at > ?
+        AND ((i.type = 'workspace' AND w.id IS NOT NULL) OR (i.type = 'mindmap' AND m.id IS NOT NULL))
+      ORDER BY i.created_at DESC, i.id
+      LIMIT 50
+    `).bind(normalizedEmail, Date.now()).all<{
+      id: string;
+      type: ShareType;
+      resourceId: string;
+      role: ShareRole;
+      inviterEmail: string;
+      createdAt: string;
+      expiresAt: number;
+      name: string;
+    }>();
+    return json(rows.results.map((row) => ({ ...row, expiresAt: new Date(row.expiresAt).toISOString() })));
+  }
+
+  const match = /^\/api\/invites\/inbox\/([^/]+)\/(accept|decline)$/.exec(path);
+  if (!match) return json({ error: "接口不存在。" }, 404);
+  if (request.method !== "POST") return json({ error: "请求方法不支持。" }, 405, [], { Allow: "POST" });
+  requireOrigin(request, env);
+  const [, inviteId, action] = match;
+  if (!MAP_ID.test(inviteId)) throw new HttpError(400, "邀请 ID 无效。");
+
+  const now = Date.now();
+  if (action === "decline") {
+    const result = await db.prepare(`
+      UPDATE direct_invites SET status = 'declined', responded_at = ?
+      WHERE id = ? AND invitee_email = ? AND status = 'pending' AND expires_at > ?
+    `).bind(now, inviteId, normalizedEmail, now).run();
+    if (!result.meta.changes) throw new HttpError(404, "邀请不存在或已过期。");
+    return json({ declined: true });
+  }
+
+  const invite = await db.prepare(`
+    SELECT i.id, i.type, i.resource_id AS resourceId, i.role, i.inviter_subject AS inviterSubject
+    FROM direct_invites i
+    LEFT JOIN workspaces w ON i.type = 'workspace' AND w.id = i.resource_id AND w.owner = i.inviter_subject
+    LEFT JOIN mindmaps m ON i.type = 'mindmap' AND m.id = i.resource_id AND m.owner = i.inviter_subject
+    WHERE i.id = ? AND i.invitee_email = ? AND i.status = 'pending' AND i.expires_at > ?
+      AND ((i.type = 'workspace' AND w.id IS NOT NULL) OR (i.type = 'mindmap' AND m.id IS NOT NULL))
+  `).bind(inviteId, normalizedEmail, now).first<{
+    id: string;
+    type: ShareType;
+    resourceId: string;
+    role: ShareRole;
+    inviterSubject: string;
+  }>();
+  if (!invite) throw new HttpError(404, "邀请不存在或已过期。");
+
+  const batch: D1PreparedStatement[] = [
+    db.prepare(`
+      UPDATE direct_invites SET status = 'accepted', responded_at = ?
+      WHERE id = ? AND invitee_email = ? AND status = 'pending' AND expires_at > ? AND (
+        (type = 'workspace' AND EXISTS (SELECT 1 FROM workspaces WHERE id = resource_id AND owner = inviter_subject)) OR
+        (type = 'mindmap' AND EXISTS (SELECT 1 FROM mindmaps WHERE id = resource_id AND owner = inviter_subject))
+      )
+    `).bind(now, invite.id, normalizedEmail, now),
+  ];
+
+  if (invite.inviterSubject !== subject) {
+    const membershipSql = invite.type === "workspace" ? `
+      INSERT INTO workspace_members (workspace_id, subject, role, email)
+      SELECT i.resource_id, ?, i.role, ? FROM direct_invites i
+      JOIN workspaces w ON w.id = i.resource_id AND w.owner = i.inviter_subject
+      WHERE i.id = ? AND i.invitee_email = ? AND i.status = 'accepted' AND i.responded_at = ?
+      ON CONFLICT(workspace_id, subject) DO UPDATE SET
+        role = CASE WHEN workspace_members.role = 'editor' OR excluded.role = 'editor' THEN 'editor' ELSE 'viewer' END,
+        email = COALESCE(excluded.email, workspace_members.email)
+    ` : `
+      INSERT INTO mindmap_members (mindmap_id, subject, role, email)
+      SELECT i.resource_id, ?, i.role, ? FROM direct_invites i
+      JOIN mindmaps m ON m.id = i.resource_id AND m.owner = i.inviter_subject
+      WHERE i.id = ? AND i.invitee_email = ? AND i.status = 'accepted' AND i.responded_at = ?
+      ON CONFLICT(mindmap_id, subject) DO UPDATE SET
+        role = CASE WHEN mindmap_members.role = 'editor' OR excluded.role = 'editor' THEN 'editor' ELSE 'viewer' END,
+        email = COALESCE(excluded.email, mindmap_members.email)
+    `;
+    batch.push(db.prepare(membershipSql).bind(subject, email!.trim(), invite.id, normalizedEmail, now));
+  }
+
+  const results = await db.batch(batch);
+  if (!results[0].meta.changes) throw new HttpError(404, "邀请不存在或已过期。");
+  return json({ accepted: true, type: invite.type, id: invite.resourceId });
 }

@@ -31,6 +31,7 @@ const CLOUD_TABLES = [
   "mindmap_presence",
   "mindmap_crdt_updates",
   "mindmap_revisions",
+  "direct_invites",
   "share_invites",
   "mindmap_members",
   "workspace_members",

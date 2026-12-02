@@ -69,9 +69,10 @@ export async function handleDraft(request: Request, env: Env, subject: string | 
       db.prepare("DELETE FROM mindmap_presence WHERE mindmap_id = ? AND EXISTS (SELECT 1 FROM mindmaps WHERE id = ? AND owner = ?)").bind(id, id, subject),
       db.prepare("DELETE FROM mindmap_revisions WHERE mindmap_id = ? AND EXISTS (SELECT 1 FROM mindmaps WHERE id = ? AND owner = ?)").bind(id, id, subject),
       db.prepare("DELETE FROM share_invites WHERE type = 'mindmap' AND resource_id = ? AND created_by = ?").bind(id, subject),
+      db.prepare("DELETE FROM direct_invites WHERE type = 'mindmap' AND resource_id = ? AND inviter_subject = ?").bind(id, subject),
       db.prepare("DELETE FROM mindmaps WHERE id = ? AND owner = ?").bind(id, subject),
     ]);
-    if (!results[5].meta.changes) throw new HttpError(404, "导图不存在或无权删除。");
+    if (!results[6].meta.changes) throw new HttpError(404, "导图不存在或无权删除。");
     return json({ deleted: true });
   }
 
