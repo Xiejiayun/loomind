@@ -506,7 +506,7 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
       onToggleTheme={toggleTheme}
       onToggleLocale={() => { toggleLocale(); }}
       onQuickAiCreate={async (prompt) => {
-        const doc = documentFromTopic(prompt, DEFAULT_TEMPLATE_ID);
+        const doc = documentFromTopic(aiSeedTitle(prompt), DEFAULT_TEMPLATE_ID);
         await createMap(doc, activeWorkspaceId, prompt);
       }}
     />

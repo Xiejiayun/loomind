@@ -133,7 +133,9 @@ describe("@loomind/ai streaming & actions", () => {
       specificationVersion: "v1", provider: "fixture", modelId: "fixture", defaultObjectGenerationMode: "json",
       doGenerate: () => { throw new Error("Expected streaming"); },
       doStream: async ({ prompt }) => {
-        expect(prompt.find(entry => entry.role === "system")?.content).toContain("language explicitly requested");
+        const system = prompt.find(entry => entry.role === "system")?.content ?? "";
+        expect(system).toContain("language explicitly requested");
+        expect(system).toContain("central theme");
         expect(prompt.find(entry => entry.role === "user")?.content).toEqual([{ type: "text", text: question }]);
         return { rawCall: { rawPrompt: prompt, rawSettings: {} }, stream: new ReadableStream({ start(controller) {
           controller.enqueue({ type: "text-delta", textDelta: JSON.stringify(output) });
@@ -144,10 +146,53 @@ describe("@loomind/ai streaming & actions", () => {
     };
     const result = await streamGenerateMindmap({ adapter, sheetId: doc.activeSheetId, prompt: question, locale: "en", model });
     const sheet = adapter.getDocument().sheets[0];
+    expect(sheet.title).toBe(output.title);
     expect(sheet.rootTopic.children.map(topic => richTextToPlainText(topic.title))).toEqual(titles);
     expect(sheet.structure).toBe(doc.sheets[0].structure);
     expect(adapter.getDocument().theme.paletteId).toBe(doc.theme.paletteId);
     expect(result.summary).toBe(output.summary);
+  });
+
+  it("updates sheet title from the generated map title or root title and reverts it on undo", async () => {
+    const doc = createDocument();
+    const rawQuestion = "请帮我分析一下2026年新能源汽车价格战为什么这么激烈？";
+    doc.sheets[0].title = rawQuestion;
+    const adapter = new LocalImmerSyncAdapter(doc);
+    const sheetId = doc.activeSheetId;
+
+    const withExplicitTitle = createHttpAiTransport("/api/ai/stream", async () => sseResponse([
+      'event: map_patch\ndata: {"partial":{"title":"2026新能源汽车价格战分析","root":{"title":"新能源汽车价格战","children":[{"title":"市场竞争"}]}}}\n\n',
+      'event: done\ndata: {"summary":"Done","appliedCount":1}\n\n',
+    ]));
+    await streamGenerateMindmap({ adapter, sheetId, prompt: rawQuestion, transport: withExplicitTitle });
+    expect(adapter.getDocument().sheets[0].title).toBe("2026新能源汽车价格战分析");
+    expect(richTextToPlainText(adapter.getDocument().sheets[0].rootTopic.title)).toBe("新能源汽车价格战");
+
+    adapter.undo();
+    expect(adapter.getDocument().sheets[0].title).toBe(rawQuestion);
+
+    const withRootOnly = createHttpAiTransport("/api/ai/stream", async () => sseResponse([
+      'event: map_patch\ndata: {"partial":{"root":{"title":"新能源汽车价格战与破局","children":[{"title":"破局策略"}]}}}\n\n',
+      'event: done\ndata: {"summary":"Done","appliedCount":1}\n\n',
+    ]));
+    await streamGenerateMindmap({ adapter, sheetId, prompt: rawQuestion, transport: withRootOnly });
+    expect(adapter.getDocument().sheets[0].title).toBe("新能源汽车价格战与破局");
+  });
+
+  it("summarizes question-style prompts for demo generation and updates sheet title", async () => {
+    const doc = createDocument();
+    doc.sheets[0].title = "请帮我画一张前端面试准备思维导图？";
+    const adapter = new LocalImmerSyncAdapter(doc);
+    await streamGenerateMindmap({
+      adapter,
+      sheetId: doc.activeSheetId,
+      prompt: "请帮我画一张前端面试准备思维导图？",
+      locale: "zh",
+      demo: true,
+    });
+    const sheet = adapter.getDocument().sheets[0];
+    expect(sheet.title).toBe("前端面试准备");
+    expect(richTextToPlainText(sheet.rootTopic.title)).toBe("前端面试准备");
   });
 
   it("parses partial/fenced JSON and enforces mindmap output guardrails", () => {
