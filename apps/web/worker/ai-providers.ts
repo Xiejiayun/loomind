@@ -80,6 +80,7 @@ function buildSystemPrompt(req: WorkerAiRequest): string {
       AI_CONTENT_POLICY,
       "Output ONLY a single valid JSON object (no markdown fences, no commentary) with keys in this exact order so the plan streams first:",
       "plan (goal, optional approach, steps as an array of strings), title, optional recommendedStructure and recommendedPalette, root, summary (a brief description of the actual result).",
+      "First distill and summarize the user's question or request into a concise central theme (a clear noun phrase or topic title, never copying the user's raw question, request wording, or conversational phrasing verbatim). Use this summarized theme for both the map title and root.title so the final mind map title and central topic are crisp and topic-focused.",
       "Each topic has a concise title; add subtitle, labels, task (todo or done) or recursive children only where useful. Leaves need no children.",
       "Recommend a structure or palette only when justified by the request or material; otherwise omit them to keep the canvas settings. Allowed structures: mindmap, logic, org, brace, timeline, fishbone, treeTable. Allowed palettes: xmind-rainbow, aurora, warm-paper, midnight-neon, forest-calm. Keep JSON keys and enum values unchanged.",
     ].join("\n");
@@ -516,13 +517,48 @@ async function delay(ms: number, signal: AbortSignal) {
   finally { if (timer !== undefined) clearTimeout(timer); }
 }
 
+export function summarizePromptTopic(prompt: string, fallback: string): string {
+  const raw = prompt.replace(/\s+/g, " ").trim();
+  if (!raw) return fallback;
+  let text = raw.replace(/[?？!！。.,，;；:：\s]+$/u, "").trim();
+  const zhPrefix = /^(?:请问|请|帮我|帮忙|能不能|可以|麻烦你?|我想知道|我想了解|我想问|给我)\s*/u;
+  const zhVerb = /^(?:分析|梳理|总结|归纳|规划|制定|设计|生成|画|创建|制作|做|列出|整理)(?:一下|一份|一个|一张)?(?:关于)?\s*/u;
+  const enPrefix = /^(?:please|can you|could you|would you|help me|i want to|i'd like to|tell me|explain|create|generate|make|draw|build|map|outline|summarize|analyze|break down)\s+/i;
+  const enMapIntro = /^(?:a|an|the)\s+(?:mind\s*map|map|outline)\s+(?:of|about|for|on)\s+/i;
+  const enQuestion = /^(?:how\s+(?:to|do\s+i|can\s+i|should\s+i)|what\s+(?:is|are))\s+/i;
+
+  let stripped = false;
+  for (let i = 0; i < 4; i++) {
+    const before = text;
+    text = text
+      .replace(zhPrefix, "")
+      .replace(zhVerb, "")
+      .replace(/^(?:一份|一个|一张)?(?:关于)?(?:思维导图|脑图|导图)(?:关于|[:：])?\s*/u, "")
+      .replace(enPrefix, "")
+      .replace(enMapIntro, "")
+      .replace(enQuestion, "")
+      .trim();
+    if (text === before) break;
+    stripped = true;
+  }
+  if (stripped) {
+    text = text.replace(/(?:的)?(?:思维导图|脑图|导图)$/u, "").trim();
+  }
+  text = text.replace(/^[“"「『《(（]+|[”"」』》)）]+$/gu, "").trim();
+  if (stripped && /^[a-z]/.test(text) && /^[A-Z]/.test(raw)) {
+    text = text[0].toUpperCase() + text.slice(1);
+  }
+  const candidate = text.length >= 2 ? text : raw;
+  return candidate.length <= 60 ? candidate : `${candidate.slice(0, 59).replace(/[\uD800-\uDBFF]$/u, "").trimEnd()}…`;
+}
+
 export async function runMockAiStream(
   req: WorkerAiRequest,
   emit: StreamEmit,
   signal: AbortSignal,
 ): Promise<void> {
   const isEn = req.locale === "en";
-  const topic = req.prompt.trim().slice(0, 60) || (isEn ? "Structured Mind Map" : "结构化思维导图");
+  const topic = summarizePromptTopic(req.prompt, isEn ? "Structured Mind Map" : "结构化思维导图");
 
   emit("status", { stage: "streaming" });
 

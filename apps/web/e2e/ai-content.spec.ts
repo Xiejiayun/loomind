@@ -73,6 +73,7 @@ test("edits the selected topic in AI Chat with or without a written instruction"
   const chat = page.getByRole("complementary", { name: "AI Chat Assistant" });
   const composer = chat.getByRole("textbox");
   await expect(chat.getByText(mapSummary, { exact: true }).first()).toBeVisible();
+  await expect(page.locator(".lm-editor-map-title")).toHaveText(title);
 
   await page.keyboard.press("Control+j");
   await expect(chat).toBeHidden();
