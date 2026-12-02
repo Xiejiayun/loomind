@@ -206,6 +206,6 @@ test("public pages and forms allow zoom while the canvas owns its pinch and reco
   await editor.fill("After pinch cancellation");
   await editor.press("Enter");
   await expect(canvas.getByText("After pinch cancellation", { exact: true }).first()).toBeVisible();
-  await page.goto("/app/create?mode=outline");
-  expect(await allowsBrowserGesture(page.locator("#lm-outline-input"))).toBe(true);
+  await page.goto("/app");
+  expect(await allowsBrowserGesture(page.locator("#lm-home-prompt"))).toBe(true);
 });

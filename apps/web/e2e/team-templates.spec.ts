@@ -47,8 +47,7 @@ test("an editor publishes a large map as a team template; independently editable
     await member.getByRole("button", { name: "Save as team template: Field inspection" }).click();
     await expect(member.getByRole("status").filter({ hasText: "Saved team template: Field inspection" })).toBeVisible();
     expect(await member.getByRole("region", { name: "Team templates in Field lab" }).evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
-    await owner.goto(`${cloud.origin}/app/create?workspace=${workspace}`);
-    await owner.getByRole("link", { name: "Browse team templates" }).click();
+    await owner.goto(`${cloud.origin}/app/workspaces/${workspace}`);
     const catalog = owner.getByRole("region", { name: "Team templates in Field lab" });
     const makeCopy = async (page: Page) => {
       const creating = page.waitForResponse((response) => response.url().endsWith("/copies") && response.request().method() === "POST");
