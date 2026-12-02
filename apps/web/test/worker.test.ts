@@ -7,6 +7,7 @@ import { getPlatformProxy, unstable_readConfig, type PlatformProxy } from "wrang
 import { createRichText, getTemplate } from "@mindmap/core";
 import { LoroSyncAdapter } from "@mindmap/core/loro";
 import worker from "../worker/auth.js";
+import { summarizePromptTopic } from "../worker/ai-providers.js";
 import { extractSheetsArrayJson } from "../worker/document-storage.js";
 import { encodeVoiceWav, VOICE_MAX_BYTES } from "../src/voice-audio.js";
 import { DRAFT_LIMIT, LIVE_HEADER, OWNER_HEADER, type LiveCheckpoint } from "../src/drafts/shared.js";
@@ -697,11 +698,20 @@ describe("Pro AI API (authenticated LLM + web search)", () => {
     expect(system).toContain("language explicitly requested");
     expect(system).toContain("language of the current user's question");
     expect(system).toContain("Honor an explicitly requested count");
+    expect(system).toContain("concise central theme");
     expect(system).not.toMatch(/strictly in English|严格使用简体中文|\d+\s*(?:to|[-–])\s*\d+/i);
     expect(user.endsWith(`Current user request: ${question}`)).toBe(true);
     expect(stream).toContain(`event: map_patch\ndata: ${JSON.stringify({ partial: output })}`);
     expect(stream).toContain(`event: message_delta\ndata: ${JSON.stringify({ delta: output.summary })}`);
     expect(stream).not.toContain("event: plan");
+  });
+
+  it("condenses question-style prompts into concise central topics in mock mode", () => {
+    expect(summarizePromptTopic("请帮我分析一下2026年新能源汽车价格战？", "默认")).toBe("2026年新能源汽车价格战");
+    expect(summarizePromptTopic("帮我画一张前端面试准备思维导图", "默认")).toBe("前端面试准备");
+    expect(summarizePromptTopic("Can you create a mind map about Kubernetes architecture?", "Default")).toBe("Kubernetes architecture");
+    expect(summarizePromptTopic("How should I prepare for a system design interview?", "Default")).toBe("Prepare for a system design interview");
+    expect(summarizePromptTopic("Pro Plan", "Default")).toBe("Pro Plan");
   });
 
   it("grounds chat edits in the live outline and sends targeted commands, not a replacement tree", async () => {
