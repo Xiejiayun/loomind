@@ -120,6 +120,10 @@ beforeAll(async () => {
   for (const statement of collabRoomIndex.split(";").map((part) => part.trim()).filter(Boolean)) {
     await platform.env.DB.prepare(statement).run();
   }
+  const directInvitesMigration = await readFile(new URL("../migrations/0017_direct_invites.sql", import.meta.url), "utf8");
+  for (const statement of directInvitesMigration.split(";").map((part) => part.trim()).filter(Boolean)) {
+    await platform.env.DB.prepare(statement).run();
+  }
   expect(await platform.env.DB.prepare("SELECT space_order FROM workspace_sidebar_orders WHERE subject = ?").bind("legacy").first("space_order")).toBe(legacyOrder);
   expect(await platform.env.DB.prepare("SELECT revision, document, workspace_id AS workspaceId FROM mindmaps WHERE owner = ?")
     .bind("legacy").first()).toEqual({ revision: 3, document: JSON.stringify(legacyDocument), workspaceId: null });
@@ -1727,6 +1731,76 @@ describe("Member management, access revocation, and workspace lifecycle (D1)", (
     const voiceUnauth = await request("ai/transcribe", "POST", "", undefined, enHeader);
     expect(voiceUnauth.status).toBe(401);
     expect(await voiceUnauth.json()).toEqual({ error: "signin" });
+  });
+
+  it("supports direct account invitations by email with inbox accept, decline, revoke, and anti-enumeration", async () => {
+    const owner = "direct-owner", invitee = "direct-invitee", decliner = "direct-decliner", outsider = "direct-outsider";
+    const [ownerCookie, inviteeCookie, declinerCookie, outsiderCookie] = await Promise.all([owner, invitee, decliner, outsider].map(login));
+    const mapId = crypto.randomUUID();
+    const doc = getTemplate("blank-organic").create();
+    expect((await request(`mindmaps/${mapId}`, "PUT", ownerCookie, doc, { [OWNER_HEADER]: owner, "If-Match": '"0"' })).status).toBe(200);
+
+    // Validation & self-invite guard (including English error localization)
+    const badEmail = await request("shares/direct", "POST", ownerCookie, { type: "mindmap", resourceId: mapId, email: "not-an-email", role: "viewer" }, { "X-Loomind-Locale": "en" });
+    expect(badEmail.status).toBe(400);
+    expect(await badEmail.json()).toEqual({ error: "Please enter a valid email address." });
+    expect((await request("shares/direct", "POST", ownerCookie, { type: "mindmap", resourceId: mapId, email: `${owner}@example.test`, role: "editor" })).status).toBe(400);
+    expect((await request("shares/direct", "POST", outsiderCookie, { type: "mindmap", resourceId: mapId, email: `${invitee}@example.test`, role: "editor" })).status).toBe(404);
+
+    // Pre-invite to an account that has never signed in still succeeds identically (no account enumeration)
+    const preInvite = await request("shares/direct", "POST", ownerCookie, { type: "mindmap", resourceId: mapId, email: "Never-Signed-In@Example.Test", role: "viewer" });
+    expect(preInvite.status).toBe(201);
+    const { id: preId } = await preInvite.json() as { id: string; email: string };
+    // Owner can revoke pending direct invite
+    expect((await request(`shares/direct/${preId}`, "DELETE", outsiderCookie)).status).toBe(404);
+    expect((await request(`shares/direct/${preId}`, "DELETE", ownerCookie)).status).toBe(200);
+
+    // Send viewer invite to invitee, then resend as editor -> idempotent update (single pending row)
+    const firstSend = await request("shares/direct", "POST", ownerCookie, { type: "mindmap", resourceId: mapId, email: `  ${invitee.toUpperCase()}@Example.Test `, role: "viewer" });
+    expect(firstSend.status).toBe(201);
+    const { id: directId } = await firstSend.json() as { id: string };
+    const resent = await request("shares/direct", "POST", ownerCookie, { type: "mindmap", resourceId: mapId, email: `${invitee}@example.test`, role: "editor" });
+    expect(resent.status).toBe(200);
+    expect(await resent.json()).toMatchObject({ id: directId, email: `${invitee}@example.test`, role: "editor" });
+
+    const ownerPending = await (await request(`shares/direct?type=mindmap&resourceId=${mapId}`, "GET", ownerCookie)).json() as Array<{ id: string; email: string; role: string }>;
+    expect(ownerPending).toHaveLength(1);
+    expect(ownerPending[0]).toMatchObject({ id: directId, email: `${invitee}@example.test`, role: "editor" });
+
+    // Unauthenticated inbox rejected; outsider sees empty inbox and cannot accept/decline invitee's invite
+    expect((await request("invites/inbox", "GET")).status).toBe(401);
+    expect(await (await request("invites/inbox", "GET", outsiderCookie)).json()).toEqual([]);
+    expect((await request(`invites/inbox/${directId}/accept`, "POST", outsiderCookie)).status).toBe(404);
+    expect((await request(`invites/inbox/${directId}/decline`, "POST", outsiderCookie)).status).toBe(404);
+
+    // Invitee sees the pending invitation in their inbox and accepts it
+    const inbox = await (await request("invites/inbox", "GET", inviteeCookie)).json() as Array<{ id: string; type: string; resourceId: string; role: string; inviterEmail: string }>;
+    expect(inbox).toHaveLength(1);
+    expect(inbox[0]).toMatchObject({ id: directId, type: "mindmap", resourceId: mapId, role: "editor", inviterEmail: `${owner}@example.test` });
+    const accepted = await request(`invites/inbox/${directId}/accept`, "POST", inviteeCookie);
+    expect(accepted.status).toBe(200);
+    expect(await accepted.json()).toEqual({ accepted: true, type: "mindmap", id: mapId });
+
+    // Inbox & pending list are now empty, double-accept returns 404, invitee has editor access, and re-inviting member returns 409
+    expect(await (await request("invites/inbox", "GET", inviteeCookie)).json()).toEqual([]);
+    expect((await request(`invites/inbox/${directId}/accept`, "POST", inviteeCookie)).status).toBe(404);
+    expect((await request(`mindmaps/${mapId}`, "GET", inviteeCookie, undefined, { [OWNER_HEADER]: invitee })).status).toBe(200);
+    expect((await request("shares/direct", "POST", ownerCookie, { type: "mindmap", resourceId: mapId, email: `${invitee}@example.test`, role: "viewer" })).status).toBe(409);
+
+    // Workspace direct invite: decliner declines -> no workspace access granted
+    const wsRes = await request("workspaces", "POST", ownerCookie, { name: "Direct Team" });
+    const { id: wsId } = await wsRes.json() as { id: string };
+    const wsInviteRes = await request("shares/direct", "POST", ownerCookie, { type: "workspace", resourceId: wsId, email: `${decliner}@example.test`, role: "viewer" });
+    expect(wsInviteRes.status).toBe(201);
+    const { id: wsInviteId } = await wsInviteRes.json() as { id: string };
+    expect((await request(`invites/inbox/${wsInviteId}/decline`, "POST", declinerCookie)).status).toBe(200);
+    expect(await (await request("invites/inbox", "GET", declinerCookie)).json()).toEqual([]);
+    expect(await (await request("workspaces", "GET", declinerCookie)).json()).toEqual([]);
+
+    // Deleting the workspace cleans up pending direct invites for that workspace
+    expect((await request("shares/direct", "POST", ownerCookie, { type: "workspace", resourceId: wsId, email: `${outsider}@example.test`, role: "viewer" })).status).toBe(201);
+    expect((await request(`workspaces/${wsId}`, "DELETE", ownerCookie)).status).toBe(200);
+    expect(await (await request("invites/inbox", "GET", outsiderCookie)).json()).toEqual([]);
   });
 });
 

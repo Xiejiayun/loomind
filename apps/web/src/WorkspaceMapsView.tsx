@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
-import { BookCopy, FilePlus2, GitBranch, LogOut, MoveRight, Search, Share2, Trash2, Users } from "lucide-react";
+import { BookCopy, Check, FilePlus2, GitBranch, LogOut, Mail, MoveRight, Search, Share2, Trash2, Users, X } from "lucide-react";
 import { getIntlLocale, getLocale, type Locale } from "@mindmap/core";
-import { saveTeamTemplate, type WorkspaceSummary } from "./api.js";
+import { saveTeamTemplate, type InboxInvite, type WorkspaceSummary } from "./api.js";
 import type { MindmapSummary } from "./drafts/shared.js";
 import { getWebMessages, useI18n } from "./i18n.js";
 import { AppLink } from "./navigation.js";
@@ -24,9 +24,12 @@ export function formatRelativeTime(value: string, locale: Locale = getLocale()) 
   return new Intl.DateTimeFormat(getIntlLocale(locale), { month: "short", day: "numeric" }).format(date);
 }
 
-export function WorkspaceMapsView({ group, workspaces, onShare, onMove, onDelete, onTemplateCopy, onDeleteSpace, onLeaveSpace }: {
+export function WorkspaceMapsView({ group, workspaces, pendingInvites = [], onAcceptInvite, onDeclineInvite, onShare, onMove, onDelete, onTemplateCopy, onDeleteSpace, onLeaveSpace }: {
   group: WorkspaceGroup;
   workspaces: WorkspaceSummary[];
+  pendingInvites?: InboxInvite[];
+  onAcceptInvite?: (invite: InboxInvite) => Promise<void>;
+  onDeclineInvite?: (invite: InboxInvite) => Promise<void>;
   onShare: (map: MindmapSummary) => void;
   onMove: (map: MindmapSummary, workspaceId: string) => Promise<void>;
   onDelete: (map: MindmapSummary) => Promise<void>;
@@ -39,11 +42,22 @@ export function WorkspaceMapsView({ group, workspaces, onShare, onMove, onDelete
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState<"recent" | "title">("recent");
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [inviteBusyId, setInviteBusyId] = useState<string | null>(null);
   const [spaceBusy, setSpaceBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [templateVersion, setTemplateVersion] = useState(0);
   const space = group.workspace;
+  const visibleInvites = group.id === SHARED ? pendingInvites : [];
+
+  async function runInviteAction(invite: InboxInvite, action: () => Promise<void>) {
+    setInviteBusyId(invite.id);
+    setNotice("");
+    setError("");
+    try { await action(); }
+    catch (reason) { setError(reason instanceof Error ? reason.message : t.mapList.actionFailed); }
+    finally { setInviteBusyId(null); }
+  }
 
   async function runSpaceAction(action: () => Promise<void>) {
     setSpaceBusy(true);
@@ -124,6 +138,51 @@ export function WorkspaceMapsView({ group, workspaces, onShare, onMove, onDelete
     {error && <p className="lm-form-error" role="alert">{error}</p>}
 
     {notice && <p role="status">{notice}</p>}
+    {visibleInvites.length > 0 && (
+      <section className="lm-inbox-section" aria-labelledby="lm-inbox-heading">
+        <div className="lm-inbox-heading-row">
+          <Mail size={14} aria-hidden="true"/>
+          <h2 id="lm-inbox-heading">{t.mapList.pendingInvitesHeading(visibleInvites.length)}</h2>
+        </div>
+        <div className="lm-inbox-list" role="list">
+          {visibleInvites.map((invite) => (
+            <div key={invite.id} className="lm-inbox-card" role="listitem">
+              <div className="lm-inbox-card-main">
+                <div className="lm-inbox-card-title">
+                  <span className="lm-access-tag">{invite.type === "workspace" ? t.mapList.inviteKindWorkspace : t.mapList.inviteKindMap}</span>
+                  <strong>{invite.name}</strong>
+                </div>
+                <p className="lm-inbox-card-meta">
+                  {t.mapList.invitedBy(invite.inviterEmail)} · {invite.role === "editor" ? t.common.canEdit : t.common.canView} · {t.shareDialog.expiresOn(new Date(invite.expiresAt).toLocaleDateString(intlLocale))}
+                </p>
+              </div>
+              <div className="lm-inbox-card-actions">
+                {onAcceptInvite && (
+                  <button
+                    type="button"
+                    className="lm-primary-button"
+                    disabled={inviteBusyId === invite.id}
+                    onClick={() => void runInviteAction(invite, () => onAcceptInvite(invite))}
+                  >
+                    <Check size={14}/> {t.mapList.acceptInvite}
+                  </button>
+                )}
+                {onDeclineInvite && (
+                  <button
+                    type="button"
+                    className="lm-secondary-button"
+                    disabled={inviteBusyId === invite.id}
+                    onClick={() => void runInviteAction(invite, () => onDeclineInvite(invite))}
+                  >
+                    <X size={14}/> {t.mapList.declineInvite}
+                  </button>
+                )}
+              </div>
+            </div>
+          ))}
+        </div>
+      </section>
+    )}
     {space && <TeamTemplates key={space.id} space={space} refresh={templateVersion} onCopy={onTemplateCopy}/>}
     {children.length > 0 && <nav className="lm-joined-spaces" aria-label={t.workspace.spacesEyebrow}>
       {children.map((child) => <AppLink key={child.id} href={spacePath(child.id)} className="lm-secondary-button"><Users size={14}/>{child.name}</AppLink>)}
@@ -174,7 +233,7 @@ export function WorkspaceMapsView({ group, workspaces, onShare, onMove, onDelete
           </div>
         </div>;
       })}
-      {!visible.length && !children.length && (
+      {!visible.length && !children.length && !visibleInvites.length && (
         <div className="lm-library-empty">
           <span className="lm-empty-icon"><GitBranch size={18}/></span>
           <h2>{needle ? t.mapList.emptyFilteredTitle : group.id === SHARED ? t.mapList.emptySharedTitle : t.mapList.emptyTitle}</h2>

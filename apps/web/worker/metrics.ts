@@ -4,8 +4,8 @@ const APP_SAMPLE_INTERVAL = 10;
 const fixedRoutes = new Set([
   "/api/auth/session", "/api/auth/challenge", "/api/auth/google", "/api/auth/logout",
   "/api/ai/config", "/api/ai/stream", "/api/ai/transcribe", "/api/sources/webpage",
-  "/api/mindmaps", "/api/workspaces", "/api/workspaces/order", "/api/shares", "/api/shares/members",
-  "/api/invites/preview", "/api/invites/accept",
+  "/api/mindmaps", "/api/workspaces", "/api/workspaces/order", "/api/shares", "/api/shares/members", "/api/shares/direct",
+  "/api/invites/preview", "/api/invites/accept", "/api/invites/inbox",
 ]);
 const dynamicRoutes: Array<[RegExp, string]> = [
   [/^\/api\/mindmaps\/[^/]+$/, "/api/mindmaps/:id"],
@@ -20,7 +20,10 @@ const dynamicRoutes: Array<[RegExp, string]> = [
   [/^\/api\/workspaces\/[^/]+\/templates$/, "/api/workspaces/:id/templates"],
   [/^\/api\/workspaces\/[^/]+\/templates\/[^/]+$/, "/api/workspaces/:id/templates/:id"],
   [/^\/api\/workspaces\/[^/]+\/templates\/[^/]+\/copies$/, "/api/workspaces/:id/templates/:id/copies"],
+  [/^\/api\/shares\/direct\/[^/]+$/, "/api/shares/direct/:id"],
   [/^\/api\/shares\/[^/]+$/, "/api/shares/:id"],
+  [/^\/api\/invites\/inbox\/[^/]+\/accept$/, "/api/invites/inbox/:id/accept"],
+  [/^\/api\/invites\/inbox\/[^/]+\/decline$/, "/api/invites/inbox/:id/decline"],
   [/^\/api\/invites\/[^/]+$/, "/api/invites/:token"],
   [/^\/api\/invites\/[^/]+\/accept$/, "/api/invites/:token/accept"],
 ];

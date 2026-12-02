@@ -8,8 +8,8 @@ import { PERSONAL, SHARED, spacePath, type WorkspaceGroup, type WorkspaceSummary
 
 const MAP_LIMIT = 10;
 
-export function WorkspaceTree({ groups, selected, mapId, onNavigate, onShare, onReorder }: {
-  groups: WorkspaceGroup[]; selected: WorkspaceGroup | undefined; mapId: string | null;
+export function WorkspaceTree({ groups, selected, mapId, pendingInviteCount = 0, onNavigate, onShare, onReorder }: {
+  groups: WorkspaceGroup[]; selected: WorkspaceGroup | undefined; mapId: string | null; pendingInviteCount?: number;
   onNavigate: () => void; onShare: (space: WorkspaceSummary) => void; onReorder?: (order: string[]) => Promise<boolean>;
 }) {
   const { t } = useI18n();
@@ -39,7 +39,7 @@ export function WorkspaceTree({ groups, selected, mapId, onNavigate, onShare, on
     return <DndContext sensors={sensors} collisionDetection={pointerWithin}>
       <WorkspaceDropList groups={siblings} nested={siblings !== groups} onMove={move}>
         {siblings.map((group, index) => <WorkspaceBranch key={group.id} group={group} current={group.id === selectedId}
-          open={!!expanded[group.id]} mapId={mapId} onNavigate={onNavigate} onShare={onShare}
+          open={!!expanded[group.id]} mapId={mapId} pendingInviteCount={group.id === SHARED ? pendingInviteCount : 0} onNavigate={onNavigate} onShare={onShare}
           onToggle={() => setExpanded((prev) => ({ ...prev, [group.id]: !prev[group.id] }))}
           onStep={onReorder && siblings.length > 1 ? (offset) => {
             const target = siblings[index + offset];
@@ -78,8 +78,8 @@ function WorkspaceDropList({ groups, nested, onMove, children }: {
   </SortableContext>;
 }
 
-function WorkspaceBranch({ group, current, open, mapId, onToggle, onNavigate, onShare, onStep, children }: {
-  group: WorkspaceGroup; current: boolean; open: boolean; mapId: string | null; children: ReactNode;
+function WorkspaceBranch({ group, current, open, mapId, pendingInviteCount = 0, onToggle, onNavigate, onShare, onStep, children }: {
+  group: WorkspaceGroup; current: boolean; open: boolean; mapId: string | null; pendingInviteCount?: number; children: ReactNode;
   onToggle: () => void; onNavigate: () => void; onShare: (space: WorkspaceSummary) => void; onStep?: (offset: number) => void;
 }) {
   const { t } = useI18n();
@@ -124,6 +124,7 @@ function WorkspaceBranch({ group, current, open, mapId, onToggle, onNavigate, on
         {id === PERSONAL ? <Layers size={13} className="lm-space-icon"/> : id === SHARED ? <Users size={13} className="lm-space-icon"/>
           : <span className="lm-space-glyph" aria-hidden="true">{name.slice(0, 1).toUpperCase()}</span>}
         <span className="lm-space-name">{name}</span>
+        {pendingInviteCount > 0 && <span className="lm-invite-badge" title={t.mapList.inboxBanner(pendingInviteCount)}>{pendingInviteCount}</span>}
         {count > 0 && <span className="lm-space-count">{count}</span>}
         {current && <span className="lm-space-active-dot" aria-hidden="true"/>}
       </button>

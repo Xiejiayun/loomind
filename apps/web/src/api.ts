@@ -8,6 +8,8 @@ import type { WorkspaceSummary } from "./workspace-groups.js";
 export type { WorkspaceSummary } from "./workspace-groups.js";
 export interface ShareSummary { id: string; role: "editor" | "viewer"; expiresAt: string }
 export interface CreatedShare extends ShareSummary { token: string }
+export interface DirectShareSummary { id: string; type: "workspace" | "mindmap"; resourceId: string; email: string; role: "editor" | "viewer"; createdAt: string; expiresAt: string }
+export interface InboxInvite { id: string; type: "workspace" | "mindmap"; resourceId: string; name: string; role: "editor" | "viewer"; inviterEmail: string; createdAt: string; expiresAt: string }
 export interface ShareMember { subject: string; email: string | null; role: "editor" | "viewer" }
 export interface InvitePreview { type: "workspace" | "mindmap"; id: string; name: string; role: "editor" | "viewer"; expiresAt: string }
 
@@ -61,6 +63,12 @@ export const createShare = (type: "workspace" | "mindmap", resourceId: string, r
 export const listShares = (type: "workspace" | "mindmap", resourceId: string) =>
   request<ShareSummary[]>(`/api/shares?type=${type}&resourceId=${encodeURIComponent(resourceId)}`);
 export const revokeShare = (id: string) => request<{ revoked: boolean }>(`/api/shares/${encodeURIComponent(id)}`, { method: "DELETE" });
+export const listDirectShares = (type: "workspace" | "mindmap", resourceId: string) =>
+  request<DirectShareSummary[]>(`/api/shares/direct?type=${type}&resourceId=${encodeURIComponent(resourceId)}`);
+export const createDirectShare = (type: "workspace" | "mindmap", resourceId: string, email: string, role: "viewer" | "editor") =>
+  send<DirectShareSummary>("/api/shares/direct", { type, resourceId, email, role });
+export const revokeDirectShare = (id: string) =>
+  request<{ revoked: boolean }>(`/api/shares/direct/${encodeURIComponent(id)}`, { method: "DELETE" });
 export const listShareMembers = (type: "workspace" | "mindmap", resourceId: string) =>
   request<ShareMember[]>(`/api/shares/members?type=${type}&resourceId=${encodeURIComponent(resourceId)}`);
 export const updateShareMemberRole = (type: "workspace" | "mindmap", resourceId: string, subject: string, role: "viewer" | "editor") =>
@@ -76,6 +84,11 @@ export const acceptInvite = (token: string) =>
     method: "POST",
     headers: { Authorization: `Bearer ${token}` },
   });
+export const listInboxInvites = () => request<InboxInvite[]>("/api/invites/inbox");
+export const acceptInboxInvite = (id: string) =>
+  send<{ accepted: boolean; type: "workspace" | "mindmap"; id: string }>(`/api/invites/inbox/${encodeURIComponent(id)}/accept`, {});
+export const declineInboxInvite = (id: string) =>
+  send<{ declined: boolean }>(`/api/invites/inbox/${encodeURIComponent(id)}/decline`, {});
 
 export function nodeReviewApi(owner: string, mapId: string) {
   const path = `/api/mindmaps/${encodeURIComponent(mapId)}/comments`;

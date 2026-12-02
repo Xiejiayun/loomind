@@ -7,7 +7,7 @@ import { handleDraft, handleRevisions } from "./drafts.js";
 import { HttpError, json, readJson, requireOrigin, signingKey } from "./http.js";
 import { managePublicLink, readPublicMap } from "./public-links.js";
 import { handleNodeReviews } from "./reviews.js";
-import { handleShare, handleInvite } from "./sharing.js";
+import { handleInboxInvite, handleInvite, handleShare } from "./sharing.js";
 import { handleWorkspace } from "./workspaces.js";
 import { handleWebpage } from "./webpage.js";
 import { handleVoice } from "./voice.js";
@@ -125,7 +125,11 @@ async function handle(request: Request, env: Env, metrics: RequestMetrics, ctx?:
   }
   if (path === "/api/shares" || path.startsWith("/api/shares/")) {
     const session = await readCookie(request, env, sessionCookie);
-    return handleShare(request, env, session?.sub, path);
+    return handleShare(request, env, session?.sub, typeof session?.email === "string" ? session.email : undefined, path);
+  }
+  if (path === "/api/invites/inbox" || path.startsWith("/api/invites/inbox/")) {
+    const session = await readCookie(request, env, sessionCookie);
+    return handleInboxInvite(request, env, session?.sub, typeof session?.email === "string" ? session.email : undefined, path);
   }
   if (path.startsWith("/api/invites/")) {
     const session = request.method === "GET" ? null : await readCookie(request, env, sessionCookie);

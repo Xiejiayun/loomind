@@ -6,6 +6,7 @@ import {
   FolderOpen,
   LayoutTemplate,
   LogOut,
+  Mail,
   Menu,
   Mic,
   PanelLeft,
@@ -18,7 +19,20 @@ import {
 import type { MindmapDocument } from "@mindmap/core/model";
 import { authRequest } from "./auth/session.js";
 import type { Session } from "./auth/shared.js";
-import { createWorkspace, deleteWorkspace, getWorkspaceOrder, leaveWorkspace, listWorkspaces, moveMindmap, saveWorkspaceOrder, type WorkspaceSummary } from "./api.js";
+import {
+  acceptInboxInvite,
+  createWorkspace,
+  declineInboxInvite,
+  deleteWorkspace,
+  getWorkspaceOrder,
+  leaveWorkspace,
+  listInboxInvites,
+  listWorkspaces,
+  moveMindmap,
+  saveWorkspaceOrder,
+  type InboxInvite,
+  type WorkspaceSummary,
+} from "./api.js";
 import { CreateView } from "./CreateView.js";
 import { AttachmentButton, AttachmentTray, useComposerAttachments } from "./ComposerAttachments.js";
 import { SourceAttachmentEditor, type SourceMode } from "./SourceAttachmentEditor.js";
@@ -65,6 +79,7 @@ export function WorkspaceApp({ route, session, changeSession, theme, toggleTheme
   const owner = session.user!.id;
   const [maps, setMaps] = useState<MindmapSummary[]>([]);
   const [workspaces, setWorkspaces] = useState<WorkspaceSummary[]>([]);
+  const [inboxInvites, setInboxInvites] = useState<InboxInvite[]>([]);
   const [loading, setLoading] = useState(true);
   const [listError, setListError] = useState("");
   const [actionError, setActionError] = useState("");
@@ -130,9 +145,10 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
       let remote: MindmapSummary[] | null = null;
       try { remote = await listCloud(owner); }
       catch (reason) { failures.push(errorText(reason, messages.readCloudError)); }
-      const [spaces, order] = await Promise.all([
+      const [spaces, order, inbox] = await Promise.all([
         listWorkspaces().catch((reason) => { failures.push(errorText(reason, messages.readSpacesError)); return null; }),
         getWorkspaceOrder(owner).catch((reason) => { failures.push(errorText(reason, messages.orderFailed)); return null; }),
+        listInboxInvites().catch(() => [] as InboxInvite[]),
       ]);
       if (!active) return;
       const merged = remote
@@ -145,6 +161,7 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
         : local;
       setMaps(sortMaps(merged));
       setWorkspaces(spaces ?? []);
+      setInboxInvites(inbox);
       setWorkspaceOrder(spaces ? order : null);
       setActiveWorkspaceId((current) => spaces?.some((space) => space.id === current && space.role !== "viewer") ? current : null);
       setListError(failures.join(" "));
@@ -176,6 +193,16 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
   useEffect(() => {
     try { localStorage.setItem(`loomind:space:${owner}`, activeWorkspaceId ?? ""); } catch { /* Optional preference. */ }
   }, [owner, activeWorkspaceId]);
+
+  // Refresh pending direct invitations when the user returns to the tab
+  useEffect(() => {
+    let active = true;
+    const refreshInbox = () => {
+      void listInboxInvites().then((items) => { if (active) setInboxInvites(items); }).catch(() => {});
+    };
+    window.addEventListener("focus", refreshInbox);
+    return () => { active = false; window.removeEventListener("focus", refreshInbox); };
+  }, [owner]);
 
   // Global shortcuts: [ toggles sidebar, Cmd/Ctrl+K opens Workspace CommandK when outside editor
   useEffect(() => {
@@ -275,6 +302,28 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
     navigate(spacePath(SHARED), true);
   }
 
+  async function acceptDirectInvite(invite: InboxInvite) {
+    const result = await acceptInboxInvite(invite.id);
+    setInboxInvites((current) => current.filter((item) => item.id !== invite.id));
+    const [remote, spaces] = await Promise.all([
+      listCloud(owner).catch(() => null),
+      listWorkspaces().catch(() => null),
+    ]);
+    if (remote) {
+      setMaps((current) => {
+        const localOnly = current.filter((item) => item.localOnly && !remote.some((cloud) => cloud.id === item.id));
+        return sortMaps([...remote, ...localOnly]);
+      });
+    }
+    if (spaces) setWorkspaces(spaces);
+    navigate(result.type === "mindmap" ? `/app/mindmaps/${result.id}` : spacePath(result.id));
+  }
+
+  async function declineDirectInvite(invite: InboxInvite) {
+    await declineInboxInvite(invite.id);
+    setInboxInvites((current) => current.filter((item) => item.id !== invite.id));
+  }
+
   async function deleteMap(map: MindmapSummary) {
     try { await deleteCloud(owner, map.id); }
     catch (reason) {
@@ -332,7 +381,7 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
             <button type="button" className="lm-sidebar-section-action" title={t.workspace.newSpace} aria-label={t.workspace.newSpace}
               onClick={() => setWorkspaceDialogOpen(true)}><Plus size={12}/></button>
           </div>
-          <WorkspaceTree groups={groups.roots} selected={selected} mapId={mapId} onNavigate={() => setMobileOpen(false)}
+          <WorkspaceTree groups={groups.roots} selected={selected} mapId={mapId} pendingInviteCount={inboxInvites.length} onNavigate={() => setMobileOpen(false)}
             onReorder={workspaceOrder && !savingOrder ? reorderWorkspaces : undefined}
             onShare={(space) => setShareTarget({ type: "workspace", id: space.id, name: space.name })}/>
           {orderError && <p className="lm-form-error" role="alert">{orderError}</p>}
@@ -401,8 +450,16 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
             </div>
           )}
 
+          {inboxInvites.length > 0 && pageGroup?.id !== SHARED && (
+            <div className="lm-inbox-banner" role="status">
+              <span><Mail size={14} aria-hidden="true"/> {t.mapList.inboxBanner(inboxInvites.length)}</span>
+              <AppLink href={spacePath(SHARED)} className="lm-secondary-button">{t.mapList.viewInvites}</AppLink>
+            </div>
+          )}
+
           {pageGroup ? (
             <WorkspaceMapsView key={pageGroup.id} group={pageGroup} workspaces={workspaces}
+              pendingInvites={inboxInvites} onAcceptInvite={acceptDirectInvite} onDeclineInvite={declineDirectInvite}
               onShare={(map) => setShareTarget({ type: "mindmap", id: map.id, name: map.title })} onMove={moveMap} onDelete={deleteMap} onTemplateCopy={openCreatedMap}
               onDeleteSpace={deleteSpace} onLeaveSpace={leaveSpace}/>
           ) : isCreate ? (
