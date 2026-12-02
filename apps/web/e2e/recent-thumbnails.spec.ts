@@ -235,46 +235,101 @@ test("Recent reuses rendered revisions and releases URLs, while shared caches st
     return route.fulfill({ json: { revision, document: doc } });
   });
   await page.goto("/app");
-  const card = page.locator(`.lm-recent-card[href$="${id}"]`);
-  const source = () => card.locator("img").getAttribute("src");
-  const away = async () => {
+  const card = page.locator(`.lm-home-recent .lm-recent-card[href$="${id}"]`);
+  const libraryCard = page.locator(".lm-library-card").filter({ has: page.locator(`a[href$="${id}"]`) });
+  const source = (target: Locator) => target.locator("img").getAttribute("src");
+  const viewAll = async () => {
     await page.locator(".lm-home-recent-head a").click();
     await expect(card).toHaveCount(0);
+    await expect(libraryCard).toHaveCount(1);
   };
   const home = () => page.locator('.lm-sidebar-nav a[href="/app"]').click();
   const sameBlob = (first: string, second: string) => page.evaluate(({ first, second }) => {
     const state = window as typeof window & { thumbnailBlobs: Map<string, Blob> };
     return state.thumbnailBlobs.get(first) === state.thumbnailBlobs.get(second);
   }, { first, second });
+  const isRevoked = (url: string) => page.evaluate((target) => (window as typeof window & { revokedThumbnails: Set<string> }).revokedThumbnails.has(target), url);
   await expect.poll(async () => (await artwork(card)).labels).toEqual(["First revision"]);
-  const first = (await source())!;
-  await away();
-  await expect.poll(() => page.evaluate((url) => (window as typeof window & { revokedThumbnails: Set<string> }).revokedThumbnails.has(url), first)).toBe(true);
-  await home();
-  await expect.poll(async () => (await artwork(card)).labels).toEqual(["First revision"]);
+  const first = (await source(card))!;
+  await viewAll();
+  await expect.poll(() => isRevoked(first)).toBe(true);
+  await expect.poll(async () => (await artwork(libraryCard)).labels).toEqual(["First revision"]);
+  const libraryFirst = (await source(libraryCard))!;
   expect(snapshotReads).toBe(2);
-  expect(await sameBlob(first, (await source())!)).toBe(true);
+  expect(await sameBlob(first, libraryFirst)).toBe(true);
+  await home();
+  await expect.poll(() => isRevoked(libraryFirst)).toBe(true);
+  await expect.poll(async () => (await artwork(card)).labels).toEqual(["First revision"]);
+  expect(snapshotReads).toBe(3);
+  expect(await sameBlob(first, (await source(card))!)).toBe(true);
   await page.getByRole("button", { name: "Switch to light mode" }).click();
   await expect(card.locator("img")).not.toHaveCSS("background-color", "rgb(14, 16, 21)");
-  expect(await sameBlob(first, (await source())!)).toBe(false);
+  expect(await sameBlob(first, (await source(card))!)).toBe(false);
   await page.getByRole("button", { name: "Switch to dark mode" }).click();
-  await expect.poll(() => source().then((url) => sameBlob(first, url!))).toBe(true);
+  await expect.poll(() => source(card).then((url) => sameBlob(first, url!))).toBe(true);
 
-  await away();
   revision = 2;
   doc = createDocument([createSheet("sheet", "Shared", createTopic("root", "Second revision"))]);
+  await viewAll();
+  await expect.poll(async () => (await artwork(libraryCard)).labels).toEqual(["Second revision"]);
+  const librarySecond = (await source(libraryCard))!;
+  expect(await sameBlob(first, librarySecond)).toBe(false);
   await home();
   await expect.poll(async () => (await artwork(card)).labels).toEqual(["Second revision"]);
-  expect(await sameBlob(first, (await source())!)).toBe(false);
-  await away();
+  expect(await sameBlob(librarySecond, (await source(card))!)).toBe(true);
+
   allowed = false;
-  let release!: () => void;
-  waitForPermission = new Promise((resolve) => { release = resolve; });
+  let releaseViewAll!: () => void;
+  waitForPermission = new Promise((resolve) => { releaseViewAll = resolve; });
+  await viewAll();
+  try {
+    await expect(libraryCard).toContainText("Loading preview");
+    await expect(libraryCard.locator("img")).toHaveCount(0);
+  } finally { releaseViewAll(); }
+  await expect(libraryCard).toContainText("Preview unavailable");
+  await expect(libraryCard.locator("img")).toHaveCount(0);
+
+  let releaseHome!: () => void;
+  waitForPermission = new Promise((resolve) => { releaseHome = resolve; });
   await home();
   try {
     await expect(card).toContainText("Loading preview");
     await expect(card.locator("img")).toHaveCount(0);
-  } finally { release(); }
+  } finally { releaseHome(); }
   await expect(card).toContainText("Preview unavailable");
   await expect(card.locator("img")).toHaveCount(0);
+});
+
+test("View all renders the Recent card grid format while keeping card navigation and map actions", async ({ page }) => {
+  await useLocalFixtures(page, true);
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const id = randomUUID();
+  const doc = createDocument([createSheet("sheet", "Roadmap", createTopic("root", "Q4 Roadmap", {
+    children: [createTopic("branch", "Card grid")],
+  }))]);
+  await page.route("**/api/mindmaps", (route) => route.fulfill({ json: [
+    { id, title: "Q4 Roadmap", workspaceId: null, access: "owner", updatedAt: "2026-01-01T00:00:00Z" },
+  ] }));
+  await page.route(`**/api/mindmaps/${id}`, (route) => route.fulfill({ json: { revision: 1, document: doc } }));
+  await page.goto("/app/personal");
+
+  const grid = page.locator(".lm-recent-grid.lm-library-grid");
+  await expect(grid).toBeVisible();
+  const card = grid.locator(".lm-recent-card.lm-library-card");
+  await expect(card).toHaveCount(1);
+  await expect.poll(async () => (await artwork(card)).labels).toEqual(["Q4 Roadmap", "Card grid"]);
+
+  // Clicking a card action button should open Share without navigating into the mind map.
+  await card.hover();
+  await card.getByRole("button", { name: "Share Q4 Roadmap" }).click();
+  const shareDialog = page.getByRole("dialog", { name: "Share Mind Map" });
+  await expect(shareDialog).toBeVisible();
+  await expect(page).toHaveURL(/\/app\/personal$/);
+  await shareDialog.getByRole("button", { name: "Close" }).click();
+
+  // Clicking the thumbnail area navigates into the mind map editor via the stretched card link.
+  const thumb = await card.locator(".lm-recent-thumb").boundingBox();
+  expect(thumb).not.toBeNull();
+  await page.mouse.click(thumb!.x + thumb!.width / 2, thumb!.y + thumb!.height / 2);
+  await expect(page).toHaveURL(`/app/mindmaps/${id}`);
 });

@@ -1,12 +1,47 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { BookCopy, Check, FilePlus2, GitBranch, LogOut, Mail, MoveRight, Search, Share2, Trash2, Users, X } from "lucide-react";
 import { getIntlLocale, getLocale, type Locale } from "@mindmap/core";
 import { saveTeamTemplate, type InboxInvite, type WorkspaceSummary } from "./api.js";
 import type { MindmapSummary } from "./drafts/shared.js";
 import { getWebMessages, useI18n } from "./i18n.js";
 import { AppLink } from "./navigation.js";
+import { RecentMapThumbnail } from "./RecentMapThumbnail.js";
 import { TeamTemplates, type OpenTemplateCopy } from "./TeamTemplates.js";
+import type { UiTheme } from "./ui.js";
 import { PERSONAL, SHARED, spacePath, type WorkspaceGroup } from "./workspace-groups.js";
+
+function LazyMapThumbnail({ owner, map, appearance }: { owner: string; map: MindmapSummary; appearance: UiTheme }) {
+  const { t } = useI18n();
+  const host = useRef<HTMLDivElement>(null);
+  const [visible, setVisible] = useState(() => typeof IntersectionObserver === "undefined");
+
+  useEffect(() => {
+    if (visible) return;
+    const element = host.current;
+    if (!element) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setVisible(true);
+          observer.disconnect();
+        }
+      },
+      { root: element.closest(".lm-main-area"), rootMargin: "240px 0px" },
+    );
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [visible]);
+
+  return (
+    <div ref={host} className="lm-recent-thumb">
+      {visible ? (
+        <RecentMapThumbnail owner={owner} map={map} appearance={appearance} />
+      ) : (
+        <span className="lm-thumb-status">{t.home.loadingPreview}</span>
+      )}
+    </div>
+  );
+}
 
 export function formatRelativeTime(value: string, locale: Locale = getLocale()) {
   const t = getWebMessages(locale).mapList;
@@ -24,7 +59,9 @@ export function formatRelativeTime(value: string, locale: Locale = getLocale()) 
   return new Intl.DateTimeFormat(getIntlLocale(locale), { month: "short", day: "numeric" }).format(date);
 }
 
-export function WorkspaceMapsView({ group, workspaces, pendingInvites = [], onAcceptInvite, onDeclineInvite, onShare, onMove, onDelete, onTemplateCopy, onDeleteSpace, onLeaveSpace }: {
+export function WorkspaceMapsView({ owner, theme, group, workspaces, pendingInvites = [], onAcceptInvite, onDeclineInvite, onShare, onMove, onDelete, onTemplateCopy, onDeleteSpace, onLeaveSpace }: {
+  owner: string;
+  theme: UiTheme;
   group: WorkspaceGroup;
   workspaces: WorkspaceSummary[];
   pendingInvites?: InboxInvite[];
@@ -187,61 +224,99 @@ export function WorkspaceMapsView({ group, workspaces, pendingInvites = [], onAc
     {children.length > 0 && <nav className="lm-joined-spaces" aria-label={t.workspace.spacesEyebrow}>
       {children.map((child) => <AppLink key={child.id} href={spacePath(child.id)} className="lm-secondary-button"><Users size={14}/>{child.name}</AppLink>)}
     </nav>}
-    <div className="lm-library-list" role="list" aria-label={t.mapList.listAria}>
-      {visible.map((map) => {
-        const moveTargets = [
-          ...(map.workspaceId ? [{ id: PERSONAL, name: t.common.myMaps }] : []),
-          ...workspaces.filter((space) => space.role !== "viewer" && space.id !== map.workspaceId),
-        ];
-        return <div key={map.id} className="lm-library-row" role="listitem">
-          <span className="lm-map-icon" aria-hidden="true"><GitBranch size={14}/></span>
-          <AppLink href={`/app/mindmaps/${map.id}`} className="lm-library-title">{map.title}</AppLink>
-          <div className="lm-library-meta">
-            {map.access !== "owner" && <span className="lm-access-tag">{map.access === "viewer" ? t.common.readOnly : t.common.canEdit}</span>}
-            <span>{formatRelativeTime(map.updatedAt, locale)}</span>
-          </div>
-          <div className="lm-library-actions">
-            {space && !map.localOnly && space.role !== "viewer" && map.access !== "viewer" && <button type="button" title={t.mapList.teamSave(map.title)} aria-label={t.mapList.teamSave(map.title)} disabled={busyId === map.id} onClick={() => void perform(map, async () => {
-              await saveTeamTemplate(space.id, map.id); setTemplateVersion((value) => value + 1); setNotice(t.mapList.teamSaved(map.title));
-            })}><BookCopy size={14}/></button>}
-            {map.access === "owner" && <>
-              <button type="button" title={t.mapList.shareTitle} aria-label={t.mapList.shareAria(map.title)} onClick={() => onShare(map)}><Share2 size={14}/></button>
-              {!!moveTargets.length && (
-                <label className="lm-move-select" title={t.mapList.moveTitle}>
-                  <MoveRight size={14}/>
-                  <select
-                    aria-label={t.mapList.moveAria(map.title)}
-                    value=""
-                    disabled={busyId === map.id}
-                    onChange={(event) => { if (event.target.value) void perform(map, () => onMove(map, event.target.value)); }}
-                  >
-                    <option value="">{t.mapList.movePlaceholder}</option>
-                    {moveTargets.map((space) => <option key={space.id} value={space.id}>{space.name}</option>)}
-                  </select>
-                </label>
+    {visible.length > 0 && (
+      <div className="lm-recent-grid lm-library-grid" role="list" aria-label={t.mapList.listAria}>
+        {visible.map((map) => {
+          const moveTargets = [
+            ...(map.workspaceId ? [{ id: PERSONAL, name: t.common.myMaps }] : []),
+            ...workspaces.filter((target) => target.role !== "viewer" && target.id !== map.workspaceId),
+          ];
+          const canSaveTemplate = Boolean(space && !map.localOnly && space.role !== "viewer" && map.access !== "viewer");
+          const hasActions = canSaveTemplate || map.access === "owner";
+          return (
+            <div key={map.id} className="lm-recent-card lm-library-card" role="listitem">
+              <LazyMapThumbnail owner={owner} map={map} appearance={theme} />
+              {hasActions && (
+                <div className="lm-library-actions">
+                  {canSaveTemplate && space && (
+                    <button
+                      type="button"
+                      title={t.mapList.teamSave(map.title)}
+                      aria-label={t.mapList.teamSave(map.title)}
+                      disabled={busyId === map.id}
+                      onClick={() => void perform(map, async () => {
+                        await saveTeamTemplate(space.id, map.id);
+                        setTemplateVersion((value) => value + 1);
+                        setNotice(t.mapList.teamSaved(map.title));
+                      })}
+                    >
+                      <BookCopy size={14} />
+                    </button>
+                  )}
+                  {map.access === "owner" && (
+                    <>
+                      <button
+                        type="button"
+                        title={t.mapList.shareTitle}
+                        aria-label={t.mapList.shareAria(map.title)}
+                        onClick={() => onShare(map)}
+                      >
+                        <Share2 size={14} />
+                      </button>
+                      {!!moveTargets.length && (
+                        <label className="lm-move-select" title={t.mapList.moveTitle}>
+                          <MoveRight size={14} />
+                          <select
+                            title={t.mapList.moveTitle}
+                            aria-label={t.mapList.moveAria(map.title)}
+                            value=""
+                            disabled={busyId === map.id}
+                            onChange={(event) => {
+                              if (event.target.value) void perform(map, () => onMove(map, event.target.value));
+                            }}
+                          >
+                            <option value="">{t.mapList.movePlaceholder}</option>
+                            {moveTargets.map((target) => <option key={target.id} value={target.id}>{target.name}</option>)}
+                          </select>
+                        </label>
+                      )}
+                      <button
+                        type="button"
+                        title={t.mapList.deleteTitle}
+                        aria-label={t.mapList.deleteAria(map.title)}
+                        disabled={busyId === map.id}
+                        onClick={() => { if (window.confirm(t.mapList.deleteConfirm(map.title))) void perform(map, () => onDelete(map)); }}
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    </>
+                  )}
+                </div>
               )}
-              <button
-                type="button"
-                title={t.mapList.deleteTitle}
-                aria-label={t.mapList.deleteAria(map.title)}
-                disabled={busyId === map.id}
-                onClick={() => { if (window.confirm(t.mapList.deleteConfirm(map.title))) void perform(map, () => onDelete(map)); }}
-              >
-                <Trash2 size={14}/>
-              </button>
-            </>}
-          </div>
-        </div>;
-      })}
-      {!visible.length && !children.length && !visibleInvites.length && (
-        <div className="lm-library-empty">
-          <span className="lm-empty-icon"><GitBranch size={18}/></span>
-          <h2>{needle ? t.mapList.emptyFilteredTitle : group.id === SHARED ? t.mapList.emptySharedTitle : t.mapList.emptyTitle}</h2>
-          {(needle || group.id === SHARED || canCreate) && <p>{needle ? t.mapList.emptyFilteredDesc : group.id === SHARED ? t.mapList.emptyShared : t.mapList.emptyDesc}</p>}
-          {needle ? <button type="button" className="lm-secondary-button" onClick={() => setQuery("")}>{t.mapList.clearSearch}</button>
-            : canCreate && <AppLink href="/app" className="lm-primary-button">{t.mapList.startCreating}</AppLink>}
-        </div>
-      )}
-    </div>
+              <div className="lm-recent-card-meta">
+                <AppLink href={`/app/mindmaps/${map.id}`} className="lm-library-card-link">
+                  <strong>{map.title}</strong>
+                </AppLink>
+                <div className="lm-library-card-meta-right">
+                  {map.access !== "owner" && (
+                    <span className="lm-access-tag">{map.access === "viewer" ? t.common.readOnly : t.common.canEdit}</span>
+                  )}
+                  <span>{formatRelativeTime(map.updatedAt, locale)}</span>
+                </div>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    )}
+    {!visible.length && !children.length && !visibleInvites.length && (
+      <div className="lm-library-empty">
+        <span className="lm-empty-icon"><GitBranch size={18}/></span>
+        <h2>{needle ? t.mapList.emptyFilteredTitle : group.id === SHARED ? t.mapList.emptySharedTitle : t.mapList.emptyTitle}</h2>
+        {(needle || group.id === SHARED || canCreate) && <p>{needle ? t.mapList.emptyFilteredDesc : group.id === SHARED ? t.mapList.emptyShared : t.mapList.emptyDesc}</p>}
+        {needle ? <button type="button" className="lm-secondary-button" onClick={() => setQuery("")}>{t.mapList.clearSearch}</button>
+          : canCreate && <AppLink href="/app" className="lm-primary-button">{t.mapList.startCreating}</AppLink>}
+      </div>
+    )}
   </div>;
 }

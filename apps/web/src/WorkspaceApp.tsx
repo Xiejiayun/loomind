@@ -473,7 +473,7 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
           )}
 
           {pageGroup ? (
-            <WorkspaceMapsView key={pageGroup.id} group={pageGroup} workspaces={workspaces}
+            <WorkspaceMapsView key={pageGroup.id} owner={owner} theme={theme} group={pageGroup} workspaces={workspaces}
               pendingInvites={inboxInvites} onAcceptInvite={acceptDirectInvite} onDeclineInvite={declineDirectInvite}
               onShare={(map) => setShareTarget({ type: "mindmap", id: map.id, name: map.title })} onMove={moveMap} onDelete={deleteMap} onTemplateCopy={openCreatedMap}
               onDeleteSpace={deleteSpace} onLeaveSpace={leaveSpace}/>

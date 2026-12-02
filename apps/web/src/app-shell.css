@@ -2006,7 +2006,7 @@
 }
 
 /* =========================================================
-   LIBRARY VIEW (Unified Editorial Header + Compact Rows)
+   LIBRARY VIEW (Unified Editorial Header + Thumbnail Cards)
    ========================================================= */
 .lm-library-header {
   display: flex;
@@ -2038,7 +2038,7 @@
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 8px;
-  margin-bottom: 12px;
+  margin-bottom: 14px;
 }
 .lm-library-right-controls {
   display: flex;
@@ -2060,49 +2060,35 @@
 .lm-library-search:focus-within { border-color: var(--lm-border-strong); }
 .lm-library-search input { width: 100%; border: 0; outline: 0; background: transparent; color: var(--lm-text-primary); font-size: 12px; }
 
-.lm-library-list {
-  overflow: hidden;
-  border: 1px solid var(--lm-border-subtle);
-  border-radius: var(--lm-radius-md);
-  background: var(--lm-bg-surface);
-}
-.lm-library-list:empty { display: none; }
-.lm-library-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  height: 42px;
-  padding: 0 12px;
-  transition: background .1s var(--lm-ease);
-}
-.lm-library-row + .lm-library-row { border-top: 1px solid var(--lm-border-subtle); }
 .lm-team-templates { margin: 16px 0; padding: 16px; border: 1px solid var(--lm-border-subtle); border-radius: 12px; }
 .lm-team-templates h2 { margin: 0; font-size: 16px; }
 .lm-team-templates > p { font-size: 13px; }
 .lm-team-template-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 8px 0; }
 .lm-team-template-row > strong { flex: 1; min-width: 6rem; overflow-wrap: anywhere; }
-.lm-library-row:hover { background: var(--lm-bg-elevated); }
-.lm-map-icon {
-  display: inline-grid; place-items: center; width: 22px; height: 22px; flex: none;
-  color: var(--lm-text-muted);
+
+.lm-library-card {
+  position: relative;
 }
-.lm-library-title {
+.lm-library-card-link {
+  display: flex;
   min-width: 0;
   flex: 1;
-  overflow: hidden;
-  color: var(--lm-text-primary);
-  font-size: 13px;
-  font-weight: 500;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
-.lm-library-meta {
+.lm-library-card-link:focus-visible { outline: none; }
+.lm-library-card:has(.lm-library-card-link:focus-visible) {
+  outline: 2px solid var(--lm-accent);
+  outline-offset: 2px;
+}
+.lm-library-card-link::after {
+  position: absolute;
+  inset: 0;
+  content: "";
+}
+.lm-library-card-meta-right {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   flex: none;
-  color: var(--lm-text-muted);
-  font-size: 11.5px;
 }
 .lm-access-tag {
   padding: 1px 6px;
@@ -2111,25 +2097,66 @@
   color: var(--lm-accent-text);
   font-size: 10.5px;
 }
+.lm-recent-card-meta .lm-access-tag {
+  color: var(--lm-accent-text);
+  font-size: 10.5px;
+}
 .lm-library-actions {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 1;
   display: flex;
   align-items: center;
   gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--lm-border-subtle);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--lm-bg-surface) 92%, transparent);
+  backdrop-filter: blur(8px);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, .14);
   opacity: 0;
   transition: opacity .12s var(--lm-ease);
 }
-.lm-library-row:hover .lm-library-actions,
-.lm-library-row:focus-within .lm-library-actions { opacity: 1; }
+.lm-theme[data-theme="light"] .lm-library-actions {
+  box-shadow: 0 4px 12px rgba(15, 23, 42, .08);
+}
+.lm-library-card:hover .lm-library-actions,
+.lm-library-card:focus-within .lm-library-actions { opacity: 1; }
+@media (hover: none) {
+  .lm-library-actions { opacity: 1; }
+}
 .lm-library-actions > button, .lm-move-select {
   display: inline-grid; place-items: center; width: 26px; height: 26px;
-  border: 0; border-radius: var(--lm-radius-sm); background: transparent; color: var(--lm-text-secondary);
+  border: 0; border-radius: 6px; background: transparent; color: var(--lm-text-secondary);
+  cursor: pointer;
 }
 .lm-library-actions > button:hover, .lm-move-select:hover {
   background: var(--lm-bg-hover); color: var(--lm-text-primary);
 }
-.lm-move-select { position: relative; width: auto; padding: 0 4px; gap: 3px; }
-.lm-move-select select { max-width: 84px; border: 0; background: transparent; color: var(--lm-text-secondary); font-size: 11px; cursor: pointer; }
-.lm-library-empty { display: grid; justify-items: center; padding: 56px 20px; text-align: center; }
+.lm-move-select { position: relative; overflow: hidden; }
+.lm-move-select select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.lm-move-select:has(select:focus-visible) {
+  outline: 2px solid var(--lm-accent);
+  outline-offset: 2px;
+}
+.lm-library-empty {
+  display: grid;
+  justify-items: center;
+  padding: 56px 20px;
+  border: 1px solid var(--lm-border-subtle);
+  border-radius: var(--lm-radius-md);
+  background: var(--lm-bg-surface);
+  text-align: center;
+}
 .lm-empty-icon { display: grid; place-items: center; width: 40px; height: 40px; border: 1px solid var(--lm-border-subtle); border-radius: 9px; color: var(--lm-text-muted); }
 .lm-library-empty h2 { margin: 14px 0 6px; font-family: var(--lm-font-display); font-size: 22px; font-weight: 500; letter-spacing: -.01em; }
 .lm-library-empty p { color: var(--lm-text-secondary); font-size: 12.5px; margin-bottom: 14px; }
@@ -3017,34 +3044,9 @@
   .lm-library-search { flex: 1; min-width: 0; min-height: 44px; }
   .lm-library-search input, .lm-composer textarea { font-size: 16px; }
   .lm-library-right-controls button { min-height: 44px; }
-  .lm-library-row {
-    display: grid; grid-template-columns: 20px minmax(0, 1fr) auto;
-    grid-template-areas: "icon title actions" ". meta actions";
-    height: auto; gap: 0 6px; padding: 8px 10px;
-  }
-  .lm-library-row .lm-map-icon { grid-area: icon; }
-  .lm-library-title { grid-area: title; padding-block: 4px; }
-  .lm-library-meta { grid-area: meta; min-width: 0; flex-wrap: wrap; gap: 4px; }
-  .lm-library-actions { grid-area: actions; gap: 2px; }
-  .lm-library-actions > button { width: 40px; height: 44px; }
-  .lm-move-select {
-    position: relative;
-    display: inline-grid;
-    place-items: center;
-    width: 40px;
-    height: 44px;
-    padding: 0;
-    overflow: hidden;
-  }
-  .lm-move-select select {
-    position: absolute;
-    inset: 0;
-    width: 100%;
-    height: 100%;
-    max-width: none;
-    opacity: 0;
-    font-size: 16px;
-  }
+  .lm-library-actions { top: 6px; right: 6px; gap: 2px; }
+  .lm-library-actions > button, .lm-move-select { width: 40px; height: 44px; }
+  .lm-move-select select { font-size: 16px; }
 }
 
 @media (max-width: 480px) {
