@@ -170,7 +170,6 @@ export function LoginForm({ theme, onSessionChange, onSuccess }: {
               >
                 <GoogleLogin
                   nonce={challenge.nonce}
-                  useOneTap
                   text="continue_with"
                   theme={theme === "dark" ? "filled_black" : "outline"}
                   width="320"
