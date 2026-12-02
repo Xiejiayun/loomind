@@ -1,9 +1,10 @@
 import { expect, test } from "@playwright/test";
+import { openBlankEditor } from "./fixtures.js";
 
 test.use({ viewport: { width: 1100, height: 800 }, isMobile: false, hasTouch: false });
 
 test("Enter saves exactly the typed paragraphs, Shift+Enter adds a line, and Escape discards an edit", async ({ page }) => {
-  await page.goto("/try");
+  await openBlankEditor(page);
   const topic = page.getByRole("application").getByRole("treeitem").first();
   const field = page.locator(".ProseMirror[contenteditable=true]");
   const paragraphs = field.locator(":scope > p");

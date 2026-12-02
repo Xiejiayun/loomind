@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { expect, test } from "@playwright/test";
 import { createDocument, createSheet, createTopic } from "@mindmap/core/model";
-import { openFileDialog, useLocalFixtures } from "./fixtures.js";
+import { openBlankEditor, openFileDialog, useLocalFixtures } from "./fixtures.js";
 
 function demoDocument() {
   const image = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><rect width="20" height="20" fill="blue"/></svg>');
@@ -46,8 +46,7 @@ test("full backup restores rich content and every sheet in a fresh browser conte
   const fresh = await browser.newContext({ baseURL, locale: "en-US" });
   try {
     const restored = await fresh.newPage();
-    await useLocalFixtures(restored);
-    await restored.goto("/try");
+    await openBlankEditor(restored);
     const restoreFiles = await openFileDialog(restored, "Import");
     restored.once("dialog", (dialog) => dialog.accept());
     await restoreFiles.locator("input[type=file]").setInputFiles(saved);

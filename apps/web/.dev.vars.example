@@ -5,13 +5,10 @@ TURNSTILE_SECRET=
 SESSION_SECRET=
 # Only needed for voice transcription. Keep this server-side, never in VITE_*.
 DEEPGRAM_API_KEY=
-# Only needed for real Pro generation; Free never calls Tavily.
+# Required for real Pro generation.
 TAVILY_API_KEY=
 PRO_LLM_BASE_URL=
 PRO_LLM_API_KEY=
 PRO_LLM_MODEL=gpt-6.2-sol
-AI_FREE_MODEL=@cf/google/gemma-4-26b-a4b-it
-AI_FREE_DAILY_LIMIT=3
-AI_FREE_IP_DAILY_LIMIT=30
 AI_PRO_DAILY_LIMIT=100
 AI_ALLOW_MOCK=false

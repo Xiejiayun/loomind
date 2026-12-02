@@ -1,6 +1,6 @@
 # Loomind 双层 LLM 接入方案（免费体验 Workers AI + 付费 Pro LLM 代理）
 
-> **文档状态**：实施基线（方案 PR 合并至 `main` 后按独立任务逐项开发）
+> **文档状态**：历史架构方案（官网已下线 `/try` 免费体验页及 Workers AI Free 档位，当前仅保留已登录 Pro AI 服务；SDK 协议中的 `AiTier` 保持不变）。
 > **架构选型**：全栈保留在现有 **Cloudflare Workers + Cloudflare D1** 架构内，无需新增外部容器服务器或迁库。
 
 ---

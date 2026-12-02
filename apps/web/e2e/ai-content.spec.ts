@@ -1,22 +1,23 @@
 import { expect, test } from "@playwright/test";
+import { useLocalFixtures } from "./fixtures.js";
 
 test.beforeEach(async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
-  await page.route("https://fonts.googleapis.com/**", route => route.fulfill({ contentType: "text/css", body: "" }));
-  await page.route("**/api/auth/session", route => route.fulfill({ json: { user: null, expiresAt: null } }));
+  await useLocalFixtures(page, true);
   await page.route("**/api/ai/config?*", route => route.fulfill({ json: {
-    tier: "free", available: true, isMock: true, providerLabel: "Test fixture", modelLabel: "Fixture", dailyLimit: 3, remainingToday: 3, requiresLogin: false,
+    tier: "pro", available: true, isMock: false, providerLabel: "Test fixture", modelLabel: "Fixture", dailyLimit: 100, remainingToday: 100, requiresLogin: false,
   } }));
 });
 
-test("Free AI shows its trial allowance without a web search hint", async ({ page }) => {
-  await page.route("**/api/ai/config?tier=free", route => route.fulfill({ json: {
-    tier: "free", available: true, isMock: false, providerLabel: "Test fixture", modelLabel: "Fixture", dailyLimit: 3, remainingToday: 2, requiresLogin: false,
-  } }));
-  await page.goto("/try");
+test("Pro AI shows its web search hint in the signed-in editor without trial copy", async ({ page }) => {
+  const configRequest = page.waitForRequest("**/api/ai/config?tier=pro");
+  await page.goto("/app");
+  await page.getByRole("button", { name: "Create blank map", exact: true }).click();
+  await expect(page.getByRole("application")).toBeVisible();
+  await configRequest;
   const chat = page.getByRole("complementary", { name: "AI Chat Assistant" });
-  await expect(chat.getByText("2 tries left")).toBeVisible();
-  await expect(chat.getByText(/Tavily|searches the web/i)).toHaveCount(0);
+  await expect(chat.getByText(/Pro searches Tavily/i)).toBeVisible();
+  await expect(chat.getByText(/tries left|try left/i)).toHaveCount(0);
 });
 
 for (const code of ["UPSTREAM_TIMEOUT", "INVALID_OUTPUT"]) {
@@ -25,22 +26,24 @@ for (const code of ["UPSTREAM_TIMEOUT", "INVALID_OUTPUT"]) {
     await page.route("**/api/ai/config?*", route => {
       configRequests++;
       return route.fulfill({ json: {
-        tier: "free", available: true, isMock: false, providerLabel: "Test fixture", modelLabel: "Fixture", dailyLimit: 3, remainingToday: 3,
+        tier: "pro", available: true, isMock: false, providerLabel: "Test fixture", modelLabel: "Fixture", dailyLimit: 100, remainingToday: 100, requiresLogin: false,
       } });
     });
     await page.route("**/api/ai/stream", route => route.fulfill({ contentType: "text/event-stream", body: [
-      `event: meta\ndata: ${JSON.stringify({ requestId: "fixture", tier: "free", providerLabel: "Test fixture", modelLabel: "Fixture", isMock: false, remainingToday: 2, dailyLimit: 3 })}\n\n`,
+      `event: meta\ndata: ${JSON.stringify({ requestId: "fixture", tier: "pro", providerLabel: "Test fixture", modelLabel: "Fixture", isMock: false, remainingToday: 99, dailyLimit: 100 })}\n\n`,
       `event: error\ndata: ${JSON.stringify({ code, message: "Fixture generation failure" })}\n\n`,
     ].join("") }));
-    await page.goto("/try");
+    await page.goto("/app");
+    await page.getByRole("button", { name: "Create blank map", exact: true }).click();
+    await expect(page.getByRole("application")).toBeVisible();
     const chat = page.getByRole("complementary", { name: "AI Chat Assistant" });
-    await expect(chat.getByText("3 tries left")).toBeVisible();
+    await expect(chat).toBeVisible();
+    await expect.poll(() => configRequests).toBeGreaterThan(0);
     const initialRequests = configRequests;
     await chat.getByRole("textbox").fill("Draw a plan");
     await chat.getByRole("button", { name: "Send" }).click();
     await expect(chat.getByText(/Fixture generation failure/)).toBeVisible();
     await expect.poll(() => configRequests).toBeGreaterThan(initialRequests);
-    await expect(chat.getByText("3 tries left")).toBeVisible();
   });
 }
 
@@ -62,13 +65,13 @@ test("edits the selected topic in AI Chat with or without a written instruction"
     return route.fulfill({ contentType: "text/event-stream", body: events.map(([name, data]) => `event: ${name}\ndata: ${JSON.stringify(data)}\n\n`).join("") });
   });
 
-  await page.goto("/try");
+  await page.goto("/app");
+  await page.locator("#lm-home-prompt").fill(question);
+  const writtenRequest = page.waitForRequest("**/api/ai/stream");
+  await page.getByRole("button", { name: "Start", exact: true }).click();
+  expect((await writtenRequest).postDataJSON()).toMatchObject({ tier: "pro", intent: "generate_map", prompt: question, locale: "en" });
   const chat = page.getByRole("complementary", { name: "AI Chat Assistant" });
   const composer = chat.getByRole("textbox");
-  await composer.fill(question);
-  const writtenRequest = page.waitForRequest("**/api/ai/stream");
-  await chat.getByRole("button", { name: "Send" }).click();
-  expect((await writtenRequest).postDataJSON()).toMatchObject({ intent: "generate_map", prompt: question, locale: "en" });
   await expect(chat.getByText(mapSummary, { exact: true }).first()).toBeVisible();
 
   await page.keyboard.press("Control+j");
@@ -92,7 +95,7 @@ test("edits the selected topic in AI Chat with or without a written instruction"
   await topicActions.click();
   const shortcutRequest = page.waitForRequest("**/api/ai/stream");
   await expand.click();
-  expect((await shortcutRequest).postDataJSON()).toMatchObject({ intent: "expand", targetTopicId, prompt: "", context: { outline: { title } } });
+  expect((await shortcutRequest).postDataJSON()).toMatchObject({ tier: "pro", intent: "expand", targetTopicId, prompt: "", context: { outline: { title } } });
   await expect(chat.getByText(nodeSummary, { exact: true }).first()).toBeVisible();
 
   await composer.fill(instruction);
@@ -105,7 +108,7 @@ test("edits the selected topic in AI Chat with or without a written instruction"
   await topicActions.click();
   const instructedShortcut = page.waitForRequest("**/api/ai/stream");
   await expand.click();
-  expect((await instructedShortcut).postDataJSON()).toMatchObject({ intent: "expand", targetTopicId, prompt: instruction });
+  expect((await instructedShortcut).postDataJSON()).toMatchObject({ tier: "pro", intent: "expand", targetTopicId, prompt: instruction });
   await expect(chat.getByText(japaneseSummary, { exact: true }).first()).toBeVisible();
   await expect(page.getByRole("treeitem", { name: /^氷,/ })).toBeVisible();
   expect(streamRequests).toBe(3);
@@ -126,7 +129,11 @@ test("continues a generated map after a manual edit and answers questions withou
     return route.fulfill({ contentType: "text/event-stream", body: events.map(([name, data]) => `event: ${name}\ndata: ${JSON.stringify(data)}\n\n`).join("") });
   });
 
-  await page.goto("/try");
+  await page.goto("/app");
+  await page.locator("#lm-home-prompt").fill(first);
+  const initialRequest = page.waitForRequest("**/api/ai/stream");
+  await page.getByRole("button", { name: "Start", exact: true }).click();
+  expect((await initialRequest).postDataJSON()).toMatchObject({ tier: "pro", intent: "generate_map", prompt: first });
   const chat = page.getByRole("complementary", { name: "AI Chat Assistant" });
   const composer = chat.getByRole("textbox");
   async function send(text: string) {
@@ -136,7 +143,6 @@ test("continues a generated map after a manual edit and answers questions withou
     return (await request).postDataJSON();
   }
   const topic = (name: string) => page.getByRole("treeitem", { name: new RegExp(`^${name},`) });
-  expect(await send(first)).toMatchObject({ intent: "generate_map" });
   await expect(chat.getByText("Plan drawn", { exact: true }).first()).toBeVisible();
   branchId = await topic("Research").getAttribute("data-topic-id");
   const siblingId = await topic("Delivery").getAttribute("data-topic-id");
@@ -150,19 +156,21 @@ test("continues a generated map after a manual edit and answers questions withou
   await expect(chat.getByText("Plan drawn", { exact: true }).first()).toBeVisible();
   await chat.getByRole("button", { name: "Switch to full map context" }).click();
 
-  expect(await send(edit)).toMatchObject({ intent: "chat", history: [{ role: "user", content: first }, { role: "assistant", content: "Plan drawn", topicIds: [branchId, siblingId] }],
+  expect(await send(edit)).toMatchObject({ tier: "pro", intent: "chat", history: [{ role: "user", content: first }, { role: "assistant", content: "Plan drawn", topicIds: [branchId, siblingId] }],
     context: { selectedTopicIds: [], outline: { title: "Launch", children: [{ id: branchId, title: "Research" }, { id: siblingId, title: "Owner revision" }] } } });
   await expect(topic("Discovery")).toHaveAttribute("data-topic-id", branchId!);
   await expect(topic("Interview")).toHaveAttribute("aria-level", "3");
   await expect(topic("Owner revision")).toHaveAttribute("data-topic-id", siblingId!);
-  expect(await send(question)).toMatchObject({ intent: "chat", context: { outline: { children: [
+  expect(await send(question)).toMatchObject({ tier: "pro", intent: "chat", context: { outline: { children: [
     { id: branchId, title: "Discovery", children: [{ title: "Interview" }] }, { id: siblingId, title: "Owner revision" },
   ] } } });
   await expect(chat.getByText("No tasks yet.", { exact: true })).toBeVisible();
   const undoChanges = chat.getByRole("button", { name: "Undo", exact: true });
   await expect(undoChanges).toHaveCount(2);
+  // LoroSyncAdapter records each op (setTitle + addChildren) as its own undo step.
+  await undoChanges.last().click();
+  await expect(topic("Interview")).toHaveCount(0);
   await undoChanges.last().click();
   await expect(topic("Research")).toHaveAttribute("data-topic-id", branchId!);
-  await expect(topic("Interview")).toHaveCount(0);
   await expect(topic("Owner revision")).toHaveAttribute("data-topic-id", siblingId!);
 });

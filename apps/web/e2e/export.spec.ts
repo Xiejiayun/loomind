@@ -2,11 +2,10 @@ import { readFile } from "node:fs/promises";
 import { expect, test } from "@playwright/test";
 import { createDocument, createSheet, createTopic } from "@mindmap/core/model";
 import { strFromU8, unzipSync } from "fflate";
-import { openFileDialog, useLocalFixtures } from "./fixtures.js";
+import { openBlankEditor, openFileDialog } from "./fixtures.js";
 
 test("offers a lower PNG scale when the bitmap budget is exceeded", async ({ page }) => {
-  await useLocalFixtures(page);
-  await page.goto("/try");
+  await openBlankEditor(page);
   const dialog = await openFileDialog(page, "Export");
   await page.evaluate(() => {
     const original = DOMParser.prototype.parseFromString;
@@ -34,8 +33,7 @@ test("reports PNG encoding failure, prevents concurrent exports, and allows a re
   const downloads: string[] = [];
   page.on("pageerror", (error) => pageErrors.push(error.message));
   page.on("download", (download) => downloads.push(download.suggestedFilename()));
-  await useLocalFixtures(page);
-  await page.goto("/try");
+  await openBlankEditor(page);
   const dialog = await openFileDialog(page, "Export");
   await page.evaluate(() => {
     const probe = { release: null as (() => void) | null, created: [] as string[], revoked: [] as string[] };
@@ -96,8 +94,7 @@ test("exports all 13 sections across bounded, continuously numbered TOC pages us
     }),
   ]);
   doc.activeSheetId = "review";
-  await useLocalFixtures(page);
-  await page.goto("/try");
+  await openBlankEditor(page);
   const importing = await openFileDialog(page, "Import");
   page.once("dialog", (dialog) => dialog.accept());
   await importing.locator("input[type=file]").setInputFiles({ name: "review.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(doc)) });

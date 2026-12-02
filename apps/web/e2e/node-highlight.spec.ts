@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { createDocument, createTopic } from "@mindmap/core/model";
-import { openFileDialog, useLocalFixtures } from "./fixtures.js";
+import { openBlankEditor, openFileDialog } from "./fixtures.js";
 
 test.use({ isMobile: false, hasTouch: false, viewport: { width: 1280, height: 900 } });
 
@@ -38,8 +38,7 @@ async function expectConnectorAtOutline(page: Page, outline: Locator, side: "lef
 
 for (const paletteId of ["midnight-neon", "xmind-rainbow"] as const) {
   test(`image card highlights meet connectors in ${paletteId}`, async ({ page }) => {
-    await useLocalFixtures(page);
-    await page.goto("/try");
+    await openBlankEditor(page);
     const doc = createDocument();
     doc.theme.paletteId = paletteId;
     doc.theme.skeletonId = "classic-cards";

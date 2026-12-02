@@ -7,7 +7,7 @@ const EN_ERRORS: Readonly<Record<string, string>> = {
   "接口不存在。": "Endpoint not found.",
   "服务暂不可用，请稍后重试。": "Service temporarily unavailable. Please try again later.",
   "云存储尚未连接。": "Cloud storage is not connected.",
-  "账号登录尚未配置。游客编辑不受影响。": "Account sign-in is not configured. Guest editing still works.",
+  "账号登录尚未配置。": "Account sign-in is not configured.",
   "请从已配置的 Loomind 站点重试。": "Please retry from the configured Loomind site.",
   "请求必须使用 JSON。": "Request must use JSON.",
   "缺少请求内容。": "Request body is missing.",
@@ -110,7 +110,7 @@ const EN_ERRORS: Readonly<Record<string, string>> = {
   "缺少要保存的消息列表。": "Messages list is required.",
   "没有有效的消息可保存。": "No valid messages to save.",
   "无效的 AI 请求体。": "Invalid AI request body.",
-  "缺少有效的 AI 档位 (free / pro)。": "Missing valid AI tier (free / pro).",
+  "当前仅支持已登录的 Pro AI 档位。": "Only the signed-in Pro AI tier is supported.",
   "不支持的 AI 意图类型。": "Unsupported AI intent.",
   "请提供有效的提问或节点快捷操作，提示词不能超过 2000 字。": "Please provide a valid prompt or topic shortcut (max 2,000 characters).",
   "AI 请求上下文过大（上限 64 KiB）。": "AI request context is too large (limit 64 KiB).",
@@ -118,8 +118,6 @@ const EN_ERRORS: Readonly<Record<string, string>> = {
   "AI 服务暂不可用，请稍后重试。": "AI service is temporarily unavailable. Please try again later.",
   "服务暂时繁忙，请稍后重试。": "Service is temporarily busy. Please try again later.",
   "今日 AI 调用额度已达上限，明天自动重置。": "Daily AI quota reached. It resets automatically tomorrow (UTC).",
-  "体验次数已用完，登录账号即可保存导图并继续使用 AI。": "Trial limit reached. Sign in to save maps and continue using AI.",
-  "当前网络体验次数已达上限，登录账号即可保存导图并继续使用 AI。": "Network trial limit reached. Sign in to save maps and continue using AI.",
   [DRAFT_SIZE_ERROR]: "Mind map exceeds the cloud size limit.",
 };
 

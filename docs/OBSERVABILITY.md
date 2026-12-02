@@ -29,8 +29,8 @@ Analytics Engine supplies `timestamp` and `_sample_interval`. The following posi
 | `blob4` | Method: `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`, `OPTIONS`, or `OTHER` |
 | `blob5` | API outcome: `ok`, `rejected` (4xx), `server_error` (5xx); AI outcome: `completed`, `cancelled`, `timeout`, `invalid_output`, `upstream_error` |
 | `blob6` | Server-generated request UUID |
-| `blob7` | AI tier: `free` or `pro`; empty for API records |
-| `blob8` | AI provider family: `workers_ai`, `pro`, or `mock`; empty for API records |
+| `blob7` | AI tier: `pro` (`free` in historical records); empty for API records |
+| `blob8` | AI provider family: `pro` or `mock` (`workers_ai` in historical records); empty for API records |
 | `double1` | Duration in milliseconds, with the event-specific boundaries below |
 | `double2` | HTTP response status for API records; `-1` for AI records |
 | `double3` | Validated document JSON UTF-8 bytes, when packing a save reached that stage; otherwise `-1` |

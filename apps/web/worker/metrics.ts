@@ -37,7 +37,7 @@ function safeNumber(value: number): number | undefined {
 }
 
 export type AiMetricOutcome = "completed" | "cancelled" | "timeout" | "invalid_output" | "upstream_error";
-export type AiMetricProvider = "workers_ai" | "pro" | "mock";
+export type AiMetricProvider = "pro" | "mock";
 
 export class RequestMetrics {
   readonly requestId = crypto.randomUUID();
@@ -90,7 +90,7 @@ export class RequestMetrics {
     return result;
   }
 
-  startAi(tier: "free" | "pro", provider: AiMetricProvider) {
+  startAi(tier: "pro", provider: AiMetricProvider) {
     const started = performance.now();
     let firstTextMs: number | undefined, finished = false;
     return {

@@ -2607,7 +2607,7 @@
 .lm-cmdk-item small { margin-left: auto; color: var(--lm-text-muted); font-size: 11px; }
 
 /* Responsive */
-.lm-app-shell, .lm-try-shell {
+.lm-app-shell {
   padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
 }
 .lm-site-header { padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left); }
@@ -3218,9 +3218,6 @@
     gap: 8px;
     margin-top: 22px;
   }
-  .lm-hero-actions > :first-child {
-    grid-column: 1 / -1;
-  }
   .lm-hero-actions .lm-primary-button,
   .lm-hero-actions .lm-secondary-button {
     width: 100%;
@@ -3293,151 +3290,13 @@
   }
 }
 
-/* =========================================================
-   FREE TRY PLAYGROUND (/try)
-   ========================================================= */
-.lm-try-shell {
-  display: flex;
-  flex-direction: column;
-  height: 100dvh;
-  width: 100vw;
-  overflow: hidden;
-  background: var(--lm-bg-app);
-}
-.lm-try-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  min-height: 48px;
-  padding: 6px 14px;
-  border-bottom: 1px solid var(--lm-border-subtle);
-  background: var(--lm-bg-app);
-  flex: none;
-}
-.lm-try-bar-left, .lm-try-bar-right {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-.lm-try-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 2px 8px;
-  border-radius: 999px;
-  border: 1px solid var(--lm-border-subtle);
-  background: var(--lm-bg-elevated);
-  color: var(--lm-text-secondary);
-  font-size: 11px;
-  font-weight: 500;
-  white-space: nowrap;
-}
-.lm-try-hint {
-  color: var(--lm-text-secondary);
-  font-size: 11.5px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.lm-try-btn-sm {
-  height: 28px;
-  padding: 0 10px;
-  font-size: 11.5px;
-}
-.lm-try-editor-wrap {
-  position: relative;
-  flex: 1;
-  min-height: 0;
-  width: 100%;
-  overflow: hidden;
-}
-.lm-try-editor-wrap > .flex {
-  height: 100%;
-  width: 100%;
-}
-.lm-try-modal-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 60;
-  display: grid;
-  place-items: center;
-  padding: 16px;
-  background: rgba(0, 0, 0, 0.56);
-  backdrop-filter: blur(4px);
-}
-.lm-try-modal {
-  width: min(420px, 100%);
-  padding: 20px;
-  border: 1px solid var(--lm-border-strong);
-  border-radius: var(--lm-radius-lg);
-  background: var(--lm-bg-surface);
-  color: var(--lm-text-primary);
-  box-shadow: 0 20px 48px rgba(0, 0, 0, 0.42);
-}
-.lm-try-modal h2 {
-  margin: 0 0 8px;
-  font-size: 15px;
-  font-weight: 600;
-}
-.lm-try-modal p {
-  margin: 0 0 18px;
-  color: var(--lm-text-secondary);
-  font-size: 13px;
-  line-height: 1.55;
-}
-.lm-try-modal-actions {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: 8px;
-}
-@media (max-width: 960px) {
-  .lm-try-hint { display: none; }
-}
-@media (max-width: 620px) {
-  .lm-try-bar { gap: 4px; min-height: 46px; padding: 2px 8px; }
-  .lm-try-bar-left, .lm-try-bar-right { gap: 2px; }
-  .lm-try-bar button, .lm-try-bar .lm-brand { min-width: 44px; min-height: 44px; justify-content: center; }
-  .lm-try-bar .lm-primary-button {
-    position: relative;
-    isolation: isolate;
-    background: transparent !important;
-    border-color: transparent !important;
-    padding: 0 11px;
-    font-size: 12px;
-  }
-  .lm-try-bar .lm-primary-button::before {
-    content: "";
-    position: absolute;
-    inset: 6px 0;
-    z-index: -1;
-    border-radius: 8px;
-    background: var(--lm-button);
-    transition: background .14s var(--lm-ease);
-  }
-  .lm-try-bar .lm-primary-button:hover::before {
-    background: var(--lm-button-hover);
-  }
-  .lm-try-reset {
-    border-color: transparent;
-    background: transparent;
-  }
-  .lm-try-reset span { display: none; }
-  .lm-try-editor-wrap .editor-start-hint {
-    position: absolute; top: 14px; inset-inline: 24px; pointer-events: none;
-    text-align: center; font-size: 12px; line-height: 1.4; color: var(--lm-text-secondary);
-  }
-}
 @media (max-width: 480px) {
   .lm-header-wide { width: calc(100% - 16px); }
   .lm-site-header .lm-header-cta { padding-inline: 10px; }
   .lm-header-cta svg, .lm-site-header .lm-lang-toggle svg { display: none; }
-  .lm-site-header .lm-brand-wordmark, .lm-try-bar .lm-brand-wordmark { display: none; }
+  .lm-site-header .lm-brand-wordmark { display: none; }
 }
 @media (max-width: 380px) {
-  .lm-try-badge { display: none; }
   .lm-m-morph-switcher {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }

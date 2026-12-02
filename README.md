@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  9 Professional Structures · 14 Curated Templates · 11 Palettes & Hand-Drawn Sketch Mode · Dual-Tier AI Co-Creation · Loro CRDT Live Sync & Version History · Fullscreen Outliner · Pitch Mode · <code>.xmind</code> / Vector PDF / PPTX I/O
+  9 Professional Structures · 14 Curated Templates · 11 Palettes & Hand-Drawn Sketch Mode · AI Co-Creation · Loro CRDT Live Sync & Version History · Fullscreen Outliner · Pitch Mode · <code>.xmind</code> / Vector PDF / PPTX I/O
 </p>
 
 <p align="center">
@@ -49,9 +49,8 @@ Switch layout structures per branch on a single canvas to fit every stage from b
 - **Rough.js hand-drawn mode**, 8 distinct topic shapes, boundaries, summaries, relationship arrows, rich-text editing (TipTap), **KaTeX math equations**, and aspect-ratio-preserving **WebP image compression** for pasted and uploaded images.
 - Dark-mode adaptive chrome and an interactive **Minimap** viewport navigator.
 
-### Dual-Tier AI Co-Creation
-- **Free** goes straight to Workers AI. Neither Free nor mock runs contact Tavily, need a search key, or consume search credits.
-- **Pro** runs one Tavily search before calling the model. The query contains only the current question (up to 256 characters), or the selected topic title for a shortcut without a question. Open the chat's execution steps to inspect source links. If there are no results, Pro says so and continues with your input. If search fails, times out, or is out of quota, the model does not start and the user's AI allowance is refunded.
+### AI Co-Creation
+- **Signed-in Pro AI**: Runs one Tavily search before calling the model (mock runs never contact Tavily or consume search credits). The query contains only the current question (up to 256 characters), or the selected topic title for a shortcut without a question. Open the chat's execution steps to inspect source links. If there are no results, Pro says so and continues with your input. If search fails, times out, or is out of quota, the model does not start and the user's AI allowance is refunded.
 - **Pro setup**: Configure `PRO_LLM_BASE_URL`, `PRO_LLM_API_KEY`, and `TAVILY_API_KEY` as Worker secrets. For local Pro development, put separate development credentials in `apps/web/.dev.vars` and run `pnpm --filter @mindmap/web run dev:pro` instead of `pnpm dev`. This uses a local Wrangler secret-name allowlist; never put the keys in a `VITE_` variable. Without a Tavily key only real Pro generation is unavailable.
 - **Search budget**: [Tavily's free plan](https://docs.tavily.com/documentation/api-credits) includes 1,000 credits per month. Loomind uses basic search (1 credit, up to 5 sources) and caps attempts across all Pro users at 1,000 per UTC calendar month in D1. Search is not retried, even when the Pro model falls back to another API format. Failed attempts still count toward the search cap. Use a dedicated key and keep pay-as-you-go disabled to avoid charges outside Loomind's budget.
 - **Composer attachments**: In the workspace prompt, use **+ → Choose files or images**, drop files, or paste a screenshot. Attach up to four PDFs, UTF-8 text/Markdown files, or PNG/JPEG/WebP images. Files are read on-device with progress; removing a queued or reading attachment cancels it. Preview or remove attachments before creating the map; a title or outline is optional. Images become map topics, not OCR or AI prompts.
@@ -59,7 +58,6 @@ Switch layout structures per branch on a single canvas to fit every stage from b
 - **Web sources**: Signed-in readers can import UTF-8 HTML from the listed publishers (MDN, W3C, and English/Chinese Wikipedia by default), including pages without browser CORS. The server reads static paragraphs without account cookies or JavaScript; check the preview before creating a map. The preview flags partial imports beyond 80 paragraphs or 16,000 characters. For other publishers, sign-in walls, or list-only material, paste the relevant text. Operators can set `SOURCE_WEB_ORIGINS` to a comma-separated list of exact, trusted public HTTPS origins; redirects must also stay on that list. Fetches are limited to 1 MiB, eight seconds, and ten reads per minute per account at each Cloudflare location.
 - **Content and language**: The AI follows explicit language and count requests. Otherwise it writes in the language of the question and lets the material determine the branches and depth. Node shortcuts without a written question keep the topic's language; changing the interface language does not change generated content. Canvas size and request limits still apply.
 - **No automatic demo content**: Without a configured provider, generation reports unavailable. To exercise a fixed, labeled fixture, explicitly set `AI_ALLOW_MOCK=true` in a local Worker environment or pass `demo: true` to the standalone AI helpers.
-- **Free `/try` Playground**: Powered by Cloudflare Workers AI (Gemma 4) with a per-device 3-trial signed cookie quota — try AI mind map generation and node actions without signing in.
 - **Editing with AI Chat**: Open the sidebar with `⌘J` / `Ctrl+J`. After the first map is drawn, ask a question or describe a change: Chat uses the current canvas (including manual edits) and recent turns without redrawing unrelated branches. On a bilateral mind map, including an imported XMind workbook, ask Chat to balance the main branches or sort them by name on each side. The branches move with their children, and one undo restores the previous arrangement. Right-click a topic to focus the conversation, or choose **Topic actions** to expand, make tasks, summarize, annotate, group, or restyle it. Use **Regenerate entire map…** and confirm only when you want to replace the branches.
 
 ### Loro CRDT Live Sync, Cloud Version History & Workspace Sharing
@@ -98,7 +96,7 @@ loomind/
 ├── apps/
 │   └── web/              # Vite + React 19 + Tailwind CSS v4 web app & Cloudflare Workers config
 │       ├── migrations/   # D1 migrations for maps, sharing, AI, revisions, document blocks, collaboration, reviews, templates & sidebar preferences
-│       └── worker/       # Google / Turnstile auth, D1 drafts/revisions/collab, sharing & dual-tier AI proxy
+│       └── worker/       # Google / Turnstile auth, D1 drafts/revisions/collab, sharing & Pro AI proxy
 └── packages/
     ├── core/             # Document schema, 9 layout engines, 14 templates, 11 palettes, Loro CRDT & I/O codecs
     ├── editor/           # Hybrid canvas, TipTap editor, Find & Replace, Outliner, Pitch Mode & chrome UI
@@ -132,7 +130,7 @@ pnpm --filter @mindmap/web run db:local
 pnpm dev
 ```
 
-Guest editing on `/try` needs no credentials. For a real local login, copy `apps/web/.dev.vars.example` to the ignored `apps/web/.dev.vars`. Set `AUTH_ORIGIN` to the exact Vite origin, register that origin with Google, and use a separate Turnstile widget permitting `localhost`. To use another Vite port, set `LOOMIND_DEV_PORT` and match `AUTH_ORIGIN`. Do not reuse production secrets locally. The tests use a local D1 runtime and explicit Google/Turnstile fixtures, not live provider logins.
+The homepage showcase and public read-only `/view/:id` links work without sign-in; creating and editing maps requires signing in. For a real local login, copy `apps/web/.dev.vars.example` to the ignored `apps/web/.dev.vars`. Set `AUTH_ORIGIN` to the exact Vite origin, register that origin with Google, and use a separate Turnstile widget permitting `localhost`. To use another Vite port, set `LOOMIND_DEV_PORT` and match `AUTH_ORIGIN`. Do not reuse production secrets locally. The tests use a local D1 runtime and explicit Google/Turnstile fixtures, not live provider logins.
 
 ### Voice input (signed-in workspace)
 

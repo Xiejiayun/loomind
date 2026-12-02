@@ -1,6 +1,6 @@
 import { expect, test, type Locator } from "@playwright/test";
 import { documentFromTopic } from "../src/outline.js";
-import { useLocalFixtures } from "./fixtures.js";
+import { openBlankEditor, useLocalFixtures } from "./fixtures.js";
 
 async function expectTouchTarget(button: Locator) {
   await expect(button).toBeInViewport({ ratio: 1 });
@@ -10,7 +10,7 @@ async function expectTouchTarget(button: Locator) {
   expect(bounds!.height).toBeGreaterThanOrEqual(44);
 }
 
-test("landing to playground: edit a topic without losing the dock or save action", async ({ page }) => {
+test("landing header and signed-in mobile editor keep touch targets and topic editing intact", async ({ page }) => {
   await useLocalFixtures(page);
   await page.goto("/");
   const header = page.locator(".lm-site-header");
@@ -19,8 +19,12 @@ test("landing to playground: edit a topic without losing the dock or save action
   await header.getByRole("button", { name: /Switch to Chinese/ }).tap();
   for (const control of await header.locator("a, button").all()) await expectTouchTarget(control);
   await header.getByRole("button", { name: /Switch to English/ }).tap();
-  await header.getByRole("link", { name: "Try Free AI" }).tap();
-  await expect(page.getByRole("application")).toBeVisible();
+  const enterLink = header.getByRole("link", { name: "Enter workspace" });
+  await expect(enterLink).toHaveAttribute("href", "/app");
+  await enterLink.tap();
+  await expect(page).toHaveURL("/login?next=%2Fapp");
+
+  await openBlankEditor(page);
   await expect(page.getByRole("complementary", { name: "AI Chat Assistant" })).toBeHidden();
   const dock = page.getByRole("toolbar", { name: "Canvas quick actions" });
   await expect(dock.getByRole("button")).toHaveCount(3);
@@ -33,18 +37,15 @@ test("landing to playground: edit a topic without losing the dock or save action
   await editor.fill("Touch topic");
   await editor.press("Enter");
   await expect(page.getByRole("application").getByText("Touch topic", { exact: true }).first()).toBeVisible();
-  await expectTouchTarget(page.getByRole("button", { name: "Clear canvas" }));
-  await expectTouchTarget(page.getByRole("button", { name: "Sign in to save" }));
 });
 
 test("phone panels stay below their toolbar and preserve a covered chat draft", async ({ page }) => {
-  await useLocalFixtures(page);
-  await page.goto("/try");
+  await openBlankEditor(page);
   const chatToggle = page.getByTitle("Toggle AI Chat Panel (⌘J)");
   const chat = page.getByRole("complementary", { name: "AI Chat Assistant" });
   await chatToggle.tap();
   await chat.getByRole("textbox").fill("Keep this draft");
-  const header = await page.locator(".lm-try-editor-wrap header").boundingBox();
+  const header = await page.locator(".lm-editor-host header").boundingBox();
   expect((await chat.boundingBox())!.y).toBeGreaterThanOrEqual(header!.y + header!.height);
   const format = page.getByRole("button", { name: "Format", exact: true });
   await format.tap();
@@ -366,8 +367,7 @@ test("indented outline siblings retain their levels from preview through a local
 
 test("wide layouts still show chat beside the canvas", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
-  await useLocalFixtures(page);
-  await page.goto("/try");
+  await openBlankEditor(page);
   const chat = page.getByRole("complementary", { name: "AI Chat Assistant" });
   await expect(chat).toBeVisible();
   await page.getByRole("button", { name: "Format", exact: true }).click();
@@ -454,8 +454,7 @@ test("desktop editor shows only one sidebar toggle icon whether expanded or coll
 });
 
 test("compact toolbar keeps touch targets inside viewport and exposes overflow view actions", async ({ page }) => {
-  await useLocalFixtures(page);
-  await page.goto("/try");
+  await openBlankEditor(page);
   await expect(page.getByRole("application")).toBeVisible();
 
   const more = page.getByRole("button", { name: "More actions", exact: true });

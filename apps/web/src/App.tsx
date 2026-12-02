@@ -14,7 +14,6 @@ const themeKey = "loomind-ui-theme";
 const LoginForm = lazy(() => import("./auth/LoginForm.js").then(({ LoginForm }) => ({ default: LoginForm })));
 const WorkspaceApp = lazy(() => import("./WorkspaceApp.js").then(({ WorkspaceApp }) => ({ default: WorkspaceApp })));
 const PublicViewer = lazy(() => import("./ReadOnlyMap.js").then(({ ReadOnlyMap }) => ({ default: ReadOnlyMap })));
-const TryPlaygroundPage = lazy(() => import("./TryPlaygroundPage.js").then(({ TryPlaygroundPage }) => ({ default: TryPlaygroundPage })));
 
 function useTheme() {
   const [theme, setTheme] = useState<UiTheme>(() => {
@@ -46,7 +45,6 @@ export function App() {
     document.title = route.pathname.startsWith("/view/") ? t.shareDialog.publicTitle
       : route.pathname.startsWith("/app/mindmaps/") ? t.meta.mapTitle
       : route.pathname.startsWith("/app") ? t.meta.workspaceTitle
-      : route.pathname === "/try" ? t.meta.tryTitle
       : route.pathname === "/login" ? t.meta.loginTitle
       : t.meta.homeTitle;
   }, [route.pathname, t]);
@@ -62,7 +60,12 @@ export function App() {
 function SessionRoutes({ route, theme, toggle }: { route: ReturnType<typeof useRoute>; theme: UiTheme; toggle: () => void }) {
   const { session, changeSession, sessionError, refresh } = useSession();
   const { t } = useI18n();
+  const isLegacyTry = route.pathname === "/try" || route.pathname === "/try/";
   useEffect(() => {
+    if (isLegacyTry) {
+      navigate("/app", true);
+      return;
+    }
     if (!session) return;
     const legacySpace = route.pathname === "/app" || route.pathname === "/app/library" ? new URLSearchParams(route.search).get("workspace") : null;
     if (session.user && (route.pathname === "/" || route.pathname === "/login")) navigate("/app", true);
@@ -70,16 +73,12 @@ function SessionRoutes({ route, theme, toggle }: { route: ReturnType<typeof useR
     else if (session.user && legacySpace && MAP_ID.test(legacySpace)) navigate(spacePath(legacySpace), true);
     else if (session.user && route.pathname === "/app/library") navigate(spacePath(PERSONAL), true);
     else if (!session.user && route.pathname.startsWith("/app")) navigate(`/login?next=${encodeURIComponent(route.pathname + route.search)}`, true);
-  }, [session, route.pathname, route.search]);
+  }, [isLegacyTry, session, route.pathname, route.search]);
 
   const notice = sessionError && <div className="lm-session-notice" role="alert">{sessionError} <button type="button" onClick={() => void refresh()}>{t.common.retry}</button></div>;
+  if (isLegacyTry) return <div className="lm-theme lm-loading" data-theme={theme}>{t.common.loadingApp}</div>;
   if (route.pathname === "/" && !session?.user) return <div className="lm-theme" data-theme={theme}>{notice}<Landing theme={theme} toggle={toggle}/></div>;
   if (!session) return <div className="lm-theme lm-loading" data-theme={theme}>{t.common.loadingApp}</div>;
-  if (route.pathname === "/try") return <div className="lm-theme" data-theme={theme}>
-    {notice}<Suspense fallback={<div className="lm-loading">{t.common.loadingApp}</div>}>
-      <TryPlaygroundPage session={session} theme={theme} toggleTheme={toggle}/>
-    </Suspense>
-  </div>;
   if (route.pathname === "/invite" || route.pathname.startsWith("/invite/")) {
     const legacyToken = route.pathname.startsWith("/invite/") ? route.pathname.slice("/invite/".length) : "";
     const token = legacyToken || route.hash.slice(1);
@@ -125,8 +124,7 @@ function Landing({ theme, toggle }: { theme: UiTheme; toggle: () => void }) {
       <div className="lm-header-wide lm-site-header-inner">
         <Brand to="/"/>
         <nav aria-label={t.landing.navAria}>
-          <AppLink href="/try">{t.landing.tryFreeCta}</AppLink>
-          <AppLink href="/login" className="lm-primary-button lm-header-cta"><span className="sm:hidden">{t.landing.loginLink}</span><span className="hidden sm:inline">{t.landing.startCta}</span> <ArrowRight size={13}/></AppLink>
+          <AppLink href="/app" className="lm-primary-button lm-header-cta">{t.landing.workspaceCta} <ArrowRight size={13}/></AppLink>
           <LanguageToggle/>
           <ThemeToggle theme={theme} toggle={toggle}/>
         </nav>
@@ -138,8 +136,7 @@ function Landing({ theme, toggle }: { theme: UiTheme; toggle: () => void }) {
         <h1>{t.landing.heroTitleLine1}{locale === "en" ? " " : ""}<span>{t.landing.heroTitleLine2}</span></h1>
         <p className="lm-hero-subtitle">{t.landing.heroSubtitle}</p>
         <div className="lm-hero-actions">
-          <AppLink href="/try" className="lm-primary-button"><Sparkles size={14}/> {t.landing.tryFreeCta}</AppLink>
-          <AppLink href="/login" className="lm-secondary-button">{t.landing.heroPrimaryCta} <ArrowRight size={14}/></AppLink>
+          <AppLink href="/app" className="lm-primary-button">{t.landing.workspaceCta} <ArrowRight size={14}/></AppLink>
           <a href="#features" className="lm-secondary-button">{t.landing.heroSecondaryCta} <ArrowDown size={14}/></a>
         </div>
       </section>
@@ -174,7 +171,7 @@ function Landing({ theme, toggle }: { theme: UiTheme; toggle: () => void }) {
           <h2>{t.landing.closingTitle}</h2>
           <p className="lm-closing-sub">{t.landing.closingSub}</p>
         </div>
-        <AppLink href="/login" className="lm-primary-button">{t.landing.closingCta} <ArrowRight size={15}/></AppLink>
+        <AppLink href="/app" className="lm-primary-button">{t.landing.workspaceCta} <ArrowRight size={15}/></AppLink>
       </section>
     </main>
   </div>;

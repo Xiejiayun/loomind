@@ -99,12 +99,12 @@ describe("explicit Analytics Engine metrics", () => {
     vi.spyOn(performance, "now").mockImplementation(() => now);
     const captured = captureMetrics();
     const metrics = new RequestMetrics(new Request("https://loomind.test/api/ai/stream"), captured.dataset);
-    const generation = metrics.startAi("free", "workers_ai");
+    const generation = metrics.startAi("pro", "pro");
     metrics.respond(new Response(null));
     generation.text(" \n"); now = 250; generation.text("private model output"); now = 500;
     generation.finish("cancelled", 20); generation.finish("completed", 99);
     expect(captured.points).toHaveLength(2);
-    expect(captured.records()[1]).toMatchObject({ event: "ai_generation", provider: "workers_ai", tier: "free", request_id: metrics.requestId,
+    expect(captured.records()[1]).toMatchObject({ event: "ai_generation", provider: "pro", tier: "pro", request_id: metrics.requestId,
       outcome: "cancelled", first_text_ms: 250, duration_ms: 500, output_bytes: 20, status: -1, app_sample_interval: 10 });
     expect(captured.records()[0].request_id).toBe(captured.records()[1].request_id);
     expect(JSON.stringify(captured.points)).not.toContain("private model output");
@@ -123,7 +123,7 @@ describe("explicit Analytics Engine metrics", () => {
     const captured = captureMetrics();
     const metrics = new RequestMetrics(new Request("https://loomind.test/api/ai/stream"), captured.dataset);
     metrics.respond(new Response(null));
-    metrics.startAi("free", "workers_ai").finish("completed", 1);
+    metrics.startAi("pro", "pro").finish("completed", 1);
     expect(choose).toHaveBeenCalledTimes(1);
     expect(captured.points).toHaveLength(random < 0.1 ? 2 : 0);
   });
@@ -144,7 +144,7 @@ describe("explicit Analytics Engine metrics", () => {
     for (const dataset of [undefined, { writeDataPoint: write }]) {
       const metrics = new RequestMetrics(new Request("https://loomind.test/api/ai/stream"), dataset);
       expect(await metrics.respond(new Response("still works")).text()).toBe("still works");
-      const generation = metrics.startAi("free", "workers_ai");
+      const generation = metrics.startAi("pro", "pro");
       expect(() => generation.finish("completed", 1)).not.toThrow();
       generation.finish("completed", 1);
     }

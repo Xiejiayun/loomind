@@ -1,29 +1,21 @@
-import { errors, jwtVerify, SignJWT } from "jose";
 import { HttpError, json, readJson, requireOrigin } from "./http.js";
 import { searchBeforeGeneration } from "./ai-search.js";
 import { AI_STREAM_LIMITS, AiGenerationError, outputLimitError } from "./ai-lifecycle.js";
 import type { AiMetricOutcome, RequestMetrics } from "./metrics.js";
 import {
   allowMock,
-  hasRealFreeConfig,
   hasRealProConfig,
-  resolveFreeModel,
   resolveProModel,
   runMockAiStream,
   runProOpenAiStream,
-  runWorkersAiStream,
   type ProviderMeta,
   type WorkerAiIntent,
   type WorkerAiRequest,
-  type WorkerAiTier,
 } from "./ai-providers.js";
 
 const MAX_AI_BODY_BYTES = 64 * 1024;
-const TRIAL_COOKIE_HTTPS = "__Host-loomind-trial";
-const TRIAL_COOKIE_HTTP = "loomind-trial";
-const TRIAL_COOKIE_AUD = "loomind-trial";
-const TRIAL_COOKIE_MAX_AGE = 365 * 24 * 60 * 60;
-const TRIAL_LIFETIME_KEY = "lifetime";
+const AUTH_REQUIRED_ERROR = "请先登录 Loomind 账号后继续使用 AI。";
+const INVALID_TIER_ERROR = "当前仅支持已登录的 Pro AI 档位。";
 
 const VALID_INTENTS = new Set<WorkerAiIntent>([
   "generate_map",
@@ -41,14 +33,8 @@ function parsePositiveInt(raw: string | undefined, fallback: number): number {
   return Number.isInteger(n) && n > 0 ? n : fallback;
 }
 
-function getQuotaLimit(env: Env, tier: WorkerAiTier): number {
-  return tier === "pro"
-    ? parsePositiveInt(env.AI_PRO_DAILY_LIMIT, 100)
-    : parsePositiveInt(env.AI_FREE_DAILY_LIMIT, 3);
-}
-
-function getFreeIpDailyLimit(env: Env): number {
-  return Math.max(getQuotaLimit(env, "free"), parsePositiveInt(env.AI_FREE_IP_DAILY_LIMIT, 30));
+function getQuotaLimit(env: Env): number {
+  return parsePositiveInt(env.AI_PRO_DAILY_LIMIT, 100);
 }
 
 function utcDayKey(): string {
@@ -61,91 +47,16 @@ function secondsUntilUtcMidnight(): number {
   return Math.max(60, Math.ceil((nextMidnight - now.getTime()) / 1000));
 }
 
-async function sha256Bytes(input: string): Promise<Uint8Array> {
-  return new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(input)));
-}
-
-async function sha256Hex(input: string): Promise<string> {
-  const bytes = await sha256Bytes(input);
-  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
-}
-
-async function trialSigningKey(env: Env): Promise<Uint8Array> {
-  return sha256Bytes(`loomind-trial:${env.SESSION_SECRET || "loomind-free-salt"}`);
-}
-
-function trialIssuer(env: Env): string {
-  return env.AUTH_ORIGIN || "https://loomind.local";
-}
-
-function isHttpsRequest(request: Request): boolean {
-  try {
-    return new URL(request.url).protocol === "https:";
-  } catch {
-    return true;
-  }
-}
-
-async function readTrialId(request: Request, env: Env): Promise<string | null> {
-  const cookieHeader = request.headers.get("Cookie");
-  if (!cookieHeader) return null;
-  const parts = cookieHeader.split(";").map((part) => part.trim());
-  const rawToken =
-    parts.find((p) => p.startsWith(`${TRIAL_COOKIE_HTTPS}=`))?.slice(TRIAL_COOKIE_HTTPS.length + 1) ||
-    parts.find((p) => p.startsWith(`${TRIAL_COOKIE_HTTP}=`))?.slice(TRIAL_COOKIE_HTTP.length + 1);
-  if (!rawToken) return null;
-  try {
-    const { payload } = await jwtVerify(rawToken, await trialSigningKey(env), {
-      algorithms: ["HS256"],
-      audience: TRIAL_COOKIE_AUD,
-      issuer: trialIssuer(env),
-      requiredClaims: ["exp", "sub"],
-    });
-    return typeof payload.sub === "string" && payload.sub.length >= 16 && payload.sub.length <= 64
-      ? payload.sub
-      : null;
-  } catch (err) {
-    if (err instanceof errors.JOSEError) return null;
-    return null;
-  }
-}
-
-async function issueTrialCookie(request: Request, env: Env, trialId: string): Promise<string> {
-  const exp = Math.floor(Date.now() / 1000) + TRIAL_COOKIE_MAX_AGE;
-  const token = await new SignJWT({})
-    .setProtectedHeader({ alg: "HS256" })
-    .setIssuer(trialIssuer(env))
-    .setAudience(TRIAL_COOKIE_AUD)
-    .setSubject(trialId)
-    .setIssuedAt()
-    .setExpirationTime(exp)
-    .sign(await trialSigningKey(env));
-  if (isHttpsRequest(request)) {
-    return `${TRIAL_COOKIE_HTTPS}=${token}; Max-Age=${TRIAL_COOKIE_MAX_AGE}; Path=/; HttpOnly; Secure; SameSite=Lax`;
-  }
-  return `${TRIAL_COOKIE_HTTP}=${token}; Max-Age=${TRIAL_COOKIE_MAX_AGE}; Path=/; HttpOnly; SameSite=Lax`;
-}
-
-async function resolveIpBucketKey(request: Request, env: Env): Promise<string> {
-  const ip =
-    request.headers.get("CF-Connecting-IP") ||
-    request.headers.get("X-Forwarded-For")?.split(",")[0]?.trim() ||
-    "local-dev";
-  const salt = env.SESSION_SECRET || "loomind-free-salt";
-  return `ip:${(await sha256Hex(`${ip}:${salt}`)).slice(0, 32)}`;
-}
-
 async function readUsage(
   env: Env,
   bucketKey: string,
   dayKey: string,
-  tier: WorkerAiTier,
 ): Promise<number> {
   if (!env.DB) return 0;
   const row = await env.DB.prepare(
-    "SELECT request_count AS count FROM ai_usage_daily WHERE bucket_key = ? AND day_utc = ? AND tier = ?",
+    "SELECT request_count AS count FROM ai_usage_daily WHERE bucket_key = ? AND day_utc = ? AND tier = 'pro'",
   )
-    .bind(bucketKey, dayKey, tier)
+    .bind(bucketKey, dayKey)
     .first<{ count: number }>();
   return Number(row?.count ?? 0);
 }
@@ -158,7 +69,6 @@ async function consumeQuotaAtomic(
   env: Env,
   bucketKey: string,
   dayKey: string,
-  tier: WorkerAiTier,
   limit: number,
 ): Promise<QuotaConsumeResult> {
   if (!env.DB) return { allowed: true, remaining: Math.max(0, limit - 1) };
@@ -166,15 +76,15 @@ async function consumeQuotaAtomic(
     const [, updateRes] = await env.DB.batch([
       env.DB.prepare(
         `INSERT INTO ai_usage_daily (bucket_key, day_utc, tier, request_count)
-         VALUES (?, ?, ?, 0)
+         VALUES (?, ?, 'pro', 0)
          ON CONFLICT(bucket_key, day_utc, tier) DO NOTHING`,
-      ).bind(bucketKey, dayKey, tier),
+      ).bind(bucketKey, dayKey),
       env.DB.prepare(
         `UPDATE ai_usage_daily
          SET request_count = request_count + 1, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-         WHERE bucket_key = ? AND day_utc = ? AND tier = ? AND request_count < ?
+         WHERE bucket_key = ? AND day_utc = ? AND tier = 'pro' AND request_count < ?
          RETURNING request_count AS count`,
-      ).bind(bucketKey, dayKey, tier, limit),
+      ).bind(bucketKey, dayKey, limit),
     ]);
     const rows = (updateRes as { results?: Array<{ count: number }> }).results ?? [];
     if (rows.length === 0) {
@@ -191,34 +101,31 @@ async function refundQuota(
   env: Env,
   bucketKey: string,
   dayKey: string,
-  tier: WorkerAiTier,
 ): Promise<void> {
   if (!env.DB) return;
   try {
     await env.DB.prepare(
       `UPDATE ai_usage_daily
        SET request_count = MAX(0, request_count - 1), updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-       WHERE bucket_key = ? AND day_utc = ? AND tier = ?`,
+       WHERE bucket_key = ? AND day_utc = ? AND tier = 'pro'`,
     )
-      .bind(bucketKey, dayKey, tier)
+      .bind(bucketKey, dayKey)
       .run();
   } catch {
     // Best-effort refund
   }
 }
 
-function buildConfigStatus(env: Env, tier: WorkerAiTier, subject: string | undefined) {
-  const pro = tier === "pro";
-  const real = pro ? hasRealProConfig(env) : hasRealFreeConfig(env);
+function buildConfigStatus(env: Env) {
+  const real = hasRealProConfig(env);
   const isMock = !real && allowMock(env);
-  const searchUnavailable = pro && real && (!env.TAVILY_API_KEY?.trim() || !env.DB);
+  const searchUnavailable = real && (!env.TAVILY_API_KEY?.trim() || !env.DB);
   return {
-    available: (!pro || Boolean(subject)) && (real || isMock) && !searchUnavailable,
+    available: (real || isMock) && !searchUnavailable,
     isMock,
     searchUnavailable,
     providerLabel: isMock ? "Loomind AI (Mock)" : "Loomind AI",
-    modelLabel: pro ? resolveProModel(env) : resolveFreeModel(env).replace(/^@cf\/[^/]+\//, ""),
-    requiresLogin: pro && !subject,
+    modelLabel: resolveProModel(env),
   };
 }
 
@@ -228,13 +135,7 @@ function parseTopicIds(raw: unknown, limit: number): string[] {
     : [];
 }
 
-function parseStreamBody(raw: unknown): WorkerAiRequest {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-    throw new HttpError(400, "无效的 AI 请求体。");
-  }
-  const obj = raw as Record<string, unknown>;
-  const tier = obj.tier === "pro" ? "pro" : obj.tier === "free" ? "free" : null;
-  if (!tier) throw new HttpError(400, "缺少有效的 AI 档位 (free / pro)。");
+function parseStreamBody(obj: Record<string, unknown>): WorkerAiRequest {
   const intent = typeof obj.intent === "string" && VALID_INTENTS.has(obj.intent as WorkerAiIntent)
     ? (obj.intent as WorkerAiIntent)
     : null;
@@ -284,7 +185,7 @@ function parseStreamBody(raw: unknown): WorkerAiRequest {
         .filter((h) => h.content.length > 0)
     : undefined;
 
-  return { tier, intent, prompt, locale, targetTopicId, context, ...(history?.length ? { history } : {}) };
+  return { tier: "pro", intent, prompt, locale, targetTopicId, context, ...(history?.length ? { history } : {}) };
 }
 
 export async function handleAi(
@@ -299,48 +200,36 @@ export async function handleAi(
     if (request.method !== "GET") {
       return json({ error: "请求方法不支持。" }, 405, [], { Allow: "GET" });
     }
-    const url = new URL(request.url);
-    const tierParam = url.searchParams.get("tier");
-    const tier: WorkerAiTier = tierParam === "pro" ? "pro" : tierParam === "free" ? "free" : subject ? "pro" : "free";
-    const status = buildConfigStatus(env, tier, subject);
-    const limit = getQuotaLimit(env, tier);
-    const cookies: string[] = [];
+    if (!subject) {
+      return json({ code: "AUTH_REQUIRED", error: AUTH_REQUIRED_ERROR }, 401);
+    }
+    const tierParam = new URL(request.url).searchParams.get("tier");
+    if (tierParam !== null && tierParam !== "pro") {
+      return json({ code: "INVALID_TIER", error: INVALID_TIER_ERROR }, 400);
+    }
+    const status = buildConfigStatus(env);
+    const limit = getQuotaLimit(env);
 
     let remaining: number;
     try {
-      if (tier === "pro") {
-        const used = subject ? await readUsage(env, `sub:${subject}`, utcDayKey(), "pro") : 0;
-        remaining = Math.max(0, limit - used);
-      } else {
-        let trialId = await readTrialId(request, env);
-        if (!trialId) {
-          trialId = crypto.randomUUID();
-          cookies.push(await issueTrialCookie(request, env, trialId));
-        }
-        const [deviceUsed, ipUsed] = await Promise.all([
-          readUsage(env, `trial:${trialId}`, TRIAL_LIFETIME_KEY, "free"),
-          readUsage(env, await resolveIpBucketKey(request, env), utcDayKey(), "free"),
-        ]);
-        const ipLimit = getFreeIpDailyLimit(env);
-        remaining = ipUsed >= ipLimit ? 0 : Math.max(0, limit - deviceUsed);
-      }
+      const used = await readUsage(env, `sub:${subject}`, utcDayKey());
+      remaining = Math.max(0, limit - used);
     } catch {
       remaining = 0;
     }
 
     return json(
       {
-        tier,
+        tier: "pro",
         available: status.available,
         isMock: status.isMock,
         providerLabel: status.providerLabel,
         modelLabel: status.modelLabel,
         dailyLimit: limit,
         remainingToday: remaining,
-        requiresLogin: status.requiresLogin,
+        requiresLogin: false,
       },
       200,
-      cookies,
     );
   }
 
@@ -350,129 +239,63 @@ export async function handleAi(
   if (request.method !== "POST") {
     return json({ error: "请求方法不支持。" }, 405, [], { Allow: "POST" });
   }
+  if (!subject) {
+    return json({ code: "AUTH_REQUIRED", error: AUTH_REQUIRED_ERROR }, 401);
+  }
 
   requireOrigin(request, env);
   const rawBody = await readJson(request, MAX_AI_BODY_BYTES, "AI 请求上下文过大（上限 64 KiB）。");
-  const req = parseStreamBody(rawBody);
-
-  if (req.tier === "pro" && !subject) {
-    return json({ code: "AUTH_REQUIRED", error: "请先登录 Loomind 账号后继续使用 AI。" }, 401);
+  if (!rawBody || typeof rawBody !== "object" || Array.isArray(rawBody)) {
+    throw new HttpError(400, "无效的 AI 请求体。");
   }
+  const obj = rawBody as Record<string, unknown>;
+  if (obj.tier !== "pro") {
+    return json({ code: "INVALID_TIER", error: INVALID_TIER_ERROR }, 400);
+  }
+  const req = parseStreamBody(obj);
 
-  const status = buildConfigStatus(env, req.tier, subject);
+  const status = buildConfigStatus(env);
   if (status.searchUnavailable) {
     return json({ code: "UPSTREAM_ERROR", error: req.locale === "en" ? "Web search is unavailable. The model was not started." : "联网搜索不可用，未调用模型。" }, 503);
   }
   if (!status.available) {
     return json(
       {
-        code: req.tier === "pro" ? "PRO_NOT_CONFIGURED" : "FREE_UNAVAILABLE",
+        code: "PRO_NOT_CONFIGURED",
         error: "AI 服务暂不可用，请稍后重试。",
       },
       503,
     );
   }
 
-  const limit = getQuotaLimit(env, req.tier);
-  const setCookies: string[] = [];
-  const consumedBuckets: Array<{ bucketKey: string; dayKey: string; tier: WorkerAiTier }> = [];
-  let remainingAfterConsume: number;
-
-  if (req.tier === "pro") {
-    const bucketKey = `sub:${subject!}`;
-    const dayKey = utcDayKey();
-    const quota = await consumeQuotaAtomic(env, bucketKey, dayKey, "pro", limit);
-    if (!quota.allowed) {
-      if (quota.dbError) {
-        return json({ code: "UPSTREAM_ERROR", error: "服务暂时繁忙，请稍后重试。" }, 503);
-      }
-      const retryAfterSec = secondsUntilUtcMidnight();
-      return json(
-        {
-          code: "RATE_LIMITED",
-          error: "今日 AI 调用额度已达上限，明天自动重置。",
-          retryAfterSec,
-        },
-        429,
-        [],
-        { "Retry-After": String(retryAfterSec) },
-      );
+  const limit = getQuotaLimit(env);
+  const bucketKey = `sub:${subject}`;
+  const dayKey = utcDayKey();
+  const quota = await consumeQuotaAtomic(env, bucketKey, dayKey, limit);
+  if (!quota.allowed) {
+    if (quota.dbError) {
+      return json({ code: "UPSTREAM_ERROR", error: "服务暂时繁忙，请稍后重试。" }, 503);
     }
-    consumedBuckets.push({ bucketKey, dayKey, tier: "pro" });
-    remainingAfterConsume = quota.remaining;
-  } else {
-    const existingTrialId = await readTrialId(request, env);
-    const ipBucket = await resolveIpBucketKey(request, env);
-    const today = utcDayKey();
-
-    if (existingTrialId) {
-      // Two-layer quota: per-device total trial limit + per-IP daily anti-abuse cap
-      const deviceBucket = `trial:${existingTrialId}`;
-      const deviceQuota = await consumeQuotaAtomic(env, deviceBucket, TRIAL_LIFETIME_KEY, "free", limit);
-      if (!deviceQuota.allowed) {
-        if (deviceQuota.dbError) {
-          return json({ code: "UPSTREAM_ERROR", error: "服务暂时繁忙，请稍后重试。" }, 503);
-        }
-        return json(
-          {
-            code: "RATE_LIMITED",
-            error: "体验次数已用完，登录账号即可保存导图并继续使用 AI。",
-          },
-          429,
-        );
-      }
-      consumedBuckets.push({ bucketKey: deviceBucket, dayKey: TRIAL_LIFETIME_KEY, tier: "free" });
-
-      const ipLimit = getFreeIpDailyLimit(env);
-      const ipQuota = await consumeQuotaAtomic(env, ipBucket, today, "free", ipLimit);
-      if (!ipQuota.allowed) {
-        await refundQuota(env, deviceBucket, TRIAL_LIFETIME_KEY, "free");
-        if (ipQuota.dbError) {
-          return json({ code: "UPSTREAM_ERROR", error: "服务暂时繁忙，请稍后重试。" }, 503);
-        }
-        const retryAfterSec = secondsUntilUtcMidnight();
-        return json(
-          {
-            code: "RATE_LIMITED",
-            error: "当前网络体验次数已达上限，登录账号即可保存导图并继续使用 AI。",
-            retryAfterSec,
-          },
-          429,
-          [],
-          { "Retry-After": String(retryAfterSec) },
-        );
-      }
-      consumedBuckets.push({ bucketKey: ipBucket, dayKey: today, tier: "free" });
-      remainingAfterConsume = deviceQuota.remaining;
-    } else {
-      // Cookie-less client (e.g. stateless script or first direct POST): cap strictly by IP at free limit
-      const ipQuota = await consumeQuotaAtomic(env, ipBucket, today, "free", limit);
-      if (!ipQuota.allowed) {
-        if (ipQuota.dbError) {
-          return json({ code: "UPSTREAM_ERROR", error: "服务暂时繁忙，请稍后重试。" }, 503);
-        }
-        return json(
-          {
-            code: "RATE_LIMITED",
-            error: "体验次数已用完，登录账号即可保存导图并继续使用 AI。",
-          },
-          429,
-        );
-      }
-      consumedBuckets.push({ bucketKey: ipBucket, dayKey: today, tier: "free" });
-      remainingAfterConsume = ipQuota.remaining;
-      const mintedTrialId = crypto.randomUUID();
-      setCookies.push(await issueTrialCookie(request, env, mintedTrialId));
-    }
+    const retryAfterSec = secondsUntilUtcMidnight();
+    return json(
+      {
+        code: "RATE_LIMITED",
+        error: "今日 AI 调用额度已达上限，明天自动重置。",
+        retryAfterSec,
+      },
+      429,
+      [],
+      { "Retry-After": String(retryAfterSec) },
+    );
   }
 
   const meta: ProviderMeta = {
     requestId: metrics?.requestId ?? crypto.randomUUID(),
-    tier: req.tier,
+    tier: "pro",
     providerLabel: status.providerLabel,
     modelLabel: status.modelLabel,
     isMock: status.isMock,
-    remainingToday: remainingAfterConsume,
+    remainingToday: quota.remaining,
     dailyLimit: limit,
   };
 
@@ -480,7 +303,7 @@ export async function handleAi(
   const abortController = new AbortController();
   const signal = AbortSignal.any([request.signal, abortController.signal]);
   let generation: Promise<void>;
-  const measurement = metrics?.startAi(req.tier, status.isMock ? "mock" : req.tier === "pro" ? "pro" : "workers_ai");
+  const measurement = metrics?.startAi("pro", status.isMock ? "mock" : "pro");
   let modelOutputBytes = 0;
   const observeText = (text: string, bytes: number) => { modelOutputBytes = bytes; measurement?.text(text); };
 
@@ -523,13 +346,10 @@ export async function handleAi(
 
           if (status.isMock) {
             await runMockAiStream(req, emit, signal);
-          } else if (req.tier === "pro") {
+          } else {
             const searchResults = await searchBeforeGeneration(env, req, emit, signal);
             signal.throwIfAborted();
             await runProOpenAiStream(env, { ...req, searchResults }, emit, signal, observeText);
-          } else {
-            signal.throwIfAborted();
-            await runWorkersAiStream(env, req, emit, signal, observeText);
           }
           if (!completed) signal.throwIfAborted();
           outcome = completed ? "completed" : "upstream_error";
@@ -537,8 +357,8 @@ export async function handleAi(
           outcome = completed ? "completed" : signal.aborted ? "cancelled"
             : err instanceof AiGenerationError ? err.code === "UPSTREAM_TIMEOUT" ? "timeout" : "invalid_output" : "upstream_error";
           // One failure path owns the reservation, including cancellation before completion.
-          for (const b of completed ? [] : consumedBuckets) {
-            await refundQuota(env, b.bucketKey, b.dayKey, b.tier);
+          if (!completed) {
+            await refundQuota(env, bucketKey, dayKey);
           }
           if (!signal.aborted) {
             const code = err instanceof AiGenerationError ? err.code : "UPSTREAM_ERROR";
@@ -574,7 +394,6 @@ export async function handleAi(
     "X-Accel-Buffering": "no",
     "X-Content-Type-Options": "nosniff",
   });
-  for (const c of setCookies) headers.append("Set-Cookie", c);
 
   return new Response(stream, { status: 200, headers });
 }

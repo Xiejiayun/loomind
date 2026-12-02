@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createDocument, createSheet, createTopic, type MindmapDocument } from "@mindmap/core/model";
 import { expect, test, type Page } from "@playwright/test";
-import { openFileDialog, useLocalFixtures } from "./fixtures.js";
+import { openBlankEditor, openFileDialog, useLocalFixtures } from "./fixtures.js";
 
 test.use({ isMobile: false, hasTouch: false, viewport: { width: 1280, height: 800 } });
 
@@ -23,8 +23,7 @@ function topic(page: Page, id: string) {
 }
 
 async function openDocument(page: Page) {
-  await useLocalFixtures(page);
-  await page.goto("/try");
+  await openBlankEditor(page);
   const importing = await openFileDialog(page, "Import");
   page.once("dialog", (dialog) => dialog.accept());
   await importing.locator("input[type=file]").setInputFiles({

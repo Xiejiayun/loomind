@@ -33,8 +33,10 @@ async function openSavedMap(page: Page, origin: string, subject: string, documen
 }
 
 test("opens the topics and embedded picture from a workbook produced by Xmind's generator", async ({ context, cloud }) => {
-  const page = await cloud.openPage(context);
-  await page.goto(`${cloud.origin}/try`);
+  const page = await cloud.openPage(context, "xmind-importer");
+  await page.goto(`${cloud.origin}/app`);
+  await page.getByRole("button", { name: "Create blank map", exact: true }).click();
+  await expect(page.getByRole("application")).toBeVisible();
   const dialog = await openFileDialog(page, "Import");
   const choosing = page.waitForEvent("filechooser");
   await dialog.getByRole("button", { name: "Choose file" }).click();

@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { createDocument, createSheet, createTopic } from "@mindmap/core/model";
-import { openFileDialog, useLocalFixtures } from "./fixtures.js";
+import { openBlankEditor, openFileDialog } from "./fixtures.js";
 
 test.use({ isMobile: false, hasTouch: false, viewport: { width: 1600, height: 1000 } });
 
@@ -53,8 +53,7 @@ async function expectClearFishbone(page: Page) {
 }
 
 test("long fishbone titles and summaries clear the spine at every spacing", async ({ page }, testInfo) => {
-  await useLocalFixtures(page);
-  await page.goto("/try");
+  await openBlankEditor(page);
   const importing = await openFileDialog(page, "Import");
   page.once("dialog", dialog => dialog.accept());
   await importing.locator("input[type=file]").setInputFiles({

@@ -653,7 +653,7 @@ describe("mindmaps API (local workerd D1)", () => {
   });
 });
 
-describe("dual-tier AI API (free Workers AI + logged-in Pro LLM)", () => {
+describe("Pro AI API (authenticated LLM + web search)", () => {
   const proSecrets = { TAVILY_API_KEY: "fixture-search-key", PRO_LLM_BASE_URL: "https://pro-llm.test/v1", PRO_LLM_API_KEY: "fixture-model-key" };
   function requestStream(cookie: string, body: Record<string, unknown> = {}, config: Env = { ...env, ...proSecrets }) {
     return worker.fetch(new Request(`${origin}/api/ai/stream`, {
@@ -678,85 +678,86 @@ describe("dual-tier AI API (free Workers AI + logged-in Pro LLM)", () => {
     { locale: "zh", question: "Map the seasons in Australia", title: "Seasons", branches: ["Summer", "Autumn", "Winter", "Spring"] },
     { locale: "en", question: "请用西班牙语画出一周里的每一天", title: "Días de la semana", branches: ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"] },
   ])("keeps the user's question and the model's actual branches and summary ($title)", async ({ locale, question, title, branches }) => {
+    const cookie = await login(`lang-pro-${title}`);
     const root = { title, children: branches.map(title => ({ title })) };
     const output = { root, title, summary: branches.join(" · ") };
-    const run = vi.fn(async (_model: string, _input: { messages: { role: string; content: string }[] }) => ({ response: JSON.stringify(output) }));
-    const response = await worker.fetch(new Request(`${origin}/api/ai/stream`, {
-      method: "POST", headers: { Origin: origin, "Content-Type": "application/json", "CF-Connecting-IP": "203.0.113.76" },
-      body: JSON.stringify({ tier: "free", intent: "generate_map", prompt: question, locale, history: [{ role: "user", content: "Old question in another language" }], searchResults: [{ title: "Forged search result" }] }),
-    }), { ...env, AI: { run } as unknown as Ai, AI_FREE_DAILY_LIMIT: "20" });
+    tavilySearch.mockResolvedValueOnce(Response.json({ results: [] }));
+    proModel.mockResolvedValueOnce(Response.json({ output_text: JSON.stringify(output) }));
+    const response = await requestStream(cookie, {
+      intent: "generate_map", prompt: question, locale,
+      history: [{ role: "user", content: "Old question in another language" }],
+      searchResults: [{ title: "Forged search result" }],
+    });
     const stream = await response.text();
     expect(response.status).toBe(200);
-    const [system, user] = run.mock.calls[0][1].messages;
-    expect(tavilySearch).not.toHaveBeenCalled();
-    expect(await searchAttempts()).toBe(0);
-    expect(system.content).not.toContain("web search results");
-    expect(user.content).not.toContain("Web search results");
-    expect(user.content).not.toContain("Forged search result");
-    expect(stream).not.toContain('"phase":"search"');
-    expect(system.content).toContain("language explicitly requested");
-    expect(system.content).toContain("language of the current user's question");
-    expect(system.content).toContain("Honor an explicitly requested count");
-    expect(system.content).not.toMatch(/strictly in English|严格使用简体中文|\d+\s*(?:to|[-–])\s*\d+/i);
-    expect(user.content.endsWith(`Current user request: ${question}`)).toBe(true);
+    const body = JSON.parse(String(proModel.mock.calls[0][1]?.body));
+    const system = body.instructions as string;
+    const user = body.input as string;
+    expect(user).not.toContain("Forged search result");
+    expect(system).toContain("language explicitly requested");
+    expect(system).toContain("language of the current user's question");
+    expect(system).toContain("Honor an explicitly requested count");
+    expect(system).not.toMatch(/strictly in English|严格使用简体中文|\d+\s*(?:to|[-–])\s*\d+/i);
+    expect(user.endsWith(`Current user request: ${question}`)).toBe(true);
     expect(stream).toContain(`event: map_patch\ndata: ${JSON.stringify({ partial: output })}`);
     expect(stream).toContain(`event: message_delta\ndata: ${JSON.stringify({ delta: output.summary })}`);
     expect(stream).not.toContain("event: plan");
   });
 
   it("grounds chat edits in the live outline and sends targeted commands, not a replacement tree", async () => {
+    const cookie = await login("chat-outline-user");
     const ops = [{ kind: "setTitle", targetTopicId: "research", title: "Discovery" }];
-    const run = vi.fn(async (_model: string, _input: { messages: { content: string }[] }) => ({ response: JSON.stringify({ message: "Renamed the branch.", ops }) }));
-    const response = await worker.fetch(new Request(`${origin}/api/ai/stream`, {
-      method: "POST", headers: { Origin: origin, "Content-Type": "application/json", "CF-Connecting-IP": "203.0.113.91" },
-      body: JSON.stringify({ tier: "free", intent: "chat", prompt: "Rename that branch", targetTopicId: "root", locale: "en",
-        history: [{ role: "assistant", content: "Created a research plan", topicIds: ["research", "not an id"] }],
-        context: { selectedTopicIds: [], outline: { id: "root", title: "Plan", children: [{ id: "research", title: "Manual revision" }] } } }),
-    }), { ...env, AI: { run } as unknown as Ai });
+    tavilySearch.mockResolvedValueOnce(Response.json({ results: [] }));
+    proModel.mockResolvedValueOnce(Response.json({ output_text: JSON.stringify({ message: "Renamed the branch.", ops }) }));
+    const response = await requestStream(cookie, {
+      intent: "chat", prompt: "Rename that branch", targetTopicId: "root", locale: "en",
+      history: [{ role: "assistant", content: "Created a research plan", topicIds: ["research", "not an id"] }],
+      context: { selectedTopicIds: [], outline: { id: "root", title: "Plan", children: [{ id: "research", title: "Manual revision" }] } },
+    });
     const stream = await response.text();
-    const [system, user] = run.mock.calls[0][1].messages;
-    expect(system.content).toContain("live outline");
-    expect(system.content).toContain('"kind":"setTitle"');
-    expect(user.content).toContain("Created a research plan");
-    expect(user.content).toContain('topic IDs=["research"]');
-    expect(user.content).toContain('"id":"research","title":"Manual revision"');
+    const body = JSON.parse(String(proModel.mock.calls[0][1]?.body));
+    expect(body.instructions).toContain("live outline");
+    expect(body.instructions).toContain('"kind":"setTitle"');
+    expect(body.input).toContain("Created a research plan");
+    expect(body.input).toContain('topic IDs=["research"]');
+    expect(body.input).toContain('"id":"research","title":"Manual revision"');
     expect(stream).toContain(`event: commands\ndata: ${JSON.stringify({ ops })}`);
     expect(stream).not.toContain("event: map_patch");
   });
 
   it("offers a top-to-bottom branch arrangement to the provider and forwards the resulting edit", async () => {
+    const cookie = await login("chat-arrange-user");
     const ops = [{ kind: "arrangeRootBranches", targetTopicId: "root", left: ["two"], right: ["one"] }];
-    const run = vi.fn(async (_model: string, _input: { messages: { content: string }[] }) => ({ response: JSON.stringify({ ops, message: "已调整" }) }));
-    const response = await worker.fetch(new Request(`${origin}/api/ai/stream`, {
-      method: "POST", headers: { Origin: origin, "Content-Type": "application/json", "CF-Connecting-IP": "203.0.113.92" },
-      body: JSON.stringify({ tier: "free", intent: "chat", prompt: "你帮我调整一下", targetTopicId: "root",
-        context: { structure: "mindmap", direction: "bilateral", branchOrder: "clockwise", outline: { id: "root", title: "Central Topic",
-          children: [{ id: "one", title: "Topic 1", side: "left", subtreeSize: 2 }, { id: "two", title: "Topic 2", side: "right", subtreeSize: 3 }] } } }),
-    }), { ...env, AI: { run } as unknown as Ai });
+    tavilySearch.mockResolvedValueOnce(Response.json({ results: [] }));
+    proModel.mockResolvedValueOnce(Response.json({ output_text: JSON.stringify({ ops, message: "已调整" }) }));
+    const response = await requestStream(cookie, {
+      intent: "chat", prompt: "你帮我调整一下", targetTopicId: "root",
+      context: { structure: "mindmap", direction: "bilateral", branchOrder: "clockwise", outline: { id: "root", title: "Central Topic",
+        children: [{ id: "one", title: "Topic 1", side: "left", subtreeSize: 2 }, { id: "two", title: "Topic 2", side: "right", subtreeSize: 3 }] } },
+    });
     const stream = await response.text();
-    const [system, user] = run.mock.calls[0][1].messages;
-    expect(system.content).toContain('"kind":"arrangeRootBranches"');
-    expect(system.content).toContain("top-to-bottom");
-    expect(user.content).toContain('"direction":"bilateral","branchOrder":"clockwise"');
-    expect(user.content).toContain('"side":"left","subtreeSize":2');
+    const body = JSON.parse(String(proModel.mock.calls[0][1]?.body));
+    expect(body.instructions).toContain('"kind":"arrangeRootBranches"');
+    expect(body.instructions).toContain("top-to-bottom");
+    expect(body.input).toContain('"direction":"bilateral","branchOrder":"clockwise"');
+    expect(body.input).toContain('"side":"left","subtreeSize":2');
     expect(stream).toContain(`event: commands\ndata: ${JSON.stringify({ ops })}`);
     expect(stream).not.toContain("event: map_patch");
   });
 
   it("uses map context instead of interface text for a node shortcut and rejects empty questions", async () => {
-    const run = vi.fn(async (_model: string, _input: { messages: { content: string }[] }) => ({ response: JSON.stringify({ message: "秋の季語", ops: [] }) }));
-    const body = { tier: "free", intent: "expand", prompt: "", locale: "en", targetTopicId: "haiku", context: { outline: { id: "root", title: "Private map", children: [{ id: "haiku", title: "俳句", note: "Private note" }] } } };
-    const response = await worker.fetch(new Request(`${origin}/api/ai/stream`, {
-      method: "POST", headers: { Origin: origin, "Content-Type": "application/json", "CF-Connecting-IP": "203.0.113.77" }, body: JSON.stringify(body),
-    }), { ...env, AI: { run } as unknown as Ai });
+    const cookie = await login("node-shortcut-user");
+    tavilySearch.mockResolvedValueOnce(Response.json({ results: [] }));
+    proModel.mockResolvedValueOnce(Response.json({ output_text: JSON.stringify({ message: "秋の季語", ops: [] }) }));
+    const body = { tier: "pro", intent: "expand", prompt: "", locale: "en", targetTopicId: "haiku", context: { outline: { id: "root", title: "Private map", children: [{ id: "haiku", title: "俳句", note: "Private note" }] } } };
+    const response = await requestStream(cookie, body);
     expect(await response.text()).toContain('"delta":"秋の季語"');
-    expect(tavilySearch).not.toHaveBeenCalled();
-    const [system, user] = run.mock.calls[0][1].messages;
-    expect(system.content).toContain("language of the selected topic");
-    expect(user.content).toContain("俳句");
-    expect(user.content).not.toContain("Current user request:");
-    expect((await request("ai/stream", "POST", "", { ...body, intent: "generate_map" })).status).toBe(400);
-    expect((await request("ai/stream", "POST", "", { ...body, context: undefined })).status).toBe(400);
+    const sent = JSON.parse(String(proModel.mock.calls[0][1]?.body));
+    expect(sent.instructions).toContain("language of the selected topic");
+    expect(sent.input).toContain("俳句");
+    expect(sent.input).not.toContain("Current user request:");
+    expect((await requestStream(cookie, { ...body, intent: "generate_map" })).status).toBe(400);
+    expect((await requestStream(cookie, { ...body, context: undefined })).status).toBe(400);
   });
 
   it.each(["responses", "chat", "auto"] as const)("grounds Pro %s mode in one completed search and preserves the language rule", async (mode) => {
@@ -796,21 +797,6 @@ describe("dual-tier AI API (free Workers AI + logged-in Pro LLM)", () => {
     expect(stream).toContain(`event: done\ndata: {"summary":"${title}"`);
   });
 
-  it.each([undefined, proSecrets.TAVILY_API_KEY])("keeps Free available with an exhausted search budget (key: %s)", async (apiKey) => {
-    await seedSearchBudget(1000);
-    const run = vi.fn(async () => ({ response: JSON.stringify({ message: "Free answer", ops: [] }) }));
-    const config = { ...env, ...proSecrets, TAVILY_API_KEY: apiKey, AI: { run } as unknown as Ai };
-    const cookie = await login(`free-search-${apiKey ? "configured" : "unset"}`);
-    const free = await worker.fetch(new Request(`${origin}/api/ai/config?tier=free`, { headers: { Cookie: cookie } }), config);
-    expect(await free.json()).toMatchObject({ tier: "free", available: true, isMock: false });
-    const stream = await (await requestStream(cookie, { tier: "free", intent: "chat", prompt: "Explain this map" }, config)).text();
-    expect(stream).toContain('"delta":"Free answer"');
-    expect(stream).not.toContain('"phase":"search"');
-    expect(tavilySearch).not.toHaveBeenCalled();
-    expect(proModel).not.toHaveBeenCalled();
-    expect(await searchAttempts()).toBe(1000);
-  });
-
   it("rejects real Pro without a Tavily key before charging quota or starting either provider", async () => {
     const cookie = await login("unconfigured-pro-search");
     const config = { ...env, ...proSecrets, TAVILY_API_KEY: undefined, AI_ALLOW_MOCK: "true" };
@@ -826,9 +812,9 @@ describe("dual-tier AI API (free Workers AI + logged-in Pro LLM)", () => {
     expect(await searchAttempts()).toBe(0);
   });
 
-  it.each(["free", "pro"])("does not search or reserve budget in %s mock mode", async (tier) => {
-    const cookie = tier === "pro" ? await login("mock-pro-search") : "";
-    const stream = await (await requestStream(cookie, { tier }, { ...env, AI_ALLOW_MOCK: "true", TAVILY_API_KEY: proSecrets.TAVILY_API_KEY })).text();
+  it("does not search or reserve budget in Pro mock mode", async () => {
+    const cookie = await login("mock-pro-search");
+    const stream = await (await requestStream(cookie, { tier: "pro" }, { ...env, AI_ALLOW_MOCK: "true", TAVILY_API_KEY: proSecrets.TAVILY_API_KEY })).text();
     expect(stream).toContain('"isMock":true');
     expect(stream).toContain("event: done");
     expect(stream).not.toContain('"phase":"search"');
@@ -873,217 +859,129 @@ describe("dual-tier AI API (free Workers AI + logged-in Pro LLM)", () => {
     expect(await searchAttempts()).toBe(1000);
   });
 
-  it("uses the deployed Workers AI model by default for guest node expansion", async () => {
+  it("removes Workers AI trial config from wrangler.jsonc and tolerates prose around Pro JSON", async () => {
     const config = unstable_readConfig({ config: fileURLToPath(new URL("../wrangler.jsonc", import.meta.url)) });
     expect(config.observability).toMatchObject({ enabled: false,
       logs: { enabled: false, invocation_logs: false }, traces: { enabled: false } });
     expect(config.analytics_engine_datasets).toEqual([{ binding: "METRICS", dataset: "loomind_metrics", remote: false }]);
-    const model = "@cf/google/gemma-4-26b-a4b-it";
-    expect(config.vars.AI_FREE_MODEL).toBe(model);
-    expect(config.vars.AI_FREE_DAILY_LIMIT).toBe("3");
+    expect(config.ai).toBeUndefined();
+    expect(config.vars.AI_FREE_MODEL).toBeUndefined();
+    expect(config.vars.AI_FREE_DAILY_LIMIT).toBeUndefined();
+    expect(config.vars.AI_FREE_IP_DAILY_LIMIT).toBeUndefined();
     expect(config.vars.AI_ALLOW_MOCK).toBe("false");
 
+    const cookie = await login("pro-prose-user");
     const ops = [{ kind: "addChildren", targetTopicId: "root", items: ["选址", "馆藏", "服务", "活动"].map(title => ({ title })) }];
-    const chunk = { choices: [{ delta: { content: JSON.stringify({ ops }) } }] };
-    const run = vi.fn(async () => new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`).body);
-    const response = await worker.fetch(new Request(`${origin}/api/ai/stream`, {
-      method: "POST", headers: { Origin: origin, "Content-Type": "application/json" },
-      body: JSON.stringify({ tier: "free", intent: "expand", prompt: "为当前节点扩展 4 个关键子主题", targetTopicId: "root" }),
-    }), { ...env, AI: { run } as unknown as Ai, AI_ALLOW_MOCK: "false" });
-
-    const stream = await response.text();
-    expect(run).toHaveBeenCalledWith(model, expect.objectContaining({ stream: true }), { signal: expect.any(AbortSignal) });
-    expect(stream).toContain(`event: commands\ndata: ${JSON.stringify({ ops })}`);
-    expect(stream).toContain("event: done");
-
-    // Tolerates leading/trailing prose wrapped around structured JSON (e.g. Gemma-4)
-    const proseRun = vi.fn(async () =>
-      new Response(
-        `data: ${JSON.stringify({ choices: [{ delta: { content: `Sure! Here is the JSON:\n${JSON.stringify({ ops, message: "Expanded 4 subtopics" })}\nHope this helps.` } }] })}\n\ndata: [DONE]\n\n`,
-      ).body,
-    );
-    const proseRes = await worker.fetch(new Request(`${origin}/api/ai/stream`, {
-      method: "POST", headers: { Origin: origin, "Content-Type": "application/json", "CF-Connecting-IP": "203.0.113.55" },
-      body: JSON.stringify({ tier: "free", intent: "expand", prompt: "Expand 4 subtopics", targetTopicId: "root", locale: "en" }),
-    }), { ...env, AI: { run: proseRun } as unknown as Ai, AI_ALLOW_MOCK: "false" });
+    tavilySearch.mockResolvedValueOnce(Response.json({ results: [] }));
+    proModel.mockResolvedValueOnce(new Response(
+      `event: response.output_text.delta\ndata: ${JSON.stringify({ type: "response.output_text.delta", delta: `Sure! Here is the JSON:\n${JSON.stringify({ ops, message: "Expanded 4 subtopics" })}\nHope this helps.` })}\n\nevent: response.completed\ndata: {}\n\n`,
+      { headers: { "Content-Type": "text/event-stream" } },
+    ));
+    const proseRes = await requestStream(cookie, { intent: "expand", prompt: "Expand 4 subtopics", targetTopicId: "root", locale: "en" });
     const proseStream = await proseRes.text();
     expect(proseStream).toContain(`event: commands\ndata: ${JSON.stringify({ ops })}`);
     expect(proseStream).not.toContain("event: error");
   });
 
-  it("reports free config for guests and enforces auth + origin + quota + streaming", async () => {
-    const guestFreeCfg = await (await request("ai/config?tier=free")).json() as { tier: string; available: boolean; isMock: boolean; requiresLogin: boolean };
-    expect(guestFreeCfg).toMatchObject({ tier: "free", available: false, isMock: false, requiresLogin: false });
-    const unavailable = await request("ai/stream", "POST", "", { tier: "free", intent: "generate_map", prompt: "No provider" });
-    expect(unavailable.status).toBe(503);
-    expect(await unavailable.json()).toMatchObject({ code: "FREE_UNAVAILABLE" });
-    const demoConfig = await worker.fetch(new Request(`${origin}/api/ai/config?tier=free`), { ...env, AI_ALLOW_MOCK: "true" });
-    expect(await demoConfig.json()).toMatchObject({ available: true, isMock: true });
+  it("rejects anonymous AI requests with 401 AUTH_REQUIRED and zero side effects, even with legacy trial cookies", async () => {
+    const fullEnv: Env = { ...env, ...proSecrets, AI_ALLOW_MOCK: "true" };
+    const legacyTrialCookies = ["", "__Host-loomind-trial=legacy.trial.jwt", "loomind-trial=legacy.trial.jwt"];
 
-    const guestProCfg = await (await request("ai/config?tier=pro")).json() as { tier: string; available: boolean; requiresLogin: boolean };
-    expect(guestProCfg).toMatchObject({ tier: "pro", available: false, requiresLogin: true });
+    for (const trialCookie of legacyTrialCookies) {
+      for (const query of ["", "?tier=free", "?tier=pro"]) {
+        const res = await worker.fetch(new Request(`${origin}/api/ai/config${query}`, {
+          headers: { ...(trialCookie ? { Cookie: trialCookie } : {}), "CF-Connecting-IP": "203.0.113.10" },
+        }), fullEnv);
+        expect(res.status).toBe(401);
+        expect(await res.json()).toMatchObject({ code: "AUTH_REQUIRED" });
+        expect(res.headers.getSetCookie()).toEqual([]);
+      }
 
-    // Cross-origin rejected
-    expect((await request("ai/stream", "POST", "", { tier: "free", intent: "generate_map", prompt: "Hi", locale: "en" }, { Origin: "https://evil.test" })).status).toBe(403);
-    // Pro requires login
-    expect((await request("ai/stream", "POST", "", { tier: "pro", intent: "generate_map", prompt: "Hi", locale: "en" })).status).toBe(401);
+      for (const tier of ["free", "pro"]) {
+        const res = await worker.fetch(new Request(`${origin}/api/ai/stream`, {
+          method: "POST",
+          headers: { Origin: origin, ...(trialCookie ? { Cookie: trialCookie } : {}), "Content-Type": "application/json", "CF-Connecting-IP": "203.0.113.10" },
+          body: JSON.stringify({ tier, intent: "generate_map", prompt: "Anonymous prompt", locale: "en" }),
+        }), fullEnv);
+        expect(res.status).toBe(401);
+        expect(await res.json()).toMatchObject({ code: "AUTH_REQUIRED" });
+        expect(res.headers.getSetCookie()).toEqual([]);
+      }
+    }
 
-    // Free Workers AI real binding path
-    const fakeAiEnv: Env = {
-      ...env,
-      AI_FREE_DAILY_LIMIT: "2",
-      AI_ALLOW_MOCK: "false",
-      AI: {
-        run: async () => {
-          const enc = new TextEncoder();
-          return new ReadableStream({
-            start(controller) {
-              controller.enqueue(enc.encode(`data: ${JSON.stringify({ response: '{"title":"Free Map","recommendedStructure":"mindmap","recommendedPalette":"aurora","root":{"title":"Free Map","children":[{"title":"A"}]}}' })}\n\n`));
-              controller.enqueue(enc.encode("data: [DONE]\n\n"));
-              controller.close();
-            },
-          });
-        },
-      } as unknown as Ai,
-    };
-
-    const freeRes1 = await worker.fetch(new Request(`${origin}/api/ai/stream`, {
-      method: "POST",
-      headers: { Origin: origin, "Content-Type": "application/json", "CF-Connecting-IP": "203.0.113.10" },
-      body: JSON.stringify({ tier: "free", intent: "generate_map", prompt: "Free Map", locale: "en" }),
-    }), fakeAiEnv);
-    expect(freeRes1.status).toBe(200);
-    expect(freeRes1.headers.get("Content-Type")).toContain("text/event-stream");
-    const freeBody1 = await freeRes1.text();
-    expect(freeBody1).toContain("event: meta");
-    expect(freeBody1).toContain('"isMock":false');
-    expect(freeBody1).toContain("event: map_patch");
-    expect(freeBody1).toContain("event: done");
-
-    // Exhaust 2/day free quota on same IP
-    const freeRes2 = await worker.fetch(new Request(`${origin}/api/ai/stream`, {
-      method: "POST",
-      headers: { Origin: origin, "Content-Type": "application/json", "CF-Connecting-IP": "203.0.113.10" },
-      body: JSON.stringify({ tier: "free", intent: "generate_map", prompt: "Second", locale: "en" }),
-    }), fakeAiEnv);
-    expect(freeRes2.status).toBe(200);
-    await freeRes2.text();
-
-    const freeRes3 = await worker.fetch(new Request(`${origin}/api/ai/stream`, {
-      method: "POST",
-      headers: { Origin: origin, "Content-Type": "application/json", "CF-Connecting-IP": "203.0.113.10" },
-      body: JSON.stringify({ tier: "free", intent: "generate_map", prompt: "Third", locale: "en" }),
-    }), fakeAiEnv);
-    expect(freeRes3.status).toBe(429);
-    expect(await freeRes3.json()).toMatchObject({ code: "RATE_LIMITED" });
     expect(tavilySearch).not.toHaveBeenCalled();
+    expect(proModel).not.toHaveBeenCalled();
+    const rows = await env.DB.prepare("SELECT COUNT(*) AS count FROM ai_usage_daily").first<number>("count");
+    expect(rows).toBe(0);
+  });
 
-    // Logged-in Pro path with real upstream OpenAI Responses API
+  it("rejects explicit free tier for signed-in users without falling back to Pro, and enforces origin, quota and config", async () => {
     const proCookie = await login("pro-user");
     const proEnv: Env = {
       ...env,
-      TAVILY_API_KEY: proSecrets.TAVILY_API_KEY,
-      PRO_LLM_BASE_URL: "https://pro-llm.test/v1",
-      PRO_LLM_API_KEY: "test-key",
+      ...proSecrets,
       PRO_LLM_MODEL: "gpt-6.2-sol",
+      AI_PRO_DAILY_LIMIT: "2",
       AI_ALLOW_MOCK: "false",
     };
-    const proRes = await worker.fetch(new Request(`${origin}/api/ai/stream`, {
-      method: "POST",
-      headers: { Origin: origin, Cookie: proCookie, "Content-Type": "application/json" },
-      body: JSON.stringify({ tier: "pro", intent: "generate_map", prompt: "Pro Plan", locale: "en" }),
+
+    // Signed-in explicit tier=free is explicitly rejected, never coerced to Pro
+    const freeCfg = await worker.fetch(new Request(`${origin}/api/ai/config?tier=free`, {
+      headers: { Cookie: proCookie, "X-Loomind-Locale": "en" },
     }), proEnv);
-    expect(proRes.status).toBe(200);
-    const proBody = await proRes.text();
-    expect(proBody).toContain('"tier":"pro"');
-    expect(proBody).toContain('"isMock":false');
-    expect(proBody).toContain("Pillar 1");
+    expect(freeCfg.status).toBe(400);
+    expect(await freeCfg.json()).toMatchObject({ code: "INVALID_TIER", error: "Only the signed-in Pro AI tier is supported." });
+    expect(freeCfg.headers.getSetCookie()).toEqual([]);
+
+    const freeStream = await requestStream(proCookie, { tier: "free" }, proEnv);
+    expect(freeStream.status).toBe(400);
+    expect(await freeStream.json()).toMatchObject({ code: "INVALID_TIER" });
+    expect(tavilySearch).not.toHaveBeenCalled();
+    expect(proModel).not.toHaveBeenCalled();
+
+    // Default config without ?tier returns Pro for signed-in users
+    const defaultCfg = await worker.fetch(new Request(`${origin}/api/ai/config`, {
+      headers: { Cookie: proCookie },
+    }), proEnv);
+    expect(defaultCfg.status).toBe(200);
+    expect(await defaultCfg.json()).toMatchObject({ tier: "pro", available: true, isMock: false, dailyLimit: 2, remainingToday: 2, requiresLogin: false });
+    expect(defaultCfg.headers.getSetCookie()).toEqual([]);
+
+    // Cross-origin rejected for authenticated POST
+    const crossOrigin = await worker.fetch(new Request(`${origin}/api/ai/stream`, {
+      method: "POST",
+      headers: { Origin: "https://evil.test", Cookie: proCookie, "Content-Type": "application/json" },
+      body: JSON.stringify({ tier: "pro", intent: "generate_map", prompt: "Hi", locale: "en" }),
+    }), proEnv);
+    expect(crossOrigin.status).toBe(403);
+
+    // Exhaust 2/day Pro quota
+    const proRes1 = await requestStream(proCookie, {}, proEnv);
+    expect(proRes1.status).toBe(200);
+    const proBody1 = await proRes1.text();
+    expect(proBody1).toContain('"tier":"pro"');
+    expect(proBody1).toContain('"isMock":false');
+    expect(proBody1).toContain("Pillar 1");
+
+    const proRes2 = await requestStream(proCookie, {}, proEnv);
+    expect(proRes2.status).toBe(200);
+    await proRes2.text();
+
+    const proRes3 = await requestStream(proCookie, {}, proEnv);
+    expect(proRes3.status).toBe(429);
+    expect(await proRes3.json()).toMatchObject({ code: "RATE_LIMITED" });
+    expect(Number(proRes3.headers.get("Retry-After"))).toBeGreaterThanOrEqual(60);
 
     // Pro fails closed with 503 when unconfigured and mock is disabled
-    const noProRes = await worker.fetch(new Request(`${origin}/api/ai/stream`, {
-      method: "POST",
-      headers: { Origin: origin, Cookie: proCookie, "Content-Type": "application/json" },
-      body: JSON.stringify({ tier: "pro", intent: "generate_map", prompt: "Pro Plan", locale: "en" }),
-    }), { ...env, AI_ALLOW_MOCK: "false" });
+    const noProRes = await requestStream(proCookie, {}, { ...env, AI_ALLOW_MOCK: "false" });
     expect(noProRes.status).toBe(503);
     expect(await noProRes.json()).toMatchObject({ code: "PRO_NOT_CONFIGURED" });
-  });
 
-  it("tracks per-device trial quota via signed HttpOnly cookie independently behind a shared IP and refunds on upstream error", async () => {
-    const sharedIp = "198.51.100.77";
-    const okRun = vi.fn(async () => {
-      const enc = new TextEncoder();
-      return new ReadableStream({
-        start(controller) {
-          controller.enqueue(enc.encode(`data: ${JSON.stringify({ response: '{"title":"Shared IP","recommendedStructure":"mindmap","recommendedPalette":"workspace","root":{"title":"Shared IP","children":[{"title":"A"}]}}' })}\n\n`));
-          controller.enqueue(enc.encode("data: [DONE]\n\n"));
-          controller.close();
-        },
-      });
-    });
-    const trialEnv: Env = {
-      ...env,
-      AI_FREE_DAILY_LIMIT: "2",
-      AI_FREE_IP_DAILY_LIMIT: "10",
-      AI_ALLOW_MOCK: "false",
-      AI: { run: okRun } as unknown as Ai,
-    };
-
-    // Device A gets a signed HttpOnly trial cookie on config fetch
-    const cfgA = await worker.fetch(new Request(`${origin}/api/ai/config?tier=free`, {
-      headers: { Origin: origin, "CF-Connecting-IP": sharedIp },
-    }), trialEnv);
-    expect(cfgA.status).toBe(200);
-    const setCookieA = cfgA.headers.getSetCookie()[0];
-    expect(setCookieA).toContain("__Host-loomind-trial=");
-    expect(setCookieA).toContain("HttpOnly");
-    const cookieA = setCookieA.split(";")[0];
-    expect(await cfgA.json()).toMatchObject({ dailyLimit: 2, remainingToday: 2 });
-
-    // Device A uses both trials
-    for (let i = 0; i < 2; i++) {
-      const res = await worker.fetch(new Request(`${origin}/api/ai/stream`, {
-        method: "POST",
-        headers: { Origin: origin, Cookie: cookieA, "Content-Type": "application/json", "CF-Connecting-IP": sharedIp },
-        body: JSON.stringify({ tier: "free", intent: "generate_map", prompt: `Run ${i}`, locale: "en" }),
-      }), trialEnv);
-      expect(res.status).toBe(200);
-      await res.text();
-    }
-
-    // Device A's 3rd attempt is blocked
-    const blockedA = await worker.fetch(new Request(`${origin}/api/ai/stream`, {
-      method: "POST",
-      headers: { Origin: origin, Cookie: cookieA, "Content-Type": "application/json", "CF-Connecting-IP": sharedIp },
-      body: JSON.stringify({ tier: "free", intent: "generate_map", prompt: "Blocked", locale: "en" }),
-    }), trialEnv);
-    expect(blockedA.status).toBe(429);
-
-    // Device B on the exact same shared IP still gets its full 2 trials
-    const cfgB = await worker.fetch(new Request(`${origin}/api/ai/config?tier=free`, {
-      headers: { Origin: origin, "CF-Connecting-IP": sharedIp },
-    }), trialEnv);
-    const cookieB = cfgB.headers.getSetCookie()[0].split(";")[0];
-    expect(await cfgB.json()).toMatchObject({ dailyLimit: 2, remainingToday: 2 });
-
-    // If upstream fails on Device B, the trial is refunded
-    const failingEnv: Env = {
-      ...trialEnv,
-      AI: { run: async () => { throw new Error("upstream boom"); } } as unknown as Ai,
-    };
-    const failedRes = await worker.fetch(new Request(`${origin}/api/ai/stream`, {
-      method: "POST",
-      headers: { Origin: origin, Cookie: cookieB, "Content-Type": "application/json", "CF-Connecting-IP": sharedIp },
-      body: JSON.stringify({ tier: "free", intent: "generate_map", prompt: "Fail", locale: "en" }),
-    }), failingEnv);
-    expect(failedRes.status).toBe(200);
-    const failedBody = await failedRes.text();
-    expect(failedBody).toContain("event: error");
-
-    const cfgBAfterFail = await worker.fetch(new Request(`${origin}/api/ai/config?tier=free`, {
-      headers: { Origin: origin, "CF-Connecting-IP": sharedIp, Cookie: cookieB },
-    }), trialEnv);
-    expect(await cfgBAfterFail.json()).toMatchObject({ dailyLimit: 2, remainingToday: 2 });
+    // Pro mock mode works when explicitly enabled
+    const mockCfg = await worker.fetch(new Request(`${origin}/api/ai/config?tier=pro`, {
+      headers: { Cookie: proCookie },
+    }), { ...env, AI_ALLOW_MOCK: "true" });
+    expect(await mockCfg.json()).toMatchObject({ tier: "pro", available: true, isMock: true });
   });
 });
 
