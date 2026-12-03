@@ -288,7 +288,7 @@ function reorderWithinParentWithSummaries(
   const [movedId] = reorderedIds.splice(fromIdx, 1);
   reorderedIds.splice(toIdx, 0, movedId);
 
-  const updates: Array<{ index: number; startIndex: number; endIndex: number }> = [];
+  const summaryUpdates: Array<{ index: number; startIndex: number; endIndex: number }> = [];
   for (let i = 0; i < sheet.summaries.length; i++) {
     const s = sheet.summaries[i];
     if (s.parentId !== parent.id) continue;
@@ -302,23 +302,48 @@ function reorderWithinParentWithSummaries(
         message: "无法移动：该操作会打断概要覆盖的连续范围。",
       };
     }
-    updates.push({ index: i, startIndex: minPos, endIndex: maxPos });
+    summaryUpdates.push({ index: i, startIndex: minPos, endIndex: maxPos });
+  }
+
+  const boundaryUpdates: Array<{ index: number; startIndex: number; endIndex: number }> = [];
+  for (let i = 0; i < sheet.boundaries.length; i++) {
+    const b = sheet.boundaries[i];
+    if (b.target.kind !== "range" || b.target.parentId !== parent.id) continue;
+    const covered = childIds.slice(b.target.startIndex, b.target.endIndex + 1);
+    const newPositions = covered.map((id) => reorderedIds.indexOf(id)).sort((a, bPos) => a - bPos);
+    const minPos = newPositions[0];
+    const maxPos = newPositions[newPositions.length - 1];
+    if (maxPos - minPos + 1 !== covered.length) {
+      return {
+        code: "SUMMARY_RANGE_BROKEN",
+        message: "无法移动：该操作会打断概要或外框覆盖的连续范围。",
+      };
+    }
+    boundaryUpdates.push({ index: i, startIndex: minPos, endIndex: maxPos });
   }
 
   const [item] = parent.children.splice(fromIdx, 1);
   parent.children.splice(toIdx, 0, item);
-  for (const u of updates) {
+  for (const u of summaryUpdates) {
     sheet.summaries[u.index].startIndex = u.startIndex;
     sheet.summaries[u.index].endIndex = u.endIndex;
+  }
+  for (const u of boundaryUpdates) {
+    const target = sheet.boundaries[u.index].target;
+    if (target.kind === "range") {
+      target.startIndex = u.startIndex;
+      target.endIndex = u.endIndex;
+    }
   }
   return null;
 }
 
 /**
- * Validates and applies a cross-parent move (reparent / indent / outdent) while maintaining summaries:
- * - Rejects atomically if inserting an existing subtree splits a destination summary's interior range.
- * - Shrinks multi-member source summaries when one member moves out.
- * - Migrates single-member source summaries to the new regular parent at `dstIdx`.
+ * Validates and applies a cross-parent move (reparent / indent / outdent) while maintaining summaries
+ * and range-targeted boundaries:
+ * - Rejects atomically if inserting an existing subtree splits a destination summary or range boundary's interior range.
+ * - Shrinks multi-member source summaries/range boundaries when one member moves out.
+ * - Migrates single-member source summaries/range boundaries to the new regular parent at `dstIdx`.
  */
 function moveAcrossParentsWithSummaries(
   sheet: MindmapSheet,
@@ -326,12 +351,20 @@ function moveAcrossParentsWithSummaries(
   dstParent: MindmapTopic,
   dstIdx: number,
 ): CommandRejection | null {
-  // Check destination summaries: inserting strictly inside (startIndex, endIndex] splits the range
+  // Check destination summaries & range boundaries: inserting strictly inside (startIndex, endIndex] splits the range
   for (const s of sheet.summaries) {
     if (s.parentId === dstParent.id && dstIdx > s.startIndex && dstIdx <= s.endIndex) {
       return {
         code: "SUMMARY_RANGE_BROKEN",
         message: "无法移入：不能将已有节点插入概要覆盖的连续范围中间。",
+      };
+    }
+  }
+  for (const b of sheet.boundaries) {
+    if (b.target.kind === "range" && b.target.parentId === dstParent.id && dstIdx > b.target.startIndex && dstIdx <= b.target.endIndex) {
+      return {
+        code: "SUMMARY_RANGE_BROKEN",
+        message: "无法移入：不能将已有节点插入概要或外框覆盖的连续范围中间。",
       };
     }
   }
@@ -343,15 +376,21 @@ function moveAcrossParentsWithSummaries(
   dstParent.collapsed = false;
   dstParent.children.splice(dstIdx, 0, moved);
 
-  // Update destination summaries first (before migrating any source summary to dstParent)
+  // Update destination summaries & range boundaries first (before migrating any source range to dstParent)
   for (const s of sheet.summaries) {
     if (s.parentId === dstParent.id && dstIdx <= s.startIndex) {
       s.startIndex += 1;
       s.endIndex += 1;
     }
   }
+  for (const b of sheet.boundaries) {
+    if (b.target.kind === "range" && b.target.parentId === dstParent.id && dstIdx <= b.target.startIndex) {
+      b.target.startIndex += 1;
+      b.target.endIndex += 1;
+    }
+  }
 
-  // Update source summaries (shrink, shift, or migrate single-member summary)
+  // Update source summaries & range boundaries (shrink, shift, or migrate single-member range)
   if (src.parent) {
     const srcParentId = src.parent.id;
     for (const s of sheet.summaries) {
@@ -368,6 +407,21 @@ function moveAcrossParentsWithSummaries(
         } else {
           // Multi-member summary shrinks to remaining contiguous members
           s.endIndex -= 1;
+        }
+      }
+    }
+    for (const b of sheet.boundaries) {
+      if (b.target.kind !== "range" || b.target.parentId !== srcParentId) continue;
+      if (src.index < b.target.startIndex) {
+        b.target.startIndex -= 1;
+        b.target.endIndex -= 1;
+      } else if (src.index >= b.target.startIndex && src.index <= b.target.endIndex) {
+        if (b.target.startIndex === b.target.endIndex) {
+          b.target.parentId = dstParent.id;
+          b.target.startIndex = dstIdx;
+          b.target.endIndex = dstIdx;
+        } else {
+          b.target.endIndex -= 1;
         }
       }
     }
@@ -477,7 +531,23 @@ export function applyMindmapCommand(doc: MindmapDocument, cmd: MindmapCommand): 
       if (draft.sheets.length <= 1) return;
       const idx = draft.sheets.findIndex((x) => x.id === cmd.sheetId);
       if (idx === -1) return;
-      draft.deletedIds.push(cmd.sheetId);
+      const removedSheet = draft.sheets[idx];
+      const removedIds = new Set<string>([cmd.sheetId]);
+      collectSubtreeIds(removedSheet.rootTopic, removedIds);
+      for (const f of removedSheet.floatingTopics) collectSubtreeIds(f, removedIds);
+      for (const s of removedSheet.summaries) {
+        removedIds.add(s.id);
+        collectSubtreeIds(s.topic, removedIds);
+      }
+      for (const b of removedSheet.boundaries) removedIds.add(b.id);
+      for (const r of removedSheet.relationships) removedIds.add(r.id);
+      const existingDeleted = new Set(draft.deletedIds);
+      for (const id of removedIds) {
+        if (!existingDeleted.has(id)) {
+          draft.deletedIds.push(id);
+          existingDeleted.add(id);
+        }
+      }
       draft.sheets.splice(idx, 1);
       if (draft.activeSheetId === cmd.sheetId) {
         draft.activeSheetId = draft.sheets[Math.max(0, idx - 1)].id;
@@ -556,6 +626,16 @@ export function applyMindmapCommand(doc: MindmapDocument, cmd: MindmapCommand): 
               s.endIndex += 1;
             } else if (insertIdx <= s.endIndex) {
               s.endIndex += 1;
+            }
+          }
+        }
+        for (const b of sheet.boundaries) {
+          if (b.target.kind === "range" && b.target.parentId === loc.parent.id) {
+            if (insertIdx <= b.target.startIndex) {
+              b.target.startIndex += 1;
+              b.target.endIndex += 1;
+            } else if (insertIdx <= b.target.endIndex) {
+              b.target.endIndex += 1;
             }
           }
         }
@@ -657,6 +737,16 @@ export function applyMindmapCommand(doc: MindmapDocument, cmd: MindmapCommand): 
                   s.endIndex -= 1;
                 } else if (loc.index <= s.endIndex) {
                   s.endIndex -= 1;
+                }
+              }
+            }
+            for (const b of sheet.boundaries) {
+              if (b.target.kind === "range" && b.target.parentId === loc.parent.id) {
+                if (loc.index < b.target.startIndex) {
+                  b.target.startIndex -= 1;
+                  b.target.endIndex -= 1;
+                } else if (loc.index <= b.target.endIndex) {
+                  b.target.endIndex -= 1;
                 }
               }
             }
@@ -779,6 +869,19 @@ export function applyMindmapCommand(doc: MindmapDocument, cmd: MindmapCommand): 
                 s.endIndex -= 1;
               } else if (loc.index <= s.endIndex) {
                 s.endIndex -= 1;
+              }
+            }
+            for (const b of sheet.boundaries) {
+              if (b.target.kind !== "range" || b.target.parentId !== loc.parent.id) continue;
+              if (loc.index < b.target.startIndex) {
+                b.target.startIndex -= 1;
+                b.target.endIndex -= 1;
+              } else if (loc.index <= b.target.endIndex) {
+                if (b.target.startIndex === b.target.endIndex) {
+                  b.target = { kind: "subtree", topicId: loc.topic.id };
+                } else {
+                  b.target.endIndex -= 1;
+                }
               }
             }
             dirtyTopicIds.add(loc.parent.id);

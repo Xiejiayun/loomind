@@ -7,6 +7,8 @@ import {
   type MindmapDocument,
   type MindmapTopic,
 } from "../model/document.js";
+import { MAX_DOCUMENT_TOPICS, MAX_TOPIC_DEPTH, validateDocumentInvariants } from "../model/invariants.js";
+import { MindmapDocumentSchema } from "../model/schema.js";
 
 export function exportToMarkdown(doc: MindmapDocument, sheetId?: string): string {
   const sheet =
@@ -50,6 +52,7 @@ export function importFromMarkdown(markdown: string): MindmapDocument {
   const stack: Array<{ depth: number; topic: MindmapTopic }> = [{ depth: 0, topic: root }];
   let lastTopic = root;
   let rootInitialized = false;
+  let topicCount = 1;
 
   for (const rawLine of lines) {
     const trimmed = rawLine.trim();
@@ -98,6 +101,13 @@ export function importFromMarkdown(markdown: string): MindmapDocument {
     while (stack.length > 1 && stack[stack.length - 1].depth >= depth) {
       stack.pop();
     }
+    if (stack.length > MAX_TOPIC_DEPTH) {
+      throw new Error(`Imported Markdown exceeds maximum nesting depth of ${MAX_TOPIC_DEPTH}`);
+    }
+    topicCount += 1;
+    if (topicCount > MAX_DOCUMENT_TOPICS) {
+      throw new Error(`Imported Markdown exceeds maximum of ${MAX_DOCUMENT_TOPICS} topics`);
+    }
     const parent = stack[stack.length - 1].topic;
     const node = createTopic(generateId("md"), text, task ? { task } : undefined);
     parent.children.push(node);
@@ -105,5 +115,14 @@ export function importFromMarkdown(markdown: string): MindmapDocument {
     lastTopic = node;
   }
 
-  return createDocument([createSheet("sheet-md", richTextToPlainText(root.title), root)]);
+  const doc = createDocument([createSheet("sheet-md", richTextToPlainText(root.title), root)]);
+  const parsed = MindmapDocumentSchema.safeParse(doc);
+  if (!parsed.success) {
+    throw new Error(`Imported Markdown failed schema validation: ${parsed.error.message}`);
+  }
+  const violations = validateDocumentInvariants(parsed.data);
+  if (violations.length > 0) {
+    throw new Error(`Imported Markdown failed invariant validation: ${violations.map((v) => v.message).join("; ")}`);
+  }
+  return parsed.data;
 }
