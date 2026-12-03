@@ -113,32 +113,67 @@ export async function handleShare(
     const normalizedInviter = inviterEmail?.trim().toLowerCase() ?? "";
     if (!normalizedInviter) throw new HttpError(401, "请先登录后管理分享。");
     if (inviteeEmail === normalizedInviter) throw new HttpError(400, "不能向自己发送邀请。");
-    await requireResourceOwner(db, type, resourceId, subject);
-
     const memberCheckSql = type === "workspace"
-      ? "SELECT 1 AS found FROM workspace_members WHERE workspace_id = ? AND lower(email) = ? LIMIT 1"
-      : "SELECT 1 AS found FROM mindmap_members WHERE mindmap_id = ? AND lower(email) = ? LIMIT 1";
-    if (await db.prepare(memberCheckSql).bind(resourceId, inviteeEmail).first()) {
-      throw new HttpError(409, "该账号已是成员，可直接在成员列表中调整权限。");
-    }
+      ? "SELECT 1 FROM workspace_members WHERE workspace_id = ? AND lower(email) = ? LIMIT 1"
+      : "SELECT 1 FROM mindmap_members WHERE mindmap_id = ? AND lower(email) = ? LIMIT 1";
+    const ownerCheckSql = type === "workspace"
+      ? "SELECT 1 FROM workspaces WHERE id = ? AND owner = ?"
+      : "SELECT 1 FROM mindmaps WHERE id = ? AND owner = ?";
 
     const now = Date.now();
     const createdAt = new Date(now).toISOString();
     const expiresAt = now + invitationTtl;
-    const existing = await db.prepare(`
-      SELECT id FROM direct_invites
+    const updated = await db.prepare(`
+      UPDATE direct_invites SET role = ?, inviter_email = ?, created_at = ?, expires_at = ?
       WHERE type = ? AND resource_id = ? AND inviter_subject = ? AND invitee_email = ? AND status = 'pending'
-      LIMIT 1
-    `).bind(type, resourceId, subject, inviteeEmail).first<{ id: string }>();
+        AND EXISTS (${ownerCheckSql})
+        AND NOT EXISTS (${memberCheckSql})
+      RETURNING id
+    `).bind(
+      input.role, normalizedInviter, createdAt, expiresAt,
+      type, resourceId, subject, inviteeEmail,
+      resourceId, subject,
+      resourceId, inviteeEmail,
+    ).first<{ id: string }>();
 
-    if (existing) {
-      await db.prepare(`
-        UPDATE direct_invites SET role = ?, inviter_email = ?, created_at = ?, expires_at = ?
-        WHERE id = ? AND inviter_subject = ? AND status = 'pending'
-      `).bind(input.role, normalizedInviter, createdAt, expiresAt, existing.id, subject).run();
-      return json({ id: existing.id, type, resourceId, email: inviteeEmail, role: input.role, createdAt, expiresAt: new Date(expiresAt).toISOString() }, 200);
+    if (updated) {
+      return json({ id: updated.id, type, resourceId, email: inviteeEmail, role: input.role, createdAt, expiresAt: new Date(expiresAt).toISOString() }, 200);
     }
 
+    const id = crypto.randomUUID();
+    const inserted = await db.prepare(`
+      INSERT INTO direct_invites (id, type, resource_id, role, inviter_subject, inviter_email, invitee_email, status, created_at, expires_at)
+      SELECT ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?
+      WHERE EXISTS (${ownerCheckSql})
+        AND NOT EXISTS (${memberCheckSql})
+        AND (SELECT COUNT(*) FROM direct_invites WHERE type = ? AND resource_id = ? AND status = 'pending' AND expires_at > ?) < ?
+        AND (SELECT COUNT(*) FROM direct_invites WHERE inviter_subject = ? AND status = 'pending' AND expires_at > ?) < ?
+      ON CONFLICT(type, resource_id, invitee_email) WHERE status = 'pending' DO UPDATE SET
+        role = excluded.role,
+        inviter_email = excluded.inviter_email,
+        created_at = excluded.created_at,
+        expires_at = excluded.expires_at
+      WHERE direct_invites.inviter_subject = excluded.inviter_subject
+      RETURNING id
+    `).bind(
+      id, type, resourceId, input.role, subject, normalizedInviter, inviteeEmail, createdAt, expiresAt,
+      resourceId, subject,
+      resourceId, inviteeEmail,
+      type, resourceId, now, MAX_DIRECT_INVITES_PER_RESOURCE,
+      subject, now, MAX_DIRECT_INVITES_PER_INVITER,
+    ).first<{ id: string }>();
+
+    if (inserted) {
+      return json(
+        { id: inserted.id, type, resourceId, email: inviteeEmail, role: input.role, createdAt, expiresAt: new Date(expiresAt).toISOString() },
+        inserted.id === id ? 201 : 200,
+      );
+    }
+
+    await requireResourceOwner(db, type, resourceId, subject);
+    if (await db.prepare(memberCheckSql).bind(resourceId, inviteeEmail).first()) {
+      throw new HttpError(409, "该账号已是成员，可直接在成员列表中调整权限。");
+    }
     const [resourceCount, inviterCount] = await db.batch([
       db.prepare("SELECT COUNT(*) AS count FROM direct_invites WHERE type = ? AND resource_id = ? AND status = 'pending' AND expires_at > ?")
         .bind(type, resourceId, now),
@@ -151,13 +186,7 @@ export async function handleShare(
     if (Number((inviterCount.results[0] as { count?: number } | undefined)?.count ?? 0) >= MAX_DIRECT_INVITES_PER_INVITER) {
       throw new HttpError(429, "待接受的账号邀请数量过多，请稍后再试。");
     }
-
-    const id = crypto.randomUUID();
-    await db.prepare(`
-      INSERT INTO direct_invites (id, type, resource_id, role, inviter_subject, inviter_email, invitee_email, status, created_at, expires_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)
-    `).bind(id, type, resourceId, input.role, subject, normalizedInviter, inviteeEmail, createdAt, expiresAt).run();
-    return json({ id, type, resourceId, email: inviteeEmail, role: input.role, createdAt, expiresAt: new Date(expiresAt).toISOString() }, 201);
+    throw new HttpError(409, "该资源的待接受账号邀请已达上限，请先撤回旧邀请。");
   }
 
   const directMatch = /^\/api\/shares\/direct\/([^/]+)$/.exec(path);
