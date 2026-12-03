@@ -125,6 +125,10 @@ beforeAll(async () => {
   for (const statement of directInvitesMigration.split(";").map((part) => part.trim()).filter(Boolean)) {
     await platform.env.DB.prepare(statement).run();
   }
+  const indexesMigration = await readFile(new URL("../migrations/0018_indexes_and_constraints.sql", import.meta.url), "utf8");
+  for (const statement of indexesMigration.split(";").map((part) => part.trim()).filter(Boolean)) {
+    await platform.env.DB.prepare(statement).run();
+  }
   expect(await platform.env.DB.prepare("SELECT space_order FROM workspace_sidebar_orders WHERE subject = ?").bind("legacy").first("space_order")).toBe(legacyOrder);
   expect(await platform.env.DB.prepare("SELECT revision, document, workspace_id AS workspaceId FROM mindmaps WHERE owner = ?")
     .bind("legacy").first()).toEqual({ revision: 3, document: JSON.stringify(legacyDocument), workspaceId: null });
@@ -1709,6 +1713,56 @@ describe("Member management, access revocation, and workspace lifecycle (D1)", (
     expect((await request("shares/direct", "POST", ownerCookie, { type: "workspace", resourceId: wsId, email: `${outsider}@example.test`, role: "viewer" })).status).toBe(201);
     expect((await request(`workspaces/${wsId}`, "DELETE", ownerCookie)).status).toBe(200);
     expect(await (await request("invites/inbox", "GET", outsiderCookie)).json()).toEqual([]);
+  });
+
+  it("enforces AI chat actor ownership, unique pending direct invites under concurrency, and cleaned schema indexes", async () => {
+    const owner = "atomic-owner", editor = "atomic-editor";
+    const [ownerCookie, editorCookie] = await Promise.all([owner, editor].map(login));
+    const mapId = crypto.randomUUID();
+    const doc = getTemplate("blank-organic").create();
+    expect((await request(`mindmaps/${mapId}`, "PUT", ownerCookie, doc, { [OWNER_HEADER]: owner, "If-Match": '"0"' })).status).toBe(200);
+
+    // Grant editor access
+    const inviteRes = await request("shares", "POST", ownerCookie, { type: "mindmap", resourceId: mapId, role: "editor" });
+    expect(inviteRes.status).toBe(201);
+    const { token } = await inviteRes.json() as { token: string };
+    expect((await request(`invites/${token}/accept`, "POST", editorCookie)).status).toBe(200);
+
+    // Owner writes a message; another editor cannot overwrite that message ID's payload
+    expect((await request(`mindmaps/${mapId}/ai-chat`, "POST", ownerCookie, {
+      messages: [{ id: "m-owner-1", role: "user", content: "Original owner message" }],
+    }, { [OWNER_HEADER]: owner })).status).toBe(200);
+
+    const hijack = await request(`mindmaps/${mapId}/ai-chat`, "POST", editorCookie, {
+      messages: [{ id: "m-owner-1", role: "user", content: "Tampered by other editor" }],
+    }, { [OWNER_HEADER]: editor });
+    expect(hijack.status).toBe(200);
+    expect(await hijack.json()).toEqual({ saved: 0 });
+
+    const history = await (await request(`mindmaps/${mapId}/ai-chat`, "GET", ownerCookie, undefined, { [OWNER_HEADER]: owner })).json() as {
+      messages: Array<{ id: string; content: string }>;
+    };
+    expect(history.messages).toHaveLength(1);
+    expect(history.messages[0].content).toBe("Original owner message");
+
+    // Concurrent duplicate direct invites collapse to one pending row
+    const raceEmail = "concurrent-target@example.test";
+    const results = await Promise.all([
+      request("shares/direct", "POST", ownerCookie, { type: "mindmap", resourceId: mapId, email: raceEmail, role: "viewer" }),
+      request("shares/direct", "POST", ownerCookie, { type: "mindmap", resourceId: mapId, email: raceEmail, role: "editor" }),
+    ]);
+    expect(results.every((r) => r.status === 200 || r.status === 201)).toBe(true);
+    const pendingRows = await env.DB.prepare(
+      "SELECT COUNT(*) AS count FROM direct_invites WHERE type = 'mindmap' AND resource_id = ? AND invitee_email = ? AND status = 'pending'",
+    ).bind(mapId, raceEmail).first<number>("count");
+    expect(pendingRows).toBe(1);
+
+    // Migration 0018 dropped redundant mindmap_revisions_lookup and added direct_invites indexes
+    const idxRows = await env.DB.prepare("SELECT name FROM sqlite_master WHERE type = 'index'").all<{ name: string }>();
+    const idxNames = new Set(idxRows.results.map((r) => r.name));
+    expect(idxNames.has("mindmap_revisions_lookup")).toBe(false);
+    expect(idxNames.has("direct_invites_pending_unique")).toBe(true);
+    expect(idxNames.has("direct_invites_inviter_pending")).toBe(true);
   });
 });
 

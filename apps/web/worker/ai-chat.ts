@@ -1,7 +1,7 @@
 import { MAP_ID, OWNER_HEADER } from "../src/drafts/shared.js";
 import { normalizeSearchSources } from "./ai-search.js";
 import { HttpError, json, readJson, requireOrigin } from "./http.js";
-import { canViewMindmap, database, mindmapPermission } from "./permissions.js";
+import { canViewMindmap, database, mapAccessSql, mindmapPermission } from "./permissions.js";
 
 const MAX_CHAT_BODY = 192 * 1024;
 const MAX_MESSAGES_PER_MAP = 100;
@@ -179,7 +179,10 @@ export async function handleAiChat(
   }
 
   if (request.method === "DELETE") {
-    await db.prepare("DELETE FROM mindmap_ai_messages WHERE mindmap_id = ?").bind(id).run();
+    await db.prepare(`
+      DELETE FROM mindmap_ai_messages
+      WHERE mindmap_id = ? AND EXISTS (SELECT 1 FROM mindmaps m WHERE m.id = mindmap_id AND ${mapAccessSql(true)})
+    `).bind(id, subject, subject, subject, subject).run();
     return json({ cleared: true });
   }
 
@@ -204,19 +207,23 @@ export async function handleAiChat(
   const statements: D1PreparedStatement[] = sanitized.map((msg) =>
     db.prepare(`
       INSERT INTO mindmap_ai_messages (id, mindmap_id, actor, role, payload, created_at)
-      VALUES (?, ?, ?, ?, ?, ?)
+      SELECT ?, m.id, ?, ?, ?, ? FROM mindmaps m WHERE m.id = ? AND ${mapAccessSql(true)}
       ON CONFLICT(mindmap_id, id) DO UPDATE SET
         payload = excluded.payload
-    `).bind(msg.id, id, subject, msg.role, msg.payload, msg.createdAt),
+      WHERE mindmap_ai_messages.actor = excluded.actor
+    `).bind(msg.id, subject, msg.role, msg.payload, msg.createdAt, id, subject, subject, subject, subject),
   );
   statements.push(
     db.prepare(`
-      DELETE FROM mindmap_ai_messages WHERE mindmap_id = ? AND seq NOT IN (
-        SELECT seq FROM mindmap_ai_messages WHERE mindmap_id = ? ORDER BY seq DESC LIMIT ?
-      )
-    `).bind(id, id, MAX_MESSAGES_PER_MAP),
+      DELETE FROM mindmap_ai_messages WHERE mindmap_id = ?
+        AND EXISTS (SELECT 1 FROM mindmaps m WHERE m.id = mindmap_id AND ${mapAccessSql(true)})
+        AND seq NOT IN (
+          SELECT seq FROM mindmap_ai_messages WHERE mindmap_id = ? ORDER BY seq DESC LIMIT ?
+        )
+    `).bind(id, subject, subject, subject, subject, id, MAX_MESSAGES_PER_MAP),
   );
 
-  await db.batch(statements);
-  return json({ saved: sanitized.length });
+  const results = await db.batch(statements);
+  const saved = results.slice(0, sanitized.length).reduce((total, res) => total + Number(res.meta.changes ?? 0), 0);
+  return json({ saved });
 }

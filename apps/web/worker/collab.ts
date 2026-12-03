@@ -1,6 +1,6 @@
 import { MAP_ID, OWNER_HEADER, ROOM_HEADER } from "../src/drafts/shared.js";
 import { HttpError, json, readJson, requireOrigin } from "./http.js";
-import { database, mapAccessSql, mindmapPermission } from "./permissions.js";
+import { database, mapAccessSql, type Access } from "./permissions.js";
 
 const MAX_UPDATE_B64_LEN = 1536 * 1024;
 const MAX_COLLAB_BODY = MAX_UPDATE_B64_LEN + 8 * 1024;
@@ -93,21 +93,18 @@ export async function handleCollab(
   if (room !== null && !MAP_ID.test(room)) throw new HttpError(400, "无效的协作房间。");
 
   if (request.method === "GET") {
-    const head = await db.prepare(`
-      SELECT m.revision, part.room
-      FROM mindmaps AS m
-      LEFT JOIN mindmap_live_parts AS part
-        ON part.mindmap_id = m.id AND part.token = m.checkpoint_token AND part.revision = m.revision AND part.part = 0
-      WHERE m.id = ? AND ${mapAccessSql()}
-    `).bind(id, subject, subject, subject, subject).first<{ revision: number; room: string | null }>();
-    if (!head) throw new HttpError(404, "导图不存在或无权访问。");
-    if (room && room !== head.room) throw new HttpError(409, "协作历史已更新，请同步云端版本。");
-
     const url = new URL(request.url);
     const sinceRaw = url.searchParams.get("since") ?? "0";
     const since = /^\d{1,15}$/.test(sinceRaw) ? Number(sinceRaw) : 0;
 
-    const [updatesRes, peersRes] = await db.batch([
+    const [headRes, updatesRes, peersRes] = await db.batch([
+      db.prepare(`
+        SELECT m.revision, part.room
+        FROM mindmaps AS m
+        LEFT JOIN mindmap_live_parts AS part
+          ON part.mindmap_id = m.id AND part.token = m.checkpoint_token AND part.revision = m.revision AND part.part = 0
+        WHERE m.id = ? AND ${mapAccessSql()}
+      `).bind(id, subject, subject, subject, subject),
       db.prepare(`
         WITH candidates AS (
           SELECT seq, octet_length(update_b64) AS size FROM mindmap_crdt_updates
@@ -124,19 +121,17 @@ export async function handleCollab(
       activePeersQuery(db, subject, id, nowMs),
     ]);
 
+    const head = headRes.results[0] as { revision: number; room: string | null } | undefined;
+    if (!head) throw new HttpError(404, "导图不存在或无权访问。");
+    if (room && room !== head.room) throw new HttpError(409, "协作历史已更新，请同步云端版本。");
+
     const updates = updatesRes.results as CollabUpdateRow[];
     const peers = (peersRes.results as RawPeerRow[]).map(parsePeerRow);
     const latestSeq = updates.length > 0 ? updates[updates.length - 1].seq : since;
     return json({ latestSeq, updates, peers, ...(room && { revision: head.revision }) });
   }
 
-  const permit = await mindmapPermission(db, subject, id);
-  if (!permit?.access) throw new HttpError(404, "导图不存在或无权访问。");
-  const head = room ? await db.prepare(`SELECT map.revision, part.room FROM mindmaps AS map LEFT JOIN mindmap_live_parts AS part
-    ON part.mindmap_id = map.id AND part.token = map.checkpoint_token AND part.revision = map.revision AND part.part = 0 WHERE map.id = ?`).bind(id).first<{ revision: number; room: string | null }>() : null;
-  if (room && room !== head?.room) throw new HttpError(409, "协作历史已更新，请同步云端版本。");
-
-  // POST: publish CRDT delta and/or heartbeat presence
+  // POST: validate payload before hitting D1, then execute access/room check + writes in a single batch
   const body = await readJson(request, MAX_COLLAB_BODY, "协作同步数据过大。");
   if (!body || typeof body !== "object") throw new HttpError(400, "协作同步请求无效。");
   const rec = body as Record<string, unknown>;
@@ -152,51 +147,76 @@ export async function handleCollab(
 
   const updateB64 = typeof rec.updateB64 === "string" && rec.updateB64.length > 0 ? rec.updateB64 : null;
   if (updateB64) {
-    if (permit?.access !== "owner" && permit?.access !== "editor") {
-      throw new HttpError(403, "只读协作者不能提交编辑更新。");
-    }
     if (updateB64.length > MAX_UPDATE_B64_LEN) throw new HttpError(413, "协作同步数据过大。");
     if (!BASE64_RE.test(updateB64)) {
       throw new HttpError(400, "无效的 CRDT 更新数据。");
     }
   }
 
-  const batch: D1PreparedStatement[] = [
+  const headQuery = db.prepare(`
+    SELECT part.room,
+      CASE
+        WHEN m.owner = ?1 THEN 'owner'
+        WHEN w.owner = ?1 OR wm.role = 'editor' OR mm.role = 'editor' THEN 'editor'
+        WHEN wm.role = 'viewer' OR mm.role = 'viewer' THEN 'viewer'
+        ELSE NULL
+      END AS access
+    FROM mindmaps m
+    LEFT JOIN workspaces w ON w.id = m.workspace_id
+    LEFT JOIN workspace_members wm ON wm.workspace_id = m.workspace_id AND wm.subject = ?1
+    LEFT JOIN mindmap_members mm ON mm.mindmap_id = m.id AND mm.subject = ?1
+    LEFT JOIN mindmap_live_parts part
+      ON part.mindmap_id = m.id AND part.token = m.checkpoint_token AND part.revision = m.revision AND part.part = 0
+    WHERE m.id = ?2
+  `).bind(subject, id);
+
+  const batch: D1PreparedStatement[] = [headQuery];
+  if (updateB64) {
+    batch.push(db.prepare(
+      `INSERT INTO mindmap_crdt_updates (mindmap_id, peer_id, actor, update_b64, room) SELECT m.id, ?, ?, ?, ? FROM mindmaps m
+        WHERE m.id = ? AND ${mapAccessSql(true)} AND ${CURRENT_ROOM}`,
+    ).bind(peerId, subject, updateB64, room, id, subject, subject, subject, subject, room, room));
+  }
+  batch.push(
     db.prepare(`
       INSERT INTO mindmap_presence (mindmap_id, peer_id, actor, display_name, color, selected_json, updated_at)
-      SELECT m.id, ?, ?, ?, ?, ?, ? FROM mindmaps m WHERE m.id = ? AND ${mapAccessSql()}
+      SELECT m.id, ?, ?, ?, ?, ?, ? FROM mindmaps m WHERE m.id = ? AND ${mapAccessSql()} AND ${CURRENT_ROOM}
       ON CONFLICT(mindmap_id, peer_id) DO UPDATE SET
         display_name = excluded.display_name,
         color = excluded.color,
         selected_json = excluded.selected_json,
         updated_at = excluded.updated_at
-    `).bind(peerId, subject, name, color, JSON.stringify(selectedTopicIds), nowMs, id, subject, subject, subject, subject),
-    db.prepare("DELETE FROM mindmap_presence WHERE mindmap_id = ? AND updated_at < ?")
-      .bind(id, nowMs - PRESENCE_PRUNE_MS),
-  ];
-
+    `).bind(peerId, subject, name, color, JSON.stringify(selectedTopicIds), nowMs, id, subject, subject, subject, subject, room, room),
+    db.prepare(`DELETE FROM mindmap_presence WHERE mindmap_id = ? AND updated_at < ?
+      AND EXISTS (SELECT 1 FROM mindmaps m WHERE m.id = mindmap_id AND ${mapAccessSql()})`)
+      .bind(id, nowMs - PRESENCE_PRUNE_MS, subject, subject, subject, subject),
+  );
   if (updateB64) {
-    batch.unshift(db.prepare(
-      `INSERT INTO mindmap_crdt_updates (mindmap_id, peer_id, actor, update_b64, room) SELECT m.id, ?, ?, ?, ? FROM mindmaps m
-        WHERE m.id = ? AND ${mapAccessSql(true)} AND ${CURRENT_ROOM}`,
-    ).bind(peerId, subject, updateB64, room, id, subject, subject, subject, subject, room, room));
     batch.push(
       db.prepare(`
-        DELETE FROM mindmap_crdt_updates WHERE mindmap_id = ? AND seq <= (
-          SELECT MAX(seq) FROM (
-            SELECT seq, ROW_NUMBER() OVER (ORDER BY seq DESC) AS position,
-              SUM(octet_length(update_b64)) OVER (ORDER BY seq DESC) AS bytes
-            FROM mindmap_crdt_updates WHERE mindmap_id = ?
-          ) WHERE position > ? OR bytes > ?
-        )
-      `).bind(id, id, MAX_UPDATES_PER_MAP, MAX_RETAINED_B64_BYTES),
+        DELETE FROM mindmap_crdt_updates WHERE mindmap_id = ?
+          AND EXISTS (SELECT 1 FROM mindmaps m WHERE m.id = mindmap_id AND ${mapAccessSql(true)})
+          AND seq <= (
+            SELECT MAX(seq) FROM (
+              SELECT seq, ROW_NUMBER() OVER (ORDER BY seq DESC) AS position,
+                SUM(octet_length(update_b64)) OVER (ORDER BY seq DESC) AS bytes
+              FROM mindmap_crdt_updates WHERE mindmap_id = ?
+            ) WHERE position > ? OR bytes > ?
+          )
+      `).bind(id, subject, subject, subject, subject, id, MAX_UPDATES_PER_MAP, MAX_RETAINED_B64_BYTES),
     );
   }
-
   batch.push(activePeersQuery(db, subject, id, nowMs));
+
   const results = await db.batch(batch);
-  if (updateB64 && !results[0].meta.changes) throw new HttpError(409, "协作历史已更新，请同步云端版本。");
-  const seq = updateB64 ? Number(results[0].meta.last_row_id) : 0;
+  const head = results[0].results[0] as { access: Access | null; room: string | null } | undefined;
+  if (!head?.access) throw new HttpError(404, "导图不存在或无权访问。");
+  if (room && room !== head.room) throw new HttpError(409, "协作历史已更新，请同步云端版本。");
+  if (updateB64 && head.access !== "owner" && head.access !== "editor") {
+    throw new HttpError(403, "只读协作者不能提交编辑更新。");
+  }
+  if (updateB64 && !results[1].meta.changes) throw new HttpError(409, "协作历史已更新，请同步云端版本。");
+  const seq = updateB64 ? Number(results[1].meta.last_row_id) : 0;
   const peers = (results[results.length - 1].results as RawPeerRow[]).map(parsePeerRow);
   return json({ seq, peers });
 }
