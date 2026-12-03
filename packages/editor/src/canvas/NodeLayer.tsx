@@ -32,6 +32,7 @@ interface NodeLayerProps {
   onCancelEdit: () => void;
   onToggleCollapse: (topicId: string) => void;
   onToggleTask: (topicId: string) => void;
+  onNavigateHref?: (href: NonNullable<MindmapTopic["href"]>) => void;
   onUpdateCallout: (topicId: string, text: string | null) => void;
   onStartDrag: (topicId: string, e: React.PointerEvent) => void;
   onStartResizeWidth: (topicId: string, e: React.PointerEvent) => void;
@@ -62,6 +63,7 @@ export const NodeLayer: React.FC<NodeLayerProps> = React.memo(
     onCancelEdit,
     onToggleCollapse,
     onToggleTask,
+    onNavigateHref,
     onUpdateCallout,
     onStartDrag,
     onStartResizeWidth,
@@ -153,6 +155,7 @@ export const NodeLayer: React.FC<NodeLayerProps> = React.memo(
                 onCancelEdit={onCancelEdit}
                 onToggleCollapse={onToggleCollapse}
                 onToggleTask={onToggleTask}
+                onNavigateHref={onNavigateHref}
                 onUpdateCallout={onUpdateCallout}
                 onStartDrag={onStartDrag}
                 onStartResizeWidth={onStartResizeWidth}

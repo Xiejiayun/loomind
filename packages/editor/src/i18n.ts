@@ -385,6 +385,7 @@ const zh = {
     SUMMARY_RANGE_BROKEN: "无法移动：该操作会打断概要覆盖的连续范围。",
     SUMMARY_CANNOT_DETACH: "无法脱离为自由主题：该节点是独立概要的唯一成员。",
     UNSUPPORTED_IMAGE_MIME: "仅支持 PNG、JPEG、WebP 或 SVG 图片格式。",
+    INVALID_HREF: "仅支持 http://、https:// 或 mailto: 链接地址。",
   } as Record<string, string>,
   outliner: {
     title: "大纲",
@@ -820,6 +821,7 @@ const en: typeof zh = {
     SUMMARY_RANGE_BROKEN: "Cannot move: this operation would split a summary's contiguous range.",
     SUMMARY_CANNOT_DETACH: "Cannot detach to floating topic: this node is the sole member of a summary.",
     UNSUPPORTED_IMAGE_MIME: "Only PNG, JPEG, WebP, or SVG images are supported.",
+    INVALID_HREF: "Only http://, https://, or mailto: links are supported.",
   } as Record<string, string>,
   outliner: {
     title: "Outline",

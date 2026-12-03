@@ -8,8 +8,10 @@ import {
   createTopic,
   fnv1aSeed,
   getTemplate,
+  isSafeSvgContent,
   LocalImmerSyncAdapter,
   MindmapDocumentSchema,
+  sanitizeSafeHref,
   TEMPLATES,
   validateDocumentInvariants,
   type MindmapStructure,
@@ -262,5 +264,63 @@ describe("@loomind/core layout engine (all 9 structures & mixed branches)", () =
     for (const edge of elbowLayout.edges) {
       expect(edge.svgPath.match(/\bM\b/g)?.length).toBe(1);
     }
+  });
+
+  it("blocks SVG XSS bypasses while allowing safe static vectors", () => {
+    expect(isSafeSvgContent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><defs><linearGradient id="g"/></defs><rect fill="url(#g)" width="10" height="10"/></svg>')).toBe(true);
+    expect(isSafeSvgContent('<svg xmlns="http://www.w3.org/2000/svg"><image href="data:image/png;base64,iVBORw0KGgo=" width="1" height="1"/></svg>')).toBe(true);
+    expect(isSafeSvgContent('<svg xmlns="http://www.w3.org/2000/svg"><style>.a{fill:#fff}</style><text>button=1</text></svg>')).toBe(true);
+
+    // Event handler attribute boundary bypasses
+    expect(isSafeSvgContent('<svg/onload=alert(1)></svg>')).toBe(false);
+    expect(isSafeSvgContent('<svg id="x"onload="alert(1)"></svg>')).toBe(false);
+    expect(isSafeSvgContent('<svg xmlns="http://www.w3.org/2000/svg"><rect svg:onclick="alert(1)"/></svg>')).toBe(false);
+
+    // Entity-encoded URI & namespaced script tag bypasses
+    expect(isSafeSvgContent('<svg xmlns="http://www.w3.org/2000/svg"><a href="&#x6a;avascript:alert(1)"><rect/></a></svg>')).toBe(false);
+    expect(isSafeSvgContent('<svg xmlns="http://www.w3.org/2000/svg"><svg:script>alert(1)</svg:script></svg>')).toBe(false);
+
+    // CSS @import, external url(), and xml-stylesheet PI bypasses
+    expect(isSafeSvgContent('<svg xmlns="http://www.w3.org/2000/svg"><style>@import "https://evil.example/a.css";</style></svg>')).toBe(false);
+    expect(isSafeSvgContent('<svg xmlns="http://www.w3.org/2000/svg"><rect style="fill:url(https://evil.example/a)"/></svg>')).toBe(false);
+    expect(isSafeSvgContent('<?xml-stylesheet type="text/xsl" href="https://evil.example/x.xsl"?><svg></svg>')).toBe(false);
+  });
+
+  it("enforces safe URL protocols in schema and topic/setHref commands", () => {
+    expect(sanitizeSafeHref("https://loomind.jeremyxie.com")).toBe("https://loomind.jeremyxie.com/");
+    expect(sanitizeSafeHref("javascript:alert(1)")).toBeNull();
+
+    const doc = createDocument();
+    const sheetId = doc.activeSheetId;
+    const rootId = doc.sheets[0].rootTopic.id;
+    const adapter = new LocalImmerSyncAdapter(doc);
+
+    const rejected = adapter.applyCommand({
+      type: "topic/setHref",
+      sheetId,
+      topicId: rootId,
+      href: { kind: "url", target: "javascript:alert(1)" },
+    });
+    expect(rejected?.code).toBe("INVALID_HREF");
+    expect(adapter.getDocument().sheets[0].rootTopic.href).toBeUndefined();
+
+    expect(adapter.applyCommand({
+      type: "topic/setHref",
+      sheetId,
+      topicId: rootId,
+      href: { kind: "url", target: "https://example.com/path" },
+    })).toBeUndefined();
+    expect(adapter.getDocument().sheets[0].rootTopic.href).toEqual({ kind: "url", target: "https://example.com/path" });
+
+    const unsafeTopicDoc = structuredClone(doc);
+    unsafeTopicDoc.sheets[0].rootTopic.href = { kind: "url", target: "javascript:alert(1)" };
+    expect(MindmapDocumentSchema.safeParse(unsafeTopicDoc).success).toBe(false);
+
+    const unsafeMarkDoc = structuredClone(doc);
+    unsafeMarkDoc.sheets[0].rootTopic.title = {
+      type: "doc",
+      content: [{ type: "paragraph", content: [{ type: "text", text: "bad", marks: [{ type: "link", attrs: { href: "data:text/html,x" } }] }] }],
+    };
+    expect(MindmapDocumentSchema.safeParse(unsafeMarkDoc).success).toBe(false);
   });
 });

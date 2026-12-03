@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { MindmapDocument, MindmapTopic } from "./document.js";
-import { decodeBase64Utf8, isSafeSvgContent } from "./svg-safety.js";
+import { decodeBase64Utf8, isSafeSvgContent, sanitizeSafeHref } from "./svg-safety.js";
 
 const IdRegex = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/;
 const HexColorRegex = /^#[0-9A-F]{8}$/;
@@ -59,7 +59,10 @@ export const RichTextMarkSchema = z.object({
     .object({
       color: HexColorSchema.optional(),
       backgroundColor: HexColorSchema.optional(),
-      href: z.string().optional(),
+      href: z
+        .string()
+        .refine((val) => sanitizeSafeHref(val) !== null, "Link href must use http, https, or mailto")
+        .optional(),
     })
     .optional(),
 });
@@ -126,6 +129,23 @@ export const MindmapTopicSchema: z.ZodType<MindmapTopic> = z.lazy(() =>
         kind: z.enum(["url", "topic", "sheet"]),
         target: z.string(),
         label: z.string().optional(),
+      })
+      .superRefine((val, ctx) => {
+        if (val.kind === "url") {
+          if (sanitizeSafeHref(val.target) === null) {
+            ctx.addIssue({
+              code: z.ZodIssueCode.custom,
+              path: ["target"],
+              message: "Topic URL must use http, https, or mailto",
+            });
+          }
+        } else if (!IdRegex.test(val.target)) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ["target"],
+            message: "Invalid internal link target ID",
+          });
+        }
       })
       .optional(),
     equation: z.object({ latex: z.string() }).optional(),

@@ -13,6 +13,7 @@ import {
   type TopicShape,
   type TopicStyleOverride,
 } from "../model/document.js";
+import { sanitizeSafeHref } from "../model/svg-safety.js";
 import type { MindmapCommand } from "./commands.js";
 
 let patchesEnabled = false;
@@ -37,7 +38,7 @@ export function isAllowedImageMimeType(
 }
 
 export interface CommandRejection {
-  code: "SUMMARY_RANGE_BROKEN" | "SUMMARY_CANNOT_DETACH" | "UNSUPPORTED_IMAGE_MIME"
+  code: "SUMMARY_RANGE_BROKEN" | "SUMMARY_CANNOT_DETACH" | "UNSUPPORTED_IMAGE_MIME" | "INVALID_HREF"
     | "BRANCH_LAYOUT_UNSUPPORTED" | "BRANCH_SET_MISMATCH" | "BRANCH_RANGE_BROKEN";
   message: string;
 }
@@ -951,8 +952,21 @@ export function applyMindmapCommand(doc: MindmapDocument, cmd: MindmapCommand): 
       case "topic/setHref": {
         const loc = findTopicLocation(sheet, cmd.topicId);
         if (loc) {
-          if (cmd.href) loc.topic.href = cmd.href;
-          else delete loc.topic.href;
+          if (!cmd.href) {
+            delete loc.topic.href;
+          } else if (cmd.href.kind === "url") {
+            const trimmed = cmd.href.target.trim();
+            if (!sanitizeSafeHref(trimmed)) {
+              rejected = {
+                code: "INVALID_HREF",
+                message: "仅支持 http://、https:// 或 mailto: 链接地址。",
+              };
+              break;
+            }
+            loc.topic.href = { ...cmd.href, target: trimmed };
+          } else {
+            loc.topic.href = cmd.href;
+          }
           dirtyTopicIds.add(cmd.topicId);
         }
         break;

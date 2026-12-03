@@ -13,9 +13,11 @@ import {
   type BranchDragOffset,
   type LayoutBox,
   type MindmapLayoutResult,
+  type MindmapTopic,
   type PeerPresence,
   type RichTextDoc,
 } from "@loomind/core";
+import { findAncestorTopicIds } from "../chrome/find-replace.js";
 import { useMindmapStore } from "../context.js";
 import { useEditorI18n } from "../i18n.js";
 import { buildSelectionAnnouncement } from "./a11y.js";
@@ -1122,6 +1124,47 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
     [dispatch, sheet.id],
   );
 
+  const handleNavigateHref = useCallback(
+    (href: NonNullable<MindmapTopic["href"]>) => {
+      if (href.kind === "sheet") {
+        if (doc.sheets.some((s) => s.id === href.target)) {
+          dispatch({ type: "sheet/switch", sheetId: href.target });
+        }
+        return;
+      }
+      if (href.kind !== "topic") return;
+      const targetSheet =
+        findTopicLocation(sheet, href.target)
+          ? sheet
+          : doc.sheets.find((s) => s.id !== sheet.id && Boolean(findTopicLocation(s, href.target)));
+      if (!targetSheet) return;
+      if (targetSheet.id !== sheet.id) {
+        dispatch({ type: "sheet/switch", sheetId: targetSheet.id });
+      }
+      const targetMap = targetSheet.id === sheet.id ? topicMap : collectAllTopics(targetSheet);
+      for (const ancId of findAncestorTopicIds(targetSheet, href.target)) {
+        if (targetMap.get(ancId)?.collapsed) {
+          dispatch({ type: "topic/toggleCollapse", sheetId: targetSheet.id, topicId: ancId, collapsed: false });
+        }
+      }
+      selectTopics([href.target]);
+      if (targetSheet.id === sheet.id) {
+        const node = layout.nodes.get(href.target);
+        if (node) {
+          const pan = computePanToRevealNode(node, cameraRef.current, viewportSize);
+          if (pan) {
+            userMovedCameraRef.current = true;
+            const nextCam = { ...cameraRef.current, ...pan };
+            cameraRef.current = nextCam;
+            applyTransformDom(nextCam);
+            setCamera(nextCam);
+          }
+        }
+      }
+    },
+    [doc.sheets, sheet, topicMap, layout.nodes, viewportSize, dispatch, selectTopics, applyTransformDom, setCamera],
+  );
+
   const handleContextMenuTopic = useCallback(
     (id: string, e: React.MouseEvent) => {
       e.preventDefault();
@@ -1221,6 +1264,7 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
           onCancelEdit={handleCancelEdit}
           onToggleCollapse={handleToggleCollapse}
           onToggleTask={handleToggleTask}
+          onNavigateHref={handleNavigateHref}
           onUpdateCallout={handleUpdateCallout}
           onStartDrag={handleStartDragTopic}
           onStartResizeWidth={handleStartResizeWidth}
