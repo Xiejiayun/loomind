@@ -61,7 +61,10 @@ export type ViewAccess = { owner: string } | { token: string };
 export async function readViewSnapshot(id: string, access: ViewAccess, revision: number, signal: AbortSignal) {
   const member = "owner" in access;
   if (!MAP_ID.test(id) || (!member && !access.token)) throw new CloudError(404, getWebMessages().editorWorkspace.mapUnavailable);
-  const headers = new Headers(member ? { [OWNER_HEADER]: access.owner } : { Authorization: `Bearer ${access.token}` });
+  const headers = new Headers({
+    "X-Loomind-Locale": getLocale(),
+    ...(member ? { [OWNER_HEADER]: access.owner } : { Authorization: `Bearer ${access.token}` }),
+  });
   if (revision) headers.set("If-None-Match", `"${revision}"`);
   const response = await fetch(`/api/${member ? "mindmaps" : "public-maps"}/${id}`, {
     headers, credentials: member ? "same-origin" : "omit", cache: "no-store", referrerPolicy: "no-referrer",
@@ -105,7 +108,7 @@ export async function listRevisions(owner: string, id: string): Promise<MindmapR
   if (!MAP_ID.test(id)) throw new CloudError(400, getWebMessages().errors.invalidMapId);
   const err = getWebMessages().errors;
   const response = await fetch(`/api/mindmaps/${id}/revisions`, {
-    headers: { [OWNER_HEADER]: owner },
+    headers: { [OWNER_HEADER]: owner, "X-Loomind-Locale": getLocale() },
     credentials: "same-origin",
     cache: "no-store",
     signal: AbortSignal.timeout(12_000),
@@ -125,7 +128,7 @@ export async function readRevision(owner: string, id: string, revision: number):
   if (!MAP_ID.test(id)) throw new CloudError(400, getWebMessages().errors.invalidMapId);
   const err = getWebMessages().errors;
   const response = await fetch(`/api/mindmaps/${id}/revisions/${revision}`, {
-    headers: { [OWNER_HEADER]: owner },
+    headers: { [OWNER_HEADER]: owner, "X-Loomind-Locale": getLocale() },
     credentials: "same-origin",
     cache: "no-store",
     signal: AbortSignal.timeout(DOCUMENT_TIMEOUT_MS),

@@ -188,10 +188,11 @@ export const OutlinerView: React.FC<OutlinerViewProps> = ({
 
   const handleToggleExpandAll = () => {
     const targetCollapsed = anyExpanded;
+    const coalesceKey = `outline-toggle-all:${Date.now()}`;
     for (const id of collapsibleIds) {
       const loc = findTopicLocation(sheet, id);
       if (loc && Boolean(loc.topic.collapsed) !== targetCollapsed) {
-        dispatch({ type: "topic/toggleCollapse", sheetId: sheet.id, topicId: id });
+        dispatch({ type: "topic/toggleCollapse", sheetId: sheet.id, topicId: id, collapsed: targetCollapsed }, { coalesceKey });
       }
     }
   };
@@ -539,6 +540,15 @@ const OutlineItem: React.FC<OutlineItemProps> = ({
   });
   const editSettledRef = useRef(false);
   const editComposingRef = useRef(false);
+  const canonicalNote = row.topic.note?.text ?? "";
+  const [noteDraft, setNoteDraft] = useState(canonicalNote);
+  const noteFocusedRef = useRef(false);
+
+  useEffect(() => {
+    if (!noteFocusedRef.current) {
+      setNoteDraft(canonicalNote);
+    }
+  }, [canonicalNote, noteOpen]);
 
   useEffect(() => {
     if (editing) {
@@ -835,10 +845,17 @@ const OutlineItem: React.FC<OutlineItemProps> = ({
           ) : (
             <textarea
               rows={2}
-              defaultValue={row.topic.note?.text ?? ""}
+              value={noteDraft}
               placeholder={notePlaceholder}
               onClick={(e) => e.stopPropagation()}
-              onBlur={(e) => onSaveNote(e.target.value)}
+              onFocus={() => {
+                noteFocusedRef.current = true;
+              }}
+              onChange={(e) => setNoteDraft(e.target.value)}
+              onBlur={(e) => {
+                noteFocusedRef.current = false;
+                if (e.target.value !== canonicalNote) onSaveNote(e.target.value);
+              }}
               className={`block w-full resize-y rounded-[6px] border px-2.5 py-1.5 text-[11.5px] leading-relaxed outline-none max-md:text-[16px] ${
                 isDark
                   ? "border-white/[0.1] bg-[#0b0c0e] text-[#d5d9e2] focus:border-white/[0.24]"

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { getThemePalette, hex8ToCss, type MindmapLayoutResult } from "@loomind/core";
 import { useMindmapStore } from "../context.js";
 
@@ -64,6 +64,23 @@ export const Minimap: React.FC<MinimapProps> = ({ layout, appearance, viewportRe
     observer.observe(el);
     return () => observer.disconnect();
   }, [open, viewportRef]);
+
+  const nodeRects = useMemo(
+    () =>
+      Array.from(layout.nodes.values()).map((n) => (
+        <rect
+          key={n.id}
+          x={n.contentBox.x}
+          y={n.contentBox.y}
+          width={Math.max(8, n.contentBox.width)}
+          height={Math.max(6, n.contentBox.height)}
+          rx={4}
+          fill={hex8ToCss(n.accentColor)}
+          opacity={n.depth === 0 ? 1 : 0.75}
+        />
+      )),
+    [layout.nodes],
+  );
 
   if (!open) return null;
 
@@ -137,18 +154,7 @@ export const Minimap: React.FC<MinimapProps> = ({ layout, appearance, viewportRe
         className="block cursor-pointer"
         onClick={handleClick}
       >
-        {Array.from(layout.nodes.values()).map((n) => (
-          <rect
-            key={n.id}
-            x={n.contentBox.x}
-            y={n.contentBox.y}
-            width={Math.max(8, n.contentBox.width)}
-            height={Math.max(6, n.contentBox.height)}
-            rx={4}
-            fill={hex8ToCss(n.accentColor)}
-            opacity={n.depth === 0 ? 1 : 0.75}
-          />
-        ))}
+        {nodeRects}
         {/* Live Viewport Indicator */}
         <rect
           x={vpX}

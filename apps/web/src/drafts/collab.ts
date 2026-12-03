@@ -1,3 +1,4 @@
+import { getLocale } from "@mindmap/core/i18n";
 import type { PeerPresence } from "@mindmap/core";
 import type { LoroSyncAdapter } from "@mindmap/core/loro";
 import { OWNER_HEADER, ROOM_HEADER } from "./shared.js";
@@ -49,7 +50,7 @@ export interface CollabGetResponse {
 
 export function fetchRoomUpdates(owner: string, mapId: string, room: string, cursor: number) {
   return fetch(`/api/mindmaps/${mapId}/collab?since=${cursor}`, {
-    credentials: "same-origin", cache: "no-store", headers: { [OWNER_HEADER]: owner, [ROOM_HEADER]: room },
+    credentials: "same-origin", cache: "no-store", headers: { [OWNER_HEADER]: owner, [ROOM_HEADER]: room, "X-Loomind-Locale": getLocale() },
     signal: AbortSignal.timeout(8_000),
   });
 }
@@ -297,6 +298,7 @@ export class CollabSession {
           "Content-Type": "application/json",
           [OWNER_HEADER]: this.owner,
           [ROOM_HEADER]: this.room,
+          "X-Loomind-Locale": getLocale(),
         },
         body: JSON.stringify({
           peerId: this.peerId,

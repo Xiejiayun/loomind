@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import * as Tabs from "@radix-ui/react-tabs";
 import { ClipboardCopy, ClipboardPaste, Eraser, Palette, Pencil, X } from "lucide-react";
 import {
@@ -150,17 +150,54 @@ export const FormatPanel: React.FC<{ isDark: boolean }> = ({ isDark }) => {
   const styleScope: "selected" | "level" | "all" =
     manualScope ?? (selectedTopicIds.length > 0 ? "selected" : "all");
 
+  const isVisible = open && !zenMode && viewMode !== "outline";
   const sheet = doc.sheets.find((s) => s.id === doc.activeSheetId) ?? doc.sheets[0];
   const theme = { ...doc.theme, ...sheet.theme };
   const setTheme = (patch: Partial<MindmapThemeConfig>) => dispatch({ type: "theme/set", sheetId: sheet.theme ? sheet.id : undefined, patch });
-  const topicMap = collectAllTopics(sheet);
+  const topicMap = useMemo(() => (isVisible ? collectAllTopics(sheet) : new Map<string, MindmapTopic>()), [isVisible, sheet]);
   const primaryId = selectedTopicIds[0] ?? sheet.rootTopic.id;
   const primaryTopic = topicMap.get(primaryId);
   const canonicalLabels = formatLabelsInput(primaryTopic?.labels);
+  const canonicalEquation = primaryTopic?.equation?.latex ?? "";
+  const canonicalNote = primaryTopic?.note?.text ?? "";
   const [labelsDraft, setLabelsDraft] = useState(canonicalLabels);
+  const [equationDraft, setEquationDraft] = useState(canonicalEquation);
+  const [noteDraft, setNoteDraft] = useState(canonicalNote);
   const labelsFocusedRef = useRef(false);
   const labelsComposingRef = useRef(false);
   const labelsCancelledRef = useRef(false);
+  const equationFocusedRef = useRef(false);
+  const noteFocusedRef = useRef(false);
+  const equationTimerRef = useRef<number | undefined>(undefined);
+  const noteTimerRef = useRef<number | undefined>(undefined);
+  const pendingEquationRef = useRef<{ sheetId: string; topicId: string; value: string } | null>(null);
+  const pendingNoteRef = useRef<{ sheetId: string; topicId: string; value: string } | null>(null);
+  const dispatchRef = useRef(dispatch);
+  dispatchRef.current = dispatch;
+
+  const flushPendingEquation = () => {
+    window.clearTimeout(equationTimerRef.current);
+    equationTimerRef.current = undefined;
+    const pending = pendingEquationRef.current;
+    if (!pending) return;
+    pendingEquationRef.current = null;
+    dispatchRef.current(
+      { type: "topic/setEquation", sheetId: pending.sheetId, topicId: pending.topicId, latex: pending.value },
+      { coalesceKey: `equation:${pending.topicId}` },
+    );
+  };
+
+  const flushPendingNote = () => {
+    window.clearTimeout(noteTimerRef.current);
+    noteTimerRef.current = undefined;
+    const pending = pendingNoteRef.current;
+    if (!pending) return;
+    pendingNoteRef.current = null;
+    dispatchRef.current(
+      { type: "topic/setNote", sheetId: pending.sheetId, topicId: pending.topicId, text: pending.value },
+      { coalesceKey: `note:${pending.topicId}` },
+    );
+  };
 
   useEffect(() => {
     if (!labelsFocusedRef.current) {
@@ -168,7 +205,24 @@ export const FormatPanel: React.FC<{ isDark: boolean }> = ({ isDark }) => {
     }
   }, [primaryId, canonicalLabels]);
 
-  if (!open || zenMode || viewMode === "outline") return null;
+  useEffect(() => {
+    if (!equationFocusedRef.current) {
+      setEquationDraft(canonicalEquation);
+    }
+  }, [primaryId, canonicalEquation]);
+
+  useEffect(() => {
+    if (!noteFocusedRef.current) {
+      setNoteDraft(canonicalNote);
+    }
+  }, [primaryId, canonicalNote]);
+
+  useEffect(() => () => {
+    flushPendingEquation();
+    flushPendingNote();
+  }, [primaryId, isVisible]);
+
+  if (!isVisible) return null;
 
   const commitLabelsDraft = (raw: string) => {
     const parsed = parseLabelsInput(raw);
@@ -698,15 +752,24 @@ export const FormatPanel: React.FC<{ isDark: boolean }> = ({ isDark }) => {
             <input
               type="text"
               placeholder={t.format.equationPlaceholder}
-              value={primaryTopic?.equation?.latex ?? ""}
-              onChange={(e) =>
-                dispatch({
-                  type: "topic/setEquation",
-                  sheetId: sheet.id,
-                  topicId: primaryId,
-                  latex: e.target.value,
-                })
-              }
+              value={equationDraft}
+              onFocus={() => {
+                equationFocusedRef.current = true;
+              }}
+              onChange={(e) => {
+                const next = e.target.value;
+                setEquationDraft(next);
+                pendingEquationRef.current = { sheetId: sheet.id, topicId: primaryId, value: next };
+                window.clearTimeout(equationTimerRef.current);
+                equationTimerRef.current = window.setTimeout(flushPendingEquation, 150);
+              }}
+              onBlur={(e) => {
+                equationFocusedRef.current = false;
+                if (pendingEquationRef.current || e.target.value !== canonicalEquation) {
+                  pendingEquationRef.current = { sheetId: sheet.id, topicId: primaryId, value: e.target.value };
+                  flushPendingEquation();
+                }
+              }}
               className={`w-full rounded border px-2 py-1.5 font-mono text-[11px] outline-none transition ${inputCls}`}
             />
           </Section>
@@ -760,15 +823,24 @@ export const FormatPanel: React.FC<{ isDark: boolean }> = ({ isDark }) => {
             <textarea
               rows={3}
               placeholder={t.format.notePlaceholder}
-              value={primaryTopic?.note?.text ?? ""}
-              onChange={(e) =>
-                dispatch({
-                  type: "topic/setNote",
-                  sheetId: sheet.id,
-                  topicId: primaryId,
-                  text: e.target.value,
-                })
-              }
+              value={noteDraft}
+              onFocus={() => {
+                noteFocusedRef.current = true;
+              }}
+              onChange={(e) => {
+                const next = e.target.value;
+                setNoteDraft(next);
+                pendingNoteRef.current = { sheetId: sheet.id, topicId: primaryId, value: next };
+                window.clearTimeout(noteTimerRef.current);
+                noteTimerRef.current = window.setTimeout(flushPendingNote, 150);
+              }}
+              onBlur={(e) => {
+                noteFocusedRef.current = false;
+                if (pendingNoteRef.current || e.target.value !== canonicalNote) {
+                  pendingNoteRef.current = { sheetId: sheet.id, topicId: primaryId, value: e.target.value };
+                  flushPendingNote();
+                }
+              }}
               className={`w-full rounded border p-2 text-[11px] outline-none transition ${inputCls}`}
             />
           </Section>

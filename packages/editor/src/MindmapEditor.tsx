@@ -326,6 +326,7 @@ const MindmapEditorInner: React.FC<
                 aiRuntime={aiRuntime}
                 chatPersistence={chatPersistence}
                 readOnly={readOnly}
+                onFocusTopic={focusTopicOnCanvas}
                 onConsumeQueuedRequest={() => setQueuedAiRequest(undefined)}
                 onMessagesChange={onAiMessagesChange}
                 onClose={() => setLeftPanel("none")}

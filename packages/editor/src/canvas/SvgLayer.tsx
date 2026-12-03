@@ -112,7 +112,6 @@ export const SvgLayer: React.FC<SvgLayerProps> = React.memo(
           top: minY,
           width,
           height,
-          filter: hasNeon ? "drop-shadow(0 0 5px rgba(34, 211, 238, 0.55))" : undefined,
         }}
         viewBox={`${minX} ${minY} ${width} ${height}`}
       >
@@ -181,7 +180,14 @@ export const SvgLayer: React.FC<SvgLayerProps> = React.memo(
         </g>
 
         {/* Tree Edges */}
-        <g data-layer="tree-edges">
+        <g
+          data-layer="tree-edges"
+          style={
+            hasNeon && visibleEdges.length <= 120
+              ? { filter: "drop-shadow(0 0 5px rgba(34, 211, 238, 0.55))" }
+              : undefined
+          }
+        >
           {visibleEdges.map((edge) =>
             edge.fillPath ? (
               <path key={edge.id} d={edge.fillPath} fill={hex8ToCss(edge.color)} />
