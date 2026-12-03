@@ -83,6 +83,16 @@ export function createMapAiChatPersistence(
 ): AiChatPersistence {
   const key = cacheKey(owner, mapId);
   const pKey = pendingKey(owner, mapId);
+  const syncedPayloads = new Map<string, string>();
+
+  const recordSynced = (messages: AiChatMessage[]) => {
+    for (const msg of messages) {
+      syncedPayloads.set(msg.id, JSON.stringify(msg));
+    }
+  };
+
+  const unsyncedDelta = (messages: AiChatMessage[]) =>
+    messages.filter((msg) => syncedPayloads.get(msg.id) !== JSON.stringify(msg));
 
   const writeCache = (messages: AiChatMessage[], pending: boolean) => {
     const clean = normalizeForPersist(messages);
@@ -110,7 +120,9 @@ export function createMapAiChatPersistence(
         });
         if (!res.ok) return null;
         const data = (await res.json()) as { messages?: AiChatMessage[] };
-        const remote = Array.isArray(data.messages) ? data.messages : [];
+        const remote = normalizeForPersist(Array.isArray(data.messages) ? data.messages : []);
+        syncedPayloads.clear();
+        recordSynced(remote);
         const local = readLocalAiChatCache(owner, mapId);
         const hasPending = (() => {
           try {
@@ -123,10 +135,11 @@ export function createMapAiChatPersistence(
         // Merge any unsynced local messages (e.g. imported from Try mode or offline turn)
         if (!readOnly && (hasPending || (remote.length === 0 && local.length > 0))) {
           const remoteIds = new Set(remote.map((m) => m.id));
-          const missingLocal = local.filter((m) => !remoteIds.has(m.id));
+          const missingLocal = normalizeForPersist(local.filter((m) => !remoteIds.has(m.id)));
           const merged = [...remote, ...missingLocal].slice(-MAX_CACHED_MESSAGES);
           if (missingLocal.length > 0) {
             const ok = await postMessagesToCloud(owner, mapId, missingLocal);
+            if (ok) recordSynced(missingLocal);
             writeCache(merged, !ok);
           } else {
             writeCache(merged, false);
@@ -144,13 +157,22 @@ export function createMapAiChatPersistence(
     async saveMessages(messages: AiChatMessage[]) {
       if (readOnly) return;
       const clean = normalizeForPersist(messages);
+      const delta = unsyncedDelta(clean);
+      if (delta.length === 0) {
+        writeCache(clean, false);
+        return;
+      }
       writeCache(clean, true);
-      const ok = await postMessagesToCloud(owner, mapId, clean);
-      if (ok) writeCache(clean, false);
+      const ok = await postMessagesToCloud(owner, mapId, delta);
+      if (ok) {
+        recordSynced(delta);
+        writeCache(clean, false);
+      }
     },
 
     async clearMessages() {
       if (readOnly) return;
+      syncedPayloads.clear();
       clearLocalAiChatCache(owner, mapId);
       try {
         await fetch(`/api/mindmaps/${mapId}/ai-chat`, {
@@ -173,13 +195,17 @@ export function createMapAiChatPersistence(
         return;
       }
       if (!isPending) return;
-      const local = readLocalAiChatCache(owner, mapId);
-      if (local.length === 0) {
+      const local = normalizeForPersist(readLocalAiChatCache(owner, mapId));
+      const delta = unsyncedDelta(local);
+      if (delta.length === 0) {
         try { localStorage.removeItem(pKey); } catch { /* ignore */ }
         return;
       }
-      const ok = await postMessagesToCloud(owner, mapId, local);
-      if (ok) writeCache(local, false);
+      const ok = await postMessagesToCloud(owner, mapId, delta);
+      if (ok) {
+        recordSynced(delta);
+        writeCache(local, false);
+      }
     },
   };
 }

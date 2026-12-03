@@ -3,6 +3,7 @@ import { readJson } from "./http.js";
 
 const MAX_SOURCES = 5;
 const MONTHLY_SEARCH_LIMIT = 1_000;
+const IN_MAP_SHORTCUT_INTENTS = new Set<WorkerAiRequest["intent"]>(["restyle", "cluster", "summarize"]);
 
 class SearchQuotaReached extends Error {}
 
@@ -79,6 +80,10 @@ async function fetchSources(env: Env, query: string, signal: AbortSignal): Promi
 export async function searchBeforeGeneration(env: Env, req: WorkerAiRequest, emit: StreamEmit, signal: AbortSignal): Promise<SearchSource[]> {
   const isEn = req.locale === "en";
   signal.throwIfAborted();
+  // Pure structural/visual shortcuts without an explicit written question operate only on the existing map.
+  if (IN_MAP_SHORTCUT_INTENTS.has(req.intent) && !req.prompt) {
+    return [];
+  }
   const query = searchQuery(req);
   if (!query) throw new Error(isEn ? "Enter a question or select a named topic to search." : "请输入问题或选择有标题的节点，以便联网搜索。");
 
