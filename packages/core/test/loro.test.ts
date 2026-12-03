@@ -328,4 +328,190 @@ describe("LoroSyncAdapter (M4 CRDT collaborative sync)", () => {
     expect(adapter.getDocument()).toEqual(expected.getDocument());
     expect(LoroSyncAdapter.fromSnapshot(adapter.exportSnapshot()).getDocument()).toEqual(expected.getDocument());
   });
+
+  it("merges concurrent field edits on the same topic without clobbering sibling fields", () => {
+    const initial = getTemplate("blank-organic").create();
+    const peerA = new LoroSyncAdapter(initial, 1n);
+    const peerB = LoroSyncAdapter.fromSnapshot(peerA.exportSnapshot(), 2n);
+    const sheetId = initial.activeSheetId;
+
+    peerA.applyCommand({ type: "topic/setTitle", sheetId, topicId: "b1", title: createRichText("Renamed by A") });
+    peerA.applyCommand({ type: "topic/setLabels", sheetId, topicId: "b1", labels: ["priority"] });
+
+    peerB.applyCommand({ type: "topic/setNote", sheetId, topicId: "b1", text: "Note from B" });
+    peerB.applyCommand({ type: "topic/setStyle", sheetId, topicIds: ["b1"], style: { fillColor: "#FEF3C7FF" } });
+
+    const deltaA = peerA.exportUpdates();
+    const deltaB = peerB.exportUpdates();
+    peerA.importUpdates(deltaB);
+    peerB.importUpdates(deltaA);
+
+    expect(peerA.getDocument()).toEqual(peerB.getDocument());
+    const merged = peerA.getDocument().sheets[0].rootTopic.children.find((c) => c.id === "b1")!;
+    expect(richTextToPlainText(merged.title)).toBe("Renamed by A");
+    expect(merged.labels).toEqual(["priority"]);
+    expect(merged.note?.text).toBe("Note from B");
+    expect(merged.style?.fillColor).toBe("#FEF3C7FF");
+  });
+
+  it("merges concurrent sheet entity additions and sheet property edits without data loss", () => {
+    const initial = getTemplate("blank-organic").create();
+    const peerA = new LoroSyncAdapter(initial, 1n);
+    const peerB = LoroSyncAdapter.fromSnapshot(peerA.exportSnapshot(), 2n);
+    const sheetId = initial.activeSheetId;
+
+    peerA.applyCommand({
+      type: "boundary/upsert",
+      sheetId,
+      boundary: { id: "bd-a", target: { kind: "subtree", topicId: "b1" }, shape: "rounded", title: "Group A", style: { fillColor: "#EFF6FFFF" } },
+    });
+    peerA.applyCommand({ type: "sheet/setLayout", sheetId, structure: "logic" });
+    peerA.applyCommand({
+      type: "sheet/add",
+      sheet: createSheet("sheet-a", "Sheet A", createTopic("root-a", "Root A")),
+    });
+
+    peerB.applyCommand({
+      type: "boundary/upsert",
+      sheetId,
+      boundary: { id: "bd-b", target: { kind: "subtree", topicId: "b2" }, shape: "rounded", title: "Group B", style: { fillColor: "#ECFDF5FF" } },
+    });
+    peerB.applyCommand({
+      type: "relationship/upsert",
+      sheetId,
+      relationship: { id: "rel-b", fromId: "b1", toId: "b2" },
+    });
+    peerB.applyCommand({ type: "sheet/setLayout", sheetId, direction: "leftRight" });
+    peerB.applyCommand({
+      type: "sheet/add",
+      sheet: createSheet("sheet-b", "Sheet B", createTopic("root-b", "Root B")),
+    });
+
+    const deltaA = peerA.exportUpdates();
+    const deltaB = peerB.exportUpdates();
+    peerA.importUpdates(deltaB);
+    peerB.importUpdates(deltaA);
+
+    expect(peerA.getDocument()).toEqual(peerB.getDocument());
+    const doc = peerA.getDocument();
+    expect(validateDocumentInvariants(doc)).toEqual([]);
+    expect(doc.sheets.map((s) => s.id).sort()).toEqual([sheetId, "sheet-a", "sheet-b"].sort());
+    const main = doc.sheets.find((s) => s.id === sheetId)!;
+    expect(main.structure).toBe("logic");
+    expect(main.direction).toBe("leftRight");
+    expect(main.boundaries.map((b) => b.id).sort()).toEqual(["bd-a", "bd-b"]);
+    expect(main.relationships.map((r) => r.id)).toEqual(["rel-b"]);
+  });
+
+  it("coalesces consecutive undo steps with matching coalesceKey within the merge window", () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
+      const initial = getTemplate("blank-organic").create();
+      const adapter = new LoroSyncAdapter(initial, 1n);
+      const sheetId = initial.activeSheetId;
+
+      adapter.applyCommand({ type: "topic/setNote", sheetId, topicId: "b1", text: "H" }, { coalesceKey: "note:b1" });
+      vi.advanceTimersByTime(100);
+      adapter.applyCommand({ type: "topic/setNote", sheetId, topicId: "b1", text: "He" }, { coalesceKey: "note:b1" });
+      vi.advanceTimersByTime(100);
+      adapter.applyCommand({ type: "topic/setNote", sheetId, topicId: "b1", text: "Hello" }, { coalesceKey: "note:b1" });
+
+      // Outside merge window -> separate undo step
+      vi.advanceTimersByTime(700);
+      adapter.applyCommand({ type: "topic/setNote", sheetId, topicId: "b1", text: "Hello world" }, { coalesceKey: "note:b1" });
+
+      // Different coalesceKey within window -> separate undo step
+      vi.advanceTimersByTime(50);
+      adapter.applyCommand({ type: "topic/setNote", sheetId, topicId: "b2", text: "Other" }, { coalesceKey: "note:b2" });
+
+      adapter.undo();
+      expect(adapter.getDocument().sheets[0].rootTopic.children.find((c) => c.id === "b2")?.note).toBeUndefined();
+      expect(adapter.getDocument().sheets[0].rootTopic.children.find((c) => c.id === "b1")?.note?.text).toBe("Hello world");
+
+      adapter.undo();
+      expect(adapter.getDocument().sheets[0].rootTopic.children.find((c) => c.id === "b1")?.note?.text).toBe("Hello");
+
+      // Single undo reverts the entire coalesced burst ("H" -> "He" -> "Hello")
+      adapter.undo();
+      expect(adapter.getDocument().sheets[0].rootTopic.children.find((c) => c.id === "b1")?.note).toBeUndefined();
+      expect(adapter.canUndo()).toBe(false);
+
+      adapter.redo();
+      expect(adapter.getDocument().sheets[0].rootTopic.children.find((c) => c.id === "b1")?.note?.text).toBe("Hello");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("handles topic/reparent with out-of-range indices and same-parent reorders identically to LocalImmerSyncAdapter", () => {
+    const initial = getTemplate("blank-organic").create();
+    const adapter = new LoroSyncAdapter(initial, 1n);
+    const peer = LoroSyncAdapter.fromSnapshot(adapter.exportSnapshot(), 2n);
+    const expected = new LocalImmerSyncAdapter(adapter.getDocument());
+    const sheetId = initial.activeSheetId;
+    const rootId = initial.sheets[0].rootTopic.id;
+
+    const cmds: MindmapCommand[] = [
+      { type: "topic/reparent", sheetId, topicId: "b1", newParentId: rootId, index: 999 },
+      { type: "topic/reparent", sheetId, topicId: "b1", newParentId: rootId, index: -5 },
+      { type: "topic/reparent", sheetId, topicId: "b3", newParentId: "b2", index: 50 },
+    ];
+    for (const cmd of cmds) {
+      adapter.applyCommand(cmd);
+      expected.applyCommand(cmd);
+      expect(adapter.getDocument()).toEqual(expected.getDocument());
+      expect(peer.importUpdates(adapter.exportUpdates(peer.getVersion()))).toBe(true);
+      expect(peer.getDocument()).toEqual(expected.getDocument());
+    }
+  });
+
+  it("remains backward-compatible with legacy sheetsMeta/payload snapshots and guards missing roots", () => {
+    const legacy = new LoroSyncAdapter(undefined, 1n);
+    const doc = legacy.getLoroDoc();
+    const meta = doc.getMap("meta");
+    const tree = doc.getTree("topics");
+    const rootNode = tree.createNode();
+    rootNode.data.set("topicId", "r1");
+    rootNode.data.set("sheetId", "s1");
+    rootNode.data.set("payload", JSON.stringify({ id: "r1", title: createRichText("Legacy Root") }));
+    meta.set("activeSheetId", "s1");
+    meta.set("theme", JSON.stringify(getTemplate("blank-organic").create().theme));
+    meta.set(
+      "sheetsMeta",
+      JSON.stringify([
+        {
+          id: "s1",
+          title: "Legacy Sheet",
+          structure: "mindmap",
+          direction: "both",
+          spacing: "normal",
+          rootTopicId: "r1",
+          floatingTopics: [],
+          boundaries: [],
+          summaries: [],
+          relationships: [],
+        },
+      ]),
+    );
+    doc.commit();
+
+    const loaded = LoroSyncAdapter.fromSnapshot(legacy.exportSnapshot(), 2n);
+    expect(richTextToPlainText(loaded.getDocument().sheets[0].rootTopic.title)).toBe("Legacy Root");
+    loaded.applyCommand({ type: "topic/setTitle", sheetId: "s1", topicId: "r1", title: createRichText("Updated Legacy") });
+    expect(richTextToPlainText(loaded.getDocument().sheets[0].rootTopic.title)).toBe("Updated Legacy");
+    expect(typeof loaded.getLoroDoc().getMap("meta").get("sheetsMeta")).toBe("string");
+
+    // Partial snapshot with sheetMeta but no root tree node must not crash on empty cachedDoc.sheets
+    const partial = new LoroSyncAdapter(undefined, 3n);
+    const pDoc = partial.getLoroDoc();
+    pDoc.getMap("meta").set("activeSheetId", "s-missing");
+    pDoc.getMap("meta").set("sheetOrder", JSON.stringify(["s-missing"]));
+    pDoc.getMap("sheetMeta").set("s-missing:id", "s-missing");
+    pDoc.getMap("sheetMeta").set("s-missing:title", "Orphan Sheet");
+    pDoc.getMap("sheetMeta").set("s-missing:rootTopicId", "missing-root");
+    pDoc.commit();
+    const recovered = LoroSyncAdapter.fromSnapshot(partial.exportSnapshot(), 4n);
+    expect(recovered.getDocument().sheets[0].rootTopic.id).toBe("missing-root");
+  });
 });
