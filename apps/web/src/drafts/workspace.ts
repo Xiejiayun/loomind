@@ -1,4 +1,4 @@
-import { canonicalJson, getTemplate, type MindmapDocument } from "@mindmap/core";
+import { documentDigest, getTemplate, sameDocument, type MindmapDocument } from "@mindmap/core";
 import { getWebMessages } from "../i18n.js";
 import {
   confirmUploadCas,
@@ -133,7 +133,7 @@ export class DraftWorkspace {
   private localTimer?: ReturnType<typeof setTimeout>;
   private cloudTimer?: ReturnType<typeof setTimeout>;
   private remoteRefreshTimer?: ReturnType<typeof setTimeout>;
-  private acceptedRemoteCanonicals = new Set<string>();
+  private acceptedRemoteDigests = new Set<string>();
 
   constructor(
     private owner: string | null,
@@ -363,14 +363,14 @@ export class DraftWorkspace {
     return { ...document, theme: { ...document.theme, paletteId: "workspace" } };
   }
 
-  private recordAcceptedRemote(document: MindmapDocument) {
-    const canon = canonicalJson(document);
-    this.acceptedRemoteCanonicals.delete(canon);
-    this.acceptedRemoteCanonicals.add(canon);
-    while (this.acceptedRemoteCanonicals.size > 20) {
-      const oldest = this.acceptedRemoteCanonicals.values().next().value;
+  private recordAcceptedRemote(document: MindmapDocument, knownDigest?: string) {
+    const digest = knownDigest ?? documentDigest(document);
+    this.acceptedRemoteDigests.delete(digest);
+    this.acceptedRemoteDigests.add(digest);
+    while (this.acceptedRemoteDigests.size > 20) {
+      const oldest = this.acceptedRemoteDigests.values().next().value;
       if (oldest === undefined) break;
-      this.acceptedRemoteCanonicals.delete(oldest);
+      this.acceptedRemoteDigests.delete(oldest);
     }
   }
 
@@ -515,7 +515,7 @@ export class DraftWorkspace {
     this.ackedGen = Math.max(this.ackedGen, sentGen);
     this.confirmedBaseRevision = Math.max(this.confirmedBaseRevision, newRevision);
     this.hasBeenSyncedToCloud = true;
-    this.acceptedRemoteCanonicals.clear();
+    this.acceptedRemoteDigests.clear();
 
     if (this.usesV2() && this.cacheReadable) {
       const confirmResult = await this.confirmUpload(reqOwner, reqId, sentGen, newRevision, docSnapshot);
@@ -561,14 +561,14 @@ export class DraftWorkspace {
     void this.sync();
   }
 
-  private async matchesPublishedCreationDraft(owner: string, id: string, remoteRevision: number, localCanon: string) {
+  private async matchesPublishedCreationDraft(owner: string, id: string, remoteRevision: number, localDigest: string) {
     const source = this.otherDrafts.length === 1 ? this.otherDrafts[0] : undefined;
     if (!this.storage.readRevision || remoteRevision <= 1 || this.localGen !== 1 || source?.baseRevision !== 0 ||
         source.localGen !== 1 || source.document !== this.draft?.document) return false;
     // Older clients left the creation prompt behind. A later AI title/layout change is not proof it was saved.
     try {
       const first = await this.storage.readRevision(owner, id, 1);
-      return first.revision === 1 && canonicalJson(first.document) === localCanon;
+      return first.revision === 1 && documentDigest(first.document) === localDigest;
     } catch (error) {
       if (error instanceof CloudError && error.status === 404) return false;
       throw error;
@@ -629,19 +629,19 @@ export class DraftWorkspace {
           throw new CloudError(409, this.conflictState().detail);
         }
 
-        const remoteCanon = remote.document ? canonicalJson(remote.document) : null;
+        const remoteDigest = remote.document ? documentDigest(remote.document) : null;
         const mergedLive = !useCloud && !!this.storage.mergeLive?.(remote);
-        if (mergedLive && remote.document) this.recordAcceptedRemote(remote.document);
+        if (mergedLive && remote.document) this.recordAcceptedRemote(remote.document, remoteDigest ?? undefined);
 
         let acceptRemote = useCloud || (!this.draft.dirty && remote.revision !== this.draft.revision);
         if (!useCloud && this.draft.dirty && remote.revision !== this.draft.revision) {
-          const localCanon = canonicalJson(this.draft.document);
-          if (remote.document && remoteCanon === localCanon) {
+          const localDigest = documentDigest(this.draft.document);
+          if (remote.document && remoteDigest === localDigest) {
             // Same content as cloud -> reconcile cleanly
             const reconcileGen = this.localGen;
             this.ackedGen = Math.max(this.ackedGen, reconcileGen);
             this.confirmedBaseRevision = Math.max(this.confirmedBaseRevision, remote.revision);
-            this.acceptedRemoteCanonicals.clear();
+            this.acceptedRemoteDigests.clear();
             if (this.usesV2() && this.cacheReadable) {
               const confirmed = await this.confirmUpload(reqOwner, reqId, reconcileGen, remote.revision, remote.document);
               if (this.closed || this.owner !== reqOwner) return;
@@ -656,7 +656,7 @@ export class DraftWorkspace {
               this.draft = { ...this.draft, revision: remote.revision, dirty: false };
               this.needsLocalSave = true;
             }
-          } else if (remote.document && remoteCanon !== null && this.acceptedRemoteCanonicals.has(remoteCanon)) {
+          } else if (remote.document && remoteDigest !== null && this.acceptedRemoteDigests.has(remoteDigest)) {
             // Cloud holds an exact CRDT state already merged into this tab before local edits:
             // safely rebase baseRevision onto remote.revision so the upload proceeds without false 409.
             this.confirmedBaseRevision = Math.max(this.confirmedBaseRevision, remote.revision);
@@ -664,9 +664,9 @@ export class DraftWorkspace {
               ...this.draft,
               revision: Math.max(this.draft.revision, remote.revision),
             };
-            this.acceptedRemoteCanonicals.clear();
+            this.acceptedRemoteDigests.clear();
           } else {
-            const published = remote.document && await this.matchesPublishedCreationDraft(reqOwner, reqId, remote.revision, localCanon);
+            const published = remote.document && await this.matchesPublishedCreationDraft(reqOwner, reqId, remote.revision, localDigest);
             if (this.closed || this.owner !== reqOwner) return;
             if (!published || this.localGen !== beforeGen || this.draft.document !== beforeDoc) {
               throw new CloudError(409, this.conflictState().detail);
@@ -675,8 +675,8 @@ export class DraftWorkspace {
           }
         }
         if (remote.document && acceptRemote) {
-          const currentCanon = canonicalJson(this.draft.document);
-          if (!useCloud && remoteCanon !== currentCanon && remoteCanon !== null && (mergedLive || this.acceptedRemoteCanonicals.has(remoteCanon))) {
+          const currentDigest = documentDigest(this.draft.document);
+          if (!useCloud && remoteDigest !== currentDigest && remoteDigest !== null && (mergedLive || this.acceptedRemoteDigests.has(remoteDigest))) {
             // Cloud is at an earlier CRDT state already superseded locally by newer remote CRDT deltas:
             // advance baseRevision without reverting the live canvas document.
             this.confirmedBaseRevision = Math.max(this.confirmedBaseRevision, remote.revision);
@@ -690,10 +690,10 @@ export class DraftWorkspace {
             this.ackedGen = Math.max(this.ackedGen, acceptGen);
             this.confirmedBaseRevision = Math.max(this.confirmedBaseRevision, remote.revision);
             this.draft = this.withScope({ document: remote.document, revision: remote.revision, dirty: false });
-            if (useCloud || remoteCanon !== currentCanon) {
+            if (useCloud || remoteDigest !== currentDigest) {
               this.show(remote.document);
             }
-            this.acceptedRemoteCanonicals.clear();
+            this.acceptedRemoteDigests.clear();
             if (this.usesV2() && this.cacheReadable) {
               await this.confirmUpload(reqOwner, reqId, acceptGen, remote.revision, remote.document);
               if (this.closed || this.owner !== reqOwner) return;
@@ -744,8 +744,9 @@ export class DraftWorkspace {
             return;
           }
 
-          const remoteCanon = remote.document ? canonicalJson(remote.document) : null;
-          if (remote.document && remoteCanon !== canonicalJson(docSnapshot) && this.storage.mergeLive?.(remote)) {
+          const remoteDigest = remote.document ? documentDigest(remote.document) : null;
+          const localSnapshotDigest = remote.document ? documentDigest(docSnapshot) : null;
+          if (remote.document && remoteDigest !== localSnapshotDigest && this.storage.mergeLive?.(remote)) {
             this.confirmedBaseRevision = Math.max(this.confirmedBaseRevision, remote.revision);
             this.draft = { ...this.draft, revision: this.confirmedBaseRevision, dirty: true };
             this.needsLocalSave = true;
@@ -753,9 +754,9 @@ export class DraftWorkspace {
             if (!this.closed) { this.emitStatus(this.pendingState()); this.scheduleCloud(); }
             return;
           }
-          if (remote.document && remoteCanon === canonicalJson(docSnapshot)) {
+          if (remote.document && remoteDigest === localSnapshotDigest) {
             newRevision = remote.revision;
-          } else if (remote.document && remoteCanon !== null && this.acceptedRemoteCanonicals.has(remoteCanon)) {
+          } else if (remote.document && remoteDigest !== null && this.acceptedRemoteDigests.has(remoteDigest)) {
             this.hasBeenSyncedToCloud = true;
             this.confirmedBaseRevision = Math.max(this.confirmedBaseRevision, remote.revision);
             newRevision = await doWrite(remote.revision);
@@ -831,7 +832,7 @@ export class DraftWorkspace {
       if (this.closed || this.owner !== reqOwner) return;
 
       let newRevision: number;
-      if (remote.document && canonicalJson(remote.document) === canonicalJson(docSnapshot)) {
+      if (remote.document && sameDocument(remote.document, docSnapshot)) {
         newRevision = remote.revision;
       } else {
         newRevision =

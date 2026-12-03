@@ -1,5 +1,7 @@
 import { z } from "zod";
-import type { MindmapDocument, MindmapTopic } from "./document.js";
+import { sha256 } from "@noble/hashes/sha2.js";
+import { bytesToHex } from "@noble/hashes/utils.js";
+import type { InlineAsset, MindmapDocument, MindmapTopic } from "./document.js";
 import { decodeBase64Utf8, isSafeSvgContent, sanitizeSafeHref } from "./svg-safety.js";
 
 const IdRegex = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/;
@@ -280,4 +282,129 @@ function sortKeys(value: unknown): unknown {
     return out;
   }
   return value;
+}
+
+const utf8Encoder = new TextEncoder();
+const assetBase64HashCache = new WeakMap<InlineAsset, { dataBase64: string; hash: string }>();
+const HASH_FLUSH_THRESHOLD = 16_384;
+
+function hashAssetBase64(asset: InlineAsset): string {
+  const cached = assetBase64HashCache.get(asset);
+  if (cached && cached.dataBase64 === asset.dataBase64) return cached.hash;
+  const hasher = sha256.create();
+  const raw = asset.dataBase64;
+  for (let offset = 0; offset < raw.length; offset += HASH_FLUSH_THRESHOLD) {
+    hasher.update(utf8Encoder.encode(raw.slice(offset, offset + HASH_FLUSH_THRESHOLD)));
+  }
+  const hash = bytesToHex(hasher.digest());
+  assetBase64HashCache.set(asset, { dataBase64: raw, hash });
+  return hash;
+}
+
+/**
+ * Compute a deterministic SHA-256 digest of a MindmapDocument without cloning
+ * object trees or concatenating multi-MiB image base64 payloads into a giant JSON string.
+ */
+export function documentDigest(doc: MindmapDocument): string {
+  const hasher = sha256.create();
+  let buffer = "";
+
+  const push = (chunk: string) => {
+    buffer += chunk;
+    if (buffer.length >= HASH_FLUSH_THRESHOLD) {
+      hasher.update(utf8Encoder.encode(buffer));
+      buffer = "";
+    }
+  };
+
+  const writeValue = (value: unknown) => {
+    if (value === null || typeof value !== "object") {
+      push(JSON.stringify(value) ?? "null");
+      return;
+    }
+    if (Array.isArray(value)) {
+      push("[");
+      for (let i = 0; i < value.length; i += 1) {
+        if (i > 0) push(",");
+        const item = value[i];
+        writeValue(item === undefined ? null : item);
+      }
+      push("]");
+      return;
+    }
+    const obj = value as Record<string, unknown>;
+    const keys = Object.keys(obj).sort();
+    push("{");
+    let first = true;
+    for (const k of keys) {
+      const v = obj[k];
+      if (v === undefined) continue;
+      if (!first) push(",");
+      first = false;
+      push(JSON.stringify(k));
+      push(":");
+      writeValue(v);
+    }
+    push("}");
+  };
+
+  const writeAssets = (assets: Record<string, InlineAsset>) => {
+    const ids = Object.keys(assets).sort();
+    push("{");
+    let first = true;
+    for (const id of ids) {
+      const asset = assets[id];
+      if (!asset) continue;
+      if (!first) push(",");
+      first = false;
+      push(JSON.stringify(id));
+      push(":{");
+      const assetObj = asset as unknown as Record<string, unknown>;
+      const keys = Object.keys(assetObj).sort();
+      let firstField = true;
+      for (const k of keys) {
+        const v = assetObj[k];
+        if (v === undefined) continue;
+        if (!firstField) push(",");
+        firstField = false;
+        push(JSON.stringify(k));
+        push(":");
+        if (k === "dataBase64" && typeof v === "string") {
+          push(JSON.stringify(hashAssetBase64(asset)));
+        } else {
+          writeValue(v);
+        }
+      }
+      push("}");
+    }
+    push("}");
+  };
+
+  const docObj = doc as unknown as Record<string, unknown>;
+  const topKeys = Object.keys(docObj).sort();
+  push("{");
+  let firstTop = true;
+  for (const k of topKeys) {
+    const v = docObj[k];
+    if (v === undefined) continue;
+    if (!firstTop) push(",");
+    firstTop = false;
+    push(JSON.stringify(k));
+    push(":");
+    if (k === "assets" && v && typeof v === "object" && !Array.isArray(v)) {
+      writeAssets(v as Record<string, InlineAsset>);
+    } else {
+      writeValue(v);
+    }
+  }
+  push("}");
+
+  if (buffer.length > 0) {
+    hasher.update(utf8Encoder.encode(buffer));
+  }
+  return bytesToHex(hasher.digest());
+}
+
+export function sameDocument(first: MindmapDocument, second: MindmapDocument): boolean {
+  return first === second || documentDigest(first) === documentDigest(second);
 }
