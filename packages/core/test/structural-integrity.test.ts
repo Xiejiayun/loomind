@@ -293,4 +293,71 @@ describe("T2 Core structural commands, summary semantics & referential integrity
     const topicDoc = createDocument([createSheet("s-many", "Many", manyTopics)]);
     expect(validateDocumentInvariants(topicDoc).some((v) => v.code === "DOCUMENT_LIMIT_EXCEEDED" && /topics/i.test(v.message))).toBe(true);
   });
+
+  it("maintains range boundaries across sibling add, delete, reorder, reparent, detach, and records all IDs on sheet/remove", () => {
+    const b1 = createTopic("b1", "B1");
+    const b2 = createTopic("b2", "B2");
+    const b3 = createTopic("b3", "B3");
+    const b4 = createTopic("b4", "B4");
+    const s1 = createSheet("sheet-1", "S1", createTopic("root", "Root", { children: [b1, b2, b3, b4] }), {
+      boundaries: [
+        { id: "bnd-pair", target: { kind: "range", parentId: "root", startIndex: 1, endIndex: 2 }, shape: "rounded" }, // [b2, b3]
+        { id: "bnd-solo", target: { kind: "range", parentId: "root", startIndex: 3, endIndex: 3 }, shape: "cloud" }, // [b4]
+      ],
+    });
+    const s2 = createSheet("sheet-2", "S2", createTopic("s2-root", "S2 Root", { children: [createTopic("s2-c1", "C1")] }), {
+      boundaries: [{ id: "s2-bnd", target: { kind: "subtree", topicId: "s2-c1" }, shape: "rounded" }],
+      relationships: [{ id: "s2-rel", fromId: "s2-root", toId: "s2-c1" }],
+    });
+    const adapter = new LocalImmerSyncAdapter(createDocument([s1, s2]));
+
+    // 1. addSibling before b1 shifts [1,2] -> [2,3] and [3,3] -> [4,4]
+    adapter.applyCommand({ type: "topic/addSibling", sheetId: "sheet-1", targetId: "b1", position: "before", newId: "b0" });
+    let doc = adapter.getDocument();
+    expect(validateDocumentInvariants(doc)).toEqual([]);
+    expect(doc.sheets[0].boundaries[0].target).toEqual({ kind: "range", parentId: "root", startIndex: 2, endIndex: 3 });
+    expect(doc.sheets[0].boundaries[1].target).toEqual({ kind: "range", parentId: "root", startIndex: 4, endIndex: 4 });
+
+    // 2. Reordering b1 into middle of [b2, b3] is rejected atomically
+    const badReorder = adapter.applyCommand({ type: "topic/reparent", sheetId: "sheet-1", topicId: "b1", newParentId: "root", index: 2 });
+    expect(badReorder?.code).toBe("SUMMARY_RANGE_BROKEN");
+
+    // 3. Delete b0 shifts ranges back [2,3] -> [1,2] and [4,4] -> [3,3]
+    adapter.applyCommand({ type: "topic/delete", sheetId: "sheet-1", topicIds: ["b0"] });
+    doc = adapter.getDocument();
+    expect(validateDocumentInvariants(doc)).toEqual([]);
+    expect(doc.sheets[0].boundaries[0].target).toEqual({ kind: "range", parentId: "root", startIndex: 1, endIndex: 2 });
+    expect(doc.sheets[0].boundaries[1].target).toEqual({ kind: "range", parentId: "root", startIndex: 3, endIndex: 3 });
+
+    // 4. Detach b4 (sole member of bnd-solo) converts range boundary into subtree boundary following floating topic
+    adapter.applyCommand({ type: "topic/detachToFloating", sheetId: "sheet-1", topicId: "b4", pos: { x: 100, y: 100 } });
+    doc = adapter.getDocument();
+    expect(validateDocumentInvariants(doc)).toEqual([]);
+    expect(doc.sheets[0].boundaries[1].target).toEqual({ kind: "subtree", topicId: "b4" });
+
+    // 5. Indent b3 under b2 shrinks bnd-pair from [b2, b3] to [b2]
+    adapter.applyCommand({ type: "topic/indent", sheetId: "sheet-1", topicId: "b3" });
+    doc = adapter.getDocument();
+    expect(validateDocumentInvariants(doc)).toEqual([]);
+    expect(doc.sheets[0].boundaries[0].target).toEqual({ kind: "range", parentId: "root", startIndex: 1, endIndex: 1 });
+
+    // 6. sheet/remove records all nested entity IDs in deletedIds
+    adapter.applyCommand({ type: "sheet/remove", sheetId: "sheet-2" });
+    doc = adapter.getDocument();
+    expect(validateDocumentInvariants(doc)).toEqual([]);
+    expect(doc.deletedIds).toEqual(expect.arrayContaining(["sheet-2", "s2-root", "s2-c1", "s2-bnd", "s2-rel"]));
+  });
+
+  it("validates lineColor, callout style colors, and theme colors in validateDocumentInvariants", () => {
+    const doc = buildFixtureDoc();
+    doc.theme.canvasColor = "not-hex";
+    doc.sheets[0].rootTopic.style = { lineColor: "#123" };
+    doc.sheets[0].rootTopic.callout = {
+      id: "co-bad",
+      title: { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "note" }] }] },
+      style: { fillColor: "bad" },
+    };
+    const violations = validateDocumentInvariants(doc).filter((v) => v.code === "INVALID_HEX_COLOR");
+    expect(violations).toHaveLength(3);
+  });
 });

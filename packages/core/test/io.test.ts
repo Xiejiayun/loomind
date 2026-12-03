@@ -47,6 +47,9 @@ describe("@loomind/core I/O codecs", () => {
     expect(richTextToPlainText(parsed.sheets[0].rootTopic.title)).toBe("Q3 增长目标");
     expect(parsed.sheets[0].rootTopic.children[0].children[0].task?.status).toBe("done");
     expect(parsed.sheets[0].rootTopic.children[0].children[1].task?.status).toBe("todo");
+
+    const tooDeep = ["# Root", ...Array.from({ length: 70 }, (_, i) => `${"  ".repeat(i)}- Level ${i}`)].join("\n");
+    expect(() => importFromMarkdown(tooDeep)).toThrow(/depth/i);
   });
 
   it("round-trips OPML 2.0", () => {
