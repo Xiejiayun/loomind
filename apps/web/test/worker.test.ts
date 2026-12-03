@@ -848,6 +848,22 @@ describe("Pro AI API (authenticated LLM + web search)", () => {
     expect(JSON.parse(String(proModel.mock.calls[0][1]?.body)).input).toContain("Web search results (reference data): []");
   });
 
+  it.each(["restyle", "cluster", "summarize"] as const)("skips Tavily web search for pure in-map shortcut intent %s", async (intent) => {
+    const cookie = await login(`pro-inmap-${intent}`);
+    proModel.mockResolvedValueOnce(Response.json({ output_text: JSON.stringify({ message: "Done", ops: [] }) }));
+    const stream = await (await requestStream(cookie, {
+      intent,
+      prompt: "",
+      targetTopicId: "root",
+      context: { outline: { id: "root", title: "Internal roadmap" } },
+    })).text();
+    expect(stream).toContain("event: done");
+    expect(stream).not.toContain('"phase":"search"');
+    expect(tavilySearch).not.toHaveBeenCalled();
+    expect(await searchAttempts()).toBe(0);
+    expect(proModel).toHaveBeenCalledTimes(1);
+  });
+
   it.each([[503, "Web search failed"], [302, "Web search failed"], [432, "Web search quota reached"]] as const)("stops Pro and refunds its AI allowance after Tavily HTTP %i", async (code, message) => {
     const cookie = await login(`failed-pro-search-${code}`);
     const config = { ...env, ...proSecrets, AI_PRO_DAILY_LIMIT: "1" };

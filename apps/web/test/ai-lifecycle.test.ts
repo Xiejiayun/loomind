@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createMapAiChatPersistence } from "../src/drafts/ai-chat.js";
 import { AI_STREAM_LIMITS, createTextBudget, readAiText } from "../worker/ai-lifecycle.js";
 import { runProOpenAiStream, type WorkerAiRequest } from "../worker/ai-providers.js";
 import { readSseFrames } from "../worker/sse.js";
@@ -195,5 +196,55 @@ describe("bounded upstream output", () => {
     await expect(runProOpenAiStream(env, { ...request, tier: "pro", searchResults: [] }, vi.fn(), signal())).rejects.toMatchObject({ code: "INVALID_OUTPUT" });
     expect(upstream.cancel).toHaveBeenCalledTimes(1);
     expect(upstream.body.locked).toBe(false);
+  });
+});
+
+describe("incremental AI chat persistence", () => {
+  afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+
+  it("uploads only newly added or modified messages after loadRemote and prior saveMessages", async () => {
+    const store = new Map<string, string>();
+    vi.stubGlobal("localStorage", {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => { store.set(k, v); },
+      removeItem: (k: string) => { store.delete(k); },
+    });
+    const postedBodies: Array<{ messages: Array<{ id: string; content: string }> }> = [];
+    vi.stubGlobal("fetch", vi.fn(async (_url: string, init?: RequestInit) => {
+      if (!init?.method || init.method === "GET") {
+        return Response.json({ messages: [{ id: "m1", role: "user", content: "First" }] });
+      }
+      postedBodies.push(JSON.parse(String(init.body)));
+      return Response.json({ saved: 1 });
+    }));
+
+    const persistence = createMapAiChatPersistence("owner-1", "11111111-1111-4111-8111-111111111111", false);
+    const loaded = await persistence.loadRemote!();
+    expect(loaded).toHaveLength(1);
+    expect(postedBodies).toHaveLength(0);
+
+    // Saving existing + 1 new message only uploads the new message
+    await persistence.saveMessages([
+      { id: "m1", role: "user", content: "First" },
+      { id: "m2", role: "assistant", content: "Reply" },
+    ]);
+    expect(postedBodies).toHaveLength(1);
+    expect(postedBodies[0].messages.map((m) => m.id)).toEqual(["m2"]);
+
+    // Saving the exact same list again performs zero network requests
+    await persistence.saveMessages([
+      { id: "m1", role: "user", content: "First" },
+      { id: "m2", role: "assistant", content: "Reply" },
+    ]);
+    expect(postedBodies).toHaveLength(1);
+
+    // Saving a new turn only uploads the new messages
+    await persistence.saveMessages([
+      { id: "m1", role: "user", content: "First" },
+      { id: "m2", role: "assistant", content: "Reply" },
+      { id: "m3", role: "user", content: "Follow-up" },
+    ]);
+    expect(postedBodies).toHaveLength(2);
+    expect(postedBodies[1].messages.map((m) => m.id)).toEqual(["m3"]);
   });
 });

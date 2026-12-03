@@ -197,7 +197,7 @@ function extractBalancedJsonObjects(text: string): string[] {
   return candidates;
 }
 
-export function parsePartialJsonLoose(rawText: string): unknown | null {
+export function parsePartialJsonLoose(rawText: string, streaming = false): unknown | null {
   let text = rawText.trim();
   if (!text) return null;
 
@@ -211,13 +211,15 @@ export function parsePartialJsonLoose(rawText: string): unknown | null {
     if (inner.includes("{")) text = inner;
   }
 
-  // First try complete balanced JSON objects (prefer the last valid one to skip any leading/trailing prose)
-  const balanced = extractBalancedJsonObjects(text);
-  for (let i = balanced.length - 1; i >= 0; i--) {
-    try {
-      return JSON.parse(balanced[i]);
-    } catch {
-      // try earlier candidate
+  // Only scan for multiple balanced objects on final parse (skips an extra O(N) pass during streaming ticks).
+  if (!streaming) {
+    const balanced = extractBalancedJsonObjects(text);
+    for (let i = balanced.length - 1; i >= 0; i--) {
+      try {
+        return JSON.parse(balanced[i]);
+      } catch {
+        // try earlier candidate
+      }
     }
   }
 
@@ -227,10 +229,12 @@ export function parsePartialJsonLoose(rawText: string): unknown | null {
   if (startIdx === -1) return null;
   text = text.slice(startIdx);
 
-  try {
-    return JSON.parse(text);
-  } catch {
-    // Best-effort streaming JSON repair
+  if (!streaming) {
+    try {
+      return JSON.parse(text);
+    } catch {
+      // Best-effort streaming JSON repair
+    }
   }
 
   let inString = false;
@@ -287,7 +291,9 @@ async function consumeTextTokenStream(
   let lastPatchJson = "";
   let lastPlanAt = 0;
   let lastPlanJson = "";
+  let planComplete = false;
   let emittedPatches = 0;
+  const isGenerateMap = req.intent === "generate_map";
 
   emit("status", { stage: "streaming" });
 
@@ -298,11 +304,16 @@ async function consumeTextTokenStream(
     lifetime.onText(delta, textBytes);
     accumulated += delta;
 
+    // For non-map intents, stop incremental JSON re-parsing once the top-level plan section has finished.
+    if (!isGenerateMap && planComplete) continue;
+
     const now = Date.now();
-    if (now - lastPlanAt >= 80 || (req.intent === "generate_map" && now - lastPatchAt >= 60)) {
-      const partial = parsePartialJsonLoose(accumulated) as Record<string, unknown> | null;
+    const wantPlan = !planComplete && now - lastPlanAt >= 80;
+    const wantPatch = isGenerateMap && now - lastPatchAt >= 60;
+    if (wantPlan || wantPatch) {
+      const partial = parsePartialJsonLoose(accumulated, true) as Record<string, unknown> | null;
       if (partial && typeof partial === "object") {
-        if (partial.plan && now - lastPlanAt >= 80) {
+        if (partial.plan && wantPlan) {
           const cleanPlan = sanitizeWorkerPlan(partial.plan);
           if (cleanPlan) {
             const planStr = JSON.stringify(cleanPlan);
@@ -312,8 +323,11 @@ async function consumeTextTokenStream(
               emit("plan", cleanPlan);
             }
           }
+          if (partial.root !== undefined || partial.ops !== undefined || partial.message !== undefined || partial.title !== undefined) {
+            planComplete = true;
+          }
         }
-        if (req.intent === "generate_map" && partial.root && now - lastPatchAt >= 60) {
+        if (wantPatch && partial.root) {
           const serialized = JSON.stringify(partial);
           if (serialized !== lastPatchJson) {
             lastPatchJson = serialized;
