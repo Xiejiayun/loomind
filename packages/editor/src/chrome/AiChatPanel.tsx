@@ -46,6 +46,7 @@ interface AiChatPanelProps {
   chatPersistence?: AiChatPersistence;
   readOnly?: boolean;
   embedded?: boolean;
+  onFocusTopic?: (topicId: string) => void;
   onConsumeQueuedRequest?: () => void;
   onMessagesChange?: (messages: AiChatMessage[]) => void;
   onClose: () => void;
@@ -83,6 +84,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
   chatPersistence,
   readOnly = false,
   embedded = false,
+  onFocusTopic,
   onConsumeQueuedRequest,
   onMessagesChange,
   onClose,
@@ -178,6 +180,10 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
   const focusTopic = (topicId: string) => {
     if (!topicMap.has(topicId)) return;
     selectTopics([topicId]);
+    if (onFocusTopic) {
+      onFocusTopic(topicId);
+      return;
+    }
     const node = layout.nodes.get(topicId);
     if (node) {
       const vw = Math.max(320, window.innerWidth - 360);

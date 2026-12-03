@@ -106,6 +106,11 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
   const centeredSheetRef = useRef<string | null>(null);
   const userMovedCameraRef = useRef(false);
   const pinchingRef = useRef(false);
+  const wheelTimerRef = useRef<number | undefined>(undefined);
+
+  useEffect(() => () => {
+    window.clearTimeout(wheelTimerRef.current);
+  }, []);
 
   const doc = useMindmapStore((s) => s.doc);
   const camera = useMindmapStore((s) => s.camera);
@@ -369,9 +374,8 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
         const next = applyWheelGesture(cameraRef.current, event, { x: mx, y: my });
         applyTransformDom(next);
 
-        const el = containerRef.current as unknown as { _wt?: number };
-        window.clearTimeout(el._wt);
-        el._wt = window.setTimeout(() => {
+        window.clearTimeout(wheelTimerRef.current);
+        wheelTimerRef.current = window.setTimeout(() => {
           setInteractingDom(false);
           setCamera(cameraRef.current);
         }, 120);

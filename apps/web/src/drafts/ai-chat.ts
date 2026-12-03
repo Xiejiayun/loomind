@@ -1,3 +1,4 @@
+import { getLocale } from "@mindmap/core/i18n";
 import type { AiChatMessage, AiChatPersistence } from "@mindmap/editor";
 import { OWNER_HEADER } from "./shared.js";
 
@@ -64,6 +65,7 @@ async function postMessagesToCloud(owner: string, mapId: string, messages: AiCha
         headers: {
           "Content-Type": "application/json",
           [OWNER_HEADER]: owner,
+          "X-Loomind-Locale": getLocale(),
         },
         body: JSON.stringify({ messages: batch }),
         signal: AbortSignal.timeout(10_000),
@@ -115,7 +117,7 @@ export function createMapAiChatPersistence(
         const res = await fetch(`/api/mindmaps/${mapId}/ai-chat`, {
           credentials: "same-origin",
           cache: "no-store",
-          headers: { [OWNER_HEADER]: owner },
+          headers: { [OWNER_HEADER]: owner, "X-Loomind-Locale": getLocale() },
           signal: AbortSignal.timeout(10_000),
         });
         if (!res.ok) return null;
@@ -178,7 +180,7 @@ export function createMapAiChatPersistence(
         await fetch(`/api/mindmaps/${mapId}/ai-chat`, {
           method: "DELETE",
           credentials: "same-origin",
-          headers: { [OWNER_HEADER]: owner },
+          headers: { [OWNER_HEADER]: owner, "X-Loomind-Locale": getLocale() },
           signal: AbortSignal.timeout(10_000),
         });
       } catch {

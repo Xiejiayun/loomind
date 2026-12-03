@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { getLocale } from "@mindmap/core/i18n";
 import {
   createHttpAiTransport,
   type AiConfigResponse,
@@ -7,13 +8,19 @@ import {
   type EditorAiRuntime,
 } from "@mindmap/editor";
 
-const sharedTransport = createHttpAiTransport("/api/ai/stream");
+const sharedTransport = createHttpAiTransport("/api/ai/stream", (input, init) =>
+  fetch(input, {
+    ...init,
+    headers: { "X-Loomind-Locale": getLocale(), ...init?.headers },
+  }),
+);
 
 export async function fetchAiConfig(tier: AiTier): Promise<AiConfigResponse | null> {
   try {
     const response = await fetch(`/api/ai/config?tier=${encodeURIComponent(tier)}`, {
       credentials: "same-origin",
       cache: "no-store",
+      headers: { "X-Loomind-Locale": getLocale() },
       signal: AbortSignal.timeout(10_000),
     });
     if (!response.ok) return null;

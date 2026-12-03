@@ -1,4 +1,5 @@
-import { AI_CONTENT_POLICY } from "@mindmap/core/ai-content-policy";
+import { AI_CONTENT_POLICY, summarizePromptTopic } from "@mindmap/core/ai-content-policy";
+export { summarizePromptTopic } from "@mindmap/core/ai-content-policy";
 import type { SearchSource } from "./ai-search.js";
 import { readSseFrames } from "./sse.js";
 import { abortable, AI_STREAM_LIMITS, AiGenerationError, cancelAiBody, createTextBudget, readAiText, withinAiDeadline, type AiGenerationLifetime } from "./ai-lifecycle.js";
@@ -529,41 +530,6 @@ async function delay(ms: number, signal: AbortSignal) {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try { await abortable(new Promise<void>((resolve) => { timer = setTimeout(resolve, ms); }), signal); }
   finally { if (timer !== undefined) clearTimeout(timer); }
-}
-
-export function summarizePromptTopic(prompt: string, fallback: string): string {
-  const raw = prompt.replace(/\s+/g, " ").trim();
-  if (!raw) return fallback;
-  let text = raw.replace(/[?？!！。.,，;；:：\s]+$/u, "").trim();
-  const zhPrefix = /^(?:请问|请|帮我|帮忙|能不能|可以|麻烦你?|我想知道|我想了解|我想问|给我)\s*/u;
-  const zhVerb = /^(?:分析|梳理|总结|归纳|规划|制定|设计|生成|画|创建|制作|做|列出|整理)(?:一下|一份|一个|一张)?(?:关于)?\s*/u;
-  const enPrefix = /^(?:please|can you|could you|would you|help me|i want to|i'd like to|tell me|explain|create|generate|make|draw|build|map|outline|summarize|analyze|break down)\s+/i;
-  const enMapIntro = /^(?:a|an|the)\s+(?:mind\s*map|map|outline)\s+(?:of|about|for|on)\s+/i;
-  const enQuestion = /^(?:how\s+(?:to|do\s+i|can\s+i|should\s+i)|what\s+(?:is|are))\s+/i;
-
-  let stripped = false;
-  for (let i = 0; i < 4; i++) {
-    const before = text;
-    text = text
-      .replace(zhPrefix, "")
-      .replace(zhVerb, "")
-      .replace(/^(?:一份|一个|一张)?(?:关于)?(?:思维导图|脑图|导图)(?:关于|[:：])?\s*/u, "")
-      .replace(enPrefix, "")
-      .replace(enMapIntro, "")
-      .replace(enQuestion, "")
-      .trim();
-    if (text === before) break;
-    stripped = true;
-  }
-  if (stripped) {
-    text = text.replace(/(?:的)?(?:思维导图|脑图|导图)$/u, "").trim();
-  }
-  text = text.replace(/^[“"「『《(（]+|[”"」』》)）]+$/gu, "").trim();
-  if (stripped && /^[a-z]/.test(text) && /^[A-Z]/.test(raw)) {
-    text = text[0].toUpperCase() + text.slice(1);
-  }
-  const candidate = text.length >= 2 ? text : raw;
-  return candidate.length <= 60 ? candidate : `${candidate.slice(0, 59).replace(/[\uD800-\uDBFF]$/u, "").trimEnd()}…`;
 }
 
 export async function runMockAiStream(

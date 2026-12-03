@@ -111,10 +111,8 @@ export const CanvasDock: React.FC<CanvasDockProps> = ({ isDark }) => {
   };
 
   const handleAddRelationship = () => {
-    const fromId = selectedTopicIds[0] ?? sheet.rootTopic.id;
-    const toId =
-      selectedTopicIds[1] ??
-      sheet.rootTopic.children.find((c) => c.id !== fromId)?.id;
+    const fromId = primaryId;
+    const toId = sheet.rootTopic.children.find((c) => c.id !== fromId)?.id;
     if (!toId) return;
     dispatch({
       type: "relationship/upsert",
