@@ -28,6 +28,13 @@ export function selectVisibleEdges(
 
   const visible: LayoutEdge[] = [];
   for (const edge of layout.edges) {
+    if (edge.bounds) {
+      const b = edge.bounds;
+      if (b.x + b.width >= viewMinX && b.x <= viewMaxX && b.y + b.height >= viewMinY && b.y <= viewMaxY) {
+        visible.push(edge);
+      }
+      continue;
+    }
     const from = layout.nodes.get(edge.fromId)?.box;
     const to = layout.nodes.get(edge.toId)?.box;
     if (!from || !to) {

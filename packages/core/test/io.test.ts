@@ -122,4 +122,27 @@ describe("@loomind/core I/O codecs", () => {
     expect(svg).toContain(">E = mc^2</text>");
     expect(svg).toContain('fill="#10B981"');
   });
+
+  it("preserves rich text marks across wrapped lines and wraps overflowing labels onto multiple rows", () => {
+    const wrappedRichTopic = createTopic("wrapped", "placeholder", {
+      customWidth: 110,
+      labels: ["中文标签一", "中文标签二", "中文标签三", "中文标签四", "中文标签五", "中文标签六"],
+    });
+    wrappedRichTopic.title = {
+      type: "doc",
+      content: [{
+        type: "paragraph",
+        content: [
+          { type: "text", text: "Highlighted bold heading ", marks: [{ type: "bold" }] },
+          { type: "text", text: "followed by italic continuation words", marks: [{ type: "italic" }] },
+        ],
+      }],
+    };
+    const svg = serializeToSvg(createDocument([createSheet("s", "Wrap", wrappedRichTopic)]));
+    expect(svg).toContain('font-weight="700"');
+    expect(svg).toContain('font-style="italic"');
+    for (const label of wrappedRichTopic.labels!) {
+      expect(svg).toContain(`>${label}</text>`);
+    }
+  });
 });

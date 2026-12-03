@@ -98,18 +98,20 @@ export const timelineStructurePlugin: StructureLayoutPlugin = {
       `M ${r(spineStartX)} ${r(spineY)} H ${r(lastAnchorX)} ` +
       `M ${r(lastAnchorX - 8)} ${r(spineY - 6)} L ${r(lastAnchorX)} ${r(spineY)} L ${r(lastAnchorX - 8)} ${r(spineY + 6)}`;
     const spineSeed = fnv1aSeed(`tl-spine:${parent.id}`);
+    const spineBounds: LayoutBox = { x: spineStartX, y: spineY - 8, width: lastAnchorX - spineStartX + 4, height: 16 };
     ctx.edges.push({
       id: `spine:${parent.id}`,
       fromId: parent.id,
       toId: parent.children[parent.children.length - 1].id,
       kind: "timeline-spine",
       svgPath: ctx.theme.handdrawn ? buildRoughSvgPath(spinePath, spineSeed, true) : spinePath,
+      bounds: spineBounds,
       color: parentNode.accentColor,
       strokeWidth: 3.5,
       handdrawn: ctx.theme.handdrawn,
       seed: spineSeed,
     });
 
-    return unionBox(bounds, { x: spineStartX, y: spineY - 8, width: lastAnchorX - spineStartX + 4, height: 16 });
+    return unionBox(bounds, spineBounds);
   },
 };
