@@ -334,8 +334,8 @@ describe("collaboration API (signed sessions and local D1)", () => {
     expect((await request("invites/" + viewerInvite.token + "/accept", "POST", carol)).status).toBe(200);
     expect((await (await request("workspaces", "GET", bob)).json())).toMatchObject([{ id: workspace.id, role: "editor" }]);
     expect((await (await request("workspaces", "GET", carol)).json())).toMatchObject([{ id: workspace.id, role: "viewer" }]);
-    const bobMaps = await (await request("mindmaps", "GET", bob, undefined, { [OWNER_HEADER]: "space-editor" })).json() as { id: string; access: string; workspaceId: string }[];
-    expect(bobMaps).toMatchObject([{ id: first, access: "editor", workspaceId: workspace.id }]);
+    const bobMaps = await (await request("mindmaps", "GET", bob, undefined, { [OWNER_HEADER]: "space-editor" })).json() as { id: string; access: string; workspaceId: string; revision: number }[];
+    expect(bobMaps).toMatchObject([{ id: first, access: "editor", workspaceId: workspace.id, revision: 2 }]);
     const carolMaps = await (await request("mindmaps", "GET", carol, undefined, { [OWNER_HEADER]: "space-viewer" })).json() as { id: string; access: string }[];
     expect(carolMaps).toMatchObject([{ id: first, access: "viewer" }]);
     expect(await (await request("mindmaps/" + first, "GET", carol, undefined, { [OWNER_HEADER]: "space-viewer" })).json())

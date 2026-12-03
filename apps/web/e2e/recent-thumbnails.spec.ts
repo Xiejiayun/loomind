@@ -52,10 +52,15 @@ test("Recent revalidates a root-only cache and draws the same active-sheet branc
   await expect(card.locator("img")).not.toHaveCSS("background-color", "rgb(14, 16, 21)");
   expect((await artwork(card)).paths).not.toEqual(preview.paths);
   await page.getByRole("button", { name: "Switch to dark mode" }).click();
-  const unchanged = page.waitForResponse((response) => response.url() === api && response.status() === 304);
+  let snapshotFetchesOnReload = 0;
+  const onRequest = (req: { url: () => string; method: () => string }) => {
+    if (req.url() === api && req.method() === "GET") snapshotFetchesOnReload += 1;
+  };
+  page.on("request", onRequest);
   await page.reload();
-  await unchanged;
-  expect(await artwork(card)).toEqual(preview);
+  await expect(async () => expect(await artwork(card)).toEqual(preview)).toPass({ timeout: 5000 });
+  page.off("request", onRequest);
+  expect(snapshotFetchesOnReload).toBe(0);
   await test.info().attach("recent-thumbnail", { body: await card.screenshot(), contentType: "image/png" });
 
   await card.click();

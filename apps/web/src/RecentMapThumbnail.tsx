@@ -23,8 +23,8 @@ function localPreview(owner: string, id: string, state: LoadedMapState): Preview
 }
 
 export function RecentMapThumbnail({ owner, map, appearance }: { owner: string; map: MindmapSummary; appearance: UiTheme }) {
-  const { id, updatedAt, localOnly, access, workspaceId } = map;
-  const scope = JSON.stringify([owner, id, updatedAt, localOnly, access, workspaceId]);
+  const { id, revision, updatedAt, localOnly, access, workspaceId } = map;
+  const scope = JSON.stringify([owner, id, revision, updatedAt, localOnly, access, workspaceId]);
   const [state, setState] = useState<{ scope: string; preview: PreviewDocument | null }>();
   const preview = state?.scope === scope ? state.preview : undefined;
 
@@ -42,7 +42,12 @@ export function RecentMapThumbnail({ owner, map, appearance }: { owner: string; 
         return;
       }
       const cached = local?.draft.dirty ? null : local;
-      if (access === "owner" && cached) show(cached);
+      if (access === "owner" && cached) {
+        show(cached);
+        if (typeof revision === "number" && revision > 0 && cached.draft.revision === revision) {
+          return;
+        }
+      }
       try {
         const remote = await readViewSnapshot(id, { owner }, cached?.draft.revision ?? 0, signal);
         if (signal.aborted) return;
@@ -56,7 +61,7 @@ export function RecentMapThumbnail({ owner, map, appearance }: { owner: string; 
       }
     })();
     return () => controller.abort();
-  }, [owner, id, updatedAt, localOnly, access, workspaceId, scope]);
+  }, [owner, id, revision, updatedAt, localOnly, access, workspaceId, scope]);
 
   return <MapThumbnail doc={preview === undefined ? undefined : preview?.draft.document ?? null}
     cacheKey={preview?.cacheKey} appearance={appearance} />;

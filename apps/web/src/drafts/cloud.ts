@@ -29,6 +29,7 @@ async function request(owner: string, id?: string, init?: RequestInit): Promise<
 export async function listCloud(owner: string): Promise<MindmapSummary[]> {
   const data = await request(owner);
   if (!Array.isArray(data) || !data.every((item) => item && MAP_ID.test(item.id) && typeof item.title === "string" && typeof item.updatedAt === "string" &&
+      (item.revision === undefined || (typeof item.revision === "number" && Number.isSafeInteger(item.revision) && item.revision >= 1)) &&
       (item.workspaceId === null || (typeof item.workspaceId === "string" && MAP_ID.test(item.workspaceId))) &&
       ["owner", "editor", "viewer"].includes(item.access))) {
     throw new CloudError(502, getWebMessages().errors.cloudListInvalid);
