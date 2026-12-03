@@ -1,9 +1,15 @@
 import { getLocale } from "@mindmap/core/i18n";
-import type { PeerPresence } from "@mindmap/core";
+import type { MindmapDocument, PeerPresence } from "@mindmap/core";
 import type { LoroSyncAdapter } from "@mindmap/core/loro";
-import { OWNER_HEADER, ROOM_HEADER } from "./shared.js";
+import { DRAFT_LIMIT, OWNER_HEADER, ROOM_HEADER } from "./shared.js";
 import { bytesToBase64 } from "../base64.js";
 export { bytesToBase64 } from "../base64.js";
+
+function exceedsDraftLimit(doc: MindmapDocument): boolean {
+  const body = JSON.stringify(doc);
+  if (body.length * 3 <= DRAFT_LIMIT) return false;
+  return new Blob([body]).size > DRAFT_LIMIT;
+}
 
 const PEER_COLORS = [
   "#3B82F6FF",
@@ -104,6 +110,7 @@ export class CollabSession {
     const publish = () => {
       if (this.applyingRemote) return;
       if (this.readOnly) return;
+      if (exceedsDraftLimit(this.adapter.getDocument())) return;
       const fromVersion = this.lastSentVersion;
       const delta = this.adapter.exportUpdates(fromVersion);
       this.lastSentVersion = this.adapter.getVersion();

@@ -168,10 +168,9 @@ test("continues a generated map after a manual edit and answers questions withou
   await expect(chat.getByText("No tasks yet.", { exact: true })).toBeVisible();
   const undoChanges = chat.getByRole("button", { name: "Undo", exact: true });
   await expect(undoChanges).toHaveCount(2);
-  // LoroSyncAdapter records each op (setTitle + addChildren) as its own undo step.
+  // LoroSyncAdapter coalesces the AI command batch (setTitle + addChildren) into a single undo step.
   await undoChanges.last().click();
   await expect(topic("Interview")).toHaveCount(0);
-  await undoChanges.last().click();
   await expect(topic("Research")).toHaveAttribute("data-topic-id", branchId!);
   await expect(topic("Owner revision")).toHaveAttribute("data-topic-id", siblingId!);
 });
