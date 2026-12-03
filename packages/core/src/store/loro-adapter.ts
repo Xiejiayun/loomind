@@ -11,10 +11,15 @@ import {
   type MindmapTopic,
 } from "../model/document.js";
 import type { MindmapCommand } from "./commands.js";
-import { applyMindmapCommand, type CommandRejection } from "./reducer.js";
+import { applyMindmapCommand, findTopicLocation, type CommandRejection } from "./reducer.js";
 import type { PeerPresence, SyncAdapter } from "./sync-adapter.js";
 
 export type { PeerPresence };
+
+const FIELD_PREFIX = "f:";
+const COALESCE_WINDOW_MS = 600;
+const LORO_COALESCE_MERGE_MS = 3_600_000;
+type EntityKind = "float" | "boundary" | "summary" | "rel";
 
 interface SheetMeta {
   id: string;
@@ -29,6 +34,14 @@ interface SheetMeta {
   boundaries: MindmapBoundary[];
   summaries: MindmapSummary[];
   relationships: MindmapRelationship[];
+}
+
+function fallbackRootTopic(rootTopicId: string): MindmapTopic {
+  return {
+    id: rootTopicId,
+    title: { type: "doc", content: [{ type: "paragraph" }] },
+    children: [],
+  };
 }
 
 function sameOwnFields(a: MindmapTopic, b: MindmapTopic): boolean {
@@ -80,6 +93,8 @@ export class LoroSyncAdapter implements SyncAdapter {
   private listeners = new Set<(doc: MindmapDocument, dirtyTopicIds: ReadonlySet<string>) => void>();
   private presences = new Map<string, PeerPresence>();
   private presenceListeners = new Set<(peers: PeerPresence[]) => void>();
+  private lastCoalesceKey?: string;
+  private lastCoalesceAt = 0;
 
   constructor(initialDoc?: MindmapDocument, peerId?: number | bigint) {
     this.loro = new LoroDoc();
@@ -134,6 +149,7 @@ export class LoroSyncAdapter implements SyncAdapter {
   importUpdates(bytes: Uint8Array): boolean {
     const result = this.loro.import(bytes);
     if (result.success.size) {
+      this.resetCoalesce();
       this.rebuildIndexFromTree();
       this.cachedDoc = this.readDocumentFromLoro();
       this.notify(new Set());
@@ -142,6 +158,7 @@ export class LoroSyncAdapter implements SyncAdapter {
   }
 
   replaceDocument(doc: MindmapDocument): void {
+    this.resetCoalesce();
     this.writeDocumentToLoro(doc);
     this.loro.commit();
     this.undoManager.clear();
@@ -150,6 +167,7 @@ export class LoroSyncAdapter implements SyncAdapter {
   }
 
   reconcileDraft(doc: MindmapDocument): void {
+    this.resetCoalesce();
     this.reconcileTree(doc);
     this.writeMetaToLoro(doc);
     this.loro.commit();
@@ -158,19 +176,28 @@ export class LoroSyncAdapter implements SyncAdapter {
     this.notify(new Set());
   }
 
+  private resetCoalesce(): void {
+    this.lastCoalesceKey = undefined;
+    this.lastCoalesceAt = 0;
+  }
+
+  private isLegacySheets(): boolean {
+    return typeof this.loro.getMap("meta").get("sheetsMeta") === "string";
+  }
+
+  private isLegacyTheme(): boolean {
+    return typeof this.loro.getMap("meta").get("theme") === "string";
+  }
+
   private reconcileTree(doc: MindmapDocument): void {
     const retained = new Set<TreeID>();
     const visit = (sheetId: string, topic: MindmapTopic, index: number, parent?: TreeID) => {
       const previous = this.topicIdToTreeId.get(topic.id);
       const node = (previous && this.tree.getNodeByID(previous)) || this.tree.createNode(parent, index);
       if (node.parent()?.id !== parent || node.index() !== index) this.tree.move(node.id, parent, index);
-      const { children, ...fields } = topic;
-      const payload = JSON.stringify(fields);
-      if (node.data.get("topicId") !== topic.id) node.data.set("topicId", topic.id);
-      if (node.data.get("sheetId") !== sheetId) node.data.set("sheetId", sheetId);
-      if (node.data.get("payload") !== payload) node.data.set("payload", payload);
+      this.syncNodeFields(node, sheetId, topic);
       retained.add(node.id);
-      children.forEach((child, position) => visit(sheetId, child, position, node.id));
+      topic.children.forEach((child, position) => visit(sheetId, child, position, node.id));
     };
     doc.sheets.forEach((sheet, index) => visit(sheet.id, sheet.rootTopic, index));
     for (const node of this.tree.getNodes()) {
@@ -178,7 +205,7 @@ export class LoroSyncAdapter implements SyncAdapter {
     }
   }
 
-  applyCommand(cmd: MindmapCommand, _options?: { coalesceKey?: string }): CommandRejection | undefined {
+  applyCommand(cmd: MindmapCommand, options?: { coalesceKey?: string }): CommandRejection | undefined {
     const prevDoc = this.cachedDoc;
     const { nextDoc, patches, dirtyTopicIds, rejected } = applyMindmapCommand(prevDoc, cmd);
     if (rejected) return rejected;
@@ -192,7 +219,22 @@ export class LoroSyncAdapter implements SyncAdapter {
       patches[0].path.at(-1) === "title" &&
       this.syncTreeTitle(cmd.topicId, cmd.title);
     if (!syncedTreeTitle) this.syncCommandToLoro(cmd, prevDoc, nextDoc);
-    this.loro.commit();
+
+    const now = Date.now();
+    const coalesceKey = options?.coalesceKey;
+    const shouldMerge =
+      Boolean(coalesceKey) &&
+      this.lastCoalesceKey === coalesceKey &&
+      now - this.lastCoalesceAt < COALESCE_WINDOW_MS;
+    this.undoManager.setMergeInterval(shouldMerge ? LORO_COALESCE_MERGE_MS : 0);
+    try {
+      this.loro.commit();
+    } finally {
+      this.undoManager.setMergeInterval(0);
+    }
+    this.lastCoalesceKey = coalesceKey;
+    this.lastCoalesceAt = coalesceKey ? now : 0;
+
     this.cachedDoc = nextDoc;
     this.notify(dirtyTopicIds);
     return undefined;
@@ -200,6 +242,7 @@ export class LoroSyncAdapter implements SyncAdapter {
 
   undo(): void {
     if (!this.undoManager.canUndo()) return;
+    this.resetCoalesce();
     this.undoManager.undo();
     this.rebuildIndexFromTree();
     this.cachedDoc = this.readDocumentFromLoro();
@@ -208,6 +251,7 @@ export class LoroSyncAdapter implements SyncAdapter {
 
   redo(): void {
     if (!this.undoManager.canRedo()) return;
+    this.resetCoalesce();
     this.undoManager.redo();
     this.rebuildIndexFromTree();
     this.cachedDoc = this.readDocumentFromLoro();
@@ -257,7 +301,11 @@ export class LoroSyncAdapter implements SyncAdapter {
       setChanged("activeSheetId", doc.activeSheetId);
     }
     if (!prevDoc || doc.theme !== prevDoc.theme) {
-      setChanged("theme", JSON.stringify(doc.theme));
+      if (this.isLegacyTheme()) {
+        setChanged("theme", JSON.stringify(doc.theme));
+      } else {
+        this.writeV2Theme(doc.theme, prevDoc?.theme);
+      }
     }
     if (!prevDoc || doc.assets !== prevDoc.assets) {
       if (typeof meta.get("assets") === "string") {
@@ -283,21 +331,175 @@ export class LoroSyncAdapter implements SyncAdapter {
       setChanged("deletedIds", JSON.stringify(doc.deletedIds));
     }
     if (!prevDoc || sheetMetadataChanged(prevDoc, doc)) {
-      const sheetsMeta: SheetMeta[] = doc.sheets.map((s) => ({
-        id: s.id,
-        title: s.title,
-        structure: s.structure,
-        direction: s.direction,
-        spacing: s.spacing,
-        branchOrder: s.branchOrder,
-        theme: s.theme,
-        rootTopicId: s.rootTopic.id,
-        floatingTopics: s.floatingTopics,
-        boundaries: s.boundaries,
-        summaries: s.summaries,
-        relationships: s.relationships,
-      }));
-      setChanged("sheetsMeta", JSON.stringify(sheetsMeta));
+      if (this.isLegacySheets()) {
+        const sheetsMeta: SheetMeta[] = doc.sheets.map((s) => ({
+          id: s.id,
+          title: s.title,
+          structure: s.structure,
+          direction: s.direction,
+          spacing: s.spacing,
+          branchOrder: s.branchOrder,
+          theme: s.theme,
+          rootTopicId: s.rootTopic.id,
+          floatingTopics: s.floatingTopics,
+          boundaries: s.boundaries,
+          summaries: s.summaries,
+          relationships: s.relationships,
+        }));
+        setChanged("sheetsMeta", JSON.stringify(sheetsMeta));
+      } else {
+        this.writeV2Sheets(doc, prevDoc);
+      }
+    }
+  }
+
+  private writeV2Theme(theme: MindmapThemeConfig, prevTheme?: MindmapThemeConfig): void {
+    const themeMap = this.loro.getMap("theme");
+    const nextObj = theme as unknown as Record<string, unknown>;
+    const prevObj = prevTheme as unknown as Record<string, unknown> | undefined;
+    if (!prevObj) {
+      for (const key of Array.from(themeMap.keys())) {
+        if (!Object.hasOwn(nextObj, key) || nextObj[key] === undefined) {
+          themeMap.delete(key);
+        }
+      }
+      for (const [key, value] of Object.entries(nextObj)) {
+        if (value === undefined) continue;
+        const encoded = JSON.stringify(value);
+        if (themeMap.get(key) !== encoded) themeMap.set(key, encoded);
+      }
+      return;
+    }
+    const keys = new Set([...Object.keys(prevObj), ...Object.keys(nextObj)]);
+    for (const key of keys) {
+      if (prevObj[key] === nextObj[key]) continue;
+      if (nextObj[key] === undefined) {
+        if (themeMap.get(key) !== undefined) themeMap.delete(key);
+      } else {
+        const encoded = JSON.stringify(nextObj[key]);
+        if (themeMap.get(key) !== encoded) themeMap.set(key, encoded);
+      }
+    }
+  }
+
+  private writeV2Sheets(doc: MindmapDocument, prevDoc?: MindmapDocument): void {
+    const meta = this.loro.getMap("meta");
+    const sheetMeta = this.loro.getMap("sheetMeta");
+    const sheetEntities = this.loro.getMap("sheetEntities");
+
+    const nextIds = doc.sheets.map((s) => s.id);
+    const nextIdSet = new Set(nextIds);
+    const orderChanged =
+      !prevDoc ||
+      prevDoc.sheets.length !== doc.sheets.length ||
+      doc.sheets.some((s, i) => prevDoc.sheets[i]?.id !== s.id);
+    if (orderChanged) {
+      const encodedOrder = JSON.stringify(nextIds);
+      if (meta.get("sheetOrder") !== encodedOrder) meta.set("sheetOrder", encodedOrder);
+    }
+
+    const deleteSheetKeys = (encodedSheetPrefix: string) => {
+      for (const key of Array.from(sheetMeta.keys())) {
+        if (key.startsWith(encodedSheetPrefix)) sheetMeta.delete(key);
+      }
+      for (const key of Array.from(sheetEntities.keys())) {
+        if (key.startsWith(encodedSheetPrefix)) sheetEntities.delete(key);
+      }
+    };
+
+    if (prevDoc) {
+      for (const prev of prevDoc.sheets) {
+        if (!nextIdSet.has(prev.id)) {
+          deleteSheetKeys(`${encodeURIComponent(prev.id)}:`);
+        }
+      }
+    } else {
+      const validPrefixes = new Set(nextIds.map((id) => encodeURIComponent(id)));
+      for (const key of Array.from(sheetMeta.keys())) {
+        const colon = key.indexOf(":");
+        if (colon > 0 && !validPrefixes.has(key.slice(0, colon))) sheetMeta.delete(key);
+      }
+      for (const key of Array.from(sheetEntities.keys())) {
+        const colon = key.indexOf(":");
+        if (colon > 0 && !validPrefixes.has(key.slice(0, colon))) sheetEntities.delete(key);
+      }
+    }
+
+    const setStr = (key: string, val: string) => {
+      if (sheetMeta.get(key) !== val) sheetMeta.set(key, val);
+    };
+    const setOptJson = (key: string, val: unknown) => {
+      if (val === undefined) {
+        if (sheetMeta.get(key) !== undefined) sheetMeta.delete(key);
+      } else {
+        const encoded = JSON.stringify(val);
+        if (sheetMeta.get(key) !== encoded) sheetMeta.set(key, encoded);
+      }
+    };
+    const syncCollection = <T extends { id: string }>(
+      sheetPrefix: string,
+      kind: EntityKind,
+      nextItems: readonly T[],
+      prevItems: readonly T[] | undefined,
+    ) => {
+      if (prevItems === nextItems) return;
+      const itemPrefix = `${sheetPrefix}:${kind}:`;
+      const nextById = new Map<string, T>();
+      const nextOrder: string[] = [];
+      for (const item of nextItems) {
+        nextById.set(item.id, item);
+        nextOrder.push(item.id);
+      }
+      if (prevItems) {
+        const prevById = new Map(prevItems.map((item) => [item.id, item]));
+        for (const prev of prevItems) {
+          if (!nextById.has(prev.id)) {
+            sheetEntities.delete(`${itemPrefix}${encodeURIComponent(prev.id)}`);
+          }
+        }
+        for (const item of nextItems) {
+          if (prevById.get(item.id) === item) continue;
+          const key = `${itemPrefix}${encodeURIComponent(item.id)}`;
+          const encoded = JSON.stringify(item);
+          if (sheetEntities.get(key) !== encoded) sheetEntities.set(key, encoded);
+        }
+      } else {
+        for (const key of Array.from(sheetEntities.keys())) {
+          if (!key.startsWith(itemPrefix)) continue;
+          const decodedId = decodeURIComponent(key.slice(itemPrefix.length));
+          if (!nextById.has(decodedId)) sheetEntities.delete(key);
+        }
+        for (const item of nextItems) {
+          const key = `${itemPrefix}${encodeURIComponent(item.id)}`;
+          const encoded = JSON.stringify(item);
+          if (sheetEntities.get(key) !== encoded) sheetEntities.set(key, encoded);
+        }
+      }
+      const orderKey = `${sheetPrefix}:${kind}Order`;
+      if (nextOrder.length === 0) {
+        if (sheetMeta.get(orderKey) !== undefined) sheetMeta.delete(orderKey);
+      } else {
+        const encodedOrder = JSON.stringify(nextOrder);
+        if (sheetMeta.get(orderKey) !== encodedOrder) sheetMeta.set(orderKey, encodedOrder);
+      }
+    };
+
+    const prevById = prevDoc ? new Map(prevDoc.sheets.map((s) => [s.id, s])) : undefined;
+    for (const s of doc.sheets) {
+      const prev = prevById?.get(s.id);
+      const prefix = encodeURIComponent(s.id);
+      if (!prev) setStr(`${prefix}:id`, s.id);
+      if (!prev || prev.title !== s.title) setStr(`${prefix}:title`, s.title);
+      if (!prev || prev.structure !== s.structure) setStr(`${prefix}:structure`, s.structure);
+      if (!prev || prev.direction !== s.direction) setStr(`${prefix}:direction`, s.direction);
+      if (!prev || prev.spacing !== s.spacing) setStr(`${prefix}:spacing`, s.spacing);
+      if (!prev || prev.rootTopic.id !== s.rootTopic.id) setStr(`${prefix}:rootTopicId`, s.rootTopic.id);
+      if (!prev || prev.branchOrder !== s.branchOrder) setOptJson(`${prefix}:branchOrder`, s.branchOrder);
+      if (!prev || prev.theme !== s.theme) setOptJson(`${prefix}:theme`, s.theme);
+      syncCollection(prefix, "float", s.floatingTopics, prev?.floatingTopics);
+      syncCollection(prefix, "boundary", s.boundaries, prev?.boundaries);
+      syncCollection(prefix, "summary", s.summaries, prev?.summaries);
+      syncCollection(prefix, "rel", s.relationships, prev?.relationships);
     }
   }
 
@@ -316,18 +518,72 @@ export class LoroSyncAdapter implements SyncAdapter {
     this.tree.delete(tid);
   }
 
-  private setNodePayload(node: LoroTreeNode, sheetId: string, topic: MindmapTopic): void {
-    const { children: _children, ...rest } = topic;
-    node.data.set("topicId", topic.id);
-    node.data.set("sheetId", sheetId);
-    node.data.set("payload", JSON.stringify(rest));
+  private syncNodeFields(
+    node: LoroTreeNode,
+    sheetId: string,
+    topic: MindmapTopic,
+    prevTopic?: MindmapTopic,
+  ): void {
+    if (node.data.get("topicId") !== topic.id) node.data.set("topicId", topic.id);
+    if (node.data.get("sheetId") !== sheetId) node.data.set("sheetId", sheetId);
+    if (this.isLegacySheets() || typeof node.data.get("payload") === "string") {
+      const { children: _children, ...rest } = topic;
+      const nextPayload = JSON.stringify(rest);
+      if (node.data.get("payload") !== nextPayload) {
+        node.data.set("payload", nextPayload);
+      }
+      return;
+    }
+
+    const nextObj = topic as unknown as Record<string, unknown>;
+    if (prevTopic) {
+      const prevObj = prevTopic as unknown as Record<string, unknown>;
+      const keys = new Set([...Object.keys(prevObj), ...Object.keys(nextObj)]);
+      for (const key of keys) {
+        if (key === "children") continue;
+        if (prevObj[key] === nextObj[key]) continue;
+        const fk = FIELD_PREFIX + key;
+        const val = nextObj[key];
+        if (val === undefined) {
+          if (node.data.get(fk) !== undefined) node.data.delete(fk);
+        } else {
+          const encoded = JSON.stringify(val);
+          if (node.data.get(fk) !== encoded) node.data.set(fk, encoded);
+        }
+      }
+      return;
+    }
+
+    const seen = new Set<string>();
+    for (const [key, val] of Object.entries(nextObj)) {
+      if (key === "children" || val === undefined) continue;
+      const fk = FIELD_PREFIX + key;
+      seen.add(fk);
+      const encoded = JSON.stringify(val);
+      if (node.data.get(fk) !== encoded) node.data.set(fk, encoded);
+    }
+    for (const key of Array.from(node.data.keys())) {
+      if (key.startsWith(FIELD_PREFIX) && !seen.has(key)) {
+        node.data.delete(key);
+      }
+    }
   }
 
   private syncTreeTitle(topicId: string, title: MindmapTopic["title"]): boolean {
     const treeId = this.topicIdToTreeId.get(topicId);
     const node = treeId && this.tree.getNodeByID(treeId);
-    const payload = node?.data.get("payload");
-    if (!node || typeof payload !== "string") return false;
+    if (!node) return false;
+
+    if (!this.isLegacySheets() && node.data.get(`${FIELD_PREFIX}id`) !== undefined) {
+      const encoded = JSON.stringify(title);
+      if (node.data.get(`${FIELD_PREFIX}title`) !== encoded) {
+        node.data.set(`${FIELD_PREFIX}title`, encoded);
+      }
+      return true;
+    }
+
+    const payload = node.data.get("payload");
+    if (typeof payload !== "string") return false;
 
     const topic: Omit<MindmapTopic, "children"> = JSON.parse(payload);
     topic.title = title;
@@ -345,7 +601,7 @@ export class LoroSyncAdapter implements SyncAdapter {
 
     const insertSubtree = (sheetId: string, topic: MindmapTopic, parentTreeId?: TreeID) => {
       const node = this.tree.createNode(parentTreeId);
-      this.setNodePayload(node, sheetId, topic);
+      this.syncNodeFields(node, sheetId, topic);
       this.topicIdToTreeId.set(topic.id, node.id);
       for (const c of topic.children) {
         insertSubtree(sheetId, c, node.id);
@@ -388,7 +644,10 @@ export class LoroSyncAdapter implements SyncAdapter {
       const srcTreeId = this.topicIdToTreeId.get(cmd.topicId);
       const dstTreeId = this.topicIdToTreeId.get(cmd.newParentId);
       if (srcTreeId && dstTreeId) {
-        this.tree.move(srcTreeId, dstTreeId, cmd.index);
+        const nextSheet = nextDoc.sheets.find((s) => s.id === cmd.sheetId);
+        const dstLoc = nextSheet ? findTopicLocation(nextSheet, cmd.newParentId) : null;
+        const resolvedIndex = dstLoc ? dstLoc.topic.children.findIndex((c) => c.id === cmd.topicId) : -1;
+        this.tree.move(srcTreeId, dstTreeId, resolvedIndex >= 0 ? resolvedIndex : undefined);
         // Also sync payload changes below: the moved branch snaps to layout and the new parent opens.
       }
     }
@@ -401,7 +660,10 @@ export class LoroSyncAdapter implements SyncAdapter {
     }
 
     // Reconcile only changed sheet subtrees incrementally against LoroTree using Immer structural sharing.
-    const reorderSiblings = cmd.type === "sheet/arrangeRootBranches" || cmd.type === "topic/reorder";
+    const reorderSiblings =
+      cmd.type === "sheet/arrangeRootBranches" ||
+      cmd.type === "topic/reorder" ||
+      cmd.type === "topic/reparent";
     const prevSheetsById = new Map(prevDoc.sheets.map((s) => [s.id, s]));
     for (const sheet of nextDoc.sheets) {
       const prevSheet = prevSheetsById.get(sheet.id);
@@ -415,7 +677,7 @@ export class LoroSyncAdapter implements SyncAdapter {
         let tid = this.topicIdToTreeId.get(topic.id);
         if (!tid) {
           const created = this.tree.createNode(parentTreeId, index);
-          this.setNodePayload(created, sheet.id, topic);
+          this.syncNodeFields(created, sheet.id, topic);
           this.topicIdToTreeId.set(topic.id, created.id);
           tid = created.id;
           topic.children.forEach((c, idx) => syncTopic(c, undefined, tid, idx));
@@ -429,11 +691,7 @@ export class LoroSyncAdapter implements SyncAdapter {
           }
           if (prevTopic === topic) return;
           if (!prevTopic || !sameOwnFields(prevTopic, topic)) {
-            const { children: _c, ...rest } = topic;
-            const nextPayload = JSON.stringify(rest);
-            if (existing.data.get("payload") !== nextPayload) {
-              existing.data.set("payload", nextPayload);
-            }
+            this.syncNodeFields(existing, sheet.id, topic, prevTopic);
           }
         }
         if (prevTopic === topic) return;
@@ -457,12 +715,137 @@ export class LoroSyncAdapter implements SyncAdapter {
     }
   }
 
+  private readNodeTopic(node: LoroTreeNode): MindmapTopic {
+    const children = (node.children() ?? []).map((child) => this.readNodeTopic(child));
+    if (node.data.get(`${FIELD_PREFIX}id`) !== undefined) {
+      const base: Record<string, unknown> = {};
+      for (const [k, v] of node.data.entries()) {
+        if (k.startsWith(FIELD_PREFIX) && typeof v === "string") {
+          base[k.slice(FIELD_PREFIX.length)] = JSON.parse(v);
+        }
+      }
+      if (!base.id) base.id = String(node.data.get("topicId") ?? node.id);
+      if (!base.title) base.title = { type: "doc", content: [{ type: "paragraph" }] };
+      return { ...(base as Omit<MindmapTopic, "children">), children };
+    }
+    const rawPayload = node.data.get("payload");
+    const base: Omit<MindmapTopic, "children"> = rawPayload
+      ? JSON.parse(String(rawPayload))
+      : { id: String(node.data.get("topicId") ?? node.id), title: { type: "doc", content: [{ type: "paragraph" }] } };
+    return { ...base, children };
+  }
+
+  private readV2Sheets(rootsByTopicId: Map<string, LoroTreeNode>): MindmapSheet[] {
+    const meta = this.loro.getMap("meta");
+    const sheetMeta = this.loro.getMap("sheetMeta");
+    const sheetEntities = this.loro.getMap("sheetEntities");
+
+    const existingSheetIds = new Set<string>();
+    for (const [key, val] of sheetMeta.entries()) {
+      if (key.endsWith(":id") && typeof val === "string") {
+        existingSheetIds.add(val);
+      }
+    }
+    if (existingSheetIds.size === 0) return [];
+
+    const rawOrder = meta.get("sheetOrder");
+    const orderedIds: string[] = typeof rawOrder === "string" ? JSON.parse(rawOrder) : [];
+    const seen = new Set<string>();
+    const finalSheetIds: string[] = [];
+    for (const id of orderedIds) {
+      if (existingSheetIds.has(id) && !seen.has(id)) {
+        seen.add(id);
+        finalSheetIds.push(id);
+      }
+    }
+    const extraIds = Array.from(existingSheetIds).filter((id) => !seen.has(id)).sort();
+    finalSheetIds.push(...extraIds);
+
+    const entityBuckets = new Map<string, Map<string, unknown>>();
+    for (const [key, raw] of sheetEntities.entries()) {
+      if (typeof raw !== "string") continue;
+      const firstColon = key.indexOf(":");
+      const secondColon = firstColon > 0 ? key.indexOf(":", firstColon + 1) : -1;
+      if (secondColon <= firstColon) continue;
+      const bucketKey = key.slice(0, secondColon);
+      const itemId = decodeURIComponent(key.slice(secondColon + 1));
+      let bucket = entityBuckets.get(bucketKey);
+      if (!bucket) {
+        bucket = new Map();
+        entityBuckets.set(bucketKey, bucket);
+      }
+      bucket.set(itemId, JSON.parse(raw));
+    }
+
+    const readCollection = <T>(sheetPrefix: string, kind: EntityKind): T[] => {
+      const bucket = entityBuckets.get(`${sheetPrefix}:${kind}`);
+      if (!bucket || bucket.size === 0) return [];
+      const rawKindOrder = sheetMeta.get(`${sheetPrefix}:${kind}Order`);
+      const kindOrder: string[] = typeof rawKindOrder === "string" ? JSON.parse(rawKindOrder) : [];
+      const out: T[] = [];
+      const used = new Set<string>();
+      for (const id of kindOrder) {
+        if (bucket.has(id) && !used.has(id)) {
+          used.add(id);
+          out.push(bucket.get(id) as T);
+        }
+      }
+      if (used.size < bucket.size) {
+        const missing = Array.from(bucket.keys()).filter((id) => !used.has(id)).sort();
+        for (const id of missing) {
+          out.push(bucket.get(id) as T);
+        }
+      }
+      return out;
+    };
+
+    return finalSheetIds.map((id) => {
+      const prefix = encodeURIComponent(id);
+      const rootTopicId = String(sheetMeta.get(`${prefix}:rootTopicId`) ?? "");
+      const rootTreeNode = rootsByTopicId.get(rootTopicId);
+      const rootTopic = rootTreeNode
+        ? this.readNodeTopic(rootTreeNode)
+        : this.cachedDoc.sheets.find((s) => s.id === id)?.rootTopic ??
+          this.cachedDoc.sheets[0]?.rootTopic ??
+          fallbackRootTopic(rootTopicId || `${id}-root`);
+      const rawBranchOrder = sheetMeta.get(`${prefix}:branchOrder`);
+      const rawTheme = sheetMeta.get(`${prefix}:theme`);
+      const sheet: MindmapSheet = {
+        id,
+        title: String(sheetMeta.get(`${prefix}:title`) ?? ""),
+        structure: String(sheetMeta.get(`${prefix}:structure`) ?? "mindmap") as MindmapSheet["structure"],
+        direction: String(sheetMeta.get(`${prefix}:direction`) ?? "both") as MindmapSheet["direction"],
+        spacing: String(sheetMeta.get(`${prefix}:spacing`) ?? "normal") as MindmapSheet["spacing"],
+        rootTopic,
+        floatingTopics: readCollection<MindmapTopic>(prefix, "float"),
+        boundaries: readCollection<MindmapBoundary>(prefix, "boundary"),
+        summaries: readCollection<MindmapSummary>(prefix, "summary"),
+        relationships: readCollection<MindmapRelationship>(prefix, "rel"),
+      };
+      if (typeof rawBranchOrder === "string") {
+        sheet.branchOrder = JSON.parse(rawBranchOrder) as MindmapSheet["branchOrder"];
+      }
+      if (typeof rawTheme === "string") {
+        sheet.theme = JSON.parse(rawTheme) as Partial<MindmapThemeConfig>;
+      }
+      return sheet;
+    });
+  }
+
   private readDocumentFromLoro(): MindmapDocument {
     const meta = this.loro.getMap("meta");
     const activeSheetId = String(meta.get("activeSheetId") ?? this.cachedDoc.activeSheetId);
-    const theme: MindmapThemeConfig = meta.get("theme")
-      ? JSON.parse(String(meta.get("theme")))
-      : DEFAULT_THEME_CONFIG;
+    let theme: MindmapThemeConfig;
+    const legacyTheme = meta.get("theme");
+    if (typeof legacyTheme === "string") {
+      theme = JSON.parse(legacyTheme);
+    } else {
+      const themeObj: Record<string, unknown> = { ...DEFAULT_THEME_CONFIG };
+      for (const [k, v] of this.loro.getMap("theme").entries()) {
+        if (typeof v === "string") themeObj[k] = JSON.parse(v);
+      }
+      theme = themeObj as unknown as MindmapThemeConfig;
+    }
     const legacyAssets = meta.get("assets");
     let assets: Record<string, InlineAsset>;
     if (typeof legacyAssets === "string") {
@@ -489,18 +872,6 @@ export class LoroSyncAdapter implements SyncAdapter {
     const deletedIds: string[] = meta.get("deletedIds")
       ? JSON.parse(String(meta.get("deletedIds")))
       : [];
-    const sheetsMeta: SheetMeta[] = meta.get("sheetsMeta")
-      ? JSON.parse(String(meta.get("sheetsMeta")))
-      : [];
-
-    const readSubtree = (node: LoroTreeNode): MindmapTopic => {
-      const rawPayload = node.data.get("payload");
-      const base: Omit<MindmapTopic, "children"> = rawPayload
-        ? JSON.parse(String(rawPayload))
-        : { id: String(node.data.get("topicId") ?? node.id), title: { type: "doc", content: [{ type: "paragraph" }] } };
-      const children = (node.children() ?? []).map(readSubtree);
-      return { ...base, children };
-    };
 
     const rootsByTopicId = new Map<string, LoroTreeNode>();
     for (const root of this.tree.roots()) {
@@ -508,26 +879,35 @@ export class LoroSyncAdapter implements SyncAdapter {
       if (typeof tid === "string") rootsByTopicId.set(tid, root);
     }
 
-    const sheets: MindmapSheet[] = sheetsMeta.map((sm) => {
-      const rootTreeNode = rootsByTopicId.get(sm.rootTopicId);
-      const rootTopic = rootTreeNode
-        ? readSubtree(rootTreeNode)
-        : this.cachedDoc.sheets.find((s) => s.id === sm.id)?.rootTopic ?? this.cachedDoc.sheets[0].rootTopic;
-      return {
-        id: sm.id,
-        title: sm.title,
-        structure: sm.structure,
-        direction: sm.direction,
-        spacing: sm.spacing,
-        branchOrder: sm.branchOrder,
-        theme: sm.theme,
-        rootTopic,
-        floatingTopics: sm.floatingTopics,
-        boundaries: sm.boundaries,
-        summaries: sm.summaries,
-        relationships: sm.relationships,
-      };
-    });
+    let sheets: MindmapSheet[];
+    const legacySheetsMeta = meta.get("sheetsMeta");
+    if (typeof legacySheetsMeta === "string") {
+      const sheetsMeta: SheetMeta[] = JSON.parse(legacySheetsMeta);
+      sheets = sheetsMeta.map((sm) => {
+        const rootTreeNode = rootsByTopicId.get(sm.rootTopicId);
+        const rootTopic = rootTreeNode
+          ? this.readNodeTopic(rootTreeNode)
+          : this.cachedDoc.sheets.find((s) => s.id === sm.id)?.rootTopic ??
+            this.cachedDoc.sheets[0]?.rootTopic ??
+            fallbackRootTopic(sm.rootTopicId);
+        return {
+          id: sm.id,
+          title: sm.title,
+          structure: sm.structure,
+          direction: sm.direction,
+          spacing: sm.spacing,
+          branchOrder: sm.branchOrder,
+          theme: sm.theme,
+          rootTopic,
+          floatingTopics: sm.floatingTopics,
+          boundaries: sm.boundaries,
+          summaries: sm.summaries,
+          relationships: sm.relationships,
+        };
+      });
+    } else {
+      sheets = this.readV2Sheets(rootsByTopicId);
+    }
 
     return {
       format: "mindmap-document",
