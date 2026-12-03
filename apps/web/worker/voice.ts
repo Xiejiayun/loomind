@@ -8,22 +8,42 @@ const APP_DAILY_LIMIT = 30;
 async function readRecording(request: Request) {
   if (request.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase() !== "audio/wav") throw new HttpError(415, "format");
   const declared = request.headers.get("Content-Length");
-  const capacity = declared === null ? VOICE_MAX_BYTES : Number(declared);
-  if (!Number.isSafeInteger(capacity) || capacity < 0) throw new HttpError(400, "recording");
-  if (capacity > VOICE_MAX_BYTES) throw new HttpError(413, "size");
   const reader = request.body?.getReader();
   if (!reader) throw new HttpError(400, "recording");
-  const buffer = new Uint8Array(capacity);
-  let length = 0;
-  for (;;) {
-    const chunk = await reader.read();
-    if (chunk.done) break;
-    if (length + chunk.value.byteLength > capacity) { await reader.cancel(); throw new HttpError(413, "size"); }
-    buffer.set(chunk.value, length);
-    length += chunk.value.byteLength;
+
+  let bytes: Uint8Array;
+  if (declared !== null) {
+    const capacity = Number(declared);
+    if (!Number.isSafeInteger(capacity) || capacity < 0) throw new HttpError(400, "recording");
+    if (capacity > VOICE_MAX_BYTES) throw new HttpError(413, "size");
+    const buffer = new Uint8Array(capacity);
+    let length = 0;
+    for (;;) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      if (length + chunk.value.byteLength > capacity) { await reader.cancel(); throw new HttpError(413, "size"); }
+      buffer.set(chunk.value, length);
+      length += chunk.value.byteLength;
+    }
+    if (length !== capacity) throw new HttpError(400, "recording");
+    bytes = buffer;
+  } else {
+    const chunks: Uint8Array[] = [];
+    let length = 0;
+    for (;;) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      if (length + chunk.value.byteLength > VOICE_MAX_BYTES) { await reader.cancel(); throw new HttpError(413, "size"); }
+      chunks.push(chunk.value);
+      length += chunk.value.byteLength;
+    }
+    bytes = new Uint8Array(length);
+    let offset = 0;
+    for (const chunk of chunks) {
+      bytes.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
   }
-  if (declared !== null && length !== capacity) throw new HttpError(400, "recording");
-  const bytes = buffer.subarray(0, length);
   if (!isVoiceWav(bytes)) throw new HttpError(400, "recording");
   return bytes;
 }

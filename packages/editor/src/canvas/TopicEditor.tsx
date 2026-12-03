@@ -14,7 +14,7 @@ import {
   richTextDocToTipTapJson,
 } from "./rich-text-tiptap.js";
 
-interface TopicEditorProps {
+export interface TopicEditorProps {
   initialDoc: RichTextDoc;
   initialChar?: string;
   fontSize: number;

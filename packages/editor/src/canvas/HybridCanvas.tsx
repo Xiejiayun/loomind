@@ -36,6 +36,7 @@ import { processImageFileForTopic } from "./image-utils.js";
 import { NodeLayer } from "./NodeLayer.js";
 import { applyRelationshipControlPreview, type RelationshipControlPreview } from "./relationship-preview.js";
 import { SvgLayer } from "./SvgLayer.js";
+import { preloadTopicEditor } from "./TopicCard.js";
 import {
   applyWheelGesture,
   computeFitCameraForBounds,
@@ -111,6 +112,10 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
   useEffect(() => () => {
     window.clearTimeout(wheelTimerRef.current);
   }, []);
+
+  useEffect(() => {
+    if (!readOnly) void preloadTopicEditor();
+  }, [readOnly]);
 
   const doc = useMindmapStore((s) => s.doc);
   const camera = useMindmapStore((s) => s.camera);
