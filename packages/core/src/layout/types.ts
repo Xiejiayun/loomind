@@ -69,6 +69,7 @@ export interface LayoutEdge {
   kind: "tapered" | "bezier" | "elbow" | "fold" | "brace" | "fishbone-rib" | "timeline-spine" | "table-cell";
   svgPath: string;
   fillPath?: string;
+  bounds?: LayoutBox;
   color: string;
   strokeWidth: number;
   handdrawn: boolean;

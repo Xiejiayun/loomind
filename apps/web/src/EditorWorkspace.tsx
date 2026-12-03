@@ -185,8 +185,11 @@ function EditableEditor({ map, owner, session, changeSession, theme, initialAiPr
     const link = document.createElement("a");
     link.href = url;
     link.download = filename;
-    link.click();
-    URL.revokeObjectURL(url);
+    try {
+      link.click();
+    } finally {
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
   }, []);
 
   if (!initial || !editorAdapter) return <div className="lm-loading">{t.common.openingMap}</div>;

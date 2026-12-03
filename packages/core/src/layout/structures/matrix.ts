@@ -60,12 +60,15 @@ export const matrixStructurePlugin: StructureLayoutPlugin = {
     const connectorPath =
       `M ${r(rootCenterX)} ${r(stemTop)} V ${r(railY)} ` +
       (cols > 1 ? `M ${r(railLeft)} ${r(railY)} H ${r(railRight)}` : "");
+    const stemMinX = cols > 1 ? Math.min(rootCenterX, railLeft) : rootCenterX - 2;
+    const stemMaxX = cols > 1 ? Math.max(rootCenterX, railRight) : rootCenterX + 2;
     ctx.edges.push({
       id: `matrix-stem:${parent.id}`,
       fromId: parent.id,
       toId: parent.children[0].id,
       kind: "elbow",
       svgPath: connectorPath,
+      bounds: { x: stemMinX, y: Math.min(stemTop, railY), width: Math.max(4, stemMaxX - stemMinX), height: Math.max(4, Math.abs(railY - stemTop)) },
       color: parentNode.accentColor,
       strokeWidth: 1.6,
       handdrawn: false,
@@ -107,6 +110,7 @@ export const matrixStructurePlugin: StructureLayoutPlugin = {
           toId: cell.topic.id,
           kind: "table-cell",
           svgPath: cellPath,
+          bounds: { x, y, width: cw, height: rowH },
           color: headerNode.accentColor,
           strokeWidth: 1.5,
           handdrawn: false,

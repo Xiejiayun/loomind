@@ -1,8 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MindmapDocument, MindmapLayoutResult } from "@loomind/core";
-import { downloadBlob, exportToPngFile, PngExportLimitError } from "../src/canvas/export-raster.js";
+import { downloadBlob, exportToPngFile, exportToVectorPdf, PngExportLimitError } from "../src/canvas/export-raster.js";
 
-vi.mock("@loomind/core", () => ({ serializeToSvg: () => '<svg width="120" height="80" />' }));
+const serializeToSvgMock = vi.fn((..._args: unknown[]) => '<svg width="120" height="80" />');
+vi.mock("@loomind/core", () => ({ serializeToSvg: (...args: unknown[]) => serializeToSvgMock(...args) }));
+vi.mock("jspdf", () => ({
+  jsPDF: class {
+    save = vi.fn();
+  },
+}));
+vi.mock("svg2pdf.js", () => ({ svg2pdf: vi.fn(async () => {}) }));
+vi.mock("../src/canvas/pdf-fonts.js", () => ({ preparePdfFonts: vi.fn(async () => {}) }));
 
 describe("PNG failure cleanup", () => {
   const doc = {} as MindmapDocument;
@@ -78,5 +86,15 @@ describe("PNG failure cleanup", () => {
     await expect(exportToPngFile(doc, layout, { scale: 1 })).resolves.toBeUndefined();
     expect(click).toHaveBeenCalledTimes(1);
     vi.runAllTimers();
+  });
+
+  it("embeds inline images when serializing SVG for vector PDF export", async () => {
+    serializeToSvgMock.mockClear();
+    await exportToVectorPdf(doc, layout, "with-images.pdf");
+    expect(serializeToSvgMock).toHaveBeenCalledWith(doc, {
+      layout,
+      transparentBg: false,
+      embedImages: true,
+    });
   });
 });

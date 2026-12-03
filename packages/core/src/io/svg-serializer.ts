@@ -31,31 +31,71 @@ function richTextHasMarks(topic: MindmapTopic): boolean {
   return topic.title.content.some((p) => p.content?.some((run) => Boolean(run.marks?.length)));
 }
 
+function formatRunAttrs(marks: NonNullable<NonNullable<MindmapTopic["title"]["content"][number]["content"]>[number]["marks"]>): string[] {
+  const attrs: string[] = [];
+  for (const m of marks) {
+    if (m.type === "bold") attrs.push('font-weight="700"');
+    else if (m.type === "italic") attrs.push('font-style="italic"');
+    else if (m.type === "strike") attrs.push('text-decoration="line-through"');
+    else if (m.type === "code") attrs.push('font-family="monospace"');
+    else if (m.type === "textStyle" && m.attrs?.color) attrs.push(`fill="${hex8ToCss(m.attrs.color)}"`);
+  }
+  return attrs;
+}
+
 function richTextBlock(
   topic: MindmapTopic,
+  measurer: TextMeasurer,
+  measureOpts: { fontSize: number; fontWeight: number; fontFamily?: string; maxWidth: number },
   x: number,
   y: number,
-  fontSize: number,
   attributes: string,
 ): string {
-  const lineHeight = Math.round(fontSize * 1.42);
-  const paragraphs = topic.title.content.map((p, pIdx) => {
-    const runs = (p.content ?? []).map((run) => {
-      const attrs: string[] = [];
-      for (const m of run.marks ?? []) {
-        if (m.type === "bold") attrs.push('font-weight="700"');
-        else if (m.type === "italic") attrs.push('font-style="italic"');
-        else if (m.type === "strike") attrs.push('text-decoration="line-through"');
-        else if (m.type === "code") attrs.push('font-family="monospace"');
-        else if (m.type === "textStyle" && m.attrs?.color) attrs.push(`fill="${hex8ToCss(m.attrs.color)}"`);
+  const lineHeight = Math.round(measureOpts.fontSize * 1.42);
+  const renderedLines: string[] = [];
+
+  for (const p of topic.title.content) {
+    const runs = p.content ?? [];
+    const plain = runs.map((r) => r.text).join("");
+    if (!plain) {
+      renderedLines.push(" ");
+      continue;
+    }
+    const wrapped = measurer.measurePlainText(plain, measureOpts).lines;
+    const segments: Array<{ start: number; end: number; attrs: string[] }> = [];
+    let offset = 0;
+    for (const run of runs) {
+      const attrs = run.marks?.length ? formatRunAttrs(run.marks) : [];
+      segments.push({ start: offset, end: offset + run.text.length, attrs });
+      offset += run.text.length;
+    }
+
+    let cursor = 0;
+    for (const line of wrapped) {
+      if (!line) {
+        renderedLines.push(" ");
+        continue;
       }
-      return attrs.length
-        ? `<tspan ${attrs.join(" ")}>${escapeXml(run.text)}</tspan>`
-        : escapeXml(run.text);
-    });
-    return `<tspan x="${x}" dy="${pIdx ? lineHeight : 0}">${runs.join("") || " "}</tspan>`;
-  });
-  return `<text x="${x}" y="${y + fontSize}" font-size="${fontSize}" ${attributes}>${paragraphs.join("")}</text>`;
+      while (cursor < plain.length && plain[cursor] === " " && !line.startsWith(" ")) cursor += 1;
+      const found = plain.indexOf(line, cursor);
+      const lineStart = found >= 0 ? found : cursor;
+      const lineEnd = lineStart + line.length;
+      cursor = lineEnd;
+
+      const parts: string[] = [];
+      for (const seg of segments) {
+        if (seg.end <= lineStart || seg.start >= lineEnd) continue;
+        const slice = plain.slice(Math.max(seg.start, lineStart), Math.min(seg.end, lineEnd));
+        if (!slice) continue;
+        parts.push(seg.attrs.length ? `<tspan ${seg.attrs.join(" ")}>${escapeXml(slice)}</tspan>` : escapeXml(slice));
+      }
+      renderedLines.push(parts.join("") || escapeXml(line));
+    }
+  }
+
+  return `<text x="${x}" y="${y + measureOpts.fontSize}" font-size="${measureOpts.fontSize}" ${attributes}>` +
+    renderedLines.map((line, idx) => `<tspan x="${x}" dy="${idx ? lineHeight : 0}">${line}</tspan>`).join("") +
+    `</text>`;
 }
 
 function thumbnailImage(doc: MindmapDocument, topic: MindmapTopic, refs: Map<string, string>, svg: string[]) {
@@ -223,12 +263,36 @@ export function serializeToSvg(doc: MindmapDocument, opts?: {
     const sideWidth = (image && image.pos !== "top" ? image.width + 8 : 0) + taskIconWidth;
     const topHeight = image?.pos === "top" ? image.height + 8 : 0;
     const maxWidth = b.width - 2 * node.paddingX;
-    const title = measurer.measureRichText(topic.title, { fontSize: node.fontSize, fontWeight: node.fontWeight,
-      fontFamily: node.fontFamily, maxWidth: isSingleLineTitle(topic) ? Infinity : Math.max(24, maxWidth - sideWidth) });
+    const titleMeasureOpts = {
+      fontSize: node.fontSize,
+      fontWeight: node.fontWeight,
+      fontFamily: node.fontFamily,
+      maxWidth: isSingleLineTitle(topic) ? Infinity : Math.max(24, maxWidth - sideWidth),
+    };
+    const title = measurer.measureRichText(topic.title, titleMeasureOpts);
     const subtitle = topic.subtitle ? measurer.measurePlainText(topic.subtitle, { fontSize: 11, fontWeight: 400, maxWidth }) : null;
     const hasLabels = Boolean(topic.labels?.length && !opts?.thumbnailSize);
     const hasEquation = Boolean(topic.equation?.latex && !opts?.thumbnailSize);
-    const labelsHeight = hasLabels ? 20 : 0;
+    const labelRows: Array<Array<{ label: string; width: number }>> = [];
+    if (hasLabels && topic.labels) {
+      const maxLabelLineW = Math.max(80, b.width - node.paddingX);
+      let currentRow: Array<{ label: string; width: number }> = [];
+      let currentRowW = 0;
+      for (const label of topic.labels) {
+        const measured = measurer.measurePlainText(label, { fontSize: 10, fontWeight: 500, maxWidth: maxLabelLineW });
+        const lw = Math.min(maxLabelLineW, Math.max(24, measured.width + 12));
+        if (currentRow.length > 0 && currentRowW + 4 + lw > maxLabelLineW) {
+          labelRows.push(currentRow);
+          currentRow = [{ label, width: lw }];
+          currentRowW = lw;
+        } else {
+          currentRow.push({ label, width: lw });
+          currentRowW = currentRowW === 0 ? lw : currentRowW + 4 + lw;
+        }
+      }
+      if (currentRow.length > 0) labelRows.push(currentRow);
+    }
+    const labelsHeight = labelRows.length > 0 ? labelRows.length * 16 + (labelRows.length - 1) * 4 + 4 : 0;
     const equationHeight = hasEquation ? 18 : 0;
     const rowHeight = Math.max(title.height, image && image.pos !== "top" ? image.height : 0, hasTaskIcon ? 16 : 0);
     const totalInnerHeight = rowHeight + topHeight + (subtitle ? subtitle.height + 4 : 0) + labelsHeight + equationHeight;
@@ -262,8 +326,8 @@ export function serializeToSvg(doc: MindmapDocument, opts?: {
     const textX = textStartX + (centered ? title.width / 2 : 0);
     const titleAttrs = `text-anchor="${centered ? "middle" : "start"}" font-family="${escapeXml(node.fontFamily ?? "sans-serif")}" font-weight="${node.fontWeight}" fill="${textCss}"`;
     const titleY = top + topHeight + (rowHeight - title.height) / 2;
-    if (richTextHasMarks(topic) && title.lines.length === topic.title.content.length) {
-      lines.push(richTextBlock(topic, textX, titleY, node.fontSize, titleAttrs));
+    if (richTextHasMarks(topic)) {
+      lines.push(richTextBlock(topic, measurer, titleMeasureOpts, textX, titleY, titleAttrs));
     } else {
       lines.push(textBlock(title.lines, textX, titleY, node.fontSize, titleAttrs));
     }
@@ -279,15 +343,17 @@ export function serializeToSvg(doc: MindmapDocument, opts?: {
       lines.push(`<text x="${rowX}" y="${cursorY + 13}" font-family="monospace" font-size="10" fill="${textCss}" fill-opacity="0.85">${escapeXml(eqText)}</text>`);
       cursorY += equationHeight;
     }
-    if (hasLabels && topic.labels) {
-      let lx = rowX;
-      const ly = cursorY + 4;
-      for (const label of topic.labels) {
-        const lw = Math.min(maxWidth, Math.max(24, label.length * 7 + 12));
-        if (lx + lw > b.x + b.width - node.paddingX / 2) break;
-        lines.push(`<rect x="${lx}" y="${ly}" width="${lw}" height="15" rx="4" fill="${hex8ToCss(node.accentColor)}" fill-opacity="0.16" />`);
-        lines.push(`<text x="${lx + lw / 2}" y="${ly + 11}" text-anchor="middle" font-family="sans-serif" font-size="9.5" fill="${textCss}">${escapeXml(label)}</text>`);
-        lx += lw + 4;
+    if (labelRows.length > 0) {
+      const baseX = b.x + node.paddingX / 2;
+      let ly = cursorY + 4;
+      for (const row of labelRows) {
+        let lx = baseX;
+        for (const item of row) {
+          lines.push(`<rect x="${lx}" y="${ly}" width="${item.width}" height="15" rx="4" fill="${hex8ToCss(node.accentColor)}" fill-opacity="0.16" />`);
+          lines.push(`<text x="${lx + item.width / 2}" y="${ly + 11}" text-anchor="middle" font-family="sans-serif" font-size="9.5" fill="${textCss}">${escapeXml(item.label)}</text>`);
+          lx += item.width + 4;
+        }
+        ly += 20;
       }
     }
   }

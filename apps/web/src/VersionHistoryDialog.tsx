@@ -95,8 +95,11 @@ export function VersionHistoryDialog({
     const link = document.createElement("a");
     link.href = url;
     link.download = `loomind-${mapId}-v${snapshot.revision}.json`;
-    link.click();
-    URL.revokeObjectURL(url);
+    try {
+      link.click();
+    } finally {
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
   };
 
   const handleRestore = () => {

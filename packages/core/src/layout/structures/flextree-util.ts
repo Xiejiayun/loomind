@@ -266,6 +266,7 @@ export function layoutHorizontalFlextree(
         toId: kids[0].id,
         kind: "elbow",
         svgPath: handdrawn ? buildRoughSvgPath(stemRaw, stemSeed) : stemRaw,
+        bounds: { x: Math.min(p0.x, xm), y: p0.y - baseStroke, width: Math.max(1, Math.abs(xm - p0.x)), height: baseStroke * 2 },
         color: pNode.depth === 0 && ctx.theme.rainbowBranches ? pNode.accentColor : kids[0].accentColor,
         strokeWidth: baseStroke,
         handdrawn,
@@ -295,14 +296,21 @@ export function layoutHorizontalFlextree(
               ? `M ${rr(xm)} ${rr(prevY)} H ${rr(endX)}`
               : `M ${rr(xm)} ${rr(prevY)} V ${rr(p3.y)} H ${rr(endX)}`;
           const seed = fnv1aSeed(`${pNode.id}->${cNode.id}`);
+          const sw = cNode.underlineDrawnByEdge ? Math.max(1.2, cNode.strokeWidth) : baseStroke;
           ctx.edges.push({
             id: `e:${pNode.id}->${cNode.id}`,
             fromId: pNode.id,
             toId: cNode.id,
             kind: "elbow",
             svgPath: handdrawn ? buildRoughSvgPath(raw, seed) : raw,
+            bounds: {
+              x: Math.min(xm, endX) - sw,
+              y: Math.min(prevY, p3.y) - sw,
+              width: Math.abs(endX - xm) + sw * 2,
+              height: Math.abs(p3.y - prevY) + sw * 2,
+            },
             color: cNode.accentColor,
-            strokeWidth: cNode.underlineDrawnByEdge ? Math.max(1.2, cNode.strokeWidth) : baseStroke,
+            strokeWidth: sw,
             handdrawn,
             seed,
           });

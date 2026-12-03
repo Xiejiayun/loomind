@@ -45,6 +45,7 @@ export const braceStructurePlugin: StructureLayoutPlugin = {
         toId: childNodes[0].id,
         kind: "brace",
         svgPath,
+        bounds: { x: cx - 10, y: y0, width: 20, height: Math.max(1, y1 - y0) },
         color: childNodes[0].accentColor,
         strokeWidth: 2,
         handdrawn: ctx.theme.handdrawn,

@@ -172,23 +172,25 @@ export const fishboneStructurePlugin: StructureLayoutPlugin = {
       `M ${r(tailX)} ${r(spineY)} H ${r(headLeftX - 4)} ` +
       `M ${r(headLeftX - 12)} ${r(spineY - 6)} L ${r(headLeftX - 2)} ${r(spineY)} L ${r(headLeftX - 12)} ${r(spineY + 6)}`;
     const spineSeed = fnv1aSeed(`fish-spine:${parent.id}`);
+    const spineBounds: LayoutBox = {
+      x: tailX - 20,
+      y: spineY - 24,
+      width: headLeftX - tailX + 22,
+      height: 48,
+    };
     ctx.edges.push({
       id: `spine:${parent.id}`,
       fromId: parent.id,
       toId: parent.children[0].id,
       kind: "timeline-spine",
       svgPath: ctx.theme.handdrawn ? buildRoughSvgPath(tailFin, spineSeed) : tailFin,
+      bounds: spineBounds,
       color: parentNode.accentColor,
       strokeWidth: 3.2,
       handdrawn: ctx.theme.handdrawn,
       seed: spineSeed,
     });
 
-    return unionBox(bounds, {
-      x: tailX - 20,
-      y: spineY - 24,
-      width: headLeftX - tailX + 22,
-      height: 48,
-    });
+    return unionBox(bounds, spineBounds);
   },
 };

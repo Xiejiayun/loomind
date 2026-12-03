@@ -98,7 +98,7 @@ export async function exportToVectorPdf(
     import("jspdf"),
     import("svg2pdf.js"),
   ]);
-  const svgStr = serializeToSvg(doc, { layout, transparentBg: false });
+  const svgStr = serializeToSvg(doc, { layout, transparentBg: false, embedImages: true });
   const parser = new DOMParser();
   const svgEl = parser.parseFromString(svgStr, "image/svg+xml").documentElement;
   const width = Number(svgEl.getAttribute("width") ?? 1200);

@@ -24,4 +24,46 @@ describe("selectVisibleEdges", () => {
     expect(visible.length).toBeLessThan(layout.edges.length);
     expect(visible.some((edge) => edge.toId === "leaf-0")).toBe(true);
   });
+
+  it("keeps structural edges (treeTable, fishbone spine, brace) visible when root and first child are offscreen", () => {
+    const branches = Array.from({ length: 24 }, (_, i) =>
+      createTopic(`b-${i}`, `Branch ${i}`, {
+        children: [createTopic(`leaf-${i}`, `Long detailed child topic ${i}`)],
+      }),
+    );
+
+    // 1. TreeTable outer border & gridlines must stay visible when scrolled to the bottom row
+    const ttDoc = createDocument([createSheet("s-tt", "Table", createTopic("root", "Root", { children: branches }), { structure: "treeTable" })]);
+    const ttLayout = new LayoutEngine().compute(ttDoc);
+    const lastLeaf = ttLayout.nodes.get("leaf-23")!;
+    const ttVisible = selectVisibleEdges(
+      ttLayout,
+      { x: -lastLeaf.box.x * 2 + 100, y: -lastLeaf.box.y * 2 + 100, scale: 2 },
+      { width: 320, height: 240 },
+    );
+    expect(ttVisible.some((edge) => edge.id === "tt-outer:root")).toBe(true);
+    expect(ttVisible.some((edge) => edge.id === "tt-grid:root")).toBe(true);
+
+    // 2. Fishbone main spine must stay visible near the far tail even when head & first rib are offscreen
+    const fbDoc = createDocument([createSheet("s-fb", "Fishbone", createTopic("root", "Root", { children: branches.slice(0, 12) }), { structure: "fishbone" })]);
+    const fbLayout = new LayoutEngine().compute(fbDoc);
+    const tailRib = fbLayout.nodes.get("b-11")!;
+    const fbVisible = selectVisibleEdges(
+      fbLayout,
+      { x: -tailRib.box.x * 2 + 100, y: -fbLayout.nodes.get("root")!.box.y * 2 + 100, scale: 2 },
+      { width: 320, height: 240 },
+    );
+    expect(fbVisible.some((edge) => edge.id === "spine:root")).toBe(true);
+
+    // 3. Brace spanning many children stays visible near the bottom child
+    const brDoc = createDocument([createSheet("s-br", "Brace", createTopic("root", "Root", { children: branches }), { structure: "brace" })]);
+    const brLayout = new LayoutEngine().compute(brDoc);
+    const bottomBranch = brLayout.nodes.get("b-23")!;
+    const brVisible = selectVisibleEdges(
+      brLayout,
+      { x: -bottomBranch.box.x * 2 + 100, y: -bottomBranch.box.y * 2 + 100, scale: 2 },
+      { width: 320, height: 240 },
+    );
+    expect(brVisible.some((edge) => edge.id === "brace:root")).toBe(true);
+  });
 });

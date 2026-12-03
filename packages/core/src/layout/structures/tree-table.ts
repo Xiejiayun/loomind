@@ -80,6 +80,7 @@ export const treeTableStructurePlugin: StructureLayoutPlugin = {
       kind: "tapered",
       svgPath: headerBgPath,
       fillPath: headerBgPath,
+      bounds: { x: tableLeft, y: tableTop, width: totalTableW, height: headerH },
       color: mixHexWithAlpha(parentNode.accentColor, ctx.palette.isDark ? 0.16 : 0.06),
       strokeWidth: 0,
       handdrawn: false,
@@ -119,6 +120,7 @@ export const treeTableStructurePlugin: StructureLayoutPlugin = {
           kind: "tapered",
           svgPath: tintPath,
           fillPath: tintPath,
+          bounds: { x: colX, y: rowY, width: cellW, height: allocatedH },
           color: mixHexWithAlpha(node.accentColor, ctx.palette.isDark ? 0.14 : 0.06),
           strokeWidth: 0,
           handdrawn: false,
@@ -132,6 +134,7 @@ export const treeTableStructurePlugin: StructureLayoutPlugin = {
           toId: t.id,
           kind: "table-cell",
           svgPath: barPath,
+          bounds: { x: colX, y: rowY, width: 6, height: allocatedH },
           color: node.accentColor,
           strokeWidth: 3.5,
           handdrawn: false,
@@ -171,6 +174,13 @@ export const treeTableStructurePlugin: StructureLayoutPlugin = {
       cursorY += ch;
     }
 
+    const tableBounds: LayoutBox = {
+      x: tableLeft,
+      y: tableTop,
+      width: totalTableW,
+      height: headerH + bodyH,
+    };
+
     // Emit shared inner hairline gridlines
     ctx.edges.push({
       id: `tt-grid:${parent.id}`,
@@ -178,6 +188,7 @@ export const treeTableStructurePlugin: StructureLayoutPlugin = {
       toId: parent.children[0].id,
       kind: "table-cell",
       svgPath: gridLines.join(" "),
+      bounds: tableBounds,
       color: gridColor,
       strokeWidth: 1,
       handdrawn: false,
@@ -197,17 +208,13 @@ export const treeTableStructurePlugin: StructureLayoutPlugin = {
       toId: parent.children[0].id,
       kind: "table-cell",
       svgPath: outerPath,
+      bounds: tableBounds,
       color: gridColor,
       strokeWidth: 1.5,
       handdrawn: false,
       seed: fnv1aSeed(`tt-outer:${parent.id}`),
     });
 
-    return unionBox(parentNode.box, {
-      x: tableLeft,
-      y: tableTop,
-      width: totalTableW,
-      height: headerH + bodyH,
-    });
+    return unionBox(parentNode.box, tableBounds);
   },
 };
