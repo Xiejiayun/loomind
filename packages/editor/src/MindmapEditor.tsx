@@ -33,9 +33,36 @@ import { ShortcutsHelp } from "./chrome/ShortcutsHelp.js";
 import { TopToolbar } from "./chrome/TopToolbar.js";
 import { MindmapStoreContext, useMindmapStore } from "./context.js";
 import { useEditorI18n } from "./i18n.js";
-import { OutlinerView } from "./outline/OutlinerView.js";
+import type { OutlinerViewProps } from "./outline/OutlinerView.js";
 import { PitchOverlay } from "./pitch/PitchOverlay.js";
 import { createReadOnlyGuardAdapter } from "./readonly-adapter.js";
+
+type OutlinerViewComponent = React.ComponentType<OutlinerViewProps>;
+let cachedOutlinerView: OutlinerViewComponent | null = null;
+let loadingOutlinerView: Promise<OutlinerViewComponent> | null = null;
+
+function loadOutlinerView(): Promise<OutlinerViewComponent> {
+  if (cachedOutlinerView) return Promise.resolve(cachedOutlinerView);
+  loadingOutlinerView ??= import("./outline/OutlinerView.js").then((mod) => {
+    cachedOutlinerView = mod.OutlinerView;
+    return mod.OutlinerView;
+  });
+  return loadingOutlinerView;
+}
+
+const LazyOutlinerView: React.FC<OutlinerViewProps> = (props) => {
+  const [Comp, setComp] = useState<OutlinerViewComponent | null>(() => cachedOutlinerView);
+  useEffect(() => {
+    if (cachedOutlinerView) return;
+    let active = true;
+    void loadOutlinerView().then((loaded) => {
+      if (active) setComp(() => loaded);
+    });
+    return () => { active = false; };
+  }, []);
+  if (!Comp) return null;
+  return <Comp {...props} />;
+};
 
 const compactEditorQuery = "(width < 48rem)";
 const isCompactEditor = () => window.matchMedia(compactEditorQuery).matches;
@@ -332,7 +359,7 @@ const MindmapEditorInner: React.FC<
                 onClose={() => setLeftPanel("none")}
               />
             ) : (
-              <OutlinerView
+              <LazyOutlinerView
                 variant="sidebar"
                 isDark={isDark}
                 readOnly={readOnly}
@@ -387,7 +414,7 @@ const MindmapEditorInner: React.FC<
               {!zenMode && <ShortcutsHelp isDark={isDark} />}
             </>
           ) : (
-            <OutlinerView variant="full" isDark={isDark} readOnly={readOnly} />
+            <LazyOutlinerView variant="full" isDark={isDark} readOnly={readOnly} />
           )}
         </div>
 

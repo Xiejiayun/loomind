@@ -1,4 +1,4 @@
-import { streamObject, type LanguageModelV1 } from "ai";
+import type { LanguageModelV1 } from "ai";
 import {
   createRichText,
   createTopic,
@@ -842,6 +842,7 @@ export async function streamGenerateMindmap(opts: StreamGenerateOptions): Promis
   };
 
   if (model) {
+    const { streamObject } = await import("ai");
     const { partialObjectStream } = streamObject({
       model,
       schema: AiMindmapStreamSchema,

@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { Check, ExternalLink, FileText, Minus, X } from "lucide-react";
 import {
   buildTopicShapePath,
@@ -19,7 +19,37 @@ import { buildTopicAriaLabel } from "./a11y.js";
 import { pickReadableTextColor, sanitizeSafeHref } from "./contrast.js";
 import { EquationView } from "./EquationView.js";
 import { computeHoverOverlayGeometry, computeSelectionOverlay } from "./selection-visual.js";
-import { TopicEditor } from "./TopicEditor.js";
+import type { TopicEditorProps } from "./TopicEditor.js";
+
+type TopicEditorComponent = React.ComponentType<TopicEditorProps>;
+let cachedTopicEditor: TopicEditorComponent | null = null;
+let loadingTopicEditor: Promise<TopicEditorComponent> | null = null;
+
+export function preloadTopicEditor(): Promise<TopicEditorComponent> {
+  if (cachedTopicEditor) return Promise.resolve(cachedTopicEditor);
+  loadingTopicEditor ??= import("./TopicEditor.js").then((mod) => {
+    cachedTopicEditor = mod.TopicEditor;
+    return mod.TopicEditor;
+  });
+  return loadingTopicEditor;
+}
+
+const LazyTopicEditor: React.FC<TopicEditorProps & { fallback: React.ReactNode }> = ({
+  fallback,
+  ...props
+}) => {
+  const [Editor, setEditor] = useState<TopicEditorComponent | null>(() => cachedTopicEditor);
+  useEffect(() => {
+    if (cachedTopicEditor) return;
+    let active = true;
+    void preloadTopicEditor().then((comp) => {
+      if (active) setEditor(() => comp);
+    });
+    return () => { active = false; };
+  }, []);
+  if (!Editor) return <>{fallback}</>;
+  return <Editor {...props} />;
+};
 
 function renderRichText(
   doc: RichTextDoc,
@@ -500,7 +530,7 @@ export const TopicCard: React.FC<TopicCardProps> = React.memo(
               }}
             >
               {editing ? (
-                <TopicEditor
+                <LazyTopicEditor
                   initialDoc={topic.title}
                   initialChar={initialEditChar}
                   fontSize={layoutNode.fontSize}
@@ -508,6 +538,7 @@ export const TopicCard: React.FC<TopicCardProps> = React.memo(
                   textColor={textCss}
                   onCommit={(d) => onCommitEdit(topic.id, d)}
                   onCancel={onCancelEdit}
+                  fallback={renderRichText(topic.title, isSingleLineTitle(topic), effectiveDarkBg, surfaceBackdropHex)}
                 />
               ) : (
                 renderRichText(topic.title, isSingleLineTitle(topic), effectiveDarkBg, surfaceBackdropHex)
