@@ -1,4 +1,4 @@
-import type { RichTextDoc, RichTextMark, RichTextNode, RichTextParagraph } from "@loomind/core";
+import { sanitizeSafeHref, type RichTextDoc, type RichTextMark, type RichTextNode, type RichTextParagraph } from "@loomind/core";
 
 export const DEFAULT_HIGHLIGHT_HEX8 = "#FEF08AFF";
 
@@ -121,7 +121,7 @@ function normalizeMark(raw: unknown): RichTextMark | null {
 
   if (type === "link") {
     const href = typeof attrs?.href === "string" ? attrs.href.trim() : "";
-    return href ? { type: "link", attrs: { href } } : null;
+    return href && sanitizeSafeHref(href) !== null ? { type: "link", attrs: { href } } : null;
   }
 
   return null;

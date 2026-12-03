@@ -116,6 +116,7 @@ export interface TopicCardProps {
   onCancelEdit: () => void;
   onToggleCollapse: (topicId: string) => void;
   onToggleTask: (topicId: string) => void;
+  onNavigateHref?: (href: NonNullable<MindmapTopic["href"]>) => void;
   onUpdateCallout?: (topicId: string, text: string | null) => void;
   onStartDrag: (topicId: string, e: React.PointerEvent) => void;
   onStartResizeWidth: (topicId: string, e: React.PointerEvent) => void;
@@ -142,6 +143,7 @@ export const TopicCard: React.FC<TopicCardProps> = React.memo(
     onCancelEdit,
     onToggleCollapse,
     onToggleTask,
+    onNavigateHref,
     onUpdateCallout,
     onStartDrag,
     onStartResizeWidth,
@@ -512,19 +514,41 @@ export const TopicCard: React.FC<TopicCardProps> = React.memo(
               )}
             </div>
 
-            {!lodLow && topic.href && (
-              <a
-                href={topic.href.kind === "url" ? topic.href.target : undefined}
-                target="_blank"
-                rel="noreferrer"
-                onClick={(e) => e.stopPropagation()}
-                className="shrink-0 opacity-70 hover:opacity-100"
-                title={topic.href.label ?? topic.href.target}
-                aria-label={topic.href.label ?? topic.href.target}
-              >
-                <ExternalLink className="h-3.5 w-3.5" />
-              </a>
-            )}
+            {!lodLow && topic.href && (() => {
+              if (topic.href.kind === "url") {
+                const safeUrl = sanitizeSafeHref(topic.href.target);
+                if (!safeUrl) return null;
+                return (
+                  <a
+                    href={safeUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={(e) => e.stopPropagation()}
+                    className="shrink-0 opacity-70 hover:opacity-100"
+                    title={topic.href.label ?? safeUrl}
+                    aria-label={topic.href.label ?? safeUrl}
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" />
+                  </a>
+                );
+              }
+              return (
+                <button
+                  type="button"
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onNavigateHref?.(topic.href!);
+                  }}
+                  className="shrink-0 opacity-70 hover:opacity-100"
+                  title={topic.href.label ?? topic.href.target}
+                  aria-label={topic.href.label ?? topic.href.target}
+                >
+                  <ExternalLink className="h-3.5 w-3.5" />
+                </button>
+              );
+            })()}
 
             {!lodLow && topic.note && (
               <span className="shrink-0 opacity-70" title={topic.note.text}>

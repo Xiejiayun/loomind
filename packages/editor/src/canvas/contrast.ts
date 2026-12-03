@@ -1,22 +1,10 @@
+export { sanitizeSafeHref } from "@loomind/core";
+
 interface RgbaColor {
   r: number;
   g: number;
   b: number;
   a: number;
-}
-
-const SAFE_LINK_PROTOCOLS = new Set(["http:", "https:", "mailto:"]);
-
-export function sanitizeSafeHref(raw?: string | null): string | null {
-  if (!raw) return null;
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-  try {
-    const parsed = new URL(trimmed);
-    return SAFE_LINK_PROTOCOLS.has(parsed.protocol.toLowerCase()) ? parsed.href : null;
-  } catch {
-    return null;
-  }
 }
 
 export function parseHexColor(hex: string): RgbaColor | null {

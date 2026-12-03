@@ -237,4 +237,31 @@ describe("TipTap rich text round-trip (real TipTap schema)", () => {
     });
     assertValidAcrossAdapters(canonical);
   });
+
+  it("strips unsafe link protocols during TipTap normalization", () => {
+    const raw = {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [
+            { type: "text", text: "bad", marks: [{ type: "link", attrs: { href: "javascript:alert(1)" } }] },
+            { type: "text", text: " ok", marks: [{ type: "link", attrs: { href: "mailto:hi@example.com" } }] },
+          ],
+        },
+      ],
+    };
+    expect(normalizeTipTapJson(raw)).toEqual({
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [
+            { type: "text", text: "bad" },
+            { type: "text", text: " ok", marks: [{ type: "link", attrs: { href: "mailto:hi@example.com" } }] },
+          ],
+        },
+      ],
+    });
+  });
 });

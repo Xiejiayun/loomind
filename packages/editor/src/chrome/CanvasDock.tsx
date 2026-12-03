@@ -257,10 +257,10 @@ export const CanvasDock: React.FC<CanvasDockProps> = ({ isDark }) => {
               icon={<Link2 className="h-3.5 w-3.5" />}
               label={t.dock.hyperlink}
               onClick={() => {
-                const url = window.prompt(t.dock.linkPrompt, "https://");
-                if (url && url.trim().length > 8) {
-                  dispatch({ type: "topic/setHref", sheetId: sheet.id, topicId: primaryId, href: { kind: "url", target: url.trim() } });
-                }
+                const raw = window.prompt(t.dock.linkPrompt, "https://");
+                const trimmed = raw?.trim();
+                if (!trimmed || trimmed === "https://" || trimmed === "http://") return;
+                dispatch({ type: "topic/setHref", sheetId: sheet.id, topicId: primaryId, href: { kind: "url", target: trimmed } });
               }}
               hoverCls={hoverCls}
             />
