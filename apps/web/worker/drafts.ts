@@ -30,7 +30,7 @@ export async function handleDraft(request: Request, env: Env, subject: string | 
 
   if (!id) {
     const rows = await db.prepare(`
-      SELECT m.id, m.title, m.updated_at AS updatedAt, m.workspace_id AS workspaceId,
+      SELECT m.id, m.title, m.revision, m.updated_at AS updatedAt, m.workspace_id AS workspaceId,
         CASE
           WHEN m.owner = ? THEN 'owner'
           WHEN w.owner = ? OR wm.role = 'editor' OR mm.role = 'editor' THEN 'editor'

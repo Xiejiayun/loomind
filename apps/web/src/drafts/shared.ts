@@ -14,6 +14,7 @@ export interface LocalDraft { revision: number; document: MindmapDocument; dirty
 export interface MindmapSummary {
   id: string;
   title: string;
+  revision?: number;
   updatedAt: string;
   workspaceId: string | null;
   access: MapAccess;

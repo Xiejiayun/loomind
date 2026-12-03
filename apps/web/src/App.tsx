@@ -5,7 +5,6 @@ import type { Session } from "./auth/shared.js";
 import { acceptInvite, previewInvite, type InvitePreview } from "./api.js";
 import { MAP_ID } from "./drafts/shared.js";
 import { useI18n } from "./i18n.js";
-import { FeatureCardVisual, LandingShowcase } from "./LandingShowcase.js";
 import { AppLink, navigate, useRoute } from "./navigation.js";
 import { Brand, LanguageToggle, LoomindMark, ThemeToggle, type UiTheme } from "./ui.js";
 import { PERSONAL, spacePath } from "./workspace-groups.js";
@@ -14,6 +13,8 @@ const themeKey = "loomind-ui-theme";
 const LoginForm = lazy(() => import("./auth/LoginForm.js").then(({ LoginForm }) => ({ default: LoginForm })));
 const WorkspaceApp = lazy(() => import("./WorkspaceApp.js").then(({ WorkspaceApp }) => ({ default: WorkspaceApp })));
 const PublicViewer = lazy(() => import("./ReadOnlyMap.js").then(({ ReadOnlyMap }) => ({ default: ReadOnlyMap })));
+const LandingShowcase = lazy(() => import("./LandingShowcase.js").then(({ LandingShowcase }) => ({ default: LandingShowcase })));
+const FeatureCardVisual = lazy(() => import("./LandingShowcase.js").then(({ FeatureCardVisual }) => ({ default: FeatureCardVisual })));
 
 function useTheme() {
   const [theme, setTheme] = useState<UiTheme>(() => {
@@ -144,7 +145,9 @@ function Landing({ theme, toggle }: { theme: UiTheme; toggle: () => void }) {
         </div>
       </section>
 
-      <LandingShowcase />
+      <Suspense fallback={null}>
+        <LandingShowcase />
+      </Suspense>
 
       <section id="features" className="lm-features lm-container">
         <div className="lm-section-heading">
@@ -160,7 +163,9 @@ function Landing({ theme, toggle }: { theme: UiTheme; toggle: () => void }) {
                   <span className="lm-feature-number">{feat.num}</span>
                   <Icon size={15}/>
                 </div>
-                <FeatureCardVisual index={idx} />
+                <Suspense fallback={null}>
+                  <FeatureCardVisual index={idx} />
+                </Suspense>
                 <h3>{feat.title}</h3>
                 <p>{feat.desc}</p>
               </article>
