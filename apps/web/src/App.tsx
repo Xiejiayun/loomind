@@ -13,8 +13,8 @@ const themeKey = "loomind-ui-theme";
 const LoginForm = lazy(() => import("./auth/LoginForm.js").then(({ LoginForm }) => ({ default: LoginForm })));
 const WorkspaceApp = lazy(() => import("./WorkspaceApp.js").then(({ WorkspaceApp }) => ({ default: WorkspaceApp })));
 const PublicViewer = lazy(() => import("./ReadOnlyMap.js").then(({ ReadOnlyMap }) => ({ default: ReadOnlyMap })));
-const LandingShowcase = lazy(() => import("./LandingShowcase.js").then(({ LandingShowcase }) => ({ default: LandingShowcase })));
-const FeatureCardVisual = lazy(() => import("./LandingShowcase.js").then(({ FeatureCardVisual }) => ({ default: FeatureCardVisual })));
+type LandingShowcaseModule = typeof import("./LandingShowcase.js");
+let cachedShowcaseModule: LandingShowcaseModule | null = null;
 
 function useTheme() {
   const [theme, setTheme] = useState<UiTheme>(() => {
@@ -121,7 +121,19 @@ function PublicAtmosphere() {
 
 function Landing({ theme, toggle }: { theme: UiTheme; toggle: () => void }) {
   const { t, locale } = useI18n();
+  const [showcaseMod, setShowcaseMod] = useState<LandingShowcaseModule | null>(cachedShowcaseModule);
+  useEffect(() => {
+    if (cachedShowcaseModule) return;
+    let active = true;
+    void import("./LandingShowcase.js").then((mod) => {
+      cachedShowcaseModule = mod;
+      if (active) setShowcaseMod(mod);
+    });
+    return () => { active = false; };
+  }, []);
   const featureIcons = [Sparkles, GitBranch, Boxes];
+  const Showcase = showcaseMod?.LandingShowcase;
+  const FeatureVisual = showcaseMod?.FeatureCardVisual;
   return <div className="lm-public">
     <PublicAtmosphere />
     <header className="lm-site-header">
@@ -145,9 +157,7 @@ function Landing({ theme, toggle }: { theme: UiTheme; toggle: () => void }) {
         </div>
       </section>
 
-      <Suspense fallback={null}>
-        <LandingShowcase />
-      </Suspense>
+      {Showcase ? <Showcase /> : null}
 
       <section id="features" className="lm-features lm-container">
         <div className="lm-section-heading">
@@ -163,9 +173,7 @@ function Landing({ theme, toggle }: { theme: UiTheme; toggle: () => void }) {
                   <span className="lm-feature-number">{feat.num}</span>
                   <Icon size={15}/>
                 </div>
-                <Suspense fallback={null}>
-                  <FeatureCardVisual index={idx} />
-                </Suspense>
+                {FeatureVisual ? <FeatureVisual index={idx} /> : null}
                 <h3>{feat.title}</h3>
                 <p>{feat.desc}</p>
               </article>
