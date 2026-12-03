@@ -6,11 +6,13 @@ import {
   createDocument,
   createRichText,
   createTopic,
+  documentDigest,
   fnv1aSeed,
   getTemplate,
   isSafeSvgContent,
   LocalImmerSyncAdapter,
   MindmapDocumentSchema,
+  sameDocument,
   sanitizeSafeHref,
   TEMPLATES,
   validateDocumentInvariants,
@@ -322,5 +324,49 @@ describe("@loomind/core layout engine (all 9 structures & mixed branches)", () =
       content: [{ type: "paragraph", content: [{ type: "text", text: "bad", marks: [{ type: "link", attrs: { href: "data:text/html,x" } }] }] }],
     };
     expect(MindmapDocumentSchema.safeParse(unsafeMarkDoc).success).toBe(false);
+  });
+
+  it("computes deterministic, key-order-independent document digests with mutation-safe asset caching", () => {
+    const docA = getTemplate("blank-organic").create();
+    docA.assets["img-1"] = {
+      resourceId: "img-1",
+      width: 20,
+      height: 10,
+      mimeType: "image/png",
+      sha256: "a".repeat(64),
+      dataBase64: "iVBORw0KGgo=",
+    };
+    // Reorder keys and inject explicit undefined property
+    const docB = {
+      deletedIds: [...docA.deletedIds],
+      assets: {
+        "img-1": {
+          dataBase64: docA.assets["img-1"].dataBase64,
+          sha256: docA.assets["img-1"].sha256,
+          mimeType: docA.assets["img-1"].mimeType,
+          height: docA.assets["img-1"].height,
+          width: docA.assets["img-1"].width,
+          resourceId: docA.assets["img-1"].resourceId,
+        },
+      },
+      sheets: structuredClone(docA.sheets),
+      theme: { ...docA.theme, canvasBg: undefined },
+      activeSheetId: docA.activeSheetId,
+      version: 1 as const,
+      format: "mindmap-document" as const,
+    };
+
+    expect(documentDigest(docA)).toHaveLength(64);
+    expect(sameDocument(docA, docB)).toBe(true);
+
+    // Changing dataBase64 even when asset.sha256 metadata stays identical must change the digest
+    const docC = structuredClone(docA);
+    docC.assets["img-1"].dataBase64 = "AAAA";
+    expect(sameDocument(docA, docC)).toBe(false);
+
+    // In-place mutation of dataBase64 invalidates the WeakMap asset hash cache
+    const beforeMutate = documentDigest(docC);
+    docC.assets["img-1"].dataBase64 = "BBBB";
+    expect(documentDigest(docC)).not.toBe(beforeMutate);
   });
 });

@@ -1,4 +1,4 @@
-import { canonicalJson, collectAllTopics, MindmapDocumentSchema, type MindmapDocument, type MindmapTopic } from "@mindmap/core";
+import { collectAllTopics, documentDigest, MindmapDocumentSchema, sameDocument, type MindmapDocument, type MindmapTopic } from "@mindmap/core";
 import type { DraftHistory, LocalDraft, MapAccess, MindmapSummary } from "./drafts/shared.js";
 import { MAP_ID, mapTitle } from "./drafts/shared.js";
 
@@ -153,7 +153,7 @@ function isSavedCreationSeed(draft: V2DraftRecord, synced: V2SyncedRecord | null
     ...topic, children: topic.children.filter((child) => originalTopics.has(child.id)).map(originalBranches),
   });
   const projected = { ...synced.document, sheets: [{ ...saved, rootTopic: originalBranches(saved.rootTopic) }] };
-  return canonicalJson(draft.document) === canonicalJson(projected);
+  return sameDocument(draft.document, projected);
 }
 
 export function selectMapDraft({ drafts, legacy, synced }: LoadedMapState): {
@@ -205,7 +205,7 @@ export function fingerprintString(input: string): string {
 }
 
 export function fingerprintDocument(doc: MindmapDocument): string {
-  return fingerprintString(canonicalJson(doc));
+  return documentDigest(doc).slice(0, 16);
 }
 
 export function fingerprintRaw(raw: unknown): string {

@@ -1,4 +1,4 @@
-import { canonicalJson, collectAllTopics, validateDocumentInvariants, type MindmapDocument, type MindmapTopic } from "@mindmap/core";
+import { canonicalJson, collectAllTopics, sameDocument, validateDocumentInvariants, type MindmapDocument, type MindmapTopic } from "@mindmap/core";
 import type { LoroSyncAdapter } from "@mindmap/core/loro";
 import { getWebMessages } from "../i18n.js";
 import { CloudError } from "./cloud.js";
@@ -46,7 +46,7 @@ export async function restoreJsonDraft(ctor: typeof LoroSyncAdapter, checkpoint:
         if (++count > 200 || !Number.isSafeInteger(update.seq) || update.seq <= cursor || !live.importUpdates(base64ToBytes(update.updateB64))) throw conflict();
         cursor = update.seq;
       }
-      if (canonicalJson(local) === canonicalJson(live.getDocument())) return { adapter: live, cursor };
+      if (sameDocument(local, live.getDocument())) return { adapter: live, cursor };
     }
     if ([...ids(live.getDocument())].some((topicId) => added.has(topicId))) {
       if (!overwrite) throw conflict();

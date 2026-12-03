@@ -79,11 +79,18 @@ export async function readViewSnapshot(id: string, access: ViewAccess, revision:
 
 export async function writeCloud(owner: string, id: string, revision: number, document: MindmapDocument, workspaceId?: string | null, checkpoint?: LiveCheckpoint): Promise<number> {
   const body = JSON.stringify(document);
-  if (new Blob([body]).size > DRAFT_LIMIT) throw new CloudError(413, getWebMessages().errors.draftSizeLimit);
+  if (body.length * 3 > DRAFT_LIMIT && new Blob([body]).size > DRAFT_LIMIT) {
+    throw new CloudError(413, getWebMessages().errors.draftSizeLimit);
+  }
   const headers: Record<string, string> = { "Content-Type": "application/json", "If-Match": `"${revision}"` };
   if (checkpoint) headers[LIVE_HEADER] = "1";
   if (revision === 0 && workspaceId) headers["X-Loomind-Workspace"] = workspaceId;
-  const data = await request(owner, id, { method: "PUT", headers, body: checkpoint ? JSON.stringify({ ...document, checkpoint }) : body });
+  const payload = checkpoint
+    ? body.length > 2 && body.endsWith("}")
+      ? `${body.slice(0, -1)},"checkpoint":${JSON.stringify(checkpoint)}}`
+      : JSON.stringify({ ...document, checkpoint })
+    : body;
+  const data = await request(owner, id, { method: "PUT", headers, body: payload });
   const record = asRecord(data);
   if (!record || record.revision !== revision + 1 || (checkpoint && record.room !== checkpoint.room)) throw new CloudError(502, getWebMessages().errors.cloudNoAck);
   return record.revision;
