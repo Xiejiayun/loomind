@@ -1,13 +1,14 @@
-import { flextree } from "d3-flextree";
 import type { MindmapTopic } from "../../model/document.js";
 import {
-  buildBezierPath,
+  buildBezierSvgPath,
   buildElbowPath,
   buildRoughSvgPath,
   buildTaperedRibbonPath,
   fnv1aSeed,
+  fnv1aSeedArrow,
 } from "../svg-paths.js";
-import type { LayoutBox, LayoutBuildContext, LayoutEdge, LayoutNode, Point } from "../types.js";
+import type { LayoutBox, LayoutBuildContext, LayoutEdge, LayoutNode, NodeMeasurement, Point } from "../types.js";
+import { FastFlexNode, runFastFlextree } from "./flextree-fast.js";
 
 export function unionBox(a: LayoutBox, b: LayoutBox): LayoutBox {
   const minX = Math.min(a.x, b.x);
@@ -48,7 +49,7 @@ export function createStandardEdge(
     opts?.forceKind ?? parentNode.lineKind ??
     (defaultKind === "tapered" && parentNode.depth === 0 ? "tapered" : defaultKind === "tapered" ? "bezier" : defaultKind);
 
-  const seed = fnv1aSeed(`${parentNode.id}->${childNode.id}`);
+  const seed = fnv1aSeedArrow(parentNode.id, childNode.id);
   const handdrawn = ctx.theme.handdrawn;
   const foldX = (p0.x + p3.x) / 2;
   if (parentNode.depth === 0 && ctx.sheet.branchOrder === "clockwise" && parentNode.lineKind && !opts?.forceKind &&
@@ -73,7 +74,7 @@ export function createStandardEdge(
     fillPath = !handdrawn ? res.fillPath : parentNode.lineKind === "tapered" ? buildRoughSvgPath(res.fillPath, seed, true) : undefined;
   } else {
     let raw = kind === "fold" ? `M ${p0.x} ${p0.y} L ${foldX} ${p3.y} H ${p3.x}`
-      : kind === "elbow" ? buildElbowPath(p0, p3, opts?.verticalFirst) : buildBezierPath(p0, p3, !opts?.verticalFirst).svgPath;
+      : kind === "elbow" ? buildElbowPath(p0, p3, opts?.verticalFirst) : buildBezierSvgPath(p0.x, p0.y, p3.x, p3.y, !opts?.verticalFirst);
     if (childNode.underlineMode && !opts?.verticalFirst) {
       const farX =
         childNode.side === "left"
@@ -104,14 +105,8 @@ export function createStandardEdge(
   };
 }
 
-interface FlexDatum {
-  topic: MindmapTopic;
-  size: [number, number];
-  children?: FlexDatum[];
-}
-
 /**
- * Lay out a one-sided horizontal tree (dir = +1 right, -1 left) using d3-flextree.
+ * Lay out a one-sided horizontal tree (dir = +1 right, -1 left) using fast van der Ploeg flextree.
  * Stops flextree recursion whenever a child overrides `topic.structure`, delegating
  * that child's subtree back to `ctx.placeSubtree`.
  */
@@ -129,112 +124,180 @@ export function layoutHorizontalFlextree(
   const siblingGap = (opts?.siblingGap ?? ctx.skeleton.siblingGap) * ctx.spacingScale;
   const parentStructure = parent.structure ?? ctx.sheet.structure;
   const side: LayoutNode["side"] = dir === 1 ? "right" : "left";
+  const measurements = ctx.measurements;
 
-  const buildDatum = (t: MindmapTopic, isRoot: boolean): FlexDatum => {
-    const m = ctx.measurements.get(t.id)!;
-    const keepFlex =
-      isRoot ||
-      (!t.collapsed &&
-        t.children.length > 0 &&
-        (!t.structure || t.structure === parentStructure || t.structure === "logic" || t.structure === "mindmap"));
+  const buildFlex = (t: MindmapTopic, isRoot: boolean, parentFlex: FastFlexNode<MindmapTopic, NodeMeasurement> | null): FastFlexNode<MindmapTopic, NodeMeasurement> => {
+    const m = measurements.get(t.id)!;
+    const node = new FastFlexNode<MindmapTopic, NodeMeasurement>(t, m.height + siblingGap, m.width + levelGap, m);
+    node.parent = parentFlex;
 
-    const kids = isRoot
-      ? children.map((c) => buildDatum(c, false))
-      : keepFlex && !t.collapsed
-        ? t.children.map((c) => buildDatum(c, false))
-        : undefined;
-
-    return {
-      topic: t,
-      // d3-flextree uses [breadth, depth] -> for horizontal tree: [height + siblingGap, width + levelGap]
-      size: [m.height + siblingGap, m.width + levelGap],
-      children: kids && kids.length > 0 ? kids : undefined,
-    };
+    if (isRoot) {
+      const len = children.length;
+      if (len > 0) {
+        const kids = new Array<FastFlexNode<MindmapTopic, NodeMeasurement>>(len);
+        for (let i = 0; i < len; i++) kids[i] = buildFlex(children[i], false, node);
+        node.children = kids;
+      }
+    } else if (
+      !t.collapsed &&
+      t.children.length > 0 &&
+      (!t.structure || t.structure === parentStructure || t.structure === "logic" || t.structure === "mindmap")
+    ) {
+      const tKids = t.children;
+      const len = tKids.length;
+      const kids = new Array<FastFlexNode<MindmapTopic, NodeMeasurement>>(len);
+      for (let i = 0; i < len; i++) kids[i] = buildFlex(tKids[i], false, node);
+      node.children = kids;
+    }
+    return node;
   };
 
-  const rootDatum = buildDatum(parent, true);
-  const branchClearance = ctx.sheet.branchOrder === "clockwise" && parentNode.depth === 0
-    ? new Map(children.map((child) => [ctx.stats.get(child.id)!.branchIndex, ctx.measurements.get(child.id)!.height])) : undefined;
-  const layout = flextree<FlexDatum>({
-    nodeSize: (n) => n.data.size,
-    spacing: (first, second) => {
-      if (!branchClearance) return 0;
-      const left = ctx.stats.get(first.data.topic.id)!.branchIndex, right = ctx.stats.get(second.data.topic.id)!.branchIndex;
+  const treeRoot = buildFlex(parent, true, null);
+  const isClockwiseRoot = ctx.sheet.branchOrder === "clockwise" && parentNode.depth === 0;
+  let spacingFn: ((a: MindmapTopic, b: MindmapTopic) => number) | undefined;
+  if (isClockwiseRoot) {
+    const branchClearance = new Map<number, number>();
+    for (let i = 0; i < children.length; i++) {
+      const child = children[i];
+      branchClearance.set(ctx.stats.get(child.id)!.branchIndex, measurements.get(child.id)!.height);
+    }
+    const stats = ctx.stats;
+    spacingFn = (first, second) => {
+      const left = stats.get(first.id)!.branchIndex;
+      const right = stats.get(second.id)!.branchIndex;
       return left === right ? 0 : ((branchClearance.get(left) ?? 0) + (branchClearance.get(right) ?? 0)) / 2;
-    },
-  });
+    };
+  }
 
-  const treeRoot = layout.hierarchy(rootDatum);
-  layout(treeRoot);
+  runFastFlextree(treeRoot, spacingFn);
 
   // Align flextree root with parentNode.box
-  const rootCenterY = parentNode.box.y + parentNode.box.height / 2;
+  const parentBoxX = parentNode.box.x;
+  const parentBoxRight = parentBoxX + parentNode.box.width;
+  const rootCenterY = parentNode.box.y + parentNode.box.height * 0.5;
   const offsetY = rootCenterY - treeRoot.x;
 
-  let bounds = parentNode.box;
-  const placedNodes = new Map<string, LayoutNode>();
-  placedNodes.set(parent.id, parentNode);
-  const useSharedElbowBus = !opts?.skipEdges && ctx.skeleton.defaultEdgeKind === "elbow" && !ctx.theme.topicStyles && !parentNode.lineKind;
-  const elbowGroups = new Map<string, { pNode: LayoutNode; children: LayoutNode[] }>();
+  let minX = parentBoxX;
+  let minY = parentNode.box.y;
+  let maxX = parentBoxRight;
+  let maxY = parentNode.box.y + parentNode.box.height;
+
+  const skipEdges = Boolean(opts?.skipEdges);
+  const useSharedElbowBus = !skipEdges && ctx.skeleton.defaultEdgeKind === "elbow" && !ctx.theme.topicStyles && !parentNode.lineKind;
+  const elbowGroups = useSharedElbowBus ? new Map<string, { pNode: LayoutNode; children: LayoutNode[] }>() : null;
 
   const recordElbow = (pNode: LayoutNode, cNode: LayoutNode) => {
-    let group = elbowGroups.get(pNode.id);
+    let group = elbowGroups!.get(pNode.id);
     if (!group) {
       group = { pNode, children: [] };
-      elbowGroups.set(pNode.id, group);
+      elbowGroups!.set(pNode.id, group);
     }
     group.children.push(cNode);
   };
 
-  treeRoot.each((node) => {
-    if (node === treeRoot) return;
-    const t = node.data.topic;
-    const m = ctx.measurements.get(t.id)!;
-    const pTopic = node.parent!.data.topic;
-    const pNode = placedNodes.get(pTopic.id)!;
+  const pSide: "right" | "left" = dir === 1 ? "right" : "left";
+  const cSide: "left" | "right" = dir === 1 ? "left" : "right";
+  const nodesMap = ctx.nodes;
+  const edgesArr = ctx.edges;
+  const defaultEdgeKind = ctx.skeleton.defaultEdgeKind;
+  const handdrawn = ctx.theme.handdrawn;
 
-    const x =
-      dir === 1
-        ? parentNode.box.x + node.y
-        : parentNode.box.x + parentNode.box.width - node.y - m.width;
-    const y = node.x + offsetY - m.height / 2;
+  const pushFastHorizontalEdge = (pNode: LayoutNode, cNode: LayoutNode) => {
+    const pb = pNode.contentBox;
+    const cb = cNode.contentBox;
+    const p0x = dir === 1 ? pb.x + pb.width : pb.x;
+    const p0y = pNode.underlineMode ? Math.round((pb.y + pb.height - 1) * 10) / 10 : pb.y + pb.height * 0.5;
+    const p3x = dir === 1 ? cb.x : cb.x + cb.width;
+    const p3y = cNode.underlineMode ? Math.round((cb.y + cb.height - 1) * 10) / 10 : cb.y + cb.height * 0.5;
+    const kind: LayoutEdge["kind"] =
+      pNode.lineKind ??
+      (defaultEdgeKind === "tapered" && pNode.depth === 0 ? "tapered" : defaultEdgeKind === "tapered" ? "bezier" : defaultEdgeKind);
 
-    const hasCustomStructure = Boolean(t.structure && t.structure !== parentStructure && t.structure !== "logic" && t.structure !== "mindmap");
-
-    if (hasCustomStructure && !t.collapsed && t.children.length > 0) {
-      const subBox = ctx.placeSubtree(t, x, y, side, t.structure!);
-      const cNode = ctx.nodes.get(t.id)!;
-      placedNodes.set(t.id, cNode);
-      bounds = unionBox(bounds, subBox);
-      if (!opts?.skipEdges) {
-        if (useSharedElbowBus) {
-          recordElbow(pNode, cNode);
-        } else {
-          const p0 = anchorForSide(pNode, dir === 1 ? "right" : "left");
-          const p3 = anchorForSide(cNode, dir === 1 ? "left" : "right");
-          ctx.edges.push(createStandardEdge(pNode, cNode, p0, p3, ctx));
-        }
+    if (kind === "bezier" && !handdrawn && !(pNode.depth === 0 && isClockwiseRoot && pNode.lineKind)) {
+      let svgPath = buildBezierSvgPath(p0x, p0y, p3x, p3y, true);
+      if (cNode.underlineMode) {
+        const farX = cNode.side === "left" ? cb.x : cb.x + cb.width;
+        svgPath = `${svgPath} H ${Math.round(farX * 10) / 10}`;
+        cNode.underlineDrawnByEdge = true;
       }
+      edgesArr.push({
+        id: `e:${pNode.id}->${cNode.id}`,
+        fromId: pNode.id,
+        toId: cNode.id,
+        kind: "bezier",
+        svgPath,
+        fillPath: undefined,
+        color: cNode.accentColor,
+        strokeWidth: pNode.lineWidth ?? (cNode.underlineDrawnByEdge ? Math.max(1.2, cNode.strokeWidth) : pNode.depth === 0 ? 2.6 : 1.6),
+        handdrawn: false,
+        seed: fnv1aSeedArrow(pNode.id, cNode.id),
+      });
       return;
     }
 
-    const cNode = ctx.makeLayoutNode(t, x, y, side);
-    ctx.nodes.set(t.id, cNode);
-    placedNodes.set(t.id, cNode);
-    bounds = unionBox(bounds, { ...cNode.box, x, y });
+    edgesArr.push(createStandardEdge(pNode, cNode, { x: p0x, y: p0y }, { x: p3x, y: p3y }, ctx));
+  };
 
-    if (!opts?.skipEdges) {
-      if (useSharedElbowBus) {
-        recordElbow(pNode, cNode);
-      } else {
-        const p0 = anchorForSide(pNode, dir === 1 ? "right" : "left");
-        const p3 = anchorForSide(cNode, dir === 1 ? "left" : "right");
-        ctx.edges.push(createStandardEdge(pNode, cNode, p0, p3, ctx));
+  const placeChildren = (flexParent: FastFlexNode<MindmapTopic, NodeMeasurement>, pNode: LayoutNode) => {
+    const kids = flexParent.children;
+    if (kids === null) return;
+    for (let i = 0; i < kids.length; i++) {
+      const node = kids[i];
+      const t = node.data;
+      const m = node.meta;
+
+      const x = dir === 1 ? parentBoxX + node.y : parentBoxRight - node.y - m.width;
+      const y = node.x + offsetY - m.height * 0.5;
+
+      const hasCustomStructure = Boolean(
+        t.structure && t.structure !== parentStructure && t.structure !== "logic" && t.structure !== "mindmap",
+      );
+
+      if (hasCustomStructure && !t.collapsed && t.children.length > 0) {
+        const subBox = ctx.placeSubtree(t, x, y, side, t.structure!);
+        const cNode = nodesMap.get(t.id)!;
+        if (subBox.x < minX) minX = subBox.x;
+        if (subBox.y < minY) minY = subBox.y;
+        if (subBox.x + subBox.width > maxX) maxX = subBox.x + subBox.width;
+        if (subBox.y + subBox.height > maxY) maxY = subBox.y + subBox.height;
+        if (!skipEdges) {
+          if (useSharedElbowBus) {
+            recordElbow(pNode, cNode);
+          } else {
+            const p0 = anchorForSide(pNode, pSide);
+            const p3 = anchorForSide(cNode, cSide);
+            edgesArr.push(createStandardEdge(pNode, cNode, p0, p3, ctx));
+          }
+        }
+        continue;
+      }
+
+      const cNode = ctx.makeLayoutNode(t, x, y, side);
+      nodesMap.set(t.id, cNode);
+      if (x < minX) minX = x;
+      if (y < minY) minY = y;
+      const rx = x + cNode.box.width;
+      const by = y + cNode.box.height;
+      if (rx > maxX) maxX = rx;
+      if (by > maxY) maxY = by;
+
+      if (!skipEdges) {
+        if (useSharedElbowBus) {
+          recordElbow(pNode, cNode);
+        } else {
+          pushFastHorizontalEdge(pNode, cNode);
+        }
+      }
+
+      if (node.children !== null) {
+        placeChildren(node, cNode);
       }
     }
-  });
+  };
 
-  if (useSharedElbowBus) {
+  placeChildren(treeRoot, parentNode);
+
+  if (useSharedElbowBus && elbowGroups) {
     const rr = (n: number) => Math.round(n * 10) / 10;
     const handdrawn = ctx.theme.handdrawn;
     for (const { pNode, children: kids } of elbowGroups.values()) {
@@ -295,7 +358,7 @@ export function layoutHorizontalFlextree(
             Math.abs(p3.y - prevY) < 0.2
               ? `M ${rr(xm)} ${rr(prevY)} H ${rr(endX)}`
               : `M ${rr(xm)} ${rr(prevY)} V ${rr(p3.y)} H ${rr(endX)}`;
-          const seed = fnv1aSeed(`${pNode.id}->${cNode.id}`);
+          const seed = fnv1aSeedArrow(pNode.id, cNode.id);
           const sw = cNode.underlineDrawnByEdge ? Math.max(1.2, cNode.strokeWidth) : baseStroke;
           ctx.edges.push({
             id: `e:${pNode.id}->${cNode.id}`,
@@ -323,5 +386,5 @@ export function layoutHorizontalFlextree(
     }
   }
 
-  return bounds;
+  return { x: minX, y: minY, width: maxX - minX, height: maxY - minY };
 }

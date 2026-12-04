@@ -1,5 +1,5 @@
-import { collectAllTopics, documentDigest, MindmapDocumentSchema, sameDocument, type MindmapDocument, type MindmapTopic } from "@mindmap/core";
-import type { DraftHistory, LocalDraft, MapAccess, MindmapSummary } from "./drafts/shared.js";
+import { collectAllTopics, documentDigest, safeParseMindmapDocument, sameDocument, type MindmapDocument, type MindmapTopic } from "@mindmap/core";
+import type { CachedLiveCheckpoint, DraftHistory, LocalDraft, MapAccess, MindmapSummary } from "./drafts/shared.js";
 import { MAP_ID, mapTitle } from "./drafts/shared.js";
 
 export const DB_NAME = "loomind-db";
@@ -13,6 +13,7 @@ export interface V2SyncedRecord {
   mapId: string;
   revision: number;
   document: MindmapDocument;
+  liveCheckpoint?: CachedLiveCheckpoint;
   workspaceId?: string | null;
   access?: MapAccess;
   updatedAt: number;
@@ -82,6 +83,7 @@ export interface ConfirmUploadCasInput {
   sentGen: number;
   newRevision: number;
   document: MindmapDocument;
+  liveCheckpoint?: CachedLiveCheckpoint;
   recoveredFrom?: RecoverySource;
   workspaceId?: string | null;
   access?: MapAccess;
@@ -157,7 +159,7 @@ function isSavedCreationSeed(draft: V2DraftRecord, synced: V2SyncedRecord | null
 }
 
 export function selectMapDraft({ drafts, legacy, synced }: LoadedMapState): {
-  draft: LocalDraft; history?: DraftHistory; source?: RecoverySource;
+  draft: LocalDraft; history?: DraftHistory; syncedCheckpoint?: CachedLiveCheckpoint; source?: RecoverySource;
 } | null {
   const pending = drafts.find((draft) => !isSavedCreationSeed(draft, synced));
   if (pending) {
@@ -172,6 +174,7 @@ export function selectMapDraft({ drafts, legacy, synced }: LoadedMapState): {
   if (!synced) return null;
   return {
     draft: { document: synced.document, revision: synced.revision, dirty: false, workspaceId: synced.workspaceId, access: synced.access },
+    ...(synced.liveCheckpoint && { syncedCheckpoint: synced.liveCheckpoint }),
     source: legacySource ?? (drafts.length ? draftRecoverySource(drafts[0]) : undefined),
   };
 }
@@ -256,13 +259,19 @@ async function readEntries(db: IDBDatabase, keys: string[], prefixes: string[]):
       };
     }
     for (const prefix of prefixes) {
-      const request = store.openCursor(prefixRange(prefix));
-      request.onsuccess = () => {
-        const cursor = request.result;
-        if (!cursor) return;
-        items.push({ key: String(cursor.key), value: cursor.value });
-        cursor.continue();
+      const range = prefixRange(prefix);
+      const keysReq = store.getAllKeys(range);
+      const valsReq = store.getAll(range);
+      let fetchedKeys: IDBValidKey[] | undefined;
+      let fetchedVals: unknown[] | undefined;
+      const flush = () => {
+        if (!fetchedKeys || !fetchedVals) return;
+        for (let i = 0; i < fetchedKeys.length; i++) {
+          items.push({ key: String(fetchedKeys[i]), value: fetchedVals[i] });
+        }
       };
+      keysReq.onsuccess = () => { fetchedKeys = keysReq.result; flush(); };
+      valsReq.onsuccess = () => { fetchedVals = valsReq.result; flush(); };
     }
     tx.oncomplete = () => resolve(items);
     tx.onabort = () => reject(tx.error ?? new Error("读取本机导图失败。"));
@@ -277,13 +286,26 @@ function isDraftHistory(value: unknown): value is DraftHistory {
   return isObject(value) && typeof value.room === "string" && MAP_ID.test(value.room) && value.snapshot instanceof Uint8Array;
 }
 
+function isCachedLiveCheckpoint(value: unknown): value is CachedLiveCheckpoint {
+  return (
+    isObject(value) &&
+    typeof value.room === "string" &&
+    MAP_ID.test(value.room) &&
+    typeof value.cursor === "number" &&
+    Number.isSafeInteger(value.cursor) &&
+    value.cursor >= 0 &&
+    value.snapshot instanceof Uint8Array
+  );
+}
+
 function parseV2Synced(value: unknown, expectedOwner: string, expectedMapId: string): V2SyncedRecord | null {
   if (!isObject(value)) return null;
   if (value.schema !== 2 || value.kind !== "synced") return null;
   if (value.owner !== expectedOwner || value.mapId !== expectedMapId) return null;
   if (typeof value.revision !== "number" || !Number.isSafeInteger(value.revision) || value.revision < 0) return null;
-  const parsed = MindmapDocumentSchema.safeParse(value.document);
+  const parsed = safeParseMindmapDocument(value.document);
   if (!parsed.success) return null;
+  const liveCheckpoint = isCachedLiveCheckpoint(value.liveCheckpoint) ? value.liveCheckpoint : undefined;
   return {
     schema: 2,
     kind: "synced",
@@ -291,6 +313,7 @@ function parseV2Synced(value: unknown, expectedOwner: string, expectedMapId: str
     mapId: expectedMapId,
     revision: value.revision,
     document: parsed.data,
+    ...(liveCheckpoint && { liveCheckpoint }),
     workspaceId: typeof value.workspaceId === "string" || value.workspaceId === null ? value.workspaceId : undefined,
     access: value.access === "owner" || value.access === "editor" || value.access === "viewer" ? value.access : undefined,
     updatedAt: typeof value.updatedAt === "number" ? value.updatedAt : 0,
@@ -307,7 +330,7 @@ function parseV2Draft(value: unknown, expectedOwner: string, expectedMapId: stri
   if (typeof value.baseRevision !== "number" || !Number.isSafeInteger(value.baseRevision) || value.baseRevision < 0) return null;
   const history = value.history;
   if (history !== undefined && !isDraftHistory(history)) return null;
-  const parsed = MindmapDocumentSchema.safeParse(value.document);
+  const parsed = safeParseMindmapDocument(value.document);
   if (!parsed.success) return null;
   const fingerprint = typeof value.fingerprint === "string" && value.fingerprint
     ? value.fingerprint
@@ -351,7 +374,7 @@ function parseV2Corrupt(value: unknown, expectedOwner: string, expectedMapId: st
 
 function parseLegacyDraft(owner: string | null, saved: unknown): { ok: true; draft: LocalDraft } | { ok: false; error: string } {
   if (owner && isObject(saved) && typeof saved.revision === "number" && Number.isSafeInteger(saved.revision) && saved.revision >= 0 && typeof saved.dirty === "boolean") {
-    const parsed = MindmapDocumentSchema.safeParse(saved.document);
+    const parsed = safeParseMindmapDocument(saved.document);
     if (!parsed.success) return { ok: false, error: parsed.error.message };
     return {
       ok: true,
@@ -364,7 +387,7 @@ function parseLegacyDraft(owner: string | null, saved: unknown): { ok: true; dra
       },
     };
   }
-  const parsed = MindmapDocumentSchema.safeParse(saved);
+  const parsed = safeParseMindmapDocument(saved);
   if (!parsed.success) return { ok: false, error: parsed.error.message };
   return { ok: true, draft: { document: parsed.data, revision: 0, dirty: owner !== null } };
 }
@@ -474,7 +497,7 @@ export async function loadMapState(owner: string, mapId: string): Promise<Loaded
 export async function putSyncedCas(
   owner: string,
   mapId: string,
-  input: { revision: number; document: MindmapDocument; workspaceId?: string | null; access?: MapAccess; recoveredFrom?: RecoverySource },
+  input: { revision: number; document: MindmapDocument; liveCheckpoint?: CachedLiveCheckpoint; workspaceId?: string | null; access?: MapAccess; recoveredFrom?: RecoverySource },
 ): Promise<{ updated: boolean; current: V2SyncedRecord }> {
   const db = await openDb();
   const key = v2SyncedKey(owner, mapId);
@@ -486,7 +509,13 @@ export async function putSyncedCas(
     getReq.onsuccess = () => {
       const existing = parseV2Synced(getReq.result, owner, mapId);
       putMigration(store, owner, mapId, input.recoveredFrom);
-      if (existing && existing.revision >= input.revision) {
+      const upgradeCheckpointOnly =
+        existing !== null &&
+        existing.revision === input.revision &&
+        input.liveCheckpoint !== undefined &&
+        (existing.liveCheckpoint?.room !== input.liveCheckpoint.room ||
+          existing.liveCheckpoint?.cursor !== input.liveCheckpoint.cursor);
+      if (existing && existing.revision >= input.revision && !upgradeCheckpointOnly) {
         result = { updated: false, current: existing };
         return;
       }
@@ -497,6 +526,11 @@ export async function putSyncedCas(
         mapId,
         revision: input.revision,
         document: input.document,
+        ...(input.liveCheckpoint
+          ? { liveCheckpoint: input.liveCheckpoint }
+          : existing?.revision === input.revision && existing.liveCheckpoint
+            ? { liveCheckpoint: existing.liveCheckpoint }
+            : {}),
         ...(input.workspaceId !== undefined ? { workspaceId: input.workspaceId } : existing?.workspaceId !== undefined ? { workspaceId: existing.workspaceId } : {}),
         ...(input.access !== undefined ? { access: input.access } : existing?.access !== undefined ? { access: existing.access } : {}),
         updatedAt: Date.now(),
@@ -584,7 +618,11 @@ export async function confirmUploadCas(
     const finish = () => {
       putMigration(store, owner, mapId, input.recoveredFrom);
       const syncedRevision = Math.max(existingSynced?.revision ?? 0, input.newRevision);
-      if (!existingSynced || existingSynced.revision < input.newRevision) {
+      if (
+        !existingSynced ||
+        existingSynced.revision < input.newRevision ||
+        (existingSynced.revision === input.newRevision && input.liveCheckpoint && !existingSynced.liveCheckpoint)
+      ) {
         const nextSynced: V2SyncedRecord = {
           schema: 2,
           kind: "synced",
@@ -592,6 +630,7 @@ export async function confirmUploadCas(
           mapId,
           revision: input.newRevision,
           document: input.document,
+          ...(input.liveCheckpoint ? { liveCheckpoint: input.liveCheckpoint } : {}),
           workspaceId: input.workspaceId ?? existingSynced?.workspaceId ?? null,
           access: input.access ?? existingSynced?.access ?? "owner",
           updatedAt: Date.now(),
@@ -791,7 +830,7 @@ export async function listLocalMaps(owner: string): Promise<MindmapSummary[]> {
         if (byId.has(item.id)) continue;
         const val = item.value as Record<string, unknown> | null;
         if (val && (!val.access || val.access === "owner")) {
-          const parsed = MindmapDocumentSchema.safeParse(val.document);
+          const parsed = safeParseMindmapDocument(val.document);
           if (parsed.success) {
             byId.set(item.id, {
               id: item.id,
@@ -808,31 +847,28 @@ export async function listLocalMaps(owner: string): Promise<MindmapSummary[]> {
     };
     tx.onabort = () => reject(tx.error ?? new Error("读取本机导图列表失败。"));
 
-    for (const prefix of [syncedPref, draftPref, migratedPref, legacyPref]) {
-      const request = store.openCursor(prefixRange(prefix));
-      request.onsuccess = () => {
-        const cursor = request.result;
-        if (!cursor) return;
-
-        const key = String(cursor.key);
-        if (key.startsWith(migratedPref)) {
-          if (cursor.value?.kind === "migrated" && cursor.value.schema === 2) migratedKeys.add(key);
-        } else if (key.startsWith(syncedPref)) {
+    const processBatch = (prefix: string, keys: IDBValidKey[], values: unknown[]) => {
+      for (let i = 0; i < keys.length; i++) {
+        const key = String(keys[i]);
+        const value = values[i];
+        if (prefix === migratedPref) {
+          if (isObject(value) && value.kind === "migrated" && value.schema === 2) migratedKeys.add(key);
+        } else if (prefix === syncedPref) {
           const id = decodeURIComponent(key.slice(syncedPref.length));
           if (MAP_ID.test(id)) {
-            const rec = parseV2Synced(cursor.value, owner, id);
+            const rec = parseV2Synced(value, owner, id);
             if (rec && (!rec.access || rec.access === "owner")) {
               byId.set(id, { id, title: mapTitle(rec.document), updatedAt: "", workspaceId: rec.workspaceId ?? null,
                 access: "owner", hasPendingDraft: false });
             }
           }
-        } else if (key.startsWith(draftPref)) {
+        } else if (prefix === draftPref) {
           const rest = key.slice(draftPref.length);
           const sep = rest.indexOf(":");
           if (sep > 0) {
             const id = decodeURIComponent(rest.slice(0, sep));
             if (MAP_ID.test(id)) {
-              const rec = parseV2Draft(cursor.value, owner, id);
+              const rec = parseV2Draft(value, owner, id);
               if (rec && (!rec.access || rec.access === "owner")) {
                 draftCandidates.push({ key: draftMigrationKey(rec), updatedAt: rec.updatedAt, summary: {
                   id, title: mapTitle(rec.document), updatedAt: "", workspaceId: rec.workspaceId ?? null,
@@ -841,15 +877,26 @@ export async function listLocalMaps(owner: string): Promise<MindmapSummary[]> {
               }
             }
           }
-        } else if (key.startsWith(legacyPref)) {
+        } else if (prefix === legacyPref) {
           const id = key.slice(legacyPref.length);
           if (MAP_ID.test(id)) {
-            legacyCandidates.push({ key, id, value: cursor.value });
+            legacyCandidates.push({ key, id, value });
           }
         }
+      }
+    };
 
-        cursor.continue();
+    for (const prefix of [syncedPref, draftPref, migratedPref, legacyPref]) {
+      const range = prefixRange(prefix);
+      const keysReq = store.getAllKeys(range);
+      const valsReq = store.getAll(range);
+      let fetchedKeys: IDBValidKey[] | undefined;
+      let fetchedVals: unknown[] | undefined;
+      const flush = () => {
+        if (fetchedKeys && fetchedVals) processBatch(prefix, fetchedKeys, fetchedVals);
       };
+      keysReq.onsuccess = () => { fetchedKeys = keysReq.result; flush(); };
+      valsReq.onsuccess = () => { fetchedVals = valsReq.result; flush(); };
     }
   });
 }

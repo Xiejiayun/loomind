@@ -41,7 +41,31 @@ const STRUCTURE_IDS: MindmapStructure[] = [
   "matrix",
 ];
 
-export const CommandK: React.FC<CommandKProps> = ({
+export const CommandK: React.FC<CommandKProps> = (props) => {
+  const { open, onOpenChange } = props;
+  const pitchMode = useMindmapStore((s) => s.pitchMode);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || pitchMode) return;
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        onOpenChange(!open);
+      } else if (e.key === "Escape" && open) {
+        e.preventDefault();
+        e.stopImmediatePropagation?.();
+        onOpenChange(false);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, pitchMode, onOpenChange]);
+
+  if (!open) return null;
+  return <CommandKDialog {...props} />;
+};
+
+const CommandKDialog: React.FC<CommandKProps> = ({
   open,
   isDark = false,
   readOnly = false,
@@ -56,7 +80,6 @@ export const CommandK: React.FC<CommandKProps> = ({
   const selectTopics = useMindmapStore((s) => s.selectTopics);
   const setCamera = useMindmapStore((s) => s.setCamera);
   const setViewMode = useMindmapStore((s) => s.setViewMode);
-  const pitchMode = useMindmapStore((s) => s.pitchMode);
   const setPitchMode = useMindmapStore((s) => s.setPitchMode);
   const camera = useMindmapStore((s) => s.camera);
   const { locale, t } = useEditorI18n();
@@ -66,41 +89,21 @@ export const CommandK: React.FC<CommandKProps> = ({
   const skipFocusRestoreRef = useRef(false);
 
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (pitchMode) return;
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
-        e.preventDefault();
-        onOpenChange(!open);
-      } else if (e.key === "Escape" && open) {
-        e.preventDefault();
-        e.stopImmediatePropagation?.();
-        onOpenChange(false);
+    skipFocusRestoreRef.current = false;
+    returnFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    return () => {
+      if (!skipFocusRestoreRef.current && returnFocusRef.current?.isConnected) {
+        returnFocusRef.current.focus({ preventScroll: true });
       }
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [open, pitchMode, onOpenChange]);
-
-  useEffect(() => {
-    if (open) {
-      skipFocusRestoreRef.current = false;
-      returnFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-      return () => {
-        if (!skipFocusRestoreRef.current && returnFocusRef.current?.isConnected) {
-          returnFocusRef.current.focus({ preventScroll: true });
-        }
-      };
-    }
-    setSearch("");
-  }, [open]);
+  }, []);
 
   const sheet = useMemo(
     () => doc.sheets.find((s) => s.id === doc.activeSheetId) ?? doc.sheets[0],
     [doc],
   );
   const topics = useMemo(() => Array.from(collectAllTopics(sheet).values()), [sheet]);
-
-  if (!open) return null;
+  void open;
 
   const jumpToTopic = (topicId: string) => {
     skipFocusRestoreRef.current = true;

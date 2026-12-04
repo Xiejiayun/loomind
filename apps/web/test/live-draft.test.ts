@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { getTemplate } from "@mindmap/core";
 import { LoroSyncAdapter } from "@mindmap/core/loro";
 import { LiveDraft } from "../src/drafts/live-draft.js";
-import { MAX_CHECKPOINT_B64 } from "../src/drafts/shared.js";
+import { LIVE_KNOWN_HEADER, MAX_CHECKPOINT_B64 } from "../src/drafts/shared.js";
 import { CollabSession } from "../src/drafts/collab.js";
 
 function localSession() {
@@ -123,5 +123,33 @@ describe("live draft recovery", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("opens directly from cached binary synced checkpoint and honors conditional 304 without remounting", async () => {
+    vi.spyOn(CollabSession.prototype, "start").mockImplementation(() => {});
+    const id = crypto.randomUUID();
+    const room = crypto.randomUUID();
+    const doc = getTemplate("blank-organic").create();
+    const snapshot = new LoroSyncAdapter(doc).exportSnapshot();
+    const open = vi.fn<(adapter: LoroSyncAdapter) => void>();
+    const live = new LiveDraft(LoroSyncAdapter, "owner", id, "Owner", { open, peers: vi.fn(), refresh: vi.fn(), change: vi.fn() });
+
+    live.show(doc, undefined, { room, cursor: 4, snapshot }, 2);
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(live.session?.room).toBe(room);
+    expect(live.session?.cursor).toBe(4);
+
+    const request = vi.fn(async (_url: unknown, init?: RequestInit) => {
+      const headers = new Headers(init?.headers);
+      expect(headers.get(LIVE_KNOWN_HEADER)).toBe(`2:${room}`);
+      return new Response(null, { status: 304 });
+    });
+    vi.stubGlobal("fetch", request);
+
+    const res = await live.read("owner", id, true);
+    expect(res).toEqual({ revision: 2, document: doc, notModified: true });
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(request).toHaveBeenCalledTimes(1);
+    live.close();
   });
 });

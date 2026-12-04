@@ -117,10 +117,54 @@ interface LayoutOptions {
   appearance?: "dark" | "light";
 }
 
+interface MeasureCacheEntry {
+  isPlain: boolean;
+  titleText: string;
+  token: DepthStyleToken;
+  hasTaskSummary: boolean;
+  hash: string;
+  measurement: NodeMeasurement;
+}
+
+interface DefaultNodePreset {
+  accentColor: string;
+  fillColor: string;
+  strokeColor: string;
+  strokeWidth: number;
+  textColor: string;
+  fontSize: number;
+  fontWeight: 400 | 500 | 600 | 700;
+  paddingX: number;
+  paddingY: number;
+  cornerRadius: number;
+  shape: Exclude<TopicShape, "auto">;
+  underlineMode: boolean;
+  isDarkBg: boolean;
+}
+
+function isPlainMeasureTopic(topic: MindmapTopic): boolean {
+  return !(
+    topic.style ||
+    topic.shape ||
+    topic.customWidth !== undefined ||
+    topic.task ||
+    topic.note ||
+    topic.href ||
+    topic.subtitle ||
+    topic.markers?.length ||
+    topic.stickerId ||
+    topic.labels?.length ||
+    topic.callout ||
+    topic.equation ||
+    topic.image
+  );
+}
+
 const zeroOffset = { dx: 0, dy: 0 };
 
 export class LayoutEngine {
-  private measureCache = new Map<string, { hash: string; measurement: NodeMeasurement }>();
+  private measureCache = new Map<string, MeasureCacheEntry>();
+  private seedCache = new Map<string, number>();
   private measurer: TextMeasurer;
 
   constructor(measurer?: TextMeasurer) {
@@ -130,6 +174,15 @@ export class LayoutEngine {
   setMeasurer(measurer: TextMeasurer): void {
     this.measurer = measurer;
     this.measureCache.clear();
+  }
+
+  private getTopicSeed(id: string): number {
+    let seed = this.seedCache.get(id);
+    if (seed !== undefined) return seed;
+    seed = fnv1aSeed(id);
+    if (this.seedCache.size > 16_384) this.seedCache.clear();
+    this.seedCache.set(id, seed);
+    return seed;
   }
 
   compute(doc: MindmapDocument, sheetId?: string, opts?: LayoutOptions): MindmapLayoutResult {
@@ -154,7 +207,7 @@ export class LayoutEngine {
         ? findTopicLocation(sheet, opts.drillRootId)?.topic ?? sheet.rootTopic
         : sheet.rootTopic;
 
-    // Stage 1: Stats DFS
+    // Stage 1: Stats DFS (also computes visibleWeight for bilateral balancing in a single pass)
     const stats = new Map<string, TopicStats>();
     const offsets = new Map<string, typeof zeroOffset>();
     const collectStats = (
@@ -162,7 +215,7 @@ export class LayoutEngine {
       depth: number,
       branchIndex: number,
       inherited = zeroOffset,
-    ): { done: number; total: number; totalDescendants: number } => {
+    ): { done: number; total: number; totalDescendants: number; visibleWeight: number } => {
       const offset = topic.manualOffset ? {
         dx: inherited.dx + topic.manualOffset.dx,
         dy: inherited.dy + topic.manualOffset.dy,
@@ -171,25 +224,31 @@ export class LayoutEngine {
       let done = topic.task?.status === "done" ? 1 : 0;
       let total = topic.task ? 1 : 0;
       let desc = 0;
+      let visibleWeight = 1;
 
-      for (let i = 0; i < topic.children.length; i++) {
+      const kids = topic.children;
+      const kidsLen = kids.length;
+      const isCollapsed = Boolean(topic.collapsed);
+      for (let i = 0; i < kidsLen; i++) {
         const childBranch = depth === 0 ? i : branchIndex;
-        const c = collectStats(topic.children[i], depth + 1, childBranch, offset);
+        const c = collectStats(kids[i], depth + 1, childBranch, offset);
         done += c.done;
         total += c.total;
         desc += 1 + c.totalDescendants;
+        if (!isCollapsed) visibleWeight += c.visibleWeight;
       }
 
       const taskSummary =
-        total > 0 && topic.children.length > 0 ? { done, total } : undefined;
+        total > 0 && kidsLen > 0 ? { done, total } : undefined;
       stats.set(topic.id, {
         depth,
         branchIndex,
         taskSummary,
-        hiddenCount: topic.collapsed ? desc : 0,
+        hiddenCount: isCollapsed ? desc : 0,
+        visibleWeight: isCollapsed ? 1 : visibleWeight,
       });
 
-      return { done, total, totalDescendants: desc };
+      return { done, total, totalDescendants: desc, visibleWeight: isCollapsed ? 1 : visibleWeight };
     };
 
     collectStats(activeRoot, 0, 0);
@@ -204,9 +263,13 @@ export class LayoutEngine {
       depth === 0 ? skeleton.depth0 : depth === 1 ? skeleton.depth1 : skeleton.depth2Plus;
 
     const styledTopics = new Map<string, MindmapTopic>();
+    const topicStyles = theme.topicStyles;
+    const measureCache = this.measureCache;
+    const measurer = this.measurer;
+
     const measureTree = (source: MindmapTopic, role: TopicThemeRole, parentStyle?: TopicStyleOverride) => {
       let topic = source;
-      const preset = theme.topicStyles?.[role];
+      const preset = topicStyles?.[role];
       if (preset || parentStyle?.lineWidth !== undefined || parentStyle?.lineKind || parentStyle?.lineColor) {
         const { shape, ...defaults } = preset ?? {};
         const style = { lineWidth: parentStyle?.lineWidth, lineKind: parentStyle?.lineKind === "tapered" ? "bezier" as const : parentStyle?.lineKind,
@@ -218,17 +281,56 @@ export class LayoutEngine {
       }
       const st = stats.get(topic.id)!;
       const token = tokenForDepth(st.depth);
-      const hash = topicMeasureHash(topic, token, Boolean(st.taskSummary));
-      const cached = this.measureCache.get(topic.id);
-      if (cached && cached.hash === hash) {
-        measurements.set(topic.id, cached.measurement);
+      const hasTaskSummary = st.taskSummary !== undefined;
+      const cached = measureCache.get(topic.id);
+
+      if (isPlainMeasureTopic(topic)) {
+        const titleText = richTextToPlainText(topic.title);
+        if (
+          cached &&
+          cached.isPlain &&
+          cached.token === token &&
+          cached.hasTaskSummary === hasTaskSummary &&
+          cached.titleText === titleText
+        ) {
+          measurements.set(topic.id, cached.measurement);
+        } else {
+          const m = measureTopicBox(topic, token, measurer, hasTaskSummary);
+          measureCache.set(topic.id, {
+            isPlain: true,
+            titleText,
+            token,
+            hasTaskSummary,
+            hash: "",
+            measurement: m,
+          });
+          measurements.set(topic.id, m);
+        }
       } else {
-        const m = measureTopicBox(topic, token, this.measurer, Boolean(st.taskSummary));
-        this.measureCache.set(topic.id, { hash, measurement: m });
-        measurements.set(topic.id, m);
+        const hash = topicMeasureHash(topic, token, hasTaskSummary);
+        if (cached && !cached.isPlain && cached.hash === hash) {
+          measurements.set(topic.id, cached.measurement);
+        } else {
+          const m = measureTopicBox(topic, token, measurer, hasTaskSummary);
+          measureCache.set(topic.id, {
+            isPlain: false,
+            titleText: "",
+            token,
+            hasTaskSummary,
+            hash,
+            measurement: m,
+          });
+          measurements.set(topic.id, m);
+        }
       }
+
       if (!topic.collapsed) {
-        for (const child of topic.children) measureTree(child, st.depth === 0 ? "mainTopic" : "subTopic", topic.style);
+        const kids = topic.children;
+        const childRole: TopicThemeRole = st.depth === 0 ? "mainTopic" : "subTopic";
+        const nextParentStyle = topic.style;
+        for (let i = 0; i < kids.length; i++) {
+          measureTree(kids[i], childRole, nextParentStyle);
+        }
       }
     };
 
@@ -268,18 +370,133 @@ export class LayoutEngine {
     const edges: LayoutEdge[] = [];
     let displacedBounds: LayoutBox | undefined;
 
+    // Precompute default node style presets per (depthBucket, branchColorSlot) once per layout pass.
+    const branchCount = palette.branches.length;
+    const rainbow = theme.rainbowBranches;
+    const buildPreset = (depthBucket: 0 | 1 | 2, branchSlot: number): DefaultNodePreset => {
+      const token = depthBucket === 0 ? skeleton.depth0 : depthBucket === 1 ? skeleton.depth1 : skeleton.depth2Plus;
+      const branchColor = rainbow ? palette.branches[branchSlot] : palette.branches[0];
+      const accentColor = depthBucket === 0 ? palette.rootStroke : branchColor;
+      const shape = token.shape;
+      const underlineMode = shape === "underline" || token.underlineMode;
+      const fillColor =
+        depthBucket === 0
+          ? palette.rootFill
+          : underlineMode
+            ? "#00000000"
+            : token.softFillAlpha > 0
+              ? mixHexWithAlpha(branchColor, token.softFillAlpha)
+              : palette.cardBg;
+      const strokeWidth = palette.neonGlow && depthBucket === 0 ? 2 : token.strokeWidth;
+      const strokeColor =
+        depthBucket === 0
+          ? palette.rootStroke
+          : underlineMode
+            ? branchColor
+            : token.strokeWidth > 0
+              ? branchColor
+              : palette.cardBorder;
+      const effectiveBg = underlineMode
+        ? palette.canvasBg
+        : compositeHexOverBg(fillColor, palette.canvasBg);
+      const isDarkBg = isDarkFill(effectiveBg);
+      const textColor = isDarkBg ? "#FFFFFFFF" : palette.isDark ? "#0F172AFF" : palette.textPrimary;
+      return {
+        accentColor,
+        fillColor,
+        strokeColor,
+        strokeWidth,
+        textColor,
+        fontSize: token.fontSize,
+        fontWeight: token.fontWeight,
+        paddingX: token.paddingX,
+        paddingY: token.paddingY,
+        cornerRadius: token.cornerRadius,
+        shape,
+        underlineMode,
+        isDarkBg,
+      };
+    };
+
+    const preset0 = buildPreset(0, 0);
+    const presets1 = new Array<DefaultNodePreset>(branchCount);
+    const presets2 = new Array<DefaultNodePreset>(branchCount);
+    for (let i = 0; i < branchCount; i++) {
+      presets1[i] = buildPreset(1, i);
+      presets2[i] = buildPreset(2, i);
+    }
+    const hasTopicStyles = Boolean(theme.topicStyles);
+    const hasStyledTopics = styledTopics.size > 0;
+    const neonGlow = palette.neonGlow;
+
     const makeLayoutNode = (
       source: MindmapTopic,
       x: number,
       y: number,
       side: LayoutNode["side"],
     ): LayoutNode => {
-      const topic = styledTopics.get(source.id) ?? source;
+      const topic = hasStyledTopics ? (styledTopics.get(source.id) ?? source) : source;
       const st = stats.get(topic.id)!;
       const m = measurements.get(topic.id)!;
+
+      // Fast path for unstyled default topics (95%+ of nodes): O(1) preset lookup, zero color math.
+      if (topic.shape === undefined && topic.style === undefined) {
+        const preset =
+          st.depth === 0
+            ? preset0
+            : st.depth === 1
+              ? presets1[st.branchIndex % branchCount]
+              : presets2[st.branchIndex % branchCount];
+        const hasCallout = m.calloutHeight > 0;
+        const box: LayoutBox = { x, y, width: m.width, height: m.height };
+        const contentBox: LayoutBox = hasCallout
+          ? { x, y: y + m.calloutHeight + CALLOUT_GAP, width: m.contentWidth, height: m.contentHeight }
+          : box;
+        const calloutBox: LayoutBox | undefined = hasCallout
+          ? {
+              x: x + Math.max(0, (m.contentWidth - m.calloutWidth) * 0.5),
+              y,
+              width: m.calloutWidth,
+              height: m.calloutHeight,
+            }
+          : undefined;
+
+        return {
+          id: topic.id,
+          depth: st.depth,
+          branchIndex: st.branchIndex,
+          side,
+          box,
+          contentBox,
+          accentColor: preset.accentColor,
+          fillColor: preset.fillColor,
+          strokeColor: preset.strokeColor,
+          strokeWidth: preset.strokeWidth,
+          textColor: preset.textColor,
+          fontSize: preset.fontSize,
+          fontWeight: preset.fontWeight,
+          fontFamily: undefined,
+          fillPattern: undefined,
+          lineKind: undefined,
+          lineWidth: undefined,
+          flatStyle: hasTopicStyles,
+          paddingX: preset.paddingX,
+          paddingY: preset.paddingY,
+          cornerRadius: preset.cornerRadius,
+          shape: preset.shape,
+          underlineMode: preset.underlineMode,
+          isDarkBg: preset.isDarkBg,
+          neonGlow,
+          handdrawnSeed: this.getTopicSeed(topic.id),
+          taskSummary: st.taskSummary,
+          hiddenCount: st.hiddenCount,
+          calloutBox,
+        };
+      }
+
       const token = tokenForDepth(st.depth);
-      const branchColor = topic.style?.lineColor ?? (theme.rainbowBranches
-        ? palette.branches[st.branchIndex % palette.branches.length]
+      const branchColor = topic.style?.lineColor ?? (rainbow
+        ? palette.branches[st.branchIndex % branchCount]
         : palette.branches[0]);
       const accentColor = st.depth === 0 ? palette.rootStroke : branchColor;
 
@@ -342,34 +559,31 @@ export class LayoutEngine {
           ? "#0F172AFF"
           : palette.textPrimary;
 
-      const calloutOffset = m.calloutHeight > 0 ? m.calloutHeight + CALLOUT_GAP : 0;
-      const contentBox: LayoutBox = {
-        x,
-        y: y + calloutOffset,
-        width: m.contentWidth,
-        height: m.contentHeight,
-      };
-      const calloutBox: LayoutBox | undefined =
-        m.calloutHeight > 0
-          ? {
-              x: x + Math.max(0, (m.contentWidth - m.calloutWidth) / 2),
-              y,
-              width: m.calloutWidth,
-              height: m.calloutHeight,
-            }
-          : undefined;
+      const hasCallout = m.calloutHeight > 0;
+      const box: LayoutBox = { x, y, width: m.width, height: m.height };
+      const contentBox: LayoutBox = hasCallout
+        ? { x, y: y + m.calloutHeight + CALLOUT_GAP, width: m.contentWidth, height: m.contentHeight }
+        : box;
+      const calloutBox: LayoutBox | undefined = hasCallout
+        ? {
+            x: x + Math.max(0, (m.contentWidth - m.calloutWidth) * 0.5),
+            y,
+            width: m.calloutWidth,
+            height: m.calloutHeight,
+          }
+        : undefined;
 
       return {
         id: topic.id,
         depth: st.depth,
         branchIndex: st.branchIndex,
         side,
-        box: { x, y, width: m.width, height: m.height },
+        box,
         contentBox,
         accentColor,
         fillColor: effectiveFill,
         strokeColor: topic.style?.strokeColor ?? defaultStroke,
-        strokeWidth: topic.style?.strokeWidth ?? (palette.neonGlow && st.depth === 0 ? 2 : defaultStrokeWidth),
+        strokeWidth: topic.style?.strokeWidth ?? (neonGlow && st.depth === 0 ? 2 : defaultStrokeWidth),
         textColor: topic.style?.textColor ?? defaultText,
         fontSize: topic.style?.fontSize ?? token.fontSize,
         fontWeight: topic.style?.fontWeight ?? token.fontWeight,
@@ -377,20 +591,22 @@ export class LayoutEngine {
         fillPattern: pattern,
         lineKind: topic.style?.lineKind,
         lineWidth: topic.style?.lineWidth,
-        flatStyle: Boolean(theme.topicStyles || pattern),
+        flatStyle: Boolean(hasTopicStyles || pattern),
         paddingX: token.paddingX,
         paddingY: token.paddingY,
         cornerRadius: topic.style?.cornerRadius ?? shapeCornerRadius,
         shape,
         underlineMode,
         isDarkBg,
-        neonGlow: palette.neonGlow,
-        handdrawnSeed: fnv1aSeed(topic.id),
+        neonGlow,
+        handdrawnSeed: this.getTopicSeed(topic.id),
         taskSummary: st.taskSummary,
         hiddenCount: st.hiddenCount,
         calloutBox,
       };
     };
+
+    const hasOffsets = offsets.size > 0;
 
     // A structure lays out its descendants relative to its already-positioned root. Apply only
     // the remaining offset, before the structure reads node anchors to draw its connectors.
@@ -401,6 +617,7 @@ export class LayoutEngine {
           displacedBounds = displacedBounds ? unionBox(displacedBounds, box) : box;
         },
         makeLayoutNode(topic, x, y, side) {
+          if (!hasOffsets) return makeLayoutNode(topic, x, y, side);
           const offset = offsets.get(topic.id) ?? zeroOffset;
           return makeLayoutNode(topic, x + (offset.dx - frame.dx), y + (offset.dy - frame.dy), side);
         },
@@ -529,50 +746,58 @@ export class LayoutEngine {
     }
 
     // Stage 5: RBush spatial index + Relationship routing
-    const spatialIndex = new RBush<SpatialItem>();
-    const items: SpatialItem[] = [];
+    const spatialIndex = new RBush<SpatialItem>(16);
+    const items = new Array<SpatialItem>(nodes.size);
     if (displacedBounds) totalBounds = unionBox(totalBounds, displacedBounds);
+    let itemIdx = 0;
     for (const node of nodes.values()) {
-      if (offsets.has(node.id)) totalBounds = unionBox(totalBounds, node.box);
-      items.push({
-        minX: node.box.x,
-        minY: node.box.y,
-        maxX: node.box.x + node.box.width,
-        maxY: node.box.y + node.box.height,
+      const box = node.box;
+      if (hasOffsets && offsets.has(node.id)) totalBounds = unionBox(totalBounds, box);
+      items[itemIdx++] = {
+        minX: box.x,
+        minY: box.y,
+        maxX: box.x + box.width,
+        maxY: box.y + box.height,
         topicId: node.id,
-      });
+      };
     }
     spatialIndex.load(items);
 
     let edgeSpatialIndex: RBush<SpatialEdgeItem> | undefined;
     if (edges.length > 64) {
-      edgeSpatialIndex = new RBush<SpatialEdgeItem>();
-      const edgeItems: SpatialEdgeItem[] = [];
-      for (const edge of edges) {
+      edgeSpatialIndex = new RBush<SpatialEdgeItem>(16);
+      const edgeLen = edges.length;
+      const edgeItems = new Array<SpatialEdgeItem>(edgeLen);
+      for (let i = 0; i < edgeLen; i++) {
+        const edge = edges[i];
         if (edge.bounds) {
           const b = edge.bounds;
-          edgeItems.push({ minX: b.x, minY: b.y, maxX: b.x + b.width, maxY: b.y + b.height, edge });
+          edgeItems[i] = { minX: b.x, minY: b.y, maxX: b.x + b.width, maxY: b.y + b.height, edge };
           continue;
         }
         const from = nodes.get(edge.fromId)?.box;
         const to = nodes.get(edge.toId)?.box;
         if (!from || !to) {
-          edgeItems.push({
+          edgeItems[i] = {
             minX: totalBounds.x,
             minY: totalBounds.y,
             maxX: totalBounds.x + totalBounds.width,
             maxY: totalBounds.y + totalBounds.height,
             edge,
-          });
+          };
           continue;
         }
-        edgeItems.push({
-          minX: Math.min(from.x, to.x),
-          minY: Math.min(from.y, to.y),
-          maxX: Math.max(from.x + from.width, to.x + to.width),
-          maxY: Math.max(from.y + from.height, to.y + to.height),
+        const fRight = from.x + from.width;
+        const tRight = to.x + to.width;
+        const fBot = from.y + from.height;
+        const tBot = to.y + to.height;
+        edgeItems[i] = {
+          minX: from.x < to.x ? from.x : to.x,
+          minY: from.y < to.y ? from.y : to.y,
+          maxX: fRight > tRight ? fRight : tRight,
+          maxY: fBot > tBot ? fBot : tBot,
           edge,
-        });
+        };
       }
       edgeSpatialIndex.load(edgeItems);
     }

@@ -141,6 +141,7 @@ export interface TopicStats {
   branchIndex: number;
   taskSummary?: { done: number; total: number };
   hiddenCount: number;
+  visibleWeight?: number;
 }
 
 export interface LayoutBuildContext {

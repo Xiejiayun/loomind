@@ -9,6 +9,12 @@ import { useExportAction } from "../use-export-action.js";
 
 export const PitchOverlay: React.FC<{ appearance?: "dark" | "light" }> = ({ appearance }) => {
   const pitchMode = useMindmapStore((s) => s.pitchMode);
+  if (!pitchMode) return null;
+  return <PitchOverlayContent appearance={appearance} />;
+};
+
+const PitchOverlayContent: React.FC<{ appearance?: "dark" | "light" }> = ({ appearance }) => {
+  const pitchMode = true;
   const setPitchMode = useMindmapStore((s) => s.setPitchMode);
   const dispatch = useMindmapStore((s) => s.dispatch);
   const doc = useMindmapStore((s) => s.doc);
@@ -23,7 +29,7 @@ export const PitchOverlay: React.FC<{ appearance?: "dark" | "light" }> = ({ appe
   const rootRef = useRef<HTMLDivElement>(null);
   const returnFocusRef = useRef<HTMLElement | null>(null);
 
-  const slides = useMemo(() => (pitchMode ? compilePitchDeck(doc, undefined, locale) : []), [doc, pitchMode, locale]);
+  const slides = useMemo(() => compilePitchDeck(doc, undefined, locale), [doc, locale]);
   const sheet = doc.sheets.find((s) => s.id === doc.activeSheetId) ?? doc.sheets[0];
   const topicMap = useMemo(() => collectAllTopics(sheet), [sheet]);
   const palette = getThemePalette({ ...doc.theme, ...sheet.theme }, appearance);

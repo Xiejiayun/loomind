@@ -1,7 +1,7 @@
 import { getLocale } from "@mindmap/core/i18n";
-import { MindmapDocumentSchema, type MindmapDocument } from "@mindmap/core/model";
+import { safeParseMindmapDocument, type MindmapDocument } from "@mindmap/core/model";
 import { getWebMessages } from "../i18n.js";
-import { DRAFT_LIMIT, LIVE_HEADER, MAP_ID, OWNER_HEADER, type CloudDraft, type LiveCheckpoint, type MindmapSummary } from "./shared.js";
+import { DRAFT_LIMIT, LIVE_HEADER, LIVE_KNOWN_HEADER, MAP_ID, OWNER_HEADER, type CloudDraft, type LiveCheckpoint, type MindmapSummary } from "./shared.js";
 
 const DOCUMENT_TIMEOUT_MS = 60_000;
 
@@ -37,15 +37,49 @@ export async function listCloud(owner: string): Promise<MindmapSummary[]> {
   return data as MindmapSummary[];
 }
 
-export async function readCloud(owner: string, id: string, live = false): Promise<CloudDraft> {
+export async function readCloud(
+  owner: string,
+  id: string,
+  live = false,
+  knownLive?: { revision: number; room: string },
+): Promise<CloudDraft> {
+  if (live && knownLive && knownLive.revision > 0 && MAP_ID.test(knownLive.room)) {
+    const err = getWebMessages().errors;
+    if (!MAP_ID.test(id)) throw new CloudError(400, err.invalidMapId);
+    const response = await fetch(`/api/mindmaps/${id}`, {
+      headers: {
+        [OWNER_HEADER]: owner,
+        "X-Loomind-Locale": getLocale(),
+        [LIVE_HEADER]: "1",
+        [LIVE_KNOWN_HEADER]: `${knownLive.revision}:${knownLive.room}`,
+      },
+      credentials: "same-origin",
+      cache: "no-store",
+      signal: AbortSignal.timeout(DOCUMENT_TIMEOUT_MS),
+    }).catch(() => { throw new CloudError(0, err.cloudConnect); });
+    if (response.status === 304) {
+      return { revision: knownLive.revision, document: null, notModified: true };
+    }
+    const data: unknown = await response.json().catch(() => { throw new CloudError(503, err.cloudUnavailable); });
+    const record = asRecord(data);
+    if (!response.ok) throw new CloudError(response.status, typeof record?.error === "string" ? record.error : err.cloudSyncFailed);
+    return parseCloudDraft(data);
+  }
   return parseCloudDraft(await request(owner, id, live ? { headers: { [LIVE_HEADER]: "1" } } : undefined));
 }
 
 function parseCloudDraft(data: unknown): CloudDraft {
   const record = asRecord(data);
   if (record?.revision === 0 && record.document === null) return data as CloudDraft;
-  if (!record || typeof record.revision !== "number" || !Number.isSafeInteger(record.revision) || record.revision < 1 || !MindmapDocumentSchema.safeParse(record.document).success) {
+  if (!record || typeof record.revision !== "number" || !Number.isSafeInteger(record.revision) || record.revision < 1) {
     throw new CloudError(502, getWebMessages().errors.cloudDraftInvalid);
+  }
+  const parsed = safeParseMindmapDocument(record.document);
+  if (!parsed.success) {
+    throw new CloudError(502, getWebMessages().errors.cloudDraftInvalid);
+  }
+  if (parsed.data !== record.document) {
+    return { ...(data as CloudDraft), document: parsed.data };
   }
   return data as CloudDraft;
 }
@@ -227,8 +261,9 @@ export async function readRevision(owner: string, id: string, revision: number):
   if (!response.ok) {
     throw new CloudError(response.status, typeof rec?.error === "string" ? rec.error : err.cloudSyncFailed);
   }
-  if (!rec || typeof rec.revision !== "number" || typeof rec.title !== "string" || typeof rec.createdAt !== "string" || !MindmapDocumentSchema.safeParse(rec.document).success) {
+  const parsed = safeParseMindmapDocument(rec?.document);
+  if (!rec || typeof rec.revision !== "number" || typeof rec.title !== "string" || typeof rec.createdAt !== "string" || !parsed.success) {
     throw new CloudError(502, err.cloudDraftInvalid);
   }
-  return data as MindmapRevisionSnapshot;
+  return parsed.data !== rec.document ? { ...(data as MindmapRevisionSnapshot), document: parsed.data } : (data as MindmapRevisionSnapshot);
 }

@@ -1,16 +1,10 @@
-import { flextree } from "d3-flextree";
 import type { MindmapTopic } from "../../model/document.js";
-import { buildRoughSvgPath, fnv1aSeed } from "../svg-paths.js";
-import type { LayoutBox, LayoutBuildContext, LayoutNode, StructureLayoutPlugin } from "../types.js";
-import { anchorForSide, createStandardEdge, unionBox } from "./flextree-util.js";
+import { buildRoughSvgPath, fnv1aSeed, fnv1aSeedArrow } from "../svg-paths.js";
+import type { LayoutBox, LayoutBuildContext, LayoutNode, NodeMeasurement, StructureLayoutPlugin } from "../types.js";
+import { FastFlexNode, runFastFlextree } from "./flextree-fast.js";
+import { anchorForSide, createStandardEdge } from "./flextree-util.js";
 
 const r = (n: number) => Math.round(n * 10) / 10;
-
-interface OrgDatum {
-  topic: MindmapTopic;
-  size: [number, number];
-  children?: OrgDatum[];
-}
 
 export const orgStructurePlugin: StructureLayoutPlugin = {
   structure: "org",
@@ -21,36 +15,36 @@ export const orgStructurePlugin: StructureLayoutPlugin = {
     const siblingGap = 18 * ctx.spacingScale;
     const levelGap = 44 * ctx.spacingScale;
     const side: LayoutNode["side"] = dir === 1 ? "bottom" : "top";
+    const measurements = ctx.measurements;
 
-    const buildDatum = (t: MindmapTopic, isRoot: boolean): OrgDatum => {
-      const m = ctx.measurements.get(t.id)!;
+    const buildFlex = (t: MindmapTopic, isRoot: boolean, parentFlex: FastFlexNode<MindmapTopic, NodeMeasurement> | null): FastFlexNode<MindmapTopic, NodeMeasurement> => {
+      const m = measurements.get(t.id)!;
+      const node = new FastFlexNode<MindmapTopic, NodeMeasurement>(t, m.width + siblingGap, m.height + levelGap, m);
+      node.parent = parentFlex;
       const keepOrg = isRoot || (!t.collapsed && (!t.structure || t.structure === "org"));
-      const kids =
-        keepOrg && !t.collapsed && t.children.length > 0
-          ? t.children.map((c) => buildDatum(c, false))
-          : undefined;
-      return {
-        topic: t,
-        size: [m.width + siblingGap, m.height + levelGap],
-        children: kids,
-      };
+      if (keepOrg && !t.collapsed && t.children.length > 0) {
+        const tKids = t.children;
+        const kids = new Array<FastFlexNode<MindmapTopic, NodeMeasurement>>(tKids.length);
+        for (let i = 0; i < tKids.length; i++) kids[i] = buildFlex(tKids[i], false, node);
+        node.children = kids;
+      }
+      return node;
     };
 
-    const layout = flextree<OrgDatum>({
-      nodeSize: (n) => n.data.size,
-      spacing: () => 0,
-    });
-    const treeRoot = layout.hierarchy(buildDatum(parent, true));
-    layout(treeRoot);
+    const treeRoot = buildFlex(parent, true, null);
+    runFastFlextree(treeRoot);
 
-    const rootCenterX = parentNode.box.x + parentNode.box.width / 2;
+    const rootCenterX = parentNode.box.x + parentNode.box.width * 0.5;
     const offsetX = rootCenterX - treeRoot.x;
+    const parentBoxY = parentNode.box.y;
+    const parentBoxBottom = parentBoxY + parentNode.box.height;
 
-    let bounds = parentNode.box;
-    const placed = new Map<string, LayoutNode>();
-    placed.set(parent.id, parentNode);
+    let minX = parentNode.box.x;
+    let minY = parentBoxY;
+    let maxX = parentNode.box.x + parentNode.box.width;
+    let maxY = parentBoxBottom;
+
     const parentGroups = new Map<string, { pNode: LayoutNode; children: LayoutNode[] }>();
-
     const recordChild = (pNode: LayoutNode, cNode: LayoutNode) => {
       let group = parentGroups.get(pNode.id);
       if (!group) {
@@ -60,34 +54,41 @@ export const orgStructurePlugin: StructureLayoutPlugin = {
       group.children.push(cNode);
     };
 
-    treeRoot.each((node) => {
-      if (node === treeRoot) return;
-      const t = node.data.topic;
-      const m = ctx.measurements.get(t.id)!;
-      const pNode = placed.get(node.parent!.data.topic.id)!;
+    const placeChildren = (flexParent: FastFlexNode<MindmapTopic, NodeMeasurement>, pNode: LayoutNode) => {
+      const kids = flexParent.children;
+      if (kids === null) return;
+      for (let i = 0; i < kids.length; i++) {
+        const node = kids[i];
+        const t = node.data;
+        const m = node.meta;
 
-      const x = node.x + offsetX - m.width / 2;
-      const y =
-        dir === 1
-          ? parentNode.box.y + node.y
-          : parentNode.box.y + parentNode.box.height - node.y - m.height;
+        const x = node.x + offsetX - m.width * 0.5;
+        const y = dir === 1 ? parentBoxY + node.y : parentBoxBottom - node.y - m.height;
 
-      const hasOverride = Boolean(t.structure && t.structure !== "org");
-      if (hasOverride && !t.collapsed && t.children.length > 0) {
-        const subBox = ctx.placeSubtree(t, x, y, side, t.structure!);
-        const cNode = ctx.nodes.get(t.id)!;
-        placed.set(t.id, cNode);
-        bounds = unionBox(bounds, subBox);
+        const hasOverride = Boolean(t.structure && t.structure !== "org");
+        if (hasOverride && !t.collapsed && t.children.length > 0) {
+          const subBox = ctx.placeSubtree(t, x, y, side, t.structure!);
+          const cNode = ctx.nodes.get(t.id)!;
+          if (subBox.x < minX) minX = subBox.x;
+          if (subBox.y < minY) minY = subBox.y;
+          if (subBox.x + subBox.width > maxX) maxX = subBox.x + subBox.width;
+          if (subBox.y + subBox.height > maxY) maxY = subBox.y + subBox.height;
+          recordChild(pNode, cNode);
+          continue;
+        }
+
+        const cNode = ctx.makeLayoutNode(t, x, y, side);
+        ctx.nodes.set(t.id, cNode);
+        if (x < minX) minX = x;
+        if (y < minY) minY = y;
+        if (x + cNode.box.width > maxX) maxX = x + cNode.box.width;
+        if (y + cNode.box.height > maxY) maxY = y + cNode.box.height;
         recordChild(pNode, cNode);
-        return;
+        if (node.children !== null) placeChildren(node, cNode);
       }
+    };
 
-      const cNode = ctx.makeLayoutNode(t, x, y, side);
-      ctx.nodes.set(t.id, cNode);
-      placed.set(t.id, cNode);
-      bounds = unionBox(bounds, { ...cNode.box, x, y });
-      recordChild(pNode, cNode);
-    });
+    placeChildren(treeRoot, parentNode);
 
     // Emit non-overlapping bus-style elbow edges per parent (shared stem drawn once, rails chained outward)
     const handdrawn = ctx.theme.handdrawn;
@@ -141,7 +142,7 @@ export const orgStructurePlugin: StructureLayoutPlugin = {
             Math.abs(p3.x - prevX) < 0.2
               ? `M ${r(prevX)} ${r(ym)} V ${r(p3.y)}`
               : `M ${r(prevX)} ${r(ym)} H ${r(p3.x)} V ${r(p3.y)}`;
-          const seed = fnv1aSeed(`${pNode.id}->${cNode.id}`);
+          const seed = fnv1aSeedArrow(pNode.id, cNode.id);
           ctx.edges.push({
             id: `e:${pNode.id}->${cNode.id}`,
             fromId: pNode.id,
@@ -167,6 +168,6 @@ export const orgStructurePlugin: StructureLayoutPlugin = {
       emitSide(rightSide);
     }
 
-    return bounds;
+    return { x: minX, y: minY, width: maxX - minX, height: maxY - minY };
   },
 };

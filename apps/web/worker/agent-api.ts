@@ -7,8 +7,8 @@ import {
   generateId,
   importFromMarkdown,
   LocalImmerSyncAdapter,
-  MindmapDocumentSchema,
   richTextToPlainText,
+  safeParseMindmapDocument,
   validateDocumentInvariants,
   type MindmapDocument,
   type MindmapStructure,
@@ -277,7 +277,7 @@ export async function handleAgentApi(request: Request, env: Env, path: string): 
         ? importFromMarkdown(outlineMarkdown)
         : createDocument([createSheet("sheet-1", rawTitle || "Untitled Mind Map", createTopic("root", rawTitle || "Untitled Mind Map"))]);
       if (rec.document) {
-        const parsed = MindmapDocumentSchema.safeParse(rec.document);
+        const parsed = safeParseMindmapDocument(rec.document);
         if (!parsed.success || validateDocumentInvariants(parsed.data).length) {
           throw new HttpError(422, "导图文档格式无效。");
         }
@@ -343,7 +343,7 @@ export async function handleAgentApi(request: Request, env: Env, path: string): 
     const adapter = new LocalImmerSyncAdapter(currentDoc);
     const report = applyAgentOps(adapter, currentDoc.activeSheetId, rawOps);
     const nextDoc = adapter.getDocument();
-    if (!MindmapDocumentSchema.safeParse(nextDoc).success || validateDocumentInvariants(nextDoc).length) {
+    if (!safeParseMindmapDocument(nextDoc).success || validateDocumentInvariants(nextDoc).length) {
       throw new HttpError(422, "命令执行结果未通过不变量校验。");
     }
 

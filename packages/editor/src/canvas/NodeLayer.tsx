@@ -1,4 +1,4 @@
-import React, { useMemo } from "react";
+import React, { useMemo, useRef } from "react";
 import type {
   CameraState,
   InlineAsset,
@@ -71,7 +71,17 @@ export const NodeLayer: React.FC<NodeLayerProps> = React.memo(
     onStartResizeWidth,
     onContextMenu,
   }) => {
-    // RBush viewport culling (+600px world buffer so panning stays smooth without frequent re-culling)
+    // RBush viewport culling with hysteresis (+600px world buffer; skips re-query while viewport stays inside safe margin)
+    const cullCacheRef = useRef<{
+      layout: MindmapLayoutResult;
+      editingTopicId: string | null;
+      minX: number;
+      minY: number;
+      maxX: number;
+      maxY: number;
+      ids: string[];
+    } | null>(null);
+
     const visibleTopicIds = useMemo(() => {
       if (
         !Number.isFinite(camera.x) ||
@@ -81,20 +91,41 @@ export const NodeLayer: React.FC<NodeLayerProps> = React.memo(
         viewportSize.width <= 0 ||
         viewportSize.height <= 0
       ) {
+        cullCacheRef.current = null;
         return Array.from(layout.nodes.keys());
       }
       const safeScale = Math.max(0.15, camera.scale);
+      const vMinX = -camera.x / safeScale;
+      const vMinY = -camera.y / safeScale;
+      const vMaxX = (viewportSize.width - camera.x) / safeScale;
+      const vMaxY = (viewportSize.height - camera.y) / safeScale;
+      const margin = 180 / safeScale;
+
+      const prev = cullCacheRef.current;
+      if (
+        prev &&
+        prev.layout === layout &&
+        prev.editingTopicId === editingTopicId &&
+        vMinX - margin >= prev.minX &&
+        vMinY - margin >= prev.minY &&
+        vMaxX + margin <= prev.maxX &&
+        vMaxY + margin <= prev.maxY
+      ) {
+        return prev.ids;
+      }
+
       const buffer = 600 / safeScale;
-      const minX = -camera.x / safeScale - buffer;
-      const minY = -camera.y / safeScale - buffer;
-      const maxX = (viewportSize.width - camera.x) / safeScale + buffer;
-      const maxY = (viewportSize.height - camera.y) / safeScale + buffer;
+      const minX = vMinX - buffer;
+      const minY = vMinY - buffer;
+      const maxX = vMaxX + buffer;
+      const maxY = vMaxY + buffer;
 
       const hits = layout.spatialIndex.search({ minX, minY, maxX, maxY });
       const ids = hits.map((h) => h.topicId);
       if (editingTopicId && layout.nodes.has(editingTopicId) && !ids.includes(editingTopicId)) {
         ids.push(editingTopicId);
       }
+      cullCacheRef.current = { layout, editingTopicId, minX, minY, maxX, maxY, ids };
       return ids;
     }, [layout, camera, viewportSize, editingTopicId]);
 

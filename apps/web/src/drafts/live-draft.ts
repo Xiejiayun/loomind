@@ -4,7 +4,7 @@ import { getWebMessages } from "../i18n.js";
 import { CloudError, readCloud, seedCloud, writeCloud } from "./cloud.js";
 import { base64ToBytes, bytesToBase64, CollabSession } from "./collab.js";
 import { restoreJsonDraft } from "./legacy-branches.js";
-import { MAP_ID, MAX_CHECKPOINT_B64, type CloudDraft, type DraftHistory, type LiveCheckpoint } from "./shared.js";
+import { MAP_ID, MAX_CHECKPOINT_B64, type CachedLiveCheckpoint, type CloudDraft, type DraftHistory, type LiveCheckpoint } from "./shared.js";
 
 interface Handlers {
   open(adapter: LoroSyncAdapter): void;
@@ -22,7 +22,8 @@ function makeCheckpoint(bytes: Uint8Array, room: string, cursor: number, preenco
 
 export class LiveDraft {
   private active?: { adapter: LoroSyncAdapter; room: string };
-  private loaded?: { draft: CloudDraft; adapter: LoroSyncAdapter };
+  private loaded?: { draft: CloudDraft; adapter: LoroSyncAdapter; snapshotBytes: Uint8Array };
+  private syncedKnown?: { revision: number; room: string; cursor: number; snapshot: Uint8Array; doc: MindmapDocument };
   private unsubscribe?: () => void;
   private closed = false;
   private mergingCheckpoint = false;
@@ -38,6 +39,24 @@ export class LiveDraft {
     return { room: this.active.room, snapshot: this.cachedSnapshot(this.active.adapter).bytes.slice() };
   };
 
+  captureSyncedCheckpoint = (doc: MindmapDocument): CachedLiveCheckpoint | undefined => {
+    if (this.loaded?.draft.checkpoint && this.loaded.draft.document === doc) {
+      return {
+        room: this.loaded.draft.checkpoint.room,
+        cursor: this.loaded.draft.checkpoint.cursor,
+        snapshot: this.loaded.snapshotBytes.slice(),
+      };
+    }
+    if (this.active && this.active.adapter.getDocument() === doc) {
+      return {
+        room: this.active.room,
+        cursor: this.session?.cursor ?? 0,
+        snapshot: this.cachedSnapshot(this.active.adapter).bytes.slice(),
+      };
+    }
+    return undefined;
+  };
+
   private cachedSnapshot(adapter: LoroSyncAdapter) {
     const version = adapter.getVersion();
     if (!this.snapshot || this.snapshot.adapter !== adapter || this.snapshot.version.compare(version) !== 0) {
@@ -46,7 +65,7 @@ export class LiveDraft {
     return this.snapshot;
   }
 
-  show = (doc: MindmapDocument, history?: DraftHistory) => {
+  show = (doc: MindmapDocument, history?: DraftHistory, syncedCheckpoint?: CachedLiveCheckpoint, syncedRevision?: number) => {
     if (history) {
       let adapter: LoroSyncAdapter;
       try { adapter = this.ctor.fromSnapshot(history.snapshot); } catch { throw invalidCheckpoint(); }
@@ -55,8 +74,29 @@ export class LiveDraft {
       return;
     }
     const saved = this.loaded;
-    if (saved?.draft.document && sameDocument(saved.draft.document, doc)) this.bind(saved.adapter, saved.draft.checkpoint!, saved.draft.revision);
-    else this.bind(new this.ctor(doc));
+    if (saved?.draft.document && sameDocument(saved.draft.document, doc)) {
+      this.bind(saved.adapter, saved.draft.checkpoint!, saved.draft.revision);
+      return;
+    }
+    if (syncedCheckpoint && syncedRevision && syncedRevision > 0) {
+      try {
+        const adapter = this.ctor.fromSnapshot(syncedCheckpoint.snapshot);
+        if (sameDocument(adapter.getDocument(), doc)) {
+          this.syncedKnown = {
+            revision: syncedRevision,
+            room: syncedCheckpoint.room,
+            cursor: syncedCheckpoint.cursor,
+            snapshot: syncedCheckpoint.snapshot,
+            doc,
+          };
+          this.bind(adapter, { room: syncedCheckpoint.room, cursor: syncedCheckpoint.cursor, snapshot: "" }, syncedRevision);
+          return;
+        }
+      } catch {
+        // Ignore stale or unreadable local synced snapshot and fall back cleanly.
+      }
+    }
+    this.bind(new this.ctor(doc));
   };
 
   private bind(adapter: LoroSyncAdapter, checkpoint?: LiveCheckpoint, revision = 0, room = checkpoint?.room ?? crypto.randomUUID()) {
@@ -80,9 +120,16 @@ export class LiveDraft {
 
   close() { this.closed = true; this.unsubscribe?.(); this.session?.close(); this.snapshot = undefined; }
 
-  read = async (owner: string, id: string): Promise<CloudDraft> => {
-    let remote = await readCloud(owner, id, true);
-    if (this.closed || !remote.document) return remote;
+  read = async (owner: string, id: string, allowConditional = false): Promise<CloudDraft> => {
+    const known = allowConditional && this.syncedKnown && this.active?.room === this.syncedKnown.room
+      ? { revision: this.syncedKnown.revision, room: this.syncedKnown.room }
+      : undefined;
+    let remote = await readCloud(owner, id, true, known);
+    if (this.closed) return remote;
+    if (remote.notModified && this.syncedKnown && known && remote.revision === known.revision) {
+      return { revision: this.syncedKnown.revision, document: this.syncedKnown.doc, notModified: true };
+    }
+    if (!remote.document) return remote;
     if (remote.checkpoint === null) {
       const seed = new this.ctor(remote.document);
       const checkpoint = makeCheckpoint(seed.exportSnapshot(), crypto.randomUUID(), 0);
@@ -100,9 +147,20 @@ export class LiveDraft {
     const checkpoint = remote.checkpoint;
     if (!MAP_ID.test(checkpoint.room) || !Number.isSafeInteger(checkpoint.cursor) || checkpoint.cursor < 0 || typeof checkpoint.snapshot !== "string" || !checkpoint.snapshot || checkpoint.snapshot.length > MAX_CHECKPOINT_B64) throw invalidCheckpoint();
     let adapter: LoroSyncAdapter;
-    try { adapter = this.ctor.fromSnapshot(base64ToBytes(checkpoint.snapshot)); } catch { throw invalidCheckpoint(); }
+    let snapshotBytes: Uint8Array;
+    try {
+      snapshotBytes = base64ToBytes(checkpoint.snapshot);
+      adapter = this.ctor.fromSnapshot(snapshotBytes);
+    } catch { throw invalidCheckpoint(); }
     if (!sameDocument(adapter.getDocument(), remote.document)) throw invalidCheckpoint();
-    this.loaded = { draft: remote, adapter };
+    this.loaded = { draft: remote, adapter, snapshotBytes };
+    this.syncedKnown = {
+      revision: remote.revision,
+      room: checkpoint.room,
+      cursor: checkpoint.cursor,
+      snapshot: snapshotBytes,
+      doc: remote.document,
+    };
     return remote;
   };
 
@@ -151,6 +209,13 @@ export class LiveDraft {
     const watermark = this.session?.queueWatermark();
     const result = await writeCloud(owner, id, revision, doc, workspaceId, checkpoint);
     if (!this.closed && this.active === active) {
+      this.syncedKnown = {
+        revision: result,
+        room: active.room,
+        cursor: checkpoint.cursor,
+        snapshot: cached.bytes,
+        doc,
+      };
       if (this.session) this.session.saved(result, watermark);
       else this.connect(result, checkpoint.cursor, version);
     }

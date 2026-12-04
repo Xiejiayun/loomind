@@ -10,11 +10,24 @@ import { Brand, LanguageToggle, LoomindMark, ThemeToggle, type UiTheme } from ".
 import { PERSONAL, spacePath } from "./workspace-groups.js";
 
 const themeKey = "loomind-ui-theme";
+const loadWorkspaceApp = () => import("./WorkspaceApp.js");
 const LoginForm = lazy(() => import("./auth/LoginForm.js").then(({ LoginForm }) => ({ default: LoginForm })));
-const WorkspaceApp = lazy(() => import("./WorkspaceApp.js").then(({ WorkspaceApp }) => ({ default: WorkspaceApp })));
+const WorkspaceApp = lazy(() => loadWorkspaceApp().then(({ WorkspaceApp }) => ({ default: WorkspaceApp })));
 const PublicViewer = lazy(() => import("./ReadOnlyMap.js").then(({ ReadOnlyMap }) => ({ default: ReadOnlyMap })));
 type LandingShowcaseModule = typeof import("./LandingShowcase.js");
 let cachedShowcaseModule: LandingShowcaseModule | null = null;
+
+// Kick off route chunk + streaming Loro WASM downloads in parallel with /api/auth/session.
+if (typeof window !== "undefined") {
+  const path = window.location.pathname;
+  if (path.startsWith("/app")) {
+    void loadWorkspaceApp();
+    if (path.startsWith("/app/mindmaps/")) {
+      void import("./EditorWorkspace.js");
+      void import("@mindmap/core/loro");
+    }
+  }
+}
 
 function useTheme() {
   const [theme, setTheme] = useState<UiTheme>(() => {

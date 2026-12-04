@@ -1,4 +1,4 @@
-import { enablePatches, produceWithPatches, type Patch } from "immer";
+import { enablePatches, isDraft, produceWithPatches, type Patch } from "immer";
 import { getLocale } from "../i18n.js";
 import {
   createRichText,
@@ -60,6 +60,112 @@ interface TopicLocation {
   isSummaryRoot: boolean;
 }
 
+interface TopicPath {
+  rootKind: "root" | "floating" | "summary";
+  rootIndex: number;
+  indices: readonly number[];
+}
+
+const sheetPathIndexCache = new WeakMap<MindmapSheet, Map<string, TopicPath>>();
+
+function buildSheetPathIndex(sheet: MindmapSheet): Map<string, TopicPath> {
+  const index = new Map<string, TopicPath>();
+  const walk = (
+    topic: MindmapTopic,
+    rootKind: TopicPath["rootKind"],
+    rootIndex: number,
+    indices: number[],
+  ) => {
+    index.set(topic.id, { rootKind, rootIndex, indices });
+    const kids = topic.children;
+    for (let i = 0; i < kids.length; i++) {
+      walk(kids[i], rootKind, rootIndex, indices.length === 0 ? [i] : [...indices, i]);
+    }
+  };
+  walk(sheet.rootTopic, "root", 0, []);
+  for (let i = 0; i < sheet.floatingTopics.length; i++) {
+    walk(sheet.floatingTopics[i], "floating", i, []);
+  }
+  for (let i = 0; i < sheet.summaries.length; i++) {
+    walk(sheet.summaries[i].topic, "summary", i, []);
+  }
+  return index;
+}
+
+function resolvePathOnSheet(sheet: MindmapSheet, path: TopicPath): TopicLocation | null {
+  let root: MindmapTopic | undefined;
+  let container: MindmapTopic[];
+  let index = 0;
+  let isFloatingRoot = false;
+  let isSummaryRoot = false;
+
+  if (path.rootKind === "root") {
+    root = sheet.rootTopic;
+    container = [root];
+  } else if (path.rootKind === "floating") {
+    root = sheet.floatingTopics[path.rootIndex];
+    if (!root) return null;
+    container = sheet.floatingTopics;
+    index = path.rootIndex;
+    isFloatingRoot = true;
+  } else {
+    const sum = sheet.summaries[path.rootIndex];
+    if (!sum) return null;
+    root = sum.topic;
+    container = [root];
+    isSummaryRoot = true;
+  }
+
+  let cur = root;
+  let parent: MindmapTopic | null = null;
+  const indices = path.indices;
+  for (let d = 0; d < indices.length; d++) {
+    const childIdx = indices[d];
+    const next = cur.children[childIdx];
+    if (!next) return null;
+    parent = cur;
+    container = cur.children;
+    index = childIdx;
+    cur = next;
+    isFloatingRoot = false;
+    isSummaryRoot = false;
+  }
+  return { topic: cur, parent, container, index, isFloatingRoot, isSummaryRoot };
+}
+
+function findTopicPathFast(
+  sheet: MindmapSheet,
+  topicId: string,
+): { path: TopicPath; loc: TopicLocation; indexMap: Map<string, TopicPath> } | null {
+  let indexMap = sheetPathIndexCache.get(sheet);
+  let rebuilt = false;
+  if (!indexMap) {
+    indexMap = buildSheetPathIndex(sheet);
+    sheetPathIndexCache.set(sheet, indexMap);
+    rebuilt = true;
+  }
+  let path = indexMap.get(topicId);
+  if (path) {
+    const loc = resolvePathOnSheet(sheet, path);
+    if (loc && loc.topic.id === topicId) {
+      return { path, loc, indexMap };
+    }
+  }
+  // If sheet was mutated in place by an external caller, rebuild once to stay 100% accurate.
+  if (!rebuilt) {
+    indexMap = buildSheetPathIndex(sheet);
+    sheetPathIndexCache.set(sheet, indexMap);
+    path = indexMap.get(topicId);
+    if (path) {
+      const loc = resolvePathOnSheet(sheet, path);
+      if (loc && loc.topic.id === topicId) {
+        return { path, loc, indexMap };
+      }
+    }
+  }
+  return null;
+}
+
 function findTopicInTree(
   root: MindmapTopic,
   targetId: string,
@@ -80,6 +186,9 @@ function findTopicInTree(
 }
 
 export function findTopicLocation(sheet: MindmapSheet, topicId: string): TopicLocation | null {
+  if (!isDraft(sheet)) {
+    return findTopicPathFast(sheet, topicId)?.loc ?? null;
+  }
   const rootRes = findTopicInTree(sheet.rootTopic, topicId, null, [sheet.rootTopic], 0);
   if (rootRes) return rootRes;
   for (let i = 0; i < sheet.floatingTopics.length; i++) {
@@ -505,8 +614,457 @@ function gcUnreferencedAssets(doc: MindmapDocument): void {
   }
 }
 
+function buildTopicPatchBase(sheetIdx: number, path: TopicPath): (string | number)[] {
+  const base: (string | number)[] = ["sheets", sheetIdx];
+  if (path.rootKind === "root") {
+    base.push("rootTopic");
+  } else if (path.rootKind === "floating") {
+    base.push("floatingTopics", path.rootIndex);
+  } else {
+    base.push("summaries", path.rootIndex, "topic");
+  }
+  for (let i = 0; i < path.indices.length; i++) {
+    base.push("children", path.indices[i]);
+  }
+  return base;
+}
+
+function cloneTreeWithUpdatedTopic(
+  root: MindmapTopic,
+  indices: readonly number[],
+  depth: number,
+  replacement: MindmapTopic,
+): MindmapTopic {
+  if (depth === indices.length) return replacement;
+  const idx = indices[depth];
+  const nextChildren = root.children.slice();
+  nextChildren[idx] = cloneTreeWithUpdatedTopic(root.children[idx], indices, depth + 1, replacement);
+  return { ...root, children: nextChildren };
+}
+
+function replaceTopicAtPath(
+  doc: MindmapDocument,
+  sheetIdx: number,
+  path: TopicPath,
+  nextTopic: MindmapTopic,
+  preserveIndexMap?: Map<string, TopicPath>,
+): MindmapDocument {
+  const sheet = doc.sheets[sheetIdx];
+  let nextSheet: MindmapSheet;
+  if (path.rootKind === "root") {
+    nextSheet = {
+      ...sheet,
+      rootTopic: cloneTreeWithUpdatedTopic(sheet.rootTopic, path.indices, 0, nextTopic),
+    };
+  } else if (path.rootKind === "floating") {
+    const nextFloating = sheet.floatingTopics.slice();
+    nextFloating[path.rootIndex] = cloneTreeWithUpdatedTopic(
+      sheet.floatingTopics[path.rootIndex],
+      path.indices,
+      0,
+      nextTopic,
+    );
+    nextSheet = { ...sheet, floatingTopics: nextFloating };
+  } else {
+    const nextSummaries = sheet.summaries.slice();
+    const prevSum = sheet.summaries[path.rootIndex];
+    nextSummaries[path.rootIndex] = {
+      ...prevSum,
+      topic: cloneTreeWithUpdatedTopic(prevSum.topic, path.indices, 0, nextTopic),
+    };
+    nextSheet = { ...sheet, summaries: nextSummaries };
+  }
+  if (preserveIndexMap) {
+    sheetPathIndexCache.set(nextSheet, preserveIndexMap);
+  }
+  const nextSheets = doc.sheets.slice();
+  nextSheets[sheetIdx] = nextSheet;
+  return { ...doc, sheets: nextSheets };
+}
+
+function buildFieldPatches(
+  basePath: (string | number)[],
+  oldTopic: MindmapTopic,
+  nextTopic: MindmapTopic,
+  fields: readonly (keyof MindmapTopic)[],
+): { patches: Patch[]; inversePatches: Patch[] } {
+  const patches: Patch[] = [];
+  const inversePatches: Patch[] = [];
+  const oldRec = oldTopic as unknown as Record<string, unknown>;
+  const newRec = nextTopic as unknown as Record<string, unknown>;
+  for (let i = 0; i < fields.length; i++) {
+    const field = fields[i] as string;
+    const hadOld = Object.hasOwn(oldRec, field);
+    const hasNew = Object.hasOwn(newRec, field);
+    const oldVal = oldRec[field];
+    const newVal = newRec[field];
+    if (hadOld === hasNew && oldVal === newVal) continue;
+    const fieldPath = [...basePath, field];
+    if (!hadOld && hasNew) {
+      patches.push({ op: "add", path: fieldPath, value: newVal });
+      inversePatches.push({ op: "remove", path: fieldPath });
+    } else if (hadOld && !hasNew) {
+      patches.push({ op: "remove", path: fieldPath });
+      inversePatches.push({ op: "add", path: fieldPath, value: oldVal });
+    } else {
+      patches.push({ op: "replace", path: fieldPath, value: newVal });
+      inversePatches.push({ op: "replace", path: fieldPath, value: oldVal });
+    }
+  }
+  return { patches, inversePatches };
+}
+
+function omitField<T extends object, K extends keyof T>(obj: T, key: K): T {
+  if (!Object.hasOwn(obj, key)) return obj;
+  const copy = { ...obj };
+  delete copy[key];
+  return copy;
+}
+
+function emptyReduce(doc: MindmapDocument, rejected?: CommandRejection): ReduceResult {
+  return {
+    nextDoc: doc,
+    patches: [],
+    inversePatches: [],
+    dirtyTopicIds: new Set<string>(),
+    ...(rejected ? { rejected } : {}),
+  };
+}
+
+function tryApplyFastCommand(doc: MindmapDocument, cmd: MindmapCommand): ReduceResult | null {
+  if (cmd.type === "sheet/switch") {
+    if (doc.activeSheetId === cmd.sheetId || !doc.sheets.some((s) => s.id === cmd.sheetId)) {
+      return emptyReduce(doc);
+    }
+    return {
+      nextDoc: { ...doc, activeSheetId: cmd.sheetId },
+      patches: [{ op: "replace", path: ["activeSheetId"], value: cmd.sheetId }],
+      inversePatches: [{ op: "replace", path: ["activeSheetId"], value: doc.activeSheetId }],
+      dirtyTopicIds: new Set<string>(),
+    };
+  }
+
+  if (cmd.type === "sheet/rename") {
+    const sheetIdx = doc.sheets.findIndex((s) => s.id === cmd.sheetId);
+    if (sheetIdx === -1) return emptyReduce(doc);
+    const sheet = doc.sheets[sheetIdx];
+    if (sheet.title === cmd.title) return emptyReduce(doc);
+    const nextSheet: MindmapSheet = { ...sheet, title: cmd.title };
+    const existingIndex = sheetPathIndexCache.get(sheet);
+    if (existingIndex) sheetPathIndexCache.set(nextSheet, existingIndex);
+    const nextSheets = doc.sheets.slice();
+    nextSheets[sheetIdx] = nextSheet;
+    return {
+      nextDoc: { ...doc, sheets: nextSheets },
+      patches: [{ op: "replace", path: ["sheets", sheetIdx, "title"], value: cmd.title }],
+      inversePatches: [{ op: "replace", path: ["sheets", sheetIdx, "title"], value: sheet.title }],
+      dirtyTopicIds: new Set<string>(),
+    };
+  }
+
+  // Only handle single-topic sheet commands on this fast path.
+  if (!("sheetId" in cmd) || typeof cmd.sheetId !== "string") return null;
+  const sheetIdx = doc.sheets.findIndex((s) => s.id === cmd.sheetId);
+  if (sheetIdx === -1) return emptyReduce(doc);
+  const sheet = doc.sheets[sheetIdx];
+
+  const finishSingleTopicEdit = (
+    found: { path: TopicPath; loc: TopicLocation; indexMap: Map<string, TopicPath> },
+    nextTopic: MindmapTopic,
+    changedFields: readonly (keyof MindmapTopic)[],
+    topicId: string,
+    preserveTopology = true,
+  ): ReduceResult => {
+    const basePath = buildTopicPatchBase(sheetIdx, found.path);
+    const { patches, inversePatches } = buildFieldPatches(basePath, found.loc.topic, nextTopic, changedFields);
+    if (patches.length === 0) return emptyReduce(doc);
+    const nextDoc = replaceTopicAtPath(
+      doc,
+      sheetIdx,
+      found.path,
+      nextTopic,
+      preserveTopology ? found.indexMap : undefined,
+    );
+    return {
+      nextDoc,
+      patches,
+      inversePatches,
+      dirtyTopicIds: new Set<string>([topicId]),
+    };
+  };
+
+  switch (cmd.type) {
+    case "topic/setTitle": {
+      const found = findTopicPathFast(sheet, cmd.topicId);
+      if (!found) return emptyReduce(doc);
+      if (found.loc.topic.title === cmd.title) return emptyReduce(doc);
+      return finishSingleTopicEdit(found, { ...found.loc.topic, title: cmd.title }, ["title"], cmd.topicId);
+    }
+    case "topic/setSubtitle": {
+      const found = findTopicPathFast(sheet, cmd.topicId);
+      if (!found) return emptyReduce(doc);
+      const nextTopic = cmd.subtitle
+        ? { ...found.loc.topic, subtitle: cmd.subtitle }
+        : omitField(found.loc.topic, "subtitle");
+      return finishSingleTopicEdit(found, nextTopic, ["subtitle"], cmd.topicId);
+    }
+    case "topic/toggleCollapse": {
+      const found = findTopicPathFast(sheet, cmd.topicId);
+      if (!found || found.loc.topic.children.length === 0) return emptyReduce(doc);
+      const nextCollapsed = cmd.collapsed ?? !found.loc.topic.collapsed;
+      if (found.loc.topic.collapsed === nextCollapsed && Object.hasOwn(found.loc.topic, "collapsed")) {
+        return emptyReduce(doc);
+      }
+      return finishSingleTopicEdit(found, { ...found.loc.topic, collapsed: nextCollapsed }, ["collapsed"], cmd.topicId);
+    }
+    case "topic/setStructure": {
+      const found = findTopicPathFast(sheet, cmd.topicId);
+      if (!found) return emptyReduce(doc);
+      const nextTopic = cmd.structure
+        ? { ...found.loc.topic, structure: cmd.structure }
+        : omitField(found.loc.topic, "structure");
+      return finishSingleTopicEdit(found, nextTopic, ["structure"], cmd.topicId);
+    }
+    case "topic/setStyle": {
+      if (cmd.topicIds.length !== 1) return null;
+      const id = cmd.topicIds[0];
+      const found = findTopicPathFast(sheet, id);
+      if (!found) return emptyReduce(doc);
+      const oldTopic = found.loc.topic;
+      let nextTopic: MindmapTopic;
+      if (cmd.clear) {
+        nextTopic = omitField(omitField(oldTopic, "shape"), "style");
+      } else {
+        nextTopic = { ...oldTopic };
+        if (cmd.shape !== undefined) nextTopic.shape = cmd.shape;
+        if (cmd.style) nextTopic.style = { ...oldTopic.style, ...normalizeStyle(cmd.style) };
+      }
+      return finishSingleTopicEdit(found, nextTopic, ["shape", "style"], id);
+    }
+    case "topic/moveBy": {
+      if (
+        cmd.topicId === sheet.rootTopic.id ||
+        !Number.isFinite(cmd.dx) ||
+        !Number.isFinite(cmd.dy) ||
+        (!cmd.dx && !cmd.dy)
+      ) {
+        return emptyReduce(doc);
+      }
+      const found = findTopicPathFast(sheet, cmd.topicId);
+      if (!found) return emptyReduce(doc);
+      const oldTopic = found.loc.topic;
+      const dx = (oldTopic.manualOffset?.dx ?? 0) + cmd.dx;
+      const dy = (oldTopic.manualOffset?.dy ?? 0) + cmd.dy;
+      if (found.loc.isFloatingRoot) {
+        const pos = oldTopic.floatingPos ?? DEFAULT_FLOATING_POSITION;
+        const nextTopic = omitField(
+          { ...oldTopic, floatingPos: { x: quantizeCoord(pos.x + dx), y: quantizeCoord(pos.y + dy) } },
+          "manualOffset",
+        );
+        return finishSingleTopicEdit(found, nextTopic, ["floatingPos", "manualOffset"], cmd.topicId);
+      }
+      const nextTopic = { ...oldTopic, manualOffset: { dx: quantizeCoord(dx), dy: quantizeCoord(dy) } };
+      return finishSingleTopicEdit(found, nextTopic, ["manualOffset"], cmd.topicId);
+    }
+    case "topic/setManualOffset": {
+      const found = findTopicPathFast(sheet, cmd.topicId);
+      if (!found) return emptyReduce(doc);
+      const nextTopic = cmd.offset
+        ? {
+            ...found.loc.topic,
+            manualOffset: { dx: quantizeCoord(cmd.offset.dx), dy: quantizeCoord(cmd.offset.dy) },
+          }
+        : omitField(found.loc.topic, "manualOffset");
+      return finishSingleTopicEdit(found, nextTopic, ["manualOffset"], cmd.topicId);
+    }
+    case "topic/setCustomWidth": {
+      const found = findTopicPathFast(sheet, cmd.topicId);
+      if (!found) return emptyReduce(doc);
+      const nextTopic =
+        cmd.width !== undefined
+          ? { ...found.loc.topic, customWidth: Math.max(80, Math.min(640, Math.round(cmd.width))) }
+          : omitField(found.loc.topic, "customWidth");
+      return finishSingleTopicEdit(found, nextTopic, ["customWidth"], cmd.topicId);
+    }
+    case "topic/toggleMarker": {
+      const found = findTopicPathFast(sheet, cmd.topicId);
+      if (!found) return emptyReduce(doc);
+      const list = found.loc.topic.markers ?? [];
+      const [group] = cmd.marker.split(":");
+      const exists = list.includes(cmd.marker);
+      const filtered = list.filter((m) => !m.startsWith(`${group}:`));
+      if (!exists) filtered.push(cmd.marker);
+      const nextTopic: MindmapTopic = {
+        ...found.loc.topic,
+        markers: filtered.length > 0 ? filtered : undefined,
+      };
+      return finishSingleTopicEdit(found, nextTopic, ["markers"], cmd.topicId);
+    }
+    case "topic/setSticker": {
+      const found = findTopicPathFast(sheet, cmd.topicId);
+      if (!found) return emptyReduce(doc);
+      const nextTopic = cmd.stickerId
+        ? { ...found.loc.topic, stickerId: cmd.stickerId }
+        : omitField(found.loc.topic, "stickerId");
+      return finishSingleTopicEdit(found, nextTopic, ["stickerId"], cmd.topicId);
+    }
+    case "topic/setLabels": {
+      const found = findTopicPathFast(sheet, cmd.topicId);
+      if (!found) return emptyReduce(doc);
+      const cleaned = cmd.labels.map((l) => l.trim().slice(0, 24)).filter(Boolean).slice(0, 6);
+      const nextTopic: MindmapTopic = {
+        ...found.loc.topic,
+        labels: cleaned.length > 0 ? cleaned : undefined,
+      };
+      return finishSingleTopicEdit(found, nextTopic, ["labels"], cmd.topicId);
+    }
+    case "topic/toggleTask": {
+      const found = findTopicPathFast(sheet, cmd.topicId);
+      if (!found) return emptyReduce(doc);
+      const oldTopic = found.loc.topic;
+      let nextTopic: MindmapTopic;
+      if (cmd.status === null) {
+        nextTopic = omitField(oldTopic, "task");
+      } else if (cmd.status) {
+        nextTopic = { ...oldTopic, task: { status: cmd.status } };
+      } else {
+        nextTopic = {
+          ...oldTopic,
+          task: !oldTopic.task
+            ? { status: "todo" }
+            : oldTopic.task.status === "todo"
+              ? { status: "done" }
+              : { status: "todo" },
+        };
+      }
+      return finishSingleTopicEdit(found, nextTopic, ["task"], cmd.topicId);
+    }
+    case "topic/setCallout": {
+      const found = findTopicPathFast(sheet, cmd.topicId);
+      if (!found) return emptyReduce(doc);
+      const nextTopic = !cmd.callout
+        ? omitField(found.loc.topic, "callout")
+        : { ...found.loc.topic, callout: cmd.callout };
+      return finishSingleTopicEdit(found, nextTopic, ["callout"], cmd.topicId);
+    }
+    case "topic/setNote": {
+      const found = findTopicPathFast(sheet, cmd.topicId);
+      if (!found) return emptyReduce(doc);
+      const nextTopic =
+        cmd.text && cmd.text.trim().length > 0
+          ? { ...found.loc.topic, note: { format: "markdown" as const, text: cmd.text } }
+          : omitField(found.loc.topic, "note");
+      return finishSingleTopicEdit(found, nextTopic, ["note"], cmd.topicId);
+    }
+    case "topic/setHref": {
+      const found = findTopicPathFast(sheet, cmd.topicId);
+      if (!found) return emptyReduce(doc);
+      let nextTopic: MindmapTopic;
+      if (!cmd.href) {
+        nextTopic = omitField(found.loc.topic, "href");
+      } else if (cmd.href.kind === "url") {
+        const trimmed = cmd.href.target.trim();
+        if (!sanitizeSafeHref(trimmed)) {
+          return emptyReduce(doc, {
+            code: "INVALID_HREF",
+            message: "仅支持 http://、https:// 或 mailto: 链接地址。",
+          });
+        }
+        nextTopic = { ...found.loc.topic, href: { ...cmd.href, target: trimmed } };
+      } else {
+        nextTopic = { ...found.loc.topic, href: cmd.href };
+      }
+      return finishSingleTopicEdit(found, nextTopic, ["href"], cmd.topicId);
+    }
+    case "topic/setEquation": {
+      const found = findTopicPathFast(sheet, cmd.topicId);
+      if (!found) return emptyReduce(doc);
+      const nextTopic =
+        cmd.latex && cmd.latex.trim().length > 0
+          ? { ...found.loc.topic, equation: { latex: cmd.latex.trim() } }
+          : omitField(found.loc.topic, "equation");
+      return finishSingleTopicEdit(found, nextTopic, ["equation"], cmd.topicId);
+    }
+    case "topic/setProvenance": {
+      const found = findTopicPathFast(sheet, cmd.topicId);
+      if (!found) return emptyReduce(doc);
+      let nextTopic: MindmapTopic;
+      if (!cmd.provenance) {
+        nextTopic = omitField(found.loc.topic, "provenance");
+      } else {
+        const sanitizedCitations = cmd.provenance.citations
+          ?.map((citation) => {
+            const safeUrl = citation.url ? sanitizeSafeHref(citation.url) : undefined;
+            return {
+              ...citation,
+              sourceName: citation.sourceName.trim().slice(0, 200),
+              ...(citation.locator ? { locator: citation.locator.trim().slice(0, 120) } : {}),
+              ...(citation.quote ? { quote: citation.quote.slice(0, 2000) } : {}),
+              ...(safeUrl ? { url: safeUrl } : { url: undefined }),
+            };
+          })
+          .filter((citation) => citation.id.trim().length > 0 && citation.sourceName.length > 0)
+          .slice(0, 12)
+          .map((citation) => {
+            if (citation.url === undefined) {
+              const { url: _unused, ...rest } = citation;
+              return rest;
+            }
+            return citation;
+          });
+        nextTopic = {
+          ...found.loc.topic,
+          provenance: {
+            origin: cmd.provenance.origin,
+            ...(sanitizedCitations && sanitizedCitations.length > 0 ? { citations: sanitizedCitations } : {}),
+          },
+        };
+      }
+      return finishSingleTopicEdit(found, nextTopic, ["provenance"], cmd.topicId);
+    }
+    case "topic/addChild": {
+      const found = findTopicPathFast(sheet, cmd.parentId);
+      if (!found) return emptyReduce(doc);
+      const inherited = inferChildVisualStyle(sheet, found.loc);
+      const defaultTitle = getLocale() === "en" ? "Subtopic" : "子主题";
+      const child = createTopic(cmd.newId, cmd.title ?? createRichText(defaultTitle), inherited ?? undefined);
+      const oldTopic = found.loc.topic;
+      const insertIdx = oldTopic.children.length;
+      const nextTopic: MindmapTopic = {
+        ...oldTopic,
+        collapsed: false,
+        children: [...oldTopic.children, child],
+      };
+      const basePath = buildTopicPatchBase(sheetIdx, found.path);
+      const patches: Patch[] = [];
+      const inversePatches: Patch[] = [];
+      if (!Object.hasOwn(oldTopic, "collapsed")) {
+        patches.push({ op: "add", path: [...basePath, "collapsed"], value: false });
+        inversePatches.push({ op: "remove", path: [...basePath, "collapsed"] });
+      } else if (oldTopic.collapsed !== false) {
+        patches.push({ op: "replace", path: [...basePath, "collapsed"], value: false });
+        inversePatches.push({ op: "replace", path: [...basePath, "collapsed"], value: oldTopic.collapsed });
+      }
+      patches.push({ op: "add", path: [...basePath, "children", insertIdx], value: child });
+      inversePatches.push({ op: "replace", path: [...basePath, "children", "length"], value: insertIdx });
+      const nextDoc = replaceTopicAtPath(doc, sheetIdx, found.path, nextTopic);
+      return {
+        nextDoc,
+        patches,
+        inversePatches,
+        dirtyTopicIds: new Set<string>([cmd.parentId, cmd.newId]),
+      };
+    }
+    default:
+      return null;
+  }
+}
+
 export function applyMindmapCommand(doc: MindmapDocument, cmd: MindmapCommand): ReduceResult {
   ensureImmerPatches();
+  const fast = tryApplyFastCommand(doc, cmd);
+  if (fast !== null) return fast;
+
   const dirtyTopicIds = new Set<string>();
   let rejected: CommandRejection | undefined;
 

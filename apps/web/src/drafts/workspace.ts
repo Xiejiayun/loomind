@@ -26,7 +26,7 @@ import {
 import { documentFromTopic } from "../outline.js";
 import { CloudError, readCloud, readRevision, writeCloud } from "./cloud.js";
 import { recoverLegacyBranches } from "./legacy-branches.js";
-import type { CloudDraft, DraftHistory, LocalDraft, MapAccess } from "./shared.js";
+import type { CachedLiveCheckpoint, CloudDraft, DraftHistory, LocalDraft, MapAccess } from "./shared.js";
 
 export type SyncStatus =
   | "connecting"
@@ -50,11 +50,12 @@ export interface SyncState {
 
 export interface WorkspaceStorage {
   captureHistory?: (document: MindmapDocument) => DraftHistory | undefined;
+  captureSyncedCheckpoint?: (document: MindmapDocument) => CachedLiveCheckpoint | undefined;
   mergeLive?: (remote: CloudDraft) => boolean;
   keepLiveLocal?: (remote: CloudDraft, doc: MindmapDocument) => Promise<void> | void;
   loadLocal: (owner: string | null, id?: string) => Promise<LocalDraft | null>;
   saveLocal: (owner: string | null, draft: LocalDraft, id?: string) => Promise<void>;
-  readCloud: (owner: string, id: string) => Promise<CloudDraft>;
+  readCloud: (owner: string, id: string, allowConditional?: boolean) => Promise<CloudDraft>;
   readRevision?: (owner: string, id: string, revision: number) => Promise<{ revision: number; document: MindmapDocument }>;
   writeCloud: (owner: string, id: string, revision: number, document: MindmapDocument, workspaceId?: string | null) => Promise<number>;
   loadMapState?: (owner: string, mapId: string) => Promise<LoadedMapState>;
@@ -138,7 +139,12 @@ export class DraftWorkspace {
   constructor(
     private owner: string | null,
     private id: string | null,
-    private show: (document: MindmapDocument, history?: DraftHistory) => void,
+    private show: (
+      document: MindmapDocument,
+      history?: DraftHistory,
+      syncedCheckpoint?: CachedLiveCheckpoint,
+      syncedRevision?: number,
+    ) => void,
     private status: (state: SyncState) => void,
     private localError: (message: string) => void,
     private storage: WorkspaceStorage = DEFAULT_STORAGE,
@@ -296,6 +302,7 @@ export class DraftWorkspace {
   async start() {
     let local: LocalDraft | null = null;
     let history: DraftHistory | undefined;
+    let syncedCheckpoint: CachedLiveCheckpoint | undefined;
     const reqOwner = this.owner;
     try {
       if (this.usesV2() && this.owner && this.id) {
@@ -312,6 +319,7 @@ export class DraftWorkspace {
         if (selected) {
           local = selected.draft;
           history = selected.history;
+          syncedCheckpoint = selected.syncedCheckpoint;
           this.recoveredFrom = selected.source;
           this.hasBeenSyncedToCloud = local.revision > 0 || Boolean(state.synced?.revision);
           this.confirmedBaseRevision = local.revision;
@@ -324,6 +332,7 @@ export class DraftWorkspace {
               recoveredFrom: selected.source,
             });
             local = { ...local, revision: current.revision, document: current.document };
+            syncedCheckpoint = current.liveCheckpoint;
             this.confirmedBaseRevision = current.revision;
             this.recoveredFrom = undefined;
           }
@@ -353,6 +362,8 @@ export class DraftWorkspace {
         this.show(this.draft.document);
         this.localError(reason instanceof Error ? reason.message : syncMessages().localReadError);
       }
+    } else if (!this.draft.dirty && syncedCheckpoint && this.draft.revision > 0) {
+      this.show(this.draft.document, undefined, syncedCheckpoint, this.draft.revision);
     } else this.show(this.draft.document);
     if (this.owner) await this.sync();
   }
@@ -494,10 +505,18 @@ export class DraftWorkspace {
   }
 
   private async confirmUpload(owner: string, id: string, sentGen: number, newRevision: number, document: MindmapDocument) {
-    const result = await this.storage.confirmUploadCas!(owner, id, this.writerId, {
+    const liveCheckpoint = this.storage.captureSyncedCheckpoint?.(document);
+    const base = {
       sentGen, newRevision, document, workspaceId: this.draft?.workspaceId, access: this.draft?.access,
       recoveredFrom: this.recoveredFrom,
-    });
+    };
+    let result: ConfirmUploadCasResult;
+    try {
+      result = await this.storage.confirmUploadCas!(owner, id, this.writerId, liveCheckpoint ? { ...base, liveCheckpoint } : base);
+    } catch (error) {
+      if (!liveCheckpoint || !(error instanceof DOMException) || error.name !== "QuotaExceededError") throw error;
+      result = await this.storage.confirmUploadCas!(owner, id, this.writerId, base);
+    }
     this.recoveredFrom = undefined;
     return result;
   }
@@ -598,9 +617,15 @@ export class DraftWorkspace {
       if (this.pullingRequired || !this.draft.dirty || useCloud) {
         const beforeGen = this.localGen;
         const beforeDoc = this.draft.document;
-        const remote = await this.storage.readCloud(reqOwner, reqId);
+        const remote = await this.storage.readCloud(reqOwner, reqId, !useCloud);
         if (this.closed || this.owner !== reqOwner) return;
 
+        if (remote.notModified && !useCloud) {
+          this.hasBeenSyncedToCloud = true;
+          this.remoteUnavailable = false;
+          this.pullingRequired = false;
+          this.conflicted = false;
+        } else {
         // Remote unavailable detection: previously synced or non-zero base revision,
         // and single-map GET returns { revision: 0, document: null }
         if (remote.revision === 0 && remote.document === null && (this.draft.revision > 0 || this.hasBeenSyncedToCloud)) {
@@ -615,12 +640,19 @@ export class DraftWorkspace {
           this.hasBeenSyncedToCloud = true;
           this.remoteUnavailable = false;
           if (this.usesV2() && this.cacheReadable) {
-            await this.storage.putSyncedCas!(reqOwner, reqId, {
+            const liveCheckpoint = this.storage.captureSyncedCheckpoint?.(remote.document);
+            const syncInput = {
               revision: remote.revision,
               document: remote.document,
               workspaceId: this.draft.workspaceId,
               access: this.draft.access,
-            });
+            };
+            try {
+              await this.storage.putSyncedCas!(reqOwner, reqId, liveCheckpoint ? { ...syncInput, liveCheckpoint } : syncInput);
+            } catch (error) {
+              if (!liveCheckpoint || !(error instanceof DOMException) || error.name !== "QuotaExceededError") throw error;
+              await this.storage.putSyncedCas!(reqOwner, reqId, syncInput);
+            }
             if (this.closed || this.owner !== reqOwner) return;
           }
         }
@@ -705,6 +737,7 @@ export class DraftWorkspace {
         }
         this.pullingRequired = keepPullingRequired;
         this.conflicted = false;
+        }
       }
 
       if (this.draft.dirty) {

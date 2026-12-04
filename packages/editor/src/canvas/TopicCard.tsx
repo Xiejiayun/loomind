@@ -731,5 +731,73 @@ export const TopicCard: React.FC<TopicCardProps> = React.memo(
       </div>
     );
   },
+  (prev, next) => {
+    if (
+      prev.topic !== next.topic ||
+      prev.selected !== next.selected ||
+      prev.editing !== next.editing ||
+      prev.initialEditChar !== next.initialEditChar ||
+      prev.lodLow !== next.lodLow ||
+      prev.readOnly !== next.readOnly ||
+      prev.isDarkCanvas !== next.isDarkCanvas ||
+      prev.previewWidth !== next.previewWidth ||
+      prev.searchHighlight !== next.searchHighlight ||
+      prev.asset !== next.asset ||
+      prev.remotePeer !== next.remotePeer ||
+      prev.onSelect !== next.onSelect ||
+      prev.onStartEdit !== next.onStartEdit ||
+      prev.onCommitEdit !== next.onCommitEdit ||
+      prev.onCancelEdit !== next.onCancelEdit ||
+      prev.onToggleCollapse !== next.onToggleCollapse ||
+      prev.onToggleTask !== next.onToggleTask ||
+      prev.onNavigateHref !== next.onNavigateHref ||
+      prev.onOpenEvidence !== next.onOpenEvidence ||
+      prev.onUpdateCallout !== next.onUpdateCallout ||
+      prev.onStartDrag !== next.onStartDrag ||
+      prev.onStartResizeWidth !== next.onStartResizeWidth ||
+      prev.onContextMenu !== next.onContextMenu
+    ) {
+      return false;
+    }
+    const a = prev.layoutNode;
+    const b = next.layoutNode;
+    if (a === b) return true;
+    return (
+      a.depth === b.depth &&
+      a.side === b.side &&
+      a.box.width === b.box.width &&
+      a.box.height === b.box.height &&
+      a.contentBox.width === b.contentBox.width &&
+      a.contentBox.height === b.contentBox.height &&
+      a.contentBox.y - a.box.y === b.contentBox.y - b.box.y &&
+      a.accentColor === b.accentColor &&
+      a.fillColor === b.fillColor &&
+      a.strokeColor === b.strokeColor &&
+      a.strokeWidth === b.strokeWidth &&
+      a.textColor === b.textColor &&
+      a.fontSize === b.fontSize &&
+      a.fontWeight === b.fontWeight &&
+      a.fontFamily === b.fontFamily &&
+      a.fillPattern === b.fillPattern &&
+      a.flatStyle === b.flatStyle &&
+      a.paddingX === b.paddingX &&
+      a.paddingY === b.paddingY &&
+      a.cornerRadius === b.cornerRadius &&
+      a.shape === b.shape &&
+      a.underlineMode === b.underlineMode &&
+      a.underlineDrawnByEdge === b.underlineDrawnByEdge &&
+      a.isDarkBg === b.isDarkBg &&
+      a.neonGlow === b.neonGlow &&
+      a.hiddenCount === b.hiddenCount &&
+      a.taskSummary?.done === b.taskSummary?.done &&
+      a.taskSummary?.total === b.taskSummary?.total &&
+      (a.calloutBox === b.calloutBox ||
+        (a.calloutBox !== undefined &&
+          b.calloutBox !== undefined &&
+          a.calloutBox.x - a.box.x === b.calloutBox.x - b.box.x &&
+          a.calloutBox.width === b.calloutBox.width &&
+          a.calloutBox.height === b.calloutBox.height))
+    );
+  },
 );
 TopicCard.displayName = "TopicCard";

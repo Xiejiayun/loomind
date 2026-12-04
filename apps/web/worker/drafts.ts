@@ -1,5 +1,5 @@
-import { MindmapDocumentSchema, validateDocumentInvariants } from "@mindmap/core/model";
-import { DRAFT_LIMIT, DRAFT_SIZE_ERROR, LIVE_HEADER, MAP_ID, MAX_CHECKPOINT_B64, OWNER_HEADER, mapTitle, type CloudDraft, type MindmapSummary } from "../src/drafts/shared.js";
+import { safeParseMindmapDocument, validateDocumentInvariants } from "@mindmap/core/model";
+import { DRAFT_LIMIT, DRAFT_SIZE_ERROR, LIVE_HEADER, LIVE_KNOWN_HEADER, MAP_ID, MAX_CHECKPOINT_B64, OWNER_HEADER, mapTitle, type CloudDraft, type MindmapSummary } from "../src/drafts/shared.js";
 import { assembleCheckpoint, checkpointQuery, parseCheckpoint, replaceCheckpoint } from "./checkpoints.js";
 import { HttpError, json, readJson, requireOrigin } from "./http.js";
 import { packDocument, pruneBlocks, unpackDocument, writeBlocks } from "./document-storage.js";
@@ -63,6 +63,24 @@ export async function handleDraft(request: Request, env: Env, subject: string | 
 
   if (request.method === "GET") {
     if (request.headers.has(LIVE_HEADER)) {
+      const knownRaw = request.headers.get(LIVE_KNOWN_HEADER) ?? "";
+      const knownMatch = /^([1-9]\d{0,14}):([A-Za-z0-9-]+)$/.exec(knownRaw);
+      if (knownMatch && MAP_ID.test(knownMatch[2])) {
+        const knownRev = Number(knownMatch[1]);
+        const knownRoom = knownMatch[2];
+        const check = await db.prepare(`
+          SELECT m.revision, part.room
+          FROM mindmaps m
+          LEFT JOIN mindmap_live_parts part
+            ON part.mindmap_id = m.id AND part.part = 0 AND part.token = m.checkpoint_token AND part.revision = m.revision
+          WHERE m.id = ? AND m.deleted_at IS NULL AND ${mapAccessSql()}
+        `).bind(id, subject, subject, subject, subject).first<{ revision: number; room: string | null }>();
+        if (!check) return json({ revision: 0, document: null });
+        if (check.revision === knownRev && check.room === knownRoom) {
+          metrics?.version(check.revision);
+          return new Response(null, { status: 304, headers: { "Cache-Control": "no-store", ETag: `"${check.revision}"` } });
+        }
+      }
       const [head, parts] = await db.batch([visibleMindmapQuery(db, subject, id), checkpointQuery(db, subject, id)]);
       const row = head.results[0] as { revision: number; document: string } | undefined;
       if (row) metrics?.version(row.revision);
@@ -128,9 +146,9 @@ export async function handleDraft(request: Request, env: Env, subject: string | 
   }
   let document: string;
   let title: string;
-  let parsedDoc: ReturnType<typeof MindmapDocumentSchema.parse>;
+  let parsedDoc: import("@mindmap/core/model").MindmapDocument;
   try {
-    const parsed = MindmapDocumentSchema.safeParse(input);
+    const parsed = safeParseMindmapDocument(input);
     if (!parsed.success || validateDocumentInvariants(parsed.data).length) throw new HttpError(422, "导图格式无效，未写入云端。");
     parsedDoc = parsed.data;
     document = JSON.stringify(parsed.data);

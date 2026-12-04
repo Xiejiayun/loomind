@@ -57,6 +57,9 @@ export function contrastRatioHex(fgHex: string, bgHex: string, backdropHex = "#F
   return (l1 + 0.05) / (l2 + 0.05);
 }
 
+const READABLE_TEXT_CACHE = new Map<string, string>();
+const READABLE_TEXT_CACHE_MAX = 512;
+
 /**
  * Picks a WCAG-readable foreground color against `bgHex` (composited over `backdropHex` when translucent).
  * Preserves `preferred` if it already meets `minContrast`; otherwise picks the higher-contrast option.
@@ -75,11 +78,20 @@ export function pickReadableTextColor(
   const light = options?.light ?? "#FFFFFF";
   const backdropHex = options?.backdropHex ?? "#FFFFFF";
   const minContrast = options?.minContrast ?? 4.5;
+  const preferred = options?.preferred ?? "";
+  const key = `${bgHex}|${backdropHex}|${preferred}|${dark}|${light}|${minContrast}`;
+  const hit = READABLE_TEXT_CACHE.get(key);
+  if (hit !== undefined) return hit;
 
-  if (options?.preferred && contrastRatioHex(options.preferred, bgHex, backdropHex) >= minContrast) {
-    return options.preferred;
+  let result: string;
+  if (preferred && contrastRatioHex(preferred, bgHex, backdropHex) >= minContrast) {
+    result = preferred;
+  } else {
+    const darkRatio = contrastRatioHex(dark, bgHex, backdropHex);
+    const lightRatio = contrastRatioHex(light, bgHex, backdropHex);
+    result = darkRatio >= lightRatio ? dark : light;
   }
-  const darkRatio = contrastRatioHex(dark, bgHex, backdropHex);
-  const lightRatio = contrastRatioHex(light, bgHex, backdropHex);
-  return darkRatio >= lightRatio ? dark : light;
+  if (READABLE_TEXT_CACHE.size >= READABLE_TEXT_CACHE_MAX) READABLE_TEXT_CACHE.clear();
+  READABLE_TEXT_CACHE.set(key, result);
+  return result;
 }

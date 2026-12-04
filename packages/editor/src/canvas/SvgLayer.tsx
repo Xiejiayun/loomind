@@ -1,4 +1,4 @@
-import React, { useId, useMemo } from "react";
+import React, { useId, useMemo, useRef } from "react";
 import { hex8ToCss, type CameraState, type LayoutEdge, type MindmapLayoutResult } from "@loomind/core";
 import { pickReadableTextColor } from "./contrast.js";
 
@@ -99,10 +99,58 @@ export const SvgLayer: React.FC<SvgLayerProps> = React.memo(
       return false;
     }, [layout.nodes]);
 
-    const visibleEdges = useMemo(
-      () => selectVisibleEdges(layout, camera, viewportSize),
-      [layout, camera, viewportSize],
-    );
+    const edgeCullRef = useRef<{
+      layout: MindmapLayoutResult;
+      minX: number;
+      minY: number;
+      maxX: number;
+      maxY: number;
+      edges: LayoutEdge[];
+    } | null>(null);
+
+    const visibleEdges = useMemo(() => {
+      if (
+        camera &&
+        viewportSize &&
+        Number.isFinite(camera.x) &&
+        Number.isFinite(camera.y) &&
+        Number.isFinite(camera.scale) &&
+        camera.scale > 0 &&
+        viewportSize.width > 0 &&
+        viewportSize.height > 0
+      ) {
+        const safeScale = Math.max(0.15, camera.scale);
+        const vMinX = -camera.x / safeScale;
+        const vMinY = -camera.y / safeScale;
+        const vMaxX = (viewportSize.width - camera.x) / safeScale;
+        const vMaxY = (viewportSize.height - camera.y) / safeScale;
+        const margin = 180 / safeScale;
+        const prev = edgeCullRef.current;
+        if (
+          prev &&
+          prev.layout === layout &&
+          vMinX - margin >= prev.minX &&
+          vMinY - margin >= prev.minY &&
+          vMaxX + margin <= prev.maxX &&
+          vMaxY + margin <= prev.maxY
+        ) {
+          return prev.edges;
+        }
+        const buffer = 600 / safeScale;
+        const edges = selectVisibleEdges(layout, camera, viewportSize);
+        edgeCullRef.current = {
+          layout,
+          minX: vMinX - buffer,
+          minY: vMinY - buffer,
+          maxX: vMaxX + buffer,
+          maxY: vMaxY + buffer,
+          edges,
+        };
+        return edges;
+      }
+      edgeCullRef.current = null;
+      return selectVisibleEdges(layout, camera, viewportSize);
+    }, [layout, camera, viewportSize]);
 
     const relColors = useMemo(
       () => Array.from(new Set(layout.relationships.map((r) => hex8ToCss(r.color)))),
