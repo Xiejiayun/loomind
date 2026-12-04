@@ -12,18 +12,41 @@ jobs:
     name: Build & unit checks
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    outputs:
+      run_ci: ${{ steps.scope.outputs.run_ci }}
     steps:
       - name: Check out source
         uses: actions/checkout@v7
         with:
+          fetch-depth: 2
           persist-credentials: false
 
+      - name: Check whether CI is required
+        id: scope
+        run: |
+          if [[ "${{ github.event_name }}" != "pull_request" ]]; then
+            echo "run_ci=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! changed="$(git diff --name-only --no-renames HEAD^1 HEAD)" || [[ -z "$changed" ]]; then
+            echo "run_ci=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if printf '%s\n' "$changed" | grep -Eiv '^(docs/|.*\.md$)' >/dev/null; then
+            echo "run_ci=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run_ci=false" >> "$GITHUB_OUTPUT"
+            echo "Docs-only change detected; skipping build and package verification."
+          fi
+
       - name: Set up pnpm
+        if: steps.scope.outputs.run_ci == 'true'
         uses: pnpm/action-setup@v6
         with:
           version: 12.21.0
 
       - name: Set up Node.js
+        if: steps.scope.outputs.run_ci == 'true'
         uses: actions/setup-node@v7
         with:
           node-version: '22'
@@ -31,15 +54,19 @@ jobs:
           cache-dependency-path: pnpm-lock.yaml
 
       - name: Install locked dependencies
+        if: steps.scope.outputs.run_ci == 'true'
         run: pnpm install --frozen-lockfile
 
       - name: Lint, type-check & unit tests
+        if: steps.scope.outputs.run_ci == 'true'
         run: node scripts/ci-checks.mjs
 
       - name: Build
+        if: steps.scope.outputs.run_ci == 'true'
         run: pnpm run build:ci
 
       - name: Share packed SDKs for package checks
+        if: steps.scope.outputs.run_ci == 'true'
         uses: actions/upload-artifact@v7.0.2
         with:
           name: sdk-packages-${{ github.run_id }}
@@ -51,6 +78,7 @@ jobs:
   package-check:
     name: Package verification
     needs: build
+    if: needs.build.outputs.run_ci == 'true'
     runs-on: ubuntu-24.04
     container:
       # Keep the preinstalled browser revision aligned with @playwright/test in package.json.
@@ -108,6 +136,10 @@ jobs:
       - name: Enforce all verification jobs
         if: always()
         run: |
+          if [[ "${{ needs.build.result }}" == "success" && "${{ needs.build.outputs.run_ci }}" == "false" ]]; then
+            echo "Docs-only change; CI verification skipped."
+            exit 0
+          fi
           if [[ "${{ needs.build.result }}" != "success" || "${{ needs.package-check.result }}" != "success" ]]; then
             echo "CI verification failed (build=${{ needs.build.result }}, package-check=${{ needs.package-check.result }})." >&2
             exit 1
