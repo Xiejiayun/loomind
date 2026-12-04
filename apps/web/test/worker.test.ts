@@ -1698,10 +1698,18 @@ describe("Member management, access revocation, and workspace lifecycle (D1)", (
     expect(badSpace.status).toBe(400);
     expect(await badSpace.json()).toEqual({ error: "Workspace name must be between 1 and 80 characters." });
 
-    // Machine-readable error codes on webpage endpoint remain untouched.
-    const webpageUnauth = await request("sources/webpage", "GET", "", undefined, enHeader);
-    expect(webpageUnauth.status).toBe(401);
-    expect(await webpageUnauth.json()).toEqual({ error: "signin" });
+  });
+
+  it("returns not found for the retired webpage importer", async () => {
+    const cookie = await login("retired-importer-owner");
+    const headers = { "X-Loomind-Locale": "en" };
+    for (const session of ["", cookie]) {
+      for (const method of ["GET", "POST"]) {
+        const response = await request("sources/webpage", method, session, method === "POST" ? { url: "https://example.test/article" } : undefined, headers);
+        expect(response.status).toBe(404);
+        expect(await response.json()).toEqual({ error: "Endpoint not found." });
+      }
+    }
   });
 
   it("supports direct account invitations by email with inbox accept, decline, revoke, and anti-enumeration", async () => {

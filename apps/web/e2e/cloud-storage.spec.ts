@@ -2,7 +2,6 @@ import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { chromium, expect, webkit, type Page } from "@playwright/test";
 import { createDocument, createSheet, createTopic, MindmapDocumentSchema, type MindmapDocument } from "@mindmap/core/model";
-import { documentFromSource } from "../src/source-material.js";
 import { cloudBrowser, test } from "./cloud-worker.js";
 
 const mib = 1024 * 1024;
@@ -39,17 +38,25 @@ async function imageDigest(page: Page, title: string) {
   return createHash("sha256").update(Buffer.from(source!.split(",")[1], "base64")).digest("hex");
 }
 
-test("large source-linked maps keep photos, private reviews and revocable public snapshots separate", async ({ browserName, context, cloud }) => {
+test("existing source-linked maps keep photos, private reviews and revocable public snapshots separate", async ({ browserName, context, cloud }) => {
   test.setTimeout(150_000);
   const author = await cloud.openPage(context, "field-editor");
   const titles = ["North elevation", "South elevation", "Entrance detail", "Roof detail", "Window detail", "Floor detail"];
   const quote = "Surveyors measured the elevation twice on site.";
   const original = "https://example.test/field-report";
-  const document = documentFromSource("Field minutes", titles.map((title) => `- ${title}\n${quote}`).join("\n\n"), original, "en");
   const mapId = randomUUID();
   const api = `${cloud.origin}/api/mindmaps/${mapId}`;
-  const headers = { "X-Loomind-Owner": "field-editor", Origin: cloud.origin, "If-Match": '"0"' };
-  expect((await author.request.put(api, { data: document, headers })).status()).toBe(200);
+  const document = createDocument([createSheet("field", "Field minutes", createTopic("root", "Field minutes", {
+    href: { kind: "url", target: original },
+    children: titles.map((title, index) => createTopic(`detail-${index}`, title, {
+      href: { kind: "url", target: original },
+      note: { format: "markdown", text: `Field minutes · Lines ${index * 3 + 1}–${index * 3 + 2} · ${original}\n\n- ${title}\n${quote}` },
+    })),
+  }))]);
+  const initial = await context.request.put(api, {
+    data: document, headers: { "X-Loomind-Owner": "field-editor", Origin: cloud.origin, "If-Match": '"0"' },
+  });
+  expect(initial.status()).toBe(200);
   await author.goto(`${cloud.origin}/app/mindmaps/${mapId}`);
   await expect(topic(author, titles[0])).toBeVisible();
   let documentBytes = 0;

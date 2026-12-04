@@ -13,7 +13,6 @@ import { managePublicLink, readPublicMap } from "./public-links.js";
 import { handleNodeReviews } from "./reviews.js";
 import { handleInboxInvite, handleInvite, handleShare } from "./sharing.js";
 import { handleWorkspace } from "./workspaces.js";
-import { handleWebpage } from "./webpage.js";
 import { RequestMetrics } from "./metrics.js";
 import { localizeErrorResponse, localizeWorkerError, resolveRequestLocale } from "./error-i18n.js";
 
@@ -110,10 +109,6 @@ async function handle(request: Request, env: Env, metrics: RequestMetrics, ctx?:
   if (path === "/api/knowledge/search") {
     const session = await readCookie(request, env, sessionCookie);
     return handleKnowledgeSearch(request, env, session?.sub);
-  }
-  if (path === "/api/sources/webpage") {
-    const session = await readCookie(request, env, sessionCookie);
-    return handleWebpage(request, env, session?.sub);
   }
   if (path === "/api/mindmaps" || path.startsWith("/api/mindmaps/")) {
     const session = await readCookie(request, env, sessionCookie);

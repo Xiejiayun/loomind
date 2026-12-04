@@ -352,6 +352,10 @@ test("sidebar row order can be retried and saved from a phone without changing o
 test("indented outline siblings retain their levels from preview through a local reopen", async ({ page }) => {
   await useLocalFixtures(page, true);
   await page.goto("/app");
+  await expect(page.getByRole("button", { name: "Create blank map", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Add attachments", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Paste text", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Import webpage", exact: true })).toHaveCount(0);
   await page.locator("#lm-home-prompt").fill("Launch\n  - Pricing\n    - Costs\n  - Timeline");
   await expect(page.getByText("Outline detected: 4 nodes · 2 top-level branches", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Preview tree", exact: true }).tap();
