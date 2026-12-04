@@ -63,6 +63,9 @@ test("phone panels stay below their toolbar and preserve a covered chat draft", 
 test("workspace names toggle inside the phone drawer and selecting a map closes it", async ({ page }) => {
   await useLocalFixtures(page, true);
   await page.goto("/app");
+  const composer = page.locator(".lm-composer");
+  await expect(composer.getByRole("button", { name: "Create blank map", exact: true })).toBeVisible();
+  await expect(composer.getByRole("button")).toHaveCount(1);
   const title = "Mobile map with a deliberately long title";
   await page.locator("#lm-home-prompt").fill(`${title}\n  - First branch`);
   await page.getByRole("button", { name: "Create from Outline" }).tap();

@@ -48,7 +48,7 @@ test("existing source notes survive editing, sharing and an actual PowerPoint ex
   await expect(field).toHaveText("");
   await author.keyboard.insertText("Pilot window");
   await expect(field).toHaveText("Pilot window");
-  const changed = author.waitForResponse((response) => response.url() === created.url() && response.request().method() === "PUT" && JSON.stringify(response.request().postDataJSON().sheets ?? []).includes('"text":"Pilot window"'));
+  const changed = author.waitForResponse((response) => response.url() === api && response.request().method() === "PUT" && JSON.stringify(response.request().postDataJSON().sheets ?? []).includes('"text":"Pilot window"'));
   await field.press("Enter");
   expect((await changed).status()).toBe(200);
 

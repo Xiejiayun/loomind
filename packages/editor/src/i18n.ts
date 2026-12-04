@@ -39,8 +39,6 @@ const zh = {
     toggleAiTitle: "展开/收起左侧 AI 对话 (⌘J)",
     toggleOutlineTitle: "展开/收起左侧大纲面板 (⌘O)",
     outlineSidebar: "大纲",
-    mapView: "导图",
-    outlineView: "全屏大纲",
     undo: "撤销 (Ctrl+Z)",
     redo: "重做 (Ctrl+Shift+Z)",
     templates: "模板",
@@ -82,7 +80,6 @@ const zh = {
     ariaLabel: "AI 对话助手",
     title: "AI 对话",
     topicActions: "节点操作",
-    newChat: "新对话",
     closeAria: "关闭 AI 面板",
     emptyTitle: "边聊边构建你的导图",
     starterIdeas: [
@@ -114,9 +111,6 @@ const zh = {
       web: "网页",
     },
     canvasUpdated: (summary: string) => `画布已更新 · ${summary}`,
-    generatedFull: (text: string) =>
-      `已围绕「${text}」生成结构化导图。你可以选中任意节点继续追问，或让我拆解任务、补充备注。`,
-    generatedFullMutation: "已流式生成整张导图结构",
     errorFallback: "生成失败，请稍后重试。",
     errorPrefix: (msg: string) => `执行遇到问题：${msg}`,
     locateNode: "定位节点",
@@ -135,12 +129,10 @@ const zh = {
     trialExhaustedTitle: "体验次数已用完",
     trialExhaustedDesc: "登录即可保存当前导图至云端，并继续使用 AI 创作。",
     upgradeCta: "登录并保存导图",
-    clearConfirm: "确定清空当前导图的 AI 对话记录吗？清空后将同步移除云端与本机历史。",
     readOnlyHint: "只读视图 · 可回看此导图的完整 AI 规划与执行历史",
     emptyReadOnlyTitle: "暂无 AI 对话记录",
     planHeading: "执行规划",
     stepsHeading: "执行过程",
-    resultHeading: "最终结果",
     runningSummary: (done: number, total: number) => `执行中 · 已完成 ${done}/${Math.max(1, total)} 步`,
     doneSummary: (steps: number, added: number, updated: number, durationMs?: number) => {
       const parts = [`已完成 ${steps} 步`];
@@ -169,7 +161,6 @@ const zh = {
     badge: "COMING SOON",
     heading: "现在可以继续编辑导图",
     body: "使用顶部的「导图 / 大纲」视图整理内容。AI 功能开放后将在这里使用。",
-    continueBtn: "继续编辑",
   },
   format: {
     closeAria: "关闭格式面板",
@@ -519,8 +510,6 @@ const en: typeof zh = {
     toggleAiTitle: "Toggle AI Chat Panel (⌘J)",
     toggleOutlineTitle: "Toggle Outline Sidebar (⌘O)",
     outlineSidebar: "Outline",
-    mapView: "Map",
-    outlineView: "Full Outline",
     undo: "Undo (Ctrl+Z)",
     redo: "Redo (Ctrl+Shift+Z)",
     templates: "Templates",
@@ -562,7 +551,6 @@ const en: typeof zh = {
     ariaLabel: "AI Chat Assistant",
     title: "AI Chat",
     topicActions: "Topic actions",
-    newChat: "New chat",
     closeAria: "Close AI panel",
     emptyTitle: "Build your map as you chat",
     starterIdeas: [
@@ -594,9 +582,6 @@ const en: typeof zh = {
       web: "Web",
     },
     canvasUpdated: (summary: string) => `Canvas updated · ${summary}`,
-    generatedFull: (text: string) =>
-      `Generated a structured mind map for "${text}". Select any node to ask follow-ups, break down tasks, or add notes.`,
-    generatedFullMutation: "Streamed full mind map structure",
     errorFallback: "Generation failed. Please try again.",
     errorPrefix: (msg: string) => `Action failed: ${msg}`,
     locateNode: "Locate node",
@@ -616,12 +601,10 @@ const en: typeof zh = {
     trialExhaustedTitle: "Trial limit reached",
     trialExhaustedDesc: "Sign in to save this map to the cloud and keep creating with AI.",
     upgradeCta: "Sign in & save map",
-    clearConfirm: "Clear this mind map's AI conversation history? This removes both cloud and local history.",
     readOnlyHint: "Read-only · Inspect the full AI planning and execution history for this map",
     emptyReadOnlyTitle: "No AI conversation history yet",
     planHeading: "Execution Plan",
     stepsHeading: "Execution Steps",
-    resultHeading: "Outcome",
     runningSummary: (done: number, total: number) => `Running · ${done}/${Math.max(1, total)} steps`,
     doneSummary: (steps: number, added: number, updated: number, durationMs?: number) => {
       const parts = [`${steps} ${steps === 1 ? "step" : "steps"}`];
@@ -650,7 +633,6 @@ const en: typeof zh = {
     badge: "COMING SOON",
     heading: "Keep editing your map now",
     body: "Use the Map / Outline switcher at the top to organize your thoughts. AI tools will appear here once enabled.",
-    continueBtn: "Continue editing",
   },
   format: {
     closeAria: "Close format panel",

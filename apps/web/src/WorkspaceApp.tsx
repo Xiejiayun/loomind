@@ -589,11 +589,10 @@ function HomeComposerView({ owner, theme, activeWorkspaceId, workspaces, recentM
         { label: "Book synthesis", prompt: "Synthesize key mental models, cognitive biases, and takeaways from Thinking, Fast and Slow" },
         { label: "Quarterly OKRs", prompt: "Plan Q1 product engineering objectives, key results, milestones, and risks" },
       ];
-  const canSubmit = !busy;
   const submitLabel = isBlank ? t.common.createBlankMap : parsedOutline ? t.home.createFromOutline : t.home.createWithAi;
   async function handleSubmit(event: FormEvent) {
     event.preventDefault();
-    if (!canSubmit) return;
+    if (busy) return;
     setBusy(true);
     setError("");
     try {
@@ -602,9 +601,8 @@ function HomeComposerView({ owner, theme, activeWorkspaceId, workspaces, recentM
         return;
       }
       const title = text.trim();
-      const idea = !parsedOutline;
-      if (idea && title.length > 2000) throw new Error(t.home.promptLimit);
-      const doc = parsedOutline ? documentFromOutline(parsedOutline, DEFAULT_TEMPLATE_ID) : documentFromTopic(idea ? aiSeedTitle(title) : title, DEFAULT_TEMPLATE_ID);
+      if (!parsedOutline && title.length > 2000) throw new Error(t.home.promptLimit);
+      const doc = parsedOutline ? documentFromOutline(parsedOutline, DEFAULT_TEMPLATE_ID) : documentFromTopic(aiSeedTitle(title), DEFAULT_TEMPLATE_ID);
       await onCreate(doc, workspaceId, parsedOutline ? undefined : title);
     } catch (reason) {
       setError(errorText(reason, t.home.createError));
@@ -660,8 +658,8 @@ function HomeComposerView({ owner, theme, activeWorkspaceId, workspaces, recentM
           )}
 
           <div className="lm-composer-bar">
-            <div className="lm-composer-controls">
-              {writable.length > 0 && (
+            {writable.length > 0 && (
+              <div className="lm-composer-controls">
                 <label className="lm-chip-select" title={t.home.spaceTitle}>
                   <FolderOpen size={12}/>
                   <select aria-label={t.home.spaceAria} value={workspaceId ?? ""} onChange={(e) => setWorkspaceId(e.target.value || null)}>
@@ -669,12 +667,12 @@ function HomeComposerView({ owner, theme, activeWorkspaceId, workspaces, recentM
                     {writable.map((space) => <option key={space.id} value={space.id}>{space.name}</option>)}
                   </select>
                 </label>
-              )}
-            </div>
+              </div>
+            )}
 
             <div className="lm-composer-submit-group">
               <span className="lm-composer-shortcut" aria-hidden="true">{t.home.shortcutHint}</span>
-              <button type="submit" className="lm-primary-button lm-composer-submit" disabled={!canSubmit}>
+              <button type="submit" className="lm-primary-button lm-composer-submit" disabled={busy}>
                 {isBlank ? <FilePlus2 size={14}/> : parsedOutline ? <ArrowRight size={14}/> : <Sparkles size={13}/>}
                 {busy ? t.home.creating : submitLabel}
               </button>

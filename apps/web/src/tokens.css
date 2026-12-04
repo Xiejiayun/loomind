@@ -29,7 +29,6 @@
   --lm-cyan-glow: rgba(56, 189, 248, 0.14);
 
   --lm-accent: #e8ebf4;
-  --lm-accent-hover: #ffffff;
   --lm-accent-soft: rgba(129, 140, 248, 0.13);
   --lm-accent-border: rgba(165, 180, 252, 0.38);
   --lm-accent-text: #f5f6fa;
@@ -40,20 +39,10 @@
   --lm-status-danger: #f87171;
   --lm-status-danger-soft: rgba(248, 113, 113, 0.14);
 
-  /* Tactile Primary & Legacy Aliases */
-  --lm-bg: var(--lm-bg-app);
-  --lm-surface: var(--lm-bg-surface);
-  --lm-raised: var(--lm-bg-elevated);
-  --lm-canvas: var(--lm-bg-canvas);
-  --lm-text: var(--lm-text-primary);
-  --lm-muted: var(--lm-text-secondary);
-  --lm-subtle: var(--lm-text-muted);
-  --lm-border: var(--lm-border-subtle);
+  /* Primary Buttons */
   --lm-button: #f4f6fc;
   --lm-button-text: #090b10;
   --lm-button-hover: #ffffff;
-  --lm-status: var(--lm-status-ok);
-  --lm-grid: rgba(255, 255, 255, 0.04);
 
   /* Sculptural Shadows */
   --lm-shadow-sm: 0 2px 10px rgba(0, 0, 0, 0.26);
@@ -66,7 +55,6 @@
   --lm-radius-sm: 8px;
   --lm-radius-md: 11px;
   --lm-radius-lg: 16px;
-  --lm-radius-xl: 22px;
   --lm-radius-pill: 9999px;
   --lm-ease: cubic-bezier(0.16, 1, 0.3, 1);
 
@@ -100,7 +88,6 @@
   --lm-cyan-glow: rgba(14, 165, 233, 0.11);
 
   --lm-accent: #141824;
-  --lm-accent-hover: #252b3b;
   --lm-accent-soft: rgba(79, 70, 229, 0.08);
   --lm-accent-border: rgba(79, 70, 229, 0.28);
   --lm-accent-text: #111521;
@@ -110,19 +97,9 @@
   --lm-status-danger: #dc2626;
   --lm-status-danger-soft: rgba(220, 38, 38, 0.09);
 
-  --lm-bg: var(--lm-bg-app);
-  --lm-surface: var(--lm-bg-surface);
-  --lm-raised: var(--lm-bg-elevated);
-  --lm-canvas: var(--lm-bg-canvas);
-  --lm-text: var(--lm-text-primary);
-  --lm-muted: var(--lm-text-secondary);
-  --lm-subtle: var(--lm-text-muted);
-  --lm-border: var(--lm-border-subtle);
   --lm-button: #121520;
   --lm-button-text: #ffffff;
   --lm-button-hover: #24293b;
-  --lm-status: var(--lm-status-ok);
-  --lm-grid: rgba(15, 23, 42, 0.045);
 
   --lm-shadow-sm: 0 2px 8px rgba(15, 23, 42, 0.05);
   --lm-shadow-md: 0 12px 32px rgba(15, 23, 42, 0.08), 0 1px 2px rgba(15, 23, 42, 0.04);
