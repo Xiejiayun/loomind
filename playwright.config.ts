@@ -6,6 +6,7 @@ export default defineConfig({
   testDir: "./apps/web/e2e",
   outputDir: "./.tmp/mobile-tests",
   fullyParallel: true,
+  workers: process.env.CI ? 2 : undefined,
   use: { baseURL, locale: "en-US", isMobile: true, hasTouch: true,
     screenshot: "only-on-failure", trace: process.env.CI ? "retain-on-failure" : "off" },
   projects: [

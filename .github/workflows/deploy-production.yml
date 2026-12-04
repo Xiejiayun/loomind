@@ -70,7 +70,7 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Build approved commit
-        run: pnpm build
+        run: pnpm --filter @mindmap/web run build:assets
 
       - name: Verify pinned production config
         run: |
@@ -127,10 +127,18 @@ jobs:
             exit 1
           fi
           mkdir -p "$RUNNER_TEMP/loomind-release"
-          pnpm exec wrangler deploy --dry-run
-          pnpm exec wrangler deployments list --json > "$RUNNER_TEMP/loomind-release/deployments-before.json"
-          pnpm exec wrangler secret list --format json > "$RUNNER_TEMP/loomind-release/secrets.json"
-          pnpm exec wrangler d1 time-travel info DB --json > "$RUNNER_TEMP/loomind-release/d1-before.json"
+          pnpm exec wrangler deploy --dry-run &
+          pid_dry=$!
+          pnpm exec wrangler deployments list --json > "$RUNNER_TEMP/loomind-release/deployments-before.json" &
+          pid_dep=$!
+          pnpm exec wrangler secret list --format json > "$RUNNER_TEMP/loomind-release/secrets.json" &
+          pid_sec=$!
+          pnpm exec wrangler d1 time-travel info DB --json > "$RUNNER_TEMP/loomind-release/d1-before.json" &
+          pid_d1=$!
+          wait "$pid_dry"
+          wait "$pid_dep"
+          wait "$pid_sec"
+          wait "$pid_d1"
 
       - name: Save recovery information before migrations
         run: |
@@ -246,30 +254,30 @@ jobs:
             if (!html.includes('id="root"')) throw new Error('Home page is not the web app');
             const assetName = html.split('src="/assets/')[1]?.split('"')[0];
             if (!assetName) throw new Error('Built JavaScript asset is not referenced');
-            const asset = await request('/assets/' + assetName);
+
+            const [asset, sessionResponse, challengeResponse, maps] = await Promise.all([
+              request('/assets/' + assetName),
+              request('/api/auth/session'),
+              request('/api/auth/challenge', { method: 'POST', headers: { Origin: origin } }),
+              request('/api/mindmaps'),
+            ]);
             if (asset.status !== 200 || !asset.headers.get('content-type')?.includes('javascript')) {
               throw new Error('Built JavaScript asset is unavailable');
             }
             await asset.body?.cancel();
 
-            const sessionResponse = await request('/api/auth/session');
             if (sessionResponse.status !== 200) throw new Error('Guest session endpoint failed');
             const session = await sessionResponse.json();
             if (session.user !== null || session.expiresAt !== null) {
               throw new Error('Guest session endpoint returned an unexpected response');
             }
 
-            const challengeResponse = await request('/api/auth/challenge', {
-              method: 'POST',
-              headers: { Origin: origin },
-            });
             if (challengeResponse.status !== 200) throw new Error('Login challenge endpoint failed');
             const challenge = await challengeResponse.json();
             if (!challenge.nonce || !challenge.googleClientId || !challenge.turnstileSiteKey) {
               throw new Error('Google or Turnstile login binding is unavailable');
             }
 
-            const maps = await request('/api/mindmaps');
             if (maps.status !== 401) throw new Error('Private mindmaps endpoint is not protected');
           }
           let lastError;
