@@ -557,6 +557,19 @@ function HomeComposerView({ owner, theme, activeWorkspaceId, workspaces, recentM
 
   const hasAttachments = attachments.rows.length > 0;
   const isBlank = !hasAttachments && !text.trim() && !sourceMode && !voice.active;
+  const sparks = locale === "zh"
+    ? [
+        { label: "产品发布策略", prompt: "制定一份新一代 AI 产品的全球发布策略与增长路线图" },
+        { label: "系统架构拆解", prompt: "拆解亿级用户高可用分布式网站的前后端与边缘加速架构" },
+        { label: "深度读书笔记", prompt: "梳理《思考，快与慢》的核心观点、认知偏误与实践框架" },
+        { label: "季度 OKR 规划", prompt: "规划 Q1 产品研发团队的目标、关键结果、里程碑与风险预案" },
+      ]
+    : [
+        { label: "Launch strategy", prompt: "Design a global launch strategy and growth roadmap for a new AI product" },
+        { label: "System architecture", prompt: "Break down a globally distributed architecture built for 100M users" },
+        { label: "Book synthesis", prompt: "Synthesize key mental models, cognitive biases, and takeaways from Thinking, Fast and Slow" },
+        { label: "Quarterly OKRs", prompt: "Plan Q1 product engineering objectives, key results, milestones, and risks" },
+      ];
   const canSubmit = !busy && !voice.active && !sourceMode && !attachments.blocked;
   const submitLabel = hasAttachments || sourceMode ? t.attachments.create : isBlank ? t.common.createBlankMap : parsedOutline ? t.home.createFromOutline : t.home.createWithAi;
   function addFiles(files: File[]) {
@@ -678,6 +691,25 @@ function HomeComposerView({ owner, theme, activeWorkspaceId, workspaces, recentM
             </div>
           </div>
         </form>
+
+        {isBlank && (
+          <div className="lm-home-sparks" role="group" aria-label={locale === "zh" ? "灵感起点" : "Starter prompts"}>
+            {sparks.map((spark) => (
+              <button
+                key={spark.label}
+                type="button"
+                className="lm-spark-pill"
+                onClick={() => {
+                  setText(spark.prompt);
+                  prompt.current?.focus();
+                }}
+              >
+                <Sparkles size={11} aria-hidden="true"/>
+                <span>{spark.label}</span>
+              </button>
+            ))}
+          </div>
+        )}
 
         {error && <p className="lm-form-error" role="alert">{error}</p>}
       </div>

@@ -160,15 +160,24 @@ export function WorkspaceMapsView({ owner, theme, group, workspaces, pendingInvi
           <Search size={14}/>
           <input id="lm-library-search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder={t.mapList.searchPlaceholder} aria-label={t.mapList.searchAria}/>
         </label>
-        <button
-          type="button"
-          className="lm-secondary-button"
-          style={{ height: 28, fontSize: 12 }}
-          onClick={() => setSort((s) => (s === "recent" ? "title" : "recent"))}
-          title={t.mapList.sortTitle}
-        >
-          {sort === "recent" ? t.mapList.sortRecent : t.mapList.sortByName}
-        </button>
+        <div className="lm-segmented-control" role="group" aria-label={t.mapList.sortTitle}>
+          <button
+            type="button"
+            className={sort === "recent" ? "is-active" : ""}
+            aria-pressed={sort === "recent"}
+            onClick={() => setSort("recent")}
+          >
+            {t.mapList.sortRecent}
+          </button>
+          <button
+            type="button"
+            className={sort === "title" ? "is-active" : ""}
+            aria-pressed={sort === "title"}
+            onClick={() => setSort("title")}
+          >
+            {t.mapList.sortByName}
+          </button>
+        </div>
       </div>
     </div>
 
