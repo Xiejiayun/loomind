@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
+import { join } from "node:path";
 import { createDocument } from "@loomind/core/model";
 import { getLocale } from "@loomind/core/i18n";
 import { LoroSyncAdapter } from "@loomind/core/loro";
@@ -26,8 +27,11 @@ const { chromium, expect } = createRequire(import.meta.url)(process.argv[2]);
 const server = await preview({ preview: { host: "127.0.0.1", port: 0 } });
 try {
   const browser = await chromium.launch();
+  const diagnostics = process.env.LOOMIND_BROWSER_DIAGNOSTICS;
+  let page;
   try {
-    const page = await browser.newPage();
+    page = await browser.newPage();
+    if (diagnostics) await page.context().tracing.start({ screenshots: true, snapshots: true });
     await page.goto(server.resolvedUrls.local[0]);
     const canvas = page.getByRole("application");
     await expect(canvas).toHaveCSS("contain", "layout paint");
@@ -45,6 +49,15 @@ try {
     const download = await downloading;
     assert.match(readFileSync(await download.path(), "latin1"), /\/FontFile2/);
     assert.ok(fontRequests.length > 0, "The installed editor must serve the bundled Chinese font faces used by this map");
+  } catch (error) {
+    if (diagnostics && page) {
+      mkdirSync(diagnostics, { recursive: true });
+      await Promise.allSettled([
+        page.screenshot({ path: join(diagnostics, "screenshot.png"), timeout: 5000 }),
+        page.context().tracing.stop({ path: join(diagnostics, "trace.zip") }),
+      ]);
+    }
+    throw error;
   } finally {
     await browser.close();
   }

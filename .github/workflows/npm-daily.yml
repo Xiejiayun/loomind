@@ -17,7 +17,7 @@ permissions: {}
 jobs:
   pack:
     if: github.repository == 'Xiejiayun/loomind' && github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || vars.NPM_DAILY_ENABLED == 'true')
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
       contents: read
