@@ -1,5 +1,5 @@
-import { ArrowUpRight, Languages, Moon, Sun } from "lucide-react";
-import type { MouseEvent, ReactNode } from "react";
+import { Languages, Moon, Sun } from "lucide-react";
+import type { MouseEvent } from "react";
 import { useI18n } from "./i18n.js";
 import { AppLink } from "./navigation.js";
 
@@ -100,14 +100,5 @@ export function LanguageToggle({ compact = false }: { compact?: boolean }) {
         </span>
       )}
     </button>
-  );
-}
-
-export function ArrowLink({ to, children }: { to: string; children: ReactNode }) {
-  return (
-    <AppLink href={to} className="lm-arrow-link">
-      {children}
-      <ArrowUpRight size={15} />
-    </AppLink>
   );
 }
