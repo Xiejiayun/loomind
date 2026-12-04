@@ -9,6 +9,7 @@ import { handleDraft, handleMilestone, handleRestore, handleRevisions, handleTra
 import { HttpError, json, readJson, requireOrigin, signingKey } from "./http.js";
 import { handleBacklinks, handleKnowledgeSearch } from "./knowledge.js";
 import { handleMedia } from "./media.js";
+import { handleAccountEntitlements } from "./plans.js";
 import { managePublicLink, readPublicMap } from "./public-links.js";
 import { handleNodeReviews } from "./reviews.js";
 import { handleInboxInvite, handleInvite, handleShare } from "./sharing.js";
@@ -103,6 +104,10 @@ async function handle(request: Request, env: Env, metrics: RequestMetrics, ctx?:
     const session = await readCookie(request, env, sessionCookie);
     const id = path === "/api/tokens" ? undefined : path.slice("/api/tokens/".length);
     return handleApiTokens(request, env, session?.sub, typeof session?.email === "string" ? session.email : undefined, id);
+  }
+  if (path === "/api/account/entitlements") {
+    const session = await readCookie(request, env, sessionCookie);
+    return handleAccountEntitlements(request, env, session?.sub);
   }
   if (path === "/api/knowledge/search") {
     const session = await readCookie(request, env, sessionCookie);

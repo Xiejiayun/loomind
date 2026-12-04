@@ -56,7 +56,7 @@ export async function seedCloud(owner: string, id: string, revision: number, che
   if (record?.revision !== revision || record.room !== checkpoint.room) throw new CloudError(502, getWebMessages().errors.cloudNoAck);
 }
 
-export type ViewAccess = { owner: string } | { token: string };
+export type ViewAccess = { owner: string } | { token: string; password?: string };
 
 export async function readViewSnapshot(id: string, access: ViewAccess, revision: number, signal: AbortSignal) {
   const member = "owner" in access;
@@ -64,6 +64,7 @@ export async function readViewSnapshot(id: string, access: ViewAccess, revision:
   const headers = new Headers({
     "X-Loomind-Locale": getLocale(),
     ...(member ? { [OWNER_HEADER]: access.owner } : { Authorization: `Bearer ${access.token}` }),
+    ...(!member && access.password ? { "X-Loomind-Share-Password": access.password } : {}),
   });
   if (revision) headers.set("If-None-Match", `"${revision}"`);
   const response = await fetch(`/api/${member ? "mindmaps" : "public-maps"}/${id}`, {

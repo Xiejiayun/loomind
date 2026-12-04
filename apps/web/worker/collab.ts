@@ -26,6 +26,8 @@ export interface CollabPeerRecord {
   name: string;
   color: string;
   selectedTopicIds: string[];
+  viewport?: { x: number; y: number; scale: number; sheetId?: string };
+  presenting?: boolean;
   updatedAt: number;
 }
 
@@ -34,6 +36,8 @@ function parsePeerRow(row: {
   displayName: string;
   color: string;
   selectedJson: string;
+  viewportJson?: string | null;
+  presenting?: number | null;
   updatedAt: number;
 }): CollabPeerRecord {
   let selectedTopicIds: string[] = [];
@@ -45,11 +49,29 @@ function parsePeerRow(row: {
   } catch {
     selectedTopicIds = [];
   }
+  let viewport: CollabPeerRecord["viewport"];
+  if (row.viewportJson) {
+    try {
+      const vp = JSON.parse(row.viewportJson) as { x?: unknown; y?: unknown; scale?: unknown; sheetId?: unknown };
+      if (typeof vp.x === "number" && typeof vp.y === "number" && typeof vp.scale === "number") {
+        viewport = {
+          x: vp.x,
+          y: vp.y,
+          scale: vp.scale,
+          ...(typeof vp.sheetId === "string" ? { sheetId: vp.sheetId } : {}),
+        };
+      }
+    } catch {
+      viewport = undefined;
+    }
+  }
   return {
     peerId: row.peerId,
     name: row.displayName,
     color: row.color,
     selectedTopicIds,
+    ...(viewport ? { viewport } : {}),
+    ...(row.presenting ? { presenting: true } : {}),
     updatedAt: row.updatedAt,
   };
 }
@@ -57,7 +79,8 @@ function parsePeerRow(row: {
 function activePeersQuery(db: D1Database, subject: string, mapId: string, nowMs: number) {
   const cutoff = nowMs - PRESENCE_TTL_MS;
   return db.prepare(`
-    SELECT peer_id AS peerId, display_name AS displayName, color, selected_json AS selectedJson, updated_at AS updatedAt
+    SELECT peer_id AS peerId, display_name AS displayName, color, selected_json AS selectedJson,
+      viewport_json AS viewportJson, presenting, updated_at AS updatedAt
     FROM mindmap_presence
     WHERE mindmap_id = ? AND updated_at >= ? AND EXISTS (SELECT 1 FROM mindmaps m WHERE m.id = mindmap_id AND ${mapAccessSql()})
     ORDER BY updated_at DESC
@@ -70,6 +93,8 @@ type RawPeerRow = {
   displayName: string;
   color: string;
   selectedJson: string;
+  viewportJson?: string | null;
+  presenting?: number | null;
   updatedAt: number;
 };
 
@@ -144,6 +169,21 @@ export async function handleCollab(
   const selectedTopicIds = Array.isArray(rec.selectedTopicIds)
     ? rec.selectedTopicIds.filter((x): x is string => typeof x === "string" && x.length <= 64).slice(0, 20)
     : [];
+  const rawViewport = rec.viewport && typeof rec.viewport === "object" && !Array.isArray(rec.viewport)
+    ? rec.viewport as { x?: unknown; y?: unknown; scale?: unknown; sheetId?: unknown }
+    : null;
+  const viewportJson =
+    rawViewport && typeof rawViewport.x === "number" && Number.isFinite(rawViewport.x) &&
+    typeof rawViewport.y === "number" && Number.isFinite(rawViewport.y) &&
+    typeof rawViewport.scale === "number" && Number.isFinite(rawViewport.scale) && rawViewport.scale > 0
+      ? JSON.stringify({
+          x: Math.round(rawViewport.x * 10) / 10,
+          y: Math.round(rawViewport.y * 10) / 10,
+          scale: Math.round(rawViewport.scale * 1000) / 1000,
+          ...(typeof rawViewport.sheetId === "string" ? { sheetId: rawViewport.sheetId.slice(0, 64) } : {}),
+        })
+      : null;
+  const presenting = rec.presenting === true ? 1 : 0;
 
   const updateB64 = typeof rec.updateB64 === "string" && rec.updateB64.length > 0 ? rec.updateB64 : null;
   if (updateB64) {
@@ -179,14 +219,16 @@ export async function handleCollab(
   }
   batch.push(
     db.prepare(`
-      INSERT INTO mindmap_presence (mindmap_id, peer_id, actor, display_name, color, selected_json, updated_at)
-      SELECT m.id, ?, ?, ?, ?, ?, ? FROM mindmaps m WHERE m.id = ? AND ${mapAccessSql()} AND ${CURRENT_ROOM}
+      INSERT INTO mindmap_presence (mindmap_id, peer_id, actor, display_name, color, selected_json, viewport_json, presenting, updated_at)
+      SELECT m.id, ?, ?, ?, ?, ?, ?, ?, ? FROM mindmaps m WHERE m.id = ? AND ${mapAccessSql()} AND ${CURRENT_ROOM}
       ON CONFLICT(mindmap_id, peer_id) DO UPDATE SET
         display_name = excluded.display_name,
         color = excluded.color,
         selected_json = excluded.selected_json,
+        viewport_json = excluded.viewport_json,
+        presenting = excluded.presenting,
         updated_at = excluded.updated_at
-    `).bind(peerId, subject, name, color, JSON.stringify(selectedTopicIds), nowMs, id, subject, subject, subject, subject, room, room),
+    `).bind(peerId, subject, name, color, JSON.stringify(selectedTopicIds), viewportJson, presenting, nowMs, id, subject, subject, subject, subject, room, room),
     db.prepare(`DELETE FROM mindmap_presence WHERE mindmap_id = ? AND updated_at < ?
       AND EXISTS (SELECT 1 FROM mindmaps m WHERE m.id = mindmap_id AND ${mapAccessSql()})`)
       .bind(id, nowMs - PRESENCE_PRUNE_MS, subject, subject, subject, subject),

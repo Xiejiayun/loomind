@@ -71,6 +71,7 @@ function sheetMetadataChanged(prev: MindmapDocument, next: MindmapDocument): boo
       a.spacing !== b.spacing ||
       a.branchOrder !== b.branchOrder ||
       a.theme !== b.theme ||
+      a.pitchPlan !== b.pitchPlan ||
       a.rootTopic.id !== b.rootTopic.id ||
       a.floatingTopics !== b.floatingTopics ||
       a.boundaries !== b.boundaries ||
@@ -496,6 +497,7 @@ export class LoroSyncAdapter implements SyncAdapter {
       if (!prev || prev.rootTopic.id !== s.rootTopic.id) setStr(`${prefix}:rootTopicId`, s.rootTopic.id);
       if (!prev || prev.branchOrder !== s.branchOrder) setOptJson(`${prefix}:branchOrder`, s.branchOrder);
       if (!prev || prev.theme !== s.theme) setOptJson(`${prefix}:theme`, s.theme);
+      if (!prev || prev.pitchPlan !== s.pitchPlan) setOptJson(`${prefix}:pitchPlan`, s.pitchPlan);
       syncCollection(prefix, "float", s.floatingTopics, prev?.floatingTopics);
       syncCollection(prefix, "boundary", s.boundaries, prev?.boundaries);
       syncCollection(prefix, "summary", s.summaries, prev?.summaries);
@@ -810,6 +812,7 @@ export class LoroSyncAdapter implements SyncAdapter {
           fallbackRootTopic(rootTopicId || `${id}-root`);
       const rawBranchOrder = sheetMeta.get(`${prefix}:branchOrder`);
       const rawTheme = sheetMeta.get(`${prefix}:theme`);
+      const rawPitchPlan = sheetMeta.get(`${prefix}:pitchPlan`);
       const sheet: MindmapSheet = {
         id,
         title: String(sheetMeta.get(`${prefix}:title`) ?? ""),
@@ -827,6 +830,9 @@ export class LoroSyncAdapter implements SyncAdapter {
       }
       if (typeof rawTheme === "string") {
         sheet.theme = JSON.parse(rawTheme) as Partial<MindmapThemeConfig>;
+      }
+      if (typeof rawPitchPlan === "string") {
+        sheet.pitchPlan = JSON.parse(rawPitchPlan) as MindmapSheet["pitchPlan"];
       }
       return sheet;
     });

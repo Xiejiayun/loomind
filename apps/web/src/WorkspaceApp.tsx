@@ -4,6 +4,7 @@ import {
   Command,
   FilePlus2,
   FolderOpen,
+  Gauge,
   LogOut,
   Mail,
   Menu,
@@ -53,6 +54,7 @@ import { OutlineTree } from "./OutlineTree.js";
 import { createLocalMap, deleteLocal, listLocalMaps, loadLocal, saveLocal } from "./persistence.js";
 import { ShareDialog, type ShareTarget } from "./ShareDialog.js";
 import { McpConnectDialog } from "./McpConnectDialog.js";
+import { PlanUsageDialog } from "./PlanUsageDialog.js";
 import { clearStagedTryImport, readStagedTryChat, readStagedTryDocument } from "./try-handoff.js";
 import { Brand, LanguageToggle, ThemeToggle, type UiTheme } from "./ui.js";
 
@@ -117,6 +119,7 @@ export function WorkspaceApp({ route, session, changeSession, theme, toggleTheme
   const [pendingAiPrompt, setPendingAiPrompt] = useState<string | undefined>(undefined);
   const [shareTarget, setShareTarget] = useState<ShareTarget | null>(null);
   const [mcpDialogOpen, setMcpDialogOpen] = useState(false);
+  const [planDialogOpen, setPlanDialogOpen] = useState(false);
   const [workspaceDialogOpen, setWorkspaceDialogOpen] = useState(false);
   const [cmdkOpen, setCmdkOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
@@ -397,6 +400,9 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
         <button type="button" className="lm-nav-item" onClick={() => { setMobileOpen(false); setMcpDialogOpen(true); }}>
           <Terminal size={14}/><span>MCP / Agent</span>
         </button>
+        <button type="button" className="lm-nav-item" onClick={() => { setMobileOpen(false); setPlanDialogOpen(true); }}>
+          <Gauge size={14}/><span>{t.common.langToggleLabel === "English" ? "方案与用量" : "Plan & Usage"}</span>
+        </button>
       </nav>
 
       <div className="lm-sidebar-scroll">
@@ -522,6 +528,7 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
 
     <ShareDialog target={shareTarget} onClose={() => setShareTarget(null)}/>
     <McpConnectDialog open={mcpDialogOpen} onClose={() => setMcpDialogOpen(false)}/>
+    <PlanUsageDialog open={planDialogOpen} onClose={() => setPlanDialogOpen(false)}/>
     <CreateWorkspaceDialog open={workspaceDialogOpen} onClose={() => setWorkspaceDialogOpen(false)} onCreate={createSpace}/>
     <WorkspaceCommandK
       open={cmdkOpen}

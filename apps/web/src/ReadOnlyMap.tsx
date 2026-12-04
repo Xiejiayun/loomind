@@ -28,11 +28,13 @@ export function ReadOnlyMap({ id, access, theme, navigation, chatPersistence, li
   id: string; access: ViewAccess; theme: UiTheme; navigation?: (title: string) => ReactNode;
   chatPersistence?: AiChatPersistence; listError?: string; children?: ReactNode;
 }) {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const owner = "owner" in access ? access.owner : undefined;
   const token = "token" in access ? access.token : undefined;
+  const [sharePassword, setSharePassword] = useState("");
+  const [passwordDraft, setPasswordDraft] = useState("");
   const [view, setView] = useState<{ adapter: SyncAdapter; title: string } | null>(null);
-  const [status, setStatus] = useState<"loading" | "ready" | "retrying" | "unavailable">("loading");
+  const [status, setStatus] = useState<"loading" | "ready" | "retrying" | "unavailable" | "password">("loading");
   useEffect(() => {
     const controller = new AbortController();
     let revision = 0;
@@ -45,7 +47,12 @@ export function ReadOnlyMap({ id, access, theme, navigation, chatPersistence, li
       if (ended || pending || document.hidden) return;
       pending = true;
       try {
-        const next = await readViewSnapshot(id, owner !== undefined ? { owner } : { token: token ?? "" }, revision, controller.signal);
+        const next = await readViewSnapshot(
+          id,
+          owner !== undefined ? { owner } : { token: token ?? "", ...(sharePassword ? { password: sharePassword } : {}) },
+          revision,
+          controller.signal,
+        );
         if (ended) return;
         if (next) {
           if (live) live.refresh(next.document);
@@ -56,7 +63,11 @@ export function ReadOnlyMap({ id, access, theme, navigation, chatPersistence, li
         setStatus("ready");
       } catch (reason) {
         if (ended) return;
-        if (reason instanceof CloudError && [401, 403, 404].includes(reason.status)) {
+        if (reason instanceof CloudError && reason.status === 401 && !owner) {
+          ended = true;
+          setView(null);
+          setStatus("password");
+        } else if (reason instanceof CloudError && [401, 403, 404].includes(reason.status)) {
           ended = true;
           setView(null);
           setStatus("unavailable");
@@ -76,8 +87,34 @@ export function ReadOnlyMap({ id, access, theme, navigation, chatPersistence, li
       document.removeEventListener("visibilitychange", refresh);
       window.removeEventListener("online", refresh);
     };
-  }, [id, owner, token]);
+  }, [id, owner, token, sharePassword]);
 
+  if (status === "password") {
+    return (
+      <div className="lm-not-found">
+        <span className="lm-eyebrow">PROTECTED BRIEF</span>
+        <h1>{locale === "zh" ? "输入访问密码查看简报" : "Enter password to view brief"}</h1>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!passwordDraft.trim()) return;
+            setStatus("loading");
+            setSharePassword(passwordDraft);
+          }}
+          style={{ display: "flex", gap: 8, marginTop: 12 }}
+        >
+          <input
+            type="password"
+            value={passwordDraft}
+            onChange={(e) => setPasswordDraft(e.target.value)}
+            placeholder={locale === "zh" ? "访问密码…" : "Access password…"}
+            autoFocus
+          />
+          <button type="submit" className="lm-primary-button">{locale === "zh" ? "解锁" : "Unlock"}</button>
+        </form>
+      </div>
+    );
+  }
   if (status === "unavailable") return <div className="lm-not-found"><h1>{t.editorWorkspace.cannotOpenShared}</h1>
     <p role="alert">{t.editorWorkspace.mapUnavailable}</p><AppLink href={owner ? "/app" : "/"} className="lm-primary-button">{owner ? t.notFound.backToWorkspace : t.login.backHome}</AppLink></div>;
   if (!view) return <div className="lm-loading" role="status">{status === "retrying" ? t.editorWorkspace.retrying : t.editorWorkspace.loadingShared}</div>;

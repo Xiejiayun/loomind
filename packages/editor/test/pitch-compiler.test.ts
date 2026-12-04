@@ -42,4 +42,34 @@ describe("pitch table of contents", () => {
       .toEqual(Array(7).fill("done"));
     expect(compilePitchDeck(doc, "other", "en")[0].title).toBe("Other");
   });
+
+  it("honors Director's Cut pitchPlan ordering, hiding, custom titles/notes, and deep child flattening", () => {
+    const deep = createTopic("b2", "Architecture", {
+      children: [
+        createTopic("c1", "Storage", {
+          children: [
+            createTopic("d1", "D1 Blocks", {
+              children: [createTopic("e1", "Content Addressed")],
+            }),
+          ],
+        }),
+      ],
+    });
+    const sheet = createSheet("s1", "Deck", createTopic("root", "Deck", {
+      children: [createTopic("b1", "Hidden Draft"), deep],
+    }));
+    sheet.pitchPlan = {
+      slides: [
+        { id: "p-arch", topicId: "b2", customTitle: "System Deep Dive", customNote: "Director note", includeDeepChildren: true },
+        { id: "p-draft", topicId: "b1", hidden: true },
+      ],
+    };
+    const doc = createDocument([sheet]);
+    const slides = compilePitchDeck(doc, undefined, "en");
+    const contentSlides = slides.filter((s) => s.layout === "split-media" || s.layout === "bullet-list");
+    expect(contentSlides).toHaveLength(1);
+    expect(contentSlides[0].title).toBe("System Deep Dive");
+    expect(contentSlides[0].note).toBe("Director note");
+    expect(contentSlides[0].bullets[0].subItems.some((line) => line.includes("Content Addressed"))).toBe(true);
+  });
 });

@@ -145,6 +145,18 @@ beforeAll(async () => {
   for (const statement of mediaMigration.split(";").map((part) => part.trim()).filter(Boolean)) {
     await platform.env.DB.prepare(statement).run();
   }
+  const publicControlsMigration = await readFile(new URL("../migrations/0023_public_link_controls.sql", import.meta.url), "utf8");
+  for (const statement of publicControlsMigration.split(";").map((part) => part.trim()).filter(Boolean)) {
+    await platform.env.DB.prepare(statement).run();
+  }
+  const presenceReviewsMigration = await readFile(new URL("../migrations/0024_review_notifications_and_presence.sql", import.meta.url), "utf8");
+  for (const statement of presenceReviewsMigration.split(";").map((part) => part.trim()).filter(Boolean)) {
+    await platform.env.DB.prepare(statement).run();
+  }
+  const plansMigration = await readFile(new URL("../migrations/0025_account_plans.sql", import.meta.url), "utf8");
+  for (const statement of plansMigration.split(";").map((part) => part.trim()).filter(Boolean)) {
+    await platform.env.DB.prepare(statement).run();
+  }
   expect(await platform.env.DB.prepare("SELECT space_order FROM workspace_sidebar_orders WHERE subject = ?").bind("legacy").first("space_order")).toBe(legacyOrder);
   expect(await platform.env.DB.prepare("SELECT revision, document, workspace_id AS workspaceId FROM mindmaps WHERE owner = ?")
     .bind("legacy").first()).toEqual({ revision: 3, document: JSON.stringify(legacyDocument), workspaceId: null });
@@ -2163,5 +2175,108 @@ describe("Phase 2 Worker API: Personal API Tokens, MCP v1 Agent API, FTS5 Knowle
     const linkRes = await request(`mindmaps/${mapId}/public-link`, "PUT", ownerCookie);
     const { token } = await linkRes.json() as { token: string };
     expect((await request(`mindmaps/${mapId}/media/${meta1.sha256}`, "GET", "", undefined, { Authorization: `Bearer ${token}` })).status).toBe(200);
+  });
+});
+
+describe("Phase 3 Worker API: Public Link Controls, Follow-Me Presence, Review Mentions & Account Plans", () => {
+  it("enforces password protection, note hiding, pinned revision, and expiry on public links", async () => {
+    const owner = "p3-share-owner";
+    const cookie = await login(owner);
+    const id = crypto.randomUUID();
+    const doc1 = getTemplate("blank-organic").create();
+    doc1.sheets[0].rootTopic.title = createRichText("Pinned v1");
+    doc1.sheets[0].rootTopic.note = { format: "markdown", text: "Internal secret note" };
+    expect((await request(`mindmaps/${id}`, "PUT", cookie, doc1, { [OWNER_HEADER]: owner, "If-Match": '"0"' })).status).toBe(200);
+
+    const doc2 = structuredClone(doc1);
+    doc2.sheets[0].rootTopic.title = createRichText("Live v2");
+    expect((await request(`mindmaps/${id}`, "PUT", cookie, doc2, { [OWNER_HEADER]: owner, "If-Match": '"1"' })).status).toBe(200);
+
+    // Configure password + hideNotes + pinnedRevision = 1
+    const pubRes = await request(`mindmaps/${id}/public-link`, "PUT", cookie, {
+      password: "secret-pass",
+      hideNotes: true,
+      pinnedRevision: 1,
+      expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+    });
+    expect(pubRes.status).toBe(200);
+    const { token, controls } = await pubRes.json() as { token: string; controls: { hasPassword: boolean; hideNotes: boolean; pinnedRevision: number } };
+    expect(controls).toMatchObject({ hasPassword: true, hideNotes: true, pinnedRevision: 1 });
+
+    // Missing or wrong password returns 401 passwordRequired
+    const noPass = await request(`public-maps/${id}`, "GET", "", undefined, { Authorization: `Bearer ${token}` });
+    expect(noPass.status).toBe(401);
+    expect(await noPass.json()).toMatchObject({ passwordRequired: true });
+
+    // Correct password returns pinned v1 with notes stripped
+    const okRes = await request(`public-maps/${id}`, "GET", "", undefined, {
+      Authorization: `Bearer ${token}`,
+      "X-Loomind-Share-Password": "secret-pass",
+    });
+    expect(okRes.status).toBe(200);
+    const okData = await okRes.json() as { revision: number; document: typeof doc1 };
+    expect(okData.revision).toBe(1);
+    expect(okData.document.sheets[0].rootTopic.note).toBeUndefined();
+
+    // Expired link returns 404
+    await request(`mindmaps/${id}/public-link`, "PUT", cookie, {
+      expiresAt: new Date(Date.now() - 60_000).toISOString(),
+    });
+    expect((await request(`public-maps/${id}`, "GET", "", undefined, {
+      Authorization: `Bearer ${token}`,
+      "X-Loomind-Share-Password": "secret-pass",
+    })).status).toBe(404);
+  });
+
+  it("broadcasts Follow-Me presenter viewport, extracts review @mentions/unread counts, and reports live account entitlements", async () => {
+    const owner = "p3-team-owner";
+    const cookie = await login(owner);
+    const id = crypto.randomUUID();
+    const doc = getTemplate("blank-organic").create();
+    expect((await request(`mindmaps/${id}`, "PUT", cookie, doc, { [OWNER_HEADER]: owner, "If-Match": '"0"' })).status).toBe(200);
+
+    // Broadcast Follow-Me presenter presence
+    const presRes = await request(`mindmaps/${id}/collab`, "POST", cookie, {
+      peerId: "presenter-1",
+      name: "Alice",
+      color: "#10B981FF",
+      selectedTopicIds: [doc.sheets[0].rootTopic.id],
+      presenting: true,
+      viewport: { x: 120, y: -40, scale: 1.25, sheetId: doc.sheets[0].id },
+    }, { [OWNER_HEADER]: owner });
+    expect(presRes.status).toBe(200);
+    const presData = await presRes.json() as { peers: Array<{ presenting?: boolean; viewport?: { x: number; scale: number } }> };
+    expect(presData.peers[0].presenting).toBe(true);
+    expect(presData.peers[0].viewport).toMatchObject({ x: 120, scale: 1.25 });
+
+    // Create comment with @mention, filter by status, and mark read
+    const commentRes = await request(`mindmaps/${id}/comments`, "POST", cookie, {
+      sheetId: doc.sheets[0].id,
+      topicId: doc.sheets[0].rootTopic.id,
+      body: "Please verify this branch @bob@example.test",
+    }, { [OWNER_HEADER]: owner });
+    expect(commentRes.status).toBe(201);
+
+    const openList = await (await request(`mindmaps/${id}/comments?status=open`, "GET", cookie, undefined, { [OWNER_HEADER]: owner })).json() as {
+      openCount: number;
+      threads: Array<{ mentions?: string[] }>;
+    };
+    expect(openList.openCount).toBe(1);
+    expect(openList.threads[0].mentions).toEqual(["bob@example.test"]);
+
+    const resolvedList = await (await request(`mindmaps/${id}/comments?status=resolved`, "GET", cookie, undefined, { [OWNER_HEADER]: owner })).json() as {
+      threads: unknown[];
+    };
+    expect(resolvedList.threads).toHaveLength(0);
+
+    expect((await request(`mindmaps/${id}/comments/read`, "POST", cookie, {}, { [OWNER_HEADER]: owner })).status).toBe(200);
+
+    // Account entitlements & live usage
+    const planRes = await request("account/entitlements", "GET", cookie);
+    expect(planRes.status).toBe(200);
+    const plan = await planRes.json() as { planTier: string; usage: { mapCount: number }; features: { watermarkFreeExports: boolean } };
+    expect(plan.planTier).toBe("free");
+    expect(plan.usage.mapCount).toBeGreaterThanOrEqual(1);
+    expect(plan.features.watermarkFreeExports).toBe(true);
   });
 });

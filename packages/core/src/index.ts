@@ -28,6 +28,7 @@ export * from "./layout/structures/flextree-util.js";
 
 export * from "./io/svg-serializer.js";
 export * from "./io/fidelity.js";
+export * from "./io/brief-compiler.js";
 export * from "./io/backup.js";
 export * from "./io/xmind.js";
 export * from "./io/markdown.js";

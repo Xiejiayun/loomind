@@ -31,6 +31,7 @@ function ReviewDialog({ owner, mapId, onClose }: Target & { onClose: () => void 
   const selected = selectedIds.length === 1 ? sheets.get(doc.activeSheetId)?.topics.get(selectedIds[0]) : undefined;
   const api = useMemo(() => nodeReviewApi(owner, mapId), [owner, mapId]);
   const [threadId, setThreadId] = useState<number | null>(null);
+  const [statusFilter, setStatusFilter] = useState<"all" | "open" | "resolved">("all");
   const [version, setVersion] = useState(0);
   const [view, setView] = useState<ReviewList | ReviewDetail | null>(null);
   const [body, setBody] = useState("");
@@ -40,14 +41,17 @@ function ReviewDialog({ owner, mapId, onClose }: Target & { onClose: () => void 
   const canPost = view && (view.access !== "viewer" || view.viewersCanComment);
   const statusOf = (reason: unknown) => reason instanceof ApiError ? reason.status : 500;
 
-  useEffect(() => { dialog.current?.showModal(); }, []);
+  useEffect(() => {
+    dialog.current?.showModal();
+    void api.markRead().catch(() => {});
+  }, [api]);
   useEffect(() => {
     let active = true;
-    void (threadId === null ? api.list() : api.detail(threadId)).then((result) => {
+    void (threadId === null ? api.list(undefined, statusFilter) : api.detail(threadId)).then((result) => {
       if (active) setView(result);
     }).catch((reason) => { if (active) setError(statusOf(reason)); });
     return () => { active = false; };
-  }, [api, threadId, version]);
+  }, [api, threadId, statusFilter, version]);
 
   function refresh() { setError(null); setView(null); setVersion((previous) => previous + 1); }
   function show(id: number | null) { setError(null); setBody(""); setView(null); setThreadId(id); }
@@ -110,7 +114,24 @@ function ReviewDialog({ owner, mapId, onClose }: Target & { onClose: () => void 
           onChange={(event) => { const allowed = event.target.checked; void act(async () => { await api.policy(allowed); setView({ ...view, viewersCanComment: allowed }); }); }}/>{msg.policy}</label>}
         {canPost && <p className="lm-review-anchor">{selected ? msg.selected(richTextToPlainText(selected.title) || msg.untitled) : msg.selectOne}</p>}
         {composer}
-        <h3>{msg.all}</h3>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginTop: 8 }}>
+          <h3 style={{ margin: 0 }}>{msg.all}</h3>
+          <div style={{ display: "flex", gap: 4 }} role="tablist" aria-label="Filter discussions">
+            {(["all", "open", "resolved"] as const).map((tab) => (
+              <button
+                key={tab}
+                type="button"
+                role="tab"
+                aria-selected={statusFilter === tab}
+                onClick={() => setStatusFilter(tab)}
+                className={statusFilter === tab ? "lm-primary-button" : "lm-secondary-button"}
+                style={{ padding: "3px 9px", fontSize: 11 }}
+              >
+                {tab === "all" ? (locale === "zh" ? "全部" : "All") : tab === "open" ? msg.open : msg.resolved}
+              </button>
+            ))}
+          </div>
+        </div>
         {view.threads.length === 0 && <p className="lm-modal-description">{msg.empty}</p>}
         <ul className="lm-review-threads">{view.threads.map((item) => <li key={item.id}><button type="button" disabled={busy} onClick={() => show(item.id)}>
           <strong>{location(item)}</strong><small>{item.resolvedAt ? msg.resolved : msg.open} · {item.author}</small><span>{item.body}</span>

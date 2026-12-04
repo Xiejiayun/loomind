@@ -9,6 +9,8 @@ export interface PeerPresence {
   color: string;
   selectedTopicIds: string[];
   cursor?: { x: number; y: number };
+  viewport?: { x: number; y: number; scale: number; sheetId?: string };
+  presenting?: boolean;
   updatedAt: number;
 }
 

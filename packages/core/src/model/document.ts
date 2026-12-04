@@ -181,6 +181,19 @@ export interface MindmapThemeConfig {
   topicStyles?: Partial<Record<TopicThemeRole, TopicThemeStyle>>;
 }
 
+export interface PitchStorySlideConfig {
+  id: string;
+  topicId: string;
+  hidden?: boolean;
+  customTitle?: string;
+  customNote?: string;
+  includeDeepChildren?: boolean;
+}
+
+export interface PitchStoryline {
+  slides: PitchStorySlideConfig[];
+}
+
 export interface MindmapSheet {
   id: string;
   title: string;
@@ -189,6 +202,7 @@ export interface MindmapSheet {
   spacing: "compact" | "balanced" | "spacious";
   branchOrder?: "clockwise";
   theme?: Partial<MindmapThemeConfig>;
+  pitchPlan?: PitchStoryline;
   rootTopic: MindmapTopic;
   floatingTopics: MindmapTopic[];
   boundaries: MindmapBoundary[];

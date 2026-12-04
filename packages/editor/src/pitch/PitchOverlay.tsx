@@ -1,28 +1,66 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { ChevronLeft, ChevronRight, Download, FileText, X } from "lucide-react";
-import { getThemePalette, hex8ToCss } from "@loomind/core";
+import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, Download, Eye, EyeOff, FileText, Layers, ListOrdered, RotateCcw, X } from "lucide-react";
+import { collectAllTopics, getThemePalette, hex8ToCss, richTextToPlainText, type PitchStorySlideConfig } from "@loomind/core";
 import { useMindmapStore } from "../context.js";
 import { useEditorI18n } from "../i18n.js";
-import { compilePitchDeck } from "./compiler.js";
+import { buildDefaultPitchPlan, compilePitchDeck } from "./compiler.js";
 import { exportPitchToPptx } from "./pptx-export.js";
 import { useExportAction } from "../use-export-action.js";
 
 export const PitchOverlay: React.FC<{ appearance?: "dark" | "light" }> = ({ appearance }) => {
   const pitchMode = useMindmapStore((s) => s.pitchMode);
   const setPitchMode = useMindmapStore((s) => s.setPitchMode);
+  const dispatch = useMindmapStore((s) => s.dispatch);
   const doc = useMindmapStore((s) => s.doc);
   const { locale, t } = useEditorI18n();
+  const isZh = locale === "zh";
 
   const [slideIdx, setSlideIdx] = useState(0);
   const [revealStep, setRevealStep] = useState(1);
   const [notesOpen, setNotesOpen] = useState(false);
+  const [directorOpen, setDirectorOpen] = useState(false);
   const { status, runExport } = useExportAction();
   const rootRef = useRef<HTMLDivElement>(null);
   const returnFocusRef = useRef<HTMLElement | null>(null);
 
   const slides = useMemo(() => (pitchMode ? compilePitchDeck(doc, undefined, locale) : []), [doc, pitchMode, locale]);
   const sheet = doc.sheets.find((s) => s.id === doc.activeSheetId) ?? doc.sheets[0];
+  const topicMap = useMemo(() => collectAllTopics(sheet), [sheet]);
   const palette = getThemePalette({ ...doc.theme, ...sheet.theme }, appearance);
+
+  const activePlan: PitchStorySlideConfig[] = useMemo(
+    () => (sheet.pitchPlan && sheet.pitchPlan.slides.length > 0 ? sheet.pitchPlan.slides : buildDefaultPitchPlan(doc, sheet.id)),
+    [sheet.pitchPlan, doc, sheet.id],
+  );
+
+  const updatePlan = (nextSlides: PitchStorySlideConfig[] | null) => {
+    dispatch({
+      type: "sheet/setPitchPlan",
+      sheetId: sheet.id,
+      pitchPlan: nextSlides && nextSlides.length > 0 ? { slides: nextSlides } : null,
+    });
+  };
+
+  const movePlanSlide = (index: number, delta: -1 | 1) => {
+    const nextIdx = index + delta;
+    if (nextIdx < 0 || nextIdx >= activePlan.length) return;
+    const copy = activePlan.slice();
+    const [moved] = copy.splice(index, 1);
+    copy.splice(nextIdx, 0, moved);
+    updatePlan(copy);
+  };
+
+  const toggleHidePlanSlide = (index: number) => {
+    const copy = activePlan.map((item, i) => (i === index ? { ...item, hidden: !item.hidden } : item));
+    updatePlan(copy);
+  };
+
+  const toggleDeepPlanSlide = (index: number) => {
+    const copy = activePlan.map((item, i) =>
+      i === index ? { ...item, includeDeepChildren: !item.includeDeepChildren } : item,
+    );
+    updatePlan(copy);
+  };
 
   useEffect(() => {
     if (pitchMode) {
@@ -104,6 +142,13 @@ export const PitchOverlay: React.FC<{ appearance?: "dark" | "light" }> = ({ appe
         <div className="flex items-center gap-2">
           <button
             type="button"
+            onClick={() => setDirectorOpen((v) => !v)}
+            className="flex items-center gap-1 rounded-full border border-current/20 px-3 py-1 hover:bg-black/5"
+          >
+            <ListOrdered className="h-3.5 w-3.5" /> {isZh ? "导演大纲" : "Director"}
+          </button>
+          <button
+            type="button"
             onClick={() => setNotesOpen((v) => !v)}
             className="flex items-center gap-1 rounded-full border border-current/20 px-3 py-1 hover:bg-black/5"
           >
@@ -132,8 +177,49 @@ export const PitchOverlay: React.FC<{ appearance?: "dark" | "light" }> = ({ appe
       {status === "success" && <p role="status" className="px-8 text-xs">{t.exportModal.downloadStarted}</p>}
       {status === "error" && <p role="alert" className="px-8 text-xs">{t.exportModal.exportError}</p>}
 
-      {/* Main Slide Canvas */}
+      {/* Main Slide Canvas + Optional Director's Cut Storyline Drawer */}
       <div className="relative flex min-h-0 flex-1 overflow-y-auto px-5 pb-20 pt-4 sm:px-12">
+        {directorOpen && (
+          <aside
+            aria-label={isZh ? "导演叙事大纲" : "Director Storyline"}
+            className="fixed left-4 top-16 bottom-16 z-50 flex w-72 flex-col overflow-hidden rounded-2xl border border-current/15 bg-black/15 p-3 text-xs shadow-2xl backdrop-blur-xl"
+            style={{ backgroundColor: hex8ToCss(palette.cardBg) }}
+          >
+            <div className="mb-2 flex items-center justify-between">
+              <strong className="text-xs">{isZh ? "导演叙事大纲 (Pitch 2.0)" : "Director Storyline"}</strong>
+              <button
+                type="button"
+                onClick={() => updatePlan(null)}
+                title={isZh ? "重置为默认分支顺序" : "Reset to map branch order"}
+                className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] opacity-75 hover:opacity-100"
+              >
+                <RotateCcw className="h-3 w-3" /> {isZh ? "重置" : "Reset"}
+              </button>
+            </div>
+            <div className="flex-1 space-y-1.5 overflow-y-auto pr-1">
+              {activePlan.map((cfg, idx) => {
+                const topic = topicMap.get(cfg.topicId);
+                const label = cfg.customTitle || (topic ? richTextToPlainText(topic.title) : cfg.topicId);
+                return (
+                  <div
+                    key={cfg.id}
+                    className={`flex items-center justify-between gap-1 rounded-lg border border-current/10 px-2 py-1.5 ${cfg.hidden ? "opacity-45" : ""}`}
+                  >
+                    <span className="truncate font-medium">{idx + 1}. {label}</span>
+                    <div className="flex shrink-0 items-center gap-0.5">
+                      <button type="button" onClick={() => movePlanSlide(idx, -1)} disabled={idx === 0} aria-label="Move up" className="rounded p-1 hover:bg-black/10 disabled:opacity-30"><ArrowUp className="h-3 w-3" /></button>
+                      <button type="button" onClick={() => movePlanSlide(idx, 1)} disabled={idx === activePlan.length - 1} aria-label="Move down" className="rounded p-1 hover:bg-black/10 disabled:opacity-30"><ArrowDown className="h-3 w-3" /></button>
+                      <button type="button" onClick={() => toggleDeepPlanSlide(idx)} title={isZh ? "展开深层子节点" : "Include deep children"} className={`rounded p-1 hover:bg-black/10 ${cfg.includeDeepChildren ? "text-emerald-500" : "opacity-60"}`}><Layers className="h-3 w-3" /></button>
+                      <button type="button" onClick={() => toggleHidePlanSlide(idx)} title={cfg.hidden ? (isZh ? "显示此页" : "Show slide") : (isZh ? "隐藏此页" : "Hide slide")} className="rounded p-1 hover:bg-black/10">
+                        {cfg.hidden ? <EyeOff className="h-3 w-3" /> : <Eye className="h-3 w-3" />}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </aside>
+        )}
         <div
           key={slide.id}
           className="mindmap-pitch-slide mx-auto my-auto w-full max-w-5xl"
