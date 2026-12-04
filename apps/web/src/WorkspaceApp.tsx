@@ -2,14 +2,17 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type
 import {
   ArrowRight,
   Command,
+  CopyPlus,
   FilePlus2,
   FolderOpen,
   Gauge,
+  GitBranch,
   LogOut,
   Mail,
   Menu,
   PanelLeft,
   Plus,
+  RotateCcw,
   Search,
   Sparkles,
   SquarePen,
@@ -389,7 +392,12 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
         <AppLink href="/app" className={`lm-nav-item ${route.pathname === "/app" ? "is-active" : ""}`} onClick={() => setMobileOpen(false)}>
           <SquarePen size={14}/><span>{t.workspace.navHome}</span><kbd>N</kbd>
         </AppLink>
-        <AppLink href="/app/trash" className={`lm-nav-item ${route.pathname === "/app/trash" ? "is-active" : ""}`} onClick={() => setMobileOpen(false)}>
+        <AppLink
+          href="/app/trash"
+          className={`lm-nav-item ${route.pathname === "/app/trash" ? "is-active" : ""}`}
+          aria-current={route.pathname === "/app/trash" ? "page" : undefined}
+          onClick={() => setMobileOpen(false)}
+        >
           <Trash2 size={14}/><span>{t.trash.navLabel}</span>
         </AppLink>
         <button type="button" className="lm-nav-item" onClick={() => { setMobileOpen(false); setMcpDialogOpen(true); }}>
@@ -492,6 +500,7 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
           ) : route.pathname === "/app/trash" ? (
             <TrashMapsView
               owner={owner}
+              workspaces={workspaces}
               onRestored={async () => {
                 const remote = await listCloud(owner).catch(() => null);
                 if (remote) {
@@ -753,12 +762,17 @@ function CreateWorkspaceDialog({ open, onClose, onCreate }: { open: boolean; onC
   </form></dialog>;
 }
 
-function TrashMapsView({ owner, onRestored }: { owner: string; onRestored: () => Promise<void> }) {
+function TrashMapsView({ owner, workspaces, onRestored }: {
+  owner: string;
+  workspaces: WorkspaceSummary[];
+  onRestored: () => Promise<void>;
+}) {
   const { locale, t } = useI18n();
   const [items, setItems] = useState<TrashedMapSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState("");
+  const workspaceNames = useMemo(() => new Map(workspaces.map((space) => [space.id, space.name])), [workspaces]);
 
   useEffect(() => {
     let active = true;
@@ -801,46 +815,86 @@ function TrashMapsView({ owner, onRestored }: { owner: string; onRestored: () =>
   }
 
   return (
-    <div className="lm-content lm-space-page">
-      <header className="lm-space-header">
-        <div>
+    <div className="lm-content-wide lm-trash-page">
+      <header className="lm-trash-header">
+        <div className="lm-trash-header-copy">
           <span className="lm-eyebrow">TRASH / RECYCLE BIN</span>
-          <h1>{t.trash.title}</h1>
-          <p className="lm-muted">{t.trash.desc}</p>
+          <h1>
+            {t.trash.title}
+            {!loading && <span className="lm-library-count">{items.length}</span>}
+          </h1>
+          <p className="lm-trash-desc">{t.trash.desc}</p>
         </div>
       </header>
-      {error && <p className="lm-form-error" role="alert">{error}</p>}
+      {error && <p className="lm-form-error lm-trash-error" role="alert">{error}</p>}
       {loading ? (
-        <p className="lm-muted">{t.trash.loading}</p>
+        <div className="lm-library-empty lm-trash-empty" role="status" aria-live="polite">
+          <span className="lm-empty-icon"><Trash2 size={20} aria-hidden="true" /></span>
+          <p className="lm-trash-loading-text">{t.trash.loading}</p>
+        </div>
       ) : items.length === 0 ? (
-        <div className="lm-empty-state">
-          <Trash2 size={28} aria-hidden="true" />
+        <div className="lm-library-empty lm-trash-empty">
+          <span className="lm-empty-icon"><Trash2 size={20} aria-hidden="true" /></span>
           <h2>{t.trash.emptyTitle}</h2>
           <p>{t.trash.emptyDesc}</p>
         </div>
       ) : (
-        <div className="lm-map-list" role="list">
-          {items.map((item) => (
-            <div key={item.id} className="lm-map-row" role="listitem" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "12px", padding: "12px 16px", borderRadius: "12px", border: "1px solid var(--lm-border-subtle)", background: "var(--lm-bg-elevated)", marginBottom: "8px" }}>
-              <div style={{ minWidth: 0 }}>
-                <strong style={{ display: "block", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{item.title}</strong>
-                <small className="lm-muted">
-                  v{item.revision} · {t.trash.deletedAt(formatRelativeTime(item.deletedAt, locale))}
-                </small>
+        <div className="lm-trash-list" role="list" aria-label={t.trash.title}>
+          {items.map((item) => {
+            const originLabel = item.workspaceId ? workspaceNames.get(item.workspaceId) : t.common.myMaps;
+            return (
+              <div key={item.id} className="lm-trash-row" role="listitem">
+                <div className="lm-trash-row-main">
+                  <span className="lm-trash-row-icon" aria-hidden="true">
+                    <GitBranch size={15} />
+                  </span>
+                  <div className="lm-trash-row-info">
+                    <strong className="lm-trash-row-title" title={item.title}>{item.title}</strong>
+                    <div className="lm-trash-row-meta">
+                      <span className="lm-trash-badge">v{item.revision}</span>
+                      {originLabel && (
+                        <>
+                          <span className="lm-trash-meta-sep" aria-hidden="true">·</span>
+                          <span className="lm-trash-origin">{originLabel}</span>
+                        </>
+                      )}
+                      <span className="lm-trash-meta-sep" aria-hidden="true">·</span>
+                      <span>{t.trash.deletedAt(formatRelativeTime(item.deletedAt, locale))}</span>
+                    </div>
+                  </div>
+                </div>
+                <div className="lm-trash-row-actions">
+                  <button
+                    type="button"
+                    className="lm-primary-button lm-trash-action-btn"
+                    disabled={busyId === item.id}
+                    onClick={() => void handleRestore(item.id, false)}
+                  >
+                    <RotateCcw size={13} aria-hidden="true" />
+                    {t.trash.restoreBtn}
+                  </button>
+                  <button
+                    type="button"
+                    className="lm-secondary-button lm-trash-action-btn"
+                    disabled={busyId === item.id}
+                    onClick={() => void handleRestore(item.id, true)}
+                  >
+                    <CopyPlus size={13} aria-hidden="true" />
+                    {t.trash.restoreCopyBtn}
+                  </button>
+                  <button
+                    type="button"
+                    className="lm-danger-button lm-trash-action-btn"
+                    disabled={busyId === item.id}
+                    onClick={() => void handlePermanentDelete(item)}
+                  >
+                    <Trash2 size={13} aria-hidden="true" />
+                    {t.trash.deleteForeverBtn}
+                  </button>
+                </div>
               </div>
-              <div style={{ display: "flex", alignItems: "center", gap: "8px", flexShrink: 0 }}>
-                <button type="button" className="lm-secondary-button" disabled={busyId === item.id} onClick={() => void handleRestore(item.id, false)}>
-                  {t.trash.restoreBtn}
-                </button>
-                <button type="button" className="lm-secondary-button" disabled={busyId === item.id} onClick={() => void handleRestore(item.id, true)}>
-                  {t.trash.restoreCopyBtn}
-                </button>
-                <button type="button" className="lm-text-button" style={{ marginTop: 0, color: "#ef4444" }} disabled={busyId === item.id} onClick={() => void handlePermanentDelete(item)}>
-                  {t.trash.deleteForeverBtn}
-                </button>
-              </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
     </div>
