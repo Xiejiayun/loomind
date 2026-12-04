@@ -33,6 +33,8 @@ describe("ai-search query refinement and official-source ranking", () => {
     expect(classifySearchSource(new URL("https://developer.mozilla.org/en-US/docs/Web/API"), context)).toBe("docs");
     expect(classifySearchSource(new URL("https://www.zhihu.com/question/123456"), context)).toBe("community");
     expect(classifySearchSource(new URL("https://blog.example.org/post"), context)).toBe("web");
+    expect(classifySearchSource(new URL("https://reference.test/page"), {})).toBe("web");
+    expect(classifySearchSource(new URL("https://docs.example.org/getting-started"), {})).toBe("docs");
     expect(classifySearchSource(new URL("https://www.nih.gov/research"), {})).toBe("official");
   });
 

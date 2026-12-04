@@ -321,6 +321,12 @@ function matchesEntityDomain(
   return false;
 }
 
+function hasDocsSubdomain(hostname: string): boolean {
+  const host = normalizeHost(hostname);
+  const { rootDomain } = parseRootDomain(host);
+  return host !== rootDomain && DOCS_SUBDOMAIN_RE.test(host);
+}
+
 export function classifySearchSource(
   url: URL,
   context: Pick<SearchSourceContext, "entityTokens" | "promptDomains"> = {},
@@ -344,7 +350,7 @@ export function classifySearchSource(
   }
   if (
     AUTHORITATIVE_DOCS_HOSTS.has(hostname) ||
-    DOCS_SUBDOMAIN_RE.test(hostname) ||
+    hasDocsSubdomain(hostname) ||
     DOCS_PATH_RE.test(url.pathname)
   ) {
     return "docs";
@@ -356,7 +362,7 @@ function isDeepOfficialOrDocs(source: SearchSource): boolean {
   if (source.sourceType !== "official" && source.sourceType !== "docs") return false;
   if (!URL.canParse(source.url)) return false;
   const parsed = new URL(source.url);
-  return parsed.pathname.length > 1 || DOCS_SUBDOMAIN_RE.test(normalizeHost(parsed.hostname));
+  return parsed.pathname.length > 1 || hasDocsSubdomain(parsed.hostname);
 }
 
 function scoreCandidate(
@@ -374,14 +380,14 @@ function scoreCandidate(
   let authority = 0;
   if (source.sourceType === "official") {
     authority += 0.55;
-    if (DOCS_SUBDOMAIN_RE.test(hostname) || DOCS_PATH_RE.test(parsedUrl.pathname)) {
+    if (hasDocsSubdomain(hostname) || DOCS_PATH_RE.test(parsedUrl.pathname)) {
       authority += 0.18;
     } else if (parsedUrl.pathname === "/" || parsedUrl.pathname === "") {
       authority -= 0.06;
     }
   } else if (source.sourceType === "docs") {
     authority += 0.30;
-    if (DOCS_SUBDOMAIN_RE.test(hostname)) authority += 0.08;
+    if (hasDocsSubdomain(hostname)) authority += 0.08;
   } else if (source.sourceType === "community") {
     authority -= 0.18;
   }
