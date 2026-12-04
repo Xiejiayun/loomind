@@ -115,10 +115,10 @@ export const FindReplaceBar: React.FC<FindReplaceBarProps> = ({
   };
 
   const inputCls =
-    "h-7 min-w-0 flex-1 rounded-[5px] border border-[var(--lm-border-subtle)] bg-[var(--lm-bg-elevated)] px-2 text-xs text-[var(--lm-text-primary)] placeholder:text-[var(--lm-text-muted)] outline-none focus:border-[var(--lm-accent-border)] max-md:h-9 max-md:text-[16px]";
+    "h-7 min-w-0 flex-1 rounded-full border border-[var(--lm-border-subtle)] bg-[var(--lm-bg-canvas)] px-3 text-xs text-[var(--lm-text-primary)] placeholder:text-[var(--lm-text-muted)] outline-none focus:border-[var(--lm-iris-border)] max-md:h-9 max-md:text-[16px]";
 
   const iconBtnCls =
-    "flex h-6 w-6 shrink-0 items-center justify-center rounded-[5px] text-[var(--lm-text-secondary)] transition hover:bg-[var(--lm-bg-hover)] hover:text-[var(--lm-text-primary)] disabled:opacity-30";
+    "flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[var(--lm-text-secondary)] transition hover:bg-[var(--lm-bg-hover)] hover:text-[var(--lm-text-primary)] disabled:opacity-30";
 
   const displayIdx = matches.length > 0 ? Math.min(activeIndex, matches.length - 1) + 1 : 0;
 
@@ -126,7 +126,7 @@ export const FindReplaceBar: React.FC<FindReplaceBarProps> = ({
     <div
       role="search"
       aria-label={t.findReplace.ariaLabel}
-      className="absolute right-4 top-3 z-40 w-[340px] max-w-[calc(100vw-32px)] rounded-[10px] border border-[var(--lm-border-strong)] bg-[var(--lm-bg-surface)]/95 p-2 text-xs text-[var(--lm-text-primary)] shadow-2xl backdrop-blur-md"
+      className="absolute right-4 top-3 z-40 w-[352px] max-w-[calc(100vw-32px)] rounded-2xl border border-[var(--lm-border-strong)] bg-[var(--lm-bg-glass)] p-2.5 text-xs text-[var(--lm-text-primary)] shadow-[0_24px_64px_rgba(0,0,0,0.42)] backdrop-blur-2xl"
       onKeyDown={(e) => {
         if (e.key === "Escape") {
           e.preventDefault();

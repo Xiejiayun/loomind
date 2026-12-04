@@ -247,18 +247,18 @@ export const FormatPanel: React.FC<{ isDark: boolean }> = ({ isDark }) => {
           : Array.from(topicMap.keys());
 
   const activeBtnCls =
-    "border-[var(--lm-accent-border)] bg-[var(--lm-accent-soft)] font-semibold text-[var(--lm-text-primary)] shadow-2xs";
+    "border-[var(--lm-iris-border)] bg-[var(--lm-iris-soft)] font-semibold text-[var(--lm-text-primary)] shadow-sm";
   const idleBtnCls =
-    "border-[var(--lm-border-subtle)] bg-[var(--lm-bg-elevated)] text-[var(--lm-text-secondary)] hover:border-[var(--lm-border-strong)] hover:bg-[var(--lm-bg-hover)] hover:text-[var(--lm-text-primary)]";
+    "border-[var(--lm-border-subtle)] bg-[var(--lm-bg-elevated)]/80 text-[var(--lm-text-secondary)] hover:border-[var(--lm-border-strong)] hover:bg-[var(--lm-bg-hover)] hover:text-[var(--lm-text-primary)]";
   const actionBtnCls =
-    "border-[var(--lm-border-subtle)] bg-[var(--lm-bg-elevated)] text-[var(--lm-text-primary)] hover:border-[var(--lm-border-strong)] hover:bg-[var(--lm-bg-hover)]";
+    "border-[var(--lm-border-subtle)] bg-[var(--lm-bg-elevated)]/85 text-[var(--lm-text-primary)] hover:border-[var(--lm-iris-border)] hover:bg-[var(--lm-bg-hover)]";
   const inputCls =
-    "border-[var(--lm-border-subtle)] bg-[var(--lm-bg-elevated)] text-[var(--lm-text-primary)] placeholder:text-[var(--lm-text-muted)] focus:border-[var(--lm-accent-border)] max-md:text-[16px]";
+    "border-[var(--lm-border-subtle)] bg-[var(--lm-bg-elevated)]/90 text-[var(--lm-text-primary)] placeholder:text-[var(--lm-text-muted)] focus:border-[var(--lm-iris-border)] max-md:text-[16px]";
   const swatchCls =
-    "border-[var(--lm-border-strong)] hover:border-[var(--lm-accent-border)]";
-  const scopeTrackCls = "bg-[var(--lm-bg-app)]";
+    "border-[var(--lm-border-strong)] hover:border-[var(--lm-iris-border)] hover:scale-110 transition-transform";
+  const scopeTrackCls = "bg-[var(--lm-bg-canvas)] border border-[var(--lm-border-subtle)]";
   const scopeActiveCls =
-    "bg-[var(--lm-bg-hover)] text-[var(--lm-text-primary)] shadow-2xs";
+    "bg-[var(--lm-bg-elevated)] text-[var(--lm-text-primary)] ring-1 ring-[var(--lm-iris-border)] shadow-2xs";
   const scopeIdleCls =
     "text-[var(--lm-text-secondary)] hover:text-[var(--lm-text-primary)]";
   const switchOnCls = "bg-[var(--lm-button)]";
@@ -272,26 +272,26 @@ export const FormatPanel: React.FC<{ isDark: boolean }> = ({ isDark }) => {
 
   return (
     <aside
-      className="absolute inset-y-0 right-0 z-40 flex w-[300px] max-w-full shrink-0 flex-col border-l border-[var(--lm-border-subtle)] bg-[var(--lm-bg-surface)] text-xs text-[var(--lm-text-primary)] shadow-xl transition-colors max-md:w-full max-md:border-l-0 md:static md:h-full md:shadow-none"
+      className="absolute inset-y-0 right-0 z-40 flex w-[304px] max-w-full shrink-0 flex-col border-l border-[var(--lm-border-subtle)] bg-[var(--lm-bg-glass)] text-xs text-[var(--lm-text-primary)] shadow-2xl backdrop-blur-2xl transition-colors max-md:w-full max-md:border-l-0 md:static md:h-full md:shadow-none"
     >
       <Tabs.Root defaultValue="canvas" className="flex h-full flex-col">
-        <div className="flex items-center border-b border-[var(--lm-border-subtle)] bg-[var(--lm-bg-app)]">
-          <Tabs.List className="grid flex-1 grid-cols-3 p-1">
+        <div className="flex items-center border-b border-[var(--lm-border-subtle)] bg-[var(--lm-bg-app)]/75 px-2 py-1.5">
+          <Tabs.List className="grid flex-1 grid-cols-3 gap-1 rounded-full border border-[var(--lm-border-subtle)] bg-[var(--lm-bg-canvas)] p-0.5">
             <Tabs.Trigger
               value="style"
-              className="rounded-[5px] py-1.5 text-[11px] font-medium text-[var(--lm-text-secondary)] transition data-[state=active]:bg-[var(--lm-bg-elevated)] data-[state=active]:text-[var(--lm-text-primary)] data-[state=active]:shadow-2xs max-md:py-2.5 max-md:text-[12px]"
+              className="rounded-full py-1.5 text-[11px] font-medium text-[var(--lm-text-secondary)] transition data-[state=active]:bg-[var(--lm-bg-elevated)] data-[state=active]:text-[var(--lm-text-primary)] data-[state=active]:shadow-2xs max-md:py-2.5 max-md:text-[12px]"
             >
               {t.format.tabStyle}
             </Tabs.Trigger>
             <Tabs.Trigger
               value="canvas"
-              className="rounded-[5px] py-1.5 text-[11px] font-medium text-[var(--lm-text-secondary)] transition data-[state=active]:bg-[var(--lm-bg-elevated)] data-[state=active]:text-[var(--lm-text-primary)] data-[state=active]:shadow-2xs max-md:py-2.5 max-md:text-[12px]"
+              className="rounded-full py-1.5 text-[11px] font-medium text-[var(--lm-text-secondary)] transition data-[state=active]:bg-[var(--lm-bg-elevated)] data-[state=active]:text-[var(--lm-text-primary)] data-[state=active]:shadow-2xs max-md:py-2.5 max-md:text-[12px]"
             >
               {t.format.tabCanvas}
             </Tabs.Trigger>
             <Tabs.Trigger
               value="markers"
-              className="rounded-[5px] py-1.5 text-[11px] font-medium text-[var(--lm-text-secondary)] transition data-[state=active]:bg-[var(--lm-bg-elevated)] data-[state=active]:text-[var(--lm-text-primary)] data-[state=active]:shadow-2xs max-md:py-2.5 max-md:text-[12px]"
+              className="rounded-full py-1.5 text-[11px] font-medium text-[var(--lm-text-secondary)] transition data-[state=active]:bg-[var(--lm-bg-elevated)] data-[state=active]:text-[var(--lm-text-primary)] data-[state=active]:shadow-2xs max-md:py-2.5 max-md:text-[12px]"
             >
               {t.format.tabMarkers}
             </Tabs.Trigger>
@@ -300,17 +300,17 @@ export const FormatPanel: React.FC<{ isDark: boolean }> = ({ isDark }) => {
             type="button"
             onClick={() => setFormatPanelOpen(false)}
             aria-label={t.format.closeAria}
-            className="mr-1 inline-grid size-10 shrink-0 place-items-center rounded-[6px] text-[var(--lm-text-secondary)] transition hover:bg-[var(--lm-bg-hover)] hover:text-[var(--lm-text-primary)] md:hidden"
+            className="ml-1 inline-grid size-10 shrink-0 place-items-center rounded-full text-[var(--lm-text-secondary)] transition hover:bg-[var(--lm-bg-hover)] hover:text-[var(--lm-text-primary)] md:hidden"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
         {/* TAB 1: Node Style */}
-        <Tabs.Content value="style" className="flex-1 space-y-4 overflow-y-auto p-3">
+        <Tabs.Content value="style" className="flex-1 space-y-4 overflow-y-auto p-3.5">
           {/* Apply Scope Selector */}
           <Section title={t.format.scopeTitle(targetIds.length)} isDark={isDark}>
-            <div className={`grid grid-cols-3 gap-1 rounded-lg p-0.5 text-[11px] ${scopeTrackCls}`}>
+            <div className={`grid grid-cols-3 gap-1 rounded-full p-0.5 text-[11px] ${scopeTrackCls}`}>
               {(
                 [
                   ["selected", t.format.scopeSelected],
@@ -322,7 +322,7 @@ export const FormatPanel: React.FC<{ isDark: boolean }> = ({ isDark }) => {
                   key={id}
                   type="button"
                   onClick={() => setManualScope(id)}
-                  className={`rounded-md py-1 font-medium transition ${
+                  className={`rounded-full py-1 font-medium transition ${
                     styleScope === id ? scopeActiveCls : scopeIdleCls
                   }`}
                 >

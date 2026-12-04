@@ -143,7 +143,7 @@ export const Minimap: React.FC<MinimapProps> = ({ layout, appearance, viewportRe
 
   return (
     <div
-      className="absolute bottom-3 right-3 z-30 overflow-hidden rounded-xl border border-[var(--lm-border-strong)] bg-[var(--lm-bg-surface)]/95 p-1.5 shadow-lg backdrop-blur transition-all max-sm:right-2 max-sm:bottom-14"
+      className="absolute bottom-3.5 right-3.5 z-30 overflow-hidden rounded-2xl border border-[var(--lm-border-strong)] bg-[var(--lm-bg-glass)] p-2 shadow-[0_18px_48px_rgba(0,0,0,0.34)] backdrop-blur-2xl transition-all max-sm:right-2 max-sm:bottom-14"
       data-palette-dark={palette.isDark ? "true" : "false"}
     >
       <svg

@@ -567,10 +567,10 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
               readOnly || topicMap.size > 1 ? "items-center text-center" : ""
             }`}
           >
-            <div className="mb-3 inline-flex h-8 w-8 items-center justify-center rounded-[8px] border border-[var(--lm-border-subtle)] bg-[var(--lm-bg-elevated)] text-[var(--lm-text-primary)]">
+            <div className="mb-3 inline-flex h-10 w-10 items-center justify-center rounded-2xl border border-[var(--lm-iris-border)] bg-[var(--lm-iris-soft)] text-[var(--lm-text-primary)] shadow-sm">
               <Sparkles className="h-4 w-4" />
             </div>
-            <p className="text-[13.5px] font-semibold">
+            <p className="text-[14px] font-semibold">
               {readOnly ? t.aiChat.emptyReadOnlyTitle : t.aiChat.emptyTitle}
             </p>
             {!readOnly && isTrialMode && (
@@ -579,14 +579,14 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
               </p>
             )}
             {!readOnly && isGenerationSeed && (
-              <div className="mt-4 grid grid-cols-1 gap-1.5">
+              <div className="mt-4 grid grid-cols-1 gap-2">
                 {t.aiChat.starterIdeas.map((idea) => (
                   <button
                     key={idea}
                     type="button"
                     disabled={busy}
                     onClick={() => void executePrompt(idea)}
-                    className="group flex items-center justify-between gap-2 rounded-[7px] border border-[var(--lm-border-subtle)] bg-[var(--lm-bg-canvas)] px-2.5 py-2 text-left text-[12px] text-[var(--lm-text-primary)] transition hover:border-[var(--lm-border-strong)] hover:bg-[var(--lm-bg-elevated)]"
+                    className="group flex items-center justify-between gap-2 rounded-xl border border-[var(--lm-border-subtle)] bg-[var(--lm-bg-canvas)]/90 px-3 py-2.5 text-left text-[12px] text-[var(--lm-text-primary)] transition hover:border-[var(--lm-iris-border)] hover:bg-[var(--lm-iris-soft)]"
                   >
                     <span className="flex items-center gap-2">
                       <Sparkles className="h-3 w-3 shrink-0 opacity-65" />
@@ -605,7 +605,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
               className={`flex flex-col ${msg.role === "user" ? "items-end" : "items-start"}`}
             >
               {msg.role === "user" ? (
-                <div className="max-w-[90%] rounded-[8px] bg-[var(--lm-bg-elevated)] px-3 py-2 text-[12.5px] leading-relaxed text-[var(--lm-text-primary)]">
+                <div className="max-w-[90%] rounded-2xl rounded-br-md border border-[var(--lm-iris-border)] bg-[var(--lm-iris-soft)] px-3.5 py-2 text-[12.5px] leading-relaxed text-[var(--lm-text-primary)]">
                   {msg.contextLabel && (
                     <div className={`mb-1 text-[10.5px] ${mutedTextCls}`}>@{msg.contextLabel}</div>
                   )}
@@ -625,13 +625,13 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
                     <button
                       type="button"
                       onClick={aiRuntime.onUpgradeToPro}
-                      className="inline-flex items-center gap-1.5 rounded-[6px] bg-[var(--lm-button)] px-3 py-1.5 text-[11.5px] font-medium text-[var(--lm-button-text)] transition hover:bg-[var(--lm-button-hover)]"
+                      className="inline-flex items-center gap-1.5 rounded-full bg-[var(--lm-button)] px-3.5 py-1.5 text-[11.5px] font-medium text-[var(--lm-button-text)] transition hover:bg-[var(--lm-button-hover)]"
                     >
                       <Sparkles className="h-3 w-3" /> {t.aiChat.upgradeCta}
                     </button>
                   )}
                   {(msg.mutation || (msg.outcome?.appliedCount ?? 0) > 0) && !msg.pending && (
-                    <div className="rounded-[7px] border border-[var(--lm-border-subtle)] bg-[var(--lm-bg-canvas)] p-2.5 text-[11.5px]">
+                    <div className="rounded-xl border border-[var(--lm-border-subtle)] bg-[var(--lm-bg-canvas)]/90 p-3 text-[11.5px]">
                       <div className="flex items-center gap-1.5 font-medium">
                         <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[var(--lm-status-ok)]" />
                         <span className="truncate">{msg.mutation?.summary || msg.outcome?.summary}</span>

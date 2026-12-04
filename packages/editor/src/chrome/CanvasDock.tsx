@@ -164,12 +164,12 @@ export const CanvasDock: React.FC<CanvasDockProps> = ({ isDark }) => {
 
   const sepCls = "mx-1 h-4 w-px shrink-0 bg-[var(--lm-border-subtle)] max-sm:hidden";
   const groupTitleCls =
-    "px-2.5 pb-1 pt-1.5 text-[10px] font-medium uppercase tracking-wider text-[var(--lm-text-muted)]";
+    "px-2 pb-1.5 pt-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--lm-text-muted)]";
 
   return (
     <div
-      className="pointer-events-auto absolute bottom-3 left-1/2 z-30 flex h-9 w-max -translate-x-1/2 items-center gap-0.5 overflow-x-auto whitespace-nowrap rounded-[9px] border border-[var(--lm-border-strong)] bg-[var(--lm-bg-surface)]/95 px-1.5 text-[12px] text-[var(--lm-text-primary)] shadow-2xl backdrop-blur-md sm:max-w-[calc(100%-96px)]
-        max-sm:bottom-2 max-sm:grid max-sm:h-auto max-sm:w-[calc(100%-1rem)] max-sm:max-w-96 max-sm:auto-cols-fr max-sm:grid-flow-col max-sm:px-1
+      className="pointer-events-auto absolute bottom-3.5 left-1/2 z-30 flex h-10 w-max -translate-x-1/2 items-center gap-1 overflow-x-auto whitespace-nowrap rounded-full border border-[var(--lm-border-strong)] bg-[var(--lm-bg-glass)] px-2 text-[12px] text-[var(--lm-text-primary)] shadow-[0_18px_48px_rgba(0,0,0,0.34),0_0_0_1px_rgba(255,255,255,0.06)_inset] backdrop-blur-2xl sm:max-w-[calc(100%-96px)]
+        max-sm:bottom-2 max-sm:grid max-sm:h-auto max-sm:w-[calc(100%-1rem)] max-sm:max-w-96 max-sm:auto-cols-fr max-sm:grid-flow-col max-sm:rounded-2xl max-sm:px-1.5
         max-sm:[&>button]:min-h-11 max-sm:[&>button]:flex-col max-sm:[&>button]:justify-center max-sm:[&>button]:gap-0.5 max-sm:[&>button]:px-0"
       role="toolbar"
       aria-label={t.dock.toolbarAria}
@@ -186,18 +186,18 @@ export const CanvasDock: React.FC<CanvasDockProps> = ({ isDark }) => {
         type="button"
         title={t.dock.addChildTitle}
         onClick={handleAddChild}
-        className={`flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[6px] px-2.5 py-1 font-medium transition ${hoverCls}`}
+        className={`flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-3 py-1.5 font-medium transition ${hoverCls}`}
       >
         <CornerDownRight className="h-3.5 w-3.5 shrink-0" />
         <span>{t.dock.subtopic}</span>
-        <kbd className={`hidden rounded px-1 font-mono text-[10px] opacity-55 sm:inline`}>Tab</kbd>
+        <kbd className="hidden rounded-full border border-[var(--lm-border-subtle)] bg-[var(--lm-bg-canvas)] px-1.5 py-px font-mono text-[9.5px] opacity-75 sm:inline">Tab</kbd>
       </button>
 
       <button
         type="button"
         title={t.dock.addSiblingTitle}
         onClick={handleAddSibling}
-        className={`flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[6px] px-2.5 py-1 font-medium transition ${hoverCls}`}
+        className={`flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-3 py-1.5 font-medium transition ${hoverCls}`}
       >
         <Plus className="h-3.5 w-3.5 shrink-0" />
         <span>{t.dock.sibling}</span>
@@ -209,7 +209,7 @@ export const CanvasDock: React.FC<CanvasDockProps> = ({ isDark }) => {
         <Popover.Trigger asChild>
           <button
             type="button"
-            className={`flex shrink-0 items-center gap-1 whitespace-nowrap rounded-[6px] px-2.5 py-1 font-medium transition ${hoverCls}`}
+            className={`flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-3 py-1.5 font-medium transition ${hoverCls}`}
           >
             <ChevronDown className="order-last h-3 w-3 opacity-65 max-sm:order-first" />
             <span>{t.dock.insertElement}</span>
@@ -218,50 +218,54 @@ export const CanvasDock: React.FC<CanvasDockProps> = ({ isDark }) => {
         <Popover.Portal>
           <Popover.Content
             side="top"
-            sideOffset={8}
+            sideOffset={10}
             data-editor-theme={isDark ? "dark" : "light"}
-            className="lm-editor-theme z-50 w-48 rounded-[10px] border border-[var(--lm-border-strong)] bg-[var(--lm-bg-surface)] p-1 text-xs text-[var(--lm-text-primary)] shadow-2xl"
+            className="lm-editor-theme z-50 w-64 rounded-2xl border border-[var(--lm-border-strong)] bg-[var(--lm-bg-glass)] p-2.5 text-xs text-[var(--lm-text-primary)] shadow-[0_24px_64px_rgba(0,0,0,0.42)] backdrop-blur-2xl"
           >
             <div className={groupTitleCls}>{t.dock.structureGroup}</div>
-            <PopItem icon={<Share2 className="h-3.5 w-3.5" />} label={t.dock.relationship} onClick={handleAddRelationship} hoverCls={hoverCls} />
-            <PopItem icon={<SquareDashedBottom className="h-3.5 w-3.5" />} label={t.dock.boundary} onClick={handleAddBoundary} hoverCls={hoverCls} />
-            <PopItem icon={<Braces className="h-3.5 w-3.5" />} label={t.dock.summary} onClick={handleAddSummary} hoverCls={hoverCls} />
-            <PopItem icon={<MessageSquare className="h-3.5 w-3.5" />} label={t.dock.callout} onClick={handleAddCallout} hoverCls={hoverCls} />
+            <div className="grid grid-cols-2 gap-1.5">
+              <PopItem icon={<Share2 className="h-3.5 w-3.5" />} label={t.dock.relationship} onClick={handleAddRelationship} hoverCls={hoverCls} />
+              <PopItem icon={<SquareDashedBottom className="h-3.5 w-3.5" />} label={t.dock.boundary} onClick={handleAddBoundary} hoverCls={hoverCls} />
+              <PopItem icon={<Braces className="h-3.5 w-3.5" />} label={t.dock.summary} onClick={handleAddSummary} hoverCls={hoverCls} />
+              <PopItem icon={<MessageSquare className="h-3.5 w-3.5" />} label={t.dock.callout} onClick={handleAddCallout} hoverCls={hoverCls} />
+            </div>
 
-            <div className="my-1 h-px bg-[var(--lm-border-subtle)]" />
+            <div className="my-2 h-px bg-[var(--lm-border-subtle)]" />
             <div className={groupTitleCls}>{t.dock.richMediaGroup}</div>
-            <PopItem icon={<ImagePlus className="h-3.5 w-3.5" />} label={t.dock.uploadImage} onClick={() => imgInputRef.current?.click()} hoverCls={hoverCls} />
-            {primaryTopic?.image && (
+            <div className="grid grid-cols-2 gap-1.5">
+              <PopItem icon={<ImagePlus className="h-3.5 w-3.5" />} label={t.dock.uploadImage} onClick={() => imgInputRef.current?.click()} hoverCls={hoverCls} />
+              {primaryTopic?.image && (
+                <PopItem
+                  icon={<Trash2 className="h-3.5 w-3.5" />}
+                  label={t.topic.deleteImage}
+                  onClick={() => dispatch({ type: "topic/setImage", sheetId: sheet.id, topicId: primaryId })}
+                  hoverCls={hoverCls}
+                />
+              )}
               <PopItem
-                icon={<Trash2 className="h-3.5 w-3.5" />}
-                label={t.topic.deleteImage}
-                onClick={() => dispatch({ type: "topic/setImage", sheetId: sheet.id, topicId: primaryId })}
+                icon={<Sigma className="h-3.5 w-3.5" />}
+                label={t.dock.equation}
+                onClick={() => dispatch({ type: "topic/setEquation", sheetId: sheet.id, topicId: primaryId, latex: "E = mc^2" })}
                 hoverCls={hoverCls}
               />
-            )}
-            <PopItem
-              icon={<Sigma className="h-3.5 w-3.5" />}
-              label={t.dock.equation}
-              onClick={() => dispatch({ type: "topic/setEquation", sheetId: sheet.id, topicId: primaryId, latex: "E = mc^2" })}
-              hoverCls={hoverCls}
-            />
-            <PopItem
-              icon={<FileText className="h-3.5 w-3.5" />}
-              label={t.dock.note}
-              onClick={() => dispatch({ type: "topic/setNote", sheetId: sheet.id, topicId: primaryId, text: t.dock.defaultNote })}
-              hoverCls={hoverCls}
-            />
-            <PopItem
-              icon={<Link2 className="h-3.5 w-3.5" />}
-              label={t.dock.hyperlink}
-              onClick={() => {
-                const raw = window.prompt(t.dock.linkPrompt, "https://");
-                const trimmed = raw?.trim();
-                if (!trimmed || trimmed === "https://" || trimmed === "http://") return;
-                dispatch({ type: "topic/setHref", sheetId: sheet.id, topicId: primaryId, href: { kind: "url", target: trimmed } });
-              }}
-              hoverCls={hoverCls}
-            />
+              <PopItem
+                icon={<FileText className="h-3.5 w-3.5" />}
+                label={t.dock.note}
+                onClick={() => dispatch({ type: "topic/setNote", sheetId: sheet.id, topicId: primaryId, text: t.dock.defaultNote })}
+                hoverCls={hoverCls}
+              />
+              <PopItem
+                icon={<Link2 className="h-3.5 w-3.5" />}
+                label={t.dock.hyperlink}
+                onClick={() => {
+                  const raw = window.prompt(t.dock.linkPrompt, "https://");
+                  const trimmed = raw?.trim();
+                  if (!trimmed || trimmed === "https://" || trimmed === "http://") return;
+                  dispatch({ type: "topic/setHref", sheetId: sheet.id, topicId: primaryId, href: { kind: "url", target: trimmed } });
+                }}
+                hoverCls={hoverCls}
+              />
+            </div>
           </Popover.Content>
         </Popover.Portal>
       </Popover.Root>
@@ -278,9 +282,9 @@ const PopItem: React.FC<{
   <button
     type="button"
     onClick={onClick}
-    className={`flex w-full items-center gap-2 rounded-[5px] px-2.5 py-1.5 text-left transition ${hoverCls}`}
+    className={`flex w-full items-center gap-2 rounded-xl border border-[var(--lm-border-subtle)] bg-[var(--lm-bg-surface)]/80 px-2.5 py-2 text-left font-medium transition hover:border-[var(--lm-iris-border)] ${hoverCls}`}
   >
-    {icon}
-    <span>{label}</span>
+    <span className="shrink-0 opacity-85">{icon}</span>
+    <span className="truncate">{label}</span>
   </button>
 );

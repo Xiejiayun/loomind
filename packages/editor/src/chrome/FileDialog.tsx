@@ -10,10 +10,10 @@ export function FileDialog({ title, description, isDark = false, onClose, childr
   const opener = useRef<HTMLElement | null>(null);
   return <Dialog.Root open onOpenChange={(open) => { if (!open) onClose(); }}>
     <Dialog.Portal>
-      <Dialog.Overlay className={`fixed inset-0 z-50 backdrop-blur-xs ${isDark ? "bg-black/60" : "bg-slate-900/40"}`} />
+      <Dialog.Overlay className={`fixed inset-0 z-50 backdrop-blur-md ${isDark ? "bg-black/62" : "bg-slate-950/38"}`} />
       <Dialog.Content
         data-editor-theme={isDark ? "dark" : "light"}
-        className="lm-editor-theme fixed left-1/2 top-1/2 z-50 max-h-[90dvh] w-[560px] max-w-[92vw] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-2xl border border-[var(--lm-border-strong)] bg-[var(--lm-bg-surface)] p-6 text-[var(--lm-text-primary)] shadow-2xl max-sm:p-4"
+        className="lm-editor-theme fixed left-1/2 top-1/2 z-50 max-h-[90dvh] w-[560px] max-w-[92vw] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-[22px] border border-[var(--lm-border-strong)] bg-[var(--lm-bg-glass)] p-6 text-[var(--lm-text-primary)] shadow-[0_28px_72px_rgba(0,0,0,0.48)] backdrop-blur-2xl max-sm:p-4"
         onOpenAutoFocus={() => { opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null; }}
         onCloseAutoFocus={(event) => { if (opener.current?.isConnected) { event.preventDefault(); opener.current.focus(); } }}>
         <div className="mb-4 flex items-start justify-between gap-3">

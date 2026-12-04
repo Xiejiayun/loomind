@@ -74,17 +74,17 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
     "text-[var(--lm-text-secondary)] hover:bg-[var(--lm-bg-hover)] hover:text-[var(--lm-text-primary)]";
 
   const activePillCls =
-    "bg-[var(--lm-accent-soft)] text-[var(--lm-text-primary)]";
+    "bg-[var(--lm-iris-soft)] text-[var(--lm-text-primary)] ring-1 ring-[var(--lm-iris-border)]";
 
   const menuItemCls =
-    "flex w-full items-center gap-2 rounded-[6px] px-2.5 py-1.5 text-left text-xs text-[var(--lm-text-secondary)] transition hover:bg-[var(--lm-bg-hover)] hover:text-[var(--lm-text-primary)] max-md:min-h-11";
+    "flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left text-xs text-[var(--lm-text-secondary)] transition hover:bg-[var(--lm-bg-hover)] hover:text-[var(--lm-text-primary)] max-md:min-h-11";
 
   const dividerCls = "hidden h-4 w-px shrink-0 bg-[var(--lm-border-subtle)] md:block";
   const hasLeftPanelToggles = Boolean(onToggleAi || (onToggleOutlineSidebar && viewMode === "canvas"));
 
   return (
     <header
-      className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-[var(--lm-border-subtle)] bg-[var(--lm-bg-app)] px-3 text-xs text-[var(--lm-text-primary)] transition-colors
+      className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-[var(--lm-border-subtle)] bg-[var(--lm-bg-glass)] px-3 text-xs text-[var(--lm-text-primary)] backdrop-blur-xl transition-colors
         max-md:grid max-md:h-auto max-md:grid-cols-[auto_1fr_auto] max-md:gap-0 max-md:px-1.5 max-[380px]:px-1
         max-md:[&_button]:min-h-11 max-md:[&_button]:min-w-11 max-md:[&_button]:justify-center max-md:[&_button>svg]:size-4"
     >
@@ -257,7 +257,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
               sideOffset={6}
               collisionPadding={8}
               data-editor-theme={isDark ? "dark" : "light"}
-              className="lm-editor-theme z-50 w-44 rounded-[10px] border border-[var(--lm-border-strong)] bg-[var(--lm-bg-surface)] p-1 text-xs text-[var(--lm-text-primary)] shadow-2xl"
+              className="lm-editor-theme z-50 w-48 rounded-2xl border border-[var(--lm-border-strong)] bg-[var(--lm-bg-glass)] p-1.5 text-xs text-[var(--lm-text-primary)] shadow-2xl backdrop-blur-2xl"
             >
               <div className="px-2.5 pb-1 pt-1 text-[10px] font-medium uppercase tracking-wider text-[var(--lm-text-muted)]">
                 {t.toolbar.viewSection}
