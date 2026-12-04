@@ -80,7 +80,7 @@ export function getIntlLocale(locale: Locale = currentLocale): string {
 const PALETTE_LABELS: Record<Locale, Record<PaletteId, string>> = {
   zh: {
     workspace: "工作区",
-    "xmind-rainbow": "XMind 彩虹",
+    "xmind-rainbow": "彩虹",
     aurora: "极光蓝紫",
     "warm-paper": "暖纸手札",
     "midnight-neon": "午夜霓虹",
@@ -93,7 +93,7 @@ const PALETTE_LABELS: Record<Locale, Record<PaletteId, string>> = {
   },
   en: {
     workspace: "Workspace",
-    "xmind-rainbow": "XMind Rainbow",
+    "xmind-rainbow": "Rainbow",
     aurora: "Aurora",
     "warm-paper": "Warm Paper",
     "midnight-neon": "Midnight Neon",

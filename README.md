@@ -45,7 +45,7 @@ Switch layout structures per branch on a single canvas to fit every stage from b
 - **Semantic ARIA accessibility** (`role="tree"` / `treeitem`, `aria-expanded`, `aria-level`, and polite screen-reader live announcements).
 
 ### Curated Themes, Rich Media & Hand-Drawn Sketch Style
-- **11 built-in color palettes**: Workspace (light/dark adaptive), XMind Rainbow, Aurora, Warm Paper, Midnight Neon, Obsidian Gold, Minimal Ink, Prism Vibrant, Forest Calm, Sunset Coral, and Blueprint.
+- **11 built-in color palettes**: Workspace (light/dark adaptive), Rainbow, Aurora, Warm Paper, Midnight Neon, Obsidian Gold, Minimal Ink, Prism Vibrant, Forest Calm, Sunset Coral, and Blueprint.
 - **Rough.js hand-drawn mode**, 8 distinct topic shapes, boundaries, summaries, relationship arrows, rich-text editing (TipTap), **KaTeX math equations**, and aspect-ratio-preserving **WebP image compression** for pasted and uploaded images.
 - Dark-mode adaptive chrome and an interactive **Minimap** viewport navigator.
 
