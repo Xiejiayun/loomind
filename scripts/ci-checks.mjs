@@ -4,11 +4,15 @@ import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 
-export const DEFAULT_CHECKS = [
-  { label: "lint", command: "pnpm lint" },
-  { label: "typecheck", command: "pnpm typecheck" },
-  { label: "test", command: "pnpm test" },
+export const DEFAULT_PHASES = [
+  [
+    { label: "lint", command: "pnpm lint" },
+    { label: "typecheck", command: "pnpm typecheck" },
+  ],
+  [{ label: "test", command: "pnpm test" }],
 ];
+
+export const DEFAULT_CHECKS = DEFAULT_PHASES.flat();
 
 export function runCommand(label, command, cwd = root) {
   return new Promise((resolveTask) => {
@@ -53,8 +57,25 @@ export async function runParallelChecks(checks = DEFAULT_CHECKS, runner = runCom
   };
 }
 
+export async function runCheckPhases(phases = DEFAULT_PHASES, runner = runCommand) {
+  const started = performance.now();
+  const results = [];
+  for (const phase of phases) {
+    const phaseResults = await Promise.all(phase.map((item) => runner(item.label, item.command)));
+    results.push(...phaseResults);
+    if (phaseResults.some((result) => result.code !== 0)) break;
+  }
+  const failed = results.filter((result) => result.code !== 0);
+  return {
+    ok: failed.length === 0,
+    totalSec: (performance.now() - started) / 1000,
+    results,
+    failed,
+  };
+}
+
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const summary = await runParallelChecks();
+  const summary = await runCheckPhases();
   for (const result of summary.results) {
     const status = result.code === 0 ? "PASS" : `FAIL (exit ${result.code})`;
     console.log(`\n=== [ci-checks] ${result.label}: ${status} in ${result.durationSec.toFixed(2)}s ===`);
