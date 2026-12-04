@@ -49,12 +49,11 @@ export default tseslint.config(
   },
   {
     files: [
-      "scripts/**/*.{js,mjs}",
+      "scripts/**/*.{js,mjs,ts}",
       "apps/web/scripts/**/*.{js,mjs}",
       "apps/web/e2e/**/*.ts",
       "apps/web/test/**/*.ts",
       "packages/*/test/**/*.ts",
-      "benchmarks/**/*.ts",
       "*.config.{ts,mjs,js}",
       "apps/web/*.config.{ts,mjs,js}",
       "packages/*/*.config.{ts,mjs,js}",
