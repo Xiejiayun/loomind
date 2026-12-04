@@ -260,6 +260,7 @@ function EditableEditor({ map, owner, session, changeSession, theme, initialAiPr
       owner={owner}
       mapId={map.id}
       mapTitle={map.title}
+      currentDoc={historyOpen ? editorAdapter.getDocument() : undefined}
       theme={theme}
       onRestore={restoreRevision}
       onClose={() => setHistoryOpen(false)}

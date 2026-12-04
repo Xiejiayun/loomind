@@ -147,6 +147,7 @@ export interface TopicCardProps {
   onToggleCollapse: (topicId: string) => void;
   onToggleTask: (topicId: string) => void;
   onNavigateHref?: (href: NonNullable<MindmapTopic["href"]>) => void;
+  onOpenEvidence?: (topicId: string) => void;
   onUpdateCallout?: (topicId: string, text: string | null) => void;
   onStartDrag: (topicId: string, e: React.PointerEvent) => void;
   onStartResizeWidth: (topicId: string, e: React.PointerEvent) => void;
@@ -174,6 +175,7 @@ export const TopicCard: React.FC<TopicCardProps> = React.memo(
     onToggleCollapse,
     onToggleTask,
     onNavigateHref,
+    onOpenEvidence,
     onUpdateCallout,
     onStartDrag,
     onStartResizeWidth,
@@ -586,6 +588,52 @@ export const TopicCard: React.FC<TopicCardProps> = React.memo(
                 <FileText className="h-3.5 w-3.5" />
               </span>
             )}
+
+            {!lodLow && topic.provenance && (() => {
+              const firstCite = topic.provenance.citations?.[0];
+              const citeCount = topic.provenance.citations?.length ?? 0;
+              const badgeText = firstCite?.locator
+                ? firstCite.locator
+                : firstCite?.page
+                  ? `p.${firstCite.page}`
+                  : firstCite?.paragraph
+                    ? `§${firstCite.paragraph}`
+                    : citeCount > 0
+                      ? `${citeCount}`
+                      : topic.provenance.origin === "source"
+                        ? "SRC"
+                        : topic.provenance.origin === "ai"
+                          ? "AI"
+                          : "OK";
+              const dotColor =
+                topic.provenance.origin === "source"
+                  ? "#10B981"
+                  : topic.provenance.origin === "ai"
+                    ? "#8B5CF6"
+                    : "#0EA5E9";
+              return (
+                <button
+                  type="button"
+                  data-evidence-badge="true"
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onOpenEvidence?.(topic.id);
+                  }}
+                  title={t.evidence.openBadgeTitle}
+                  aria-label={t.evidence.openBadgeTitle}
+                  className="inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 font-mono text-[9.5px] font-semibold transition hover:opacity-100"
+                  style={{
+                    backgroundColor: effectiveDarkBg ? "rgba(255,255,255,0.14)" : "rgba(15,23,42,0.08)",
+                    color: effectiveDarkBg ? "#F8FAFC" : "#0F172A",
+                  }}
+                >
+                  <span className="inline-block h-1.5 w-1.5 rounded-full" style={{ backgroundColor: dotColor }} />
+                  <span>{badgeText}</span>
+                  {citeCount > 1 && <span>+{citeCount - 1}</span>}
+                </button>
+              );
+            })()}
 
             {!lodLow && topic.image?.pos === "right" && asset && (
               <img

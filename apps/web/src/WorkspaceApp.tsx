@@ -13,6 +13,7 @@ import {
   Search,
   Sparkles,
   SquarePen,
+  Trash2,
   X,
 } from "lucide-react";
 import type { MindmapDocument } from "@mindmap/core/model";
@@ -36,7 +37,7 @@ import { AttachmentButton, AttachmentTray, useComposerAttachments } from "./Comp
 import { SourceAttachmentEditor, type SourceMode } from "./SourceAttachmentEditor.js";
 import { withAttachments } from "./composer-attachments.js";
 import { clearLocalAiChatCache, seedLocalAiChatCache } from "./drafts/ai-chat.js";
-import { deleteCloud, listCloud } from "./drafts/cloud.js";
+import { deleteCloud, listCloud, listTrash, restoreCloud, type TrashedMapSummary } from "./drafts/cloud.js";
 import { mapTitle, MAP_ID, type MindmapSummary } from "./drafts/shared.js";
 import { getWebMessages, useI18n } from "./i18n.js";
 import { formatRelativeTime, WorkspaceMapsView } from "./WorkspaceMapsView.js";
@@ -387,6 +388,9 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
         <AppLink href="/app" className={`lm-nav-item ${route.pathname === "/app" ? "is-active" : ""}`} onClick={() => setMobileOpen(false)}>
           <SquarePen size={14}/><span>{t.workspace.navHome}</span><kbd>N</kbd>
         </AppLink>
+        <AppLink href="/app/trash" className={`lm-nav-item ${route.pathname === "/app/trash" ? "is-active" : ""}`} onClick={() => setMobileOpen(false)}>
+          <Trash2 size={14}/><span>{t.trash.navLabel}</span>
+        </AppLink>
       </nav>
 
       <div className="lm-sidebar-scroll">
@@ -477,6 +481,19 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
               pendingInvites={inboxInvites} onAcceptInvite={acceptDirectInvite} onDeclineInvite={declineDirectInvite}
               onShare={(map) => setShareTarget({ type: "mindmap", id: map.id, name: map.title })} onMove={moveMap} onDelete={deleteMap} onTemplateCopy={openCreatedMap}
               onDeleteSpace={deleteSpace} onLeaveSpace={leaveSpace}/>
+          ) : route.pathname === "/app/trash" ? (
+            <TrashMapsView
+              owner={owner}
+              onRestored={async () => {
+                const remote = await listCloud(owner).catch(() => null);
+                if (remote) {
+                  setMaps((current) => {
+                    const localOnly = current.filter((item) => item.localOnly && !remote.some((cloud) => cloud.id === item.id));
+                    return sortMaps([...remote, ...localOnly]);
+                  });
+                }
+              }}
+            />
           ) : route.pathname === "/app" ? (
             <HomeComposerView
               owner={owner}
@@ -529,6 +546,7 @@ function HomeComposerView({ owner, theme, activeWorkspaceId, workspaces, recentM
   );
   const [showPreview, setShowPreview] = useState(false);
   const attachments = useComposerAttachments(locale);
+  const [groundedAiMode, setGroundedAiMode] = useState(false);
   const [sourceMode, setSourceMode] = useState<SourceMode>();
   const [dragging, setDragging] = useState(false);
   const dragDepth = useRef(0);
@@ -591,7 +609,15 @@ function HomeComposerView({ owner, theme, activeWorkspaceId, workspaces, recentM
       const idea = !hasAttachments && !parsedOutline;
       if (idea && title.length > 2000) throw new Error(t.voice.promptLimit);
       const doc = parsedOutline ? documentFromOutline(parsedOutline, DEFAULT_TEMPLATE_ID) : documentFromTopic(idea ? aiSeedTitle(title) : title, DEFAULT_TEMPLATE_ID);
-      if (hasAttachments) await onCreate(withAttachments(doc, ready, locale), workspaceId);
+      if (hasAttachments) {
+        const built = withAttachments(doc, ready, locale, { includeProvenance: groundedAiMode });
+        const aiInstruction = groundedAiMode
+          ? (text.trim() || (locale === "zh"
+            ? "请基于当前导入的原始资料节点进行深度归纳、提炼核心结论与结构关系，并为新建结论保留来源溯源引用。"
+            : "Synthesize the imported source passages into clear structured insights, preserving source citations and flagging unsupported gaps."))
+          : undefined;
+        await onCreate(built, workspaceId, aiInstruction);
+      }
       else await onCreate(doc, workspaceId, parsedOutline ? undefined : title);
     } catch (reason) {
       setError(errorText(reason, t.home.createError));
@@ -646,6 +672,20 @@ function HomeComposerView({ owner, theme, activeWorkspaceId, workspaces, recentM
             {voice.active && <button type="button" className="lm-text-button" onClick={voice.cancel}>{t.voice.cancel}</button>}
           </div>}
           <AttachmentTray draft={attachments} disabled={busy}/>
+          {hasAttachments && (
+            <div className="lm-composer-outline-pill" role="group" aria-label={t.attachments.modeAria}>
+              <span>{groundedAiMode ? t.attachments.modeGroundedHint : t.attachments.modeDirectHint}</span>
+              <button
+                type="button"
+                aria-pressed={groundedAiMode}
+                className="lm-text-button"
+                style={{ marginTop: 0 }}
+                onClick={() => setGroundedAiMode((v) => !v)}
+              >
+                {groundedAiMode ? t.attachments.switchDirect : t.attachments.switchGrounded}
+              </button>
+            </div>
+          )}
           {sourceMode && <SourceAttachmentEditor mode={sourceMode} onCancel={closeSource} onAttach={(source) => {
             if (attachments.addSource(source)) closeSource();
           }}/>}
@@ -763,4 +803,98 @@ function CreateWorkspaceDialog({ open, onClose, onCreate }: { open: boolean; onC
     {error && <p className="lm-form-error" role="alert">{error}</p>}
     <div className="lm-modal-actions"><button type="button" className="lm-secondary-button" onClick={() => dialog.current?.close()}>{t.common.cancel}</button><button type="submit" className="lm-primary-button" disabled={busy || !name.trim()}>{busy ? t.createSpaceDialog.creating : t.createSpaceDialog.submit}</button></div>
   </form></dialog>;
+}
+
+function TrashMapsView({ owner, onRestored }: { owner: string; onRestored: () => Promise<void> }) {
+  const { locale, t } = useI18n();
+  const [items, setItems] = useState<TrashedMapSummary[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    setError("");
+    void listTrash(owner)
+      .then((rows) => { if (active) setItems(rows); })
+      .catch((reason) => { if (active) setError(errorText(reason, t.trash.loadError)); })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [owner, t.trash.loadError]);
+
+  async function handleRestore(id: string, asCopy: boolean) {
+    setBusyId(id);
+    setError("");
+    try {
+      const result = await restoreCloud(owner, id, asCopy);
+      if (!asCopy) setItems((prev) => prev.filter((item) => item.id !== id));
+      await onRestored();
+      if (asCopy && result.id) navigate(`/app/mindmaps/${result.id}`);
+    } catch (reason) {
+      setError(errorText(reason, t.trash.actionError));
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function handlePermanentDelete(item: TrashedMapSummary) {
+    if (!window.confirm(t.trash.permanentConfirm(item.title))) return;
+    setBusyId(item.id);
+    setError("");
+    try {
+      await deleteCloud(owner, item.id, true);
+      setItems((prev) => prev.filter((row) => row.id !== item.id));
+    } catch (reason) {
+      setError(errorText(reason, t.trash.actionError));
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  return (
+    <div className="lm-content lm-space-page">
+      <header className="lm-space-header">
+        <div>
+          <span className="lm-eyebrow">TRASH / RECYCLE BIN</span>
+          <h1>{t.trash.title}</h1>
+          <p className="lm-muted">{t.trash.desc}</p>
+        </div>
+      </header>
+      {error && <p className="lm-form-error" role="alert">{error}</p>}
+      {loading ? (
+        <p className="lm-muted">{t.trash.loading}</p>
+      ) : items.length === 0 ? (
+        <div className="lm-empty-state">
+          <Trash2 size={28} aria-hidden="true" />
+          <h2>{t.trash.emptyTitle}</h2>
+          <p>{t.trash.emptyDesc}</p>
+        </div>
+      ) : (
+        <div className="lm-map-list" role="list">
+          {items.map((item) => (
+            <div key={item.id} className="lm-map-row" role="listitem" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "12px", padding: "12px 16px", borderRadius: "12px", border: "1px solid var(--lm-border-subtle)", background: "var(--lm-bg-elevated)", marginBottom: "8px" }}>
+              <div style={{ minWidth: 0 }}>
+                <strong style={{ display: "block", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{item.title}</strong>
+                <small className="lm-muted">
+                  v{item.revision} · {t.trash.deletedAt(formatRelativeTime(item.deletedAt, locale))}
+                </small>
+              </div>
+              <div style={{ display: "flex", alignItems: "center", gap: "8px", flexShrink: 0 }}>
+                <button type="button" className="lm-secondary-button" disabled={busyId === item.id} onClick={() => void handleRestore(item.id, false)}>
+                  {t.trash.restoreBtn}
+                </button>
+                <button type="button" className="lm-secondary-button" disabled={busyId === item.id} onClick={() => void handleRestore(item.id, true)}>
+                  {t.trash.restoreCopyBtn}
+                </button>
+                <button type="button" className="lm-text-button" style={{ marginTop: 0, color: "#ef4444" }} disabled={busyId === item.id} onClick={() => void handlePermanentDelete(item)}>
+                  {t.trash.deleteForeverBtn}
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
 }

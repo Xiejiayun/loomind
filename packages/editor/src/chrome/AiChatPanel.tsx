@@ -3,15 +3,18 @@ import * as Popover from "@radix-ui/react-popover";
 import {
   AlertCircle,
   ArrowUp,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
   Crosshair,
   ExternalLink,
+  GitCompare,
   Globe,
   ListChecks,
   Loader2,
   RotateCcw,
+  ShieldAlert,
   Sparkles,
   Square,
   X,
@@ -26,6 +29,7 @@ import {
   executeRemoteAiStream,
   type AiChatHistoryTurn,
   type AiExecutionStep,
+  type AiProposalItem,
   type AiStreamEvent,
   type NodeAiActionKind,
 } from "@loomind/ai";
@@ -52,6 +56,10 @@ interface AiChatPanelProps {
   onFocusTopic?: (topicId: string) => void;
   onConsumeQueuedRequest?: () => void;
   onMessagesChange?: (messages: AiChatMessage[]) => void;
+  pendingProposals?: AiProposalItem[];
+  onAddProposals?: (items: AiProposalItem[]) => void;
+  onAcceptProposal?: (proposalId: string) => void;
+  onRejectProposal?: (proposalId: string) => void;
   onClose: () => void;
 }
 
@@ -90,6 +98,10 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
   onFocusTopic,
   onConsumeQueuedRequest,
   onMessagesChange,
+  pendingProposals,
+  onAddProposals,
+  onAcceptProposal,
+  onRejectProposal,
   onClose,
 }) => {
   const doc = useMindmapStore((s) => s.doc);
@@ -107,6 +119,24 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
   const [ignoreSelection, setIgnoreSelection] = useState(false);
+  const [reviewMode, setReviewMode] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem("loomind:spatial-diff-review") === "1";
+    } catch {
+      return false;
+    }
+  });
+  const toggleReviewMode = () => {
+    setReviewMode((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem("loomind:spatial-diff-review", next ? "1" : "0");
+      } catch {
+        // Ignore storage errors
+      }
+      return next;
+    });
+  };
   const listRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const composingRef = useRef(false);
@@ -268,12 +298,17 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
         adapter, sheetId: sheet.id, layout, intent, prompt: question ?? "", locale,
         transport: aiRuntime?.transport, tier: aiRuntime?.tier ?? "free",
         targetTopicId: targetId, selectedTopicIds: targetId ? selectedTopicIds : [],
-        history, signal: controller.signal, onEvent,
+        history, reviewMode: Boolean(reviewMode && onAddProposals && intent !== "generate_map"),
+        signal: controller.signal, onEvent,
       });
+      if (result.proposals && result.proposals.length > 0) {
+        onAddProposals?.(result.proposals);
+      }
       setMessages((prev) => {
         const next = prev.map((m) => m.id !== assistantMsgId ? m : {
           ...m, pending: false, status: "done" as const, content: result.message,
           plan: result.plan ?? m.plan, steps: result.steps ?? m.steps, outcome: result.outcome,
+          proposals: result.proposals,
           mutation: result.appliedCount > 0 ? {
             summary: intent === "generate_map" ? result.summary : t.aiChat.canvasUpdated(result.summary || result.message),
             targetTopicId: targetId ?? sheet.rootTopic.id,
@@ -695,6 +730,63 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
                     {msg.content}
                   </div>
                   {renderSearchSources(msg)}
+                  {msg.proposals && msg.proposals.length > 0 && !msg.pending && (
+                    <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/[0.06] p-2.5 text-[11.5px]">
+                      <div className="mb-1.5 flex items-center gap-1.5 font-semibold text-emerald-600 dark:text-emerald-300">
+                        <GitCompare className="h-3.5 w-3.5 shrink-0" />
+                        <span>{t.aiChat.proposalsHeading(msg.proposals.length)}</span>
+                      </div>
+                      <ul className="space-y-1.5">
+                        {msg.proposals.map((prop) => {
+                          const live = pendingProposals?.find((p) => p.id === prop.id);
+                          const status = live?.status ?? prop.status;
+                          return (
+                            <li
+                              key={prop.id}
+                              className="flex items-center justify-between gap-2 rounded-lg border border-[var(--lm-border-subtle)] bg-[var(--lm-bg-canvas)]/90 px-2 py-1.5"
+                            >
+                              <button
+                                type="button"
+                                onClick={() => focusTopic(prop.targetTopicId)}
+                                className="min-w-0 flex-1 text-left"
+                              >
+                                <div className="truncate font-medium">{prop.title}</div>
+                                {(prop.detail || prop.afterText) && (
+                                  <div className={`truncate text-[10.5px] ${mutedTextCls}`}>
+                                    {prop.detail || prop.afterText}
+                                  </div>
+                                )}
+                              </button>
+                              {status === "pending" && !readOnly ? (
+                                <div className="flex shrink-0 items-center gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => onAcceptProposal?.(prop.id)}
+                                    aria-label={t.spatialDiff.acceptOne}
+                                    className="inline-flex items-center gap-0.5 rounded-md bg-emerald-600 px-2 py-0.5 text-[10.5px] font-semibold text-white transition hover:bg-emerald-500"
+                                  >
+                                    <Check className="h-3 w-3" /> {t.spatialDiff.accept}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => onRejectProposal?.(prop.id)}
+                                    aria-label={t.spatialDiff.rejectOne}
+                                    className="inline-flex items-center rounded-md border border-[var(--lm-border-subtle)] px-1.5 py-0.5 text-[10.5px] text-[var(--lm-text-secondary)] transition hover:bg-red-500/15 hover:text-red-500"
+                                  >
+                                    <X className="h-3 w-3" />
+                                  </button>
+                                </div>
+                              ) : (
+                                <span className={`shrink-0 text-[10.5px] font-medium ${status === "accepted" ? "text-emerald-500" : mutedTextCls}`}>
+                                  {status === "accepted" ? t.spatialDiff.acceptedBadge : t.spatialDiff.rejectedBadge}
+                                </span>
+                              )}
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    </div>
+                  )}
                   {msg.upgradePrompt && aiRuntime?.onUpgradeToPro && (
                     <button
                       type="button"
@@ -905,18 +997,47 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
                 )}
               </div>
               {!isGenerationSeed && (
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => {
-                    if (window.confirm(t.aiChat.regenerateConfirm)) {
-                      void executePrompt(input.trim() || richTextToPlainText(sheet.rootTopic.title) || t.a11y.untitledTopic, "generate_map");
-                    }
-                  }}
-                  className={`mt-1 px-1 py-1 text-[11px] hover:underline disabled:opacity-50 max-md:min-h-11 ${mutedTextCls}`}
-                >
-                  {t.aiChat.regenerate}
-                </button>
+                <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1.5">
+                  <div className="flex items-center gap-1.5">
+                    {onAddProposals && (
+                      <button
+                        type="button"
+                        aria-pressed={reviewMode}
+                        title={t.aiChat.reviewModeTitle}
+                        onClick={toggleReviewMode}
+                        className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10.5px] font-medium transition ${
+                          reviewMode
+                            ? "border-emerald-500/50 bg-emerald-500/15 text-emerald-600 dark:text-emerald-300"
+                            : "border-[var(--lm-border-subtle)] text-[var(--lm-text-secondary)] hover:border-[var(--lm-border-strong)] hover:text-[var(--lm-text-primary)]"
+                        }`}
+                      >
+                        <GitCompare className="h-3 w-3" />
+                        <span>{t.aiChat.reviewModeLabel}</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void executePrompt(input, "critique")}
+                      className="inline-flex items-center gap-1 rounded-full border border-[var(--lm-border-subtle)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--lm-text-secondary)] transition hover:border-amber-500/50 hover:text-amber-600 disabled:opacity-50 dark:hover:text-amber-300"
+                    >
+                      <ShieldAlert className="h-3 w-3" />
+                      <span>{t.aiChat.redTeamBtn}</span>
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => {
+                      if (window.confirm(t.aiChat.regenerateConfirm)) {
+                        void executePrompt(input.trim() || richTextToPlainText(sheet.rootTopic.title) || t.a11y.untitledTopic, "generate_map");
+                      }
+                    }}
+                    className={`px-1 py-1 text-[11px] hover:underline disabled:opacity-50 max-md:min-h-11 ${mutedTextCls}`}
+                  >
+                    {t.aiChat.regenerate}
+                  </button>
+                </div>
               )}
             </>
           )}

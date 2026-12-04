@@ -16,6 +16,17 @@ export interface StoredRevisionSummary {
   title: string;
   savedBy: string;
   createdAt: string;
+  milestoneName?: string | null;
+  isMilestone?: boolean;
+}
+
+export interface TrashedMindmapSummary {
+  id: string;
+  title: string;
+  revision: number;
+  updatedAt: string;
+  deletedAt: string;
+  workspaceId: string | null;
 }
 
 export async function handleDraft(request: Request, env: Env, subject: string | undefined, id?: string, metrics?: RequestMetrics) {
@@ -40,10 +51,10 @@ export async function handleDraft(request: Request, env: Env, subject: string | 
       LEFT JOIN workspaces w ON w.id = m.workspace_id
       LEFT JOIN workspace_members wm ON wm.workspace_id = m.workspace_id AND wm.subject = ?
       LEFT JOIN mindmap_members mm ON mm.mindmap_id = m.id AND mm.subject = ?
-      WHERE m.owner = ? OR m.workspace_id IN (
+      WHERE m.deleted_at IS NULL AND (m.owner = ? OR m.workspace_id IN (
         SELECT id FROM workspaces WHERE owner = ?
         UNION SELECT workspace_id FROM workspace_members WHERE subject = ?
-      ) OR m.id IN (SELECT mindmap_id FROM mindmap_members WHERE subject = ?)
+      ) OR m.id IN (SELECT mindmap_id FROM mindmap_members WHERE subject = ?))
       ORDER BY m.updated_at DESC, m.id
     `).bind(subject, subject, subject, subject, subject, subject, subject, subject).all<ListedMindmap>();
     return json(rows.results);
@@ -63,6 +74,16 @@ export async function handleDraft(request: Request, env: Env, subject: string | 
   }
 
   if (request.method === "DELETE") {
+    const trash = new URL(request.url).searchParams.get("trash") === "true";
+    if (trash) {
+      const [soft, _presence] = await db.batch([
+        db.prepare(`UPDATE mindmaps SET deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), deleted_by = ?
+          WHERE id = ? AND owner = ? AND deleted_at IS NULL`).bind(subject, id, subject),
+        db.prepare("DELETE FROM mindmap_presence WHERE mindmap_id = ? AND EXISTS (SELECT 1 FROM mindmaps WHERE id = ? AND owner = ?)").bind(id, id, subject),
+      ]);
+      if (!soft.meta.changes) throw new HttpError(404, "导图不存在或无权删除。");
+      return json({ deleted: true, trashed: true });
+    }
     const results = await db.batch([
       db.prepare("DELETE FROM mindmap_ai_messages WHERE mindmap_id = ? AND EXISTS (SELECT 1 FROM mindmaps WHERE id = ? AND owner = ?)").bind(id, id, subject),
       db.prepare("DELETE FROM mindmap_crdt_updates WHERE mindmap_id = ? AND EXISTS (SELECT 1 FROM mindmaps WHERE id = ? AND owner = ?)").bind(id, id, subject),
@@ -148,8 +169,8 @@ export async function handleDraft(request: Request, env: Env, subject: string | 
     db.prepare(`INSERT INTO mindmap_revisions (mindmap_id, revision, title, document, saved_by)
       SELECT id, revision, title, document, ? FROM mindmaps WHERE id = ? AND save_token = ?`).bind(subject, id, token),
     ...(nextRevision > MAX_REVISIONS_PER_MAP ? [
-      db.prepare(`DELETE FROM mindmap_revisions WHERE mindmap_id = ? AND revision NOT IN (
-          SELECT revision FROM mindmap_revisions WHERE mindmap_id = ? ORDER BY revision DESC LIMIT ?
+      db.prepare(`DELETE FROM mindmap_revisions WHERE mindmap_id = ? AND is_milestone = 0 AND revision NOT IN (
+          SELECT revision FROM mindmap_revisions WHERE mindmap_id = ? AND is_milestone = 0 ORDER BY revision DESC LIMIT ?
         ) AND EXISTS (SELECT 1 FROM mindmaps WHERE id = ? AND save_token = ?)`)
         .bind(id, id, MAX_REVISIONS_PER_MAP, id, token),
       pruneBlocks(db, id, token),
@@ -157,7 +178,115 @@ export async function handleDraft(request: Request, env: Env, subject: string | 
   ]);
   if (!result.meta.changes) throw new HttpError(409, "另一处已修改云端草稿，未覆盖任何云端内容。");
   metrics?.version(nextRevision);
-  return json({ revision: nextRevision, ...(checkpoint && { room: checkpoint.room }) });
+  return json(
+    { revision: nextRevision, ...(checkpoint && { room: checkpoint.room }) },
+    200,
+    [],
+    {
+      "X-Loomind-Document-Bytes": String(bytes),
+      "X-Loomind-Document-Limit": String(DRAFT_LIMIT),
+    },
+  );
+}
+
+export async function handleTrash(request: Request, env: Env, subject: string | undefined) {
+  if (request.method !== "GET") return json({ error: "请求方法不支持。" }, 405, [], { Allow: "GET" });
+  if (!subject) throw new HttpError(401, "登录已过期，请重新登录后同步。");
+  if (request.headers.get(OWNER_HEADER) !== subject) throw new HttpError(403, "账号已切换，请刷新页面后重试。");
+  const db = database(env);
+  const { results } = await db.prepare(`
+    SELECT id, title, revision, updated_at AS updatedAt, deleted_at AS deletedAt, workspace_id AS workspaceId
+    FROM mindmaps
+    WHERE owner = ? AND deleted_at IS NOT NULL
+    ORDER BY deleted_at DESC, id
+    LIMIT 200
+  `).bind(subject).all<TrashedMindmapSummary>();
+  return json(results);
+}
+
+export async function handleRestore(request: Request, env: Env, subject: string | undefined, id: string) {
+  if (request.method !== "POST") return json({ error: "请求方法不支持。" }, 405, [], { Allow: "POST" });
+  if (!subject) throw new HttpError(401, "登录已过期，请重新登录后同步。");
+  if (request.headers.get(OWNER_HEADER) !== subject) throw new HttpError(403, "账号已切换，请刷新页面后重试。");
+  requireOrigin(request, env);
+  if (!MAP_ID.test(id)) throw new HttpError(400, "导图 ID 无效。");
+
+  const db = database(env);
+  let asCopy = false;
+  if (request.headers.get("content-type")?.includes("application/json")) {
+    const body = await readJson(request, 2048, "请求体过大。").catch(() => null);
+    if (body && typeof body === "object" && (body as { asCopy?: unknown }).asCopy === true) {
+      asCopy = true;
+    }
+  }
+
+  if (!asCopy) {
+    const res = await db.prepare(`
+      UPDATE mindmaps
+      SET deleted_at = NULL, deleted_by = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+      WHERE id = ? AND owner = ? AND deleted_at IS NOT NULL
+    `).bind(id, subject).run();
+    if (!res.meta.changes) throw new HttpError(404, "回收站中未找到该导图或无权恢复。");
+    return json({ restored: true, id, asCopy: false });
+  }
+
+  const row = await db.prepare(`
+    SELECT title, document, workspace_id AS workspaceId
+    FROM mindmaps
+    WHERE id = ? AND owner = ? AND deleted_at IS NOT NULL
+  `).bind(id, subject).first<{ title: string; document: string; workspaceId: string | null }>();
+  if (!row) throw new HttpError(404, "回收站中未找到该导图或无权恢复。");
+
+  const doc = await unpackDocument(db, id, row.document);
+  const newId = crypto.randomUUID();
+  const copyTitle = `${row.title} (Copy)`.slice(0, 120);
+  const packed = await packDocument(JSON.stringify(doc), copyTitle);
+  const token = crypto.randomUUID();
+  let targetWorkspace: string | null = null;
+  if (row.workspaceId) {
+    const role = await workspaceRole(db, subject, row.workspaceId);
+    if (role === "owner" || role === "editor") targetWorkspace = row.workspaceId;
+  }
+  await db.batch([
+    db.prepare(`INSERT INTO mindmaps (id, owner, title, revision, document, save_token, checkpoint_token, workspace_id)
+      VALUES (?, ?, ?, 1, ?, ?, ?, ?)`).bind(newId, subject, packed.indexTitle, packed.stored, token, token, targetWorkspace),
+    ...writeBlocks(db, newId, token, packed.blocks),
+    db.prepare(`INSERT INTO mindmap_revisions (mindmap_id, revision, title, document, saved_by)
+      VALUES (?, 1, ?, ?, ?)`).bind(newId, packed.indexTitle, packed.stored, subject),
+  ]);
+  return json({ restored: true, id: newId, title: packed.indexTitle, workspaceId: targetWorkspace, asCopy: true }, 201);
+}
+
+export async function handleMilestone(
+  request: Request,
+  env: Env,
+  subject: string | undefined,
+  id: string,
+  revParam: string,
+) {
+  if (request.method !== "POST") return json({ error: "请求方法不支持。" }, 405, [], { Allow: "POST" });
+  if (!subject) throw new HttpError(401, "登录已过期，请重新登录后同步。");
+  if (request.headers.get(OWNER_HEADER) !== subject) throw new HttpError(403, "账号已切换，请刷新页面后重试。");
+  requireOrigin(request, env);
+  if (!MAP_ID.test(id)) throw new HttpError(400, "导图 ID 无效。");
+  if (!/^[1-9]\d{0,14}$/.test(revParam)) throw new HttpError(400, "版本号无效。");
+
+  const body = await readJson(request, 2048, "请求体过大。");
+  const rawName = body && typeof body === "object" && typeof (body as { name?: unknown }).name === "string"
+    ? (body as { name: string }).name.trim().slice(0, 80)
+    : "";
+  const isMilestone = rawName.length > 0 ? 1 : 0;
+  const db = database(env);
+  const revision = Number(revParam);
+  const res = await db.prepare(`
+    UPDATE mindmap_revisions
+    SET milestone_name = ?, is_milestone = ?
+    WHERE mindmap_id = ? AND revision = ? AND EXISTS (
+      SELECT 1 FROM mindmaps m WHERE m.id = mindmap_id AND ${mapAccessSql(true)}
+    )
+  `).bind(rawName || null, isMilestone, id, revision, subject, subject, subject, subject).run();
+  if (!res.meta.changes) throw new HttpError(404, "导图或历史版本不可用，或无权标记里程碑。");
+  return json({ revision, milestoneName: rawName || null, isMilestone: Boolean(isMilestone) });
 }
 
 export async function handleRevisions(
@@ -179,18 +308,25 @@ export async function handleRevisions(
       SELECT m.id, m.revision, m.title, m.owner AS savedBy, m.updated_at AS createdAt ${revParam ? ", m.document" : ""}
       FROM mindmaps m WHERE m.id = ? AND ${mapAccessSql()}
     ), versions AS (
-      SELECT r.revision, r.title, r.saved_by AS savedBy, r.created_at AS createdAt ${revParam ? ", r.document" : ""}
+      SELECT r.revision, r.title, r.saved_by AS savedBy, r.created_at AS createdAt,
+        r.milestone_name AS milestoneName, r.is_milestone AS isMilestone ${revParam ? ", r.document" : ""}
       FROM mindmap_revisions r JOIN visible m ON m.id = r.mindmap_id
       UNION ALL
-      SELECT m.revision, m.title, m.savedBy, m.createdAt ${revParam ? ", m.document" : ""}
+      SELECT m.revision, m.title, m.savedBy, m.createdAt,
+        NULL AS milestoneName, 0 AS isMilestone ${revParam ? ", m.document" : ""}
       FROM visible m WHERE NOT EXISTS (SELECT 1 FROM mindmap_revisions r WHERE r.mindmap_id = m.id AND r.revision = m.revision)
     )
     SELECT * FROM versions ${revParam ? "WHERE revision = ?" : ""} ORDER BY revision DESC LIMIT ?
-  `).bind(id, subject, subject, subject, subject, ...(revParam ? [Number(revParam), 1] : [MAX_REVISIONS_PER_MAP]))
-    .all<StoredRevisionSummary & { document: string }>();
+  `).bind(id, subject, subject, subject, subject, ...(revParam ? [Number(revParam), 1] : [MAX_REVISIONS_PER_MAP + 50]))
+    .all<StoredRevisionSummary & { isMilestone: number | boolean; document: string }>();
   if (!results.length) throw new HttpError(404, "导图或历史版本不可用。");
-  if (!revParam) return json(results);
-  const entry = results[0];
+  const normalized = results.map((row) => ({
+    ...row,
+    milestoneName: row.milestoneName ?? null,
+    isMilestone: Boolean(row.isMilestone),
+  }));
+  if (!revParam) return json(normalized);
+  const entry = normalized[0];
   const etag = `"rev-${id}-${entry.revision}"`;
   const headers = { ETag: etag, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" };
   if (request.headers.get("If-None-Match") === etag) {

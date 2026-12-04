@@ -101,16 +101,49 @@ export function documentFromSource(name: string, text: string, address: string, 
   return createDocument([createSheet(generateId("sheet"), title, root)]);
 }
 
-export function contentFromSource({ origin, name, address, passages }: PassageSource, locale: Locale) {
+export function contentFromSource(
+  { origin, name, address, passages }: PassageSource,
+  locale: Locale,
+  opts?: { includeProvenance?: boolean },
+) {
   const messages = getWebMessages(locale).source;
   if (!passages.length) throw new Error(messages.empty);
   const url = origin === "web" ? undefined : sourceAddress(address, locale);
   const href = url ? { kind: "url" as const, target: url } : undefined;
-  const children = passages.map((passage) => {
+  const webSafeUrl = origin === "web" && opts?.includeProvenance ? sourceAddress(address, locale) : undefined;
+  const children = passages.map((passage, idx) => {
     const lines = origin === "text" ? messages.lines(passage.firstLine, passage.lastLine) : undefined;
     const citation = origin === "web" ? "" : [name, lines, url].filter(Boolean).join(" · ");
     const text = citation ? `${citation}\n\n${passage.quote}` : passage.quote;
-    return createTopic(generateId("topic"), passage.title, { note: { format: "markdown", text }, ...(href ? { href } : {}) });
+    const provenance = opts?.includeProvenance
+      ? {
+          origin: "source" as const,
+          citations: [
+            {
+              id: `src-${idx + 1}`,
+              sourceName: name.slice(0, 200),
+              sourceKind: origin,
+              locator: passage.page
+                ? `p.${passage.page}`
+                : passage.paragraph
+                  ? `§${passage.paragraph}`
+                  : passage.firstLine === passage.lastLine
+                    ? `L${passage.firstLine}`
+                    : `L${passage.firstLine}-${passage.lastLine}`,
+              quote: passage.quote.slice(0, 2000),
+              ...((url ?? webSafeUrl) ? { url: url ?? webSafeUrl } : {}),
+              ...(passage.page ? { page: passage.page } : {}),
+              ...(passage.paragraph ? { paragraph: passage.paragraph } : {}),
+              ...(origin === "text" ? { firstLine: passage.firstLine, lastLine: passage.lastLine } : {}),
+            },
+          ],
+        }
+      : undefined;
+    return createTopic(generateId("topic"), passage.title, {
+      note: { format: "markdown", text },
+      ...(href ? { href } : {}),
+      ...(provenance ? { provenance } : {}),
+    });
   });
   return { children, ...(href ? { href } : {}) };
 }

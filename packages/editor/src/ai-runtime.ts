@@ -3,6 +3,7 @@ import type {
   AiExecutionOutcome,
   AiExecutionPlan,
   AiExecutionStep,
+  AiProposalItem,
   AiStreamMeta,
   AiTier,
   AiTransport,
@@ -17,6 +18,7 @@ export interface AiChatMessage {
   plan?: AiExecutionPlan;
   steps?: AiExecutionStep[];
   outcome?: AiExecutionOutcome;
+  proposals?: AiProposalItem[];
   mutation?: {
     summary: string;
     targetTopicId?: string;
@@ -54,6 +56,7 @@ export {
   type AiExecutionPlan,
   type AiExecutionStats,
   type AiExecutionStep,
+  type AiProposalItem,
   type AiSearchSource,
   type AiSearchSourceKind,
   type AiStreamMeta,

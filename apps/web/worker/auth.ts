@@ -3,7 +3,7 @@ import { LOGIN_ACTION, type AuthUser, type LoginChallenge, type Session } from "
 import { handleAi } from "./ai.js";
 import { handleAiChat } from "./ai-chat.js";
 import { handleCollab } from "./collab.js";
-import { handleDraft, handleRevisions } from "./drafts.js";
+import { handleDraft, handleMilestone, handleRestore, handleRevisions, handleTrash } from "./drafts.js";
 import { HttpError, json, readJson, requireOrigin, signingKey } from "./http.js";
 import { managePublicLink, readPublicMap } from "./public-links.js";
 import { handleNodeReviews } from "./reviews.js";
@@ -101,12 +101,17 @@ async function handle(request: Request, env: Env, metrics: RequestMetrics, ctx?:
   if (path === "/api/mindmaps" || path.startsWith("/api/mindmaps/")) {
     const session = await readCookie(request, env, sessionCookie);
     if (path === "/api/mindmaps") return handleDraft(request, env, session?.sub, undefined, metrics);
+    if (path === "/api/mindmaps/trash") return handleTrash(request, env, session?.sub);
     const rest = path.slice("/api/mindmaps/".length);
     const segments = rest.split("/");
     if (segments.length === 1) return handleDraft(request, env, session?.sub, segments[0], metrics);
+    if (segments[1] === "restore" && segments.length === 2) return handleRestore(request, env, session?.sub, segments[0]);
     if (segments[1] === "public-link" && segments.length === 2) return managePublicLink(request, env, session?.sub, segments[0]);
     if (segments[1] === "comments" && (segments.length === 2 || segments.length === 3)) {
       return handleNodeReviews(request, env, session?.sub, session?.email, segments[0], segments[2]);
+    }
+    if (segments[1] === "revisions" && segments.length === 4 && segments[3] === "milestone") {
+      return handleMilestone(request, env, session?.sub, segments[0], segments[2]);
     }
     if (segments[1] === "revisions" && (segments.length === 2 || segments.length === 3)) {
       return handleRevisions(request, env, session?.sub, segments[0], segments[2]);

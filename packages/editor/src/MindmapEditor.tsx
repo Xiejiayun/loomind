@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { StoreApi } from "zustand";
 import {
+  collectAllTopics,
   createMindmapStore,
   getPalette,
   getTemplate,
@@ -11,7 +12,13 @@ import {
   type MindmapStoreState,
   type PeerPresence,
   type SyncAdapter,
+  type TopicOrigin,
 } from "@loomind/core";
+import {
+  applyAiProposalItem,
+  applyAiProposalsBatch,
+  type AiProposalItem,
+} from "@loomind/ai";
 import { DomTextMeasurer } from "./canvas/DomMeasurer.js";
 import { createLayoutPreparer } from "./canvas/prepared-layout.js";
 import { computeCenterCameraForBox } from "./canvas/viewport-camera.js";
@@ -22,6 +29,7 @@ import { AiChatPanel, type QueuedAiRequest } from "./chrome/AiChatPanel.js";
 import { CanvasDock } from "./chrome/CanvasDock.js";
 import { CommandK } from "./chrome/CommandK.js";
 import { ContextMenu } from "./chrome/ContextMenu.js";
+import { EvidenceDrawer } from "./chrome/EvidenceDrawer.js";
 import { resolveEditorGlobalShortcut } from "./chrome/editor-shortcuts.js";
 import { ExportModal } from "./chrome/ExportModal.js";
 import { ImportModal } from "./chrome/ImportModal.js";
@@ -193,6 +201,55 @@ const MindmapEditorInner: React.FC<
   const [contextMenu, setContextMenu] = useState<{ topicId: string; x: number; y: number } | null>(
     null,
   );
+  const [pendingProposals, setPendingProposals] = useState<AiProposalItem[]>([]);
+  const [evidenceTopicId, setEvidenceTopicId] = useState<string | null>(null);
+  const adapter = useMindmapStore((s) => s.adapter);
+  const activeSheetTopics = useMemo(() => collectAllTopics(activeSheet), [activeSheet]);
+  const evidenceTopic = evidenceTopicId ? activeSheetTopics.get(evidenceTopicId) ?? null : null;
+
+  const handleAddProposals = useCallback((items: AiProposalItem[]) => {
+    setPendingProposals((prev) => [...prev.filter((p) => p.status === "pending"), ...items]);
+  }, []);
+
+  const handleAcceptProposal = useCallback((proposalId: string) => {
+    setPendingProposals((prev) => {
+      const target = prev.find((p) => p.id === proposalId && p.status === "pending");
+      if (!target) return prev;
+      applyAiProposalItem(adapter, target);
+      return prev.map((p) => (p.id === proposalId ? { ...p, status: "accepted" as const } : p));
+    });
+  }, [adapter]);
+
+  const handleRejectProposal = useCallback((proposalId: string) => {
+    setPendingProposals((prev) =>
+      prev.map((p) => (p.id === proposalId && p.status === "pending" ? { ...p, status: "rejected" as const } : p)),
+    );
+  }, []);
+
+  const handleAcceptAllProposals = useCallback(() => {
+    setPendingProposals((prev) => {
+      const pending = prev.filter((p) => p.status === "pending");
+      if (pending.length === 0) return prev;
+      applyAiProposalsBatch(adapter, pending);
+      return prev.map((p) => (p.status === "pending" ? { ...p, status: "accepted" as const } : p));
+    });
+  }, [adapter]);
+
+  const handleRejectAllProposals = useCallback(() => {
+    setPendingProposals((prev) =>
+      prev.map((p) => (p.status === "pending" ? { ...p, status: "rejected" as const } : p)),
+    );
+  }, []);
+
+  const handleMarkEvidenceOrigin = useCallback((topicId: string, origin: TopicOrigin) => {
+    const existing = activeSheetTopics.get(topicId)?.provenance;
+    dispatch({
+      type: "topic/setProvenance",
+      sheetId: activeSheet.id,
+      topicId,
+      provenance: { origin, ...(existing?.citations ? { citations: existing.citations } : {}) },
+    });
+  }, [activeSheet.id, activeSheetTopics, dispatch]);
 
   const searchMatches = useMemo(
     () => (findOpen && findQuery ? findTopicsInSheet(activeSheet, findQuery, { caseSensitive: findCaseSensitive }) : []),
@@ -356,6 +413,10 @@ const MindmapEditorInner: React.FC<
                 onFocusTopic={focusTopicOnCanvas}
                 onConsumeQueuedRequest={() => setQueuedAiRequest(undefined)}
                 onMessagesChange={onAiMessagesChange}
+                pendingProposals={pendingProposals}
+                onAddProposals={handleAddProposals}
+                onAcceptProposal={handleAcceptProposal}
+                onRejectProposal={handleRejectProposal}
                 onClose={() => setLeftPanel("none")}
               />
             ) : (
@@ -388,6 +449,13 @@ const MindmapEditorInner: React.FC<
                 remotePeers={remotePeers}
                 searchMatchedIds={searchMatchedIds}
                 activeSearchMatchId={activeSearchMatchId}
+                pendingProposals={pendingProposals}
+                onAcceptProposal={handleAcceptProposal}
+                onRejectProposal={handleRejectProposal}
+                onAcceptAllProposals={handleAcceptAllProposals}
+                onRejectAllProposals={handleRejectAllProposals}
+                onFocusTopic={focusTopicOnCanvas}
+                onOpenEvidence={(tid) => setEvidenceTopicId(tid)}
                 onOpenContextMenu={(topicId, pos) => setContextMenu({ topicId, ...pos })}
                 onOpenAi={() => openAiChat()}
               />
@@ -451,6 +519,13 @@ const MindmapEditorInner: React.FC<
         onOpenAi={readOnly ? undefined : (prompt) => openAiChat(prompt ? { type: "prompt", prompt } : undefined)}
       />
       <PitchOverlay appearance={chromeTheme} />
+      <EvidenceDrawer
+        topic={evidenceTopic}
+        isDark={isDark}
+        readOnly={readOnly}
+        onMarkOrigin={handleMarkEvidenceOrigin}
+        onClose={() => setEvidenceTopicId(null)}
+      />
       {lastRejection && (
         <div
           role="status"

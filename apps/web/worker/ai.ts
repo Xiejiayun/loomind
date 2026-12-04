@@ -25,6 +25,7 @@ const VALID_INTENTS = new Set<WorkerAiIntent>([
   "cluster",
   "elaborateNote",
   "restyle",
+  "critique",
   "chat",
 ]);
 
@@ -185,7 +186,33 @@ function parseStreamBody(obj: Record<string, unknown>): WorkerAiRequest {
         .filter((h) => h.content.length > 0)
     : undefined;
 
-  return { tier: "pro", intent, prompt, locale, targetTopicId, context, ...(history?.length ? { history } : {}) };
+  const sourcePassages = Array.isArray(obj.sourcePassages)
+    ? obj.sourcePassages
+        .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object" && !Array.isArray(item)))
+        .slice(0, 24)
+        .map((item, idx) => {
+          const sourceName = typeof item.sourceName === "string" ? item.sourceName.trim().slice(0, 120) : "";
+          const quote = typeof item.quote === "string" ? item.quote.trim().slice(0, 800) : "";
+          const sourceKind: "pdf" | "web" | "text" =
+            item.sourceKind === "pdf" ? "pdf" : item.sourceKind === "web" ? "web" : "text";
+          const locator = typeof item.locator === "string" ? item.locator.trim().slice(0, 80) : undefined;
+          const url = typeof item.url === "string" && /^https?:\/\//i.test(item.url.trim()) ? item.url.trim().slice(0, 512) : undefined;
+          const id = typeof item.id === "string" && item.id.trim() ? item.id.trim().slice(0, 64) : `src-${idx + 1}`;
+          return { id, sourceName, sourceKind, quote, ...(locator ? { locator } : {}), ...(url ? { url } : {}) };
+        })
+        .filter((item) => item.sourceName.length > 0 && item.quote.length > 0)
+    : undefined;
+
+  return {
+    tier: "pro",
+    intent,
+    prompt,
+    locale,
+    targetTopicId,
+    context,
+    ...(history?.length ? { history } : {}),
+    ...(sourcePassages?.length ? { sourcePassages } : {}),
+  };
 }
 
 export async function handleAi(

@@ -1104,6 +1104,41 @@ export function applyMindmapCommand(doc: MindmapDocument, cmd: MindmapCommand): 
         }
         break;
       }
+      case "topic/setProvenance": {
+        const loc = findTopicLocation(sheet, cmd.topicId);
+        if (loc) {
+          if (!cmd.provenance) {
+            delete loc.topic.provenance;
+          } else {
+            const sanitizedCitations = cmd.provenance.citations
+              ?.map((citation) => {
+                const safeUrl = citation.url ? sanitizeSafeHref(citation.url) : undefined;
+                return {
+                  ...citation,
+                  sourceName: citation.sourceName.trim().slice(0, 200),
+                  ...(citation.locator ? { locator: citation.locator.trim().slice(0, 120) } : {}),
+                  ...(citation.quote ? { quote: citation.quote.slice(0, 2000) } : {}),
+                  ...(safeUrl ? { url: safeUrl } : { url: undefined }),
+                };
+              })
+              .filter((citation) => citation.id.trim().length > 0 && citation.sourceName.length > 0)
+              .slice(0, 12)
+              .map((citation) => {
+                if (citation.url === undefined) {
+                  const { url: _unused, ...rest } = citation;
+                  return rest;
+                }
+                return citation;
+              });
+            loc.topic.provenance = {
+              origin: cmd.provenance.origin,
+              ...(sanitizedCitations && sanitizedCitations.length > 0 ? { citations: sanitizedCitations } : {}),
+            };
+          }
+          dirtyTopicIds.add(cmd.topicId);
+        }
+        break;
+      }
       case "boundary/upsert": {
         const idx = sheet.boundaries.findIndex((b) => b.id === cmd.boundary.id);
         const normalized = {

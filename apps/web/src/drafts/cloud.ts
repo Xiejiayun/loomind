@@ -96,8 +96,87 @@ export async function writeCloud(owner: string, id: string, revision: number, do
   return record.revision;
 }
 
-export async function deleteCloud(owner: string, id: string): Promise<void> {
-  await request(owner, id, { method: "DELETE" });
+export async function deleteCloud(owner: string, id: string, permanent = false): Promise<void> {
+  if (!MAP_ID.test(id)) throw new CloudError(400, getWebMessages().errors.invalidMapId);
+  const err = getWebMessages().errors;
+  const response = await fetch(`/api/mindmaps/${id}${permanent ? "" : "?trash=true"}`, {
+    method: "DELETE",
+    headers: { [OWNER_HEADER]: owner, "X-Loomind-Locale": getLocale() },
+    credentials: "same-origin",
+    cache: "no-store",
+    signal: AbortSignal.timeout(12_000),
+  }).catch(() => { throw new CloudError(0, err.cloudConnect); });
+  const data: unknown = await response.json().catch(() => { throw new CloudError(503, err.cloudUnavailable); });
+  const rec = asRecord(data);
+  if (!response.ok) throw new CloudError(response.status, typeof rec?.error === "string" ? rec.error : err.cloudSyncFailed);
+}
+
+export interface TrashedMapSummary {
+  id: string;
+  title: string;
+  revision: number;
+  updatedAt: string;
+  deletedAt: string;
+  workspaceId: string | null;
+}
+
+export async function listTrash(owner: string): Promise<TrashedMapSummary[]> {
+  const err = getWebMessages().errors;
+  const response = await fetch("/api/mindmaps/trash", {
+    headers: { [OWNER_HEADER]: owner, "X-Loomind-Locale": getLocale() },
+    credentials: "same-origin",
+    cache: "no-store",
+    signal: AbortSignal.timeout(12_000),
+  }).catch(() => { throw new CloudError(0, err.cloudConnect); });
+  const data: unknown = await response.json().catch(() => { throw new CloudError(503, err.cloudUnavailable); });
+  if (!response.ok) {
+    const rec = asRecord(data);
+    throw new CloudError(response.status, typeof rec?.error === "string" ? rec.error : err.cloudSyncFailed);
+  }
+  return Array.isArray(data) ? (data as TrashedMapSummary[]) : [];
+}
+
+export async function restoreCloud(
+  owner: string,
+  id: string,
+  asCopy = false,
+): Promise<{ restored: boolean; id: string; title?: string; workspaceId?: string | null; asCopy: boolean }> {
+  if (!MAP_ID.test(id)) throw new CloudError(400, getWebMessages().errors.invalidMapId);
+  const err = getWebMessages().errors;
+  const response = await fetch(`/api/mindmaps/${id}/restore`, {
+    method: "POST",
+    headers: { [OWNER_HEADER]: owner, "Content-Type": "application/json", "X-Loomind-Locale": getLocale() },
+    credentials: "same-origin",
+    cache: "no-store",
+    body: JSON.stringify({ asCopy }),
+    signal: AbortSignal.timeout(DOCUMENT_TIMEOUT_MS),
+  }).catch(() => { throw new CloudError(0, err.cloudConnect); });
+  const data: unknown = await response.json().catch(() => { throw new CloudError(503, err.cloudUnavailable); });
+  const rec = asRecord(data);
+  if (!response.ok) throw new CloudError(response.status, typeof rec?.error === "string" ? rec.error : err.cloudSyncFailed);
+  return data as { restored: boolean; id: string; title?: string; workspaceId?: string | null; asCopy: boolean };
+}
+
+export async function setRevisionMilestone(
+  owner: string,
+  id: string,
+  revision: number,
+  name: string,
+): Promise<{ revision: number; milestoneName: string | null; isMilestone: boolean }> {
+  if (!MAP_ID.test(id)) throw new CloudError(400, getWebMessages().errors.invalidMapId);
+  const err = getWebMessages().errors;
+  const response = await fetch(`/api/mindmaps/${id}/revisions/${revision}/milestone`, {
+    method: "POST",
+    headers: { [OWNER_HEADER]: owner, "Content-Type": "application/json", "X-Loomind-Locale": getLocale() },
+    credentials: "same-origin",
+    cache: "no-store",
+    body: JSON.stringify({ name }),
+    signal: AbortSignal.timeout(12_000),
+  }).catch(() => { throw new CloudError(0, err.cloudConnect); });
+  const data: unknown = await response.json().catch(() => { throw new CloudError(503, err.cloudUnavailable); });
+  const rec = asRecord(data);
+  if (!response.ok) throw new CloudError(response.status, typeof rec?.error === "string" ? rec.error : err.cloudSyncFailed);
+  return data as { revision: number; milestoneName: string | null; isMilestone: boolean };
 }
 
 export interface MindmapRevisionSummary {
@@ -105,6 +184,8 @@ export interface MindmapRevisionSummary {
   title: string;
   savedBy: string;
   createdAt: string;
+  milestoneName?: string | null;
+  isMilestone?: boolean;
 }
 
 export interface MindmapRevisionSnapshot extends MindmapRevisionSummary {
