@@ -1,4 +1,4 @@
-import { execSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -12,7 +12,23 @@ export function assertBuildOnlyPackHooks(manifest) {
   }
 }
 
-export function buildForCi() {
+function runPhase(label, command) {
+  return new Promise((resolvePhase, rejectPhase) => {
+    const started = performance.now();
+    const child = spawn(command, { cwd: root, shell: true, stdio: "inherit" });
+    child.on("error", rejectPhase);
+    child.on("close", (code) => {
+      if (code !== 0) {
+        rejectPhase(new Error(`[build:ci] ${label} failed with exit code ${code}`));
+        return;
+      }
+      console.log(`[build:ci] ${label}: ${((performance.now() - started) / 1000).toFixed(2)}s`);
+      resolvePhase();
+    });
+  });
+}
+
+export async function buildForCi() {
   for (const entry of readdirSync(join(root, "packages"), { withFileTypes: true })) {
     const manifest = join(root, "packages", entry.name, "package.json");
     if (entry.isDirectory() && existsSync(manifest)) {
@@ -20,20 +36,19 @@ export function buildForCi() {
     }
   }
 
-  // CI has already type-checked this checkout. Build and pack together so archives
-  // always use this run's outputs; never reuse archives from another job or SHA.
-  const phases = [
-    ["SDK build", 'pnpm -r --filter "./packages/*" build'],
-    ["Web assets", "pnpm --filter @mindmap/web run build:assets"],
-    ["Pack freshly built SDKs", 'pnpm -r --filter "./packages/*" --config.ignoreScripts=true pack --pack-destination dist/packages'],
-  ];
-  for (const [label, command] of phases) {
-    const started = performance.now();
-    execSync(command, { cwd: root, stdio: "inherit" });
-    console.log(`[build:ci] ${label}: ${((performance.now() - started) / 1000).toFixed(2)}s`);
-  }
+  // CI has already type-checked this checkout. Build SDKs and web assets concurrently
+  // (apps/web consumes workspace package sources directly), then immediately pack the
+  // freshly built SDK outputs so archives always come from this run.
+  const started = performance.now();
+  await Promise.all([
+    runPhase("SDK build", 'pnpm -r --filter "./packages/*" build').then(() =>
+      runPhase("Pack freshly built SDKs", 'pnpm -r --filter "./packages/*" --config.ignoreScripts=true pack --pack-destination dist/packages'),
+    ),
+    runPhase("Web assets", "pnpm --filter @mindmap/web run build:assets"),
+  ]);
+  console.log(`[build:ci] Total: ${((performance.now() - started) / 1000).toFixed(2)}s`);
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  buildForCi();
+  await buildForCi();
 }
