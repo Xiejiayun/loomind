@@ -4,7 +4,7 @@
 
 ## GitHub 仓库管理员一次性配置
 
-1. 在 **Settings → Environments** 创建 `production`，设置 required reviewers，并将 deployment branches 限制为 `main`。审批人应检查 E2E 记录和待部署的完整提交 SHA；不要开启绕过审批的发布路径。
+1. 在 **Settings → Environments** 创建 `production`，设置 required reviewers，并将 deployment branches 限制为 `main`。审批人应检查 CI 验证记录和待部署的完整提交 SHA；不要开启绕过审批的发布路径。
 2. 在 **Settings → Secrets and variables → Actions → Variables** 设置以下仓库变量。变量是目标标识，不是密钥：
 
    | 变量 | 值 |
@@ -16,7 +16,7 @@
 
 3. 在 **production 环境的 Secrets** 设置 `CLOUDFLARE_API_TOKEN`。令牌必须属于上表账号，并允许读取现有 Worker deployment 和 secret 名称、读取 D1 Time Travel、应用 D1 迁移，以及部署 Worker 和现有自定义域名。按 Cloudflare 最小权限原则配置；不要把令牌放入仓库变量、`wrangler.jsonc` 或命令参数。
 4. 为现有 Worker 配置 `GOOGLE_CLIENT_ID`、`TURNSTILE_SECRET`、`SESSION_SECRET`。仅启用真实 Pro 时另配 `PRO_LLM_BASE_URL`、`PRO_LLM_API_KEY` 和 `TAVILY_API_KEY`：Pro 先搜索再调用模型，Mock 不搜索。工作流只核对 secret 名称；若已配置 Pro 模型密钥，发布前也必须存在 Tavily 密钥。使用专用 Tavily 密钥并关闭按量付费。启用语音转写时另配服务端 secret `DEEPGRAM_API_KEY`，使用 Deepgram `/v2/listen` 的 `flux-general-multi`；未配置时仅语音转写不可用。通过受控发布流程配置该 secret，勿写入 `wrangler.jsonc`、`VITE_*` 或日志。Deepgram 使用量按其账号计费，应用的每日次数上限不等于账号账单上限。`AUTH_ORIGIN` 和 `TURNSTILE_SITE_KEY` 由受版本控制的 Wrangler 配置提供。
-5. 为 `main` 设置分支保护，要求 GitHub Actions 的 **CI / Verify** 检查成功，并禁止跳过必要审查。PR 和每次 `main` push 都会执行冻结安装、类型检查、测试和构建。
+5. 为 `main` 设置分支保护，要求 GitHub Actions 的 **CI / Verify** 检查成功，并禁止跳过必要审查。PR 和每次 `main` push 都会执行冻结安装、Lint、类型检查、单元测试、构建和 SDK 安装包验证。Web E2E 可通过 `pnpm test:mobile` 在本地运行。
 
 如果 GitHub 仓库计划不支持环境 required reviewers，先建立等效的人工作业审批控制再启用生产发布。仅创建一个名为 `production` 的环境不会自动产生审批门槛。
 
