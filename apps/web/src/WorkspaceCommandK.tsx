@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { GitBranch, Languages, Plus, Search, Sparkles, Users } from "lucide-react";
+import { FileSearch, GitBranch, Languages, Plus, Search, Sparkles, Users } from "lucide-react";
 import { getIntlLocale } from "@mindmap/core/i18n";
-import type { MindmapSummary } from "./drafts/shared.js";
+import { OWNER_HEADER, type MindmapSummary } from "./drafts/shared.js";
 import { useI18n } from "./i18n.js";
 import { navigate } from "./navigation.js";
 import { spacePath, type WorkspaceSummary } from "./workspace-groups.js";
@@ -13,8 +13,18 @@ import {
   type WorkspaceCommandItem,
 } from "./workspace-commandk.js";
 
-export function WorkspaceCommandK({ open, maps, workspaces, onClose, onToggleTheme, onToggleLocale, onQuickAiCreate }: {
+interface KnowledgeHit {
+  mapId: string;
+  mapTitle: string;
+  sheetId: string;
+  topicId: string;
+  title: string;
+  snippet: string;
+}
+
+export function WorkspaceCommandK({ open, owner, maps, workspaces, onClose, onToggleTheme, onToggleLocale, onQuickAiCreate }: {
   open: boolean;
+  owner?: string;
   maps: MindmapSummary[];
   workspaces: WorkspaceSummary[];
   onClose: () => void;
@@ -26,11 +36,37 @@ export function WorkspaceCommandK({ open, maps, workspaces, onClose, onToggleThe
   const intlLocale = getIntlLocale(locale);
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
+  const [knowledgeHits, setKnowledgeHits] = useState<KnowledgeHit[]>([]);
   const boxRef = useRef<HTMLDivElement>(null);
   const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const returnFocusRef = useRef<HTMLElement | null>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+
+  useEffect(() => {
+    const trimmed = query.trim();
+    if (!open || !owner || trimmed.length < 2) {
+      setKnowledgeHits([]);
+      return;
+    }
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      void fetch(`/api/knowledge/search?q=${encodeURIComponent(trimmed)}&limit=8`, {
+        credentials: "same-origin",
+        headers: { [OWNER_HEADER]: owner },
+        signal: controller.signal,
+      })
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data: { results?: KnowledgeHit[] } | null) => {
+          if (data && Array.isArray(data.results)) setKnowledgeHits(data.results);
+        })
+        .catch(() => {});
+    }, 180);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [open, owner, query]);
 
   const items = useMemo(
     () =>
@@ -186,6 +222,28 @@ export function WorkspaceCommandK({ open, maps, workspaces, onClose, onToggleThe
             </div>
           );
         })}
+        {knowledgeHits.length > 0 && (
+          <div>
+            <div className="lm-cmdk-group-title">
+              {locale === "zh" ? `跨图节点命中 (${knowledgeHits.length})` : `Knowledge Matches (${knowledgeHits.length})`}
+            </div>
+            {knowledgeHits.map((hit) => (
+              <button
+                key={`${hit.mapId}:${hit.sheetId}:${hit.topicId}`}
+                type="button"
+                className="lm-cmdk-item"
+                onClick={() => {
+                  onClose();
+                  navigate(`/app/mindmaps/${hit.mapId}?topic=${encodeURIComponent(hit.topicId)}`);
+                }}
+              >
+                <FileSearch size={13} />
+                <span>{hit.title}</span>
+                <small>{hit.mapTitle}</small>
+              </button>
+            ))}
+          </div>
+        )}
       </div>
     </div>
   </div>;

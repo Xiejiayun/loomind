@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { History, PanelLeft, Share2 } from "lucide-react";
+import { History, Link2, PanelLeft, Share2 } from "lucide-react";
 import {
   hex8ToCss,
   LocalImmerSyncAdapter,
@@ -47,13 +47,14 @@ function errorText(reason: unknown, fallback: string) {
   return reason instanceof Error ? reason.message : fallback;
 }
 
-export function EditorWorkspace({ map, owner, session, changeSession, theme, initialAiPrompt, onConsumeAiPrompt, onToggleSidebar, onRename, onRecoveredMap, onShare, listError }: {
+export function EditorWorkspace({ map, owner, session, changeSession, theme, initialAiPrompt, initialFocusTopicId, onConsumeAiPrompt, onToggleSidebar, onRename, onRecoveredMap, onShare, listError }: {
   map: MindmapSummary;
   owner: string;
   session: Session;
   changeSession: (session: Session) => void;
   theme: UiTheme;
   initialAiPrompt?: string;
+  initialFocusTopicId?: string;
   onConsumeAiPrompt?: () => void;
   onToggleSidebar: () => void;
   onRename: (id: string, title: string) => void;
@@ -71,6 +72,7 @@ export function EditorWorkspace({ map, owner, session, changeSession, theme, ini
     changeSession={changeSession}
     theme={theme}
     initialAiPrompt={initialAiPrompt}
+    initialFocusTopicId={initialFocusTopicId}
     onConsumeAiPrompt={onConsumeAiPrompt}
     onToggleSidebar={onToggleSidebar}
     onRename={onRename}
@@ -80,13 +82,14 @@ export function EditorWorkspace({ map, owner, session, changeSession, theme, ini
   />;
 }
 
-function EditableEditor({ map, owner, session, changeSession, theme, initialAiPrompt, onConsumeAiPrompt, onToggleSidebar, onRename, onRecoveredMap, onShare, listError }: {
+function EditableEditor({ map, owner, session, changeSession, theme, initialAiPrompt, initialFocusTopicId, onConsumeAiPrompt, onToggleSidebar, onRename, onRecoveredMap, onShare, listError }: {
   map: MindmapSummary;
   owner: string;
   session: Session;
   changeSession: (session: Session) => void;
   theme: UiTheme;
   initialAiPrompt?: string;
+  initialFocusTopicId?: string;
   onConsumeAiPrompt?: () => void;
   onToggleSidebar: () => void;
   onRename: (id: string, title: string) => void;
@@ -102,7 +105,20 @@ function EditableEditor({ map, owner, session, changeSession, theme, initialAiPr
   const [sync, setSync] = useState<SyncState>(() => ({ label: t.sync.connectingLabel, detail: t.sync.connectingDetail, status: "connecting" }));
   const [localError, setLocalError] = useState("");
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [backlinks, setBacklinks] = useState<Array<{ sourceMapId: string; sourceMapTitle: string; sourceTopicId: string; sourceTitle: string }>>([]);
+  const [backlinksOpen, setBacklinksOpen] = useState(false);
   const workspace = useRef<DraftWorkspace | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    void fetch(`/api/mindmaps/${map.id}/backlinks`, { credentials: "same-origin", cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { backlinks?: Array<{ sourceMapId: string; sourceMapTitle: string; sourceTopicId: string; sourceTitle: string }> } | null) => {
+        if (active && Array.isArray(data?.backlinks)) setBacklinks(data.backlinks);
+      })
+      .catch(() => {});
+    return () => { active = false; };
+  }, [map.id]);
   const liveRef = useRef<LiveDraft | null>(null);
   const promptOnce = useRef(initialAiPrompt);
   const chatPersistence = useMemo(
@@ -210,6 +226,8 @@ function EditableEditor({ map, owner, session, changeSession, theme, initialAiPr
       chromeTheme={theme}
       initialFormatPanelOpen={false}
       initialAiPrompt={promptOnce.current}
+      initialFocusTopicId={initialFocusTopicId}
+      onNavigateCrossMapHref={(targetMapId, targetTopicId) => navigate(`/app/mindmaps/${targetMapId}?topic=${encodeURIComponent(targetTopicId)}`)}
       aiSeedTitle={promptOnce.current ? aiSeedTitle(promptOnce.current) : undefined}
       aiRuntime={proAiRuntime}
       chatPersistence={chatPersistence}
@@ -219,6 +237,34 @@ function EditableEditor({ map, owner, session, changeSession, theme, initialAiPr
         </button>
         <span className="lm-editor-map-title" title={map.title}>{map.title}</span>
         <PeerPresenceStrip peers={remotePeers} label={t.editorWorkspace.onlinePeers} />
+        {backlinks.length > 0 && (
+          <div style={{ position: "relative" }}>
+            <button type="button" className="lm-editor-nav-btn" onClick={() => setBacklinksOpen((v) => !v)} title="Backlinks">
+              <Link2 size={13} /> <span>{backlinks.length}</span>
+            </button>
+            {backlinksOpen && (
+              <div
+                style={{ position: "absolute", right: 0, top: "100%", marginTop: 6, width: 260, zIndex: 60, borderRadius: 12, padding: 8, background: "var(--lm-bg-surface)", border: "1px solid var(--lm-border-strong)", boxShadow: "0 12px 32px rgba(0,0,0,0.22)" }}
+              >
+                <div style={{ fontSize: 11, fontWeight: 600, marginBottom: 6, opacity: 0.75 }}>Backlinks ({backlinks.length})</div>
+                {backlinks.map((item) => (
+                  <button
+                    key={`${item.sourceMapId}:${item.sourceTopicId}`}
+                    type="button"
+                    style={{ display: "block", width: "100%", textAlign: "left", padding: "6px 8px", borderRadius: 8, fontSize: 12 }}
+                    onClick={() => {
+                      setBacklinksOpen(false);
+                      navigate(`/app/mindmaps/${item.sourceMapId}?topic=${encodeURIComponent(item.sourceTopicId)}`);
+                    }}
+                  >
+                    <strong style={{ display: "block" }}>{item.sourceTitle}</strong>
+                    <small style={{ opacity: 0.7 }}>{item.sourceMapTitle}</small>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
         {session.user && <NodeReview key={`${owner}:${map.id}`} owner={owner} mapId={map.id}/>}
         <button type="button" className="lm-editor-nav-btn" onClick={() => setHistoryOpen(true)} title={t.editorWorkspace.historyBtn}>
           <History size={13}/> <span className="max-xl:sr-only">{t.editorWorkspace.historyBtn}</span>

@@ -73,6 +73,7 @@ interface HybridCanvasProps {
   onRejectAllProposals?: () => void;
   onFocusTopic?: (topicId: string) => void;
   onOpenEvidence?: (topicId: string) => void;
+  onNavigateCrossMapHref?: (mapId: string, topicId: string) => void;
   onOpenContextMenu?: (topicId: string, pos: { x: number; y: number }) => void;
   onOpenAi?: () => void;
 }
@@ -100,6 +101,7 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
   onRejectAllProposals,
   onFocusTopic,
   onOpenEvidence,
+  onNavigateCrossMapHref,
   onOpenContextMenu,
   onOpenAi,
 }) => {
@@ -1151,6 +1153,10 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
 
   const handleNavigateHref = useCallback(
     (href: NonNullable<MindmapTopic["href"]>) => {
+      if (href.kind === "mapTopic") {
+        onNavigateCrossMapHref?.(href.mapId, href.target);
+        return;
+      }
       if (href.kind === "sheet") {
         if (doc.sheets.some((s) => s.id === href.target)) {
           dispatch({ type: "sheet/switch", sheetId: href.target });
@@ -1187,7 +1193,7 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
         }
       }
     },
-    [doc.sheets, sheet, topicMap, layout.nodes, viewportSize, dispatch, selectTopics, applyTransformDom, setCamera],
+    [doc.sheets, sheet, topicMap, layout.nodes, viewportSize, dispatch, selectTopics, applyTransformDom, setCamera, onNavigateCrossMapHref],
   );
 
   const handleContextMenuTopic = useCallback(

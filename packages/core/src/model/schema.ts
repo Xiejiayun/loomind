@@ -150,28 +150,37 @@ export const MindmapTopicSchema: z.ZodType<MindmapTopic> = z.lazy(() =>
     callout: MindmapCalloutSchema.optional(),
     note: z.object({ format: z.literal("markdown"), text: z.string() }).optional(),
     href: z
-      .object({
-        kind: z.enum(["url", "topic", "sheet"]),
-        target: z.string(),
-        label: z.string().optional(),
-      })
-      .superRefine((val, ctx) => {
-        if (val.kind === "url") {
-          if (sanitizeSafeHref(val.target) === null) {
-            ctx.addIssue({
-              code: z.ZodIssueCode.custom,
-              path: ["target"],
-              message: "Topic URL must use http, https, or mailto",
-            });
-          }
-        } else if (!IdRegex.test(val.target)) {
-          ctx.addIssue({
-            code: z.ZodIssueCode.custom,
-            path: ["target"],
-            message: "Invalid internal link target ID",
-          });
-        }
-      })
+      .union([
+        z
+          .object({
+            kind: z.enum(["url", "topic", "sheet"]),
+            target: z.string(),
+            label: z.string().optional(),
+          })
+          .superRefine((val, ctx) => {
+            if (val.kind === "url") {
+              if (sanitizeSafeHref(val.target) === null) {
+                ctx.addIssue({
+                  code: z.ZodIssueCode.custom,
+                  path: ["target"],
+                  message: "Topic URL must use http, https, or mailto",
+                });
+              }
+            } else if (!IdRegex.test(val.target)) {
+              ctx.addIssue({
+                code: z.ZodIssueCode.custom,
+                path: ["target"],
+                message: "Invalid internal link target ID",
+              });
+            }
+          }),
+        z.object({
+          kind: z.literal("mapTopic"),
+          mapId: IdSchema,
+          target: IdSchema,
+          label: z.string().max(120).optional(),
+        }),
+      ])
       .optional(),
     equation: z.object({ latex: z.string() }).optional(),
     image: z
@@ -269,8 +278,9 @@ export const InlineAssetSchema = z.object({
   height: z.number().positive(),
   sha256: z.string(),
   dataBase64: z.string(),
+  externalUrl: z.string().max(512).refine((val) => val.startsWith("/api/mindmaps/") || sanitizeSafeHref(val) !== null, "Invalid external asset URL").optional(),
 }).superRefine((asset, ctx) => {
-  if (asset.mimeType !== "image/svg+xml") return;
+  if (asset.mimeType !== "image/svg+xml" || !asset.dataBase64) return;
   const decoded = decodeBase64Utf8(asset.dataBase64);
   if (decoded === null || !isSafeSvgContent(decoded)) {
     ctx.addIssue({

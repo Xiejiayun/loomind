@@ -132,7 +132,9 @@ export interface MindmapTopic {
   task?: { status: "todo" | "done" };
   callout?: MindmapCallout;
   note?: { format: "markdown"; text: string };
-  href?: { kind: "url" | "topic" | "sheet"; target: string; label?: string };
+  href?:
+    | { kind: "url" | "topic" | "sheet"; target: string; label?: string }
+    | { kind: "mapTopic"; mapId: string; target: string; label?: string };
   equation?: { latex: string };
   image?: { resourceId: string; width: number; height: number; pos: "top" | "left" | "right" };
   provenance?: TopicProvenance;
@@ -200,7 +202,8 @@ export interface InlineAsset {
   width: number;
   height: number;
   sha256: string;
-  dataBase64: string; // <= 3 MiB
+  dataBase64: string; // <= 3 MiB (empty when offloaded to externalUrl)
+  externalUrl?: string;
 }
 
 export interface MindmapDocument {
