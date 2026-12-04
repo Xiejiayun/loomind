@@ -1935,6 +1935,7 @@
 
 .lm-composer {
   position: relative;
+  z-index: 10;
   border: 1px solid var(--lm-border-strong);
   border-radius: 22px;
   background: var(--lm-bg-glass-strong);
@@ -2022,6 +2023,8 @@
   background: color-mix(in srgb, var(--lm-bg-app) 42%, transparent);
 }
 .lm-home-sparks {
+  position: relative;
+  z-index: 1;
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
@@ -2071,7 +2074,7 @@
 .lm-attachment-icon { display: inline-grid; place-items: center; flex: none; width: 28px; height: 28px; border: 0; border-radius: 7px; color: var(--lm-text-secondary); background: transparent; }
 .lm-attach-trigger { width: 34px; height: 34px; border: 1px solid var(--lm-border-subtle); border-radius: 50%; }
 .lm-attachment-icon:hover, .lm-attach-trigger[aria-expanded="true"] { color: var(--lm-text-primary); background: var(--lm-bg-elevated); }
-.lm-attach-options { position: absolute; z-index: 4; bottom: calc(100% + 6px); left: 0; width: min(244px, calc(100vw - 64px)); padding: 5px; border: 1px solid var(--lm-border-strong); border-radius: 10px; background: var(--lm-bg-surface); box-shadow: 0 8px 24px rgba(0,0,0,.24); }
+.lm-attach-options { position: absolute; z-index: 30; bottom: calc(100% + 6px); left: 0; width: min(244px, calc(100vw - 64px)); padding: 5px; border: 1px solid var(--lm-border-strong); border-radius: 14px; background: var(--lm-bg-glass-strong); backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px); box-shadow: var(--lm-shadow-lg); }
 .lm-attach-options button { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 36px; padding: 6px 9px; border: 0; border-radius: 6px; background: transparent; color: var(--lm-text-primary); text-align: start; font-size: 13px; }
 .lm-attach-options button:hover, .lm-attach-options button:focus-visible { background: var(--lm-bg-elevated); }
 .lm-attach-options svg, .lm-attachment-chip svg { flex: none; color: var(--lm-text-secondary); }
