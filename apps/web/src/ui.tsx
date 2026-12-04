@@ -16,24 +16,34 @@ export function LoomindMark({ size = 24 }: { size?: number }) {
       className="lm-brand-svg"
     >
       <rect
-        x="2.5"
-        y="2.5"
-        width="27"
-        height="27"
-        rx="6.5"
+        x="2"
+        y="2"
+        width="28"
+        height="28"
+        rx="8.5"
         fill="currentColor"
-        fillOpacity="0.04"
+        fillOpacity="0.06"
         stroke="currentColor"
-        strokeWidth="1.25"
-        strokeOpacity="0.42"
+        strokeWidth="1.2"
+        strokeOpacity="0.34"
+      />
+      <rect
+        x="3.5"
+        y="3.5"
+        width="25"
+        height="25"
+        rx="7"
+        stroke="currentColor"
+        strokeWidth="0.6"
+        strokeOpacity="0.14"
       />
       <text
         x="16"
-        y="21.4"
+        y="21.5"
         textAnchor="middle"
         fill="currentColor"
         fontFamily='"Instrument Serif", Georgia, "Times New Roman", serif'
-        fontSize="16"
+        fontSize="16.5"
         fontStyle="italic"
         letterSpacing="-0.5"
       >
