@@ -1,5 +1,5 @@
 export interface SourceReadProgress {
-  phase: "reading" | "text" | "pdf";
+  phase: "text";
   completed: number;
   total: number;
 }

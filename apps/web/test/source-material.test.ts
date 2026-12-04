@@ -15,14 +15,6 @@ describe("source-linked map creation", () => {
     expect(JSON.stringify(content)).not.toMatch(/正式公报|example\.test|正文第 2 段/);
     expect(passageLocation(passages[1], "en")).toBe("Paragraph 2");
   });
-  it("previews the PDF page without writing it into notes or stripping a user-supplied link", () => {
-    const passage = { title: "结论", quote: "结论：保持既定日期。", page: 5, firstLine: 1, lastLine: 1 };
-    const content = contentFromSource({ origin: "pdf", name: "会议原件.pdf", address: "https://example.test/a.pdf", passages: [passage] }, "zh");
-    expect(content.children[0].note?.text).toBe("会议原件.pdf · https://example.test/a.pdf\n\n结论：保持既定日期。");
-    expect(JSON.stringify(content)).not.toMatch(/第 5 页|"page"/);
-    expect(passageLocation(passage, "en")).toBe("Page 5");
-    expect(passageLocation({ ...passage, page: undefined }, "en")).toBe("Line 1");
-  });
   it("preserves source lines and citation text while shortening only the visible node title", () => {
     const long = "研究资料".repeat(30);
     const text = `\r\n- 上线日期\r\n  确认礼拜五。  \r\n\r\n1、${long}\r\n2.5 天用于复核。`;

@@ -1,6 +1,5 @@
 .wrangler/
 wrangler.pro-local.jsonc
-wrangler.voice-local.jsonc
 .dev.vars*
 !.dev.vars.example
 .env*

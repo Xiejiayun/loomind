@@ -11,8 +11,6 @@ interface EntitlementsData {
     activeTokenCount: number;
     aiUsedToday: number;
     aiDailyLimit: number;
-    mediaBytesUsed: number;
-    storageLimitBytes: number;
   };
   features: {
     watermarkFreeExports: boolean;
@@ -23,13 +21,6 @@ interface EntitlementsData {
     directorPitch: boolean;
     publicLinkControls: boolean;
   };
-}
-
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  if (bytes < 1024 ** 3) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-  return `${(bytes / 1024 ** 3).toFixed(2)} GB`;
 }
 
 export function PlanUsageDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
@@ -60,7 +51,6 @@ export function PlanUsageDialog({ open, onClose }: { open: boolean; onClose: () 
   }, [open]);
 
   const aiPct = data ? Math.min(100, Math.round((data.usage.aiUsedToday / Math.max(1, data.usage.aiDailyLimit)) * 100)) : 0;
-  const mediaPct = data ? Math.min(100, Math.round((data.usage.mediaBytesUsed / Math.max(1, data.usage.storageLimitBytes)) * 100)) : 0;
 
   return (
     <dialog ref={dialog} className="lm-modal" aria-labelledby="lm-plan-title" onClose={onClose} style={{ maxWidth: 620 }}>
@@ -95,24 +85,13 @@ export function PlanUsageDialog({ open, onClose }: { open: boolean; onClose: () 
                 <span style={{ fontSize: 11, opacity: 0.75 }}>{data.status}</span>
               </div>
 
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
-                <div style={{ padding: 12, borderRadius: 12, border: "1px solid var(--lm-border-subtle)", background: "var(--lm-bg-elevated)" }}>
-                  <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, marginBottom: 6 }}>
-                    <span><Gauge size={13} style={{ display: "inline", marginRight: 4 }} />{isZh ? "今日 AI 配额" : "Daily AI Quota"}</span>
-                    <strong>{data.usage.aiUsedToday} / {data.usage.aiDailyLimit}</strong>
-                  </div>
-                  <div style={{ height: 6, borderRadius: 99, background: "rgba(148,163,184,0.2)", overflow: "hidden" }}>
-                    <div style={{ width: `${aiPct}%`, height: "100%", background: "#10b981" }} />
-                  </div>
+              <div style={{ padding: 12, borderRadius: 12, border: "1px solid var(--lm-border-subtle)", background: "var(--lm-bg-elevated)" }}>
+                <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, marginBottom: 6 }}>
+                  <span><Gauge size={13} style={{ display: "inline", marginRight: 4 }} />{isZh ? "今日 AI 配额" : "Daily AI Quota"}</span>
+                  <strong>{data.usage.aiUsedToday} / {data.usage.aiDailyLimit}</strong>
                 </div>
-                <div style={{ padding: 12, borderRadius: 12, border: "1px solid var(--lm-border-subtle)", background: "var(--lm-bg-elevated)" }}>
-                  <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, marginBottom: 6 }}>
-                    <span>{isZh ? "外置媒体空间" : "Media Storage"}</span>
-                    <strong>{formatBytes(data.usage.mediaBytesUsed)} / {formatBytes(data.usage.storageLimitBytes)}</strong>
-                  </div>
-                  <div style={{ height: 6, borderRadius: 99, background: "rgba(148,163,184,0.2)", overflow: "hidden" }}>
-                    <div style={{ width: `${mediaPct}%`, height: "100%", background: "#6366f1" }} />
-                  </div>
+                <div style={{ height: 6, borderRadius: 99, background: "rgba(148,163,184,0.2)", overflow: "hidden" }}>
+                  <div style={{ width: `${aiPct}%`, height: "100%", background: "#10b981" }} />
                 </div>
               </div>
 

@@ -9,10 +9,8 @@ import { LoroSyncAdapter } from "@mindmap/core/loro";
 import worker from "../worker/auth.js";
 import { summarizePromptTopic } from "../worker/ai-providers.js";
 import { extractSheetsArrayJson } from "../worker/document-storage.js";
-import { encodeVoiceWav, VOICE_MAX_BYTES } from "../src/voice-audio.js";
 import { DRAFT_LIMIT, LIVE_HEADER, OWNER_HEADER, type LiveCheckpoint } from "../src/drafts/shared.js";
 import { captureMetrics } from "./fixtures/metrics.js";
-import { FluxSocketFixture, fluxUpgrade } from "./fixtures/deepgram.js";
 
 const origin = "https://loomind.test";
 const client = "unit-test.apps.googleusercontent.com";
@@ -21,12 +19,6 @@ const publicKey = { ...await exportJWK(tokenKey.publicKey), alg: "RS256", kid: "
 let platform: PlatformProxy<Env>;
 let env: Env;
 const used = new Set<string>();
-const deepgramSockets: FluxSocketFixture[] = [];
-const deepgramFetch = vi.fn(async (_url: string, _init?: RequestInit) => {
-  const socket = new FluxSocketFixture();
-  deepgramSockets.push(socket);
-  return fluxUpgrade(socket);
-});
 const tavilyResult = { title: "Fixture reference", url: "https://reference.test/page", content: "Evidence from the search fixture." };
 const tavilySearch = vi.fn(async (_init?: RequestInit) => Response.json({ results: [tavilyResult] }));
 const proModel = vi.fn(async (_url: string, _init?: RequestInit) => new Response([
@@ -157,6 +149,16 @@ beforeAll(async () => {
   for (const statement of plansMigration.split(";").map((part) => part.trim()).filter(Boolean)) {
     await platform.env.DB.prepare(statement).run();
   }
+  await platform.env.DB.prepare("INSERT INTO ai_usage_daily (bucket_key, day_utc, tier, request_count) VALUES ('voice:user:legacy', '2026-12-01', 'free', 3), ('voice:app', '2026-12-01', 'free', 3), ('sub:keep-me', '2026-12-01', 'pro', 2), ('search:tavily', '2026-12-01', 'pro', 4)").run();
+  const cleanupMediaVoiceMigration = await readFile(new URL("../migrations/0026_cleanup_media_and_voice.sql", import.meta.url), "utf8");
+  for (const statement of cleanupMediaVoiceMigration.split(";").map((part) => part.trim()).filter(Boolean)) {
+    await platform.env.DB.prepare(statement).run();
+  }
+  expect(await platform.env.DB.prepare("SELECT COUNT(*) AS count FROM ai_usage_daily WHERE bucket_key LIKE 'voice:%'").first<number>("count")).toBe(0);
+  expect(await platform.env.DB.prepare("SELECT request_count FROM ai_usage_daily WHERE bucket_key = 'sub:keep-me' AND day_utc = '2026-12-01'").first<number>("request_count")).toBe(2);
+  expect(await platform.env.DB.prepare("SELECT request_count FROM ai_usage_daily WHERE bucket_key = 'search:tavily' AND day_utc = '2026-12-01'").first<number>("request_count")).toBe(4);
+  await platform.env.DB.prepare("DELETE FROM ai_usage_daily").run();
+  expect(await platform.env.DB.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'mindmap_media_%'").all()).toMatchObject({ results: [] });
   expect(await platform.env.DB.prepare("SELECT space_order FROM workspace_sidebar_orders WHERE subject = ?").bind("legacy").first("space_order")).toBe(legacyOrder);
   expect(await platform.env.DB.prepare("SELECT revision, document, workspace_id AS workspaceId FROM mindmaps WHERE owner = ?")
     .bind("legacy").first()).toEqual({ revision: 3, document: JSON.stringify(legacyDocument), workspaceId: null });
@@ -176,87 +178,12 @@ beforeAll(async () => {
     const host = new URL(input instanceof Request ? input.url : url).hostname;
     if (url === "https://api.tavily.com/search") return tavilySearch(init);
     if (host === "pro-llm.test") return proModel(url, init);
-    if (host === "api.deepgram.com") return deepgramFetch(url, init);
     if (host === "127.0.0.1" || host === "localhost" || host === "[::1]") return realFetch(input, init);
     throw new Error("Unexpected outbound request during isolated test");
   });
 }, 30_000);
 
 afterAll(async () => { vi.unstubAllGlobals(); await platform?.dispose(); });
-
-describe("voice transcription (real sessions and D1, fixture Deepgram Flux)", () => {
-  beforeEach(async () => {
-    await env.DB.prepare("DELETE FROM ai_usage_daily WHERE bucket_key GLOB 'voice:*'").run();
-    deepgramFetch.mockClear();
-    deepgramSockets.length = 0;
-  });
-  const audio = encodeVoiceWav(new Float32Array([0, 0.5, -0.5]));
-  function transcribe(cookie: string, body = audio, headers: Record<string, string> = {}) {
-    return worker.fetch(new Request(`${origin}/api/ai/transcribe`, {
-      method: "POST", headers: { Cookie: cookie, Origin: origin, "Content-Type": "audio/wav", ...headers }, body,
-    }), { ...env, DEEPGRAM_API_KEY: "test-only-deepgram-key" });
-  }
-
-  it("checks session, origin, type, real byte limit and PCM duration before opening Deepgram", async () => {
-    const cookie = await login("voice-validation");
-    expect((await request("ai/transcribe", "GET", cookie)).headers.get("Allow")).toBe("POST");
-    expect((await transcribe("")).status).toBe(401);
-    expect((await transcribe(cookie, audio, { Origin: "https://other.test" })).status).toBe(403);
-    expect((await transcribe(cookie, audio, { "Content-Type": "audio/mpeg" })).status).toBe(415);
-    expect((await transcribe(cookie, new Uint8Array())).status).toBe(400);
-    const wrongRate = audio.slice(); new DataView(wrongRate.buffer).setUint32(24, 8000, true);
-    expect((await transcribe(cookie, wrongRate)).status).toBe(400);
-    expect((await transcribe(cookie, audio.subarray(0, -2))).status).toBe(400);
-    expect((await transcribe(cookie, new Uint8Array(VOICE_MAX_BYTES + 1))).status).toBe(413);
-    expect((await transcribe(cookie, new Uint8Array(VOICE_MAX_BYTES + 1), { "Content-Length": "8" })).status).toBe(413);
-    expect((await transcribe(cookie, audio, { "Content-Length": String(VOICE_MAX_BYTES + 1) })).status).toBe(413);
-    expect(deepgramFetch).not.toHaveBeenCalled();
-    expect((await request("ai/transcribe", "POST", cookie)).status).toBe(503);
-    expect(await env.DB.prepare("SELECT request_count FROM ai_usage_daily WHERE bucket_key = 'voice:app'").first()).toBeNull();
-  });
-
-  it("sends raw PCM with server-only credentials and returns the flushed, editable text", async () => {
-    const cookie = await login("voice-result");
-    const response = await transcribe(cookie);
-    expect(response.status).toBe(200);
-    expect(response.headers.get("Cache-Control")).toBe("no-store");
-    expect(await response.json()).toEqual({ text: "Plan a reading schedule." });
-    const [url, init] = deepgramFetch.mock.calls[0];
-    expect(new URL(url).origin + new URL(url).pathname).toBe("https://api.deepgram.com/v2/listen");
-    expect(Object.fromEntries(new URL(url).searchParams)).toEqual({
-      model: "flux-general-multi", eot_threshold: "0.7", eot_timeout_ms: "5000", encoding: "linear16", sample_rate: "16000",
-    });
-    expect(new Headers(init?.headers).get("Authorization")).toBe("Token test-only-deepgram-key");
-    expect(new Headers(init?.headers).get("Upgrade")).toBe("websocket");
-    expect(deepgramSockets[0].sent.map(packet => packet.data)).toEqual([audio.subarray(44), JSON.stringify({ type: "CloseStream" })]);
-    deepgramFetch.mockImplementationOnce(async () => {
-      const socket = new FluxSocketFixture(); socket.transcript = " "; return fluxUpgrade(socket);
-    }).mockRejectedValueOnce(new Error("private upstream details"));
-    expect((await transcribe(cookie)).status).toBe(422);
-    const failure = await transcribe(cookie);
-    expect(failure.status).toBe(503); expect(await failure.json()).toEqual({ error: "unavailable" });
-    expect(deepgramFetch).toHaveBeenCalledTimes(3);
-    // Failed (503) and empty-speech (422) transcriptions refund both user and app daily voice quota.
-    const day = new Date().toISOString().slice(0, 10);
-    expect(await env.DB.prepare("SELECT request_count FROM ai_usage_daily WHERE bucket_key = 'voice:user:voice-result' AND day_utc = ?").bind(day).first<number>("request_count")).toBe(1);
-    expect(await env.DB.prepare("SELECT request_count FROM ai_usage_daily WHERE bucket_key = 'voice:app' AND day_utc = ?").bind(day).first<number>("request_count")).toBe(1);
-  });
-
-  it("atomically caps concurrent attempts per user and across users without spending map quota", async () => {
-    const cookie = await login("voice-capped");
-    const attempts = await Promise.all(Array.from({ length: 6 }, () => transcribe(cookie)));
-    expect(attempts.map(response => response.status).sort()).toEqual([200, 200, 200, 200, 200, 429]);
-    expect(deepgramFetch).toHaveBeenCalledTimes(5);
-    const day = new Date().toISOString().slice(0, 10);
-    await env.DB.prepare("UPDATE ai_usage_daily SET request_count = 29 WHERE bucket_key = 'voice:app' AND day_utc = ?").bind(day).run();
-    const cookies = await Promise.all([login("voice-last-a"), login("voice-last-b")]);
-    const last = await Promise.all(cookies.map(value => transcribe(value)));
-    expect(last.map(response => response.status).sort()).toEqual([200, 429]);
-    expect(deepgramFetch).toHaveBeenCalledTimes(6);
-    expect(await env.DB.prepare("SELECT SUM(request_count) FROM ai_usage_daily WHERE bucket_key LIKE 'voice:user:voice-last-%' AND day_utc = ?").bind(day).first("SUM(request_count)")).toBe(1);
-    expect(await env.DB.prepare("SELECT request_count FROM ai_usage_daily WHERE bucket_key = 'sub:voice-capped' AND day_utc = ?").bind(day).first()).toBeNull();
-  });
-});
 
 describe("Worker login (fixture Google JWKS and mock Siteverify)", () => {
   it("issues a signed, private session and clears both cookies at logout", async () => {
@@ -1771,10 +1698,10 @@ describe("Member management, access revocation, and workspace lifecycle (D1)", (
     expect(badSpace.status).toBe(400);
     expect(await badSpace.json()).toEqual({ error: "Workspace name must be between 1 and 80 characters." });
 
-    // Machine-readable error codes on webpage/voice endpoints remain untouched.
-    const voiceUnauth = await request("ai/transcribe", "POST", "", undefined, enHeader);
-    expect(voiceUnauth.status).toBe(401);
-    expect(await voiceUnauth.json()).toEqual({ error: "signin" });
+    // Machine-readable error codes on webpage endpoint remain untouched.
+    const webpageUnauth = await request("sources/webpage", "GET", "", undefined, enHeader);
+    expect(webpageUnauth.status).toBe(401);
+    expect(await webpageUnauth.json()).toEqual({ error: "signin" });
   });
 
   it("supports direct account invitations by email with inbox accept, decline, revoke, and anti-enumeration", async () => {
@@ -2042,7 +1969,7 @@ describe("Phase 1 Worker API: soft-delete Trash, Named Milestones & Red Team AI"
   });
 });
 
-describe("Phase 2 Worker API: Personal API Tokens, MCP v1 Agent API, FTS5 Knowledge Graph & External Media", () => {
+describe("Phase 2 Worker API: Personal API Tokens, MCP v1 Agent API & FTS5 Knowledge Graph", () => {
   it("issues SHA-256 hashed API tokens, powers /api/v1 agent workflows, and enforces scope & revocation", async () => {
     const owner = "mcp-owner";
     const cookie = await login(owner);
@@ -2131,50 +2058,12 @@ describe("Phase 2 Worker API: Personal API Tokens, MCP v1 Agent API, FTS5 Knowle
     expect(backlinks.backlinks[0].sourceMapId).toBe(sourceId);
   });
 
-  it("stores and deduplicates external content-addressed media assets with member and public-link authorization", async () => {
-    const owner = "media-owner";
-    const intruder = "media-intruder";
-    const ownerCookie = await login(owner);
-    const intruderCookie = await login(intruder);
-
+  it("returns 404 for removed voice transcription and external media endpoints", async () => {
+    const owner = "removed-routes-owner";
+    const cookie = await login(owner);
     const mapId = crypto.randomUUID();
-    const doc = getTemplate("blank-organic").create();
-    expect((await request(`mindmaps/${mapId}`, "PUT", ownerCookie, doc, { [OWNER_HEADER]: owner, "If-Match": '"0"' })).status).toBe(200);
-
-    // 1x1 transparent PNG base64
-    const pngB64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
-    const upload1 = await request(`mindmaps/${mapId}/media`, "POST", ownerCookie, {
-      mimeType: "image/png",
-      width: 1,
-      height: 1,
-      dataBase64: pngB64,
-    }, { [OWNER_HEADER]: owner });
-    expect(upload1.status).toBe(201);
-    const meta1 = await upload1.json() as { sha256: string; url: string; deduplicated: boolean };
-    expect(meta1.deduplicated).toBe(false);
-
-    // Uploading identical bytes deduplicates cleanly
-    const upload2 = await request(`mindmaps/${mapId}/media`, "POST", ownerCookie, {
-      mimeType: "image/png",
-      width: 1,
-      height: 1,
-      dataBase64: pngB64,
-    }, { [OWNER_HEADER]: owner });
-    expect(upload2.status).toBe(200);
-    expect((await upload2.json() as { deduplicated: boolean }).deduplicated).toBe(true);
-
-    // Owner downloads binary media cleanly; intruder gets 404
-    const dlOwner = await request(`mindmaps/${mapId}/media/${meta1.sha256}`, "GET", ownerCookie);
-    expect(dlOwner.status).toBe(200);
-    expect(dlOwner.headers.get("Content-Type")).toBe("image/png");
-    expect((await dlOwner.arrayBuffer()).byteLength).toBeGreaterThan(20);
-
-    expect((await request(`mindmaps/${mapId}/media/${meta1.sha256}`, "GET", intruderCookie)).status).toBe(404);
-
-    // Public link token grants read access to the map's media
-    const linkRes = await request(`mindmaps/${mapId}/public-link`, "PUT", ownerCookie);
-    const { token } = await linkRes.json() as { token: string };
-    expect((await request(`mindmaps/${mapId}/media/${meta1.sha256}`, "GET", "", undefined, { Authorization: `Bearer ${token}` })).status).toBe(200);
+    expect((await request("ai/transcribe", "POST", cookie)).status).toBe(404);
+    expect((await request(`mindmaps/${mapId}/media`, "POST", cookie, {})).status).toBe(404);
   });
 });
 

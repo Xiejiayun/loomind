@@ -8,14 +8,12 @@ import { handleCollab } from "./collab.js";
 import { handleDraft, handleMilestone, handleRestore, handleRevisions, handleTrash } from "./drafts.js";
 import { HttpError, json, readJson, requireOrigin, signingKey } from "./http.js";
 import { handleBacklinks, handleKnowledgeSearch } from "./knowledge.js";
-import { handleMedia } from "./media.js";
 import { handleAccountEntitlements } from "./plans.js";
 import { managePublicLink, readPublicMap } from "./public-links.js";
 import { handleNodeReviews } from "./reviews.js";
 import { handleInboxInvite, handleInvite, handleShare } from "./sharing.js";
 import { handleWorkspace } from "./workspaces.js";
 import { handleWebpage } from "./webpage.js";
-import { handleVoice } from "./voice.js";
 import { RequestMetrics } from "./metrics.js";
 import { localizeErrorResponse, localizeWorkerError, resolveRequestLocale } from "./error-i18n.js";
 
@@ -126,9 +124,6 @@ async function handle(request: Request, env: Env, metrics: RequestMetrics, ctx?:
     if (segments.length === 1) return handleDraft(request, env, session?.sub, segments[0], metrics);
     if (segments[1] === "restore" && segments.length === 2) return handleRestore(request, env, session?.sub, segments[0]);
     if (segments[1] === "backlinks" && segments.length === 2) return handleBacklinks(request, env, session?.sub, segments[0]);
-    if (segments[1] === "media" && (segments.length === 2 || segments.length === 3)) {
-      return handleMedia(request, env, session?.sub, segments[0], segments[2]);
-    }
     if (segments[1] === "public-link" && segments.length === 2) return managePublicLink(request, env, session?.sub, segments[0]);
     if (segments[1] === "comments" && (segments.length === 2 || segments.length === 3)) {
       return handleNodeReviews(request, env, session?.sub, session?.email, segments[0], segments[2]);
@@ -162,10 +157,6 @@ async function handle(request: Request, env: Env, metrics: RequestMetrics, ctx?:
   if (path.startsWith("/api/invites/")) {
     const session = request.method === "GET" ? null : await readCookie(request, env, sessionCookie);
     return handleInvite(request, env, session?.sub, typeof session?.email === "string" ? session.email : undefined, path);
-  }
-  if (path === "/api/ai/transcribe") {
-    const session = await readCookie(request, env, sessionCookie);
-    return handleVoice(request, env, session?.sub, ctx);
   }
   if (path === "/api/ai/config" || path === "/api/ai/stream") {
     const session = await readCookie(request, env, sessionCookie);

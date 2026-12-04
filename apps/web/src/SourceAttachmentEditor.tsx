@@ -25,7 +25,7 @@ export function PassagePreview({ passages }: { passages: CitedPassage[] }) {
   useEffect(() => { setPage(0); }, [passages]);
   return <div aria-label={t.source.preview}>
     <div className="lm-attachment-quotes" key={currentPage}>
-    {passages.slice(start, start + pageSize).map((passage) => <PassagePreviewItem key={`${passage.page ?? 0}:${passage.paragraph ?? passage.firstLine}`}
+    {passages.slice(start, start + pageSize).map((passage) => <PassagePreviewItem key={`${passage.paragraph ?? passage.firstLine}`}
       passage={passage} location={passageLocation(passage, locale)}/>)}
     </div>
     {lastPage > 0 && <nav className="lm-passage-pages" aria-label={t.source.previewPages}>

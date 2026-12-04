@@ -5,13 +5,13 @@ import { reportSourceProgress, yieldSourceRead, type SourceReadOptions } from ".
 const marker = /^\s*(?:#{1,6}\s+|[-*+•]\s+|\d+[.)]\s+|\d+、\s*)/u;
 
 export interface SourcePassage { title: string; quote: string; firstLine: number; lastLine: number }
-export type CitedPassage = SourcePassage & { page?: number; paragraph?: number };
-export interface PassageSource { origin: "text" | "pdf" | "web"; name: string; address: string; passages: CitedPassage[] }
+export type CitedPassage = SourcePassage & { paragraph?: number };
+export interface PassageSource { origin: "text" | "web"; name: string; address: string; passages: CitedPassage[] }
 
 export function passageLocation(passage: CitedPassage, locale: Locale) {
   const messages = getWebMessages(locale).source;
   if (passage.paragraph) return messages.paragraph(passage.paragraph);
-  return passage.page ? messages.page(passage.page) : messages.lines(passage.firstLine, passage.lastLine);
+  return messages.lines(passage.firstLine, passage.lastLine);
 }
 
 function passageTitle(text: string) {
@@ -123,16 +123,13 @@ export function contentFromSource(
               id: `src-${idx + 1}`,
               sourceName: name.slice(0, 200),
               sourceKind: origin,
-              locator: passage.page
-                ? `p.${passage.page}`
-                : passage.paragraph
-                  ? `§${passage.paragraph}`
-                  : passage.firstLine === passage.lastLine
-                    ? `L${passage.firstLine}`
-                    : `L${passage.firstLine}-${passage.lastLine}`,
+              locator: passage.paragraph
+                ? `§${passage.paragraph}`
+                : passage.firstLine === passage.lastLine
+                  ? `L${passage.firstLine}`
+                  : `L${passage.firstLine}-${passage.lastLine}`,
               quote: passage.quote.slice(0, 2000),
               ...((url ?? webSafeUrl) ? { url: url ?? webSafeUrl } : {}),
-              ...(passage.page ? { page: passage.page } : {}),
               ...(passage.paragraph ? { paragraph: passage.paragraph } : {}),
               ...(origin === "text" ? { firstLine: passage.firstLine, lastLine: passage.lastLine } : {}),
             },
