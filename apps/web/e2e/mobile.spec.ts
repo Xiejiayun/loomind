@@ -102,6 +102,53 @@ test("workspace names toggle inside the phone drawer and selecting a map closes 
   await expect(opener).toBeVisible();
 });
 
+test("version history keeps preview actions and the first revision's focus ring inside their panels", async ({ page }) => {
+  const phone = page.viewportSize()!;
+  const desktop = { width: 1440, height: 900 };
+  await page.setViewportSize(desktop);
+  await useLocalFixtures(page, true);
+  const id = crypto.randomUUID();
+  const title = "Version history layout";
+  const document = documentFromTopic(title);
+  const latest = { title, revision: 2, savedBy: "mobile-test", createdAt: "2026-01-01T00:00:00Z" };
+  const api = `**/api/mindmaps/${id}`;
+  await page.route("**/api/mindmaps", (route) => route.fulfill({ json: [{ id, title, access: "owner", workspaceId: null, updatedAt: latest.createdAt }] }));
+  await page.route(api, (route) => route.fulfill({ json: { revision: latest.revision, document } }));
+  await page.route(`${api}/revisions`, (route) => route.fulfill({ json: [latest, { ...latest, revision: 1 }] }));
+  await page.route(`${api}/revisions/2`, (route) => route.fulfill({ json: { ...latest, document } }));
+  await page.goto(`/app/mindmaps/${id}`);
+  await page.getByRole("button", { name: "History", exact: true }).click();
+  const history = page.getByRole("dialog", { name: "Version History" });
+  const preview = history.locator(".lm-history-preview");
+  const actions = preview.getByRole("button");
+  await expect(actions).toHaveCount(4);
+  for (const viewport of [desktop, phone]) {
+    await page.setViewportSize(viewport);
+    const card = (await preview.boundingBox())!;
+    const dialog = (await history.boundingBox())!;
+    expect(card.x).toBeGreaterThanOrEqual(dialog.x);
+    expect(card.x + card.width).toBeLessThanOrEqual(dialog.x + dialog.width);
+    for (const action of await actions.all()) {
+      const bounds = (await action.boundingBox())!;
+      expect(bounds.x).toBeGreaterThanOrEqual(card.x);
+      expect(bounds.x + bounds.width).toBeLessThanOrEqual(card.x + card.width);
+    }
+
+    await history.getByRole("button", { name: "Close" }).press("Tab");
+    const first = history.getByRole("option").first();
+    await expect(first).toBeFocused();
+    const clearance = await first.evaluate((option) => {
+      const list = option.closest('[role="listbox"]')!;
+      const clip = list.getBoundingClientRect();
+      const box = option.getBoundingClientRect();
+      const style = getComputedStyle(option);
+      const ring = parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset);
+      return Math.min(box.top - clip.top, box.left - clip.left, clip.left + list.clientWidth - box.right) - ring;
+    });
+    expect(clearance).toBeGreaterThanOrEqual(0);
+  }
+});
+
 test("shared viewers can navigate without editing controls covering the map", async ({ page }) => {
   await useLocalFixtures(page, true);
   const id = "b20d682c-988a-48e2-8278-01796ed4faab";

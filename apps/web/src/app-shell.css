@@ -3642,7 +3642,8 @@
   gap: 6px;
   max-height: 340px;
   overflow-y: auto;
-  padding-right: 4px;
+  padding: 4px;
+  scroll-padding: 4px;
 }
 .lm-history-item {
   display: flex;
@@ -3726,6 +3727,7 @@
 }
 .lm-history-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
   gap: 8px;
@@ -3743,7 +3745,7 @@
 }
 @media (max-width: 620px) {
   .lm-history-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
