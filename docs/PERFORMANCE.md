@@ -1,6 +1,6 @@
 # Editor performance measurements
 
-Run `pnpm benchmark:editor` from the repository root after a frozen dependency install. The dedicated Vitest configuration includes only `benchmarks/editor.perf.ts`, so old validation copies in `.tmp` are never benchmarked. Ordinary correctness tests do not run this benchmark.
+Run `pnpm benchmark:editor` from the repository root after a frozen dependency install. The dedicated Vitest configuration includes only `scripts/editor.perf.ts`, so old validation copies in `.tmp` are never benchmarked. Ordinary correctness tests do not run this benchmark.
 
 The output is one `editor_performance` JSON record with Node version, operating system, CPU, source SHA, dirty-working-tree flag, five warmups and 21 timed samples per stage. Each stage reports p50 and p95 in milliseconds. Keep the complete record with its commit when comparing changes; use the same machine and Node version, close unrelated builds and browser tests, and run several times. There is no narrow wall-clock CI threshold.
 
