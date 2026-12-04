@@ -18,7 +18,7 @@ export const PALETTES: Record<PaletteId, PaletteSpec> = {
   },
   "xmind-rainbow": {
     id: "xmind-rainbow",
-    name: "XMind 彩虹",
+    name: "彩虹",
     isDark: false,
     canvasBg: "#F8FAFCFF",
     rootFill: "#0F172AFF",
