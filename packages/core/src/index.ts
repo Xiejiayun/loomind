@@ -5,6 +5,7 @@ export * from "./model/document.js";
 export * from "./model/schema.js";
 export * from "./model/invariants.js";
 export * from "./model/svg-safety.js";
+export * from "./model/diff.js";
 
 export * from "./store/commands.js";
 export * from "./store/reducer.js";
@@ -25,6 +26,7 @@ export * from "./layout/engine.js";
 export * from "./layout/structures/flextree-util.js";
 
 export * from "./io/svg-serializer.js";
+export * from "./io/fidelity.js";
 export * from "./io/backup.js";
 export * from "./io/xmind.js";
 export * from "./io/markdown.js";

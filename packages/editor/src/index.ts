@@ -10,6 +10,7 @@ export {
   type AiExecutionPlan,
   type AiExecutionStats,
   type AiExecutionStep,
+  type AiProposalItem,
   type AiSearchSource,
   type AiSearchSourceKind,
   type AiStreamMeta,

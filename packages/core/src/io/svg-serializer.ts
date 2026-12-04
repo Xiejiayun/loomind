@@ -12,6 +12,27 @@ import { collectAllTopics } from "../model/invariants.js";
 import { getThemePalette } from "../theme/palettes.js";
 import { hex8ToCss } from "../theme/tokens.js";
 
+function formatLatexForVector(latex: string): string {
+  const replacements: Array<[RegExp, string]> = [
+    [/\\alpha(?![A-Za-z])/g, "α"], [/\\beta(?![A-Za-z])/g, "β"], [/\\gamma(?![A-Za-z])/g, "γ"], [/\\delta(?![A-Za-z])/g, "δ"],
+    [/\\Delta(?![A-Za-z])/g, "Δ"], [/\\theta(?![A-Za-z])/g, "θ"], [/\\lambda(?![A-Za-z])/g, "λ"], [/\\mu(?![A-Za-z])/g, "μ"],
+    [/\\pi(?![A-Za-z])/g, "π"], [/\\sigma(?![A-Za-z])/g, "σ"], [/\\Sigma(?![A-Za-z])/g, "Σ"], [/\\omega(?![A-Za-z])/g, "ω"],
+    [/\\Omega(?![A-Za-z])/g, "Ω"], [/\\infty(?![A-Za-z])/g, "∞"], [/\\sum(?![A-Za-z])/g, "∑"], [/\\prod(?![A-Za-z])/g, "∏"],
+    [/\\int(?![A-Za-z])/g, "∫"], [/\\sqrt(?![A-Za-z])/g, "√"], [/\\pm(?![A-Za-z])/g, "±"], [/\\times(?![A-Za-z])/g, "×"],
+    [/\\cdot(?![A-Za-z])/g, "·"], [/\\div(?![A-Za-z])/g, "÷"], [/\\leq?(?![A-Za-z])/g, "≤"], [/\\geq?(?![A-Za-z])/g, "≥"],
+    [/\\neq?(?![A-Za-z])/g, "≠"], [/\\approx(?![A-Za-z])/g, "≈"], [/\\(?:rightarrow|to)(?![A-Za-z])/g, "→"],
+    [/\\leftarrow(?![A-Za-z])/g, "←"], [/\\Rightarrow(?![A-Za-z])/g, "⇒"], [/\\in(?![A-Za-z])/g, "∈"], [/\\forall(?![A-Za-z])/g, "∀"],
+    [/\\exists(?![A-Za-z])/g, "∃"], [/\\partial(?![A-Za-z])/g, "∂"],
+  ];
+  let out = latex.trim();
+  // Convert simple \frac{a}{b} into (a)/(b) for crisp readable vector typography
+  out = out.replace(/\\frac\{([^{}]+)\}\{([^{}]+)\}/g, "($1)/($2)");
+  for (const [pattern, sym] of replacements) {
+    out = out.replace(pattern, sym);
+  }
+  return out;
+}
+
 function escapeXml(s: string): string {
   return s
     .replace(/&/g, "&amp;")
@@ -293,7 +314,15 @@ export function serializeToSvg(doc: MindmapDocument, opts?: {
       if (currentRow.length > 0) labelRows.push(currentRow);
     }
     const labelsHeight = labelRows.length > 0 ? labelRows.length * 16 + (labelRows.length - 1) * 4 + 4 : 0;
-    const equationHeight = hasEquation ? 18 : 0;
+    const equationLines = hasEquation && topic.equation
+      ? measurer.measurePlainText(formatLatexForVector(topic.equation.latex), {
+          fontSize: 10.5,
+          fontWeight: 500,
+          fontFamily: "serif",
+          maxWidth: Math.max(80, b.width - node.paddingX - 12),
+        }).lines
+      : [];
+    const equationHeight = equationLines.length > 0 ? equationLines.length * 15 + 8 : 0;
     const rowHeight = Math.max(title.height, image && image.pos !== "top" ? image.height : 0, hasTaskIcon ? 16 : 0);
     const totalInnerHeight = rowHeight + topHeight + (subtitle ? subtitle.height + 4 : 0) + labelsHeight + equationHeight;
     const top = b.y + Math.max(node.paddingY / 2, (b.height - totalInnerHeight) / 2);
@@ -338,9 +367,23 @@ export function serializeToSvg(doc: MindmapDocument, opts?: {
         `font-family="sans-serif" fill="${textCss}" fill-opacity="0.75"`));
       cursorY += subtitle.height + 4;
     }
-    if (hasEquation && topic.equation) {
-      const eqText = topic.equation.latex.slice(0, 80);
-      lines.push(`<text x="${rowX}" y="${cursorY + 13}" font-family="monospace" font-size="10" fill="${textCss}" fill-opacity="0.85">${escapeXml(eqText)}</text>`);
+    if (equationLines.length > 0) {
+      const pillW = Math.max(60, b.width - node.paddingX);
+      const pillH = equationLines.length * 15 + 4;
+      const pillX = b.x + (b.width - pillW) / 2;
+      const pillY = cursorY + 3;
+      lines.push(`<rect x="${pillX}" y="${pillY}" width="${pillW}" height="${pillH}" rx="5" fill="${textCss}" fill-opacity="0.08" stroke="${textCss}" stroke-opacity="0.18" stroke-width="0.8" />`);
+      if (equationLines.length === 1) {
+        lines.push(
+          `<text x="${pillX + 6}" y="${pillY + 13}" font-family="serif" font-style="italic" font-size="10.5" fill="${textCss}" fill-opacity="0.92">${escapeXml(equationLines[0])}</text>`,
+        );
+      } else {
+        lines.push(
+          `<text x="${pillX + 6}" y="${pillY + 13}" font-family="serif" font-style="italic" font-size="10.5" fill="${textCss}" fill-opacity="0.92">` +
+          equationLines.map((eqLine, idx) => `<tspan x="${pillX + 6}" dy="${idx ? 15 : 0}">${escapeXml(eqLine)}</tspan>`).join("") +
+          `</text>`,
+        );
+      }
       cursorY += equationHeight;
     }
     if (labelRows.length > 0) {

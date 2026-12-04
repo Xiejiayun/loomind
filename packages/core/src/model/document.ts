@@ -90,6 +90,26 @@ export interface MindmapCallout {
   style?: TopicStyleOverride;
 }
 
+export type TopicOrigin = "source" | "ai" | "human";
+
+export interface TopicCitation {
+  id: string;
+  sourceName: string;
+  sourceKind: "pdf" | "web" | "text" | "search";
+  locator?: string;
+  quote?: string;
+  url?: string;
+  page?: number;
+  paragraph?: number;
+  firstLine?: number;
+  lastLine?: number;
+}
+
+export interface TopicProvenance {
+  origin: TopicOrigin;
+  citations?: TopicCitation[];
+}
+
 export interface MindmapTopic {
   id: string; // ^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$
   title: RichTextDoc;
@@ -115,6 +135,7 @@ export interface MindmapTopic {
   href?: { kind: "url" | "topic" | "sheet"; target: string; label?: string };
   equation?: { latex: string };
   image?: { resourceId: string; width: number; height: number; pos: "top" | "left" | "right" };
+  provenance?: TopicProvenance;
 
   children: MindmapTopic[];
 }

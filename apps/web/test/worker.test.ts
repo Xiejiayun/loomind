@@ -129,6 +129,10 @@ beforeAll(async () => {
   for (const statement of indexesMigration.split(";").map((part) => part.trim()).filter(Boolean)) {
     await platform.env.DB.prepare(statement).run();
   }
+  const trashMilestonesMigration = await readFile(new URL("../migrations/0019_trash_and_milestones.sql", import.meta.url), "utf8");
+  for (const statement of trashMilestonesMigration.split(";").map((part) => part.trim()).filter(Boolean)) {
+    await platform.env.DB.prepare(statement).run();
+  }
   expect(await platform.env.DB.prepare("SELECT space_order FROM workspace_sidebar_orders WHERE subject = ?").bind("legacy").first("space_order")).toBe(legacyOrder);
   expect(await platform.env.DB.prepare("SELECT revision, document, workspace_id AS workspaceId FROM mindmaps WHERE owner = ?")
     .bind("legacy").first()).toEqual({ revision: 3, document: JSON.stringify(legacyDocument), workspaceId: null });
@@ -1901,4 +1905,115 @@ it("records map-save outcomes and existing byte counts without document or accou
     expect(next.status).toBe(200);
     expect(await next.json()).toMatchObject({ revision: 2 });
   } finally { env.METRICS = previous; sampling.mockRestore(); }
+});
+
+describe("Phase 1 Worker API: soft-delete Trash, Named Milestones & Red Team AI", () => {
+  it("soft-deletes to Trash, revokes public visibility while trashed, blocks non-owner restore, and supports restore & restore-as-copy", async () => {
+    const owner = "trash-owner";
+    const other = "trash-intruder";
+    const ownerCookie = await login(owner);
+    const otherCookie = await login(other);
+    const id = crypto.randomUUID();
+    const doc = getTemplate("blank-organic").create();
+    doc.sheets[0].rootTopic.title = createRichText("Recoverable Strategy");
+
+    const saved = await request(`mindmaps/${id}`, "PUT", ownerCookie, doc, { [OWNER_HEADER]: owner, "If-Match": '"0"' });
+    expect(saved.status).toBe(200);
+    expect(Number(saved.headers.get("X-Loomind-Document-Bytes"))).toBeGreaterThan(0);
+    expect(Number(saved.headers.get("X-Loomind-Document-Limit"))).toBe(DRAFT_LIMIT);
+
+    // Enable public link before trashing
+    const linkRes = await request(`mindmaps/${id}/public-link`, "PUT", ownerCookie);
+    expect(linkRes.status).toBe(200);
+    const { token } = await linkRes.json() as { token: string };
+    expect((await request(`public-maps/${id}`, "GET", "", undefined, { Authorization: `Bearer ${token}` })).status).toBe(200);
+
+    // Soft-delete into Trash
+    const trashed = await request(`mindmaps/${id}?trash=true`, "DELETE", ownerCookie, undefined, { [OWNER_HEADER]: owner });
+    expect(trashed.status).toBe(200);
+    expect(await trashed.json()).toEqual({ deleted: true, trashed: true });
+
+    // Invisible in active list, direct read, and public read
+    const activeList = await (await request("mindmaps", "GET", ownerCookie, undefined, { [OWNER_HEADER]: owner })).json() as Array<{ id: string }>;
+    expect(activeList.some((m) => m.id === id)).toBe(false);
+    expect(await (await request(`mindmaps/${id}`, "GET", ownerCookie, undefined, { [OWNER_HEADER]: owner })).json()).toEqual({ revision: 0, document: null });
+    expect((await request(`public-maps/${id}`, "GET", "", undefined, { Authorization: `Bearer ${token}` })).status).toBe(404);
+
+    // Listed in owner's Trash
+    const trashList = await (await request("mindmaps/trash", "GET", ownerCookie, undefined, { [OWNER_HEADER]: owner })).json() as Array<{ id: string }>;
+    expect(trashList.some((m) => m.id === id)).toBe(true);
+
+    // Another user cannot restore owner's trashed map
+    expect((await request(`mindmaps/${id}/restore`, "POST", otherCookie, { asCopy: false }, { [OWNER_HEADER]: other })).status).toBe(404);
+
+    // Restore as copy creates a brand-new map
+    const copyRes = await request(`mindmaps/${id}/restore`, "POST", ownerCookie, { asCopy: true }, { [OWNER_HEADER]: owner });
+    expect(copyRes.status).toBe(201);
+    const copyData = await copyRes.json() as { restored: boolean; id: string; asCopy: boolean };
+    expect(copyData.restored).toBe(true);
+    expect(copyData.asCopy).toBe(true);
+    expect(copyData.id).not.toBe(id);
+
+    // Restore original in place makes it visible again
+    const restoreRes = await request(`mindmaps/${id}/restore`, "POST", ownerCookie, { asCopy: false }, { [OWNER_HEADER]: owner });
+    expect(restoreRes.status).toBe(200);
+    expect(await restoreRes.json()).toEqual({ restored: true, id, asCopy: false });
+    const restoredRead = await (await request(`mindmaps/${id}`, "GET", ownerCookie, undefined, { [OWNER_HEADER]: owner })).json() as { revision: number };
+    expect(restoredRead.revision).toBe(1);
+  });
+
+  it("preserves Named Milestones even after more than 20 automatic revisions", async () => {
+    const owner = "milestone-owner";
+    const cookie = await login(owner);
+    const id = crypto.randomUUID();
+    const doc = getTemplate("blank-organic").create();
+
+    for (let rev = 0; rev < 22; rev += 1) {
+      doc.sheets[0].rootTopic.title = createRichText(`Milestone Draft v${rev + 1}`);
+      const res = await request(`mindmaps/${id}`, "PUT", cookie, doc, {
+        [OWNER_HEADER]: owner,
+        "If-Match": `"${rev}"`,
+      });
+      expect(res.status).toBe(200);
+      if (rev === 0) {
+        const ms = await request(`mindmaps/${id}/revisions/1/milestone`, "POST", cookie, { name: "Kickoff Baseline" }, { [OWNER_HEADER]: owner });
+        expect(ms.status).toBe(200);
+        expect(await ms.json()).toEqual({ revision: 1, milestoneName: "Kickoff Baseline", isMilestone: true });
+      }
+    }
+
+    const listRes = await request(`mindmaps/${id}/revisions`, "GET", cookie, undefined, { [OWNER_HEADER]: owner });
+    expect(listRes.status).toBe(200);
+    const list = await listRes.json() as Array<{ revision: number; milestoneName?: string | null; isMilestone?: boolean }>;
+    const v1 = list.find((r) => r.revision === 1);
+    expect(v1).toBeDefined();
+    expect(v1?.isMilestone).toBe(true);
+    expect(v1?.milestoneName).toBe("Kickoff Baseline");
+  });
+
+  it("supports Red Team critique intent and grounded sourcePassages in AI stream", async () => {
+    const owner = "critique-owner";
+    const cookie = await login(owner);
+    const prevAllowMock = env.AI_ALLOW_MOCK;
+    env.AI_ALLOW_MOCK = "true";
+    try {
+      const res = await request("ai/stream", "POST", cookie, {
+        tier: "pro",
+        intent: "critique",
+        prompt: "Audit assumptions",
+        locale: "en",
+        targetTopicId: "root",
+        context: { outline: { id: "root", title: "Launch Strategy" } },
+        sourcePassages: [
+          { id: "src-1", sourceName: "Report.pdf", sourceKind: "pdf", locator: "p.4", quote: "Target latency < 50ms." },
+        ],
+      });
+      expect(res.status).toBe(200);
+      const body = await res.text();
+      expect(body).toContain("[Red Team]");
+      expect(body).toContain("Completed Red Team audit");
+    } finally {
+      env.AI_ALLOW_MOCK = prevAllowMock;
+    }
+  });
 });

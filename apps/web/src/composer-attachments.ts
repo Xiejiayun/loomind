@@ -65,7 +65,12 @@ export async function readAttachment(file: File, locale: Locale, options: Source
     asset: { resourceId, mimeType: result.mimeType, width: result.assetWidth, height: result.assetHeight, dataBase64: result.dataBase64, sha256: result.sha256 } };
 }
 
-export function withAttachments(document: MindmapDocument, attachments: ComposerAttachment[], locale: Locale): MindmapDocument {
+export function withAttachments(
+  document: MindmapDocument,
+  attachments: ComposerAttachment[],
+  locale: Locale,
+  opts?: { includeProvenance?: boolean },
+): MindmapDocument {
   const assets = { ...document.assets };
   const sheets = document.sheets.map((sheet) => {
     if (sheet.id !== document.activeSheetId) return sheet;
@@ -75,7 +80,7 @@ export function withAttachments(document: MindmapDocument, attachments: Composer
         assets[item.asset.resourceId] = item.asset;
         root.children.push(createTopic(generateId("topic"), item.name, { image: item.image }));
       } else {
-        const content = contentFromSource(item, locale);
+        const content = contentFromSource(item, locale, opts);
         if (attachments.length === 1) {
           for (const child of content.children) root.children.push(child);
           if (content.href) root.href = content.href;

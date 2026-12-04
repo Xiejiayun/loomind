@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState } from "react";
-import { Download, History, RotateCcw, X } from "lucide-react";
-import { collectAllTopics, getIntlLocale, type MindmapDocument } from "@mindmap/core";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Bookmark, Download, GitCompare, History, RotateCcw, X } from "lucide-react";
+import { collectAllTopics, diffMindmapDocuments, getIntlLocale, type MindmapDocument } from "@mindmap/core";
 import {
   listRevisions,
   readRevision,
+  setRevisionMilestone,
   type MindmapRevisionSnapshot,
   type MindmapRevisionSummary,
 } from "./drafts/cloud.js";
@@ -20,6 +21,7 @@ export function VersionHistoryDialog({
   owner,
   mapId,
   mapTitle,
+  currentDoc,
   theme,
   readOnly = false,
   onRestore,
@@ -29,6 +31,7 @@ export function VersionHistoryDialog({
   owner: string;
   mapId: string;
   mapTitle: string;
+  currentDoc?: MindmapDocument;
   theme: UiTheme;
   readOnly?: boolean;
   onRestore?: (doc: MindmapDocument) => void;
@@ -41,6 +44,8 @@ export function VersionHistoryDialog({
   const [snapshot, setSnapshot] = useState<MindmapRevisionSnapshot | null>(null);
   const [loadingList, setLoadingList] = useState(false);
   const [loadingSnap, setLoadingSnap] = useState(false);
+  const [showDiff, setShowDiff] = useState(false);
+  const [savingMilestone, setSavingMilestone] = useState(false);
   const [error, setError] = useState("");
 
   useEffect(() => {
@@ -109,6 +114,35 @@ export function VersionHistoryDialog({
     dialog.current?.close();
   };
 
+  const handleToggleMilestone = async () => {
+    if (!snapshot || readOnly || savingMilestone) return;
+    const current = revisions.find((r) => r.revision === snapshot.revision);
+    const existing = current?.milestoneName ?? "";
+    const entered = window.prompt(t.historyDialog.milestonePrompt, existing);
+    if (entered === null) return;
+    setSavingMilestone(true);
+    setError("");
+    try {
+      const updated = await setRevisionMilestone(owner, mapId, snapshot.revision, entered.trim());
+      setRevisions((prev) =>
+        prev.map((item) =>
+          item.revision === updated.revision
+            ? { ...item, milestoneName: updated.milestoneName, isMilestone: updated.isMilestone }
+            : item,
+        ),
+      );
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : t.historyDialog.milestoneError);
+    } finally {
+      setSavingMilestone(false);
+    }
+  };
+
+  const diffSummary = useMemo(
+    () => (showDiff && snapshot && currentDoc ? diffMindmapDocuments(snapshot.document, currentDoc) : null),
+    [showDiff, snapshot, currentDoc],
+  );
+
   const fmtTime = (iso: string) => {
     try {
       return new Date(iso).toLocaleString(getIntlLocale(locale), {
@@ -162,6 +196,11 @@ export function VersionHistoryDialog({
                   >
                     <div className="lm-history-item-top">
                       <strong>v{item.revision}</strong>
+                      {item.isMilestone && (
+                        <span className="lm-history-current" style={{ background: "rgba(245, 158, 11, 0.16)", color: "#b45309" }}>
+                          ★ {item.milestoneName || t.historyDialog.milestoneBadge}
+                        </span>
+                      )}
                       {idx === 0 && <span className="lm-history-current">{t.historyDialog.latestBadge}</span>}
                     </div>
                     <span className="lm-history-item-title">{item.title}</span>
@@ -193,12 +232,61 @@ export function VersionHistoryDialog({
                     <button type="button" className="lm-secondary-button" onClick={handleDownload}>
                       <Download size={14} /> {t.historyDialog.downloadBtn}
                     </button>
+                    {currentDoc && (
+                      <button type="button" className="lm-secondary-button" onClick={() => setShowDiff((v) => !v)}>
+                        <GitCompare size={14} /> {showDiff ? t.historyDialog.hideDiffBtn : t.historyDialog.compareBtn}
+                      </button>
+                    )}
+                    {!readOnly && (
+                      <button
+                        type="button"
+                        className="lm-secondary-button"
+                        disabled={savingMilestone}
+                        onClick={() => void handleToggleMilestone()}
+                      >
+                        <Bookmark size={14} /> {t.historyDialog.milestoneBtn}
+                      </button>
+                    )}
                     {!readOnly && onRestore && (
                       <button type="button" className="lm-primary-button" onClick={handleRestore}>
                         <RotateCcw size={14} /> {t.historyDialog.restoreBtn}
                       </button>
                     )}
                   </div>
+                  {diffSummary && (
+                    <div
+                      className="mt-3 rounded-xl border border-[var(--lm-border-subtle)] bg-[var(--lm-bg-elevated)] p-3 text-xs"
+                      data-history-diff="true"
+                    >
+                      <div className="mb-1.5 flex flex-wrap items-center gap-2 font-semibold">
+                        <span>{t.historyDialog.diffHeading(snapshot.revision)}</span>
+                        <span className="text-emerald-600 dark:text-emerald-400">+{diffSummary.added.length}</span>
+                        <span className="text-amber-600 dark:text-amber-400">~{diffSummary.modified.length}</span>
+                        <span className="text-rose-600 dark:text-rose-400">-{diffSummary.removed.length}</span>
+                      </div>
+                      {diffSummary.added.length === 0 && diffSummary.modified.length === 0 && diffSummary.removed.length === 0 ? (
+                        <p className="lm-muted">{t.historyDialog.diffNoChanges}</p>
+                      ) : (
+                        <ul className="max-h-36 space-y-1 overflow-y-auto">
+                          {diffSummary.added.slice(0, 8).map((entry) => (
+                            <li key={`a-${entry.topicId}`} className="truncate text-emerald-700 dark:text-emerald-300">
+                              + {entry.title}
+                            </li>
+                          ))}
+                          {diffSummary.modified.slice(0, 8).map((entry) => (
+                            <li key={`m-${entry.topicId}`} className="truncate text-amber-700 dark:text-amber-300">
+                              ~ {entry.title} ({entry.changedFields?.join(", ")})
+                            </li>
+                          ))}
+                          {diffSummary.removed.slice(0, 8).map((entry) => (
+                            <li key={`r-${entry.topicId}`} className="truncate text-rose-700 dark:text-rose-300">
+                              - {entry.title}
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+                  )}
                 </>
               ) : (
                 <div className="lm-history-preview-empty">

@@ -35,7 +35,9 @@ import { positionDrop, resolveDropTarget, type DropTargetResolution } from "./dr
 import { processImageFileForTopic } from "./image-utils.js";
 import { NodeLayer } from "./NodeLayer.js";
 import { applyRelationshipControlPreview, type RelationshipControlPreview } from "./relationship-preview.js";
+import { SpatialDiffBar, SpatialDiffLayer } from "./SpatialDiffLayer.js";
 import { SvgLayer } from "./SvgLayer.js";
+import type { AiProposalItem } from "@loomind/ai";
 import { preloadTopicEditor } from "./TopicCard.js";
 import {
   applyWheelGesture,
@@ -64,6 +66,13 @@ interface HybridCanvasProps {
   remotePeers?: PeerPresence[];
   searchMatchedIds?: ReadonlySet<string>;
   activeSearchMatchId?: string | null;
+  pendingProposals?: AiProposalItem[];
+  onAcceptProposal?: (proposalId: string) => void;
+  onRejectProposal?: (proposalId: string) => void;
+  onAcceptAllProposals?: () => void;
+  onRejectAllProposals?: () => void;
+  onFocusTopic?: (topicId: string) => void;
+  onOpenEvidence?: (topicId: string) => void;
   onOpenContextMenu?: (topicId: string, pos: { x: number; y: number }) => void;
   onOpenAi?: () => void;
 }
@@ -84,6 +93,13 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
   remotePeers,
   searchMatchedIds,
   activeSearchMatchId,
+  pendingProposals,
+  onAcceptProposal,
+  onRejectProposal,
+  onAcceptAllProposals,
+  onRejectAllProposals,
+  onFocusTopic,
+  onOpenEvidence,
   onOpenContextMenu,
   onOpenAi,
 }) => {
@@ -1274,11 +1290,23 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
           onToggleCollapse={handleToggleCollapse}
           onToggleTask={handleToggleTask}
           onNavigateHref={handleNavigateHref}
+          onOpenEvidence={onOpenEvidence}
           onUpdateCallout={handleUpdateCallout}
           onStartDrag={handleStartDragTopic}
           onStartResizeWidth={handleStartResizeWidth}
           onContextMenu={handleContextMenuTopic}
         />
+
+        {/* Spatial Diff Ghost Proposal Layer */}
+        {!readOnly && pendingProposals && pendingProposals.length > 0 && onAcceptProposal && onRejectProposal && (
+          <SpatialDiffLayer
+            layout={renderLayout}
+            proposals={pendingProposals}
+            isDark={palette.isDark}
+            onAccept={onAcceptProposal}
+            onReject={onRejectProposal}
+          />
+        )}
 
         {/* Drop Target Ghost Indicator */}
         {dropTargetBox && dragState && (
@@ -1336,6 +1364,17 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
             width: Math.abs(marquee.curX - marquee.startX),
             height: Math.abs(marquee.curY - marquee.startY),
           }}
+        />
+      )}
+
+      {/* Spatial Diff Floating Review Bar */}
+      {!readOnly && pendingProposals && pendingProposals.length > 0 && onAcceptAllProposals && onRejectAllProposals && (
+        <SpatialDiffBar
+          proposals={pendingProposals}
+          isDark={palette.isDark}
+          onFocusTopic={(tid) => onFocusTopic?.(tid)}
+          onAcceptAll={onAcceptAllProposals}
+          onRejectAll={onRejectAllProposals}
         />
       )}
 

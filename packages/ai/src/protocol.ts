@@ -2,6 +2,8 @@ import { z } from "zod";
 import {
   findTopicLocation,
   richTextToPlainText,
+  TopicCitationSchema,
+  TopicOriginSchema,
   type Locale,
   type MindmapDocument,
   type MindmapLayoutResult,
@@ -10,6 +12,7 @@ import {
   type MindmapTopic,
   type PaletteId,
   type SkeletonId,
+  type TopicOrigin,
 } from "@loomind/core";
 import type { AiMindmapStream, AiTopicNode, DeepPartial } from "./schema.js";
 
@@ -23,6 +26,7 @@ export type AiIntent =
   | "cluster"
   | "elaborateNote"
   | "restyle"
+  | "critique"
   | "chat";
 
 export type AiErrorCode =
@@ -69,6 +73,8 @@ export interface CompactTopicNode {
   labels?: string[];
   task?: "todo" | "done";
   note?: string;
+  origin?: TopicOrigin;
+  citationsCount?: number;
   truncatedChildren?: number;
   children?: CompactTopicNode[];
 }
@@ -141,6 +147,15 @@ export interface AiChatHistoryTurn {
   topicIds?: string[];
 }
 
+export interface AiSourcePassageInput {
+  id: string;
+  sourceName: string;
+  sourceKind: "pdf" | "web" | "text";
+  locator?: string;
+  quote: string;
+  url?: string;
+}
+
 export interface AiStreamRequest {
   tier: AiTier;
   intent: AiIntent;
@@ -149,6 +164,7 @@ export interface AiStreamRequest {
   targetTopicId?: string;
   context?: AiContextSnapshot;
   history?: AiChatHistoryTurn[];
+  sourcePassages?: AiSourcePassageInput[];
 }
 
 const VALID_STRUCTURES = new Set<MindmapStructure>([
@@ -227,10 +243,18 @@ export const AiSafeCommandSchema = z.discriminatedUnion("kind", [
           subtitle: z.string().max(120).optional(),
           labels: z.array(z.string().min(1).max(18)).max(3).optional(),
           task: z.enum(["todo", "done"]).optional(),
+          origin: TopicOriginSchema.optional(),
+          citations: z.array(TopicCitationSchema).max(6).optional(),
         }),
       )
       .min(1)
       .max(10),
+  }),
+  z.object({
+    kind: z.literal("setProvenance"),
+    targetTopicId: z.string().min(1).max(120),
+    origin: TopicOriginSchema,
+    citations: z.array(TopicCitationSchema).max(12).optional(),
   }),
   z.object({
     kind: z.literal("setSummary"),
@@ -380,6 +404,13 @@ export function serializeAiContext(
     if (topic.task?.status) {
       node.task = topic.task.status;
       budget -= 16;
+    }
+    if (topic.provenance) {
+      node.origin = topic.provenance.origin;
+      if (topic.provenance.citations?.length) {
+        node.citationsCount = topic.provenance.citations.length;
+      }
+      budget -= 24;
     }
     if (topic.note?.text && (inFocusBranch || topic.id === activeTopicId) && budget > 240) {
       const snippet = topic.note.text.trim().slice(0, 280);
