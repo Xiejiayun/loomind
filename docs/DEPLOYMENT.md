@@ -15,7 +15,7 @@
    | `LOOMIND_PRODUCTION_URL` | `https://loomind.jeremyxie.com` |
 
 3. 在 **production 环境的 Secrets** 设置 `CLOUDFLARE_API_TOKEN`。令牌必须属于上表账号，并允许读取现有 Worker deployment 和 secret 名称、读取 D1 Time Travel、应用 D1 迁移，以及部署 Worker 和现有自定义域名。按 Cloudflare 最小权限原则配置；不要把令牌放入仓库变量、`wrangler.jsonc` 或命令参数。
-4. 为现有 Worker 配置 `GOOGLE_CLIENT_ID`、`TURNSTILE_SECRET`、`SESSION_SECRET`。仅启用真实 Pro 时另配 `PRO_LLM_BASE_URL`、`PRO_LLM_API_KEY` 和 `TAVILY_API_KEY`：Pro 先搜索再调用模型，Mock 不搜索。工作流只核对 secret 名称；若已配置 Pro 模型密钥，发布前也必须存在 Tavily 密钥。使用专用 Tavily 密钥并关闭按量付费。启用语音转写时另配服务端 secret `DEEPGRAM_API_KEY`，使用 Deepgram `/v2/listen` 的 `flux-general-multi`；未配置时仅语音转写不可用。通过受控发布流程配置该 secret，勿写入 `wrangler.jsonc`、`VITE_*` 或日志。Deepgram 使用量按其账号计费，应用的每日次数上限不等于账号账单上限。`AUTH_ORIGIN` 和 `TURNSTILE_SITE_KEY` 由受版本控制的 Wrangler 配置提供。
+4. 为现有 Worker 配置 `GOOGLE_CLIENT_ID`、`TURNSTILE_SECRET`、`SESSION_SECRET`。仅启用真实 Pro 时另配 `PRO_LLM_BASE_URL`、`PRO_LLM_API_KEY` 和 `TAVILY_API_KEY`：Pro 先搜索再调用模型，Mock 不搜索。工作流只核对 secret 名称；若已配置 Pro 模型密钥，发布前也必须存在 Tavily 密钥。使用专用 Tavily 密钥并关闭按量付费。`AUTH_ORIGIN` 和 `TURNSTILE_SITE_KEY` 由受版本控制的 Wrangler 配置提供。
 5. 为 `main` 设置分支保护，要求 GitHub Actions 的 **CI / Verify** 检查成功，并禁止跳过必要审查。非纯文档变更的 PR 和 `main` push 会执行冻结安装、Lint、类型检查、单元测试、构建和 SDK 安装包验证；仅涉及 `docs/**` 或 `**/*.md` 的变更会跳过重量级 CI 作业（PR 仍上报通过的 **CI / Verify**），且合入 `main` 时不触发自动生产部署（手动 `workflow_dispatch` 不受影响）。浏览器 E2E 已移出 CI 和生产发布门禁；可在 Actions 按需运行 [E2E (manual)](../.github/workflows/e2e-manual.yml)，或在本地构建后运行 `pnpm test:mobile`。手动 E2E 失败诊断保留七天。
 
 如果 GitHub 仓库计划不支持环境 required reviewers，先建立等效的人工作业审批控制再启用生产发布。仅创建一个名为 `production` 的环境不会自动产生审批门槛。

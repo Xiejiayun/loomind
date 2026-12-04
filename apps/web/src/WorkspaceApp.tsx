@@ -8,7 +8,6 @@ import {
   LogOut,
   Mail,
   Menu,
-  Mic,
   PanelLeft,
   Plus,
   Search,
@@ -49,7 +48,6 @@ import { buildWorkspaceGroups, mapGroupId, PERSONAL, SHARED, spaceFromPath, spac
 import { RecentMapThumbnail } from "./RecentMapThumbnail.js";
 import { AppLink, navigate } from "./navigation.js";
 import { aiSeedTitle, documentFromOutline, documentFromTopic, outlineNodeCount, parseOutline } from "./outline.js";
-import { useVoiceInput } from "./useVoiceInput.js";
 import { OutlineTree } from "./OutlineTree.js";
 import { createLocalMap, deleteLocal, listLocalMaps, loadLocal, saveLocal } from "./persistence.js";
 import { ShareDialog, type ShareTarget } from "./ShareDialog.js";
@@ -564,13 +562,7 @@ function HomeComposerView({ owner, theme, activeWorkspaceId, workspaces, recentM
   const attachments = useComposerAttachments(locale);
   const [groundedAiMode, setGroundedAiMode] = useState(false);
   const [sourceMode, setSourceMode] = useState<SourceMode>();
-  const [dragging, setDragging] = useState(false);
-  const dragDepth = useRef(0);
   const prompt = useRef<HTMLTextAreaElement>(null);
-  const voice = useVoiceInput(transcript => {
-    setText(current => current ? `${current}${/\s$/u.test(current) ? "" : " "}${transcript}` : transcript);
-    prompt.current?.focus();
-  });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
@@ -590,7 +582,7 @@ function HomeComposerView({ owner, theme, activeWorkspaceId, workspaces, recentM
   }, [text, isMultiLine]);
 
   const hasAttachments = attachments.rows.length > 0;
-  const isBlank = !hasAttachments && !text.trim() && !sourceMode && !voice.active;
+  const isBlank = !hasAttachments && !text.trim() && !sourceMode;
   const sparks = locale === "zh"
     ? [
         { label: "产品发布策略", prompt: "制定一份新一代 AI 产品的全球发布策略与增长路线图" },
@@ -604,11 +596,8 @@ function HomeComposerView({ owner, theme, activeWorkspaceId, workspaces, recentM
         { label: "Book synthesis", prompt: "Synthesize key mental models, cognitive biases, and takeaways from Thinking, Fast and Slow" },
         { label: "Quarterly OKRs", prompt: "Plan Q1 product engineering objectives, key results, milestones, and risks" },
       ];
-  const canSubmit = !busy && !voice.active && !sourceMode && !attachments.blocked;
+  const canSubmit = !busy && !sourceMode && !attachments.blocked;
   const submitLabel = hasAttachments || sourceMode ? t.attachments.create : isBlank ? t.common.createBlankMap : parsedOutline ? t.home.createFromOutline : t.home.createWithAi;
-  function addFiles(files: File[]) {
-    if (!busy && files.length) { setError(""); void attachments.addFiles(files); }
-  }
   function closeSource() { setSourceMode(undefined); prompt.current?.focus(); }
   async function handleSubmit(event: FormEvent) {
     event.preventDefault();
@@ -620,10 +609,10 @@ function HomeComposerView({ owner, theme, activeWorkspaceId, workspaces, recentM
         await onCreate(documentFromTopic(t.common.untitledMap, DEFAULT_TEMPLATE_ID), workspaceId);
         return;
       }
-      const ready = attachments.rows.flatMap((row) => row.value ? [row.value] : []);
+      const ready = attachments.rows.map((row) => row.value);
       const title = text.trim() || ready[0]?.title || "";
       const idea = !hasAttachments && !parsedOutline;
-      if (idea && title.length > 2000) throw new Error(t.voice.promptLimit);
+      if (idea && title.length > 2000) throw new Error(t.home.promptLimit);
       const doc = parsedOutline ? documentFromOutline(parsedOutline, DEFAULT_TEMPLATE_ID) : documentFromTopic(idea ? aiSeedTitle(title) : title, DEFAULT_TEMPLATE_ID);
       if (hasAttachments) {
         const built = withAttachments(doc, ready, locale, { includeProvenance: groundedAiMode });
@@ -656,22 +645,13 @@ function HomeComposerView({ owner, theme, activeWorkspaceId, workspaces, recentM
           </h1>
         </div>
 
-        <form className={`lm-composer${dragging ? " is-dragging" : ""}`} onSubmit={(e) => void handleSubmit(e)}
-          onDragEnter={(event) => { if (event.dataTransfer.types.includes("Files")) { event.preventDefault(); dragDepth.current++; setDragging(true); } }}
-          onDragOver={(event) => { if (event.dataTransfer.types.includes("Files")) { event.preventDefault(); event.dataTransfer.dropEffect = "copy"; } }}
-          onDragLeave={() => { dragDepth.current = Math.max(0, dragDepth.current - 1); if (!dragDepth.current) setDragging(false); }}
-          onDrop={(event) => {
-            if (!event.dataTransfer.types.includes("Files")) return;
-            event.preventDefault(); dragDepth.current = 0; setDragging(false); addFiles(Array.from(event.dataTransfer.files));
-          }}>
-          {dragging && <div className="lm-attachment-drop">{t.attachments.drop}</div>}
+        <form className="lm-composer" onSubmit={(e) => void handleSubmit(e)}>
           <label className="lm-sr-only" htmlFor="lm-home-prompt">{t.home.promptLabel}</label>
           <textarea
             id="lm-home-prompt"
             ref={prompt}
             value={text}
             onChange={(e) => setText(e.target.value)}
-            onPaste={(event) => { if (event.clipboardData.files.length) { event.preventDefault(); addFiles(Array.from(event.clipboardData.files)); } }}
             onKeyDown={(e) => {
               if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
                 e.preventDefault();
@@ -680,13 +660,6 @@ function HomeComposerView({ owner, theme, activeWorkspaceId, workspaces, recentM
             }}
             placeholder={hasAttachments ? t.attachments.prompt : t.home.promptPlaceholder}
           />
-          {voice.problem && <p className="lm-voice-feedback lm-form-error" role="alert">{t.voice[voice.problem]}</p>}
-          {voice.phase !== "idle" && <div className="lm-voice-feedback">
-            <span role="status">{t.voice[voice.phase]}</span>
-            <span>{t.voice.languages}</span>
-            {(voice.phase === "recording" || voice.phase === "ready") && <button type="button" className="lm-secondary-button" onClick={voice.transcribe}>{t.voice.send}</button>}
-            {voice.active && <button type="button" className="lm-text-button" onClick={voice.cancel}>{t.voice.cancel}</button>}
-          </div>}
           <AttachmentTray draft={attachments} disabled={busy}/>
           {hasAttachments && (
             <div className="lm-composer-outline-pill" role="group" aria-label={t.attachments.modeAria}>
@@ -724,9 +697,7 @@ function HomeComposerView({ owner, theme, activeWorkspaceId, workspaces, recentM
 
           <div className="lm-composer-bar">
             <div className="lm-composer-controls">
-              <AttachmentButton disabled={busy || Boolean(sourceMode)} onFiles={addFiles} onSource={setSourceMode}/>
-              <button type="button" className="lm-attachment-icon lm-attach-trigger" disabled={busy || voice.active || Boolean(sourceMode)}
-                aria-label={t.voice.start} title={t.voice.start} onClick={() => void voice.start()}><Mic size={16}/></button>
+              <AttachmentButton disabled={busy || Boolean(sourceMode)} onSource={setSourceMode}/>
               {writable.length > 0 && (
                 <label className="lm-chip-select" title={t.home.spaceTitle}>
                   <FolderOpen size={12}/>

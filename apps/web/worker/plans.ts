@@ -10,8 +10,6 @@ export interface AccountEntitlementsResponse {
     activeTokenCount: number;
     aiUsedToday: number;
     aiDailyLimit: number;
-    mediaBytesUsed: number;
-    storageLimitBytes: number;
   };
   features: {
     watermarkFreeExports: boolean;
@@ -32,27 +30,24 @@ export async function handleAccountEntitlements(request: Request, env: Env, subj
   const dayKey = new Date().toISOString().slice(0, 10);
   const defaultAiLimit = Number(env.AI_PRO_DAILY_LIMIT) || 100;
 
-  const [entRes, mapRes, trashRes, tokRes, aiRes, mediaRes] = await db.batch([
-    db.prepare("SELECT plan_tier AS planTier, status, ai_daily_limit AS aiDailyLimit, storage_limit_bytes AS storageLimitBytes, mcp_enabled AS mcpEnabled FROM account_entitlements WHERE user_sub = ?").bind(subject),
+  const [entRes, mapRes, trashRes, tokRes, aiRes] = await db.batch([
+    db.prepare("SELECT plan_tier AS planTier, status, ai_daily_limit AS aiDailyLimit, mcp_enabled AS mcpEnabled FROM account_entitlements WHERE user_sub = ?").bind(subject),
     db.prepare("SELECT COUNT(*) AS count FROM mindmaps WHERE owner = ? AND deleted_at IS NULL").bind(subject),
     db.prepare("SELECT COUNT(*) AS count FROM mindmaps WHERE owner = ? AND deleted_at IS NOT NULL").bind(subject),
     db.prepare("SELECT COUNT(*) AS count FROM api_tokens WHERE user_sub = ? AND revoked_at IS NULL").bind(subject),
     db.prepare("SELECT request_count AS count FROM ai_usage_daily WHERE bucket_key = ? AND day_utc = ? AND tier = 'pro'").bind(`sub:${subject}`, dayKey),
-    db.prepare("SELECT COALESCE(SUM(byte_size), 0) AS bytes FROM mindmap_media_blobs WHERE owner_sub = ?").bind(subject),
   ]);
 
   const ent = entRes.results[0] as {
     planTier?: "free" | "pro" | "team";
     status?: "active" | "trialing" | "past_due" | "canceled";
     aiDailyLimit?: number;
-    storageLimitBytes?: number;
     mcpEnabled?: number;
   } | undefined;
 
   const planTier = ent?.planTier ?? "free";
   const status = ent?.status ?? "active";
   const aiDailyLimit = ent?.aiDailyLimit ?? defaultAiLimit;
-  const storageLimitBytes = ent?.storageLimitBytes ?? (planTier === "team" ? 10 * 1024 ** 3 : planTier === "pro" ? 2 * 1024 ** 3 : 512 * 1024 ** 2);
 
   const response: AccountEntitlementsResponse = {
     planTier,
@@ -63,8 +58,6 @@ export async function handleAccountEntitlements(request: Request, env: Env, subj
       activeTokenCount: Number((tokRes.results[0] as { count?: number } | undefined)?.count ?? 0),
       aiUsedToday: Number((aiRes.results[0] as { count?: number } | undefined)?.count ?? 0),
       aiDailyLimit,
-      mediaBytesUsed: Number((mediaRes.results[0] as { bytes?: number } | undefined)?.bytes ?? 0),
-      storageLimitBytes,
     },
     features: {
       watermarkFreeExports: true,

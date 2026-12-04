@@ -3,7 +3,7 @@
 const APP_SAMPLE_INTERVAL = 10;
 const fixedRoutes = new Set([
   "/api/auth/session", "/api/auth/challenge", "/api/auth/google", "/api/auth/logout",
-  "/api/ai/config", "/api/ai/stream", "/api/ai/transcribe", "/api/sources/webpage",
+  "/api/ai/config", "/api/ai/stream", "/api/sources/webpage",
   "/api/mindmaps", "/api/workspaces", "/api/workspaces/order", "/api/shares", "/api/shares/members", "/api/shares/direct",
   "/api/invites/preview", "/api/invites/accept", "/api/invites/inbox",
 ]);

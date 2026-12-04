@@ -3,8 +3,6 @@ GOOGLE_CLIENT_ID=
 TURNSTILE_SITE_KEY=
 TURNSTILE_SECRET=
 SESSION_SECRET=
-# Only needed for voice transcription. Keep this server-side, never in VITE_*.
-DEEPGRAM_API_KEY=
 # Required for real Pro generation.
 TAVILY_API_KEY=
 PRO_LLM_BASE_URL=

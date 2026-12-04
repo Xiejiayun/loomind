@@ -9,8 +9,6 @@
     "dev:auth": "wrangler dev --local --ip 127.0.0.1 --port 8787 --no-infer-origin-from-routes --assets ./public",
     "dev:pro": "pnpm run --parallel \"/^dev:(web|auth-pro)$/\"",
     "dev:auth-pro": "node scripts/prepare-local-pro.mjs && pnpm run dev:auth --config wrangler.pro-local.jsonc",
-    "dev:voice": "pnpm run --parallel \"/^dev:(web|auth-voice)$/\"",
-    "dev:auth-voice": "node scripts/prepare-local-voice.mjs && pnpm run dev:auth --config wrangler.voice-local.jsonc",
     "build": "pnpm run typecheck && vite build",
     "build:assets": "vite build",
     "preview": "wrangler dev --local --port 5173 --no-infer-origin-from-routes",
@@ -29,7 +27,6 @@
     "entities": "4.5.0",
     "jose": "^6.2.17",
     "lucide-react": "^0.475.0",
-    "pdfjs-dist": "6.5.438",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
   },
@@ -41,6 +38,7 @@
     "@vitejs/plugin-react": "^4.3.4",
     "fake-indexeddb": "^6.2.8",
     "fflate": "^0.8.2",
+    "pdfjs-dist": "6.5.438",
     "tailwindcss": "^4.0.6",
     "vite": "^6.1.0",
     "wrangler": "4.164.0"
