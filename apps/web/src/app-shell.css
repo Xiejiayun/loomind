@@ -1371,7 +1371,6 @@
 }
 .lm-closing-sub { margin: 10px 0 0; color: var(--lm-text-secondary); font-size: 14px; line-height: 1.6; }
 .lm-closing .lm-primary-button { height: 42px; padding: 0 22px; font-size: 13.5px; flex: none; }
-.lm-public-footer { display: flex; align-items: center; justify-content: space-between; gap: 20px; padding: 22px 0 36px; border-top: 1px solid var(--lm-border-subtle); color: var(--lm-text-muted); font-size: 12px; }
 .lm-login-main { display: grid; place-items: center; min-height: calc(100dvh - 64px); padding: 48px 20px 80px; }
 .lm-login-card {
   position: relative;
@@ -1435,9 +1434,7 @@
 .lm-login-panel-desc { margin: 8px 0 12px; color: var(--lm-text-secondary); font-size: 12px; line-height: 1.5; }
 .lm-turnstile-box, .lm-google-wrap { display: flex; align-items: center; justify-content: center; min-height: 60px; padding: 8px; border: 1px solid var(--lm-border-subtle); border-radius: var(--lm-radius-md); background: var(--lm-bg-canvas); color: var(--lm-text-secondary); font-size: 12px; }
 .lm-turnstile-box > div { max-width: 100%; }
-.lm-login-footer { margin-top: 24px; padding-top: 18px; border-top: 1px solid var(--lm-border-subtle); color: var(--lm-text-secondary); font-size: 12px; }
-.lm-login-footer a { display: inline-flex; align-items: center; gap: 3px; margin-left: 4px; color: var(--lm-text-primary); }
-.lm-form-error, .lm-inline-error { margin-top: 10px; padding: 9px 12px; border: 1px solid rgba(229, 72, 77, .45); border-radius: var(--lm-radius-md); background: var(--lm-status-danger-soft); color: var(--lm-status-danger); font-size: 12px; line-height: 1.5; }
+.lm-form-error { margin-top: 10px; padding: 9px 12px; border: 1px solid rgba(229, 72, 77, .45); border-radius: var(--lm-radius-md); background: var(--lm-status-danger-soft); color: var(--lm-status-danger); font-size: 12px; line-height: 1.5; }
 .lm-form-error button { margin-left: 8px; border: 0; background: transparent; color: inherit; text-decoration: underline; }
 .lm-invite-detail { display: flex; flex-direction: column; gap: 4px; margin: 20px 0; padding: 16px; border: 1px solid var(--lm-border-subtle); border-radius: var(--lm-radius-md); background: var(--lm-bg-surface); text-align: left; }
 .lm-invite-detail strong { font-size: 14px; }
