@@ -167,6 +167,8 @@ pnpm exec playwright install chromium webkit
 pnpm test:mobile
 ```
 
+E2E browser flows do not run in PR CI or block production deployment. Run them locally with the commands above or on demand through the [E2E (manual) workflow](.github/workflows/e2e-manual.yml) in GitHub Actions. Manual runs retain failed browser diagnostics for seven days. CI still runs lint, type-checks, unit tests, builds and installed SDK package verification.
+
 Mobile layout tests use loopback and explicit API fixtures. The live editing tests run the built app against a real local Worker and D1, with isolated signed test accounts in Chromium and WebKit. They check unsaved changes in both canvases, late joining, retry, offline recovery, images and cold reopen; they do not call production, Google login or AI models. Set `LOOMIND_E2E_LARGE_FRAME=1` to require a successful frame larger than 192 KiB reaching the peer canvas without a full document reload. The transport test separately verifies byte-for-byte delivery.
 The cloud-storage tests upload photos in the editor, reopen them in the other browser engine, download the earlier version, and check that over-limit edits stay on the originating device.
 

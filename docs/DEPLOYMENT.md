@@ -4,7 +4,7 @@
 
 ## GitHub 仓库管理员一次性配置
 
-1. 在 **Settings → Environments** 创建 `production`，设置 required reviewers，并将 deployment branches 限制为 `main`。审批人应检查 CI 验证记录和待部署的完整提交 SHA；不要开启绕过审批的发布路径。
+1. 在 **Settings → Environments** 创建 `production`，设置 required reviewers，并将 deployment branches 限制为 `main`。审批人应检查 CI、人工验收记录和待部署的完整提交 SHA；不要开启绕过审批的发布路径。
 2. 在 **Settings → Secrets and variables → Actions → Variables** 设置以下仓库变量。变量是目标标识，不是密钥：
 
    | 变量 | 值 |
@@ -16,7 +16,7 @@
 
 3. 在 **production 环境的 Secrets** 设置 `CLOUDFLARE_API_TOKEN`。令牌必须属于上表账号，并允许读取现有 Worker deployment 和 secret 名称、读取 D1 Time Travel、应用 D1 迁移，以及部署 Worker 和现有自定义域名。按 Cloudflare 最小权限原则配置；不要把令牌放入仓库变量、`wrangler.jsonc` 或命令参数。
 4. 为现有 Worker 配置 `GOOGLE_CLIENT_ID`、`TURNSTILE_SECRET`、`SESSION_SECRET`。仅启用真实 Pro 时另配 `PRO_LLM_BASE_URL`、`PRO_LLM_API_KEY` 和 `TAVILY_API_KEY`：Pro 先搜索再调用模型，Mock 不搜索。工作流只核对 secret 名称；若已配置 Pro 模型密钥，发布前也必须存在 Tavily 密钥。使用专用 Tavily 密钥并关闭按量付费。启用语音转写时另配服务端 secret `DEEPGRAM_API_KEY`，使用 Deepgram `/v2/listen` 的 `flux-general-multi`；未配置时仅语音转写不可用。通过受控发布流程配置该 secret，勿写入 `wrangler.jsonc`、`VITE_*` 或日志。Deepgram 使用量按其账号计费，应用的每日次数上限不等于账号账单上限。`AUTH_ORIGIN` 和 `TURNSTILE_SITE_KEY` 由受版本控制的 Wrangler 配置提供。
-5. 为 `main` 设置分支保护，要求 GitHub Actions 的 **CI / Verify** 检查成功，并禁止跳过必要审查。PR 和每次 `main` push 都会执行冻结安装、Lint、类型检查、单元测试、构建和 SDK 安装包验证。Web E2E 可通过 `pnpm test:mobile` 在本地运行。
+5. 为 `main` 设置分支保护，要求 GitHub Actions 的 **CI / Verify** 检查成功，并禁止跳过必要审查。PR 和每次 `main` push 都会执行冻结安装、Lint、类型检查、单元测试、构建和 SDK 安装包验证。浏览器 E2E 已移出 CI 和生产发布门禁；可在 Actions 按需运行 [E2E (manual)](../.github/workflows/e2e-manual.yml)，或在本地构建后运行 `pnpm test:mobile`。手动 E2E 失败诊断保留七天。
 
 如果 GitHub 仓库计划不支持环境 required reviewers，先建立等效的人工作业审批控制再启用生产发布。仅创建一个名为 `production` 的环境不会自动产生审批门槛。
 
@@ -28,7 +28,7 @@
 
 ## 发布顺序
 
-1. 在合并前完成 PR 审查、CI 和端到端验收，并记录验收 SHA。至少检查首页、登录、工作区创建和切换导图、保存重开、退出；同步变更还需验证独立账号并发编辑、断网重连后两份修改都保留、全新浏览器能打开最终版本。
+1. 在合并前完成 PR 审查、CI 和人工验收，并记录验收 SHA。至少检查首页、登录、工作区创建和切换导图、保存重开、退出；同步变更还需验证独立账号并发编辑、断网重连后两份修改都保留、全新浏览器能打开最终版本。自动浏览器 E2E 可按需单独运行，不再阻塞 CI 或发布。
 2. **推送或合并至 `main` 就会触发 `Deploy production`**；只有获得生产发布授权后才合并。也可在 Actions 针对 `main` 手动重新运行（可选 `reason`）。不能假定仓库实际配置了环境审批人。
 3. 工作流重新运行 CI，在 `production` 环境发布（若配置了 required reviewers，先等待审批）。发布作业构建并检查 `main` 仍指向同一提交，核对配置、远端 Worker、所需 secret 名称及 D1 Time Travel 可用性。
 4. 作业把**发布前 Worker 版本 ID**和**迁移前 D1 bookmark**写入本次 Actions 的 Job summary，列出待应用的远端迁移，然后运行 `wrangler d1 migrations apply DB --remote`。Wrangler 在迁移时也会自动捕获备份；工作流随后核对远端 `mindmaps` 表存在。
