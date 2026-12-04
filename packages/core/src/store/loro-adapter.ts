@@ -116,7 +116,7 @@ export class LoroSyncAdapter implements SyncAdapter {
       this.writeDocumentToLoro(initialDoc);
       this.loro.commit();
       this.undoManager.clear();
-      this.cachedDoc = this.readDocumentFromLoro();
+      this.cachedDoc = initialDoc;
     }
   }
 
@@ -151,8 +151,7 @@ export class LoroSyncAdapter implements SyncAdapter {
     const result = this.loro.import(bytes);
     if (result.success.size) {
       this.resetCoalesce();
-      this.rebuildIndexFromTree();
-      this.cachedDoc = this.readDocumentFromLoro();
+      this.cachedDoc = this.readDocumentFromLoro(true);
       this.notify(new Set());
     }
     return !result.pending?.size;
@@ -163,7 +162,7 @@ export class LoroSyncAdapter implements SyncAdapter {
     this.writeDocumentToLoro(doc);
     this.loro.commit();
     this.undoManager.clear();
-    this.cachedDoc = this.readDocumentFromLoro();
+    this.cachedDoc = doc;
     this.notify(new Set());
   }
 
@@ -172,8 +171,7 @@ export class LoroSyncAdapter implements SyncAdapter {
     this.reconcileTree(doc);
     this.writeMetaToLoro(doc);
     this.loro.commit();
-    this.rebuildIndexFromTree();
-    this.cachedDoc = this.readDocumentFromLoro();
+    this.cachedDoc = this.readDocumentFromLoro(true);
     this.notify(new Set());
   }
 
@@ -212,14 +210,9 @@ export class LoroSyncAdapter implements SyncAdapter {
     if (rejected) return rejected;
     if (patches.length === 0) return undefined;
 
-    // Floating and summary topics live in sheet metadata, not under sheets[index].rootTopic.
-    const syncedTreeTitle =
-      cmd.type === "topic/setTitle" &&
-      patches.length === 1 &&
-      patches[0].path[2] === "rootTopic" &&
-      patches[0].path.at(-1) === "title" &&
-      this.syncTreeTitle(cmd.topicId, cmd.title);
-    if (!syncedTreeTitle) this.syncCommandToLoro(cmd, prevDoc, nextDoc);
+    // Fast O(1) path for single attached tree-topic own-field mutations (no metadata/tree walk).
+    const fastSynced = this.trySyncSingleTreeTopicPatches(cmd, patches);
+    if (!fastSynced) this.syncCommandToLoro(cmd, prevDoc, nextDoc);
 
     const now = Date.now();
     const coalesceKey = options?.coalesceKey;
@@ -245,8 +238,7 @@ export class LoroSyncAdapter implements SyncAdapter {
     if (!this.undoManager.canUndo()) return;
     this.resetCoalesce();
     this.undoManager.undo();
-    this.rebuildIndexFromTree();
-    this.cachedDoc = this.readDocumentFromLoro();
+    this.cachedDoc = this.readDocumentFromLoro(true);
     this.notify(new Set());
   }
 
@@ -254,8 +246,7 @@ export class LoroSyncAdapter implements SyncAdapter {
     if (!this.undoManager.canRedo()) return;
     this.resetCoalesce();
     this.undoManager.redo();
-    this.rebuildIndexFromTree();
-    this.cachedDoc = this.readDocumentFromLoro();
+    this.cachedDoc = this.readDocumentFromLoro(true);
     this.notify(new Set());
   }
 
@@ -571,24 +562,78 @@ export class LoroSyncAdapter implements SyncAdapter {
     }
   }
 
-  private syncTreeTitle(topicId: string, title: MindmapTopic["title"]): boolean {
+  private initFreshNodeFields(node: LoroTreeNode, sheetId: string, topic: MindmapTopic, legacy: boolean): void {
+    node.data.set("topicId", topic.id);
+    node.data.set("sheetId", sheetId);
+    if (legacy) {
+      const { children: _children, ...rest } = topic;
+      node.data.set("payload", JSON.stringify(rest));
+      return;
+    }
+    const obj = topic as unknown as Record<string, unknown>;
+    const keys = Object.keys(obj);
+    for (let i = 0; i < keys.length; i++) {
+      const key = keys[i];
+      if (key === "children") continue;
+      const val = obj[key];
+      if (val === undefined) continue;
+      node.data.set(FIELD_PREFIX + key, JSON.stringify(val));
+    }
+  }
+
+  private trySyncSingleTreeTopicPatches(
+    cmd: MindmapCommand,
+    patches: ReadonlyArray<{ op: string; path: (string | number)[]; value?: unknown }>,
+  ): boolean {
+    let topicId: string | undefined;
+    if ("topicId" in cmd && typeof cmd.topicId === "string") {
+      topicId = cmd.topicId;
+    } else if (cmd.type === "topic/setStyle" && cmd.topicIds.length === 1) {
+      topicId = cmd.topicIds[0];
+    }
+    if (!topicId) return false;
+
+    const first = patches[0];
+    const baseLen = first.path.length - 1;
+    if (baseLen < 3 || first.path[0] !== "sheets" || first.path[2] !== "rootTopic") return false;
+    // Verify all patches target own fields on this single attached tree topic.
+    for (let i = 0; i < patches.length; i++) {
+      const p = patches[i].path;
+      if (p.length !== baseLen + 1) return false;
+      const field = p[baseLen];
+      if (typeof field !== "string" || field === "children") return false;
+      for (let j = 0; j < baseLen; j++) {
+        if (p[j] !== first.path[j]) return false;
+      }
+    }
+
     const treeId = this.topicIdToTreeId.get(topicId);
     const node = treeId && this.tree.getNodeByID(treeId);
     if (!node) return false;
 
     if (!this.isLegacySheets() && node.data.get(`${FIELD_PREFIX}id`) !== undefined) {
-      const encoded = JSON.stringify(title);
-      if (node.data.get(`${FIELD_PREFIX}title`) !== encoded) {
-        node.data.set(`${FIELD_PREFIX}title`, encoded);
+      for (let i = 0; i < patches.length; i++) {
+        const patch = patches[i];
+        const fk = FIELD_PREFIX + String(patch.path[baseLen]);
+        if (patch.op === "remove" || patch.value === undefined) {
+          if (node.data.get(fk) !== undefined) node.data.delete(fk);
+        } else {
+          const encoded = JSON.stringify(patch.value);
+          if (node.data.get(fk) !== encoded) node.data.set(fk, encoded);
+        }
       }
       return true;
     }
 
     const payload = node.data.get("payload");
     if (typeof payload !== "string") return false;
-
-    const topic: Omit<MindmapTopic, "children"> = JSON.parse(payload);
-    topic.title = title;
+    const topic: Record<string, unknown> = JSON.parse(payload);
+    for (let i = 0; i < patches.length; i++) {
+      const patch = patches[i];
+      const field = String(patch.path[baseLen]);
+      if (patch.op === "remove" || patch.value === undefined) delete topic[field];
+      else topic[field] = patch.value;
+    }
     const updated = JSON.stringify(topic);
     if (updated !== payload) node.data.set("payload", updated);
     return true;
@@ -600,13 +645,15 @@ export class LoroSyncAdapter implements SyncAdapter {
       this.tree.delete(root.id);
     }
     this.topicIdToTreeId.clear();
+    const legacy = this.isLegacySheets();
 
     const insertSubtree = (sheetId: string, topic: MindmapTopic, parentTreeId?: TreeID) => {
       const node = this.tree.createNode(parentTreeId);
-      this.syncNodeFields(node, sheetId, topic);
+      this.initFreshNodeFields(node, sheetId, topic, legacy);
       this.topicIdToTreeId.set(topic.id, node.id);
-      for (const c of topic.children) {
-        insertSubtree(sheetId, c, node.id);
+      const kids = topic.children;
+      for (let i = 0; i < kids.length; i++) {
+        insertSubtree(sheetId, kids[i], node.id);
       }
     };
 
@@ -670,16 +717,18 @@ export class LoroSyncAdapter implements SyncAdapter {
     for (const sheet of nextDoc.sheets) {
       const prevSheet = prevSheetsById.get(sheet.id);
       if (prevSheet && prevSheet.rootTopic === sheet.rootTopic) continue;
+      const legacy = this.isLegacySheets();
       const syncTopic = (
         topic: MindmapTopic,
         prevTopic: MindmapTopic | undefined,
         parentTreeId?: TreeID,
         index?: number,
       ) => {
+        if (prevTopic === topic && !reorderSiblings) return;
         let tid = this.topicIdToTreeId.get(topic.id);
         if (!tid) {
           const created = this.tree.createNode(parentTreeId, index);
-          this.syncNodeFields(created, sheet.id, topic);
+          this.initFreshNodeFields(created, sheet.id, topic, legacy);
           this.topicIdToTreeId.set(topic.id, created.id);
           tid = created.id;
           topic.children.forEach((c, idx) => syncTopic(c, undefined, tid, idx));
@@ -717,27 +766,39 @@ export class LoroSyncAdapter implements SyncAdapter {
     }
   }
 
-  private readNodeTopic(node: LoroTreeNode): MindmapTopic {
-    const children = (node.children() ?? []).map((child) => this.readNodeTopic(child));
-    if (node.data.get(`${FIELD_PREFIX}id`) !== undefined) {
+  private readNodeTopic(node: LoroTreeNode, rebuildIndex = false): MindmapTopic {
+    const rawChildren = node.children();
+    const children: MindmapTopic[] = rawChildren
+      ? rawChildren.map((child) => this.readNodeTopic(child, rebuildIndex))
+      : [];
+    const dataObj = node.data.toJSON() as Record<string, unknown>;
+    if (rebuildIndex && typeof dataObj.topicId === "string") {
+      this.topicIdToTreeId.set(dataObj.topicId, node.id);
+    }
+    if (dataObj[`${FIELD_PREFIX}id`] !== undefined) {
       const base: Record<string, unknown> = {};
-      for (const [k, v] of node.data.entries()) {
-        if (k.startsWith(FIELD_PREFIX) && typeof v === "string") {
-          base[k.slice(FIELD_PREFIX.length)] = JSON.parse(v);
+      const keys = Object.keys(dataObj);
+      for (let i = 0; i < keys.length; i++) {
+        const k = keys[i];
+        if (k.startsWith(FIELD_PREFIX)) {
+          const v = dataObj[k];
+          if (typeof v === "string") {
+            base[k.slice(FIELD_PREFIX.length)] = JSON.parse(v);
+          }
         }
       }
-      if (!base.id) base.id = String(node.data.get("topicId") ?? node.id);
+      if (!base.id) base.id = String(dataObj.topicId ?? node.id);
       if (!base.title) base.title = { type: "doc", content: [{ type: "paragraph" }] };
       return { ...(base as Omit<MindmapTopic, "children">), children };
     }
-    const rawPayload = node.data.get("payload");
+    const rawPayload = dataObj.payload;
     const base: Omit<MindmapTopic, "children"> = rawPayload
       ? JSON.parse(String(rawPayload))
-      : { id: String(node.data.get("topicId") ?? node.id), title: { type: "doc", content: [{ type: "paragraph" }] } };
+      : { id: String(dataObj.topicId ?? node.id), title: { type: "doc", content: [{ type: "paragraph" }] } };
     return { ...base, children };
   }
 
-  private readV2Sheets(rootsByTopicId: Map<string, LoroTreeNode>): MindmapSheet[] {
+  private readV2Sheets(rootsByTopicId: Map<string, LoroTreeNode>, rebuildIndex = false): MindmapSheet[] {
     const meta = this.loro.getMap("meta");
     const sheetMeta = this.loro.getMap("sheetMeta");
     const sheetEntities = this.loro.getMap("sheetEntities");
@@ -806,7 +867,7 @@ export class LoroSyncAdapter implements SyncAdapter {
       const rootTopicId = String(sheetMeta.get(`${prefix}:rootTopicId`) ?? "");
       const rootTreeNode = rootsByTopicId.get(rootTopicId);
       const rootTopic = rootTreeNode
-        ? this.readNodeTopic(rootTreeNode)
+        ? this.readNodeTopic(rootTreeNode, rebuildIndex)
         : this.cachedDoc.sheets.find((s) => s.id === id)?.rootTopic ??
           this.cachedDoc.sheets[0]?.rootTopic ??
           fallbackRootTopic(rootTopicId || `${id}-root`);
@@ -838,7 +899,8 @@ export class LoroSyncAdapter implements SyncAdapter {
     });
   }
 
-  private readDocumentFromLoro(): MindmapDocument {
+  private readDocumentFromLoro(rebuildIndex = false): MindmapDocument {
+    if (rebuildIndex) this.topicIdToTreeId.clear();
     const meta = this.loro.getMap("meta");
     const activeSheetId = String(meta.get("activeSheetId") ?? this.cachedDoc.activeSheetId);
     let theme: MindmapThemeConfig;
@@ -887,12 +949,14 @@ export class LoroSyncAdapter implements SyncAdapter {
 
     let sheets: MindmapSheet[];
     const legacySheetsMeta = meta.get("sheetsMeta");
+    const visitedRoots = rebuildIndex ? new Set<string>() : undefined;
     if (typeof legacySheetsMeta === "string") {
       const sheetsMeta: SheetMeta[] = JSON.parse(legacySheetsMeta);
       sheets = sheetsMeta.map((sm) => {
         const rootTreeNode = rootsByTopicId.get(sm.rootTopicId);
+        if (rootTreeNode && visitedRoots) visitedRoots.add(sm.rootTopicId);
         const rootTopic = rootTreeNode
-          ? this.readNodeTopic(rootTreeNode)
+          ? this.readNodeTopic(rootTreeNode, rebuildIndex)
           : this.cachedDoc.sheets.find((s) => s.id === sm.id)?.rootTopic ??
             this.cachedDoc.sheets[0]?.rootTopic ??
             fallbackRootTopic(sm.rootTopicId);
@@ -912,7 +976,21 @@ export class LoroSyncAdapter implements SyncAdapter {
         };
       });
     } else {
-      sheets = this.readV2Sheets(rootsByTopicId);
+      sheets = this.readV2Sheets(rootsByTopicId, rebuildIndex);
+      if (visitedRoots) {
+        for (const s of sheets) visitedRoots.add(s.rootTopic.id);
+      }
+    }
+
+    if (rebuildIndex && visitedRoots && visitedRoots.size < rootsByTopicId.size) {
+      const indexSubtree = (node: LoroTreeNode) => {
+        const tid = node.data.get("topicId");
+        if (typeof tid === "string") this.topicIdToTreeId.set(tid, node.id);
+        for (const child of node.children() ?? []) indexSubtree(child);
+      };
+      for (const [tid, root] of rootsByTopicId) {
+        if (!visitedRoots.has(tid)) indexSubtree(root);
+      }
     }
 
     return {

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { History, Link2, PanelLeft, Share2 } from "lucide-react";
 import {
   hex8ToCss,
@@ -21,8 +21,29 @@ import { DEFAULT_STORAGE, DraftWorkspace, type SyncState } from "./drafts/worksp
 import { getWebMessages, useI18n } from "./i18n.js";
 import { aiSeedTitle } from "./outline.js";
 import { navigate } from "./navigation.js";
+import { loadMapState } from "./persistence.js";
 import type { UiTheme } from "./ui.js";
-import { VersionHistoryDialog } from "./VersionHistoryDialog.js";
+
+const VersionHistoryDialog = lazy(() =>
+  import("./VersionHistoryDialog.js").then(({ VersionHistoryDialog }) => ({ default: VersionHistoryDialog })),
+);
+
+let cachedLoroState: { ctor: typeof LoroSyncAdapter | null; loaded: boolean } | null = null;
+let loadingLoroPromise: Promise<{ ctor: typeof LoroSyncAdapter | null; loaded: boolean }> | null = null;
+
+function loadLoroAdapter(): Promise<{ ctor: typeof LoroSyncAdapter | null; loaded: boolean }> {
+  if (cachedLoroState) return Promise.resolve(cachedLoroState);
+  loadingLoroPromise ??= import("@mindmap/core/loro")
+    .then((mod) => {
+      cachedLoroState = { ctor: mod.LoroSyncAdapter, loaded: true };
+      return cachedLoroState;
+    })
+    .catch(() => {
+      cachedLoroState = { ctor: null, loaded: true };
+      return cachedLoroState;
+    });
+  return loadingLoroPromise;
+}
 
 function PeerPresenceStrip({ peers, label }: { peers: PeerPresence[]; label: (count: number) => string }) {
   if (peers.length === 0) return null;
@@ -100,7 +121,9 @@ function EditableEditor({ map, owner, session, changeSession, theme, initialAiPr
   const { t } = useI18n();
   const proAiRuntime = useWebAiRuntime("pro");
   const [initial, setInitial] = useState<{ adapter: SyncAdapter; key: number }>();
-  const [loroReady, setLoroReady] = useState<{ ctor: typeof LoroSyncAdapter | null; loaded: boolean }>({ ctor: null, loaded: false });
+  const [loroReady, setLoroReady] = useState<{ ctor: typeof LoroSyncAdapter | null; loaded: boolean }>(
+    () => cachedLoroState ?? { ctor: null, loaded: false },
+  );
   const [remotePeers, setRemotePeers] = useState<PeerPresence[]>([]);
   const [sync, setSync] = useState<SyncState>(() => ({ label: t.sync.connectingLabel, detail: t.sync.connectingDetail, status: "connecting" }));
   const [localError, setLocalError] = useState("");
@@ -132,13 +155,23 @@ function EditableEditor({ map, owner, session, changeSession, theme, initialAiPr
     }
   }, [sync.status, chatPersistence]);
 
+  // Start loading local IndexedDB state in parallel with Loro WASM initialization.
+  const preloadedStateRef = useRef<{ key: string; promise: ReturnType<typeof loadMapState> | null } | null>(null);
+  const stateKey = `${owner}:${map.id}`;
+  if (preloadedStateRef.current?.key !== stateKey) {
+    const promise = loadMapState(owner, map.id);
+    promise.catch(() => {});
+    preloadedStateRef.current = { key: stateKey, promise };
+  }
+
   useEffect(() => {
+    if (loroReady.loaded) return;
     let active = true;
-    void import("@mindmap/core/loro")
-      .then((mod) => { if (active) setLoroReady({ ctor: mod.LoroSyncAdapter, loaded: true }); })
-      .catch(() => { if (active) setLoroReady({ ctor: null, loaded: true }); });
+    void loadLoroAdapter().then((state) => {
+      if (active) setLoroReady(state);
+    });
     return () => { active = false; };
-  }, []);
+  }, [loroReady.loaded]);
 
   useEffect(() => {
     if (initialAiPrompt) {
@@ -150,6 +183,16 @@ function EditableEditor({ map, owner, session, changeSession, theme, initialAiPr
   const displayName = session.user?.email.split("@")[0] || "Collaborator";
   useEffect(() => {
     if (!loroReady.loaded) return;
+    const preloaded = preloadedStateRef.current?.key === stateKey ? preloadedStateRef.current.promise : null;
+    if (preloadedStateRef.current?.key === stateKey) preloadedStateRef.current.promise = null;
+    let consumedPreload = false;
+    const loadMapStateOnce = (reqOwner: string, reqId: string) => {
+      if (!consumedPreload && preloaded && reqOwner === owner && reqId === map.id) {
+        consumedPreload = true;
+        return preloaded;
+      }
+      return loadMapState(reqOwner, reqId);
+    };
     const open = (adapter: SyncAdapter) => setInitial((old) => ({ adapter, key: (old?.key ?? 0) + 1 }));
     const live: LiveDraft | null = loroReady.ctor ? new LiveDraft(loroReady.ctor, owner, map.id, displayName, {
       open, peers: setRemotePeers, refresh: () => current.refreshLive(), change: (doc, remote) => {
@@ -159,8 +202,22 @@ function EditableEditor({ map, owner, session, changeSession, theme, initialAiPr
     }) : null;
     const current: DraftWorkspace = new DraftWorkspace(owner, map.id,
       live?.show ?? ((doc) => open(new LocalImmerSyncAdapter(doc))), setSync, setLocalError,
-      live ? { ...DEFAULT_STORAGE, readCloud: live.read, writeCloud: live.write, mergeLive: live.merge, keepLiveLocal: live.keepLocal, captureHistory: live.captureHistory }
-        : { ...DEFAULT_STORAGE, writeCloud: async () => { throw new Error(getWebMessages().editorWorkspace.liveUnavailable); } },
+      live
+        ? {
+            ...DEFAULT_STORAGE,
+            loadMapState: loadMapStateOnce,
+            readCloud: live.read,
+            writeCloud: live.write,
+            mergeLive: live.merge,
+            keepLiveLocal: live.keepLocal,
+            captureHistory: live.captureHistory,
+            captureSyncedCheckpoint: live.captureSyncedCheckpoint,
+          }
+        : {
+            ...DEFAULT_STORAGE,
+            loadMapState: loadMapStateOnce,
+            writeCloud: async () => { throw new Error(getWebMessages().editorWorkspace.liveUnavailable); },
+          },
       map.workspaceId, map.access);
     liveRef.current = live;
     workspace.current = current;
@@ -177,7 +234,7 @@ function EditableEditor({ map, owner, session, changeSession, theme, initialAiPr
       window.removeEventListener("pagehide", flush);
       window.removeEventListener("online", syncOnline);
     };
-  }, [owner, map.id, map.workspaceId, map.access, displayName, loroReady, onRename]);
+  }, [owner, map.id, map.workspaceId, map.access, displayName, loroReady, onRename, stateKey]);
 
   const edit = useCallback((document: MindmapDocument) => {
     workspace.current?.edit(document);
@@ -301,16 +358,20 @@ function EditableEditor({ map, owner, session, changeSession, theme, initialAiPr
         />
       </div>}
     />
-    <VersionHistoryDialog
-      open={historyOpen}
-      owner={owner}
-      mapId={map.id}
-      mapTitle={map.title}
-      currentDoc={historyOpen ? editorAdapter.getDocument() : undefined}
-      theme={theme}
-      onRestore={restoreRevision}
-      onClose={() => setHistoryOpen(false)}
-    />
+    {historyOpen && (
+      <Suspense fallback={null}>
+        <VersionHistoryDialog
+          open={historyOpen}
+          owner={owner}
+          mapId={map.id}
+          mapTitle={map.title}
+          currentDoc={editorAdapter.getDocument()}
+          theme={theme}
+          onRestore={restoreRevision}
+          onClose={() => setHistoryOpen(false)}
+        />
+      </Suspense>
+    )}
   </div>;
 }
 
@@ -338,14 +399,18 @@ function ViewerEditor({ map, owner, theme, onToggleSidebar, listError }: {
           <History size={13}/> <span className="max-xl:sr-only">{t.editorWorkspace.historyBtn}</span>
         </button>
       </>}>
-    <VersionHistoryDialog
-      open={historyTitle !== null}
-      owner={owner}
-      mapId={map.id}
-      mapTitle={historyTitle ?? map.title}
-      theme={theme}
-      readOnly
-      onClose={() => setHistoryTitle(null)}
-    />
+    {historyTitle !== null && (
+      <Suspense fallback={null}>
+        <VersionHistoryDialog
+          open
+          owner={owner}
+          mapId={map.id}
+          mapTitle={historyTitle ?? map.title}
+          theme={theme}
+          readOnly
+          onClose={() => setHistoryTitle(null)}
+        />
+      </Suspense>
+    )}
   </ReadOnlyMap>;
 }

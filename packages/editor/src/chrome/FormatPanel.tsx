@@ -133,6 +133,11 @@ export const FormatPanel: React.FC<{ isDark: boolean }> = ({ isDark }) => {
   const open = useMindmapStore((s) => s.formatPanelOpen);
   const zenMode = useMindmapStore((s) => s.zenMode);
   const viewMode = useMindmapStore((s) => s.viewMode);
+  if (!open || zenMode || viewMode === "outline") return null;
+  return <FormatPanelContent isDark={isDark} />;
+};
+
+const FormatPanelContent: React.FC<{ isDark: boolean }> = ({ isDark }) => {
   const doc = useMindmapStore((s) => s.doc);
   const selectedTopicIds = useMindmapStore((s) => s.selectedTopicIds);
   const styleClipboard = useMindmapStore((s) => s.styleClipboard);
@@ -150,7 +155,7 @@ export const FormatPanel: React.FC<{ isDark: boolean }> = ({ isDark }) => {
   const styleScope: "selected" | "level" | "all" =
     manualScope ?? (selectedTopicIds.length > 0 ? "selected" : "all");
 
-  const isVisible = open && !zenMode && viewMode !== "outline";
+  const isVisible = true;
   const sheet = doc.sheets.find((s) => s.id === doc.activeSheetId) ?? doc.sheets[0];
   const theme = { ...doc.theme, ...sheet.theme };
   const setTheme = (patch: Partial<MindmapThemeConfig>) => dispatch({ type: "theme/set", sheetId: sheet.theme ? sheet.id : undefined, patch });

@@ -283,16 +283,24 @@ describe("T1 v2 draft isolation, CAS, causal watermark, remote-unavailable, and 
     });
     db.close();
     const visited: string[] = [];
-    const advance = IDBCursor.prototype.continue;
-    const spy = vi.spyOn(IDBCursor.prototype, "continue").mockImplementation(function(this: IDBCursor, key?: IDBValidKey) {
-      visited.push(String(this.key)); advance.call(this, key);
+    const origGetAllKeys = IDBObjectStore.prototype.getAllKeys;
+    const spy = vi.spyOn(IDBObjectStore.prototype, "getAllKeys").mockImplementation(function(
+      this: IDBObjectStore,
+      query?: IDBValidKey | IDBKeyRange | null,
+      count?: number,
+    ) {
+      const req = origGetAllKeys.call(this, query, count);
+      req.addEventListener("success", () => {
+        for (const k of req.result) visited.push(String(k));
+      });
+      return req;
     });
     try {
       const state = await loadMapState(owner, mapId);
       expect(state.synced?.revision).toBe(4);
       expect(state.drafts.map((draft) => draft.writerId)).toEqual(["resumed"]);
       expect(state.corrupts).toHaveLength(1);
-      // Three draft records, two receipts and one quarantined record; exact synced/legacy gets visit no cursor.
+      // Three draft records, two receipts and one quarantined record; exact synced/legacy gets use exact getAll.
       expect(visited).toHaveLength(6);
       expect(visited.every((key) => key.includes(mapId))).toBe(true);
     } finally { spy.mockRestore(); }
@@ -311,9 +319,17 @@ describe("T1 v2 draft isolation, CAS, causal watermark, remote-unavailable, and 
       await rawPut(legacyDocumentKey("other", id), {});
     }
     const visited: string[] = [];
-    const advance = IDBCursor.prototype.continue;
-    const spy = vi.spyOn(IDBCursor.prototype, "continue").mockImplementation(function(this: IDBCursor, key?: IDBValidKey) {
-      visited.push(String(this.key)); advance.call(this, key);
+    const origGetAllKeys = IDBObjectStore.prototype.getAllKeys;
+    const spy = vi.spyOn(IDBObjectStore.prototype, "getAllKeys").mockImplementation(function(
+      this: IDBObjectStore,
+      query?: IDBValidKey | IDBKeyRange | null,
+      count?: number,
+    ) {
+      const req = origGetAllKeys.call(this, query, count);
+      req.addEventListener("success", () => {
+        for (const k of req.result) visited.push(String(k));
+      });
+      return req;
     });
     try {
       expect(await listLocalMaps(owner)).toMatchObject([{ id: mapId, title: "pending", hasPendingDraft: true }]);

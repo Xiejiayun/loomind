@@ -177,14 +177,32 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
     [doc],
   );
   const topicMap = useMemo(() => collectAllTopics(sheet), [sheet]);
-  const sceneRef = useRef({ sheet, layout });
-  sceneRef.current = { sheet, layout };
+  const selectedSet = useMemo(() => new Set(selectedTopicIds), [selectedTopicIds]);
+  const deletedSet = useMemo(() => new Set(doc.deletedIds), [doc.deletedIds]);
+  const sceneRef = useRef({
+    doc,
+    sheet,
+    layout,
+    topicMap,
+    selectedTopicIds,
+    selectedSet,
+    deletedSet,
+    viewportSize,
+  });
+  sceneRef.current = {
+    doc,
+    sheet,
+    layout,
+    topicMap,
+    selectedTopicIds,
+    selectedSet,
+    deletedSet,
+    viewportSize,
+  };
   useEffect(() => () => {
     cancelDragRef.current?.();
     cancelPointerOpRef.current?.();
   }, [sheet.id, drillRootId, readOnly]);
-  const selectedSet = useMemo(() => new Set(selectedTopicIds), [selectedTopicIds]);
-  const deletedSet = useMemo(() => new Set(doc.deletedIds), [doc.deletedIds]);
   const theme = useMemo(() => ({ ...doc.theme, ...sheet.theme }), [doc.theme, sheet.theme]);
   const palette = useMemo(() => getThemePalette(theme, appearance), [theme, appearance]);
   const workspaceCanvas = palette.id === "workspace" && !!appearance && !theme.canvasColor;
@@ -413,13 +431,14 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
 
   const handleStartDragTopic = useCallback(
     (topicId: string, e: React.PointerEvent) => {
-      if (readOnly || pinchingRef.current || topicId === sheet.rootTopic.id) return;
+      const startSheet = sceneRef.current.sheet;
+      if (readOnly || pinchingRef.current || topicId === startSheet.rootTopic.id) return;
       if (e.pointerType === "touch" && !e.isPrimary) return;
       const activePointerId = e.pointerId;
       const startX = e.clientX;
       const startY = e.clientY;
       const grab = screenToWorld(startX, startY);
-      const loc = findTopicLocation(sheet, topicId);
+      const loc = findTopicLocation(startSheet, topicId);
       if (!loc) return;
       cancelDragRef.current?.();
       const positionOnly = e.altKey || loc.isSummaryRoot;
@@ -476,14 +495,14 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
         if (active && !pinchingRef.current) {
           setInteractingDom(false);
           const { dropTargetId, dropMode, dx, dy } = resolve(ev);
-          const command = { sheetId: sheet.id, topicId };
+          const currentSheet = sceneRef.current.sheet;
+          const command = { sheetId: currentSheet.id, topicId };
           if (!dropTargetId) {
             const rejection = dispatch({ ...command, type: "topic/moveBy", dx, dy });
             if (!rejection) userMovedCameraRef.current = true;
           } else if (dropMode === "child") {
             dispatch({ ...command, type: "topic/reparent", newParentId: dropTargetId });
           } else {
-            const currentSheet = sceneRef.current.sheet;
             const target = findTopicLocation(currentSheet, dropTargetId);
             const source = findTopicLocation(currentSheet, topicId);
             if (target?.parent && source) {
@@ -501,19 +520,21 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
       window.addEventListener("pointerup", onUp);
       window.addEventListener("pointercancel", onCancel);
     },
-    [readOnly, sheet, dispatch, screenToWorld, setInteractingDom],
+    [readOnly, dispatch, screenToWorld, setInteractingDom],
   );
 
   // Right-edge custom width drag (live preview without per-frame layout recompute)
   const handleStartResizeWidth = useCallback(
     (topicId: string, e: React.PointerEvent) => {
       if (readOnly) return;
-      const node = layout.nodes.get(topicId);
+      const { layout: curLayout, sheet: curSheet } = sceneRef.current;
+      const node = curLayout.nodes.get(topicId);
       if (!node) return;
       cancelPointerOpRef.current?.();
       const activePointerId = e.pointerId;
       const startX = e.clientX;
       const startW = node.contentBox.width;
+      const sheetId = curSheet.id;
       let latestW = startW;
       let frame = 0;
       setInteractingDom(true);
@@ -549,7 +570,7 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
         setInteractingDom(false);
         setWidthPreview(null);
         if (Math.abs(latestW - startW) >= 1) {
-          dispatch({ type: "topic/setCustomWidth", sheetId: sheet.id, topicId, width: latestW });
+          dispatch({ type: "topic/setCustomWidth", sheetId, topicId, width: latestW });
         }
       };
       cancelPointerOpRef.current = cancel;
@@ -557,18 +578,20 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
       window.addEventListener("pointerup", onUp);
       window.addEventListener("pointercancel", onCancel);
     },
-    [readOnly, layout.nodes, dispatch, sheet.id, setInteractingDom],
+    [readOnly, dispatch, setInteractingDom],
   );
 
   // Relationship control handle drag (live SVG preview; commits once on pointerup)
   const handleStartDragControl = useCallback(
     (relId: string, handle: "c1" | "c2", e: React.PointerEvent<SVGCircleElement>) => {
       if (readOnly) return;
-      const rel = sheet.relationships.find((r) => r.id === relId);
-      const layoutRel = layout.relationships.find((r) => r.id === relId);
+      const { sheet: curSheet, layout: curLayout } = sceneRef.current;
+      const rel = curSheet.relationships.find((r) => r.id === relId);
+      const layoutRel = curLayout.relationships.find((r) => r.id === relId);
       if (!rel || !layoutRel) return;
       cancelPointerOpRef.current?.();
       const activePointerId = e.pointerId;
+      const sheetId = curSheet.id;
       setInteractingDom(true);
       const startX = e.clientX;
       const startY = e.clientY;
@@ -623,7 +646,7 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
         if (moved) {
           dispatch({
             type: "relationship/upsert",
-            sheetId: sheet.id,
+            sheetId,
             relationship: {
               ...rel,
               control1Offset: handle === "c1" ? latestOffset : baseC1,
@@ -637,7 +660,7 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
       window.addEventListener("pointerup", onUp);
       window.addEventListener("pointercancel", onCancel);
     },
-    [readOnly, sheet.id, sheet.relationships, layout.relationships, dispatch, setInteractingDom],
+    [readOnly, dispatch, setInteractingDom],
   );
 
   // Shift+Drag Marquee selection
@@ -1032,15 +1055,16 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
     (topicId: string, e: React.MouseEvent) => {
       e.stopPropagation();
       if (e.metaKey || e.ctrlKey || e.shiftKey) {
-        const next = selectedSet.has(topicId)
-          ? selectedTopicIds.filter((id) => id !== topicId)
-          : [...selectedTopicIds, topicId];
+        const { selectedSet: curSet, selectedTopicIds: curIds } = sceneRef.current;
+        const next = curSet.has(topicId)
+          ? curIds.filter((id) => id !== topicId)
+          : [...curIds, topicId];
         selectTopics(next);
       } else {
         selectTopics([topicId]);
       }
     },
-    [selectedSet, selectedTopicIds, selectTopics],
+    [selectTopics],
   );
 
   const handleCommitEdit = useCallback(
@@ -1153,36 +1177,37 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
 
   const handleNavigateHref = useCallback(
     (href: NonNullable<MindmapTopic["href"]>) => {
+      const { doc: curDoc, sheet: curSheet, topicMap: curTopicMap, layout: curLayout, viewportSize: curVp } = sceneRef.current;
       if (href.kind === "mapTopic") {
         onNavigateCrossMapHref?.(href.mapId, href.target);
         return;
       }
       if (href.kind === "sheet") {
-        if (doc.sheets.some((s) => s.id === href.target)) {
+        if (curDoc.sheets.some((s) => s.id === href.target)) {
           dispatch({ type: "sheet/switch", sheetId: href.target });
         }
         return;
       }
       if (href.kind !== "topic") return;
       const targetSheet =
-        findTopicLocation(sheet, href.target)
-          ? sheet
-          : doc.sheets.find((s) => s.id !== sheet.id && Boolean(findTopicLocation(s, href.target)));
+        findTopicLocation(curSheet, href.target)
+          ? curSheet
+          : curDoc.sheets.find((s) => s.id !== curSheet.id && Boolean(findTopicLocation(s, href.target)));
       if (!targetSheet) return;
-      if (targetSheet.id !== sheet.id) {
+      if (targetSheet.id !== curSheet.id) {
         dispatch({ type: "sheet/switch", sheetId: targetSheet.id });
       }
-      const targetMap = targetSheet.id === sheet.id ? topicMap : collectAllTopics(targetSheet);
+      const targetMap = targetSheet.id === curSheet.id ? curTopicMap : collectAllTopics(targetSheet);
       for (const ancId of findAncestorTopicIds(targetSheet, href.target)) {
         if (targetMap.get(ancId)?.collapsed) {
           dispatch({ type: "topic/toggleCollapse", sheetId: targetSheet.id, topicId: ancId, collapsed: false });
         }
       }
       selectTopics([href.target]);
-      if (targetSheet.id === sheet.id) {
-        const node = layout.nodes.get(href.target);
+      if (targetSheet.id === curSheet.id) {
+        const node = curLayout.nodes.get(href.target);
         if (node) {
-          const pan = computePanToRevealNode(node, cameraRef.current, viewportSize);
+          const pan = computePanToRevealNode(node, cameraRef.current, curVp);
           if (pan) {
             userMovedCameraRef.current = true;
             const nextCam = { ...cameraRef.current, ...pan };
@@ -1193,7 +1218,7 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
         }
       }
     },
-    [doc.sheets, sheet, topicMap, layout.nodes, viewportSize, dispatch, selectTopics, applyTransformDom, setCamera, onNavigateCrossMapHref],
+    [dispatch, selectTopics, applyTransformDom, setCamera, onNavigateCrossMapHref],
   );
 
   const handleContextMenuTopic = useCallback(
@@ -1208,19 +1233,20 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
 
   const handleUpdateCallout = useCallback(
     (topicId: string, text: string | null) => {
-      const existing = topicMap.get(topicId)?.callout;
+      const { sheet: curSheet, topicMap: curTopicMap, deletedSet: curDeleted } = sceneRef.current;
+      const existing = curTopicMap.get(topicId)?.callout;
       if (text === null || text.trim().length === 0) {
-        dispatch({ type: "topic/setCallout", sheetId: sheet.id, topicId, callout: null });
+        dispatch({ type: "topic/setCallout", sheetId: curSheet.id, topicId, callout: null });
       } else {
         dispatch({
           type: "topic/setCallout",
-          sheetId: sheet.id,
+          sheetId: curSheet.id,
           topicId,
-          callout: { id: existing?.id ?? generateId("co", deletedSet), title: createRichText(text.trim()) },
+          callout: { id: existing?.id ?? generateId("co", curDeleted), title: createRichText(text.trim()) },
         });
       }
     },
-    [dispatch, sheet.id, topicMap, deletedSet],
+    [dispatch],
   );
 
   const selectionAnnouncement = useMemo(

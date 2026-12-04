@@ -79,7 +79,8 @@ function importStagedTryOnce(owner: string): Promise<{ id: string; doc: MindmapD
   return inFlightTryImport;
 }
 
-const EditorWorkspace = lazy(() => import("./EditorWorkspace.js").then(({ EditorWorkspace }) => ({ default: EditorWorkspace })));
+const loadEditorWorkspace = () => import("./EditorWorkspace.js");
+const EditorWorkspace = lazy(() => loadEditorWorkspace().then(({ EditorWorkspace }) => ({ default: EditorWorkspace })));
 const DEFAULT_TEMPLATE_ID = "blank-organic";
 
 interface Props {
@@ -154,32 +155,34 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
   useEffect(() => {
     let active = true;
     void (async () => {
-      let local: MindmapSummary[] = [];
       const failures: string[] = [];
       const messages = getWebMessages().workspace;
-      try {
-        local = await listLocalMaps(owner);
-        const legacy = await loadLocal(owner);
-        if (legacy && !local.length) {
-          const id = crypto.randomUUID();
-          await saveLocal(owner, { ...legacy, workspaceId: null, access: "owner" }, id);
-          local = [{ id, title: mapTitle(legacy.document), updatedAt: "", workspaceId: null, access: "owner" }];
+      const loadLocalSide = async (): Promise<MindmapSummary[]> => {
+        let local = await listLocalMaps(owner);
+        if (!local.length) {
+          const legacy = await loadLocal(owner);
+          if (legacy) {
+            const id = crypto.randomUUID();
+            await saveLocal(owner, { ...legacy, workspaceId: null, access: "owner" }, id);
+            local = [{ id, title: mapTitle(legacy.document), updatedAt: "", workspaceId: null, access: "owner" }];
+          }
         }
-      } catch (reason) { failures.push(errorText(reason, messages.readLocalError)); }
-      let remote: MindmapSummary[] | null = null;
-      try { remote = await listCloud(owner); }
-      catch (reason) { failures.push(errorText(reason, messages.readCloudError)); }
-      const [spaces, order, inbox] = await Promise.all([
+        return local;
+      };
+      const [local, remote, spaces, order, inbox] = await Promise.all([
+        loadLocalSide().catch((reason) => { failures.push(errorText(reason, messages.readLocalError)); return [] as MindmapSummary[]; }),
+        listCloud(owner).catch((reason) => { failures.push(errorText(reason, messages.readCloudError)); return null; }),
         listWorkspaces().catch((reason) => { failures.push(errorText(reason, messages.readSpacesError)); return null; }),
         getWorkspaceOrder(owner).catch((reason) => { failures.push(errorText(reason, messages.orderFailed)); return null; }),
         listInboxInvites().catch(() => [] as InboxInvite[]),
       ]);
       if (!active) return;
+      const remoteIds = remote ? new Set(remote.map((cloud) => cloud.id)) : null;
       const merged = remote
         ? [
             ...remote,
             ...local
-              .filter((item) => !remote!.some((cloud) => cloud.id === item.id))
+              .filter((item) => !remoteIds!.has(item.id))
               .map((item) => ({ ...item, localOnly: true })),
           ]
         : local;
@@ -360,9 +363,34 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
     setMaps((current) => current.filter((item) => item.id !== map.id));
   }
 
+  const lastTouchRef = useRef<Map<string, number>>(new Map());
   const rename = useCallback((id: string, title: string) => {
-    setMaps((current) => current.map((item) => item.id === id ? { ...item, title, updatedAt: new Date().toISOString() } : item));
+    const now = Date.now();
+    setMaps((current) => {
+      const existing = current.find((item) => item.id === id);
+      if (!existing) return current;
+      const titleChanged = existing.title !== title;
+      const lastTouched = lastTouchRef.current.get(id) ?? 0;
+      if (!titleChanged && now - lastTouched < 30_000) return current;
+      lastTouchRef.current.set(id, now);
+      return current.map((item) => item.id === id ? { ...item, title, updatedAt: new Date(now).toISOString() } : item);
+    });
   }, []);
+
+  // Pre-warm editor bundle and streaming Loro WASM during idle time so opening a map is instant.
+  useEffect(() => {
+    if (loading || mapId) return;
+    const prefetch = () => {
+      void loadEditorWorkspace();
+      void import("@mindmap/core/loro");
+    };
+    if (typeof window.requestIdleCallback === "function") {
+      const handle = window.requestIdleCallback(prefetch, { timeout: 2500 });
+      return () => window.cancelIdleCallback(handle);
+    }
+    const timer = window.setTimeout(prefetch, 800);
+    return () => window.clearTimeout(timer);
+  }, [loading, mapId]);
 
   const consumeAiPrompt = useCallback(() => setPendingAiPrompt(undefined), []);
 

@@ -5,6 +5,11 @@ import { useI18n } from "./i18n.js";
 import { thumbnailCache } from "./thumbnail-cache.js";
 import type { UiTheme } from "./ui.js";
 
+let sharedThumbnailMeasurer: DomTextMeasurer | null = null;
+function getThumbnailMeasurer(): DomTextMeasurer {
+  return (sharedThumbnailMeasurer ??= new DomTextMeasurer());
+}
+
 export function MapThumbnail({ doc, appearance, cacheKey }: { doc?: MindmapDocument | null; appearance: UiTheme; cacheKey?: string }) {
   const { t } = useI18n();
   const [state, setState] = useState<{ doc: MindmapDocument; appearance: UiTheme; cacheKey?: string;
@@ -16,7 +21,7 @@ export function MapThumbnail({ doc, appearance, cacheKey }: { doc?: MindmapDocum
       const { blob, ...colors } = thumbnailCache.getOrCreate(cacheKey, appearance, () => {
         const sheet = doc.sheets.find((item) => item.id === doc.activeSheetId) ?? doc.sheets[0];
         const theme = { ...doc.theme, ...sheet.theme };
-        const svg = serializeToSvg(doc, { appearance, measurer: new DomTextMeasurer(), transparentBg: true, padding: 12,
+        const svg = serializeToSvg(doc, { appearance, measurer: getThumbnailMeasurer(), transparentBg: true, padding: 12,
           thumbnailSize: { width: 320, height: 160 } });
         return { blob: new Blob([svg], { type: "image/svg+xml;charset=utf-8" }),
           backgroundColor: hex8ToCss(getThemePalette(theme, appearance).canvasBg), backgroundImage: theme.canvasColor ? "none" : undefined };

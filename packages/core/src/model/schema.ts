@@ -315,21 +315,90 @@ export const MindmapDocumentSchema: z.ZodType<MindmapDocument> = z.object({
   deletedIds: z.array(z.string()),
 });
 
-export function canonicalJson(value: unknown): string {
-  return JSON.stringify(sortKeys(value));
+export { safeParseMindmapDocument, type FastParseResult } from "./fast-validate.js";
+
+const QUOTED_KEY_CACHE = new Map<string, string>();
+const MAX_QUOTED_KEY_CACHE = 512;
+
+function quoteKey(key: string): string {
+  let quoted = QUOTED_KEY_CACHE.get(key);
+  if (quoted !== undefined) return quoted;
+  quoted = JSON.stringify(key);
+  if (QUOTED_KEY_CACHE.size < MAX_QUOTED_KEY_CACHE) {
+    QUOTED_KEY_CACHE.set(key, quoted);
+  }
+  return quoted;
 }
 
-function sortKeys(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(sortKeys);
-  if (value && typeof value === "object") {
-    const out: Record<string, unknown> = {};
-    for (const k of Object.keys(value as Record<string, unknown>).sort()) {
-      const v = (value as Record<string, unknown>)[k];
-      if (v !== undefined) out[k] = sortKeys(v);
+function sortKeysInPlace(keys: string[]): string[] {
+  const len = keys.length;
+  if (len <= 1) return keys;
+  if (len === 2) {
+    if (keys[0] > keys[1]) {
+      const tmp = keys[0];
+      keys[0] = keys[1];
+      keys[1] = tmp;
     }
-    return out;
+    return keys;
   }
-  return value;
+  if (len === 3) {
+    let a = keys[0];
+    let b = keys[1];
+    let c = keys[2];
+    if (a > b) { const t = a; a = b; b = t; }
+    if (b > c) { const t = b; b = c; c = t; if (a > b) { const t2 = a; a = b; b = t2; } }
+    keys[0] = a;
+    keys[1] = b;
+    keys[2] = c;
+    return keys;
+  }
+  return keys.sort();
+}
+
+function writeCanonicalValue(value: unknown): string {
+  if (value === null) return "null";
+  const t = typeof value;
+  if (t === "string") return JSON.stringify(value);
+  if (t === "number") return Number.isFinite(value as number) ? String(value) : "null";
+  if (t === "boolean") return value ? "true" : "false";
+  if (t !== "object") return "null";
+
+  if (Array.isArray(value)) {
+    const len = value.length;
+    if (len === 0) return "[]";
+    let out = "[";
+    for (let i = 0; i < len; i += 1) {
+      if (i > 0) out += ",";
+      const item = value[i];
+      out += item === undefined || typeof item === "function" || typeof item === "symbol"
+        ? "null"
+        : writeCanonicalValue(item);
+    }
+    return `${out}]`;
+  }
+
+  const obj = value as Record<string, unknown>;
+  const keys = sortKeysInPlace(Object.keys(obj));
+  const len = keys.length;
+  if (len === 0) return "{}";
+  let out = "{";
+  let first = true;
+  for (let i = 0; i < len; i += 1) {
+    const k = keys[i];
+    const v = obj[k];
+    if (v === undefined || typeof v === "function" || typeof v === "symbol") continue;
+    if (!first) out += ",";
+    first = false;
+    out += `${quoteKey(k)}:${writeCanonicalValue(v)}`;
+  }
+  return `${out}}`;
+}
+
+export function canonicalJson(value: unknown): string {
+  if (value === undefined || typeof value === "function" || typeof value === "symbol") {
+    return JSON.stringify(value);
+  }
+  return writeCanonicalValue(value);
 }
 
 const utf8Encoder = new TextEncoder();
@@ -366,7 +435,24 @@ export function documentDigest(doc: MindmapDocument): string {
   };
 
   const writeValue = (value: unknown) => {
-    if (value === null || typeof value !== "object") {
+    if (value === null) {
+      push("null");
+      return;
+    }
+    const t = typeof value;
+    if (t === "string") {
+      push(JSON.stringify(value));
+      return;
+    }
+    if (t === "number") {
+      push(Number.isFinite(value as number) ? String(value) : "null");
+      return;
+    }
+    if (t === "boolean") {
+      push(value ? "true" : "false");
+      return;
+    }
+    if (t !== "object") {
       push(JSON.stringify(value) ?? "null");
       return;
     }
@@ -381,42 +467,42 @@ export function documentDigest(doc: MindmapDocument): string {
       return;
     }
     const obj = value as Record<string, unknown>;
-    const keys = Object.keys(obj).sort();
+    const keys = sortKeysInPlace(Object.keys(obj));
     push("{");
     let first = true;
-    for (const k of keys) {
+    for (let i = 0; i < keys.length; i += 1) {
+      const k = keys[i];
       const v = obj[k];
       if (v === undefined) continue;
       if (!first) push(",");
       first = false;
-      push(JSON.stringify(k));
-      push(":");
+      push(`${quoteKey(k)}:`);
       writeValue(v);
     }
     push("}");
   };
 
   const writeAssets = (assets: Record<string, InlineAsset>) => {
-    const ids = Object.keys(assets).sort();
+    const ids = sortKeysInPlace(Object.keys(assets));
     push("{");
     let first = true;
-    for (const id of ids) {
+    for (let i = 0; i < ids.length; i += 1) {
+      const id = ids[i];
       const asset = assets[id];
       if (!asset) continue;
       if (!first) push(",");
       first = false;
-      push(JSON.stringify(id));
-      push(":{");
+      push(`${JSON.stringify(id)}:{`);
       const assetObj = asset as unknown as Record<string, unknown>;
-      const keys = Object.keys(assetObj).sort();
+      const keys = sortKeysInPlace(Object.keys(assetObj));
       let firstField = true;
-      for (const k of keys) {
+      for (let j = 0; j < keys.length; j += 1) {
+        const k = keys[j];
         const v = assetObj[k];
         if (v === undefined) continue;
         if (!firstField) push(",");
         firstField = false;
-        push(JSON.stringify(k));
-        push(":");
+        push(`${quoteKey(k)}:`);
         if (k === "dataBase64" && typeof v === "string") {
           push(JSON.stringify(hashAssetBase64(asset)));
         } else {
@@ -429,16 +515,16 @@ export function documentDigest(doc: MindmapDocument): string {
   };
 
   const docObj = doc as unknown as Record<string, unknown>;
-  const topKeys = Object.keys(docObj).sort();
+  const topKeys = sortKeysInPlace(Object.keys(docObj));
   push("{");
   let firstTop = true;
-  for (const k of topKeys) {
+  for (let i = 0; i < topKeys.length; i += 1) {
+    const k = topKeys[i];
     const v = docObj[k];
     if (v === undefined) continue;
     if (!firstTop) push(",");
     firstTop = false;
-    push(JSON.stringify(k));
-    push(":");
+    push(`${quoteKey(k)}:`);
     if (k === "assets" && v && typeof v === "object" && !Array.isArray(v)) {
       writeAssets(v as Record<string, InlineAsset>);
     } else {

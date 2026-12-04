@@ -1291,6 +1291,22 @@ describe("revision-bound live checkpoints (local D1)", () => {
     expect(current.revision).toBe(2);
     expect(current.checkpoint.snapshot === second.snapshot).toBe(true);
     expect(LoroSyncAdapter.fromSnapshot(Buffer.from(current.checkpoint.snapshot, "base64")).getDocument()).toEqual(current.document);
+    // Conditional live read returns 304 when revision + room match, and full 200 when either differs
+    const condHit = await request(path, "GET", cookie, undefined, {
+      ...headers(owner),
+      "X-Loomind-Live-Known": `2:${first.room}`,
+    });
+    expect(condHit.status).toBe(304);
+    const condMissRev = await request(path, "GET", cookie, undefined, {
+      ...headers(owner),
+      "X-Loomind-Live-Known": `1:${first.room}`,
+    });
+    expect(condMissRev.status).toBe(200);
+    const condMissRoom = await request(path, "GET", cookie, undefined, {
+      ...headers(owner),
+      "X-Loomind-Live-Known": `2:${crypto.randomUUID()}`,
+    });
+    expect(condMissRoom.status).toBe(200);
     expect(await env.DB.prepare("SELECT count(*) FROM mindmap_revisions WHERE mindmap_id = ?").bind(id).first("count(*)")).toBe(2);
     expect((await request(path, "PUT", cookie, doc, { [OWNER_HEADER]: owner, "If-Match": '"2"' })).status).toBe(200);
     expect(await read()).toEqual({ revision: 3, document: doc, checkpoint: null });

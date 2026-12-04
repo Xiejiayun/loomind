@@ -20,7 +20,7 @@ import {
   X,
 } from "lucide-react";
 import {
-  collectAllTopics,
+  findTopicLocation,
   richTextToPlainText,
   type MindmapLayoutResult,
 } from "@loomind/core";
@@ -34,7 +34,7 @@ import {
   type NodeAiActionKind,
 } from "@loomind/ai";
 import type { AiChatMessage, AiChatPersistence, EditorAiRuntime } from "../ai-runtime.js";
-import { useMindmapStore } from "../context.js";
+import { useMindmapStore, useMindmapStoreApi } from "../context.js";
 import { useEditorI18n } from "../i18n.js";
 import { collectSearchSources } from "./ai-search-sources.js";
 import { isImeComposingEvent } from "./input-guards.js";
@@ -104,12 +104,12 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
   onRejectProposal,
   onClose,
 }) => {
+  const storeApi = useMindmapStoreApi();
   const doc = useMindmapStore((s) => s.doc);
   const adapter = useMindmapStore((s) => s.adapter);
   const selectedTopicIds = useMindmapStore((s) => s.selectedTopicIds);
   const selectTopics = useMindmapStore((s) => s.selectTopics);
   const setCamera = useMindmapStore((s) => s.setCamera);
-  const camera = useMindmapStore((s) => s.camera);
   const undo = useMindmapStore((s) => s.undo);
   const canUndo = useMindmapStore((s) => s.canUndo);
   const { locale, t } = useEditorI18n();
@@ -181,8 +181,12 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
     () => doc.sheets.find((s) => s.id === doc.activeSheetId) ?? doc.sheets[0],
     [doc],
   );
-  const topicMap = useMemo(() => collectAllTopics(sheet), [sheet]);
-  const isGenerationSeed = seedTitle !== undefined && topicMap.size === 1 &&
+  const hasTopic = (topicId: string) => Boolean(findTopicLocation(sheet, topicId));
+  const isSingleTopicSheet =
+    sheet.rootTopic.children.length === 0 &&
+    sheet.floatingTopics.length === 0 &&
+    sheet.summaries.length === 0;
+  const isGenerationSeed = seedTitle !== undefined && isSingleTopicSheet &&
     sheet.boundaries.length === 0 && sheet.relationships.length === 0 &&
     richTextToPlainText(sheet.rootTopic.title) === seedTitle &&
     Object.keys(sheet.rootTopic).every(key => key === "id" || key === "title" || key === "children") &&
@@ -190,7 +194,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
     !messages.some(message => message.mutation?.targetTopicId === sheet.rootTopic.id);
 
   const activeTopicId = !ignoreSelection && selectedTopicIds.length > 0 ? selectedTopicIds[0] : null;
-  const activeTopic = activeTopicId ? topicMap.get(activeTopicId) : undefined;
+  const activeTopic = activeTopicId ? findTopicLocation(sheet, activeTopicId)?.topic : undefined;
   const activeTopicTitle = activeTopic ? richTextToPlainText(activeTopic.title) || t.a11y.untitledTopic : null;
 
   const selectedTopicKey = selectedTopicIds.join(",");
@@ -211,7 +215,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
   }, [open, readOnly]);
 
   const focusTopic = (topicId: string) => {
-    if (!topicMap.has(topicId)) return;
+    if (!hasTopic(topicId)) return;
     selectTopics([topicId]);
     if (onFocusTopic) {
       onFocusTopic(topicId);
@@ -219,11 +223,12 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
     }
     const node = layout.nodes.get(topicId);
     if (node) {
+      const scale = storeApi.getState().camera.scale;
       const vw = Math.max(320, window.innerWidth - 360);
       const vh = Math.max(320, window.innerHeight - 80);
       setCamera({
-        x: vw / 2 - (node.contentBox.x + node.contentBox.width / 2) * camera.scale,
-        y: vh / 2 - (node.contentBox.y + node.contentBox.height / 2) * camera.scale,
+        x: vw / 2 - (node.contentBox.x + node.contentBox.width / 2) * scale,
+        y: vh / 2 - (node.contentBox.y + node.contentBox.height / 2) * scale,
       });
     }
   };
@@ -476,7 +481,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
                 </div>
                 <ul className="space-y-1">
                   {steps.map((step) => {
-                    const canFocus = Boolean(step.topicId && topicMap.has(step.topicId));
+                    const canFocus = Boolean(step.topicId && hasTopic(step.topicId));
                     return (
                       <li key={step.id} className="flex items-start justify-between gap-2 text-[11px]">
                         <div className="flex min-w-0 items-start gap-1.5">
@@ -672,7 +677,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
         {messages.length === 0 ? (
           <div
             className={`flex min-h-full flex-col justify-center ${
-              readOnly || topicMap.size > 1 ? "items-center text-center" : ""
+              readOnly || !isSingleTopicSheet ? "items-center text-center" : ""
             }`}
           >
             <div className="mb-3 inline-flex h-10 w-10 items-center justify-center rounded-2xl border border-[var(--lm-iris-border)] bg-[var(--lm-iris-soft)] text-[var(--lm-text-primary)] shadow-sm">
@@ -821,10 +826,10 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
                           )}
                         </div>
                       )}
-                      {msg.outcome && msg.outcome.highlights.filter((h) => topicMap.has(h.topicId)).length > 0 && (
+                      {msg.outcome && msg.outcome.highlights.some((h) => hasTopic(h.topicId)) && (
                         <div className="mt-2 flex flex-wrap gap-1">
                           {msg.outcome.highlights
-                            .filter((h) => topicMap.has(h.topicId))
+                            .filter((h) => hasTopic(h.topicId))
                             .slice(0, 4)
                             .map((h) => (
                               <button
@@ -839,7 +844,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
                         </div>
                       )}
                       <div className="mt-2 flex items-center gap-2">
-                        {msg.mutation?.targetTopicId && topicMap.has(msg.mutation.targetTopicId) && (
+                        {msg.mutation?.targetTopicId && hasTopic(msg.mutation.targetTopicId) && (
                           <button
                             type="button"
                             onClick={() => focusTopic(msg.mutation!.targetTopicId!)}

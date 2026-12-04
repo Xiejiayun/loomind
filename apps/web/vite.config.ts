@@ -1,14 +1,38 @@
-import { defineConfig } from "vite";
+import { fileURLToPath } from "node:url";
+import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 
-export default defineConfig({
-  plugins: [react(), tailwindcss()],
-  resolve: {
-    alias: {
-      "loro-crdt": "loro-crdt/base64",
+function loroStreamingWasmPlugin(): Plugin {
+  const virtualId = "\0loro-crdt-streaming";
+  const webEntry = fileURLToPath(
+    new URL("../../packages/core/node_modules/loro-crdt/web/index.js", import.meta.url),
+  );
+  const wasmUrlImport = `${fileURLToPath(
+    new URL("../../packages/core/node_modules/loro-crdt/web/loro_wasm_bg.wasm", import.meta.url),
+  )}?url`;
+
+  return {
+    name: "loomind-loro-streaming-wasm",
+    enforce: "pre",
+    resolveId(source) {
+      if (source === "loro-crdt") return virtualId;
+      return null;
     },
-  },
+    load(id) {
+      if (id !== virtualId) return null;
+      return [
+        `import init from ${JSON.stringify(webEntry)};`,
+        `import wasmUrl from ${JSON.stringify(wasmUrlImport)};`,
+        `await init({ module_or_path: wasmUrl });`,
+        `export * from ${JSON.stringify(webEntry)};`,
+      ].join("\n");
+    },
+  };
+}
+
+export default defineConfig({
+  plugins: [loroStreamingWasmPlugin(), react(), tailwindcss()],
   optimizeDeps: {
     exclude: ["loro-crdt"],
     esbuildOptions: {

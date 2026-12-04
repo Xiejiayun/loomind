@@ -5,10 +5,21 @@ import { DRAFT_LIMIT, OWNER_HEADER, ROOM_HEADER } from "./shared.js";
 import { bytesToBase64 } from "../base64.js";
 export { bytesToBase64 } from "../base64.js";
 
-function exceedsDraftLimit(doc: MindmapDocument): boolean {
+function exactDocumentBytes(doc: MindmapDocument): number {
   const body = JSON.stringify(doc);
-  if (body.length * 3 <= DRAFT_LIMIT) return false;
-  return new Blob([body]).size > DRAFT_LIMIT;
+  if (body.length * 3 <= DRAFT_LIMIT) return body.length * 3;
+  return new Blob([body]).size;
+}
+
+function measureAssetsChars(doc: MindmapDocument): number {
+  let total = 0;
+  const assets = doc.assets;
+  for (const key in assets) {
+    if (Object.hasOwn(assets, key)) {
+      total += assets[key]?.dataBase64?.length ?? 0;
+    }
+  }
+  return total;
 }
 
 const PEER_COLORS = [
@@ -29,7 +40,13 @@ function hashColor(seed: string): string {
   return PEER_COLORS[Math.abs(h) % PEER_COLORS.length];
 }
 
+type Uint8ArrayWithFromBase64 = Uint8ArrayConstructor & { fromBase64?: (b64: string) => Uint8Array };
+
 export function base64ToBytes(b64: string): Uint8Array {
+  const native = (Uint8Array as Uint8ArrayWithFromBase64).fromBase64;
+  if (typeof native === "function") {
+    return native(b64);
+  }
   const bin = atob(b64);
   const out = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i += 1) {
@@ -86,6 +103,8 @@ export class CollabSession {
   private lastSentVersion: ReturnType<LoroSyncAdapter["getVersion"]>;
   private pendingDeltaBytes: QueuedDelta[] = [];
   private lastActivityAt = Date.now();
+  private approxDocBytes = -1;
+  private lastAssetsChars = -1;
 
   constructor(
     private readonly owner: string,
@@ -103,6 +122,22 @@ export class CollabSession {
     this.lastSentVersion = adapter.getVersion();
   }
 
+  private checkExceedsDraftLimit(doc: MindmapDocument, deltaBytes: number): boolean {
+    const assetsChars = measureAssetsChars(doc);
+    const mustRecheck =
+      this.approxDocBytes < 0 ||
+      assetsChars !== this.lastAssetsChars ||
+      deltaBytes > 4096 ||
+      this.approxDocBytes + deltaBytes * 4 + 4096 >= DRAFT_LIMIT * 0.75;
+    if (mustRecheck) {
+      this.lastAssetsChars = assetsChars;
+      this.approxDocBytes = exactDocumentBytes(doc);
+      return this.approxDocBytes > DRAFT_LIMIT;
+    }
+    this.approxDocBytes += deltaBytes * 4 + 1024;
+    return false;
+  }
+
   start(unsentSince?: ReturnType<LoroSyncAdapter["getVersion"]>): void {
     if (this.closed) return;
 
@@ -110,11 +145,14 @@ export class CollabSession {
     const publish = () => {
       if (this.applyingRemote) return;
       if (this.readOnly) return;
-      if (exceedsDraftLimit(this.adapter.getDocument())) return;
       const fromVersion = this.lastSentVersion;
       const delta = this.adapter.exportUpdates(fromVersion);
-      this.lastSentVersion = this.adapter.getVersion();
       if (delta.byteLength === 0) return;
+      if (this.checkExceedsDraftLimit(this.adapter.getDocument(), delta.byteLength)) {
+        this.lastSentVersion = this.adapter.getVersion();
+        return;
+      }
+      this.lastSentVersion = this.adapter.getVersion();
 
       this.lastActivityAt = Date.now();
       const updateB64 = bytesToBase64(delta);

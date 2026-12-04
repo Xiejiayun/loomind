@@ -11,24 +11,33 @@ export function fnv1aSeed(input: string): number {
   return (hash >>> 0) | 1;
 }
 
-const r = (n: number) => Math.round(n * 10) / 10;
-
-function evalCubic(p0: Point, p1: Point, p2: Point, p3: Point, t: number): Point {
-  const mt = 1 - t;
-  const mt2 = mt * mt;
-  const t2 = t * t;
-  return {
-    x: mt2 * mt * p0.x + 3 * mt2 * t * p1.x + 3 * mt * t2 * p2.x + t2 * t * p3.x,
-    y: mt2 * mt * p0.y + 3 * mt2 * t * p1.y + 3 * mt * t2 * p2.y + t2 * t * p3.y,
-  };
+/** Exact equivalent of `fnv1aSeed(`${a}->${b}`)` without allocating a concatenated string. */
+export function fnv1aSeedArrow(a: string, b: string): number {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < a.length; i++) {
+    hash ^= a.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  hash ^= 45; // '-'
+  hash = Math.imul(hash, 0x01000193);
+  hash ^= 62; // '>'
+  hash = Math.imul(hash, 0x01000193);
+  for (let i = 0; i < b.length; i++) {
+    hash ^= b.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0) | 1;
 }
 
-function evalCubicTangent(p0: Point, p1: Point, p2: Point, p3: Point, t: number): Point {
-  const mt = 1 - t;
-  return {
-    x: 3 * mt * mt * (p1.x - p0.x) + 6 * mt * t * (p2.x - p1.x) + 3 * t * t * (p3.x - p2.x),
-    y: 3 * mt * mt * (p1.y - p0.y) + 6 * mt * t * (p2.y - p1.y) + 3 * t * t * (p3.y - p2.y),
-  };
+const r = (n: number) => Math.round(n * 10) / 10;
+
+export function buildBezierSvgPath(x0: number, y0: number, x3: number, y3: number, horizontal = true): string {
+  if (horizontal) {
+    const dx = (x3 - x0) * 0.52;
+    return `M ${r(x0)} ${r(y0)} C ${r(x0 + dx)} ${r(y0)}, ${r(x3 - dx)} ${r(y3)}, ${r(x3)} ${r(y3)}`;
+  }
+  const dy = (y3 - y0) * 0.52;
+  return `M ${r(x0)} ${r(y0)} C ${r(x0)} ${r(y0 + dy)}, ${r(x3)} ${r(y3 - dy)}, ${r(x3)} ${r(y3)}`;
 }
 
 export function buildBezierPath(p0: Point, p3: Point, horizontal = true): {
@@ -51,6 +60,12 @@ export function buildBezierPath(p0: Point, p3: Point, horizontal = true): {
   return { svgPath, p1, p2 };
 }
 
+let ribbonCap = 17;
+let ribbonUpperX = new Float64Array(ribbonCap);
+let ribbonUpperY = new Float64Array(ribbonCap);
+let ribbonLowerX = new Float64Array(ribbonCap);
+let ribbonLowerY = new Float64Array(ribbonCap);
+
 /** Organic tapered cubic ribbon closed SVG fill path */
 export function buildTaperedRibbonPath(
   p0: Point,
@@ -59,32 +74,59 @@ export function buildTaperedRibbonPath(
   wEnd = 1.6,
   samples = 16,
 ): { svgPath: string; fillPath: string } {
-  const { svgPath, p1, p2 } = buildBezierPath(p0, p3, true);
-  const upper: Point[] = [];
-  const lower: Point[] = [];
+  const x0 = p0.x;
+  const y0 = p0.y;
+  const x3 = p3.x;
+  const y3 = p3.y;
+  const dx = (x3 - x0) * 0.52;
+  const x1 = x0 + dx;
+  const x2 = x3 - dx;
+  const svgPath = `M ${r(x0)} ${r(y0)} C ${r(x1)} ${r(y0)}, ${r(x2)} ${r(y3)}, ${r(x3)} ${r(y3)}`;
+
+  if (samples + 1 > ribbonCap) {
+    ribbonCap = samples + 1;
+    ribbonUpperX = new Float64Array(ribbonCap);
+    ribbonUpperY = new Float64Array(ribbonCap);
+    ribbonLowerX = new Float64Array(ribbonCap);
+    ribbonLowerY = new Float64Array(ribbonCap);
+  }
+
+  const dx10 = x1 - x0;
+  const dx21 = x2 - x1;
+  const dy21 = y3 - y0;
+  const dx32 = x3 - x2;
+  const invSamples = 1 / samples;
 
   for (let i = 0; i <= samples; i++) {
-    const t = i / samples;
-    const pt = evalCubic(p0, p1, p2, p3, t);
-    const tan = evalCubicTangent(p0, p1, p2, p3, t);
-    const len = Math.hypot(tan.x, tan.y) || 1;
-    const nx = -tan.y / len;
-    const ny = tan.x / len;
+    const t = i * invSamples;
     const mt = 1 - t;
-    const halfW = 0.5 * (wStart * mt * mt + wEnd * (1 - mt * mt));
-    upper.push({ x: pt.x + nx * halfW, y: pt.y + ny * halfW });
-    lower.push({ x: pt.x - nx * halfW, y: pt.y - ny * halfW });
+    const mt2 = mt * mt;
+    const t2 = t * t;
+    const px = mt2 * mt * x0 + 3 * mt2 * t * x1 + 3 * mt * t2 * x2 + t2 * t * x3;
+    const py = mt2 * mt * y0 + 3 * mt2 * t * y0 + 3 * mt * t2 * y3 + t2 * t * y3;
+    const tx = 3 * mt2 * dx10 + 6 * mt * t * dx21 + 3 * t2 * dx32;
+    const ty = 6 * mt * t * dy21;
+    const len = Math.hypot(tx, ty) || 1;
+    const halfW = 0.5 * (wStart * mt2 + wEnd * (1 - mt2));
+    const ox = (-ty / len) * halfW;
+    const oy = (tx / len) * halfW;
+    ribbonUpperX[i] = px + ox;
+    ribbonUpperY[i] = py + oy;
+    ribbonLowerX[i] = px - ox;
+    ribbonLowerY[i] = py - oy;
   }
 
-  const parts: string[] = [`M ${r(upper[0].x)} ${r(upper[0].y)}`];
-  for (let i = 1; i < upper.length; i++) {
-    parts.push(`L ${r(upper[i].x)} ${r(upper[i].y)}`);
+  const parts = new Array<string>(samples * 2 + 3);
+  let pIdx = 0;
+  parts[pIdx++] = `M ${r(ribbonUpperX[0])} ${r(ribbonUpperY[0])}`;
+  for (let i = 1; i <= samples; i++) {
+    parts[pIdx++] = ` L ${r(ribbonUpperX[i])} ${r(ribbonUpperY[i])}`;
   }
-  for (let i = lower.length - 1; i >= 0; i--) {
-    parts.push(`L ${r(lower[i].x)} ${r(lower[i].y)}`);
+  for (let i = samples; i >= 0; i--) {
+    parts[pIdx++] = ` L ${r(ribbonLowerX[i])} ${r(ribbonLowerY[i])}`;
   }
-  parts.push("Z");
-  return { svgPath, fillPath: parts.join(" ") };
+  parts[pIdx] = " Z";
+  return { svgPath, fillPath: parts.join("") };
 }
 
 export function buildElbowPath(p0: Point, p3: Point, verticalFirst = false): string {

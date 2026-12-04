@@ -1,8 +1,8 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { StoreApi } from "zustand";
 import {
-  collectAllTopics,
   createMindmapStore,
+  findTopicLocation,
   getPalette,
   getTemplate,
   LayoutEngine,
@@ -31,19 +31,20 @@ import { CommandK } from "./chrome/CommandK.js";
 import { ContextMenu } from "./chrome/ContextMenu.js";
 import { EvidenceDrawer } from "./chrome/EvidenceDrawer.js";
 import { resolveEditorGlobalShortcut } from "./chrome/editor-shortcuts.js";
-import { ExportModal } from "./chrome/ExportModal.js";
-import { ImportModal } from "./chrome/ImportModal.js";
 import { findTopicsInSheet } from "./chrome/find-replace.js";
 import { FindReplaceBar } from "./chrome/FindReplaceBar.js";
 import { FormatPanel } from "./chrome/FormatPanel.js";
 import { SheetBar } from "./chrome/SheetBar.js";
 import { ShortcutsHelp } from "./chrome/ShortcutsHelp.js";
 import { TopToolbar } from "./chrome/TopToolbar.js";
-import { MindmapStoreContext, useMindmapStore } from "./context.js";
+import { MindmapStoreContext, useMindmapStore, useMindmapStoreApi } from "./context.js";
 import { useEditorI18n } from "./i18n.js";
 import type { OutlinerViewProps } from "./outline/OutlinerView.js";
 import { PitchOverlay } from "./pitch/PitchOverlay.js";
 import { createReadOnlyGuardAdapter } from "./readonly-adapter.js";
+
+const LazyExportModal = lazy(() => import("./chrome/ExportModal.js").then(({ ExportModal }) => ({ default: ExportModal })));
+const LazyImportModal = lazy(() => import("./chrome/ImportModal.js").then(({ ImportModal }) => ({ default: ImportModal })));
 
 type OutlinerViewComponent = React.ComponentType<OutlinerViewProps>;
 let cachedOutlinerView: OutlinerViewComponent | null = null;
@@ -132,12 +133,12 @@ const MindmapEditorInner: React.FC<
   initialFocusTopicId,
   onNavigateCrossMapHref,
 }) => {
+  const storeApi = useMindmapStoreApi();
   const doc = useMindmapStore((s) => s.doc);
   const dispatch = useMindmapStore((s) => s.dispatch);
   const drillRootId = useMindmapStore((s) => s.drillRootId);
   const viewMode = useMindmapStore((s) => s.viewMode);
   const setViewMode = useMindmapStore((s) => s.setViewMode);
-  const camera = useMindmapStore((s) => s.camera);
   const setCamera = useMindmapStore((s) => s.setCamera);
   const zenMode = useMindmapStore((s) => s.zenMode);
   const setZenMode = useMindmapStore((s) => s.setZenMode);
@@ -210,8 +211,7 @@ const MindmapEditorInner: React.FC<
   const [pendingProposals, setPendingProposals] = useState<AiProposalItem[]>([]);
   const [evidenceTopicId, setEvidenceTopicId] = useState<string | null>(null);
   const adapter = useMindmapStore((s) => s.adapter);
-  const activeSheetTopics = useMemo(() => collectAllTopics(activeSheet), [activeSheet]);
-  const evidenceTopic = evidenceTopicId ? activeSheetTopics.get(evidenceTopicId) ?? null : null;
+  const evidenceTopic = evidenceTopicId ? findTopicLocation(activeSheet, evidenceTopicId)?.topic ?? null : null;
 
   const handleAddProposals = useCallback((items: AiProposalItem[]) => {
     setPendingProposals((prev) => [...prev.filter((p) => p.status === "pending"), ...items]);
@@ -248,14 +248,14 @@ const MindmapEditorInner: React.FC<
   }, []);
 
   const handleMarkEvidenceOrigin = useCallback((topicId: string, origin: TopicOrigin) => {
-    const existing = activeSheetTopics.get(topicId)?.provenance;
+    const existing = findTopicLocation(activeSheet, topicId)?.topic.provenance;
     dispatch({
       type: "topic/setProvenance",
       sheetId: activeSheet.id,
       topicId,
       provenance: { origin, ...(existing?.citations ? { citations: existing.citations } : {}) },
     });
-  }, [activeSheet.id, activeSheetTopics, dispatch]);
+  }, [activeSheet, dispatch]);
 
   const searchMatches = useMemo(
     () => (findOpen && findQuery ? findTopicsInSheet(activeSheet, findQuery, { caseSensitive: findCaseSensitive }) : []),
@@ -324,16 +324,16 @@ const MindmapEditorInner: React.FC<
       const rect = viewportRef.current?.getBoundingClientRect();
       const vw = Math.max(320, rect?.width ?? window.innerWidth - 360);
       const vh = Math.max(320, rect?.height ?? window.innerHeight - 80);
-      setCamera(computeCenterCameraForBox(node.contentBox, camera.scale, vw, vh));
+      setCamera(computeCenterCameraForBox(node.contentBox, storeApi.getState().camera.scale, vw, vh));
     },
-    [layout, camera.scale, setCamera],
+    [layout, storeApi, setCamera],
   );
 
   const appliedInitialFocusRef = useRef<string | undefined>(undefined);
   const selectTopics = useMindmapStore((s) => s.selectTopics);
   useEffect(() => {
     if (!initialFocusTopicId || appliedInitialFocusRef.current === initialFocusTopicId) return;
-    const targetSheet = doc.sheets.find((s) => collectAllTopics(s).has(initialFocusTopicId));
+    const targetSheet = doc.sheets.find((s) => Boolean(findTopicLocation(s, initialFocusTopicId)));
     if (!targetSheet) return;
     appliedInitialFocusRef.current = initialFocusTopicId;
     if (targetSheet.id !== doc.activeSheetId) {
@@ -524,8 +524,16 @@ const MindmapEditorInner: React.FC<
         onClose={() => setContextMenu(null)}
         onOpenAiForTopic={readOnly ? undefined : (topicId) => openAiChat({ type: "focus", topicId })}
       />
-      {fileAction === "import" && !readOnly && <ImportModal isDark={isDark} onClose={() => setFileAction(null)} />}
-      {fileAction === "export" && <ExportModal isDark={isDark} layout={exportLayout} onClose={() => setFileAction(null)} />}
+      {fileAction === "import" && !readOnly && (
+        <Suspense fallback={null}>
+          <LazyImportModal isDark={isDark} onClose={() => setFileAction(null)} />
+        </Suspense>
+      )}
+      {fileAction === "export" && (
+        <Suspense fallback={null}>
+          <LazyExportModal isDark={isDark} layout={exportLayout} onClose={() => setFileAction(null)} />
+        </Suspense>
+      )}
       <CommandK
         open={cmdkOpen}
         isDark={isDark}

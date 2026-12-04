@@ -37,15 +37,19 @@ interface MinimapProps {
   viewportRef?: React.RefObject<HTMLDivElement | null>;
 }
 
-export const Minimap: React.FC<MinimapProps> = ({ layout, appearance, viewportRef }) => {
+export const Minimap: React.FC<MinimapProps> = (props) => {
   const open = useMindmapStore((s) => s.minimapOpen);
+  if (!open) return null;
+  return <MinimapContent {...props} />;
+};
+
+const MinimapContent: React.FC<MinimapProps> = ({ layout, appearance, viewportRef }) => {
   const doc = useMindmapStore((s) => s.doc);
   const camera = useMindmapStore((s) => s.camera);
   const setCamera = useMindmapStore((s) => s.setCamera);
   const [viewportSize, setViewportSize] = useState<{ width: number; height: number } | null>(null);
 
   useEffect(() => {
-    if (!open) return;
     const el = viewportRef?.current;
     if (!el) return;
     const update = () => {
@@ -63,7 +67,7 @@ export const Minimap: React.FC<MinimapProps> = ({ layout, appearance, viewportRe
     const observer = new ResizeObserver(update);
     observer.observe(el);
     return () => observer.disconnect();
-  }, [open, viewportRef]);
+  }, [viewportRef]);
 
   const nodeRects = useMemo(
     () =>
@@ -81,8 +85,6 @@ export const Minimap: React.FC<MinimapProps> = ({ layout, appearance, viewportRe
       )),
     [layout.nodes],
   );
-
-  if (!open) return null;
 
   const sheet = doc.sheets.find((s) => s.id === doc.activeSheetId) ?? doc.sheets[0];
   const palette = getThemePalette({ ...doc.theme, ...sheet.theme }, appearance);

@@ -71,7 +71,7 @@ export const mindmapStructurePlugin: StructureLayoutPlugin = {
     let leftWeight = 0;
 
     for (const child of parent.children) {
-      const w = estimateSubtreeWeight(child);
+      const w = ctx.stats.get(child.id)?.visibleWeight ?? estimateSubtreeWeight(child);
       if (child.direction === "right") {
         rightChildren.push(child);
         rightWeight += w;
