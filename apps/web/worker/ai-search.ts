@@ -2,18 +2,253 @@ import type { StreamEmit, WorkerAiRequest } from "./ai-providers.js";
 import { readJson } from "./http.js";
 
 const MAX_SOURCES = 5;
+const TAVILY_RECALL_RESULTS = 10;
+const TAVILY_FOLLOWUP_RESULTS = 5;
+const MAX_DESCRIPTION_CHARS = 1_000;
 const MONTHLY_SEARCH_LIMIT = 1_000;
+const SEARCH_TIMEOUT_MS = 12_000;
 const IN_MAP_SHORTCUT_INTENTS = new Set<WorkerAiRequest["intent"]>(["restyle", "cluster", "summarize"]);
 
+const LOW_SIGNAL_DOMAINS = [
+  "blog.csdn.net",
+  "baijiahao.baidu.com",
+  "wenku.baidu.com",
+  "jb51.net",
+  "jianshu.com",
+  "360doc.com",
+  "docin.com",
+  "book118.com",
+  "w3cschool.cn",
+  "runoob.com",
+] as const;
+
+const TWO_PART_TLDS = new Set([
+  "co.uk", "org.uk", "ac.uk", "gov.uk",
+  "com.cn", "org.cn", "net.cn", "gov.cn", "edu.cn",
+  "co.jp", "or.jp", "ne.jp", "ac.jp", "go.jp",
+  "com.au", "org.au", "edu.au", "gov.au",
+  "com.hk", "edu.hk", "gov.hk",
+  "com.tw", "org.tw", "edu.tw", "gov.tw",
+  "co.kr", "or.kr", "go.kr", "ac.kr",
+  "com.sg", "org.sg", "edu.sg", "gov.sg",
+  "com.br", "org.br", "gov.br",
+  "co.in", "org.in", "gov.in", "ac.in",
+]);
+
+const DOCS_SUBDOMAIN_RE = /^(?:docs?|developers?|dev|api|learn|help|support|reference|spec|specs|manual|handbook|wiki|guides?)\./i;
+const DOCS_PATH_RE = /\/(?:docs?|documentation|reference|api|guide|guides|manual|handbook|spec|specs|learn|changelog|release-notes|pricing|features)(?:\/|$)/i;
+const OFFICIAL_TLD_RE = /\.(?:gov|edu|int)(?:\.[a-z]{2})?$/i;
+
+const OFFICIAL_STANDARD_HOSTS = new Set([
+  "w3.org",
+  "ietf.org",
+  "datatracker.ietf.org",
+  "rfc-editor.org",
+  "iso.org",
+  "who.int",
+  "unicode.org",
+  "tc39.es",
+]);
+
+const AUTHORITATIVE_DOCS_HOSTS = new Set([
+  "developer.mozilla.org",
+  "learn.microsoft.com",
+  "docs.aws.amazon.com",
+  "cloud.google.com",
+  "developers.cloudflare.com",
+  "docs.github.com",
+  "nodejs.org",
+  "python.org",
+  "typescriptlang.org",
+  "react.dev",
+  "vuejs.org",
+  "vitejs.dev",
+  "nextjs.org",
+  "kubernetes.io",
+  "postgresql.org",
+  "sqlite.org",
+  "platform.openai.com",
+  "docs.anthropic.com",
+  "docs.tavily.com",
+]);
+
+const COMMUNITY_HOSTS = new Set([
+  "stackoverflow.com",
+  "stackexchange.com",
+  "reddit.com",
+  "zhihu.com",
+  "zhuanlan.zhihu.com",
+  "medium.com",
+  "dev.to",
+  "juejin.cn",
+  "v2ex.com",
+  "quora.com",
+  "news.ycombinator.com",
+  "substack.com",
+  "cnblogs.com",
+  "segmentfault.com",
+  "51cto.com",
+  "csdn.net",
+  "blog.csdn.net",
+  "jianshu.com",
+  "toutiao.com",
+  "youtube.com",
+  "bilibili.com",
+]);
+
+const ENTITY_STOPWORDS = new Set([
+  "the", "and", "for", "with", "about", "from", "into", "over", "under", "that", "this", "these", "those",
+  "what", "when", "where", "which", "who", "whom", "whose", "why", "how", "can", "could", "would", "should",
+  "will", "shall", "may", "might", "must", "need", "help", "please", "draw", "create", "make", "build",
+  "generate", "design", "write", "explain", "summarize", "summary", "outline", "mind", "map", "mindmap",
+  "plan", "pro", "free", "new", "best", "top", "compare", "comparison", "overview", "guide", "tutorial",
+  "features", "feature", "pricing", "price", "official", "website", "site", "docs", "doc", "documentation",
+  "reference", "api", "sdk", "cli", "spec", "specification", "changelog", "release", "notes", "version",
+  "expand", "subtopics", "subtopic", "topic", "topics", "branch", "branches", "node", "nodes", "rename",
+  "layout", "theme", "palette", "style", "english", "chinese", "japanese", "french", "spanish", "german",
+  "korean", "http", "https", "www", "com", "org", "net", "io", "dev", "app",
+]);
+
+const OFFICIAL_INTENT_RE = /(?:官网|官方|官方文档|文档|白皮书|手册|规范|标准|定价|价格|收费|套餐|版本|发布说明|更新日志|\b(?:official|documentation|docs|reference|spec(?:ification)?|changelog|release\s+notes|pricing|api|sdk|cli)\b)/iu;
+const CJK_RE = /[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]/u;
+const PURE_STYLE_ZH_RE = /^(?:请)?(?:帮我)?(?:把(?:这张|当前)?(?:导图|画布)?)?(?:切换|换|改|调整)(?:成|为)?(?:思维导图|逻辑图|组织结构图?|括号图|时间轴|鱼骨图|树型?表格|矩阵图|极光|暖纸|霓虹|森林|彩虹|配色|主题|布局|结构)[^？?]*[。！!]?$/u;
+const PURE_STYLE_EN_RE = /^(?:please\s+)?(?:switch|change|set|apply)\s+(?:the\s+)?(?:canvas\s+|map\s+)?(?:layout|structure|palette|theme|style)(?:\s+to)?\s+[\w\s-]{1,40}[.!]?$/i;
+const VALID_SOURCE_TYPES = new Set<SearchSourceType>(["official", "docs", "community", "web"]);
+
 class SearchQuotaReached extends Error {}
+
+export type SearchSourceType = "official" | "docs" | "community" | "web";
 
 export interface SearchSource {
   title: string;
   url: string;
+  domain: string;
+  sourceType: SearchSourceType;
   description?: string;
 }
 
-function searchQuery(req: WorkerAiRequest): string {
+export interface SearchSourceContext {
+  entityTokens?: string[];
+  promptDomains?: string[];
+  maxSources?: number;
+  singleDomainTarget?: boolean;
+}
+
+export interface SearchPlan {
+  query: string;
+  promptDomains: string[];
+  entityTokens: string[];
+  officialIntent: boolean;
+}
+
+function normalizeHost(hostname: string): string {
+  return hostname.toLowerCase().replace(/^www\./, "");
+}
+
+function parseRootDomain(hostname: string): { rootDomain: string; primaryLabel: string; labels: string[] } {
+  const host = normalizeHost(hostname);
+  const labels = host.split(".").filter(Boolean);
+  if (labels.length >= 3 && TWO_PART_TLDS.has(labels.slice(-2).join("."))) {
+    return {
+      rootDomain: labels.slice(-3).join("."),
+      primaryLabel: labels[labels.length - 3],
+      labels,
+    };
+  }
+  if (labels.length >= 2) {
+    return {
+      rootDomain: labels.slice(-2).join("."),
+      primaryLabel: labels[labels.length - 2],
+      labels,
+    };
+  }
+  return { rootDomain: host, primaryLabel: host, labels };
+}
+
+function normalizeToken(value: string): string {
+  return value.toLowerCase().replace(/[^a-z0-9]/g, "");
+}
+
+export function extractPromptDomains(text: string): string[] {
+  const domains: string[] = [];
+  const seen = new Set<string>();
+  const addDomain = (rawHost: string) => {
+    const host = normalizeHost(rawHost.replace(/[),.;:!?]+$/, ""));
+    if (!host || !host.includes(".") || host.length > 120 || seen.has(host)) return;
+    seen.add(host);
+    domains.push(host);
+  };
+
+  for (const match of text.matchAll(/https?:\/\/[^\s"'<>)\]}]+/gi)) {
+    const candidate = match[0].replace(/[),.;:!?]+$/, "");
+    if (!URL.canParse(candidate)) continue;
+    const parsed = new URL(candidate);
+    if (["https:", "http:"].includes(parsed.protocol) && !parsed.username && !parsed.password) {
+      addDomain(parsed.hostname);
+    }
+  }
+
+  const withoutUrls = text.replace(/https?:\/\/[^\s"'<>)\]}]+/gi, " ");
+  for (const match of withoutUrls.matchAll(/\b([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*\.(?:com|org|net|io|dev|ai|app|cloud|gov|edu|cn|co|uk|jp|de|fr|sh|so|me|tech))\b/gi)) {
+    addDomain(match[1]);
+  }
+  return domains.slice(0, 5);
+}
+
+export function cleanSearchQuery(raw: string): string {
+  const original = raw.trim().replace(/\s+/gu, " ");
+  if (!original) return "";
+
+  let cleaned = original
+    // Strip Chinese mind-map wrapper phrasing while keeping the core subject intact.
+    .replace(/^(?:请|麻烦|能不能|可以)?(?:帮我|给我|替我)?(?:画一张|画一个|绘制一张|绘制一个|画|生成一张|生成一个|生成|做一张|做一个|创建一张|创建一个|整理一下|整理|梳理一下|梳理|总结一下|总结|分析一下|介绍一下)(?:关于)?\s*/u, "")
+    .replace(/\s*(?:的)?(?:思维导图|脑图|导图|大纲|结构图|鱼骨图|时间轴)\s*[。？?！!]*$/u, "")
+    // Strip English mind-map wrapper phrasing.
+    .replace(/^(?:please\s+)?(?:can\s+you\s+|could\s+you\s+|help\s+me\s+)?(?:draw|create|generate|build|make|design)\s+(?:a\s+|an\s+)?(?:mind\s*map|map|diagram|outline)\s+(?:about|of|for|on)\s+/i, "")
+    .replace(/[？?！!。]+$/u, "")
+    .trim();
+
+  if (cleaned.length < 2) cleaned = original;
+  return cleaned.slice(0, 256);
+}
+
+export function extractEntityTokens(text: string): string[] {
+  const tokens: string[] = [];
+  const seen = new Set<string>();
+  const hasCjk = CJK_RE.test(text);
+
+  const pushToken = (rawToken: string) => {
+    const clean = normalizeToken(rawToken);
+    if (clean.length < 2 || ENTITY_STOPWORDS.has(clean) || seen.has(clean)) return;
+    seen.add(clean);
+    tokens.push(clean);
+  };
+
+  for (const match of text.matchAll(/[「《"“]([^」》"”]{2,40})[」》"”]/gu)) {
+    const inner = match[1].trim();
+    if (/^[A-Za-z0-9][A-Za-z0-9._ -]{1,39}$/.test(inner)) {
+      for (const part of inner.split(/\s+/)) pushToken(part);
+    }
+  }
+
+  const withoutUrls = text.replace(/https?:\/\/[^\s"'<>)\]}]+/gi, " ");
+  for (const match of withoutUrls.matchAll(/\b[A-Za-z][A-Za-z0-9.+-]{1,31}\b/g)) {
+    const token = match[0];
+    const lower = token.toLowerCase();
+    if (ENTITY_STOPWORDS.has(lower) || ENTITY_STOPWORDS.has(normalizeToken(token))) continue;
+    const isProperOrTech =
+      /[A-Z]/.test(token) ||
+      /[0-9]/.test(token) ||
+      token.includes(".") ||
+      token.includes("+") ||
+      hasCjk;
+    if (isProperOrTech) pushToken(token);
+  }
+
+  return tokens.slice(0, 8);
+}
+
+function resolveRawSearchText(req: WorkerAiRequest): string {
   let text = req.prompt;
   if (!text) {
     const pending = [req.context?.outline];
@@ -32,36 +267,238 @@ function searchQuery(req: WorkerAiRequest): string {
   return text.trim().replace(/\s+/gu, " ").slice(0, 256);
 }
 
-export function normalizeSearchSources(items: unknown[]): SearchSource[] {
-  const sources: SearchSource[] = [];
-  const seen = new Set<string>();
-  for (const item of items) {
-    if (!item || typeof item !== "object" || !("url" in item) || typeof item.url !== "string" || item.url.length > 1024) continue;
-    const url = URL.canParse(item.url) ? new URL(item.url) : null;
-    if (!url || !["https:", "http:"].includes(url.protocol) || url.username || url.password || seen.has(url.href)) continue;
-    seen.add(url.href);
-    const title = "title" in item && typeof item.title === "string" ? item.title.trim().slice(0, 160) : "";
-    const description = "content" in item && typeof item.content === "string" ? item.content.trim().slice(0, 600) : "";
-    sources.push({ title: title || url.hostname, url: url.href, ...(description && { description }) });
-    if (sources.length === MAX_SOURCES) break;
-  }
-  return sources;
+export function buildSearchPlan(req: WorkerAiRequest): SearchPlan {
+  const rawText = resolveRawSearchText(req);
+  const promptDomains = extractPromptDomains(rawText);
+  const query = cleanSearchQuery(rawText);
+  const entityTokens = extractEntityTokens(query);
+  const officialIntent = OFFICIAL_INTENT_RE.test(rawText) || promptDomains.length > 0;
+  return { query, promptDomains, entityTokens, officialIntent };
 }
 
-async function fetchSources(env: Env, query: string, signal: AbortSignal): Promise<SearchSource[]> {
-  const apiKey = env.TAVILY_API_KEY?.trim();
-  if (!apiKey) throw new Error("Missing Tavily API key");
+function isPureInMapRequest(req: WorkerAiRequest): boolean {
+  // Pure structural/visual shortcuts without an explicit written question operate only on the existing map.
+  if (IN_MAP_SHORTCUT_INTENTS.has(req.intent) && !req.prompt) {
+    return true;
+  }
+  const prompt = req.prompt.trim();
+  if (!prompt) return false;
+  if (extractPromptDomains(prompt).length > 0 || OFFICIAL_INTENT_RE.test(prompt)) return false;
+  if (req.intent === "restyle" && prompt.length <= 80) {
+    return true;
+  }
+  if (req.intent === "chat" && req.context?.outline && (PURE_STYLE_ZH_RE.test(prompt) || PURE_STYLE_EN_RE.test(prompt))) {
+    return true;
+  }
+  return false;
+}
+
+function matchesEntityDomain(
+  hostname: string,
+  pathname: string,
+  entityTokens: string[],
+): boolean {
+  if (!entityTokens.length) return false;
+  const { rootDomain, primaryLabel, labels } = parseRootDomain(hostname);
+  const cleanPrimary = normalizeToken(primaryLabel);
+
+  for (const token of entityTokens) {
+    if (token.length < 3 && token !== cleanPrimary) continue;
+    if (cleanPrimary === token) return true;
+    if (token.length >= 4 && cleanPrimary.length >= 4 && (cleanPrimary.startsWith(token) || token.startsWith(cleanPrimary))) {
+      return true;
+    }
+    // Check official GitHub org/repo pages such as github.com/cloudflare/...
+    if (rootDomain === "github.com") {
+      const firstSegment = normalizeToken(pathname.split("/").filter(Boolean)[0] ?? "");
+      if (firstSegment && firstSegment === token) return true;
+    }
+    // Check product subdomains on non-community hosts (e.g. cloudflare.pages.dev or docs.foo.com)
+    if (!COMMUNITY_HOSTS.has(hostname) && !COMMUNITY_HOSTS.has(rootDomain)) {
+      if (labels.some((label) => normalizeToken(label) === token)) return true;
+    }
+  }
+  return false;
+}
+
+export function classifySearchSource(
+  url: URL,
+  context: Pick<SearchSourceContext, "entityTokens" | "promptDomains"> = {},
+): SearchSourceType {
+  const hostname = normalizeHost(url.hostname);
+  const { rootDomain } = parseRootDomain(hostname);
+  const promptDomains = context.promptDomains ?? [];
+  const entityTokens = context.entityTokens ?? [];
+
+  if (promptDomains.some((d) => hostname === d || hostname.endsWith(`.${d}`))) {
+    return "official";
+  }
+  if (OFFICIAL_TLD_RE.test(hostname) || OFFICIAL_STANDARD_HOSTS.has(hostname) || OFFICIAL_STANDARD_HOSTS.has(rootDomain)) {
+    return "official";
+  }
+  if (matchesEntityDomain(hostname, url.pathname, entityTokens)) {
+    return "official";
+  }
+  if (COMMUNITY_HOSTS.has(hostname) || COMMUNITY_HOSTS.has(rootDomain)) {
+    return "community";
+  }
+  if (
+    AUTHORITATIVE_DOCS_HOSTS.has(hostname) ||
+    DOCS_SUBDOMAIN_RE.test(hostname) ||
+    DOCS_PATH_RE.test(url.pathname)
+  ) {
+    return "docs";
+  }
+  return "web";
+}
+
+function isDeepOfficialOrDocs(source: SearchSource): boolean {
+  if (source.sourceType !== "official" && source.sourceType !== "docs") return false;
+  if (!URL.canParse(source.url)) return false;
+  const parsed = new URL(source.url);
+  return parsed.pathname.length > 1 || DOCS_SUBDOMAIN_RE.test(normalizeHost(parsed.hostname));
+}
+
+function scoreCandidate(
+  source: SearchSource,
+  parsedUrl: URL,
+  rawScore: number | undefined,
+  index: number,
+  total: number,
+): number {
+  const hostname = normalizeHost(parsedUrl.hostname);
+  const relevance = typeof rawScore === "number" && Number.isFinite(rawScore)
+    ? Math.max(0, Math.min(1, rawScore))
+    : Math.max(0, 1 - index / Math.max(total, 1)) * 0.6;
+
+  let authority = 0;
+  if (source.sourceType === "official") {
+    authority += 0.55;
+    if (DOCS_SUBDOMAIN_RE.test(hostname) || DOCS_PATH_RE.test(parsedUrl.pathname)) {
+      authority += 0.18;
+    } else if (parsedUrl.pathname === "/" || parsedUrl.pathname === "") {
+      authority -= 0.06;
+    }
+  } else if (source.sourceType === "docs") {
+    authority += 0.30;
+    if (DOCS_SUBDOMAIN_RE.test(hostname)) authority += 0.08;
+  } else if (source.sourceType === "community") {
+    authority -= 0.18;
+  }
+
+  if (source.description && source.description.length >= 160) {
+    authority += 0.04;
+  }
+  return relevance + authority;
+}
+
+export function normalizeSearchSources(
+  items: unknown[],
+  context: SearchSourceContext = {},
+): SearchSource[] {
+  const limit = context.maxSources ?? MAX_SOURCES;
+  const candidates: Array<{ source: SearchSource; score: number; index: number; host: string }> = [];
+  const seen = new Set<string>();
+
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
+    if (!item || typeof item !== "object" || !("url" in item) || typeof item.url !== "string" || item.url.length > 1024) continue;
+    const url = URL.canParse(item.url) ? new URL(item.url) : null;
+    if (!url || !["https:", "http:"].includes(url.protocol) || url.username || url.password) continue;
+    url.hash = "";
+    if (seen.has(url.href)) continue;
+    seen.add(url.href);
+
+    const domain = normalizeHost(url.hostname);
+    const title = "title" in item && typeof item.title === "string" ? item.title.trim().slice(0, 160) : "";
+    const description = "content" in item && typeof item.content === "string" ? item.content.trim().slice(0, MAX_DESCRIPTION_CHARS) : "";
+    const explicitType = "sourceType" in item && typeof item.sourceType === "string" && VALID_SOURCE_TYPES.has(item.sourceType as SearchSourceType)
+      ? (item.sourceType as SearchSourceType)
+      : undefined;
+    const sourceType = explicitType ?? classifySearchSource(url, context);
+    const rawScore = "score" in item && typeof item.score === "number" ? item.score : undefined;
+
+    const source: SearchSource = {
+      title: title || domain,
+      url: url.href,
+      domain,
+      sourceType,
+      ...(description && { description }),
+    };
+    candidates.push({
+      source,
+      score: scoreCandidate(source, url, rawScore, i, items.length),
+      index: i,
+      host: domain,
+    });
+  }
+
+  // Keep persisted/caller order untouched when no ranking context is provided and items already fit.
+  const shouldRank = Boolean(context.entityTokens?.length || context.promptDomains?.length || candidates.length > limit || candidates.some((c) => c.source.sourceType !== "web"));
+  if (shouldRank) {
+    candidates.sort((a, b) => (b.score - a.score) || (a.index - b.index));
+  }
+
+  const maxPerHost = context.singleDomainTarget ? limit : 3;
+  const hostCounts = new Map<string, number>();
+  const selected: SearchSource[] = [];
+  for (const candidate of candidates) {
+    const used = hostCounts.get(candidate.host) ?? 0;
+    if (used >= maxPerHost) continue;
+    hostCounts.set(candidate.host, used + 1);
+    selected.push(candidate.source);
+    if (selected.length === limit) break;
+  }
+  return selected;
+}
+
+function buildExcludeDomains(plan: SearchPlan): string[] {
+  const excluded: string[] = [];
+  for (const host of LOW_SIGNAL_DOMAINS) {
+    const { rootDomain, primaryLabel } = parseRootDomain(host);
+    const mentionedInPrompt =
+      plan.promptDomains.some((d) => d === host || d === rootDomain) ||
+      plan.entityTokens.some((t) => t === normalizeToken(primaryLabel));
+    if (!mentionedInPrompt) excluded.push(host);
+  }
+  return excluded;
+}
+
+function findOfficialDomainCandidate(sources: SearchSource[], entityTokens: string[]): string | null {
+  if (!entityTokens.length) return null;
+  for (const source of sources) {
+    if (source.sourceType !== "official") continue;
+    if (!URL.canParse(source.url)) continue;
+    const { rootDomain } = parseRootDomain(new URL(source.url).hostname);
+    if (rootDomain && rootDomain !== "github.com" && !COMMUNITY_HOSTS.has(rootDomain)) {
+      return rootDomain;
+    }
+  }
+  return null;
+}
+
+async function reserveSearchCredit(env: Env): Promise<void> {
   const reservation = await env.DB.prepare(`INSERT INTO ai_usage_daily (bucket_key, day_utc, tier, request_count)
     VALUES ('search:tavily', date('now', 'start of month'), 'pro', 1)
     ON CONFLICT(bucket_key, day_utc, tier) DO UPDATE SET request_count = request_count + 1,
       updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE request_count < ?`)
     .bind(MONTHLY_SEARCH_LIMIT).run();
   if (!reservation.meta.changes) throw new SearchQuotaReached();
+}
+
+async function executeTavilyQuery(
+  env: Env,
+  payload: Record<string, unknown>,
+  signal: AbortSignal,
+): Promise<unknown[]> {
+  const apiKey = env.TAVILY_API_KEY?.trim();
+  if (!apiKey) throw new Error("Missing Tavily API key");
+  await reserveSearchCredit(env);
   signal.throwIfAborted();
   const response = await fetch("https://api.tavily.com/search", {
     method: "POST",
     headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
-    body: JSON.stringify({ query, search_depth: "basic", auto_parameters: false, max_results: MAX_SOURCES, include_answer: false, include_raw_content: false }),
+    body: JSON.stringify(payload),
     redirect: "manual",
     signal,
   });
@@ -74,35 +511,113 @@ async function fetchSources(env: Env, query: string, signal: AbortSignal): Promi
   if (!data || typeof data !== "object" || !("results" in data) || !Array.isArray(data.results)) {
     throw new Error("Invalid web search response");
   }
-  return normalizeSearchSources(data.results);
+  return data.results;
+}
+
+async function fetchSources(env: Env, plan: SearchPlan, signal: AbortSignal): Promise<SearchSource[]> {
+  const excludeDomains = buildExcludeDomains(plan);
+  const firstPayload: Record<string, unknown> = {
+    query: plan.query,
+    search_depth: "basic",
+    auto_parameters: false,
+    max_results: TAVILY_RECALL_RESULTS,
+    include_answer: false,
+    include_raw_content: false,
+    ...(plan.promptDomains.length > 0
+      ? { include_domains: plan.promptDomains }
+      : excludeDomains.length > 0
+        ? { exclude_domains: excludeDomains }
+        : {}),
+  };
+
+  const firstRaw = await executeTavilyQuery(env, firstPayload, signal);
+  const context: SearchSourceContext = {
+    entityTokens: plan.entityTokens,
+    promptDomains: plan.promptDomains,
+    singleDomainTarget: plan.promptDomains.length === 1,
+  };
+  const firstRanked = normalizeSearchSources(firstRaw, { ...context, maxSources: TAVILY_RECALL_RESULTS });
+
+  // Optional best-effort pass 2: when official docs are likely relevant and pass 1 lacks deep official pages,
+  // target the discovered official root domain (or bias toward official docs) without ever failing the request.
+  const deepOfficialCount = firstRanked.filter(isDeepOfficialOrDocs).length;
+  const officialDomain = findOfficialDomainCandidate(firstRanked, plan.entityTokens);
+  const needsOfficialFollowup =
+    plan.promptDomains.length === 0 &&
+    deepOfficialCount < 2 &&
+    (Boolean(officialDomain) || (plan.officialIntent && firstRanked.filter((s) => s.sourceType === "official" || s.sourceType === "docs").length === 0));
+
+  if (!needsOfficialFollowup) {
+    return firstRanked.slice(0, MAX_SOURCES);
+  }
+
+  try {
+    signal.throwIfAborted();
+    const followupPayload: Record<string, unknown> = officialDomain
+      ? {
+          query: plan.query,
+          search_depth: "basic",
+          auto_parameters: false,
+          max_results: TAVILY_FOLLOWUP_RESULTS,
+          include_answer: false,
+          include_raw_content: false,
+          include_domains: [officialDomain],
+        }
+      : {
+          query: `${plan.query} ${CJK_RE.test(plan.query) && !/[A-Za-z]/.test(plan.query) ? "官网 官方文档" : "official documentation"}`.slice(0, 256),
+          search_depth: "basic",
+          auto_parameters: false,
+          max_results: TAVILY_FOLLOWUP_RESULTS,
+          include_answer: false,
+          include_raw_content: false,
+          ...(excludeDomains.length > 0 ? { exclude_domains: excludeDomains } : {}),
+        };
+
+    const secondRaw = await executeTavilyQuery(env, followupPayload, signal);
+    return normalizeSearchSources([...secondRaw, ...firstRaw], {
+      ...context,
+      maxSources: MAX_SOURCES,
+    });
+  } catch {
+    if (signal.aborted) throw signal.reason;
+    return firstRanked.slice(0, MAX_SOURCES);
+  }
 }
 
 export async function searchBeforeGeneration(env: Env, req: WorkerAiRequest, emit: StreamEmit, signal: AbortSignal): Promise<SearchSource[]> {
   const isEn = req.locale === "en";
   signal.throwIfAborted();
-  // Pure structural/visual shortcuts without an explicit written question operate only on the existing map.
-  if (IN_MAP_SHORTCUT_INTENTS.has(req.intent) && !req.prompt) {
+  if (isPureInMapRequest(req)) {
     return [];
   }
-  const query = searchQuery(req);
-  if (!query) throw new Error(isEn ? "Enter a question or select a named topic to search." : "请输入问题或选择有标题的节点，以便联网搜索。");
+  const plan = buildSearchPlan(req);
+  if (!plan.query) throw new Error(isEn ? "Enter a question or select a named topic to search." : "请输入问题或选择有标题的节点，以便联网搜索。");
 
   const step = { id: "web-search", phase: "search" };
-  emit("step", { ...step, status: "running", title: isEn ? "Searching the web with Tavily…" : "正在用 Tavily 联网搜索…", detail: query });
-  const deadline = AbortSignal.any([signal, AbortSignal.timeout(10_000)]);
+  emit("step", { ...step, status: "running", title: isEn ? "Searching official & web sources…" : "正在优先检索官网与网页资料…", detail: plan.query });
+  const deadline = AbortSignal.any([signal, AbortSignal.timeout(SEARCH_TIMEOUT_MS)]);
   let onAbort: () => void;
   const interrupted = new Promise<never>((_, reject) => {
     onAbort = () => reject(deadline.reason);
     deadline.addEventListener("abort", onAbort, { once: true });
   });
   try {
-    const sources = await Promise.race([fetchSources(env, query, deadline), interrupted]);
+    const sources = await Promise.race([fetchSources(env, plan, deadline), interrupted]);
     deadline.throwIfAborted();
     const count = sources.length;
+    const officialCount = sources.filter((s) => s.sourceType === "official" || s.sourceType === "docs").length;
     const title = count
-      ? (isEn ? `Found ${count} web ${count === 1 ? "source" : "sources"}` : `找到 ${count} 个网页来源`)
+      ? (isEn
+        ? `Found ${count} web ${count === 1 ? "source" : "sources"}${officialCount > 0 ? ` (${officialCount} official/docs)` : ""}`
+        : `找到 ${count} 个网页来源${officialCount > 0 ? `（含 ${officialCount} 个官方/文档）` : ""}`)
       : (isEn ? "No web sources found; using your input only" : "未找到网页来源，仅依据你的输入继续");
-    emit("step", { ...step, status: "done", title, count, sources: sources.map(({ title, url }) => ({ title, url })) });
+    emit("step", {
+      ...step,
+      status: "done",
+      title,
+      count,
+      sources: sources.map(({ title, url, domain, sourceType }) => ({ title, url, domain, sourceType })),
+    });
     return sources;
   } catch (error) {
     signal.throwIfAborted();

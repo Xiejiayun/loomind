@@ -93,6 +93,14 @@ export interface AiExecutionPlan {
 
 export type AiStepPhase = "analyze" | "search" | "plan" | "execute" | "verify";
 export type AiStepStatus = "pending" | "running" | "done" | "error";
+export type AiSearchSourceKind = "official" | "docs" | "community" | "web";
+
+export interface AiSearchSource {
+  title: string;
+  url: string;
+  domain?: string;
+  sourceType?: AiSearchSourceKind;
+}
 
 export interface AiExecutionStep {
   id: string;
@@ -102,7 +110,7 @@ export interface AiExecutionStep {
   status: AiStepStatus;
   topicId?: string;
   count?: number;
-  sources?: { title: string; url: string }[];
+  sources?: AiSearchSource[];
 }
 
 export interface AiExecutionHighlight {

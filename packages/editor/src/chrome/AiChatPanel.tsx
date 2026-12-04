@@ -7,6 +7,8 @@ import {
   ChevronDown,
   ChevronRight,
   Crosshair,
+  ExternalLink,
+  Globe,
   ListChecks,
   Loader2,
   RotateCcw,
@@ -30,6 +32,7 @@ import {
 import type { AiChatMessage, AiChatPersistence, EditorAiRuntime } from "../ai-runtime.js";
 import { useMindmapStore } from "../context.js";
 import { useEditorI18n } from "../i18n.js";
+import { collectSearchSources } from "./ai-search-sources.js";
 import { isImeComposingEvent } from "./input-guards.js";
 
 export type { AiChatMessage };
@@ -463,12 +466,6 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
                             {step.detail && (
                               <div className={`truncate text-[10.5px] ${mutedTextCls}`}>{step.detail}</div>
                             )}
-                            {step.phase === "search" && Array.isArray(step.sources) && step.sources.map(source =>
-                              source && typeof source.title === "string" && /^https?:\/\//i.test(source.url) && (
-                                <a key={source.url} href={source.url} target="_blank" rel="noopener noreferrer" title={source.url}
-                                  className="block truncate text-[11px] underline underline-offset-2">{source.title}</a>
-                              )
-                            )}
                           </div>
                         </div>
                         {canFocus && (
@@ -492,6 +489,82 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
             )}
           </div>
         )}
+      </div>
+    );
+  };
+
+  const renderSearchSources = (msg: AiChatMessage) => {
+    const sources = collectSearchSources(msg.steps);
+    if (sources.length === 0) return null;
+
+    return (
+      <div
+        aria-label={t.aiChat.referencesHeading(sources.length)}
+        className={`rounded-xl border p-2.5 text-[11.5px] ${
+          isDark
+            ? "border-white/[0.08] bg-[#101114]/85"
+            : "border-slate-900/[0.08] bg-[#f6f7f9]/95"
+        }`}
+      >
+        <div className={`mb-2 flex items-center gap-1.5 text-[10.5px] font-semibold ${mutedTextCls}`}>
+          <Globe className="h-3 w-3 shrink-0" />
+          <span>{t.aiChat.referencesHeading(sources.length)}</span>
+        </div>
+        <ol className="space-y-1.5">
+          {sources.map((source, idx) => {
+            const isOfficial = source.sourceType === "official";
+            const isDocs = source.sourceType === "docs";
+            const badgeLabel = isOfficial
+              ? t.aiChat.sourceTypeLabels.official
+              : isDocs
+                ? t.aiChat.sourceTypeLabels.docs
+                : null;
+            const badgeCls = isOfficial
+              ? isDark
+                ? "bg-emerald-500/20 text-emerald-300 border border-emerald-400/25"
+                : "bg-emerald-50 text-emerald-700 border border-emerald-200"
+              : isDark
+                ? "bg-sky-500/20 text-sky-300 border border-sky-400/25"
+                : "bg-sky-50 text-sky-700 border border-sky-200";
+            return (
+              <li key={source.url}>
+                <a
+                  href={source.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title={source.url}
+                  className={`group flex items-start gap-2 rounded-lg border px-2 py-1.5 transition ${
+                    isDark
+                      ? "border-white/[0.06] bg-white/[0.02] hover:border-white/[0.16] hover:bg-white/[0.06]"
+                      : "border-slate-900/[0.06] bg-white/85 hover:border-slate-900/[0.16] hover:bg-white"
+                  }`}
+                >
+                  <span
+                    className={`mt-0.5 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[10px] font-semibold ${
+                      isDark ? "bg-white/[0.08] text-[#c4cad4]" : "bg-slate-200/80 text-[#3c4454]"
+                    }`}
+                  >
+                    {idx + 1}
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="flex items-center gap-1.5">
+                      <span className="truncate font-medium leading-snug text-[var(--lm-text-primary)] group-hover:underline underline-offset-2">
+                        {source.title}
+                      </span>
+                      {badgeLabel && (
+                        <span className={`shrink-0 rounded px-1.5 py-px text-[9.5px] font-semibold ${badgeCls}`}>
+                          {badgeLabel}
+                        </span>
+                      )}
+                    </span>
+                    <span className={`block truncate text-[10.5px] ${mutedTextCls}`}>{source.domain}</span>
+                  </span>
+                  <ExternalLink className={`mt-0.5 h-3 w-3 shrink-0 opacity-45 transition group-hover:opacity-90 ${mutedTextCls}`} />
+                </a>
+              </li>
+            );
+          })}
+        </ol>
       </div>
     );
   };
@@ -621,6 +694,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
                   <div className={`text-[12.5px] leading-relaxed ${msg.pending ? mutedTextCls : ""}`}>
                     {msg.content}
                   </div>
+                  {renderSearchSources(msg)}
                   {msg.upgradePrompt && aiRuntime?.onUpgradeToPro && (
                     <button
                       type="button"
