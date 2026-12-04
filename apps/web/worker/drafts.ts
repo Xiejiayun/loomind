@@ -191,5 +191,10 @@ export async function handleRevisions(
   if (!results.length) throw new HttpError(404, "导图或历史版本不可用。");
   if (!revParam) return json(results);
   const entry = results[0];
-  return json({ ...entry, document: await unpackDocument(db, id, entry.document) });
+  const etag = `"rev-${id}-${entry.revision}"`;
+  const headers = { ETag: etag, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" };
+  if (request.headers.get("If-None-Match") === etag) {
+    return new Response(null, { status: 304, headers });
+  }
+  return json({ ...entry, document: await unpackDocument(db, id, entry.document) }, 200, [], headers);
 }

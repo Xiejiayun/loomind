@@ -17,12 +17,17 @@ describe("selectVisibleEdges", () => {
     expect(selectVisibleEdges(layout, { x: 0, y: 0, scale: 1 }, { width: 0, height: 0 })).toBe(layout.edges);
 
     // Tight zoomed viewport near the top-most branch culls distant bottom branches
+    expect(layout.edgeSpatialIndex).toBeDefined();
     const topNode = layout.nodes.get("leaf-0")!;
     const camera = { x: -topNode.box.x * 2 + 100, y: -topNode.box.y * 2 + 100, scale: 2 };
     const visible = selectVisibleEdges(layout, camera, { width: 400, height: 300 });
     expect(visible.length).toBeGreaterThan(0);
     expect(visible.length).toBeLessThan(layout.edges.length);
     expect(visible.some((edge) => edge.toId === "leaf-0")).toBe(true);
+
+    // Spatial index query must match linear fallback results identically
+    const linearVisible = selectVisibleEdges({ ...layout, edgeSpatialIndex: undefined }, camera, { width: 400, height: 300 });
+    expect(new Set(visible.map((e) => e.id))).toEqual(new Set(linearVisible.map((e) => e.id)));
   });
 
   it("keeps structural edges (treeTable, fishbone spine, brace) visible when root and first child are offscreen", () => {

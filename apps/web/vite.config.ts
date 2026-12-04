@@ -38,6 +38,25 @@ export default defineConfig({
   },
   build: {
     target: "esnext",
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (!id.includes("node_modules")) return;
+          if (id.includes("/react/") || id.includes("/react-dom/") || id.includes("/scheduler/")) {
+            return "vendor-react";
+          }
+          if (id.includes("/@radix-ui/") || id.includes("/cmdk/")) {
+            return "vendor-ui";
+          }
+          if (id.includes("/lucide-react/")) {
+            return "vendor-icons";
+          }
+          if (id.includes("/@dnd-kit/")) {
+            return "vendor-dnd";
+          }
+        },
+      },
+    },
   },
   server: {
     port: Number(process.env.LOOMIND_DEV_PORT ?? 5173),

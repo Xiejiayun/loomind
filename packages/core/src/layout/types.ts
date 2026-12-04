@@ -29,6 +29,14 @@ export interface SpatialItem {
   topicId: string;
 }
 
+export interface SpatialEdgeItem {
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+  edge: LayoutEdge;
+}
+
 export interface LayoutNode {
   id: string;
   depth: number;
@@ -116,6 +124,7 @@ export interface MindmapLayoutResult {
   summaries: LayoutSummary[];
   relationships: LayoutRelationship[];
   spatialIndex: RBush<SpatialItem>;
+  edgeSpatialIndex?: RBush<SpatialEdgeItem>;
 }
 
 export interface NodeMeasurement {

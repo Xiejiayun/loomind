@@ -26,6 +26,12 @@ export function selectVisibleEdges(
   const viewMaxX = (viewportSize.width - camera.x) / safeScale + buffer;
   const viewMaxY = (viewportSize.height - camera.y) / safeScale + buffer;
 
+  if (layout.edgeSpatialIndex) {
+    return layout.edgeSpatialIndex
+      .search({ minX: viewMinX, minY: viewMinY, maxX: viewMaxX, maxY: viewMaxY })
+      .map((item) => item.edge);
+  }
+
   const visible: LayoutEdge[] = [];
   for (const edge of layout.edges) {
     if (edge.bounds) {
