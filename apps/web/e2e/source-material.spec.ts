@@ -1,15 +1,15 @@
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { expect, type Page } from "@playwright/test";
+import { createDocument, createSheet, createTopic } from "@mindmap/core/model";
 import { strFromU8, unzipSync } from "fflate";
-import { documentFromSource } from "../src/source-material.js";
 import { cloudBrowser, test } from "./cloud-worker.js";
 
 const desktop = { ...cloudBrowser, isMobile: false, hasTouch: false, viewport: { width: 1280, height: 800 } };
 test.use(desktop);
 const topic = (page: Page, title: string) => page.getByRole("application").getByRole("treeitem").filter({ has: page.getByText(title, { exact: true }) });
 
-test("reopens editable topics that retain their sources for an invited reader and an actual PowerPoint export", async ({ browser, context, cloud }, testInfo) => {
+test("existing source notes survive editing, sharing and an actual PowerPoint export", async ({ browser, context, cloud }, testInfo) => {
   test.setTimeout(75_000);
   const author = await cloud.openPage(context, "minutes-author");
   const original = "https://source.example.test/meetings/42#decision";
@@ -19,11 +19,25 @@ test("reopens editable topics that retain their sources for an invited reader an
   author.on("request", (request) => { if (new URL(request.url()).pathname === "/api/ai/stream") aiRequests.push(request.url()); });
   const first = "The team kept the Friday date after the vendor call.";
   const second = "Sam will confirm sign-off before Thursday.";
-  const document = documentFromSource("Pilot minutes", `- Launch window\n${first}\n\n- Release checklist\n${second}`, original, "en");
   const mapId = randomUUID();
   const api = `${cloud.origin}/api/mindmaps/${mapId}`;
-  const headers = { "X-Loomind-Owner": "minutes-author", Origin: cloud.origin, "If-Match": '"0"' };
-  expect((await author.request.put(api, { data: document, headers })).status()).toBe(200);
+  const document = createDocument([createSheet("minutes", "Pilot minutes", createTopic("root", "Pilot minutes", {
+    href: { kind: "url", target: original },
+    children: [
+      createTopic("launch", "Launch window", {
+        href: { kind: "url", target: original },
+        note: { format: "markdown", text: `Pilot minutes · Lines 1–2 · ${original}\n\n- Launch window\n${first}` },
+      }),
+      createTopic("checklist", "Release checklist", {
+        href: { kind: "url", target: original },
+        note: { format: "markdown", text: `Pilot minutes · Lines 4–5 · ${original}\n\n- Release checklist\n${second}` },
+      }),
+    ],
+  }))]);
+  const created = await context.request.put(api, {
+    data: document, headers: { "X-Loomind-Owner": "minutes-author", Origin: cloud.origin, "If-Match": '"0"' },
+  });
+  expect(created.status()).toBe(200);
   await author.goto(`${cloud.origin}/app/mindmaps/${mapId}`);
   const old = topic(author, "Launch window");
   await old.dblclick();

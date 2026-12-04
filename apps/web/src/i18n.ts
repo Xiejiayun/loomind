@@ -6,11 +6,6 @@ export function useWebLocale(): Locale {
 }
 
 const zh = {
-  source: {
-    paragraph: (number: number) => `正文第 ${number} 段`,
-    empty: "粘贴一段原文即可预览节点。", invalidName: "请输入 1 至 120 个字符的资料标题。", invalidUrl: "原文链接须为不含账号信息的 HTTP 或 HTTPS 地址（最多 2,048 个字符）。",
-    lines: (first: number, last: number) => first === last ? `第 ${first} 行` : `第 ${first}–${last} 行`,
-  },
   meta: {
     mapTitle: "导图 — Loomind",
     workspaceTitle: "工作区 — Loomind",
@@ -503,11 +498,6 @@ const zh = {
 };
 
 const en: typeof zh = {
-  source: {
-    paragraph: (number: number) => `Paragraph ${number}`,
-    empty: "Paste a passage to preview its topic.", invalidName: "Enter a source title of 1–120 characters.", invalidUrl: "Use an HTTP or HTTPS address without credentials (at most 2,048 characters).",
-    lines: (first: number, last: number) => first === last ? `Line ${first}` : `Lines ${first}–${last}`,
-  },
   meta: {
     mapTitle: "Mind Map — Loomind",
     workspaceTitle: "Workspace — Loomind",
