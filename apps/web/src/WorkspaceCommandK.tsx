@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { FileSearch, GitBranch, Languages, Plus, Search, Sparkles, Users } from "lucide-react";
+import { FileSearch, GitBranch, Languages, Layers, Plus, Search, Share2, Sparkles, Users } from "lucide-react";
 import { getIntlLocale } from "@mindmap/core/i18n";
 import { OWNER_HEADER, type MindmapSummary } from "./drafts/shared.js";
 import { useI18n } from "./i18n.js";
 import { navigate } from "./navigation.js";
-import { spacePath, type WorkspaceSummary } from "./workspace-groups.js";
+import { PERSONAL, SHARED, spacePath, type WorkspaceSummary } from "./workspace-groups.js";
 import { formatRelativeTime } from "./WorkspaceMapsView.js";
 import {
   buildWorkspaceCommandItems,
@@ -82,7 +82,11 @@ export function WorkspaceCommandK({ open, owner, maps, workspaces, onClose, onTo
           newMap: t.cmdk.newMap,
           toggleTheme: t.cmdk.toggleTheme,
           toggleLang: t.cmdk.toggleLang,
+          openCollection: t.cmdk.openCollection,
           switchSpace: t.cmdk.switchSpace,
+          readOnly: t.common.readOnly,
+          canEdit: t.common.canEdit,
+          workspaceSharedMeta: t.cmdk.workspaceSharedMeta,
         },
         formatTime: (updatedAt) => formatRelativeTime(updatedAt, locale),
       }),
@@ -133,12 +137,14 @@ export function WorkspaceCommandK({ open, owner, maps, workspaces, onClose, onTo
     else if (item.kind === "space" && item.spaceId) navigate(spacePath(item.spaceId));
   };
 
-  const renderIcon = (kind: WorkspaceCommandItem["kind"]) => {
-    if (kind === "ai") return <Sparkles size={14}/>;
-    if (kind === "map") return <GitBranch size={13}/>;
-    if (kind === "new-map") return <Plus size={13}/>;
-    if (kind === "theme") return <Sparkles size={13}/>;
-    if (kind === "locale") return <Languages size={13}/>;
+  const renderIcon = (item: WorkspaceCommandItem) => {
+    if (item.kind === "ai") return <Sparkles size={14}/>;
+    if (item.kind === "map") return <GitBranch size={13}/>;
+    if (item.kind === "new-map") return <Plus size={13}/>;
+    if (item.kind === "theme") return <Sparkles size={13}/>;
+    if (item.kind === "locale") return <Languages size={13}/>;
+    if (item.spaceId === PERSONAL) return <Layers size={13}/>;
+    if (item.spaceId === SHARED) return <Share2 size={13}/>;
     return <Users size={13}/>;
   };
 
@@ -215,7 +221,7 @@ export function WorkspaceCommandK({ open, owner, maps, workspaces, onClose, onTo
                 onMouseEnter={() => setActiveIndex(idx)}
                 onClick={() => runItem(item)}
               >
-                {renderIcon(item.kind)}
+                {renderIcon(item)}
                 <span>{item.label}</span>
                 {item.meta && <small>{item.meta}</small>}
               </button>

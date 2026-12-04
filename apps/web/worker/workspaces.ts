@@ -7,7 +7,8 @@ import { workspaceTemplates } from "./workspace-templates.js";
 async function visibleWorkspaces(db: D1Database, subject: string) {
   const rows = await db.prepare(`
     SELECT w.id, w.name, w.created_at AS createdAt,
-      CASE WHEN w.owner = ? THEN 'owner' ELSE wm.role END AS role
+      CASE WHEN w.owner = ? THEN 'owner' ELSE wm.role END AS role,
+      (SELECT COUNT(*) FROM workspace_members wm2 WHERE wm2.workspace_id = w.id) AS memberCount
     FROM workspaces w
     LEFT JOIN workspace_members wm ON wm.workspace_id = w.id AND wm.subject = ?
     WHERE w.owner = ? OR w.id IN (SELECT workspace_id FROM workspace_members WHERE subject = ?)
@@ -30,7 +31,7 @@ export async function handleWorkspace(request: Request, env: Env, subject: strin
     if (request.method !== "PUT") return json({ error: "请求方法不支持。" }, 405, [], { Allow: "GET, PUT" });
     requireOrigin(request, env);
     const order = await readJson(request, 64 * 1024, "工作区排序过长。");
-    if (!Array.isArray(order) || !order.includes(PERSONAL) || !order.includes(SHARED) || new Set(order).size !== order.length ||
+    if (!Array.isArray(order) || order.includes(PERSONAL) !== order.includes(SHARED) || new Set(order).size !== order.length ||
         !order.every((id) => typeof id === "string" && (id === PERSONAL || id === SHARED || MAP_ID.test(id)))) {
       throw new HttpError(400, "工作区排序无效。");
     }
@@ -55,7 +56,7 @@ export async function handleWorkspace(request: Request, env: Env, subject: strin
     const createdAt = new Date().toISOString();
     await db.prepare("INSERT INTO workspaces (id, owner, name, created_at) VALUES (?, ?, ?, ?)")
       .bind(id, subject, name, createdAt).run();
-    return json({ id, name, role: "owner", createdAt } satisfies WorkspaceSummary, 201);
+    return json({ id, name, role: "owner", createdAt, memberCount: 0 } satisfies WorkspaceSummary, 201);
   }
 
   const singleSpace = /^\/api\/workspaces\/([^/]+)$/.exec(path);

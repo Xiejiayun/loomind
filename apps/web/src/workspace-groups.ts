@@ -3,13 +3,16 @@ import { MAP_ID, type MapAccess, type MindmapSummary } from "./drafts/shared.js"
 export const PERSONAL = "personal";
 export const SHARED = "shared";
 
-export interface WorkspaceSummary { id: string; name: string; role: MapAccess; createdAt: string }
+export interface WorkspaceSummary { id: string; name: string; role: MapAccess; createdAt: string; memberCount?: number }
 export interface WorkspaceGroup {
   id: string;
   name: string;
   workspace?: WorkspaceSummary;
   maps: MindmapSummary[];
-  children: WorkspaceGroup[];
+}
+
+export function isSharedWorkspace(space: WorkspaceSummary) {
+  return space.role !== "owner" || (space.memberCount ?? 0) > 0;
 }
 
 export function spacePath(id: string) {
@@ -38,14 +41,20 @@ export function mapGroupId(map: MindmapSummary, groups: ReadonlyMap<string, Work
 }
 
 export function buildWorkspaceGroups(workspaces: WorkspaceSummary[], maps: MindmapSummary[], order: string[], personalName: string, sharedName: string) {
-  const personal: WorkspaceGroup = { id: PERSONAL, name: personalName, maps: [], children: [] };
-  const shared: WorkspaceGroup = { id: SHARED, name: sharedName, maps: [], children: [] };
-  const roots = [personal, shared];
-  for (const workspace of workspaces) {
-    (workspace.role === "owner" ? roots : shared.children).push({ id: workspace.id, name: workspace.name, workspace, maps: [], children: [] });
-  }
-  const byId = new Map([...roots, ...shared.children].map((group) => [group.id, group]));
+  const personal: WorkspaceGroup = { id: PERSONAL, name: personalName, maps: [] };
+  const shared: WorkspaceGroup = { id: SHARED, name: sharedName, maps: [] };
+  const spaceGroups: WorkspaceGroup[] = workspaces.map((workspace) => ({ id: workspace.id, name: workspace.name, workspace, maps: [] }));
+  const byId = new Map<string, WorkspaceGroup>([
+    [PERSONAL, personal],
+    [SHARED, shared],
+    ...spaceGroups.map((group): [string, WorkspaceGroup] => [group.id, group]),
+  ]);
   for (const map of maps) byId.get(mapGroupId(map, byId))!.maps.push(map);
-  shared.children = orderedGroups(shared.children, order);
-  return { roots: orderedGroups(roots, order), byId, shared };
+  return {
+    library: [personal, shared],
+    workspaces: orderedGroups(spaceGroups, order),
+    personal,
+    shared,
+    byId,
+  };
 }

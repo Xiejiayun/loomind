@@ -325,7 +325,7 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
     setMaps((current) => current.filter((item) => item.workspaceId !== space.id || item.access === "owner"));
     setWorkspaceOrder((current) => current ? current.filter((id) => id !== space.id) : current);
     if (activeWorkspaceId === space.id) setActiveWorkspaceId(null);
-    navigate(spacePath(SHARED), true);
+    navigate(spacePath(PERSONAL), true);
   }
 
   async function acceptDirectInvite(invite: InboxInvite) {
@@ -409,15 +409,29 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
       </nav>
 
       <div className="lm-sidebar-scroll">
+        <section className="lm-sidebar-section" aria-label={t.workspace.libraryAria}>
+          <div className="lm-sidebar-section-title">
+            <span>{t.workspace.libraryEyebrow}</span>
+          </div>
+          <WorkspaceTree groups={groups.library} selectedId={selected?.id} mapId={mapId} pendingInviteCount={inboxInvites.length} onNavigate={() => setMobileOpen(false)}/>
+        </section>
+
         <section className="lm-sidebar-section" aria-label={t.workspace.selectSpaceAria}>
           <div className="lm-sidebar-section-title">
             <span>{t.workspace.spacesEyebrow}</span>
             <button type="button" className="lm-sidebar-section-action" title={t.workspace.newSpace} aria-label={t.workspace.newSpace}
               onClick={() => setWorkspaceDialogOpen(true)}><Plus size={12}/></button>
           </div>
-          <WorkspaceTree groups={groups.roots} selected={selected} mapId={mapId} pendingInviteCount={inboxInvites.length} onNavigate={() => setMobileOpen(false)}
-            onReorder={workspaceOrder && !savingOrder ? reorderWorkspaces : undefined}
-            onShare={(space) => setShareTarget({ type: "workspace", id: space.id, name: space.name })}/>
+          {groups.workspaces.length > 0 ? (
+            <WorkspaceTree groups={groups.workspaces} selectedId={selected?.id} mapId={mapId} onNavigate={() => setMobileOpen(false)}
+              onReorder={workspaceOrder && !savingOrder ? reorderWorkspaces : undefined}
+              onShare={(space) => setShareTarget({ type: "workspace", id: space.id, name: space.name })}/>
+          ) : (
+            <button type="button" className="lm-space-empty-cta" onClick={() => setWorkspaceDialogOpen(true)}>
+              <span><Plus size={12} aria-hidden="true"/> {t.workspace.newSpace}</span>
+              <small>{t.workspace.workspacesEmptyHint}</small>
+            </button>
+          )}
           {orderError && <p className="lm-form-error" role="alert">{orderError}</p>}
         </section>
       </div>
@@ -495,7 +509,9 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
           {pageGroup ? (
             <WorkspaceMapsView key={pageGroup.id} owner={owner} theme={theme} group={pageGroup} workspaces={workspaces}
               pendingInvites={inboxInvites} onAcceptInvite={acceptDirectInvite} onDeclineInvite={declineDirectInvite}
-              onShare={(map) => setShareTarget({ type: "mindmap", id: map.id, name: map.title })} onMove={moveMap} onDelete={deleteMap} onTemplateCopy={openCreatedMap}
+              onShare={(map) => setShareTarget({ type: "mindmap", id: map.id, name: map.title })}
+              onShareSpace={(space) => setShareTarget({ type: "workspace", id: space.id, name: space.name })}
+              onMove={moveMap} onDelete={deleteMap} onTemplateCopy={openCreatedMap}
               onDeleteSpace={deleteSpace} onLeaveSpace={leaveSpace}/>
           ) : route.pathname === "/app/trash" ? (
             <TrashMapsView
@@ -530,7 +546,14 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
       )}
     </div>
 
-    <ShareDialog target={shareTarget} onClose={() => setShareTarget(null)}/>
+    <ShareDialog
+      target={shareTarget}
+      onClose={() => setShareTarget(null)}
+      onMemberCountChange={(target, count) => {
+        if (target.type !== "workspace") return;
+        setWorkspaces((current) => current.map((space) => space.id === target.id ? { ...space, memberCount: count } : space));
+      }}
+    />
     <McpConnectDialog open={mcpDialogOpen} onClose={() => setMcpDialogOpen(false)}/>
     <PlanUsageDialog open={planDialogOpen} onClose={() => setPlanDialogOpen(false)}/>
     <CreateWorkspaceDialog open={workspaceDialogOpen} onClose={() => setWorkspaceDialogOpen(false)} onCreate={createSpace}/>

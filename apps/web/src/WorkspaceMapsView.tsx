@@ -8,7 +8,7 @@ import { AppLink } from "./navigation.js";
 import { RecentMapThumbnail } from "./RecentMapThumbnail.js";
 import { TeamTemplates, type OpenTemplateCopy } from "./TeamTemplates.js";
 import type { UiTheme } from "./ui.js";
-import { PERSONAL, SHARED, spacePath, type WorkspaceGroup } from "./workspace-groups.js";
+import { isSharedWorkspace, PERSONAL, SHARED, type WorkspaceGroup } from "./workspace-groups.js";
 
 function LazyMapThumbnail({ owner, map, appearance }: { owner: string; map: MindmapSummary; appearance: UiTheme }) {
   const { t } = useI18n();
@@ -59,7 +59,7 @@ export function formatRelativeTime(value: string, locale: Locale = getLocale()) 
   return new Intl.DateTimeFormat(getIntlLocale(locale), { month: "short", day: "numeric" }).format(date);
 }
 
-export function WorkspaceMapsView({ owner, theme, group, workspaces, pendingInvites = [], onAcceptInvite, onDeclineInvite, onShare, onMove, onDelete, onTemplateCopy, onDeleteSpace, onLeaveSpace }: {
+export function WorkspaceMapsView({ owner, theme, group, workspaces, pendingInvites = [], onAcceptInvite, onDeclineInvite, onShare, onShareSpace, onMove, onDelete, onTemplateCopy, onDeleteSpace, onLeaveSpace }: {
   owner: string;
   theme: UiTheme;
   group: WorkspaceGroup;
@@ -68,6 +68,7 @@ export function WorkspaceMapsView({ owner, theme, group, workspaces, pendingInvi
   onAcceptInvite?: (invite: InboxInvite) => Promise<void>;
   onDeclineInvite?: (invite: InboxInvite) => Promise<void>;
   onShare: (map: MindmapSummary) => void;
+  onShareSpace?: (space: WorkspaceSummary) => void;
   onMove: (map: MindmapSummary, workspaceId: string) => Promise<void>;
   onDelete: (map: MindmapSummary) => Promise<void>;
   onTemplateCopy: OpenTemplateCopy;
@@ -106,7 +107,6 @@ export function WorkspaceMapsView({ owner, theme, group, workspaces, pendingInvi
   }
 
   const needle = query.trim().toLocaleLowerCase(intlLocale);
-  const children = group.children.filter((child) => child.name.toLocaleLowerCase(intlLocale).includes(needle));
   const canCreate = group.id !== SHARED && group.workspace?.role !== "viewer";
   const visible = useMemo(() => {
     const items = group.maps.filter((map) => map.title.toLocaleLowerCase(intlLocale).includes(needle));
@@ -116,6 +116,13 @@ export function WorkspaceMapsView({ owner, theme, group, workspaces, pendingInvi
         : (b.updatedAt || "").localeCompare(a.updatedAt || ""),
     );
   }, [group.maps, needle, sort, intlLocale]);
+
+  const spaceStatusBadge = space
+    ? space.role === "owner"
+      ? (isSharedWorkspace(space) ? t.mapList.spaceSharedBadge((space.memberCount ?? 0) + 1) : t.mapList.spacePrivateBadge)
+      : t.mapList.spaceJoinedBadge(space.role === "viewer" ? t.common.readOnly : t.common.canEdit)
+    : null;
+  const spaceShared = space ? isSharedWorkspace(space) : false;
 
   async function perform(map: MindmapSummary, action: () => Promise<void>) {
     setBusyId(map.id);
@@ -128,8 +135,25 @@ export function WorkspaceMapsView({ owner, theme, group, workspaces, pendingInvi
 
   return <div className="lm-content-wide lm-library-page">
     <div className="lm-library-header">
-      <h1>{group.name}<span className="lm-library-count">{children.length + visible.length}</span></h1>
+      <div className="lm-library-heading">
+        <h1>{group.name}<span className="lm-library-count">{visible.length}</span></h1>
+        {spaceStatusBadge && (
+          <span className={`lm-space-status-pill${spaceShared ? " is-shared" : ""}`}>
+            {spaceShared && <Users size={12} aria-hidden="true"/>}
+            {spaceStatusBadge}
+          </span>
+        )}
+      </div>
       <div className="lm-library-header-actions">
+        {space && space.role === "owner" && onShareSpace && (
+          <button
+            type="button"
+            className="lm-secondary-button"
+            onClick={() => onShareSpace(space)}
+          >
+            <Share2 size={14}/> {t.mapList.shareSpace}
+          </button>
+        )}
         {space && space.role === "owner" && onDeleteSpace && (
           <button
             type="button"
@@ -230,9 +254,6 @@ export function WorkspaceMapsView({ owner, theme, group, workspaces, pendingInvi
       </section>
     )}
     {space && <TeamTemplates key={space.id} space={space} refresh={templateVersion} onCopy={onTemplateCopy}/>}
-    {children.length > 0 && <nav className="lm-joined-spaces" aria-label={t.workspace.spacesEyebrow}>
-      {children.map((child) => <AppLink key={child.id} href={spacePath(child.id)} className="lm-secondary-button"><Users size={14}/>{child.name}</AppLink>)}
-    </nav>}
     {visible.length > 0 && (
       <div className="lm-recent-grid lm-library-grid" role="list" aria-label={t.mapList.listAria}>
         {visible.map((map) => {
@@ -318,7 +339,7 @@ export function WorkspaceMapsView({ owner, theme, group, workspaces, pendingInvi
         })}
       </div>
     )}
-    {!visible.length && !children.length && !visibleInvites.length && (
+    {!visible.length && !visibleInvites.length && (
       <div className="lm-library-empty">
         <span className="lm-empty-icon"><GitBranch size={18}/></span>
         <h2>{needle ? t.mapList.emptyFilteredTitle : group.id === SHARED ? t.mapList.emptySharedTitle : t.mapList.emptyTitle}</h2>

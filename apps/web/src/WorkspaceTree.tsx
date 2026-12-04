@@ -1,60 +1,64 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { DndContext, MouseSensor, pointerWithin, TouchSensor, useDndContext, useDndMonitor, useSensor, useSensors, type UniqueIdentifier } from "@dnd-kit/core";
 import { arrayMove, SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
-import { ChevronRight, GitBranch, Layers, Share2, Users } from "lucide-react";
+import { ChevronRight, Eye, GitBranch, Layers, Share2, Users } from "lucide-react";
 import { useI18n } from "./i18n.js";
 import { AppLink } from "./navigation.js";
-import { PERSONAL, SHARED, spacePath, type WorkspaceGroup, type WorkspaceSummary } from "./workspace-groups.js";
+import { isSharedWorkspace, PERSONAL, SHARED, spacePath, type WorkspaceGroup, type WorkspaceSummary } from "./workspace-groups.js";
 
 const MAP_LIMIT = 10;
 
-export function WorkspaceTree({ groups, selected, mapId, pendingInviteCount = 0, onNavigate, onShare, onReorder }: {
-  groups: WorkspaceGroup[]; selected: WorkspaceGroup | undefined; mapId: string | null; pendingInviteCount?: number;
-  onNavigate: () => void; onShare: (space: WorkspaceSummary) => void; onReorder?: (order: string[]) => Promise<boolean>;
+export function WorkspaceTree({ groups, selectedId, mapId, pendingInviteCount = 0, onNavigate, onShare, onReorder }: {
+  groups: WorkspaceGroup[];
+  selectedId: string | undefined;
+  mapId: string | null;
+  pendingInviteCount?: number;
+  onNavigate: () => void;
+  onShare?: (space: WorkspaceSummary) => void;
+  onReorder?: (order: string[]) => Promise<boolean>;
 }) {
   const { t } = useI18n();
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [announcement, setAnnouncement] = useState("");
   const sensors = useSensors(useSensor(MouseSensor, { activationConstraint: { distance: 6 } }),
     useSensor(TouchSensor, { activationConstraint: { delay: 250, tolerance: 5 } }));
-  const selectedId = selected?.id;
-  const nested = !!selected?.workspace && selected.workspace.role !== "owner";
+  const hasSelected = Boolean(selectedId && groups.some((group) => group.id === selectedId));
   useEffect(() => {
-    if (selectedId) setExpanded((prev) => ({ ...prev, [selectedId]: true, ...(nested && { [SHARED]: true }) }));
-  }, [selectedId, nested, mapId]);
+    if (selectedId && hasSelected) setExpanded((prev) => ({ ...prev, [selectedId]: true }));
+  }, [selectedId, hasSelected, mapId]);
 
-  function renderList(siblings: WorkspaceGroup[]): ReactNode {
-    if (!siblings.length) return null;
-    async function move(source: UniqueIdentifier, target: UniqueIdentifier) {
-      const from = siblings.findIndex((group) => group.id === source);
-      const to = siblings.findIndex((group) => group.id === target);
-      if (!onReorder || from < 0 || to < 0 || from === to) return;
-      const sorted = arrayMove(siblings, from, to);
-      const order = siblings === groups ? [...sorted, ...groups.flatMap((group) => group.children)] : [...groups, ...sorted];
-      setAnnouncement("");
-      if (await onReorder(order.map((group) => group.id))) {
-        setAnnouncement(t.workspace.orderPosition(siblings[from].name, to + 1, siblings.length));
-      }
+  if (!groups.length) return null;
+
+  async function move(source: UniqueIdentifier, target: UniqueIdentifier) {
+    const from = groups.findIndex((group) => group.id === source);
+    const to = groups.findIndex((group) => group.id === target);
+    if (!onReorder || from < 0 || to < 0 || from === to) return;
+    const sorted = arrayMove(groups, from, to);
+    setAnnouncement("");
+    if (await onReorder(sorted.map((group) => group.id))) {
+      setAnnouncement(t.workspace.orderPosition(groups[from].name, to + 1, groups.length));
     }
-    return <DndContext sensors={sensors} collisionDetection={pointerWithin}>
-      <WorkspaceDropList groups={siblings} nested={siblings !== groups} onMove={move}>
-        {siblings.map((group, index) => <WorkspaceBranch key={group.id} group={group} current={group.id === selectedId}
-          open={!!expanded[group.id]} mapId={mapId} pendingInviteCount={group.id === SHARED ? pendingInviteCount : 0} onNavigate={onNavigate} onShare={onShare}
-          onToggle={() => setExpanded((prev) => ({ ...prev, [group.id]: !prev[group.id] }))}
-          onStep={onReorder && siblings.length > 1 ? (offset) => {
-            const target = siblings[index + offset];
-            if (target) void move(group.id, target.id);
-          } : undefined}>
-          {expanded[group.id] && renderList(group.children)}
-        </WorkspaceBranch>)}
-      </WorkspaceDropList>
-    </DndContext>;
   }
-  return <>{renderList(groups)}<span className="lm-sr-only" role="status">{announcement}</span></>;
+
+  return <>
+    <DndContext sensors={sensors} collisionDetection={pointerWithin}>
+      <WorkspaceDropList groups={groups} onMove={move}>
+        {groups.map((group, index) => <WorkspaceBranch key={group.id} group={group} current={group.id === selectedId}
+          open={!!expanded[group.id]} mapId={mapId} pendingInviteCount={group.id === SHARED ? pendingInviteCount : 0}
+          onNavigate={onNavigate} onShare={onShare}
+          onToggle={() => setExpanded((prev) => ({ ...prev, [group.id]: !prev[group.id] }))}
+          onStep={onReorder && groups.length > 1 ? (offset) => {
+            const target = groups[index + offset];
+            if (target) void move(group.id, target.id);
+          } : undefined}/>)}
+      </WorkspaceDropList>
+    </DndContext>
+    <span className="lm-sr-only" role="status">{announcement}</span>
+  </>;
 }
 
-function WorkspaceDropList({ groups, nested, onMove, children }: {
-  groups: WorkspaceGroup[]; nested: boolean; onMove: (source: UniqueIdentifier, target: UniqueIdentifier) => void; children: ReactNode;
+function WorkspaceDropList({ groups, onMove, children }: {
+  groups: WorkspaceGroup[]; onMove: (source: UniqueIdentifier, target: UniqueIdentifier) => void; children: ReactNode;
 }) {
   const { active, droppableRects } = useDndContext();
   const releasedOver = useRef<UniqueIdentifier | null>(null);
@@ -73,14 +77,14 @@ function WorkspaceDropList({ groups, nested, onMove, children }: {
     }
   }
   return <SortableContext items={groups} strategy={verticalListSortingStrategy}>
-    <div className={nested ? "lm-space-children" : "lm-space-list"} onMouseUpCapture={captureRelease}
+    <div className="lm-space-list" onMouseUpCapture={captureRelease}
       onTouchEndCapture={(event) => captureRelease(event.changedTouches[0])}>{children}</div>
   </SortableContext>;
 }
 
-function WorkspaceBranch({ group, current, open, mapId, pendingInviteCount = 0, onToggle, onNavigate, onShare, onStep, children }: {
-  group: WorkspaceGroup; current: boolean; open: boolean; mapId: string | null; pendingInviteCount?: number; children: ReactNode;
-  onToggle: () => void; onNavigate: () => void; onShare: (space: WorkspaceSummary) => void; onStep?: (offset: number) => void;
+function WorkspaceBranch({ group, current, open, mapId, pendingInviteCount = 0, onToggle, onNavigate, onShare, onStep }: {
+  group: WorkspaceGroup; current: boolean; open: boolean; mapId: string | null; pendingInviteCount?: number;
+  onToggle: () => void; onNavigate: () => void; onShare?: (space: WorkspaceSummary) => void; onStep?: (offset: number) => void;
 }) {
   const { t } = useI18n();
   const { id, name, maps, workspace } = group;
@@ -89,13 +93,18 @@ function WorkspaceBranch({ group, current, open, mapId, pendingInviteCount = 0, 
     onDragStart({ active }) { if (active.id === id) suppressPointerClick.current = true; },
   });
   const { setNodeRef, setActivatorNodeRef, listeners, transform, transition, isDragging, isOver } = useSortable({ id, disabled: !onStep });
-  const count = maps.length + group.children.length;
+  const count = maps.length;
   const visible = maps.slice(0, MAP_LIMIT);
   if (current && mapId && maps.length > MAP_LIMIT && !visible.some((map) => map.id === mapId)) {
     const active = maps.find((map) => map.id === mapId);
     if (active) visible[MAP_LIMIT - 1] = active;
   }
   const hint = onStep ? t.workspace.orderHint : undefined;
+  const shared = workspace ? isSharedWorkspace(workspace) : false;
+  const sharedTooltip = !workspace || !shared ? undefined
+    : workspace.role === "owner" ? t.workspace.sharedMembersTooltip((workspace.memberCount ?? 0) + 1)
+    : workspace.role === "viewer" ? t.workspace.joinedViewerTooltip
+    : t.workspace.joinedEditorTooltip;
   return <div ref={setNodeRef} className={`lm-space-group${isDragging ? " is-dragging" : isOver ? " is-drop-target" : ""}`}
     style={{ transform: transform ? `translateY(${transform.y}px)` : undefined, transition }}>
     <div className={`lm-space-row ${current ? "is-selected" : ""}`}>
@@ -121,18 +130,20 @@ function WorkspaceBranch({ group, current, open, mapId, pendingInviteCount = 0, 
           requestAnimationFrame(() => button.focus());
         }}>
         <ChevronRight size={12} className="lm-space-chevron" aria-hidden="true"/>
-        {id === PERSONAL ? <Layers size={13} className="lm-space-icon"/> : id === SHARED ? <Users size={13} className="lm-space-icon"/>
-          : <span className="lm-space-glyph" aria-hidden="true">{name.slice(0, 1).toUpperCase()}</span>}
+        {id === PERSONAL ? <Layers size={13} className="lm-space-icon"/> : id === SHARED ? <Share2 size={13} className="lm-space-icon"/>
+          : <span className={`lm-space-glyph${shared ? " is-shared" : ""}`} aria-hidden="true">{name.slice(0, 1).toUpperCase()}</span>}
         <span className="lm-space-name">{name}</span>
+        {sharedTooltip && <span className="lm-space-meta-icon" title={sharedTooltip} aria-label={sharedTooltip}>
+          {workspace?.role === "viewer" ? <Eye size={11} aria-hidden="true"/> : <Users size={11} aria-hidden="true"/>}
+        </span>}
         {pendingInviteCount > 0 && <span className="lm-invite-badge" title={t.mapList.inboxBanner(pendingInviteCount)}>{pendingInviteCount}</span>}
         {count > 0 && <span className="lm-space-count">{count}</span>}
         {current && <span className="lm-space-active-dot" aria-hidden="true"/>}
       </button>
-      {workspace?.role === "owner" && <button type="button" className="lm-space-share-btn" title={t.workspace.shareSpace}
+      {workspace?.role === "owner" && onShare && <button type="button" className="lm-space-share-btn" title={t.workspace.shareSpace}
         aria-label={`${t.workspace.shareSpace}: ${name}`} onClick={() => onShare(workspace)}><Share2 size={12}/></button>}
     </div>
     {open && <div className="lm-space-maps">
-      {children}
       {visible.map((map) => <AppLink key={map.id} href={`/app/mindmaps/${map.id}`} title={map.title} onClick={onNavigate}
         className={`lm-space-map-item ${map.id === mapId ? "is-active" : ""}`} aria-current={map.id === mapId ? "page" : undefined}>
         <GitBranch size={12} className="lm-space-map-icon" aria-hidden="true"/><span>{map.title}</span>
