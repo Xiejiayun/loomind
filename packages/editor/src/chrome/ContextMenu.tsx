@@ -107,7 +107,7 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
       role="menu"
       tabIndex={-1}
       data-editor-theme={isDark ? "dark" : "light"}
-      className="lm-editor-theme fixed z-50 max-h-[calc(100dvh-8px)] min-w-[196px] overflow-y-auto rounded-lg border border-[var(--lm-border-strong)] bg-[var(--lm-bg-surface)] p-1 text-xs text-[var(--lm-text-primary)] shadow-2xl outline-none"
+      className="lm-editor-theme fixed z-50 max-h-[calc(100dvh-8px)] min-w-[204px] overflow-y-auto rounded-2xl border border-[var(--lm-border-strong)] bg-[var(--lm-bg-glass)] p-1.5 text-xs text-[var(--lm-text-primary)] shadow-[0_24px_64px_rgba(0,0,0,0.44)] backdrop-blur-2xl outline-none"
       style={{ left: menu.x, top: menu.y }}
       onClick={(e) => e.stopPropagation()}
     >

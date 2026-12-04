@@ -120,15 +120,15 @@ export const CommandK: React.FC<CommandKProps> = ({
   };
 
   const itemCls =
-    "flex cursor-pointer items-center gap-2 rounded-[6px] px-2.5 py-2 text-[var(--lm-text-secondary)] aria-selected:bg-[var(--lm-bg-hover)] aria-selected:text-[var(--lm-text-primary)]";
+    "flex cursor-pointer items-center gap-2.5 rounded-xl border border-transparent px-3 py-2 text-[var(--lm-text-secondary)] transition aria-selected:border-[var(--lm-iris-border)] aria-selected:bg-[var(--lm-iris-soft)] aria-selected:text-[var(--lm-text-primary)]";
 
   const headingCls =
-    "mb-1.5 px-1 text-[10px] font-medium tracking-wider text-[var(--lm-text-muted)] uppercase";
+    "mb-1.5 px-2 text-[10px] font-semibold tracking-wider text-[var(--lm-text-muted)] uppercase";
 
   return (
     <div
-      className={`fixed inset-0 z-50 flex items-start justify-center pt-[14vh] backdrop-blur-[2px] ${
-        isDark ? "bg-black/60" : "bg-slate-950/35"
+      className={`fixed inset-0 z-50 flex items-start justify-center pt-[13vh] backdrop-blur-md ${
+        isDark ? "bg-black/62" : "bg-slate-950/38"
       }`}
       onClick={() => onOpenChange(false)}
     >
@@ -138,7 +138,7 @@ export const CommandK: React.FC<CommandKProps> = ({
         aria-modal="true"
         aria-label={t.cmdk.ariaLabel}
         data-editor-theme={isDark ? "dark" : "light"}
-        className="lm-editor-theme w-[540px] max-w-[92vw] overflow-hidden rounded-[10px] border border-[var(--lm-border-strong)] bg-[var(--lm-bg-surface)] text-[var(--lm-text-primary)] shadow-2xl"
+        className="lm-editor-theme w-[560px] max-w-[92vw] overflow-hidden rounded-[20px] border border-[var(--lm-border-strong)] bg-[var(--lm-bg-glass)] text-[var(--lm-text-primary)] shadow-[0_28px_72px_rgba(0,0,0,0.48)] backdrop-blur-2xl"
         onClick={(e) => e.stopPropagation()}
         onKeyDown={(e) => {
           if (e.key !== "Tab" || !dialogRef.current) return;
