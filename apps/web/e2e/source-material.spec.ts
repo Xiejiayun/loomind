@@ -1,13 +1,15 @@
+import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { expect, type Page } from "@playwright/test";
 import { strFromU8, unzipSync } from "fflate";
+import { documentFromSource } from "../src/source-material.js";
 import { cloudBrowser, test } from "./cloud-worker.js";
 
 const desktop = { ...cloudBrowser, isMobile: false, hasTouch: false, viewport: { width: 1280, height: 800 } };
 test.use(desktop);
 const topic = (page: Page, title: string) => page.getByRole("application").getByRole("treeitem").filter({ has: page.getByText(title, { exact: true }) });
 
-test("turns minutes into editable topics that retain their sources for an invited reader and an actual PowerPoint export", async ({ browser, context, cloud }, testInfo) => {
+test("reopens editable topics that retain their sources for an invited reader and an actual PowerPoint export", async ({ browser, context, cloud }, testInfo) => {
   test.setTimeout(75_000);
   const author = await cloud.openPage(context, "minutes-author");
   const original = "https://source.example.test/meetings/42#decision";
@@ -15,23 +17,14 @@ test("turns minutes into editable topics that retain their sources for an invite
   const aiRequests: string[] = [];
   await context.route("https://source.example.test/**", (route) => { sourceRequests.push(route.request().url()); return route.abort(); });
   author.on("request", (request) => { if (new URL(request.url()).pathname === "/api/ai/stream") aiRequests.push(request.url()); });
-  await author.goto(`${cloud.origin}/app`);
-  await author.getByRole("button", { name: "Add attachments" }).click();
-  await author.getByRole("button", { name: "Paste text" }).click();
-  await author.getByLabel("Source title", { exact: true }).fill("Pilot minutes");
-  await author.getByLabel("Original link (optional)").fill(original);
   const first = "The team kept the Friday date after the vendor call.";
   const second = "Sam will confirm sign-off before Thursday.";
-  await author.getByLabel("Source text", { exact: true }).fill(`- Launch window\n${first}\n\n- Release checklist\n${second}`);
-  await author.locator("summary").filter({ hasText: "Lines 1–2" }).click();
-  await expect(author.locator("details[open] p")).toContainText(first);
-  const put = () => author.waitForResponse((response) => response.request().method() === "PUT" && /\/api\/mindmaps\/[^/]+$/.test(response.url()));
-  const initial = put();
-  await author.getByRole("button", { name: "Add to composer" }).click();
-  await author.getByRole("button", { name: "Create map", exact: true }).click();
-  const created = await initial;
-  expect(created.status()).toBe(200);
-  expect(created.request().postDataJSON().sheets[0].rootTopic.children[1].href.target).toBe(original);
+  const document = documentFromSource("Pilot minutes", `- Launch window\n${first}\n\n- Release checklist\n${second}`, original, "en");
+  const mapId = randomUUID();
+  const api = `${cloud.origin}/api/mindmaps/${mapId}`;
+  const headers = { "X-Loomind-Owner": "minutes-author", Origin: cloud.origin, "If-Match": '"0"' };
+  expect((await author.request.put(api, { data: document, headers })).status()).toBe(200);
+  await author.goto(`${cloud.origin}/app/mindmaps/${mapId}`);
   const old = topic(author, "Launch window");
   await old.dblclick();
   const field = author.locator(".ProseMirror[contenteditable=true]");
@@ -41,7 +34,7 @@ test("turns minutes into editable topics that retain their sources for an invite
   await expect(field).toHaveText("");
   await author.keyboard.insertText("Pilot window");
   await expect(field).toHaveText("Pilot window");
-  const changed = author.waitForResponse((response) => response.url() === created.url() && response.request().method() === "PUT" && JSON.stringify(response.request().postDataJSON().sheets ?? []).includes('"text":"Pilot window"'));
+  const changed = author.waitForResponse((response) => response.url() === api && response.request().method() === "PUT" && JSON.stringify(response.request().postDataJSON().sheets ?? []).includes('"text":"Pilot window"'));
   await field.press("Enter");
   expect((await changed).status()).toBe(200);
 

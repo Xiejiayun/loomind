@@ -2,7 +2,6 @@ import { getLocale } from "@mindmap/core/i18n";
 import { getWebMessages } from "./i18n.js";
 import { OWNER_HEADER } from "./drafts/shared.js";
 import type { ReviewDetail, ReviewList } from "./drafts/reviews.js";
-import type { WebpageSource } from "./webpage-contract.js";
 import type { WorkspaceSummary } from "./workspace-groups.js";
 
 export type { WorkspaceSummary } from "./workspace-groups.js";
@@ -40,8 +39,6 @@ function send<T>(path: string, value: unknown, method = "POST") {
 }
 
 export const listWorkspaces = () => request<WorkspaceSummary[]>("/api/workspaces");
-export const webpageOrigins = () => request<string[]>("/api/sources/webpage");
-export const readWebpage = (url: string) => send<WebpageSource>("/api/sources/webpage", { url });
 export interface TeamTemplate { id: string; title: string; createdAt: string }
 const templatesPath = (workspace: string) => `/api/workspaces/${encodeURIComponent(workspace)}/templates`;
 export const listTeamTemplates = (workspace: string) => request<TeamTemplate[]>(templatesPath(workspace));

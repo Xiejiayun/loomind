@@ -34,9 +34,6 @@ import {
   type InboxInvite,
   type WorkspaceSummary,
 } from "./api.js";
-import { AttachmentButton, AttachmentTray, useComposerAttachments } from "./ComposerAttachments.js";
-import { SourceAttachmentEditor, type SourceMode } from "./SourceAttachmentEditor.js";
-import { withAttachments } from "./composer-attachments.js";
 import { clearLocalAiChatCache, seedLocalAiChatCache } from "./drafts/ai-chat.js";
 import { deleteCloud, listCloud, listTrash, restoreCloud, type TrashedMapSummary } from "./drafts/cloud.js";
 import { mapTitle, MAP_ID, type MindmapSummary } from "./drafts/shared.js";
@@ -559,9 +556,6 @@ function HomeComposerView({ owner, theme, activeWorkspaceId, workspaces, recentM
     writable.some((space) => space.id === activeWorkspaceId) ? activeWorkspaceId : null,
   );
   const [showPreview, setShowPreview] = useState(false);
-  const attachments = useComposerAttachments(locale);
-  const [groundedAiMode, setGroundedAiMode] = useState(false);
-  const [sourceMode, setSourceMode] = useState<SourceMode>();
   const prompt = useRef<HTMLTextAreaElement>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -581,8 +575,7 @@ function HomeComposerView({ owner, theme, activeWorkspaceId, workspaces, recentM
     }
   }, [text, isMultiLine]);
 
-  const hasAttachments = attachments.rows.length > 0;
-  const isBlank = !hasAttachments && !text.trim() && !sourceMode;
+  const isBlank = !text.trim();
   const sparks = locale === "zh"
     ? [
         { label: "产品发布策略", prompt: "制定一份新一代 AI 产品的全球发布策略与增长路线图" },
@@ -596,12 +589,10 @@ function HomeComposerView({ owner, theme, activeWorkspaceId, workspaces, recentM
         { label: "Book synthesis", prompt: "Synthesize key mental models, cognitive biases, and takeaways from Thinking, Fast and Slow" },
         { label: "Quarterly OKRs", prompt: "Plan Q1 product engineering objectives, key results, milestones, and risks" },
       ];
-  const canSubmit = !busy && !sourceMode && !attachments.blocked;
-  const submitLabel = hasAttachments || sourceMode ? t.attachments.create : isBlank ? t.common.createBlankMap : parsedOutline ? t.home.createFromOutline : t.home.createWithAi;
-  function closeSource() { setSourceMode(undefined); prompt.current?.focus(); }
+  const submitLabel = isBlank ? t.common.createBlankMap : parsedOutline ? t.home.createFromOutline : t.home.createWithAi;
   async function handleSubmit(event: FormEvent) {
     event.preventDefault();
-    if (!canSubmit) return;
+    if (busy) return;
     setBusy(true);
     setError("");
     try {
@@ -609,21 +600,10 @@ function HomeComposerView({ owner, theme, activeWorkspaceId, workspaces, recentM
         await onCreate(documentFromTopic(t.common.untitledMap, DEFAULT_TEMPLATE_ID), workspaceId);
         return;
       }
-      const ready = attachments.rows.map((row) => row.value);
-      const title = text.trim() || ready[0]?.title || "";
-      const idea = !hasAttachments && !parsedOutline;
-      if (idea && title.length > 2000) throw new Error(t.home.promptLimit);
-      const doc = parsedOutline ? documentFromOutline(parsedOutline, DEFAULT_TEMPLATE_ID) : documentFromTopic(idea ? aiSeedTitle(title) : title, DEFAULT_TEMPLATE_ID);
-      if (hasAttachments) {
-        const built = withAttachments(doc, ready, locale, { includeProvenance: groundedAiMode });
-        const aiInstruction = groundedAiMode
-          ? (text.trim() || (locale === "zh"
-            ? "请基于当前导入的原始资料节点进行深度归纳、提炼核心结论与结构关系，并为新建结论保留来源溯源引用。"
-            : "Synthesize the imported source passages into clear structured insights, preserving source citations and flagging unsupported gaps."))
-          : undefined;
-        await onCreate(built, workspaceId, aiInstruction);
-      }
-      else await onCreate(doc, workspaceId, parsedOutline ? undefined : title);
+      const title = text.trim();
+      if (!parsedOutline && title.length > 2000) throw new Error(t.home.promptLimit);
+      const doc = parsedOutline ? documentFromOutline(parsedOutline, DEFAULT_TEMPLATE_ID) : documentFromTopic(aiSeedTitle(title), DEFAULT_TEMPLATE_ID);
+      await onCreate(doc, workspaceId, parsedOutline ? undefined : title);
     } catch (reason) {
       setError(errorText(reason, t.home.createError));
     } finally {
@@ -658,26 +638,8 @@ function HomeComposerView({ owner, theme, activeWorkspaceId, workspaces, recentM
                 e.currentTarget.form?.requestSubmit();
               }
             }}
-            placeholder={hasAttachments ? t.attachments.prompt : t.home.promptPlaceholder}
+            placeholder={t.home.promptPlaceholder}
           />
-          <AttachmentTray draft={attachments} disabled={busy}/>
-          {hasAttachments && (
-            <div className="lm-composer-outline-pill" role="group" aria-label={t.attachments.modeAria}>
-              <span>{groundedAiMode ? t.attachments.modeGroundedHint : t.attachments.modeDirectHint}</span>
-              <button
-                type="button"
-                aria-pressed={groundedAiMode}
-                className="lm-text-button"
-                style={{ marginTop: 0 }}
-                onClick={() => setGroundedAiMode((v) => !v)}
-              >
-                {groundedAiMode ? t.attachments.switchDirect : t.attachments.switchGrounded}
-              </button>
-            </div>
-          )}
-          {sourceMode && <SourceAttachmentEditor mode={sourceMode} onCancel={closeSource} onAttach={(source) => {
-            if (attachments.addSource(source)) closeSource();
-          }}/>}
 
           {parsedOutline && (
             <>
@@ -696,9 +658,8 @@ function HomeComposerView({ owner, theme, activeWorkspaceId, workspaces, recentM
           )}
 
           <div className="lm-composer-bar">
-            <div className="lm-composer-controls">
-              <AttachmentButton disabled={busy || Boolean(sourceMode)} onSource={setSourceMode}/>
-              {writable.length > 0 && (
+            {writable.length > 0 && (
+              <div className="lm-composer-controls">
                 <label className="lm-chip-select" title={t.home.spaceTitle}>
                   <FolderOpen size={12}/>
                   <select aria-label={t.home.spaceAria} value={workspaceId ?? ""} onChange={(e) => setWorkspaceId(e.target.value || null)}>
@@ -706,13 +667,13 @@ function HomeComposerView({ owner, theme, activeWorkspaceId, workspaces, recentM
                     {writable.map((space) => <option key={space.id} value={space.id}>{space.name}</option>)}
                   </select>
                 </label>
-              )}
-            </div>
+              </div>
+            )}
 
             <div className="lm-composer-submit-group">
               <span className="lm-composer-shortcut" aria-hidden="true">{t.home.shortcutHint}</span>
-              <button type="submit" className="lm-primary-button lm-composer-submit" disabled={!canSubmit}>
-                {isBlank ? <FilePlus2 size={14}/> : hasAttachments || sourceMode || parsedOutline ? <ArrowRight size={14}/> : <Sparkles size={13}/>}
+              <button type="submit" className="lm-primary-button lm-composer-submit" disabled={busy}>
+                {isBlank ? <FilePlus2 size={14}/> : parsedOutline ? <ArrowRight size={14}/> : <Sparkles size={13}/>}
                 {busy ? t.home.creating : submitLabel}
               </button>
             </div>
