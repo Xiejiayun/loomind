@@ -42,17 +42,19 @@ jobs:
       - name: Share web assets for E2E shards
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: web-dist-${{ github.run_id }}-${{ github.run_attempt }}
+          name: web-dist-${{ github.run_id }}
           path: apps/web/dist
           if-no-files-found: error
+          overwrite: true
           retention-days: 1
 
       - name: Share packed SDKs for package checks
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: sdk-packages-${{ github.run_id }}-${{ github.run_attempt }}
+          name: sdk-packages-${{ github.run_id }}
           path: dist/packages
           if-no-files-found: error
+          overwrite: true
           retention-days: 1
 
   package-check:
@@ -84,7 +86,7 @@ jobs:
       - name: Download packed SDKs
         uses: actions/download-artifact@v8.0.2
         with:
-          name: sdk-packages-${{ github.run_id }}-${{ github.run_attempt }}
+          name: sdk-packages-${{ github.run_id }}
           path: dist/packages
 
       - name: Read Playwright version
@@ -146,7 +148,7 @@ jobs:
       - name: Download built web assets
         uses: actions/download-artifact@v8.0.2
         with:
-          name: web-dist-${{ github.run_id }}-${{ github.run_attempt }}
+          name: web-dist-${{ github.run_id }}
           path: apps/web/dist
 
       - name: Read Playwright version
