@@ -204,9 +204,26 @@ export function createRichText(text: string): RichTextDoc {
 }
 
 export function richTextToPlainText(doc: RichTextDoc): string {
-  return doc.content
-    .map((p) => (p.content ? p.content.map((n) => n.text).join("") : ""))
-    .join("\n");
+  const paragraphs = doc.content;
+  const pLen = paragraphs.length;
+  if (pLen === 0) return "";
+  if (pLen === 1) {
+    const runs = paragraphs[0].content;
+    if (!runs || runs.length === 0) return "";
+    if (runs.length === 1) return runs[0].text;
+    let out = "";
+    for (let i = 0; i < runs.length; i++) out += runs[i].text;
+    return out;
+  }
+  let out = "";
+  for (let i = 0; i < pLen; i++) {
+    if (i > 0) out += "\n";
+    const runs = paragraphs[i].content;
+    if (runs) {
+      for (let j = 0; j < runs.length; j++) out += runs[j].text;
+    }
+  }
+  return out;
 }
 
 export function normalizeHexColor(input: string): string {

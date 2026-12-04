@@ -1,5 +1,5 @@
 import RBush from "rbush";
-import { DEFAULT_FLOATING_POSITION } from "../model/document.js";
+import { DEFAULT_FLOATING_POSITION, richTextToPlainText } from "../model/document.js";
 import type {
   MindmapDocument,
   MindmapSheet,
@@ -38,6 +38,7 @@ import type {
   LayoutSummary,
   MindmapLayoutResult,
   NodeMeasurement,
+  SpatialEdgeItem,
   SpatialItem,
   StructureLayoutPlugin,
   TopicStats,
@@ -79,28 +80,36 @@ function spacingMultiplier(spacing: MindmapSheet["spacing"]): number {
 }
 
 function topicMeasureHash(topic: MindmapTopic, token: DepthStyleToken, hasTaskSummary: boolean): string {
-  return JSON.stringify([
-    topic.title,
-    topic.subtitle,
-    topic.shape,
-    topic.customWidth,
-    topic.markers,
-    topic.stickerId,
-    topic.labels,
-    topic.task?.status,
-    hasTaskSummary,
-    topic.callout?.title,
-    topic.note?.text ? 1 : 0,
-    topic.href?.target ? 1 : 0,
-    topic.equation?.latex,
-    topic.image,
-    topic.style?.fontSize ?? token.fontSize,
-    topic.style?.fontWeight ?? token.fontWeight,
-    topic.style?.fontFamily,
-    topic.style?.strokeWidth ?? token.strokeWidth,
-    token.paddingX,
-    token.paddingY,
-  ]);
+  const titleText = richTextToPlainText(topic.title);
+  const style = topic.style;
+  const base = `${titleText}\x1f${topic.shape ?? ""}\x1f${topic.customWidth ?? ""}\x1f${
+    style?.fontSize ?? token.fontSize
+  }\x1f${style?.fontWeight ?? token.fontWeight}\x1f${style?.fontFamily ?? ""}\x1f${
+    style?.strokeWidth ?? token.strokeWidth
+  }\x1f${token.paddingX}\x1f${token.paddingY}\x1f${topic.task?.status ?? ""}\x1f${
+    hasTaskSummary ? 1 : 0
+  }\x1f${topic.note?.text ? 1 : 0}\x1f${topic.href?.target ? 1 : 0}`;
+  if (
+    !topic.subtitle &&
+    !topic.markers?.length &&
+    !topic.stickerId &&
+    !topic.labels?.length &&
+    !topic.callout &&
+    !topic.equation &&
+    !topic.image
+  ) {
+    return base;
+  }
+  const sub = topic.subtitle ?? "";
+  const markers = topic.markers?.length ? topic.markers.join(",") : "";
+  const labels = topic.labels?.length ? topic.labels.join("\x1e") : "";
+  const callout = topic.callout ? richTextToPlainText(topic.callout.title) : "";
+  const img = topic.image
+    ? `${topic.image.resourceId}:${topic.image.width}x${topic.image.height}:${topic.image.pos}`
+    : "";
+  return `${base}\x1f${sub}\x1f${markers}\x1f${topic.stickerId ?? ""}\x1f${labels}\x1f${callout}\x1f${
+    topic.equation?.latex ?? ""
+  }\x1f${img}`;
 }
 
 interface LayoutOptions {
@@ -535,6 +544,39 @@ export class LayoutEngine {
     }
     spatialIndex.load(items);
 
+    let edgeSpatialIndex: RBush<SpatialEdgeItem> | undefined;
+    if (edges.length > 64) {
+      edgeSpatialIndex = new RBush<SpatialEdgeItem>();
+      const edgeItems: SpatialEdgeItem[] = [];
+      for (const edge of edges) {
+        if (edge.bounds) {
+          const b = edge.bounds;
+          edgeItems.push({ minX: b.x, minY: b.y, maxX: b.x + b.width, maxY: b.y + b.height, edge });
+          continue;
+        }
+        const from = nodes.get(edge.fromId)?.box;
+        const to = nodes.get(edge.toId)?.box;
+        if (!from || !to) {
+          edgeItems.push({
+            minX: totalBounds.x,
+            minY: totalBounds.y,
+            maxX: totalBounds.x + totalBounds.width,
+            maxY: totalBounds.y + totalBounds.height,
+            edge,
+          });
+          continue;
+        }
+        edgeItems.push({
+          minX: Math.min(from.x, to.x),
+          minY: Math.min(from.y, to.y),
+          maxX: Math.max(from.x + from.width, to.x + to.width),
+          maxY: Math.max(from.y + from.height, to.y + to.height),
+          edge,
+        });
+      }
+      edgeSpatialIndex.load(edgeItems);
+    }
+
     const relationships = opts?.drillRootId
       ? []
       : routeRelationships(sheet.relationships, nodes, spatialIndex, palette.textMuted).map((rel) =>
@@ -552,6 +594,7 @@ export class LayoutEngine {
       summaries,
       relationships,
       spatialIndex,
+      edgeSpatialIndex,
     };
   }
 }

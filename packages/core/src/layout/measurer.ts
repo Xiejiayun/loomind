@@ -131,6 +131,9 @@ export function wrapTextLines(
 }
 
 export class HeadlessTextMeasurer implements TextMeasurer {
+  private cache = new Map<string, MeasuredText>();
+  private static readonly MAX_CACHE = 4096;
+
   measureRichText(
     doc: RichTextDoc,
     opts: { fontSize: number; fontWeight: number; maxWidth: number },
@@ -143,11 +146,25 @@ export class HeadlessTextMeasurer implements TextMeasurer {
     opts: { fontSize: number; fontWeight: number; maxWidth: number },
   ): MeasuredText {
     const maxW = Math.max(40, opts.maxWidth);
+    const cacheable = text.length <= 512;
+    const key = cacheable ? `${opts.fontSize}\0${opts.fontWeight}\0${maxW}\0${text}` : "";
+    if (cacheable) {
+      const hit = this.cache.get(key);
+      if (hit) return hit;
+    }
     const measure = (s: string) => estimateStringWidth(s, opts.fontSize, opts.fontWeight);
     const finalLines = wrapTextLines(text, maxW, measure);
     const width = Math.min(maxW, Math.max(24, ...finalLines.map(measure)));
     const lineHeight = Math.round(opts.fontSize * 1.4);
     const height = Math.max(lineHeight, finalLines.length * lineHeight);
-    return { width: Math.ceil(width), height: Math.ceil(height), lines: finalLines };
+    const result: MeasuredText = { width: Math.ceil(width), height: Math.ceil(height), lines: finalLines };
+    if (cacheable) {
+      if (this.cache.size >= HeadlessTextMeasurer.MAX_CACHE) {
+        const firstKey = this.cache.keys().next().value;
+        if (firstKey !== undefined) this.cache.delete(firstKey);
+      }
+      this.cache.set(key, result);
+    }
+    return result;
   }
 }

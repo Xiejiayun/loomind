@@ -1,12 +1,22 @@
 import { collectAllTopics, type MindmapDocument } from "@mindmap/core/model";
 import { errors, jwtVerify, SignJWT } from "jose";
 import { MAP_ID } from "../src/drafts/shared.js";
+import { unpackDocument } from "./document-storage.js";
 import { HttpError, json, requireOrigin, signingKey } from "./http.js";
 import { database } from "./permissions.js";
-import { knownRevision, snapshotResponse } from "./snapshot-response.js";
+import { knownRevision } from "./snapshot-response.js";
 
 const audience = "loomind:public-view:v1";
 const unavailable = () => new HttpError(404, "分享链接未启用或已撤销。");
+
+function edgeCache(): Cache | null {
+  try {
+    const store = (globalThis as { caches?: { default?: Cache } }).caches;
+    return store?.default ?? null;
+  } catch {
+    return null;
+  }
+}
 
 export async function managePublicLink(request: Request, env: Env, subject: string | undefined, id: string) {
   if (!subject) throw new HttpError(401, "请先登录后管理分享。");
@@ -34,7 +44,7 @@ function publicDocument(doc: MindmapDocument): MindmapDocument {
   return { ...doc, deletedIds: [], assets: Object.fromEntries(Object.entries(doc.assets).filter(([id]) => referenced.has(id))) };
 }
 
-export async function readPublicMap(request: Request, env: Env, id: string) {
+export async function readPublicMap(request: Request, env: Env, id: string, ctx?: ExecutionContext) {
   if (request.method !== "GET") return json({ error: "该分享仅供查看。" }, 405, [], { Allow: "GET" });
   const authorization = request.headers.get("Authorization") ?? "";
   if (!MAP_ID.test(id) || !authorization.startsWith("Bearer ") || authorization.length > 1024) throw unavailable();
@@ -51,8 +61,54 @@ export async function readPublicMap(request: Request, env: Env, id: string) {
   if (!grant || !MAP_ID.test(grant)) throw unavailable();
   const db = database(env);
   const known = knownRevision(request);
+
+  // Check grant and revision first so revoked links fail immediately and edge cache hits skip blob reads.
+  const cache = edgeCache();
+  if (cache) {
+    const head = await db.prepare("SELECT revision FROM mindmaps WHERE id = ? AND public_view_grant = ?")
+      .bind(id, grant).first<{ revision: number }>();
+    if (!head) throw unavailable();
+    const responseHeaders = { ETag: `"${head.revision}"`, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" };
+    if (head.revision === known) return new Response(null, { status: 304, headers: responseHeaders });
+
+    const cacheKey = new Request(`https://edge-cache.loomind.internal/public-map/${id}/rev-${head.revision}`);
+    const hit = await cache.match(cacheKey).catch(() => undefined);
+    if (hit) {
+      const headers = new Headers(responseHeaders);
+      headers.set("Content-Type", "application/json");
+      headers.set("X-Content-Type-Options", "nosniff");
+      headers.set("X-Frame-Options", "DENY");
+      return new Response(hit.body, { status: 200, headers });
+    }
+  }
+
   const row = await db.prepare(`SELECT revision, CASE WHEN revision = ? THEN '' ELSE document END AS document
     FROM mindmaps WHERE id = ? AND public_view_grant = ?`).bind(known, id, grant).first<{ revision: number; document: string }>();
   if (!row) throw unavailable();
-  return snapshotResponse(db, id, row, known, publicDocument);
+  const responseHeaders = { ETag: `"${row.revision}"`, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" };
+  if (row.revision === known) return new Response(null, { status: 304, headers: responseHeaders });
+
+  const doc = publicDocument(await unpackDocument(db, id, row.document));
+  const payload = JSON.stringify({ revision: row.revision, document: doc });
+  if (cache) {
+    const cacheKey = new Request(`https://edge-cache.loomind.internal/public-map/${id}/rev-${row.revision}`);
+    const cacheWrite = cache.put(
+      cacheKey,
+      new Response(payload, {
+        status: 200,
+        headers: {
+          "Content-Type": "application/json",
+          "Cache-Control": "public, max-age=31536000, immutable",
+        },
+      }),
+    ).catch(() => undefined);
+    if (ctx) ctx.waitUntil(cacheWrite);
+    else await cacheWrite;
+  }
+
+  const headers = new Headers(responseHeaders);
+  headers.set("Content-Type", "application/json");
+  headers.set("X-Content-Type-Options", "nosniff");
+  headers.set("X-Frame-Options", "DENY");
+  return new Response(payload, { status: 200, headers });
 }

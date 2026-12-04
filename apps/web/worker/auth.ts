@@ -93,7 +93,7 @@ async function verifyGoogle(env: Env, credential: string, nonce: string): Promis
 async function handle(request: Request, env: Env, metrics: RequestMetrics, ctx?: ExecutionContext) {
   const url = new URL(request.url);
   const path = url.pathname;
-  if (path.startsWith("/api/public-maps/")) return readPublicMap(request, env, path.slice("/api/public-maps/".length));
+  if (path.startsWith("/api/public-maps/")) return readPublicMap(request, env, path.slice("/api/public-maps/".length), ctx);
   if (path === "/api/sources/webpage") {
     const session = await readCookie(request, env, sessionCookie);
     return handleWebpage(request, env, session?.sub);

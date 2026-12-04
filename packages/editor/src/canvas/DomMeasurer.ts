@@ -10,6 +10,9 @@ import {
 export class DomTextMeasurer implements TextMeasurer {
   private ctx: CanvasRenderingContext2D | null = null;
   private fontFamily: string;
+  private lastFont = "";
+  private cache = new Map<string, MeasuredText>();
+  private static readonly MAX_CACHE = 4096;
 
   constructor(fontFamily?: string) {
     if (typeof document !== "undefined") {
@@ -38,9 +41,17 @@ export class DomTextMeasurer implements TextMeasurer {
     opts: TextMeasureOptions,
   ): MeasuredText {
     const maxW = Math.max(40, opts.maxWidth);
+    const font = `${opts.fontWeight} ${opts.fontSize}px ${opts.fontFamily ?? this.fontFamily}`;
+    const cacheable = text.length <= 512;
+    const key = cacheable ? `${font}\0${maxW}\0${text}` : "";
+    if (cacheable) {
+      const hit = this.cache.get(key);
+      if (hit) return hit;
+    }
 
-    if (this.ctx) {
-      this.ctx.font = `${opts.fontWeight} ${opts.fontSize}px ${opts.fontFamily ?? this.fontFamily}`;
+    if (this.ctx && this.lastFont !== font) {
+      this.ctx.font = font;
+      this.lastFont = font;
     }
 
     const measureStr = (s: string) => {
@@ -52,6 +63,14 @@ export class DomTextMeasurer implements TextMeasurer {
     const width = Math.min(maxW, Math.max(24, ...finalLines.map(measureStr)));
     const lineHeight = Math.round(opts.fontSize * 1.42);
     const height = Math.max(lineHeight, finalLines.length * lineHeight);
-    return { width: Math.ceil(width) + 4, height: Math.ceil(height), lines: finalLines };
+    const result: MeasuredText = { width: Math.ceil(width) + 4, height: Math.ceil(height), lines: finalLines };
+    if (cacheable) {
+      if (this.cache.size >= DomTextMeasurer.MAX_CACHE) {
+        const firstKey = this.cache.keys().next().value;
+        if (firstKey !== undefined) this.cache.delete(firstKey);
+      }
+      this.cache.set(key, result);
+    }
+    return result;
   }
 }
