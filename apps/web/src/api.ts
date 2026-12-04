@@ -98,7 +98,14 @@ export function nodeReviewApi(owner: string, mapId: string) {
     method, headers: { ...headers, "Content-Type": "application/json" }, body: JSON.stringify(value),
   });
   return {
-    list: (cursor?: number) => request<ReviewList>(path + page(cursor), { headers }),
+    list: (cursor?: number, status?: "all" | "open" | "resolved") => {
+      const params = new URLSearchParams();
+      if (cursor) params.set("cursor", String(cursor));
+      if (status && status !== "all") params.set("status", status);
+      const q = params.toString();
+      return request<ReviewList>(q ? `${path}?${q}` : path, { headers });
+    },
+    markRead: () => write<{ read: boolean }>(`${path}/read`, "POST", {}),
     detail: (id: number, cursor?: number) => request<ReviewDetail>(`${path}/${id}${page(cursor)}`, { headers }),
     create: (sheetId: string, topicId: string, body: string) => write<{ id: number }>(path, "POST", { sheetId, topicId, body }),
     reply: (id: number, body: string) => write(`${path}/${id}`, "POST", { body }),

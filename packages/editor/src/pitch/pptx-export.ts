@@ -106,22 +106,40 @@ export async function exportPitchToPptx(
       continue;
     }
 
-    // Bullet list or Split media
+    // Bullet list or Split media with adaptive font scaling to prevent text overflow
     const bulletW = s.layout === "split-media" ? 4.8 : 8.6;
     if (s.bullets.length > 0) {
+      const totalChars = s.bullets.reduce(
+        (sum, b) => sum + b.text.length + b.subItems.reduce((s2, sub) => s2 + sub.length, 0),
+        0,
+      );
+      const totalLines = s.bullets.reduce((sum, b) => sum + 1 + b.subItems.length, 0);
+      const mainFont = totalChars > 360 || totalLines > 14 ? 13 : totalChars > 220 || totalLines > 10 ? 15 : 18;
+      const subFont = Math.max(11, mainFont - 3);
       const items = s.bullets.flatMap((b) => [
-        { text: b.text, options: { bullet: true, bold: true, fontSize: 18, color: titleColor, breakLine: true } },
+        { text: b.text, options: { bullet: true, bold: true, fontSize: mainFont, color: titleColor, breakLine: true } },
         ...b.subItems.map((sub) => ({
           text: `   ${sub}`,
-          options: { fontSize: 14, color: mutedColor, breakLine: true },
+          options: { fontSize: subFont, color: mutedColor, breakLine: true },
         })),
       ]);
-      slide.addText(items, { x: 0.7, y: 1.45, w: bulletW, h: 3.8, valign: "top" });
+      slide.addText(items, { x: 0.7, y: 1.45, w: bulletW, h: 3.85, valign: "top", fit: "shrink" });
     }
 
     if (s.layout === "split-media") {
       if (s.imageDataUrl) {
-        slide.addImage({ data: s.imageDataUrl, x: 5.8, y: 1.5, w: 3.5, h: 3.2 });
+        // Aspect-ratio preserving "contain" placement inside (5.8, 1.5, 3.5, 3.2)
+        const boxX = 5.8;
+        const boxY = 1.5;
+        const boxW = 3.5;
+        const boxH = 3.2;
+        const aspect = s.imageAspect && Number.isFinite(s.imageAspect) && s.imageAspect > 0 ? s.imageAspect : boxW / boxH;
+        const boxAspect = boxW / boxH;
+        const imgW = aspect >= boxAspect ? boxW : boxH * aspect;
+        const imgH = aspect >= boxAspect ? boxW / aspect : boxH;
+        const imgX = boxX + (boxW - imgW) / 2;
+        const imgY = boxY + (boxH - imgH) / 2;
+        slide.addImage({ data: s.imageDataUrl, x: imgX, y: imgY, w: imgW, h: imgH });
       } else if (s.note) {
         slide.addShape(pptx.ShapeType.roundRect, {
           x: 5.8,
@@ -131,14 +149,16 @@ export async function exportPitchToPptx(
           fill: { color: hex6(palette.cardBg) },
           line: { color: accent, width: 1 },
         });
+        const noteFont = s.note.length > 400 ? 10 : s.note.length > 220 ? 11.5 : 13;
         slide.addText(s.note, {
           x: 6.0,
           y: 1.7,
           w: 3.1,
           h: 2.8,
-          fontSize: 13,
+          fontSize: noteFont,
           color: mutedColor,
           valign: "top",
+          fit: "shrink",
         });
       }
     }

@@ -12,6 +12,7 @@
  * 4. Every imported document passes `MindmapDocumentSchema.safeParse` and `validateDocumentInvariants`.
  */
 import { strFromU8, strToU8, Unzip, UnzipInflate, UnzipPassThrough, zipSync } from "fflate";
+import { getLocale, type Locale } from "../i18n.js";
 import {
   createDocument,
   createRichText,
@@ -476,7 +477,13 @@ const MAX_XMIND_ENTRY_BYTES = 16 * 1024 * 1024;
 const MAX_XMIND_UNCOMPRESSED_BYTES = 48 * 1024 * 1024;
 
 function isRelevantXMindEntry(name: string): boolean {
-  return name === "content.json" || name === "manifest.json" || name === "metadata.json" || name.startsWith("resources/");
+  return (
+    name === "content.json" ||
+    name === "content.xml" ||
+    name === "manifest.json" ||
+    name === "metadata.json" ||
+    name.startsWith("resources/")
+  );
 }
 
 function unzipXMindBounded(zipBytes: Uint8Array): Record<string, Uint8Array> {
@@ -543,18 +550,205 @@ function unzipXMindBounded(zipBytes: Uint8Array): Record<string, Uint8Array> {
   return entries;
 }
 
+function decodeXmlEntities(raw: string): string {
+  return raw
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&#(\d+);/g, (_, num) => String.fromCodePoint(Number(num)))
+    .replace(/&amp;/g, "&");
+}
+
+function parseLegacyXMindXmlSheets(xml: string): XMindSheetJson[] {
+  const sheets: XMindSheetJson[] = [];
+  const sheetRe = /<sheet\b([^>]*)>([\s\S]*?)<\/sheet>/gi;
+  let sheetMatch: RegExpExecArray | null;
+
+  const readAttr = (attrs: string, name: string): string | undefined => {
+    const m = new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, "i").exec(attrs);
+    return m ? decodeXmlEntities(m[1] ?? m[2] ?? "") : undefined;
+  };
+
+  const parseTopicsFromXml = (segment: string): XMindTopicJson[] => {
+    const stack: Array<{ topic: XMindTopicJson; isDetached: boolean }> = [];
+    const roots: XMindTopicJson[] = [];
+    let currentContainerType = "attached";
+    const tokenRe = /<(\/?)(topics|topic|title|plain|label)\b([^>]*)>([^<]*)/gi;
+    let m: RegExpExecArray | null;
+    while ((m = tokenRe.exec(segment)) !== null) {
+      const closing = m[1] === "/";
+      const tag = m[2].toLowerCase();
+      const attrs = m[3] ?? "";
+      const text = decodeXmlEntities((m[4] ?? "").trim());
+      if (tag === "topics" && !closing) {
+        currentContainerType = readAttr(attrs, "type") ?? "attached";
+      } else if (tag === "topic" && !closing) {
+        const id = readAttr(attrs, "id") || `xml-t-${roots.length + stack.length + 1}`;
+        const structureClass = readAttr(attrs, "structure-class");
+        const node: XMindTopicJson = {
+          class: "topic",
+          id,
+          title: "",
+          ...(structureClass ? { structureClass } : {}),
+        };
+        const isDetached = currentContainerType === "detached";
+        if (stack.length === 0) {
+          roots.push(node);
+        } else {
+          const parent = stack[stack.length - 1].topic;
+          parent.children ??= {};
+          if (isDetached) (parent.children.detached ??= []).push(node);
+          else (parent.children.attached ??= []).push(node);
+        }
+        if (!attrs.trim().endsWith("/")) {
+          stack.push({ topic: node, isDetached });
+        }
+      } else if (tag === "topic" && closing) {
+        stack.pop();
+      } else if (tag === "title" && !closing && text && stack.length > 0) {
+        if (!stack[stack.length - 1].topic.title) stack[stack.length - 1].topic.title = text;
+      } else if (tag === "plain" && !closing && text && stack.length > 0) {
+        stack[stack.length - 1].topic.notes = { plain: { content: text } };
+      } else if (tag === "label" && !closing && text && stack.length > 0) {
+        const top = stack[stack.length - 1].topic;
+        (top.labels ??= []).push(text.slice(0, 24));
+      }
+    }
+    return roots;
+  };
+
+  let idx = 0;
+  while ((sheetMatch = sheetRe.exec(xml)) !== null) {
+    idx += 1;
+    const attrs = sheetMatch[1] ?? "";
+    const body = sheetMatch[2] ?? "";
+    const sheetId = readAttr(attrs, "id") || `xml-sheet-${idx}`;
+    const parsedTopics = parseTopicsFromXml(body);
+    if (parsedTopics.length === 0) continue;
+    const rootTopic = parsedTopics[0];
+    if (!rootTopic.title) rootTopic.title = `Sheet ${idx}`;
+    const titleMatch = /<title\b[^>]*>([^<]*)<\/title>/i.exec(body);
+    const title = titleMatch ? decodeXmlEntities(titleMatch[1].trim()) : rootTopic.title;
+    sheets.push({ id: sheetId, title: title || rootTopic.title, rootTopic });
+  }
+  return sheets;
+}
+
+export interface XMindDiagnosticsReport {
+  format: "xmind-json" | "xmind-xml-legacy";
+  sheetCount: number;
+  topicCount: number;
+  imageCount: number;
+  preserved: string[];
+  downgraded: Array<{ feature: string; count: number; advice: string }>;
+  warnings: string[];
+}
+
+/**
+ * Inspects an `.xmind` archive before importing to give users a transparent migration report
+ * (detected format, preserved elements, and downgraded/legacy constructs).
+ */
+export function analyzeXMindImport(zipBytes: Uint8Array, locale: Locale = getLocale()): XMindDiagnosticsReport {
+  const isEn = locale === "en";
+  const entries = unzipXMindBounded(zipBytes);
+  const isLegacyXml = !entries["content.json"] && Boolean(entries["content.xml"]);
+  if (!entries["content.json"] && !entries["content.xml"]) {
+    throw new Error("Invalid .xmind archive: missing content.json");
+  }
+
+  const rawSheets: XMindSheetJson[] = isLegacyXml
+    ? parseLegacyXMindXmlSheets(strFromU8(entries["content.xml"]))
+    : (JSON.parse(strFromU8(entries["content.json"])) as XMindSheetJson[]);
+  if (!Array.isArray(rawSheets) || rawSheets.length === 0) {
+    throw new Error("Invalid .xmind archive: content.json must contain at least one sheet");
+  }
+
+  let topicCount = 0;
+  let notesCount = 0;
+  let labelsOverflow = 0;
+  let summariesCount = 0;
+  let relationshipsCount = 0;
+  const imageCount = Object.keys(entries).filter((k) => k.startsWith("resources/")).length;
+
+  const walk = (t: XMindTopicJson) => {
+    topicCount += 1;
+    if (t.notes?.plain?.content?.trim()) notesCount += 1;
+    if (Array.isArray(t.labels) && t.labels.length > 6) labelsOverflow += 1;
+    if (Array.isArray(t.summaries)) summariesCount += t.summaries.length;
+    for (const c of t.children?.attached ?? []) walk(c);
+    for (const d of t.children?.detached ?? []) walk(d);
+  };
+  for (const s of rawSheets) {
+    if (s?.rootTopic) walk(s.rootTopic);
+    if (Array.isArray(s?.relationships)) relationshipsCount += s.relationships.length;
+  }
+
+  const preserved: string[] = [
+    isEn ? `${rawSheets.length} sheet(s), ${topicCount} topic(s)` : `${rawSheets.length} 张画布，共 ${topicCount} 个主题`,
+  ];
+  if (notesCount > 0) preserved.push(isEn ? `${notesCount} plain-text note(s)` : `${notesCount} 条节点备注`);
+  if (imageCount > 0) preserved.push(isEn ? `${imageCount} embedded resource image(s)` : `${imageCount} 张嵌入图片资源`);
+  if (summariesCount > 0) preserved.push(isEn ? `${summariesCount} summary brace(s)` : `${summariesCount} 处分支概要`);
+  if (relationshipsCount > 0) preserved.push(isEn ? `${relationshipsCount} relationship arrow(s)` : `${relationshipsCount} 条关系连线`);
+
+  const downgraded: Array<{ feature: string; count: number; advice: string }> = [];
+  const warnings: string[] = [];
+
+  if (isLegacyXml) {
+    downgraded.push({
+      feature: isEn ? "Legacy XMind 8 XML format" : "旧版 XMind 8 XML 格式",
+      count: rawSheets.length,
+      advice: isEn
+        ? "Topics, hierarchy, notes, and labels are imported; visual theme styles default to Loomind palette."
+        : "已导入完整层级、标题、备注与标签；旧版专属视觉样式将使用 Loomind 默认配色。",
+    });
+  }
+  if (labelsOverflow > 0) {
+    downgraded.push({
+      feature: isEn ? "Topics with >6 labels" : "超过 6 个标签的主题",
+      count: labelsOverflow,
+      advice: isEn
+        ? "Loomind keeps up to 6 labels per topic (max 24 chars each)."
+        : "Loomind 单节点最多保留 6 个标签（每个不超过 24 字）。",
+    });
+  }
+  if (warnings.length === 0 && !isLegacyXml) {
+    warnings.push(
+      isEn
+        ? "Keep your original .xmind file if you plan to round-trip back to Xmind desktop with custom proprietary styles."
+        : "如需再回写至 Xmind 桌面端并保留其私有样式，建议保留原 .xmind 文件备份。",
+    );
+  }
+
+  return {
+    format: isLegacyXml ? "xmind-xml-legacy" : "xmind-json",
+    sheetCount: rawSheets.length,
+    topicCount,
+    imageCount,
+    preserved,
+    downgraded,
+    warnings,
+  };
+}
+
 export function importFromXMind(zipBytes: Uint8Array): MindmapDocument {
   const entries = unzipXMindBounded(zipBytes);
   const contentEntry = entries["content.json"];
-  if (!contentEntry) {
+  const legacyXmlEntry = entries["content.xml"];
+  if (!contentEntry && !legacyXmlEntry) {
     throw new Error("Invalid .xmind archive: missing content.json");
   }
 
   let rawSheets: unknown;
-  try {
-    rawSheets = JSON.parse(strFromU8(contentEntry));
-  } catch {
-    throw new Error("Invalid .xmind archive: malformed content.json");
+  if (contentEntry) {
+    try {
+      rawSheets = JSON.parse(strFromU8(contentEntry));
+    } catch {
+      throw new Error("Invalid .xmind archive: malformed content.json");
+    }
+  } else {
+    rawSheets = parseLegacyXMindXmlSheets(strFromU8(legacyXmlEntry!));
   }
   if (!Array.isArray(rawSheets) || rawSheets.length === 0) {
     throw new Error("Invalid .xmind archive: content.json must contain at least one sheet");

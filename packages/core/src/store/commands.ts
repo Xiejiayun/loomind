@@ -8,6 +8,7 @@ import type {
   MindmapSummary,
   MindmapThemeConfig,
   MindmapTopic,
+  PitchStoryline,
   RichTextDoc,
   TopicProvenance,
   TopicShape,
@@ -93,5 +94,6 @@ export type MindmapCommand =
       direction?: MindmapSheet["direction"];
       spacing?: MindmapSheet["spacing"];
     }
+  | { type: "sheet/setPitchPlan"; sheetId: string; pitchPlan?: PitchStoryline | null }
   | { type: "theme/set"; sheetId?: string; patch: Partial<MindmapThemeConfig> }
   | { type: "doc/replaceSheetRoot"; sheetId: string; rootTopic: MindmapTopic };

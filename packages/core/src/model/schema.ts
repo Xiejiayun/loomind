@@ -256,6 +256,19 @@ export const MindmapThemeConfigSchema = z.object({
     floatingTopic: topicThemeStyle, summaryTopic: topicThemeStyle }).optional(),
 });
 
+export const PitchStorySlideConfigSchema = z.object({
+  id: IdSchema,
+  topicId: IdSchema,
+  hidden: z.boolean().optional(),
+  customTitle: z.string().max(160).optional(),
+  customNote: z.string().max(4000).optional(),
+  includeDeepChildren: z.boolean().optional(),
+});
+
+export const PitchStorylineSchema = z.object({
+  slides: z.array(PitchStorySlideConfigSchema).max(120),
+});
+
 export const MindmapSheetSchema = z.object({
   id: IdSchema,
   title: z.string(),
@@ -264,6 +277,7 @@ export const MindmapSheetSchema = z.object({
   spacing: z.enum(["compact", "balanced", "spacious"]),
   branchOrder: z.literal("clockwise").optional(),
   theme: MindmapThemeConfigSchema.partial().optional(),
+  pitchPlan: PitchStorylineSchema.optional(),
   rootTopic: MindmapTopicSchema,
   floatingTopics: z.array(MindmapTopicSchema),
   boundaries: z.array(MindmapBoundarySchema),

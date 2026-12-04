@@ -580,6 +580,14 @@ export function applyMindmapCommand(doc: MindmapDocument, cmd: MindmapCommand): 
         dirtyTopicIds.add(sheet.rootTopic.id);
         break;
       }
+      case "sheet/setPitchPlan": {
+        if (!cmd.pitchPlan || cmd.pitchPlan.slides.length === 0) {
+          delete sheet.pitchPlan;
+        } else {
+          sheet.pitchPlan = cmd.pitchPlan;
+        }
+        break;
+      }
       case "doc/replaceSheetRoot": {
         const oldRootIds = new Set<string>();
         collectSubtreeIds(sheet.rootTopic, oldRootIds);
