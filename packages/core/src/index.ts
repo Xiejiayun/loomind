@@ -6,6 +6,7 @@ export * from "./model/schema.js";
 export * from "./model/invariants.js";
 export * from "./model/svg-safety.js";
 export * from "./model/diff.js";
+export * from "./model/knowledge.js";
 
 export * from "./store/commands.js";
 export * from "./store/reducer.js";

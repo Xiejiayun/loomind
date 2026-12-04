@@ -133,6 +133,18 @@ beforeAll(async () => {
   for (const statement of trashMilestonesMigration.split(";").map((part) => part.trim()).filter(Boolean)) {
     await platform.env.DB.prepare(statement).run();
   }
+  const apiTokensMigration = await readFile(new URL("../migrations/0020_api_tokens.sql", import.meta.url), "utf8");
+  for (const statement of apiTokensMigration.split(";").map((part) => part.trim()).filter(Boolean)) {
+    await platform.env.DB.prepare(statement).run();
+  }
+  const knowledgeMigration = await readFile(new URL("../migrations/0021_knowledge_index_and_links.sql", import.meta.url), "utf8");
+  for (const statement of knowledgeMigration.split(";").map((part) => part.trim()).filter(Boolean)) {
+    await platform.env.DB.prepare(statement).run();
+  }
+  const mediaMigration = await readFile(new URL("../migrations/0022_media_assets.sql", import.meta.url), "utf8");
+  for (const statement of mediaMigration.split(";").map((part) => part.trim()).filter(Boolean)) {
+    await platform.env.DB.prepare(statement).run();
+  }
   expect(await platform.env.DB.prepare("SELECT space_order FROM workspace_sidebar_orders WHERE subject = ?").bind("legacy").first("space_order")).toBe(legacyOrder);
   expect(await platform.env.DB.prepare("SELECT revision, document, workspace_id AS workspaceId FROM mindmaps WHERE owner = ?")
     .bind("legacy").first()).toEqual({ revision: 3, document: JSON.stringify(legacyDocument), workspaceId: null });
@@ -2015,5 +2027,141 @@ describe("Phase 1 Worker API: soft-delete Trash, Named Milestones & Red Team AI"
     } finally {
       env.AI_ALLOW_MOCK = prevAllowMock;
     }
+  });
+});
+
+describe("Phase 2 Worker API: Personal API Tokens, MCP v1 Agent API, FTS5 Knowledge Graph & External Media", () => {
+  it("issues SHA-256 hashed API tokens, powers /api/v1 agent workflows, and enforces scope & revocation", async () => {
+    const owner = "mcp-owner";
+    const cookie = await login(owner);
+
+    // Create write token
+    const tokRes = await request("tokens", "POST", cookie, { name: "Claude Code", scope: "maps:write" });
+    expect(tokRes.status).toBe(201);
+    const createdTok = await tokRes.json() as { id: string; token: string; prefix: string };
+    expect(createdTok.token.startsWith("lm_pat_")).toBe(true);
+
+    // Raw token must NOT be stored in D1
+    const dbRow = await env.DB.prepare("SELECT token_hash FROM api_tokens WHERE id = ?").bind(createdTok.id).first<{ token_hash: string }>();
+    expect(dbRow?.token_hash).toHaveLength(64);
+    expect(dbRow?.token_hash).not.toBe(createdTok.token);
+
+    // Create map via /api/v1/maps using Bearer token
+    const bearer = { Authorization: `Bearer ${createdTok.token}` };
+    const createMapRes = await request("v1/maps", "POST", "", {
+      title: "Agent Architecture",
+      outlineMarkdown: "# Agent Architecture\n- Planner\n- Executor",
+      structure: "logic",
+    }, bearer);
+    expect(createMapRes.status).toBe(201);
+    const createdMap = await createMapRes.json() as { id: string; revision: number };
+
+    // Read map outline via /api/v1/maps/:id
+    const readRes = await request(`v1/maps/${createdMap.id}`, "GET", "", undefined, bearer);
+    expect(readRes.status).toBe(200);
+    const mapPayload = await readRes.json() as { outline: { outline: { id: string; title: string } } };
+    expect(mapPayload.outline.outline.title).toBe("Agent Architecture");
+
+    // Apply incremental command via /api/v1/maps/:id/commands
+    const cmdRes = await request(`v1/maps/${createdMap.id}/commands`, "POST", "", {
+      ops: [{ kind: "addChildren", targetTopicId: mapPayload.outline.outline.id, items: [{ title: "Memory Layer", labels: ["Core"] }] }],
+    }, bearer);
+    expect(cmdRes.status).toBe(200);
+    const cmdData = await cmdRes.json() as { revision: number; appliedCount: number };
+    expect(cmdData.revision).toBe(2);
+    expect(cmdData.appliedCount).toBe(1);
+
+    // Revoking token blocks further access immediately
+    expect((await request(`tokens/${createdTok.id}`, "DELETE", cookie)).status).toBe(200);
+    expect((await request("v1/maps", "GET", "", undefined, bearer)).status).toBe(401);
+  });
+
+  it("indexes cross-map FTS5/CJK search & backlinks with strict permission isolation", async () => {
+    const alice = "kg-alice";
+    const bob = "kg-bob";
+    const aliceCookie = await login(alice);
+    const bobCookie = await login(bob);
+
+    const targetId = crypto.randomUUID();
+    const targetDoc = getTemplate("blank-organic").create();
+    targetDoc.sheets[0].rootTopic.title = createRichText("Quantum Storage Specification");
+    targetDoc.sheets[0].rootTopic.note = { format: "markdown", text: "零信任架构与跨图知识图谱核心笔记" };
+    expect((await request(`mindmaps/${targetId}`, "PUT", aliceCookie, targetDoc, { [OWNER_HEADER]: alice, "If-Match": '"0"' })).status).toBe(200);
+
+    const sourceId = crypto.randomUUID();
+    const sourceDoc = getTemplate("blank-organic").create();
+    sourceDoc.sheets[0].rootTopic.title = createRichText("Quarterly Review");
+    sourceDoc.sheets[0].rootTopic.href = { kind: "mapTopic", mapId: targetId, target: targetDoc.sheets[0].rootTopic.id, label: "Spec" };
+    expect((await request(`mindmaps/${sourceId}`, "PUT", aliceCookie, sourceDoc, { [OWNER_HEADER]: alice, "If-Match": '"0"' })).status).toBe(200);
+
+    // Alice finds both English FTS5 and Chinese substring matches
+    const enSearch = await (await request("knowledge/search?q=Quantum", "GET", aliceCookie, undefined, { [OWNER_HEADER]: alice })).json() as {
+      results: Array<{ mapId: string }>;
+    };
+    expect(enSearch.results.some((r) => r.mapId === targetId)).toBe(true);
+
+    const zhSearch = await (await request(`knowledge/search?q=${encodeURIComponent("跨图知识")}`, "GET", aliceCookie, undefined, { [OWNER_HEADER]: alice })).json() as {
+      results: Array<{ mapId: string }>;
+    };
+    expect(zhSearch.results.some((r) => r.mapId === targetId)).toBe(true);
+
+    // Bob MUST NOT see Alice's private nodes
+    const bobSearch = await (await request("knowledge/search?q=Quantum", "GET", bobCookie, undefined, { [OWNER_HEADER]: bob })).json() as {
+      results: Array<{ mapId: string }>;
+    };
+    expect(bobSearch.results).toHaveLength(0);
+
+    // Alice sees backlink from sourceId -> targetId
+    const backlinks = await (await request(`mindmaps/${targetId}/backlinks`, "GET", aliceCookie, undefined, { [OWNER_HEADER]: alice })).json() as {
+      backlinks: Array<{ sourceMapId: string; targetTopicId: string }>;
+    };
+    expect(backlinks.backlinks).toHaveLength(1);
+    expect(backlinks.backlinks[0].sourceMapId).toBe(sourceId);
+  });
+
+  it("stores and deduplicates external content-addressed media assets with member and public-link authorization", async () => {
+    const owner = "media-owner";
+    const intruder = "media-intruder";
+    const ownerCookie = await login(owner);
+    const intruderCookie = await login(intruder);
+
+    const mapId = crypto.randomUUID();
+    const doc = getTemplate("blank-organic").create();
+    expect((await request(`mindmaps/${mapId}`, "PUT", ownerCookie, doc, { [OWNER_HEADER]: owner, "If-Match": '"0"' })).status).toBe(200);
+
+    // 1x1 transparent PNG base64
+    const pngB64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+    const upload1 = await request(`mindmaps/${mapId}/media`, "POST", ownerCookie, {
+      mimeType: "image/png",
+      width: 1,
+      height: 1,
+      dataBase64: pngB64,
+    }, { [OWNER_HEADER]: owner });
+    expect(upload1.status).toBe(201);
+    const meta1 = await upload1.json() as { sha256: string; url: string; deduplicated: boolean };
+    expect(meta1.deduplicated).toBe(false);
+
+    // Uploading identical bytes deduplicates cleanly
+    const upload2 = await request(`mindmaps/${mapId}/media`, "POST", ownerCookie, {
+      mimeType: "image/png",
+      width: 1,
+      height: 1,
+      dataBase64: pngB64,
+    }, { [OWNER_HEADER]: owner });
+    expect(upload2.status).toBe(200);
+    expect((await upload2.json() as { deduplicated: boolean }).deduplicated).toBe(true);
+
+    // Owner downloads binary media cleanly; intruder gets 404
+    const dlOwner = await request(`mindmaps/${mapId}/media/${meta1.sha256}`, "GET", ownerCookie);
+    expect(dlOwner.status).toBe(200);
+    expect(dlOwner.headers.get("Content-Type")).toBe("image/png");
+    expect((await dlOwner.arrayBuffer()).byteLength).toBeGreaterThan(20);
+
+    expect((await request(`mindmaps/${mapId}/media/${meta1.sha256}`, "GET", intruderCookie)).status).toBe(404);
+
+    // Public link token grants read access to the map's media
+    const linkRes = await request(`mindmaps/${mapId}/public-link`, "PUT", ownerCookie);
+    const { token } = await linkRes.json() as { token: string };
+    expect((await request(`mindmaps/${mapId}/media/${meta1.sha256}`, "GET", "", undefined, { Authorization: `Bearer ${token}` })).status).toBe(200);
   });
 });

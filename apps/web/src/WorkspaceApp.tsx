@@ -13,6 +13,7 @@ import {
   Search,
   Sparkles,
   SquarePen,
+  Terminal,
   Trash2,
   X,
 } from "lucide-react";
@@ -51,6 +52,7 @@ import { useVoiceInput } from "./useVoiceInput.js";
 import { OutlineTree } from "./OutlineTree.js";
 import { createLocalMap, deleteLocal, listLocalMaps, loadLocal, saveLocal } from "./persistence.js";
 import { ShareDialog, type ShareTarget } from "./ShareDialog.js";
+import { McpConnectDialog } from "./McpConnectDialog.js";
 import { clearStagedTryImport, readStagedTryChat, readStagedTryDocument } from "./try-handoff.js";
 import { Brand, LanguageToggle, ThemeToggle, type UiTheme } from "./ui.js";
 
@@ -114,6 +116,7 @@ export function WorkspaceApp({ route, session, changeSession, theme, toggleTheme
   const [orderError, setOrderError] = useState("");
   const [pendingAiPrompt, setPendingAiPrompt] = useState<string | undefined>(undefined);
   const [shareTarget, setShareTarget] = useState<ShareTarget | null>(null);
+  const [mcpDialogOpen, setMcpDialogOpen] = useState(false);
   const [workspaceDialogOpen, setWorkspaceDialogOpen] = useState(false);
   const [cmdkOpen, setCmdkOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
@@ -391,6 +394,9 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
         <AppLink href="/app/trash" className={`lm-nav-item ${route.pathname === "/app/trash" ? "is-active" : ""}`} onClick={() => setMobileOpen(false)}>
           <Trash2 size={14}/><span>{t.trash.navLabel}</span>
         </AppLink>
+        <button type="button" className="lm-nav-item" onClick={() => { setMobileOpen(false); setMcpDialogOpen(true); }}>
+          <Terminal size={14}/><span>MCP / Agent</span>
+        </button>
       </nav>
 
       <div className="lm-sidebar-scroll">
@@ -439,6 +445,7 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
               changeSession={changeSession}
               theme={theme}
               initialAiPrompt={pendingAiPrompt}
+              initialFocusTopicId={new URLSearchParams(route.search).get("topic") ?? undefined}
               onConsumeAiPrompt={consumeAiPrompt}
               onToggleSidebar={toggleSidebar}
               onRename={rename}
@@ -514,9 +521,11 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
     </div>
 
     <ShareDialog target={shareTarget} onClose={() => setShareTarget(null)}/>
+    <McpConnectDialog open={mcpDialogOpen} onClose={() => setMcpDialogOpen(false)}/>
     <CreateWorkspaceDialog open={workspaceDialogOpen} onClose={() => setWorkspaceDialogOpen(false)} onCreate={createSpace}/>
     <WorkspaceCommandK
       open={cmdkOpen}
+      owner={owner}
       maps={maps}
       workspaces={workspaces}
       onClose={() => setCmdkOpen(false)}

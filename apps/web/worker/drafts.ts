@@ -3,6 +3,7 @@ import { DRAFT_LIMIT, DRAFT_SIZE_ERROR, LIVE_HEADER, MAP_ID, MAX_CHECKPOINT_B64,
 import { assembleCheckpoint, checkpointQuery, parseCheckpoint, replaceCheckpoint } from "./checkpoints.js";
 import { HttpError, json, readJson, requireOrigin } from "./http.js";
 import { packDocument, pruneBlocks, unpackDocument, writeBlocks } from "./document-storage.js";
+import { clearKnowledgeIndex, syncKnowledgeIndex } from "./knowledge.js";
 import { database, mapAccessSql, mindmapPermission, visibleMindmap, visibleMindmapQuery, workspaceRole, type Access } from "./permissions.js";
 import { knownRevision, snapshotResponse } from "./snapshot-response.js";
 import type { RequestMetrics } from "./metrics.js";
@@ -94,6 +95,7 @@ export async function handleDraft(request: Request, env: Env, subject: string | 
       db.prepare("DELETE FROM mindmaps WHERE id = ? AND owner = ?").bind(id, subject),
     ]);
     if (!results[6].meta.changes) throw new HttpError(404, "导图不存在或无权删除。");
+    await clearKnowledgeIndex(db, id);
     return json({ deleted: true });
   }
 
@@ -126,9 +128,11 @@ export async function handleDraft(request: Request, env: Env, subject: string | 
   }
   let document: string;
   let title: string;
+  let parsedDoc: ReturnType<typeof MindmapDocumentSchema.parse>;
   try {
     const parsed = MindmapDocumentSchema.safeParse(input);
     if (!parsed.success || validateDocumentInvariants(parsed.data).length) throw new HttpError(422, "导图格式无效，未写入云端。");
+    parsedDoc = parsed.data;
     document = JSON.stringify(parsed.data);
     title = mapTitle(parsed.data);
   } catch (error) {
@@ -177,6 +181,7 @@ export async function handleDraft(request: Request, env: Env, subject: string | 
     ] : []),
   ]);
   if (!result.meta.changes) throw new HttpError(409, "另一处已修改云端草稿，未覆盖任何云端内容。");
+  await syncKnowledgeIndex(db, id, parsedDoc).catch(() => {});
   metrics?.version(nextRevision);
   return json(
     { revision: nextRevision, ...(checkpoint && { room: checkpoint.room }) },

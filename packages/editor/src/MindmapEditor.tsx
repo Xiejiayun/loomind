@@ -98,6 +98,8 @@ export interface MindmapEditorProps {
   onAiMessagesChange?: (messages: AiChatMessage[]) => void;
   remotePeers?: PeerPresence[];
   onSelectionChange?: (topicIds: string[]) => void;
+  initialFocusTopicId?: string;
+  onNavigateCrossMapHref?: (mapId: string, topicId: string) => void;
 }
 
 const MindmapEditorInner: React.FC<
@@ -113,6 +115,8 @@ const MindmapEditorInner: React.FC<
     | "chatPersistence"
     | "onAiMessagesChange"
     | "remotePeers"
+    | "initialFocusTopicId"
+    | "onNavigateCrossMapHref"
   >
 > = ({
   accountControl,
@@ -125,6 +129,8 @@ const MindmapEditorInner: React.FC<
   chatPersistence,
   onAiMessagesChange,
   remotePeers,
+  initialFocusTopicId,
+  onNavigateCrossMapHref,
 }) => {
   const doc = useMindmapStore((s) => s.doc);
   const dispatch = useMindmapStore((s) => s.dispatch);
@@ -323,6 +329,20 @@ const MindmapEditorInner: React.FC<
     [layout, camera.scale, setCamera],
   );
 
+  const appliedInitialFocusRef = useRef<string | undefined>(undefined);
+  const selectTopics = useMindmapStore((s) => s.selectTopics);
+  useEffect(() => {
+    if (!initialFocusTopicId || appliedInitialFocusRef.current === initialFocusTopicId) return;
+    const targetSheet = doc.sheets.find((s) => collectAllTopics(s).has(initialFocusTopicId));
+    if (!targetSheet) return;
+    appliedInitialFocusRef.current = initialFocusTopicId;
+    if (targetSheet.id !== doc.activeSheetId) {
+      dispatch({ type: "sheet/switch", sheetId: targetSheet.id });
+    }
+    selectTopics([initialFocusTopicId]);
+    requestAnimationFrame(() => focusTopicOnCanvas(initialFocusTopicId));
+  }, [initialFocusTopicId, doc.sheets, doc.activeSheetId, dispatch, selectTopics, focusTopicOnCanvas]);
+
   // Global editor shortcuts & topmost Escape stack:
   // contextMenu > CommandK > FindReplaceBar > ZenMode (all paused while PitchMode is active)
   useEffect(() => {
@@ -456,6 +476,7 @@ const MindmapEditorInner: React.FC<
                 onRejectAllProposals={handleRejectAllProposals}
                 onFocusTopic={focusTopicOnCanvas}
                 onOpenEvidence={(tid) => setEvidenceTopicId(tid)}
+                onNavigateCrossMapHref={onNavigateCrossMapHref}
                 onOpenContextMenu={(topicId, pos) => setContextMenu({ topicId, ...pos })}
                 onOpenAi={() => openAiChat()}
               />
@@ -561,6 +582,8 @@ export const MindmapEditor: React.FC<MindmapEditorProps> = ({
   onAiMessagesChange,
   remotePeers,
   onSelectionChange,
+  initialFocusTopicId,
+  onNavigateCrossMapHref,
 }) => {
   useEffect(() => {
     if (locale) setLocale(locale);
@@ -626,6 +649,8 @@ export const MindmapEditor: React.FC<MindmapEditorProps> = ({
         chatPersistence={chatPersistence}
         onAiMessagesChange={onAiMessagesChange}
         remotePeers={remotePeers}
+        initialFocusTopicId={initialFocusTopicId}
+        onNavigateCrossMapHref={onNavigateCrossMapHref}
       />
     </MindmapStoreContext.Provider>
   );

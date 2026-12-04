@@ -2,9 +2,13 @@ import { createRemoteJWKSet, errors, jwtVerify, SignJWT } from "jose";
 import { LOGIN_ACTION, type AuthUser, type LoginChallenge, type Session } from "../src/auth/shared.js";
 import { handleAi } from "./ai.js";
 import { handleAiChat } from "./ai-chat.js";
+import { handleAgentApi } from "./agent-api.js";
+import { handleApiTokens } from "./api-tokens.js";
 import { handleCollab } from "./collab.js";
 import { handleDraft, handleMilestone, handleRestore, handleRevisions, handleTrash } from "./drafts.js";
 import { HttpError, json, readJson, requireOrigin, signingKey } from "./http.js";
+import { handleBacklinks, handleKnowledgeSearch } from "./knowledge.js";
+import { handleMedia } from "./media.js";
 import { managePublicLink, readPublicMap } from "./public-links.js";
 import { handleNodeReviews } from "./reviews.js";
 import { handleInboxInvite, handleInvite, handleShare } from "./sharing.js";
@@ -93,7 +97,17 @@ async function verifyGoogle(env: Env, credential: string, nonce: string): Promis
 async function handle(request: Request, env: Env, metrics: RequestMetrics, ctx?: ExecutionContext) {
   const url = new URL(request.url);
   const path = url.pathname;
+  if (path.startsWith("/api/v1/")) return handleAgentApi(request, env, path);
   if (path.startsWith("/api/public-maps/")) return readPublicMap(request, env, path.slice("/api/public-maps/".length), ctx);
+  if (path === "/api/tokens" || path.startsWith("/api/tokens/")) {
+    const session = await readCookie(request, env, sessionCookie);
+    const id = path === "/api/tokens" ? undefined : path.slice("/api/tokens/".length);
+    return handleApiTokens(request, env, session?.sub, typeof session?.email === "string" ? session.email : undefined, id);
+  }
+  if (path === "/api/knowledge/search") {
+    const session = await readCookie(request, env, sessionCookie);
+    return handleKnowledgeSearch(request, env, session?.sub);
+  }
   if (path === "/api/sources/webpage") {
     const session = await readCookie(request, env, sessionCookie);
     return handleWebpage(request, env, session?.sub);
@@ -106,6 +120,10 @@ async function handle(request: Request, env: Env, metrics: RequestMetrics, ctx?:
     const segments = rest.split("/");
     if (segments.length === 1) return handleDraft(request, env, session?.sub, segments[0], metrics);
     if (segments[1] === "restore" && segments.length === 2) return handleRestore(request, env, session?.sub, segments[0]);
+    if (segments[1] === "backlinks" && segments.length === 2) return handleBacklinks(request, env, session?.sub, segments[0]);
+    if (segments[1] === "media" && (segments.length === 2 || segments.length === 3)) {
+      return handleMedia(request, env, session?.sub, segments[0], segments[2]);
+    }
     if (segments[1] === "public-link" && segments.length === 2) return managePublicLink(request, env, session?.sub, segments[0]);
     if (segments[1] === "comments" && (segments.length === 2 || segments.length === 3)) {
       return handleNodeReviews(request, env, session?.sub, session?.email, segments[0], segments[2]);
