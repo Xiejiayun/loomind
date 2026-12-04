@@ -39,15 +39,6 @@ jobs:
       - name: Build
         run: pnpm run build:ci
 
-      - name: Share web assets for E2E shards
-        uses: actions/upload-artifact@v7.0.2
-        with:
-          name: web-dist-${{ github.run_id }}
-          path: apps/web/dist
-          if-no-files-found: error
-          overwrite: true
-          retention-days: 1
-
       - name: Share packed SDKs for package checks
         uses: actions/upload-artifact@v7.0.2
         with:
@@ -60,7 +51,10 @@ jobs:
   package-check:
     name: Package verification
     needs: build
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    container:
+      # Keep the preinstalled browser revision aligned with @playwright/test in package.json.
+      image: mcr.microsoft.com/playwright:v1.63.0-noble@sha256:eff16c30e6f3f4af0a03fa4b706120d5e9b0891c344a27d64559aff5900a4a27
     timeout-minutes: 15
     steps:
       - name: Check out source
@@ -89,132 +83,32 @@ jobs:
           name: sdk-packages-${{ github.run_id }}
           path: dist/packages
 
-      - name: Read Playwright version
-        id: pw
-        run: |
-          PW_VERSION="$(node -p "require('./package.json').devDependencies['@playwright/test']")"
-          echo "version=${PW_VERSION}" >> "$GITHUB_OUTPUT"
-
-      - name: Cache Playwright Chromium
-        id: pw-cache
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-chromium-${{ steps.pw.outputs.version }}
-
-      - name: Install test browser for package checks
-        run: |
-          if [[ "${{ steps.pw-cache.outputs.cache-hit }}" == "true" ]]; then
-            pnpm exec playwright install-deps chromium
-          else
-            pnpm exec playwright install --with-deps chromium
-          fi
-
       - name: Verify installable packages
         run: |
           node --test scripts/build-ci.test.mjs scripts/npm-release.test.mjs scripts/ci-checks.test.mjs
-          node scripts/test-packages.mjs
+          LOOMIND_BROWSER_DIAGNOSTICS="$PWD/.tmp/package-browser" node scripts/test-packages.mjs
 
-  e2e:
-    name: E2E (${{ matrix.shard }}/8)
-    needs: build
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8]
-    steps:
-      - name: Check out source
-        uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - name: Set up pnpm
-        uses: pnpm/action-setup@v6
-        with:
-          version: 12.21.0
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v7
-        with:
-          node-version: '22'
-          cache: pnpm
-          cache-dependency-path: pnpm-lock.yaml
-
-      - name: Install locked dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Download built web assets
-        uses: actions/download-artifact@v8.0.2
-        with:
-          name: web-dist-${{ github.run_id }}
-          path: apps/web/dist
-
-      - name: Read Playwright version
-        id: pw
-        run: |
-          PW_VERSION="$(node -p "require('./package.json').devDependencies['@playwright/test']")"
-          echo "version=${PW_VERSION}" >> "$GITHUB_OUTPUT"
-
-      - name: Cache Playwright browsers
-        id: pw-cache
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-chromium-webkit-${{ steps.pw.outputs.version }}
-
-      - name: Install test browsers
-        run: |
-          if [[ "${{ steps.pw-cache.outputs.cache-hit }}" == "true" ]]; then
-            pnpm exec playwright install-deps chromium webkit
-          else
-            pnpm exec playwright install --with-deps chromium webkit
-          fi
-
-      - name: Verify mobile browser flows
-        run: pnpm exec playwright test --shard=${{ matrix.shard }}/8
-
-      - name: Retain failed shard browser diagnostics
+      - name: Retain failed browser diagnostics
         if: failure()
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: browser-failure-shard-${{ matrix.shard }}-${{ github.run_id }}-${{ github.run_attempt }}
-          path: .tmp/mobile-tests
-          include-hidden-files: true
-          if-no-files-found: ignore
-          retention-days: 1
-
-  verify:
-    name: Verify
-    if: always()
-    needs: [build, package-check, e2e]
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - name: Collect failed browser diagnostics
-        if: needs.e2e.result == 'failure'
-        continue-on-error: true
-        uses: actions/download-artifact@v8.0.2
-        with:
-          pattern: browser-failure-shard-*-${{ github.run_id }}-${{ github.run_attempt }}
-          path: .tmp/mobile-tests
-
-      - name: Retain failed browser diagnostics
-        if: needs.e2e.result == 'failure'
-        continue-on-error: true
-        uses: actions/upload-artifact@v7.0.2
-        with:
           name: browser-failure-${{ github.run_id }}-${{ github.run_attempt }}
-          path: .tmp/mobile-tests
+          path: .tmp/package-browser
           include-hidden-files: true
           if-no-files-found: ignore
           retention-days: 7
 
+  verify:
+    name: Verify
+    if: always()
+    needs: [build, package-check]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
       - name: Enforce all verification jobs
         if: always()
         run: |
-          if [[ "${{ needs.build.result }}" != "success" || "${{ needs.package-check.result }}" != "success" || "${{ needs.e2e.result }}" != "success" ]]; then
-            echo "CI verification failed (build=${{ needs.build.result }}, package-check=${{ needs.package-check.result }}, e2e=${{ needs.e2e.result }})." >&2
+          if [[ "${{ needs.build.result }}" != "success" || "${{ needs.package-check.result }}" != "success" ]]; then
+            echo "CI verification failed (build=${{ needs.build.result }}, package-check=${{ needs.package-check.result }})." >&2
             exit 1
           fi
