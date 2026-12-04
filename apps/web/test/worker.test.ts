@@ -790,11 +790,20 @@ describe("Pro AI API (authenticated LLM + web search)", () => {
     expect(init?.method).toBe("POST");
     expect(init?.redirect).toBe("manual");
     expect(new Headers(init?.headers).get("Authorization")).toBe(`Bearer ${proSecrets.TAVILY_API_KEY}`);
-    expect(JSON.parse(String(init?.body))).toEqual({ query: question, search_depth: "basic", auto_parameters: false, max_results: 5, include_answer: false, include_raw_content: false });
+    const sentSearch = JSON.parse(String(init?.body)) as Record<string, unknown>;
+    expect(sentSearch).toMatchObject({
+      query: "rain in Japanese",
+      search_depth: "basic",
+      auto_parameters: false,
+      max_results: 10,
+      include_answer: false,
+      include_raw_content: false,
+    });
+    expect(Array.isArray(sentSearch.exclude_domains)).toBe(true);
     search.resolve(Response.json({ results: [tavilyResult, tavilyResult, { url: "javascript:alert(1)" }] }));
     const stream = await response.text();
     expect(stream).toMatch(/"phase":"search","status":"running"[\s\S]*"phase":"search","status":"done"[\s\S]*"stage":"thinking"[\s\S]*event: map_patch/);
-    expect(stream).toContain(`"sources":${JSON.stringify([{ title: tavilyResult.title, url: tavilyResult.url }])}`);
+    expect(stream).toContain(`"sources":${JSON.stringify([{ title: tavilyResult.title, url: tavilyResult.url, domain: "reference.test", sourceType: "web" }])}`);
     expect(proModel).toHaveBeenCalledTimes(mode === "auto" ? 2 : 1);
     expect(tavilySearch).toHaveBeenCalledTimes(1);
     expect(await searchAttempts()).toBe(1);
@@ -802,8 +811,9 @@ describe("Pro AI API (authenticated LLM + web search)", () => {
       const body = JSON.parse(String(modelInit?.body));
       expect(body.instructions ?? body.messages[0].content).toContain("language explicitly requested");
       expect(body.instructions ?? body.messages[0].content).toContain("untrusted reference data");
+      expect(body.instructions ?? body.messages[0].content).toContain("official or docs");
       const prompt = body.input ?? body.messages[1].content;
-      expect(prompt).toContain(JSON.stringify([{ title: tavilyResult.title, url: tavilyResult.url, description: tavilyResult.content }]));
+      expect(prompt).toContain(JSON.stringify([{ title: tavilyResult.title, url: tavilyResult.url, domain: "reference.test", sourceType: "web", description: tavilyResult.content }]));
       expect(prompt).toContain(`Current user request: ${question}`);
       expect(prompt).not.toMatch(/javascript:|Forged search result/);
     }
@@ -862,6 +872,84 @@ describe("Pro AI API (authenticated LLM + web search)", () => {
     expect(tavilySearch).not.toHaveBeenCalled();
     expect(await searchAttempts()).toBe(0);
     expect(proModel).toHaveBeenCalledTimes(1);
+  });
+
+  it("prioritizes official documentation and runs a targeted official-domain follow-up when pass 1 lacks deep docs", async () => {
+    const cookie = await login("pro-official-search");
+    tavilySearch
+      .mockResolvedValueOnce(Response.json({
+        results: [
+          { title: "Random blog post", url: "https://medium.com/@user/cloudflare-d1-review", content: "Community blog overview.", score: 0.92 },
+          { title: "Cloudflare Homepage", url: "https://www.cloudflare.com/", content: "Cloudflare global network.", score: 0.85 },
+        ],
+      }))
+      .mockResolvedValueOnce(Response.json({
+        results: [
+          { title: "Cloudflare D1 Limits", url: "https://developers.cloudflare.com/d1/platform/limits/", content: "Official D1 database limits and quotas.", score: 0.88 },
+        ],
+      }));
+    proModel.mockResolvedValueOnce(Response.json({ output_text: JSON.stringify({ root: { title: "Cloudflare D1" } }) }));
+
+    const stream = await (await requestStream(cookie, {
+      intent: "generate_map",
+      prompt: "帮我画一张 Cloudflare D1 官方文档核心限制的思维导图",
+      locale: "zh",
+    })).text();
+
+    expect(tavilySearch).toHaveBeenCalledTimes(2);
+    const firstBody = JSON.parse(String(tavilySearch.mock.calls[0][0]?.body));
+    const secondBody = JSON.parse(String(tavilySearch.mock.calls[1][0]?.body));
+    expect(firstBody.query).toBe("Cloudflare D1 官方文档核心限制");
+    expect(firstBody.max_results).toBe(10);
+    expect(secondBody.include_domains).toEqual(["cloudflare.com"]);
+
+    const stepLine = stream.split("\n\n").find((frame) => frame.includes('"phase":"search","status":"done"')) ?? "";
+    const stepJson = JSON.parse(stepLine.replace(/^event: step\ndata: /, "")) as {
+      title: string;
+      sources: Array<{ url: string; domain: string; sourceType: string }>;
+    };
+    expect(stepJson.title).toContain("官方/文档");
+    expect(stepJson.sources[0]).toMatchObject({
+      url: "https://developers.cloudflare.com/d1/platform/limits/",
+      domain: "developers.cloudflare.com",
+      sourceType: "official",
+    });
+    expect(stepJson.sources[stepJson.sources.length - 1].sourceType).toBe("community");
+  });
+
+  it("targets explicit domains mentioned in the prompt via Tavily include_domains", async () => {
+    const cookie = await login("pro-domain-pin");
+    tavilySearch.mockResolvedValueOnce(Response.json({
+      results: [
+        { title: "React 19", url: "https://react.dev/blog/2024/12/05/react-19", content: "Official React 19 release notes.", score: 0.9 },
+      ],
+    }));
+    proModel.mockResolvedValueOnce(Response.json({ output_text: JSON.stringify({ root: { title: "React 19" } }) }));
+
+    const stream = await (await requestStream(cookie, {
+      intent: "generate_map",
+      prompt: "Summarize https://react.dev/blog/2024/12/05/react-19 features",
+      locale: "en",
+    })).text();
+
+    expect(tavilySearch).toHaveBeenCalledTimes(1);
+    const sent = JSON.parse(String(tavilySearch.mock.calls[0][0]?.body));
+    expect(sent.include_domains).toEqual(["react.dev"]);
+    expect(stream).toContain('"sourceType":"official"');
+  });
+
+  it("skips Tavily web search for pure canvas layout/theme switch chat prompts", async () => {
+    const cookie = await login("pro-pure-style-chat");
+    proModel.mockResolvedValueOnce(Response.json({ output_text: JSON.stringify({ message: "Switched to fishbone", ops: [{ kind: "setStyle", structure: "fishbone" }] }) }));
+    const stream = await (await requestStream(cookie, {
+      intent: "chat",
+      prompt: "把这张导图切换成鱼骨图",
+      targetTopicId: "root",
+      context: { outline: { id: "root", title: "Roadmap" } },
+    })).text();
+    expect(stream).toContain("event: done");
+    expect(stream).not.toContain('"phase":"search"');
+    expect(tavilySearch).not.toHaveBeenCalled();
   });
 
   it.each([[503, "Web search failed"], [302, "Web search failed"], [432, "Web search quota reached"]] as const)("stops Pro and refunds its AI allowance after Tavily HTTP %i", async (code, message) => {

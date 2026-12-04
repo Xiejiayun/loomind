@@ -100,7 +100,14 @@ const zh = {
     },
     multiContext: (title: string, count: number) => `${title} 等 ${count} 个节点`,
     pending: "正在等待结果…",
-    searchHint: "Pro 会先用 Tavily 搜索你的问题；未输入问题时，节点快捷操作只搜索该节点的标题。",
+    searchHint: "Pro 会先用 Tavily 优先检索官网与权威资料；未输入问题时，节点快捷操作只搜索该节点的标题。",
+    referencesHeading: (count: number) => `参考来源 (${count})`,
+    sourceTypeLabels: {
+      official: "官网",
+      docs: "文档",
+      community: "社区",
+      web: "网页",
+    },
     canvasUpdated: (summary: string) => `画布已更新 · ${summary}`,
     generatedFull: (text: string) =>
       `已围绕「${text}」生成结构化导图。你可以选中任意节点继续追问，或让我拆解任务、补充备注。`,
@@ -535,7 +542,14 @@ const en: typeof zh = {
     },
     multiContext: (title: string, count: number) => `${title} +${count - 1} more`,
     pending: "Waiting for results…",
-    searchHint: "Pro searches Tavily before answering. It sends your question, or just the topic title for a shortcut without a question.",
+    searchHint: "Pro searches Tavily before answering, prioritizing official websites and docs. For shortcuts without a question, it searches only the topic title.",
+    referencesHeading: (count: number) => `References (${count})`,
+    sourceTypeLabels: {
+      official: "Official",
+      docs: "Docs",
+      community: "Community",
+      web: "Web",
+    },
     canvasUpdated: (summary: string) => `Canvas updated · ${summary}`,
     generatedFull: (text: string) =>
       `Generated a structured mind map for "${text}". Select any node to ask follow-ups, break down tasks, or add notes.`,

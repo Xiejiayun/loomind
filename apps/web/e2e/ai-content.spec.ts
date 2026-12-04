@@ -174,3 +174,43 @@ test("continues a generated map after a manual edit and answers questions withou
   await expect(topic("Research")).toHaveAttribute("data-topic-id", branchId!);
   await expect(topic("Owner revision")).toHaveAttribute("data-topic-id", siblingId!);
 });
+
+test("displays clickable search reference links directly in AI Chat after search completes", async ({ page }) => {
+  await page.route("**/api/ai/stream", (route) => {
+    const events = [
+      ["step", {
+        id: "web-search",
+        phase: "search",
+        status: "done",
+        title: "Found 2 web sources (1 official/docs)",
+        count: 2,
+        sources: [
+          { title: "Cloudflare D1 Documentation", url: "https://developers.cloudflare.com/d1/", domain: "developers.cloudflare.com", sourceType: "official" },
+          { title: "D1 Community Guide", url: "https://example.org/d1-guide", domain: "example.org", sourceType: "web" },
+        ],
+      }],
+      ["map_patch", { partial: { root: { title: "Cloudflare D1", children: [{ title: "Limits" }] } } }],
+      ["done", { summary: "Mapped Cloudflare D1 from official documentation.", appliedCount: 1 }],
+    ];
+    return route.fulfill({
+      contentType: "text/event-stream",
+      body: events.map(([name, data]) => `event: ${name}\ndata: ${JSON.stringify(data)}\n\n`).join(""),
+    });
+  });
+
+  await page.goto("/app");
+  await page.locator("#lm-home-prompt").fill("Cloudflare D1 official docs");
+  await page.getByRole("button", { name: "Start", exact: true }).click();
+  const chat = page.getByRole("complementary", { name: "AI Chat Assistant" });
+  await expect(chat.getByText("Mapped Cloudflare D1 from official documentation.").first()).toBeVisible();
+
+  // Reference links remain visibly rendered in the conversation after the process trace auto-collapses.
+  await expect(chat.getByText("References (2)")).toBeVisible();
+  const officialLink = chat.getByRole("link", { name: /Cloudflare D1 Documentation/ });
+  await expect(officialLink).toBeVisible();
+  await expect(officialLink).toHaveAttribute("href", "https://developers.cloudflare.com/d1/");
+  await expect(officialLink).toHaveAttribute("target", "_blank");
+  await expect(officialLink.getByText("Official")).toBeVisible();
+  await expect(chat.getByRole("link", { name: /D1 Community Guide/ })).toHaveAttribute("href", "https://example.org/d1-guide");
+});
+

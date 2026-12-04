@@ -54,6 +54,8 @@ export {
   type AiExecutionPlan,
   type AiExecutionStats,
   type AiExecutionStep,
+  type AiSearchSource,
+  type AiSearchSourceKind,
   type AiStreamMeta,
   type AiTier,
   type AiTransport,

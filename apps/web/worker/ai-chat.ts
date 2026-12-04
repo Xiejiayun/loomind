@@ -85,7 +85,14 @@ function sanitizeIncomingMessage(raw: unknown, actor: string): {
           status,
           ...(topicId ? { topicId } : {}),
           ...(count !== undefined ? { count } : {}),
-          ...(phase === "search" && Array.isArray(s.sources) ? { sources: normalizeSearchSources(s.sources).map(({ title, url }) => ({ title, url })) } : {}),
+          ...(phase === "search" && Array.isArray(s.sources) ? {
+            sources: normalizeSearchSources(s.sources).map(({ title, url, domain, sourceType }) => ({
+              title,
+              url,
+              domain,
+              sourceType,
+            })),
+          } : {}),
         };
       })
       .filter((s) => s.title.length > 0);
