@@ -24,7 +24,6 @@
     "@mindmap/core": "workspace:@loomind/core@*",
     "@mindmap/editor": "workspace:@loomind/editor@*",
     "@react-oauth/google": "^0.13.5",
-    "entities": "4.5.0",
     "jose": "^6.2.17",
     "lucide-react": "^0.475.0",
     "react": "^19.0.0",

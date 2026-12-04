@@ -38,23 +38,27 @@ async function imageDigest(page: Page, title: string) {
   return createHash("sha256").update(Buffer.from(source!.split(",")[1], "base64")).digest("hex");
 }
 
-test("large source-linked maps keep photos, private reviews and revocable public snapshots separate", async ({ browserName, context, cloud }) => {
+test("existing source-linked maps keep photos, private reviews and revocable public snapshots separate", async ({ browserName, context, cloud }) => {
   test.setTimeout(150_000);
   const author = await cloud.openPage(context, "field-editor");
-  await author.goto(`${cloud.origin}/app`);
-  await author.getByRole("button", { name: "Add attachments" }).click();
-  await author.getByRole("button", { name: "Paste text" }).click();
   const titles = ["North elevation", "South elevation", "Entrance detail", "Roof detail", "Window detail", "Floor detail"];
   const quote = "Surveyors measured the elevation twice on site.";
   const original = "https://example.test/field-report";
-  await author.getByLabel("Source title", { exact: true }).fill("Field minutes");
-  await author.getByLabel("Original link (optional)").fill(original);
-  await author.getByLabel("Source text", { exact: true }).fill(titles.map((title) => `- ${title}\n${quote}`).join("\n\n"));
-  await author.getByRole("button", { name: "Add to composer" }).click();
-  await author.getByRole("button", { name: "Create map", exact: true }).click();
-  await expect(topic(author, titles[0])).toBeVisible();
-  const mapId = new URL(author.url()).pathname.split("/").at(-1);
+  const mapId = randomUUID();
   const api = `${cloud.origin}/api/mindmaps/${mapId}`;
+  const document = createDocument([createSheet("field", "Field minutes", createTopic("root", "Field minutes", {
+    href: { kind: "url", target: original },
+    children: titles.map((title, index) => createTopic(`detail-${index}`, title, {
+      href: { kind: "url", target: original },
+      note: { format: "markdown", text: `Field minutes · Lines ${index * 3 + 1}–${index * 3 + 2} · ${original}\n\n- ${title}\n${quote}` },
+    })),
+  }))]);
+  const initial = await context.request.put(api, {
+    data: document, headers: { "X-Loomind-Owner": "field-editor", Origin: cloud.origin, "If-Match": '"0"' },
+  });
+  expect(initial.status()).toBe(200);
+  await author.goto(`${cloud.origin}/app/mindmaps/${mapId}`);
+  await expect(topic(author, titles[0])).toBeVisible();
   let documentBytes = 0;
   for (const [index, title] of titles.entries()) {
     const saved = author.waitForResponse((response) => response.url() === api && response.request().method() === "PUT" && Object.keys(response.request().postDataJSON().assets ?? {}).length === index + 1);

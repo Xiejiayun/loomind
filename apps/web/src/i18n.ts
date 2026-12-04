@@ -6,30 +6,6 @@ export function useWebLocale(): Locale {
 }
 
 const zh = {
-  attachments: {
-    add: "添加附件",
-    remove: (name: string) => `移除 ${name}`, preview: (name: string) => `预览 ${name}`,
-    textProgress: (percent: number) => `正在整理原文… ${percent}%`,
-    limit: (count: number) => `每张导图最多可添加 ${count} 个附件。`,
-    attach: "添加到会话框", create: "创建导图", prompt: "输入导图标题或大纲（可留空）…",
-    hint: "不调用 AI。原文会随导图分享。", passages: (count: number) => `${count} 段原文`,
-    modeAria: "附件建图模式",
-    modeDirectHint: "保留原文建图（不调用 AI，完整保留段落）",
-    modeGroundedHint: "AI 溯源归纳（保留原文出处徽标，并交由 AI 提炼结构与洞察）",
-    switchGrounded: "切换为 AI 溯源归纳",
-    switchDirect: "切回保留原文",
-  },
-  source: {
-    web: "导入网页", webUrl: "网页地址", webRead: "读取正文", webReading: "正在读取正文…", webHint: "点击读取后，Loomind 才会访问该公开页面，不使用你的登录信息。请选择有权使用的资料。",
-    publishers: "支持的来源：", webReady: "已读取：", webPrivacy: "只保留正文，不保存网页标题、网址或段落编号。", webTruncated: "仅导入预览中的完整段落；后续内容超出 80 段或 16,000 字符上限。", paragraph: (number: number) => `正文第 ${number} 段`,
-    webErrors: { address: "请输入有效的网页地址。", publisher: "该网址或跳转目标不在支持的来源中。可改用粘贴原文。", format: "仅支持使用 UTF-8 的 HTML 网页。", size: "网页超过 1 MiB，请改为粘贴需要的段落。", empty: "未找到可读的正文段落。需要登录或用脚本生成的页面请改用粘贴。", paragraphSize: "首段超过 16,000 字符，请改为粘贴较短的选段。", signin: "请先登录再导入网页。", limit: "读取过于频繁，请稍后重试。", unavailable: "未能读取该网页，请检查链接或粘贴原文。" },
-    paste: "粘贴文字",
-    name: "资料标题", url: "原文链接（可选）", text: "原文", preview: "节点与原文预览", hint: "空行划分段落，也可使用项目符号。",
-    empty: "粘贴一段原文即可预览节点。", invalidName: "请输入 1 至 120 个字符的资料标题。", invalidUrl: "原文链接须为不含账号信息的 HTTP 或 HTTPS 地址（最多 2,048 个字符）。",
-    previewPages: "原文预览分页", firstPage: "第一页", previousPage: "上一页", nextPage: "下一页", lastPage: "最后一页",
-    previewRange: (first: number, last: number, total: number) => `第 ${first}–${last} 段，共 ${total} 段`,
-    lines: (first: number, last: number) => first === last ? `第 ${first} 行` : `第 ${first}–${last} 行`,
-  },
   meta: {
     mapTitle: "导图 — Loomind",
     workspaceTitle: "工作区 — Loomind",
@@ -562,30 +538,6 @@ const zh = {
 };
 
 const en: typeof zh = {
-  attachments: {
-    add: "Add attachments",
-    remove: (name: string) => `Remove ${name}`, preview: (name: string) => `Preview ${name}`,
-    textProgress: (percent: number) => `Preparing passages… ${percent}%`,
-    limit: (count: number) => `Add up to ${count} attachments per map.`,
-    attach: "Add to composer", create: "Create map", prompt: "Add a map title or outline (optional)…",
-    hint: "No AI is used. Quotes are shared with the map.", passages: (count: number) => `${count} ${count === 1 ? "passage" : "passages"}`,
-    modeAria: "Attachment creation mode",
-    modeDirectHint: "Direct import (keeps full passages without calling AI)",
-    modeGroundedHint: "Grounded AI synthesis (attaches clickable provenance badges & synthesizes with AI)",
-    switchGrounded: "Switch to AI grounded synthesis",
-    switchDirect: "Switch to direct import",
-  },
-  source: {
-    web: "Import webpage", webUrl: "Webpage URL", webRead: "Read webpage", webReading: "Reading webpage…", webHint: "Only clicking Read sends the public URL to Loomind. The reader does not use your login at the publisher. Import material you have permission to use.",
-    publishers: "Supported sources:", webReady: "Read from:", webPrivacy: "Only the text is saved, not the webpage title, URL or paragraph numbers.", webTruncated: "Only the complete paragraphs in this preview will be imported; the rest exceeds 80 paragraphs or 16,000 characters.", paragraph: (number: number) => `Paragraph ${number}`,
-    webErrors: { address: "Enter a valid webpage URL.", publisher: "This address or its redirect is not a supported source. You can paste the text instead.", format: "Only UTF-8 HTML webpages are supported.", size: "The page exceeds 1 MiB. Paste a shorter excerpt instead.", empty: "No readable paragraphs found. Paste the text for pages that require login or JavaScript.", paragraphSize: "The first paragraph exceeds 16,000 characters. Paste a shorter excerpt.", signin: "Sign in to import a webpage.", limit: "Too many reads. Try again shortly.", unavailable: "Could not read the webpage. Check the URL or paste the text." },
-    paste: "Paste text",
-    name: "Source title", url: "Original link (optional)", text: "Source text", preview: "Preview topics and quotes", hint: "Separate passages with blank lines, or use list items.",
-    empty: "Paste a passage to preview its topic.", invalidName: "Enter a source title of 1–120 characters.", invalidUrl: "Use an HTTP or HTTPS address without credentials (at most 2,048 characters).",
-    previewPages: "Passage preview pages", firstPage: "First page", previousPage: "Previous page", nextPage: "Next page", lastPage: "Last page",
-    previewRange: (first: number, last: number, total: number) => `${first}–${last} of ${total} passages`,
-    lines: (first: number, last: number) => first === last ? `Line ${first}` : `Lines ${first}–${last}`,
-  },
   meta: {
     mapTitle: "Mind Map — Loomind",
     workspaceTitle: "Workspace — Loomind",
