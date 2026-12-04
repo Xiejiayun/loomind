@@ -57,7 +57,7 @@ test("owner invites a teammate by account email; teammate accepts directly from 
     await expect(decliner.getByRole("heading", { name: "Pending Invitations (1)" })).toBeVisible();
     await decliner.locator(".lm-inbox-card").getByRole("button", { name: "Decline" }).click();
     await expect(decliner.getByRole("heading", { name: "Pending Invitations" })).toHaveCount(0);
-    await expect(decliner.getByText("Nothing shared with you yet")).toBeVisible();
+    await expect(decliner.getByText("No shared maps yet")).toBeVisible();
 
     // Author reopens Share dialog: teammate is now in MEMBERS, and PENDING INVITES is cleared
     await author.getByRole("button", { name: "Share", exact: true }).click();

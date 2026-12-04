@@ -118,21 +118,22 @@ test("shared viewers can navigate without editing controls covering the map", as
   const drawer = page.locator("#lm-workspace-sidebar");
   await expect(drawer.getByRole("link", { name: title })).toHaveAttribute("aria-current", "page");
   await drawer.getByRole("button", { name: /Search/ }).tap();
-  await page.getByRole("button", { name: "Switch to workspace: Shared" }).tap();
+  await page.getByRole("button", { name: "Open: Shared maps" }).tap();
   const main = page.getByRole("main");
   await expect(main.getByRole("link", { name: title })).toBeVisible();
   await expect(main.getByText("Read-only", { exact: true })).toBeVisible();
   await expect(main.getByRole("button", { name: `Delete ${title}` })).toHaveCount(0);
 });
 
-test("old Library links open Personal; Shared contains direct shares and joined workspaces", async ({ page }) => {
+test("old Library links open Personal; Shared maps holds direct shares while joined workspaces sit at top level", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await useLocalFixtures(page, true);
   const team = crypto.randomUUID();
   const work = crypto.randomUUID();
   const elsewhere = crypto.randomUUID();
   await page.route("**/api/workspaces", (route) => route.fulfill({ json: [
-    { id: team, name: "Invited team", role: "viewer", createdAt: "" }, { id: work, name: "Work", role: "owner", createdAt: "" },
+    { id: team, name: "Invited team", role: "viewer", memberCount: 2, createdAt: "" },
+    { id: work, name: "Work", role: "owner", memberCount: 0, createdAt: "" },
   ] }));
   const personal = { id: crypto.randomUUID(), title: "My plan", workspaceId: null, access: "owner", updatedAt: "" };
   const incoming = Array.from({ length: 11 }, (_, index) => ({ ...personal, id: crypto.randomUUID(), title: `Incoming ${index + 1}`, workspaceId: elsewhere, access: "viewer" }));
@@ -142,27 +143,42 @@ test("old Library links open Personal; Shared contains direct shares and joined 
   await page.goto("/app/library");
   await expect(page).toHaveURL(/\/app\/personal$/);
   const sidebar = page.locator("#lm-workspace-sidebar");
+  const librarySection = sidebar.getByRole("region", { name: "Mind map library" });
+  const workspacesSection = sidebar.getByRole("region", { name: "Select workspace" });
   const main = page.getByRole("main");
   await expect(sidebar.getByRole("link", { name: "Library" })).toHaveCount(0);
   await expect(main.getByRole("link", { name: "My plan" })).toBeVisible();
   await expect(main.getByRole("button", { name: "Delete My plan" })).toBeAttached();
   await expect(main.getByText("Incoming 1", { exact: true })).toHaveCount(0);
-  await sidebar.getByRole("button", { name: "Toggle mind maps in Shared" }).click();
-  await sidebar.getByRole("button", { name: "Toggle mind maps in Invited team" }).click();
-  await expect(sidebar.getByRole("link", { name: "Team plan" })).toBeVisible();
+
+  // Joined workspaces live directly under Workspaces, never nested inside Shared maps.
+  await expect(workspacesSection.locator(".lm-space-name")).toHaveText(["Invited team", "Work"]);
+  await workspacesSection.getByRole("button", { name: "Toggle mind maps in Invited team" }).click();
+  await expect(workspacesSection.getByRole("link", { name: "Team plan" })).toBeVisible();
   await expect(page).toHaveURL(/\/app\/personal$/);
-  await expect(sidebar.getByRole("link", { name: /^Incoming / })).toHaveCount(10);
-  await sidebar.getByRole("link", { name: "View all 11" }).click();
+
+  await librarySection.getByRole("button", { name: "Toggle mind maps in Shared maps" }).click();
+  await expect(librarySection.getByRole("button", { name: "Toggle mind maps in Invited team" })).toHaveCount(0);
+  await expect(librarySection.getByRole("link", { name: /^Incoming / })).toHaveCount(10);
+  await librarySection.getByRole("link", { name: "View all 11" }).click();
   await expect(page).toHaveURL(/\/app\/shared$/);
+  await expect(main.getByRole("heading", { name: /Shared maps/ })).toBeVisible();
   await expect(main.getByRole("link", { name: /^Incoming / })).toHaveCount(11);
   await expect(main.getByRole("link", { name: "My plan" })).toHaveCount(0);
-  await main.getByRole("link", { name: "Invited team" }).click();
+  await expect(main.getByRole("link", { name: "Invited team" })).toHaveCount(0);
+
+  await workspacesSection.getByRole("link", { name: "Open space list" }).first().click();
+  await expect(page).toHaveURL(`/app/workspaces/${team}`);
+  await expect(main.getByText("Joined · Read-only", { exact: true })).toBeVisible();
   await expect(main.getByRole("link", { name: "Team plan" })).toBeVisible();
   await expect(main.getByRole("link", { name: "New Mind Map" })).toHaveCount(0);
   await page.goBack();
-  await expect(main.getByRole("heading", { name: /Shared/ })).toBeVisible();
+  await expect(main.getByRole("heading", { name: /Shared maps/ })).toBeVisible();
+
   await sidebar.getByRole("button", { name: /Search/ }).click();
   await page.getByRole("button", { name: "Switch to workspace: Work" }).click();
+  await expect(main.getByText("Private", { exact: true })).toBeVisible();
+  await expect(main.getByRole("button", { name: "Share", exact: true })).toBeVisible();
   await main.getByRole("link", { name: "New Mind Map" }).click();
   await expect(main.getByRole("combobox", { name: "Save to space" })).toHaveValue(work);
   await page.goto(`/app?workspace=${team}`);
@@ -191,10 +207,16 @@ async function touchDragRow(source: Locator, target: Locator) {
 test("dragging a workspace row moves its expanded contents without navigating", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await useLocalFixtures(page, true);
+  const design = crypto.randomUUID();
+  const ops = crypto.randomUUID();
   const work = crypto.randomUUID();
   const map = { id: crypto.randomUUID(), title: "Project notes", access: "owner", workspaceId: work, updatedAt: "" };
   const writes: string[][] = [];
-  await page.route("**/api/workspaces", (route) => route.fulfill({ json: [{ id: work, name: "Work", role: "owner", createdAt: "" }] }));
+  await page.route("**/api/workspaces", (route) => route.fulfill({ json: [
+    { id: design, name: "Design", role: "editor", memberCount: 2, createdAt: "" },
+    { id: ops, name: "Ops", role: "owner", memberCount: 0, createdAt: "" },
+    { id: work, name: "Work", role: "owner", memberCount: 1, createdAt: "" },
+  ] }));
   await page.route("**/api/mindmaps", (route) => route.fulfill({ json: [map] }));
   await page.route("**/api/workspaces/order", (route) => {
     if (route.request().method() === "PUT") writes.push(route.request().postDataJSON());
@@ -202,9 +224,10 @@ test("dragging a workspace row moves its expanded contents without navigating", 
   });
   await page.goto(`/app/workspaces/${work}`);
   const sidebar = page.locator("#lm-workspace-sidebar");
-  const roots = sidebar.locator(".lm-space-list > .lm-space-group");
+  const workspacesSection = sidebar.getByRole("region", { name: "Select workspace" });
+  const roots = workspacesSection.locator(".lm-space-list > .lm-space-group");
   const names = roots.locator(".lm-space-name");
-  const row = (name: string) => sidebar.getByRole("button", { name: `Toggle mind maps in ${name}` });
+  const row = (name: string) => workspacesSection.getByRole("button", { name: `Toggle mind maps in ${name}` });
   const moveWorkOver = async (target: string) => {
     await expect(row("Work")).toHaveAttribute("data-sortable", "true");
     const start = await centerOf(row("Work"));
@@ -212,26 +235,26 @@ test("dragging a workspace row moves its expanded contents without navigating", 
     await page.mouse.move(start.x, start.y);
     await page.mouse.down();
     await page.mouse.move(end.x, end.y, { steps: 12 });
-    await expect(sidebar.locator(".is-dragging").getByRole("link", { name: map.title })).toBeVisible();
-    await expect(sidebar.locator(".is-drop-target > .lm-space-row .lm-space-name")).toHaveText(target);
+    await expect(workspacesSection.locator(".is-dragging").getByRole("link", { name: map.title })).toBeVisible();
+    await expect(workspacesSection.locator(".is-drop-target > .lm-space-row .lm-space-name")).toHaveText(target);
   };
 
   await expect(sidebar.getByRole("button", { name: "Reorder workspaces" })).toHaveCount(0);
   await expect(row("Work")).toHaveAttribute("aria-expanded", "true");
-  await moveWorkOver("Personal");
+  await moveWorkOver("Design");
   await page.keyboard.press("Escape");
   await page.mouse.up();
-  await expect(names).toHaveText(["Personal", "Shared", "Work"]);
+  await expect(names).toHaveText(["Design", "Ops", "Work"]);
   expect(writes).toEqual([]);
 
-  await moveWorkOver("Personal");
+  await moveWorkOver("Design");
   await page.mouse.up();
-  await expect(names).toHaveText(["Work", "Personal", "Shared"]);
+  await expect(names).toHaveText(["Work", "Design", "Ops"]);
   await expect(roots.first().getByRole("link", { name: map.title })).toHaveAttribute("href", `/app/mindmaps/${map.id}`);
-  await expect.poll(() => writes).toEqual([[work, "personal", "shared"]]);
-  await moveWorkOver("Shared");
+  await expect.poll(() => writes).toEqual([[work, design, ops]]);
+  await moveWorkOver("Ops");
   await page.mouse.up();
-  await expect(names).toHaveText(["Personal", "Shared", "Work"]);
+  await expect(names).toHaveText(["Design", "Ops", "Work"]);
   await expect(roots.last().getByRole("link", { name: map.title })).toBeVisible();
   await expect(page).toHaveURL(`/app/workspaces/${work}`);
   await expect.poll(() => writes.length).toBe(2);
@@ -241,8 +264,12 @@ test("cancelling a workspace drag suppresses its late click but keeps later acti
   await page.setViewportSize({ width: 1280, height: 800 });
   await useLocalFixtures(page, true);
   const work = crypto.randomUUID();
+  const ops = crypto.randomUUID();
   const map = { id: crypto.randomUUID(), title: "Project notes", access: "owner", workspaceId: work, updatedAt: "" };
-  await page.route("**/api/workspaces", (route) => route.fulfill({ json: [{ id: work, name: "Work", role: "owner", createdAt: "" }] }));
+  await page.route("**/api/workspaces", (route) => route.fulfill({ json: [
+    { id: work, name: "Work", role: "owner", createdAt: "" },
+    { id: ops, name: "Ops", role: "owner", createdAt: "" },
+  ] }));
   await page.route("**/api/mindmaps", (route) => route.fulfill({ json: [map] }));
   await page.goto(`/app/workspaces/${work}`);
   const sidebar = page.locator("#lm-workspace-sidebar");
@@ -297,13 +324,13 @@ test("sidebar row order can be retried and saved from a phone without changing o
   await useLocalFixtures(page, true);
   const work = crypto.randomUUID();
   let account = "first";
-  const joined = ["Design", "Research"].map((name) => ({ id: crypto.randomUUID(), name, role: "viewer", createdAt: "" }));
+  const joined = ["Design", "Research"].map((name) => ({ id: crypto.randomUUID(), name, role: "viewer", memberCount: 2, createdAt: "" }));
   const notes = { id: crypto.randomUUID(), title: "Research notes", workspaceId: joined[1].id, access: "viewer", updatedAt: "" };
   const orders = new Map<string, string[]>();
   let failNextSave = true;
   await page.route("**/api/auth/session", (route) => route.fulfill({ json: { user: { id: account, email: `${account}@example.test` }, expiresAt: null } }));
   await page.route("**/api/mindmaps", (route) => route.fulfill({ json: [notes] }));
-  await page.route("**/api/workspaces", (route) => route.fulfill({ json: [{ id: work, name: "Work", role: "owner", createdAt: "" }, ...joined] }));
+  await page.route("**/api/workspaces", (route) => route.fulfill({ json: [{ id: work, name: "Work", role: "owner", memberCount: 0, createdAt: "" }, ...joined] }));
   await page.route("**/api/workspaces/order", (route) => {
     expect(route.request().headers()["x-loomind-owner"]).toBe(account);
     if (route.request().method() === "PUT") {
@@ -313,40 +340,42 @@ test("sidebar row order can be retried and saved from a phone without changing o
     return route.fulfill({ json: orders.get(account) ?? [] });
   });
   const sidebar = page.locator("#lm-workspace-sidebar");
-  const names = sidebar.locator(".lm-space-list > .lm-space-group > .lm-space-row .lm-space-name");
+  const workspacesSection = sidebar.getByRole("region", { name: "Select workspace" });
+  const names = workspacesSection.locator(".lm-space-list > .lm-space-group > .lm-space-row .lm-space-name");
   const open = () => page.getByRole("button", { name: "Open sidebar" }).tap();
-  const row = (name: string) => sidebar.getByRole("button", { name: `Toggle mind maps in ${name}` });
-  const shared = row("Shared");
+  const row = (name: string) => workspacesSection.getByRole("button", { name: `Toggle mind maps in ${name}` });
+  const research = row("Research");
   await page.goto("/app");
   await open();
-  await expect(names).toHaveText(["Personal", "Shared", "Work"]);
-  await expectTouchTarget(shared);
-  await shared.tap();
-  await row("Research").tap();
-  await shared.press("Alt+ArrowUp");
-  await expect(sidebar.getByRole("alert")).toHaveText("Could not save order");
-  await expect(names).toHaveText(["Personal", "Shared", "Work"]);
+  await expect(names).toHaveText(["Work", "Design", "Research"]);
+  await research.scrollIntoViewIfNeeded();
+  await expectTouchTarget(research);
+  await research.tap();
+  await research.press("Alt+ArrowUp");
+  await expect(workspacesSection.getByRole("alert")).toHaveText("Could not save order");
+  await expect(names).toHaveText(["Work", "Design", "Research"]);
 
-  await touchDragRow(shared, row("Personal"));
-  await expect(sidebar.getByRole("alert")).toHaveCount(0);
-  await expect(names).toHaveText(["Shared", "Personal", "Work"]);
-  await expect(sidebar.locator(".lm-space-list > .lm-space-group").first().getByRole("link", { name: notes.title })).toBeVisible();
-  await touchDragRow(row("Research"), row("Personal"));
-  await expect(sidebar.locator(".lm-space-maps .lm-space-name")).toHaveText(["Design", "Research"]);
-  await row("Research").press("Alt+ArrowUp");
-  await expect(row("Research")).toBeFocused();
-  await expect.poll(() => orders.get(account)).toEqual(["shared", "personal", work, joined[1].id, joined[0].id]);
+  await row("Work").scrollIntoViewIfNeeded();
+  await touchDragRow(research, row("Work"));
+  await expect(workspacesSection.getByRole("alert")).toHaveCount(0);
+  await expect(names).toHaveText(["Research", "Work", "Design"]);
+  await expect(workspacesSection.locator(".lm-space-list > .lm-space-group").first().getByRole("link", { name: notes.title })).toBeVisible();
+  await expect.poll(() => orders.get(account)).toEqual([joined[1].id, work, joined[0].id]);
+
+  await row("Design").scrollIntoViewIfNeeded();
+  await row("Design").press("Alt+ArrowUp");
+  await expect(row("Design")).toBeFocused();
+  await expect.poll(() => orders.get(account)).toEqual([joined[1].id, joined[0].id, work]);
   await page.reload();
   await open();
-  await expect(names).toHaveText(["Shared", "Personal", "Work"]);
-  await sidebar.getByRole("button", { name: "Toggle mind maps in Shared" }).tap();
-  await expect(sidebar.locator(".lm-space-maps .lm-space-name")).toHaveText(["Research", "Design"]);
+  await expect(names).toHaveText(["Research", "Design", "Work"]);
+  await row("Design").scrollIntoViewIfNeeded();
   await touchDragRow(row("Design"), row("Research"));
-  await expect.poll(() => orders.get(account)).toEqual(["shared", "personal", work, joined[0].id, joined[1].id]);
+  await expect.poll(() => orders.get(account)).toEqual([joined[0].id, joined[1].id, work]);
   account = "second";
   await page.reload();
   await open();
-  await expect(names).toHaveText(["Personal", "Shared", "Work"]);
+  await expect(names).toHaveText(["Work", "Design", "Research"]);
 });
 
 test("indented outline siblings retain their levels from preview through a local reopen", async ({ page }) => {

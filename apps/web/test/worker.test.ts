@@ -272,8 +272,8 @@ describe("collaboration API (signed sessions and local D1)", () => {
     expect((await request("workspaces", "POST", alice, { name: "Denied" }, { Origin: "https://other.test" })).status).toBe(403);
     const created = await request("workspaces", "POST", alice, { name: "  产品团队  " });
     expect(created.status).toBe(201);
-    const workspace = await created.json() as { id: string; name: string; role: string; createdAt: string };
-    expect(workspace).toMatchObject({ name: "产品团队", role: "owner" });
+    const workspace = await created.json() as { id: string; name: string; role: string; createdAt: string; memberCount: number };
+    expect(workspace).toMatchObject({ name: "产品团队", role: "owner", memberCount: 0 });
     expect((await (await request("workspaces", "GET", alice)).json())).toEqual([workspace]);
     expect((await (await request("workspaces", "GET", bob)).json())).toEqual([]);
 
@@ -291,8 +291,9 @@ describe("collaboration API (signed sessions and local D1)", () => {
     const viewerInvite = await share(alice, "workspace", workspace.id, "viewer");
     expect((await request("invites/" + editorInvite.token + "/accept", "POST", bob)).status).toBe(200);
     expect((await request("invites/" + viewerInvite.token + "/accept", "POST", carol)).status).toBe(200);
-    expect((await (await request("workspaces", "GET", bob)).json())).toMatchObject([{ id: workspace.id, role: "editor" }]);
-    expect((await (await request("workspaces", "GET", carol)).json())).toMatchObject([{ id: workspace.id, role: "viewer" }]);
+    expect((await (await request("workspaces", "GET", alice)).json())).toMatchObject([{ id: workspace.id, role: "owner", memberCount: 2 }]);
+    expect((await (await request("workspaces", "GET", bob)).json())).toMatchObject([{ id: workspace.id, role: "editor", memberCount: 2 }]);
+    expect((await (await request("workspaces", "GET", carol)).json())).toMatchObject([{ id: workspace.id, role: "viewer", memberCount: 2 }]);
     const bobMaps = await (await request("mindmaps", "GET", bob, undefined, { [OWNER_HEADER]: "space-editor" })).json() as { id: string; access: string; workspaceId: string; revision: number }[];
     expect(bobMaps).toMatchObject([{ id: first, access: "editor", workspaceId: workspace.id, revision: 2 }]);
     const carolMaps = await (await request("mindmaps", "GET", carol, undefined, { [OWNER_HEADER]: "space-viewer" })).json() as { id: string; access: string }[];
@@ -344,9 +345,10 @@ describe("collaboration API (signed sessions and local D1)", () => {
     const ownerHeader = { [OWNER_HEADER]: "order-owner" };
     const viewerHeader = { [OWNER_HEADER]: "order-viewer" };
     const { id } = await (await request("workspaces", "POST", owner, { name: "Team" })).json() as { id: string };
+    const { id: secondId } = await (await request("workspaces", "POST", owner, { name: "Ops" })).json() as { id: string };
     const path = "workspaces/order";
-    const ownerOrder = [id, "personal", "shared"];
-    const viewerOrder = ["shared", "personal", id];
+    const ownerOrder = [secondId, id];
+    const viewerOrder = [id];
     expect(await (await request(path, "GET", owner, undefined, ownerHeader)).json()).toEqual([]);
     expect((await request(path, "PUT", "", ownerOrder, ownerHeader)).status).toBe(401);
     expect((await request(path, "PUT", owner, ownerOrder, { ...ownerHeader, Origin: "https://other.test" })).status).toBe(403);
@@ -357,13 +359,17 @@ describe("collaboration API (signed sessions and local D1)", () => {
     expect((await request(path, "PUT", owner, ownerOrder, ownerHeader)).status).toBe(200);
     expect(await (await request(path, "GET", viewer, undefined, viewerHeader)).json()).toEqual([]);
     expect((await request(path, "PUT", viewer, viewerOrder, viewerHeader)).status).toBe(200);
-    for (const invalid of [["shared"], ["personal", "shared", "shared"], ["personal", "shared", 1]]) {
+    for (const invalid of [["shared"], ["personal"], [id, id], ["not-a-uuid"], [1]]) {
       expect((await request(path, "PUT", viewer, invalid, viewerHeader)).status).toBe(400);
     }
     expect(await (await request(path, "GET", viewer, undefined, viewerHeader)).json()).toEqual(viewerOrder);
     expect(await (await request(path, "GET", owner, undefined, ownerHeader)).json()).toEqual(ownerOrder);
-    expect(await (await request("workspaces", "GET", viewer)).json()).toMatchObject([{ id, role: "viewer" }]);
-    const revised = ["personal", id, "shared"];
+    expect(await (await request("workspaces", "GET", viewer)).json()).toMatchObject([{ id, role: "viewer", memberCount: 1 }]);
+    // Legacy payloads that still include both personal and shared remain accepted for zero-downtime deploys.
+    const legacy = ["personal", id, "shared"];
+    expect((await request(path, "PUT", owner, legacy, ownerHeader)).status).toBe(200);
+    expect(await (await request(path, "GET", owner, undefined, ownerHeader)).json()).toEqual(legacy);
+    const revised = [id, secondId];
     expect((await request(path, "PUT", owner, revised, ownerHeader)).status).toBe(200);
     expect(await (await request(path, "GET", owner, undefined, ownerHeader)).json()).toEqual(revised);
   });

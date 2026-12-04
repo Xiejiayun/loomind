@@ -65,7 +65,11 @@ function PublicLinkControls({ id }: { id: string }) {
   </section>;
 }
 
-export function ShareDialog({ target, onClose }: { target: ShareTarget | null; onClose: () => void }) {
+export function ShareDialog({ target, onClose, onMemberCountChange }: {
+  target: ShareTarget | null;
+  onClose: () => void;
+  onMemberCountChange?: (target: ShareTarget, count: number) => void;
+}) {
   const { locale, t } = useI18n();
   const dialog = useRef<HTMLDialogElement>(null);
   const [role, setRole] = useState<"viewer" | "editor">("editor");
@@ -80,6 +84,9 @@ export function ShareDialog({ target, onClose }: { target: ShareTarget | null; o
 
   const targetType = target?.type;
   const targetId = target?.id;
+  const targetName = target?.name;
+  const onMemberCountChangeRef = useRef(onMemberCountChange);
+  onMemberCountChangeRef.current = onMemberCountChange;
 
   useEffect(() => {
     if (!targetType || !targetId) { dialog.current?.close(); return; }
@@ -102,13 +109,16 @@ export function ShareDialog({ target, onClose }: { target: ShareTarget | null; o
           setLinks(nextLinks);
           setMembers(nextMembers);
           setDirectInvites(nextDirect);
+          if (targetName !== undefined) {
+            onMemberCountChangeRef.current?.({ type: targetType, id: targetId, name: targetName }, nextMembers.length);
+          }
         }
       })
       .catch((reason) => {
         if (active) setError(reason instanceof Error ? reason.message : t.shareDialog.listError);
       });
     return () => { active = false; };
-  }, [targetType, targetId, t.shareDialog.listError]);
+  }, [targetType, targetId, targetName, t.shareDialog.listError]);
 
   async function sendDirectInvite(event: FormEvent) {
     event.preventDefault();
@@ -185,7 +195,9 @@ export function ShareDialog({ target, onClose }: { target: ShareTarget | null; o
     setError("");
     try {
       await removeShareMember(target.type, target.id, member.subject);
-      setMembers((current) => current.filter((item) => item.subject !== member.subject));
+      const next = members.filter((item) => item.subject !== member.subject);
+      setMembers(next);
+      onMemberCountChangeRef.current?.(target, next.length);
     } catch (reason) { setError(reason instanceof Error ? reason.message : t.shareDialog.memberRemoveError); }
     finally { setBusy(false); }
   }

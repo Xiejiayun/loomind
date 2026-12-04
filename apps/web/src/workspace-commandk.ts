@@ -1,5 +1,5 @@
 import type { MindmapSummary } from "./drafts/shared.js";
-import { PERSONAL, SHARED, type WorkspaceSummary } from "./workspace-groups.js";
+import { isSharedWorkspace, PERSONAL, SHARED, type WorkspaceSummary } from "./workspace-groups.js";
 
 export type WorkspaceCommandGroup = "ai" | "maps" | "actions";
 
@@ -27,7 +27,11 @@ export interface WorkspaceCommandInput {
     newMap: string;
     toggleTheme: string;
     toggleLang: string;
+    openCollection: (name: string) => string;
     switchSpace: (name: string) => string;
+    readOnly: string;
+    canEdit: string;
+    workspaceSharedMeta: string;
   };
   formatTime: (updatedAt: string) => string;
 }
@@ -66,15 +70,20 @@ export function buildWorkspaceCommandItems(input: WorkspaceCommandInput): Worksp
     { id: "action:new-map", group: "actions", kind: "new-map", label: input.labels.newMap },
     { id: "action:theme", group: "actions", kind: "theme", label: input.labels.toggleTheme },
     { id: "action:locale", group: "actions", kind: "locale", label: input.labels.toggleLang },
-    ...[
-      { id: PERSONAL, name: input.labels.myMaps },
-      { id: SHARED, name: input.labels.sharedMaps },
-      ...input.workspaces,
-    ].map<WorkspaceCommandItem>((ws) => ({
+    { id: `space:${PERSONAL}`, group: "actions", kind: "space", label: input.labels.openCollection(input.labels.myMaps), spaceId: PERSONAL },
+    { id: `space:${SHARED}`, group: "actions", kind: "space", label: input.labels.openCollection(input.labels.sharedMaps), spaceId: SHARED },
+    ...input.workspaces.map<WorkspaceCommandItem>((ws) => ({
       id: `space:${ws.id}`,
       group: "actions",
       kind: "space",
       label: input.labels.switchSpace(ws.name),
+      meta: ws.role === "viewer"
+        ? input.labels.readOnly
+        : ws.role === "editor"
+          ? input.labels.canEdit
+          : isSharedWorkspace(ws)
+            ? input.labels.workspaceSharedMeta
+            : undefined,
       spaceId: ws.id,
     })),
   ];
