@@ -1,8 +1,10 @@
-import React from "react";
+import React, { useMemo, useState } from "react";
 import {
   exportToMarkdown,
   exportToOpml,
   exportToXMind,
+  getExportFidelityReport,
+  type ExportFormat,
   type MindmapLayoutResult,
 } from "@loomind/core";
 import {
@@ -19,11 +21,13 @@ import { FileDialog } from "./FileDialog.js";
 
 export const ExportModal: React.FC<{ layout: MindmapLayoutResult; isDark?: boolean; onClose: () => void }> = ({ layout, isDark = false, onClose }) => {
   const doc = useMindmapStore((state) => state.doc);
-  const { t } = useEditorI18n();
+  const { locale, t } = useEditorI18n();
   const { status, imageTooLarge, format, runExport } = useExportAction();
+  const [previewFormat, setPreviewFormat] = useState<ExportFormat>("pdf");
 
   const sheet = doc.sheets.find((s) => s.id === doc.activeSheetId) ?? doc.sheets[0];
   const baseName = sheet.title.replace(/[\\/:*?"<>|]/g, "_") || "mindmap";
+  const fidelity = useMemo(() => getExportFidelityReport(doc, previewFormat, locale), [doc, previewFormat, locale]);
 
   return (
     <FileDialog title={t.exportModal.title} description={t.exportModal.desc} isDark={isDark} onClose={onClose}>
@@ -34,6 +38,7 @@ export const ExportModal: React.FC<{ layout: MindmapLayoutResult; isDark?: boole
           badgeClass={isDark ? "bg-indigo-500/15 text-indigo-300" : "bg-indigo-50 text-indigo-600"}
           label={t.exportModal.backupLabel}
           desc={t.exportModal.backupDesc}
+          onPreview={() => setPreviewFormat("json")}
           onClick={() => void runExport(() => downloadBlob(new Blob([JSON.stringify(doc)], { type: "application/json" }), `${baseName}.loomind.json`))}
         />
         <ExportBtn
@@ -41,6 +46,7 @@ export const ExportModal: React.FC<{ layout: MindmapLayoutResult; isDark?: boole
           badgeClass={isDark ? "bg-red-500/15 text-red-300" : "bg-red-50 text-red-600"}
           label={t.exportModal.xmindLabel}
           desc={t.exportModal.xmindDesc}
+          onPreview={() => setPreviewFormat("xmind")}
           onClick={() => void runExport(() => {
             const bytes = exportToXMind(doc);
             downloadBlob(new Blob([bytes.buffer as ArrayBuffer], { type: "application/zip" }), `${baseName}.xmind`);
@@ -51,6 +57,7 @@ export const ExportModal: React.FC<{ layout: MindmapLayoutResult; isDark?: boole
           badgeClass={isDark ? "bg-rose-500/15 text-rose-300" : "bg-rose-50 text-rose-600"}
           label={status === "exporting" && format === "pdf" ? t.exportModal.pdfExporting : t.exportModal.pdfLabel}
           desc={t.exportModal.pdfDesc}
+          onPreview={() => setPreviewFormat("pdf")}
           onClick={() => void runExport(() => exportToVectorPdf(doc, layout, `${baseName}.pdf`), "pdf")}
         />
         <ExportBtn
@@ -58,6 +65,7 @@ export const ExportModal: React.FC<{ layout: MindmapLayoutResult; isDark?: boole
           badgeClass={isDark ? "bg-sky-500/15 text-sky-300" : "bg-sky-50 text-sky-600"}
           label={t.exportModal.png1xLabel}
           desc={t.exportModal.png1xDesc}
+          onPreview={() => setPreviewFormat("png")}
           onClick={() => void runExport(() => exportToPngFile(doc, layout, { scale: 1, filename: `${baseName}@1x.png` }))}
         />
         <ExportBtn
@@ -65,6 +73,7 @@ export const ExportModal: React.FC<{ layout: MindmapLayoutResult; isDark?: boole
           badgeClass={isDark ? "bg-sky-500/15 text-sky-300" : "bg-sky-50 text-sky-600"}
           label={t.exportModal.png2xLabel}
           desc={t.exportModal.png2xDesc}
+          onPreview={() => setPreviewFormat("png")}
           onClick={() => void runExport(() => exportToPngFile(doc, layout, { scale: 2, filename: `${baseName}@2x.png` }))}
         />
         <ExportBtn
@@ -72,6 +81,7 @@ export const ExportModal: React.FC<{ layout: MindmapLayoutResult; isDark?: boole
           badgeClass={isDark ? "bg-cyan-500/15 text-cyan-300" : "bg-cyan-50 text-cyan-700"}
           label={t.exportModal.png3xLabel}
           desc={t.exportModal.png3xDesc}
+          onPreview={() => setPreviewFormat("png")}
           onClick={() =>
             void runExport(() => exportToPngFile(doc, layout, {
               scale: 3,
@@ -85,6 +95,7 @@ export const ExportModal: React.FC<{ layout: MindmapLayoutResult; isDark?: boole
           badgeClass={isDark ? "bg-amber-500/15 text-amber-300" : "bg-amber-50 text-amber-700"}
           label={t.exportModal.svgLabel}
           desc={t.exportModal.svgDesc}
+          onPreview={() => setPreviewFormat("svg")}
           onClick={() => void runExport(() => exportToSvgFile(doc, layout, `${baseName}.svg`))}
         />
         <ExportBtn
@@ -92,6 +103,7 @@ export const ExportModal: React.FC<{ layout: MindmapLayoutResult; isDark?: boole
           badgeClass={isDark ? "bg-orange-500/15 text-orange-300" : "bg-orange-50 text-orange-600"}
           label={t.exportModal.pptxLabel}
           desc={t.exportModal.pptxDesc}
+          onPreview={() => setPreviewFormat("pptx")}
           onClick={() => void runExport(() => exportPitchToPptx(doc, `${baseName}.pptx`))}
         />
         <ExportBtn
@@ -99,6 +111,7 @@ export const ExportModal: React.FC<{ layout: MindmapLayoutResult; isDark?: boole
           badgeClass={isDark ? "bg-white/[0.08] text-[#d5d9e2]" : "bg-slate-100 text-slate-700"}
           label={t.exportModal.mdLabel}
           desc={t.exportModal.mdDesc}
+          onPreview={() => setPreviewFormat("markdown")}
           onClick={() => void runExport(() => {
             const md = exportToMarkdown(doc);
             downloadBlob(new Blob([md], { type: "text/markdown;charset=utf-8" }), `${baseName}.md`);
@@ -109,12 +122,48 @@ export const ExportModal: React.FC<{ layout: MindmapLayoutResult; isDark?: boole
           badgeClass={isDark ? "bg-emerald-500/15 text-emerald-300" : "bg-emerald-50 text-emerald-700"}
           label={t.exportModal.opmlLabel}
           desc={t.exportModal.opmlDesc}
+          onPreview={() => setPreviewFormat("opml")}
           onClick={() => void runExport(() => {
             const opml = exportToOpml(doc);
             downloadBlob(new Blob([opml], { type: "text/xml;charset=utf-8" }), `${baseName}.opml`);
           })}
         />
       </fieldset>
+      <div
+        data-export-fidelity={previewFormat}
+        className="mt-3 rounded-xl border border-[var(--lm-border-subtle)] bg-[var(--lm-bg-elevated)] p-2.5 text-[11px]"
+      >
+        <div className="mb-1 flex items-center justify-between font-semibold text-[var(--lm-text-primary)]">
+          <span>{t.fidelity.heading} · {previewFormat.toUpperCase()}</span>
+          <span className={fidelity.lossless ? "text-emerald-500" : "text-amber-500"}>
+            {fidelity.lossless ? t.fidelity.full : t.fidelity.degraded}
+          </span>
+        </div>
+        {fidelity.items.length === 0 ? (
+          <p className="text-[var(--lm-text-secondary)]">{t.fidelity.lossless}</p>
+        ) : (
+          <ul className="space-y-1 text-[var(--lm-text-secondary)]">
+            {fidelity.items.map((item) => (
+              <li key={item.feature} className="flex items-start gap-1.5">
+                <span
+                  className={`mt-0.5 shrink-0 rounded px-1 py-px text-[9.5px] font-semibold ${
+                    item.level === "full"
+                      ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-300"
+                      : item.level === "degraded"
+                        ? "bg-amber-500/15 text-amber-600 dark:text-amber-300"
+                        : "bg-slate-500/15 text-slate-600 dark:text-slate-300"
+                  }`}
+                >
+                  {item.level === "full" ? t.fidelity.full : item.level === "degraded" ? t.fidelity.degraded : t.fidelity.omitted}
+                </span>
+                <span>
+                  <strong className="font-medium text-[var(--lm-text-primary)]">{item.feature}</strong> ({item.count}) — {item.note}
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
       {status === "exporting" && <p role="status" className="mt-3 text-sm text-[var(--lm-text-secondary)]">{t.exportModal.exporting}</p>}
       {status === "success" && <p role="status" className="mt-3 text-sm text-[var(--lm-text-secondary)]">{t.exportModal.downloadStarted}</p>}
       {status === "error" && <p role="alert" className={`mt-3 text-sm ${isDark ? "text-red-400" : "text-red-700"}`}>{imageTooLarge ? t.exportModal.imageTooLarge : format === "pdf" ? t.exportModal.pdfError : t.exportModal.exportError}</p>}
@@ -127,10 +176,13 @@ const ExportBtn: React.FC<{
   badgeClass: string;
   label: string;
   desc: string;
+  onPreview?: () => void;
   onClick: () => void;
-}> = ({ badge, badgeClass, label, desc, onClick }) => (
+}> = ({ badge, badgeClass, label, desc, onPreview, onClick }) => (
   <button
     type="button"
+    onMouseEnter={onPreview}
+    onFocus={onPreview}
     onClick={onClick}
     className="flex items-center gap-3 rounded-xl border border-[var(--lm-border-subtle)] bg-[var(--lm-bg-elevated)] px-3 py-2.5 text-left transition hover:border-[var(--lm-accent-border)] hover:bg-[var(--lm-bg-hover)] hover:shadow-xs disabled:cursor-wait disabled:opacity-50"
   >

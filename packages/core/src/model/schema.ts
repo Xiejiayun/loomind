@@ -107,6 +107,29 @@ export const MindmapCalloutSchema = z.object({
   style: TopicStyleOverrideSchema.optional(),
 });
 
+export const TopicOriginSchema = z.enum(["source", "ai", "human"]);
+
+export const TopicCitationSchema = z.object({
+  id: z.string().min(1).max(80),
+  sourceName: z.string().min(1).max(200),
+  sourceKind: z.enum(["pdf", "web", "text", "search"]),
+  locator: z.string().max(120).optional(),
+  quote: z.string().max(2000).optional(),
+  url: z
+    .string()
+    .refine((val) => sanitizeSafeHref(val) !== null, "Citation URL must use http, https, or mailto")
+    .optional(),
+  page: z.number().int().positive().max(100_000).optional(),
+  paragraph: z.number().int().positive().max(1_000_000).optional(),
+  firstLine: z.number().int().positive().max(10_000_000).optional(),
+  lastLine: z.number().int().positive().max(10_000_000).optional(),
+});
+
+export const TopicProvenanceSchema = z.object({
+  origin: TopicOriginSchema,
+  citations: z.array(TopicCitationSchema).max(12).optional(),
+});
+
 export const MindmapTopicSchema: z.ZodType<MindmapTopic> = z.lazy(() =>
   z.object({
     id: IdSchema,
@@ -159,6 +182,7 @@ export const MindmapTopicSchema: z.ZodType<MindmapTopic> = z.lazy(() =>
         pos: z.enum(["top", "left", "right"]),
       })
       .optional(),
+    provenance: TopicProvenanceSchema.optional(),
     children: z.array(MindmapTopicSchema),
   }),
 );

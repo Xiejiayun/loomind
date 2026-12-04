@@ -9,6 +9,7 @@ import type {
   MindmapThemeConfig,
   MindmapTopic,
   RichTextDoc,
+  TopicProvenance,
   TopicShape,
   TopicStyleOverride,
 } from "../model/document.js";
@@ -71,6 +72,7 @@ export type MindmapCommand =
   | { type: "topic/setHref"; sheetId: string; topicId: string; href?: MindmapTopic["href"] }
   | { type: "topic/setEquation"; sheetId: string; topicId: string; latex?: string }
   | { type: "topic/setImage"; sheetId: string; topicId: string; image?: MindmapTopic["image"]; asset?: InlineAsset }
+  | { type: "topic/setProvenance"; sheetId: string; topicId: string; provenance?: TopicProvenance | null }
   // 3. Decorations & relationships
   | { type: "boundary/upsert"; sheetId: string; boundary: MindmapBoundary }
   | { type: "boundary/remove"; sheetId: string; boundaryId: string }

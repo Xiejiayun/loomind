@@ -25,10 +25,10 @@ export async function managePublicLink(request: Request, env: Env, subject: stri
   if (request.method !== "GET") requireOrigin(request, env);
   const db = database(env);
   const operation = request.method === "GET"
-    ? db.prepare("SELECT public_view_grant AS grantId FROM mindmaps WHERE id = ? AND owner = ?").bind(id, subject)
+    ? db.prepare("SELECT public_view_grant AS grantId FROM mindmaps WHERE id = ? AND owner = ? AND deleted_at IS NULL").bind(id, subject)
     : request.method === "PUT"
-      ? db.prepare("UPDATE mindmaps SET public_view_grant = COALESCE(public_view_grant, ?) WHERE id = ? AND owner = ? RETURNING public_view_grant AS grantId").bind(crypto.randomUUID(), id, subject)
-      : db.prepare("UPDATE mindmaps SET public_view_grant = NULL WHERE id = ? AND owner = ? RETURNING public_view_grant AS grantId").bind(id, subject);
+      ? db.prepare("UPDATE mindmaps SET public_view_grant = COALESCE(public_view_grant, ?) WHERE id = ? AND owner = ? AND deleted_at IS NULL RETURNING public_view_grant AS grantId").bind(crypto.randomUUID(), id, subject)
+      : db.prepare("UPDATE mindmaps SET public_view_grant = NULL WHERE id = ? AND owner = ? AND deleted_at IS NULL RETURNING public_view_grant AS grantId").bind(id, subject);
   const row = await operation.first<{ grantId: string | null }>();
   if (!row) throw new HttpError(404, "导图不存在或无权分享。");
   const token = row.grantId ? await new SignJWT({}).setProtectedHeader({ alg: "HS256" })
@@ -65,7 +65,7 @@ export async function readPublicMap(request: Request, env: Env, id: string, ctx?
   // Check grant and revision first so revoked links fail immediately and edge cache hits skip blob reads.
   const cache = edgeCache();
   if (cache) {
-    const head = await db.prepare("SELECT revision FROM mindmaps WHERE id = ? AND public_view_grant = ?")
+    const head = await db.prepare("SELECT revision FROM mindmaps WHERE id = ? AND public_view_grant = ? AND deleted_at IS NULL")
       .bind(id, grant).first<{ revision: number }>();
     if (!head) throw unavailable();
     const responseHeaders = { ETag: `"${head.revision}"`, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" };
@@ -83,7 +83,7 @@ export async function readPublicMap(request: Request, env: Env, id: string, ctx?
   }
 
   const row = await db.prepare(`SELECT revision, CASE WHEN revision = ? THEN '' ELSE document END AS document
-    FROM mindmaps WHERE id = ? AND public_view_grant = ?`).bind(known, id, grant).first<{ revision: number; document: string }>();
+    FROM mindmaps WHERE id = ? AND public_view_grant = ? AND deleted_at IS NULL`).bind(known, id, grant).first<{ revision: number; document: string }>();
   if (!row) throw unavailable();
   const responseHeaders = { ETag: `"${row.revision}"`, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" };
   if (row.revision === known) return new Response(null, { status: 304, headers: responseHeaders });

@@ -32,11 +32,13 @@ import {
   type AiExecutionStep,
   type AiIntent,
   type AiSafeCommand,
+  type AiSourcePassageInput,
   type AiStreamEvent,
   type AiStreamMeta,
   type AiTier,
   type AiTransport,
 } from "./protocol.js";
+import { buildAiProposals, type AiProposalItem } from "./proposals.js";
 import { AI_CONTENT_POLICY, summarizePromptTopic } from "@loomind/core/ai-content-policy";
 import { AiMindmapStreamSchema, type AiMindmapStream, type AiTopicNode, type DeepPartial } from "./schema.js";
 import { reconcileStreamingTree } from "./stream-patcher.js";
@@ -47,7 +49,8 @@ export type NodeAiActionKind =
   | "summarize"
   | "cluster"
   | "elaborateNote"
-  | "restyle";
+  | "restyle"
+  | "critique";
 
 export interface StreamGenerateOptions {
   adapter: SyncAdapter;
@@ -83,6 +86,7 @@ export interface AiExecutionResult {
   plan?: AiExecutionPlan;
   steps?: AiExecutionStep[];
   outcome?: AiExecutionOutcome;
+  proposals?: AiProposalItem[];
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -330,6 +334,20 @@ export function applyAiCommandsDetailed(
               { coalesceKey },
             );
           }
+          if (item.origin || item.citations?.length) {
+            adapter.applyCommand(
+              {
+                type: "topic/setProvenance",
+                sheetId,
+                topicId: newId,
+                provenance: {
+                  origin: item.origin ?? "ai",
+                  ...(item.citations?.length ? { citations: item.citations } : {}),
+                },
+              },
+              { coalesceKey },
+            );
+          }
           applied += 1;
           addedNodes += 1;
           if (highlights.length < 6) {
@@ -451,6 +469,41 @@ export function applyAiCommandsDetailed(
         break;
       }
 
+      case "setProvenance": {
+        const loc = findTopicLocation(sheet, op.targetTopicId);
+        if (!loc) break;
+        const targetTitle = richTextToPlainText(loc.topic.title) || (isEn ? "topic" : "目标节点");
+        adapter.applyCommand(
+          {
+            type: "topic/setProvenance",
+            sheetId,
+            topicId: op.targetTopicId,
+            provenance: {
+              origin: op.origin,
+              ...(op.citations?.length ? { citations: op.citations } : {}),
+            },
+          },
+          { coalesceKey },
+        );
+        applied += 1;
+        updatedNodes += 1;
+        stepIdx += 1;
+        steps.push({
+          id: `cmd-${stepIdx}`,
+          phase: "execute",
+          title: isEn ? `Attached evidence to "${targetTitle}"` : `为「${targetTitle}」补充来源溯源`,
+          detail: op.citations?.length
+            ? isEn
+              ? `${op.citations.length} ${op.citations.length === 1 ? "citation" : "citations"}`
+              : `${op.citations.length} 条引用`
+            : op.origin,
+          status: "done",
+          topicId: op.targetTopicId,
+        });
+        highlights.push({ topicId: op.targetTopicId, title: targetTitle });
+        break;
+      }
+
       case "setStyle": {
         const changes: string[] = [];
         if (isValidStructure(op.structure)) {
@@ -517,6 +570,8 @@ export async function executeRemoteAiStream(opts: {
   targetTopicId?: string;
   selectedTopicIds?: string[];
   history?: AiChatHistoryTurn[];
+  sourcePassages?: AiSourcePassageInput[];
+  reviewMode?: boolean;
   signal?: AbortSignal;
   onStep?: (partial: DeepPartial<AiMindmapStream>) => void;
   onEvent?: (event: AiStreamEvent) => void;
@@ -531,6 +586,8 @@ export async function executeRemoteAiStream(opts: {
     targetTopicId,
     selectedTopicIds,
     history,
+    sourcePassages,
+    reviewMode = false,
     signal,
     onStep,
     onEvent,
@@ -591,6 +648,7 @@ export async function executeRemoteAiStream(opts: {
   let updatedNodes = 0;
   let layoutChanged: string | undefined;
   let paletteChanged: string | undefined;
+  const pendingProposals: AiProposalItem[] = [];
   const highlightsMap = new Map<string, AiExecutionHighlight>();
 
   for await (const ev of transport.stream(
@@ -602,6 +660,7 @@ export async function executeRemoteAiStream(opts: {
       targetTopicId: targetTopicId ?? rootId,
       context,
       ...(history && history.length > 0 ? { history: history.slice(-6) } : {}),
+      ...(sourcePassages && sourcePassages.length > 0 ? { sourcePassages: sourcePassages.slice(0, 24) } : {}),
     },
     signal,
   )) {
@@ -720,16 +779,35 @@ export async function executeRemoteAiStream(opts: {
           status: "done",
         });
       }
-      const report = applyAiCommandsDetailed(adapter, sheetId, ev.data.ops, coalesceKey, locale);
-      if (ev.data.ops.length > 0) proposedEdits = true;
-      if (report.editNotice) editNotice = report.editNotice;
-      appliedCount += report.appliedCount;
-      addedNodes += report.addedNodes;
-      updatedNodes += report.updatedNodes;
-      if (report.layoutChanged) layoutChanged = report.layoutChanged;
-      if (report.paletteChanged) paletteChanged = report.paletteChanged;
-      for (const s of report.steps) upsertStep(s);
-      for (const h of report.highlights) highlightsMap.set(h.topicId, h);
+      if (reviewMode && intent !== "generate_map") {
+        const items = buildAiProposals(adapter.getDocument(), sheetId, ev.data.ops, locale, prefix);
+        if (items.length > 0) {
+          proposedEdits = true;
+          pendingProposals.push(...items);
+          for (const item of items) {
+            upsertStep({
+              id: `proposal-${item.id}`,
+              phase: "execute",
+              title: isEn ? `Proposed: ${item.title}` : `待审阅提案：${item.title}`,
+              detail: item.detail ?? item.afterText,
+              status: "done",
+              topicId: item.targetTopicId,
+            });
+            highlightsMap.set(item.targetTopicId, { topicId: item.targetTopicId, title: item.targetTitle });
+          }
+        }
+      } else {
+        const report = applyAiCommandsDetailed(adapter, sheetId, ev.data.ops, coalesceKey, locale);
+        if (ev.data.ops.length > 0) proposedEdits = true;
+        if (report.editNotice) editNotice = report.editNotice;
+        appliedCount += report.appliedCount;
+        addedNodes += report.addedNodes;
+        updatedNodes += report.updatedNodes;
+        if (report.layoutChanged) layoutChanged = report.layoutChanged;
+        if (report.paletteChanged) paletteChanged = report.paletteChanged;
+        for (const s of report.steps) upsertStep(s);
+        for (const h of report.highlights) highlightsMap.set(h.topicId, h);
+      }
     } else if (ev.event === "message_delta") {
       messageText += ev.data.delta;
     } else if (ev.event === "done") {
@@ -760,15 +838,21 @@ export async function executeRemoteAiStream(opts: {
   upsertStep({
     id: "verify",
     phase: "verify",
-    title: appliedCount ? (isEn ? "Canvas changes verified" : "画布变更已校验并落盘") : (isEn ? "Canvas unchanged" : "画布未改动"),
-    detail: isEn
-      ? `+${addedNodes} added${updatedNodes > 0 ? ` · ${updatedNodes} updated` : ""}`
-      : `新增 ${addedNodes} 个节点${updatedNodes > 0 ? ` · 更新 ${updatedNodes} 处` : ""}`,
+    title: pendingProposals.length > 0
+      ? (isEn ? `${pendingProposals.length} spatial diff proposals ready for review` : `已生成 ${pendingProposals.length} 项画布提案待审阅`)
+      : appliedCount
+        ? (isEn ? "Canvas changes verified" : "画布变更已校验并落盘")
+        : (isEn ? "Canvas unchanged" : "画布未改动"),
+    detail: pendingProposals.length > 0
+      ? (isEn ? "Accept or reject each branch directly on canvas" : "可在画布上逐分支采纳或拒绝")
+      : isEn
+        ? `+${addedNodes} added${updatedNodes > 0 ? ` · ${updatedNodes} updated` : ""}`
+        : `新增 ${addedNodes} 个节点${updatedNodes > 0 ? ` · 更新 ${updatedNodes} 处` : ""}`,
     status: "done",
-    count: addedNodes + updatedNodes,
+    count: pendingProposals.length > 0 ? pendingProposals.length : addedNodes + updatedNodes,
   });
 
-  const unchanged = intent === "chat" && proposedEdits && !appliedCount
+  const unchanged = intent === "chat" && proposedEdits && !appliedCount && pendingProposals.length === 0
     ? (isEn ? "The suggested edits did not change the current map. Check the target topic." : "建议的修改未对当前导图产生变更，请确认目标节点。") : "";
   const notice = editNotice && appliedCount
     ? (isEn ? `Other edits applied: ${appliedCount}. ${editNotice}` : `已应用其他 ${appliedCount} 项修改。${editNotice}`)
@@ -783,6 +867,7 @@ export async function executeRemoteAiStream(opts: {
     meta,
     plan,
     steps: Array.from(stepsMap.values()),
+    ...(pendingProposals.length > 0 ? { proposals: pendingProposals } : {}),
     outcome: {
       summary: finalSummary,
       appliedCount,
@@ -1269,6 +1354,40 @@ export async function runNodeAiActionDetailed(
       paletteChanged = paletteId;
       updatedNodes += 1;
       message = isEn ? `Switched to ${structure} + ${paletteId}` : `已智能切换为 ${structure} + ${paletteId}`;
+      break;
+    }
+
+    case "critique": {
+      const checks = isEn
+        ? [
+            { title: `[Red Team] Verify evidence for "${title}"`, labels: ["Red Team", "Evidence"] },
+            { title: `[Red Team] Stress-test counter-arguments & edge cases`, labels: ["Red Team", "Counterpoint"] },
+            { title: `[Red Team] Check hidden assumptions & dependencies`, labels: ["Red Team", "Assumption"] },
+          ]
+        : [
+            { title: `[质检] 核验「${title}」的数据与原始出处`, labels: ["质检", "证据缺失"] },
+            { title: `[质检] 补充关键反方视角与失败边界`, labels: ["质检", "反方视角"] },
+            { title: `[质检] 检查隐含假设与前置依赖冲突`, labels: ["质检", "假设审查"] },
+          ];
+      for (const item of checks) {
+        const newId = generateId("rt", deletedSet);
+        deletedSet.add(newId);
+        adapter.applyCommand(
+          { type: "topic/addChild", sheetId, parentId: topicId, newId, title: createRichText(item.title) },
+          { coalesceKey },
+        );
+        adapter.applyCommand(
+          { type: "topic/setLabels", sheetId, topicId: newId, labels: item.labels },
+          { coalesceKey },
+        );
+        adapter.applyCommand(
+          { type: "topic/setProvenance", sheetId, topicId: newId, provenance: { origin: "ai" } },
+          { coalesceKey },
+        );
+        addedNodes += 1;
+        highlights.push({ topicId: newId, title: item.title });
+      }
+      message = isEn ? `Added 3 Red Team audit checks under "${title}"` : `已为「${title}」生成 3 项 Red Team 反向质检要点`;
       break;
     }
   }

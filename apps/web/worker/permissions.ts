@@ -29,7 +29,7 @@ export const mapPermissionSql = `
     LEFT JOIN workspaces w ON w.id = m.workspace_id
     LEFT JOIN workspace_members wm ON wm.workspace_id = m.workspace_id AND wm.subject = ?1
     LEFT JOIN mindmap_members mm ON mm.mindmap_id = m.id AND mm.subject = ?1
-    WHERE m.id = ?2`;
+    WHERE m.id = ?2 AND m.deleted_at IS NULL`;
 
 export async function mindmapPermission(db: D1Database, subject: string, id: string) {
   return db.prepare(mapPermissionSql).bind(subject, id)
@@ -37,22 +37,22 @@ export async function mindmapPermission(db: D1Database, subject: string, id: str
 }
 
 export async function canViewMindmap(db: D1Database, subject: string, id: string): Promise<boolean> {
-  return (await db.prepare(`SELECT 1 FROM mindmaps m WHERE m.id = ? AND ${mapAccessSql()}`)
+  return (await db.prepare(`SELECT 1 FROM mindmaps m WHERE m.id = ? AND m.deleted_at IS NULL AND ${mapAccessSql()}`)
     .bind(id, subject, subject, subject, subject).first()) !== null;
 }
 
 export function mapAccessSql(write = false) {
-  return `(m.owner = ? OR EXISTS (
+  return `(m.deleted_at IS NULL AND (m.owner = ? OR EXISTS (
     SELECT 1 FROM workspaces w LEFT JOIN workspace_members wm ON wm.workspace_id = w.id AND wm.subject = ?
     WHERE w.id = m.workspace_id AND (w.owner = ? OR ${write ? "wm.role = 'editor'" : "wm.role IS NOT NULL"})
   ) OR EXISTS (
     SELECT 1 FROM mindmap_members mm WHERE mm.mindmap_id = m.id AND mm.subject = ? ${write ? "AND mm.role = 'editor'" : ""}
-  ))`;
+  )))`;
 }
 
 export function visibleMindmapQuery(db: D1Database, subject: string, id: string, knownRevision = 0) {
   return db.prepare(`SELECT m.revision, CASE WHEN m.revision = ? THEN '' ELSE m.document END AS document
-    FROM mindmaps m WHERE m.id = ? AND ${mapAccessSql()}`)
+    FROM mindmaps m WHERE m.id = ? AND m.deleted_at IS NULL AND ${mapAccessSql()}`)
     .bind(knownRevision, id, subject, subject, subject, subject);
 }
 
