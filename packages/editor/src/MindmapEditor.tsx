@@ -34,6 +34,7 @@ import { resolveEditorGlobalShortcut } from "./chrome/editor-shortcuts.js";
 import { findTopicsInSheet } from "./chrome/find-replace.js";
 import { FindReplaceBar } from "./chrome/FindReplaceBar.js";
 import { FormatPanel } from "./chrome/FormatPanel.js";
+import { resolveInitialLeftPanel, type LeftPanelMode } from "./chrome/left-panel.js";
 import { SheetBar } from "./chrome/SheetBar.js";
 import { ShortcutsHelp } from "./chrome/ShortcutsHelp.js";
 import { TopToolbar } from "./chrome/TopToolbar.js";
@@ -81,6 +82,8 @@ function subscribeToEditorWidth(notify: () => void) {
   return () => media.removeEventListener("change", notify);
 }
 
+export type { LeftPanelMode };
+
 export interface MindmapEditorProps {
   initialDoc?: MindmapDocument;
   adapter?: SyncAdapter;
@@ -89,6 +92,9 @@ export interface MindmapEditorProps {
   chromeTheme?: "dark" | "light";
   sidebar?: React.ReactNode;
   initialFormatPanelOpen?: boolean;
+  initialLeftPanel?: LeftPanelMode;
+  leftPanel?: LeftPanelMode;
+  onLeftPanelChange?: (panel: LeftPanelMode) => void;
   initialAiPrompt?: string;
   aiSeedTitle?: string;
   initialRightPanel?: "none" | "ai" | "format";
@@ -108,6 +114,9 @@ const MindmapEditorInner: React.FC<
     MindmapEditorProps,
     | "accountControl"
     | "chromeTheme"
+    | "initialLeftPanel"
+    | "leftPanel"
+    | "onLeftPanelChange"
     | "initialAiPrompt"
     | "aiSeedTitle"
     | "initialRightPanel"
@@ -122,6 +131,9 @@ const MindmapEditorInner: React.FC<
 > = ({
   accountControl,
   chromeTheme,
+  initialLeftPanel,
+  leftPanel: controlledLeftPanel,
+  onLeftPanelChange,
   initialAiPrompt,
   aiSeedTitle,
   initialRightPanel,
@@ -157,17 +169,42 @@ const MindmapEditorInner: React.FC<
     return () => clearTimeout(timer);
   }, [lastRejection, clearRejection]);
 
-  const [leftPanel, setLeftPanel] = useState<"none" | "ai" | "outline">(() => {
-    if (readOnly) return "none";
-    if (initialAiPrompt || initialRightPanel === "ai") return "ai";
-    return typeof window === "undefined" ? "ai" : window.innerWidth >= 900 ? "ai" : "none";
-  });
+  const [uncontrolledLeftPanel, setUncontrolledLeftPanel] = useState<LeftPanelMode>(() =>
+    resolveInitialLeftPanel({
+      readOnly,
+      initialAiPrompt,
+      initialLeftPanel,
+      initialRightPanel,
+      viewportWidth: typeof window === "undefined" ? undefined : window.innerWidth,
+    }),
+  );
+  const isLeftPanelControlled = controlledLeftPanel !== undefined;
+  const leftPanel = isLeftPanelControlled ? controlledLeftPanel : uncontrolledLeftPanel;
+  const leftPanelRef = useRef(leftPanel);
+  leftPanelRef.current = leftPanel;
+  const onLeftPanelChangeRef = useRef(onLeftPanelChange);
+  onLeftPanelChangeRef.current = onLeftPanelChange;
+
+  const setLeftPanel = useCallback(
+    (update: LeftPanelMode | ((prev: LeftPanelMode) => LeftPanelMode)) => {
+      const current = leftPanelRef.current;
+      const next = typeof update === "function" ? update(current) : update;
+      if (next === current) return;
+      leftPanelRef.current = next;
+      if (!isLeftPanelControlled) {
+        setUncontrolledLeftPanel(next);
+      }
+      onLeftPanelChangeRef.current?.(next);
+    },
+    [isLeftPanelControlled],
+  );
+
   const [queuedAiRequest, setQueuedAiRequest] = useState<QueuedAiRequest | undefined>(() =>
     initialAiPrompt ? { type: "prompt", prompt: initialAiPrompt } : undefined,
   );
   const canOpenAiPanel = !readOnly || Boolean(chatPersistence);
 
-  // Sync initial panels & mobile collapse
+  // Sync read-only guards & mobile format panel collapse
   useEffect(() => {
     if (readOnly) {
       setFormatPanelOpen(false);
@@ -176,12 +213,32 @@ const MindmapEditorInner: React.FC<
       }
       return;
     }
-    if (initialAiPrompt || initialRightPanel === "ai") {
-      setLeftPanel("ai");
-    } else if (typeof window !== "undefined" && window.innerWidth < 768) {
+    if (typeof window !== "undefined" && window.innerWidth < 768) {
       setFormatPanelOpen(false);
     }
-  }, [initialAiPrompt, initialRightPanel, readOnly, chatPersistence, setFormatPanelOpen]);
+  }, [readOnly, chatPersistence, setFormatPanelOpen, setLeftPanel]);
+
+  // Sync left panel in uncontrolled mode only when initial panel props change after mount
+  const initialPanelPropsRef = useRef({ initialAiPrompt, initialLeftPanel, initialRightPanel });
+  useEffect(() => {
+    const prev = initialPanelPropsRef.current;
+    const aiPromptChanged = prev.initialAiPrompt !== initialAiPrompt;
+    const leftChanged = prev.initialLeftPanel !== initialLeftPanel;
+    const rightChanged = prev.initialRightPanel !== initialRightPanel;
+    if (!aiPromptChanged && !leftChanged && !rightChanged) {
+      return;
+    }
+    initialPanelPropsRef.current = { initialAiPrompt, initialLeftPanel, initialRightPanel };
+    if (readOnly || isLeftPanelControlled) return;
+    if (aiPromptChanged && initialAiPrompt) {
+      setLeftPanel("ai");
+    } else if (leftChanged && initialLeftPanel !== undefined) {
+      setLeftPanel(initialLeftPanel);
+    } else if (rightChanged) {
+      if (initialRightPanel === "ai") setLeftPanel("ai");
+      else if (initialRightPanel === "none") setLeftPanel("none");
+    }
+  }, [initialAiPrompt, initialLeftPanel, initialRightPanel, readOnly, isLeftPanelControlled, setLeftPanel]);
 
   // Auto-collapse irrelevant right Format panel & duplicate left outline in fullscreen Outline mode
   useEffect(() => {
@@ -189,7 +246,7 @@ const MindmapEditorInner: React.FC<
       setFormatPanelOpen(false);
       setLeftPanel((prev) => (prev === "outline" ? "none" : prev));
     }
-  }, [viewMode, setFormatPanelOpen]);
+  }, [viewMode, setFormatPanelOpen, setLeftPanel]);
 
   const activeSheet = doc.sheets.find((s) => s.id === doc.activeSheetId) ?? doc.sheets[0];
   const initialRootId = useRef(activeSheet.rootTopic.id);
@@ -580,6 +637,9 @@ export const MindmapEditor: React.FC<MindmapEditorProps> = ({
   chromeTheme,
   sidebar,
   initialFormatPanelOpen = false,
+  initialLeftPanel,
+  leftPanel,
+  onLeftPanelChange,
   initialAiPrompt,
   aiSeedTitle,
   initialRightPanel,
@@ -649,6 +709,9 @@ export const MindmapEditor: React.FC<MindmapEditorProps> = ({
       <MindmapEditorInner
         accountControl={accountControl}
         chromeTheme={chromeTheme}
+        initialLeftPanel={initialLeftPanel}
+        leftPanel={leftPanel}
+        onLeftPanelChange={onLeftPanelChange}
         initialAiPrompt={initialAiPrompt}
         aiSeedTitle={aiSeedTitle ?? initialAiPrompt}
         initialRightPanel={initialRightPanel}

@@ -8,7 +8,7 @@ import {
   type SyncAdapter,
 } from "@mindmap/core";
 import type { LoroSyncAdapter } from "@mindmap/core/loro";
-import { MindmapEditor } from "@mindmap/editor";
+import { MindmapEditor, resolveInitialLeftPanel, type LeftPanelMode } from "@mindmap/editor";
 import { useWebAiRuntime } from "./ai.js";
 import { AccountControl } from "./auth/AccountControl.js";
 import type { Session } from "./auth/shared.js";
@@ -68,12 +68,14 @@ function errorText(reason: unknown, fallback: string) {
   return reason instanceof Error ? reason.message : fallback;
 }
 
-export function EditorWorkspace({ map, owner, session, changeSession, theme, initialAiPrompt, initialFocusTopicId, onConsumeAiPrompt, onToggleSidebar, onRename, onRecoveredMap, onShare, listError }: {
+export function EditorWorkspace({ map, owner, session, changeSession, theme, initialLeftPanel, collapseAiNonce = 0, initialAiPrompt, initialFocusTopicId, onConsumeAiPrompt, onToggleSidebar, onRename, onRecoveredMap, onShare, listError }: {
   map: MindmapSummary;
   owner: string;
   session: Session;
   changeSession: (session: Session) => void;
   theme: UiTheme;
+  initialLeftPanel?: LeftPanelMode;
+  collapseAiNonce?: number;
   initialAiPrompt?: string;
   initialFocusTopicId?: string;
   onConsumeAiPrompt?: () => void;
@@ -84,7 +86,7 @@ export function EditorWorkspace({ map, owner, session, changeSession, theme, ini
   listError: string;
 }) {
   if (map.access === "viewer") {
-    return <ViewerEditor map={map} owner={owner} theme={theme} onToggleSidebar={onToggleSidebar} listError={listError}/>;
+    return <ViewerEditor map={map} owner={owner} theme={theme} collapseAiNonce={collapseAiNonce} onToggleSidebar={onToggleSidebar} listError={listError}/>;
   }
   return <EditableEditor
     map={map}
@@ -92,6 +94,8 @@ export function EditorWorkspace({ map, owner, session, changeSession, theme, ini
     session={session}
     changeSession={changeSession}
     theme={theme}
+    initialLeftPanel={initialLeftPanel}
+    collapseAiNonce={collapseAiNonce}
     initialAiPrompt={initialAiPrompt}
     initialFocusTopicId={initialFocusTopicId}
     onConsumeAiPrompt={onConsumeAiPrompt}
@@ -103,12 +107,14 @@ export function EditorWorkspace({ map, owner, session, changeSession, theme, ini
   />;
 }
 
-function EditableEditor({ map, owner, session, changeSession, theme, initialAiPrompt, initialFocusTopicId, onConsumeAiPrompt, onToggleSidebar, onRename, onRecoveredMap, onShare, listError }: {
+function EditableEditor({ map, owner, session, changeSession, theme, initialLeftPanel, collapseAiNonce = 0, initialAiPrompt, initialFocusTopicId, onConsumeAiPrompt, onToggleSidebar, onRename, onRecoveredMap, onShare, listError }: {
   map: MindmapSummary;
   owner: string;
   session: Session;
   changeSession: (session: Session) => void;
   theme: UiTheme;
+  initialLeftPanel?: LeftPanelMode;
+  collapseAiNonce?: number;
   initialAiPrompt?: string;
   initialFocusTopicId?: string;
   onConsumeAiPrompt?: () => void;
@@ -144,6 +150,20 @@ function EditableEditor({ map, owner, session, changeSession, theme, initialAiPr
   }, [map.id]);
   const liveRef = useRef<LiveDraft | null>(null);
   const promptOnce = useRef(initialAiPrompt);
+  const [leftPanel, setLeftPanel] = useState<LeftPanelMode>(() =>
+    resolveInitialLeftPanel({
+      readOnly: false,
+      initialAiPrompt: promptOnce.current,
+      initialLeftPanel,
+      viewportWidth: typeof window === "undefined" ? undefined : window.innerWidth,
+    }),
+  );
+  const lastCollapseNonceRef = useRef(collapseAiNonce);
+  useEffect(() => {
+    if (lastCollapseNonceRef.current === collapseAiNonce) return;
+    lastCollapseNonceRef.current = collapseAiNonce;
+    setLeftPanel((prev) => (prev === "ai" ? "none" : prev));
+  }, [collapseAiNonce]);
   const chatPersistence = useMemo(
     () => createMapAiChatPersistence(owner, map.id, false),
     [owner, map.id],
@@ -176,6 +196,7 @@ function EditableEditor({ map, owner, session, changeSession, theme, initialAiPr
   useEffect(() => {
     if (initialAiPrompt) {
       promptOnce.current = initialAiPrompt;
+      setLeftPanel("ai");
       onConsumeAiPrompt?.();
     }
   }, [initialAiPrompt, onConsumeAiPrompt]);
@@ -282,6 +303,9 @@ function EditableEditor({ map, owner, session, changeSession, theme, initialAiPr
       onSelectionChange={handleSelectionChange}
       chromeTheme={theme}
       initialFormatPanelOpen={false}
+      initialLeftPanel={initialLeftPanel}
+      leftPanel={leftPanel}
+      onLeftPanelChange={setLeftPanel}
       initialAiPrompt={promptOnce.current}
       initialFocusTopicId={initialFocusTopicId}
       onNavigateCrossMapHref={(targetMapId, targetTopicId) => navigate(`/app/mindmaps/${targetMapId}?topic=${encodeURIComponent(targetTopicId)}`)}
@@ -375,20 +399,28 @@ function EditableEditor({ map, owner, session, changeSession, theme, initialAiPr
   </div>;
 }
 
-function ViewerEditor({ map, owner, theme, onToggleSidebar, listError }: {
+function ViewerEditor({ map, owner, theme, collapseAiNonce = 0, onToggleSidebar, listError }: {
   map: MindmapSummary;
   owner: string;
   theme: UiTheme;
+  collapseAiNonce?: number;
   onToggleSidebar: () => void;
   listError: string;
 }) {
   const { t } = useI18n();
   const [historyTitle, setHistoryTitle] = useState<string | null>(null);
+  const [leftPanel, setLeftPanel] = useState<LeftPanelMode>("none");
+  const lastCollapseNonceRef = useRef(collapseAiNonce);
+  useEffect(() => {
+    if (lastCollapseNonceRef.current === collapseAiNonce) return;
+    lastCollapseNonceRef.current = collapseAiNonce;
+    setLeftPanel((prev) => (prev === "ai" ? "none" : prev));
+  }, [collapseAiNonce]);
   const chatPersistence = useMemo(
     () => createMapAiChatPersistence(owner, map.id, true),
     [owner, map.id],
   );
-  return <ReadOnlyMap id={map.id} access={{ owner }} theme={theme} chatPersistence={chatPersistence} listError={listError}
+  return <ReadOnlyMap id={map.id} access={{ owner }} theme={theme} leftPanel={leftPanel} onLeftPanelChange={setLeftPanel} chatPersistence={chatPersistence} listError={listError}
     navigation={(title) => <>
         <button type="button" className="lm-icon-button-sm lm-editor-sidebar-toggle" title={t.workspace.toggleSidebarTitle} aria-label={t.workspace.toggleSidebarAria} aria-controls="lm-workspace-sidebar" onClick={onToggleSidebar}>
           <PanelLeft size={15}/>

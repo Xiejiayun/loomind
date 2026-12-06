@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { LocalImmerSyncAdapter, type MindmapDocument, type SyncAdapter } from "@mindmap/core";
-import { MindmapEditor, type AiChatPersistence } from "@mindmap/editor";
+import { MindmapEditor, type AiChatPersistence, type LeftPanelMode } from "@mindmap/editor";
 import { CloudError, readViewSnapshot, type ViewAccess } from "./drafts/cloud.js";
 import { mapTitle } from "./drafts/shared.js";
 import { useI18n } from "./i18n.js";
@@ -24,8 +24,9 @@ function readOnlySource(doc: MindmapDocument) {
   } };
 }
 
-export function ReadOnlyMap({ id, access, theme, navigation, chatPersistence, listError, children }: {
+export function ReadOnlyMap({ id, access, theme, navigation, leftPanel, onLeftPanelChange, chatPersistence, listError, children }: {
   id: string; access: ViewAccess; theme: UiTheme; navigation?: (title: string) => ReactNode;
+  leftPanel?: LeftPanelMode; onLeftPanelChange?: (panel: LeftPanelMode) => void;
   chatPersistence?: AiChatPersistence; listError?: string; children?: ReactNode;
 }) {
   const { locale, t } = useI18n();
@@ -124,7 +125,7 @@ export function ReadOnlyMap({ id, access, theme, navigation, chatPersistence, li
         <div className="lm-editor-error" role="status">{status === "retrying" ? t.editorWorkspace.retrying : listError}</div>
       </div>
     )}
-    <MindmapEditor adapter={view.adapter} chromeTheme={theme} readOnly chatPersistence={chatPersistence}
+    <MindmapEditor adapter={view.adapter} chromeTheme={theme} readOnly leftPanel={leftPanel} onLeftPanelChange={onLeftPanelChange} chatPersistence={chatPersistence}
       accountControl={<div className="lm-editor-navigation">{navigation ? navigation(view.title) : <><Brand to="/" compact/><span className="lm-editor-map-title" title={view.title}>{view.title}</span></>}
         <span className="lm-editor-viewer-label" title={t.editorWorkspace.readonlyBanner}>{t.common.readOnly}</span></div>}/>
     {children}
