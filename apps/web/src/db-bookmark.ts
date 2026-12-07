@@ -14,7 +14,3 @@ export function captureDbBookmark(response: Response): void {
   const next = response.headers.get(BOOKMARK_HEADER)?.trim();
   if (next) latestBookmark = next;
 }
-
-export function resetDbBookmark(): void {
-  latestBookmark = null;
-}

@@ -1,5 +1,3 @@
-// eslint-disable-next-line @typescript-eslint/triple-slash-reference
-/// <reference path="./types/d3-flextree.d.ts" />
 export * from "./i18n.js";
 export * from "./model/document.js";
 export * from "./model/schema.js";

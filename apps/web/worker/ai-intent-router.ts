@@ -115,10 +115,6 @@ const ARCHETYPE_DEFAULT_BRANCHES: Record<IntentGoalArchetype, { zh: string[]; en
   },
 };
 
-export function resolveRouterModel(env: Env): string {
-  return env.PRO_ROUTER_MODEL?.trim() || env.PRO_LLM_MODEL?.trim() || "gpt-6.2-sol";
-}
-
 function buildClarifyingQuestions(
   topic: string,
   quick: ReturnType<typeof inferQuickIntentHints>,

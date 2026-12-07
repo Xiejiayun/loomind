@@ -290,11 +290,6 @@ export function deleteResourceBlobRefsStatement(db: DbClient, resourceId: string
   return db.prepare("DELETE FROM content_blob_refs WHERE resource_id = ?").bind(resourceId);
 }
 
-export function deleteBlobRefStatement(db: DbClient, resourceId: string, refKind: BlobRefKind, refKey: string): D1PreparedStatement {
-  return db.prepare("DELETE FROM content_blob_refs WHERE resource_id = ? AND ref_kind = ? AND ref_key = ?")
-    .bind(resourceId, refKind, refKey);
-}
-
 export function deleteMindmapBlobRefStatement(
   db: DbClient,
   mapId: string,

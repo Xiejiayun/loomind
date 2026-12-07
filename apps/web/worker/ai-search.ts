@@ -604,17 +604,6 @@ export interface SearchBeforeGenerationResult {
   degradeReason?: string;
 }
 
-export async function searchBeforeGeneration(
-  env: Env,
-  req: WorkerAiRequest,
-  emit: StreamEmit,
-  signal: AbortSignal,
-  options?: SearchBeforeGenerationOptions,
-): Promise<SearchSource[]> {
-  const result = await searchBeforeGenerationDetailed(env, req, emit, signal, options);
-  return result.sources;
-}
-
 export async function searchBeforeGenerationDetailed(
   env: Env,
   req: WorkerAiRequest,
