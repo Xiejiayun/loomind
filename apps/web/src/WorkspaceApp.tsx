@@ -116,6 +116,8 @@ export function WorkspaceApp({ route, session, changeSession, theme, toggleTheme
   const [savingOrder, setSavingOrder] = useState(false);
   const [orderError, setOrderError] = useState("");
   const [pendingAiPrompt, setPendingAiPrompt] = useState<string | undefined>(undefined);
+  const [autoOpenAiMapId, setAutoOpenAiMapId] = useState<string | null>(null);
+  const [collapseAiNonce, setCollapseAiNonce] = useState(0);
   const [shareTarget, setShareTarget] = useState<ShareTarget | null>(null);
   const [mcpDialogOpen, setMcpDialogOpen] = useState(false);
   const [planDialogOpen, setPlanDialogOpen] = useState(false);
@@ -271,6 +273,21 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
     setActiveWorkspaceId(space && space.role !== "viewer" ? space.id : null);
   }, [browsedGroup]);
 
+  const prevMapIdRef = useRef<string | null>(mapId);
+  useEffect(() => {
+    if (prevMapIdRef.current && prevMapIdRef.current !== mapId && autoOpenAiMapId === prevMapIdRef.current) {
+      setAutoOpenAiMapId(null);
+    }
+    prevMapIdRef.current = mapId;
+  }, [mapId, autoOpenAiMapId]);
+
+  const handleSidebarOpenMap = useCallback((targetMapId: string) => {
+    setAutoOpenAiMapId(null);
+    if (targetMapId === mapId) {
+      setCollapseAiNonce((n) => n + 1);
+    }
+  }, [mapId]);
+
   async function createMap(document: MindmapDocument, workspaceId: string | null, aiPrompt?: string) {
     const id = await createLocalMap(owner, document, workspaceId);
     openCreatedMap(id, mapTitle(document), workspaceId, aiPrompt);
@@ -280,6 +297,7 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
     setMaps((current) => [{ id, title, updatedAt: new Date().toISOString(), workspaceId, access: "owner" }, ...current]);
     setActiveWorkspaceId(workspaceId);
     setPendingAiPrompt(aiPrompt);
+    setAutoOpenAiMapId(id);
     navigate(`/app/mindmaps/${id}`);
   }
 
@@ -441,7 +459,7 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
           <div className="lm-sidebar-section-title">
             <span>{t.workspace.libraryEyebrow}</span>
           </div>
-          <WorkspaceTree groups={groups.library} selectedId={selected?.id} mapId={mapId} pendingInviteCount={inboxInvites.length} onNavigate={() => setMobileOpen(false)}/>
+          <WorkspaceTree groups={groups.library} selectedId={selected?.id} mapId={mapId} pendingInviteCount={inboxInvites.length} onNavigate={() => setMobileOpen(false)} onOpenMap={handleSidebarOpenMap}/>
         </section>
 
         <section className="lm-sidebar-section" aria-label={t.workspace.selectSpaceAria}>
@@ -451,7 +469,7 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
               onClick={() => setWorkspaceDialogOpen(true)}><Plus size={12}/></button>
           </div>
           {groups.workspaces.length > 0 ? (
-            <WorkspaceTree groups={groups.workspaces} selectedId={selected?.id} mapId={mapId} onNavigate={() => setMobileOpen(false)}
+            <WorkspaceTree groups={groups.workspaces} selectedId={selected?.id} mapId={mapId} onNavigate={() => setMobileOpen(false)} onOpenMap={handleSidebarOpenMap}
               onReorder={workspaceOrder && !savingOrder ? reorderWorkspaces : undefined}
               onShare={(space) => setShareTarget({ type: "workspace", id: space.id, name: space.name })}/>
           ) : (
@@ -495,6 +513,8 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
               session={session}
               changeSession={changeSession}
               theme={theme}
+              initialLeftPanel={activeMap.id === autoOpenAiMapId ? undefined : "none"}
+              collapseAiNonce={collapseAiNonce}
               initialAiPrompt={pendingAiPrompt}
               initialFocusTopicId={new URLSearchParams(route.search).get("topic") ?? undefined}
               onConsumeAiPrompt={consumeAiPrompt}

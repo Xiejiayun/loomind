@@ -1,4 +1,5 @@
-export { MindmapEditor, type MindmapEditorProps } from "./MindmapEditor.js";
+export { MindmapEditor, type MindmapEditorProps, type LeftPanelMode } from "./MindmapEditor.js";
+export { resolveInitialLeftPanel, type ResolveInitialLeftPanelOptions } from "./chrome/left-panel.js";
 export {
   AiClientError,
   createHttpAiTransport,

@@ -8,12 +8,13 @@ import { isSharedWorkspace, PERSONAL, SHARED, spacePath, type WorkspaceGroup, ty
 
 const MAP_LIMIT = 10;
 
-export function WorkspaceTree({ groups, selectedId, mapId, pendingInviteCount = 0, onNavigate, onShare, onReorder }: {
+export function WorkspaceTree({ groups, selectedId, mapId, pendingInviteCount = 0, onNavigate, onOpenMap, onShare, onReorder }: {
   groups: WorkspaceGroup[];
   selectedId: string | undefined;
   mapId: string | null;
   pendingInviteCount?: number;
   onNavigate: () => void;
+  onOpenMap?: (mapId: string) => void;
   onShare?: (space: WorkspaceSummary) => void;
   onReorder?: (order: string[]) => Promise<boolean>;
 }) {
@@ -45,7 +46,7 @@ export function WorkspaceTree({ groups, selectedId, mapId, pendingInviteCount = 
       <WorkspaceDropList groups={groups} onMove={move}>
         {groups.map((group, index) => <WorkspaceBranch key={group.id} group={group} current={group.id === selectedId}
           open={!!expanded[group.id]} mapId={mapId} pendingInviteCount={group.id === SHARED ? pendingInviteCount : 0}
-          onNavigate={onNavigate} onShare={onShare}
+          onNavigate={onNavigate} onOpenMap={onOpenMap} onShare={onShare}
           onToggle={() => setExpanded((prev) => ({ ...prev, [group.id]: !prev[group.id] }))}
           onStep={onReorder && groups.length > 1 ? (offset) => {
             const target = groups[index + offset];
@@ -82,9 +83,9 @@ function WorkspaceDropList({ groups, onMove, children }: {
   </SortableContext>;
 }
 
-function WorkspaceBranch({ group, current, open, mapId, pendingInviteCount = 0, onToggle, onNavigate, onShare, onStep }: {
+function WorkspaceBranch({ group, current, open, mapId, pendingInviteCount = 0, onToggle, onNavigate, onOpenMap, onShare, onStep }: {
   group: WorkspaceGroup; current: boolean; open: boolean; mapId: string | null; pendingInviteCount?: number;
-  onToggle: () => void; onNavigate: () => void; onShare?: (space: WorkspaceSummary) => void; onStep?: (offset: number) => void;
+  onToggle: () => void; onNavigate: () => void; onOpenMap?: (mapId: string) => void; onShare?: (space: WorkspaceSummary) => void; onStep?: (offset: number) => void;
 }) {
   const { t } = useI18n();
   const { id, name, maps, workspace } = group;
@@ -144,7 +145,11 @@ function WorkspaceBranch({ group, current, open, mapId, pendingInviteCount = 0, 
         aria-label={`${t.workspace.shareSpace}: ${name}`} onClick={() => onShare(workspace)}><Share2 size={12}/></button>}
     </div>
     {open && <div className="lm-space-maps">
-      {visible.map((map) => <AppLink key={map.id} href={`/app/mindmaps/${map.id}`} title={map.title} onClick={onNavigate}
+      {visible.map((map) => <AppLink key={map.id} href={`/app/mindmaps/${map.id}`} title={map.title} onClick={(event) => {
+        onNavigate();
+        if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+        onOpenMap?.(map.id);
+      }}
         className={`lm-space-map-item ${map.id === mapId ? "is-active" : ""}`} aria-current={map.id === mapId ? "page" : undefined}>
         <GitBranch size={12} className="lm-space-map-icon" aria-hidden="true"/><span>{map.title}</span>
       </AppLink>)}

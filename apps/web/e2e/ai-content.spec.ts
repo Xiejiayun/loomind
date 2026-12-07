@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { documentFromTopic } from "../src/outline.js";
 import { useLocalFixtures } from "./fixtures.js";
 
 test.beforeEach(async ({ page }) => {
@@ -213,4 +214,49 @@ test("displays clickable search reference links directly in AI Chat after search
   await expect(officialLink.getByText("Official")).toBeVisible();
   await expect(chat.getByRole("link", { name: /D1 Community Guide/ })).toHaveAttribute("href", "https://example.org/d1-guide");
 });
+
+test("collapses AI Chat by default when entering a mind map from the left sidebar", async ({ page }) => {
+  const firstId = "11111111-1111-4111-8111-111111111111";
+  const secondId = "22222222-2222-4222-8222-222222222222";
+  const firstDoc = documentFromTopic("History Timeline");
+  const secondDoc = documentFromTopic("Org Chart");
+  await page.route("**/api/mindmaps", (route) => route.fulfill({
+    json: [
+      { id: firstId, title: "History Timeline", access: "owner", workspaceId: null, updatedAt: "2026-12-04T10:00:00Z" },
+      { id: secondId, title: "Org Chart", access: "owner", workspaceId: null, updatedAt: "2026-12-04T09:00:00Z" },
+    ],
+  }));
+  await page.route(`**/api/mindmaps/${firstId}`, (route) => route.fulfill({ json: { revision: 1, document: firstDoc } }));
+  await page.route(`**/api/mindmaps/${secondId}`, (route) => route.fulfill({ json: { revision: 1, document: secondDoc } }));
+
+  await page.goto("/app");
+  const sidebar = page.locator("#lm-workspace-sidebar");
+  const chat = page.getByRole("complementary", { name: "AI Chat Assistant" });
+  const chatToggle = page.getByRole("button", { name: "AI Chat", exact: true });
+
+  await sidebar.getByRole("link", { name: "History Timeline" }).click();
+  await expect(page).toHaveURL(`/app/mindmaps/${firstId}`);
+  await expect(page.getByRole("application")).toBeVisible();
+  await expect(chat).toBeHidden();
+  await expect(chatToggle).toHaveAttribute("aria-pressed", "false");
+
+  // User can still open AI Chat manually, and switching maps via the left sidebar collapses it again.
+  await chatToggle.click();
+  await expect(chat).toBeVisible();
+  await expect(chatToggle).toHaveAttribute("aria-pressed", "true");
+
+  await sidebar.getByRole("link", { name: "Org Chart" }).click();
+  await expect(page).toHaveURL(`/app/mindmaps/${secondId}`);
+  await expect(page.getByRole("application")).toBeVisible();
+  await expect(chat).toBeHidden();
+  await expect(chatToggle).toHaveAttribute("aria-pressed", "false");
+
+  // Clicking the active map in the left sidebar while AI Chat is open also collapses AI Chat.
+  await chatToggle.click();
+  await expect(chat).toBeVisible();
+  await sidebar.getByRole("link", { name: "Org Chart" }).click();
+  await expect(chat).toBeHidden();
+  await expect(chatToggle).toHaveAttribute("aria-pressed", "false");
+});
+
 
