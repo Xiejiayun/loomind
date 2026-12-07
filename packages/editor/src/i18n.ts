@@ -120,7 +120,7 @@ const zh = {
     proposalsHeading: (n: number) => `待审阅提案 (${n})`,
     multiContext: (title: string, count: number) => `${title} 等 ${count} 个节点`,
     pending: "正在等待结果…",
-    searchHint: "Pro 会先用 Tavily 优先检索官网与权威资料；未输入问题时，节点快捷操作只搜索该节点的标题。",
+    searchHint: "按需联网核验权威资料；个人规划、笔记提炼与画布修改直接生成。",
     referencesHeading: (count: number) => `参考来源 (${count})`,
     sourceTypeLabels: {
       official: "官网",
@@ -654,7 +654,7 @@ const en: typeof zh = {
     proposalsHeading: (n: number) => `Pending proposals (${n})`,
     multiContext: (title: string, count: number) => `${title} +${count - 1} more`,
     pending: "Waiting for results…",
-    searchHint: "Pro searches Tavily before answering, prioritizing official websites and docs. For shortcuts without a question, it searches only the topic title.",
+    searchHint: "Web search runs only when live facts or docs are needed; notes and plans generate directly.",
     referencesHeading: (count: number) => `References (${count})`,
     sourceTypeLabels: {
       official: "Official",

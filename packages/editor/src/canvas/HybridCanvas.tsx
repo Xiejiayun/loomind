@@ -222,13 +222,18 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
   const workspaceCanvas = palette.id === "workspace" && !!appearance && !theme.canvasColor;
 
   const computeFitCamera = useCallback(
-    (vw: number, vh: number) =>
-      computeFitCameraForBounds(layout.bounds, vw, vh, {
-        pad: 72,
+    (vw: number, vh: number) => {
+      // Reserve breathing room for the bottom floating CanvasDock so tall maps never clip beneath it.
+      const bottomDockInset = readOnly ? 24 : 76;
+      const usableH = Math.max(180, vh - bottomDockInset);
+      const fitted = computeFitCameraForBounds(layout.bounds, vw, usableH, {
+        pad: 88,
         minScale: 0.35,
         maxScale: workspaceCanvas ? 1 : 1.6,
-      }),
-    [layout.bounds, workspaceCanvas],
+      });
+      return fitted;
+    },
+    [layout.bounds, workspaceCanvas, readOnly],
   );
 
   // Measure viewport container & keep auto-fitted on resize if user hasn't manually panned/zoomed
@@ -277,14 +282,31 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
   const lastAutoFitAtRef = useRef(0);
   const autoFitTimerRef = useRef<number | undefined>(undefined);
   const prevNodeIdsRef = useRef<Set<string>>(new Set());
+  const wasFullStreamingRef = useRef(false);
 
   useEffect(() => {
     if (aiStreaming?.active && aiStreaming.mode === "full") {
       // Starting a full-map stream resets manual camera lock so the user immediately sees the map grow
       userMovedCameraRef.current = false;
       prevStreamBoundsRef.current = null;
+      wasFullStreamingRef.current = true;
+    } else if (!aiStreaming?.active && wasFullStreamingRef.current) {
+      // Final settle fit once streaming completes so last nodes & decorations fit cleanly above the dock
+      wasFullStreamingRef.current = false;
+      window.clearTimeout(autoFitTimerRef.current);
+      if (!userMovedCameraRef.current) {
+        const vw = viewportSize.width || containerRef.current?.clientWidth || 0;
+        const vh = viewportSize.height || containerRef.current?.clientHeight || 0;
+        if (vw > 0 && vh > 0) {
+          const next = computeFitCamera(vw, vh);
+          prevStreamBoundsRef.current = layout.bounds;
+          cameraRef.current = next;
+          applyTransformDom(next);
+          setCamera(next);
+        }
+      }
     }
-  }, [aiStreaming?.active, aiStreaming?.mode]);
+  }, [aiStreaming?.active, aiStreaming?.mode, viewportSize, containerRef, computeFitCamera, layout.bounds, applyTransformDom, setCamera]);
 
   useEffect(() => () => {
     window.clearTimeout(autoFitTimerRef.current);

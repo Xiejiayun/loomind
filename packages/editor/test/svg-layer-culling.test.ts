@@ -117,6 +117,7 @@ describe("SvgLayer rendering", () => {
     const html = renderToStaticMarkup(
       React.createElement(SvgLayer, {
         layout,
+        isDarkCanvas: true,
         selectedRelationshipId: "rel-end",
         selectedBoundaryId: null,
         onSelectRelationship: () => {},
@@ -124,6 +125,11 @@ describe("SvgLayer rendering", () => {
         onStartDragControl: () => {},
       }),
     );
+
+    // Dark canvas relationship labels must use dark translucent pills, never jarring #FFFFFF rectangles
+    const relLabelSlice = html.slice(html.indexOf('data-relationship-label="rel-end"'), html.indexOf('data-relationship-handles="rel-end"'));
+    expect(relLabelSlice).not.toContain('fill="#FFFFFF"');
+    expect(relLabelSlice).toContain('fill="rgba(15, 23, 42, 0.88)"');
 
     // Edge label rendered for topic `a`
     expect(html).toContain('data-edge-label="e:root-&gt;a"');

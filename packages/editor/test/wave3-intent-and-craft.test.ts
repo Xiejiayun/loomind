@@ -178,7 +178,7 @@ describe("Wave 3 AI intent helpers & widgets", () => {
     ).toBe(false);
   });
 
-  it("renders Tier A capsule, Tier B clarify card, Tier C outline draft card, and Pivot chips", () => {
+  it("renders compact collapsed Tier A capsule, Tier B clarify card, Tier C outline draft card, and Pivot chips", () => {
     const capsuleHtml = renderToStaticMarkup(
       React.createElement(IntentSpecCapsule, {
         spec: SAMPLE_SPEC,
@@ -187,8 +187,9 @@ describe("Wave 3 AI intent helpers & widgets", () => {
       }),
     );
     expect(capsuleHtml).toContain('data-intent-capsule="true"');
-    expect(capsuleHtml).toContain("Q3 (12 weeks)");
-    expect(capsuleHtml).toContain("30 days");
+    // Compact single-row default keeps chat calm (assumptions expand on demand via aria-expanded)
+    expect(capsuleHtml).toContain('aria-expanded="false"');
+    expect(capsuleHtml).not.toContain("30 days");
 
     const clarifyHtml = renderToStaticMarkup(
       React.createElement(ClarifyIntentCard, {

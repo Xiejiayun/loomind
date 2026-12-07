@@ -413,7 +413,7 @@ export function applyStreamingDecorations(
 
   if (Array.isArray(decorations.relationships)) {
     const seenPairs = new Set<string>();
-    for (const raw of decorations.relationships.slice(0, 20)) {
+    for (const raw of decorations.relationships.slice(0, 3)) {
       if (!raw?.fromPath || !raw.toPath) continue;
       const fromId = pathToTopicId.get(raw.fromPath.trim());
       const toId = pathToTopicId.get(raw.toPath.trim());
@@ -427,6 +427,12 @@ export function applyStreamingDecorations(
       }
       const relId = generateId("rel", deletedSet);
       deletedSet.add(relId);
+      const trimmedTitle = raw.title?.trim();
+      const conciseTitle = trimmedTitle
+        ? trimmedTitle.length > 24
+          ? `${trimmedTitle.slice(0, 22).trimEnd()}…`
+          : trimmedTitle
+        : undefined;
       adapter.applyCommand(
         {
           type: "relationship/upsert",
@@ -435,7 +441,7 @@ export function applyStreamingDecorations(
             id: relId,
             fromId,
             toId,
-            ...(raw.title?.trim() ? { title: raw.title.trim().slice(0, 80) } : {}),
+            ...(conciseTitle ? { title: conciseTitle } : {}),
             ...(raw.semanticKind ? { semanticKind: raw.semanticKind } : {}),
             ...(raw.arrow ? { arrow: raw.arrow } : {}),
           },

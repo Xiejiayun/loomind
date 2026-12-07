@@ -265,7 +265,7 @@ const ARCHETYPE_RULES: Array<{
 ];
 
 const MATRIX_HINT_RE = /swot|四象限|象限|2x2|2×2|矩阵|eisenhower|quadrant|matrix|波特五力|bcg/i;
-const TIMELINE_HINT_RE = /时间轴|路线图|里程碑|倒排|阶段|timeline|roadmap|milestone|phase|schedule|chronolog|演进史|发展史|history\s+of|30-60-90/i;
+const TIMELINE_HINT_RE = /时间轴|路线图|里程碑|倒排|阶段|timeline|roadmap|milestone|phase|schedule|chronolog|演进史|发展史|历史|朝代|沿革|history\s+of|30-60-90/i;
 const INDENTED_HINT_RE = /分级列表|indented|outline\s+view/i;
 const LOGIC_HINT_RE = /逻辑图|推导|因果链|决策树|流程|logic\s+chart|decision\s+tree|flowchart/i;
 
@@ -364,7 +364,9 @@ export function classifyInputKind(
 
     const avgLineLen = totalLineLen / lines.length;
     const structuredRatio = structuredCount / lines.length;
-    const hasHeadingOrBulletHierarchy = structuredCount >= 2 && (structuredRatio >= 0.5 || (structuredCount >= 1 && indentedCount >= 1));
+    const hasHeadingOrBulletHierarchy =
+      (structuredCount >= 2 && (structuredRatio >= 0.5 || (structuredCount >= 1 && indentedCount >= 1))) ||
+      (structuredCount >= 1 && indentedCount >= 1 && avgLineLen <= 55 && sentencePunctuationLines === 0);
     const looksLikePureIndentedOutline = indentedCount >= 2 && avgLineLen <= 55 && sentencePunctuationLines / lines.length < 0.35;
 
     // Exclude prompt-injection separator lines or long pasted prose from being misclassified as structured outlines
@@ -573,7 +575,7 @@ export function inferQuickIntentHints(
   // Refine structure based on strong structural cues in the instruction
   if (MATRIX_HINT_RE.test(classifyTarget) && bestArchetype === "decision_compare") {
     bestStructure = "matrix";
-  } else if (TIMELINE_HINT_RE.test(classifyTarget) && bestArchetype === "execution_plan") {
+  } else if (TIMELINE_HINT_RE.test(classifyTarget) && (bestArchetype === "execution_plan" || bestArchetype === "knowledge_study" || /历史|朝代|沿革|演进史|发展史|history\s+of/i.test(classifyTarget))) {
     bestStructure = "timeline";
   } else if (INDENTED_HINT_RE.test(classifyTarget)) {
     bestStructure = "indented";
@@ -602,6 +604,7 @@ export function inferQuickIntentHints(
   const charCount = compact.length;
   const lower = compact.toLowerCase();
 
+  const isClearTopicalSubject = /(?:历史|朝代|沿革|攻略|游记|简介|演进|发展史|传记|地理|文化|美食|景点|百科|history\s+of|guide\s+to|overview\s+of)/i.test(compact);
   let ambiguityScore = 0.22;
   const isShortAmbiguous =
     inputKind !== "source_doc" &&
@@ -610,6 +613,7 @@ export function inferQuickIntentHints(
     inputKind !== "map_edit" &&
     inputKind !== "url_reference" &&
     !effectiveHasSource &&
+    !isClearTopicalSubject &&
     (
       VAGUE_ONE_WORD_ZH.has(lower) ||
       VAGUE_ONE_WORD_EN.has(lower) ||
@@ -704,6 +708,9 @@ function defaultStructureForArchetype(
     return "matrix";
   }
   if (INDENTED_HINT_RE.test(text)) return "indented";
+  if (/历史|朝代|沿革|演进史|发展史|history\s+of/i.test(text) && (archetype === "knowledge_study" || archetype === "brainstorm_strategy")) {
+    return "timeline";
+  }
   switch (archetype) {
     case "execution_plan":
       return "timeline";

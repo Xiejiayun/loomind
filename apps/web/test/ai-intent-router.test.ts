@@ -64,6 +64,53 @@ describe("Worker Wave 2: Stage 1 Intent Router, Tier A/B/C routing, Tavily decou
     expect(captured.points[0].blobs).toEqual(expect.arrayContaining(["brainstorm_strategy", "B"]));
   });
 
+  it("generates directly (Tier A) for clear short topical subjects like '北京历史' instead of blocking on a blank canvas", async () => {
+    const routed = buildDeterministicIntentSpec({
+      tier: "pro",
+      intent: "generate_map",
+      prompt: "北京历史",
+      targetTopicId: "root",
+      locale: "zh",
+    });
+    expect(routed.routeTier).toBe("A");
+    expect(routed.spec.recommendedStructure).toBe("timeline");
+    expect(routed.clarifyingQuestions).toBeUndefined();
+
+    const routedTourism = buildDeterministicIntentSpec({
+      tier: "pro",
+      intent: "generate_map",
+      prompt: "苏州古城一日游攻略",
+      targetTopicId: "root",
+      locale: "zh",
+    });
+    expect(routedTourism.routeTier).toBe("A");
+
+    // Clarification answers work with both option IDs and human-readable display labels
+    const clarifiedById = buildDeterministicIntentSpec({
+      tier: "pro",
+      intent: "generate_map",
+      prompt: "增长",
+      targetTopicId: "root",
+      locale: "zh",
+      clarificationAnswers: { goal: "decision_compare", granularity: "deep_actionable" },
+    });
+    expect(clarifiedById.routeTier).toBe("A");
+    expect(clarifiedById.spec.goalArchetype).toBe("decision_compare");
+    expect(clarifiedById.spec.granularity).toBe("deep_actionable");
+
+    const clarifiedByLabel = buildDeterministicIntentSpec({
+      tier: "pro",
+      intent: "generate_map",
+      prompt: "增长",
+      targetTopicId: "root",
+      locale: "zh",
+      clarificationAnswers: { goal: "落地执行计划 / 路线图", granularity: "高管速览（精简 2–3 层）" },
+    });
+    expect(clarifiedByLabel.routeTier).toBe("A");
+    expect(clarifiedByLabel.spec.goalArchetype).toBe("execution_plan");
+    expect(clarifiedByLabel.spec.granularity).toBe("executive");
+  });
+
   it("routes long source documents (>1500 chars) to Tier C outline_draft without charging quota, then generates when approvedOutline is provided", async () => {
     const jobs: Promise<unknown>[] = [];
     const env = {

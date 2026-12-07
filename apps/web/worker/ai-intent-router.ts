@@ -249,7 +249,28 @@ function applyClarificationAnswers(
   answers: Record<string, string>,
 ): MindmapIntentSpec {
   const next: MindmapIntentSpec = structuredClone(spec);
-  const goalAns = answers.goal?.trim();
+  const rawGoal = answers.goal?.trim();
+  const goalAns = rawGoal
+    ? rawGoal === "decision_compare" ||
+      rawGoal === "execution_plan" ||
+      rawGoal === "root_cause" ||
+      rawGoal === "system_breakdown" ||
+      rawGoal === "knowledge_study" ||
+      rawGoal === "brainstorm_strategy" ||
+      rawGoal === "meeting_sop" ||
+      rawGoal === "org_hierarchy" ||
+      rawGoal === "source_synthesis"
+      ? rawGoal
+      : /路线图|执行计划|actionable\s+roadmap|plan/i.test(rawGoal)
+        ? "execution_plan"
+        : /对比|决策|compare|trade-?offs?/i.test(rawGoal)
+          ? "decision_compare"
+          : /根因|痛点|diagnose|root\s*cause/i.test(rawGoal)
+            ? "root_cause"
+            : /知识|框架|overview|knowledge/i.test(rawGoal)
+              ? "knowledge_study"
+              : rawGoal
+    : undefined;
   if (goalAns) {
     if (
       goalAns === "decision_compare" ||
@@ -285,7 +306,18 @@ function applyClarificationAnswers(
     }
   }
 
-  const granAns = answers.granularity?.trim();
+  const rawGran = answers.granularity?.trim();
+  const granAns = rawGran
+    ? rawGran === "executive" || rawGran === "standard" || rawGran === "deep_actionable"
+      ? rawGran
+      : /高管|速览|executive|concise/i.test(rawGran)
+        ? "executive"
+        : /深度|落地|deep|actionable/i.test(rawGran)
+          ? "deep_actionable"
+          : /标准|balanced|standard/i.test(rawGran)
+            ? "standard"
+            : undefined
+    : undefined;
   if (granAns === "executive" || granAns === "standard" || granAns === "deep_actionable") {
     next.granularity = granAns;
     if (granAns === "deep_actionable") {
@@ -482,8 +514,13 @@ export function buildDeterministicIntentSpec(req: WorkerAiRequest): IntentRouter
     };
   }
 
-  // Tier B: very short, high-ambiguity prompt with no clarifying hints
-  if (!hasExplicitConfirmation && spec.ambiguity.score >= 0.7) {
+  // Tier B: only pause for quick clarification on genuinely underspecified 1–2 word generic terms
+  // (e.g. "增长", "growth", "AI Agent"). Clear topical subjects like "北京历史", "唐朝历史", or
+  // "苏州一日游" must generate directly onto the canvas without blocking the user on a blank sheet.
+  const ULTRA_VAGUE_PROMPT_RE = /^(?:增长|出海|管理|架构|架构评审|性能|性能优化|安全|营销|产品|运营|团队|学习|创业|复盘|规划|战略|品牌|体验|效率|商业化|ai\s*应用|转型|创新|数据|研发|测试|部署|面试|晋升|职场|理财|growth|strategy|architecture|performance|security|marketing|product|operations|management|leadership|learning|startup|roadmap|scaling|branding|monetization|pricing|onboarding|ai|agent|agents|ai\s+agent|rust|cloud|testing|career)$/i;
+  const normalizedPrompt = req.prompt.trim().replace(/[?？!！。.，,]+$/g, "").trim();
+  const isUltraVagueTerm = ULTRA_VAGUE_PROMPT_RE.test(normalizedPrompt);
+  if (!hasExplicitConfirmation && spec.ambiguity.score >= 0.7 && isUltraVagueTerm) {
     const clarifyingQuestions = buildClarifyingQuestions(spec.topic, quick, locale);
     spec.ambiguity.clarifyingQuestions = clarifyingQuestions;
     spec.routeTier = "B";
@@ -614,7 +651,9 @@ export async function routeGenerateMapIntent(
       };
     }
 
-    if (!req.skipClarify && spec.ambiguity.score >= 0.7 && !req.userIntentHints?.goalArchetype) {
+    const normalizedPrompt = req.prompt.trim().replace(/[?？!！。.，,]+$/g, "").trim();
+    const isUltraVagueTerm = /^(?:增长|出海|管理|架构|架构评审|性能|性能优化|安全|营销|产品|运营|团队|学习|创业|复盘|规划|战略|品牌|体验|效率|商业化|ai\s*应用|转型|创新|数据|研发|测试|部署|面试|晋升|职场|理财|growth|strategy|architecture|performance|security|marketing|product|operations|management|leadership|learning|startup|roadmap|scaling|branding|monetization|pricing|onboarding|ai|agent|agents|ai\s+agent|rust|cloud|testing|career)$/i.test(normalizedPrompt);
+    if (!req.skipClarify && spec.ambiguity.score >= 0.7 && isUltraVagueTerm && !req.userIntentHints?.goalArchetype) {
       const quick = inferQuickIntentHints(req.prompt, { locale });
       const questions = buildClarifyingQuestions(spec.topic, quick, locale);
       spec.ambiguity.clarifyingQuestions = questions;
