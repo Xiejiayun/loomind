@@ -40,7 +40,7 @@ function parseResource(type: unknown, resourceId: unknown): { type: ShareType; r
 async function requireResourceOwner(db: D1Database, type: ShareType, resourceId: string, subject: string) {
   const query = type === "workspace"
     ? "SELECT name FROM workspaces WHERE id = ? AND owner = ?"
-    : "SELECT title AS name FROM mindmaps WHERE id = ? AND owner = ?";
+    : "SELECT title AS name FROM mindmaps WHERE id = ? AND owner = ? AND deleted_at IS NULL";
   const resource = await db.prepare(query).bind(resourceId, subject).first<{ name: string }>();
   if (!resource) throw new HttpError(404, "资源不存在或无权分享。");
   return resource;
@@ -63,7 +63,7 @@ async function activeInvitation(db: D1Database, token: string): Promise<Invitati
       i.expires_at AS expiresAt, COALESCE(w.name, m.title) AS name
     FROM share_invites i
     LEFT JOIN workspaces w ON i.type = 'workspace' AND w.id = i.resource_id AND w.owner = i.created_by
-    LEFT JOIN mindmaps m ON i.type = 'mindmap' AND m.id = i.resource_id AND m.owner = i.created_by
+    LEFT JOIN mindmaps m ON i.type = 'mindmap' AND m.id = i.resource_id AND m.owner = i.created_by AND m.deleted_at IS NULL
     WHERE i.token_hash = ? AND i.revoked_at IS NULL AND i.expires_at > ?
       AND ((i.type = 'workspace' AND w.id IS NOT NULL) OR (i.type = 'mindmap' AND m.id IS NOT NULL))
   `).bind(await tokenHash(token), Date.now()).first<Invitation>();
@@ -118,7 +118,7 @@ export async function handleShare(
       : "SELECT 1 FROM mindmap_members WHERE mindmap_id = ? AND lower(email) = ? LIMIT 1";
     const ownerCheckSql = type === "workspace"
       ? "SELECT 1 FROM workspaces WHERE id = ? AND owner = ?"
-      : "SELECT 1 FROM mindmaps WHERE id = ? AND owner = ?";
+      : "SELECT 1 FROM mindmaps WHERE id = ? AND owner = ? AND deleted_at IS NULL";
 
     const now = Date.now();
     const createdAt = new Date(now).toISOString();
@@ -359,7 +359,7 @@ export async function handleInvite(request: Request, env: Env, subject: string |
     ` : `
       INSERT INTO mindmap_members (mindmap_id, subject, role, email)
       SELECT i.resource_id, ?, i.role, ? FROM share_invites i
-      JOIN mindmaps m ON m.id = i.resource_id AND m.owner = i.created_by
+      JOIN mindmaps m ON m.id = i.resource_id AND m.owner = i.created_by AND m.deleted_at IS NULL
       WHERE i.id = ? AND i.token_hash = ? AND i.type = 'mindmap'
         AND i.revoked_at IS NULL AND i.expires_at > ?
       ON CONFLICT(mindmap_id, subject) DO UPDATE SET
@@ -390,7 +390,7 @@ export async function handleInboxInvite(
         i.created_at AS createdAt, i.expires_at AS expiresAt, COALESCE(w.name, m.title) AS name
       FROM direct_invites i
       LEFT JOIN workspaces w ON i.type = 'workspace' AND w.id = i.resource_id AND w.owner = i.inviter_subject
-      LEFT JOIN mindmaps m ON i.type = 'mindmap' AND m.id = i.resource_id AND m.owner = i.inviter_subject
+      LEFT JOIN mindmaps m ON i.type = 'mindmap' AND m.id = i.resource_id AND m.owner = i.inviter_subject AND m.deleted_at IS NULL
       WHERE i.invitee_email = ? AND i.status = 'pending' AND i.expires_at > ?
         AND ((i.type = 'workspace' AND w.id IS NOT NULL) OR (i.type = 'mindmap' AND m.id IS NOT NULL))
       ORDER BY i.created_at DESC, i.id
@@ -429,7 +429,7 @@ export async function handleInboxInvite(
     SELECT i.id, i.type, i.resource_id AS resourceId, i.role, i.inviter_subject AS inviterSubject
     FROM direct_invites i
     LEFT JOIN workspaces w ON i.type = 'workspace' AND w.id = i.resource_id AND w.owner = i.inviter_subject
-    LEFT JOIN mindmaps m ON i.type = 'mindmap' AND m.id = i.resource_id AND m.owner = i.inviter_subject
+    LEFT JOIN mindmaps m ON i.type = 'mindmap' AND m.id = i.resource_id AND m.owner = i.inviter_subject AND m.deleted_at IS NULL
     WHERE i.id = ? AND i.invitee_email = ? AND i.status = 'pending' AND i.expires_at > ?
       AND ((i.type = 'workspace' AND w.id IS NOT NULL) OR (i.type = 'mindmap' AND m.id IS NOT NULL))
   `).bind(inviteId, normalizedEmail, now).first<{
@@ -446,7 +446,7 @@ export async function handleInboxInvite(
       UPDATE direct_invites SET status = 'accepted', responded_at = ?
       WHERE id = ? AND invitee_email = ? AND status = 'pending' AND expires_at > ? AND (
         (type = 'workspace' AND EXISTS (SELECT 1 FROM workspaces WHERE id = resource_id AND owner = inviter_subject)) OR
-        (type = 'mindmap' AND EXISTS (SELECT 1 FROM mindmaps WHERE id = resource_id AND owner = inviter_subject))
+        (type = 'mindmap' AND EXISTS (SELECT 1 FROM mindmaps WHERE id = resource_id AND owner = inviter_subject AND deleted_at IS NULL))
       )
     `).bind(now, invite.id, normalizedEmail, now),
   ];
@@ -463,7 +463,7 @@ export async function handleInboxInvite(
     ` : `
       INSERT INTO mindmap_members (mindmap_id, subject, role, email)
       SELECT i.resource_id, ?, i.role, ? FROM direct_invites i
-      JOIN mindmaps m ON m.id = i.resource_id AND m.owner = i.inviter_subject
+      JOIN mindmaps m ON m.id = i.resource_id AND m.owner = i.inviter_subject AND m.deleted_at IS NULL
       WHERE i.id = ? AND i.invitee_email = ? AND i.status = 'accepted' AND i.responded_at = ?
       ON CONFLICT(mindmap_id, subject) DO UPDATE SET
         role = CASE WHEN mindmap_members.role = 'editor' OR excluded.role = 'editor' THEN 'editor' ELSE 'viewer' END,

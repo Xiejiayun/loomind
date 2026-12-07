@@ -1,5 +1,5 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { History, Link2, PanelLeft, Share2 } from "lucide-react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
+import { History, Link2, PanelLeft, Share2, Trash2 } from "lucide-react";
 import {
   hex8ToCss,
   LocalImmerSyncAdapter,
@@ -68,7 +68,7 @@ function errorText(reason: unknown, fallback: string) {
   return reason instanceof Error ? reason.message : fallback;
 }
 
-export function EditorWorkspace({ map, owner, session, changeSession, theme, initialLeftPanel, collapseAiNonce = 0, initialAiPrompt, initialFocusTopicId, onConsumeAiPrompt, onToggleSidebar, onRename, onRecoveredMap, onShare, listError }: {
+export function EditorWorkspace({ map, owner, session, changeSession, theme, initialLeftPanel, collapseAiNonce = 0, initialAiPrompt, initialFocusTopicId, onConsumeAiPrompt, onToggleSidebar, onRename, onRecoveredMap, onShare, onDelete, cleanupRef, listError }: {
   map: MindmapSummary;
   owner: string;
   session: Session;
@@ -83,6 +83,8 @@ export function EditorWorkspace({ map, owner, session, changeSession, theme, ini
   onRename: (id: string, title: string) => void;
   onRecoveredMap: (id: string, title: string) => void;
   onShare: () => void;
+  onDelete?: () => void;
+  cleanupRef?: MutableRefObject<(() => void) | null>;
   listError: string;
 }) {
   if (map.access === "viewer") {
@@ -103,11 +105,13 @@ export function EditorWorkspace({ map, owner, session, changeSession, theme, ini
     onRename={onRename}
     onRecoveredMap={onRecoveredMap}
     onShare={onShare}
+    onDelete={onDelete}
+    cleanupRef={cleanupRef}
     listError={listError}
   />;
 }
 
-function EditableEditor({ map, owner, session, changeSession, theme, initialLeftPanel, collapseAiNonce = 0, initialAiPrompt, initialFocusTopicId, onConsumeAiPrompt, onToggleSidebar, onRename, onRecoveredMap, onShare, listError }: {
+function EditableEditor({ map, owner, session, changeSession, theme, initialLeftPanel, collapseAiNonce = 0, initialAiPrompt, initialFocusTopicId, onConsumeAiPrompt, onToggleSidebar, onRename, onRecoveredMap, onShare, onDelete, cleanupRef, listError }: {
   map: MindmapSummary;
   owner: string;
   session: Session;
@@ -122,6 +126,8 @@ function EditableEditor({ map, owner, session, changeSession, theme, initialLeft
   onRename: (id: string, title: string) => void;
   onRecoveredMap: (id: string, title: string) => void;
   onShare: () => void;
+  onDelete?: () => void;
+  cleanupRef?: MutableRefObject<(() => void) | null>;
   listError: string;
 }) {
   const { t } = useI18n();
@@ -242,20 +248,25 @@ function EditableEditor({ map, owner, session, changeSession, theme, initialLeft
       map.workspaceId, map.access);
     liveRef.current = live;
     workspace.current = current;
+    const stopActive = () => {
+      live?.close();
+      liveRef.current = null;
+      current.close();
+      workspace.current = null;
+    };
+    if (cleanupRef) cleanupRef.current = stopActive;
     void current.start();
     const flush = () => void current.flush();
     const syncOnline = () => void current.sync();
     window.addEventListener("pagehide", flush);
     window.addEventListener("online", syncOnline);
     return () => {
-      live?.close();
-      liveRef.current = null;
-      current.close();
-      workspace.current = null;
+      if (cleanupRef && cleanupRef.current === stopActive) cleanupRef.current = null;
+      stopActive();
       window.removeEventListener("pagehide", flush);
       window.removeEventListener("online", syncOnline);
     };
-  }, [owner, map.id, map.workspaceId, map.access, displayName, loroReady, onRename, stateKey]);
+  }, [owner, map.id, map.workspaceId, map.access, displayName, loroReady, onRename, stateKey, cleanupRef]);
 
   const edit = useCallback((document: MindmapDocument) => {
     workspace.current?.edit(document);
@@ -353,6 +364,17 @@ function EditableEditor({ map, owner, session, changeSession, theme, initialLeft
         {map.access === "owner" && (
           <button type="button" className="lm-editor-nav-btn" onClick={onShare} title={t.editorWorkspace.shareBtn}>
             <Share2 size={13}/> <span className="max-xl:sr-only">{t.editorWorkspace.shareBtn}</span>
+          </button>
+        )}
+        {map.access === "owner" && onDelete && (
+          <button
+            type="button"
+            className="lm-editor-nav-btn lm-editor-nav-btn-danger"
+            onClick={onDelete}
+            title={t.editorWorkspace.deleteBtn}
+            aria-label={t.mapList.deleteAria(map.title)}
+          >
+            <Trash2 size={13}/> <span className="max-xl:sr-only">{t.editorWorkspace.deleteBtn}</span>
           </button>
         )}
         <AccountControl

@@ -52,7 +52,11 @@ export const saveWorkspaceOrder = (owner: string, order: string[]) => request<st
   method: "PUT", headers: { "Content-Type": "application/json", [OWNER_HEADER]: owner }, body: JSON.stringify(order),
 });
 export const createWorkspace = (name: string) => send<WorkspaceSummary>("/api/workspaces", { name });
-export const deleteWorkspace = (workspaceId: string) => request<{ deleted: boolean }>(`/api/workspaces/${encodeURIComponent(workspaceId)}`, { method: "DELETE" });
+export const deleteWorkspace = (workspaceId: string, options?: { trashOwnedMaps?: boolean }) =>
+  request<{ deleted: boolean; trashedOwnedMaps?: number }>(
+    `/api/workspaces/${encodeURIComponent(workspaceId)}${options?.trashOwnedMaps ? "?trashOwnedMaps=true" : ""}`,
+    { method: "DELETE" },
+  );
 export const leaveWorkspace = (workspaceId: string) => send<{ left: boolean }>(`/api/workspaces/${encodeURIComponent(workspaceId)}/leave`, {});
 export const moveMindmap = (workspaceId: string, mindmapId: string) => send<{ workspaceId: string | null }>(`/api/workspaces/${encodeURIComponent(workspaceId)}/mindmaps`, { mindmapId });
 export const createShare = (type: "workspace" | "mindmap", resourceId: string, role: "viewer" | "editor") =>
