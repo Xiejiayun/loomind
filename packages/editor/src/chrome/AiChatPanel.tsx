@@ -636,7 +636,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
     return null;
   })();
 
-  const handleSelectPivot = (suggestion: PivotSuggestion) => {
+  const handleSelectPivot = (suggestion: PivotSuggestion, sourceSpec?: MindmapIntentSpec) => {
     const action: NodeAiActionKind | "generate_map" =
       suggestion.action === "critique"
         ? "critique"
@@ -651,6 +651,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
     void executePrompt(suggestion.prompt, explicit, {
       displayText: suggestion.label,
       skipClarify: true,
+      ...(sourceSpec && action === "generate_map" ? { confirmedIntentSpec: sourceSpec } : {}),
       steer: {
         goalArchetype: suggestion.goalArchetype,
         structure: suggestion.structure,
@@ -1028,12 +1029,15 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
                         spec={msg.intentSpec}
                         isDark={isDark}
                         disabled={busy || readOnly}
+                        sourceLanguageHint={msg.requestPrompt || msg.content}
                         onPivotAssumption={
                           !readOnly
-                            ? (prompt) =>
+                            ? (prompt, steer, displayText) =>
                                 void executePrompt(prompt, "generate_map", {
                                   skipClarify: true,
                                   confirmedIntentSpec: msg.intentSpec,
+                                  ...(steer ? { steer } : {}),
+                                  ...(displayText ? { displayText } : {}),
                                 })
                             : undefined
                         }
@@ -1329,7 +1333,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
                       <PivotSuggestionsBar
                         suggestions={msg.pivotSuggestions!}
                         disabled={busy}
-                        onSelectPivot={handleSelectPivot}
+                        onSelectPivot={(suggestion) => handleSelectPivot(suggestion, msg.intentSpec)}
                         onDismiss={() => setPivotsDismissedForMsgId(msg.id)}
                       />
                     )}

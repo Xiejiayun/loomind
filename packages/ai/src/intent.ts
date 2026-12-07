@@ -292,6 +292,51 @@ const EXPLICIT_LANGUAGE_RE: Array<{ lang: string; pattern: RegExp }> = [
   { lang: "Korean", pattern: /(?:用韩语|韩语输出|in\s+korean)/i },
 ];
 
+const HIRAGANA_KATAKANA_RE = /[\u3040-\u30ff]/u;
+const HANGUL_RE = /[\uac00-\ud7af\u1100-\u11ff]/u;
+const CYRILLIC_RE = /[\u0400-\u04ff]/u;
+const LATIN_WORD_RE = /[A-Za-z]{2,}/g;
+
+export function extractExplicitLanguageConstraint(text: string): string | undefined {
+  const trimmed = text.trim();
+  if (!trimmed) return undefined;
+  for (const rule of EXPLICIT_LANGUAGE_RE) {
+    if (rule.pattern.test(trimmed)) return rule.lang;
+  }
+  return undefined;
+}
+
+/**
+ * Infers the primary natural language of a user's written prompt/topic so follow-up
+ * pivots (switching layout, scenario, or depth) keep the original query language
+ * even when the UI locale differs (e.g., English UI + Chinese query).
+ */
+export function inferPromptLanguage(text: string): string | undefined {
+  const trimmed = text.trim();
+  if (!trimmed) return undefined;
+  const explicit = extractExplicitLanguageConstraint(trimmed);
+  if (explicit) return explicit;
+  if (HIRAGANA_KATAKANA_RE.test(trimmed)) return "Japanese";
+  if (HANGUL_RE.test(trimmed)) return "Korean";
+  if (CJK_CHAR_RE.test(trimmed)) return "Chinese";
+  if (CYRILLIC_RE.test(trimmed)) return "Russian";
+  const latinWords = trimmed.match(LATIN_WORD_RE);
+  if (latinWords && latinWords.length >= 2) return "English";
+  return undefined;
+}
+
+export function resolveContentLocale(
+  spec?: { topic?: string; constraints?: Pick<IntentConstraints, "language"> } | null,
+  fallbackLocale: Locale = "zh",
+): Locale {
+  const lang = (spec?.constraints?.language ?? (spec?.topic ? inferPromptLanguage(spec.topic) : undefined))?.toLowerCase();
+  if (lang) {
+    if (lang.includes("chinese") || lang.includes("zh") || lang.includes("中文") || lang.includes("mandarin")) return "zh";
+    if (lang.includes("english") || lang.includes("en") || lang.includes("英")) return "en";
+  }
+  return fallbackLocale;
+}
+
 const VAGUE_ONE_WORD_ZH = new Set([
   "增长", "出海", "管理", "架构", "架构评审", "性能", "性能优化", "安全", "营销", "产品", "运营",
   "团队", "学习", "创业", "复盘", "规划", "战略", "品牌", "体验", "效率", "商业化", "ai 应用", "ai应用",
@@ -405,11 +450,9 @@ export function classifyInputKind(
 export function extractDeterministicConstraints(prompt: string): IntentConstraints {
   const constraints: IntentConstraints = {};
 
-  for (const rule of EXPLICIT_LANGUAGE_RE) {
-    if (rule.pattern.test(prompt)) {
-      constraints.language = rule.lang;
-      break;
-    }
+  const detectedLanguage = inferPromptLanguage(prompt);
+  if (detectedLanguage) {
+    constraints.language = detectedLanguage;
   }
 
   // Extract explicit branch count (e.g. "5个维度", "4 branches", "3 phases")
@@ -911,23 +954,37 @@ export function intentSpecToSheetProfile(spec: MindmapIntentSpec): SheetIntentPr
 /**
  * Generates contextual post-generation 1-click steering ("Pivot Chips") tailored
  * to the generated sheet's archetype, structure, and locale.
+ * Labels/descriptions follow the UI `locale`, while the prompt sent back to the LLM
+ * follows the map's content language (`spec.constraints.language` / `spec.topic`) so
+ * pivoting layout/angle never flips a Chinese map into English (or vice versa).
  */
 export function buildPivotSuggestions(
-  spec: Pick<MindmapIntentSpec, "topic" | "goalArchetype" | "recommendedStructure" | "granularity">,
+  spec: Pick<MindmapIntentSpec, "topic" | "goalArchetype" | "recommendedStructure" | "granularity"> & {
+    constraints?: MindmapIntentSpec["constraints"];
+  },
   locale: Locale = "zh",
 ): PivotSuggestion[] {
-  const isEn = locale === "en";
+  const isUiEn = locale === "en";
+  const contentLocale = resolveContentLocale(spec, locale);
+  const explicitLang = spec.constraints?.language;
+  const isPromptEn = contentLocale === "en";
+  const langSuffix =
+    explicitLang && !/^(?:chinese|english|zh|en)$/i.test(explicitLang)
+      ? isPromptEn
+        ? ` Keep all generated content in ${explicitLang}.`
+        : ` 请保持全部生成内容使用 ${explicitLang}。`
+      : "";
   const suggestions: PivotSuggestion[] = [];
 
   if (spec.goalArchetype !== "execution_plan") {
     suggestions.push({
       id: "pivot-execution",
-      label: isEn ? "Turn into Action Plan" : "转为可执行计划",
-      description: isEn ? "Restructure with milestones, owners & tasks" : "按阶段里程碑、任务项与负责人重构",
+      label: isUiEn ? "Turn into Action Plan" : "转为可执行计划",
+      description: isUiEn ? "Restructure with milestones, owners & tasks" : "按阶段里程碑、任务项与负责人重构",
       kind: "enrich_tasks",
-      prompt: isEn
+      prompt: (isPromptEn
         ? `Reframe "${spec.topic}" as an actionable execution plan with phased milestones, concrete tasks, owners, and key metrics.`
-        : `围绕「${spec.topic}」重构为可执行落地计划，包含分阶段里程碑、待办任务项、责任角色与验收指标。`,
+        : `围绕「${spec.topic}」重构为可执行落地计划，包含分阶段里程碑、待办任务项、责任角色与验收指标。`) + langSuffix,
       goalArchetype: "execution_plan",
       structure: "timeline",
       granularity: "deep_actionable",
@@ -936,12 +993,12 @@ export function buildPivotSuggestions(
   } else {
     suggestions.push({
       id: "pivot-risks",
-      label: isEn ? "Add Risk & Contingency Matrix" : "补齐风险与应对矩阵",
-      description: isEn ? "Map key blockers, impact & mitigations" : "补充关键阻塞风险、影响等级与降级预案",
+      label: isUiEn ? "Add Risk & Contingency Matrix" : "补齐风险与应对矩阵",
+      description: isUiEn ? "Map key blockers, impact & mitigations" : "补充关键阻塞风险、影响等级与降级预案",
       kind: "pivot_angle",
-      prompt: isEn
+      prompt: (isPromptEn
         ? `Reframe "${spec.topic}" around key execution risks, dependencies, impact/likelihood ratings, and mitigation plans.`
-        : `围绕「${spec.topic}」梳理关键执行风险、上下游依赖、影响评估与应急预案。`,
+        : `围绕「${spec.topic}」梳理关键执行风险、上下游依赖、影响评估与应急预案。`) + langSuffix,
       goalArchetype: "root_cause",
       structure: "matrix",
       granularity: "deep_actionable",
@@ -952,12 +1009,12 @@ export function buildPivotSuggestions(
   if (spec.recommendedStructure !== "treeTable" && spec.recommendedStructure !== "matrix") {
     suggestions.push({
       id: "pivot-compare",
-      label: isEn ? "Compare Options in Table" : "切为多维对比树表",
-      description: isEn ? "Compare trade-offs with structured criteria" : "用结构化属性列横向对比方案优劣",
+      label: isUiEn ? "Compare Options in Table" : "切为多维对比树表",
+      description: isUiEn ? "Compare trade-offs with structured criteria" : "用结构化属性列横向对比方案优劣",
       kind: "switch_structure",
-      prompt: isEn
+      prompt: (isPromptEn
         ? `Restructure "${spec.topic}" as a multi-criteria decision comparison table with structured properties (cost, effort, impact, risk).`
-        : `将「${spec.topic}」重塑为多方案多维度对比树表，补齐成本、收益、风险与推荐度属性列。`,
+        : `将「${spec.topic}」重塑为多方案多维度对比树表，补齐成本、收益、风险与推荐度属性列。`) + langSuffix,
       goalArchetype: "decision_compare",
       structure: "treeTable",
       granularity: spec.granularity,
@@ -966,12 +1023,12 @@ export function buildPivotSuggestions(
   } else {
     suggestions.push({
       id: "pivot-mindmap",
-      label: isEn ? "Switch to Mind Map View" : "切为发散思维导图",
-      description: isEn ? "Reorganize visually around core themes" : "按核心主题发散展开，便于全局浏览",
+      label: isUiEn ? "Switch to Mind Map View" : "切为发散思维导图",
+      description: isUiEn ? "Reorganize visually around core themes" : "按核心主题发散展开，便于全局浏览",
       kind: "switch_structure",
-      prompt: isEn
+      prompt: (isPromptEn
         ? `Reorganize "${spec.topic}" as a balanced bilateral mind map highlighting core themes and connections.`
-        : `将「${spec.topic}」重排为左右平衡思维导图，突出核心脉络与分支关联。`,
+        : `将「${spec.topic}」重排为左右平衡思维导图，突出核心脉络与分支关联。`) + langSuffix,
       goalArchetype: "brainstorm_strategy",
       structure: "mindmap",
       granularity: spec.granularity,
@@ -982,12 +1039,12 @@ export function buildPivotSuggestions(
   if (spec.granularity !== "deep_actionable") {
     suggestions.push({
       id: "pivot-deeper",
-      label: isEn ? "Go Deeper (+Notes & Metrics)" : "展开更深一层（含备注与指标）",
-      description: isEn ? "Add concrete details, metrics & markdown notes" : "补充可落地的细节、量化指标与长备注",
+      label: isUiEn ? "Go Deeper (+Notes & Metrics)" : "展开更深一层（含备注与指标）",
+      description: isUiEn ? "Add concrete details, metrics & markdown notes" : "补充可落地的细节、量化指标与长备注",
       kind: "adjust_granularity",
-      prompt: isEn
+      prompt: (isPromptEn
         ? `Deepen "${spec.topic}" to deep actionable granularity with concrete sub-steps, quantitative metrics, and detailed Markdown notes on key nodes.`
-        : `将「${spec.topic}」深化至落地级颗粒度，为关键分支补充可执行细节、量化指标与结构化备注。`,
+        : `将「${spec.topic}」深化至落地级颗粒度，为关键分支补充可执行细节、量化指标与结构化备注。`) + langSuffix,
       goalArchetype: spec.goalArchetype,
       structure: spec.recommendedStructure,
       granularity: "deep_actionable",
@@ -996,12 +1053,12 @@ export function buildPivotSuggestions(
   } else {
     suggestions.push({
       id: "pivot-executive",
-      label: isEn ? "Condense to Executive Brief" : "精简为高管一页纸",
-      description: isEn ? "Distill to 2–3 crisp levels for presentation" : "收拢至 2–3 层核心结论，适合汇报演示",
+      label: isUiEn ? "Condense to Executive Brief" : "精简为高管一页纸",
+      description: isUiEn ? "Distill to 2–3 crisp levels for presentation" : "收拢至 2–3 层核心结论，适合汇报演示",
       kind: "adjust_granularity",
-      prompt: isEn
+      prompt: (isPromptEn
         ? `Condense "${spec.topic}" into an executive-level brief (2–3 crisp levels, clear headline takeaways, concise titles).`
-        : `将「${spec.topic}」精简为高管汇报级一页纸导图（2–3 层核心结论，标题凝练直击要点）。`,
+        : `将「${spec.topic}」精简为高管汇报级一页纸导图（2–3 层核心结论，标题凝练直击要点）。`) + langSuffix,
       goalArchetype: spec.goalArchetype,
       structure: spec.recommendedStructure,
       granularity: "executive",
@@ -1011,12 +1068,12 @@ export function buildPivotSuggestions(
 
   suggestions.push({
     id: "pivot-red-team",
-    label: isEn ? "Red Team Critique" : "Red Team 反向质检",
-    description: isEn ? "Audit assumptions, blind spots & evidence gaps" : "排查隐含假设、反方视角与证据缺口",
+    label: isUiEn ? "Red Team Critique" : "Red Team 反向质检",
+    description: isUiEn ? "Audit assumptions, blind spots & evidence gaps" : "排查隐含假设、反方视角与证据缺口",
     kind: "red_team",
-    prompt: isEn
+    prompt: (isPromptEn
       ? `Run a Red Team critique on "${spec.topic}" to uncover unsupported claims, blind spots, and key risks.`
-      : `对「${spec.topic}」进行 Red Team 反向质检，指出证据缺口、隐含假设与盲点风险。`,
+      : `对「${spec.topic}」进行 Red Team 反向质检，指出证据缺口、隐含假设与盲点风险。`) + langSuffix,
     action: "critique",
   });
 

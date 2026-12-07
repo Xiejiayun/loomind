@@ -2,6 +2,7 @@ import { AI_CONTENT_POLICY, summarizePromptTopic } from "@mindmap/core/ai-conten
 export { summarizePromptTopic } from "@mindmap/core/ai-content-policy";
 import {
   buildPivotSuggestions,
+  resolveContentLocale,
   type IntentGoalArchetype,
   type MindmapIntentSpec,
   type OutlineDraft,
@@ -220,10 +221,18 @@ export function buildSystemPrompt(req: GroundedAiRequest | WorkerAiRequest): str
         : intentSpec?.granularity === "deep_actionable"
           ? "GRANULARITY: Deep actionable — expand concrete sub-steps, attach `task`, `properties`, `markers`, and Markdown `note` on key nodes."
           : undefined;
+    const languageGuidance = intentSpec?.constraints?.language
+      ? `OUTPUT LANGUAGE: Write ALL user-facing text (plan, title, root and child titles, subtitles, notes, callouts, labels, and summary) in ${intentSpec.constraints.language}, unless the current user request explicitly asks to translate or switch languages. Keep JSON keys and enum values in English.`
+      : undefined;
+    const structureGuidance = req.steer?.structure
+      ? `REQUESTED STRUCTURE: Set recommendedStructure to "${req.steer.structure}" and organize the map specifically for that layout.`
+      : undefined;
 
     return [
       "You are Loomind AI, an expert mind-mapping architect.",
       AI_CONTENT_POLICY,
+      ...(languageGuidance ? [languageGuidance] : []),
+      ...(structureGuidance ? [structureGuidance] : []),
       ...(frameworkGuidance ? [frameworkGuidance] : []),
       ...(granularityGuidance ? [granularityGuidance] : []),
       "Output ONLY a single valid JSON object (no markdown fences, no commentary) with keys in this exact order so the plan streams first:",
@@ -787,8 +796,10 @@ export async function runMockAiStream(
   emit: StreamEmit,
   signal: AbortSignal,
 ): Promise<void> {
-  const isEn = req.locale === "en";
+  const uiLocale = req.locale === "en" ? "en" : "zh";
   const spec = req.intentSpec;
+  const contentLocale = resolveContentLocale(spec, uiLocale);
+  const isEn = contentLocale === "en";
   const topic = spec?.topic || summarizePromptTopic(req.prompt, isEn ? "Structured Mind Map" : "结构化思维导图");
 
   emit("status", { stage: "streaming" });
@@ -924,7 +935,7 @@ export async function runMockAiStream(
     }
 
     if (spec) {
-      emit("pivot_suggestions", { suggestions: buildPivotSuggestions(spec, isEn ? "en" : "zh") });
+      emit("pivot_suggestions", { suggestions: buildPivotSuggestions(spec, uiLocale) });
     }
 
     const summary = isEn

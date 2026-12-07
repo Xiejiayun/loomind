@@ -1,12 +1,17 @@
 import {
   extractSourcePassages,
+  inferPromptLanguage,
+  resolveContentLocale,
   type AiProposalItem,
   type AiSourcePassageInput,
+  type AiSteerInput,
+  type IntentGoalArchetype,
+  type IntentGranularity,
   type MindmapIntentSpec,
   type OutlineDraft,
   type OutlineDraftBranch,
 } from "@loomind/ai";
-import type { MindmapTopic } from "@loomind/core";
+import type { MindmapStructure, MindmapTopic } from "@loomind/core";
 import type { AiChatMessage } from "../ai-runtime.js";
 
 /**
@@ -162,18 +167,113 @@ export function countTopicSubtree(root: MindmapTopic): number {
   return count;
 }
 
+const VALID_ASSUMPTION_STRUCTURES = new Set<MindmapStructure>([
+  "mindmap",
+  "logic",
+  "org",
+  "brace",
+  "indented",
+  "timeline",
+  "fishbone",
+  "treeTable",
+  "matrix",
+]);
+
+function mapAlternativeToArchetype(alternative: string): IntentGoalArchetype | undefined {
+  const raw = alternative.trim();
+  if (
+    raw === "decision_compare" ||
+    raw === "execution_plan" ||
+    raw === "root_cause" ||
+    raw === "system_breakdown" ||
+    raw === "knowledge_study" ||
+    raw === "brainstorm_strategy" ||
+    raw === "meeting_sop" ||
+    raw === "org_hierarchy" ||
+    raw === "source_synthesis"
+  ) {
+    return raw;
+  }
+  if (/路线图|执行计划|actionable\s+roadmap|execution\s+roadmap|plan/i.test(raw)) return "execution_plan";
+  if (/对比|决策|compare|comparison|trade-?offs?/i.test(raw)) return "decision_compare";
+  if (/根因|痛点|复盘|diagnose|root[- ]?cause/i.test(raw)) return "root_cause";
+  if (/知识|框架|学习|knowledge|overview|study/i.test(raw)) return "knowledge_study";
+  if (/架构|系统|system|architecture/i.test(raw)) return "system_breakdown";
+  if (/头脑风暴|发散|策略|brainstorm|strategy|ideation/i.test(raw)) return "brainstorm_strategy";
+  if (/会议|sop|meeting|procedure/i.test(raw)) return "meeting_sop";
+  if (/组织|分工|org|organization/i.test(raw)) return "org_hierarchy";
+  if (/原文|资料|source\s+synthesis/i.test(raw)) return "source_synthesis";
+  return undefined;
+}
+
+function mapAlternativeToGranularity(alternative: string): IntentGranularity | undefined {
+  const raw = alternative.trim();
+  if (raw === "executive" || raw === "standard" || raw === "deep_actionable") return raw;
+  if (/高管|速览|executive|brief|concise/i.test(raw)) return "executive";
+  if (/深度|落地|可执行|deep|actionable/i.test(raw)) return "deep_actionable";
+  if (/标准|balanced|standard/i.test(raw)) return "standard";
+  return undefined;
+}
+
+/**
+ * Translates a clicked Tier A assumption alternative into structured `AiSteerInput`
+ * so the backend updates `confirmedIntentSpec` (structure, archetype, granularity)
+ * rather than leaving the old assumption in place.
+ */
+export function buildAssumptionPivotSteer(
+  assumptionKey: string,
+  alternative: string,
+): AiSteerInput | undefined {
+  const clean = alternative.trim();
+  if (!clean) return undefined;
+  if (assumptionKey === "structure" && VALID_ASSUMPTION_STRUCTURES.has(clean as MindmapStructure)) {
+    return { structure: clean as MindmapStructure, action: "generate_map" };
+  }
+  if (assumptionKey === "goalArchetype") {
+    const goalArchetype = mapAlternativeToArchetype(clean);
+    if (goalArchetype) return { goalArchetype, action: "generate_map" };
+  }
+  if (assumptionKey === "granularity") {
+    const granularity = mapAlternativeToGranularity(clean);
+    if (granularity) return { granularity, action: "generate_map" };
+  }
+  return undefined;
+}
+
 /**
  * Builds a concise follow-up prompt when the user clicks an alternative on a visible
- * Tier A assumption capsule.
+ * Tier A assumption capsule. Always follows the map's content language (derived from
+ * `spec.constraints.language`, `spec.topic`, or `fallbackText`) rather than UI `locale`
+ * so switching layout/scenario/depth in an English UI never flips a Chinese map into English.
  */
 export function buildAssumptionPivotPrompt(
   spec: MindmapIntentSpec,
   assumptionLabel: string,
   alternative: string,
   locale: "zh" | "en",
+  fallbackText?: string,
 ): string {
-  if (locale === "en") {
-    return `Refine "${spec.topic}" using ${assumptionLabel}: ${alternative}. Keep the core topic focused and restructure accordingly.`;
+  const inferredFallbackLang = fallbackText ? inferPromptLanguage(fallbackText) : undefined;
+  const effectiveLang =
+    spec.constraints?.language ??
+    inferPromptLanguage(spec.topic) ??
+    inferredFallbackLang;
+  const contentLocale = resolveContentLocale(
+    {
+      topic: spec.topic,
+      constraints: effectiveLang ? { ...spec.constraints, language: effectiveLang } : spec.constraints,
+    },
+    locale,
+  );
+  const langInstruction =
+    effectiveLang && !/^(?:chinese|english|zh|en)$/i.test(effectiveLang)
+      ? contentLocale === "en"
+        ? ` Keep all generated content in ${effectiveLang}.`
+        : ` 请保持全部生成内容使用 ${effectiveLang}。`
+      : "";
+
+  if (contentLocale === "en") {
+    return `Refine "${spec.topic}" using ${assumptionLabel}: ${alternative}. Keep the core topic focused and restructure accordingly.${langInstruction}`;
   }
-  return `围绕「${spec.topic}」，将「${assumptionLabel}」调整为「${alternative}」并据此重构导图。`;
+  return `围绕「${spec.topic}」，将「${assumptionLabel}」调整为「${alternative}」并据此重构导图。${langInstruction}`;
 }

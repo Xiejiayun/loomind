@@ -1,6 +1,8 @@
 import {
   buildPivotSuggestions,
+  extractExplicitLanguageConstraint,
   extractSourcePassages,
+  inferPromptLanguage,
   inferQuickIntentHints,
   MindmapIntentSpecSchema,
   OutlineDraftSchema,
@@ -340,9 +342,46 @@ function applyClarificationAnswers(
   return next;
 }
 
+function buildAssumptionsForSpec(
+  goalArchetype: IntentGoalArchetype,
+  recommendedStructure: MindmapStructure,
+  granularity: IntentGranularity,
+  isEn: boolean,
+) {
+  const archetypeLabel = isEn ? ARCHETYPE_LABELS_EN[goalArchetype] : ARCHETYPE_LABELS_ZH[goalArchetype];
+  const granLabel = isEn ? GRANULARITY_LABELS_EN[granularity] : GRANULARITY_LABELS_ZH[granularity];
+  return [
+    {
+      key: "goalArchetype",
+      label: isEn ? "Scenario" : "场景框架",
+      value: archetypeLabel,
+      alternatives: isEn
+        ? ["Execution roadmap", "Decision comparison", "Knowledge overview", "Root-cause analysis"]
+        : ["落地执行计划", "决策对比", "知识体系梳理", "根因复盘"],
+    },
+    {
+      key: "structure",
+      label: isEn ? "Layout" : "导图结构",
+      value: recommendedStructure,
+      alternatives: ["mindmap", "logic", "timeline", "treeTable", "matrix", "fishbone", "brace"]
+        .filter((s) => s !== recommendedStructure)
+        .slice(0, 4),
+    },
+    {
+      key: "granularity",
+      label: isEn ? "Depth" : "颗粒度",
+      value: granLabel,
+      alternatives: isEn
+        ? ["Executive brief", "Standard", "Deep actionable"]
+        : ["高管速览", "标准结构", "深度可执行"],
+    },
+  ];
+}
+
 function applySteerOverrides(
   spec: MindmapIntentSpec,
   steer: WorkerAiRequest["steer"],
+  isEn: boolean,
 ): MindmapIntentSpec {
   if (!steer) return spec;
   const next: MindmapIntentSpec = structuredClone(spec);
@@ -356,9 +395,37 @@ function applySteerOverrides(
   if (steer.granularity) {
     next.granularity = steer.granularity;
   }
+  const archetypeLabel = isEn ? ARCHETYPE_LABELS_EN[next.goalArchetype] : ARCHETYPE_LABELS_ZH[next.goalArchetype];
+  next.goalSummary = isEn
+    ? `${archetypeLabel} for "${next.topic}"`
+    : `围绕「${next.topic}」构建${archetypeLabel}`;
+  next.ambiguity.assumptions = buildAssumptionsForSpec(
+    next.goalArchetype,
+    next.recommendedStructure,
+    next.granularity,
+    isEn,
+  );
   next.ambiguity.score = Math.min(next.ambiguity.score, 0.15);
   next.routeTier = "A";
   return next;
+}
+
+function extractOutlineLanguageHint(outline: unknown): string | undefined {
+  if (!outline || typeof outline !== "object" || Array.isArray(outline)) return undefined;
+  const titles: string[] = [];
+  const queue: unknown[] = [outline];
+  while (queue.length > 0 && titles.length < 12) {
+    const cur = queue.shift();
+    if (!cur || typeof cur !== "object" || Array.isArray(cur)) continue;
+    const obj = cur as Record<string, unknown>;
+    if (typeof obj.title === "string" && obj.title.trim()) {
+      titles.push(obj.title.trim());
+    }
+    if (Array.isArray(obj.children)) {
+      for (const child of obj.children) queue.push(child);
+    }
+  }
+  return inferPromptLanguage(titles.join(" "));
 }
 
 /**
@@ -377,11 +444,24 @@ export function buildDeterministicIntentSpec(req: WorkerAiRequest): IntentRouter
     const parsed = MindmapIntentSpecSchema.safeParse(req.confirmedIntentSpec);
     if (parsed.success) {
       let spec = parsed.data;
+      const explicitPromptLang = extractExplicitLanguageConstraint(req.prompt);
+      if (explicitPromptLang) {
+        spec.constraints = { ...spec.constraints, language: explicitPromptLang };
+      } else if (!spec.constraints.language) {
+        const preservedLang =
+          req.userIntentHints?.language ??
+          inferPromptLanguage(spec.topic) ??
+          extractOutlineLanguageHint(req.context?.outline) ??
+          inferPromptLanguage(req.prompt);
+        if (preservedLang) {
+          spec.constraints = { ...spec.constraints, language: preservedLang };
+        }
+      }
       if (req.clarificationAnswers && Object.keys(req.clarificationAnswers).length > 0) {
         spec = applyClarificationAnswers(spec, req.clarificationAnswers);
       }
       if (req.steer) {
-        spec = applySteerOverrides(spec, req.steer);
+        spec = applySteerOverrides(spec, req.steer, isEn);
       }
       spec.routeTier = "A";
       return { spec, routeTier: "A", routerUsedModel: false };
@@ -407,34 +487,12 @@ export function buildDeterministicIntentSpec(req: WorkerAiRequest): IntentRouter
           : "analytical");
 
   const archetypeLabel = isEn ? ARCHETYPE_LABELS_EN[quick.goalArchetype] : ARCHETYPE_LABELS_ZH[quick.goalArchetype];
-  const granLabel = isEn ? GRANULARITY_LABELS_EN[quick.granularity] : GRANULARITY_LABELS_ZH[quick.granularity];
-
-  const assumptions = [
-    {
-      key: "goalArchetype",
-      label: isEn ? "Scenario" : "场景框架",
-      value: archetypeLabel,
-      alternatives: isEn
-        ? ["Execution roadmap", "Decision comparison", "Knowledge overview", "Root-cause analysis"]
-        : ["落地执行计划", "决策对比", "知识体系梳理", "根因复盘"],
-    },
-    {
-      key: "structure",
-      label: isEn ? "Layout" : "导图结构",
-      value: quick.recommendedStructure,
-      alternatives: ["mindmap", "logic", "timeline", "treeTable", "matrix", "fishbone", "brace"].filter(
-        (s) => s !== quick.recommendedStructure,
-      ).slice(0, 4),
-    },
-    {
-      key: "granularity",
-      label: isEn ? "Depth" : "颗粒度",
-      value: granLabel,
-      alternatives: isEn
-        ? ["Executive brief", "Standard", "Deep actionable"]
-        : ["高管速览", "标准结构", "深度可执行"],
-    },
-  ];
+  const assumptions = buildAssumptionsForSpec(
+    quick.goalArchetype,
+    quick.recommendedStructure,
+    quick.granularity,
+    isEn,
+  );
 
   const searchQuery =
     quick.groundingPolicy === "web_verify"
@@ -476,7 +534,7 @@ export function buildDeterministicIntentSpec(req: WorkerAiRequest): IntentRouter
     spec = applyClarificationAnswers(spec, req.clarificationAnswers);
   }
   if (req.steer) {
-    spec = applySteerOverrides(spec, req.steer);
+    spec = applySteerOverrides(spec, req.steer, isEn);
   }
   if (req.approvedOutline) {
     const parsedOutline = OutlineDraftSchema.safeParse(req.approvedOutline);
