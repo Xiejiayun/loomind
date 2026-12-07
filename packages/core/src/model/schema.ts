@@ -109,6 +109,50 @@ export const MindmapCalloutSchema = z.object({
 
 export const TopicOriginSchema = z.enum(["source", "ai", "human"]);
 
+export const MindmapTaskStatusSchema = z.enum(["todo", "in_progress", "done", "blocked"]);
+
+export const MindmapTaskSchema = z.object({
+  status: MindmapTaskStatusSchema,
+  priority: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4)]).optional(),
+  owner: z.string().max(80).optional(),
+  startDate: z.string().max(32).optional(),
+  dueDate: z.string().max(32).optional(),
+  progress: z.number().min(0).max(100).optional(),
+});
+
+export const TopicPropertyKindSchema = z.enum(["text", "number", "score", "tag", "date"]);
+
+export const TopicPropertySchema = z.object({
+  key: z.string().min(1).max(40),
+  value: z.string().max(120),
+  kind: TopicPropertyKindSchema.optional(),
+});
+
+export const RelationshipSemanticKindSchema = z.enum([
+  "depends",
+  "blocks",
+  "supports",
+  "contradicts",
+  "relates",
+]);
+
+export const RelationshipArrowSchema = z.enum(["end", "both", "none"]);
+
+export const SheetIntentGranularitySchema = z.enum(["executive", "standard", "deep_actionable"]);
+export const SheetIntentToneSchema = z.enum(["analytical", "actionable", "pedagogical", "creative"]);
+
+export const SheetIntentProfileSchema = z.object({
+  goal: z.string().min(1).max(500),
+  scenario: z.string().max(80).optional(),
+  audience: z.string().max(160).optional(),
+  tone: SheetIntentToneSchema.optional(),
+  granularity: SheetIntentGranularitySchema.optional(),
+  constraints: z.array(z.string().max(200)).max(24).optional(),
+  criteria: z.array(z.string().max(200)).max(24).optional(),
+  sourceSummary: z.string().max(1000).optional(),
+  updatedAt: z.string().max(64).optional(),
+});
+
 export const TopicCitationSchema = z.object({
   id: z.string().min(1).max(80),
   sourceName: z.string().min(1).max(200),
@@ -146,7 +190,9 @@ export const MindmapTopicSchema: z.ZodType<MindmapTopic> = z.lazy(() =>
     markers: z.array(z.string()).optional(),
     stickerId: z.string().optional(),
     labels: z.array(z.string().max(24)).max(6).optional(),
-    task: z.object({ status: z.enum(["todo", "done"]) }).optional(),
+    task: MindmapTaskSchema.optional(),
+    properties: z.array(TopicPropertySchema).max(8).optional(),
+    edgeLabel: z.string().max(60).optional(),
     callout: MindmapCalloutSchema.optional(),
     note: z.object({ format: z.literal("markdown"), text: z.string() }).optional(),
     href: z
@@ -232,6 +278,8 @@ export const MindmapRelationshipSchema = z.object({
   fromId: IdSchema,
   toId: IdSchema,
   title: z.string().optional(),
+  semanticKind: RelationshipSemanticKindSchema.optional(),
+  arrow: RelationshipArrowSchema.optional(),
   control1Offset: z.object({ dx: z.number(), dy: z.number() }).optional(),
   control2Offset: z.object({ dx: z.number(), dy: z.number() }).optional(),
   style: z
@@ -277,6 +325,7 @@ export const MindmapSheetSchema = z.object({
   spacing: z.enum(["compact", "balanced", "spacious"]),
   branchOrder: z.literal("clockwise").optional(),
   theme: MindmapThemeConfigSchema.partial().optional(),
+  intent: SheetIntentProfileSchema.optional(),
   pitchPlan: PitchStorylineSchema.optional(),
   rootTopic: MindmapTopicSchema,
   floatingTopics: z.array(MindmapTopicSchema),

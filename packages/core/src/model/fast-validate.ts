@@ -6,15 +6,23 @@ import type {
   MindmapRelationship,
   MindmapSheet,
   MindmapSummary,
+  MindmapTask,
   MindmapThemeConfig,
   MindmapTopic,
   PitchStoryline,
   PitchStorySlideConfig,
+  RelationshipArrow,
+  RelationshipSemanticKind,
   RichTextDoc,
   RichTextMark,
   RichTextNode,
   RichTextParagraph,
+  SheetIntentGranularity,
+  SheetIntentProfile,
+  SheetIntentTone,
   TopicCitation,
+  TopicProperty,
+  TopicPropertyKind,
   TopicProvenance,
   TopicStyleOverride,
 } from "./document.js";
@@ -78,6 +86,12 @@ const BRACE_TYPES = new Set(["curly", "bracket", "angled", "round"]);
 const SHEET_DIRECTIONS = new Set(["bilateral", "leftRight", "rightLeft", "topDown", "bottomUp"]);
 const SHEET_SPACINGS = new Set(["compact", "balanced", "spacious"]);
 const ASSET_MIMES = new Set(["image/png", "image/jpeg", "image/webp", "image/svg+xml"]);
+const TASK_STATUSES = new Set(["todo", "in_progress", "done", "blocked"]);
+const PROPERTY_KINDS = new Set(["text", "number", "score", "tag", "date"]);
+const RELATIONSHIP_SEMANTIC_KINDS = new Set(["depends", "blocks", "supports", "contradicts", "relates"]);
+const RELATIONSHIP_ARROWS = new Set(["end", "both", "none"]);
+const INTENT_TONES = new Set(["analytical", "actionable", "pedagogical", "creative"]);
+const INTENT_GRANULARITIES = new Set(["executive", "standard", "deep_actionable"]);
 const FONT_FAMILY_RE = /^[\p{L}\p{M}\p{N} ,"'_-]+$/u;
 
 const INVALID = Symbol("INVALID");
@@ -504,6 +518,126 @@ function parseXY(v: unknown): Result<{ x: number; y: number }> {
   return v as unknown as { x: number; y: number };
 }
 
+function parseTask(v: unknown): Result<MindmapTask> {
+  if (!isRecord(v)) return INVALID;
+  if (typeof v.status !== "string" || !TASK_STATUSES.has(v.status)) return INVALID;
+  let matched = 1;
+  if (Object.hasOwn(v, "priority")) {
+    matched += 1;
+    if (v.priority !== undefined && v.priority !== 1 && v.priority !== 2 && v.priority !== 3 && v.priority !== 4) {
+      return INVALID;
+    }
+  }
+  if (Object.hasOwn(v, "owner")) {
+    matched += 1;
+    if (v.owner !== undefined && (typeof v.owner !== "string" || v.owner.length > 80)) return INVALID;
+  }
+  if (Object.hasOwn(v, "startDate")) {
+    matched += 1;
+    if (v.startDate !== undefined && (typeof v.startDate !== "string" || v.startDate.length > 32)) return INVALID;
+  }
+  if (Object.hasOwn(v, "dueDate")) {
+    matched += 1;
+    if (v.dueDate !== undefined && (typeof v.dueDate !== "string" || v.dueDate.length > 32)) return INVALID;
+  }
+  if (Object.hasOwn(v, "progress")) {
+    matched += 1;
+    if (v.progress !== undefined && (!isFiniteNum(v.progress) || v.progress < 0 || v.progress > 100)) return INVALID;
+  }
+  if (Object.keys(v).length !== matched) {
+    const out: MindmapTask = { status: v.status as MindmapTask["status"] };
+    if (v.priority !== undefined) out.priority = v.priority as MindmapTask["priority"];
+    if (v.owner !== undefined) out.owner = v.owner as string;
+    if (v.startDate !== undefined) out.startDate = v.startDate as string;
+    if (v.dueDate !== undefined) out.dueDate = v.dueDate as string;
+    if (v.progress !== undefined) out.progress = v.progress as number;
+    return out;
+  }
+  return v as unknown as MindmapTask;
+}
+
+function parseTopicProperty(v: unknown): Result<TopicProperty> {
+  if (!isRecord(v)) return INVALID;
+  if (typeof v.key !== "string" || v.key.length < 1 || v.key.length > 40) return INVALID;
+  if (typeof v.value !== "string" || v.value.length > 120) return INVALID;
+  let matched = 2;
+  if (Object.hasOwn(v, "kind")) {
+    matched += 1;
+    if (v.kind !== undefined && (typeof v.kind !== "string" || !PROPERTY_KINDS.has(v.kind))) return INVALID;
+  }
+  if (Object.keys(v).length !== matched) {
+    const out: TopicProperty = { key: v.key, value: v.value };
+    if (v.kind !== undefined) out.kind = v.kind as TopicPropertyKind;
+    return out;
+  }
+  return v as unknown as TopicProperty;
+}
+
+function parseSheetIntent(v: unknown): Result<SheetIntentProfile> {
+  if (!isRecord(v)) return INVALID;
+  if (typeof v.goal !== "string" || v.goal.length < 1 || v.goal.length > 500) return INVALID;
+  let matched = 1;
+  if (Object.hasOwn(v, "scenario")) {
+    matched += 1;
+    if (v.scenario !== undefined && (typeof v.scenario !== "string" || v.scenario.length > 80)) return INVALID;
+  }
+  if (Object.hasOwn(v, "audience")) {
+    matched += 1;
+    if (v.audience !== undefined && (typeof v.audience !== "string" || v.audience.length > 160)) return INVALID;
+  }
+  if (Object.hasOwn(v, "tone")) {
+    matched += 1;
+    if (v.tone !== undefined && (typeof v.tone !== "string" || !INTENT_TONES.has(v.tone))) return INVALID;
+  }
+  if (Object.hasOwn(v, "granularity")) {
+    matched += 1;
+    if (v.granularity !== undefined && (typeof v.granularity !== "string" || !INTENT_GRANULARITIES.has(v.granularity))) {
+      return INVALID;
+    }
+  }
+  if (Object.hasOwn(v, "constraints")) {
+    matched += 1;
+    if (v.constraints !== undefined) {
+      if (!Array.isArray(v.constraints) || v.constraints.length > 24) return INVALID;
+      for (let i = 0; i < v.constraints.length; i++) {
+        if (typeof v.constraints[i] !== "string" || v.constraints[i].length > 200) return INVALID;
+      }
+    }
+  }
+  if (Object.hasOwn(v, "criteria")) {
+    matched += 1;
+    if (v.criteria !== undefined) {
+      if (!Array.isArray(v.criteria) || v.criteria.length > 24) return INVALID;
+      for (let i = 0; i < v.criteria.length; i++) {
+        if (typeof v.criteria[i] !== "string" || v.criteria[i].length > 200) return INVALID;
+      }
+    }
+  }
+  if (Object.hasOwn(v, "sourceSummary")) {
+    matched += 1;
+    if (v.sourceSummary !== undefined && (typeof v.sourceSummary !== "string" || v.sourceSummary.length > 1000)) {
+      return INVALID;
+    }
+  }
+  if (Object.hasOwn(v, "updatedAt")) {
+    matched += 1;
+    if (v.updatedAt !== undefined && (typeof v.updatedAt !== "string" || v.updatedAt.length > 64)) return INVALID;
+  }
+  if (Object.keys(v).length !== matched) {
+    const out: SheetIntentProfile = { goal: v.goal };
+    if (v.scenario !== undefined) out.scenario = v.scenario as string;
+    if (v.audience !== undefined) out.audience = v.audience as string;
+    if (v.tone !== undefined) out.tone = v.tone as SheetIntentTone;
+    if (v.granularity !== undefined) out.granularity = v.granularity as SheetIntentGranularity;
+    if (v.constraints !== undefined) out.constraints = v.constraints as string[];
+    if (v.criteria !== undefined) out.criteria = v.criteria as string[];
+    if (v.sourceSummary !== undefined) out.sourceSummary = v.sourceSummary as string;
+    if (v.updatedAt !== undefined) out.updatedAt = v.updatedAt as string;
+    return out;
+  }
+  return v as unknown as SheetIntentProfile;
+}
+
 function parseTopic(v: unknown): Result<MindmapTopic> {
   if (!isRecord(v)) return INVALID;
   if (!isValidId(v.id)) return INVALID;
@@ -540,7 +674,8 @@ function parseTopic(v: unknown): Result<MindmapTopic> {
   let styleOut: TopicStyleOverride | undefined;
   let manualOffsetOut: { dx: number; dy: number } | undefined;
   let floatingPosOut: { x: number; y: number } | undefined;
-  let taskOut: { status: "todo" | "done" } | undefined;
+  let taskOut: MindmapTask | undefined;
+  let propertiesOut: TopicProperty[] | undefined;
   let calloutOut: MindmapCallout | undefined;
   let noteOut: { format: "markdown"; text: string } | undefined;
   let hrefOut: MindmapTopic["href"];
@@ -624,14 +759,33 @@ function parseTopic(v: unknown): Result<MindmapTopic> {
   if (Object.hasOwn(v, "task")) {
     matched += 1;
     if (v.task !== undefined) {
-      if (!isRecord(v.task) || (v.task.status !== "todo" && v.task.status !== "done")) return INVALID;
-      if (Object.keys(v.task).length !== 1) {
-        stripped = true;
-        taskOut = { status: v.task.status };
-      } else {
-        taskOut = v.task as unknown as { status: "todo" | "done" };
-      }
+      const tk = parseTask(v.task);
+      if (tk === INVALID) return INVALID;
+      if (tk !== v.task) stripped = true;
+      taskOut = tk;
     }
+  }
+  if (Object.hasOwn(v, "properties")) {
+    matched += 1;
+    if (v.properties !== undefined) {
+      if (!Array.isArray(v.properties) || v.properties.length > 8) return INVALID;
+      for (let i = 0; i < v.properties.length; i++) {
+        const prop = parseTopicProperty(v.properties[i]);
+        if (prop === INVALID) return INVALID;
+        if (prop !== v.properties[i]) {
+          if (!propertiesOut) propertiesOut = v.properties.slice(0, i);
+          propertiesOut.push(prop);
+        } else if (propertiesOut) {
+          propertiesOut.push(prop);
+        }
+      }
+      if (propertiesOut) stripped = true;
+      else propertiesOut = v.properties as TopicProperty[];
+    }
+  }
+  if (Object.hasOwn(v, "edgeLabel")) {
+    matched += 1;
+    if (v.edgeLabel !== undefined && (typeof v.edgeLabel !== "string" || v.edgeLabel.length > 60)) return INVALID;
   }
   if (Object.hasOwn(v, "callout")) {
     matched += 1;
@@ -770,6 +924,8 @@ function parseTopic(v: unknown): Result<MindmapTopic> {
     if (v.stickerId !== undefined) out.stickerId = v.stickerId as string;
     if (v.labels !== undefined) out.labels = v.labels as string[];
     if (taskOut !== undefined) out.task = taskOut;
+    if (propertiesOut !== undefined) out.properties = propertiesOut;
+    if (v.edgeLabel !== undefined) out.edgeLabel = v.edgeLabel as string;
     if (calloutOut !== undefined) out.callout = calloutOut;
     if (noteOut !== undefined) out.note = noteOut;
     if (hrefOut !== undefined) out.href = hrefOut;
@@ -895,6 +1051,21 @@ function parseRelationship(v: unknown): Result<MindmapRelationship> {
     matched += 1;
     if (v.title !== undefined && typeof v.title !== "string") return INVALID;
   }
+  if (Object.hasOwn(v, "semanticKind")) {
+    matched += 1;
+    if (
+      v.semanticKind !== undefined &&
+      (typeof v.semanticKind !== "string" || !RELATIONSHIP_SEMANTIC_KINDS.has(v.semanticKind))
+    ) {
+      return INVALID;
+    }
+  }
+  if (Object.hasOwn(v, "arrow")) {
+    matched += 1;
+    if (v.arrow !== undefined && (typeof v.arrow !== "string" || !RELATIONSHIP_ARROWS.has(v.arrow))) {
+      return INVALID;
+    }
+  }
   if (Object.hasOwn(v, "control1Offset")) {
     matched += 1;
     if (v.control1Offset !== undefined) {
@@ -947,6 +1118,8 @@ function parseRelationship(v: unknown): Result<MindmapRelationship> {
   if (stripped || Object.keys(v).length !== matched) {
     const out: MindmapRelationship = { id: v.id, fromId: v.fromId, toId: v.toId };
     if (v.title !== undefined) out.title = v.title as string;
+    if (v.semanticKind !== undefined) out.semanticKind = v.semanticKind as RelationshipSemanticKind;
+    if (v.arrow !== undefined) out.arrow = v.arrow as RelationshipArrow;
     if (c1Out !== undefined) out.control1Offset = c1Out;
     if (c2Out !== undefined) out.control2Offset = c2Out;
     if (styleOut !== undefined) out.style = styleOut;
@@ -1197,6 +1370,17 @@ function parseSheet(v: unknown): Result<MindmapSheet> {
     }
   }
 
+  let intentOut: SheetIntentProfile | undefined;
+  if (Object.hasOwn(v, "intent")) {
+    matched += 1;
+    if (v.intent !== undefined) {
+      const intent = parseSheetIntent(v.intent);
+      if (intent === INVALID) return INVALID;
+      if (intent !== v.intent) stripped = true;
+      intentOut = intent;
+    }
+  }
+
   let pitchPlanOut: PitchStoryline | undefined;
   if (Object.hasOwn(v, "pitchPlan")) {
     matched += 1;
@@ -1223,6 +1407,7 @@ function parseSheet(v: unknown): Result<MindmapSheet> {
     };
     if (v.branchOrder !== undefined) out.branchOrder = v.branchOrder as "clockwise";
     if (themeOut !== undefined) out.theme = themeOut;
+    if (intentOut !== undefined) out.intent = intentOut;
     if (pitchPlanOut !== undefined) out.pitchPlan = pitchPlanOut;
     return out;
   }

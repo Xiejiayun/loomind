@@ -9,6 +9,7 @@ import {
   type MindmapLayoutResult,
   type MindmapSheet,
   type MindmapStructure,
+  type MindmapTaskStatus,
   type MindmapTopic,
   type PaletteId,
   type SkeletonId,
@@ -71,7 +72,7 @@ export interface CompactTopicNode {
   subtreeSize?: number;
   subtitle?: string;
   labels?: string[];
-  task?: "todo" | "done";
+  task?: MindmapTaskStatus;
   note?: string;
   origin?: TopicOrigin;
   citationsCount?: number;

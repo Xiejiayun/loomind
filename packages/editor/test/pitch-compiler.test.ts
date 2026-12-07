@@ -72,4 +72,17 @@ describe("pitch table of contents", () => {
     expect(contentSlides[0].note).toBe("Director note");
     expect(contentSlides[0].bullets[0].subItems.some((line) => line.includes("Content Addressed"))).toBe(true);
   });
+
+  it("preserves all four MindmapTaskStatus values on compiled bullets", () => {
+    const statuses = ["todo", "in_progress", "done", "blocked"] as const;
+    const branch = createTopic("b-tasks", "Delivery", {
+      children: statuses.map((status, i) =>
+        createTopic(`t-${i}`, `Task ${status}`, { task: { status } }),
+      ),
+    });
+    const doc = createDocument([createSheet("s1", "Plan", createTopic("root", "Plan", { children: [branch] }))]);
+    const slides = compilePitchDeck(doc, undefined, "en");
+    const contentSlide = slides.find((s) => s.layout === "bullet-list");
+    expect(contentSlide?.bullets.map((b) => b.taskStatus)).toEqual([...statuses]);
+  });
 });

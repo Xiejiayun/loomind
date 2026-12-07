@@ -14,10 +14,19 @@ export interface PeerPresence {
   updatedAt: number;
 }
 
+export interface ApplyCommandOptions {
+  coalesceKey?: string;
+  /** Override the default 600ms coalesce window; pass `null` or `Infinity` to merge unconditionally for matching coalesceKey. */
+  coalesceWindowMs?: number | null;
+}
+
 export interface SyncAdapter {
   getDocument(): MindmapDocument;
-  applyCommand(cmd: MindmapCommand, options?: { coalesceKey?: string }): CommandRejection | void;
+  applyCommand(cmd: MindmapCommand, options?: ApplyCommandOptions): CommandRejection | void;
   replaceDocument(doc: MindmapDocument): void;
+  beginTransaction?(label?: string): void;
+  endTransaction?(): void;
+  runTransaction?<T>(fn: () => T, label?: string): T;
   undo(): void;
   redo(): void;
   canUndo(): boolean;
@@ -29,6 +38,7 @@ interface HistoryEntry {
   patches: Patch[];
   inversePatches: Patch[];
   coalesceKey?: string;
+  label?: string;
   timestamp: number;
 }
 
@@ -40,6 +50,8 @@ export class LocalImmerSyncAdapter implements SyncAdapter {
   private undoStack: HistoryEntry[] = [];
   private redoStack: HistoryEntry[] = [];
   private listeners = new Set<(doc: MindmapDocument, dirtyTopicIds: ReadonlySet<string>) => void>();
+  private txDepth = 0;
+  private txEntry: HistoryEntry | null = null;
 
   constructor(initialDoc: MindmapDocument) {
     this.doc = initialDoc;
@@ -50,13 +62,49 @@ export class LocalImmerSyncAdapter implements SyncAdapter {
   }
 
   replaceDocument(doc: MindmapDocument): void {
+    this.txDepth = 0;
+    this.txEntry = null;
     this.doc = doc;
     this.undoStack = [];
     this.redoStack = [];
     this.notify(new Set());
   }
 
-  applyCommand(cmd: MindmapCommand, options?: { coalesceKey?: string }): CommandRejection | undefined {
+  beginTransaction(label?: string): void {
+    if (this.txDepth === 0) {
+      this.txEntry = {
+        patches: [],
+        inversePatches: [],
+        label,
+        timestamp: Date.now(),
+      };
+    }
+    this.txDepth += 1;
+  }
+
+  endTransaction(): void {
+    if (this.txDepth === 0) return;
+    this.txDepth -= 1;
+    if (this.txDepth === 0) {
+      const entry = this.txEntry;
+      this.txEntry = null;
+      if (entry && entry.patches.length > 0 && this.undoStack[this.undoStack.length - 1] !== entry) {
+        this.undoStack.push(entry);
+        if (this.undoStack.length > MAX_HISTORY) this.undoStack.shift();
+      }
+    }
+  }
+
+  runTransaction<T>(fn: () => T, label?: string): T {
+    this.beginTransaction(label);
+    try {
+      return fn();
+    } finally {
+      this.endTransaction();
+    }
+  }
+
+  applyCommand(cmd: MindmapCommand, options?: ApplyCommandOptions): CommandRejection | undefined {
     const { nextDoc, patches, inversePatches, dirtyTopicIds, rejected } = applyMindmapCommand(this.doc, cmd);
     if (rejected) return rejected;
     if (patches.length === 0) return undefined;
@@ -64,13 +112,30 @@ export class LocalImmerSyncAdapter implements SyncAdapter {
     this.doc = nextDoc;
     this.redoStack = [];
     const now = Date.now();
+
+    if (this.txDepth > 0 && this.txEntry) {
+      this.txEntry.patches.push(...patches);
+      this.txEntry.inversePatches.unshift(...inversePatches);
+      this.txEntry.timestamp = now;
+      if (this.undoStack[this.undoStack.length - 1] !== this.txEntry) {
+        this.undoStack.push(this.txEntry);
+        if (this.undoStack.length > MAX_HISTORY) this.undoStack.shift();
+      }
+      this.notify(dirtyTopicIds);
+      return undefined;
+    }
+
     const top = this.undoStack[this.undoStack.length - 1];
+    const windowMs =
+      options?.coalesceWindowMs === null
+        ? Number.POSITIVE_INFINITY
+        : options?.coalesceWindowMs ?? COALESCE_WINDOW_MS;
 
     if (
       options?.coalesceKey &&
       top &&
       top.coalesceKey === options.coalesceKey &&
-      now - top.timestamp < COALESCE_WINDOW_MS
+      now - top.timestamp < windowMs
     ) {
       top.patches = [...top.patches, ...patches];
       top.inversePatches = [...inversePatches, ...top.inversePatches];
@@ -89,6 +154,8 @@ export class LocalImmerSyncAdapter implements SyncAdapter {
   }
 
   undo(): void {
+    this.txDepth = 0;
+    this.txEntry = null;
     const entry = this.undoStack.pop();
     if (!entry) return;
     this.doc = applyPatches(this.doc, entry.inversePatches);
@@ -97,6 +164,8 @@ export class LocalImmerSyncAdapter implements SyncAdapter {
   }
 
   redo(): void {
+    this.txDepth = 0;
+    this.txEntry = null;
     const entry = this.redoStack.pop();
     if (!entry) return;
     this.doc = applyPatches(this.doc, entry.patches);

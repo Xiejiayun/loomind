@@ -1,5 +1,14 @@
 import type RBush from "rbush";
-import type { MindmapSheet, MindmapStructure, MindmapThemeConfig, MindmapTopic, TopicShape, TopicStyleOverride } from "../model/document.js";
+import type {
+  MindmapSheet,
+  MindmapStructure,
+  MindmapThemeConfig,
+  MindmapTopic,
+  RelationshipArrow,
+  RelationshipSemanticKind,
+  TopicShape,
+  TopicStyleOverride,
+} from "../model/document.js";
 import type { PaletteSpec, SkeletonSpec } from "../theme/tokens.js";
 import type { TextMeasurer } from "./measurer.js";
 
@@ -78,6 +87,8 @@ export interface LayoutEdge {
   svgPath: string;
   fillPath?: string;
   bounds?: LayoutBox;
+  label?: string;
+  labelPos?: Point;
   color: string;
   strokeWidth: number;
   handdrawn: boolean;
@@ -106,13 +117,35 @@ export interface LayoutRelationship {
   svgPath: string;
   labelPos?: Point;
   title?: string;
+  semanticKind?: RelationshipSemanticKind;
+  arrow?: RelationshipArrow;
   p0: Point;
   c1: Point;
   c2: Point;
   p3: Point;
+  /** Perimeter port on the source topic box where the SVG curve starts. */
+  startPort?: Point;
+  /** Perimeter port on the target topic box where the SVG curve ends. */
+  endPort?: Point;
   color: string;
   strokeWidth: number;
   dash: "dashed" | "solid" | "dotted";
+}
+
+export interface LayoutTableHeader {
+  id: string;
+  label: string;
+  box: LayoutBox;
+  kind: "hierarchy" | "property";
+  propertyKey?: string;
+}
+
+export interface LayoutTableCell {
+  id: string;
+  topicId: string;
+  propertyKey: string;
+  value: string;
+  box: LayoutBox;
 }
 
 export interface MindmapLayoutResult {
@@ -123,6 +156,8 @@ export interface MindmapLayoutResult {
   boundaries: LayoutBoundary[];
   summaries: LayoutSummary[];
   relationships: LayoutRelationship[];
+  tableHeaders?: LayoutTableHeader[];
+  tableCells?: LayoutTableCell[];
   spatialIndex: RBush<SpatialItem>;
   edgeSpatialIndex?: RBush<SpatialEdgeItem>;
 }
@@ -155,6 +190,8 @@ export interface LayoutBuildContext {
   measurements: Map<string, NodeMeasurement>;
   nodes: Map<string, LayoutNode>;
   edges: LayoutEdge[];
+  tableHeaders: LayoutTableHeader[];
+  tableCells: LayoutTableCell[];
   placeSubtree: (
     topic: MindmapTopic,
     originX: number,

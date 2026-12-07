@@ -8,8 +8,11 @@ import {
   quantizeCoord,
   type MindmapDocument,
   type MindmapSheet,
+  type MindmapTask,
   type MindmapThemeConfig,
   type MindmapTopic,
+  type SheetIntentProfile,
+  type TopicProperty,
   type TopicShape,
   type TopicStyleOverride,
 } from "../model/document.js";
@@ -220,6 +223,98 @@ function normalizeStyle(style?: Partial<TopicStyleOverride>): Partial<TopicStyle
   if (out.strokeColor) out.strokeColor = normalizeHexColor(out.strokeColor);
   if (out.lineColor) out.lineColor = normalizeHexColor(out.lineColor);
   if (out.textColor) out.textColor = normalizeHexColor(out.textColor);
+  return out;
+}
+
+const VALID_TASK_STATUSES = new Set<MindmapTask["status"]>(["todo", "in_progress", "done", "blocked"]);
+const VALID_PROPERTY_KINDS = new Set<NonNullable<TopicProperty["kind"]>>(["text", "number", "score", "tag", "date"]);
+const VALID_INTENT_TONES = new Set<NonNullable<SheetIntentProfile["tone"]>>([
+  "analytical",
+  "actionable",
+  "pedagogical",
+  "creative",
+]);
+const VALID_INTENT_GRANULARITIES = new Set<NonNullable<SheetIntentProfile["granularity"]>>([
+  "executive",
+  "standard",
+  "deep_actionable",
+]);
+
+function sanitizeTask(task: MindmapTask | null | undefined): MindmapTask | undefined {
+  if (!task || !VALID_TASK_STATUSES.has(task.status)) return undefined;
+  const out: MindmapTask = { status: task.status };
+  if (task.priority === 1 || task.priority === 2 || task.priority === 3 || task.priority === 4) {
+    out.priority = task.priority;
+  }
+  const owner = typeof task.owner === "string" ? task.owner.trim().slice(0, 80) : "";
+  if (owner) out.owner = owner;
+  const startDate = typeof task.startDate === "string" ? task.startDate.trim().slice(0, 32) : "";
+  if (startDate) out.startDate = startDate;
+  const dueDate = typeof task.dueDate === "string" ? task.dueDate.trim().slice(0, 32) : "";
+  if (dueDate) out.dueDate = dueDate;
+  if (typeof task.progress === "number" && Number.isFinite(task.progress)) {
+    out.progress = Math.max(0, Math.min(100, Math.round(task.progress)));
+  }
+  return out;
+}
+
+function sanitizeProperties(properties: TopicProperty[] | null | undefined): TopicProperty[] | undefined {
+  if (!properties || properties.length === 0) return undefined;
+  const cleaned: TopicProperty[] = [];
+  for (const item of properties) {
+    if (!item || typeof item.key !== "string") continue;
+    const key = item.key.trim().slice(0, 40);
+    if (!key) continue;
+    const value = typeof item.value === "string" ? item.value.trim().slice(0, 120) : "";
+    const prop: TopicProperty = { key, value };
+    if (item.kind && VALID_PROPERTY_KINDS.has(item.kind)) {
+      prop.kind = item.kind;
+    }
+    cleaned.push(prop);
+    if (cleaned.length >= 8) break;
+  }
+  return cleaned.length > 0 ? cleaned : undefined;
+}
+
+function sanitizeEdgeLabel(label: string | null | undefined): string | undefined {
+  if (typeof label !== "string") return undefined;
+  const trimmed = label.trim().slice(0, 60);
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+function sanitizeSheetIntent(intent: SheetIntentProfile | null | undefined): SheetIntentProfile | undefined {
+  if (!intent || typeof intent.goal !== "string") return undefined;
+  const goal = intent.goal.trim().slice(0, 500);
+  if (!goal) return undefined;
+  const out: SheetIntentProfile = { goal };
+  const scenario = typeof intent.scenario === "string" ? intent.scenario.trim().slice(0, 80) : "";
+  if (scenario) out.scenario = scenario;
+  const audience = typeof intent.audience === "string" ? intent.audience.trim().slice(0, 160) : "";
+  if (audience) out.audience = audience;
+  if (intent.tone && VALID_INTENT_TONES.has(intent.tone)) out.tone = intent.tone;
+  if (intent.granularity && VALID_INTENT_GRANULARITIES.has(intent.granularity)) {
+    out.granularity = intent.granularity;
+  }
+  if (Array.isArray(intent.constraints)) {
+    const cleaned = intent.constraints
+      .filter((c): c is string => typeof c === "string")
+      .map((c) => c.trim().slice(0, 200))
+      .filter(Boolean)
+      .slice(0, 24);
+    if (cleaned.length > 0) out.constraints = cleaned;
+  }
+  if (Array.isArray(intent.criteria)) {
+    const cleaned = intent.criteria
+      .filter((c): c is string => typeof c === "string")
+      .map((c) => c.trim().slice(0, 200))
+      .filter(Boolean)
+      .slice(0, 24);
+    if (cleaned.length > 0) out.criteria = cleaned;
+  }
+  const sourceSummary = typeof intent.sourceSummary === "string" ? intent.sourceSummary.trim().slice(0, 1000) : "";
+  if (sourceSummary) out.sourceSummary = sourceSummary;
+  const updatedAt = typeof intent.updatedAt === "string" ? intent.updatedAt.trim().slice(0, 64) : "";
+  if (updatedAt) out.updatedAt = updatedAt;
   return out;
 }
 
@@ -926,18 +1021,44 @@ function tryApplyFastCommand(doc: MindmapDocument, cmd: MindmapCommand): ReduceR
       if (cmd.status === null) {
         nextTopic = omitField(oldTopic, "task");
       } else if (cmd.status) {
-        nextTopic = { ...oldTopic, task: { status: cmd.status } };
+        nextTopic = { ...oldTopic, task: { ...oldTopic.task, status: cmd.status } };
       } else {
+        const nextStatus: MindmapTask["status"] = !oldTopic.task
+          ? "todo"
+          : oldTopic.task.status === "done"
+            ? "todo"
+            : "done";
         nextTopic = {
           ...oldTopic,
-          task: !oldTopic.task
-            ? { status: "todo" }
-            : oldTopic.task.status === "todo"
-              ? { status: "done" }
-              : { status: "todo" },
+          task: oldTopic.task ? { ...oldTopic.task, status: nextStatus } : { status: nextStatus },
         };
       }
       return finishSingleTopicEdit(found, nextTopic, ["task"], cmd.topicId);
+    }
+    case "topic/setTask": {
+      const found = findTopicPathFast(sheet, cmd.topicId);
+      if (!found) return emptyReduce(doc);
+      const cleaned = sanitizeTask(cmd.task);
+      const nextTopic = cleaned ? { ...found.loc.topic, task: cleaned } : omitField(found.loc.topic, "task");
+      return finishSingleTopicEdit(found, nextTopic, ["task"], cmd.topicId);
+    }
+    case "topic/setProperties": {
+      const found = findTopicPathFast(sheet, cmd.topicId);
+      if (!found) return emptyReduce(doc);
+      const cleaned = sanitizeProperties(cmd.properties);
+      const nextTopic = cleaned
+        ? { ...found.loc.topic, properties: cleaned }
+        : omitField(found.loc.topic, "properties");
+      return finishSingleTopicEdit(found, nextTopic, ["properties"], cmd.topicId);
+    }
+    case "topic/setEdgeLabel": {
+      const found = findTopicPathFast(sheet, cmd.topicId);
+      if (!found) return emptyReduce(doc);
+      const cleaned = sanitizeEdgeLabel(cmd.edgeLabel);
+      const nextTopic = cleaned
+        ? { ...found.loc.topic, edgeLabel: cleaned }
+        : omitField(found.loc.topic, "edgeLabel");
+      return finishSingleTopicEdit(found, nextTopic, ["edgeLabel"], cmd.topicId);
     }
     case "topic/setCallout": {
       const found = findTopicPathFast(sheet, cmd.topicId);
@@ -1060,8 +1181,54 @@ function tryApplyFastCommand(doc: MindmapDocument, cmd: MindmapCommand): ReduceR
   }
 }
 
+const MAX_BATCH_DEPTH = 8;
+
+function applyBatchCommand(
+  doc: MindmapDocument,
+  cmd: Extract<MindmapCommand, { type: "batch" }>,
+  depth: number,
+): ReduceResult {
+  if (cmd.commands.length === 0 || depth > MAX_BATCH_DEPTH) return emptyReduce(doc);
+  let curDoc = doc;
+  const allPatches: Patch[] = [];
+  const allInversePatches: Patch[] = [];
+  const allDirty = new Set<string>();
+
+  for (let i = 0; i < cmd.commands.length; i++) {
+    const sub = cmd.commands[i];
+    const res =
+      sub.type === "batch"
+        ? applyBatchCommand(curDoc, sub, depth + 1)
+        : applyMindmapCommand(curDoc, sub);
+    if (res.rejected) {
+      return emptyReduce(doc, res.rejected);
+    }
+    if (res.patches.length > 0) {
+      curDoc = res.nextDoc;
+      for (let j = 0; j < res.patches.length; j++) allPatches.push(res.patches[j]);
+      // Prepend sub-command inverse patches so undo reverses commands in strict LIFO order
+      if (allInversePatches.length === 0) {
+        for (let j = 0; j < res.inversePatches.length; j++) allInversePatches.push(res.inversePatches[j]);
+      } else {
+        allInversePatches.unshift(...res.inversePatches);
+      }
+      for (const id of res.dirtyTopicIds) allDirty.add(id);
+    }
+  }
+
+  return {
+    nextDoc: curDoc,
+    patches: allPatches,
+    inversePatches: allInversePatches,
+    dirtyTopicIds: allDirty,
+  };
+}
+
 export function applyMindmapCommand(doc: MindmapDocument, cmd: MindmapCommand): ReduceResult {
   ensureImmerPatches();
+  if (cmd.type === "batch") {
+    return applyBatchCommand(doc, cmd, 0);
+  }
   const fast = tryApplyFastCommand(doc, cmd);
   if (fast !== null) return fast;
 
@@ -1136,6 +1303,15 @@ export function applyMindmapCommand(doc: MindmapDocument, cmd: MindmapCommand): 
         if (cmd.direction) sheet.direction = cmd.direction;
         if (cmd.spacing) sheet.spacing = cmd.spacing;
         dirtyTopicIds.add(sheet.rootTopic.id);
+        break;
+      }
+      case "sheet/setIntent": {
+        const cleaned = sanitizeSheetIntent(cmd.intent);
+        if (!cleaned) {
+          delete sheet.intent;
+        } else {
+          sheet.intent = cleaned;
+        }
         break;
       }
       case "sheet/setPitchPlan": {
@@ -1586,14 +1762,42 @@ export function applyMindmapCommand(doc: MindmapDocument, cmd: MindmapCommand): 
         if (cmd.status === null) {
           delete loc.topic.task;
         } else if (cmd.status) {
-          loc.topic.task = { status: cmd.status };
+          loc.topic.task = { ...loc.topic.task, status: cmd.status };
         } else {
-          loc.topic.task = !loc.topic.task
-            ? { status: "todo" }
-            : loc.topic.task.status === "todo"
-              ? { status: "done" }
-              : { status: "todo" };
+          const nextStatus: MindmapTask["status"] = !loc.topic.task
+            ? "todo"
+            : loc.topic.task.status === "done"
+              ? "todo"
+              : "done";
+          loc.topic.task = loc.topic.task ? { ...loc.topic.task, status: nextStatus } : { status: nextStatus };
         }
+        dirtyTopicIds.add(cmd.topicId);
+        break;
+      }
+      case "topic/setTask": {
+        const loc = findTopicLocation(sheet, cmd.topicId);
+        if (!loc) break;
+        const cleaned = sanitizeTask(cmd.task);
+        if (cleaned) loc.topic.task = cleaned;
+        else delete loc.topic.task;
+        dirtyTopicIds.add(cmd.topicId);
+        break;
+      }
+      case "topic/setProperties": {
+        const loc = findTopicLocation(sheet, cmd.topicId);
+        if (!loc) break;
+        const cleaned = sanitizeProperties(cmd.properties);
+        if (cleaned) loc.topic.properties = cleaned;
+        else delete loc.topic.properties;
+        dirtyTopicIds.add(cmd.topicId);
+        break;
+      }
+      case "topic/setEdgeLabel": {
+        const loc = findTopicLocation(sheet, cmd.topicId);
+        if (!loc) break;
+        const cleaned = sanitizeEdgeLabel(cmd.edgeLabel);
+        if (cleaned) loc.topic.edgeLabel = cleaned;
+        else delete loc.topic.edgeLabel;
         dirtyTopicIds.add(cmd.topicId);
         break;
       }

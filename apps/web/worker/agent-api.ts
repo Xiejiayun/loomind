@@ -12,6 +12,7 @@ import {
   validateDocumentInvariants,
   type MindmapDocument,
   type MindmapStructure,
+  type MindmapTaskStatus,
   type MindmapTopic,
   type PaletteId,
   type SkeletonId,
@@ -49,7 +50,7 @@ interface CompactOutlineNode {
   title: string;
   subtitle?: string;
   labels?: string[];
-  task?: "todo" | "done";
+  task?: MindmapTaskStatus;
   note?: string;
   origin?: TopicOrigin;
   citationsCount?: number;

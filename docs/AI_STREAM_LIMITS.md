@@ -1,6 +1,6 @@
 # Hosted AI request limits
 
-Pro generation allows 60 seconds for the first non-whitespace model text and 180 seconds for the entire model request. Heartbeats, reasoning metadata, and status events do not extend the first-text deadline. Pro's Responses-to-Chat fallback shares both deadlines. Tavily search keeps its separate 10-second deadline and runs before model generation.
+Pro generation allows 60 seconds for the first non-whitespace model text and 180 seconds for the entire model request. Heartbeats, reasoning metadata, and status events do not extend the first-text deadline. Pro's Responses-to-Chat fallback shares both deadlines. Tavily search keeps its separate 12-second deadline and runs before model generation.
 
 The Worker enforces these UTF-8 budgets while reading and generating output:
 

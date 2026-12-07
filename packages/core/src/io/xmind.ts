@@ -26,10 +26,27 @@ import {
   type MindmapSheet,
   type MindmapStructure,
   type MindmapSummary,
+  type MindmapTask,
   type MindmapTopic,
+  type SheetIntentProfile,
+  type TopicProperty,
+  type TopicProvenance,
+  type TopicStyleOverride,
 } from "../model/document.js";
 import { validateDocumentInvariants } from "../model/invariants.js";
-import { MindmapDocumentSchema, MindmapThemeConfigSchema } from "../model/schema.js";
+import {
+  MindmapBoundarySchema,
+  MindmapDocumentSchema,
+  MindmapRelationshipSchema,
+  MindmapStructureSchema,
+  MindmapTaskSchema,
+  MindmapThemeConfigSchema,
+  MindmapTopicSchema,
+  SheetIntentProfileSchema,
+  TopicPropertySchema,
+  TopicProvenanceSchema,
+  TopicStyleOverrideSchema,
+} from "../model/schema.js";
 import { imageReader, imageWriter, readTitle, titleRuns, type XMindImage } from "./xmind-content.js";
 import { readSheetAppearance, readTopicAppearance, writeSheetAppearance, writeTopicAppearance, type XMindStyle, type XMindTheme } from "./xmind-appearance.js";
 
@@ -190,6 +207,12 @@ function topicToXMind(
   if (topic.subtitle) extContent.subtitle = topic.subtitle;
   if (topic.collapsed) extContent.collapsed = true;
   if (topic.direction) extContent.direction = topic.direction;
+  if (!isRoot && topic.structure) extContent.structure = topic.structure;
+  if (topic.href) extContent.href = topic.href;
+  if (topic.provenance) extContent.provenance = topic.provenance;
+  if (topic.properties?.length) extContent.properties = topic.properties;
+  if (topic.edgeLabel) extContent.edgeLabel = topic.edgeLabel;
+  if (topic.callout?.style) extContent.calloutStyle = topic.callout.style;
   if (Object.keys(extContent).length > 0) {
     (out.extensions ??= []).push({ provider: LOOMIND_EXT_PROVIDER, content: extContent });
   }
@@ -271,11 +294,11 @@ class IdAllocator {
   }
 }
 
-function parseTaskFromRaw(raw: XMindTopicJson): { status: "todo" | "done" } | undefined {
+function parseTaskFromRaw(raw: XMindTopicJson): MindmapTask | undefined {
   const ext = readObjectExt(raw.extensions);
   if (ext?.task && typeof ext.task === "object") {
-    const status = (ext.task as Record<string, unknown>).status;
-    if (status === "todo" || status === "done") return { status };
+    const parsed = MindmapTaskSchema.safeParse(ext.task);
+    if (parsed.success) return parsed.data;
   }
   const markers = raw.markers ?? [];
   for (const m of markers) {
@@ -285,6 +308,42 @@ function parseTaskFromRaw(raw: XMindTopicJson): { status: "todo" | "done" } | un
     }
   }
   return undefined;
+}
+
+function parseTopicProperties(raw: unknown): TopicProperty[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const parsed: TopicProperty[] = [];
+  for (const item of raw) {
+    const res = TopicPropertySchema.safeParse(item);
+    if (res.success) {
+      parsed.push(res.data);
+      if (parsed.length >= 8) break;
+    }
+  }
+  return parsed.length > 0 ? parsed : undefined;
+}
+
+function parseTopicHref(raw: unknown): MindmapTopic["href"] | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const res = MindmapTopicSchema.safeParse({
+    id: "probe",
+    title: createRichText("probe"),
+    children: [],
+    href: raw,
+  });
+  return res.success ? res.data.href : undefined;
+}
+
+function parseTopicProvenance(raw: unknown): TopicProvenance | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const res = TopicProvenanceSchema.safeParse(raw);
+  return res.success ? res.data : undefined;
+}
+
+function parseCalloutStyle(raw: unknown): TopicStyleOverride | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const res = TopicStyleOverrideSchema.safeParse(raw);
+  return res.success && Object.keys(res.data).length > 0 ? res.data : undefined;
 }
 
 function xmindToTopic(
@@ -316,11 +375,19 @@ function xmindToTopic(
   const latex = readObjectExt(raw.extensions, "org.xmind.ui.mathJax")?.content;
   const { shape, ...style } = readTopicAppearance(raw.style) ?? {};
   const direction = ext?.direction;
+  const branchStructureParsed = ext?.structure !== undefined ? MindmapStructureSchema.safeParse(ext.structure) : null;
+  const branchStructure = branchStructureParsed?.success ? branchStructureParsed.data : undefined;
+  const href = parseTopicHref(ext?.href);
+  const provenance = parseTopicProvenance(ext?.provenance);
+  const properties = parseTopicProperties(ext?.properties);
+  const edgeLabel = typeof ext?.edgeLabel === "string" && ext.edgeLabel.trim() ? ext.edgeLabel.trim().slice(0, 60) : undefined;
+  const calloutStyle = parseCalloutStyle(ext?.calloutStyle);
   const title = readTitle(typeof raw.title === "string" ? raw.title : "", raw.attributedTitle, ext?.richTitle);
   const topic = createTopic(topicId, title, {
     children,
     ...(shape && { shape }),
     ...(Object.keys(style).length && { style }),
+    ...(branchStructure ? { structure: branchStructure } : {}),
     ...(direction === "left" || direction === "right" || direction === "auto" || direction === "up" || direction === "down" ? { direction } : {}),
     ...(typeof latex === "string" ? { equation: { latex } } : {}),
     ...(raw.image && !(raw.image.isMathJaxImage && typeof latex === "string") ? { image: images.read(raw.image, ext?.image) } : {}),
@@ -335,10 +402,15 @@ function xmindToTopic(
           callout: {
             id: ids.allocate(calloutRaw.id, "co"),
             title: createRichText(typeof calloutRaw.title === "string" ? calloutRaw.title : ""),
+            ...(calloutStyle ? { style: calloutStyle } : {}),
           },
         }
       : {}),
     ...(task ? { task } : {}),
+    ...(href ? { href } : {}),
+    ...(provenance ? { provenance } : {}),
+    ...(properties ? { properties } : {}),
+    ...(edgeLabel ? { edgeLabel } : {}),
     ...(typeof ext?.subtitle === "string" ? { subtitle: ext.subtitle } : {}),
     ...(ext?.collapsed === true ? { collapsed: true } : {}),
   });
@@ -418,13 +490,44 @@ export function exportToXMind(doc: MindmapDocument): Uint8Array {
       }
     }
 
+    const rangeBoundaryMeta: Record<string, { shape: MindmapBoundary["shape"]; style?: MindmapBoundary["style"] }> = {};
+    for (const b of sheet.boundaries) {
+      if (b.target.kind === "range") {
+        rangeBoundaryMeta[b.id] = { shape: b.shape, ...(b.style ? { style: b.style } : {}) };
+      }
+    }
+    const relationshipMeta: Record<
+      string,
+      {
+        semanticKind?: MindmapRelationship["semanticKind"];
+        arrow?: MindmapRelationship["arrow"];
+        control1Offset?: MindmapRelationship["control1Offset"];
+        control2Offset?: MindmapRelationship["control2Offset"];
+        style?: MindmapRelationship["style"];
+      }
+    > = {};
+    for (const rel of sheet.relationships) {
+      if (rel.semanticKind || rel.arrow || rel.control1Offset || rel.control2Offset || rel.style) {
+        relationshipMeta[rel.id] = {
+          ...(rel.semanticKind ? { semanticKind: rel.semanticKind } : {}),
+          ...(rel.arrow ? { arrow: rel.arrow } : {}),
+          ...(rel.control1Offset ? { control1Offset: rel.control1Offset } : {}),
+          ...(rel.control2Offset ? { control2Offset: rel.control2Offset } : {}),
+          ...(rel.style ? { style: rel.style } : {}),
+        };
+      }
+    }
+
     const sheetExt: Record<string, unknown> = {
       structure: sheet.structure,
       ...(sheet.id === doc.activeSheetId ? { active: true, documentTheme: doc.theme } : {}),
       direction: sheet.direction,
       spacing: sheet.spacing,
       ...(sheet.theme ? { theme: sheet.theme } : {}),
+      ...(sheet.intent ? { intent: sheet.intent } : {}),
       ...(subtreeBoundaries.length > 0 ? { subtreeBoundaries } : {}),
+      ...(Object.keys(rangeBoundaryMeta).length > 0 ? { rangeBoundaryMeta } : {}),
+      ...(Object.keys(relationshipMeta).length > 0 ? { relationshipMeta } : {}),
     };
 
     return {
@@ -785,34 +888,91 @@ export function importFromXMind(zipBytes: Uint8Array): MindmapDocument {
     const nativeTheme = readSheetAppearance(rs.theme, rs.style);
     const rightCount = nativeRightCount(rs.rootTopic, rootTopic.children.length);
     if (rightCount !== undefined) rootTopic.children.forEach((topic, index) => { topic.direction = index < rightCount ? "right" : "left"; });
+    const rangeMetaMap =
+      sheetExt?.rangeBoundaryMeta && typeof sheetExt.rangeBoundaryMeta === "object" && !Array.isArray(sheetExt.rangeBoundaryMeta)
+        ? (sheetExt.rangeBoundaryMeta as Record<string, Record<string, unknown>>)
+        : undefined;
+    if (rangeMetaMap) {
+      for (const b of boundaries) {
+        const meta = rangeMetaMap[b.id];
+        if (!meta || typeof meta !== "object") continue;
+        const probe = MindmapBoundarySchema.safeParse({
+          ...b,
+          shape: meta.shape ?? b.shape,
+          ...(meta.style ? { style: meta.style } : {}),
+        });
+        if (probe.success) {
+          b.shape = probe.data.shape;
+          if (probe.data.style) b.style = probe.data.style;
+        }
+      }
+    }
+
     if (Array.isArray(sheetExt?.subtreeBoundaries)) {
       for (const rawB of sheetExt.subtreeBoundaries as MindmapBoundary[]) {
         if (rawB?.target?.kind === "subtree") {
           const resolvedTarget = ids.resolve(rawB.target.topicId);
           if (resolvedTarget && sheetTopicIds.has(resolvedTarget)) {
-            boundaries.push({
+            const candidate = {
               id: ids.allocate(rawB.id, "bnd"),
-              target: { kind: "subtree", topicId: resolvedTarget },
+              target: { kind: "subtree" as const, topicId: resolvedTarget },
               shape: rawB.shape ?? "rounded",
               ...(rawB.title ? { title: rawB.title } : {}),
-            });
+              ...(rawB.style ? { style: rawB.style } : {}),
+            };
+            const parsedB = MindmapBoundarySchema.safeParse(candidate);
+            if (parsedB.success) {
+              boundaries.push(parsedB.data);
+            } else {
+              boundaries.push({
+                id: candidate.id,
+                target: candidate.target,
+                shape: "rounded",
+                ...(rawB.title ? { title: rawB.title } : {}),
+              });
+            }
           }
         }
       }
     }
 
+    const relMetaMap =
+      sheetExt?.relationshipMeta && typeof sheetExt.relationshipMeta === "object" && !Array.isArray(sheetExt.relationshipMeta)
+        ? (sheetExt.relationshipMeta as Record<string, Record<string, unknown>>)
+        : undefined;
     const relationships: MindmapRelationship[] = [];
     for (const r of rs.relationships ?? []) {
       const fromId = ids.resolve(r.end1Id);
       const toId = ids.resolve(r.end2Id);
       if (!fromId || !toId || !sheetTopicIds.has(fromId) || !sheetTopicIds.has(toId)) continue;
-      relationships.push({
-        id: ids.allocate(r.id, "rel"),
+      const allocId = ids.allocate(r.id, "rel");
+      const meta = relMetaMap?.[r.id] ?? relMetaMap?.[allocId];
+      const baseRel: MindmapRelationship = {
+        id: allocId,
         fromId,
         toId,
         ...(typeof r.title === "string" ? { title: r.title } : {}),
-      });
+      };
+      if (meta && typeof meta === "object") {
+        const probe = MindmapRelationshipSchema.safeParse({
+          ...baseRel,
+          ...(meta.semanticKind !== undefined ? { semanticKind: meta.semanticKind } : {}),
+          ...(meta.arrow !== undefined ? { arrow: meta.arrow } : {}),
+          ...(meta.control1Offset !== undefined ? { control1Offset: meta.control1Offset } : {}),
+          ...(meta.control2Offset !== undefined ? { control2Offset: meta.control2Offset } : {}),
+          ...(meta.style !== undefined ? { style: meta.style } : {}),
+        });
+        if (probe.success) {
+          relationships.push(probe.data);
+          continue;
+        }
+      }
+      relationships.push(baseRel);
     }
+
+    const intentParsed =
+      sheetExt?.intent !== undefined ? SheetIntentProfileSchema.safeParse(sheetExt.intent) : null;
+    const intent: SheetIntentProfile | undefined = intentParsed?.success ? intentParsed.data : undefined;
 
     const fromNativeClass = fromStructureClass(rs.rootTopic.structureClass);
     const validStructures = new Set<MindmapStructure>([
@@ -842,6 +1002,7 @@ export function importFromXMind(zipBytes: Uint8Array): MindmapDocument {
       spacing,
       ...((rs.rootTopic.structureClass === CLOCKWISE || rightCount !== undefined) && { branchOrder: "clockwise" }),
       ...((nativeTheme || sheetTheme.success) && { theme: { ...(sheetTheme.success ? sheetTheme.data : {}), ...nativeTheme } }),
+      ...(intent ? { intent } : {}),
       floatingTopics,
       summaries,
       boundaries,

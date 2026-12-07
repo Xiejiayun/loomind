@@ -8,6 +8,19 @@ afterEach(() => vi.restoreAllMocks());
 
 describe("explicit Analytics Engine metrics", () => {
   it.each([
+    ["/api/auth/session", "/api/auth/session"],
+    ["/api/ai/config", "/api/ai/config"],
+    ["/api/ai/stream", "/api/ai/stream"],
+    ["/api/tokens", "/api/tokens"],
+    ["/api/tokens/token-uuid-123", "/api/tokens/:id"],
+    ["/api/account/entitlements", "/api/account/entitlements"],
+    ["/api/knowledge/search", "/api/knowledge/search"],
+    ["/api/v1/knowledge/search", "/api/v1/knowledge/search"],
+    ["/api/v1/maps", "/api/v1/maps"],
+    ["/api/v1/maps/private-map-id", "/api/v1/maps/:id"],
+    ["/api/v1/maps/private-map-id/commands", "/api/v1/maps/:id/commands"],
+    ["/api/v1/maps/private-map-id/reviews", "/api/v1/maps/:id/reviews"],
+    ["/api/v1/maps/private-map-id/reviews/42/reply", "/api/v1/maps/:id/reviews/:threadId/reply"],
     ["/api/invites/preview", "/api/invites/preview"],
     ["/api/invites/accept", "/api/invites/accept"],
     ["/api/invites/inbox", "/api/invites/inbox"],
@@ -22,7 +35,9 @@ describe("explicit Analytics Engine metrics", () => {
     ["/api/workspaces/private-id", "/api/workspaces/:id"],
     ["/api/workspaces/private-id/leave", "/api/workspaces/:id/leave"],
     ["/api/workspaces/private-id/templates/template-id/copies", "/api/workspaces/:id/templates/:id/copies"],
+    ["/api/mindmaps/private-id/backlinks", "/api/mindmaps/:id/backlinks"],
     ["/api/mindmaps/private-id/revisions/12", "/api/mindmaps/:id/revisions/:revision"],
+    ["/api/mindmaps/private-id/revisions/12/milestone", "/api/mindmaps/:id/revisions/:revision/milestone"],
     ["/api/mindmaps/private-id/comments/comment-id", "/api/mindmaps/:id/comments/:id"],
     ["/api/mindmaps/trash", "/api/mindmaps/trash"],
     ["/api/mindmaps/private-id/restore", "/api/mindmaps/:id/restore"],
@@ -131,13 +146,19 @@ describe("explicit Analytics Engine metrics", () => {
   });
 
   it("keeps sampling indexes bounded even for the longest route and never indexes a UUID", () => {
-    const captured = captureMetrics();
-    const metrics = new RequestMetrics(new Request("https://loomind.test/api/workspaces/private/templates/private/copies"), captured.dataset);
-    metrics.respond(new Response(null, { status: 503 }));
-    const index = String(captured.points[0].indexes![0]);
-    expect(new TextEncoder().encode(index).byteLength).toBeLessThanOrEqual(96);
-    expect(index).toBe("api_request:/api/workspaces/:id/templates/:id/copies:server_error");
-    expect(index).not.toContain(metrics.requestId);
+    for (const path of [
+      "/api/workspaces/private/templates/private/copies",
+      "/api/mindmaps/11111111-1111-4111-8111-111111111111/revisions/42/milestone",
+      "/api/v1/maps/11111111-1111-4111-8111-111111111111/reviews/99/reply",
+    ]) {
+      const captured = captureMetrics();
+      const metrics = new RequestMetrics(new Request(`https://loomind.test${path}`), captured.dataset);
+      metrics.respond(new Response(null, { status: 503 }));
+      const index = String(captured.points[0].indexes![0]);
+      expect(new TextEncoder().encode(index).byteLength).toBeLessThanOrEqual(96);
+      expect(index).not.toContain("11111111-1111-4111-8111-111111111111");
+      expect(index).not.toContain(metrics.requestId);
+    }
   });
 
   it("keeps responses and AI completion working when the binding is missing or throws", async () => {

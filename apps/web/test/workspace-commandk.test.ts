@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { buildWorkspaceCommandItems, stepCommandIndex } from "../src/workspace-commandk.js";
+import {
+  buildWorkspaceCommandItems,
+  clampCommandIndex,
+  commandOptionDomId,
+  commandTargetPath,
+  stepCommandIndex,
+  type KnowledgeHit,
+} from "../src/workspace-commandk.js";
 
 const LABELS = {
   myMaps: "Personal",
@@ -14,6 +21,25 @@ const LABELS = {
   canEdit: "Can edit",
   workspaceSharedMeta: "Shared",
 };
+
+const KNOWLEDGE_HITS: KnowledgeHit[] = [
+  {
+    mapId: "m1",
+    mapTitle: "Q4 Roadmap",
+    sheetId: "s1",
+    topicId: "t/alpha 1",
+    title: "Latency budget",
+    snippet: "Keep p95 under 120ms",
+  },
+  {
+    mapId: "m2",
+    mapTitle: "Architecture Notes",
+    sheetId: "s2",
+    topicId: "t-beta",
+    title: "Latency mitigation",
+    snippet: "Cache at edge",
+  },
+];
 
 describe("WorkspaceCommandK model", () => {
   it("builds ordered groups without AI item when query is empty", () => {
@@ -64,6 +90,76 @@ describe("WorkspaceCommandK model", () => {
       "map:m2",
       "space:w1",
     ]);
+  });
+
+  it("appends knowledge hits into the unified navigable item list and resolves encoded topic routes", () => {
+    const items = buildWorkspaceCommandItems({
+      query: "latency",
+      intlLocale: "en-US",
+      maps: [
+        { id: "m1", title: "Latency Playbook", updatedAt: "", workspaceId: null, access: "owner" },
+      ],
+      workspaces: [],
+      knowledgeHits: KNOWLEDGE_HITS,
+      labels: LABELS,
+      formatTime: () => "today",
+    });
+
+    expect(items.map((item) => `${item.group}:${item.kind}`)).toEqual([
+      "ai:ai",
+      "maps:map",
+      "knowledge:knowledge",
+      "knowledge:knowledge",
+    ]);
+    expect(items[2]).toMatchObject({
+      id: "knowledge:m1:s1:t/alpha 1",
+      label: "Latency budget",
+      meta: "Q4 Roadmap",
+      mapId: "m1",
+      sheetId: "s1",
+      topicId: "t/alpha 1",
+    });
+    expect(commandOptionDomId(items[2].id)).toBe("lm-cmdk-opt-knowledge:m1:s1:t/alpha 1");
+    expect(commandTargetPath(items[2])).toBe("/app/mindmaps/m1?topic=t%2Falpha%201");
+    expect(commandTargetPath(items[1])).toBe("/app/mindmaps/m1");
+    expect(commandTargetPath(items[0])).toBeNull();
+  });
+
+  it("navigates seamlessly across regular items and knowledge hits including wrap-around and clamping", () => {
+    const items = buildWorkspaceCommandItems({
+      query: "latency",
+      intlLocale: "en-US",
+      maps: [
+        { id: "m1", title: "Latency Playbook", updatedAt: "", workspaceId: null, access: "owner" },
+      ],
+      workspaces: [],
+      knowledgeHits: KNOWLEDGE_HITS,
+      labels: LABELS,
+      formatTime: () => "",
+    });
+    const total = items.length; // 4: ai, map, knowledge[0], knowledge[1]
+
+    // ArrowDown steps from regular items into knowledge hits and wraps back to 0
+    expect(stepCommandIndex(1, "ArrowDown", total)).toBe(2);
+    expect(items[2].kind).toBe("knowledge");
+    expect(stepCommandIndex(2, "ArrowDown", total)).toBe(3);
+    expect(stepCommandIndex(3, "ArrowDown", total)).toBe(0);
+
+    // ArrowUp from 0 wraps to the last knowledge hit, then steps back into regular items
+    expect(stepCommandIndex(0, "ArrowUp", total)).toBe(3);
+    expect(items[3].kind).toBe("knowledge");
+    expect(stepCommandIndex(2, "ArrowUp", total)).toBe(1);
+    expect(items[1].kind).toBe("map");
+
+    // End jumps to final knowledge hit; Home jumps back to first item
+    expect(stepCommandIndex(0, "End", total)).toBe(3);
+    expect(stepCommandIndex(3, "Home", total)).toBe(0);
+
+    // Clamping handles shrinking result lists (e.g. knowledge hits clearing on query change)
+    expect(clampCommandIndex(3, 2)).toBe(1);
+    expect(clampCommandIndex(-2, 2)).toBe(0);
+    expect(clampCommandIndex(0, 0)).toBe(-1);
+    expect(stepCommandIndex(99, "ArrowDown", total)).toBe(0);
   });
 
   it("steps and wraps keyboard selection indices across ArrowDown, ArrowUp, Home, and End", () => {

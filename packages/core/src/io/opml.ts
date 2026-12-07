@@ -5,6 +5,8 @@ import {
   generateId,
   richTextToPlainText,
   type MindmapDocument,
+  type MindmapTask,
+  type MindmapTaskStatus,
   type MindmapTopic,
 } from "../model/document.js";
 import { validateDocumentInvariants } from "../model/invariants.js";
@@ -48,6 +50,37 @@ function extractHeadTitle(xml: string): string | null {
   return title.length > 0 ? title : null;
 }
 
+const VALID_TASK_STATUSES = new Set<MindmapTaskStatus>(["todo", "in_progress", "done", "blocked"]);
+
+function parseOpmlTask(attrs: Record<string, string>): MindmapTask | undefined {
+  const rawStatus = (attrs._task ?? attrs._status ?? "").trim().toLowerCase();
+  let status: MindmapTaskStatus | undefined;
+  if (VALID_TASK_STATUSES.has(rawStatus as MindmapTaskStatus)) {
+    status = rawStatus as MindmapTaskStatus;
+  } else if (rawStatus === "checked" || rawStatus === "complete" || rawStatus === "completed") {
+    status = "done";
+  } else if (rawStatus === "unchecked" || rawStatus === "open" || rawStatus === "pending") {
+    status = "todo";
+  } else if (rawStatus === "in-progress" || rawStatus === "doing") {
+    status = "in_progress";
+  }
+  if (!status) return undefined;
+
+  const task: MindmapTask = { status };
+  if (attrs._priority) {
+    const p = Number(attrs._priority);
+    if (p === 1 || p === 2 || p === 3 || p === 4) task.priority = p;
+  }
+  if (attrs._owner?.trim()) task.owner = attrs._owner.trim().slice(0, 80);
+  if (attrs._startDate?.trim()) task.startDate = attrs._startDate.trim().slice(0, 32);
+  if (attrs._dueDate?.trim()) task.dueDate = attrs._dueDate.trim().slice(0, 32);
+  if (attrs._progress !== undefined && attrs._progress !== "") {
+    const prog = Number(attrs._progress);
+    if (Number.isFinite(prog)) task.progress = Math.max(0, Math.min(100, Math.round(prog)));
+  }
+  return task;
+}
+
 export function exportToOpml(doc: MindmapDocument, sheetId?: string): string {
   const sheet =
     doc.sheets.find((s) => s.id === (sheetId ?? doc.activeSheetId)) ?? doc.sheets[0];
@@ -55,11 +88,20 @@ export function exportToOpml(doc: MindmapDocument, sheetId?: string): string {
   const renderNode = (topic: MindmapTopic, indent: string): string => {
     const text = escapeAttr(richTextToPlainText(topic.title));
     const noteAttr = topic.note?.text ? ` _note="${escapeAttr(topic.note.text)}"` : "";
+    let taskAttrs = "";
+    if (topic.task) {
+      taskAttrs += ` _task="${escapeAttr(topic.task.status)}" _status="${escapeAttr(topic.task.status)}"`;
+      if (topic.task.priority !== undefined) taskAttrs += ` _priority="${topic.task.priority}"`;
+      if (topic.task.owner) taskAttrs += ` _owner="${escapeAttr(topic.task.owner)}"`;
+      if (topic.task.startDate) taskAttrs += ` _startDate="${escapeAttr(topic.task.startDate)}"`;
+      if (topic.task.dueDate) taskAttrs += ` _dueDate="${escapeAttr(topic.task.dueDate)}"`;
+      if (topic.task.progress !== undefined) taskAttrs += ` _progress="${topic.task.progress}"`;
+    }
     if (topic.children.length === 0) {
-      return `${indent}<outline text="${text}"${noteAttr} />`;
+      return `${indent}<outline text="${text}"${noteAttr}${taskAttrs} />`;
     }
     const inner = topic.children.map((c) => renderNode(c, `${indent}  `)).join("\n");
-    return `${indent}<outline text="${text}"${noteAttr}>\n${inner}\n${indent}</outline>`;
+    return `${indent}<outline text="${text}"${noteAttr}${taskAttrs}>\n${inner}\n${indent}</outline>`;
   };
 
   return (
@@ -121,8 +163,10 @@ export function importFromOpml(xml: string): MindmapDocument {
       attrs[am[1]] = unescapeXml(value);
     }
 
+    const task = parseOpmlTask(attrs);
     const topic = createTopic(generateId("opml"), attrs.text ?? "节点", {
       ...(attrs._note ? { note: { format: "markdown", text: attrs._note } } : {}),
+      ...(task ? { task } : {}),
     });
 
     if (stack.length === 0) {

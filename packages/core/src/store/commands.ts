@@ -6,10 +6,14 @@ import type {
   MindmapSheet,
   MindmapStructure,
   MindmapSummary,
+  MindmapTask,
+  MindmapTaskStatus,
   MindmapThemeConfig,
   MindmapTopic,
   PitchStoryline,
   RichTextDoc,
+  SheetIntentProfile,
+  TopicProperty,
   TopicProvenance,
   TopicShape,
   TopicStyleOverride,
@@ -67,7 +71,10 @@ export type MindmapCommand =
   | { type: "topic/toggleMarker"; sheetId: string; topicId: string; marker: string }
   | { type: "topic/setSticker"; sheetId: string; topicId: string; stickerId?: string }
   | { type: "topic/setLabels"; sheetId: string; topicId: string; labels: string[] }
-  | { type: "topic/toggleTask"; sheetId: string; topicId: string; status?: "todo" | "done" | null }
+  | { type: "topic/toggleTask"; sheetId: string; topicId: string; status?: MindmapTaskStatus | null }
+  | { type: "topic/setTask"; sheetId: string; topicId: string; task?: MindmapTask | null }
+  | { type: "topic/setProperties"; sheetId: string; topicId: string; properties?: TopicProperty[] | null }
+  | { type: "topic/setEdgeLabel"; sheetId: string; topicId: string; edgeLabel?: string | null }
   | { type: "topic/setCallout"; sheetId: string; topicId: string; callout?: MindmapCallout | null }
   | { type: "topic/setNote"; sheetId: string; topicId: string; text?: string }
   | { type: "topic/setHref"; sheetId: string; topicId: string; href?: MindmapTopic["href"] }
@@ -94,6 +101,9 @@ export type MindmapCommand =
       direction?: MindmapSheet["direction"];
       spacing?: MindmapSheet["spacing"];
     }
+  | { type: "sheet/setIntent"; sheetId: string; intent?: SheetIntentProfile | null }
   | { type: "sheet/setPitchPlan"; sheetId: string; pitchPlan?: PitchStoryline | null }
   | { type: "theme/set"; sheetId?: string; patch: Partial<MindmapThemeConfig> }
-  | { type: "doc/replaceSheetRoot"; sheetId: string; rootTopic: MindmapTopic };
+  | { type: "doc/replaceSheetRoot"; sheetId: string; rootTopic: MindmapTopic }
+  // 5. Atomic batch transaction
+  | { type: "batch"; sheetId?: string; label?: string; commands: MindmapCommand[] };

@@ -4,23 +4,18 @@ import { getIntlLocale } from "@mindmap/core/i18n";
 import { OWNER_HEADER, type MindmapSummary } from "./drafts/shared.js";
 import { useI18n } from "./i18n.js";
 import { navigate } from "./navigation.js";
-import { PERSONAL, SHARED, spacePath, type WorkspaceSummary } from "./workspace-groups.js";
+import { PERSONAL, SHARED, type WorkspaceSummary } from "./workspace-groups.js";
 import { formatRelativeTime } from "./WorkspaceMapsView.js";
 import {
   buildWorkspaceCommandItems,
+  clampCommandIndex,
+  commandOptionDomId,
+  commandTargetPath,
   stepCommandIndex,
+  type KnowledgeHit,
   type WorkspaceCommandGroup,
   type WorkspaceCommandItem,
 } from "./workspace-commandk.js";
-
-interface KnowledgeHit {
-  mapId: string;
-  mapTitle: string;
-  sheetId: string;
-  topicId: string;
-  title: string;
-  snippet: string;
-}
 
 export function WorkspaceCommandK({ open, owner, maps, workspaces, onClose, onToggleTheme, onToggleLocale, onQuickAiCreate }: {
   open: boolean;
@@ -59,6 +54,7 @@ export function WorkspaceCommandK({ open, owner, maps, workspaces, onClose, onTo
         .then((res) => (res.ok ? res.json() : null))
         .then((data: { results?: KnowledgeHit[] } | null) => {
           if (data && Array.isArray(data.results)) setKnowledgeHits(data.results);
+          else setKnowledgeHits([]);
         })
         .catch(() => {});
     }, 180);
@@ -75,6 +71,7 @@ export function WorkspaceCommandK({ open, owner, maps, workspaces, onClose, onTo
         intlLocale,
         maps,
         workspaces,
+        knowledgeHits,
         labels: {
           myMaps: t.common.myMaps,
           sharedMaps: t.workspace.navShared,
@@ -90,13 +87,14 @@ export function WorkspaceCommandK({ open, owner, maps, workspaces, onClose, onTo
         },
         formatTime: (updatedAt) => formatRelativeTime(updatedAt, locale),
       }),
-    [query, intlLocale, maps, workspaces, t, locale],
+    [query, intlLocale, maps, workspaces, knowledgeHits, t, locale],
   );
 
   useEffect(() => {
     if (!open) {
       setQuery("");
       setActiveIndex(0);
+      setKnowledgeHits([]);
       return;
     }
     returnFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -118,7 +116,11 @@ export function WorkspaceCommandK({ open, owner, maps, workspaces, onClose, onTo
     setActiveIndex(0);
   }, [query]);
 
-  const clampedIndex = items.length > 0 ? Math.min(activeIndex, items.length - 1) : -1;
+  const clampedIndex = clampCommandIndex(activeIndex, items.length);
+
+  useEffect(() => {
+    itemRefs.current.length = items.length;
+  }, [items.length]);
 
   useEffect(() => {
     if (!open || clampedIndex < 0) return;
@@ -129,17 +131,26 @@ export function WorkspaceCommandK({ open, owner, maps, workspaces, onClose, onTo
 
   const runItem = (item: WorkspaceCommandItem) => {
     onClose();
-    if (item.kind === "ai" && item.prompt) void onQuickAiCreate(item.prompt);
-    else if (item.kind === "map" && item.mapId) navigate(`/app/mindmaps/${item.mapId}`);
-    else if (item.kind === "new-map") navigate("/app");
-    else if (item.kind === "theme") onToggleTheme();
-    else if (item.kind === "locale") onToggleLocale();
-    else if (item.kind === "space" && item.spaceId) navigate(spacePath(item.spaceId));
+    if (item.kind === "ai" && item.prompt) {
+      void onQuickAiCreate(item.prompt);
+      return;
+    }
+    if (item.kind === "theme") {
+      onToggleTheme();
+      return;
+    }
+    if (item.kind === "locale") {
+      onToggleLocale();
+      return;
+    }
+    const targetPath = commandTargetPath(item);
+    if (targetPath) navigate(targetPath);
   };
 
   const renderIcon = (item: WorkspaceCommandItem) => {
     if (item.kind === "ai") return <Sparkles size={14}/>;
     if (item.kind === "map") return <GitBranch size={13}/>;
+    if (item.kind === "knowledge") return <FileSearch size={13}/>;
     if (item.kind === "new-map") return <Plus size={13}/>;
     if (item.kind === "theme") return <Sparkles size={13}/>;
     if (item.kind === "locale") return <Languages size={13}/>;
@@ -152,9 +163,11 @@ export function WorkspaceCommandK({ open, owner, maps, workspaces, onClose, onTo
     ai: t.cmdk.groupAi,
     maps: t.cmdk.groupMaps,
     actions: t.cmdk.groupActions,
+    knowledge: locale === "zh" ? `跨图节点命中 (${knowledgeHits.length})` : `Knowledge Matches (${knowledgeHits.length})`,
   };
 
   const activeItem = clampedIndex >= 0 ? items[clampedIndex] : undefined;
+  const activeOptionId = activeItem ? commandOptionDomId(activeItem.id) : undefined;
   let lastGroup: WorkspaceCommandGroup | null = null;
 
   return <div className="lm-cmdk-overlay" onClick={onClose}>
@@ -186,6 +199,11 @@ export function WorkspaceCommandK({ open, owner, maps, workspaces, onClose, onTo
         <Search size={15}/>
         <input
           autoFocus
+          role="combobox"
+          aria-expanded="true"
+          aria-controls="lm-cmdk-listbox"
+          aria-activedescendant={activeOptionId}
+          aria-autocomplete="list"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           placeholder={t.cmdk.placeholder}
@@ -204,7 +222,7 @@ export function WorkspaceCommandK({ open, owner, maps, workspaces, onClose, onTo
           }}
         />
       </div>
-      <div id="lm-cmdk-listbox" className="lm-cmdk-list">
+      <div id="lm-cmdk-listbox" role="listbox" aria-label={t.cmdk.dialogAria} className="lm-cmdk-list">
         {items.map((item, idx) => {
           const showHeading = item.group !== lastGroup;
           lastGroup = item.group;
@@ -214,8 +232,10 @@ export function WorkspaceCommandK({ open, owner, maps, workspaces, onClose, onTo
               {showHeading && <div className="lm-cmdk-group-title">{groupTitles[item.group]}</div>}
               <button
                 ref={(el) => { itemRefs.current[idx] = el; }}
-                id={`lm-cmdk-opt-${item.id}`}
+                id={commandOptionDomId(item.id)}
                 type="button"
+                role="option"
+                aria-selected={isSelected}
                 aria-current={isSelected ? "true" : undefined}
                 className={`lm-cmdk-item${item.accent ? " is-accent" : ""}${isSelected ? " is-selected" : ""}`}
                 onMouseEnter={() => setActiveIndex(idx)}
@@ -228,28 +248,6 @@ export function WorkspaceCommandK({ open, owner, maps, workspaces, onClose, onTo
             </div>
           );
         })}
-        {knowledgeHits.length > 0 && (
-          <div>
-            <div className="lm-cmdk-group-title">
-              {locale === "zh" ? `跨图节点命中 (${knowledgeHits.length})` : `Knowledge Matches (${knowledgeHits.length})`}
-            </div>
-            {knowledgeHits.map((hit) => (
-              <button
-                key={`${hit.mapId}:${hit.sheetId}:${hit.topicId}`}
-                type="button"
-                className="lm-cmdk-item"
-                onClick={() => {
-                  onClose();
-                  navigate(`/app/mindmaps/${hit.mapId}?topic=${encodeURIComponent(hit.topicId)}`);
-                }}
-              >
-                <FileSearch size={13} />
-                <span>{hit.title}</span>
-                <small>{hit.mapTitle}</small>
-              </button>
-            ))}
-          </div>
-        )}
       </div>
     </div>
   </div>;

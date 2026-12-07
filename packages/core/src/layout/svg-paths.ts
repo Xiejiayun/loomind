@@ -1,4 +1,4 @@
-import type { TopicShape } from "../model/document.js";
+import type { MindmapSummary, TopicShape } from "../model/document.js";
 import type { LayoutBox, Point } from "./types.js";
 
 /** Deterministic FNV-1a 32-bit hash for non-flickering roughjs seed */
@@ -153,6 +153,55 @@ export function buildCurlyBracePath(
     `M ${r(xOuter)} ${r(y0)} ` +
     `C ${r(cx)} ${r(y0)}, ${r(cx)} ${r(ym)}, ${r(xTip)} ${r(ym)} ` +
     `C ${r(cx)} ${r(ym)}, ${r(cx)} ${r(y1)}, ${r(xOuter)} ${r(y1)}`
+  );
+}
+
+/** Dispatches all 4 summary brace styles: curly, bracket, angled, round. */
+export function buildSummaryBracePath(
+  cx: number,
+  y0: number,
+  y1: number,
+  dir: 1 | -1,
+  brace: MindmapSummary["brace"] = "curly",
+  width = 14,
+): string {
+  if (brace === "curly") {
+    return buildCurlyBracePath(cx, y0, y1, dir, width);
+  }
+  const ym = (y0 + y1) / 2;
+  const halfW = width * 0.5;
+  const xOuter = cx - dir * halfW;
+  const xTip = cx + dir * halfW;
+
+  if (brace === "bracket") {
+    const xStem = cx + dir * (halfW * 0.35);
+    return (
+      `M ${r(xOuter)} ${r(y0)} H ${r(xStem)} V ${r(y1)} H ${r(xOuter)} ` +
+      `M ${r(xStem)} ${r(ym)} H ${r(xTip)}`
+    );
+  }
+
+  if (brace === "angled") {
+    const xMid = cx;
+    const span = Math.max(0, y1 - y0);
+    const bevel = Math.min(10, span * 0.18);
+    return (
+      `M ${r(xOuter)} ${r(y0)} L ${r(xMid)} ${r(y0 + bevel)} ` +
+      `L ${r(xMid)} ${r(ym - bevel * 0.6)} L ${r(xTip)} ${r(ym)} ` +
+      `L ${r(xMid)} ${r(ym + bevel * 0.6)} L ${r(xMid)} ${r(y1 - bevel)} ` +
+      `L ${r(xOuter)} ${r(y1)}`
+    );
+  }
+
+  // "round" — smooth semicircular C-arc with subtle outward midpoint tick
+  const rad = Math.min(Math.max(4, (y1 - y0) * 0.25), width * 0.9);
+  const xSpine = cx + dir * (halfW * 0.45);
+  return (
+    `M ${r(xOuter)} ${r(y0)} ` +
+    `Q ${r(xSpine)} ${r(y0)} ${r(xSpine)} ${r(y0 + rad)} ` +
+    `V ${r(y1 - rad)} ` +
+    `Q ${r(xSpine)} ${r(y1)} ${r(xOuter)} ${r(y1)} ` +
+    `M ${r(xSpine)} ${r(ym)} H ${r(xTip)}`
   );
 }
 

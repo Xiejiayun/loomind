@@ -10,11 +10,7 @@ export const timelineStructurePlugin: StructureLayoutPlugin = {
   layoutChildren(parent: MindmapTopic, parentNode: LayoutNode, ctx: LayoutBuildContext): LayoutBox {
     if (parent.children.length === 0) return parentNode.box;
 
-    const spineY = parentNode.contentBox.y + parentNode.contentBox.height / 2;
-    const gapX = 40 * ctx.spacingScale;
-    const armY = 34 * ctx.spacingScale;
     const itemGapY = 10 * ctx.spacingScale;
-
     const estimateIndentedHeight = (t: MindmapTopic): number => {
       const m = ctx.measurements.get(t.id)!;
       if (t.collapsed || t.children.length === 0) return m.height;
@@ -23,6 +19,122 @@ export const timelineStructurePlugin: StructureLayoutPlugin = {
         t.children.reduce((acc, c) => acc + itemGapY + estimateIndentedHeight(c), 0)
       );
     };
+
+    const estimateIndentedWidth = (t: MindmapTopic, indent = 0): number => {
+      const m = ctx.measurements.get(t.id)!;
+      let maxW = indent + m.width;
+      if (!t.collapsed) {
+        for (const c of t.children) {
+          maxW = Math.max(maxW, estimateIndentedWidth(c, indent + 28));
+        }
+      }
+      return maxW;
+    };
+
+    const dir = ctx.sheet.direction;
+    if (dir === "topDown" || dir === "bottomUp") {
+      const goUp = dir === "bottomUp";
+      const spineX = parentNode.contentBox.x + parentNode.contentBox.width / 2;
+      const gapY = 36 * ctx.spacingScale;
+      const armX = 36 * ctx.spacingScale;
+
+      let bounds = parentNode.box;
+      const spineStartY = goUp
+        ? parentNode.contentBox.y
+        : parentNode.contentBox.y + parentNode.contentBox.height;
+      let cursorY = goUp
+        ? parentNode.box.y - gapY
+        : parentNode.box.y + parentNode.box.height + gapY;
+      let lastAnchorY = goUp ? spineStartY - 24 : spineStartY + 24;
+
+      for (let i = 0; i < parent.children.length; i++) {
+        const child = parent.children[i];
+        const onRight = i % 2 === 0;
+        const m = ctx.measurements.get(child.id)!;
+        const fullSubtreeH = estimateIndentedHeight(child);
+        const fullSubtreeW = estimateIndentedWidth(child);
+
+        const childX = onRight ? spineX + armX : spineX - armX - fullSubtreeW;
+        const childY = goUp ? cursorY - fullSubtreeH : cursorY;
+        const subBox = ctx.placeSubtree(
+          child,
+          childX,
+          childY,
+          onRight ? "right" : "left",
+          child.structure ?? "indented",
+        );
+        const cNode = ctx.nodes.get(child.id)!;
+        const stemY = cNode.contentBox.y + cNode.contentBox.height / 2;
+        const spineInset = 1.2;
+        const stemStartX = onRight ? spineX + spineInset : spineX - spineInset;
+        const targetX = onRight ? cNode.contentBox.x : cNode.contentBox.x + cNode.contentBox.width;
+
+        const stemPath = `M ${r(stemStartX)} ${r(stemY)} H ${r(targetX)}`;
+        const seed = fnv1aSeed(`tl-vstem:${child.id}`);
+        ctx.edges.push({
+          id: `e:${parent.id}->${child.id}`,
+          fromId: parent.id,
+          toId: child.id,
+          kind: "elbow",
+          svgPath: ctx.theme.handdrawn ? buildRoughSvgPath(stemPath, seed, true) : stemPath,
+          color: cNode.accentColor,
+          strokeWidth: 2,
+          handdrawn: ctx.theme.handdrawn,
+          seed,
+        });
+
+        // Milestone dot on vertical spine
+        const dotR = 4.5;
+        const dotPath = `M ${r(spineX - dotR)} ${r(stemY)} A ${dotR} ${dotR} 0 1 0 ${r(spineX + dotR)} ${r(stemY)} A ${dotR} ${dotR} 0 1 0 ${r(spineX - dotR)} ${r(stemY)} Z`;
+        ctx.edges.push({
+          id: `tl-dot:${child.id}`,
+          fromId: parent.id,
+          toId: child.id,
+          kind: "tapered",
+          svgPath: dotPath,
+          fillPath: dotPath,
+          color: cNode.accentColor,
+          strokeWidth: 1,
+          handdrawn: false,
+          seed,
+        });
+
+        lastAnchorY = goUp ? Math.min(lastAnchorY, stemY - 28) : Math.max(lastAnchorY, stemY + 28);
+        bounds = unionBox(bounds, subBox);
+        cursorY = goUp
+          ? Math.min(cursorY - m.height, subBox.y) - gapY
+          : Math.max(cursorY + m.height, subBox.y + subBox.height) + gapY;
+      }
+
+      // Main vertical timeline spine with directional arrow chevron
+      const arrowY = lastAnchorY;
+      const chevron = goUp
+        ? `M ${r(spineX - 6)} ${r(arrowY + 8)} L ${r(spineX)} ${r(arrowY)} L ${r(spineX + 6)} ${r(arrowY + 8)}`
+        : `M ${r(spineX - 6)} ${r(arrowY - 8)} L ${r(spineX)} ${r(arrowY)} L ${r(spineX + 6)} ${r(arrowY - 8)}`;
+      const spinePath = `M ${r(spineX)} ${r(spineStartY)} V ${r(arrowY)} ${chevron}`;
+      const spineSeed = fnv1aSeed(`tl-vspine:${parent.id}`);
+      const minY = Math.min(spineStartY, arrowY);
+      const maxY = Math.max(spineStartY, arrowY);
+      const spineBounds: LayoutBox = { x: spineX - 8, y: minY, width: 16, height: Math.max(8, maxY - minY + 4) };
+      ctx.edges.push({
+        id: `spine:${parent.id}`,
+        fromId: parent.id,
+        toId: parent.children[parent.children.length - 1].id,
+        kind: "timeline-spine",
+        svgPath: ctx.theme.handdrawn ? buildRoughSvgPath(spinePath, spineSeed, true) : spinePath,
+        bounds: spineBounds,
+        color: parentNode.accentColor,
+        strokeWidth: 3.5,
+        handdrawn: ctx.theme.handdrawn,
+        seed: spineSeed,
+      });
+
+      return unionBox(bounds, spineBounds);
+    }
+
+    const spineY = parentNode.contentBox.y + parentNode.contentBox.height / 2;
+    const gapX = 40 * ctx.spacingScale;
+    const armY = 34 * ctx.spacingScale;
 
     let cursorX = parentNode.box.x + parentNode.box.width + gapX;
     let bounds = parentNode.box;

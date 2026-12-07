@@ -1,6 +1,8 @@
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { createDocument, createSheet, createTopic, LayoutEngine } from "@loomind/core";
-import { selectVisibleEdges } from "../src/canvas/SvgLayer.js";
+import { selectVisibleEdges, SvgLayer } from "../src/canvas/SvgLayer.js";
 
 describe("selectVisibleEdges", () => {
   it("culls far off-screen edges while preserving edges inside or spanning the viewport", () => {
@@ -70,5 +72,89 @@ describe("selectVisibleEdges", () => {
       { width: 320, height: 240 },
     );
     expect(brVisible.some((edge) => edge.id === "brace:root")).toBe(true);
+  });
+});
+
+describe("SvgLayer rendering", () => {
+  it("renders edge labels, relationship arrow modes, semanticKind metadata, and perimeter-anchored control lines", () => {
+    const a = createTopic("a", "Source", { edgeLabel: "if valid" });
+    const b = createTopic("b", "Target");
+    const c = createTopic("c", "Review");
+    const root = createTopic("root", "Root", { children: [a, b, c] });
+    const doc = createDocument([
+      createSheet("sheet", "Expressive", root, {
+        relationships: [
+          {
+            id: "rel-end",
+            fromId: "a",
+            toId: "b",
+            title: "feeds",
+            semanticKind: "depends",
+            arrow: "end",
+          },
+          {
+            id: "rel-both",
+            fromId: "b",
+            toId: "c",
+            semanticKind: "contradicts",
+            arrow: "both",
+          },
+          {
+            id: "rel-none",
+            fromId: "a",
+            toId: "c",
+            title: "linked",
+            arrow: "none",
+          },
+        ],
+      }),
+    ]);
+    const layout = new LayoutEngine().compute(doc);
+    const relEnd = layout.relationships.find((r) => r.id === "rel-end")!;
+    expect(relEnd.startPort).toBeDefined();
+    expect(relEnd.endPort).toBeDefined();
+
+    const html = renderToStaticMarkup(
+      React.createElement(SvgLayer, {
+        layout,
+        selectedRelationshipId: "rel-end",
+        selectedBoundaryId: null,
+        onSelectRelationship: () => {},
+        onSelectBoundary: () => {},
+        onStartDragControl: () => {},
+      }),
+    );
+
+    // Edge label rendered for topic `a`
+    expect(html).toContain('data-edge-label="e:root-&gt;a"');
+    expect(html).toContain(">if valid</text>");
+
+    // Relationship `rel-end`: semanticKind + title combined, arrow="end" => marker-end only
+    expect(html).toContain('data-relationship-id="rel-end"');
+    expect(html).toContain('data-relationship-arrow="end"');
+    expect(html).toContain('data-semantic-kind="depends"');
+    expect(html).toContain(">depends · feeds</text>");
+
+    // Relationship `rel-both`: semanticKind-only badge + arrow="both" => marker-start & marker-end
+    const relBothSlice = html.slice(html.indexOf('data-relationship-id="rel-both"'), html.indexOf('data-relationship-id="rel-none"'));
+    expect(relBothSlice).toContain('data-relationship-arrow="both"');
+    expect(relBothSlice).toContain('data-semantic-kind="contradicts"');
+    expect(relBothSlice).toContain('marker-start="url(#');
+    expect(relBothSlice).toContain('marker-end="url(#');
+    expect(relBothSlice).toContain(">contradicts</text>");
+
+    // Relationship `rel-none`: arrow="none" => no marker-start or marker-end
+    const relNoneSlice = html.slice(html.indexOf('data-relationship-id="rel-none"'));
+    expect(relNoneSlice).toContain('data-relationship-arrow="none"');
+    expect(relNoneSlice).not.toContain("marker-start=");
+    expect(relNoneSlice).not.toContain("marker-end=");
+    expect(relNoneSlice).toContain(">linked</text>");
+
+    // Selected relationship handle guide lines anchor to startPort / endPort, not node centers
+    const handlesSlice = html.slice(html.indexOf('data-relationship-handles="rel-end"'));
+    expect(handlesSlice).toContain(`x1="${relEnd.startPort!.x}"`);
+    expect(handlesSlice).toContain(`y1="${relEnd.startPort!.y}"`);
+    expect(handlesSlice).toContain(`x1="${relEnd.endPort!.x}"`);
+    expect(handlesSlice).toContain(`y1="${relEnd.endPort!.y}"`);
   });
 });

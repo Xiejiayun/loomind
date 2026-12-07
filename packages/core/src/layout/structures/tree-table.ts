@@ -1,3 +1,4 @@
+import { getLocale } from "../../i18n.js";
 import type { MindmapTopic } from "../../model/document.js";
 import { mixHexWithAlpha } from "../../theme/tokens.js";
 import { fnv1aSeed } from "../svg-paths.js";
@@ -15,30 +16,77 @@ export const treeTableStructurePlugin: StructureLayoutPlugin = {
     const cellPadY = 10;
     const minRowH = Math.round(40 * ctx.spacingScale);
     const minColW = Math.round(128 * ctx.spacingScale);
+    const minPropColW = Math.round(96 * ctx.spacingScale);
 
-    // 1. Measure max depth & uniform column width per depth (1..maxDepth)
+    // 1. Measure max depth, uniform column width per depth (1..maxDepth), and structured property columns
     let maxDepth = 1;
     const colWidths = new Map<number, number>();
+    const propertyKeys: string[] = [];
+    const propertyKeySet = new Set<string>();
+    const propColWidths = new Map<string, number>();
 
     const scanCols = (t: MindmapTopic, depth: number) => {
       maxDepth = Math.max(maxDepth, depth);
       const m = ctx.measurements.get(t.id)!;
       const neededW = Math.max(minColW, m.width + cellPadX * 2 + (depth === 1 ? 10 : 4));
       colWidths.set(depth, Math.max(colWidths.get(depth) ?? 0, neededW));
+
+      if (t.properties?.length) {
+        for (const prop of t.properties) {
+          if (!propertyKeySet.has(prop.key) && propertyKeys.length < 8) {
+            propertyKeySet.add(prop.key);
+            propertyKeys.push(prop.key);
+            const hdrW = ctx.measurer.measurePlainText(prop.key, {
+              fontSize: 11,
+              fontWeight: 600,
+              maxWidth: 220,
+            }).width;
+            propColWidths.set(prop.key, Math.max(minPropColW, Math.ceil(hdrW + cellPadX * 2)));
+          }
+          if (propertyKeySet.has(prop.key)) {
+            const valW = ctx.measurer.measurePlainText(prop.value, {
+              fontSize: 11,
+              fontWeight: 400,
+              maxWidth: 220,
+            }).width;
+            const prevW = propColWidths.get(prop.key) ?? minPropColW;
+            propColWidths.set(prop.key, Math.max(prevW, Math.ceil(valW + cellPadX * 2)));
+          }
+        }
+      }
+
       if (!t.collapsed) {
         for (const c of t.children) scanCols(c, depth + 1);
       }
     };
     for (const child of parent.children) scanCols(child, 1);
 
-    // Pre-compute column X offsets (relative to tableLeft)
+    const hasProperties = propertyKeys.length > 0;
+
+    // Pre-compute hierarchy column X offsets (relative to tableLeft)
     const colOffsets = new Map<number, number>();
-    let totalTableW = 0;
+    let hierarchyTableW = 0;
     for (let d = 1; d <= maxDepth; d++) {
-      colOffsets.set(d, totalTableW);
-      totalTableW += colWidths.get(d) ?? minColW;
+      colOffsets.set(d, hierarchyTableW);
+      hierarchyTableW += colWidths.get(d) ?? minColW;
     }
-    totalTableW = Math.max(totalTableW, parentNode.box.width + cellPadX * 2);
+
+    // Pre-compute property column X offsets (appended right of hierarchy columns)
+    const propColOffsets = new Map<string, number>();
+    let totalPropW = 0;
+    for (const key of propertyKeys) {
+      propColOffsets.set(key, hierarchyTableW + totalPropW);
+      totalPropW += propColWidths.get(key) ?? minPropColW;
+    }
+
+    const rawTableW = hierarchyTableW + totalPropW;
+    const totalTableW = Math.max(rawTableW, parentNode.box.width + cellPadX * 2);
+    // If parentNode is wider than columns combined, distribute extra width to last hierarchy column (or total right edge)
+    const extraW = totalTableW - rawTableW;
+    if (extraW > 0 && hasProperties) {
+      const lastKey = propertyKeys[propertyKeys.length - 1];
+      propColWidths.set(lastKey, (propColWidths.get(lastKey) ?? minPropColW) + extraW);
+    }
 
     // 2. Measure exact merged row heights (zero gap -> crisp shared gridlines)
     const rowHeights = new Map<string, number>();
@@ -59,11 +107,14 @@ export const treeTableStructurePlugin: StructureLayoutPlugin = {
     // 3. Position table centered under a flush top header band containing parentNode
     const headerPadY = 14;
     const headerH = parentNode.box.height + headerPadY * 2;
+    const colHeaderH = hasProperties ? 32 : 0;
     const tableLeft = parentNode.box.x + parentNode.box.width / 2 - totalTableW / 2;
     const tableTop = parentNode.box.y - headerPadY;
-    const bodyTop = tableTop + headerH;
+    const colHeaderTop = tableTop + headerH;
+    const bodyTop = colHeaderTop + colHeaderH;
     const tableRight = tableLeft + totalTableW;
     const tableBottom = bodyTop + bodyH;
+    const hierarchyRight = hasProperties ? tableLeft + hierarchyTableW : tableRight;
     const gridColor = ctx.palette.cardBorder;
 
     // Subtle header background fill
@@ -71,7 +122,7 @@ export const treeTableStructurePlugin: StructureLayoutPlugin = {
     const headerBgPath =
       `M ${r(tableLeft + rad)} ${r(tableTop)} H ${r(tableRight - rad)} ` +
       `Q ${r(tableRight)} ${r(tableTop)} ${r(tableRight)} ${r(tableTop + rad)} ` +
-      `V ${r(bodyTop)} H ${r(tableLeft)} V ${r(tableTop + rad)} ` +
+      `V ${r(colHeaderTop)} H ${r(tableLeft)} V ${r(tableTop + rad)} ` +
       `Q ${r(tableLeft)} ${r(tableTop)} ${r(tableLeft + rad)} ${r(tableTop)} Z`;
     ctx.edges.push({
       id: `tt-hdrbg:${parent.id}`,
@@ -88,12 +139,67 @@ export const treeTableStructurePlugin: StructureLayoutPlugin = {
     });
 
     // Place cells recursively with flush right-edge spanning for shallow leaves
-    const gridLines: string[] = [`M ${r(tableLeft)} ${r(bodyTop)} H ${r(tableRight)}`];
+    const gridLines: string[] = [`M ${r(tableLeft)} ${r(colHeaderTop)} H ${r(tableRight)}`];
+
+    if (hasProperties) {
+      // Column Header sub-band fill + dividers + structured column header metadata
+      const colHdrPath = `M ${r(tableLeft)} ${r(colHeaderTop)} H ${r(tableRight)} V ${r(bodyTop)} H ${r(tableLeft)} Z`;
+      ctx.edges.push({
+        id: `tt-colhdrbg:${parent.id}`,
+        fromId: parent.id,
+        toId: parent.id,
+        kind: "tapered",
+        svgPath: colHdrPath,
+        fillPath: colHdrPath,
+        bounds: { x: tableLeft, y: colHeaderTop, width: totalTableW, height: colHeaderH },
+        color: mixHexWithAlpha(parentNode.accentColor, ctx.palette.isDark ? 0.22 : 0.11),
+        strokeWidth: 0,
+        handdrawn: false,
+        seed: fnv1aSeed(`tt-colhdrbg:${parent.id}`),
+      });
+      gridLines.push(`M ${r(tableLeft)} ${r(bodyTop)} H ${r(tableRight)}`);
+
+      const isEn = getLocale() === "en";
+      for (let d = 1; d <= maxDepth; d++) {
+        const cx = tableLeft + (colOffsets.get(d) ?? 0);
+        const cw = colWidths.get(d) ?? minColW;
+        if (d > 1) {
+          gridLines.push(`M ${r(cx)} ${r(colHeaderTop)} V ${r(bodyTop)}`);
+        }
+        const label =
+          d === 1
+            ? isEn
+              ? "Category"
+              : "分类 / 主题"
+            : isEn
+              ? `Level ${d}`
+              : `子项 ${d}`;
+        ctx.tableHeaders.push({
+          id: `tt-hdr:${parent.id}:d${d}`,
+          label,
+          box: { x: cx, y: colHeaderTop, width: cw, height: colHeaderH },
+          kind: "hierarchy",
+        });
+      }
+
+      for (const key of propertyKeys) {
+        const px = tableLeft + (propColOffsets.get(key) ?? hierarchyTableW);
+        const pw = propColWidths.get(key) ?? minPropColW;
+        gridLines.push(`M ${r(px)} ${r(colHeaderTop)} V ${r(tableBottom)}`);
+        ctx.tableHeaders.push({
+          id: `tt-hdr:${parent.id}:p:${key}`,
+          label: key,
+          box: { x: px, y: colHeaderTop, width: pw, height: colHeaderH },
+          kind: "property",
+          propertyKey: key,
+        });
+      }
+    }
 
     const placeCell = (t: MindmapTopic, depth: number, rowY: number, allocatedH: number, parentCell: LayoutNode) => {
       const colX = tableLeft + (colOffsets.get(depth) ?? 0);
       const isLeaf = t.collapsed || t.children.length === 0;
-      const cellW = isLeaf ? tableRight - colX : (colWidths.get(depth) ?? minColW);
+      const cellW = isLeaf ? hierarchyRight - colX : (colWidths.get(depth) ?? minColW);
       const m = ctx.measurements.get(t.id)!;
 
       const nodeX = colX + (depth === 1 ? cellPadX + 4 : cellPadX);
@@ -142,6 +248,31 @@ export const treeTableStructurePlugin: StructureLayoutPlugin = {
         });
       }
 
+      // Emit aligned structured property cells for leaf rows (or any row with properties when leaf)
+      if (hasProperties && isLeaf) {
+        const propByKey = new Map<string, string>();
+        if (t.properties?.length) {
+          for (const prop of t.properties) {
+            if (!propByKey.has(prop.key)) propByKey.set(prop.key, prop.value);
+          }
+        }
+        for (const key of propertyKeys) {
+          const px = tableLeft + (propColOffsets.get(key) ?? hierarchyTableW);
+          const pw = propColWidths.get(key) ?? minPropColW;
+          const val = propByKey.get(key) ?? "";
+          ctx.tableCells.push({
+            id: `tt-cell:${t.id}:${key}`,
+            topicId: t.id,
+            propertyKey: key,
+            value: val,
+            box: { x: px, y: rowY, width: pw, height: allocatedH },
+          });
+        }
+        if (rowY + allocatedH < tableBottom - 0.5) {
+          gridLines.push(`M ${r(hierarchyRight)} ${r(rowY + allocatedH)} H ${r(tableRight)}`);
+        }
+      }
+
       // Horizontal divider at bottom of this cell (skip outermost bottom border)
       if (rowY + allocatedH < tableBottom - 0.5) {
         gridLines.push(`M ${r(colX)} ${r(rowY + allocatedH)} H ${r(colX + cellW)}`);
@@ -178,7 +309,7 @@ export const treeTableStructurePlugin: StructureLayoutPlugin = {
       x: tableLeft,
       y: tableTop,
       width: totalTableW,
-      height: headerH + bodyH,
+      height: headerH + colHeaderH + bodyH,
     };
 
     // Emit shared inner hairline gridlines

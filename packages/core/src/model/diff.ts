@@ -1,17 +1,23 @@
 import { richTextToPlainText, type MindmapDocument, type MindmapSheet, type MindmapTopic } from "./document.js";
 import { collectAllTopics } from "./invariants.js";
+import { canonicalJson } from "./schema.js";
 
 export type TopicDiffField =
   | "title"
   | "subtitle"
   | "note"
   | "labels"
+  | "properties"
+  | "markers"
+  | "callout"
+  | "edgeLabel"
   | "task"
   | "equation"
   | "image"
   | "href"
   | "provenance"
-  | "style";
+  | "style"
+  | "moved";
 
 export interface TopicDiffEntry {
   sheetId: string;
@@ -20,12 +26,26 @@ export interface TopicDiffEntry {
   title: string;
   previousTitle?: string;
   changedFields?: TopicDiffField[];
+  previousParentId?: string | null;
+  nextParentId?: string | null;
+}
+
+export type SheetDiffEntityKind = "boundary" | "summary" | "relationship" | "intent";
+
+export interface SheetDiffEntry {
+  sheetId: string;
+  sheetTitle: string;
+  kind: SheetDiffEntityKind;
+  entityId?: string;
+  change: "added" | "removed" | "modified";
 }
 
 export interface DocumentDiffSummary {
   added: TopicDiffEntry[];
   removed: TopicDiffEntry[];
   modified: TopicDiffEntry[];
+  moved?: TopicDiffEntry[];
+  sheetChanges?: SheetDiffEntry[];
   unchangedCount: number;
   sheetsAdded: number;
   sheetsRemoved: number;
@@ -35,34 +55,110 @@ function collectSheetTopics(sheet: MindmapSheet): Map<string, MindmapTopic> {
   return collectAllTopics(sheet);
 }
 
-function diffTopicFields(before: MindmapTopic, after: MindmapTopic): TopicDiffField[] {
+interface TopicPosition {
+  parentId: string | null;
+  containerKind: "root" | "floating" | "summary" | "child";
+  siblingIndex: number;
+}
+
+function collectTopicPositions(sheet: MindmapSheet): Map<string, TopicPosition> {
+  const positions = new Map<string, TopicPosition>();
+  const walk = (topic: MindmapTopic, parentId: string | null, containerKind: TopicPosition["containerKind"], siblingIndex: number) => {
+    positions.set(topic.id, { parentId, containerKind, siblingIndex });
+    for (let i = 0; i < topic.children.length; i++) {
+      walk(topic.children[i], topic.id, "child", i);
+    }
+  };
+  walk(sheet.rootTopic, null, "root", 0);
+  for (let i = 0; i < sheet.floatingTopics.length; i++) {
+    walk(sheet.floatingTopics[i], null, "floating", i);
+  }
+  for (let i = 0; i < sheet.summaries.length; i++) {
+    walk(sheet.summaries[i].topic, sheet.summaries[i].id, "summary", i);
+  }
+  return positions;
+}
+
+/**
+ * Returns the set of child IDs whose relative order among surviving common siblings changed
+ * under the same parent (ignoring pure index shifts caused solely by adding/removing other siblings).
+ */
+function findReorderedSiblings(beforeIds: readonly string[], afterIds: readonly string[]): Set<string> {
+  const afterSet = new Set(afterIds);
+  const beforeCommon = beforeIds.filter((id) => afterSet.has(id));
+  if (beforeCommon.length <= 1) return new Set();
+  const beforeSet = new Set(beforeCommon);
+  const afterCommon = afterIds.filter((id) => beforeSet.has(id));
+  const reordered = new Set<string>();
+  for (let i = 0; i < beforeCommon.length; i++) {
+    if (beforeCommon[i] !== afterCommon[i]) {
+      reordered.add(beforeCommon[i]);
+      reordered.add(afterCommon[i]);
+    }
+  }
+  return reordered;
+}
+
+function diffTopicFields(before: MindmapTopic, after: MindmapTopic, wasMoved: boolean): TopicDiffField[] {
   const fields: TopicDiffField[] = [];
   if (richTextToPlainText(before.title) !== richTextToPlainText(after.title)) fields.push("title");
   if ((before.subtitle ?? "") !== (after.subtitle ?? "")) fields.push("subtitle");
   if ((before.note?.text ?? "") !== (after.note?.text ?? "")) fields.push("note");
   if (JSON.stringify(before.labels ?? []) !== JSON.stringify(after.labels ?? [])) fields.push("labels");
-  if ((before.task?.status ?? null) !== (after.task?.status ?? null)) fields.push("task");
+  if (canonicalJson(before.properties ?? []) !== canonicalJson(after.properties ?? [])) fields.push("properties");
+  if (JSON.stringify(before.markers ?? []) !== JSON.stringify(after.markers ?? [])) fields.push("markers");
+  if (canonicalJson(before.callout ?? null) !== canonicalJson(after.callout ?? null)) fields.push("callout");
+  if ((before.edgeLabel ?? "") !== (after.edgeLabel ?? "")) fields.push("edgeLabel");
+  if (canonicalJson(before.task ?? null) !== canonicalJson(after.task ?? null)) fields.push("task");
   if ((before.equation?.latex ?? "") !== (after.equation?.latex ?? "")) fields.push("equation");
   if ((before.image?.resourceId ?? "") !== (after.image?.resourceId ?? "")) fields.push("image");
-  if (JSON.stringify(before.href ?? null) !== JSON.stringify(after.href ?? null)) fields.push("href");
-  if (JSON.stringify(before.provenance ?? null) !== JSON.stringify(after.provenance ?? null)) fields.push("provenance");
+  if (canonicalJson(before.href ?? null) !== canonicalJson(after.href ?? null)) fields.push("href");
+  if (canonicalJson(before.provenance ?? null) !== canonicalJson(after.provenance ?? null)) fields.push("provenance");
   if (
     before.shape !== after.shape ||
     before.structure !== after.structure ||
-    JSON.stringify(before.style ?? null) !== JSON.stringify(after.style ?? null)
+    canonicalJson(before.style ?? null) !== canonicalJson(after.style ?? null)
   ) {
     fields.push("style");
   }
+  if (wasMoved) fields.push("moved");
   return fields;
 }
 
+function diffEntityCollection<T extends { id: string }>(
+  sheetId: string,
+  sheetTitle: string,
+  kind: Exclude<SheetDiffEntityKind, "intent">,
+  beforeItems: readonly T[],
+  afterItems: readonly T[],
+  out: SheetDiffEntry[],
+): void {
+  const prevById = new Map(beforeItems.map((item) => [item.id, item]));
+  const nextById = new Map(afterItems.map((item) => [item.id, item]));
+  for (const item of afterItems) {
+    const prev = prevById.get(item.id);
+    if (!prev) {
+      out.push({ sheetId, sheetTitle, kind, entityId: item.id, change: "added" });
+    } else if (canonicalJson(prev) !== canonicalJson(item)) {
+      out.push({ sheetId, sheetTitle, kind, entityId: item.id, change: "modified" });
+    }
+  }
+  for (const prev of beforeItems) {
+    if (!nextById.has(prev.id)) {
+      out.push({ sheetId, sheetTitle, kind, entityId: prev.id, change: "removed" });
+    }
+  }
+}
+
 /**
- * Computes a deterministic topic-level structural diff between two versions of a mind map.
+ * Computes a deterministic topic-level and sheet-level structural diff between two versions of a mind map.
  */
 export function diffMindmapDocuments(before: MindmapDocument, after: MindmapDocument): DocumentDiffSummary {
   const added: TopicDiffEntry[] = [];
   const removed: TopicDiffEntry[] = [];
   const modified: TopicDiffEntry[] = [];
+  const moved: TopicDiffEntry[] = [];
+  const sheetChanges: SheetDiffEntry[] = [];
   let unchangedCount = 0;
 
   const beforeSheets = new Map(before.sheets.map((s) => [s.id, s]));
@@ -86,6 +182,21 @@ export function diffMindmapDocuments(before: MindmapDocument, after: MindmapDocu
       continue;
     }
     const prevTopics = collectSheetTopics(prevSheet);
+    const prevPositions = collectTopicPositions(prevSheet);
+    const nextPositions = collectTopicPositions(sheet);
+
+    // Precompute sibling reordering among surviving children for each shared parent
+    const reorderedIds = new Set<string>();
+    for (const [parentId, nextParent] of nextTopics) {
+      const prevParent = prevTopics.get(parentId);
+      if (!prevParent) continue;
+      const changed = findReorderedSiblings(
+        prevParent.children.map((c) => c.id),
+        nextParent.children.map((c) => c.id),
+      );
+      for (const id of changed) reorderedIds.add(id);
+    }
+
     for (const [id, topic] of nextTopics) {
       const prev = prevTopics.get(id);
       if (!prev) {
@@ -96,16 +207,31 @@ export function diffMindmapDocuments(before: MindmapDocument, after: MindmapDocu
           title: richTextToPlainText(topic.title) || id,
         });
       } else {
-        const changedFields = diffTopicFields(prev, topic);
+        const prevPos = prevPositions.get(id);
+        const nextPos = nextPositions.get(id);
+        const parentChanged =
+          prevPos !== undefined &&
+          nextPos !== undefined &&
+          (prevPos.parentId !== nextPos.parentId || prevPos.containerKind !== nextPos.containerKind);
+        const wasMoved = parentChanged || reorderedIds.has(id);
+        const changedFields = diffTopicFields(prev, topic, wasMoved);
         if (changedFields.length > 0) {
-          modified.push({
+          const entry: TopicDiffEntry = {
             sheetId: sheet.id,
             sheetTitle: sheet.title,
             topicId: id,
             title: richTextToPlainText(topic.title) || id,
             previousTitle: richTextToPlainText(prev.title) || id,
             changedFields,
-          });
+            ...(wasMoved
+              ? {
+                  previousParentId: prevPos?.parentId ?? null,
+                  nextParentId: nextPos?.parentId ?? null,
+                }
+              : {}),
+          };
+          modified.push(entry);
+          if (wasMoved) moved.push(entry);
         } else {
           unchangedCount += 1;
         }
@@ -120,6 +246,22 @@ export function diffMindmapDocuments(before: MindmapDocument, after: MindmapDocu
           title: richTextToPlainText(prev.title) || id,
         });
       }
+    }
+
+    // Sheet-level decorations & intent diff
+    diffEntityCollection(sheet.id, sheet.title, "boundary", prevSheet.boundaries, sheet.boundaries, sheetChanges);
+    diffEntityCollection(sheet.id, sheet.title, "summary", prevSheet.summaries, sheet.summaries, sheetChanges);
+    diffEntityCollection(sheet.id, sheet.title, "relationship", prevSheet.relationships, sheet.relationships, sheetChanges);
+    if (!prevSheet.intent && sheet.intent) {
+      sheetChanges.push({ sheetId: sheet.id, sheetTitle: sheet.title, kind: "intent", change: "added" });
+    } else if (prevSheet.intent && !sheet.intent) {
+      sheetChanges.push({ sheetId: sheet.id, sheetTitle: sheet.title, kind: "intent", change: "removed" });
+    } else if (
+      prevSheet.intent &&
+      sheet.intent &&
+      canonicalJson(prevSheet.intent) !== canonicalJson(sheet.intent)
+    ) {
+      sheetChanges.push({ sheetId: sheet.id, sheetTitle: sheet.title, kind: "intent", change: "modified" });
     }
   }
 
@@ -137,5 +279,14 @@ export function diffMindmapDocuments(before: MindmapDocument, after: MindmapDocu
     }
   }
 
-  return { added, removed, modified, unchangedCount, sheetsAdded, sheetsRemoved };
+  return {
+    added,
+    removed,
+    modified,
+    ...(moved.length > 0 ? { moved } : {}),
+    ...(sheetChanges.length > 0 ? { sheetChanges } : {}),
+    unchangedCount,
+    sheetsAdded,
+    sheetsRemoved,
+  };
 }
