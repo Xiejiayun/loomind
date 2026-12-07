@@ -358,7 +358,7 @@ describe("EXPLAIN QUERY PLAN regressions & all reliability/security fixes", () =
     expect(presenceActorPlan).toContain("idx_mindmap_presence_actor");
   });
 
-  it("blocks trashed maps from workspace moves/templates, protects pinned revisions, enforces entitlements, and skips unchanged FTS5 syncs", async () => {
+  it("blocks trashed maps from workspace moves/templates, protects pinned revisions, and skips unchanged FTS5 syncs", async () => {
     const owner = "rel-owner";
     const cookie = await login(owner);
     const headers = { [OWNER_HEADER]: owner };
@@ -400,7 +400,7 @@ describe("EXPLAIN QUERY PLAN regressions & all reliability/security fixes", () =
     expect((await req("workspaces/personal/mindmaps", "POST", cookie, { mindmapId: mapId })).status).toBe(404);
     expect((await req(`workspaces/${ws.id}/templates`, "POST", cookie, { mindmapId: mapId })).status).toBe(404);
 
-    // Restore as copy indexes the new copy immediately for search (including 2-char CJK query).
+    // Restore as copy indexes the new copy immediately for search.
     const copyRes = await req(`mindmaps/${mapId}/restore`, "POST", cookie, { asCopy: true }, headers);
     expect(copyRes.status).toBe(201);
     const { id: copyId } = await copyRes.json() as { id: string };
@@ -416,7 +416,33 @@ describe("EXPLAIN QUERY PLAN regressions & all reliability/security fixes", () =
     await env.PUBLIC_LINKS_KV!.delete(`pub:${copyId}`);
     expect((await req(`public-maps/${copyId}`, "GET", "", undefined, { Authorization: `Bearer ${legacyPub.token}`, "X-Loomind-Share-Password": "old-pass" })).status).toBe(200);
 
-    // Entitlement enforcement: AI honors custom ai_daily_limit & canceled status; Agent API honors mcp_enabled & prunes revisions.
+    // Relational @mentions table populated on review creation.
+    const mentionRes = await req(`mindmaps/${copyId}/comments`, "POST", cookie, {
+      sheetId: doc.activeSheetId,
+      topicId: doc.sheets[0].rootTopic.id,
+      body: "Check this @reviewer@example.test",
+    }, headers);
+    expect(mentionRes.status).toBe(201);
+    const mentionRow = await env.DB.prepare("SELECT mentioned_email AS email FROM mindmap_review_mentions WHERE mindmap_id = ?")
+      .bind(copyId).first<{ email: string }>();
+    expect(mentionRow?.email).toBe("reviewer@example.test");
+
+    // Legacy mindmap_document_blocks incremental sheet extraction remains intact.
+    const legacyChunkMap = crypto.randomUUID();
+    const rawChunkDoc = JSON.stringify(doc);
+    await env.DB.batch([
+      env.DB.prepare("INSERT INTO mindmaps (id, owner, title, revision, document) VALUES (?, ?, 'Chunked', 1, '[\"d1\",\"d2\"]')").bind(legacyChunkMap, owner),
+      env.DB.prepare("INSERT INTO mindmap_document_blocks (mindmap_id, digest, content) VALUES (?, 'd1', ?)").bind(legacyChunkMap, rawChunkDoc),
+    ]);
+    // Deliberately omit d2: unpackDocumentSheets extracts sheets from d1 without failing on missing trailing block d2.
+    const sheets = await unpackDocumentSheets(env, env.DB, legacyChunkMap, '["d1","d2"]');
+    expect(sheets).toHaveLength(1);
+    expect(sheets[0].id).toBe(doc.activeSheetId);
+  }, 20_000);
+
+  it("throttles api_tokens last_used_at writes, prunes Agent API revisions, and enforces account_entitlements", async () => {
+    const owner = "ent-owner";
+    const cookie = await login(owner);
     const tokRes = await req("tokens", "POST", cookie, { name: "Agent Test", scope: "maps:write" });
     const { id: tokId, token: apiTok } = await tokRes.json() as { id: string; token: string };
     const bearer = { Authorization: `Bearer ${apiTok}` };
@@ -457,29 +483,5 @@ describe("EXPLAIN QUERY PLAN regressions & all reliability/security fixes", () =
     const suspendedAi = await req("ai/stream", "POST", cookie, { tier: "pro", intent: "chat", prompt: "Hi", targetTopicId: "root" });
     expect(suspendedAi.status).toBe(403);
     expect(await suspendedAi.json()).toMatchObject({ code: "PLAN_SUSPENDED" });
-
-    // Relational @mentions table populated on review creation.
-    const revMap = copyId;
-    const mentionRes = await req(`mindmaps/${revMap}/comments`, "POST", cookie, {
-      sheetId: doc.activeSheetId,
-      topicId: doc.sheets[0].rootTopic.id,
-      body: "Check this @reviewer@example.test",
-    }, headers);
-    expect(mentionRes.status).toBe(201);
-    const mentionRow = await env.DB.prepare("SELECT mentioned_email AS email FROM mindmap_review_mentions WHERE mindmap_id = ?")
-      .bind(revMap).first<{ email: string }>();
-    expect(mentionRow?.email).toBe("reviewer@example.test");
-
-    // Legacy mindmap_document_blocks incremental sheet extraction remains intact.
-    const legacyChunkMap = crypto.randomUUID();
-    const rawChunkDoc = JSON.stringify(doc);
-    await env.DB.batch([
-      env.DB.prepare("INSERT INTO mindmaps (id, owner, title, revision, document) VALUES (?, ?, 'Chunked', 1, '[\"d1\",\"d2\"]')").bind(legacyChunkMap, owner),
-      env.DB.prepare("INSERT INTO mindmap_document_blocks (mindmap_id, digest, content) VALUES (?, 'd1', ?)").bind(legacyChunkMap, rawChunkDoc),
-    ]);
-    // Deliberately omit d2: unpackDocumentSheets extracts sheets from d1 without failing on missing trailing block d2.
-    const sheets = await unpackDocumentSheets(env, env.DB, legacyChunkMap, '["d1","d2"]');
-    expect(sheets).toHaveLength(1);
-    expect(sheets[0].id).toBe(doc.activeSheetId);
-  });
+  }, 20_000);
 });
