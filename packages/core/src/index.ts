@@ -31,3 +31,5 @@ export * from "./io/backup.js";
 export * from "./io/xmind.js";
 export * from "./io/markdown.js";
 export * from "./io/opml.js";
+
+export * from "./pitch/index.js";

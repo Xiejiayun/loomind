@@ -48,10 +48,16 @@ export type AiMetricOutcome = "completed" | "cancelled" | "timeout" | "invalid_o
 export type AiMetricProvider = "pro" | "mock";
 
 export interface AiMetricIntentDims {
+  intent?: string;
   intentArchetype?: string;
   routeTier?: "A" | "B" | "C";
   groundingUsed?: "none" | "web_search" | "degraded" | "user_sources";
 }
+
+const VALID_AI_INTENTS = new Set([
+  "generate_map", "expand", "tasks", "summarize", "cluster", "elaborateNote",
+  "restyle", "critique", "chat", "pitch_outline", "pitch_synthesize", "pitch_slide_op", "pitch_research_gap",
+]);
 
 const VALID_ARCHETYPES = new Set([
   "decision_compare", "execution_plan", "root_cause", "system_breakdown",
@@ -101,8 +107,9 @@ export class RequestMetrics {
         const archetype = intentDims.intentArchetype && VALID_ARCHETYPES.has(intentDims.intentArchetype) ? intentDims.intentArchetype : "";
         const routeTier = intentDims.routeTier && VALID_ROUTE_TIERS.has(intentDims.routeTier) ? intentDims.routeTier : "";
         const grounding = intentDims.groundingUsed && VALID_GROUNDING.has(intentDims.groundingUsed) ? intentDims.groundingUsed : "";
-        if (archetype || routeTier || grounding) {
-          blobs.push(archetype, routeTier, grounding);
+        const intent = intentDims.intent && VALID_AI_INTENTS.has(intentDims.intent) ? intentDims.intent : "";
+        if (archetype || routeTier || grounding || intent) {
+          blobs.push(archetype, routeTier, grounding, intent);
         }
       }
       this.dataset.writeDataPoint({

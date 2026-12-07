@@ -1,0 +1,1482 @@
+import {
+  ALL_SLIDE_ARCHETYPES,
+  computeSlideLayout,
+  getPresentationTheme,
+  optimizeDeckRhythm,
+  serializePitchSignalDigest,
+  type BulletsSlideBlock,
+  type CardsSlideBlock,
+  type GroundedText,
+  type PitchDeckV2,
+  type PitchQaItem,
+  type PitchSignalDigest,
+  type PitchSlideV2,
+  type SlideArchetype,
+  type SlideBlock,
+  type SlideBulletItem,
+  type SlideCardItem,
+  type SlideSourceRef,
+} from "@loomind/core";
+import type { AiSourcePassageInput } from "../protocol.js";
+
+// ============================================================================
+// Stage 3 Deterministic Pitch Grounding & Quality Verifier (@loomind/ai)
+// Phase 2 + Wave 2 Hardening:
+// - Smart empirical numeric grounding (blocks CJK \b bypass, substring matches,
+//   currency scale inflation, word-form stats, while sparing structural ordinals)
+// - Full surface coverage: headline, subheadline, bullet leads, card titles,
+//   card metrics (including plain numeric metrics), table cells, quadrant axes /
+//   labels / items, chart series, quote blocks, speakerNotes, and qaBrief
+// - Never re-promotes verifier-demoted `groundingWarning` claims under placeholder caps
+// - Strict Phase-1 & Phase-2 archetype gates + automated rhythm optimization
+// ============================================================================
+
+export type PitchVerificationIssueCode =
+  | "INVALID_SOURCE_REF_PRUNED"
+  | "UNGROUNDED_EMPIRICAL_NUMBER"
+  | "HEADLINE_EPISTEMIC_DOWNGRADED"
+  | "ARCHETYPE_REPAIRED"
+  | "quadrant_gate_repaired"
+  | "chart_gate_repaired"
+  | "quote_gate_repaired"
+  | "kpi_gate_repaired"
+  | "PLACEHOLDER_CAP_ENFORCED"
+  | "DENSITY_OVERFLOW_MOVED";
+
+export interface PitchVerificationIssue {
+  code: PitchVerificationIssueCode;
+  slideId: string;
+  message: string;
+  repaired: boolean;
+}
+
+export interface PitchGroundingContext {
+  validTopicIds: Set<string>;
+  validCitationIds: Set<string>;
+  allowedCorpus: string;
+  rollupNumbers: Set<string>;
+  allowedPlainNumbers: Set<number>;
+}
+
+export interface VerifyPitchOptions {
+  contextNotes?: string;
+  sourcePassages?: AiSourcePassageInput[];
+  /** Optional precomputed grounding context to avoid recomputing across slides */
+  groundingContext?: PitchGroundingContext;
+  /** Override max placeholders per slide (default: 2) */
+  maxPlaceholdersPerSlide?: number;
+  /** Override max placeholders per deck (default: 4) */
+  maxPlaceholdersPerDeck?: number;
+}
+
+export interface NumericGroundingResult {
+  grounded: boolean;
+  flaggedTokens: string[];
+  checkedTokens: string[];
+}
+
+export interface VerifyPitchSlideResult {
+  slide: PitchSlideV2;
+  issues: PitchVerificationIssue[];
+  placeholderCount: number;
+  ungroundedNumberCount: number;
+}
+
+export interface VerifyPitchQaResult {
+  qaItems: PitchQaItem[];
+  issues: PitchVerificationIssue[];
+  ungroundedNumberCount: number;
+}
+
+export interface VerifyPitchDeckResult {
+  deck: PitchDeckV2;
+  issues: PitchVerificationIssue[];
+  totalPlaceholders: number;
+  ungroundedNumberCount: number;
+  repairedCount: number;
+}
+
+const DEFAULT_MAX_PLACEHOLDERS_PER_SLIDE = 2;
+const DEFAULT_MAX_PLACEHOLDERS_PER_DECK = 4;
+
+// Structural/ordinal phrases that MUST NOT be flagged as fabricated empirical stats:
+// e.g. "3 pillars", "Phase 1", "Step 2", "Top 3", "2-step", "Q3", "第1阶段", "3个维度", "3大支柱"
+const STRUCTURAL_ORDINAL_CONTEXT_RE =
+  /(?:^|[\s([{"'“「（\-–—])(?:(?:phase|step|stage|tier|level|priority|p|pillar|part|wave|sprint|slide|option|track|version|v|top|next|first|last)\s*#?\s*\d{1,2}|\d{1,2}\s*(?:[-–]\s*(?:step|stage|phase|tier|pillar|week|day|part|option|way|point|prong|layer|column))|\d{1,2}\s+(?:strategic\s+|core\s+|key\s+|main\s+|primary\s+)?(?:pillars?|steps?|stages?|phases?|options?|risks?|priorities|tracks?|themes?|workstreams?|drivers?|levers?|actions?|items?|takeaways?|criteria|dimensions?|areas?|goals?|objectives?|slides?|branches?|points?)|第\s*[一二三四五六七八九十\d]{1,2}\s*[阶步条项类批版轮层页]|(?:\d{1,2})\s*[个大项条步类层维页](?:核心|关键|主要)?(?:支柱|维度|方向|阶段|步骤|主题|要点|风险|方案|目标|策略|任务|模块)?)(?=$|[\s.,;:!?)\]}"'”」）\-–—/])/giu;
+
+// Empirical measurement patterns (unicode-safe: no `\b` after CJK characters!):
+const EMPIRICAL_PATTERNS: RegExp[] = [
+  // 1. Prefixed currency: $1.5M, $500, ¥20万, €50k, £1,200
+  /[$¥€£]\s*\d[\d,]*(?:\.\d+)?(?:\s*(?:k|m|b|t|bn|mn|million|billion|thousand|万|亿))?(?![0-9a-zA-Z])/giu,
+  // 2. Suffixed currency (ASCII or CJK, including word-form "12 million dollars")
+  /(?<![0-9.])\d[\d,]*(?:\.\d+)?\s*(?:(?:k|m|b|bn|mn|thousand|million|billion|万|亿)\s*)?(?:usd|eur|gbp|cny|rmb|jpy|dollars?|euros?|pounds?|万元|亿元|美元|欧元|人民币|元)(?![a-zA-Z])/giu,
+  // 3. Percentages (symbol or word-form: 42%, 3.5 %, 45 percent, 12 pct)
+  /(?<![0-9.])\d[\d,]*(?:\.\d+)?\s*(?:%|％|percent\b|pct\b)/giu,
+  // 4. Multipliers: 2.5x, 10×, 3.5倍 (avoid matching "2x2" quadrant names)
+  /(?<![0-9.x×])\d+(?:\.\d+)?\s*(?:x(?![a-zA-Z0-9])|×(?!\s*\d)|倍)/giu,
+  // 5. Magnitudes & technical measurements: 1.5M, 200K, 3B, 50万, 2.4亿, 150ms, 40GB, 12 million
+  /(?<![0-9.])\d[\d,]*(?:\.\d+)?\s*(?:(?:k|m|b|bn|mn|ms|kb|mb|gb|tb|qps|rps|tps|thousand|million|billion)(?![a-zA-Z0-9])|万|亿)/giu,
+  // 6. Large standalone counts (>= 5 digits, e.g. "40000 users", "1,200,000")
+  /(?<![0-9.#-])(?:\d{1,3}(?:,\d{3})+|\d{5,})(?![0-9a-zA-Z-])/gu,
+  // 7. ISO dates: 2026-07-20 or 2026/07/20
+  /(?<![0-9])(?:19|20)\d{2}[-/](?:0?[1-9]|1[0-2])(?:[-/](?:0?[1-9]|[12]\d|3[01]))?(?![0-9])/gu,
+  // 8. Standalone 4-digit years: 1990..2099 (NOT embedded inside longer numbers like #99202911)
+  /(?<![0-9])(?:19\d{2}|20\d{2})(?![0-9])/gu,
+  // 9. Sample sizes & fractional ratios: n=5, N=120, 3/5
+  /\bn\s*=\s*\d[\d,]*\b/giu,
+  /(?<![-/0-9])\b\d{1,4}\s*\/\s*\d{1,4}\b(?![-/0-9])/gu,
+];
+
+type CanonicalEmpirical =
+  | { kind: "currency"; amount: number; scale: string; rawNorm: string }
+  | { kind: "percent"; value: number; rawNorm: string }
+  | { kind: "multiplier"; value: number; rawNorm: string }
+  | { kind: "magnitude"; amount: number; unit: string; rawNorm: string }
+  | { kind: "large_count"; value: number; rawNorm: string }
+  | { kind: "date"; iso: string; rawNorm: string }
+  | { kind: "year"; year: string; rawNorm: string }
+  | { kind: "ratio"; num: string; den: string; rawNorm: string }
+  | { kind: "sample_n"; n: string; rawNorm: string }
+  | { kind: "other"; rawNorm: string };
+
+function normalizeNumericToken(token: string): string {
+  return token
+    .trim()
+    .toLowerCase()
+    .replace(/,/g, "")
+    .replace(/％/g, "%")
+    .replace(/×/g, "x")
+    .replace(/\s+/g, "");
+}
+
+function normalizeScale(rawScale: string | undefined): string {
+  if (!rawScale) return "";
+  const s = rawScale.toLowerCase().trim();
+  if (s === "thousand" || s === "k") return "k";
+  if (s === "million" || s === "mn" || s === "m") return "m";
+  if (s === "billion" || s === "bn" || s === "b") return "b";
+  if (s === "t") return "t";
+  if (s === "万" || s === "万元") return "万";
+  if (s === "亿" || s === "亿元") return "亿";
+  return s;
+}
+
+function canonicalizeEmpiricalToken(token: string): CanonicalEmpirical {
+  const rawNorm = normalizeNumericToken(token);
+
+  // Date: 2026-07-20 or 2026/07/20
+  if (/^(?:19|20)\d{2}[-/]/.test(rawNorm)) {
+    return { kind: "date", iso: rawNorm.replace(/\//g, "-"), rawNorm };
+  }
+
+  // Year: 1900..2099
+  if (/^(?:19|20)\d{2}$/.test(rawNorm)) {
+    return { kind: "year", year: rawNorm, rawNorm };
+  }
+
+  // Sample size: n=5
+  const nMatch = rawNorm.match(/^n=(\d+)$/);
+  if (nMatch) {
+    return { kind: "sample_n", n: nMatch[1], rawNorm };
+  }
+
+  // Ratio: 3/5
+  const ratioMatch = rawNorm.match(/^(\d+)\/(\d+)$/);
+  if (ratioMatch) {
+    return { kind: "ratio", num: ratioMatch[1], den: ratioMatch[2], rawNorm };
+  }
+
+  // Percent: 42%, 45percent, 12pct
+  const pctMatch = rawNorm.match(/^(\d+(?:\.\d+)?)(?:%|percent|pct)$/);
+  if (pctMatch) {
+    return { kind: "percent", value: Number(pctMatch[1]), rawNorm };
+  }
+
+  // Currency prefixed: $1.5m, ¥20万, $500
+  const curPrefix = rawNorm.match(/^[$¥€£](\d+(?:\.\d+)?)(k|m|b|t|bn|mn|thousand|million|billion|万|亿)?$/);
+  if (curPrefix) {
+    return {
+      kind: "currency",
+      amount: Number(curPrefix[1]),
+      scale: normalizeScale(curPrefix[2]),
+      rawNorm,
+    };
+  }
+
+  // Currency suffixed: 1.5musd, 12milliondollars, 120万元, 500元, 100美元
+  const curSuffix = rawNorm.match(
+    /^(\d+(?:\.\d+)?)(k|m|b|bn|mn|thousand|million|billion|万|亿)?(usd|eur|gbp|cny|rmb|jpy|dollars?|euros?|pounds?|万元|亿元|美元|欧元|人民币|元)$/,
+  );
+  if (curSuffix) {
+    const unitScale = curSuffix[3] === "万元" ? "万" : curSuffix[3] === "亿元" ? "亿" : "";
+    return {
+      kind: "currency",
+      amount: Number(curSuffix[1]),
+      scale: normalizeScale(curSuffix[2] || unitScale),
+      rawNorm,
+    };
+  }
+
+  // Multiplier: 2.5x, 3倍
+  const multMatch = rawNorm.match(/^(\d+(?:\.\d+)?)(?:x|倍)$/);
+  if (multMatch) {
+    return { kind: "multiplier", value: Number(multMatch[1]), rawNorm };
+  }
+
+  // Magnitude / technical unit: 15k, 1.5m, 150ms, 50万, 12million
+  const magMatch = rawNorm.match(/^(\d+(?:\.\d+)?)(k|m|b|bn|mn|ms|kb|mb|gb|tb|qps|rps|tps|thousand|million|billion|万|亿)$/);
+  if (magMatch) {
+    return {
+      kind: "magnitude",
+      amount: Number(magMatch[1]),
+      unit: normalizeScale(magMatch[2]),
+      rawNorm,
+    };
+  }
+
+  // Large count: 40000
+  if (/^\d{5,}$/.test(rawNorm)) {
+    return { kind: "large_count", value: Number(rawNorm), rawNorm };
+  }
+
+  return { kind: "other", rawNorm };
+}
+
+function empiricalKey(c: CanonicalEmpirical): string {
+  switch (c.kind) {
+    case "currency":
+      return `cur:${c.amount}:${c.scale}`;
+    case "percent":
+      return `pct:${c.value}`;
+    case "multiplier":
+      return `mult:${c.value}`;
+    case "magnitude":
+      return `mag:${c.amount}:${c.unit}`;
+    case "large_count":
+      return `cnt:${c.value}`;
+    case "date":
+      return `date:${c.iso}`;
+    case "year":
+      return `yr:${c.year}`;
+    case "ratio":
+      return `rat:${c.num}/${c.den}`;
+    case "sample_n":
+      return `n:${c.n}`;
+    default:
+      return `raw:${c.rawNorm}`;
+  }
+}
+
+/**
+ * Extracts empirical measurement tokens from `text` while skipping harmless
+ * structural ordinals ("3 pillars", "Phase 1", "Step 2", "Top 3", "16/9", "2x2").
+ */
+export function extractEmpiricalNumberTokens(text: string): string[] {
+  if (!text.trim()) return [];
+  // Mask out structural ordinal spans so numbers inside them aren't inspected as empirical metrics
+  const masked = text.replace(STRUCTURAL_ORDINAL_CONTEXT_RE, (match) => " ".repeat(match.length));
+  const matches: Array<{ start: number; end: number; raw: string }> = [];
+
+  for (const re of EMPIRICAL_PATTERNS) {
+    re.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(masked)) !== null) {
+      const raw = m[0].trim();
+      if (!raw) continue;
+      if (/^(?:16\s*\/\s*9|4\s*\/\s*3|24\s*\/\s*7)$/i.test(raw)) continue;
+      matches.push({ start: m.index, end: m.index + m[0].length, raw });
+    }
+  }
+
+  // Keep longest non-overlapping spans (so "$1.5M" isn't shadowed or duplicated by "1.5M",
+  // and "2026-07-20" isn't duplicated by "2026")
+  matches.sort((a, b) => (b.end - b.start) - (a.end - a.start) || a.start - b.start);
+  const kept: Array<{ start: number; end: number; raw: string }> = [];
+  for (const cand of matches) {
+    const overlaps = kept.some((k) => cand.start < k.end && cand.end > k.start);
+    if (!overlaps) kept.push(cand);
+  }
+  kept.sort((a, b) => a.start - b.start);
+  return kept.map((k) => k.raw);
+}
+
+function collectAllowedEmpiricalIndex(corpus: string, rollupNumbers: Iterable<number | string>): {
+  keys: Set<string>;
+  standaloneIntegers: Set<string>;
+  normalizedCorpus: string;
+} {
+  const keys = new Set<string>();
+  const standaloneIntegers = new Set<string>();
+  const normalizedCorpus = corpus.toLowerCase().replace(/,/g, "");
+
+  for (const num of rollupNumbers) {
+    const s = String(num).trim();
+    if (!s) continue;
+    const pct = s.match(/^(\d+(?:\.\d+)?)%$/);
+    if (pct) {
+      keys.add(`pct:${Number(pct[1])}`);
+      standaloneIntegers.add(String(Number(pct[1])));
+      continue;
+    }
+    const parsed = Number(s);
+    if (Number.isFinite(parsed)) {
+      standaloneIntegers.add(String(parsed));
+      keys.add(`pct:${parsed}`);
+      keys.add(`cnt:${parsed}`);
+      if (parsed >= 1900 && parsed <= 2099) keys.add(`yr:${parsed}`);
+    }
+  }
+
+  // Extract canonical tokens from the entire source corpus (without masking so everything in source counts)
+  for (const re of EMPIRICAL_PATTERNS) {
+    re.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(corpus)) !== null) {
+      const canon = canonicalizeEmpiricalToken(m[0]);
+      keys.add(empiricalKey(canon));
+      if (canon.kind === "date") {
+        keys.add(`yr:${canon.iso.slice(0, 4)}`);
+      }
+      if (canon.kind === "ratio") {
+        standaloneIntegers.add(canon.num);
+        standaloneIntegers.add(canon.den);
+      }
+      if (canon.kind === "sample_n") {
+        standaloneIntegers.add(canon.n);
+      }
+    }
+  }
+
+  // Standalone numbers (bounded on both sides by non-digits — prevents "2029" inside "#99202911"!)
+  for (const m of normalizedCorpus.matchAll(/(?<![0-9.])\d+(?:\.\d+)?(?![0-9])/g)) {
+    const parsed = Number(m[0]);
+    if (Number.isFinite(parsed)) {
+      standaloneIntegers.add(String(parsed));
+    }
+  }
+
+  return { keys, standaloneIntegers, normalizedCorpus };
+}
+
+/**
+ * Smart numeric grounding verifier: verifies empirical measurements (`%`,
+ * currency `$¥€£` & CJK `元/万元/美元`, multipliers `2.5x/倍`, magnitudes
+ * `K/M/B/万/亿`, word-form stats, large counts, ISO dates/years, sample ratios)
+ * against the allowed source corpus and Stage 0 rollup numbers.
+ * Blocks substring false-matches (`0%` in `100%`, `5k` in `15k`, `2029` in `#99202911`)
+ * and currency scale inflation (`$500` -> `$500M`), while sparing harmless
+ * structural ordinals (`"3 pillars"`, `"Phase 1"`, `"Step 2"`, `"Top 3"`).
+ */
+export function verifyNumericGrounding(
+  text: string,
+  allowedCorpus: string,
+  rollupNumbers: Iterable<number | string> = [],
+): NumericGroundingResult {
+  const checkedTokens = extractEmpiricalNumberTokens(text);
+  if (checkedTokens.length === 0) {
+    return { grounded: true, flaggedTokens: [], checkedTokens: [] };
+  }
+
+  const index = collectAllowedEmpiricalIndex(allowedCorpus, rollupNumbers);
+  const flaggedTokens: string[] = [];
+
+  for (const token of checkedTokens) {
+    const canon = canonicalizeEmpiricalToken(token);
+    const key = empiricalKey(canon);
+
+    if (index.keys.has(key)) {
+      continue;
+    }
+
+    if (canon.kind === "ratio") {
+      const phraseRe = new RegExp(`(?<![0-9])${canon.num}\\s*(?:\\/|of|out\\s+of|in)\\s*${canon.den}(?![0-9])`, "i");
+      if (
+        phraseRe.test(index.normalizedCorpus) ||
+        (index.standaloneIntegers.has(canon.num) && index.standaloneIntegers.has(canon.den))
+      ) {
+        continue;
+      }
+      flaggedTokens.push(token);
+      continue;
+    }
+
+    if (canon.kind === "sample_n") {
+      if (index.standaloneIntegers.has(canon.n)) continue;
+      flaggedTokens.push(token);
+      continue;
+    }
+
+    if (canon.kind === "year") {
+      if (index.standaloneIntegers.has(canon.year)) continue;
+      flaggedTokens.push(token);
+      continue;
+    }
+
+    if (canon.kind === "large_count") {
+      if (index.standaloneIntegers.has(String(canon.value))) continue;
+      flaggedTokens.push(token);
+      continue;
+    }
+
+    // All other empirical units (currency with exact scale, percent, multiplier, magnitude, date)
+    // require an exact canonical match in `index.keys`.
+    flaggedTokens.push(token);
+  }
+
+  return {
+    grounded: flaggedTokens.length === 0,
+    flaggedTokens,
+    checkedTokens,
+  };
+}
+
+/**
+ * Builds the allowed source corpus string, valid citation IDs, and computed
+ * Stage 0 rollup/chart/KPI numbers from a `PitchSignalDigest` + optional
+ * `contextNotes` + `sourcePassages`.
+ */
+export function buildPitchGroundingContext(
+  digest: PitchSignalDigest,
+  opts?: Pick<VerifyPitchOptions, "contextNotes" | "sourcePassages">,
+): PitchGroundingContext {
+  const validTopicIds = new Set<string>(Object.keys(digest.topicHashes));
+  validTopicIds.add(digest.rootTopicId);
+  for (const brief of digest.topicBriefs) validTopicIds.add(brief.topicId);
+  for (const sum of digest.summaries) {
+    validTopicIds.add(sum.summaryTopicId);
+    validTopicIds.add(sum.id);
+  }
+  for (const rel of digest.relationships) validTopicIds.add(rel.id);
+
+  const validCitationIds = new Set<string>();
+  for (const c of digest.citations) validCitationIds.add(c.citationId);
+  for (const q of digest.verbatimQuotes ?? []) validCitationIds.add(q.citationId);
+  for (const p of opts?.sourcePassages ?? []) validCitationIds.add(p.id);
+
+  const corpusParts: string[] = [
+    serializePitchSignalDigest(digest, 32_000),
+    digest.rootTitle,
+    digest.rootSubtitle ?? "",
+  ];
+  for (const brief of digest.topicBriefs) {
+    corpusParts.push(brief.title);
+    if (brief.subtitle) corpusParts.push(brief.subtitle);
+    if (brief.noteExcerpt) corpusParts.push(brief.noteExcerpt);
+    if (brief.calloutText) corpusParts.push(brief.calloutText);
+    if (brief.edgeLabel) corpusParts.push(brief.edgeLabel);
+    for (const p of brief.properties ?? []) corpusParts.push(`${p.key} ${p.value}`);
+    if (brief.task?.startDate) corpusParts.push(brief.task.startDate);
+    if (brief.task?.dueDate) corpusParts.push(brief.task.dueDate);
+    if (typeof brief.task?.progress === "number") corpusParts.push(`${brief.task.progress}%`);
+  }
+  for (const c of digest.citations) {
+    corpusParts.push(c.sourceName);
+    if (c.locator) corpusParts.push(c.locator);
+    if (c.quote) corpusParts.push(c.quote);
+  }
+  for (const s of digest.summaries) {
+    corpusParts.push(s.text, ...s.childrenTexts);
+  }
+  for (const kpi of digest.kpiCandidates ?? []) {
+    corpusParts.push(`${kpi.label} ${kpi.value} ${kpi.unit ?? ""} ${kpi.delta ?? ""}`);
+  }
+  for (const ch of digest.chartCandidates ?? []) {
+    corpusParts.push(ch.title, ch.unit ?? "", ...ch.categories);
+    for (const ser of ch.series) {
+      corpusParts.push(ser.name, ...ser.values.map((v) => String(v)));
+    }
+  }
+  if (opts?.contextNotes?.trim()) corpusParts.push(opts.contextNotes.trim());
+  for (const p of opts?.sourcePassages ?? []) {
+    corpusParts.push(p.sourceName, p.quote, p.locator ?? "");
+  }
+
+  const allowedCorpus = corpusParts.filter(Boolean).join("\n");
+
+  const rollupNumbers = new Set<string>();
+  const allowedPlainNumbers = new Set<number>();
+  const addNum = (n: number | undefined) => {
+    if (typeof n === "number" && Number.isFinite(n)) {
+      rollupNumbers.add(String(n));
+      allowedPlainNumbers.add(n);
+    }
+  };
+  addNum(digest.topology.nodeCount);
+  addNum(digest.topology.maxDepth);
+  addNum(digest.topology.branchCount);
+  addNum(digest.topology.floatingCount);
+  addNum(digest.topology.notesCount);
+  addNum(digest.topology.propertiesCount);
+  addNum(digest.topology.citationsCount);
+  addNum(digest.topology.tasksCount);
+  addNum(digest.tasks.total);
+  addNum(digest.tasks.byStatus.todo);
+  addNum(digest.tasks.byStatus.in_progress);
+  addNum(digest.tasks.byStatus.done);
+  addNum(digest.tasks.byStatus.blocked);
+  if (digest.tasks.total > 0) {
+    addNum(Math.round((digest.tasks.byStatus.done / digest.tasks.total) * 100));
+    addNum(Math.round((digest.tasks.byStatus.blocked / digest.tasks.total) * 100));
+  }
+  if (digest.tasks.averageProgress !== undefined) {
+    addNum(digest.tasks.averageProgress);
+    rollupNumbers.add(`${digest.tasks.averageProgress}%`);
+  }
+  for (const b of digest.branches) {
+    addNum(b.subtreeSize);
+    addNum(b.directChildCount);
+    addNum(b.taskCount);
+    addNum(b.blockedTaskCount);
+    addNum(b.citationCount);
+  }
+  for (const kpi of digest.kpiCandidates ?? []) {
+    addNum(kpi.numericValue);
+  }
+  for (const ch of digest.chartCandidates ?? []) {
+    for (const ser of ch.series) {
+      for (const v of ser.values) addNum(v);
+    }
+  }
+  for (const m of allowedCorpus.replace(/,/g, "").matchAll(/(?<![0-9.])-?\d+(?:\.\d+)?(?![0-9])/g)) {
+    const parsed = Number(m[0]);
+    if (Number.isFinite(parsed)) allowedPlainNumbers.add(parsed);
+  }
+
+  return {
+    validTopicIds,
+    validCitationIds,
+    allowedCorpus,
+    rollupNumbers,
+    allowedPlainNumbers,
+  };
+}
+
+function isPlainNumberAllowed(val: number, allowedPlainNumbers: ReadonlySet<number>): boolean {
+  if (allowedPlainNumbers.has(val)) return true;
+  for (const allowed of allowedPlainNumbers) {
+    if (Math.abs(allowed - val) < 1e-6) return true;
+  }
+  return false;
+}
+
+function pruneSourceRefs(
+  refs: SlideSourceRef[],
+  validTopicIds: ReadonlySet<string>,
+  slideId: string,
+  issues: PitchVerificationIssue[],
+): SlideSourceRef[] {
+  const kept: SlideSourceRef[] = [];
+  for (const ref of refs) {
+    if (validTopicIds.has(ref.topicId)) {
+      kept.push(ref);
+    } else {
+      issues.push({
+        code: "INVALID_SOURCE_REF_PRUNED",
+        slideId,
+        message: `Removed unknown sourceRef topicId "${ref.topicId}".`,
+        repaired: true,
+      });
+    }
+  }
+  return kept;
+}
+
+function verifyGroundedText(
+  gt: GroundedText,
+  validTopicIds: ReadonlySet<string>,
+  allowedCorpus: string,
+  rollupNumbers: ReadonlySet<string>,
+  slideId: string,
+  issues: PitchVerificationIssue[],
+): { next: GroundedText; ungroundedCount: number } {
+  const sourceRefs = pruneSourceRefs(gt.sourceRefs ?? [], validTopicIds, slideId, issues);
+  let epistemic = gt.epistemic;
+  let groundingWarning = gt.groundingWarning;
+  let placeholderPrompt = gt.placeholderPrompt;
+  let ungroundedCount = 0;
+
+  if (epistemic === "source" && sourceRefs.length === 0) {
+    epistemic = "synthesis";
+  }
+
+  const numCheck = verifyNumericGrounding(gt.text, allowedCorpus, rollupNumbers);
+  if (!numCheck.grounded) {
+    ungroundedCount = numCheck.flaggedTokens.length;
+    if (epistemic === "source" || epistemic === "synthesis") {
+      epistemic = "placeholder";
+      groundingWarning = `Verify ungrounded figure(s): ${numCheck.flaggedTokens.slice(0, 4).join(", ")}`.slice(0, 240);
+      if (!placeholderPrompt) {
+        placeholderPrompt = `Confirm or replace: ${numCheck.flaggedTokens.slice(0, 3).join(", ")}`.slice(0, 240);
+      }
+      issues.push({
+        code: "UNGROUNDED_EMPIRICAL_NUMBER",
+        slideId,
+        message: `Downgraded claim containing ungrounded empirical figure(s): ${numCheck.flaggedTokens.join(", ")}.`,
+        repaired: true,
+      });
+    }
+  }
+
+  return {
+    next: {
+      text: gt.text,
+      epistemic,
+      sourceRefs,
+      ...(placeholderPrompt ? { placeholderPrompt } : {}),
+      ...(groundingWarning ? { groundingWarning } : {}),
+    },
+    ungroundedCount,
+  };
+}
+
+function forEachGroundedInSlide(
+  slide: PitchSlideV2,
+  visitor: (gt: GroundedText) => GroundedText,
+): void {
+  for (const block of slide.blocks) {
+    switch (block.kind) {
+      case "cards":
+        for (const item of block.items) {
+          item.body = visitor(item.body);
+        }
+        break;
+      case "table":
+        for (const row of block.rows) {
+          row.cells = row.cells.map(visitor);
+        }
+        break;
+      case "timeline":
+        for (const item of block.items) {
+          item.detail = visitor(item.detail);
+        }
+        break;
+      case "callout":
+        block.content = visitor(block.content);
+        break;
+      case "bullets":
+        for (const item of block.items) {
+          if (item.detail) item.detail = visitor(item.detail);
+        }
+        break;
+      case "subtree-diagram":
+        if (block.caption) block.caption = visitor(block.caption);
+        break;
+      case "quote":
+        if (block.implication) block.implication = visitor(block.implication);
+        break;
+      case "visual-media":
+        if (block.caption) block.caption = visitor(block.caption);
+        break;
+      case "quadrant":
+        for (const item of block.items) {
+          item.rationale = visitor(item.rationale);
+        }
+        break;
+    }
+  }
+  if (slide.footerTakeaway) {
+    slide.footerTakeaway = visitor(slide.footerTakeaway);
+  }
+}
+
+function blocksToFallbackBullets(blocks: SlideBlock[], slideId: string, headline: string): BulletsSlideBlock {
+  const items: SlideBulletItem[] = [];
+  for (const blk of blocks) {
+    if (items.length >= 5) break;
+    if (blk.kind === "bullets") {
+      for (const it of blk.items) {
+        if (items.length < 5) items.push(it);
+      }
+    } else if (blk.kind === "cards") {
+      for (const c of blk.items) {
+        if (items.length < 5) items.push({ lead: c.title, detail: c.body, badge: c.badge });
+      }
+    } else if (blk.kind === "table") {
+      for (const r of blk.rows) {
+        if (items.length < 5 && r.cells.length > 0) {
+          items.push({
+            lead: r.cells[0].text.slice(0, 120) || "Item",
+            detail: r.cells.length > 1
+              ? {
+                  ...r.cells[1],
+                  text: r.cells.slice(1).map((c) => c.text).join(" · ").slice(0, 400),
+                }
+              : undefined,
+          });
+        }
+      }
+    } else if (blk.kind === "timeline") {
+      for (const t of blk.items) {
+        if (items.length < 5) {
+          items.push({ lead: `${t.step} ${t.title}`, detail: t.detail, status: t.status, badge: t.timeframe });
+        }
+      }
+    } else if (blk.kind === "quadrant") {
+      for (const q of blk.items) {
+        if (items.length < 5) {
+          items.push({ lead: q.label, detail: q.rationale, badge: q.badge });
+        }
+      }
+    } else if (blk.kind === "quote") {
+      items.push({
+        lead: blk.attribution || "Quote",
+        detail: blk.implication ?? { text: blk.verbatim.slice(0, 300), epistemic: "source", sourceRefs: [] },
+      });
+    } else if (blk.kind === "callout") {
+      items.push({ lead: blk.label, detail: blk.content });
+    }
+  }
+  if (items.length === 0) {
+    items.push({
+      lead: headline.slice(0, 140),
+      detail: { text: headline, epistemic: "synthesis", sourceRefs: [] },
+    });
+  }
+  return { kind: "bullets", id: `${slideId}-bullets`, items: items.slice(0, 5) };
+}
+
+function quadrantBlockToCards(block: Extract<SlideBlock, { kind: "quadrant" }>, slideId: string): CardsSlideBlock {
+  const items: SlideCardItem[] = block.items.slice(0, 6).map((item, idx) => ({
+    id: item.id || `${slideId}-card-${idx + 1}`,
+    title: item.label,
+    badge: item.badge,
+    body: item.rationale,
+  }));
+  return { kind: "cards", id: `${slideId}-cards`, items };
+}
+
+function repairArchetypeGates(
+  slide: PitchSlideV2,
+  validTopicIds: ReadonlySet<string>,
+  validCitationIds: ReadonlySet<string>,
+  allowedPlainNumbers: ReadonlySet<number>,
+  digest: PitchSignalDigest,
+  issues: PitchVerificationIssue[],
+): { ungroundedChartNumbers: number } {
+  const allArchetypesSet = new Set<SlideArchetype>(ALL_SLIDE_ARCHETYPES);
+  const nextBlocks: SlideBlock[] = [];
+  let quadrantRepaired = false;
+  let chartRepaired = false;
+  let quoteRepaired = false;
+  let ungroundedChartNumbers = 0;
+
+  for (const blk of slide.blocks) {
+    if (blk.kind === "subtree-diagram") {
+      if (!validTopicIds.has(blk.rootTopicId)) {
+        const fallbackBranch =
+          slide.sourceTopicIds.find((id) => validTopicIds.has(id)) ??
+          digest.branches[0]?.topicId ??
+          digest.rootTopicId;
+        blk.rootTopicId = fallbackBranch;
+        issues.push({
+          code: "INVALID_SOURCE_REF_PRUNED",
+          slideId: slide.slideId,
+          message: `Replaced unknown subtree-diagram rootTopicId with "${fallbackBranch}".`,
+          repaired: true,
+        });
+      }
+      if (blk.highlightTopicIds) {
+        blk.highlightTopicIds = blk.highlightTopicIds.filter((id) => validTopicIds.has(id));
+      }
+      nextBlocks.push(blk);
+      continue;
+    }
+
+    if (blk.kind === "quadrant") {
+      const xLow = blk.xAxis?.[0]?.trim() ?? "";
+      const xHigh = blk.xAxis?.[1]?.trim() ?? "";
+      const yLow = blk.yAxis?.[0]?.trim() ?? "";
+      const yHigh = blk.yAxis?.[1]?.trim() ?? "";
+      const axesValid =
+        xLow.length > 0 &&
+        xHigh.length > 0 &&
+        yLow.length > 0 &&
+        yHigh.length > 0 &&
+        xLow.toLowerCase() !== xHigh.toLowerCase() &&
+        yLow.toLowerCase() !== yHigh.toLowerCase();
+      const validItems = (blk.items ?? []).filter(
+        (it) => it.label.trim().length > 0 && it.rationale.text.trim().length > 0,
+      );
+      if (!axesValid || validItems.length < 2) {
+        quadrantRepaired = true;
+        issues.push({
+          code: "quadrant_gate_repaired",
+          slideId: slide.slideId,
+          message: "Repaired invalid quadrant block (missing distinct X/Y axes or >=2 items with rationale).",
+          repaired: true,
+        });
+        if (blk.items.length >= 2) {
+          nextBlocks.push(quadrantBlockToCards(blk, slide.slideId));
+        } else {
+          nextBlocks.push(blocksToFallbackBullets([blk], slide.slideId, slide.headline));
+        }
+      } else {
+        nextBlocks.push({ ...blk, items: validItems });
+      }
+      continue;
+    }
+
+    if (blk.kind === "visual-media" && blk.mediaKind === "chart") {
+      const cats = blk.categories ?? [];
+      const series = blk.series ?? [];
+      const structuralValid =
+        Boolean(blk.chartType) &&
+        cats.length >= 2 &&
+        series.length >= 1 &&
+        series.every(
+          (s) =>
+            s.name.trim().length > 0 &&
+            s.values.length === cats.length &&
+            s.values.every((v) => typeof v === "number" && Number.isFinite(v)),
+        );
+
+      const ungroundedValues: number[] = [];
+      if (structuralValid) {
+        for (const s of series) {
+          for (const val of s.values) {
+            if (!isPlainNumberAllowed(val, allowedPlainNumbers)) ungroundedValues.push(val);
+          }
+        }
+      }
+
+      if (!structuralValid || ungroundedValues.length > 0) {
+        chartRepaired = true;
+        ungroundedChartNumbers += ungroundedValues.length;
+        issues.push({
+          code: "chart_gate_repaired",
+          slideId: slide.slideId,
+          message: !structuralValid
+            ? "Repaired chart block failing structural gate (>=2 categories, matching finite series)."
+            : `Flagged/repaired chart block containing ungrounded series number(s): ${ungroundedValues.slice(0, 6).join(", ")}.`,
+          repaired: true,
+        });
+        if (slide.archetype === "split-insight-visual") {
+          // On split-insight-visual, drop the ungrounded chart block so archetype repairs cleanly to structured-list
+          if (blk.caption?.text) {
+            nextBlocks.push({
+              kind: "callout",
+              id: `${blk.id}-gap`,
+              tone: "gap",
+              label: "Chart Data Verification Needed",
+              content: {
+                ...blk.caption,
+                epistemic: "placeholder",
+                groundingWarning: ungroundedValues.length > 0
+                  ? `Verify ungrounded chart values: ${ungroundedValues.slice(0, 4).join(", ")}`
+                  : "Chart series incomplete",
+                placeholderPrompt: "Attach verified comparable numeric series before rendering chart",
+              },
+            });
+          }
+        } else {
+          // On mixed/structured slides, annotate the chart caption with a placeholder groundingWarning
+          // so callers inspecting the block see explicit verification status
+          nextBlocks.push({
+            ...blk,
+            caption: {
+              text: blk.caption?.text || "Chart series requires source verification",
+              epistemic: "placeholder",
+              sourceRefs: blk.caption?.sourceRefs ?? [],
+              groundingWarning: `Verify ungrounded chart series value(s): ${ungroundedValues.slice(0, 4).join(", ")}`.slice(0, 240),
+              placeholderPrompt: "Replace chart series with verified source data",
+            },
+          });
+        }
+      } else {
+        nextBlocks.push(blk);
+      }
+      continue;
+    }
+
+    if (blk.kind === "quote") {
+      const hasVerbatim = blk.verbatim.trim().length > 0 && blk.attribution.trim().length > 0;
+      const sanitizedCitationId =
+        blk.citationId && validCitationIds.size > 0 && !validCitationIds.has(blk.citationId)
+          ? undefined
+          : blk.citationId;
+      if (blk.citationId && !sanitizedCitationId) {
+        issues.push({
+          code: "INVALID_SOURCE_REF_PRUNED",
+          slideId: slide.slideId,
+          message: `Pruned unknown quote citationId "${blk.citationId}".`,
+          repaired: true,
+        });
+      }
+      if (!hasVerbatim) {
+        quoteRepaired = true;
+        issues.push({
+          code: "quote_gate_repaired",
+          slideId: slide.slideId,
+          message: "Repaired evidence-quote block missing verbatim quote or attribution.",
+          repaired: true,
+        });
+        nextBlocks.push(blocksToFallbackBullets([blk], slide.slideId, slide.headline));
+      } else {
+        const nextQuote = { ...blk };
+        if (sanitizedCitationId) nextQuote.citationId = sanitizedCitationId;
+        else delete nextQuote.citationId;
+        nextBlocks.push(nextQuote);
+      }
+      continue;
+    }
+
+    nextBlocks.push(blk);
+  }
+
+  slide.blocks = nextBlocks;
+
+  // Slide-level archetype gate checks & clean downgrades
+  if (slide.archetype === "quadrant-2x2") {
+    const hasQuadrant = slide.blocks.some((b) => b.kind === "quadrant");
+    if (!hasQuadrant) {
+      const hasCards = slide.blocks.some((b) => b.kind === "cards" && b.items.length >= 2);
+      slide.archetype = hasCards ? "bento-grid" : "structured-list";
+      if (!hasCards) {
+        slide.blocks = [blocksToFallbackBullets(slide.blocks, slide.slideId, slide.headline)];
+      }
+      if (!quadrantRepaired) {
+        issues.push({
+          code: "quadrant_gate_repaired",
+          slideId: slide.slideId,
+          message: `Repaired quadrant-2x2 without valid quadrant block to ${slide.archetype}.`,
+          repaired: true,
+        });
+      }
+      return { ungroundedChartNumbers };
+    }
+  }
+
+  if (slide.archetype === "split-insight-visual") {
+    const hasVisual = slide.blocks.some((b) => b.kind === "visual-media");
+    if (!hasVisual) {
+      slide.archetype = "structured-list";
+      if (!slide.blocks.some((b) => b.kind === "bullets")) {
+        slide.blocks = [blocksToFallbackBullets(slide.blocks, slide.slideId, slide.headline)];
+      }
+      if (!chartRepaired) {
+        issues.push({
+          code: "chart_gate_repaired",
+          slideId: slide.slideId,
+          message: "Repaired split-insight-visual missing valid visual-media block to structured-list.",
+          repaired: true,
+        });
+      }
+      return { ungroundedChartNumbers };
+    }
+  }
+
+  if (slide.archetype === "evidence-quote") {
+    const hasQuote = slide.blocks.some((b) => b.kind === "quote");
+    if (!hasQuote) {
+      slide.archetype = "structured-list";
+      if (!slide.blocks.some((b) => b.kind === "bullets")) {
+        slide.blocks = [blocksToFallbackBullets(slide.blocks, slide.slideId, slide.headline)];
+      }
+      if (!quoteRepaired) {
+        issues.push({
+          code: "quote_gate_repaired",
+          slideId: slide.slideId,
+          message: "Repaired evidence-quote missing valid quote block to structured-list.",
+          repaired: true,
+        });
+      }
+      return { ungroundedChartNumbers };
+    }
+  }
+
+  if (slide.archetype === "kpi-scorecard") {
+    const cards = slide.blocks.find((b) => b.kind === "cards");
+    const metricCount = cards?.items.filter((it) => Boolean(it.metric?.value)).length ?? 0;
+    if (!cards || cards.items.length < 2 || metricCount === 0) {
+      slide.archetype = cards && cards.items.length >= 2 ? "bento-grid" : "structured-list";
+      if (slide.archetype === "structured-list") {
+        slide.blocks = [blocksToFallbackBullets(slide.blocks, slide.slideId, slide.headline)];
+      }
+      issues.push({
+        code: "kpi_gate_repaired",
+        slideId: slide.slideId,
+        message: `Repaired kpi-scorecard without grounded metric cards to ${slide.archetype}.`,
+        repaired: true,
+      });
+      return { ungroundedChartNumbers };
+    }
+  }
+
+  if (slide.archetype === "executive-thesis") {
+    const hasCalloutOrCards = slide.blocks.some(
+      (b) => b.kind === "callout" || (b.kind === "cards" && b.items.length >= 1),
+    );
+    if (!hasCalloutOrCards) {
+      slide.archetype = "structured-list";
+      slide.blocks = [blocksToFallbackBullets(slide.blocks, slide.slideId, slide.headline)];
+      issues.push({
+        code: "ARCHETYPE_REPAIRED",
+        slideId: slide.slideId,
+        message: "Repaired executive-thesis missing thesis callout or pillar cards to structured-list.",
+        repaired: true,
+      });
+      return { ungroundedChartNumbers };
+    }
+  }
+
+  if (slide.archetype === "risk-action-plan") {
+    const hasValidRiskTable = slide.blocks.some((b) => b.kind === "table" && b.columns.length >= 2 && b.rows.length > 0);
+    const hasActionCalloutOrCards = slide.blocks.some(
+      (b) => b.kind === "callout" || (b.kind === "cards" && b.items.length >= 1) || (b.kind === "bullets" && b.items.length >= 1),
+    );
+    if (!hasValidRiskTable && !hasActionCalloutOrCards) {
+      slide.archetype = "structured-list";
+      slide.blocks = [blocksToFallbackBullets(slide.blocks, slide.slideId, slide.headline)];
+      issues.push({
+        code: "ARCHETYPE_REPAIRED",
+        slideId: slide.slideId,
+        message: "Repaired risk-action-plan with empty table/actions to structured-list.",
+        repaired: true,
+      });
+      return { ungroundedChartNumbers };
+    }
+  }
+
+  if (slide.archetype === "comparison-matrix") {
+    const table = slide.blocks.find((b) => b.kind === "table");
+    if (!table || table.columns.length < 2 || table.rows.length === 0) {
+      slide.archetype = "structured-list";
+      slide.blocks = [blocksToFallbackBullets(slide.blocks, slide.slideId, slide.headline)];
+      issues.push({
+        code: "ARCHETYPE_REPAIRED",
+        slideId: slide.slideId,
+        message: "Repaired comparison-matrix with insufficient table dimensions to structured-list.",
+        repaired: true,
+      });
+      return { ungroundedChartNumbers };
+    }
+  }
+
+  if (slide.archetype === "timeline-roadmap") {
+    const tl = slide.blocks.find((b) => b.kind === "timeline");
+    if (!tl || tl.items.length < 2) {
+      slide.archetype = "structured-list";
+      slide.blocks = [blocksToFallbackBullets(slide.blocks, slide.slideId, slide.headline)];
+      issues.push({
+        code: "ARCHETYPE_REPAIRED",
+        slideId: slide.slideId,
+        message: "Repaired timeline-roadmap with <2 timeline milestones to structured-list.",
+        repaired: true,
+      });
+      return { ungroundedChartNumbers };
+    }
+  }
+
+  if (slide.archetype === "subtree-spotlight") {
+    const hasDiagram = slide.blocks.some((b) => b.kind === "subtree-diagram");
+    if (!hasDiagram) {
+      slide.archetype = "structured-list";
+      slide.blocks = [blocksToFallbackBullets(slide.blocks, slide.slideId, slide.headline)];
+      issues.push({
+        code: "ARCHETYPE_REPAIRED",
+        slideId: slide.slideId,
+        message: "Repaired subtree-spotlight missing subtree-diagram block to structured-list.",
+        repaired: true,
+      });
+      return { ungroundedChartNumbers };
+    }
+  }
+
+  if (slide.archetype === "bento-grid") {
+    const cards = slide.blocks.find((b) => b.kind === "cards");
+    if (!cards || cards.items.length < 2) {
+      slide.archetype = "structured-list";
+      slide.blocks = [blocksToFallbackBullets(slide.blocks, slide.slideId, slide.headline)];
+      issues.push({
+        code: "ARCHETYPE_REPAIRED",
+        slideId: slide.slideId,
+        message: "Repaired bento-grid with <2 cards to structured-list.",
+        repaired: true,
+      });
+      return { ungroundedChartNumbers };
+    }
+  }
+
+  if (
+    slide.archetype !== "hero-cover" &&
+    slide.archetype !== "section-divider" &&
+    slide.blocks.length === 0
+  ) {
+    slide.archetype = "structured-list";
+    slide.blocks = [blocksToFallbackBullets([], slide.slideId, slide.headline)];
+    issues.push({
+      code: "ARCHETYPE_REPAIRED",
+      slideId: slide.slideId,
+      message: "Added fallback structured-list block to empty content slide.",
+      repaired: true,
+    });
+  }
+
+  if (!allArchetypesSet.has(slide.archetype)) {
+    slide.archetype = "structured-list";
+    issues.push({
+      code: "ARCHETYPE_REPAIRED",
+      slideId: slide.slideId,
+      message: "Mapped unsupported archetype to structured-list.",
+      repaired: true,
+    });
+  }
+
+  return { ungroundedChartNumbers };
+}
+
+/**
+ * Verifies an array of `PitchQaItem` entries (pruning invalid sourceRefs and
+ * downgrading ungrounded empirical numbers in `suggestedAnswer`).
+ */
+export function verifyPitchQaItems(
+  qaItems: PitchQaItem[],
+  digest: PitchSignalDigest,
+  opts?: Pick<VerifyPitchOptions, "contextNotes" | "sourcePassages" | "groundingContext">,
+): VerifyPitchQaResult {
+  const ctx = opts?.groundingContext ?? buildPitchGroundingContext(digest, opts);
+  const issues: PitchVerificationIssue[] = [];
+  let ungroundedNumberCount = 0;
+
+  const verified = qaItems.map((qa) => {
+    const res = verifyGroundedText(
+      qa.suggestedAnswer,
+      ctx.validTopicIds,
+      ctx.allowedCorpus,
+      ctx.rollupNumbers,
+      qa.relatedSlideIds[0] ?? qa.id,
+      issues,
+    );
+    ungroundedNumberCount += res.ungroundedCount;
+    return {
+      ...qa,
+      suggestedAnswer: res.next,
+    };
+  });
+
+  return { qaItems: verified, issues, ungroundedNumberCount };
+}
+
+/**
+ * Stage 3 deterministic verifier for a single `PitchSlideV2` (Phase 2 + Wave 2 hardening).
+ * Non-mutating: returns a verified & normalized clone plus structured issues.
+ */
+export function verifyPitchSlide(
+  slide: PitchSlideV2,
+  digest: PitchSignalDigest,
+  opts?: VerifyPitchOptions,
+): VerifyPitchSlideResult {
+  const maxPerSlide = opts?.maxPlaceholdersPerSlide ?? DEFAULT_MAX_PLACEHOLDERS_PER_SLIDE;
+  const clone: PitchSlideV2 = structuredClone(slide);
+  const issues: PitchVerificationIssue[] = [];
+  const { validTopicIds, validCitationIds, allowedCorpus, rollupNumbers, allowedPlainNumbers } =
+    opts?.groundingContext ?? buildPitchGroundingContext(digest, opts);
+
+  // 1. Prune unknown slide-level sourceTopicIds & attach fresh topicHashes
+  const validSlideTopicIds: string[] = [];
+  for (const tid of clone.sourceTopicIds ?? []) {
+    if (validTopicIds.has(tid)) {
+      if (!validSlideTopicIds.includes(tid)) validSlideTopicIds.push(tid);
+    } else {
+      issues.push({
+        code: "INVALID_SOURCE_REF_PRUNED",
+        slideId: clone.slideId,
+        message: `Removed unknown slide sourceTopicId "${tid}".`,
+        repaired: true,
+      });
+    }
+  }
+  clone.sourceTopicIds = validSlideTopicIds;
+  const nextHashes: Record<string, string> = {};
+  for (const tid of validSlideTopicIds) {
+    if (digest.topicHashes[tid]) nextHashes[tid] = digest.topicHashes[tid];
+  }
+  clone.sourceHashes = nextHashes;
+
+  // 2. Verify all non-GroundedText surfaces (card metrics, card titles, bullet leads,
+  //    quadrant axes/labels/item labels, subheadline, speakerNotes)
+  let ungroundedNumberCount = 0;
+  let totalGroundedClaims = 0;
+  let placeholderClaims = 0;
+
+  const checkAuxiliaryText = (text: string | undefined, surfaceLabel: string) => {
+    if (!text?.trim()) return;
+    const chk = verifyNumericGrounding(text, allowedCorpus, rollupNumbers);
+    if (!chk.grounded) {
+      ungroundedNumberCount += chk.flaggedTokens.length;
+      issues.push({
+        code: "UNGROUNDED_EMPIRICAL_NUMBER",
+        slideId: clone.slideId,
+        message: `Ungrounded figure(s) in ${surfaceLabel}: ${chk.flaggedTokens.join(", ")}.`,
+        repaired: false,
+      });
+      const noteEntry = `Verify ${surfaceLabel} figure(s): ${chk.flaggedTokens.slice(0, 4).join(", ")}`.slice(0, 280);
+      if (clone.speakerNotes.caveatsAndSources.length < 10 && !clone.speakerNotes.caveatsAndSources.includes(noteEntry)) {
+        clone.speakerNotes.caveatsAndSources.push(noteEntry);
+      }
+    }
+  };
+
+  for (const blk of clone.blocks) {
+    if (blk.kind === "cards") {
+      for (const card of blk.items) {
+        checkAuxiliaryText(card.title, `card title "${card.title.slice(0, 32)}"`);
+        if (card.metric) {
+          const metricText = [card.metric.value, card.metric.unit, card.metric.delta]
+            .filter(Boolean)
+            .join(" ");
+          const check = verifyNumericGrounding(metricText, allowedCorpus, rollupNumbers);
+          // Also verify plain numeric metric values like `{ value: "42", unit: "million" }` or `"92"`
+          let plainNumericUngrounded = false;
+          if (check.grounded) {
+            const plainNumMatch = card.metric.value.replace(/,/g, "").match(/-?\d+(?:\.\d+)?/);
+            if (plainNumMatch) {
+              const parsedVal = Number(plainNumMatch[0]);
+              if (Number.isFinite(parsedVal) && !isPlainNumberAllowed(parsedVal, allowedPlainNumbers)) {
+                plainNumericUngrounded = true;
+              }
+            }
+          }
+
+          if (!check.grounded || plainNumericUngrounded) {
+            const flagged = !check.grounded ? check.flaggedTokens : [card.metric.value];
+            ungroundedNumberCount += flagged.length;
+            delete card.metric;
+            card.body = {
+              ...card.body,
+              epistemic: "placeholder",
+              groundingWarning: `Removed ungrounded card metric: ${flagged.join(", ")}`.slice(0, 240),
+              placeholderPrompt: card.body.placeholderPrompt ?? `Add verified metric for "${card.title}"`.slice(0, 240),
+            };
+            issues.push({
+              code: "UNGROUNDED_EMPIRICAL_NUMBER",
+              slideId: clone.slideId,
+              message: `Stripped ungrounded card metric "${metricText}" on card "${card.title}".`,
+              repaired: true,
+            });
+          }
+        }
+      }
+    } else if (blk.kind === "bullets") {
+      for (const item of blk.items) {
+        checkAuxiliaryText(item.lead, "bullet lead");
+      }
+    } else if (blk.kind === "quadrant") {
+      checkAuxiliaryText(blk.xAxis[0], "quadrant xAxis");
+      checkAuxiliaryText(blk.xAxis[1], "quadrant xAxis");
+      checkAuxiliaryText(blk.yAxis[0], "quadrant yAxis");
+      checkAuxiliaryText(blk.yAxis[1], "quadrant yAxis");
+      for (const lbl of blk.quadrantLabels ?? []) {
+        checkAuxiliaryText(lbl, "quadrant label");
+      }
+      for (const qItem of blk.items) {
+        checkAuxiliaryText(qItem.label, "quadrant item");
+      }
+    }
+  }
+
+  checkAuxiliaryText(clone.subheadline, "subheadline");
+  checkAuxiliaryText(clone.speakerNotes.openingHook, "speakerNotes.openingHook");
+  for (const tp of clone.speakerNotes.talkingPoints) {
+    checkAuxiliaryText(tp, "speakerNotes.talkingPoints");
+  }
+  checkAuxiliaryText(clone.speakerNotes.transitionToNext, "speakerNotes.transitionToNext");
+
+  // 3. Verify every GroundedText field across all blocks & footerTakeaway
+  forEachGroundedInSlide(clone, (gt) => {
+    totalGroundedClaims += 1;
+    const { next, ungroundedCount } = verifyGroundedText(
+      gt,
+      validTopicIds,
+      allowedCorpus,
+      rollupNumbers,
+      clone.slideId,
+      issues,
+    );
+    ungroundedNumberCount += ungroundedCount;
+    if (next.epistemic === "placeholder") placeholderClaims += 1;
+    return next;
+  });
+
+  // 4. Verify headline numbers & title-body epistemic consistency
+  const headlineNumCheck = verifyNumericGrounding(clone.headline, allowedCorpus, rollupNumbers);
+  if (!headlineNumCheck.grounded) {
+    ungroundedNumberCount += headlineNumCheck.flaggedTokens.length;
+    if (clone.headlineEpistemic === "source") {
+      clone.headlineEpistemic = "question";
+      issues.push({
+        code: "HEADLINE_EPISTEMIC_DOWNGRADED",
+        slideId: clone.slideId,
+        message: `Downgraded headline epistemic from "source" due to ungrounded figure(s): ${headlineNumCheck.flaggedTokens.join(", ")}.`,
+        repaired: true,
+      });
+    }
+    const noteEntry = `Verify headline figure(s): ${headlineNumCheck.flaggedTokens.join(", ")}`;
+    if (!clone.speakerNotes.caveatsAndSources.includes(noteEntry) && clone.speakerNotes.caveatsAndSources.length < 10) {
+      clone.speakerNotes.caveatsAndSources.push(noteEntry);
+    }
+  }
+
+  // Also downgrade headlineEpistemic if any auxiliary on-slide surface (e.g. subheadline, lead, chart) has ungrounded figures
+  if (ungroundedNumberCount > 0 && clone.headlineEpistemic === "source") {
+    clone.headlineEpistemic = "synthesis";
+    issues.push({
+      code: "HEADLINE_EPISTEMIC_DOWNGRADED",
+      slideId: clone.slideId,
+      message: "Downgraded headlineEpistemic from \"source\" due to ungrounded empirical figures on the slide.",
+      repaired: true,
+    });
+  }
+
+  if (
+    totalGroundedClaims > 0 &&
+    placeholderClaims / totalGroundedClaims > 0.5 &&
+    clone.headlineEpistemic === "source"
+  ) {
+    clone.headlineEpistemic = "synthesis";
+    issues.push({
+      code: "HEADLINE_EPISTEMIC_DOWNGRADED",
+      slideId: clone.slideId,
+      message: `Downgraded headlineEpistemic from "source" to "synthesis" because ${placeholderClaims}/${totalGroundedClaims} blocks are placeholders.`,
+      repaired: true,
+    });
+  }
+
+  // 5. Hard Phase-1 + Phase-2 archetype gate repair (quadrant, chart, quote, kpi, risk, thesis, comparison, timeline, subtree, bento)
+  const gateRes = repairArchetypeGates(
+    clone,
+    validTopicIds,
+    validCitationIds,
+    allowedPlainNumbers,
+    digest,
+    issues,
+  );
+  ungroundedNumberCount += gateRes.ungroundedChartNumbers;
+  if (gateRes.ungroundedChartNumbers > 0 && clone.headlineEpistemic === "source") {
+    clone.headlineEpistemic = "synthesis";
+    issues.push({
+      code: "HEADLINE_EPISTEMIC_DOWNGRADED",
+      slideId: clone.slideId,
+      message: "Downgraded headlineEpistemic from \"source\" due to ungrounded chart series values.",
+      repaired: true,
+    });
+  }
+
+  // 6. Per-slide placeholder cap (<= 2 by default); NEVER re-promote verifier-demoted `groundingWarning` claims!
+  let keptPlaceholders = 0;
+  forEachGroundedInSlide(clone, (gt) => {
+    if (gt.epistemic !== "placeholder") return gt;
+    // Claims demoted with `groundingWarning` MUST remain `"placeholder"` so fabricated stats are never disguised as `"synthesis"`
+    if (gt.groundingWarning) {
+      keptPlaceholders += 1;
+      return gt;
+    }
+    if (keptPlaceholders < maxPerSlide) {
+      keptPlaceholders += 1;
+      return gt;
+    }
+    const prepHint = gt.placeholderPrompt || gt.text;
+    const caveat = `Prep check: ${prepHint}`.slice(0, 280);
+    if (
+      clone.speakerNotes.caveatsAndSources.length < 10 &&
+      !clone.speakerNotes.caveatsAndSources.includes(caveat)
+    ) {
+      clone.speakerNotes.caveatsAndSources.push(caveat);
+    }
+    issues.push({
+      code: "PLACEHOLDER_CAP_ENFORCED",
+      slideId: clone.slideId,
+      message: `Moved excess placeholder beyond per-slide cap (${maxPerSlide}) into speakerNotes.caveatsAndSources.`,
+      repaired: true,
+    });
+    const { placeholderPrompt: _p, ...rest } = gt;
+    return {
+      ...rest,
+      epistemic: "synthesis",
+    };
+  });
+
+  // 7. Density normalization via @loomind/core's canonical 16:9 layout solver
+  const computed = computeSlideLayout(clone, getPresentationTheme());
+  if (computed.overflowMovedToNotes) {
+    issues.push({
+      code: "DENSITY_OVERFLOW_MOVED",
+      slideId: clone.slideId,
+      message: "Moved excess on-slide content to speakerNotes.overflowText via computeSlideLayout.",
+      repaired: true,
+    });
+  }
+
+  return {
+    slide: computed.normalizedSlide,
+    issues,
+    placeholderCount: keptPlaceholders,
+    ungroundedNumberCount,
+  };
+}
+
+/**
+ * Stage 3 deterministic verifier for an entire `PitchDeckV2`.
+ * Runs `verifyPitchSlide` on every slide, verifies `qaBrief` via `verifyPitchQaItems`,
+ * enforces the deck-wide placeholder cap (`<= 4` benign placeholders), and runs
+ * `@loomind/core`'s `optimizeDeckRhythm` to eliminate consecutive visual duplicates.
+ */
+export function verifyPitchDeck(
+  deck: PitchDeckV2,
+  digest: PitchSignalDigest,
+  opts?: VerifyPitchOptions,
+): VerifyPitchDeckResult {
+  const maxPerSlide = opts?.maxPlaceholdersPerSlide ?? DEFAULT_MAX_PLACEHOLDERS_PER_SLIDE;
+  const maxPerDeck = opts?.maxPlaceholdersPerDeck ?? DEFAULT_MAX_PLACEHOLDERS_PER_DECK;
+  const groundingContext = opts?.groundingContext ?? buildPitchGroundingContext(digest, opts);
+
+  const issues: PitchVerificationIssue[] = [];
+  let totalPlaceholders = 0;
+  let ungroundedNumberCount = 0;
+
+  const verifiedSlides: PitchSlideV2[] = [];
+  for (const slide of deck.slides) {
+    const remainingBudget = Math.max(0, maxPerDeck - totalPlaceholders);
+    const effectiveSlideCap = Math.min(maxPerSlide, remainingBudget);
+    const res = verifyPitchSlide(slide, digest, {
+      ...opts,
+      groundingContext,
+      maxPlaceholdersPerSlide: effectiveSlideCap,
+      maxPlaceholdersPerDeck: maxPerDeck,
+    });
+    verifiedSlides.push(res.slide);
+    issues.push(...res.issues);
+    totalPlaceholders += res.placeholderCount;
+    ungroundedNumberCount += res.ungroundedNumberCount;
+  }
+
+  const rhythmOptimizedSlides = optimizeDeckRhythm(
+    verifiedSlides,
+    deck.intent?.language ?? "zh",
+  );
+
+  let verifiedQa: PitchQaItem[] | undefined;
+  if (deck.qaBrief?.length) {
+    const qaRes = verifyPitchQaItems(deck.qaBrief, digest, {
+      ...opts,
+      groundingContext,
+    });
+    verifiedQa = qaRes.qaItems;
+    issues.push(...qaRes.issues);
+    ungroundedNumberCount += qaRes.ungroundedNumberCount;
+  }
+
+  const verifiedDeck: PitchDeckV2 = {
+    ...deck,
+    slides: rhythmOptimizedSlides,
+    ...(verifiedQa ? { qaBrief: verifiedQa } : {}),
+  };
+
+  return {
+    deck: verifiedDeck,
+    issues,
+    totalPlaceholders,
+    ungroundedNumberCount,
+    repairedCount: issues.filter((i) => i.repaired).length,
+  };
+}

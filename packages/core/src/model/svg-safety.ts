@@ -1,4 +1,6 @@
 const SAFE_LINK_PROTOCOLS = new Set(["http:", "https:", "mailto:"]);
+const SAFE_ASSET_PROTOCOLS = new Set(["http:", "https:"]);
+const SAFE_MINDMAP_ASSET_PATH_RE = /^\/api\/mindmaps\/[A-Za-z0-9._:/-]+$/;
 
 export function sanitizeSafeHref(raw?: string | null): string | null {
   if (!raw) return null;
@@ -9,6 +11,24 @@ export function sanitizeSafeHref(raw?: string | null): string | null {
     return SAFE_LINK_PROTOCOLS.has(parsed.protocol.toLowerCase()) ? parsed.href : null;
   } catch {
     return null;
+  }
+}
+
+export function isSafeExternalAssetUrl(raw?: string | null): boolean {
+  if (!raw) return false;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 512) return false;
+  if (trimmed.startsWith("/api/mindmaps/")) {
+    if (trimmed.includes("\\") || trimmed.includes("?") || trimmed.includes("#")) return false;
+    const segments = trimmed.split("/");
+    if (segments.some((seg) => seg === "." || seg === "..")) return false;
+    return SAFE_MINDMAP_ASSET_PATH_RE.test(trimmed);
+  }
+  try {
+    const parsed = new URL(trimmed);
+    return SAFE_ASSET_PROTOCOLS.has(parsed.protocol.toLowerCase());
+  } catch {
+    return false;
   }
 }
 

@@ -1,5 +1,6 @@
 import { HttpError, json, readJson, requireOrigin } from "./http.js";
-import { searchBeforeGenerationDetailed } from "./ai-search.js";
+import { searchBeforeGenerationDetailed, searchPitchGapDetailed } from "./ai-search.js";
+import { buildDegradedPitchGapResult } from "./ai-pitch.js";
 import { AI_STREAM_LIMITS, AiGenerationError, outputLimitError } from "./ai-lifecycle.js";
 import { routeGenerateMapIntent } from "./ai-intent-router.js";
 import type { AiMetricOutcome, RequestMetrics } from "./metrics.js";
@@ -19,8 +20,16 @@ import {
   OutlineDraftSchema,
   UserIntentHintsSchema,
 } from "../../../packages/ai/src/intent.js";
+import {
+  isPitchAiIntent,
+  PitchStreamPayloadSchema,
+  type PitchStreamPayload,
+} from "../../../packages/ai/src/pitch/protocol.js";
 
 const MAX_AI_BODY_BYTES = 128 * 1024;
+const PITCH_OUTLINE_PER_MINUTE_LIMIT = 6;
+const PITCH_OUTLINE_DAILY_LIMIT = 30;
+const PITCH_RESEARCH_GAP_DAILY_LIMIT = 6;
 const AUTH_REQUIRED_ERROR = "请先登录 Loomind 账号后继续使用 AI。";
 const INVALID_TIER_ERROR = "当前仅支持已登录的 Pro AI 档位。";
 
@@ -34,6 +43,10 @@ const VALID_INTENTS = new Set<WorkerAiIntent>([
   "restyle",
   "critique",
   "chat",
+  "pitch_outline",
+  "pitch_synthesize",
+  "pitch_slide_op",
+  "pitch_research_gap",
 ]);
 
 function parsePositiveInt(raw: string | undefined, fallback: number): number {
@@ -79,6 +92,75 @@ function secondsUntilUtcMidnight(): number {
   const now = new Date();
   const nextMidnight = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1);
   return Math.max(60, Math.ceil((nextMidnight - now.getTime()) / 1000));
+}
+
+function utcMinuteKey(): string {
+  return new Date().toISOString().slice(0, 16);
+}
+
+function secondsUntilNextMinute(): number {
+  const now = new Date();
+  return Math.max(5, 60 - now.getUTCSeconds());
+}
+
+type PitchOutlineRateLimitResult =
+  | { allowed: true }
+  | { allowed: false; reason: "minute" | "daily"; retryAfterSec: number }
+  | { allowed: false; reason: "db_error" };
+
+async function consumePitchOutlineRateLimit(
+  env: Env,
+  subject: string,
+  dayKey: string,
+): Promise<PitchOutlineRateLimitResult> {
+  if (!env.DB) return { allowed: true };
+  const minuteBucket = `pitch_outline:${subject}`;
+  const dailyBucket = `pitch_outline_daily:${subject}`;
+  const minuteKey = utcMinuteKey();
+  try {
+    const [, dailyUpdate, , minuteUpdate] = await env.DB.batch([
+      env.DB.prepare(
+        `INSERT INTO ai_usage_daily (bucket_key, day_utc, tier, request_count)
+         VALUES (?, ?, 'pro', 0)
+         ON CONFLICT(bucket_key, day_utc, tier) DO NOTHING`,
+      ).bind(dailyBucket, dayKey),
+      env.DB.prepare(
+        `UPDATE ai_usage_daily
+         SET request_count = request_count + 1, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+         WHERE bucket_key = ? AND day_utc = ? AND tier = 'pro' AND request_count < ?
+           AND COALESCE((SELECT request_count FROM ai_usage_daily WHERE bucket_key = ? AND day_utc = ? AND tier = 'pro'), 0) < ?
+         RETURNING request_count AS count`,
+      ).bind(dailyBucket, dayKey, PITCH_OUTLINE_DAILY_LIMIT, minuteBucket, minuteKey, PITCH_OUTLINE_PER_MINUTE_LIMIT),
+      env.DB.prepare(
+        `INSERT INTO ai_usage_daily (bucket_key, day_utc, tier, request_count)
+         VALUES (?, ?, 'pro', 0)
+         ON CONFLICT(bucket_key, day_utc, tier) DO NOTHING`,
+      ).bind(minuteBucket, minuteKey),
+      env.DB.prepare(
+        `UPDATE ai_usage_daily
+         SET request_count = request_count + 1, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+         WHERE bucket_key = ? AND day_utc = ? AND tier = 'pro' AND request_count < ?
+           AND COALESCE((SELECT request_count FROM ai_usage_daily WHERE bucket_key = ? AND day_utc = ? AND tier = 'pro'), 0) <= ?
+         RETURNING request_count AS count`,
+      ).bind(minuteBucket, minuteKey, PITCH_OUTLINE_PER_MINUTE_LIMIT, dailyBucket, dayKey, PITCH_OUTLINE_DAILY_LIMIT),
+    ]);
+    const dailyRows = (dailyUpdate as { results?: Array<{ count: number }> }).results ?? [];
+    const minuteRows = (minuteUpdate as { results?: Array<{ count: number }> }).results ?? [];
+    if (dailyRows.length === 0) {
+      const minuteUsed = await readUsage(env, minuteBucket, minuteKey);
+      if (minuteUsed >= PITCH_OUTLINE_PER_MINUTE_LIMIT) {
+        return { allowed: false, reason: "minute", retryAfterSec: secondsUntilNextMinute() };
+      }
+      return { allowed: false, reason: "daily", retryAfterSec: secondsUntilUtcMidnight() };
+    }
+    if (minuteRows.length === 0) {
+      await refundQuota(env, dailyBucket, dayKey);
+      return { allowed: false, reason: "minute", retryAfterSec: secondsUntilNextMinute() };
+    }
+    return { allowed: true };
+  } catch {
+    return { allowed: false, reason: "db_error" };
+  }
 }
 
 async function readUsage(
@@ -253,10 +335,35 @@ function parseStreamBody(obj: Record<string, unknown>): WorkerAiRequest {
         .filter((item) => item.sourceName.length > 0 && item.quote.length > 0)
     : undefined;
 
+  const isPitchIntent = isPitchAiIntent(intent);
+  let pitchPayload: PitchStreamPayload | undefined;
+  if (isPitchIntent) {
+    const parsedPitch = PitchStreamPayloadSchema.safeParse(obj.pitchPayload);
+    if (!parsedPitch.success) {
+      throw new HttpError(400, "无效的演示生成请求参数（pitchPayload）。");
+    }
+    const expectedStage =
+      intent === "pitch_outline"
+        ? "outline"
+        : intent === "pitch_synthesize"
+          ? "synthesize"
+          : intent === "pitch_research_gap"
+            ? "research_gap"
+            : "slide_op";
+    if (parsedPitch.data.stage !== expectedStage) {
+      throw new HttpError(400, "演示生成意图与 stage 参数不匹配。");
+    }
+    pitchPayload = parsedPitch.data;
+  }
+
   const nodeShortcut = intent !== "generate_map" && intent !== "chat" && typeof obj.targetTopicId === "string"
     && obj.targetTopicId.trim() && context?.outline;
   const hasSourceGround = intent === "generate_map" && Boolean(sourcePassages && sourcePassages.length > 0);
-  if (typeof obj.prompt !== "string" || (!prompt && !nodeShortcut && !hasSourceGround) || prompt.length > 2_000) {
+  if (isPitchIntent) {
+    if (prompt.length > 2_000) {
+      throw new HttpError(400, "提示词不能超过 2000 字。");
+    }
+  } else if (typeof obj.prompt !== "string" || (!prompt && !nodeShortcut && !hasSourceGround) || prompt.length > 2_000) {
     throw new HttpError(400, "请提供有效的提问或节点快捷操作，提示词不能超过 2000 字。");
   }
 
@@ -303,6 +410,7 @@ function parseStreamBody(obj: Record<string, unknown>): WorkerAiRequest {
     ...(parsedApprovedOutline?.success ? { approvedOutline: parsedApprovedOutline.data } : {}),
     ...(steer ? { steer } : {}),
     ...(skipClarify ? { skipClarify } : {}),
+    ...(pitchPayload ? { pitchPayload } : {}),
   };
 }
 
@@ -400,22 +508,96 @@ export async function handleAi(
   }
   const bucketKey = `sub:${subject}`;
   const dayKey = utcDayKey();
-  const quota = await consumeQuotaAtomic(env, bucketKey, dayKey, limit);
-  if (!quota.allowed) {
-    if (quota.dbError) {
+  const isZeroCreditOutline = req.intent === "pitch_outline";
+  const isPitchGapResearch = req.intent === "pitch_research_gap";
+  const pitchGapDailyBucket = `pitch_gap_daily:${subject}`;
+  let pitchGapDailyConsumed = false;
+  let remainingToday: number;
+
+  if (isZeroCreditOutline) {
+    let usedToday: number;
+    try {
+      usedToday = await readUsage(env, bucketKey, dayKey);
+    } catch {
       return json({ code: "UPSTREAM_ERROR", error: "服务暂时繁忙，请稍后重试。" }, 503);
     }
-    const retryAfterSec = secondsUntilUtcMidnight();
-    return json(
-      {
-        code: "RATE_LIMITED",
-        error: "今日 AI 调用额度已达上限，明天自动重置。",
-        retryAfterSec,
-      },
-      429,
-      [],
-      { "Retry-After": String(retryAfterSec) },
-    );
+    remainingToday = Math.max(0, limit - usedToday);
+    if (remainingToday <= 0) {
+      const retryAfterSec = secondsUntilUtcMidnight();
+      return json(
+        {
+          code: "RATE_LIMITED",
+          error: "今日 AI 调用额度已达上限，明天自动重置。",
+          retryAfterSec,
+        },
+        429,
+        [],
+        { "Retry-After": String(retryAfterSec) },
+      );
+    }
+    const rate = await consumePitchOutlineRateLimit(env, subject, dayKey);
+    if (!rate.allowed) {
+      if (rate.reason === "db_error") {
+        return json({ code: "UPSTREAM_ERROR", error: "服务暂时繁忙，请稍后重试。" }, 503);
+      }
+      const retryAfterSec = rate.retryAfterSec;
+      const error = rate.reason === "daily"
+        ? "今日演示故事板生成次数已达上限，明天自动重置。"
+        : "演示故事板生成过于频繁，请稍后再试。";
+      return json(
+        {
+          code: "RATE_LIMITED",
+          error,
+          retryAfterSec,
+        },
+        429,
+        [],
+        { "Retry-After": String(retryAfterSec) },
+      );
+    }
+  } else {
+    if (isPitchGapResearch) {
+      const gapQuota = await consumeQuotaAtomic(env, pitchGapDailyBucket, dayKey, PITCH_RESEARCH_GAP_DAILY_LIMIT);
+      if (!gapQuota.allowed) {
+        if (gapQuota.dbError) {
+          return json({ code: "UPSTREAM_ERROR", error: "服务暂时繁忙，请稍后重试。" }, 503);
+        }
+        const retryAfterSec = secondsUntilUtcMidnight();
+        return json(
+          {
+            code: "RATE_LIMITED",
+            error: "今日演示证据缺口联网核验次数已达上限（6 次/日），明天自动重置。",
+            retryAfterSec,
+          },
+          429,
+          [],
+          { "Retry-After": String(retryAfterSec) },
+        );
+      }
+      pitchGapDailyConsumed = true;
+    }
+
+    const quota = await consumeQuotaAtomic(env, bucketKey, dayKey, limit);
+    if (!quota.allowed) {
+      if (pitchGapDailyConsumed) {
+        await refundQuota(env, pitchGapDailyBucket, dayKey);
+      }
+      if (quota.dbError) {
+        return json({ code: "UPSTREAM_ERROR", error: "服务暂时繁忙，请稍后重试。" }, 503);
+      }
+      const retryAfterSec = secondsUntilUtcMidnight();
+      return json(
+        {
+          code: "RATE_LIMITED",
+          error: "今日 AI 调用额度已达上限，明天自动重置。",
+          retryAfterSec,
+        },
+        429,
+        [],
+        { "Retry-After": String(retryAfterSec) },
+      );
+    }
+    remainingToday = quota.remaining;
   }
 
   const meta: ProviderMeta = {
@@ -424,7 +606,7 @@ export async function handleAi(
     providerLabel: status.providerLabel,
     modelLabel: status.modelLabel,
     isMock: status.isMock,
-    remainingToday: quota.remaining,
+    remainingToday,
     dailyLimit: limit,
   };
 
@@ -433,6 +615,7 @@ export async function handleAi(
   const signal = AbortSignal.any([request.signal, abortController.signal]);
   let generation: Promise<void>;
   const measurement = metrics?.startAi("pro", status.isMock ? "mock" : "pro");
+  measurement?.intent({ intent: req.intent });
   let modelOutputBytes = 0;
   const observeText = (text: string, bytes: number) => { modelOutputBytes = bytes; measurement?.text(text); };
 
@@ -440,13 +623,17 @@ export async function handleAi(
     start(controller) {
       let closed = false;
       let completed = false;
+      let deliveredSubstantiveOutput = false;
       let quotaRefunded = false;
       let outcome: AiMetricOutcome = "upstream_error";
       let emittedBytes = 0;
       const refundOnce = async () => {
-        if (quotaRefunded) return;
+        if (isZeroCreditOutline || quotaRefunded) return;
         quotaRefunded = true;
         await refundQuota(env, bucketKey, dayKey);
+        if (pitchGapDailyConsumed) {
+          await refundQuota(env, pitchGapDailyBucket, dayKey);
+        }
       };
       const safeEnqueue = (chunk: string, bounded = false) => {
         if (closed || signal.aborted) return false;
@@ -467,7 +654,22 @@ export async function handleAi(
         if (status.isMock && event === "message_delta" && data && typeof data === "object" && "delta" in data && typeof data.delta === "string") {
           observeText(data.delta, modelOutputBytes + encoder.encode(data.delta).byteLength);
         }
-        if (safeEnqueue(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`, event !== "error") && event === "done") completed = true;
+        const enqueued = safeEnqueue(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`, event !== "error");
+        if (enqueued) {
+          if (event === "done") {
+            completed = true;
+          } else if (
+            event === "map_patch" ||
+            event === "pitch_slide" ||
+            event === "pitch_outline" ||
+            event === "pitch_slide_patch" ||
+            event === "pitch_gap_result" ||
+            event === "commands" ||
+            (event === "message_delta" && Boolean(data && typeof data === "object" && "delta" in data && typeof data.delta === "string" && data.delta.trim()))
+          ) {
+            deliveredSubstantiveOutput = true;
+          }
+        }
       };
 
       const heartbeat = setInterval(() => {
@@ -528,6 +730,52 @@ export async function handleAi(
           if (status.isMock) {
             measurement?.intent({ groundingUsed: req.sourcePassages?.length ? "user_sources" : "none" });
             await runMockAiStream({ ...req, intentSpec }, emit, signal);
+          } else if (req.intent === "pitch_research_gap") {
+            const gapQuery = req.pitchPayload!.gapQuery!;
+            const searchResult = await searchPitchGapDetailed(
+              env,
+              {
+                subject,
+                query: gapQuery.gapPrompt,
+                maxSearches: gapQuery.maxSearches ?? 1,
+                locale: req.locale ?? req.pitchPayload!.intent.language,
+              },
+              emit,
+              signal,
+            );
+            signal.throwIfAborted();
+            measurement?.intent({
+              groundingUsed: searchResult.usedWebSearch && searchResult.sources.length > 0 ? "web_search" : "degraded",
+            });
+            if (searchResult.degraded || searchResult.sources.length === 0) {
+              const reason = searchResult.degradeReason ?? "no_results";
+              const degradedPayload = buildDegradedPitchGapResult(req, reason);
+              emit("pitch_gap_result", degradedPayload);
+              emit("done", {
+                summary:
+                  (req.locale ?? req.pitchPayload!.intent.language) === "en"
+                    ? "Returned honest gap guidance without web lookup"
+                    : "已返回降级核验建议（未联网）",
+                appliedCount: 1,
+              });
+            } else {
+              await runProOpenAiStream(
+                env,
+                { ...req, searchResults: searchResult.sources, intentSpec },
+                emit,
+                signal,
+                observeText,
+              );
+            }
+          } else if (isPitchAiIntent(req.intent)) {
+            measurement?.intent({ groundingUsed: req.sourcePassages?.length ? "user_sources" : "none" });
+            await runProOpenAiStream(
+              env,
+              { ...req, searchResults: [], intentSpec },
+              emit,
+              signal,
+              observeText,
+            );
           } else {
             const searchResult = await searchBeforeGenerationDetailed(env, req, emit, signal, {
               ...(intentSpec ? { groundingPolicy: intentSpec.groundingPolicy, searchQuery: intentSpec.searchQuery } : {}),
@@ -555,8 +803,9 @@ export async function handleAi(
         } catch (err) {
           outcome = completed ? "completed" : signal.aborted ? "cancelled"
             : err instanceof AiGenerationError ? err.code === "UPSTREAM_TIMEOUT" ? "timeout" : "invalid_output" : "upstream_error";
-          // One failure path owns the reservation, including cancellation before completion.
-          if (!completed) {
+          // Refund failed requests and pre-output cancellations, but do not refund client disconnects
+          // after substantive model output (map patches, commands, pitch slides, or message text) was delivered.
+          if (!completed && (!signal.aborted || !deliveredSubstantiveOutput)) {
             await refundOnce();
           }
           if (!signal.aborted) {

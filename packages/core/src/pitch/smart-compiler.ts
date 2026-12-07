@@ -1,0 +1,2145 @@
+import { getLocale, type Locale } from "../i18n.js";
+import {
+  richTextToPlainText,
+  type MindmapDocument,
+  type MindmapSheet,
+  type MindmapStructure,
+  type MindmapTopic,
+} from "../model/document.js";
+import {
+  getPitchDeckJsonByteLength,
+  PITCH_DECK_MAX_JSON_BYTES,
+  PITCH_DECK_MAX_SLIDES,
+  type BulletsSlideBlock,
+  type CalloutSlideBlock,
+  type CardsSlideBlock,
+  type GroundedText,
+  type PitchDeckV2,
+  type PitchScenario,
+  type PitchSlideV2,
+  type PresentationThemeId,
+  type QuadrantSlideBlock,
+  type QuoteSlideBlock,
+  type SlideBlock,
+  type SlideCardItem,
+  type SlideSourceRef,
+  type SlideTableRow,
+  type SlideTimelineItem,
+  type SubtreeDiagramSlideBlock,
+  type TableSlideBlock,
+  type TimelineSlideBlock,
+  type VisualMediaSlideBlock,
+} from "./schema.js";
+import {
+  extractPitchSignals,
+  stripPitchMarkdownNoise,
+  type PitchBranchSignal,
+  type PitchChartCandidate,
+  type PitchComparablePropertyGroup,
+  type PitchEquationSignal,
+  type PitchImageSignal,
+  type PitchKpiCandidate,
+  type PitchQuadrantCandidate,
+  type PitchSignalDigest,
+  type PitchVerbatimQuoteSignal,
+} from "./signals.js";
+
+// ============================================================================
+// Offline Smart Compiler v2 (@loomind/core, 0ms, zero AI / zero DOM)
+// Transforms raw MindmapDocument + Stage 0 Signals into a structured PitchDeckV2
+// ============================================================================
+
+export interface CompileSmartPitchOptions {
+  sheetId?: string;
+  locale?: Locale;
+  appearance?: "light" | "dark";
+  themeId?: PresentationThemeId;
+}
+
+const INLINE_PAYLOAD_SCRUB_RE = /data:image\/[a-z0-9.+-]+;base64,[A-Za-z0-9+/=\s]*/gi;
+const RAW_SVG_TAG_SCRUB_RE = /<svg\b[^>]*>/gi;
+
+function scrubInlinePayload(raw: string): string {
+  return raw
+    .replace(INLINE_PAYLOAD_SCRUB_RE, "[image]")
+    .replace(RAW_SVG_TAG_SCRUB_RE, "[svg]");
+}
+
+function cleanText(raw: string): string {
+  return scrubInlinePayload(stripPitchMarkdownNoise(raw, false));
+}
+
+function clampNonEmpty(raw: string | undefined, maxLen: number, fallback: string): string {
+  const cleaned = cleanText(raw ?? "");
+  const effective = cleaned || fallback;
+  return effective.slice(0, maxLen);
+}
+
+function clampOptional(raw: string | undefined, maxLen: number): string | undefined {
+  if (!raw) return undefined;
+  const cleaned = cleanText(raw);
+  return cleaned ? cleaned.slice(0, maxLen) : undefined;
+}
+
+function firstSentence(raw: string, maxChars: number): string {
+  const clean = cleanText(raw);
+  if (clean.length <= maxChars) return clean;
+  const cut = clean.slice(0, maxChars);
+  const idx = Math.max(cut.lastIndexOf("。"), cut.lastIndexOf(". "), cut.lastIndexOf("；"));
+  if (idx >= Math.floor(maxChars * 0.45)) return cut.slice(0, idx + 1).trim();
+  const sp = cut.lastIndexOf(" ");
+  const prefix = (sp >= Math.floor(maxChars * 0.6) ? cut.slice(0, sp) : cut.slice(0, Math.max(1, maxChars - 1))).trim();
+  return `${prefix.slice(0, Math.max(1, maxChars - 1))}…`;
+}
+
+function makeSourceGrounded(
+  text: string,
+  refs: SlideSourceRef[],
+  epistemic: "source" | "synthesis" | "placeholder" = "source",
+  placeholderPrompt?: string,
+): GroundedText {
+  const safeText = scrubInlinePayload(text).slice(0, 600);
+  const safeRefs = refs
+    .filter((r) => r.topicId.length > 0)
+    .slice(0, 16)
+    .map((r) => ({
+      ...r,
+      topicId: r.topicId.slice(0, 80),
+      ...(r.citationId ? { citationId: r.citationId.slice(0, 80) } : {}),
+      ...(r.locator ? { locator: r.locator.slice(0, 120) } : {}),
+    }));
+  const safePrompt = placeholderPrompt ? scrubInlinePayload(placeholderPrompt).slice(0, 240) : undefined;
+  return {
+    text: safeText,
+    epistemic,
+    sourceRefs: safeRefs,
+    ...(safePrompt ? { placeholderPrompt: safePrompt } : {}),
+  };
+}
+
+function collectSubtreeNotes(topic: MindmapTopic, out: string[], limit = 6): void {
+  if (out.length >= limit) return;
+  const title = richTextToPlainText(topic.title).trim();
+  if (topic.note?.text.trim()) {
+    const cleaned = cleanText(topic.note.text);
+    if (cleaned) out.push(`${title}: ${cleaned.slice(0, 340)}`);
+  }
+  for (const child of topic.children) {
+    if (out.length >= limit) break;
+    collectSubtreeNotes(child, out, limit);
+  }
+}
+
+function collectSubtreeTopicIds(topic: MindmapTopic, out: string[] = []): string[] {
+  out.push(topic.id);
+  for (const child of topic.children) {
+    collectSubtreeTopicIds(child, out);
+  }
+  return out;
+}
+
+function pickHashes(
+  topicIds: string[],
+  allHashes: Record<string, string>,
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const id of topicIds.slice(0, 24)) {
+    if (allHashes[id]) out[id] = allHashes[id];
+  }
+  return out;
+}
+
+function buildCaveatsForTopics(
+  topicIds: ReadonlySet<string>,
+  digest: PitchSignalDigest,
+): string[] {
+  const caveats: string[] = [];
+  for (const cit of digest.citations) {
+    if (topicIds.has(cit.topicId) && caveats.length < 4) {
+      caveats.push(
+        `${cit.sourceName}${cit.locator ? ` (${cit.locator})` : ""}: ${cit.topicTitle}`,
+      );
+    }
+  }
+  return caveats;
+}
+
+function inferScenario(digest: PitchSignalDigest): PitchScenario {
+  const sc = digest.intent?.scenario?.toLowerCase() ?? "";
+  if (sc.includes("decision") || sc.includes("compare")) return "decision_review";
+  if (sc.includes("investor") || sc.includes("pitch") || sc.includes("fund")) return "investor_pitch";
+  if (sc.includes("launch") || sc.includes("product")) return "product_launch";
+  if (sc.includes("project") || sc.includes("retro") || sc.includes("review")) return "project_review";
+  if (sc.includes("teach") || sc.includes("learn") || sc.includes("study")) return "teaching_explainer";
+  if (digest.relationships.some((r) => r.semanticKind === "contradicts")) return "decision_review";
+  if (digest.tasks.total >= 3) return "project_review";
+  return "executive_briefing";
+}
+
+function isRiskOrActionBranch(branch: MindmapTopic, signal: PitchBranchSignal): boolean {
+  if (signal.blockedTaskCount > 0) return true;
+  if (signal.taskCount >= 2 && signal.datedTaskCount < signal.taskCount) return true;
+  return /risk|blocker|issue|mitigat|action|next step|todo|plan|风险|阻塞|问题|行动|待办|计划/i.test(
+    signal.title,
+  ) && (branch.children.length > 0 || signal.taskCount > 0);
+}
+
+function isTimelineBranch(
+  branch: MindmapTopic,
+  signal: PitchBranchSignal,
+  sheetStructure: MindmapStructure,
+): boolean {
+  if (branch.structure === "timeline" || sheetStructure === "timeline") return true;
+  if (signal.datedTaskCount >= 2) return true;
+  if (
+    /roadmap|timeline|milestone|phase|schedule|quarter|路线图|时间轴|里程碑|阶段|排期/i.test(
+      signal.title,
+    ) &&
+    branch.children.length >= 2
+  ) {
+    return true;
+  }
+  const sequentialChildren = branch.children.filter((c) => {
+    const t = richTextToPlainText(c.title).trim();
+    return /^(?:Q[1-4]|Phase\s*\d|Step\s*\d|Stage\s*\d|M\d+|W\d+|20\d{2}|第[一二三四五六\d]+[阶步周月])/i.test(
+      t,
+    );
+  });
+  return sequentialChildren.length >= 2;
+}
+
+function findComparableGroupForTopic(
+  topicId: string,
+  groups: PitchComparablePropertyGroup[],
+): PitchComparablePropertyGroup | undefined {
+  return groups.find((g) => g.parentId === topicId);
+}
+
+function buildHeroCoverSlide(
+  sheet: MindmapSheet,
+  digest: PitchSignalDigest,
+  isZh: boolean,
+): PitchSlideV2 {
+  const rootTitle = digest.rootTitle || sheet.title;
+  const metaPills: string[] = [];
+  if (digest.intent?.audience) {
+    metaPills.push(`${isZh ? "受众" : "Audience"}: ${digest.intent.audience}`);
+  }
+  metaPills.push(
+    isZh
+      ? `${digest.topology.branchCount} 个核心主题 · ${digest.topology.nodeCount} 个节点`
+      : `${digest.topology.branchCount} core pillars · ${digest.topology.nodeCount} topics`,
+  );
+  if (digest.tasks.total > 0) {
+    metaPills.push(
+      isZh
+        ? `${digest.tasks.total} 项任务 (${digest.tasks.byStatus.done} 已完成${digest.tasks.byStatus.blocked > 0 ? ` · ${digest.tasks.byStatus.blocked} 阻塞` : ""})`
+        : `${digest.tasks.total} tasks (${digest.tasks.byStatus.done} done${digest.tasks.byStatus.blocked > 0 ? ` · ${digest.tasks.byStatus.blocked} blocked` : ""})`,
+    );
+  }
+  if (digest.citations.length > 0) {
+    metaPills.push(
+      isZh ? `${digest.citations.length} 条溯源引证` : `${digest.citations.length} grounded citations`,
+    );
+  }
+
+  const subheadline =
+    digest.rootSubtitle?.trim() ||
+    digest.intent?.goal?.trim() ||
+    digest.summaries[0]?.text ||
+    (digest.branches.length > 0
+      ? (isZh ? "围绕 " : "Structured across ") +
+        digest.branches
+          .slice(0, 4)
+          .map((b) => b.title)
+          .join(isZh ? "、" : ", ")
+      : undefined);
+
+  const cards: SlideCardItem[] = metaPills.slice(0, 4).map((pill, idx) => ({
+    id: `cover-meta-${idx + 1}`,
+    title: pill,
+    body: makeSourceGrounded(
+      idx === 0 && digest.intent?.goal ? digest.intent.goal : rootTitle,
+      [{ topicId: sheet.rootTopic.id, field: "title" }],
+      "source",
+    ),
+    badge: isZh ? `概览 ${idx + 1}` : `0${idx + 1}`,
+  }));
+
+  const rootNotes: string[] = [];
+  if (sheet.rootTopic.note?.text.trim()) {
+    rootNotes.push(cleanText(sheet.rootTopic.note.text).slice(0, 340));
+  }
+  if (digest.intent?.goal) {
+    rootNotes.push(`${isZh ? "核心目标" : "Core goal"}: ${digest.intent.goal}`);
+  }
+
+  return {
+    slideId: "slide-cover",
+    archetype: "hero-cover",
+    variant: "editorial-left",
+    scqaStage: "cover",
+    eyebrow:
+      digest.intent?.scenario ||
+      (isZh ? "结构化决策演示" : "STRUCTURED BRIEFING"),
+    headline: rootTitle.slice(0, 200),
+    headlineEpistemic: "source",
+    subheadline: subheadline?.slice(0, 280),
+    blocks: cards.length > 0 ? [{ kind: "cards", id: "cover-cards", items: cards }] : [],
+    speakerNotes: {
+      openingHook: isZh
+        ? `本次汇报围绕「${rootTitle}」展开，梳理关键结论、结构脉络与可执行下一步。`
+        : `This briefing distills "${rootTitle}" into key conclusions, structural analysis, and concrete next steps.`,
+      talkingPoints:
+        rootNotes.length > 0
+          ? rootNotes
+          : digest.branches.slice(0, 4).map((b) => `${b.title} (${b.subtreeSize} nodes)`),
+      transitionToNext: isZh
+        ? "接下来先看本次汇报的核心结论与支撑支柱。"
+        : "Let's start with the executive thesis and supporting pillars.",
+      caveatsAndSources: digest.citations.slice(0, 3).map((c) => c.sourceName),
+      estimatedSeconds: 30,
+    },
+    sourceTopicIds: [sheet.rootTopic.id],
+    sourceHashes: pickHashes([sheet.rootTopic.id], digest.topicHashes),
+  };
+}
+
+function buildExecutiveThesisSlide(
+  sheet: MindmapSheet,
+  digest: PitchSignalDigest,
+  isZh: boolean,
+): PitchSlideV2 {
+  // Synthesize core thesis from summaries -> callouts -> intent.goal -> top branches
+  const topSummary = digest.summaries[0];
+  const topCallout = digest.callouts[0];
+  let thesisText: string;
+  let thesisRefs: SlideSourceRef[];
+  let thesisEpistemic: "source" | "synthesis" = "source";
+
+  if (topSummary && topSummary.text) {
+    thesisText = topSummary.text;
+    thesisRefs = [{ topicId: topSummary.summaryTopicId, field: "summary" }];
+  } else if (digest.intent?.goal) {
+    thesisText = digest.intent.goal;
+    thesisRefs = [{ topicId: sheet.rootTopic.id, field: "title" }];
+  } else if (topCallout && topCallout.text) {
+    thesisText = `${topCallout.topicTitle}: ${topCallout.text}`;
+    thesisRefs = [{ topicId: topCallout.topicId, field: "callout" }];
+  } else {
+    const names = digest.branches.slice(0, 4).map((b) => b.title);
+    thesisText = isZh
+      ? `「${digest.rootTitle}」的核心落点集中在 ${names.join("、")} 等 ${digest.branches.length} 个关键维度。`
+      : `"${digest.rootTitle}" centers on ${digest.branches.length} core pillars: ${names.join(", ")}.`;
+    thesisRefs = digest.branches.slice(0, 4).map((b) => ({ topicId: b.topicId, field: "title" }));
+    thesisEpistemic = "synthesis";
+  }
+
+  const calloutBlock: CalloutSlideBlock = {
+    kind: "callout",
+    id: "exec-thesis-callout",
+    tone: "thesis",
+    label: isZh ? "核心结论" : "Executive Thesis",
+    content: makeSourceGrounded(thesisText, thesisRefs, thesisEpistemic),
+  };
+
+  // Up to 3 supporting pillar cards
+  const pillarBranches = [...digest.branches]
+    .sort((a, b) => b.subtreeSize - a.subtreeSize)
+    .slice(0, 3);
+
+  const pillarItems: SlideCardItem[] = pillarBranches.map((b, idx) => {
+    const branchTopic = sheet.rootTopic.children.find((c) => c.id === b.topicId);
+    const childTitles = (branchTopic?.children ?? [])
+      .slice(0, 3)
+      .map((c) => richTextToPlainText(c.title).trim())
+      .filter(Boolean);
+    const bodyText =
+      b.summaryTexts[0] ||
+      b.calloutText ||
+      (b.noteExcerpt ? firstSentence(b.noteExcerpt, 110) : "") ||
+      (childTitles.length > 0
+        ? childTitles.join(isZh ? " · " : " · ")
+        : b.subtitle || (isZh ? "关键支撑维度" : "Key supporting pillar"));
+
+    return {
+      id: `pillar-${idx + 1}`,
+      title: b.title,
+      badge:
+        b.blockedTaskCount > 0
+          ? isZh
+            ? `${b.blockedTaskCount} 项阻塞`
+            : `${b.blockedTaskCount} blocked`
+          : b.taskCount > 0
+            ? `${b.taskCount} ${isZh ? "任务" : "tasks"}`
+            : `0${idx + 1}`,
+      body: makeSourceGrounded(
+        bodyText,
+        [{ topicId: b.topicId, field: b.summaryTexts[0] ? "summary" : "title" }],
+        "source",
+      ),
+    };
+  });
+
+  const blocks: SlideBlock[] = [calloutBlock];
+  if (pillarItems.length > 0) {
+    blocks.push({ kind: "cards", id: "exec-pillars", items: pillarItems });
+  }
+
+  // Highlight critical conflict or blocked gate in footerTakeaway
+  const conflict = digest.relationships.find((r) => r.semanticKind === "contradicts");
+  const blockedCount = digest.tasks.byStatus.blocked;
+  let footerTakeaway: GroundedText | undefined;
+  if (conflict) {
+    footerTakeaway = makeSourceGrounded(
+      isZh
+        ? `核心权衡：${conflict.fromTitle} 与 ${conflict.toTitle}${conflict.title ? `（${conflict.title}）` : ""} 需明确取舍。`
+        : `Key trade-off: align on ${conflict.fromTitle} vs. ${conflict.toTitle}${conflict.title ? ` (${conflict.title})` : ""}.`,
+      [
+        { topicId: conflict.fromId, field: "relationship" },
+        { topicId: conflict.toId, field: "relationship" },
+      ],
+      "source",
+    );
+  } else if (blockedCount > 0) {
+    footerTakeaway = makeSourceGrounded(
+      isZh
+        ? `执行卡点：当前有 ${blockedCount} 项阻塞任务，推进前需优先明确责任人与解阻方案。`
+        : `Execution gate: ${blockedCount} blocked task(s) require resolution before launch.`,
+      digest.tasks.blockedItems.slice(0, 3).map((t) => ({ topicId: t.topicId, field: "task" })),
+      "source",
+    );
+  }
+
+  const sourceIds = Array.from(
+    new Set([sheet.rootTopic.id, ...pillarBranches.map((b) => b.topicId)]),
+  );
+
+  return {
+    slideId: "slide-exec-thesis",
+    archetype: "executive-thesis",
+    variant: "thesis-plus-pillars",
+    scqaStage: "answer",
+    eyebrow: isZh ? "执行摘要" : "EXECUTIVE SUMMARY",
+    headline: firstSentence(thesisText, isZh ? 34 : 76),
+    headlineEpistemic: thesisEpistemic,
+    subheadline: digest.intent?.criteria?.length
+      ? `${isZh ? "决策标准" : "Decision criteria"}: ${digest.intent.criteria.slice(0, 4).join(" · ")}`
+      : undefined,
+    blocks,
+    footerTakeaway,
+    speakerNotes: {
+      openingHook: isZh
+        ? "如果本次会议只记住一页，就是这一页的核心判断。"
+        : "If there is one slide to remember from this deck, it is this synthesis.",
+      talkingPoints: [
+        thesisText,
+        ...pillarItems.map((p) => `${p.title}: ${p.body.text}`),
+      ],
+      transitionToNext: isZh
+        ? "下面逐一拆解各核心主题与关键支撑细节。"
+        : "Next, let's examine each major workstream and its supporting structure.",
+      caveatsAndSources: digest.gaps.slice(0, 3).map((g) => g.summary),
+      estimatedSeconds: 60,
+    },
+    sourceTopicIds: sourceIds,
+    sourceHashes: pickHashes(sourceIds, digest.topicHashes),
+  };
+}
+
+function buildComparisonSlide(
+  slideId: string,
+  title: string,
+  group: PitchComparablePropertyGroup,
+  digest: PitchSignalDigest,
+  isZh: boolean,
+): PitchSlideV2 {
+  const columns = [isZh ? "对象" : "Option", ...group.keys.slice(0, 4)];
+  const rows: SlideTableRow[] = group.rows.slice(0, 6).map((row) => ({
+    cells: [
+      makeSourceGrounded(row.title, [{ topicId: row.topicId, field: "title" }], "source"),
+      ...group.keys.slice(0, 4).map((key) => {
+        const val = row.values[key];
+        return val
+          ? makeSourceGrounded(val, [{ topicId: row.topicId, field: "property" }], "source")
+          : makeSourceGrounded("TBD", [{ topicId: row.topicId, field: "property" }], "placeholder", `Fill ${key} for ${row.title}`);
+      }),
+    ],
+  }));
+
+  const tableBlock: TableSlideBlock = {
+    kind: "table",
+    id: `${slideId}-table`,
+    tableRole: "comparison",
+    columns,
+    rows,
+  };
+
+  const sourceIds = [group.parentId, ...group.rows.map((r) => r.topicId)];
+  return {
+    slideId,
+    archetype: "comparison-matrix",
+    variant: "structured-table",
+    scqaStage: "evidence",
+    eyebrow: isZh ? "多维对比" : "COMPARISON MATRIX",
+    headline: isZh
+      ? `${title}：跨 ${group.keys.length} 项核心维度对比`
+      : `${title}: Comparing ${group.rows.length} options across ${group.keys.length} dimensions`,
+    headlineEpistemic: "source",
+    subheadline: digest.intent?.criteria?.length
+      ? `${isZh ? "评估标准" : "Criteria"}: ${digest.intent.criteria.slice(0, 4).join(" · ")}`
+      : undefined,
+    blocks: [tableBlock],
+    speakerNotes: {
+      talkingPoints: group.rows.map(
+        (r) =>
+          `${r.title}: ${group.keys.map((k) => `${k}=${r.values[k] ?? "TBD"}`).join(", ")}`,
+      ),
+      caveatsAndSources: buildCaveatsForTopics(new Set(sourceIds), digest),
+      estimatedSeconds: 60,
+    },
+    sourceTopicIds: sourceIds,
+    sourceHashes: pickHashes(sourceIds, digest.topicHashes),
+  };
+}
+
+function buildTimelineSlide(
+  slideId: string,
+  branch: MindmapTopic,
+  signal: PitchBranchSignal,
+  digest: PitchSignalDigest,
+  isZh: boolean,
+): PitchSlideV2 {
+  const sourceTopics = branch.children.length > 0 ? branch.children : [branch];
+  const items: SlideTimelineItem[] = sourceTopics.slice(0, 5).map((child, idx) => {
+    const childTitle = richTextToPlainText(child.title).trim() || `Step ${idx + 1}`;
+    const childDetails = child.children
+      .slice(0, 3)
+      .map((g) => richTextToPlainText(g.title).trim())
+      .filter(Boolean);
+    const detailText =
+      childDetails.join(" · ") ||
+      child.subtitle ||
+      (child.note?.text ? firstSentence(child.note.text, 90) : "") ||
+      (isZh ? "关键里程碑交付项" : "Key milestone deliverable");
+
+    const timeframe =
+      child.task?.dueDate ||
+      child.task?.startDate ||
+      child.properties?.find((p) => p.kind === "date")?.value;
+
+    return {
+      step: `0${idx + 1}`,
+      timeframe,
+      title: childTitle,
+      detail: makeSourceGrounded(
+        detailText,
+        [{ topicId: child.id, field: childDetails.length > 0 ? "title" : "task" }],
+        "source",
+      ),
+      owner: child.task?.owner,
+      status: child.task?.status,
+    };
+  });
+
+  const block: TimelineSlideBlock = {
+    kind: "timeline",
+    id: `${slideId}-timeline`,
+    items,
+  };
+
+  const notes: string[] = [];
+  collectSubtreeNotes(branch, notes);
+  const sourceIds = collectSubtreeTopicIds(branch);
+
+  return {
+    slideId,
+    archetype: "timeline-roadmap",
+    variant: "horizontal-stepper",
+    scqaStage: "action",
+    eyebrow: isZh ? "路线图与里程碑" : "TIMELINE & ROADMAP",
+    headline: isZh
+      ? `${signal.title}：分 ${items.length} 阶段推进关键里程碑`
+      : `${signal.title}: ${items.length}-stage execution roadmap`,
+    headlineEpistemic: "source",
+    subheadline: signal.subtitle,
+    blocks: [block],
+    speakerNotes: {
+      talkingPoints:
+        notes.length > 0
+          ? notes
+          : items.map(
+              (i) =>
+                `${i.step} ${i.title}${i.timeframe ? ` (${i.timeframe})` : ""}: ${i.detail.text}`,
+            ),
+      caveatsAndSources: buildCaveatsForTopics(new Set(sourceIds), digest),
+      estimatedSeconds: 55,
+    },
+    sourceTopicIds: sourceIds.slice(0, 40),
+    sourceHashes: pickHashes(sourceIds, digest.topicHashes),
+  };
+}
+
+function buildRiskActionSlide(
+  slideId: string,
+  branch: MindmapTopic,
+  signal: PitchBranchSignal,
+  digest: PitchSignalDigest,
+  isZh: boolean,
+): PitchSlideV2 {
+  const columns = isZh
+    ? ["事项 / 风险", "状态", "负责人 / 截止", "应对与细节"]
+    : ["Item / Risk", "Status", "Owner / Due", "Mitigation / Detail"];
+
+  const items = branch.children.length > 0 ? branch.children : [branch];
+  const rows: SlideTableRow[] = items.slice(0, 6).map((item) => {
+    const t = richTextToPlainText(item.title).trim();
+    const statusLabel = item.task
+      ? `${item.task.status}${item.task.priority ? ` · P${item.task.priority}` : ""}`
+      : isZh
+        ? "待确认"
+        : "Open";
+    const ownerDue = [item.task?.owner, item.task?.dueDate].filter(Boolean).join(" · ");
+    const detail =
+      item.children
+        .slice(0, 2)
+        .map((c) => richTextToPlainText(c.title).trim())
+        .filter(Boolean)
+        .join("；") ||
+      item.subtitle ||
+      (item.note?.text ? firstSentence(item.note.text, 80) : "");
+
+    return {
+      highlight: item.task?.status === "blocked" || item.task?.priority === 1,
+      cells: [
+        makeSourceGrounded(t, [{ topicId: item.id, field: "title" }], "source"),
+        makeSourceGrounded(
+          statusLabel,
+          [{ topicId: item.id, field: item.task ? "task" : "title" }],
+          item.task ? "source" : "synthesis",
+        ),
+        ownerDue
+          ? makeSourceGrounded(ownerDue, [{ topicId: item.id, field: "task" }], "source")
+          : makeSourceGrounded(
+              "TBD",
+              [{ topicId: item.id, field: "task" }],
+              "placeholder",
+              isZh ? `补充「${t}」的负责人与时间节点` : `Assign owner & target date for "${t}"`,
+            ),
+        makeSourceGrounded(
+          detail || (isZh ? "需明确缓解措施与验收标准" : "Define mitigation & exit criteria"),
+          [{ topicId: item.id, field: detail ? "title" : "task" }],
+          detail ? "source" : "synthesis",
+        ),
+      ],
+    };
+  });
+
+  const blocks: SlideBlock[] = [
+    {
+      kind: "table",
+      id: `${slideId}-risk-table`,
+      tableRole: signal.blockedTaskCount > 0 ? "risk" : "action",
+      columns,
+      rows,
+    },
+  ];
+
+  if (signal.blockedTaskCount > 0) {
+    blocks.push({
+      kind: "callout",
+      id: `${slideId}-gate-callout`,
+      tone: "warning",
+      label: isZh ? "关键阻塞提醒" : "Critical Blocker Gate",
+      content: makeSourceGrounded(
+        isZh
+          ? `本分支存在 ${signal.blockedTaskCount} 项阻塞任务，建议会前确认根因与负责人。`
+          : `${signal.blockedTaskCount} blocked task(s) in this workstream need an owner and unblocking plan.`,
+        [{ topicId: branch.id, field: "task" }],
+        "source",
+      ),
+    });
+  }
+
+  const notes: string[] = [];
+  collectSubtreeNotes(branch, notes);
+  const sourceIds = collectSubtreeTopicIds(branch);
+
+  return {
+    slideId,
+    archetype: "risk-action-plan",
+    variant: "owner-table",
+    scqaStage: "action",
+    eyebrow: isZh ? "风险与行动计划" : "RISKS & ACTION PLAN",
+    headline:
+      signal.blockedTaskCount > 0
+        ? isZh
+          ? `${signal.title}：优先解除 ${signal.blockedTaskCount} 项关键阻塞`
+          : `${signal.title}: Resolve ${signal.blockedTaskCount} blocked gate(s) first`
+        : isZh
+          ? `${signal.title}：明确关键行动项与责任分工`
+          : `${signal.title}: Key risks, owners, and next steps`,
+    headlineEpistemic: "source",
+    subheadline: signal.subtitle,
+    blocks,
+    speakerNotes: {
+      talkingPoints:
+        notes.length > 0
+          ? notes
+          : rows.map((r) => r.cells.map((c) => c.text).join(" | ")),
+      caveatsAndSources: buildCaveatsForTopics(new Set(sourceIds), digest),
+      estimatedSeconds: 60,
+    },
+    sourceTopicIds: sourceIds.slice(0, 40),
+    sourceHashes: pickHashes(sourceIds, digest.topicHashes),
+  };
+}
+
+function buildSubtreeSpotlightSlide(
+  slideId: string,
+  branch: MindmapTopic,
+  signal: PitchBranchSignal,
+  digest: PitchSignalDigest,
+  isZh: boolean,
+  variant: "diagram-right-60" | "diagram-left-60",
+): PitchSlideV2 {
+  const highlights = branch.children
+    .filter((c) => c.task?.status === "blocked" || c.task?.priority === 1 || c.children.length >= 2)
+    .slice(0, 4)
+    .map((c) => c.id);
+
+  const diagramBlock: SubtreeDiagramSlideBlock = {
+    kind: "subtree-diagram",
+    id: `${slideId}-diagram`,
+    rootTopicId: branch.id,
+    maxDepth: signal.maxDepth >= 3 ? 3 : 2,
+    structureOverride: branch.structure,
+    highlightTopicIds: highlights.length > 0 ? highlights : undefined,
+    caption: makeSourceGrounded(
+      isZh
+        ? `聚焦子树结构（共 ${signal.subtreeSize} 个节点）`
+        : `Focused mindmap structure (${signal.subtreeSize} topics)`,
+      [{ topicId: branch.id, field: "title" }],
+      "source",
+    ),
+  };
+
+  const bulletItems = branch.children.slice(0, 4).map((child) => {
+    const childTitle = richTextToPlainText(child.title).trim();
+    const grandTitles = child.children
+      .slice(0, 3)
+      .map((g) => richTextToPlainText(g.title).trim())
+      .filter(Boolean);
+    const detailText =
+      grandTitles.join(" · ") ||
+      child.subtitle ||
+      (child.note?.text ? firstSentence(child.note.text, 88) : undefined);
+
+    return {
+      lead: childTitle,
+      detail: detailText
+        ? makeSourceGrounded(detailText, [{ topicId: child.id, field: "title" }], "source")
+        : undefined,
+      status: child.task?.status,
+      badge: child.edgeLabel || child.labels?.[0],
+    };
+  });
+
+  const bulletsBlock: BulletsSlideBlock = {
+    kind: "bullets",
+    id: `${slideId}-points`,
+    items:
+      bulletItems.length > 0
+        ? bulletItems
+        : [{ lead: signal.title, detail: makeSourceGrounded(signal.subtitle ?? signal.title, [{ topicId: branch.id, field: "title" }], "source") }],
+  };
+
+  const notes: string[] = [];
+  collectSubtreeNotes(branch, notes);
+  const sourceIds = collectSubtreeTopicIds(branch);
+
+  return {
+    slideId,
+    archetype: "subtree-spotlight",
+    variant,
+    scqaStage: "evidence",
+    eyebrow: isZh ? "结构深度拆解" : "STRUCTURAL DEEP DIVE",
+    headline: signal.summaryTexts[0]
+      ? firstSentence(signal.summaryTexts[0], isZh ? 34 : 76)
+      : isZh
+        ? `${signal.title}：拆解 ${branch.children.length} 条核心脉络`
+        : `${signal.title}: ${branch.children.length} core structural branches`,
+    headlineEpistemic: "source",
+    subheadline: signal.subtitle || signal.calloutText,
+    blocks: [bulletsBlock, diagramBlock],
+    speakerNotes: {
+      talkingPoints:
+        notes.length > 0
+          ? notes
+          : bulletItems.map((b) => `${b.lead}${b.detail ? ` — ${b.detail.text}` : ""}`),
+      caveatsAndSources: buildCaveatsForTopics(new Set(sourceIds), digest),
+      estimatedSeconds: 65,
+    },
+    sourceTopicIds: sourceIds.slice(0, 40),
+    sourceHashes: pickHashes(sourceIds, digest.topicHashes),
+  };
+}
+
+function buildBentoGridSlide(
+  slideId: string,
+  branch: MindmapTopic,
+  signal: PitchBranchSignal,
+  digest: PitchSignalDigest,
+  isZh: boolean,
+  variant: "bento-2x2" | "bento-3col" | "bento-1+2",
+): PitchSlideV2 {
+  const items: SlideCardItem[] = branch.children.slice(0, 6).map((child, idx) => {
+    const childTitle = richTextToPlainText(child.title).trim();
+    const grand = child.children
+      .slice(0, 3)
+      .map((g) => richTextToPlainText(g.title).trim())
+      .filter(Boolean);
+    const propsText = child.properties
+      ?.slice(0, 2)
+      .map((p) => `${p.key}: ${p.value}`)
+      .join(" · ");
+    const bodyText =
+      grand.join(" · ") ||
+      propsText ||
+      child.subtitle ||
+      (child.note?.text ? firstSentence(child.note.text, 100) : "") ||
+      (isZh ? "核心要点" : "Key takeaway");
+
+    const numericProp = child.properties?.find((p) => p.kind === "number" || p.kind === "score");
+
+    return {
+      id: `${slideId}-card-${idx + 1}`,
+      title: childTitle,
+      badge: child.labels?.[0] ?? child.task?.status ?? `0${idx + 1}`,
+      metric: numericProp ? { value: numericProp.value, unit: numericProp.key } : undefined,
+      span: variant === "bento-1+2" && idx === 0 ? 2 : 1,
+      body: makeSourceGrounded(bodyText, [{ topicId: child.id, field: "title" }], "source"),
+    };
+  });
+
+  const block: CardsSlideBlock = {
+    kind: "cards",
+    id: `${slideId}-cards`,
+    items,
+  };
+
+  const notes: string[] = [];
+  collectSubtreeNotes(branch, notes);
+  const sourceIds = collectSubtreeTopicIds(branch);
+
+  return {
+    slideId,
+    archetype: "bento-grid",
+    variant,
+    scqaStage: "evidence",
+    eyebrow: isZh ? "关键洞察" : "KEY INSIGHTS",
+    headline: signal.summaryTexts[0]
+      ? firstSentence(signal.summaryTexts[0], isZh ? 34 : 76)
+      : isZh
+        ? `${signal.title}：${items.length} 项核心要点`
+        : `${signal.title}: ${items.length} core takeaways`,
+    headlineEpistemic: "source",
+    subheadline: signal.subtitle || signal.calloutText,
+    blocks: [block],
+    speakerNotes: {
+      talkingPoints:
+        notes.length > 0 ? notes : items.map((c) => `${c.title}: ${c.body.text}`),
+      caveatsAndSources: buildCaveatsForTopics(new Set(sourceIds), digest),
+      estimatedSeconds: 55,
+    },
+    sourceTopicIds: sourceIds.slice(0, 40),
+    sourceHashes: pickHashes(sourceIds, digest.topicHashes),
+  };
+}
+
+function buildStructuredListSlide(
+  slideId: string,
+  title: string,
+  items: Array<{ topic: MindmapTopic; subtitle?: string }>,
+  digest: PitchSignalDigest,
+  isZh: boolean,
+  eyebrow?: string,
+  parentBranch?: MindmapTopic,
+): PitchSlideV2 {
+  const bullets: BulletsSlideBlock["items"] = items.slice(0, 5).map(({ topic, subtitle }) => {
+    const t = richTextToPlainText(topic.title).trim();
+    const childText = topic.children
+      .slice(0, 3)
+      .map((c) => richTextToPlainText(c.title).trim())
+      .filter(Boolean)
+      .join(" · ");
+    const detail =
+      childText ||
+      subtitle ||
+      topic.subtitle ||
+      (topic.note?.text ? firstSentence(topic.note.text, 100) : undefined);
+
+    return {
+      lead: t,
+      detail: detail
+        ? makeSourceGrounded(detail, [{ topicId: topic.id, field: "title" }], "source")
+        : undefined,
+      status: topic.task?.status,
+      badge: topic.labels?.[0] ?? topic.edgeLabel,
+    };
+  });
+
+  const notes: string[] = [];
+  if (parentBranch?.note?.text.trim()) {
+    const parentTitle = richTextToPlainText(parentBranch.title).trim();
+    const cleaned = cleanText(parentBranch.note.text);
+    if (cleaned) notes.push(`${parentTitle}: ${cleaned.slice(0, 340)}`);
+  }
+  for (const { topic } of items) {
+    collectSubtreeNotes(topic, notes, 6);
+  }
+  const sourceIds = Array.from(
+    new Set([
+      ...(parentBranch ? [parentBranch.id] : []),
+      ...items.flatMap(({ topic }) => collectSubtreeTopicIds(topic)),
+    ]),
+  );
+
+  return {
+    slideId,
+    archetype: "structured-list",
+    variant: "clean-list",
+    scqaStage: "evidence",
+    eyebrow: eyebrow ?? (isZh ? "主题要点" : "STRUCTURED OVERVIEW"),
+    headline: title,
+    headlineEpistemic: "source",
+    blocks: [{ kind: "bullets", id: `${slideId}-bullets`, items: bullets }],
+    speakerNotes: {
+      talkingPoints:
+        notes.length > 0
+          ? notes
+          : bullets.map((b) => `${b.lead}${b.detail ? ` — ${b.detail.text}` : ""}`),
+      caveatsAndSources: buildCaveatsForTopics(new Set(sourceIds), digest),
+      estimatedSeconds: 45,
+    },
+    sourceTopicIds: sourceIds.slice(0, 40),
+    sourceHashes: pickHashes(sourceIds, digest.topicHashes),
+  };
+}
+
+function buildSynthesisClosingSlide(
+  digest: PitchSignalDigest,
+  isZh: boolean,
+): PitchSlideV2 {
+  const columns = isZh
+    ? ["关注项", "类型", "具体说明"]
+    : ["Focus Area", "Type", "Next Step / Action"];
+
+  const rows: SlideTableRow[] = [];
+  for (const blocked of digest.tasks.blockedItems.slice(0, 3)) {
+    rows.push({
+      highlight: true,
+      cells: [
+        makeSourceGrounded(blocked.title, [{ topicId: blocked.topicId, field: "task" }], "source"),
+        makeSourceGrounded(isZh ? "阻塞任务" : "Blocked", [{ topicId: blocked.topicId, field: "task" }], "source"),
+        makeSourceGrounded(
+          `${blocked.owner ? `@${blocked.owner} · ` : ""}${blocked.dueDate ?? (isZh ? "需明确解阻日期" : "Set unblock date")}`,
+          [{ topicId: blocked.topicId, field: "task" }],
+          blocked.dueDate ? "source" : "placeholder",
+        ),
+      ],
+    });
+  }
+
+  for (const rel of digest.relationships.filter((r) => r.semanticKind === "contradicts" || r.semanticKind === "blocks").slice(0, 2)) {
+    rows.push({
+      cells: [
+        makeSourceGrounded(`${rel.fromTitle} → ${rel.toTitle}`, [{ topicId: rel.fromId, field: "relationship" }], "source"),
+        makeSourceGrounded(rel.semanticKind, [{ topicId: rel.fromId, field: "relationship" }], "source"),
+        makeSourceGrounded(
+          rel.title || (isZh ? "需在会上对齐权衡结论" : "Resolve dependency / trade-off in review"),
+          [{ topicId: rel.toId, field: "relationship" }],
+          rel.title ? "source" : "synthesis",
+        ),
+      ],
+    });
+  }
+
+  for (const gap of digest.gaps.slice(0, Math.max(1, 5 - rows.length))) {
+    rows.push({
+      cells: [
+        makeSourceGrounded(gap.kind.replace(/_/g, " "), gap.topicIds.map((id) => ({ topicId: id })), "synthesis"),
+        makeSourceGrounded(isZh ? "待补证据" : "Prep Gap", gap.topicIds.map((id) => ({ topicId: id })), "placeholder"),
+        makeSourceGrounded(gap.promptHint, gap.topicIds.map((id) => ({ topicId: id })), "placeholder"),
+      ],
+    });
+  }
+
+  const sourceIds = Array.from(
+    new Set([
+      ...digest.tasks.blockedItems.map((b) => b.topicId),
+      ...digest.gaps.flatMap((g) => g.topicIds),
+    ]),
+  );
+
+  return {
+    slideId: "slide-closing-action",
+    archetype: "risk-action-plan",
+    variant: "decision-risks-split",
+    scqaStage: "action",
+    eyebrow: isZh ? "收尾与下一步" : "DECISIONS & NEXT STEPS",
+    headline: isZh
+      ? "会前准备、关键阻塞与决策清单"
+      : "Key decisions, blockers, and follow-up actions",
+    headlineEpistemic: "synthesis",
+    blocks: [
+      {
+        kind: "table",
+        id: "closing-action-table",
+        tableRole: "action",
+        columns,
+        rows: rows.slice(0, 6),
+      },
+    ],
+    speakerNotes: {
+      talkingPoints: rows.map((r) => r.cells.map((c) => c.text).join(" — ")),
+      caveatsAndSources: digest.gaps.map((g) => g.summary),
+      estimatedSeconds: 50,
+    },
+    sourceTopicIds: sourceIds.slice(0, 40),
+    sourceHashes: pickHashes(sourceIds, digest.topicHashes),
+  };
+}
+
+function buildKpiScorecardSlide(
+  slideId: string,
+  title: string,
+  kpis: PitchKpiCandidate[],
+  branch: MindmapTopic | undefined,
+  digest: PitchSignalDigest,
+  isZh: boolean,
+): PitchSlideV2 {
+  const selected = kpis.slice(0, 4);
+  const items: SlideCardItem[] = selected.map((kpi, idx) => ({
+    id: `${slideId}-kpi-${idx + 1}`,
+    title: kpi.label,
+    badge: kpi.delta ?? (isZh ? "实测指标" : "KPI"),
+    metric: {
+      value: kpi.value,
+      unit: kpi.unit,
+      delta: kpi.delta,
+      sample: kpi.sample,
+    },
+    body: makeSourceGrounded(
+      kpi.sample || (isZh ? "基于导图结构化数值属性提取" : "Grounded directly from structured mindmap data"),
+      kpi.sourceRefs,
+      "source",
+    ),
+  }));
+
+  const cardsBlock: CardsSlideBlock = {
+    kind: "cards",
+    id: `${slideId}-kpi-cards`,
+    items,
+  };
+
+  const blocks: SlideBlock[] = [cardsBlock];
+  const noteText = branch?.note?.text.trim() ? firstSentence(branch.note.text, 160) : undefined;
+  if (noteText) {
+    blocks.push({
+      kind: "callout",
+      id: `${slideId}-kpi-note`,
+      tone: "thesis",
+      label: isZh ? "指标解读" : "Key Commentary",
+      content: makeSourceGrounded(noteText, [{ topicId: branch!.id, field: "note" }], "source"),
+    });
+  }
+
+  const sourceIds = Array.from(
+    new Set([...(branch ? [branch.id] : []), ...selected.map((k) => k.topicId)]),
+  );
+
+  return {
+    slideId,
+    archetype: "kpi-scorecard",
+    variant: selected.length === 4 ? "4-up-strip" : blocks.length > 1 ? "kpi-plus-commentary" : "3-up-hero",
+    scqaStage: "evidence",
+    eyebrow: isZh ? "核心量化指标" : "KPI SCORECARD",
+    headline: isZh
+      ? `${title}：${selected.length} 项核心量化指标一览`
+      : `${title}: ${selected.length} grounded key metrics`,
+    headlineEpistemic: "source",
+    subheadline: branch?.subtitle,
+    blocks,
+    speakerNotes: {
+      talkingPoints: selected.map(
+        (k) => `${k.label}: ${k.value}${k.delta ? ` (${k.delta})` : ""}${k.sample ? ` — ${k.sample}` : ""}`,
+      ),
+      caveatsAndSources: buildCaveatsForTopics(new Set(sourceIds), digest),
+      estimatedSeconds: 50,
+    },
+    sourceTopicIds: sourceIds.slice(0, 40),
+    sourceHashes: pickHashes(sourceIds, digest.topicHashes),
+  };
+}
+
+function buildQuadrantSlide(
+  slideId: string,
+  candidate: PitchQuadrantCandidate,
+  branch: MindmapTopic,
+  digest: PitchSignalDigest,
+  isZh: boolean,
+): PitchSlideV2 {
+  const quadrantBlock: QuadrantSlideBlock = {
+    kind: "quadrant",
+    id: `${slideId}-quadrant`,
+    xAxis: candidate.xAxis,
+    yAxis: candidate.yAxis,
+    quadrantLabels: candidate.quadrantLabels,
+    items: candidate.items.slice(0, 12).map((item, idx) => ({
+      id: `${slideId}-q-${idx + 1}`,
+      label: item.label,
+      quadrant: item.quadrant,
+      rationale: makeSourceGrounded(item.rationale, item.sourceRefs, "source"),
+      badge: item.quadrant.toUpperCase(),
+    })),
+  };
+
+  const q1Count = candidate.items.filter((i) => i.quadrant === "q1").length;
+  const blocks: SlideBlock[] = [quadrantBlock];
+  if (q1Count > 0) {
+    const q1Names = candidate.items
+      .filter((i) => i.quadrant === "q1")
+      .slice(0, 3)
+      .map((i) => i.label)
+      .join(isZh ? "、" : ", ");
+    blocks.push({
+      kind: "callout",
+      id: `${slideId}-quadrant-takeaway`,
+      tone: "decision",
+      label: isZh ? "优先象限" : "Top-Right Priority",
+      content: makeSourceGrounded(
+        isZh
+          ? `高优先象限（${candidate.quadrantLabels[0]}）聚焦：${q1Names}。`
+          : `Top-right priority (${candidate.quadrantLabels[0]}): ${q1Names}.`,
+        candidate.items
+          .filter((i) => i.quadrant === "q1")
+          .slice(0, 3)
+          .map((i) => ({ topicId: i.topicId, field: "property" })),
+        "source",
+      ),
+    });
+  }
+
+  const notes: string[] = [];
+  collectSubtreeNotes(branch, notes);
+  const sourceIds = Array.from(
+    new Set([branch.id, ...candidate.items.map((i) => i.topicId)]),
+  );
+
+  return {
+    slideId,
+    archetype: "quadrant-2x2",
+    variant: "labeled-quadrants",
+    scqaStage: "evidence",
+    eyebrow: isZh ? "二维定位矩阵" : "2×2 STRATEGIC QUADRANT",
+    headline: isZh
+      ? `${candidate.parentTitle}：按双维度定位 ${candidate.items.length} 个核心选项`
+      : `${candidate.parentTitle}: Positioning ${candidate.items.length} options across 2 dimensions`,
+    headlineEpistemic: "source",
+    subheadline: `${candidate.xAxis[0]} → ${candidate.xAxis[1]}  |  ${candidate.yAxis[0]} → ${candidate.yAxis[1]}`,
+    blocks,
+    speakerNotes: {
+      talkingPoints:
+        notes.length > 0
+          ? notes
+          : candidate.items.map((i) => `[${i.quadrant.toUpperCase()}] ${i.label}: ${i.rationale}`),
+      caveatsAndSources: buildCaveatsForTopics(new Set(sourceIds), digest),
+      estimatedSeconds: 60,
+    },
+    sourceTopicIds: sourceIds.slice(0, 40),
+    sourceHashes: pickHashes(sourceIds, digest.topicHashes),
+  };
+}
+
+function buildSplitInsightVisualSlide(
+  slideId: string,
+  branch: MindmapTopic,
+  signal: PitchBranchSignal,
+  visual:
+    | { kind: "chart"; chart: PitchChartCandidate }
+    | { kind: "image"; image: PitchImageSignal }
+    | { kind: "equation"; equation: PitchEquationSignal },
+  digest: PitchSignalDigest,
+  isZh: boolean,
+  variant: "media-right" | "media-left" | "chart-dominant",
+): PitchSlideV2 {
+  const mediaBlock: VisualMediaSlideBlock =
+    visual.kind === "chart"
+      ? {
+          kind: "visual-media",
+          id: `${slideId}-chart`,
+          mediaKind: "chart",
+          chartType: visual.chart.chartType,
+          categories: visual.chart.categories,
+          series: visual.chart.series,
+          unit: visual.chart.unit,
+          sampleNote: visual.chart.sampleNote,
+          caption: makeSourceGrounded(visual.chart.title, visual.chart.sourceRefs, "source"),
+        }
+      : visual.kind === "image"
+        ? {
+            kind: "visual-media",
+            id: `${slideId}-image`,
+            mediaKind: "image",
+            resourceId: visual.image.resourceId,
+            caption: makeSourceGrounded(
+              visual.image.topicTitle,
+              [{ topicId: visual.image.topicId, field: "title" }],
+              "source",
+            ),
+          }
+        : {
+            kind: "visual-media",
+            id: `${slideId}-equation`,
+            mediaKind: "equation",
+            latex: visual.equation.latex,
+            caption: makeSourceGrounded(
+              visual.equation.topicTitle,
+              [{ topicId: visual.equation.topicId, field: "title" }],
+              "source",
+            ),
+          };
+
+  const bulletItems: BulletsSlideBlock["items"] =
+    branch.children.length > 0
+      ? branch.children.slice(0, 4).map((child) => {
+          const ct = richTextToPlainText(child.title).trim();
+          const detailText =
+            child.properties
+              ?.slice(0, 2)
+              .map((p) => `${p.key}: ${p.value}`)
+              .join(" · ") ||
+            child.subtitle ||
+            (child.note?.text ? firstSentence(child.note.text, 90) : undefined);
+          return {
+            lead: ct,
+            detail: detailText
+              ? makeSourceGrounded(detailText, [{ topicId: child.id, field: "title" }], "source")
+              : undefined,
+            status: child.task?.status,
+            badge: child.labels?.[0] ?? child.edgeLabel,
+          };
+        })
+      : [
+          {
+            lead: signal.title,
+            detail: makeSourceGrounded(
+              signal.noteExcerpt
+                ? firstSentence(signal.noteExcerpt, 120)
+                : signal.subtitle || (isZh ? "关键视觉证据与结构说明" : "Supporting visual evidence"),
+              [{ topicId: branch.id, field: signal.noteExcerpt ? "note" : "title" }],
+              "source",
+            ),
+          },
+        ];
+
+  const bulletsBlock: BulletsSlideBlock = {
+    kind: "bullets",
+    id: `${slideId}-insights`,
+    items: bulletItems,
+  };
+
+  const notes: string[] = [];
+  collectSubtreeNotes(branch, notes);
+  const sourceIds = collectSubtreeTopicIds(branch);
+
+  return {
+    slideId,
+    archetype: "split-insight-visual",
+    variant,
+    scqaStage: "evidence",
+    eyebrow:
+      visual.kind === "chart"
+        ? isZh
+          ? "数据对比图表"
+          : "DATA VISUALIZATION"
+        : visual.kind === "equation"
+          ? isZh
+            ? "核心模型公式"
+            : "QUANTITATIVE MODEL"
+          : isZh
+            ? "图文洞察"
+            : "VISUAL INSIGHT",
+    headline:
+      visual.kind === "chart"
+        ? visual.chart.title
+        : signal.summaryTexts[0]
+          ? firstSentence(signal.summaryTexts[0], isZh ? 34 : 76)
+          : signal.title,
+    headlineEpistemic: "source",
+    subheadline:
+      visual.kind === "chart"
+        ? visual.chart.sampleNote
+        : signal.subtitle || signal.calloutText,
+    blocks: [bulletsBlock, mediaBlock],
+    speakerNotes: {
+      talkingPoints:
+        notes.length > 0
+          ? notes
+          : bulletItems.map((b) => `${b.lead}${b.detail ? ` — ${b.detail.text}` : ""}`),
+      caveatsAndSources: buildCaveatsForTopics(new Set(sourceIds), digest),
+      estimatedSeconds: 55,
+    },
+    sourceTopicIds: sourceIds.slice(0, 40),
+    sourceHashes: pickHashes(sourceIds, digest.topicHashes),
+  };
+}
+
+function buildEvidenceQuoteSlide(
+  slideId: string,
+  quote: PitchVerbatimQuoteSignal,
+  branch: MindmapTopic,
+  signal: PitchBranchSignal,
+  digest: PitchSignalDigest,
+  isZh: boolean,
+): PitchSlideV2 {
+  const implicationText =
+    signal.summaryTexts[0] ||
+    signal.calloutText ||
+    (signal.noteExcerpt ? firstSentence(signal.noteExcerpt, 140) : "") ||
+    (isZh
+      ? `该引证直接支撑「${signal.title}」的核心判断，建议在决策讨论中保留原始出处口径。`
+      : `Directly grounds the "${signal.title}" takeaway — retain source scope during decision review.`);
+
+  const quoteBlock: QuoteSlideBlock = {
+    kind: "quote",
+    id: `${slideId}-quote`,
+    verbatim: quote.verbatim,
+    attribution: quote.attribution,
+    citationId: quote.citationId,
+    locator: quote.locator,
+    implication: makeSourceGrounded(
+      implicationText,
+      [{ topicId: quote.topicId, field: "citation", citationId: quote.citationId, locator: quote.locator }],
+      signal.summaryTexts[0] || signal.calloutText ? "source" : "synthesis",
+    ),
+  };
+
+  const implicationCallout: CalloutSlideBlock = {
+    kind: "callout",
+    id: `${slideId}-implication`,
+    tone: "thesis",
+    label: isZh ? "核心启示" : "So What / Implication",
+    content: makeSourceGrounded(
+      implicationText,
+      [{ topicId: quote.topicId, field: "citation", citationId: quote.citationId, locator: quote.locator }],
+      signal.summaryTexts[0] || signal.calloutText ? "source" : "synthesis",
+    ),
+  };
+
+  const notes: string[] = [];
+  collectSubtreeNotes(branch, notes);
+  const sourceIds = collectSubtreeTopicIds(branch);
+
+  return {
+    slideId,
+    archetype: "evidence-quote",
+    variant: "evidence-plus-implication",
+    scqaStage: "evidence",
+    eyebrow: isZh ? "原始引证" : "PRIMARY EVIDENCE",
+    headline: isZh
+      ? `${signal.title}：来自 ${quote.attribution} 的关键证据`
+      : `${signal.title}: Grounded evidence from ${quote.attribution}`,
+    headlineEpistemic: "source",
+    subheadline: quote.locator ? `${quote.attribution} · ${quote.locator}` : quote.attribution,
+    blocks: [quoteBlock, implicationCallout],
+    speakerNotes: {
+      talkingPoints:
+        notes.length > 0
+          ? notes
+          : [`"${quote.verbatim}" — ${quote.attribution}${quote.locator ? ` (${quote.locator})` : ""}`, implicationText],
+      caveatsAndSources: [
+        `${quote.attribution}${quote.locator ? ` (${quote.locator})` : ""}${quote.url ? ` — ${quote.url}` : ""}`,
+        ...buildCaveatsForTopics(new Set(sourceIds), digest),
+      ].slice(0, 6),
+      estimatedSeconds: 45,
+    },
+    sourceTopicIds: sourceIds.slice(0, 40),
+    sourceHashes: pickHashes(sourceIds, digest.topicHashes),
+  };
+}
+
+export interface DeckRhythmScore {
+  score: number;
+  consecutiveDuplicates: number;
+  breatherCount: number;
+  notes: string[];
+}
+
+const VISUAL_BREATHER_ARCHETYPES = new Set([
+  "section-divider",
+  "executive-thesis",
+  "evidence-quote",
+]);
+
+/**
+ * Scores a presentation deck's visual rhythm on a 0..100 scale:
+ *  - Penalizes consecutive identical `(archetype, variant)` pairs (-18 each; -8 for same archetype with different variant),
+ *  - Rewards visual breathers (`section-divider`, `executive-thesis`, `evidence-quote`) on decks >= 6 slides,
+ *  - Rewards archetype diversity across content slides.
+ */
+export function scoreDeckRhythm(slides: PitchSlideV2[]): DeckRhythmScore {
+  if (slides.length <= 1) {
+    return { score: 100, consecutiveDuplicates: 0, breatherCount: 0, notes: [] };
+  }
+
+  let score = 100;
+  let consecutiveDuplicates = 0;
+  let breatherCount = 0;
+  let denseRun = 0;
+  let maxDenseRun = 0;
+  const notes: string[] = [];
+  const distinctArchetypes = new Set<string>();
+
+  for (let i = 0; i < slides.length; i++) {
+    const cur = slides[i];
+    distinctArchetypes.add(cur.archetype);
+
+    if (VISUAL_BREATHER_ARCHETYPES.has(cur.archetype)) {
+      breatherCount += 1;
+      denseRun = 0;
+    } else if (cur.archetype !== "hero-cover") {
+      denseRun += 1;
+      if (denseRun > maxDenseRun) maxDenseRun = denseRun;
+    }
+
+    if (i > 0) {
+      const prev = slides[i - 1];
+      if (prev.archetype === cur.archetype) {
+        if ((prev.variant ?? "") === (cur.variant ?? "")) {
+          consecutiveDuplicates += 1;
+          score -= 18;
+          notes.push(
+            `Slides ${i} & ${i + 1} share identical (${cur.archetype}, ${cur.variant ?? "default"})`,
+          );
+        } else {
+          score -= 6;
+        }
+      }
+    }
+  }
+
+  if (slides.length >= 8 && breatherCount === 0) {
+    score -= 15;
+    notes.push("Deck >= 8 slides has no visual breather (section-divider / executive-thesis / evidence-quote)");
+  }
+  if (maxDenseRun >= 5) {
+    score -= 10;
+    notes.push(`Long run of ${maxDenseRun} dense content slides without a visual breather`);
+  }
+  if (slides.length >= 5 && distinctArchetypes.size <= 2) {
+    score -= 12;
+    notes.push("Low layout diversity across deck");
+  }
+
+  return {
+    score: Math.max(0, Math.min(100, score)),
+    consecutiveDuplicates,
+    breatherCount,
+    notes,
+  };
+}
+
+/**
+ * Deterministically optimizes visual rhythm without mutating caller slides:
+ *  - Alternates variants or converts compatible consecutive duplicates (`bento-grid` <-> `structured-list`,
+ *    `media-right` <-> `media-left`, `diagram-right-60` <-> `diagram-left-60`, etc.),
+ *  - Inserts a `section-divider` visual breather for decks >= 8 slides if no breather exists or dense run >= 5.
+ */
+export function optimizeDeckRhythm(slides: PitchSlideV2[], locale: Locale = "en"): PitchSlideV2[] {
+  const isZh = locale === "zh";
+  const out = slides.map((s) => ({ ...s, blocks: [...s.blocks] }));
+
+  for (let i = 1; i < out.length; i++) {
+    const prev = out[i - 1];
+    const cur = out[i];
+    if (prev.archetype !== cur.archetype || (prev.variant ?? "") !== (cur.variant ?? "")) {
+      continue;
+    }
+
+    if (cur.archetype === "subtree-spotlight") {
+      cur.variant = prev.variant === "diagram-right-60" ? "diagram-left-60" : "diagram-right-60";
+    } else if (cur.archetype === "split-insight-visual") {
+      cur.variant = prev.variant === "media-right" ? "media-left" : "media-right";
+    } else if (cur.archetype === "bento-grid") {
+      const variants = ["bento-2x2", "bento-3col", "bento-1+2"];
+      cur.variant = variants.find((v) => v !== prev.variant) ?? "bento-3col";
+    } else if (cur.archetype === "structured-list") {
+      // Convert a clean structured list with 3-6 bullets into a bento-grid for rhythm variety
+      const bulletsBlk = cur.blocks.find((b): b is BulletsSlideBlock => b.kind === "bullets");
+      if (bulletsBlk && bulletsBlk.items.length >= 3 && bulletsBlk.items.length <= 6) {
+        const cardsBlk: CardsSlideBlock = {
+          kind: "cards",
+          id: `${cur.slideId}-cards`,
+          items: bulletsBlk.items.map((item, idx) => ({
+            id: `${cur.slideId}-c-${idx + 1}`,
+            title: item.lead,
+            badge: item.badge ?? `0${idx + 1}`,
+            body: item.detail ?? makeSourceGrounded(item.lead, [], "source"),
+          })),
+        };
+        cur.archetype = "bento-grid";
+        cur.variant = bulletsBlk.items.length === 3 ? "bento-1+2" : "bento-2x2";
+        cur.blocks = [cardsBlk];
+      } else {
+        cur.variant = prev.variant === "clean-list" ? "numbered-list" : "clean-list";
+      }
+    } else if (cur.archetype === "timeline-roadmap") {
+      cur.variant = prev.variant === "horizontal-stepper" ? "milestone-track" : "horizontal-stepper";
+    } else if (cur.archetype === "comparison-matrix") {
+      cur.variant = prev.variant === "structured-table" ? "versus-2col" : "structured-table";
+    } else if (cur.archetype === "risk-action-plan") {
+      cur.variant = prev.variant === "owner-table" ? "decision-risks-split" : "owner-table";
+    } else if (cur.archetype === "kpi-scorecard") {
+      cur.variant = prev.variant === "3-up-hero" ? "4-up-strip" : "3-up-hero";
+    } else if (cur.archetype === "quadrant-2x2") {
+      cur.variant = prev.variant === "labeled-quadrants" ? "axis-scatter" : "labeled-quadrants";
+    } else if (cur.archetype === "evidence-quote") {
+      cur.variant = prev.variant === "evidence-plus-implication" ? "pull-quote" : "evidence-plus-implication";
+    }
+  }
+
+  // Insert a visual breather section-divider for decks >= 8 slides if missing or long dense run
+  if (out.length >= 8 && out.length < PITCH_DECK_MAX_SLIDES && !out.some((s) => s.archetype === "section-divider")) {
+    const mid = Math.floor(out.length / 2);
+    const anchor = out[mid] ?? out[0];
+    out.splice(mid, 0, {
+      slideId: "slide-divider-mid",
+      archetype: "section-divider",
+      variant: "big-number",
+      scqaStage: "complication",
+      eyebrow: "02",
+      headline: isZh ? "深入拆解与落地路径" : "Deep Dive & Execution Path",
+      headlineEpistemic: "synthesis",
+      subheadline: isZh
+        ? "从结构脉络转向具体推进、权衡与行动项"
+        : "Moving from strategic structure to execution, trade-offs, and next steps",
+      blocks: [],
+      speakerNotes: {
+        talkingPoints: [
+          isZh ? "承上启下，进入后半段深度分析与行动拆解。" : "Transition into deep dive and execution planning.",
+        ],
+        caveatsAndSources: [],
+        estimatedSeconds: 15,
+      },
+      sourceTopicIds: anchor.sourceTopicIds.slice(0, 1),
+      sourceHashes: {},
+    });
+  }
+
+  return out;
+}
+
+/**
+ * Offline Smart Compiler v2. Runs 100% deterministically in `@loomind/core`
+ * without any network, LLM, or DOM dependencies. Uses Stage 0 signals to map
+ * mindmap structures, properties, tasks, relationships, summaries, and subtrees
+ * into a structured, non-empty, visually rhythmic PitchDeckV2.
+ */
+export function compileSmartPitchDeck(
+  doc: MindmapDocument,
+  opts?: CompileSmartPitchOptions,
+): PitchDeckV2 {
+  const sheet =
+    doc.sheets.find((s) => s.id === (opts?.sheetId ?? doc.activeSheetId)) ?? doc.sheets[0];
+  const locale: Locale = opts?.locale ?? getLocale();
+  const isZh = locale === "zh";
+  const themeId: PresentationThemeId =
+    opts?.themeId ?? (opts?.appearance === "dark" ? "obsidian-atelier" : "editorial-porcelain");
+
+  const digest = extractPitchSignals(doc, sheet.id);
+  const slides: PitchSlideV2[] = [];
+
+  // 1. Hero Cover
+  slides.push(buildHeroCoverSlide(sheet, digest, isZh));
+
+  // 2. Executive Thesis (when the map has >= 2 branches or summaries/intent)
+  if (digest.branches.length >= 2 || digest.summaries.length > 0 || digest.intent?.goal) {
+    slides.push(buildExecutiveThesisSlide(sheet, digest, isZh));
+  }
+
+  // 3. Sheet-level comparison matrix if root children share comparable properties or sheet is matrix/treeTable
+  const rootComparable = findComparableGroupForTopic(sheet.rootTopic.id, digest.comparableProperties);
+  if (
+    rootComparable &&
+    (sheet.structure === "matrix" || sheet.structure === "treeTable" || rootComparable.keys.length >= 2)
+  ) {
+    slides.push(
+      buildComparisonSlide(
+        "slide-root-comparison",
+        digest.rootTitle,
+        rootComparable,
+        digest,
+        isZh,
+      ),
+    );
+  }
+
+  // 4. Process main branches — merge thin stub branches instead of creating blank slides!
+  const thinStubs: MindmapTopic[] = [];
+  let spotlightCount = 0;
+  let splitVisualCount = 0;
+
+  for (let i = 0; i < sheet.rootTopic.children.length; i++) {
+    const branch = sheet.rootTopic.children[i];
+    const signal = digest.branches[i];
+    if (!signal) continue;
+
+    // Collect empty/thin stub branches (no children, no notes, no properties, no tasks, no image/equation/citation)
+    const branchImages = digest.images.filter((img) => img.branchId === branch.id);
+    const branchEquations = digest.equations.filter((eq) => eq.branchId === branch.id);
+    const branchQuotes = digest.verbatimQuotes.filter((q) => q.branchId === branch.id);
+
+    const isThinStub =
+      branch.children.length === 0 &&
+      !signal.hasNote &&
+      signal.propertyKeys.length === 0 &&
+      signal.taskCount === 0 &&
+      !signal.hasCallout &&
+      branchImages.length === 0 &&
+      branchEquations.length === 0 &&
+      branchQuotes.length === 0;
+    if (isThinStub) {
+      thinStubs.push(branch);
+      continue;
+    }
+
+    const slideId = `slide-b-${i + 1}`;
+    const branchComparable = findComparableGroupForTopic(branch.id, digest.comparableProperties);
+    const branchQuadrant = digest.quadrantCandidates.find((q) => q.parentId === branch.id);
+    const branchChart = digest.chartCandidates.find(
+      (c) => c.parentId === branch.id || c.branchId === branch.id,
+    );
+    const branchKpis = digest.kpiCandidates.filter((k) => k.branchId === branch.id);
+    const isKpiNamed = /kpi|metric|scorecard|performance|result|指标|核心数据|成效|表现/i.test(
+      signal.title,
+    );
+    const isQuoteFocused =
+      branchQuotes.length > 0 &&
+      (branch.children.length <= 2 ||
+        /quote|interview|customer|voice|evidence|research|引证|访谈|原声|证据|调研/i.test(
+          signal.title,
+        ));
+
+    if (branchQuadrant) {
+      // Strictly gated 2×2 quadrant (ONLY triggers on explicit 2 numeric axes or matrix + explicit xAxis/yAxis)
+      slides.push(buildQuadrantSlide(slideId, branchQuadrant, branch, digest, isZh));
+    } else if (branchChart && (!branchComparable || branchComparable.keys.length <= 2) && !isKpiNamed) {
+      const variant = splitVisualCount % 2 === 0 ? "media-right" : "media-left";
+      splitVisualCount += 1;
+      slides.push(
+        buildSplitInsightVisualSlide(
+          slideId,
+          branch,
+          signal,
+          { kind: "chart", chart: branchChart },
+          digest,
+          isZh,
+          variant,
+        ),
+      );
+    } else if (isTimelineBranch(branch, signal, sheet.structure)) {
+      slides.push(buildTimelineSlide(slideId, branch, signal, digest, isZh));
+    } else if (isRiskOrActionBranch(branch, signal)) {
+      slides.push(buildRiskActionSlide(slideId, branch, signal, digest, isZh));
+    } else if (branchKpis.length >= 2 && (isKpiNamed || (!branchComparable && !branchChart))) {
+      slides.push(buildKpiScorecardSlide(slideId, signal.title, branchKpis, branch, digest, isZh));
+    } else if (branchChart && (!branchComparable || branchComparable.keys.length <= 2)) {
+      const variant = splitVisualCount % 2 === 0 ? "media-right" : "media-left";
+      splitVisualCount += 1;
+      slides.push(
+        buildSplitInsightVisualSlide(
+          slideId,
+          branch,
+          signal,
+          { kind: "chart", chart: branchChart },
+          digest,
+          isZh,
+          variant,
+        ),
+      );
+    } else if (
+      branchComparable ||
+      branch.structure === "matrix" ||
+      branch.structure === "treeTable"
+    ) {
+      if (branchComparable) {
+        slides.push(buildComparisonSlide(slideId, signal.title, branchComparable, digest, isZh));
+      } else {
+        // Synthesize structured comparison table from children + subchildren
+        const synthGroup: PitchComparablePropertyGroup = {
+          parentId: branch.id,
+          parentTitle: signal.title,
+          keys: [isZh ? "核心特征" : "Key Focus", isZh ? "补充细节" : "Details"],
+          keyKinds: {},
+          rows: branch.children.map((c) => ({
+            topicId: c.id,
+            title: richTextToPlainText(c.title).trim(),
+            values: {
+              [isZh ? "核心特征" : "Key Focus"]:
+                c.children[0] ? richTextToPlainText(c.children[0].title).trim() : c.subtitle ?? "—",
+              [isZh ? "补充细节" : "Details"]:
+                c.children.slice(1, 3).map((g) => richTextToPlainText(g.title).trim()).join(" · ") ||
+                (c.note?.text ? firstSentence(c.note.text, 70) : "—"),
+            },
+          })),
+        };
+        if (synthGroup.rows.length >= 2) {
+          slides.push(buildComparisonSlide(slideId, signal.title, synthGroup, digest, isZh));
+        } else {
+          slides.push(buildStructuredListSlide(slideId, signal.title, [{ topic: branch }], digest, isZh));
+        }
+      }
+    } else if (isQuoteFocused) {
+      slides.push(buildEvidenceQuoteSlide(slideId, branchQuotes[0], branch, signal, digest, isZh));
+    } else if (
+      (signal.maxDepth >= 3 && signal.subtreeSize >= 5) ||
+      branch.structure === "fishbone" ||
+      branch.structure === "org" ||
+      branch.structure === "logic"
+    ) {
+      const variant = spotlightCount % 2 === 0 ? "diagram-right-60" : "diagram-left-60";
+      spotlightCount += 1;
+      slides.push(buildSubtreeSpotlightSlide(slideId, branch, signal, digest, isZh, variant));
+    } else if (branchEquations.length > 0) {
+      const variant = splitVisualCount % 2 === 0 ? "media-right" : "media-left";
+      splitVisualCount += 1;
+      slides.push(
+        buildSplitInsightVisualSlide(
+          slideId,
+          branch,
+          signal,
+          { kind: "equation", equation: branchEquations[0] },
+          digest,
+          isZh,
+          variant,
+        ),
+      );
+    } else if (branchImages.length > 0) {
+      const variant = splitVisualCount % 2 === 0 ? "media-right" : "media-left";
+      splitVisualCount += 1;
+      slides.push(
+        buildSplitInsightVisualSlide(
+          slideId,
+          branch,
+          signal,
+          { kind: "image", image: branchImages[0] },
+          digest,
+          isZh,
+          variant,
+        ),
+      );
+    } else if (branch.children.length >= 3 && branch.children.length <= 6) {
+      const variant =
+        branch.children.length === 3
+          ? "bento-1+2"
+          : branch.children.length === 4
+            ? "bento-2x2"
+            : "bento-3col";
+      slides.push(buildBentoGridSlide(slideId, branch, signal, digest, isZh, variant));
+    } else if (signal.subtreeSize >= 5) {
+      const variant = spotlightCount % 2 === 0 ? "diagram-right-60" : "diagram-left-60";
+      spotlightCount += 1;
+      slides.push(buildSubtreeSpotlightSlide(slideId, branch, signal, digest, isZh, variant));
+    } else {
+      const listTargets =
+        branch.children.length > 0
+          ? branch.children.map((c) => ({ topic: c }))
+          : [{ topic: branch, subtitle: signal.noteExcerpt ? firstSentence(signal.noteExcerpt, 110) : undefined }];
+      slides.push(
+        buildStructuredListSlide(
+          slideId,
+          signal.summaryTexts[0]
+            ? firstSentence(signal.summaryTexts[0], isZh ? 34 : 76)
+            : signal.title,
+          listTargets,
+          digest,
+          isZh,
+          signal.title,
+          branch.children.length > 0 ? branch : undefined,
+        ),
+      );
+    }
+  }
+
+  // Merge all thin stub branches into a single consolidated overview slide instead of blank slides
+  if (thinStubs.length > 0) {
+    if (thinStubs.length >= 3 && thinStubs.length <= 6) {
+      const cards: SlideCardItem[] = thinStubs.map((stub, idx) => {
+        const stubTitle = richTextToPlainText(stub.title).trim();
+        return {
+          id: `stub-card-${idx + 1}`,
+          title: stubTitle,
+          badge: isZh ? "待细化" : "Outline",
+          body: makeSourceGrounded(
+            stub.subtitle || (isZh ? "主干要点，可补充具体数据与案例" : "Core topic — ready for supporting evidence"),
+            [{ topicId: stub.id, field: "title" }],
+            stub.subtitle ? "source" : "synthesis",
+          ),
+        };
+      });
+      slides.push({
+        slideId: "slide-merged-stubs",
+        archetype: "bento-grid",
+        variant: thinStubs.length === 3 ? "bento-1+2" : thinStubs.length === 4 ? "bento-2x2" : "bento-3col",
+        scqaStage: "situation",
+        eyebrow: isZh ? "核心要点汇总" : "CONSOLIDATED PILLARS",
+        headline: isZh
+          ? `${digest.rootTitle}：${thinStubs.length} 项待展开主题概览`
+          : `${digest.rootTitle}: ${thinStubs.length} key themes at a glance`,
+        headlineEpistemic: "synthesis",
+        blocks: [{ kind: "cards", id: "merged-stubs-cards", items: cards }],
+        speakerNotes: {
+          talkingPoints: thinStubs.map((s) => richTextToPlainText(s.title).trim()),
+          caveatsAndSources: [
+            isZh
+              ? "以上分支暂无子节点或备注，已自动合并为概览页以避免空白幻灯片。"
+              : "Thin branches without subtopics or notes were consolidated into one overview slide.",
+          ],
+          estimatedSeconds: 40,
+        },
+        sourceTopicIds: thinStubs.map((s) => s.id),
+        sourceHashes: pickHashes(
+          thinStubs.map((s) => s.id),
+          digest.topicHashes,
+        ),
+      });
+    } else {
+      slides.push(
+        buildStructuredListSlide(
+          "slide-merged-stubs",
+          isZh ? "补充要点概览" : "Additional Key Themes",
+          thinStubs.map((topic) => ({ topic })),
+          digest,
+          isZh,
+          isZh ? "补充维度" : "ADDITIONAL THEMES",
+        ),
+      );
+    }
+  }
+
+  // 5. Add a consolidated closing Risk & Action slide if there are blockers/conflicts/gaps and none was emitted yet
+  const hasClosingAction = slides.some((s) => s.archetype === "risk-action-plan");
+  if (
+    !hasClosingAction &&
+    (digest.tasks.blockedItems.length > 0 ||
+      digest.relationships.some((r) => r.semanticKind === "contradicts" || r.semanticKind === "blocks") ||
+      digest.gaps.length > 0)
+  ) {
+    slides.push(buildSynthesisClosingSlide(digest, isZh));
+  }
+
+  // 6. Optimize visual rhythm (anti-repetition, variant alternation, and breather insertion for >= 8 slides)
+  const rhythmicSlides = optimizeDeckRhythm(slides.slice(0, PITCH_DECK_MAX_SLIDES), locale)
+    .slice(0, PITCH_DECK_MAX_SLIDES)
+    .map((slide) => sanitizeSlideForSchema(slide, isZh));
+  const now = new Date().toISOString();
+
+  const deck: PitchDeckV2 = {
+    version: 2,
+    deckId: `deck-${sheet.id}`.slice(0, 64),
+    title: clampNonEmpty(digest.rootTitle || sheet.title, 200, isZh ? "演示文稿" : "Presentation"),
+    subtitle: clampOptional(digest.rootSubtitle ?? digest.intent?.goal, 300),
+    governingThought: clampOptional(digest.summaries[0]?.text ?? digest.intent?.goal, 400),
+    mode: "offline_smart",
+    intent: {
+      scenario: inferScenario(digest),
+      audience: clampOptional(digest.intent?.audience, 160),
+      goal: clampOptional(digest.intent?.goal, 400),
+      density: "balanced",
+      groundingMode: digest.citations.length > 0 ? "with_sources" : "map_only",
+      targetSlideCount: Math.max(3, Math.min(PITCH_DECK_MAX_SLIDES, rhythmicSlides.length)),
+      language: isZh ? "zh" : "en",
+    },
+    theme: {
+      themeId,
+      showEpistemicBadges: false,
+    },
+    slides: rhythmicSlides,
+    generatedAt: now,
+  };
+
+  return enforceDeckByteBudget(deck);
+}
+
+function sanitizeSlideForSchema(slide: PitchSlideV2, isZh: boolean): PitchSlideV2 {
+  const defaultTitle = isZh ? "未命名要点" : "Untitled item";
+  const sanitizeBlock = (block: SlideBlock): SlideBlock => {
+    switch (block.kind) {
+      case "cards":
+        return {
+          ...block,
+          id: block.id.slice(0, 64),
+          items: block.items.slice(0, 8).map((item, idx) => ({
+            ...item,
+            id: (item.id || `card-${idx + 1}`).slice(0, 64),
+            title: clampNonEmpty(item.title, 160, defaultTitle),
+            icon: clampOptional(item.icon, 40),
+            badge: clampOptional(item.badge, 48),
+            metric: item.metric
+              ? {
+                  value: clampNonEmpty(item.metric.value, 48, "—"),
+                  unit: clampOptional(item.metric.unit, 32),
+                  delta: clampOptional(item.metric.delta, 48),
+                  sample: clampOptional(item.metric.sample, 120),
+                }
+              : undefined,
+            body: makeSourceGrounded(item.body.text, item.body.sourceRefs, item.body.epistemic, item.body.placeholderPrompt),
+          })),
+        };
+      case "table": {
+        const columns = block.columns
+          .slice(0, 8)
+          .map((c, idx) => clampNonEmpty(c, 80, isZh ? `列 ${idx + 1}` : `Col ${idx + 1}`));
+        while (columns.length < 2) columns.push(isZh ? `列 ${columns.length + 1}` : `Col ${columns.length + 1}`);
+        return {
+          ...block,
+          id: block.id.slice(0, 64),
+          columns,
+          rows: block.rows.slice(0, 12).map((row) => ({
+            ...row,
+            cells: row.cells
+              .slice(0, columns.length)
+              .map((cell) => makeSourceGrounded(cell.text, cell.sourceRefs, cell.epistemic, cell.placeholderPrompt)),
+          })),
+        };
+      }
+      case "timeline":
+        return {
+          ...block,
+          id: block.id.slice(0, 64),
+          items: block.items.slice(0, 8).map((item, idx) => ({
+            ...item,
+            step: clampNonEmpty(item.step, 32, `0${idx + 1}`),
+            timeframe: clampOptional(item.timeframe, 48),
+            title: clampNonEmpty(item.title, 140, defaultTitle),
+            detail: makeSourceGrounded(item.detail.text, item.detail.sourceRefs, item.detail.epistemic, item.detail.placeholderPrompt),
+            owner: clampOptional(item.owner, 80),
+          })),
+        };
+      case "callout":
+        return {
+          ...block,
+          id: block.id.slice(0, 64),
+          label: clampNonEmpty(block.label, 80, isZh ? "核心要点" : "Key Note"),
+          content: makeSourceGrounded(block.content.text, block.content.sourceRefs, block.content.epistemic, block.content.placeholderPrompt),
+        };
+      case "bullets":
+        return {
+          ...block,
+          id: block.id.slice(0, 64),
+          items: block.items.slice(0, 10).map((item) => ({
+            ...item,
+            lead: clampNonEmpty(item.lead, 180, defaultTitle),
+            detail: item.detail
+              ? makeSourceGrounded(item.detail.text, item.detail.sourceRefs, item.detail.epistemic, item.detail.placeholderPrompt)
+              : undefined,
+            badge: clampOptional(item.badge, 48),
+          })),
+        };
+      case "subtree-diagram":
+        return {
+          ...block,
+          id: block.id.slice(0, 64),
+          rootTopicId: block.rootTopicId.slice(0, 80),
+          highlightTopicIds: block.highlightTopicIds?.map((id) => id.slice(0, 80)).filter(Boolean).slice(0, 24),
+          caption: block.caption
+            ? makeSourceGrounded(block.caption.text, block.caption.sourceRefs, block.caption.epistemic, block.caption.placeholderPrompt)
+            : undefined,
+        };
+      case "quote":
+        return {
+          ...block,
+          id: block.id.slice(0, 64),
+          verbatim: clampNonEmpty(block.verbatim, 600, defaultTitle),
+          attribution: clampNonEmpty(block.attribution, 160, isZh ? "来源" : "Source"),
+          citationId: clampOptional(block.citationId, 80),
+          locator: clampOptional(block.locator, 120),
+          implication: block.implication
+            ? makeSourceGrounded(block.implication.text, block.implication.sourceRefs, block.implication.epistemic, block.implication.placeholderPrompt)
+            : undefined,
+        };
+      case "visual-media":
+        return {
+          ...block,
+          id: block.id.slice(0, 64),
+          sampleNote: clampOptional(block.sampleNote, 160),
+          caption: block.caption
+            ? makeSourceGrounded(block.caption.text, block.caption.sourceRefs, block.caption.epistemic, block.caption.placeholderPrompt)
+            : undefined,
+        };
+      case "quadrant":
+        return {
+          ...block,
+          id: block.id.slice(0, 64),
+          xAxis: [
+            clampNonEmpty(block.xAxis[0], 64, "Low X"),
+            clampNonEmpty(block.xAxis[1], 64, "High X"),
+          ],
+          yAxis: [
+            clampNonEmpty(block.yAxis[0], 64, "Low Y"),
+            clampNonEmpty(block.yAxis[1], 64, "High Y"),
+          ],
+          quadrantLabels: block.quadrantLabels
+            ? [
+                clampNonEmpty(block.quadrantLabels[0], 64, "Q1"),
+                clampNonEmpty(block.quadrantLabels[1], 64, "Q2"),
+                clampNonEmpty(block.quadrantLabels[2], 64, "Q3"),
+                clampNonEmpty(block.quadrantLabels[3], 64, "Q4"),
+              ]
+            : undefined,
+          items: block.items.slice(0, 12).map((item, idx) => ({
+            ...item,
+            id: (item.id || `q-${idx + 1}`).slice(0, 64),
+            label: clampNonEmpty(item.label, 120, defaultTitle),
+            badge: clampOptional(item.badge, 48),
+            rationale: makeSourceGrounded(
+              item.rationale.text,
+              item.rationale.sourceRefs,
+              item.rationale.epistemic,
+              item.rationale.placeholderPrompt,
+            ),
+          })),
+        };
+    }
+  };
+
+  const sourceHashes: Record<string, string> = {};
+  for (const [k, v] of Object.entries(slide.sourceHashes)) {
+    if (k.length > 0 && k.length <= 80 && typeof v === "string") {
+      sourceHashes[k] = v.slice(0, 64);
+    }
+  }
+
+  return {
+    ...slide,
+    slideId: slide.slideId.slice(0, 64),
+    variant: clampOptional(slide.variant, 48),
+    eyebrow: clampOptional(slide.eyebrow, 80),
+    headline: clampNonEmpty(slide.headline, 200, defaultTitle),
+    subheadline: clampOptional(slide.subheadline, 280),
+    blocks: slide.blocks.slice(0, 4).map(sanitizeBlock),
+    footerTakeaway: slide.footerTakeaway
+      ? makeSourceGrounded(
+          slide.footerTakeaway.text,
+          slide.footerTakeaway.sourceRefs,
+          slide.footerTakeaway.epistemic,
+          slide.footerTakeaway.placeholderPrompt,
+        )
+      : undefined,
+    speakerNotes: {
+      ...slide.speakerNotes,
+      openingHook: clampOptional(slide.speakerNotes.openingHook, 400),
+      talkingPoints: slide.speakerNotes.talkingPoints
+        .map((tp) => scrubInlinePayload(tp).trim().slice(0, 400))
+        .filter(Boolean)
+        .slice(0, 10),
+      overflowText: clampOptional(slide.speakerNotes.overflowText, 2400),
+      transitionToNext: clampOptional(slide.speakerNotes.transitionToNext, 280),
+      caveatsAndSources: slide.speakerNotes.caveatsAndSources
+        .map((c) => scrubInlinePayload(c).trim().slice(0, 280))
+        .filter(Boolean)
+        .slice(0, 10),
+    },
+    sourceTopicIds: slide.sourceTopicIds.map((id) => id.slice(0, 80)).filter(Boolean).slice(0, 40),
+    sourceHashes,
+  };
+}
+
+function enforceDeckByteBudget(deck: PitchDeckV2): PitchDeckV2 {
+  if (getPitchDeckJsonByteLength(deck) <= PITCH_DECK_MAX_JSON_BYTES) return deck;
+
+  const trimmed: PitchDeckV2 = structuredClone(deck);
+
+  // Pass 1: Trim verbose speaker notes & caveats
+  for (const slide of trimmed.slides) {
+    slide.speakerNotes.talkingPoints = slide.speakerNotes.talkingPoints
+      .slice(0, 3)
+      .map((tp) => tp.slice(0, 140));
+    slide.speakerNotes.caveatsAndSources = slide.speakerNotes.caveatsAndSources
+      .slice(0, 2)
+      .map((c) => c.slice(0, 120));
+    delete slide.speakerNotes.overflowText;
+  }
+  if (getPitchDeckJsonByteLength(trimmed) <= PITCH_DECK_MAX_JSON_BYTES) return trimmed;
+
+  // Pass 2: Trim sourceTopicIds/sourceHashes metadata per slide & shorten block copy
+  for (const slide of trimmed.slides) {
+    const keepIds = slide.sourceTopicIds.slice(0, 8);
+    slide.sourceTopicIds = keepIds;
+    const prunedHashes: Record<string, string> = {};
+    for (const id of keepIds) {
+      if (slide.sourceHashes[id]) prunedHashes[id] = slide.sourceHashes[id];
+    }
+    slide.sourceHashes = prunedHashes;
+    delete slide.speakerNotes.openingHook;
+    delete slide.speakerNotes.transitionToNext;
+    slide.speakerNotes.talkingPoints = slide.speakerNotes.talkingPoints
+      .slice(0, 2)
+      .map((tp) => tp.slice(0, 90));
+    slide.speakerNotes.caveatsAndSources = [];
+    for (const block of slide.blocks) {
+      if (block.kind === "cards") {
+        for (const item of block.items) {
+          item.title = item.title.slice(0, 72);
+          item.body.text = item.body.text.slice(0, 120);
+          item.body.sourceRefs = item.body.sourceRefs.slice(0, 2);
+        }
+      } else if (block.kind === "bullets") {
+        for (const item of block.items) {
+          item.lead = item.lead.slice(0, 80);
+          if (item.detail) {
+            item.detail.text = item.detail.text.slice(0, 110);
+            item.detail.sourceRefs = item.detail.sourceRefs.slice(0, 2);
+          }
+        }
+      } else if (block.kind === "table") {
+        block.rows = block.rows.slice(0, 5);
+        for (const row of block.rows) {
+          for (const cell of row.cells) {
+            cell.text = cell.text.slice(0, 90);
+            cell.sourceRefs = cell.sourceRefs.slice(0, 1);
+          }
+        }
+      } else if (block.kind === "timeline") {
+        for (const item of block.items) {
+          item.title = item.title.slice(0, 64);
+          item.detail.text = item.detail.text.slice(0, 100);
+          item.detail.sourceRefs = item.detail.sourceRefs.slice(0, 1);
+        }
+      } else if (block.kind === "callout") {
+        block.content.text = block.content.text.slice(0, 180);
+        block.content.sourceRefs = block.content.sourceRefs.slice(0, 3);
+      } else if (block.kind === "quadrant") {
+        block.items = block.items.slice(0, 8);
+        for (const item of block.items) {
+          item.label = item.label.slice(0, 64);
+          item.rationale.text = item.rationale.text.slice(0, 90);
+          item.rationale.sourceRefs = item.rationale.sourceRefs.slice(0, 1);
+        }
+      }
+    }
+  }
+  if (getPitchDeckJsonByteLength(trimmed) <= PITCH_DECK_MAX_JSON_BYTES) return trimmed;
+
+  // Pass 3: Trim trailing middle slides while keeping cover, executive thesis, and closing action slide
+  while (trimmed.slides.length > 3 && getPitchDeckJsonByteLength(trimmed) > PITCH_DECK_MAX_JSON_BYTES) {
+    const dropIdx = trimmed.slides.length - 2;
+    trimmed.slides.splice(dropIdx, 1);
+  }
+  if (trimmed.intent) {
+    trimmed.intent.targetSlideCount = Math.max(3, Math.min(PITCH_DECK_MAX_SLIDES, trimmed.slides.length));
+  }
+  return trimmed;
+}

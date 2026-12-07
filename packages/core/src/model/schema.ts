@@ -2,6 +2,7 @@ import { z } from "zod";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
 import type { InlineAsset, MindmapDocument, MindmapTopic } from "./document.js";
+import { PitchDeckV2Schema } from "../pitch/schema.js";
 import { decodeBase64Utf8, isSafeSvgContent, sanitizeSafeHref } from "./svg-safety.js";
 
 const IdRegex = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/;
@@ -327,6 +328,7 @@ export const MindmapSheetSchema = z.object({
   theme: MindmapThemeConfigSchema.partial().optional(),
   intent: SheetIntentProfileSchema.optional(),
   pitchPlan: PitchStorylineSchema.optional(),
+  pitchDeck: PitchDeckV2Schema.optional(),
   rootTopic: MindmapTopicSchema,
   floatingTopics: z.array(MindmapTopicSchema),
   boundaries: z.array(MindmapBoundarySchema),
