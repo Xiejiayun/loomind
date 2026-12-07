@@ -199,7 +199,7 @@ export async function handleShare(
       UPDATE direct_invites SET status = 'revoked', responded_at = ?
       WHERE id = ? AND inviter_subject = ? AND status = 'pending' AND (
         (type = 'workspace' AND EXISTS (SELECT 1 FROM workspaces WHERE id = resource_id AND owner = ?)) OR
-        (type = 'mindmap' AND EXISTS (SELECT 1 FROM mindmaps WHERE id = resource_id AND owner = ?))
+        (type = 'mindmap' AND EXISTS (SELECT 1 FROM mindmaps WHERE id = resource_id AND owner = ? AND deleted_at IS NULL))
       )
     `).bind(Date.now(), directMatch[1], subject, subject, subject).run();
     if (!result.meta.changes) throw new HttpError(404, "邀请不存在或无权撤销。");
@@ -250,9 +250,9 @@ export async function handleShare(
         ]
       : [
           db.prepare(`DELETE FROM mindmap_members WHERE mindmap_id = ? AND subject = ?
-            AND EXISTS (SELECT 1 FROM mindmaps WHERE id = ? AND owner = ?)`).bind(resourceId, memberSubject, resourceId, subject),
+            AND EXISTS (SELECT 1 FROM mindmaps WHERE id = ? AND owner = ? AND deleted_at IS NULL)`).bind(resourceId, memberSubject, resourceId, subject),
           db.prepare(`DELETE FROM mindmap_presence WHERE mindmap_id = ? AND actor = ?
-            AND EXISTS (SELECT 1 FROM mindmaps WHERE id = ? AND owner = ?)`).bind(resourceId, memberSubject, resourceId, subject),
+            AND EXISTS (SELECT 1 FROM mindmaps WHERE id = ? AND owner = ? AND deleted_at IS NULL)`).bind(resourceId, memberSubject, resourceId, subject),
         ];
     const [removed] = await db.batch(batch);
     if (!removed.meta.changes) throw new HttpError(404, "成员不存在或无权移除。");
@@ -300,7 +300,7 @@ export async function handleShare(
     UPDATE share_invites SET revoked_at = ?
     WHERE id = ? AND created_by = ? AND revoked_at IS NULL AND (
       (type = 'workspace' AND EXISTS (SELECT 1 FROM workspaces WHERE id = resource_id AND owner = ?)) OR
-      (type = 'mindmap' AND EXISTS (SELECT 1 FROM mindmaps WHERE id = resource_id AND owner = ?))
+      (type = 'mindmap' AND EXISTS (SELECT 1 FROM mindmaps WHERE id = resource_id AND owner = ? AND deleted_at IS NULL))
     )
   `).bind(Date.now(), match[1], subject, subject, subject).run();
   if (!result.meta.changes) throw new HttpError(404, "邀请不存在或无权撤销。");

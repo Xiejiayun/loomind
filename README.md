@@ -25,15 +25,14 @@
 
 ### 9 Professional Structures, Mixed Layouts & 14 Templates
 
-**Team templates:** On a workspace’s map list, its owner or editors can save a workspace map’s last cloud revision as a team template. Open the workspace from the sidebar to see its templates, or use **Browse team templates** from the creation page after selecting a team. Creating a copy starts a new map and revision history in the same workspace; editing or deleting the source, template, or copy does not change the others. Image blocks are copied too. Workspace viewers can see the catalog but cannot publish, remove, or create copies. Each workspace can hold 50 templates.
+**Team templates:** On a workspace’s map list, its owner or editors can save a workspace map’s last cloud revision as a team template. Open the workspace from the sidebar to see its templates and create independent copies in the same workspace. Creating a copy starts a new map and revision history in the same workspace; editing or deleting the source, template, or copy does not change the others. Image blocks are copied too. Workspace viewers can see the catalog but cannot publish, remove, or create copies. Each workspace can hold 50 templates.
 Switch layout structures per branch on a single canvas to fit every stage from brainstorming to executive presentation:
 - **Mind Map** (Balanced / One-Sided)
 - **Logic Chart** · **Org Chart** · **Brace Map**
 - **Timeline** · **Fishbone Diagram** · **Matrix**
 - **Tree Table** · **Indented List**
-- **14 curated starter templates** spanning all 9 structures (OKRs, SWOT Matrix, Annual Roadmap, System Architecture, Reading Notes, Fishbone RCA, Org Chart, Product Launch Tree Table, Meeting Minutes, Project WBS, Decision Evaluation, Sprint Retro, and Course Study Guide).
-- **Blank maps**: Leave the workspace prompt empty and choose **Create blank map**. It starts with one editable center topic in the selected space, without sample branches or AI. On the **Create** page, you can also choose a layout before starting blank.
-- The **Create** page offers the full template catalog. Enter your own topic or outline to use the selected layout and palette without copying sample branches. With the inputs empty, **Create from Template** copies the original Chinese example content, notes and annotations to a new map without calling AI.
+- **14 curated starter templates in `@loomind/core`** spanning all 9 structures (OKRs, SWOT Matrix, Annual Roadmap, System Architecture, Reading Notes, Fishbone RCA, Org Chart, Product Launch Tree Table, Meeting Minutes, Project WBS, Decision Evaluation, Sprint Retro, and Course Study Guide), available programmatically via `TEMPLATES` and `getTemplate()` in the SDK.
+- **Focused web creation (`/app`)**: Start directly from the workspace home composer by entering an AI prompt, pasting a Markdown/indented outline, or leaving the prompt empty and choosing **Create blank map** (which starts with one editable center topic in the selected space using the default organic layout, without sample branches or AI). Legacy `/app/create` links redirect to `/app`.
 
 ### Keyboard-First Canvas, Trackpad Gestures & Accessibility
 - **Structure-aware arrow-key navigation** (`↑ ↓ ← →`) across all 9 layouts with automatic viewport pan-to-reveal.

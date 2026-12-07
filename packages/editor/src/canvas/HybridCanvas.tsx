@@ -595,15 +595,18 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
       setInteractingDom(true);
       const startX = e.clientX;
       const startY = e.clientY;
+      const relStart = layoutRel.startPort ?? layoutRel.p0;
+      const relEnd = layoutRel.endPort ?? layoutRel.p3;
       const baseC1 = rel.control1Offset ?? {
-        dx: layoutRel.c1.x - (layoutRel.p0.x + (layoutRel.p3.x - layoutRel.p0.x) * 0.33),
-        dy: layoutRel.c1.y - (layoutRel.p0.y + (layoutRel.p3.y - layoutRel.p0.y) * 0.33),
+        dx: layoutRel.c1.x - (relStart.x + (relEnd.x - relStart.x) * 0.33),
+        dy: layoutRel.c1.y - (relStart.y + (relEnd.y - relStart.y) * 0.33),
       };
       const baseC2 = rel.control2Offset ?? {
-        dx: layoutRel.c2.x - (layoutRel.p0.x + (layoutRel.p3.x - layoutRel.p0.x) * 0.67),
-        dy: layoutRel.c2.y - (layoutRel.p0.y + (layoutRel.p3.y - layoutRel.p0.y) * 0.67),
+        dx: layoutRel.c2.x - (relStart.x + (relEnd.x - relStart.x) * 0.67),
+        dy: layoutRel.c2.y - (relStart.y + (relEnd.y - relStart.y) * 0.67),
       };
       const baseOff = handle === "c1" ? baseC1 : baseC2;
+      const otherOffset = handle === "c1" ? baseC2 : baseC1;
       let latestOffset = { ...baseOff };
       let moved = false;
       let frame = 0;
@@ -634,7 +637,14 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
         if (!frame) {
           frame = requestAnimationFrame(() => {
             frame = 0;
-            setRelControlPreview({ relId, handle, offset: latestOffset });
+            setRelControlPreview({
+              relId,
+              handle,
+              offset: latestOffset,
+              fromId: rel.fromId,
+              toId: rel.toId,
+              otherOffset,
+            });
           });
         }
       };
@@ -1291,6 +1301,8 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
           layout={svgLayout}
           camera={camera}
           viewportSize={viewportSize}
+          isDarkCanvas={palette.isDark}
+          canvasBgColor={palette.canvasBg}
           selectedRelationshipId={selectedRelationshipId}
           selectedBoundaryId={selectedBoundaryId}
           onSelectRelationship={selectRelationship}

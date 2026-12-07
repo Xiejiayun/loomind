@@ -1,9 +1,18 @@
 import type { MindmapTopic } from "../../model/document.js";
+import { mixHexWithAlpha } from "../../theme/tokens.js";
 import { fnv1aSeed } from "../svg-paths.js";
 import type { LayoutBox, LayoutBuildContext, LayoutNode, StructureLayoutPlugin } from "../types.js";
 import { anchorForSide, createStandardEdge, unionBox } from "./flextree-util.js";
 
 const r = (n: number) => Math.round(n * 10) / 10;
+
+function computeMatrixColumns(itemCount: number): number {
+  if (itemCount <= 2) return itemCount;
+  if (itemCount === 3) return 3;
+  if (itemCount === 4) return 2; // Classic crisp 2x2 quadrant / SWOT / Eisenhower matrix
+  if (itemCount <= 6) return 3; // Balanced 3x2 grid
+  return Math.min(4, Math.ceil(itemCount / 2)); // 7-8 -> 4x2, 9+ -> 4-column grid
+}
 
 export const matrixStructurePlugin: StructureLayoutPlugin = {
   structure: "matrix",
@@ -11,9 +20,10 @@ export const matrixStructurePlugin: StructureLayoutPlugin = {
     if (parent.children.length === 0) return parentNode.box;
 
     const cellPad = 16;
+    const headerBandPadY = 10;
     const gap = 16 * ctx.spacingScale;
-    const cols = parent.children.length <= 2 ? parent.children.length : 2;
-    const cardMinW = 240;
+    const cols = computeMatrixColumns(parent.children.length);
+    const cardMinW = cols >= 4 ? 210 : cols === 3 ? 225 : 240;
 
     const estimateSubtreeBox = (t: MindmapTopic): { w: number; h: number } => {
       const m = ctx.measurements.get(t.id)!;
@@ -30,17 +40,20 @@ export const matrixStructurePlugin: StructureLayoutPlugin = {
 
     const cells = parent.children.map((rowTopic) => {
       const rm = ctx.measurements.get(rowTopic.id)!;
+      const headerBandH = rm.height + headerBandPadY * 2;
       let w = Math.max(cardMinW, rm.width + cellPad * 2);
-      let h = rm.height + cellPad * 2;
+      let h = headerBandH + cellPad;
       if (!rowTopic.collapsed && rowTopic.children.length > 0) {
-        h += 14;
+        h += 8;
         for (const c of rowTopic.children) {
           const sub = estimateSubtreeBox(c);
           w = Math.max(w, sub.w + cellPad * 2 + 12);
           h += sub.h + 10;
         }
+      } else {
+        h += 6;
       }
-      return { topic: rowTopic, width: w, height: h };
+      return { topic: rowTopic, width: w, height: h, headerBandH };
     });
 
     const colWidths = Array.from({ length: cols }, (_, ci) =>
@@ -52,14 +65,22 @@ export const matrixStructurePlugin: StructureLayoutPlugin = {
     let cursorY = parentNode.box.y + parentNode.box.height + 36;
     let bounds = parentNode.box;
 
-    // Clean vertical connector + top horizontal rail linking root to matrix grid
+    // Clean vertical connector + top horizontal rail linking root to matrix columns
     const stemTop = parentNode.contentBox.y + parentNode.contentBox.height;
     const railY = cursorY - 16;
-    const railLeft = startX + colWidths[0] / 2;
-    const railRight = startX + totalGridW - colWidths[cols - 1] / 2;
+    const colCenters: number[] = [];
+    let accX = startX;
+    for (let ci = 0; ci < cols; ci++) {
+      colCenters.push(accX + colWidths[ci] / 2);
+      accX += colWidths[ci] + gap;
+    }
+    const railLeft = colCenters[0];
+    const railRight = colCenters[cols - 1];
+    const drops = colCenters.map((cx) => `M ${r(cx)} ${r(railY)} V ${r(cursorY)}`).join(" ");
     const connectorPath =
       `M ${r(rootCenterX)} ${r(stemTop)} V ${r(railY)} ` +
-      (cols > 1 ? `M ${r(railLeft)} ${r(railY)} H ${r(railRight)}` : "");
+      (cols > 1 ? `M ${r(railLeft)} ${r(railY)} H ${r(railRight)} ` : "") +
+      drops;
     const stemMinX = cols > 1 ? Math.min(rootCenterX, railLeft) : rootCenterX - 2;
     const stemMaxX = cols > 1 ? Math.max(rootCenterX, railRight) : rootCenterX + 2;
     ctx.edges.push({
@@ -68,7 +89,12 @@ export const matrixStructurePlugin: StructureLayoutPlugin = {
       toId: parent.children[0].id,
       kind: "elbow",
       svgPath: connectorPath,
-      bounds: { x: stemMinX, y: Math.min(stemTop, railY), width: Math.max(4, stemMaxX - stemMinX), height: Math.max(4, Math.abs(railY - stemTop)) },
+      bounds: {
+        x: stemMinX,
+        y: Math.min(stemTop, railY),
+        width: Math.max(4, stemMaxX - stemMinX),
+        height: Math.max(4, Math.abs(cursorY - stemTop)),
+      },
       color: parentNode.accentColor,
       strokeWidth: 1.6,
       handdrawn: false,
@@ -78,18 +104,20 @@ export const matrixStructurePlugin: StructureLayoutPlugin = {
     for (let row = 0; row < Math.ceil(cells.length / cols); row++) {
       const rowCells = cells.slice(row * cols, (row + 1) * cols);
       const rowH = Math.max(...rowCells.map((c) => c.height));
+      const rowHeaderH = Math.max(...rowCells.map((c) => c.headerBandH));
       let cursorX = startX;
 
       for (let ci = 0; ci < rowCells.length; ci++) {
         const cell = rowCells[ci];
         const cw = colWidths[ci];
-        const headerNode = ctx.makeLayoutNode(cell.topic, cursorX + cellPad, cursorY + cellPad, "bottom");
+        const headerNode = ctx.makeLayoutNode(cell.topic, cursorX + cellPad, cursorY + headerBandPadY, "bottom");
         ctx.nodes.set(cell.topic.id, headerNode);
 
-        // Rounded matrix cell border
+        // Rounded matrix cell border + subtle tinted header band with crisp divider
         const rad = 10;
         const x = headerNode.box.x - cellPad;
-        const y = headerNode.box.y - cellPad;
+        const y = headerNode.box.y - headerBandPadY;
+        const dividerY = y + rowHeaderH;
         if (r(x) !== r(cursorX) || r(y) !== r(cursorY)) {
           ctx.includeVisualBounds({ x, y, width: cw, height: rowH });
           ctx.edges.push({
@@ -98,11 +126,29 @@ export const matrixStructurePlugin: StructureLayoutPlugin = {
             color: headerNode.accentColor, strokeWidth: 1.6, handdrawn: false, seed: fnv1aSeed(cell.topic.id),
           });
         }
+        const headerBandPath =
+          `M ${r(x + rad)} ${r(y)} H ${r(x + cw - rad)} Q ${r(x + cw)} ${r(y)} ${r(x + cw)} ${r(y + rad)} ` +
+          `V ${r(dividerY)} H ${r(x)} V ${r(y + rad)} Q ${r(x)} ${r(y)} ${r(x + rad)} ${r(y)} Z`;
+        ctx.edges.push({
+          id: `matrix-hdr:${parent.id}->${cell.topic.id}`,
+          fromId: parent.id,
+          toId: cell.topic.id,
+          kind: "tapered",
+          svgPath: headerBandPath,
+          fillPath: headerBandPath,
+          bounds: { x, y, width: cw, height: rowHeaderH },
+          color: mixHexWithAlpha(headerNode.accentColor, ctx.palette.isDark ? 0.16 : 0.08),
+          strokeWidth: 0,
+          handdrawn: false,
+          seed: fnv1aSeed(`matrix-hdr:${cell.topic.id}`),
+        });
+
         const cellPath =
           `M ${r(x + rad)} ${r(y)} H ${r(x + cw - rad)} Q ${r(x + cw)} ${r(y)} ${r(x + cw)} ${r(y + rad)} ` +
           `V ${r(y + rowH - rad)} Q ${r(x + cw)} ${r(y + rowH)} ${r(x + cw - rad)} ${r(y + rowH)} ` +
           `H ${r(x + rad)} Q ${r(x)} ${r(y + rowH)} ${r(x)} ${r(y + rowH - rad)} ` +
-          `V ${r(y + rad)} Q ${r(x)} ${r(y)} ${r(x + rad)} ${r(y)} Z`;
+          `V ${r(y + rad)} Q ${r(x)} ${r(y)} ${r(x + rad)} ${r(y)} Z ` +
+          `M ${r(x)} ${r(dividerY)} H ${r(x + cw)}`;
 
         ctx.edges.push({
           id: `matrix:${parent.id}->${cell.topic.id}`,
@@ -117,7 +163,7 @@ export const matrixStructurePlugin: StructureLayoutPlugin = {
           seed: fnv1aSeed(cell.topic.id),
         });
 
-        let itemY = cursorY + cellPad + headerNode.box.height + 14;
+        let itemY = cursorY + rowHeaderH + 12;
         if (!cell.topic.collapsed) {
           for (const child of cell.topic.children) {
             const subBox = ctx.placeSubtree(

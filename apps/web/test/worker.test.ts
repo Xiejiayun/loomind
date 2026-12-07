@@ -1990,10 +1990,14 @@ describe("Phase 1 Worker API: soft-delete Trash, Named Milestones & Red Team AI"
       expect((await request(`mindmaps/${id}`, "PUT", cookie, doc, { [OWNER_HEADER]: who, "If-Match": '"0"' })).status).toBe(200);
     }
 
-    // Create a share link and direct invite on mapA before soft-deleting it.
+    // Create a share link, direct invite, active member, and presence on mapA before soft-deleting it.
+    const member = "trash-purge-member";
+    const memberCookie = await login(member);
     const shareRes = await request("shares", "POST", ownerCookie, { type: "mindmap", resourceId: mapA, role: "viewer" });
     expect(shareRes.status).toBe(201);
-    const { token: shareToken } = await shareRes.json() as { token: string };
+    const { id: shareId, token: shareToken } = await shareRes.json() as { id: string; token: string };
+    expect((await request("invites/accept", "POST", memberCookie, undefined, { Authorization: `Bearer ${shareToken}` })).status).toBe(200);
+    expect((await request(`mindmaps/${mapA}/collab`, "POST", memberCookie, { peerId: "peer-trash", name: "Member" }, { [OWNER_HEADER]: member })).status).toBe(200);
     const directRes = await request("shares/direct", "POST", ownerCookie, {
       type: "mindmap",
       resourceId: mapA,
@@ -2008,12 +2012,20 @@ describe("Phase 1 Worker API: soft-delete Trash, Named Milestones & Red Team AI"
     expect((await request(`mindmaps/${mapB}?trash=true`, "DELETE", ownerCookie, undefined, { [OWNER_HEADER]: owner })).status).toBe(200);
     expect((await request(`mindmaps/${otherMap}?trash=true`, "DELETE", otherCookie, undefined, { [OWNER_HEADER]: other })).status).toBe(200);
 
-    // Invites and new shares for trashed mapA must be unavailable.
+    // Invites, new shares, and share management mutations for trashed mapA must be rejected with 404.
     expect((await request("invites/preview", "GET", "", undefined, { Authorization: `Bearer ${shareToken}` })).status).toBe(404);
     expect((await request("invites/accept", "POST", otherCookie, undefined, { Authorization: `Bearer ${shareToken}` })).status).toBe(404);
     expect((await (await request("invites/inbox", "GET", otherCookie)).json())).toEqual([]);
     expect((await request(`invites/inbox/${directId}/accept`, "POST", otherCookie, {})).status).toBe(404);
     expect((await request("shares", "POST", ownerCookie, { type: "mindmap", resourceId: mapA, role: "viewer" })).status).toBe(404);
+    expect((await request(`shares/${shareId}`, "DELETE", ownerCookie)).status).toBe(404);
+    expect((await request(`shares/direct/${directId}`, "DELETE", ownerCookie)).status).toBe(404);
+    expect((await request("shares/members", "PATCH", ownerCookie, { type: "mindmap", resourceId: mapA, subject: member, role: "editor" })).status).toBe(404);
+    expect((await request("shares/members", "DELETE", ownerCookie, { type: "mindmap", resourceId: mapA, subject: member })).status).toBe(404);
+    // Underlying invite & membership rows remain untouched while in trash (no silent side-effect mutation).
+    expect(await env.DB.prepare("SELECT revoked_at FROM share_invites WHERE id = ?").bind(shareId).first<number | null>("revoked_at")).toBeNull();
+    expect(await env.DB.prepare("SELECT status FROM direct_invites WHERE id = ?").bind(directId).first<string>("status")).toBe("pending");
+    expect(await env.DB.prepare("SELECT COUNT(*) AS count FROM mindmap_members WHERE mindmap_id = ? AND subject = ?").bind(mapA, member).first<number>("count")).toBe(1);
 
     // Empty Trash purges only owner's trashed maps while keeping owner's active map and other's trashed map.
     expect((await request("mindmaps/trash", "DELETE", ownerCookie, undefined, { [OWNER_HEADER]: owner, Origin: "https://other.test" })).status).toBe(403);

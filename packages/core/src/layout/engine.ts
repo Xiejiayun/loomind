@@ -27,7 +27,7 @@ import { mindmapStructurePlugin } from "./structures/mindmap.js";
 import { orgStructurePlugin } from "./structures/org.js";
 import { timelineStructurePlugin } from "./structures/timeline.js";
 import { treeTableStructurePlugin } from "./structures/tree-table.js";
-import { buildBoundaryPath, buildCurlyBracePath, buildRoughSvgPath, fnv1aSeed } from "./svg-paths.js";
+import { buildBoundaryPath, buildRoughSvgPath, buildSummaryBracePath, fnv1aSeed } from "./svg-paths.js";
 import type {
   BranchDragOffset,
   LayoutBoundary,
@@ -36,6 +36,8 @@ import type {
   LayoutEdge,
   LayoutNode,
   LayoutSummary,
+  LayoutTableCell,
+  LayoutTableHeader,
   MindmapLayoutResult,
   NodeMeasurement,
   SpatialEdgeItem,
@@ -94,6 +96,7 @@ function topicMeasureHash(topic: MindmapTopic, token: DepthStyleToken, hasTaskSu
     !topic.markers?.length &&
     !topic.stickerId &&
     !topic.labels?.length &&
+    !topic.properties?.length &&
     !topic.callout &&
     !topic.equation &&
     !topic.image
@@ -103,11 +106,14 @@ function topicMeasureHash(topic: MindmapTopic, token: DepthStyleToken, hasTaskSu
   const sub = topic.subtitle ?? "";
   const markers = topic.markers?.length ? topic.markers.join(",") : "";
   const labels = topic.labels?.length ? topic.labels.join("\x1e") : "";
+  const props = topic.properties?.length
+    ? topic.properties.map((p) => `${p.key}:${p.value}:${p.kind ?? ""}`).join("\x1e")
+    : "";
   const callout = topic.callout ? richTextToPlainText(topic.callout.title) : "";
   const img = topic.image
     ? `${topic.image.resourceId}:${topic.image.width}x${topic.image.height}:${topic.image.pos}`
     : "";
-  return `${base}\x1f${sub}\x1f${markers}\x1f${topic.stickerId ?? ""}\x1f${labels}\x1f${callout}\x1f${
+  return `${base}\x1f${sub}\x1f${markers}\x1f${topic.stickerId ?? ""}\x1f${labels}\x1f${props}\x1f${callout}\x1f${
     topic.equation?.latex ?? ""
   }\x1f${img}`;
 }
@@ -154,6 +160,7 @@ function isPlainMeasureTopic(topic: MindmapTopic): boolean {
     topic.markers?.length ||
     topic.stickerId ||
     topic.labels?.length ||
+    topic.properties?.length ||
     topic.callout ||
     topic.equation ||
     topic.image
@@ -368,6 +375,8 @@ export class LayoutEngine {
     // Stage 3: Recursive structure placement
     const nodes = new Map<string, LayoutNode>();
     const edges: LayoutEdge[] = [];
+    const tableHeaders: LayoutTableHeader[] = [];
+    const tableCells: LayoutTableCell[] = [];
     let displacedBounds: LayoutBox | undefined;
 
     // Precompute default node style presets per (depthBucket, branchColorSlot) once per layout pass.
@@ -612,7 +621,7 @@ export class LayoutEngine {
     // the remaining offset, before the structure reads node anchors to draw its connectors.
     const contextAt = (frame: typeof zeroOffset): LayoutBuildContext => {
       const context: LayoutBuildContext = {
-        sheet, theme, skeleton, palette, spacingScale, stats, measurements, nodes, edges, measurer: this.measurer,
+        sheet, theme, skeleton, palette, spacingScale, stats, measurements, nodes, edges, tableHeaders, tableCells, measurer: this.measurer,
         includeVisualBounds(box) {
           displacedBounds = displacedBounds ? unionBox(displacedBounds, box) : box;
         },
@@ -672,11 +681,12 @@ export class LayoutEngine {
         const firstNode = nodes.get(slice[0].id);
         const isLeft = firstNode?.side === "left";
         const braceX = isLeft ? subBox.x - 16 : subBox.x + subBox.width + 16;
-        const rawBracePath = buildCurlyBracePath(
+        const rawBracePath = buildSummaryBracePath(
           braceX,
           subBox.y,
           subBox.y + subBox.height,
           isLeft ? -1 : 1,
+          s.brace,
           14,
         );
         const bracePath = theme.handdrawn
@@ -742,6 +752,45 @@ export class LayoutEngine {
           badgeColor,
         });
         totalBounds = unionBox(totalBounds, padded);
+      }
+    }
+
+    // Stage 4.5: Propagate child topic.edgeLabel onto incoming parent->child LayoutEdge
+    const edgeLabels = new Map<string, string>();
+    const collectEdgeLabels = (topic: MindmapTopic) => {
+      if (topic.edgeLabel) edgeLabels.set(topic.id, topic.edgeLabel);
+      if (!topic.collapsed) {
+        for (let i = 0; i < topic.children.length; i++) collectEdgeLabels(topic.children[i]);
+      }
+    };
+    collectEdgeLabels(activeRoot);
+    if (!opts?.drillRootId) {
+      for (const f of sheet.floatingTopics) collectEdgeLabels(f);
+      for (const s of sheet.summaries) collectEdgeLabels(s.topic);
+    }
+    if (edgeLabels.size > 0) {
+      for (let i = 0; i < edges.length; i++) {
+        const edge = edges[i];
+        if (!edge.id.startsWith("e:") || edge.label) continue;
+        const label = edgeLabels.get(edge.toId);
+        if (!label) continue;
+        edge.label = label;
+        if (!edge.labelPos) {
+          const from = nodes.get(edge.fromId)?.contentBox;
+          const to = nodes.get(edge.toId)?.contentBox;
+          if (from && to) {
+            const fromCx = from.x + from.width / 2;
+            const fromCy = from.y + from.height / 2;
+            const toCx = to.x + to.width / 2;
+            const toCy = to.y + to.height / 2;
+            // Place edge label near the midpoint between the two boxes' facing sides
+            const x0 = toCx >= fromCx ? Math.min(from.x + from.width, to.x) : Math.max(from.x, to.x + to.width);
+            const x1 = toCx >= fromCx ? Math.max(from.x + from.width, to.x) : Math.min(from.x, to.x + to.width);
+            const mx = Math.abs(toCx - fromCx) > Math.abs(toCy - fromCy) ? (x0 + x1) / 2 : (fromCx + toCx) / 2;
+            const my = (fromCy + toCy) / 2;
+            edge.labelPos = { x: Math.round(mx * 10) / 10, y: Math.round(my * 10) / 10 };
+          }
+        }
       }
     }
 
@@ -818,6 +867,8 @@ export class LayoutEngine {
       boundaries,
       summaries,
       relationships,
+      ...(tableHeaders.length > 0 ? { tableHeaders } : {}),
+      ...(tableCells.length > 0 ? { tableCells } : {}),
       spatialIndex,
       edgeSpatialIndex,
     };

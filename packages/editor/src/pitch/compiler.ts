@@ -6,6 +6,7 @@ import {
   type Locale,
   type MindmapDocument,
   type MindmapSheet,
+  type MindmapTaskStatus,
   type MindmapTopic,
   type PitchStorySlideConfig,
 } from "@loomind/core";
@@ -17,7 +18,7 @@ export interface PitchBullet {
   id: string;
   text: string;
   subItems: string[];
-  taskStatus?: "todo" | "done";
+  taskStatus?: MindmapTaskStatus;
 }
 
 export interface PitchSlide {

@@ -1,16 +1,27 @@
 import type { MindmapSummary } from "./drafts/shared.js";
-import { isSharedWorkspace, PERSONAL, SHARED, type WorkspaceSummary } from "./workspace-groups.js";
+import { isSharedWorkspace, PERSONAL, SHARED, spacePath, type WorkspaceSummary } from "./workspace-groups.js";
 
-export type WorkspaceCommandGroup = "ai" | "maps" | "actions";
+export type WorkspaceCommandGroup = "ai" | "maps" | "actions" | "knowledge";
+
+export interface KnowledgeHit {
+  mapId: string;
+  mapTitle: string;
+  sheetId: string;
+  topicId: string;
+  title: string;
+  snippet: string;
+}
 
 export interface WorkspaceCommandItem {
   id: string;
   group: WorkspaceCommandGroup;
-  kind: "ai" | "map" | "new-map" | "theme" | "locale" | "space";
+  kind: "ai" | "map" | "new-map" | "theme" | "locale" | "space" | "knowledge";
   label: string;
   meta?: string;
   accent?: boolean;
   mapId?: string;
+  sheetId?: string;
+  topicId?: string;
   spaceId?: string;
   prompt?: string;
 }
@@ -20,6 +31,7 @@ export interface WorkspaceCommandInput {
   intlLocale: string;
   maps: MindmapSummary[];
   workspaces: WorkspaceSummary[];
+  knowledgeHits?: KnowledgeHit[];
   labels: {
     myMaps: string;
     sharedMaps: string;
@@ -94,7 +106,46 @@ export function buildWorkspaceCommandItems(input: WorkspaceCommandInput): Worksp
     }
   }
 
+  for (const hit of input.knowledgeHits ?? []) {
+    items.push({
+      id: `knowledge:${hit.mapId}:${hit.sheetId}:${hit.topicId}`,
+      group: "knowledge",
+      kind: "knowledge",
+      label: hit.title,
+      meta: hit.mapTitle,
+      mapId: hit.mapId,
+      sheetId: hit.sheetId,
+      topicId: hit.topicId,
+    });
+  }
+
   return items;
+}
+
+export function clampCommandIndex(index: number, count: number): number {
+  if (count <= 0) return -1;
+  if (!Number.isFinite(index) || index < 0) return 0;
+  return Math.min(Math.trunc(index), count - 1);
+}
+
+export function commandOptionDomId(itemId: string): string {
+  return `lm-cmdk-opt-${itemId}`;
+}
+
+export function commandTargetPath(item: Pick<WorkspaceCommandItem, "kind" | "mapId" | "topicId" | "spaceId">): string | null {
+  if (item.kind === "knowledge" && item.mapId && item.topicId) {
+    return `/app/mindmaps/${item.mapId}?topic=${encodeURIComponent(item.topicId)}`;
+  }
+  if (item.kind === "map" && item.mapId) {
+    return `/app/mindmaps/${item.mapId}`;
+  }
+  if (item.kind === "new-map") {
+    return "/app";
+  }
+  if (item.kind === "space" && item.spaceId) {
+    return spacePath(item.spaceId);
+  }
+  return null;
 }
 
 export function stepCommandIndex(
@@ -103,8 +154,9 @@ export function stepCommandIndex(
   count: number,
 ): number | null {
   if (count <= 0) return null;
-  if (key === "ArrowDown") return (current + 1) % count;
-  if (key === "ArrowUp") return (current - 1 + count) % count;
+  const safeCurrent = clampCommandIndex(current, count);
+  if (key === "ArrowDown") return (safeCurrent + 1) % count;
+  if (key === "ArrowUp") return (safeCurrent - 1 + count) % count;
   if (key === "Home") return 0;
   if (key === "End") return count - 1;
   return null;

@@ -29,7 +29,15 @@ export function extractTopicSearchEntries(doc: MindmapDocument, maxEntries = 200
       const title = richTextToPlainText(topic.title).trim().slice(0, 240);
       const parts: string[] = [];
       if (topic.subtitle?.trim()) parts.push(topic.subtitle.trim().slice(0, 240));
+      if (topic.edgeLabel?.trim()) parts.push(topic.edgeLabel.trim().slice(0, 60));
       if (topic.labels?.length) parts.push(topic.labels.join(" "));
+      if (topic.properties?.length) {
+        parts.push(topic.properties.map((p) => `${p.key}: ${p.value}`).join(" "));
+      }
+      if (topic.callout) {
+        const calloutText = richTextToPlainText(topic.callout.title).trim();
+        if (calloutText) parts.push(calloutText.slice(0, 200));
+      }
       if (topic.note?.text.trim()) parts.push(topic.note.text.trim().slice(0, 2000));
       if (topic.provenance?.citations?.length) {
         for (const c of topic.provenance.citations.slice(0, 4)) {

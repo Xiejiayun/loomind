@@ -4,15 +4,23 @@ const APP_SAMPLE_INTERVAL = 10;
 const fixedRoutes = new Set([
   "/api/auth/session", "/api/auth/challenge", "/api/auth/google", "/api/auth/logout",
   "/api/ai/config", "/api/ai/stream",
+  "/api/tokens", "/api/account/entitlements", "/api/knowledge/search",
+  "/api/v1/knowledge/search", "/api/v1/maps",
   "/api/mindmaps", "/api/mindmaps/trash", "/api/workspaces", "/api/workspaces/order", "/api/shares", "/api/shares/members", "/api/shares/direct",
   "/api/invites/preview", "/api/invites/accept", "/api/invites/inbox",
 ]);
 const dynamicRoutes: Array<[RegExp, string]> = [
+  [/^\/api\/tokens\/[^/]+$/, "/api/tokens/:id"],
+  [/^\/api\/v1\/maps\/[^/]+$/, "/api/v1/maps/:id"],
+  [/^\/api\/v1\/maps\/[^/]+\/commands$/, "/api/v1/maps/:id/commands"],
+  [/^\/api\/v1\/maps\/[^/]+\/reviews$/, "/api/v1/maps/:id/reviews"],
+  [/^\/api\/v1\/maps\/[^/]+\/reviews\/[^/]+\/reply$/, "/api/v1/maps/:id/reviews/:threadId/reply"],
   [/^\/api\/mindmaps\/[^/]+$/, "/api/mindmaps/:id"],
-  ...["public-link", "comments", "revisions", "collab", "ai-chat", "restore"].map((part): [RegExp, string] =>
+  ...["public-link", "comments", "revisions", "collab", "ai-chat", "restore", "backlinks"].map((part): [RegExp, string] =>
     [new RegExp(`^/api/mindmaps/[^/]+/${part}$`), `/api/mindmaps/:id/${part}`]),
   [/^\/api\/mindmaps\/[^/]+\/comments\/[^/]+$/, "/api/mindmaps/:id/comments/:id"],
   [/^\/api\/mindmaps\/[^/]+\/revisions\/[^/]+$/, "/api/mindmaps/:id/revisions/:revision"],
+  [/^\/api\/mindmaps\/[^/]+\/revisions\/[^/]+\/milestone$/, "/api/mindmaps/:id/revisions/:revision/milestone"],
   [/^\/api\/public-maps\/[^/]+$/, "/api/public-maps/:id"],
   [/^\/api\/workspaces\/[^/]+$/, "/api/workspaces/:id"],
   [/^\/api\/workspaces\/[^/]+\/leave$/, "/api/workspaces/:id/leave"],

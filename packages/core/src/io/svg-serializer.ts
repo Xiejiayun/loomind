@@ -203,6 +203,36 @@ export function serializeToSvg(doc: MindmapDocument, opts?: {
         `<path d="${e.svgPath}" fill="none" stroke="${hex8ToCss(e.color)}" stroke-width="${strokeWidth(e.strokeWidth)}" stroke-linecap="round" stroke-linejoin="round" />`,
       );
     }
+    if (e.label && e.labelPos && !opts?.thumbnailSize) {
+      const pillW = Math.max(36, e.label.length * 8 + 14);
+      const pillH = 18;
+      const colorCss = hex8ToCss(e.color);
+      lines.push(
+        `<rect x="${e.labelPos.x - pillW / 2}" y="${e.labelPos.y - pillH / 2}" width="${pillW}" height="${pillH}" rx="5" fill="${hex8ToCss(palette.canvasBg)}" stroke="${colorCss}" stroke-width="1" />`,
+      );
+      lines.push(
+        `<text x="${e.labelPos.x}" y="${e.labelPos.y + 3.5}" text-anchor="middle" font-family="sans-serif" font-size="10" font-weight="600" fill="${hex8ToCss(palette.textPrimary)}">${escapeXml(e.label)}</text>`,
+      );
+    }
+  }
+
+  // Tree-table column headers and aligned property cells (when present)
+  if (layout.tableHeaders?.length && !opts?.thumbnailSize) {
+    const hdrTextCss = hex8ToCss(palette.textPrimary);
+    for (const h of layout.tableHeaders) {
+      lines.push(
+        `<text x="${h.box.x + 12}" y="${h.box.y + h.box.height / 2 + 4}" font-family="sans-serif" font-size="11" font-weight="600" fill="${hdrTextCss}">${escapeXml(h.label)}</text>`,
+      );
+    }
+  }
+  if (layout.tableCells?.length && !opts?.thumbnailSize) {
+    const cellTextCss = hex8ToCss(palette.textPrimary);
+    for (const c of layout.tableCells) {
+      if (!c.value) continue;
+      lines.push(
+        `<text x="${c.box.x + 12}" y="${c.box.y + c.box.height / 2 + 4}" font-family="sans-serif" font-size="11" fill="${cellTextCss}" fill-opacity="0.88">${escapeXml(c.value)}</text>`,
+      );
+    }
   }
 
   // Summaries
@@ -227,8 +257,15 @@ export function serializeToSvg(doc: MindmapDocument, opts?: {
     const colorCss = hex8ToCss(r.color);
     const dash = r.dash === "dashed" ? ` stroke-dasharray="6 4"` : r.dash === "dotted" ? ` stroke-dasharray="2 4"` : "";
     const arrowIdx = relColors.indexOf(colorCss);
+    const arrowMode = r.arrow ?? "end";
+    const markerAttrs =
+      arrowMode === "none"
+        ? ""
+        : arrowMode === "both"
+          ? ` marker-start="url(#rel-arrow-${arrowIdx})" marker-end="url(#rel-arrow-${arrowIdx})"`
+          : ` marker-end="url(#rel-arrow-${arrowIdx})"`;
     lines.push(
-      `<path d="${r.svgPath}" fill="none" stroke="${colorCss}" stroke-width="${r.strokeWidth}"${dash} marker-end="url(#rel-arrow-${arrowIdx})" />`,
+      `<path d="${r.svgPath}" fill="none" stroke="${colorCss}" stroke-width="${r.strokeWidth}"${dash}${markerAttrs} />`,
     );
     if (r.labelPos && r.title) {
       const pillW = Math.max(48, r.title.length * 10 + 16);
@@ -252,11 +289,16 @@ export function serializeToSvg(doc: MindmapDocument, opts?: {
 
     if (topic.callout && node.calloutBox) {
       const cb = node.calloutBox;
+      const coStyle = topic.callout.style;
+      const coFill = coStyle?.fillColor ? hex8ToCss(coStyle.fillColor) : "#FEF3C7";
+      const coStroke = coStyle?.strokeColor ? hex8ToCss(coStyle.strokeColor) : "#FCD34D";
+      const coText = coStyle?.textColor ? hex8ToCss(coStyle.textColor) : "#78350F";
+      const coStrokeWidth = coStyle?.strokeWidth ?? 1;
       lines.push(
-        `<rect x="${cb.x}" y="${cb.y}" width="${cb.width}" height="${cb.height}" rx="8" fill="#FEF3C7" stroke="#FCD34D" stroke-width="1" />`,
+        `<rect x="${cb.x}" y="${cb.y}" width="${cb.width}" height="${cb.height}" rx="8" fill="${coFill}" stroke="${coStroke}" stroke-width="${coStrokeWidth}" />`,
       );
       lines.push(
-        `<text x="${cb.x + cb.width / 2}" y="${cb.y + cb.height / 2 + 4}" text-anchor="middle" font-family="sans-serif" font-size="11" fill="#78350F">${escapeXml(richTextToPlainText(topic.callout.title))}</text>`,
+        `<text x="${cb.x + cb.width / 2}" y="${cb.y + cb.height / 2 + 4}" text-anchor="middle" font-family="sans-serif" font-size="11" fill="${coText}">${escapeXml(richTextToPlainText(topic.callout.title))}</text>`,
       );
     }
 
@@ -281,7 +323,19 @@ export function serializeToSvg(doc: MindmapDocument, opts?: {
     const image = (opts?.thumbnailSize || opts?.embedImages) ? thumbnailImage(doc, topic, imageRefs, lines) : undefined;
     const hasTaskIcon = Boolean(node.taskSummary || topic.task);
     const taskIconWidth = hasTaskIcon ? 20 : 0;
-    const sideWidth = (image && image.pos !== "top" ? image.width + 8 : 0) + taskIconWidth;
+    const showBadges = !opts?.thumbnailSize;
+    const markerCount = showBadges && topic.markers?.length ? topic.markers.length : 0;
+    const markersWidth = markerCount > 0 ? markerCount * 16 + 4 : 0;
+    const hasNoteBadge = Boolean(showBadges && topic.note?.text.trim());
+    const hasHrefBadge = Boolean(showBadges && topic.href);
+    const hasProvenanceBadge = Boolean(showBadges && topic.provenance?.citations?.length);
+    const trailingBadgesWidth =
+      (hasNoteBadge ? 16 : 0) + (hasHrefBadge ? 16 : 0) + (hasProvenanceBadge ? 16 : 0);
+    const sideWidth =
+      (image && image.pos !== "top" ? image.width + 8 : 0) +
+      taskIconWidth +
+      markersWidth +
+      trailingBadgesWidth;
     const topHeight = image?.pos === "top" ? image.height + 8 : 0;
     const maxWidth = b.width - 2 * node.paddingX;
     const titleMeasureOpts = {
@@ -293,6 +347,7 @@ export function serializeToSvg(doc: MindmapDocument, opts?: {
     const title = measurer.measureRichText(topic.title, titleMeasureOpts);
     const subtitle = topic.subtitle ? measurer.measurePlainText(topic.subtitle, { fontSize: 11, fontWeight: 400, maxWidth }) : null;
     const hasLabels = Boolean(topic.labels?.length && !opts?.thumbnailSize);
+    const hasProps = Boolean(topic.properties?.length && !opts?.thumbnailSize && !layout.tableCells?.length);
     const hasEquation = Boolean(topic.equation?.latex && !opts?.thumbnailSize);
     const labelRows: Array<Array<{ label: string; width: number }>> = [];
     if (hasLabels && topic.labels) {
@@ -314,6 +369,27 @@ export function serializeToSvg(doc: MindmapDocument, opts?: {
       if (currentRow.length > 0) labelRows.push(currentRow);
     }
     const labelsHeight = labelRows.length > 0 ? labelRows.length * 16 + (labelRows.length - 1) * 4 + 4 : 0;
+    const propRows: Array<Array<{ text: string; width: number }>> = [];
+    if (hasProps && topic.properties) {
+      const maxPropLineW = Math.max(100, b.width - node.paddingX);
+      let currentRow: Array<{ text: string; width: number }> = [];
+      let currentRowW = 0;
+      for (const prop of topic.properties) {
+        const text = prop.value ? `${prop.key}: ${prop.value}` : prop.key;
+        const measured = measurer.measurePlainText(text, { fontSize: 9.5, fontWeight: 500, maxWidth: maxPropLineW });
+        const pw = Math.min(maxPropLineW, Math.max(28, measured.width + 10));
+        if (currentRow.length > 0 && currentRowW + 4 + pw > maxPropLineW) {
+          propRows.push(currentRow);
+          currentRow = [{ text, width: pw }];
+          currentRowW = pw;
+        } else {
+          currentRow.push({ text, width: pw });
+          currentRowW = currentRowW === 0 ? pw : currentRowW + 4 + pw;
+        }
+      }
+      if (currentRow.length > 0) propRows.push(currentRow);
+    }
+    const propsHeight = propRows.length > 0 ? propRows.length * 16 + (propRows.length - 1) * 4 + 4 : 0;
     const equationLines = hasEquation && topic.equation
       ? measurer.measurePlainText(formatLatexForVector(topic.equation.latex), {
           fontSize: 10.5,
@@ -324,13 +400,24 @@ export function serializeToSvg(doc: MindmapDocument, opts?: {
       : [];
     const equationHeight = equationLines.length > 0 ? equationLines.length * 15 + 8 : 0;
     const rowHeight = Math.max(title.height, image && image.pos !== "top" ? image.height : 0, hasTaskIcon ? 16 : 0);
-    const totalInnerHeight = rowHeight + topHeight + (subtitle ? subtitle.height + 4 : 0) + labelsHeight + equationHeight;
+    const totalInnerHeight =
+      rowHeight +
+      topHeight +
+      (subtitle ? subtitle.height + 4 : 0) +
+      labelsHeight +
+      propsHeight +
+      equationHeight;
     const top = b.y + Math.max(node.paddingY / 2, (b.height - totalInnerHeight) / 2);
     const centered = !node.underlineMode && (!node.fillColor.endsWith("00") || (node.flatStyle && node.depth === 0));
     const rowX = b.x + (centered ? (b.width - title.width - sideWidth) / 2 : node.paddingX);
     const rowMidY = top + topHeight + rowHeight / 2;
     if (image) {
-      const imageX = image.pos === "top" ? b.x + (b.width - image.width) / 2 : image.pos === "left" ? rowX : rowX + taskIconWidth + title.width + 8;
+      const imageX =
+        image.pos === "top"
+          ? b.x + (b.width - image.width) / 2
+          : image.pos === "left"
+            ? rowX
+            : rowX + taskIconWidth + markersWidth + title.width + trailingBadgesWidth + 8;
       const imageY = image.pos === "top" ? top : top + (rowHeight - image.height) / 2;
       lines.push(`<use href="#${image.ref}" x="${imageX}" y="${imageY}" width="${image.width}" height="${image.height}" />`);
     }
@@ -347,11 +434,41 @@ export function serializeToSvg(doc: MindmapDocument, opts?: {
       if (topic.task.status === "done") {
         lines.push(`<rect x="${tx}" y="${ty}" width="14" height="14" rx="3" fill="#10B981" stroke="#10B981" stroke-width="1.2" />`);
         lines.push(`<path d="M ${tx + 3.5} ${ty + 7.2} L ${tx + 6} ${ty + 9.8} L ${tx + 10.5} ${ty + 4.4}" fill="none" stroke="#FFFFFF" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />`);
+      } else if (topic.task.status === "in_progress") {
+        lines.push(`<rect x="${tx}" y="${ty}" width="14" height="14" rx="3" fill="#FEF3C7" stroke="#F59E0B" stroke-width="1.2" />`);
+        lines.push(`<circle cx="${tx + 7}" cy="${ty + 7}" r="3" fill="#F59E0B" />`);
+      } else if (topic.task.status === "blocked") {
+        lines.push(`<rect x="${tx}" y="${ty}" width="14" height="14" rx="3" fill="#FEE2E2" stroke="#EF4444" stroke-width="1.2" />`);
+        lines.push(`<path d="M ${tx + 4} ${ty + 4} L ${tx + 10} ${ty + 10} M ${tx + 10} ${ty + 4} L ${tx + 4} ${ty + 10}" fill="none" stroke="#EF4444" stroke-width="1.5" stroke-linecap="round" />`);
       } else {
         lines.push(`<rect x="${tx}" y="${ty}" width="14" height="14" rx="3" fill="none" stroke="${textCss}" stroke-opacity="0.55" stroke-width="1.2" />`);
       }
     }
-    const textStartX = rowX + leftOffset + taskIconWidth;
+
+    // Marker badges (e.g. priority:1, flag:red)
+    if (markerCount > 0 && topic.markers) {
+      let mx = rowX + leftOffset + taskIconWidth;
+      for (const marker of topic.markers) {
+        const [group, val = ""] = marker.split(":");
+        const label = group === "priority" ? `P${val}` : (val || group).slice(0, 2).toUpperCase();
+        const badgeFill =
+          group === "priority" && val === "1"
+            ? "#EF4444"
+            : group === "priority" && val === "2"
+              ? "#F59E0B"
+              : group === "flag" && val === "red"
+                ? "#EF4444"
+                : group === "flag" && val === "green"
+                  ? "#10B981"
+                  : hex8ToCss(node.accentColor);
+        lines.push(
+          `<g data-badge="marker"><circle cx="${mx + 7}" cy="${rowMidY}" r="6.5" fill="${badgeFill}" /><text x="${mx + 7}" y="${rowMidY + 3}" text-anchor="middle" font-family="sans-serif" font-size="8" font-weight="700" fill="#FFFFFF">${escapeXml(label)}</text></g>`,
+        );
+        mx += 16;
+      }
+    }
+
+    const textStartX = rowX + leftOffset + taskIconWidth + markersWidth;
     const textX = textStartX + (centered ? title.width / 2 : 0);
     const titleAttrs = `text-anchor="${centered ? "middle" : "start"}" font-family="${escapeXml(node.fontFamily ?? "sans-serif")}" font-weight="${node.fontWeight}" fill="${textCss}"`;
     const titleY = top + topHeight + (rowHeight - title.height) / 2;
@@ -359,6 +476,30 @@ export function serializeToSvg(doc: MindmapDocument, opts?: {
       lines.push(richTextBlock(topic, measurer, titleMeasureOpts, textX, titleY, titleAttrs));
     } else {
       lines.push(textBlock(title.lines, textX, titleY, node.fontSize, titleAttrs));
+    }
+
+    // Trailing compact metadata badges: note, href, provenance citations
+    if (trailingBadgesWidth > 0) {
+      let bx = textStartX + title.width + 4;
+      const by = rowMidY - 6;
+      if (hasNoteBadge) {
+        lines.push(
+          `<g data-badge="note"><rect x="${bx}" y="${by}" width="12" height="12" rx="2.5" fill="${textCss}" fill-opacity="0.12" stroke="${textCss}" stroke-opacity="0.45" stroke-width="0.9" /><path d="M ${bx + 3} ${by + 4} H ${bx + 9} M ${bx + 3} ${by + 6.5} H ${bx + 9} M ${bx + 3} ${by + 9} H ${bx + 7}" stroke="${textCss}" stroke-opacity="0.8" stroke-width="0.9" stroke-linecap="round" /></g>`,
+        );
+        bx += 16;
+      }
+      if (hasHrefBadge) {
+        lines.push(
+          `<g data-badge="href"><circle cx="${bx + 6}" cy="${by + 6}" r="6" fill="${hex8ToCss(node.accentColor)}" fill-opacity="0.18" /><path d="M ${bx + 3.5} ${by + 8.5} L ${bx + 8.5} ${by + 3.5} M ${bx + 5} ${by + 3.5} H ${bx + 8.5} V ${by + 7}" fill="none" stroke="${hex8ToCss(node.accentColor)}" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" /></g>`,
+        );
+        bx += 16;
+      }
+      if (hasProvenanceBadge && topic.provenance?.citations) {
+        const count = topic.provenance.citations.length;
+        lines.push(
+          `<g data-badge="provenance"><rect x="${bx}" y="${by}" width="13" height="12" rx="6" fill="#0EA5E9" fill-opacity="0.18" stroke="#0EA5E9" stroke-width="0.9" /><text x="${bx + 6.5}" y="${by + 9}" text-anchor="middle" font-family="sans-serif" font-size="8" font-weight="700" fill="#0284C7">${count}</text></g>`,
+        );
+      }
     }
     let cursorY = top + topHeight + rowHeight;
     if (subtitle) {
@@ -397,6 +538,20 @@ export function serializeToSvg(doc: MindmapDocument, opts?: {
           lx += item.width + 4;
         }
         ly += 20;
+      }
+      cursorY = ly - 4;
+    }
+    if (propRows.length > 0) {
+      const baseX = b.x + node.paddingX / 2;
+      let py = cursorY + 4;
+      for (const row of propRows) {
+        let px = baseX;
+        for (const item of row) {
+          lines.push(`<rect x="${px}" y="${py}" width="${item.width}" height="15" rx="4" fill="${textCss}" fill-opacity="0.08" stroke="${textCss}" stroke-opacity="0.18" stroke-width="0.7" />`);
+          lines.push(`<text x="${px + item.width / 2}" y="${py + 11}" text-anchor="middle" font-family="sans-serif" font-size="9" fill="${textCss}" fill-opacity="0.88">${escapeXml(item.text)}</text>`);
+          px += item.width + 4;
+        }
+        py += 18;
       }
     }
   }

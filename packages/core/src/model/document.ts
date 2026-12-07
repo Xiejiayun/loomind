@@ -92,6 +92,43 @@ export interface MindmapCallout {
 
 export type TopicOrigin = "source" | "ai" | "human";
 
+export type MindmapTaskStatus = "todo" | "in_progress" | "done" | "blocked";
+
+export interface MindmapTask {
+  status: MindmapTaskStatus;
+  priority?: 1 | 2 | 3 | 4;
+  owner?: string;
+  startDate?: string;
+  dueDate?: string;
+  progress?: number; // 0..100
+}
+
+export type TopicPropertyKind = "text" | "number" | "score" | "tag" | "date";
+
+export interface TopicProperty {
+  key: string;
+  value: string;
+  kind?: TopicPropertyKind;
+}
+
+export type RelationshipSemanticKind = "depends" | "blocks" | "supports" | "contradicts" | "relates";
+export type RelationshipArrow = "end" | "both" | "none";
+
+export type SheetIntentGranularity = "executive" | "standard" | "deep_actionable";
+export type SheetIntentTone = "analytical" | "actionable" | "pedagogical" | "creative";
+
+export interface SheetIntentProfile {
+  goal: string;
+  scenario?: string;
+  audience?: string;
+  tone?: SheetIntentTone;
+  granularity?: SheetIntentGranularity;
+  constraints?: string[];
+  criteria?: string[];
+  sourceSummary?: string;
+  updatedAt?: string;
+}
+
 export interface TopicCitation {
   id: string;
   sourceName: string;
@@ -129,7 +166,9 @@ export interface MindmapTopic {
   markers?: string[]; // e.g. ["priority:1", "progress:half", "flag:red"]
   stickerId?: string; // e.g. "rocket", "lightbulb"
   labels?: string[]; // max 6, each <= 24 chars
-  task?: { status: "todo" | "done" };
+  task?: MindmapTask;
+  properties?: TopicProperty[]; // max 8 structured key-value items
+  edgeLabel?: string; // optional parent->child conditional/semantic edge label
   callout?: MindmapCallout;
   note?: { format: "markdown"; text: string };
   href?:
@@ -166,6 +205,8 @@ export interface MindmapRelationship {
   fromId: string;
   toId: string;
   title?: string;
+  semanticKind?: RelationshipSemanticKind;
+  arrow?: RelationshipArrow;
   control1Offset?: { dx: number; dy: number };
   control2Offset?: { dx: number; dy: number };
   style?: { strokeColor?: string; strokeWidth?: number; dash?: "dashed" | "solid" | "dotted" };
@@ -202,6 +243,7 @@ export interface MindmapSheet {
   spacing: "compact" | "balanced" | "spacious";
   branchOrder?: "clockwise";
   theme?: Partial<MindmapThemeConfig>;
+  intent?: SheetIntentProfile;
   pitchPlan?: PitchStoryline;
   rootTopic: MindmapTopic;
   floatingTopics: MindmapTopic[];

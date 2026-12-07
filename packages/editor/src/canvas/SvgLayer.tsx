@@ -1,6 +1,36 @@
 import React, { useId, useMemo, useRef } from "react";
-import { hex8ToCss, type CameraState, type LayoutEdge, type MindmapLayoutResult } from "@loomind/core";
+import {
+  hex8ToCss,
+  type CameraState,
+  type LayoutEdge,
+  type MindmapLayoutResult,
+  type RelationshipSemanticKind,
+} from "@loomind/core";
 import { pickReadableTextColor } from "./contrast.js";
+
+const SEMANTIC_KIND_ACCENT: Record<RelationshipSemanticKind, string> = {
+  depends: "#2563EBFF",
+  blocks: "#DC2626FF",
+  supports: "#059669FF",
+  contradicts: "#D97706FF",
+  relates: "#64748BFF",
+};
+
+const SEMANTIC_KIND_LABEL: Record<RelationshipSemanticKind, string> = {
+  depends: "depends",
+  blocks: "blocks",
+  supports: "supports",
+  contradicts: "contradicts",
+  relates: "relates",
+};
+
+function estimatePillWidth(text: string, minWidth: number, charPx: number, padPx: number): number {
+  let units = 0;
+  for (let i = 0; i < text.length; i++) {
+    units += text.charCodeAt(i) > 0xff ? 1.55 : 1;
+  }
+  return Math.max(minWidth, Math.ceil(units * charPx + padPx));
+}
 
 export function selectVisibleEdges(
   layout: MindmapLayoutResult,
@@ -62,6 +92,8 @@ interface SvgLayerProps {
   layout: MindmapLayoutResult;
   camera?: CameraState;
   viewportSize?: { width: number; height: number };
+  isDarkCanvas?: boolean;
+  canvasBgColor?: string;
   selectedRelationshipId: string | null;
   selectedBoundaryId: string | null;
   onSelectRelationship: (id: string) => void;
@@ -78,6 +110,8 @@ export const SvgLayer: React.FC<SvgLayerProps> = React.memo(
     layout,
     camera,
     viewportSize,
+    isDarkCanvas = false,
+    canvasBgColor,
     selectedRelationshipId,
     selectedBoundaryId,
     onSelectRelationship,
@@ -151,6 +185,10 @@ export const SvgLayer: React.FC<SvgLayerProps> = React.memo(
       edgeCullRef.current = null;
       return selectVisibleEdges(layout, camera, viewportSize);
     }, [layout, camera, viewportSize]);
+
+    const edgeLabelBgHex = canvasBgColor ?? (isDarkCanvas ? "#0F172AFF" : "#FFFFFFFF");
+    const edgeLabelBgCss = hex8ToCss(edgeLabelBgHex);
+    const edgeLabelTextCss = pickReadableTextColor(edgeLabelBgHex, { dark: "#0F172A", light: "#F8FAFC" });
 
     const relColors = useMemo(
       () => Array.from(new Set(layout.relationships.map((r) => hex8ToCss(r.color)))),
@@ -257,6 +295,36 @@ export const SvgLayer: React.FC<SvgLayerProps> = React.memo(
               />
             ),
           )}
+          {visibleEdges.map((edge) => {
+            if (!edge.label || !edge.labelPos) return null;
+            const pillW = estimatePillWidth(edge.label, 36, 7.5, 14);
+            const pillH = 18;
+            const colorCss = hex8ToCss(edge.color);
+            return (
+              <g key={`label:${edge.id}`} data-edge-label={edge.id}>
+                <rect
+                  x={edge.labelPos.x - pillW / 2}
+                  y={edge.labelPos.y - pillH / 2}
+                  width={pillW}
+                  height={pillH}
+                  rx={5}
+                  fill={edgeLabelBgCss}
+                  stroke={colorCss}
+                  strokeWidth={1}
+                />
+                <text
+                  x={edge.labelPos.x}
+                  y={edge.labelPos.y + 3.5}
+                  textAnchor="middle"
+                  fontSize={10}
+                  fontWeight={600}
+                  fill={edgeLabelTextCss}
+                >
+                  {edge.label}
+                </text>
+              </g>
+            );
+          })}
         </g>
 
         {/* Summary Braces */}
@@ -274,15 +342,39 @@ export const SvgLayer: React.FC<SvgLayerProps> = React.memo(
         </g>
 
         {/* Relationships */}
-        <g>
+        <g data-layer="relationships">
           {layout.relationships.map((rel) => {
             const isSel = selectedRelationshipId === rel.id;
             const dashArray =
               rel.dash === "dashed" ? "6 4" : rel.dash === "dotted" ? "2 4" : undefined;
+            const colorCss = hex8ToCss(rel.color);
+            const arrowMode = rel.arrow ?? "end";
+            const markerUrl = `url(#${markerIdForColor(colorCss)})`;
+            const markerStart = arrowMode === "both" ? markerUrl : undefined;
+            const markerEnd = arrowMode === "end" || arrowMode === "both" ? markerUrl : undefined;
+            const startAnchor = rel.startPort ?? rel.p0;
+            const endAnchor = rel.endPort ?? rel.p3;
+            const semanticAccent = rel.semanticKind ? SEMANTIC_KIND_ACCENT[rel.semanticKind] : undefined;
+            const badgeText = rel.semanticKind ? SEMANTIC_KIND_LABEL[rel.semanticKind] : undefined;
+            const labelText =
+              rel.title && badgeText
+                ? `${badgeText} · ${rel.title}`
+                : rel.title ?? badgeText;
+            const labelPos = rel.labelPos ?? (badgeText
+              ? {
+                  x: 0.125 * startAnchor.x + 0.375 * rel.c1.x + 0.375 * rel.c2.x + 0.125 * endAnchor.x,
+                  y: 0.125 * startAnchor.y + 0.375 * rel.c1.y + 0.375 * rel.c2.y + 0.125 * endAnchor.y,
+                }
+              : undefined);
+            const pillStroke = semanticAccent ? hex8ToCss(semanticAccent) : colorCss;
+            const pillWidth = labelText ? estimatePillWidth(labelText, 48, 7.2, 18) : 0;
             return (
               <g
                 key={rel.id}
-                style={{ color: hex8ToCss(rel.color) }}
+                data-relationship-id={rel.id}
+                data-relationship-arrow={arrowMode}
+                data-semantic-kind={rel.semanticKind}
+                style={{ color: colorCss }}
                 className="pointer-events-auto cursor-pointer"
                 onClick={(e) => {
                   e.stopPropagation();
@@ -294,39 +386,41 @@ export const SvgLayer: React.FC<SvgLayerProps> = React.memo(
                 <path
                   d={rel.svgPath}
                   fill="none"
-                  stroke={hex8ToCss(rel.color)}
+                  stroke={colorCss}
                   strokeWidth={isSel ? rel.strokeWidth + 1 : rel.strokeWidth}
                   strokeDasharray={dashArray}
-                  markerEnd={`url(#${markerIdForColor(hex8ToCss(rel.color))})`}
+                  markerStart={markerStart}
+                  markerEnd={markerEnd}
                 />
-                {rel.labelPos && rel.title && (
-                  <g>
+                {labelPos && labelText && (
+                  <g data-relationship-label={rel.id}>
                     <rect
-                      x={rel.labelPos.x - Math.max(24, rel.title.length * 6 + 8)}
-                      y={rel.labelPos.y - 11}
-                      width={Math.max(48, rel.title.length * 12 + 16)}
+                      x={labelPos.x - pillWidth / 2}
+                      y={labelPos.y - 11}
+                      width={pillWidth}
                       height={22}
                       rx={6}
                       fill="#FFFFFF"
-                      stroke={hex8ToCss(rel.color)}
-                      strokeWidth={1}
+                      stroke={pillStroke}
+                      strokeWidth={semanticAccent ? 1.25 : 1}
                     />
                     <text
-                      x={rel.labelPos.x}
-                      y={rel.labelPos.y + 4}
+                      x={labelPos.x}
+                      y={labelPos.y + 4}
                       textAnchor="middle"
                       fontSize={11}
+                      fontWeight={semanticAccent ? 600 : 500}
                       fill="#0F172A"
                     >
-                      {rel.title}
+                      {labelText}
                     </text>
                   </g>
                 )}
                 {isSel && onStartDragControl && (
-                  <g>
+                  <g data-relationship-handles={rel.id}>
                     <line
-                      x1={rel.p0.x}
-                      y1={rel.p0.y}
+                      x1={startAnchor.x}
+                      y1={startAnchor.y}
                       x2={rel.c1.x}
                       y2={rel.c1.y}
                       stroke="#3B82F6"
@@ -334,8 +428,8 @@ export const SvgLayer: React.FC<SvgLayerProps> = React.memo(
                       strokeDasharray="3 3"
                     />
                     <line
-                      x1={rel.p3.x}
-                      y1={rel.p3.y}
+                      x1={endAnchor.x}
+                      y1={endAnchor.y}
                       x2={rel.c2.x}
                       y2={rel.c2.y}
                       stroke="#3B82F6"

@@ -2,7 +2,7 @@ import { createStore, type StoreApi } from "zustand/vanilla";
 import type { MindmapDocument, MindmapSheet, TopicShape, TopicStyleOverride } from "../model/document.js";
 import type { MindmapCommand } from "./commands.js";
 import type { CommandRejection } from "./reducer.js";
-import { LocalImmerSyncAdapter, type SyncAdapter } from "./sync-adapter.js";
+import { LocalImmerSyncAdapter, type ApplyCommandOptions, type SyncAdapter } from "./sync-adapter.js";
 
 export interface CameraState {
   x: number;
@@ -35,7 +35,10 @@ export interface MindmapStoreState {
   lastRejection: (CommandRejection & { id: number }) | null;
   adapter: SyncAdapter;
 
-  dispatch: (cmd: MindmapCommand, options?: { coalesceKey?: string }) => CommandRejection | void;
+  dispatch: (cmd: MindmapCommand, options?: ApplyCommandOptions) => CommandRejection | void;
+  beginTransaction: (label?: string) => void;
+  endTransaction: () => void;
+  runTransaction: <T>(fn: () => T, label?: string) => T;
   reportRejection: (rejection: CommandRejection) => void;
   clearRejection: () => void;
   replaceDocument: (doc: MindmapDocument) => void;
@@ -93,6 +96,17 @@ export function createMindmapStore(
         set({ lastRejection: { ...rejected, id: Date.now() } });
       }
       return rejected;
+    },
+    beginTransaction: (label) => adapter.beginTransaction?.(label),
+    endTransaction: () => adapter.endTransaction?.(),
+    runTransaction: (fn, label) => {
+      if (adapter.runTransaction) return adapter.runTransaction(fn, label);
+      adapter.beginTransaction?.(label);
+      try {
+        return fn();
+      } finally {
+        adapter.endTransaction?.();
+      }
     },
     reportRejection: (rejection) => set({ lastRejection: { ...rejection, id: Date.now() } }),
     clearRejection: () => set({ lastRejection: null }),

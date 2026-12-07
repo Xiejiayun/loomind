@@ -88,6 +88,33 @@ export function measureTopicBox(
     bodyHeight += labelRows * 20 + (labelRows - 1) * 4 + 4;
   }
 
+  // Structured properties chips (key: value)
+  if (topic.properties && topic.properties.length > 0) {
+    const maxPropLineW = Math.max(140, maxTextWidth + 40);
+    let propRows = 1;
+    let curRowW = 0;
+    let maxRowW = 0;
+    for (const prop of topic.properties) {
+      const text = prop.value ? `${prop.key}: ${prop.value}` : prop.key;
+      const measured = measurer.measurePlainText(text, {
+        fontSize: 10,
+        fontWeight: 500,
+        maxWidth: maxPropLineW,
+      });
+      const chipW = Math.min(maxPropLineW, measured.width + 12);
+      if (curRowW > 0 && curRowW + 4 + chipW > maxPropLineW) {
+        maxRowW = Math.max(maxRowW, curRowW);
+        propRows += 1;
+        curRowW = chipW;
+      } else {
+        curRowW = curRowW === 0 ? chipW : curRowW + 4 + chipW;
+      }
+    }
+    maxRowW = Math.max(maxRowW, curRowW);
+    bodyWidth = Math.max(bodyWidth, maxRowW);
+    bodyHeight += propRows * 18 + (propRows - 1) * 4 + 4;
+  }
+
   // Subtitle
   if (topic.subtitle) {
     const sub = measurer.measurePlainText(topic.subtitle, {

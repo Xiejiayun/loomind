@@ -9,10 +9,11 @@ import {
   type MindmapSummary,
   type MindmapThemeConfig,
   type MindmapTopic,
+  type SheetIntentProfile,
 } from "../model/document.js";
 import type { MindmapCommand } from "./commands.js";
 import { applyMindmapCommand, findTopicLocation, type CommandRejection } from "./reducer.js";
-import type { PeerPresence, SyncAdapter } from "./sync-adapter.js";
+import type { ApplyCommandOptions, PeerPresence, SyncAdapter } from "./sync-adapter.js";
 
 export type { PeerPresence };
 
@@ -29,6 +30,7 @@ interface SheetMeta {
   spacing: MindmapSheet["spacing"];
   branchOrder?: MindmapSheet["branchOrder"];
   theme?: Partial<MindmapThemeConfig>;
+  intent?: SheetIntentProfile;
   rootTopicId: string;
   floatingTopics: MindmapTopic[];
   boundaries: MindmapBoundary[];
@@ -71,6 +73,7 @@ function sheetMetadataChanged(prev: MindmapDocument, next: MindmapDocument): boo
       a.spacing !== b.spacing ||
       a.branchOrder !== b.branchOrder ||
       a.theme !== b.theme ||
+      a.intent !== b.intent ||
       a.pitchPlan !== b.pitchPlan ||
       a.rootTopic.id !== b.rootTopic.id ||
       a.floatingTopics !== b.floatingTopics ||
@@ -96,6 +99,8 @@ export class LoroSyncAdapter implements SyncAdapter {
   private presenceListeners = new Set<(peers: PeerPresence[]) => void>();
   private lastCoalesceKey?: string;
   private lastCoalesceAt = 0;
+  private txDepth = 0;
+  private txHasCommitted = false;
 
   constructor(initialDoc?: MindmapDocument, peerId?: number | bigint) {
     this.loro = new LoroDoc();
@@ -178,6 +183,36 @@ export class LoroSyncAdapter implements SyncAdapter {
   private resetCoalesce(): void {
     this.lastCoalesceKey = undefined;
     this.lastCoalesceAt = 0;
+    this.txDepth = 0;
+    this.txHasCommitted = false;
+  }
+
+  beginTransaction(_label?: string): void {
+    if (this.txDepth === 0) {
+      this.lastCoalesceKey = undefined;
+      this.lastCoalesceAt = 0;
+      this.txHasCommitted = false;
+    }
+    this.txDepth += 1;
+  }
+
+  endTransaction(): void {
+    if (this.txDepth === 0) return;
+    this.txDepth -= 1;
+    if (this.txDepth === 0) {
+      this.txHasCommitted = false;
+      this.lastCoalesceKey = undefined;
+      this.lastCoalesceAt = 0;
+    }
+  }
+
+  runTransaction<T>(fn: () => T, label?: string): T {
+    this.beginTransaction(label);
+    try {
+      return fn();
+    } finally {
+      this.endTransaction();
+    }
   }
 
   private isLegacySheets(): boolean {
@@ -204,7 +239,7 @@ export class LoroSyncAdapter implements SyncAdapter {
     }
   }
 
-  applyCommand(cmd: MindmapCommand, options?: { coalesceKey?: string }): CommandRejection | undefined {
+  applyCommand(cmd: MindmapCommand, options?: ApplyCommandOptions): CommandRejection | undefined {
     const prevDoc = this.cachedDoc;
     const { nextDoc, patches, dirtyTopicIds, rejected } = applyMindmapCommand(prevDoc, cmd);
     if (rejected) return rejected;
@@ -216,18 +251,30 @@ export class LoroSyncAdapter implements SyncAdapter {
 
     const now = Date.now();
     const coalesceKey = options?.coalesceKey;
+    const windowMs =
+      options?.coalesceWindowMs === null
+        ? Number.POSITIVE_INFINITY
+        : options?.coalesceWindowMs ?? COALESCE_WINDOW_MS;
     const shouldMerge =
-      Boolean(coalesceKey) &&
-      this.lastCoalesceKey === coalesceKey &&
-      now - this.lastCoalesceAt < COALESCE_WINDOW_MS;
+      this.txDepth > 0
+        ? this.txHasCommitted
+        : Boolean(coalesceKey) &&
+          this.lastCoalesceKey === coalesceKey &&
+          now - this.lastCoalesceAt < windowMs;
     this.undoManager.setMergeInterval(shouldMerge ? LORO_COALESCE_MERGE_MS : 0);
     try {
       this.loro.commit();
     } finally {
       this.undoManager.setMergeInterval(0);
     }
-    this.lastCoalesceKey = coalesceKey;
-    this.lastCoalesceAt = coalesceKey ? now : 0;
+    if (this.txDepth > 0) {
+      this.txHasCommitted = true;
+      this.lastCoalesceKey = undefined;
+      this.lastCoalesceAt = 0;
+    } else {
+      this.lastCoalesceKey = coalesceKey;
+      this.lastCoalesceAt = coalesceKey ? now : 0;
+    }
 
     this.cachedDoc = nextDoc;
     this.notify(dirtyTopicIds);
@@ -332,6 +379,7 @@ export class LoroSyncAdapter implements SyncAdapter {
           spacing: s.spacing,
           branchOrder: s.branchOrder,
           theme: s.theme,
+          intent: s.intent,
           rootTopicId: s.rootTopic.id,
           floatingTopics: s.floatingTopics,
           boundaries: s.boundaries,
@@ -488,6 +536,7 @@ export class LoroSyncAdapter implements SyncAdapter {
       if (!prev || prev.rootTopic.id !== s.rootTopic.id) setStr(`${prefix}:rootTopicId`, s.rootTopic.id);
       if (!prev || prev.branchOrder !== s.branchOrder) setOptJson(`${prefix}:branchOrder`, s.branchOrder);
       if (!prev || prev.theme !== s.theme) setOptJson(`${prefix}:theme`, s.theme);
+      if (!prev || prev.intent !== s.intent) setOptJson(`${prefix}:intent`, s.intent);
       if (!prev || prev.pitchPlan !== s.pitchPlan) setOptJson(`${prefix}:pitchPlan`, s.pitchPlan);
       syncCollection(prefix, "float", s.floatingTopics, prev?.floatingTopics);
       syncCollection(prefix, "boundary", s.boundaries, prev?.boundaries);
@@ -668,6 +717,19 @@ export class LoroSyncAdapter implements SyncAdapter {
    * so concurrent edits & reparents merge conflict-free via Loro's Movable Tree CRDT.
    */
   private syncCommandToLoro(cmd: MindmapCommand, prevDoc: MindmapDocument, nextDoc: MindmapDocument): void {
+    if (cmd.type === "batch") {
+      let cur = prevDoc;
+      for (let i = 0; i < cmd.commands.length; i++) {
+        const sub = cmd.commands[i];
+        const res = applyMindmapCommand(cur, sub);
+        if (res.rejected || res.patches.length === 0) continue;
+        const fast = this.trySyncSingleTreeTopicPatches(sub, res.patches);
+        if (!fast) this.syncCommandToLoro(sub, cur, res.nextDoc);
+        cur = res.nextDoc;
+      }
+      return;
+    }
+
     this.writeMetaToLoro(nextDoc, prevDoc);
 
     if (cmd.type === "doc/replaceSheetRoot") {
@@ -873,13 +935,14 @@ export class LoroSyncAdapter implements SyncAdapter {
           fallbackRootTopic(rootTopicId || `${id}-root`);
       const rawBranchOrder = sheetMeta.get(`${prefix}:branchOrder`);
       const rawTheme = sheetMeta.get(`${prefix}:theme`);
+      const rawIntent = sheetMeta.get(`${prefix}:intent`);
       const rawPitchPlan = sheetMeta.get(`${prefix}:pitchPlan`);
       const sheet: MindmapSheet = {
         id,
         title: String(sheetMeta.get(`${prefix}:title`) ?? ""),
         structure: String(sheetMeta.get(`${prefix}:structure`) ?? "mindmap") as MindmapSheet["structure"],
-        direction: String(sheetMeta.get(`${prefix}:direction`) ?? "both") as MindmapSheet["direction"],
-        spacing: String(sheetMeta.get(`${prefix}:spacing`) ?? "normal") as MindmapSheet["spacing"],
+        direction: String(sheetMeta.get(`${prefix}:direction`) ?? "bilateral") as MindmapSheet["direction"],
+        spacing: String(sheetMeta.get(`${prefix}:spacing`) ?? "balanced") as MindmapSheet["spacing"],
         rootTopic,
         floatingTopics: readCollection<MindmapTopic>(prefix, "float"),
         boundaries: readCollection<MindmapBoundary>(prefix, "boundary"),
@@ -891,6 +954,9 @@ export class LoroSyncAdapter implements SyncAdapter {
       }
       if (typeof rawTheme === "string") {
         sheet.theme = JSON.parse(rawTheme) as Partial<MindmapThemeConfig>;
+      }
+      if (typeof rawIntent === "string") {
+        sheet.intent = JSON.parse(rawIntent) as SheetIntentProfile;
       }
       if (typeof rawPitchPlan === "string") {
         sheet.pitchPlan = JSON.parse(rawPitchPlan) as MindmapSheet["pitchPlan"];
@@ -968,6 +1034,7 @@ export class LoroSyncAdapter implements SyncAdapter {
           spacing: sm.spacing,
           branchOrder: sm.branchOrder,
           theme: sm.theme,
+          ...(sm.intent ? { intent: sm.intent } : {}),
           rootTopic,
           floatingTopics: sm.floatingTopics,
           boundaries: sm.boundaries,
