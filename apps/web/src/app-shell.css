@@ -84,6 +84,18 @@
   background: var(--lm-status-danger-soft);
   transform: translateY(-1px);
 }
+.lm-danger-button.is-solid {
+  border-color: transparent;
+  background: #dc2626;
+  color: #ffffff;
+  box-shadow: 0 1px 0 rgba(255, 255, 255, .18) inset, 0 8px 20px rgba(220, 38, 38, .26);
+}
+.lm-danger-button.is-solid:hover:not(:disabled) {
+  border-color: transparent;
+  background: #b91c1c;
+  color: #ffffff;
+  box-shadow: 0 1px 0 rgba(255, 255, 255, .22) inset, 0 10px 24px rgba(220, 38, 38, .34);
+}
 .lm-icon-button {
   display: inline-grid; place-items: center; width: 32px; height: 32px; flex: none;
   border: 1px solid var(--lm-border-subtle); border-radius: var(--lm-radius-pill);
@@ -1639,6 +1651,7 @@
 .lm-space-group.is-dragging > .lm-space-row .lm-space-item { cursor: grabbing; }
 .lm-space-group.is-drop-target > .lm-space-row { box-shadow: inset 0 0 0 1px var(--lm-accent-border); }
 .lm-space-row {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 1px;
@@ -1728,27 +1741,47 @@
   border-radius: 50%;
   background: var(--lm-status-ok);
 }
+.lm-space-row-actions {
+  position: absolute;
+  top: 50%;
+  right: 2px;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  padding-left: 10px;
+  border-radius: var(--lm-radius-sm);
+  background: linear-gradient(90deg, transparent, var(--lm-bg-elevated) 10px);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity .12s var(--lm-ease);
+}
+.lm-space-row:hover .lm-space-row-actions,
+.lm-space-row:focus-within .lm-space-row-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+.lm-space-action-btn,
 .lm-space-share-btn {
   display: inline-grid;
   place-items: center;
-  width: 24px;
-  height: 24px;
+  width: 22px;
+  height: 22px;
   flex: none;
-  margin-right: 2px;
   border: 0;
   border-radius: var(--lm-radius-sm);
   background: transparent;
   color: var(--lm-text-muted);
-  opacity: 0;
-  transition: opacity .12s var(--lm-ease), background .12s var(--lm-ease), color .12s var(--lm-ease);
+  transition: background .12s var(--lm-ease), color .12s var(--lm-ease);
 }
-.lm-space-row:hover .lm-space-share-btn,
-.lm-space-row:focus-within .lm-space-share-btn {
-  opacity: 1;
-}
+.lm-space-action-btn:hover,
 .lm-space-share-btn:hover {
   background: var(--lm-bg-surface);
   color: var(--lm-text-primary);
+}
+.lm-space-action-btn.is-danger:hover {
+  background: var(--lm-status-danger-soft);
+  color: var(--lm-status-danger);
 }
 .lm-space-maps {
   display: flex;
@@ -1758,27 +1791,41 @@
   padding-left: 8px;
   border-left: 1px solid var(--lm-border-subtle);
 }
+.lm-space-map-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  border: 1px solid transparent;
+  border-radius: var(--lm-radius-sm);
+  transition: background .12s var(--lm-ease), border-color .12s var(--lm-ease);
+}
+.lm-space-map-row:hover {
+  background: var(--lm-bg-elevated);
+}
+.lm-space-map-row.is-active {
+  border-color: var(--lm-border-subtle);
+  background: var(--lm-bg-surface);
+}
 .lm-space-map-item {
   display: flex;
+  flex: 1;
   align-items: center;
   gap: 7px;
   min-width: 0;
   height: 27px;
   padding: 0 8px;
-  border: 1px solid transparent;
   border-radius: var(--lm-radius-sm);
   color: var(--lm-text-secondary);
   font-size: 12px;
   font-weight: 450;
-  transition: background .12s var(--lm-ease), color .12s var(--lm-ease), border-color .12s var(--lm-ease);
+  transition: color .12s var(--lm-ease);
 }
+.lm-space-map-row:hover .lm-space-map-item,
 .lm-space-map-item:hover {
-  background: var(--lm-bg-elevated);
   color: var(--lm-text-primary);
 }
 .lm-space-map-item.is-active {
-  border-color: var(--lm-border-subtle);
-  background: var(--lm-bg-surface);
   color: var(--lm-text-primary);
   font-weight: 500;
 }
@@ -1786,6 +1833,7 @@
   flex: none;
   opacity: .55;
 }
+.lm-space-map-row:hover .lm-space-map-icon,
 .lm-space-map-item:hover .lm-space-map-icon,
 .lm-space-map-item.is-active .lm-space-map-icon {
   opacity: .9;
@@ -1796,6 +1844,47 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.lm-space-map-delete-btn {
+  position: absolute;
+  top: 50%;
+  right: 2px;
+  transform: translateY(-50%);
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  flex: none;
+  border: 0;
+  border-radius: var(--lm-radius-sm);
+  background: var(--lm-bg-elevated);
+  color: var(--lm-text-muted);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity .12s var(--lm-ease), background .12s var(--lm-ease), color .12s var(--lm-ease);
+}
+.lm-space-map-row.is-active .lm-space-map-delete-btn {
+  background: var(--lm-bg-surface);
+}
+.lm-space-map-row:hover .lm-space-map-delete-btn,
+.lm-space-map-row:focus-within .lm-space-map-delete-btn {
+  opacity: 1;
+  pointer-events: auto;
+}
+.lm-space-map-delete-btn:hover {
+  background: var(--lm-status-danger-soft);
+  color: var(--lm-status-danger);
+}
+@media (hover: none) {
+  .lm-space-row-actions,
+  .lm-space-map-delete-btn {
+    position: static;
+    transform: none;
+    padding-left: 0;
+    background: transparent;
+    opacity: 1;
+    pointer-events: auto;
+  }
 }
 .lm-space-map-more {
   display: flex;
@@ -2491,6 +2580,9 @@
 .lm-library-actions > button:hover, .lm-move-select:hover {
   background: var(--lm-bg-hover); color: var(--lm-text-primary);
 }
+.lm-library-actions > button.is-danger:hover {
+  background: var(--lm-status-danger-soft); color: var(--lm-status-danger);
+}
 .lm-move-select { position: relative; overflow: hidden; }
 .lm-move-select select {
   position: absolute;
@@ -2543,6 +2635,12 @@
 }
 .lm-trash-header-copy {
   min-width: 0;
+}
+.lm-trash-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
 }
 .lm-trash-header-copy .lm-eyebrow {
   display: block;
@@ -2759,6 +2857,28 @@
   background: var(--lm-bg-canvas); color: var(--lm-text-primary); font-size: 12.5px;
 }
 .lm-modal-inner > input:focus { border-color: var(--lm-accent-border); outline: none; }
+.lm-modal-inner > label.lm-confirm-checkbox {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  margin: 0 0 14px;
+  padding: 10px 12px;
+  border: 1px solid var(--lm-border-subtle);
+  border-radius: var(--lm-radius-md);
+  background: var(--lm-bg-canvas);
+  color: var(--lm-text-primary);
+  font-size: 12.5px;
+  line-height: 1.5;
+  cursor: pointer;
+}
+.lm-modal-inner > label.lm-confirm-checkbox input {
+  width: 15px;
+  height: 15px;
+  flex: none;
+  margin: 2px 0 0;
+  accent-color: var(--lm-status-danger);
+  cursor: pointer;
+}
 .lm-modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
 .lm-share-roles { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .lm-share-roles button {
@@ -2844,6 +2964,9 @@
 }
 .lm-editor-navigation button.lm-editor-nav-btn:hover {
   background: var(--lm-bg-hover); color: var(--lm-text-primary);
+}
+.lm-editor-navigation button.lm-editor-nav-btn-danger:hover {
+  background: var(--lm-status-danger-soft); color: var(--lm-status-danger);
 }
 .lm-editor-map-title {
   display: inline-block; max-width: clamp(112px, 16vw, 220px); overflow: hidden;
@@ -3022,7 +3145,17 @@
   .lm-sidebar-bottom-actions .lm-icon-button-sm { min-width: 36px; min-height: 40px; }
   .lm-sidebar-section-action { width: 44px; height: 44px; }
   .lm-space-map-item, .lm-space-map-more { min-height: 40px; }
-  .lm-space-share-btn { opacity: 1; width: 36px; height: 44px; }
+  .lm-space-row-actions,
+  .lm-space-map-delete-btn {
+    position: static;
+    transform: none;
+    padding-left: 0;
+    background: transparent;
+    opacity: 1;
+    pointer-events: auto;
+  }
+  .lm-space-action-btn, .lm-space-share-btn { width: 32px; height: 44px; }
+  .lm-space-map-delete-btn { width: 32px; height: 40px; }
   .lm-sidebar-scrim { position: fixed; inset: 0; z-index: 29; display: block; width: 100%; border: 0; background: rgba(0, 0, 0, .5); }
   .lm-sidebar-collapse-btn, .lm-desktop-expand { display: none; }
   .lm-mobile-menu, .lm-mobile-close { display: inline-grid; place-items: center; width: 44px; height: 44px; color: var(--lm-text-secondary); }

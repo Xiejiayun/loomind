@@ -1943,6 +1943,93 @@ describe("Phase 1 Worker API: soft-delete Trash, Named Milestones & Red Team AI"
     expect(restoredRead.revision).toBe(1);
   });
 
+  it("blocks share links and direct invites for trashed mindmaps and empties only the owner's trash", async () => {
+    const owner = "trash-purge-owner";
+    const other = "trash-purge-other";
+    const [ownerCookie, otherCookie] = await Promise.all([login(owner), login(other)]);
+    const mapA = crypto.randomUUID(), mapB = crypto.randomUUID(), keepMap = crypto.randomUUID(), otherMap = crypto.randomUUID();
+    const doc = getTemplate("blank-organic").create();
+    doc.sheets[0].rootTopic.title = createRichText("Purge Target");
+
+    for (const [id, who, cookie] of [
+      [mapA, owner, ownerCookie],
+      [mapB, owner, ownerCookie],
+      [keepMap, owner, ownerCookie],
+      [otherMap, other, otherCookie],
+    ] as const) {
+      expect((await request(`mindmaps/${id}`, "PUT", cookie, doc, { [OWNER_HEADER]: who, "If-Match": '"0"' })).status).toBe(200);
+    }
+
+    // Create a share link and direct invite on mapA before soft-deleting it.
+    const shareRes = await request("shares", "POST", ownerCookie, { type: "mindmap", resourceId: mapA, role: "viewer" });
+    expect(shareRes.status).toBe(201);
+    const { token: shareToken } = await shareRes.json() as { token: string };
+    const directRes = await request("shares/direct", "POST", ownerCookie, {
+      type: "mindmap",
+      resourceId: mapA,
+      email: `${other}@example.com`,
+      role: "editor",
+    });
+    expect(directRes.status).toBe(201);
+    const { id: directId } = await directRes.json() as { id: string };
+
+    // Soft-delete mapA, mapB (owner) and otherMap (other).
+    expect((await request(`mindmaps/${mapA}?trash=true`, "DELETE", ownerCookie, undefined, { [OWNER_HEADER]: owner })).status).toBe(200);
+    expect((await request(`mindmaps/${mapB}?trash=true`, "DELETE", ownerCookie, undefined, { [OWNER_HEADER]: owner })).status).toBe(200);
+    expect((await request(`mindmaps/${otherMap}?trash=true`, "DELETE", otherCookie, undefined, { [OWNER_HEADER]: other })).status).toBe(200);
+
+    // Invites and new shares for trashed mapA must be unavailable.
+    expect((await request("invites/preview", "GET", "", undefined, { Authorization: `Bearer ${shareToken}` })).status).toBe(404);
+    expect((await request("invites/accept", "POST", otherCookie, undefined, { Authorization: `Bearer ${shareToken}` })).status).toBe(404);
+    expect((await (await request("invites/inbox", "GET", otherCookie)).json())).toEqual([]);
+    expect((await request(`invites/inbox/${directId}/accept`, "POST", otherCookie, {})).status).toBe(404);
+    expect((await request("shares", "POST", ownerCookie, { type: "mindmap", resourceId: mapA, role: "viewer" })).status).toBe(404);
+
+    // Empty Trash purges only owner's trashed maps while keeping owner's active map and other's trashed map.
+    expect((await request("mindmaps/trash", "DELETE", ownerCookie, undefined, { [OWNER_HEADER]: owner, Origin: "https://other.test" })).status).toBe(403);
+    const emptyRes = await request("mindmaps/trash", "DELETE", ownerCookie, undefined, { [OWNER_HEADER]: owner });
+    expect(emptyRes.status).toBe(200);
+    expect(await emptyRes.json()).toEqual({ deleted: 2 });
+
+    expect(await (await request("mindmaps/trash", "GET", ownerCookie, undefined, { [OWNER_HEADER]: owner })).json()).toEqual([]);
+    const ownerActive = await (await request("mindmaps", "GET", ownerCookie, undefined, { [OWNER_HEADER]: owner })).json() as Array<{ id: string }>;
+    expect(ownerActive.map((m) => m.id)).toEqual([keepMap]);
+    const otherTrash = await (await request("mindmaps/trash", "GET", otherCookie, undefined, { [OWNER_HEADER]: other })).json() as Array<{ id: string }>;
+    expect(otherTrash.map((m) => m.id)).toEqual([otherMap]);
+  });
+
+  it("optionally moves only the workspace owner's maps to Trash when deleting a workspace while preserving other members' maps", async () => {
+    const owner = "ws-trash-owner";
+    const editor = "ws-trash-editor";
+    const [ownerCookie, editorCookie] = await Promise.all([login(owner), login(editor)]);
+
+    const spaceRes = await request("workspaces", "POST", ownerCookie, { name: "Archive Team" });
+    expect(spaceRes.status).toBe(201);
+    const { id: spaceId } = await spaceRes.json() as { id: string };
+
+    const shareRes = await request("shares", "POST", ownerCookie, { type: "workspace", resourceId: spaceId, role: "editor" });
+    const { token } = await shareRes.json() as { token: string };
+    expect((await request("invites/accept", "POST", editorCookie, undefined, { Authorization: `Bearer ${token}` })).status).toBe(200);
+
+    const ownerMap = crypto.randomUUID(), editorMap = crypto.randomUUID();
+    const doc = getTemplate("blank-organic").create();
+    expect((await request(`mindmaps/${ownerMap}`, "PUT", ownerCookie, doc, { [OWNER_HEADER]: owner, "If-Match": '"0"', "X-Loomind-Workspace": spaceId })).status).toBe(200);
+    expect((await request(`mindmaps/${editorMap}`, "PUT", editorCookie, doc, { [OWNER_HEADER]: editor, "If-Match": '"0"', "X-Loomind-Workspace": spaceId })).status).toBe(200);
+
+    const delRes = await request(`workspaces/${spaceId}?trashOwnedMaps=true`, "DELETE", ownerCookie);
+    expect(delRes.status).toBe(200);
+    expect(await delRes.json()).toEqual({ deleted: true, trashedOwnedMaps: 1 });
+
+    // Owner's map is now in owner's Trash with workspace_id cleared, and can be restored cleanly to Personal.
+    const ownerTrash = await (await request("mindmaps/trash", "GET", ownerCookie, undefined, { [OWNER_HEADER]: owner })).json() as Array<{ id: string; workspaceId: string | null }>;
+    expect(ownerTrash.find((m) => m.id === ownerMap)).toMatchObject({ id: ownerMap, workspaceId: null });
+    expect((await request(`mindmaps/${ownerMap}/restore`, "POST", ownerCookie, { asCopy: false }, { [OWNER_HEADER]: owner })).status).toBe(200);
+
+    // Editor's map is untouched and safely detached to editor's Personal space.
+    const editorMaps = await (await request("mindmaps", "GET", editorCookie, undefined, { [OWNER_HEADER]: editor })).json() as Array<{ id: string; workspaceId: string | null }>;
+    expect(editorMaps.find((m) => m.id === editorMap)).toMatchObject({ id: editorMap, workspaceId: null });
+  });
+
   it("preserves Named Milestones even after more than 20 automatic revisions", async () => {
     const owner = "milestone-owner";
     const cookie = await login(owner);

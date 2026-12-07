@@ -38,8 +38,9 @@ import {
   type WorkspaceSummary,
 } from "./api.js";
 import { clearLocalAiChatCache, seedLocalAiChatCache } from "./drafts/ai-chat.js";
-import { deleteCloud, listCloud, listTrash, restoreCloud, type TrashedMapSummary } from "./drafts/cloud.js";
+import { deleteCloud, emptyTrash, listCloud, listTrash, restoreCloud, type TrashedMapSummary } from "./drafts/cloud.js";
 import { mapTitle, MAP_ID, type MindmapSummary } from "./drafts/shared.js";
+import { ConfirmDialog } from "./ConfirmDialog.js";
 import { getWebMessages, useI18n } from "./i18n.js";
 import { formatRelativeTime, WorkspaceMapsView } from "./WorkspaceMapsView.js";
 import { WorkspaceCommandK } from "./WorkspaceCommandK.js";
@@ -49,7 +50,7 @@ import { RecentMapThumbnail } from "./RecentMapThumbnail.js";
 import { AppLink, navigate } from "./navigation.js";
 import { aiSeedTitle, documentFromOutline, documentFromTopic, outlineNodeCount, parseOutline } from "./outline.js";
 import { OutlineTree } from "./OutlineTree.js";
-import { createLocalMap, deleteLocal, listLocalMaps, loadLocal, saveLocal } from "./persistence.js";
+import { createLocalMap, deleteLocal, detachLocalWorkspace, listLocalMaps, loadLocal, saveLocal } from "./persistence.js";
 import { ShareDialog, type ShareTarget } from "./ShareDialog.js";
 import { McpConnectDialog } from "./McpConnectDialog.js";
 import { PlanUsageDialog } from "./PlanUsageDialog.js";
@@ -119,6 +120,12 @@ export function WorkspaceApp({ route, session, changeSession, theme, toggleTheme
   const [autoOpenAiMapId, setAutoOpenAiMapId] = useState<string | null>(null);
   const [collapseAiNonce, setCollapseAiNonce] = useState(0);
   const [shareTarget, setShareTarget] = useState<ShareTarget | null>(null);
+  const [confirmAction, setConfirmAction] = useState<
+    | { kind: "delete-map"; map: MindmapSummary }
+    | { kind: "delete-space"; space: WorkspaceSummary; ownedMapCount: number; trashOwnedMaps: boolean }
+    | { kind: "leave-space"; space: WorkspaceSummary }
+    | null
+  >(null);
   const [mcpDialogOpen, setMcpDialogOpen] = useState(false);
   const [planDialogOpen, setPlanDialogOpen] = useState(false);
   const [workspaceDialogOpen, setWorkspaceDialogOpen] = useState(false);
@@ -126,6 +133,7 @@ export function WorkspaceApp({ route, session, changeSession, theme, toggleTheme
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const drawerClose = useRef<HTMLButtonElement>(null);
+  const editorCleanupRef = useRef<(() => void) | null>(null);
 
   const editorMatch = /^\/app\/mindmaps\/([^/]+)$/.exec(route.pathname);
   const mapId = editorMatch?.[1] ?? null;
@@ -331,22 +339,47 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
     setMaps((current) => current.map((item) => item.id === map.id ? { ...item, workspaceId: nextSpaceId } : item));
   }
 
-  async function deleteSpace(space: WorkspaceSummary) {
-    await deleteWorkspace(space.id);
+  async function deleteSpace(space: WorkspaceSummary, trashOwnedMaps = false) {
+    await deleteWorkspace(space.id, { trashOwnedMaps });
+    const ownedInSpace = maps.filter((item) => item.workspaceId === space.id && item.access === "owner");
+    const closingActiveMap = Boolean(
+      activeMap &&
+      activeMap.workspaceId === space.id &&
+      (trashOwnedMaps || activeMap.access !== "owner"),
+    );
+    if (closingActiveMap) editorCleanupRef.current?.();
+    if (trashOwnedMaps) {
+      await Promise.all(ownedInSpace.map(async (item) => {
+        await deleteLocal(owner, item.id).catch(() => {});
+        clearLocalAiChatCache(owner, item.id);
+      }));
+    } else {
+      await detachLocalWorkspace(owner, space.id).catch(() => {});
+    }
     setWorkspaces((current) => current.filter((item) => item.id !== space.id));
-    setMaps((current) => current.map((item) => item.workspaceId === space.id ? { ...item, workspaceId: null } : item));
+    setMaps((current) => current.flatMap((item) => {
+      if (item.workspaceId !== space.id) return [item];
+      if (item.access !== "owner" || trashOwnedMaps) return [];
+      return [{ ...item, workspaceId: null }];
+    }));
     setWorkspaceOrder((current) => current ? current.filter((id) => id !== space.id) : current);
     if (activeWorkspaceId === space.id) setActiveWorkspaceId(null);
-    navigate(spacePath(PERSONAL), true);
+    if (pageId === space.id || closingActiveMap) {
+      navigate(spacePath(PERSONAL), true);
+    }
   }
 
   async function leaveSpace(space: WorkspaceSummary) {
     await leaveWorkspace(space.id);
+    const losingActiveMap = Boolean(activeMap && activeMap.workspaceId === space.id && activeMap.access !== "owner");
+    if (losingActiveMap) editorCleanupRef.current?.();
     setWorkspaces((current) => current.filter((item) => item.id !== space.id));
     setMaps((current) => current.filter((item) => item.workspaceId !== space.id || item.access === "owner"));
     setWorkspaceOrder((current) => current ? current.filter((id) => id !== space.id) : current);
     if (activeWorkspaceId === space.id) setActiveWorkspaceId(null);
-    navigate(spacePath(PERSONAL), true);
+    if (pageId === space.id || losingActiveMap) {
+      navigate(spacePath(PERSONAL), true);
+    }
   }
 
   async function acceptDirectInvite(invite: InboxInvite) {
@@ -372,14 +405,34 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
   }
 
   async function deleteMap(map: MindmapSummary) {
+    const returnPath = spacePath(mapGroupId(map, groups.byId));
+    const isCurrent = map.id === mapId;
     try { await deleteCloud(owner, map.id); }
     catch (reason) {
       if (!(reason instanceof Error && "status" in reason && reason.status === 404)) throw reason;
     }
+    if (isCurrent) editorCleanupRef.current?.();
     await deleteLocal(owner, map.id);
     clearLocalAiChatCache(owner, map.id);
     setMaps((current) => current.filter((item) => item.id !== map.id));
+    if (isCurrent) navigate(returnPath, true);
   }
+
+  const requestDeleteMap = useCallback((map: MindmapSummary) => {
+    setMobileOpen(false);
+    setConfirmAction({ kind: "delete-map", map });
+  }, []);
+
+  const requestDeleteSpace = useCallback((space: WorkspaceSummary) => {
+    setMobileOpen(false);
+    const ownedMapCount = maps.filter((item) => item.workspaceId === space.id && item.access === "owner").length;
+    setConfirmAction({ kind: "delete-space", space, ownedMapCount, trashOwnedMaps: false });
+  }, [maps]);
+
+  const requestLeaveSpace = useCallback((space: WorkspaceSummary) => {
+    setMobileOpen(false);
+    setConfirmAction({ kind: "leave-space", space });
+  }, []);
 
   const lastTouchRef = useRef<Map<string, number>>(new Map());
   const rename = useCallback((id: string, title: string) => {
@@ -459,7 +512,7 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
           <div className="lm-sidebar-section-title">
             <span>{t.workspace.libraryEyebrow}</span>
           </div>
-          <WorkspaceTree groups={groups.library} selectedId={selected?.id} mapId={mapId} pendingInviteCount={inboxInvites.length} onNavigate={() => setMobileOpen(false)} onOpenMap={handleSidebarOpenMap}/>
+          <WorkspaceTree groups={groups.library} selectedId={selected?.id} mapId={mapId} pendingInviteCount={inboxInvites.length} onNavigate={() => setMobileOpen(false)} onOpenMap={handleSidebarOpenMap} onDeleteMap={requestDeleteMap}/>
         </section>
 
         <section className="lm-sidebar-section" aria-label={t.workspace.selectSpaceAria}>
@@ -471,7 +524,10 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
           {groups.workspaces.length > 0 ? (
             <WorkspaceTree groups={groups.workspaces} selectedId={selected?.id} mapId={mapId} onNavigate={() => setMobileOpen(false)} onOpenMap={handleSidebarOpenMap}
               onReorder={workspaceOrder && !savingOrder ? reorderWorkspaces : undefined}
-              onShare={(space) => setShareTarget({ type: "workspace", id: space.id, name: space.name })}/>
+              onShare={(space) => setShareTarget({ type: "workspace", id: space.id, name: space.name })}
+              onDeleteSpace={requestDeleteSpace}
+              onLeaveSpace={requestLeaveSpace}
+              onDeleteMap={requestDeleteMap}/>
           ) : (
             <button type="button" className="lm-space-empty-cta" onClick={() => setWorkspaceDialogOpen(true)}>
               <span><Plus size={12} aria-hidden="true"/> {t.workspace.newSpace}</span>
@@ -522,6 +578,8 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
               onRename={rename}
               onRecoveredMap={(id, title) => openCreatedMap(id, title, null)}
               onShare={() => setShareTarget({ type: "mindmap", id: activeMap.id, name: activeMap.title })}
+              onDelete={activeMap.access === "owner" ? () => requestDeleteMap(activeMap) : undefined}
+              cleanupRef={editorCleanupRef}
               listError={listError}
             />
           </Suspense>
@@ -559,8 +617,8 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
               pendingInvites={inboxInvites} onAcceptInvite={acceptDirectInvite} onDeclineInvite={declineDirectInvite}
               onShare={(map) => setShareTarget({ type: "mindmap", id: map.id, name: map.title })}
               onShareSpace={(space) => setShareTarget({ type: "workspace", id: space.id, name: space.name })}
-              onMove={moveMap} onDelete={deleteMap} onTemplateCopy={openCreatedMap}
-              onDeleteSpace={deleteSpace} onLeaveSpace={leaveSpace}/>
+              onMove={moveMap} onDelete={requestDeleteMap} onTemplateCopy={openCreatedMap}
+              onDeleteSpace={requestDeleteSpace} onLeaveSpace={requestLeaveSpace}/>
           ) : route.pathname === "/app/trash" ? (
             <TrashMapsView
               owner={owner}
@@ -583,6 +641,7 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
               workspaces={workspaces}
               recentMaps={recent}
               onCreate={createMap}
+              onDeleteMap={requestDeleteMap}
             />
           ) : (
             <div className="lm-content lm-not-found-inline">
@@ -605,6 +664,64 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
     <McpConnectDialog open={mcpDialogOpen} onClose={() => setMcpDialogOpen(false)}/>
     <PlanUsageDialog open={planDialogOpen} onClose={() => setPlanDialogOpen(false)}/>
     <CreateWorkspaceDialog open={workspaceDialogOpen} onClose={() => setWorkspaceDialogOpen(false)} onCreate={createSpace}/>
+    <ConfirmDialog
+      open={confirmAction !== null}
+      eyebrow={
+        confirmAction?.kind === "delete-space"
+          ? t.deleteDialog.spaceEyebrow
+          : confirmAction?.kind === "leave-space"
+            ? t.deleteDialog.leaveSpaceEyebrow
+            : t.deleteDialog.mapEyebrow
+      }
+      title={
+        confirmAction?.kind === "delete-space"
+          ? t.deleteDialog.spaceTitle
+          : confirmAction?.kind === "leave-space"
+            ? t.deleteDialog.leaveSpaceTitle
+            : t.deleteDialog.mapTitle
+      }
+      description={
+        confirmAction?.kind === "delete-space"
+          ? t.mapList.deleteSpaceConfirm(confirmAction.space.name)
+          : confirmAction?.kind === "leave-space"
+            ? t.mapList.leaveSpaceConfirm(confirmAction.space.name)
+            : confirmAction?.kind === "delete-map"
+              ? (confirmAction.map.localOnly
+                  ? t.mapList.deleteLocalConfirm(confirmAction.map.title)
+                  : t.mapList.deleteConfirm(confirmAction.map.title))
+              : ""
+      }
+      confirmLabel={
+        confirmAction?.kind === "delete-space"
+          ? t.deleteDialog.spaceConfirmBtn
+          : confirmAction?.kind === "leave-space"
+            ? t.deleteDialog.leaveSpaceConfirmBtn
+            : confirmAction?.kind === "delete-map" && confirmAction.map.localOnly
+              ? t.deleteDialog.mapLocalConfirmBtn
+              : t.deleteDialog.mapConfirmBtn
+      }
+      busyLabel={confirmAction?.kind === "leave-space" ? t.deleteDialog.leaving : t.deleteDialog.deleting}
+      checkboxLabel={
+        confirmAction?.kind === "delete-space" && confirmAction.ownedMapCount > 0
+          ? t.deleteDialog.spaceTrashOwnedOption(confirmAction.ownedMapCount)
+          : undefined
+      }
+      checkboxChecked={confirmAction?.kind === "delete-space" ? confirmAction.trashOwnedMaps : false}
+      onCheckboxChange={
+        confirmAction?.kind === "delete-space"
+          ? (checked) => setConfirmAction((current) =>
+              current?.kind === "delete-space" ? { ...current, trashOwnedMaps: checked } : current,
+            )
+          : undefined
+      }
+      onConfirm={async () => {
+        if (!confirmAction) return;
+        if (confirmAction.kind === "delete-map") await deleteMap(confirmAction.map);
+        else if (confirmAction.kind === "delete-space") await deleteSpace(confirmAction.space, confirmAction.trashOwnedMaps);
+        else await leaveSpace(confirmAction.space);
+      }}
+      onClose={() => setConfirmAction(null)}
+    />
     <WorkspaceCommandK
       open={cmdkOpen}
       owner={owner}
@@ -621,13 +738,14 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
   </div>;
 }
 
-function HomeComposerView({ owner, theme, activeWorkspaceId, workspaces, recentMaps, onCreate }: {
+function HomeComposerView({ owner, theme, activeWorkspaceId, workspaces, recentMaps, onCreate, onDeleteMap }: {
   owner: string;
   theme: UiTheme;
   activeWorkspaceId: string | null;
   workspaces: WorkspaceSummary[];
   recentMaps: MindmapSummary[];
   onCreate: (document: MindmapDocument, workspaceId: string | null, aiPrompt?: string) => Promise<void>;
+  onDeleteMap: (map: MindmapSummary) => void;
 }) {
   const { locale, t } = useI18n();
   const writable = useMemo(() => workspaces.filter((space) => space.role !== "viewer"), [workspaces]);
@@ -790,15 +908,30 @@ function HomeComposerView({ owner, theme, activeWorkspaceId, workspaces, recentM
           </div>
           <div className="lm-recent-grid" role="list">
             {recentMaps.map((map) => (
-              <AppLink key={map.id} href={`/app/mindmaps/${map.id}`} className="lm-recent-card" role="listitem">
+              <div key={map.id} className="lm-recent-card lm-library-card" role="listitem">
                 <div className="lm-recent-thumb">
                   <RecentMapThumbnail owner={owner} map={map} appearance={theme}/>
                 </div>
+                {map.access === "owner" && (
+                  <div className="lm-library-actions">
+                    <button
+                      type="button"
+                      className="is-danger"
+                      title={t.mapList.deleteTitle}
+                      aria-label={t.mapList.deleteAria(map.title)}
+                      onClick={() => onDeleteMap(map)}
+                    >
+                      <Trash2 size={14}/>
+                    </button>
+                  </div>
+                )}
                 <div className="lm-recent-card-meta">
-                  <strong>{map.title}</strong>
+                  <AppLink href={`/app/mindmaps/${map.id}`} className="lm-library-card-link">
+                    <strong>{map.title}</strong>
+                  </AppLink>
                   <span>{formatRelativeTime(map.updatedAt, locale)}</span>
                 </div>
-              </AppLink>
+              </div>
             ))}
           </div>
         </section>
@@ -842,6 +975,11 @@ function TrashMapsView({ owner, workspaces, onRestored }: {
   const [items, setItems] = useState<TrashedMapSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [confirmTrash, setConfirmTrash] = useState<
+    | { kind: "single"; item: TrashedMapSummary }
+    | { kind: "all"; count: number }
+    | null
+  >(null);
   const [error, setError] = useState("");
   const workspaceNames = useMemo(() => new Map(workspaces.map((space) => [space.id, space.name])), [workspaces]);
 
@@ -871,18 +1009,28 @@ function TrashMapsView({ owner, workspaces, onRestored }: {
     }
   }
 
-  async function handlePermanentDelete(item: TrashedMapSummary) {
-    if (!window.confirm(t.trash.permanentConfirm(item.title))) return;
+  async function performPermanentDelete(item: TrashedMapSummary) {
     setBusyId(item.id);
     setError("");
     try {
       await deleteCloud(owner, item.id, true);
+      await deleteLocal(owner, item.id).catch(() => {});
+      clearLocalAiChatCache(owner, item.id);
       setItems((prev) => prev.filter((row) => row.id !== item.id));
-    } catch (reason) {
-      setError(errorText(reason, t.trash.actionError));
     } finally {
       setBusyId(null);
     }
+  }
+
+  async function performEmptyTrash() {
+    setError("");
+    const toClean = items.map((row) => row.id);
+    await emptyTrash(owner);
+    await Promise.all(toClean.map(async (id) => {
+      await deleteLocal(owner, id).catch(() => {});
+      clearLocalAiChatCache(owner, id);
+    }));
+    setItems([]);
   }
 
   return (
@@ -896,6 +1044,18 @@ function TrashMapsView({ owner, workspaces, onRestored }: {
           </h1>
           <p className="lm-trash-desc">{t.trash.desc}</p>
         </div>
+        {!loading && items.length > 0 && (
+          <div className="lm-trash-header-actions">
+            <button
+              type="button"
+              className="lm-danger-button"
+              onClick={() => setConfirmTrash({ kind: "all", count: items.length })}
+            >
+              <Trash2 size={14} aria-hidden="true" />
+              {t.trash.emptyTrashBtn}
+            </button>
+          </div>
+        )}
       </header>
       {error && <p className="lm-form-error lm-trash-error" role="alert">{error}</p>}
       {loading ? (
@@ -957,7 +1117,7 @@ function TrashMapsView({ owner, workspaces, onRestored }: {
                     type="button"
                     className="lm-danger-button lm-trash-action-btn"
                     disabled={busyId === item.id}
-                    onClick={() => void handlePermanentDelete(item)}
+                    onClick={() => setConfirmTrash({ kind: "single", item })}
                   >
                     <Trash2 size={13} aria-hidden="true" />
                     {t.trash.deleteForeverBtn}
@@ -968,6 +1128,26 @@ function TrashMapsView({ owner, workspaces, onRestored }: {
           })}
         </div>
       )}
+      <ConfirmDialog
+        open={confirmTrash !== null}
+        eyebrow={t.deleteDialog.permanentEyebrow}
+        title={confirmTrash?.kind === "all" ? t.trash.emptyTrashTitle : t.deleteDialog.permanentTitle}
+        description={
+          confirmTrash?.kind === "all"
+            ? t.trash.emptyTrashConfirm(confirmTrash.count)
+            : confirmTrash?.kind === "single"
+              ? t.trash.permanentConfirm(confirmTrash.item.title)
+              : ""
+        }
+        confirmLabel={confirmTrash?.kind === "all" ? t.trash.emptyTrashBtn : t.trash.deleteForeverBtn}
+        busyLabel={t.deleteDialog.deleting}
+        onConfirm={async () => {
+          if (!confirmTrash) return;
+          if (confirmTrash.kind === "all") await performEmptyTrash();
+          else await performPermanentDelete(confirmTrash.item);
+        }}
+        onClose={() => setConfirmTrash(null)}
+      />
     </div>
   );
 }

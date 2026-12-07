@@ -65,7 +65,13 @@ export async function handleWorkspace(request: Request, env: Env, subject: strin
     requireOrigin(request, env);
     const workspaceId = singleSpace[1];
     if (!MAP_ID.test(workspaceId)) throw new HttpError(400, "工作空间 ID 无效。");
-    const results = await db.batch([
+    const trashOwnedMaps = new URL(request.url).searchParams.get("trashOwnedMaps") === "true";
+    const batch: D1PreparedStatement[] = [
+      ...(trashOwnedMaps ? [
+        db.prepare(`UPDATE mindmaps SET deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), deleted_by = ?
+          WHERE workspace_id = ? AND owner = ? AND deleted_at IS NULL
+            AND EXISTS (SELECT 1 FROM workspaces WHERE id = ? AND owner = ?)`).bind(subject, workspaceId, subject, workspaceId, subject),
+      ] : []),
       db.prepare(`DELETE FROM mindmap_presence WHERE mindmap_id IN (
         SELECT id FROM mindmaps WHERE workspace_id = ?
       ) AND EXISTS (SELECT 1 FROM workspaces WHERE id = ? AND owner = ?)`).bind(workspaceId, workspaceId, subject),
@@ -74,9 +80,10 @@ export async function handleWorkspace(request: Request, env: Env, subject: strin
       db.prepare("DELETE FROM share_invites WHERE type = 'workspace' AND resource_id = ? AND created_by = ?").bind(workspaceId, subject),
       db.prepare("DELETE FROM direct_invites WHERE type = 'workspace' AND resource_id = ? AND inviter_subject = ?").bind(workspaceId, subject),
       db.prepare("DELETE FROM workspaces WHERE id = ? AND owner = ?").bind(workspaceId, subject),
-    ]);
-    if (!results[4].meta.changes) throw new HttpError(404, "工作空间不存在或无权删除。");
-    return json({ deleted: true });
+    ];
+    const results = await db.batch(batch);
+    if (!results[results.length - 1].meta.changes) throw new HttpError(404, "工作空间不存在或无权删除。");
+    return json(trashOwnedMaps ? { deleted: true, trashedOwnedMaps: Number(results[0].meta.changes ?? 0) } : { deleted: true });
   }
 
   const leaveMatch = /^\/api\/workspaces\/([^/]+)\/leave$/.exec(path);

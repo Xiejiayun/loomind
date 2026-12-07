@@ -171,6 +171,21 @@ export async function listTrash(owner: string): Promise<TrashedMapSummary[]> {
   return Array.isArray(data) ? (data as TrashedMapSummary[]) : [];
 }
 
+export async function emptyTrash(owner: string): Promise<{ deleted: number }> {
+  const err = getWebMessages().errors;
+  const response = await fetch("/api/mindmaps/trash", {
+    method: "DELETE",
+    headers: { [OWNER_HEADER]: owner, "X-Loomind-Locale": getLocale() },
+    credentials: "same-origin",
+    cache: "no-store",
+    signal: AbortSignal.timeout(15_000),
+  }).catch(() => { throw new CloudError(0, err.cloudConnect); });
+  const data: unknown = await response.json().catch(() => { throw new CloudError(503, err.cloudUnavailable); });
+  const rec = asRecord(data);
+  if (!response.ok) throw new CloudError(response.status, typeof rec?.error === "string" ? rec.error : err.cloudSyncFailed);
+  return { deleted: typeof rec?.deleted === "number" ? rec.deleted : 0 };
+}
+
 export async function restoreCloud(
   owner: string,
   id: string,

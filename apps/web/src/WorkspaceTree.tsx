@@ -1,14 +1,15 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { DndContext, MouseSensor, pointerWithin, TouchSensor, useDndContext, useDndMonitor, useSensor, useSensors, type UniqueIdentifier } from "@dnd-kit/core";
 import { arrayMove, SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
-import { ChevronRight, Eye, GitBranch, Layers, Share2, Users } from "lucide-react";
+import { ChevronRight, Eye, GitBranch, Layers, LogOut, Share2, Trash2, Users } from "lucide-react";
+import type { MindmapSummary } from "./drafts/shared.js";
 import { useI18n } from "./i18n.js";
 import { AppLink } from "./navigation.js";
 import { isSharedWorkspace, PERSONAL, SHARED, spacePath, type WorkspaceGroup, type WorkspaceSummary } from "./workspace-groups.js";
 
 const MAP_LIMIT = 10;
 
-export function WorkspaceTree({ groups, selectedId, mapId, pendingInviteCount = 0, onNavigate, onOpenMap, onShare, onReorder }: {
+export function WorkspaceTree({ groups, selectedId, mapId, pendingInviteCount = 0, onNavigate, onOpenMap, onShare, onDeleteSpace, onLeaveSpace, onDeleteMap, onReorder }: {
   groups: WorkspaceGroup[];
   selectedId: string | undefined;
   mapId: string | null;
@@ -16,6 +17,9 @@ export function WorkspaceTree({ groups, selectedId, mapId, pendingInviteCount = 
   onNavigate: () => void;
   onOpenMap?: (mapId: string) => void;
   onShare?: (space: WorkspaceSummary) => void;
+  onDeleteSpace?: (space: WorkspaceSummary) => void;
+  onLeaveSpace?: (space: WorkspaceSummary) => void;
+  onDeleteMap?: (map: MindmapSummary) => void;
   onReorder?: (order: string[]) => Promise<boolean>;
 }) {
   const { t } = useI18n();
@@ -47,6 +51,7 @@ export function WorkspaceTree({ groups, selectedId, mapId, pendingInviteCount = 
         {groups.map((group, index) => <WorkspaceBranch key={group.id} group={group} current={group.id === selectedId}
           open={!!expanded[group.id]} mapId={mapId} pendingInviteCount={group.id === SHARED ? pendingInviteCount : 0}
           onNavigate={onNavigate} onOpenMap={onOpenMap} onShare={onShare}
+          onDeleteSpace={onDeleteSpace} onLeaveSpace={onLeaveSpace} onDeleteMap={onDeleteMap}
           onToggle={() => setExpanded((prev) => ({ ...prev, [group.id]: !prev[group.id] }))}
           onStep={onReorder && groups.length > 1 ? (offset) => {
             const target = groups[index + offset];
@@ -83,9 +88,14 @@ function WorkspaceDropList({ groups, onMove, children }: {
   </SortableContext>;
 }
 
-function WorkspaceBranch({ group, current, open, mapId, pendingInviteCount = 0, onToggle, onNavigate, onOpenMap, onShare, onStep }: {
+function WorkspaceBranch({ group, current, open, mapId, pendingInviteCount = 0, onToggle, onNavigate, onOpenMap, onShare, onDeleteSpace, onLeaveSpace, onDeleteMap, onStep }: {
   group: WorkspaceGroup; current: boolean; open: boolean; mapId: string | null; pendingInviteCount?: number;
-  onToggle: () => void; onNavigate: () => void; onOpenMap?: (mapId: string) => void; onShare?: (space: WorkspaceSummary) => void; onStep?: (offset: number) => void;
+  onToggle: () => void; onNavigate: () => void; onOpenMap?: (mapId: string) => void;
+  onShare?: (space: WorkspaceSummary) => void;
+  onDeleteSpace?: (space: WorkspaceSummary) => void;
+  onLeaveSpace?: (space: WorkspaceSummary) => void;
+  onDeleteMap?: (map: MindmapSummary) => void;
+  onStep?: (offset: number) => void;
 }) {
   const { t } = useI18n();
   const { id, name, maps, workspace } = group;
@@ -141,18 +151,38 @@ function WorkspaceBranch({ group, current, open, mapId, pendingInviteCount = 0, 
         {count > 0 && <span className="lm-space-count">{count}</span>}
         {current && <span className="lm-space-active-dot" aria-hidden="true"/>}
       </button>
-      {workspace?.role === "owner" && onShare && <button type="button" className="lm-space-share-btn" title={t.workspace.shareSpace}
-        aria-label={`${t.workspace.shareSpace}: ${name}`} onClick={() => onShare(workspace)}><Share2 size={12}/></button>}
+      {((workspace?.role === "owner" && (onShare || onDeleteSpace)) || (workspace && workspace.role !== "owner" && onLeaveSpace)) && (
+        <div className="lm-space-row-actions">
+          {workspace.role === "owner" && onShare && (
+            <button type="button" className="lm-space-share-btn lm-space-action-btn" title={t.workspace.shareSpace}
+              aria-label={`${t.workspace.shareSpace}: ${name}`} onClick={() => onShare(workspace)}><Share2 size={12}/></button>
+          )}
+          {workspace.role === "owner" && onDeleteSpace && (
+            <button type="button" className="lm-space-action-btn is-danger" title={t.mapList.deleteSpace}
+              aria-label={t.workspace.deleteSpaceAria(name)} onClick={() => onDeleteSpace(workspace)}><Trash2 size={12}/></button>
+          )}
+          {workspace.role !== "owner" && onLeaveSpace && (
+            <button type="button" className="lm-space-action-btn is-danger" title={t.mapList.leaveSpace}
+              aria-label={t.workspace.leaveSpaceAria(name)} onClick={() => onLeaveSpace(workspace)}><LogOut size={12}/></button>
+          )}
+        </div>
+      )}
     </div>
     {open && <div className="lm-space-maps">
-      {visible.map((map) => <AppLink key={map.id} href={`/app/mindmaps/${map.id}`} title={map.title} onClick={(event) => {
-        onNavigate();
-        if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
-        onOpenMap?.(map.id);
-      }}
-        className={`lm-space-map-item ${map.id === mapId ? "is-active" : ""}`} aria-current={map.id === mapId ? "page" : undefined}>
-        <GitBranch size={12} className="lm-space-map-icon" aria-hidden="true"/><span>{map.title}</span>
-      </AppLink>)}
+      {visible.map((map) => <div key={map.id} className={`lm-space-map-row${map.id === mapId ? " is-active" : ""}`}>
+        <AppLink href={`/app/mindmaps/${map.id}`} title={map.title} onClick={(event) => {
+          onNavigate();
+          if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+          onOpenMap?.(map.id);
+        }}
+          className={`lm-space-map-item ${map.id === mapId ? "is-active" : ""}`} aria-current={map.id === mapId ? "page" : undefined}>
+          <GitBranch size={12} className="lm-space-map-icon" aria-hidden="true"/><span>{map.title}</span>
+        </AppLink>
+        {map.access === "owner" && onDeleteMap && (
+          <button type="button" className="lm-space-map-delete-btn" title={t.mapList.deleteTitle}
+            aria-label={t.mapList.deleteAria(map.title)} onClick={() => onDeleteMap(map)}><Trash2 size={12}/></button>
+        )}
+      </div>)}
       {!count && <div className="lm-space-maps-empty">{t.workspace.emptySpaceMaps}</div>}
       <AppLink className="lm-space-map-more" href={spacePath(id)} onClick={onNavigate}>
         {maps.length > MAP_LIMIT ? t.workspace.viewAllInSpace(maps.length) : t.workspace.openSpaceList}

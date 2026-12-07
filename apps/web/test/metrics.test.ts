@@ -24,6 +24,8 @@ describe("explicit Analytics Engine metrics", () => {
     ["/api/workspaces/private-id/templates/template-id/copies", "/api/workspaces/:id/templates/:id/copies"],
     ["/api/mindmaps/private-id/revisions/12", "/api/mindmaps/:id/revisions/:revision"],
     ["/api/mindmaps/private-id/comments/comment-id", "/api/mindmaps/:id/comments/:id"],
+    ["/api/mindmaps/trash", "/api/mindmaps/trash"],
+    ["/api/mindmaps/private-id/restore", "/api/mindmaps/:id/restore"],
     ["/api/unknown/credential", "unmatched"],
   ])("normalizes %s to a fixed route template", (path, expected) => expect(metricRoute(path)).toBe(expected));
 

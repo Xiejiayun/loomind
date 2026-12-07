@@ -4,12 +4,12 @@ const APP_SAMPLE_INTERVAL = 10;
 const fixedRoutes = new Set([
   "/api/auth/session", "/api/auth/challenge", "/api/auth/google", "/api/auth/logout",
   "/api/ai/config", "/api/ai/stream",
-  "/api/mindmaps", "/api/workspaces", "/api/workspaces/order", "/api/shares", "/api/shares/members", "/api/shares/direct",
+  "/api/mindmaps", "/api/mindmaps/trash", "/api/workspaces", "/api/workspaces/order", "/api/shares", "/api/shares/members", "/api/shares/direct",
   "/api/invites/preview", "/api/invites/accept", "/api/invites/inbox",
 ]);
 const dynamicRoutes: Array<[RegExp, string]> = [
   [/^\/api\/mindmaps\/[^/]+$/, "/api/mindmaps/:id"],
-  ...["public-link", "comments", "revisions", "collab", "ai-chat"].map((part): [RegExp, string] =>
+  ...["public-link", "comments", "revisions", "collab", "ai-chat", "restore"].map((part): [RegExp, string] =>
     [new RegExp(`^/api/mindmaps/[^/]+/${part}$`), `/api/mindmaps/:id/${part}`]),
   [/^\/api\/mindmaps\/[^/]+\/comments\/[^/]+$/, "/api/mindmaps/:id/comments/:id"],
   [/^\/api\/mindmaps\/[^/]+\/revisions\/[^/]+$/, "/api/mindmaps/:id/revisions/:revision"],

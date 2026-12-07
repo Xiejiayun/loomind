@@ -8,6 +8,7 @@ import {
   createLocalMap,
   DB_NAME,
   deleteLocal,
+  detachLocalWorkspace,
   discardCorruptRecord,
   discardDraftCas,
   fingerprintDocument,
@@ -365,6 +366,24 @@ describe("T1 v2 draft isolation, CAS, causal watermark, remote-unavailable, and 
     } finally { spy.mockRestore(); }
     expect((await rawGetAll()).map(({ key }) => key).sort()).toEqual([corrupt,
       v2DraftKey(owner, otherId, "writer"), v2MigratedKey(owner, v2DraftKey(owner, otherId, "writer"), "1:fp")].sort());
+  });
+
+  it("detaches only matching local workspace records for the specified owner", async () => {
+    const owner = "alice", otherOwner = "bob";
+    const deletedSpace = crypto.randomUUID(), keptSpace = crypto.randomUUID();
+    const syncedId = crypto.randomUUID(), draftId = crypto.randomUUID(), otherSpaceMapId = crypto.randomUUID(), bobMapId = crypto.randomUUID();
+    const doc = documentWith("Workspace map");
+    await putSyncedCas(owner, syncedId, { revision: 2, document: doc, workspaceId: deletedSpace, access: "owner" });
+    await putDraftCas(owner, draftId, "writer-1", { localGen: 1, ackedGen: 0, baseRevision: 0, document: doc, workspaceId: deletedSpace, access: "owner" });
+    await putSyncedCas(owner, otherSpaceMapId, { revision: 1, document: doc, workspaceId: keptSpace, access: "owner" });
+    await putSyncedCas(otherOwner, bobMapId, { revision: 1, document: doc, workspaceId: deletedSpace, access: "owner" });
+
+    await detachLocalWorkspace(owner, deletedSpace);
+
+    expect((await loadLocal(owner, syncedId))?.workspaceId).toBeNull();
+    expect((await loadLocal(owner, draftId))?.workspaceId).toBeNull();
+    expect((await loadLocal(owner, otherSpaceMapId))?.workspaceId).toBe(keptSpace);
+    expect((await loadLocal(otherOwner, bobMapId))?.workspaceId).toBe(deletedSpace);
   });
 
   it("recognizes unchanged pre-handoff outlines but never treats a divergent local branch as a saved seed", async () => {

@@ -213,10 +213,28 @@ export async function handleDraft(request: Request, env: Env, subject: string | 
 }
 
 export async function handleTrash(request: Request, env: Env, subject: string | undefined) {
-  if (request.method !== "GET") return json({ error: "请求方法不支持。" }, 405, [], { Allow: "GET" });
+  if (request.method !== "GET" && request.method !== "DELETE") {
+    return json({ error: "请求方法不支持。" }, 405, [], { Allow: "GET, DELETE" });
+  }
   if (!subject) throw new HttpError(401, "登录已过期，请重新登录后同步。");
   if (request.headers.get(OWNER_HEADER) !== subject) throw new HttpError(403, "账号已切换，请刷新页面后重试。");
   const db = database(env);
+  if (request.method === "DELETE") {
+    requireOrigin(request, env);
+    const results = await db.batch([
+      db.prepare("DELETE FROM mindmap_ai_messages WHERE mindmap_id IN (SELECT id FROM mindmaps WHERE owner = ? AND deleted_at IS NOT NULL)").bind(subject),
+      db.prepare("DELETE FROM mindmap_crdt_updates WHERE mindmap_id IN (SELECT id FROM mindmaps WHERE owner = ? AND deleted_at IS NOT NULL)").bind(subject),
+      db.prepare("DELETE FROM mindmap_presence WHERE mindmap_id IN (SELECT id FROM mindmaps WHERE owner = ? AND deleted_at IS NOT NULL)").bind(subject),
+      db.prepare("DELETE FROM mindmap_revisions WHERE mindmap_id IN (SELECT id FROM mindmaps WHERE owner = ? AND deleted_at IS NOT NULL)").bind(subject),
+      db.prepare("DELETE FROM share_invites WHERE type = 'mindmap' AND created_by = ? AND resource_id IN (SELECT id FROM mindmaps WHERE owner = ? AND deleted_at IS NOT NULL)").bind(subject, subject),
+      db.prepare("DELETE FROM direct_invites WHERE type = 'mindmap' AND inviter_subject = ? AND resource_id IN (SELECT id FROM mindmaps WHERE owner = ? AND deleted_at IS NOT NULL)").bind(subject, subject),
+      db.prepare("DELETE FROM mindmap_topic_index WHERE mindmap_id IN (SELECT id FROM mindmaps WHERE owner = ? AND deleted_at IS NOT NULL)").bind(subject),
+      db.prepare("DELETE FROM mindmap_topic_fts WHERE mindmap_id IN (SELECT id FROM mindmaps WHERE owner = ? AND deleted_at IS NOT NULL)").bind(subject),
+      db.prepare("DELETE FROM mindmap_cross_links WHERE source_map_id IN (SELECT id FROM mindmaps WHERE owner = ? AND deleted_at IS NOT NULL)").bind(subject),
+      db.prepare("DELETE FROM mindmaps WHERE owner = ? AND deleted_at IS NOT NULL").bind(subject),
+    ]);
+    return json({ deleted: Number(results[results.length - 1].meta.changes ?? 0) });
+  }
   const { results } = await db.prepare(`
     SELECT id, title, revision, updated_at AS updatedAt, deleted_at AS deletedAt, workspace_id AS workspaceId
     FROM mindmaps

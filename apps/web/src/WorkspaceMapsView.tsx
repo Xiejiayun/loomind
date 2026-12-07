@@ -70,10 +70,10 @@ export function WorkspaceMapsView({ owner, theme, group, workspaces, pendingInvi
   onShare: (map: MindmapSummary) => void;
   onShareSpace?: (space: WorkspaceSummary) => void;
   onMove: (map: MindmapSummary, workspaceId: string) => Promise<void>;
-  onDelete: (map: MindmapSummary) => Promise<void>;
+  onDelete: (map: MindmapSummary) => void;
   onTemplateCopy: OpenTemplateCopy;
-  onDeleteSpace?: (space: WorkspaceSummary) => Promise<void>;
-  onLeaveSpace?: (space: WorkspaceSummary) => Promise<void>;
+  onDeleteSpace?: (space: WorkspaceSummary) => void;
+  onLeaveSpace?: (space: WorkspaceSummary) => void;
 }) {
   const { locale, t } = useI18n();
   const intlLocale = getIntlLocale(locale);
@@ -81,7 +81,6 @@ export function WorkspaceMapsView({ owner, theme, group, workspaces, pendingInvi
   const [sort, setSort] = useState<"recent" | "title">("recent");
   const [busyId, setBusyId] = useState<string | null>(null);
   const [inviteBusyId, setInviteBusyId] = useState<string | null>(null);
-  const [spaceBusy, setSpaceBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [templateVersion, setTemplateVersion] = useState(0);
@@ -95,15 +94,6 @@ export function WorkspaceMapsView({ owner, theme, group, workspaces, pendingInvi
     try { await action(); }
     catch (reason) { setError(reason instanceof Error ? reason.message : t.mapList.actionFailed); }
     finally { setInviteBusyId(null); }
-  }
-
-  async function runSpaceAction(action: () => Promise<void>) {
-    setSpaceBusy(true);
-    setNotice("");
-    setError("");
-    try { await action(); }
-    catch (reason) { setError(reason instanceof Error ? reason.message : t.mapList.actionFailed); }
-    finally { setSpaceBusy(false); }
   }
 
   const needle = query.trim().toLocaleLowerCase(intlLocale);
@@ -157,9 +147,8 @@ export function WorkspaceMapsView({ owner, theme, group, workspaces, pendingInvi
         {space && space.role === "owner" && onDeleteSpace && (
           <button
             type="button"
-            className="lm-secondary-button"
-            disabled={spaceBusy}
-            onClick={() => { if (window.confirm(t.mapList.deleteSpaceConfirm(space.name))) void runSpaceAction(() => onDeleteSpace(space)); }}
+            className="lm-danger-button"
+            onClick={() => onDeleteSpace(space)}
           >
             <Trash2 size={14}/> {t.mapList.deleteSpace}
           </button>
@@ -168,8 +157,7 @@ export function WorkspaceMapsView({ owner, theme, group, workspaces, pendingInvi
           <button
             type="button"
             className="lm-secondary-button"
-            disabled={spaceBusy}
-            onClick={() => { if (window.confirm(t.mapList.leaveSpaceConfirm(space.name))) void runSpaceAction(() => onLeaveSpace(space)); }}
+            onClick={() => onLeaveSpace(space)}
           >
             <LogOut size={14}/> {t.mapList.leaveSpace}
           </button>
@@ -312,10 +300,11 @@ export function WorkspaceMapsView({ owner, theme, group, workspaces, pendingInvi
                       )}
                       <button
                         type="button"
+                        className="is-danger"
                         title={t.mapList.deleteTitle}
                         aria-label={t.mapList.deleteAria(map.title)}
                         disabled={busyId === map.id}
-                        onClick={() => { if (window.confirm(t.mapList.deleteConfirm(map.title))) void perform(map, () => onDelete(map)); }}
+                        onClick={() => onDelete(map)}
                       >
                         <Trash2 size={14} />
                       </button>

@@ -925,3 +925,30 @@ export async function deleteLocal(owner: string, id: string): Promise<void> {
     tx.onabort = () => reject(tx.error ?? new Error("本机导图删除失败。"));
   });
 }
+
+export async function detachLocalWorkspace(owner: string, workspaceId: string): Promise<void> {
+  const db = await openDb();
+  const prefixes = [
+    `v2:synced:${enc(owner)}:`,
+    `v2:draft:${enc(owner)}:`,
+    `google:${owner}:`,
+  ];
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(STORE_NAME, "readwrite");
+    const store = tx.objectStore(STORE_NAME);
+    for (const prefix of prefixes) {
+      const req = store.openCursor(prefixRange(prefix));
+      req.onsuccess = () => {
+        const cursor = req.result;
+        if (!cursor) return;
+        const val = cursor.value;
+        if (isObject(val) && val.workspaceId === workspaceId) {
+          cursor.update({ ...val, workspaceId: null });
+        }
+        cursor.continue();
+      };
+    }
+    tx.oncomplete = () => resolve();
+    tx.onabort = () => reject(tx.error ?? new Error("更新本机工作空间信息失败。"));
+  });
+}
