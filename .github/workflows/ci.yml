@@ -3,6 +3,12 @@ name: CI
 on:
   pull_request:
   workflow_call:
+    inputs:
+      skip_package_check:
+        description: Skip SDK packaging & tarball consumer verification (used by production web deploy gate; PR CI and npm-daily still enforce it)
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -14,6 +20,10 @@ jobs:
     timeout-minutes: 15
     outputs:
       run_ci: ${{ steps.scope.outputs.run_ci }}
+      run_build_sdk: ${{ steps.scope.outputs.run_build_sdk }}
+      run_package_check: ${{ steps.scope.outputs.run_package_check }}
+      run_script_tests: ${{ steps.scope.outputs.run_script_tests }}
+      run_eval_tests: ${{ steps.scope.outputs.run_eval_tests }}
     steps:
       - name: Check out source
         uses: actions/checkout@v7
@@ -21,23 +31,12 @@ jobs:
           fetch-depth: 2
           persist-credentials: false
 
-      - name: Check whether CI is required
+      - name: Determine CI scope
         id: scope
-        run: |
-          if [[ "${{ github.event_name }}" != "pull_request" ]]; then
-            echo "run_ci=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          if ! changed="$(git diff --name-only --no-renames HEAD^1 HEAD)" || [[ -z "$changed" ]]; then
-            echo "run_ci=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          if printf '%s\n' "$changed" | grep -Eiv '^(docs/|.*\.md$)' >/dev/null; then
-            echo "run_ci=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "run_ci=false" >> "$GITHUB_OUTPUT"
-            echo "Docs-only change detected; skipping build and package verification."
-          fi
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          CI_SKIP_PACKAGE_CHECK: ${{ inputs.skip_package_check == true }}
+        run: node scripts/ci-scope.mjs
 
       - name: Set up pnpm
         if: steps.scope.outputs.run_ci == 'true'
@@ -61,12 +60,24 @@ jobs:
         if: steps.scope.outputs.run_ci == 'true'
         run: node scripts/ci-checks.mjs
 
-      - name: Build
-        if: steps.scope.outputs.run_ci == 'true'
+      - name: Run CI & release script tests
+        if: steps.scope.outputs.run_ci == 'true' && steps.scope.outputs.run_script_tests == 'true'
+        run: node --test scripts/build-ci.test.mjs scripts/npm-release.test.mjs scripts/ci-checks.test.mjs scripts/ci-scope.test.mjs
+
+      - name: Build & pack SDKs + web assets
+        if: steps.scope.outputs.run_ci == 'true' && steps.scope.outputs.run_build_sdk == 'true'
         run: pnpm run build:ci
 
+      - name: Build web assets
+        if: steps.scope.outputs.run_ci == 'true' && steps.scope.outputs.run_build_sdk != 'true'
+        run: pnpm --filter @mindmap/web run build:assets
+
+      - name: Run offline AI intent eval tests
+        if: steps.scope.outputs.run_ci == 'true' && steps.scope.outputs.run_eval_tests == 'true'
+        run: node --test evals/ai-intent/eval.test.mjs
+
       - name: Share packed SDKs for package checks
-        if: steps.scope.outputs.run_ci == 'true'
+        if: steps.scope.outputs.run_ci == 'true' && steps.scope.outputs.run_package_check == 'true'
         uses: actions/upload-artifact@v7.0.2
         with:
           name: sdk-packages-${{ github.run_id }}
@@ -78,7 +89,7 @@ jobs:
   package-check:
     name: Package verification
     needs: build
-    if: needs.build.outputs.run_ci == 'true'
+    if: needs.build.outputs.run_ci == 'true' && needs.build.outputs.run_package_check == 'true'
     runs-on: ubuntu-24.04
     container:
       # Keep the preinstalled browser revision aligned with @playwright/test in package.json.
@@ -112,9 +123,7 @@ jobs:
           path: dist/packages
 
       - name: Verify installable packages
-        run: |
-          node --test scripts/build-ci.test.mjs scripts/npm-release.test.mjs scripts/ci-checks.test.mjs
-          LOOMIND_BROWSER_DIAGNOSTICS="$PWD/.tmp/package-browser" node scripts/test-packages.mjs
+        run: LOOMIND_BROWSER_DIAGNOSTICS="$PWD/.tmp/package-browser" node scripts/test-packages.mjs
 
       - name: Retain failed browser diagnostics
         if: failure()
@@ -137,10 +146,18 @@ jobs:
         if: always()
         run: |
           if [[ "${{ needs.build.result }}" == "success" && "${{ needs.build.outputs.run_ci }}" == "false" ]]; then
-            echo "Docs-only change; CI verification skipped."
+            echo "Docs/metadata-only change; CI verification skipped."
             exit 0
           fi
-          if [[ "${{ needs.build.result }}" != "success" || "${{ needs.package-check.result }}" != "success" ]]; then
-            echo "CI verification failed (build=${{ needs.build.result }}, package-check=${{ needs.package-check.result }})." >&2
+          if [[ "${{ needs.build.result }}" != "success" ]]; then
+            echo "CI build job did not succeed (build=${{ needs.build.result }})." >&2
             exit 1
+          fi
+          if [[ "${{ needs.build.outputs.run_package_check }}" == "true" ]]; then
+            if [[ "${{ needs.package-check.result }}" != "success" ]]; then
+              echo "SDK package verification failed (package-check=${{ needs.package-check.result }})." >&2
+              exit 1
+            fi
+          else
+            echo "SDK package verification skipped (no SDK/packaging files affected or production web-only gate)."
           fi
