@@ -5,12 +5,10 @@ import {
   CopyPlus,
   FilePlus2,
   FileText,
-  FileUp,
   FolderOpen,
   Gauge,
   GitBranch,
   Globe,
-  LayoutGrid,
   LogOut,
   Mail,
   Menu,
@@ -58,15 +56,9 @@ import { OutlineTree } from "./OutlineTree.js";
 import {
   analyzeHomeInput,
   buildHomeAiSubmission,
-  createDocumentFromBuiltinTemplate,
   DEFAULT_HOME_INTENT_CHIPS,
-  getHomeScenarioStarters,
-  HOME_IMPORT_EXTENSIONS,
-  importMindmapDocumentFromFile,
-  listBuiltinTemplates,
   type OutlineSubmissionMode,
 } from "./home-composer.js";
-import { TemplatePickerDialog } from "./TemplatePickerDialog.js";
 import { createLocalMap, deleteLocal, detachLocalWorkspace, listLocalMaps, loadLocal, saveLocal } from "./persistence.js";
 import { ShareDialog, type ShareTarget } from "./ShareDialog.js";
 import { McpConnectDialog } from "./McpConnectDialog.js";
@@ -777,10 +769,6 @@ function HomeComposerView({ owner, theme, activeWorkspaceId, workspaces, recentM
   );
   const [outlineMode, setOutlineMode] = useState<OutlineSubmissionMode>("outline");
   const [showPreview, setShowPreview] = useState(false);
-  const [templateDialogOpen, setTemplateDialogOpen] = useState(false);
-  const [importing, setImporting] = useState(false);
-  const prompt = useRef<HTMLTextAreaElement>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
@@ -799,8 +787,6 @@ function HomeComposerView({ owner, theme, activeWorkspaceId, workspaces, recentM
   }, [parsedOutline]);
 
   const useDirectOutline = Boolean(parsedOutline && outlineMode === "outline");
-  const starters = useMemo(() => getHomeScenarioStarters(locale), [locale]);
-  const templateCount = useMemo(() => listBuiltinTemplates().length, []);
 
   const submitLabel = isBlank
     ? t.common.createBlankMap
@@ -810,7 +796,7 @@ function HomeComposerView({ owner, theme, activeWorkspaceId, workspaces, recentM
 
   async function handleSubmit(event: FormEvent) {
     event.preventDefault();
-    if (busy || importing) return;
+    if (busy) return;
     setBusy(true);
     setError("");
     try {
@@ -838,22 +824,6 @@ function HomeComposerView({ owner, theme, activeWorkspaceId, workspaces, recentM
     }
   }
 
-  async function handleImportFile(input: HTMLInputElement) {
-    const file = input.files?.[0];
-    input.value = "";
-    if (!file || busy || importing) return;
-    setImporting(true);
-    setError("");
-    try {
-      const imported = await importMindmapDocumentFromFile(file, locale);
-      await onCreate(imported.document, workspaceId);
-    } catch (reason) {
-      setError(errorText(reason, t.home.createError));
-    } finally {
-      setImporting(false);
-    }
-  }
-
   return <div className={`lm-home-stage ${recentMaps.length === 0 ? "is-empty" : ""}`}>
     <div className="lm-home-atmosphere" aria-hidden="true">
       <div className="lm-ambient-glow" />
@@ -872,7 +842,6 @@ function HomeComposerView({ owner, theme, activeWorkspaceId, workspaces, recentM
           <label className="lm-sr-only" htmlFor="lm-home-prompt">{t.home.promptLabel}</label>
           <textarea
             id="lm-home-prompt"
-            ref={prompt}
             value={text}
             onChange={(e) => setText(e.target.value)}
             onKeyDown={(e) => {
@@ -950,7 +919,7 @@ function HomeComposerView({ owner, theme, activeWorkspaceId, workspaces, recentM
 
             <div className="lm-composer-submit-group">
               <span className="lm-composer-shortcut" aria-hidden="true">{t.home.shortcutHint}</span>
-              <button type="submit" className="lm-primary-button lm-composer-submit" disabled={busy || importing}>
+              <button type="submit" className="lm-primary-button lm-composer-submit" disabled={busy}>
                 {isBlank ? <FilePlus2 size={14}/> : useDirectOutline ? <ArrowRight size={14}/> : <Sparkles size={13}/>}
                 {busy ? t.home.creating : submitLabel}
               </button>
@@ -958,75 +927,8 @@ function HomeComposerView({ owner, theme, activeWorkspaceId, workspaces, recentM
           </div>
         </form>
 
-        {isBlank && (
-          <div className="lm-home-sparks" role="group" aria-label={t.home.startersAria}>
-            {starters.map((starter) => (
-              <button
-                key={starter.id}
-                type="button"
-                className="lm-spark-pill"
-                onClick={() => {
-                  setText(starter.prompt);
-                  prompt.current?.focus();
-                }}
-              >
-                <span>{starter.label}</span>
-              </button>
-            ))}
-          </div>
-        )}
-
-        <div className="lm-home-quick-entries">
-          <button
-            type="button"
-            className="lm-home-entry-btn"
-            disabled={busy || importing}
-            onClick={() => setTemplateDialogOpen(true)}
-          >
-            <LayoutGrid size={14} aria-hidden="true" />
-            <span>{t.home.fromTemplateBtn}</span>
-            <small>{t.home.fromTemplateCount(templateCount)}</small>
-          </button>
-
-          <input
-            ref={fileInputRef}
-            hidden
-            type="file"
-            accept={HOME_IMPORT_EXTENSIONS.join(",")}
-            onChange={(event) => void handleImportFile(event.currentTarget)}
-          />
-          <button
-            type="button"
-            className="lm-home-entry-btn"
-            disabled={busy || importing}
-            onClick={() => fileInputRef.current?.click()}
-          >
-            <FileUp size={14} aria-hidden="true" />
-            <span>{importing ? t.home.importingFile : t.home.importFileBtn}</span>
-            <small>{t.home.importFileFormats}</small>
-          </button>
-        </div>
-
         {error && <p className="lm-form-error" role="alert">{error}</p>}
       </div>
-
-      <TemplatePickerDialog
-        open={templateDialogOpen}
-        theme={theme}
-        busy={busy || importing}
-        onSelectTemplate={async (template) => {
-          setBusy(true);
-          setError("");
-          try {
-            await onCreate(createDocumentFromBuiltinTemplate(template.id), workspaceId);
-          } catch (reason) {
-            setError(errorText(reason, t.home.createError));
-          } finally {
-            setBusy(false);
-          }
-        }}
-        onClose={() => setTemplateDialogOpen(false)}
-      />
 
       {recentMaps.length > 0 && (
         <section className="lm-home-recent" aria-label={t.home.recentAria}>

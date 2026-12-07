@@ -1,17 +1,4 @@
-import {
-  analyzeXMindImport,
-  getTemplate,
-  importFromMarkdown,
-  importFromOpml,
-  importFromXMind,
-  importLoomindBackup,
-  TEMPLATES,
-  type Locale,
-  type MindmapDocument,
-  type MindmapStructure,
-  type MindmapTemplate,
-  type XMindDiagnosticsReport,
-} from "@mindmap/core";
+import type { Locale, MindmapStructure } from "@mindmap/core";
 import type { AiSourcePassageInput, InitialAiPayload, UserIntentHints } from "@mindmap/editor";
 import {
   classifyInputKind,
@@ -26,8 +13,6 @@ import { aiSeedTitle, outlineNodeCount, parseOutline, type OutlineNode } from ".
 
 export const MAX_COMPOSER_CHARS = 24_000;
 export const MAX_DIRECT_PROMPT_CHARS = 2_000;
-export const MAX_XMIND_IMPORT_BYTES = 32 * 1024 * 1024;
-export const MAX_TEXT_IMPORT_BYTES = 16 * 1024 * 1024;
 
 export type OutlineSubmissionMode = "outline" | "ai_refine";
 
@@ -60,138 +45,7 @@ export interface HomeComposerAnalysis {
   showPredictionBadge: boolean;
 }
 
-export interface HomeScenarioStarter {
-  id: string;
-  tag: string;
-  label: string;
-  prompt: string;
-  structure: MindmapStructure;
-  goalArchetype: IntentGoalArchetype;
-  granularity?: IntentGranularity;
-}
-
-export interface ImportedFileResult {
-  document: MindmapDocument;
-  fileName: string;
-  format: "xmind" | "markdown" | "opml" | "json";
-  xmindReport?: XMindDiagnosticsReport;
-}
-
-const HOME_STRUCTURE_OPTIONS: Array<{
-  value: MindmapStructure | "auto";
-  zh: string;
-  en: string;
-}> = [
-  { value: "auto", zh: "结构：自动", en: "Structure: Auto" },
-  { value: "mindmap", zh: "思维导图", en: "Mind Map" },
-  { value: "logic", zh: "逻辑图", en: "Logic Chart" },
-  { value: "timeline", zh: "时间轴", en: "Timeline" },
-  { value: "treeTable", zh: "树型表格", en: "Tree Table" },
-  { value: "matrix", zh: "二维矩阵", en: "Matrix" },
-  { value: "fishbone", zh: "鱼骨图", en: "Fishbone" },
-  { value: "brace", zh: "括号图", en: "Brace Map" },
-  { value: "org", zh: "组织架构图", en: "Org Chart" },
-  { value: "indented", zh: "缩进目录", en: "Indented" },
-];
-
-export const HOME_IMPORT_EXTENSIONS = [
-  ".xmind",
-  ".md",
-  ".markdown",
-  ".opml",
-  ".xml",
-  ".json",
-] as const;
-
 const URL_EXTRACT_RE = /https?:\/\/[^\s"'<>)\]}]+/i;
-
-export function getStructureLabel(structure: MindmapStructure, locale: Locale): string {
-  const match = HOME_STRUCTURE_OPTIONS.find((item) => item.value === structure);
-  if (!match) return structure;
-  return locale === "zh" ? match.zh : match.en;
-}
-
-export function getHomeScenarioStarters(locale: Locale): HomeScenarioStarter[] {
-  if (locale === "zh") {
-    return [
-      {
-        id: "starter-roadmap",
-        tag: "时间轴",
-        label: "产品发布路线图",
-        prompt: "制定一份新一代 AI 产品的分阶段发布路线图，包含核心里程碑、负责人分工、任务项与关键验收指标",
-        structure: "timeline",
-        goalArchetype: "execution_plan",
-        granularity: "deep_actionable",
-      },
-      {
-        id: "starter-matrix",
-        tag: "矩阵",
-        label: "技术选型利弊对比",
-        prompt: "横向对比 Cloudflare Workers + D1 与自建 Kubernetes + Postgres 的成本、延迟、运维复杂度与扩展性权衡",
-        structure: "matrix",
-        goalArchetype: "decision_compare",
-        granularity: "standard",
-      },
-      {
-        id: "starter-fishbone",
-        tag: "鱼骨图",
-        label: "线上故障根因复盘",
-        prompt: "对核心支付链路超时故障进行根因复盘，从变更发布、容量瓶颈、依赖超时与监控盲区拆解改进任务",
-        structure: "fishbone",
-        goalArchetype: "root_cause",
-        granularity: "deep_actionable",
-      },
-      {
-        id: "starter-okr",
-        tag: "任务树",
-        label: "拆解季度 OKR 与待办",
-        prompt: "规划 Q3 产品研发团队的核心目标 O、可量化关键结果 KR、阶段行动项与风险预案",
-        structure: "logic",
-        goalArchetype: "execution_plan",
-        granularity: "deep_actionable",
-      },
-    ];
-  }
-
-  return [
-    {
-      id: "starter-roadmap",
-      tag: "Timeline",
-      label: "Product launch roadmap",
-      prompt: "Create a phased product launch roadmap with key milestones, owners, concrete deliverables, and success metrics",
-      structure: "timeline",
-      goalArchetype: "execution_plan",
-      granularity: "deep_actionable",
-    },
-    {
-      id: "starter-matrix",
-      tag: "Matrix",
-      label: "Tech stack trade-offs",
-      prompt: "Compare Cloudflare Workers + D1 versus Kubernetes + Postgres across cost, latency, operational overhead, and scaling trade-offs",
-      structure: "matrix",
-      goalArchetype: "decision_compare",
-      granularity: "standard",
-    },
-    {
-      id: "starter-fishbone",
-      tag: "Fishbone",
-      label: "Incident root-cause review",
-      prompt: "Run a root-cause postmortem for checkout latency spikes across deployments, capacity, upstream dependencies, and monitoring gaps",
-      structure: "fishbone",
-      goalArchetype: "root_cause",
-      granularity: "deep_actionable",
-    },
-    {
-      id: "starter-okr",
-      tag: "Task Tree",
-      label: "Quarterly OKRs & tasks",
-      prompt: "Plan Q3 product engineering objectives, measurable key results, actionable tasks, and delivery risks",
-      structure: "logic",
-      goalArchetype: "execution_plan",
-      granularity: "deep_actionable",
-    },
-  ];
-}
 
 export function buildUserIntentHints(chips: HomeIntentChipSelection): UserIntentHints | undefined {
   const hints: UserIntentHints = {};
@@ -369,54 +223,4 @@ export function buildHomeAiSubmission(
   };
 
   return { seedTitle, payload };
-}
-
-export function listBuiltinTemplates(): MindmapTemplate[] {
-  return TEMPLATES;
-}
-
-export function createDocumentFromBuiltinTemplate(templateId: string): MindmapDocument {
-  return getTemplate(templateId).create();
-}
-
-export async function importMindmapDocumentFromFile(
-  file: Pick<File, "name" | "size" | "text" | "arrayBuffer">,
-  locale: Locale = "zh",
-): Promise<ImportedFileResult> {
-  const dotIdx = file.name.lastIndexOf(".");
-  const ext = dotIdx >= 0 ? file.name.slice(dotIdx).toLowerCase() : "";
-
-  if (!HOME_IMPORT_EXTENSIONS.includes(ext as (typeof HOME_IMPORT_EXTENSIONS)[number])) {
-    throw new Error(
-      locale === "zh"
-        ? `暂不支持的文件格式「${ext || file.name}」，请选择 .xmind、.md、.opml 或 .json 文件。`
-        : `Unsupported file format "${ext || file.name}". Choose a .xmind, .md, .opml, or .json file.`,
-    );
-  }
-
-  const limit = ext === ".xmind" ? MAX_XMIND_IMPORT_BYTES : MAX_TEXT_IMPORT_BYTES;
-  if (file.size > limit) {
-    const limitMb = Math.round(limit / (1024 * 1024));
-    throw new Error(
-      locale === "zh"
-        ? `文件过大（上限 ${limitMb} MB），请压缩或拆分后再导入。`
-        : `File exceeds the ${limitMb} MB limit. Please reduce its size and try again.`,
-    );
-  }
-
-  if (ext === ".xmind") {
-    const bytes = new Uint8Array(await file.arrayBuffer());
-    const xmindReport = analyzeXMindImport(bytes, locale);
-    const document = importFromXMind(bytes);
-    return { document, fileName: file.name, format: "xmind", xmindReport };
-  }
-
-  const text = await file.text();
-  if (ext === ".json") {
-    return { document: importLoomindBackup(text), fileName: file.name, format: "json" };
-  }
-  if (ext === ".opml" || ext === ".xml") {
-    return { document: importFromOpml(text), fileName: file.name, format: "opml" };
-  }
-  return { document: importFromMarkdown(text), fileName: file.name, format: "markdown" };
 }
