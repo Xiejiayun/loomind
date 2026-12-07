@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useGesture } from "@use-gesture/react";
-import { ArrowLeft, BoxSelect, Palette, Sparkles, SquareDashedBottom } from "lucide-react";
+import { ArrowLeft, BoxSelect, Link2, Palette, Sparkles, SquareDashedBottom, X } from "lucide-react";
 import {
   collectAllTopics,
   createRichText,
@@ -37,8 +37,10 @@ import { NodeLayer } from "./NodeLayer.js";
 import { applyRelationshipControlPreview, type RelationshipControlPreview } from "./relationship-preview.js";
 import { SpatialDiffBar, SpatialDiffLayer } from "./SpatialDiffLayer.js";
 import { SvgLayer } from "./SvgLayer.js";
-import type { AiProposalItem } from "@loomind/ai";
+import type { AiProposalItem, NodeAiActionKind } from "@loomind/ai";
 import { preloadTopicEditor } from "./TopicCard.js";
+import { TopicQuickPill } from "./TopicQuickPill.js";
+import { pickFocusTopicAfterDelete, shouldAutoFitStreamingBounds } from "./craft-helpers.js";
 import {
   applyWheelGesture,
   computeFitCameraForBounds,
@@ -67,12 +69,18 @@ interface HybridCanvasProps {
   searchMatchedIds?: ReadonlySet<string>;
   activeSearchMatchId?: string | null;
   pendingProposals?: AiProposalItem[];
-  onAcceptProposal?: (proposalId: string) => void;
+  onAcceptProposal?: (proposalId: string, selectedIndices?: number[]) => void;
   onRejectProposal?: (proposalId: string) => void;
   onAcceptAllProposals?: () => void;
   onRejectAllProposals?: () => void;
+  aiStreaming?: { active: boolean; mode: "full" | "branch" | null };
+  connectSourceId?: string | null;
+  onCompleteConnectRelationship?: (targetTopicId: string) => void;
+  onCancelConnectRelationship?: () => void;
   onFocusTopic?: (topicId: string) => void;
   onOpenEvidence?: (topicId: string) => void;
+  onOpenNote?: (topicId: string) => void;
+  onRunTopicAiAction?: (topicId: string, action: NodeAiActionKind) => void;
   onNavigateCrossMapHref?: (mapId: string, topicId: string) => void;
   onOpenContextMenu?: (topicId: string, pos: { x: number; y: number }) => void;
   onOpenAi?: () => void;
@@ -99,8 +107,14 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
   onRejectProposal,
   onAcceptAllProposals,
   onRejectAllProposals,
+  aiStreaming,
+  connectSourceId,
+  onCompleteConnectRelationship,
+  onCancelConnectRelationship,
   onFocusTopic,
   onOpenEvidence,
+  onOpenNote,
+  onRunTopicAiAction,
   onNavigateCrossMapHref,
   onOpenContextMenu,
   onOpenAi,
@@ -257,6 +271,87 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
     setCamera(next);
     if (!cameraReady) setCameraReady(true);
   }, [containerRef, layoutKey, cameraReady, computeFitCamera, setCamera, applyTransformDom]);
+
+  // Streaming Auto-Fit: smoothly track growing mindmaps during AI generation while user hasn't manually moved camera
+  const prevStreamBoundsRef = useRef<LayoutBox | null>(null);
+  const lastAutoFitAtRef = useRef(0);
+  const autoFitTimerRef = useRef<number | undefined>(undefined);
+  const prevNodeIdsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    if (aiStreaming?.active && aiStreaming.mode === "full") {
+      // Starting a full-map stream resets manual camera lock so the user immediately sees the map grow
+      userMovedCameraRef.current = false;
+      prevStreamBoundsRef.current = null;
+    }
+  }, [aiStreaming?.active, aiStreaming?.mode]);
+
+  useEffect(() => () => {
+    window.clearTimeout(autoFitTimerRef.current);
+  }, []);
+
+  useEffect(() => {
+    const isStreaming = Boolean(aiStreaming?.active);
+    if (!isStreaming) {
+      prevStreamBoundsRef.current = layout.bounds;
+      prevNodeIdsRef.current = new Set(layout.nodes.keys());
+      return;
+    }
+
+    if (aiStreaming?.mode === "full") {
+      if (
+        !shouldAutoFitStreamingBounds({
+          isStreaming: true,
+          userMovedCamera: userMovedCameraRef.current,
+          prevBounds: prevStreamBoundsRef.current,
+          nextBounds: layout.bounds,
+          viewport: viewportSize,
+        })
+      ) {
+        return;
+      }
+
+      const runFit = () => {
+        if (userMovedCameraRef.current) return;
+        const vw = viewportSize.width || containerRef.current?.clientWidth || 0;
+        const vh = viewportSize.height || containerRef.current?.clientHeight || 0;
+        if (vw <= 0 || vh <= 0) return;
+        const next = computeFitCamera(vw, vh);
+        prevStreamBoundsRef.current = layout.bounds;
+        lastAutoFitAtRef.current = Date.now();
+        cameraRef.current = next;
+        applyTransformDom(next);
+        setCamera(next);
+      };
+
+      const elapsed = Date.now() - lastAutoFitAtRef.current;
+      window.clearTimeout(autoFitTimerRef.current);
+      if (elapsed >= 160) {
+        runFit();
+      } else {
+        autoFitTimerRef.current = window.setTimeout(runFit, 160 - elapsed);
+      }
+    } else if (aiStreaming?.mode === "branch" && !userMovedCameraRef.current) {
+      // Gently pan to reveal newly added child branches without jarring zoom jumps
+      let firstNewNode = null;
+      for (const [id, node] of layout.nodes) {
+        if (!prevNodeIdsRef.current.has(id)) {
+          firstNewNode = node;
+          break;
+        }
+      }
+      prevNodeIdsRef.current = new Set(layout.nodes.keys());
+      if (firstNewNode) {
+        const pan = computePanToRevealNode(firstNewNode, cameraRef.current, viewportSize);
+        if (pan) {
+          const nextCam = { ...cameraRef.current, ...pan };
+          cameraRef.current = nextCam;
+          applyTransformDom(nextCam);
+          setCamera(nextCam);
+        }
+      }
+    }
+  }, [aiStreaming, layout, viewportSize, containerRef, computeFitCamera, applyTransformDom, setCamera]);
 
   const screenToWorld = useCallback(
     (clientX: number, clientY: number) => {
@@ -997,6 +1092,12 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
         return;
       }
 
+      if (e.key === "Escape" && connectSourceId) {
+        e.preventDefault();
+        onCancelConnectRelationship?.();
+        return;
+      }
+
       if (e.key === "Delete" || e.key === "Backspace") {
         if (selectedRelationshipId) {
           e.preventDefault();
@@ -1010,8 +1111,9 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
           e.preventDefault();
           const deletable = selectedTopicIds.filter((id) => id !== sheet.rootTopic.id);
           if (deletable.length > 0) {
+            const nextFocusId = pickFocusTopicAfterDelete(sheet, deletable);
             dispatch({ type: "topic/delete", sheetId: sheet.id, topicIds: deletable });
-            selectTopics([sheet.rootTopic.id]);
+            selectTopics([nextFocusId]);
           }
         }
         return;
@@ -1056,6 +1158,8 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
     setDrillRootId,
     applyTransformDom,
     computeFitCamera,
+    connectSourceId,
+    onCancelConnectRelationship,
     containerRef,
     editorRootRef,
     setCamera,
@@ -1064,6 +1168,12 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
   const handleSelectTopic = useCallback(
     (topicId: string, e: React.MouseEvent) => {
       e.stopPropagation();
+      if (connectSourceId) {
+        if (topicId !== connectSourceId) {
+          onCompleteConnectRelationship?.(topicId);
+        }
+        return;
+      }
       if (e.metaKey || e.ctrlKey || e.shiftKey) {
         const { selectedSet: curSet, selectedTopicIds: curIds } = sceneRef.current;
         const next = curSet.has(topicId)
@@ -1074,7 +1184,7 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
         selectTopics([topicId]);
       }
     },
-    [selectTopics],
+    [selectTopics, connectSourceId, onCompleteConnectRelationship],
   );
 
   const handleCommitEdit = useCallback(
@@ -1259,6 +1369,25 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
     [dispatch],
   );
 
+  const handleAddChildQuick = useCallback(
+    (parentId: string) => {
+      const { sheet: curSheet, deletedSet: curDeleted } = sceneRef.current;
+      const newId = generateId("t", curDeleted);
+      dispatch({ type: "topic/addChild", sheetId: curSheet.id, parentId, newId });
+      selectTopics([newId]);
+      requestAnimationFrame(() => {
+        setInitialEditChar(undefined);
+        setEditingTopicId(newId);
+      });
+    },
+    [dispatch, selectTopics, setEditingTopicId],
+  );
+
+  const singleSelectedId = selectedTopicIds.length === 1 ? selectedTopicIds[0] : null;
+  const singleSelectedTopic = singleSelectedId ? topicMap.get(singleSelectedId) : undefined;
+  const singleSelectedNode = singleSelectedId ? renderLayout.nodes.get(singleSelectedId) : undefined;
+  const connectSourceTopic = connectSourceId ? topicMap.get(connectSourceId) : undefined;
+
   const selectionAnnouncement = useMemo(
     () => buildSelectionAnnouncement(selectedTopicIds, topicMap, layout, t.a11y),
     [selectedTopicIds, topicMap, layout, t.a11y],
@@ -1335,6 +1464,7 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
           onToggleTask={handleToggleTask}
           onNavigateHref={handleNavigateHref}
           onOpenEvidence={onOpenEvidence}
+          onOpenNote={onOpenNote}
           onUpdateCallout={handleUpdateCallout}
           onStartDrag={handleStartDragTopic}
           onStartResizeWidth={handleStartResizeWidth}
@@ -1421,6 +1551,51 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
           onRejectAll={onRejectAllProposals}
         />
       )}
+
+      {/* Relationship Connect Mode Guide Banner */}
+      {!readOnly && connectSourceId && (
+        <div
+          role="status"
+          data-connect-mode-banner="true"
+          className="pointer-events-auto absolute left-1/2 top-3 z-40 flex max-w-[calc(100%-2rem)] -translate-x-1/2 items-center gap-2 rounded-full border border-[var(--lm-iris-border)] bg-[var(--lm-bg-glass)] px-3.5 py-1.5 text-xs font-medium text-[var(--lm-text-primary)] shadow-xl backdrop-blur-xl"
+        >
+          <Link2 className="h-3.5 w-3.5 shrink-0 text-[var(--lm-iris)]" />
+          <span className="truncate">
+            {t.dock.connectGuide(
+              connectSourceTopic ? richTextToPlainText(connectSourceTopic.title) || t.a11y.untitledTopic : t.a11y.untitledTopic,
+            )}
+          </span>
+          <button
+            type="button"
+            onClick={() => onCancelConnectRelationship?.()}
+            className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--lm-border-subtle)] px-2 py-0.5 text-[11px] text-[var(--lm-text-secondary)] hover:bg-[var(--lm-bg-hover)] hover:text-[var(--lm-text-primary)]"
+          >
+            <X className="h-3 w-3" /> {t.dock.connectCancel}
+          </button>
+        </div>
+      )}
+
+      {/* Selected Topic Floating Quick Pill (desktop + touch friendly) */}
+      {!readOnly &&
+        !editingTopicId &&
+        !dragState &&
+        !connectSourceId &&
+        !aiStreaming?.active &&
+        singleSelectedTopic &&
+        singleSelectedNode && (
+          <TopicQuickPill
+            topic={singleSelectedTopic}
+            layoutNode={singleSelectedNode}
+            camera={camera}
+            viewportSize={viewportSize}
+            isDark={palette.isDark}
+            onRunAiAction={onRunTopicAiAction}
+            onAddChild={handleAddChildQuick}
+            onToggleTask={handleToggleTask}
+            onOpenNote={(tid) => onOpenNote?.(tid)}
+            onOpenMoreMenu={(tid, pos) => onOpenContextMenu?.(tid, pos)}
+          />
+        )}
 
       {/* Drill Down Breadcrumb (F6) */}
       {drillRootId && (

@@ -1,0 +1,171 @@
+import React from "react";
+import * as Popover from "@radix-ui/react-popover";
+import {
+  CheckSquare,
+  CornerDownRight,
+  FileText,
+  MoreHorizontal,
+  Sparkles,
+} from "lucide-react";
+import type { CameraState, LayoutNode, MindmapTopic } from "@loomind/core";
+import type { NodeAiActionKind } from "@loomind/ai";
+import { useEditorI18n } from "../i18n.js";
+
+const FLOATING_AI_ACTIONS: NodeAiActionKind[] = [
+  "expand",
+  "tasks",
+  "elaborateNote",
+  "critique",
+  "summarize",
+];
+
+export interface TopicQuickPillProps {
+  topic: MindmapTopic;
+  layoutNode: LayoutNode;
+  camera: CameraState;
+  viewportSize: { width: number; height: number };
+  isDark: boolean;
+  onRunAiAction?: (topicId: string, action: NodeAiActionKind) => void;
+  onAddChild: (topicId: string) => void;
+  onToggleTask: (topicId: string) => void;
+  onOpenNote: (topicId: string) => void;
+  onOpenMoreMenu: (topicId: string, pos: { x: number; y: number }) => void;
+}
+
+/**
+ * Low-noise floating action pill anchored neatly above (or below near top edge)
+ * the currently selected single topic in screen space so it stays readable at any zoom level
+ * and unlocks touch-friendly access to AI actions, notes, tasks, and context menus.
+ */
+export const TopicQuickPill: React.FC<TopicQuickPillProps> = ({
+  topic,
+  layoutNode,
+  camera,
+  viewportSize,
+  isDark,
+  onRunAiAction,
+  onAddChild,
+  onToggleTask,
+  onOpenNote,
+  onOpenMoreMenu,
+}) => {
+  const { t } = useEditorI18n();
+  if (viewportSize.width <= 0 || viewportSize.height <= 0) return null;
+
+  const box = layoutNode.contentBox;
+  const centerX = (box.x + box.width / 2) * camera.scale + camera.x;
+  const topY = box.y * camera.scale + camera.y;
+  const bottomY = (box.y + box.height) * camera.scale + camera.y;
+
+  // Hide when node is completely scrolled outside the viewport
+  if (
+    centerX < -80 ||
+    centerX > viewportSize.width + 80 ||
+    bottomY < -40 ||
+    topY > viewportSize.height + 40
+  ) {
+    return null;
+  }
+
+  const placeBelow = topY < 54;
+  const clampedX = Math.max(116, Math.min(viewportSize.width - 116, centerX));
+  const posY = placeBelow
+    ? Math.min(viewportSize.height - 62, bottomY + 10)
+    : Math.max(10, topY - 40);
+
+  const btnCls =
+    "inline-flex h-7 items-center gap-1 rounded-full px-2 text-[11px] font-medium text-[var(--lm-text-secondary)] transition hover:bg-[var(--lm-bg-hover)] hover:text-[var(--lm-text-primary)] max-md:h-8 max-md:px-2.5";
+
+  return (
+    <div
+      data-topic-quick-pill="true"
+      role="toolbar"
+      aria-label={t.topic.quickMoreTitle}
+      className="pointer-events-auto absolute z-30 flex -translate-x-1/2 items-center gap-0.5 rounded-full border border-[var(--lm-border-strong)] bg-[var(--lm-bg-glass)] px-1.5 py-0.5 text-[var(--lm-text-primary)] shadow-[0_10px_28px_rgba(0,0,0,0.22)] backdrop-blur-xl"
+      style={{ left: clampedX, top: posY }}
+      onPointerDown={(e) => e.stopPropagation()}
+      onClick={(e) => e.stopPropagation()}
+    >
+      {onRunAiAction && (
+        <Popover.Root>
+          <Popover.Trigger asChild>
+            <button
+              type="button"
+              title={t.topic.quickAiTitle}
+              aria-label={t.topic.quickAiTitle}
+              className="inline-flex h-7 items-center gap-1 rounded-full bg-[var(--lm-iris-soft)] px-2 text-[11px] font-semibold text-[var(--lm-text-primary)] transition hover:brightness-110 max-md:h-8 max-md:px-2.5"
+            >
+              <Sparkles className="h-3.5 w-3.5 text-[var(--lm-iris)]" />
+              <span className="hidden sm:inline">AI</span>
+            </button>
+          </Popover.Trigger>
+          <Popover.Portal>
+            <Popover.Content
+              side={placeBelow ? "bottom" : "top"}
+              sideOffset={6}
+              collisionPadding={8}
+              data-editor-theme={isDark ? "dark" : "light"}
+              className="lm-editor-theme z-50 grid min-w-36 rounded-xl border border-[var(--lm-border-strong)] bg-[var(--lm-bg-glass)] p-1 text-xs text-[var(--lm-text-primary)] shadow-2xl backdrop-blur-xl"
+            >
+              {FLOATING_AI_ACTIONS.map((action) => (
+                <Popover.Close asChild key={action}>
+                  <button
+                    type="button"
+                    onClick={() => onRunAiAction(topic.id, action)}
+                    className="flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[11.5px] text-[var(--lm-text-secondary)] transition hover:bg-[var(--lm-bg-hover)] hover:text-[var(--lm-text-primary)] max-md:min-h-10"
+                  >
+                    <Sparkles className="h-3 w-3 shrink-0 text-[var(--lm-iris)]" />
+                    <span>{t.aiChat.quickActions[action].label}</span>
+                  </button>
+                </Popover.Close>
+              ))}
+            </Popover.Content>
+          </Popover.Portal>
+        </Popover.Root>
+      )}
+
+      <button
+        type="button"
+        onClick={() => onAddChild(topic.id)}
+        title={t.dock.addChildTitle}
+        aria-label={t.dock.addChildTitle}
+        className={btnCls}
+      >
+        <CornerDownRight className="h-3.5 w-3.5" />
+      </button>
+
+      <button
+        type="button"
+        onClick={() => onToggleTask(topic.id)}
+        title={t.topic.toggleTaskTitle}
+        aria-label={t.topic.toggleTaskTitle}
+        className={`${btnCls} ${topic.task ? "text-emerald-500" : ""}`}
+      >
+        <CheckSquare className="h-3.5 w-3.5" />
+      </button>
+
+      <button
+        type="button"
+        onClick={() => onOpenNote(topic.id)}
+        title={t.topic.editNoteTitle}
+        aria-label={t.topic.editNoteTitle}
+        className={`${btnCls} ${topic.note?.text ? "text-[var(--lm-iris)]" : ""}`}
+      >
+        <FileText className="h-3.5 w-3.5" />
+      </button>
+
+      <button
+        type="button"
+        onClick={(e) => {
+          const rect = e.currentTarget.getBoundingClientRect();
+          onOpenMoreMenu(topic.id, { x: rect.left, y: rect.bottom + 6 });
+        }}
+        title={t.topic.quickMoreTitle}
+        aria-label={t.topic.quickMoreTitle}
+        className={btnCls}
+      >
+        <MoreHorizontal className="h-3.5 w-3.5" />
+      </button>
+    </div>
+  );
+};

@@ -3,6 +3,7 @@ import type { StoreApi } from "zustand";
 import {
   createMindmapStore,
   findTopicLocation,
+  generateId,
   getPalette,
   getTemplate,
   LayoutEngine,
@@ -10,6 +11,7 @@ import {
   type Locale,
   type MindmapDocument,
   type MindmapStoreState,
+  type MindmapTopic,
   type PeerPresence,
   type SyncAdapter,
   type TopicOrigin,
@@ -18,13 +20,15 @@ import {
   applyAiProposalItem,
   applyAiProposalsBatch,
   type AiProposalItem,
+  type NodeAiActionKind,
 } from "@loomind/ai";
 import { DomTextMeasurer } from "./canvas/DomMeasurer.js";
 import { createLayoutPreparer } from "./canvas/prepared-layout.js";
 import { computeCenterCameraForBox } from "./canvas/viewport-camera.js";
-import type { AiChatMessage, AiChatPersistence, EditorAiRuntime } from "./ai-runtime.js";
+import type { AiChatMessage, AiChatPersistence, EditorAiRuntime, InitialAiPayload } from "./ai-runtime.js";
 import { HybridCanvas } from "./canvas/HybridCanvas.js";
 import { Minimap } from "./canvas/Minimap.js";
+import { filterProposalSelectedChildren } from "./chrome/ai-intent-helpers.js";
 import { AiChatPanel, type QueuedAiRequest } from "./chrome/AiChatPanel.js";
 import { CanvasDock } from "./chrome/CanvasDock.js";
 import { CommandK } from "./chrome/CommandK.js";
@@ -37,6 +41,7 @@ import { FormatPanel } from "./chrome/FormatPanel.js";
 import { resolveInitialLeftPanel, type LeftPanelMode } from "./chrome/left-panel.js";
 import { SheetBar } from "./chrome/SheetBar.js";
 import { ShortcutsHelp } from "./chrome/ShortcutsHelp.js";
+import { TopicRichEditorDialog, type TopicInlineEditorModalState } from "./chrome/TopicRichEditorDialog.js";
 import { TopToolbar } from "./chrome/TopToolbar.js";
 import { MindmapStoreContext, useMindmapStore, useMindmapStoreApi } from "./context.js";
 import { useEditorI18n } from "./i18n.js";
@@ -96,6 +101,7 @@ export interface MindmapEditorProps {
   leftPanel?: LeftPanelMode;
   onLeftPanelChange?: (panel: LeftPanelMode) => void;
   initialAiPrompt?: string;
+  initialAiPayload?: InitialAiPayload;
   aiSeedTitle?: string;
   initialRightPanel?: "none" | "ai" | "format";
   readOnly?: boolean;
@@ -118,6 +124,7 @@ const MindmapEditorInner: React.FC<
     | "leftPanel"
     | "onLeftPanelChange"
     | "initialAiPrompt"
+    | "initialAiPayload"
     | "aiSeedTitle"
     | "initialRightPanel"
     | "readOnly"
@@ -135,6 +142,7 @@ const MindmapEditorInner: React.FC<
   leftPanel: controlledLeftPanel,
   onLeftPanelChange,
   initialAiPrompt,
+  initialAiPayload,
   aiSeedTitle,
   initialRightPanel,
   readOnly = false,
@@ -173,6 +181,7 @@ const MindmapEditorInner: React.FC<
     resolveInitialLeftPanel({
       readOnly,
       initialAiPrompt,
+      hasInitialAiPayload: Boolean(initialAiPayload),
       initialLeftPanel,
       initialRightPanel,
       viewportWidth: typeof window === "undefined" ? undefined : window.innerWidth,
@@ -200,8 +209,19 @@ const MindmapEditorInner: React.FC<
   );
 
   const [queuedAiRequest, setQueuedAiRequest] = useState<QueuedAiRequest | undefined>(() =>
-    initialAiPrompt ? { type: "prompt", prompt: initialAiPrompt } : undefined,
+    initialAiPayload
+      ? { type: "prompt", prompt: initialAiPayload.prompt, payload: initialAiPayload }
+      : initialAiPrompt
+        ? { type: "prompt", prompt: initialAiPrompt }
+        : undefined,
   );
+  const [aiStreaming, setAiStreaming] = useState<{ active: boolean; mode: "full" | "branch" | null }>({
+    active: false,
+    mode: null,
+  });
+  const [mobileAiSheetHeight, setMobileAiSheetHeight] = useState<"half" | "full">("half");
+  const [connectSourceId, setConnectSourceId] = useState<string | null>(null);
+  const [richEditorModal, setRichEditorModal] = useState<TopicInlineEditorModalState | null>(null);
   const canOpenAiPanel = !readOnly || Boolean(chatPersistence);
 
   // Sync read-only guards & mobile format panel collapse
@@ -219,18 +239,25 @@ const MindmapEditorInner: React.FC<
   }, [readOnly, chatPersistence, setFormatPanelOpen, setLeftPanel]);
 
   // Sync left panel in uncontrolled mode only when initial panel props change after mount
-  const initialPanelPropsRef = useRef({ initialAiPrompt, initialLeftPanel, initialRightPanel });
+  const initialPanelPropsRef = useRef({ initialAiPrompt, initialAiPayload, initialLeftPanel, initialRightPanel });
   useEffect(() => {
     const prev = initialPanelPropsRef.current;
-    const aiPromptChanged = prev.initialAiPrompt !== initialAiPrompt;
+    const aiPromptChanged = prev.initialAiPrompt !== initialAiPrompt || prev.initialAiPayload !== initialAiPayload;
     const leftChanged = prev.initialLeftPanel !== initialLeftPanel;
     const rightChanged = prev.initialRightPanel !== initialRightPanel;
     if (!aiPromptChanged && !leftChanged && !rightChanged) {
       return;
     }
-    initialPanelPropsRef.current = { initialAiPrompt, initialLeftPanel, initialRightPanel };
+    initialPanelPropsRef.current = { initialAiPrompt, initialAiPayload, initialLeftPanel, initialRightPanel };
+    if (aiPromptChanged && !readOnly) {
+      if (initialAiPayload) {
+        setQueuedAiRequest({ type: "prompt", prompt: initialAiPayload.prompt, payload: initialAiPayload });
+      } else if (initialAiPrompt) {
+        setQueuedAiRequest({ type: "prompt", prompt: initialAiPrompt });
+      }
+    }
     if (readOnly || isLeftPanelControlled) return;
-    if (aiPromptChanged && initialAiPrompt) {
+    if (aiPromptChanged && (initialAiPayload || initialAiPrompt)) {
       setLeftPanel("ai");
     } else if (leftChanged && initialLeftPanel !== undefined) {
       setLeftPanel(initialLeftPanel);
@@ -238,7 +265,7 @@ const MindmapEditorInner: React.FC<
       if (initialRightPanel === "ai") setLeftPanel("ai");
       else if (initialRightPanel === "none") setLeftPanel("none");
     }
-  }, [initialAiPrompt, initialLeftPanel, initialRightPanel, readOnly, isLeftPanelControlled, setLeftPanel]);
+  }, [initialAiPrompt, initialAiPayload, initialLeftPanel, initialRightPanel, readOnly, isLeftPanelControlled, setLeftPanel]);
 
   // Auto-collapse irrelevant right Format panel & duplicate left outline in fullscreen Outline mode
   useEffect(() => {
@@ -274,11 +301,15 @@ const MindmapEditorInner: React.FC<
     setPendingProposals((prev) => [...prev.filter((p) => p.status === "pending"), ...items]);
   }, []);
 
-  const handleAcceptProposal = useCallback((proposalId: string) => {
+  const handleAcceptProposal = useCallback((proposalId: string, selectedIndices?: number[]) => {
     setPendingProposals((prev) => {
       const target = prev.find((p) => p.id === proposalId && p.status === "pending");
       if (!target) return prev;
-      applyAiProposalItem(adapter, target);
+      const filtered = selectedIndices
+        ? filterProposalSelectedChildren(target, new Set(selectedIndices))
+        : target;
+      if (!filtered) return prev;
+      applyAiProposalItem(adapter, filtered);
       return prev.map((p) => (p.id === proposalId ? { ...p, status: "accepted" as const } : p));
     });
   }, [adapter]);
@@ -374,6 +405,63 @@ const MindmapEditorInner: React.FC<
     setQueuedAiRequest(request);
   };
 
+  const handleRunTopicAiAction = (topicId: string, action: NodeAiActionKind) => {
+    openAiChat({
+      type: "prompt",
+      prompt: "",
+      explicitAction: action,
+      topicId,
+    });
+  };
+
+  const handleCompleteConnectRelationship = useCallback(
+    (targetTopicId: string) => {
+      if (!connectSourceId || connectSourceId === targetTopicId) {
+        setConnectSourceId(null);
+        return;
+      }
+      const deletedSet = new Set(doc.deletedIds);
+      dispatch({
+        type: "relationship/upsert",
+        sheetId: activeSheet.id,
+        relationship: {
+          id: generateId("rel", deletedSet),
+          fromId: connectSourceId,
+          toId: targetTopicId,
+          title: t.dock.defaultRelationship,
+        },
+      });
+      setConnectSourceId(null);
+    },
+    [connectSourceId, doc.deletedIds, dispatch, activeSheet.id, t.dock.defaultRelationship],
+  );
+
+  const handleSaveNote = useCallback(
+    (topicId: string, text: string) => {
+      dispatch({ type: "topic/setNote", sheetId: activeSheet.id, topicId, text });
+    },
+    [dispatch, activeSheet.id],
+  );
+
+  const handleSaveEquation = useCallback(
+    (topicId: string, latex: string) => {
+      dispatch({ type: "topic/setEquation", sheetId: activeSheet.id, topicId, latex });
+    },
+    [dispatch, activeSheet.id],
+  );
+
+  const handleSaveHref = useCallback(
+    (topicId: string, href: MindmapTopic["href"] | null) => {
+      dispatch({
+        type: "topic/setHref",
+        sheetId: activeSheet.id,
+        topicId,
+        href: href ?? undefined,
+      });
+    },
+    [dispatch, activeSheet.id],
+  );
+
   const focusTopicOnCanvas = useCallback(
     (topicId: string) => {
       const node = layout.nodes.get(topicId);
@@ -406,6 +494,11 @@ const MindmapEditorInner: React.FC<
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.isComposing || pitchMode) return;
       if (e.key === "Escape") {
+        if (connectSourceId) {
+          e.preventDefault();
+          setConnectSourceId(null);
+          return;
+        }
         if (contextMenu) {
           e.preventDefault();
           setContextMenu(null);
@@ -448,7 +541,7 @@ const MindmapEditorInner: React.FC<
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [zenMode, pitchMode, contextMenu, cmdkOpen, findOpen, formatPanelOpen, formatCoversLeft, canOpenAiPanel, readOnly, viewMode]);
+  }, [zenMode, pitchMode, connectSourceId, contextMenu, cmdkOpen, findOpen, formatPanelOpen, formatCoversLeft, canOpenAiPanel, readOnly, viewMode]);
 
   const showLeftSidebar = !zenMode && leftPanel !== "none" && !(leftPanel === "ai" && !canOpenAiPanel);
 
@@ -473,7 +566,14 @@ const MindmapEditorInner: React.FC<
       <div className="relative flex min-h-0 flex-1 overflow-hidden">
         {showLeftSidebar && (
           <aside
-            className={`absolute inset-y-0 left-0 z-40 ${formatCoversLeft ? "hidden" : "flex"} w-[340px] max-w-full shrink-0 flex-col border-r border-[var(--lm-border-subtle)] bg-[var(--lm-bg-sidebar)] text-[12.5px] text-[var(--lm-text-primary)] shadow-2xl max-md:w-full max-md:border-r-0 md:static md:h-full md:shadow-none`}
+            data-mobile-sheet={leftPanel === "ai" ? mobileAiSheetHeight : undefined}
+            className={`absolute left-0 z-40 ${formatCoversLeft ? "hidden" : "flex"} w-[340px] max-w-full shrink-0 flex-col border-r border-[var(--lm-border-subtle)] bg-[var(--lm-bg-sidebar)] text-[12.5px] text-[var(--lm-text-primary)] shadow-2xl md:static md:inset-y-0 md:h-full md:shadow-none ${
+              leftPanel === "ai"
+                ? mobileAiSheetHeight === "half"
+                  ? "max-md:inset-x-0 max-md:bottom-0 max-md:top-auto max-md:h-[52dvh] max-md:w-full max-md:rounded-t-2xl max-md:border-r-0 max-md:border-t"
+                  : "max-md:inset-0 max-md:h-full max-md:w-full max-md:border-r-0"
+                : "inset-y-0 max-md:w-full max-md:border-r-0"
+            }`}
             aria-label={leftPanel === "ai" ? t.aiChat.ariaLabel : t.outliner.title}
           >
             {leftPanel === "ai" && canOpenAiPanel ? (
@@ -487,6 +587,11 @@ const MindmapEditorInner: React.FC<
                 aiRuntime={aiRuntime}
                 chatPersistence={chatPersistence}
                 readOnly={readOnly}
+                mobileSheetHeight={mobileAiSheetHeight}
+                onToggleMobileSheetHeight={() =>
+                  setMobileAiSheetHeight((prev) => (prev === "half" ? "full" : "half"))
+                }
+                onAiStreamingChange={setAiStreaming}
                 onFocusTopic={focusTopicOnCanvas}
                 onConsumeQueuedRequest={() => setQueuedAiRequest(undefined)}
                 onMessagesChange={onAiMessagesChange}
@@ -531,8 +636,14 @@ const MindmapEditorInner: React.FC<
                 onRejectProposal={handleRejectProposal}
                 onAcceptAllProposals={handleAcceptAllProposals}
                 onRejectAllProposals={handleRejectAllProposals}
+                aiStreaming={aiStreaming}
+                connectSourceId={connectSourceId}
+                onCompleteConnectRelationship={handleCompleteConnectRelationship}
+                onCancelConnectRelationship={() => setConnectSourceId(null)}
                 onFocusTopic={focusTopicOnCanvas}
                 onOpenEvidence={(tid) => setEvidenceTopicId(tid)}
+                onOpenNote={readOnly ? undefined : (tid) => setRichEditorModal({ kind: "note", topicId: tid })}
+                onRunTopicAiAction={readOnly ? undefined : handleRunTopicAiAction}
                 onNavigateCrossMapHref={onNavigateCrossMapHref}
                 onOpenContextMenu={(topicId, pos) => setContextMenu({ topicId, ...pos })}
                 onOpenAi={() => openAiChat()}
@@ -555,7 +666,15 @@ const MindmapEditorInner: React.FC<
                 onFocusTopic={focusTopicOnCanvas}
                 onClose={() => setFindOpen(false)}
               />
-              {!readOnly && <CanvasDock isDark={isDark} />}
+              {!readOnly && (
+                <CanvasDock
+                  isDark={isDark}
+                  onStartConnectRelationship={(tid) => setConnectSourceId(tid)}
+                  onOpenNoteEditor={(tid) => setRichEditorModal({ kind: "note", topicId: tid })}
+                  onOpenEquationEditor={(tid) => setRichEditorModal({ kind: "equation", topicId: tid })}
+                  onOpenHyperlinkEditor={(tid) => setRichEditorModal({ kind: "hyperlink", topicId: tid })}
+                />
+              )}
               <Minimap layout={layout} appearance={chromeTheme} viewportRef={viewportRef} />
               {!zenMode && <ShortcutsHelp isDark={isDark} />}
             </>
@@ -580,7 +699,22 @@ const MindmapEditorInner: React.FC<
         readOnly={readOnly}
         onClose={() => setContextMenu(null)}
         onOpenAiForTopic={readOnly ? undefined : (topicId) => openAiChat({ type: "focus", topicId })}
+        onRunAiActionForTopic={readOnly ? undefined : handleRunTopicAiAction}
+        onEditNote={readOnly ? undefined : (topicId) => setRichEditorModal({ kind: "note", topicId })}
+        onEditHyperlink={readOnly ? undefined : (topicId) => setRichEditorModal({ kind: "hyperlink", topicId })}
+        onStartConnectRelationship={readOnly ? undefined : (topicId) => setConnectSourceId(topicId)}
       />
+      {!readOnly && (
+        <TopicRichEditorDialog
+          state={richEditorModal}
+          sheet={activeSheet}
+          isDark={isDark}
+          onSaveNote={handleSaveNote}
+          onSaveEquation={handleSaveEquation}
+          onSaveHref={handleSaveHref}
+          onClose={() => setRichEditorModal(null)}
+        />
+      )}
       {fileAction === "import" && !readOnly && (
         <Suspense fallback={null}>
           <LazyImportModal isDark={isDark} onClose={() => setFileAction(null)} />
@@ -641,6 +775,7 @@ export const MindmapEditor: React.FC<MindmapEditorProps> = ({
   leftPanel,
   onLeftPanelChange,
   initialAiPrompt,
+  initialAiPayload,
   aiSeedTitle,
   initialRightPanel,
   readOnly = false,
@@ -713,7 +848,8 @@ export const MindmapEditor: React.FC<MindmapEditorProps> = ({
         leftPanel={leftPanel}
         onLeftPanelChange={onLeftPanelChange}
         initialAiPrompt={initialAiPrompt}
-        aiSeedTitle={aiSeedTitle ?? initialAiPrompt}
+        initialAiPayload={initialAiPayload}
+        aiSeedTitle={aiSeedTitle ?? initialAiPayload?.prompt ?? initialAiPrompt}
         initialRightPanel={initialRightPanel}
         readOnly={readOnly}
         aiRuntime={aiRuntime}

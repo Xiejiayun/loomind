@@ -26,9 +26,19 @@ import { useEditorI18n } from "../i18n.js";
 
 interface CanvasDockProps {
   isDark: boolean;
+  onStartConnectRelationship?: (sourceTopicId: string) => void;
+  onOpenNoteEditor?: (topicId: string) => void;
+  onOpenEquationEditor?: (topicId: string) => void;
+  onOpenHyperlinkEditor?: (topicId: string) => void;
 }
 
-export const CanvasDock: React.FC<CanvasDockProps> = ({ isDark }) => {
+export const CanvasDock: React.FC<CanvasDockProps> = ({
+  isDark,
+  onStartConnectRelationship,
+  onOpenNoteEditor,
+  onOpenEquationEditor,
+  onOpenHyperlinkEditor,
+}) => {
   const doc = useMindmapStore((s) => s.doc);
   const zenMode = useMindmapStore((s) => s.zenMode);
   const selectedTopicIds = useMindmapStore((s) => s.selectedTopicIds);
@@ -111,6 +121,10 @@ export const CanvasDock: React.FC<CanvasDockProps> = ({ isDark }) => {
   };
 
   const handleAddRelationship = () => {
+    if (onStartConnectRelationship) {
+      onStartConnectRelationship(primaryId);
+      return;
+    }
     const fromId = primaryId;
     const toId = sheet.rootTopic.children.find((c) => c.id !== fromId)?.id;
     if (!toId) return;
@@ -224,47 +238,74 @@ export const CanvasDock: React.FC<CanvasDockProps> = ({ isDark }) => {
           >
             <div className={groupTitleCls}>{t.dock.structureGroup}</div>
             <div className="grid grid-cols-2 gap-1.5">
-              <PopItem icon={<Share2 className="h-3.5 w-3.5" />} label={t.dock.relationship} onClick={handleAddRelationship} hoverCls={hoverCls} />
-              <PopItem icon={<SquareDashedBottom className="h-3.5 w-3.5" />} label={t.dock.boundary} onClick={handleAddBoundary} hoverCls={hoverCls} />
-              <PopItem icon={<Braces className="h-3.5 w-3.5" />} label={t.dock.summary} onClick={handleAddSummary} hoverCls={hoverCls} />
-              <PopItem icon={<MessageSquare className="h-3.5 w-3.5" />} label={t.dock.callout} onClick={handleAddCallout} hoverCls={hoverCls} />
+              <Popover.Close asChild>
+                <PopItem icon={<Share2 className="h-3.5 w-3.5" />} label={t.dock.relationship} onClick={handleAddRelationship} hoverCls={hoverCls} />
+              </Popover.Close>
+              <Popover.Close asChild>
+                <PopItem icon={<SquareDashedBottom className="h-3.5 w-3.5" />} label={t.dock.boundary} onClick={handleAddBoundary} hoverCls={hoverCls} />
+              </Popover.Close>
+              <Popover.Close asChild>
+                <PopItem icon={<Braces className="h-3.5 w-3.5" />} label={t.dock.summary} onClick={handleAddSummary} hoverCls={hoverCls} />
+              </Popover.Close>
+              <Popover.Close asChild>
+                <PopItem icon={<MessageSquare className="h-3.5 w-3.5" />} label={t.dock.callout} onClick={handleAddCallout} hoverCls={hoverCls} />
+              </Popover.Close>
             </div>
 
             <div className="my-2 h-px bg-[var(--lm-border-subtle)]" />
             <div className={groupTitleCls}>{t.dock.richMediaGroup}</div>
             <div className="grid grid-cols-2 gap-1.5">
-              <PopItem icon={<ImagePlus className="h-3.5 w-3.5" />} label={t.dock.uploadImage} onClick={() => imgInputRef.current?.click()} hoverCls={hoverCls} />
+              <Popover.Close asChild>
+                <PopItem icon={<ImagePlus className="h-3.5 w-3.5" />} label={t.dock.uploadImage} onClick={() => imgInputRef.current?.click()} hoverCls={hoverCls} />
+              </Popover.Close>
               {primaryTopic?.image && (
+                <Popover.Close asChild>
+                  <PopItem
+                    icon={<Trash2 className="h-3.5 w-3.5" />}
+                    label={t.topic.deleteImage}
+                    onClick={() => dispatch({ type: "topic/setImage", sheetId: sheet.id, topicId: primaryId })}
+                    hoverCls={hoverCls}
+                  />
+                </Popover.Close>
+              )}
+              <Popover.Close asChild>
                 <PopItem
-                  icon={<Trash2 className="h-3.5 w-3.5" />}
-                  label={t.topic.deleteImage}
-                  onClick={() => dispatch({ type: "topic/setImage", sheetId: sheet.id, topicId: primaryId })}
+                  icon={<Sigma className="h-3.5 w-3.5" />}
+                  label={t.dock.equation}
+                  onClick={() => {
+                    if (onOpenEquationEditor) {
+                      onOpenEquationEditor(primaryId);
+                    } else {
+                      dispatch({ type: "topic/setEquation", sheetId: sheet.id, topicId: primaryId, latex: "E = mc^2" });
+                    }
+                  }}
                   hoverCls={hoverCls}
                 />
-              )}
-              <PopItem
-                icon={<Sigma className="h-3.5 w-3.5" />}
-                label={t.dock.equation}
-                onClick={() => dispatch({ type: "topic/setEquation", sheetId: sheet.id, topicId: primaryId, latex: "E = mc^2" })}
-                hoverCls={hoverCls}
-              />
-              <PopItem
-                icon={<FileText className="h-3.5 w-3.5" />}
-                label={t.dock.note}
-                onClick={() => dispatch({ type: "topic/setNote", sheetId: sheet.id, topicId: primaryId, text: t.dock.defaultNote })}
-                hoverCls={hoverCls}
-              />
-              <PopItem
-                icon={<Link2 className="h-3.5 w-3.5" />}
-                label={t.dock.hyperlink}
-                onClick={() => {
-                  const raw = window.prompt(t.dock.linkPrompt, "https://");
-                  const trimmed = raw?.trim();
-                  if (!trimmed || trimmed === "https://" || trimmed === "http://") return;
-                  dispatch({ type: "topic/setHref", sheetId: sheet.id, topicId: primaryId, href: { kind: "url", target: trimmed } });
-                }}
-                hoverCls={hoverCls}
-              />
+              </Popover.Close>
+              <Popover.Close asChild>
+                <PopItem
+                  icon={<FileText className="h-3.5 w-3.5" />}
+                  label={t.dock.note}
+                  onClick={() => {
+                    if (onOpenNoteEditor) {
+                      onOpenNoteEditor(primaryId);
+                    } else {
+                      dispatch({ type: "topic/setNote", sheetId: sheet.id, topicId: primaryId, text: t.dock.defaultNote });
+                    }
+                  }}
+                  hoverCls={hoverCls}
+                />
+              </Popover.Close>
+              <Popover.Close asChild>
+                <PopItem
+                  icon={<Link2 className="h-3.5 w-3.5" />}
+                  label={t.dock.hyperlink}
+                  onClick={() => {
+                    onOpenHyperlinkEditor?.(primaryId);
+                  }}
+                  hoverCls={hoverCls}
+                />
+              </Popover.Close>
             </div>
           </Popover.Content>
         </Popover.Portal>
@@ -273,18 +314,24 @@ export const CanvasDock: React.FC<CanvasDockProps> = ({ isDark }) => {
   );
 };
 
-const PopItem: React.FC<{
-  icon: React.ReactNode;
-  label: string;
-  onClick: () => void;
-  hoverCls: string;
-}> = ({ icon, label, onClick, hoverCls }) => (
+const PopItem = React.forwardRef<
+  HTMLButtonElement,
+  {
+    icon: React.ReactNode;
+    label: string;
+    onClick: () => void;
+    hoverCls: string;
+  } & React.ButtonHTMLAttributes<HTMLButtonElement>
+>(({ icon, label, onClick, hoverCls, ...rest }, ref) => (
   <button
+    ref={ref}
     type="button"
     onClick={onClick}
+    {...rest}
     className={`flex w-full items-center gap-2 rounded-xl border border-[var(--lm-border-subtle)] bg-[var(--lm-bg-surface)]/80 px-2.5 py-2 text-left font-medium transition hover:border-[var(--lm-iris-border)] ${hoverCls}`}
   >
     <span className="shrink-0 opacity-85">{icon}</span>
     <span className="truncate">{label}</span>
   </button>
-);
+));
+PopItem.displayName = "PopItem";

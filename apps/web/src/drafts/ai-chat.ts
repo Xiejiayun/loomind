@@ -2,9 +2,24 @@ import { getLocale } from "@mindmap/core/i18n";
 import type { AiChatMessage, AiChatPersistence } from "@mindmap/editor";
 import { OWNER_HEADER } from "./shared.js";
 
+export const AI_CHAT_IDB_NAME = "loomind-ai-chat-v1";
+export const AI_CHAT_IDB_STORE = "threads";
+const AI_CHAT_IDB_VERSION = 1;
+
 const STORAGE_PREFIX = "loomind:ai-chat:v1";
 const PENDING_SUFFIX = ":pending";
 const MAX_CACHED_MESSAGES = 100;
+
+interface StoredAiChatRecord {
+  key: string;
+  messages: AiChatMessage[];
+  pending: boolean;
+  updatedAt: number;
+}
+
+const memoryCache = new Map<string, StoredAiChatRecord>();
+let cachedDbPromise: Promise<IDBDatabase | null> | null = null;
+let cachedIdbFactory: IDBFactory | undefined;
 
 function cacheKey(owner: string, mapId: string): string {
   return `${STORAGE_PREFIX}:${owner}:${mapId}`;
@@ -21,34 +36,247 @@ function normalizeForPersist(messages: AiChatMessage[]): AiChatMessage[] {
     .map(({ pending: _p, upgradePrompt: _u, ...rest }) => rest);
 }
 
-export function readLocalAiChatCache(owner: string, mapId: string): AiChatMessage[] {
+function getIndexedDbFactory(): IDBFactory | null {
   try {
-    const raw = localStorage.getItem(cacheKey(owner, mapId));
-    if (!raw) return [];
-    const parsed = JSON.parse(raw) as unknown;
-    return Array.isArray(parsed) ? (parsed as AiChatMessage[]) : [];
+    return typeof indexedDB !== "undefined" && indexedDB ? indexedDB : null;
   } catch {
-    return [];
+    return null;
   }
 }
 
-export function seedLocalAiChatCache(owner: string, mapId: string, messages: AiChatMessage[]): void {
-  const clean = normalizeForPersist(messages);
-  if (clean.length === 0) return;
+function openChatDb(): Promise<IDBDatabase | null> {
+  const factory = getIndexedDbFactory();
+  if (!factory) return Promise.resolve(null);
+  if (cachedDbPromise && cachedIdbFactory === factory) {
+    return cachedDbPromise;
+  }
+  cachedIdbFactory = factory;
+  cachedDbPromise = new Promise<IDBDatabase | null>((resolve) => {
+    try {
+      const req = factory.open(AI_CHAT_IDB_NAME, AI_CHAT_IDB_VERSION);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(AI_CHAT_IDB_STORE)) {
+          db.createObjectStore(AI_CHAT_IDB_STORE, { keyPath: "key" });
+        }
+      };
+      req.onsuccess = () => {
+        const db = req.result;
+        db.onversionchange = () => {
+          db.close();
+          if (cachedIdbFactory === factory) cachedDbPromise = null;
+        };
+        resolve(db);
+      };
+      req.onerror = () => {
+        if (cachedIdbFactory === factory) cachedDbPromise = null;
+        resolve(null);
+      };
+      req.onblocked = () => {
+        resolve(null);
+      };
+    } catch {
+      if (cachedIdbFactory === factory) cachedDbPromise = null;
+      resolve(null);
+    }
+  });
+  return cachedDbPromise;
+}
+
+async function idbGetRecord(key: string): Promise<StoredAiChatRecord | null> {
+  const db = await openChatDb();
+  if (!db) return null;
+  return new Promise<StoredAiChatRecord | null>((resolve) => {
+    try {
+      const tx = db.transaction(AI_CHAT_IDB_STORE, "readonly");
+      const req = tx.objectStore(AI_CHAT_IDB_STORE).get(key);
+      req.onsuccess = () => {
+        const value = req.result as StoredAiChatRecord | undefined;
+        if (!value || !Array.isArray(value.messages)) {
+          resolve(null);
+          return;
+        }
+        resolve({
+          key,
+          messages: normalizeForPersist(value.messages),
+          pending: Boolean(value.pending),
+          updatedAt: typeof value.updatedAt === "number" ? value.updatedAt : Date.now(),
+        });
+      };
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+async function idbPutRecord(record: StoredAiChatRecord): Promise<boolean> {
+  const db = await openChatDb();
+  if (!db) return false;
+  return new Promise<boolean>((resolve) => {
+    try {
+      const tx = db.transaction(AI_CHAT_IDB_STORE, "readwrite");
+      tx.objectStore(AI_CHAT_IDB_STORE).put(record);
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => resolve(false);
+      tx.onabort = () => resolve(false);
+    } catch {
+      resolve(false);
+    }
+  });
+}
+
+async function idbDeleteRecord(key: string): Promise<boolean> {
+  const db = await openChatDb();
+  if (!db) return false;
+  return new Promise<boolean>((resolve) => {
+    try {
+      const tx = db.transaction(AI_CHAT_IDB_STORE, "readwrite");
+      tx.objectStore(AI_CHAT_IDB_STORE).delete(key);
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => resolve(false);
+      tx.onabort = () => resolve(false);
+    } catch {
+      resolve(false);
+    }
+  });
+}
+
+function readLegacyLocalStorage(owner: string, mapId: string): StoredAiChatRecord | null {
   try {
-    localStorage.setItem(cacheKey(owner, mapId), JSON.stringify(clean));
-    localStorage.setItem(pendingKey(owner, mapId), "1");
+    if (typeof localStorage === "undefined") return null;
+    const key = cacheKey(owner, mapId);
+    const raw = localStorage.getItem(key);
+    const pending = localStorage.getItem(pendingKey(owner, mapId)) === "1";
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return null;
+    return {
+      key,
+      messages: normalizeForPersist(parsed as AiChatMessage[]),
+      pending,
+      updatedAt: Date.now(),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeLegacyLocalStorage(owner: string, mapId: string, messages: AiChatMessage[], pending: boolean): void {
+  try {
+    if (typeof localStorage === "undefined") return;
+    localStorage.setItem(cacheKey(owner, mapId), JSON.stringify(messages));
+    if (pending) localStorage.setItem(pendingKey(owner, mapId), "1");
+    else localStorage.removeItem(pendingKey(owner, mapId));
   } catch {
     // Ignore storage quota errors
   }
 }
 
-export function clearLocalAiChatCache(owner: string, mapId: string): void {
+function clearLegacyLocalStorage(owner: string, mapId: string): void {
   try {
+    if (typeof localStorage === "undefined") return;
     localStorage.removeItem(cacheKey(owner, mapId));
     localStorage.removeItem(pendingKey(owner, mapId));
   } catch {
     // Ignore storage errors
+  }
+}
+
+async function readRecordAsync(owner: string, mapId: string): Promise<StoredAiChatRecord | null> {
+  const key = cacheKey(owner, mapId);
+  const fromIdb = await idbGetRecord(key);
+  if (fromIdb) {
+    memoryCache.set(key, fromIdb);
+    return fromIdb;
+  }
+
+  // Smooth one-time migration from legacy localStorage entries into IndexedDB
+  const legacy = readLegacyLocalStorage(owner, mapId);
+  if (legacy) {
+    memoryCache.set(key, legacy);
+    const migrated = await idbPutRecord(legacy);
+    if (migrated) {
+      clearLegacyLocalStorage(owner, mapId);
+    }
+    return legacy;
+  }
+
+  return memoryCache.get(key) ?? null;
+}
+
+async function writeRecordAsync(owner: string, mapId: string, messages: AiChatMessage[], pending: boolean): Promise<void> {
+  const key = cacheKey(owner, mapId);
+  const clean = normalizeForPersist(messages);
+  const record: StoredAiChatRecord = {
+    key,
+    messages: clean,
+    pending,
+    updatedAt: Date.now(),
+  };
+  memoryCache.set(key, record);
+
+  const storedInIdb = await idbPutRecord(record);
+  if (storedInIdb) {
+    // Keep localStorage clean once IndexedDB holds the thread so 5 MiB quota is freed
+    clearLegacyLocalStorage(owner, mapId);
+  } else {
+    writeLegacyLocalStorage(owner, mapId, clean, pending);
+  }
+}
+
+export function resetAiChatStorageForTests(): void {
+  memoryCache.clear();
+  cachedDbPromise = null;
+  cachedIdbFactory = undefined;
+}
+
+export function readLocalAiChatCache(owner: string, mapId: string): AiChatMessage[] {
+  const key = cacheKey(owner, mapId);
+  const inMemory = memoryCache.get(key);
+  if (inMemory) {
+    return inMemory.messages;
+  }
+  const legacy = readLegacyLocalStorage(owner, mapId);
+  if (legacy) {
+    memoryCache.set(key, legacy);
+    return legacy.messages;
+  }
+  return [];
+}
+
+export async function readLocalAiChatCacheAsync(owner: string, mapId: string): Promise<AiChatMessage[]> {
+  const record = await readRecordAsync(owner, mapId);
+  return record ? record.messages : [];
+}
+
+export function seedLocalAiChatCache(owner: string, mapId: string, messages: AiChatMessage[]): void {
+  const clean = normalizeForPersist(messages);
+  if (clean.length === 0) return;
+  const key = cacheKey(owner, mapId);
+  const record: StoredAiChatRecord = {
+    key,
+    messages: clean,
+    pending: true,
+    updatedAt: Date.now(),
+  };
+  memoryCache.set(key, record);
+  if (getIndexedDbFactory()) {
+    void idbPutRecord(record).then((ok) => {
+      if (ok) clearLegacyLocalStorage(owner, mapId);
+      else writeLegacyLocalStorage(owner, mapId, clean, true);
+    });
+  } else {
+    writeLegacyLocalStorage(owner, mapId, clean, true);
+  }
+}
+
+export function clearLocalAiChatCache(owner: string, mapId: string): void {
+  const key = cacheKey(owner, mapId);
+  memoryCache.delete(key);
+  clearLegacyLocalStorage(owner, mapId);
+  if (getIndexedDbFactory()) {
+    void idbDeleteRecord(key);
   }
 }
 
@@ -84,7 +312,6 @@ export function createMapAiChatPersistence(
   readOnly = false,
 ): AiChatPersistence {
   const key = cacheKey(owner, mapId);
-  const pKey = pendingKey(owner, mapId);
   const syncedPayloads = new Map<string, string>();
 
   const recordSynced = (messages: AiChatMessage[]) => {
@@ -96,16 +323,10 @@ export function createMapAiChatPersistence(
   const unsyncedDelta = (messages: AiChatMessage[]) =>
     messages.filter((msg) => syncedPayloads.get(msg.id) !== JSON.stringify(msg));
 
-  const writeCache = (messages: AiChatMessage[], pending: boolean) => {
-    const clean = normalizeForPersist(messages);
-    try {
-      localStorage.setItem(key, JSON.stringify(clean));
-      if (pending) localStorage.setItem(pKey, "1");
-      else localStorage.removeItem(pKey);
-    } catch {
-      // Ignore storage quota errors
-    }
-  };
+  // Kick off background hydration into memoryCache for instant future sync reads
+  if (getIndexedDbFactory() && !memoryCache.has(key)) {
+    void readRecordAsync(owner, mapId);
+  }
 
   return {
     loadCached() {
@@ -113,6 +334,10 @@ export function createMapAiChatPersistence(
     },
 
     async loadRemote() {
+      const localRecord = await readRecordAsync(owner, mapId);
+      const local = localRecord?.messages ?? [];
+      const hasPending = Boolean(localRecord?.pending);
+
       try {
         const res = await fetch(`/api/mindmaps/${mapId}/ai-chat`, {
           credentials: "same-origin",
@@ -120,19 +345,11 @@ export function createMapAiChatPersistence(
           headers: { [OWNER_HEADER]: owner, "X-Loomind-Locale": getLocale() },
           signal: AbortSignal.timeout(10_000),
         });
-        if (!res.ok) return null;
+        if (!res.ok) return local.length > 0 ? local : null;
         const data = (await res.json()) as { messages?: AiChatMessage[] };
         const remote = normalizeForPersist(Array.isArray(data.messages) ? data.messages : []);
         syncedPayloads.clear();
         recordSynced(remote);
-        const local = readLocalAiChatCache(owner, mapId);
-        const hasPending = (() => {
-          try {
-            return localStorage.getItem(pKey) === "1";
-          } catch {
-            return false;
-          }
-        })();
 
         // Merge any unsynced local messages (e.g. imported from Try mode or offline turn)
         if (!readOnly && (hasPending || (remote.length === 0 && local.length > 0))) {
@@ -142,17 +359,17 @@ export function createMapAiChatPersistence(
           if (missingLocal.length > 0) {
             const ok = await postMessagesToCloud(owner, mapId, missingLocal);
             if (ok) recordSynced(missingLocal);
-            writeCache(merged, !ok);
+            await writeRecordAsync(owner, mapId, merged, !ok);
           } else {
-            writeCache(merged, false);
+            await writeRecordAsync(owner, mapId, merged, false);
           }
           return merged;
         }
 
-        writeCache(remote, false);
+        await writeRecordAsync(owner, mapId, remote, false);
         return remote;
       } catch {
-        return null;
+        return local.length > 0 ? local : null;
       }
     },
 
@@ -161,21 +378,23 @@ export function createMapAiChatPersistence(
       const clean = normalizeForPersist(messages);
       const delta = unsyncedDelta(clean);
       if (delta.length === 0) {
-        writeCache(clean, false);
+        await writeRecordAsync(owner, mapId, clean, false);
         return;
       }
-      writeCache(clean, true);
+      await writeRecordAsync(owner, mapId, clean, true);
       const ok = await postMessagesToCloud(owner, mapId, delta);
       if (ok) {
         recordSynced(delta);
-        writeCache(clean, false);
+        await writeRecordAsync(owner, mapId, clean, false);
       }
     },
 
     async clearMessages() {
       if (readOnly) return;
       syncedPayloads.clear();
-      clearLocalAiChatCache(owner, mapId);
+      memoryCache.delete(key);
+      clearLegacyLocalStorage(owner, mapId);
+      await idbDeleteRecord(key);
       try {
         await fetch(`/api/mindmaps/${mapId}/ai-chat`, {
           method: "DELETE",
@@ -190,23 +409,18 @@ export function createMapAiChatPersistence(
 
     async flushPending() {
       if (readOnly) return;
-      let isPending: boolean;
-      try {
-        isPending = localStorage.getItem(pKey) === "1";
-      } catch {
-        return;
-      }
-      if (!isPending) return;
-      const local = normalizeForPersist(readLocalAiChatCache(owner, mapId));
+      const localRecord = await readRecordAsync(owner, mapId);
+      if (!localRecord?.pending) return;
+      const local = normalizeForPersist(localRecord.messages);
       const delta = unsyncedDelta(local);
       if (delta.length === 0) {
-        try { localStorage.removeItem(pKey); } catch { /* ignore */ }
+        await writeRecordAsync(owner, mapId, local, false);
         return;
       }
       const ok = await postMessagesToCloud(owner, mapId, delta);
       if (ok) {
         recordSynced(delta);
-        writeCache(local, false);
+        await writeRecordAsync(owner, mapId, local, false);
       }
     },
   };

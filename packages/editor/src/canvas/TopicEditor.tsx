@@ -108,12 +108,16 @@ export const TopicEditor: React.FC<TopicEditorProps> = ({
       {/* Floating Rich Text Format Bubble — only appears when text is selected */}
       {editor && hasSelection && (
         <div
-          className="absolute -top-10 left-1/2 z-50 flex -translate-x-1/2 items-center gap-0.5 rounded-lg border border-slate-200 bg-white px-1.5 py-1 shadow-xl"
+          className="absolute -top-10 left-1/2 z-50 flex -translate-x-1/2 items-center gap-0.5 rounded-lg border border-[var(--lm-border-strong)] bg-[var(--lm-bg-surface)] px-1.5 py-1 text-[var(--lm-text-primary)] shadow-xl backdrop-blur-md"
           onMouseDown={(e) => e.preventDefault()}
         >
           <button
             type="button"
-            className={`rounded p-1 text-slate-700 hover:bg-slate-100 ${editor.isActive("bold") ? "bg-blue-50 text-blue-600" : ""}`}
+            className={`rounded p-1 transition hover:bg-[var(--lm-bg-hover)] ${
+              editor.isActive("bold")
+                ? "bg-[var(--lm-iris-soft)] text-[var(--lm-iris)]"
+                : "text-[var(--lm-text-secondary)] hover:text-[var(--lm-text-primary)]"
+            }`}
             onClick={() => editor.chain().focus().toggleBold().run()}
             title={t.topic.bold}
           >
@@ -121,7 +125,11 @@ export const TopicEditor: React.FC<TopicEditorProps> = ({
           </button>
           <button
             type="button"
-            className={`rounded p-1 text-slate-700 hover:bg-slate-100 ${editor.isActive("italic") ? "bg-blue-50 text-blue-600" : ""}`}
+            className={`rounded p-1 transition hover:bg-[var(--lm-bg-hover)] ${
+              editor.isActive("italic")
+                ? "bg-[var(--lm-iris-soft)] text-[var(--lm-iris)]"
+                : "text-[var(--lm-text-secondary)] hover:text-[var(--lm-text-primary)]"
+            }`}
             onClick={() => editor.chain().focus().toggleItalic().run()}
             title={t.topic.italic}
           >
@@ -129,7 +137,11 @@ export const TopicEditor: React.FC<TopicEditorProps> = ({
           </button>
           <button
             type="button"
-            className={`rounded p-1 text-slate-700 hover:bg-slate-100 ${editor.isActive("strike") ? "bg-blue-50 text-blue-600" : ""}`}
+            className={`rounded p-1 transition hover:bg-[var(--lm-bg-hover)] ${
+              editor.isActive("strike")
+                ? "bg-[var(--lm-iris-soft)] text-[var(--lm-iris)]"
+                : "text-[var(--lm-text-secondary)] hover:text-[var(--lm-text-primary)]"
+            }`}
             onClick={() => editor.chain().focus().toggleStrike().run()}
             title={t.topic.strike}
           >
@@ -137,7 +149,11 @@ export const TopicEditor: React.FC<TopicEditorProps> = ({
           </button>
           <button
             type="button"
-            className={`rounded p-1 text-slate-700 hover:bg-slate-100 ${editor.isActive("highlight") ? "bg-amber-100 text-amber-700" : ""}`}
+            className={`rounded p-1 transition hover:bg-[var(--lm-bg-hover)] ${
+              editor.isActive("highlight")
+                ? "bg-amber-500/20 text-amber-500"
+                : "text-[var(--lm-text-secondary)] hover:text-[var(--lm-text-primary)]"
+            }`}
             onClick={() => editor.chain().focus().toggleHighlight({ color: DEFAULT_HIGHLIGHT_HEX8 }).run()}
             title={t.topic.highlight}
           >

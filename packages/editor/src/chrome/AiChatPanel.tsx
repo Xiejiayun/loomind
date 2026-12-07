@@ -7,12 +7,17 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  ChevronUp,
   Crosshair,
   ExternalLink,
+  FileText,
   GitCompare,
   Globe,
   ListChecks,
   Loader2,
+  Pencil,
+  Play,
+  RefreshCw,
   RotateCcw,
   ShieldAlert,
   Sparkles,
@@ -30,18 +35,57 @@ import {
   type AiChatHistoryTurn,
   type AiExecutionStep,
   type AiProposalItem,
+  type AiSourcePassageInput,
+  type AiSteerInput,
   type AiStreamEvent,
+  type MindmapIntentSpec,
   type NodeAiActionKind,
+  type OutlineDraft,
+  type PivotSuggestion,
+  type UserIntentHints,
 } from "@loomind/ai";
-import type { AiChatMessage, AiChatPersistence, EditorAiRuntime } from "../ai-runtime.js";
+import type { AiChatMessage, AiChatPersistence, EditorAiRuntime, InitialAiPayload } from "../ai-runtime.js";
 import { useMindmapStore, useMindmapStoreApi } from "../context.js";
 import { useEditorI18n } from "../i18n.js";
+import {
+  buildChatSourcePassages,
+  countTopicSubtree,
+  resolveUndoableAiMessageId,
+  shouldAutoEnableSpatialDiff,
+} from "./ai-intent-helpers.js";
+import {
+  ClarifyIntentCard,
+  IntentSpecCapsule,
+  OutlineDraftCard,
+  PivotSuggestionsBar,
+} from "./AiIntentWidgets.js";
 import { collectSearchSources } from "./ai-search-sources.js";
+import { EditorConfirmDialog } from "./EditorConfirmDialog.js";
 import { isImeComposingEvent } from "./input-guards.js";
 
 export type { AiChatMessage };
 
-export type QueuedAiRequest = { type: "prompt"; prompt: string } | { type: "focus"; topicId?: string };
+export type QueuedAiRequest =
+  | {
+      type: "prompt";
+      prompt: string;
+      payload?: InitialAiPayload;
+      explicitAction?: NodeAiActionKind | "generate_map";
+      topicId?: string;
+    }
+  | { type: "focus"; topicId?: string };
+
+interface ExecutePromptExtras {
+  userIntentHints?: UserIntentHints;
+  sourcePassages?: AiSourcePassageInput[];
+  confirmedIntentSpec?: MindmapIntentSpec;
+  clarificationAnswers?: Record<string, string>;
+  approvedOutline?: OutlineDraft;
+  steer?: AiSteerInput;
+  skipClarify?: boolean;
+  displayText?: string;
+  forceTargetTopicId?: string;
+}
 
 interface AiChatPanelProps {
   open: boolean;
@@ -53,6 +97,9 @@ interface AiChatPanelProps {
   chatPersistence?: AiChatPersistence;
   readOnly?: boolean;
   embedded?: boolean;
+  mobileSheetHeight?: "half" | "full";
+  onToggleMobileSheetHeight?: () => void;
+  onAiStreamingChange?: (streaming: { active: boolean; mode: "full" | "branch" | null }) => void;
   onFocusTopic?: (topicId: string) => void;
   onConsumeQueuedRequest?: () => void;
   onMessagesChange?: (messages: AiChatMessage[]) => void;
@@ -81,7 +128,7 @@ function buildMultiTurnHistory(messages: AiChatMessage[]): AiChatHistoryTurn[] {
       content: (m.contextLabel ? `@${m.contextLabel}: ${m.content}` : m.content).slice(0, 400),
       ...(m.plan?.goal ? { planSummary: m.plan.goal.slice(0, 200) } : {}),
       ...(m.outcome?.summary ? { resultSummary: m.outcome.summary.slice(0, 200) } : {}),
-      ...(m.outcome?.highlights?.length ? { topicIds: m.outcome.highlights.slice(0, 6).map(topic => topic.topicId) } : {}),
+      ...(m.outcome?.highlights?.length ? { topicIds: m.outcome.highlights.slice(0, 6).map((topic) => topic.topicId) } : {}),
     }));
 }
 
@@ -95,6 +142,9 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
   chatPersistence,
   readOnly = false,
   embedded = false,
+  mobileSheetHeight,
+  onToggleMobileSheetHeight,
+  onAiStreamingChange,
   onFocusTopic,
   onConsumeQueuedRequest,
   onMessagesChange,
@@ -119,24 +169,48 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
   const [ignoreSelection, setIgnoreSelection] = useState(false);
-  const [reviewMode, setReviewMode] = useState<boolean>(() => {
+  const [regenerateConfirmOpen, setRegenerateConfirmOpen] = useState(false);
+  const [pivotsDismissedForMsgId, setPivotsDismissedForMsgId] = useState<string | null>(null);
+
+  // Track doc mutation version so Undo button is ONLY active on the latest AI mutation
+  // before any manual user edit, and pivot chips gently fade out once the user starts editing manually.
+  const docVersionRef = useRef(0);
+  const prevDocRef = useRef(doc);
+  const aiMutatingRef = useRef(false);
+  const [docVersion, setDocVersion] = useState(0);
+  const [latestMutationMeta, setLatestMutationMeta] = useState<{
+    messageId: string;
+    docVersion: number;
+  } | null>(null);
+
+  useEffect(() => {
+    if (prevDocRef.current === doc) return;
+    prevDocRef.current = doc;
+    docVersionRef.current += 1;
+    const nextVer = docVersionRef.current;
+    setDocVersion(nextVer);
+    if (!aiMutatingRef.current) {
+      // Manual edit detected: dismiss latest pivot chips
+      const latestPivotMsg = [...messagesRef.current]
+        .reverse()
+        .find((m) => m.role === "assistant" && (m.pivotSuggestions?.length ?? 0) > 0);
+      if (latestPivotMsg) {
+        setPivotsDismissedForMsgId(latestPivotMsg.id);
+      }
+    }
+  }, [doc]);
+
+  // Explicit user toggle for Spatial Diff review mode (null = auto-protect multi-branch edits on rich maps)
+  const [explicitReviewMode, setExplicitReviewMode] = useState<boolean | null>(() => {
     try {
-      return localStorage.getItem("loomind:spatial-diff-review") === "1";
+      const saved = localStorage.getItem("loomind:spatial-diff-review");
+      if (saved === "1") return true;
+      if (saved === "0") return false;
+      return null;
     } catch {
-      return false;
+      return null;
     }
   });
-  const toggleReviewMode = () => {
-    setReviewMode((prev) => {
-      const next = !prev;
-      try {
-        localStorage.setItem("loomind:spatial-diff-review", next ? "1" : "0");
-      } catch {
-        // Ignore storage errors
-      }
-      return next;
-    });
-  };
   const listRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const composingRef = useRef(false);
@@ -181,6 +255,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
     () => doc.sheets.find((s) => s.id === doc.activeSheetId) ?? doc.sheets[0],
     [doc],
   );
+  const totalTopicCount = useMemo(() => countTopicSubtree(sheet.rootTopic), [sheet.rootTopic]);
   const hasTopic = (topicId: string) => Boolean(findTopicLocation(sheet, topicId));
   const isSingleTopicSheet =
     sheet.rootTopic.children.length === 0 &&
@@ -189,13 +264,32 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
   const isGenerationSeed = seedTitle !== undefined && isSingleTopicSheet &&
     sheet.boundaries.length === 0 && sheet.relationships.length === 0 &&
     richTextToPlainText(sheet.rootTopic.title) === seedTitle &&
-    Object.keys(sheet.rootTopic).every(key => key === "id" || key === "title" || key === "children") &&
-    !sheet.rootTopic.title.content.some(paragraph => paragraph.content?.some(node => node.marks?.length)) &&
-    !messages.some(message => message.mutation?.targetTopicId === sheet.rootTopic.id);
+    Object.keys(sheet.rootTopic).every((key) => key === "id" || key === "title" || key === "children") &&
+    !sheet.rootTopic.title.content.some((paragraph) => paragraph.content?.some((node) => node.marks?.length)) &&
+    !messages.some((message) => message.mutation?.targetTopicId === sheet.rootTopic.id);
+
+  const reviewMode = shouldAutoEnableSpatialDiff({
+    intent: isGenerationSeed ? "generate_map" : "chat",
+    explicitReviewMode,
+    topicCount: totalTopicCount,
+    hasProposalHandler: Boolean(onAddProposals),
+  });
+
+  const toggleReviewMode = () => {
+    const next = !reviewMode;
+    setExplicitReviewMode(next);
+    try {
+      localStorage.setItem("loomind:spatial-diff-review", next ? "1" : "0");
+    } catch {
+      // Ignore storage errors
+    }
+  };
 
   const activeTopicId = !ignoreSelection && selectedTopicIds.length > 0 ? selectedTopicIds[0] : null;
   const activeTopic = activeTopicId ? findTopicLocation(sheet, activeTopicId)?.topic : undefined;
   const activeTopicTitle = activeTopic ? richTextToPlainText(activeTopic.title) || t.a11y.untitledTopic : null;
+
+  const pastedPreview = useMemo(() => buildChatSourcePassages(input), [input]);
 
   const selectedTopicKey = selectedTopicIds.join(",");
   useEffect(() => {
@@ -241,17 +335,30 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
   const executePrompt = async (
     rawText: string | undefined,
     explicitAction?: NodeAiActionKind | "generate_map",
+    extras?: ExecutePromptExtras,
   ) => {
-    const question = rawText?.trim();
-    const text = question || (explicitAction && explicitAction !== "generate_map" ? t.aiChat.quickActions[explicitAction].prompt : "");
-    if (!text || busy || readOnly) return;
+    const rawTrimmed = rawText?.trim() ?? "";
+    const sliced = extras?.sourcePassages ? { prompt: rawTrimmed, sourcePassages: extras.sourcePassages } : buildChatSourcePassages(rawTrimmed);
+    const question = sliced.prompt;
+    const text =
+      extras?.displayText ||
+      question ||
+      (explicitAction && explicitAction !== "generate_map" ? t.aiChat.quickActions[explicitAction].prompt : "");
+    if ((!text && !(sliced.sourcePassages && sliced.sourcePassages.length > 0)) || busy || readOnly) return;
 
     const intent = explicitAction ?? (isGenerationSeed ? "generate_map" : "chat");
-    const targetId = intent === "generate_map" ? undefined : activeTopicId ?? undefined;
-    const contextLabel = targetId && activeTopicTitle
-      ? selectedTopicIds.length > 1
-        ? t.aiChat.multiContext(activeTopicTitle, selectedTopicIds.length)
-        : activeTopicTitle
+    const targetId =
+      intent === "generate_map"
+        ? undefined
+        : extras?.forceTargetTopicId ?? activeTopicId ?? undefined;
+    const targetTopic = targetId ? findTopicLocation(sheet, targetId)?.topic : undefined;
+    const targetTopicTitle = targetTopic
+      ? richTextToPlainText(targetTopic.title) || t.a11y.untitledTopic
+      : activeTopicTitle;
+    const contextLabel = targetId && targetTopicTitle
+      ? selectedTopicIds.length > 1 && !extras?.forceTargetTopicId
+        ? t.aiChat.multiContext(targetTopicTitle, selectedTopicIds.length)
+        : targetTopicTitle
       : undefined;
 
     const nowIso = new Date().toISOString();
@@ -273,18 +380,59 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
       status: "running",
       pending: true,
       steps: [],
+      requestPrompt: rawTrimmed || question || text,
+      requestAction: intent,
       createdAt: nowIso,
     };
 
     setMessages((prev) => [...prev, userMessage, pendingAssistant]);
     setInput("");
     setBusy(true);
+    setPivotsDismissedForMsgId(null);
+    aiMutatingRef.current = true;
+    onAiStreamingChange?.({ active: true, mode: intent === "generate_map" ? "full" : "branch" });
+
     const controller = new AbortController();
     abortRef.current = controller;
+    const startingNodes = countTopicSubtree(sheet.rootTopic);
+    let sawMapMutation = false;
+
+    const effectiveReviewMode = shouldAutoEnableSpatialDiff({
+      intent,
+      explicitReviewMode,
+      topicCount: startingNodes,
+      hasProposalHandler: Boolean(onAddProposals),
+    });
 
     const onEvent = (ev: AiStreamEvent) => {
       if (ev.event === "meta" && aiRuntime?.onMeta) {
         aiRuntime.onMeta(ev.data);
+      } else if (ev.event === "intent_spec") {
+        setMessages((prev) =>
+          prev.map((m) => (m.id === assistantMsgId ? { ...m, intentSpec: ev.data.spec } : m)),
+        );
+      } else if (ev.event === "clarify") {
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === assistantMsgId
+              ? { ...m, intentSpec: ev.data.spec, clarification: ev.data }
+              : m,
+          ),
+        );
+      } else if (ev.event === "outline_draft") {
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === assistantMsgId
+              ? { ...m, intentSpec: ev.data.spec, outlineDraft: ev.data }
+              : m,
+          ),
+        );
+      } else if (ev.event === "pivot_suggestions") {
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === assistantMsgId ? { ...m, pivotSuggestions: ev.data.suggestions } : m,
+          ),
+        );
       } else if (ev.event === "plan") {
         setMessages((prev) =>
           prev.map((m) => (m.id === assistantMsgId ? { ...m, plan: ev.data } : m)),
@@ -295,35 +443,87 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
             m.id === assistantMsgId ? { ...m, steps: upsertStepList(m.steps, ev.data) } : m,
           ),
         );
+      } else if (ev.event === "map_patch") {
+        sawMapMutation = true;
       }
     };
 
     try {
       const result = await executeRemoteAiStream({
-        adapter, sheetId: sheet.id, layout, intent, prompt: question ?? "", locale,
-        transport: aiRuntime?.transport, tier: aiRuntime?.tier ?? "free",
-        targetTopicId: targetId, selectedTopicIds: targetId ? selectedTopicIds : [],
-        history, reviewMode: Boolean(reviewMode && onAddProposals && intent !== "generate_map"),
-        signal: controller.signal, onEvent,
+        adapter,
+        sheetId: sheet.id,
+        layout,
+        intent,
+        prompt: question || "",
+        locale,
+        transport: aiRuntime?.transport,
+        tier: aiRuntime?.tier ?? "free",
+        targetTopicId: targetId,
+        selectedTopicIds: targetId ? (extras?.forceTargetTopicId ? [targetId] : selectedTopicIds) : [],
+        history,
+        sourcePassages: sliced.sourcePassages,
+        userIntentHints: extras?.userIntentHints,
+        confirmedIntentSpec: extras?.confirmedIntentSpec,
+        clarificationAnswers: extras?.clarificationAnswers,
+        approvedOutline: extras?.approvedOutline,
+        steer: extras?.steer,
+        skipClarify: extras?.skipClarify,
+        reviewMode: effectiveReviewMode,
+        signal: controller.signal,
+        onEvent,
       });
+
       if (result.proposals && result.proposals.length > 0) {
         onAddProposals?.(result.proposals);
       }
+
+      const applied = result.appliedCount > 0;
+      const finalDocVersion = docVersionRef.current + (applied && prevDocRef.current !== storeApi.getState().doc ? 1 : 0);
+      if (applied) {
+        setLatestMutationMeta({ messageId: assistantMsgId, docVersion: finalDocVersion });
+      }
+
       setMessages((prev) => {
-        const next = prev.map((m) => m.id !== assistantMsgId ? m : {
-          ...m, pending: false, status: "done" as const, content: result.message,
-          plan: result.plan ?? m.plan, steps: result.steps ?? m.steps, outcome: result.outcome,
-          proposals: result.proposals,
-          mutation: result.appliedCount > 0 ? {
-            summary: intent === "generate_map" ? result.summary : t.aiChat.canvasUpdated(result.summary || result.message),
-            targetTopicId: targetId ?? sheet.rootTopic.id,
-          } : undefined,
-        });
+        const next = prev.map((m) =>
+          m.id !== assistantMsgId
+            ? m
+            : {
+                ...m,
+                pending: false,
+                status: "done" as const,
+                content: result.message,
+                plan: result.plan ?? m.plan,
+                steps: result.steps ?? m.steps,
+                outcome: result.outcome,
+                proposals: result.proposals,
+                intentSpec: result.intentSpec ?? m.intentSpec,
+                clarification: result.clarification ?? m.clarification,
+                outlineDraft: result.outlineDraft ?? m.outlineDraft,
+                pivotSuggestions: result.pivotSuggestions ?? m.pivotSuggestions,
+                mutation: applied
+                  ? {
+                      summary:
+                        intent === "generate_map"
+                          ? result.summary
+                          : t.aiChat.canvasUpdated(result.summary || result.message),
+                      targetTopicId: targetId ?? sheet.rootTopic.id,
+                      appliedDocVersion: finalDocVersion,
+                    }
+                  : undefined,
+              },
+        );
         persistSnapshot(next);
         return next;
       });
     } catch (err) {
       if (err instanceof AiClientError && err.code === "ABORTED") {
+        const curSheet = storeApi.getState().doc.sheets.find((s) => s.id === sheet.id) ?? sheet;
+        const keptNodes = countTopicSubtree(curSheet.rootTopic);
+        const partialCount = sawMapMutation ? keptNodes : Math.max(0, keptNodes - startingNodes);
+        if (partialCount > 0) {
+          const stoppedDocVer = docVersionRef.current + (prevDocRef.current !== storeApi.getState().doc ? 1 : 0);
+          setLatestMutationMeta({ messageId: assistantMsgId, docVersion: stoppedDocVer });
+        }
         setMessages((prev) => {
           const next = prev.map((m) =>
             m.id === assistantMsgId
@@ -332,6 +532,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
                   pending: false,
                   status: "stopped" as const,
                   content: t.aiChat.stoppedNotice,
+                  partialNodeCount: partialCount,
                   steps: (m.steps ?? []).map((s) =>
                     s.status === "running" ? { ...s, status: "error" as const } : s,
                   ),
@@ -343,15 +544,21 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
         });
       } else {
         const msg = err instanceof Error ? err.message : t.aiChat.errorFallback;
-        const isRateLimited = err instanceof AiClientError && err.code === "RATE_LIMITED";
+        const errCode = err instanceof AiClientError ? err.code : undefined;
+        const isRateLimited = errCode === "RATE_LIMITED";
         const showUpgrade =
           aiRuntime?.tier === "free" &&
           Boolean(aiRuntime.onUpgradeToPro) &&
           isRateLimited;
-        if (aiRuntime?.onRefreshConfig && (isRateLimited || (err instanceof AiClientError &&
-            ["UPSTREAM_ERROR", "UPSTREAM_TIMEOUT", "INVALID_OUTPUT"].includes(err.code)))) {
+        if (
+          aiRuntime?.onRefreshConfig &&
+          (isRateLimited ||
+            (errCode && ["UPSTREAM_ERROR", "UPSTREAM_TIMEOUT", "INVALID_OUTPUT"].includes(errCode)))
+        ) {
           aiRuntime.onRefreshConfig();
         }
+        // Keep the user's input intact if they haven't typed anything new
+        setInput((cur) => (cur.trim() ? cur : rawTrimmed));
         setMessages((prev) => {
           const next = prev.map((m) =>
             m.id === assistantMsgId
@@ -359,6 +566,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
                   ...m,
                   pending: false,
                   status: "error" as const,
+                  errorCode: errCode,
                   content: t.aiChat.errorPrefix(msg),
                   upgradePrompt: showUpgrade,
                   steps: (m.steps ?? []).map((s) =>
@@ -374,6 +582,11 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
     } finally {
       if (abortRef.current === controller) abortRef.current = null;
       setBusy(false);
+      onAiStreamingChange?.({ active: false, mode: null });
+      // Release aiMutating flag after React finishes committing the final doc state
+      requestAnimationFrame(() => {
+        aiMutatingRef.current = false;
+      });
     }
   };
 
@@ -385,7 +598,13 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
       inputRef.current?.focus();
     } else {
       if (busy) return;
-      void executePrompt(queuedRequest.prompt);
+      if (queuedRequest.topicId) selectTopics([queuedRequest.topicId]);
+      void executePrompt(queuedRequest.prompt, queuedRequest.explicitAction, {
+        userIntentHints: queuedRequest.payload?.userIntentHints,
+        sourcePassages: queuedRequest.payload?.sourcePassages,
+        skipClarify: queuedRequest.payload?.skipClarify,
+        forceTargetTopicId: queuedRequest.topicId,
+      });
     }
     onConsumeQueuedRequest?.();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -399,6 +618,46 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
   const trialRemaining = !readOnly && isTrialMode && aiRuntime?.config ? aiRuntime.config.remainingToday : null;
   const trialExhausted = trialRemaining !== null && trialRemaining <= 0;
   const showStrip = embedded || trialRemaining !== null || readOnly;
+
+  const undoableMsgId = resolveUndoableAiMessageId(messages, {
+    canUndo,
+    readOnly,
+    currentDocVersion: docVersion,
+    latestMutationMessageId: latestMutationMeta?.messageId ?? null,
+    latestMutationDocVersion: latestMutationMeta?.docVersion ?? null,
+  });
+
+  // Identify the latest assistant message (for displaying live clarify/outline/pivot cards cleanly)
+  const latestAssistantId = (() => {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (messages[i].role === "assistant") return messages[i].id;
+    }
+    return null;
+  })();
+
+  const handleSelectPivot = (suggestion: PivotSuggestion) => {
+    const action: NodeAiActionKind | "generate_map" =
+      suggestion.action === "critique"
+        ? "critique"
+        : suggestion.action === "tasks"
+          ? "tasks"
+          : suggestion.action === "restyle"
+            ? "restyle"
+            : suggestion.action === "chat"
+              ? "expand"
+              : "generate_map";
+    const explicit = suggestion.action === "chat" ? undefined : action;
+    void executePrompt(suggestion.prompt, explicit, {
+      displayText: suggestion.label,
+      skipClarify: true,
+      steer: {
+        goalArchetype: suggestion.goalArchetype,
+        structure: suggestion.structure,
+        granularity: suggestion.granularity,
+        action: suggestion.action,
+      },
+    });
+  };
 
   const renderProcessTrace = (msg: AiChatMessage) => {
     const steps = msg.steps ?? [];
@@ -655,15 +914,35 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
               >
                 {t.aiChat.trialRemaining(trialRemaining)}
               </span>
-            ) : null}
+            ) : (
+              <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--lm-text-secondary)] md:hidden">
+                <Sparkles className="h-3 w-3 text-[var(--lm-iris)]" />
+                {t.aiChat.title}
+              </span>
+            )}
           </div>
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1">
+            {embedded && onToggleMobileSheetHeight && (
+              <button
+                type="button"
+                onClick={onToggleMobileSheetHeight}
+                aria-label={mobileSheetHeight === "full" ? t.aiChat.sheetHalf : t.aiChat.sheetExpand}
+                title={mobileSheetHeight === "full" ? t.aiChat.sheetHalf : t.aiChat.sheetExpand}
+                className="inline-grid h-8 w-8 place-items-center rounded-[6px] text-[var(--lm-text-secondary)] transition hover:bg-[var(--lm-bg-hover)] hover:text-[var(--lm-text-primary)] md:hidden"
+              >
+                {mobileSheetHeight === "full" ? (
+                  <ChevronDown className="h-4 w-4" />
+                ) : (
+                  <ChevronUp className="h-4 w-4" />
+                )}
+              </button>
+            )}
             {embedded && (
               <button
                 type="button"
                 aria-label={t.aiChat.closeAria}
                 onClick={onClose}
-                className="inline-grid h-5 w-5 place-items-center rounded-[4px] text-[var(--lm-text-secondary)] transition hover:bg-[var(--lm-bg-hover)] hover:text-[var(--lm-text-primary)] max-md:h-9 max-md:w-9 max-md:rounded-[6px]"
+                className="inline-grid h-5 w-5 place-items-center rounded-[4px] text-[var(--lm-text-secondary)] transition hover:bg-[var(--lm-bg-hover)] hover:text-[var(--lm-text-primary)] max-md:h-8 max-md:w-8 max-md:rounded-[6px]"
               >
                 <X className="h-3 w-3 max-md:h-4 max-md:w-4" />
               </button>
@@ -712,163 +991,351 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
             )}
           </div>
         ) : (
-          messages.map((msg) => (
-            <div
-              key={msg.id}
-              className={`flex flex-col ${msg.role === "user" ? "items-end" : "items-start"}`}
-            >
-              {msg.role === "user" ? (
-                <div className="max-w-[90%] rounded-2xl rounded-br-md border border-[var(--lm-iris-border)] bg-[var(--lm-iris-soft)] px-3.5 py-2 text-[12.5px] leading-relaxed text-[var(--lm-text-primary)]">
-                  {msg.contextLabel && (
-                    <div className={`mb-1 text-[10.5px] ${mutedTextCls}`}>@{msg.contextLabel}</div>
-                  )}
-                  <div className="whitespace-pre-wrap">{msg.content}</div>
-                </div>
-              ) : (
-                <div className="w-full space-y-2">
-                  <div className="flex items-center gap-1.5 text-[11px] font-medium">
-                    <Sparkles className="h-3 w-3 opacity-70" />
-                    <span>Loomind</span>
+          messages.map((msg) => {
+            const isLatestAssistant = msg.id === latestAssistantId;
+            const canShowUndo = msg.id === undoableMsgId;
+            const showPivots =
+              !readOnly &&
+              !msg.pending &&
+              isLatestAssistant &&
+              pivotsDismissedForMsgId !== msg.id &&
+              (msg.pivotSuggestions?.length ?? 0) > 0;
+
+            return (
+              <div
+                key={msg.id}
+                className={`flex flex-col ${msg.role === "user" ? "items-end" : "items-start"}`}
+              >
+                {msg.role === "user" ? (
+                  <div className="max-w-[90%] rounded-2xl rounded-br-md border border-[var(--lm-iris-border)] bg-[var(--lm-iris-soft)] px-3.5 py-2 text-[12.5px] leading-relaxed text-[var(--lm-text-primary)]">
+                    {msg.contextLabel && (
+                      <div className={`mb-1 text-[10.5px] ${mutedTextCls}`}>@{msg.contextLabel}</div>
+                    )}
+                    <div className="whitespace-pre-wrap">{msg.content}</div>
                   </div>
-                  {renderProcessTrace(msg)}
-                  <div className={`text-[12.5px] leading-relaxed ${msg.pending ? mutedTextCls : ""}`}>
-                    {msg.content}
-                  </div>
-                  {renderSearchSources(msg)}
-                  {msg.proposals && msg.proposals.length > 0 && !msg.pending && (
-                    <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/[0.06] p-2.5 text-[11.5px]">
-                      <div className="mb-1.5 flex items-center gap-1.5 font-semibold text-emerald-600 dark:text-emerald-300">
-                        <GitCompare className="h-3.5 w-3.5 shrink-0" />
-                        <span>{t.aiChat.proposalsHeading(msg.proposals.length)}</span>
-                      </div>
-                      <ul className="space-y-1.5">
-                        {msg.proposals.map((prop) => {
-                          const live = pendingProposals?.find((p) => p.id === prop.id);
-                          const status = live?.status ?? prop.status;
-                          return (
-                            <li
-                              key={prop.id}
-                              className="flex items-center justify-between gap-2 rounded-lg border border-[var(--lm-border-subtle)] bg-[var(--lm-bg-canvas)]/90 px-2 py-1.5"
-                            >
-                              <button
-                                type="button"
-                                onClick={() => focusTopic(prop.targetTopicId)}
-                                className="min-w-0 flex-1 text-left"
+                ) : (
+                  <div className="w-full space-y-2">
+                    <div className="flex items-center gap-1.5 text-[11px] font-medium">
+                      <Sparkles className="h-3 w-3 opacity-70" />
+                      <span>Loomind</span>
+                    </div>
+                    {renderProcessTrace(msg)}
+
+                    {/* Tier A: Visible Intent & Assumptions Capsule */}
+                    {msg.intentSpec && !msg.clarification && !msg.outlineDraft && (
+                      <IntentSpecCapsule
+                        spec={msg.intentSpec}
+                        isDark={isDark}
+                        disabled={busy || readOnly}
+                        onPivotAssumption={
+                          !readOnly
+                            ? (prompt) =>
+                                void executePrompt(prompt, "generate_map", {
+                                  skipClarify: true,
+                                  confirmedIntentSpec: msg.intentSpec,
+                                })
+                            : undefined
+                        }
+                      />
+                    )}
+
+                    <div className={`text-[12.5px] leading-relaxed ${msg.pending ? mutedTextCls : ""}`}>
+                      {msg.content}
+                    </div>
+
+                    {/* Tier B: 1–2 Step Quick Clarify Card */}
+                    {!readOnly && !msg.pending && isLatestAssistant && msg.clarification && (
+                      <ClarifyIntentCard
+                        data={msg.clarification}
+                        isDark={isDark}
+                        disabled={busy}
+                        onSubmitAnswers={(answers) => {
+                          const origPrompt = msg.requestPrompt || msg.clarification!.spec.topic;
+                          void executePrompt(origPrompt, "generate_map", {
+                            confirmedIntentSpec: msg.clarification!.spec,
+                            clarificationAnswers: answers,
+                            skipClarify: true,
+                            displayText: Object.values(answers).join(" · "),
+                          });
+                        }}
+                        onSkipDefault={() => {
+                          const origPrompt = msg.requestPrompt || msg.clarification!.spec.topic;
+                          void executePrompt(origPrompt, "generate_map", {
+                            confirmedIntentSpec: msg.clarification!.spec,
+                            skipClarify: true,
+                            displayText: t.aiChat.clarifySkip,
+                          });
+                        }}
+                      />
+                    )}
+
+                    {/* Tier C: Editable Outline Draft Card */}
+                    {!readOnly && !msg.pending && isLatestAssistant && msg.outlineDraft && (
+                      <OutlineDraftCard
+                        data={msg.outlineDraft}
+                        isDark={isDark}
+                        disabled={busy}
+                        onConfirmOutline={(approved) => {
+                          const origPrompt = msg.requestPrompt || msg.outlineDraft!.spec.topic;
+                          void executePrompt(origPrompt, "generate_map", {
+                            confirmedIntentSpec: msg.outlineDraft!.spec,
+                            approvedOutline: approved,
+                            skipClarify: true,
+                            displayText: `${t.aiChat.outlineConfirm.replace(" ↵", "")} (${approved.branches.length})`,
+                          });
+                        }}
+                      />
+                    )}
+
+                    {renderSearchSources(msg)}
+
+                    {/* Spatial Diff Proposal List inside Chat */}
+                    {msg.proposals && msg.proposals.length > 0 && !msg.pending && (
+                      <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/[0.06] p-2.5 text-[11.5px]">
+                        <div className="mb-1.5 flex items-center gap-1.5 font-semibold text-emerald-600 dark:text-emerald-300">
+                          <GitCompare className="h-3.5 w-3.5 shrink-0" />
+                          <span>{t.aiChat.proposalsHeading(msg.proposals.length)}</span>
+                        </div>
+                        <ul className="space-y-1.5">
+                          {msg.proposals.map((prop) => {
+                            const live = pendingProposals?.find((p) => p.id === prop.id);
+                            const status = live?.status ?? prop.status;
+                            return (
+                              <li
+                                key={prop.id}
+                                className="flex items-center justify-between gap-2 rounded-lg border border-[var(--lm-border-subtle)] bg-[var(--lm-bg-canvas)]/90 px-2 py-1.5"
                               >
-                                <div className="truncate font-medium">{prop.title}</div>
-                                {(prop.detail || prop.afterText) && (
-                                  <div className={`truncate text-[10.5px] ${mutedTextCls}`}>
-                                    {prop.detail || prop.afterText}
+                                <button
+                                  type="button"
+                                  onClick={() => focusTopic(prop.targetTopicId)}
+                                  className="min-w-0 flex-1 text-left"
+                                >
+                                  <div className="truncate font-medium">{prop.title}</div>
+                                  {(prop.detail || prop.afterText) && (
+                                    <div className={`truncate text-[10.5px] ${mutedTextCls}`}>
+                                      {prop.detail || prop.afterText}
+                                    </div>
+                                  )}
+                                </button>
+                                {status === "pending" && !readOnly ? (
+                                  <div className="flex shrink-0 items-center gap-1">
+                                    <button
+                                      type="button"
+                                      onClick={() => onAcceptProposal?.(prop.id)}
+                                      aria-label={t.spatialDiff.acceptOne}
+                                      className="inline-flex items-center gap-0.5 rounded-md bg-emerald-600 px-2 py-0.5 text-[10.5px] font-semibold text-white transition hover:bg-emerald-500"
+                                    >
+                                      <Check className="h-3 w-3" /> {t.spatialDiff.accept}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => onRejectProposal?.(prop.id)}
+                                      aria-label={t.spatialDiff.rejectOne}
+                                      className="inline-flex items-center rounded-md border border-[var(--lm-border-subtle)] px-1.5 py-0.5 text-[10.5px] text-[var(--lm-text-secondary)] transition hover:bg-red-500/15 hover:text-red-500"
+                                    >
+                                      <X className="h-3 w-3" />
+                                    </button>
                                   </div>
+                                ) : (
+                                  <span className={`shrink-0 text-[10.5px] font-medium ${status === "accepted" ? "text-emerald-500" : mutedTextCls}`}>
+                                    {status === "accepted" ? t.spatialDiff.acceptedBadge : t.spatialDiff.rejectedBadge}
+                                  </span>
                                 )}
-                              </button>
-                              {status === "pending" && !readOnly ? (
-                                <div className="flex shrink-0 items-center gap-1">
-                                  <button
-                                    type="button"
-                                    onClick={() => onAcceptProposal?.(prop.id)}
-                                    aria-label={t.spatialDiff.acceptOne}
-                                    className="inline-flex items-center gap-0.5 rounded-md bg-emerald-600 px-2 py-0.5 text-[10.5px] font-semibold text-white transition hover:bg-emerald-500"
-                                  >
-                                    <Check className="h-3 w-3" /> {t.spatialDiff.accept}
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => onRejectProposal?.(prop.id)}
-                                    aria-label={t.spatialDiff.rejectOne}
-                                    className="inline-flex items-center rounded-md border border-[var(--lm-border-subtle)] px-1.5 py-0.5 text-[10.5px] text-[var(--lm-text-secondary)] transition hover:bg-red-500/15 hover:text-red-500"
-                                  >
-                                    <X className="h-3 w-3" />
-                                  </button>
-                                </div>
-                              ) : (
-                                <span className={`shrink-0 text-[10.5px] font-medium ${status === "accepted" ? "text-emerald-500" : mutedTextCls}`}>
-                                  {status === "accepted" ? t.spatialDiff.acceptedBadge : t.spatialDiff.rejectedBadge}
-                                </span>
-                              )}
-                            </li>
-                          );
-                        })}
-                      </ul>
-                    </div>
-                  )}
-                  {msg.upgradePrompt && aiRuntime?.onUpgradeToPro && (
-                    <button
-                      type="button"
-                      onClick={aiRuntime.onUpgradeToPro}
-                      className="inline-flex items-center gap-1.5 rounded-full bg-[var(--lm-button)] px-3.5 py-1.5 text-[11.5px] font-medium text-[var(--lm-button-text)] transition hover:bg-[var(--lm-button-hover)]"
-                    >
-                      <Sparkles className="h-3 w-3" /> {t.aiChat.upgradeCta}
-                    </button>
-                  )}
-                  {(msg.mutation || (msg.outcome?.appliedCount ?? 0) > 0) && !msg.pending && (
-                    <div className="rounded-xl border border-[var(--lm-border-subtle)] bg-[var(--lm-bg-canvas)]/90 p-3 text-[11.5px]">
-                      <div className="flex items-center gap-1.5 font-medium">
-                        <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[var(--lm-status-ok)]" />
-                        <span className="truncate">{msg.mutation?.summary || msg.outcome?.summary}</span>
+                              </li>
+                            );
+                          })}
+                        </ul>
                       </div>
-                      {msg.outcome && (
-                        <div className={`mt-1.5 flex flex-wrap items-center gap-1.5 text-[10.5px] ${mutedTextCls}`}>
-                          {msg.outcome.stats.addedNodes > 0 && (
-                            <span className="rounded bg-[var(--lm-bg-elevated)] px-1.5 py-0.5">
-                              {t.aiChat.statsAdded(msg.outcome.stats.addedNodes)}
-                            </span>
-                          )}
-                          {msg.outcome.stats.updatedNodes > 0 && (
-                            <span className="rounded bg-[var(--lm-bg-elevated)] px-1.5 py-0.5">
-                              {t.aiChat.statsUpdated(msg.outcome.stats.updatedNodes)}
-                            </span>
-                          )}
-                          {msg.outcome.stats.layoutChanged && (
-                            <span className="rounded bg-[var(--lm-bg-elevated)] px-1.5 py-0.5">
-                              {t.aiChat.statsLayout(msg.outcome.stats.layoutChanged)}
-                            </span>
-                          )}
-                        </div>
-                      )}
-                      {msg.outcome && msg.outcome.highlights.some((h) => hasTopic(h.topicId)) && (
-                        <div className="mt-2 flex flex-wrap gap-1">
-                          {msg.outcome.highlights
-                            .filter((h) => hasTopic(h.topicId))
-                            .slice(0, 4)
-                            .map((h) => (
+                    )}
+
+                    {/* Error Recovery Action Bar */}
+                    {!readOnly && msg.status === "error" && !msg.pending && (
+                      <div className="flex flex-wrap items-center gap-1.5 pt-0.5" data-ai-error-actions="true">
+                        {msg.upgradePrompt && aiRuntime?.onUpgradeToPro && (
+                          <button
+                            type="button"
+                            onClick={aiRuntime.onUpgradeToPro}
+                            className="inline-flex items-center gap-1.5 rounded-full bg-[var(--lm-button)] px-3 py-1 text-[11px] font-medium text-[var(--lm-button-text)] transition hover:bg-[var(--lm-button-hover)]"
+                          >
+                            <Sparkles className="h-3 w-3" /> {t.aiChat.upgradeCta}
+                          </button>
+                        )}
+                        {msg.requestPrompt && (
+                          <>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() =>
+                                void executePrompt(
+                                  msg.requestPrompt,
+                                  msg.requestAction === "generate_map" ? "generate_map" : undefined,
+                                )
+                              }
+                              className="inline-flex items-center gap-1 rounded-full border border-[var(--lm-border-strong)] bg-[var(--lm-bg-elevated)] px-2.5 py-1 text-[11px] font-medium text-[var(--lm-text-primary)] transition hover:border-[var(--lm-iris-border)] hover:bg-[var(--lm-iris-soft)] disabled:opacity-45"
+                            >
+                              <RefreshCw className="h-3 w-3" /> {t.aiChat.retryBtn}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setInput(msg.requestPrompt ?? "");
+                                requestAnimationFrame(() => inputRef.current?.focus());
+                              }}
+                              className="inline-flex items-center gap-1 rounded-full border border-[var(--lm-border-subtle)] px-2.5 py-1 text-[11px] text-[var(--lm-text-secondary)] transition hover:bg-[var(--lm-bg-hover)] hover:text-[var(--lm-text-primary)]"
+                            >
+                              <Pencil className="h-3 w-3" /> {t.aiChat.editPromptBtn}
+                            </button>
+                            {(msg.errorCode === "UPSTREAM_TIMEOUT" ||
+                              msg.errorCode === "UPSTREAM_ERROR" ||
+                              msg.errorCode === "NETWORK_ERROR") && (
                               <button
-                                key={h.topicId}
                                 type="button"
-                                onClick={() => focusTopic(h.topicId)}
-                                className="max-w-[140px] truncate rounded-[5px] border border-[var(--lm-border-subtle)] bg-[var(--lm-bg-elevated)] px-1.5 py-0.5 text-[10.5px] text-[var(--lm-text-secondary)] transition hover:border-[var(--lm-border-strong)] hover:text-[var(--lm-text-primary)]"
+                                disabled={busy}
+                                onClick={() =>
+                                  void executePrompt(
+                                    msg.requestPrompt,
+                                    msg.requestAction === "generate_map" ? "generate_map" : undefined,
+                                    {
+                                      userIntentHints: { groundingPolicy: "none" },
+                                      skipClarify: true,
+                                    },
+                                  )
+                                }
+                                className="inline-flex items-center gap-1 rounded-full border border-[var(--lm-border-subtle)] px-2.5 py-1 text-[11px] text-[var(--lm-text-secondary)] transition hover:bg-[var(--lm-bg-hover)] hover:text-[var(--lm-text-primary)] disabled:opacity-45"
                               >
-                                {h.title}
+                                {t.aiChat.retryWithoutSearchBtn}
                               </button>
-                            ))}
-                        </div>
-                      )}
-                      <div className="mt-2 flex items-center gap-2">
-                        {msg.mutation?.targetTopicId && hasTopic(msg.mutation.targetTopicId) && (
-                          <button
-                            type="button"
-                            onClick={() => focusTopic(msg.mutation!.targetTopicId!)}
-                            className="inline-flex items-center gap-1 rounded-[5px] border border-[var(--lm-border-subtle)] bg-[var(--lm-bg-elevated)] px-2 py-0.5 text-[11px] text-[var(--lm-text-secondary)] transition hover:border-[var(--lm-border-strong)] hover:text-[var(--lm-text-primary)]"
-                          >
-                            <Crosshair className="h-3 w-3" /> {t.aiChat.locateNode}
-                          </button>
-                        )}
-                        {!readOnly && canUndo && (
-                          <button
-                            type="button"
-                            onClick={undo}
-                            className="inline-flex items-center gap-1 rounded-[5px] px-2 py-0.5 text-[11px] text-[var(--lm-text-secondary)] transition hover:bg-[var(--lm-bg-hover)] hover:text-[var(--lm-text-primary)]"
-                          >
-                            <RotateCcw className="h-3 w-3" /> {t.aiChat.undoChange}
-                          </button>
+                            )}
+                          </>
                         )}
                       </div>
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-          ))
+                    )}
+
+                    {/* Stopped / Aborted Recovery Card */}
+                    {!readOnly && msg.status === "stopped" && !msg.pending && (
+                      <div
+                        data-ai-stopped-actions="true"
+                        className="rounded-xl border border-amber-500/30 bg-amber-500/[0.06] p-2.5 text-[11px]"
+                      >
+                        {(msg.partialNodeCount ?? 0) > 0 && (
+                          <div className={`mb-2 ${mutedTextCls}`}>
+                            {t.aiChat.stoppedPartialCount(msg.partialNodeCount!)}
+                          </div>
+                        )}
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() =>
+                              void executePrompt(
+                                locale === "en"
+                                  ? `Continue completing the remaining branches and details for "${msg.requestPrompt || richTextToPlainText(sheet.rootTopic.title)}".`
+                                  : `基于当前画布已完成的内容，继续补全「${msg.requestPrompt || richTextToPlainText(sheet.rootTopic.title)}」尚未展开的分支与细节。`,
+                              )
+                            }
+                            className="inline-flex items-center gap-1 rounded-full bg-[var(--lm-button)] px-2.5 py-1 font-medium text-[var(--lm-button-text)] transition hover:bg-[var(--lm-button-hover)] disabled:opacity-45"
+                          >
+                            <Play className="h-3 w-3" /> {t.aiChat.continueBtn}
+                          </button>
+                          {canUndo && latestMutationMeta?.messageId === msg.id && docVersion === latestMutationMeta.docVersion && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                undo();
+                                setLatestMutationMeta(null);
+                              }}
+                              className="inline-flex items-center gap-1 rounded-full border border-[var(--lm-border-subtle)] px-2.5 py-1 text-[var(--lm-text-secondary)] transition hover:bg-[var(--lm-bg-hover)] hover:text-[var(--lm-text-primary)]"
+                            >
+                              <RotateCcw className="h-3 w-3" /> {t.aiChat.undoPartialBtn}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Applied Mutation Summary Card */}
+                    {(msg.mutation || (msg.outcome?.appliedCount ?? 0) > 0) && !msg.pending && (
+                      <div className="rounded-xl border border-[var(--lm-border-subtle)] bg-[var(--lm-bg-canvas)]/90 p-3 text-[11.5px]">
+                        <div className="flex items-center gap-1.5 font-medium">
+                          <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[var(--lm-status-ok)]" />
+                          <span className="truncate">{msg.mutation?.summary || msg.outcome?.summary}</span>
+                        </div>
+                        {msg.outcome && (
+                          <div className={`mt-1.5 flex flex-wrap items-center gap-1.5 text-[10.5px] ${mutedTextCls}`}>
+                            {msg.outcome.stats.addedNodes > 0 && (
+                              <span className="rounded bg-[var(--lm-bg-elevated)] px-1.5 py-0.5">
+                                {t.aiChat.statsAdded(msg.outcome.stats.addedNodes)}
+                              </span>
+                            )}
+                            {msg.outcome.stats.updatedNodes > 0 && (
+                              <span className="rounded bg-[var(--lm-bg-elevated)] px-1.5 py-0.5">
+                                {t.aiChat.statsUpdated(msg.outcome.stats.updatedNodes)}
+                              </span>
+                            )}
+                            {msg.outcome.stats.layoutChanged && (
+                              <span className="rounded bg-[var(--lm-bg-elevated)] px-1.5 py-0.5">
+                                {t.aiChat.statsLayout(msg.outcome.stats.layoutChanged)}
+                              </span>
+                            )}
+                          </div>
+                        )}
+                        {msg.outcome && msg.outcome.highlights.some((h) => hasTopic(h.topicId)) && (
+                          <div className="mt-2 flex flex-wrap gap-1">
+                            {msg.outcome.highlights
+                              .filter((h) => hasTopic(h.topicId))
+                              .slice(0, 4)
+                              .map((h) => (
+                                <button
+                                  key={h.topicId}
+                                  type="button"
+                                  onClick={() => focusTopic(h.topicId)}
+                                  className="max-w-[140px] truncate rounded-[5px] border border-[var(--lm-border-subtle)] bg-[var(--lm-bg-elevated)] px-1.5 py-0.5 text-[10.5px] text-[var(--lm-text-secondary)] transition hover:border-[var(--lm-border-strong)] hover:text-[var(--lm-text-primary)]"
+                                >
+                                  {h.title}
+                                </button>
+                              ))}
+                          </div>
+                        )}
+                        <div className="mt-2 flex items-center gap-2">
+                          {msg.mutation?.targetTopicId && hasTopic(msg.mutation.targetTopicId) && (
+                            <button
+                              type="button"
+                              onClick={() => focusTopic(msg.mutation!.targetTopicId!)}
+                              className="inline-flex items-center gap-1 rounded-[5px] border border-[var(--lm-border-subtle)] bg-[var(--lm-bg-elevated)] px-2 py-0.5 text-[11px] text-[var(--lm-text-secondary)] transition hover:border-[var(--lm-border-strong)] hover:text-[var(--lm-text-primary)]"
+                            >
+                              <Crosshair className="h-3 w-3" /> {t.aiChat.locateNode}
+                            </button>
+                          )}
+                          {canShowUndo && (
+                            <button
+                              type="button"
+                              data-ai-undo-btn={msg.id}
+                              onClick={() => {
+                                undo();
+                                setLatestMutationMeta(null);
+                              }}
+                              className="inline-flex items-center gap-1 rounded-[5px] px-2 py-0.5 text-[11px] text-[var(--lm-text-secondary)] transition hover:bg-[var(--lm-bg-hover)] hover:text-[var(--lm-text-primary)]"
+                            >
+                              <RotateCcw className="h-3 w-3" /> {t.aiChat.undoChange}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Post-generation Pivot Chips */}
+                    {showPivots && (
+                      <PivotSuggestionsBar
+                        suggestions={msg.pivotSuggestions!}
+                        disabled={busy}
+                        onSelectPivot={handleSelectPivot}
+                      />
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })
         )}
       </div>
 
@@ -945,10 +1412,21 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
                 </div>
               )}
 
-              {/* Input Box */}
-              {aiRuntime?.tier === "pro" && aiRuntime.config?.available && !aiRuntime.config.isMock && (
-                <p className={`mb-1.5 text-[10.5px] ${mutedTextCls}`}>{t.aiChat.searchHint}</p>
+              {/* Long-text source passage auto-detection pill */}
+              {pastedPreview.sourcePassages && pastedPreview.sourcePassages.length > 0 && (
+                <div className="mb-1.5 flex items-center gap-1.5 rounded-lg border border-sky-500/30 bg-sky-500/[0.08] px-2.5 py-1 text-[10.5px] text-sky-700 dark:text-sky-300">
+                  <FileText className="h-3 w-3 shrink-0" />
+                  <span>{t.aiChat.pastedSourceHint(pastedPreview.sourcePassages.length)}</span>
+                </div>
               )}
+
+              {/* Input Box */}
+              {aiRuntime?.tier === "pro" &&
+                aiRuntime.config?.available &&
+                !aiRuntime.config.isMock &&
+                aiRuntime.config.webSearchAvailable !== false && (
+                  <p className={`mb-1.5 text-[10.5px] ${mutedTextCls}`}>{t.aiChat.searchHint}</p>
+                )}
               <div className="flex items-end gap-1.5 rounded-[8px] border border-[var(--lm-border-subtle)] bg-[var(--lm-bg-canvas)] px-2.5 py-2 transition focus-within:border-[var(--lm-accent-border)]">
                 <textarea
                   ref={inputRef}
@@ -969,9 +1447,11 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
                     }
                   }}
                   placeholder={
-                    isGenerationSeed ? t.aiChat.inputPlaceholderNew : activeTopicTitle
-                      ? t.aiChat.inputPlaceholderTopic(activeTopicTitle)
-                      : t.aiChat.inputPlaceholderFull
+                    isGenerationSeed
+                      ? t.aiChat.inputPlaceholderNew
+                      : activeTopicTitle
+                        ? t.aiChat.inputPlaceholderTopic(activeTopicTitle)
+                        : t.aiChat.inputPlaceholderFull
                   }
                   className="block min-w-0 flex-1 resize-none bg-transparent text-[12.5px] leading-relaxed outline-none placeholder:text-[var(--lm-text-muted)] max-md:text-[16px]"
                 />
@@ -1033,11 +1513,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
                   <button
                     type="button"
                     disabled={busy}
-                    onClick={() => {
-                      if (window.confirm(t.aiChat.regenerateConfirm)) {
-                        void executePrompt(input.trim() || richTextToPlainText(sheet.rootTopic.title) || t.a11y.untitledTopic, "generate_map");
-                      }
-                    }}
+                    onClick={() => setRegenerateConfirmOpen(true)}
                     className={`px-1 py-1 text-[11px] hover:underline disabled:opacity-50 max-md:min-h-11 ${mutedTextCls}`}
                   >
                     {t.aiChat.regenerate}
@@ -1048,6 +1524,22 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
           )}
         </div>
       )}
+
+      <EditorConfirmDialog
+        open={regenerateConfirmOpen}
+        isDark={isDark}
+        title={t.aiChat.regenerateConfirmTitle}
+        description={t.aiChat.regenerateConfirm}
+        confirmLabel={t.aiChat.regenerateConfirmBtn}
+        danger
+        onConfirm={() => {
+          void executePrompt(
+            input.trim() || richTextToPlainText(sheet.rootTopic.title) || t.a11y.untitledTopic,
+            "generate_map",
+          );
+        }}
+        onClose={() => setRegenerateConfirmOpen(false)}
+      />
     </>
   );
 

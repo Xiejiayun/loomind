@@ -4,9 +4,13 @@ import {
   Command,
   CopyPlus,
   FilePlus2,
+  FileText,
+  FileUp,
   FolderOpen,
   Gauge,
   GitBranch,
+  Globe,
+  LayoutGrid,
   LogOut,
   Mail,
   Menu,
@@ -14,6 +18,7 @@ import {
   Plus,
   RotateCcw,
   Search,
+  SlidersHorizontal,
   Sparkles,
   SquarePen,
   Terminal,
@@ -21,6 +26,7 @@ import {
   X,
 } from "lucide-react";
 import type { MindmapDocument } from "@mindmap/core/model";
+import type { InitialAiPayload } from "@mindmap/editor";
 import { authRequest } from "./auth/session.js";
 import type { Session } from "./auth/shared.js";
 import {
@@ -48,8 +54,26 @@ import { WorkspaceTree } from "./WorkspaceTree.js";
 import { buildWorkspaceGroups, mapGroupId, PERSONAL, SHARED, spaceFromPath, spacePath } from "./workspace-groups.js";
 import { RecentMapThumbnail } from "./RecentMapThumbnail.js";
 import { AppLink, navigate } from "./navigation.js";
-import { aiSeedTitle, documentFromOutline, documentFromTopic, outlineNodeCount, parseOutline } from "./outline.js";
+import { aiSeedTitle, documentFromOutline, documentFromTopic } from "./outline.js";
 import { OutlineTree } from "./OutlineTree.js";
+import {
+  analyzeHomeInput,
+  buildHomeAiSubmission,
+  createDocumentFromBuiltinTemplate,
+  DEFAULT_HOME_INTENT_CHIPS,
+  getGoalArchetypeLabel,
+  getHomeScenarioStarters,
+  getStructureLabel,
+  HOME_GOAL_OPTIONS,
+  HOME_GRANULARITY_OPTIONS,
+  HOME_IMPORT_EXTENSIONS,
+  HOME_STRUCTURE_OPTIONS,
+  importMindmapDocumentFromFile,
+  listBuiltinTemplates,
+  type HomeIntentChipSelection,
+  type OutlineSubmissionMode,
+} from "./home-composer.js";
+import { TemplatePickerDialog } from "./TemplatePickerDialog.js";
 import { createLocalMap, deleteLocal, detachLocalWorkspace, listLocalMaps, loadLocal, saveLocal } from "./persistence.js";
 import { ShareDialog, type ShareTarget } from "./ShareDialog.js";
 import { McpConnectDialog } from "./McpConnectDialog.js";
@@ -116,7 +140,7 @@ export function WorkspaceApp({ route, session, changeSession, theme, toggleTheme
   const [workspaceOrder, setWorkspaceOrder] = useState<string[] | null>(null);
   const [savingOrder, setSavingOrder] = useState(false);
   const [orderError, setOrderError] = useState("");
-  const [pendingAiPrompt, setPendingAiPrompt] = useState<string | undefined>(undefined);
+  const [pendingAiPayload, setPendingAiPayload] = useState<InitialAiPayload | undefined>(undefined);
   const [autoOpenAiMapId, setAutoOpenAiMapId] = useState<string | null>(null);
   const [collapseAiNonce, setCollapseAiNonce] = useState(0);
   const [shareTarget, setShareTarget] = useState<ShareTarget | null>(null);
@@ -296,15 +320,19 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
     }
   }, [mapId]);
 
-  async function createMap(document: MindmapDocument, workspaceId: string | null, aiPrompt?: string) {
+  async function createMap(document: MindmapDocument, workspaceId: string | null, aiInput?: string | InitialAiPayload) {
     const id = await createLocalMap(owner, document, workspaceId);
-    openCreatedMap(id, mapTitle(document), workspaceId, aiPrompt);
+    openCreatedMap(id, mapTitle(document), workspaceId, aiInput);
   }
 
-  function openCreatedMap(id: string, title: string, workspaceId: string | null, aiPrompt?: string) {
+  function openCreatedMap(id: string, title: string, workspaceId: string | null, aiInput?: string | InitialAiPayload) {
+    const payload: InitialAiPayload | undefined =
+      typeof aiInput === "string"
+        ? (aiInput.trim() ? { prompt: aiInput } : undefined)
+        : aiInput;
     setMaps((current) => [{ id, title, updatedAt: new Date().toISOString(), workspaceId, access: "owner" }, ...current]);
     setActiveWorkspaceId(workspaceId);
-    setPendingAiPrompt(aiPrompt);
+    setPendingAiPayload(payload);
     setAutoOpenAiMapId(id);
     navigate(`/app/mindmaps/${id}`);
   }
@@ -463,7 +491,7 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
     return () => window.clearTimeout(timer);
   }, [loading, mapId]);
 
-  const consumeAiPrompt = useCallback(() => setPendingAiPrompt(undefined), []);
+  const consumeAiPrompt = useCallback(() => setPendingAiPayload(undefined), []);
 
   async function logout() {
     try {
@@ -571,7 +599,8 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
               theme={theme}
               initialLeftPanel={activeMap.id === autoOpenAiMapId ? undefined : "none"}
               collapseAiNonce={collapseAiNonce}
-              initialAiPrompt={pendingAiPrompt}
+              initialAiPrompt={pendingAiPayload?.prompt}
+              initialAiPayload={pendingAiPayload}
               initialFocusTopicId={new URLSearchParams(route.search).get("topic") ?? undefined}
               onConsumeAiPrompt={consumeAiPrompt}
               onToggleSidebar={toggleSidebar}
@@ -744,7 +773,7 @@ function HomeComposerView({ owner, theme, activeWorkspaceId, workspaces, recentM
   activeWorkspaceId: string | null;
   workspaces: WorkspaceSummary[];
   recentMaps: MindmapSummary[];
-  onCreate: (document: MindmapDocument, workspaceId: string | null, aiPrompt?: string) => Promise<void>;
+  onCreate: (document: MindmapDocument, workspaceId: string | null, aiInput?: string | InitialAiPayload) => Promise<void>;
   onDeleteMap: (map: MindmapSummary) => void;
 }) {
   const { locale, t } = useI18n();
@@ -753,8 +782,13 @@ function HomeComposerView({ owner, theme, activeWorkspaceId, workspaces, recentM
   const [workspaceId, setWorkspaceId] = useState<string | null>(() =>
     writable.some((space) => space.id === activeWorkspaceId) ? activeWorkspaceId : null,
   );
+  const [chips, setChips] = useState<HomeIntentChipSelection>(DEFAULT_HOME_INTENT_CHIPS);
+  const [outlineMode, setOutlineMode] = useState<OutlineSubmissionMode>("outline");
   const [showPreview, setShowPreview] = useState(false);
+  const [templateDialogOpen, setTemplateDialogOpen] = useState(false);
+  const [importing, setImporting] = useState(false);
   const prompt = useRef<HTMLTextAreaElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
@@ -762,35 +796,33 @@ function HomeComposerView({ owner, theme, activeWorkspaceId, workspaces, recentM
     setWorkspaceId(writable.some((space) => space.id === activeWorkspaceId) ? activeWorkspaceId : null);
   }, [activeWorkspaceId, writable]);
 
-  const isMultiLine = text.includes("\n");
-  const parsedOutline = useMemo(() => {
-    if (!isMultiLine || !text.trim()) return null;
-    try {
-      const parsed = parseOutline(text);
-      return parsed.children.length > 0 ? parsed : null;
-    } catch {
-      return null;
-    }
-  }, [text, isMultiLine]);
+  const analysis = useMemo(() => analyzeHomeInput(text, chips, locale), [text, chips, locale]);
+  const { isBlank, parsedOutline, quickHints, showPredictionBadge } = analysis;
 
-  const isBlank = !text.trim();
-  const sparks = locale === "zh"
-    ? [
-        { label: "产品发布策略", prompt: "制定一份新一代 AI 产品的全球发布策略与增长路线图" },
-        { label: "系统架构拆解", prompt: "拆解亿级用户高可用分布式网站的前后端与边缘加速架构" },
-        { label: "深度读书笔记", prompt: "梳理《思考，快与慢》的核心观点、认知偏误与实践框架" },
-        { label: "季度 OKR 规划", prompt: "规划 Q1 产品研发团队的目标、关键结果、里程碑与风险预案" },
-      ]
-    : [
-        { label: "Launch strategy", prompt: "Design a global launch strategy and growth roadmap for a new AI product" },
-        { label: "System architecture", prompt: "Break down a globally distributed architecture built for 100M users" },
-        { label: "Book synthesis", prompt: "Synthesize key mental models, cognitive biases, and takeaways from Thinking, Fast and Slow" },
-        { label: "Quarterly OKRs", prompt: "Plan Q1 product engineering objectives, key results, milestones, and risks" },
-      ];
-  const submitLabel = isBlank ? t.common.createBlankMap : parsedOutline ? t.home.createFromOutline : t.home.createWithAi;
+  useEffect(() => {
+    if (!parsedOutline) {
+      setOutlineMode("outline");
+      setShowPreview(false);
+    }
+  }, [parsedOutline]);
+
+  const useDirectOutline = Boolean(parsedOutline && outlineMode === "outline");
+  const hasCustomChips =
+    chips.goalArchetype !== "auto" ||
+    chips.structure !== "auto" ||
+    chips.granularity !== "auto";
+  const starters = useMemo(() => getHomeScenarioStarters(locale), [locale]);
+  const templateCount = useMemo(() => listBuiltinTemplates().length, []);
+
+  const submitLabel = isBlank
+    ? t.common.createBlankMap
+    : parsedOutline
+      ? (useDirectOutline ? t.home.createFromOutline : t.home.createWithAiRefine)
+      : t.home.createWithAi;
+
   async function handleSubmit(event: FormEvent) {
     event.preventDefault();
-    if (busy) return;
+    if (busy || importing) return;
     setBusy(true);
     setError("");
     try {
@@ -798,14 +830,39 @@ function HomeComposerView({ owner, theme, activeWorkspaceId, workspaces, recentM
         await onCreate(documentFromTopic(t.common.untitledMap, DEFAULT_TEMPLATE_ID), workspaceId);
         return;
       }
-      const title = text.trim();
-      if (!parsedOutline && title.length > 2000) throw new Error(t.home.promptLimit);
-      const doc = parsedOutline ? documentFromOutline(parsedOutline, DEFAULT_TEMPLATE_ID) : documentFromTopic(aiSeedTitle(title), DEFAULT_TEMPLATE_ID);
-      await onCreate(doc, workspaceId, parsedOutline ? undefined : title);
+      if (analysis.exceedsLimit) {
+        throw new Error(t.home.promptLimit);
+      }
+      if (useDirectOutline && parsedOutline) {
+        const doc = documentFromOutline(parsedOutline, DEFAULT_TEMPLATE_ID);
+        await onCreate(doc, workspaceId);
+        return;
+      }
+      const { seedTitle, payload } = buildHomeAiSubmission(text, chips, locale, {
+        fromOutlineRefine: Boolean(parsedOutline && outlineMode === "ai_refine"),
+      });
+      const doc = documentFromTopic(seedTitle, DEFAULT_TEMPLATE_ID);
+      await onCreate(doc, workspaceId, payload);
     } catch (reason) {
       setError(errorText(reason, t.home.createError));
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function handleImportFile(input: HTMLInputElement) {
+    const file = input.files?.[0];
+    input.value = "";
+    if (!file || busy || importing) return;
+    setImporting(true);
+    setError("");
+    try {
+      const imported = await importMindmapDocumentFromFile(file, locale);
+      await onCreate(imported.document, workspaceId);
+    } catch (reason) {
+      setError(errorText(reason, t.home.createError));
+    } finally {
+      setImporting(false);
     }
   }
 
@@ -842,10 +899,31 @@ function HomeComposerView({ owner, theme, activeWorkspaceId, workspaces, recentM
           {parsedOutline && (
             <>
               <div className="lm-composer-outline-pill">
-                <span>{t.home.outlineDetected(outlineNodeCount(parsedOutline), parsedOutline.children.length)}</span>
-                <button type="button" className="lm-text-button" style={{ marginTop: 0 }} onClick={() => setShowPreview((v) => !v)}>
-                  {showPreview ? t.home.hidePreview : t.home.showPreview}
-                </button>
+                <div className="lm-composer-outline-meta">
+                  <span>{t.home.outlineDetected(analysis.outlineNodes, analysis.outlineBranches)}</span>
+                  <button type="button" className="lm-text-button" style={{ marginTop: 0 }} onClick={() => setShowPreview((v) => !v)}>
+                    {showPreview ? t.home.hidePreview : t.home.showPreview}
+                  </button>
+                </div>
+                <div className="lm-outline-mode-switch" role="group" aria-label={t.home.outlineModePreserve}>
+                  <button
+                    type="button"
+                    aria-pressed={outlineMode === "outline"}
+                    className={outlineMode === "outline" ? "is-active" : ""}
+                    onClick={() => setOutlineMode("outline")}
+                  >
+                    {t.home.outlineModePreserve}
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={outlineMode === "ai_refine"}
+                    className={outlineMode === "ai_refine" ? "is-active" : ""}
+                    onClick={() => setOutlineMode("ai_refine")}
+                  >
+                    <Sparkles size={11} aria-hidden="true" />
+                    {t.home.outlineModeAiRefine}
+                  </button>
+                </div>
               </div>
               {showPreview && (
                 <div className="lm-composer-outline-preview">
@@ -853,6 +931,92 @@ function HomeComposerView({ owner, theme, activeWorkspaceId, workspaces, recentM
                 </div>
               )}
             </>
+          )}
+
+          {!parsedOutline && analysis.isLongGroundingSource && (
+            <div className="lm-composer-context-pill" role="status">
+              <FileText size={13} aria-hidden="true" />
+              <span>{t.home.longNotesDetected(analysis.charCount, Math.max(1, analysis.estimatedPassages))}</span>
+            </div>
+          )}
+
+          {!parsedOutline && !analysis.isLongGroundingSource && analysis.detectedUrl && (
+            <div className="lm-composer-context-pill" role="status">
+              <Globe size={13} aria-hidden="true" />
+              <span className="lm-truncate">{t.home.urlDetected(analysis.detectedUrl)}</span>
+            </div>
+          )}
+
+          {!useDirectOutline && (
+            <div className="lm-intent-chips-row" role="group" aria-label={t.home.intentChipsAria}>
+              <div className="lm-intent-chip-selects">
+                <label className={`lm-intent-chip ${chips.goalArchetype !== "auto" ? "is-selected" : ""}`}>
+                  <SlidersHorizontal size={11} aria-hidden="true" />
+                  <select
+                    aria-label={t.home.goalChipAria}
+                    value={chips.goalArchetype}
+                    onChange={(e) => setChips((prev) => ({ ...prev, goalArchetype: e.target.value as HomeIntentChipSelection["goalArchetype"] }))}
+                  >
+                    {HOME_GOAL_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {locale === "zh" ? opt.zh : opt.en}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className={`lm-intent-chip ${chips.structure !== "auto" ? "is-selected" : ""}`}>
+                  <LayoutGrid size={11} aria-hidden="true" />
+                  <select
+                    aria-label={t.home.structureChipAria}
+                    value={chips.structure}
+                    onChange={(e) => setChips((prev) => ({ ...prev, structure: e.target.value as HomeIntentChipSelection["structure"] }))}
+                  >
+                    {HOME_STRUCTURE_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {locale === "zh" ? opt.zh : opt.en}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className={`lm-intent-chip ${chips.granularity !== "auto" ? "is-selected" : ""}`}>
+                  <select
+                    aria-label={t.home.granularityChipAria}
+                    value={chips.granularity}
+                    onChange={(e) => setChips((prev) => ({ ...prev, granularity: e.target.value as HomeIntentChipSelection["granularity"] }))}
+                  >
+                    {HOME_GRANULARITY_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {locale === "zh" ? opt.zh : opt.en}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                {hasCustomChips && (
+                  <button
+                    type="button"
+                    className="lm-intent-chip-reset"
+                    onClick={() => setChips(DEFAULT_HOME_INTENT_CHIPS)}
+                  >
+                    {t.home.resetIntentChips}
+                  </button>
+                )}
+              </div>
+
+              {showPredictionBadge && quickHints && (
+                <span className="lm-intent-prediction-badge" title={t.home.intentPredictionHint}>
+                  <Sparkles size={11} aria-hidden="true" />
+                  <span>
+                    {t.home.intentPredictionPrefix}
+                    <strong>{getGoalArchetypeLabel(quickHints.goalArchetype, locale)}</strong>
+                    {" · "}
+                    {getStructureLabel(quickHints.recommendedStructure, locale)}
+                  </span>
+                </span>
+              )}
+            </div>
           )}
 
           <div className="lm-composer-bar">
@@ -870,8 +1034,8 @@ function HomeComposerView({ owner, theme, activeWorkspaceId, workspaces, recentM
 
             <div className="lm-composer-submit-group">
               <span className="lm-composer-shortcut" aria-hidden="true">{t.home.shortcutHint}</span>
-              <button type="submit" className="lm-primary-button lm-composer-submit" disabled={busy}>
-                {isBlank ? <FilePlus2 size={14}/> : parsedOutline ? <ArrowRight size={14}/> : <Sparkles size={13}/>}
+              <button type="submit" className="lm-primary-button lm-composer-submit" disabled={busy || importing}>
+                {isBlank ? <FilePlus2 size={14}/> : useDirectOutline ? <ArrowRight size={14}/> : <Sparkles size={13}/>}
                 {busy ? t.home.creating : submitLabel}
               </button>
             </div>
@@ -879,26 +1043,80 @@ function HomeComposerView({ owner, theme, activeWorkspaceId, workspaces, recentM
         </form>
 
         {isBlank && (
-          <div className="lm-home-sparks" role="group" aria-label={locale === "zh" ? "灵感起点" : "Starter prompts"}>
-            {sparks.map((spark) => (
+          <div className="lm-home-sparks" role="group" aria-label={t.home.startersAria}>
+            {starters.map((starter) => (
               <button
-                key={spark.label}
+                key={starter.id}
                 type="button"
                 className="lm-spark-pill"
                 onClick={() => {
-                  setText(spark.prompt);
+                  setText(starter.prompt);
+                  setChips({
+                    goalArchetype: starter.goalArchetype,
+                    structure: starter.structure,
+                    granularity: starter.granularity ?? "auto",
+                  });
                   prompt.current?.focus();
                 }}
               >
-                <Sparkles size={11} aria-hidden="true"/>
-                <span>{spark.label}</span>
+                <span className="lm-spark-tag">[{starter.tag}]</span>
+                <span>{starter.label}</span>
               </button>
             ))}
           </div>
         )}
 
+        <div className="lm-home-quick-entries">
+          <button
+            type="button"
+            className="lm-home-entry-btn"
+            disabled={busy || importing}
+            onClick={() => setTemplateDialogOpen(true)}
+          >
+            <LayoutGrid size={14} aria-hidden="true" />
+            <span>{t.home.fromTemplateBtn}</span>
+            <small>{t.home.fromTemplateCount(templateCount)}</small>
+          </button>
+
+          <input
+            ref={fileInputRef}
+            hidden
+            type="file"
+            accept={HOME_IMPORT_EXTENSIONS.join(",")}
+            onChange={(event) => void handleImportFile(event.currentTarget)}
+          />
+          <button
+            type="button"
+            className="lm-home-entry-btn"
+            disabled={busy || importing}
+            onClick={() => fileInputRef.current?.click()}
+          >
+            <FileUp size={14} aria-hidden="true" />
+            <span>{importing ? t.home.importingFile : t.home.importFileBtn}</span>
+            <small>{t.home.importFileFormats}</small>
+          </button>
+        </div>
+
         {error && <p className="lm-form-error" role="alert">{error}</p>}
       </div>
+
+      <TemplatePickerDialog
+        open={templateDialogOpen}
+        theme={theme}
+        busy={busy || importing}
+        onSelectTemplate={async (template) => {
+          setBusy(true);
+          setError("");
+          try {
+            await onCreate(createDocumentFromBuiltinTemplate(template.id), workspaceId);
+          } catch (reason) {
+            setError(errorText(reason, t.home.createError));
+          } finally {
+            setBusy(false);
+          }
+        }}
+        onClose={() => setTemplateDialogOpen(false)}
+      />
 
       {recentMaps.length > 0 && (
         <section className="lm-home-recent" aria-label={t.home.recentAria}>

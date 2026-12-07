@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { CopyPlus, Trash2 } from "lucide-react";
 import { copyTeamTemplate, listTeamTemplates, removeTeamTemplate, type TeamTemplate, type WorkspaceSummary } from "./api.js";
+import { ConfirmDialog } from "./ConfirmDialog.js";
 import { useI18n } from "./i18n.js";
 
 export type OpenTemplateCopy = (id: string, title: string, workspaceId: string) => void;
@@ -11,6 +12,7 @@ export function TeamTemplates({ space, refresh, onCopy }: { space: WorkspaceSumm
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
+  const [pendingRemove, setPendingRemove] = useState<TeamTemplate | null>(null);
   useEffect(() => {
     let active = true;
     setError("");
@@ -21,7 +23,7 @@ export function TeamTemplates({ space, refresh, onCopy }: { space: WorkspaceSumm
   }, [space.id, refresh, attempt, t.mapList.teamError]);
 
   async function act(item: TeamTemplate, remove = false) {
-    if (busy || (remove && !window.confirm(t.mapList.teamConfirm(item.title)))) return;
+    if (busy) return;
     setBusy(true); setError("");
     try {
       if (remove) {
@@ -29,7 +31,10 @@ export function TeamTemplates({ space, refresh, onCopy }: { space: WorkspaceSumm
       } else {
         const map = await copyTeamTemplate(space.id, item.id); onCopy(map.id, map.title, map.workspaceId);
       }
-    } catch (reason) { setError(reason instanceof Error ? reason.message : t.mapList.teamError); }
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : t.mapList.teamError);
+      if (remove) throw reason;
+    }
     finally { setBusy(false); }
   }
 
@@ -52,7 +57,7 @@ export function TeamTemplates({ space, refresh, onCopy }: { space: WorkspaceSumm
                 <button type="button" className="lm-secondary-button" aria-label={t.mapList.teamCopy(item.title)} disabled={busy} onClick={() => void act(item)}>
                   <CopyPlus size={14}/>{t.mapList.teamCreate}
                 </button>
-                <button type="button" className="lm-icon-button-sm" title={t.mapList.teamRemove(item.title)} aria-label={t.mapList.teamRemove(item.title)} disabled={busy} onClick={() => void act(item, true)}>
+                <button type="button" className="lm-icon-button-sm" title={t.mapList.teamRemove(item.title)} aria-label={t.mapList.teamRemove(item.title)} disabled={busy} onClick={() => setPendingRemove(item)}>
                   <Trash2 size={14}/>
                 </button>
               </div>
@@ -61,5 +66,17 @@ export function TeamTemplates({ space, refresh, onCopy }: { space: WorkspaceSumm
         ))}
       </div>
     )}
+    <ConfirmDialog
+      open={pendingRemove !== null}
+      eyebrow="TEAM TEMPLATE"
+      title={t.mapList.teamRemoveTitle}
+      description={pendingRemove ? t.mapList.teamConfirm(pendingRemove.title) : ""}
+      confirmLabel={t.mapList.teamRemoveBtn}
+      busyLabel={t.deleteDialog.deleting}
+      onConfirm={async () => {
+        if (pendingRemove) await act(pendingRemove, true);
+      }}
+      onClose={() => setPendingRemove(null)}
+    />
   </section>;
 }

@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
-import { History, Link2, PanelLeft, Share2, Trash2 } from "lucide-react";
+import { History, Link2, MoreHorizontal, PanelLeft, Share2, Trash2 } from "lucide-react";
 import {
   hex8ToCss,
   LocalImmerSyncAdapter,
@@ -8,7 +8,12 @@ import {
   type SyncAdapter,
 } from "@mindmap/core";
 import type { LoroSyncAdapter } from "@mindmap/core/loro";
-import { MindmapEditor, resolveInitialLeftPanel, type LeftPanelMode } from "@mindmap/editor";
+import {
+  MindmapEditor,
+  resolveInitialLeftPanel,
+  type InitialAiPayload,
+  type LeftPanelMode,
+} from "@mindmap/editor";
 import { useWebAiRuntime } from "./ai.js";
 import { AccountControl } from "./auth/AccountControl.js";
 import type { Session } from "./auth/shared.js";
@@ -68,7 +73,7 @@ function errorText(reason: unknown, fallback: string) {
   return reason instanceof Error ? reason.message : fallback;
 }
 
-export function EditorWorkspace({ map, owner, session, changeSession, theme, initialLeftPanel, collapseAiNonce = 0, initialAiPrompt, initialFocusTopicId, onConsumeAiPrompt, onToggleSidebar, onRename, onRecoveredMap, onShare, onDelete, cleanupRef, listError }: {
+export function EditorWorkspace({ map, owner, session, changeSession, theme, initialLeftPanel, collapseAiNonce = 0, initialAiPrompt, initialAiPayload, initialFocusTopicId, onConsumeAiPrompt, onToggleSidebar, onRename, onRecoveredMap, onShare, onDelete, cleanupRef, listError }: {
   map: MindmapSummary;
   owner: string;
   session: Session;
@@ -77,6 +82,7 @@ export function EditorWorkspace({ map, owner, session, changeSession, theme, ini
   initialLeftPanel?: LeftPanelMode;
   collapseAiNonce?: number;
   initialAiPrompt?: string;
+  initialAiPayload?: InitialAiPayload;
   initialFocusTopicId?: string;
   onConsumeAiPrompt?: () => void;
   onToggleSidebar: () => void;
@@ -99,6 +105,7 @@ export function EditorWorkspace({ map, owner, session, changeSession, theme, ini
     initialLeftPanel={initialLeftPanel}
     collapseAiNonce={collapseAiNonce}
     initialAiPrompt={initialAiPrompt}
+    initialAiPayload={initialAiPayload}
     initialFocusTopicId={initialFocusTopicId}
     onConsumeAiPrompt={onConsumeAiPrompt}
     onToggleSidebar={onToggleSidebar}
@@ -111,7 +118,7 @@ export function EditorWorkspace({ map, owner, session, changeSession, theme, ini
   />;
 }
 
-function EditableEditor({ map, owner, session, changeSession, theme, initialLeftPanel, collapseAiNonce = 0, initialAiPrompt, initialFocusTopicId, onConsumeAiPrompt, onToggleSidebar, onRename, onRecoveredMap, onShare, onDelete, cleanupRef, listError }: {
+function EditableEditor({ map, owner, session, changeSession, theme, initialLeftPanel, collapseAiNonce = 0, initialAiPrompt, initialAiPayload, initialFocusTopicId, onConsumeAiPrompt, onToggleSidebar, onRename, onRecoveredMap, onShare, onDelete, cleanupRef, listError }: {
   map: MindmapSummary;
   owner: string;
   session: Session;
@@ -120,6 +127,7 @@ function EditableEditor({ map, owner, session, changeSession, theme, initialLeft
   initialLeftPanel?: LeftPanelMode;
   collapseAiNonce?: number;
   initialAiPrompt?: string;
+  initialAiPayload?: InitialAiPayload;
   initialFocusTopicId?: string;
   onConsumeAiPrompt?: () => void;
   onToggleSidebar: () => void;
@@ -142,7 +150,35 @@ function EditableEditor({ map, owner, session, changeSession, theme, initialLeft
   const [historyOpen, setHistoryOpen] = useState(false);
   const [backlinks, setBacklinks] = useState<Array<{ sourceMapId: string; sourceMapTitle: string; sourceTopicId: string; sourceTitle: string }>>([]);
   const [backlinksOpen, setBacklinksOpen] = useState(false);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const backlinksWrapRef = useRef<HTMLDivElement>(null);
+  const moreMenuWrapRef = useRef<HTMLDivElement>(null);
   const workspace = useRef<DraftWorkspace | null>(null);
+
+  useEffect(() => {
+    if (!backlinksOpen && !moreMenuOpen) return;
+    const onPointerDown = (event: MouseEvent) => {
+      const target = event.target as Node | null;
+      if (backlinksOpen && backlinksWrapRef.current && target && !backlinksWrapRef.current.contains(target)) {
+        setBacklinksOpen(false);
+      }
+      if (moreMenuOpen && moreMenuWrapRef.current && target && !moreMenuWrapRef.current.contains(target)) {
+        setMoreMenuOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setBacklinksOpen(false);
+        setMoreMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [backlinksOpen, moreMenuOpen]);
 
   useEffect(() => {
     let active = true;
@@ -155,7 +191,10 @@ function EditableEditor({ map, owner, session, changeSession, theme, initialLeft
     return () => { active = false; };
   }, [map.id]);
   const liveRef = useRef<LiveDraft | null>(null);
-  const promptOnce = useRef(initialAiPrompt);
+  const payloadOnce = useRef<InitialAiPayload | undefined>(
+    initialAiPayload ?? (initialAiPrompt ? { prompt: initialAiPrompt } : undefined),
+  );
+  const promptOnce = useRef(payloadOnce.current?.prompt ?? initialAiPrompt);
   const [leftPanel, setLeftPanel] = useState<LeftPanelMode>(() =>
     resolveInitialLeftPanel({
       readOnly: false,
@@ -318,6 +357,7 @@ function EditableEditor({ map, owner, session, changeSession, theme, initialLeft
       leftPanel={leftPanel}
       onLeftPanelChange={setLeftPanel}
       initialAiPrompt={promptOnce.current}
+      initialAiPayload={payloadOnce.current}
       initialFocusTopicId={initialFocusTopicId}
       onNavigateCrossMapHref={(targetMapId, targetTopicId) => navigate(`/app/mindmaps/${targetMapId}?topic=${encodeURIComponent(targetTopicId)}`)}
       aiSeedTitle={promptOnce.current ? aiSeedTitle(promptOnce.current) : undefined}
@@ -330,29 +370,36 @@ function EditableEditor({ map, owner, session, changeSession, theme, initialLeft
         <span className="lm-editor-map-title" title={map.title}>{map.title}</span>
         <PeerPresenceStrip peers={remotePeers} label={t.editorWorkspace.onlinePeers} />
         {backlinks.length > 0 && (
-          <div style={{ position: "relative" }}>
-            <button type="button" className="lm-editor-nav-btn" onClick={() => setBacklinksOpen((v) => !v)} title="Backlinks">
+          <div ref={backlinksWrapRef} className="lm-editor-popover-anchor">
+            <button
+              type="button"
+              className="lm-editor-nav-btn"
+              onClick={() => { setBacklinksOpen((v) => !v); setMoreMenuOpen(false); }}
+              title={t.editorWorkspace.backlinksBtn}
+              aria-label={t.editorWorkspace.backlinksBtn}
+              aria-expanded={backlinksOpen}
+            >
               <Link2 size={13} /> <span>{backlinks.length}</span>
             </button>
             {backlinksOpen && (
-              <div
-                style={{ position: "absolute", right: 0, top: "100%", marginTop: 6, width: 260, zIndex: 60, borderRadius: 12, padding: 8, background: "var(--lm-bg-surface)", border: "1px solid var(--lm-border-strong)", boxShadow: "0 12px 32px rgba(0,0,0,0.22)" }}
-              >
-                <div style={{ fontSize: 11, fontWeight: 600, marginBottom: 6, opacity: 0.75 }}>Backlinks ({backlinks.length})</div>
-                {backlinks.map((item) => (
-                  <button
-                    key={`${item.sourceMapId}:${item.sourceTopicId}`}
-                    type="button"
-                    style={{ display: "block", width: "100%", textAlign: "left", padding: "6px 8px", borderRadius: 8, fontSize: 12 }}
-                    onClick={() => {
-                      setBacklinksOpen(false);
-                      navigate(`/app/mindmaps/${item.sourceMapId}?topic=${encodeURIComponent(item.sourceTopicId)}`);
-                    }}
-                  >
-                    <strong style={{ display: "block" }}>{item.sourceTitle}</strong>
-                    <small style={{ opacity: 0.7 }}>{item.sourceMapTitle}</small>
-                  </button>
-                ))}
+              <div className="lm-editor-popover" role="region" aria-label={t.editorWorkspace.backlinksBtn}>
+                <div className="lm-editor-popover-head">{t.editorWorkspace.backlinksHeading(backlinks.length)}</div>
+                <div className="lm-editor-popover-list">
+                  {backlinks.map((item) => (
+                    <button
+                      key={`${item.sourceMapId}:${item.sourceTopicId}`}
+                      type="button"
+                      className="lm-editor-popover-item"
+                      onClick={() => {
+                        setBacklinksOpen(false);
+                        navigate(`/app/mindmaps/${item.sourceMapId}?topic=${encodeURIComponent(item.sourceTopicId)}`);
+                      }}
+                    >
+                      <strong>{item.sourceTitle}</strong>
+                      <small>{item.sourceMapTitle}</small>
+                    </button>
+                  ))}
+                </div>
               </div>
             )}
           </div>
@@ -367,15 +414,36 @@ function EditableEditor({ map, owner, session, changeSession, theme, initialLeft
           </button>
         )}
         {map.access === "owner" && onDelete && (
-          <button
-            type="button"
-            className="lm-editor-nav-btn lm-editor-nav-btn-danger"
-            onClick={onDelete}
-            title={t.editorWorkspace.deleteBtn}
-            aria-label={t.mapList.deleteAria(map.title)}
-          >
-            <Trash2 size={13}/> <span className="max-xl:sr-only">{t.editorWorkspace.deleteBtn}</span>
-          </button>
+          <div ref={moreMenuWrapRef} className="lm-editor-popover-anchor">
+            <button
+              type="button"
+              className="lm-editor-nav-btn"
+              onClick={() => { setMoreMenuOpen((v) => !v); setBacklinksOpen(false); }}
+              title={t.editorWorkspace.moreActionsBtn}
+              aria-label={t.editorWorkspace.moreActionsBtn}
+              aria-haspopup="menu"
+              aria-expanded={moreMenuOpen}
+            >
+              <MoreHorizontal size={14} />
+            </button>
+            {moreMenuOpen && (
+              <div className="lm-editor-popover lm-editor-more-menu" role="menu">
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="lm-editor-menu-item is-danger"
+                  aria-label={t.mapList.deleteAria(map.title)}
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    onDelete();
+                  }}
+                >
+                  <Trash2 size={13} aria-hidden="true" />
+                  <span>{t.editorWorkspace.deleteBtn}</span>
+                </button>
+              </div>
+            )}
+          </div>
         )}
         <AccountControl
           user={session.user}
