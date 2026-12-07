@@ -1,4 +1,17 @@
-import { isAllowedImageMimeType, isSafeSvgContent, type InlineAsset } from "@loomind/core";
+import { isAllowedImageMimeType, isSafeExternalAssetUrl, isSafeSvgContent, type InlineAsset } from "@loomind/core";
+
+export function resolveInlineAssetImageSrc(
+  asset: Pick<InlineAsset, "mimeType" | "dataBase64" | "externalUrl"> | undefined | null,
+): string | undefined {
+  if (!asset) return undefined;
+  if (asset.dataBase64 && isAllowedImageMimeType(asset.mimeType)) {
+    return `data:${asset.mimeType};base64,${asset.dataBase64}`;
+  }
+  if (asset.externalUrl && isSafeExternalAssetUrl(asset.externalUrl)) {
+    return asset.externalUrl;
+  }
+  return undefined;
+}
 
 export const MAX_DISPLAY_WIDTH = 220;
 export const MAX_DISPLAY_HEIGHT = 140;

@@ -180,6 +180,33 @@ export function buildAiProposals(
         });
         break;
       }
+      case "setProperties": {
+        const loc = findTopicLocation(sheet, op.targetTopicId);
+        if (!loc) break;
+        const targetTitle = richTextToPlainText(loc.topic.title) || (isEn ? "Topic" : "节点");
+        const beforeSummary = (loc.topic.properties ?? [])
+          .slice(0, 3)
+          .map((p) => `${p.key}: ${p.value}`)
+          .join(" · ");
+        const afterSummary = op.properties
+          .slice(0, 4)
+          .map((p) => `${p.key}: ${p.value}`)
+          .join(" · ");
+        proposals.push({
+          id,
+          sheetId,
+          kind: "modify",
+          targetTopicId: op.targetTopicId,
+          targetTitle,
+          title: isEn ? `Update metrics/properties on "${targetTitle}"` : `更新「${targetTitle}」的指标属性`,
+          ...(beforeSummary ? { beforeText: beforeSummary } : {}),
+          afterText: afterSummary,
+          detail: afterSummary,
+          op,
+          status: "pending",
+        });
+        break;
+      }
       case "setStyle": {
         const rootTitle = richTextToPlainText(sheet.rootTopic.title) || (isEn ? "Canvas" : "画布");
         const parts = [op.structure, op.paletteId, op.skeletonId].filter(Boolean);

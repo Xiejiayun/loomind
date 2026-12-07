@@ -18,6 +18,7 @@ import type {
   TopicShape,
   TopicStyleOverride,
 } from "../model/document.js";
+import type { PitchDeckV2, PitchSlideV2 } from "../pitch/schema.js";
 
 export type MindmapCommand =
   // 1. Node topology operations
@@ -103,6 +104,8 @@ export type MindmapCommand =
     }
   | { type: "sheet/setIntent"; sheetId: string; intent?: SheetIntentProfile | null }
   | { type: "sheet/setPitchPlan"; sheetId: string; pitchPlan?: PitchStoryline | null }
+  | { type: "sheet/setPitchDeck"; sheetId: string; pitchDeck?: PitchDeckV2 | null }
+  | { type: "sheet/updatePitchSlide"; sheetId: string; slideId: string; patch: Partial<PitchSlideV2>; updatedAt?: string }
   | { type: "theme/set"; sheetId?: string; patch: Partial<MindmapThemeConfig> }
   | { type: "doc/replaceSheetRoot"; sheetId: string; rootTopic: MindmapTopic }
   // 5. Atomic batch transaction

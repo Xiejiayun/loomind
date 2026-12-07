@@ -738,7 +738,17 @@ const MindmapEditorInner: React.FC<
         }}
         onOpenAi={readOnly ? undefined : (prompt) => openAiChat(prompt ? { type: "prompt", prompt } : undefined)}
       />
-      <PitchOverlay appearance={chromeTheme} />
+      {pitchMode && (
+        <PitchOverlay
+          appearance={chromeTheme}
+          readOnly={readOnly}
+          aiRuntime={aiRuntime}
+          onJumpToTopic={(topicId) => {
+            selectTopics([topicId]);
+            requestAnimationFrame(() => focusTopicOnCanvas(topicId));
+          }}
+        />
+      )}
       <EvidenceDrawer
         topic={evidenceTopic}
         isDark={isDark}

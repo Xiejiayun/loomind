@@ -9,8 +9,11 @@ import {
   type MindmapSummary,
   type MindmapThemeConfig,
   type MindmapTopic,
+  type PitchStoryline,
   type SheetIntentProfile,
 } from "../model/document.js";
+import { canonicalJson } from "../model/schema.js";
+import type { PitchDeckV2, PitchSlideV2 } from "../pitch/schema.js";
 import type { MindmapCommand } from "./commands.js";
 import { applyMindmapCommand, findTopicLocation, type CommandRejection } from "./reducer.js";
 import type { ApplyCommandOptions, PeerPresence, SyncAdapter } from "./sync-adapter.js";
@@ -20,7 +23,7 @@ export type { PeerPresence };
 const FIELD_PREFIX = "f:";
 const COALESCE_WINDOW_MS = 600;
 const LORO_COALESCE_MERGE_MS = 3_600_000;
-type EntityKind = "float" | "boundary" | "summary" | "rel";
+type EntityKind = "float" | "boundary" | "summary" | "rel" | "pitchSlide";
 
 interface SheetMeta {
   id: string;
@@ -31,6 +34,8 @@ interface SheetMeta {
   branchOrder?: MindmapSheet["branchOrder"];
   theme?: Partial<MindmapThemeConfig>;
   intent?: SheetIntentProfile;
+  pitchPlan?: PitchStoryline;
+  pitchDeck?: PitchDeckV2;
   rootTopicId: string;
   floatingTopics: MindmapTopic[];
   boundaries: MindmapBoundary[];
@@ -75,6 +80,7 @@ function sheetMetadataChanged(prev: MindmapDocument, next: MindmapDocument): boo
       a.theme !== b.theme ||
       a.intent !== b.intent ||
       a.pitchPlan !== b.pitchPlan ||
+      a.pitchDeck !== b.pitchDeck ||
       a.rootTopic.id !== b.rootTopic.id ||
       a.floatingTopics !== b.floatingTopics ||
       a.boundaries !== b.boundaries ||
@@ -380,6 +386,8 @@ export class LoroSyncAdapter implements SyncAdapter {
           branchOrder: s.branchOrder,
           theme: s.theme,
           intent: s.intent,
+          pitchPlan: s.pitchPlan,
+          pitchDeck: s.pitchDeck,
           rootTopicId: s.rootTopic.id,
           floatingTopics: s.floatingTopics,
           boundaries: s.boundaries,
@@ -538,6 +546,65 @@ export class LoroSyncAdapter implements SyncAdapter {
       if (!prev || prev.theme !== s.theme) setOptJson(`${prefix}:theme`, s.theme);
       if (!prev || prev.intent !== s.intent) setOptJson(`${prefix}:intent`, s.intent);
       if (!prev || prev.pitchPlan !== s.pitchPlan) setOptJson(`${prefix}:pitchPlan`, s.pitchPlan);
+      if (!prev || prev.pitchDeck !== s.pitchDeck) {
+        const deck = s.pitchDeck;
+        const prevDeck = prev?.pitchDeck;
+        if (!deck) {
+          if (sheetMeta.get(`${prefix}:pitchDeck`) !== undefined) sheetMeta.delete(`${prefix}:pitchDeck`);
+          if (sheetMeta.get(`${prefix}:pitchDeckMeta`) !== undefined) sheetMeta.delete(`${prefix}:pitchDeckMeta`);
+          const itemPrefix = `${prefix}:pitchSlide:`;
+          for (const key of Array.from(sheetEntities.keys())) {
+            if (key.startsWith(itemPrefix)) sheetEntities.delete(key);
+          }
+          const orderKey = `${prefix}:pitchSlideOrder`;
+          if (sheetMeta.get(orderKey) !== undefined) sheetMeta.delete(orderKey);
+        } else {
+          // Remove any legacy whole-deck blob when migrating to per-slide CRDT storage
+          if (sheetMeta.get(`${prefix}:pitchDeck`) !== undefined) sheetMeta.delete(`${prefix}:pitchDeck`);
+          const { slides, ...deckMeta } = deck;
+          const prevMeta = prevDeck ? (({ slides: _s, ...m }) => m)(prevDeck) : undefined;
+          if (!prevMeta || canonicalJson(prevMeta) !== canonicalJson(deckMeta)) {
+            setOptJson(`${prefix}:pitchDeckMeta`, deckMeta);
+          }
+          const itemPrefix = `${prefix}:pitchSlide:`;
+          const nextById = new Map<string, PitchSlideV2>();
+          const nextOrder: string[] = [];
+          for (const sl of slides) {
+            nextById.set(sl.slideId, sl);
+            nextOrder.push(sl.slideId);
+          }
+          if (prevDeck) {
+            const prevBySlideId = new Map(prevDeck.slides.map((sl) => [sl.slideId, sl]));
+            for (const oldSl of prevDeck.slides) {
+              if (!nextById.has(oldSl.slideId)) {
+                sheetEntities.delete(`${itemPrefix}${encodeURIComponent(oldSl.slideId)}`);
+              }
+            }
+            for (const sl of slides) {
+              const prevSlide = prevBySlideId.get(sl.slideId);
+              if (prevSlide === sl) continue;
+              if (prevSlide && canonicalJson(prevSlide) === canonicalJson(sl)) continue;
+              const key = `${itemPrefix}${encodeURIComponent(sl.slideId)}`;
+              const encoded = JSON.stringify(sl);
+              if (sheetEntities.get(key) !== encoded) sheetEntities.set(key, encoded);
+            }
+          } else {
+            for (const key of Array.from(sheetEntities.keys())) {
+              if (!key.startsWith(itemPrefix)) continue;
+              const decodedId = decodeURIComponent(key.slice(itemPrefix.length));
+              if (!nextById.has(decodedId)) sheetEntities.delete(key);
+            }
+            for (const sl of slides) {
+              const key = `${itemPrefix}${encodeURIComponent(sl.slideId)}`;
+              const encoded = JSON.stringify(sl);
+              if (sheetEntities.get(key) !== encoded) sheetEntities.set(key, encoded);
+            }
+          }
+          const orderKey = `${prefix}:pitchSlideOrder`;
+          const encodedOrder = JSON.stringify(nextOrder);
+          if (sheetMeta.get(orderKey) !== encodedOrder) sheetMeta.set(orderKey, encodedOrder);
+        }
+      }
       syncCollection(prefix, "float", s.floatingTopics, prev?.floatingTopics);
       syncCollection(prefix, "boundary", s.boundaries, prev?.boundaries);
       syncCollection(prefix, "summary", s.summaries, prev?.summaries);
@@ -937,6 +1004,8 @@ export class LoroSyncAdapter implements SyncAdapter {
       const rawTheme = sheetMeta.get(`${prefix}:theme`);
       const rawIntent = sheetMeta.get(`${prefix}:intent`);
       const rawPitchPlan = sheetMeta.get(`${prefix}:pitchPlan`);
+      const rawPitchDeckMeta = sheetMeta.get(`${prefix}:pitchDeckMeta`);
+      const rawPitchDeckLegacy = sheetMeta.get(`${prefix}:pitchDeck`);
       const sheet: MindmapSheet = {
         id,
         title: String(sheetMeta.get(`${prefix}:title`) ?? ""),
@@ -960,6 +1029,15 @@ export class LoroSyncAdapter implements SyncAdapter {
       }
       if (typeof rawPitchPlan === "string") {
         sheet.pitchPlan = JSON.parse(rawPitchPlan) as MindmapSheet["pitchPlan"];
+      }
+      if (typeof rawPitchDeckMeta === "string") {
+        const deckMeta = JSON.parse(rawPitchDeckMeta) as Omit<PitchDeckV2, "slides">;
+        const slides = readCollection<PitchSlideV2>(prefix, "pitchSlide");
+        if (slides.length > 0) {
+          sheet.pitchDeck = { ...deckMeta, slides };
+        }
+      } else if (typeof rawPitchDeckLegacy === "string") {
+        sheet.pitchDeck = JSON.parse(rawPitchDeckLegacy) as MindmapSheet["pitchDeck"];
       }
       return sheet;
     });
@@ -1035,6 +1113,8 @@ export class LoroSyncAdapter implements SyncAdapter {
           branchOrder: sm.branchOrder,
           theme: sm.theme,
           ...(sm.intent ? { intent: sm.intent } : {}),
+          ...(sm.pitchPlan ? { pitchPlan: sm.pitchPlan } : {}),
+          ...(sm.pitchDeck ? { pitchDeck: sm.pitchDeck } : {}),
           rootTopic,
           floatingTopics: sm.floatingTopics,
           boundaries: sm.boundaries,

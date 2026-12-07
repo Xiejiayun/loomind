@@ -6,3 +6,4 @@ export * from "./sse-transport.js";
 export * from "./stream-patcher.js";
 export * from "./actions.js";
 export * from "./proposals.js";
+export * from "./pitch/index.js";

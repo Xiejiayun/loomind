@@ -9,7 +9,13 @@ import {
   type UserIntentHints,
 } from "../../../packages/ai/src/intent.js";
 import { evaluateAndRepairGeneratedMap } from "../../../packages/ai/src/quality.js";
+import { isPitchAiIntent, type PitchStreamPayload } from "../../../packages/ai/src/pitch/protocol.js";
 import type { AiMindmapStream, DeepPartial } from "../../../packages/ai/src/schema.js";
+import {
+  buildPitchPromptsForWorker,
+  consumePitchTokenStream,
+  runMockPitchStream,
+} from "./ai-pitch.js";
 import type { SearchSource } from "./ai-search.js";
 import { readSseFrames } from "./sse.js";
 import {
@@ -33,7 +39,11 @@ export type WorkerAiIntent =
   | "elaborateNote"
   | "restyle"
   | "critique"
-  | "chat";
+  | "chat"
+  | "pitch_outline"
+  | "pitch_synthesize"
+  | "pitch_slide_op"
+  | "pitch_research_gap";
 
 export interface WorkerSourcePassage {
   id: string;
@@ -88,6 +98,7 @@ export interface WorkerAiRequest {
   approvedOutline?: OutlineDraft;
   steer?: WorkerAiSteer;
   skipClarify?: boolean;
+  pitchPayload?: PitchStreamPayload;
 }
 
 export type GroundedAiRequest = WorkerAiRequest & {
@@ -681,8 +692,10 @@ async function runProAiWithLifetime(
   const model = resolveProModel(env);
   const mode = (env.PRO_LLM_API_MODE?.trim().toLowerCase() || "auto") as "auto" | "responses" | "chat";
 
-  const systemPrompt = `${buildSystemPrompt(req)}\n${SEARCH_POLICY}`;
-  const userPrompt = buildUserPrompt(req, req.searchResults);
+  const isPitch = isPitchAiIntent(req.intent);
+  const pitchPrompts = isPitch ? buildPitchPromptsForWorker(req, req.searchResults) : null;
+  const systemPrompt = pitchPrompts ? pitchPrompts.system : `${buildSystemPrompt(req)}\n${SEARCH_POLICY}`;
+  const userPrompt = pitchPrompts ? pitchPrompts.user : buildUserPrompt(req, req.searchResults);
   const headers = {
     "Content-Type": "application/json",
     Authorization: `Bearer ${apiKey}`,
@@ -691,7 +704,11 @@ async function runProAiWithLifetime(
 
   emit("status", { stage: "thinking" });
 
-  const useStructuredConstraint = req.intent === "generate_map";
+  const useStructuredConstraint =
+    req.intent === "generate_map" ||
+    req.intent === "pitch_outline" ||
+    req.intent === "pitch_slide_op" ||
+    req.intent === "pitch_research_gap";
 
   const callResponses = (withSchema: boolean) =>
     abortable(fetch(`${baseUrl}/responses`, {
@@ -703,7 +720,7 @@ async function runProAiWithLifetime(
         instructions: systemPrompt,
         input: userPrompt,
         stream: true,
-        ...(withSchema
+        ...(withSchema && req.intent === "generate_map"
           ? {
               text: {
                 format: {
@@ -714,7 +731,9 @@ async function runProAiWithLifetime(
                 },
               },
             }
-          : {}),
+          : withSchema && (req.intent === "pitch_outline" || req.intent === "pitch_slide_op" || req.intent === "pitch_research_gap")
+            ? { text: { format: { type: "json_object" } } }
+            : {}),
       }),
     }), signal, (late) => cancelAiBody(late.body, signal.reason));
 
@@ -735,48 +754,57 @@ async function runProAiWithLifetime(
       }),
     }), signal, (late) => cancelAiBody(late.body, signal.reason));
 
-  let useResponses = mode !== "chat";
-  let upstream = useResponses ? await callResponses(useStructuredConstraint) : await callChat(useStructuredConstraint);
-
-  // Seamless fallback if an OpenAI-compatible gateway rejects `text.format` or `response_format` with HTTP 400
-  if (!upstream.ok && upstream.status === 400 && useStructuredConstraint) {
-    const errPreview = await readAiText(upstream, signal, AI_STREAM_LIMITS.errorBytes);
-    if (/text\.format|response_format|json_schema|json_object|unsupported.*parameter|unknown.*field/i.test(errPreview)) {
-      upstream = useResponses ? await callResponses(false) : await callChat(false);
-    } else if (
-      mode === "auto" &&
-      useResponses &&
-      /unsupported_api_for_model|not accessible via|unknown url|responses/i.test(errPreview)
-    ) {
-      useResponses = false;
-      upstream = await callChat(useStructuredConstraint);
-      if (!upstream.ok && upstream.status === 400) {
-        const chatErr = await readAiText(upstream, signal, AI_STREAM_LIMITS.errorBytes);
-        if (/response_format|json_object|unsupported/i.test(chatErr)) {
-          upstream = await callChat(false);
-        } else {
-          throw new Error(`Pro LLM HTTP ${upstream.status}: ${chatErr.slice(0, 180)}`);
-        }
-      }
-    } else {
-      throw new Error(`Pro LLM HTTP ${upstream.status}: ${errPreview.slice(0, 180)}`);
-    }
-  } else if (mode === "auto" && useResponses && !upstream.ok && (upstream.status === 400 || upstream.status === 404)) {
-    const errPreview = await readAiText(upstream, signal, AI_STREAM_LIMITS.errorBytes);
-    if (
-      upstream.status === 404 ||
-      /unsupported_api_for_model|not accessible via|unknown url|responses/i.test(errPreview)
-    ) {
-      useResponses = false;
-      upstream = await callChat(useStructuredConstraint);
-    } else {
-      throw new Error(`Pro LLM HTTP ${upstream.status}: ${errPreview.slice(0, 180)}`);
-    }
+  const attempts: Array<{ responses: boolean; withSchema: boolean }> = [];
+  if (mode !== "chat") {
+    if (useStructuredConstraint) attempts.push({ responses: true, withSchema: true });
+    attempts.push({ responses: true, withSchema: false });
+  }
+  if (mode !== "responses") {
+    if (useStructuredConstraint) attempts.push({ responses: false, withSchema: true });
+    attempts.push({ responses: false, withSchema: false });
   }
 
-  if (!upstream.ok) {
-    const errText = await readAiText(upstream, signal, AI_STREAM_LIMITS.errorBytes);
-    throw new Error(`Pro LLM HTTP ${upstream.status}${errText ? `: ${errText.slice(0, 180)}` : ""}`);
+  let useResponses = attempts[0].responses;
+  let upstream: Response | null = null;
+  let idx = 0;
+
+  while (idx < attempts.length) {
+    const attempt = attempts[idx];
+    useResponses = attempt.responses;
+    upstream = attempt.responses ? await callResponses(attempt.withSchema) : await callChat(attempt.withSchema);
+    if (upstream.ok) break;
+
+    const status = upstream.status;
+    const errPreview = await readAiText(upstream, signal, AI_STREAM_LIMITS.errorBytes);
+    const isSchemaRejected =
+      attempt.withSchema &&
+      status === 400 &&
+      /text\.format|response_format|json_schema|json_object|unsupported.*parameter|unknown.*field/i.test(errPreview);
+    const isEndpointUnsupported =
+      mode === "auto" &&
+      attempt.responses &&
+      (status === 404 ||
+        (status === 400 && /unsupported_api_for_model|not accessible via|unknown url|responses/i.test(errPreview)));
+
+    if (isSchemaRejected) {
+      const nextSame = attempts.findIndex((a, i) => i > idx && a.responses === attempt.responses && !a.withSchema);
+      if (nextSame !== -1) {
+        idx = nextSame;
+        continue;
+      }
+    }
+    if (isEndpointUnsupported) {
+      const nextChat = attempts.findIndex((a, i) => i > idx && !a.responses);
+      if (nextChat !== -1) {
+        idx = nextChat;
+        continue;
+      }
+    }
+    throw new Error(`Pro LLM HTTP ${status}${errPreview ? `: ${errPreview.slice(0, 180)}` : ""}`);
+  }
+
+  if (!upstream || !upstream.ok) {
+    throw new Error("Pro LLM request failed");
   }
 
   const contentType = upstream.headers.get("Content-Type") || "";
@@ -793,7 +821,11 @@ async function runProAiWithLifetime(
       const choices = obj.choices as Array<{ delta?: { content?: string } }> | undefined;
       return typeof choices?.[0]?.delta?.content === "string" ? choices[0].delta.content : null;
     }, signal);
-    await consumeTextTokenStream(tokens, req, emit, lifetime);
+    if (isPitch) {
+      await consumePitchTokenStream(tokens, req, emit, lifetime, req.searchResults);
+    } else {
+      await consumeTextTokenStream(tokens, req, emit, lifetime);
+    }
     return;
   }
 
@@ -820,7 +852,11 @@ async function runProAiWithLifetime(
   async function* singleChunk() {
     if (fullText) yield fullText;
   }
-  await consumeTextTokenStream(singleChunk(), req, emit, lifetime);
+  if (isPitch) {
+    await consumePitchTokenStream(singleChunk(), req, emit, lifetime, req.searchResults);
+  } else {
+    await consumeTextTokenStream(singleChunk(), req, emit, lifetime);
+  }
 }
 
 async function delay(ms: number, signal: AbortSignal) {
@@ -834,6 +870,10 @@ export async function runMockAiStream(
   emit: StreamEmit,
   signal: AbortSignal,
 ): Promise<void> {
+  if (isPitchAiIntent(req.intent)) {
+    await runMockPitchStream(req, emit, signal);
+    return;
+  }
   const uiLocale = req.locale === "en" ? "en" : "zh";
   const spec = req.intentSpec;
   const contentLocale = resolveContentLocale(spec, uiLocale);

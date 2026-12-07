@@ -26,6 +26,10 @@ import type {
   TopicProvenance,
   TopicStyleOverride,
 } from "./document.js";
+import {
+  PitchDeckV2Schema,
+  type PitchDeckV2,
+} from "../pitch/schema.js";
 import { decodeBase64Utf8, isSafeSvgContent, sanitizeSafeHref } from "./svg-safety.js";
 
 const STRUCTURES = new Set([
@@ -1286,6 +1290,11 @@ function parsePitchPlan(v: unknown): Result<PitchStoryline> {
   return v as unknown as PitchStoryline;
 }
 
+function parsePitchDeckV2(v: unknown): Result<PitchDeckV2> {
+  const parsed = PitchDeckV2Schema.safeParse(v);
+  return parsed.success ? parsed.data : INVALID;
+}
+
 function parseSheet(v: unknown): Result<MindmapSheet> {
   if (!isRecord(v)) return INVALID;
   if (!isValidId(v.id) || typeof v.title !== "string") return INVALID;
@@ -1392,6 +1401,17 @@ function parseSheet(v: unknown): Result<MindmapSheet> {
     }
   }
 
+  let pitchDeckOut: PitchDeckV2 | undefined;
+  if (Object.hasOwn(v, "pitchDeck")) {
+    matched += 1;
+    if (v.pitchDeck !== undefined) {
+      const pd = parsePitchDeckV2(v.pitchDeck);
+      if (pd === INVALID) return INVALID;
+      if (pd !== v.pitchDeck) stripped = true;
+      pitchDeckOut = pd;
+    }
+  }
+
   if (stripped || Object.keys(v).length !== matched) {
     const out: MindmapSheet = {
       id: v.id,
@@ -1409,6 +1429,7 @@ function parseSheet(v: unknown): Result<MindmapSheet> {
     if (themeOut !== undefined) out.theme = themeOut;
     if (intentOut !== undefined) out.intent = intentOut;
     if (pitchPlanOut !== undefined) out.pitchPlan = pitchPlanOut;
+    if (pitchDeckOut !== undefined) out.pitchDeck = pitchDeckOut;
     return out;
   }
   return v as unknown as MindmapSheet;

@@ -104,18 +104,52 @@ export function getExportFidelityReport(
       isEn ? "XMind desktop may re-layout manual offsets and does not natively display Loomind provenance badges." : "XMind 桌面端重保存时可能重排手动偏移，且不原生展示 Loomind 溯源徽标。",
     );
   } else if (format === "pptx") {
+    const slideCount = sheet.pitchDeck?.slides.length ?? Math.max(1, sheet.rootTopic.children.length);
+    const structuredSignals =
+      counts.notes +
+      counts.summaries +
+      counts.provenance +
+      topics.filter((t) => Boolean(t.properties?.length || t.task)).length;
     add(
-      isEn ? "Branch slides & speaker notes" : "章节幻灯片与演讲备注",
+      isEn ? "Structured slides, native tables, charts & speaker notes" : "结构化幻灯片、原生表格、图表与演讲备注",
       "full",
-      sheet.rootTopic.children.length,
-      isEn ? "Compiled into slides with speaker notes and current theme palette." : "按章节编译为幻灯片、演讲备注及当前画布配色。",
+      slideCount,
+      isEn
+        ? "Exported to 16:9 widescreen PPTX with editable shapes, native tables, native editable Excel-backed charts, 2×2 quadrants, timelines, and structured speaker notes."
+        : "导出为 16:9 宽屏原生可编辑 PPTX，保留卡片形状、原生表格、Excel 可编辑数据图表、2×2 象限图、时间轴与结构化演讲者备注。",
     );
     add(
-      isEn ? "Floating topics & relationship arrows" : "自由主题与关系箭头",
-      "omitted",
-      counts.floating + counts.relationships,
-      isEn ? "Slide deck focuses on main hierarchical branches." : "演示文稿聚焦主干层级分支，不含自由主题与关系连线。",
+      isEn ? "Subtree diagrams, KPIs, quotes, summaries & attributes" : "聚焦子树图、核心指标、引证、概要结论与结构属性",
+      "full",
+      structuredSignals + (sheet.rootTopic.children.length > 0 ? 1 : 0),
+      isEn
+        ? "Preserved via 13 Pitch v2 semantic archetypes, high-DPI subtree spotlight visuals, verbatim citation quotes, and source footnotes."
+        : "通过 13 种 Pitch v2 语义母版、高清聚焦子树图、原始引证卡片与来源脚注保留核心结构语义。",
     );
+    add(
+      isEn ? "Cross-branch relationship curves & freeform positions" : "跨分支关系曲线与自由画布坐标",
+      "degraded",
+      counts.relationships + counts.manualOffsets,
+      isEn
+        ? "Relationship semantics (conflicts/blockers) are synthesized into takeaways & tables rather than freeform canvas arrows."
+        : "冲突/阻塞等关系语义会提炼为结论与风险表，而非原始自由曲线箭头。",
+    );
+    add(
+      isEn ? "Floating topics & raw canvas boundaries" : "自由主题与原始画布外框",
+      "omitted",
+      counts.floating + counts.boundaries,
+      isEn
+        ? "Presentation slides focus on main hierarchical branches and synthesized storylines."
+        : "演示文稿聚焦主干层级与叙事主线，不含孤立自由主题与原始画布外框。",
+    );
+    if (counts.sheets > 1) {
+      add(
+        isEn ? "Multiple sheets" : "多画布工作表",
+        "omitted",
+        counts.sheets - 1,
+        isEn ? "Exports the active sheet only." : "仅导出当前激活的画布工作表。",
+      );
+    }
   } else if (format === "markdown" || format === "opml") {
     add(
       isEn ? "Hierarchy, tasks & notes" : "层级结构、任务与备注",
@@ -129,6 +163,14 @@ export function getExportFidelityReport(
       counts.images + counts.boundaries + counts.relationships,
       isEn ? "Plain-text outline format omits visual layout coordinates and binary images." : "纯文本大纲格式不含画布坐标、样式与二进制图片。",
     );
+    if (counts.sheets > 1) {
+      add(
+        isEn ? "Multiple sheets" : "多画布工作表",
+        "omitted",
+        counts.sheets - 1,
+        isEn ? "Exports the active sheet only." : "仅导出当前激活的画布工作表。",
+      );
+    }
   }
 
   const lossless = items.every((item) => item.level === "full");

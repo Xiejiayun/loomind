@@ -42,6 +42,14 @@ import type {
   PivotSuggestion,
   UserIntentHints,
 } from "./intent.js";
+import type {
+  PitchGapResearchResult,
+  PitchQaEventData,
+  PitchSlideEventData,
+  PitchSlidePatchEventData,
+  PitchStreamPayload,
+} from "./pitch/protocol.js";
+import type { PitchOutline } from "@loomind/core";
 
 export type AiTier = "free" | "pro";
 
@@ -54,7 +62,11 @@ export type AiIntent =
   | "elaborateNote"
   | "restyle"
   | "critique"
-  | "chat";
+  | "chat"
+  | "pitch_outline"
+  | "pitch_synthesize"
+  | "pitch_slide_op"
+  | "pitch_research_gap";
 
 export type AiErrorCode =
   | "AUTH_REQUIRED"
@@ -234,6 +246,7 @@ export interface AiStreamRequest {
   approvedOutline?: OutlineDraft;
   steer?: AiSteerInput;
   skipClarify?: boolean;
+  pitchPayload?: PitchStreamPayload;
 }
 
 const VALID_STRUCTURES = new Set<MindmapStructure>([
@@ -371,6 +384,11 @@ export const AiSafeCommandSchema = z.discriminatedUnion("kind", [
     markdown: z.string().min(1).max(8000),
   }),
   z.object({
+    kind: z.literal("setProperties"),
+    targetTopicId: z.string().min(1).max(120),
+    properties: z.array(TopicPropertySchema).min(1).max(8),
+  }),
+  z.object({
     kind: z.literal("setStyle"),
     structure: z.string().optional(),
     skeletonId: z.string().optional(),
@@ -418,6 +436,11 @@ export type AiStreamEvent =
   | { event: "commands"; data: { ops: AiSafeCommand[] } }
   | { event: "message_delta"; data: { delta: string } }
   | { event: "pivot_suggestions"; data: AiPivotSuggestionsEventData }
+  | { event: "pitch_outline"; data: PitchOutline }
+  | { event: "pitch_slide"; data: PitchSlideEventData }
+  | { event: "pitch_qa"; data: PitchQaEventData }
+  | { event: "pitch_slide_patch"; data: PitchSlidePatchEventData }
+  | { event: "pitch_gap_result"; data: PitchGapResearchResult }
   | { event: "error"; data: { code: AiErrorCode; message: string; retryAfterSec?: number } }
   | {
       event: "done";

@@ -1,4 +1,5 @@
-import type { MindmapDocument } from "@mindmap/core/model";
+import type { MindmapDocument, MindmapSheet } from "@mindmap/core/model";
+import type { GroundedText, PitchDeckV2, SlideBlock } from "@mindmap/core";
 import { errors, jwtVerify, SignJWT } from "jose";
 import { MAP_ID } from "../src/drafts/shared.js";
 import { blobR2Key, gunzipBytes, parseBlobPointer } from "./content-storage.js";
@@ -269,7 +270,173 @@ export async function managePublicLink(request: Request, env: Env, subject: stri
   );
 }
 
-function publicDocument(doc: MindmapDocument, hideNotes = false): MindmapDocument {
+function sanitizeGroundedForPublic(gt: GroundedText, hideNotes: boolean): GroundedText {
+  const sourceRefs = gt.sourceRefs.map((ref) => ({ ...ref }));
+  if (!hideNotes) {
+    return { ...gt, sourceRefs };
+  }
+  const { placeholderPrompt: _p, groundingWarning: _w, ...rest } = gt;
+  return { ...rest, sourceRefs };
+}
+
+function sanitizeSlideBlockForPublic(
+  block: SlideBlock,
+  hideNotes: boolean,
+  referencedAssets: Set<string>,
+): SlideBlock | null {
+  switch (block.kind) {
+    case "callout":
+      if (hideNotes && block.tone === "gap") return null;
+      return { ...block, content: sanitizeGroundedForPublic(block.content, hideNotes) };
+    case "cards":
+      return {
+        ...block,
+        items: block.items.map((item) => ({
+          ...item,
+          body: sanitizeGroundedForPublic(item.body, hideNotes),
+          ...(item.metric ? { metric: { ...item.metric } } : {}),
+        })),
+      };
+    case "table":
+      return {
+        ...block,
+        columns: [...block.columns],
+        rows: block.rows.map((row) => ({
+          ...row,
+          cells: row.cells.map((cell) => sanitizeGroundedForPublic(cell, hideNotes)),
+        })),
+      };
+    case "timeline":
+      return {
+        ...block,
+        items: block.items.map((item) => ({
+          ...item,
+          detail: sanitizeGroundedForPublic(item.detail, hideNotes),
+        })),
+      };
+    case "bullets":
+      return {
+        ...block,
+        items: block.items.map((item) => ({
+          ...item,
+          ...(item.detail ? { detail: sanitizeGroundedForPublic(item.detail, hideNotes) } : {}),
+        })),
+      };
+    case "subtree-diagram":
+      return {
+        ...block,
+        ...(block.highlightTopicIds ? { highlightTopicIds: [...block.highlightTopicIds] } : {}),
+        ...(block.caption ? { caption: sanitizeGroundedForPublic(block.caption, hideNotes) } : {}),
+      };
+    case "quote":
+      return {
+        ...block,
+        ...(block.implication ? { implication: sanitizeGroundedForPublic(block.implication, hideNotes) } : {}),
+      };
+    case "visual-media":
+      if (block.mediaKind === "image" && block.resourceId) {
+        referencedAssets.add(block.resourceId);
+      }
+      return {
+        ...block,
+        ...(block.categories ? { categories: [...block.categories] } : {}),
+        ...(block.series ? { series: block.series.map((s) => ({ name: s.name, values: [...s.values] })) } : {}),
+        ...(block.caption ? { caption: sanitizeGroundedForPublic(block.caption, hideNotes) } : {}),
+      };
+    case "quadrant":
+      return {
+        ...block,
+        xAxis: [block.xAxis[0], block.xAxis[1]],
+        yAxis: [block.yAxis[0], block.yAxis[1]],
+        ...(block.quadrantLabels
+          ? { quadrantLabels: [block.quadrantLabels[0], block.quadrantLabels[1], block.quadrantLabels[2], block.quadrantLabels[3]] }
+          : {}),
+        items: block.items.map((item) => ({
+          ...item,
+          rationale: sanitizeGroundedForPublic(item.rationale, hideNotes),
+        })),
+      };
+  }
+}
+
+function sanitizePitchPlanForPublic(
+  plan: NonNullable<MindmapSheet["pitchPlan"]>,
+  hideNotes: boolean,
+): NonNullable<MindmapSheet["pitchPlan"]> {
+  return {
+    slides: plan.slides
+      .filter((slide) => !slide.hidden)
+      .map((slide) => {
+        if (!hideNotes) return { ...slide };
+        const { customNote: _removed, ...rest } = slide;
+        return rest;
+      }),
+  };
+}
+
+function sanitizePitchDeckForPublic(
+  deck: PitchDeckV2,
+  hideNotes: boolean,
+  referencedAssets: Set<string>,
+): PitchDeckV2 | undefined {
+  const visibleSlides = deck.slides.filter((slide) => !slide.hidden);
+  if (visibleSlides.length === 0) return undefined;
+
+  const slides = visibleSlides.map((slide) => {
+    const blocks: SlideBlock[] = [];
+    for (const blk of slide.blocks) {
+      const sanitized = sanitizeSlideBlockForPublic(blk, hideNotes, referencedAssets);
+      if (sanitized) blocks.push(sanitized);
+    }
+    const footerTakeaway = slide.footerTakeaway
+      ? sanitizeGroundedForPublic(slide.footerTakeaway, hideNotes)
+      : undefined;
+    const speakerNotes = hideNotes
+      ? { talkingPoints: [], caveatsAndSources: [] }
+      : {
+          ...slide.speakerNotes,
+          talkingPoints: [...slide.speakerNotes.talkingPoints],
+          caveatsAndSources: [...slide.speakerNotes.caveatsAndSources],
+        };
+    return {
+      ...slide,
+      blocks,
+      ...(footerTakeaway ? { footerTakeaway } : {}),
+      speakerNotes,
+      sourceTopicIds: [...slide.sourceTopicIds],
+      sourceHashes: { ...slide.sourceHashes },
+    };
+  });
+
+  const visibleIds = new Set(slides.map((s) => s.slideId));
+  const { qaBrief, ...restDeck } = deck;
+  return {
+    ...restDeck,
+    ...(deck.intent
+      ? {
+          intent: hideNotes
+            ? (() => {
+                const { goal: _g, audience: _a, ...publicIntent } = deck.intent;
+                return publicIntent;
+              })()
+            : { ...deck.intent },
+        }
+      : {}),
+    theme: { ...deck.theme },
+    slides,
+    ...(!hideNotes && qaBrief
+      ? {
+          qaBrief: qaBrief.map((item) => ({
+            ...item,
+            suggestedAnswer: sanitizeGroundedForPublic(item.suggestedAnswer, false),
+            relatedSlideIds: item.relatedSlideIds.filter((sid) => visibleIds.has(sid)),
+          })),
+        }
+      : {}),
+  };
+}
+
+export function publicDocument(doc: MindmapDocument, hideNotes = false): MindmapDocument {
   const referenced = new Set<string>();
   const stripTopic = (topic: MindmapDocument["sheets"][number]["rootTopic"]): MindmapDocument["sheets"][number]["rootTopic"] => {
     if (topic.image) referenced.add(topic.image.resourceId);
@@ -278,12 +445,18 @@ function publicDocument(doc: MindmapDocument, hideNotes = false): MindmapDocumen
     const { note: _removed, ...rest } = topic;
     return { ...rest, children: nextChildren };
   };
-  const sheets = doc.sheets.map((sheet) => ({
-    ...sheet,
-    rootTopic: stripTopic(sheet.rootTopic),
-    floatingTopics: sheet.floatingTopics.map(stripTopic),
-    summaries: sheet.summaries.map((s) => ({ ...s, topic: stripTopic(s.topic) })),
-  }));
+  const sheets = doc.sheets.map((sheet) => {
+    const { pitchPlan, pitchDeck, ...restSheet } = sheet;
+    const sanitizedDeck = pitchDeck ? sanitizePitchDeckForPublic(pitchDeck, hideNotes, referenced) : undefined;
+    return {
+      ...restSheet,
+      rootTopic: stripTopic(sheet.rootTopic),
+      floatingTopics: sheet.floatingTopics.map(stripTopic),
+      summaries: sheet.summaries.map((s) => ({ ...s, topic: stripTopic(s.topic) })),
+      ...(pitchPlan ? { pitchPlan: sanitizePitchPlanForPublic(pitchPlan, hideNotes) } : {}),
+      ...(sanitizedDeck ? { pitchDeck: sanitizedDeck } : {}),
+    };
+  });
   return { ...doc, sheets, deletedIds: [], assets: Object.fromEntries(Object.entries(doc.assets).filter(([id]) => referenced.has(id))) };
 }
 

@@ -80,8 +80,7 @@ test("reports PNG encoding failure, prevents concurrent exports, and allows a re
   expect(pageErrors).toEqual([]);
 });
 
-test("exports all 13 sections across bounded, continuously numbered TOC pages using the active sheet theme", async ({ page }, testInfo) => {
-  const colors = ["112233", "445566", "778899", "AABBCC"];
+test("exports all 13 sections in Pitch v2 wide PPTX with bounded geometry and Pitch Studio navigation", async ({ page }, testInfo) => {
   const root = createTopic("root", "Quarterly review", {
     children: Array.from({ length: 13 }, (_, i) => createTopic(`section-${i}`, `Section ${i + 1}`, {
       children: [createTopic(`detail-${i}`, `Detail ${i + 1}`)],
@@ -89,9 +88,7 @@ test("exports all 13 sections across bounded, continuously numbered TOC pages us
   });
   const doc = createDocument([
     createSheet("other", "Other sheet"),
-    createSheet("review", "Quarterly review", root, {
-      theme: { canvasColor: "#F3F7FCFF", branchColors: colors.map((color) => `#${color}FF`) },
-    }),
+    createSheet("review", "Quarterly review", root),
   ]);
   doc.activeSheetId = "review";
   await openBlankEditor(page);
@@ -119,30 +116,33 @@ test("exports all 13 sections across bounded, continuously numbered TOC pages us
       slides: slides.map((source) => {
         const slide = parser.parseFromString(source, "text/xml");
         return {
-          texts: Array.from(slide.getElementsByTagName("a:t"), (node) => node.textContent),
+          texts: Array.from(slide.getElementsByTagName("a:t"), (node) => node.textContent ?? ""),
           background: slide.getElementsByTagName("p:bg")[0]?.getElementsByTagName("a:srgbClr")[0]?.getAttribute("val"),
           shapes: Array.from(slide.getElementsByTagName("p:sp"), (shape) => {
             const offset = shape.getElementsByTagName("a:off")[0];
             const extent = shape.getElementsByTagName("a:ext")[0];
             return {
-              x: Number(offset.getAttribute("x")), y: Number(offset.getAttribute("y")),
-              width: Number(extent.getAttribute("cx")), height: Number(extent.getAttribute("cy")),
-              lineColor: shape.getElementsByTagName("a:ln")[0]?.getElementsByTagName("a:srgbClr")[0]?.getAttribute("val"),
+              x: Number(offset?.getAttribute("x") ?? 0), y: Number(offset?.getAttribute("y") ?? 0),
+              width: Number(extent?.getAttribute("cx") ?? 0), height: Number(extent?.getAttribute("cy") ?? 0),
             };
           }),
         };
       }),
     };
   }, { presentation: strFromU8(archive["ppt/presentation.xml"]), slides: xml });
+  // Pitch v2 wide 13.333 × 7.5 in stage (12192000 × 6858000 EMU):
+  // hero-cover + executive-thesis + 13 sections + section-divider + risk-action-plan = 17 slides
+  expect(deck.width).toBe(12192000);
+  expect(deck.height).toBe(6858000);
   expect(deck.slides).toHaveLength(17);
-  expect(deck.slides.every((slide) => slide.background === "F3F7FC")).toBe(true);
-  const toc = deck.slides.filter((slide) => slide.texts.some((text) => text?.startsWith("Overview")));
-  expect(toc).toHaveLength(3);
-  expect(toc.flatMap((slide) => slide.texts.filter((text) => /^\d+\. Section/.test(text ?? ""))))
-    .toEqual(Array.from({ length: 13 }, (_, i) => `${i + 1}. Section ${i + 1}`));
-  expect(toc.flatMap((slide) => slide.shapes.filter((shape) => shape.height > 914400).map((shape) => shape.lineColor)))
-    .toEqual(Array.from({ length: 13 }, (_, i) => colors[i % colors.length]));
-  for (const slide of toc) for (const shape of slide.shapes) {
+  expect(deck.slides.every((slide) => slide.background === "FAF9F6" || slide.background === "0B0D13")).toBe(true);
+  const allText = deck.slides.map((s) => s.texts.join(" ")).join("\n");
+  for (let i = 1; i <= 13; i += 1) {
+    expect(allText).toContain(`Section ${i}`);
+  }
+  expect(deck.slides[0].texts.join(" ")).toContain("Quarterly review");
+  expect(deck.slides[deck.slides.length - 1].texts.join(" ")).toContain("DECISIONS & NEXT STEPS");
+  for (const slide of deck.slides) for (const shape of slide.shapes) {
     expect(shape.x).toBeGreaterThanOrEqual(0);
     expect(shape.y).toBeGreaterThanOrEqual(0);
     expect(shape.x + shape.width).toBeLessThanOrEqual(deck.width);
@@ -152,12 +152,12 @@ test("exports all 13 sections across bounded, continuously numbered TOC pages us
   await dialog.getByRole("button", { name: "Close dialog" }).click();
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.getByRole("button", { name: "Pitch", exact: true }).click();
+  await expect(page.locator("[data-pitch-archetype='hero-cover']")).toBeVisible();
   await page.keyboard.press("ArrowRight");
-  await expect(page.getByRole("heading", { name: "Overview (1/3)", exact: true })).toBeVisible();
+  await expect(page.locator("[data-pitch-archetype='executive-thesis']")).toBeVisible();
   await page.keyboard.press("ArrowRight");
-  await expect(page.getByRole("heading", { name: "Overview (2/3)", exact: true })).toBeVisible();
-  await expect(page.getByText("07. Section 7", { exact: true })).toHaveCSS("color", "rgb(119, 136, 153)");
-  await expect(page.getByText("10. Section 10", { exact: true })).toBeVisible();
+  await expect(page.getByText("Section 1").first()).toBeVisible();
+  await expect(page.getByText("Detail 1").first()).toBeVisible();
 
   await page.evaluate(() => {
     const original = URL.createObjectURL;

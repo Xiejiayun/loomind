@@ -17,6 +17,7 @@ import {
   type TopicStyleOverride,
 } from "../model/document.js";
 import { sanitizeSafeHref } from "../model/svg-safety.js";
+import { PitchDeckV2Schema } from "../pitch/schema.js";
 import type { MindmapCommand } from "./commands.js";
 
 let patchesEnabled = false;
@@ -41,8 +42,15 @@ export function isAllowedImageMimeType(
 }
 
 export interface CommandRejection {
-  code: "SUMMARY_RANGE_BROKEN" | "SUMMARY_CANNOT_DETACH" | "UNSUPPORTED_IMAGE_MIME" | "INVALID_HREF"
-    | "BRANCH_LAYOUT_UNSUPPORTED" | "BRANCH_SET_MISMATCH" | "BRANCH_RANGE_BROKEN";
+  code:
+    | "SUMMARY_RANGE_BROKEN"
+    | "SUMMARY_CANNOT_DETACH"
+    | "UNSUPPORTED_IMAGE_MIME"
+    | "INVALID_HREF"
+    | "BRANCH_LAYOUT_UNSUPPORTED"
+    | "BRANCH_SET_MISMATCH"
+    | "BRANCH_RANGE_BROKEN"
+    | "INVALID_PITCH_DECK";
   message: string;
 }
 
@@ -700,6 +708,15 @@ function gcUnreferencedAssets(doc: MindmapDocument): void {
     walkTopic(s.rootTopic);
     for (const f of s.floatingTopics) walkTopic(f);
     for (const sum of s.summaries) walkTopic(sum.topic);
+    if (s.pitchDeck) {
+      for (const slide of s.pitchDeck.slides) {
+        for (const block of slide.blocks) {
+          if (block.kind === "visual-media" && block.mediaKind === "image" && block.resourceId) {
+            referenced.add(block.resourceId);
+          }
+        }
+      }
+    }
   }
 
   for (const key of assetKeys) {
@@ -1320,6 +1337,86 @@ export function applyMindmapCommand(doc: MindmapDocument, cmd: MindmapCommand): 
         } else {
           sheet.pitchPlan = cmd.pitchPlan;
         }
+        break;
+      }
+      case "sheet/setPitchDeck": {
+        if (!cmd.pitchDeck || cmd.pitchDeck.slides.length === 0) {
+          delete sheet.pitchDeck;
+          gcUnreferencedAssets(draft);
+        } else {
+          const parsed = PitchDeckV2Schema.safeParse(cmd.pitchDeck);
+          if (!parsed.success) {
+            rejected = {
+              code: "INVALID_PITCH_DECK",
+              message: parsed.error.issues[0]?.message ?? "Invalid PitchDeckV2 payload.",
+            };
+            break;
+          }
+          sheet.pitchDeck = parsed.data;
+          gcUnreferencedAssets(draft);
+        }
+        break;
+      }
+      case "sheet/updatePitchSlide": {
+        if (!sheet.pitchDeck) {
+          rejected = {
+            code: "INVALID_PITCH_DECK",
+            message: "Cannot update slide: sheet has no PitchDeckV2.",
+          };
+          break;
+        }
+        const idx = sheet.pitchDeck.slides.findIndex((s) => s.slideId === cmd.slideId);
+        if (idx < 0) {
+          rejected = {
+            code: "INVALID_PITCH_DECK",
+            message: `Cannot update slide: slideId "${cmd.slideId}" not found.`,
+          };
+          break;
+        }
+        const current = sheet.pitchDeck.slides[idx];
+        const patchKeys = Object.keys(cmd.patch).filter(
+          (k) => (cmd.patch as Record<string, unknown>)[k] !== undefined,
+        );
+        const isVisibilityOnlyPatch =
+          patchKeys.length > 0 && patchKeys.every((k) => k === "hidden" || k === "userEdited");
+        const nextUserEdited =
+          cmd.patch.userEdited !== undefined
+            ? cmd.patch.userEdited
+            : isVisibilityOnlyPatch
+              ? current.userEdited
+              : true;
+        const merged = {
+          ...current,
+          ...cmd.patch,
+          slideId: current.slideId,
+          ...(nextUserEdited !== undefined ? { userEdited: nextUserEdited } : {}),
+        };
+        const nextMode =
+          !isVisibilityOnlyPatch && sheet.pitchDeck.mode === "ai_synthesized"
+            ? ("hybrid_edited" as const)
+            : sheet.pitchDeck.mode;
+        const nextUpdatedAt =
+          cmd.updatedAt !== undefined ? cmd.updatedAt : sheet.pitchDeck.updatedAt;
+        const candidateDeck = {
+          ...sheet.pitchDeck,
+          mode: nextMode,
+          ...(nextUpdatedAt !== undefined ? { updatedAt: nextUpdatedAt } : {}),
+          slides: sheet.pitchDeck.slides.map((s, i) => (i === idx ? merged : s)),
+        };
+        const parsed = PitchDeckV2Schema.safeParse(candidateDeck);
+        if (!parsed.success) {
+          rejected = {
+            code: "INVALID_PITCH_DECK",
+            message: parsed.error.issues[0]?.message ?? "Invalid PitchSlideV2 patch.",
+          };
+          break;
+        }
+        // Preserve untouched slide object references so Immer patches & Loro per-slide sync only touch the edited slide
+        sheet.pitchDeck = {
+          ...parsed.data,
+          slides: sheet.pitchDeck.slides.map((s, i) => (i === idx ? parsed.data.slides[idx] : s)),
+        };
+        gcUnreferencedAssets(draft);
         break;
       }
       case "doc/replaceSheetRoot": {

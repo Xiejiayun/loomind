@@ -1,0 +1,2726 @@
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import {
+  computeSlideLayout,
+  generateId,
+  getPresentationTheme,
+  hex8ToCss,
+  PITCH_STAGE_HEIGHT_PX,
+  PITCH_STAGE_WIDTH_PX,
+  renderSubtreeToSvg,
+  type ComputedBlockRect,
+  type GroundedText,
+  type Locale,
+  type MindmapDocument,
+  type MindmapStructure,
+  type MindmapTaskStatus,
+  type MindmapTopic,
+  type PitchSlideV2,
+  type PresentationThemeSpec,
+  type QuadrantPosition,
+  type SlideBlock,
+} from "@loomind/core";
+import { EquationView } from "../canvas/EquationView.js";
+import { resolveInlineAssetImageSrc } from "../canvas/image-utils.js";
+import { isImeComposingEvent } from "../chrome/input-guards.js";
+import { PitchChart } from "./PitchChart.js";
+
+// ============================================================================
+// SlideRenderer: Canonical 1600×900 16:9 Stage Renderer for Pitch v2
+// Supports all 13 archetypes (9 Phase-1 + 4 Phase-2) + 9 canonical blocks,
+// controlled semantic block editing, epistemic badges + opt-in gap research,
+// and ultra-clean Presentation Mode.
+// ============================================================================
+
+export interface GapResearchTrigger {
+  blockId: string;
+  gapPrompt: string;
+  targetTopicId?: string;
+  applyToSlide: (candidateText: string) => void;
+}
+
+export interface SlideRendererProps {
+  doc: MindmapDocument;
+  sheetId?: string;
+  slide: PitchSlideV2;
+  theme: PresentationThemeSpec;
+  slideIndex: number;
+  totalSlides: number;
+  locale: Locale;
+  mode: "studio" | "present" | "thumbnail";
+  showEpistemicBadges?: boolean;
+  readOnly?: boolean;
+  onPatchSlide?: (patch: Partial<PitchSlideV2>) => void;
+  onJumpToTopic?: (topicId: string) => void;
+  onResearchGap?: (trigger: GapResearchTrigger) => void;
+}
+
+const PT_TO_PX = 120 / 72; // 1.6667 px per pt on 1600x900 virtual stage (120 px/in)
+
+function pt(fontPt: number): number {
+  return Math.round(fontPt * PT_TO_PX * 10) / 10;
+}
+
+function getEpistemicBadgeMeta(
+  kind: GroundedText["epistemic"],
+  theme: PresentationThemeSpec,
+  isZh: boolean,
+): { label: string; color: string; bg: string } {
+  if (kind === "source") {
+    return {
+      label: isZh ? "源" : "Source",
+      color: hex8ToCss(theme.semanticOk),
+      bg: theme.isDark ? "rgba(52,211,153,0.14)" : "rgba(5,150,105,0.10)",
+    };
+  }
+  if (kind === "placeholder") {
+    return {
+      label: isZh ? "待核验" : "Verify",
+      color: hex8ToCss(theme.semanticWarn),
+      bg: theme.isDark ? "rgba(251,191,36,0.16)" : "rgba(217,119,6,0.12)",
+    };
+  }
+  return {
+    label: isZh ? "归纳" : "Synthesis",
+    color: hex8ToCss(theme.accentPrimary),
+    bg: hex8ToCss(theme.bgAccentTint),
+  };
+}
+
+function getTaskStatusStyle(
+  status: MindmapTaskStatus,
+  theme: PresentationThemeSpec,
+  isZh: boolean,
+): { label: string; color: string; bg: string } {
+  switch (status) {
+    case "done":
+      return {
+        label: isZh ? "已完成" : "Done",
+        color: hex8ToCss(theme.semanticOk),
+        bg: theme.isDark ? "rgba(52,211,153,0.16)" : "rgba(5,150,105,0.12)",
+      };
+    case "blocked":
+      return {
+        label: isZh ? "阻塞" : "Blocked",
+        color: hex8ToCss(theme.semanticDanger),
+        bg: theme.isDark ? "rgba(248,113,113,0.16)" : "rgba(220,38,38,0.12)",
+      };
+    case "in_progress":
+      return {
+        label: isZh ? "进行中" : "In Progress",
+        color: hex8ToCss(theme.accentPrimary),
+        bg: hex8ToCss(theme.bgAccentTint),
+      };
+    default:
+      return {
+        label: isZh ? "待办" : "To Do",
+        color: hex8ToCss(theme.textMuted),
+        bg: hex8ToCss(theme.bgSurfaceAlt),
+      };
+  }
+}
+
+interface InlineEditableProps {
+  /** Displayed text (may be density-normalized with ellipsis). */
+  value: string;
+  /** Raw untruncated source text used when entering edit mode so edits never destroy truncated characters. */
+  rawValue?: string;
+  editable: boolean;
+  multiline?: boolean;
+  maxLength?: number;
+  placeholder?: string;
+  className?: string;
+  style?: React.CSSProperties;
+  ariaLabel?: string;
+  onCommit: (next: string) => void;
+}
+
+const InlineEditable: React.FC<InlineEditableProps> = ({
+  value,
+  rawValue,
+  editable,
+  multiline = false,
+  maxLength,
+  placeholder,
+  className,
+  style,
+  ariaLabel,
+  onCommit,
+}) => {
+  const editSource = rawValue ?? value;
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(editSource);
+  const composingRef = useRef(false);
+  const cancelledRef = useRef(false);
+  const inputRef = useRef<HTMLInputElement | HTMLTextAreaElement | null>(null);
+
+  useEffect(() => {
+    if (!editing) {
+      setDraft(editSource);
+    }
+  }, [editSource, editing]);
+
+  useEffect(() => {
+    if (editing) {
+      cancelledRef.current = false;
+      composingRef.current = false;
+      setDraft(editSource);
+      inputRef.current?.focus();
+      inputRef.current?.select();
+    }
+  }, [editing, editSource]);
+
+  if (!editable) {
+    return (
+      <span className={className} style={style}>
+        {value || placeholder || ""}
+      </span>
+    );
+  }
+
+  const commit = () => {
+    if (cancelledRef.current) {
+      cancelledRef.current = false;
+      return;
+    }
+    setEditing(false);
+    const trimmed = draft.trim();
+    if (trimmed !== editSource) {
+      onCommit(trimmed || editSource);
+    }
+  };
+
+  if (editing) {
+    const commonProps = {
+      value: draft,
+      maxLength,
+      "aria-label": ariaLabel,
+      onCompositionStart: () => {
+        composingRef.current = true;
+      },
+      onCompositionEnd: () => {
+        composingRef.current = false;
+      },
+      onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => setDraft(e.target.value),
+      onBlur: commit,
+      onKeyDown: (e: React.KeyboardEvent) => {
+        e.stopPropagation();
+        if (isImeComposingEvent(e, composingRef.current)) return;
+        if (e.key === "Escape") {
+          cancelledRef.current = true;
+          setDraft(editSource);
+          setEditing(false);
+        } else if (e.key === "Enter" && (!multiline || e.metaKey || e.ctrlKey)) {
+          e.preventDefault();
+          commit();
+        }
+      },
+      className: `${className ?? ""} w-full rounded-md border border-indigo-400/70 bg-black/5 px-1.5 py-0.5 outline-none`,
+      style: { ...style, color: style?.color ?? "inherit", font: "inherit" },
+    };
+
+    return multiline ? (
+      <textarea
+        ref={inputRef as React.RefObject<HTMLTextAreaElement>}
+        rows={3}
+        {...commonProps}
+      />
+    ) : (
+      <input
+        ref={inputRef as React.RefObject<HTMLInputElement>}
+        type="text"
+        {...commonProps}
+      />
+    );
+  }
+
+  return (
+    <span
+      role="button"
+      tabIndex={0}
+      aria-label={ariaLabel}
+      onClick={(e) => {
+        e.stopPropagation();
+        setEditing(true);
+      }}
+      onKeyDown={(e) => {
+        if (isImeComposingEvent(e)) return;
+        if (e.key === "Enter" || e.key === "F2") {
+          e.preventDefault();
+          e.stopPropagation();
+          setEditing(true);
+        }
+      }}
+      title={ariaLabel}
+      className={`${className ?? ""} cursor-text rounded transition-shadow hover:ring-2 hover:ring-indigo-400/40`}
+      style={style}
+    >
+      {value || placeholder || ""}
+    </span>
+  );
+};
+
+interface EpistemicPillProps {
+  grounded: GroundedText;
+  theme: PresentationThemeSpec;
+  isZh: boolean;
+  showBadges: boolean;
+  citationIndexMap: Map<string, number>;
+  mode: "studio" | "present" | "thumbnail";
+  onJumpToTopic?: (topicId: string) => void;
+  onResearch?: () => void;
+}
+
+const EpistemicFootprint: React.FC<EpistemicPillProps> = ({
+  grounded,
+  theme,
+  isZh,
+  showBadges,
+  citationIndexMap,
+  mode,
+  onJumpToTopic,
+  onResearch,
+}) => {
+  if (mode === "thumbnail") return null;
+
+  const firstRef = grounded.sourceRefs[0];
+  const footNum = firstRef ? citationIndexMap.get(firstRef.topicId) : undefined;
+
+  if (mode === "present") {
+    if (!footNum) return null;
+    return (
+      <sup
+        style={{
+          color: hex8ToCss(theme.textMuted),
+          fontSize: 13,
+          marginLeft: 4,
+          fontFamily: theme.fontMono,
+        }}
+      >
+        [{footNum}]
+      </sup>
+    );
+  }
+
+  if (!showBadges && grounded.epistemic !== "placeholder") {
+    if (!footNum) return null;
+    return (
+      <sup
+        style={{
+          color: hex8ToCss(theme.textMuted),
+          fontSize: 13,
+          marginLeft: 4,
+          fontFamily: theme.fontMono,
+        }}
+      >
+        [{footNum}]
+      </sup>
+    );
+  }
+
+  const meta = getEpistemicBadgeMeta(grounded.epistemic, theme, isZh);
+  return (
+    <span className="ml-2 inline-flex items-center gap-1 align-middle">
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          if (firstRef?.topicId && onJumpToTopic) onJumpToTopic(firstRef.topicId);
+        }}
+        title={grounded.placeholderPrompt || grounded.groundingWarning || meta.label}
+        style={{
+          color: meta.color,
+          backgroundColor: meta.bg,
+          border: `1px solid ${meta.color}`,
+          borderRadius: 999,
+          padding: "1px 8px",
+          fontSize: 13,
+          fontWeight: 600,
+          lineHeight: 1.4,
+          cursor: firstRef?.topicId && onJumpToTopic ? "pointer" : "default",
+        }}
+      >
+        {meta.label}
+        {footNum ? ` · ${footNum}` : ""}
+      </button>
+      {grounded.epistemic === "placeholder" && onResearch && (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            onResearch();
+          }}
+          style={{
+            color: hex8ToCss(theme.accentPrimary),
+            backgroundColor: hex8ToCss(theme.bgAccentTint),
+            border: `1px solid ${hex8ToCss(theme.accentPrimary)}`,
+            borderRadius: 999,
+            padding: "1px 9px",
+            fontSize: 12,
+            fontWeight: 700,
+            lineHeight: 1.4,
+            cursor: "pointer",
+          }}
+        >
+          {isZh ? "联网补证" : "Research Gap"}
+        </button>
+      )}
+    </span>
+  );
+};
+
+function getAssetImageSrc(doc: MindmapDocument, resourceId?: string): string | undefined {
+  if (!resourceId) return undefined;
+  return resolveInlineAssetImageSrc(doc.assets[resourceId]);
+}
+
+function findTopicInTree(root: MindmapTopic, targetId: string): MindmapTopic | undefined {
+  if (root.id === targetId) return root;
+  for (const child of root.children) {
+    const found = findTopicInTree(child, targetId);
+    if (found) return found;
+  }
+  return undefined;
+}
+
+function hashSubtreeContent(topic: MindmapTopic | undefined, depth: number): string {
+  if (!topic) return "";
+  const parts: string[] = [
+    topic.id,
+    JSON.stringify(topic.title),
+    topic.subtitle ?? "",
+    topic.task?.status ?? "",
+    topic.collapsed ? "1" : "0",
+    topic.callout ? JSON.stringify(topic.callout.title) : "",
+    topic.labels?.join(",") ?? "",
+    topic.markers?.join(",") ?? "",
+  ];
+  if (depth > 0 && !topic.collapsed) {
+    for (const child of topic.children) {
+      parts.push(hashSubtreeContent(child, depth - 1));
+    }
+  }
+  return parts.join("|");
+}
+
+function fnv1aHex(input: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < input.length; i++) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, "0");
+}
+
+const SUBTREE_SVG_CACHE = new Map<string, string>();
+const MAX_SUBTREE_SVG_CACHE = 96;
+
+function svgToDataUrl(svgMarkup: string): string {
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgMarkup)}`;
+}
+
+function getCachedSubtreeSvgDataUrl(
+  doc: MindmapDocument,
+  sheetId: string | undefined,
+  rootTopicId: string,
+  maxDepth: 1 | 2 | 3,
+  structureOverride: import("@loomind/core").MindmapStructure | undefined,
+  highlightTopicIds: string[] | undefined,
+  theme: PresentationThemeSpec,
+): string {
+  const sheet = doc.sheets.find((sh) => sh.id === (sheetId ?? doc.activeSheetId)) ?? doc.sheets[0];
+  let rootTopic: MindmapTopic | undefined;
+  if (sheet) {
+    rootTopic = findTopicInTree(sheet.rootTopic, rootTopicId);
+    if (!rootTopic) {
+      for (const ft of sheet.floatingTopics) {
+        rootTopic = findTopicInTree(ft, rootTopicId);
+        if (rootTopic) break;
+      }
+    }
+    if (!rootTopic) rootTopic = sheet.rootTopic;
+  }
+  const contentHash = fnv1aHex(hashSubtreeContent(rootTopic, maxDepth));
+  const cacheKey = [
+    sheet?.id ?? "",
+    rootTopicId,
+    maxDepth,
+    structureOverride ?? sheet?.structure ?? "",
+    (highlightTopicIds ?? []).join(","),
+    theme.id,
+    theme.accentPrimary,
+    theme.bgCanvas,
+    contentHash,
+  ].join("::");
+
+  const hit = SUBTREE_SVG_CACHE.get(cacheKey);
+  if (hit !== undefined) return hit;
+
+  let dataUrl = "";
+  try {
+    const svgMarkup = renderSubtreeToSvg(doc, rootTopicId, {
+      sheetId,
+      theme,
+      maxDepth,
+      structureOverride,
+      highlightTopicIds,
+      transparentBg: true,
+      padding: 18,
+    });
+    if (svgMarkup) {
+      dataUrl = svgToDataUrl(svgMarkup);
+    }
+  } catch {
+    dataUrl = "";
+  }
+
+  if (SUBTREE_SVG_CACHE.size >= MAX_SUBTREE_SVG_CACHE) {
+    const oldest = SUBTREE_SVG_CACHE.keys().next().value;
+    if (oldest !== undefined) SUBTREE_SVG_CACHE.delete(oldest);
+  }
+  SUBTREE_SVG_CACHE.set(cacheKey, dataUrl);
+  return dataUrl;
+}
+
+const SubtreeDiagramView: React.FC<{
+  doc: MindmapDocument;
+  sheetId?: string;
+  rootTopicId: string;
+  maxDepth: 1 | 2 | 3;
+  structureOverride?: SlideBlock extends never ? never : import("@loomind/core").MindmapStructure;
+  highlightTopicIds?: string[];
+  theme: PresentationThemeSpec;
+  alt?: string;
+}> = React.memo(({ doc, sheetId, rootTopicId, maxDepth, structureOverride, highlightTopicIds, theme, alt }) => {
+  const svgDataUrl = useMemo(
+    () =>
+      getCachedSubtreeSvgDataUrl(
+        doc,
+        sheetId,
+        rootTopicId,
+        maxDepth,
+        structureOverride,
+        highlightTopicIds,
+        theme,
+      ),
+    [doc, sheetId, rootTopicId, maxDepth, structureOverride, highlightTopicIds, theme],
+  );
+
+  if (!svgDataUrl) {
+    return (
+      <div
+        className="flex h-full w-full items-center justify-center rounded-xl border border-dashed text-lg"
+        style={{
+          borderColor: hex8ToCss(theme.borderStrong),
+          color: hex8ToCss(theme.textMuted),
+        }}
+      >
+        Subtree diagram
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex h-full w-full items-center justify-center overflow-hidden">
+      <img
+        src={svgDataUrl}
+        alt={alt ?? "Mindmap subtree diagram"}
+        draggable={false}
+        className="max-h-full max-w-full object-contain"
+      />
+    </div>
+  );
+});
+SubtreeDiagramView.displayName = "SubtreeDiagramView";
+
+export const SimpleChartSvg: React.FC<{
+  chartType: "bar" | "col" | "line" | "doughnut";
+  categories: string[];
+  series: Array<{ name: string; values: number[] }>;
+  unit?: string;
+  sampleNote?: string;
+  theme: PresentationThemeSpec;
+}> = (props) => <PitchChart {...props} />;
+
+export const SlideRenderer: React.FC<SlideRendererProps> = ({
+  doc,
+  sheetId,
+  slide,
+  theme,
+  slideIndex,
+  totalSlides,
+  locale,
+  mode,
+  showEpistemicBadges = false,
+  readOnly = false,
+  onPatchSlide,
+  onJumpToTopic,
+  onResearchGap,
+}) => {
+  const isZh = locale === "zh";
+  const editable = mode === "studio" && !readOnly && Boolean(onPatchSlide);
+
+  const computed = useMemo(() => computeSlideLayout(slide, theme), [slide, theme]);
+  const s = computed.normalizedSlide;
+  const typo = computed.typography;
+
+  // Build deterministic citation footnote numbering for this slide's referenced topicIds
+  const citationIndexMap = useMemo(() => {
+    const map = new Map<string, number>();
+    let n = 1;
+    const register = (refs: GroundedText["sourceRefs"]) => {
+      for (const r of refs) {
+        if (!map.has(r.topicId)) map.set(r.topicId, n++);
+      }
+    };
+    for (const b of s.blocks) {
+      if (b.kind === "cards") b.items.forEach((i) => register(i.body.sourceRefs));
+      else if (b.kind === "bullets") b.items.forEach((i) => i.detail && register(i.detail.sourceRefs));
+      else if (b.kind === "timeline") b.items.forEach((i) => register(i.detail.sourceRefs));
+      else if (b.kind === "table") b.rows.forEach((r) => r.cells.forEach((c) => register(c.sourceRefs)));
+      else if (b.kind === "callout") register(b.content.sourceRefs);
+      else if (b.kind === "quote" && b.implication) register(b.implication.sourceRefs);
+      else if (b.kind === "subtree-diagram" && b.caption) register(b.caption.sourceRefs);
+      else if (b.kind === "visual-media" && b.caption) register(b.caption.sourceRefs);
+      else if (b.kind === "quadrant") b.items.forEach((i) => register(i.rationale.sourceRefs));
+    }
+    if (s.footerTakeaway) register(s.footerTakeaway.sourceRefs);
+    return map;
+  }, [s]);
+
+  const rawBlockById = useMemo(() => {
+    const map = new Map<string, SlideBlock>();
+    for (const blk of slide.blocks) {
+      map.set(blk.id, blk);
+    }
+    return map;
+  }, [slide.blocks]);
+
+  const updateBlock = (blockId: string, updater: (block: SlideBlock) => SlideBlock) => {
+    if (!onPatchSlide) return;
+    onPatchSlide({
+      blocks: slide.blocks.map((b) => (b.id === blockId ? updater(b) : b)),
+      userEdited: true,
+    });
+  };
+
+  const cardShadow =
+    theme.shadowLevel === "elevated"
+      ? "0 14px 36px rgba(0,0,0,0.38)"
+      : theme.shadowLevel === "subtle"
+        ? "0 4px 16px rgba(15,23,42,0.06)"
+        : "none";
+
+  const blockControlBtnStyle: React.CSSProperties = {
+    fontSize: 13,
+    fontWeight: 700,
+    padding: "3px 10px",
+    borderRadius: 999,
+    border: `1px solid ${hex8ToCss(theme.borderStrong)}`,
+    backgroundColor: hex8ToCss(theme.bgSurface),
+    color: hex8ToCss(theme.textPrimary),
+    cursor: "pointer",
+    lineHeight: 1.3,
+  };
+
+  const renderBlock = (block: SlideBlock, layoutInfo: ComputedBlockRect) => {
+    const { rect, itemRects } = layoutInfo;
+
+    switch (block.kind) {
+      case "cards": {
+        const rects = itemRects ?? [];
+        const isCoverMeta = s.archetype === "hero-cover";
+        const isKpiHero = s.archetype === "kpi-scorecard";
+        const rawCards = rawBlockById.get(block.id);
+        const rawCardItems = rawCards?.kind === "cards" ? rawCards.items : undefined;
+        const cardCap = isKpiHero ? 4 : 6;
+        return (
+          <React.Fragment key={block.id}>
+            {block.items.map((item, idx) => {
+              const rawItem = rawCardItems?.find((it) => it.id === item.id) ?? rawCardItems?.[idx];
+              const r = rects[idx] ?? rect;
+              const seriesAccent = hex8ToCss(theme.seriesColors[idx % theme.seriesColors.length]);
+              return (
+                <div
+                  key={item.id}
+                  style={{
+                    position: "absolute",
+                    left: r.x,
+                    top: r.y,
+                    width: r.w,
+                    height: r.h,
+                    backgroundColor: hex8ToCss(theme.bgSurface),
+                    border: `1.5px solid ${hex8ToCss(theme.borderHairline)}`,
+                    borderRadius: theme.radiusCard,
+                    boxShadow: cardShadow,
+                    padding: isCoverMeta ? "22px 24px" : isKpiHero ? "26px 28px" : "24px 26px",
+                    display: "flex",
+                    flexDirection: "column",
+                    justifyContent: "space-between",
+                    overflow: "hidden",
+                  }}
+                >
+                  {/* Top subtle series rule */}
+                  <div
+                    style={{
+                      position: "absolute",
+                      top: 0,
+                      left: 0,
+                      right: 0,
+                      height: isKpiHero ? 5 : 4,
+                      backgroundColor: seriesAccent,
+                    }}
+                  />
+                  <div>
+                    <div className="mb-2 flex items-center justify-between gap-2">
+                      {item.badge && (
+                        <span
+                          style={{
+                            fontSize: pt(typo.captionPt),
+                            fontFamily: theme.fontMono,
+                            fontWeight: 700,
+                            color: seriesAccent,
+                            backgroundColor: hex8ToCss(theme.bgAccentTint),
+                            padding: "2px 10px",
+                            borderRadius: 999,
+                          }}
+                        >
+                          {item.badge}
+                        </span>
+                      )}
+                      {!isKpiHero && item.metric && (
+                        <div className="ml-auto flex items-baseline gap-1.5" style={{ fontVariantNumeric: "tabular-nums" }}>
+                          <span
+                            style={{
+                              fontSize: pt(24),
+                              fontWeight: 800,
+                              color: seriesAccent,
+                              fontFamily: theme.fontDisplay,
+                            }}
+                          >
+                            <InlineEditable
+                              value={item.metric.value}
+                              rawValue={rawItem?.metric?.value}
+                              maxLength={48}
+                              editable={editable}
+                              ariaLabel={isZh ? "编辑指标数值" : "Edit metric value"}
+                              onCommit={(next) =>
+                                updateBlock(block.id, (b) =>
+                                  b.kind === "cards"
+                                    ? {
+                                        ...b,
+                                        items: b.items.map((it) =>
+                                          it.id === item.id && it.metric
+                                            ? { ...it, metric: { ...it.metric, value: next } }
+                                            : it,
+                                        ),
+                                      }
+                                    : b,
+                                )
+                              }
+                            />
+                          </span>
+                          {item.metric.unit && (
+                            <span style={{ fontSize: pt(12), color: hex8ToCss(theme.textMuted) }}>
+                              {item.metric.unit}
+                            </span>
+                          )}
+                          {item.metric.delta && (
+                            <span
+                              style={{
+                                fontSize: pt(11),
+                                fontWeight: 700,
+                                color: hex8ToCss(theme.semanticOk),
+                              }}
+                            >
+                              {item.metric.delta}
+                            </span>
+                          )}
+                        </div>
+                      )}
+                      {editable && !isCoverMeta && (
+                        <div className="ml-auto flex items-center gap-1">
+                          {idx > 0 && (
+                            <button
+                              type="button"
+                              aria-label={isZh ? "左移卡片" : "Move card left"}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                updateBlock(block.id, (b) => {
+                                  if (b.kind !== "cards") return b;
+                                  const next = [...b.items];
+                                  [next[idx - 1], next[idx]] = [next[idx], next[idx - 1]];
+                                  return { ...b, items: next };
+                                });
+                              }}
+                              style={{ ...blockControlBtnStyle, padding: "1px 6px", fontSize: 12 }}
+                            >
+                              ←
+                            </button>
+                          )}
+                          {idx < (rawCardItems?.length ?? block.items.length) - 1 && (
+                            <button
+                              type="button"
+                              aria-label={isZh ? "右移卡片" : "Move card right"}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                updateBlock(block.id, (b) => {
+                                  if (b.kind !== "cards") return b;
+                                  const next = [...b.items];
+                                  [next[idx], next[idx + 1]] = [next[idx + 1], next[idx]];
+                                  return { ...b, items: next };
+                                });
+                              }}
+                              style={{ ...blockControlBtnStyle, padding: "1px 6px", fontSize: 12 }}
+                            >
+                              →
+                            </button>
+                          )}
+                          {(rawCardItems?.length ?? block.items.length) > 1 && (
+                            <button
+                              type="button"
+                              aria-label={isZh ? "删除卡片" : "Delete card"}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                updateBlock(block.id, (b) =>
+                                  b.kind === "cards" && b.items.length > 1
+                                    ? { ...b, items: b.items.filter((it) => it.id !== item.id) }
+                                    : b,
+                                );
+                              }}
+                              style={{ ...blockControlBtnStyle, padding: "1px 6px", fontSize: 12 }}
+                            >
+                              ×
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* KPI Hero Numeral Strip */}
+                    {isKpiHero && item.metric && (
+                      <div className="my-2 flex flex-wrap items-baseline gap-2" style={{ fontVariantNumeric: "tabular-nums" }}>
+                        <span
+                          style={{
+                            fontSize: pt(40),
+                            fontWeight: 800,
+                            lineHeight: 1.05,
+                            letterSpacing: "-0.03em",
+                            color: seriesAccent,
+                            fontFamily: theme.fontMono,
+                          }}
+                        >
+                          <InlineEditable
+                            value={item.metric.value}
+                            rawValue={rawItem?.metric?.value}
+                            maxLength={48}
+                            editable={editable}
+                            ariaLabel={isZh ? "编辑 KPI 数值" : "Edit KPI value"}
+                            onCommit={(next) =>
+                              updateBlock(block.id, (b) =>
+                                b.kind === "cards"
+                                  ? {
+                                      ...b,
+                                      items: b.items.map((it) =>
+                                        it.id === item.id && it.metric
+                                          ? { ...it, metric: { ...it.metric, value: next } }
+                                          : it,
+                                      ),
+                                    }
+                                  : b,
+                              )
+                            }
+                          />
+                        </span>
+                        {item.metric.unit && (
+                          <span style={{ fontSize: pt(16), fontWeight: 700, color: hex8ToCss(theme.textSecondary) }}>
+                            {item.metric.unit}
+                          </span>
+                        )}
+                        {item.metric.delta && (
+                          <span
+                            style={{
+                              fontSize: pt(12),
+                              fontWeight: 700,
+                              color: hex8ToCss(theme.semanticOk),
+                              backgroundColor: theme.isDark ? "rgba(52,211,153,0.14)" : "rgba(5,150,105,0.10)",
+                              padding: "2px 10px",
+                              borderRadius: 999,
+                            }}
+                          >
+                            {item.metric.delta}
+                          </span>
+                        )}
+                      </div>
+                    )}
+
+                    <div
+                      style={{
+                        fontSize: pt(typo.cardTitlePt),
+                        fontWeight: 700,
+                        lineHeight: 1.28,
+                        color: hex8ToCss(theme.textPrimary),
+                        marginBottom: 8,
+                      }}
+                    >
+                      <InlineEditable
+                        value={item.title}
+                        rawValue={rawItem?.title}
+                        maxLength={120}
+                        editable={editable}
+                        ariaLabel={isZh ? "编辑卡片标题" : "Edit card title"}
+                        onCommit={(next) =>
+                          updateBlock(block.id, (b) =>
+                            b.kind === "cards"
+                              ? {
+                                  ...b,
+                                  items: b.items.map((it) => (it.id === item.id ? { ...it, title: next } : it)),
+                                }
+                              : b,
+                          )
+                        }
+                      />
+                    </div>
+                    {!isCoverMeta && (
+                      <div
+                        style={{
+                          fontSize: pt(typo.bodyPt),
+                          lineHeight: 1.48,
+                          color: hex8ToCss(theme.textSecondary),
+                        }}
+                      >
+                        <InlineEditable
+                          value={item.body.text}
+                          rawValue={rawItem?.body.text}
+                          maxLength={600}
+                          editable={editable}
+                          multiline
+                          ariaLabel={isZh ? "编辑卡片正文" : "Edit card body"}
+                          onCommit={(next) =>
+                            updateBlock(block.id, (b) =>
+                              b.kind === "cards"
+                                ? {
+                                    ...b,
+                                    items: b.items.map((it) =>
+                                      it.id === item.id ? { ...it, body: { ...it.body, text: next } } : it,
+                                    ),
+                                  }
+                                : b,
+                            )
+                          }
+                        />
+                        <EpistemicFootprint
+                          grounded={item.body}
+                          theme={theme}
+                          isZh={isZh}
+                          showBadges={showEpistemicBadges}
+                          citationIndexMap={citationIndexMap}
+                          mode={mode}
+                          onJumpToTopic={onJumpToTopic}
+                          onResearch={
+                            editable && onResearchGap
+                              ? () =>
+                                  onResearchGap({
+                                    blockId: block.id,
+                                    gapPrompt: item.body.placeholderPrompt || `${item.title}: ${item.body.text}`,
+                                    targetTopicId: item.body.sourceRefs[0]?.topicId,
+                                    applyToSlide: (candidateText) =>
+                                      updateBlock(block.id, (b) =>
+                                        b.kind === "cards"
+                                          ? {
+                                              ...b,
+                                              items: b.items.map((it) =>
+                                                it.id === item.id
+                                                  ? {
+                                                      ...it,
+                                                      body: {
+                                                        ...it.body,
+                                                        text: candidateText,
+                                                        epistemic: "source",
+                                                        placeholderPrompt: undefined,
+                                                      },
+                                                    }
+                                                  : it,
+                                              ),
+                                            }
+                                          : b,
+                                      ),
+                                  })
+                              : undefined
+                          }
+                        />
+                      </div>
+                    )}
+                  </div>
+                  {isKpiHero && item.metric?.sample && (
+                    <div
+                      style={{
+                        marginTop: 8,
+                        paddingTop: 8,
+                        borderTop: `1px solid ${hex8ToCss(theme.borderHairline)}`,
+                        fontSize: pt(11),
+                        color: hex8ToCss(theme.textMuted),
+                        fontFamily: theme.fontMono,
+                      }}
+                    >
+                      {item.metric.sample}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+            {editable && !isCoverMeta && (rawCardItems?.length ?? block.items.length) < cardCap && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  updateBlock(block.id, (b) =>
+                    b.kind === "cards" && b.items.length < cardCap
+                      ? {
+                          ...b,
+                          items: [
+                            ...b.items,
+                            {
+                              id: generateId("card"),
+                              title: isZh ? `新增要点 ${b.items.length + 1}` : `Card ${b.items.length + 1}`,
+                              badge: `0${b.items.length + 1}`,
+                              ...(isKpiHero ? { metric: { value: "TBD" } } : {}),
+                              body: {
+                                text: isZh ? "点击编辑说明" : "Click to edit details",
+                                epistemic: "synthesis",
+                                sourceRefs: [],
+                              },
+                            },
+                          ],
+                        }
+                      : b,
+                  );
+                }}
+                style={{
+                  ...blockControlBtnStyle,
+                  position: "absolute",
+                  left: rect.x + rect.w - 118,
+                  top: rect.y - 34,
+                }}
+              >
+                + {isZh ? "新增卡片" : "Add card"}
+              </button>
+            )}
+          </React.Fragment>
+        );
+      }
+
+      case "callout": {
+        const toneColor =
+          block.tone === "warning"
+            ? hex8ToCss(theme.semanticDanger)
+            : block.tone === "gap"
+              ? hex8ToCss(theme.semanticWarn)
+              : block.tone === "decision"
+                ? hex8ToCss(theme.accentSecondary)
+                : hex8ToCss(theme.accentPrimary);
+
+        return (
+          <div
+            key={block.id}
+            style={{
+              position: "absolute",
+              left: rect.x,
+              top: rect.y,
+              width: rect.w,
+              height: rect.h,
+              backgroundColor: hex8ToCss(theme.bgAccentTint),
+              border: `1.5px solid ${toneColor}`,
+              borderLeftWidth: 7,
+              borderRadius: theme.radiusCard,
+              padding: "20px 28px",
+              display: "flex",
+              flexDirection: "column",
+              justifyContent: "center",
+              overflow: "hidden",
+            }}
+          >
+            <div
+              style={{
+                fontSize: pt(typo.captionPt),
+                fontWeight: 700,
+                textTransform: "uppercase",
+                letterSpacing: "0.08em",
+                color: toneColor,
+                marginBottom: 6,
+              }}
+            >
+              {block.label}
+            </div>
+            <div
+              style={{
+                fontSize: pt(Math.max(typo.bodyPt + 2, 18)),
+                fontWeight: 600,
+                lineHeight: 1.4,
+                color: hex8ToCss(theme.textPrimary),
+              }}
+            >
+              <InlineEditable
+                value={block.content.text}
+                rawValue={(() => {
+                  const rawBlk = rawBlockById.get(block.id);
+                  return rawBlk?.kind === "callout" ? rawBlk.content.text : undefined;
+                })()}
+                maxLength={600}
+                editable={editable}
+                multiline
+                ariaLabel={isZh ? "编辑核心观点" : "Edit callout text"}
+                onCommit={(next) =>
+                  updateBlock(block.id, (b) =>
+                    b.kind === "callout" ? { ...b, content: { ...b.content, text: next } } : b,
+                  )
+                }
+              />
+              <EpistemicFootprint
+                grounded={block.content}
+                theme={theme}
+                isZh={isZh}
+                showBadges={showEpistemicBadges}
+                citationIndexMap={citationIndexMap}
+                mode={mode}
+                onJumpToTopic={onJumpToTopic}
+                onResearch={
+                  editable && onResearchGap && (block.tone === "gap" || block.content.epistemic === "placeholder")
+                    ? () =>
+                        onResearchGap({
+                          blockId: block.id,
+                          gapPrompt: block.content.placeholderPrompt || `${block.label}: ${block.content.text}`,
+                          targetTopicId: block.content.sourceRefs[0]?.topicId,
+                          applyToSlide: (candidateText) =>
+                            updateBlock(block.id, (b) =>
+                              b.kind === "callout"
+                                ? {
+                                    ...b,
+                                    tone: b.tone === "gap" ? "thesis" : b.tone,
+                                    content: {
+                                      ...b.content,
+                                      text: candidateText,
+                                      epistemic: "source",
+                                      placeholderPrompt: undefined,
+                                    },
+                                  }
+                                : b,
+                            ),
+                        })
+                    : undefined
+                }
+              />
+            </div>
+          </div>
+        );
+      }
+
+      case "bullets": {
+        const isNumbered = s.variant === "numbered-list";
+        return (
+          <div
+            key={block.id}
+            style={{
+              position: "absolute",
+              left: rect.x,
+              top: rect.y,
+              width: rect.w,
+              height: rect.h,
+              display: "flex",
+              flexDirection: "column",
+              justifyContent: "center",
+              gap: 18,
+              overflow: "hidden",
+            }}
+          >
+            {block.items.map((item, idx) => {
+              const rawBullets = rawBlockById.get(block.id);
+              const rawBullet = rawBullets?.kind === "bullets" ? rawBullets.items[idx] : undefined;
+              const statusMeta = item.status ? getTaskStatusStyle(item.status, theme, isZh) : null;
+              const dotColor = hex8ToCss(theme.seriesColors[idx % theme.seriesColors.length]);
+              return (
+                <div
+                  key={`${block.id}-${idx}`}
+                  style={{
+                    backgroundColor: hex8ToCss(theme.bgSurface),
+                    border: `1.5px solid ${hex8ToCss(theme.borderHairline)}`,
+                    borderRadius: theme.radiusCard,
+                    padding: "16px 22px",
+                    display: "flex",
+                    alignItems: "flex-start",
+                    gap: 16,
+                    boxShadow: cardShadow,
+                  }}
+                >
+                  {isNumbered ? (
+                    <span
+                      style={{
+                        minWidth: 34,
+                        height: 34,
+                        borderRadius: 999,
+                        backgroundColor: dotColor,
+                        color: hex8ToCss(theme.textOnAccent),
+                        display: "inline-flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        fontSize: pt(12),
+                        fontWeight: 700,
+                        fontFamily: theme.fontMono,
+                        flexShrink: 0,
+                      }}
+                    >
+                      {String(idx + 1).padStart(2, "0")}
+                    </span>
+                  ) : (
+                    <span
+                      style={{
+                        width: 12,
+                        height: 12,
+                        borderRadius: 999,
+                        backgroundColor: dotColor,
+                        marginTop: 10,
+                        flexShrink: 0,
+                      }}
+                    />
+                  )}
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span
+                        style={{
+                          fontSize: pt(typo.cardTitlePt),
+                          fontWeight: 700,
+                          color: hex8ToCss(theme.textPrimary),
+                          lineHeight: 1.3,
+                        }}
+                      >
+                        <InlineEditable
+                          value={item.lead}
+                          rawValue={rawBullet?.lead}
+                          maxLength={160}
+                          editable={editable}
+                          ariaLabel={isZh ? "编辑要点标题" : "Edit bullet lead"}
+                          onCommit={(next) =>
+                            updateBlock(block.id, (b) =>
+                              b.kind === "bullets"
+                                ? {
+                                    ...b,
+                                    items: b.items.map((it, i) => (i === idx ? { ...it, lead: next } : it)),
+                                  }
+                                : b,
+                            )
+                          }
+                        />
+                      </span>
+                      {statusMeta && (
+                        <span
+                          style={{
+                            fontSize: pt(11),
+                            fontWeight: 700,
+                            color: statusMeta.color,
+                            backgroundColor: statusMeta.bg,
+                            borderRadius: 999,
+                            padding: "2px 10px",
+                          }}
+                        >
+                          {statusMeta.label}
+                        </span>
+                      )}
+                      {item.badge && (
+                        <span
+                          style={{
+                            fontSize: pt(11),
+                            fontWeight: 600,
+                            color: hex8ToCss(theme.accentPrimary),
+                            backgroundColor: hex8ToCss(theme.bgAccentTint),
+                            borderRadius: 999,
+                            padding: "2px 10px",
+                          }}
+                        >
+                          {item.badge}
+                        </span>
+                      )}
+                      {editable && block.items.length > 1 && (
+                        <button
+                          type="button"
+                          aria-label={isZh ? "删除要点" : "Delete bullet"}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            updateBlock(block.id, (b) =>
+                              b.kind === "bullets" && b.items.length > 1
+                                ? { ...b, items: b.items.filter((_, i) => i !== idx) }
+                                : b,
+                            );
+                          }}
+                          style={{ ...blockControlBtnStyle, marginLeft: "auto", padding: "1px 7px", fontSize: 12 }}
+                        >
+                          ×
+                        </button>
+                      )}
+                    </div>
+                    {item.detail && (
+                      <div
+                        style={{
+                          marginTop: 6,
+                          fontSize: pt(typo.bodyPt),
+                          lineHeight: 1.45,
+                          color: hex8ToCss(theme.textSecondary),
+                        }}
+                      >
+                        <InlineEditable
+                          value={item.detail.text}
+                          rawValue={rawBullet?.detail?.text}
+                          maxLength={600}
+                          editable={editable}
+                          multiline
+                          ariaLabel={isZh ? "编辑要点详情" : "Edit bullet detail"}
+                          onCommit={(next) =>
+                            updateBlock(block.id, (b) =>
+                              b.kind === "bullets"
+                                ? {
+                                    ...b,
+                                    items: b.items.map((it, i) =>
+                                      i === idx && it.detail ? { ...it, detail: { ...it.detail, text: next } } : it,
+                                    ),
+                                  }
+                                : b,
+                            )
+                          }
+                        />
+                        <EpistemicFootprint
+                          grounded={item.detail}
+                          theme={theme}
+                          isZh={isZh}
+                          showBadges={showEpistemicBadges}
+                          citationIndexMap={citationIndexMap}
+                          mode={mode}
+                          onJumpToTopic={onJumpToTopic}
+                          onResearch={
+                            editable && onResearchGap
+                              ? () =>
+                                  onResearchGap({
+                                    blockId: block.id,
+                                    gapPrompt: item.detail?.placeholderPrompt || `${item.lead}: ${item.detail?.text ?? ""}`,
+                                    targetTopicId: item.detail?.sourceRefs[0]?.topicId,
+                                    applyToSlide: (candidateText) =>
+                                      updateBlock(block.id, (b) =>
+                                        b.kind === "bullets"
+                                          ? {
+                                              ...b,
+                                              items: b.items.map((it, i) =>
+                                                i === idx && it.detail
+                                                  ? {
+                                                      ...it,
+                                                      detail: {
+                                                        ...it.detail,
+                                                        text: candidateText,
+                                                        epistemic: "source" as const,
+                                                        placeholderPrompt: undefined,
+                                                      },
+                                                    }
+                                                  : it,
+                                              ),
+                                            }
+                                          : b,
+                                      ),
+                                  })
+                              : undefined
+                          }
+                        />
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+            {editable && block.items.length < 6 && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  updateBlock(block.id, (b) =>
+                    b.kind === "bullets" && b.items.length < 6
+                      ? {
+                          ...b,
+                          items: [
+                            ...b.items,
+                            {
+                              lead: isZh ? `新增要点 ${b.items.length + 1}` : `Key Point ${b.items.length + 1}`,
+                              detail: {
+                                text: isZh ? "点击编辑说明" : "Click to add details",
+                                epistemic: "synthesis",
+                                sourceRefs: [],
+                              },
+                            },
+                          ],
+                        }
+                      : b,
+                  );
+                }}
+                style={{ ...blockControlBtnStyle, alignSelf: "flex-end" }}
+              >
+                + {isZh ? "新增要点" : "Add item"}
+              </button>
+            )}
+          </div>
+        );
+      }
+
+      case "table": {
+        return (
+          <div
+            key={block.id}
+            style={{
+              position: "absolute",
+              left: rect.x,
+              top: rect.y,
+              width: rect.w,
+              height: rect.h,
+              backgroundColor: hex8ToCss(theme.bgSurface),
+              border: `1.5px solid ${hex8ToCss(theme.borderStrong)}`,
+              borderRadius: theme.radiusCard,
+              overflow: "hidden",
+              boxShadow: cardShadow,
+              display: "flex",
+              flexDirection: "column",
+            }}
+          >
+            <table
+              style={{
+                width: "100%",
+                height: "100%",
+                borderCollapse: "collapse",
+                tableLayout: "fixed",
+              }}
+            >
+              <thead>
+                <tr style={{ backgroundColor: hex8ToCss(theme.accentPrimary) }}>
+                  {block.columns.map((col, ci) => (
+                    <th
+                      key={ci}
+                      style={{
+                        textAlign: "left",
+                        padding: "16px 20px",
+                        fontSize: pt(typo.bodyPt),
+                        fontWeight: 700,
+                        color: hex8ToCss(theme.textOnAccent),
+                        borderRight:
+                          ci < block.columns.length - 1 ? `1px solid ${hex8ToCss(theme.borderHairline)}` : undefined,
+                      }}
+                    >
+                      {col}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {block.rows.map((row, ri) => (
+                  <tr
+                    key={ri}
+                    style={{
+                      backgroundColor: row.highlight
+                        ? hex8ToCss(theme.bgAccentTint)
+                        : ri % 2 === 1
+                          ? hex8ToCss(theme.bgSurfaceAlt)
+                          : hex8ToCss(theme.bgSurface),
+                      borderTop: `1px solid ${hex8ToCss(theme.borderHairline)}`,
+                    }}
+                  >
+                    {row.cells.map((cell, ci) => (
+                      <td
+                        key={ci}
+                        style={{
+                          padding: "14px 20px",
+                          verticalAlign: "top",
+                          fontSize: pt(Math.max(15, typo.bodyPt - 1)),
+                          lineHeight: 1.42,
+                          fontWeight: ci === 0 ? 700 : 400,
+                          color:
+                            cell.epistemic === "placeholder"
+                              ? hex8ToCss(theme.semanticWarn)
+                              : ci === 0
+                                ? hex8ToCss(theme.textPrimary)
+                                : hex8ToCss(theme.textSecondary),
+                          borderRight:
+                            ci < row.cells.length - 1 ? `1px solid ${hex8ToCss(theme.borderHairline)}` : undefined,
+                        }}
+                      >
+                        <InlineEditable
+                          value={cell.text}
+                          rawValue={(() => {
+                            const rawTable = rawBlockById.get(block.id);
+                            return rawTable?.kind === "table" ? rawTable.rows[ri]?.cells[ci]?.text : undefined;
+                          })()}
+                          maxLength={600}
+                          editable={editable}
+                          ariaLabel={isZh ? "编辑单元格" : "Edit table cell"}
+                          onCommit={(next) =>
+                            updateBlock(block.id, (b) =>
+                              b.kind === "table"
+                                ? {
+                                    ...b,
+                                    rows: b.rows.map((r, rIdx) =>
+                                      rIdx === ri
+                                        ? {
+                                            ...r,
+                                            cells: r.cells.map((c, cIdx) => (cIdx === ci ? { ...c, text: next } : c)),
+                                          }
+                                        : r,
+                                    ),
+                                  }
+                                : b,
+                            )
+                          }
+                        />
+                        <EpistemicFootprint
+                          grounded={cell}
+                          theme={theme}
+                          isZh={isZh}
+                          showBadges={showEpistemicBadges}
+                          citationIndexMap={citationIndexMap}
+                          mode={mode}
+                          onJumpToTopic={onJumpToTopic}
+                          onResearch={
+                            editable && onResearchGap
+                              ? () =>
+                                  onResearchGap({
+                                    blockId: block.id,
+                                    gapPrompt: cell.placeholderPrompt || `${row.cells[0]?.text ?? ""} (${block.columns[ci] ?? ""}): ${cell.text}`,
+                                    targetTopicId: cell.sourceRefs[0]?.topicId,
+                                    applyToSlide: (candidateText) =>
+                                      updateBlock(block.id, (b) =>
+                                        b.kind === "table"
+                                          ? {
+                                              ...b,
+                                              rows: b.rows.map((r, rIdx) =>
+                                                rIdx === ri
+                                                  ? {
+                                                      ...r,
+                                                      cells: r.cells.map((c, cIdx) =>
+                                                        cIdx === ci
+                                                          ? {
+                                                              ...c,
+                                                              text: candidateText,
+                                                              epistemic: "source",
+                                                              placeholderPrompt: undefined,
+                                                            }
+                                                          : c,
+                                                      ),
+                                                    }
+                                                  : r,
+                                              ),
+                                            }
+                                          : b,
+                                      ),
+                                  })
+                              : undefined
+                          }
+                        />
+                        {editable && ci === row.cells.length - 1 && block.rows.length > 1 && (
+                          <button
+                            type="button"
+                            aria-label={isZh ? "删除行" : "Delete row"}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              updateBlock(block.id, (b) =>
+                                b.kind === "table" && b.rows.length > 1
+                                  ? { ...b, rows: b.rows.filter((_, rIdx) => rIdx !== ri) }
+                                  : b,
+                              );
+                            }}
+                            style={{ ...blockControlBtnStyle, float: "right", padding: "0 6px", fontSize: 12 }}
+                          >
+                            ×
+                          </button>
+                        )}
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            {editable && block.rows.length < 8 && (
+              <div
+                style={{
+                  padding: "6px 12px",
+                  borderTop: `1px solid ${hex8ToCss(theme.borderHairline)}`,
+                  display: "flex",
+                  justifyContent: "flex-end",
+                  backgroundColor: hex8ToCss(theme.bgSurfaceAlt),
+                }}
+              >
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    updateBlock(block.id, (b) =>
+                      b.kind === "table" && b.rows.length < 8
+                        ? {
+                            ...b,
+                            rows: [
+                              ...b.rows,
+                              {
+                                cells: b.columns.map((_, colIdx) => ({
+                                  text: colIdx === 0 ? (isZh ? `新行 ${b.rows.length + 1}` : `Row ${b.rows.length + 1}`) : "—",
+                                  epistemic: "synthesis" as const,
+                                  sourceRefs: [],
+                                })),
+                              },
+                            ],
+                          }
+                        : b,
+                    );
+                  }}
+                  style={blockControlBtnStyle}
+                >
+                  + {isZh ? "新增一行" : "Add row"}
+                </button>
+              </div>
+            )}
+          </div>
+        );
+      }
+
+      case "timeline": {
+        const rects = itemRects ?? [];
+        const lineY = rect.y + 24;
+        return (
+          <React.Fragment key={block.id}>
+            {/* Horizontal vector connector track */}
+            {rects.length > 1 && (
+              <div
+                style={{
+                  position: "absolute",
+                  left: rects[0].x + rects[0].w / 2,
+                  top: lineY,
+                  width: rects[rects.length - 1].x + rects[rects.length - 1].w / 2 - (rects[0].x + rects[0].w / 2),
+                  height: 4,
+                  backgroundColor: hex8ToCss(theme.borderStrong),
+                  borderRadius: 999,
+                }}
+              />
+            )}
+            {block.items.map((item, idx) => {
+              const rawTimeline = rawBlockById.get(block.id);
+              const rawTimelineItem = rawTimeline?.kind === "timeline" ? rawTimeline.items[idx] : undefined;
+              const r = rects[idx] ?? rect;
+              const nodeColor = hex8ToCss(theme.seriesColors[idx % theme.seriesColors.length]);
+              const statusMeta = item.status ? getTaskStatusStyle(item.status, theme, isZh) : null;
+              return (
+                <React.Fragment key={`${block.id}-${idx}`}>
+                  {/* Milestone Circle */}
+                  <div
+                    style={{
+                      position: "absolute",
+                      left: r.x + r.w / 2 - 22,
+                      top: lineY - 20,
+                      width: 44,
+                      height: 44,
+                      borderRadius: 999,
+                      backgroundColor: nodeColor,
+                      color: hex8ToCss(theme.textOnAccent),
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      fontSize: pt(12),
+                      fontWeight: 800,
+                      fontFamily: theme.fontMono,
+                      boxShadow: cardShadow,
+                    }}
+                  >
+                    <InlineEditable
+                      value={item.step}
+                      rawValue={rawTimelineItem?.step}
+                      maxLength={16}
+                      editable={editable}
+                      ariaLabel={isZh ? "编辑阶段编号" : "Edit step"}
+                      onCommit={(next) =>
+                        updateBlock(block.id, (b) =>
+                          b.kind === "timeline"
+                            ? {
+                                ...b,
+                                items: b.items.map((it, i) => (i === idx ? { ...it, step: next } : it)),
+                              }
+                            : b,
+                        )
+                      }
+                    />
+                  </div>
+                  {/* Milestone Card */}
+                  <div
+                    style={{
+                      position: "absolute",
+                      left: r.x,
+                      top: r.y,
+                      width: r.w,
+                      height: r.h,
+                      backgroundColor: hex8ToCss(theme.bgSurface),
+                      border: `1.5px solid ${hex8ToCss(theme.borderHairline)}`,
+                      borderTop: `4px solid ${nodeColor}`,
+                      borderRadius: theme.radiusCard,
+                      padding: "20px 20px",
+                      boxShadow: cardShadow,
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: 10,
+                      overflow: "hidden",
+                    }}
+                  >
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {(item.timeframe || editable) && (
+                        <span
+                          style={{
+                            fontSize: pt(11),
+                            fontFamily: theme.fontMono,
+                            fontWeight: 700,
+                            color: nodeColor,
+                            backgroundColor: hex8ToCss(theme.bgAccentTint),
+                            padding: "2px 8px",
+                            borderRadius: 999,
+                          }}
+                        >
+                          <InlineEditable
+                            value={item.timeframe ?? ""}
+                            rawValue={rawTimelineItem?.timeframe}
+                            placeholder={isZh ? "时间节点" : "Timeframe"}
+                            maxLength={48}
+                            editable={editable}
+                            ariaLabel={isZh ? "编辑时间节点" : "Edit timeframe"}
+                            onCommit={(next) =>
+                              updateBlock(block.id, (b) =>
+                                b.kind === "timeline"
+                                  ? {
+                                      ...b,
+                                      items: b.items.map((it, i) => (i === idx ? { ...it, timeframe: next } : it)),
+                                    }
+                                  : b,
+                              )
+                            }
+                          />
+                        </span>
+                      )}
+                      {statusMeta && (
+                        <span
+                          style={{
+                            fontSize: pt(11),
+                            fontWeight: 700,
+                            color: statusMeta.color,
+                            backgroundColor: statusMeta.bg,
+                            padding: "2px 8px",
+                            borderRadius: 999,
+                          }}
+                        >
+                          {statusMeta.label}
+                        </span>
+                      )}
+                      {editable && block.items.length > 1 && (
+                        <button
+                          type="button"
+                          aria-label={isZh ? "删除里程碑" : "Delete milestone"}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            updateBlock(block.id, (b) =>
+                              b.kind === "timeline" && b.items.length > 1
+                                ? { ...b, items: b.items.filter((_, i) => i !== idx) }
+                                : b,
+                            );
+                          }}
+                          style={{ ...blockControlBtnStyle, marginLeft: "auto", padding: "0 6px", fontSize: 12 }}
+                        >
+                          ×
+                        </button>
+                      )}
+                    </div>
+                    <div
+                      style={{
+                        fontSize: pt(typo.cardTitlePt),
+                        fontWeight: 700,
+                        lineHeight: 1.3,
+                        color: hex8ToCss(theme.textPrimary),
+                      }}
+                    >
+                      <InlineEditable
+                        value={item.title}
+                        rawValue={rawTimelineItem?.title}
+                        maxLength={120}
+                        editable={editable}
+                        ariaLabel={isZh ? "编辑里程碑标题" : "Edit milestone title"}
+                        onCommit={(next) =>
+                          updateBlock(block.id, (b) =>
+                            b.kind === "timeline"
+                              ? {
+                                  ...b,
+                                  items: b.items.map((it, i) => (i === idx ? { ...it, title: next } : it)),
+                                }
+                              : b,
+                          )
+                        }
+                      />
+                    </div>
+                    <div
+                      style={{
+                        fontSize: pt(typo.bodyPt),
+                        lineHeight: 1.46,
+                        color: hex8ToCss(theme.textSecondary),
+                        flex: 1,
+                      }}
+                    >
+                      <InlineEditable
+                        value={item.detail.text}
+                        rawValue={rawTimelineItem?.detail.text}
+                        maxLength={600}
+                        editable={editable}
+                        multiline
+                        ariaLabel={isZh ? "编辑里程碑详情" : "Edit milestone detail"}
+                        onCommit={(next) =>
+                          updateBlock(block.id, (b) =>
+                            b.kind === "timeline"
+                              ? {
+                                  ...b,
+                                  items: b.items.map((it, i) =>
+                                    i === idx ? { ...it, detail: { ...it.detail, text: next } } : it,
+                                  ),
+                                }
+                              : b,
+                          )
+                        }
+                      />
+                      <EpistemicFootprint
+                        grounded={item.detail}
+                        theme={theme}
+                        isZh={isZh}
+                        showBadges={showEpistemicBadges}
+                        citationIndexMap={citationIndexMap}
+                        mode={mode}
+                        onJumpToTopic={onJumpToTopic}
+                      />
+                    </div>
+                    {item.owner && (
+                      <div style={{ fontSize: pt(12), color: hex8ToCss(theme.textMuted), fontWeight: 600 }}>
+                        @{item.owner}
+                      </div>
+                    )}
+                  </div>
+                </React.Fragment>
+              );
+            })}
+            {editable && block.items.length < 6 && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  updateBlock(block.id, (b) =>
+                    b.kind === "timeline" && b.items.length < 6
+                      ? {
+                          ...b,
+                          items: [
+                            ...b.items,
+                            {
+                              step: `0${b.items.length + 1}`,
+                              timeframe: `Phase ${b.items.length + 1}`,
+                              title: isZh ? `新增里程碑 ${b.items.length + 1}` : `Milestone ${b.items.length + 1}`,
+                              detail: {
+                                text: isZh ? "点击编辑交付详情" : "Click to edit milestone detail",
+                                epistemic: "synthesis",
+                                sourceRefs: [],
+                              },
+                            },
+                          ],
+                        }
+                      : b,
+                  );
+                }}
+                style={{
+                  ...blockControlBtnStyle,
+                  position: "absolute",
+                  left: rect.x + rect.w - 132,
+                  top: rect.y - 34,
+                }}
+              >
+                + {isZh ? "新增里程碑" : "Add milestone"}
+              </button>
+            )}
+          </React.Fragment>
+        );
+      }
+
+      case "subtree-diagram": {
+        const diagramStructures: readonly MindmapStructure[] = ["mindmap", "logic", "org", "fishbone", "timeline"];
+        return (
+          <div
+            key={block.id}
+            style={{
+              position: "absolute",
+              left: rect.x,
+              top: rect.y,
+              width: rect.w,
+              height: rect.h,
+              backgroundColor: hex8ToCss(theme.bgSurface),
+              border: `1.5px solid ${hex8ToCss(theme.borderHairline)}`,
+              borderRadius: theme.radiusCard,
+              padding: "18px 20px",
+              display: "flex",
+              flexDirection: "column",
+              boxShadow: cardShadow,
+              overflow: "hidden",
+            }}
+          >
+            {editable && (
+              <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1">
+                  <span style={{ fontSize: 12, fontWeight: 700, color: hex8ToCss(theme.textMuted) }}>
+                    {isZh ? "层级" : "Depth"}:
+                  </span>
+                  {([1, 2, 3] as const).map((d) => (
+                    <button
+                      key={d}
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        updateBlock(block.id, (b) =>
+                          b.kind === "subtree-diagram" ? { ...b, maxDepth: d } : b,
+                        );
+                      }}
+                      style={{
+                        ...blockControlBtnStyle,
+                        padding: "1px 8px",
+                        fontSize: 12,
+                        backgroundColor:
+                          block.maxDepth === d ? hex8ToCss(theme.accentPrimary) : hex8ToCss(theme.bgSurfaceAlt),
+                        color:
+                          block.maxDepth === d ? hex8ToCss(theme.textOnAccent) : hex8ToCss(theme.textPrimary),
+                      }}
+                    >
+                      L{d}
+                    </button>
+                  ))}
+                </div>
+                <select
+                  aria-label={isZh ? "切换子树结构" : "Switch subtree structure"}
+                  value={block.structureOverride ?? ""}
+                  onClick={(e) => e.stopPropagation()}
+                  onChange={(e) => {
+                    const val = e.target.value as MindmapStructure | "";
+                    updateBlock(block.id, (b) =>
+                      b.kind === "subtree-diagram"
+                        ? { ...b, structureOverride: val || undefined }
+                        : b,
+                    );
+                  }}
+                  style={{
+                    ...blockControlBtnStyle,
+                    padding: "2px 8px",
+                    fontSize: 12,
+                  }}
+                >
+                  <option value="">{isZh ? "自动结构" : "Auto structure"}</option>
+                  {diagramStructures.map((st) => (
+                    <option key={st} value={st}>
+                      {st}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+            <div className="min-h-0 flex-1">
+              <SubtreeDiagramView
+                doc={doc}
+                sheetId={sheetId}
+                rootTopicId={block.rootTopicId}
+                maxDepth={block.maxDepth}
+                structureOverride={block.structureOverride}
+                highlightTopicIds={block.highlightTopicIds}
+                theme={theme}
+                alt={block.caption?.text}
+              />
+            </div>
+            {block.caption && (
+              <div
+                style={{
+                  marginTop: 10,
+                  paddingTop: 8,
+                  borderTop: `1px solid ${hex8ToCss(theme.borderHairline)}`,
+                  fontSize: pt(typo.captionPt),
+                  color: hex8ToCss(theme.textMuted),
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                }}
+              >
+                <span>{block.caption.text}</span>
+                {mode === "studio" && onJumpToTopic && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onJumpToTopic(block.rootTopicId);
+                    }}
+                    style={{
+                      color: hex8ToCss(theme.accentPrimary),
+                      fontWeight: 600,
+                      cursor: "pointer",
+                    }}
+                  >
+                    {isZh ? "↗ 定位子树" : "↗ Focus Subtree"}
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        );
+      }
+
+      case "quote": {
+        return (
+          <div
+            key={block.id}
+            style={{
+              position: "absolute",
+              left: rect.x,
+              top: rect.y,
+              width: rect.w,
+              height: rect.h,
+              backgroundColor: hex8ToCss(theme.bgSurface),
+              border: `1.5px solid ${hex8ToCss(theme.borderHairline)}`,
+              borderLeft: `7px solid ${hex8ToCss(theme.accentPrimary)}`,
+              borderRadius: theme.radiusCard,
+              padding: "32px 40px",
+              display: "flex",
+              flexDirection: "column",
+              justifyContent: "center",
+              gap: 18,
+              boxShadow: cardShadow,
+              overflow: "hidden",
+            }}
+          >
+            <div
+              aria-hidden="true"
+              style={{
+                fontFamily: theme.fontDisplay,
+                fontSize: 72,
+                lineHeight: 0.65,
+                color: hex8ToCss(theme.accentPrimary),
+                opacity: 0.35,
+              }}
+            >
+              “
+            </div>
+            <div
+              style={{
+                fontSize: pt(24),
+                fontFamily: theme.fontDisplay,
+                fontStyle: "italic",
+                lineHeight: 1.42,
+                color: hex8ToCss(theme.textPrimary),
+              }}
+            >
+              “
+              <InlineEditable
+                value={block.verbatim}
+                maxLength={600}
+                editable={editable}
+                multiline
+                ariaLabel={isZh ? "编辑引文内容" : "Edit verbatim quote"}
+                onCommit={(next) =>
+                  updateBlock(block.id, (b) => (b.kind === "quote" ? { ...b, verbatim: next } : b))
+                }
+              />
+              ”
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <span style={{ fontSize: pt(15), fontWeight: 700, color: hex8ToCss(theme.accentPrimary) }}>
+                —{" "}
+                <InlineEditable
+                  value={block.attribution}
+                  maxLength={160}
+                  editable={editable}
+                  ariaLabel={isZh ? "编辑引文出处" : "Edit quote attribution"}
+                  onCommit={(next) =>
+                    updateBlock(block.id, (b) => (b.kind === "quote" ? { ...b, attribution: next } : b))
+                  }
+                />
+              </span>
+              {block.locator && (
+                <span
+                  style={{
+                    fontSize: pt(12),
+                    fontFamily: theme.fontMono,
+                    fontWeight: 700,
+                    color: hex8ToCss(theme.accentPrimary),
+                    backgroundColor: hex8ToCss(theme.bgAccentTint),
+                    padding: "2px 10px",
+                    borderRadius: 999,
+                  }}
+                >
+                  {block.locator}
+                </span>
+              )}
+            </div>
+            {block.implication && s.archetype !== "evidence-quote" && (
+              <div
+                style={{
+                  marginTop: 6,
+                  paddingTop: 14,
+                  borderTop: `1px solid ${hex8ToCss(theme.borderHairline)}`,
+                  fontSize: pt(typo.bodyPt),
+                  color: hex8ToCss(theme.textSecondary),
+                }}
+              >
+                {block.implication.text}
+                <EpistemicFootprint
+                  grounded={block.implication}
+                  theme={theme}
+                  isZh={isZh}
+                  showBadges={showEpistemicBadges}
+                  citationIndexMap={citationIndexMap}
+                  mode={mode}
+                  onJumpToTopic={onJumpToTopic}
+                />
+              </div>
+            )}
+          </div>
+        );
+      }
+
+      case "visual-media": {
+        const imgSrc = block.mediaKind === "image" ? getAssetImageSrc(doc, block.resourceId) : undefined;
+        return (
+          <div
+            key={block.id}
+            style={{
+              position: "absolute",
+              left: rect.x,
+              top: rect.y,
+              width: rect.w,
+              height: rect.h,
+              backgroundColor: hex8ToCss(theme.bgSurface),
+              border: `1.5px solid ${hex8ToCss(theme.borderHairline)}`,
+              borderRadius: theme.radiusCard,
+              padding: "20px 24px",
+              display: "flex",
+              flexDirection: "column",
+              alignItems: "center",
+              justifyContent: "center",
+              boxShadow: cardShadow,
+              overflow: "hidden",
+            }}
+          >
+            <div className="flex min-h-0 w-full flex-1 items-center justify-center">
+              {block.mediaKind === "image" && imgSrc ? (
+                <img src={imgSrc} alt={block.caption?.text ?? ""} className="max-h-full max-w-full rounded-lg object-contain" />
+              ) : block.mediaKind === "equation" && block.latex ? (
+                <div style={{ transform: "scale(1.8)" }}>
+                  <EquationView latex={block.latex} />
+                </div>
+              ) : block.mediaKind === "chart" && block.chartType && block.categories && block.series ? (
+                <PitchChart
+                  chartType={block.chartType}
+                  categories={block.categories}
+                  series={block.series}
+                  unit={block.unit}
+                  sampleNote={block.sampleNote}
+                  theme={theme}
+                />
+              ) : (
+                <div style={{ fontSize: pt(15), color: hex8ToCss(theme.textMuted) }}>
+                  {block.caption?.text || (isZh ? "媒体视图" : "Visual Media")}
+                </div>
+              )}
+            </div>
+            {block.caption && (
+              <div style={{ marginTop: 10, fontSize: pt(typo.captionPt), color: hex8ToCss(theme.textMuted) }}>
+                {block.caption.text}
+                {block.sampleNote && block.mediaKind !== "chart" ? ` · ${block.sampleNote}` : ""}
+              </div>
+            )}
+          </div>
+        );
+      }
+
+      case "quadrant": {
+        const defaultCellRects = (() => {
+          const yAxisGutter = 58;
+          const xAxisGutter = 44;
+          const gap = 16;
+          const plotX = rect.x + yAxisGutter;
+          const plotY = rect.y;
+          const plotW = Math.max(200, rect.w - yAxisGutter);
+          const plotH = Math.max(160, rect.h - xAxisGutter);
+          const cellW = (plotW - gap) / 2;
+          const cellH = (plotH - gap) / 2;
+          return [
+            { x: plotX + cellW + gap, y: plotY, w: cellW, h: cellH }, // q1 top-right
+            { x: plotX, y: plotY, w: cellW, h: cellH }, // q2 top-left
+            { x: plotX, y: plotY + cellH + gap, w: cellW, h: cellH }, // q3 bottom-left
+            { x: plotX + cellW + gap, y: plotY + cellH + gap, w: cellW, h: cellH }, // q4 bottom-right
+          ];
+        })();
+        const cells = itemRects && itemRects.length === 4 ? itemRects : defaultCellRects;
+        const quadrantOrder = ["q1", "q2", "q3", "q4"] as const;
+        const defaultQuadLabels: [string, string, string, string] = isZh
+          ? ["高优先 / 速赢", "战略重点", "观察评估", "常规优化"]
+          : ["Quick Wins", "Strategic Bets", "Monitor", "Fill-Ins"];
+        const quadLabels = block.quadrantLabels ?? defaultQuadLabels;
+        const rawQuadrant = rawBlockById.get(block.id);
+        const rawItems = rawQuadrant?.kind === "quadrant" ? rawQuadrant.items : undefined;
+        const yAxisX = rect.x;
+        const plotTop = cells[1].y;
+        const plotBottom = cells[2].y + cells[2].h;
+        const plotLeft = cells[1].x;
+        const plotRight = cells[0].x + cells[0].w;
+
+        return (
+          <React.Fragment key={block.id}>
+            {/* Y-axis vertical rail (high at top, low at bottom) */}
+            <div
+              style={{
+                position: "absolute",
+                left: yAxisX,
+                top: plotTop,
+                width: Math.max(44, plotLeft - yAxisX - 8),
+                height: plotBottom - plotTop,
+                display: "flex",
+                flexDirection: "column",
+                justifyContent: "space-between",
+                alignItems: "center",
+                fontSize: pt(typo.captionPt),
+                fontFamily: theme.fontMono,
+                fontWeight: 700,
+                color: hex8ToCss(theme.textMuted),
+              }}
+            >
+              <span style={{ writingMode: "vertical-rl", transform: "rotate(180deg)", textAlign: "center" }}>
+                ↑{" "}
+                <InlineEditable
+                  value={block.yAxis[1]}
+                  maxLength={64}
+                  editable={editable}
+                  ariaLabel={isZh ? "编辑纵轴高值标签" : "Edit Y-axis high label"}
+                  onCommit={(next) =>
+                    updateBlock(block.id, (b) =>
+                      b.kind === "quadrant" ? { ...b, yAxis: [b.yAxis[0], next] } : b,
+                    )
+                  }
+                />
+              </span>
+              <span style={{ writingMode: "vertical-rl", transform: "rotate(180deg)", textAlign: "center", opacity: 0.72 }}>
+                ↓{" "}
+                <InlineEditable
+                  value={block.yAxis[0]}
+                  maxLength={64}
+                  editable={editable}
+                  ariaLabel={isZh ? "编辑纵轴低值标签" : "Edit Y-axis low label"}
+                  onCommit={(next) =>
+                    updateBlock(block.id, (b) =>
+                      b.kind === "quadrant" ? { ...b, yAxis: [next, b.yAxis[1]] } : b,
+                    )
+                  }
+                />
+              </span>
+            </div>
+
+            {/* X-axis bottom rail (low at left, high at right) */}
+            <div
+              style={{
+                position: "absolute",
+                left: plotLeft,
+                top: plotBottom + 10,
+                width: plotRight - plotLeft,
+                height: Math.max(28, rect.y + rect.h - plotBottom - 10),
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                fontSize: pt(typo.captionPt),
+                fontFamily: theme.fontMono,
+                fontWeight: 700,
+                color: hex8ToCss(theme.textMuted),
+              }}
+            >
+              <span style={{ opacity: 0.72 }}>
+                ←{" "}
+                <InlineEditable
+                  value={block.xAxis[0]}
+                  maxLength={64}
+                  editable={editable}
+                  ariaLabel={isZh ? "编辑横轴低值标签" : "Edit X-axis low label"}
+                  onCommit={(next) =>
+                    updateBlock(block.id, (b) =>
+                      b.kind === "quadrant" ? { ...b, xAxis: [next, b.xAxis[1]] } : b,
+                    )
+                  }
+                />
+              </span>
+              <span>
+                <InlineEditable
+                  value={block.xAxis[1]}
+                  maxLength={64}
+                  editable={editable}
+                  ariaLabel={isZh ? "编辑横轴高值标签" : "Edit X-axis high label"}
+                  onCommit={(next) =>
+                    updateBlock(block.id, (b) =>
+                      b.kind === "quadrant" ? { ...b, xAxis: [b.xAxis[0], next] } : b,
+                    )
+                  }
+                />{" "}
+                →
+              </span>
+            </div>
+
+            {/* 4 Quadrant Cells: q1=top-right, q2=top-left, q3=bottom-left, q4=bottom-right */}
+            {quadrantOrder.map((pos, qIdx) => {
+              const r = cells[qIdx];
+              const qColor = hex8ToCss(theme.seriesColors[qIdx % theme.seriesColors.length]);
+              const qItems = block.items.filter((it) => it.quadrant === pos);
+              const isPrimaryQ = pos === "q1";
+              return (
+                <div
+                  key={`${block.id}-${pos}`}
+                  data-quadrant-cell={pos}
+                  style={{
+                    position: "absolute",
+                    left: r.x,
+                    top: r.y,
+                    width: r.w,
+                    height: r.h,
+                    backgroundColor: isPrimaryQ ? hex8ToCss(theme.bgAccentTint) : hex8ToCss(theme.bgSurface),
+                    border: `1.5px solid ${isPrimaryQ ? qColor : hex8ToCss(theme.borderHairline)}`,
+                    borderTop: `4px solid ${qColor}`,
+                    borderRadius: theme.radiusCard,
+                    padding: "14px 18px",
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: 8,
+                    overflow: "hidden",
+                    boxShadow: cardShadow,
+                  }}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span
+                      style={{
+                        fontSize: pt(typo.captionPt),
+                        fontFamily: theme.fontMono,
+                        fontWeight: 800,
+                        letterSpacing: "0.06em",
+                        textTransform: "uppercase",
+                        color: qColor,
+                      }}
+                    >
+                      {quadLabels[qIdx]}
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <span
+                        style={{
+                          fontSize: pt(11),
+                          fontFamily: theme.fontMono,
+                          color: hex8ToCss(theme.textMuted),
+                        }}
+                      >
+                        {pos.toUpperCase()}
+                      </span>
+                      {editable && block.items.length < 12 && (
+                        <button
+                          type="button"
+                          aria-label={isZh ? `新增 ${pos.toUpperCase()} 象限项` : `Add item to ${pos.toUpperCase()}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            updateBlock(block.id, (b) =>
+                              b.kind === "quadrant" && b.items.length < 12
+                                ? {
+                                    ...b,
+                                    items: [
+                                      ...b.items,
+                                      {
+                                        id: generateId("qi"),
+                                        label: isZh ? "新增定位项" : "New Item",
+                                        quadrant: pos,
+                                        rationale: {
+                                          text: isZh ? "点击补充判断依据" : "Click to edit rationale",
+                                          epistemic: "synthesis",
+                                          sourceRefs: [],
+                                        },
+                                      },
+                                    ],
+                                  }
+                                : b,
+                            );
+                          }}
+                          style={{ ...blockControlBtnStyle, padding: "0 6px", fontSize: 12 }}
+                        >
+                          +
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden">
+                    {qItems.map((item) => {
+                      const rawItem = rawItems?.find((it) => it.id === item.id);
+                      return (
+                        <div
+                          key={item.id}
+                          style={{
+                            borderRadius: Math.max(6, Math.round(theme.radiusCard * 0.65)),
+                            backgroundColor: hex8ToCss(theme.bgSurfaceAlt),
+                            border: `1px solid ${hex8ToCss(theme.borderHairline)}`,
+                            padding: "8px 12px",
+                          }}
+                        >
+                          <div className="flex items-center justify-between gap-1.5">
+                            <span
+                              style={{
+                                fontSize: pt(Math.max(15, typo.bodyPt)),
+                                fontWeight: 700,
+                                color: hex8ToCss(theme.textPrimary),
+                              }}
+                            >
+                              <InlineEditable
+                                value={item.label}
+                                rawValue={rawItem?.label}
+                                maxLength={120}
+                                editable={editable}
+                                ariaLabel={isZh ? "编辑象限项标题" : "Edit quadrant item label"}
+                                onCommit={(next) =>
+                                  updateBlock(block.id, (b) =>
+                                    b.kind === "quadrant"
+                                      ? {
+                                          ...b,
+                                          items: b.items.map((it) => (it.id === item.id ? { ...it, label: next } : it)),
+                                        }
+                                      : b,
+                                  )
+                                }
+                              />
+                            </span>
+                            <div className="flex shrink-0 items-center gap-1">
+                              {editable ? (
+                                <>
+                                  <select
+                                    aria-label={isZh ? "切换象限" : "Switch quadrant"}
+                                    value={item.quadrant}
+                                    onClick={(e) => e.stopPropagation()}
+                                    onChange={(e) => {
+                                      const nextPos = e.target.value as QuadrantPosition;
+                                      updateBlock(block.id, (b) =>
+                                        b.kind === "quadrant"
+                                          ? {
+                                              ...b,
+                                              items: b.items.map((it) =>
+                                                it.id === item.id ? { ...it, quadrant: nextPos } : it,
+                                              ),
+                                            }
+                                          : b,
+                                      );
+                                    }}
+                                    style={{
+                                      fontSize: 11,
+                                      fontFamily: theme.fontMono,
+                                      fontWeight: 700,
+                                      color: qColor,
+                                      backgroundColor: hex8ToCss(theme.bgSurface),
+                                      border: `1px solid ${hex8ToCss(theme.borderStrong)}`,
+                                      borderRadius: 6,
+                                      padding: "0 4px",
+                                    }}
+                                  >
+                                    {quadrantOrder.map((qp) => (
+                                      <option key={qp} value={qp}>
+                                        {qp.toUpperCase()}
+                                      </option>
+                                    ))}
+                                  </select>
+                                  {block.items.length > 2 && (
+                                    <button
+                                      type="button"
+                                      aria-label={isZh ? "删除象限项" : "Delete quadrant item"}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        updateBlock(block.id, (b) =>
+                                          b.kind === "quadrant" && b.items.length > 2
+                                            ? { ...b, items: b.items.filter((it) => it.id !== item.id) }
+                                            : b,
+                                        );
+                                      }}
+                                      style={{ ...blockControlBtnStyle, padding: "0 5px", fontSize: 11 }}
+                                    >
+                                      ×
+                                    </button>
+                                  )}
+                                </>
+                              ) : item.badge ? (
+                                <span
+                                  style={{
+                                    fontSize: pt(11),
+                                    fontFamily: theme.fontMono,
+                                    fontWeight: 700,
+                                    color: qColor,
+                                    backgroundColor: hex8ToCss(theme.bgAccentTint),
+                                    padding: "1px 8px",
+                                    borderRadius: 999,
+                                  }}
+                                >
+                                  {item.badge}
+                                </span>
+                              ) : null}
+                            </div>
+                          </div>
+                          {item.rationale.text && (
+                            <div
+                              style={{
+                                marginTop: 3,
+                                fontSize: pt(Math.max(13, typo.bodyPt - 2)),
+                                lineHeight: 1.35,
+                                color: hex8ToCss(theme.textSecondary),
+                              }}
+                            >
+                              <InlineEditable
+                                value={item.rationale.text}
+                                rawValue={rawItem?.rationale.text}
+                                maxLength={600}
+                                editable={editable}
+                                multiline
+                                ariaLabel={isZh ? "编辑象限项说明" : "Edit quadrant rationale"}
+                                onCommit={(next) =>
+                                  updateBlock(block.id, (b) =>
+                                    b.kind === "quadrant"
+                                      ? {
+                                          ...b,
+                                          items: b.items.map((it) =>
+                                            it.id === item.id
+                                              ? { ...it, rationale: { ...it.rationale, text: next } }
+                                              : it,
+                                          ),
+                                        }
+                                      : b,
+                                  )
+                                }
+                              />
+                              <EpistemicFootprint
+                                grounded={item.rationale}
+                                theme={theme}
+                                isZh={isZh}
+                                showBadges={showEpistemicBadges}
+                                citationIndexMap={citationIndexMap}
+                                mode={mode}
+                                onJumpToTopic={onJumpToTopic}
+                              />
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })}
+          </React.Fragment>
+        );
+      }
+    }
+  };
+
+  const isHero = s.archetype === "hero-cover";
+  const isDivider = s.archetype === "section-divider";
+
+  return (
+    <div
+      data-pitch-slide-id={s.slideId}
+      data-pitch-archetype={s.archetype}
+      style={{
+        position: "relative",
+        width: PITCH_STAGE_WIDTH_PX,
+        height: PITCH_STAGE_HEIGHT_PX,
+        backgroundColor: hex8ToCss(theme.bgCanvas),
+        color: hex8ToCss(theme.textPrimary),
+        fontFamily: theme.fontBody,
+        overflow: "hidden",
+        userSelect: mode === "studio" ? "text" : "none",
+      }}
+    >
+      {/* Top subtle accent rule */}
+      <div
+        style={{
+          position: "absolute",
+          top: 0,
+          left: 0,
+          right: 0,
+          height: isHero || isDivider ? 8 : 5,
+          background: `linear-gradient(90deg, ${hex8ToCss(theme.accentPrimary)}, ${hex8ToCss(theme.accentSecondary)})`,
+        }}
+      />
+
+      {/* Ambient decorative geometry for cover & section divider */}
+      {(isHero || isDivider) && (
+        <div
+          aria-hidden="true"
+          style={{
+            position: "absolute",
+            right: -120,
+            top: -120,
+            width: 560,
+            height: 560,
+            borderRadius: "50%",
+            background: `radial-gradient(circle, ${hex8ToCss(theme.bgAccentTint)} 0%, transparent 72%)`,
+            pointerEvents: "none",
+          }}
+        />
+      )}
+
+      {/* Header Region */}
+      <header
+        style={{
+          position: "absolute",
+          left: computed.headerRect.x,
+          top: computed.headerRect.y,
+          width: computed.headerRect.w,
+          height: computed.headerRect.h,
+          display: "flex",
+          flexDirection: "column",
+          justifyContent: isHero || isDivider ? "center" : "flex-start",
+          borderBottom:
+            !isHero && !isDivider && theme.headerRuleStyle === "hairline-bottom"
+              ? `1.5px solid ${hex8ToCss(theme.borderHairline)}`
+              : undefined,
+          borderLeft:
+            !isHero && !isDivider && theme.headerRuleStyle === "left-bar"
+              ? `6px solid ${hex8ToCss(theme.accentPrimary)}`
+              : undefined,
+          paddingLeft: !isHero && !isDivider && theme.headerRuleStyle === "left-bar" ? 20 : 0,
+          paddingBottom: !isHero && !isDivider && theme.headerRuleStyle === "hairline-bottom" ? 10 : 0,
+        }}
+      >
+        {s.eyebrow && (
+          <div style={{ marginBottom: isHero || isDivider ? 16 : 8 }}>
+            <span
+              style={{
+                display: "inline-block",
+                fontSize: pt(isDivider ? 18 : typo.captionPt),
+                fontFamily: theme.fontMono,
+                fontWeight: 700,
+                letterSpacing: "0.1em",
+                textTransform: "uppercase",
+                color: hex8ToCss(theme.accentPrimary),
+                backgroundColor:
+                  theme.headerRuleStyle === "eyebrow-pill" || isHero || isDivider
+                    ? hex8ToCss(theme.bgAccentTint)
+                    : "transparent",
+                padding: theme.headerRuleStyle === "eyebrow-pill" || isHero || isDivider ? "4px 14px" : 0,
+                borderRadius: 999,
+              }}
+            >
+              {s.eyebrow}
+            </span>
+          </div>
+        )}
+
+        <h1
+          style={{
+            margin: 0,
+            fontFamily: theme.fontDisplay,
+            fontSize: pt(typo.headlinePt),
+            fontWeight: 800,
+            lineHeight: 1.18,
+            letterSpacing: "-0.02em",
+            color: hex8ToCss(theme.textPrimary),
+          }}
+        >
+          <InlineEditable
+            value={s.headline}
+            rawValue={slide.headline}
+            maxLength={200}
+            editable={editable}
+            ariaLabel={isZh ? "编辑幻灯片主标题" : "Edit slide headline"}
+            onCommit={(next) => onPatchSlide?.({ headline: next, userEdited: true })}
+          />
+        </h1>
+
+        {s.subheadline && (
+          <p
+            style={{
+              margin: "12px 0 0 0",
+              fontSize: pt(typo.subheadlinePt),
+              lineHeight: 1.42,
+              color: hex8ToCss(theme.textSecondary),
+              maxWidth: isHero || isDivider ? 1120 : undefined,
+            }}
+          >
+            <InlineEditable
+              value={s.subheadline}
+              rawValue={slide.subheadline}
+              maxLength={280}
+              editable={editable}
+              ariaLabel={isZh ? "编辑副标题" : "Edit slide subtitle"}
+              onCommit={(next) => onPatchSlide?.({ subheadline: next, userEdited: true })}
+            />
+          </p>
+        )}
+      </header>
+
+      {/* Content Blocks */}
+      {s.blocks.map((block) => {
+        const info = computed.blockRects.find((br) => br.blockId === block.id);
+        if (!info) return null;
+        return renderBlock(block, info);
+      })}
+
+      {/* Footer Takeaway & Slide Number */}
+      <footer
+        style={{
+          position: "absolute",
+          left: computed.footerRect.x,
+          top: computed.footerRect.y,
+          width: computed.footerRect.w,
+          height: computed.footerRect.h,
+          borderTop: `1px solid ${hex8ToCss(theme.borderHairline)}`,
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: 16,
+          fontSize: pt(typo.captionPt),
+          color: hex8ToCss(theme.textMuted),
+        }}
+      >
+        <div className="min-w-0 flex-1 truncate">
+          {s.footerTakeaway ? (
+            <span style={{ color: hex8ToCss(theme.textSecondary), fontWeight: 600 }}>
+              <InlineEditable
+                value={s.footerTakeaway.text}
+                rawValue={slide.footerTakeaway?.text}
+                maxLength={600}
+                editable={editable}
+                ariaLabel={isZh ? "编辑页脚结论" : "Edit footer takeaway"}
+                onCommit={(next) =>
+                  onPatchSlide?.({
+                    footerTakeaway: { ...(slide.footerTakeaway ?? s.footerTakeaway!), text: next },
+                    userEdited: true,
+                  })
+                }
+              />
+              <EpistemicFootprint
+                grounded={s.footerTakeaway}
+                theme={theme}
+                isZh={isZh}
+                showBadges={showEpistemicBadges}
+                citationIndexMap={citationIndexMap}
+                mode={mode}
+                onJumpToTopic={onJumpToTopic}
+              />
+            </span>
+          ) : (
+            <span>{doc.sheets.find((sh) => sh.id === (sheetId ?? doc.activeSheetId))?.title ?? ""}</span>
+          )}
+        </div>
+        <div style={{ fontFamily: theme.fontMono, fontWeight: 700, flexShrink: 0 }}>
+          {String(slideIndex + 1).padStart(2, "0")} / {String(totalSlides).padStart(2, "0")}
+        </div>
+      </footer>
+    </div>
+  );
+};
+
+/**
+ * Convenience helper to compute a PresentationThemeSpec from deck config + appearance.
+ */
+export function resolveDeckTheme(
+  themeId?: PitchSlideV2 extends never ? never : import("@loomind/core").PresentationThemeId,
+  appearance?: "light" | "dark",
+  brandAccent?: string,
+): PresentationThemeSpec {
+  return getPresentationTheme(themeId, appearance, brandAccent);
+}

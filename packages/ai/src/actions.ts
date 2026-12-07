@@ -48,6 +48,7 @@ import {
   type PivotSuggestion,
   type UserIntentHints,
 } from "./intent.js";
+import { isPitchAiIntent } from "./pitch/protocol.js";
 import { buildAiProposals, type AiProposalItem } from "./proposals.js";
 import { evaluateAndRepairGeneratedMap, type AiQualityReport } from "./quality.js";
 import { AI_CONTENT_POLICY, summarizePromptTopic } from "@loomind/core/ai-content-policy";
@@ -573,6 +574,40 @@ export function applyAiCommandsDetailed(
         break;
       }
 
+      case "setProperties": {
+        const loc = findTopicLocation(sheet, op.targetTopicId);
+        if (!loc) break;
+        const targetTitle = richTextToPlainText(loc.topic.title) || (isEn ? "topic" : "目标节点");
+        const merged = [...(loc.topic.properties ?? [])];
+        for (const prop of op.properties) {
+          const existingIdx = merged.findIndex((p) => p.key.toLowerCase() === prop.key.toLowerCase());
+          if (existingIdx >= 0) merged[existingIdx] = prop;
+          else if (merged.length < AI_LIMITS.MAX_PROPERTIES) merged.push(prop);
+        }
+        adapter.applyCommand(
+          {
+            type: "topic/setProperties",
+            sheetId,
+            topicId: op.targetTopicId,
+            properties: merged.slice(0, AI_LIMITS.MAX_PROPERTIES),
+          },
+          { coalesceKey },
+        );
+        applied += 1;
+        updatedNodes += 1;
+        stepIdx += 1;
+        steps.push({
+          id: `cmd-${stepIdx}`,
+          phase: "execute",
+          title: isEn ? `Updated properties on "${targetTitle}"` : `为「${targetTitle}」更新结构化属性`,
+          detail: op.properties.slice(0, 3).map((p) => `${p.key}: ${p.value}`).join(" · "),
+          status: "done",
+          topicId: op.targetTopicId,
+        });
+        highlights.push({ topicId: op.targetTopicId, title: targetTitle });
+        break;
+      }
+
       case "setStyle": {
         const changes: string[] = [];
         if (isValidStructure(op.structure)) {
@@ -678,6 +713,14 @@ export async function executeRemoteAiStream(opts: {
   const locale = opts.locale ?? getLocale();
   if (!transport) throw missingProvider(tier, locale);
   const isEn = locale === "en";
+  if (isPitchAiIntent(intent)) {
+    throw new AiClientError(
+      "INVALID_REQUEST",
+      isEn
+        ? `Pitch intent "${intent}" must use generatePitchOutline / synthesizePitchDeck / runPitchSlideOp instead of executeRemoteAiStream.`
+        : `演示文稿意图「${intent}」请使用专用的 Pitch 动作（generatePitchOutline / synthesizePitchDeck / runPitchSlideOp）。`,
+    );
+  }
   const startedAt = Date.now();
   const doc = adapter.getDocument();
   const sheet = doc.sheets.find((s) => s.id === sheetId);

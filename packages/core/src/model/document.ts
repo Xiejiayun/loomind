@@ -1,3 +1,5 @@
+import type { PitchDeckV2 } from "../pitch/schema.js";
+
 export type MindmapStructure =
   | "mindmap"
   | "logic"
@@ -245,6 +247,7 @@ export interface MindmapSheet {
   theme?: Partial<MindmapThemeConfig>;
   intent?: SheetIntentProfile;
   pitchPlan?: PitchStoryline;
+  pitchDeck?: PitchDeckV2;
   rootTopic: MindmapTopic;
   floatingTopics: MindmapTopic[];
   boundaries: MindmapBoundary[];

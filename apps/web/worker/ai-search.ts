@@ -7,7 +7,14 @@ const TAVILY_FOLLOWUP_RESULTS = 5;
 const MAX_DESCRIPTION_CHARS = 1_000;
 const MONTHLY_SEARCH_LIMIT = 1_000;
 const SEARCH_TIMEOUT_MS = 12_000;
-const IN_MAP_SHORTCUT_INTENTS = new Set<WorkerAiRequest["intent"]>(["restyle", "cluster", "summarize"]);
+const IN_MAP_SHORTCUT_INTENTS = new Set<WorkerAiRequest["intent"]>([
+  "restyle",
+  "cluster",
+  "summarize",
+  "pitch_outline",
+  "pitch_synthesize",
+  "pitch_slide_op",
+]);
 
 const LOW_SIGNAL_DOMAINS = [
   "blog.csdn.net",
@@ -277,6 +284,10 @@ export function buildSearchPlan(req: WorkerAiRequest): SearchPlan {
 }
 
 function isPureInMapRequest(req: WorkerAiRequest): boolean {
+  // Pitch pipeline operates strictly on the mindmap digest + user context (never mandatory Tavily pre-search).
+  if (req.intent === "pitch_outline" || req.intent === "pitch_synthesize" || req.intent === "pitch_slide_op") {
+    return true;
+  }
   // Pure structural/visual shortcuts without an explicit written question operate only on the existing map.
   if (IN_MAP_SHORTCUT_INTENTS.has(req.intent) && !req.prompt) {
     return true;
@@ -693,6 +704,151 @@ export async function searchBeforeGenerationDetailed(
             ? "Web search unavailable; generating from model knowledge & your input"
             : "联网检索暂不可用，已基于模型知识与输入内容继续生成");
     emit("step", { ...step, status: "done", title, count: 0 });
+    return { sources: [], usedWebSearch: false, degraded: true, degradeReason };
+  } finally {
+    deadline.removeEventListener("abort", onAbort!);
+  }
+}
+
+export interface PitchGapSearchOptions {
+  subject: string;
+  query: string;
+  maxSearches?: 1 | 2;
+  locale?: "zh" | "en";
+}
+
+/**
+ * Bounded opt-in Tavily search for `pitch_research_gap`.
+ * Enforces a hard cap of `<= 2` Tavily calls per request and respects global monthly quota.
+ * Never throws on missing API key, quota exhaustion, or timeout — degrades gracefully instead.
+ */
+export async function searchPitchGapDetailed(
+  env: Env,
+  options: PitchGapSearchOptions,
+  emit: StreamEmit,
+  signal: AbortSignal,
+): Promise<SearchBeforeGenerationResult> {
+  const isEn = options.locale === "en";
+  signal.throwIfAborted();
+  const cleanQuery = cleanSearchQuery(options.query);
+  if (!cleanQuery) {
+    return { sources: [], usedWebSearch: false, degraded: true, degradeReason: "empty_query" };
+  }
+
+  const step = { id: "pitch-gap-search", phase: "search" };
+  if (!env.TAVILY_API_KEY?.trim() || !env.DB) {
+    const title = isEn
+      ? "Web search is not configured; returning honest gap guidance without web lookup"
+      : "联网检索未配置，已返回无联网情况下的缺口核验建议";
+    emit("step", { ...step, status: "done", title, count: 0 });
+    return { sources: [], usedWebSearch: false, degraded: true, degradeReason: "unconfigured" };
+  }
+
+  const maxSearches = options.maxSearches === 2 ? 2 : 1;
+  const plan: SearchPlan = {
+    query: cleanQuery,
+    promptDomains: extractPromptDomains(options.query),
+    entityTokens: extractEntityTokens(cleanQuery),
+    officialIntent: OFFICIAL_INTENT_RE.test(options.query),
+  };
+
+  emit("step", {
+    ...step,
+    status: "running",
+    title: isEn ? "Researching evidence gap across web sources…" : "正在检索外部资料以核验缺口…",
+    detail: cleanQuery,
+  });
+
+  const deadline = AbortSignal.any([signal, AbortSignal.timeout(SEARCH_TIMEOUT_MS)]);
+  let onAbort: () => void;
+  const interrupted = new Promise<never>((_, reject) => {
+    onAbort = () => reject(deadline.reason);
+    deadline.addEventListener("abort", onAbort, { once: true });
+  });
+
+  try {
+    const excludeDomains = buildExcludeDomains(plan);
+    const firstPayload: Record<string, unknown> = {
+      query: plan.query,
+      search_depth: "basic",
+      auto_parameters: false,
+      max_results: TAVILY_RECALL_RESULTS,
+      include_answer: false,
+      include_raw_content: false,
+      ...(plan.promptDomains.length > 0
+        ? { include_domains: plan.promptDomains }
+        : excludeDomains.length > 0
+          ? { exclude_domains: excludeDomains }
+          : {}),
+    };
+
+    const runBounded = async (): Promise<SearchSource[]> => {
+      const firstRaw = await executeTavilyQuery(env, firstPayload, deadline);
+      const context: SearchSourceContext = {
+        entityTokens: plan.entityTokens,
+        promptDomains: plan.promptDomains,
+        singleDomainTarget: plan.promptDomains.length === 1,
+      };
+      const firstRanked = normalizeSearchSources(firstRaw, { ...context, maxSources: TAVILY_RECALL_RESULTS });
+      if (maxSearches < 2 || firstRanked.filter(isDeepOfficialOrDocs).length >= 2) {
+        return firstRanked.slice(0, MAX_SOURCES);
+      }
+      const officialDomain = findOfficialDomainCandidate(firstRanked, plan.entityTokens);
+      try {
+        deadline.throwIfAborted();
+        const secondPayload: Record<string, unknown> = officialDomain
+          ? {
+              query: plan.query,
+              search_depth: "basic",
+              auto_parameters: false,
+              max_results: TAVILY_FOLLOWUP_RESULTS,
+              include_answer: false,
+              include_raw_content: false,
+              include_domains: [officialDomain],
+            }
+          : {
+              query: `${plan.query} ${CJK_RE.test(plan.query) && !/[A-Za-z]/.test(plan.query) ? "权威 数据 报告" : "benchmark report statistics"}`.slice(0, 256),
+              search_depth: "basic",
+              auto_parameters: false,
+              max_results: TAVILY_FOLLOWUP_RESULTS,
+              include_answer: false,
+              include_raw_content: false,
+              ...(excludeDomains.length > 0 ? { exclude_domains: excludeDomains } : {}),
+            };
+        const secondRaw = await executeTavilyQuery(env, secondPayload, deadline);
+        return normalizeSearchSources([...secondRaw, ...firstRaw], { ...context, maxSources: MAX_SOURCES });
+      } catch {
+        if (signal.aborted) throw signal.reason;
+        return firstRanked.slice(0, MAX_SOURCES);
+      }
+    };
+
+    const sources = await Promise.race([runBounded(), interrupted]);
+    deadline.throwIfAborted();
+    emit("step", {
+      ...step,
+      status: "done",
+      title: sources.length > 0
+        ? (isEn ? `Found ${sources.length} web source(s) for evidence gap` : `找到 ${sources.length} 个相关网页来源`)
+        : (isEn ? "No matching web sources found for this gap" : "未检索到匹配的外部网页来源"),
+      count: sources.length,
+      sources: sources.map(({ title, url, domain, sourceType }) => ({ title, url, domain, sourceType })),
+    });
+    return { sources, usedWebSearch: true, degraded: false };
+  } catch (error) {
+    signal.throwIfAborted();
+    const degradeReason =
+      error instanceof SearchQuotaReached
+        ? "quota_reached"
+        : deadline.aborted
+          ? "timeout"
+          : "upstream_error";
+    emit("step", {
+      ...step,
+      status: "done",
+      title: isEn ? "Web search unavailable; returning gap guidance" : "联网检索暂不可用，已降级返回核验建议",
+      count: 0,
+    });
     return { sources: [], usedWebSearch: false, degraded: true, degradeReason };
   } finally {
     deadline.removeEventListener("abort", onAbort!);

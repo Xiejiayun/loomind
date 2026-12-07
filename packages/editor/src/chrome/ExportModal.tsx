@@ -105,7 +105,15 @@ export const ExportModal: React.FC<{ layout: MindmapLayoutResult; isDark?: boole
           label={t.exportModal.pptxLabel}
           desc={t.exportModal.pptxDesc}
           onPreview={() => setPreviewFormat("pptx")}
-          onClick={() => void runExport(() => exportPitchToPptx(doc, `${baseName}.pptx`))}
+          onClick={() =>
+            void runExport(async () => {
+              await exportPitchToPptx(doc, `${baseName}.pptx`, {
+                sheetId: sheet.id,
+                locale,
+                appearance: isDark ? "dark" : "light",
+              });
+            })
+          }
         />
         <ExportBtn
           badge="MD"
