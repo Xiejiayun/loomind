@@ -1,5 +1,7 @@
 import { extractCrossMapLinks, extractTopicSearchEntries, type MindmapDocument } from "@mindmap/core/model";
 import { MAP_ID, OWNER_HEADER } from "../src/drafts/shared.js";
+import { sha256HexString } from "./content-storage.js";
+import type { DbClient } from "./db-session.js";
 import { HttpError, json } from "./http.js";
 import { database, mapAccessSql } from "./permissions.js";
 
@@ -24,35 +26,119 @@ export interface BacklinkRecord {
 }
 
 /**
- * Rebuilds the per-map topic search index (regular table + FTS5) and cross-map link table.
- * Best-effort so search indexing failures never block a cloud document save.
+ * Incrementally synchronizes the per-map topic search index (`mindmap_topic_index`,
+ * backed by External Content Trigram FTS5 triggers) and cross-map link table.
+ *
+ * Performance properties:
+ * - Short-circuits with 0 writes when `mindmaps.text_index_hash` is unchanged (e.g. theme/layout edits).
+ * - Diffs against existing per-map rows so editing 1 topic updates only 1 row instead of rewriting 1,000 rows.
+ * - Never executes `DELETE FROM mindmap_topic_fts WHERE mindmap_id = ?` (which previously full-scanned the global FTS5 table).
  */
-export async function syncKnowledgeIndex(db: D1Database, mapId: string, doc: MindmapDocument): Promise<void> {
+export async function syncKnowledgeIndex(
+  db: DbClient,
+  mapId: string,
+  doc: MindmapDocument,
+  options: { force?: boolean } = {},
+): Promise<{ skipped: boolean; inserted: number; updated: number; deleted: number }> {
   const entries = extractTopicSearchEntries(doc, 500);
   const links = extractCrossMapLinks(doc).slice(0, 200);
+  const indexHash = await sha256HexString(JSON.stringify({ entries, links }));
 
-  const stmts: D1PreparedStatement[] = [
-    db.prepare("DELETE FROM mindmap_topic_index WHERE mindmap_id = ?").bind(mapId),
-    db.prepare("DELETE FROM mindmap_topic_fts WHERE mindmap_id = ?").bind(mapId),
-    db.prepare("DELETE FROM mindmap_cross_links WHERE source_map_id = ?").bind(mapId),
-  ];
-
-  // Multi-row inserts stay well under SQLite's 999 parameter limit (16 rows * 5 params = 80 params/stmt)
-  const ENTRY_CHUNK = 16;
-  for (let i = 0; i < entries.length; i += ENTRY_CHUNK) {
-    const slice = entries.slice(i, i + ENTRY_CHUNK);
-    const placeholders = slice.map(() => "(?, ?, ?, ?, ?)").join(", ");
-    const params: string[] = [];
-    for (const entry of slice) {
-      params.push(mapId, entry.sheetId, entry.topicId, entry.title, entry.body);
+  if (!options.force) {
+    const current = await db.prepare("SELECT text_index_hash AS hash FROM mindmaps WHERE id = ?")
+      .bind(mapId).first<{ hash: string | null }>();
+    if (current?.hash === indexHash) {
+      return { skipped: true, inserted: 0, updated: 0, deleted: 0 };
     }
+  }
+
+  const existingRes = await db.prepare(`
+    SELECT id, sheet_id AS sheetId, topic_id AS topicId, title, body, content_hash AS contentHash
+    FROM mindmap_topic_index
+    WHERE mindmap_id = ?
+  `).bind(mapId).all<{
+    id: number;
+    sheetId: string;
+    topicId: string;
+    title: string;
+    body: string;
+    contentHash: string | null;
+  }>();
+
+  const existingByKey = new Map<string, (typeof existingRes.results)[number]>();
+  for (const row of existingRes.results) {
+    existingByKey.set(`${row.sheetId}\0${row.topicId}`, row);
+  }
+
+  const seenKeys = new Set<string>();
+  const toInsert: Array<{ sheetId: string; topicId: string; title: string; body: string; hash: string }> = [];
+  const toUpdate: Array<{ id: number; title: string; body: string; hash: string }> = [];
+
+  for (const entry of entries) {
+    const key = `${entry.sheetId}\0${entry.topicId}`;
+    seenKeys.add(key);
+    const rowHash = await sha256HexString(`${entry.title}\0${entry.body}`);
+    const prev = existingByKey.get(key);
+    if (!prev) {
+      toInsert.push({ sheetId: entry.sheetId, topicId: entry.topicId, title: entry.title, body: entry.body, hash: rowHash });
+    } else if (prev.contentHash !== rowHash || prev.title !== entry.title || prev.body !== entry.body) {
+      toUpdate.push({ id: prev.id, title: entry.title, body: entry.body, hash: rowHash });
+    }
+  }
+
+  const toDeleteIds: number[] = [];
+  for (const [key, row] of existingByKey) {
+    if (!seenKeys.has(key)) toDeleteIds.push(row.id);
+  }
+
+  const stmts: D1PreparedStatement[] = [];
+
+  // Delete removed topics in batches by primary key `id` (triggers clean exact FTS5 rowids in O(ΔK)).
+  const ID_CHUNK = 80;
+  for (let i = 0; i < toDeleteIds.length; i += ID_CHUNK) {
+    const slice = toDeleteIds.slice(i, i + ID_CHUNK);
+    const placeholders = slice.map(() => "?").join(", ");
     stmts.push(
-      db.prepare(`INSERT INTO mindmap_topic_index (mindmap_id, sheet_id, topic_id, title, body) VALUES ${placeholders}`).bind(...params),
-      db.prepare(`INSERT INTO mindmap_topic_fts (mindmap_id, sheet_id, topic_id, title, body) VALUES ${placeholders}`).bind(...params),
+      db.prepare(`DELETE FROM mindmap_topic_index WHERE mindmap_id = ? AND id IN (${placeholders})`)
+        .bind(mapId, ...slice),
     );
   }
 
-  const LINK_CHUNK = 12;
+  for (const row of toUpdate) {
+    stmts.push(
+      db.prepare(`
+        UPDATE mindmap_topic_index
+        SET title = ?, body = ?, content_hash = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+        WHERE id = ?
+      `).bind(row.title, row.body, row.hash, row.id),
+    );
+  }
+
+  // Insert new topics in 25-row multi-row inserts (25 * 6 = 150 params/stmt, keeping total statements well under 50).
+  const ENTRY_CHUNK = 25;
+  for (let i = 0; i < toInsert.length; i += ENTRY_CHUNK) {
+    const slice = toInsert.slice(i, i + ENTRY_CHUNK);
+    const placeholders = slice.map(() => "(?, ?, ?, ?, ?, ?)").join(", ");
+    const params: string[] = [];
+    for (const entry of slice) {
+      params.push(mapId, entry.sheetId, entry.topicId, entry.title, entry.body, entry.hash);
+    }
+    stmts.push(
+      db.prepare(`
+        INSERT INTO mindmap_topic_index (mindmap_id, sheet_id, topic_id, title, body, content_hash)
+        VALUES ${placeholders}
+        ON CONFLICT(mindmap_id, sheet_id, topic_id) DO UPDATE SET
+          title = excluded.title,
+          body = excluded.body,
+          content_hash = excluded.content_hash,
+          updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+      `).bind(...params),
+    );
+  }
+
+  // Replace cross-map links (bounded to 200 per map).
+  stmts.push(db.prepare("DELETE FROM mindmap_cross_links WHERE source_map_id = ?").bind(mapId));
+  const LINK_CHUNK = 14;
   for (let i = 0; i < links.length; i += LINK_CHUNK) {
     const slice = links.slice(i, i + LINK_CHUNK);
     const placeholders = slice.map(() => "(?, ?, ?, ?, ?, ?, ?)").join(", ");
@@ -69,30 +155,66 @@ export async function syncKnowledgeIndex(db: D1Database, mapId: string, doc: Min
     );
   }
 
-  await db.batch(stmts);
+  stmts.push(db.prepare("UPDATE mindmaps SET text_index_hash = ? WHERE id = ?").bind(indexHash, mapId));
+
+  // Execute in chunks of <= 40 statements to remain safely below D1 Free's 50-statement per-invocation budget.
+  const BATCH_LIMIT = 40;
+  for (let i = 0; i < stmts.length; i += BATCH_LIMIT) {
+    await db.batch(stmts.slice(i, i + BATCH_LIMIT));
+  }
+
+  return { skipped: false, inserted: toInsert.length, updated: toUpdate.length, deleted: toDeleteIds.length };
 }
 
-export async function clearKnowledgeIndex(db: D1Database, mapId: string): Promise<void> {
+/**
+ * Deletes index rows for a mindmap using its indexed `mindmap_id` prefix.
+ * External Content FTS5 triggers automatically purge only the deleted rowids (O(K_map), never O(N_global)).
+ */
+export async function clearKnowledgeIndex(db: DbClient, mapId: string): Promise<void> {
   await db.batch([
     db.prepare("DELETE FROM mindmap_topic_index WHERE mindmap_id = ?").bind(mapId),
-    db.prepare("DELETE FROM mindmap_topic_fts WHERE mindmap_id = ?").bind(mapId),
-    db.prepare("DELETE FROM mindmap_cross_links WHERE source_map_id = ?").bind(mapId),
+    db.prepare("DELETE FROM mindmap_cross_links WHERE source_map_id = ? OR target_map_id = ?").bind(mapId, mapId),
   ]).catch(() => {});
 }
 
-function buildFtsQuery(raw: string): string | null {
+function buildTrigramFtsQuery(raw: string): { ftsQuery: string | null; hasShortToken: boolean } {
   const tokens = raw
     .trim()
     .split(/\s+/)
-    .map((token) => token.replace(/["'()*^:]/g, "").trim())
-    .filter((token) => token.length >= 2)
+    .map((token) => token.replace(/"/g, "").trim())
+    .filter((token) => token.length > 0)
     .slice(0, 6);
-  if (tokens.length === 0) return null;
-  return tokens.map((token) => `"${token}"*`).join(" AND ");
+  const longTokens = tokens.filter((token) => [...token].length >= 3);
+  const hasShortToken = tokens.some((token) => [...token].length < 3);
+  if (longTokens.length === 0) return { ftsQuery: null, hasShortToken: tokens.length > 0 };
+  return {
+    ftsQuery: longTokens.map((token) => `"${token}"`).join(" AND "),
+    hasShortToken,
+  };
+}
+
+async function listAccessibleMapIds(db: DbClient, subject: string): Promise<string[]> {
+  const { results } = await db.prepare(`
+    SELECT id FROM mindmaps WHERE owner = ?1 AND deleted_at IS NULL
+    UNION
+    SELECT m.id FROM mindmaps m
+    JOIN workspaces w ON w.id = m.workspace_id
+    WHERE w.owner = ?1 AND m.deleted_at IS NULL
+    UNION
+    SELECT m.id FROM workspace_members wm
+    JOIN mindmaps m ON m.workspace_id = wm.workspace_id
+    WHERE wm.subject = ?1 AND m.deleted_at IS NULL
+    UNION
+    SELECT mm.mindmap_id AS id FROM mindmap_members mm
+    JOIN mindmaps m ON m.id = mm.mindmap_id
+    WHERE mm.subject = ?1 AND m.deleted_at IS NULL
+    LIMIT 500
+  `).bind(subject).all<{ id: string }>();
+  return results.map((r) => r.id);
 }
 
 export async function queryKnowledgeForSubject(
-  db: D1Database,
+  db: DbClient,
   subject: string,
   rawQuery: string,
   limit = 20,
@@ -101,17 +223,19 @@ export async function queryKnowledgeForSubject(
   if (!q) return [];
   const safeLimit = Math.max(1, Math.min(50, Math.floor(limit)));
   const likePattern = `%${q.replace(/[%_\\]/g, "\\$&")}%`;
-  const ftsQuery = buildFtsQuery(q);
+  const { ftsQuery, hasShortToken } = buildTrigramFtsQuery(q);
 
   const hitsByKey = new Map<string, KnowledgeSearchHit>();
 
   if (ftsQuery) {
     try {
+      // Trigram FTS5 supports both English and CJK >= 3-character substring matches via inverted index.
       const ftsRes = await db.prepare(`
-        SELECT f.mindmap_id AS mapId, m.title AS mapTitle, f.sheet_id AS sheetId, f.topic_id AS topicId,
-          f.title AS title, substr(f.body, 1, 220) AS snippet, m.updated_at AS updatedAt
+        SELECT idx.mindmap_id AS mapId, m.title AS mapTitle, idx.sheet_id AS sheetId, idx.topic_id AS topicId,
+          idx.title AS title, substr(idx.body, 1, 220) AS snippet, m.updated_at AS updatedAt
         FROM mindmap_topic_fts f
-        JOIN mindmaps m ON m.id = f.mindmap_id
+        JOIN mindmap_topic_index idx ON idx.id = f.rowid
+        JOIN mindmaps m ON m.id = idx.mindmap_id
         WHERE mindmap_topic_fts MATCH ? AND ${mapAccessSql()}
         ORDER BY m.updated_at DESC
         LIMIT ?
@@ -120,24 +244,36 @@ export async function queryKnowledgeForSubject(
         hitsByKey.set(`${row.mapId}:${row.sheetId}:${row.topicId}`, row);
       }
     } catch {
-      // Fall through cleanly to LIKE substring search (handles CJK & punctuation queries)
+      // Fall through cleanly to user-scoped LIKE below if FTS5 syntax fails.
     }
   }
 
-  if (hitsByKey.size < safeLimit) {
-    const remaining = safeLimit - hitsByKey.size;
-    const likeRes = await db.prepare(`
-      SELECT idx.mindmap_id AS mapId, m.title AS mapTitle, idx.sheet_id AS sheetId, idx.topic_id AS topicId,
-        idx.title AS title, substr(idx.body, 1, 220) AS snippet, m.updated_at AS updatedAt
-      FROM mindmap_topic_index idx
-      JOIN mindmaps m ON m.id = idx.mindmap_id
-      WHERE (idx.title LIKE ? ESCAPE '\\' OR idx.body LIKE ? ESCAPE '\\') AND ${mapAccessSql()}
-      ORDER BY m.updated_at DESC
-      LIMIT ?
-    `).bind(likePattern, likePattern, subject, subject, subject, subject, remaining).all<KnowledgeSearchHit>();
-    for (const row of likeRes.results) {
-      const key = `${row.mapId}:${row.sheetId}:${row.topicId}`;
-      if (!hitsByKey.has(key)) hitsByKey.set(key, row);
+  // Only run LIKE fallback when the query has a <3-character token (below trigram length) or FTS5 threw.
+  // Crucially, scope the LIKE scan strictly to the caller's own accessible mindmap_ids so it NEVER scans other users' rows.
+  if ((!ftsQuery || hasShortToken) && hitsByKey.size < safeLimit) {
+    const accessibleIds = await listAccessibleMapIds(db, subject);
+    if (accessibleIds.length > 0) {
+      const ID_BATCH = 80;
+      for (let i = 0; i < accessibleIds.length && hitsByKey.size < safeLimit; i += ID_BATCH) {
+        const slice = accessibleIds.slice(i, i + ID_BATCH);
+        const remaining = safeLimit - hitsByKey.size;
+        const placeholders = slice.map(() => "?").join(", ");
+        const likeRes = await db.prepare(`
+          SELECT idx.mindmap_id AS mapId, m.title AS mapTitle, idx.sheet_id AS sheetId, idx.topic_id AS topicId,
+            idx.title AS title, substr(idx.body, 1, 220) AS snippet, m.updated_at AS updatedAt
+          FROM mindmap_topic_index idx
+          JOIN mindmaps m ON m.id = idx.mindmap_id
+          WHERE idx.mindmap_id IN (${placeholders})
+            AND m.deleted_at IS NULL
+            AND (idx.title LIKE ? ESCAPE '\\' OR idx.body LIKE ? ESCAPE '\\')
+          ORDER BY m.updated_at DESC
+          LIMIT ?
+        `).bind(...slice, likePattern, likePattern, remaining).all<KnowledgeSearchHit>();
+        for (const row of likeRes.results) {
+          const key = `${row.mapId}:${row.sheetId}:${row.topicId}`;
+          if (!hitsByKey.has(key)) hitsByKey.set(key, row);
+        }
+      }
     }
   }
 

@@ -59,4 +59,24 @@ PR 本身不发布。引入实时协作快照时，必须在部署新 Worker 前
 
 团队模板迁移 `0014_workspace_templates.sql` 只新增模板快照及图片分块表，不改写已有导图。发布后，使用测试工作空间验证一名编辑者保存模板、另一名成员创建并修改独立副本。回退到支持分块但不支持模板的 Worker 会暂时隐藏模板；不要删除模板表。已有副本是普通工作空间导图。
 
+存储与性能重构迁移 `0027_storage_perf_and_reliability.sql` 新增内容寻址压缩存储表 `content_blobs` / `content_blob_refs`、外置内容 Trigram FTS5 触发器索引、覆盖/部分索引、关系化评论 `@提及` 表 `mindmap_review_mentions` 与幂等键表 `idempotency_keys`，并保留对既有内联 JSON 与分块导图的完全只读兼容。Worker 同时配置了每日 `03:00 UTC` Cron Trigger（自动清理超 30 天回收站、过期邀请、撤销密钥、超 90 天历史配额、孤儿块，并补齐漏索引导图）。
+
+### 可选边缘加速绑定（零代码改动即可即时生效）
+
+Worker 已通过可选环境绑定预留以下生产加速通道，未绑定时自动以 D1 压缩存储安全运行；按以下步骤启用（注意：`wrangler deploy` 以 `apps/web/wrangler.jsonc` 为准同步绑定，请勿仅在 Dashboard 手工添加绑定）：
+
+1. **R2 压缩对象存储与每日异地逻辑灾备（`CONTENT_BUCKET`）**：
+   - 在 Cloudflare Dashboard → **R2 Object Storage** 创建桶（建议命名 `loomind-content`）；
+   - 在 `apps/web/wrangler.jsonc` 中添加绑定并合并发布：
+     ```jsonc
+     "r2_buckets": [
+       { "binding": "CONTENT_BUCKET", "bucket_name": "loomind-content" }
+     ]
+     ```
+   - 发布生效后，所有新保存的导图、历史版本、协作 Checkpoint 与团队模板将自动 gzip 压缩存入 R2（D1 仅保留 69 字节指针），每日 Cron 还将自动把既有 D1 压缩块渐进搬迁至 R2 并在 `backups/daily/YYYY-MM-DD/metadata.ndjson.gz` 写入压缩逻辑元数据备份。
+2. **D1 全球读副本（Read Replication）**：
+   - Worker 与前端已全链路接入 D1 Sessions API（`X-Loomind-DB-Bookmark` 因果书签）。在 Cloudflare Dashboard → **D1 → `loomind` → Settings** 开启 **Read Replication** 即可立即生效（数据库级开关，不受 `wrangler deploy` 影响）。
+3. **Workers KV 公开链接边缘鉴权（`PUBLIC_LINKS_KV`，可选）**：
+   - 在 Cloudflare Dashboard → **Workers KV** 创建命名空间，并在 `apps/web/wrangler.jsonc` 添加 `kv_namespaces` 绑定（`binding: "PUBLIC_LINKS_KV"`）后，公开分享链接的授权验证与撤销在边缘完成，结合 `CONTENT_BUCKET` 可实现公开访问 **0 次 D1 查询**。
+
 参考：[D1 迁移](https://developers.cloudflare.com/d1/reference/migrations/)、[D1 Time Travel](https://developers.cloudflare.com/d1/reference/time-travel/)、[Worker 回滚](https://developers.cloudflare.com/workers/versions-and-deployments/rollbacks/)、[Worker secrets](https://developers.cloudflare.com/workers/configuration/secrets/)。

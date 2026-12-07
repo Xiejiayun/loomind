@@ -20,6 +20,15 @@ interface CloudServer {
 
 // Ordered child-before-parent so foreign keys without ON DELETE CASCADE stay valid.
 const CLOUD_TABLES = [
+  "idempotency_keys",
+  "mindmap_review_mentions",
+  "content_blob_refs",
+  "content_blobs",
+  "mindmap_review_reads",
+  "mindmap_cross_links",
+  "mindmap_topic_index",
+  "api_tokens",
+  "account_entitlements",
   "workspace_template_blocks",
   "workspace_templates",
   "mindmap_live_parts",
@@ -42,7 +51,14 @@ const CLOUD_TABLES = [
 
 async function assertAllTablesCovered(db: D1Database) {
   const { results } = await db
-    .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' AND name != 'd1_migrations'")
+    .prepare(`
+      SELECT name FROM sqlite_master
+      WHERE type = 'table'
+        AND name NOT LIKE 'sqlite_%'
+        AND name NOT LIKE '_cf_%'
+        AND name != 'd1_migrations'
+        AND name NOT LIKE 'mindmap_topic_fts%'
+    `)
     .all<{ name: string }>();
   const covered = new Set<string>(CLOUD_TABLES);
   const missing = results.map((row) => row.name).filter((name) => !covered.has(name));

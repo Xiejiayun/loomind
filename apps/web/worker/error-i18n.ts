@@ -118,6 +118,8 @@ const EN_ERRORS: Readonly<Record<string, string>> = {
   "AI 服务暂不可用，请稍后重试。": "AI service is temporarily unavailable. Please try again later.",
   "服务暂时繁忙，请稍后重试。": "Service is temporarily busy. Please try again later.",
   "今日 AI 调用额度已达上限，明天自动重置。": "Daily AI quota reached. It resets automatically tomorrow (UTC).",
+  "当前账户方案暂不可调用 AI，请检查账户状态。": "AI access is currently unavailable for your account plan. Please check your plan status.",
+  "当前账户方案未启用 MCP / Agent API 访问权限。": "MCP / Agent API access is not enabled for your account plan.",
   [DRAFT_SIZE_ERROR]: "Mind map exceeds the cloud size limit.",
 };
 

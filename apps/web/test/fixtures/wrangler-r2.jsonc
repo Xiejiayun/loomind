@@ -1,0 +1,13 @@
+{
+  "name": "loomind-local-r2-tests",
+  "compatibility_date": "2026-11-24",
+  "d1_databases": [
+    { "binding": "DB", "database_name": "temporary-test-r2-db", "database_id": "00000000-0000-4000-8000-000000000002" }
+  ],
+  "r2_buckets": [
+    { "binding": "CONTENT_BUCKET", "bucket_name": "temporary-test-content" }
+  ],
+  "kv_namespaces": [
+    { "binding": "PUBLIC_LINKS_KV", "id": "00000000000000000000000000000002" }
+  ]
+}

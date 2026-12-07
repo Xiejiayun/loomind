@@ -1,19 +1,46 @@
 import type { MindmapDocument, MindmapSheet } from "@mindmap/core/model";
 import { DRAFT_LIMIT, DRAFT_SIZE_ERROR } from "../src/drafts/shared.js";
+import {
+  deleteMindmapBlobRefStatement,
+  parseBlobPointer,
+  prepareContentBlob,
+  readContentBlobText,
+  upsertMindmapBlobRefStatement,
+  upsertMindmapContentBlobStatement,
+  type PreparedBlob,
+} from "./content-storage.js";
+import type { DbClient } from "./db-session.js";
 import { HttpError } from "./http.js";
 
 const INLINE_BYTES = 1024 * 1024;
-const INLINE_ROW_BUDGET = 1_900_000;
 const BLOCK_CHARS = 256 * 1024;
 const encoder = new TextEncoder();
 
-export async function packDocument(text: string, title: string) {
+export interface PackedDocument {
+  stored: string;
+  blob: PreparedBlob | null;
+  blocks: Map<string, string>;
+  indexTitle: string;
+  bytes: number;
+}
+
+/**
+ * Compresses and packs a serialized mindmap document.
+ * Stores a 69-byte `"blob:<sha256>"` pointer in `mindmaps.document` backed by R2 (when bound)
+ * or the RowID `content_blobs` table, falling back to legacy `mindmap_document_blocks` only for
+ * incompressible payloads exceeding `MAX_D1_BLOB_BYTES` when R2 is not bound.
+ */
+export async function packDocument(env: Env, text: string, title: string): Promise<PackedDocument> {
   const blocks = new Map<string, string>();
   const bytes = encoder.encode(text).byteLength;
   if (bytes > DRAFT_LIMIT) throw new HttpError(413, DRAFT_SIZE_ERROR);
   const titleBytes = encoder.encode(title).byteLength;
   const indexTitle = titleBytes <= INLINE_BYTES ? title : title.slice(0, 512).replace(/[\uD800-\uDBFF]$/, "");
-  if (bytes <= INLINE_BYTES && bytes + titleBytes <= INLINE_ROW_BUDGET) return { stored: text, blocks, indexTitle, bytes };
+
+  const blob = await prepareContentBlob(env, text);
+  if (blob) {
+    return { stored: blob.pointer, blob, blocks, indexTitle, bytes };
+  }
 
   const digests: string[] = [];
   // Split from the end: editing a title near the start need not rewrite the trailing image data.
@@ -27,10 +54,14 @@ export async function packDocument(text: string, title: string) {
     blocks.set(digest, content);
     end = start;
   }
-  return { stored: JSON.stringify(digests.reverse()), blocks, indexTitle, bytes };
+  return { stored: JSON.stringify(digests.reverse()), blob: null, blocks, indexTitle, bytes };
 }
 
-export async function unpackDocument(db: D1Database, id: string, stored: string): Promise<MindmapDocument> {
+export async function unpackDocument(env: Env, db: DbClient, id: string, stored: string): Promise<MindmapDocument> {
+  const sha = parseBlobPointer(stored);
+  if (sha) {
+    return JSON.parse(await readContentBlobText(env, db, sha)) as MindmapDocument;
+  }
   if (!stored.startsWith("[")) return JSON.parse(stored);
   const { results } = await db.prepare(`
     SELECT block.content FROM json_each(?) AS part
@@ -131,10 +162,17 @@ export function extractSheetsArrayJson(prefix: string): string | null {
 }
 
 /**
- * Loads only `sheets` for topic lookup (e.g. review comments), reading chunked D1 blocks
- * incrementally and stopping before fetching trailing multi-MiB image asset blocks.
+ * Loads only `sheets` for topic lookup (e.g. review comments), reading compressed blobs
+ * or legacy chunked D1 blocks incrementally before fetching trailing image asset blocks.
  */
-export async function unpackDocumentSheets(db: D1Database, id: string, stored: string): Promise<MindmapSheet[]> {
+export async function unpackDocumentSheets(env: Env, db: DbClient, id: string, stored: string): Promise<MindmapSheet[]> {
+  const sha = parseBlobPointer(stored);
+  if (sha) {
+    const text = await readContentBlobText(env, db, sha);
+    const slice = extractSheetsArrayJson(text);
+    if (slice) return JSON.parse(slice) as MindmapSheet[];
+    return (JSON.parse(text) as MindmapDocument).sheets;
+  }
   if (!stored.startsWith("[")) {
     const slice = extractSheetsArrayJson(stored);
     if (slice) return JSON.parse(slice) as MindmapSheet[];
@@ -156,7 +194,7 @@ export async function unpackDocumentSheets(db: D1Database, id: string, stored: s
   return (JSON.parse(prefix) as MindmapDocument).sheets;
 }
 
-export function writeBlocks(db: D1Database, id: string, token: string, blocks: Map<string, string>) {
+export function writeBlocks(db: DbClient, id: string, token: string, blocks: Map<string, string>) {
   return Array.from(blocks, ([digest, content]) => db.prepare(`
     INSERT INTO mindmap_document_blocks (mindmap_id, digest, content)
     SELECT id, ?, ? FROM mindmaps WHERE id = ? AND save_token = ?
@@ -164,14 +202,49 @@ export function writeBlocks(db: D1Database, id: string, token: string, blocks: M
   `).bind(digest, content, id, token));
 }
 
-export function pruneBlocks(db: D1Database, id: string, token: string) {
-  return db.prepare(`
-    DELETE FROM mindmap_document_blocks WHERE mindmap_id = ?
-      AND EXISTS (SELECT 1 FROM mindmaps WHERE id = ? AND save_token = ?)
-      AND digest NOT IN (
-        SELECT part.value FROM mindmap_revisions AS rev,
-          json_each(CASE WHEN substr(rev.document, 1, 1) = '[' THEN rev.document ELSE '[]' END) AS part
-        WHERE rev.mindmap_id = ?
-      )
-  `).bind(id, id, token, id);
+export function writeDocumentStorage(
+  db: DbClient,
+  id: string,
+  token: string,
+  revision: number,
+  packed: PackedDocument,
+): D1PreparedStatement[] {
+  if (packed.blob) {
+    return [
+      upsertMindmapContentBlobStatement(db, id, token, packed.blob, "save_token"),
+      upsertMindmapBlobRefStatement(db, id, token, "mindmap", "head", packed.blob.sha256, "save_token"),
+      upsertMindmapBlobRefStatement(db, id, token, "revision", String(revision), packed.blob.sha256, "save_token"),
+    ];
+  }
+  return [
+    deleteMindmapBlobRefStatement(db, id, token, "mindmap", "head", "save_token"),
+    ...writeBlocks(db, id, token, packed.blocks),
+  ];
+}
+
+export function pruneBlocks(db: DbClient, id: string, token: string): D1PreparedStatement[] {
+  return [
+    db.prepare(`
+      DELETE FROM content_blob_refs
+      WHERE resource_id = ? AND ref_kind = 'revision'
+        AND EXISTS (SELECT 1 FROM mindmaps WHERE id = ? AND save_token = ?)
+        AND CAST(ref_key AS INTEGER) NOT IN (
+          SELECT revision FROM mindmap_revisions WHERE mindmap_id = ?
+        )
+    `).bind(id, id, token, id),
+    db.prepare(`
+      DELETE FROM mindmap_document_blocks WHERE mindmap_id = ?
+        AND EXISTS (SELECT 1 FROM mindmaps WHERE id = ? AND save_token = ?)
+        AND digest NOT IN (
+          SELECT part.value FROM mindmap_revisions AS rev,
+            json_each(CASE WHEN substr(rev.document, 1, 1) = '[' THEN rev.document ELSE '[]' END) AS part
+          WHERE rev.mindmap_id = ?
+        )
+        AND digest NOT IN (
+          SELECT part.value FROM mindmaps AS m,
+            json_each(CASE WHEN substr(m.document, 1, 1) = '[' THEN m.document ELSE '[]' END) AS part
+          WHERE m.id = ?
+        )
+    `).bind(id, id, token, id, id),
+  ];
 }

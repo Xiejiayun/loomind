@@ -1,5 +1,9 @@
 import { MAP_ID } from "../src/drafts/shared.js";
+import { deleteResourceBlobRefsStatement, pruneOrphanContentBlobs } from "./content-storage.js";
+import type { DbClient } from "./db-session.js";
+import { unpackDocument } from "./document-storage.js";
 import { HttpError, json, readJson, requireOrigin } from "./http.js";
+import { syncKnowledgeIndex } from "./knowledge.js";
 import { workspaceRole } from "./permissions.js";
 
 const capacity = 50;
@@ -7,7 +11,7 @@ const access = (write: boolean) => `EXISTS (SELECT 1 FROM workspaces w WHERE w.i
   SELECT 1 FROM workspace_members wm WHERE wm.workspace_id = w.id AND wm.subject = ?2 ${write ? "AND wm.role = 'editor'" : ""}
 )))`;
 
-export async function workspaceTemplates(request: Request, env: Env, db: D1Database, subject: string, workspace: string, template?: string, copies?: string) {
+export async function workspaceTemplates(request: Request, env: Env, db: DbClient, subject: string, workspace: string, template?: string, copies?: string) {
   if (!MAP_ID.test(workspace) || (template && !MAP_ID.test(template))) throw new HttpError(404, "模板不存在。");
   const methods = !template ? ["GET", "POST"] : copies ? ["POST"] : ["DELETE"];
   if (!methods.includes(request.method)) return json({ error: "请求方法不支持。" }, 405, [], { Allow: methods.join(", ") });
@@ -21,9 +25,13 @@ export async function workspaceTemplates(request: Request, env: Env, db: D1Datab
   requireOrigin(request, env);
   if (role === "viewer") throw new HttpError(403, "只有该工作空间的编辑者可以管理模板或创建副本。");
   if (request.method === "DELETE") {
-    const result = await db.prepare(`DELETE FROM workspace_templates WHERE workspace_id = ?1 AND id = ?3 AND ${access(true)}`)
-      .bind(workspace, subject, template).run();
+    const [result] = await db.batch([
+      db.prepare(`DELETE FROM workspace_templates WHERE workspace_id = ?1 AND id = ?3 AND ${access(true)}`)
+        .bind(workspace, subject, template!),
+      deleteResourceBlobRefsStatement(db, template!),
+    ]);
     if (!result.meta.changes) throw new HttpError(404, "模板不存在。");
+    await pruneOrphanContentBlobs(env, db, { minAgeMs: 0, limit: 16 }).catch(() => {});
     return json({ deleted: true });
   }
 
@@ -32,10 +40,17 @@ export async function workspaceTemplates(request: Request, env: Env, db: D1Datab
     const input = await readJson(request, 1024, "请求过大。");
     const source = input && typeof input === "object" && "mindmapId" in input ? input.mindmapId : null;
     if (typeof source !== "string" || !MAP_ID.test(source)) throw new HttpError(400, "无效的来源导图。");
+    // Only allow active (non-trashed) mindmaps to be published as team templates; zero-copy blob refs when content-addressed.
     const [saved] = await db.batch([
       db.prepare(`INSERT INTO workspace_templates (id, workspace_id, title, document)
-        SELECT ?4, m.workspace_id, m.title, m.document FROM mindmaps m WHERE m.workspace_id = ?1 AND m.id = ?3 AND ${access(true)}
+        SELECT ?4, m.workspace_id, m.title, m.document FROM mindmaps m
+        WHERE m.workspace_id = ?1 AND m.id = ?3 AND m.deleted_at IS NULL AND ${access(true)}
         AND (SELECT count(*) FROM workspace_templates WHERE workspace_id = ?1) < ?5`).bind(workspace, subject, source, id, capacity),
+      db.prepare(`INSERT INTO content_blob_refs (resource_id, ref_kind, ref_key, sha256)
+        SELECT t.id, 'template', 'head', substr(t.document, 6)
+        FROM workspace_templates t
+        WHERE t.id = ? AND substr(t.document, 1, 5) = 'blob:'
+        ON CONFLICT(resource_id, ref_kind, ref_key) DO UPDATE SET sha256 = excluded.sha256`).bind(id),
       db.prepare(`INSERT INTO workspace_template_blocks (template_id, digest, content)
         SELECT DISTINCT t.id, part.value, block.content FROM workspace_templates t,
           json_each(CASE WHEN substr(t.document, 1, 1) = '[' THEN t.document ELSE '[]' END) AS part
@@ -51,10 +66,18 @@ export async function workspaceTemplates(request: Request, env: Env, db: D1Datab
   }
 
   const token = crypto.randomUUID();
-  const [created] = await db.batch<{ title: string }>([
+  const [created] = await db.batch<{ title: string; document: string }>([
     db.prepare(`INSERT INTO mindmaps (id, owner, title, revision, document, workspace_id, save_token)
       SELECT ?4, ?2, title, 1, document, workspace_id, ?5 FROM workspace_templates WHERE workspace_id = ?1 AND id = ?3 AND ${access(true)}
-      RETURNING substr(title, 1, 120) AS title`).bind(workspace, subject, template, id, token),
+      RETURNING substr(title, 1, 120) AS title, document`).bind(workspace, subject, template, id, token),
+    db.prepare(`INSERT INTO content_blob_refs (resource_id, ref_kind, ref_key, sha256)
+      SELECT m.id, 'mindmap', 'head', substr(m.document, 6)
+      FROM mindmaps m WHERE m.id = ? AND m.save_token = ? AND substr(m.document, 1, 5) = 'blob:'
+      ON CONFLICT(resource_id, ref_kind, ref_key) DO UPDATE SET sha256 = excluded.sha256`).bind(id, token),
+    db.prepare(`INSERT INTO content_blob_refs (resource_id, ref_kind, ref_key, sha256)
+      SELECT m.id, 'revision', '1', substr(m.document, 6)
+      FROM mindmaps m WHERE m.id = ? AND m.save_token = ? AND substr(m.document, 1, 5) = 'blob:'
+      ON CONFLICT(resource_id, ref_kind, ref_key) DO UPDATE SET sha256 = excluded.sha256`).bind(id, token),
     db.prepare(`INSERT INTO mindmap_document_blocks (mindmap_id, digest, content)
       SELECT DISTINCT m.id, part.value, block.content FROM mindmaps m,
         json_each(CASE WHEN substr(m.document, 1, 1) = '[' THEN m.document ELSE '[]' END) AS part
@@ -64,5 +87,13 @@ export async function workspaceTemplates(request: Request, env: Env, db: D1Datab
       SELECT id, revision, title, document, owner FROM mindmaps WHERE id = ? AND save_token = ?`).bind(id, token),
   ]);
   if (!created.results.length) throw new HttpError(404, "模板不存在或无权创建副本。");
+  // Index copied mindmap immediately so cross-map search finds template-based maps before first edit.
+  try {
+    const doc = await unpackDocument(env, db, id, created.results[0].document);
+    await syncKnowledgeIndex(db, id, doc);
+  } catch {
+    // Best-effort; Cron maintenance reconciles any missed index.
+  }
   return json({ id, title: created.results[0].title, workspaceId: workspace }, 201);
 }
+
