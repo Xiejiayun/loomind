@@ -20,6 +20,8 @@ const tokenPattern = /^[0-9a-f]{64}$/;
 const emailPattern = /^[^\s@<>,"'\\]+@[^\s@<>,"'\\]+\.[^\s@<>,"'\\]{2,}$/;
 const MAX_DIRECT_INVITES_PER_RESOURCE = 50;
 const MAX_DIRECT_INVITES_PER_INVITER = 200;
+const MAX_SHARE_INVITES_PER_RESOURCE = 20;
+const MAX_SHARE_INVITES_PER_CREATOR = 100;
 const noReferrer = { "Referrer-Policy": "no-referrer" };
 
 function parseEmailAddress(value: unknown): string {
@@ -283,11 +285,33 @@ export async function handleShare(
     await requireResourceOwner(db, type, resourceId, subject);
     const id = crypto.randomUUID();
     const token = makeToken();
-    const expiresAt = Date.now() + invitationTtl;
-    await db.prepare(`
+    const now = Date.now();
+    const expiresAt = now + invitationTtl;
+    const inserted = await db.prepare(`
       INSERT INTO share_invites (id, token_hash, type, resource_id, role, created_by, expires_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
-    `).bind(id, await tokenHash(token), type, resourceId, input.role, subject, expiresAt).run();
+      SELECT ?, ?, ?, ?, ?, ?, ?
+      WHERE (SELECT COUNT(*) FROM share_invites WHERE type = ? AND resource_id = ? AND revoked_at IS NULL AND expires_at > ?) < ?
+        AND (SELECT COUNT(*) FROM share_invites WHERE created_by = ? AND revoked_at IS NULL AND expires_at > ?) < ?
+    `).bind(
+      id, await tokenHash(token), type, resourceId, input.role, subject, expiresAt,
+      type, resourceId, now, MAX_SHARE_INVITES_PER_RESOURCE,
+      subject, now, MAX_SHARE_INVITES_PER_CREATOR,
+    ).run();
+    if (!inserted.meta.changes) {
+      const [resourceCount, creatorCount] = await db.batch([
+        db.prepare("SELECT COUNT(*) AS count FROM share_invites WHERE type = ? AND resource_id = ? AND revoked_at IS NULL AND expires_at > ?")
+          .bind(type, resourceId, now),
+        db.prepare("SELECT COUNT(*) AS count FROM share_invites WHERE created_by = ? AND revoked_at IS NULL AND expires_at > ?")
+          .bind(subject, now),
+      ]);
+      if (Number((resourceCount.results[0] as { count?: number } | undefined)?.count ?? 0) >= MAX_SHARE_INVITES_PER_RESOURCE) {
+        throw new HttpError(409, "该资源的有效邀请链接已达上限，请先撤销旧链接。");
+      }
+      if (Number((creatorCount.results[0] as { count?: number } | undefined)?.count ?? 0) >= MAX_SHARE_INVITES_PER_CREATOR) {
+        throw new HttpError(429, "有效邀请链接数量过多，请先撤销旧链接。");
+      }
+      throw new HttpError(409, "该资源的有效邀请链接已达上限，请先撤销旧链接。");
+    }
     return json({ id, token, role: input.role, expiresAt: new Date(expiresAt).toISOString() }, 201);
   }
 

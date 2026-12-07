@@ -17,5 +17,6 @@ export default defineConfig({
     command: "node node_modules/vite/bin/vite.js preview --host 127.0.0.1 --port 4197 --strictPort",
     cwd: "./apps/web",
     url: baseURL,
+    reuseExistingServer: !process.env.CI,
   },
 });

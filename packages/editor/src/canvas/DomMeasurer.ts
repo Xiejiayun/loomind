@@ -7,6 +7,9 @@ import {
   type TextMeasurer,
 } from "@loomind/core";
 
+const DEFAULT_EDITOR_FONT_FAMILY =
+  'ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif';
+
 export class DomTextMeasurer implements TextMeasurer {
   private ctx: CanvasRenderingContext2D | null = null;
   private fontFamily: string;
@@ -14,14 +17,15 @@ export class DomTextMeasurer implements TextMeasurer {
   private cache = new Map<string, MeasuredText>();
   private static readonly MAX_CACHE = 4096;
 
-  constructor(fontFamily?: string) {
+  constructor(fontFamily?: string, rootElement?: Element | null) {
     if (typeof document !== "undefined") {
-      const computed = window.getComputedStyle(document.body).fontFamily;
-      this.fontFamily =
-        fontFamily ??
-        (computed && computed.length > 0
-          ? computed
-          : 'ui-sans-serif, system-ui, "PingFang SC", "Microsoft YaHei", sans-serif');
+      if (fontFamily) {
+        this.fontFamily = fontFamily;
+      } else {
+        const fontHost = rootElement ?? document.querySelector(".lm-editor-theme");
+        const computed = fontHost ? window.getComputedStyle(fontHost).fontFamily : "";
+        this.fontFamily = computed && computed.length > 0 ? computed : DEFAULT_EDITOR_FONT_FAMILY;
+      }
       const canvas = document.createElement("canvas");
       this.ctx = canvas.getContext("2d");
     } else {

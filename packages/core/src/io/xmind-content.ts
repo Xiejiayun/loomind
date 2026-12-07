@@ -48,9 +48,14 @@ export function imageWriter(assets: Record<string, InlineAsset>) {
   function write(image: TopicImage) {
     const asset = assets[image.resourceId];
     if (!asset) throw new Error(`Missing image: ${image.resourceId}`);
+    if (!asset.dataBase64) {
+      // Offloaded R2/external asset without inline bytes: avoid writing a corrupt 0-byte archive resource
+      return null;
+    }
     let path = paths.get(image.resourceId);
     if (!path) {
       const bytes = strToU8(atob(asset.dataBase64), true);
+      if (bytes.byteLength === 0) return null;
       path = `resources/${bytesToHex(sha256(bytes))}.${extensions[asset.mimeType]}`;
       paths.set(image.resourceId, path);
       resources[path] = bytes;

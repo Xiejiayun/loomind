@@ -30,7 +30,7 @@ test("Recent revalidates a root-only cache and draws the same active-sheet branc
   const doc = createDocument([createSheet("outline", "Outline", createTopic("seed", "Original seed"))]);
   expect((await page.request.put(api, { data: doc, headers: { ...headers, "If-Match": '"0"' } })).ok()).toBe(true);
   await page.goto(`${cloud.origin}/app`);
-  const card = page.locator(`.lm-recent-card[href="/app/mindmaps/${id}"]`);
+  const card = page.locator(".lm-recent-card").filter({ has: page.locator(`a[href="/app/mindmaps/${id}"]`) });
   await expect.poll(async () => (await artwork(card)).labels).toEqual(["Original seed"]);
 
   const root = createTopic("root", title, { subtitle: "从命令行请求到执行结果", children: branches.map((name, index) =>
@@ -63,7 +63,7 @@ test("Recent revalidates a root-only cache and draws the same active-sheet branc
   expect(snapshotFetchesOnReload).toBe(0);
   await test.info().attach("recent-thumbnail", { body: await card.screenshot(), contentType: "image/png" });
 
-  await card.click();
+  await card.locator("a").click();
   const canvas = page.getByRole("application");
   const edges = canvas.locator('[data-layer="tree-edges"] > path');
   await expect(edges).toHaveCount(13);
@@ -82,7 +82,7 @@ test("Recent follows the editor through an unsaved exit, a resumed edit and a co
   await expect(synced).toBeVisible();
   const mapPath = new URL(page.url()).pathname;
   const api = `${cloud.origin}${mapPath.replace("/app/", "/api/")}`;
-  const card = page.locator(`.lm-recent-card[href="${mapPath}"]`);
+  const card = page.locator(".lm-recent-card").filter({ has: page.locator(`a[href="${mapPath}"]`) });
   const home = page.locator('.lm-sidebar-nav a[href="/app"]');
   const topic = (text: string) => page.getByRole("application").getByRole("treeitem").filter({ hasText: text });
   async function rename(from: string, to: string) {
@@ -102,7 +102,7 @@ test("Recent follows the editor through an unsaved exit, a resumed edit and a co
   await home.click();
   await expect.poll(async () => (await artwork(card)).labels).toContain("Unsynced branch");
   await page.unroute(api);
-  await card.click();
+  await card.locator("a").click();
   await expect(topic("Unsynced branch")).toBeVisible();
   await expect(synced).toBeVisible();
   await rename("Unsynced branch", "Final branch");
@@ -115,7 +115,7 @@ test("Recent follows the editor through an unsaved exit, a resumed edit and a co
   await expect.poll(async () => (await artwork(card)).labels).toEqual(["Architecture", "Final branch"]);
   await page.reload();
   await expect.poll(async () => (await artwork(card)).labels).toEqual(["Architecture", "Final branch"]);
-  await card.click();
+  await card.locator("a").click();
   await expect(topic("Final branch")).toBeVisible();
   await expect(topic("Final branch")).toHaveAttribute("aria-expanded", "false");
   await expect(synced).toBeVisible();
@@ -131,7 +131,7 @@ test("Recent shows the editor's conflicting local branches until the user choose
   const headers = { "X-Loomind-Owner": owner, Origin: cloud.origin, "If-Match": '"0"' };
   expect((await page.request.put(api, { data: saved, headers })).ok()).toBe(true);
   await page.goto(`${cloud.origin}/app`);
-  const card = page.locator(`.lm-recent-card[href$="${id}"]`);
+  const card = page.locator(".lm-recent-card").filter({ has: page.locator(`a[href$="${id}"]`) });
   await expect.poll(async () => (await artwork(card)).labels).toEqual(["Architecture"]);
   const local = structuredClone(saved);
   local.sheets[0].rootTopic.children.push(createTopic("local-child", "Local branch"));
@@ -148,13 +148,15 @@ test("Recent shows the editor's conflicting local branches until the user choose
   }), { owner, id, local });
   await page.reload();
   await expect.poll(async () => (await artwork(card)).labels).toEqual(["Architecture", "Local branch"]);
-  await card.click();
+  await card.locator("a").click();
   const branch = page.getByRole("application").getByRole("treeitem").filter({ hasText: "Local branch" });
   await expect(branch).toBeVisible();
   await page.getByRole("button", { name: "Conflict", exact: true }).click();
-  const dialog = page.getByRole("dialog");
-  page.once("dialog", (confirm) => confirm.accept());
+  const dialog = page.getByRole("dialog", { name: "Account & Sync" });
   await dialog.getByRole("button", { name: /Open cloud version/ }).click();
+  const confirm = page.getByRole("dialog", { name: "Open Cloud Version" });
+  await confirm.getByRole("button", { name: /Open cloud version/ }).click();
+  await expect(confirm).not.toBeVisible();
   await expect(dialog).not.toBeVisible();
   await expect(page.getByRole("button", { name: "Synced", exact: true })).toBeVisible();
   await expect(branch).toHaveCount(0);
@@ -196,12 +198,12 @@ test("Recent shows pending local work and an honest placeholder for unavailable 
     await route.fulfill({ status: 503, json: { error: "Offline fixture" } });
   });
   await page.reload();
-  const unavailable = page.locator(`.lm-recent-card[href$="${unavailableId}"]`);
+  const unavailable = page.locator(".lm-recent-card").filter({ has: page.locator(`a[href$="${unavailableId}"]`) });
   try {
     await expect(unavailable).toContainText("Loading preview");
     await expect(unavailable.locator("img,svg")).toHaveCount(0);
-    expect((await artwork(page.locator(`.lm-recent-card[href$="${pendingId}"]`))).labels).toContain("Only on this device");
-    expect((await artwork(page.locator(`.lm-recent-card[href$="${savedId}"]`))).labels).toContain("Saved branch");
+    expect((await artwork(page.locator(".lm-recent-card").filter({ has: page.locator(`a[href$="${pendingId}"]`) }))).labels).toContain("Only on this device");
+    expect((await artwork(page.locator(".lm-recent-card").filter({ has: page.locator(`a[href$="${savedId}"]`) }))).labels).toContain("Saved branch");
   } finally { release(); }
   await expect(unavailable).toContainText("Preview unavailable");
   await expect(unavailable.locator("img,svg")).toHaveCount(0);
@@ -240,7 +242,7 @@ test("Recent reuses rendered revisions and releases URLs, while shared caches st
     return route.fulfill({ json: { revision, document: doc } });
   });
   await page.goto("/app");
-  const card = page.locator(`.lm-home-recent .lm-recent-card[href$="${id}"]`);
+  const card = page.locator(".lm-home-recent .lm-recent-card").filter({ has: page.locator(`a[href$="${id}"]`) });
   const libraryCard = page.locator(".lm-library-card").filter({ has: page.locator(`a[href$="${id}"]`) });
   const source = (target: Locator) => target.locator("img").getAttribute("src");
   const viewAll = async () => {

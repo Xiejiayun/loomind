@@ -1,5 +1,6 @@
 import { getLocale } from "@mindmap/core/i18n";
 import type { AiChatMessage, AiChatPersistence } from "@mindmap/editor";
+import { captureDbBookmark, dbBookmarkHeaders } from "../db-bookmark.js";
 import { OWNER_HEADER } from "./shared.js";
 
 export const AI_CHAT_IDB_NAME = "loomind-ai-chat-v1";
@@ -9,6 +10,7 @@ const AI_CHAT_IDB_VERSION = 1;
 const STORAGE_PREFIX = "loomind:ai-chat:v1";
 const PENDING_SUFFIX = ":pending";
 const MAX_CACHED_MESSAGES = 100;
+const MAX_MEMORY_THREADS = 24;
 
 interface StoredAiChatRecord {
   key: string;
@@ -18,8 +20,32 @@ interface StoredAiChatRecord {
 }
 
 const memoryCache = new Map<string, StoredAiChatRecord>();
+const opQueues = new Map<string, Promise<unknown>>();
+const opEpochs = new Map<string, number>();
 let cachedDbPromise: Promise<IDBDatabase | null> | null = null;
 let cachedIdbFactory: IDBFactory | undefined;
+
+function setMemoryCache(key: string, record: StoredAiChatRecord): void {
+  memoryCache.delete(key);
+  memoryCache.set(key, record);
+  while (memoryCache.size > MAX_MEMORY_THREADS) {
+    const oldest = memoryCache.keys().next().value;
+    if (oldest === undefined) break;
+    memoryCache.delete(oldest);
+  }
+}
+
+function enqueueMapOp<T>(key: string, task: () => Promise<T>): Promise<T> {
+  const prev = opQueues.get(key) ?? Promise.resolve();
+  const next = prev.catch(() => undefined).then(task);
+  const tracked = next.finally(() => {
+    if (opQueues.get(key) === tracked) {
+      opQueues.delete(key);
+    }
+  });
+  opQueues.set(key, tracked);
+  return next;
+}
 
 function cacheKey(owner: string, mapId: string): string {
   return `${STORAGE_PREFIX}:${owner}:${mapId}`;
@@ -66,6 +92,9 @@ function openChatDb(): Promise<IDBDatabase | null> {
           db.close();
           if (cachedIdbFactory === factory) cachedDbPromise = null;
         };
+        db.onclose = () => {
+          if (cachedIdbFactory === factory) cachedDbPromise = null;
+        };
         resolve(db);
       };
       req.onerror = () => {
@@ -73,6 +102,7 @@ function openChatDb(): Promise<IDBDatabase | null> {
         resolve(null);
       };
       req.onblocked = () => {
+        if (cachedIdbFactory === factory) cachedDbPromise = null;
         resolve(null);
       };
     } catch {
@@ -187,14 +217,14 @@ async function readRecordAsync(owner: string, mapId: string): Promise<StoredAiCh
   const key = cacheKey(owner, mapId);
   const fromIdb = await idbGetRecord(key);
   if (fromIdb) {
-    memoryCache.set(key, fromIdb);
+    setMemoryCache(key, fromIdb);
     return fromIdb;
   }
 
   // Smooth one-time migration from legacy localStorage entries into IndexedDB
   const legacy = readLegacyLocalStorage(owner, mapId);
   if (legacy) {
-    memoryCache.set(key, legacy);
+    setMemoryCache(key, legacy);
     const migrated = await idbPutRecord(legacy);
     if (migrated) {
       clearLegacyLocalStorage(owner, mapId);
@@ -214,7 +244,7 @@ async function writeRecordAsync(owner: string, mapId: string, messages: AiChatMe
     pending,
     updatedAt: Date.now(),
   };
-  memoryCache.set(key, record);
+  setMemoryCache(key, record);
 
   const storedInIdb = await idbPutRecord(record);
   if (storedInIdb) {
@@ -227,6 +257,8 @@ async function writeRecordAsync(owner: string, mapId: string, messages: AiChatMe
 
 export function resetAiChatStorageForTests(): void {
   memoryCache.clear();
+  opQueues.clear();
+  opEpochs.clear();
   cachedDbPromise = null;
   cachedIdbFactory = undefined;
 }
@@ -239,7 +271,7 @@ export function readLocalAiChatCache(owner: string, mapId: string): AiChatMessag
   }
   const legacy = readLegacyLocalStorage(owner, mapId);
   if (legacy) {
-    memoryCache.set(key, legacy);
+    setMemoryCache(key, legacy);
     return legacy.messages;
   }
   return [];
@@ -260,7 +292,7 @@ export function seedLocalAiChatCache(owner: string, mapId: string, messages: AiC
     pending: true,
     updatedAt: Date.now(),
   };
-  memoryCache.set(key, record);
+  setMemoryCache(key, record);
   if (getIndexedDbFactory()) {
     void idbPutRecord(record).then((ok) => {
       if (ok) clearLegacyLocalStorage(owner, mapId);
@@ -273,6 +305,7 @@ export function seedLocalAiChatCache(owner: string, mapId: string, messages: AiC
 
 export function clearLocalAiChatCache(owner: string, mapId: string): void {
   const key = cacheKey(owner, mapId);
+  opEpochs.set(key, (opEpochs.get(key) ?? 0) + 1);
   memoryCache.delete(key);
   clearLegacyLocalStorage(owner, mapId);
   if (getIndexedDbFactory()) {
@@ -294,10 +327,12 @@ async function postMessagesToCloud(owner: string, mapId: string, messages: AiCha
           "Content-Type": "application/json",
           [OWNER_HEADER]: owner,
           "X-Loomind-Locale": getLocale(),
+          ...dbBookmarkHeaders(),
         },
         body: JSON.stringify({ messages: batch }),
         signal: AbortSignal.timeout(10_000),
       });
+      captureDbBookmark(res);
       if (!res.ok) return false;
     }
     return true;
@@ -313,6 +348,7 @@ export function createMapAiChatPersistence(
 ): AiChatPersistence {
   const key = cacheKey(owner, mapId);
   const syncedPayloads = new Map<string, string>();
+  const currentEpoch = () => opEpochs.get(key) ?? 0;
 
   const recordSynced = (messages: AiChatMessage[]) => {
     for (const msg of messages) {
@@ -333,95 +369,127 @@ export function createMapAiChatPersistence(
       return readLocalAiChatCache(owner, mapId);
     },
 
-    async loadRemote() {
-      const localRecord = await readRecordAsync(owner, mapId);
-      const local = localRecord?.messages ?? [];
-      const hasPending = Boolean(localRecord?.pending);
+    loadRemote() {
+      const epoch = currentEpoch();
+      return enqueueMapOp(key, async () => {
+        if (epoch !== currentEpoch()) return null;
+        const localRecord = await readRecordAsync(owner, mapId);
+        const local = localRecord?.messages ?? [];
+        const hasPending = Boolean(localRecord?.pending);
 
-      try {
-        const res = await fetch(`/api/mindmaps/${mapId}/ai-chat`, {
-          credentials: "same-origin",
-          cache: "no-store",
-          headers: { [OWNER_HEADER]: owner, "X-Loomind-Locale": getLocale() },
-          signal: AbortSignal.timeout(10_000),
-        });
-        if (!res.ok) return local.length > 0 ? local : null;
-        const data = (await res.json()) as { messages?: AiChatMessage[] };
-        const remote = normalizeForPersist(Array.isArray(data.messages) ? data.messages : []);
-        syncedPayloads.clear();
-        recordSynced(remote);
+        try {
+          const res = await fetch(`/api/mindmaps/${mapId}/ai-chat`, {
+            credentials: "same-origin",
+            cache: "no-store",
+            headers: {
+              [OWNER_HEADER]: owner,
+              "X-Loomind-Locale": getLocale(),
+              ...dbBookmarkHeaders(),
+            },
+            signal: AbortSignal.timeout(10_000),
+          });
+          captureDbBookmark(res);
+          if (epoch !== currentEpoch()) return null;
+          if (!res.ok) return local.length > 0 ? local : null;
+          const data = (await res.json()) as { messages?: AiChatMessage[] };
+          if (epoch !== currentEpoch()) return null;
+          const remote = normalizeForPersist(Array.isArray(data.messages) ? data.messages : []);
+          syncedPayloads.clear();
+          recordSynced(remote);
 
-        // Merge any unsynced local messages (e.g. imported from Try mode or offline turn)
-        if (!readOnly && (hasPending || (remote.length === 0 && local.length > 0))) {
-          const remoteIds = new Set(remote.map((m) => m.id));
-          const missingLocal = normalizeForPersist(local.filter((m) => !remoteIds.has(m.id)));
-          const merged = [...remote, ...missingLocal].slice(-MAX_CACHED_MESSAGES);
-          if (missingLocal.length > 0) {
-            const ok = await postMessagesToCloud(owner, mapId, missingLocal);
-            if (ok) recordSynced(missingLocal);
-            await writeRecordAsync(owner, mapId, merged, !ok);
-          } else {
-            await writeRecordAsync(owner, mapId, merged, false);
+          // Merge any unsynced local messages (e.g. imported from Try mode or offline turn)
+          if (!readOnly && (hasPending || (remote.length === 0 && local.length > 0))) {
+            const remoteIds = new Set(remote.map((m) => m.id));
+            const missingLocal = normalizeForPersist(local.filter((m) => !remoteIds.has(m.id)));
+            const merged = [...remote, ...missingLocal].slice(-MAX_CACHED_MESSAGES);
+            if (missingLocal.length > 0) {
+              const ok = await postMessagesToCloud(owner, mapId, missingLocal);
+              if (epoch !== currentEpoch()) return null;
+              if (ok) recordSynced(missingLocal);
+              await writeRecordAsync(owner, mapId, merged, !ok);
+            } else {
+              await writeRecordAsync(owner, mapId, merged, false);
+            }
+            return merged;
           }
-          return merged;
+
+          await writeRecordAsync(owner, mapId, remote, false);
+          return remote;
+        } catch {
+          return local.length > 0 ? local : null;
         }
-
-        await writeRecordAsync(owner, mapId, remote, false);
-        return remote;
-      } catch {
-        return local.length > 0 ? local : null;
-      }
+      });
     },
 
-    async saveMessages(messages: AiChatMessage[]) {
-      if (readOnly) return;
-      const clean = normalizeForPersist(messages);
-      const delta = unsyncedDelta(clean);
-      if (delta.length === 0) {
-        await writeRecordAsync(owner, mapId, clean, false);
-        return;
-      }
-      await writeRecordAsync(owner, mapId, clean, true);
-      const ok = await postMessagesToCloud(owner, mapId, delta);
-      if (ok) {
-        recordSynced(delta);
-        await writeRecordAsync(owner, mapId, clean, false);
-      }
+    saveMessages(messages: AiChatMessage[]) {
+      if (readOnly) return Promise.resolve();
+      const epoch = currentEpoch();
+      const snapshot = normalizeForPersist(messages);
+      return enqueueMapOp(key, async () => {
+        if (epoch !== currentEpoch()) return;
+        const delta = unsyncedDelta(snapshot);
+        if (delta.length === 0) {
+          await writeRecordAsync(owner, mapId, snapshot, false);
+          return;
+        }
+        await writeRecordAsync(owner, mapId, snapshot, true);
+        const ok = await postMessagesToCloud(owner, mapId, delta);
+        if (epoch !== currentEpoch()) return;
+        if (ok) {
+          recordSynced(delta);
+          await writeRecordAsync(owner, mapId, snapshot, false);
+        }
+      });
     },
 
-    async clearMessages() {
-      if (readOnly) return;
+    clearMessages() {
+      if (readOnly) return Promise.resolve();
+      const nextEpoch = currentEpoch() + 1;
+      opEpochs.set(key, nextEpoch);
       syncedPayloads.clear();
       memoryCache.delete(key);
       clearLegacyLocalStorage(owner, mapId);
-      await idbDeleteRecord(key);
-      try {
-        await fetch(`/api/mindmaps/${mapId}/ai-chat`, {
-          method: "DELETE",
-          credentials: "same-origin",
-          headers: { [OWNER_HEADER]: owner, "X-Loomind-Locale": getLocale() },
-          signal: AbortSignal.timeout(10_000),
-        });
-      } catch {
-        // Best-effort clear
-      }
+      return enqueueMapOp(key, async () => {
+        if (nextEpoch !== currentEpoch()) return;
+        await idbDeleteRecord(key);
+        try {
+          const res = await fetch(`/api/mindmaps/${mapId}/ai-chat`, {
+            method: "DELETE",
+            credentials: "same-origin",
+            headers: {
+              [OWNER_HEADER]: owner,
+              "X-Loomind-Locale": getLocale(),
+              ...dbBookmarkHeaders(),
+            },
+            signal: AbortSignal.timeout(10_000),
+          });
+          captureDbBookmark(res);
+        } catch {
+          // Best-effort clear
+        }
+      });
     },
 
-    async flushPending() {
-      if (readOnly) return;
-      const localRecord = await readRecordAsync(owner, mapId);
-      if (!localRecord?.pending) return;
-      const local = normalizeForPersist(localRecord.messages);
-      const delta = unsyncedDelta(local);
-      if (delta.length === 0) {
-        await writeRecordAsync(owner, mapId, local, false);
-        return;
-      }
-      const ok = await postMessagesToCloud(owner, mapId, delta);
-      if (ok) {
-        recordSynced(delta);
-        await writeRecordAsync(owner, mapId, local, false);
-      }
+    flushPending() {
+      if (readOnly) return Promise.resolve();
+      const epoch = currentEpoch();
+      return enqueueMapOp(key, async () => {
+        if (epoch !== currentEpoch()) return;
+        const localRecord = await readRecordAsync(owner, mapId);
+        if (!localRecord?.pending) return;
+        const local = normalizeForPersist(localRecord.messages);
+        const delta = unsyncedDelta(local);
+        if (delta.length === 0) {
+          await writeRecordAsync(owner, mapId, local, false);
+          return;
+        }
+        const ok = await postMessagesToCloud(owner, mapId, delta);
+        if (epoch !== currentEpoch()) return;
+        if (ok) {
+          recordSynced(delta);
+          await writeRecordAsync(owner, mapId, local, false);
+        }
+      });
     },
   };
 }

@@ -28,7 +28,7 @@
 
 ## 调整后的构建路径
 
-CI 仍按以下顺序运行：冻结安装 → 全量类型检查 → 单测 → `build:ci` → 安装浏览器 → 发布脚本/生命周期测试与真实安装包检查 → 全量浏览器流程。
+P10 落地当时 CI 曾按以下顺序运行：冻结安装 → 全量类型检查 → 单测 → `build:ci` → 安装浏览器 → 发布脚本/生命周期测试与真实安装包检查 → 全量浏览器流程。（注：后续浏览器 E2E 流程已迁至手动工作流 `.github/workflows/e2e-manual.yml`，PR CI 现由 `scripts/ci-scope.mjs` 按变更范围门禁，详见 `AGENTS.md` 与 `docs/DEPLOYMENT.md`。）
 
 `build:ci` 依次构建所有 SDK、构建 web assets，并立即把同一次运行的 SDK 输出打成 tarball。打包时仅跳过已由前一步完成的 `prepack` 构建；若包添加 `prepare`、`postpack` 或额外 `prepack` 工作，脚本会在构建前报错，要求重新评估流程。脚本打印三个阶段的实测时间，便于后续 CI 比较。
 

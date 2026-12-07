@@ -32,7 +32,8 @@ Retrieve `docs/recovery/loomind-idb-readonly-recovery.js` from an audited commit
 git show <commit>:docs/recovery/loomind-idb-readonly-recovery.js | sha256sum
 ```
 
-- **Windows CRLF working copy SHA-256**: `58286f506e54129cb9bab9d33a74a6881b61c93c0f9f822de3221b591795ef7e`
+- **Windows CRLF working copy SHA-256**: `5d296955a60e6c4a21eb499df1f8c0e2633c4ed36d1fc33272d3d090f816583b`
+- **LF checkout SHA-256**: `e8528c1db82b5c5316ba0b90fcc7642c52e3de86d0b52cd5b78b709e2ce79f20`
 
 ### Procedure
 

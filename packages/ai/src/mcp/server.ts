@@ -6,6 +6,7 @@ import {
   importFromMarkdown,
   LocalImmerSyncAdapter,
   MindmapDocumentSchema,
+  MindmapStructureSchema,
   richTextToPlainText,
   type MindmapDocument,
   type MindmapStructure,
@@ -41,35 +42,78 @@ export interface RemoteMcpOptions {
   apiUrl: string;
   apiToken: string;
   fetchImpl?: typeof fetch;
+  /** Default request timeout in milliseconds (default: 30_000) */
+  timeoutMs?: number;
+  /** Maximum response payload bytes to read (default: 8 MiB) */
+  maxResponseBytes?: number;
+}
+
+const DEFAULT_REMOTE_TIMEOUT_MS = 30_000;
+const DEFAULT_MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
+
+function assertValidThreadId(threadId: number): number {
+  if (!Number.isSafeInteger(threadId) || threadId <= 0) {
+    throw new Error(`Invalid review threadId: ${String(threadId)}`);
+  }
+  return threadId;
+}
+
+function stripInlineAssetsFromDocument(doc: MindmapDocument): MindmapDocument {
+  if (!doc.assets || Object.keys(doc.assets).length === 0) return doc;
+  const redactedAssets: MindmapDocument["assets"] = {};
+  for (const [key, asset] of Object.entries(doc.assets)) {
+    redactedAssets[key] = {
+      ...asset,
+      // Omit multi-MB inline base64 payloads from MCP tool output to protect LLM context windows
+      dataBase64: "",
+    };
+  }
+  return { ...doc, assets: redactedAssets };
 }
 
 export function createRemoteMcpBackend(opts: RemoteMcpOptions): LoomindMcpBackend {
   const base = opts.apiUrl.replace(/\/+$/, "");
   const fetcher = opts.fetchImpl ?? fetch;
+  const timeoutMs = opts.timeoutMs ?? DEFAULT_REMOTE_TIMEOUT_MS;
+  const maxResponseBytes = opts.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES;
 
   async function call<T>(path: string, init?: RequestInit): Promise<T> {
-    const res = await fetcher(`${base}${path}`, {
-      ...init,
-      headers: {
-        Authorization: `Bearer ${opts.apiToken}`,
-        ...(init?.body ? { "Content-Type": "application/json" } : {}),
-        ...init?.headers,
-      },
-    });
-    const text = await res.text();
-    let parsed: unknown;
+    const controller = new AbortController();
+    const timer = timeoutMs > 0 ? setTimeout(() => controller.abort(), timeoutMs) : null;
     try {
-      parsed = text ? JSON.parse(text) : null;
-    } catch {
-      parsed = { error: text };
+      const res = await fetcher(`${base}${path}`, {
+        ...init,
+        signal: init?.signal ?? controller.signal,
+        headers: {
+          Authorization: `Bearer ${opts.apiToken}`,
+          ...(init?.body ? { "Content-Type": "application/json" } : {}),
+          ...init?.headers,
+        },
+      });
+      const contentLenHeader = Number(res.headers.get("Content-Length"));
+      if (Number.isFinite(contentLenHeader) && contentLenHeader > maxResponseBytes) {
+        throw new Error(`Loomind API response exceeded max size (${maxResponseBytes} bytes)`);
+      }
+      const text = await res.text();
+      if (new TextEncoder().encode(text).byteLength > maxResponseBytes) {
+        throw new Error(`Loomind API response exceeded max size (${maxResponseBytes} bytes)`);
+      }
+      let parsed: unknown;
+      try {
+        parsed = text ? JSON.parse(text) : null;
+      } catch {
+        parsed = { error: text };
+      }
+      if (!res.ok) {
+        const msg = parsed && typeof parsed === "object" && typeof (parsed as { error?: unknown }).error === "string"
+          ? (parsed as { error: string }).error
+          : `Loomind API HTTP ${res.status}`;
+        throw new Error(msg);
+      }
+      return parsed as T;
+    } finally {
+      if (timer) clearTimeout(timer);
     }
-    if (!res.ok) {
-      const msg = parsed && typeof parsed === "object" && typeof (parsed as { error?: unknown }).error === "string"
-        ? (parsed as { error: string }).error
-        : `Loomind API HTTP ${res.status}`;
-      throw new Error(msg);
-    }
-    return parsed as T;
   }
 
   return {
@@ -79,11 +123,13 @@ export function createRemoteMcpBackend(opts: RemoteMcpOptions): LoomindMcpBacken
     applyCommands: (mapId, ops) =>
       call(`/api/v1/maps/${encodeURIComponent(mapId)}/commands`, { method: "POST", body: JSON.stringify({ ops }) }),
     readReviews: (mapId) => call(`/api/v1/maps/${encodeURIComponent(mapId)}/reviews`),
-    replyReview: (mapId, threadId, body) =>
-      call(`/api/v1/maps/${encodeURIComponent(mapId)}/reviews/${threadId}/reply`, {
+    replyReview: async (mapId, threadId, body) => {
+      const safeThreadId = assertValidThreadId(threadId);
+      return call(`/api/v1/maps/${encodeURIComponent(mapId)}/reviews/${safeThreadId}/reply`, {
         method: "POST",
         body: JSON.stringify({ body }),
-      }),
+      });
+    },
     searchKnowledge: (query, limit = 20) =>
       call(`/api/v1/knowledge/search?q=${encodeURIComponent(query)}&limit=${encodeURIComponent(String(limit))}`),
   };
@@ -116,9 +162,16 @@ export function createMemoryMcpBackend(initialMaps: MemoryMapRecord[] = []): Loo
       const doc = input.outlineMarkdown?.trim()
         ? importFromMarkdown(input.outlineMarkdown)
         : createDocument([createSheet("sheet-1", input.title, createTopic("root", input.title))]);
-      if (input.structure) doc.sheets[0].structure = input.structure;
+      if (input.structure !== undefined) {
+        const parsedStructure = MindmapStructureSchema.safeParse(input.structure);
+        if (!parsedStructure.success) {
+          throw new Error(`Invalid mindmap structure: "${String(input.structure)}".`);
+        }
+        doc.sheets[0].structure = parsedStructure.data;
+      }
       const title = input.title.trim() || richTextToPlainText(doc.sheets[0].rootTopic.title) || "Untitled";
       doc.sheets[0].title = title;
+      MindmapDocumentSchema.parse(doc);
       const rec: MemoryMapRecord = { id, title, revision: 1, updatedAt: new Date().toISOString(), document: doc, reviews: [] };
       store.set(id, rec);
       return { id, title, revision: 1 };
@@ -175,10 +228,13 @@ export const LOOMIND_MCP_TOOLS = [
   },
   {
     name: "loomind_read_map",
-    description: "Read a Loomind mind map's structured outline, stable topic IDs, notes, and source citations.",
+    description: "Read a Loomind mind map's structured outline, stable topic IDs, notes, and source citations (omits raw inline base64 assets by default).",
     inputSchema: {
       type: "object",
-      properties: { mapId: { type: "string", description: "Target mind map UUID." } },
+      properties: {
+        mapId: { type: "string", description: "Target mind map UUID." },
+        includeDocument: { type: "boolean", description: "Optional: include document JSON (with inline base64 asset data stripped)." },
+      },
       required: ["mapId"],
     },
   },
@@ -250,8 +306,9 @@ export class LoomindMcpServer {
   constructor(private readonly backend: LoomindMcpBackend) {}
 
   async handleRequest(req: McpJsonRpcRequest): Promise<McpJsonRpcResponse | null> {
-    const id = req.id ?? null;
-    if (req.method === "notifications/initialized") return null;
+    // JSON-RPC 2.0 §4.1: requests without an `id` member are Notifications and MUST NOT receive a response.
+    if (req.id === undefined) return null;
+    const id = req.id;
 
     try {
       switch (req.method) {
@@ -330,14 +387,42 @@ export class LoomindMcpServer {
     switch (name) {
       case "loomind_list_maps":
         return this.backend.listMaps();
-      case "loomind_read_map":
-        return this.backend.readMap(String(args.mapId ?? ""));
-      case "loomind_create_map":
+      case "loomind_read_map": {
+        const data = await this.backend.readMap(String(args.mapId ?? ""));
+        const assetCount = data.document?.assets ? Object.keys(data.document.assets).length : 0;
+        if (args.includeDocument === true && data.document) {
+          return {
+            id: data.id,
+            title: data.title,
+            revision: data.revision,
+            outline: data.outline,
+            assetCount,
+            document: stripInlineAssetsFromDocument(data.document),
+          };
+        }
+        return {
+          id: data.id,
+          title: data.title,
+          revision: data.revision,
+          outline: data.outline,
+          assetCount,
+        };
+      }
+      case "loomind_create_map": {
+        let structure: MindmapStructure | undefined;
+        if (args.structure !== undefined) {
+          const parsed = MindmapStructureSchema.safeParse(args.structure);
+          if (!parsed.success) {
+            throw new Error(`Invalid mindmap structure: "${String(args.structure)}".`);
+          }
+          structure = parsed.data;
+        }
         return this.backend.createMap({
           title: String(args.title ?? "Untitled Mind Map"),
           outlineMarkdown: typeof args.outlineMarkdown === "string" ? args.outlineMarkdown : undefined,
-          structure: typeof args.structure === "string" ? (args.structure as MindmapStructure) : undefined,
+          structure,
         });
+      }
       case "loomind_apply_commands":
         return this.backend.applyCommands(
           String(args.mapId ?? ""),
@@ -345,12 +430,14 @@ export class LoomindMcpServer {
         );
       case "loomind_read_reviews":
         return this.backend.readReviews(String(args.mapId ?? ""));
-      case "loomind_reply_review":
+      case "loomind_reply_review": {
+        const threadId = assertValidThreadId(Number(args.threadId));
         return this.backend.replyReview(
           String(args.mapId ?? ""),
-          Number(args.threadId),
+          threadId,
           String(args.body ?? ""),
         );
+      }
       case "loomind_search_knowledge":
         return this.backend.searchKnowledge(
           String(args.query ?? ""),

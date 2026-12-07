@@ -1,3 +1,4 @@
+import "./editor-styles.css";
 import { useEffect, useState, type ReactNode } from "react";
 import { LocalImmerSyncAdapter, type MindmapDocument, type SyncAdapter } from "@mindmap/core";
 import { MindmapEditor, type AiChatPersistence, type LeftPanelMode } from "@mindmap/editor";
@@ -34,6 +35,8 @@ export function ReadOnlyMap({ id, access, theme, navigation, leftPanel, onLeftPa
   const token = "token" in access ? access.token : undefined;
   const [sharePassword, setSharePassword] = useState("");
   const [passwordDraft, setPasswordDraft] = useState("");
+  const [passwordAttempt, setPasswordAttempt] = useState(0);
+  const [passwordError, setPasswordError] = useState(false);
   const [view, setView] = useState<{ adapter: SyncAdapter; title: string } | null>(null);
   const [status, setStatus] = useState<"loading" | "ready" | "retrying" | "unavailable" | "password">("loading");
   useEffect(() => {
@@ -43,6 +46,9 @@ export function ReadOnlyMap({ id, access, theme, navigation, leftPanel, onLeftPa
     let timer: number | undefined;
     let pending = false;
     let ended = false;
+    // Password-protected public links execute expensive PBKDF2 hashing on the Worker per request;
+    // back off polling once unlocked so live viewers don't hammer PBKDF2 every 5 seconds.
+    const pollIntervalMs = !owner && sharePassword ? 30_000 : 5_000;
     async function refresh() {
       window.clearTimeout(timer);
       if (ended || pending || document.hidden) return;
@@ -61,12 +67,14 @@ export function ReadOnlyMap({ id, access, theme, navigation, leftPanel, onLeftPa
           revision = next.revision;
           setView({ adapter: live.adapter, title: mapTitle(next.document) });
         }
+        setPasswordError(false);
         setStatus("ready");
       } catch (reason) {
         if (ended) return;
         if (reason instanceof CloudError && reason.status === 401 && !owner) {
           ended = true;
           setView(null);
+          setPasswordError(Boolean(sharePassword));
           setStatus("password");
         } else if (reason instanceof CloudError && [401, 403, 404].includes(reason.status)) {
           ended = true;
@@ -75,7 +83,7 @@ export function ReadOnlyMap({ id, access, theme, navigation, leftPanel, onLeftPa
         } else setStatus("retrying");
       } finally {
         pending = false;
-        if (!ended && !document.hidden) timer = window.setTimeout(refresh, 5_000);
+        if (!ended && !document.hidden) timer = window.setTimeout(refresh, pollIntervalMs);
       }
     }
     void refresh();
@@ -88,7 +96,7 @@ export function ReadOnlyMap({ id, access, theme, navigation, leftPanel, onLeftPa
       document.removeEventListener("visibilitychange", refresh);
       window.removeEventListener("online", refresh);
     };
-  }, [id, owner, token, sharePassword]);
+  }, [id, owner, token, sharePassword, passwordAttempt]);
 
   if (status === "password") {
     return (
@@ -99,20 +107,27 @@ export function ReadOnlyMap({ id, access, theme, navigation, leftPanel, onLeftPa
           onSubmit={(e) => {
             e.preventDefault();
             if (!passwordDraft.trim()) return;
+            setPasswordError(false);
             setStatus("loading");
             setSharePassword(passwordDraft);
+            setPasswordAttempt((count) => count + 1);
           }}
           style={{ display: "flex", gap: 8, marginTop: 12 }}
         >
           <input
             type="password"
             value={passwordDraft}
-            onChange={(e) => setPasswordDraft(e.target.value)}
+            onChange={(e) => { setPasswordDraft(e.target.value); if (passwordError) setPasswordError(false); }}
             placeholder={locale === "zh" ? "访问密码…" : "Access password…"}
             autoFocus
           />
           <button type="submit" className="lm-primary-button">{locale === "zh" ? "解锁" : "Unlock"}</button>
         </form>
+        {passwordError && (
+          <p className="lm-form-error" role="alert" style={{ marginTop: 10 }}>
+            {locale === "zh" ? "访问密码不正确，请重试。" : "Incorrect password. Please try again."}
+          </p>
+        )}
       </div>
     );
   }

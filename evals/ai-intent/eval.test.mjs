@@ -14,7 +14,7 @@ import {
   segmentSourcePassages,
   validateDataset,
 } from "./scorer.mjs";
-import { formatMarkdownReport, runEval } from "./run.mjs";
+import { formatMarkdownReport, runEval, runLiveSample } from "./run.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const dataset = JSON.parse(readFileSync(resolve(__dirname, "dataset.json"), "utf8"));
@@ -150,7 +150,7 @@ test("runEval executes offline baseline end-to-end and formats both Markdown and
   assert.equal(md, formatted);
 });
 
-test("runEval resolves built @loomind/ai dist directly via workspace core dist hook when built", async () => {
+test("runEval resolves built @loomind/ai dist directly via workspace core dist hook and enforces >=90% accuracy", async () => {
   const aiDist = resolve(__dirname, "../../packages/ai/dist/index.js");
   const coreDist = resolve(__dirname, "../../packages/core/dist/index.js");
   if (!existsSync(aiDist) || !existsSync(coreDist)) return;
@@ -159,4 +159,68 @@ test("runEval resolves built @loomind/ai dist directly via workspace core dist h
   assert.equal(report.adapter, "@loomind/ai:inferQuickIntentHints");
   assert.equal(report.summary.total, dataset.length);
   assert.equal(report.summary.passageSegmentationPct, 100);
+  assert.ok(report.summary.inputKindAccuracyPct >= 90, `ai-dist inputKind=${report.summary.inputKindAccuracyPct}%`);
+  assert.ok(report.summary.archetypeAccuracyPct >= 90, `ai-dist archetype=${report.summary.archetypeAccuracyPct}%`);
+  assert.ok(report.summary.structureAccuracyPct >= 95, `ai-dist structure=${report.summary.structureAccuracyPct}%`);
+  assert.ok(report.summary.tierAccuracyPct >= 95, `ai-dist tier=${report.summary.tierAccuracyPct}%`);
+  assert.ok(report.summary.groundingAccuracyPct >= 90, `ai-dist grounding=${report.summary.groundingAccuracyPct}%`);
+});
+
+test("runLiveSample sends Worker-compatible sourcePassages (.quote) + Origin header and extracts map_patch.partial + step search sources", async () => {
+  const sample = dataset.find((s) => s.id === "adv-zh-01");
+  assert.ok(sample);
+  const sampleWithSource = { ...sample, rawSourceText: "Zero Trust Identity guidelines\n\nEdge WAF controls." };
+
+  let capturedHeaders = null;
+  let capturedBody = null;
+  const mockFetch = async (_url, init) => {
+    capturedHeaders = init.headers;
+    capturedBody = JSON.parse(init.body);
+    const sse = [
+      `event: intent_spec\ndata: ${JSON.stringify({
+        spec: {
+          inputKind: sample.expected.inputKind,
+          goalArchetype: sample.expected.goalArchetype,
+          recommendedStructure: "brace",
+          groundingPolicy: sample.expected.groundingPolicy,
+        },
+      })}\n\n`,
+      `event: step\ndata: ${JSON.stringify({
+        id: "search-1",
+        phase: "search",
+        title: "Web search",
+        status: "done",
+        sources: [{ title: "NIST", url: "https://nist.gov/zt" }],
+      })}\n\n`,
+      `event: map_patch\ndata: ${JSON.stringify({
+        partial: {
+          recommendedStructure: "brace",
+          root: {
+            title: "Edge Computing Security",
+            children: [
+              { title: "Zero Trust Identity", citations: [{ sourceName: "NIST", url: "https://nist.gov/zt" }] },
+              { title: "mTLS Transport" },
+              { title: "Edge WAF Controls" },
+              { title: "Runtime Isolation" },
+            ],
+          },
+        },
+      })}\n\n`,
+      `event: done\ndata: ${JSON.stringify({ summary: "OK", appliedCount: 5 })}\n\n`,
+    ].join("");
+    return new Response(sse, { status: 200, headers: { "content-type": "text/event-stream" } });
+  };
+
+  const outcome = await runLiveSample(
+    sampleWithSource,
+    { EVAL_API_URL: "https://loomind.example/api/ai/stream" },
+    mockFetch,
+  );
+
+  assert.equal(capturedHeaders.origin, "https://loomind.example");
+  assert.ok(Array.isArray(capturedBody.sourcePassages) && capturedBody.sourcePassages.length > 0);
+  assert.ok(capturedBody.sourcePassages.every((p) => typeof p.quote === "string" && p.quote.length > 0));
+  assert.ok(outcome.mapScore, "map_patch.partial must populate mapScore");
+  assert.equal(outcome.mapScore.passed, true, JSON.stringify(outcome.mapScore));
+  assert.equal(outcome.mapScore.checks.citationUrlsOk, true);
 });

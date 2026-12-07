@@ -6,6 +6,7 @@ const TAVILY_RECALL_RESULTS = 10;
 const TAVILY_FOLLOWUP_RESULTS = 5;
 const MAX_DESCRIPTION_CHARS = 1_000;
 const MONTHLY_SEARCH_LIMIT = 1_000;
+const USER_DAILY_SEARCH_LIMIT = 20;
 const SEARCH_TIMEOUT_MS = 12_000;
 const IN_MAP_SHORTCUT_INTENTS = new Set<WorkerAiRequest["intent"]>([
   "restyle",
@@ -494,7 +495,40 @@ function findOfficialDomainCandidate(sources: SearchSource[], entityTokens: stri
   return null;
 }
 
-async function reserveSearchCredit(env: Env): Promise<void> {
+async function reserveSearchCredit(env: Env, subject?: string): Promise<void> {
+  if (subject) {
+    const userBucket = `search:tavily:user:${subject}`;
+    const [, userUpdate] = await env.DB.batch([
+      env.DB.prepare(
+        `INSERT INTO ai_usage_daily (bucket_key, day_utc, tier, request_count)
+         VALUES (?, date('now'), 'pro', 0)
+         ON CONFLICT(bucket_key, day_utc, tier) DO NOTHING`,
+      ).bind(userBucket),
+      env.DB.prepare(
+        `UPDATE ai_usage_daily
+         SET request_count = request_count + 1, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+         WHERE bucket_key = ? AND day_utc = date('now') AND tier = 'pro' AND request_count < ?
+           AND COALESCE((SELECT request_count FROM ai_usage_daily WHERE bucket_key = 'search:tavily' AND day_utc = date('now', 'start of month') AND tier = 'pro'), 0) < ?
+         RETURNING request_count AS count`,
+      ).bind(userBucket, USER_DAILY_SEARCH_LIMIT, MONTHLY_SEARCH_LIMIT),
+    ]);
+    const userRows = (userUpdate as { results?: Array<{ count: number }> }).results ?? [];
+    if (userRows.length === 0) throw new SearchQuotaReached();
+
+    const reservation = await env.DB.prepare(`INSERT INTO ai_usage_daily (bucket_key, day_utc, tier, request_count)
+      VALUES ('search:tavily', date('now', 'start of month'), 'pro', 1)
+      ON CONFLICT(bucket_key, day_utc, tier) DO UPDATE SET request_count = request_count + 1,
+        updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE request_count < ?`)
+      .bind(MONTHLY_SEARCH_LIMIT).run();
+    if (!reservation.meta.changes) {
+      await env.DB.prepare(
+        `UPDATE ai_usage_daily SET request_count = MAX(0, request_count - 1) WHERE bucket_key = ? AND day_utc = date('now') AND tier = 'pro'`,
+      ).bind(userBucket).run().catch(() => undefined);
+      throw new SearchQuotaReached();
+    }
+    return;
+  }
+
   const reservation = await env.DB.prepare(`INSERT INTO ai_usage_daily (bucket_key, day_utc, tier, request_count)
     VALUES ('search:tavily', date('now', 'start of month'), 'pro', 1)
     ON CONFLICT(bucket_key, day_utc, tier) DO UPDATE SET request_count = request_count + 1,
@@ -507,10 +541,11 @@ async function executeTavilyQuery(
   env: Env,
   payload: Record<string, unknown>,
   signal: AbortSignal,
+  subject?: string,
 ): Promise<unknown[]> {
   const apiKey = env.TAVILY_API_KEY?.trim();
   if (!apiKey) throw new Error("Missing Tavily API key");
-  await reserveSearchCredit(env);
+  await reserveSearchCredit(env, subject);
   signal.throwIfAborted();
   const response = await fetch("https://api.tavily.com/search", {
     method: "POST",
@@ -524,14 +559,14 @@ async function executeTavilyQuery(
     if (response.status === 432 || response.status === 433) throw new SearchQuotaReached();
     throw new Error(`Tavily HTTP ${response.status}`);
   }
-  const data = await readJson(response, 256 * 1024, "Web search response too large");
+  const data = await readJson(response, 256 * 1024, "Web search response too large", signal);
   if (!data || typeof data !== "object" || !("results" in data) || !Array.isArray(data.results)) {
     throw new Error("Invalid web search response");
   }
   return data.results;
 }
 
-async function fetchSources(env: Env, plan: SearchPlan, signal: AbortSignal): Promise<SearchSource[]> {
+async function fetchSources(env: Env, plan: SearchPlan, signal: AbortSignal, subject?: string): Promise<SearchSource[]> {
   const excludeDomains = buildExcludeDomains(plan);
   const firstPayload: Record<string, unknown> = {
     query: plan.query,
@@ -547,7 +582,7 @@ async function fetchSources(env: Env, plan: SearchPlan, signal: AbortSignal): Pr
         : {}),
   };
 
-  const firstRaw = await executeTavilyQuery(env, firstPayload, signal);
+  const firstRaw = await executeTavilyQuery(env, firstPayload, signal, subject);
   const context: SearchSourceContext = {
     entityTokens: plan.entityTokens,
     promptDomains: plan.promptDomains,
@@ -590,7 +625,7 @@ async function fetchSources(env: Env, plan: SearchPlan, signal: AbortSignal): Pr
           ...(excludeDomains.length > 0 ? { exclude_domains: excludeDomains } : {}),
         };
 
-    const secondRaw = await executeTavilyQuery(env, followupPayload, signal);
+    const secondRaw = await executeTavilyQuery(env, followupPayload, signal, subject);
     return normalizeSearchSources([...secondRaw, ...firstRaw], {
       ...context,
       maxSources: MAX_SOURCES,
@@ -602,6 +637,8 @@ async function fetchSources(env: Env, plan: SearchPlan, signal: AbortSignal): Pr
 }
 
 export interface SearchBeforeGenerationOptions {
+  /** Authenticated user subject for per-user daily Tavily quota enforcement. */
+  subject?: string;
   /** Stage 1 grounding policy. When `"none"` or `"user_sources_only"`, search is skipped without error. */
   groundingPolicy?: "none" | "user_sources_only" | "web_verify";
   /** Optional Stage 1 rewritten search query. */
@@ -665,7 +702,7 @@ export async function searchBeforeGenerationDetailed(
     deadline.addEventListener("abort", onAbort, { once: true });
   });
   try {
-    const sources = await Promise.race([fetchSources(env, plan, deadline), interrupted]);
+    const sources = await Promise.race([fetchSources(env, plan, deadline, options?.subject), interrupted]);
     deadline.throwIfAborted();
     const count = sources.length;
     const officialCount = sources.filter((s) => s.sourceType === "official" || s.sourceType === "docs").length;

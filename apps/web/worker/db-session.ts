@@ -18,6 +18,10 @@ export interface RequestDbScope {
  * they can hit the nearest regional replica while guaranteeing Read-Your-Writes causality.
  * Write requests pin to `"first-primary"` to avoid an unnecessary replica hop.
  */
+export function getRawDatabase(env: Env): D1Database | undefined {
+  return (env as Env & { __RAW_DB__?: D1Database }).__RAW_DB__ ?? env.DB;
+}
+
 export function createRequestDbScope(request: Request, env: Env): RequestDbScope {
   let initialized = false;
   let session: D1DatabaseSession | null = null;
@@ -47,6 +51,7 @@ export function createRequestDbScope(request: Request, env: Env): RequestDbScope
 
   const scopedEnv = new Proxy(env, {
     get(target, prop, receiver) {
+      if (prop === "__RAW_DB__") return target.DB;
       if (prop === "DB") return resolve();
       return Reflect.get(target, prop, receiver);
     },

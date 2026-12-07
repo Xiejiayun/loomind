@@ -123,11 +123,17 @@ function thumbnailImage(doc: MindmapDocument, topic: MindmapTopic, refs: Map<str
   const image = topic.image;
   const asset = image && doc.assets[image.resourceId];
   if (!image || !asset) return;
+  const href = asset.dataBase64
+    ? `data:${asset.mimeType};base64,${escapeXml(asset.dataBase64)}`
+    : asset.externalUrl
+      ? escapeXml(asset.externalUrl)
+      : null;
+  if (!href) return;
   let ref = refs.get(image.resourceId);
   if (!ref) {
     ref = `thumbnail-image-${refs.size}`;
     refs.set(image.resourceId, ref);
-    svg.push(`<defs><symbol id="${ref}" viewBox="0 0 ${asset.width} ${asset.height}"><image width="${asset.width}" height="${asset.height}" href="data:${asset.mimeType};base64,${escapeXml(asset.dataBase64)}" /></symbol></defs>`);
+    svg.push(`<defs><symbol id="${ref}" viewBox="0 0 ${asset.width} ${asset.height}"><image width="${asset.width}" height="${asset.height}" href="${href}" /></symbol></defs>`);
   }
   const top = image.pos === "top";
   const scale = Math.min(1, Math.min(image.width, top ? 220 : 160) / asset.width, Math.min(image.height, top ? 140 : 120) / asset.height);

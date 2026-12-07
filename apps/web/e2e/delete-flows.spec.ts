@@ -102,7 +102,9 @@ test("deletes mind maps from home recent cards, sidebar, editor toolbar, and pur
   await sidebar.getByRole("link", { name: "Editor Map" }).click();
   await expect(page).toHaveURL(`/app/mindmaps/${spaceMapId}`);
   await expect(page.getByRole("application")).toBeVisible();
-  await page.locator(".lm-editor-navigation").getByRole("button", { name: "Delete Editor Map" }).click();
+  const nav = page.locator(".lm-editor-navigation");
+  await nav.getByRole("button", { name: "More actions" }).click();
+  await nav.getByRole("menuitem", { name: "Delete Editor Map" }).click();
   await expect(mapDialog).toBeVisible();
   await mapDialog.getByRole("button", { name: "Move to Trash" }).click();
   await expect(page).toHaveURL(`/app/workspaces/${spaceId}`);

@@ -3,6 +3,7 @@ export {
   type MindmapEditorProps,
   type LeftPanelMode,
 } from "./MindmapEditor.js";
+export { EditorErrorBoundary, type EditorErrorBoundaryProps } from "./EditorErrorBoundary.js";
 export { resolveInitialLeftPanel, type ResolveInitialLeftPanelOptions } from "./chrome/left-panel.js";
 export {
   AiClientError,

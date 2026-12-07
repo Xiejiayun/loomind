@@ -86,10 +86,17 @@ interface HybridCanvasProps {
   onOpenAi?: () => void;
 }
 
-function acceptsCanvasInput(editor: HTMLElement | null) {
+export function acceptsCanvasInput(editor: HTMLElement | null): boolean {
   const focused = document.activeElement as HTMLElement | null;
-  if (!focused || focused === document.body) return true;
-  return editor?.contains(focused) && !focused.matches("input, textarea, select") && !focused.isContentEditable;
+  if (!focused || focused === document.body || focused === document.documentElement) {
+    if (!editor) return false;
+    // Allow body-level canvas shortcuts ONLY when there is a single mounted MindmapEditor
+    // and no open modal dialog outside this editor, preventing multi-instance hijacking.
+    const allEditors = document.querySelectorAll("[data-loomind-editor-root]");
+    if (allEditors.length > 1) return false;
+    return true;
+  }
+  return Boolean(editor?.contains(focused) && !focused.matches("input, textarea, select") && !focused.isContentEditable);
 }
 
 export const HybridCanvas: React.FC<HybridCanvasProps> = ({
@@ -236,16 +243,26 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
     [layout.bounds, workspaceCanvas, readOnly],
   );
 
-  // Measure viewport container & keep auto-fitted on resize if user hasn't manually panned/zoomed
+  const computeFitCameraRef = useRef(computeFitCamera);
+  computeFitCameraRef.current = computeFitCamera;
+
+  // Measure viewport container & keep auto-fitted on actual container resize (not layout.bounds edits)
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
+    let lastW = 0;
+    let lastH = 0;
     const ro = new ResizeObserver((entries) => {
       const rect = entries[0]?.contentRect;
       if (!rect || rect.width <= 0 || rect.height <= 0) return;
-      setViewportSize({ width: rect.width, height: rect.height });
+      const w = Math.round(rect.width);
+      const h = Math.round(rect.height);
+      if (w === lastW && h === lastH) return;
+      lastW = w;
+      lastH = h;
+      setViewportSize((prev) => (prev.width === w && prev.height === h ? prev : { width: w, height: h }));
       if (!userMovedCameraRef.current) {
-        const next = computeFitCamera(rect.width, rect.height);
+        const next = computeFitCameraRef.current(w, h);
         cameraRef.current = next;
         applyTransformDom(next);
         setCamera(next);
@@ -253,7 +270,7 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
     });
     ro.observe(el);
     return () => ro.disconnect();
-  }, [containerRef, computeFitCamera, applyTransformDom, setCamera]);
+  }, [containerRef, applyTransformDom, setCamera]);
 
   // Synchronous pre-paint auto-fit on initial mount or sheet/structure/spacing change (zero jump!)
   const layoutKey = `${sheet.id}:${sheet.structure}:${sheet.spacing}:${drillRootId ?? ""}`;
@@ -802,7 +819,12 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
       const m: MarqueeState = { startX, startY, curX: startX, curY: startY };
       setMarquee(m);
 
+      let marqueeRafId: number | null = null;
       const cleanup = () => {
+        if (marqueeRafId !== null) {
+          cancelAnimationFrame(marqueeRafId);
+          marqueeRafId = null;
+        }
         if (cancelPointerOpRef.current === cancel) cancelPointerOpRef.current = null;
         window.removeEventListener("pointermove", onMove);
         window.removeEventListener("pointerup", onUp);
@@ -819,7 +841,12 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
         if (ev.pointerId !== activePointerId) return;
         m.curX = ev.clientX - rect.left;
         m.curY = ev.clientY - rect.top;
-        setMarquee({ ...m });
+        if (marqueeRafId === null) {
+          marqueeRafId = requestAnimationFrame(() => {
+            marqueeRafId = null;
+            setMarquee({ ...m });
+          });
+        }
       };
       const onUp = (ev: PointerEvent) => {
         if (ev.pointerId !== activePointerId) return;

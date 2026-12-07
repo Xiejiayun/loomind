@@ -8,9 +8,13 @@ export default tseslint.config(
     ignores: [
       "**/dist/**",
       "**/.tmp/**",
+      "**/.temp/**",
+      "**/.worktrees/**",
       "**/node_modules/**",
       "apps/web/worker/env.d.ts",
-      "docs/**",
+      "docs/**/*",
+      "!docs/recovery/**",
+      "docs/recovery/**/*.md",
     ],
   },
   js.configs.recommended,
@@ -21,7 +25,6 @@ export default tseslint.config(
       ecmaVersion: 2024,
       sourceType: "module",
       globals: {
-        ...globals.browser,
         ...globals.es2024,
       },
     },
@@ -35,6 +38,38 @@ export default tseslint.config(
           caughtErrorsIgnorePattern: "^_",
         },
       ],
+    },
+  },
+  {
+    files: [
+      "packages/editor/src/**/*.{ts,tsx}",
+      "apps/web/src/**/*.{ts,tsx}",
+      "examples/**/*.{ts,tsx}",
+      "docs/recovery/**/*.js",
+    ],
+    languageOptions: {
+      globals: {
+        ...globals.browser,
+        ...globals.es2024,
+      },
+    },
+  },
+  {
+    files: ["packages/core/src/**/*.ts", "packages/ai/src/**/*.ts"],
+    languageOptions: {
+      globals: {
+        ...globals.worker,
+        ...globals.es2024,
+      },
+    },
+  },
+  {
+    files: ["apps/web/worker/**/*.ts"],
+    languageOptions: {
+      globals: {
+        ...globals.serviceworker,
+        ...globals.es2024,
+      },
     },
   },
   {
@@ -61,6 +96,16 @@ export default tseslint.config(
     ],
     languageOptions: {
       globals: {
+        ...globals.node,
+        ...globals.es2024,
+      },
+    },
+  },
+  {
+    files: ["apps/web/test/**/*.ts", "packages/*/test/**/*.ts", "apps/web/e2e/**/*.ts"],
+    languageOptions: {
+      globals: {
+        ...globals.browser,
         ...globals.node,
         ...globals.es2024,
       },

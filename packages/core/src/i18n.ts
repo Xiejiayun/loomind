@@ -37,8 +37,6 @@ function syncDocumentLang(locale: Locale) {
   }
 }
 
-syncDocumentLang(currentLocale);
-
 export function getLocale(): Locale {
   return currentLocale;
 }

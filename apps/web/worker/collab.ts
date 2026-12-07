@@ -139,7 +139,8 @@ export async function handleCollab(
         )
         SELECT entry.seq, entry.peer_id AS peerId, entry.actor, entry.update_b64 AS updateB64
         FROM page JOIN mindmap_crdt_updates AS entry ON entry.seq = page.seq
-        WHERE page.bytes <= ? ORDER BY entry.seq
+        WHERE page.bytes <= ? OR page.seq = (SELECT MIN(seq) FROM page)
+        ORDER BY entry.seq
       `).bind(id, room, since, MAX_UPDATE_B64_LEN),
       activePeersQuery(db, id, nowMs),
     ]);
@@ -225,6 +226,7 @@ export async function handleCollab(
         viewport_json = excluded.viewport_json,
         presenting = excluded.presenting,
         updated_at = excluded.updated_at
+      WHERE mindmap_presence.actor = excluded.actor
     `).bind(peerId, subject, name, color, JSON.stringify(selectedTopicIds), viewportJson, presenting, nowMs, id, subject, subject, subject, subject, room, room),
     db.prepare(`DELETE FROM mindmap_presence WHERE mindmap_id = ? AND updated_at < ?
       AND EXISTS (SELECT 1 FROM mindmaps m WHERE m.id = mindmap_id AND ${mapAccessSql()})`)

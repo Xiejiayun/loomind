@@ -72,8 +72,9 @@ const FORBIDDEN_PI = /<\?(?!xml(?:\s|\?>))/i;
 const SAFE_DATA_IMAGE_RE = /^data:image\/(?:png|jpeg|webp);base64,/i;
 const DANGEROUS_URI_SCHEME_RE = /^(?:javascript:|vbscript:|data:|https?:|\/\/|file:|ftp:)/i;
 const FORBIDDEN_CSS_IMPORT_RE = /@import\b/i;
-const FORBIDDEN_CSS_EXPR_RE = /(?:expression\s*\(|-moz-binding\b|behavior\s*:)/i;
-const CSS_URL_RE = /url\s*\(\s*(['"]?)([^)'"\s]*)/gi;
+const FORBIDDEN_CSS_EXPR_RE = /(?:expression\s*\(|-moz-binding\b|behavior\s*:|\bimage-set\s*\()/i;
+const CSS_URL_RE = /url\s*\(\s*(?:"([^"]*)"|'([^']*)'|([^)\s]*))\s*\)/gi;
+const RESOURCE_REF_TAGS = new Set(["image", "feimage", "use", "script", "a", "pattern", "filter", "mask", "clippath", "lineargradient", "radialgradient", "tref"]);
 
 function decodeXmlEntities(input: string): string {
   return input.replace(/&(?:#x([0-9a-f]+)|#(\d+)|([a-z]+));?/gi, (match, hex?: string, dec?: string, named?: string) => {
@@ -114,33 +115,44 @@ function normalizeForUriCheck(value: string): string {
   return decodeXmlEntities(value).replace(/[\u0000-\u0020]+/g, "");
 }
 
-function isDangerousUriValue(rawValue: string, splitSemicolons = false): boolean {
+function isDangerousUriValue(rawValue: string, splitSemicolons = false, requireFragmentOrSafeData = false): boolean {
   if (!splitSemicolons) {
     const normalized = normalizeForUriCheck(rawValue);
     if (!normalized || SAFE_DATA_IMAGE_RE.test(normalized)) return false;
-    return DANGEROUS_URI_SCHEME_RE.test(normalized);
+    if (DANGEROUS_URI_SCHEME_RE.test(normalized)) return true;
+    if (requireFragmentOrSafeData && !normalized.startsWith("#")) return true;
+    return false;
   }
-  const strippedSafe = rawValue.replace(/data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=\s]*/gi, "");
+  // Decode XML entities BEFORE splitting on semicolons so `&#x6a;avascript:` cannot split across an entity semicolon.
+  const decoded = decodeXmlEntities(rawValue);
+  const strippedSafe = decoded.replace(/data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=\s]*/gi, "");
   for (const part of strippedSafe.split(";")) {
-    const normalized = normalizeForUriCheck(part);
+    // eslint-disable-next-line no-control-regex
+    const normalized = part.replace(/[\u0000-\u0020]+/g, "");
     if (!normalized || SAFE_DATA_IMAGE_RE.test(normalized)) continue;
     if (DANGEROUS_URI_SCHEME_RE.test(normalized)) return true;
+    if (requireFragmentOrSafeData && !normalized.startsWith("#")) return true;
   }
   return false;
 }
 
 function isDangerousCss(rawCss: string): boolean {
-  const decoded = decodeCssEscapes(decodeXmlEntities(rawCss))
+  const unwrapped = rawCss.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1");
+  const decoded = decodeCssEscapes(decodeXmlEntities(unwrapped))
     .replace(/\/\*[\s\S]*?\*\//g, "");
   if (FORBIDDEN_CSS_IMPORT_RE.test(decoded)) return true;
   if (FORBIDDEN_CSS_EXPR_RE.test(decoded)) return true;
   CSS_URL_RE.lastIndex = 0;
   let match: RegExpExecArray | null;
   while ((match = CSS_URL_RE.exec(decoded)) !== null) {
-    const target = match[2].trim();
+    const rawTarget = match[1] ?? match[2] ?? match[3] ?? "";
+    // eslint-disable-next-line no-control-regex
+    const target = rawTarget.replace(/[\u0000-\u0020]+/g, "");
     if (!target || target.startsWith("#")) continue;
     return true;
   }
+  // Reject malformed / unclosed `url(` invocations that do not match CSS_URL_RE
+  if (/url\s*\(/i.test(decoded.replace(CSS_URL_RE, ""))) return true;
   return false;
 }
 
@@ -148,8 +160,6 @@ function stripNamespace(name: string): string {
   const idx = name.lastIndexOf(":");
   return idx >= 0 ? name.slice(idx + 1) : name;
 }
-
-const STYLE_CLOSE_RE = /<\/\s*(?:[A-Za-z0-9_-]+:)?style\s*>/i;
 
 /**
  * Validates that an SVG asset contains static vector markup without active scripts,
@@ -267,7 +277,13 @@ export function isSafeSvgContent(svgText: string): boolean {
       }
 
       if (localAttr.startsWith("on")) return false;
-      if (URI_ATTR_NAMES.has(localAttr) && isDangerousUriValue(attrValue, localAttr === "values")) return false;
+      if (rawAttr === "xml:base" || localAttr === "base") return false;
+      if (URI_ATTR_NAMES.has(localAttr)) {
+        const requireFragment =
+          (localAttr === "href" || localAttr === "src" || localAttr === "data") &&
+          RESOURCE_REF_TAGS.has(localTagName);
+        if (isDangerousUriValue(attrValue, localAttr === "values", requireFragment)) return false;
+      }
       if (localAttr === "style" && isDangerousCss(attrValue)) return false;
       if (isAnimation && localAttr === "attributename") {
         const targetAttr = stripNamespace(decodeXmlEntities(attrValue).trim().toLowerCase());
@@ -283,11 +299,31 @@ export function isSafeSvgContent(svgText: string): boolean {
     }
 
     if (localTagName === "style" && !selfClosing) {
-      const rest = cleaned.slice(cursor);
-      const closeMatch = STYLE_CLOSE_RE.exec(rest);
-      if (!closeMatch) return false;
-      if (isDangerousCss(rest.slice(0, closeMatch.index))) return false;
-      cursor += closeMatch.index + closeMatch[0].length;
+      // Scan past CDATA blocks so `</style>` inside `<![CDATA[...]]>` cannot terminate style scanning early.
+      let stylePos = cursor;
+      let styleCloseStart = -1;
+      let styleCloseEnd = -1;
+      while (stylePos < len) {
+        if (cleaned.startsWith("<![CDATA[", stylePos)) {
+          const cdataEnd = cleaned.indexOf("]]>", stylePos + 9);
+          if (cdataEnd === -1) return false;
+          stylePos = cdataEnd + 3;
+          continue;
+        }
+        if (cleaned[stylePos] === "<") {
+          const slice = cleaned.slice(stylePos);
+          const closeMatch = /^<\/\s*(?:[A-Za-z0-9_-]+:)?style\s*>/i.exec(slice);
+          if (closeMatch) {
+            styleCloseStart = stylePos;
+            styleCloseEnd = stylePos + closeMatch[0].length;
+            break;
+          }
+        }
+        stylePos += 1;
+      }
+      if (styleCloseStart === -1) return false;
+      if (isDangerousCss(cleaned.slice(cursor, styleCloseStart))) return false;
+      cursor = styleCloseEnd;
     }
 
     i = cursor;

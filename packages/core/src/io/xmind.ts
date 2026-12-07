@@ -33,7 +33,7 @@ import {
   type TopicProvenance,
   type TopicStyleOverride,
 } from "../model/document.js";
-import { validateDocumentInvariants } from "../model/invariants.js";
+import { MAX_DOCUMENT_TOPICS, MAX_SHEETS_PER_DOCUMENT, MAX_TOPIC_DEPTH, validateDocumentInvariants } from "../model/invariants.js";
 import {
   MindmapBoundarySchema,
   MindmapDocumentSchema,
@@ -200,8 +200,10 @@ function topicToXMind(
   }
   if (topic.image) {
     const image = images.write(topic.image);
-    out.image = image.native;
-    extContent.image = image.meta;
+    if (image) {
+      out.image = image.native;
+      extContent.image = image.meta;
+    }
   }
   if (topic.task) extContent.task = topic.task;
   if (topic.subtitle) extContent.subtitle = topic.subtitle;
@@ -346,16 +348,29 @@ function parseCalloutStyle(raw: unknown): TopicStyleOverride | undefined {
   return res.success && Object.keys(res.data).length > 0 ? res.data : undefined;
 }
 
+interface XMindParseCounter {
+  topics: number;
+}
+
 function xmindToTopic(
   raw: XMindTopicJson,
   ids: IdAllocator,
   collectedSummaries: MindmapSummary[],
   collectedBoundaries: MindmapBoundary[],
   images: ReturnType<typeof imageReader>,
+  counter: XMindParseCounter,
+  depth = 0,
 ): MindmapTopic {
+  if (depth > MAX_TOPIC_DEPTH) {
+    throw new Error(`Invalid .xmind archive: topic nesting exceeds maximum depth of ${MAX_TOPIC_DEPTH}`);
+  }
+  counter.topics += 1;
+  if (counter.topics > MAX_DOCUMENT_TOPICS) {
+    throw new Error(`Invalid .xmind archive: topic count exceeds maximum of ${MAX_DOCUMENT_TOPICS}`);
+  }
   const topicId = ids.allocate(raw.id, "xm");
   const children = (raw.children?.attached ?? []).map((c) =>
-    xmindToTopic(c, ids, collectedSummaries, collectedBoundaries, images),
+    xmindToTopic(c, ids, collectedSummaries, collectedBoundaries, images, counter, depth + 1),
   );
   const calloutRaw = raw.children?.callout?.[0];
   const ext = readObjectExt(raw.extensions);
@@ -419,7 +434,7 @@ function xmindToTopic(
   if (Array.isArray(raw.summaries) && raw.summaries.length > 0 && children.length > 0) {
     const summaryTopicsByRawId = new Map<string, MindmapTopic>();
     for (const st of raw.children?.summary ?? []) {
-      const converted = xmindToTopic(st, ids, collectedSummaries, collectedBoundaries, images);
+      const converted = xmindToTopic(st, ids, collectedSummaries, collectedBoundaries, images, counter, 0);
       if (typeof st.id === "string" && st.id.trim()) {
         summaryTopicsByRawId.set(st.id.trim(), converted);
       }
@@ -653,13 +668,21 @@ function unzipXMindBounded(zipBytes: Uint8Array): Record<string, Uint8Array> {
   return entries;
 }
 
+function safeXmlCodePoint(cp: number): string {
+  if (!Number.isInteger(cp) || cp <= 0 || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) {
+    return "\uFFFD";
+  }
+  return String.fromCodePoint(cp);
+}
+
 function decodeXmlEntities(raw: string): string {
   return raw
     .replace(/&lt;/g, "<")
     .replace(/&gt;/g, ">")
     .replace(/&quot;/g, '"')
     .replace(/&apos;/g, "'")
-    .replace(/&#(\d+);/g, (_, num) => String.fromCodePoint(Number(num)))
+    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => safeXmlCodePoint(parseInt(hex, 16)))
+    .replace(/&#(\d+);/g, (_, num) => safeXmlCodePoint(parseInt(num, 10)))
     .replace(/&amp;/g, "&");
 }
 
@@ -767,6 +790,10 @@ export function analyzeXMindImport(zipBytes: Uint8Array, locale: Locale = getLoc
     throw new Error("Invalid .xmind archive: content.json must contain at least one sheet");
   }
 
+  if (rawSheets.length > MAX_SHEETS_PER_DOCUMENT) {
+    throw new Error(`Invalid .xmind archive: sheet count exceeds maximum of ${MAX_SHEETS_PER_DOCUMENT}`);
+  }
+
   let topicCount = 0;
   let notesCount = 0;
   let labelsOverflow = 0;
@@ -774,16 +801,22 @@ export function analyzeXMindImport(zipBytes: Uint8Array, locale: Locale = getLoc
   let relationshipsCount = 0;
   const imageCount = Object.keys(entries).filter((k) => k.startsWith("resources/")).length;
 
-  const walk = (t: XMindTopicJson) => {
+  const walk = (t: XMindTopicJson, depth: number) => {
+    if (depth > MAX_TOPIC_DEPTH) {
+      throw new Error(`Invalid .xmind archive: topic nesting exceeds maximum depth of ${MAX_TOPIC_DEPTH}`);
+    }
     topicCount += 1;
+    if (topicCount > MAX_DOCUMENT_TOPICS) {
+      throw new Error(`Invalid .xmind archive: topic count exceeds maximum of ${MAX_DOCUMENT_TOPICS}`);
+    }
     if (t.notes?.plain?.content?.trim()) notesCount += 1;
     if (Array.isArray(t.labels) && t.labels.length > 6) labelsOverflow += 1;
     if (Array.isArray(t.summaries)) summariesCount += t.summaries.length;
-    for (const c of t.children?.attached ?? []) walk(c);
-    for (const d of t.children?.detached ?? []) walk(d);
+    for (const c of t.children?.attached ?? []) walk(c, depth + 1);
+    for (const d of t.children?.detached ?? []) walk(d, 0);
   };
   for (const s of rawSheets) {
-    if (s?.rootTopic) walk(s.rootTopic);
+    if (s?.rootTopic) walk(s.rootTopic, 0);
     if (Array.isArray(s?.relationships)) relationshipsCount += s.relationships.length;
   }
 
@@ -856,9 +889,13 @@ export function importFromXMind(zipBytes: Uint8Array): MindmapDocument {
   if (!Array.isArray(rawSheets) || rawSheets.length === 0) {
     throw new Error("Invalid .xmind archive: content.json must contain at least one sheet");
   }
+  if (rawSheets.length > MAX_SHEETS_PER_DOCUMENT) {
+    throw new Error(`Invalid .xmind archive: sheet count exceeds maximum of ${MAX_SHEETS_PER_DOCUMENT}`);
+  }
 
   const ids = new IdAllocator();
   const images = imageReader(entries);
+  const parseCounter: XMindParseCounter = { topics: 0 };
   let activeSheetId: string | undefined;
   let documentTheme: MindmapDocument["theme"] | undefined;
   const sheets: MindmapSheet[] = (rawSheets as XMindSheetJson[]).map((rs, idx) => {
@@ -870,12 +907,12 @@ export function importFromXMind(zipBytes: Uint8Array): MindmapDocument {
     const summaries: MindmapSummary[] = [];
     const boundaries: MindmapBoundary[] = [];
 
-    const rootTopic = xmindToTopic(rs.rootTopic, ids, summaries, boundaries, images);
+    const rootTopic = xmindToTopic(rs.rootTopic, ids, summaries, boundaries, images, parseCounter, 0);
     const floatingTopics = (rs.rootTopic.children?.detached ?? []).map((f) =>
-      xmindToTopic(f, ids, summaries, boundaries, images),
+      xmindToTopic(f, ids, summaries, boundaries, images, parseCounter, 0),
     );
 
-    const sheetTopicIds = collectSheetTopicIds({ rootTopic, floatingTopics, summaries });
+  const sheetTopicIds = collectSheetTopicIds({ rootTopic, floatingTopics, summaries });
 
     // Restore subtree boundaries from loomind:v1 extension if valid
     const sheetExt = readObjectExt(rs.extensions);
@@ -894,7 +931,7 @@ export function importFromXMind(zipBytes: Uint8Array): MindmapDocument {
         : undefined;
     if (rangeMetaMap) {
       for (const b of boundaries) {
-        const meta = rangeMetaMap[b.id];
+        const meta = rangeMetaMap[b.id] ?? Object.entries(rangeMetaMap).find(([rawId]) => ids.resolve(rawId) === b.id)?.[1];
         if (!meta || typeof meta !== "object") continue;
         const probe = MindmapBoundarySchema.safeParse({
           ...b,

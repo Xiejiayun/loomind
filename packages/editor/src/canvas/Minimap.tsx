@@ -100,12 +100,11 @@ const MinimapContent: React.FC<MinimapProps> = ({ layout, appearance, viewportRe
   };
   const scale = Math.min(w / viewBox.width, h / viewBox.height);
 
-  const measuredRect = viewportRef?.current?.getBoundingClientRect();
   const vw =
-    (measuredRect && measuredRect.width > 0 ? measuredRect.width : viewportSize?.width) ??
+    viewportSize?.width ??
     (typeof window !== "undefined" ? window.innerWidth : 1200);
   const vh =
-    (measuredRect && measuredRect.height > 0 ? measuredRect.height : viewportSize?.height) ??
+    viewportSize?.height ??
     (typeof window !== "undefined" ? window.innerHeight : 800);
 
   // Current viewport rectangle in world coordinates

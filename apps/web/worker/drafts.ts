@@ -1,10 +1,10 @@
 import { safeParseMindmapDocument, validateDocumentInvariants } from "@mindmap/core/model";
 import { DRAFT_LIMIT, DRAFT_SIZE_ERROR, LIVE_HEADER, LIVE_KNOWN_HEADER, MAP_ID, MAX_CHECKPOINT_B64, OWNER_HEADER, mapTitle, type CloudDraft, type MindmapSummary } from "../src/drafts/shared.js";
 import { checkpointQuery, parseCheckpoint, prepareCheckpoint, replaceCheckpoint, resolveCheckpoint } from "./checkpoints.js";
-import { pruneOrphanContentBlobs } from "./content-storage.js";
-import { HttpError, json, readJson, requireOrigin } from "./http.js";
-import { packDocument, pruneBlocks, unpackDocument, writeDocumentStorage } from "./document-storage.js";
-import { clearKnowledgeIndex, syncKnowledgeIndex } from "./knowledge.js";
+import { pruneOrphanContentBlobs, upsertContentBlobStatement } from "./content-storage.js";
+import { HttpError, json, readJson, requireOrigin, securityHeaders } from "./http.js";
+import { packDocument, pruneRevisionsStatements, unpackDocument, writeDocumentStorage } from "./document-storage.js";
+import { syncKnowledgeIndex } from "./knowledge.js";
 import {
   accessibleMindmapsListSql,
   activeLiveRoomSql,
@@ -73,7 +73,7 @@ export async function handleDraft(request: Request, env: Env, subject: string | 
         if (!check) return json({ revision: 0, document: null });
         if (check.revision === knownRev && check.room === knownRoom) {
           metrics?.version(check.revision);
-          return new Response(null, { status: 304, headers: { "Cache-Control": "no-store", ETag: `"${check.revision}"` } });
+          return new Response(null, { status: 304, headers: securityHeaders({ "Cache-Control": "no-store", ETag: `"${check.revision}"` }) });
         }
       }
       const [head, parts] = await db.batch([visibleLiveMindmapQuery(db, subject, id), checkpointQuery(db, subject, id)]);
@@ -116,14 +116,15 @@ export async function handleDraft(request: Request, env: Env, subject: string | 
       db.prepare("DELETE FROM mindmap_revisions WHERE mindmap_id = ? AND EXISTS (SELECT 1 FROM mindmaps WHERE id = ? AND owner = ?)").bind(id, id, subject),
       db.prepare("DELETE FROM share_invites WHERE type = 'mindmap' AND resource_id = ? AND created_by = ?").bind(id, subject),
       db.prepare("DELETE FROM direct_invites WHERE type = 'mindmap' AND resource_id = ? AND inviter_subject = ?").bind(id, subject),
+      db.prepare("DELETE FROM mindmap_topic_index WHERE mindmap_id = ? AND EXISTS (SELECT 1 FROM mindmaps WHERE id = ? AND owner = ?)").bind(id, id, subject),
+      db.prepare("DELETE FROM mindmap_cross_links WHERE (source_map_id = ? OR target_map_id = ?) AND EXISTS (SELECT 1 FROM mindmaps WHERE id = ? AND owner = ?)").bind(id, id, id, subject),
       db.prepare("DELETE FROM content_blob_refs WHERE resource_id = ? AND EXISTS (SELECT 1 FROM mindmaps WHERE id = ? AND owner = ?)").bind(id, id, subject),
       db.prepare("DELETE FROM mindmaps WHERE id = ? AND owner = ?").bind(id, subject),
     ]);
     if (!results[results.length - 1].meta.changes) throw new HttpError(404, "导图不存在或无权删除。");
     await Promise.all([
-      clearKnowledgeIndex(db, id),
       invalidatePublicLinkKv(env, id),
-      pruneOrphanContentBlobs(env, db, { minAgeMs: 0, limit: 32 }).catch(() => {}),
+      pruneOrphanContentBlobs(env, db, { minAgeMs: 0, limit: 32, includeR2: false }).catch(() => {}),
     ]);
     return json({ deleted: true });
   }
@@ -164,7 +165,12 @@ export async function handleDraft(request: Request, env: Env, subject: string | 
       `).bind(token, preparedCheckpoint.room, preparedCheckpoint.cursor, liveSha, id, revision, subject, subject, subject, subject),
       ...replaceCheckpoint(db, id, token, preparedCheckpoint),
     ]);
-    if (!claimed.meta.changes) throw new HttpError(409, "请重新读取协作快照。");
+    if (!claimed.meta.changes) {
+      if (preparedCheckpoint.mode === "blob" && preparedCheckpoint.blob.storageBackend === "r2") {
+        await db.batch([upsertContentBlobStatement(db, preparedCheckpoint.blob)]).catch(() => {});
+      }
+      throw new HttpError(409, "请重新读取协作快照。");
+    }
     return json({ revision, room: preparedCheckpoint.room });
   }
   let document: string;
@@ -252,25 +258,23 @@ export async function handleDraft(request: Request, env: Env, subject: string | 
           AND EXISTS (SELECT 1 FROM mindmaps WHERE id = ? AND save_token = ?)
       `).bind(id, liveRoom, liveRoom, id, token),
     ] : []),
-    ...(nextRevision > MAX_REVISIONS_PER_MAP ? [
-      // Protect both named milestones AND any revision pinned by an active public share link from automatic eviction.
-      db.prepare(`
-        DELETE FROM mindmap_revisions
-        WHERE mindmap_id = ? AND is_milestone = 0
-          AND revision != COALESCE((SELECT public_pinned_revision FROM mindmaps WHERE id = ? AND public_view_grant IS NOT NULL AND deleted_at IS NULL), -1)
-          AND revision NOT IN (
-            SELECT revision FROM mindmap_revisions WHERE mindmap_id = ? AND is_milestone = 0 ORDER BY revision DESC LIMIT ?
-          )
-          AND EXISTS (SELECT 1 FROM mindmaps WHERE id = ? AND save_token = ?)
-      `).bind(id, id, id, MAX_REVISIONS_PER_MAP, id, token),
-      ...pruneBlocks(db, id, token),
-    ] : []),
+    ...(nextRevision > MAX_REVISIONS_PER_MAP ? pruneRevisionsStatements(db, id, token, MAX_REVISIONS_PER_MAP) : []),
   ]);
-  if (!result.meta.changes) throw new HttpError(409, "另一处已修改云端草稿，未覆盖任何云端内容。");
+  if (!result.meta.changes) {
+    // Register any freshly uploaded R2 blobs into `content_blobs` (0 refs) so scheduled GC can sweep them after the grace period.
+    const orphanBlobs = [
+      ...(packed.blob?.storageBackend === "r2" ? [packed.blob] : []),
+      ...(preparedCheckpoint?.mode === "blob" && preparedCheckpoint.blob.storageBackend === "r2" ? [preparedCheckpoint.blob] : []),
+    ];
+    if (orphanBlobs.length > 0) {
+      await db.batch(orphanBlobs.map((b) => upsertContentBlobStatement(db, b))).catch(() => {});
+    }
+    throw new HttpError(409, "另一处已修改云端草稿，未覆盖任何云端内容。");
+  }
   await Promise.all([
     syncKnowledgeIndex(db, id, parsedDoc).catch(() => {}),
     syncPublicLinkKv(env, db, id),
-    ...(nextRevision > MAX_REVISIONS_PER_MAP ? [pruneOrphanContentBlobs(env, db, { minAgeMs: 0, limit: 16 }).catch(() => {})] : []),
+    ...(nextRevision > MAX_REVISIONS_PER_MAP ? [pruneOrphanContentBlobs(env, db, { minAgeMs: 0, limit: 16, includeR2: false }).catch(() => {})] : []),
   ]);
   metrics?.version(nextRevision);
   return json(
@@ -293,11 +297,6 @@ export async function handleTrash(request: Request, env: Env, subject: string | 
   const db = database(env);
   if (request.method === "DELETE") {
     requireOrigin(request, env);
-    const trashedIdsRes = await db.prepare("SELECT id FROM mindmaps WHERE owner = ? AND deleted_at IS NOT NULL")
-      .bind(subject).all<{ id: string }>();
-    const trashedIds = trashedIdsRes.results.map((r) => r.id);
-    if (trashedIds.length === 0) return json({ deleted: 0 });
-
     // Deleting mindmap_topic_index fires the External Content FTS5 AFTER DELETE trigger (O(K_map), never full-scan).
     const results = await db.batch([
       db.prepare("DELETE FROM mindmap_ai_messages WHERE mindmap_id IN (SELECT id FROM mindmaps WHERE owner = ? AND deleted_at IS NOT NULL)").bind(subject),
@@ -311,11 +310,14 @@ export async function handleTrash(request: Request, env: Env, subject: string | 
       db.prepare("DELETE FROM content_blob_refs WHERE resource_id IN (SELECT id FROM mindmaps WHERE owner = ? AND deleted_at IS NOT NULL)").bind(subject),
       db.prepare("DELETE FROM mindmaps WHERE owner = ? AND deleted_at IS NOT NULL RETURNING id").bind(subject),
     ]);
-    await Promise.all([
-      ...trashedIds.map((mapId) => invalidatePublicLinkKv(env, mapId)),
-      pruneOrphanContentBlobs(env, db, { minAgeMs: 0, limit: 64 }).catch(() => {}),
-    ]);
-    return json({ deleted: results[results.length - 1].results.length });
+    const deletedRows = (results[results.length - 1].results as Array<{ id: string }>) ?? [];
+    if (deletedRows.length > 0) {
+      await Promise.all([
+        ...deletedRows.map((row) => invalidatePublicLinkKv(env, row.id)),
+        pruneOrphanContentBlobs(env, db, { minAgeMs: 0, limit: 64, includeR2: false }).catch(() => {}),
+      ]);
+    }
+    return json({ deleted: deletedRows.length });
   }
   const { results } = await db.prepare(`
     SELECT id, title, revision, updated_at AS updatedAt, deleted_at AS deletedAt, workspace_id AS workspaceId
@@ -453,7 +455,7 @@ export async function handleRevisions(
   if (!revParam) return json(normalized);
   const entry = normalized[0];
   const etag = `"rev-${id}-${entry.revision}"`;
-  const headers = { ETag: etag, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" };
+  const headers = securityHeaders({ ETag: etag, "Cache-Control": "no-store" });
   if (request.headers.get("If-None-Match") === etag) {
     return new Response(null, { status: 304, headers });
   }

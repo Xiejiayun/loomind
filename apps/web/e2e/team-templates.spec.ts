@@ -73,8 +73,12 @@ test("an editor publishes a large map as a team template; independently editable
     expect((await owner.request.delete(`${api}/mindmaps/${source}`, { headers: sourceHeaders })).status()).toBe(200);
     const second = await makeCopy(member); expect(new Set([source, first, second]).size).toBe(3);
     await expect(member.getByRole("application").getByText("Original evidence", { exact: true })).toBeVisible();
-    await owner.goto(`${cloud.origin}/app/workspaces/${workspace}`); owner.once("dialog", (dialog) => dialog.accept());
-    await catalog.getByRole("button", { name: "Remove template: Field inspection" }).click(); await expect(catalog.getByText(/No team templates yet/)).toBeVisible();
+    await owner.goto(`${cloud.origin}/app/workspaces/${workspace}`);
+    await catalog.getByRole("button", { name: "Remove template: Field inspection" }).click();
+    const removeDialog = owner.getByRole("dialog", { name: "Remove Team Template" });
+    await removeDialog.getByRole("button", { name: "Remove template", exact: true }).click();
+    await expect(removeDialog).toBeHidden();
+    await expect(catalog.getByText(/No team templates yet/)).toBeVisible();
     await member.reload(); await expect(member.getByRole("application").locator('img[src^="data:image/"]')).toHaveJSProperty("naturalWidth", 640);
     await verify(member, second, "field-editor", "Original evidence"); await verify(owner, first, "field-owner", "Revised observation");
   } finally { await colleague.close(); }

@@ -9,7 +9,13 @@ import {
   type TopicCitation,
   type TopicOrigin,
 } from "@loomind/core";
-import { AiSafeCommandSchema, type AiSafeCommand } from "./protocol.js";
+import {
+  AiSafeCommandSchema,
+  isValidPalette,
+  isValidSkeleton,
+  isValidStructure,
+  type AiSafeCommand,
+} from "./protocol.js";
 import { applyAiCommandsDetailed, type ApplyAiCommandsReport } from "./actions.js";
 
 export type AiProposalKind = "add" | "modify" | "restyle" | "arrange";
@@ -209,7 +215,11 @@ export function buildAiProposals(
       }
       case "setStyle": {
         const rootTitle = richTextToPlainText(sheet.rootTopic.title) || (isEn ? "Canvas" : "画布");
-        const parts = [op.structure, op.paletteId, op.skeletonId].filter(Boolean);
+        const parts = [
+          isValidStructure(op.structure) ? op.structure : undefined,
+          isValidPalette(op.paletteId) ? op.paletteId : undefined,
+          isValidSkeleton(op.skeletonId) ? op.skeletonId : undefined,
+        ].filter(Boolean);
         if (!parts.length) break;
         proposals.push({
           id,

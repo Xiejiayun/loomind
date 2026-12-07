@@ -18,7 +18,7 @@ import {
   type ShareSummary,
 } from "./api.js";
 import { ConfirmDialog } from "./ConfirmDialog.js";
-import { useI18n } from "./i18n.js";
+import { getWebMessages, useI18n } from "./i18n.js";
 
 export interface ShareTarget { type: "workspace" | "mindmap"; id: string; name: string }
 
@@ -115,8 +115,12 @@ export function ShareDialog({ target, onClose, onMemberCountChange }: {
   onMemberCountChangeRef.current = onMemberCountChange;
 
   useEffect(() => {
-    if (!targetType || !targetId) { dialog.current?.close(); return; }
-    dialog.current?.showModal();
+    const node = dialog.current;
+    if (!targetType || !targetId) {
+      if (node?.open) node.close();
+      return;
+    }
+    if (node && !node.open) node.showModal();
     let active = true;
     setCreated(null);
     setInviteEmail("");
@@ -141,10 +145,10 @@ export function ShareDialog({ target, onClose, onMemberCountChange }: {
         }
       })
       .catch((reason) => {
-        if (active) setError(reason instanceof Error ? reason.message : t.shareDialog.listError);
+        if (active) setError(reason instanceof Error ? reason.message : getWebMessages().shareDialog.listError);
       });
     return () => { active = false; };
-  }, [targetType, targetId, targetName, t.shareDialog.listError]);
+  }, [targetType, targetId, targetName]);
 
   async function sendDirectInvite(event: FormEvent) {
     event.preventDefault();

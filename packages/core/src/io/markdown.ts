@@ -26,16 +26,20 @@ export function exportToMarkdown(doc: MindmapDocument, sheetId?: string): string
       const taskPrefix =
         topic.task?.status === "done"
           ? "[x] "
-          : topic.task?.status === "todo"
-            ? "[ ] "
-            : "";
+          : topic.task?.status === "in_progress"
+            ? "[~] "
+            : topic.task?.status === "blocked"
+              ? "[!] "
+              : topic.task?.status === "todo"
+                ? "[ ] "
+                : "";
       lines.push(`${indent}- ${taskPrefix}${text}`);
     }
 
     if (topic.note?.text) {
       const quoteIndent = depth >= 2 ? "  ".repeat(depth - 1) : "";
       for (const nl of topic.note.text.split("\n")) {
-        lines.push(`${quoteIndent}> ${nl}`);
+        lines.push(nl.length > 0 ? `${quoteIndent}> ${nl}` : `${quoteIndent}>`);
       }
     }
 
@@ -58,9 +62,9 @@ export function importFromMarkdown(markdown: string): MindmapDocument {
     const trimmed = rawLine.trim();
     if (!trimmed) continue;
 
-    // Blockquote -> attach as note to last topic
-    if (trimmed.startsWith("> ")) {
-      const noteLine = trimmed.slice(2);
+    // Blockquote -> attach as note to last topic (including bare `>` empty paragraph lines)
+    if (trimmed === ">" || trimmed.startsWith("> ")) {
+      const noteLine = trimmed === ">" ? "" : trimmed.slice(2);
       lastTopic.note = {
         format: "markdown",
         text: lastTopic.note ? `${lastTopic.note.text}\n${noteLine}` : noteLine,
@@ -89,9 +93,18 @@ export function importFromMarkdown(markdown: string): MindmapDocument {
       const spaces = listMatch[1].replace(/\t/g, "  ").length;
       depth = Math.floor(spaces / 2) + 2;
       text = listMatch[2].trim();
-      const taskMatch = /^\[( |x|X)\]\s+(.*)$/.exec(text);
+      const taskMatch = /^\[( |x|X|~|-|!)\]\s+(.*)$/.exec(text);
       if (taskMatch) {
-        task = { status: taskMatch[1].toLowerCase() === "x" ? "done" : "todo" };
+        const marker = taskMatch[1].toLowerCase();
+        const status =
+          marker === "x"
+            ? "done"
+            : marker === "~" || marker === "-"
+              ? "in_progress"
+              : marker === "!"
+                ? "blocked"
+                : "todo";
+        task = { status };
         text = taskMatch[2];
       }
     } else {

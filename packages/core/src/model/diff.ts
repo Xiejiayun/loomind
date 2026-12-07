@@ -30,7 +30,7 @@ export interface TopicDiffEntry {
   nextParentId?: string | null;
 }
 
-export type SheetDiffEntityKind = "boundary" | "summary" | "relationship" | "intent";
+export type SheetDiffEntityKind = "boundary" | "summary" | "relationship" | "intent" | "pitchPlan" | "structure";
 
 export interface SheetDiffEntry {
   sheetId: string;
@@ -101,7 +101,12 @@ function findReorderedSiblings(beforeIds: readonly string[], afterIds: readonly 
 
 function diffTopicFields(before: MindmapTopic, after: MindmapTopic, wasMoved: boolean): TopicDiffField[] {
   const fields: TopicDiffField[] = [];
-  if (richTextToPlainText(before.title) !== richTextToPlainText(after.title)) fields.push("title");
+  if (
+    richTextToPlainText(before.title) !== richTextToPlainText(after.title) ||
+    canonicalJson(before.title) !== canonicalJson(after.title)
+  ) {
+    fields.push("title");
+  }
   if ((before.subtitle ?? "") !== (after.subtitle ?? "")) fields.push("subtitle");
   if ((before.note?.text ?? "") !== (after.note?.text ?? "")) fields.push("note");
   if (JSON.stringify(before.labels ?? []) !== JSON.stringify(after.labels ?? [])) fields.push("labels");
@@ -128,7 +133,7 @@ function diffTopicFields(before: MindmapTopic, after: MindmapTopic, wasMoved: bo
 function diffEntityCollection<T extends { id: string }>(
   sheetId: string,
   sheetTitle: string,
-  kind: Exclude<SheetDiffEntityKind, "intent">,
+  kind: "boundary" | "summary" | "relationship",
   beforeItems: readonly T[],
   afterItems: readonly T[],
   out: SheetDiffEntry[],
@@ -262,6 +267,24 @@ export function diffMindmapDocuments(before: MindmapDocument, after: MindmapDocu
       canonicalJson(prevSheet.intent) !== canonicalJson(sheet.intent)
     ) {
       sheetChanges.push({ sheetId: sheet.id, sheetTitle: sheet.title, kind: "intent", change: "modified" });
+    }
+    if (!prevSheet.pitchPlan && sheet.pitchPlan) {
+      sheetChanges.push({ sheetId: sheet.id, sheetTitle: sheet.title, kind: "pitchPlan", change: "added" });
+    } else if (prevSheet.pitchPlan && !sheet.pitchPlan) {
+      sheetChanges.push({ sheetId: sheet.id, sheetTitle: sheet.title, kind: "pitchPlan", change: "removed" });
+    } else if (
+      prevSheet.pitchPlan &&
+      sheet.pitchPlan &&
+      canonicalJson(prevSheet.pitchPlan) !== canonicalJson(sheet.pitchPlan)
+    ) {
+      sheetChanges.push({ sheetId: sheet.id, sheetTitle: sheet.title, kind: "pitchPlan", change: "modified" });
+    }
+    if (
+      prevSheet.structure !== sheet.structure ||
+      prevSheet.direction !== sheet.direction ||
+      prevSheet.spacing !== sheet.spacing
+    ) {
+      sheetChanges.push({ sheetId: sheet.id, sheetTitle: sheet.title, kind: "structure", change: "modified" });
     }
   }
 

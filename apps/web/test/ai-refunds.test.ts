@@ -62,7 +62,7 @@ describe("pro stream quota cleanup with local D1", () => {
       });
       return handleAi(request, env, "refund-user", "/api/ai/stream", ctx, new RequestMetrics(request, captured.dataset));
     };
-    const usage = async () => (await env.DB.prepare("SELECT bucket_key, request_count FROM ai_usage_daily WHERE bucket_key != 'search:tavily' ORDER BY bucket_key").all<{ bucket_key: string; request_count: number }>()).results;
+    const usage = async () => (await env.DB.prepare("SELECT bucket_key, request_count FROM ai_usage_daily WHERE bucket_key NOT LIKE 'search:tavily%' ORDER BY bucket_key").all<{ bucket_key: string; request_count: number }>()).results;
 
     expect(await (await invoke()).text()).toContain("event: done");
     await Promise.all(jobs);

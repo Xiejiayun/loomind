@@ -13,6 +13,11 @@ const EN_ERRORS: Readonly<Record<string, string>> = {
   "缺少请求内容。": "Request body is missing.",
   "无效的 JSON。": "Invalid JSON.",
   "请求过大。": "Request body is too large.",
+  "请求体过大。": "Request body is too large.",
+  "请求体无效。": "Invalid request body.",
+  "命令请求过大。": "Command request is too large.",
+  "分享设置过大。": "Share settings payload is too large.",
+  "评论内容过大。": "Comment content is too large.",
   "登录请求过大。": "Sign-in request is too large.",
   "缺少或无效的登录凭证。": "Missing or invalid sign-in credentials.",
   "暂时无法验证人机挑战，请稍后重试。": "Unable to verify human check right now. Please retry.",
@@ -27,6 +32,28 @@ const EN_ERRORS: Readonly<Record<string, string>> = {
   "导图不存在或无权删除。": "Mind map not found or you cannot delete it.",
   "导图不存在或无权分享。": "Mind map not found or you cannot share it.",
   "导图不存在或无权移动。": "Mind map not found or you cannot move it.",
+  "导图不存在。": "Mind map not found.",
+  "回收站中未找到该导图或无权恢复。": "Mind map not found in trash or you cannot restore it.",
+  "导图或历史版本不可用，或无权标记里程碑。": "Mind map or revision is unavailable, or you cannot mark a milestone.",
+  "导图在写入期间被其他端修改，请重试。": "The mind map was modified elsewhere during write. Please retry.",
+  "导图文档格式无效。": "Invalid mind map document format.",
+  "请先登录后查看反向引用。": "Please sign in to view backlinks.",
+  "请先登录后查看账户方案与用量。": "Please sign in to view account entitlements and usage.",
+  "请先登录后检索知识库。": "Please sign in to search the knowledge base.",
+  "请先登录后管理 API 密钥。": "Please sign in to manage API tokens.",
+  "密钥 ID 无效。": "Invalid API token ID.",
+  "请输入 API 密钥名称（1–64 字符）。": "Please enter an API token name (1–64 characters).",
+  "API 密钥无效或已撤销。": "API token is invalid or revoked.",
+  "当前 API 密钥仅具备只读权限。": "This API token has read-only access.",
+  "未找到该 API 密钥或已撤销。": "API token not found or already revoked.",
+  "请提供 ops 命令数组。": "Please provide an ops command array.",
+  "包含无效的导图命令。": "Contains an invalid mind map command.",
+  "命令执行结果未通过不变量校验。": "Command result failed document invariant validation.",
+  "setTitle 缺少 targetTopicId 或 title。": "setTitle requires targetTopicId and title.",
+  "addChildren 缺少 targetTopicId 或 items。": "addChildren requires targetTopicId and items.",
+  "setNote 缺少 targetTopicId 或 markdown。": "setNote requires targetTopicId and markdown.",
+  "没有回复评论的权限。": "You do not have permission to reply to comments.",
+  "讨论不存在或已解决。": "Discussion not found or already resolved.",
   "请先读取云端版本。": "Please read the cloud version first.",
   "仅新建导图时可指定有效的工作空间 ID。": "A valid workspace ID can only be specified when creating a new mind map.",
   "没有在该工作空间新建导图的权限。": "You do not have permission to create mind maps in this workspace.",
@@ -65,6 +92,11 @@ const EN_ERRORS: Readonly<Record<string, string>> = {
   "请先将该节点保存到云端，再发起讨论。": "Save this topic to the cloud before starting a discussion.",
   "导图或权限已更改，请刷新后重试。": "Mind map or permissions changed. Please refresh and retry.",
   "分享链接未启用或已撤销。": "Share link is disabled or revoked.",
+  "分享链接已过期。": "Share link has expired.",
+  "分享到期时间格式无效。": "Invalid share expiration date.",
+  "固定版本号无效。": "Invalid pinned revision number.",
+  "该分享需要访问密码。": "This shared link requires a password.",
+  "密码尝试次数过多，请稍后再试。": "Too many password attempts. Please try again later.",
   "该分享仅供查看。": "This shared link is read-only.",
   "请先登录后管理分享。": "Please sign in to manage sharing.",
   "分享资源无效。": "Invalid share resource.",
@@ -81,6 +113,8 @@ const EN_ERRORS: Readonly<Record<string, string>> = {
   "该账号已是成员，可直接在成员列表中调整权限。": "This account is already a member. Update their role in the members list.",
   "该资源的待接受账号邀请已达上限，请先撤回旧邀请。": "Pending account invitations limit reached for this resource. Revoke an existing invitation first.",
   "待接受的账号邀请数量过多，请稍后再试。": "Too many pending invitations. Please try again later.",
+  "该资源的有效邀请链接已达上限，请先撤销旧链接。": "Active share link limit reached for this resource. Revoke an existing link first.",
+  "有效邀请链接数量过多，请先撤销旧链接。": "Too many active share links. Revoke an existing link first.",
   "成员标识无效。": "Invalid member identifier.",
   "成员管理请求过大。": "Member management request is too large.",
   "成员管理参数无效。": "Invalid member management parameters.",
@@ -114,6 +148,7 @@ const EN_ERRORS: Readonly<Record<string, string>> = {
   "不支持的 AI 意图类型。": "Unsupported AI intent.",
   "请提供有效的提问或节点快捷操作，提示词不能超过 2000 字。": "Please provide a valid prompt or topic shortcut (max 2,000 characters).",
   "AI 请求上下文过大（上限 64 KiB）。": "AI request context is too large (limit 64 KiB).",
+  "AI 请求上下文过大（上限 128 KiB）。": "AI request context is too large (limit 128 KiB).",
   "请先登录 Loomind 账号后继续使用 AI。": "Please sign in to your Loomind account to use AI.",
   "AI 服务暂不可用，请稍后重试。": "AI service is temporarily unavailable. Please try again later.",
   "服务暂时繁忙，请稍后重试。": "Service is temporarily busy. Please try again later.",
@@ -139,6 +174,12 @@ export function localizeWorkerError(message: string, locale: WorkerLocale): stri
   if (direct) return direct;
   const reviewLen = /^评论须为 1–(\d+) 个字符。$/.exec(message);
   if (reviewLen) return `Comment must be between 1 and ${reviewLen[1]} characters.`;
+  const sharePwLen = /^访问密码需为 (\d+)–128 位字符。$/.exec(message);
+  if (sharePwLen) return `Share password must be between ${sharePwLen[1]} and 128 characters.`;
+  const maxTokens = /^最多同时保留 (\d+) 个有效 API 密钥，请先撤销旧密钥。$/.exec(message);
+  if (maxTokens) return `Up to ${maxTokens[1]} active API tokens are allowed. Revoke an older token first.`;
+  const unsupportedOp = /^不支持的 Agent 命令类型: (.+)$/.exec(message);
+  if (unsupportedOp) return `Unsupported Agent command type: ${unsupportedOp[1]}`;
   return message;
 }
 

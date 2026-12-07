@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Check, Crown, Gauge, X } from "lucide-react";
+import { getLocale } from "@mindmap/core/i18n";
+import { captureDbBookmark, dbBookmarkHeaders } from "./db-bookmark.js";
 import { useI18n } from "./i18n.js";
 
 interface EntitlementsData {
@@ -31,23 +33,31 @@ export function PlanUsageDialog({ open, onClose }: { open: boolean; onClose: () 
   const [error, setError] = useState("");
 
   useEffect(() => {
+    const node = dialog.current;
     if (!open) {
-      dialog.current?.close();
+      if (node?.open) node.close();
       return;
     }
-    dialog.current?.showModal();
+    if (node && !node.open) node.showModal();
+    const controller = new AbortController();
     let active = true;
     setError("");
-    void fetch("/api/account/entitlements", { credentials: "same-origin", cache: "no-store" })
+    void fetch("/api/account/entitlements", {
+      credentials: "same-origin",
+      cache: "no-store",
+      headers: { "X-Loomind-Locale": getLocale(), ...dbBookmarkHeaders() },
+      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(12_000)]),
+    })
       .then(async (res) => {
+        captureDbBookmark(res);
         const json = await res.json();
         if (!res.ok) throw new Error(typeof json?.error === "string" ? json.error : "Failed to load usage");
         if (active) setData(json as EntitlementsData);
       })
       .catch((err) => {
-        if (active) setError(err instanceof Error ? err.message : "Failed to load usage");
+        if (active && !controller.signal.aborted) setError(err instanceof Error ? err.message : "Failed to load usage");
       });
-    return () => { active = false; };
+    return () => { active = false; controller.abort(); };
   }, [open]);
 
   const aiPct = data ? Math.min(100, Math.round((data.usage.aiUsedToday / Math.max(1, data.usage.aiDailyLimit)) * 100)) : 0;

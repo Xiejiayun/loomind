@@ -5,14 +5,16 @@ import { MAP_ID } from "../src/drafts/shared.js";
 import { blobR2Key, gunzipBytes, parseBlobPointer } from "./content-storage.js";
 import type { DbClient } from "./db-session.js";
 import { unpackDocument } from "./document-storage.js";
-import { HttpError, json, readJson, requireOrigin, signingKey } from "./http.js";
+import { HttpError, json, readJson, requireOrigin, securityHeaders, signingKey } from "./http.js";
 import { database } from "./permissions.js";
-import { knownRevision } from "./snapshot-response.js";
 
 const audience = "loomind:public-view:v1";
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 const PBKDF2_ITERATIONS = 100_000;
+const MIN_SHARE_PASSWORD_LEN = 6;
+const PUBLIC_PW_FAIL_IP_LIMIT = 5;
+const PUBLIC_PW_FAIL_MAP_LIMIT = 20;
 const unavailable = () => new HttpError(404, "分享链接未启用或已撤销。");
 
 interface PublicLinkKvEntry {
@@ -91,12 +93,153 @@ function publicLinkKvKey(id: string): string {
   return `pub:${id}`;
 }
 
-export async function invalidatePublicLinkKv(env: Env, id: string): Promise<void> {
-  if (!env.PUBLIC_LINKS_KV) return;
-  await env.PUBLIC_LINKS_KV.delete(publicLinkKvKey(id)).catch(() => {});
+function utcMinuteKey(): string {
+  return new Date().toISOString().slice(0, 16);
 }
 
-export async function syncPublicLinkKv(env: Env, db: DbClient, id: string): Promise<void> {
+function secondsUntilNextMinute(): number {
+  return Math.max(5, 60 - new Date().getUTCSeconds());
+}
+
+async function ipBucketHash(request: Request): Promise<string> {
+  const rawIp = request.headers.get("CF-Connecting-IP")?.trim() || "anon";
+  const digest = await crypto.subtle.digest("SHA-256", encoder.encode(rawIp));
+  return bytesToHex(new Uint8Array(digest)).slice(0, 16);
+}
+
+/**
+ * Checks whether a caller IP or map has already hit the per-minute password-failure cap
+ * BEFORE executing expensive 100k-iteration PBKDF2 derivation (blocks brute-force & CPU DoS).
+ */
+async function checkPublicPasswordRateLimit(
+  env: Env,
+  db: DbClient | null,
+  mapId: string,
+  ipHash: string,
+): Promise<{ blocked: boolean; retryAfterSec?: number }> {
+  const minuteKey = utcMinuteKey();
+  const ipBucket = `pub_pw:${mapId}:${ipHash}`;
+  const mapBucket = `pub_pw:${mapId}:*`;
+
+  // On the KV fast path, check KV counters first so edge password reads never touch D1.
+  if (!db && env.PUBLIC_LINKS_KV) {
+    try {
+      const [ipRaw, mapRaw] = await Promise.all([
+        env.PUBLIC_LINKS_KV.get(`rl:${ipBucket}:${minuteKey}`),
+        env.PUBLIC_LINKS_KV.get(`rl:${mapBucket}:${minuteKey}`),
+      ]);
+      const ipFails = Number(ipRaw ?? 0);
+      const mapFails = Number(mapRaw ?? 0);
+      if (ipFails >= PUBLIC_PW_FAIL_IP_LIMIT || mapFails >= PUBLIC_PW_FAIL_MAP_LIMIT) {
+        return { blocked: true, retryAfterSec: secondsUntilNextMinute() };
+      }
+      return { blocked: false };
+    } catch {
+      return { blocked: false };
+    }
+  }
+
+  const client = db ?? env.DB;
+  if (!client) return { blocked: false };
+  try {
+    const [ipRes, mapRes] = await client.batch([
+      client.prepare("SELECT request_count AS count FROM ai_usage_daily WHERE bucket_key = ? AND day_utc = ? AND tier = 'pro'")
+        .bind(ipBucket, minuteKey),
+      client.prepare("SELECT request_count AS count FROM ai_usage_daily WHERE bucket_key = ? AND day_utc = ? AND tier = 'pro'")
+        .bind(mapBucket, minuteKey),
+    ]);
+    const ipFails = Number((ipRes.results[0] as { count?: number } | undefined)?.count ?? 0);
+    const mapFails = Number((mapRes.results[0] as { count?: number } | undefined)?.count ?? 0);
+    if (ipFails >= PUBLIC_PW_FAIL_IP_LIMIT || mapFails >= PUBLIC_PW_FAIL_MAP_LIMIT) {
+      return { blocked: true, retryAfterSec: secondsUntilNextMinute() };
+    }
+    return { blocked: false };
+  } catch {
+    return { blocked: false };
+  }
+}
+
+async function recordPublicPasswordFailure(
+  env: Env,
+  db: DbClient | null,
+  mapId: string,
+  ipHash: string,
+): Promise<void> {
+  const minuteKey = utcMinuteKey();
+  const ipBucket = `pub_pw:${mapId}:${ipHash}`;
+  const mapBucket = `pub_pw:${mapId}:*`;
+
+  // Update KV counters on the KV fast path (TTL 120s) without touching D1.
+  if (!db && env.PUBLIC_LINKS_KV) {
+    try {
+      const ipKey = `rl:${ipBucket}:${minuteKey}`;
+      const mapKey = `rl:${mapBucket}:${minuteKey}`;
+      const [ipRaw, mapRaw] = await Promise.all([
+        env.PUBLIC_LINKS_KV.get(ipKey),
+        env.PUBLIC_LINKS_KV.get(mapKey),
+      ]);
+      await Promise.all([
+        env.PUBLIC_LINKS_KV.put(ipKey, String(Number(ipRaw ?? 0) + 1), { expirationTtl: 120 }),
+        env.PUBLIC_LINKS_KV.put(mapKey, String(Number(mapRaw ?? 0) + 1), { expirationTtl: 120 }),
+      ]);
+      return;
+    } catch {
+      // fall through to best-effort D1 recording if available
+    }
+  }
+
+  try {
+    const client = db ?? env.DB;
+    if (!client) return;
+    await client.batch([
+      client.prepare(`
+        INSERT INTO ai_usage_daily (bucket_key, day_utc, tier, request_count)
+        VALUES (?, ?, 'pro', 1)
+        ON CONFLICT(bucket_key, day_utc, tier) DO UPDATE SET
+          request_count = request_count + 1,
+          updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+      `).bind(ipBucket, minuteKey),
+      client.prepare(`
+        INSERT INTO ai_usage_daily (bucket_key, day_utc, tier, request_count)
+        VALUES (?, ?, 'pro', 1)
+        ON CONFLICT(bucket_key, day_utc, tier) DO UPDATE SET
+          request_count = request_count + 1,
+          updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+      `).bind(mapBucket, minuteKey),
+    ]);
+  } catch {
+    // Best-effort counter recording
+  }
+}
+
+export async function invalidatePublicLinkKv(
+  env: Env,
+  id: string,
+  options: { strict?: boolean } = {},
+): Promise<void> {
+  if (!env.PUBLIC_LINKS_KV) return;
+  const key = publicLinkKvKey(id);
+  let lastError: unknown;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      await env.PUBLIC_LINKS_KV.delete(key);
+      return;
+    } catch (err) {
+      lastError = err;
+    }
+  }
+  console.error(JSON.stringify({ event: "public_link_kv_invalidate_failed", attemptCount: 2 }));
+  if (options.strict && lastError) {
+    throw new HttpError(503, "服务暂不可用，请稍后重试。");
+  }
+}
+
+export async function syncPublicLinkKv(
+  env: Env,
+  db: DbClient,
+  id: string,
+  options: { strict?: boolean } = {},
+): Promise<void> {
   if (!env.PUBLIC_LINKS_KV) return;
   const row = await db.prepare(`
     SELECT m.revision, m.document, m.public_view_grant AS grantId, m.public_expires_at AS expiresAt,
@@ -117,7 +260,7 @@ export async function syncPublicLinkKv(env: Env, db: DbClient, id: string): Prom
     pinnedDocument: string | null;
   }>();
   if (!row) {
-    await invalidatePublicLinkKv(env, id);
+    await invalidatePublicLinkKv(env, id, options);
     return;
   }
   const activeDoc = row.pinnedRevision ? row.pinnedDocument : row.document;
@@ -140,7 +283,23 @@ export async function syncPublicLinkKv(env: Env, db: DbClient, id: string): Prom
     contentSha: encoding ? contentSha : null,
     ...(encoding ? { encoding } : {}),
   };
-  await env.PUBLIC_LINKS_KV.put(publicLinkKvKey(id), JSON.stringify(entry)).catch(() => {});
+  const key = publicLinkKvKey(id);
+  const serialized = JSON.stringify(entry);
+  let lastError: unknown;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      await env.PUBLIC_LINKS_KV.put(key, serialized);
+      return;
+    } catch (err) {
+      lastError = err;
+    }
+  }
+  // Best-effort delete stale KV cache so future reads fall back to authoritative D1 state.
+  await env.PUBLIC_LINKS_KV.delete(key).catch(() => {});
+  console.error(JSON.stringify({ event: "public_link_kv_sync_failed", attemptCount: 2 }));
+  if (options.strict && lastError) {
+    throw new HttpError(503, "服务暂不可用，请稍后重试。");
+  }
 }
 
 function edgeCache(): Cache | null {
@@ -216,7 +375,9 @@ export async function managePublicLink(request: Request, env: Env, subject: stri
     if (body?.clearPassword === true || body?.password === null || body?.password === "") {
       passwordHash = null;
     } else if (typeof body?.password === "string" && body.password.length > 0) {
-      if (body.password.length < 4 || body.password.length > 128) throw new HttpError(400, "访问密码需为 4–128 位字符。");
+      if (body.password.length < MIN_SHARE_PASSWORD_LEN || body.password.length > 128) {
+        throw new HttpError(400, `访问密码需为 ${MIN_SHARE_PASSWORD_LEN}–128 位字符。`);
+      }
       passwordHash = await hashSharePassword(body.password);
     }
 
@@ -246,9 +407,9 @@ export async function managePublicLink(request: Request, env: Env, subject: stri
 
   if (!row) throw new HttpError(404, "导图不存在或无权分享。");
   if (request.method === "DELETE") {
-    await invalidatePublicLinkKv(env, id);
+    await invalidatePublicLinkKv(env, id, { strict: true });
   } else if (request.method === "PUT") {
-    await syncPublicLinkKv(env, db, id);
+    await syncPublicLinkKv(env, db, id, { strict: true });
   }
   const token = row.grantId ? await new SignJWT({}).setProtectedHeader({ alg: "HS256" })
     .setIssuer(env.AUTH_ORIGIN).setAudience(audience).setSubject(id).setJti(row.grantId).sign(signingKey(env)) : null;
@@ -475,7 +636,7 @@ export async function readPublicMap(request: Request, env: Env, id: string, ctx?
     throw reason;
   }
   if (!grant || !MAP_ID.test(grant)) throw unavailable();
-  const known = knownRevision(request);
+  const ifNoneMatch = request.headers.get("If-None-Match")?.trim() ?? "";
 
   // Fast edge path: when PUBLIC_LINKS_KV is bound, validate grant/expiry/password at the edge
   // without hitting D1, and serve directly from Edge Cache or R2 when the compressed blob lives in R2.
@@ -500,16 +661,38 @@ export async function readPublicMap(request: Request, env: Env, id: string, ctx?
   let kvR2Encoding: "raw" | "gzip" = "gzip";
   let db: DbClient | null = null;
 
+  const verifyPasswordGuarded = async (storedHash: string): Promise<Response | null> => {
+    const supplied = request.headers.get("X-Loomind-Share-Password") ?? "";
+    if (!supplied) {
+      return json({ error: "该分享需要访问密码。", passwordRequired: true }, 401);
+    }
+    const ipHash = await ipBucketHash(request);
+    const rate = await checkPublicPasswordRateLimit(env, db, id, ipHash);
+    if (rate.blocked) {
+      const retryAfterSec = rate.retryAfterSec ?? 30;
+      return json(
+        { error: "密码尝试次数过多，请稍后再试。", passwordRequired: true, retryAfterSec },
+        429,
+        [],
+        { "Retry-After": String(retryAfterSec) },
+      );
+    }
+    const valid = await verifySharePassword(supplied, storedHash);
+    if (!valid) {
+      await recordPublicPasswordFailure(env, db, id, ipHash);
+      return json({ error: "该分享需要访问密码。", passwordRequired: true }, 401);
+    }
+    return null;
+  };
+
   if (kvEntry) {
     if (kvEntry.grantId !== grant) throw unavailable();
     if (kvEntry.expiresAt && Date.parse(kvEntry.expiresAt) <= Date.now()) {
       throw new HttpError(404, "分享链接已过期。");
     }
     if (kvEntry.passwordHash) {
-      const supplied = request.headers.get("X-Loomind-Share-Password") ?? "";
-      if (!supplied || !(await verifySharePassword(supplied, kvEntry.passwordHash))) {
-        return json({ error: "该分享需要访问密码。", passwordRequired: true }, 401);
-      }
+      const denied = await verifyPasswordGuarded(kvEntry.passwordHash);
+      if (denied) return denied;
     }
     effectiveRevision = kvEntry.pinnedRevision ?? kvEntry.revision;
     hideNotes = kvEntry.hideNotes;
@@ -542,10 +725,8 @@ export async function readPublicMap(request: Request, env: Env, id: string, ctx?
       throw new HttpError(404, "分享链接已过期。");
     }
     if (metaRow.passwordHash) {
-      const supplied = request.headers.get("X-Loomind-Share-Password") ?? "";
-      if (!supplied || !(await verifySharePassword(supplied, metaRow.passwordHash))) {
-        return json({ error: "该分享需要访问密码。", passwordRequired: true }, 401);
-      }
+      const denied = await verifyPasswordGuarded(metaRow.passwordHash);
+      if (denied) return denied;
     }
     effectiveRevision = metaRow.pinnedRevision ?? metaRow.revision;
     hideNotes = Boolean(metaRow.hideNotes);
@@ -560,19 +741,23 @@ export async function readPublicMap(request: Request, env: Env, id: string, ctx?
     }
   }
 
-  const responseHeaders = { ETag: `"${effectiveRevision}"`, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" };
-  if (effectiveRevision === known) return new Response(null, { status: 304, headers: responseHeaders });
+  // Include `hideNotes` and a grant prefix in ETag & Edge Cache key so toggling note redaction
+  // or rotating the grant never serves stale cached/304 responses.
+  const grantTag = grant.slice(0, 8);
+  const viewTag = hideNotes ? "hn" : "all";
+  const etag = `"${effectiveRevision}-${viewTag}-${grantTag}"`;
+  const responseHeaders = securityHeaders({ ETag: etag, "Cache-Control": "no-store" });
+  if (ifNoneMatch === etag) return new Response(null, { status: 304, headers: responseHeaders });
 
   // Edge cache only for un-protected, un-filtered current public maps.
   const cache = !passwordProtected && !hideNotes && !pinnedRevision ? edgeCache() : null;
+  const cacheKeyUrl = `https://edge-cache.loomind.internal/public-map/${id}/rev-${effectiveRevision}-${viewTag}-${grantTag}`;
   if (cache) {
-    const cacheKey = new Request(`https://edge-cache.loomind.internal/public-map/${id}/rev-${effectiveRevision}`);
+    const cacheKey = new Request(cacheKeyUrl);
     const hit = await cache.match(cacheKey).catch(() => undefined);
     if (hit) {
       const headers = new Headers(responseHeaders);
       headers.set("Content-Type", "application/json");
-      headers.set("X-Content-Type-Options", "nosniff");
-      headers.set("X-Frame-Options", "DENY");
       return new Response(hit.body, { status: 200, headers });
     }
   }
@@ -611,7 +796,7 @@ export async function readPublicMap(request: Request, env: Env, id: string, ctx?
   const doc = publicDocument(rawDoc, hideNotes);
   const payload = JSON.stringify({ revision: effectiveRevision, document: doc });
   if (cache) {
-    const cacheKey = new Request(`https://edge-cache.loomind.internal/public-map/${id}/rev-${effectiveRevision}`);
+    const cacheKey = new Request(cacheKeyUrl);
     const cacheWrite = cache.put(
       cacheKey,
       new Response(payload, {
@@ -628,7 +813,5 @@ export async function readPublicMap(request: Request, env: Env, id: string, ctx?
 
   const headers = new Headers(responseHeaders);
   headers.set("Content-Type", "application/json");
-  headers.set("X-Content-Type-Options", "nosniff");
-  headers.set("X-Frame-Options", "DENY");
   return new Response(payload, { status: 200, headers });
 }

@@ -52,6 +52,7 @@ export class LocalImmerSyncAdapter implements SyncAdapter {
   private listeners = new Set<(doc: MindmapDocument, dirtyTopicIds: ReadonlySet<string>) => void>();
   private txDepth = 0;
   private txEntry: HistoryEntry | null = null;
+  private txInverseGroups: Patch[][] = [];
 
   constructor(initialDoc: MindmapDocument) {
     this.doc = initialDoc;
@@ -64,6 +65,7 @@ export class LocalImmerSyncAdapter implements SyncAdapter {
   replaceDocument(doc: MindmapDocument): void {
     this.txDepth = 0;
     this.txEntry = null;
+    this.txInverseGroups = [];
     this.doc = doc;
     this.undoStack = [];
     this.redoStack = [];
@@ -78,6 +80,7 @@ export class LocalImmerSyncAdapter implements SyncAdapter {
         label,
         timestamp: Date.now(),
       };
+      this.txInverseGroups = [];
     }
     this.txDepth += 1;
   }
@@ -87,10 +90,22 @@ export class LocalImmerSyncAdapter implements SyncAdapter {
     this.txDepth -= 1;
     if (this.txDepth === 0) {
       const entry = this.txEntry;
+      const groups = this.txInverseGroups;
       this.txEntry = null;
-      if (entry && entry.patches.length > 0 && this.undoStack[this.undoStack.length - 1] !== entry) {
-        this.undoStack.push(entry);
-        if (this.undoStack.length > MAX_HISTORY) this.undoStack.shift();
+      this.txInverseGroups = [];
+      if (entry && entry.patches.length > 0) {
+        if (groups.length > 0) {
+          const flat: Patch[] = [];
+          for (let g = groups.length - 1; g >= 0; g--) {
+            const grp = groups[g];
+            for (let j = 0; j < grp.length; j++) flat.push(grp[j]);
+          }
+          entry.inversePatches = flat;
+        }
+        if (this.undoStack[this.undoStack.length - 1] !== entry) {
+          this.undoStack.push(entry);
+          if (this.undoStack.length > MAX_HISTORY) this.undoStack.shift();
+        }
       }
     }
   }
@@ -114,8 +129,10 @@ export class LocalImmerSyncAdapter implements SyncAdapter {
     const now = Date.now();
 
     if (this.txDepth > 0 && this.txEntry) {
-      this.txEntry.patches.push(...patches);
-      this.txEntry.inversePatches.unshift(...inversePatches);
+      for (let i = 0; i < patches.length; i++) this.txEntry.patches.push(patches[i]);
+      if (inversePatches.length > 0) {
+        this.txInverseGroups.push(inversePatches);
+      }
       this.txEntry.timestamp = now;
       if (this.undoStack[this.undoStack.length - 1] !== this.txEntry) {
         this.undoStack.push(this.txEntry);
@@ -154,8 +171,17 @@ export class LocalImmerSyncAdapter implements SyncAdapter {
   }
 
   undo(): void {
+    if (this.txDepth > 0 && this.txEntry && this.txInverseGroups.length > 0) {
+      const flat: Patch[] = [];
+      for (let g = this.txInverseGroups.length - 1; g >= 0; g--) {
+        const grp = this.txInverseGroups[g];
+        for (let j = 0; j < grp.length; j++) flat.push(grp[j]);
+      }
+      this.txEntry.inversePatches = flat;
+    }
     this.txDepth = 0;
     this.txEntry = null;
+    this.txInverseGroups = [];
     const entry = this.undoStack.pop();
     if (!entry) return;
     this.doc = applyPatches(this.doc, entry.inversePatches);
@@ -166,6 +192,7 @@ export class LocalImmerSyncAdapter implements SyncAdapter {
   redo(): void {
     this.txDepth = 0;
     this.txEntry = null;
+    this.txInverseGroups = [];
     const entry = this.redoStack.pop();
     if (!entry) return;
     this.doc = applyPatches(this.doc, entry.patches);

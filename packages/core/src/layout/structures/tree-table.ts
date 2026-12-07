@@ -196,11 +196,29 @@ export const treeTableStructurePlugin: StructureLayoutPlugin = {
       }
     }
 
-    const placeCell = (t: MindmapTopic, depth: number, rowY: number, allocatedH: number, parentCell: LayoutNode) => {
+    const placeCell = (
+      t: MindmapTopic,
+      depth: number,
+      rowY: number,
+      allocatedH: number,
+      parentCell: LayoutNode,
+      inheritedProps?: ReadonlyMap<string, string>,
+    ) => {
       const colX = tableLeft + (colOffsets.get(depth) ?? 0);
       const isLeaf = t.collapsed || t.children.length === 0;
       const cellW = isLeaf ? hierarchyRight - colX : (colWidths.get(depth) ?? minColW);
       const m = ctx.measurements.get(t.id)!;
+
+      // Merge ancestor properties with this topic's own properties (child overrides ancestor)
+      // so non-leaf topic properties appear in aligned leaf rows instead of being dropped.
+      let mergedProps: Map<string, string> | ReadonlyMap<string, string> | undefined = inheritedProps;
+      if (hasProperties && t.properties?.length) {
+        const nextMap = new Map<string, string>(inheritedProps);
+        for (const prop of t.properties) {
+          nextMap.set(prop.key, prop.value);
+        }
+        mergedProps = nextMap;
+      }
 
       const nodeX = colX + (depth === 1 ? cellPadX + 4 : cellPadX);
       const nodeY = rowY + (allocatedH - m.height) / 2;
@@ -248,18 +266,12 @@ export const treeTableStructurePlugin: StructureLayoutPlugin = {
         });
       }
 
-      // Emit aligned structured property cells for leaf rows (or any row with properties when leaf)
+      // Emit aligned structured property cells for leaf rows (inheriting non-leaf ancestor properties when not overridden)
       if (hasProperties && isLeaf) {
-        const propByKey = new Map<string, string>();
-        if (t.properties?.length) {
-          for (const prop of t.properties) {
-            if (!propByKey.has(prop.key)) propByKey.set(prop.key, prop.value);
-          }
-        }
         for (const key of propertyKeys) {
           const px = tableLeft + (propColOffsets.get(key) ?? hierarchyTableW);
           const pw = propColWidths.get(key) ?? minPropColW;
-          const val = propByKey.get(key) ?? "";
+          const val = mergedProps?.get(key) ?? "";
           ctx.tableCells.push({
             id: `tt-cell:${t.id}:${key}`,
             topicId: t.id,
@@ -292,7 +304,7 @@ export const treeTableStructurePlugin: StructureLayoutPlugin = {
             i === t.children.length - 1
               ? rowY + allocatedH - cy
               : (rowHeights.get(c.id) ?? minRowH) * scale;
-          placeCell(c, depth + 1, cy, ch, node);
+          placeCell(c, depth + 1, cy, ch, node, mergedProps);
           cy += ch;
         }
       }

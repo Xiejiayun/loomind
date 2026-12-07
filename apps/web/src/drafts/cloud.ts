@@ -101,7 +101,7 @@ export async function readViewSnapshot(id: string, access: ViewAccess, revision:
   if (!MAP_ID.test(id) || (!member && !access.token)) throw new CloudError(404, getWebMessages().editorWorkspace.mapUnavailable);
   const headers = new Headers({
     "X-Loomind-Locale": getLocale(),
-    ...(member ? { [OWNER_HEADER]: access.owner } : { Authorization: `Bearer ${access.token}` }),
+    ...(member ? { [OWNER_HEADER]: access.owner, ...dbBookmarkHeaders() } : { Authorization: `Bearer ${access.token}` }),
     ...(!member && access.password ? { "X-Loomind-Share-Password": access.password } : {}),
   });
   if (revision) headers.set("If-None-Match", `"${revision}"`);
@@ -109,6 +109,7 @@ export async function readViewSnapshot(id: string, access: ViewAccess, revision:
     headers, credentials: member ? "same-origin" : "omit", cache: "no-store", referrerPolicy: "no-referrer",
     signal: AbortSignal.any([signal, AbortSignal.timeout(DOCUMENT_TIMEOUT_MS)]),
   });
+  if (member) captureDbBookmark(response);
   if (response.status === 304 && revision) return null;
   if (!response.ok) throw new CloudError(response.status, getWebMessages().editorWorkspace.readSharedError);
   const snapshot = parseCloudDraft(await response.json());
@@ -140,11 +141,12 @@ export async function deleteCloud(owner: string, id: string, permanent = false):
   const err = getWebMessages().errors;
   const response = await fetch(`/api/mindmaps/${id}${permanent ? "" : "?trash=true"}`, {
     method: "DELETE",
-    headers: { [OWNER_HEADER]: owner, "X-Loomind-Locale": getLocale() },
+    headers: { [OWNER_HEADER]: owner, "X-Loomind-Locale": getLocale(), ...dbBookmarkHeaders() },
     credentials: "same-origin",
     cache: "no-store",
     signal: AbortSignal.timeout(12_000),
   }).catch(() => { throw new CloudError(0, err.cloudConnect); });
+  captureDbBookmark(response);
   const data: unknown = await response.json().catch(() => { throw new CloudError(503, err.cloudUnavailable); });
   const rec = asRecord(data);
   if (!response.ok) throw new CloudError(response.status, typeof rec?.error === "string" ? rec.error : err.cloudSyncFailed);
@@ -162,11 +164,12 @@ export interface TrashedMapSummary {
 export async function listTrash(owner: string): Promise<TrashedMapSummary[]> {
   const err = getWebMessages().errors;
   const response = await fetch("/api/mindmaps/trash", {
-    headers: { [OWNER_HEADER]: owner, "X-Loomind-Locale": getLocale() },
+    headers: { [OWNER_HEADER]: owner, "X-Loomind-Locale": getLocale(), ...dbBookmarkHeaders() },
     credentials: "same-origin",
     cache: "no-store",
     signal: AbortSignal.timeout(12_000),
   }).catch(() => { throw new CloudError(0, err.cloudConnect); });
+  captureDbBookmark(response);
   const data: unknown = await response.json().catch(() => { throw new CloudError(503, err.cloudUnavailable); });
   if (!response.ok) {
     const rec = asRecord(data);
@@ -179,11 +182,12 @@ export async function emptyTrash(owner: string): Promise<{ deleted: number }> {
   const err = getWebMessages().errors;
   const response = await fetch("/api/mindmaps/trash", {
     method: "DELETE",
-    headers: { [OWNER_HEADER]: owner, "X-Loomind-Locale": getLocale() },
+    headers: { [OWNER_HEADER]: owner, "X-Loomind-Locale": getLocale(), ...dbBookmarkHeaders() },
     credentials: "same-origin",
     cache: "no-store",
     signal: AbortSignal.timeout(15_000),
   }).catch(() => { throw new CloudError(0, err.cloudConnect); });
+  captureDbBookmark(response);
   const data: unknown = await response.json().catch(() => { throw new CloudError(503, err.cloudUnavailable); });
   const rec = asRecord(data);
   if (!response.ok) throw new CloudError(response.status, typeof rec?.error === "string" ? rec.error : err.cloudSyncFailed);
@@ -199,12 +203,13 @@ export async function restoreCloud(
   const err = getWebMessages().errors;
   const response = await fetch(`/api/mindmaps/${id}/restore`, {
     method: "POST",
-    headers: { [OWNER_HEADER]: owner, "Content-Type": "application/json", "X-Loomind-Locale": getLocale() },
+    headers: { [OWNER_HEADER]: owner, "Content-Type": "application/json", "X-Loomind-Locale": getLocale(), ...dbBookmarkHeaders() },
     credentials: "same-origin",
     cache: "no-store",
     body: JSON.stringify({ asCopy }),
     signal: AbortSignal.timeout(DOCUMENT_TIMEOUT_MS),
   }).catch(() => { throw new CloudError(0, err.cloudConnect); });
+  captureDbBookmark(response);
   const data: unknown = await response.json().catch(() => { throw new CloudError(503, err.cloudUnavailable); });
   const rec = asRecord(data);
   if (!response.ok) throw new CloudError(response.status, typeof rec?.error === "string" ? rec.error : err.cloudSyncFailed);
@@ -221,12 +226,13 @@ export async function setRevisionMilestone(
   const err = getWebMessages().errors;
   const response = await fetch(`/api/mindmaps/${id}/revisions/${revision}/milestone`, {
     method: "POST",
-    headers: { [OWNER_HEADER]: owner, "Content-Type": "application/json", "X-Loomind-Locale": getLocale() },
+    headers: { [OWNER_HEADER]: owner, "Content-Type": "application/json", "X-Loomind-Locale": getLocale(), ...dbBookmarkHeaders() },
     credentials: "same-origin",
     cache: "no-store",
     body: JSON.stringify({ name }),
     signal: AbortSignal.timeout(12_000),
   }).catch(() => { throw new CloudError(0, err.cloudConnect); });
+  captureDbBookmark(response);
   const data: unknown = await response.json().catch(() => { throw new CloudError(503, err.cloudUnavailable); });
   const rec = asRecord(data);
   if (!response.ok) throw new CloudError(response.status, typeof rec?.error === "string" ? rec.error : err.cloudSyncFailed);
@@ -250,11 +256,12 @@ export async function listRevisions(owner: string, id: string): Promise<MindmapR
   if (!MAP_ID.test(id)) throw new CloudError(400, getWebMessages().errors.invalidMapId);
   const err = getWebMessages().errors;
   const response = await fetch(`/api/mindmaps/${id}/revisions`, {
-    headers: { [OWNER_HEADER]: owner, "X-Loomind-Locale": getLocale() },
+    headers: { [OWNER_HEADER]: owner, "X-Loomind-Locale": getLocale(), ...dbBookmarkHeaders() },
     credentials: "same-origin",
     cache: "no-store",
     signal: AbortSignal.timeout(12_000),
   }).catch(() => { throw new CloudError(0, err.cloudConnect); });
+  captureDbBookmark(response);
   const data: unknown = await response.json().catch(() => { throw new CloudError(503, err.cloudUnavailable); });
   if (!response.ok) {
     const rec = asRecord(data);
@@ -270,11 +277,12 @@ export async function readRevision(owner: string, id: string, revision: number):
   if (!MAP_ID.test(id)) throw new CloudError(400, getWebMessages().errors.invalidMapId);
   const err = getWebMessages().errors;
   const response = await fetch(`/api/mindmaps/${id}/revisions/${revision}`, {
-    headers: { [OWNER_HEADER]: owner, "X-Loomind-Locale": getLocale() },
+    headers: { [OWNER_HEADER]: owner, "X-Loomind-Locale": getLocale(), ...dbBookmarkHeaders() },
     credentials: "same-origin",
     cache: "no-store",
     signal: AbortSignal.timeout(DOCUMENT_TIMEOUT_MS),
   }).catch(() => { throw new CloudError(0, err.cloudConnect); });
+  captureDbBookmark(response);
   const data: unknown = await response.json().catch(() => { throw new CloudError(503, err.cloudUnavailable); });
   const rec = asRecord(data);
   if (!response.ok) {

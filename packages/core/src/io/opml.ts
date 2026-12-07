@@ -9,7 +9,7 @@ import {
   type MindmapTaskStatus,
   type MindmapTopic,
 } from "../model/document.js";
-import { validateDocumentInvariants } from "../model/invariants.js";
+import { MAX_DOCUMENT_TOPICS, MAX_TOPIC_DEPTH, validateDocumentInvariants } from "../model/invariants.js";
 import { MindmapDocumentSchema } from "../model/schema.js";
 
 const DEFAULT_MULTI_ROOT_TITLE = "OPML 导入";
@@ -136,6 +136,7 @@ export function importFromOpml(xml: string): MindmapDocument {
 
   const stack: MindmapTopic[] = [];
   const topLevel: MindmapTopic[] = [];
+  let topicCount = 0;
   let match: RegExpExecArray | null;
 
   while ((match = tagRe.exec(cleaned)) !== null) {
@@ -153,6 +154,14 @@ export function importFromOpml(xml: string): MindmapDocument {
       }
       stack.pop();
       continue;
+    }
+
+    if (stack.length > MAX_TOPIC_DEPTH) {
+      throw new Error(`Invalid OPML: nesting exceeds maximum depth of ${MAX_TOPIC_DEPTH}`);
+    }
+    topicCount += 1;
+    if (topicCount > MAX_DOCUMENT_TOPICS) {
+      throw new Error(`Invalid OPML: topic count exceeds maximum of ${MAX_DOCUMENT_TOPICS}`);
     }
 
     const attrs: Record<string, string> = {};
@@ -189,6 +198,9 @@ export function importFromOpml(xml: string): MindmapDocument {
   if (topLevel.length === 1) {
     finalRoot = topLevel[0];
   } else {
+    if (topicCount + 1 > MAX_DOCUMENT_TOPICS) {
+      throw new Error(`Invalid OPML: topic count exceeds maximum of ${MAX_DOCUMENT_TOPICS}`);
+    }
     const syntheticTitle = extractHeadTitle(cleaned) ?? DEFAULT_MULTI_ROOT_TITLE;
     finalRoot = createTopic(generateId("opml-root"), syntheticTitle, {
       children: topLevel,

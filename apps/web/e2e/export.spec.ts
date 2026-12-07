@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { expect, test } from "@playwright/test";
 import { createDocument, createSheet, createTopic } from "@mindmap/core/model";
 import { strFromU8, unzipSync } from "fflate";
-import { openBlankEditor, openFileDialog } from "./fixtures.js";
+import { confirmImport, openBlankEditor, openFileDialog } from "./fixtures.js";
 
 test("offers a lower PNG scale when the bitmap budget is exceeded", async ({ page }) => {
   await openBlankEditor(page);
@@ -93,8 +93,8 @@ test("exports all 13 sections in Pitch v2 wide PPTX with bounded geometry and Pi
   doc.activeSheetId = "review";
   await openBlankEditor(page);
   const importing = await openFileDialog(page, "Import");
-  page.once("dialog", (dialog) => dialog.accept());
   await importing.locator("input[type=file]").setInputFiles({ name: "review.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(doc)) });
+  await confirmImport(importing);
   await expect(importing).toBeHidden();
   const dialog = await openFileDialog(page, "Export");
   const downloading = page.waitForEvent("download");

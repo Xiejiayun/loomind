@@ -71,8 +71,9 @@ export async function syncKnowledgeIndex(
   }
 
   const seenKeys = new Set<string>();
-  const toInsert: Array<{ sheetId: string; topicId: string; title: string; body: string; hash: string }> = [];
-  const toUpdate: Array<{ id: number; title: string; body: string; hash: string }> = [];
+  const toUpsert: Array<{ sheetId: string; topicId: string; title: string; body: string; hash: string }> = [];
+  let insertedCount = 0;
+  let updatedCount = 0;
 
   for (const entry of entries) {
     const key = `${entry.sheetId}\0${entry.topicId}`;
@@ -80,9 +81,11 @@ export async function syncKnowledgeIndex(
     const rowHash = await sha256HexString(`${entry.title}\0${entry.body}`);
     const prev = existingByKey.get(key);
     if (!prev) {
-      toInsert.push({ sheetId: entry.sheetId, topicId: entry.topicId, title: entry.title, body: entry.body, hash: rowHash });
+      toUpsert.push({ sheetId: entry.sheetId, topicId: entry.topicId, title: entry.title, body: entry.body, hash: rowHash });
+      insertedCount += 1;
     } else if (prev.contentHash !== rowHash || prev.title !== entry.title || prev.body !== entry.body) {
-      toUpdate.push({ id: prev.id, title: entry.title, body: entry.body, hash: rowHash });
+      toUpsert.push({ sheetId: entry.sheetId, topicId: entry.topicId, title: entry.title, body: entry.body, hash: rowHash });
+      updatedCount += 1;
     }
   }
 
@@ -104,20 +107,11 @@ export async function syncKnowledgeIndex(
     );
   }
 
-  for (const row of toUpdate) {
-    stmts.push(
-      db.prepare(`
-        UPDATE mindmap_topic_index
-        SET title = ?, body = ?, content_hash = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-        WHERE id = ?
-      `).bind(row.title, row.body, row.hash, row.id),
-    );
-  }
-
-  // Insert new topics in 25-row multi-row inserts (25 * 6 = 150 params/stmt, keeping total statements well under 50).
+  // Upsert new and modified topics together in 25-row multi-row statements (25 * 6 = 150 params/stmt,
+  // reducing 500 modified topics from 500 individual UPDATEs / 13 batches down to 20 statements / 1 batch).
   const ENTRY_CHUNK = 25;
-  for (let i = 0; i < toInsert.length; i += ENTRY_CHUNK) {
-    const slice = toInsert.slice(i, i + ENTRY_CHUNK);
+  for (let i = 0; i < toUpsert.length; i += ENTRY_CHUNK) {
+    const slice = toUpsert.slice(i, i + ENTRY_CHUNK);
     const placeholders = slice.map(() => "(?, ?, ?, ?, ?, ?)").join(", ");
     const params: string[] = [];
     for (const entry of slice) {
@@ -163,7 +157,7 @@ export async function syncKnowledgeIndex(
     await db.batch(stmts.slice(i, i + BATCH_LIMIT));
   }
 
-  return { skipped: false, inserted: toInsert.length, updated: toUpdate.length, deleted: toDeleteIds.length };
+  return { skipped: false, inserted: insertedCount, updated: updatedCount, deleted: toDeleteIds.length };
 }
 
 /**
@@ -226,6 +220,7 @@ export async function queryKnowledgeForSubject(
   const { ftsQuery, hasShortToken } = buildTrigramFtsQuery(q);
 
   const hitsByKey = new Map<string, KnowledgeSearchHit>();
+  let ftsFailed = false;
 
   if (ftsQuery) {
     try {
@@ -245,12 +240,13 @@ export async function queryKnowledgeForSubject(
       }
     } catch {
       // Fall through cleanly to user-scoped LIKE below if FTS5 syntax fails.
+      ftsFailed = true;
     }
   }
 
   // Only run LIKE fallback when the query has a <3-character token (below trigram length) or FTS5 threw.
   // Crucially, scope the LIKE scan strictly to the caller's own accessible mindmap_ids so it NEVER scans other users' rows.
-  if ((!ftsQuery || hasShortToken) && hitsByKey.size < safeLimit) {
+  if ((!ftsQuery || hasShortToken || ftsFailed) && hitsByKey.size < safeLimit) {
     const accessibleIds = await listAccessibleMapIds(db, subject);
     if (accessibleIds.length > 0) {
       const ID_BATCH = 80;

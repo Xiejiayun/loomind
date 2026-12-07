@@ -3,7 +3,7 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
 import type { InlineAsset, MindmapDocument, MindmapTopic } from "./document.js";
 import { PitchDeckV2Schema } from "../pitch/schema.js";
-import { decodeBase64Utf8, isSafeSvgContent, sanitizeSafeHref } from "./svg-safety.js";
+import { decodeBase64Utf8, isSafeExternalAssetUrl, isSafeSvgContent, sanitizeSafeHref } from "./svg-safety.js";
 
 const IdRegex = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/;
 const HexColorRegex = /^#[0-9A-F]{8}$/;
@@ -343,7 +343,7 @@ export const InlineAssetSchema = z.object({
   height: z.number().positive(),
   sha256: z.string(),
   dataBase64: z.string(),
-  externalUrl: z.string().max(512).refine((val) => val.startsWith("/api/mindmaps/") || sanitizeSafeHref(val) !== null, "Invalid external asset URL").optional(),
+  externalUrl: z.string().max(512).refine((val) => isSafeExternalAssetUrl(val), "Invalid external asset URL").optional(),
 }).superRefine((asset, ctx) => {
   if (asset.mimeType !== "image/svg+xml" || !asset.dataBase64) return;
   const decoded = decodeBase64Utf8(asset.dataBase64);

@@ -70,10 +70,10 @@ const AiTopicTaskSchema = z.union([MindmapTaskStatusSchema, MindmapTaskSchema]);
 
 export const AiTopicSchema: z.ZodType<AiTopicNode> = z.lazy(() =>
   z.object({
-    title: z.string().min(1).max(120),
+    title: z.string().trim().min(1).max(120),
     subtitle: z.string().max(120).optional(),
     task: AiTopicTaskSchema.optional(),
-    labels: z.array(z.string().max(24)).max(6).optional(),
+    labels: z.array(z.string().max(18)).max(3).optional(),
     markers: z.array(z.string().max(32)).max(4).optional(),
     note: z.string().max(8000).optional(),
     callout: z.string().max(120).optional(),
@@ -81,7 +81,7 @@ export const AiTopicSchema: z.ZodType<AiTopicNode> = z.lazy(() =>
     edgeLabel: z.string().max(60).optional(),
     origin: TopicOriginSchema.optional(),
     citations: z.array(TopicCitationSchema).max(12).optional(),
-    children: z.array(AiTopicSchema).optional(),
+    children: z.array(AiTopicSchema).max(12).optional(),
   }),
 );
 

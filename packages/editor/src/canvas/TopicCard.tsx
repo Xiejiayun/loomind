@@ -18,6 +18,7 @@ import { useEditorI18n } from "../i18n.js";
 import { buildTopicAriaLabel } from "./a11y.js";
 import { pickReadableTextColor, sanitizeSafeHref } from "./contrast.js";
 import { EquationView } from "./EquationView.js";
+import { resolveInlineAssetImageSrc } from "./image-utils.js";
 import { computeHoverOverlayGeometry, computeSelectionOverlay } from "./selection-visual.js";
 import type { TopicEditorProps } from "./TopicEditor.js";
 
@@ -27,10 +28,15 @@ let loadingTopicEditor: Promise<TopicEditorComponent> | null = null;
 
 export function preloadTopicEditor(): Promise<TopicEditorComponent> {
   if (cachedTopicEditor) return Promise.resolve(cachedTopicEditor);
-  loadingTopicEditor ??= import("./TopicEditor.js").then((mod) => {
-    cachedTopicEditor = mod.TopicEditor;
-    return mod.TopicEditor;
-  });
+  loadingTopicEditor ??= import("./TopicEditor.js")
+    .then((mod) => {
+      cachedTopicEditor = mod.TopicEditor;
+      return mod.TopicEditor;
+    })
+    .catch((err) => {
+      loadingTopicEditor = null;
+      throw err;
+    });
   return loadingTopicEditor;
 }
 
@@ -42,9 +48,13 @@ const LazyTopicEditor: React.FC<TopicEditorProps & { fallback: React.ReactNode }
   useEffect(() => {
     if (cachedTopicEditor) return;
     let active = true;
-    void preloadTopicEditor().then((comp) => {
-      if (active) setEditor(() => comp);
-    });
+    void preloadTopicEditor()
+      .then((comp) => {
+        if (active) setEditor(() => comp);
+      })
+      .catch(() => {
+        // Leave fallback mounted; next edit attempt can retry because cache was cleared
+      });
     return () => { active = false; };
   }, []);
   if (!Editor) return <>{fallback}</>;
@@ -434,27 +444,35 @@ export const TopicCard: React.FC<TopicCardProps> = React.memo(
           )}
 
           {/* Top Image */}
-          {topic.image?.pos === "top" && asset && !lodLow && (
-            <img
-              src={`data:${asset.mimeType};base64,${asset.dataBase64}`}
-              alt=""
-              className="mx-auto mb-2 rounded object-contain"
-              style={{ maxWidth: Math.min(topic.image.width, 220), maxHeight: Math.min(topic.image.height, 140) }}
-              draggable={false}
-            />
-          )}
+          {(() => {
+            const topSrc = topic.image?.pos === "top" && !lodLow ? resolveInlineAssetImageSrc(asset) : undefined;
+            if (!topSrc || !topic.image) return null;
+            return (
+              <img
+                src={topSrc}
+                alt=""
+                className="mx-auto mb-2 rounded object-contain"
+                style={{ maxWidth: Math.min(topic.image.width, 220), maxHeight: Math.min(topic.image.height, 140) }}
+                draggable={false}
+              />
+            );
+          })()}
 
           {/* Main Horizontal Row */}
           <div className={`relative z-10 flex items-center gap-1.5 ${centerAlign ? "justify-center text-center" : ""}`}>
-            {!lodLow && topic.image?.pos === "left" && asset && (
-              <img
-                src={`data:${asset.mimeType};base64,${asset.dataBase64}`}
-                alt=""
-                className="shrink-0 rounded object-contain"
-                style={{ maxWidth: Math.min(topic.image.width, 160), maxHeight: Math.min(topic.image.height, 120) }}
-                draggable={false}
-              />
-            )}
+            {(() => {
+              const leftSrc = !lodLow && topic.image?.pos === "left" ? resolveInlineAssetImageSrc(asset) : undefined;
+              if (!leftSrc || !topic.image) return null;
+              return (
+                <img
+                  src={leftSrc}
+                  alt=""
+                  className="shrink-0 rounded object-contain"
+                  style={{ maxWidth: Math.min(topic.image.width, 160), maxHeight: Math.min(topic.image.height, 120) }}
+                  draggable={false}
+                />
+              );
+            })()}
             {!lodLow && layoutNode.taskSummary && (
               <svg width={16} height={16} viewBox="0 0 20 20" className="shrink-0">
                 <circle
@@ -654,15 +672,19 @@ export const TopicCard: React.FC<TopicCardProps> = React.memo(
               );
             })()}
 
-            {!lodLow && topic.image?.pos === "right" && asset && (
-              <img
-                src={`data:${asset.mimeType};base64,${asset.dataBase64}`}
-                alt=""
-                className="shrink-0 rounded object-contain"
-                style={{ maxWidth: Math.min(topic.image.width, 160), maxHeight: Math.min(topic.image.height, 120) }}
-                draggable={false}
-              />
-            )}
+            {(() => {
+              const rightSrc = !lodLow && topic.image?.pos === "right" ? resolveInlineAssetImageSrc(asset) : undefined;
+              if (!rightSrc || !topic.image) return null;
+              return (
+                <img
+                  src={rightSrc}
+                  alt=""
+                  className="shrink-0 rounded object-contain"
+                  style={{ maxWidth: Math.min(topic.image.width, 160), maxHeight: Math.min(topic.image.height, 120) }}
+                  draggable={false}
+                />
+              );
+            })()}
           </div>
 
           {/* Labels */}

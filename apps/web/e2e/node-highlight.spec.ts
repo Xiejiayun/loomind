@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { createDocument, createTopic } from "@mindmap/core/model";
-import { openBlankEditor, openFileDialog } from "./fixtures.js";
+import { confirmImport, openBlankEditor, openFileDialog } from "./fixtures.js";
 
 test.use({ isMobile: false, hasTouch: false, viewport: { width: 1280, height: 900 } });
 
@@ -57,10 +57,10 @@ for (const paletteId of ["midnight-neon", "xmind-rainbow"] as const) {
       createTopic(id, id, { direction, shape, style: { strokeWidth, fillColor: "#22D3EE38" },
         image: { resourceId: "highlight-image", width, height, pos: "top" } }));
     const dialog = await openFileDialog(page, "Import");
-    page.once("dialog", confirmation => confirmation.accept());
     await dialog.locator("input[type=file]").setInputFiles({
       name: "node-highlight.loomind.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(doc)),
     });
+    await confirmImport(dialog);
     await expect(dialog).toBeHidden();
 
     for (const entry of cases) {

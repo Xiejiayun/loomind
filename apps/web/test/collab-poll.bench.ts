@@ -14,6 +14,7 @@ const schema = await Promise.all([
   "0016_collab_room_index", "0017_direct_invites", "0019_trash_and_milestones",
   "0020_api_tokens", "0021_knowledge_index_and_links", "0023_public_link_controls",
   "0024_review_notifications_and_presence", "0027_storage_perf_and_reliability",
+  "0028_maintenance_indexes",
 ].map((name) => readFile(new URL(`../migrations/${name}.sql`, import.meta.url), "utf8")));
 
 function splitSqlStatements(sql: string): string[] {

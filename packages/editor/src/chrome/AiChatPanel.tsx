@@ -215,10 +215,17 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const composingRef = useRef(false);
   const abortRef = useRef<AbortController | null>(null);
+  const mountedRef = useRef(true);
   const messagesRef = useRef<AiChatMessage[]>(messages);
   messagesRef.current = messages;
 
-  useEffect(() => () => { abortRef.current?.abort(); }, []);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      abortRef.current?.abort();
+    };
+  }, []);
 
   // Load persisted messages (local cache immediately, then remote cloud sync)
   useEffect(() => {
@@ -478,45 +485,46 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
         onAddProposals?.(result.proposals);
       }
 
+      if (!mountedRef.current) return;
       const applied = result.appliedCount > 0;
       const finalDocVersion = docVersionRef.current + (applied && prevDocRef.current !== storeApi.getState().doc ? 1 : 0);
       if (applied) {
         setLatestMutationMeta({ messageId: assistantMsgId, docVersion: finalDocVersion });
       }
 
-      setMessages((prev) => {
-        const next = prev.map((m) =>
-          m.id !== assistantMsgId
-            ? m
-            : {
-                ...m,
-                pending: false,
-                status: "done" as const,
-                content: result.message,
-                plan: result.plan ?? m.plan,
-                steps: result.steps ?? m.steps,
-                outcome: result.outcome,
-                proposals: result.proposals,
-                intentSpec: result.intentSpec ?? m.intentSpec,
-                clarification: result.clarification ?? m.clarification,
-                outlineDraft: result.outlineDraft ?? m.outlineDraft,
-                pivotSuggestions: result.pivotSuggestions ?? m.pivotSuggestions,
-                mutation: applied
-                  ? {
-                      summary:
-                        intent === "generate_map"
-                          ? result.summary
-                          : t.aiChat.canvasUpdated(result.summary || result.message),
-                      targetTopicId: targetId ?? sheet.rootTopic.id,
-                      appliedDocVersion: finalDocVersion,
-                    }
-                  : undefined,
-              },
-        );
-        persistSnapshot(next);
-        return next;
-      });
+      const nextMessages = messagesRef.current.map((m) =>
+        m.id !== assistantMsgId
+          ? m
+          : {
+              ...m,
+              pending: false,
+              status: "done" as const,
+              content: result.message,
+              plan: result.plan ?? m.plan,
+              steps: result.steps ?? m.steps,
+              outcome: result.outcome,
+              proposals: result.proposals,
+              intentSpec: result.intentSpec ?? m.intentSpec,
+              clarification: result.clarification ?? m.clarification,
+              outlineDraft: result.outlineDraft ?? m.outlineDraft,
+              pivotSuggestions: result.pivotSuggestions ?? m.pivotSuggestions,
+              mutation: applied
+                ? {
+                    summary:
+                      intent === "generate_map"
+                        ? result.summary
+                        : t.aiChat.canvasUpdated(result.summary || result.message),
+                    targetTopicId: targetId ?? sheet.rootTopic.id,
+                    appliedDocVersion: finalDocVersion,
+                  }
+                : undefined,
+            },
+      );
+      messagesRef.current = nextMessages;
+      setMessages(nextMessages);
+      persistSnapshot(nextMessages);
     } catch (err) {
+      if (!mountedRef.current) return;
       if (err instanceof AiClientError && err.code === "ABORTED") {
         const curSheet = storeApi.getState().doc.sheets.find((s) => s.id === sheet.id) ?? sheet;
         const keptNodes = countTopicSubtree(curSheet.rootTopic);
@@ -525,24 +533,23 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
           const stoppedDocVer = docVersionRef.current + (prevDocRef.current !== storeApi.getState().doc ? 1 : 0);
           setLatestMutationMeta({ messageId: assistantMsgId, docVersion: stoppedDocVer });
         }
-        setMessages((prev) => {
-          const next = prev.map((m) =>
-            m.id === assistantMsgId
-              ? {
-                  ...m,
-                  pending: false,
-                  status: "stopped" as const,
-                  content: t.aiChat.stoppedNotice,
-                  partialNodeCount: partialCount,
-                  steps: (m.steps ?? []).map((s) =>
-                    s.status === "running" ? { ...s, status: "error" as const } : s,
-                  ),
-                }
-              : m,
-          );
-          persistSnapshot(next);
-          return next;
-        });
+        const nextMessages = messagesRef.current.map((m) =>
+          m.id === assistantMsgId
+            ? {
+                ...m,
+                pending: false,
+                status: "stopped" as const,
+                content: t.aiChat.stoppedNotice,
+                partialNodeCount: partialCount,
+                steps: (m.steps ?? []).map((s) =>
+                  s.status === "running" ? { ...s, status: "error" as const } : s,
+                ),
+              }
+            : m,
+        );
+        messagesRef.current = nextMessages;
+        setMessages(nextMessages);
+        persistSnapshot(nextMessages);
       } else {
         const msg = err instanceof Error ? err.message : t.aiChat.errorFallback;
         const errCode = err instanceof AiClientError ? err.code : undefined;
@@ -560,29 +567,30 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
         }
         // Keep the user's input intact if they haven't typed anything new
         setInput((cur) => (cur.trim() ? cur : rawTrimmed));
-        setMessages((prev) => {
-          const next = prev.map((m) =>
-            m.id === assistantMsgId
-              ? {
-                  ...m,
-                  pending: false,
-                  status: "error" as const,
-                  errorCode: errCode,
-                  content: t.aiChat.errorPrefix(msg),
-                  upgradePrompt: showUpgrade,
-                  steps: (m.steps ?? []).map((s) =>
-                    s.status === "running" ? { ...s, status: "error" as const } : s,
-                  ),
-                }
-              : m,
-          );
-          persistSnapshot(next);
-          return next;
-        });
+        const nextMessages = messagesRef.current.map((m) =>
+          m.id === assistantMsgId
+            ? {
+                ...m,
+                pending: false,
+                status: "error" as const,
+                errorCode: errCode,
+                content: t.aiChat.errorPrefix(msg),
+                upgradePrompt: showUpgrade,
+                steps: (m.steps ?? []).map((s) =>
+                  s.status === "running" ? { ...s, status: "error" as const } : s,
+                ),
+              }
+            : m,
+        );
+        messagesRef.current = nextMessages;
+        setMessages(nextMessages);
+        persistSnapshot(nextMessages);
       }
     } finally {
       if (abortRef.current === controller) abortRef.current = null;
-      setBusy(false);
+      if (mountedRef.current) {
+        setBusy(false);
+      }
       onAiStreamingChange?.({ active: false, mode: null });
       // Release aiMutating flag after React finishes committing the final doc state
       requestAnimationFrame(() => {

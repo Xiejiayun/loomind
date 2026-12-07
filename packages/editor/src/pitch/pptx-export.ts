@@ -243,6 +243,25 @@ export async function resolveAssetToDataUrl(
 }
 
 /**
+ * Legacy helper alias for resolving a raw image URL / data URI into a pptxgenjs-safe
+ * data URL using the same allowlist, timeout, size cap, and SVG rasterization rules.
+ */
+export async function resolveSlideImageForPptx(
+  imageUrl: string | undefined,
+  opts?: { timeoutMs?: number; maxBytes?: number },
+): Promise<string | null> {
+  if (!imageUrl) return null;
+  return resolveAssetToDataUrl(
+    {
+      mimeType: "image/png",
+      dataBase64: "",
+      externalUrl: imageUrl,
+    },
+    opts,
+  );
+}
+
+/**
  * Rasterizes a Pitch-themed subtree SVG string into a crisp high-DPI transparent
  * PNG data URL using an offscreen `<canvas>`. Gracefully returns `null` in
  * headless / non-DOM environments (Node/Vitest) so PPTX export never crashes.
@@ -1670,14 +1689,7 @@ async function exportLegacyPitchSlidesToPptx(
     }
 
     if (s.layout === "split-media" && s.imageDataUrl) {
-      let dataUrl: string | null = s.imageDataUrl;
-      if (!s.imageDataUrl.startsWith("data:")) {
-        dataUrl = await resolveAssetToDataUrl({
-          mimeType: "image/png",
-          dataBase64: "",
-          externalUrl: s.imageDataUrl,
-        });
-      }
+      const dataUrl = await resolveSlideImageForPptx(s.imageDataUrl);
       if (dataUrl) {
         const fitted = fitContainedBox(7.6, 1.65, 5.0, 4.6, s.imageAspect ?? 4 / 3);
         slide.addImage({ data: dataUrl, x: fitted.x, y: fitted.y, w: fitted.w, h: fitted.h });

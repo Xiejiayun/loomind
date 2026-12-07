@@ -127,18 +127,19 @@ function flattenTree(
   return rows;
 }
 
-function collectCollapsibleTopicIds(root: MindmapTopic): { ids: string[]; anyExpanded: boolean } {
-  const ids: string[] = [];
+function collectCollapsibleTopics(root: MindmapTopic): { topics: Array<{ id: string; collapsed: boolean }>; anyExpanded: boolean } {
+  const topics: Array<{ id: string; collapsed: boolean }> = [];
   let anyExpanded = false;
   const walk = (t: MindmapTopic, depth: number) => {
     if (depth > 0 && t.children.length > 0) {
-      ids.push(t.id);
-      if (!t.collapsed) anyExpanded = true;
+      const collapsed = Boolean(t.collapsed);
+      topics.push({ id: t.id, collapsed });
+      if (!collapsed) anyExpanded = true;
     }
     for (const c of t.children) walk(c, depth + 1);
   };
   walk(root, 0);
-  return { ids, anyExpanded };
+  return { topics, anyExpanded };
 }
 
 export const OutlinerView: React.FC<OutlinerViewProps> = ({
@@ -176,8 +177,8 @@ export const OutlinerView: React.FC<OutlinerViewProps> = ({
     () => flattenTree(sheet.rootTopic, palette.branches, visibleIds),
     [sheet.rootTopic, palette.branches, visibleIds],
   );
-  const { ids: collapsibleIds, anyExpanded } = useMemo(
-    () => collectCollapsibleTopicIds(sheet.rootTopic),
+  const { topics: collapsibleTopics, anyExpanded } = useMemo(
+    () => collectCollapsibleTopics(sheet.rootTopic),
     [sheet.rootTopic],
   );
   const deletedSet = useMemo(() => new Set(doc.deletedIds), [doc.deletedIds]);
@@ -188,12 +189,14 @@ export const OutlinerView: React.FC<OutlinerViewProps> = ({
 
   const handleToggleExpandAll = () => {
     const targetCollapsed = anyExpanded;
+    const toUpdate = collapsibleTopics.filter((item) => item.collapsed !== targetCollapsed);
+    if (toUpdate.length === 0) return;
     const coalesceKey = `outline-toggle-all:${Date.now()}`;
-    for (const id of collapsibleIds) {
-      const loc = findTopicLocation(sheet, id);
-      if (loc && Boolean(loc.topic.collapsed) !== targetCollapsed) {
-        dispatch({ type: "topic/toggleCollapse", sheetId: sheet.id, topicId: id, collapsed: targetCollapsed }, { coalesceKey });
-      }
+    for (const item of toUpdate) {
+      dispatch(
+        { type: "topic/toggleCollapse", sheetId: sheet.id, topicId: item.id, collapsed: targetCollapsed },
+        { coalesceKey },
+      );
     }
   };
 
@@ -293,7 +296,7 @@ export const OutlinerView: React.FC<OutlinerViewProps> = ({
         </button>
 
         {/* Expand / Collapse all */}
-        {collapsibleIds.length > 0 && (
+        {collapsibleTopics.length > 0 && (
           <button
             type="button"
             onClick={handleToggleExpandAll}

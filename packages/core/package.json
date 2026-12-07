@@ -6,7 +6,7 @@
   "type": "module",
   "main": "./src/index.ts",
   "types": "./src/index.ts",
-  "sideEffects": ["./src/i18n.ts", "./dist/i18n.js"],
+  "sideEffects": false,
   "exports": {
     ".": "./src/index.ts",
     "./ai-content-policy": "./src/ai-content-policy.ts",
@@ -19,11 +19,31 @@
     "main": "./dist/index.js",
     "types": "./dist/index.d.ts",
     "exports": {
-      ".": "./dist/index.js",
-      "./ai-content-policy": "./dist/ai-content-policy.js",
-      "./i18n": "./dist/i18n.js",
-      "./model": "./dist/model/index.js",
-      "./loro": "./dist/store/loro-adapter.js"
+      ".": {
+        "types": "./dist/index.d.ts",
+        "import": "./dist/index.js",
+        "default": "./dist/index.js"
+      },
+      "./ai-content-policy": {
+        "types": "./dist/ai-content-policy.d.ts",
+        "import": "./dist/ai-content-policy.js",
+        "default": "./dist/ai-content-policy.js"
+      },
+      "./i18n": {
+        "types": "./dist/i18n.d.ts",
+        "import": "./dist/i18n.js",
+        "default": "./dist/i18n.js"
+      },
+      "./model": {
+        "types": "./dist/model/index.d.ts",
+        "import": "./dist/model/index.js",
+        "default": "./dist/model/index.js"
+      },
+      "./loro": {
+        "types": "./dist/store/loro-adapter.d.ts",
+        "import": "./dist/store/loro-adapter.js",
+        "default": "./dist/store/loro-adapter.js"
+      }
     }
   },
   "scripts": {

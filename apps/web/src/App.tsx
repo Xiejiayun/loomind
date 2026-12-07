@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState } from "react";
+import { Component, lazy, Suspense, useEffect, useState, type ReactNode } from "react";
 import { ArrowDown, ArrowRight, Boxes, GitBranch, Sparkles } from "lucide-react";
 import { useSession } from "./auth/session.js";
 import type { Session } from "./auth/shared.js";
@@ -21,11 +21,47 @@ let cachedShowcaseModule: LandingShowcaseModule | null = null;
 if (typeof window !== "undefined") {
   const path = window.location.pathname;
   if (path.startsWith("/app")) {
-    void loadWorkspaceApp();
+    void loadWorkspaceApp().catch(() => {});
     if (path.startsWith("/app/mindmaps/")) {
-      void import("./EditorWorkspace.js");
-      void import("@mindmap/core/loro");
+      void import("./EditorWorkspace.js").catch(() => {});
+      void import("@mindmap/core/loro").catch(() => {});
     }
+  }
+}
+
+class AppErrorBoundary extends Component<{ children: ReactNode }, { hasError: boolean }> {
+  state = { hasError: false };
+
+  static getDerivedStateFromError() {
+    return { hasError: true };
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="lm-theme lm-not-found" role="alert">
+          <span className="lm-eyebrow">UNEXPECTED ERROR</span>
+          <h1>Something went wrong</h1>
+          <p className="lm-muted">A rendering or network error interrupted this view. Your local drafts remain saved in this browser.</p>
+          <div style={{ display: "flex", gap: 10, justifyContent: "center", marginTop: 12 }}>
+            <button type="button" className="lm-primary-button" onClick={() => window.location.reload()}>
+              Reload
+            </button>
+            <button
+              type="button"
+              className="lm-secondary-button"
+              onClick={() => {
+                this.setState({ hasError: false });
+                navigate("/app", true);
+              }}
+            >
+              Back to workspace
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
   }
 }
 
@@ -43,7 +79,19 @@ function useTheme() {
 
 function safeNext(search: string) {
   const next = new URLSearchParams(search).get("next");
-  return next?.startsWith("/") && !next.startsWith("//") ? next : "/app";
+  if (!next || !next.startsWith("/") || next.startsWith("//") || next.startsWith("/\\")) return "/app";
+  try {
+    const resolved = new URL(next, window.location.origin);
+    if (resolved.origin !== window.location.origin) return "/app";
+    return `${resolved.pathname}${resolved.search}${resolved.hash}`;
+  } catch {
+    return "/app";
+  }
+}
+
+function loginNextTarget(search: string, hash: string) {
+  const nextPath = safeNext(search);
+  return nextPath === "/invite" && hash ? `/invite${hash}` : nextPath;
 }
 
 export function App() {
@@ -63,12 +111,12 @@ export function App() {
       : t.meta.homeTitle;
   }, [route.pathname, t]);
 
-  if (route.pathname.startsWith("/view/")) return <div className="lm-theme lm-public-map" data-theme={theme}>
+  if (route.pathname.startsWith("/view/")) return <AppErrorBoundary><div className="lm-theme lm-public-map" data-theme={theme}>
     <Suspense fallback={<div className="lm-loading">{t.editorWorkspace.loadingShared}</div>}>
       <PublicViewer key={route.pathname + route.hash} id={route.pathname.slice(6)} access={{ token: route.hash.slice(1) }} theme={theme}/>
     </Suspense>
-  </div>;
-  return <SessionRoutes route={route} theme={theme} toggle={toggle}/>;
+  </div></AppErrorBoundary>;
+  return <AppErrorBoundary><SessionRoutes route={route} theme={theme} toggle={toggle}/></AppErrorBoundary>;
 }
 
 function SessionRoutes({ route, theme, toggle }: { route: ReturnType<typeof useRoute>; theme: UiTheme; toggle: () => void }) {
@@ -83,12 +131,13 @@ function SessionRoutes({ route, theme, toggle }: { route: ReturnType<typeof useR
     if (!session) return;
     const legacySpace = route.pathname === "/app" || route.pathname === "/app/library" ? new URLSearchParams(route.search).get("workspace") : null;
     const isLegacyCreate = route.pathname === "/app/create" || route.pathname.startsWith("/app/create/");
-    if (session.user && (route.pathname === "/" || route.pathname === "/login")) navigate("/app", true);
+    if (session.user && route.pathname === "/") navigate("/app", true);
+    else if (session.user && route.pathname === "/login") navigate(loginNextTarget(route.search, route.hash), true);
     else if (session.user && isLegacyCreate) navigate("/app", true);
     else if (session.user && legacySpace && MAP_ID.test(legacySpace)) navigate(spacePath(legacySpace), true);
     else if (session.user && route.pathname === "/app/library") navigate(spacePath(PERSONAL), true);
     else if (!session.user && route.pathname.startsWith("/app")) navigate(`/login?next=${encodeURIComponent(route.pathname + route.search)}`, true);
-  }, [isLegacyTry, session, route.pathname, route.search]);
+  }, [isLegacyTry, session, route.pathname, route.search, route.hash]);
 
   const notice = sessionError && <div className="lm-session-notice" role="alert">{sessionError} <button type="button" onClick={() => void refresh()}>{t.common.retry}</button></div>;
   if (isLegacyTry) return <div className="lm-theme lm-loading" data-theme={theme}>{t.common.loadingApp}</div>;
@@ -114,8 +163,7 @@ function SessionRoutes({ route, theme, toggle }: { route: ReturnType<typeof useR
   }
   if (route.pathname.startsWith("/app")) return <div className="lm-theme lm-loading" data-theme={theme}>{t.common.openingLogin}</div>;
   if (route.pathname === "/login") {
-    const nextPath = safeNext(route.search);
-    const nextTarget = nextPath === "/invite" && route.hash ? `/invite${route.hash}` : nextPath;
+    const nextTarget = loginNextTarget(route.search, route.hash);
     return <div className="lm-theme" data-theme={theme}>
       {notice}<LoginPage theme={theme} toggle={toggle} next={nextTarget} changeSession={changeSession}/>
     </div>;
@@ -141,7 +189,7 @@ function Landing({ theme, toggle }: { theme: UiTheme; toggle: () => void }) {
     void import("./LandingShowcase.js").then((mod) => {
       cachedShowcaseModule = mod;
       if (active) setShowcaseMod(mod);
-    });
+    }).catch(() => {});
     return () => { active = false; };
   }, []);
   const featureIcons = [Sparkles, GitBranch, Boxes];

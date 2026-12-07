@@ -1,6 +1,8 @@
+import "./editor-styles.css";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
 import { History, Link2, MoreHorizontal, PanelLeft, Share2, Trash2 } from "lucide-react";
 import {
+  getLocale,
   hex8ToCss,
   LocalImmerSyncAdapter,
   type MindmapDocument,
@@ -17,11 +19,12 @@ import {
 import { useWebAiRuntime } from "./ai.js";
 import { AccountControl } from "./auth/AccountControl.js";
 import type { Session } from "./auth/shared.js";
+import { captureDbBookmark, dbBookmarkHeaders } from "./db-bookmark.js";
 import { ReadOnlyMap } from "./ReadOnlyMap.js";
 import { NodeReview } from "./NodeReview.js";
 import { createMapAiChatPersistence } from "./drafts/ai-chat.js";
 import { LiveDraft } from "./drafts/live-draft.js";
-import { mapTitle, type MindmapSummary } from "./drafts/shared.js";
+import { mapTitle, OWNER_HEADER, type MindmapSummary } from "./drafts/shared.js";
 import { DEFAULT_STORAGE, DraftWorkspace, type SyncState } from "./drafts/workspace.js";
 import { getWebMessages, useI18n } from "./i18n.js";
 import { aiSeedTitle } from "./outline.js";
@@ -181,15 +184,24 @@ function EditableEditor({ map, owner, session, changeSession, theme, initialLeft
   }, [backlinksOpen, moreMenuOpen]);
 
   useEffect(() => {
+    const controller = new AbortController();
     let active = true;
-    void fetch(`/api/mindmaps/${map.id}/backlinks`, { credentials: "same-origin", cache: "no-store" })
-      .then((res) => (res.ok ? res.json() : null))
+    void fetch(`/api/mindmaps/${map.id}/backlinks`, {
+      credentials: "same-origin",
+      cache: "no-store",
+      headers: { [OWNER_HEADER]: owner, "X-Loomind-Locale": getLocale(), ...dbBookmarkHeaders() },
+      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]),
+    })
+      .then((res) => {
+        captureDbBookmark(res);
+        return res.ok ? res.json() : null;
+      })
       .then((data: { backlinks?: Array<{ sourceMapId: string; sourceMapTitle: string; sourceTopicId: string; sourceTitle: string }> } | null) => {
         if (active && Array.isArray(data?.backlinks)) setBacklinks(data.backlinks);
       })
       .catch(() => {});
-    return () => { active = false; };
-  }, [map.id]);
+    return () => { active = false; controller.abort(); };
+  }, [map.id, owner]);
   const liveRef = useRef<LiveDraft | null>(null);
   const payloadOnce = useRef<InitialAiPayload | undefined>(
     initialAiPayload ?? (initialAiPrompt ? { prompt: initialAiPrompt } : undefined),
@@ -220,14 +232,21 @@ function EditableEditor({ map, owner, session, changeSession, theme, initialLeft
     }
   }, [sync.status, chatPersistence]);
 
-  // Start loading local IndexedDB state in parallel with Loro WASM initialization.
+  // Start loading local IndexedDB state in parallel with Loro WASM initialization (inside useEffect, never during render).
   const preloadedStateRef = useRef<{ key: string; promise: ReturnType<typeof loadMapState> | null } | null>(null);
   const stateKey = `${owner}:${map.id}`;
-  if (preloadedStateRef.current?.key !== stateKey) {
+  useEffect(() => {
+    if (preloadedStateRef.current?.key === stateKey) return;
     const promise = loadMapState(owner, map.id);
     promise.catch(() => {});
     preloadedStateRef.current = { key: stateKey, promise };
-  }
+  }, [owner, map.id, stateKey]);
+
+  const workspaceIdRef = useRef(map.workspaceId);
+  workspaceIdRef.current = map.workspaceId;
+  useEffect(() => {
+    workspace.current?.setWorkspaceId(map.workspaceId ?? null);
+  }, [map.workspaceId]);
 
   useEffect(() => {
     if (loroReady.loaded) return;
@@ -239,12 +258,15 @@ function EditableEditor({ map, owner, session, changeSession, theme, initialLeft
   }, [loroReady.loaded]);
 
   useEffect(() => {
+    if (initialAiPayload) {
+      payloadOnce.current = initialAiPayload;
+    }
     if (initialAiPrompt) {
       promptOnce.current = initialAiPrompt;
       setLeftPanel("ai");
       onConsumeAiPrompt?.();
     }
-  }, [initialAiPrompt, onConsumeAiPrompt]);
+  }, [initialAiPayload, initialAiPrompt, onConsumeAiPrompt]);
 
   const displayName = session.user?.email.split("@")[0] || "Collaborator";
   useEffect(() => {
@@ -284,7 +306,7 @@ function EditableEditor({ map, owner, session, changeSession, theme, initialLeft
             loadMapState: loadMapStateOnce,
             writeCloud: async () => { throw new Error(getWebMessages().editorWorkspace.liveUnavailable); },
           },
-      map.workspaceId, map.access);
+      workspaceIdRef.current, map.access);
     liveRef.current = live;
     workspace.current = current;
     const stopActive = () => {
@@ -305,7 +327,7 @@ function EditableEditor({ map, owner, session, changeSession, theme, initialLeft
       window.removeEventListener("pagehide", flush);
       window.removeEventListener("online", syncOnline);
     };
-  }, [owner, map.id, map.workspaceId, map.access, displayName, loroReady, onRename, stateKey, cleanupRef]);
+  }, [owner, map.id, map.access, displayName, loroReady, onRename, stateKey, cleanupRef]);
 
   const edit = useCallback((document: MindmapDocument) => {
     workspace.current?.edit(document);

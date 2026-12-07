@@ -61,7 +61,7 @@ export function AccountControl({
   return <>
     <button
       type="button"
-      onClick={() => dialog.current?.showModal()}
+      onClick={() => { if (dialog.current && !dialog.current.open) dialog.current.showModal(); }}
       title={`${user.email} · ${sync.detail}`}
       className="lm-editor-account"
     >
@@ -122,6 +122,7 @@ export function AccountControl({
       busyLabel={t.account.syncingAction}
       tone={pendingConfirm === "keep-local" ? "primary" : "danger"}
       onConfirm={() => {
+        dialog.current?.close();
         if (pendingConfirm === "keep-local") onKeepLocal?.();
         else if (pendingConfirm === "open-cloud") onSync(true);
       }}

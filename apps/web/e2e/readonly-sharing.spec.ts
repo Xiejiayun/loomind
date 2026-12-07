@@ -98,8 +98,10 @@ test("public and invited viewers follow saved edits; revoking the public link ke
     await expect(topic(member, "Reviewed proposal")).toBeVisible({ timeout: 20_000 });
 
     await share.click();
-    writer.once("dialog", (dialog) => dialog.accept());
     await sharing.getByRole("button", { name: "Revoke read-only link" }).click();
+    const revokeDialog = writer.getByRole("dialog", { name: "Revoke Public Link" });
+    await revokeDialog.getByRole("button", { name: "Revoke read-only link" }).click();
+    await expect(revokeDialog).toBeHidden();
     await expect(sharing.getByRole("button", { name: "Enable read-only link" })).toBeVisible();
     await expect(guest.getByRole("heading", { name: "Cannot open shared map" })).toBeVisible({ timeout: 20_000 });
     await expect(guest.getByRole("application")).toHaveCount(0);
@@ -127,8 +129,10 @@ test("public and invited viewers follow saved edits; revoking the public link ke
 
     await roleSelect.selectOption("viewer");
     await expect(roleSelect).toHaveValue("viewer");
-    writer.once("dialog", (dialog) => dialog.accept());
     await sharing.getByRole("button", { name: "Remove", exact: true }).click();
+    const removeDialog = writer.getByRole("dialog", { name: "Remove Member" });
+    await removeDialog.getByRole("button", { name: "Remove", exact: true }).click();
+    await expect(removeDialog).toBeHidden();
     await expect(sharing.getByText("reviewer@example.test")).toHaveCount(0);
     await member.reload();
     await expect(member.getByRole("heading", { name: "Mind map not found" })).toBeVisible({ timeout: 15_000 });

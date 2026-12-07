@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getLocale } from "@mindmap/core/i18n";
 import {
   createHttpAiTransport,
@@ -33,29 +33,33 @@ export async function fetchAiConfig(tier: AiTier): Promise<AiConfigResponse | nu
 export function useWebAiRuntime(tier: AiTier, onUpgradeToPro?: () => void): EditorAiRuntime {
   const [config, setConfig] = useState<AiConfigResponse | null>(null);
   const [loading, setLoading] = useState(true);
+  const versionRef = useRef(0);
 
   const refresh = useCallback(() => {
+    const reqVersion = ++versionRef.current;
     setLoading(true);
     void fetchAiConfig(tier).then((next) => {
+      if (reqVersion !== versionRef.current) return;
       if (next) setConfig(next);
       setLoading(false);
     });
   }, [tier]);
 
   useEffect(() => {
-    let active = true;
+    const reqVersion = ++versionRef.current;
     setLoading(true);
     void fetchAiConfig(tier).then((next) => {
-      if (!active) return;
+      if (reqVersion !== versionRef.current) return;
       if (next) setConfig(next);
       setLoading(false);
     });
     return () => {
-      active = false;
+      versionRef.current += 1;
     };
   }, [tier]);
 
   const onMeta = useCallback((meta: AiStreamMeta) => {
+    versionRef.current += 1;
     setConfig((prev) => ({
       tier: meta.tier,
       available: true,

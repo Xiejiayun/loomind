@@ -1,5 +1,103 @@
-@import "tailwindcss" source(none);
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/utilities.css" layer(utilities) source(none);
 @source ".";
+@custom-variant dark (&:where([data-editor-theme="dark"], [data-editor-theme="dark"] *));
+
+/* Scoped base reset: applies strictly inside .lm-editor-theme so embedding
+   @loomind/editor/styles.css never clobbers a host application's global styles. */
+@layer base {
+  .lm-editor-theme,
+  .lm-editor-theme *,
+  .lm-editor-theme ::before,
+  .lm-editor-theme ::after {
+    box-sizing: border-box;
+    border-style: solid;
+    border-width: 0;
+    border-color: currentColor;
+  }
+
+  .lm-editor-theme {
+    line-height: 1.5;
+    -webkit-text-size-adjust: 100%;
+    tab-size: 4;
+    font-family: var(--default-font-family, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif);
+  }
+
+  .lm-editor-theme h1,
+  .lm-editor-theme h2,
+  .lm-editor-theme h3,
+  .lm-editor-theme h4,
+  .lm-editor-theme h5,
+  .lm-editor-theme h6 {
+    font-size: inherit;
+    font-weight: inherit;
+    margin: 0;
+  }
+
+  .lm-editor-theme p,
+  .lm-editor-theme ul,
+  .lm-editor-theme ol,
+  .lm-editor-theme figure,
+  .lm-editor-theme blockquote,
+  .lm-editor-theme dl,
+  .lm-editor-theme dd {
+    margin: 0;
+  }
+
+  .lm-editor-theme ul,
+  .lm-editor-theme ol {
+    list-style: none;
+    padding: 0;
+  }
+
+  .lm-editor-theme button,
+  .lm-editor-theme input,
+  .lm-editor-theme select,
+  .lm-editor-theme textarea {
+    font: inherit;
+    font-feature-settings: inherit;
+    font-variation-settings: inherit;
+    letter-spacing: inherit;
+    color: inherit;
+    background-color: transparent;
+    padding: 0;
+    margin: 0;
+  }
+
+  .lm-editor-theme button:not(:disabled),
+  .lm-editor-theme [role="button"]:not([aria-disabled="true"]) {
+    cursor: pointer;
+  }
+
+  .lm-editor-theme fieldset {
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+
+  .lm-editor-theme img,
+  .lm-editor-theme svg,
+  .lm-editor-theme canvas {
+    display: block;
+    vertical-align: middle;
+  }
+
+  .lm-editor-theme img {
+    max-width: 100%;
+    height: auto;
+  }
+
+  .lm-editor-theme a {
+    color: inherit;
+    text-decoration: inherit;
+  }
+
+  .lm-editor-theme table {
+    text-indent: 0;
+    border-color: inherit;
+    border-collapse: collapse;
+  }
+}
 
 :where(.lm-editor-theme[data-editor-theme="dark"]) {
   --lm-bg-app: #07080c;
@@ -69,12 +167,46 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .lm-editor-theme *,
+  .lm-editor-theme ::before,
+  .lm-editor-theme ::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
   .mindmap-pitch-slide {
     animation: none;
   }
   .mindmap-node-motion {
     transition: none !important;
   }
+}
+
+.lm-editor-theme .editor-start-hint {
+  position: absolute;
+  bottom: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 20;
+  pointer-events: none;
+  white-space: nowrap;
+  border-radius: 9999px;
+  border: 1px solid var(--lm-border-subtle);
+  background: var(--lm-bg-glass);
+  padding: 5px 12px;
+  font-size: 11px;
+  color: var(--lm-text-secondary);
+  backdrop-filter: blur(12px);
+}
+
+.lm-editor-theme .editor-start-hint kbd {
+  padding: 1px 4px;
+  border: 1px solid var(--lm-border-subtle);
+  border-radius: 4px;
+  background: var(--lm-bg-surface);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 10px;
 }
 
 .mindmap-canvas-viewport {

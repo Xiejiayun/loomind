@@ -30,7 +30,7 @@ import {
   PitchDeckV2Schema,
   type PitchDeckV2,
 } from "../pitch/schema.js";
-import { decodeBase64Utf8, isSafeSvgContent, sanitizeSafeHref } from "./svg-safety.js";
+import { decodeBase64Utf8, isSafeExternalAssetUrl, isSafeSvgContent, sanitizeSafeHref } from "./svg-safety.js";
 
 const STRUCTURES = new Set([
   "mindmap",
@@ -1447,8 +1447,7 @@ function parseInlineAsset(v: unknown): Result<InlineAsset> {
     matched += 1;
     const ext = v.externalUrl;
     if (ext !== undefined) {
-      if (typeof ext !== "string" || ext.length > 512) return INVALID;
-      if (!ext.startsWith("/api/mindmaps/") && sanitizeSafeHref(ext) === null) return INVALID;
+      if (typeof ext !== "string" || !isSafeExternalAssetUrl(ext)) return INVALID;
     }
   }
 

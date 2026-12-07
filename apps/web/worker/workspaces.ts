@@ -59,26 +59,41 @@ export async function handleWorkspace(request: Request, env: Env, subject: strin
     }
     const idempotencyKey = request.headers.get("Idempotency-Key")?.trim() ?? "";
     const validKey = idempotencyKey && IDEMPOTENCY_KEY_RE.test(idempotencyKey) ? idempotencyKey : null;
-    if (validKey) {
-      const prior = await db.prepare(`
-        SELECT status_code AS statusCode, response_json AS responseJson
-        FROM idempotency_keys
-        WHERE owner = ? AND route = 'POST /api/workspaces' AND key = ? AND expires_at_ms > ?
-      `).bind(subject, validKey, Date.now()).first<{ statusCode: number; responseJson: string }>();
-      if (prior) return json(JSON.parse(prior.responseJson), prior.statusCode);
-    }
+    const nowMs = Date.now();
     const id = crypto.randomUUID();
-    const createdAt = new Date().toISOString();
+    const createdAt = new Date(nowMs).toISOString();
     const payload: WorkspaceSummary = { id, name, role: "owner", createdAt, memberCount: 0 };
     if (validKey) {
-      await db.batch([
-        db.prepare("INSERT INTO workspaces (id, owner, name, created_at) VALUES (?, ?, ?, ?)")
-          .bind(id, subject, name, createdAt),
+      const payloadJson = JSON.stringify(payload);
+      // Atomically claim the idempotency key first inside a single D1 batch so concurrent retries
+      // with the same key can never create duplicate workspaces.
+      const [, claimed, , existing] = await db.batch([
+        db.prepare(
+          "DELETE FROM idempotency_keys WHERE owner = ? AND route = 'POST /api/workspaces' AND key = ? AND expires_at_ms <= ?",
+        ).bind(subject, validKey, nowMs),
         db.prepare(`
-          INSERT OR REPLACE INTO idempotency_keys (owner, route, key, status_code, response_json, expires_at_ms)
+          INSERT INTO idempotency_keys (owner, route, key, status_code, response_json, expires_at_ms)
           VALUES (?, 'POST /api/workspaces', ?, 201, ?, ?)
-        `).bind(subject, validKey, JSON.stringify(payload), Date.now() + IDEMPOTENCY_TTL_MS),
+          ON CONFLICT(owner, route, key) DO NOTHING
+        `).bind(subject, validKey, payloadJson, nowMs + IDEMPOTENCY_TTL_MS),
+        db.prepare(`
+          INSERT INTO workspaces (id, owner, name, created_at)
+          SELECT ?, ?, ?, ?
+          WHERE EXISTS (
+            SELECT 1 FROM idempotency_keys
+            WHERE owner = ? AND route = 'POST /api/workspaces' AND key = ? AND response_json = ?
+          )
+        `).bind(id, subject, name, createdAt, subject, validKey, payloadJson),
+        db.prepare(`
+          SELECT status_code AS statusCode, response_json AS responseJson
+          FROM idempotency_keys
+          WHERE owner = ? AND route = 'POST /api/workspaces' AND key = ?
+        `).bind(subject, validKey),
       ]);
+      if (!Number(claimed.meta.changes ?? 0)) {
+        const prior = existing.results[0] as { statusCode: number; responseJson: string } | undefined;
+        if (prior) return json(JSON.parse(prior.responseJson), prior.statusCode);
+      }
     } else {
       await db.prepare("INSERT INTO workspaces (id, owner, name, created_at) VALUES (?, ?, ?, ?)")
         .bind(id, subject, name, createdAt).run();
@@ -93,9 +108,6 @@ export async function handleWorkspace(request: Request, env: Env, subject: strin
     const workspaceId = singleSpace[1];
     if (!MAP_ID.test(workspaceId)) throw new HttpError(400, "工作空间 ID 无效。");
     const trashOwnedMaps = new URL(request.url).searchParams.get("trashOwnedMaps") === "true";
-    const trashedIdsRes = trashOwnedMaps
-      ? await db.prepare("SELECT id FROM mindmaps WHERE workspace_id = ? AND owner = ? AND deleted_at IS NULL").bind(workspaceId, subject).all<{ id: string }>()
-      : null;
     const batch: D1PreparedStatement[] = [
       ...(trashOwnedMaps ? [
         db.prepare(`UPDATE mindmaps SET deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), deleted_by = ?
@@ -117,10 +129,14 @@ export async function handleWorkspace(request: Request, env: Env, subject: strin
     ];
     const results = await db.batch(batch);
     if (!results[results.length - 1].meta.changes) throw new HttpError(404, "工作空间不存在或无权删除。");
-    if (trashedIdsRes && trashedIdsRes.results.length > 0) {
-      await Promise.all(trashedIdsRes.results.map((r) => invalidatePublicLinkKv(env, r.id)));
+    if (trashOwnedMaps) {
+      const trashedRows = (results[0].results as Array<{ id: string }>) ?? [];
+      if (trashedRows.length > 0) {
+        await Promise.all(trashedRows.map((r) => invalidatePublicLinkKv(env, r.id)));
+      }
+      return json({ deleted: true, trashedOwnedMaps: trashedRows.length });
     }
-    return json(trashOwnedMaps ? { deleted: true, trashedOwnedMaps: results[0].results.length } : { deleted: true });
+    return json({ deleted: true });
   }
 
   const leaveMatch = /^\/api\/workspaces\/([^/]+)\/leave$/.exec(path);

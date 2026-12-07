@@ -9,7 +9,7 @@ import {
   type MindmapRevisionSummary,
 } from "./drafts/cloud.js";
 import { ConfirmDialog, PromptDialog } from "./ConfirmDialog.js";
-import { useI18n } from "./i18n.js";
+import { getWebMessages, useI18n } from "./i18n.js";
 import { MapThumbnail } from "./MapThumbnail.js";
 import type { UiTheme } from "./ui.js";
 
@@ -52,11 +52,12 @@ export function VersionHistoryDialog({
   const [error, setError] = useState("");
 
   useEffect(() => {
+    const node = dialog.current;
     if (!open) {
-      dialog.current?.close();
+      if (node?.open) node.close();
       return;
     }
-    dialog.current?.showModal();
+    if (node && !node.open) node.showModal();
     let active = true;
     setError("");
     setRevisions([]);
@@ -70,13 +71,13 @@ export function VersionHistoryDialog({
         if (list.length > 0) setSelectedRev(list[0].revision);
       })
       .catch((reason) => {
-        if (active) setError(reason instanceof Error ? reason.message : t.historyDialog.listError);
+        if (active) setError(reason instanceof Error ? reason.message : getWebMessages().historyDialog.listError);
       })
       .finally(() => {
         if (active) setLoadingList(false);
       });
     return () => { active = false; };
-  }, [open, owner, mapId, t.historyDialog.listError]);
+  }, [open, owner, mapId]);
 
   useEffect(() => {
     if (!open || selectedRev === null) return;
@@ -88,13 +89,13 @@ export function VersionHistoryDialog({
         if (active) setSnapshot(snap);
       })
       .catch((reason) => {
-        if (active) setError(reason instanceof Error ? reason.message : t.historyDialog.readError);
+        if (active) setError(reason instanceof Error ? reason.message : getWebMessages().historyDialog.readError);
       })
       .finally(() => {
         if (active) setLoadingSnap(false);
       });
     return () => { active = false; };
-  }, [open, owner, mapId, selectedRev, t.historyDialog.readError]);
+  }, [open, owner, mapId, selectedRev]);
 
   const handleDownload = () => {
     if (!snapshot) return;

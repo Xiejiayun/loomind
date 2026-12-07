@@ -905,14 +905,19 @@ export async function deleteLocal(owner: string, id: string): Promise<void> {
   const db = await openDb();
   const sKey = v2SyncedKey(owner, id);
   const dPref = v2DraftPrefix(owner, id);
-  const receiptPref = `v2:migrated:${enc(owner)}:${enc(dPref)}`;
+  const migratedPref = `v2:migrated:${enc(owner)}:`;
+  const receiptPrefs = [
+    `${migratedPref}${enc(dPref)}`,
+    `${migratedPref}${enc(sKey)}:`,
+    `${migratedPref}${enc(legacyDocumentKey(owner, id))}:`,
+  ];
   const legacyK = legacyDocumentKey(owner, id);
   await new Promise<void>((resolve, reject) => {
     const tx = db.transaction(STORE_NAME, "readwrite");
     const store = tx.objectStore(STORE_NAME);
     store.delete(sKey);
     store.delete(legacyK);
-    for (const prefix of [dPref, receiptPref]) {
+    for (const prefix of [dPref, ...receiptPrefs]) {
       const req = store.openCursor(prefixRange(prefix));
       req.onsuccess = () => {
         const cursor = req.result;
@@ -923,6 +928,38 @@ export async function deleteLocal(owner: string, id: string): Promise<void> {
     }
     tx.oncomplete = () => resolve();
     tx.onabort = () => reject(tx.error ?? new Error("本机导图删除失败。"));
+  });
+}
+
+export async function updateLocalMapWorkspace(owner: string, id: string, workspaceId: string | null): Promise<void> {
+  const db = await openDb();
+  const sKey = v2SyncedKey(owner, id);
+  const dPref = v2DraftPrefix(owner, id);
+  const legacyK = legacyDocumentKey(owner, id);
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(STORE_NAME, "readwrite");
+    const store = tx.objectStore(STORE_NAME);
+    for (const key of [sKey, legacyK]) {
+      const req = store.get(key);
+      req.onsuccess = () => {
+        const val = req.result;
+        if (isObject(val)) {
+          store.put({ ...val, workspaceId }, key);
+        }
+      };
+    }
+    const cursorReq = store.openCursor(prefixRange(dPref));
+    cursorReq.onsuccess = () => {
+      const cursor = cursorReq.result;
+      if (!cursor) return;
+      const val = cursor.value;
+      if (isObject(val)) {
+        cursor.update({ ...val, workspaceId });
+      }
+      cursor.continue();
+    };
+    tx.oncomplete = () => resolve();
+    tx.onabort = () => reject(tx.error ?? new Error("更新本机工作空间信息失败。"));
   });
 }
 

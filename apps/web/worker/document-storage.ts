@@ -222,6 +222,27 @@ export function writeDocumentStorage(
   ];
 }
 
+export function pruneRevisionsStatements(
+  db: DbClient,
+  id: string,
+  token: string,
+  maxRevisions = 20,
+): D1PreparedStatement[] {
+  return [
+    // Protect both named milestones AND any revision pinned by an active public share link from automatic eviction.
+    db.prepare(`
+      DELETE FROM mindmap_revisions
+      WHERE mindmap_id = ? AND is_milestone = 0
+        AND revision != COALESCE((SELECT public_pinned_revision FROM mindmaps WHERE id = ? AND public_view_grant IS NOT NULL AND deleted_at IS NULL), -1)
+        AND revision NOT IN (
+          SELECT revision FROM mindmap_revisions WHERE mindmap_id = ? AND is_milestone = 0 ORDER BY revision DESC LIMIT ?
+        )
+        AND EXISTS (SELECT 1 FROM mindmaps WHERE id = ? AND save_token = ?)
+    `).bind(id, id, id, maxRevisions, id, token),
+    ...pruneBlocks(db, id, token),
+  ];
+}
+
 export function pruneBlocks(db: DbClient, id: string, token: string): D1PreparedStatement[] {
   return [
     db.prepare(`

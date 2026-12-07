@@ -6,6 +6,7 @@ import {
   DEFAULT_FLOATING_POSITION,
   normalizeHexColor,
   quantizeCoord,
+  type InlineAsset,
   type MindmapDocument,
   type MindmapSheet,
   type MindmapTask,
@@ -16,7 +17,8 @@ import {
   type TopicShape,
   type TopicStyleOverride,
 } from "../model/document.js";
-import { sanitizeSafeHref } from "../model/svg-safety.js";
+import { MAX_EQUATION_LATEX_LENGTH } from "../model/invariants.js";
+import { decodeBase64Utf8, isSafeExternalAssetUrl, isSafeSvgContent, sanitizeSafeHref } from "../model/svg-safety.js";
 import { PitchDeckV2Schema } from "../pitch/schema.js";
 import type { MindmapCommand } from "./commands.js";
 
@@ -50,7 +52,8 @@ export interface CommandRejection {
     | "BRANCH_LAYOUT_UNSUPPORTED"
     | "BRANCH_SET_MISMATCH"
     | "BRANCH_RANGE_BROKEN"
-    | "INVALID_PITCH_DECK";
+    | "INVALID_PITCH_DECK"
+    | "INVALID_COMMAND";
   message: string;
 }
 
@@ -224,14 +227,167 @@ function collectSubtreeIds(topic: MindmapTopic, out: Set<string>): void {
   for (const c of topic.children) collectSubtreeIds(c, out);
 }
 
+const VALID_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/;
+const VALID_FONT_FAMILY_RE = /^[\p{L}\p{N}\s,'"-]{1,120}$/u;
+const VALID_STROKE_DASHES = new Set<NonNullable<TopicStyleOverride["strokeDash"]>>(["solid", "dashed", "dotted"]);
+const VALID_FONT_WEIGHTS = new Set<NonNullable<TopicStyleOverride["fontWeight"]>>([400, 500, 600, 700]);
+const VALID_FILL_PATTERNS = new Set<NonNullable<TopicStyleOverride["fillPattern"]>>(["none", "solid", "hachure"]);
+const VALID_LINE_KINDS = new Set<NonNullable<TopicStyleOverride["lineKind"]>>(["bezier", "elbow", "fold", "tapered"]);
+
+function isValidEntityId(id: unknown): id is string {
+  return typeof id === "string" && VALID_ID_RE.test(id);
+}
+
+function collectAllDocEntityIds(doc: MindmapDocument): Set<string> {
+  const ids = new Set<string>(doc.deletedIds);
+  for (const s of doc.sheets) {
+    ids.add(s.id);
+    collectSubtreeIds(s.rootTopic, ids);
+    for (const f of s.floatingTopics) collectSubtreeIds(f, ids);
+    for (const sum of s.summaries) {
+      ids.add(sum.id);
+      collectSubtreeIds(sum.topic, ids);
+    }
+    for (const b of s.boundaries) ids.add(b.id);
+    for (const r of s.relationships) ids.add(r.id);
+  }
+  return ids;
+}
+
+function validateNewIds(doc: MindmapDocument, newIds: Iterable<string>): CommandRejection | null {
+  const existing = collectAllDocEntityIds(doc);
+  const seen = new Set<string>();
+  for (const id of newIds) {
+    if (!isValidEntityId(id)) {
+      return {
+        code: "INVALID_COMMAND",
+        message: `无效的节点或元素 ID："${String(id)}"`,
+      };
+    }
+    if (seen.has(id) || existing.has(id)) {
+      return {
+        code: "INVALID_COMMAND",
+        message: `ID 冲突或已删除不可复用："${id}"`,
+      };
+    }
+    seen.add(id);
+  }
+  return null;
+}
+
+function validateAssetSafety(asset: InlineAsset): CommandRejection | null {
+  if (!isAllowedImageMimeType(asset.mimeType)) {
+    return {
+      code: "UNSUPPORTED_IMAGE_MIME",
+      message: "仅支持 PNG、JPEG、WebP 或 SVG 图片格式。",
+    };
+  }
+  if (asset.externalUrl && !isSafeExternalAssetUrl(asset.externalUrl)) {
+    return {
+      code: "INVALID_COMMAND",
+      message: "非法的外部图片地址。",
+    };
+  }
+  if (asset.mimeType === "image/svg+xml" && asset.dataBase64) {
+    const decoded = decodeBase64Utf8(asset.dataBase64);
+    if (!decoded || !isSafeSvgContent(decoded)) {
+      return {
+        code: "INVALID_COMMAND",
+        message: "SVG 图片包含不安全的脚本或外部引用，已被拦截。",
+      };
+    }
+  }
+  return null;
+}
+
+function validateHref(href: NonNullable<MindmapTopic["href"]>): { normalized?: NonNullable<MindmapTopic["href"]>; rejection?: CommandRejection } {
+  if (href.kind === "url") {
+    const trimmed = href.target.trim();
+    if (!sanitizeSafeHref(trimmed)) {
+      return {
+        rejection: {
+          code: "INVALID_HREF",
+          message: "仅支持 http://、https:// 或 mailto: 链接地址。",
+        },
+      };
+    }
+    return { normalized: { ...href, target: trimmed } };
+  }
+  if (!isValidEntityId(href.target)) {
+    return {
+      rejection: {
+        code: "INVALID_HREF",
+        message: "内部链接目标 ID 格式无效。",
+      },
+    };
+  }
+  if (href.kind === "mapTopic" && !isValidEntityId(href.mapId)) {
+    return {
+      rejection: {
+        code: "INVALID_HREF",
+        message: "跨图谱链接的 mapId 格式无效。",
+      },
+    };
+  }
+  return { normalized: href };
+}
+
+function appendDeletedIds(doc: MindmapDocument, ids: Iterable<string>): void {
+  const existing = new Set(doc.deletedIds);
+  for (const id of ids) {
+    if (!existing.has(id)) {
+      doc.deletedIds.push(id);
+      existing.add(id);
+    }
+  }
+}
+
 function normalizeStyle(style?: Partial<TopicStyleOverride>): Partial<TopicStyleOverride> | undefined {
   if (!style) return undefined;
-  const out: Partial<TopicStyleOverride> = { ...style };
-  if (out.fillColor) out.fillColor = normalizeHexColor(out.fillColor);
-  if (out.strokeColor) out.strokeColor = normalizeHexColor(out.strokeColor);
-  if (out.lineColor) out.lineColor = normalizeHexColor(out.lineColor);
-  if (out.textColor) out.textColor = normalizeHexColor(out.textColor);
-  return out;
+  const out: Partial<TopicStyleOverride> = {};
+  if (typeof style.fillColor === "string" && style.fillColor.trim()) {
+    out.fillColor = normalizeHexColor(style.fillColor);
+  }
+  if (typeof style.strokeColor === "string" && style.strokeColor.trim()) {
+    out.strokeColor = normalizeHexColor(style.strokeColor);
+  }
+  if (typeof style.lineColor === "string" && style.lineColor.trim()) {
+    out.lineColor = normalizeHexColor(style.lineColor);
+  }
+  if (typeof style.textColor === "string" && style.textColor.trim()) {
+    out.textColor = normalizeHexColor(style.textColor);
+  }
+  if (typeof style.strokeWidth === "number" && Number.isFinite(style.strokeWidth)) {
+    out.strokeWidth = Math.max(0, Math.min(8, style.strokeWidth));
+  }
+  if (style.strokeDash && VALID_STROKE_DASHES.has(style.strokeDash)) {
+    out.strokeDash = style.strokeDash;
+  }
+  if (typeof style.fontSize === "number" && Number.isFinite(style.fontSize)) {
+    out.fontSize = Math.max(10, Math.min(48, Math.round(style.fontSize)));
+  }
+  if (style.fontWeight && VALID_FONT_WEIGHTS.has(style.fontWeight)) {
+    out.fontWeight = style.fontWeight;
+  }
+  if (typeof style.fontFamily === "string") {
+    const trimmed = style.fontFamily.trim();
+    if (trimmed && VALID_FONT_FAMILY_RE.test(trimmed)) {
+      out.fontFamily = trimmed;
+    }
+  }
+  if (style.fillPattern && VALID_FILL_PATTERNS.has(style.fillPattern)) {
+    out.fillPattern = style.fillPattern;
+  }
+  if (style.lineKind && VALID_LINE_KINDS.has(style.lineKind)) {
+    out.lineKind = style.lineKind;
+  }
+  if (typeof style.lineWidth === "number" && Number.isFinite(style.lineWidth)) {
+    out.lineWidth = Math.max(1, Math.min(8, style.lineWidth));
+  }
+  if (typeof style.cornerRadius === "number" && Number.isFinite(style.cornerRadius)) {
+    out.cornerRadius = Math.max(0, Math.min(32, style.cornerRadius));
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
 }
 
 const VALID_TASK_STATUSES = new Set<MindmapTask["status"]>(["todo", "in_progress", "done", "blocked"]);
@@ -479,9 +635,7 @@ function cascadeCleanup(doc: MindmapDocument, sheet: MindmapSheet, initialRemove
     }
   }
 
-  for (const id of removed) {
-    if (!doc.deletedIds.includes(id)) doc.deletedIds.push(id);
-  }
+  appendDeletedIds(doc, removed);
 }
 
 /**
@@ -949,7 +1103,12 @@ function tryApplyFastCommand(doc: MindmapDocument, cmd: MindmapCommand): ReduceR
       } else {
         nextTopic = { ...oldTopic };
         if (cmd.shape !== undefined) nextTopic.shape = cmd.shape;
-        if (cmd.style) nextTopic.style = { ...oldTopic.style, ...normalizeStyle(cmd.style) };
+        if (cmd.style) {
+          const normalized = normalizeStyle(cmd.style);
+          if (normalized) {
+            nextTopic.style = { ...oldTopic.style, ...normalized };
+          }
+        }
       }
       return finishSingleTopicEdit(found, nextTopic, ["shape", "style"], id);
     }
@@ -1006,10 +1165,10 @@ function tryApplyFastCommand(doc: MindmapDocument, cmd: MindmapCommand): ReduceR
       const exists = list.includes(cmd.marker);
       const filtered = list.filter((m) => !m.startsWith(`${group}:`));
       if (!exists) filtered.push(cmd.marker);
-      const nextTopic: MindmapTopic = {
-        ...found.loc.topic,
-        markers: filtered.length > 0 ? filtered : undefined,
-      };
+      const nextTopic: MindmapTopic =
+        filtered.length > 0
+          ? { ...found.loc.topic, markers: filtered }
+          : omitField(found.loc.topic, "markers");
       return finishSingleTopicEdit(found, nextTopic, ["markers"], cmd.topicId);
     }
     case "topic/setSticker": {
@@ -1024,10 +1183,10 @@ function tryApplyFastCommand(doc: MindmapDocument, cmd: MindmapCommand): ReduceR
       const found = findTopicPathFast(sheet, cmd.topicId);
       if (!found) return emptyReduce(doc);
       const cleaned = cmd.labels.map((l) => l.trim().slice(0, 24)).filter(Boolean).slice(0, 6);
-      const nextTopic: MindmapTopic = {
-        ...found.loc.topic,
-        labels: cleaned.length > 0 ? cleaned : undefined,
-      };
+      const nextTopic: MindmapTopic =
+        cleaned.length > 0
+          ? { ...found.loc.topic, labels: cleaned }
+          : omitField(found.loc.topic, "labels");
       return finishSingleTopicEdit(found, nextTopic, ["labels"], cmd.topicId);
     }
     case "topic/toggleTask": {
@@ -1080,9 +1239,21 @@ function tryApplyFastCommand(doc: MindmapDocument, cmd: MindmapCommand): ReduceR
     case "topic/setCallout": {
       const found = findTopicPathFast(sheet, cmd.topicId);
       if (!found) return emptyReduce(doc);
-      const nextTopic = !cmd.callout
-        ? omitField(found.loc.topic, "callout")
-        : { ...found.loc.topic, callout: cmd.callout };
+      if (!cmd.callout) {
+        return finishSingleTopicEdit(found, omitField(found.loc.topic, "callout"), ["callout"], cmd.topicId);
+      }
+      if (!isValidEntityId(cmd.callout.id)) {
+        return emptyReduce(doc, { code: "INVALID_COMMAND", message: `无效的标注 ID："${String(cmd.callout.id)}"` });
+      }
+      if (found.loc.topic.callout?.id !== cmd.callout.id) {
+        const idErr = validateNewIds(doc, [cmd.callout.id]);
+        if (idErr) return emptyReduce(doc, idErr);
+      }
+      const normStyle = normalizeStyle(cmd.callout.style);
+      const nextCallout = normStyle
+        ? { id: cmd.callout.id, title: cmd.callout.title, style: normStyle }
+        : { id: cmd.callout.id, title: cmd.callout.title };
+      const nextTopic: MindmapTopic = { ...found.loc.topic, callout: nextCallout };
       return finishSingleTopicEdit(found, nextTopic, ["callout"], cmd.topicId);
     }
     case "topic/setNote": {
@@ -1100,26 +1271,26 @@ function tryApplyFastCommand(doc: MindmapDocument, cmd: MindmapCommand): ReduceR
       let nextTopic: MindmapTopic;
       if (!cmd.href) {
         nextTopic = omitField(found.loc.topic, "href");
-      } else if (cmd.href.kind === "url") {
-        const trimmed = cmd.href.target.trim();
-        if (!sanitizeSafeHref(trimmed)) {
-          return emptyReduce(doc, {
-            code: "INVALID_HREF",
-            message: "仅支持 http://、https:// 或 mailto: 链接地址。",
-          });
-        }
-        nextTopic = { ...found.loc.topic, href: { ...cmd.href, target: trimmed } };
       } else {
-        nextTopic = { ...found.loc.topic, href: cmd.href };
+        const { normalized, rejection } = validateHref(cmd.href);
+        if (rejection || !normalized) return emptyReduce(doc, rejection);
+        nextTopic = { ...found.loc.topic, href: normalized };
       }
       return finishSingleTopicEdit(found, nextTopic, ["href"], cmd.topicId);
     }
     case "topic/setEquation": {
       const found = findTopicPathFast(sheet, cmd.topicId);
       if (!found) return emptyReduce(doc);
+      const trimmed = cmd.latex?.trim() ?? "";
+      if (trimmed.length > MAX_EQUATION_LATEX_LENGTH) {
+        return emptyReduce(doc, {
+          code: "INVALID_COMMAND",
+          message: `公式长度不能超过 ${MAX_EQUATION_LATEX_LENGTH} 字符。`,
+        });
+      }
       const nextTopic =
-        cmd.latex && cmd.latex.trim().length > 0
-          ? { ...found.loc.topic, equation: { latex: cmd.latex.trim() } }
+        trimmed.length > 0
+          ? { ...found.loc.topic, equation: { latex: trimmed } }
           : omitField(found.loc.topic, "equation");
       return finishSingleTopicEdit(found, nextTopic, ["equation"], cmd.topicId);
     }
@@ -1163,6 +1334,8 @@ function tryApplyFastCommand(doc: MindmapDocument, cmd: MindmapCommand): ReduceR
     case "topic/addChild": {
       const found = findTopicPathFast(sheet, cmd.parentId);
       if (!found) return emptyReduce(doc);
+      const idErr = validateNewIds(doc, [cmd.newId]);
+      if (idErr) return emptyReduce(doc, idErr);
       const inherited = inferChildVisualStyle(sheet, found.loc);
       const defaultTitle = getLocale() === "en" ? "Subtopic" : "子主题";
       const child = createTopic(cmd.newId, cmd.title ?? createRichText(defaultTitle), inherited ?? undefined);
@@ -1185,7 +1358,13 @@ function tryApplyFastCommand(doc: MindmapDocument, cmd: MindmapCommand): ReduceR
       }
       patches.push({ op: "add", path: [...basePath, "children", insertIdx], value: child });
       inversePatches.push({ op: "replace", path: [...basePath, "children", "length"], value: insertIdx });
-      const nextDoc = replaceTopicAtPath(doc, sheetIdx, found.path, nextTopic);
+      const nextIndexMap = new Map(found.indexMap);
+      nextIndexMap.set(cmd.newId, {
+        rootKind: found.path.rootKind,
+        rootIndex: found.path.rootIndex,
+        indices: [...found.path.indices, insertIdx],
+      });
+      const nextDoc = replaceTopicAtPath(doc, sheetIdx, found.path, nextTopic, nextIndexMap);
       return {
         nextDoc,
         patches,
@@ -1208,7 +1387,7 @@ function applyBatchCommand(
   if (cmd.commands.length === 0 || depth > MAX_BATCH_DEPTH) return emptyReduce(doc);
   let curDoc = doc;
   const allPatches: Patch[] = [];
-  const allInversePatches: Patch[] = [];
+  const inverseGroups: Patch[][] = [];
   const allDirty = new Set<string>();
 
   for (let i = 0; i < cmd.commands.length; i++) {
@@ -1223,14 +1402,18 @@ function applyBatchCommand(
     if (res.patches.length > 0) {
       curDoc = res.nextDoc;
       for (let j = 0; j < res.patches.length; j++) allPatches.push(res.patches[j]);
-      // Prepend sub-command inverse patches so undo reverses commands in strict LIFO order
-      if (allInversePatches.length === 0) {
-        for (let j = 0; j < res.inversePatches.length; j++) allInversePatches.push(res.inversePatches[j]);
-      } else {
-        allInversePatches.unshift(...res.inversePatches);
+      if (res.inversePatches.length > 0) {
+        inverseGroups.push(res.inversePatches);
       }
       for (const id of res.dirtyTopicIds) allDirty.add(id);
     }
+  }
+
+  // Assemble inverse patches in strict LIFO order in O(N) total time
+  const allInversePatches: Patch[] = [];
+  for (let g = inverseGroups.length - 1; g >= 0; g--) {
+    const grp = inverseGroups[g];
+    for (let j = 0; j < grp.length; j++) allInversePatches.push(grp[j]);
   }
 
   return {
@@ -1254,6 +1437,20 @@ export function applyMindmapCommand(doc: MindmapDocument, cmd: MindmapCommand): 
 
   const [nextDoc, patches, inversePatches] = produceWithPatches(doc, (draft) => {
     if (cmd.type === "sheet/add") {
+      const sheetIds = new Set<string>([cmd.sheet.id]);
+      collectSubtreeIds(cmd.sheet.rootTopic, sheetIds);
+      for (const f of cmd.sheet.floatingTopics) collectSubtreeIds(f, sheetIds);
+      for (const sum of cmd.sheet.summaries) {
+        sheetIds.add(sum.id);
+        collectSubtreeIds(sum.topic, sheetIds);
+      }
+      for (const b of cmd.sheet.boundaries) sheetIds.add(b.id);
+      for (const r of cmd.sheet.relationships) sheetIds.add(r.id);
+      const idErr = validateNewIds(doc, sheetIds);
+      if (idErr) {
+        rejected = idErr;
+        return;
+      }
       draft.sheets.push(cmd.sheet);
       draft.activeSheetId = cmd.sheet.id;
       return;
@@ -1437,6 +1634,11 @@ export function applyMindmapCommand(doc: MindmapDocument, cmd: MindmapCommand): 
       case "topic/addChild": {
         const loc = findTopicLocation(sheet, cmd.parentId);
         if (!loc) break;
+        const idErr = validateNewIds(doc, [cmd.newId]);
+        if (idErr) {
+          rejected = idErr;
+          break;
+        }
         const inherited = inferChildVisualStyle(sheet, loc);
         const defaultTitle = getLocale() === "en" ? "Subtopic" : "子主题";
         loc.topic.collapsed = false;
@@ -1450,6 +1652,11 @@ export function applyMindmapCommand(doc: MindmapDocument, cmd: MindmapCommand): 
       case "topic/addSibling": {
         const loc = findTopicLocation(sheet, cmd.targetId);
         if (!loc || !loc.parent) break;
+        const idErr = validateNewIds(doc, [cmd.newId]);
+        if (idErr) {
+          rejected = idErr;
+          break;
+        }
         const inherited = extractCustomVisual(loc.topic);
         const defaultTitle = getLocale() === "en" ? "Branch Topic" : "分支主题";
         const insertIdx = cmd.position === "before" ? loc.index : loc.index + 1;
@@ -1485,6 +1692,11 @@ export function applyMindmapCommand(doc: MindmapDocument, cmd: MindmapCommand): 
       case "topic/addParent": {
         const loc = findTopicLocation(sheet, cmd.targetId);
         if (!loc || !loc.parent) break;
+        const idErr = validateNewIds(doc, [cmd.newId]);
+        if (idErr) {
+          rejected = idErr;
+          break;
+        }
         const inherited = extractCustomVisual(loc.topic);
         const defaultTitle = getLocale() === "en" ? "Parent Topic" : "父主题";
         const wrapped = createTopic(cmd.newId, cmd.title ?? createRichText(defaultTitle), {
@@ -1500,13 +1712,23 @@ export function applyMindmapCommand(doc: MindmapDocument, cmd: MindmapCommand): 
         if (cmd.topics.length === 0) break;
         const loc = findTopicLocation(sheet, cmd.parentId);
         if (!loc) break;
+        const insertedIds: string[] = [];
+        const walkInserted = (t: MindmapTopic) => {
+          insertedIds.push(t.id);
+          if (t.callout) insertedIds.push(t.callout.id);
+          for (const c of t.children) walkInserted(c);
+        };
+        for (const t of cmd.topics) walkInserted(t);
+        const idErr = validateNewIds(doc, insertedIds);
+        if (idErr) {
+          rejected = idErr;
+          break;
+        }
         if (cmd.assets) {
           for (const asset of Object.values(cmd.assets)) {
-            if (!isAllowedImageMimeType(asset.mimeType)) {
-              rejected = {
-                code: "UNSUPPORTED_IMAGE_MIME",
-                message: "仅支持 PNG、JPEG、WebP 或 SVG 图片格式。",
-              };
+            const assetErr = validateAssetSafety(asset);
+            if (assetErr) {
+              rejected = assetErr;
               break;
             }
           }
@@ -1672,6 +1894,11 @@ export function applyMindmapCommand(doc: MindmapDocument, cmd: MindmapCommand): 
         break;
       }
       case "topic/addFloating": {
+        const idErr = validateNewIds(doc, [cmd.newId]);
+        if (idErr) {
+          rejected = idErr;
+          break;
+        }
         const defaultTitle = getLocale() === "en" ? "Floating Topic" : "自由主题";
         sheet.floatingTopics.push(
           createTopic(cmd.newId, cmd.title ?? createRichText(defaultTitle), {
@@ -1774,7 +2001,12 @@ export function applyMindmapCommand(doc: MindmapDocument, cmd: MindmapCommand): 
             delete loc.topic.style;
           } else {
             if (cmd.shape !== undefined) loc.topic.shape = cmd.shape;
-            if (cmd.style) loc.topic.style = { ...loc.topic.style, ...normalizeStyle(cmd.style) };
+            if (cmd.style) {
+              const normalized = normalizeStyle(cmd.style);
+              if (normalized) {
+                loc.topic.style = { ...loc.topic.style, ...normalized };
+              }
+            }
           }
           dirtyTopicIds.add(id);
         }
@@ -1831,7 +2063,8 @@ export function applyMindmapCommand(doc: MindmapDocument, cmd: MindmapCommand): 
         const exists = list.includes(cmd.marker);
         const filtered = list.filter((m) => !m.startsWith(`${group}:`));
         if (!exists) filtered.push(cmd.marker);
-        loc.topic.markers = filtered.length > 0 ? filtered : undefined;
+        if (filtered.length > 0) loc.topic.markers = filtered;
+        else delete loc.topic.markers;
         dirtyTopicIds.add(cmd.topicId);
         break;
       }
@@ -1848,7 +2081,8 @@ export function applyMindmapCommand(doc: MindmapDocument, cmd: MindmapCommand): 
         const loc = findTopicLocation(sheet, cmd.topicId);
         if (loc) {
           const cleaned = cmd.labels.map((l) => l.trim().slice(0, 24)).filter(Boolean).slice(0, 6);
-          loc.topic.labels = cleaned.length > 0 ? cleaned : undefined;
+          if (cleaned.length > 0) loc.topic.labels = cleaned;
+          else delete loc.topic.labels;
           dirtyTopicIds.add(cmd.topicId);
         }
         break;
@@ -1901,8 +2135,25 @@ export function applyMindmapCommand(doc: MindmapDocument, cmd: MindmapCommand): 
       case "topic/setCallout": {
         const loc = findTopicLocation(sheet, cmd.topicId);
         if (loc) {
-          if (!cmd.callout) delete loc.topic.callout;
-          else loc.topic.callout = cmd.callout;
+          if (!cmd.callout) {
+            delete loc.topic.callout;
+          } else {
+            if (!isValidEntityId(cmd.callout.id)) {
+              rejected = { code: "INVALID_COMMAND", message: `无效的标注 ID："${String(cmd.callout.id)}"` };
+              break;
+            }
+            if (loc.topic.callout?.id !== cmd.callout.id) {
+              const idErr = validateNewIds(doc, [cmd.callout.id]);
+              if (idErr) {
+                rejected = idErr;
+                break;
+              }
+            }
+            const normStyle = normalizeStyle(cmd.callout.style);
+            loc.topic.callout = normStyle
+              ? { id: cmd.callout.id, title: cmd.callout.title, style: normStyle }
+              : { id: cmd.callout.id, title: cmd.callout.title };
+          }
           dirtyTopicIds.add(cmd.topicId);
         }
         break;
@@ -1924,18 +2175,13 @@ export function applyMindmapCommand(doc: MindmapDocument, cmd: MindmapCommand): 
         if (loc) {
           if (!cmd.href) {
             delete loc.topic.href;
-          } else if (cmd.href.kind === "url") {
-            const trimmed = cmd.href.target.trim();
-            if (!sanitizeSafeHref(trimmed)) {
-              rejected = {
-                code: "INVALID_HREF",
-                message: "仅支持 http://、https:// 或 mailto: 链接地址。",
-              };
+          } else {
+            const { normalized, rejection } = validateHref(cmd.href);
+            if (rejection || !normalized) {
+              rejected = rejection;
               break;
             }
-            loc.topic.href = { ...cmd.href, target: trimmed };
-          } else {
-            loc.topic.href = cmd.href;
+            loc.topic.href = normalized;
           }
           dirtyTopicIds.add(cmd.topicId);
         }
@@ -1944,8 +2190,16 @@ export function applyMindmapCommand(doc: MindmapDocument, cmd: MindmapCommand): 
       case "topic/setEquation": {
         const loc = findTopicLocation(sheet, cmd.topicId);
         if (loc) {
-          if (cmd.latex && cmd.latex.trim().length > 0) {
-            loc.topic.equation = { latex: cmd.latex.trim() };
+          const trimmed = cmd.latex?.trim() ?? "";
+          if (trimmed.length > MAX_EQUATION_LATEX_LENGTH) {
+            rejected = {
+              code: "INVALID_COMMAND",
+              message: `公式长度不能超过 ${MAX_EQUATION_LATEX_LENGTH} 字符。`,
+            };
+            break;
+          }
+          if (trimmed.length > 0) {
+            loc.topic.equation = { latex: trimmed };
           } else {
             delete loc.topic.equation;
           }
@@ -1956,12 +2210,12 @@ export function applyMindmapCommand(doc: MindmapDocument, cmd: MindmapCommand): 
       case "topic/setImage": {
         const loc = findTopicLocation(sheet, cmd.topicId);
         if (loc) {
-          if (cmd.asset && !isAllowedImageMimeType(cmd.asset.mimeType)) {
-            rejected = {
-              code: "UNSUPPORTED_IMAGE_MIME",
-              message: "仅支持 PNG、JPEG、WebP 或 SVG 图片格式。",
-            };
-            break;
+          if (cmd.asset) {
+            const assetErr = validateAssetSafety(cmd.asset);
+            if (assetErr) {
+              rejected = assetErr;
+              break;
+            }
           }
           if (cmd.asset) draft.assets[cmd.asset.resourceId] = cmd.asset;
           if (cmd.image) loc.topic.image = cmd.image;
@@ -2008,20 +2262,39 @@ export function applyMindmapCommand(doc: MindmapDocument, cmd: MindmapCommand): 
       }
       case "boundary/upsert": {
         const idx = sheet.boundaries.findIndex((b) => b.id === cmd.boundary.id);
-        const normalized = {
-          ...cmd.boundary,
-          style: cmd.boundary.style
-            ? {
-                fillColor: cmd.boundary.style.fillColor ? normalizeHexColor(cmd.boundary.style.fillColor) : undefined,
-                strokeColor: cmd.boundary.style.strokeColor
-                  ? normalizeHexColor(cmd.boundary.style.strokeColor)
-                  : undefined,
-                badgeColor: cmd.boundary.style.badgeColor
-                  ? normalizeHexColor(cmd.boundary.style.badgeColor)
-                  : undefined,
-              }
-            : undefined,
-        };
+        if (idx < 0) {
+          const idErr = validateNewIds(doc, [cmd.boundary.id]);
+          if (idErr) {
+            rejected = idErr;
+            break;
+          }
+        }
+        if (cmd.boundary.target.kind === "subtree") {
+          if (!findTopicLocation(sheet, cmd.boundary.target.topicId)) {
+            rejected = { code: "INVALID_COMMAND", message: "外框目标主题不存在。" };
+            break;
+          }
+        } else {
+          const parentLoc = findTopicLocation(sheet, cmd.boundary.target.parentId);
+          const { startIndex, endIndex } = cmd.boundary.target;
+          if (
+            !parentLoc ||
+            !Number.isInteger(startIndex) ||
+            !Number.isInteger(endIndex) ||
+            startIndex < 0 ||
+            endIndex < startIndex ||
+            endIndex >= parentLoc.topic.children.length
+          ) {
+            rejected = { code: "INVALID_COMMAND", message: "外框覆盖的子主题范围无效。" };
+            break;
+          }
+        }
+        const bStyle: NonNullable<typeof cmd.boundary.style> = {};
+        if (cmd.boundary.style?.fillColor) bStyle.fillColor = normalizeHexColor(cmd.boundary.style.fillColor);
+        if (cmd.boundary.style?.strokeColor) bStyle.strokeColor = normalizeHexColor(cmd.boundary.style.strokeColor);
+        if (cmd.boundary.style?.badgeColor) bStyle.badgeColor = normalizeHexColor(cmd.boundary.style.badgeColor);
+        const { style: _oldBStyle, ...restBoundary } = cmd.boundary;
+        const normalized = Object.keys(bStyle).length > 0 ? { ...restBoundary, style: bStyle } : restBoundary;
         if (idx >= 0) sheet.boundaries[idx] = normalized;
         else sheet.boundaries.push(normalized);
         break;
@@ -2030,12 +2303,38 @@ export function applyMindmapCommand(doc: MindmapDocument, cmd: MindmapCommand): 
         const idx = sheet.boundaries.findIndex((b) => b.id === cmd.boundaryId);
         if (idx >= 0) {
           sheet.boundaries.splice(idx, 1);
-          draft.deletedIds.push(cmd.boundaryId);
+          appendDeletedIds(draft, [cmd.boundaryId]);
         }
         break;
       }
       case "summary/upsert": {
         const idx = sheet.summaries.findIndex((s) => s.id === cmd.summary.id);
+        const parentLoc = findTopicLocation(sheet, cmd.summary.parentId);
+        if (
+          !parentLoc ||
+          !Number.isInteger(cmd.summary.startIndex) ||
+          !Number.isInteger(cmd.summary.endIndex) ||
+          cmd.summary.startIndex < 0 ||
+          cmd.summary.endIndex < cmd.summary.startIndex ||
+          cmd.summary.endIndex >= parentLoc.topic.children.length
+        ) {
+          rejected = { code: "SUMMARY_RANGE_BROKEN", message: "概要覆盖的子主题范围无效。" };
+          break;
+        }
+        if (idx < 0) {
+          const sumIds: string[] = [cmd.summary.id];
+          const walkSum = (t: MindmapTopic) => {
+            sumIds.push(t.id);
+            if (t.callout) sumIds.push(t.callout.id);
+            for (const c of t.children) walkSum(c);
+          };
+          walkSum(cmd.summary.topic);
+          const idErr = validateNewIds(doc, sumIds);
+          if (idErr) {
+            rejected = idErr;
+            break;
+          }
+        }
         if (idx >= 0) sheet.summaries[idx] = cmd.summary;
         else sheet.summaries.push(cmd.summary);
         dirtyTopicIds.add(cmd.summary.parentId);
@@ -2054,28 +2353,36 @@ export function applyMindmapCommand(doc: MindmapDocument, cmd: MindmapCommand): 
       }
       case "relationship/upsert": {
         const idx = sheet.relationships.findIndex((r) => r.id === cmd.relationship.id);
+        if (idx < 0) {
+          const idErr = validateNewIds(doc, [cmd.relationship.id]);
+          if (idErr) {
+            rejected = idErr;
+            break;
+          }
+        }
+        if (!findTopicLocation(sheet, cmd.relationship.fromId) || !findTopicLocation(sheet, cmd.relationship.toId)) {
+          rejected = { code: "INVALID_COMMAND", message: "关联线的起点或终点主题不存在。" };
+          break;
+        }
+        const {
+          control1Offset: c1,
+          control2Offset: c2,
+          style: relStyle,
+          ...restRel
+        } = cmd.relationship;
+        const normRelStyle = relStyle
+          ? (() => {
+              const { strokeColor, ...restStyle } = relStyle;
+              return strokeColor
+                ? { ...restStyle, strokeColor: normalizeHexColor(strokeColor) }
+                : restStyle;
+            })()
+          : undefined;
         const rel = {
-          ...cmd.relationship,
-          control1Offset: cmd.relationship.control1Offset
-            ? {
-                dx: quantizeCoord(cmd.relationship.control1Offset.dx),
-                dy: quantizeCoord(cmd.relationship.control1Offset.dy),
-              }
-            : undefined,
-          control2Offset: cmd.relationship.control2Offset
-            ? {
-                dx: quantizeCoord(cmd.relationship.control2Offset.dx),
-                dy: quantizeCoord(cmd.relationship.control2Offset.dy),
-              }
-            : undefined,
-          style: cmd.relationship.style
-            ? {
-                ...cmd.relationship.style,
-                strokeColor: cmd.relationship.style.strokeColor
-                  ? normalizeHexColor(cmd.relationship.style.strokeColor)
-                  : undefined,
-              }
-            : undefined,
+          ...restRel,
+          ...(c1 ? { control1Offset: { dx: quantizeCoord(c1.dx), dy: quantizeCoord(c1.dy) } } : {}),
+          ...(c2 ? { control2Offset: { dx: quantizeCoord(c2.dx), dy: quantizeCoord(c2.dy) } } : {}),
+          ...(normRelStyle && Object.keys(normRelStyle).length > 0 ? { style: normRelStyle } : {}),
         };
         if (idx >= 0) sheet.relationships[idx] = rel;
         else sheet.relationships.push(rel);
@@ -2085,7 +2392,7 @@ export function applyMindmapCommand(doc: MindmapDocument, cmd: MindmapCommand): 
         const idx = sheet.relationships.findIndex((r) => r.id === cmd.relationshipId);
         if (idx >= 0) {
           sheet.relationships.splice(idx, 1);
-          draft.deletedIds.push(cmd.relationshipId);
+          appendDeletedIds(draft, [cmd.relationshipId]);
         }
         break;
       }

@@ -56,15 +56,46 @@ const GENERIC_BOILERPLATE_PATTERNS: RegExp[] = [
 const CJK_RE = /[\u3400-\u9fff]/u;
 const LATIN_WORD_RE = /[A-Za-z]{3,}/g;
 
-function normalizeUrlForCheck(rawUrl: string): string | null {
+interface ParsedAllowedUrl {
+  origin: string;
+  pathname: string;
+  href: string;
+}
+
+function parseUrlForCheck(rawUrl: string): ParsedAllowedUrl | null {
   try {
     const parsed = new URL(rawUrl.trim());
     if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
     parsed.hash = "";
-    return parsed.href.replace(/\/+$/, "").toLowerCase();
+    const pathname = parsed.pathname.replace(/\/+$/, "") || "/";
+    const href = parsed.href.replace(/\/+$/, "").toLowerCase();
+    return {
+      origin: parsed.origin.toLowerCase(),
+      pathname: pathname.toLowerCase(),
+      href,
+    };
   } catch {
     return null;
   }
+}
+
+function isTrustedCitationUrl(
+  candidate: ParsedAllowedUrl,
+  allowedUrls: ReadonlyMap<string, ParsedAllowedUrl>,
+): boolean {
+  if (allowedUrls.has(candidate.href)) return true;
+  for (const allowed of allowedUrls.values()) {
+    if (candidate.origin !== allowed.origin) continue;
+    // Allow exact path or strict subpath beneath an allowed URL on the exact same origin
+    if (allowed.pathname === "/") return true;
+    if (
+      candidate.pathname === allowed.pathname ||
+      candidate.pathname.startsWith(`${allowed.pathname}/`)
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function splitOverlongTitle(rawTitle: string): { shortTitle: string; overflow: string } | null {
@@ -136,21 +167,14 @@ export function evaluateAndRepairGeneratedMap(
   const clone: DeepPartial<AiMindmapStream> = partial ? structuredClone(partial) : {};
   const issues: QualityIssue[] = [];
 
-  const allowedUrls = new Set<string>();
-  const allowedHosts = new Set<string>();
+  const allowedUrls = new Map<string, ParsedAllowedUrl>();
   for (const rawUrl of groundingUrls ?? []) {
-    const norm = normalizeUrlForCheck(rawUrl);
-    if (norm) {
-      allowedUrls.add(norm);
-      try {
-        allowedHosts.add(new URL(norm).hostname.replace(/^www\./, ""));
-      } catch {
-        // ignore invalid URL
-      }
+    const parsed = parseUrlForCheck(rawUrl);
+    if (parsed) {
+      allowedUrls.set(parsed.href, parsed);
     }
   }
   const allowedSourceIds = new Set<string>((sourcePassageIds ?? []).map((id) => id.trim()).filter(Boolean));
-  const hasGroundingPool = allowedUrls.size > 0 || allowedSourceIds.size > 0;
 
   let repairedCount = 0;
   let strippedCitationCount = 0;
@@ -253,11 +277,8 @@ export function evaluateAndRepairGeneratedMap(
         const citId = typeof cit.id === "string" ? cit.id.trim() : "";
 
         if (url) {
-          const normUrl = normalizeUrlForCheck(url);
-          const urlTrusted = normUrl !== null && (
-            allowedUrls.has(normUrl) ||
-            (allowedUrls.size > 0 && Array.from(allowedUrls).some((u) => normUrl.startsWith(u) || u.startsWith(normUrl)))
-          );
+          const parsedUrl = parseUrlForCheck(url);
+          const urlTrusted = parsedUrl !== null && isTrustedCitationUrl(parsedUrl, allowedUrls);
           if (!urlTrusted) {
             strippedCitationCount += 1;
             repairedCount += 1;
@@ -277,31 +298,29 @@ export function evaluateAndRepairGeneratedMap(
           }
           kept.push(cit);
         } else if (cit.sourceKind === "web" || cit.sourceKind === "search") {
-          // Web/search citation without verified URL: drop if no grounding pool supports it
-          if (hasGroundingPool && citId && allowedSourceIds.has(citId)) {
+          // Web/search citation MUST carry either a verified URL or a verified user sourcePassage ID
+          if (citId && allowedSourceIds.has(citId)) {
             kept.push(cit);
-          } else if (allowedUrls.size === 0) {
+          } else {
             strippedCitationCount += 1;
             repairedCount += 1;
             issues.push({
               code: "FABRICATED_CITATION_STRIPPED",
               severity: "warning",
-              message: `Stripped ungrounded web/search citation at ${path}.`,
+              message: `Stripped ungrounded web/search citation missing verified URL at ${path}.`,
               repaired: true,
               path,
             });
-          } else {
-            kept.push(cit);
           }
         } else {
-          // Text/PDF citation: if sourcePassageIds were supplied, verify ID or drop fabricated IDs
-          if (allowedSourceIds.size > 0 && citId && !allowedSourceIds.has(citId)) {
+          // Text/PDF citation: require matching user sourcePassage ID (strip fabricated citations when no pool or unknown/missing ID)
+          if (allowedSourceIds.size === 0 || !citId || !allowedSourceIds.has(citId)) {
             strippedCitationCount += 1;
             repairedCount += 1;
             issues.push({
               code: "FABRICATED_CITATION_STRIPPED",
               severity: "warning",
-              message: `Stripped unknown source passage citation "${citId}" at ${path}.`,
+              message: `Stripped ungrounded source passage citation "${citId || "(missing id)"}" at ${path}.`,
               repaired: true,
               path,
             });
@@ -314,8 +333,10 @@ export function evaluateAndRepairGeneratedMap(
       if (kept.length > 0) {
         node.citations = kept;
       } else {
-        delete node.citations;
-        if (node.origin === "source") {
+        // Explicitly set empty citations and downgrade origin to "ai" so downstream
+        // stream-patcher reconciliation clears any previously applied fabricated citations.
+        node.citations = [];
+        if (node.origin === "source" || node.origin === undefined) {
           node.origin = "ai";
         }
       }

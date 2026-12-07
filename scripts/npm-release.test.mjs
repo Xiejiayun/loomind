@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { needsPublish, packageIds, prepareVersion, publishDaily } from "./npm-release.mjs";
+import { compareDailyVersions, needsPublish, packageIds, prepareVersion, publishDaily } from "./npm-release.mjs";
 
 const version = "0.1.0-daily.20261201";
 const archives = packageIds.map((id, index) => ({
@@ -109,4 +109,43 @@ test("a delayed npm scan polls reads without uploading the tarball again", async
   await publishDaily([archive], read, () => { published = true; writes++; }, async () => { waits++; });
   assert.equal(waits, 3);
   assert.equal(writes, 1);
+});
+
+test("compareDailyVersions compares numeric semver and date components accurately", () => {
+  assert.ok(compareDailyVersions("0.1.9-daily.20261231", "0.1.10-daily.20260101") < 0);
+  assert.ok(compareDailyVersions("0.10.0-daily.20260101", "0.2.0-daily.20261231") > 0);
+  assert.ok(compareDailyVersions("1.0.0-daily.20261202", "1.0.0-daily.20261201") > 0);
+  assert.equal(compareDailyVersions("0.1.0-daily.20261201", "0.1.0-daily.20261201"), 0);
+});
+
+test("transient 5xx errors during post-publish polling are retried without re-uploading", async () => {
+  const [archive] = archives;
+  let published = false;
+  let pollAttempt = 0;
+  let writes = 0;
+  const read = () => {
+    if (!published) return metadata(archive, false);
+    pollAttempt++;
+    if (pollAttempt === 1) throw new Error("npm registry lookup for @loomind/core returned HTTP 502");
+    if (pollAttempt === 2) throw new Error("npm registry lookup for @loomind/core returned HTTP 503");
+    return metadata(archive, true);
+  };
+  await publishDaily([archive], read, () => { published = true; writes++; }, async () => {});
+  assert.equal(writes, 1);
+  assert.equal(pollAttempt, 3);
+});
+
+test("non-retryable 4xx errors during polling fail immediately", async () => {
+  const [archive] = archives;
+  let published = false;
+  let waits = 0;
+  const read = () => {
+    if (!published) return metadata(archive, false);
+    throw new Error("npm registry lookup for @loomind/core returned HTTP 403");
+  };
+  await assert.rejects(
+    publishDaily([archive], read, () => { published = true; }, async () => { waits++; }),
+    /HTTP 403/,
+  );
+  assert.equal(waits, 0);
 });

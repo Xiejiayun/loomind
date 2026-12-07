@@ -14,24 +14,51 @@ export const DEFAULT_PHASES = [
 
 export const DEFAULT_CHECKS = DEFAULT_PHASES.flat();
 
-export function runCommand(label, command, cwd = root) {
+const MAX_BUFFERED_BYTES = 4 * 1024 * 1024;
+
+export function runCommand(label, command, cwd = root, options = {}) {
+  const { stream = false } = options;
   return new Promise((resolveTask) => {
     const started = performance.now();
+    if (stream) {
+      console.log(`\n=== [ci-checks] ${label}: streaming ===`);
+    }
     const child = spawn(command, {
       cwd,
       shell: true,
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: stream ? ["ignore", "inherit", "inherit"] : ["ignore", "pipe", "pipe"],
       env: process.env,
     });
     const chunks = [];
-    child.stdout?.on("data", (chunk) => chunks.push(chunk));
-    child.stderr?.on("data", (chunk) => chunks.push(chunk));
+    let bufferedBytes = 0;
+    let truncated = false;
+    const appendChunk = (chunk) => {
+      if (bufferedBytes + chunk.length <= MAX_BUFFERED_BYTES) {
+        chunks.push(chunk);
+        bufferedBytes += chunk.length;
+      } else {
+        const remaining = MAX_BUFFERED_BYTES - bufferedBytes;
+        if (remaining > 0) {
+          chunks.push(chunk.subarray(0, remaining));
+          bufferedBytes += remaining;
+        }
+        truncated = true;
+      }
+    };
+    child.stdout?.on("data", appendChunk);
+    child.stderr?.on("data", appendChunk);
+    const formatOutput = (extra = "") => {
+      const base = Buffer.concat(chunks).toString("utf8");
+      const suffix = truncated ? "\n...[ci-checks] output truncated after 4 MiB...\n" : "";
+      return `${base}${suffix}${extra}`;
+    };
     child.on("error", (error) => {
       resolveTask({
         label,
         code: 1,
         durationSec: (performance.now() - started) / 1000,
-        output: Buffer.concat(chunks).toString("utf8") + `\n${error.message}\n`,
+        output: formatOutput(`\n${error.message}\n`),
+        streamed: stream,
       });
     });
     child.on("close", (code, signal) => {
@@ -39,7 +66,8 @@ export function runCommand(label, command, cwd = root) {
         label,
         code: code ?? (signal ? 1 : 0),
         durationSec: (performance.now() - started) / 1000,
-        output: Buffer.concat(chunks).toString("utf8"),
+        output: formatOutput(),
+        streamed: stream,
       });
     });
   });
@@ -47,7 +75,8 @@ export function runCommand(label, command, cwd = root) {
 
 export async function runParallelChecks(checks = DEFAULT_CHECKS, runner = runCommand) {
   const started = performance.now();
-  const results = await Promise.all(checks.map((item) => runner(item.label, item.command)));
+  const stream = checks.length === 1;
+  const results = await Promise.all(checks.map((item) => runner(item.label, item.command, root, { stream })));
   const failed = results.filter((result) => result.code !== 0);
   return {
     ok: failed.length === 0,
@@ -61,7 +90,8 @@ export async function runCheckPhases(phases = DEFAULT_PHASES, runner = runComman
   const started = performance.now();
   const results = [];
   for (const phase of phases) {
-    const phaseResults = await Promise.all(phase.map((item) => runner(item.label, item.command)));
+    const stream = phase.length === 1;
+    const phaseResults = await Promise.all(phase.map((item) => runner(item.label, item.command, root, { stream })));
     results.push(...phaseResults);
     if (phaseResults.some((result) => result.code !== 0)) break;
   }
@@ -79,7 +109,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   for (const result of summary.results) {
     const status = result.code === 0 ? "PASS" : `FAIL (exit ${result.code})`;
     console.log(`\n=== [ci-checks] ${result.label}: ${status} in ${result.durationSec.toFixed(2)}s ===`);
-    if (result.output.trim()) {
+    if (!result.streamed && result.output.trim()) {
       const stream = result.code === 0 ? process.stdout : process.stderr;
       stream.write(result.output.endsWith("\n") ? result.output : `${result.output}\n`);
     }
