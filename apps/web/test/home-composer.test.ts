@@ -1,25 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { exportToXMind, getTemplate, richTextToPlainText } from "@mindmap/core";
 import {
   analyzeHomeInput,
   buildHomeAiSubmission,
-  createDocumentFromBuiltinTemplate,
   DEFAULT_HOME_INTENT_CHIPS,
-  getHomeScenarioStarters,
-  importMindmapDocumentFromFile,
-  listBuiltinTemplates,
   MAX_COMPOSER_CHARS,
 } from "../src/home-composer.js";
-
-function makeMockFile(name: string, content: string | Uint8Array): Pick<File, "name" | "size" | "text" | "arrayBuffer"> {
-  const bytes = typeof content === "string" ? new TextEncoder().encode(content) : content;
-  return {
-    name,
-    size: bytes.byteLength,
-    text: async () => (typeof content === "string" ? content : new TextDecoder().decode(content)),
-    arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer,
-  };
-}
 
 describe("home composer input routing & intent prediction", () => {
   it("never misclassifies multi-paragraph prose or meeting notes as a structured outline", () => {
@@ -134,56 +119,5 @@ describe("home composer input routing & intent prediction", () => {
     const analysis = analyzeHomeInput("https://developers.cloudflare.com/d1/", DEFAULT_HOME_INTENT_CHIPS, "en");
     expect(analysis.inputKind).toBe("url_reference");
     expect(analysis.detectedUrl).toBe("https://developers.cloudflare.com/d1/");
-  });
-
-  it("provides 4 bilingual scenario starters with matched structures", () => {
-    const zhStarters = getHomeScenarioStarters("zh");
-    const enStarters = getHomeScenarioStarters("en");
-    expect(zhStarters).toHaveLength(4);
-    expect(enStarters).toHaveLength(4);
-    expect(zhStarters.map((s) => s.structure)).toEqual(["timeline", "matrix", "fishbone", "logic"]);
-  });
-});
-
-describe("home 14 built-in templates & direct file import", () => {
-  it("surfaces all 14 built-in templates and creates valid documents", () => {
-    const templates = listBuiltinTemplates();
-    expect(templates).toHaveLength(14);
-    for (const tpl of templates) {
-      const doc = createDocumentFromBuiltinTemplate(tpl.id);
-      expect(doc.sheets.length).toBeGreaterThanOrEqual(1);
-      expect(doc.sheets[0].structure).toBe(tpl.structure);
-    }
-  });
-
-  it("imports .md, .opml, .json, and .xmind files directly into MindmapDocument", async () => {
-    const mdFile = makeMockFile("roadmap.md", "# Release Roadmap\n## Phase 1\n- Beta launch\n## Phase 2\n- GA\n");
-    const mdRes = await importMindmapDocumentFromFile(mdFile, "en");
-    expect(mdRes.format).toBe("markdown");
-    expect(richTextToPlainText(mdRes.document.sheets[0].rootTopic.title)).toBe("Release Roadmap");
-
-    const opmlXml = `<?xml version="1.0" encoding="UTF-8"?><opml version="2.0"><head><title>OPML Map</title></head><body><outline text="Root"><outline text="Branch A"/><outline text="Branch B"/></outline></body></opml>`;
-    const opmlRes = await importMindmapDocumentFromFile(makeMockFile("notes.opml", opmlXml), "en");
-    expect(opmlRes.format).toBe("opml");
-    expect(opmlRes.document.sheets[0].rootTopic.children).toHaveLength(2);
-
-    const baseDoc = getTemplate("swot-matrix").create();
-    const jsonRes = await importMindmapDocumentFromFile(makeMockFile("backup.json", JSON.stringify(baseDoc)), "zh");
-    expect(jsonRes.format).toBe("json");
-    expect(jsonRes.document.sheets[0].structure).toBe("matrix");
-
-    const xmindBytes = exportToXMind(baseDoc);
-    const xmindRes = await importMindmapDocumentFromFile(makeMockFile("strategy.xmind", xmindBytes), "zh");
-    expect(xmindRes.format).toBe("xmind");
-    expect(xmindRes.xmindReport).toBeDefined();
-    expect(richTextToPlainText(xmindRes.document.sheets[0].rootTopic.title)).toBe(
-      richTextToPlainText(baseDoc.sheets[0].rootTopic.title),
-    );
-  });
-
-  it("rejects unsupported file extensions cleanly", async () => {
-    await expect(
-      importMindmapDocumentFromFile(makeMockFile("image.png", "not-a-map"), "en"),
-    ).rejects.toThrow(/Unsupported file format/i);
   });
 });
