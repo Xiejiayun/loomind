@@ -891,12 +891,15 @@ export async function executeRemoteAiStream(opts: {
             );
           }
         }
-        if (sanitized.recommendedStructure && sanitized.recommendedStructure !== layoutChanged) {
+        const effectiveStructure =
+          sanitized.recommendedStructure ??
+          (!layoutChanged ? (steer?.structure ?? intentSpec?.recommendedStructure) : undefined);
+        if (effectiveStructure && effectiveStructure !== layoutChanged) {
           adapter.applyCommand(
-            { type: "sheet/setLayout", sheetId, structure: sanitized.recommendedStructure },
+            { type: "sheet/setLayout", sheetId, structure: effectiveStructure },
             txCmdOpts,
           );
-          layoutChanged = sanitized.recommendedStructure;
+          layoutChanged = effectiveStructure;
           upsertStep({
             id: "layout",
             phase: "execute",
@@ -1037,6 +1040,26 @@ export async function executeRemoteAiStream(opts: {
       }
 
       if (intentSpec) {
+        if (layoutChanged && layoutChanged !== intentSpec.recommendedStructure && isValidStructure(layoutChanged)) {
+          intentSpec = {
+            ...intentSpec,
+            recommendedStructure: layoutChanged,
+            ambiguity: {
+              ...intentSpec.ambiguity,
+              assumptions: intentSpec.ambiguity.assumptions.map((item) =>
+                item.key === "structure"
+                  ? {
+                      ...item,
+                      value: layoutChanged!,
+                      alternatives: ["mindmap", "logic", "timeline", "treeTable", "matrix", "fishbone", "brace"]
+                        .filter((s) => s !== layoutChanged)
+                        .slice(0, 4),
+                    }
+                  : item,
+              ),
+            },
+          };
+        }
         adapter.applyCommand(
           { type: "sheet/setIntent", sheetId, intent: intentSpecToSheetProfile(intentSpec) },
           txCmdOpts,

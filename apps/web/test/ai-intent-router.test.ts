@@ -439,4 +439,100 @@ describe("Worker Wave 2: Stage 1 Intent Router, Tier A/B/C routing, Tavily decou
     expect(legacyPivoted.spec.constraints.language).toBe("Chinese");
     expect(legacyPivoted.spec.recommendedStructure).toBe("mindmap");
   });
+
+  it("enforces intentSpec recommendedStructure (e.g. timeline for '北京历史') without conflicting framework prompts or model fallback to mindmap", async () => {
+    const routed = buildDeterministicIntentSpec({
+      tier: "pro",
+      intent: "generate_map",
+      prompt: "北京历史",
+      targetTopicId: "root",
+      locale: "en",
+    });
+    expect(routed.spec.goalArchetype).toBe("knowledge_study");
+    expect(routed.spec.recommendedStructure).toBe("timeline");
+
+    const sys = buildSystemPrompt({
+      tier: "pro",
+      intent: "generate_map",
+      prompt: "北京历史",
+      targetTopicId: "root",
+      locale: "en",
+      intentSpec: routed.spec,
+      searchResults: [],
+    });
+    expect(sys).toContain('TARGET LAYOUT STRUCTURE: Set recommendedStructure to "timeline"');
+    expect(sys).not.toContain("Use `mindmap`");
+
+    // Even if the upstream LLM emits `recommendedStructure: "mindmap"` or omits it, the stream aligns it to `timeline`
+    vi.stubGlobal("fetch", vi.fn(async () =>
+      Response.json({
+        output_text: JSON.stringify({
+          title: "北京的建都与城市演变",
+          recommendedStructure: "mindmap",
+          root: { title: "北京的建都与城市演变", children: [{ title: "先秦至辽" }, { title: "金元时期" }] },
+          summary: "按时代梳理北京建都与城市演变",
+        }),
+      }),
+    ));
+
+    const env = {
+      PRO_LLM_BASE_URL: "https://gateway.test/v1",
+      PRO_LLM_API_KEY: "key",
+      PRO_LLM_API_MODE: "responses",
+    } as unknown as Env;
+
+    const events: Array<{ event: string; data: unknown }> = [];
+    await runProOpenAiStream(
+      env,
+      {
+        tier: "pro",
+        intent: "generate_map",
+        prompt: "北京历史",
+        targetTopicId: "root",
+        locale: "en",
+        searchResults: [],
+        intentSpec: routed.spec,
+      },
+      (event, data) => events.push({ event, data }),
+      new AbortController().signal,
+    );
+
+    const patches = events.filter((e) => e.event === "map_patch");
+    expect(patches.length).toBeGreaterThanOrEqual(1);
+    const finalPatch = patches[patches.length - 1].data as { partial: { recommendedStructure?: string } };
+    expect(finalPatch.partial.recommendedStructure).toBe("timeline");
+
+    // Explicit steer to mindmap still overrides intentSpec cleanly
+    vi.stubGlobal("fetch", vi.fn(async () =>
+      Response.json({
+        output_text: JSON.stringify({
+          title: "北京历史",
+          recommendedStructure: "timeline",
+          root: { title: "北京历史", children: [{ title: "历史脉络" }] },
+          summary: "重构为思维导图",
+        }),
+      }),
+    ));
+
+    const steerEvents: Array<{ event: string; data: unknown }> = [];
+    await runProOpenAiStream(
+      env,
+      {
+        tier: "pro",
+        intent: "generate_map",
+        prompt: "围绕「北京历史」，将「Layout」调整为「mindmap」并据此重构导图。",
+        targetTopicId: "root",
+        locale: "en",
+        searchResults: [],
+        steer: { structure: "mindmap", action: "generate_map" },
+        intentSpec: { ...routed.spec, recommendedStructure: "mindmap" },
+      },
+      (event, data) => steerEvents.push({ event, data }),
+      new AbortController().signal,
+    );
+
+    const steerPatches = steerEvents.filter((e) => e.event === "map_patch");
+    const finalSteerPatch = steerPatches[steerPatches.length - 1].data as { partial: { recommendedStructure?: string } };
+    expect(finalSteerPatch.partial.recommendedStructure).toBe("mindmap");
+  });
 });

@@ -247,7 +247,7 @@ const ARCHETYPE_RULES: Array<{
   {
     archetype: "knowledge_study",
     structure: "mindmap",
-    pattern: /学习路线|学习笔记|读书笔记|知识体系|知识点|考纲|面试准备|课程|教材|教程|概念梳理|核心原理|补写.*备注|\bddia\b|study\s+(?:map|guide|plan|notes)|book\s+summary|interview\s+prep|curriculum|fundamentals|summarize\s+key\s+concepts|\brust\b|\blearn\s+/i,
+    pattern: /学习路线|学习笔记|读书笔记|知识体系|知识点|考纲|面试准备|课程|教材|教程|概念梳理|核心原理|补写.*备注|历史|朝代|沿革|演进史|发展史|传记|百科|\bddia\b|study\s+(?:map|guide|plan|notes)|book\s+summary|interview\s+prep|curriculum|fundamentals|summarize\s+key\s+concepts|history\s+of|\brust\b|\blearn\s+/i,
     weight: 3.2,
   },
   {
