@@ -14,19 +14,25 @@ import {
 import type {
   AiClarifyEventData,
   AiOutlineDraftEventData,
+  AiSteerInput,
   MindmapIntentSpec,
   OutlineDraft,
   PivotSuggestion,
 } from "@loomind/ai";
 import { useEditorI18n } from "../i18n.js";
-import { buildApprovedOutlineDraft, buildAssumptionPivotPrompt } from "./ai-intent-helpers.js";
+import {
+  buildApprovedOutlineDraft,
+  buildAssumptionPivotPrompt,
+  buildAssumptionPivotSteer,
+} from "./ai-intent-helpers.js";
 
 export const IntentSpecCapsule: React.FC<{
   spec: MindmapIntentSpec;
   isDark: boolean;
   disabled?: boolean;
-  onPivotAssumption?: (prompt: string) => void;
-}> = ({ spec, isDark, disabled = false, onPivotAssumption }) => {
+  sourceLanguageHint?: string;
+  onPivotAssumption?: (prompt: string, steer?: AiSteerInput, displayText?: string) => void;
+}> = ({ spec, isDark, disabled = false, sourceLanguageHint, onPivotAssumption }) => {
   const { locale, t } = useEditorI18n();
   const [expanded, setExpanded] = useState(false);
   const archetypeLabel = t.aiChat.archetypes[spec.goalArchetype] ?? spec.goalArchetype;
@@ -87,7 +93,11 @@ export const IntentSpecCapsule: React.FC<{
                       disabled={disabled}
                       title={t.aiChat.intentAssumptionHint}
                       onClick={() =>
-                        onPivotAssumption(buildAssumptionPivotPrompt(spec, label, alt, locale))
+                        onPivotAssumption(
+                          buildAssumptionPivotPrompt(spec, label, alt, locale, sourceLanguageHint),
+                          buildAssumptionPivotSteer(item.key, alt),
+                          `${label}: ${alt}`,
+                        )
                       }
                       className="rounded-full border border-dashed border-[var(--lm-border-strong)] px-1.5 py-0.5 text-[10px] text-[var(--lm-text-secondary)] transition hover:border-[var(--lm-iris-border)] hover:bg-[var(--lm-iris-soft)] hover:text-[var(--lm-text-primary)] disabled:opacity-45"
                     >

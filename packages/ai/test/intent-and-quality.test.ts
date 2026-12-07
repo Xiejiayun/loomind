@@ -173,6 +173,24 @@ describe("@loomind/ai Wave 2: intent spec, passage extraction, rich streaming, u
     const pivots = buildPivotSuggestions(spec, "en");
     expect(pivots.length).toBeGreaterThanOrEqual(3);
     expect(pivots.some((p) => p.kind === "red_team")).toBe(true);
+
+    // Chinese topic under English UI keeps UI labels in English while generating Chinese follow-up prompts
+    const zhSpec = MindmapIntentSpecSchema.parse({
+      topic: "北京历史",
+      goalSummary: 'Strategy & ideation for "北京历史"',
+      inputKind: "topic_seed",
+      goalArchetype: "brainstorm_strategy",
+      recommendedStructure: "timeline",
+      granularity: "standard",
+      audienceAndTone: { tone: "creative" },
+      groundingPolicy: "none",
+      constraints: { language: "Chinese" },
+      ambiguity: { score: 0.2, assumptions: [] },
+    });
+    const zhPivotsInEnUi = buildPivotSuggestions(zhSpec, "en");
+    expect(zhPivotsInEnUi[0].label).toBe("Turn into Action Plan");
+    expect(zhPivotsInEnUi[0].prompt).toContain("围绕「北京历史」");
+    expect(zhPivotsInEnUi[0].prompt).not.toMatch(/^Reframe /);
   });
 
   it("applies all 9 structures, 11 palettes, markers, notes, callouts, properties, edgeLabels, 4-state tasks, citations, summaries, boundaries, relationships, and sheet intent under deterministic single-step Undo", async () => {

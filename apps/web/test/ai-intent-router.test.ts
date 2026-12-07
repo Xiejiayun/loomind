@@ -379,4 +379,64 @@ describe("Worker Wave 2: Stage 1 Intent Router, Tier A/B/C routing, Tavily decou
     expect(routed.spec.recommendedStructure).toBe("treeTable");
     expect(routed.spec.searchQuery).toContain("Kong");
   });
+
+  it("preserves Chinese query language when switching mindmap layout under English UI locale", () => {
+    // 1. Initial Chinese prompt under English UI sets constraints.language = "Chinese"
+    const initial = buildDeterministicIntentSpec({
+      tier: "pro",
+      intent: "generate_map",
+      prompt: "北京历史",
+      targetTopicId: "root",
+      locale: "en",
+    });
+    expect(initial.routeTier).toBe("A");
+    expect(initial.spec.recommendedStructure).toBe("timeline");
+    expect(initial.spec.constraints.language).toBe("Chinese");
+
+    // 2. Switching Layout -> mindmap via assumption capsule updates recommendedStructure + assumptions and keeps Chinese language
+    const pivoted = buildDeterministicIntentSpec({
+      tier: "pro",
+      intent: "generate_map",
+      prompt: '围绕「北京历史」，将「Layout」调整为「mindmap」并据此重构导图。',
+      targetTopicId: "root",
+      locale: "en",
+      confirmedIntentSpec: initial.spec,
+      steer: { structure: "mindmap", action: "generate_map" },
+      skipClarify: true,
+    });
+    expect(pivoted.spec.recommendedStructure).toBe("mindmap");
+    expect(pivoted.spec.constraints.language).toBe("Chinese");
+    expect(pivoted.spec.ambiguity.assumptions.find((a) => a.key === "structure")?.value).toBe("mindmap");
+
+    // 3. System prompt explicitly enforces Chinese output language + requested mindmap structure
+    const sys = buildSystemPrompt({
+      tier: "pro",
+      intent: "generate_map",
+      prompt: '围绕「北京历史」，将「Layout」调整为「mindmap」并据此重构导图。',
+      targetTopicId: "root",
+      locale: "en",
+      steer: { structure: "mindmap", action: "generate_map" },
+      intentSpec: pivoted.spec,
+      searchResults: [],
+    });
+    expect(sys).toContain("OUTPUT LANGUAGE: Write ALL user-facing text");
+    expect(sys).toContain("in Chinese");
+    expect(sys).toContain('Set recommendedStructure to "mindmap"');
+
+    // 4. Even if an older confirmedIntentSpec lacked constraints.language, preserve language from Chinese topic/outline
+    const legacySpec = structuredClone(initial.spec);
+    delete legacySpec.constraints.language;
+    const legacyPivoted = buildDeterministicIntentSpec({
+      tier: "pro",
+      intent: "generate_map",
+      prompt: 'Refine "北京历史" using Layout: mindmap.',
+      targetTopicId: "root",
+      locale: "en",
+      confirmedIntentSpec: legacySpec,
+      steer: { structure: "mindmap", action: "generate_map" },
+      skipClarify: true,
+    });
+    expect(legacyPivoted.spec.constraints.language).toBe("Chinese");
+    expect(legacyPivoted.spec.recommendedStructure).toBe("mindmap");
+  });
 });

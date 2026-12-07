@@ -7,6 +7,7 @@ import type { AiChatMessage } from "../src/ai-runtime.js";
 import {
   buildApprovedOutlineDraft,
   buildAssumptionPivotPrompt,
+  buildAssumptionPivotSteer,
   buildChatSourcePassages,
   countTopicSubtree,
   filterProposalSelectedChildren,
@@ -257,6 +258,41 @@ describe("Wave 3 AI intent helpers & widgets", () => {
 
     expect(buildAssumptionPivotPrompt(SAMPLE_SPEC, "Horizon", "30 days", "en")).toContain("30 days");
     expect(resolveInitialLeftPanel({ readOnly: false, hasInitialAiPayload: true })).toBe("ai");
+  });
+
+  it("preserves original Chinese query language and emits structured steer overrides when pivoting assumptions in English UI", () => {
+    const zhSpecInEnUi: MindmapIntentSpec = {
+      ...SAMPLE_SPEC,
+      topic: "北京历史",
+      goalSummary: 'Strategy & ideation for "北京历史"',
+      goalArchetype: "brainstorm_strategy",
+      recommendedStructure: "timeline",
+      granularity: "standard",
+      constraints: { language: "Chinese" },
+    };
+
+    const prompt = buildAssumptionPivotPrompt(zhSpecInEnUi, "Layout", "mindmap", "en");
+    expect(prompt).toContain("围绕「北京历史」");
+    expect(prompt).toContain("mindmap");
+    expect(prompt).not.toContain("Refine ");
+
+    // Also infers Chinese from spec.topic even if constraints.language was absent on older cached specs
+    const legacySpecNoLang: MindmapIntentSpec = {
+      ...zhSpecInEnUi,
+      constraints: {},
+    };
+    expect(buildAssumptionPivotPrompt(legacySpecNoLang, "Layout", "mindmap", "en")).toContain("围绕「北京历史」");
+
+    // Structured steer overrides map Layout / Scenario / Depth assumption clicks cleanly
+    expect(buildAssumptionPivotSteer("structure", "mindmap")).toEqual({ structure: "mindmap", action: "generate_map" });
+    expect(buildAssumptionPivotSteer("goalArchetype", "Execution roadmap")).toEqual({
+      goalArchetype: "execution_plan",
+      action: "generate_map",
+    });
+    expect(buildAssumptionPivotSteer("granularity", "Deep actionable")).toEqual({
+      granularity: "deep_actionable",
+      action: "generate_map",
+    });
   });
 });
 
