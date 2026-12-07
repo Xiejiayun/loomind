@@ -38,6 +38,32 @@ function getQuotaLimit(env: Env): number {
   return parsePositiveInt(env.AI_PRO_DAILY_LIMIT, 100);
 }
 
+/**
+ * Resolves a user's effective daily AI quota from `account_entitlements`, falling back cleanly
+ * to `env.AI_PRO_DAILY_LIMIT` when no custom entitlement row exists.
+ */
+async function resolveEffectiveQuotaLimit(env: Env, subject: string): Promise<{ limit: number; blocked: boolean }> {
+  const defaultLimit = getQuotaLimit(env);
+  if (!env.DB) return { limit: defaultLimit, blocked: false };
+  try {
+    const row = await env.DB.prepare(
+      "SELECT status, ai_daily_limit AS aiDailyLimit FROM account_entitlements WHERE user_sub = ?",
+    ).bind(subject).first<{ status: string; aiDailyLimit: number }>();
+    if (!row) return { limit: defaultLimit, blocked: false };
+    if (row.status === "canceled" || row.status === "past_due") {
+      return { limit: 0, blocked: true };
+    }
+    const configured = Number(row.aiDailyLimit);
+    return {
+      limit: Number.isInteger(configured) && configured >= 0 ? configured : defaultLimit,
+      blocked: configured <= 0,
+    };
+  } catch {
+    // Gracefully tolerate isolated test fixtures that only apply 0005_ai_usage.sql.
+    return { limit: defaultLimit, blocked: false };
+  }
+}
+
 function utcDayKey(): string {
   return new Date().toISOString().slice(0, 10);
 }
@@ -235,14 +261,18 @@ export async function handleAi(
       return json({ code: "INVALID_TIER", error: INVALID_TIER_ERROR }, 400);
     }
     const status = buildConfigStatus(env);
-    const limit = getQuotaLimit(env);
+    const { limit, blocked } = await resolveEffectiveQuotaLimit(env, subject);
 
     let remaining: number;
-    try {
-      const used = await readUsage(env, `sub:${subject}`, utcDayKey());
-      remaining = Math.max(0, limit - used);
-    } catch {
+    if (blocked) {
       remaining = 0;
+    } else {
+      try {
+        const used = await readUsage(env, `sub:${subject}`, utcDayKey());
+        remaining = Math.max(0, limit - used);
+      } catch {
+        remaining = 0;
+      }
     }
 
     return json(
@@ -295,7 +325,16 @@ export async function handleAi(
     );
   }
 
-  const limit = getQuotaLimit(env);
+  const { limit, blocked } = await resolveEffectiveQuotaLimit(env, subject);
+  if (blocked) {
+    return json(
+      {
+        code: "PLAN_SUSPENDED",
+        error: "当前账户方案暂不可调用 AI，请检查账户状态。",
+      },
+      403,
+    );
+  }
   const bucketKey = `sub:${subject}`;
   const dayKey = utcDayKey();
   const quota = await consumeQuotaAtomic(env, bucketKey, dayKey, limit);

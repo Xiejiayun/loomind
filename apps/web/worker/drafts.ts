@@ -1,15 +1,28 @@
 import { safeParseMindmapDocument, validateDocumentInvariants } from "@mindmap/core/model";
 import { DRAFT_LIMIT, DRAFT_SIZE_ERROR, LIVE_HEADER, LIVE_KNOWN_HEADER, MAP_ID, MAX_CHECKPOINT_B64, OWNER_HEADER, mapTitle, type CloudDraft, type MindmapSummary } from "../src/drafts/shared.js";
-import { assembleCheckpoint, checkpointQuery, parseCheckpoint, replaceCheckpoint } from "./checkpoints.js";
+import { checkpointQuery, parseCheckpoint, prepareCheckpoint, replaceCheckpoint, resolveCheckpoint } from "./checkpoints.js";
+import { pruneOrphanContentBlobs } from "./content-storage.js";
 import { HttpError, json, readJson, requireOrigin } from "./http.js";
-import { packDocument, pruneBlocks, unpackDocument, writeBlocks } from "./document-storage.js";
+import { packDocument, pruneBlocks, unpackDocument, writeDocumentStorage } from "./document-storage.js";
 import { clearKnowledgeIndex, syncKnowledgeIndex } from "./knowledge.js";
-import { database, mapAccessSql, mindmapPermission, visibleMindmap, visibleMindmapQuery, workspaceRole, type Access } from "./permissions.js";
+import {
+  accessibleMindmapsListSql,
+  activeLiveRoomSql,
+  database,
+  mapAccessSql,
+  mindmapPermission,
+  visibleLiveMindmapQuery,
+  visibleMindmap,
+  workspaceRole,
+  type Access,
+} from "./permissions.js";
+import { invalidatePublicLinkKv, syncPublicLinkKv } from "./public-links.js";
 import { knownRevision, snapshotResponse } from "./snapshot-response.js";
 import type { RequestMetrics } from "./metrics.js";
 
 const workspaceHeader = "X-Loomind-Workspace";
 const MAX_REVISIONS_PER_MAP = 20;
+const MAX_LISTED_MAPS = 500;
 type ListedMindmap = MindmapSummary & { workspaceId: string | null; access: Access };
 
 export interface StoredRevisionSummary {
@@ -41,23 +54,7 @@ export async function handleDraft(request: Request, env: Env, subject: string | 
   if (id && !MAP_ID.test(id)) throw new HttpError(400, "导图 ID 无效。");
 
   if (!id) {
-    const rows = await db.prepare(`
-      SELECT m.id, m.title, m.revision, m.updated_at AS updatedAt, m.workspace_id AS workspaceId,
-        CASE
-          WHEN m.owner = ? THEN 'owner'
-          WHEN w.owner = ? OR wm.role = 'editor' OR mm.role = 'editor' THEN 'editor'
-          ELSE 'viewer'
-        END AS access
-      FROM mindmaps m
-      LEFT JOIN workspaces w ON w.id = m.workspace_id
-      LEFT JOIN workspace_members wm ON wm.workspace_id = m.workspace_id AND wm.subject = ?
-      LEFT JOIN mindmap_members mm ON mm.mindmap_id = m.id AND mm.subject = ?
-      WHERE m.deleted_at IS NULL AND (m.owner = ? OR m.workspace_id IN (
-        SELECT id FROM workspaces WHERE owner = ?
-        UNION SELECT workspace_id FROM workspace_members WHERE subject = ?
-      ) OR m.id IN (SELECT mindmap_id FROM mindmap_members WHERE subject = ?))
-      ORDER BY m.updated_at DESC, m.id
-    `).bind(subject, subject, subject, subject, subject, subject, subject, subject).all<ListedMindmap>();
+    const rows = await db.prepare(accessibleMindmapsListSql).bind(subject, MAX_LISTED_MAPS).all<ListedMindmap>();
     return json(rows.results);
   }
 
@@ -69,10 +66,8 @@ export async function handleDraft(request: Request, env: Env, subject: string | 
         const knownRev = Number(knownMatch[1]);
         const knownRoom = knownMatch[2];
         const check = await db.prepare(`
-          SELECT m.revision, part.room
+          SELECT m.revision, (${activeLiveRoomSql}) AS room
           FROM mindmaps m
-          LEFT JOIN mindmap_live_parts part
-            ON part.mindmap_id = m.id AND part.part = 0 AND part.token = m.checkpoint_token AND part.revision = m.revision
           WHERE m.id = ? AND m.deleted_at IS NULL AND ${mapAccessSql()}
         `).bind(id, subject, subject, subject, subject).first<{ revision: number; room: string | null }>();
         if (!check) return json({ revision: 0, document: null });
@@ -81,15 +76,25 @@ export async function handleDraft(request: Request, env: Env, subject: string | 
           return new Response(null, { status: 304, headers: { "Cache-Control": "no-store", ETag: `"${check.revision}"` } });
         }
       }
-      const [head, parts] = await db.batch([visibleMindmapQuery(db, subject, id), checkpointQuery(db, subject, id)]);
-      const row = head.results[0] as { revision: number; document: string } | undefined;
+      const [head, parts] = await db.batch([visibleLiveMindmapQuery(db, subject, id), checkpointQuery(db, subject, id)]);
+      const row = head.results[0] as {
+        revision: number;
+        document: string;
+        liveRoom: string | null;
+        liveCursor: number | null;
+        liveCheckpointSha: string | null;
+      } | undefined;
       if (row) metrics?.version(row.revision);
-      return json(row ? { revision: row.revision, document: await unpackDocument(db, id, row.document), checkpoint: assembleCheckpoint(parts.results as { room: string; cursor: number; payload: string }[]) } : { revision: 0, document: null });
+      return json(row ? {
+        revision: row.revision,
+        document: await unpackDocument(env, db, id, row.document),
+        checkpoint: await resolveCheckpoint(env, db, row, parts.results as { room: string; cursor: number; payload: string }[]),
+      } : { revision: 0, document: null });
     }
     const known = knownRevision(request);
     const row = await visibleMindmap(db, subject, id, known);
     // Unknown and inaccessible IDs are indistinguishable to the existing create-on-first-save client.
-    return row ? snapshotResponse(db, id, row, known) : json({ revision: 0, document: null } satisfies CloudDraft);
+    return row ? snapshotResponse(env, db, id, row, known) : json({ revision: 0, document: null } satisfies CloudDraft);
   }
 
   if (request.method === "DELETE") {
@@ -101,6 +106,7 @@ export async function handleDraft(request: Request, env: Env, subject: string | 
         db.prepare("DELETE FROM mindmap_presence WHERE mindmap_id = ? AND EXISTS (SELECT 1 FROM mindmaps WHERE id = ? AND owner = ?)").bind(id, id, subject),
       ]);
       if (!soft.meta.changes) throw new HttpError(404, "导图不存在或无权删除。");
+      await invalidatePublicLinkKv(env, id);
       return json({ deleted: true, trashed: true });
     }
     const results = await db.batch([
@@ -110,10 +116,15 @@ export async function handleDraft(request: Request, env: Env, subject: string | 
       db.prepare("DELETE FROM mindmap_revisions WHERE mindmap_id = ? AND EXISTS (SELECT 1 FROM mindmaps WHERE id = ? AND owner = ?)").bind(id, id, subject),
       db.prepare("DELETE FROM share_invites WHERE type = 'mindmap' AND resource_id = ? AND created_by = ?").bind(id, subject),
       db.prepare("DELETE FROM direct_invites WHERE type = 'mindmap' AND resource_id = ? AND inviter_subject = ?").bind(id, subject),
+      db.prepare("DELETE FROM content_blob_refs WHERE resource_id = ? AND EXISTS (SELECT 1 FROM mindmaps WHERE id = ? AND owner = ?)").bind(id, id, subject),
       db.prepare("DELETE FROM mindmaps WHERE id = ? AND owner = ?").bind(id, subject),
     ]);
-    if (!results[6].meta.changes) throw new HttpError(404, "导图不存在或无权删除。");
-    await clearKnowledgeIndex(db, id);
+    if (!results[results.length - 1].meta.changes) throw new HttpError(404, "导图不存在或无权删除。");
+    await Promise.all([
+      clearKnowledgeIndex(db, id),
+      invalidatePublicLinkKv(env, id),
+      pruneOrphanContentBlobs(env, db, { minAgeMs: 0, limit: 32 }).catch(() => {}),
+    ]);
     return json({ deleted: true });
   }
 
@@ -137,12 +148,24 @@ export async function handleDraft(request: Request, env: Env, subject: string | 
   const checkpoint = live ? parseCheckpoint((input as { checkpoint?: unknown } | null)?.checkpoint) : undefined;
   const token = crypto.randomUUID();
   if ((revision === 0 || live === "seed") && checkpoint && checkpoint.cursor !== 0) throw new HttpError(422, "初始协作快照的游标必须为零。");
-  if (live === "seed" && checkpoint) {
-    const [claimed] = await db.batch([db.prepare(`UPDATE mindmaps AS m SET checkpoint_token = ? WHERE m.id = ? AND m.revision = ?
-      AND ${mapAccessSql(true)} AND NOT EXISTS (SELECT 1 FROM mindmap_live_parts WHERE mindmap_id = m.id AND part = 0 AND revision = m.revision)`)
-      .bind(token, id, revision, subject, subject, subject, subject), ...replaceCheckpoint(db, id, token, checkpoint)]);
+  const preparedCheckpoint = await prepareCheckpoint(env, checkpoint);
+  if (live === "seed" && preparedCheckpoint) {
+    const liveSha = preparedCheckpoint.mode === "blob" ? preparedCheckpoint.blob.sha256 : null;
+    const [claimed] = await db.batch([
+      db.prepare(`
+        UPDATE mindmaps AS m
+        SET checkpoint_token = ?, live_room = ?, live_cursor = ?, live_checkpoint_sha = ?
+        WHERE m.id = ? AND m.revision = ? AND ${mapAccessSql(true)}
+          AND NOT EXISTS (
+            SELECT 1 FROM content_blob_refs ref
+            WHERE ref.resource_id = m.id AND ref.ref_kind = 'checkpoint' AND ref.ref_key = CAST(m.revision AS TEXT)
+          )
+          AND NOT EXISTS (SELECT 1 FROM mindmap_live_parts WHERE mindmap_id = m.id AND part = 0 AND revision = m.revision)
+      `).bind(token, preparedCheckpoint.room, preparedCheckpoint.cursor, liveSha, id, revision, subject, subject, subject, subject),
+      ...replaceCheckpoint(db, id, token, preparedCheckpoint),
+    ]);
     if (!claimed.meta.changes) throw new HttpError(409, "请重新读取协作快照。");
-    return json({ revision, room: checkpoint.room });
+    return json({ revision, room: preparedCheckpoint.room });
   }
   let document: string;
   let title: string;
@@ -158,48 +181,97 @@ export async function handleDraft(request: Request, env: Env, subject: string | 
     throw error;
   }
 
-  const { stored, blocks, indexTitle, bytes } = await packDocument(document, title);
+  const packed = await packDocument(env, document, title);
+  const { stored, indexTitle, bytes } = packed;
+  const liveRoom = preparedCheckpoint?.room ?? null;
+  const liveCursor = preparedCheckpoint?.cursor ?? null;
+  const liveCheckpointSha = preparedCheckpoint?.mode === "blob" ? preparedCheckpoint.blob.sha256 : null;
   metrics?.document(bytes);
+  const nextRevision = revision + 1;
   let save: D1PreparedStatement;
   if (revision === 0 && requestedWorkspace !== null) {
     save = db.prepare(`
-      INSERT INTO mindmaps (id, owner, title, revision, document, save_token, checkpoint_token, workspace_id)
-      SELECT ?, ?, ?, 1, ?, ?, ?, w.id
+      INSERT INTO mindmaps (id, owner, title, revision, document, save_token, checkpoint_token, workspace_id, content_bytes, live_room, live_cursor, live_checkpoint_sha)
+      SELECT ?, ?, ?, 1, ?, ?, ?, w.id, ?, ?, ?, ?
       FROM workspaces w
       LEFT JOIN workspace_members wm ON wm.workspace_id = w.id AND wm.subject = ?
       WHERE w.id = ? AND (w.owner = ? OR wm.role = 'editor')
       ON CONFLICT(id) DO NOTHING
-    `).bind(id, subject, indexTitle, stored, token, token, subject, requestedWorkspace, subject);
+    `).bind(id, subject, indexTitle, stored, token, token, bytes, liveRoom, liveCursor, liveCheckpointSha, subject, requestedWorkspace, subject);
   } else if (revision === 0) {
-    save = db.prepare("INSERT INTO mindmaps (id, owner, title, revision, document, save_token, checkpoint_token) VALUES (?, ?, ?, 1, ?, ?, ?) ON CONFLICT(id) DO NOTHING")
-      .bind(id, subject, indexTitle, stored, token, token);
+    save = db.prepare(`
+      INSERT INTO mindmaps (id, owner, title, revision, document, save_token, checkpoint_token, content_bytes, live_room, live_cursor, live_checkpoint_sha)
+      VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING
+    `).bind(id, subject, indexTitle, stored, token, token, bytes, liveRoom, liveCursor, liveCheckpointSha);
   } else {
     save = db.prepare(`
-      UPDATE mindmaps AS m SET document = ?, title = ?, save_token = ?, checkpoint_token = ?, revision = revision + 1,
+      UPDATE mindmaps AS m
+      SET document = ?, title = ?, save_token = ?, checkpoint_token = ?, content_bytes = ?,
+        live_room = ?, live_cursor = ?, live_checkpoint_sha = ?, revision = revision + 1,
         updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-      WHERE m.id = ? AND m.revision = ? AND ${mapAccessSql(true)} AND (? IS NULL OR EXISTS (
-        SELECT 1 FROM mindmap_live_parts part WHERE part.mindmap_id = m.id AND part.part = 0 AND part.revision = m.revision AND part.room = ?
-          AND (? <= part.cursor OR EXISTS (SELECT 1 FROM mindmap_crdt_updates u WHERE u.mindmap_id = m.id AND u.room = part.room AND u.seq >= ?))
+      WHERE m.id = ? AND m.revision = ? AND ${mapAccessSql(true)} AND (? IS NULL OR (
+        (
+          m.live_room = ? AND m.live_checkpoint_sha IS NOT NULL
+          AND EXISTS (
+            SELECT 1 FROM content_blob_refs ref
+            WHERE ref.resource_id = m.id AND ref.ref_kind = 'checkpoint'
+              AND ref.ref_key = CAST(m.revision AS TEXT) AND ref.sha256 = m.live_checkpoint_sha
+          )
+          AND (? <= COALESCE(m.live_cursor, 0) OR EXISTS (
+            SELECT 1 FROM mindmap_crdt_updates u WHERE u.mindmap_id = m.id AND u.room = m.live_room AND u.seq >= ?
+          ))
+        )
+        OR EXISTS (
+          SELECT 1 FROM mindmap_live_parts part
+          WHERE part.mindmap_id = m.id AND part.part = 0 AND part.revision = m.revision AND part.room = ?
+            AND (? <= part.cursor OR EXISTS (
+              SELECT 1 FROM mindmap_crdt_updates u WHERE u.mindmap_id = m.id AND u.room = part.room AND u.seq >= ?
+            ))
+        )
       ))
-    `).bind(stored, indexTitle, token, token, id, revision, subject, subject, subject, subject,
-      checkpoint?.room ?? null, checkpoint?.room ?? null, checkpoint?.cursor ?? 0, checkpoint?.cursor ?? 0);
+    `).bind(
+      stored, indexTitle, token, token, bytes, liveRoom, liveCursor, liveCheckpointSha,
+      id, revision, subject, subject, subject, subject,
+      checkpoint?.room ?? null,
+      checkpoint?.room ?? null, checkpoint?.cursor ?? 0, checkpoint?.cursor ?? 0,
+      checkpoint?.room ?? null, checkpoint?.cursor ?? 0, checkpoint?.cursor ?? 0,
+    );
   }
-  const nextRevision = revision + 1;
   // Only the successful compare-and-swap sets this token; a stale writer changes nothing in the batch.
   const [result] = await db.batch([
-    save, ...writeBlocks(db, id, token, blocks), ...replaceCheckpoint(db, id, token, checkpoint),
+    save,
+    ...writeDocumentStorage(db, id, token, nextRevision, packed),
+    ...replaceCheckpoint(db, id, token, preparedCheckpoint),
     db.prepare(`INSERT INTO mindmap_revisions (mindmap_id, revision, title, document, saved_by)
       SELECT id, revision, title, document, ? FROM mindmaps WHERE id = ? AND save_token = ?`).bind(subject, id, token),
+    // Retire CRDT updates belonging to superseded rooms so old rooms never leak storage.
+    ...(revision > 0 ? [
+      db.prepare(`
+        DELETE FROM mindmap_crdt_updates
+        WHERE mindmap_id = ? AND room IS NOT NULL AND (? IS NULL OR room != ?)
+          AND EXISTS (SELECT 1 FROM mindmaps WHERE id = ? AND save_token = ?)
+      `).bind(id, liveRoom, liveRoom, id, token),
+    ] : []),
     ...(nextRevision > MAX_REVISIONS_PER_MAP ? [
-      db.prepare(`DELETE FROM mindmap_revisions WHERE mindmap_id = ? AND is_milestone = 0 AND revision NOT IN (
-          SELECT revision FROM mindmap_revisions WHERE mindmap_id = ? AND is_milestone = 0 ORDER BY revision DESC LIMIT ?
-        ) AND EXISTS (SELECT 1 FROM mindmaps WHERE id = ? AND save_token = ?)`)
-        .bind(id, id, MAX_REVISIONS_PER_MAP, id, token),
-      pruneBlocks(db, id, token),
+      // Protect both named milestones AND any revision pinned by an active public share link from automatic eviction.
+      db.prepare(`
+        DELETE FROM mindmap_revisions
+        WHERE mindmap_id = ? AND is_milestone = 0
+          AND revision != COALESCE((SELECT public_pinned_revision FROM mindmaps WHERE id = ? AND public_view_grant IS NOT NULL AND deleted_at IS NULL), -1)
+          AND revision NOT IN (
+            SELECT revision FROM mindmap_revisions WHERE mindmap_id = ? AND is_milestone = 0 ORDER BY revision DESC LIMIT ?
+          )
+          AND EXISTS (SELECT 1 FROM mindmaps WHERE id = ? AND save_token = ?)
+      `).bind(id, id, id, MAX_REVISIONS_PER_MAP, id, token),
+      ...pruneBlocks(db, id, token),
     ] : []),
   ]);
   if (!result.meta.changes) throw new HttpError(409, "另一处已修改云端草稿，未覆盖任何云端内容。");
-  await syncKnowledgeIndex(db, id, parsedDoc).catch(() => {});
+  await Promise.all([
+    syncKnowledgeIndex(db, id, parsedDoc).catch(() => {}),
+    syncPublicLinkKv(env, db, id),
+    ...(nextRevision > MAX_REVISIONS_PER_MAP ? [pruneOrphanContentBlobs(env, db, { minAgeMs: 0, limit: 16 }).catch(() => {})] : []),
+  ]);
   metrics?.version(nextRevision);
   return json(
     { revision: nextRevision, ...(checkpoint && { room: checkpoint.room }) },
@@ -221,6 +293,12 @@ export async function handleTrash(request: Request, env: Env, subject: string | 
   const db = database(env);
   if (request.method === "DELETE") {
     requireOrigin(request, env);
+    const trashedIdsRes = await db.prepare("SELECT id FROM mindmaps WHERE owner = ? AND deleted_at IS NOT NULL")
+      .bind(subject).all<{ id: string }>();
+    const trashedIds = trashedIdsRes.results.map((r) => r.id);
+    if (trashedIds.length === 0) return json({ deleted: 0 });
+
+    // Deleting mindmap_topic_index fires the External Content FTS5 AFTER DELETE trigger (O(K_map), never full-scan).
     const results = await db.batch([
       db.prepare("DELETE FROM mindmap_ai_messages WHERE mindmap_id IN (SELECT id FROM mindmaps WHERE owner = ? AND deleted_at IS NOT NULL)").bind(subject),
       db.prepare("DELETE FROM mindmap_crdt_updates WHERE mindmap_id IN (SELECT id FROM mindmaps WHERE owner = ? AND deleted_at IS NOT NULL)").bind(subject),
@@ -229,11 +307,15 @@ export async function handleTrash(request: Request, env: Env, subject: string | 
       db.prepare("DELETE FROM share_invites WHERE type = 'mindmap' AND created_by = ? AND resource_id IN (SELECT id FROM mindmaps WHERE owner = ? AND deleted_at IS NOT NULL)").bind(subject, subject),
       db.prepare("DELETE FROM direct_invites WHERE type = 'mindmap' AND inviter_subject = ? AND resource_id IN (SELECT id FROM mindmaps WHERE owner = ? AND deleted_at IS NOT NULL)").bind(subject, subject),
       db.prepare("DELETE FROM mindmap_topic_index WHERE mindmap_id IN (SELECT id FROM mindmaps WHERE owner = ? AND deleted_at IS NOT NULL)").bind(subject),
-      db.prepare("DELETE FROM mindmap_topic_fts WHERE mindmap_id IN (SELECT id FROM mindmaps WHERE owner = ? AND deleted_at IS NOT NULL)").bind(subject),
-      db.prepare("DELETE FROM mindmap_cross_links WHERE source_map_id IN (SELECT id FROM mindmaps WHERE owner = ? AND deleted_at IS NOT NULL)").bind(subject),
-      db.prepare("DELETE FROM mindmaps WHERE owner = ? AND deleted_at IS NOT NULL").bind(subject),
+      db.prepare("DELETE FROM mindmap_cross_links WHERE source_map_id IN (SELECT id FROM mindmaps WHERE owner = ? AND deleted_at IS NOT NULL) OR target_map_id IN (SELECT id FROM mindmaps WHERE owner = ? AND deleted_at IS NOT NULL)").bind(subject, subject),
+      db.prepare("DELETE FROM content_blob_refs WHERE resource_id IN (SELECT id FROM mindmaps WHERE owner = ? AND deleted_at IS NOT NULL)").bind(subject),
+      db.prepare("DELETE FROM mindmaps WHERE owner = ? AND deleted_at IS NOT NULL RETURNING id").bind(subject),
     ]);
-    return json({ deleted: Number(results[results.length - 1].meta.changes ?? 0) });
+    await Promise.all([
+      ...trashedIds.map((mapId) => invalidatePublicLinkKv(env, mapId)),
+      pruneOrphanContentBlobs(env, db, { minAgeMs: 0, limit: 64 }).catch(() => {}),
+    ]);
+    return json({ deleted: results[results.length - 1].results.length });
   }
   const { results } = await db.prepare(`
     SELECT id, title, revision, updated_at AS updatedAt, deleted_at AS deletedAt, workspace_id AS workspaceId
@@ -268,6 +350,7 @@ export async function handleRestore(request: Request, env: Env, subject: string 
       WHERE id = ? AND owner = ? AND deleted_at IS NOT NULL
     `).bind(id, subject).run();
     if (!res.meta.changes) throw new HttpError(404, "回收站中未找到该导图或无权恢复。");
+    await syncPublicLinkKv(env, db, id);
     return json({ restored: true, id, asCopy: false });
   }
 
@@ -278,10 +361,10 @@ export async function handleRestore(request: Request, env: Env, subject: string 
   `).bind(id, subject).first<{ title: string; document: string; workspaceId: string | null }>();
   if (!row) throw new HttpError(404, "回收站中未找到该导图或无权恢复。");
 
-  const doc = await unpackDocument(db, id, row.document);
+  const doc = await unpackDocument(env, db, id, row.document);
   const newId = crypto.randomUUID();
   const copyTitle = `${row.title} (Copy)`.slice(0, 120);
-  const packed = await packDocument(JSON.stringify(doc), copyTitle);
+  const packed = await packDocument(env, JSON.stringify(doc), copyTitle);
   const token = crypto.randomUUID();
   let targetWorkspace: string | null = null;
   if (row.workspaceId) {
@@ -289,12 +372,13 @@ export async function handleRestore(request: Request, env: Env, subject: string 
     if (role === "owner" || role === "editor") targetWorkspace = row.workspaceId;
   }
   await db.batch([
-    db.prepare(`INSERT INTO mindmaps (id, owner, title, revision, document, save_token, checkpoint_token, workspace_id)
-      VALUES (?, ?, ?, 1, ?, ?, ?, ?)`).bind(newId, subject, packed.indexTitle, packed.stored, token, token, targetWorkspace),
-    ...writeBlocks(db, newId, token, packed.blocks),
+    db.prepare(`INSERT INTO mindmaps (id, owner, title, revision, document, save_token, checkpoint_token, workspace_id, content_bytes)
+      VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?)`).bind(newId, subject, packed.indexTitle, packed.stored, token, token, targetWorkspace, packed.bytes),
+    ...writeDocumentStorage(db, newId, token, 1, packed),
     db.prepare(`INSERT INTO mindmap_revisions (mindmap_id, revision, title, document, saved_by)
       VALUES (?, 1, ?, ?, ?)`).bind(newId, packed.indexTitle, packed.stored, subject),
   ]);
+  await syncKnowledgeIndex(db, newId, doc).catch(() => {});
   return json({ restored: true, id: newId, title: packed.indexTitle, workspaceId: targetWorkspace, asCopy: true }, 201);
 }
 
@@ -373,5 +457,5 @@ export async function handleRevisions(
   if (request.headers.get("If-None-Match") === etag) {
     return new Response(null, { status: 304, headers });
   }
-  return json({ ...entry, document: await unpackDocument(db, id, entry.document) }, 200, [], headers);
+  return json({ ...entry, document: await unpackDocument(env, db, id, entry.document) }, 200, [], headers);
 }

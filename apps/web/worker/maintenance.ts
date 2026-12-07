@@ -1,0 +1,239 @@
+import {
+  blobR2Key,
+  gzipBytes,
+  prepareContentBlob,
+  pruneOrphanContentBlobs,
+  toUint8Array,
+  upsertContentBlobStatement,
+  upsertResourceBlobRefStatement,
+} from "./content-storage.js";
+import { unpackDocument } from "./document-storage.js";
+import { syncKnowledgeIndex } from "./knowledge.js";
+import { database } from "./permissions.js";
+import { invalidatePublicLinkKv } from "./public-links.js";
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+const TRASH_RETENTION_DAYS = 30;
+const INVITE_RETENTION_MS = 30 * DAY_MS;
+const PRESENCE_STALE_MS = 60 * 60 * 1000;
+const encoder = new TextEncoder();
+
+export interface MaintenanceReport {
+  purgedTrashMaps: number;
+  prunedShareInvites: number;
+  prunedDirectInvites: number;
+  prunedApiTokens: number;
+  prunedQuotaRows: number;
+  prunedIdempotencyKeys: number;
+  prunedStalePresence: number;
+  deletedOrphanD1Blobs: number;
+  deletedOrphanR2Blobs: number;
+  offloadedD1BlobsToR2: number;
+  migratedLegacyMaps: number;
+  reconciledKnowledgeMaps: number;
+  backupKey: string | null;
+}
+
+/**
+ * Bounded periodic maintenance job (wired to Cloudflare Cron Triggers).
+ * Safe to run repeatedly and idempotently; every phase processes bounded batches so it stays
+ * well within Cloudflare Workers CPU and D1 per-invocation limits.
+ */
+export async function runMaintenance(
+  env: Env,
+  options: { nowMs?: number; skipBackup?: boolean } = {},
+): Promise<MaintenanceReport> {
+  const db = database(env);
+  const nowMs = options.nowMs ?? Date.now();
+  const trashCutoffIso = new Date(nowMs - TRASH_RETENTION_DAYS * DAY_MS).toISOString();
+  const inviteCutoffMs = nowMs - INVITE_RETENTION_MS;
+  const revokedIsoCutoff = new Date(nowMs - INVITE_RETENTION_MS).toISOString();
+  const quotaDayCutoff = new Date(nowMs - 90 * DAY_MS).toISOString().slice(0, 10);
+  const presenceCutoffMs = nowMs - PRESENCE_STALE_MS;
+
+  const report: MaintenanceReport = {
+    purgedTrashMaps: 0,
+    prunedShareInvites: 0,
+    prunedDirectInvites: 0,
+    prunedApiTokens: 0,
+    prunedQuotaRows: 0,
+    prunedIdempotencyKeys: 0,
+    prunedStalePresence: 0,
+    deletedOrphanD1Blobs: 0,
+    deletedOrphanR2Blobs: 0,
+    offloadedD1BlobsToR2: 0,
+    migratedLegacyMaps: 0,
+    reconciledKnowledgeMaps: 0,
+    backupKey: null,
+  };
+
+  // 1. Purge expired soft-deleted Trash mindmaps (> 30 days) in bounded batches.
+  const expiredTrash = await db.prepare(`
+    SELECT id FROM mindmaps
+    WHERE deleted_at IS NOT NULL AND deleted_at < ?
+    ORDER BY deleted_at ASC
+    LIMIT 50
+  `).bind(trashCutoffIso).all<{ id: string }>();
+
+  for (const row of expiredTrash.results) {
+    const res = await db.batch([
+      db.prepare("DELETE FROM mindmap_ai_messages WHERE mindmap_id = ?").bind(row.id),
+      db.prepare("DELETE FROM mindmap_crdt_updates WHERE mindmap_id = ?").bind(row.id),
+      db.prepare("DELETE FROM mindmap_presence WHERE mindmap_id = ?").bind(row.id),
+      db.prepare("DELETE FROM mindmap_revisions WHERE mindmap_id = ?").bind(row.id),
+      db.prepare("DELETE FROM share_invites WHERE type = 'mindmap' AND resource_id = ?").bind(row.id),
+      db.prepare("DELETE FROM direct_invites WHERE type = 'mindmap' AND resource_id = ?").bind(row.id),
+      db.prepare("DELETE FROM mindmap_topic_index WHERE mindmap_id = ?").bind(row.id),
+      db.prepare("DELETE FROM mindmap_cross_links WHERE source_map_id = ? OR target_map_id = ?").bind(row.id, row.id),
+      db.prepare("DELETE FROM content_blob_refs WHERE resource_id = ?").bind(row.id),
+      db.prepare("DELETE FROM mindmaps WHERE id = ? AND deleted_at IS NOT NULL AND deleted_at < ? RETURNING id").bind(row.id, trashCutoffIso),
+    ]);
+    report.purgedTrashMaps += res[res.length - 1].results.length;
+    await invalidatePublicLinkKv(env, row.id);
+  }
+
+  // 2. GC expired invites, revoked tokens, >90d historical quota rows, expired idempotency keys, and stale presence.
+  //    Note: `ai_usage_daily` shares per-user `sub:*` daily rows and monthly `search:tavily` rows; filtering strictly
+  //    by `day_utc < 90 days ago` preserves current month's Tavily counter and recent Pro counters safely.
+  const gcResults = await db.batch([
+    db.prepare("DELETE FROM share_invites WHERE expires_at < ? OR (revoked_at IS NOT NULL AND revoked_at < ?)")
+      .bind(inviteCutoffMs, inviteCutoffMs),
+    db.prepare("DELETE FROM direct_invites WHERE expires_at < ? OR (status != 'pending' AND COALESCE(responded_at, 0) < ?)")
+      .bind(inviteCutoffMs, inviteCutoffMs),
+    db.prepare("DELETE FROM api_tokens WHERE revoked_at IS NOT NULL AND revoked_at < ?").bind(revokedIsoCutoff),
+    db.prepare("DELETE FROM ai_usage_daily WHERE day_utc < ?").bind(quotaDayCutoff),
+    db.prepare("DELETE FROM idempotency_keys WHERE expires_at_ms <= ?").bind(nowMs),
+    db.prepare("DELETE FROM mindmap_presence WHERE updated_at < ?").bind(presenceCutoffMs),
+  ]);
+  report.prunedShareInvites = Number(gcResults[0].meta.changes ?? 0);
+  report.prunedDirectInvites = Number(gcResults[1].meta.changes ?? 0);
+  report.prunedApiTokens = Number(gcResults[2].meta.changes ?? 0);
+  report.prunedQuotaRows = Number(gcResults[3].meta.changes ?? 0);
+  report.prunedIdempotencyKeys = Number(gcResults[4].meta.changes ?? 0);
+  report.prunedStalePresence = Number(gcResults[5].meta.changes ?? 0);
+
+  // 3. Sweep unreferenced content blobs from both D1 and R2 (5-minute grace window protects concurrent writers).
+  const orphans = await pruneOrphanContentBlobs(env, db, { minAgeMs: 5 * 60 * 1000, limit: 200 });
+  report.deletedOrphanD1Blobs = orphans.deletedD1;
+  report.deletedOrphanR2Blobs = orphans.deletedR2;
+
+  // 4. When R2 (CONTENT_BUCKET) is bound, automatically offload existing D1-stored compressed blobs into R2
+  //    to continuously reclaim D1 storage capacity with zero downtime.
+  if (env.CONTENT_BUCKET) {
+    const d1Blobs = await db.prepare(`
+      SELECT sha256, encoding, raw_bytes AS rawBytes, payload
+      FROM content_blobs
+      WHERE storage_backend = 'd1' AND payload IS NOT NULL
+      ORDER BY created_at_ms ASC
+      LIMIT 50
+    `).all<{ sha256: string; encoding: "raw" | "gzip"; rawBytes: number; payload: unknown }>();
+
+    for (const row of d1Blobs.results) {
+      const bytes = toUint8Array(row.payload);
+      if (!bytes) continue;
+      const key = blobR2Key(row.sha256);
+      const existing = await env.CONTENT_BUCKET.head(key).catch(() => null);
+      if (!existing) {
+        await env.CONTENT_BUCKET.put(key, bytes, {
+          httpMetadata: {
+            contentType: "application/octet-stream",
+            cacheControl: "public, max-age=31536000, immutable",
+          },
+          customMetadata: {
+            encoding: row.encoding,
+            rawBytes: String(row.rawBytes),
+          },
+        });
+      }
+      const updated = await db.prepare(`
+        UPDATE content_blobs
+        SET storage_backend = 'r2', r2_key = ?, payload = NULL
+        WHERE sha256 = ? AND storage_backend = 'd1'
+      `).bind(key, row.sha256).run();
+      report.offloadedD1BlobsToR2 += Number(updated.meta.changes ?? 0);
+    }
+  }
+
+  // 5. Gradually migrate legacy inline/chunked mindmaps rows into 69-byte "blob:<sha256>" pointers
+  //    so pre-migration maps also stop incurring WITHOUT ROWID overflow page scans.
+  const legacyMaps = await db.prepare(`
+    SELECT id, revision, document
+    FROM mindmaps
+    WHERE deleted_at IS NULL AND substr(document, 1, 5) != 'blob:'
+    ORDER BY updated_at DESC
+    LIMIT 20
+  `).all<{ id: string; revision: number; document: string }>();
+
+  for (const row of legacyMaps.results) {
+    try {
+      const doc = await unpackDocument(env, db, row.id, row.document);
+      const rawJson = JSON.stringify(doc);
+      const blob = await prepareContentBlob(env, rawJson);
+      if (!blob) continue;
+      const [migrated] = await db.batch([
+        db.prepare(`
+          UPDATE mindmaps
+          SET document = ?, content_bytes = COALESCE(content_bytes, ?)
+          WHERE id = ? AND revision = ? AND substr(document, 1, 5) != 'blob:'
+        `).bind(blob.pointer, blob.rawBytes, row.id, row.revision),
+        upsertContentBlobStatement(db, blob),
+        upsertResourceBlobRefStatement(db, row.id, "mindmap", "head", blob.sha256),
+      ]);
+      if (Number(migrated.meta.changes ?? 0) > 0) {
+        report.migratedLegacyMaps += 1;
+      }
+    } catch {
+      // Skip corrupt legacy rows without halting maintenance.
+    }
+  }
+
+  // 6. Reconcile active maps missing a knowledge index hash (legacy maps or previously interrupted syncs).
+  const unindexed = await db.prepare(`
+    SELECT id, document
+    FROM mindmaps
+    WHERE deleted_at IS NULL AND text_index_hash IS NULL
+    ORDER BY updated_at DESC
+    LIMIT 20
+  `).all<{ id: string; document: string }>();
+
+  for (const row of unindexed.results) {
+    try {
+      const doc = await unpackDocument(env, db, row.id, row.document);
+      await syncKnowledgeIndex(db, row.id, doc, { force: true });
+      report.reconciledKnowledgeMaps += 1;
+    } catch {
+      // Best-effort reconciliation.
+    }
+  }
+
+  // 7. Write a daily compressed logical metadata backup to R2 (enables per-map / per-user recovery
+  //    independently of whole-database D1 Time Travel).
+  if (env.CONTENT_BUCKET && !options.skipBackup) {
+    const day = new Date(nowMs).toISOString().slice(0, 10);
+    const key = `backups/daily/${day}/metadata.ndjson.gz`;
+    const tables = [
+      { name: "workspaces", sql: "SELECT id, owner, name, created_at FROM workspaces LIMIT 5000" },
+      { name: "workspace_members", sql: "SELECT workspace_id, subject, role, email FROM workspace_members LIMIT 10000" },
+      { name: "mindmaps", sql: "SELECT id, owner, title, revision, document, updated_at, workspace_id, deleted_at, public_pinned_revision, content_bytes FROM mindmaps LIMIT 10000" },
+      { name: "mindmap_members", sql: "SELECT mindmap_id, subject, role, email FROM mindmap_members LIMIT 10000" },
+      { name: "mindmap_revisions", sql: "SELECT mindmap_id, revision, title, document, saved_by, created_at, milestone_name, is_milestone FROM mindmap_revisions LIMIT 20000" },
+      { name: "workspace_templates", sql: "SELECT id, workspace_id, title, document, created_at FROM workspace_templates LIMIT 5000" },
+      { name: "account_entitlements", sql: "SELECT user_sub, plan_tier, status, ai_daily_limit, mcp_enabled, updated_at FROM account_entitlements LIMIT 5000" },
+    ];
+    const lines: string[] = [JSON.stringify({ meta: "loomind-logical-backup-v1", capturedAt: new Date(nowMs).toISOString() })];
+    for (const table of tables) {
+      const { results } = await db.prepare(table.sql).all();
+      for (const record of results) {
+        lines.push(JSON.stringify({ table: table.name, row: record }));
+      }
+    }
+    const compressed = await gzipBytes(encoder.encode(lines.join("\n") + "\n"));
+    await env.CONTENT_BUCKET.put(key, compressed, {
+      httpMetadata: { contentType: "application/x-ndjson", contentEncoding: "gzip" },
+      customMetadata: { capturedAt: new Date(nowMs).toISOString() },
+    });
+    report.backupKey = key;
+  }
+
+  return report;
+}

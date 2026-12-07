@@ -1,4 +1,5 @@
 import { MAP_ID } from "../src/drafts/shared.js";
+import type { DbClient } from "./db-session.js";
 import { HttpError, json, readJson, requireOrigin } from "./http.js";
 import { database } from "./permissions.js";
 
@@ -37,7 +38,7 @@ function parseResource(type: unknown, resourceId: unknown): { type: ShareType; r
   return { type, resourceId };
 }
 
-async function requireResourceOwner(db: D1Database, type: ShareType, resourceId: string, subject: string) {
+async function requireResourceOwner(db: DbClient, type: ShareType, resourceId: string, subject: string) {
   const query = type === "workspace"
     ? "SELECT name FROM workspaces WHERE id = ? AND owner = ?"
     : "SELECT title AS name FROM mindmaps WHERE id = ? AND owner = ? AND deleted_at IS NULL";
@@ -56,7 +57,7 @@ function makeToken(): string {
   return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
-async function activeInvitation(db: D1Database, token: string): Promise<Invitation> {
+async function activeInvitation(db: DbClient, token: string): Promise<Invitation> {
   if (!tokenPattern.test(token)) throw new HttpError(404, "邀请不存在或已过期。");
   const row = await db.prepare(`
     SELECT i.id, i.type, i.resource_id AS resourceId, i.role, i.created_by AS createdBy,
@@ -234,7 +235,7 @@ export async function handleShare(
         ? `UPDATE workspace_members SET role = ? WHERE workspace_id = ? AND subject = ?
            AND EXISTS (SELECT 1 FROM workspaces WHERE id = ? AND owner = ?)`
         : `UPDATE mindmap_members SET role = ? WHERE mindmap_id = ? AND subject = ?
-           AND EXISTS (SELECT 1 FROM mindmaps WHERE id = ? AND owner = ?)`;
+           AND EXISTS (SELECT 1 FROM mindmaps WHERE id = ? AND owner = ? AND deleted_at IS NULL)`;
       const result = await db.prepare(updateQuery).bind(input.role, resourceId, memberSubject, resourceId, subject).run();
       if (!result.meta.changes) throw new HttpError(404, "成员不存在或无权修改权限。");
       return json({ subject: memberSubject, role: input.role });

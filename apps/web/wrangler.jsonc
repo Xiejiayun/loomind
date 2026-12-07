@@ -28,6 +28,9 @@
   "d1_databases": [
     { "binding": "DB", "database_name": "loomind", "database_id": "20f4062e-5a50-46f1-b74b-c48acc0e1ad4", "migrations_dir": "migrations" }
   ],
+  "triggers": {
+    "crons": ["0 3 * * *"]
+  },
   "routes": [
     { "pattern": "loomind.jeremyxie.com", "custom_domain": true }
   ],

@@ -1,6 +1,7 @@
 import { getLocale } from "@mindmap/core/i18n";
 import type { MindmapDocument, PeerPresence } from "@mindmap/core";
 import type { LoroSyncAdapter } from "@mindmap/core/loro";
+import { captureDbBookmark, dbBookmarkHeaders } from "../db-bookmark.js";
 import { DRAFT_LIMIT, OWNER_HEADER, ROOM_HEADER } from "./shared.js";
 import { bytesToBase64 } from "../base64.js";
 export { bytesToBase64 } from "../base64.js";
@@ -73,7 +74,7 @@ export interface CollabGetResponse {
 
 export function fetchRoomUpdates(owner: string, mapId: string, room: string, cursor: number) {
   return fetch(`/api/mindmaps/${mapId}/collab?since=${cursor}`, {
-    credentials: "same-origin", cache: "no-store", headers: { [OWNER_HEADER]: owner, [ROOM_HEADER]: room, "X-Loomind-Locale": getLocale() },
+    credentials: "same-origin", cache: "no-store", headers: { [OWNER_HEADER]: owner, [ROOM_HEADER]: room, "X-Loomind-Locale": getLocale(), ...dbBookmarkHeaders() },
     signal: AbortSignal.timeout(8_000),
   });
 }
@@ -344,6 +345,7 @@ export class CollabSession {
           [OWNER_HEADER]: this.owner,
           [ROOM_HEADER]: this.room,
           "X-Loomind-Locale": getLocale(),
+          ...dbBookmarkHeaders(),
         },
         body: JSON.stringify({
           peerId: this.peerId,
@@ -354,6 +356,7 @@ export class CollabSession {
         }),
         signal: AbortSignal.timeout(8_000),
       });
+      captureDbBookmark(res);
       if (!res.ok) {
         if (!this.closed && (res.status === 413 || res.status === 409 || res.status === 400)) this.refresh();
         return false;
@@ -383,6 +386,7 @@ export class CollabSession {
     this.polling = true;
     try {
       const res = await fetchRoomUpdates(this.owner, this.mapId, this.room, this.cursor);
+      captureDbBookmark(res);
       if (res.ok) {
         const data = (await res.json()) as CollabGetResponse;
         if (this.closed) return;

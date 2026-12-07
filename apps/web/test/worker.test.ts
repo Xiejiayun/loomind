@@ -154,6 +154,33 @@ beforeAll(async () => {
   for (const statement of cleanupMediaVoiceMigration.split(";").map((part) => part.trim()).filter(Boolean)) {
     await platform.env.DB.prepare(statement).run();
   }
+  const storagePerfMigration = await readFile(new URL("../migrations/0027_storage_perf_and_reliability.sql", import.meta.url), "utf8");
+  const splitSql = (sql: string): string[] => {
+    const out: string[] = [];
+    let current = "";
+    let inTrigger = false;
+    for (const rawLine of sql.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith("--")) continue;
+      current = current ? `${current}\n${rawLine}` : rawLine;
+      if (/^CREATE\s+TRIGGER\b/i.test(current.trim())) inTrigger = true;
+      if (inTrigger) {
+        if (/\bEND\s*;\s*$/i.test(line)) {
+          out.push(current.trim().replace(/;$/, ""));
+          current = "";
+          inTrigger = false;
+        }
+      } else if (line.endsWith(";")) {
+        out.push(current.trim().replace(/;$/, ""));
+        current = "";
+      }
+    }
+    if (current.trim()) out.push(current.trim().replace(/;$/, ""));
+    return out;
+  };
+  for (const statement of splitSql(storagePerfMigration)) {
+    await platform.env.DB.prepare(statement).run();
+  }
   expect(await platform.env.DB.prepare("SELECT COUNT(*) AS count FROM ai_usage_daily WHERE bucket_key LIKE 'voice:%'").first<number>("count")).toBe(0);
   expect(await platform.env.DB.prepare("SELECT request_count FROM ai_usage_daily WHERE bucket_key = 'sub:keep-me' AND day_utc = '2026-12-01'").first<number>("request_count")).toBe(2);
   expect(await platform.env.DB.prepare("SELECT request_count FROM ai_usage_daily WHERE bucket_key = 'search:tavily' AND day_utc = '2026-12-01'").first<number>("request_count")).toBe(4);
@@ -1116,40 +1143,43 @@ describe("Version history API (D1 snapshots & pruning)", () => {
     expect((await visible.json() as { document: typeof original }).document).toEqual(original);
     expect((await request(path, "PUT", viewerSession, original, { [OWNER_HEADER]: viewer, "If-Match": '"2"' })).status).toBe(403);
 
-    const manifests = await env.DB.prepare("SELECT document FROM mindmap_revisions WHERE mindmap_id = ? ORDER BY revision").bind(mapId).all<{ document: string }>();
-    const [first, second] = manifests.results.map((row) => JSON.parse(row.document) as string[]);
-    expect(first.some((digest) => second.includes(digest))).toBe(true);
-    const blockCount = () => env.DB.prepare("SELECT count(*) AS total FROM mindmap_document_blocks WHERE mindmap_id = ?").bind(mapId).first<number>("total");
-    expect(await blockCount()).toBe(new Set([...first, ...second]).size);
+    const storedRows = await env.DB.prepare("SELECT document FROM mindmap_revisions WHERE mindmap_id = ? ORDER BY revision").bind(mapId).all<{ document: string }>();
+    expect(storedRows.results.every((row) => row.document.startsWith("blob:") && row.document.length === 69)).toBe(true);
+    const [firstPtr, secondPtr] = storedRows.results.map((row) => row.document.slice(5));
+    expect(firstPtr).not.toBe(secondPtr);
+    const refCount = () => env.DB.prepare("SELECT count(*) AS total FROM content_blob_refs WHERE resource_id = ?").bind(mapId).first<number>("total");
+    expect(await refCount()).toBe(3); // head + rev 1 + rev 2
     const small = getTemplate("blank-organic").create();
     for (let revision = 2; revision < 22; revision++) expect((await write(revision, small)).status).toBe(200);
-    expect(await blockCount()).toBe(0);
+    // Old large revision blobs were pruned once revision 1 and 2 fell outside the 20-revision window.
+    expect(await env.DB.prepare("SELECT count(*) AS total FROM content_blobs WHERE sha256 IN (?, ?)").bind(firstPtr, secondPtr).first<number>("total")).toBe(0);
     expect((await request(`${path}/revisions/2`, "GET", session, undefined, headers)).status).toBe(404);
     expect((await write(22, original)).status).toBe(200);
-    expect(await blockCount()).toBeGreaterThan(0);
-    // Review creation uses unpackDocumentSheets and skips trailing image asset blocks.
-    const trailingDigest = first[first.length - 1];
-    expect(trailingDigest).not.toBe(first[0]);
-    await env.DB.prepare("DELETE FROM mindmap_document_blocks WHERE mindmap_id = ? AND digest = ?").bind(mapId, trailingDigest).run();
-    const commentOnChunked = await request(`${path}/comments`, "POST", session, {
+    const latestBlobRow = await env.DB.prepare("SELECT document FROM mindmaps WHERE id = ?").bind(mapId).first<{ document: string }>();
+    expect(latestBlobRow?.document).toBe(`blob:${firstPtr}`);
+
+    // Review creation succeeds in O(1) via mindmap_topic_index without reading full document payloads.
+    const commentOnCompressed = await request(`${path}/comments`, "POST", session, {
       sheetId: original.activeSheetId,
       topicId: original.sheets[0].rootTopic.id,
-      body: "Comment verified without reading trailing image blocks",
+      body: "Comment verified via compressed blob + topic index",
     }, headers);
-    expect(commentOnChunked.status).toBe(201);
+    expect(commentOnCompressed.status).toBe(201);
     const trickyDoc = getTemplate("blank-organic").create();
     trickyDoc.sheets[0].rootTopic.note = { format: "markdown", text: 'contains "assets": {} and [brackets]' };
     const extracted = extractSheetsArrayJson(JSON.stringify(trickyDoc));
     expect(extracted).toBeTruthy();
     expect(JSON.parse(extracted!)).toEqual(trickyDoc.sheets);
-    await env.DB.prepare("DELETE FROM mindmap_document_blocks WHERE mindmap_id = ? AND digest = ?").bind(mapId, first[0]).run();
+
+    // Missing content blob fails closed with 503 rather than returning corrupt data.
+    await env.DB.prepare("DELETE FROM content_blobs WHERE sha256 = ?").bind(firstPtr).run();
     expect((await request(path, "GET", session, undefined, headers)).status).toBe(503);
     expect((await request(`${path}/revisions/23`, "GET", session, undefined, headers)).status).toBe(503);
     expect((await request(path, "DELETE", session, undefined, headers)).status).toBe(200);
-    expect(await blockCount()).toBe(0);
+    expect(await refCount()).toBe(0);
   });
 
-  it("keeps the previous draft and all of its history when a block insert fails", async () => {
+  it("keeps the previous draft and all of its history when a blob insert fails", async () => {
     const owner = "atomic-map-owner";
     const session = await login(owner);
     const mapId = crypto.randomUUID();
@@ -1159,10 +1189,10 @@ describe("Version history API (D1 snapshots & pruning)", () => {
     expect((await request(path, "PUT", session, original, { ...headers, "If-Match": '"0"' })).status).toBe(200);
     const large = structuredClone(original);
     large.sheets[0].rootTopic.note = { format: "markdown", text: "🧵资料".repeat(125000) };
-    await env.DB.prepare(`CREATE TRIGGER fail_test_blocks BEFORE INSERT ON mindmap_document_blocks BEGIN SELECT RAISE(ABORT, 'fixture write failure'); END`).run();
+    await env.DB.prepare(`CREATE TRIGGER fail_test_blobs BEFORE INSERT ON content_blobs BEGIN SELECT RAISE(ABORT, 'fixture write failure'); END`).run();
     try {
       expect((await request(path, "PUT", session, large, { ...headers, "If-Match": '"1"' })).status).toBe(503);
-    } finally { await env.DB.prepare("DROP TRIGGER fail_test_blocks").run(); }
+    } finally { await env.DB.prepare("DROP TRIGGER fail_test_blobs").run(); }
     expect(await (await request(path, "GET", session, undefined, headers)).json()).toEqual({ revision: 1, document: original });
     expect((await request(`${path}/revisions/2`, "GET", session, undefined, headers)).status).toBe(404);
     expect((await request(path, "PUT", session, large, { ...headers, "If-Match": '"1"' })).status).toBe(200);

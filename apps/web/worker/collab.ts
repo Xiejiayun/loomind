@@ -1,6 +1,7 @@
 import { MAP_ID, OWNER_HEADER, ROOM_HEADER } from "../src/drafts/shared.js";
+import type { DbClient } from "./db-session.js";
 import { HttpError, json, readJson, requireOrigin } from "./http.js";
-import { database, mapAccessSql, type Access } from "./permissions.js";
+import { activeLiveRoomSql, database, mapAccessSql, type Access } from "./permissions.js";
 
 const MAX_UPDATE_B64_LEN = 1536 * 1024;
 const MAX_COLLAB_BODY = MAX_UPDATE_B64_LEN + 8 * 1024;
@@ -11,8 +12,7 @@ const PRESENCE_PRUNE_MS = 60_000;
 const PEER_ID_RE = /^[A-Za-z0-9._:-]{1,64}$/;
 const HEX_COLOR_RE = /^#[0-9A-Fa-f]{6,8}$/;
 const BASE64_RE = /^[A-Za-z0-9+/=]+$/;
-const CURRENT_ROOM = `(? IS NULL OR EXISTS (SELECT 1 FROM mindmap_live_parts part WHERE part.mindmap_id = m.id
-  AND part.part = 0 AND part.revision = m.revision AND part.token = m.checkpoint_token AND part.room = ?))`;
+const CURRENT_ROOM = `(? IS NULL OR (${activeLiveRoomSql}) = ?)`;
 
 export interface CollabUpdateRow {
   seq: number;
@@ -76,16 +76,16 @@ function parsePeerRow(row: {
   };
 }
 
-function activePeersQuery(db: D1Database, subject: string, mapId: string, nowMs: number) {
+function activePeersQuery(db: DbClient, mapId: string, nowMs: number) {
   const cutoff = nowMs - PRESENCE_TTL_MS;
   return db.prepare(`
     SELECT peer_id AS peerId, display_name AS displayName, color, selected_json AS selectedJson,
       viewport_json AS viewportJson, presenting, updated_at AS updatedAt
     FROM mindmap_presence
-    WHERE mindmap_id = ? AND updated_at >= ? AND EXISTS (SELECT 1 FROM mindmaps m WHERE m.id = mindmap_id AND ${mapAccessSql()})
+    WHERE mindmap_id = ? AND updated_at >= ?
     ORDER BY updated_at DESC
     LIMIT 24
-  `).bind(mapId, cutoff, subject, subject, subject, subject);
+  `).bind(mapId, cutoff);
 }
 
 type RawPeerRow = {
@@ -122,19 +122,17 @@ export async function handleCollab(
     const sinceRaw = url.searchParams.get("since") ?? "0";
     const since = /^\d{1,15}$/.test(sinceRaw) ? Number(sinceRaw) : 0;
 
+    // Single permission evaluation in headRes; updates & peers are discarded unless headRes authorizes access.
     const [headRes, updatesRes, peersRes] = await db.batch([
       db.prepare(`
-        SELECT m.revision, part.room
+        SELECT m.revision, (${activeLiveRoomSql}) AS room
         FROM mindmaps AS m
-        LEFT JOIN mindmap_live_parts AS part
-          ON part.mindmap_id = m.id AND part.token = m.checkpoint_token AND part.revision = m.revision AND part.part = 0
         WHERE m.id = ? AND ${mapAccessSql()}
       `).bind(id, subject, subject, subject, subject),
       db.prepare(`
         WITH candidates AS (
-          SELECT seq, octet_length(update_b64) AS size FROM mindmap_crdt_updates
-          WHERE mindmap_id = ? AND room IS ? AND seq > ? AND EXISTS (
-            SELECT 1 FROM mindmaps m WHERE m.id = mindmap_id AND ${mapAccessSql()} AND ${CURRENT_ROOM})
+          SELECT seq, COALESCE(byte_size, octet_length(update_b64)) AS size FROM mindmap_crdt_updates
+          WHERE mindmap_id = ? AND room IS ? AND seq > ?
           ORDER BY seq LIMIT 100
         ), page AS (
           SELECT seq, SUM(size) OVER (ORDER BY seq) AS bytes FROM candidates
@@ -142,8 +140,8 @@ export async function handleCollab(
         SELECT entry.seq, entry.peer_id AS peerId, entry.actor, entry.update_b64 AS updateB64
         FROM page JOIN mindmap_crdt_updates AS entry ON entry.seq = page.seq
         WHERE page.bytes <= ? ORDER BY entry.seq
-      `).bind(id, room, since, subject, subject, subject, subject, room, room, MAX_UPDATE_B64_LEN),
-      activePeersQuery(db, subject, id, nowMs),
+      `).bind(id, room, since, MAX_UPDATE_B64_LEN),
+      activePeersQuery(db, id, nowMs),
     ]);
 
     const head = headRes.results[0] as { revision: number; room: string | null } | undefined;
@@ -194,7 +192,7 @@ export async function handleCollab(
   }
 
   const headQuery = db.prepare(`
-    SELECT part.room,
+    SELECT (${activeLiveRoomSql}) AS room,
       CASE
         WHEN m.owner = ?1 THEN 'owner'
         WHEN w.owner = ?1 OR wm.role = 'editor' OR mm.role = 'editor' THEN 'editor'
@@ -205,17 +203,16 @@ export async function handleCollab(
     LEFT JOIN workspaces w ON w.id = m.workspace_id
     LEFT JOIN workspace_members wm ON wm.workspace_id = m.workspace_id AND wm.subject = ?1
     LEFT JOIN mindmap_members mm ON mm.mindmap_id = m.id AND mm.subject = ?1
-    LEFT JOIN mindmap_live_parts part
-      ON part.mindmap_id = m.id AND part.token = m.checkpoint_token AND part.revision = m.revision AND part.part = 0
-    WHERE m.id = ?2
+    WHERE m.id = ?2 AND m.deleted_at IS NULL
   `).bind(subject, id);
 
   const batch: D1PreparedStatement[] = [headQuery];
   if (updateB64) {
     batch.push(db.prepare(
-      `INSERT INTO mindmap_crdt_updates (mindmap_id, peer_id, actor, update_b64, room) SELECT m.id, ?, ?, ?, ? FROM mindmaps m
-        WHERE m.id = ? AND ${mapAccessSql(true)} AND ${CURRENT_ROOM}`,
-    ).bind(peerId, subject, updateB64, room, id, subject, subject, subject, subject, room, room));
+      `INSERT INTO mindmap_crdt_updates (mindmap_id, peer_id, actor, update_b64, room, byte_size)
+       SELECT m.id, ?, ?, ?, ?, ? FROM mindmaps m
+       WHERE m.id = ? AND ${mapAccessSql(true)} AND ${CURRENT_ROOM}`,
+    ).bind(peerId, subject, updateB64, room, updateB64.length, id, subject, subject, subject, subject, room, room));
   }
   batch.push(
     db.prepare(`
@@ -241,14 +238,14 @@ export async function handleCollab(
           AND seq <= (
             SELECT MAX(seq) FROM (
               SELECT seq, ROW_NUMBER() OVER (ORDER BY seq DESC) AS position,
-                SUM(octet_length(update_b64)) OVER (ORDER BY seq DESC) AS bytes
+                SUM(COALESCE(byte_size, octet_length(update_b64))) OVER (ORDER BY seq DESC) AS bytes
               FROM mindmap_crdt_updates WHERE mindmap_id = ?
             ) WHERE position > ? OR bytes > ?
           )
       `).bind(id, subject, subject, subject, subject, id, MAX_UPDATES_PER_MAP, MAX_RETAINED_B64_BYTES),
     );
   }
-  batch.push(activePeersQuery(db, subject, id, nowMs));
+  batch.push(activePeersQuery(db, id, nowMs));
 
   const results = await db.batch(batch);
   const head = results[0].results[0] as { access: Access | null; room: string | null } | undefined;

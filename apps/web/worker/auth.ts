@@ -5,9 +5,11 @@ import { handleAiChat } from "./ai-chat.js";
 import { handleAgentApi } from "./agent-api.js";
 import { handleApiTokens } from "./api-tokens.js";
 import { handleCollab } from "./collab.js";
+import { attachSessionBookmark, createRequestDbScope } from "./db-session.js";
 import { handleDraft, handleMilestone, handleRestore, handleRevisions, handleTrash } from "./drafts.js";
 import { HttpError, json, readJson, requireOrigin, signingKey } from "./http.js";
 import { handleBacklinks, handleKnowledgeSearch } from "./knowledge.js";
+import { runMaintenance } from "./maintenance.js";
 import { handleAccountEntitlements } from "./plans.js";
 import { managePublicLink, readPublicMap } from "./public-links.js";
 import { handleNodeReviews } from "./reviews.js";
@@ -95,7 +97,7 @@ async function verifyGoogle(env: Env, credential: string, nonce: string): Promis
 async function handle(request: Request, env: Env, metrics: RequestMetrics, ctx?: ExecutionContext) {
   const url = new URL(request.url);
   const path = url.pathname;
-  if (path.startsWith("/api/v1/")) return handleAgentApi(request, env, path);
+  if (path.startsWith("/api/v1/")) return handleAgentApi(request, env, path, ctx);
   if (path.startsWith("/api/public-maps/")) return readPublicMap(request, env, path.slice("/api/public-maps/".length), ctx);
   if (path === "/api/tokens" || path.startsWith("/api/tokens/")) {
     const session = await readCookie(request, env, sessionCookie);
@@ -195,12 +197,14 @@ export default {
   async fetch(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
     const metrics = new RequestMetrics(request, env.METRICS);
     const locale = resolveRequestLocale(request);
+    const dbScope = createRequestDbScope(request, env);
     try {
-      const response = await handle(request, env, metrics, ctx);
-      return metrics.respond(await localizeErrorResponse(response, locale));
+      const response = await handle(request, dbScope.env, metrics, ctx);
+      const localized = await localizeErrorResponse(response, locale);
+      return metrics.respond(attachSessionBookmark(localized, dbScope.getSession()));
     } catch (err) {
       if (err instanceof HttpError) {
-        return metrics.respond(json({ error: localizeWorkerError(err.message, locale) }, err.status));
+        return metrics.respond(attachSessionBookmark(json({ error: localizeWorkerError(err.message, locale) }, err.status), dbScope.getSession()));
       }
       console.error(JSON.stringify({
         event: "unhandled_api_error",
@@ -210,5 +214,10 @@ export default {
       }));
       return metrics.respond(json({ error: localizeWorkerError("服务暂不可用，请稍后重试。", locale) }, 503));
     }
+  },
+  async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+    ctx.waitUntil(runMaintenance(env).catch((err) => {
+      console.error(JSON.stringify({ event: "scheduled_maintenance_error", message: err instanceof Error ? err.message : "unknown" }));
+    }));
   },
 };

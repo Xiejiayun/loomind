@@ -4,6 +4,7 @@ import { database } from "./permissions.js";
 
 const TOKEN_PREFIX = "lm_pat_";
 const MAX_TOKENS_PER_USER = 20;
+const LAST_USED_THROTTLE_MS = 5 * 60 * 1000;
 const encoder = new TextEncoder();
 
 export interface ApiTokenSummary {
@@ -36,7 +37,11 @@ function generateRawToken(): string {
   return `${TOKEN_PREFIX}${b64url}`;
 }
 
-export async function authenticateApiToken(request: Request, env: Env): Promise<AuthenticatedToken | null> {
+export async function authenticateApiToken(
+  request: Request,
+  env: Env,
+  ctx?: Pick<ExecutionContext, "waitUntil">,
+): Promise<AuthenticatedToken | null> {
   const auth = request.headers.get("Authorization") ?? "";
   if (!auth.startsWith(`Bearer ${TOKEN_PREFIX}`)) return null;
   const raw = auth.slice(7).trim();
@@ -45,17 +50,24 @@ export async function authenticateApiToken(request: Request, env: Env): Promise<
   const hash = await sha256Hex(raw);
   const db = database(env);
   const row = await db.prepare(`
-    SELECT id, user_sub AS subject, user_email AS email, scope
+    SELECT id, user_sub AS subject, user_email AS email, scope, last_used_at AS lastUsedAt
     FROM api_tokens
     WHERE token_hash = ? AND revoked_at IS NULL
-  `).bind(hash).first<AuthenticatedToken>();
+  `).bind(hash).first<AuthenticatedToken & { lastUsedAt: string | null }>();
   if (!row) return null;
 
-  await db.prepare("UPDATE api_tokens SET last_used_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?")
-    .bind(row.id)
-    .run()
-    .catch(() => {});
-  return row;
+  // Throttle `last_used_at` updates to at most once every 5 minutes so read-only Agent/MCP requests
+  // do not serialize behind D1 Primary writes.
+  const lastUsedMs = row.lastUsedAt ? Date.parse(row.lastUsedAt) : Number.NaN;
+  if (!Number.isFinite(lastUsedMs) || Date.now() - lastUsedMs >= LAST_USED_THROTTLE_MS) {
+    const touch = db.prepare("UPDATE api_tokens SET last_used_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?")
+      .bind(row.id)
+      .run()
+      .catch(() => {});
+    if (ctx) ctx.waitUntil(touch);
+    else await touch;
+  }
+  return { id: row.id, subject: row.subject, email: row.email, scope: row.scope };
 }
 
 export async function handleApiTokens(

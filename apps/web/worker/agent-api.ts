@@ -21,10 +21,15 @@ import {
 import { MAP_ID, mapTitle } from "../src/drafts/shared.js";
 import { REVIEW_BODY_LIMIT } from "../src/drafts/reviews.js";
 import { authenticateApiToken } from "./api-tokens.js";
-import { packDocument, unpackDocument, writeBlocks } from "./document-storage.js";
+import { replaceCheckpoint } from "./checkpoints.js";
+import { pruneOrphanContentBlobs } from "./content-storage.js";
+import { packDocument, pruneBlocks, unpackDocument, writeDocumentStorage } from "./document-storage.js";
 import { HttpError, json, readJson } from "./http.js";
 import { queryKnowledgeForSubject, syncKnowledgeIndex } from "./knowledge.js";
-import { database, mapAccessSql, mindmapPermission, visibleMindmap } from "./permissions.js";
+import { accessibleMindmapsListSql, database, mapAccessSql, mindmapPermission, visibleMindmap } from "./permissions.js";
+import { syncPublicLinkKv } from "./public-links.js";
+
+const MAX_REVISIONS_PER_MAP = 20;
 
 const VALID_STRUCTURES = new Set<MindmapStructure>([
   "mindmap", "logic", "org", "brace", "indented", "timeline", "fishbone", "treeTable", "matrix",
@@ -218,12 +223,26 @@ function applyAgentOps(adapter: LocalImmerSyncAdapter, sheetId: string, rawOps: 
  * External Bearer-authenticated v1 Agent API powering `@loomind/ai/mcp`,
  * Claude Code, GitHub Copilot, and Cursor bidirectional mindmap workflows.
  */
-export async function handleAgentApi(request: Request, env: Env, path: string): Promise<Response> {
-  const token = await authenticateApiToken(request, env);
+export async function handleAgentApi(
+  request: Request,
+  env: Env,
+  path: string,
+  ctx?: Pick<ExecutionContext, "waitUntil">,
+): Promise<Response> {
+  const token = await authenticateApiToken(request, env, ctx);
   if (!token) throw new HttpError(401, "API 密钥无效或已撤销。");
 
   const db = database(env);
   const { subject, email, scope } = token;
+
+  // Enforce `account_entitlements.mcp_enabled` & plan status when a custom entitlement row exists.
+  const ent = await db.prepare(
+    "SELECT status, mcp_enabled AS mcpEnabled FROM account_entitlements WHERE user_sub = ?",
+  ).bind(subject).first<{ status: string; mcpEnabled: number }>();
+  if (ent && (ent.mcpEnabled === 0 || ent.status === "canceled" || ent.status === "past_due")) {
+    throw new HttpError(403, "当前账户方案未启用 MCP / Agent API 访问权限。");
+  }
+
   const requireWrite = () => {
     if (scope !== "maps:write") throw new HttpError(403, "当前 API 密钥仅具备只读权限。");
   };
@@ -241,24 +260,7 @@ export async function handleAgentApi(request: Request, env: Env, path: string): 
   // GET/POST /api/v1/maps
   if (path === "/api/v1/maps") {
     if (request.method === "GET") {
-      const { results } = await db.prepare(`
-        SELECT m.id, m.title, m.revision, m.updated_at AS updatedAt, m.workspace_id AS workspaceId,
-          CASE
-            WHEN m.owner = ? THEN 'owner'
-            WHEN w.owner = ? OR wm.role = 'editor' OR mm.role = 'editor' THEN 'editor'
-            ELSE 'viewer'
-          END AS access
-        FROM mindmaps m
-        LEFT JOIN workspaces w ON w.id = m.workspace_id
-        LEFT JOIN workspace_members wm ON wm.workspace_id = m.workspace_id AND wm.subject = ?
-        LEFT JOIN mindmap_members mm ON mm.mindmap_id = m.id AND mm.subject = ?
-        WHERE m.deleted_at IS NULL AND (m.owner = ? OR m.workspace_id IN (
-          SELECT id FROM workspaces WHERE owner = ?
-          UNION SELECT workspace_id FROM workspace_members WHERE subject = ?
-        ) OR m.id IN (SELECT mindmap_id FROM mindmap_members WHERE subject = ?))
-        ORDER BY m.updated_at DESC, m.id
-        LIMIT 200
-      `).bind(subject, subject, subject, subject, subject, subject, subject, subject).all();
+      const { results } = await db.prepare(accessibleMindmapsListSql).bind(subject, 200).all();
       return json(results);
     }
 
@@ -289,12 +291,12 @@ export async function handleAgentApi(request: Request, env: Env, path: string): 
       const title = rawTitle || mapTitle(doc);
       const id = crypto.randomUUID();
       const saveToken = crypto.randomUUID();
-      const packed = await packDocument(JSON.stringify(doc), title);
+      const packed = await packDocument(env, JSON.stringify(doc), title);
 
       await db.batch([
-        db.prepare("INSERT INTO mindmaps (id, owner, title, revision, document, save_token, checkpoint_token) VALUES (?, ?, ?, 1, ?, ?, ?)")
-          .bind(id, subject, packed.indexTitle, packed.stored, saveToken, saveToken),
-        ...writeBlocks(db, id, saveToken, packed.blocks),
+        db.prepare("INSERT INTO mindmaps (id, owner, title, revision, document, save_token, checkpoint_token, content_bytes) VALUES (?, ?, ?, 1, ?, ?, ?, ?)")
+          .bind(id, subject, packed.indexTitle, packed.stored, saveToken, saveToken, packed.bytes),
+        ...writeDocumentStorage(db, id, saveToken, 1, packed),
         db.prepare("INSERT INTO mindmap_revisions (mindmap_id, revision, title, document, saved_by) VALUES (?, 1, ?, ?, ?)")
           .bind(id, packed.indexTitle, packed.stored, subject),
       ]);
@@ -319,7 +321,7 @@ export async function handleAgentApi(request: Request, env: Env, path: string): 
   if (segments.length === 1 && request.method === "GET") {
     const row = await visibleMindmap(db, subject, mapId);
     if (!row) throw new HttpError(404, "导图不存在或无权访问。");
-    const doc = await unpackDocument(db, mapId, row.document);
+    const doc = await unpackDocument(env, db, mapId, row.document);
     const outline = packAgentOutline(doc);
     return json({ id: mapId, title: mapTitle(doc), revision: row.revision, document: doc, outline });
   }
@@ -339,7 +341,7 @@ export async function handleAgentApi(request: Request, env: Env, path: string): 
 
     const row = await visibleMindmap(db, subject, mapId);
     if (!row) throw new HttpError(404, "导图不存在。");
-    const currentDoc = await unpackDocument(db, mapId, row.document);
+    const currentDoc = await unpackDocument(env, db, mapId, row.document);
     const adapter = new LocalImmerSyncAdapter(currentDoc);
     const report = applyAgentOps(adapter, currentDoc.activeSheetId, rawOps);
     const nextDoc = adapter.getDocument();
@@ -348,26 +350,52 @@ export async function handleAgentApi(request: Request, env: Env, path: string): 
     }
 
     const nextTitle = mapTitle(nextDoc);
-    const packed = await packDocument(JSON.stringify(nextDoc), nextTitle);
+    const packed = await packDocument(env, JSON.stringify(nextDoc), nextTitle);
     const saveToken = crypto.randomUUID();
+    const nextRevision = row.revision + 1;
     const [updated] = await db.batch([
       db.prepare(`
         UPDATE mindmaps AS m
-        SET document = ?, title = ?, save_token = ?, checkpoint_token = ?, revision = revision + 1,
+        SET document = ?, title = ?, save_token = ?, checkpoint_token = ?, content_bytes = ?,
+          live_room = NULL, live_cursor = NULL, live_checkpoint_sha = NULL,
+          revision = revision + 1,
           updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
         WHERE m.id = ? AND m.revision = ? AND ${mapAccessSql(true)}
-      `).bind(packed.stored, packed.indexTitle, saveToken, saveToken, mapId, row.revision, subject, subject, subject, subject),
-      ...writeBlocks(db, mapId, saveToken, packed.blocks),
+      `).bind(packed.stored, packed.indexTitle, saveToken, saveToken, packed.bytes, mapId, row.revision, subject, subject, subject, subject),
+      ...writeDocumentStorage(db, mapId, saveToken, nextRevision, packed),
+      // Retire live checkpoints and stale room CRDT frames cleanly on Agent non-CRDT writes.
+      ...replaceCheckpoint(db, mapId, saveToken, undefined),
+      db.prepare(`
+        DELETE FROM mindmap_crdt_updates
+        WHERE mindmap_id = ? AND room IS NOT NULL
+          AND EXISTS (SELECT 1 FROM mindmaps WHERE id = ? AND save_token = ?)
+      `).bind(mapId, mapId, saveToken),
       db.prepare(`
         INSERT INTO mindmap_revisions (mindmap_id, revision, title, document, saved_by)
         SELECT id, revision, title, document, ? FROM mindmaps WHERE id = ? AND save_token = ?
       `).bind(subject, mapId, saveToken),
+      ...(nextRevision > MAX_REVISIONS_PER_MAP ? [
+        db.prepare(`
+          DELETE FROM mindmap_revisions
+          WHERE mindmap_id = ? AND is_milestone = 0
+            AND revision != COALESCE((SELECT public_pinned_revision FROM mindmaps WHERE id = ? AND public_view_grant IS NOT NULL AND deleted_at IS NULL), -1)
+            AND revision NOT IN (
+              SELECT revision FROM mindmap_revisions WHERE mindmap_id = ? AND is_milestone = 0 ORDER BY revision DESC LIMIT ?
+            )
+            AND EXISTS (SELECT 1 FROM mindmaps WHERE id = ? AND save_token = ?)
+        `).bind(mapId, mapId, mapId, MAX_REVISIONS_PER_MAP, mapId, saveToken),
+        ...pruneBlocks(db, mapId, saveToken),
+      ] : []),
     ]);
     if (!updated.meta.changes) throw new HttpError(409, "导图在写入期间被其他端修改，请重试。");
-    await syncKnowledgeIndex(db, mapId, nextDoc).catch(() => {});
+    await Promise.all([
+      syncKnowledgeIndex(db, mapId, nextDoc).catch(() => {}),
+      syncPublicLinkKv(env, db, mapId),
+      ...(nextRevision > MAX_REVISIONS_PER_MAP ? [pruneOrphanContentBlobs(env, db, { minAgeMs: 0, limit: 16 }).catch(() => {})] : []),
+    ]);
     return json({
       id: mapId,
-      revision: row.revision + 1,
+      revision: nextRevision,
       appliedCount: report.appliedCount,
       addedNodes: report.addedNodes,
       updatedNodes: report.updatedNodes,

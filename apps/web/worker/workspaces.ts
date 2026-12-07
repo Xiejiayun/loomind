@@ -1,10 +1,15 @@
 import { MAP_ID, OWNER_HEADER } from "../src/drafts/shared.js";
 import { PERSONAL, SHARED, type WorkspaceSummary } from "../src/workspace-groups.js";
+import type { DbClient } from "./db-session.js";
 import { HttpError, json, readJson, requireOrigin } from "./http.js";
 import { database, workspaceRole } from "./permissions.js";
+import { invalidatePublicLinkKv } from "./public-links.js";
 import { workspaceTemplates } from "./workspace-templates.js";
 
-async function visibleWorkspaces(db: D1Database, subject: string) {
+const IDEMPOTENCY_TTL_MS = 24 * 60 * 60 * 1000;
+const IDEMPOTENCY_KEY_RE = /^[A-Za-z0-9._:-]{1,128}$/;
+
+async function visibleWorkspaces(db: DbClient, subject: string) {
   const rows = await db.prepare(`
     SELECT w.id, w.name, w.created_at AS createdAt,
       CASE WHEN w.owner = ? THEN 'owner' ELSE wm.role END AS role,
@@ -52,11 +57,33 @@ export async function handleWorkspace(request: Request, env: Env, subject: strin
     if (!name || [...name].length > 80 || new TextEncoder().encode(name).length > 240 || /[\u0000-\u001f\u007f]/u.test(name)) {
       throw new HttpError(400, "工作空间名称须为 1 至 80 个字符。");
     }
+    const idempotencyKey = request.headers.get("Idempotency-Key")?.trim() ?? "";
+    const validKey = idempotencyKey && IDEMPOTENCY_KEY_RE.test(idempotencyKey) ? idempotencyKey : null;
+    if (validKey) {
+      const prior = await db.prepare(`
+        SELECT status_code AS statusCode, response_json AS responseJson
+        FROM idempotency_keys
+        WHERE owner = ? AND route = 'POST /api/workspaces' AND key = ? AND expires_at_ms > ?
+      `).bind(subject, validKey, Date.now()).first<{ statusCode: number; responseJson: string }>();
+      if (prior) return json(JSON.parse(prior.responseJson), prior.statusCode);
+    }
     const id = crypto.randomUUID();
     const createdAt = new Date().toISOString();
-    await db.prepare("INSERT INTO workspaces (id, owner, name, created_at) VALUES (?, ?, ?, ?)")
-      .bind(id, subject, name, createdAt).run();
-    return json({ id, name, role: "owner", createdAt, memberCount: 0 } satisfies WorkspaceSummary, 201);
+    const payload: WorkspaceSummary = { id, name, role: "owner", createdAt, memberCount: 0 };
+    if (validKey) {
+      await db.batch([
+        db.prepare("INSERT INTO workspaces (id, owner, name, created_at) VALUES (?, ?, ?, ?)")
+          .bind(id, subject, name, createdAt),
+        db.prepare(`
+          INSERT OR REPLACE INTO idempotency_keys (owner, route, key, status_code, response_json, expires_at_ms)
+          VALUES (?, 'POST /api/workspaces', ?, 201, ?, ?)
+        `).bind(subject, validKey, JSON.stringify(payload), Date.now() + IDEMPOTENCY_TTL_MS),
+      ]);
+    } else {
+      await db.prepare("INSERT INTO workspaces (id, owner, name, created_at) VALUES (?, ?, ?, ?)")
+        .bind(id, subject, name, createdAt).run();
+    }
+    return json(payload, 201);
   }
 
   const singleSpace = /^\/api\/workspaces\/([^/]+)$/.exec(path);
@@ -66,12 +93,19 @@ export async function handleWorkspace(request: Request, env: Env, subject: strin
     const workspaceId = singleSpace[1];
     if (!MAP_ID.test(workspaceId)) throw new HttpError(400, "工作空间 ID 无效。");
     const trashOwnedMaps = new URL(request.url).searchParams.get("trashOwnedMaps") === "true";
+    const trashedIdsRes = trashOwnedMaps
+      ? await db.prepare("SELECT id FROM mindmaps WHERE workspace_id = ? AND owner = ? AND deleted_at IS NULL").bind(workspaceId, subject).all<{ id: string }>()
+      : null;
     const batch: D1PreparedStatement[] = [
       ...(trashOwnedMaps ? [
         db.prepare(`UPDATE mindmaps SET deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), deleted_by = ?
           WHERE workspace_id = ? AND owner = ? AND deleted_at IS NULL
-            AND EXISTS (SELECT 1 FROM workspaces WHERE id = ? AND owner = ?)`).bind(subject, workspaceId, subject, workspaceId, subject),
+            AND EXISTS (SELECT 1 FROM workspaces WHERE id = ? AND owner = ?)
+          RETURNING id`).bind(subject, workspaceId, subject, workspaceId, subject),
       ] : []),
+      db.prepare(`DELETE FROM content_blob_refs WHERE ref_kind = 'template' AND resource_id IN (
+        SELECT id FROM workspace_templates WHERE workspace_id = ?
+      ) AND EXISTS (SELECT 1 FROM workspaces WHERE id = ? AND owner = ?)`).bind(workspaceId, workspaceId, subject),
       db.prepare(`DELETE FROM mindmap_presence WHERE mindmap_id IN (
         SELECT id FROM mindmaps WHERE workspace_id = ?
       ) AND EXISTS (SELECT 1 FROM workspaces WHERE id = ? AND owner = ?)`).bind(workspaceId, workspaceId, subject),
@@ -83,7 +117,10 @@ export async function handleWorkspace(request: Request, env: Env, subject: strin
     ];
     const results = await db.batch(batch);
     if (!results[results.length - 1].meta.changes) throw new HttpError(404, "工作空间不存在或无权删除。");
-    return json(trashOwnedMaps ? { deleted: true, trashedOwnedMaps: Number(results[0].meta.changes ?? 0) } : { deleted: true });
+    if (trashedIdsRes && trashedIdsRes.results.length > 0) {
+      await Promise.all(trashedIdsRes.results.map((r) => invalidatePublicLinkKv(env, r.id)));
+    }
+    return json(trashOwnedMaps ? { deleted: true, trashedOwnedMaps: results[0].results.length } : { deleted: true });
   }
 
   const leaveMatch = /^\/api\/workspaces\/([^/]+)\/leave$/.exec(path);
@@ -113,10 +150,10 @@ export async function handleWorkspace(request: Request, env: Env, subject: strin
   if (workspaceId === PERSONAL) {
     const [moved] = await db.batch([
       db.prepare(`UPDATE mindmaps SET workspace_id = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-        WHERE id = ? AND owner = ?`).bind(mindmapId, subject),
+        WHERE id = ? AND owner = ? AND deleted_at IS NULL`).bind(mindmapId, subject),
       db.prepare(`DELETE FROM mindmap_presence WHERE mindmap_id = ? AND actor != ?
         AND actor NOT IN (SELECT subject FROM mindmap_members WHERE mindmap_id = ?)
-        AND EXISTS (SELECT 1 FROM mindmaps WHERE id = ? AND owner = ?)`).bind(mindmapId, subject, mindmapId, mindmapId, subject),
+        AND EXISTS (SELECT 1 FROM mindmaps WHERE id = ? AND owner = ? AND deleted_at IS NULL)`).bind(mindmapId, subject, mindmapId, mindmapId, subject),
     ]);
     if (!moved.meta.changes) throw new HttpError(404, "导图不存在或无权移动。");
     return json({ id: mindmapId, workspaceId: null });
@@ -126,7 +163,7 @@ export async function handleWorkspace(request: Request, env: Env, subject: strin
   if (role !== "owner" && role !== "editor") throw new HttpError(403, "没有向该工作空间添加导图的权限。");
   const result = await db.prepare(`
     UPDATE mindmaps SET workspace_id = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-    WHERE id = ? AND owner = ? AND EXISTS (
+    WHERE id = ? AND owner = ? AND deleted_at IS NULL AND EXISTS (
       SELECT 1 FROM workspaces w
       LEFT JOIN workspace_members wm ON wm.workspace_id = w.id AND wm.subject = ?
       WHERE w.id = ? AND (w.owner = ? OR wm.role = 'editor')
