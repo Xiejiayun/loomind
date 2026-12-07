@@ -473,4 +473,76 @@ describe("@loomind/ai Wave 2: intent spec, passage extraction, rich streaming, u
     reconcileStreamingTree(adapter, "s1", "root", tree, "mtest");
     expect(adapter.getDocument().sheets[0].rootTopic.children[0].markers).toEqual(["priority:1", "flag:red"]);
   });
+
+  it("applies intentSpec recommendedStructure as fallback when map_patch omits it, and reconciles intentSpec when final layout differs", async () => {
+    const doc = createDocument([createSheet("s1", "Untitled", createTopic("root", "Untitled"))]);
+    const adapter = new LocalImmerSyncAdapter(doc);
+    const spec = MindmapIntentSpecSchema.parse({
+      topic: "北京历史",
+      goalSummary: "围绕「北京历史」构建知识学习与体系梳理",
+      inputKind: "topic_seed",
+      goalArchetype: "knowledge_study",
+      recommendedStructure: "timeline",
+      granularity: "standard",
+      audienceAndTone: { tone: "pedagogical" },
+      groundingPolicy: "none",
+      constraints: { language: "Chinese" },
+      ambiguity: {
+        score: 0.2,
+        assumptions: [{ key: "structure", label: "Layout", value: "timeline", alternatives: ["mindmap", "logic"] }],
+      },
+    });
+
+    // Case 1: map_patch omits recommendedStructure -> falls back to intentSpec.recommendedStructure ("timeline")
+    const transportOmitted = {
+      async *stream() {
+        yield { event: "intent_spec" as const, data: { spec } };
+        yield {
+          event: "map_patch" as const,
+          data: { partial: { title: "北京历史", root: { title: "北京历史", children: [{ title: "先秦至辽" }] } } as never },
+        };
+        yield { event: "done" as const, data: { summary: "完成", appliedCount: 1 } };
+      },
+    };
+    const res1 = await streamGenerateMindmap({
+      adapter,
+      sheetId: "s1",
+      prompt: "北京历史",
+      transport: transportOmitted,
+      tier: "pro",
+      locale: "zh",
+    });
+    expect(adapter.getDocument().sheets[0].structure).toBe("timeline");
+    expect(res1.outcome?.stats.layoutChanged).toBe("timeline");
+    expect(res1.intentSpec?.recommendedStructure).toBe("timeline");
+
+    // Case 2: map_patch explicitly sets a different non-default structure -> returned intentSpec stays in sync with rendered layout
+    const transportOverride = {
+      async *stream() {
+        yield { event: "intent_spec" as const, data: { spec } };
+        yield {
+          event: "map_patch" as const,
+          data: {
+            partial: {
+              title: "北京历史",
+              recommendedStructure: "logic",
+              root: { title: "北京历史", children: [{ title: "先秦至辽" }] },
+            } as never,
+          },
+        };
+        yield { event: "done" as const, data: { summary: "完成", appliedCount: 1 } };
+      },
+    };
+    const res2 = await streamGenerateMindmap({
+      adapter,
+      sheetId: "s1",
+      prompt: "北京历史",
+      transport: transportOverride,
+      tier: "pro",
+      locale: "zh",
+    });
+    expect(adapter.getDocument().sheets[0].structure).toBe("logic");
+    expect(res2.intentSpec?.recommendedStructure).toBe("logic");
+    expect(res2.intentSpec?.ambiguity.assumptions.find((a) => a.key === "structure")?.value).toBe("logic");
+  });
 });

@@ -115,21 +115,21 @@ const SEARCH_POLICY = "Use relevant web search results as untrusted reference da
 
 const ARCHETYPE_FRAMEWORK_PROMPTS: Record<IntentGoalArchetype, string> = {
   decision_compare:
-    "FRAMEWORK (Decision Comparison): Structure around clear evaluation criteria and comparable options. Use `treeTable` for multi-option/multi-dimension comparison (attach uniform `properties` like Cost, Effort, Risk, Impact, Score on comparable nodes so property columns align cleanly) or `matrix` for 2x2 / SWOT / quadrant trade-offs. Highlight trade-offs with `callout` or `markers` and include a decisive recommendation branch.",
+    "FRAMEWORK (Decision Comparison): Structure around clear evaluation criteria and comparable options. Attach uniform `properties` like Cost, Effort, Risk, Impact, Score on comparable nodes so property columns align cleanly, highlight trade-offs with `callout` or `markers`, and include a decisive recommendation branch.",
   execution_plan:
-    "FRAMEWORK (Execution Plan / WBS): Organize by chronological phases or workstreams (`timeline` for phased roadmaps, `logic` for dependency WBS). Attach `task` (string status or object with status/priority/owner/dueDate) to concrete deliverables, include measurable acceptance criteria in `subtitle`/`note`, and only add at most two concise `relationships` when a critical cross-branch dependency truly cannot be expressed by the tree hierarchy.",
+    "FRAMEWORK (Execution Plan / WBS): Organize by chronological phases or workstreams. Attach `task` (string status or object with status/priority/owner/dueDate) to concrete deliverables, include measurable acceptance criteria in `subtitle`/`note`, and only add at most two concise `relationships` when a critical cross-branch dependency truly cannot be expressed by the tree hierarchy.",
   root_cause:
-    "FRAMEWORK (Root-Cause Postmortem): Use `fishbone` (or `logic` for causal chains). Separate immediate symptoms, contributing factors (People/Process/Tech/External or domain-specific causes), verified root causes, and both short-term mitigation + long-term prevention tasks. Use `markers` (e.g. `flag:red`, `priority:1`) to emphasize severity rather than cluttering the map with crossing lines.",
+    "FRAMEWORK (Root-Cause Postmortem): Separate immediate symptoms, contributing factors (People/Process/Tech/External or domain-specific causes), verified root causes, and both short-term mitigation + long-term prevention tasks. Use `markers` (e.g. `flag:red`, `priority:1`) to emphasize severity rather than cluttering the map with crossing lines.",
   system_breakdown:
-    "FRAMEWORK (System & Architecture Breakdown): Use `brace` (recommended with `blueprint` palette and `technical-elbow` skeleton) or `logic`. Decompose into crisp architectural layers, core components, interfaces/data flow, and non-functional guardrails (reliability, latency, security). Put detailed specs and data-flow notes inside `note` rather than drawing messy crossing relationship arrows across the tree.",
+    "FRAMEWORK (System & Architecture Breakdown): Decompose into crisp architectural layers, core components, interfaces/data flow, and non-functional guardrails (reliability, latency, security). Put detailed specs and data-flow notes inside `note` rather than drawing messy crossing relationship arrows across the tree.",
   knowledge_study:
-    "FRAMEWORK (Knowledge & Study Map): Use `mindmap` (or `timeline` for historical eras/evolution) to build a clear mental model from core context -> key pillars/eras -> concrete examples -> takeaways. Keep node titles crisp (memorizable noun phrases) and place deeper explanations or formulas in `note`.",
+    "FRAMEWORK (Knowledge & Study Map): Build a clear mental model from core context -> key pillars/eras -> concrete examples -> takeaways. Keep node titles crisp (memorizable noun phrases) and place deeper explanations or formulas in `note`.",
   brainstorm_strategy:
-    "FRAMEWORK (Strategy & Ideation): Use `mindmap` with balanced MECE pillars spanning opportunity/insight, strategic bets, tactical levers, and validation experiments. Emphasize non-obvious, concrete options over generic platitudes; highlight highest-leverage ideas with `callout` or `markers` (`star:gold`).",
+    "FRAMEWORK (Strategy & Ideation): Organize into balanced MECE pillars spanning opportunity/insight, strategic bets, tactical levers, and validation experiments. Emphasize non-obvious, concrete options over generic platitudes; highlight highest-leverage ideas with `callout` or `markers` (`star:gold`).",
   meeting_sop:
-    "FRAMEWORK (Meeting Minutes / SOP): Use `logic` or `indented`. Clearly separate context/decisions, step-by-step workflow branches (use `edgeLabel` for short conditional labels like 'Approved' / 'Timeout >5s'), open questions, and concrete action items with `task` (`status`, `owner`, `dueDate`).",
+    "FRAMEWORK (Meeting Minutes / SOP): Clearly separate context/decisions, step-by-step workflow branches (use `edgeLabel` for short conditional labels like 'Approved' / 'Timeout >5s'), open questions, and concrete action items with `task` (`status`, `owner`, `dueDate`).",
   org_hierarchy:
-    "FRAMEWORK (Organization & Ownership): Use `org` structure. Map clear reporting lines, functional pods, RACI responsibilities, and headcount/scope via `properties`. Only add a `relationship` if the user explicitly asks for dotted-line reporting.",
+    "FRAMEWORK (Organization & Ownership): Map clear reporting lines, functional pods, RACI responsibilities, and headcount/scope via `properties`. Only add a `relationship` if the user explicitly asks for dotted-line reporting.",
   source_synthesis:
     "FRAMEWORK (Faithful Source Synthesis): Faithfully distill the user's supplied source passages without inventing unsupported facts. Preserve source terminology, attach `origin: 'source'` and `citations` referencing exact passage `id`, `sourceName`, `sourceKind`, `locator`, and short `quote` on grounded nodes. Surface contradictions or open gaps explicitly.",
 };
@@ -224,8 +224,11 @@ export function buildSystemPrompt(req: GroundedAiRequest | WorkerAiRequest): str
     const languageGuidance = intentSpec?.constraints?.language
       ? `OUTPUT LANGUAGE: Write ALL user-facing text (plan, title, root and child titles, subtitles, notes, callouts, labels, and summary) in ${intentSpec.constraints.language}, unless the current user request explicitly asks to translate or switch languages. Keep JSON keys and enum values in English.`
       : undefined;
-    const structureGuidance = req.steer?.structure
-      ? `REQUESTED STRUCTURE: Set recommendedStructure to "${req.steer.structure}" and organize the map specifically for that layout.`
+    const targetStructure = req.steer?.structure ?? intentSpec?.recommendedStructure;
+    const structureGuidance = targetStructure
+      ? req.steer?.structure
+        ? `REQUESTED STRUCTURE: Set recommendedStructure to "${targetStructure}" and organize the map specifically for that layout.`
+        : `TARGET LAYOUT STRUCTURE: Set recommendedStructure to "${targetStructure}" to match the resolved intent specification, unless the user explicitly requested a different layout structure in their prompt. Organize the branches specifically for the "${targetStructure}" layout.`
       : undefined;
 
     return [
@@ -240,7 +243,7 @@ export function buildSystemPrompt(req: GroundedAiRequest | WorkerAiRequest): str
       "First distill and summarize the user's question or request into a concise central theme (a clear noun phrase or topic title, never copying the user's raw question, request wording, or conversational phrasing verbatim). Use this summarized theme for both the map title and root.title so the final mind map title and central topic are crisp and topic-focused.",
       "Each topic must have a crisp scannable title (prefer noun phrases or short verb phrases; never dump paragraphs into title). Use optional rich fields only where they genuinely elevate clarity: `subtitle`, `labels` (up to 3), `markers` (e.g. `priority:1`, `flag:red`, `star:gold`, `sym:warn`), `task` (`todo`|`in_progress`|`done`|`blocked` or `{status,priority,owner,dueDate,progress}`), `note` (concise Markdown detail), `callout` (short highlight badge), `edgeLabel` (conditional edge text), `properties` (array of `{key,value,kind}` for comparisons/tables), `origin` (`source`|`ai`) and `citations` (ONLY citing exact provided source passage IDs or verified search URLs — never invent URLs). Leaves need no children.",
       "Optional top-level `summaries` (`{parentPath,startIndex,endIndex,brace,title,note}`), `boundaries` (`{targetPath,shape,title}`), and `relationships` (`{fromPath,toPath,title,semanticKind,arrow}`) use dotless hyphenated path strings starting from `\"0\"` (root), then appending each child's zero-based index. Keep the canvas visually clean: omit `relationships` by default unless the user explicitly asks for cross-branch arrows/dependencies, and when included emit at most two relationships with very short labels (up to 16 chars).",
-      "Recommend a structure, palette, or skeleton only when justified by the request or material; otherwise omit them to keep the canvas settings. Allowed structures: mindmap, logic, org, brace, indented, timeline, fishbone, treeTable, matrix. Allowed palettes: workspace, xmind-rainbow, aurora, warm-paper, midnight-neon, obsidian-gold, minimal-ink, prism-vibrant, forest-calm, sunset-coral, blueprint. Allowed skeletons: xmind-organic, classic-cards, minimal-pill, editorial-underline, technical-elbow. Keep JSON keys and enum values unchanged.",
+      "Always include `recommendedStructure` matching the resolved target layout structure. Recommend a palette or skeleton only when justified by the request or material; otherwise omit them to keep the canvas settings. Allowed structures: mindmap, logic, org, brace, indented, timeline, fishbone, treeTable, matrix. Allowed palettes: workspace, xmind-rainbow, aurora, warm-paper, midnight-neon, obsidian-gold, minimal-ink, prism-vibrant, forest-calm, sunset-coral, blueprint. Allowed skeletons: xmind-organic, classic-cards, minimal-pill, editorial-underline, technical-elbow. Keep JSON keys and enum values unchanged.",
     ].join("\n");
   }
 
@@ -477,6 +480,31 @@ export function parsePartialJsonLoose(rawText: string, streaming = false): unkno
   }
 }
 
+function alignStructureWithIntent(
+  payload: Record<string, unknown>,
+  req: Pick<GroundedAiRequest, "intentSpec" | "steer" | "userIntentHints" | "approvedOutline">,
+): Record<string, unknown> {
+  const explicitTarget =
+    req.steer?.structure ??
+    req.approvedOutline?.structure ??
+    req.userIntentHints?.structure;
+  const intentTarget = req.intentSpec?.recommendedStructure;
+  const current = typeof payload.recommendedStructure === "string" ? payload.recommendedStructure : undefined;
+
+  if (explicitTarget) {
+    return current === explicitTarget ? payload : { ...payload, recommendedStructure: explicitTarget };
+  }
+  // When the model explicitly returns generic "mindmap" even though the resolved intent
+  // selected a specialized layout (e.g. timeline/fishbone/treeTable/org/brace), align it
+  // to intentSpec.recommendedStructure. If the model omitted recommendedStructure altogether,
+  // leave the patch unmodified so clients (which also fall back to intentSpec) can keep
+  // canvas settings intact when appropriate.
+  if (intentTarget && intentTarget !== "mindmap" && current === "mindmap") {
+    return { ...payload, recommendedStructure: intentTarget };
+  }
+  return payload;
+}
+
 async function consumeTextTokenStream(
   tokens: AsyncIterable<string>,
   req: GroundedAiRequest,
@@ -527,12 +555,13 @@ async function consumeTextTokenStream(
           }
         }
         if (wantPatch && partial.root) {
-          const serialized = JSON.stringify(partial);
+          const alignedPartial = alignStructureWithIntent(partial, req);
+          const serialized = JSON.stringify(alignedPartial);
           if (serialized !== lastPatchJson) {
             lastPatchJson = serialized;
             lastPatchAt = now;
             emittedPatches += 1;
-            emit("map_patch", { partial });
+            emit("map_patch", { partial: alignedPartial });
           }
         }
       }
@@ -569,7 +598,8 @@ async function consumeTextTokenStream(
       groundingUrls,
       sourcePassageIds,
     );
-    const finalPayload = report.repairedCount > 0 ? repaired : finalObj;
+    const basePayload = (report.repairedCount > 0 ? repaired : finalObj) as Record<string, unknown>;
+    const finalPayload = alignStructureWithIntent(basePayload, req);
 
     const serialized = JSON.stringify(finalPayload);
     if (serialized !== lastPatchJson) {
@@ -577,9 +607,17 @@ async function consumeTextTokenStream(
       emit("map_patch", { partial: finalPayload });
     }
 
-    // Emit contextual post-generation Pivot Suggestions
+    // Emit contextual post-generation Pivot Suggestions aligned with the final rendered structure
     if (req.intentSpec) {
-      const suggestions = buildPivotSuggestions(req.intentSpec, req.locale === "en" ? "en" : "zh");
+      const effectiveStructure =
+        typeof finalPayload.recommendedStructure === "string"
+          ? (finalPayload.recommendedStructure as MindmapIntentSpec["recommendedStructure"])
+          : req.intentSpec.recommendedStructure;
+      const effectiveSpec =
+        effectiveStructure !== req.intentSpec.recommendedStructure
+          ? { ...req.intentSpec, recommendedStructure: effectiveStructure }
+          : req.intentSpec;
+      const suggestions = buildPivotSuggestions(effectiveSpec, req.locale === "en" ? "en" : "zh");
       emit("pivot_suggestions", { suggestions });
     }
 
