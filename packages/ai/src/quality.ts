@@ -1,0 +1,446 @@
+import { summarizePromptTopic } from "@loomind/core/ai-content-policy";
+import { AI_LIMITS } from "./protocol.js";
+import type { MindmapIntentSpec } from "./intent.js";
+import type { AiMindmapStream, AiTopicNode, DeepPartial } from "./schema.js";
+
+export type QualityIssueSeverity = "info" | "warning" | "error";
+
+export interface QualityIssue {
+  code:
+    | "ROOT_QUESTION_COPIED"
+    | "OVERLONG_TITLE_SPLIT"
+    | "GENERIC_BOILERPLATE"
+    | "BRANCH_COUNT_MISMATCH"
+    | "MUST_INCLUDE_MISSING"
+    | "TASKS_MISSING"
+    | "LANGUAGE_MISMATCH"
+    | "FABRICATED_CITATION_STRIPPED";
+  severity: QualityIssueSeverity;
+  message: string;
+  repaired: boolean;
+  path?: string;
+}
+
+export interface AiQualityReport {
+  score: number;
+  passed: boolean;
+  totalNodes: number;
+  branchCount: number;
+  medianTitleLength: number;
+  repairedCount: number;
+  strippedCitationCount: number;
+  boilerplateCount: number;
+  constraintCoverage: {
+    checked: number;
+    satisfied: number;
+    missing: string[];
+  };
+  issues: QualityIssue[];
+}
+
+export interface QualityRepairResult {
+  repaired: DeepPartial<AiMindmapStream>;
+  report: AiQualityReport;
+}
+
+const QUESTION_BOILERPLATE_RE = /^(?:请问|请帮我|帮我|帮忙|能不能|可以|麻烦|我想了解|我想问|please\s+|can\s+you\s+|could\s+you\s+|help\s+me\s+|how\s+(?:to|do\s+i|should\s+i)\s+|what\s+(?:is|are)\s+)/i;
+
+const GENERIC_BOILERPLATE_PATTERNS: RegExp[] = [
+  /^分支主题\s*\d+$/u,
+  /^子主题\s*\d*$/u,
+  /^(?:核心要素|关键要素|最佳实践|潜在挑战|其他事项|相关内容|注意事项|总结归纳)$/u,
+  /^(?:key\s+elements?|core\s+scenarios?|best\s+practices?|other\s+aspects?|misc(?:ellaneous)?|general\s+overview|branch\s+\d+|subtopic\s*\d*)$/i,
+  /^待补充|^TBD$|^TODO$/i,
+];
+
+const CJK_RE = /[\u3400-\u9fff]/u;
+const LATIN_WORD_RE = /[A-Za-z]{3,}/g;
+
+function normalizeUrlForCheck(rawUrl: string): string | null {
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
+    parsed.hash = "";
+    return parsed.href.replace(/\/+$/, "").toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
+function splitOverlongTitle(rawTitle: string): { shortTitle: string; overflow: string } | null {
+  const title = rawTitle.trim();
+  const isCjk = CJK_RE.test(title);
+  const maxLen = isCjk ? 38 : 64;
+  if (title.length <= maxLen) return null;
+
+  // Prefer natural delimiters (: ： - — ( （ , ， ; ；)
+  const sepMatch = title.match(/^(.{4,36}?)\s*[:：—–-]\s+(.+)$/u)
+    ?? title.match(/^(.{4,34}?)[：:]\s*(.+)$/u)
+    ?? title.match(/^(.{4,36}?)[，,;；]\s*(.+)$/u);
+
+  if (sepMatch && sepMatch[1].trim().length >= 3 && sepMatch[2].trim().length >= 3) {
+    return {
+      shortTitle: sepMatch[1].trim().slice(0, maxLen),
+      overflow: sepMatch[2].trim(),
+    };
+  }
+
+  // Fallback split at a safe word boundary for Latin or character boundary for CJK
+  let cut = maxLen;
+  if (!isCjk) {
+    const space = title.lastIndexOf(" ", maxLen);
+    if (space >= 16) cut = space;
+  }
+  const head = title.slice(0, cut).trim().replace(/[，,、；;：:-]+$/u, "");
+  const tail = title.slice(cut).trim();
+  if (!head || !tail) return null;
+  return { shortTitle: head, overflow: tail };
+}
+
+function isGenericBoilerplate(title: string): boolean {
+  const trimmed = title.trim();
+  if (!trimmed) return false;
+  return GENERIC_BOILERPLATE_PATTERNS.some((re) => re.test(trimmed));
+}
+
+function checkLanguageMatch(titles: string[], expectedLanguage: string): boolean {
+  if (titles.length === 0) return true;
+  const sample = titles.join(" ");
+  const lowerLang = expectedLanguage.toLowerCase();
+  if (lowerLang.includes("chinese") || lowerLang.includes("zh") || lowerLang.includes("中文")) {
+    return CJK_RE.test(sample);
+  }
+  if (lowerLang.includes("english") || lowerLang.includes("en") || lowerLang.includes("英")) {
+    const latinWords = sample.match(LATIN_WORD_RE)?.length ?? 0;
+    const cjkChars = (sample.match(/[\u3400-\u9fff]/gu) ?? []).length;
+    return latinWords >= 3 && cjkChars < latinWords * 2;
+  }
+  return true;
+}
+
+/**
+ * Stage 3 deterministic quality guardrail & local auto-repair for `generate_map`
+ * outputs. Validates and repairs:
+ * 1. Verbatim long question copied into root/map title
+ * 2. Overlong node titles (>38 CJK / >64 Latin chars) -> split into crisp title + subtitle/note
+ * 3. Generic boilerplate titles detection
+ * 4. Hard constraint coverage (target branch count, mustInclude terms, task requirement, language)
+ * 5. Citation authenticity (strips any fabricated URL or unknown sourceId not grounded in search/passages)
+ */
+export function evaluateAndRepairGeneratedMap(
+  partial: DeepPartial<AiMindmapStream> | undefined,
+  intentSpec?: MindmapIntentSpec | null,
+  groundingUrls?: readonly string[],
+  sourcePassageIds?: readonly string[],
+): QualityRepairResult {
+  const clone: DeepPartial<AiMindmapStream> = partial ? structuredClone(partial) : {};
+  const issues: QualityIssue[] = [];
+
+  const allowedUrls = new Set<string>();
+  const allowedHosts = new Set<string>();
+  for (const rawUrl of groundingUrls ?? []) {
+    const norm = normalizeUrlForCheck(rawUrl);
+    if (norm) {
+      allowedUrls.add(norm);
+      try {
+        allowedHosts.add(new URL(norm).hostname.replace(/^www\./, ""));
+      } catch {
+        // ignore invalid URL
+      }
+    }
+  }
+  const allowedSourceIds = new Set<string>((sourcePassageIds ?? []).map((id) => id.trim()).filter(Boolean));
+  const hasGroundingPool = allowedUrls.size > 0 || allowedSourceIds.size > 0;
+
+  let repairedCount = 0;
+  let strippedCitationCount = 0;
+  let boilerplateCount = 0;
+  let totalNodes = 0;
+  let hasAnyTask = false;
+  const titleLengths: number[] = [];
+  const allTextFragments: string[] = [];
+  const allTitles: string[] = [];
+
+  // 1. Root title check: never leave raw long conversational question verbatim
+  if (clone.root?.title) {
+    const rootTitle = clone.root.title.trim();
+    const looksLikeRawQuestion =
+      (rootTitle.length > 26 && /[?？]$/.test(rootTitle)) ||
+      (rootTitle.length > 22 && QUESTION_BOILERPLATE_RE.test(rootTitle));
+
+    if (looksLikeRawQuestion) {
+      const condensed = intentSpec?.topic?.trim() && intentSpec.topic.trim().length <= 40 && !/[?？]$/.test(intentSpec.topic.trim())
+        ? intentSpec.topic.trim()
+        : summarizePromptTopic(rootTitle, rootTitle.slice(0, 32));
+      if (condensed && condensed !== rootTitle) {
+        clone.root.title = condensed;
+        if (!clone.title || clone.title.trim() === rootTitle) {
+          clone.title = condensed;
+        }
+        repairedCount += 1;
+        issues.push({
+          code: "ROOT_QUESTION_COPIED",
+          severity: "warning",
+          message: `Condensed verbose root question into topic "${condensed}".`,
+          repaired: true,
+          path: "0",
+        });
+      }
+    }
+  }
+
+  // 2. Walk every node for title length repair, boilerplate detection, citation verification, and text collection
+  const walk = (node: DeepPartial<AiTopicNode> | undefined, path: string, depth: number) => {
+    if (!node || typeof node !== "object") return;
+    totalNodes += 1;
+
+    if (typeof node.title === "string" && node.title.trim()) {
+      const cleanTitle = node.title.trim();
+      const split = depth > 0 ? splitOverlongTitle(cleanTitle) : null;
+      if (split) {
+        node.title = split.shortTitle;
+        if (!node.subtitle && split.overflow.length <= AI_LIMITS.MAX_SUBTITLE_CHARS) {
+          node.subtitle = split.overflow;
+        } else {
+          node.note = node.note
+            ? `${split.overflow}\n\n${node.note}`.slice(0, AI_LIMITS.MAX_NOTE_CHARS)
+            : split.overflow;
+        }
+        repairedCount += 1;
+        issues.push({
+          code: "OVERLONG_TITLE_SPLIT",
+          severity: "info",
+          message: `Split overlong title at ${path} into crisp title + detail.`,
+          repaired: true,
+          path,
+        });
+      }
+
+      const finalTitle = (node.title ?? cleanTitle).trim();
+      titleLengths.push(finalTitle.length);
+      allTitles.push(finalTitle);
+      allTextFragments.push(finalTitle);
+
+      if (depth > 0 && isGenericBoilerplate(finalTitle)) {
+        boilerplateCount += 1;
+        issues.push({
+          code: "GENERIC_BOILERPLATE",
+          severity: "warning",
+          message: `Generic placeholder title detected at ${path}: "${finalTitle}".`,
+          repaired: false,
+          path,
+        });
+      }
+    }
+
+    if (typeof node.subtitle === "string") allTextFragments.push(node.subtitle);
+    if (typeof node.note === "string") allTextFragments.push(node.note);
+    if (typeof node.callout === "string") allTextFragments.push(node.callout);
+    if (Array.isArray(node.properties)) {
+      for (const prop of node.properties) {
+        if (prop?.key) allTextFragments.push(prop.key);
+        if (prop?.value) allTextFragments.push(prop.value);
+      }
+    }
+    if (node.task) hasAnyTask = true;
+
+    // 5. Citation authenticity guardrail — NEVER allow fabricated URLs
+    if (Array.isArray(node.citations) && node.citations.length > 0) {
+      const kept: typeof node.citations = [];
+      for (const cit of node.citations) {
+        if (!cit || typeof cit !== "object") continue;
+        const url = typeof cit.url === "string" && cit.url.trim() ? cit.url.trim() : undefined;
+        const citId = typeof cit.id === "string" ? cit.id.trim() : "";
+
+        if (url) {
+          const normUrl = normalizeUrlForCheck(url);
+          const urlTrusted = normUrl !== null && (
+            allowedUrls.has(normUrl) ||
+            (allowedUrls.size > 0 && Array.from(allowedUrls).some((u) => normUrl.startsWith(u) || u.startsWith(normUrl)))
+          );
+          if (!urlTrusted) {
+            strippedCitationCount += 1;
+            repairedCount += 1;
+            issues.push({
+              code: "FABRICATED_CITATION_STRIPPED",
+              severity: "warning",
+              message: `Stripped unverified citation URL at ${path}: ${url.slice(0, 80)}`,
+              repaired: true,
+              path,
+            });
+            // Keep citation only if its sourceId is in user passages (with URL stripped)
+            if (citId && allowedSourceIds.has(citId)) {
+              const { url: _dropped, ...rest } = cit;
+              kept.push(rest);
+            }
+            continue;
+          }
+          kept.push(cit);
+        } else if (cit.sourceKind === "web" || cit.sourceKind === "search") {
+          // Web/search citation without verified URL: drop if no grounding pool supports it
+          if (hasGroundingPool && citId && allowedSourceIds.has(citId)) {
+            kept.push(cit);
+          } else if (allowedUrls.size === 0) {
+            strippedCitationCount += 1;
+            repairedCount += 1;
+            issues.push({
+              code: "FABRICATED_CITATION_STRIPPED",
+              severity: "warning",
+              message: `Stripped ungrounded web/search citation at ${path}.`,
+              repaired: true,
+              path,
+            });
+          } else {
+            kept.push(cit);
+          }
+        } else {
+          // Text/PDF citation: if sourcePassageIds were supplied, verify ID or drop fabricated IDs
+          if (allowedSourceIds.size > 0 && citId && !allowedSourceIds.has(citId)) {
+            strippedCitationCount += 1;
+            repairedCount += 1;
+            issues.push({
+              code: "FABRICATED_CITATION_STRIPPED",
+              severity: "warning",
+              message: `Stripped unknown source passage citation "${citId}" at ${path}.`,
+              repaired: true,
+              path,
+            });
+            continue;
+          }
+          kept.push(cit);
+        }
+      }
+
+      if (kept.length > 0) {
+        node.citations = kept;
+      } else {
+        delete node.citations;
+        if (node.origin === "source") {
+          node.origin = "ai";
+        }
+      }
+    }
+
+    if (Array.isArray(node.children)) {
+      for (let i = 0; i < node.children.length; i++) {
+        walk(node.children[i], `${path}-${i}`, depth + 1);
+      }
+    }
+  };
+
+  if (clone.root) {
+    walk(clone.root, "0", 0);
+  }
+
+  const branchCount = Array.isArray(clone.root?.children)
+    ? clone.root.children.filter((c) => Boolean(c && c.title)).length
+    : 0;
+
+  // 4. Hard constraints coverage audit
+  let checkedConstraints = 0;
+  let satisfiedConstraints = 0;
+  const missingConstraints: string[] = [];
+  const fullTextLower = allTextFragments.join("\n").toLowerCase();
+
+  if (intentSpec?.constraints) {
+    const c = intentSpec.constraints;
+    if (typeof c.targetBranchCount === "number") {
+      checkedConstraints += 1;
+      if (branchCount === c.targetBranchCount) {
+        satisfiedConstraints += 1;
+      } else {
+        missingConstraints.push(`branches=${c.targetBranchCount} (got ${branchCount})`);
+        issues.push({
+          code: "BRANCH_COUNT_MISMATCH",
+          severity: "warning",
+          message: `Expected ${c.targetBranchCount} main branches, got ${branchCount}.`,
+          repaired: false,
+        });
+      }
+    }
+    if (c.mustInclude && c.mustInclude.length > 0) {
+      for (const term of c.mustInclude) {
+        checkedConstraints += 1;
+        if (fullTextLower.includes(term.toLowerCase())) {
+          satisfiedConstraints += 1;
+        } else {
+          missingConstraints.push(`mustInclude:${term}`);
+          issues.push({
+            code: "MUST_INCLUDE_MISSING",
+            severity: "warning",
+            message: `Requested topic "${term}" was not explicitly covered.`,
+            repaired: false,
+          });
+        }
+      }
+    }
+    if (c.includeTasks) {
+      checkedConstraints += 1;
+      if (hasAnyTask) {
+        satisfiedConstraints += 1;
+      } else {
+        missingConstraints.push("includeTasks");
+        issues.push({
+          code: "TASKS_MISSING",
+          severity: "warning",
+          message: "Actionable tasks were requested but no task items were emitted.",
+          repaired: false,
+        });
+      }
+    }
+    if (c.language) {
+      checkedConstraints += 1;
+      if (checkLanguageMatch(allTitles, c.language)) {
+        satisfiedConstraints += 1;
+      } else {
+        missingConstraints.push(`language:${c.language}`);
+        issues.push({
+          code: "LANGUAGE_MISMATCH",
+          severity: "warning",
+          message: `Requested output language "${c.language}" may not match generated titles.`,
+          repaired: false,
+        });
+      }
+    }
+  }
+
+  // Compute median title length
+  titleLengths.sort((a, b) => a - b);
+  const medianTitleLength =
+    titleLengths.length === 0
+      ? 0
+      : titleLengths.length % 2 === 1
+        ? titleLengths[Math.floor(titleLengths.length / 2)]
+        : Math.round((titleLengths[titleLengths.length / 2 - 1] + titleLengths[titleLengths.length / 2]) / 2);
+
+  // Compute quality score (0..100)
+  let score = 100;
+  score -= boilerplateCount * 8;
+  score -= missingConstraints.length * 10;
+  score -= strippedCitationCount * 4;
+  if (totalNodes < 4) score -= 20;
+  if (medianTitleLength > 36) score -= 8;
+  score = Math.max(0, Math.min(100, score));
+
+  const passed = score >= 70 && missingConstraints.length <= 1;
+
+  return {
+    repaired: clone,
+    report: {
+      score,
+      passed,
+      totalNodes,
+      branchCount,
+      medianTitleLength,
+      repairedCount,
+      strippedCitationCount,
+      boilerplateCount,
+      constraintCoverage: {
+        checked: checkedConstraints,
+        satisfied: satisfiedConstraints,
+        missing: missingConstraints,
+      },
+      issues,
+    },
+  };
+}

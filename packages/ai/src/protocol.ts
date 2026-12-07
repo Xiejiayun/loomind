@@ -1,21 +1,47 @@
 import { z } from "zod";
 import {
   findTopicLocation,
+  MindmapTaskStatusSchema,
   richTextToPlainText,
+  sanitizeSafeHref,
   TopicCitationSchema,
   TopicOriginSchema,
+  TopicPropertySchema,
   type Locale,
   type MindmapDocument,
   type MindmapLayoutResult,
   type MindmapSheet,
   type MindmapStructure,
+  type MindmapTask,
   type MindmapTaskStatus,
   type MindmapTopic,
   type PaletteId,
+  type RelationshipArrow,
+  type RelationshipSemanticKind,
+  type SheetIntentProfile,
   type SkeletonId,
+  type TopicCitation,
   type TopicOrigin,
+  type TopicProperty,
 } from "@loomind/core";
-import type { AiMindmapStream, AiTopicNode, DeepPartial } from "./schema.js";
+import type {
+  AiMindmapStream,
+  AiStreamBoundary,
+  AiStreamRelationship,
+  AiStreamSummary,
+  AiTopicNode,
+  AiTopicTaskInput,
+  DeepPartial,
+} from "./schema.js";
+import type {
+  ClarifyingQuestion,
+  IntentGoalArchetype,
+  IntentGranularity,
+  MindmapIntentSpec,
+  OutlineDraft,
+  PivotSuggestion,
+  UserIntentHints,
+} from "./intent.js";
 
 export type AiTier = "free" | "pro";
 
@@ -57,6 +83,7 @@ export class AiClientError extends Error {
 export interface AiConfigResponse {
   tier: AiTier;
   available: boolean;
+  webSearchAvailable?: boolean;
   isMock: boolean;
   providerLabel: string;
   modelLabel: string;
@@ -72,12 +99,36 @@ export interface CompactTopicNode {
   subtreeSize?: number;
   subtitle?: string;
   labels?: string[];
+  markers?: string[];
+  callout?: string;
+  edgeLabel?: string;
+  properties?: TopicProperty[];
   task?: MindmapTaskStatus;
   note?: string;
   origin?: TopicOrigin;
   citationsCount?: number;
   truncatedChildren?: number;
   children?: CompactTopicNode[];
+}
+
+export interface CompactSummaryRef {
+  parentId: string;
+  title: string;
+  startIndex: number;
+  endIndex: number;
+}
+
+export interface CompactBoundaryRef {
+  targetTopicId?: string;
+  parentId?: string;
+  title?: string;
+}
+
+export interface CompactRelationshipRef {
+  fromId: string;
+  toId: string;
+  title?: string;
+  semanticKind?: RelationshipSemanticKind;
 }
 
 export interface AiContextSnapshot {
@@ -88,6 +139,10 @@ export interface AiContextSnapshot {
   paletteId: PaletteId;
   activeTopicId: string | null;
   selectedTopicIds: string[];
+  intent?: SheetIntentProfile;
+  summaries?: CompactSummaryRef[];
+  boundaries?: CompactBoundaryRef[];
+  relationships?: CompactRelationshipRef[];
   outline: CompactTopicNode;
   truncated: boolean;
 }
@@ -157,6 +212,13 @@ export interface AiSourcePassageInput {
   url?: string;
 }
 
+export interface AiSteerInput {
+  goalArchetype?: IntentGoalArchetype;
+  structure?: MindmapStructure;
+  granularity?: IntentGranularity;
+  action?: string;
+}
+
 export interface AiStreamRequest {
   tier: AiTier;
   intent: AiIntent;
@@ -166,6 +228,12 @@ export interface AiStreamRequest {
   context?: AiContextSnapshot;
   history?: AiChatHistoryTurn[];
   sourcePassages?: AiSourcePassageInput[];
+  userIntentHints?: UserIntentHints;
+  confirmedIntentSpec?: MindmapIntentSpec;
+  clarificationAnswers?: Record<string, string>;
+  approvedOutline?: OutlineDraft;
+  steer?: AiSteerInput;
+  skipClarify?: boolean;
 }
 
 const VALID_STRUCTURES = new Set<MindmapStructure>([
@@ -202,23 +270,47 @@ const VALID_PALETTES = new Set<PaletteId>([
   "blueprint",
 ]);
 
-const STREAM_STRUCTURES = new Set<AiMindmapStream["recommendedStructure"]>([
-  "mindmap",
-  "logic",
-  "org",
-  "brace",
-  "timeline",
-  "fishbone",
-  "treeTable",
+const VALID_TASK_STATUSES = new Set<MindmapTaskStatus>([
+  "todo",
+  "in_progress",
+  "done",
+  "blocked",
 ]);
 
-const STREAM_PALETTES = new Set<AiMindmapStream["recommendedPalette"]>([
-  "xmind-rainbow",
-  "aurora",
-  "warm-paper",
-  "midnight-neon",
-  "forest-calm",
+const VALID_PROPERTY_KINDS = new Set<NonNullable<TopicProperty["kind"]>>([
+  "text",
+  "number",
+  "score",
+  "tag",
+  "date",
 ]);
+
+const VALID_BRACES = new Set<NonNullable<AiStreamSummary["brace"]>>([
+  "curly",
+  "bracket",
+  "angled",
+  "round",
+]);
+
+const VALID_BOUNDARY_SHAPES = new Set<NonNullable<AiStreamBoundary["shape"]>>([
+  "rounded",
+  "cloud",
+  "bracket",
+  "waves",
+]);
+
+const VALID_REL_KINDS = new Set<RelationshipSemanticKind>([
+  "depends",
+  "blocks",
+  "supports",
+  "contradicts",
+  "relates",
+]);
+
+const VALID_REL_ARROWS = new Set<RelationshipArrow>(["end", "both", "none"]);
+
+const PATH_REF_RE = /^0(?:-\d{1,3}){0,6}$/;
+const MARKER_ID_RE = /^[a-z]+:[a-z0-9_-]{1,20}$/;
 
 const branchIdList = z.array(z.string().min(1).max(120)).max(240);
 
@@ -243,7 +335,12 @@ export const AiSafeCommandSchema = z.discriminatedUnion("kind", [
           title: z.string().min(1).max(120),
           subtitle: z.string().max(120).optional(),
           labels: z.array(z.string().min(1).max(18)).max(3).optional(),
-          task: z.enum(["todo", "done"]).optional(),
+          markers: z.array(z.string().min(1).max(32)).max(4).optional(),
+          note: z.string().max(8000).optional(),
+          callout: z.string().max(120).optional(),
+          edgeLabel: z.string().max(60).optional(),
+          properties: z.array(TopicPropertySchema).max(8).optional(),
+          task: MindmapTaskStatusSchema.optional(),
           origin: TopicOriginSchema.optional(),
           citations: z.array(TopicCitationSchema).max(6).optional(),
         }),
@@ -293,14 +390,34 @@ export interface AiStreamMeta {
   dailyLimit: number;
 }
 
+export interface AiClarifyEventData {
+  spec: MindmapIntentSpec;
+  questions: ClarifyingQuestion[];
+  quotaCharged?: boolean;
+}
+
+export interface AiOutlineDraftEventData {
+  spec: MindmapIntentSpec;
+  outline: OutlineDraft;
+  quotaCharged?: boolean;
+}
+
+export interface AiPivotSuggestionsEventData {
+  suggestions: PivotSuggestion[];
+}
+
 export type AiStreamEvent =
   | { event: "meta"; data: AiStreamMeta }
   | { event: "status"; data: { stage: "connecting" | "thinking" | "streaming" } }
+  | { event: "intent_spec"; data: { spec: MindmapIntentSpec } }
+  | { event: "clarify"; data: AiClarifyEventData }
+  | { event: "outline_draft"; data: AiOutlineDraftEventData }
   | { event: "plan"; data: AiExecutionPlan }
   | { event: "step"; data: AiExecutionStep }
   | { event: "map_patch"; data: { partial: DeepPartial<AiMindmapStream> } }
   | { event: "commands"; data: { ops: AiSafeCommand[] } }
   | { event: "message_delta"; data: { delta: string } }
+  | { event: "pivot_suggestions"; data: AiPivotSuggestionsEventData }
   | { event: "error"; data: { code: AiErrorCode; message: string; retryAfterSec?: number } }
   | {
       event: "done";
@@ -309,6 +426,7 @@ export type AiStreamEvent =
         appliedCount: number;
         stats?: AiExecutionStats;
         highlights?: AiExecutionHighlight[];
+        awaitingInput?: "clarify" | "outline_draft";
       };
     };
 
@@ -326,6 +444,10 @@ export const AI_LIMITS = {
   MAX_SUBTITLE_CHARS: 120,
   MAX_LABEL_CHARS: 18,
   MAX_LABELS: 3,
+  MAX_MARKERS: 4,
+  MAX_PROPERTIES: 8,
+  MAX_EDGE_LABEL_CHARS: 60,
+  MAX_CALLOUT_CHARS: 120,
   MAX_NOTE_CHARS: 8_000,
 } as const;
 
@@ -344,7 +466,8 @@ export function isValidPalette(v: unknown): v is PaletteId {
 /**
  * Serializes the active sheet into a compact text-only outline for AI prompts.
  * Strips binary assets (`doc.assets`) and visual styling, prioritizing the
- * active topic's ancestor path and subtree when truncating large maps.
+ * active topic's ancestor path and subtree when truncating large maps, while
+ * preserving sheet intent and structural metadata (summaries/boundaries/relationships).
  */
 export function serializeAiContext(
   doc: MindmapDocument,
@@ -377,6 +500,22 @@ export function serializeAiContext(
   let budget = maxChars;
   let truncated = false;
 
+  // Reserve a small portion of budget for sheet-level intent and decorations when present
+  let intent: SheetIntentProfile | undefined;
+  if (sheet.intent && budget > 800) {
+    intent = {
+      goal: sheet.intent.goal.slice(0, 300),
+      ...(sheet.intent.scenario ? { scenario: sheet.intent.scenario.slice(0, 80) } : {}),
+      ...(sheet.intent.audience ? { audience: sheet.intent.audience.slice(0, 120) } : {}),
+      ...(sheet.intent.tone ? { tone: sheet.intent.tone } : {}),
+      ...(sheet.intent.granularity ? { granularity: sheet.intent.granularity } : {}),
+      ...(sheet.intent.constraints?.length ? { constraints: sheet.intent.constraints.slice(0, 8).map((c) => c.slice(0, 120)) } : {}),
+      ...(sheet.intent.criteria?.length ? { criteria: sheet.intent.criteria.slice(0, 6).map((c) => c.slice(0, 120)) } : {}),
+      ...(sheet.intent.sourceSummary ? { sourceSummary: sheet.intent.sourceSummary.slice(0, 400) } : {}),
+    };
+    budget -= Math.min(800, JSON.stringify(intent).length);
+  }
+
   const pack = (topic: MindmapTopic, depth: number, inFocusBranch: boolean): CompactTopicNode => {
     const title = richTextToPlainText(topic.title).trim().slice(0, AI_LIMITS.MAX_TITLE_CHARS);
     const node: CompactTopicNode = { id: topic.id, title };
@@ -401,6 +540,32 @@ export function serializeAiContext(
     if (topic.labels?.length && budget > 120) {
       node.labels = topic.labels.slice(0, 3).map((l: string) => l.slice(0, 18));
       budget -= 32;
+    }
+    if (topic.markers?.length && budget > 180) {
+      node.markers = topic.markers.slice(0, AI_LIMITS.MAX_MARKERS);
+      budget -= 28;
+    }
+    if (topic.callout && budget > 200) {
+      const calloutText = richTextToPlainText(topic.callout.title).trim().slice(0, 80);
+      if (calloutText) {
+        node.callout = calloutText;
+        budget -= calloutText.length + 16;
+      }
+    }
+    if (topic.edgeLabel && budget > 160) {
+      const edge = topic.edgeLabel.trim().slice(0, AI_LIMITS.MAX_EDGE_LABEL_CHARS);
+      if (edge) {
+        node.edgeLabel = edge;
+        budget -= edge.length + 14;
+      }
+    }
+    if (topic.properties?.length && budget > 220) {
+      node.properties = topic.properties.slice(0, 6).map((p) => ({
+        key: p.key.slice(0, 32),
+        value: p.value.slice(0, 64),
+        ...(p.kind ? { kind: p.kind } : {}),
+      }));
+      budget -= Math.min(240, JSON.stringify(node.properties).length + 16);
     }
     if (topic.task?.status) {
       node.task = topic.task.status;
@@ -449,6 +614,37 @@ export function serializeAiContext(
 
   const outline = pack(sheet.rootTopic, 0, wholeMap);
   for (const expand of expandMainBranches) expand();
+
+  const summaries: CompactSummaryRef[] | undefined =
+    sheet.summaries.length > 0 && budget > 120
+      ? sheet.summaries.slice(0, 8).map((s) => ({
+          parentId: s.parentId,
+          title: richTextToPlainText(s.topic.title).trim().slice(0, 80),
+          startIndex: s.startIndex,
+          endIndex: s.endIndex,
+        }))
+      : undefined;
+
+  const boundaries: CompactBoundaryRef[] | undefined =
+    sheet.boundaries.length > 0 && budget > 120
+      ? sheet.boundaries.slice(0, 8).map((b) => ({
+          ...(b.target.kind === "subtree"
+            ? { targetTopicId: b.target.topicId }
+            : { parentId: b.target.parentId }),
+          ...(b.title ? { title: b.title.slice(0, 60) } : {}),
+        }))
+      : undefined;
+
+  const relationships: CompactRelationshipRef[] | undefined =
+    sheet.relationships.length > 0 && budget > 120
+      ? sheet.relationships.slice(0, 12).map((r) => ({
+          fromId: r.fromId,
+          toId: r.toId,
+          ...(r.title ? { title: r.title.slice(0, 60) } : {}),
+          ...(r.semanticKind ? { semanticKind: r.semanticKind } : {}),
+        }))
+      : undefined;
+
   return {
     sheetId: sheet.id,
     structure,
@@ -457,6 +653,10 @@ export function serializeAiContext(
     paletteId: sheet.theme?.paletteId ?? doc.theme.paletteId,
     activeTopicId,
     selectedTopicIds: selectedTopicIds.slice(0, 10),
+    ...(intent ? { intent } : {}),
+    ...(summaries?.length ? { summaries } : {}),
+    ...(boundaries?.length ? { boundaries } : {}),
+    ...(relationships?.length ? { relationships } : {}),
     outline,
     truncated,
   };
@@ -494,6 +694,88 @@ export function sanitizeAiPlan(raw: unknown): AiExecutionPlan | null {
   };
 }
 
+function sanitizeTaskInput(raw: unknown): AiTopicTaskInput | undefined {
+  if (typeof raw === "string") {
+    return VALID_TASK_STATUSES.has(raw as MindmapTaskStatus) ? (raw as MindmapTaskStatus) : undefined;
+  }
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.status !== "string" || !VALID_TASK_STATUSES.has(obj.status as MindmapTaskStatus)) {
+    return undefined;
+  }
+  const task: MindmapTask = { status: obj.status as MindmapTaskStatus };
+  if (obj.priority === 1 || obj.priority === 2 || obj.priority === 3 || obj.priority === 4) {
+    task.priority = obj.priority;
+  }
+  if (typeof obj.owner === "string" && obj.owner.trim()) {
+    task.owner = obj.owner.trim().slice(0, 80);
+  }
+  if (typeof obj.startDate === "string" && obj.startDate.trim()) {
+    task.startDate = obj.startDate.trim().slice(0, 32);
+  }
+  if (typeof obj.dueDate === "string" && obj.dueDate.trim()) {
+    task.dueDate = obj.dueDate.trim().slice(0, 32);
+  }
+  if (typeof obj.progress === "number" && Number.isFinite(obj.progress)) {
+    task.progress = Math.max(0, Math.min(100, Math.round(obj.progress)));
+  }
+  return task;
+}
+
+function sanitizeNodeCitations(raw: unknown): TopicCitation[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: TopicCitation[] = [];
+  for (const item of raw.slice(0, 12)) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const obj = item as Record<string, unknown>;
+    const id = typeof obj.id === "string" && obj.id.trim() ? obj.id.trim().slice(0, 80) : `cit-${out.length + 1}`;
+    const sourceName = typeof obj.sourceName === "string" ? obj.sourceName.trim().slice(0, 200) : "";
+    if (!sourceName) continue;
+    const sourceKind =
+      obj.sourceKind === "pdf" || obj.sourceKind === "web" || obj.sourceKind === "text" || obj.sourceKind === "search"
+        ? obj.sourceKind
+        : "text";
+    const locator = typeof obj.locator === "string" && obj.locator.trim() ? obj.locator.trim().slice(0, 120) : undefined;
+    const quote = typeof obj.quote === "string" && obj.quote.trim() ? obj.quote.trim().slice(0, 2000) : undefined;
+    const safeUrl = typeof obj.url === "string" && obj.url.trim() ? sanitizeSafeHref(obj.url.trim()) ?? undefined : undefined;
+    out.push({
+      id,
+      sourceName,
+      sourceKind,
+      ...(locator ? { locator } : {}),
+      ...(quote ? { quote } : {}),
+      ...(safeUrl ? { url: safeUrl } : {}),
+    });
+  }
+  return out.length > 0 ? out : undefined;
+}
+
+function sanitizePropertiesInput(raw: unknown): TopicProperty[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: TopicProperty[] = [];
+  const seenKeys = new Set<string>();
+  for (const item of raw) {
+    if (out.length >= AI_LIMITS.MAX_PROPERTIES) break;
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const obj = item as Record<string, unknown>;
+    const key = typeof obj.key === "string" ? obj.key.trim().slice(0, 40) : "";
+    if (!key || seenKeys.has(key)) continue;
+    const value =
+      typeof obj.value === "string"
+        ? obj.value.trim().slice(0, 120)
+        : typeof obj.value === "number" && Number.isFinite(obj.value)
+          ? String(obj.value)
+          : "";
+    const kind =
+      typeof obj.kind === "string" && VALID_PROPERTY_KINDS.has(obj.kind as NonNullable<TopicProperty["kind"]>)
+        ? (obj.kind as NonNullable<TopicProperty["kind"]>)
+        : undefined;
+    seenKeys.add(key);
+    out.push({ key, value, ...(kind ? { kind } : {}) });
+  }
+  return out.length > 0 ? out : undefined;
+}
+
 /**
  * Sanitizes a streaming partial mindmap payload against Loomind's node count,
  * depth, field length, and enum invariants before applying to the canvas.
@@ -507,11 +789,14 @@ export function sanitizeAiMindmapPartial(
   if (typeof raw.title === "string" && raw.title.trim()) {
     out.title = raw.title.trim().slice(0, AI_LIMITS.MAX_TITLE_CHARS);
   }
-  if (raw.recommendedStructure && STREAM_STRUCTURES.has(raw.recommendedStructure)) {
+  if (isValidStructure(raw.recommendedStructure)) {
     out.recommendedStructure = raw.recommendedStructure;
   }
-  if (raw.recommendedPalette && STREAM_PALETTES.has(raw.recommendedPalette)) {
+  if (isValidPalette(raw.recommendedPalette)) {
     out.recommendedPalette = raw.recommendedPalette;
+  }
+  if (isValidSkeleton(raw.recommendedSkeleton)) {
+    out.recommendedSkeleton = raw.recommendedSkeleton;
   }
 
   let totalNodes = 0;
@@ -530,8 +815,9 @@ export function sanitizeAiMindmapPartial(
       const sub = node.subtitle.trim().slice(0, AI_LIMITS.MAX_SUBTITLE_CHARS);
       if (sub) clean.subtitle = sub;
     }
-    if (node.task === "todo" || node.task === "done") {
-      clean.task = node.task;
+    const cleanTask = sanitizeTaskInput(node.task);
+    if (cleanTask) {
+      clean.task = cleanTask;
     }
     if (Array.isArray(node.labels)) {
       const labels = node.labels
@@ -539,6 +825,36 @@ export function sanitizeAiMindmapPartial(
         .map((l) => l.trim().slice(0, AI_LIMITS.MAX_LABEL_CHARS))
         .slice(0, AI_LIMITS.MAX_LABELS);
       if (labels.length > 0) clean.labels = labels;
+    }
+    if (Array.isArray(node.markers)) {
+      const markers = node.markers
+        .filter((m): m is string => typeof m === "string" && MARKER_ID_RE.test(m.trim()))
+        .map((m) => m.trim())
+        .slice(0, AI_LIMITS.MAX_MARKERS);
+      if (markers.length > 0) clean.markers = markers;
+    }
+    if (typeof node.note === "string") {
+      const note = node.note.trim().slice(0, AI_LIMITS.MAX_NOTE_CHARS);
+      if (note) clean.note = note;
+    }
+    if (typeof node.callout === "string") {
+      const callout = node.callout.trim().slice(0, AI_LIMITS.MAX_CALLOUT_CHARS);
+      if (callout) clean.callout = callout;
+    }
+    if (typeof node.edgeLabel === "string") {
+      const edgeLabel = node.edgeLabel.trim().slice(0, AI_LIMITS.MAX_EDGE_LABEL_CHARS);
+      if (edgeLabel) clean.edgeLabel = edgeLabel;
+    }
+    const cleanProps = sanitizePropertiesInput(node.properties);
+    if (cleanProps) {
+      clean.properties = cleanProps;
+    }
+    if (node.origin === "source" || node.origin === "ai" || node.origin === "human") {
+      clean.origin = node.origin;
+    }
+    const cleanCitations = sanitizeNodeCitations(node.citations);
+    if (cleanCitations) {
+      clean.citations = cleanCitations;
     }
     if (Array.isArray(node.children) && depth < AI_LIMITS.MAX_DEPTH) {
       const children: Array<DeepPartial<AiTopicNode> | undefined> = [];
@@ -557,6 +873,80 @@ export function sanitizeAiMindmapPartial(
   if (raw.root) {
     out.root = walk(raw.root, 0);
   }
+
+  if (Array.isArray(raw.summaries)) {
+    const summaries: AiStreamSummary[] = [];
+    for (const item of raw.summaries.slice(0, 12)) {
+      if (!item || typeof item !== "object") continue;
+      const parentPath = typeof item.parentPath === "string" ? item.parentPath.trim() : "";
+      const title = typeof item.title === "string" ? item.title.trim().slice(0, AI_LIMITS.MAX_TITLE_CHARS) : "";
+      if (!PATH_REF_RE.test(parentPath) || !title) continue;
+      const brace = typeof item.brace === "string" && VALID_BRACES.has(item.brace as NonNullable<AiStreamSummary["brace"]>)
+        ? (item.brace as NonNullable<AiStreamSummary["brace"]>)
+        : undefined;
+      const startIndex = typeof item.startIndex === "number" && Number.isInteger(item.startIndex) && item.startIndex >= 0
+        ? item.startIndex
+        : undefined;
+      const endIndex = typeof item.endIndex === "number" && Number.isInteger(item.endIndex) && item.endIndex >= 0
+        ? item.endIndex
+        : undefined;
+      const note = typeof item.note === "string" && item.note.trim() ? item.note.trim().slice(0, 2000) : undefined;
+      summaries.push({
+        parentPath,
+        title,
+        ...(startIndex !== undefined ? { startIndex } : {}),
+        ...(endIndex !== undefined ? { endIndex } : {}),
+        ...(brace ? { brace } : {}),
+        ...(note ? { note } : {}),
+      });
+    }
+    if (summaries.length > 0) out.summaries = summaries;
+  }
+
+  if (Array.isArray(raw.boundaries)) {
+    const boundaries: AiStreamBoundary[] = [];
+    for (const item of raw.boundaries.slice(0, 12)) {
+      if (!item || typeof item !== "object") continue;
+      const targetPath = typeof item.targetPath === "string" ? item.targetPath.trim() : "";
+      if (!PATH_REF_RE.test(targetPath)) continue;
+      const shape = typeof item.shape === "string" && VALID_BOUNDARY_SHAPES.has(item.shape as NonNullable<AiStreamBoundary["shape"]>)
+        ? (item.shape as NonNullable<AiStreamBoundary["shape"]>)
+        : undefined;
+      const title = typeof item.title === "string" && item.title.trim() ? item.title.trim().slice(0, 60) : undefined;
+      boundaries.push({
+        targetPath,
+        ...(shape ? { shape } : {}),
+        ...(title ? { title } : {}),
+      });
+    }
+    if (boundaries.length > 0) out.boundaries = boundaries;
+  }
+
+  if (Array.isArray(raw.relationships)) {
+    const relationships: AiStreamRelationship[] = [];
+    for (const item of raw.relationships.slice(0, 20)) {
+      if (!item || typeof item !== "object") continue;
+      const fromPath = typeof item.fromPath === "string" ? item.fromPath.trim() : "";
+      const toPath = typeof item.toPath === "string" ? item.toPath.trim() : "";
+      if (!PATH_REF_RE.test(fromPath) || !PATH_REF_RE.test(toPath) || fromPath === toPath) continue;
+      const title = typeof item.title === "string" && item.title.trim() ? item.title.trim().slice(0, 80) : undefined;
+      const semanticKind = typeof item.semanticKind === "string" && VALID_REL_KINDS.has(item.semanticKind as RelationshipSemanticKind)
+        ? (item.semanticKind as RelationshipSemanticKind)
+        : undefined;
+      const arrow = typeof item.arrow === "string" && VALID_REL_ARROWS.has(item.arrow as RelationshipArrow)
+        ? (item.arrow as RelationshipArrow)
+        : undefined;
+      relationships.push({
+        fromPath,
+        toPath,
+        ...(title ? { title } : {}),
+        ...(semanticKind ? { semanticKind } : {}),
+        ...(arrow ? { arrow } : {}),
+      });
+    }
+    if (relationships.length > 0) out.relationships = relationships;
+  }
+
   return out;
 }
 

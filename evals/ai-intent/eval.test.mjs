@@ -1,0 +1,162 @@
+import assert from "node:assert/strict";
+import { existsSync, readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import {
+  aggregateIntentResults,
+  buildRubricJudgePrompt,
+  classifyIntentOffline,
+  computeWeightedRubricScore,
+  RUBRIC_DIMENSIONS,
+  scoreGeneratedMindmap,
+  scoreIntentPrediction,
+  segmentSourcePassages,
+  validateDataset,
+} from "./scorer.mjs";
+import { formatMarkdownReport, runEval } from "./run.mjs";
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const dataset = JSON.parse(readFileSync(resolve(__dirname, "dataset.json"), "utf8"));
+
+test("golden dataset has >=80 unique bilingual samples evenly distributed across >=8 categories", () => {
+  const res = validateDataset(dataset);
+  assert.equal(res.valid, true, `Dataset errors:\n${res.errors.join("\n")}`);
+  assert.ok(res.stats.total >= 80, `Expected >=80 samples, got ${res.stats.total}`);
+
+  const categories = Object.keys(res.stats.byCategory);
+  assert.ok(categories.length >= 8, `Expected >=8 categories, got ${categories.length}`);
+  for (const [cat, count] of Object.entries(res.stats.byCategory)) {
+    assert.ok(count >= 10, `Category "${cat}" should have >=10 samples, got ${count}`);
+  }
+
+  // Bilingual balance check (both zh and en >= 40% of dataset)
+  const zhCount = res.stats.byLanguage.zh ?? 0;
+  const enCount = res.stats.byLanguage.en ?? 0;
+  assert.ok(zhCount >= 35, `Expected >=35 zh samples, got ${zhCount}`);
+  assert.ok(enCount >= 35, `Expected >=35 en samples, got ${enCount}`);
+});
+
+test("validateDataset rejects malformed samples and duplicate IDs", () => {
+  const bad = [
+    { id: "dup", category: "execution_plan", language: "en", prompt: "Plan", expected: { inputKind: "topic_seed", goalArchetype: "execution_plan", allowedStructures: ["timeline"], expectedTier: "A", groundingPolicy: "none" } },
+    { id: "dup", category: "unknown_cat", language: "fr", prompt: "", expected: { inputKind: "bad", goalArchetype: "bad", allowedStructures: [], expectedTier: "Z", groundingPolicy: "bad" } },
+  ];
+  const res = validateDataset(bad);
+  assert.equal(res.valid, false);
+  assert.ok(res.errors.some((e) => e.includes("duplicate id")));
+  assert.ok(res.errors.some((e) => e.includes("invalid category")));
+});
+
+test("segmentSourcePassages splits long documents into line-numbered locators capped at 24 passages", () => {
+  const longText = Array.from({ length: 30 }, (_, i) => `Section ${i + 1}\nKey detail paragraph ${i + 1}.`).join("\n\n");
+  const passages = segmentSourcePassages(longText);
+  assert.equal(passages.length, 24);
+  assert.equal(passages[0].locator, "L1-L2");
+  assert.equal(passages[0].firstLine, 1);
+  assert.equal(passages[0].lastLine, 2);
+  assert.ok(passages.every((p) => p.sourceKind === "text" && p.text.length > 0));
+});
+
+test("offline reference intent classifier achieves >=90% accuracy across archetype, structure, tier, and grounding on golden dataset", () => {
+  const results = dataset.map((sample) =>
+    scoreIntentPrediction(
+      sample,
+      classifyIntentOffline({
+        prompt: sample.prompt,
+        rawSourceText: sample.rawSourceText,
+        hasExistingMap: sample.category === "multi_turn_edit",
+      }),
+    ),
+  );
+  const summary = aggregateIntentResults(results);
+
+  assert.ok(summary.inputKindAccuracyPct >= 90, `inputKind=${summary.inputKindAccuracyPct}%`);
+  assert.ok(summary.archetypeAccuracyPct >= 90, `archetype=${summary.archetypeAccuracyPct}%`);
+  assert.ok(summary.structureAccuracyPct >= 95, `structure=${summary.structureAccuracyPct}%`);
+  assert.ok(summary.tierAccuracyPct >= 95, `tier=${summary.tierAccuracyPct}%`);
+  assert.ok(summary.groundingAccuracyPct >= 90, `grounding=${summary.groundingAccuracyPct}%`);
+  assert.equal(summary.passageSegmentationPct, 100);
+});
+
+test("scoreGeneratedMindmap enforces hard constraints, conciseness, filler blacklist, language, and zero-fabrication URLs", () => {
+  const sample = dataset.find((s) => s.id === "adv-zh-01");
+  assert.ok(sample);
+
+  const goodMap = {
+    recommendedStructure: "brace",
+    root: {
+      title: "Edge Computing Security",
+      children: [
+        { title: "Zero Trust Identity", citations: [{ sourceName: "NIST", url: "https://nist.gov/zt" }] },
+        { title: "mTLS Transport" },
+        { title: "Edge WAF Controls" },
+        { title: "Runtime Isolation" },
+      ],
+    },
+  };
+  const goodScore = scoreGeneratedMindmap(sample, goodMap, { allowedUrls: ["https://nist.gov/zt"] });
+  assert.equal(goodScore.passed, true, JSON.stringify(goodScore));
+
+  // Fails when branch count is wrong, forbidden URL is fabricated, filler title appears, or language violates outputLanguage=en
+  const badMap = {
+    recommendedStructure: "fishbone",
+    root: {
+      title: "边缘计算安全综合分析",
+      children: [
+        { title: "其他事项", href: "javascript:alert(1)" },
+        { title: "Fake Ref", citations: [{ sourceName: "Fabricated", url: "https://unverified.invalid/x" }] },
+      ],
+    },
+  };
+  const badScore = scoreGeneratedMindmap(sample, badMap, { allowedUrls: ["https://nist.gov/zt"] });
+  assert.equal(badScore.passed, false);
+  assert.equal(badScore.checks.branchCountOk, false);
+  assert.equal(badScore.checks.structureOk, false);
+  assert.equal(badScore.checks.mustIncludeOk, false);
+  assert.equal(badScore.checks.fillerOk, false);
+  assert.equal(badScore.checks.citationUrlsOk, false);
+  assert.equal(badScore.checks.languageOk, false);
+});
+
+test("5-dimension rubric weights sum to 1.0 and judge prompt / weighted score helpers work deterministically", () => {
+  const weightSum = RUBRIC_DIMENSIONS.reduce((acc, d) => acc + d.weight, 0);
+  assert.ok(Math.abs(weightSum - 1.0) < 1e-9, `Expected rubric weights sum 1.0, got ${weightSum}`);
+
+  const sample = dataset[0];
+  const prompt = buildRubricJudgePrompt(sample, { root: { title: "Growth", children: [] } }, { tier: "B" });
+  assert.ok(prompt.system.includes("intent_alignment"));
+  assert.ok(prompt.user.includes(sample.id));
+
+  const weighted = computeWeightedRubricScore({
+    intent_alignment: 5,
+    mece_clarity: 4,
+    density_actionability: 4,
+    visual_semantic_fit: 5,
+    faithfulness_citations: 5,
+  });
+  assert.equal(weighted, 4.6);
+});
+
+test("runEval executes offline baseline end-to-end and formats both Markdown and JSON reports", async () => {
+  const { report, formatted } = await runEval(["--adapter=baseline", "--format=markdown"]);
+  assert.equal(report.mode, "offline-deterministic");
+  assert.equal(report.adapter, "offline-reference-baseline");
+  assert.ok(report.summary.total >= 80);
+  assert.ok(formatted.includes("# Loomind AI Intent Eval Report"));
+  assert.ok(formatted.includes("## Breakdown by Category"));
+
+  const md = formatMarkdownReport(report);
+  assert.equal(md, formatted);
+});
+
+test("runEval resolves built @loomind/ai dist directly via workspace core dist hook when built", async () => {
+  const aiDist = resolve(__dirname, "../../packages/ai/dist/index.js");
+  const coreDist = resolve(__dirname, "../../packages/core/dist/index.js");
+  if (!existsSync(aiDist) || !existsSync(coreDist)) return;
+
+  const { report } = await runEval(["--adapter=ai-dist", "--format=json"]);
+  assert.equal(report.adapter, "@loomind/ai:inferQuickIntentHints");
+  assert.equal(report.summary.total, dataset.length);
+  assert.equal(report.summary.passageSegmentationPct, 100);
+});

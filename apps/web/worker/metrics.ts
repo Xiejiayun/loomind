@@ -47,6 +47,19 @@ function safeNumber(value: number): number | undefined {
 export type AiMetricOutcome = "completed" | "cancelled" | "timeout" | "invalid_output" | "upstream_error";
 export type AiMetricProvider = "pro" | "mock";
 
+export interface AiMetricIntentDims {
+  intentArchetype?: string;
+  routeTier?: "A" | "B" | "C";
+  groundingUsed?: "none" | "web_search" | "degraded" | "user_sources";
+}
+
+const VALID_ARCHETYPES = new Set([
+  "decision_compare", "execution_plan", "root_cause", "system_breakdown",
+  "knowledge_study", "brainstorm_strategy", "meeting_sop", "org_hierarchy", "source_synthesis",
+]);
+const VALID_ROUTE_TIERS = new Set(["A", "B", "C"]);
+const VALID_GROUNDING = new Set(["none", "web_search", "degraded", "user_sources"]);
+
 export class RequestMetrics {
   readonly requestId = crypto.randomUUID();
   readonly routeTemplate: string;
@@ -67,15 +80,34 @@ export class RequestMetrics {
   document(bytes: number) { this.documentBytes = safeNumber(bytes); }
   version(revision: number) { this.revision = safeNumber(revision); }
 
-  private write(event: "api_request" | "ai_generation", outcome: string, duration: number,
-    status = -1, firstTextMs = -1, outputBytes = -1, tier = "", provider = "", sampleInterval = APP_SAMPLE_INTERVAL) {
+  private write(
+    event: "api_request" | "ai_generation",
+    outcome: string,
+    duration: number,
+    status = -1,
+    firstTextMs = -1,
+    outputBytes = -1,
+    tier = "",
+    provider = "",
+    sampleInterval = APP_SAMPLE_INTERVAL,
+    intentDims?: AiMetricIntentDims,
+  ) {
     const include = sampleInterval === 1 || this.sampled;
     if (!include || !this.dataset) return;
     try {
       // The sampling index groups events, never individual requests or users.
+      const blobs = ["1", event, this.route, this.method, outcome, this.requestId, tier, provider];
+      if (event === "ai_generation" && intentDims) {
+        const archetype = intentDims.intentArchetype && VALID_ARCHETYPES.has(intentDims.intentArchetype) ? intentDims.intentArchetype : "";
+        const routeTier = intentDims.routeTier && VALID_ROUTE_TIERS.has(intentDims.routeTier) ? intentDims.routeTier : "";
+        const grounding = intentDims.groundingUsed && VALID_GROUNDING.has(intentDims.groundingUsed) ? intentDims.groundingUsed : "";
+        if (archetype || routeTier || grounding) {
+          blobs.push(archetype, routeTier, grounding);
+        }
+      }
       this.dataset.writeDataPoint({
         indexes: [`${event}:${this.route}:${outcome}`],
-        blobs: ["1", event, this.route, this.method, outcome, this.requestId, tier, provider],
+        blobs,
         doubles: [duration, status, this.documentBytes ?? -1, this.revision ?? -1, firstTextMs, outputBytes, sampleInterval],
       });
     } catch {
@@ -101,15 +133,19 @@ export class RequestMetrics {
   startAi(tier: "pro", provider: AiMetricProvider) {
     const started = performance.now();
     let firstTextMs: number | undefined, finished = false;
+    let dims: AiMetricIntentDims | undefined;
     return {
       text: (text: string) => {
         if (firstTextMs === undefined && text.trim()) firstTextMs = Math.round(performance.now() - started);
+      },
+      intent: (next: AiMetricIntentDims) => {
+        dims = { ...dims, ...next };
       },
       finish: (outcome: AiMetricOutcome, outputBytes: number) => {
         if (finished) return;
         finished = true;
         this.write("ai_generation", outcome, Math.round(performance.now() - started), -1,
-          firstTextMs ?? -1, safeNumber(outputBytes) ?? -1, tier, provider);
+          firstTextMs ?? -1, safeNumber(outputBytes) ?? -1, tier, provider, APP_SAMPLE_INTERVAL, dims);
       },
     };
   }

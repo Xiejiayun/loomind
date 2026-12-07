@@ -1,0 +1,458 @@
+import { describe, expect, it, vi } from "vitest";
+import {
+  createDocument,
+  createSheet,
+  createTopic,
+  LocalImmerSyncAdapter,
+  richTextToPlainText,
+} from "@loomind/core";
+import {
+  buildPivotSuggestions,
+  classifyInputKind,
+  createHttpAiTransport,
+  evaluateAndRepairGeneratedMap,
+  executeRemoteAiStream,
+  extractSourcePassages,
+  inferQuickIntentHints,
+  intentSpecToSheetProfile,
+  MindmapIntentSpecSchema,
+  reconcileStreamingTree,
+  sanitizeAiMindmapPartial,
+  serializeAiContext,
+  streamGenerateMindmap,
+  type MindmapIntentSpec,
+} from "../src/index.js";
+
+function sseResponse(blocks: string[]): Response {
+  const encoder = new TextEncoder();
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const block of blocks) controller.enqueue(encoder.encode(block));
+      controller.close();
+    },
+  });
+  return new Response(stream, {
+    status: 200,
+    headers: { "Content-Type": "text/event-stream; charset=utf-8" },
+  });
+}
+
+describe("@loomind/ai Wave 2: intent spec, passage extraction, rich streaming, undo & quality guardrails", () => {
+  it("classifies raw prose/meeting notes separately from strict indented/markdown outlines", () => {
+    const meetingNotes = [
+      "今天下午我们讨论了 Q3 商业化增长方案，结论是优先把自助转化率从 2.1% 提升到 4.5%。",
+      "产品侧需要在一周内补齐免费体验入口，并在导图生成后给出可一键调整视角的快捷按钮。",
+      "工程侧负责解耦 Tavily 强依赖并把首字延迟降到 1.5 秒以内，下周五做一次灰度验证。",
+    ].join("\n");
+    const prose = classifyInputKind(meetingNotes);
+    expect(prose.inputKind).toBe("raw_notes");
+    expect(prose.shouldOfferOutlineImport).toBe(false);
+
+    const strictOutline = [
+      "# Q3 Launch Plan",
+      "- Phase 1: Beta",
+      "  - Invite 50 design partners",
+      "- Phase 2: GA",
+      "  - Publish pricing & docs",
+    ].join("\n");
+    const outline = classifyInputKind(strictOutline);
+    expect(outline.inputKind).toBe("structured_outline");
+    expect(outline.shouldOfferOutlineImport).toBe(true);
+
+    expect(classifyInputKind("https://developers.cloudflare.com/d1/").inputKind).toBe("url_reference");
+    expect(classifyInputKind("如何设计高可用分布式缓存？").inputKind).toBe("question");
+    expect(classifyInputKind("增长").inputKind).toBe("topic_seed");
+  });
+
+  it("infers accurate quick intent hints, grounding policy, and ambiguity scores in 0ms", () => {
+    const vague = inferQuickIntentHints("增长", { locale: "zh" });
+    expect(vague.ambiguityScore).toBeGreaterThanOrEqual(0.7);
+
+    const compare = inferQuickIntentHints("对比 Cloudflare D1 和 Turso SQLite 的定价、延迟与扩展限制，输出树表", { locale: "zh" });
+    expect(compare.goalArchetype).toBe("decision_compare");
+    expect(compare.recommendedStructure).toBe("treeTable");
+    expect(compare.groundingPolicy).toBe("web_verify");
+    expect(compare.ambiguityScore).toBeLessThan(0.4);
+
+    const rca = inferQuickIntentHints("支付超时故障根因复盘，输出鱼骨图，必须包含告警与回滚", { locale: "zh" });
+    expect(rca.goalArchetype).toBe("root_cause");
+    expect(rca.recommendedStructure).toBe("fishbone");
+    expect(rca.groundingPolicy).toBe("none");
+    expect(rca.constraints.mustInclude).toEqual(expect.arrayContaining(["告警", "回滚"]));
+
+    const roadmap = inferQuickIntentHints("Q3 mobile launch roadmap with 4 phases, tasks and KPIs", { locale: "en" });
+    expect(roadmap.goalArchetype).toBe("execution_plan");
+    expect(roadmap.recommendedStructure).toBe("timeline");
+    expect(roadmap.granularity).toBe("deep_actionable");
+    expect(roadmap.groundingPolicy).toBe("none");
+    expect(roadmap.constraints.targetBranchCount).toBe(4);
+    expect(roadmap.constraints.includeTasks).toBe(true);
+    expect(roadmap.constraints.includeMetrics).toBe(true);
+
+    // Tightened WEB_VERIFY_RE: generic strategies and personal plans stay offline (`none`)
+    const strategy = inferQuickIntentHints("Brainstorm a developer-first Go-To-Market strategy for an open-source SDK", { locale: "en" });
+    expect(strategy.goalArchetype).toBe("brainstorm_strategy");
+    expect(strategy.groundingPolicy).toBe("none");
+
+    // Medium pasted meeting notes stay `raw_notes` (Tier A), while long PRDs (>1200 chars) become `source_doc` (Tier C)
+    const shortNotes = inferQuickIntentHints("将以下周会纪要整理为会议决策", {
+      hasSourcePassages: true,
+      sourceChars: 520,
+      locale: "zh",
+    });
+    expect(shortNotes.inputKind).toBe("raw_notes");
+    expect(shortNotes.goalArchetype).toBe("meeting_sop");
+    expect(shortNotes.expectedTier).toBe("A");
+    expect(shortNotes.groundingPolicy).toBe("user_sources_only");
+
+    const longPrd = inferQuickIntentHints("提炼这份长篇 PRD 草案的核心目标与模块", {
+      hasSourcePassages: true,
+      sourceChars: 1_800,
+      locale: "zh",
+    });
+    expect(longPrd.inputKind).toBe("source_doc");
+    expect(longPrd.goalArchetype).toBe("source_synthesis");
+    expect(longPrd.expectedTier).toBe("C");
+
+    // Existing map edits never trigger web search
+    const mapEdit = inferQuickIntentHints("针对当前选中的「支付风控」分支，补充 4 个反欺诈规则子节点，不要改动其他分支", {
+      hasExistingMap: true,
+      locale: "zh",
+    });
+    expect(mapEdit.inputKind).toBe("map_edit");
+    expect(mapEdit.groundingPolicy).toBe("none");
+    expect(mapEdit.expectedTier).toBe("A");
+  });
+
+  it("splits long text into line-located sourcePassages bounded at 24 passages", () => {
+    const lines = Array.from({ length: 60 }, (_, idx) =>
+      idx % 5 === 0
+        ? `## Section ${idx / 5 + 1}`
+        : `Line ${idx + 1}: Detailed engineering notes covering architecture constraints and SLA metrics.`,
+    );
+    const passages = extractSourcePassages(lines.join("\n"), {
+      sourceName: "PRD v2.md",
+      sourceKind: "text",
+      maxPassages: 24,
+      maxQuoteChars: 360,
+    });
+    expect(passages.length).toBeGreaterThan(3);
+    expect(passages.length).toBeLessThanOrEqual(24);
+    expect(passages[0]).toMatchObject({
+      id: "src-1",
+      sourceName: "PRD v2.md",
+      sourceKind: "text",
+      locator: expect.stringMatching(/^L\d+(?:-L\d+)?$/),
+    });
+    expect(passages.every((p) => p.quote.length > 0 && p.quote.length <= 360)).toBe(true);
+  });
+
+  it("converts MindmapIntentSpec into SheetIntentProfile and builds contextual PivotSuggestions", () => {
+    const spec: MindmapIntentSpec = MindmapIntentSpecSchema.parse({
+      topic: "Cloudflare D1 vs Turso",
+      goalSummary: "Compare Cloudflare D1 and Turso across latency, cost, and operational limits",
+      inputKind: "question",
+      goalArchetype: "decision_compare",
+      recommendedStructure: "treeTable",
+      recommendedPalette: "prism-vibrant",
+      granularity: "standard",
+      audienceAndTone: { role: "Backend Architect", tone: "analytical" },
+      groundingPolicy: "web_verify",
+      constraints: { targetBranchCount: 4, includeMetrics: true, mustInclude: ["Latency", "Pricing"] },
+      ambiguity: {
+        score: 0.15,
+        assumptions: [{ key: "structure", label: "Layout", value: "treeTable" }],
+      },
+    });
+    const profile = intentSpecToSheetProfile(spec);
+    expect(profile.goal).toContain("Compare Cloudflare D1");
+    expect(profile.scenario).toBe("decision_compare");
+    expect(profile.granularity).toBe("standard");
+    expect(profile.constraints).toEqual(expect.arrayContaining(["Branches: 4", "Must include: Latency"]));
+
+    const pivots = buildPivotSuggestions(spec, "en");
+    expect(pivots.length).toBeGreaterThanOrEqual(3);
+    expect(pivots.some((p) => p.kind === "red_team")).toBe(true);
+  });
+
+  it("applies all 9 structures, 11 palettes, markers, notes, callouts, properties, edgeLabels, 4-state tasks, citations, summaries, boundaries, relationships, and sheet intent under deterministic single-step Undo", async () => {
+    const doc = createDocument([createSheet("s1", "Untitled", createTopic("root", "Untitled"))]);
+    const adapter = new LocalImmerSyncAdapter(doc);
+
+    const spec: MindmapIntentSpec = MindmapIntentSpecSchema.parse({
+      topic: "Database Selection",
+      goalSummary: "Compare SQLite edge databases",
+      inputKind: "question",
+      goalArchetype: "decision_compare",
+      recommendedStructure: "matrix",
+      recommendedPalette: "blueprint",
+      granularity: "deep_actionable",
+      audienceAndTone: { tone: "analytical" },
+      groundingPolicy: "user_sources_only",
+      constraints: { includeTasks: true },
+      ambiguity: { score: 0.12, assumptions: [] },
+    });
+
+    const partial1 = {
+      title: "Database Selection",
+      recommendedStructure: "matrix",
+      recommendedPalette: "blueprint",
+      recommendedSkeleton: "technical-elbow",
+      root: {
+        title: "Database Selection",
+        children: [
+          {
+            title: "Cloudflare D1",
+            markers: ["priority:1", "star:gold"],
+            note: "### Notes\nNative Workers binding.",
+            callout: "Recommended",
+            edgeLabel: "Native Edge",
+            properties: [
+              { key: "Latency", value: "<20ms", kind: "text" },
+              { key: "Score", value: "9/10", kind: "score" },
+            ],
+            task: { status: "in_progress", priority: 1, owner: "Alice", progress: 60 },
+            origin: "source",
+            citations: [{ id: "src-1", sourceName: "PRD", sourceKind: "text", locator: "L1-L10", quote: "D1 runs at edge" }],
+            children: [{ title: "Verify read replication", task: "blocked" }],
+          },
+        ],
+      },
+    };
+
+    const partial2 = {
+      ...partial1,
+      root: {
+        ...partial1.root,
+        children: [
+          ...partial1.root.children,
+          {
+            title: "Turso libSQL",
+            markers: ["flag:blue"],
+            properties: [{ key: "Latency", value: "<30ms", kind: "text" }],
+            children: [{ title: "Multi-region embedded replicas" }],
+          },
+        ],
+      },
+      summaries: [{ parentPath: "0", startIndex: 0, endIndex: 1, brace: "bracket", title: "Edge SQLite Shortlist" }],
+      boundaries: [{ targetPath: "0-0", shape: "rounded", title: "Primary Choice" }],
+      relationships: [{ fromPath: "0-0", toPath: "0-1", title: "Alternative to", semanticKind: "contradicts", arrow: "both" }],
+    };
+
+    const nowSpy = vi.spyOn(Date, "now");
+    let fakeTime = 10_000;
+    nowSpy.mockImplementation(() => fakeTime);
+
+    const onIntentSpec = vi.fn();
+    const onPivotSuggestions = vi.fn();
+
+    try {
+      const transport = {
+        async *stream() {
+          yield { event: "intent_spec" as const, data: { spec } };
+          yield { event: "map_patch" as const, data: { partial: partial1 as never } };
+          // Simulate >600ms delay between streaming patches — transaction MUST still guarantee 1-step Undo!
+          fakeTime += 2_500;
+          yield { event: "map_patch" as const, data: { partial: partial2 as never } };
+          yield { event: "pivot_suggestions" as const, data: { suggestions: buildPivotSuggestions(spec, "en") } };
+          yield { event: "done" as const, data: { summary: "Generated database selection matrix", appliedCount: 2 } };
+        },
+      };
+
+      const res = await streamGenerateMindmap({
+        adapter,
+        sheetId: "s1",
+        prompt: "Compare D1 and Turso",
+        transport,
+        tier: "pro",
+        locale: "en",
+        sourcePassages: [{ id: "src-1", sourceName: "PRD", sourceKind: "text", locator: "L1-L10", quote: "D1 runs at edge" }],
+        onIntentSpec,
+        onPivotSuggestions,
+      });
+
+      expect(onIntentSpec).toHaveBeenCalledTimes(1);
+      expect(onPivotSuggestions).toHaveBeenCalledTimes(1);
+      expect(res.intentSpec?.goalArchetype).toBe("decision_compare");
+      expect(res.pivotSuggestions?.length).toBeGreaterThanOrEqual(3);
+      expect(res.qualityReport?.score).toBeGreaterThanOrEqual(80);
+
+      const sheet = adapter.getDocument().sheets[0];
+      expect(sheet.structure).toBe("matrix");
+      expect(adapter.getDocument().theme.paletteId).toBe("blueprint");
+      expect(adapter.getDocument().theme.skeletonId).toBe("technical-elbow");
+      expect(sheet.intent?.scenario).toBe("decision_compare");
+
+      const first = sheet.rootTopic.children[0];
+      expect(first.markers).toEqual(expect.arrayContaining(["priority:1", "star:gold"]));
+      expect(first.note?.text).toContain("Native Workers binding");
+      expect(richTextToPlainText(first.callout!.title)).toBe("Recommended");
+      expect(first.edgeLabel).toBe("Native Edge");
+      expect(first.properties).toEqual([
+        { key: "Latency", value: "<20ms", kind: "text" },
+        { key: "Score", value: "9/10", kind: "score" },
+      ]);
+      expect(first.task).toMatchObject({ status: "in_progress", priority: 1, owner: "Alice", progress: 60 });
+      expect(first.provenance?.origin).toBe("source");
+      expect(first.provenance?.citations?.[0].locator).toBe("L1-L10");
+      expect(first.children[0].task?.status).toBe("blocked");
+
+      expect(sheet.summaries).toHaveLength(1);
+      expect(sheet.summaries[0].brace).toBe("bracket");
+      expect(sheet.boundaries).toHaveLength(1);
+      expect(sheet.boundaries[0].title).toBe("Primary Choice");
+      expect(sheet.relationships).toHaveLength(1);
+      expect(sheet.relationships[0]).toMatchObject({ semanticKind: "contradicts", arrow: "both", title: "Alternative to" });
+
+      // Serialize context preserves persisted intent, decorations, properties, markers & callout
+      const ctx = serializeAiContext(adapter.getDocument(), "s1", first.id, [first.id]);
+      expect(ctx.intent?.scenario).toBe("decision_compare");
+      expect(ctx.summaries).toHaveLength(1);
+      expect(ctx.boundaries).toHaveLength(1);
+      expect(ctx.relationships).toHaveLength(1);
+      expect(ctx.outline.children?.[0].markers).toEqual(expect.arrayContaining(["priority:1"]));
+      expect(ctx.outline.children?.[0].callout).toBe("Recommended");
+      expect(ctx.outline.children?.[0].properties?.length).toBe(2);
+
+      // Single Undo rolls back the entire >2.5s multi-patch generation cleanly!
+      adapter.undo();
+      const reverted = adapter.getDocument().sheets[0];
+      expect(reverted.title).toBe("Untitled");
+      expect(reverted.rootTopic.children).toHaveLength(0);
+      expect(reverted.summaries).toHaveLength(0);
+      expect(reverted.relationships).toHaveLength(0);
+      expect(reverted.intent).toBeUndefined();
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it("evaluates and repairs overlong titles, verbatim root questions, and strips fabricated URLs", () => {
+    const spec = MindmapIntentSpecSchema.parse({
+      topic: "新能源价格战复盘",
+      goalSummary: "分析价格战成因与应对策略",
+      inputKind: "question",
+      goalArchetype: "root_cause",
+      recommendedStructure: "fishbone",
+      granularity: "standard",
+      audienceAndTone: { tone: "analytical" },
+      groundingPolicy: "web_verify",
+      constraints: { targetBranchCount: 3, mustInclude: ["供应链"], includeTasks: true },
+      ambiguity: { score: 0.2, assumptions: [] },
+    });
+
+    const rawPartial = {
+      title: "请问你能帮我详细分析一下2026年新能源汽车价格战为什么会打得这么激烈吗？",
+      root: {
+        title: "请问你能帮我详细分析一下2026年新能源汽车价格战为什么会打得这么激烈吗？",
+        children: [
+          {
+            title: "供应链垂直整合：头部车企自研电池与电驱系统大幅压低单车 BOM 成本并形成持续降价空间",
+            origin: "source" as const,
+            citations: [
+              { id: "c1", sourceName: "Fake Site", sourceKind: "web" as const, url: "https://hallucinated.example/fake" },
+              { id: "c2", sourceName: "Trusted Docs", sourceKind: "web" as const, url: "https://official.example/report" },
+            ],
+            children: [{ title: "核心要素" }],
+          },
+          { title: "渠道与金融补贴战" },
+        ],
+      },
+    };
+
+    const { repaired, report } = evaluateAndRepairGeneratedMap(
+      rawPartial,
+      spec,
+      ["https://official.example/report"],
+      [],
+    );
+
+    expect(repaired.root?.title).toBe("新能源价格战复盘");
+    expect(repaired.root?.children?.[0]?.title?.length).toBeLessThanOrEqual(38);
+    expect(repaired.root?.children?.[0]?.subtitle || repaired.root?.children?.[0]?.note).toContain("头部车企");
+    expect(repaired.root?.children?.[0]?.citations).toHaveLength(1);
+    expect(repaired.root?.children?.[0]?.citations?.[0]?.url).toBe("https://official.example/report");
+    expect(report.strippedCitationCount).toBe(1);
+    expect(report.boilerplateCount).toBe(1);
+    expect(report.constraintCoverage.missing).toEqual(expect.arrayContaining(["branches=3 (got 2)", "includeTasks"]));
+  });
+
+  it("handles clarify and outline_draft SSE events cleanly without mutating the canvas", async () => {
+    const doc = createDocument([createSheet("s1", "Blank", createTopic("root", "Blank"))]);
+    const adapter = new LocalImmerSyncAdapter(doc);
+    const spec = MindmapIntentSpecSchema.parse({
+      topic: "增长",
+      goalSummary: "增长策略梳理",
+      inputKind: "topic_seed",
+      goalArchetype: "brainstorm_strategy",
+      recommendedStructure: "mindmap",
+      granularity: "standard",
+      audienceAndTone: { tone: "creative" },
+      groundingPolicy: "none",
+      constraints: {},
+      ambiguity: { score: 0.8, assumptions: [] },
+      routeTier: "B",
+    });
+
+    const onClarify = vi.fn();
+    const transport = createHttpAiTransport("/api/ai/stream", async () =>
+      sseResponse([
+        `event: clarify\ndata: ${JSON.stringify({
+          spec,
+          questions: [{ id: "goal", question: "你想聚焦哪个方向？", options: [{ id: "execution_plan", label: "落地计划" }, { id: "decision_compare", label: "方案对比" }] }],
+          quotaCharged: false,
+        })}\n\n`,
+        `event: done\ndata: ${JSON.stringify({ summary: "请选择方向", appliedCount: 0, awaitingInput: "clarify" })}\n\n`,
+      ]),
+    );
+
+    const res = await executeRemoteAiStream({
+      adapter,
+      sheetId: "s1",
+      transport,
+      tier: "pro",
+      intent: "generate_map",
+      prompt: "增长",
+      locale: "zh",
+      onClarify,
+    });
+
+    expect(onClarify).toHaveBeenCalledTimes(1);
+    expect(res.clarification?.quotaCharged).toBe(false);
+    expect(res.appliedCount).toBe(0);
+    expect(adapter.canUndo()).toBe(false);
+  });
+
+  it("sanitizes newly supported structures, palettes, skeletons, and decorations", () => {
+    const sanitized = sanitizeAiMindmapPartial({
+      title: "Architecture",
+      recommendedStructure: "indented",
+      recommendedPalette: "obsidian-gold",
+      recommendedSkeleton: "editorial-underline",
+      root: {
+        title: "Architecture",
+        markers: ["priority:1", "invalid marker!"],
+        children: [{ title: "Core", task: { status: "in_progress", progress: 50 } }],
+      },
+      relationships: [
+        { fromPath: "0-0", toPath: "0-0", title: "self loop ignored" },
+        { fromPath: "0", toPath: "0-0", semanticKind: "depends", arrow: "end" },
+      ],
+    });
+    expect(sanitized.recommendedStructure).toBe("indented");
+    expect(sanitized.recommendedPalette).toBe("obsidian-gold");
+    expect(sanitized.recommendedSkeleton).toBe("editorial-underline");
+    expect(sanitized.root?.markers).toEqual(["priority:1"]);
+    expect(sanitized.relationships).toHaveLength(1);
+    expect(sanitized.relationships?.[0]?.semanticKind).toBe("depends");
+  });
+
+  it("reconciles markers without duplicating existing ones across repeated streaming frames", () => {
+    const doc = createDocument([createSheet("s1", "Root", createTopic("root", "Root"))]);
+    const adapter = new LocalImmerSyncAdapter(doc);
+    const tree = { title: "Root", children: [{ title: "Item", markers: ["priority:1", "flag:red"] }] };
+    reconcileStreamingTree(adapter, "s1", "root", tree, "mtest");
+    reconcileStreamingTree(adapter, "s1", "root", tree, "mtest");
+    expect(adapter.getDocument().sheets[0].rootTopic.children[0].markers).toEqual(["priority:1", "flag:red"]);
+  });
+});

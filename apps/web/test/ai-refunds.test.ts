@@ -167,7 +167,7 @@ it("bounds repeated map previews and refunds when their combined output exceeds 
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
   const response = await handleAi(new Request(`${origin}/api/ai/stream`, {
     method: "POST", headers: { Origin: origin, "Content-Type": "application/json" },
-    body: JSON.stringify({ tier: "pro", intent: "generate_map", prompt: "Map", locale: "en" }),
+    body: JSON.stringify({ tier: "pro", intent: "generate_map", prompt: "Map", locale: "en", skipClarify: true }),
   }), env, "preview-budget-user", "/api/ai/stream", { waitUntil: (promise) => { jobs.push(promise); } });
   const output = response.text();
   const encoder = new TextEncoder();
@@ -176,7 +176,7 @@ it("bounds repeated map previews and refunds when their combined output exceeds 
     const delta = (index === 0 ? '{"root":{"title":"Map","note":"' : "") + "x".repeat(40 * 1024);
     modelBytes += encoder.encode(delta).byteLength;
     controller.enqueue(encoder.encode(`event: response.output_text.delta\ndata: ${JSON.stringify({ type: "response.output_text.delta", delta })}\n\n`));
-    await vi.advanceTimersByTimeAsync(61);
+    await vi.advanceTimersByTimeAsync(185);
   }
   vi.useRealTimers();
   const text = await output;

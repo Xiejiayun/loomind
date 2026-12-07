@@ -17,6 +17,7 @@
     "benchmark:editor": "vitest run --config vitest.performance.config.ts",
     "test:packages": "node --run pack:packages && node scripts/test-packages.mjs",
     "test:mobile": "playwright test",
+    "eval:intent": "node evals/ai-intent/run.mjs",
     "lint": "eslint .",
     "typecheck": "pnpm -r typecheck"
   },

@@ -2,6 +2,12 @@ import { MAP_ID, OWNER_HEADER } from "../src/drafts/shared.js";
 import { normalizeSearchSources } from "./ai-search.js";
 import { HttpError, json, readJson, requireOrigin } from "./http.js";
 import { canViewMindmap, database, mapAccessSql, mindmapPermission } from "./permissions.js";
+import {
+  ClarifyingQuestionSchema,
+  MindmapIntentSpecSchema,
+  OutlineDraftSchema,
+  PivotSuggestionSchema,
+} from "../../../packages/ai/src/intent.js";
 
 const MAX_CHAT_BODY = 192 * 1024;
 const MAX_MESSAGES_PER_MAP = 100;
@@ -135,6 +141,54 @@ function sanitizeIncomingMessage(raw: unknown, actor: string): {
     const summary = typeof m.summary === "string" ? m.summary.trim().slice(0, 260) : "";
     const targetTopicId = typeof m.targetTopicId === "string" && m.targetTopicId.trim() ? m.targetTopicId.trim().slice(0, 120) : undefined;
     if (summary) clean.mutation = { summary, ...(targetTopicId ? { targetTopicId } : {}) };
+  }
+  if (obj.intentSpec && typeof obj.intentSpec === "object" && !Array.isArray(obj.intentSpec)) {
+    const parsedSpec = MindmapIntentSpecSchema.safeParse(obj.intentSpec);
+    if (parsedSpec.success) {
+      clean.intentSpec = parsedSpec.data;
+    }
+  }
+  if (obj.clarification && typeof obj.clarification === "object" && !Array.isArray(obj.clarification)) {
+    const c = obj.clarification as Record<string, unknown>;
+    const parsedSpec = MindmapIntentSpecSchema.safeParse(c.spec);
+    const parsedQuestions = Array.isArray(c.questions)
+      ? c.questions.slice(0, 2).flatMap((q) => {
+          const r = ClarifyingQuestionSchema.safeParse(q);
+          return r.success ? [r.data] : [];
+        })
+      : [];
+    if (parsedSpec.success && parsedQuestions.length > 0) {
+      clean.clarification = {
+        spec: parsedSpec.data,
+        questions: parsedQuestions,
+        ...(typeof c.quotaCharged === "boolean" ? { quotaCharged: c.quotaCharged } : {}),
+      };
+    }
+  }
+  if (obj.outlineDraft && typeof obj.outlineDraft === "object" && !Array.isArray(obj.outlineDraft)) {
+    const d = obj.outlineDraft as Record<string, unknown>;
+    const parsedOutline = OutlineDraftSchema.safeParse(d.outline ?? d);
+    if (parsedOutline.success) {
+      const parsedSpec = d.spec ? MindmapIntentSpecSchema.safeParse(d.spec) : null;
+      clean.outlineDraft = parsedSpec?.success
+        ? {
+            spec: parsedSpec.data,
+            outline: parsedOutline.data,
+            ...(typeof d.quotaCharged === "boolean" ? { quotaCharged: d.quotaCharged } : {}),
+          }
+        : parsedOutline.data;
+    }
+  }
+  if (Array.isArray(obj.pivotSuggestions)) {
+    const validPivots = obj.pivotSuggestions
+      .slice(0, 6)
+      .flatMap((item) => {
+        const r = PivotSuggestionSchema.safeParse(item);
+        return r.success ? [r.data] : [];
+      });
+    if (validPivots.length > 0) {
+      clean.pivotSuggestions = validPivots;
+    }
   }
 
   const payload = JSON.stringify(clean);

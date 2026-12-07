@@ -1,11 +1,12 @@
 # Hosted AI request limits
 
-Pro generation allows 60 seconds for the first non-whitespace model text and 180 seconds for the entire model request. Heartbeats, reasoning metadata, and status events do not extend the first-text deadline. Pro's Responses-to-Chat fallback shares both deadlines. Tavily search keeps its separate 12-second deadline and runs before model generation.
+Pro generation allows 60 seconds for the first non-whitespace model text and 180 seconds for the entire model request. Heartbeats, reasoning metadata, and status events do not extend the first-text deadline. Pro's Responses-to-Chat fallback shares both deadlines. When Stage 1 intent routing decides web verification is required (`groundingPolicy: "web_verify"`), Tavily search runs conditionally with a separate 12-second deadline before model generation; if Tavily is unconfigured, times out, fails, or reaches its monthly cap, generation degrades gracefully instead of blocking with 503.
 
 The Worker enforces these UTF-8 budgets while reading and generating output:
 
 | Data | Limit |
 | --- | --- |
+| Incoming `/api/ai/stream` JSON request body (including up to 24 `sourcePassages`) | 128 KiB |
 | Each upstream response body, including non-SSE JSON | 4 MiB |
 | One SSE frame, including field names and comments | 1 MiB |
 | Accumulated model text | 4 MiB |
@@ -16,6 +17,6 @@ SSE frame size uses normalized one-byte line endings and excludes the final blan
 
 Client disconnects and cancellation abort the upstream request and cancel the response reader. Pending reads stop locally even if the provider ignores cancellation; a late response body is cancelled. Timers and event listeners are removed when the operation ends. Request cleanup is registered with `ExecutionContext.waitUntil`, subject to Cloudflare's post-disconnect lifetime limit.
 
-Failed or cancelled generations refund their reserved Loomind allowance once, without removing earlier successful usage. A completed generation stays charged. Tavily attempts remain consumed even when model generation fails. Database refund writes remain best effort if D1 is unavailable. Cancellation limits local work and requests; it does not guarantee that a hosted provider stops inference or reverses its charges.
+Failed, cancelled, Tier B clarification (`clarify`), and Tier C outline confirmation (`outline_draft`) turns refund their reserved Loomind allowance once, without removing earlier successful usage. A completed generation stays charged. Tavily attempts remain consumed even when model generation fails. Database refund writes remain best effort if D1 is unavailable. Cancellation limits local work and requests; it does not guarantee that a hosted provider stops inference or reverses its charges.
 
 Validation uses controlled clocks, fixture providers, and local workerd D1. It does not call hosted models.

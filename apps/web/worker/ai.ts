@@ -1,6 +1,7 @@
 import { HttpError, json, readJson, requireOrigin } from "./http.js";
-import { searchBeforeGeneration } from "./ai-search.js";
+import { searchBeforeGenerationDetailed } from "./ai-search.js";
 import { AI_STREAM_LIMITS, AiGenerationError, outputLimitError } from "./ai-lifecycle.js";
+import { routeGenerateMapIntent } from "./ai-intent-router.js";
 import type { AiMetricOutcome, RequestMetrics } from "./metrics.js";
 import {
   allowMock,
@@ -11,9 +12,15 @@ import {
   type ProviderMeta,
   type WorkerAiIntent,
   type WorkerAiRequest,
+  type WorkerAiSteer,
 } from "./ai-providers.js";
+import {
+  MindmapIntentSpecSchema,
+  OutlineDraftSchema,
+  UserIntentHintsSchema,
+} from "../../../packages/ai/src/intent.js";
 
-const MAX_AI_BODY_BYTES = 64 * 1024;
+const MAX_AI_BODY_BYTES = 128 * 1024;
 const AUTH_REQUIRED_ERROR = "请先登录 Loomind 账号后继续使用 AI。";
 const INVALID_TIER_ERROR = "当前仅支持已登录的 Pro AI 档位。";
 
@@ -146,11 +153,11 @@ async function refundQuota(
 function buildConfigStatus(env: Env) {
   const real = hasRealProConfig(env);
   const isMock = !real && allowMock(env);
-  const searchUnavailable = real && (!env.TAVILY_API_KEY?.trim() || !env.DB);
+  const webSearchAvailable = Boolean(env.TAVILY_API_KEY?.trim() && env.DB);
   return {
-    available: (real || isMock) && !searchUnavailable,
+    available: real || isMock,
+    webSearchAvailable,
     isMock,
-    searchUnavailable,
     providerLabel: isMock ? "Loomind AI (Mock)" : "Loomind AI",
     modelLabel: resolveProModel(env),
   };
@@ -160,6 +167,42 @@ function parseTopicIds(raw: unknown, limit: number): string[] {
   return Array.isArray(raw)
     ? raw.filter((id): id is string => typeof id === "string" && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/.test(id)).slice(0, limit)
     : [];
+}
+
+function parseClarificationAnswers(raw: unknown): Record<string, string> | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const out: Record<string, string> = {};
+  const entries = Object.entries(raw as Record<string, unknown>).slice(0, 6);
+  for (const [key, val] of entries) {
+    const cleanKey = key.trim().slice(0, 60);
+    if (!cleanKey || typeof val !== "string") continue;
+    const cleanVal = val.trim().slice(0, 200);
+    if (cleanVal) out[cleanKey] = cleanVal;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function parseSteer(raw: unknown): WorkerAiSteer | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const obj = raw as Record<string, unknown>;
+  const steer: WorkerAiSteer = {};
+  const validArchetypes = new Set([
+    "decision_compare", "execution_plan", "root_cause", "system_breakdown",
+    "knowledge_study", "brainstorm_strategy", "meeting_sop", "org_hierarchy", "source_synthesis",
+  ]);
+  if (typeof obj.goalArchetype === "string" && validArchetypes.has(obj.goalArchetype)) {
+    steer.goalArchetype = obj.goalArchetype as WorkerAiSteer["goalArchetype"];
+  }
+  if (typeof obj.structure === "string" && obj.structure.trim()) {
+    steer.structure = obj.structure.trim().slice(0, 40);
+  }
+  if (obj.granularity === "executive" || obj.granularity === "standard" || obj.granularity === "deep_actionable") {
+    steer.granularity = obj.granularity;
+  }
+  if (typeof obj.action === "string" && obj.action.trim()) {
+    steer.action = obj.action.trim().slice(0, 40);
+  }
+  return Object.keys(steer).length > 0 ? steer : undefined;
 }
 
 function parseStreamBody(obj: Record<string, unknown>): WorkerAiRequest {
@@ -185,12 +228,38 @@ function parseStreamBody(obj: Record<string, unknown>): WorkerAiRequest {
     branchOrder: rawContext.branchOrder === "clockwise" ? "clockwise" : undefined,
     paletteId: typeof rawContext.paletteId === "string" ? rawContext.paletteId.slice(0, 40) : undefined,
     selectedTopicIds: parseTopicIds(rawContext.selectedTopicIds, 10),
+    ...(rawContext.intent && typeof rawContext.intent === "object" && !Array.isArray(rawContext.intent)
+      ? { intent: rawContext.intent }
+      : {}),
+    ...(Array.isArray(rawContext.summaries) ? { summaries: rawContext.summaries.slice(0, 8) } : {}),
+    ...(Array.isArray(rawContext.boundaries) ? { boundaries: rawContext.boundaries.slice(0, 8) } : {}),
+    ...(Array.isArray(rawContext.relationships) ? { relationships: rawContext.relationships.slice(0, 12) } : {}),
   } : undefined;
+
+  const sourcePassages = Array.isArray(obj.sourcePassages)
+    ? obj.sourcePassages
+        .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object" && !Array.isArray(item)))
+        .slice(0, 24)
+        .map((item, idx) => {
+          const sourceName = typeof item.sourceName === "string" ? item.sourceName.trim().slice(0, 120) : "";
+          const quote = typeof item.quote === "string" ? item.quote.trim().slice(0, 800) : "";
+          const sourceKind: "pdf" | "web" | "text" =
+            item.sourceKind === "pdf" ? "pdf" : item.sourceKind === "web" ? "web" : "text";
+          const locator = typeof item.locator === "string" ? item.locator.trim().slice(0, 80) : undefined;
+          const url = typeof item.url === "string" && /^https?:\/\//i.test(item.url.trim()) ? item.url.trim().slice(0, 512) : undefined;
+          const id = typeof item.id === "string" && item.id.trim() ? item.id.trim().slice(0, 64) : `src-${idx + 1}`;
+          return { id, sourceName, sourceKind, quote, ...(locator ? { locator } : {}), ...(url ? { url } : {}) };
+        })
+        .filter((item) => item.sourceName.length > 0 && item.quote.length > 0)
+    : undefined;
+
   const nodeShortcut = intent !== "generate_map" && intent !== "chat" && typeof obj.targetTopicId === "string"
     && obj.targetTopicId.trim() && context?.outline;
-  if (typeof obj.prompt !== "string" || (!prompt && !nodeShortcut) || prompt.length > 2_000) {
+  const hasSourceGround = intent === "generate_map" && Boolean(sourcePassages && sourcePassages.length > 0);
+  if (typeof obj.prompt !== "string" || (!prompt && !nodeShortcut && !hasSourceGround) || prompt.length > 2_000) {
     throw new HttpError(400, "请提供有效的提问或节点快捷操作，提示词不能超过 2000 字。");
   }
+
   const history = Array.isArray(obj.history)
     ? obj.history
         .filter((h): h is Record<string, unknown> => Boolean(h && typeof h === "object" && !Array.isArray(h)))
@@ -212,22 +281,12 @@ function parseStreamBody(obj: Record<string, unknown>): WorkerAiRequest {
         .filter((h) => h.content.length > 0)
     : undefined;
 
-  const sourcePassages = Array.isArray(obj.sourcePassages)
-    ? obj.sourcePassages
-        .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object" && !Array.isArray(item)))
-        .slice(0, 24)
-        .map((item, idx) => {
-          const sourceName = typeof item.sourceName === "string" ? item.sourceName.trim().slice(0, 120) : "";
-          const quote = typeof item.quote === "string" ? item.quote.trim().slice(0, 800) : "";
-          const sourceKind: "pdf" | "web" | "text" =
-            item.sourceKind === "pdf" ? "pdf" : item.sourceKind === "web" ? "web" : "text";
-          const locator = typeof item.locator === "string" ? item.locator.trim().slice(0, 80) : undefined;
-          const url = typeof item.url === "string" && /^https?:\/\//i.test(item.url.trim()) ? item.url.trim().slice(0, 512) : undefined;
-          const id = typeof item.id === "string" && item.id.trim() ? item.id.trim().slice(0, 64) : `src-${idx + 1}`;
-          return { id, sourceName, sourceKind, quote, ...(locator ? { locator } : {}), ...(url ? { url } : {}) };
-        })
-        .filter((item) => item.sourceName.length > 0 && item.quote.length > 0)
-    : undefined;
+  const parsedHints = obj.userIntentHints ? UserIntentHintsSchema.safeParse(obj.userIntentHints) : null;
+  const parsedConfirmedSpec = obj.confirmedIntentSpec ? MindmapIntentSpecSchema.safeParse(obj.confirmedIntentSpec) : null;
+  const parsedApprovedOutline = obj.approvedOutline ? OutlineDraftSchema.safeParse(obj.approvedOutline) : null;
+  const clarificationAnswers = parseClarificationAnswers(obj.clarificationAnswers);
+  const steer = parseSteer(obj.steer);
+  const skipClarify = obj.skipClarify === true;
 
   return {
     tier: "pro",
@@ -238,6 +297,12 @@ function parseStreamBody(obj: Record<string, unknown>): WorkerAiRequest {
     context,
     ...(history?.length ? { history } : {}),
     ...(sourcePassages?.length ? { sourcePassages } : {}),
+    ...(parsedHints?.success ? { userIntentHints: parsedHints.data } : {}),
+    ...(parsedConfirmedSpec?.success ? { confirmedIntentSpec: parsedConfirmedSpec.data } : {}),
+    ...(clarificationAnswers ? { clarificationAnswers } : {}),
+    ...(parsedApprovedOutline?.success ? { approvedOutline: parsedApprovedOutline.data } : {}),
+    ...(steer ? { steer } : {}),
+    ...(skipClarify ? { skipClarify } : {}),
   };
 }
 
@@ -279,6 +344,7 @@ export async function handleAi(
       {
         tier: "pro",
         available: status.available,
+        webSearchAvailable: status.webSearchAvailable,
         isMock: status.isMock,
         providerLabel: status.providerLabel,
         modelLabel: status.modelLabel,
@@ -301,7 +367,7 @@ export async function handleAi(
   }
 
   requireOrigin(request, env);
-  const rawBody = await readJson(request, MAX_AI_BODY_BYTES, "AI 请求上下文过大（上限 64 KiB）。");
+  const rawBody = await readJson(request, MAX_AI_BODY_BYTES, "AI 请求上下文过大（上限 128 KiB）。");
   if (!rawBody || typeof rawBody !== "object" || Array.isArray(rawBody)) {
     throw new HttpError(400, "无效的 AI 请求体。");
   }
@@ -312,9 +378,6 @@ export async function handleAi(
   const req = parseStreamBody(obj);
 
   const status = buildConfigStatus(env);
-  if (status.searchUnavailable) {
-    return json({ code: "UPSTREAM_ERROR", error: req.locale === "en" ? "Web search is unavailable. The model was not started." : "联网搜索不可用，未调用模型。" }, 503);
-  }
   if (!status.available) {
     return json(
       {
@@ -377,8 +440,14 @@ export async function handleAi(
     start(controller) {
       let closed = false;
       let completed = false;
+      let quotaRefunded = false;
       let outcome: AiMetricOutcome = "upstream_error";
       let emittedBytes = 0;
+      const refundOnce = async () => {
+        if (quotaRefunded) return;
+        quotaRefunded = true;
+        await refundQuota(env, bucketKey, dayKey);
+      };
       const safeEnqueue = (chunk: string, bounded = false) => {
         if (closed || signal.aborted) return false;
         const bytes = encoder.encode(chunk);
@@ -410,12 +479,76 @@ export async function handleAi(
           emit("meta", meta);
           emit("status", { stage: "connecting" });
 
+          // Stage 1: Intent routing for generate_map (works in both real & mock modes)
+          let intentSpec;
+          if (req.intent === "generate_map") {
+            const routed = await routeGenerateMapIntent(env, req, signal);
+            intentSpec = routed.spec;
+            measurement?.intent({
+              intentArchetype: routed.spec.goalArchetype,
+              routeTier: routed.routeTier,
+            });
+
+            // Tier B: Ultra-short ambiguous prompt -> return clarify questions & refund quota
+            if (routed.routeTier === "B" && routed.clarifyingQuestions?.length) {
+              await refundOnce();
+              emit("clarify", {
+                spec: routed.spec,
+                questions: routed.clarifyingQuestions,
+                quotaCharged: false,
+              });
+              const promptMsg = req.locale === "en"
+                ? `Quickly pick your focus for "${routed.spec.topic}" (or generate directly with defaults).`
+                : `关于「${routed.spec.topic}」，选择你最关注的方向即可精准出图（也可直接按默认生成）。`;
+              emit("done", { summary: promptMsg, appliedCount: 0, awaitingInput: "clarify" });
+              outcome = "completed";
+              return;
+            }
+
+            // Tier C: Long/complex source material -> return editable outline draft & refund quota
+            if (routed.routeTier === "C" && routed.outlineDraft) {
+              await refundOnce();
+              emit("outline_draft", {
+                spec: routed.spec,
+                outline: routed.outlineDraft,
+                quotaCharged: false,
+              });
+              const promptMsg = routed.outlineDraft.summary || (req.locale === "en"
+                ? `Review the proposed outline for "${routed.spec.topic}" before generating the full map.`
+                : `请先确认或调整「${routed.spec.topic}」的主干骨架，确认后即刻展开完整导图。`);
+              emit("done", { summary: promptMsg, appliedCount: 0, awaitingInput: "outline_draft" });
+              outcome = "completed";
+              return;
+            }
+
+            // Tier A: Emit visible intent_spec assumptions capsule, then proceed to conditional search + generation
+            emit("intent_spec", { spec: routed.spec });
+          }
+
           if (status.isMock) {
-            await runMockAiStream(req, emit, signal);
+            measurement?.intent({ groundingUsed: req.sourcePassages?.length ? "user_sources" : "none" });
+            await runMockAiStream({ ...req, intentSpec }, emit, signal);
           } else {
-            const searchResults = await searchBeforeGeneration(env, req, emit, signal);
+            const searchResult = await searchBeforeGenerationDetailed(env, req, emit, signal, {
+              ...(intentSpec ? { groundingPolicy: intentSpec.groundingPolicy, searchQuery: intentSpec.searchQuery } : {}),
+            });
             signal.throwIfAborted();
-            await runProOpenAiStream(env, { ...req, searchResults }, emit, signal, observeText);
+            measurement?.intent({
+              groundingUsed: searchResult.usedWebSearch
+                ? "web_search"
+                : searchResult.degraded
+                  ? "degraded"
+                  : req.sourcePassages?.length
+                    ? "user_sources"
+                    : "none",
+            });
+            await runProOpenAiStream(
+              env,
+              { ...req, searchResults: searchResult.sources, intentSpec },
+              emit,
+              signal,
+              observeText,
+            );
           }
           if (!completed) signal.throwIfAborted();
           outcome = completed ? "completed" : "upstream_error";
@@ -424,7 +557,7 @@ export async function handleAi(
             : err instanceof AiGenerationError ? err.code === "UPSTREAM_TIMEOUT" ? "timeout" : "invalid_output" : "upstream_error";
           // One failure path owns the reservation, including cancellation before completion.
           if (!completed) {
-            await refundQuota(env, bucketKey, dayKey);
+            await refundOnce();
           }
           if (!signal.aborted) {
             const code = err instanceof AiGenerationError ? err.code : "UPSTREAM_ERROR";

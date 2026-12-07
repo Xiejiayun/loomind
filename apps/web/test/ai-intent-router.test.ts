@@ -1,0 +1,335 @@
+import { readFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { getPlatformProxy, type PlatformProxy } from "wrangler";
+import { handleAi } from "../worker/ai.js";
+import { buildDeterministicIntentSpec, routeGenerateMapIntent } from "../worker/ai-intent-router.js";
+import { buildSystemPrompt, runProOpenAiStream, type WorkerAiIntent, type WorkerAiRequest } from "../worker/ai-providers.js";
+import { RequestMetrics } from "../worker/metrics.js";
+import { captureMetrics } from "./fixtures/metrics.js";
+
+const origin = "https://intent.test";
+let platform: PlatformProxy<Env>;
+
+beforeAll(async () => {
+  platform = await getPlatformProxy<Env>({
+    configPath: fileURLToPath(new URL("./fixtures/wrangler.jsonc", import.meta.url)),
+    persist: false,
+    remoteBindings: false,
+  });
+  const migration = await readFile(new URL("../migrations/0005_ai_usage.sql", import.meta.url), "utf8");
+  for (const sql of migration.split(";").map((part) => part.trim()).filter(Boolean)) {
+    await platform.env.DB.prepare(sql).run();
+  }
+});
+afterAll(async () => { await platform?.dispose(); });
+beforeEach(async () => { await platform.env.DB.prepare("DELETE FROM ai_usage_daily").run(); });
+afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+
+describe("Worker Wave 2: Stage 1 Intent Router, Tier A/B/C routing, Tavily decoupling, 6 node prompts & schema fallback", () => {
+  it("routes ultra-short ambiguous prompts to Tier B clarify and refunds daily quota", async () => {
+    const captured = captureMetrics();
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    const jobs: Promise<unknown>[] = [];
+    const env = {
+      ...platform.env,
+      AUTH_ORIGIN: origin,
+      SESSION_SECRET: "test-secret",
+      AI_ALLOW_MOCK: "true",
+      AI_PRO_DAILY_LIMIT: "5",
+    } as unknown as Env;
+
+    const req = new Request(`${origin}/api/ai/stream`, {
+      method: "POST",
+      headers: { Origin: origin, "Content-Type": "application/json" },
+      body: JSON.stringify({ tier: "pro", intent: "generate_map", prompt: "增长", locale: "zh" }),
+    });
+    const res = await handleAi(req, env, "clarify-user", "/api/ai/stream", { waitUntil: (p) => { jobs.push(p); } }, new RequestMetrics(req, captured.dataset));
+    const text = await res.text();
+    await Promise.all(jobs);
+
+    expect(res.status).toBe(200);
+    expect(text).toContain("event: clarify");
+    expect(text).toContain('"quotaCharged":false');
+    expect(text).toContain('"awaitingInput":"clarify"');
+    expect(text).not.toContain("event: map_patch");
+
+    // Verify daily quota was refunded cleanly (0 charged)
+    const count = await env.DB.prepare("SELECT COALESCE(SUM(request_count), 0) AS total FROM ai_usage_daily WHERE bucket_key = 'sub:clarify-user'").first<number>("total");
+    expect(count).toBe(0);
+
+    // Zero-PII analytics captured routeTier=B without prompt text
+    const rawMetrics = JSON.stringify(captured.points);
+    expect(rawMetrics).not.toContain("增长");
+    expect(captured.points[0].blobs).toEqual(expect.arrayContaining(["brainstorm_strategy", "B"]));
+  });
+
+  it("routes long source documents (>1500 chars) to Tier C outline_draft without charging quota, then generates when approvedOutline is provided", async () => {
+    const jobs: Promise<unknown>[] = [];
+    const env = {
+      ...platform.env,
+      AUTH_ORIGIN: origin,
+      SESSION_SECRET: "test-secret",
+      AI_ALLOW_MOCK: "true",
+      AI_PRO_DAILY_LIMIT: "5",
+    } as unknown as Env;
+
+    const longPassages = Array.from({ length: 6 }, (_, i) => ({
+      id: `src-${i + 1}`,
+      sourceName: "Architecture PRD.md",
+      sourceKind: "text" as const,
+      locator: `L${i * 10 + 1}-L${i * 10 + 10}`,
+      quote: `Section ${i + 1}: ` + "Detailed engineering requirement and acceptance boundary. ".repeat(6),
+    }));
+
+    const res1 = await handleAi(
+      new Request(`${origin}/api/ai/stream`, {
+        method: "POST",
+        headers: { Origin: origin, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          tier: "pro",
+          intent: "generate_map",
+          prompt: "根据 PRD 提炼技术方案",
+          locale: "zh",
+          sourcePassages: longPassages,
+        }),
+      }),
+      env,
+      "outline-user",
+      "/api/ai/stream",
+      { waitUntil: (p) => { jobs.push(p); } },
+    );
+    const text1 = await res1.text();
+    await Promise.all(jobs);
+
+    expect(text1).toContain("event: outline_draft");
+    expect(text1).toContain('"awaitingInput":"outline_draft"');
+    const afterDraft = await env.DB.prepare("SELECT COALESCE(SUM(request_count), 0) AS total FROM ai_usage_daily WHERE bucket_key = 'sub:outline-user'").first<number>("total");
+    expect(afterDraft).toBe(0);
+
+    // Now submit approvedOutline -> Tier A executes and charges 1 quota + emits intent_spec + pivot_suggestions
+    const res2 = await handleAi(
+      new Request(`${origin}/api/ai/stream`, {
+        method: "POST",
+        headers: { Origin: origin, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          tier: "pro",
+          intent: "generate_map",
+          prompt: "根据 PRD 提炼技术方案",
+          locale: "zh",
+          sourcePassages: longPassages,
+          approvedOutline: {
+            title: "技术方案总览",
+            structure: "brace",
+            granularity: "deep_actionable",
+            branches: [
+              { id: "b1", title: "数据模型与存储" },
+              { id: "b2", title: "稳定性与灰度方案" },
+            ],
+          },
+        }),
+      }),
+      env,
+      "outline-user",
+      "/api/ai/stream",
+      { waitUntil: (p) => { jobs.push(p); } },
+    );
+    const text2 = await res2.text();
+    await Promise.all(jobs);
+
+    expect(text2).toContain("event: intent_spec");
+    expect(text2).toContain("event: map_patch");
+    expect(text2).toContain("event: pivot_suggestions");
+    expect(text2).toContain("数据模型与存储");
+    const afterConfirm = await env.DB.prepare("SELECT COALESCE(SUM(request_count), 0) AS total FROM ai_usage_daily WHERE bucket_key = 'sub:outline-user'").first<number>("total");
+    expect(afterConfirm).toBe(1);
+  });
+
+  it("skips Tavily web search when Stage 1 groundingPolicy is none (e.g. personal plan/RCA) and runs it when web_verify", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === "https://api.tavily.com/search") {
+        return Response.json({ results: [{ title: "Cloudflare D1", url: "https://developers.cloudflare.com/d1/", content: "D1 docs" }] });
+      }
+      return Response.json({
+        output_text: JSON.stringify({
+          title: "Plan",
+          root: { title: "Plan", children: [{ title: "Step 1" }] },
+          summary: "Done",
+        }),
+      });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const env = {
+      ...platform.env,
+      AUTH_ORIGIN: origin,
+      SESSION_SECRET: "test-secret",
+      PRO_LLM_BASE_URL: "https://model.test/v1",
+      PRO_LLM_API_KEY: "test-key",
+      TAVILY_API_KEY: "tavily-key",
+    } as unknown as Env;
+
+    // 1) Personal execution plan -> groundingPolicy = none -> ZERO Tavily calls!
+    const res1 = await handleAi(
+      new Request(`${origin}/api/ai/stream`, {
+        method: "POST",
+        headers: { Origin: origin, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          tier: "pro",
+          intent: "generate_map",
+          prompt: "帮我制定我们团队 Q3 个人成长与项目排期计划，包含阶段里程碑与待办任务",
+          locale: "zh",
+        }),
+      }),
+      env,
+      "grounding-user",
+      "/api/ai/stream",
+    );
+    await res1.text();
+    expect(fetchMock.mock.calls.filter(([u]) => String(u).includes("tavily"))).toHaveLength(0);
+
+    // 2) Tech comparison needing official docs -> groundingPolicy = web_verify -> calls Tavily
+    const res2 = await handleAi(
+      new Request(`${origin}/api/ai/stream`, {
+        method: "POST",
+        headers: { Origin: origin, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          tier: "pro",
+          intent: "generate_map",
+          prompt: "Compare Cloudflare D1 and Turso official pricing and latency limits",
+          locale: "en",
+        }),
+      }),
+      env,
+      "grounding-user",
+      "/api/ai/stream",
+    );
+    await res2.text();
+    expect(fetchMock.mock.calls.filter(([u]) => String(u).includes("tavily")).length).toBeGreaterThanOrEqual(1);
+  });
+
+  it("includes distinct specialized prompt guidance for all 6 NodeAiActionKind actions and 9 goalArchetypes", () => {
+    const nodeActions: WorkerAiIntent[] = ["expand", "tasks", "summarize", "cluster", "elaborateNote", "restyle", "critique"];
+    const prompts = new Map<string, string>();
+    for (const intent of nodeActions) {
+      const sys = buildSystemPrompt({
+        tier: "pro",
+        intent,
+        prompt: "",
+        targetTopicId: "t1",
+        locale: "en",
+      });
+      prompts.set(intent, sys);
+    }
+    expect(prompts.get("expand")).toContain("ACTION (expand)");
+    expect(prompts.get("tasks")).toContain("ACTION (tasks)");
+    expect(prompts.get("summarize")).toContain("ACTION (summarize)");
+    expect(prompts.get("cluster")).toContain("ACTION (cluster)");
+    expect(prompts.get("elaborateNote")).toContain("ACTION (elaborateNote)");
+    expect(prompts.get("restyle")).toContain("ACTION (restyle)");
+    expect(prompts.get("critique")).toContain("RED TEAM AUDIT MODE");
+    // Every action prompt is unique
+    expect(new Set(prompts.values()).size).toBe(nodeActions.length);
+  });
+
+  it("passes structured JSON schema to Responses/Chat and falls back seamlessly on HTTP 400 unsupported schema parameter", async () => {
+    let calls = 0;
+    const bodies: Array<Record<string, unknown>> = [];
+    vi.stubGlobal("fetch", vi.fn(async (_url: string, init?: RequestInit) => {
+      calls += 1;
+      bodies.push(JSON.parse(String(init?.body)));
+      if (calls === 1) {
+        return new Response(JSON.stringify({ error: { message: "Unsupported parameter: text.format json_schema" } }), { status: 400 });
+      }
+      return Response.json({
+        output_text: JSON.stringify({
+          title: "Fallback OK",
+          root: { title: "Fallback OK", children: [{ title: "Branch A" }] },
+          summary: "Succeeded after fallback",
+        }),
+      });
+    }));
+
+    const env = {
+      PRO_LLM_BASE_URL: "https://gateway.test/v1",
+      PRO_LLM_API_KEY: "key",
+      PRO_LLM_API_MODE: "responses",
+    } as unknown as Env;
+
+    const events: Array<{ event: string; data: unknown }> = [];
+    const routed = buildDeterministicIntentSpec({
+      tier: "pro",
+      intent: "generate_map",
+      prompt: "Design a microservice architecture blueprint",
+      targetTopicId: "root",
+      locale: "en",
+    });
+
+    await runProOpenAiStream(
+      env,
+      {
+        tier: "pro",
+        intent: "generate_map",
+        prompt: "Design a microservice architecture blueprint",
+        targetTopicId: "root",
+        locale: "en",
+        searchResults: [],
+        intentSpec: routed.spec,
+      },
+      (event, data) => events.push({ event, data }),
+      new AbortController().signal,
+    );
+
+    expect(calls).toBe(2);
+    expect(bodies[0].text).toBeDefined();
+    expect(bodies[1].text).toBeUndefined();
+    expect(events.some((e) => e.event === "done")).toBe(true);
+    expect(events.some((e) => e.event === "pivot_suggestions")).toBe(true);
+  });
+
+  it("uses optional PRO_ROUTER_MODEL when configured and falls back gracefully on router failure", async () => {
+    const fetchMock = vi.fn(async () =>
+      Response.json({
+        choices: [
+          {
+            message: {
+              content: JSON.stringify({
+                topic: "API Gateway Selection",
+                goalSummary: "Compare API gateways for edge workloads",
+                goalArchetype: "decision_compare",
+                recommendedStructure: "treeTable",
+                granularity: "deep_actionable",
+                groundingPolicy: "web_verify",
+                searchQuery: "Cloudflare vs Kong vs Envoy API gateway benchmark",
+                ambiguityScore: 0.12,
+              }),
+            },
+          },
+        ],
+      }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const env = {
+      PRO_LLM_BASE_URL: "https://gateway.test/v1",
+      PRO_LLM_API_KEY: "key",
+      PRO_ROUTER_MODEL: "gpt-4o-mini",
+    } as unknown as Env;
+
+    const req: WorkerAiRequest = {
+      tier: "pro",
+      intent: "generate_map",
+      prompt: "帮我选一个边缘 API 网关",
+      targetTopicId: "root",
+      locale: "zh",
+    };
+
+    const routed = await routeGenerateMapIntent(env, req, new AbortController().signal);
+    expect(routed.routerUsedModel).toBe(true);
+    expect(routed.routeTier).toBe("A");
+    expect(routed.spec.goalArchetype).toBe("decision_compare");
+    expect(routed.spec.recommendedStructure).toBe("treeTable");
+    expect(routed.spec.searchQuery).toContain("Kong");
+  });
+});

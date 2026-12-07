@@ -31,6 +31,9 @@ Analytics Engine supplies `timestamp` and `_sample_interval`. The following posi
 | `blob6` | Server-generated request UUID |
 | `blob7` | AI tier: `pro` (`free` in historical records); empty for API records |
 | `blob8` | AI provider family: `pro` or `mock` (`workers_ai` in historical records); empty for API records |
+| `blob9` *(optional, `ai_generation` only)* | Zero-PII enumerated intent archetype (`decision_compare`, `execution_plan`, `root_cause`, `system_breakdown`, `knowledge_study`, `brainstorm_strategy`, `meeting_sop`, `org_hierarchy`, `source_synthesis`) or empty string |
+| `blob10` *(optional, `ai_generation` only)* | Zero-PII intent route tier: `A`, `B`, or `C` (or empty string for non-`generate_map` intents) |
+| `blob11` *(optional, `ai_generation` only)* | Zero-PII grounding outcome: `none`, `web_search`, `degraded`, or `user_sources` |
 | `double1` | Duration in milliseconds, with the event-specific boundaries below |
 | `double2` | HTTP response status for API records; `-1` for AI records |
 | `double3` | Validated document JSON UTF-8 bytes, when packing a save reached that stage; otherwise `-1` |
