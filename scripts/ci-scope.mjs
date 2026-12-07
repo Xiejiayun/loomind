@@ -24,7 +24,7 @@ const DOCS_ONLY_PATTERNS = [
  * or their standalone install/consumer verification.
  */
 const PACKAGE_CHECK_PATTERNS = [
-  /^packages\/(?:core|ai|editor)\/(?!test\/)/,
+  /^packages\/[^/]+\/(?!test\/)/,
   /^examples\/embedded-editor\//,
   /^scripts\/(?:build-ci|check-installed-packages|npm-release|test-packages)(?:\.test)?\.mjs$/,
   /^\.github\/workflows\/(?:ci|npm-daily)\.yml$/,
@@ -35,8 +35,8 @@ const PACKAGE_CHECK_PATTERNS = [
  * Files whose changes affect Node script tests (`scripts/*.test.mjs`).
  */
 const SCRIPT_TEST_PATTERNS = [
-  /^scripts\/(?:build-ci|ci-checks|ci-scope|npm-release)(?:\.test)?\.mjs$/,
-  /^\.github\/workflows\/(?:ci|deploy-production)\.yml$/,
+  /^scripts\/(?:build-ci|ci-checks|ci-scope|loomind-mcp|npm-release|test-packages|check-installed-packages)(?:\.test)?\.mjs$/,
+  /^\.github\/workflows\/(?:ci|deploy-production|npm-daily)\.yml$/,
   /^(?:package\.json|pnpm-lock\.yaml|\.nvmrc)$/,
 ];
 
@@ -45,7 +45,8 @@ const SCRIPT_TEST_PATTERNS = [
  */
 const EVAL_TEST_PATTERNS = [
   /^evals\/ai-intent\//,
-  /^packages\/ai\/src\/intent\.ts$/,
+  /^packages\/ai\/src\/(?:intent|quality|schema)\.ts$/,
+  /^packages\/core\/src\/ai-content-policy\.ts$/,
 ];
 
 /**
@@ -159,10 +160,21 @@ export function classifyCiScope(changedFiles, options = {}) {
 }
 
 export function getPullRequestChangedFiles({ cwd = root, baseSha, headSha = "HEAD" } = {}) {
-  // On GitHub Actions `pull_request` events, `HEAD` is the synthetic merge commit
+  // On GitHub Actions `pull_request` events, `HEAD` is a synthetic 2-parent merge commit
   // (`HEAD^1` = current base branch commit, `HEAD^2` = PR head), so `HEAD^1 HEAD`
   // is always the exact PR diff even when `main` advances past `pull_request.base.sha`.
-  const candidates = [["diff", "--name-only", "--no-renames", "HEAD^1", "HEAD"]];
+  // Only trust `HEAD^1 HEAD` when `HEAD^2` actually exists; otherwise a single-parent
+  // checkout would diff only the last commit rather than the whole PR.
+  const candidates = [];
+  try {
+    execFileSync("git", ["rev-parse", "--verify", "--quiet", `${headSha}^2`], {
+      cwd,
+      stdio: ["ignore", "ignore", "ignore"],
+    });
+    candidates.push(["diff", "--name-only", "--no-renames", `${headSha}^1`, headSha]);
+  } catch {
+    // Not a merge commit — fall back to baseSha range below (or fail closed to full CI).
+  }
   if (baseSha) {
     candidates.push(["diff", "--name-only", "--no-renames", `${baseSha}...${headSha}`]);
     candidates.push(["diff", "--name-only", "--no-renames", baseSha, headSha]);

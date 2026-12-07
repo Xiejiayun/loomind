@@ -11,6 +11,7 @@
     ".": "./src/index.ts",
     "./intent": "./src/intent.ts",
     "./quality": "./src/quality.ts",
+    "./pitch": "./src/pitch/index.ts",
     "./mcp": "./src/mcp/server.ts"
   },
   "files": ["dist"],
@@ -18,10 +19,31 @@
     "main": "./dist/index.js",
     "types": "./dist/index.d.ts",
     "exports": {
-      ".": "./dist/index.js",
-      "./intent": "./dist/intent.js",
-      "./quality": "./dist/quality.js",
-      "./mcp": "./dist/mcp/server.js"
+      ".": {
+        "types": "./dist/index.d.ts",
+        "import": "./dist/index.js",
+        "default": "./dist/index.js"
+      },
+      "./intent": {
+        "types": "./dist/intent.d.ts",
+        "import": "./dist/intent.js",
+        "default": "./dist/intent.js"
+      },
+      "./quality": {
+        "types": "./dist/quality.d.ts",
+        "import": "./dist/quality.js",
+        "default": "./dist/quality.js"
+      },
+      "./pitch": {
+        "types": "./dist/pitch/index.d.ts",
+        "import": "./dist/pitch/index.js",
+        "default": "./dist/pitch/index.js"
+      },
+      "./mcp": {
+        "types": "./dist/mcp/server.d.ts",
+        "import": "./dist/mcp/server.js",
+        "default": "./dist/mcp/server.js"
+      }
     }
   },
   "scripts": {

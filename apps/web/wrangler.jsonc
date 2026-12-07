@@ -4,7 +4,7 @@
   "main": "./worker/auth.ts",
   "account_id": "9198bde6a94accd267e7ead951ed037e",
   "compatibility_date": "2026-11-24",
-  "workers_dev": true,
+  "workers_dev": false,
   "observability": {
     // Request URLs can contain invitation credentials. Use explicit Analytics
     // Engine columns instead of automatically enriched logs or traces.

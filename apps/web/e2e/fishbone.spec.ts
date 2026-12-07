@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { createDocument, createSheet, createTopic } from "@mindmap/core/model";
-import { openBlankEditor, openFileDialog } from "./fixtures.js";
+import { confirmImport, openBlankEditor, openFileDialog } from "./fixtures.js";
 
 test.use({ isMobile: false, hasTouch: false, viewport: { width: 1600, height: 1000 } });
 
@@ -55,10 +55,10 @@ async function expectClearFishbone(page: Page) {
 test("long fishbone titles and summaries clear the spine at every spacing", async ({ page }, testInfo) => {
   await openBlankEditor(page);
   const importing = await openFileDialog(page, "Import");
-  page.once("dialog", dialog => dialog.accept());
   await importing.locator("input[type=file]").setInputFiles({
     name: "fishbone.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(fishboneDocument())),
   });
+  await confirmImport(importing);
   await expect(importing).toBeHidden();
   if (await page.getByRole("complementary", { name: "AI Chat Assistant" }).isVisible()) {
     await page.getByRole("button", { name: "AI Chat", exact: true }).click();

@@ -1,8 +1,13 @@
-import { expect, type Page } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 
 export async function openFileDialog(page: Page, action: "Import" | "Export") {
   await page.getByRole("button", { name: action, exact: true }).click();
   return page.getByRole("dialog", { name: action + " map", exact: true });
+}
+
+export async function confirmImport(dialog: Locator, locale: "en" | "zh" = "en") {
+  const label = locale === "zh" ? "确认替换并导入" : "Confirm & Import";
+  await dialog.getByRole("button", { name: label, exact: true }).click();
 }
 
 export async function useLocalFixtures(page: Page, signedIn = false) {

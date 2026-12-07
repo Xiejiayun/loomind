@@ -23,8 +23,8 @@ import { MAP_ID, mapTitle } from "../src/drafts/shared.js";
 import { REVIEW_BODY_LIMIT } from "../src/drafts/reviews.js";
 import { authenticateApiToken } from "./api-tokens.js";
 import { replaceCheckpoint } from "./checkpoints.js";
-import { pruneOrphanContentBlobs } from "./content-storage.js";
-import { packDocument, pruneBlocks, unpackDocument, writeDocumentStorage } from "./document-storage.js";
+import { pruneOrphanContentBlobs, upsertContentBlobStatement } from "./content-storage.js";
+import { packDocument, pruneRevisionsStatements, unpackDocument, writeDocumentStorage } from "./document-storage.js";
 import { HttpError, json, readJson } from "./http.js";
 import { queryKnowledgeForSubject, syncKnowledgeIndex } from "./knowledge.js";
 import { accessibleMindmapsListSql, database, mapAccessSql, mindmapPermission, visibleMindmap } from "./permissions.js";
@@ -119,7 +119,10 @@ function applyAgentOps(adapter: LocalImmerSyncAdapter, sheetId: string, rawOps: 
             adapter.applyCommand({ type: "topic/setSubtitle", sheetId, topicId: newId, subtitle: item.subtitle.trim().slice(0, 120) });
           }
           if (Array.isArray(item.labels)) {
-            const labels = item.labels.filter((l): l is string => typeof l === "string" && l.trim().length > 0).slice(0, 6);
+            const labels = item.labels
+              .filter((l): l is string => typeof l === "string" && l.trim().length > 0)
+              .map((l) => l.trim().slice(0, 24))
+              .slice(0, 6);
             if (labels.length) adapter.applyCommand({ type: "topic/setLabels", sheetId, topicId: newId, labels });
           }
           if (item.task === "todo" || item.task === "done") {
@@ -289,6 +292,13 @@ export async function handleAgentApi(
       if (structure) doc.sheets[0].structure = structure;
       if (rawTitle) doc.sheets[0].title = rawTitle;
 
+      // Validate the final document unconditionally (including Markdown imports and title/structure overrides).
+      const validated = safeParseMindmapDocument(doc);
+      if (!validated.success || validateDocumentInvariants(validated.data).length) {
+        throw new HttpError(422, "导图文档格式无效。");
+      }
+      doc = validated.data;
+
       const title = rawTitle || mapTitle(doc);
       const id = crypto.randomUUID();
       const saveToken = crypto.randomUUID();
@@ -375,24 +385,18 @@ export async function handleAgentApi(
         INSERT INTO mindmap_revisions (mindmap_id, revision, title, document, saved_by)
         SELECT id, revision, title, document, ? FROM mindmaps WHERE id = ? AND save_token = ?
       `).bind(subject, mapId, saveToken),
-      ...(nextRevision > MAX_REVISIONS_PER_MAP ? [
-        db.prepare(`
-          DELETE FROM mindmap_revisions
-          WHERE mindmap_id = ? AND is_milestone = 0
-            AND revision != COALESCE((SELECT public_pinned_revision FROM mindmaps WHERE id = ? AND public_view_grant IS NOT NULL AND deleted_at IS NULL), -1)
-            AND revision NOT IN (
-              SELECT revision FROM mindmap_revisions WHERE mindmap_id = ? AND is_milestone = 0 ORDER BY revision DESC LIMIT ?
-            )
-            AND EXISTS (SELECT 1 FROM mindmaps WHERE id = ? AND save_token = ?)
-        `).bind(mapId, mapId, mapId, MAX_REVISIONS_PER_MAP, mapId, saveToken),
-        ...pruneBlocks(db, mapId, saveToken),
-      ] : []),
+      ...(nextRevision > MAX_REVISIONS_PER_MAP ? pruneRevisionsStatements(db, mapId, saveToken, MAX_REVISIONS_PER_MAP) : []),
     ]);
-    if (!updated.meta.changes) throw new HttpError(409, "导图在写入期间被其他端修改，请重试。");
+    if (!updated.meta.changes) {
+      if (packed.blob?.storageBackend === "r2") {
+        await db.batch([upsertContentBlobStatement(db, packed.blob)]).catch(() => {});
+      }
+      throw new HttpError(409, "导图在写入期间被其他端修改，请重试。");
+    }
     await Promise.all([
       syncKnowledgeIndex(db, mapId, nextDoc).catch(() => {}),
       syncPublicLinkKv(env, db, mapId),
-      ...(nextRevision > MAX_REVISIONS_PER_MAP ? [pruneOrphanContentBlobs(env, db, { minAgeMs: 0, limit: 16 }).catch(() => {})] : []),
+      ...(nextRevision > MAX_REVISIONS_PER_MAP ? [pruneOrphanContentBlobs(env, db, { minAgeMs: 0, limit: 16, includeR2: false }).catch(() => {})] : []),
     ]);
     return json({
       id: mapId,

@@ -181,6 +181,10 @@ beforeAll(async () => {
   for (const statement of splitSql(storagePerfMigration)) {
     await platform.env.DB.prepare(statement).run();
   }
+  const maintenanceIndexesMigration = await readFile(new URL("../migrations/0028_maintenance_indexes.sql", import.meta.url), "utf8");
+  for (const statement of splitSql(maintenanceIndexesMigration)) {
+    await platform.env.DB.prepare(statement).run();
+  }
   expect(await platform.env.DB.prepare("SELECT COUNT(*) AS count FROM ai_usage_daily WHERE bucket_key LIKE 'voice:%'").first<number>("count")).toBe(0);
   expect(await platform.env.DB.prepare("SELECT request_count FROM ai_usage_daily WHERE bucket_key = 'sub:keep-me' AND day_utc = '2026-12-01'").first<number>("request_count")).toBe(2);
   expect(await platform.env.DB.prepare("SELECT request_count FROM ai_usage_daily WHERE bucket_key = 'search:tavily' AND day_utc = '2026-12-01'").first<number>("request_count")).toBe(4);
@@ -517,10 +521,11 @@ describe("mindmaps API (local workerd D1)", () => {
     expect(await (await request(manage, "PUT", ownerSession)).json()).toEqual({ token });
     const bearer = { Authorization: `Bearer ${token}` };
     const first = await request(view, "GET", "", undefined, bearer);
-    expect(first.headers.get("ETag")).toBe('"1"');
+    const firstEtag = first.headers.get("ETag") ?? "";
+    expect(firstEtag).toMatch(/^"1-all-[0-9a-f-]{8}"$/);
     expect(first.headers.get("Cache-Control")).toContain("no-store");
     expect(await first.json()).toEqual({ revision: 1, document: { ...doc, deletedIds: [], assets: {} } });
-    const unchanged = { ...bearer, "If-None-Match": '"1"' };
+    const unchanged = { ...bearer, "If-None-Match": firstEtag };
     expect((await request(view, "GET", "", undefined, unchanged)).status).toBe(304);
     expect((await request(view)).status).toBe(404);
     expect((await request(`public-maps/${crypto.randomUUID()}`, "GET", "", undefined, bearer)).status).toBe(404);

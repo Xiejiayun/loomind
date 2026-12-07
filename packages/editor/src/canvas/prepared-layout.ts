@@ -38,7 +38,7 @@ function sameTopic(a: MindmapTopic, b: MindmapTopic): boolean {
 }
 
 function sameSheet(a: MindmapSheet, b: MindmapSheet): boolean {
-  return a === b || (equalFields(a, b, ["title", "rootTopic", "floatingTopics", "summaries"])
+  return a === b || (equalFields(a, b, ["title", "rootTopic", "floatingTopics", "summaries", "pitchDeck", "pitchPlan", "intent", "intentProfile"])
     && sameTopic(a.rootTopic, b.rootTopic) && sameTopics(a.floatingTopics, b.floatingTopics)
     && a.summaries.length === b.summaries.length && a.summaries.every((summary, index) => {
       const other = b.summaries[index];

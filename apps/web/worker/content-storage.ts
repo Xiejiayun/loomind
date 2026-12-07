@@ -306,20 +306,26 @@ export function deleteMindmapBlobRefStatement(
 }
 
 /**
- * Deletes D1-backed orphan `content_blobs` immediately (safe inside or right after a write batch),
- * and sweeps R2-backed orphans older than `minAgeMs` in bounded batches.
+ * Deletes orphan `content_blobs` older than `minAgeMs` in bounded batches.
+ * R2-backed blobs are NEVER swept with `minAgeMs === 0` unless explicitly requested by
+ * scheduled maintenance (with a grace window), preventing a TOCTOU race where a concurrent
+ * writer skips `bucket.put` on `bucket.head` right before an inline R2 delete runs.
  */
 export async function pruneOrphanContentBlobs(
   env: Env,
   db: DbClient,
-  options: { minAgeMs?: number; limit?: number } = {},
+  options: { minAgeMs?: number; limit?: number; includeR2?: boolean } = {},
 ): Promise<{ deletedD1: number; deletedR2: number }> {
-  const cutoff = Date.now() - (options.minAgeMs ?? 5 * 60 * 1000);
+  const includeR2 = options.includeR2 ?? true;
+  const effectiveMinAgeMs = options.minAgeMs ?? 5 * 60 * 1000;
+  const cutoff = Date.now() - effectiveMinAgeMs;
   const limit = Math.max(1, Math.min(500, options.limit ?? 200));
+  const backendClause = includeR2 ? "" : "AND b.storage_backend = 'd1' AND b.r2_key IS NULL";
   const { results } = await db.prepare(`
     SELECT b.sha256, b.storage_backend AS storageBackend, b.r2_key AS r2Key
     FROM content_blobs b
     WHERE b.created_at_ms <= ?
+      ${backendClause}
       AND NOT EXISTS (SELECT 1 FROM content_blob_refs r WHERE r.sha256 = b.sha256)
     LIMIT ?
   `).bind(cutoff, limit).all<{ sha256: string; storageBackend: "d1" | "r2"; r2Key: string | null }>();
@@ -328,12 +334,6 @@ export async function pruneOrphanContentBlobs(
 
   let deletedD1 = 0;
   let deletedR2 = 0;
-  const r2Keys: string[] = [];
-  for (const row of results) {
-    if (row.storageBackend === "r2" || row.r2Key) {
-      r2Keys.push(row.r2Key ?? blobR2Key(row.sha256));
-    }
-  }
 
   // Delete from D1 first only when still unreferenced to avoid racing a concurrent writer reusing the same sha256.
   const stmts = results.map((row) =>
@@ -356,7 +356,7 @@ export async function pruneOrphanContentBlobs(
     }
   }
 
-  if (env.CONTENT_BUCKET && actuallyDeletedR2Keys.length > 0) {
+  if (includeR2 && env.CONTENT_BUCKET && actuallyDeletedR2Keys.length > 0) {
     await env.CONTENT_BUCKET.delete(actuallyDeletedR2Keys).catch(() => {});
   }
   return { deletedD1, deletedR2 };

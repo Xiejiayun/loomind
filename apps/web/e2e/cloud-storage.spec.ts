@@ -123,8 +123,10 @@ test("existing source-linked maps keep photos, private reviews and revocable pub
     expect((await guest.request.get(publicApi, { headers })).status()).toBe(304);
     expect((await guest.request.get(`${api}/comments`, { headers })).status()).toBe(401);
     await share.click();
-    author.once("dialog", (dialog) => dialog.accept());
     await sharing.getByRole("button", { name: "Revoke read-only link" }).click();
+    const revokeDialog = author.getByRole("dialog", { name: "Revoke Public Link" });
+    await revokeDialog.getByRole("button", { name: "Revoke read-only link" }).click();
+    await expect(revokeDialog).toBeHidden();
     await expect(sharing.getByRole("button", { name: "Enable read-only link" })).toBeVisible();
     expect((await guest.request.get(publicApi, { headers })).status()).toBe(404);
     await guest.bringToFront();

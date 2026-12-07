@@ -1,16 +1,23 @@
-import { fileURLToPath } from "node:url";
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
 import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 
+function resolveLoroWebPaths(): { webEntry: string; wasmUrlImport: string } {
+  const requireFromWeb = createRequire(import.meta.url);
+  const coreLoroEntry = requireFromWeb.resolve("@mindmap/core/loro");
+  const requireFromCore = createRequire(coreLoroEntry);
+  const loroDir = dirname(requireFromCore.resolve("loro-crdt/package.json"));
+  return {
+    webEntry: join(loroDir, "web", "index.js"),
+    wasmUrlImport: `${join(loroDir, "web", "loro_wasm_bg.wasm")}?url`,
+  };
+}
+
 function loroStreamingWasmPlugin(): Plugin {
   const virtualId = "\0loro-crdt-streaming";
-  const webEntry = fileURLToPath(
-    new URL("../../packages/core/node_modules/loro-crdt/web/index.js", import.meta.url),
-  );
-  const wasmUrlImport = `${fileURLToPath(
-    new URL("../../packages/core/node_modules/loro-crdt/web/loro_wasm_bg.wasm", import.meta.url),
-  )}?url`;
+  const { webEntry, wasmUrlImport } = resolveLoroWebPaths();
 
   return {
     name: "loomind-loro-streaming-wasm",
@@ -44,17 +51,25 @@ export default defineConfig({
     rollupOptions: {
       output: {
         manualChunks(id) {
-          if (!id.includes("node_modules")) return;
-          if (id.includes("/react/") || id.includes("/react-dom/") || id.includes("/scheduler/")) {
+          const normalized = id.replace(/\\/g, "/");
+          if (!normalized.includes("/node_modules/")) return;
+          if (
+            normalized.includes("/node_modules/react/") ||
+            normalized.includes("/node_modules/react-dom/") ||
+            normalized.includes("/node_modules/scheduler/")
+          ) {
             return "vendor-react";
           }
-          if (id.includes("/@radix-ui/") || id.includes("/cmdk/")) {
+          if (normalized.includes("/@radix-ui/") || normalized.includes("/cmdk/")) {
             return "vendor-ui";
           }
-          if (id.includes("/lucide-react/")) {
+          if (normalized.includes("/@tiptap/") || normalized.includes("/prosemirror-")) {
+            return "vendor-tiptap";
+          }
+          if (normalized.includes("/lucide-react/")) {
             return "vendor-icons";
           }
-          if (id.includes("/@dnd-kit/")) {
+          if (normalized.includes("/@dnd-kit/")) {
             return "vendor-dnd";
           }
         },

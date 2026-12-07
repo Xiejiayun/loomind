@@ -6,6 +6,9 @@ import {
   type AiTransport,
 } from "./protocol.js";
 
+/** Maximum buffered characters for a single incomplete SSE frame (~512 KiB). */
+export const MAX_SSE_BUFFER_CHARS = 512_000;
+
 function mapHttpStatusToCode(status: number, bodyCode?: string): AiErrorCode {
   if (bodyCode) {
     switch (bodyCode) {
@@ -30,17 +33,118 @@ function mapHttpStatusToCode(status: number, bodyCode?: string): AiErrorCode {
   return "UPSTREAM_ERROR";
 }
 
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value && typeof value === "object" && !Array.isArray(value));
+}
+
+function validateSseEventPayload(eventName: AiStreamEvent["event"], data: unknown): AiStreamEvent | null {
+  if (!isPlainRecord(data)) return null;
+  switch (eventName) {
+    case "meta":
+      return typeof data.requestId === "string" ? ({ event: "meta", data } as unknown as AiStreamEvent) : null;
+    case "status":
+      return data.stage === "connecting" || data.stage === "thinking" || data.stage === "streaming"
+        ? ({ event: "status", data: { stage: data.stage } } as AiStreamEvent)
+        : null;
+    case "intent_spec":
+      return isPlainRecord(data.spec) ? ({ event: "intent_spec", data } as unknown as AiStreamEvent) : null;
+    case "clarify":
+      return isPlainRecord(data.spec) && Array.isArray(data.questions)
+        ? ({ event: "clarify", data } as unknown as AiStreamEvent)
+        : null;
+    case "outline_draft":
+      return isPlainRecord(data.spec) && isPlainRecord(data.outline) && Array.isArray(data.outline.branches)
+        ? ({ event: "outline_draft", data } as unknown as AiStreamEvent)
+        : null;
+    case "plan":
+      return typeof data.goal === "string" && Array.isArray(data.steps)
+        ? ({ event: "plan", data } as unknown as AiStreamEvent)
+        : null;
+    case "step":
+      return typeof data.id === "string" && typeof data.title === "string"
+        ? ({ event: "step", data } as unknown as AiStreamEvent)
+        : null;
+    case "map_patch":
+      return isPlainRecord(data.partial) ? ({ event: "map_patch", data } as unknown as AiStreamEvent) : null;
+    case "commands":
+      return Array.isArray(data.ops) ? ({ event: "commands", data } as unknown as AiStreamEvent) : null;
+    case "message_delta":
+      return typeof data.delta === "string"
+        ? ({ event: "message_delta", data: { delta: data.delta } } as AiStreamEvent)
+        : null;
+    case "pivot_suggestions":
+      return Array.isArray(data.suggestions)
+        ? ({ event: "pivot_suggestions", data } as unknown as AiStreamEvent)
+        : null;
+    case "pitch_outline":
+      return typeof data.deckTitle === "string" && Array.isArray(data.slides)
+        ? ({ event: "pitch_outline", data } as unknown as AiStreamEvent)
+        : null;
+    case "pitch_slide":
+      return isPlainRecord(data.slide) ? ({ event: "pitch_slide", data } as unknown as AiStreamEvent) : null;
+    case "pitch_qa":
+      return Array.isArray(data.qaBrief) ? ({ event: "pitch_qa", data } as unknown as AiStreamEvent) : null;
+    case "pitch_slide_patch":
+      return typeof data.slideId === "string" && isPlainRecord(data.slide)
+        ? ({ event: "pitch_slide_patch", data } as unknown as AiStreamEvent)
+        : null;
+    case "pitch_gap_result":
+      return typeof data.slideId === "string" && typeof data.candidateText === "string" && Array.isArray(data.citations)
+        ? ({ event: "pitch_gap_result", data } as unknown as AiStreamEvent)
+        : null;
+    case "error": {
+      const code = mapHttpStatusToCode(500, typeof data.code === "string" ? data.code : undefined);
+      const message =
+        typeof data.message === "string" && data.message.trim()
+          ? data.message
+          : "AI service stream error";
+      const retryAfterSec =
+        typeof data.retryAfterSec === "number" && Number.isFinite(data.retryAfterSec)
+          ? data.retryAfterSec
+          : undefined;
+      return {
+        event: "error",
+        data: { code, message, ...(retryAfterSec !== undefined ? { retryAfterSec } : {}) },
+      };
+    }
+    case "done":
+      return {
+        event: "done",
+        data: {
+          summary: typeof data.summary === "string" ? data.summary : "",
+          appliedCount: typeof data.appliedCount === "number" && Number.isFinite(data.appliedCount) ? data.appliedCount : 0,
+          ...(isPlainRecord(data.stats) ? { stats: data.stats } : {}),
+          ...(Array.isArray(data.highlights) ? { highlights: data.highlights } : {}),
+          ...(data.awaitingInput === "clarify" || data.awaitingInput === "outline_draft"
+            ? { awaitingInput: data.awaitingInput }
+            : {}),
+        },
+      } as AiStreamEvent;
+    default:
+      return null;
+  }
+}
+
 /**
- * Parses a standard SSE byte stream into typed `AiStreamEvent` frames.
- * Comment lines (e.g. `: ping`) are ignored cleanly.
+ * Parses a standard SSE byte stream into typed, validated `AiStreamEvent` frames.
+ * - Handles LF (`\n`), CRLF (`\r\n`), and standalone CR (`\r`) per WHATWG SSE spec
+ *   incrementally per chunk (O(N), no per-chunk full-buffer regex).
+ * - Enforces a bounded frame buffer (`MAX_SSE_BUFFER_CHARS`) so misbehaving streams
+ *   cannot cause unbounded memory growth.
+ * - Ignores comment lines (e.g. `: ping`) and drops malformed/non-object payloads cleanly.
  */
 export async function* parseSseStream(
   stream: ReadableStream<Uint8Array>,
   signal?: AbortSignal,
+  maxBufferChars: number = MAX_SSE_BUFFER_CHARS,
 ): AsyncGenerator<AiStreamEvent> {
   const reader = stream.getReader();
   const decoder = new TextDecoder();
-  let buffer = "";
+  let pendingLine = "";
+  let trailingCr = false;
+  let blockChars = 0;
+  let eventName = "";
+  let dataLines: string[] = [];
   let finished = false;
 
   const abortError = () => new AiClientError("ABORTED", "Request aborted");
@@ -50,30 +154,111 @@ export async function* parseSseStream(
   };
   signal?.addEventListener("abort", onAbort, { once: true });
 
+  const flushBlock = (): AiStreamEvent | null => {
+    const ev = eventName;
+    const lines = dataLines;
+    eventName = "";
+    dataLines = [];
+    blockChars = 0;
+    return parseSseEventFields(ev, lines);
+  };
+
+  const processLine = (line: string): AiStreamEvent | null => {
+    if (line === "") {
+      return flushBlock();
+    }
+    if (line.startsWith(":")) return null;
+
+    blockChars += line.length + 1;
+    if (blockChars > maxBufferChars) {
+      throw new AiClientError("UPSTREAM_ERROR", "SSE event frame exceeded maximum buffer size");
+    }
+
+    if (line.startsWith("event:")) {
+      const val = line.slice(6);
+      eventName = (val.startsWith(" ") ? val.slice(1) : val).trim();
+    } else if (line.startsWith("data:")) {
+      const val = line.slice(5);
+      // Per WHATWG EventSource spec: strip at most a single leading U+0020 space
+      dataLines.push(val.startsWith(" ") ? val.slice(1) : val);
+    }
+    return null;
+  };
+
+  const feedText = (chunk: string): AiStreamEvent[] => {
+    const emitted: AiStreamEvent[] = [];
+    let i = 0;
+    if (trailingCr) {
+      trailingCr = false;
+      if (chunk.length > 0 && chunk[0] === "\n") {
+        i = 1;
+      }
+    }
+
+    let lineStart = i;
+    for (; i < chunk.length; i++) {
+      const ch = chunk[i];
+      if (ch === "\n" || ch === "\r") {
+        const segment = chunk.slice(lineStart, i);
+        const fullLine = pendingLine ? pendingLine + segment : segment;
+        pendingLine = "";
+        const ev = processLine(fullLine);
+        if (ev) emitted.push(ev);
+        if (ch === "\r") {
+          if (i + 1 < chunk.length) {
+            if (chunk[i + 1] === "\n") i += 1;
+          } else {
+            trailingCr = true;
+          }
+        }
+        lineStart = i + 1;
+      }
+    }
+
+    if (lineStart < chunk.length) {
+      pendingLine += chunk.slice(lineStart);
+      if (pendingLine.length + blockChars > maxBufferChars) {
+        throw new AiClientError("UPSTREAM_ERROR", "SSE line exceeded maximum buffer size");
+      }
+    }
+    return emitted;
+  };
+
   try {
     for (;;) {
       if (signal?.aborted) throw abortError();
       const { done, value } = await reader.read();
       if (signal?.aborted) throw abortError();
-      if (done) { finished = true; break; }
-      buffer += decoder.decode(value, { stream: true });
-      buffer = buffer.replace(/\r\n/g, "\n");
-
-      let sepIndex: number;
-      while ((sepIndex = buffer.indexOf("\n\n")) !== -1) {
+      if (done) {
+        finished = true;
+        break;
+      }
+      const chunk = decoder.decode(value, { stream: true });
+      for (const ev of feedText(chunk)) {
         if (signal?.aborted) throw abortError();
-        const rawBlock = buffer.slice(0, sepIndex);
-        buffer = buffer.slice(sepIndex + 2);
-        const parsed = parseSseBlock(rawBlock);
-        if (parsed) yield parsed;
+        yield ev;
       }
     }
 
-    buffer += decoder.decode();
-    buffer = buffer.replace(/\r\n/g, "\n").trim();
-    if (buffer) {
-      const parsed = parseSseBlock(buffer);
-      if (parsed) yield parsed;
+    const tail = decoder.decode();
+    if (tail) {
+      for (const ev of feedText(tail)) {
+        if (signal?.aborted) throw abortError();
+        yield ev;
+      }
+    }
+    if (pendingLine) {
+      const lineEv = processLine(pendingLine);
+      pendingLine = "";
+      if (lineEv) {
+        if (signal?.aborted) throw abortError();
+        yield lineEv;
+      }
+    }
+    const finalEv = flushBlock();
+    if (finalEv) {
+      if (signal?.aborted) throw abortError();
+      yield finalEv;
     }
   } catch (err) {
     if (signal?.aborted) throw abortError();
@@ -89,24 +274,34 @@ export async function* parseSseStream(
   }
 }
 
-function parseSseBlock(block: string): AiStreamEvent | null {
-  let eventName = "";
-  const dataLines: string[] = [];
+const KNOWN_SSE_EVENTS = new Set<AiStreamEvent["event"]>([
+  "meta",
+  "status",
+  "intent_spec",
+  "clarify",
+  "outline_draft",
+  "plan",
+  "step",
+  "map_patch",
+  "commands",
+  "message_delta",
+  "pivot_suggestions",
+  "pitch_outline",
+  "pitch_slide",
+  "pitch_qa",
+  "pitch_slide_patch",
+  "pitch_gap_result",
+  "error",
+  "done",
+]);
 
-  for (const line of block.split("\n")) {
-    if (!line || line.startsWith(":")) continue;
-    if (line.startsWith("event:")) {
-      eventName = line.slice(6).trim();
-    } else if (line.startsWith("data:")) {
-      dataLines.push(line.slice(5).trimStart());
-    }
-  }
-
+function parseSseEventFields(eventName: string, dataLines: string[]): AiStreamEvent | null {
   if (!eventName || dataLines.length === 0) return null;
+  if (!KNOWN_SSE_EVENTS.has(eventName as AiStreamEvent["event"])) return null;
   const payload = dataLines.join("\n");
   try {
     const data = JSON.parse(payload);
-    return { event: eventName, data } as AiStreamEvent;
+    return validateSseEventPayload(eventName as AiStreamEvent["event"], data);
   } catch {
     return null;
   }

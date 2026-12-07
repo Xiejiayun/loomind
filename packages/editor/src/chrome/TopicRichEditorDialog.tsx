@@ -8,7 +8,9 @@ import {
   type MindmapSheet,
   type MindmapTopic,
 } from "@loomind/core";
+import { sanitizeSafeHref } from "../canvas/contrast.js";
 import { useEditorI18n } from "../i18n.js";
+import { isImeComposingEvent } from "./input-guards.js";
 
 export type TopicInlineEditorModalState =
   | { kind: "note"; topicId: string }
@@ -43,6 +45,8 @@ export const TopicRichEditorDialog: React.FC<{
   const [labelValue, setLabelValue] = useState("");
   const [topicQuery, setTopicQuery] = useState("");
   const [selectedTopicTarget, setSelectedTopicTarget] = useState("");
+  const [urlError, setUrlError] = useState<string | null>(null);
+  const eqComposingRef = React.useRef(false);
 
   useEffect(() => {
     if (!state || !topic) return;
@@ -69,6 +73,7 @@ export const TopicRichEditorDialog: React.FC<{
         setSelectedTopicTarget("");
       }
       setTopicQuery("");
+      setUrlError(null);
     }
   }, [state, topic]);
 
@@ -190,8 +195,15 @@ export const TopicRichEditorDialog: React.FC<{
                 autoFocus
                 type="text"
                 value={latexText}
+                onCompositionStart={() => {
+                  eqComposingRef.current = true;
+                }}
+                onCompositionEnd={() => {
+                  eqComposingRef.current = false;
+                }}
                 onChange={(e) => setLatexText(e.target.value)}
                 onKeyDown={(e) => {
+                  if (isImeComposingEvent(e, eqComposingRef.current)) return;
                   if (e.key === "Enter") {
                     e.preventDefault();
                     onSaveEquation(topic.id, latexText.trim());
@@ -261,10 +273,18 @@ export const TopicRichEditorDialog: React.FC<{
                   autoFocus
                   type="url"
                   value={urlValue}
-                  onChange={(e) => setUrlValue(e.target.value)}
+                  onChange={(e) => {
+                    setUrlValue(e.target.value);
+                    if (urlError) setUrlError(null);
+                  }}
                   placeholder={t.dock.linkUrlPlaceholder}
                   className={inputCls}
                 />
+                {urlError && (
+                  <p role="alert" className="text-[11px] font-medium text-red-500">
+                    {urlError}
+                  </p>
+                )}
                 <input
                   type="text"
                   value={labelValue}
@@ -334,7 +354,15 @@ export const TopicRichEditorDialog: React.FC<{
                     onClick={() => {
                       if (linkTab === "url") {
                         const trimmed = urlValue.trim();
-                        if (!trimmed || trimmed === "https://" || trimmed === "http://") return;
+                        if (!trimmed || trimmed === "https://" || trimmed === "http://") {
+                          setUrlError(t.rejections.INVALID_HREF);
+                          return;
+                        }
+                        if (!sanitizeSafeHref(trimmed)) {
+                          setUrlError(t.rejections.INVALID_HREF);
+                          return;
+                        }
+                        setUrlError(null);
                         onSaveHref(topic.id, {
                           kind: "url",
                           target: trimmed,

@@ -131,6 +131,7 @@ export class DraftWorkspace {
   private recoveredFrom?: RecoverySource;
   private otherDrafts: V2DraftRecord[] = [];
   private corruptRecords: V2CorruptRecord[] = [];
+  private lastStatusBase?: SyncState;
   private localTimer?: ReturnType<typeof setTimeout>;
   private cloudTimer?: ReturnType<typeof setTimeout>;
   private remoteRefreshTimer?: ReturnType<typeof setTimeout>;
@@ -165,11 +166,25 @@ export class DraftWorkspace {
 
   private emitStatus(base: SyncState) {
     if (this.closed) return;
+    this.lastStatusBase = base;
     this.status({
       ...base,
       corruptCount: this.corruptRecords.length,
       otherDraftCount: this.otherDrafts.length,
     });
+  }
+
+  private reemitStatus() {
+    if (this.lastStatusBase) {
+      this.emitStatus(this.lastStatusBase);
+    }
+  }
+
+  setWorkspaceId(workspaceId: string | null) {
+    this.workspaceId = workspaceId;
+    if (this.draft) {
+      this.draft = { ...this.draft, workspaceId };
+    }
   }
 
   private conflictState(): SyncState {
@@ -240,6 +255,12 @@ export class DraftWorkspace {
     if (!this.storage.discardCorruptRecord) return;
     await this.storage.discardCorruptRecord(corruptKey);
     this.corruptRecords = this.corruptRecords.filter((r) => r.corruptKey !== corruptKey);
+    if (!this.closed) {
+      if (this.corruptRecords.length === 0) {
+        this.localError("");
+      }
+      this.reemitStatus();
+    }
   }
 
   async discardOtherDraft(
@@ -264,6 +285,7 @@ export class DraftWorkspace {
         this.otherDrafts.map((d) => (d.writerId === writerId ? res.current : d)),
       );
     }
+    if (!this.closed) this.reemitStatus();
     return res;
   }
 

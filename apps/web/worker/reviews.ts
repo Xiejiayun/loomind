@@ -105,12 +105,21 @@ export async function handleNodeReviews(request: Request, env: Env, subject: str
     const cursor = rawCursor === null ? Number.MAX_SAFE_INTEGER : numericId(rawCursor);
     const [threadRes, repliesRes] = await db.batch([
       guarded(`SELECT ${columns} FROM mindmap_review_threads WHERE mindmap_id = ?2 AND id = ?3 AND ${mayRead}`, threadId!),
-      guarded(`SELECT id, author, body, created_at AS createdAt FROM mindmap_review_replies WHERE thread_id = ?3 AND id < ?4 AND ${mayRead} ORDER BY id DESC LIMIT ?5`,
+      guarded(`SELECT id, author, body, mentions_json AS mentionsJson, created_at AS createdAt FROM mindmap_review_replies WHERE thread_id = ?3 AND id < ?4 AND ${mayRead} ORDER BY id DESC LIMIT ?5`,
         threadId!, cursor, pageSize + 1),
     ]);
-    const thread = threadRes.results[0] as ReviewThread | undefined;
-    if (!thread) throw missing();
-    const { items, nextCursor } = pageOf(repliesRes.results as ReviewMessage[]);
+    const rawThread = threadRes.results[0] as (ReviewThread & { mentionsJson?: string | null }) | undefined;
+    if (!rawThread) throw missing();
+    const { mentionsJson: threadMentionsJson, ...threadRest } = rawThread;
+    const thread: ReviewThread = {
+      ...threadRest,
+      ...(threadMentionsJson ? { mentions: JSON.parse(threadMentionsJson) as string[] } : {}),
+    };
+    const rawReplies = repliesRes.results as Array<ReviewMessage & { mentionsJson?: string | null }>;
+    const { items, nextCursor } = pageOf(rawReplies.map(({ mentionsJson, ...rest }) => ({
+      ...rest,
+      ...(mentionsJson ? { mentions: JSON.parse(mentionsJson) as string[] } : {}),
+    })));
     return json({ ...rights, thread, replies: items, nextCursor });
   }
 

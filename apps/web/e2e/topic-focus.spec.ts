@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { createDocument, createTopic } from "@mindmap/core/model";
-import { openBlankEditor, openFileDialog } from "./fixtures.js";
+import { confirmImport, openBlankEditor, openFileDialog } from "./fixtures.js";
 
 async function observeInitialCaret(page: Page) {
   await page.addInitScript(() => {
@@ -60,8 +60,8 @@ async function openTopic(page: Page) {
   doc.sheets[0].rootTopic.children = [createTopic("focus-target", "First paragraph")];
   doc.sheets[0].rootTopic.children[0].title.content.push({ type: "paragraph", content: [{ type: "text", text: "末尾😀" }] });
   const dialog = await openFileDialog(page, "Import");
-  page.once("dialog", confirmation => confirmation.accept());
   await dialog.locator("input[type=file]").setInputFiles({ name: "focus.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(doc)) });
+  await confirmImport(dialog);
   await expect(dialog).toBeHidden();
   const topic = page.locator('[data-topic-id="focus-target"]');
   await topic.click();

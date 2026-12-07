@@ -1,11 +1,10 @@
 import {
   blobR2Key,
-  gzipBytes,
   prepareContentBlob,
   pruneOrphanContentBlobs,
   toUint8Array,
-  upsertContentBlobStatement,
-  upsertResourceBlobRefStatement,
+  upsertMindmapBlobRefStatement,
+  upsertMindmapContentBlobStatement,
 } from "./content-storage.js";
 import { unpackDocument } from "./document-storage.js";
 import { syncKnowledgeIndex } from "./knowledge.js";
@@ -92,25 +91,28 @@ export async function runMaintenance(
     await invalidatePublicLinkKv(env, row.id);
   }
 
-  // 2. GC expired invites, revoked tokens, >90d historical quota rows, expired idempotency keys, and stale presence.
-  //    Note: `ai_usage_daily` shares per-user `sub:*` daily rows and monthly `search:tavily` rows; filtering strictly
-  //    by `day_utc < 90 days ago` preserves current month's Tavily counter and recent Pro counters safely.
+  // 2. GC expired invites, revoked tokens, >90d historical quota rows, >1d per-minute rate-limit rows,
+  //    expired idempotency keys, and stale presence. Separate OR branches so SQLite uses dedicated indexes.
+  const rateLimitCutoff = new Date(nowMs - DAY_MS).toISOString().slice(0, 16);
   const gcResults = await db.batch([
-    db.prepare("DELETE FROM share_invites WHERE expires_at < ? OR (revoked_at IS NOT NULL AND revoked_at < ?)")
-      .bind(inviteCutoffMs, inviteCutoffMs),
-    db.prepare("DELETE FROM direct_invites WHERE expires_at < ? OR (status != 'pending' AND COALESCE(responded_at, 0) < ?)")
-      .bind(inviteCutoffMs, inviteCutoffMs),
+    db.prepare("DELETE FROM share_invites WHERE expires_at < ?").bind(inviteCutoffMs),
+    db.prepare("DELETE FROM share_invites WHERE revoked_at IS NOT NULL AND revoked_at < ?").bind(inviteCutoffMs),
+    db.prepare("DELETE FROM direct_invites WHERE expires_at < ?").bind(inviteCutoffMs),
+    db.prepare("DELETE FROM direct_invites WHERE status != 'pending' AND responded_at IS NOT NULL AND responded_at < ?").bind(inviteCutoffMs),
     db.prepare("DELETE FROM api_tokens WHERE revoked_at IS NOT NULL AND revoked_at < ?").bind(revokedIsoCutoff),
     db.prepare("DELETE FROM ai_usage_daily WHERE day_utc < ?").bind(quotaDayCutoff),
+    db.prepare("DELETE FROM ai_usage_daily WHERE bucket_key LIKE 'pub_pw:%' AND day_utc < ?").bind(rateLimitCutoff),
     db.prepare("DELETE FROM idempotency_keys WHERE expires_at_ms <= ?").bind(nowMs),
     db.prepare("DELETE FROM mindmap_presence WHERE updated_at < ?").bind(presenceCutoffMs),
   ]);
-  report.prunedShareInvites = Number(gcResults[0].meta.changes ?? 0);
-  report.prunedDirectInvites = Number(gcResults[1].meta.changes ?? 0);
-  report.prunedApiTokens = Number(gcResults[2].meta.changes ?? 0);
-  report.prunedQuotaRows = Number(gcResults[3].meta.changes ?? 0);
-  report.prunedIdempotencyKeys = Number(gcResults[4].meta.changes ?? 0);
-  report.prunedStalePresence = Number(gcResults[5].meta.changes ?? 0);
+  report.prunedShareInvites = Number(gcResults[0].meta.changes ?? 0) + Number(gcResults[1].meta.changes ?? 0);
+  report.prunedDirectInvites = Number(gcResults[2].meta.changes ?? 0) + Number(gcResults[3].meta.changes ?? 0);
+  report.prunedApiTokens = Number(gcResults[4].meta.changes ?? 0);
+  report.prunedQuotaRows =
+    Number(gcResults[5].meta.changes ?? 0) +
+    Number(gcResults[6].meta.changes ?? 0);
+  report.prunedIdempotencyKeys = Number(gcResults[7].meta.changes ?? 0);
+  report.prunedStalePresence = Number(gcResults[8].meta.changes ?? 0);
 
   // 3. Sweep unreferenced content blobs from both D1 and R2 (5-minute grace window protects concurrent writers).
   const orphans = await pruneOrphanContentBlobs(env, db, { minAgeMs: 5 * 60 * 1000, limit: 200 });
@@ -170,14 +172,17 @@ export async function runMaintenance(
       const rawJson = JSON.stringify(doc);
       const blob = await prepareContentBlob(env, rawJson);
       if (!blob) continue;
+      const token = crypto.randomUUID();
+      // CAS-guard `content_blobs` and `content_blob_refs` updates via `save_token` so a concurrent user save
+      // can never have its newer `('mindmap', 'head')` ref overwritten by a stale legacy migration.
       const [migrated] = await db.batch([
         db.prepare(`
           UPDATE mindmaps
-          SET document = ?, content_bytes = COALESCE(content_bytes, ?)
+          SET document = ?, content_bytes = COALESCE(content_bytes, ?), save_token = ?
           WHERE id = ? AND revision = ? AND substr(document, 1, 5) != 'blob:'
-        `).bind(blob.pointer, blob.rawBytes, row.id, row.revision),
-        upsertContentBlobStatement(db, blob),
-        upsertResourceBlobRefStatement(db, row.id, "mindmap", "head", blob.sha256),
+        `).bind(blob.pointer, blob.rawBytes, token, row.id, row.revision),
+        upsertMindmapContentBlobStatement(db, row.id, token, blob, "save_token"),
+        upsertMindmapBlobRefStatement(db, row.id, token, "mindmap", "head", blob.sha256, "save_token"),
       ]);
       if (Number(migrated.meta.changes ?? 0) > 0) {
         report.migratedLegacyMaps += 1;
@@ -206,31 +211,111 @@ export async function runMaintenance(
     }
   }
 
-  // 7. Write a daily compressed logical metadata backup to R2 (enables per-map / per-user recovery
-  //    independently of whole-database D1 Time Travel).
+  // 7. Write a daily compressed logical metadata backup to R2 using paginated streaming gzip
+  //    (eliminates loading 65k rows into Worker RAM and avoids silent LIMIT truncation).
   if (env.CONTENT_BUCKET && !options.skipBackup) {
     const day = new Date(nowMs).toISOString().slice(0, 10);
     const key = `backups/daily/${day}/metadata.ndjson.gz`;
-    const tables = [
-      { name: "workspaces", sql: "SELECT id, owner, name, created_at FROM workspaces LIMIT 5000" },
-      { name: "workspace_members", sql: "SELECT workspace_id, subject, role, email FROM workspace_members LIMIT 10000" },
-      { name: "mindmaps", sql: "SELECT id, owner, title, revision, document, updated_at, workspace_id, deleted_at, public_pinned_revision, content_bytes FROM mindmaps LIMIT 10000" },
-      { name: "mindmap_members", sql: "SELECT mindmap_id, subject, role, email FROM mindmap_members LIMIT 10000" },
-      { name: "mindmap_revisions", sql: "SELECT mindmap_id, revision, title, document, saved_by, created_at, milestone_name, is_milestone FROM mindmap_revisions LIMIT 20000" },
-      { name: "workspace_templates", sql: "SELECT id, workspace_id, title, document, created_at FROM workspace_templates LIMIT 5000" },
-      { name: "account_entitlements", sql: "SELECT user_sub, plan_tier, status, ai_daily_limit, mcp_enabled, updated_at FROM account_entitlements LIMIT 5000" },
+    const PAGE_SIZE = 500;
+    const MAX_PAGES_PER_TABLE = 100; // 50,000 rows/table safety cap to stay inside Cron CPU/subrequest budgets
+    const capturedAt = new Date(nowMs).toISOString();
+
+    type TablePageSpec = {
+      name: string;
+      firstPageSql: string;
+      nextPageSql: string;
+      cursorOf: (row: Record<string, unknown>) => unknown[];
+    };
+
+    const tables: TablePageSpec[] = [
+      {
+        name: "workspaces",
+        firstPageSql: `SELECT id, owner, name, created_at FROM workspaces ORDER BY id ASC LIMIT ${PAGE_SIZE}`,
+        nextPageSql: `SELECT id, owner, name, created_at FROM workspaces WHERE id > ? ORDER BY id ASC LIMIT ${PAGE_SIZE}`,
+        cursorOf: (r) => [r.id],
+      },
+      {
+        name: "workspace_members",
+        firstPageSql: `SELECT workspace_id, subject, role, email FROM workspace_members ORDER BY workspace_id ASC, subject ASC LIMIT ${PAGE_SIZE}`,
+        nextPageSql: `SELECT workspace_id, subject, role, email FROM workspace_members WHERE (workspace_id, subject) > (?, ?) ORDER BY workspace_id ASC, subject ASC LIMIT ${PAGE_SIZE}`,
+        cursorOf: (r) => [r.workspace_id, r.subject],
+      },
+      {
+        name: "mindmaps",
+        firstPageSql: `SELECT id, owner, title, revision, document, updated_at, workspace_id, deleted_at, public_pinned_revision, content_bytes FROM mindmaps ORDER BY id ASC LIMIT ${PAGE_SIZE}`,
+        nextPageSql: `SELECT id, owner, title, revision, document, updated_at, workspace_id, deleted_at, public_pinned_revision, content_bytes FROM mindmaps WHERE id > ? ORDER BY id ASC LIMIT ${PAGE_SIZE}`,
+        cursorOf: (r) => [r.id],
+      },
+      {
+        name: "mindmap_members",
+        firstPageSql: `SELECT mindmap_id, subject, role, email FROM mindmap_members ORDER BY mindmap_id ASC, subject ASC LIMIT ${PAGE_SIZE}`,
+        nextPageSql: `SELECT mindmap_id, subject, role, email FROM mindmap_members WHERE (mindmap_id, subject) > (?, ?) ORDER BY mindmap_id ASC, subject ASC LIMIT ${PAGE_SIZE}`,
+        cursorOf: (r) => [r.mindmap_id, r.subject],
+      },
+      {
+        name: "mindmap_revisions",
+        firstPageSql: `SELECT mindmap_id, revision, title, document, saved_by, created_at, milestone_name, is_milestone FROM mindmap_revisions ORDER BY mindmap_id ASC, revision ASC LIMIT ${PAGE_SIZE}`,
+        nextPageSql: `SELECT mindmap_id, revision, title, document, saved_by, created_at, milestone_name, is_milestone FROM mindmap_revisions WHERE (mindmap_id, revision) > (?, ?) ORDER BY mindmap_id ASC, revision ASC LIMIT ${PAGE_SIZE}`,
+        cursorOf: (r) => [r.mindmap_id, r.revision],
+      },
+      {
+        name: "workspace_templates",
+        firstPageSql: `SELECT id, workspace_id, title, document, created_at FROM workspace_templates ORDER BY id ASC LIMIT ${PAGE_SIZE}`,
+        nextPageSql: `SELECT id, workspace_id, title, document, created_at FROM workspace_templates WHERE id > ? ORDER BY id ASC LIMIT ${PAGE_SIZE}`,
+        cursorOf: (r) => [r.id],
+      },
+      {
+        name: "account_entitlements",
+        firstPageSql: `SELECT user_sub, plan_tier, status, ai_daily_limit, mcp_enabled, updated_at FROM account_entitlements ORDER BY user_sub ASC LIMIT ${PAGE_SIZE}`,
+        nextPageSql: `SELECT user_sub, plan_tier, status, ai_daily_limit, mcp_enabled, updated_at FROM account_entitlements WHERE user_sub > ? ORDER BY user_sub ASC LIMIT ${PAGE_SIZE}`,
+        cursorOf: (r) => [r.user_sub],
+      },
     ];
-    const lines: string[] = [JSON.stringify({ meta: "loomind-logical-backup-v1", capturedAt: new Date(nowMs).toISOString() })];
-    for (const table of tables) {
-      const { results } = await db.prepare(table.sql).all();
-      for (const record of results) {
-        lines.push(JSON.stringify({ table: table.name, row: record }));
+
+    const gzipStream = new CompressionStream("gzip");
+    const writer = gzipStream.writable.getWriter();
+    const readCompressed = new Response(gzipStream.readable).arrayBuffer();
+    let totalRows = 0;
+    let truncatedTables = 0;
+
+    const writeLine = async (line: string) => {
+      await writer.write(encoder.encode(`${line}\n`));
+    };
+
+    try {
+      await writeLine(JSON.stringify({ meta: "loomind-logical-backup-v1", capturedAt }));
+      for (const table of tables) {
+        let cursor: unknown[] | null = null;
+        for (let page = 0; page < MAX_PAGES_PER_TABLE; page += 1) {
+          const stmt = cursor
+            ? db.prepare(table.nextPageSql).bind(...cursor)
+            : db.prepare(table.firstPageSql);
+          const { results } = await stmt.all<Record<string, unknown>>();
+          if (results.length === 0) break;
+          let chunk = "";
+          for (const record of results) {
+            chunk += `${JSON.stringify({ table: table.name, row: record })}\n`;
+          }
+          await writer.write(encoder.encode(chunk));
+          totalRows += results.length;
+          if (results.length < PAGE_SIZE) break;
+          cursor = table.cursorOf(results[results.length - 1]);
+          if (page === MAX_PAGES_PER_TABLE - 1) {
+            truncatedTables += 1;
+          }
+        }
       }
+      await writeLine(JSON.stringify({ meta: "loomind-logical-backup-end", totalRows, truncatedTables }));
+      await writer.close();
+    } catch (err) {
+      await writer.abort(err).catch(() => {});
+      throw err;
     }
-    const compressed = await gzipBytes(encoder.encode(lines.join("\n") + "\n"));
+
+    const compressed = new Uint8Array(await readCompressed);
     await env.CONTENT_BUCKET.put(key, compressed, {
       httpMetadata: { contentType: "application/x-ndjson", contentEncoding: "gzip" },
-      customMetadata: { capturedAt: new Date(nowMs).toISOString() },
+      customMetadata: { capturedAt, totalRows: String(totalRows), truncatedTables: String(truncatedTables) },
     });
     report.backupKey = key;
   }

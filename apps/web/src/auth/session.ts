@@ -39,16 +39,23 @@ export function useSession() {
   }, []);
 
   useEffect(() => {
+    let lastFocusRefreshAt = 0;
+    const refreshOnFocus = () => {
+      const now = Date.now();
+      if (now - lastFocusRefreshAt < 15_000) return;
+      lastFocusRefreshAt = now;
+      void refresh();
+    };
     void refresh();
     if (typeof BroadcastChannel !== "undefined") {
       channel.current = new BroadcastChannel("loomind-auth");
       channel.current.onmessage = refresh;
     }
-    window.addEventListener("focus", refresh);
+    window.addEventListener("focus", refreshOnFocus);
     const cancelPending = () => { ++version.current; };
     return () => {
       cancelPending();
-      window.removeEventListener("focus", refresh);
+      window.removeEventListener("focus", refreshOnFocus);
       channel.current?.close();
       channel.current = null;
     };
@@ -56,7 +63,8 @@ export function useSession() {
 
   useEffect(() => {
     if (!session?.expiresAt) return;
-    const timer = window.setTimeout(refresh, Math.max(0, session.expiresAt - Date.now() + 1000));
+    const delay = Math.min(2_147_483_647, Math.max(0, session.expiresAt - Date.now() + 1000));
+    const timer = window.setTimeout(refresh, delay);
     return () => window.clearTimeout(timer);
   }, [session?.expiresAt, refresh]);
 

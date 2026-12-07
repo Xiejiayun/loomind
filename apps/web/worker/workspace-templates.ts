@@ -31,7 +31,7 @@ export async function workspaceTemplates(request: Request, env: Env, db: DbClien
       deleteResourceBlobRefsStatement(db, template!),
     ]);
     if (!result.meta.changes) throw new HttpError(404, "模板不存在。");
-    await pruneOrphanContentBlobs(env, db, { minAgeMs: 0, limit: 16 }).catch(() => {});
+    await pruneOrphanContentBlobs(env, db, { minAgeMs: 0, limit: 16, includeR2: false }).catch(() => {});
     return json({ deleted: true });
   }
 

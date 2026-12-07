@@ -77,8 +77,10 @@ test("edits a saved single-topic map in place even without any conversation hist
   await expect(chat.getByText(/Pro searches Tavily/)).toBeVisible();
   const prompt = "Rename this topic to Research";
   await chat.getByRole("textbox").fill(prompt);
-  page.once("dialog", dialog => dialog.dismiss());
   await chat.getByRole("button", { name: "Regenerate entire map…" }).click();
+  const confirmDialog = page.getByRole("dialog", { name: "Regenerate entire map" });
+  await confirmDialog.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(confirmDialog).toBeHidden();
   await expect(chat.getByRole("textbox")).toHaveValue(prompt);
   const request = page.waitForRequest("**/api/ai/stream");
   const saved = page.waitForResponse(response => response.url() === api && response.request().method() === "PUT" && response.ok());
@@ -120,8 +122,10 @@ for (const [mode, description] of Object.entries(cases)) test(description, async
   const pendingWrite = recover ? page.waitForRequest((req) => req.url() === api && req.method() === "PUT") : undefined;
   const published = recover ? page.waitForResponse((response) => response.url() === api + "/collab" && response.request().method() === "POST"
     && !!response.request().postDataJSON().updateB64 && response.ok()) : undefined;
-  page.once("dialog", dialog => dialog.accept());
   await chat.getByRole("button", { name: "Regenerate entire map…" }).click();
+  const regenerateDialog = page.getByRole("dialog", { name: "Regenerate entire map" });
+  await regenerateDialog.getByRole("button", { name: "Regenerate", exact: true }).click();
+  await expect(regenerateDialog).toBeHidden();
   await expect(chat.getByText("Fixture complete", { exact: true }).first()).toBeVisible();
   await checkCanvas(page);
   if (recover) {

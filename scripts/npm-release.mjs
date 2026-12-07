@@ -46,14 +46,48 @@ export function inspectArchives(directory, version) {
     assert.ok(!manifest.private && !manifest.publishConfig?.registry);
     assert.equal(manifest.repository.url, repository);
     assert.equal(manifest.repository.directory, `packages/${id}`);
-    for (const [dep, spec] of Object.entries(manifest.dependencies)) {
+    const manifestDeps = manifest.dependencies ?? {};
+    for (const [dep, spec] of Object.entries(manifestDeps)) {
       assert.ok(!dep.startsWith("@mindmap/") && !/^(?:workspace|file|link):/.test(spec), `${name} contains a local dependency: ${dep}@${spec}`);
     }
     const dependencies = Object.fromEntries(packageIds.slice(0, index).map(sibling => [`@loomind/${sibling}`, version]));
-    assert.deepEqual(Object.fromEntries(Object.entries(manifest.dependencies).filter(([dep]) => dep.startsWith("@loomind/"))), dependencies);
+    assert.deepEqual(Object.fromEntries(Object.entries(manifestDeps).filter(([dep]) => dep.startsWith("@loomind/"))), dependencies);
     const integrity = "sha512-" + createHash("sha512").update(readFileSync(file)).digest("base64");
     return { name, version, file, dependencies, integrity };
   });
+}
+
+export function compareDailyVersions(a, b) {
+  const ma = daily.exec(a);
+  const mb = daily.exec(b);
+  assert.ok(ma && mb, `Expected daily semver versions, got "${a}" and "${b}"`);
+  const pa = [Number(ma[1]), Number(ma[2]), Number(ma[3]), Number(ma[4])];
+  const pb = [Number(mb[1]), Number(mb[2]), Number(mb[3]), Number(mb[4])];
+  for (let i = 0; i < pa.length; i++) {
+    if (pa[i] !== pb[i]) return pa[i] - pb[i];
+  }
+  return 0;
+}
+
+class RegistryHttpError extends Error {
+  constructor(name, status) {
+    super(`npm registry lookup for ${name} returned HTTP ${status}`);
+    this.status = status;
+  }
+}
+
+function isRetryableRegistryError(error) {
+  if (error instanceof RegistryHttpError) {
+    return error.status === 429 || error.status >= 500;
+  }
+  if (error && typeof error === "object") {
+    const status = Number(error.status);
+    if (status === 429 || status >= 500) return true;
+    const name = String(error.name ?? "");
+    if (name === "TimeoutError" || name === "AbortError" || name === "TypeError") return true;
+  }
+  const msg = String(error instanceof Error ? error.message : error ?? "");
+  return /\bHTTP (?:429|5\d\d)\b|ECONNRESET|ETIMEDOUT|ENOTFOUND|fetch failed/i.test(msg);
 }
 
 async function readRegistry(name) {
@@ -61,7 +95,7 @@ async function readRegistry(name) {
     headers: { Accept: "application/json" }, cache: "no-store", redirect: "error", signal: AbortSignal.timeout(20000),
   });
   if (response.status === 404) throw new Error(`${name} does not exist on npm. Finish the one-time bootstrap first.`);
-  if (!response.ok) throw new Error(`npm registry lookup for ${name} returned HTTP ${response.status}`);
+  if (!response.ok) throw new RegistryHttpError(name, response.status);
   return response.json();
 }
 
@@ -70,7 +104,7 @@ export function needsPublish(archive, metadata) {
   assert.ok(daily.test(version), "Automated publishing only accepts daily versions");
   assert.equal(metadata.name, name);
   const tagged = metadata["dist-tags"].daily;
-  if (tagged && (!daily.test(tagged) || tagged.localeCompare(version, "en", { numeric: true }) > 0)) {
+  if (tagged && (!daily.test(tagged) || compareDailyVersions(tagged, version) > 0)) {
     throw new Error(`Refusing to move ${name}@daily from ${tagged} to ${version}`);
   }
   const existing = metadata.versions[version];
@@ -97,7 +131,15 @@ export async function publishDaily(archives, read = readRegistry, publish = uplo
       const deadline = Date.now() + 20 * 60_000;
       console.log(`Waiting for npm to scan ${archive.name}@${archive.version}`);
       for (;;) {
-        const metadata = await read(archive.name);
+        let metadata;
+        try {
+          metadata = await read(archive.name);
+        } catch (error) {
+          if (!isRetryableRegistryError(error) || Date.now() >= deadline) throw error;
+          console.warn(`Transient registry error while polling ${archive.name}@${archive.version}: ${error instanceof Error ? error.message : String(error)}`);
+          await wait(20_000);
+          continue;
+        }
         const existing = metadata.versions[archive.version];
         if (existing) assert.equal(existing.dist.integrity, archive.integrity, `${archive.name} integrity mismatch`);
         if (existing?.dist.attestations?.provenance && metadata["dist-tags"].daily === archive.version) {

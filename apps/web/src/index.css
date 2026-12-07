@@ -1,6 +1,22 @@
-@import "@mindmap/editor/styles.css";
-@source ".";
-@source "../index.html";
+html,
+body {
+  margin: 0;
+  padding: 0;
+}
+
+.lm-theme ul,
+.lm-theme ol,
+.lm-portal-scope ul,
+.lm-portal-scope ol {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.lm-theme dialog,
+.lm-portal-scope dialog {
+  margin: auto;
+}
 
 .lm-editor-host {
   overscroll-behavior: none;

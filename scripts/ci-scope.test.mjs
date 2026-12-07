@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
-import { classifyCiScope, isDeployRelevantPath, isDocsOnlyPath } from "./ci-scope.mjs";
+import { classifyCiScope, getPullRequestChangedFiles, isDeployRelevantPath, isDocsOnlyPath } from "./ci-scope.mjs";
 
 test("docs-only changes skip CI and are not deploy-relevant", () => {
   const scope = classifyCiScope(["README.md", "docs/DEPLOYMENT.md", "AGENTS.md", ".gitignore"]);
@@ -170,4 +173,47 @@ test("deploy-production.yml paths-ignore stays aligned with ci-scope deploy excl
 test("ci.yml does not define top-level concurrency (reusable workflow safety)", () => {
   const workflow = readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8");
   assert.doesNotMatch(workflow, /^concurrency:/m);
+});
+
+test("npm-daily.yml, new SDK packages, and AI quality/policy files trigger expected scopes", () => {
+  const npmDailyScope = classifyCiScope([".github/workflows/npm-daily.yml"]);
+  assert.equal(npmDailyScope.runPackageCheck, true);
+  assert.equal(npmDailyScope.runScriptTests, true);
+
+  const newPkgScope = classifyCiScope(["packages/charts/src/index.ts"]);
+  assert.equal(newPkgScope.runPackageCheck, true);
+  assert.equal(newPkgScope.deployRelevant, true);
+
+  const aiQualityScope = classifyCiScope(["packages/ai/src/quality.ts"]);
+  assert.equal(aiQualityScope.runEvalTests, true);
+  assert.equal(aiQualityScope.runPackageCheck, true);
+
+  const policyScope = classifyCiScope(["packages/core/src/ai-content-policy.ts"]);
+  assert.equal(policyScope.runEvalTests, true);
+});
+
+test("getPullRequestChangedFiles does not treat single-parent HEAD as a merge commit without baseSha", (context) => {
+  const repo = mkdtempSync(join(tmpdir(), "loomind-ci-scope-git-"));
+  context.after(() => rmSync(repo, { recursive: true, force: true }));
+  const git = (args) => execFileSync("git", args, { cwd: repo, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  git(["init", "-q"]);
+  git(["config", "user.name", "Test"]);
+  git(["config", "user.email", "test@example.com"]);
+  writeFileSync(join(repo, "code.ts"), "export const a = 1;\n");
+  git(["add", "code.ts"]);
+  git(["commit", "-q", "-m", "base"]);
+  const baseSha = git(["rev-parse", "HEAD"]);
+  writeFileSync(join(repo, "code.ts"), "export const a = 2;\n");
+  git(["add", "code.ts"]);
+  git(["commit", "-q", "-m", "code change"]);
+  writeFileSync(join(repo, "README.md"), "# docs\n");
+  git(["add", "README.md"]);
+  git(["commit", "-q", "-m", "docs touch"]);
+
+  // Without baseSha on a single-parent checkout, must fail closed ([]) instead of returning only README.md
+  assert.deepEqual(getPullRequestChangedFiles({ cwd: repo }), []);
+  // With baseSha, returns the full multi-commit PR diff including code.ts
+  const full = getPullRequestChangedFiles({ cwd: repo, baseSha });
+  assert.ok(full.includes("code.ts"));
+  assert.ok(full.includes("README.md"));
 });

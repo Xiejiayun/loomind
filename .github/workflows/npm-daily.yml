@@ -131,5 +131,7 @@ jobs:
       - name: Publish with npm trusted publishing and verify registry metadata
         env:
           VERSION: ${{ needs.pack.outputs.version }}
-        run: node scripts/npm-release.mjs publish "$VERSION" | tee -a "$GITHUB_STEP_SUMMARY"
+        run: |
+          set -euo pipefail
+          node scripts/npm-release.mjs publish "$VERSION" | tee -a "$GITHUB_STEP_SUMMARY"
         shell: bash

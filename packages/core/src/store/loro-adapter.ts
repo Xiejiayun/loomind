@@ -23,6 +23,7 @@ export type { PeerPresence };
 const FIELD_PREFIX = "f:";
 const COALESCE_WINDOW_MS = 600;
 const LORO_COALESCE_MERGE_MS = 3_600_000;
+const PRESENCE_STALE_TTL_MS = 60_000;
 type EntityKind = "float" | "boundary" | "summary" | "rel" | "pitchSlide";
 
 interface SheetMeta {
@@ -318,13 +319,33 @@ export class LoroSyncAdapter implements SyncAdapter {
     };
   }
 
+  private evictStalePresences(now: number): boolean {
+    let evicted = false;
+    for (const [peerId, p] of this.presences) {
+      if (now - p.updatedAt > PRESENCE_STALE_TTL_MS) {
+        this.presences.delete(peerId);
+        evicted = true;
+      }
+    }
+    return evicted;
+  }
+
   setPeerPresence(presence: PeerPresence): void {
-    this.presences.set(presence.peerId, { ...presence, updatedAt: Date.now() });
+    const now = Date.now();
+    this.evictStalePresences(now);
+    this.presences.set(presence.peerId, { ...presence, updatedAt: now });
+    const list = Array.from(this.presences.values());
+    for (const l of this.presenceListeners) l(list);
+  }
+
+  removePeerPresence(peerId: string): void {
+    if (!this.presences.delete(peerId)) return;
     const list = Array.from(this.presences.values());
     for (const l of this.presenceListeners) l(list);
   }
 
   getPeerPresences(): PeerPresence[] {
+    this.evictStalePresences(Date.now());
     return Array.from(this.presences.values());
   }
 
@@ -373,7 +394,11 @@ export class LoroSyncAdapter implements SyncAdapter {
       }
     }
     if (!prevDoc || doc.deletedIds !== prevDoc.deletedIds) {
-      setChanged("deletedIds", JSON.stringify(doc.deletedIds));
+      if (this.isLegacySheets() || typeof meta.get("deletedIds") === "string") {
+        setChanged("deletedIds", JSON.stringify(doc.deletedIds));
+      } else {
+        this.writeV2DeletedIds(doc.deletedIds, prevDoc?.deletedIds);
+      }
     }
     if (!prevDoc || sheetMetadataChanged(prevDoc, doc)) {
       if (this.isLegacySheets()) {
@@ -397,6 +422,31 @@ export class LoroSyncAdapter implements SyncAdapter {
         setChanged("sheetsMeta", JSON.stringify(sheetsMeta));
       } else {
         this.writeV2Sheets(doc, prevDoc);
+      }
+    }
+  }
+
+  private writeV2DeletedIds(nextIds: readonly string[], prevIds?: readonly string[]): void {
+    const map = this.loro.getMap("deletedIdsById");
+    const nextSet = new Set(nextIds);
+    if (!prevIds) {
+      for (const id of Array.from(map.keys())) {
+        if (!nextSet.has(id)) map.delete(id);
+      }
+      for (let i = 0; i < nextIds.length; i++) {
+        const id = nextIds[i];
+        if (map.get(id) === undefined) map.set(id, i);
+      }
+      return;
+    }
+    const prevSet = new Set(prevIds);
+    for (const id of prevIds) {
+      if (!nextSet.has(id) && map.get(id) !== undefined) map.delete(id);
+    }
+    for (let i = 0; i < nextIds.length; i++) {
+      const id = nextIds[i];
+      if (!prevSet.has(id) || map.get(id) === undefined) {
+        map.set(id, i);
       }
     }
   }
@@ -1081,9 +1131,22 @@ export class LoroSyncAdapter implements SyncAdapter {
         if (!activeIds.has(id)) this.parsedAssetCache.delete(id);
       }
     }
-    const deletedIds: string[] = meta.get("deletedIds")
-      ? JSON.parse(String(meta.get("deletedIds")))
-      : [];
+    const deletedOrder = new Map<string, number>();
+    const rawLegacyDeleted = meta.get("deletedIds");
+    if (typeof rawLegacyDeleted === "string") {
+      const parsed = JSON.parse(rawLegacyDeleted) as string[];
+      for (let i = 0; i < parsed.length; i++) {
+        if (!deletedOrder.has(parsed[i])) deletedOrder.set(parsed[i], i);
+      }
+    }
+    for (const [id, rawOrder] of this.loro.getMap("deletedIdsById").entries()) {
+      if (!deletedOrder.has(id)) {
+        deletedOrder.set(id, typeof rawOrder === "number" ? rawOrder : Number.MAX_SAFE_INTEGER);
+      }
+    }
+    const deletedIds = Array.from(deletedOrder.entries())
+      .sort((a, b) => (a[1] !== b[1] ? a[1] - b[1] : a[0].localeCompare(b[0])))
+      .map(([id]) => id);
 
     const rootsByTopicId = new Map<string, LoroTreeNode>();
     for (const root of this.tree.roots()) {
@@ -1140,12 +1203,20 @@ export class LoroSyncAdapter implements SyncAdapter {
       }
     }
 
+    const finalSheets = sheets.length > 0 ? sheets : this.cachedDoc.sheets;
+    const validActiveSheetId =
+      finalSheets.length === 0
+        ? activeSheetId
+        : finalSheets.some((s) => s.id === activeSheetId)
+          ? activeSheetId
+          : finalSheets[0].id;
+
     return {
       format: "mindmap-document",
       version: 1,
-      activeSheetId,
+      activeSheetId: validActiveSheetId,
       theme,
-      sheets: sheets.length > 0 ? sheets : this.cachedDoc.sheets,
+      sheets: finalSheets,
       assets,
       deletedIds,
     };

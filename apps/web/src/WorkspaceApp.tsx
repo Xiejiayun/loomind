@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { lazy, Suspense, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
   ArrowRight,
   Command,
@@ -59,7 +59,7 @@ import {
   DEFAULT_HOME_INTENT_CHIPS,
   type OutlineSubmissionMode,
 } from "./home-composer.js";
-import { createLocalMap, deleteLocal, detachLocalWorkspace, listLocalMaps, loadLocal, saveLocal } from "./persistence.js";
+import { createLocalMap, deleteLocal, detachLocalWorkspace, listLocalMaps, loadLocal, saveLocal, updateLocalMapWorkspace } from "./persistence.js";
 import { ShareDialog, type ShareTarget } from "./ShareDialog.js";
 import { McpConnectDialog } from "./McpConnectDialog.js";
 import { PlanUsageDialog } from "./PlanUsageDialog.js";
@@ -110,7 +110,7 @@ function sortMaps(items: MindmapSummary[]) {
 }
 
 export function WorkspaceApp({ route, session, changeSession, theme, toggleTheme }: Props) {
-  const { t, toggleLocale } = useI18n();
+  const { locale, t, toggleLocale } = useI18n();
   const owner = session.user!.id;
   const [maps, setMaps] = useState<MindmapSummary[]>([]);
   const [workspaces, setWorkspaces] = useState<WorkspaceSummary[]>([]);
@@ -242,10 +242,14 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
     try { localStorage.setItem(`loomind:space:${owner}`, activeWorkspaceId ?? ""); } catch { /* Optional preference. */ }
   }, [owner, activeWorkspaceId]);
 
-  // Refresh pending direct invitations when the user returns to the tab
+  // Refresh pending direct invitations when the user returns to the tab (throttled to avoid focus storms)
   useEffect(() => {
     let active = true;
+    let lastRefreshAt = Date.now();
     const refreshInbox = () => {
+      const now = Date.now();
+      if (now - lastRefreshAt < 15_000) return;
+      lastRefreshAt = now;
       void listInboxInvites().then((items) => { if (active) setInboxInvites(items); }).catch(() => {});
     };
     window.addEventListener("focus", refreshInbox);
@@ -347,8 +351,7 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
   async function moveMap(map: MindmapSummary, workspaceId: string) {
     const nextSpaceId = workspaceId === PERSONAL ? null : workspaceId;
     await moveMindmap(workspaceId, map.id);
-    const local = await loadLocal(owner, map.id);
-    if (local) await saveLocal(owner, { ...local, workspaceId: nextSpaceId }, map.id);
+    await updateLocalMapWorkspace(owner, map.id, nextSpaceId);
     setMaps((current) => current.map((item) => item.id === map.id ? { ...item, workspaceId: nextSpaceId } : item));
   }
 
@@ -516,7 +519,7 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
           <Terminal size={14}/><span>MCP / Agent</span>
         </button>
         <button type="button" className="lm-nav-item" onClick={() => { setMobileOpen(false); setPlanDialogOpen(true); }}>
-          <Gauge size={14}/><span>{t.common.langToggleLabel === "English" ? "方案与用量" : "Plan & Usage"}</span>
+          <Gauge size={14}/><span>{locale === "zh" ? "方案与用量" : "Plan & Usage"}</span>
         </button>
       </nav>
 
@@ -776,8 +779,10 @@ function HomeComposerView({ owner, theme, activeWorkspaceId, workspaces, recentM
     setWorkspaceId(writable.some((space) => space.id === activeWorkspaceId) ? activeWorkspaceId : null);
   }, [activeWorkspaceId, writable]);
 
-  const analysis = useMemo(() => analyzeHomeInput(text, DEFAULT_HOME_INTENT_CHIPS, locale), [text, locale]);
-  const { isBlank, parsedOutline } = analysis;
+  const deferredText = useDeferredValue(text);
+  const analysis = useMemo(() => analyzeHomeInput(deferredText, DEFAULT_HOME_INTENT_CHIPS, locale), [deferredText, locale]);
+  const isBlank = text.trim().length === 0;
+  const { parsedOutline } = analysis;
 
   useEffect(() => {
     if (!parsedOutline) {
@@ -800,20 +805,21 @@ function HomeComposerView({ owner, theme, activeWorkspaceId, workspaces, recentM
     setBusy(true);
     setError("");
     try {
-      if (isBlank) {
+      const currentAnalysis = deferredText === text ? analysis : analyzeHomeInput(text, DEFAULT_HOME_INTENT_CHIPS, locale);
+      if (currentAnalysis.isBlank) {
         await onCreate(documentFromTopic(t.common.untitledMap, DEFAULT_TEMPLATE_ID), workspaceId);
         return;
       }
-      if (analysis.exceedsLimit) {
+      if (currentAnalysis.exceedsLimit) {
         throw new Error(t.home.promptLimit);
       }
-      if (useDirectOutline && parsedOutline) {
-        const doc = documentFromOutline(parsedOutline, DEFAULT_TEMPLATE_ID);
+      if (currentAnalysis.parsedOutline && outlineMode === "outline") {
+        const doc = documentFromOutline(currentAnalysis.parsedOutline, DEFAULT_TEMPLATE_ID);
         await onCreate(doc, workspaceId);
         return;
       }
       const { seedTitle, payload } = buildHomeAiSubmission(text, DEFAULT_HOME_INTENT_CHIPS, locale, {
-        fromOutlineRefine: Boolean(parsedOutline && outlineMode === "ai_refine"),
+        fromOutlineRefine: Boolean(currentAnalysis.parsedOutline && outlineMode === "ai_refine"),
       });
       const doc = documentFromTopic(seedTitle, DEFAULT_TEMPLATE_ID);
       await onCreate(doc, workspaceId, payload);
@@ -976,7 +982,15 @@ function CreateWorkspaceDialog({ open, onClose, onCreate }: { open: boolean; onC
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  useEffect(() => { if (open) dialog.current?.showModal(); else dialog.current?.close(); }, [open]);
+  useEffect(() => {
+    const node = dialog.current;
+    if (!node) return;
+    if (open) {
+      if (!node.open) node.showModal();
+    } else if (node.open) {
+      node.close();
+    }
+  }, [open]);
   async function submit(event: FormEvent) {
     event.preventDefault();
     const clean = name.trim();

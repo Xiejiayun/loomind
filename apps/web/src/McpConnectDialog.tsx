@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Check, Copy, KeyRound, Plus, Terminal, Trash2, X } from "lucide-react";
+import { getLocale } from "@mindmap/core/i18n";
+import { captureDbBookmark, dbBookmarkHeaders } from "./db-bookmark.js";
 import { useI18n } from "./i18n.js";
 
 interface ApiTokenItem {
@@ -20,33 +22,45 @@ export function McpConnectDialog({ open, onClose }: { open: boolean; onClose: ()
   const [scope, setScope] = useState<"maps:write" | "maps:read">("maps:write");
   const [createdToken, setCreatedToken] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<"token" | "config" | null>(null);
+  const [copyError, setCopyError] = useState("");
+  const [confirmRevokeId, setConfirmRevokeId] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
   useEffect(() => {
+    const node = dialog.current;
     if (!open) {
-      dialog.current?.close();
+      if (node?.open) node.close();
       return;
     }
-    dialog.current?.showModal();
+    if (node && !node.open) node.showModal();
+    const controller = new AbortController();
     let active = true;
     setLoading(true);
     setError("");
+    setCopyError("");
+    setConfirmRevokeId(null);
     setCreatedToken(null);
-    void fetch("/api/tokens", { credentials: "same-origin", cache: "no-store" })
+    void fetch("/api/tokens", {
+      credentials: "same-origin",
+      cache: "no-store",
+      headers: { "X-Loomind-Locale": getLocale(), ...dbBookmarkHeaders() },
+      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(12_000)]),
+    })
       .then(async (res) => {
+        captureDbBookmark(res);
         const data = await res.json();
         if (!res.ok) throw new Error(typeof data?.error === "string" ? data.error : "Failed to load tokens");
         if (active && Array.isArray(data)) setTokens(data as ApiTokenItem[]);
       })
       .catch((err) => {
-        if (active) setError(err instanceof Error ? err.message : "Failed to load tokens");
+        if (active && !controller.signal.aborted) setError(err instanceof Error ? err.message : "Failed to load tokens");
       })
       .finally(() => {
         if (active) setLoading(false);
       });
-    return () => { active = false; };
+    return () => { active = false; controller.abort(); };
   }, [open]);
 
   async function createToken(event: FormEvent) {
@@ -59,9 +73,11 @@ export function McpConnectDialog({ open, onClose }: { open: boolean; onClose: ()
       const res = await fetch("/api/tokens", {
         method: "POST",
         credentials: "same-origin",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", "X-Loomind-Locale": getLocale(), ...dbBookmarkHeaders() },
         body: JSON.stringify({ name: clean, scope }),
+        signal: AbortSignal.timeout(12_000),
       });
+      captureDbBookmark(res);
       const data = await res.json() as ApiTokenItem & { token?: string; error?: string };
       if (!res.ok) throw new Error(data.error || "Failed to create token");
       setTokens((prev) => [{ id: data.id, name: data.name, prefix: data.prefix, scope: data.scope, createdAt: data.createdAt, lastUsedAt: null }, ...prev]);
@@ -79,12 +95,19 @@ export function McpConnectDialog({ open, onClose }: { open: boolean; onClose: ()
     setBusy(true);
     setError("");
     try {
-      const res = await fetch(`/api/tokens/${id}`, { method: "DELETE", credentials: "same-origin" });
+      const res = await fetch(`/api/tokens/${encodeURIComponent(id)}`, {
+        method: "DELETE",
+        credentials: "same-origin",
+        headers: { "X-Loomind-Locale": getLocale(), ...dbBookmarkHeaders() },
+        signal: AbortSignal.timeout(12_000),
+      });
+      captureDbBookmark(res);
       if (!res.ok) {
         const data = await res.json().catch(() => ({})) as { error?: string };
         throw new Error(data.error || "Failed to revoke token");
       }
       setTokens((prev) => prev.filter((item) => item.id !== id));
+      setConfirmRevokeId(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to revoke token");
     } finally {
@@ -112,10 +135,11 @@ export function McpConnectDialog({ open, onClose }: { open: boolean; onClose: ()
   async function copy(text: string, which: "token" | "config") {
     try {
       await navigator.clipboard.writeText(text);
+      setCopyError("");
       setCopiedKey(which);
       window.setTimeout(() => setCopiedKey(null), 2000);
     } catch {
-      // Ignore clipboard failures
+      setCopyError(isZh ? "无法访问剪贴板，请手动选中并复制。" : "Clipboard unavailable. Please select and copy manually.");
     }
   }
 
@@ -139,6 +163,7 @@ export function McpConnectDialog({ open, onClose }: { open: boolean; onClose: ()
           </p>
 
           {error && <p className="lm-form-error" role="alert">{error}</p>}
+          {copyError && <p className="lm-form-error" role="status">{copyError}</p>}
 
           <form onSubmit={(e) => void createToken(e)} style={{ display: "flex", gap: 8, marginBottom: 12 }}>
             <input
@@ -188,13 +213,24 @@ export function McpConnectDialog({ open, onClose }: { open: boolean; onClose: ()
             ) : (
               <ul style={{ listStyle: "none", padding: 0, margin: 0, display: "grid", gap: 6 }}>
                 {tokens.map((tok) => (
-                  <li key={tok.id} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "8px 10px", borderRadius: 8, border: "1px solid var(--lm-border-subtle)", fontSize: 12 }}>
+                  <li key={tok.id} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, padding: "8px 10px", borderRadius: 8, border: "1px solid var(--lm-border-subtle)", fontSize: 12 }}>
                     <div>
                       <strong>{tok.name}</strong> <code style={{ opacity: 0.7 }}>{tok.prefix}…</code> · <span style={{ opacity: 0.75 }}>{tok.scope}</span>
                     </div>
-                    <button type="button" className="lm-icon-button-sm" disabled={busy} aria-label={isZh ? "撤销" : "Revoke"} onClick={() => void revokeToken(tok.id)}>
-                      <Trash2 size={13} />
-                    </button>
+                    {confirmRevokeId === tok.id ? (
+                      <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                        <button type="button" className="lm-danger-button" style={{ height: 26, padding: "0 10px", fontSize: 11 }} disabled={busy} onClick={() => void revokeToken(tok.id)}>
+                          {isZh ? "确认撤销" : "Confirm revoke"}
+                        </button>
+                        <button type="button" className="lm-secondary-button" style={{ height: 26, padding: "0 10px", fontSize: 11 }} disabled={busy} onClick={() => setConfirmRevokeId(null)}>
+                          {isZh ? "取消" : "Cancel"}
+                        </button>
+                      </div>
+                    ) : (
+                      <button type="button" className="lm-icon-button-sm" disabled={busy} aria-label={isZh ? "撤销" : "Revoke"} onClick={() => setConfirmRevokeId(tok.id)}>
+                        <Trash2 size={13} />
+                      </button>
+                    )}
                   </li>
                 ))}
               </ul>

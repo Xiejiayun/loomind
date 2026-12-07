@@ -6,18 +6,30 @@ const fontUrls = {
   bold: new URL("../fonts/NotoSansSC-Bold.ttf", import.meta.url).href,
 };
 type FontStyle = keyof typeof fontUrls;
-const fonts = new Map<FontStyle, Promise<string>>();
 
+const loadedFaces = new Set<FontStyle>();
+const inflightLoads = new Map<FontStyle, Promise<string>>();
+
+/**
+ * Fetches a bundled CJK TTF font on demand, registers its browser `FontFace`
+ * once for `svg2pdf` text measurement, and returns the base64 payload for jsPDF.
+ * Unlike a permanent module-level string cache, the ~14 MB base64 string is
+ * released from `inflightLoads` once the export resolves so heap memory is freed
+ * while the browser's HTTP cache serves subsequent exports instantly.
+ */
 function loadFont(style: FontStyle): Promise<string> {
-  const cached = fonts.get(style);
-  if (cached) return cached;
+  const inflight = inflightLoads.get(style);
+  if (inflight) return inflight;
   const loading = (async () => {
     const response = await fetch(fontUrls[style]);
     if (!response.ok) throw new Error(`PDF font could not be loaded (${response.status})`);
     const bytes = await response.arrayBuffer();
     // svg2pdf measures text in the browser, so it must use the same face as the PDF.
-    const face = await new FontFace(family, bytes, { weight: style === "bold" ? "700" : "400" }).load();
-    document.fonts.add(face);
+    if (!loadedFaces.has(style)) {
+      const face = await new FontFace(family, bytes, { weight: style === "bold" ? "700" : "400" }).load();
+      document.fonts.add(face);
+      loadedFaces.add(style);
+    }
     const data = new Uint8Array(bytes);
     const chunks: string[] = [];
     for (let offset = 0; offset < data.length; offset += 8192) {
@@ -25,8 +37,12 @@ function loadFont(style: FontStyle): Promise<string> {
     }
     return btoa(chunks.join(""));
   })();
-  fonts.set(style, loading);
-  void loading.catch(() => fonts.delete(style));
+  inflightLoads.set(style, loading);
+  void loading.finally(() => {
+    if (inflightLoads.get(style) === loading) {
+      inflightLoads.delete(style);
+    }
+  });
   return loading;
 }
 

@@ -120,7 +120,22 @@ export interface AiExecutionResult {
   qualityReport?: AiQualityReport;
 }
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const sleep = (ms: number, signal?: AbortSignal) =>
+  new Promise<void>((resolve) => {
+    if (signal?.aborted) {
+      resolve();
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
 
 function missingProvider(tier: AiTier | undefined, locale: Locale): AiClientError {
   return new AiClientError(tier === "pro" ? "PRO_NOT_CONFIGURED" : "FREE_UNAVAILABLE",
@@ -317,10 +332,11 @@ export function applyAiCommandsDetailed(
         const createdTitles: string[] = [];
         let firstNewId: string | undefined;
         for (const item of op.items.slice(0, 10)) {
+          const cleanTitle = item.title.trim().slice(0, AI_LIMITS.MAX_TITLE_CHARS);
+          if (!cleanTitle) continue;
           const newId = generateId("ai", deletedSet);
           deletedSet.add(newId);
           if (!firstNewId) firstNewId = newId;
-          const cleanTitle = item.title.trim().slice(0, AI_LIMITS.MAX_TITLE_CHARS);
           createdTitles.push(cleanTitle);
           adapter.applyCommand(
             {
@@ -356,9 +372,10 @@ export function applyAiCommandsDetailed(
           }
           if (item.markers?.length) {
             for (const marker of item.markers.slice(0, AI_LIMITS.MAX_MARKERS)) {
-              if (marker.includes(":")) {
+              const cleanMarker = marker.trim();
+              if (/^[a-z]+:[a-z0-9_-]{1,20}$/.test(cleanMarker)) {
                 adapter.applyCommand(
-                  { type: "topic/toggleMarker", sheetId, topicId: newId, marker },
+                  { type: "topic/toggleMarker", sheetId, topicId: newId, marker: cleanMarker },
                   { coalesceKey },
                 );
               }
@@ -514,13 +531,15 @@ export function applyAiCommandsDetailed(
       case "setNote": {
         const loc = findTopicLocation(sheet, op.targetTopicId);
         if (!loc) break;
+        const cleanMarkdown = op.markdown.trim().slice(0, AI_LIMITS.MAX_NOTE_CHARS);
+        if (!cleanMarkdown) break;
         const targetTitle = richTextToPlainText(loc.topic.title) || (isEn ? "topic" : "目标节点");
         adapter.applyCommand(
           {
             type: "topic/setNote",
             sheetId,
             topicId: op.targetTopicId,
-            text: op.markdown.trim().slice(0, AI_LIMITS.MAX_NOTE_CHARS),
+            text: cleanMarkdown,
           },
           { coalesceKey },
         );
@@ -531,7 +550,7 @@ export function applyAiCommandsDetailed(
           id: `cmd-${stepIdx}`,
           phase: "execute",
           title: isEn ? `Updated Markdown note for "${targetTitle}"` : `为「${targetTitle}」写入结构化长备注`,
-          detail: `${op.markdown.trim().length} ${isEn ? "chars" : "字"}`,
+          detail: `${cleanMarkdown.length} ${isEn ? "chars" : "字"}`,
           status: "done",
           topicId: op.targetTopicId,
         });
@@ -1301,35 +1320,114 @@ export async function streamGenerateMindmap(opts: StreamGenerateOptions): Promis
       abortSignal: signal,
     });
 
+    const txCmdOpts = { coalesceKey, coalesceWindowMs: null as null };
+    let txOpen = false;
+    const ensureTx = () => {
+      if (!txOpen && typeof adapter.beginTransaction === "function") {
+        adapter.beginTransaction(`ai:generate_map:${prefix}`);
+        txOpen = true;
+      }
+    };
+
     let title = "";
     let summary = "";
     let addedNodes = 0;
-    for await (const partial of partialObjectStream) {
-      if (signal?.aborted) break;
-      const sanitized = sanitizeAiMindmapPartial(partial as DeepPartial<AiMindmapStream>);
-      if (!sanitized.root?.title) continue;
-      if (!title) replaceRoot(sanitized.root.title);
-      title = sanitized.root.title;
-      syncSheetTitle(sanitized.title || sanitized.root.title);
-      if (partial.summary?.trim()) summary = partial.summary.trim();
-      if (sanitized.recommendedStructure) {
-        adapter.applyCommand(
-          { type: "sheet/setLayout", sheetId, structure: sanitized.recommendedStructure },
-          { coalesceKey },
+    let layoutApplied: string | undefined;
+    let paletteApplied: string | undefined;
+    let skeletonApplied: string | undefined;
+    let lastSanitized: DeepPartial<AiMindmapStream> | undefined;
+    let lastPathMap = new Map<string, string>();
+    const groundingUrls = (sourcePassages ?? []).map((p) => p.url).filter((u): u is string => Boolean(u));
+    const sourcePassageIds = (sourcePassages ?? []).map((p) => p.id);
+
+    try {
+      for await (const partial of partialObjectStream) {
+        if (signal?.aborted) break;
+        const sanitized = sanitizeAiMindmapPartial(partial as DeepPartial<AiMindmapStream>);
+        if (!sanitized.root?.title) continue;
+        lastSanitized = sanitized;
+        if (!title) {
+          ensureTx();
+          adapter.applyCommand(
+            { type: "doc/replaceSheetRoot", sheetId, rootTopic: createTopic(rootId, sanitized.root.title) },
+            txCmdOpts,
+          );
+        }
+        title = sanitized.root.title;
+        const nextTitle = sanitized.title || sanitized.root.title;
+        const curSheet = adapter.getDocument().sheets.find((s) => s.id === sheetId);
+        if (curSheet && curSheet.title !== nextTitle) {
+          adapter.applyCommand({ type: "sheet/rename", sheetId, title: nextTitle }, txCmdOpts);
+        }
+        if (partial.summary?.trim()) summary = partial.summary.trim();
+        if (sanitized.recommendedStructure && sanitized.recommendedStructure !== layoutApplied) {
+          adapter.applyCommand(
+            { type: "sheet/setLayout", sheetId, structure: sanitized.recommendedStructure },
+            txCmdOpts,
+          );
+          layoutApplied = sanitized.recommendedStructure;
+        }
+        const themePatch: { paletteId?: PaletteId; skeletonId?: SkeletonId } = {};
+        if (sanitized.recommendedPalette && sanitized.recommendedPalette !== paletteApplied) {
+          themePatch.paletteId = sanitized.recommendedPalette;
+          paletteApplied = sanitized.recommendedPalette;
+        }
+        if (sanitized.recommendedSkeleton && sanitized.recommendedSkeleton !== skeletonApplied) {
+          themePatch.skeletonId = sanitized.recommendedSkeleton;
+          skeletonApplied = sanitized.recommendedSkeleton;
+        }
+        if (themePatch.paletteId || themePatch.skeletonId) {
+          adapter.applyCommand({ type: "theme/set", patch: themePatch }, txCmdOpts);
+        }
+        const rec = reconcileStreamingTree(adapter, sheetId, rootId, sanitized.root, prefix, txCmdOpts);
+        lastPathMap = rec.pathToTopicId;
+        addedNodes += rec.addedNodes;
+        onStep?.(sanitized);
+      }
+      if (signal?.aborted) throw new AiClientError("ABORTED", isEn ? "Request aborted" : "已停止生成");
+      if (!title || !lastSanitized) {
+        throw new AiClientError("INVALID_OUTPUT", isEn ? "Missing root topic." : "生成结果缺少中心主题。");
+      }
+
+      const evaluated = evaluateAndRepairGeneratedMap(
+        lastSanitized,
+        confirmedIntentSpec,
+        groundingUrls,
+        sourcePassageIds,
+      );
+      if (evaluated.report.repairedCount > 0 && evaluated.repaired.root) {
+        const recRepair = reconcileStreamingTree(adapter, sheetId, rootId, evaluated.repaired.root, prefix, txCmdOpts);
+        lastPathMap = recRepair.pathToTopicId;
+      }
+      if (
+        lastSanitized.summaries?.length ||
+        lastSanitized.boundaries?.length ||
+        lastSanitized.relationships?.length
+      ) {
+        applyStreamingDecorations(
+          adapter,
+          sheetId,
+          lastPathMap,
+          {
+            summaries: lastSanitized.summaries,
+            boundaries: lastSanitized.boundaries,
+            relationships: lastSanitized.relationships,
+          },
+          txCmdOpts,
         );
       }
-      if (sanitized.recommendedPalette) {
-        adapter.applyCommand(
-          { type: "theme/set", patch: { paletteId: sanitized.recommendedPalette } },
-          { coalesceKey },
-        );
+
+      return {
+        message: summary || title,
+        summary: summary || title,
+        appliedCount: addedNodes + 1,
+        qualityReport: evaluated.report,
+      };
+    } finally {
+      if (txOpen && typeof adapter.endTransaction === "function") {
+        adapter.endTransaction();
       }
-      addedNodes += reconcileStreamingTree(adapter, sheetId, rootId, sanitized.root, prefix, { coalesceKey }).addedNodes;
-      onStep?.(sanitized);
     }
-    if (signal?.aborted) throw new AiClientError("ABORTED", isEn ? "Request aborted" : "已停止生成");
-    if (!title) throw new AiClientError("INVALID_OUTPUT", isEn ? "Missing root topic." : "生成结果缺少中心主题。");
-    return { message: summary || title, summary: summary || title, appliedCount: addedNodes + 1 };
   }
 
   // Deterministic progressive local streaming (grows branch by branch)
@@ -1386,7 +1484,7 @@ export async function streamGenerateMindmap(opts: StreamGenerateOptions): Promis
     const rec1 = reconcileStreamingTree(adapter, sheetId, rootId, progressive, prefix, { coalesceKey });
     addedNodes += rec1.addedNodes;
     onStep?.({ ...planObj, root: progressive });
-    await sleep(90);
+    await sleep(90, signal);
 
     for (const leaf of branch.children ?? []) {
       if (signal?.aborted) break;
@@ -1394,8 +1492,9 @@ export async function streamGenerateMindmap(opts: StreamGenerateOptions): Promis
       const rec2 = reconcileStreamingTree(adapter, sheetId, rootId, progressive, prefix, { coalesceKey });
       addedNodes += rec2.addedNodes;
       onStep?.({ ...planObj, root: progressive });
-      await sleep(70);
+      await sleep(70, signal);
     }
+    if (signal?.aborted) break;
 
     const branchId = `${prefix}-0-${bIdx}`;
     const childCount = (branch.children ?? []).length;
@@ -1411,6 +1510,10 @@ export async function streamGenerateMindmap(opts: StreamGenerateOptions): Promis
     };
     steps.push(stepItem);
     onEvent?.({ event: "step", data: stepItem });
+  }
+
+  if (signal?.aborted) {
+    throw new AiClientError("ABORTED", isEn ? "Request aborted" : "已停止生成");
   }
 
   const verifyStep: AiExecutionStep = {
@@ -1446,7 +1549,7 @@ export async function streamGenerateMindmap(opts: StreamGenerateOptions): Promis
   };
 }
 
-/** Execute one of the 6 node-level AI co-creation actions and return structured plan/steps/outcome */
+/** Execute one of the 7 node-level AI co-creation actions and return structured plan/steps/outcome */
 export async function runNodeAiActionDetailed(
   adapter: SyncAdapter,
   sheetId: string,
@@ -1469,6 +1572,7 @@ export async function runNodeAiActionDetailed(
       history: opts.history,
       sourcePassages: opts.sourcePassages,
       signal: opts.signal,
+      onStep: opts.onStep,
       onEvent: opts.onEvent,
       onIntentSpec: opts.onIntentSpec,
       onClarify: opts.onClarify,
@@ -1791,7 +1895,7 @@ export async function runNodeAiActionDetailed(
   };
 }
 
-/** Execute one of the 6 node-level AI co-creation actions */
+/** Execute one of the 7 node-level AI co-creation actions */
 export async function runNodeAiAction(
   adapter: SyncAdapter,
   sheetId: string,

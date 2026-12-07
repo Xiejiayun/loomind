@@ -435,11 +435,9 @@ export function parsePartialJsonLoose(rawText: string, streaming = false): unkno
     }
   }
 
-  const objStart = text.lastIndexOf("{");
   const firstObjStart = text.indexOf("{");
-  const startIdx = firstObjStart !== -1 ? firstObjStart : objStart;
-  if (startIdx === -1) return null;
-  text = text.slice(startIdx);
+  if (firstObjStart === -1) return null;
+  text = text.slice(firstObjStart);
 
   if (!streaming) {
     try {
@@ -478,8 +476,12 @@ export function parsePartialJsonLoose(rawText: string, streaming = false): unkno
   if (inString) repaired += '"';
   repaired = repaired
     .replace(/,\s*$/, "")
-    .replace(/:\s*$/, ": null")
-    .replace(/,\s*"[^"]*"\s*$/, "");
+    .replace(/:\s*$/, ": null");
+  // Only strip a dangling `"key"` when the innermost open container is an object (`}`),
+  // never when inside an array (`]`) where a trailing string is a valid array element!
+  if (stack[stack.length - 1] === "}") {
+    repaired = repaired.replace(/,\s*"[^"]*"\s*$/, "");
+  }
   while (stack.length > 0) {
     repaired = repaired.replace(/,\s*$/, "");
     repaired += stack.pop();

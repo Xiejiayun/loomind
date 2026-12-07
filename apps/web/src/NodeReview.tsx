@@ -42,7 +42,8 @@ function ReviewDialog({ owner, mapId, onClose }: Target & { onClose: () => void 
   const statusOf = (reason: unknown) => reason instanceof ApiError ? reason.status : 500;
 
   useEffect(() => {
-    dialog.current?.showModal();
+    const node = dialog.current;
+    if (node && !node.open) node.showModal();
     void api.markRead().catch(() => {});
   }, [api]);
   useEffect(() => {
@@ -63,11 +64,13 @@ function ReviewDialog({ owner, mapId, onClose }: Target & { onClose: () => void 
   async function more() {
     if (!view?.nextCursor) return;
     if ("threads" in view) {
-      const next = await api.list(view.nextCursor);
-      setView({ ...next, threads: [...view.threads, ...next.threads] });
+      const next = await api.list(view.nextCursor, statusFilter);
+      const seen = new Set(view.threads.map((item) => item.id));
+      setView({ ...next, threads: [...view.threads, ...next.threads.filter((item) => !seen.has(item.id))] });
     } else {
       const next = await api.detail(view.thread.id, view.nextCursor);
-      setView({ ...next, replies: [...view.replies, ...next.replies] });
+      const seen = new Set(view.replies.map((item) => item.id));
+      setView({ ...next, replies: [...view.replies, ...next.replies.filter((item) => !seen.has(item.id))] });
     }
   }
   function location(item: ReviewThread) {
@@ -123,7 +126,7 @@ function ReviewDialog({ owner, mapId, onClose }: Target & { onClose: () => void 
                 type="button"
                 role="tab"
                 aria-selected={statusFilter === tab}
-                onClick={() => setStatusFilter(tab)}
+                onClick={() => { if (statusFilter !== tab) { setError(null); setView(null); setStatusFilter(tab); } }}
                 className={statusFilter === tab ? "lm-primary-button" : "lm-secondary-button"}
                 style={{ padding: "3px 9px", fontSize: 11 }}
               >

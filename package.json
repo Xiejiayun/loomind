@@ -19,7 +19,7 @@
     "test:mobile": "playwright test",
     "eval:intent": "node evals/ai-intent/run.mjs",
     "lint": "eslint .",
-    "typecheck": "pnpm -r typecheck"
+    "typecheck": "pnpm -r typecheck && tsc -p tsconfig.tooling.json --noEmit"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

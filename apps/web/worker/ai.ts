@@ -1,4 +1,4 @@
-import { HttpError, json, readJson, requireOrigin } from "./http.js";
+import { HttpError, json, readJson, requireOrigin, securityHeaders } from "./http.js";
 import { searchBeforeGenerationDetailed, searchPitchGapDetailed } from "./ai-search.js";
 import { buildDegradedPitchGapResult } from "./ai-pitch.js";
 import { AI_STREAM_LIMITS, AiGenerationError, outputLimitError } from "./ai-lifecycle.js";
@@ -778,6 +778,7 @@ export async function handleAi(
             );
           } else {
             const searchResult = await searchBeforeGenerationDetailed(env, req, emit, signal, {
+              subject,
               ...(intentSpec ? { groundingPolicy: intentSpec.groundingPolicy, searchQuery: intentSpec.searchQuery } : {}),
             });
             signal.throwIfAborted();
@@ -812,7 +813,9 @@ export async function handleAi(
             const code = err instanceof AiGenerationError ? err.code : "UPSTREAM_ERROR";
             const msg = code === "INVALID_OUTPUT"
               ? req.locale === "en" ? "The model response was invalid or too large. Please narrow the request and retry." : "模型输出无效或过大，请缩小问题后重试。"
-              : err instanceof Error ? err.message : "AI 服务生成失败，请稍后重试。";
+              : code === "UPSTREAM_TIMEOUT"
+                ? req.locale === "en" ? "AI generation timed out. Please try again." : "AI 生成超时，请稍后重试。"
+                : req.locale === "en" ? "AI generation failed. Please try again later." : "AI 服务生成失败，请稍后重试。";
             emit("error", { code, message: msg });
           }
         } finally {
@@ -836,11 +839,10 @@ export async function handleAi(
     },
   });
 
-  const headers = new Headers({
+  const headers = securityHeaders({
     "Content-Type": "text/event-stream; charset=utf-8",
     "Cache-Control": "no-cache, no-transform",
     "X-Accel-Buffering": "no",
-    "X-Content-Type-Options": "nosniff",
   });
 
   return new Response(stream, { status: 200, headers });

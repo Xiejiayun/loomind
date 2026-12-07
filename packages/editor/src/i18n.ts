@@ -2,6 +2,7 @@ import { useSyncExternalStore } from "react";
 import {
   getLocale,
   subscribeLocale,
+  type CommandRejection,
   type Locale,
   type MindmapStructure,
   type TopicShape,
@@ -436,7 +437,11 @@ const zh = {
     UNSUPPORTED_IMAGE_MIME: "仅支持 PNG、JPEG、WebP 或 SVG 图片格式。",
     INVALID_HREF: "仅支持 http://、https:// 或 mailto: 链接地址。",
     INVALID_PITCH_DECK: "演示文稿超出长度或体积限制，更改未保存。",
-  } as Record<string, string>,
+    BRANCH_LAYOUT_UNSUPPORTED: "当前画布结构暂不支持单独调整该分支的布局。",
+    BRANCH_SET_MISMATCH: "无法批量应用：所选主题不属于同一父级分支。",
+    BRANCH_RANGE_BROKEN: "无法完成操作：该范围会打断分支结构约束。",
+    INVALID_COMMAND: "操作无效或目标已不存在，更改未应用。",
+  } satisfies Record<CommandRejection["code"], string>,
   outliner: {
     title: "大纲",
     fullTitle: "全屏大纲写作",
@@ -1070,7 +1075,11 @@ const en: typeof zh = {
     UNSUPPORTED_IMAGE_MIME: "Only PNG, JPEG, WebP, or SVG images are supported.",
     INVALID_HREF: "Only http://, https://, or mailto: links are supported.",
     INVALID_PITCH_DECK: "Presentation deck exceeded schema or size limits; edit was not saved.",
-  } as Record<string, string>,
+    BRANCH_LAYOUT_UNSUPPORTED: "This structure does not support overriding individual branch layouts.",
+    BRANCH_SET_MISMATCH: "Selected topics must belong to the same parent branch.",
+    BRANCH_RANGE_BROKEN: "Cannot apply operation: branch range constraints would be broken.",
+    INVALID_COMMAND: "Invalid command or missing target; change was not applied.",
+  } satisfies Record<CommandRejection["code"], string>,
   outliner: {
     title: "Outline",
     fullTitle: "Fullscreen Outline",

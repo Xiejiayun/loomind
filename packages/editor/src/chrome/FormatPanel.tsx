@@ -155,11 +155,10 @@ const FormatPanelContent: React.FC<{ isDark: boolean }> = ({ isDark }) => {
   const styleScope: "selected" | "level" | "all" =
     manualScope ?? (selectedTopicIds.length > 0 ? "selected" : "all");
 
-  const isVisible = true;
   const sheet = doc.sheets.find((s) => s.id === doc.activeSheetId) ?? doc.sheets[0];
   const theme = { ...doc.theme, ...sheet.theme };
   const setTheme = (patch: Partial<MindmapThemeConfig>) => dispatch({ type: "theme/set", sheetId: sheet.theme ? sheet.id : undefined, patch });
-  const topicMap = useMemo(() => (isVisible ? collectAllTopics(sheet) : new Map<string, MindmapTopic>()), [isVisible, sheet]);
+  const topicMap = useMemo(() => collectAllTopics(sheet), [sheet]);
   const primaryId = selectedTopicIds[0] ?? sheet.rootTopic.id;
   const primaryTopic = topicMap.get(primaryId);
   const canonicalLabels = formatLabelsInput(primaryTopic?.labels);
@@ -225,9 +224,7 @@ const FormatPanelContent: React.FC<{ isDark: boolean }> = ({ isDark }) => {
   useEffect(() => () => {
     flushPendingEquation();
     flushPendingNote();
-  }, [primaryId, isVisible]);
-
-  if (!isVisible) return null;
+  }, [primaryId]);
 
   const commitLabelsDraft = (raw: string) => {
     const parsed = parseLabelsInput(raw);
@@ -414,6 +411,8 @@ const FormatPanelContent: React.FC<{ isDark: boolean }> = ({ isDark }) => {
                 <button
                   key={c}
                   type="button"
+                  aria-label={`${t.format.fillColor} ${c.slice(0, 7)}`}
+                  title={c.slice(0, 7)}
                   onClick={() =>
                     dispatch({
                       type: "topic/setStyle",
@@ -438,6 +437,8 @@ const FormatPanelContent: React.FC<{ isDark: boolean }> = ({ isDark }) => {
                   <button
                     key={c}
                     type="button"
+                    aria-label={`${t.format.textColor} ${c.slice(0, 7)}`}
+                    title={c.slice(0, 7)}
                     onClick={() =>
                       dispatch({
                         type: "topic/setStyle",

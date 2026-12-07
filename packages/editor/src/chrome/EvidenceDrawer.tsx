@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useEffect, useRef } from "react";
 import { BookOpen, CheckCircle2, ExternalLink, FileText, Globe, Search, Sparkles, UserCheck, X } from "lucide-react";
 import { richTextToPlainText, type MindmapTopic, type TopicOrigin } from "@loomind/core";
 import { sanitizeSafeHref } from "../canvas/contrast.js";
@@ -20,6 +20,21 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
   onClose,
 }) => {
   const { t } = useEditorI18n();
+  const closeBtnRef = useRef<HTMLButtonElement>(null);
+  const returnFocusRef = useRef<HTMLElement | null>(null);
+  const open = Boolean(topic && topic.provenance);
+
+  useEffect(() => {
+    if (!open) return;
+    returnFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    closeBtnRef.current?.focus({ preventScroll: true });
+    return () => {
+      if (returnFocusRef.current?.isConnected) {
+        returnFocusRef.current.focus({ preventScroll: true });
+      }
+    };
+  }, [open, topic?.id]);
+
   if (!topic || !topic.provenance) return null;
 
   const { origin, citations = [] } = topic.provenance;
@@ -63,6 +78,7 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
           <h3 className="truncate text-sm font-semibold">{title}</h3>
         </div>
         <button
+          ref={closeBtnRef}
           type="button"
           onClick={onClose}
           aria-label={t.closeDialog}

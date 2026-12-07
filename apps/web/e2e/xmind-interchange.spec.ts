@@ -5,7 +5,7 @@ import { strToU8, zipSync } from "fflate";
 import { createDocument, createSheet, createTopic, type MindmapDocument } from "@mindmap/core/model";
 import { nativeSheet } from "../../../packages/core/test/fixtures/xmind-appearance.js";
 import { cloudBrowser, test } from "./cloud-worker.js";
-import { openFileDialog } from "./fixtures.js";
+import { confirmImport, openFileDialog } from "./fixtures.js";
 
 const desktop = { ...cloudBrowser, isMobile: false, hasTouch: false, viewport: { width: 1280, height: 800 } };
 const workbookFixture = fileURLToPath(new URL("./fixtures/xmind-generator-image.xmind", import.meta.url));
@@ -40,8 +40,8 @@ test("opens the topics and embedded picture from a workbook produced by Xmind's 
   const dialog = await openFileDialog(page, "Import");
   const choosing = page.waitForEvent("filechooser");
   await dialog.getByRole("button", { name: "Choose file" }).click();
-  page.once("dialog", (confirmation) => confirmation.accept());
   await (await choosing).setFiles(workbookFixture);
+  await confirmImport(dialog);
   await expect(dialog).toBeHidden();
   const canvas = page.getByRole("application");
   for (const title of ["Partner workbook", "Imported from Xmind"]) await expect(canvas.getByText(title, { exact: true }).first()).toBeVisible();
@@ -50,21 +50,18 @@ test("opens the topics and embedded picture from a workbook produced by Xmind's 
 
 test.describe("XMind workspace import", () => {
   test.use({ locale: "zh-CN" });
-  test("guides a misplaced workbook from the composer into a new, saved map", async ({ context, cloud }) => {
+  test("imports a workbook into a new blank map and persists it to cloud", async ({ context, cloud }) => {
     const page = await cloud.openPage(context, "workbook-owner");
     await page.goto(cloud.origin + "/app");
-    await page.getByLabel("选择文件或图片", { exact: true }).setInputFiles(workbookFixture);
-    await expect(page.getByRole("alert")).toContainText("编辑器中「导入」");
-    await expect(page.getByRole("button", { name: "创建导图", exact: true })).toBeDisabled();
-    await page.getByRole("button", { name: "移除 xmind-generator-image.xmind" }).click();
     await page.getByRole("button", { name: "新建空白导图", exact: true }).click();
     const canvas = page.getByRole("application");
     await expect(canvas.getByRole("treeitem")).toContainText("未命名导图");
     await page.getByRole("button", { name: "导入", exact: true }).click();
     const importing = page.getByRole("dialog", { name: "导入导图" });
     const saved = page.waitForResponse((response) => response.request().method() === "PUT" && /\/api\/mindmaps\/[^/]+$/.test(response.url()) && JSON.stringify(response.request().postDataJSON().sheets ?? []).includes("Partner workbook"));
-    page.once("dialog", (confirmation) => confirmation.accept());
     await importing.locator("input[type=file]").setInputFiles(workbookFixture);
+    await confirmImport(importing, "zh");
+    await expect(importing).toBeHidden();
     expect((await saved).status()).toBe(200);
     await page.reload();
     await expect(page.getByRole("button", { name: "已同步", exact: true })).toBeVisible();
@@ -80,9 +77,9 @@ test("renders native sheet styles and clockwise branches after import, save and 
   const dialog = await openFileDialog(page, "Import");
   const sheets = [nativeSheet("typeset", false), nativeSheet("handwriting", true)];
   const saved = page.waitForResponse((response) => response.url() === api && response.request().method() === "PUT" && response.request().postDataJSON().sheets?.[0]?.id === "typeset");
-  page.once("dialog", (confirmation) => confirmation.accept());
   await dialog.locator("input[type=file]").setInputFiles({ name: "styles.xmind", mimeType: "application/zip",
     buffer: Buffer.from(zipSync({ "content.json": strToU8(JSON.stringify(sheets)) })) });
+  await confirmImport(dialog);
   await expect(dialog).toBeHidden();
   expect((await saved).status()).toBe(200);
   await page.reload();
@@ -127,9 +124,10 @@ test("AI chat applies an agreed left/right arrangement to an imported XMind work
     structureClass: "org.xmind.ui.map.unbalanced", extensions: [{ provider: "org.xmind.ui.map.unbalanced", content: [{ name: "right-number", content: "8" }] }],
     children: { attached: branches } } }];
   const imported = page.waitForResponse(response => response.url() === api && response.request().method() === "PUT" && response.request().postDataJSON().sheets?.[0]?.id === "imported");
-  page.once("dialog", confirmation => confirmation.accept());
   await dialog.locator("input[type=file]").setInputFiles({ name: "branches.xmind", mimeType: "application/zip",
     buffer: Buffer.from(zipSync({ "content.json": strToU8(JSON.stringify(workbook)) })) });
+  await confirmImport(dialog);
+  await expect(dialog).toBeHidden();
   expect((await imported).status()).toBe(200);
   const tree = page.getByRole("application").getByRole("tree", { name: "Workbook", exact: true });
   const original = { left: ["b10", "b9"], right: branches.slice(0, 8).map(branch => branch.id) };
@@ -194,8 +192,8 @@ test("transfers both sheets, editable rich titles, equation source and identical
     await expect(reader.getByRole("button", { name: "Synced", exact: true })).toBeVisible();
     const importing = await openFileDialog(reader, "Import");
     const persisted = reader.waitForResponse((response) => response.url() === api && response.request().method() === "PUT" && response.request().postDataJSON().assets?.photo);
-    reader.once("dialog", (confirmation) => confirmation.accept());
     await importing.locator("input[type=file]").setInputFiles(path);
+    await confirmImport(importing);
     await expect(importing).toBeHidden();
     expect((await persisted).status()).toBe(200);
     const topic = reader.getByRole("application").locator('[data-topic-id="rich"]').filter({ hasText: "Field report" }).last();

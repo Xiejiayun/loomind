@@ -38,6 +38,7 @@ describe("explicit Analytics Engine metrics", () => {
     ["/api/mindmaps/private-id/backlinks", "/api/mindmaps/:id/backlinks"],
     ["/api/mindmaps/private-id/revisions/12", "/api/mindmaps/:id/revisions/:revision"],
     ["/api/mindmaps/private-id/revisions/12/milestone", "/api/mindmaps/:id/revisions/:revision/milestone"],
+    ["/api/mindmaps/private-id/comments/read", "/api/mindmaps/:id/comments/read"],
     ["/api/mindmaps/private-id/comments/comment-id", "/api/mindmaps/:id/comments/:id"],
     ["/api/mindmaps/trash", "/api/mindmaps/trash"],
     ["/api/mindmaps/private-id/restore", "/api/mindmaps/:id/restore"],
@@ -117,12 +118,15 @@ describe("explicit Analytics Engine metrics", () => {
     const captured = captureMetrics();
     const metrics = new RequestMetrics(new Request("https://loomind.test/api/ai/stream"), captured.dataset);
     const generation = metrics.startAi("pro", "pro");
-    metrics.respond(new Response(null));
+    generation.intent({ intent: "generate_map", groundingUsed: "user_sources" });
+    metrics.respond(new Response(null, { headers: { ETag: '"12-hn-abcdef12"' } }));
     generation.text(" \n"); now = 250; generation.text("private model output"); now = 500;
     generation.finish("cancelled", 20); generation.finish("completed", 99);
     expect(captured.points).toHaveLength(2);
+    expect(captured.records()[0].revision).toBe(12);
     expect(captured.records()[1]).toMatchObject({ event: "ai_generation", provider: "pro", tier: "pro", request_id: metrics.requestId,
       outcome: "cancelled", first_text_ms: 250, duration_ms: 500, output_bytes: 20, status: -1, app_sample_interval: 10 });
+    expect(captured.points[1].blobs?.slice(8)).toEqual(["", "", "user_sources", "generate_map"]);
     expect(captured.records()[0].request_id).toBe(captured.records()[1].request_id);
     expect(JSON.stringify(captured.points)).not.toContain("private model output");
   });

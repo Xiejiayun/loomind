@@ -18,6 +18,7 @@ const dynamicRoutes: Array<[RegExp, string]> = [
   [/^\/api\/mindmaps\/[^/]+$/, "/api/mindmaps/:id"],
   ...["public-link", "comments", "revisions", "collab", "ai-chat", "restore", "backlinks"].map((part): [RegExp, string] =>
     [new RegExp(`^/api/mindmaps/[^/]+/${part}$`), `/api/mindmaps/:id/${part}`]),
+  [/^\/api\/mindmaps\/[^/]+\/comments\/read$/, "/api/mindmaps/:id/comments/read"],
   [/^\/api\/mindmaps\/[^/]+\/comments\/[^/]+$/, "/api/mindmaps/:id/comments/:id"],
   [/^\/api\/mindmaps\/[^/]+\/revisions\/[^/]+$/, "/api/mindmaps/:id/revisions/:revision"],
   [/^\/api\/mindmaps\/[^/]+\/revisions\/[^/]+\/milestone$/, "/api/mindmaps/:id/revisions/:revision/milestone"],
@@ -58,7 +59,6 @@ const VALID_AI_INTENTS = new Set([
   "generate_map", "expand", "tasks", "summarize", "cluster", "elaborateNote",
   "restyle", "critique", "chat", "pitch_outline", "pitch_synthesize", "pitch_slide_op", "pitch_research_gap",
 ]);
-
 const VALID_ARCHETYPES = new Set([
   "decision_compare", "execution_plan", "root_cause", "system_breakdown",
   "knowledge_study", "brainstorm_strategy", "meeting_sop", "org_hierarchy", "source_synthesis",
@@ -125,7 +125,7 @@ export class RequestMetrics {
   respond(response: Response): Response {
     const result = new Response(response.body, response);
     result.headers.set("X-Request-Id", this.requestId);
-    const etag = /^"([1-9]\d{0,14})"$/.exec(response.headers.get("ETag") ?? "");
+    const etag = /^"([1-9]\d{0,14})(?:-[A-Za-z0-9-]+)?"$/.exec(response.headers.get("ETag") ?? "");
     if (etag) this.version(Number(etag[1]));
     if (!this.finished) {
       this.finished = true;

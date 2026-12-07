@@ -1,4 +1,5 @@
 import { MAP_ID } from "../src/drafts/shared.js";
+import { getRawDatabase } from "./db-session.js";
 import { HttpError, json, readJson, requireOrigin } from "./http.js";
 import { database } from "./permissions.js";
 
@@ -57,10 +58,12 @@ export async function authenticateApiToken(
   if (!row) return null;
 
   // Throttle `last_used_at` updates to at most once every 5 minutes so read-only Agent/MCP requests
-  // do not serialize behind D1 Primary writes.
+  // do not serialize behind D1 Primary writes. Use the raw D1 binding for background `waitUntil`
+  // updates so they never outlive or race with the request-scoped Read Replication session.
   const lastUsedMs = row.lastUsedAt ? Date.parse(row.lastUsedAt) : Number.NaN;
   if (!Number.isFinite(lastUsedMs) || Date.now() - lastUsedMs >= LAST_USED_THROTTLE_MS) {
-    const touch = db.prepare("UPDATE api_tokens SET last_used_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?")
+    const touchDb = ctx ? (getRawDatabase(env) ?? db) : db;
+    const touch = touchDb.prepare("UPDATE api_tokens SET last_used_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?")
       .bind(row.id)
       .run()
       .catch(() => {});
@@ -118,22 +121,22 @@ export async function handleApiTokens(
     : "maps:write";
   const scope = rawScope === "maps:read" ? "maps:read" : "maps:write";
 
-  const countRow = await db.prepare("SELECT COUNT(*) AS count FROM api_tokens WHERE user_sub = ? AND revoked_at IS NULL")
-    .bind(subject).first<{ count: number }>();
-  if (Number(countRow?.count ?? 0) >= MAX_TOKENS_PER_USER) {
-    throw new HttpError(400, `最多同时保留 ${MAX_TOKENS_PER_USER} 个有效 API 密钥，请先撤销旧密钥。`);
-  }
-
   const tokenId = crypto.randomUUID();
   const rawToken = generateRawToken();
   const hash = await sha256Hex(rawToken);
   const prefix = rawToken.slice(0, 14);
   const nowIso = new Date().toISOString();
 
-  await db.prepare(`
+  // Atomically enforce the 20-token cap inside SQL so concurrent POSTs cannot bypass the limit.
+  const inserted = await db.prepare(`
     INSERT INTO api_tokens (id, user_sub, user_email, name, token_hash, prefix, scope, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-  `).bind(tokenId, subject, email ?? "", rawName, hash, prefix, scope, nowIso).run();
+    SELECT ?, ?, ?, ?, ?, ?, ?, ?
+    WHERE (SELECT COUNT(*) FROM api_tokens WHERE user_sub = ? AND revoked_at IS NULL) < ?
+  `).bind(tokenId, subject, email ?? "", rawName, hash, prefix, scope, nowIso, subject, MAX_TOKENS_PER_USER).run();
+
+  if (!inserted.meta.changes) {
+    throw new HttpError(400, `最多同时保留 ${MAX_TOKENS_PER_USER} 个有效 API 密钥，请先撤销旧密钥。`);
+  }
 
   return json({
     id: tokenId,

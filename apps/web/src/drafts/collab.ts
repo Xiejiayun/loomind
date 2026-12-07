@@ -103,6 +103,8 @@ export class CollabSession {
   private unsubAdapter: (() => void) | null = null;
   private lastSentVersion: ReturnType<LoroSyncAdapter["getVersion"]>;
   private pendingDeltaBytes: QueuedDelta[] = [];
+  private pushHalted = false;
+  private retryBackoffMs = 2_000;
   private lastActivityAt = Date.now();
   private approxDocBytes = -1;
   private lastAssetsChars = -1;
@@ -178,7 +180,7 @@ export class CollabSession {
           const msg = event.data;
           if (!msg || msg.peerId === this.peerId) return;
           if (msg.kind === "update" && msg.updateB64) {
-            if (!this.applyRemoteBytes(base64ToBytes(msg.updateB64))) this.refresh();
+            if (!this.applyRemoteBase64(msg.updateB64)) this.refresh();
           }
           if (msg.selectedTopicIds) {
             this.peerMap.set(msg.peerId, {
@@ -263,6 +265,15 @@ export class CollabSession {
     }
   }
 
+  applyRemoteBase64(updateB64: string): boolean {
+    if (this.closed || !updateB64) return false;
+    try {
+      return this.applyRemoteBytes(base64ToBytes(updateB64));
+    } catch {
+      return false;
+    }
+  }
+
   applyRemoteBytes(bytes: Uint8Array): boolean {
     if (this.closed || !bytes.byteLength) return false;
     this.applyingRemote = true;
@@ -278,7 +289,7 @@ export class CollabSession {
   }
 
   private schedulePush(delayMs = 250): void {
-    if (this.closed || this.pendingPushTimer !== null) return;
+    if (this.closed || this.pushHalted || this.pendingPushTimer !== null) return;
     this.pendingPushTimer = globalThis.setTimeout(() => {
       this.pendingPushTimer = null;
       void this.flushPending();
@@ -286,8 +297,9 @@ export class CollabSession {
   }
 
   private async flushPending(): Promise<void> {
-    if (this.closed || this.pushing) return;
+    if (this.closed || this.pushing || this.pushHalted) return;
     this.pushing = true;
+    let shouldRetry = false;
     try {
       do {
         if (this.pendingDeltaBytes.length === 0) {
@@ -317,12 +329,29 @@ export class CollabSession {
         }
         const frame = this.pendingDeltaBytes[0];
         frame.attempted = true;
-        if (!await this.postUpdate(bytesToBase64(frame.bytes))) break;
-        if (this.pendingDeltaBytes[0] === frame) this.pendingDeltaBytes.shift();
-      } while (!this.closed && this.pendingDeltaBytes.length);
+        const outcome = await this.postUpdate(bytesToBase64(frame.bytes));
+        if (outcome === "ok") {
+          this.retryBackoffMs = 2_000;
+          if (this.pendingDeltaBytes[0] === frame) this.pendingDeltaBytes.shift();
+        } else if (outcome === "fatal") {
+          this.pushHalted = true;
+          this.pendingDeltaBytes.length = 0;
+          break;
+        } else if (outcome === "drop_frame") {
+          if (this.pendingDeltaBytes[0] === frame) this.pendingDeltaBytes.shift();
+          break;
+        } else {
+          shouldRetry = true;
+          break;
+        }
+      } while (!this.closed && !this.pushHalted && this.pendingDeltaBytes.length);
     } finally {
       this.pushing = false;
-      if (this.pendingDeltaBytes.length) this.schedulePush(2_000);
+      if (!this.closed && !this.pushHalted && this.pendingDeltaBytes.length) {
+        const delay = shouldRetry ? this.retryBackoffMs : 250;
+        if (shouldRetry) this.retryBackoffMs = Math.min(this.retryBackoffMs * 2, 30_000);
+        this.schedulePush(delay);
+      }
     }
   }
 
@@ -332,10 +361,14 @@ export class CollabSession {
     this.revision = Math.max(revision, this.revision);
     const index = watermark ? this.pendingDeltaBytes.indexOf(watermark) : -1;
     if (index >= 0) this.pendingDeltaBytes.splice(0, index + 1);
+    if (this.pushHalted && this.pendingDeltaBytes.length === 0) {
+      this.pushHalted = false;
+      this.retryBackoffMs = 2_000;
+    }
   }
 
-  private async postUpdate(updateB64: string | null): Promise<boolean> {
-    if (this.closed) return false;
+  private async postUpdate(updateB64: string | null): Promise<"ok" | "retry" | "drop_frame" | "fatal"> {
+    if (this.closed) return "fatal";
     try {
       const res = await fetch(`/api/mindmaps/${this.mapId}/collab`, {
         method: "POST",
@@ -358,16 +391,23 @@ export class CollabSession {
       });
       captureDbBookmark(res);
       if (!res.ok) {
-        if (!this.closed && (res.status === 413 || res.status === 409 || res.status === 400)) this.refresh();
-        return false;
+        if (!this.closed && (res.status === 413 || res.status === 409 || res.status === 400)) {
+          this.refresh();
+          return res.status === 409 ? "retry" : "drop_frame";
+        }
+        if (res.status === 401 || res.status === 403 || res.status === 404) {
+          if (!this.closed) this.refresh();
+          return "fatal";
+        }
+        return "retry";
       }
       const data = (await res.json()) as { seq?: number; peers?: PeerPresence[] };
       if (Array.isArray(data.peers)) {
         this.mergeServerPeers(data.peers);
       }
-      return !updateB64 || (typeof data.seq === "number" && data.seq > 0);
+      return !updateB64 || (typeof data.seq === "number" && data.seq > 0) ? "ok" : "retry";
     } catch {
-      return false;
+      return "retry";
     }
   }
 
@@ -394,7 +434,7 @@ export class CollabSession {
         if (Array.isArray(data.updates)) {
           for (const item of data.updates) {
             if (item.seq <= this.cursor) continue;
-            if (item.peerId !== this.peerId && !this.applyRemoteBytes(base64ToBytes(item.updateB64))) incomplete = true;
+            if (item.peerId !== this.peerId && !this.applyRemoteBase64(item.updateB64)) incomplete = true;
             if (!incomplete) this.cursor = item.seq;
           }
         }
@@ -402,7 +442,12 @@ export class CollabSession {
         if (Array.isArray(data.peers)) {
           this.mergeServerPeers(data.peers);
         }
-      } else if (res.status === 409 && !this.closed) this.refresh();
+      } else if ((res.status === 409 || res.status === 403 || res.status === 404) && !this.closed) {
+        if (res.status === 403 || res.status === 404) {
+          this.pushHalted = true;
+        }
+        this.refresh();
+      }
     } catch {
       // Ignore network blips
     } finally { this.polling = false; }

@@ -6,7 +6,7 @@ import { getPlatformProxy, type PlatformProxy } from "wrangler";
 import { createRichText, getTemplate } from "@mindmap/core";
 import { LoroSyncAdapter } from "@mindmap/core/loro";
 import worker from "../worker/auth.js";
-import { gunzipBytes } from "../worker/content-storage.js";
+import { gunzipBytes, pruneOrphanContentBlobs } from "../worker/content-storage.js";
 import { DB_BOOKMARK_HEADER } from "../worker/db-session.js";
 import { unpackDocumentSheets } from "../worker/document-storage.js";
 import { syncKnowledgeIndex } from "../worker/knowledge.js";
@@ -190,8 +190,13 @@ describe("R2 compressed content-addressed storage, KV public links & D1 Read Rep
     expect((await req(`mindmaps/${mapId}`, "DELETE", cookie, undefined, { [OWNER_HEADER]: owner })).status).toBe(200);
     expect(await env.CONTENT_BUCKET!.head(blobMeta!.r2Key)).not.toBeNull();
 
-    // Deleting the template drops the final ref and sweeps the R2 blob cleanly.
+    // Deleting the template drops the final ref; hot request path defers R2 deletion to scheduled GC
+    // (avoiding a concurrent upload/delete race on shared content-addressed R2 keys).
     expect((await req(`workspaces/${wsId}/templates/${tplId}`, "DELETE", cookie)).status).toBe(200);
+    expect(await env.CONTENT_BUCKET!.head(blobMeta!.r2Key)).not.toBeNull();
+
+    // Scheduled maintenance GC sweeps unreferenced R2 objects cleanly once eligible.
+    await pruneOrphanContentBlobs(env, env.DB, { minAgeMs: 0, limit: 10, includeR2: true });
     expect(await env.CONTENT_BUCKET!.head(blobMeta!.r2Key)).toBeNull();
   });
 
@@ -356,6 +361,25 @@ describe("EXPLAIN QUERY PLAN regressions & all reliability/security fixes", () =
 
     const presenceActorPlan = await planOf("DELETE FROM mindmap_presence WHERE actor = ?", "user-1");
     expect(presenceActorPlan).toContain("idx_mindmap_presence_actor");
+
+    // Verify 0028 maintenance partial indexes prevent full table scans during scheduled GC.
+    const trashGcPlan = await planOf("SELECT id FROM mindmaps WHERE deleted_at IS NOT NULL AND deleted_at < ? LIMIT 200", "2026-01-01T00:00:00.000Z");
+    expect(trashGcPlan).toContain("idx_mindmaps_deleted_at");
+
+    const unindexedPlan = await planOf("SELECT id FROM mindmaps WHERE deleted_at IS NULL AND text_index_hash IS NULL ORDER BY updated_at DESC LIMIT 50");
+    expect(unindexedPlan).toContain("idx_mindmaps_unindexed_active");
+
+    const legacyDocPlan = await planOf("SELECT id FROM mindmaps WHERE deleted_at IS NULL AND substr(document, 1, 5) != 'blob:' ORDER BY updated_at DESC LIMIT 50");
+    expect(legacyDocPlan).toContain("idx_mindmaps_legacy_doc_active");
+
+    const presenceGcPlan = await planOf("DELETE FROM mindmap_presence WHERE updated_at < ?", "2026-01-01T00:00:00.000Z");
+    expect(presenceGcPlan).toContain("idx_mindmap_presence_updated_at");
+
+    const revokedInvitesPlan = await planOf("DELETE FROM share_invites WHERE revoked_at IS NOT NULL AND revoked_at < ?", "2026-01-01T00:00:00.000Z");
+    expect(revokedInvitesPlan).toContain("idx_share_invites_revoked_at");
+
+    const respondedDirectPlan = await planOf("DELETE FROM direct_invites WHERE status != 'pending' AND responded_at IS NOT NULL AND responded_at < ?", "2026-01-01T00:00:00.000Z");
+    expect(respondedDirectPlan).toContain("idx_direct_invites_responded");
   });
 
   it("blocks trashed maps from workspace moves/templates, protects pinned revisions, and skips unchanged FTS5 syncs", async () => {

@@ -18,10 +18,22 @@
     "main": "./dist/index.js",
     "types": "./dist/index.d.ts",
     "exports": {
-      ".": "./dist/index.js",
-      "./dom-measurer": "./dist/canvas/DomMeasurer.js",
+      ".": {
+        "types": "./dist/index.d.ts",
+        "import": "./dist/index.js",
+        "default": "./dist/index.js"
+      },
+      "./dom-measurer": {
+        "types": "./dist/canvas/DomMeasurer.d.ts",
+        "import": "./dist/canvas/DomMeasurer.js",
+        "default": "./dist/canvas/DomMeasurer.js"
+      },
       "./styles.css": "./dist/styles.css",
-      "./image-utils": "./dist/canvas/image-utils.js"
+      "./image-utils": {
+        "types": "./dist/canvas/image-utils.d.ts",
+        "import": "./dist/canvas/image-utils.js",
+        "default": "./dist/canvas/image-utils.js"
+      }
     }
   },
   "scripts": {

@@ -179,26 +179,39 @@ async function loadOfflineAdapter(mode = "auto") {
 
 /**
  * Calls a live Loomind `/api/ai/stream` SSE endpoint and extracts `intent_spec`,
- * `clarify`, `outline_draft`, and final `map_patch` events.
+ * `clarify`, `outline_draft`, search `step` sources, and final `map_patch.partial` events.
  */
-async function runLiveSample(sample, env) {
+export async function runLiveSample(sample, env, fetchImpl = fetch) {
   const apiUrl = env.EVAL_API_URL;
   if (!apiUrl) {
     throw new Error("Live mode requires EVAL_API_URL (e.g. http://127.0.0.1:8787/api/ai/stream)");
   }
   const passages = sample.rawSourceText ? segmentSourcePassages(sample.rawSourceText) : undefined;
-  const headers = { "content-type": "application/json" };
+  const workerPassages = passages?.map((p) => ({
+    id: p.id,
+    sourceName: p.sourceName ?? "source.txt",
+    sourceKind: p.sourceKind ?? "text",
+    locator: p.locator,
+    quote: p.quote ?? p.text,
+  }));
+  const parsedApiUrl = new URL(apiUrl);
+  const headers = {
+    "content-type": "application/json",
+    origin: env.EVAL_ORIGIN ?? parsedApiUrl.origin,
+  };
   if (env.EVAL_AUTH_COOKIE) headers.cookie = env.EVAL_AUTH_COOKIE;
   if (env.EVAL_AUTH_TOKEN) headers.authorization = `Bearer ${env.EVAL_AUTH_TOKEN}`;
 
-  const response = await fetch(apiUrl, {
+  const timeoutMs = Number(env.EVAL_TIMEOUT_MS) > 0 ? Number(env.EVAL_TIMEOUT_MS) : 60_000;
+  const response = await fetchImpl(apiUrl, {
     method: "POST",
     headers,
+    signal: AbortSignal.timeout(timeoutMs),
     body: JSON.stringify({
       tier: "pro",
       intent: sample.category === "multi_turn_edit" ? "chat" : "generate_map",
       prompt: sample.prompt,
-      ...(passages?.length ? { sourcePassages: passages } : {}),
+      ...(workerPassages?.length ? { sourcePassages: workerPassages } : {}),
     }),
   });
   if (!response.ok) {
@@ -233,10 +246,18 @@ async function runLiveSample(sample, env) {
       observedTier = "C";
       if (payload?.spec) intentSpec = payload.spec;
     }
-    if (eventName === "map_patch" && payload?.map) lastMapPatch = payload.map;
+    if (eventName === "map_patch") {
+      const partial = payload?.partial ?? payload?.map;
+      if (partial && typeof partial === "object") lastMapPatch = partial;
+    }
+    if (eventName === "step" && payload?.phase === "search" && Array.isArray(payload?.sources)) {
+      for (const s of payload.sources) {
+        if (typeof s?.url === "string" && !allowedUrls.includes(s.url)) allowedUrls.push(s.url);
+      }
+    }
     if (eventName === "sources" && Array.isArray(payload?.sources)) {
       for (const s of payload.sources) {
-        if (typeof s?.url === "string") allowedUrls.push(s.url);
+        if (typeof s?.url === "string" && !allowedUrls.includes(s.url)) allowedUrls.push(s.url);
       }
     }
   }
@@ -259,8 +280,9 @@ async function runLiveSample(sample, env) {
   let judgeResult = null;
   if (lastMapPatch && env.EVAL_JUDGE_URL && env.EVAL_JUDGE_API_KEY) {
     const judgePrompt = buildRubricJudgePrompt(sample, lastMapPatch, prediction);
-    const judgeResp = await fetch(env.EVAL_JUDGE_URL, {
+    const judgeResp = await fetchImpl(env.EVAL_JUDGE_URL, {
       method: "POST",
+      signal: AbortSignal.timeout(timeoutMs),
       headers: {
         "content-type": "application/json",
         authorization: `Bearer ${env.EVAL_JUDGE_API_KEY}`,

@@ -26,7 +26,7 @@ jobs:
       run_eval_tests: ${{ steps.scope.outputs.run_eval_tests }}
     steps:
       - name: Check out source
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 2
           persist-credentials: false
@@ -40,13 +40,13 @@ jobs:
 
       - name: Set up pnpm
         if: steps.scope.outputs.run_ci == 'true'
-        uses: pnpm/action-setup@v6
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
         with:
           version: 12.21.0
 
       - name: Set up Node.js
         if: steps.scope.outputs.run_ci == 'true'
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: '22'
           cache: pnpm
@@ -62,7 +62,7 @@ jobs:
 
       - name: Run CI & release script tests
         if: steps.scope.outputs.run_ci == 'true' && steps.scope.outputs.run_script_tests == 'true'
-        run: node --test scripts/build-ci.test.mjs scripts/npm-release.test.mjs scripts/ci-checks.test.mjs scripts/ci-scope.test.mjs
+        run: node --test scripts/build-ci.test.mjs scripts/npm-release.test.mjs scripts/ci-checks.test.mjs scripts/ci-scope.test.mjs scripts/loomind-mcp.test.mjs
 
       - name: Build & pack SDKs + web assets
         if: steps.scope.outputs.run_ci == 'true' && steps.scope.outputs.run_build_sdk == 'true'
@@ -72,13 +72,17 @@ jobs:
         if: steps.scope.outputs.run_ci == 'true' && steps.scope.outputs.run_build_sdk != 'true'
         run: pnpm --filter @mindmap/web run build:assets
 
+      - name: Build core and AI packages for offline intent evals
+        if: steps.scope.outputs.run_ci == 'true' && steps.scope.outputs.run_eval_tests == 'true' && steps.scope.outputs.run_build_sdk != 'true'
+        run: pnpm --filter @loomind/core build && pnpm --filter @loomind/ai build
+
       - name: Run offline AI intent eval tests
         if: steps.scope.outputs.run_ci == 'true' && steps.scope.outputs.run_eval_tests == 'true'
         run: node --test evals/ai-intent/eval.test.mjs
 
       - name: Share packed SDKs for package checks
         if: steps.scope.outputs.run_ci == 'true' && steps.scope.outputs.run_package_check == 'true'
-        uses: actions/upload-artifact@v7.0.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sdk-packages-${{ github.run_id }}
           path: dist/packages
@@ -97,17 +101,17 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Check out source
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
 
       - name: Set up pnpm
-        uses: pnpm/action-setup@v6
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
         with:
           version: 12.21.0
 
       - name: Set up Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: '22'
           cache: pnpm
@@ -117,7 +121,7 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Download packed SDKs
-        uses: actions/download-artifact@v8.0.2
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: sdk-packages-${{ github.run_id }}
           path: dist/packages
@@ -127,7 +131,7 @@ jobs:
 
       - name: Retain failed browser diagnostics
         if: failure()
-        uses: actions/upload-artifact@v7.0.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: browser-failure-${{ github.run_id }}-${{ github.run_attempt }}
           path: .tmp/package-browser

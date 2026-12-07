@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { FileSearch, GitBranch, Languages, Layers, Plus, Search, Share2, Sparkles, Users } from "lucide-react";
-import { getIntlLocale } from "@mindmap/core/i18n";
+import { getIntlLocale, getLocale } from "@mindmap/core/i18n";
+import { captureDbBookmark, dbBookmarkHeaders } from "./db-bookmark.js";
 import { OWNER_HEADER, type MindmapSummary } from "./drafts/shared.js";
 import { useI18n } from "./i18n.js";
 import { navigate } from "./navigation.js";
@@ -48,10 +49,14 @@ export function WorkspaceCommandK({ open, owner, maps, workspaces, onClose, onTo
     const timer = window.setTimeout(() => {
       void fetch(`/api/knowledge/search?q=${encodeURIComponent(trimmed)}&limit=8`, {
         credentials: "same-origin",
-        headers: { [OWNER_HEADER]: owner },
-        signal: controller.signal,
+        cache: "no-store",
+        headers: { [OWNER_HEADER]: owner, "X-Loomind-Locale": getLocale(), ...dbBookmarkHeaders() },
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]),
       })
-        .then((res) => (res.ok ? res.json() : null))
+        .then((res) => {
+          captureDbBookmark(res);
+          return res.ok ? res.json() : null;
+        })
         .then((data: { results?: KnowledgeHit[] } | null) => {
           if (data && Array.isArray(data.results)) setKnowledgeHits(data.results);
           else setKnowledgeHits([]);

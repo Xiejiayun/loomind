@@ -282,10 +282,41 @@ const RISK_HINT_RE = /风险|隐患|坑|挑战|预案|容灾|回滚|盲点|反�
 const DEEP_HINT_RE = /深度|详细|完整|全面|可执行|落地|细致|工程级|实战|wbs|deep|detailed|comprehensive|actionable|thorough|production-?grade|end-to-end/i;
 const EXEC_HINT_RE = /速览|精简|一页纸|高管|汇报|提纲|概览|简明|executive|brief|high-?level|summary|tldr|overview|concise/i;
 
+const DIRECTIONAL_LANGUAGE_RE: Array<{ lang: string; pattern: RegExp }> = [
+  {
+    lang: "Chinese",
+    pattern: /(?:(?:改成|改为|转为|转换为|翻译成|翻译为|译成|译为|重写成|重写为|输出为|输出成|换成|切换为|切换成)\s*(?:简体)?(?:中文|汉语)(?:版)?|(?:translate|convert|rewrite|output|switch)\b[^.!?\n]{0,40}\b(?:to|into)\s+(?:simplified\s+)?(?:chinese|mandarin)\b)/i,
+  },
+  {
+    lang: "English",
+    pattern: /(?:(?:改成|改为|转为|转换为|翻译成|翻译为|译成|译为|重写成|重写为|输出为|输出成|换成|切换为|切换成)\s*(?:英文|英语)(?:版)?|(?:translate|convert|rewrite|output|switch)\b[^.!?\n]{0,40}\b(?:to|into)\s+english\b)/i,
+  },
+  {
+    lang: "Japanese",
+    pattern: /(?:(?:改成|改为|转为|转换为|翻译成|翻译为|译成|译为|重写成|重写为|输出为|输出成)\s*(?:日语|日文)(?:版)?|(?:translate|convert|rewrite|output|switch)\b[^.!?\n]{0,40}\b(?:to|into)\s+japanese\b)/i,
+  },
+  {
+    lang: "Spanish",
+    pattern: /(?:(?:改成|改为|转为|转换为|翻译成|翻译为|译成|译为|重写成|重写为|输出为|输出成)\s*(?:西班牙语|西语)(?:版)?|(?:translate|convert|rewrite|output|switch)\b[^.!?\n]{0,40}\b(?:to|into)\s+spanish\b)/i,
+  },
+  {
+    lang: "French",
+    pattern: /(?:(?:改成|改为|转为|转换为|翻译成|翻译为|译成|译为|重写成|重写为|输出为|输出成)\s*法语(?:版)?|(?:translate|convert|rewrite|output|switch)\b[^.!?\n]{0,40}\b(?:to|into)\s+french\b)/i,
+  },
+  {
+    lang: "German",
+    pattern: /(?:(?:改成|改为|转为|转换为|翻译成|翻译为|译成|译为|重写成|重写为|输出为|输出成)\s*德语(?:版)?|(?:translate|convert|rewrite|output|switch)\b[^.!?\n]{0,40}\b(?:to|into)\s+german\b)/i,
+  },
+  {
+    lang: "Korean",
+    pattern: /(?:(?:改成|改为|转为|转换为|翻译成|翻译为|译成|译为|重写成|重写为|输出为|输出成)\s*(?:韩语|韩文)(?:版)?|(?:translate|convert|rewrite|output|switch)\b[^.!?\n]{0,40}\b(?:to|into)\s+korean\b)/i,
+  },
+];
+
 const EXPLICIT_LANGUAGE_RE: Array<{ lang: string; pattern: RegExp }> = [
-  { lang: "English", pattern: /(?:用英文|用英语|英文版|英语输出|in\s+english|write\s+in\s+english)/i },
-  { lang: "Chinese", pattern: /(?:用中文|用汉语|简体中文|中文输出|in\s+chinese|in\s+mandarin)/i },
-  { lang: "Japanese", pattern: /(?:用日语|用日文|日语输出|in\s+japanese)/i },
+  { lang: "English", pattern: /(?:用英文|用英语|英语输出|英文输出|英文版|in\s+english|write\s+in\s+english|output\s+in\s+english)/i },
+  { lang: "Chinese", pattern: /(?:用中文|用汉语|简体中文|中文输出|汉语输出|中文版|in\s+chinese|in\s+mandarin|write\s+in\s+chinese|output\s+in\s+chinese)/i },
+  { lang: "Japanese", pattern: /(?:用日语|用日文|日语输出|日文版|in\s+japanese)/i },
   { lang: "Spanish", pattern: /(?:用西班牙语|西语输出|in\s+spanish)/i },
   { lang: "French", pattern: /(?:用法语|法语输出|in\s+french)/i },
   { lang: "German", pattern: /(?:用德语|德语输出|in\s+german)/i },
@@ -300,6 +331,11 @@ const LATIN_WORD_RE = /[A-Za-z]{2,}/g;
 export function extractExplicitLanguageConstraint(text: string): string | undefined {
   const trimmed = text.trim();
   if (!trimmed) return undefined;
+  // Directional target-language phrases (e.g. "把英文版改成中文版", "translate Chinese into English")
+  // MUST take precedence over generic source-language mentions like "英文版".
+  for (const rule of DIRECTIONAL_LANGUAGE_RE) {
+    if (rule.pattern.test(trimmed)) return rule.lang;
+  }
   for (const rule of EXPLICIT_LANGUAGE_RE) {
     if (rule.pattern.test(trimmed)) return rule.lang;
   }

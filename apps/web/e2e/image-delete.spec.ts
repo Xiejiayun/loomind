@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createDocument, createSheet, createTopic, type MindmapDocument } from "@mindmap/core/model";
 import { expect, test, type Page } from "@playwright/test";
-import { openBlankEditor, openFileDialog, useLocalFixtures } from "./fixtures.js";
+import { confirmImport, openBlankEditor, openFileDialog, useLocalFixtures } from "./fixtures.js";
 
 test.use({ isMobile: false, hasTouch: false, viewport: { width: 1280, height: 800 } });
 
@@ -25,10 +25,10 @@ function topic(page: Page, id: string) {
 async function openDocument(page: Page) {
   await openBlankEditor(page);
   const importing = await openFileDialog(page, "Import");
-  page.once("dialog", (dialog) => dialog.accept());
   await importing.locator("input[type=file]").setInputFiles({
     name: "images.loomind.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(imageDocument())),
   });
+  await confirmImport(importing);
   await expect(importing).toBeHidden();
   await expect(topic(page, "evidence")).toBeVisible();
 }

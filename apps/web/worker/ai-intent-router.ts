@@ -18,7 +18,42 @@ import {
 import { evaluateAndRepairGeneratedMap } from "../../../packages/ai/src/quality.js";
 import type { MindmapStructure } from "@mindmap/core";
 import { cleanSearchQuery } from "./ai-search.js";
+import { abortable, cancelAiBody, readAiText } from "./ai-lifecycle.js";
 import type { WorkerAiRequest } from "./ai-providers.js";
+
+const ULTRA_VAGUE_PROMPT_RE = /^(?:增长|出海|管理|架构|架构评审|性能|性能优化|安全|营销|产品|运营|团队|学习|创业|复盘|规划|战略|品牌|体验|效率|商业化|ai\s*应用|转型|创新|数据|研发|测试|部署|面试|晋升|职场|理财|growth|strategy|architecture|performance|security|marketing|product|operations|management|leadership|learning|startup|roadmap|scaling|branding|monetization|pricing|onboarding|ai|agent|agents|ai\s+agent|rust|cloud|testing|career)$/i;
+
+function extractFirstBalancedJsonObject(text: string): Record<string, unknown> | null {
+  let inString = false;
+  let escape = false;
+  let depth = 0;
+  let start = -1;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (escape) { escape = false; continue; }
+    if (ch === "\\" && inString) { escape = true; continue; }
+    if (ch === '"') { inString = !inString; continue; }
+    if (inString) continue;
+    if (ch === "{") {
+      if (depth === 0) start = i;
+      depth += 1;
+    } else if (ch === "}" && depth > 0) {
+      depth -= 1;
+      if (depth === 0 && start !== -1) {
+        try {
+          const parsed = JSON.parse(text.slice(start, i + 1));
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+            return parsed as Record<string, unknown>;
+          }
+        } catch {
+          // continue searching for next balanced object
+        }
+        start = -1;
+      }
+    }
+  }
+  return null;
+}
 
 export type IntentRouteTier = "A" | "B" | "C";
 
@@ -571,7 +606,6 @@ export function buildDeterministicIntentSpec(req: WorkerAiRequest): IntentRouter
   // Tier B: only pause for quick clarification on genuinely underspecified 1–2 word generic terms
   // (e.g. "增长", "growth", "AI Agent"). Clear topical subjects like "北京历史", "唐朝历史", or
   // "苏州一日游" must generate directly onto the canvas without blocking the user on a blank sheet.
-  const ULTRA_VAGUE_PROMPT_RE = /^(?:增长|出海|管理|架构|架构评审|性能|性能优化|安全|营销|产品|运营|团队|学习|创业|复盘|规划|战略|品牌|体验|效率|商业化|ai\s*应用|转型|创新|数据|研发|测试|部署|面试|晋升|职场|理财|growth|strategy|architecture|performance|security|marketing|product|operations|management|leadership|learning|startup|roadmap|scaling|branding|monetization|pricing|onboarding|ai|agent|agents|ai\s+agent|rust|cloud|testing|career)$/i;
   const normalizedPrompt = req.prompt.trim().replace(/[?？!！。.，,]+$/g, "").trim();
   const isUltraVagueTerm = ULTRA_VAGUE_PROMPT_RE.test(normalizedPrompt);
   if (!hasExplicitConfirmation && spec.ambiguity.score >= 0.7 && isUltraVagueTerm) {
@@ -634,44 +668,51 @@ export async function routeGenerateMapIntent(
       "Allowed groundingPolicy: none (personal plan/brainstorm/framework), user_sources_only (pasted text/notes/docs), web_verify (latest facts/product docs/pricing/tech comparisons).",
     ].join("\n");
 
-    const response = await fetch(`${baseUrl}/chat/completions`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${apiKey}`,
-      },
-      body: JSON.stringify({
-        model: dedicatedRouterModel,
-        messages: [
-          { role: "system", content: systemPrompt },
-          {
-            role: "user",
-            content: JSON.stringify({
-              prompt: req.prompt.slice(0, 1200),
-              hasSourcePassages: Boolean(req.sourcePassages?.length),
-              hints: req.userIntentHints,
-              baseline: {
-                goalArchetype: baseline.spec.goalArchetype,
-                recommendedStructure: baseline.spec.recommendedStructure,
-                groundingPolicy: baseline.spec.groundingPolicy,
-              },
-            }),
-          },
-        ],
-        temperature: 0.1,
-        max_tokens: 320,
+    const response = await abortable(
+      fetch(`${baseUrl}/chat/completions`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${apiKey}`,
+        },
+        body: JSON.stringify({
+          model: dedicatedRouterModel,
+          messages: [
+            { role: "system", content: systemPrompt },
+            {
+              role: "user",
+              content: JSON.stringify({
+                prompt: req.prompt.slice(0, 1200),
+                hasSourcePassages: Boolean(req.sourcePassages?.length),
+                hints: req.userIntentHints,
+                baseline: {
+                  goalArchetype: baseline.spec.goalArchetype,
+                  recommendedStructure: baseline.spec.recommendedStructure,
+                  groundingPolicy: baseline.spec.groundingPolicy,
+                },
+              }),
+            },
+          ],
+          temperature: 0.1,
+          max_tokens: 320,
+        }),
+        signal: routerDeadline,
       }),
-      signal: routerDeadline,
-    });
+      routerDeadline,
+      (late) => cancelAiBody(late.body, routerDeadline.reason),
+    );
 
-    if (!response.ok) return baseline;
-    const jsonBody = (await response.json()) as { choices?: Array<{ message?: { content?: string } }> };
+    if (!response.ok) {
+      await cancelAiBody(response.body);
+      return baseline;
+    }
+    const rawBodyText = await readAiText(response, routerDeadline, 64 * 1024);
+    const jsonBody = JSON.parse(rawBodyText) as { choices?: Array<{ message?: { content?: string } }> };
     const rawContent = jsonBody?.choices?.[0]?.message?.content;
     if (!rawContent) return baseline;
 
-    const match = rawContent.match(/\{[\s\S]*\}/);
-    if (!match) return baseline;
-    const rawObj = JSON.parse(match[0]) as Record<string, unknown>;
+    const rawObj = extractFirstBalancedJsonObject(rawContent);
+    if (!rawObj) return baseline;
 
     const merged = MindmapIntentSpecSchema.safeParse({
       ...baseline.spec,
@@ -706,7 +747,7 @@ export async function routeGenerateMapIntent(
     }
 
     const normalizedPrompt = req.prompt.trim().replace(/[?？!！。.，,]+$/g, "").trim();
-    const isUltraVagueTerm = /^(?:增长|出海|管理|架构|架构评审|性能|性能优化|安全|营销|产品|运营|团队|学习|创业|复盘|规划|战略|品牌|体验|效率|商业化|ai\s*应用|转型|创新|数据|研发|测试|部署|面试|晋升|职场|理财|growth|strategy|architecture|performance|security|marketing|product|operations|management|leadership|learning|startup|roadmap|scaling|branding|monetization|pricing|onboarding|ai|agent|agents|ai\s+agent|rust|cloud|testing|career)$/i.test(normalizedPrompt);
+    const isUltraVagueTerm = ULTRA_VAGUE_PROMPT_RE.test(normalizedPrompt);
     if (!req.skipClarify && spec.ambiguity.score >= 0.7 && isUltraVagueTerm && !req.userIntentHints?.goalArchetype) {
       const quick = inferQuickIntentHints(req.prompt, { locale });
       const questions = buildClarifyingQuestions(spec.topic, quick, locale);

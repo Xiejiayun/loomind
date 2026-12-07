@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { expect, test } from "@playwright/test";
 import { createDocument, createSheet, createTopic } from "@mindmap/core/model";
-import { openBlankEditor, openFileDialog, useLocalFixtures } from "./fixtures.js";
+import { confirmImport, openBlankEditor, openFileDialog, useLocalFixtures } from "./fixtures.js";
 
 function demoDocument() {
   const image = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><rect width="20" height="20" fill="blue"/></svg>');
@@ -30,8 +30,8 @@ test("full backup restores rich content and every sheet in a fresh browser conte
   const importing = await openFileDialog(page, "Import");
   await expect(importing.getByText(/replaces all sheets/i)).toBeVisible();
   await expect(importing.getByRole("button", { name: /Loomind full backup/ })).toHaveCount(0);
-  page.once("dialog", (dialog) => dialog.accept());
   await importing.locator("input[type=file]").setInputFiles({ name: "old-revision.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(original)) });
+  await confirmImport(importing);
   await expect(importing).toBeHidden();
   const files = await openFileDialog(page, "Export");
   await expect(files.locator("input[type=file]")).toHaveCount(0);
@@ -48,8 +48,8 @@ test("full backup restores rich content and every sheet in a fresh browser conte
     const restored = await fresh.newPage();
     await openBlankEditor(restored);
     const restoreFiles = await openFileDialog(restored, "Import");
-    restored.once("dialog", (dialog) => dialog.accept());
     await restoreFiles.locator("input[type=file]").setInputFiles(saved);
+    await confirmImport(restoreFiles);
     await expect(restoreFiles).toBeHidden();
     const topic = restored.locator('[data-topic-id="rich"]').filter({ hasText: "Field report" }).last();
     await expect(topic.locator("img")).toHaveJSProperty("naturalWidth", 20);
@@ -60,8 +60,8 @@ test("full backup restores rich content and every sheet in a fresh browser conte
     const rejected = { ...original, assets: {} };
     await restoreFiles.locator("input[type=file]").setInputFiles({ name: "missing-image.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(rejected)) });
     await expect(restoreFiles.getByRole("alert")).toContainText("Missing image: photo");
-    restored.once("dialog", (dialog) => dialog.dismiss());
     await restoreFiles.locator("input[type=file]").setInputFiles({ name: "other.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(createDocument())) });
+    await restoreFiles.getByRole("button", { name: "Cancel", exact: true }).click();
     await restoreFiles.getByRole("button", { name: "Close dialog" }).click();
     const exportFiles = await openFileDialog(restored, "Export");
     const nextDownload = restored.waitForEvent("download");

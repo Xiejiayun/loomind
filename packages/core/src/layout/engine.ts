@@ -266,6 +266,7 @@ export class LayoutEngine {
 
     // Stage 2: Incremental measurements
     const measurements = new Map<string, NodeMeasurement>();
+    const edgeLabels = new Map<string, string>();
     const tokenForDepth = (depth: number): DepthStyleToken =>
       depth === 0 ? skeleton.depth0 : depth === 1 ? skeleton.depth1 : skeleton.depth2Plus;
 
@@ -276,6 +277,7 @@ export class LayoutEngine {
 
     const measureTree = (source: MindmapTopic, role: TopicThemeRole, parentStyle?: TopicStyleOverride) => {
       let topic = source;
+      if (source.edgeLabel) edgeLabels.set(source.id, source.edgeLabel);
       const preset = topicStyles?.[role];
       if (preset || parentStyle?.lineWidth !== undefined || parentStyle?.lineKind || parentStyle?.lineColor) {
         const { shape, ...defaults } = preset ?? {};
@@ -356,11 +358,11 @@ export class LayoutEngine {
       }
     }
 
-    return { sheet, theme, skeleton, palette, spacingScale, activeRoot, stats, offsets, measurements, styledTopics, tokenForDepth, opts };
+    return { sheet, theme, skeleton, palette, spacingScale, activeRoot, stats, offsets, measurements, edgeLabels, styledTopics, tokenForDepth, opts };
   }
 
   private place(measured: ReturnType<LayoutEngine["measureSheet"]>, dragOffset?: BranchDragOffset): MindmapLayoutResult {
-    const { sheet, theme, skeleton, palette, spacingScale, activeRoot, stats, measurements, styledTopics, tokenForDepth, opts } = measured;
+    const { sheet, theme, skeleton, palette, spacingScale, activeRoot, stats, measurements, edgeLabels, styledTopics, tokenForDepth, opts } = measured;
     const offsets = dragOffset ? new Map(measured.offsets) : measured.offsets;
     if (dragOffset) {
       const branch = findTopicLocation(sheet, dragOffset.topicId)?.topic;
@@ -755,19 +757,7 @@ export class LayoutEngine {
       }
     }
 
-    // Stage 4.5: Propagate child topic.edgeLabel onto incoming parent->child LayoutEdge
-    const edgeLabels = new Map<string, string>();
-    const collectEdgeLabels = (topic: MindmapTopic) => {
-      if (topic.edgeLabel) edgeLabels.set(topic.id, topic.edgeLabel);
-      if (!topic.collapsed) {
-        for (let i = 0; i < topic.children.length; i++) collectEdgeLabels(topic.children[i]);
-      }
-    };
-    collectEdgeLabels(activeRoot);
-    if (!opts?.drillRootId) {
-      for (const f of sheet.floatingTopics) collectEdgeLabels(f);
-      for (const s of sheet.summaries) collectEdgeLabels(s.topic);
-    }
+    // Stage 4.5: Propagate child topic.edgeLabel onto incoming parent->child LayoutEdge (collected during measureSheet)
     if (edgeLabels.size > 0) {
       for (let i = 0; i < edges.length; i++) {
         const edge = edges[i];

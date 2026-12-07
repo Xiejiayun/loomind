@@ -44,13 +44,14 @@ import { ShortcutsHelp } from "./chrome/ShortcutsHelp.js";
 import { TopicRichEditorDialog, type TopicInlineEditorModalState } from "./chrome/TopicRichEditorDialog.js";
 import { TopToolbar } from "./chrome/TopToolbar.js";
 import { MindmapStoreContext, useMindmapStore, useMindmapStoreApi } from "./context.js";
+import { EditorErrorBoundary } from "./EditorErrorBoundary.js";
 import { useEditorI18n } from "./i18n.js";
 import type { OutlinerViewProps } from "./outline/OutlinerView.js";
-import { PitchOverlay } from "./pitch/PitchOverlay.js";
 import { createReadOnlyGuardAdapter } from "./readonly-adapter.js";
 
 const LazyExportModal = lazy(() => import("./chrome/ExportModal.js").then(({ ExportModal }) => ({ default: ExportModal })));
 const LazyImportModal = lazy(() => import("./chrome/ImportModal.js").then(({ ImportModal }) => ({ default: ImportModal })));
+const LazyPitchOverlay = lazy(() => import("./pitch/PitchOverlay.js").then(({ PitchOverlay }) => ({ default: PitchOverlay })));
 
 type OutlinerViewComponent = React.ComponentType<OutlinerViewProps>;
 let cachedOutlinerView: OutlinerViewComponent | null = null;
@@ -58,23 +59,52 @@ let loadingOutlinerView: Promise<OutlinerViewComponent> | null = null;
 
 function loadOutlinerView(): Promise<OutlinerViewComponent> {
   if (cachedOutlinerView) return Promise.resolve(cachedOutlinerView);
-  loadingOutlinerView ??= import("./outline/OutlinerView.js").then((mod) => {
-    cachedOutlinerView = mod.OutlinerView;
-    return mod.OutlinerView;
-  });
+  loadingOutlinerView ??= import("./outline/OutlinerView.js")
+    .then((mod) => {
+      cachedOutlinerView = mod.OutlinerView;
+      return mod.OutlinerView;
+    })
+    .catch((err) => {
+      loadingOutlinerView = null;
+      throw err;
+    });
   return loadingOutlinerView;
 }
 
 const LazyOutlinerView: React.FC<OutlinerViewProps> = (props) => {
   const [Comp, setComp] = useState<OutlinerViewComponent | null>(() => cachedOutlinerView);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [retryToken, setRetryToken] = useState(0);
   useEffect(() => {
-    if (cachedOutlinerView) return;
+    if (cachedOutlinerView) {
+      setComp(() => cachedOutlinerView);
+      setLoadFailed(false);
+      return;
+    }
     let active = true;
-    void loadOutlinerView().then((loaded) => {
-      if (active) setComp(() => loaded);
-    });
+    setLoadFailed(false);
+    void loadOutlinerView()
+      .then((loaded) => {
+        if (active) setComp(() => loaded);
+      })
+      .catch(() => {
+        if (active) setLoadFailed(true);
+      });
     return () => { active = false; };
-  }, []);
+  }, [retryToken]);
+  if (loadFailed) {
+    return (
+      <div role="alert" className="flex h-full w-full flex-col items-center justify-center gap-2 p-4 text-xs text-[var(--lm-text-secondary)]">
+        <button
+          type="button"
+          onClick={() => setRetryToken((n) => n + 1)}
+          className="rounded-lg border border-[var(--lm-border-strong)] px-3 py-1 text-[var(--lm-text-primary)] hover:bg-[var(--lm-bg-hover)]"
+        >
+          Retry
+        </button>
+      </div>
+    );
+  }
   if (!Comp) return null;
   return <Comp {...props} />;
 };
@@ -293,46 +323,60 @@ const MindmapEditorInner: React.FC<
     null,
   );
   const [pendingProposals, setPendingProposals] = useState<AiProposalItem[]>([]);
+  const pendingProposalsRef = useRef(pendingProposals);
+  pendingProposalsRef.current = pendingProposals;
   const [evidenceTopicId, setEvidenceTopicId] = useState<string | null>(null);
   const adapter = useMindmapStore((s) => s.adapter);
   const evidenceTopic = evidenceTopicId ? findTopicLocation(activeSheet, evidenceTopicId)?.topic ?? null : null;
 
   const handleAddProposals = useCallback((items: AiProposalItem[]) => {
-    setPendingProposals((prev) => [...prev.filter((p) => p.status === "pending"), ...items]);
+    setPendingProposals((prev) => {
+      const next = [...prev.filter((p) => p.status === "pending"), ...items];
+      pendingProposalsRef.current = next;
+      return next;
+    });
   }, []);
 
   const handleAcceptProposal = useCallback((proposalId: string, selectedIndices?: number[]) => {
-    setPendingProposals((prev) => {
-      const target = prev.find((p) => p.id === proposalId && p.status === "pending");
-      if (!target) return prev;
-      const filtered = selectedIndices
-        ? filterProposalSelectedChildren(target, new Set(selectedIndices))
-        : target;
-      if (!filtered) return prev;
-      applyAiProposalItem(adapter, filtered);
-      return prev.map((p) => (p.id === proposalId ? { ...p, status: "accepted" as const } : p));
-    });
+    const current = pendingProposalsRef.current;
+    const target = current.find((p) => p.id === proposalId && p.status === "pending");
+    if (!target) return;
+    const filtered = selectedIndices
+      ? filterProposalSelectedChildren(target, new Set(selectedIndices))
+      : target;
+    if (!filtered) return;
+    const next = current.map((p) => (p.id === proposalId ? { ...p, status: "accepted" as const } : p));
+    pendingProposalsRef.current = next;
+    applyAiProposalItem(adapter, filtered);
+    setPendingProposals(next);
   }, [adapter]);
 
   const handleRejectProposal = useCallback((proposalId: string) => {
-    setPendingProposals((prev) =>
-      prev.map((p) => (p.id === proposalId && p.status === "pending" ? { ...p, status: "rejected" as const } : p)),
-    );
+    setPendingProposals((prev) => {
+      const next = prev.map((p) =>
+        p.id === proposalId && p.status === "pending" ? { ...p, status: "rejected" as const } : p,
+      );
+      pendingProposalsRef.current = next;
+      return next;
+    });
   }, []);
 
   const handleAcceptAllProposals = useCallback(() => {
-    setPendingProposals((prev) => {
-      const pending = prev.filter((p) => p.status === "pending");
-      if (pending.length === 0) return prev;
-      applyAiProposalsBatch(adapter, pending);
-      return prev.map((p) => (p.status === "pending" ? { ...p, status: "accepted" as const } : p));
-    });
+    const current = pendingProposalsRef.current;
+    const pending = current.filter((p) => p.status === "pending");
+    if (pending.length === 0) return;
+    const next = current.map((p) => (p.status === "pending" ? { ...p, status: "accepted" as const } : p));
+    pendingProposalsRef.current = next;
+    applyAiProposalsBatch(adapter, pending);
+    setPendingProposals(next);
   }, [adapter]);
 
   const handleRejectAllProposals = useCallback(() => {
-    setPendingProposals((prev) =>
-      prev.map((p) => (p.status === "pending" ? { ...p, status: "rejected" as const } : p)),
-    );
+    setPendingProposals((prev) => {
+      const next = prev.map((p) => (p.status === "pending" ? { ...p, status: "rejected" as const } : p));
+      pendingProposalsRef.current = next;
+      return next;
+    });
   }, []);
 
   const handleMarkEvidenceOrigin = useCallback((topicId: string, origin: TopicOrigin) => {
@@ -397,22 +441,46 @@ const MindmapEditorInner: React.FC<
     setFormatPanelOpen(!formatPanelOpen);
   };
 
-  const openAiChat = (request: QueuedAiRequest = { type: "focus" }) => {
-    if (readOnly) return;
-    if (zenMode) setZenMode(false);
-    if (formatCoversLeft) setFormatPanelOpen(false);
-    setLeftPanel("ai");
-    setQueuedAiRequest(request);
-  };
+  const openAiChat = useCallback(
+    (request: QueuedAiRequest = { type: "focus" }) => {
+      if (readOnly) return;
+      if (zenMode) setZenMode(false);
+      if (formatCoversLeft) setFormatPanelOpen(false);
+      setLeftPanel("ai");
+      setQueuedAiRequest(request);
+    },
+    [readOnly, zenMode, setZenMode, formatCoversLeft, setFormatPanelOpen, setLeftPanel],
+  );
 
-  const handleRunTopicAiAction = (topicId: string, action: NodeAiActionKind) => {
-    openAiChat({
-      type: "prompt",
-      prompt: "",
-      explicitAction: action,
-      topicId,
-    });
-  };
+  const handleRunTopicAiAction = useCallback(
+    (topicId: string, action: NodeAiActionKind) => {
+      openAiChat({
+        type: "prompt",
+        prompt: "",
+        explicitAction: action,
+        topicId,
+      });
+    },
+    [openAiChat],
+  );
+
+  const handleCancelConnectRelationship = useCallback(() => setConnectSourceId(null), []);
+  const handleOpenEvidence = useCallback(
+    (tid: string) => {
+      setFormatPanelOpen(false);
+      setEvidenceTopicId(tid);
+    },
+    [setFormatPanelOpen],
+  );
+  const handleOpenNoteModal = useCallback((tid: string) => {
+    setRichEditorModal({ kind: "note", topicId: tid });
+  }, []);
+  const handleOpenContextMenu = useCallback((topicId: string, pos: { x: number; y: number }) => {
+    setContextMenu({ topicId, ...pos });
+  }, []);
+  const handleOpenAiDefault = useCallback(() => {
+    openAiChat();
+  }, [openAiChat]);
 
   const handleCompleteConnectRelationship = useCallback(
     (targetTopicId: string) => {
@@ -510,13 +578,18 @@ const MindmapEditorInner: React.FC<
           setFindOpen(false);
           return;
         }
+        if (evidenceTopicId) {
+          e.preventDefault();
+          setEvidenceTopicId(null);
+          return;
+        }
       }
       const action = resolveEditorGlobalShortcut(e, {
         zenMode,
         readOnly,
         viewMode,
         pitchMode,
-        hasTopmostOverlay: Boolean(contextMenu || cmdkOpen || findOpen),
+        hasTopmostOverlay: Boolean(contextMenu || cmdkOpen || findOpen || evidenceTopicId),
       });
       if (!action) return;
       if (action === "exit-zen") {
@@ -541,13 +614,17 @@ const MindmapEditorInner: React.FC<
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [zenMode, pitchMode, connectSourceId, contextMenu, cmdkOpen, findOpen, formatPanelOpen, formatCoversLeft, canOpenAiPanel, readOnly, viewMode]);
+  }, [zenMode, pitchMode, connectSourceId, contextMenu, cmdkOpen, findOpen, evidenceTopicId, formatPanelOpen, formatCoversLeft, canOpenAiPanel, readOnly, viewMode]);
 
   const showLeftSidebar = !zenMode && leftPanel !== "none" && !(leftPanel === "ai" && !canOpenAiPanel);
+  const showAiPanelVisible = showLeftSidebar && leftPanel === "ai" && canOpenAiPanel && !formatCoversLeft;
+  const keepAiPanelMounted = canOpenAiPanel && (showAiPanelVisible || aiStreaming.active);
+  const showOutlinePanel = showLeftSidebar && leftPanel === "outline";
 
   return (
     <div
       ref={editorRootRef}
+      data-loomind-editor-root=""
       data-editor-theme={isDark ? "dark" : "light"}
       className="lm-editor-theme flex h-full w-full flex-col overflow-hidden overscroll-none touch-manipulation bg-[var(--lm-bg-canvas)] text-[var(--lm-text-primary)] font-sans"
     >
@@ -564,10 +641,10 @@ const MindmapEditorInner: React.FC<
       />
 
       <div className="relative flex min-h-0 flex-1 overflow-hidden">
-        {showLeftSidebar && (
+        {(showLeftSidebar || keepAiPanelMounted) && (
           <aside
             data-mobile-sheet={leftPanel === "ai" ? mobileAiSheetHeight : undefined}
-            className={`absolute left-0 z-40 ${formatCoversLeft ? "hidden" : "flex"} w-[340px] max-w-full shrink-0 flex-col border-r border-[var(--lm-border-subtle)] bg-[var(--lm-bg-sidebar)] text-[12.5px] text-[var(--lm-text-primary)] shadow-2xl md:static md:inset-y-0 md:h-full md:shadow-none ${
+            className={`absolute left-0 z-40 ${!showLeftSidebar || formatCoversLeft ? "hidden" : "flex"} w-[340px] max-w-full shrink-0 flex-col border-r border-[var(--lm-border-subtle)] bg-[var(--lm-bg-sidebar)] text-[12.5px] text-[var(--lm-text-primary)] shadow-2xl md:static md:inset-y-0 md:h-full md:shadow-none ${
               leftPanel === "ai"
                 ? mobileAiSheetHeight === "half"
                   ? "max-md:inset-x-0 max-md:bottom-0 max-md:top-auto max-md:h-[52dvh] max-md:w-full max-md:rounded-t-2xl max-md:border-r-0 max-md:border-t"
@@ -576,44 +653,51 @@ const MindmapEditorInner: React.FC<
             }`}
             aria-label={leftPanel === "ai" ? t.aiChat.ariaLabel : t.outliner.title}
           >
-            {leftPanel === "ai" && canOpenAiPanel ? (
-              <AiChatPanel
-                open
-                embedded
-                isDark={isDark}
-                layout={layout}
-                queuedRequest={queuedAiRequest}
-                seedTitle={activeSheet.rootTopic.id === initialRootId.current ? aiSeedTitle : undefined}
-                aiRuntime={aiRuntime}
-                chatPersistence={chatPersistence}
-                readOnly={readOnly}
-                mobileSheetHeight={mobileAiSheetHeight}
-                onToggleMobileSheetHeight={() =>
-                  setMobileAiSheetHeight((prev) => (prev === "half" ? "full" : "half"))
-                }
-                onAiStreamingChange={setAiStreaming}
-                onFocusTopic={focusTopicOnCanvas}
-                onConsumeQueuedRequest={() => setQueuedAiRequest(undefined)}
-                onMessagesChange={onAiMessagesChange}
-                pendingProposals={pendingProposals}
-                onAddProposals={handleAddProposals}
-                onAcceptProposal={handleAcceptProposal}
-                onRejectProposal={handleRejectProposal}
-                onClose={() => setLeftPanel("none")}
-              />
-            ) : (
-              <LazyOutlinerView
-                variant="sidebar"
-                isDark={isDark}
-                readOnly={readOnly}
-                onSelectTopic={focusTopicOnCanvas}
-                onClose={() => setLeftPanel("none")}
-                onExpandFullscreen={() => {
-                  setLeftPanel("none");
-                  setFormatPanelOpen(false);
-                  setViewMode("outline");
-                }}
-              />
+            {keepAiPanelMounted && (
+              <div className={showAiPanelVisible ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
+                <EditorErrorBoundary label={t.aiChat.ariaLabel}>
+                  <AiChatPanel
+                    open={showAiPanelVisible}
+                    embedded
+                    isDark={isDark}
+                    layout={layout}
+                    queuedRequest={queuedAiRequest}
+                    seedTitle={activeSheet.rootTopic.id === initialRootId.current ? aiSeedTitle : undefined}
+                    aiRuntime={aiRuntime}
+                    chatPersistence={chatPersistence}
+                    readOnly={readOnly}
+                    mobileSheetHeight={mobileAiSheetHeight}
+                    onToggleMobileSheetHeight={() =>
+                      setMobileAiSheetHeight((prev) => (prev === "half" ? "full" : "half"))
+                    }
+                    onAiStreamingChange={setAiStreaming}
+                    onFocusTopic={focusTopicOnCanvas}
+                    onConsumeQueuedRequest={() => setQueuedAiRequest(undefined)}
+                    onMessagesChange={onAiMessagesChange}
+                    pendingProposals={pendingProposals}
+                    onAddProposals={handleAddProposals}
+                    onAcceptProposal={handleAcceptProposal}
+                    onRejectProposal={handleRejectProposal}
+                    onClose={() => setLeftPanel("none")}
+                  />
+                </EditorErrorBoundary>
+              </div>
+            )}
+            {showOutlinePanel && (
+              <EditorErrorBoundary label={t.outliner.title}>
+                <LazyOutlinerView
+                  variant="sidebar"
+                  isDark={isDark}
+                  readOnly={readOnly}
+                  onSelectTopic={focusTopicOnCanvas}
+                  onClose={() => setLeftPanel("none")}
+                  onExpandFullscreen={() => {
+                    setLeftPanel("none");
+                    setFormatPanelOpen(false);
+                    setViewMode("outline");
+                  }}
+                />
+              </EditorErrorBoundary>
             )}
           </aside>
         )}
@@ -621,33 +705,35 @@ const MindmapEditorInner: React.FC<
         <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
           {viewMode === "canvas" ? (
             <>
-              <HybridCanvas
-                editorRootRef={editorRootRef}
-                viewportRef={viewportRef}
-                appearance={chromeTheme}
-                layout={layout}
-                getDragLayout={placeLayout}
-                readOnly={readOnly}
-                remotePeers={remotePeers}
-                searchMatchedIds={searchMatchedIds}
-                activeSearchMatchId={activeSearchMatchId}
-                pendingProposals={pendingProposals}
-                onAcceptProposal={handleAcceptProposal}
-                onRejectProposal={handleRejectProposal}
-                onAcceptAllProposals={handleAcceptAllProposals}
-                onRejectAllProposals={handleRejectAllProposals}
-                aiStreaming={aiStreaming}
-                connectSourceId={connectSourceId}
-                onCompleteConnectRelationship={handleCompleteConnectRelationship}
-                onCancelConnectRelationship={() => setConnectSourceId(null)}
-                onFocusTopic={focusTopicOnCanvas}
-                onOpenEvidence={(tid) => setEvidenceTopicId(tid)}
-                onOpenNote={readOnly ? undefined : (tid) => setRichEditorModal({ kind: "note", topicId: tid })}
-                onRunTopicAiAction={readOnly ? undefined : handleRunTopicAiAction}
-                onNavigateCrossMapHref={onNavigateCrossMapHref}
-                onOpenContextMenu={(topicId, pos) => setContextMenu({ topicId, ...pos })}
-                onOpenAi={() => openAiChat()}
-              />
+              <EditorErrorBoundary>
+                <HybridCanvas
+                  editorRootRef={editorRootRef}
+                  viewportRef={viewportRef}
+                  appearance={chromeTheme}
+                  layout={layout}
+                  getDragLayout={placeLayout}
+                  readOnly={readOnly}
+                  remotePeers={remotePeers}
+                  searchMatchedIds={searchMatchedIds}
+                  activeSearchMatchId={activeSearchMatchId}
+                  pendingProposals={pendingProposals}
+                  onAcceptProposal={handleAcceptProposal}
+                  onRejectProposal={handleRejectProposal}
+                  onAcceptAllProposals={handleAcceptAllProposals}
+                  onRejectAllProposals={handleRejectAllProposals}
+                  aiStreaming={aiStreaming}
+                  connectSourceId={connectSourceId}
+                  onCompleteConnectRelationship={handleCompleteConnectRelationship}
+                  onCancelConnectRelationship={handleCancelConnectRelationship}
+                  onFocusTopic={focusTopicOnCanvas}
+                  onOpenEvidence={handleOpenEvidence}
+                  onOpenNote={readOnly ? undefined : handleOpenNoteModal}
+                  onRunTopicAiAction={readOnly ? undefined : handleRunTopicAiAction}
+                  onNavigateCrossMapHref={onNavigateCrossMapHref}
+                  onOpenContextMenu={handleOpenContextMenu}
+                  onOpenAi={handleOpenAiDefault}
+                />
+              </EditorErrorBoundary>
               <FindReplaceBar
                 open={findOpen}
                 showReplace={showReplace}
@@ -679,7 +765,9 @@ const MindmapEditorInner: React.FC<
               {!zenMode && <ShortcutsHelp isDark={isDark} />}
             </>
           ) : (
-            <LazyOutlinerView variant="full" isDark={isDark} readOnly={readOnly} />
+            <EditorErrorBoundary label={t.outliner.fullTitle}>
+              <LazyOutlinerView variant="full" isDark={isDark} readOnly={readOnly} />
+            </EditorErrorBoundary>
           )}
         </div>
 
@@ -716,14 +804,18 @@ const MindmapEditorInner: React.FC<
         />
       )}
       {fileAction === "import" && !readOnly && (
-        <Suspense fallback={null}>
-          <LazyImportModal isDark={isDark} onClose={() => setFileAction(null)} />
-        </Suspense>
+        <EditorErrorBoundary>
+          <Suspense fallback={null}>
+            <LazyImportModal isDark={isDark} onClose={() => setFileAction(null)} />
+          </Suspense>
+        </EditorErrorBoundary>
       )}
       {fileAction === "export" && (
-        <Suspense fallback={null}>
-          <LazyExportModal isDark={isDark} layout={exportLayout} onClose={() => setFileAction(null)} />
-        </Suspense>
+        <EditorErrorBoundary>
+          <Suspense fallback={null}>
+            <LazyExportModal isDark={isDark} layout={exportLayout} onClose={() => setFileAction(null)} />
+          </Suspense>
+        </EditorErrorBoundary>
       )}
       <CommandK
         open={cmdkOpen}
@@ -739,15 +831,19 @@ const MindmapEditorInner: React.FC<
         onOpenAi={readOnly ? undefined : (prompt) => openAiChat(prompt ? { type: "prompt", prompt } : undefined)}
       />
       {pitchMode && (
-        <PitchOverlay
-          appearance={chromeTheme}
-          readOnly={readOnly}
-          aiRuntime={aiRuntime}
-          onJumpToTopic={(topicId) => {
-            selectTopics([topicId]);
-            requestAnimationFrame(() => focusTopicOnCanvas(topicId));
-          }}
-        />
+        <EditorErrorBoundary label={t.toolbar.pitchTitle}>
+          <Suspense fallback={null}>
+            <LazyPitchOverlay
+              appearance={chromeTheme}
+              readOnly={readOnly}
+              aiRuntime={aiRuntime}
+              onJumpToTopic={(topicId) => {
+                selectTopics([topicId]);
+                requestAnimationFrame(() => focusTopicOnCanvas(topicId));
+              }}
+            />
+          </Suspense>
+        </EditorErrorBoundary>
       )}
       <EvidenceDrawer
         topic={evidenceTopic}

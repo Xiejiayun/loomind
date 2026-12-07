@@ -1,9 +1,12 @@
 import { z } from "zod";
 import {
   findTopicLocation,
+  MindmapStructureSchema,
   MindmapTaskStatusSchema,
+  PaletteIdSchema,
   richTextToPlainText,
   sanitizeSafeHref,
+  SkeletonIdSchema,
   TopicCitationSchema,
   TopicOriginSchema,
   TopicPropertySchema,
@@ -345,10 +348,10 @@ export const AiSafeCommandSchema = z.discriminatedUnion("kind", [
     items: z
       .array(
         z.object({
-          title: z.string().min(1).max(120),
+          title: z.string().trim().min(1).max(120),
           subtitle: z.string().max(120).optional(),
-          labels: z.array(z.string().min(1).max(18)).max(3).optional(),
-          markers: z.array(z.string().min(1).max(32)).max(4).optional(),
+          labels: z.array(z.string().trim().min(1).max(18)).max(3).optional(),
+          markers: z.array(z.string().regex(MARKER_ID_RE)).max(4).optional(),
           note: z.string().max(8000).optional(),
           callout: z.string().max(120).optional(),
           edgeLabel: z.string().max(60).optional(),
@@ -370,18 +373,18 @@ export const AiSafeCommandSchema = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("setSummary"),
     targetTopicId: z.string().min(1).max(120),
-    title: z.string().min(1).max(120),
+    title: z.string().trim().min(1).max(120),
     note: z.string().max(2000).optional(),
   }),
   z.object({
     kind: z.literal("setBoundary"),
     targetTopicId: z.string().min(1).max(120),
-    title: z.string().min(1).max(60),
+    title: z.string().trim().min(1).max(60),
   }),
   z.object({
     kind: z.literal("setNote"),
     targetTopicId: z.string().min(1).max(120),
-    markdown: z.string().min(1).max(8000),
+    markdown: z.string().trim().min(1).max(8000),
   }),
   z.object({
     kind: z.literal("setProperties"),
@@ -390,9 +393,9 @@ export const AiSafeCommandSchema = z.discriminatedUnion("kind", [
   }),
   z.object({
     kind: z.literal("setStyle"),
-    structure: z.string().optional(),
-    skeletonId: z.string().optional(),
-    paletteId: z.string().optional(),
+    structure: MindmapStructureSchema.optional(),
+    skeletonId: SkeletonIdSchema.optional(),
+    paletteId: PaletteIdSchema.optional(),
   }),
 ]);
 
@@ -562,11 +565,11 @@ export function serializeAiContext(
     }
     if (topic.labels?.length && budget > 120) {
       node.labels = topic.labels.slice(0, 3).map((l: string) => l.slice(0, 18));
-      budget -= 32;
+      budget -= JSON.stringify(node.labels).length + 12;
     }
     if (topic.markers?.length && budget > 180) {
       node.markers = topic.markers.slice(0, AI_LIMITS.MAX_MARKERS);
-      budget -= 28;
+      budget -= JSON.stringify(node.markers).length + 12;
     }
     if (topic.callout && budget > 200) {
       const calloutText = richTextToPlainText(topic.callout.title).trim().slice(0, 80);
@@ -638,35 +641,68 @@ export function serializeAiContext(
   const outline = pack(sheet.rootTopic, 0, wholeMap);
   for (const expand of expandMainBranches) expand();
 
-  const summaries: CompactSummaryRef[] | undefined =
-    sheet.summaries.length > 0 && budget > 120
-      ? sheet.summaries.slice(0, 8).map((s) => ({
-          parentId: s.parentId,
-          title: richTextToPlainText(s.topic.title).trim().slice(0, 80),
-          startIndex: s.startIndex,
-          endIndex: s.endIndex,
-        }))
-      : undefined;
+  let summaries: CompactSummaryRef[] | undefined;
+  if (sheet.summaries.length > 0 && budget > 120) {
+    const out: CompactSummaryRef[] = [];
+    for (const s of sheet.summaries.slice(0, 8)) {
+      const entry: CompactSummaryRef = {
+        parentId: s.parentId,
+        title: richTextToPlainText(s.topic.title).trim().slice(0, 80),
+        startIndex: s.startIndex,
+        endIndex: s.endIndex,
+      };
+      const cost = JSON.stringify(entry).length + 2;
+      if (budget - cost < 0) {
+        truncated = true;
+        break;
+      }
+      out.push(entry);
+      budget -= cost;
+    }
+    if (out.length > 0) summaries = out;
+  }
 
-  const boundaries: CompactBoundaryRef[] | undefined =
-    sheet.boundaries.length > 0 && budget > 120
-      ? sheet.boundaries.slice(0, 8).map((b) => ({
-          ...(b.target.kind === "subtree"
-            ? { targetTopicId: b.target.topicId }
-            : { parentId: b.target.parentId }),
-          ...(b.title ? { title: b.title.slice(0, 60) } : {}),
-        }))
-      : undefined;
+  let boundaries: CompactBoundaryRef[] | undefined;
+  if (sheet.boundaries.length > 0 && budget > 120) {
+    const out: CompactBoundaryRef[] = [];
+    for (const b of sheet.boundaries.slice(0, 8)) {
+      const entry: CompactBoundaryRef = {
+        ...(b.target.kind === "subtree"
+          ? { targetTopicId: b.target.topicId }
+          : { parentId: b.target.parentId }),
+        ...(b.title ? { title: b.title.slice(0, 60) } : {}),
+      };
+      const cost = JSON.stringify(entry).length + 2;
+      if (budget - cost < 0) {
+        truncated = true;
+        break;
+      }
+      out.push(entry);
+      budget -= cost;
+    }
+    if (out.length > 0) boundaries = out;
+  }
 
-  const relationships: CompactRelationshipRef[] | undefined =
-    sheet.relationships.length > 0 && budget > 120
-      ? sheet.relationships.slice(0, 12).map((r) => ({
-          fromId: r.fromId,
-          toId: r.toId,
-          ...(r.title ? { title: r.title.slice(0, 60) } : {}),
-          ...(r.semanticKind ? { semanticKind: r.semanticKind } : {}),
-        }))
-      : undefined;
+  let relationships: CompactRelationshipRef[] | undefined;
+  if (sheet.relationships.length > 0 && budget > 120) {
+    const out: CompactRelationshipRef[] = [];
+    for (const r of sheet.relationships.slice(0, 12)) {
+      const entry: CompactRelationshipRef = {
+        fromId: r.fromId,
+        toId: r.toId,
+        ...(r.title ? { title: r.title.slice(0, 60) } : {}),
+        ...(r.semanticKind ? { semanticKind: r.semanticKind } : {}),
+      };
+      const cost = JSON.stringify(entry).length + 2;
+      if (budget - cost < 0) {
+        truncated = true;
+        break;
+      }
+      out.push(entry);
+      budget -= cost;
+    }
+    if (out.length > 0) relationships = out;
+  }
 
   return {
     sheetId: sheet.id,
@@ -761,6 +797,10 @@ function sanitizeNodeCitations(raw: unknown): TopicCitation[] | undefined {
     const locator = typeof obj.locator === "string" && obj.locator.trim() ? obj.locator.trim().slice(0, 120) : undefined;
     const quote = typeof obj.quote === "string" && obj.quote.trim() ? obj.quote.trim().slice(0, 2000) : undefined;
     const safeUrl = typeof obj.url === "string" && obj.url.trim() ? sanitizeSafeHref(obj.url.trim()) ?? undefined : undefined;
+    const page = typeof obj.page === "number" && Number.isInteger(obj.page) && obj.page >= 1 ? obj.page : undefined;
+    const paragraph = typeof obj.paragraph === "number" && Number.isInteger(obj.paragraph) && obj.paragraph >= 1 ? obj.paragraph : undefined;
+    const firstLine = typeof obj.firstLine === "number" && Number.isInteger(obj.firstLine) && obj.firstLine >= 1 ? obj.firstLine : undefined;
+    const lastLine = typeof obj.lastLine === "number" && Number.isInteger(obj.lastLine) && obj.lastLine >= 1 ? obj.lastLine : undefined;
     out.push({
       id,
       sourceName,
@@ -768,6 +808,10 @@ function sanitizeNodeCitations(raw: unknown): TopicCitation[] | undefined {
       ...(locator ? { locator } : {}),
       ...(quote ? { quote } : {}),
       ...(safeUrl ? { url: safeUrl } : {}),
+      ...(page !== undefined ? { page } : {}),
+      ...(paragraph !== undefined ? { paragraph } : {}),
+      ...(firstLine !== undefined ? { firstLine } : {}),
+      ...(lastLine !== undefined ? { lastLine } : {}),
     });
   }
   return out.length > 0 ? out : undefined;
@@ -974,21 +1018,34 @@ export function sanitizeAiMindmapPartial(
 }
 
 /**
- * Best-effort parser for streaming JSON objects (tolerates markdown code fences
- * and incomplete trailing strings/brackets/commas).
+ * Best-effort parser for streaming JSON objects (tolerates outer markdown code
+ * fences and incomplete trailing strings/brackets/commas without corrupting
+ * JSON string values that contain markdown code fences or array string items).
  */
 export function parsePartialJson(rawText: string): unknown | null {
   let text = rawText.trim();
   if (!text) return null;
 
-  const fenceStart = text.indexOf("```");
-  if (fenceStart !== -1) {
-    const afterFence = text.slice(fenceStart + 3);
-    const newline = afterFence.indexOf("\n");
-    text = newline !== -1 ? afterFence.slice(newline + 1) : afterFence;
-    const fenceEnd = text.lastIndexOf("```");
-    if (fenceEnd !== -1) text = text.slice(0, fenceEnd);
-    text = text.trim();
+  // Fast path: valid JSON as-is (preserves markdown code blocks embedded inside string values)
+  if (text.startsWith("{")) {
+    try {
+      return JSON.parse(text);
+    } catch {
+      // Fall through to streaming repair
+    }
+  }
+
+  // Only strip outer markdown code fences when text does NOT already start with `{`
+  if (!text.startsWith("{")) {
+    const outerFenceMatch = text.match(/```(?:json|JSON)?\s*\n?([\s\S]*)$/);
+    if (outerFenceMatch) {
+      let inner = outerFenceMatch[1];
+      const closingFence = inner.lastIndexOf("```");
+      if (closingFence !== -1) {
+        inner = inner.slice(0, closingFence);
+      }
+      text = inner.trim();
+    }
   }
 
   const objStart = text.indexOf("{");
@@ -1032,11 +1089,22 @@ export function parsePartialJson(rawText: string): unknown | null {
   if (escape) repaired = repaired.slice(0, -1);
   if (inString) repaired += '"';
 
-  // Trim dangling key-value separators or trailing commas outside strings
+  // Trim truncated primitive tokens (`tru`, `fal`, `nul`, bare `-`) outside strings
+  if (!inString) {
+    repaired = repaired.replace(/([:[,]\s*)(?:t(?:r(?:u)?)?|f(?:a(?:l(?:s)?)?)?|n(?:u(?:l)?)?|-)\s*$/, "$1null");
+  }
+
   repaired = repaired
     .replace(/,\s*$/, "")
-    .replace(/:\s*$/, ": null")
-    .replace(/,\s*"[^"]*"\s*$/, "");
+    .replace(/:\s*$/, ": null");
+
+  // Only strip a dangling object key (e.g. `{"a":1,"b"` or `{"b"`) when innermost container is an object (`}`),
+  // NEVER when inside an array (`]`) where `"b"` is a valid string element!
+  if (stack[stack.length - 1] === "}") {
+    repaired = repaired
+      .replace(/,\s*"(?:[^"\\]|\\.)*"\s*$/, "")
+      .replace(/\{\s*"(?:[^"\\]|\\.)*"\s*$/, "{");
+  }
 
   while (stack.length > 0) {
     repaired = repaired.replace(/,\s*$/, "");
