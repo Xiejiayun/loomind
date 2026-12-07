@@ -31,7 +31,7 @@ XMind 自动 codec 往返测试不等于原生 XMind 客户端验证；本地 D1
 
 本地 `MINDMAP_PRODUCT_OPPORTUNITIES_2026-11-28.md` 草稿未包含在上述 main 基线；已落地功能和产品提案应分别判断。
 
-- **完整模板目录与样例/自有内容区分：已落地。** [#89](https://github.com/Xiejiayun/loomind/pull/89) 合入完整 starter catalog 和独立团队模板副本；见 [CreateView](../apps/web/src/CreateView.tsx)、[模板浏览器测试](../apps/web/e2e/template-catalog.spec.ts) 与 README 的创建语义。目录项数以当前代码为准。
+- **完整模板目录与样例/自有内容区分：已落地。** [#89](https://github.com/Xiejiayun/loomind/pull/89) 合入完整 starter catalog 和独立团队模板副本（旧 `/app/create` 入口后续已合并入首页工作台）；见 [WorkspaceApp](../apps/web/src/WorkspaceApp.tsx)、[TemplatePickerDialog](../apps/web/src/TemplatePickerDialog.tsx)、[模板浏览器测试](../apps/web/e2e/template-catalog.spec.ts) 与 README 的创建语义。目录项数以当前代码为准。
 - **SVG 缩略图：部分旧缺口已覆盖，普通导出仍有边界。** [#111](https://github.com/Xiejiayun/loomind/pull/111) 的缩略图支持主题形状、副标题、自动换行和共享图片。当前 [serializer](../packages/core/src/io/svg-serializer.ts) 仅在 `thumbnailSize` 模式嵌入图片；[IO tests](../packages/core/test/io.test.ts) 明确断言普通 SVG 不嵌入图片。主题的 `labels` 标签未在此 serializer 输出，因此不能将“所有导出内容保真”标为完成。
 - **多候选布局、自定义讲述顺序和品牌平台：仍属产品提案。** 它们不因本轮修复而变成已实现需求。需要明确使用场景和验收后再单独排期；不通过无关组件拆分替代产品决策。
 

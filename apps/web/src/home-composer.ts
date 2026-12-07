@@ -77,24 +77,7 @@ export interface ImportedFileResult {
   xmindReport?: XMindDiagnosticsReport;
 }
 
-export const HOME_GOAL_OPTIONS: Array<{
-  value: IntentGoalArchetype | "auto";
-  zh: string;
-  en: string;
-}> = [
-  { value: "auto", zh: "场景：自动", en: "Goal: Auto" },
-  { value: "execution_plan", zh: "落地计划", en: "Execution Plan" },
-  { value: "decision_compare", zh: "决策对比", en: "Decision Compare" },
-  { value: "root_cause", zh: "根因复盘", en: "Root Cause" },
-  { value: "system_breakdown", zh: "系统拆解", en: "System Breakdown" },
-  { value: "knowledge_study", zh: "知识学习", en: "Knowledge Study" },
-  { value: "brainstorm_strategy", zh: "头脑风暴", en: "Brainstorm" },
-  { value: "meeting_sop", zh: "会议 / SOP", en: "Meeting / SOP" },
-  { value: "org_hierarchy", zh: "组织架构", en: "Org Hierarchy" },
-  { value: "source_synthesis", zh: "长文提炼", en: "Source Synthesis" },
-];
-
-export const HOME_STRUCTURE_OPTIONS: Array<{
+const HOME_STRUCTURE_OPTIONS: Array<{
   value: MindmapStructure | "auto";
   zh: string;
   en: string;
@@ -111,17 +94,6 @@ export const HOME_STRUCTURE_OPTIONS: Array<{
   { value: "indented", zh: "缩进目录", en: "Indented" },
 ];
 
-export const HOME_GRANULARITY_OPTIONS: Array<{
-  value: IntentGranularity | "auto";
-  zh: string;
-  en: string;
-}> = [
-  { value: "auto", zh: "颗粒度：标准", en: "Depth: Standard" },
-  { value: "executive", zh: "高管速览", en: "Executive Brief" },
-  { value: "standard", zh: "标准展开", en: "Standard" },
-  { value: "deep_actionable", zh: "深度可执行", en: "Deep Actionable" },
-];
-
 export const HOME_IMPORT_EXTENSIONS = [
   ".xmind",
   ".md",
@@ -133,21 +105,9 @@ export const HOME_IMPORT_EXTENSIONS = [
 
 const URL_EXTRACT_RE = /https?:\/\/[^\s"'<>)\]}]+/i;
 
-export function getGoalArchetypeLabel(archetype: IntentGoalArchetype, locale: Locale): string {
-  const match = HOME_GOAL_OPTIONS.find((item) => item.value === archetype);
-  if (!match) return archetype;
-  return locale === "zh" ? match.zh : match.en;
-}
-
 export function getStructureLabel(structure: MindmapStructure, locale: Locale): string {
   const match = HOME_STRUCTURE_OPTIONS.find((item) => item.value === structure);
   if (!match) return structure;
-  return locale === "zh" ? match.zh : match.en;
-}
-
-export function getGranularityLabel(granularity: IntentGranularity, locale: Locale): string {
-  const match = HOME_GRANULARITY_OPTIONS.find((item) => item.value === granularity);
-  if (!match) return granularity;
   return locale === "zh" ? match.zh : match.en;
 }
 

@@ -76,7 +76,7 @@ Switch layout structures per branch on a single canvas to fit every stage from b
 - **Dual-View Sync**: Switch seamlessly between the infinite canvas, docked outline sidebar (`⌘O`), and fullscreen Outliner, complete with Zen focus mode, Markdown note cards, and task filtering.
 
 ### Lossless Import & Export
-- **Import a map**: In an editable map, choose **Import → Choose file** for an XMind workbook, Loomind JSON backup, Markdown outline or OPML outline. Confirming replaces all sheets in the current map. To keep an existing map, create a blank map first. The workspace **+** button adds source material; it does not open workbooks.
+- **Import a map**: In an editable map, choose **Import → Choose file** for an XMind workbook, Loomind JSON backup, Markdown outline or OPML outline. Confirming replaces all sheets in the current map. To keep an existing map, create a blank map first.
 - **Loomind full backup (`.loomind.json`)**: In **Export**, save a complete editable copy with every sheet, image, equation and text style. Restore it (or an existing map/revision JSON download) with **Import**. No cloud connection is required once the editor is loaded.
 - **`.xmind`**: Imports modern `content.json` workbooks as editable maps. Each sheet keeps its own canvas color, branch palette, and supported topic fonts, sizes, fills, outlines and connectors. Clockwise maps preserve reading order; an explicit right-side count takes precedence over automatic balancing. Unavailable fonts use local fallbacks, and hand-drawn lines and hatching are approximations, not pixel-exact copies. The codec also exchanges notes, tasks, summaries, floating topics, relationships, embedded images, rich titles and equation source. Use a Loomind backup for full fidelity; editing and resaving in Xmind desktop is not guaranteed lossless.
 - **Markdown / OPML 2.0**: Bi-directional conversion preserving hierarchy, multi-root OPML documents, notes, and task states.
@@ -174,7 +174,7 @@ The existing `loomind` Worker, custom domain and D1 database are pinned in `apps
 
 ## Tech Stack
 
-- **Frontend**: React 19 · TypeScript · Vite 6 · Tailwind CSS v4 · Radix UI · Motion
-- **Canvas & Layout**: d3-flextree · rbush · Rough.js · TipTap · KaTeX
+- **Frontend**: React 19 · TypeScript · Vite 6 · Tailwind CSS v4 · Radix UI
+- **Canvas & Layout**: van der Ploeg flextree · rbush · Rough.js · TipTap · KaTeX
 - **State & Sync**: Zustand · Immer · Zod · Loro CRDT
 - **Export & Codecs**: fflate (`.xmind`) · jsPDF + svg2pdf.js · PptxGenJS

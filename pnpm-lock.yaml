@@ -287,9 +287,6 @@ importers:
       '@types/rbush':
         specifier: ^3.0.4
         version: 3.0.4
-      d3-flextree:
-        specifier: ^2.1.2
-        version: 2.1.2
       fflate:
         specifier: ^0.8.2
         version: 0.8.3
@@ -308,6 +305,10 @@ importers:
       zustand:
         specifier: ^5.0.3
         version: 5.1.0(@types/react@19.3.0)(immer@10.2.0)(react@19.3.1)(use-sync-external-store@1.7.0(react@19.3.1))
+    devDependencies:
+      d3-flextree:
+        specifier: ^2.1.2
+        version: 2.1.2
 
   packages/editor:
     dependencies:
@@ -381,9 +382,6 @@ importers:
       '@tailwindcss/vite':
         specifier: ^4.0.6
         version: 4.3.5(vite@6.4.6(@types/node@18.19.130)(jiti@2.7.0)(lightningcss@1.33.0))
-      '@types/katex':
-        specifier: ^0.16.7
-        version: 0.16.8
       '@types/react':
         specifier: ^19.0.0
         version: 19.3.0
@@ -1995,9 +1993,6 @@ packages:
 
   '@types/json-schema@7.0.15':
     resolution: {integrity: sha512-5+fP8P8MFNC+AyZCDxrB2pkZFPGzqQWUzpSeuuVLvm8VMcorNYavBqoFcxK8bQz4Qsbn4oUEEem4wDLfcysGHA==}
-
-  '@types/katex@0.16.8':
-    resolution: {integrity: sha1-gL8+CBTQmoRkEqCw8UCUa3nDbD4=}
 
   '@types/linkify-it@5.0.0':
     resolution: {integrity: sha1-IUEwAZcxBs2hw6m5Hu3UzNVGnXY=}
@@ -4630,8 +4625,6 @@ snapshots:
   '@types/estree@1.0.10': {}
 
   '@types/json-schema@7.0.15': {}
-
-  '@types/katex@0.16.8': {}
 
   '@types/linkify-it@5.0.0': {}
 

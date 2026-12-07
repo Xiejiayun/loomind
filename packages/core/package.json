@@ -34,12 +34,14 @@
   "dependencies": {
     "@noble/hashes": "2.4.0",
     "@types/rbush": "^3.0.4",
-    "d3-flextree": "^2.1.2",
     "fflate": "^0.8.2",
     "immer": "^10.1.1",
     "loro-crdt": "^1.4.4",
     "rbush": "^4.0.1",
     "zod": "^3.24.2",
     "zustand": "^5.0.3"
+  },
+  "devDependencies": {
+    "d3-flextree": "^2.1.2"
   }
 }
