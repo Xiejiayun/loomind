@@ -1,12 +1,15 @@
 import React, { useMemo, useState } from "react";
 import {
   Check,
+  ChevronDown,
+  ChevronRight,
   Compass,
   GitBranch,
   Layers,
   ListChecks,
   Sparkles,
   Wand2,
+  X,
 } from "lucide-react";
 import type {
   AiClarifyEventData,
@@ -25,43 +28,54 @@ export const IntentSpecCapsule: React.FC<{
   onPivotAssumption?: (prompt: string) => void;
 }> = ({ spec, isDark, disabled = false, onPivotAssumption }) => {
   const { locale, t } = useEditorI18n();
+  const [expanded, setExpanded] = useState(false);
   const archetypeLabel = t.aiChat.archetypes[spec.goalArchetype] ?? spec.goalArchetype;
   const structureLabel = t.structures[spec.recommendedStructure] ?? spec.recommendedStructure;
   const granularityLabel = t.aiChat.granularities[spec.granularity] ?? spec.granularity;
   const assumptions = spec.ambiguity?.assumptions ?? [];
+  const hasAssumptions = assumptions.length > 0;
 
   return (
     <div
       data-intent-capsule="true"
-      className={`rounded-xl border px-2.5 py-2 text-[11px] ${
+      className={`rounded-lg border px-2 py-1.5 text-[11px] ${
         isDark
-          ? "border-indigo-400/25 bg-indigo-500/[0.08]"
-          : "border-indigo-500/25 bg-indigo-50/75"
+          ? "border-[var(--lm-border-subtle)] bg-[var(--lm-bg-canvas)]/65"
+          : "border-[var(--lm-border-subtle)] bg-[var(--lm-bg-canvas)]/85"
       }`}
     >
-      <div className="flex flex-wrap items-center gap-1.5">
-        <span className="inline-flex items-center gap-1 font-semibold text-[var(--lm-text-primary)]">
-          <Compass className="h-3 w-3 text-[var(--lm-iris)]" />
-          {t.aiChat.intentBadgeHeading}
-        </span>
-        <span className="rounded-full border border-[var(--lm-iris-border)] bg-[var(--lm-bg-canvas)]/80 px-2 py-0.5 text-[10px] font-medium">
-          {archetypeLabel}
-        </span>
-        <span className="inline-flex items-center gap-0.5 rounded-full border border-[var(--lm-border-subtle)] bg-[var(--lm-bg-canvas)]/80 px-2 py-0.5 text-[10px] text-[var(--lm-text-secondary)]">
-          <GitBranch className="h-2.5 w-2.5" /> {structureLabel}
-        </span>
-        <span className="inline-flex items-center gap-0.5 rounded-full border border-[var(--lm-border-subtle)] bg-[var(--lm-bg-canvas)]/80 px-2 py-0.5 text-[10px] text-[var(--lm-text-secondary)]">
-          <Layers className="h-2.5 w-2.5" /> {granularityLabel}
-        </span>
+      <div className="flex items-center justify-between gap-1.5">
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+          <Compass className="h-3 w-3 shrink-0 text-[var(--lm-iris)]" />
+          <span className="truncate font-medium text-[var(--lm-text-primary)]">{archetypeLabel}</span>
+          <span className="text-[var(--lm-text-muted)]">·</span>
+          <span className="inline-flex items-center gap-0.5 text-[10.5px] text-[var(--lm-text-secondary)]">
+            <GitBranch className="h-2.5 w-2.5" /> {structureLabel}
+          </span>
+          <span className="text-[var(--lm-text-muted)]">·</span>
+          <span className="inline-flex items-center gap-0.5 text-[10.5px] text-[var(--lm-text-secondary)]">
+            <Layers className="h-2.5 w-2.5" /> {granularityLabel}
+          </span>
+        </div>
+        {hasAssumptions && (
+          <button
+            type="button"
+            onClick={() => setExpanded((v) => !v)}
+            aria-expanded={expanded}
+            className="inline-flex shrink-0 items-center gap-0.5 rounded px-1 py-0.5 text-[10px] text-[var(--lm-text-secondary)] transition hover:bg-[var(--lm-bg-hover)] hover:text-[var(--lm-text-primary)]"
+          >
+            {expanded ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
+          </button>
+        )}
       </div>
 
-      {assumptions.length > 0 && (
-        <div className="mt-2 space-y-1.5">
+      {expanded && hasAssumptions && (
+        <div className="mt-2 space-y-1.5 border-t border-[var(--lm-border-subtle)] pt-1.5">
           {assumptions.slice(0, 3).map((item) => {
             const label = item.label || item.key;
             return (
               <div key={item.key} className="flex flex-wrap items-center gap-1 text-[10.5px]">
-                <span className="text-[var(--lm-text-secondary)]">{label}：</span>
+                <span className="text-[var(--lm-text-secondary)]">{label}:</span>
                 <span className="rounded bg-[var(--lm-bg-elevated)] px-1.5 py-0.5 font-medium text-[var(--lm-text-primary)]">
                   {item.value}
                 </span>
@@ -93,16 +107,16 @@ export const ClarifyIntentCard: React.FC<{
   data: AiClarifyEventData;
   isDark: boolean;
   disabled?: boolean;
-  onSubmitAnswers: (answers: Record<string, string>) => void;
+  onSubmitAnswers: (answers: Record<string, string>, displaySummary?: string) => void;
   onSkipDefault: () => void;
 }> = ({ data, isDark, disabled = false, onSubmitAnswers, onSkipDefault }) => {
   const { t } = useEditorI18n();
-  const [selected, setSelected] = useState<Record<string, string>>(() => {
-    const init: Record<string, string> = {};
+  const [selected, setSelected] = useState<Record<string, { id: string; label: string }>>(() => {
+    const init: Record<string, { id: string; label: string }> = {};
     for (const q of data.questions) {
       if (q.recommendedOptionId) {
         const opt = q.options.find((o) => o.id === q.recommendedOptionId);
-        if (opt) init[q.id] = opt.label;
+        if (opt) init[q.id] = { id: opt.id, label: opt.label };
       }
     }
     return init;
@@ -110,6 +124,15 @@ export const ClarifyIntentCard: React.FC<{
 
   const singleQuestion = data.questions.length === 1;
   const hasAnyAnswer = Object.keys(selected).length > 0;
+  const buildSubmission = (map: Record<string, { id: string; label: string }>) => {
+    const ids: Record<string, string> = {};
+    const labels: string[] = [];
+    for (const [k, v] of Object.entries(map)) {
+      ids[k] = v.id;
+      labels.push(v.label);
+    }
+    return { ids, summary: labels.join(" · ") };
+  };
 
   return (
     <div
@@ -138,17 +161,18 @@ export const ClarifyIntentCard: React.FC<{
             <div className="font-medium text-[var(--lm-text-primary)]">{q.question}</div>
             <div className="flex flex-wrap gap-1.5">
               {q.options.map((opt) => {
-                const active = selected[q.id] === opt.label;
+                const active = selected[q.id]?.id === opt.id;
                 return (
                   <button
                     key={opt.id}
                     type="button"
                     disabled={disabled}
                     onClick={() => {
-                      const next = { ...selected, [q.id]: opt.label };
+                      const next = { ...selected, [q.id]: { id: opt.id, label: opt.label } };
                       setSelected(next);
                       if (singleQuestion) {
-                        onSubmitAnswers(next);
+                        const { ids, summary } = buildSubmission(next);
+                        onSubmitAnswers(ids, summary);
                       }
                     }}
                     className={`rounded-lg border px-2.5 py-1 text-left text-[11px] transition disabled:opacity-50 ${
@@ -172,7 +196,10 @@ export const ClarifyIntentCard: React.FC<{
           <button
             type="button"
             disabled={disabled || !hasAnyAnswer}
-            onClick={() => onSubmitAnswers(selected)}
+            onClick={() => {
+              const { ids, summary } = buildSubmission(selected);
+              onSubmitAnswers(ids, summary);
+            }}
             className="inline-flex items-center gap-1 rounded-lg bg-[var(--lm-button)] px-3 py-1 text-[11px] font-semibold text-[var(--lm-button-text)] transition hover:bg-[var(--lm-button-hover)] disabled:opacity-45"
           >
             <Check className="h-3 w-3" /> {t.aiChat.clarifySubmit}
@@ -313,28 +340,41 @@ export const PivotSuggestionsBar: React.FC<{
   suggestions: PivotSuggestion[];
   disabled?: boolean;
   onSelectPivot: (suggestion: PivotSuggestion) => void;
-}> = ({ suggestions, disabled = false, onSelectPivot }) => {
+  onDismiss?: () => void;
+}> = ({ suggestions, disabled = false, onSelectPivot, onDismiss }) => {
   const { t } = useEditorI18n();
   if (suggestions.length === 0) return null;
 
   return (
     <div
       data-pivot-suggestions="true"
-      className="space-y-1.5 rounded-xl border border-[var(--lm-border-subtle)] bg-[var(--lm-bg-canvas)]/70 p-2.5"
+      className="space-y-1 pt-0.5"
     >
-      <div className="flex items-center gap-1 text-[10.5px] font-medium text-[var(--lm-text-secondary)]">
-        <Wand2 className="h-3 w-3 text-[var(--lm-iris)]" />
-        <span>{t.aiChat.pivotHeading}</span>
+      <div className="flex items-center justify-between gap-1 text-[10px] text-[var(--lm-text-muted)]">
+        <span className="inline-flex items-center gap-1">
+          <Wand2 className="h-2.5 w-2.5" />
+          <span>{t.aiChat.pivotHeading}</span>
+        </span>
+        {onDismiss && (
+          <button
+            type="button"
+            onClick={onDismiss}
+            aria-label={t.closeDialog}
+            className="inline-grid h-4 w-4 place-items-center rounded text-[var(--lm-text-muted)] hover:bg-[var(--lm-bg-hover)] hover:text-[var(--lm-text-primary)]"
+          >
+            <X className="h-2.5 w-2.5" />
+          </button>
+        )}
       </div>
-      <div className="flex flex-wrap gap-1.5">
-        {suggestions.slice(0, 4).map((item) => (
+      <div className="flex flex-wrap gap-1">
+        {suggestions.slice(0, 3).map((item) => (
           <button
             key={item.id}
             type="button"
             disabled={disabled}
             title={item.description}
             onClick={() => onSelectPivot(item)}
-            className="inline-flex items-center gap-1 rounded-full border border-[var(--lm-border-strong)] bg-[var(--lm-bg-elevated)] px-2.5 py-1 text-[11px] font-medium text-[var(--lm-text-primary)] transition hover:border-[var(--lm-iris-border)] hover:bg-[var(--lm-iris-soft)] disabled:opacity-45"
+            className="inline-flex items-center rounded-md border border-[var(--lm-border-subtle)] bg-transparent px-2 py-0.5 text-[10.5px] text-[var(--lm-text-secondary)] transition hover:border-[var(--lm-iris-border)] hover:bg-[var(--lm-iris-soft)] hover:text-[var(--lm-text-primary)] disabled:opacity-45"
           >
             <span>{item.label}</span>
           </button>

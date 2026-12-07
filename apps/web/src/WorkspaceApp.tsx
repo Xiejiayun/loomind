@@ -18,7 +18,6 @@ import {
   Plus,
   RotateCcw,
   Search,
-  SlidersHorizontal,
   Sparkles,
   SquarePen,
   Terminal,
@@ -61,16 +60,10 @@ import {
   buildHomeAiSubmission,
   createDocumentFromBuiltinTemplate,
   DEFAULT_HOME_INTENT_CHIPS,
-  getGoalArchetypeLabel,
   getHomeScenarioStarters,
-  getStructureLabel,
-  HOME_GOAL_OPTIONS,
-  HOME_GRANULARITY_OPTIONS,
   HOME_IMPORT_EXTENSIONS,
-  HOME_STRUCTURE_OPTIONS,
   importMindmapDocumentFromFile,
   listBuiltinTemplates,
-  type HomeIntentChipSelection,
   type OutlineSubmissionMode,
 } from "./home-composer.js";
 import { TemplatePickerDialog } from "./TemplatePickerDialog.js";
@@ -782,7 +775,6 @@ function HomeComposerView({ owner, theme, activeWorkspaceId, workspaces, recentM
   const [workspaceId, setWorkspaceId] = useState<string | null>(() =>
     writable.some((space) => space.id === activeWorkspaceId) ? activeWorkspaceId : null,
   );
-  const [chips, setChips] = useState<HomeIntentChipSelection>(DEFAULT_HOME_INTENT_CHIPS);
   const [outlineMode, setOutlineMode] = useState<OutlineSubmissionMode>("outline");
   const [showPreview, setShowPreview] = useState(false);
   const [templateDialogOpen, setTemplateDialogOpen] = useState(false);
@@ -796,8 +788,8 @@ function HomeComposerView({ owner, theme, activeWorkspaceId, workspaces, recentM
     setWorkspaceId(writable.some((space) => space.id === activeWorkspaceId) ? activeWorkspaceId : null);
   }, [activeWorkspaceId, writable]);
 
-  const analysis = useMemo(() => analyzeHomeInput(text, chips, locale), [text, chips, locale]);
-  const { isBlank, parsedOutline, quickHints, showPredictionBadge } = analysis;
+  const analysis = useMemo(() => analyzeHomeInput(text, DEFAULT_HOME_INTENT_CHIPS, locale), [text, locale]);
+  const { isBlank, parsedOutline } = analysis;
 
   useEffect(() => {
     if (!parsedOutline) {
@@ -807,10 +799,6 @@ function HomeComposerView({ owner, theme, activeWorkspaceId, workspaces, recentM
   }, [parsedOutline]);
 
   const useDirectOutline = Boolean(parsedOutline && outlineMode === "outline");
-  const hasCustomChips =
-    chips.goalArchetype !== "auto" ||
-    chips.structure !== "auto" ||
-    chips.granularity !== "auto";
   const starters = useMemo(() => getHomeScenarioStarters(locale), [locale]);
   const templateCount = useMemo(() => listBuiltinTemplates().length, []);
 
@@ -838,7 +826,7 @@ function HomeComposerView({ owner, theme, activeWorkspaceId, workspaces, recentM
         await onCreate(doc, workspaceId);
         return;
       }
-      const { seedTitle, payload } = buildHomeAiSubmission(text, chips, locale, {
+      const { seedTitle, payload } = buildHomeAiSubmission(text, DEFAULT_HOME_INTENT_CHIPS, locale, {
         fromOutlineRefine: Boolean(parsedOutline && outlineMode === "ai_refine"),
       });
       const doc = documentFromTopic(seedTitle, DEFAULT_TEMPLATE_ID);
@@ -947,78 +935,6 @@ function HomeComposerView({ owner, theme, activeWorkspaceId, workspaces, recentM
             </div>
           )}
 
-          {!useDirectOutline && (
-            <div className="lm-intent-chips-row" role="group" aria-label={t.home.intentChipsAria}>
-              <div className="lm-intent-chip-selects">
-                <label className={`lm-intent-chip ${chips.goalArchetype !== "auto" ? "is-selected" : ""}`}>
-                  <SlidersHorizontal size={11} aria-hidden="true" />
-                  <select
-                    aria-label={t.home.goalChipAria}
-                    value={chips.goalArchetype}
-                    onChange={(e) => setChips((prev) => ({ ...prev, goalArchetype: e.target.value as HomeIntentChipSelection["goalArchetype"] }))}
-                  >
-                    {HOME_GOAL_OPTIONS.map((opt) => (
-                      <option key={opt.value} value={opt.value}>
-                        {locale === "zh" ? opt.zh : opt.en}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-
-                <label className={`lm-intent-chip ${chips.structure !== "auto" ? "is-selected" : ""}`}>
-                  <LayoutGrid size={11} aria-hidden="true" />
-                  <select
-                    aria-label={t.home.structureChipAria}
-                    value={chips.structure}
-                    onChange={(e) => setChips((prev) => ({ ...prev, structure: e.target.value as HomeIntentChipSelection["structure"] }))}
-                  >
-                    {HOME_STRUCTURE_OPTIONS.map((opt) => (
-                      <option key={opt.value} value={opt.value}>
-                        {locale === "zh" ? opt.zh : opt.en}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-
-                <label className={`lm-intent-chip ${chips.granularity !== "auto" ? "is-selected" : ""}`}>
-                  <select
-                    aria-label={t.home.granularityChipAria}
-                    value={chips.granularity}
-                    onChange={(e) => setChips((prev) => ({ ...prev, granularity: e.target.value as HomeIntentChipSelection["granularity"] }))}
-                  >
-                    {HOME_GRANULARITY_OPTIONS.map((opt) => (
-                      <option key={opt.value} value={opt.value}>
-                        {locale === "zh" ? opt.zh : opt.en}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-
-                {hasCustomChips && (
-                  <button
-                    type="button"
-                    className="lm-intent-chip-reset"
-                    onClick={() => setChips(DEFAULT_HOME_INTENT_CHIPS)}
-                  >
-                    {t.home.resetIntentChips}
-                  </button>
-                )}
-              </div>
-
-              {showPredictionBadge && quickHints && (
-                <span className="lm-intent-prediction-badge" title={t.home.intentPredictionHint}>
-                  <Sparkles size={11} aria-hidden="true" />
-                  <span>
-                    {t.home.intentPredictionPrefix}
-                    <strong>{getGoalArchetypeLabel(quickHints.goalArchetype, locale)}</strong>
-                    {" · "}
-                    {getStructureLabel(quickHints.recommendedStructure, locale)}
-                  </span>
-                </span>
-              )}
-            </div>
-          )}
-
           <div className="lm-composer-bar">
             {writable.length > 0 && (
               <div className="lm-composer-controls">
@@ -1051,15 +967,9 @@ function HomeComposerView({ owner, theme, activeWorkspaceId, workspaces, recentM
                 className="lm-spark-pill"
                 onClick={() => {
                   setText(starter.prompt);
-                  setChips({
-                    goalArchetype: starter.goalArchetype,
-                    structure: starter.structure,
-                    granularity: starter.granularity ?? "auto",
-                  });
                   prompt.current?.focus();
                 }}
               >
-                <span className="lm-spark-tag">[{starter.tag}]</span>
                 <span>{starter.label}</span>
               </button>
             ))}

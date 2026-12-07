@@ -235,7 +235,8 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
       void chatPersistence.loadRemote().then((remote) => {
         if (!active || !remote) return;
         setMessages((prev) => {
-          if (prev.some((m) => m.pending)) {
+          // Never wipe out in-flight or freshly completed local turns with a stale/empty remote snapshot
+          if (prev.length > 0) {
             const existingIds = new Set(prev.map((m) => m.id));
             const prefix = remote.filter((m) => !existingIds.has(m.id));
             return prefix.length > 0 ? [...prefix, ...prev] : prev;
@@ -1049,13 +1050,13 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
                         data={msg.clarification}
                         isDark={isDark}
                         disabled={busy}
-                        onSubmitAnswers={(answers) => {
+                        onSubmitAnswers={(answers, displaySummary) => {
                           const origPrompt = msg.requestPrompt || msg.clarification!.spec.topic;
                           void executePrompt(origPrompt, "generate_map", {
                             confirmedIntentSpec: msg.clarification!.spec,
                             clarificationAnswers: answers,
                             skipClarify: true,
-                            displayText: Object.values(answers).join(" · "),
+                            displayText: displaySummary || Object.values(answers).join(" · "),
                           });
                         }}
                         onSkipDefault={() => {
@@ -1329,6 +1330,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
                         suggestions={msg.pivotSuggestions!}
                         disabled={busy}
                         onSelectPivot={handleSelectPivot}
+                        onDismiss={() => setPivotsDismissedForMsgId(msg.id)}
                       />
                     )}
                   </div>

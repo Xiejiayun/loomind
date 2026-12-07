@@ -42,7 +42,7 @@ function evalCubic(p0: Point, c1: Point, c2: Point, p3: Point, t: number): Point
 }
 
 const SAMPLE_TS = [0.15, 0.3, 0.5, 0.7, 0.85];
-const CANDIDATE_OFFSETS = [0, -28, 28, -56, 56, -92, 92, -136, 136];
+const CANDIDATE_OFFSETS = [0, -28, 28, -56, 56, -96, 96, -148, 148, -210, 210];
 
 export function routeRelationships(
   relationships: MindmapRelationship[],
@@ -134,7 +134,7 @@ export function routeRelationships(
         // Check midpoint label clearance when relationship carries a title
         if (rel.title) {
           const mid = evalCubic(tp0, tc1, tc2, tp3, 0.5);
-          const halfLabelW = Math.max(24, rel.title.length * 4 + 8);
+          const halfLabelW = Math.max(28, rel.title.length * 4 + 10);
           const labelHits = spatialIndex.search({
             minX: mid.x - halfLabelW,
             minY: mid.y - 12,
@@ -142,8 +142,7 @@ export function routeRelationships(
             maxY: mid.y + 12,
           });
           for (let fi = 0; fi < labelHits.length; fi++) {
-            const id = labelHits[fi].topicId;
-            if (id !== rel.fromId && id !== rel.toId) hits += 0.5;
+            hits += 2;
           }
         }
         // Slight preference for moderate gentle arc over flat 0 when collision-free

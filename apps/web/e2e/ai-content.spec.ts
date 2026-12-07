@@ -17,7 +17,7 @@ test("Pro AI shows its web search hint in the signed-in editor without trial cop
   await expect(page.getByRole("application")).toBeVisible();
   await configRequest;
   const chat = page.getByRole("complementary", { name: "AI Chat Assistant" });
-  await expect(chat.getByText(/Pro searches Tavily/i)).toBeVisible();
+  await expect(chat.getByText(/Web search runs only when live facts/i)).toBeVisible();
   await expect(chat.getByText(/tries left|try left/i)).toHaveCount(0);
 });
 
@@ -167,8 +167,9 @@ test("continues a generated map after a manual edit and answers questions withou
     { id: branchId, title: "Discovery", children: [{ title: "Interview" }] }, { id: siblingId, title: "Owner revision" },
   ] } } });
   await expect(chat.getByText("No tasks yet.", { exact: true })).toBeVisible();
+  // Only the latest AI mutation shows Undo; the earlier pre-manual-edit AI turn hides its stale Undo button.
   const undoChanges = chat.getByRole("button", { name: "Undo", exact: true });
-  await expect(undoChanges).toHaveCount(2);
+  await expect(undoChanges).toHaveCount(1);
   // LoroSyncAdapter coalesces the AI command batch (setTitle + addChildren) into a single undo step.
   await undoChanges.last().click();
   await expect(topic("Interview")).toHaveCount(0);

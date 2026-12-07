@@ -86,10 +86,23 @@ describe("home composer input routing & intent prediction", () => {
 
     const submission = buildHomeAiSubmission(longDoc, DEFAULT_HOME_INTENT_CHIPS, "zh");
     expect(submission.payload.prompt.length).toBeLessThanOrEqual(2_000);
+    expect(submission.seedTitle).toBeTruthy();
     expect(submission.payload.sourcePassages).toBeDefined();
     expect(submission.payload.sourcePassages!.length).toBeGreaterThan(1);
     expect(submission.payload.sourcePassages!.length).toBeLessThanOrEqual(24);
     expect(submission.payload.sourcePassages![0].locator).toMatch(/^L\d+/);
+  });
+
+  it("recognizes 2-line root + indented bullet outlines while keeping seedTitle aligned with prompt for generate_map", () => {
+    const twoLineOutline = "Design review\n  - Verify user research";
+    const analysis = analyzeHomeInput(twoLineOutline, DEFAULT_HOME_INTENT_CHIPS, "en");
+    expect(analysis.inputKind).toBe("structured_outline");
+    expect(analysis.parsedOutline).not.toBeNull();
+    expect(analysis.outlineBranches).toBe(1);
+
+    const req = buildHomeAiSubmission("Draw a launch plan", DEFAULT_HOME_INTENT_CHIPS, "en");
+    expect(req.seedTitle).toBe("Draw a launch plan");
+    expect(req.payload.prompt).toBe("Draw a launch plan");
   });
 
   it("flags inputs exceeding 24,000 characters", () => {

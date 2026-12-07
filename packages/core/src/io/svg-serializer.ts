@@ -268,12 +268,14 @@ export function serializeToSvg(doc: MindmapDocument, opts?: {
       `<path d="${r.svgPath}" fill="none" stroke="${colorCss}" stroke-width="${r.strokeWidth}"${dash}${markerAttrs} />`,
     );
     if (r.labelPos && r.title) {
-      const pillW = Math.max(48, r.title.length * 10 + 16);
+      const pillW = Math.max(44, r.title.length * 7.5 + 16);
+      const relBg = palette.isDark ? "#0F172A" : "#FFFFFF";
+      const relText = palette.isDark ? "#E2E8F0" : "#0F172A";
       lines.push(
-        `<rect x="${r.labelPos.x - pillW / 2}" y="${r.labelPos.y - 11}" width="${pillW}" height="22" rx="6" fill="#FFFFFF" stroke="${colorCss}" stroke-width="1" />`,
+        `<rect x="${r.labelPos.x - pillW / 2}" y="${r.labelPos.y - 10}" width="${pillW}" height="20" rx="6" fill="${relBg}" fill-opacity="0.92" stroke="${colorCss}" stroke-opacity="0.65" stroke-width="1" />`,
       );
       lines.push(
-        `<text x="${r.labelPos.x}" y="${r.labelPos.y + 4}" text-anchor="middle" font-family="sans-serif" font-size="11" fill="#0F172A">${escapeXml(r.title)}</text>`,
+        `<text x="${r.labelPos.x}" y="${r.labelPos.y + 3.5}" text-anchor="middle" font-family="sans-serif" font-size="10.5" fill="${relText}">${escapeXml(r.title)}</text>`,
       );
     }
   }

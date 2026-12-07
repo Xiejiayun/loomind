@@ -390,9 +390,9 @@ export function buildHomeAiSubmission(
     prompt = trimmed.slice(0, MAX_DIRECT_PROMPT_CHARS);
   }
 
-  const seedTitle = analysis.quickHints?.topic?.trim()
-    ? aiSeedTitle(analysis.quickHints.topic)
-    : aiSeedTitle(trimmed.split(/\r?\n/)[0] || prompt);
+  // Keep seedTitle strictly equal to `aiSeedTitle(prompt)` so EditorWorkspace's `aiSeedTitle`
+  // matches `sheet.rootTopic.title` and `AiChatPanel.isGenerationSeed` routes initial creation to `generate_map`!
+  const seedTitle = aiSeedTitle(prompt);
 
   const mergedHints: UserIntentHints | undefined =
     options?.fromOutlineRefine

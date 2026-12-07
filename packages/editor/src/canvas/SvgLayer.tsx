@@ -189,6 +189,8 @@ export const SvgLayer: React.FC<SvgLayerProps> = React.memo(
     const edgeLabelBgHex = canvasBgColor ?? (isDarkCanvas ? "#0F172AFF" : "#FFFFFFFF");
     const edgeLabelBgCss = hex8ToCss(edgeLabelBgHex);
     const edgeLabelTextCss = pickReadableTextColor(edgeLabelBgHex, { dark: "#0F172A", light: "#F8FAFC" });
+    const relLabelBgCss = isDarkCanvas ? "rgba(15, 23, 42, 0.88)" : "rgba(255, 255, 255, 0.92)";
+    const relLabelTextCss = isDarkCanvas ? "#E2E8F0" : "#0F172A";
 
     const relColors = useMemo(
       () => Array.from(new Set(layout.relationships.map((r) => hex8ToCss(r.color)))),
@@ -367,7 +369,21 @@ export const SvgLayer: React.FC<SvgLayerProps> = React.memo(
                 }
               : undefined);
             const pillStroke = semanticAccent ? hex8ToCss(semanticAccent) : colorCss;
-            const pillWidth = labelText ? estimatePillWidth(labelText, 48, 7.2, 18) : 0;
+            const pillWidth = labelText ? estimatePillWidth(labelText, 44, 6.6, 16) : 0;
+            // Avoid cluttering the canvas when a relationship label sits directly over another topic card:
+            // keep it always visible when selected or when there are no overlapping topics, otherwise render
+            // a clean, subtle dot on the curve that reveals the full label when selected.
+            let labelBlockedByNode = false;
+            if (!isSel && labelPos && labelText && layout.spatialIndex) {
+              const halfW = pillWidth / 2;
+              const hits = layout.spatialIndex.search({
+                minX: labelPos.x - halfW,
+                minY: labelPos.y - 10,
+                maxX: labelPos.x + halfW,
+                maxY: labelPos.y + 10,
+              });
+              labelBlockedByNode = hits.length > 0;
+            }
             return (
               <g
                 key={rel.id}
@@ -381,36 +397,39 @@ export const SvgLayer: React.FC<SvgLayerProps> = React.memo(
                   onSelectRelationship(rel.id);
                 }}
               >
+                {labelText && <title>{labelText}</title>}
                 {/* Invisible wider hit area */}
                 <path d={rel.svgPath} fill="none" stroke="transparent" strokeWidth={12} />
                 <path
                   d={rel.svgPath}
                   fill="none"
                   stroke={colorCss}
-                  strokeWidth={isSel ? rel.strokeWidth + 1 : rel.strokeWidth}
+                  strokeOpacity={isSel ? 1 : 0.72}
+                  strokeWidth={isSel ? rel.strokeWidth + 1 : Math.min(rel.strokeWidth, 1.6)}
                   strokeDasharray={dashArray}
                   markerStart={markerStart}
                   markerEnd={markerEnd}
                 />
-                {labelPos && labelText && (
+                {labelPos && labelText && !labelBlockedByNode && (
                   <g data-relationship-label={rel.id}>
                     <rect
                       x={labelPos.x - pillWidth / 2}
-                      y={labelPos.y - 11}
+                      y={labelPos.y - 10}
                       width={pillWidth}
-                      height={22}
+                      height={20}
                       rx={6}
-                      fill="#FFFFFF"
+                      fill={relLabelBgCss}
                       stroke={pillStroke}
-                      strokeWidth={semanticAccent ? 1.25 : 1}
+                      strokeOpacity={isSel ? 0.95 : 0.55}
+                      strokeWidth={isSel ? 1.4 : 1}
                     />
                     <text
                       x={labelPos.x}
-                      y={labelPos.y + 4}
+                      y={labelPos.y + 3.5}
                       textAnchor="middle"
-                      fontSize={11}
+                      fontSize={10.5}
                       fontWeight={semanticAccent ? 600 : 500}
-                      fill="#0F172A"
+                      fill={relLabelTextCss}
                     >
                       {labelText}
                     </text>
