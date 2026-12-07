@@ -771,7 +771,12 @@ describe("Pro AI API (authenticated LLM + web search)", () => {
     tavilySearch.mockReturnValueOnce(search.promise);
     if (mode === "auto") proModel.mockResolvedValueOnce(new Response(null, { status: 404 }));
     proModel.mockResolvedValueOnce(Response.json(mode === "responses" ? { output_text: text } : { choices: [{ message: { content: text } }] }));
-    const response = await requestStream(cookie, { prompt: question, locale: "zh", searchResults: [{ title: "Forged search result" }] }, { ...env, ...proSecrets, PRO_LLM_API_MODE: mode });
+    const response = await requestStream(cookie, {
+      prompt: question,
+      locale: "zh",
+      userIntentHints: { groundingPolicy: "web_verify" },
+      searchResults: [{ title: "Forged search result" }],
+    }, { ...env, ...proSecrets, PRO_LLM_API_MODE: mode });
     await vi.waitFor(() => expect(tavilySearch).toHaveBeenCalledTimes(1));
     expect(proModel).not.toHaveBeenCalled();
     const [init] = tavilySearch.mock.calls[0];
@@ -809,18 +814,24 @@ describe("Pro AI API (authenticated LLM + web search)", () => {
     expect(stream).toContain(`event: done\ndata: {"summary":"${title}"`);
   });
 
-  it("rejects real Pro without a Tavily key before charging quota or starting either provider", async () => {
+  it("keeps real Pro available without a Tavily key and degrades web search gracefully instead of 503", async () => {
     const cookie = await login("unconfigured-pro-search");
     const config = { ...env, ...proSecrets, TAVILY_API_KEY: undefined, AI_ALLOW_MOCK: "true" };
     const status = () => worker.fetch(new Request(`${origin}/api/ai/config?tier=pro`, { headers: { Cookie: cookie } }), config).then(result => result.json());
     const before = await status();
-    expect(before).toMatchObject({ available: false, isMock: false });
-    const response = await requestStream(cookie, {}, config);
-    expect(response.status).toBe(503);
-    expect(await response.json()).toMatchObject({ code: "UPSTREAM_ERROR", error: expect.stringContaining("Web search is unavailable") });
-    expect(await status()).toEqual(before);
+    expect(before).toMatchObject({ available: true, webSearchAvailable: false, isMock: false });
+    proModel.mockResolvedValueOnce(Response.json({ output_text: JSON.stringify({ title: "Cloudflare D1", root: { title: "Cloudflare D1", children: [{ title: "Limits" }] } }) }));
+    const response = await requestStream(cookie, {
+      prompt: "Compare Cloudflare D1 pricing and official limits",
+      locale: "en",
+      skipClarify: true,
+    }, config);
+    expect(response.status).toBe(200);
+    const stream = await response.text();
+    expect(stream).toContain("Web search unavailable");
+    expect(stream).toContain("event: done");
     expect(tavilySearch).not.toHaveBeenCalled();
-    expect(proModel).not.toHaveBeenCalled();
+    expect(proModel).toHaveBeenCalledTimes(1);
     expect(await searchAttempts()).toBe(0);
   });
 
@@ -940,28 +951,40 @@ describe("Pro AI API (authenticated LLM + web search)", () => {
     expect(tavilySearch).not.toHaveBeenCalled();
   });
 
-  it.each([[503, "Web search failed"], [302, "Web search failed"], [432, "Web search quota reached"]] as const)("stops Pro and refunds its AI allowance after Tavily HTTP %i", async (code, message) => {
+  it.each([[503, "Web search unavailable"], [302, "Web search unavailable"], [432, "Web search quota reached"]] as const)("degrades gracefully and continues model generation after Tavily HTTP %i", async (code, message) => {
     const cookie = await login(`failed-pro-search-${code}`);
     const config = { ...env, ...proSecrets, AI_PRO_DAILY_LIMIT: "1" };
     tavilySearch.mockResolvedValueOnce(new Response(null, { status: code, headers: code === 302 ? { Location: "https://redirect.test/" } : undefined }));
-    const stream = await (await requestStream(cookie, {}, config)).text();
-    expect(stream).toContain('"phase":"search","status":"error"');
-    expect(stream).toContain(`"message":"${message}. The model was not started.`);
-    expect(proModel).not.toHaveBeenCalled();
+    proModel.mockResolvedValueOnce(Response.json({ output_text: JSON.stringify({ title: "Cloudflare D1", root: { title: "Cloudflare D1", children: [{ title: "Limits" }] } }) }));
+    const stream = await (await requestStream(cookie, {
+      prompt: "Cloudflare D1 official pricing and limits",
+      skipClarify: true,
+    }, config)).text();
+    expect(stream).toContain('"phase":"search","status":"done"');
+    expect(stream).toContain(message);
+    expect(stream).toContain("event: done");
+    expect(proModel).toHaveBeenCalledTimes(1);
     expect(tavilySearch).toHaveBeenCalledTimes(1);
     expect(await searchAttempts()).toBe(1);
     const status = await worker.fetch(new Request(`${origin}/api/ai/config?tier=pro`, { headers: { Cookie: cookie } }), config);
-    expect(await status.json()).toMatchObject({ remainingToday: 1 });
+    expect(await status.json()).toMatchObject({ remainingToday: 0 });
   });
 
-  it("reserves the final monthly Tavily credit atomically across Pro users", async () => {
+  it("reserves the final monthly Tavily credit atomically across Pro users while gracefully degrading the second user", async () => {
     await seedSearchBudget(999);
     const cookies = await Promise.all([login("pro-last-credit-one"), login("pro-last-credit-two")]);
-    const streams = await Promise.all(cookies.map(async cookie => (await requestStream(cookie)).text()));
-    expect(streams.filter(stream => stream.includes("event: done"))).toHaveLength(1);
-    expect(streams.filter(stream => stream.includes("Web search quota reached. The model was not started."))).toHaveLength(1);
+    const streams = await Promise.all(
+      cookies.map(async (cookie) =>
+        (await requestStream(cookie, {
+          prompt: "Cloudflare D1 official docs and limits",
+          skipClarify: true,
+        })).text(),
+      ),
+    );
+    expect(streams.filter(stream => stream.includes("event: done"))).toHaveLength(2);
+    expect(streams.filter(stream => stream.includes("Web search quota reached"))).toHaveLength(1);
     expect(tavilySearch).toHaveBeenCalledTimes(1);
-    expect(proModel).toHaveBeenCalledTimes(1);
+    expect(proModel).toHaveBeenCalledTimes(2);
     expect(await searchAttempts()).toBe(1000);
   });
 
@@ -1062,18 +1085,18 @@ describe("Pro AI API (authenticated LLM + web search)", () => {
     expect(crossOrigin.status).toBe(403);
 
     // Exhaust 2/day Pro quota
-    const proRes1 = await requestStream(proCookie, {}, proEnv);
+    const proRes1 = await requestStream(proCookie, { prompt: "Q3 SaaS product launch roadmap with milestones", skipClarify: true }, proEnv);
     expect(proRes1.status).toBe(200);
     const proBody1 = await proRes1.text();
     expect(proBody1).toContain('"tier":"pro"');
     expect(proBody1).toContain('"isMock":false');
     expect(proBody1).toContain("Pillar 1");
 
-    const proRes2 = await requestStream(proCookie, {}, proEnv);
+    const proRes2 = await requestStream(proCookie, { prompt: "Q4 SaaS product launch roadmap with milestones", skipClarify: true }, proEnv);
     expect(proRes2.status).toBe(200);
     await proRes2.text();
 
-    const proRes3 = await requestStream(proCookie, {}, proEnv);
+    const proRes3 = await requestStream(proCookie, { prompt: "Annual SaaS product launch roadmap with milestones", skipClarify: true }, proEnv);
     expect(proRes3.status).toBe(429);
     expect(await proRes3.json()).toMatchObject({ code: "RATE_LIMITED" });
     expect(Number(proRes3.headers.get("Retry-After"))).toBeGreaterThanOrEqual(60);
@@ -1560,6 +1583,30 @@ describe("AI chat persistence & streaming plan API (D1)", () => {
             stats: { addedNodes: 4, updatedNodes: 1, layoutChanged: "timeline", durationMs: 1200 },
             highlights: [{ topicId: "ai-0-0", title: "灰度发布" }],
           },
+          intentSpec: {
+            topic: "Q4 产品发布",
+            goalSummary: "梳理 Q4 发布节奏",
+            inputKind: "topic_seed",
+            goalArchetype: "execution_plan",
+            recommendedStructure: "timeline",
+            granularity: "deep_actionable",
+            audienceAndTone: { tone: "actionable" },
+            groundingPolicy: "none",
+            constraints: { includeTasks: true },
+            ambiguity: { score: 0.15, assumptions: [] },
+            routeTier: "A",
+          },
+          pivotSuggestions: [
+            {
+              id: "pivot-risks",
+              label: "补齐风险矩阵",
+              kind: "pivot_angle",
+              prompt: "梳理 Q4 发布关键风险与应对预案",
+              goalArchetype: "root_cause",
+              structure: "matrix",
+              action: "generate_map",
+            },
+          ],
           createdAt: "2026-11-27T10:00:02.000Z",
         },
       ],
@@ -1579,12 +1626,21 @@ describe("AI chat persistence & streaming plan API (D1)", () => {
     });
     expect(viewerGet.status).toBe(200);
     const loaded = await viewerGet.json() as {
-      messages: Array<{ id: string; plan?: { goal: string }; steps?: unknown[]; outcome?: { stats: { addedNodes: number } } }>;
+      messages: Array<{
+        id: string;
+        plan?: { goal: string };
+        steps?: unknown[];
+        outcome?: { stats: { addedNodes: number } };
+        intentSpec?: { goalArchetype: string };
+        pivotSuggestions?: Array<{ id: string }>;
+      }>;
     };
     expect(loaded.messages).toHaveLength(2);
     expect(loaded.messages[1].plan?.goal).toBe("梳理 Q4 发布节奏");
     expect(loaded.messages[1].steps).toHaveLength(2);
     expect(loaded.messages[1].outcome?.stats.addedNodes).toBe(4);
+    expect(loaded.messages[1].intentSpec?.goalArchetype).toBe("execution_plan");
+    expect(loaded.messages[1].pivotSuggestions?.[0]?.id).toBe("pivot-risks");
 
     // Viewer cannot write or clear AI chat history
     const viewerPost = await request(`mindmaps/${mapId}/ai-chat`, "POST", viewerCookie, {

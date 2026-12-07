@@ -1,0 +1,643 @@
+import {
+  buildPivotSuggestions,
+  extractSourcePassages,
+  inferQuickIntentHints,
+  MindmapIntentSpecSchema,
+  OutlineDraftSchema,
+  type ClarifyingQuestion,
+  type IntentGoalArchetype,
+  type IntentGranularity,
+  type MindmapIntentSpec,
+  type OutlineDraft,
+  type OutlineDraftBranch,
+  type PivotSuggestion,
+  type UserIntentHints,
+} from "../../../packages/ai/src/intent.js";
+import { evaluateAndRepairGeneratedMap } from "../../../packages/ai/src/quality.js";
+import type { MindmapStructure } from "@mindmap/core";
+import { cleanSearchQuery } from "./ai-search.js";
+import type { WorkerAiRequest } from "./ai-providers.js";
+
+export type IntentRouteTier = "A" | "B" | "C";
+
+export interface IntentRouterResult {
+  spec: MindmapIntentSpec;
+  routeTier: IntentRouteTier;
+  clarifyingQuestions?: ClarifyingQuestion[];
+  outlineDraft?: OutlineDraft;
+  routerUsedModel: boolean;
+}
+
+const ARCHETYPE_LABELS_ZH: Record<IntentGoalArchetype, string> = {
+  decision_compare: "决策对比与权衡",
+  execution_plan: "阶段排期与落地计划",
+  root_cause: "故障/因果根因复盘",
+  system_breakdown: "系统架构与模块拆解",
+  knowledge_study: "知识学习与体系梳理",
+  brainstorm_strategy: "策略发散与头脑风暴",
+  meeting_sop: "会议纪要与标准流程 SOP",
+  org_hierarchy: "组织架构与职责分工",
+  source_synthesis: "原文资料忠实萃取",
+};
+
+const ARCHETYPE_LABELS_EN: Record<IntentGoalArchetype, string> = {
+  decision_compare: "Decision comparison & trade-offs",
+  execution_plan: "Execution roadmap & milestones",
+  root_cause: "Root-cause postmortem",
+  system_breakdown: "System architecture breakdown",
+  knowledge_study: "Knowledge & study map",
+  brainstorm_strategy: "Strategy & ideation",
+  meeting_sop: "Meeting notes & SOP",
+  org_hierarchy: "Organization & ownership",
+  source_synthesis: "Faithful source synthesis",
+};
+
+const GRANULARITY_LABELS_ZH: Record<IntentGranularity, string> = {
+  executive: "高管速览（2–3 层）",
+  standard: "标准结构（3–4 层）",
+  deep_actionable: "深度可执行（含任务/备注/指标）",
+};
+
+const GRANULARITY_LABELS_EN: Record<IntentGranularity, string> = {
+  executive: "Executive overview (2–3 levels)",
+  standard: "Standard balanced (3–4 levels)",
+  deep_actionable: "Deep actionable (tasks, notes & metrics)",
+};
+
+const DEFAULT_PALETTE_FOR_ARCHETYPE: Record<IntentGoalArchetype, MindmapIntentSpec["recommendedPalette"]> = {
+  decision_compare: "prism-vibrant",
+  execution_plan: "aurora",
+  root_cause: "sunset-coral",
+  system_breakdown: "blueprint",
+  knowledge_study: "xmind-rainbow",
+  brainstorm_strategy: "warm-paper",
+  meeting_sop: "forest-calm",
+  org_hierarchy: "midnight-neon",
+  source_synthesis: "minimal-ink",
+};
+
+const ARCHETYPE_DEFAULT_BRANCHES: Record<IntentGoalArchetype, { zh: string[]; en: string[] }> = {
+  decision_compare: {
+    zh: ["核心评估维度与权重", "备选方案横评（成本/收益/风险）", "关键权衡与边界条件", "推荐结论与落地前提"],
+    en: ["Evaluation Criteria & Weights", "Candidate Options Comparison", "Key Trade-offs & Constraints", "Recommendation & Next Steps"],
+  },
+  execution_plan: {
+    zh: ["目标与北极星验收指标", "阶段一：MVP 与关键路径", "阶段二：扩量优化与协同", "风险预案与资源分工"],
+    en: ["Objectives & Success Metrics", "Phase 1: Foundation & MVP", "Phase 2: Scale & Rollout", "Risks, Owners & Guardrails"],
+  },
+  root_cause: {
+    zh: ["现象界定与影响面", "直接触发因素", "系统性根因拆解（人/流程/技术/外部）", "短期止血与长期防复发"],
+    en: ["Incident Impact & Symptoms", "Immediate Triggers", "Systemic Root Causes", "Mitigation & Prevention Actions"],
+  },
+  system_breakdown: {
+    zh: ["核心目标与边界约束", "架构分层与核心模块", "关键数据流与接口契约", "高可用、性能与演进方向"],
+    en: ["Scope & Non-Functional Goals", "Core Modules & Layers", "Data Flow & Contracts", "Reliability, Scaling & Evolution"],
+  },
+  knowledge_study: {
+    zh: ["核心概念与底层原理", "知识体系与关键分支", "典型应用场景与案例", "常见误区与进阶实践"],
+    en: ["Core Concepts & First Principles", "Key Pillars & Mental Models", "Practical Applications & Examples", "Pitfalls & Mastery Path"],
+  },
+  brainstorm_strategy: {
+    zh: ["核心机会与用户洞察", "差异化策略方向", "高杠杆增长抓手", "验证实验与优先级排序"],
+    en: ["Opportunity & User Insights", "Strategic Differentiators", "High-Leverage Growth Bets", "Experiments & Prioritization"],
+  },
+  meeting_sop: {
+    zh: ["背景目标与核心共识", "标准执行步骤与判断分支", "关键决策与悬而未决问题", "行动项清单（负责人与截止时间）"],
+    en: ["Context & Core Decisions", "Standard Operating Steps", "Open Questions & Escalations", "Action Items & Owners"],
+  },
+  org_hierarchy: {
+    zh: ["核心职能板块与汇报线", "关键岗位与 RACI 权责边界", "跨团队协作接口", "编制节奏与能力建设"],
+    en: ["Core Functions & Reporting Lines", "Key Roles & Ownership (RACI)", "Cross-Functional Interfaces", "Hiring & Capability Plan"],
+  },
+  source_synthesis: {
+    zh: ["核心主旨与关键结论", "主要论点与事实依据", "关键数据与约束条件", "延伸待办与行动启示"],
+    en: ["Executive Thesis & Takeaways", "Primary Arguments & Evidence", "Key Metrics & Constraints", "Actionable Implications"],
+  },
+};
+
+export function resolveRouterModel(env: Env): string {
+  return env.PRO_ROUTER_MODEL?.trim() || env.PRO_LLM_MODEL?.trim() || "gpt-6.2-sol";
+}
+
+function buildClarifyingQuestions(
+  topic: string,
+  quick: ReturnType<typeof inferQuickIntentHints>,
+  locale: "zh" | "en",
+): ClarifyingQuestion[] {
+  const isEn = locale === "en";
+  return [
+    {
+      id: "goal",
+      question: isEn
+        ? `What is your primary goal for "${topic}"?`
+        : `关于「${topic}」，你最希望这张导图帮你解决什么？`,
+      recommendedOptionId: quick.goalArchetype,
+      allowCustom: true,
+      options: [
+        {
+          id: "execution_plan",
+          label: isEn ? "Actionable roadmap / plan" : "落地执行计划 / 路线图",
+          description: isEn ? "Milestones, concrete tasks & metrics" : "含阶段里程碑、待办任务与验收指标",
+          goalArchetype: "execution_plan",
+          structure: "timeline",
+          granularity: "deep_actionable",
+        },
+        {
+          id: "decision_compare",
+          label: isEn ? "Compare options / trade-offs" : "方案对比 / 决策权衡",
+          description: isEn ? "Structured pros, cons & recommendation" : "用属性表横向对比优劣并给出结论",
+          goalArchetype: "decision_compare",
+          structure: "treeTable",
+          granularity: "standard",
+        },
+        {
+          id: "knowledge_study",
+          label: isEn ? "Structured knowledge overview" : "系统梳理知识 / 框架全景",
+          description: isEn ? "Core principles, modules & key concepts" : "厘清底层逻辑、核心脉络与要点",
+          goalArchetype: "knowledge_study",
+          structure: "mindmap",
+          granularity: "standard",
+        },
+        {
+          id: "root_cause",
+          label: isEn ? "Diagnose problems / root causes" : "排查痛点 / 根因分析",
+          description: isEn ? "Fishbone causes & concrete fixes" : "鱼骨图拆解卡点并给出改进动作",
+          goalArchetype: "root_cause",
+          structure: "fishbone",
+          granularity: "deep_actionable",
+        },
+      ],
+    },
+    {
+      id: "granularity",
+      question: isEn ? "How detailed should the mind map be?" : "你期望的信息深度与颗粒度？",
+      recommendedOptionId: quick.granularity,
+      options: [
+        {
+          id: "executive",
+          label: isEn ? "Executive brief (concise)" : "高管速览（精简 2–3 层）",
+          description: isEn ? "15–25 crisp nodes for quick sharing" : "15–25 个凝练要点，适合汇报一页纸",
+          granularity: "executive",
+        },
+        {
+          id: "standard",
+          label: isEn ? "Balanced standard map" : "标准结构（3–4 层平衡展开）",
+          description: isEn ? "30–55 nodes with clear hierarchy" : "30–55 个节点，兼顾全局与重点",
+          granularity: "standard",
+        },
+        {
+          id: "deep_actionable",
+          label: isEn ? "Deep actionable breakdown" : "深度落地（含任务/备注/指标）",
+          description: isEn ? "Detailed steps, tasks, properties & notes" : "拆到可执行动作，补充备注与量化属性",
+          granularity: "deep_actionable",
+        },
+      ],
+    },
+  ];
+}
+
+function buildOutlineDraftFromSpec(
+  spec: MindmapIntentSpec,
+  req: WorkerAiRequest,
+  locale: "zh" | "en",
+): OutlineDraft {
+  const isEn = locale === "en";
+  const branches: OutlineDraftBranch[] = [];
+
+  if (req.sourcePassages && req.sourcePassages.length > 0) {
+    // Derive outline skeleton headings from source passages
+    const desired = Math.min(6, Math.max(3, spec.constraints.targetBranchCount ?? Math.min(5, Math.ceil(req.sourcePassages.length / 2))));
+    const stride = Math.max(1, Math.floor(req.sourcePassages.length / desired));
+    for (let i = 0; i < desired; i++) {
+      const passage = req.sourcePassages[Math.min(req.sourcePassages.length - 1, i * stride)];
+      const firstLine = passage.quote.split(/\r?\n/)[0].replace(/^#{1,6}\s*/, "").trim();
+      const title = firstLine.length > 36 ? `${firstLine.slice(0, 34)}…` : firstLine || `${isEn ? "Section" : "主题"} ${i + 1}`;
+      branches.push({
+        id: `br-${i + 1}`,
+        title,
+        rationale: passage.locator ? `${passage.sourceName} (${passage.locator})` : passage.sourceName,
+        includeTasks: spec.constraints.includeTasks,
+      });
+    }
+  } else {
+    const defaults = ARCHETYPE_DEFAULT_BRANCHES[spec.goalArchetype][isEn ? "en" : "zh"];
+    const targetCount = spec.constraints.targetBranchCount
+      ? Math.max(2, Math.min(8, spec.constraints.targetBranchCount))
+      : defaults.length;
+    for (let i = 0; i < targetCount; i++) {
+      branches.push({
+        id: `br-${i + 1}`,
+        title: defaults[i] ?? (isEn ? `Pillar ${i + 1}` : `核心维度 ${i + 1}`),
+        includeTasks: spec.constraints.includeTasks || spec.goalArchetype === "execution_plan",
+      });
+    }
+  }
+
+  return {
+    title: spec.topic,
+    structure: spec.recommendedStructure,
+    granularity: spec.granularity,
+    summary: isEn
+      ? `Proposed ${branches.length}-branch ${spec.recommendedStructure} skeleton for "${spec.topic}". Edit or confirm to generate the full map.`
+      : `已围绕「${spec.topic}」规划 ${branches.length} 个主分支（${spec.recommendedStructure} 结构），确认或调整骨架后即刻展开完整导图。`,
+    branches,
+  };
+}
+
+function applyClarificationAnswers(
+  spec: MindmapIntentSpec,
+  answers: Record<string, string>,
+): MindmapIntentSpec {
+  const next: MindmapIntentSpec = structuredClone(spec);
+  const goalAns = answers.goal?.trim();
+  if (goalAns) {
+    if (
+      goalAns === "decision_compare" ||
+      goalAns === "execution_plan" ||
+      goalAns === "root_cause" ||
+      goalAns === "system_breakdown" ||
+      goalAns === "knowledge_study" ||
+      goalAns === "brainstorm_strategy" ||
+      goalAns === "meeting_sop" ||
+      goalAns === "org_hierarchy" ||
+      goalAns === "source_synthesis"
+    ) {
+      next.goalArchetype = goalAns;
+      if (goalAns === "execution_plan") {
+        next.recommendedStructure = "timeline";
+        next.constraints.includeTasks = true;
+      } else if (goalAns === "decision_compare") {
+        next.recommendedStructure = "treeTable";
+      } else if (goalAns === "root_cause") {
+        next.recommendedStructure = "fishbone";
+      } else if (goalAns === "system_breakdown") {
+        next.recommendedStructure = "brace";
+      } else if (goalAns === "org_hierarchy") {
+        next.recommendedStructure = "org";
+      } else if (goalAns === "meeting_sop") {
+        next.recommendedStructure = "logic";
+      } else {
+        next.recommendedStructure = "mindmap";
+      }
+      next.recommendedPalette = DEFAULT_PALETTE_FOR_ARCHETYPE[goalAns];
+    } else {
+      next.goalSummary = `${next.topic}: ${goalAns}`.slice(0, 300);
+    }
+  }
+
+  const granAns = answers.granularity?.trim();
+  if (granAns === "executive" || granAns === "standard" || granAns === "deep_actionable") {
+    next.granularity = granAns;
+    if (granAns === "deep_actionable") {
+      next.constraints.includeTasks = true;
+    }
+  }
+
+  const structAns = answers.structure?.trim();
+  if (
+    structAns === "mindmap" || structAns === "logic" || structAns === "org" ||
+    structAns === "brace" || structAns === "indented" || structAns === "timeline" ||
+    structAns === "fishbone" || structAns === "treeTable" || structAns === "matrix"
+  ) {
+    next.recommendedStructure = structAns;
+  }
+
+  // After user clarification, ambiguity drops so we proceed directly to Tier A
+  next.ambiguity = {
+    ...next.ambiguity,
+    score: 0.1,
+    clarifyingQuestions: undefined,
+  };
+  next.routeTier = "A";
+  return next;
+}
+
+function applySteerOverrides(
+  spec: MindmapIntentSpec,
+  steer: WorkerAiRequest["steer"],
+): MindmapIntentSpec {
+  if (!steer) return spec;
+  const next: MindmapIntentSpec = structuredClone(spec);
+  if (steer.goalArchetype) {
+    next.goalArchetype = steer.goalArchetype;
+    next.recommendedPalette = DEFAULT_PALETTE_FOR_ARCHETYPE[steer.goalArchetype];
+  }
+  if (steer.structure) {
+    next.recommendedStructure = steer.structure as MindmapStructure;
+  }
+  if (steer.granularity) {
+    next.granularity = steer.granularity;
+  }
+  next.ambiguity.score = Math.min(next.ambiguity.score, 0.15);
+  next.routeTier = "A";
+  return next;
+}
+
+/**
+ * Deterministic Stage 0 + Stage 1 baseline intent spec builder.
+ * Always executes in <1ms and guarantees a valid `MindmapIntentSpec` even
+ * without an extra model round-trip or in Mock/test environments.
+ */
+export function buildDeterministicIntentSpec(req: WorkerAiRequest): IntentRouterResult {
+  const locale = req.locale === "en" ? "en" : "zh";
+  const isEn = locale === "en";
+  const hasPassages = Boolean(req.sourcePassages && req.sourcePassages.length > 0);
+  const totalSourceChars = (req.sourcePassages ?? []).reduce((sum, p) => sum + p.quote.length, 0) + req.prompt.length;
+
+  // If caller already supplied a validated confirmedIntentSpec, honor it directly (Tier A)
+  if (req.confirmedIntentSpec) {
+    const parsed = MindmapIntentSpecSchema.safeParse(req.confirmedIntentSpec);
+    if (parsed.success) {
+      let spec = parsed.data;
+      if (req.clarificationAnswers && Object.keys(req.clarificationAnswers).length > 0) {
+        spec = applyClarificationAnswers(spec, req.clarificationAnswers);
+      }
+      if (req.steer) {
+        spec = applySteerOverrides(spec, req.steer);
+      }
+      spec.routeTier = "A";
+      return { spec, routeTier: "A", routerUsedModel: false };
+    }
+  }
+
+  const hints: UserIntentHints | undefined = req.userIntentHints;
+  const quick = inferQuickIntentHints(req.prompt, {
+    hasSourcePassages: hasPassages,
+    sourceChars: totalSourceChars,
+    hints,
+    locale,
+  });
+
+  const tone: MindmapIntentSpec["audienceAndTone"]["tone"] =
+    hints?.tone ??
+    (quick.goalArchetype === "execution_plan" || quick.goalArchetype === "meeting_sop"
+      ? "actionable"
+      : quick.goalArchetype === "knowledge_study"
+        ? "pedagogical"
+        : quick.goalArchetype === "brainstorm_strategy"
+          ? "creative"
+          : "analytical");
+
+  const archetypeLabel = isEn ? ARCHETYPE_LABELS_EN[quick.goalArchetype] : ARCHETYPE_LABELS_ZH[quick.goalArchetype];
+  const granLabel = isEn ? GRANULARITY_LABELS_EN[quick.granularity] : GRANULARITY_LABELS_ZH[quick.granularity];
+
+  const assumptions = [
+    {
+      key: "goalArchetype",
+      label: isEn ? "Scenario" : "场景框架",
+      value: archetypeLabel,
+      alternatives: isEn
+        ? ["Execution roadmap", "Decision comparison", "Knowledge overview", "Root-cause analysis"]
+        : ["落地执行计划", "决策对比", "知识体系梳理", "根因复盘"],
+    },
+    {
+      key: "structure",
+      label: isEn ? "Layout" : "导图结构",
+      value: quick.recommendedStructure,
+      alternatives: ["mindmap", "logic", "timeline", "treeTable", "matrix", "fishbone", "brace"].filter(
+        (s) => s !== quick.recommendedStructure,
+      ).slice(0, 4),
+    },
+    {
+      key: "granularity",
+      label: isEn ? "Depth" : "颗粒度",
+      value: granLabel,
+      alternatives: isEn
+        ? ["Executive brief", "Standard", "Deep actionable"]
+        : ["高管速览", "标准结构", "深度可执行"],
+    },
+  ];
+
+  const searchQuery =
+    quick.groundingPolicy === "web_verify"
+      ? cleanSearchQuery(req.prompt || quick.topic)
+      : undefined;
+
+  let spec: MindmapIntentSpec = {
+    topic: quick.topic,
+    goalSummary: isEn
+      ? `${archetypeLabel} for "${quick.topic}"`
+      : `围绕「${quick.topic}」构建${archetypeLabel}`,
+    inputKind: quick.inputKind,
+    goalArchetype: quick.goalArchetype,
+    recommendedStructure: quick.recommendedStructure,
+    recommendedPalette: DEFAULT_PALETTE_FOR_ARCHETYPE[quick.goalArchetype],
+    granularity: quick.granularity,
+    audienceAndTone: {
+      ...(hints?.audience ? { role: hints.audience } : {}),
+      tone,
+    },
+    groundingPolicy: quick.groundingPolicy,
+    ...(searchQuery ? { searchQuery } : {}),
+    constraints: {
+      ...quick.constraints,
+      ...(hints?.language ? { language: hints.language } : {}),
+    },
+    ambiguity: {
+      score: quick.ambiguityScore,
+      assumptions,
+    },
+    ...(hasPassages
+      ? {
+          sourceSummary: `${req.sourcePassages!.length} source passages (${totalSourceChars} chars) from ${req.sourcePassages![0].sourceName}`.slice(0, 1000),
+        }
+      : {}),
+  };
+
+  if (req.clarificationAnswers && Object.keys(req.clarificationAnswers).length > 0) {
+    spec = applyClarificationAnswers(spec, req.clarificationAnswers);
+  }
+  if (req.steer) {
+    spec = applySteerOverrides(spec, req.steer);
+  }
+  if (req.approvedOutline) {
+    const parsedOutline = OutlineDraftSchema.safeParse(req.approvedOutline);
+    if (parsedOutline.success) {
+      spec.topic = parsedOutline.data.title;
+      spec.recommendedStructure = parsedOutline.data.structure;
+      spec.granularity = parsedOutline.data.granularity;
+      spec.ambiguity.score = 0.08;
+    }
+  }
+
+  // Decide adaptive tier (A = direct generate, B = fast clarify, C = outline confirmation)
+  const hasExplicitConfirmation = Boolean(
+    req.skipClarify ||
+    req.approvedOutline ||
+    req.confirmedIntentSpec ||
+    req.steer ||
+    (req.clarificationAnswers && Object.keys(req.clarificationAnswers).length > 0),
+  );
+
+  // Tier C: long source document (>1500 chars) or explicit outline review preference
+  const isLongComplexSource = totalSourceChars > 1_500 || Boolean(hints?.preferOutlineReview);
+  if (!hasExplicitConfirmation && isLongComplexSource) {
+    spec.routeTier = "C";
+    const outlineDraft = buildOutlineDraftFromSpec(spec, req, locale);
+    return {
+      spec,
+      routeTier: "C",
+      outlineDraft,
+      routerUsedModel: false,
+    };
+  }
+
+  // Tier B: very short, high-ambiguity prompt with no clarifying hints
+  if (!hasExplicitConfirmation && spec.ambiguity.score >= 0.7) {
+    const clarifyingQuestions = buildClarifyingQuestions(spec.topic, quick, locale);
+    spec.ambiguity.clarifyingQuestions = clarifyingQuestions;
+    spec.routeTier = "B";
+    return {
+      spec,
+      routeTier: "B",
+      clarifyingQuestions,
+      routerUsedModel: false,
+    };
+  }
+
+  spec.routeTier = "A";
+  return {
+    spec,
+    routeTier: "A",
+    routerUsedModel: false,
+  };
+}
+
+/**
+ * Optional Stage 1 LLM-assisted intent refinement (only invoked when `env.PRO_ROUTER_MODEL`
+ * is explicitly configured so existing single-LLM-call workflows and tests retain zero extra latency
+ * unless operators opt into a dedicated fast router model).
+ */
+export async function routeGenerateMapIntent(
+  env: Env,
+  req: WorkerAiRequest,
+  signal: AbortSignal,
+): Promise<IntentRouterResult> {
+  const baseline = buildDeterministicIntentSpec(req);
+
+  // Skip LLM router call when already confirmed, in mock mode, or when no dedicated PRO_ROUTER_MODEL is configured
+  const dedicatedRouterModel = env.PRO_ROUTER_MODEL?.trim();
+  if (
+    !dedicatedRouterModel ||
+    !env.PRO_LLM_BASE_URL?.trim() ||
+    !env.PRO_LLM_API_KEY?.trim() ||
+    req.confirmedIntentSpec ||
+    req.approvedOutline ||
+    req.clarificationAnswers ||
+    req.steer
+  ) {
+    return baseline;
+  }
+
+  try {
+    const baseUrl = env.PRO_LLM_BASE_URL.trim().replace(/\/+$/, "");
+    const apiKey = env.PRO_LLM_API_KEY.trim();
+    const routerDeadline = AbortSignal.any([signal, AbortSignal.timeout(4_500)]);
+
+    const systemPrompt = [
+      "You are Loomind's ultra-fast Intent Router. Classify the user's mind-map request into a compact JSON object.",
+      "Output ONLY valid JSON with keys: topic, goalSummary, goalArchetype, recommendedStructure, granularity, groundingPolicy, searchQuery (optional), ambiguityScore (0..1).",
+      "Allowed goalArchetype: decision_compare, execution_plan, root_cause, system_breakdown, knowledge_study, brainstorm_strategy, meeting_sop, org_hierarchy, source_synthesis.",
+      "Allowed recommendedStructure: mindmap, logic, org, brace, indented, timeline, fishbone, treeTable, matrix.",
+      "Allowed granularity: executive, standard, deep_actionable.",
+      "Allowed groundingPolicy: none (personal plan/brainstorm/framework), user_sources_only (pasted text/notes/docs), web_verify (latest facts/product docs/pricing/tech comparisons).",
+    ].join("\n");
+
+    const response = await fetch(`${baseUrl}/chat/completions`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify({
+        model: dedicatedRouterModel,
+        messages: [
+          { role: "system", content: systemPrompt },
+          {
+            role: "user",
+            content: JSON.stringify({
+              prompt: req.prompt.slice(0, 1200),
+              hasSourcePassages: Boolean(req.sourcePassages?.length),
+              hints: req.userIntentHints,
+              baseline: {
+                goalArchetype: baseline.spec.goalArchetype,
+                recommendedStructure: baseline.spec.recommendedStructure,
+                groundingPolicy: baseline.spec.groundingPolicy,
+              },
+            }),
+          },
+        ],
+        temperature: 0.1,
+        max_tokens: 320,
+      }),
+      signal: routerDeadline,
+    });
+
+    if (!response.ok) return baseline;
+    const jsonBody = (await response.json()) as { choices?: Array<{ message?: { content?: string } }> };
+    const rawContent = jsonBody?.choices?.[0]?.message?.content;
+    if (!rawContent) return baseline;
+
+    const match = rawContent.match(/\{[\s\S]*\}/);
+    if (!match) return baseline;
+    const rawObj = JSON.parse(match[0]) as Record<string, unknown>;
+
+    const merged = MindmapIntentSpecSchema.safeParse({
+      ...baseline.spec,
+      ...(typeof rawObj.topic === "string" && rawObj.topic.trim() ? { topic: rawObj.topic.trim().slice(0, 120) } : {}),
+      ...(typeof rawObj.goalSummary === "string" && rawObj.goalSummary.trim() ? { goalSummary: rawObj.goalSummary.trim().slice(0, 300) } : {}),
+      ...(typeof rawObj.goalArchetype === "string" ? { goalArchetype: rawObj.goalArchetype } : {}),
+      ...(typeof rawObj.recommendedStructure === "string" ? { recommendedStructure: rawObj.recommendedStructure } : {}),
+      ...(typeof rawObj.granularity === "string" ? { granularity: rawObj.granularity } : {}),
+      ...(typeof rawObj.groundingPolicy === "string" ? { groundingPolicy: rawObj.groundingPolicy } : {}),
+      ...(typeof rawObj.searchQuery === "string" && rawObj.searchQuery.trim() ? { searchQuery: rawObj.searchQuery.trim().slice(0, 256) } : {}),
+      ambiguity: {
+        ...baseline.spec.ambiguity,
+        ...(typeof rawObj.ambiguityScore === "number" && Number.isFinite(rawObj.ambiguityScore)
+          ? { score: Math.max(0, Math.min(1, rawObj.ambiguityScore)) }
+          : {}),
+      },
+    });
+
+    if (!merged.success) return baseline;
+    const spec = merged.data;
+    const locale = req.locale === "en" ? "en" : "zh";
+    const totalSourceChars = (req.sourcePassages ?? []).reduce((sum, p) => sum + p.quote.length, 0) + req.prompt.length;
+
+    if (!req.skipClarify && totalSourceChars > 1_500) {
+      spec.routeTier = "C";
+      return {
+        spec,
+        routeTier: "C",
+        outlineDraft: buildOutlineDraftFromSpec(spec, req, locale),
+        routerUsedModel: true,
+      };
+    }
+
+    if (!req.skipClarify && spec.ambiguity.score >= 0.7 && !req.userIntentHints?.goalArchetype) {
+      const quick = inferQuickIntentHints(req.prompt, { locale });
+      const questions = buildClarifyingQuestions(spec.topic, quick, locale);
+      spec.ambiguity.clarifyingQuestions = questions;
+      spec.routeTier = "B";
+      return {
+        spec,
+        routeTier: "B",
+        clarifyingQuestions: questions,
+        routerUsedModel: true,
+      };
+    }
+
+    spec.routeTier = "A";
+    return { spec, routeTier: "A", routerUsedModel: true };
+  } catch {
+    if (signal.aborted) throw signal.reason;
+    return baseline;
+  }
+}
+
+export {
+  buildPivotSuggestions,
+  evaluateAndRepairGeneratedMap,
+  extractSourcePassages,
+  type PivotSuggestion,
+};

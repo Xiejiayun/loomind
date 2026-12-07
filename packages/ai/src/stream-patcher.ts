@@ -1,14 +1,26 @@
 import {
   createRichText,
+  createTopic,
   findTopicLocation,
+  generateId,
   richTextToPlainText,
+  type MindmapTask,
   type SyncAdapter,
+  type TopicProvenance,
 } from "@loomind/core";
 import { AI_LIMITS } from "./protocol.js";
-import type { AiTopicNode, DeepPartial } from "./schema.js";
+import type {
+  AiStreamBoundary,
+  AiStreamRelationship,
+  AiStreamSummary,
+  AiTopicNode,
+  AiTopicTaskInput,
+  DeepPartial,
+} from "./schema.js";
 
 export interface ReconcileOptions {
   coalesceKey?: string;
+  coalesceWindowMs?: number | null;
   maxNodes?: number;
   maxDepth?: number;
   maxChildrenPerNode?: number;
@@ -24,12 +36,43 @@ export interface ReconcileResult {
   addedNodes: number;
   updatedNodes: number;
   branches: ReconcileBranchSummary[];
+  pathToTopicId: Map<string, string>;
+}
+
+function normalizeTaskInput(input: AiTopicTaskInput | DeepPartial<AiTopicTaskInput> | undefined): MindmapTask | null {
+  if (!input) return null;
+  if (typeof input === "string") {
+    if (input === "todo" || input === "in_progress" || input === "done" || input === "blocked") {
+      return { status: input };
+    }
+    return null;
+  }
+  if (typeof input === "object" && input.status) {
+    const status = input.status;
+    if (status !== "todo" && status !== "in_progress" && status !== "done" && status !== "blocked") {
+      return null;
+    }
+    return {
+      status,
+      ...(input.priority === 1 || input.priority === 2 || input.priority === 3 || input.priority === 4
+        ? { priority: input.priority }
+        : {}),
+      ...(typeof input.owner === "string" && input.owner.trim() ? { owner: input.owner.trim().slice(0, 80) } : {}),
+      ...(typeof input.startDate === "string" && input.startDate.trim() ? { startDate: input.startDate.trim().slice(0, 32) } : {}),
+      ...(typeof input.dueDate === "string" && input.dueDate.trim() ? { dueDate: input.dueDate.trim().slice(0, 32) } : {}),
+      ...(typeof input.progress === "number" && Number.isFinite(input.progress)
+        ? { progress: Math.max(0, Math.min(100, Math.round(input.progress))) }
+        : {}),
+    };
+  }
+  return null;
 }
 
 /**
  * Reconciles a streaming partial AI tree against the live document via
  * deterministic path IDs (e.g. `ai-0-1-2`), emitting only incremental
- * `topic/addChild` / `topic/setTitle` commands for live typewriter-like growth.
+ * commands for live typewriter-like growth while applying full rich semantics
+ * (markers, notes, callouts, properties, edgeLabels, tasks, provenance).
  */
 export function reconcileStreamingTree(
   adapter: SyncAdapter,
@@ -39,10 +82,15 @@ export function reconcileStreamingTree(
   idPrefix = "ai",
   options?: ReconcileOptions,
 ): ReconcileResult {
-  const empty: ReconcileResult = { addedNodes: 0, updatedNodes: 0, branches: [] };
+  const pathToTopicId = new Map<string, string>();
+  const empty: ReconcileResult = { addedNodes: 0, updatedNodes: 0, branches: [], pathToTopicId };
   if (!partialRoot) return empty;
 
   const coalesceKey = options?.coalesceKey ?? `ai-stream:${idPrefix}`;
+  const cmdOpts = {
+    coalesceKey,
+    ...(options?.coalesceWindowMs !== undefined ? { coalesceWindowMs: options.coalesceWindowMs } : {}),
+  };
   const maxNodes = options?.maxNodes ?? AI_LIMITS.MAX_NODES;
   const maxDepth = options?.maxDepth ?? AI_LIMITS.MAX_DEPTH;
   const maxChildren = options?.maxChildrenPerNode ?? AI_LIMITS.MAX_CHILDREN_PER_NODE;
@@ -88,7 +136,7 @@ export function reconcileStreamingTree(
           newId: nodeId,
           title: createRichText(titleStr),
         },
-        { coalesceKey },
+        cmdOpts,
       );
       addedNodes += 1;
     } else if (existing && titleStr && richTextToPlainText(existing.topic.title) !== titleStr) {
@@ -99,10 +147,12 @@ export function reconcileStreamingTree(
           topicId: nodeId,
           title: createRichText(titleStr),
         },
-        { coalesceKey },
+        cmdOpts,
       );
       updatedNodes += 1;
     }
+
+    pathToTopicId.set(path, nodeId);
 
     if (depth === 1 && titleStr) {
       branches.push({
@@ -116,33 +166,142 @@ export function reconcileStreamingTree(
     const updatedSheet = updatedDoc.sheets.find((s) => s.id === sheetId);
     const current = updatedSheet ? findTopicLocation(updatedSheet, nodeId) : null;
 
-    if (node.subtitle && current) {
-      const cleanSub = node.subtitle.trim().slice(0, AI_LIMITS.MAX_SUBTITLE_CHARS);
-      if (cleanSub && current.topic.subtitle !== cleanSub) {
-        adapter.applyCommand(
-          { type: "topic/setSubtitle", sheetId, topicId: nodeId, subtitle: cleanSub },
-          { coalesceKey },
-        );
+    if (current) {
+      const topic = current.topic;
+
+      if (node.subtitle) {
+        const cleanSub = node.subtitle.trim().slice(0, AI_LIMITS.MAX_SUBTITLE_CHARS);
+        if (cleanSub && topic.subtitle !== cleanSub) {
+          adapter.applyCommand(
+            { type: "topic/setSubtitle", sheetId, topicId: nodeId, subtitle: cleanSub },
+            cmdOpts,
+          );
+        }
       }
-    }
 
-    if ((node.task === "todo" || node.task === "done") && current && current.topic.task?.status !== node.task) {
-      adapter.applyCommand(
-        { type: "topic/toggleTask", sheetId, topicId: nodeId, status: node.task },
-        { coalesceKey },
-      );
-    }
+      const normalizedTask = normalizeTaskInput(node.task);
+      if (normalizedTask) {
+        const currentTaskJson = JSON.stringify(topic.task ?? null);
+        const nextTaskJson = JSON.stringify(normalizedTask);
+        if (currentTaskJson !== nextTaskJson) {
+          adapter.applyCommand(
+            { type: "topic/setTask", sheetId, topicId: nodeId, task: normalizedTask },
+            cmdOpts,
+          );
+        }
+      }
 
-    if (node.labels && node.labels.length > 0 && current) {
-      const clean = node.labels
-        .filter((l): l is string => typeof l === "string" && l.trim().length > 0)
-        .map((l) => l.trim().slice(0, AI_LIMITS.MAX_LABEL_CHARS))
-        .slice(0, AI_LIMITS.MAX_LABELS);
-      if (clean.length > 0 && JSON.stringify(current.topic.labels ?? []) !== JSON.stringify(clean)) {
-        adapter.applyCommand(
-          { type: "topic/setLabels", sheetId, topicId: nodeId, labels: clean },
-          { coalesceKey },
-        );
+      if (node.labels && node.labels.length > 0) {
+        const clean = node.labels
+          .filter((l): l is string => typeof l === "string" && l.trim().length > 0)
+          .map((l) => l.trim().slice(0, AI_LIMITS.MAX_LABEL_CHARS))
+          .slice(0, AI_LIMITS.MAX_LABELS);
+        if (clean.length > 0 && JSON.stringify(topic.labels ?? []) !== JSON.stringify(clean)) {
+          adapter.applyCommand(
+            { type: "topic/setLabels", sheetId, topicId: nodeId, labels: clean },
+            cmdOpts,
+          );
+        }
+      }
+
+      if (node.markers && node.markers.length > 0) {
+        const currentMarkers = new Set(topic.markers ?? []);
+        for (const marker of node.markers) {
+          if (typeof marker !== "string" || !marker.includes(":")) continue;
+          const cleanMarker = marker.trim();
+          if (!cleanMarker || currentMarkers.has(cleanMarker)) continue;
+          adapter.applyCommand(
+            { type: "topic/toggleMarker", sheetId, topicId: nodeId, marker: cleanMarker },
+            cmdOpts,
+          );
+          currentMarkers.add(cleanMarker);
+        }
+      }
+
+      if (typeof node.note === "string" && node.note.trim()) {
+        const cleanNote = node.note.trim().slice(0, AI_LIMITS.MAX_NOTE_CHARS);
+        if (topic.note?.text !== cleanNote) {
+          adapter.applyCommand(
+            { type: "topic/setNote", sheetId, topicId: nodeId, text: cleanNote },
+            cmdOpts,
+          );
+        }
+      }
+
+      if (typeof node.callout === "string" && node.callout.trim()) {
+        const cleanCallout = node.callout.trim().slice(0, AI_LIMITS.MAX_CALLOUT_CHARS);
+        const existingCallout = topic.callout ? richTextToPlainText(topic.callout.title) : "";
+        if (existingCallout !== cleanCallout) {
+          adapter.applyCommand(
+            {
+              type: "topic/setCallout",
+              sheetId,
+              topicId: nodeId,
+              callout: {
+                id: topic.callout?.id ?? `${nodeId}-callout`,
+                title: createRichText(cleanCallout),
+              },
+            },
+            cmdOpts,
+          );
+        }
+      }
+
+      if (typeof node.edgeLabel === "string" && node.edgeLabel.trim()) {
+        const cleanEdge = node.edgeLabel.trim().slice(0, AI_LIMITS.MAX_EDGE_LABEL_CHARS);
+        if (topic.edgeLabel !== cleanEdge) {
+          adapter.applyCommand(
+            { type: "topic/setEdgeLabel", sheetId, topicId: nodeId, edgeLabel: cleanEdge },
+            cmdOpts,
+          );
+        }
+      }
+
+      if (Array.isArray(node.properties) && node.properties.length > 0) {
+        const cleanProps = node.properties
+          .filter((p): p is NonNullable<typeof p> & { key: string; value: string } =>
+            Boolean(p && typeof p.key === "string" && p.key.trim().length > 0 && typeof p.value === "string"),
+          )
+          .slice(0, AI_LIMITS.MAX_PROPERTIES)
+          .map((p) => ({
+            key: p.key.trim().slice(0, 40),
+            value: p.value.trim().slice(0, 120),
+            ...(p.kind ? { kind: p.kind } : {}),
+          }));
+        if (cleanProps.length > 0 && JSON.stringify(topic.properties ?? []) !== JSON.stringify(cleanProps)) {
+          adapter.applyCommand(
+            { type: "topic/setProperties", sheetId, topicId: nodeId, properties: cleanProps },
+            cmdOpts,
+          );
+        }
+      }
+
+      if (node.origin || (Array.isArray(node.citations) && node.citations.length > 0)) {
+        const validCitations = Array.isArray(node.citations)
+          ? node.citations
+              .filter((c): c is NonNullable<typeof c> & { id: string; sourceName: string; sourceKind: "pdf" | "web" | "text" | "search" } =>
+                Boolean(c && typeof c.id === "string" && typeof c.sourceName === "string" && c.sourceName.trim().length > 0),
+              )
+              .slice(0, 12)
+              .map((c) => ({
+                id: c.id,
+                sourceName: c.sourceName,
+                sourceKind: c.sourceKind ?? "text",
+                ...(c.locator ? { locator: c.locator } : {}),
+                ...(c.quote ? { quote: c.quote } : {}),
+                ...(c.url ? { url: c.url } : {}),
+              }))
+          : undefined;
+        const provenance: TopicProvenance = {
+          origin: node.origin === "source" || node.origin === "human" ? node.origin : validCitations?.length ? "source" : "ai",
+          ...(validCitations && validCitations.length > 0 ? { citations: validCitations } : {}),
+        };
+        if (JSON.stringify(topic.provenance ?? null) !== JSON.stringify(provenance)) {
+          adapter.applyCommand(
+            { type: "topic/setProvenance", sheetId, topicId: nodeId, provenance },
+            cmdOpts,
+          );
+        }
       }
     }
 
@@ -158,5 +317,134 @@ export function reconcileStreamingTree(
   };
 
   walk(partialRoot, targetRootId, null, "0", 0);
-  return { addedNodes, updatedNodes, branches };
+  return { addedNodes, updatedNodes, branches, pathToTopicId };
+}
+
+/**
+ * Resolves deterministic path references (`"0-1"`, `"0-2-0"`) into live topic IDs
+ * and applies top-level summaries, boundaries, and relationships at the end of a
+ * `generate_map` stream.
+ */
+export function applyStreamingDecorations(
+  adapter: SyncAdapter,
+  sheetId: string,
+  pathToTopicId: ReadonlyMap<string, string>,
+  decorations: {
+    summaries?: ReadonlyArray<DeepPartial<AiStreamSummary> | undefined>;
+    boundaries?: ReadonlyArray<DeepPartial<AiStreamBoundary> | undefined>;
+    relationships?: ReadonlyArray<DeepPartial<AiStreamRelationship> | undefined>;
+  },
+  options?: { coalesceKey?: string; coalesceWindowMs?: number | null },
+): number {
+  let applied = 0;
+  const cmdOpts = {
+    ...(options?.coalesceKey ? { coalesceKey: options.coalesceKey } : {}),
+    ...(options?.coalesceWindowMs !== undefined ? { coalesceWindowMs: options.coalesceWindowMs } : {}),
+  };
+
+  const doc = adapter.getDocument();
+  const sheet = doc.sheets.find((s) => s.id === sheetId);
+  if (!sheet) return 0;
+  const deletedSet = new Set(doc.deletedIds);
+
+  if (Array.isArray(decorations.summaries)) {
+    for (const raw of decorations.summaries.slice(0, 12)) {
+      if (!raw?.parentPath || !raw.title?.trim()) continue;
+      const parentId = pathToTopicId.get(raw.parentPath.trim());
+      if (!parentId) continue;
+      const currentSheet = adapter.getDocument().sheets.find((s) => s.id === sheetId);
+      const loc = currentSheet ? findTopicLocation(currentSheet, parentId) : null;
+      if (!loc || loc.topic.children.length === 0) continue;
+      const maxIdx = loc.topic.children.length - 1;
+      const startIndex = Math.max(0, Math.min(maxIdx, raw.startIndex ?? 0));
+      const endIndex = Math.max(startIndex, Math.min(maxIdx, raw.endIndex ?? maxIdx));
+      const sumId = generateId("sum", deletedSet);
+      deletedSet.add(sumId);
+      const sumTopicId = generateId("sumt", deletedSet);
+      deletedSet.add(sumTopicId);
+      adapter.applyCommand(
+        {
+          type: "summary/upsert",
+          sheetId,
+          summary: {
+            id: sumId,
+            parentId,
+            startIndex,
+            endIndex,
+            brace: raw.brace ?? "curly",
+            topic: createTopic(sumTopicId, raw.title.trim().slice(0, AI_LIMITS.MAX_TITLE_CHARS), {
+              ...(raw.note?.trim()
+                ? { note: { format: "markdown", text: raw.note.trim().slice(0, 2000) } }
+                : {}),
+            }),
+          },
+        },
+        cmdOpts,
+      );
+      applied += 1;
+    }
+  }
+
+  if (Array.isArray(decorations.boundaries)) {
+    for (const raw of decorations.boundaries.slice(0, 12)) {
+      if (!raw?.targetPath) continue;
+      const targetId = pathToTopicId.get(raw.targetPath.trim());
+      if (!targetId) continue;
+      const currentSheet = adapter.getDocument().sheets.find((s) => s.id === sheetId);
+      if (!currentSheet || !findTopicLocation(currentSheet, targetId)) continue;
+      const bndId = generateId("bnd", deletedSet);
+      deletedSet.add(bndId);
+      adapter.applyCommand(
+        {
+          type: "boundary/upsert",
+          sheetId,
+          boundary: {
+            id: bndId,
+            target: { kind: "subtree", topicId: targetId },
+            shape: raw.shape ?? "rounded",
+            ...(raw.title?.trim() ? { title: raw.title.trim().slice(0, 60) } : {}),
+          },
+        },
+        cmdOpts,
+      );
+      applied += 1;
+    }
+  }
+
+  if (Array.isArray(decorations.relationships)) {
+    const seenPairs = new Set<string>();
+    for (const raw of decorations.relationships.slice(0, 20)) {
+      if (!raw?.fromPath || !raw.toPath) continue;
+      const fromId = pathToTopicId.get(raw.fromPath.trim());
+      const toId = pathToTopicId.get(raw.toPath.trim());
+      if (!fromId || !toId || fromId === toId) continue;
+      const pairKey = `${fromId}->${toId}`;
+      if (seenPairs.has(pairKey)) continue;
+      seenPairs.add(pairKey);
+      const currentSheet = adapter.getDocument().sheets.find((s) => s.id === sheetId);
+      if (!currentSheet || !findTopicLocation(currentSheet, fromId) || !findTopicLocation(currentSheet, toId)) {
+        continue;
+      }
+      const relId = generateId("rel", deletedSet);
+      deletedSet.add(relId);
+      adapter.applyCommand(
+        {
+          type: "relationship/upsert",
+          sheetId,
+          relationship: {
+            id: relId,
+            fromId,
+            toId,
+            ...(raw.title?.trim() ? { title: raw.title.trim().slice(0, 80) } : {}),
+            ...(raw.semanticKind ? { semanticKind: raw.semanticKind } : {}),
+            ...(raw.arrow ? { arrow: raw.arrow } : {}),
+          },
+        },
+        cmdOpts,
+      );
+      applied += 1;
+    }
+  }
+
+  return applied;
 }

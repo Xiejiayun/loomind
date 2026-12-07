@@ -4,6 +4,7 @@ import {
   richTextToPlainText,
   type Locale,
   type MindmapDocument,
+  type MindmapTaskStatus,
   type SyncAdapter,
   type TopicCitation,
   type TopicOrigin,
@@ -17,7 +18,7 @@ export interface AiProposalPreviewChild {
   title: string;
   subtitle?: string;
   labels?: string[];
-  task?: "todo" | "done";
+  task?: MindmapTaskStatus;
   origin?: TopicOrigin;
   citations?: TopicCitation[];
 }

@@ -25,23 +25,34 @@ import {
   sanitizeAiPlan,
   serializeAiContext,
   type AiChatHistoryTurn,
+  type AiClarifyEventData,
   type AiExecutionHighlight,
   type AiExecutionOutcome,
   type AiExecutionPlan,
   type AiExecutionStats,
   type AiExecutionStep,
   type AiIntent,
+  type AiOutlineDraftEventData,
   type AiSafeCommand,
   type AiSourcePassageInput,
+  type AiSteerInput,
   type AiStreamEvent,
   type AiStreamMeta,
   type AiTier,
   type AiTransport,
 } from "./protocol.js";
+import {
+  intentSpecToSheetProfile,
+  type MindmapIntentSpec,
+  type OutlineDraft,
+  type PivotSuggestion,
+  type UserIntentHints,
+} from "./intent.js";
 import { buildAiProposals, type AiProposalItem } from "./proposals.js";
+import { evaluateAndRepairGeneratedMap, type AiQualityReport } from "./quality.js";
 import { AI_CONTENT_POLICY, summarizePromptTopic } from "@loomind/core/ai-content-policy";
 import { AiMindmapStreamSchema, type AiMindmapStream, type AiTopicNode, type DeepPartial } from "./schema.js";
-import { reconcileStreamingTree } from "./stream-patcher.js";
+import { applyStreamingDecorations, reconcileStreamingTree } from "./stream-patcher.js";
 
 export type NodeAiActionKind =
   | "expand"
@@ -52,7 +63,16 @@ export type NodeAiActionKind =
   | "restyle"
   | "critique";
 
-export interface StreamGenerateOptions {
+export interface AiStreamCallbacks {
+  onStep?: (partial: DeepPartial<AiMindmapStream>) => void;
+  onEvent?: (event: AiStreamEvent) => void;
+  onIntentSpec?: (spec: MindmapIntentSpec) => void;
+  onClarify?: (data: AiClarifyEventData) => void;
+  onOutlineDraft?: (data: AiOutlineDraftEventData) => void;
+  onPivotSuggestions?: (suggestions: PivotSuggestion[]) => void;
+}
+
+export interface StreamGenerateOptions extends AiStreamCallbacks {
   adapter: SyncAdapter;
   sheetId: string;
   prompt: string;
@@ -63,11 +83,16 @@ export interface StreamGenerateOptions {
   signal?: AbortSignal;
   locale?: Locale;
   history?: AiChatHistoryTurn[];
-  onStep?: (partial: DeepPartial<AiMindmapStream>) => void;
-  onEvent?: (event: AiStreamEvent) => void;
+  sourcePassages?: AiSourcePassageInput[];
+  userIntentHints?: UserIntentHints;
+  confirmedIntentSpec?: MindmapIntentSpec;
+  clarificationAnswers?: Record<string, string>;
+  approvedOutline?: OutlineDraft;
+  steer?: AiSteerInput;
+  skipClarify?: boolean;
 }
 
-export interface NodeAiActionOptions {
+export interface NodeAiActionOptions extends AiStreamCallbacks {
   demo?: boolean;
   transport?: AiTransport;
   tier?: AiTier;
@@ -75,7 +100,7 @@ export interface NodeAiActionOptions {
   signal?: AbortSignal;
   selectedTopicIds?: string[];
   history?: AiChatHistoryTurn[];
-  onEvent?: (event: AiStreamEvent) => void;
+  sourcePassages?: AiSourcePassageInput[];
 }
 
 export interface AiExecutionResult {
@@ -87,6 +112,11 @@ export interface AiExecutionResult {
   steps?: AiExecutionStep[];
   outcome?: AiExecutionOutcome;
   proposals?: AiProposalItem[];
+  intentSpec?: MindmapIntentSpec;
+  clarification?: AiClarifyEventData;
+  outlineDraft?: AiOutlineDraftEventData;
+  pivotSuggestions?: PivotSuggestion[];
+  qualityReport?: AiQualityReport;
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -320,6 +350,45 @@ export function applyAiCommandsDetailed(
                 topicId: newId,
                 labels: item.labels.slice(0, AI_LIMITS.MAX_LABELS),
               },
+              { coalesceKey },
+            );
+          }
+          if (item.markers?.length) {
+            for (const marker of item.markers.slice(0, AI_LIMITS.MAX_MARKERS)) {
+              if (marker.includes(":")) {
+                adapter.applyCommand(
+                  { type: "topic/toggleMarker", sheetId, topicId: newId, marker },
+                  { coalesceKey },
+                );
+              }
+            }
+          }
+          if (item.note?.trim()) {
+            adapter.applyCommand(
+              { type: "topic/setNote", sheetId, topicId: newId, text: item.note.trim().slice(0, AI_LIMITS.MAX_NOTE_CHARS) },
+              { coalesceKey },
+            );
+          }
+          if (item.callout?.trim()) {
+            adapter.applyCommand(
+              {
+                type: "topic/setCallout",
+                sheetId,
+                topicId: newId,
+                callout: { id: `${newId}-callout`, title: createRichText(item.callout.trim().slice(0, AI_LIMITS.MAX_CALLOUT_CHARS)) },
+              },
+              { coalesceKey },
+            );
+          }
+          if (item.edgeLabel?.trim()) {
+            adapter.applyCommand(
+              { type: "topic/setEdgeLabel", sheetId, topicId: newId, edgeLabel: item.edgeLabel.trim().slice(0, AI_LIMITS.MAX_EDGE_LABEL_CHARS) },
+              { coalesceKey },
+            );
+          }
+          if (item.properties?.length) {
+            adapter.applyCommand(
+              { type: "topic/setProperties", sheetId, topicId: newId, properties: item.properties.slice(0, AI_LIMITS.MAX_PROPERTIES) },
               { coalesceKey },
             );
           }
@@ -571,11 +640,15 @@ export async function executeRemoteAiStream(opts: {
   selectedTopicIds?: string[];
   history?: AiChatHistoryTurn[];
   sourcePassages?: AiSourcePassageInput[];
+  userIntentHints?: UserIntentHints;
+  confirmedIntentSpec?: MindmapIntentSpec;
+  clarificationAnswers?: Record<string, string>;
+  approvedOutline?: OutlineDraft;
+  steer?: AiSteerInput;
+  skipClarify?: boolean;
   reviewMode?: boolean;
   signal?: AbortSignal;
-  onStep?: (partial: DeepPartial<AiMindmapStream>) => void;
-  onEvent?: (event: AiStreamEvent) => void;
-}): Promise<AiExecutionResult> {
+} & AiStreamCallbacks): Promise<AiExecutionResult> {
   const {
     adapter,
     sheetId,
@@ -587,10 +660,20 @@ export async function executeRemoteAiStream(opts: {
     selectedTopicIds,
     history,
     sourcePassages,
+    userIntentHints,
+    confirmedIntentSpec,
+    clarificationAnswers,
+    approvedOutline,
+    steer,
+    skipClarify,
     reviewMode = false,
     signal,
     onStep,
     onEvent,
+    onIntentSpec,
+    onClarify,
+    onOutlineDraft,
+    onPivotSuggestions,
   } = opts;
   const locale = opts.locale ?? getLocale();
   if (!transport) throw missingProvider(tier, locale);
@@ -609,6 +692,7 @@ export async function executeRemoteAiStream(opts: {
   const rootId = sheet.rootTopic.id;
   const prefix = `ai-${crypto.randomUUID()}`;
   const coalesceKey = `copilot:${prefix}`;
+  const txCmdOpts = { coalesceKey, coalesceWindowMs: null as null };
   const context = serializeAiContext(doc, sheetId, targetTopicId ?? null, selectedTopicIds ?? [], AI_LIMITS.MAX_CONTEXT_CHARS, opts.layout);
   const targetLoc = targetTopicId ? findTopicLocation(sheet, targetTopicId) : null;
   const targetLabel = targetLoc ? richTextToPlainText(targetLoc.topic.title) : richTextToPlainText(sheet.rootTopic.title);
@@ -639,6 +723,13 @@ export async function executeRemoteAiStream(opts: {
   let rootReset = false;
   let meta: AiStreamMeta | undefined;
   let plan: AiExecutionPlan | undefined;
+  let intentSpec: MindmapIntentSpec | undefined = confirmedIntentSpec;
+  let clarification: AiClarifyEventData | undefined;
+  let outlineDraft: AiOutlineDraftEventData | undefined;
+  let pivotSuggestions: PivotSuggestion[] | undefined;
+  let qualityReport: AiQualityReport | undefined;
+  let lastSanitizedMap: DeepPartial<AiMindmapStream> | undefined;
+  let lastPathToTopicId = new Map<string, string>();
   let messageText = "";
   let doneSummary = "";
   let proposedEdits = false;
@@ -648,170 +739,313 @@ export async function executeRemoteAiStream(opts: {
   let updatedNodes = 0;
   let layoutChanged: string | undefined;
   let paletteChanged: string | undefined;
+  let skeletonChanged: string | undefined;
+  const groundingUrls = new Set<string>();
+  for (const p of sourcePassages ?? []) {
+    if (p.url) groundingUrls.add(p.url);
+  }
+  const sourcePassageIds = (sourcePassages ?? []).map((p) => p.id);
   const pendingProposals: AiProposalItem[] = [];
   const highlightsMap = new Map<string, AiExecutionHighlight>();
 
-  for await (const ev of transport.stream(
-    {
-      tier,
-      intent,
-      prompt: prompt.trim().slice(0, AI_LIMITS.MAX_PROMPT_CHARS),
-      locale,
-      targetTopicId: targetTopicId ?? rootId,
-      context,
-      ...(history && history.length > 0 ? { history: history.slice(-6) } : {}),
-      ...(sourcePassages && sourcePassages.length > 0 ? { sourcePassages: sourcePassages.slice(0, 24) } : {}),
-    },
-    signal,
-  )) {
-    onEvent?.(ev);
-    if (!stepsMap.has("plan") && ev.event !== "meta" && ev.event !== "step" && ev.event !== "error" &&
-        !(ev.event === "status" && ev.data.stage === "connecting")) {
-      upsertStep({ id: "plan", phase: "plan", status: "running", title: isEn ? "Formulating execution plan" : "正在规划结构与执行方案" });
+  // Deterministic single-step Undo across the entire stream (even when >600ms)
+  let txOpen = false;
+  const ensureTransaction = () => {
+    if (!txOpen && typeof adapter.beginTransaction === "function") {
+      adapter.beginTransaction(`ai:${intent}:${prefix}`);
+      txOpen = true;
     }
-    if (ev.event === "meta") {
-      meta = ev.data;
-    } else if (ev.event === "plan") {
-      const cleanPlan = sanitizeAiPlan(ev.data);
-      if (cleanPlan) {
-        plan = cleanPlan;
+  };
+
+  try {
+    for await (const ev of transport.stream(
+      {
+        tier,
+        intent,
+        prompt: prompt.trim().slice(0, AI_LIMITS.MAX_PROMPT_CHARS),
+        locale,
+        targetTopicId: targetTopicId ?? rootId,
+        context,
+        ...(history && history.length > 0 ? { history: history.slice(-6) } : {}),
+        ...(sourcePassages && sourcePassages.length > 0 ? { sourcePassages: sourcePassages.slice(0, 24) } : {}),
+        ...(userIntentHints ? { userIntentHints } : {}),
+        ...(confirmedIntentSpec ? { confirmedIntentSpec } : {}),
+        ...(clarificationAnswers ? { clarificationAnswers } : {}),
+        ...(approvedOutline ? { approvedOutline } : {}),
+        ...(steer ? { steer } : {}),
+        ...(skipClarify ? { skipClarify } : {}),
+      },
+      signal,
+    )) {
+      onEvent?.(ev);
+      if (
+        !stepsMap.has("plan") &&
+        ev.event !== "meta" &&
+        ev.event !== "step" &&
+        ev.event !== "error" &&
+        ev.event !== "intent_spec" &&
+        ev.event !== "clarify" &&
+        ev.event !== "outline_draft" &&
+        !(ev.event === "status" && ev.data.stage === "connecting")
+      ) {
+        upsertStep({ id: "plan", phase: "plan", status: "running", title: isEn ? "Formulating execution plan" : "正在规划结构与执行方案" });
+      }
+      if (ev.event === "meta") {
+        meta = ev.data;
+      } else if (ev.event === "intent_spec") {
+        intentSpec = ev.data.spec;
+        onIntentSpec?.(ev.data.spec);
+        upsertStep({
+          id: "analyze",
+          phase: "analyze",
+          title: isEn ? "Recognized user intent" : "已识别建图意图",
+          detail: `${ev.data.spec.goalArchetype} · ${ev.data.spec.recommendedStructure} · ${ev.data.spec.granularity}`,
+          status: "done",
+          topicId: targetTopicId ?? rootId,
+        });
+      } else if (ev.event === "clarify") {
+        intentSpec = ev.data.spec;
+        clarification = ev.data;
+        onIntentSpec?.(ev.data.spec);
+        onClarify?.(ev.data);
+        upsertStep({
+          id: "analyze",
+          phase: "analyze",
+          title: isEn ? "Awaiting quick clarification" : "等待 1–2 步快速澄清",
+          detail: ev.data.questions.map((q) => q.question).join(" / ").slice(0, 160),
+          status: "done",
+          topicId: targetTopicId ?? rootId,
+        });
+      } else if (ev.event === "outline_draft") {
+        intentSpec = ev.data.spec;
+        outlineDraft = ev.data;
+        onIntentSpec?.(ev.data.spec);
+        onOutlineDraft?.(ev.data);
         upsertStep({
           id: "plan",
           phase: "plan",
-          title: isEn ? "Execution plan ready" : "已完成方案规划",
-          detail: cleanPlan.goal,
+          title: isEn ? "Outline draft ready for confirmation" : "骨架草案已就绪，待确认",
+          detail: ev.data.outline.branches.map((b) => b.title).join(" · ").slice(0, 160),
           status: "done",
-          count: cleanPlan.steps.length || undefined,
+          count: ev.data.outline.branches.length,
         });
-      }
-    } else if (ev.event === "step") {
-      stepsMap.set(ev.data.id, ev.data);
-    } else if (ev.event === "map_patch") {
-      if (intent !== "generate_map") {
-        throw new AiClientError("INVALID_OUTPUT", isEn ? "An edit cannot replace the entire map." : "编辑请求不能替换整张导图。");
-      }
-      if (stepsMap.get("plan")?.status === "running") {
-        upsertStep({
-          id: "plan",
-          phase: "plan",
-          title: isEn ? "Execution plan ready" : "已完成方案规划",
-          detail: plan?.goal || prompt.trim().slice(0, 80),
-          status: "done",
-        });
-      }
-      const sanitized = sanitizeAiMindmapPartial(ev.data.partial);
-      if (!rootReset) {
-        if (!sanitized.root?.title) continue;
-        rootReset = true;
-        adapter.applyCommand(
-          {
-            type: "doc/replaceSheetRoot",
-            sheetId,
-            rootTopic: createTopic(rootId, sanitized.root.title),
-          },
-          { coalesceKey },
-        );
-        updatedNodes += 1;
-      }
-      const nextSheetTitle = sanitized.title || sanitized.root?.title;
-      if (nextSheetTitle) {
-        const currentSheet = adapter.getDocument().sheets.find((s) => s.id === sheetId);
-        if (currentSheet && currentSheet.title !== nextSheetTitle) {
-          adapter.applyCommand(
-            { type: "sheet/rename", sheetId, title: nextSheetTitle },
-            { coalesceKey },
-          );
-        }
-      }
-      if (sanitized.recommendedStructure && sanitized.recommendedStructure !== layoutChanged) {
-        adapter.applyCommand(
-          { type: "sheet/setLayout", sheetId, structure: sanitized.recommendedStructure },
-          { coalesceKey },
-        );
-        layoutChanged = sanitized.recommendedStructure;
-        upsertStep({
-          id: "layout",
-          phase: "execute",
-          title: isEn ? `Selected layout: ${layoutChanged}` : `选定导图结构：${layoutChanged}`,
-          status: "done",
-        });
-      }
-      if (sanitized.recommendedPalette && sanitized.recommendedPalette !== paletteChanged) {
-        adapter.applyCommand(
-          { type: "theme/set", patch: { paletteId: sanitized.recommendedPalette } },
-          { coalesceKey },
-        );
-        paletteChanged = sanitized.recommendedPalette;
-      }
-      if (sanitized.root) {
-        const rec = reconcileStreamingTree(adapter, sheetId, rootId, sanitized.root, prefix, { coalesceKey });
-        addedNodes += rec.addedNodes;
-        updatedNodes += rec.updatedNodes;
-        appliedCount += 1;
-        for (const br of rec.branches) {
-          highlightsMap.set(br.topicId, { topicId: br.topicId, title: br.title });
+      } else if (ev.event === "pivot_suggestions") {
+        pivotSuggestions = ev.data.suggestions;
+        onPivotSuggestions?.(ev.data.suggestions);
+      } else if (ev.event === "plan") {
+        const cleanPlan = sanitizeAiPlan(ev.data);
+        if (cleanPlan) {
+          plan = cleanPlan;
           upsertStep({
-            id: `branch-${br.topicId}`,
-            phase: "execute",
-            title: isEn ? `Built branch "${br.title}"` : `写入分支「${br.title}」`,
-            detail: br.childCount > 0
-              ? isEn
-                ? `${br.childCount} child ${br.childCount === 1 ? "node" : "nodes"}`
-                : `含 ${br.childCount} 个子节点`
-              : undefined,
+            id: "plan",
+            phase: "plan",
+            title: isEn ? "Execution plan ready" : "已完成方案规划",
+            detail: cleanPlan.goal,
             status: "done",
-            topicId: br.topicId,
-            count: br.childCount + 1,
+            count: cleanPlan.steps.length || undefined,
           });
         }
-      }
-      onStep?.(sanitized);
-    } else if (ev.event === "commands") {
-      if (intent !== "chat" && ev.data.ops.some(op => op?.kind === "arrangeRootBranches")) {
-        throw new AiClientError("INVALID_OUTPUT", isEn ? "This action cannot rearrange the map's main branches." : "此操作不能调整整张导图的一级分支。");
-      }
-      if (stepsMap.get("plan")?.status === "running") {
-        upsertStep({
-          id: "plan",
-          phase: "plan",
-          title: isEn ? "Execution plan ready" : "已完成方案规划",
-          detail: plan?.goal || prompt.trim().slice(0, 80),
-          status: "done",
-        });
-      }
-      if (reviewMode && intent !== "generate_map") {
-        const items = buildAiProposals(adapter.getDocument(), sheetId, ev.data.ops, locale, prefix);
-        if (items.length > 0) {
-          proposedEdits = true;
-          pendingProposals.push(...items);
-          for (const item of items) {
-            upsertStep({
-              id: `proposal-${item.id}`,
-              phase: "execute",
-              title: isEn ? `Proposed: ${item.title}` : `待审阅提案：${item.title}`,
-              detail: item.detail ?? item.afterText,
-              status: "done",
-              topicId: item.targetTopicId,
-            });
-            highlightsMap.set(item.targetTopicId, { topicId: item.targetTopicId, title: item.targetTitle });
+      } else if (ev.event === "step") {
+        stepsMap.set(ev.data.id, ev.data);
+        if (ev.data.phase === "search" && Array.isArray(ev.data.sources)) {
+          for (const src of ev.data.sources) {
+            if (src.url) groundingUrls.add(src.url);
           }
         }
-      } else {
-        const report = applyAiCommandsDetailed(adapter, sheetId, ev.data.ops, coalesceKey, locale);
-        if (ev.data.ops.length > 0) proposedEdits = true;
-        if (report.editNotice) editNotice = report.editNotice;
-        appliedCount += report.appliedCount;
-        addedNodes += report.addedNodes;
-        updatedNodes += report.updatedNodes;
-        if (report.layoutChanged) layoutChanged = report.layoutChanged;
-        if (report.paletteChanged) paletteChanged = report.paletteChanged;
-        for (const s of report.steps) upsertStep(s);
-        for (const h of report.highlights) highlightsMap.set(h.topicId, h);
+      } else if (ev.event === "map_patch") {
+        if (intent !== "generate_map") {
+          throw new AiClientError("INVALID_OUTPUT", isEn ? "An edit cannot replace the entire map." : "编辑请求不能替换整张导图。");
+        }
+        if (stepsMap.get("plan")?.status === "running") {
+          upsertStep({
+            id: "plan",
+            phase: "plan",
+            title: isEn ? "Execution plan ready" : "已完成方案规划",
+            detail: plan?.goal || prompt.trim().slice(0, 80),
+            status: "done",
+          });
+        }
+        const sanitized = sanitizeAiMindmapPartial(ev.data.partial);
+        lastSanitizedMap = sanitized;
+        if (!rootReset) {
+          if (!sanitized.root?.title) continue;
+          ensureTransaction();
+          rootReset = true;
+          adapter.applyCommand(
+            {
+              type: "doc/replaceSheetRoot",
+              sheetId,
+              rootTopic: createTopic(rootId, sanitized.root.title),
+            },
+            txCmdOpts,
+          );
+          updatedNodes += 1;
+        }
+        const nextSheetTitle = sanitized.title || sanitized.root?.title;
+        if (nextSheetTitle) {
+          const currentSheet = adapter.getDocument().sheets.find((s) => s.id === sheetId);
+          if (currentSheet && currentSheet.title !== nextSheetTitle) {
+            adapter.applyCommand(
+              { type: "sheet/rename", sheetId, title: nextSheetTitle },
+              txCmdOpts,
+            );
+          }
+        }
+        if (sanitized.recommendedStructure && sanitized.recommendedStructure !== layoutChanged) {
+          adapter.applyCommand(
+            { type: "sheet/setLayout", sheetId, structure: sanitized.recommendedStructure },
+            txCmdOpts,
+          );
+          layoutChanged = sanitized.recommendedStructure;
+          upsertStep({
+            id: "layout",
+            phase: "execute",
+            title: isEn ? `Selected layout: ${layoutChanged}` : `选定导图结构：${layoutChanged}`,
+            status: "done",
+          });
+        }
+        if (
+          (sanitized.recommendedPalette && sanitized.recommendedPalette !== paletteChanged) ||
+          (sanitized.recommendedSkeleton && sanitized.recommendedSkeleton !== skeletonChanged)
+        ) {
+          const patch: { paletteId?: PaletteId; skeletonId?: SkeletonId } = {};
+          if (sanitized.recommendedPalette && sanitized.recommendedPalette !== paletteChanged) {
+            patch.paletteId = sanitized.recommendedPalette;
+            paletteChanged = sanitized.recommendedPalette;
+          }
+          if (sanitized.recommendedSkeleton && sanitized.recommendedSkeleton !== skeletonChanged) {
+            patch.skeletonId = sanitized.recommendedSkeleton;
+            skeletonChanged = sanitized.recommendedSkeleton;
+          }
+          if (patch.paletteId || patch.skeletonId) {
+            adapter.applyCommand({ type: "theme/set", patch }, txCmdOpts);
+          }
+        }
+        if (sanitized.root) {
+          const rec = reconcileStreamingTree(adapter, sheetId, rootId, sanitized.root, prefix, txCmdOpts);
+          lastPathToTopicId = rec.pathToTopicId;
+          addedNodes += rec.addedNodes;
+          updatedNodes += rec.updatedNodes;
+          appliedCount += 1;
+          for (const br of rec.branches) {
+            highlightsMap.set(br.topicId, { topicId: br.topicId, title: br.title });
+            upsertStep({
+              id: `branch-${br.topicId}`,
+              phase: "execute",
+              title: isEn ? `Built branch "${br.title}"` : `写入分支「${br.title}」`,
+              detail: br.childCount > 0
+                ? isEn
+                  ? `${br.childCount} child ${br.childCount === 1 ? "node" : "nodes"}`
+                  : `含 ${br.childCount} 个子节点`
+                : undefined,
+              status: "done",
+              topicId: br.topicId,
+              count: br.childCount + 1,
+            });
+          }
+        }
+        onStep?.(sanitized);
+      } else if (ev.event === "commands") {
+        if (intent !== "chat" && ev.data.ops.some(op => op?.kind === "arrangeRootBranches")) {
+          throw new AiClientError("INVALID_OUTPUT", isEn ? "This action cannot rearrange the map's main branches." : "此操作不能调整整张导图的一级分支。");
+        }
+        if (stepsMap.get("plan")?.status === "running") {
+          upsertStep({
+            id: "plan",
+            phase: "plan",
+            title: isEn ? "Execution plan ready" : "已完成方案规划",
+            detail: plan?.goal || prompt.trim().slice(0, 80),
+            status: "done",
+          });
+        }
+        if (reviewMode && intent !== "generate_map") {
+          const items = buildAiProposals(adapter.getDocument(), sheetId, ev.data.ops, locale, prefix);
+          if (items.length > 0) {
+            proposedEdits = true;
+            pendingProposals.push(...items);
+            for (const item of items) {
+              upsertStep({
+                id: `proposal-${item.id}`,
+                phase: "execute",
+                title: isEn ? `Proposed: ${item.title}` : `待审阅提案：${item.title}`,
+                detail: item.detail ?? item.afterText,
+                status: "done",
+                topicId: item.targetTopicId,
+              });
+              highlightsMap.set(item.targetTopicId, { topicId: item.targetTopicId, title: item.targetTitle });
+            }
+          }
+        } else {
+          if (ev.data.ops.length > 0) ensureTransaction();
+          const report = applyAiCommandsDetailed(adapter, sheetId, ev.data.ops, coalesceKey, locale);
+          if (ev.data.ops.length > 0) proposedEdits = true;
+          if (report.editNotice) editNotice = report.editNotice;
+          appliedCount += report.appliedCount;
+          addedNodes += report.addedNodes;
+          updatedNodes += report.updatedNodes;
+          if (report.layoutChanged) layoutChanged = report.layoutChanged;
+          if (report.paletteChanged) paletteChanged = report.paletteChanged;
+          for (const s of report.steps) upsertStep(s);
+          for (const h of report.highlights) highlightsMap.set(h.topicId, h);
+        }
+      } else if (ev.event === "message_delta") {
+        messageText += ev.data.delta;
+      } else if (ev.event === "done") {
+        doneSummary = ev.data.summary;
       }
-    } else if (ev.event === "message_delta") {
-      messageText += ev.data.delta;
-    } else if (ev.event === "done") {
-      doneSummary = ev.data.summary;
+    }
+
+    // Post-stream finalize for generate_map: quality repair, decorations, and sheet intent persistence
+    if (intent === "generate_map" && rootReset && lastSanitizedMap) {
+      const evaluated = evaluateAndRepairGeneratedMap(
+        lastSanitizedMap,
+        intentSpec,
+        Array.from(groundingUrls),
+        sourcePassageIds,
+      );
+      qualityReport = evaluated.report;
+
+      if (evaluated.report.repairedCount > 0 && evaluated.repaired.root) {
+        const recRepair = reconcileStreamingTree(adapter, sheetId, rootId, evaluated.repaired.root, prefix, txCmdOpts);
+        lastPathToTopicId = recRepair.pathToTopicId;
+        updatedNodes += recRepair.updatedNodes;
+        if (evaluated.repaired.title) {
+          const curSheet = adapter.getDocument().sheets.find((s) => s.id === sheetId);
+          if (curSheet && curSheet.title !== evaluated.repaired.title) {
+            adapter.applyCommand({ type: "sheet/rename", sheetId, title: evaluated.repaired.title }, txCmdOpts);
+          }
+        }
+      }
+
+      if (
+        lastSanitizedMap.summaries?.length ||
+        lastSanitizedMap.boundaries?.length ||
+        lastSanitizedMap.relationships?.length
+      ) {
+        const decoCount = applyStreamingDecorations(
+          adapter,
+          sheetId,
+          lastPathToTopicId,
+          {
+            summaries: lastSanitizedMap.summaries,
+            boundaries: lastSanitizedMap.boundaries,
+            relationships: lastSanitizedMap.relationships,
+          },
+          txCmdOpts,
+        );
+        updatedNodes += decoCount;
+      }
+
+      if (intentSpec) {
+        adapter.applyCommand(
+          { type: "sheet/setIntent", sheetId, intent: intentSpecToSheetProfile(intentSpec) },
+          txCmdOpts,
+        );
+      }
+    }
+  } finally {
+    if (txOpen && typeof adapter.endTransaction === "function") {
+      adapter.endTransaction();
     }
   }
 
@@ -835,22 +1069,43 @@ export async function executeRemoteAiStream(opts: {
   };
   const highlights = Array.from(highlightsMap.values()).slice(0, 6);
 
-  upsertStep({
-    id: "verify",
-    phase: "verify",
-    title: pendingProposals.length > 0
-      ? (isEn ? `${pendingProposals.length} spatial diff proposals ready for review` : `已生成 ${pendingProposals.length} 项画布提案待审阅`)
-      : appliedCount
-        ? (isEn ? "Canvas changes verified" : "画布变更已校验并落盘")
-        : (isEn ? "Canvas unchanged" : "画布未改动"),
-    detail: pendingProposals.length > 0
+  // Truthful verify step (reports real quality score / repairs / missing constraints instead of hollow counts)
+  if (!clarification && !outlineDraft) {
+    let verifyDetail = pendingProposals.length > 0
       ? (isEn ? "Accept or reject each branch directly on canvas" : "可在画布上逐分支采纳或拒绝")
       : isEn
         ? `+${addedNodes} added${updatedNodes > 0 ? ` · ${updatedNodes} updated` : ""}`
-        : `新增 ${addedNodes} 个节点${updatedNodes > 0 ? ` · 更新 ${updatedNodes} 处` : ""}`,
-    status: "done",
-    count: pendingProposals.length > 0 ? pendingProposals.length : addedNodes + updatedNodes,
-  });
+        : `新增 ${addedNodes} 个节点${updatedNodes > 0 ? ` · 更新 ${updatedNodes} 处` : ""}`;
+
+    if (qualityReport) {
+      const qParts = [
+        isEn ? `Quality ${qualityReport.score}/100` : `质量分 ${qualityReport.score}/100`,
+        ...(qualityReport.repairedCount > 0
+          ? [isEn ? `${qualityReport.repairedCount} auto-repaired` : `自动修复 ${qualityReport.repairedCount} 处`]
+          : []),
+        ...(qualityReport.strippedCitationCount > 0
+          ? [isEn ? `${qualityReport.strippedCitationCount} unverified citations removed` : `剥离 ${qualityReport.strippedCitationCount} 条无效引用`]
+          : []),
+        ...(qualityReport.constraintCoverage.missing.length > 0
+          ? [isEn ? `Missing: ${qualityReport.constraintCoverage.missing.join(", ")}` : `未满足约束：${qualityReport.constraintCoverage.missing.join("、")}`]
+          : []),
+      ];
+      verifyDetail = `${verifyDetail} · ${qParts.join(" · ")}`;
+    }
+
+    upsertStep({
+      id: "verify",
+      phase: "verify",
+      title: pendingProposals.length > 0
+        ? (isEn ? `${pendingProposals.length} spatial diff proposals ready for review` : `已生成 ${pendingProposals.length} 项画布提案待审阅`)
+        : appliedCount
+          ? (isEn ? "Canvas changes verified" : "画布变更已校验并落盘")
+          : (isEn ? "Canvas unchanged" : "画布未改动"),
+      detail: verifyDetail,
+      status: "done",
+      count: pendingProposals.length > 0 ? pendingProposals.length : addedNodes + updatedNodes,
+    });
+  }
 
   const unchanged = intent === "chat" && proposedEdits && !appliedCount && pendingProposals.length === 0
     ? (isEn ? "The suggested edits did not change the current map. Check the target topic." : "建议的修改未对当前导图产生变更，请确认目标节点。") : "";
@@ -868,6 +1123,11 @@ export async function executeRemoteAiStream(opts: {
     plan,
     steps: Array.from(stepsMap.values()),
     ...(pendingProposals.length > 0 ? { proposals: pendingProposals } : {}),
+    ...(intentSpec ? { intentSpec } : {}),
+    ...(clarification ? { clarification } : {}),
+    ...(outlineDraft ? { outlineDraft } : {}),
+    ...(pivotSuggestions?.length ? { pivotSuggestions } : {}),
+    ...(qualityReport ? { qualityReport } : {}),
     outcome: {
       summary: finalSummary,
       appliedCount,
@@ -883,11 +1143,35 @@ export async function executeRemoteAiStream(opts: {
  * `streamObject` with a supplied `model`, or a fixture only with `demo: true`.
  */
 export async function streamGenerateMindmap(opts: StreamGenerateOptions): Promise<AiExecutionResult> {
-  const { adapter, sheetId, prompt, model, transport, tier = "free", signal, history, onStep, onEvent } = opts;
+  const {
+    adapter,
+    sheetId,
+    prompt,
+    model,
+    transport,
+    tier = "free",
+    signal,
+    history,
+    sourcePassages,
+    userIntentHints,
+    confirmedIntentSpec,
+    clarificationAnswers,
+    approvedOutline,
+    steer,
+    skipClarify,
+    onStep,
+    onEvent,
+    onIntentSpec,
+    onClarify,
+    onOutlineDraft,
+    onPivotSuggestions,
+  } = opts;
   const locale = opts.locale ?? getLocale();
   const isEn = locale === "en";
 
-  if (!prompt.trim()) throw new AiClientError("INVALID_REQUEST", isEn ? "Enter a question or topic." : "请输入问题或主题。");
+  if (!prompt.trim() && !(sourcePassages && sourcePassages.length > 0)) {
+    throw new AiClientError("INVALID_REQUEST", isEn ? "Enter a question or topic." : "请输入问题或主题。");
+  }
   if (transport) {
     return executeRemoteAiStream({
       adapter,
@@ -898,9 +1182,20 @@ export async function streamGenerateMindmap(opts: StreamGenerateOptions): Promis
       prompt,
       locale,
       history,
+      sourcePassages,
+      userIntentHints,
+      confirmedIntentSpec,
+      clarificationAnswers,
+      approvedOutline,
+      steer,
+      skipClarify,
       signal,
       onStep,
       onEvent,
+      onIntentSpec,
+      onClarify,
+      onOutlineDraft,
+      onPivotSuggestions,
     });
   }
   if (!model && !opts.demo) throw missingProvider(tier, locale);
@@ -1106,8 +1401,13 @@ export async function runNodeAiActionDetailed(
       targetTopicId: topicId,
       selectedTopicIds: opts.selectedTopicIds,
       history: opts.history,
+      sourcePassages: opts.sourcePassages,
       signal: opts.signal,
       onEvent: opts.onEvent,
+      onIntentSpec: opts.onIntentSpec,
+      onClarify: opts.onClarify,
+      onOutlineDraft: opts.onOutlineDraft,
+      onPivotSuggestions: opts.onPivotSuggestions,
     });
   }
   if (!opts?.demo) throw missingProvider(opts?.tier, locale);

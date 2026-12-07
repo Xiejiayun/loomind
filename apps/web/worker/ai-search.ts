@@ -590,16 +590,73 @@ async function fetchSources(env: Env, plan: SearchPlan, signal: AbortSignal): Pr
   }
 }
 
-export async function searchBeforeGeneration(env: Env, req: WorkerAiRequest, emit: StreamEmit, signal: AbortSignal): Promise<SearchSource[]> {
+export interface SearchBeforeGenerationOptions {
+  /** Stage 1 grounding policy. When `"none"` or `"user_sources_only"`, search is skipped without error. */
+  groundingPolicy?: "none" | "user_sources_only" | "web_verify";
+  /** Optional Stage 1 rewritten search query. */
+  searchQuery?: string;
+}
+
+export interface SearchBeforeGenerationResult {
+  sources: SearchSource[];
+  usedWebSearch: boolean;
+  degraded: boolean;
+  degradeReason?: string;
+}
+
+export async function searchBeforeGeneration(
+  env: Env,
+  req: WorkerAiRequest,
+  emit: StreamEmit,
+  signal: AbortSignal,
+  options?: SearchBeforeGenerationOptions,
+): Promise<SearchSource[]> {
+  const result = await searchBeforeGenerationDetailed(env, req, emit, signal, options);
+  return result.sources;
+}
+
+export async function searchBeforeGenerationDetailed(
+  env: Env,
+  req: WorkerAiRequest,
+  emit: StreamEmit,
+  signal: AbortSignal,
+  options?: SearchBeforeGenerationOptions,
+): Promise<SearchBeforeGenerationResult> {
   const isEn = req.locale === "en";
   signal.throwIfAborted();
   if (isPureInMapRequest(req)) {
-    return [];
+    return { sources: [], usedWebSearch: false, degraded: false };
   }
-  const plan = buildSearchPlan(req);
-  if (!plan.query) throw new Error(isEn ? "Enter a question or select a named topic to search." : "请输入问题或选择有标题的节点，以便联网搜索。");
+
+  // Conditional grounding: skip Tavily completely when Stage 1 determines web verification is unnecessary
+  if (options?.groundingPolicy === "none" || options?.groundingPolicy === "user_sources_only") {
+    return { sources: [], usedWebSearch: false, degraded: false };
+  }
+
+  const basePlan = buildSearchPlan(req);
+  const query = options?.searchQuery?.trim()
+    ? cleanSearchQuery(options.searchQuery)
+    : basePlan.query;
+  if (!query) {
+    return { sources: [], usedWebSearch: false, degraded: false };
+  }
+  const plan: SearchPlan = {
+    ...basePlan,
+    query,
+    entityTokens: options?.searchQuery ? extractEntityTokens(query) : basePlan.entityTokens,
+  };
 
   const step = { id: "web-search", phase: "search" };
+
+  // Graceful degradation: missing TAVILY_API_KEY or DB never blocks generation (no 503!)
+  if (!env.TAVILY_API_KEY?.trim() || !env.DB) {
+    const title = isEn
+      ? "Web search unavailable; generating from model knowledge & your input"
+      : "联网检索暂不可用，已基于模型知识与输入内容生成";
+    emit("step", { ...step, status: "done", title, count: 0 });
+    return { sources: [], usedWebSearch: false, degraded: true, degradeReason: "unconfigured" };
+  }
+
   emit("step", { ...step, status: "running", title: isEn ? "Searching official & web sources…" : "正在优先检索官网与网页资料…", detail: plan.query });
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(SEARCH_TIMEOUT_MS)]);
   let onAbort: () => void;
@@ -624,17 +681,30 @@ export async function searchBeforeGeneration(env: Env, req: WorkerAiRequest, emi
       count,
       sources: sources.map(({ title, url, domain, sourceType }) => ({ title, url, domain, sourceType })),
     });
-    return sources;
+    return { sources, usedWebSearch: true, degraded: false };
   } catch (error) {
     signal.throwIfAborted();
-    if (error instanceof SearchQuotaReached) {
-      const title = isEn ? "Web search quota reached" : "联网搜索额度已用完";
-      emit("step", { ...step, status: "error", title });
-      throw new Error(isEn ? `${title}. The model was not started.` : `${title}，未调用模型。`, { cause: error });
-    }
-    const title = deadline.aborted ? (isEn ? "Web search timed out" : "联网搜索超时") : (isEn ? "Web search failed" : "联网搜索失败");
-    emit("step", { ...step, status: "error", title });
-    throw new Error(isEn ? `${title}. The model was not started. Please retry.` : `${title}，未调用模型，请重试。`, { cause: error });
+    // Graceful degradation on quota exhaustion, timeout, or upstream error — NEVER block generation!
+    const degradeReason =
+      error instanceof SearchQuotaReached
+        ? "quota_reached"
+        : deadline.aborted
+          ? "timeout"
+          : "upstream_error";
+    const title =
+      degradeReason === "quota_reached"
+        ? (isEn
+          ? "Web search quota reached; generating from model knowledge & your input"
+          : "联网检索额度已用完，已基于模型知识与输入内容继续生成")
+        : degradeReason === "timeout"
+          ? (isEn
+            ? "Web search timed out; generating from model knowledge & your input"
+            : "联网检索超时，已基于模型知识与输入内容继续生成")
+          : (isEn
+            ? "Web search unavailable; generating from model knowledge & your input"
+            : "联网检索暂不可用，已基于模型知识与输入内容继续生成");
+    emit("step", { ...step, status: "done", title, count: 0 });
+    return { sources: [], usedWebSearch: false, degraded: true, degradeReason };
   } finally {
     deadline.removeEventListener("abort", onAbort!);
   }
