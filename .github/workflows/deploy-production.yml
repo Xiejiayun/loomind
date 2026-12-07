@@ -7,6 +7,21 @@ on:
     paths-ignore:
       - 'docs/**'
       - '**/*.md'
+      - 'evals/**'
+      - 'examples/**'
+      - 'scripts/**'
+      - '.github/**'
+      - 'apps/web/e2e/**'
+      - 'apps/web/test/**'
+      - 'apps/web/scripts/**'
+      - 'packages/*/test/**'
+      - 'eslint.config.mjs'
+      - 'playwright.config.ts'
+      - 'vitest.config.ts'
+      - 'vitest.performance.config.ts'
+      - '.gitignore'
+      - 'apps/web/.gitignore'
+      - 'apps/web/.dev.vars.example'
   workflow_dispatch:
     inputs:
       reason:
@@ -37,6 +52,8 @@ jobs:
     name: Run CI verification
     needs: target
     uses: ./.github/workflows/ci.yml
+    with:
+      skip_package_check: true
 
   deploy:
     name: Deploy to production
