@@ -5,16 +5,21 @@ import {
   Copy,
   CopyPlus,
   CornerDownRight,
+  FileText,
   Focus,
+  Link2,
   MessageSquare,
   Plus,
   Scissors,
+  Share2,
   Sparkles,
   SquareDashedBottom,
   Trash2,
   Unlink2,
 } from "lucide-react";
 import { createRichText, createTopic, findTopicLocation, generateId } from "@loomind/core";
+import type { NodeAiActionKind } from "@loomind/ai";
+import { pickFocusTopicAfterDelete } from "../canvas/craft-helpers.js";
 import {
   buildTakenTopicIds,
   cloneTopicWithFreshIds,
@@ -26,6 +31,14 @@ import {
 import { useMindmapStore } from "../context.js";
 import { useEditorI18n } from "../i18n.js";
 
+const CONTEXT_AI_ACTIONS: NodeAiActionKind[] = [
+  "expand",
+  "tasks",
+  "elaborateNote",
+  "summarize",
+  "critique",
+];
+
 interface ContextMenuProps {
   menu: { topicId: string; x: number; y: number } | null;
   isDark?: boolean;
@@ -33,6 +46,10 @@ interface ContextMenuProps {
   onDetach: (topicId: string) => void;
   onClose: () => void;
   onOpenAiForTopic?: (topicId: string) => void;
+  onRunAiActionForTopic?: (topicId: string, action: NodeAiActionKind) => void;
+  onEditNote?: (topicId: string) => void;
+  onEditHyperlink?: (topicId: string) => void;
+  onStartConnectRelationship?: (topicId: string) => void;
 }
 
 export const ContextMenu: React.FC<ContextMenuProps> = ({
@@ -42,6 +59,10 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
   onDetach,
   onClose,
   onOpenAiForTopic,
+  onRunAiActionForTopic,
+  onEditNote,
+  onEditHyperlink,
+  onStartConnectRelationship,
 }) => {
   const doc = useMindmapStore((s) => s.doc);
   const dispatch = useMindmapStore((s) => s.dispatch);
@@ -116,9 +137,29 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
           <MenuItem
             icon={<Sparkles className="h-3.5 w-3.5 opacity-80" />}
             label={t.contextMenu.askInChat}
+            accent
             isDark={isDark}
             onClick={() => run(() => onOpenAiForTopic(menu.topicId))}
           />
+          {!readOnly && onRunAiActionForTopic && (
+            <div className="px-1.5 py-1">
+              <div className="mb-1 px-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--lm-text-muted)]">
+                {t.contextMenu.aiActionsHeading}
+              </div>
+              <div className="flex flex-wrap gap-1">
+                {CONTEXT_AI_ACTIONS.map((action) => (
+                  <button
+                    key={action}
+                    type="button"
+                    onClick={() => run(() => onRunAiActionForTopic(menu.topicId, action))}
+                    className="rounded-md border border-[var(--lm-border-subtle)] bg-[var(--lm-bg-elevated)]/80 px-2 py-1 text-[11px] font-medium text-[var(--lm-text-secondary)] transition hover:border-[var(--lm-iris-border)] hover:bg-[var(--lm-iris-soft)] hover:text-[var(--lm-text-primary)]"
+                  >
+                    {t.aiChat.quickActions[action].label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
           <div className={sepCls} />
         </>
       )}
@@ -193,9 +234,9 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
               if (!bundle) return;
               setInternalTopicClipboard(bundle);
               void navigator.clipboard?.writeText(bundle.text).catch(() => {});
-              const parentId = findTopicLocation(sheet, menu.topicId)?.parent?.id ?? sheet.rootTopic.id;
+              const nextFocusId = pickFocusTopicAfterDelete(sheet, [menu.topicId]);
               dispatch({ type: "topic/delete", sheetId: sheet.id, topicIds: [menu.topicId] });
-              selectTopics([parentId]);
+              selectTopics([nextFocusId]);
             })
           }
         />
@@ -294,6 +335,30 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
               )
             }
           />
+          {onEditNote && (
+            <MenuItem
+              icon={<FileText className="h-3.5 w-3.5" />}
+              label={t.contextMenu.editNote}
+              isDark={isDark}
+              onClick={() => run(() => onEditNote(menu.topicId))}
+            />
+          )}
+          {onEditHyperlink && (
+            <MenuItem
+              icon={<Link2 className="h-3.5 w-3.5" />}
+              label={t.contextMenu.editHyperlink}
+              isDark={isDark}
+              onClick={() => run(() => onEditHyperlink(menu.topicId))}
+            />
+          )}
+          {onStartConnectRelationship && (
+            <MenuItem
+              icon={<Share2 className="h-3.5 w-3.5" />}
+              label={t.contextMenu.connectRelationship}
+              isDark={isDark}
+              onClick={() => run(() => onStartConnectRelationship(menu.topicId))}
+            />
+          )}
           {!isRoot && (
             <MenuItem
               icon={<Braces className="h-3.5 w-3.5" />}
@@ -339,8 +404,9 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
             isDark={isDark}
             onClick={() =>
               run(() => {
+                const nextFocusId = pickFocusTopicAfterDelete(sheet, [menu.topicId]);
                 dispatch({ type: "topic/delete", sheetId: sheet.id, topicIds: [menu.topicId] });
-                selectTopics([sheet.rootTopic.id]);
+                selectTopics([nextFocusId]);
               })
             }
           />

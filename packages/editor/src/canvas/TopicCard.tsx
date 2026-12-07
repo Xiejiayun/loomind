@@ -148,6 +148,7 @@ export interface TopicCardProps {
   onToggleTask: (topicId: string) => void;
   onNavigateHref?: (href: NonNullable<MindmapTopic["href"]>) => void;
   onOpenEvidence?: (topicId: string) => void;
+  onOpenNote?: (topicId: string) => void;
   onUpdateCallout?: (topicId: string, text: string | null) => void;
   onStartDrag: (topicId: string, e: React.PointerEvent) => void;
   onStartResizeWidth: (topicId: string, e: React.PointerEvent) => void;
@@ -176,6 +177,7 @@ export const TopicCard: React.FC<TopicCardProps> = React.memo(
     onToggleTask,
     onNavigateHref,
     onOpenEvidence,
+    onOpenNote,
     onUpdateCallout,
     onStartDrag,
     onStartResizeWidth,
@@ -584,9 +586,26 @@ export const TopicCard: React.FC<TopicCardProps> = React.memo(
             })()}
 
             {!lodLow && topic.note && (
-              <span className="shrink-0 opacity-70" title={topic.note.text}>
-                <FileText className="h-3.5 w-3.5" />
-              </span>
+              onOpenNote ? (
+                <button
+                  type="button"
+                  data-topic-note-badge="true"
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onOpenNote(topic.id);
+                  }}
+                  className="shrink-0 rounded p-0.5 opacity-75 transition hover:bg-black/10 hover:opacity-100 dark:hover:bg-white/15"
+                  title={topic.note.text || t.topic.editNoteTitle}
+                  aria-label={t.topic.editNoteTitle}
+                >
+                  <FileText className="h-3.5 w-3.5" />
+                </button>
+              ) : (
+                <span className="shrink-0 opacity-70" title={topic.note.text}>
+                  <FileText className="h-3.5 w-3.5" />
+                </span>
+              )
             )}
 
             {!lodLow && topic.provenance && (() => {
@@ -752,6 +771,7 @@ export const TopicCard: React.FC<TopicCardProps> = React.memo(
       prev.onToggleTask !== next.onToggleTask ||
       prev.onNavigateHref !== next.onNavigateHref ||
       prev.onOpenEvidence !== next.onOpenEvidence ||
+      prev.onOpenNote !== next.onOpenNote ||
       prev.onUpdateCallout !== next.onUpdateCallout ||
       prev.onStartDrag !== next.onStartDrag ||
       prev.onStartResizeWidth !== next.onStartResizeWidth ||

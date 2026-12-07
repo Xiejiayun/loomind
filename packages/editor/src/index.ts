@@ -1,23 +1,37 @@
-export { MindmapEditor, type MindmapEditorProps, type LeftPanelMode } from "./MindmapEditor.js";
+export {
+  MindmapEditor,
+  type MindmapEditorProps,
+  type LeftPanelMode,
+} from "./MindmapEditor.js";
 export { resolveInitialLeftPanel, type ResolveInitialLeftPanelOptions } from "./chrome/left-panel.js";
 export {
   AiClientError,
   createHttpAiTransport,
   type AiChatMessage,
   type AiChatPersistence,
+  type AiClarifyEventData,
   type AiConfigResponse,
+  type AiErrorCode,
   type AiExecutionHighlight,
   type AiExecutionOutcome,
   type AiExecutionPlan,
   type AiExecutionStats,
   type AiExecutionStep,
+  type AiOutlineDraftEventData,
   type AiProposalItem,
   type AiSearchSource,
   type AiSearchSourceKind,
+  type AiSourcePassageInput,
+  type AiSteerInput,
   type AiStreamMeta,
   type AiTier,
   type AiTransport,
   type EditorAiRuntime,
+  type InitialAiPayload,
+  type MindmapIntentSpec,
+  type OutlineDraft,
+  type PivotSuggestion,
+  type UserIntentHints,
 } from "./ai-runtime.js";
 export { useMindmapStore, useMindmapStoreApi, MindmapStoreContext } from "./context.js";
 export { DomTextMeasurer } from "./canvas/DomMeasurer.js";

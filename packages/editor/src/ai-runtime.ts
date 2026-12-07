@@ -1,13 +1,27 @@
 import type {
+  AiClarifyEventData,
   AiConfigResponse,
+  AiErrorCode,
   AiExecutionOutcome,
   AiExecutionPlan,
   AiExecutionStep,
+  AiOutlineDraftEventData,
   AiProposalItem,
+  AiSourcePassageInput,
   AiStreamMeta,
   AiTier,
   AiTransport,
+  MindmapIntentSpec,
+  PivotSuggestion,
+  UserIntentHints,
 } from "@loomind/ai";
+
+export interface InitialAiPayload {
+  prompt: string;
+  userIntentHints?: UserIntentHints;
+  sourcePassages?: AiSourcePassageInput[];
+  skipClarify?: boolean;
+}
 
 export interface AiChatMessage {
   id: string;
@@ -19,9 +33,18 @@ export interface AiChatMessage {
   steps?: AiExecutionStep[];
   outcome?: AiExecutionOutcome;
   proposals?: AiProposalItem[];
+  intentSpec?: MindmapIntentSpec;
+  clarification?: AiClarifyEventData;
+  outlineDraft?: AiOutlineDraftEventData;
+  pivotSuggestions?: PivotSuggestion[];
+  requestPrompt?: string;
+  requestAction?: string;
+  errorCode?: AiErrorCode;
+  partialNodeCount?: number;
   mutation?: {
     summary: string;
     targetTopicId?: string;
+    appliedDocVersion?: number;
   };
   status?: "running" | "done" | "stopped" | "error";
   pending?: boolean;
@@ -50,16 +73,25 @@ export interface EditorAiRuntime {
 export {
   AiClientError,
   createHttpAiTransport,
+  type AiClarifyEventData,
   type AiConfigResponse,
+  type AiErrorCode,
   type AiExecutionHighlight,
   type AiExecutionOutcome,
   type AiExecutionPlan,
   type AiExecutionStats,
   type AiExecutionStep,
+  type AiOutlineDraftEventData,
   type AiProposalItem,
   type AiSearchSource,
   type AiSearchSourceKind,
+  type AiSourcePassageInput,
+  type AiSteerInput,
   type AiStreamMeta,
   type AiTier,
   type AiTransport,
+  type MindmapIntentSpec,
+  type OutlineDraft,
+  type PivotSuggestion,
+  type UserIntentHints,
 } from "@loomind/ai";

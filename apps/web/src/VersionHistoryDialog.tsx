@@ -8,6 +8,7 @@ import {
   type MindmapRevisionSnapshot,
   type MindmapRevisionSummary,
 } from "./drafts/cloud.js";
+import { ConfirmDialog, PromptDialog } from "./ConfirmDialog.js";
 import { useI18n } from "./i18n.js";
 import { MapThumbnail } from "./MapThumbnail.js";
 import type { UiTheme } from "./ui.js";
@@ -46,6 +47,8 @@ export function VersionHistoryDialog({
   const [loadingSnap, setLoadingSnap] = useState(false);
   const [showDiff, setShowDiff] = useState(false);
   const [savingMilestone, setSavingMilestone] = useState(false);
+  const [restoreConfirmOpen, setRestoreConfirmOpen] = useState(false);
+  const [milestonePromptOpen, setMilestonePromptOpen] = useState(false);
   const [error, setError] = useState("");
 
   useEffect(() => {
@@ -109,17 +112,22 @@ export function VersionHistoryDialog({
 
   const handleRestore = () => {
     if (!snapshot || readOnly || !onRestore) return;
-    if (!window.confirm(t.historyDialog.restoreConfirm(snapshot.revision))) return;
+    setRestoreConfirmOpen(true);
+  };
+
+  const confirmRestore = () => {
+    if (!snapshot || readOnly || !onRestore) return;
     onRestore(snapshot.document);
+    setRestoreConfirmOpen(false);
     dialog.current?.close();
   };
 
-  const handleToggleMilestone = async () => {
+  const currentMilestoneName = snapshot
+    ? (revisions.find((r) => r.revision === snapshot.revision)?.milestoneName ?? "")
+    : "";
+
+  const handleSaveMilestone = async (entered: string) => {
     if (!snapshot || readOnly || savingMilestone) return;
-    const current = revisions.find((r) => r.revision === snapshot.revision);
-    const existing = current?.milestoneName ?? "";
-    const entered = window.prompt(t.historyDialog.milestonePrompt, existing);
-    if (entered === null) return;
     setSavingMilestone(true);
     setError("");
     try {
@@ -133,6 +141,7 @@ export function VersionHistoryDialog({
       );
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : t.historyDialog.milestoneError);
+      throw reason;
     } finally {
       setSavingMilestone(false);
     }
@@ -242,7 +251,7 @@ export function VersionHistoryDialog({
                         type="button"
                         className="lm-secondary-button"
                         disabled={savingMilestone}
-                        onClick={() => void handleToggleMilestone()}
+                        onClick={() => setMilestonePromptOpen(true)}
                       >
                         <Bookmark size={14} /> {t.historyDialog.milestoneBtn}
                       </button>
@@ -298,6 +307,31 @@ export function VersionHistoryDialog({
           </div>
         </div>
       )}
+      <ConfirmDialog
+        open={restoreConfirmOpen && snapshot !== null}
+        eyebrow="VERSION HISTORY"
+        title={t.historyDialog.restoreTitle}
+        description={snapshot ? t.historyDialog.restoreConfirm(snapshot.revision) : ""}
+        confirmLabel={t.historyDialog.restoreBtn}
+        busyLabel={t.historyDialog.restoring}
+        tone="primary"
+        onConfirm={confirmRestore}
+        onClose={() => setRestoreConfirmOpen(false)}
+      />
+      <PromptDialog
+        open={milestonePromptOpen && snapshot !== null}
+        eyebrow="VERSION MILESTONE"
+        title={t.historyDialog.milestoneTitle}
+        description={t.historyDialog.milestonePrompt}
+        label={t.historyDialog.milestoneLabel}
+        placeholder={t.historyDialog.milestonePlaceholder}
+        initialValue={currentMilestoneName}
+        allowEmpty
+        confirmLabel={t.historyDialog.milestoneSaveBtn}
+        busyLabel={t.historyDialog.milestoneSaving}
+        onConfirm={handleSaveMilestone}
+        onClose={() => setMilestonePromptOpen(false)}
+      />
     </dialog>
   );
 }

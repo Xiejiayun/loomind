@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
 import { X } from "lucide-react";
+import { ConfirmDialog } from "../ConfirmDialog.js";
 import { useI18n } from "../i18n.js";
 import { authRequest } from "./session.js";
 import type { AuthUser, Session } from "./shared.js";
@@ -34,6 +35,7 @@ export function AccountControl({
   const dialog = useRef<HTMLDialogElement>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [pendingConfirm, setPendingConfirm] = useState<"keep-local" | "open-cloud" | null>(null);
 
   async function logout() {
     setBusy(true);
@@ -83,13 +85,13 @@ export function AccountControl({
       ) : sync.conflict ? (
         <div className="lm-account-recovery">
           {onKeepLocal && (
-            <button type="button" className="lm-text-button" disabled={syncing} onClick={() => {
-              if (window.confirm(t.account.keepLocalConfirm)) onKeepLocal();
-            }}>{t.account.keepLocalBtn}</button>
+            <button type="button" className="lm-text-button" disabled={syncing} onClick={() => setPendingConfirm("keep-local")}>
+              {t.account.keepLocalBtn}
+            </button>
           )}
-          <button type="button" className="lm-text-button" disabled={syncing} onClick={() => {
-            if (window.confirm(t.account.openCloudConfirm)) onSync(true);
-          }}>{t.account.openCloudBtn}</button>
+          <button type="button" className="lm-text-button" disabled={syncing} onClick={() => setPendingConfirm("open-cloud")}>
+            {t.account.openCloudBtn}
+          </button>
           {onSaveAsNew && <button type="button" className="lm-text-button" onClick={() => { dialog.current?.close(); onSaveAsNew(); }}>{t.sync.saveAsNewBtn}</button>}
           {onExportBackup && <button type="button" className="lm-text-button" onClick={onExportBackup}>{t.sync.exportBackupBtn}</button>}
         </div>
@@ -111,5 +113,19 @@ export function AccountControl({
       <button type="button" className="lm-secondary-button lm-wide-button" disabled={busy} onClick={() => void logout()}>{t.account.logout}</button>
       {error && <p className="lm-form-error" role="alert">{error}</p>}
     </dialog>
+    <ConfirmDialog
+      open={pendingConfirm !== null}
+      eyebrow="SYNC / CONFLICT"
+      title={pendingConfirm === "keep-local" ? t.account.keepLocalTitle : t.account.openCloudTitle}
+      description={pendingConfirm === "keep-local" ? t.account.keepLocalConfirm : t.account.openCloudConfirm}
+      confirmLabel={pendingConfirm === "keep-local" ? t.account.keepLocalBtn : t.account.openCloudBtn}
+      busyLabel={t.account.syncingAction}
+      tone={pendingConfirm === "keep-local" ? "primary" : "danger"}
+      onConfirm={() => {
+        if (pendingConfirm === "keep-local") onKeepLocal?.();
+        else if (pendingConfirm === "open-cloud") onSync(true);
+      }}
+      onClose={() => setPendingConfirm(null)}
+    />
   </>;
 }

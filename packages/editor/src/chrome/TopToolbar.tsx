@@ -84,9 +84,9 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
 
   return (
     <header
-      className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-[var(--lm-border-subtle)] bg-[var(--lm-bg-glass)] px-3 text-xs text-[var(--lm-text-primary)] backdrop-blur-xl transition-colors
+      className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-[var(--lm-border-subtle)] bg-[var(--lm-bg-glass)] px-3 text-xs text-[var(--lm-text-primary)] backdrop-blur-xl transition-colors
         max-md:grid max-md:h-auto max-md:grid-cols-[auto_1fr_auto] max-md:gap-0 max-md:px-1.5 max-[380px]:px-1
-        max-md:[&_button]:min-h-11 max-md:[&_button]:min-w-11 max-md:[&_button]:justify-center max-md:[&_button>svg]:size-4"
+        max-md:[&_button]:min-h-10 max-md:[&_button]:min-w-10 max-md:[&_button]:justify-center max-md:[&_button>svg]:size-4"
     >
       {/* Left: Host Context + Panel Toggles */}
       <div className="flex min-w-0 items-center gap-1.5 overflow-x-auto max-md:contents">

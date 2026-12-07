@@ -30,6 +30,7 @@ export function ImportModal({ isDark = false, onClose }: { isDark?: boolean; onC
   const fileRef = useRef<HTMLInputElement>(null);
   const [reading, setReading] = useState(false);
   const [error, setError] = useState("");
+  const [pendingDoc, setPendingDoc] = useState<{ doc: MindmapDocument; name: string } | null>(null);
   const [xmindReport, setXmindReport] = useState<{ report: XMindDiagnosticsReport; doc: MindmapDocument; name: string } | null>(null);
 
   async function importFile(input: HTMLInputElement) {
@@ -45,6 +46,7 @@ export function ImportModal({ isDark = false, onClose }: { isDark?: boolean; onC
       return;
     }
     setError("");
+    setPendingDoc(null);
     setXmindReport(null);
     setReading(true);
     try {
@@ -57,9 +59,8 @@ export function ImportModal({ isDark = false, onClose }: { isDark?: boolean; onC
         return;
       }
       const imported = await read(file);
-      if (fileRef.current !== input || !window.confirm(messages.replaceConfirm)) return;
-      replaceDocument(imported);
-      onClose();
+      if (fileRef.current !== input) return;
+      setPendingDoc({ doc: imported, name: file.name });
     } catch (reason) {
       setError(messages.importError(reason instanceof Error ? reason.message : String(reason)));
     } finally { setReading(false); }
@@ -70,6 +71,33 @@ export function ImportModal({ isDark = false, onClose }: { isDark?: boolean; onC
     <button type="button" disabled={reading} onClick={() => fileRef.current?.click()} className="flex min-h-11 w-full items-center justify-center gap-2 rounded-lg border border-[var(--lm-border-strong)] bg-[var(--lm-bg-elevated)] px-3 py-2 text-sm font-semibold text-[var(--lm-text-primary)] transition hover:border-[var(--lm-accent-border)] hover:bg-[var(--lm-bg-hover)] disabled:opacity-50">
       <FileUp className="h-4 w-4" /> {reading ? messages.reading : messages.chooseFile}
     </button>
+    {pendingDoc && (
+      <div className="mt-3 space-y-2.5 rounded-xl border border-amber-500/35 bg-amber-500/[0.08] p-3 text-xs">
+        <div className="truncate font-semibold text-[var(--lm-text-primary)]">{pendingDoc.name}</div>
+        <p className="text-[11px] leading-relaxed text-[var(--lm-text-secondary)]">
+          {messages.replaceConfirm}
+        </p>
+        <div className="flex items-center justify-end gap-2 pt-1">
+          <button
+            type="button"
+            onClick={() => setPendingDoc(null)}
+            className="rounded-lg border border-[var(--lm-border-subtle)] px-3 py-1.5 text-xs text-[var(--lm-text-secondary)] hover:bg-[var(--lm-bg-hover)]"
+          >
+            {isZh ? "取消" : "Cancel"}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              replaceDocument(pendingDoc.doc);
+              onClose();
+            }}
+            className="rounded-lg bg-[var(--lm-button)] px-3 py-1.5 text-xs font-semibold text-[var(--lm-button-text)] hover:bg-[var(--lm-button-hover)]"
+          >
+            {isZh ? "确认替换并导入" : "Confirm & Import"}
+          </button>
+        </div>
+      </div>
+    )}
     {xmindReport && (
       <div className="mt-3 space-y-2 rounded-xl border border-[var(--lm-border-strong)] bg-[var(--lm-bg-elevated)] p-3 text-xs">
         <div className="flex items-center justify-between gap-2 font-semibold text-[var(--lm-text-primary)]">
@@ -91,6 +119,9 @@ export function ImportModal({ isDark = false, onClose }: { isDark?: boolean; onC
             ))}
           </ul>
         )}
+        <p className="text-[11px] leading-relaxed text-[var(--lm-text-secondary)]">
+          {messages.replaceConfirm}
+        </p>
         <div className="flex items-center justify-end gap-2 pt-1">
           <button
             type="button"
@@ -102,7 +133,6 @@ export function ImportModal({ isDark = false, onClose }: { isDark?: boolean; onC
           <button
             type="button"
             onClick={() => {
-              if (!window.confirm(messages.replaceConfirm)) return;
               replaceDocument(xmindReport.doc);
               onClose();
             }}

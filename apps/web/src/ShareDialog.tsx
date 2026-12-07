@@ -17,6 +17,7 @@ import {
   type ShareMember,
   type ShareSummary,
 } from "./api.js";
+import { ConfirmDialog } from "./ConfirmDialog.js";
 import { useI18n } from "./i18n.js";
 
 export interface ShareTarget { type: "workspace" | "mindmap"; id: string; name: string }
@@ -41,6 +42,7 @@ function PublicLinkControls({ id }: { id: string }) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [attempt, setAttempt] = useState(0);
+  const [confirmDisable, setConfirmDisable] = useState(false);
   useEffect(() => {
     let active = true;
     setError("");
@@ -49,19 +51,37 @@ function PublicLinkControls({ id }: { id: string }) {
     });
     return () => { active = false; };
   }, [id, attempt, t.shareDialog.listError]);
-  async function change() {
-    if (busy || token === undefined || (token && !window.confirm(t.shareDialog.disableConfirm))) return;
+  async function performChange(method: "PUT" | "DELETE") {
+    if (busy) return;
     setBusy(true);
     setError("");
-    try { setToken((await publicLink(id, token ? "DELETE" : "PUT")).token); }
+    try { setToken((await publicLink(id, method)).token); }
     catch (reason) { setToken(undefined); setError(reason instanceof Error ? reason.message : t.shareDialog.listError); }
     finally { setBusy(false); }
+  }
+  function handleToggle() {
+    if (busy || token === undefined) return;
+    if (token) {
+      setConfirmDisable(true);
+      return;
+    }
+    void performChange("PUT");
   }
   return <section className="lm-public-link" aria-labelledby="lm-public-link-title">
     <h3 id="lm-public-link-title">{t.shareDialog.publicTitle}</h3><p className="lm-modal-description">{t.shareDialog.publicDesc}</p>
     {token && <LinkField key={token} id="lm-public-url" label={t.shareDialog.publicUrl} copyLabel={t.shareDialog.copyPublic} url={`${location.origin}/view/${id}#${token}`}/>}
     {error ? <><p className="lm-form-error" role="alert">{error}</p><button type="button" className="lm-secondary-button" onClick={() => setAttempt((value) => value + 1)}>{t.common.retry}</button></>
-      : <button type="button" className="lm-secondary-button" disabled={busy || token === undefined} onClick={() => void change()}>{token ? t.shareDialog.disablePublic : t.shareDialog.enablePublic}</button>}
+      : <button type="button" className="lm-secondary-button" disabled={busy || token === undefined} onClick={handleToggle}>{token ? t.shareDialog.disablePublic : t.shareDialog.enablePublic}</button>}
+    <ConfirmDialog
+      open={confirmDisable}
+      eyebrow="PUBLIC LINK"
+      title={t.shareDialog.disablePublicTitle}
+      description={t.shareDialog.disableConfirm}
+      confirmLabel={t.shareDialog.disablePublic}
+      busyLabel={t.shareDialog.processing}
+      onConfirm={() => performChange("DELETE")}
+      onClose={() => setConfirmDisable(false)}
+    />
   </section>;
 }
 
@@ -81,6 +101,12 @@ export function ShareDialog({ target, onClose, onMemberCountChange }: {
   const [created, setCreated] = useState<CreatedShare | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [confirmAction, setConfirmAction] = useState<
+    | { kind: "revoke-direct"; invite: DirectShareSummary }
+    | { kind: "revoke-link"; linkId: string }
+    | { kind: "remove-member"; member: ShareMember }
+    | null
+  >(null);
 
   const targetType = target?.type;
   const targetId = target?.id;
@@ -138,8 +164,7 @@ export function ShareDialog({ target, onClose, onMemberCountChange }: {
     } finally { setBusy(false); }
   }
 
-  async function revokeDirect(invite: DirectShareSummary) {
-    if (!window.confirm(t.shareDialog.revokeDirectConfirm(invite.email))) return;
+  async function performRevokeDirect(invite: DirectShareSummary) {
     setBusy(true);
     setError("");
     setDirectNotice("");
@@ -148,6 +173,7 @@ export function ShareDialog({ target, onClose, onMemberCountChange }: {
       setDirectInvites((current) => current.filter((item) => item.id !== invite.id));
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : t.shareDialog.directRevokeError);
+      throw reason;
     } finally { setBusy(false); }
   }
 
@@ -164,16 +190,17 @@ export function ShareDialog({ target, onClose, onMemberCountChange }: {
     finally { setBusy(false); }
   }
 
-  async function revoke(id: string) {
-    if (!window.confirm(t.shareDialog.revokeConfirm)) return;
+  async function performRevoke(id: string) {
     setBusy(true);
     setError("");
     try {
       await revokeShare(id);
       setLinks((current) => current.filter((link) => link.id !== id));
       if (created?.id === id) setCreated(null);
-    } catch (reason) { setError(reason instanceof Error ? reason.message : t.shareDialog.revokeError); }
-    finally { setBusy(false); }
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : t.shareDialog.revokeError);
+      throw reason;
+    } finally { setBusy(false); }
   }
 
   async function changeMemberRole(member: ShareMember, nextRole: "viewer" | "editor") {
@@ -187,10 +214,8 @@ export function ShareDialog({ target, onClose, onMemberCountChange }: {
     finally { setBusy(false); }
   }
 
-  async function removeMember(member: ShareMember) {
-    if (!target || busy) return;
-    const label = member.email || member.subject;
-    if (!window.confirm(t.shareDialog.removeMemberConfirm(label))) return;
+  async function performRemoveMember(member: ShareMember) {
+    if (!target) return;
     setBusy(true);
     setError("");
     try {
@@ -198,8 +223,10 @@ export function ShareDialog({ target, onClose, onMemberCountChange }: {
       const next = members.filter((item) => item.subject !== member.subject);
       setMembers(next);
       onMemberCountChangeRef.current?.(target, next.length);
-    } catch (reason) { setError(reason instanceof Error ? reason.message : t.shareDialog.memberRemoveError); }
-    finally { setBusy(false); }
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : t.shareDialog.memberRemoveError);
+      throw reason;
+    } finally { setBusy(false); }
   }
 
   return <dialog ref={dialog} className="lm-modal" aria-labelledby="lm-share-title" onClose={onClose}>
@@ -235,7 +262,7 @@ export function ShareDialog({ target, onClose, onMemberCountChange }: {
       {!!directInvites.length && <div className="lm-share-existing"><span className="lm-eyebrow">{t.shareDialog.directInvitesHeading(directInvites.length)}</span>
         {directInvites.map((invite) => <div key={invite.id} className="lm-share-member-row">
           <span className="lm-share-member-name" title={invite.email}>{invite.email} · {invite.role === "editor" ? t.common.canEdit : t.common.canView} · {t.shareDialog.expiresOn(new Date(invite.expiresAt).toLocaleDateString(getIntlLocale(locale)))}</span>
-          <button type="button" disabled={busy} onClick={() => void revokeDirect(invite)}>{t.shareDialog.revoke}</button>
+          <button type="button" disabled={busy} onClick={() => setConfirmAction({ kind: "revoke-direct", invite })}>{t.shareDialog.revoke}</button>
         </div>)}
       </div>}
       {!!members.length && <div className="lm-share-existing"><span className="lm-eyebrow">{t.shareDialog.membersHeading(members.length)}</span>
@@ -253,16 +280,43 @@ export function ShareDialog({ target, onClose, onMemberCountChange }: {
                 <option value="editor">{t.common.canEdit}</option>
                 <option value="viewer">{t.common.canView}</option>
               </select>
-              <button type="button" disabled={busy} onClick={() => void removeMember(member)}>{t.shareDialog.removeMember}</button>
+              <button type="button" disabled={busy} onClick={() => setConfirmAction({ kind: "remove-member", member })}>{t.shareDialog.removeMember}</button>
             </div>
           </div>;
         })}
       </div>}
       {!!links.length && <div className="lm-share-existing"><span className="lm-eyebrow">ACTIVE LINKS / {links.length}</span>
         {links.map((link) => <div key={link.id}><span>{link.role === "editor" ? t.common.canEdit : t.common.canView} · {t.shareDialog.expiresOn(new Date(link.expiresAt).toLocaleDateString(getIntlLocale(locale)))}</span>
-          <button type="button" disabled={busy} onClick={() => void revoke(link.id)}>{t.shareDialog.revoke}</button></div>)}
+          <button type="button" disabled={busy} onClick={() => setConfirmAction({ kind: "revoke-link", linkId: link.id })}>{t.shareDialog.revoke}</button></div>)}
       </div>}
       {error && <p className="lm-form-error" role="alert">{error}</p>}
     </div>}
+    <ConfirmDialog
+      open={confirmAction !== null}
+      eyebrow={t.shareDialog.eyebrow}
+      title={
+        confirmAction?.kind === "revoke-direct"
+          ? t.shareDialog.revokeDirectTitle
+          : confirmAction?.kind === "remove-member"
+            ? t.shareDialog.removeMemberTitle
+            : t.shareDialog.revokeLinkTitle
+      }
+      description={
+        confirmAction?.kind === "revoke-direct"
+          ? t.shareDialog.revokeDirectConfirm(confirmAction.invite.email)
+          : confirmAction?.kind === "remove-member"
+            ? t.shareDialog.removeMemberConfirm(confirmAction.member.email || confirmAction.member.subject)
+            : t.shareDialog.revokeConfirm
+      }
+      confirmLabel={confirmAction?.kind === "remove-member" ? t.shareDialog.removeMember : t.shareDialog.revoke}
+      busyLabel={t.shareDialog.processing}
+      onConfirm={async () => {
+        if (!confirmAction) return;
+        if (confirmAction.kind === "revoke-direct") await performRevokeDirect(confirmAction.invite);
+        else if (confirmAction.kind === "remove-member") await performRemoveMember(confirmAction.member);
+        else await performRevoke(confirmAction.linkId);
+      }}
+      onClose={() => setConfirmAction(null)}
+    />
   </dialog>;
 }
