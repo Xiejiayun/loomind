@@ -110,7 +110,7 @@ function sortMaps(items: MindmapSummary[]) {
 }
 
 export function WorkspaceApp({ route, session, changeSession, theme, toggleTheme }: Props) {
-  const { locale, t, toggleLocale } = useI18n();
+  const { t, toggleLocale } = useI18n();
   const owner = session.user!.id;
   const [maps, setMaps] = useState<MindmapSummary[]>([]);
   const [workspaces, setWorkspaces] = useState<WorkspaceSummary[]>([]);
@@ -519,7 +519,7 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
           <Terminal size={14}/><span>MCP / Agent</span>
         </button>
         <button type="button" className="lm-nav-item" onClick={() => { setMobileOpen(false); setPlanDialogOpen(true); }}>
-          <Gauge size={14}/><span>{locale === "zh" ? "方案与用量" : "Plan & Usage"}</span>
+          <Gauge size={14}/><span>{t.workspace.navPlanUsage}</span>
         </button>
       </nav>
 
@@ -563,7 +563,7 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
           </div>
         </div>
         <div className="lm-sidebar-bottom-actions">
-          <LanguageToggle compact/>
+          <LanguageToggle compact placement="top"/>
           <ThemeToggle theme={theme} toggle={toggleTheme} compact/>
           <button type="button" className="lm-icon-button-sm" title={t.workspace.logoutTitle} aria-label={t.workspace.logoutTitle} onClick={() => void logout()}>
             <LogOut size={14}/>

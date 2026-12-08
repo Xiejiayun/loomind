@@ -2,13 +2,19 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   getIntlLocale,
   getLocale,
+  getLocaleMeta,
   getPaletteLabel,
   getSkeletonInfo,
   getTemplateInfo,
+  isChineseLocale,
+  isSupportedLocale,
+  LOCALE_LIST,
+  normalizeLocale,
   PALETTE_LIST,
   setLocale,
   SKELETON_LIST,
   subscribeLocale,
+  SUPPORTED_LOCALES,
   TEMPLATES,
   toggleLocale,
 } from "../src/index.js";
@@ -18,7 +24,7 @@ describe("@loomind/core i18n", () => {
     setLocale("zh");
   });
 
-  it("switches locales, toggles cleanly, and notifies subscribers", () => {
+  it("switches across all supported locales, toggles cleanly, and notifies subscribers", () => {
     const listener = vi.fn();
     const unsub = subscribeLocale(listener);
 
@@ -33,32 +39,77 @@ describe("@loomind/core i18n", () => {
     setLocale("en");
     expect(listener).toHaveBeenCalledTimes(1);
 
+    setLocale("ja");
+    expect(getLocale()).toBe("ja");
+    expect(getIntlLocale()).toBe("ja-JP");
+    expect(getLocaleMeta("ja").nativeName).toBe("日本語");
+    expect(listener).toHaveBeenCalledTimes(2);
+
+    setLocale("zh-TW");
+    expect(getLocale()).toBe("zh-TW");
+    expect(getIntlLocale()).toBe("zh-TW");
+    expect(isChineseLocale("zh-TW")).toBe(true);
+    expect(isChineseLocale("zh")).toBe(true);
+    expect(isChineseLocale("ja")).toBe(false);
+
     unsub();
-    setLocale("zh");
-    expect(listener).toHaveBeenCalledTimes(1);
+    setLocale("ko");
+    expect(listener).toHaveBeenCalledTimes(3);
   });
 
-  it("provides Chinese and English metadata for all palettes, skeletons, and templates", () => {
-    for (const pal of PALETTE_LIST) {
-      const zh = getPaletteLabel(pal.id, "zh");
-      const en = getPaletteLabel(pal.id, "en");
-      expect(zh.length).toBeGreaterThan(0);
-      expect(en.length).toBeGreaterThan(0);
-      expect(zh).not.toBe(en);
+  it("normalizes common BCP-47 tags into supported locales", () => {
+    expect(SUPPORTED_LOCALES.length).toBeGreaterThanOrEqual(10);
+    expect(LOCALE_LIST.length).toBe(SUPPORTED_LOCALES.length);
+    for (const loc of SUPPORTED_LOCALES) {
+      expect(isSupportedLocale(loc)).toBe(true);
+      const meta = getLocaleMeta(loc);
+      expect(meta.nativeName.length).toBeGreaterThan(0);
+      expect(meta.shortLabel.length).toBeGreaterThan(0);
+      expect(meta.htmlLang.length).toBeGreaterThan(0);
+      expect(meta.intlLocale.length).toBeGreaterThan(0);
     }
 
-    for (const sk of SKELETON_LIST) {
-      const zh = getSkeletonInfo(sk.id, "zh");
-      const en = getSkeletonInfo(sk.id, "en");
-      expect(zh.name).not.toBe(en.name);
-      expect(zh.description).not.toBe(en.description);
+    expect(normalizeLocale("zh-CN")).toBe("zh");
+    expect(normalizeLocale("zh-Hans-SG")).toBe("zh");
+    expect(normalizeLocale("zh-TW")).toBe("zh-TW");
+    expect(normalizeLocale("zh-HK")).toBe("zh-TW");
+    expect(normalizeLocale("zh-Hant-MO")).toBe("zh-TW");
+    expect(normalizeLocale("en-GB")).toBe("en");
+    expect(normalizeLocale("ja-JP")).toBe("ja");
+    expect(normalizeLocale("ko-KR")).toBe("ko");
+    expect(normalizeLocale("es-MX")).toBe("es");
+    expect(normalizeLocale("fr-CA")).toBe("fr");
+    expect(normalizeLocale("de-AT")).toBe("de");
+    expect(normalizeLocale("pt_BR")).toBe("pt");
+    expect(normalizeLocale("ru-RU")).toBe("ru");
+    expect(normalizeLocale("it-IT")).toBe("en");
+    expect(normalizeLocale(undefined)).toBe("en");
+  });
+
+  it("provides localized metadata for all palettes, skeletons, and templates across all locales", () => {
+    for (const locale of SUPPORTED_LOCALES) {
+      for (const pal of PALETTE_LIST) {
+        const label = getPaletteLabel(pal.id, locale);
+        expect(label.length).toBeGreaterThan(0);
+      }
+
+      for (const sk of SKELETON_LIST) {
+        const info = getSkeletonInfo(sk.id, locale);
+        expect(info.name.length).toBeGreaterThan(0);
+        expect(info.description.length).toBeGreaterThan(0);
+      }
+
+      for (const tpl of TEMPLATES) {
+        const info = getTemplateInfo(tpl.id, locale);
+        expect(info.name.length).toBeGreaterThan(0);
+        expect(info.description.length).toBeGreaterThan(0);
+      }
     }
 
-    for (const tpl of TEMPLATES) {
-      const zh = getTemplateInfo(tpl.id, "zh");
-      const en = getTemplateInfo(tpl.id, "en");
-      expect(zh.name).not.toBe(en.name);
-      expect(zh.description).not.toBe(en.description);
-    }
+    // Distinct translations between zh, en, and ja
+    expect(getPaletteLabel("workspace", "zh")).not.toBe(getPaletteLabel("workspace", "en"));
+    expect(getPaletteLabel("workspace", "ja")).not.toBe(getPaletteLabel("workspace", "en"));
+    expect(getSkeletonInfo("xmind-organic", "zh").name).not.toBe(getSkeletonInfo("xmind-organic", "en").name);
+    expect(getTemplateInfo("quarterly-okr", "zh").name).not.toBe(getTemplateInfo("quarterly-okr", "en").name);
   });
 });

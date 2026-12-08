@@ -1,3 +1,4 @@
+import { LOCALE_LIST, type Locale } from "@mindmap/core/i18n";
 import type { MindmapSummary } from "./drafts/shared.js";
 import { isSharedWorkspace, PERSONAL, SHARED, spacePath, type WorkspaceSummary } from "./workspace-groups.js";
 
@@ -23,6 +24,7 @@ export interface WorkspaceCommandItem {
   sheetId?: string;
   topicId?: string;
   spaceId?: string;
+  targetLocale?: Locale;
   prompt?: string;
 }
 
@@ -39,6 +41,8 @@ export interface WorkspaceCommandInput {
     newMap: string;
     toggleTheme: string;
     toggleLang: string;
+    switchToLang?: (nativeName: string) => string;
+    currentLocale?: Locale;
     openCollection: (name: string) => string;
     switchSpace: (name: string) => string;
     readOnly: string;
@@ -78,10 +82,21 @@ export function buildWorkspaceCommandItems(input: WorkspaceCommandInput): Worksp
     });
   }
 
+  const localeItems: WorkspaceCommandItem[] = input.labels.switchToLang
+    ? LOCALE_LIST.filter((meta) => meta.code !== input.labels.currentLocale).map((meta) => ({
+        id: `action:locale:${meta.code}`,
+        group: "actions",
+        kind: "locale",
+        label: input.labels.switchToLang!(meta.nativeName),
+        meta: meta.englishName !== meta.nativeName ? meta.englishName : undefined,
+        targetLocale: meta.code,
+      }))
+    : [{ id: "action:locale", group: "actions", kind: "locale", label: input.labels.toggleLang }];
+
   const actionItems: WorkspaceCommandItem[] = [
     { id: "action:new-map", group: "actions", kind: "new-map", label: input.labels.newMap },
     { id: "action:theme", group: "actions", kind: "theme", label: input.labels.toggleTheme },
-    { id: "action:locale", group: "actions", kind: "locale", label: input.labels.toggleLang },
+    ...localeItems,
     { id: `space:${PERSONAL}`, group: "actions", kind: "space", label: input.labels.openCollection(input.labels.myMaps), spaceId: PERSONAL },
     { id: `space:${SHARED}`, group: "actions", kind: "space", label: input.labels.openCollection(input.labels.sharedMaps), spaceId: SHARED },
     ...input.workspaces.map<WorkspaceCommandItem>((ws) => ({

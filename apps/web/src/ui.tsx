@@ -1,5 +1,6 @@
-import { Languages, Moon, Sun } from "lucide-react";
-import type { MouseEvent } from "react";
+import { Check, ChevronDown, Languages, Moon, Sun } from "lucide-react";
+import { useEffect, useId, useRef, useState, type MouseEvent } from "react";
+import { getLocaleMeta, LOCALE_LIST, type Locale } from "@mindmap/core/i18n";
 import { useI18n } from "./i18n.js";
 import { AppLink } from "./navigation.js";
 
@@ -81,24 +82,105 @@ export function ThemeToggle({ theme, toggle, compact = false }: { theme: UiTheme
   );
 }
 
-export function LanguageToggle({ compact = false }: { compact?: boolean }) {
-  const { t, toggleLocale } = useI18n();
+export function LanguageToggle({
+  compact = false,
+  placement = "bottom",
+}: {
+  compact?: boolean;
+  placement?: "bottom" | "top";
+}) {
+  const { locale, t, setLocale } = useI18n();
+  const [open, setOpen] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const menuId = useId();
+  const currentMeta = getLocaleMeta(locale);
+
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (!rootRef.current?.contains(event.target as Node)) {
+        setOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setOpen(false);
+        triggerRef.current?.focus();
+      }
+    };
+    window.addEventListener("pointerdown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [open]);
+
+  const handleSelect = (next: Locale) => {
+    setLocale(next);
+    setOpen(false);
+    triggerRef.current?.focus();
+  };
+
   return (
-    <button
-      type="button"
-      className={compact ? "lm-icon-button-sm lm-lang-toggle" : "lm-icon-button lm-lang-toggle"}
-      onClick={() => toggleLocale()}
-      aria-label={t.common.switchLangAria}
-      title={t.common.switchLangAria}
-    >
-      {compact ? (
-        <span style={{ fontSize: 11, fontWeight: 600, letterSpacing: "0.02em" }}>{t.common.langToggleLabel}</span>
-      ) : (
-        <span style={{ display: "inline-flex", alignItems: "center", gap: 4, fontSize: 11.5, fontWeight: 500 }}>
-          <Languages size={13} />
-          <span>{t.common.langToggleLabel}</span>
-        </span>
+    <div ref={rootRef} className={`lm-lang-menu-wrap${open ? " is-open" : ""}`}>
+      <button
+        ref={triggerRef}
+        type="button"
+        className={compact ? "lm-icon-button-sm lm-lang-toggle" : "lm-icon-button lm-lang-toggle"}
+        onClick={() => setOpen((prev) => !prev)}
+        aria-label={t.common.switchLangAria}
+        title={`${t.common.languageMenuTitle} · ${currentMeta.nativeName}`}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-controls={open ? menuId : undefined}
+      >
+        {compact ? (
+          <span className="lm-lang-short">{currentMeta.shortLabel}</span>
+        ) : (
+          <span className="lm-lang-trigger-inner">
+            <Languages size={13} aria-hidden="true" />
+            <span>{currentMeta.shortLabel}</span>
+            <ChevronDown size={11} className="lm-lang-caret" aria-hidden="true" />
+          </span>
+        )}
+      </button>
+
+      {open && (
+        <div
+          id={menuId}
+          role="menu"
+          aria-label={t.common.languageMenuTitle}
+          className={`lm-lang-menu ${placement === "top" ? "is-top" : "is-bottom"}${compact ? " is-compact" : ""}`}
+        >
+          {LOCALE_LIST.map((item) => {
+            const active = item.code === locale;
+            return (
+              <button
+                key={item.code}
+                type="button"
+                role="menuitemradio"
+                aria-checked={active}
+                lang={item.htmlLang}
+                className={`lm-lang-option${active ? " is-active" : ""}`}
+                onClick={() => handleSelect(item.code)}
+              >
+                <span className="lm-lang-option-names">
+                  <span className="lm-lang-option-native">{item.nativeName}</span>
+                  {item.nativeName !== item.englishName && (
+                    <span className="lm-lang-option-en">{item.englishName}</span>
+                  )}
+                </span>
+                <span className="lm-lang-option-check" aria-hidden="true">
+                  {active ? <Check size={13} /> : null}
+                </span>
+              </button>
+            );
+          })}
+        </div>
       )}
-    </button>
+    </div>
   );
 }

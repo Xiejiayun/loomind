@@ -1,11 +1,20 @@
 import { useSyncExternalStore } from "react";
-import { getLocale, subscribeLocale, toggleLocale, type Locale } from "@mindmap/core/i18n";
+import { getLocale, setLocale, subscribeLocale, toggleLocale, type Locale } from "@mindmap/core/i18n";
+import type { WebMessages } from "./locales/types.js";
+import { zhTW } from "./locales/zh-TW.js";
+import { ja } from "./locales/ja.js";
+import { ko } from "./locales/ko.js";
+import { es } from "./locales/es.js";
+import { fr } from "./locales/fr.js";
+import { de } from "./locales/de.js";
+import { pt } from "./locales/pt.js";
+import { ru } from "./locales/ru.js";
 
 export function useWebLocale(): Locale {
   return useSyncExternalStore(subscribeLocale, getLocale, getLocale);
 }
 
-const zh = {
+const zh: WebMessages = {
   meta: {
     mapTitle: "导图 — Loomind",
     workspaceTitle: "工作区 — Loomind",
@@ -31,8 +40,9 @@ const zh = {
     brandHomeAria: "Loomind 首页",
     switchToLight: "切换到亮色模式",
     switchToDark: "切换到深色模式",
-    switchLangAria: "切换为英文 (Switch to English)",
-    langToggleLabel: "EN",
+    switchLangAria: "切换语言 (Switch language)",
+    langToggleLabel: "简中",
+    languageMenuTitle: "选择界面语言",
   },
   landing: {
     navAria: "主页导航",
@@ -230,6 +240,7 @@ const zh = {
     navHome: "新建",
     navShared: "共享导图",
     navSearch: "搜索",
+    navPlanUsage: "方案与用量",
     logoutTitle: "退出登录",
     logoutFailed: "退出失败，请重试。",
     readLocalError: "无法读取本机导图。",
@@ -272,9 +283,11 @@ const zh = {
     createWithAi: (q: string) => `用 AI 生成导图：「${q}」`,
     groupMaps: "导图",
     groupActions: "快捷操作",
+    knowledgeMatches: (count: number) => `跨图节点命中 (${count})`,
     newMap: "新建导图",
     toggleTheme: "切换暗色 / 亮色主题",
-    toggleLang: "切换界面语言 (中文 / English)",
+    toggleLang: "切换界面语言",
+    switchToLang: (nativeName: string) => `切换语言：${nativeName}`,
     openCollection: (name: string) => `打开：${name}`,
     switchSpace: (name: string) => `切换到工作区：${name}`,
     workspaceSharedMeta: "已共享",
@@ -358,12 +371,16 @@ const zh = {
     loadingShared: "正在读取共享导图…",
     readonlyBanner: "只读共享 · 自动显示已保存的更新",
     retrying: "暂时无法刷新导图，正在重新连接…",
+    protectedTitle: "输入访问密码查看简报",
+    protectedPlaceholder: "访问密码…",
+    protectedUnlock: "解锁",
+    protectedWrongPassword: "访问密码不正确，请重试。",
   },
   review: {
     title: "节点评论", hint: "只有导图成员能看到评论和发言者的账号邮箱。公开链接、导出文件和版本历史均不包含评论。",
     policy: "允许查看者评论", readOnly: "你可以阅读讨论。只有所有者允许后，查看者才能留言。",
     selected: (title: string) => `当前节点：${title}`, selectOne: "请先在导图上选中一个节点，再发起讨论。",
-    newComment: "新评论", start: "发起讨论", all: "所有节点的讨论", empty: "还没有讨论。",
+    newComment: "新评论", start: "发起讨论", all: "所有节点的讨论", filterAll: "全部", empty: "还没有讨论。",
     removed: "节点已移除", untitled: "无标题节点", open: "待解决", resolved: "已解决", resolve: "标为已解决", reopen: "重新打开讨论",
     resolvedBy: (name: string) => `由 ${name} 解决`, reply: "回复内容", send: "发送回复", focus: "聚焦此节点",
     refresh: "刷新讨论", more: "加载更早的记录", loading: "正在读取评论…",
@@ -547,9 +564,45 @@ const zh = {
     outlineInvalidTree: "大纲无法生成有效导图，请检查层级。",
     topicLength: "主题需在 1 到 120 字之间。",
   },
+  mcpDialog: {
+    title: "连接外部 AI Agent (MCP)",
+    desc: "生成个人 API 密钥，让 Claude Code、GitHub Copilot 或 Cursor 直接创建、增量编辑 Loomind 导图并读取你的人类评审意见。",
+    namePlaceholder: "密钥名称（如 Claude Code）",
+    scopeWrite: "读写 (maps:write)",
+    scopeRead: "只读 (maps:read)",
+    createBtn: "生成",
+    newTokenNotice: "新密钥仅显示一次，请立即复制保存：",
+    copied: "已复制",
+    copy: "复制",
+    copyJson: "复制 JSON",
+    configHeading: "MCP 客户端配置（Claude Code / Cursor / Copilot）",
+    activeTokens: (count: number) => `有效密钥 (${count})`,
+    loading: "加载中…",
+    empty: "尚未创建个人 API 密钥。",
+    confirmRevoke: "确认撤销",
+    revoke: "撤销",
+    clipboardError: "无法访问剪贴板，请手动选中并复制。",
+  },
+  planDialog: {
+    title: "账户方案与配额用量",
+    desc: "Loomind 核心思维导图编辑、多结构混排与无水印高清矢量导出永久免费开放。",
+    loading: "正在读取实时用量…",
+    currentPlan: "当前方案：",
+    dailyAiQuota: "今日 AI 配额",
+    activeMaps: (count: number) => `活跃导图：${count}`,
+    trashCount: (count: number) => `回收站：${count}`,
+    mcpTokens: (count: number) => `MCP 密钥：${count}`,
+    enabledCapabilities: "已启用核心能力",
+    capExports: "无水印 PDF / SVG / PNG / PPTX",
+    capSpatialDiff: "画布 Spatial Diff 提案审阅",
+    capEvidence: "证据溯源与 Red Team 质检",
+    capMcp: "MCP Agent 双向桥接",
+    capKnowledge: "跨图全文检索与双链",
+    capPitch: "导演版 Pitch 2.0 & 文稿编译",
+  },
 };
 
-const en: typeof zh = {
+const en: WebMessages = {
   meta: {
     mapTitle: "Mind Map — Loomind",
     workspaceTitle: "Workspace — Loomind",
@@ -575,8 +628,9 @@ const en: typeof zh = {
     brandHomeAria: "Loomind Home",
     switchToLight: "Switch to light mode",
     switchToDark: "Switch to dark mode",
-    switchLangAria: "切换为中文 (Switch to Chinese)",
-    langToggleLabel: "中文",
+    switchLangAria: "Switch language",
+    langToggleLabel: "EN",
+    languageMenuTitle: "Select language",
   },
   landing: {
     navAria: "Primary navigation",
@@ -774,6 +828,7 @@ const en: typeof zh = {
     navHome: "New",
     navShared: "Shared maps",
     navSearch: "Search",
+    navPlanUsage: "Plan & Usage",
     logoutTitle: "Sign out",
     logoutFailed: "Sign out failed. Please try again.",
     readLocalError: "Unable to load local maps.",
@@ -816,9 +871,11 @@ const en: typeof zh = {
     createWithAi: (q: string) => `Generate mind map with AI: "${q}"`,
     groupMaps: "Mind Maps",
     groupActions: "Quick Actions",
+    knowledgeMatches: (count: number) => `Knowledge Matches (${count})`,
     newMap: "New mind map",
     toggleTheme: "Toggle dark / light theme",
-    toggleLang: "Switch language (中文 / English)",
+    toggleLang: "Switch language",
+    switchToLang: (nativeName: string) => `Switch language: ${nativeName}`,
     openCollection: (name: string) => `Open: ${name}`,
     switchSpace: (name: string) => `Switch to workspace: ${name}`,
     workspaceSharedMeta: "Shared",
@@ -904,12 +961,16 @@ const en: typeof zh = {
     loadingShared: "Loading shared mind map…",
     readonlyBanner: "Read-only share · Follows saved changes",
     retrying: "Cannot refresh the map right now. Reconnecting…",
+    protectedTitle: "Enter password to view brief",
+    protectedPlaceholder: "Access password…",
+    protectedUnlock: "Unlock",
+    protectedWrongPassword: "Incorrect password. Please try again.",
   },
   review: {
     title: "Node comments", hint: "Only map members see comments and authors’ account emails. Public links, exported files and map history do not include comments.",
     policy: "Allow viewers to comment", readOnly: "You can read discussions. Only the owner can enable commenting for viewers.",
     selected: (title: string) => `Selected topic: ${title}`, selectOne: "Select one topic on the map to start a discussion.",
-    newComment: "New comment", start: "Start discussion", all: "Discussions on all topics", empty: "No discussions yet.",
+    newComment: "New comment", start: "Start discussion", all: "Discussions on all topics", filterAll: "All", empty: "No discussions yet.",
     removed: "Topic removed", untitled: "Untitled topic", open: "Open", resolved: "Resolved", resolve: "Resolve discussion", reopen: "Reopen discussion",
     resolvedBy: (name: string) => `Resolved by ${name}`, reply: "Reply", send: "Post reply", focus: "Focus on this topic",
     refresh: "Refresh discussions", more: "Load older entries", loading: "Loading comments…",
@@ -1094,15 +1155,62 @@ const en: typeof zh = {
     outlineInvalidTree: "Could not build a valid mind map from this outline. Check its hierarchy.",
     topicLength: "Topic must be between 1 and 120 characters.",
   },
+  mcpDialog: {
+    title: "Connect AI Agents via MCP",
+    desc: "Generate a personal API token so Claude Code, GitHub Copilot, or Cursor can create, incrementally edit, and read human reviews on your Loomind maps.",
+    namePlaceholder: "Token name (e.g. Claude Code)",
+    scopeWrite: "Read & Write",
+    scopeRead: "Read-only",
+    createBtn: "Create",
+    newTokenNotice: "New token (shown once):",
+    copied: "Copied",
+    copy: "Copy",
+    copyJson: "Copy JSON",
+    configHeading: "MCP Client Config (Claude Code / Cursor / Copilot)",
+    activeTokens: (count: number) => `Active Tokens (${count})`,
+    loading: "Loading…",
+    empty: "No API tokens yet.",
+    confirmRevoke: "Confirm revoke",
+    revoke: "Revoke",
+    clipboardError: "Clipboard unavailable. Please select and copy manually.",
+  },
+  planDialog: {
+    title: "Plan & Quota Usage",
+    desc: "Core mind mapping, mixed layouts, and watermark-free vector exports are permanently free.",
+    loading: "Loading live usage…",
+    currentPlan: "Current Plan: ",
+    dailyAiQuota: "Daily AI Quota",
+    activeMaps: (count: number) => `Active maps: ${count}`,
+    trashCount: (count: number) => `Trash: ${count}`,
+    mcpTokens: (count: number) => `MCP tokens: ${count}`,
+    enabledCapabilities: "Enabled Capabilities",
+    capExports: "Watermark-free PDF/SVG/PNG/PPTX",
+    capSpatialDiff: "Canvas Spatial Diff review",
+    capEvidence: "Evidence provenance & Red Team",
+    capMcp: "MCP Agent bidirectional bridge",
+    capKnowledge: "Cross-map FTS5 & backlinks",
+    capPitch: "Director Pitch 2.0 & brief compiler",
+  },
 };
 
-const DICT: Record<Locale, typeof zh> = { zh, en };
+const DICT: Record<Locale, WebMessages> = {
+  zh,
+  "zh-TW": zhTW,
+  en,
+  ja,
+  ko,
+  es,
+  fr,
+  de,
+  pt,
+  ru,
+};
 
-export function getWebMessages(locale: Locale = getLocale()) {
-  return DICT[locale];
+export function getWebMessages(locale: Locale = getLocale()): WebMessages {
+  return DICT[locale] ?? DICT.en;
 }
 
 export function useI18n() {
   const locale = useWebLocale();
-  return { locale, t: DICT[locale], toggleLocale };
+  return { locale, t: DICT[locale] ?? DICT.en, setLocale, toggleLocale };
 }

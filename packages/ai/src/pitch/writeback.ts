@@ -1,6 +1,7 @@
 import {
   findTopicLocation,
   getLocale,
+  isChineseLocale,
   richTextToPlainText,
   sanitizeSafeHref,
   type Locale,
@@ -74,6 +75,7 @@ export function buildSlideWriteBackProposals(
 
   const action: SlideWriteBackAction = opts?.action ?? "all";
   const locale: Locale = opts?.locale ?? getLocale();
+  const isEn = !isChineseLocale(locale);
   const explicitTarget = opts?.targetTopicId;
   const ops: AiSafeCommand[] = [];
 
@@ -155,7 +157,7 @@ export function buildSlideWriteBackProposals(
           newChildren.push({
             title: normalizedTitle,
             ...(detailText ? { subtitle: detailText } : {}),
-            labels: [block.tableRole === "risk" ? (locale === "en" ? "Risk" : "风险") : (locale === "en" ? "Action" : "行动")],
+            labels: [block.tableRole === "risk" ? (isEn ? "Risk" : "风险") : (isEn ? "Action" : "行动")],
             task: row.highlight ? "blocked" : "todo",
             origin: "human",
           });
@@ -168,7 +170,7 @@ export function buildSlideWriteBackProposals(
         newChildren.push({
           title,
           subtitle: block.label.slice(0, 120),
-          labels: [block.tone === "warning" ? (locale === "en" ? "Risk" : "风险") : (locale === "en" ? "Decision" : "决策")],
+          labels: [block.tone === "warning" ? (isEn ? "Risk" : "风险") : (isEn ? "Decision" : "决策")],
           task: "todo",
           origin: "human",
         });

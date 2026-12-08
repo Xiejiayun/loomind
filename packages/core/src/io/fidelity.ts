@@ -1,4 +1,4 @@
-import { getLocale, type Locale } from "../i18n.js";
+import { getLocale, isChineseLocale, type Locale } from "../i18n.js";
 import type { MindmapDocument } from "../model/document.js";
 import { collectAllTopics } from "../model/invariants.js";
 
@@ -23,7 +23,7 @@ export function getExportFidelityReport(
   format: ExportFormat,
   locale: Locale = getLocale(),
 ): ExportFidelityReport {
-  const isEn = locale === "en";
+  const isEn = !isChineseLocale(locale);
   const sheet = doc.sheets.find((s) => s.id === doc.activeSheetId) ?? doc.sheets[0];
   const topics = Array.from(collectAllTopics(sheet).values());
 

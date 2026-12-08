@@ -26,8 +26,8 @@ interface EntitlementsData {
 }
 
 export function PlanUsageDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
-  const { locale } = useI18n();
-  const isZh = locale === "zh";
+  const { t } = useI18n();
+  const p = t.planDialog;
   const dialog = useRef<HTMLDialogElement>(null);
   const [data, setData] = useState<EntitlementsData | null>(null);
   const [error, setError] = useState("");
@@ -69,35 +69,33 @@ export function PlanUsageDialog({ open, onClose }: { open: boolean; onClose: () 
           <div className="lm-modal-heading">
             <div>
               <span className="lm-eyebrow">PLAN & USAGE</span>
-              <h2 id="lm-plan-title">{isZh ? "账户方案与配额用量" : "Plan & Quota Usage"}</h2>
+              <h2 id="lm-plan-title">{p.title}</h2>
             </div>
-            <button type="button" className="lm-icon-button-sm" aria-label={isZh ? "关闭" : "Close"} onClick={() => dialog.current?.close()}>
+            <button type="button" className="lm-icon-button-sm" aria-label={t.common.close} onClick={() => dialog.current?.close()}>
               <X size={15} />
             </button>
           </div>
           <p className="lm-modal-description">
-            {isZh
-              ? "Loomind 核心思维导图编辑、多结构混排与无水印高清矢量导出永久免费开放。"
-              : "Core mind mapping, mixed layouts, and watermark-free vector exports are permanently free."}
+            {p.desc}
           </p>
 
           {error && <p className="lm-form-error" role="alert">{error}</p>}
 
           {!data && !error ? (
-            <p className="lm-muted">{isZh ? "正在读取实时用量…" : "Loading live usage…"}</p>
+            <p className="lm-muted">{p.loading}</p>
           ) : data && (
             <div style={{ display: "grid", gap: 14 }}>
               <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "12px 14px", borderRadius: 12, border: "1px solid var(--lm-border-strong)", background: "var(--lm-bg-elevated)" }}>
                 <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                   <Crown size={16} />
-                  <strong>{isZh ? "当前方案：" : "Current Plan: "}{data.planTier.toUpperCase()}</strong>
+                  <strong>{p.currentPlan}{data.planTier.toUpperCase()}</strong>
                 </div>
                 <span style={{ fontSize: 11, opacity: 0.75 }}>{data.status}</span>
               </div>
 
               <div style={{ padding: 12, borderRadius: 12, border: "1px solid var(--lm-border-subtle)", background: "var(--lm-bg-elevated)" }}>
                 <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, marginBottom: 6 }}>
-                  <span><Gauge size={13} style={{ display: "inline", marginRight: 4 }} />{isZh ? "今日 AI 配额" : "Daily AI Quota"}</span>
+                  <span><Gauge size={13} style={{ display: "inline", marginRight: 4 }} />{p.dailyAiQuota}</span>
                   <strong>{data.usage.aiUsedToday} / {data.usage.aiDailyLimit}</strong>
                 </div>
                 <div style={{ height: 6, borderRadius: 99, background: "rgba(148,163,184,0.2)", overflow: "hidden" }}>
@@ -106,21 +104,21 @@ export function PlanUsageDialog({ open, onClose }: { open: boolean; onClose: () 
               </div>
 
               <div style={{ display: "flex", flexWrap: "wrap", gap: 12, fontSize: 12, opacity: 0.85 }}>
-                <span>{isZh ? `活跃导图：${data.usage.mapCount}` : `Active maps: ${data.usage.mapCount}`}</span>
-                <span>{isZh ? `回收站：${data.usage.trashedCount}` : `Trash: ${data.usage.trashedCount}`}</span>
-                <span>{isZh ? `MCP 密钥：${data.usage.activeTokenCount}` : `MCP tokens: ${data.usage.activeTokenCount}`}</span>
+                <span>{p.activeMaps(data.usage.mapCount)}</span>
+                <span>{p.trashCount(data.usage.trashedCount)}</span>
+                <span>{p.mcpTokens(data.usage.activeTokenCount)}</span>
               </div>
 
               <div style={{ padding: 12, borderRadius: 12, border: "1px solid var(--lm-border-subtle)", fontSize: 12 }}>
-                <div style={{ fontWeight: 600, marginBottom: 8 }}>{isZh ? "已启用核心能力" : "Enabled Capabilities"}</div>
+                <div style={{ fontWeight: 600, marginBottom: 8 }}>{p.enabledCapabilities}</div>
                 <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6 }}>
                   {[
-                    [isZh ? "无水印 PDF / SVG / PNG / PPTX" : "Watermark-free PDF/SVG/PNG/PPTX", data.features.watermarkFreeExports],
-                    [isZh ? "画布 Spatial Diff 提案审阅" : "Canvas Spatial Diff review", data.features.spatialDiffReview],
-                    [isZh ? "证据溯源与 Red Team 质检" : "Evidence provenance & Red Team", data.features.evidenceProvenance],
-                    [isZh ? "MCP Agent 双向桥接" : "MCP Agent bidirectional bridge", data.features.mcpAgentBridge],
-                    [isZh ? "跨图全文检索与双链" : "Cross-map FTS5 & backlinks", data.features.crossMapKnowledgeSearch],
-                    [isZh ? "导演版 Pitch 2.0 & 文稿编译" : "Director Pitch 2.0 & brief compiler", data.features.directorPitch],
+                    [p.capExports, data.features.watermarkFreeExports],
+                    [p.capSpatialDiff, data.features.spatialDiffReview],
+                    [p.capEvidence, data.features.evidenceProvenance],
+                    [p.capMcp, data.features.mcpAgentBridge],
+                    [p.capKnowledge, data.features.crossMapKnowledgeSearch],
+                    [p.capPitch, data.features.directorPitch],
                   ].map(([label, enabled]) => (
                     <span key={String(label)} style={{ display: "flex", alignItems: "center", gap: 6, opacity: enabled ? 1 : 0.45 }}>
                       <Check size={13} style={{ color: "#10b981", flexShrink: 0 }} /> {label}

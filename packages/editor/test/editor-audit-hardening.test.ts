@@ -8,6 +8,7 @@ import {
   createSheet,
   createTopic,
   LayoutEngine,
+  SUPPORTED_LOCALES,
   type CommandRejection,
   type InlineAsset,
 } from "@loomind/core";
@@ -159,11 +160,13 @@ describe("Track B editor audit hardening", () => {
       "INVALID_PITCH_DECK",
       "INVALID_COMMAND",
     ];
-    for (const locale of ["zh", "en"] as const) {
+    for (const locale of SUPPORTED_LOCALES) {
       const messages = getEditorMessages(locale);
       for (const code of allCodes) {
         expect(messages.rejections[code], `${locale}.${code}`).toBeTruthy();
       }
+      expect(messages.toolbar.export, `${locale}.toolbar.export`).toBeTruthy();
+      expect(messages.structures.mindmap, `${locale}.structures.mindmap`).toBeTruthy();
     }
   });
 

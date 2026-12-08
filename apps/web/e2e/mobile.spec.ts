@@ -16,9 +16,11 @@ test("landing header and signed-in mobile editor keep touch targets and topic ed
   const header = page.locator(".lm-site-header");
   await expect(header).toBeVisible();
   for (const control of await header.locator("a, button").all()) await expectTouchTarget(control);
-  await header.getByRole("button", { name: /Switch to Chinese/ }).tap();
+  await header.getByRole("button", { name: /Switch language/ }).tap();
+  await page.getByRole("menuitemradio", { name: /简体中文/ }).tap();
   for (const control of await header.locator("a, button").all()) await expectTouchTarget(control);
-  await header.getByRole("button", { name: /Switch to English/ }).tap();
+  await header.getByRole("button", { name: /Switch language/ }).tap();
+  await page.getByRole("menuitemradio", { name: /English/ }).tap();
   const enterLink = header.getByRole("link", { name: "Enter workspace" });
   await expect(enterLink).toHaveAttribute("href", "/app");
   await enterLink.tap();

@@ -130,7 +130,7 @@ function ReviewDialog({ owner, mapId, onClose }: Target & { onClose: () => void 
                 className={statusFilter === tab ? "lm-primary-button" : "lm-secondary-button"}
                 style={{ padding: "3px 9px", fontSize: 11 }}
               >
-                {tab === "all" ? (locale === "zh" ? "全部" : "All") : tab === "open" ? msg.open : msg.resolved}
+                {tab === "all" ? msg.filterAll : tab === "open" ? msg.open : msg.resolved}
               </button>
             ))}
           </div>

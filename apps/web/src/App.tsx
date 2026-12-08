@@ -2,6 +2,7 @@ import { Component, lazy, Suspense, useEffect, useState, type ReactNode } from "
 import { ArrowDown, ArrowRight, Boxes, GitBranch, Sparkles } from "lucide-react";
 import { useSession } from "./auth/session.js";
 import type { Session } from "./auth/shared.js";
+import { getLocaleMeta } from "@mindmap/core/i18n";
 import { acceptInvite, previewInvite, type InvitePreview } from "./api.js";
 import { MAP_ID } from "./drafts/shared.js";
 import { useI18n } from "./i18n.js";
@@ -100,7 +101,7 @@ export function App() {
   const { t, locale } = useI18n();
 
   useEffect(() => {
-    document.documentElement.lang = locale === "en" ? "en" : "zh-CN";
+    document.documentElement.lang = getLocaleMeta(locale).htmlLang;
   }, [locale]);
 
   useEffect(() => {
@@ -210,7 +211,7 @@ function Landing({ theme, toggle }: { theme: UiTheme; toggle: () => void }) {
     <main className="lm-public-main">
       <section className="lm-hero lm-container">
         <div className="lm-hero-pill"><span className="lm-live-dot"/>{t.landing.heroPill}</div>
-        <h1>{t.landing.heroTitleLine1}{locale === "en" ? " " : ""}<span>{t.landing.heroTitleLine2}</span></h1>
+        <h1>{t.landing.heroTitleLine1}{getLocaleMeta(locale).cjkScript ? "" : " "}<span>{t.landing.heroTitleLine2}</span></h1>
         <p className="lm-hero-subtitle">{t.landing.heroSubtitle}</p>
         <div className="lm-hero-actions">
           <AppLink href="/app" className="lm-primary-button">{t.landing.workspaceCta} <ArrowRight size={14}/></AppLink>

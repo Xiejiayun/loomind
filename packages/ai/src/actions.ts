@@ -5,6 +5,7 @@ import {
   findTopicLocation,
   generateId,
   getLocale,
+  isChineseLocale,
   richTextToPlainText,
   type CommandRejection,
   type Locale,
@@ -139,12 +140,13 @@ const sleep = (ms: number, signal?: AbortSignal) =>
 
 function missingProvider(tier: AiTier | undefined, locale: Locale): AiClientError {
   return new AiClientError(tier === "pro" ? "PRO_NOT_CONFIGURED" : "FREE_UNAVAILABLE",
-    locale === "en" ? "No AI provider is configured." : "尚未配置 AI 服务。");
+    !isChineseLocale(locale) ? "No AI provider is configured." : "尚未配置 AI 服务。");
 }
 
 function buildLocalDemoPlan(prompt: string, locale: Locale): AiMindmapStream {
-  const topic = summarizePromptTopic(prompt, locale === "en" ? "Mind Map" : "思维导图");
-  if (locale === "en") {
+  const isEn = !isChineseLocale(locale);
+  const topic = summarizePromptTopic(prompt, isEn ? "Mind Map" : "思维导图");
+  if (isEn) {
     return {
       title: topic,
       recommendedStructure: "mindmap",
@@ -247,8 +249,9 @@ export interface ApplyAiCommandsReport {
 }
 
 function branchArrangementNotice(rejected: CommandRejection | void, locale: Locale): string {
-  if (!rejected) return locale === "en" ? "The main branches are already in that arrangement." : "一级分支已经是这个排列。";
-  if (locale === "en") {
+  const isEn = !isChineseLocale(locale);
+  if (!rejected) return isEn ? "The main branches are already in that arrangement." : "一级分支已经是这个排列。";
+  if (isEn) {
     switch (rejected.code) {
       case "BRANCH_LAYOUT_UNSUPPORTED": return "Left/right arrangement requires a bilateral mind map.";
       case "BRANCH_RANGE_BROKEN": return "Branches were not moved: keep the topics covered by a summary or boundary together.";
@@ -265,7 +268,7 @@ export function applyAiCommandsDetailed(
   coalesceKey: string,
   locale: Locale = getLocale(),
 ): ApplyAiCommandsReport {
-  const isEn = locale === "en";
+  const isEn = !isChineseLocale(locale);
   let applied = 0;
   let editNotice: string | undefined;
   let addedNodes = 0;
@@ -731,7 +734,7 @@ export async function executeRemoteAiStream(opts: {
   } = opts;
   const locale = opts.locale ?? getLocale();
   if (!transport) throw missingProvider(tier, locale);
-  const isEn = locale === "en";
+  const isEn = !isChineseLocale(locale);
   if (isPitchAiIntent(intent)) {
     throw new AiClientError(
       "INVALID_REQUEST",
@@ -1252,7 +1255,7 @@ export async function streamGenerateMindmap(opts: StreamGenerateOptions): Promis
     onPivotSuggestions,
   } = opts;
   const locale = opts.locale ?? getLocale();
-  const isEn = locale === "en";
+  const isEn = !isChineseLocale(locale);
 
   if (!prompt.trim() && !(sourcePassages && sourcePassages.length > 0)) {
     throw new AiClientError("INVALID_REQUEST", isEn ? "Enter a question or topic." : "请输入问题或主题。");
@@ -1586,18 +1589,18 @@ export async function runNodeAiActionDetailed(
   const doc = adapter.getDocument();
   const sheet = doc.sheets.find((s) => s.id === sheetId);
   if (!sheet) {
-    const msg = locale === "en" ? "Sheet not found" : "未找到画布";
+    const msg = !isChineseLocale(locale) ? "Sheet not found" : "未找到画布";
     return { message: msg, summary: msg, appliedCount: 0 };
   }
   const loc = findTopicLocation(sheet, topicId);
   if (!loc) {
-    const msg = locale === "en" ? "Topic not found" : "未找到主题";
+    const msg = !isChineseLocale(locale) ? "Topic not found" : "未找到主题";
     return { message: msg, summary: msg, appliedCount: 0 };
   }
 
   const title = richTextToPlainText(loc.topic.title);
   const deletedSet = new Set(doc.deletedIds);
-  const isEn = locale === "en";
+  const isEn = !isChineseLocale(locale);
   const coalesceKey = `ai-node:${action}:${Date.now().toString(36)}`;
 
   const plan: AiExecutionPlan = {

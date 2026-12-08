@@ -4,6 +4,7 @@ import {
   extractPitchSignals,
   generateId,
   getLocale,
+  isChineseLocale,
   getPitchDeckJsonByteLength,
   PITCH_DECK_MAX_JSON_BYTES,
   PITCH_DECK_MAX_SLIDES,
@@ -269,7 +270,7 @@ export function defaultPitchIntentForSheet(
     } else if (inferred === "English" || /[A-Za-z]{2,}/.test(digest.rootTitle)) {
       language = "en";
     } else {
-      language = resolvedLocale === "en" ? "en" : "zh";
+      language = !isChineseLocale(resolvedLocale) ? "en" : "zh";
     }
   }
 
@@ -377,7 +378,7 @@ export async function generatePitchOutline(
       if (!parsed.success) {
         throw new AiClientError(
           "INVALID_OUTPUT",
-          locale === "en"
+          !isChineseLocale(locale)
             ? "Received an invalid presentation storyboard from AI."
             : "AI 返回的演示故事板结构无效。",
         );
@@ -390,7 +391,7 @@ export async function generatePitchOutline(
   if (!receivedOutline) {
     throw new AiClientError(
       "INVALID_OUTPUT",
-      locale === "en"
+      !isChineseLocale(locale)
         ? "AI stream ended without producing a presentation storyboard."
         : "AI 流已结束，但未返回演示故事板。",
     );
@@ -542,7 +543,7 @@ export async function synthesizePitchDeck(
   if (orderedSlides.length === 0) {
     throw new AiClientError(
       "INVALID_OUTPUT",
-      locale === "en"
+      !isChineseLocale(locale)
         ? "AI stream ended without generating any presentation slides."
         : "AI 流已结束，但未生成任何演示页面。",
     );
@@ -587,7 +588,7 @@ export async function synthesizePitchDeck(
     const byteLen = getPitchDeckJsonByteLength(budgetedDeck);
     throw new AiClientError(
       "INVALID_OUTPUT",
-      locale === "en"
+      !isChineseLocale(locale)
         ? `Generated presentation deck failed schema validation (${byteLen} bytes): ${schemaCheck.error.issues[0]?.message ?? "invalid structure"}.`
         : `生成的演示文稿未通过结构或体积校验（${byteLen} 字节）：${schemaCheck.error.issues[0]?.message ?? "结构无效"}。`,
     );
@@ -633,7 +634,7 @@ export async function runPitchSlideOp(
   if (!targetSlide) {
     throw new AiClientError(
       "INVALID_REQUEST",
-      locale === "en" ? `Slide "${slideId}" not found in deck.` : `演示文稿中未找到页面「${slideId}」。`,
+      !isChineseLocale(locale) ? `Slide "${slideId}" not found in deck.` : `演示文稿中未找到页面「${slideId}」。`,
     );
   }
 
@@ -677,7 +678,7 @@ export async function runPitchSlideOp(
       if (!parsed.success) {
         throw new AiClientError(
           "INVALID_OUTPUT",
-          locale === "en" ? "AI returned an invalid updated slide." : "AI 返回的更新页面结构无效。",
+          !isChineseLocale(locale) ? "AI returned an invalid updated slide." : "AI 返回的更新页面结构无效。",
         );
       }
       patchedSlide = { ...parsed.data, slideId: targetSlide.slideId };
@@ -695,7 +696,7 @@ export async function runPitchSlideOp(
   if (!patchedSlide) {
     throw new AiClientError(
       "INVALID_OUTPUT",
-      locale === "en"
+      !isChineseLocale(locale)
         ? "AI stream ended without returning an updated slide."
         : "AI 流已结束，但未返回更新后的页面。",
     );
@@ -750,7 +751,7 @@ export async function researchPitchGap(
   if (!cleanPrompt) {
     throw new AiClientError(
       "INVALID_REQUEST",
-      locale === "en" ? "Please provide a gap prompt to research." : "请提供需要检索验证的缺口问题。",
+      !isChineseLocale(locale) ? "Please provide a gap prompt to research." : "请提供需要检索验证的缺口问题。",
     );
   }
 
@@ -789,7 +790,7 @@ export async function researchPitchGap(
       if (!parsed.success) {
         throw new AiClientError(
           "INVALID_OUTPUT",
-          locale === "en" ? "AI returned an invalid gap research result." : "AI 返回的缺口检索结果格式无效。",
+          !isChineseLocale(locale) ? "AI returned an invalid gap research result." : "AI 返回的缺口检索结果格式无效。",
         );
       }
       result = parsed.data;
@@ -799,7 +800,7 @@ export async function researchPitchGap(
   if (!result) {
     throw new AiClientError(
       "INVALID_OUTPUT",
-      locale === "en"
+      !isChineseLocale(locale)
         ? "AI stream ended without returning a gap research result."
         : "AI 流已结束，但未返回缺口检索结果。",
     );

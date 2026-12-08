@@ -4,6 +4,7 @@ import {
   getPresentationTheme,
   getThemePalette,
   isAllowedImageMimeType,
+  isChineseLocale,
   isSafeExternalAssetUrl,
   PITCH_STAGE_WIDTH_IN,
   pxToIn,
@@ -54,7 +55,7 @@ function pickFontFace(
   isDisplay: boolean,
   locale: Locale,
 ): string {
-  if (locale === "zh" || hasCjk(text)) return theme.pptxFontZh;
+  if (isChineseLocale(locale) || hasCjk(text)) return theme.pptxFontZh;
   return isDisplay ? theme.pptxFontDisplayEn : theme.pptxFontBodyEn;
 }
 
@@ -63,7 +64,7 @@ function pickFontFace(
  * Keynote never clips tall CJK glyphs.
  */
 function safeTextHeight(heightIn: number, text: string, locale: Locale): number {
-  const factor = locale === "zh" || hasCjk(text) ? 1.15 : 1.0;
+  const factor = isChineseLocale(locale) || hasCjk(text) ? 1.15 : 1.0;
   return Math.round(heightIn * factor * 1000) / 1000;
 }
 
@@ -365,7 +366,7 @@ export async function exportPitchV2ToPptx(
 ): Promise<Uint8Array | void> {
   const { default: PptxGenJS } = await import("pptxgenjs");
   const locale: Locale = opts?.locale ?? (deck.intent?.language as Locale | undefined) ?? getLocale();
-  const isZh = locale === "zh";
+  const isZh = isChineseLocale(locale);
   const theme = getPresentationTheme(opts?.themeId ?? deck.theme.themeId, opts?.appearance, deck.theme.brandAccent);
   const deckLayout = computeDeckLayout(deck, theme);
 
@@ -889,7 +890,7 @@ async function renderBlockToPptx(args: RenderBlockArgs): Promise<void> {
       });
 
       const rowCount = 1 + dataRows.length;
-      const estRowH = Math.min(0.75, Math.max(0.38, (rect.hIn / Math.max(1, rowCount)) * (locale === "zh" ? 1.05 : 1)));
+      const estRowH = Math.min(0.75, Math.max(0.38, (rect.hIn / Math.max(1, rowCount)) * (isChineseLocale(locale) ? 1.05 : 1)));
 
       slide.addTable([headerRow, ...dataRows], {
         x: rect.xIn,

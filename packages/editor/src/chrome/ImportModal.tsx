@@ -24,8 +24,7 @@ const readers: Record<string, (file: File) => Promise<MindmapDocument>> = {
 };
 
 export function ImportModal({ isDark = false, onClose }: { isDark?: boolean; onClose: () => void }) {
-  const { locale, t: { importModal: messages } } = useEditorI18n();
-  const isZh = locale === "zh";
+  const { locale, t: { cancel, importModal: messages } } = useEditorI18n();
   const replaceDocument = useMindmapStore((state) => state.replaceDocument);
   const fileRef = useRef<HTMLInputElement>(null);
   const [reading, setReading] = useState(false);
@@ -83,7 +82,7 @@ export function ImportModal({ isDark = false, onClose }: { isDark?: boolean; onC
             onClick={() => setPendingDoc(null)}
             className="rounded-lg border border-[var(--lm-border-subtle)] px-3 py-1.5 text-xs text-[var(--lm-text-secondary)] hover:bg-[var(--lm-bg-hover)]"
           >
-            {isZh ? "取消" : "Cancel"}
+            {cancel}
           </button>
           <button
             type="button"
@@ -93,7 +92,7 @@ export function ImportModal({ isDark = false, onClose }: { isDark?: boolean; onC
             }}
             className="rounded-lg bg-[var(--lm-button)] px-3 py-1.5 text-xs font-semibold text-[var(--lm-button-text)] hover:bg-[var(--lm-button-hover)]"
           >
-            {isZh ? "确认替换并导入" : "Confirm & Import"}
+            {messages.confirmImport}
           </button>
         </div>
       </div>
@@ -107,7 +106,7 @@ export function ImportModal({ isDark = false, onClose }: { isDark?: boolean; onC
           </span>
         </div>
         <div className="text-[11px] text-[var(--lm-text-secondary)]">
-          <strong>{isZh ? "完整保留：" : "Preserved: "}</strong>
+          <strong>{messages.preservedLabel}</strong>
           {xmindReport.report.preserved.join(" · ")}
         </div>
         {xmindReport.report.downgraded.length > 0 && (
@@ -128,7 +127,7 @@ export function ImportModal({ isDark = false, onClose }: { isDark?: boolean; onC
             onClick={() => setXmindReport(null)}
             className="rounded-lg border border-[var(--lm-border-subtle)] px-3 py-1.5 text-xs text-[var(--lm-text-secondary)] hover:bg-[var(--lm-bg-hover)]"
           >
-            {isZh ? "取消" : "Cancel"}
+            {cancel}
           </button>
           <button
             type="button"
@@ -138,7 +137,7 @@ export function ImportModal({ isDark = false, onClose }: { isDark?: boolean; onC
             }}
             className="rounded-lg bg-[var(--lm-button)] px-3 py-1.5 text-xs font-semibold text-[var(--lm-button-text)] hover:bg-[var(--lm-button-hover)]"
           >
-            {isZh ? "确认替换并导入" : "Confirm & Import"}
+            {messages.confirmImport}
           </button>
         </div>
       </div>

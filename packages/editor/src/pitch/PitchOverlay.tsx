@@ -54,6 +54,7 @@ import {
   generateId,
   getPitchDeckByteUsage,
   getPresentationTheme,
+  isChineseLocale,
   PITCH_THEME_LIST,
   scoreDeckRhythm,
   type PitchDeckV2,
@@ -646,7 +647,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
       archetype: "structured-list",
       variant: "clean-list",
       scqaStage: "evidence",
-      eyebrow: locale === "zh" ? "自定义页面" : "CUSTOM SLIDE",
+      eyebrow: isChineseLocale(locale) ? "自定义页面" : "CUSTOM SLIDE",
       headline: t.pitch.newSlideTitle,
       headlineEpistemic: "synthesis",
       subheadline: t.pitch.newSlideSubtitle,
@@ -656,9 +657,9 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
           id: generateId("blk"),
           items: [
             {
-              lead: locale === "zh" ? "核心要点 1" : "Key Point 1",
+              lead: isChineseLocale(locale) ? "核心要点 1" : "Key Point 1",
               detail: {
-                text: locale === "zh" ? "点击此处输入说明与证据" : "Click to edit supporting details",
+                text: isChineseLocale(locale) ? "点击此处输入说明与证据" : "Click to edit supporting details",
                 epistemic: "synthesis",
                 sourceRefs: [],
               },
@@ -750,7 +751,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
         transport: aiRuntime.transport,
         doc,
         sheetId: sheet.id,
-        intent: { ...intent, language: locale },
+        intent: { ...intent, language: isChineseLocale(locale) ? "zh" : "en" },
         contextNotes: buildCombinedContextNotes(),
         locale,
         signal: ctrl.signal,
@@ -788,7 +789,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
       subtitle: outline.deckSubtitle,
       governingThought: outline.governingThought,
       mode: "ai_synthesized",
-      intent: { ...intent, language: locale },
+      intent: { ...intent, language: isChineseLocale(locale) ? "zh" : "en" },
       theme: {
         themeId: activeTheme.id,
         ...(effectiveBrandAccent ? { brandAccent: effectiveBrandAccent } : {}),
@@ -804,7 +805,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
         doc,
         sheetId: sheet.id,
         outline,
-        intent: { ...intent, language: locale },
+        intent: { ...intent, language: isChineseLocale(locale) ? "zh" : "en" },
         contextNotes: buildCombinedContextNotes(),
         themeId: activeTheme.id,
         ...(effectiveBrandAccent ? { brandAccent: effectiveBrandAccent } : {}),
@@ -1328,7 +1329,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
                 >
                   <Palette className="h-3.5 w-3.5" />
                   <span className="hidden sm:inline">
-                    {locale === "zh" ? activeTheme.nameZh : activeTheme.name}
+                    {isChineseLocale(locale) ? activeTheme.nameZh : activeTheme.name}
                   </span>
                 </button>
                 {themeMenuOpen && (
@@ -1359,7 +1360,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
                             }}
                           />
                           <div className="min-w-0 truncate">
-                            {locale === "zh" ? th.nameZh : th.name}
+                            {isChineseLocale(locale) ? th.nameZh : th.name}
                           </div>
                         </button>
                       ))}

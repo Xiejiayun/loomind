@@ -34,7 +34,7 @@ export const TopicRichEditorDialog: React.FC<{
   onSaveHref,
   onClose,
 }) => {
-  const { locale, t } = useEditorI18n();
+  const { t } = useEditorI18n();
   const topicMap = useMemo(() => collectAllTopics(sheet), [sheet]);
   const topic = state ? topicMap.get(state.topicId) : undefined;
 
@@ -172,7 +172,7 @@ export const TopicRichEditorDialog: React.FC<{
                     onClick={onClose}
                     className="rounded-lg border border-[var(--lm-border-subtle)] px-3 py-1.5 text-xs text-[var(--lm-text-secondary)] hover:bg-[var(--lm-bg-hover)]"
                   >
-                    {locale === "zh" ? "取消" : "Cancel"}
+                    {t.cancel}
                   </button>
                   <button
                     type="button"
@@ -234,7 +234,7 @@ export const TopicRichEditorDialog: React.FC<{
                     onClick={onClose}
                     className="rounded-lg border border-[var(--lm-border-subtle)] px-3 py-1.5 text-xs text-[var(--lm-text-secondary)] hover:bg-[var(--lm-bg-hover)]"
                   >
-                    {locale === "zh" ? "取消" : "Cancel"}
+                    {t.cancel}
                   </button>
                   <button
                     type="button"
@@ -347,7 +347,7 @@ export const TopicRichEditorDialog: React.FC<{
                     onClick={onClose}
                     className="rounded-lg border border-[var(--lm-border-subtle)] px-3 py-1.5 text-xs text-[var(--lm-text-secondary)] hover:bg-[var(--lm-bg-hover)]"
                   >
-                    {locale === "zh" ? "取消" : "Cancel"}
+                    {t.cancel}
                   </button>
                   <button
                     type="button"

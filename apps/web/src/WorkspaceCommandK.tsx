@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { FileSearch, GitBranch, Languages, Layers, Plus, Search, Share2, Sparkles, Users } from "lucide-react";
-import { getIntlLocale, getLocale } from "@mindmap/core/i18n";
+import { getIntlLocale, getLocale, setLocale } from "@mindmap/core/i18n";
 import { captureDbBookmark, dbBookmarkHeaders } from "./db-bookmark.js";
 import { OWNER_HEADER, type MindmapSummary } from "./drafts/shared.js";
 import { useI18n } from "./i18n.js";
@@ -84,6 +84,8 @@ export function WorkspaceCommandK({ open, owner, maps, workspaces, onClose, onTo
           newMap: t.cmdk.newMap,
           toggleTheme: t.cmdk.toggleTheme,
           toggleLang: t.cmdk.toggleLang,
+          switchToLang: t.cmdk.switchToLang,
+          currentLocale: locale,
           openCollection: t.cmdk.openCollection,
           switchSpace: t.cmdk.switchSpace,
           readOnly: t.common.readOnly,
@@ -145,7 +147,8 @@ export function WorkspaceCommandK({ open, owner, maps, workspaces, onClose, onTo
       return;
     }
     if (item.kind === "locale") {
-      onToggleLocale();
+      if (item.targetLocale) setLocale(item.targetLocale);
+      else onToggleLocale();
       return;
     }
     const targetPath = commandTargetPath(item);
@@ -168,7 +171,7 @@ export function WorkspaceCommandK({ open, owner, maps, workspaces, onClose, onTo
     ai: t.cmdk.groupAi,
     maps: t.cmdk.groupMaps,
     actions: t.cmdk.groupActions,
-    knowledge: locale === "zh" ? `跨图节点命中 (${knowledgeHits.length})` : `Knowledge Matches (${knowledgeHits.length})`,
+    knowledge: t.cmdk.knowledgeMatches(knowledgeHits.length),
   };
 
   const activeItem = clampedIndex >= 0 ? items[clampedIndex] : undefined;
