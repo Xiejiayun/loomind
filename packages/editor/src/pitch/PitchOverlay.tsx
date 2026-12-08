@@ -54,10 +54,13 @@ import {
   generateId,
   getPitchDeckByteUsage,
   getPresentationTheme,
+  guardStalePitchSlidesForDelivery,
+  inspectPitchExportReadiness,
   isChineseLocale,
   PITCH_THEME_LIST,
   scoreDeckRhythm,
   type PitchDeckV2,
+  type PitchExportReadinessSummary,
   type PitchIntentConfig,
   type PitchOutline,
   type PitchQaItem,
@@ -396,6 +399,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
   const [writeBackProposals, setWriteBackProposals] = useState<AiProposalItem[]>([]);
   const [writeBackSelected, setWriteBackSelected] = useState<Record<string, boolean>>({});
   const [writeBackNotice, setWriteBackNotice] = useState<string | null>(null);
+  const [exportWarning, setExportWarning] = useState<PitchExportReadinessSummary | null>(null);
 
   // Storyboard / AI states
   const digest = useMemo(() => extractPitchSignals(doc, sheet.id), [doc, sheet.id]);
@@ -427,6 +431,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
   const returnFocusRef = useRef<HTMLElement | null>(null);
   const openingHookTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const openingHookCoalesceRef = useRef<string | null>(null);
+  const brandAccentTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const { status: exportStatus, runExport } = useExportAction();
 
   // Resolve active PitchDeckV2 (streaming draft > persisted sheet.pitchDeck > offline 0ms smart compile)
@@ -501,6 +506,10 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
       if (openingHookTimerRef.current) {
         clearTimeout(openingHookTimerRef.current);
         openingHookTimerRef.current = null;
+      }
+      if (brandAccentTimerRef.current) {
+        clearTimeout(brandAccentTimerRef.current);
+        brandAccentTimerRef.current = null;
       }
       abortRef.current?.abort();
       if (returnFocusRef.current?.isConnected) {
@@ -608,22 +617,39 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
     }
   };
 
-  const handleSelectBrandAccent = (accent: string | undefined) => {
+  const handleSelectBrandAccent = (accent: string | undefined, opts?: { debounce?: boolean }) => {
     setPreviewBrandAccent(accent ?? null);
-    if (!readOnly) {
+    if (brandAccentTimerRef.current) {
+      clearTimeout(brandAccentTimerRef.current);
+      brandAccentTimerRef.current = null;
+    }
+    if (readOnly) return;
+    const commitAccent = () => {
+      const latest = latestDeckRef.current;
       const nextTheme = {
-        ...resolvedDeck.theme,
-        themeId: previewThemeId ?? resolvedDeck.theme.themeId,
+        ...latest.theme,
+        themeId: previewThemeId ?? latest.theme.themeId,
       };
       if (accent) {
         nextTheme.brandAccent = accent;
       } else {
         delete nextTheme.brandAccent;
       }
-      persistDeck({
-        ...resolvedDeck,
-        theme: nextTheme,
-      });
+      persistDeck(
+        {
+          ...latest,
+          theme: nextTheme,
+        },
+        `pitch-brand-accent:${sheet.id}`,
+      );
+    };
+    if (opts?.debounce) {
+      brandAccentTimerRef.current = setTimeout(() => {
+        brandAccentTimerRef.current = null;
+        commitAccent();
+      }, 220);
+    } else {
+      commitAccent();
     }
   };
 
@@ -647,7 +673,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
       archetype: "structured-list",
       variant: "clean-list",
       scqaStage: "evidence",
-      eyebrow: isChineseLocale(locale) ? "自定义页面" : "CUSTOM SLIDE",
+      eyebrow: t.pitch.customSlideEyebrow,
       headline: t.pitch.newSlideTitle,
       headlineEpistemic: "synthesis",
       subheadline: t.pitch.newSlideSubtitle,
@@ -657,9 +683,9 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
           id: generateId("blk"),
           items: [
             {
-              lead: isChineseLocale(locale) ? "核心要点 1" : "Key Point 1",
+              lead: t.pitch.newPointLead,
               detail: {
-                text: isChineseLocale(locale) ? "点击此处输入说明与证据" : "Click to edit supporting details",
+                text: t.pitch.newPointDetail,
                 epistemic: "synthesis",
                 sourceRefs: [],
               },
@@ -751,7 +777,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
         transport: aiRuntime.transport,
         doc,
         sheetId: sheet.id,
-        intent: { ...intent, language: isChineseLocale(locale) ? "zh" : "en" },
+        intent: { ...intent, language: intent.language ?? locale },
         contextNotes: buildCombinedContextNotes(),
         locale,
         signal: ctrl.signal,
@@ -789,7 +815,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
       subtitle: outline.deckSubtitle,
       governingThought: outline.governingThought,
       mode: "ai_synthesized",
-      intent: { ...intent, language: isChineseLocale(locale) ? "zh" : "en" },
+      intent: { ...intent, language: intent.language ?? locale },
       theme: {
         themeId: activeTheme.id,
         ...(effectiveBrandAccent ? { brandAccent: effectiveBrandAccent } : {}),
@@ -805,7 +831,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
         doc,
         sheetId: sheet.id,
         outline,
-        intent: { ...intent, language: isChineseLocale(locale) ? "zh" : "en" },
+        intent: { ...intent, language: intent.language ?? locale },
         contextNotes: buildCombinedContextNotes(),
         themeId: activeTheme.id,
         ...(effectiveBrandAccent ? { brandAccent: effectiveBrandAccent } : {}),
@@ -1048,6 +1074,10 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
         (e.target as HTMLElement | null)?.isContentEditable;
 
       if (e.key === "Escape") {
+        if (exportWarning) {
+          setExportWarning(null);
+          return;
+        }
         if (gapResearch || writeBackOpen || pendingSlideProposal) {
           setGapResearch(null);
           setWriteBackOpen(false);
@@ -1096,6 +1126,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
     gapResearch,
     writeBackOpen,
     pendingSlideProposal,
+    exportWarning,
   ]);
 
   const progressPct = ((safeSlideIdx + 1) / Math.max(1, slides.length)) * 100;
@@ -1109,10 +1140,47 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
     ? "border-white/10 bg-[#10131c]/95 text-slate-100"
     : "border-slate-200/90 bg-white/95 text-slate-800";
 
+  const executePptxExport = () =>
+    void runExport(async () => {
+      const exportDeck: PitchDeckV2 = {
+        ...resolvedDeck,
+        theme: {
+          ...resolvedDeck.theme,
+          themeId: activeTheme.id,
+          ...(effectiveBrandAccent ? { brandAccent: effectiveBrandAccent } : {}),
+        },
+      };
+      if (!effectiveBrandAccent) delete exportDeck.theme.brandAccent;
+      await exportPitchV2ToPptx(doc, exportDeck, `${safeFileBase}.pptx`, {
+        sheetId: sheet.id,
+        locale,
+        appearance,
+        themeId: activeTheme.id,
+      });
+    });
+
+  const handleRequestPptxExport = () => {
+    const readiness = inspectPitchExportReadiness(resolvedDeck, sheet);
+    if (readiness.hasWarnings) {
+      setExportWarning(readiness);
+      return;
+    }
+    executePptxExport();
+  };
+
+  const presentSlide = useMemo(() => {
+    if (mode !== "present" || !currentSlide) return currentSlide;
+    const guarded = guardStalePitchSlidesForDelivery(
+      { ...resolvedDeck, slides: [currentSlide] },
+      sheet,
+    );
+    return guarded.slides[0] ?? currentSlide;
+  }, [mode, currentSlide, resolvedDeck, sheet]);
+
   // --------------------------------------------------------------------------
   // PRESENT MODE: Ultra-clean fullscreen 16:9 playback
   // --------------------------------------------------------------------------
-  if (mode === "present" && currentSlide) {
+  if (mode === "present" && presentSlide) {
     return (
       <div
         ref={rootRef}
@@ -1134,7 +1202,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
           <SlideStage
             doc={doc}
             sheetId={sheet.id}
-            slide={currentSlide}
+            slide={presentSlide}
             theme={activeTheme}
             slideIndex={safeSlideIdx}
             totalSlides={slides.length}
@@ -1399,7 +1467,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
                             type="color"
                             aria-label={t.pitch.brandAccentLabel}
                             value={(effectiveBrandAccent ?? activeTheme.accentPrimary).slice(0, 7)}
-                            onChange={(e) => handleSelectBrandAccent(e.target.value)}
+                            onChange={(e) => handleSelectBrandAccent(e.target.value, { debounce: true })}
                             className="h-5 w-6 cursor-pointer rounded border-0 bg-transparent p-0"
                           />
                         </div>
@@ -1555,25 +1623,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
           <button
             type="button"
             disabled={exportStatus === "exporting"}
-            onClick={() =>
-              void runExport(async () => {
-                const exportDeck: PitchDeckV2 = {
-                  ...resolvedDeck,
-                  theme: {
-                    ...resolvedDeck.theme,
-                    themeId: activeTheme.id,
-                    ...(effectiveBrandAccent ? { brandAccent: effectiveBrandAccent } : {}),
-                  },
-                };
-                if (!effectiveBrandAccent) delete exportDeck.theme.brandAccent;
-                await exportPitchV2ToPptx(doc, exportDeck, `${safeFileBase}.pptx`, {
-                  sheetId: sheet.id,
-                  locale,
-                  appearance,
-                  themeId: activeTheme.id,
-                });
-              })
-            }
+            onClick={handleRequestPptxExport}
             className="inline-flex items-center gap-1 rounded-full border border-current/15 px-3 py-1 font-medium hover:bg-black/5 disabled:cursor-wait disabled:opacity-50 dark:hover:bg-white/10"
           >
             <Download className="h-3.5 w-3.5" />
@@ -1617,6 +1667,57 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
         <p role="alert" className="bg-red-500/10 px-5 py-1 text-xs text-red-600 dark:text-red-300">
           {t.exportModal.exportError}
         </p>
+      )}
+      {exportWarning && (
+        <div
+          role="alertdialog"
+          aria-label={t.pitch.exportReadinessTitle}
+          className="flex flex-wrap items-center justify-between gap-3 border-b border-amber-500/35 bg-amber-500/12 px-5 py-2.5 text-xs"
+        >
+          <div className="min-w-0 flex-1 space-y-0.5">
+            <div className="flex items-center gap-1.5 font-semibold text-amber-700 dark:text-amber-300">
+              <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+              <span>{t.pitch.exportReadinessTitle}</span>
+            </div>
+            {exportWarning.placeholderCount > 0 && (
+              <p className="opacity-90">
+                {t.pitch.exportReadinessPlaceholderItem(
+                  exportWarning.placeholderCount,
+                  exportWarning.placeholderSlideIds.length,
+                )}
+              </p>
+            )}
+            {(exportWarning.staleUpdatedSlideIds.length > 0 ||
+              exportWarning.staleDeletedSlideIds.length > 0) && (
+              <p className="opacity-90">
+                {t.pitch.exportReadinessStaleItem(
+                  exportWarning.staleUpdatedSlideIds.length,
+                  exportWarning.staleDeletedSlideIds.length,
+                )}
+              </p>
+            )}
+            <p className="text-[11px] opacity-75">{t.pitch.exportReadinessNote}</p>
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setExportWarning(null)}
+              className="rounded-full border border-current/20 px-3 py-1 font-medium hover:bg-black/5 dark:hover:bg-white/10"
+            >
+              {t.pitch.exportReadinessCancel}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setExportWarning(null);
+                executePptxExport();
+              }}
+              className="rounded-full bg-amber-600 px-3 py-1 font-semibold text-white hover:bg-amber-500"
+            >
+              {t.pitch.exportReadinessConfirm}
+            </button>
+          </div>
+        </div>
       )}
       {writeBackNotice && (
         <p role="status" className="bg-emerald-500/10 px-5 py-1 text-xs text-emerald-600 dark:text-emerald-300">

@@ -1486,7 +1486,13 @@ export function optimizeDeckRhythm(slides: PitchSlideV2[], locale: Locale = "en"
             id: `${cur.slideId}-c-${idx + 1}`,
             title: item.lead,
             badge: item.badge ?? `0${idx + 1}`,
-            body: item.detail ?? makeSourceGrounded(item.lead, [], "source"),
+            body:
+              item.detail ??
+              makeSourceGrounded(
+                item.lead,
+                cur.sourceTopicIds.slice(0, 1).map((topicId) => ({ topicId, field: "title" as const })),
+                cur.sourceTopicIds.length > 0 ? "source" : "synthesis",
+              ),
           })),
         };
         cur.archetype = "bento-grid";

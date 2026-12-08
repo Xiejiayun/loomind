@@ -18,6 +18,7 @@ import {
   ruOverrides,
   zhTWOverrides,
 } from "./locales/overrides.js";
+import { PITCH_LOCALE_OVERRIDES } from "./locales/pitch-overrides.js";
 
 export function useEditorLocale(): Locale {
   return useSyncExternalStore(subscribeLocale, getLocale, getLocale);
@@ -608,6 +609,34 @@ const zh: EditorMessages = {
     syncMindmapApply: "应用所选到导图",
     syncMindmapApplied: (count: number) => `已将 ${count} 项变更同步到思维导图`,
     closePanel: "关闭",
+    exportReadinessTitle: "导出前核验提醒",
+    exportReadinessPlaceholderItem: (count: number, slides: number) =>
+      `有 ${count} 处待核验占位项（[TBD] / 未证实数字），分布在 ${slides} 页幻灯片中。`,
+    exportReadinessStaleItem: (updated: number, deleted: number) =>
+      `有 ${updated + deleted} 页引用了已变更或已删除的导图节点（更新 ${updated} 页 · 删除 ${deleted} 页），导出时将自动降级为非原证结论并附注提醒。`,
+    exportReadinessNote: "你可以先返回工坊核对补充，或确认仍以当前版本继续导出 .pptx。",
+    exportReadinessConfirm: "仍然导出 .pptx",
+    exportReadinessCancel: "返回检查",
+    badgeSource: "源",
+    badgeVerify: "待核验",
+    badgeSynthesis: "归纳",
+    taskDone: "已完成",
+    taskBlocked: "阻塞",
+    taskInProgress: "进行中",
+    taskTodo: "待办",
+    researchGapInline: "联网补证",
+    customSlideEyebrow: "自定义页面",
+    newPointLead: "核心要点 1",
+    newPointDetail: "点击此处输入说明与证据",
+    addCard: "新增卡片",
+    addBullet: "新增要点",
+    addRow: "新增行",
+    addMilestone: "新增里程碑",
+    depthLabel: "层级",
+    autoStructure: "自动结构",
+    focusSubtree: "↗ 定位子树",
+    visualMediaPlaceholder: "媒体视图",
+    quadrantDefaultLabels: ["高优先 / 速赢", "战略重点", "观察评估", "常规优化"] as [string, string, string, string],
   },
   markerGroups: {
     优先级: "优先级",
@@ -1254,6 +1283,34 @@ const en: EditorMessages = {
     syncMindmapApply: "Apply Selected to Mindmap",
     syncMindmapApplied: (count: number) => `Synced ${count} ${count === 1 ? "update" : "updates"} to mindmap`,
     closePanel: "Close",
+    exportReadinessTitle: "Pre-Export Verification Check",
+    exportReadinessPlaceholderItem: (count: number, slides: number) =>
+      `${count} unverified placeholder(s) ([TBD] / unconfirmed figures) remain across ${slides} slide(s).`,
+    exportReadinessStaleItem: (updated: number, deleted: number) =>
+      `${updated + deleted} slide(s) reference mindmap topics that changed or were deleted (${updated} updated · ${deleted} deleted). Un-reverified claims will be downgraded from source-confirmed on export.`,
+    exportReadinessNote: "Review them in Slide Studio first, or export the current draft to .pptx anyway.",
+    exportReadinessConfirm: "Export .pptx Anyway",
+    exportReadinessCancel: "Review First",
+    badgeSource: "Source",
+    badgeVerify: "Verify",
+    badgeSynthesis: "Synthesis",
+    taskDone: "Done",
+    taskBlocked: "Blocked",
+    taskInProgress: "In Progress",
+    taskTodo: "To Do",
+    researchGapInline: "Research Gap",
+    customSlideEyebrow: "CUSTOM SLIDE",
+    newPointLead: "Key Point 1",
+    newPointDetail: "Click to edit supporting details",
+    addCard: "Add card",
+    addBullet: "Add bullet",
+    addRow: "Add row",
+    addMilestone: "Add milestone",
+    depthLabel: "Depth",
+    autoStructure: "Auto structure",
+    focusSubtree: "↗ Focus Subtree",
+    visualMediaPlaceholder: "Visual Media",
+    quadrantDefaultLabels: ["Quick Wins", "Strategic Bets", "Monitor", "Fill-Ins"] as [string, string, string, string],
   },
   markerGroups: {
     优先级: "Priority",
@@ -1315,15 +1372,15 @@ const en: EditorMessages = {
 
 const DICT: Record<Locale, EditorMessages> = {
   zh,
-  "zh-TW": mergeEditorMessages(zh, zhTWOverrides),
+  "zh-TW": mergeEditorMessages(mergeEditorMessages(zh, zhTWOverrides), { pitch: PITCH_LOCALE_OVERRIDES["zh-TW"] }),
   en,
-  ja: mergeEditorMessages(en, jaOverrides),
-  ko: mergeEditorMessages(en, koOverrides),
-  es: mergeEditorMessages(en, esOverrides),
-  fr: mergeEditorMessages(en, frOverrides),
-  de: mergeEditorMessages(en, deOverrides),
-  pt: mergeEditorMessages(en, ptOverrides),
-  ru: mergeEditorMessages(en, ruOverrides),
+  ja: mergeEditorMessages(mergeEditorMessages(en, jaOverrides), { pitch: PITCH_LOCALE_OVERRIDES.ja }),
+  ko: mergeEditorMessages(mergeEditorMessages(en, koOverrides), { pitch: PITCH_LOCALE_OVERRIDES.ko }),
+  es: mergeEditorMessages(mergeEditorMessages(en, esOverrides), { pitch: PITCH_LOCALE_OVERRIDES.es }),
+  fr: mergeEditorMessages(mergeEditorMessages(en, frOverrides), { pitch: PITCH_LOCALE_OVERRIDES.fr }),
+  de: mergeEditorMessages(mergeEditorMessages(en, deOverrides), { pitch: PITCH_LOCALE_OVERRIDES.de }),
+  pt: mergeEditorMessages(mergeEditorMessages(en, ptOverrides), { pitch: PITCH_LOCALE_OVERRIDES.pt }),
+  ru: mergeEditorMessages(mergeEditorMessages(en, ruOverrides), { pitch: PITCH_LOCALE_OVERRIDES.ru }),
 };
 
 export function getEditorMessages(locale: Locale = getLocale()): EditorMessages {

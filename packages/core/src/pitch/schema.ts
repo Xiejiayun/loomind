@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { SUPPORTED_LOCALES, type Locale } from "../i18n.js";
 import type { MindmapStructure, MindmapTaskStatus } from "../model/document.js";
 
 // ============================================================================
@@ -95,7 +96,7 @@ export interface PitchIntentConfig {
   density: PitchDensity;
   groundingMode: PitchGroundingMode;
   targetSlideCount?: number;
-  language?: "zh" | "en";
+  language?: Locale;
 }
 
 export const PitchIntentConfigSchema = z.object({
@@ -105,7 +106,7 @@ export const PitchIntentConfigSchema = z.object({
   density: PitchDensitySchema,
   groundingMode: PitchGroundingModeSchema,
   targetSlideCount: z.number().int().min(3).max(PITCH_DECK_MAX_SLIDES).optional(),
-  language: z.enum(["zh", "en"]).optional(),
+  language: z.enum(SUPPORTED_LOCALES).optional(),
 });
 
 export type SlideArchetype =

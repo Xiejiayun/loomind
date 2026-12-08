@@ -751,7 +751,7 @@ export interface PitchGapSearchOptions {
   subject: string;
   query: string;
   maxSearches?: 1 | 2;
-  locale?: "zh" | "en";
+  locale?: string;
 }
 
 /**
@@ -765,7 +765,8 @@ export async function searchPitchGapDetailed(
   emit: StreamEmit,
   signal: AbortSignal,
 ): Promise<SearchBeforeGenerationResult> {
-  const isEn = options.locale === "en";
+  const normalizedLocale = options.locale?.trim().toLowerCase() ?? "zh";
+  const isEn = normalizedLocale !== "zh" && !normalizedLocale.startsWith("zh-");
   signal.throwIfAborted();
   const cleanQuery = cleanSearchQuery(options.query);
   if (!cleanQuery) {
@@ -820,7 +821,7 @@ export async function searchPitchGapDetailed(
     };
 
     const runBounded = async (): Promise<SearchSource[]> => {
-      const firstRaw = await executeTavilyQuery(env, firstPayload, deadline);
+      const firstRaw = await executeTavilyQuery(env, firstPayload, deadline, options.subject);
       const context: SearchSourceContext = {
         entityTokens: plan.entityTokens,
         promptDomains: plan.promptDomains,
@@ -852,7 +853,7 @@ export async function searchPitchGapDetailed(
               include_raw_content: false,
               ...(excludeDomains.length > 0 ? { exclude_domains: excludeDomains } : {}),
             };
-        const secondRaw = await executeTavilyQuery(env, secondPayload, deadline);
+        const secondRaw = await executeTavilyQuery(env, secondPayload, deadline, options.subject);
         return normalizeSearchSources([...secondRaw, ...firstRaw], { ...context, maxSources: MAX_SOURCES });
       } catch {
         if (signal.aborted) throw signal.reason;

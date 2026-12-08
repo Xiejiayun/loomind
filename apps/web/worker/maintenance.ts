@@ -102,6 +102,7 @@ export async function runMaintenance(
     db.prepare("DELETE FROM api_tokens WHERE revoked_at IS NOT NULL AND revoked_at < ?").bind(revokedIsoCutoff),
     db.prepare("DELETE FROM ai_usage_daily WHERE day_utc < ?").bind(quotaDayCutoff),
     db.prepare("DELETE FROM ai_usage_daily WHERE bucket_key LIKE 'pub_pw:%' AND day_utc < ?").bind(rateLimitCutoff),
+    db.prepare("DELETE FROM ai_usage_daily WHERE bucket_key LIKE 'pitch_outline:%' AND day_utc < ?").bind(rateLimitCutoff),
     db.prepare("DELETE FROM idempotency_keys WHERE expires_at_ms <= ?").bind(nowMs),
     db.prepare("DELETE FROM mindmap_presence WHERE updated_at < ?").bind(presenceCutoffMs),
   ]);
@@ -110,9 +111,10 @@ export async function runMaintenance(
   report.prunedApiTokens = Number(gcResults[4].meta.changes ?? 0);
   report.prunedQuotaRows =
     Number(gcResults[5].meta.changes ?? 0) +
-    Number(gcResults[6].meta.changes ?? 0);
-  report.prunedIdempotencyKeys = Number(gcResults[7].meta.changes ?? 0);
-  report.prunedStalePresence = Number(gcResults[8].meta.changes ?? 0);
+    Number(gcResults[6].meta.changes ?? 0) +
+    Number(gcResults[7].meta.changes ?? 0);
+  report.prunedIdempotencyKeys = Number(gcResults[8].meta.changes ?? 0);
+  report.prunedStalePresence = Number(gcResults[9].meta.changes ?? 0);
 
   // 3. Sweep unreferenced content blobs from both D1 and R2 (5-minute grace window protects concurrent writers).
   const orphans = await pruneOrphanContentBlobs(env, db, { minAgeMs: 5 * 60 * 1000, limit: 200 });

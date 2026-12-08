@@ -13,7 +13,13 @@ import {
   type PitchOutline,
 } from "@mindmap/core";
 import { handleAi } from "../worker/ai.js";
-import { LinearJsonSlideScanner, normalizeRawPitchSlide } from "../worker/ai-pitch.js";
+import {
+  buildDegradedPitchGapResult,
+  consumePitchTokenStream,
+  LinearJsonSlideScanner,
+  normalizeRawPitchSlide,
+} from "../worker/ai-pitch.js";
+import { localizeWorkerError } from "../worker/error-i18n.js";
 import { publicDocument } from "../worker/public-links.js";
 
 const origin = "https://pitch-worker.test";
@@ -1258,5 +1264,159 @@ describe("Pitch v2 Worker security, streaming & quota fairness", () => {
     expect(slides.some((s) => s.archetype === "split-insight-visual" && s.blocks.some((b) => b.kind === "visual-media" && b.mediaKind === "chart"))).toBe(true);
     expect(slides.some((s) => s.archetype === "quadrant-2x2" && s.blocks[0]?.kind === "quadrant")).toBe(true);
     expect(slides.some((s) => s.archetype === "evidence-quote" && s.blocks[0]?.kind === "quote")).toBe(true);
+  });
+
+  it("hardening: LinearJsonSlideScanner bounds oversized objects, single-slide fallback works, Pitch error strings localize to English, and per-user Tavily quota applies to pitch_research_gap", async () => {
+    // 1. LinearJsonSlideScanner drops oversized object instead of buffering unboundedly and recovers on next valid object
+    const boundedScanner = new LinearJsonSlideScanner({ maxObjectChars: 64, maxTotalChars: 1024 });
+    const hugeObj = `{"headline":"${"x".repeat(120)}"}\n{"headline":"Valid small slide","blocks":[]}`;
+    const frames = boundedScanner.push(hugeObj);
+    expect(frames).toHaveLength(1);
+    expect(JSON.parse(frames[0].json)).toMatchObject({ headline: "Valid small slide" });
+
+    // 2. Single-slide JSON fallback in consumePitchTokenStream (when stream emits a single raw slide inside code fences)
+    const root = createTopic("root", "Single Slide Test", {
+      children: [createTopic("b1", "Branch 1")],
+    });
+    const doc = createDocument([createSheet("s-single", "Single Slide Test", root)]);
+    const signalDigest = serializePitchSignalDigest(extractPitchSignals(doc, "s-single"), 8_000);
+    const singleOutline: PitchOutline = {
+      deckTitle: "Single Slide Test",
+      governingThought: "Verify single slide fallback.",
+      intent: { scenario: "executive_briefing", density: "concise_exec", groundingMode: "map_only", language: "ja" },
+      slides: [
+        {
+          slideId: "slide-1",
+          order: 0,
+          scqaStage: "answer",
+          archetype: "structured-list",
+          headline: "Fallback headline",
+          objective: "Test fallback",
+          sourceTopicIds: ["root"],
+        },
+      ],
+    };
+    async function* singleSlideTokens(): AsyncIterable<string> {
+      // Emit malformed brace noise before a single slide wrapped in fences to exercise fallback
+      yield "```json\n";
+      yield JSON.stringify({
+        type: "slide",
+        index: 0,
+        slide: {
+          slideId: "slide-1",
+          archetype: "structured-list",
+          headline: "Recovered single slide",
+          headlineEpistemic: "synthesis",
+          blocks: [],
+          speakerNotes: { talkingPoints: [], caveatsAndSources: [] },
+          sourceTopicIds: ["root"],
+          sourceHashes: {},
+        },
+      });
+      yield "\n```";
+    }
+    const emitted: Array<{ event: string; data: unknown }> = [];
+    const lifetime = { signal: new AbortController().signal, onText: () => {} };
+    await consumePitchTokenStream(
+      singleSlideTokens(),
+      {
+        tier: "pro",
+        intent: "pitch_synthesize",
+        prompt: "",
+        locale: "en",
+        targetTopicId: "root",
+        pitchPayload: {
+          stage: "synthesize",
+          intent: singleOutline.intent,
+          signalDigest,
+          outline: singleOutline,
+        },
+      },
+      (event, data) => emitted.push({ event, data }),
+      lifetime,
+    );
+    expect(emitted.some((e) => e.event === "pitch_slide")).toBe(true);
+    expect(emitted.find((e) => e.event === "done")?.data).toMatchObject({
+      summary: expect.stringContaining("Synthesized 1"),
+    });
+
+    // 3. Non-Chinese locales (e.g. ja) get English degraded fallback instead of Chinese
+    const degradedJa = buildDegradedPitchGapResult(
+      {
+        tier: "pro",
+        intent: "pitch_research_gap",
+        prompt: "",
+        targetTopicId: "root",
+        pitchPayload: {
+          stage: "research_gap",
+          intent: { scenario: "decision_review", density: "balanced", groundingMode: "opt_in_web", language: "ja" },
+          signalDigest,
+          gapQuery: { slideId: "slide-1", gapPrompt: "Benchmark 2026" },
+        },
+      },
+      "quota_reached",
+    );
+    expect(degradedJa.caveat).toContain("Web search quota");
+
+    // 4. Pitch error messages localize cleanly to English via error-i18n.ts
+    expect(localizeWorkerError("无效的演示生成请求参数（pitchPayload）。", "en")).toContain("pitchPayload");
+    expect(localizeWorkerError("演示生成意图与 stage 参数不匹配。", "en")).toContain("stage");
+    expect(localizeWorkerError("今日演示故事板生成次数已达上限，明天自动重置。", "en")).toContain("storyboard");
+    expect(localizeWorkerError("演示故事板生成过于频繁，请稍后再试。", "en")).toContain("storyboard");
+    expect(localizeWorkerError("今日演示证据缺口联网核验次数已达上限（6 次/日），明天自动重置。", "en")).toContain("6/day");
+
+    // 5. pitch_research_gap deducts per-user daily Tavily bucket (`search:tavily:user:<subject>`)
+    const tavilyEnv = {
+      ...platform.env,
+      AUTH_ORIGIN: origin,
+      SESSION_SECRET: "test-secret",
+      AI_PRO_DAILY_LIMIT: "20",
+      PRO_LLM_API_KEY: "test-pro-key",
+      PRO_LLM_BASE_URL: "https://llm.test/v1",
+      TAVILY_API_KEY: "test-tavily-key",
+    } as unknown as Env;
+
+    const subject = "tavily-user-bucket-test";
+    const dayKey = new Date().toISOString().slice(0, 10);
+    // Exhaust per-user daily Tavily quota (20) while leaving global monthly quota plenty
+    await platform.env.DB.prepare(
+      "INSERT OR REPLACE INTO ai_usage_daily (bucket_key, day_utc, tier, request_count) VALUES (?, ?, 'pro', 20)",
+    )
+      .bind(`search:tavily:user:${subject}`, dayKey)
+      .run();
+
+    const fetchMock = vi.fn(async () => new Response("should not call Tavily", { status: 500 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const jobs: Promise<unknown>[] = [];
+    const res = await handleAi(
+      new Request(`${origin}/api/ai/stream`, {
+        method: "POST",
+        headers: { Origin: origin, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          tier: "pro",
+          intent: "pitch_research_gap",
+          prompt: "",
+          locale: "en",
+          pitchPayload: {
+            stage: "research_gap",
+            intent: { scenario: "decision_review", density: "balanced", groundingMode: "opt_in_web", language: "en" },
+            signalDigest,
+            gapQuery: { slideId: "slide-1", gapPrompt: "Market size 2026", maxSearches: 1 },
+          },
+        }),
+      }),
+      tavilyEnv,
+      subject,
+      "/api/ai/stream",
+      { waitUntil: (p) => { jobs.push(p); } },
+    );
+    expect(res.status).toBe(200);
+    const events = parseSseEvents(await res.text());
+    await Promise.all(jobs);
+    const gapEv = events.find((e) => e.event === "pitch_gap_result")?.data as { degradedReason?: string; usedWebSearch?: boolean };
+    expect(gapEv?.usedWebSearch).toBe(false);
+    expect(gapEv?.degradedReason).toBe("quota_reached");
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });

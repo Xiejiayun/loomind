@@ -12,6 +12,20 @@ export function importLoomindBackup(text: string): MindmapDocument {
         throw new Error(`Missing image: ${topic.image.resourceId}`);
       }
     }
+    if (sheet.pitchDeck) {
+      for (const slide of sheet.pitchDeck.slides) {
+        for (const block of slide.blocks) {
+          if (
+            block.kind === "visual-media" &&
+            block.mediaKind === "image" &&
+            block.resourceId &&
+            !Object.hasOwn(document.assets, block.resourceId)
+          ) {
+            throw new Error(`Missing image: ${block.resourceId}`);
+          }
+        }
+      }
+    }
   }
   return document;
 }

@@ -18,7 +18,17 @@ export interface PitchChartProps {
 }
 
 function formatNumber(val: number, unit?: string): string {
-  const formatted = Number.isInteger(val) ? String(val) : val.toFixed(1).replace(/\.0$/, "");
+  const formatted = Number.isInteger(val) ? String(val) : val.toFixed(2).replace(/\.?0+$/, "");
+  if (!unit) return formatted;
+  if (unit === "%" || unit === "x") return `${formatted}${unit}`;
+  if (unit === "$" || unit === "¥" || unit === "€" || unit === "£") return `${unit}${formatted}`;
+  return `${formatted}${unit.length <= 2 ? unit : ` ${unit}`}`;
+}
+
+function formatTickNumber(val: number, span: number, unit?: string): string {
+  const rounded = span < 4 ? Math.round(val * 100) / 100 : Math.round(val);
+  const formatted =
+    Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(2).replace(/\.?0+$/, "");
   if (!unit) return formatted;
   if (unit === "%" || unit === "x") return `${formatted}${unit}`;
   if (unit === "$" || unit === "¥" || unit === "€" || unit === "£") return `${unit}${formatted}`;
@@ -45,8 +55,13 @@ export const PitchChart: React.FC<PitchChartProps> = ({
   const allVals = safeSeries.flatMap((s) => s.values.map((v) => (Number.isFinite(v) ? v : 0)));
   const rawMin = allVals.length > 0 ? Math.min(0, ...allVals) : 0;
   const rawMax = allVals.length > 0 ? Math.max(0, ...allVals) : 1;
-  const niceMin = rawMin < 0 ? Math.floor(rawMin * 1.15) : 0;
-  const niceMax = rawMax > 0 ? Math.ceil(rawMax * 1.15) : niceMin === 0 ? 1 : 0;
+  const niceMin = rawMin < 0 ? (Math.abs(rawMin) < 2 ? Math.floor(rawMin * 11.5) / 10 : Math.floor(rawMin * 1.15)) : 0;
+  const niceMax =
+    rawMax > 0
+      ? (rawMax < 2 ? Math.ceil(rawMax * 11.5) / 10 : Math.ceil(rawMax * 1.15))
+      : niceMin === 0
+        ? 1
+        : 0;
   const niceSpan = Math.max(1e-6, niceMax - niceMin);
 
   const w = 720;
@@ -58,7 +73,8 @@ export const PitchChart: React.FC<PitchChartProps> = ({
   if (chartType === "doughnut") {
     const firstSeries = safeSeries[0];
     const vals = safeCategories.map((_, i) => Math.max(0, firstSeries.values[i] ?? 0));
-    const total = Math.max(1, vals.reduce((a, b) => a + b, 0));
+    const rawSum = vals.reduce((a, b) => a + b, 0);
+    const total = rawSum > 0 ? rawSum : 1;
     const cx = 215;
     const cy = (h - footerH) / 2;
     const outerR = 132;
@@ -200,7 +216,7 @@ export const PitchChart: React.FC<PitchChartProps> = ({
                 fill={mutedInk}
                 style={{ fontFamily: theme.fontMono, fontVariantNumeric: "tabular-nums" }}
               >
-                {formatNumber(Math.round(tickVal), unit)}
+                {formatTickNumber(tickVal, niceSpan, unit)}
               </text>
             </g>
           );

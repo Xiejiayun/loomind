@@ -192,7 +192,7 @@ export function buildPitchOutlinePrompts(opts: BuildPitchOutlinePromptOptions): 
       '  "deckTitle": "Crisp presentation title (<= 120 chars)",',
       '  "deckSubtitle": "Optional framing subtitle",',
       '  "governingThought": "One-sentence Pyramid Principle apex answer / thesis for the entire deck",',
-      '  "intent": { "scenario": "...", "audience": "...", "goal": "...", "density": "...", "groundingMode": "...", "targetSlideCount": N, "language": "zh|en" },',
+      '  "intent": { "scenario": "...", "audience": "...", "goal": "...", "density": "...", "groundingMode": "...", "targetSlideCount": N, "language": "zh|zh-TW|en|ja|ko|es|fr|de|pt|ru" },',
       '  "slides": [',
       "    {",
       '      "slideId": "slide-1",',

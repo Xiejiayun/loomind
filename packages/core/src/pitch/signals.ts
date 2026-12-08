@@ -386,6 +386,179 @@ export function computeDeckStaleness(
   return result;
 }
 
+export interface PitchExportReadinessSummary {
+  placeholderCount: number;
+  placeholderSlideIds: string[];
+  staleUpdatedSlideIds: string[];
+  staleDeletedSlideIds: string[];
+  hasWarnings: boolean;
+}
+
+/**
+ * Inspects a PitchDeckV2 against its backing MindmapSheet to count unverified
+ * `[TBD]` / `placeholder` claims and stale (`updated` / `deleted`) slides before
+ * presenting or exporting. Never mutates the deck.
+ */
+export function inspectPitchExportReadiness(
+  deck: PitchDeckV2,
+  sheet?: MindmapSheet,
+): PitchExportReadinessSummary {
+  const staleness = sheet ? computeDeckStaleness(deck, sheet) : {};
+  const placeholderSlideIds: string[] = [];
+  const staleUpdatedSlideIds: string[] = [];
+  const staleDeletedSlideIds: string[] = [];
+  let placeholderCount = 0;
+
+  const isPlaceholderText = (gt?: { epistemic: string; text: string; groundingWarning?: string }) =>
+    Boolean(
+      gt &&
+        (gt.epistemic === "placeholder" ||
+          Boolean(gt.groundingWarning) ||
+          /\[TBD\]|\[待核验\]|\[待验证\]/i.test(gt.text)),
+    );
+
+  for (const slide of deck.slides) {
+    if (slide.hidden) continue;
+    const status = staleness[slide.slideId];
+    if (status === "updated") staleUpdatedSlideIds.push(slide.slideId);
+    else if (status === "deleted") staleDeletedSlideIds.push(slide.slideId);
+
+    let slidePlaceholders = 0;
+    const check = (gt?: { epistemic: string; text: string; groundingWarning?: string }) => {
+      if (isPlaceholderText(gt)) slidePlaceholders += 1;
+    };
+
+    for (const block of slide.blocks) {
+      switch (block.kind) {
+        case "cards":
+          for (const item of block.items) check(item.body);
+          break;
+        case "table":
+          for (const row of block.rows) {
+            for (const cell of row.cells) check(cell);
+          }
+          break;
+        case "timeline":
+          for (const item of block.items) check(item.detail);
+          break;
+        case "callout":
+          check(block.content);
+          break;
+        case "bullets":
+          for (const item of block.items) check(item.detail);
+          break;
+        case "subtree-diagram":
+          check(block.caption);
+          break;
+        case "quote":
+          check(block.implication);
+          break;
+        case "visual-media":
+          check(block.caption);
+          break;
+        case "quadrant":
+          for (const item of block.items) check(item.rationale);
+          break;
+      }
+    }
+    check(slide.footerTakeaway);
+
+    if (slidePlaceholders > 0) {
+      placeholderCount += slidePlaceholders;
+      placeholderSlideIds.push(slide.slideId);
+    }
+  }
+
+  return {
+    placeholderCount,
+    placeholderSlideIds,
+    staleUpdatedSlideIds,
+    staleDeletedSlideIds,
+    hasWarnings:
+      placeholderCount > 0 ||
+      staleUpdatedSlideIds.length > 0 ||
+      staleDeletedSlideIds.length > 0,
+  };
+}
+
+/**
+ * Returns a presentation/export-safe clone of `deck` where slides whose cited
+ * mindmap sources were updated or deleted no longer present un-reverified
+ * conclusions as `"source"` facts (downgrading `headlineEpistemic` and
+ * `GroundedText.epistemic` from `"source"` to `"synthesis"` and noting the
+ * stale source in `speakerNotes.caveatsAndSources`). Does not mutate `deck`.
+ */
+export function guardStalePitchSlidesForDelivery(
+  deck: PitchDeckV2,
+  sheet: MindmapSheet,
+): PitchDeckV2 {
+  const staleness = computeDeckStaleness(deck, sheet);
+  const hasAnyStale = deck.slides.some((s) => {
+    const st = staleness[s.slideId];
+    return st === "updated" || st === "deleted";
+  });
+  if (!hasAnyStale) return deck;
+
+  const downgradeGrounded = <T extends { epistemic: "source" | "synthesis" | "placeholder" }>(gt: T): T =>
+    gt.epistemic === "source" ? { ...gt, epistemic: "synthesis" } : gt;
+
+  return {
+    ...deck,
+    slides: deck.slides.map((slide) => {
+      const st = staleness[slide.slideId];
+      if (st !== "updated" && st !== "deleted") return slide;
+      const caveat =
+        st === "deleted"
+          ? "Source topic removed since slide generation — re-verify claims before presenting as confirmed fact."
+          : "Source topic updated since slide generation — re-verify claims before presenting as confirmed fact.";
+      const nextCaveats = slide.speakerNotes.caveatsAndSources.includes(caveat)
+        ? slide.speakerNotes.caveatsAndSources
+        : [...slide.speakerNotes.caveatsAndSources, caveat].slice(0, 10);
+
+      return {
+        ...slide,
+        headlineEpistemic: slide.headlineEpistemic === "source" ? "synthesis" : slide.headlineEpistemic,
+        blocks: slide.blocks.map((block) => {
+          switch (block.kind) {
+            case "cards":
+              return { ...block, items: block.items.map((it) => ({ ...it, body: downgradeGrounded(it.body) })) };
+            case "table":
+              return {
+                ...block,
+                rows: block.rows.map((r) => ({ ...r, cells: r.cells.map(downgradeGrounded) })),
+              };
+            case "timeline":
+              return { ...block, items: block.items.map((it) => ({ ...it, detail: downgradeGrounded(it.detail) })) };
+            case "callout":
+              return { ...block, content: downgradeGrounded(block.content) };
+            case "bullets":
+              return {
+                ...block,
+                items: block.items.map((it) => (it.detail ? { ...it, detail: downgradeGrounded(it.detail) } : it)),
+              };
+            case "subtree-diagram":
+              return block.caption ? { ...block, caption: downgradeGrounded(block.caption) } : block;
+            case "quote":
+              return block.implication ? { ...block, implication: downgradeGrounded(block.implication) } : block;
+            case "visual-media":
+              return block.caption ? { ...block, caption: downgradeGrounded(block.caption) } : block;
+            case "quadrant":
+              return {
+                ...block,
+                items: block.items.map((it) => ({ ...it, rationale: downgradeGrounded(it.rationale) })),
+              };
+          }
+        }),
+        ...(slide.footerTakeaway ? { footerTakeaway: downgradeGrounded(slide.footerTakeaway) } : {}),
+        speakerNotes: {
+          ...slide.speakerNotes,
+          caveatsAndSources: nextCaveats,
+        },
+      };
+    }),
+  };
+}
+
 function hasEmpiricalNumbers(text: string): boolean {
   return /\b\d+(?:\.\d+)?\s?(?:%|x|k|m|b|ms|s|usd|eur|cny|万|亿)\b|[$¥€£]\s?\d/i.test(text);
 }
