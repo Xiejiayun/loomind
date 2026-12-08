@@ -11,7 +11,7 @@ import {
   type OutlineDraft,
   type OutlineDraftBranch,
 } from "@loomind/ai";
-import type { MindmapStructure, MindmapTopic } from "@loomind/core";
+import { isChineseLocale, type Locale, type MindmapStructure, type MindmapTopic } from "@loomind/core";
 import type { AiChatMessage } from "../ai-runtime.js";
 
 /**
@@ -250,7 +250,7 @@ export function buildAssumptionPivotPrompt(
   spec: MindmapIntentSpec,
   assumptionLabel: string,
   alternative: string,
-  locale: "zh" | "en",
+  locale: Locale,
   fallbackText?: string,
 ): string {
   const inferredFallbackLang = fallbackText ? inferPromptLanguage(fallbackText) : undefined;
@@ -265,14 +265,15 @@ export function buildAssumptionPivotPrompt(
     },
     locale,
   );
+  const isContentEn = !isChineseLocale(contentLocale);
   const langInstruction =
     effectiveLang && !/^(?:chinese|english|zh|en)$/i.test(effectiveLang)
-      ? contentLocale === "en"
+      ? isContentEn
         ? ` Keep all generated content in ${effectiveLang}.`
         : ` 请保持全部生成内容使用 ${effectiveLang}。`
       : "";
 
-  if (contentLocale === "en") {
+  if (isContentEn) {
     return `Refine "${spec.topic}" using ${assumptionLabel}: ${alternative}. Keep the core topic focused and restructure accordingly.${langInstruction}`;
   }
   return `围绕「${spec.topic}」，将「${assumptionLabel}」调整为「${alternative}」并据此重构导图。${langInstruction}`;

@@ -2,6 +2,7 @@ import {
   collectAllTopics,
   compileSmartPitchDeck,
   getLocale,
+  isChineseLocale,
   richTextToPlainText,
   type InlineAsset,
   type Locale,
@@ -290,7 +291,7 @@ export function convertSlideArchetype(
   locale: Locale = getLocale(),
 ): PitchSlideV2 {
   if (slide.archetype === target) return slide;
-  const isZh = locale === "zh";
+  const isZh = isChineseLocale(locale);
   const preservedDiagram = slide.blocks.find((b) => b.kind === "subtree-diagram");
   const preservedCallout = slide.blocks.find((b) => b.kind === "callout");
   const preservedMedia = slide.blocks.find((b) => b.kind === "visual-media");

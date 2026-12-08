@@ -1,4 +1,4 @@
-import { getLocale, type Locale } from "../i18n.js";
+import { getLocale, isChineseLocale, type Locale } from "../i18n.js";
 import {
   richTextToPlainText,
   type MindmapDocument,
@@ -96,7 +96,7 @@ export function compileMindmapToBrief(
   locale: Locale = getLocale(),
   sheetId?: string,
 ): string {
-  const isEn = locale === "en";
+  const isEn = !isChineseLocale(locale);
   const sheet = doc.sheets.find((s) => s.id === (sheetId ?? doc.activeSheetId)) ?? doc.sheets[0];
   const root = sheet.rootTopic;
   const rootTitle = richTextToPlainText(root.title).trim() || sheet.title;

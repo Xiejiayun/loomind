@@ -160,12 +160,14 @@ const EN_ERRORS: Readonly<Record<string, string>> = {
 
 export function resolveRequestLocale(request: Request): WorkerLocale {
   const explicit = request.headers.get("X-Loomind-Locale")?.trim().toLowerCase();
-  if (explicit === "en" || explicit?.startsWith("en-")) return "en";
-  if (explicit === "zh" || explicit?.startsWith("zh-")) return "zh";
+  if (explicit) {
+    if (explicit === "zh" || explicit.startsWith("zh-")) return "zh";
+    return "en";
+  }
   const accept = request.headers.get("Accept-Language")?.trim().toLowerCase();
   if (!accept) return "zh";
   const first = accept.split(",")[0]?.trim() ?? "";
-  return first.startsWith("en") ? "en" : "zh";
+  return first.startsWith("zh") ? "zh" : "en";
 }
 
 export function localizeWorkerError(message: string, locale: WorkerLocale): string {

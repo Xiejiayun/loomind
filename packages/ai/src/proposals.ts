@@ -1,6 +1,7 @@
 import {
   findTopicLocation,
   getLocale,
+  isChineseLocale,
   richTextToPlainText,
   type Locale,
   type MindmapDocument,
@@ -55,7 +56,7 @@ export function buildAiProposals(
   locale: Locale = getLocale(),
   batchPrefix = `prop-${Date.now().toString(36)}`,
 ): AiProposalItem[] {
-  const isEn = locale === "en";
+  const isEn = !isChineseLocale(locale);
   const sheet = doc.sheets.find((s) => s.id === sheetId);
   if (!sheet) return [];
 

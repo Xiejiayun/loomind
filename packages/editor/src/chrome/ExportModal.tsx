@@ -140,7 +140,7 @@ export const ExportModal: React.FC<{ layout: MindmapLayoutResult; isDark?: boole
       </fieldset>
       <div className="mt-3">
         <div className="mb-1.5 text-[11px] font-semibold text-[var(--lm-text-secondary)]">
-          {locale === "zh" ? "一键编译交付文稿（保留证据引用与待办）" : "Compile Structured Deliverables (with citations & tasks)"}
+          {t.exportModal.deliverablesHeading}
         </div>
         <div className="grid grid-cols-3 gap-2 text-xs max-sm:grid-cols-1">
           <button
@@ -152,7 +152,7 @@ export const ExportModal: React.FC<{ layout: MindmapLayoutResult; isDark?: boole
             })}
             className="rounded-xl border border-[var(--lm-border-subtle)] bg-[var(--lm-bg-elevated)] px-2.5 py-2 text-left transition hover:border-[var(--lm-accent-border)] hover:bg-[var(--lm-bg-hover)]"
           >
-            <div className="font-semibold text-[var(--lm-text-primary)]">{locale === "zh" ? "PRD 需求文档" : "PRD Brief"}</div>
+            <div className="font-semibold text-[var(--lm-text-primary)]">{t.exportModal.prdBriefLabel}</div>
             <div className="text-[10px] text-[var(--lm-text-secondary)]">.md</div>
           </button>
           <button
@@ -164,7 +164,7 @@ export const ExportModal: React.FC<{ layout: MindmapLayoutResult; isDark?: boole
             })}
             className="rounded-xl border border-[var(--lm-border-subtle)] bg-[var(--lm-bg-elevated)] px-2.5 py-2 text-left transition hover:border-[var(--lm-accent-border)] hover:bg-[var(--lm-bg-hover)]"
           >
-            <div className="font-semibold text-[var(--lm-text-primary)]">{locale === "zh" ? "决策备忘录" : "Decision Memo"}</div>
+            <div className="font-semibold text-[var(--lm-text-primary)]">{t.exportModal.decisionMemoLabel}</div>
             <div className="text-[10px] text-[var(--lm-text-secondary)]">.md</div>
           </button>
           <button
@@ -176,7 +176,7 @@ export const ExportModal: React.FC<{ layout: MindmapLayoutResult; isDark?: boole
             })}
             className="rounded-xl border border-[var(--lm-border-subtle)] bg-[var(--lm-bg-elevated)] px-2.5 py-2 text-left transition hover:border-[var(--lm-accent-border)] hover:bg-[var(--lm-bg-hover)]"
           >
-            <div className="font-semibold text-[var(--lm-text-primary)]">{locale === "zh" ? "会议纪要" : "Meeting Minutes"}</div>
+            <div className="font-semibold text-[var(--lm-text-primary)]">{t.exportModal.meetingMinutesLabel}</div>
             <div className="text-[10px] text-[var(--lm-text-secondary)]">.md</div>
           </button>
         </div>

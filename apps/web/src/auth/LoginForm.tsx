@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowLeft, CheckCircle2, ShieldCheck } from "lucide-react";
 import { Turnstile, type TurnstileInstance } from "@marsidev/react-turnstile";
 import { GoogleLogin, GoogleOAuthProvider } from "@react-oauth/google";
+import { getLocaleMeta } from "@mindmap/core/i18n";
 import { useI18n } from "../i18n.js";
 import { authRequest } from "./session.js";
 import { LOGIN_ACTION, type LoginChallenge, type Session } from "./shared.js";
@@ -117,7 +118,7 @@ export function LoginForm({ theme, onSessionChange, onSuccess }: {
                 key={challenge.nonce}
                 ref={widget}
                 siteKey={challenge.turnstileSiteKey}
-                options={{ action: LOGIN_ACTION, size: "flexible", theme, language: locale === "zh" ? "zh-cn" : "en" }}
+                options={{ action: LOGIN_ACTION, size: "flexible", theme, language: getLocaleMeta(locale).turnstileLang }}
                 onSuccess={(value) => {
                   setToken(value);
                   setError("");
@@ -165,7 +166,7 @@ export function LoginForm({ theme, onSessionChange, onSuccess }: {
             {!busy ? (
               <GoogleOAuthProvider
                 clientId={challenge.googleClientId}
-                locale={locale === "zh" ? "zh_CN" : "en"}
+                locale={getLocaleMeta(locale).googleLocale}
                 onScriptLoadError={() => setError(t.login.googleScriptError)}
               >
                 <GoogleLogin

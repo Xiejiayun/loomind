@@ -293,7 +293,8 @@ function parseStreamBody(obj: Record<string, unknown>): WorkerAiRequest {
     : null;
   if (!intent) throw new HttpError(400, "不支持的 AI 意图类型。");
   const prompt = typeof obj.prompt === "string" ? obj.prompt.trim() : "";
-  const locale = obj.locale === "en" || obj.locale === "zh" ? obj.locale : undefined;
+  const rawLocale = typeof obj.locale === "string" ? obj.locale.trim().toLowerCase() : "";
+  const locale = rawLocale ? (rawLocale === "zh" || rawLocale.startsWith("zh-") ? "zh" : "en") : undefined;
   const targetTopicId =
     typeof obj.targetTopicId === "string" && obj.targetTopicId.trim()
       ? obj.targetTopicId.trim().slice(0, 120)

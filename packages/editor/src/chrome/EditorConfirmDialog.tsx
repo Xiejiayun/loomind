@@ -26,8 +26,8 @@ export const EditorConfirmDialog: React.FC<EditorConfirmDialogProps> = ({
   onConfirm,
   onClose,
 }) => {
-  const { locale, t } = useEditorI18n();
-  const resolvedCancel = cancelLabel ?? (locale === "zh" ? "取消" : "Cancel");
+  const { t } = useEditorI18n();
+  const resolvedCancel = cancelLabel ?? t.cancel;
 
   return (
     <Dialog.Root open={open} onOpenChange={(next) => { if (!next) onClose(); }}>

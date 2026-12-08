@@ -1,4 +1,4 @@
-import { getLocale } from "../../i18n.js";
+import { getLocale, isChineseLocale } from "../../i18n.js";
 import type { MindmapTopic } from "../../model/document.js";
 import { mixHexWithAlpha } from "../../theme/tokens.js";
 import { fnv1aSeed } from "../svg-paths.js";
@@ -159,7 +159,7 @@ export const treeTableStructurePlugin: StructureLayoutPlugin = {
       });
       gridLines.push(`M ${r(tableLeft)} ${r(bodyTop)} H ${r(tableRight)}`);
 
-      const isEn = getLocale() === "en";
+      const isEn = !isChineseLocale(getLocale());
       for (let d = 1; d <= maxDepth; d++) {
         const cx = tableLeft + (colOffsets.get(d) ?? 0);
         const cw = colWidths.get(d) ?? minColW;

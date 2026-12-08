@@ -1,4 +1,4 @@
-import { getLocale, type Locale } from "../i18n.js";
+import { getLocale, isChineseLocale, type Locale } from "../i18n.js";
 import {
   richTextToPlainText,
   type MindmapDocument,
@@ -1458,7 +1458,7 @@ export function scoreDeckRhythm(slides: PitchSlideV2[]): DeckRhythmScore {
  *  - Inserts a `section-divider` visual breather for decks >= 8 slides if no breather exists or dense run >= 5.
  */
 export function optimizeDeckRhythm(slides: PitchSlideV2[], locale: Locale = "en"): PitchSlideV2[] {
-  const isZh = locale === "zh";
+  const isZh = isChineseLocale(locale);
   const out = slides.map((s) => ({ ...s, blocks: [...s.blocks] }));
 
   for (let i = 1; i < out.length; i++) {
@@ -1554,7 +1554,7 @@ export function compileSmartPitchDeck(
   const sheet =
     doc.sheets.find((s) => s.id === (opts?.sheetId ?? doc.activeSheetId)) ?? doc.sheets[0];
   const locale: Locale = opts?.locale ?? getLocale();
-  const isZh = locale === "zh";
+  const isZh = isChineseLocale(locale);
   const themeId: PresentationThemeId =
     opts?.themeId ?? (opts?.appearance === "dark" ? "obsidian-atelier" : "editorial-porcelain");
 

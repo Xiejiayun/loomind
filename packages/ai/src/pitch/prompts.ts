@@ -1,5 +1,7 @@
 import {
   ALL_SLIDE_ARCHETYPES,
+  getLocaleMeta,
+  isChineseLocale,
   serializePitchSignalDigest,
   type Locale,
   type PitchIntentConfig,
@@ -143,9 +145,14 @@ function resolveDigestText(digest: PitchSignalDigest | string): string {
 
 function resolveLanguageRule(intent: PitchIntentConfig, locale?: Locale): string {
   const lang = intent.language ?? locale ?? "zh";
-  return lang === "en"
-    ? "OUTPUT LANGUAGE: Write ALL user-facing presentation text (titles, headlines, bullets, cards, table cells, quadrant labels, speaker notes, Q&A) in clear, executive English. Keep all JSON keys, archetype names, scqaStage values, block kinds, and epistemic enums in exact English."
-    : "OUTPUT LANGUAGE: Write ALL user-facing presentation text (titles, headlines, bullets, cards, table cells, quadrant labels, speaker notes, Q&A) in crisp, executive Simplified Chinese (中文). Keep all JSON keys, archetype names, scqaStage values, block kinds, and epistemic enums in exact English.";
+  if (lang === "zh") {
+    return "OUTPUT LANGUAGE: Write ALL user-facing presentation text (titles, headlines, bullets, cards, table cells, quadrant labels, speaker notes, Q&A) in crisp, executive Simplified Chinese (中文). Keep all JSON keys, archetype names, scqaStage values, block kinds, and epistemic enums in exact English.";
+  }
+  if (lang === "en") {
+    return "OUTPUT LANGUAGE: Write ALL user-facing presentation text (titles, headlines, bullets, cards, table cells, quadrant labels, speaker notes, Q&A) in clear, executive English. Keep all JSON keys, archetype names, scqaStage values, block kinds, and epistemic enums in exact English.";
+  }
+  const meta = getLocaleMeta(lang);
+  return `OUTPUT LANGUAGE: Write ALL user-facing presentation text (titles, headlines, bullets, cards, table cells, quadrant labels, speaker notes, Q&A) in clear, executive ${meta.englishName} (${meta.nativeName}). Keep all JSON keys, archetype names, scqaStage values, block kinds, and epistemic enums in exact English.`;
 }
 
 function formatSourcePassages(passages?: AiSourcePassageInput[]): string | null {
@@ -340,10 +347,11 @@ export function buildPitchSlideOpPrompts(opts: BuildPitchSlideOpPromptOptions): 
 export function buildPitchResearchGapPrompts(opts: BuildPitchResearchGapPromptOptions): PitchPromptPair {
   const { digest, slide, gapPrompt, webSources, locale = "zh" } = opts;
   const digestText = resolveDigestText(digest);
-  const langRule =
-    locale === "en"
+  const langRule = isChineseLocale(locale)
+    ? "OUTPUT LANGUAGE: Write candidateText, citation locators, and caveat in crisp executive Simplified Chinese (中文). Preserve original English source titles/quotes when appropriate."
+    : locale === "en"
       ? "OUTPUT LANGUAGE: Write candidateText, citation quotes/locators, and caveat in concise executive English."
-      : "OUTPUT LANGUAGE: Write candidateText, citation locators, and caveat in crisp executive Simplified Chinese (中文). Preserve original English source titles/quotes when appropriate.";
+      : `OUTPUT LANGUAGE: Write candidateText, citation locators, and caveat in concise executive ${getLocaleMeta(locale).englishName} (${getLocaleMeta(locale).nativeName}). Preserve original source titles/quotes when appropriate.`;
 
   const system = [
     "You are Loomind Pitch Evidence Researcher. Your job is to fill a specific presentation evidence gap using ONLY the supplied web search results and mindmap context.",

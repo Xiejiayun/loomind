@@ -30,7 +30,7 @@ export function ReadOnlyMap({ id, access, theme, navigation, leftPanel, onLeftPa
   leftPanel?: LeftPanelMode; onLeftPanelChange?: (panel: LeftPanelMode) => void;
   chatPersistence?: AiChatPersistence; listError?: string; children?: ReactNode;
 }) {
-  const { locale, t } = useI18n();
+  const { t } = useI18n();
   const owner = "owner" in access ? access.owner : undefined;
   const token = "token" in access ? access.token : undefined;
   const [sharePassword, setSharePassword] = useState("");
@@ -102,7 +102,7 @@ export function ReadOnlyMap({ id, access, theme, navigation, leftPanel, onLeftPa
     return (
       <div className="lm-not-found">
         <span className="lm-eyebrow">PROTECTED BRIEF</span>
-        <h1>{locale === "zh" ? "输入访问密码查看简报" : "Enter password to view brief"}</h1>
+        <h1>{t.editorWorkspace.protectedTitle}</h1>
         <form
           onSubmit={(e) => {
             e.preventDefault();
@@ -118,14 +118,14 @@ export function ReadOnlyMap({ id, access, theme, navigation, leftPanel, onLeftPa
             type="password"
             value={passwordDraft}
             onChange={(e) => { setPasswordDraft(e.target.value); if (passwordError) setPasswordError(false); }}
-            placeholder={locale === "zh" ? "访问密码…" : "Access password…"}
+            placeholder={t.editorWorkspace.protectedPlaceholder}
             autoFocus
           />
-          <button type="submit" className="lm-primary-button">{locale === "zh" ? "解锁" : "Unlock"}</button>
+          <button type="submit" className="lm-primary-button">{t.editorWorkspace.protectedUnlock}</button>
         </form>
         {passwordError && (
           <p className="lm-form-error" role="alert" style={{ marginTop: 10 }}>
-            {locale === "zh" ? "访问密码不正确，请重试。" : "Incorrect password. Please try again."}
+            {t.editorWorkspace.protectedWrongPassword}
           </p>
         )}
       </div>

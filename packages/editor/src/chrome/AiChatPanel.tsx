@@ -26,6 +26,7 @@ import {
 } from "lucide-react";
 import {
   findTopicLocation,
+  isChineseLocale,
   richTextToPlainText,
   type MindmapLayoutResult,
 } from "@loomind/core";
@@ -1241,7 +1242,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
                             disabled={busy}
                             onClick={() =>
                               void executePrompt(
-                                locale === "en"
+                                !isChineseLocale(locale)
                                   ? `Continue completing the remaining branches and details for "${msg.requestPrompt || richTextToPlainText(sheet.rootTopic.title)}".`
                                   : `基于当前画布已完成的内容，继续补全「${msg.requestPrompt || richTextToPlainText(sheet.rootTopic.title)}」尚未展开的分支与细节。`,
                               )

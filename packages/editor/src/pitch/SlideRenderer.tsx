@@ -4,6 +4,7 @@ import {
   generateId,
   getPresentationTheme,
   hex8ToCss,
+  isChineseLocale,
   PITCH_STAGE_HEIGHT_PX,
   PITCH_STAGE_WIDTH_PX,
   renderSubtreeToSvg,
@@ -556,7 +557,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
   onJumpToTopic,
   onResearchGap,
 }) => {
-  const isZh = locale === "zh";
+  const isZh = isChineseLocale(locale);
   const editable = mode === "studio" && !readOnly && Boolean(onPatchSlide);
 
   const computed = useMemo(() => computeSlideLayout(slide, theme), [slide, theme]);

@@ -1,5 +1,5 @@
 import { enablePatches, isDraft, produceWithPatches, type Patch } from "immer";
-import { getLocale } from "../i18n.js";
+import { getLocale, isChineseLocale } from "../i18n.js";
 import {
   createRichText,
   createTopic,
@@ -1337,7 +1337,7 @@ function tryApplyFastCommand(doc: MindmapDocument, cmd: MindmapCommand): ReduceR
       const idErr = validateNewIds(doc, [cmd.newId]);
       if (idErr) return emptyReduce(doc, idErr);
       const inherited = inferChildVisualStyle(sheet, found.loc);
-      const defaultTitle = getLocale() === "en" ? "Subtopic" : "子主题";
+      const defaultTitle = isChineseLocale(getLocale()) ? "子主题" : "Subtopic";
       const child = createTopic(cmd.newId, cmd.title ?? createRichText(defaultTitle), inherited ?? undefined);
       const oldTopic = found.loc.topic;
       const insertIdx = oldTopic.children.length;
@@ -1640,7 +1640,7 @@ export function applyMindmapCommand(doc: MindmapDocument, cmd: MindmapCommand): 
           break;
         }
         const inherited = inferChildVisualStyle(sheet, loc);
-        const defaultTitle = getLocale() === "en" ? "Subtopic" : "子主题";
+        const defaultTitle = isChineseLocale(getLocale()) ? "子主题" : "Subtopic";
         loc.topic.collapsed = false;
         loc.topic.children.push(
           createTopic(cmd.newId, cmd.title ?? createRichText(defaultTitle), inherited ?? undefined),
@@ -1658,7 +1658,7 @@ export function applyMindmapCommand(doc: MindmapDocument, cmd: MindmapCommand): 
           break;
         }
         const inherited = extractCustomVisual(loc.topic);
-        const defaultTitle = getLocale() === "en" ? "Branch Topic" : "分支主题";
+        const defaultTitle = isChineseLocale(getLocale()) ? "分支主题" : "Branch Topic";
         const insertIdx = cmd.position === "before" ? loc.index : loc.index + 1;
         loc.container.splice(
           insertIdx,
@@ -1698,7 +1698,7 @@ export function applyMindmapCommand(doc: MindmapDocument, cmd: MindmapCommand): 
           break;
         }
         const inherited = extractCustomVisual(loc.topic);
-        const defaultTitle = getLocale() === "en" ? "Parent Topic" : "父主题";
+        const defaultTitle = isChineseLocale(getLocale()) ? "父主题" : "Parent Topic";
         const wrapped = createTopic(cmd.newId, cmd.title ?? createRichText(defaultTitle), {
           ...inherited,
           children: [loc.topic],
@@ -1899,7 +1899,7 @@ export function applyMindmapCommand(doc: MindmapDocument, cmd: MindmapCommand): 
           rejected = idErr;
           break;
         }
-        const defaultTitle = getLocale() === "en" ? "Floating Topic" : "自由主题";
+        const defaultTitle = isChineseLocale(getLocale()) ? "自由主题" : "Floating Topic";
         sheet.floatingTopics.push(
           createTopic(cmd.newId, cmd.title ?? createRichText(defaultTitle), {
             floatingPos: { x: quantizeCoord(cmd.pos.x), y: quantizeCoord(cmd.pos.y) },

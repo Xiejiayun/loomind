@@ -12,7 +12,7 @@
  * 4. Every imported document passes `MindmapDocumentSchema.safeParse` and `validateDocumentInvariants`.
  */
 import { strFromU8, strToU8, Unzip, UnzipInflate, UnzipPassThrough, zipSync } from "fflate";
-import { getLocale, type Locale } from "../i18n.js";
+import { getLocale, isChineseLocale, type Locale } from "../i18n.js";
 import {
   createDocument,
   createRichText,
@@ -776,7 +776,7 @@ export interface XMindDiagnosticsReport {
  * (detected format, preserved elements, and downgraded/legacy constructs).
  */
 export function analyzeXMindImport(zipBytes: Uint8Array, locale: Locale = getLocale()): XMindDiagnosticsReport {
-  const isEn = locale === "en";
+  const isEn = !isChineseLocale(locale);
   const entries = unzipXMindBounded(zipBytes);
   const isLegacyXml = !entries["content.json"] && Boolean(entries["content.xml"]);
   if (!entries["content.json"] && !entries["content.xml"]) {

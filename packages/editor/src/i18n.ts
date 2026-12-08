@@ -7,13 +7,25 @@ import {
   type MindmapStructure,
   type TopicShape,
 } from "@loomind/core";
+import { mergeEditorMessages, type EditorMessages } from "./locales/types.js";
+import {
+  deOverrides,
+  esOverrides,
+  frOverrides,
+  jaOverrides,
+  koOverrides,
+  ptOverrides,
+  ruOverrides,
+  zhTWOverrides,
+} from "./locales/overrides.js";
 
 export function useEditorLocale(): Locale {
   return useSyncExternalStore(subscribeLocale, getLocale, getLocale);
 }
 
-const zh = {
+const zh: EditorMessages = {
   closeDialog: "关闭窗口",
+  cancel: "取消",
   structures: {
     mindmap: "思维导图",
     logic: "逻辑图",
@@ -255,6 +267,8 @@ const zh = {
     unsupported: "无法导入此格式。请选择 XMind、Loomind 备份、Markdown 或 OPML 文件。",
     fileTooLarge: (mb: number) => `文件过大，超出 ${mb} MiB 导入上限。`,
     replaceConfirm: "导入将替换当前导图的全部画布。要保留当前内容，请先导出 Loomind 备份。继续导入？",
+    confirmImport: "确认替换并导入",
+    preservedLabel: "完整保留：",
     importError: (msg: string) => `导入失败：${msg}`,
   },
   exportModal: {
@@ -287,6 +301,10 @@ const zh = {
     mdDesc: "双向同步标题层级、任务与备注",
     opmlLabel: "OPML 2.0",
     opmlDesc: "通用大纲格式，跨软件无损迁移",
+    deliverablesHeading: "一键编译交付文稿（保留证据引用与待办）",
+    prdBriefLabel: "PRD 需求文档",
+    decisionMemoLabel: "决策备忘录",
+    meetingMinutesLabel: "会议纪要",
   },
   cmdk: {
     ariaLabel: "全局命令与节点搜索",
@@ -649,8 +667,9 @@ const zh = {
   },
 };
 
-const en: typeof zh = {
+const en: EditorMessages = {
   closeDialog: "Close dialog",
+  cancel: "Cancel",
   structures: {
     mindmap: "Mind Map",
     logic: "Logic Chart",
@@ -893,6 +912,8 @@ const en: typeof zh = {
     unsupported: "This format cannot be imported. Choose an XMind workbook, Loomind backup, Markdown or OPML file.",
     fileTooLarge: (mb: number) => `File is too large. Maximum import size is ${mb} MiB.`,
     replaceConfirm: "Importing replaces all sheets in this map. Export a Loomind backup first if you want to keep them. Continue?",
+    confirmImport: "Confirm & Import",
+    preservedLabel: "Preserved: ",
     importError: (msg: string) => `Import failed: ${msg}`,
   },
   exportModal: {
@@ -925,6 +946,10 @@ const en: typeof zh = {
     mdDesc: "Headings, tasks & notes synced cleanly",
     opmlLabel: "OPML 2.0",
     opmlDesc: "Universal outline format across tools",
+    deliverablesHeading: "Compile Structured Deliverables (with citations & tasks)",
+    prdBriefLabel: "PRD Brief",
+    decisionMemoLabel: "Decision Memo",
+    meetingMinutesLabel: "Meeting Minutes",
   },
   cmdk: {
     ariaLabel: "Global command palette and topic search",
@@ -1288,13 +1313,24 @@ const en: typeof zh = {
   },
 };
 
-const DICT: Record<Locale, typeof zh> = { zh, en };
+const DICT: Record<Locale, EditorMessages> = {
+  zh,
+  "zh-TW": mergeEditorMessages(zh, zhTWOverrides),
+  en,
+  ja: mergeEditorMessages(en, jaOverrides),
+  ko: mergeEditorMessages(en, koOverrides),
+  es: mergeEditorMessages(en, esOverrides),
+  fr: mergeEditorMessages(en, frOverrides),
+  de: mergeEditorMessages(en, deOverrides),
+  pt: mergeEditorMessages(en, ptOverrides),
+  ru: mergeEditorMessages(en, ruOverrides),
+};
 
-export function getEditorMessages(locale: Locale = getLocale()) {
-  return DICT[locale];
+export function getEditorMessages(locale: Locale = getLocale()): EditorMessages {
+  return DICT[locale] ?? DICT.en;
 }
 
 export function useEditorI18n() {
   const locale = useEditorLocale();
-  return { locale, t: DICT[locale] };
+  return { locale, t: DICT[locale] ?? DICT.en };
 }

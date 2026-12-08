@@ -1,4 +1,4 @@
-import type { Locale, MindmapStructure } from "@mindmap/core";
+import { isChineseLocale, type Locale, type MindmapStructure } from "@mindmap/core";
 import type { AiSourcePassageInput, InitialAiPayload, UserIntentHints } from "@mindmap/editor";
 import {
   classifyInputKind,
@@ -159,7 +159,7 @@ function buildCompactGroundedPrompt(
   }
 
   const topic = quickHints?.topic?.trim() || aiSeedTitle(trimmed.split(/\r?\n/)[0] || trimmed);
-  return locale === "zh"
+  return isChineseLocale(locale)
     ? `请忠实提炼我粘贴的原文资料，围绕「${topic}」构建清晰可追溯的思维导图，保留关键事实、数据与行动项并标注引用来源。`
     : `Faithfully synthesize my pasted source material around "${topic}" into a clear, source-grounded mind map preserving key facts, metrics, and action items with citations.`;
 }
@@ -183,7 +183,7 @@ export function buildHomeAiSubmission(
 
   const sourcePassages: AiSourcePassageInput[] | undefined = shouldExtractPassages
     ? extractSourcePassages(trimmed, {
-        sourceName: locale === "zh" ? "首页粘贴资料" : "Pasted Notes",
+        sourceName: isChineseLocale(locale) ? "首页粘贴资料" : "Pasted Notes",
         sourceKind: "text",
         maxPassages: 24,
       })
@@ -191,7 +191,7 @@ export function buildHomeAiSubmission(
 
   let prompt: string;
   if (options?.fromOutlineRefine) {
-    const refinePrefix = locale === "zh"
+    const refinePrefix = isChineseLocale(locale)
       ? "请帮我提炼、重组并深化以下大纲，优化层级结构与表达清晰度：\n\n"
       : "Refine, reorganize, and enrich the following outline into a clearer mind map:\n\n";
     const combined = `${refinePrefix}${trimmed}`;

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import {
+  isChineseLocale,
   MindmapStructureSchema,
   PaletteIdSchema,
   SheetIntentGranularitySchema,
@@ -539,7 +540,7 @@ export function inferQuickIntentHints(
   const text = rawInput.trim();
   const hasSourcePassages = Boolean(options?.hasSourcePassages);
   const hints = options?.hints;
-  const fallbackTopic = options?.locale === "en" ? "Mind Map" : "思维导图";
+  const fallbackTopic = options?.locale && !isChineseLocale(options.locale) ? "Mind Map" : "思维导图";
 
   // When rawInput combines a user instruction line + blank line + pasted source body,
   // focus archetype classification on the instruction head so body terms don't hijack intent.
@@ -1000,10 +1001,10 @@ export function buildPivotSuggestions(
   },
   locale: Locale = "zh",
 ): PivotSuggestion[] {
-  const isUiEn = locale === "en";
+  const isUiEn = !isChineseLocale(locale);
   const contentLocale = resolveContentLocale(spec, locale);
   const explicitLang = spec.constraints?.language;
-  const isPromptEn = contentLocale === "en";
+  const isPromptEn = !isChineseLocale(contentLocale);
   const langSuffix =
     explicitLang && !/^(?:chinese|english|zh|en)$/i.test(explicitLang)
       ? isPromptEn
