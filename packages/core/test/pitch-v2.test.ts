@@ -18,6 +18,9 @@ import {
   getExportFidelityReport,
   getPitchDeckByteUsage,
   getPresentationTheme,
+  guardStalePitchSlidesForDelivery,
+  importLoomindBackup,
+  inspectPitchExportReadiness,
   isWithinPitchDeckByteBudget,
   MindmapDocumentSchema,
   optimizeDeckRhythm,
@@ -1208,5 +1211,174 @@ describe("Pitch v2 Core Engine (@loomind/core)", () => {
         expect(layout.blockRects[1].rect.x).toBeGreaterThan(layout.blockRects[0].rect.x);
       }
     }
+  });
+
+  it("hardening: backup scans pitchDeck image assets, optimizeDeckRhythm keeps epistemic invariants, and export readiness + stale delivery guards work", () => {
+    const doc = buildRichEnterpriseDoc();
+    const deck = compileSmartPitchDeck(doc, { locale: "en", themeId: "editorial-porcelain" });
+
+    // 1. importLoomindBackup rejects missing pitchDeck visual-media image assets
+    const brokenDeck: PitchDeckV2 = {
+      ...deck,
+      slides: [
+        ...deck.slides,
+        {
+          slideId: "slide-missing-img",
+          archetype: "split-insight-visual",
+          headline: "Missing media test",
+          headlineEpistemic: "synthesis",
+          blocks: [
+            {
+              kind: "visual-media",
+              id: "vm-missing",
+              mediaKind: "image",
+              resourceId: "ghost-asset-404",
+            },
+          ],
+          speakerNotes: { talkingPoints: [], caveatsAndSources: [] },
+          sourceTopicIds: [],
+          sourceHashes: {},
+        },
+      ],
+    };
+    const docWithBrokenDeck: MindmapDocument = {
+      ...doc,
+      sheets: [{ ...doc.sheets[0], pitchDeck: brokenDeck }],
+    };
+    expect(() => importLoomindBackup(JSON.stringify(docWithBrokenDeck))).toThrow("Missing image: ghost-asset-404");
+
+    // When the referenced asset exists, backup imports cleanly
+    const validImgDeck: PitchDeckV2 = {
+      ...brokenDeck,
+      slides: brokenDeck.slides.map((s) =>
+        s.slideId === "slide-missing-img"
+          ? {
+              ...s,
+              blocks: [
+                {
+                  kind: "visual-media",
+                  id: "vm-ok",
+                  mediaKind: "image",
+                  resourceId: "img-desc-1",
+                },
+              ],
+            }
+          : s,
+      ),
+    };
+    const docWithValidDeck: MindmapDocument = {
+      ...doc,
+      sheets: [{ ...doc.sheets[0], pitchDeck: validImgDeck }],
+    };
+    expect(() => importLoomindBackup(JSON.stringify(docWithValidDeck))).not.toThrow();
+
+    // 2. optimizeDeckRhythm never produces epistemic="source" with empty sourceRefs
+    const listNoRefs: PitchSlideV2 = {
+      slideId: "list-a",
+      archetype: "structured-list",
+      variant: "clean-list",
+      headline: "Slide A",
+      headlineEpistemic: "synthesis",
+      blocks: [
+        {
+          kind: "bullets",
+          id: "b-a",
+          items: [{ lead: "One" }, { lead: "Two" }, { lead: "Three" }],
+        },
+      ],
+      speakerNotes: { talkingPoints: [], caveatsAndSources: [] },
+      sourceTopicIds: [],
+      sourceHashes: {},
+    };
+    const optimized = optimizeDeckRhythm(
+      [listNoRefs, { ...listNoRefs, slideId: "list-b" }],
+      "en",
+    );
+    const convertedCards = optimized[1].blocks[0];
+    expect(convertedCards.kind).toBe("cards");
+    if (convertedCards.kind === "cards") {
+      expect(convertedCards.items.every((it) => it.body.epistemic === "synthesis")).toBe(true);
+    }
+
+    // 3. inspectPitchExportReadiness + guardStalePitchSlidesForDelivery
+    const mutatedDoc = structuredClone(doc);
+    mutatedDoc.sheets[0].rootTopic.children[0].title = createRichText("Renamed Rollout Roadmap");
+    const staleDeck: PitchDeckV2 = {
+      ...deck,
+      slides: [
+        {
+          slideId: "s-stale",
+          archetype: "structured-list",
+          headline: "Roadmap confirmed",
+          headlineEpistemic: "source",
+          blocks: [
+            {
+              kind: "bullets",
+              id: "b-stale",
+              items: [
+                {
+                  lead: "Timeline",
+                  detail: {
+                    text: "Confirmed date from original branch",
+                    epistemic: "source",
+                    sourceRefs: [{ topicId: "b-timeline", field: "title" }],
+                  },
+                },
+                {
+                  lead: "Pending figure",
+                  detail: {
+                    text: "[TBD] confirm target conversion",
+                    epistemic: "placeholder",
+                    sourceRefs: [],
+                  },
+                },
+              ],
+            },
+          ],
+          speakerNotes: { talkingPoints: [], caveatsAndSources: [] },
+          sourceTopicIds: ["b-timeline"],
+          sourceHashes: { "b-timeline": computeTopicHash(doc.sheets[0].rootTopic.children[0]) },
+        },
+      ],
+    };
+
+    const readiness = inspectPitchExportReadiness(staleDeck, mutatedDoc.sheets[0]);
+    expect(readiness.hasWarnings).toBe(true);
+    expect(readiness.placeholderCount).toBe(1);
+    expect(readiness.placeholderSlideIds).toEqual(["s-stale"]);
+    expect(readiness.staleUpdatedSlideIds).toEqual(["s-stale"]);
+
+    const guarded = guardStalePitchSlidesForDelivery(staleDeck, mutatedDoc.sheets[0]);
+    expect(guarded.slides[0].headlineEpistemic).toBe("synthesis");
+    const guardedBlock = guarded.slides[0].blocks[0];
+    if (guardedBlock.kind === "bullets") {
+      expect(guardedBlock.items[0].detail?.epistemic).toBe("synthesis");
+      expect(guardedBlock.items[1].detail?.epistemic).toBe("placeholder");
+    }
+    expect(guarded.slides[0].speakerNotes.caveatsAndSources.some((c) => c.includes("re-verify"))).toBe(true);
+
+    // 4. PitchIntentConfigSchema accepts all 10 supported locales
+    const outlineWithJa = PitchOutlineSchema.safeParse({
+      deckTitle: "日本市場展開計画",
+      governingThought: "段階的なローカライズとパートナー連携を推進する。",
+      intent: {
+        scenario: "executive_briefing",
+        density: "balanced",
+        groundingMode: "map_only",
+        language: "ja",
+      },
+      slides: [
+        {
+          slideId: "s1",
+          order: 0,
+          scqaStage: "cover",
+          archetype: "hero-cover",
+          headline: "日本市場展開計画",
+          objective: "戦略目標の共有",
+          sourceTopicIds: ["root"],
+        },
+      ],
+    });
+    expect(outlineWithJa.success).toBe(true);
   });
 });

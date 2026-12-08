@@ -751,10 +751,12 @@ export async function handleAi(
             if (searchResult.degraded || searchResult.sources.length === 0) {
               const reason = searchResult.degradeReason ?? "no_results";
               const degradedPayload = buildDegradedPitchGapResult(req, reason);
+              const effectiveLang = req.pitchPayload!.intent.language ?? req.locale ?? "zh";
+              const isNonZh = !effectiveLang.startsWith("zh");
               emit("pitch_gap_result", degradedPayload);
               emit("done", {
                 summary:
-                  (req.locale ?? req.pitchPayload!.intent.language) === "en"
+                  isNonZh
                     ? "Returned honest gap guidance without web lookup"
                     : "已返回降级核验建议（未联网）",
                 appliedCount: 1,

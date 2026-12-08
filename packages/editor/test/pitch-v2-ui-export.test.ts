@@ -52,15 +52,18 @@ import {
   getPresentationTheme,
   PITCH_THEME_LIST,
   PitchDeckV2Schema,
+  SUPPORTED_LOCALES,
   type MindmapDocument,
   type PitchDeckV2,
   type PitchSlideV2,
 } from "@loomind/core";
+import { getEditorMessages } from "../src/i18n.js";
 import {
   convertSlideArchetype,
   getCompatibleArchetypes,
   resolveActivePitchDeck,
 } from "../src/pitch/compiler.js";
+import { PitchChart } from "../src/pitch/PitchChart.js";
 import { exportPitchToPptx, exportPitchV2ToPptx } from "../src/pitch/pptx-export.js";
 import { SlideRenderer } from "../src/pitch/SlideRenderer.js";
 
@@ -578,5 +581,144 @@ describe("Pitch v2 resolution, archetype switching, rendering, and native PPTX e
     // Evidence quote verbatim & attribution present
     expect(allSlideXml).toContain("The team kept the Friday date after the vendor call.");
     expect(allSlideXml).toContain("Pilot minutes");
+  });
+
+  it("hardening: 10-language Pitch i18n overrides, fractional PitchChart scales, and stale-slide PPTX export guard", async () => {
+    // 1. Every supported locale has non-empty, localized Pitch studio strings (not falling back verbatim to en/zh)
+    const zhPitch = getEditorMessages("zh").pitch;
+    const enPitch = getEditorMessages("en").pitch;
+    for (const loc of SUPPORTED_LOCALES) {
+      const pm = getEditorMessages(loc).pitch;
+      expect(pm.modeSetup.length).toBeGreaterThan(0);
+      expect(pm.exportPptx.length).toBeGreaterThan(0);
+      expect(pm.exportReadinessTitle.length).toBeGreaterThan(0);
+      expect(pm.exportReadinessPlaceholderItem(2, 1).length).toBeGreaterThan(0);
+      expect(pm.exportReadinessStaleItem(1, 1).length).toBeGreaterThan(0);
+      expect(pm.quadrantDefaultLabels).toHaveLength(4);
+      if (loc === "zh-TW") {
+        expect(pm.exportPptx).not.toBe(zhPitch.exportPptx);
+      } else if (loc !== "zh" && loc !== "en") {
+        expect(pm.smartCompileBtn).not.toBe(enPitch.smartCompileBtn);
+        expect(pm.exportReadinessTitle).not.toBe(enPitch.exportReadinessTitle);
+      }
+    }
+
+    // 2. SlideRenderer localizes badges and controls for Japanese (ja) rather than hardcoding zh/en
+    const doc = buildRichTestDoc();
+    const themeSpec = getPresentationTheme("editorial-porcelain");
+    const jaSlide: PitchSlideV2 = {
+      slideId: "slide-ja",
+      archetype: "structured-list",
+      headline: "検証ステータス",
+      headlineEpistemic: "synthesis",
+      blocks: [
+        {
+          kind: "bullets",
+          id: "b-ja",
+          items: [
+            {
+              lead: "重要確認項目",
+              status: "blocked",
+              detail: {
+                text: "数値の再確認が必要",
+                epistemic: "placeholder",
+                sourceRefs: [{ topicId: "opt-a" }],
+              },
+            },
+          ],
+        },
+      ],
+      speakerNotes: { talkingPoints: [], caveatsAndSources: [] },
+      sourceTopicIds: ["opt-a"],
+      sourceHashes: {},
+    };
+    const jaHtml = renderToStaticMarkup(
+      React.createElement(SlideRenderer, {
+        doc,
+        sheetId: "sheet-main",
+        slide: jaSlide,
+        theme: themeSpec,
+        slideIndex: 0,
+        totalSlides: 1,
+        locale: "ja",
+        mode: "studio",
+        showEpistemicBadges: true,
+        onPatchSlide: () => {},
+        onResearchGap: () => {},
+      }),
+    );
+    expect(jaHtml).toContain("要確認");
+    expect(jaHtml).toContain("ブロック中");
+    expect(jaHtml).toContain("Web 調査");
+
+    // 3. PitchChart handles fractional doughnut totals (< 1) and fractional bar axis ticks accurately
+    const donutHtml = renderToStaticMarkup(
+      React.createElement(PitchChart, {
+        chartType: "doughnut",
+        categories: ["Alpha", "Beta"],
+        series: [{ name: "Share", values: [0.2, 0.3] }],
+        theme: themeSpec,
+      }),
+    );
+    expect(donutHtml).toContain("0.5");
+    expect(donutHtml).toContain("(40%)");
+    expect(donutHtml).toContain("(60%)");
+
+    const fracBarHtml = renderToStaticMarkup(
+      React.createElement(PitchChart, {
+        chartType: "bar",
+        categories: ["A", "B"],
+        series: [{ name: "Score", values: [0.25, 0.75] }],
+        theme: themeSpec,
+      }),
+    );
+    expect(fracBarHtml).toContain("0.23");
+    expect(fracBarHtml).toContain("0.45");
+    expect(fracBarHtml).toContain("0.68");
+    expect(fracBarHtml).toContain("0.9");
+
+    // 4. exportPitchV2ToPptx adds stale-source re-verification note when source topic hash drifted
+    const staleDeck: PitchDeckV2 = {
+      version: 2,
+      deckId: "deck-stale-pptx",
+      title: "Stale Export Guard",
+      mode: "offline_smart",
+      theme: { themeId: "editorial-porcelain" },
+      slides: [
+        {
+          slideId: "s-stale-1",
+          archetype: "structured-list",
+          headline: "Old confirmed conclusion",
+          headlineEpistemic: "source",
+          blocks: [
+            {
+              kind: "bullets",
+              id: "b-1",
+              items: [
+                {
+                  lead: "Latency claim",
+                  detail: { text: "12ms edge read", epistemic: "source", sourceRefs: [{ topicId: "opt-a" }] },
+                },
+              ],
+            },
+          ],
+          speakerNotes: { talkingPoints: ["Check latest measurement"], caveatsAndSources: [] },
+          sourceTopicIds: ["opt-a"],
+          sourceHashes: { "opt-a": "000000000000" },
+        },
+      ],
+      generatedAt: new Date().toISOString(),
+    };
+    const bytes = await exportPitchV2ToPptx(doc, staleDeck, "stale-check.pptx", {
+      sheetId: "sheet-main",
+      locale: "en",
+      outputMode: "uint8array",
+    });
+    const archive = unzipPptx(bytes as Uint8Array);
+    const notesXml = Object.entries(archive)
+      .filter(([name]) => /^ppt\/notesSlides\/notesSlide\d+\.xml$/.test(name))
+      .map(([, xml]) => xml)
+      .join("\n");
+    expect(notesXml).toContain("re-verify claims before presenting as confirmed fact");
   });
 });

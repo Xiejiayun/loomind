@@ -562,34 +562,77 @@ function isPlainNumberAllowed(val: number, allowedPlainNumbers: ReadonlySet<numb
 function pruneSourceRefs(
   refs: SlideSourceRef[],
   validTopicIds: ReadonlySet<string>,
+  validCitationIds: ReadonlySet<string>,
   slideId: string,
   issues: PitchVerificationIssue[],
 ): SlideSourceRef[] {
   const kept: SlideSourceRef[] = [];
   for (const ref of refs) {
-    if (validTopicIds.has(ref.topicId)) {
-      kept.push(ref);
-    } else {
+    if (!validTopicIds.has(ref.topicId)) {
       issues.push({
         code: "INVALID_SOURCE_REF_PRUNED",
         slideId,
         message: `Removed unknown sourceRef topicId "${ref.topicId}".`,
         repaired: true,
       });
+      continue;
     }
+    if (ref.citationId && !validCitationIds.has(ref.citationId)) {
+      issues.push({
+        code: "INVALID_SOURCE_REF_PRUNED",
+        slideId,
+        message: `Pruned unknown sourceRef citationId "${ref.citationId}".`,
+        repaired: true,
+      });
+      const { citationId: _dropped, ...rest } = ref;
+      kept.push(rest);
+      continue;
+    }
+    kept.push(ref);
   }
   return kept;
+}
+
+function normalizeQuoteForMatch(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[\u2018\u2019\u201C\u201D"']/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function isQuoteGroundedInCorpus(verbatim: string, allowedCorpus: string): boolean {
+  const normQuote = normalizeQuoteForMatch(verbatim);
+  if (!normQuote) return false;
+  const normCorpus = normalizeQuoteForMatch(allowedCorpus);
+  if (normCorpus.includes(normQuote)) return true;
+  // Also accept high-overlap excerpts when ellipsis/minor punctuation edits occurred,
+  // while rejecting fabricated quotes with novel wording.
+  const words = normQuote.split(/[^a-z0-9\u4e00-\u9fff]+/).filter((w) => w.length >= 2);
+  if (words.length < 3) return false;
+  let matched = 0;
+  for (const w of words) {
+    if (normCorpus.includes(w)) matched += 1;
+  }
+  return matched / words.length >= 0.75;
 }
 
 function verifyGroundedText(
   gt: GroundedText,
   validTopicIds: ReadonlySet<string>,
+  validCitationIds: ReadonlySet<string>,
   allowedCorpus: string,
   rollupNumbers: ReadonlySet<string>,
   slideId: string,
   issues: PitchVerificationIssue[],
 ): { next: GroundedText; ungroundedCount: number } {
-  const sourceRefs = pruneSourceRefs(gt.sourceRefs ?? [], validTopicIds, slideId, issues);
+  const sourceRefs = pruneSourceRefs(
+    gt.sourceRefs ?? [],
+    validTopicIds,
+    validCitationIds,
+    slideId,
+    issues,
+  );
   let epistemic = gt.epistemic;
   let groundingWarning = gt.groundingWarning;
   let placeholderPrompt = gt.placeholderPrompt;
@@ -749,6 +792,7 @@ function repairArchetypeGates(
   slide: PitchSlideV2,
   validTopicIds: ReadonlySet<string>,
   validCitationIds: ReadonlySet<string>,
+  allowedCorpus: string,
   allowedPlainNumbers: ReadonlySet<number>,
   digest: PitchSignalDigest,
   issues: PitchVerificationIssue[],
@@ -869,15 +913,21 @@ function repairArchetypeGates(
             });
           }
         } else {
-          // On mixed/structured slides, annotate the chart caption with a placeholder groundingWarning
-          // so callers inspecting the block see explicit verification status
+          // On non-split slides too, quarantine fabricated chart series into an explicit gap callout
+          // so ungrounded numbers are never rendered as a visual chart.
           nextBlocks.push({
-            ...blk,
-            caption: {
+            kind: "callout",
+            id: `${blk.id}-gap`,
+            tone: "gap",
+            label: "Chart Data Verification Needed",
+            content: {
               text: blk.caption?.text || "Chart series requires source verification",
               epistemic: "placeholder",
               sourceRefs: blk.caption?.sourceRefs ?? [],
-              groundingWarning: `Verify ungrounded chart series value(s): ${ungroundedValues.slice(0, 4).join(", ")}`.slice(0, 240),
+              groundingWarning:
+                ungroundedValues.length > 0
+                  ? `Verify ungrounded chart series value(s): ${ungroundedValues.slice(0, 4).join(", ")}`.slice(0, 240)
+                  : "Chart series incomplete",
               placeholderPrompt: "Replace chart series with verified source data",
             },
           });
@@ -890,8 +940,9 @@ function repairArchetypeGates(
 
     if (blk.kind === "quote") {
       const hasVerbatim = blk.verbatim.trim().length > 0 && blk.attribution.trim().length > 0;
+      const verbatimGrounded = hasVerbatim && isQuoteGroundedInCorpus(blk.verbatim, allowedCorpus);
       const sanitizedCitationId =
-        blk.citationId && validCitationIds.size > 0 && !validCitationIds.has(blk.citationId)
+        blk.citationId && !validCitationIds.has(blk.citationId)
           ? undefined
           : blk.citationId;
       if (blk.citationId && !sanitizedCitationId) {
@@ -902,15 +953,29 @@ function repairArchetypeGates(
           repaired: true,
         });
       }
-      if (!hasVerbatim) {
+      if (!hasVerbatim || !verbatimGrounded) {
         quoteRepaired = true;
         issues.push({
           code: "quote_gate_repaired",
           slideId: slide.slideId,
-          message: "Repaired evidence-quote block missing verbatim quote or attribution.",
+          message: !hasVerbatim
+            ? "Repaired evidence-quote block missing verbatim quote or attribution."
+            : "Repaired evidence-quote block whose verbatim quote was not grounded in source material.",
           repaired: true,
         });
-        nextBlocks.push(blocksToFallbackBullets([blk], slide.slideId, slide.headline));
+        nextBlocks.push({
+          kind: "callout",
+          id: `${blk.id}-gap`,
+          tone: "gap",
+          label: "Source Quote Verification Needed",
+          content: {
+            text: blk.implication?.text || blk.verbatim.slice(0, 300) || "Attach verified verbatim quote",
+            epistemic: "placeholder",
+            sourceRefs: blk.implication?.sourceRefs ?? [],
+            groundingWarning: "Verbatim quote could not be matched to mindmap or attached sources",
+            placeholderPrompt: "Confirm exact verbatim quote and source locator before presenting",
+          },
+        });
       } else {
         const nextQuote = { ...blk };
         if (sanitizedCitationId) nextQuote.citationId = sanitizedCitationId;
@@ -1142,6 +1207,7 @@ export function verifyPitchQaItems(
     const res = verifyGroundedText(
       qa.suggestedAnswer,
       ctx.validTopicIds,
+      ctx.validCitationIds,
       ctx.allowedCorpus,
       ctx.rollupNumbers,
       qa.relatedSlideIds[0] ?? qa.id,
@@ -1272,14 +1338,30 @@ export function verifyPitchSlide(
       for (const qItem of blk.items) {
         checkAuxiliaryText(qItem.label, "quadrant item");
       }
+    } else if (blk.kind === "table") {
+      for (const col of blk.columns) {
+        checkAuxiliaryText(col, "table column");
+      }
+    } else if (blk.kind === "timeline") {
+      for (const tItem of blk.items) {
+        checkAuxiliaryText(tItem.title, "timeline title");
+        checkAuxiliaryText(tItem.timeframe, "timeline timeframe");
+      }
+    } else if (blk.kind === "callout") {
+      checkAuxiliaryText(blk.label, "callout label");
+    } else if (blk.kind === "quote") {
+      checkAuxiliaryText(blk.verbatim, "quote verbatim");
+      checkAuxiliaryText(blk.attribution, "quote attribution");
     }
   }
 
+  checkAuxiliaryText(clone.eyebrow, "eyebrow");
   checkAuxiliaryText(clone.subheadline, "subheadline");
   checkAuxiliaryText(clone.speakerNotes.openingHook, "speakerNotes.openingHook");
   for (const tp of clone.speakerNotes.talkingPoints) {
     checkAuxiliaryText(tp, "speakerNotes.talkingPoints");
   }
+  checkAuxiliaryText(clone.speakerNotes.overflowText, "speakerNotes.overflowText");
   checkAuxiliaryText(clone.speakerNotes.transitionToNext, "speakerNotes.transitionToNext");
 
   // 3. Verify every GroundedText field across all blocks & footerTakeaway
@@ -1288,6 +1370,7 @@ export function verifyPitchSlide(
     const { next, ungroundedCount } = verifyGroundedText(
       gt,
       validTopicIds,
+      validCitationIds,
       allowedCorpus,
       rollupNumbers,
       clone.slideId,
@@ -1347,6 +1430,7 @@ export function verifyPitchSlide(
     clone,
     validTopicIds,
     validCitationIds,
+    allowedCorpus,
     allowedPlainNumbers,
     digest,
     issues,

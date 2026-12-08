@@ -1,5 +1,7 @@
 import {
   GroundedTextSchema,
+  isChineseLocale,
+  normalizeLocale,
   PitchOutlineSchema,
   PitchQaItemSchema,
   PitchSlideV2Schema,
@@ -8,6 +10,7 @@ import {
   SlideArchetypeSchema,
   SlideBlockSchema,
   type GroundedText,
+  type Locale,
   type PitchIntentConfig,
   type PitchOutline,
   type PitchOutlineSlide,
@@ -41,6 +44,16 @@ export interface PitchPromptResolution {
   user: string;
 }
 
+function resolvePitchLocale(req: WorkerAiRequest, intent: PitchIntentConfig): Locale {
+  if (intent.language) return normalizeLocale(intent.language);
+  if (req.locale) return normalizeLocale(req.locale);
+  return "zh";
+}
+
+function isNonChinesePitchLocale(req: WorkerAiRequest, intent: PitchIntentConfig): boolean {
+  return !isChineseLocale(resolvePitchLocale(req, intent));
+}
+
 export function buildPitchPromptsForWorker(
   req: WorkerAiRequest,
   searchResults?: SearchSource[],
@@ -49,7 +62,7 @@ export function buildPitchPromptsForWorker(
   if (!payload) {
     throw new AiGenerationError("INVALID_OUTPUT", "Missing pitchPayload for pitch request.");
   }
-  const locale = req.locale ?? payload.intent.language ?? "zh";
+  const locale = resolvePitchLocale(req, payload.intent);
   if (req.intent === "pitch_outline") {
     return buildPitchOutlinePrompts({
       digest: payload.signalDigest,
@@ -113,7 +126,7 @@ export function buildDegradedPitchGapResult(
 ): PitchGapResearchResult {
   const payload = req.pitchPayload!;
   const gapQuery = payload.gapQuery!;
-  const isEn = (req.locale ?? payload.intent.language) === "en";
+  const isEn = isNonChinesePitchLocale(req, payload.intent);
   const reasonNote =
     degradedReason === "unconfigured"
       ? isEn
@@ -270,17 +283,42 @@ export function normalizeRawPitchSlide(
  * brace arrives. Handles both NDJSON (`{"type":"slide",...}\n{"type":"slide",...}`)
  * and wrapped single-object `{ "slides": [ {...}, {...} ], "qaBrief": [...] }`.
  */
+export const LINEAR_SCANNER_MAX_OBJECT_CHARS = 256_000;
+export const LINEAR_SCANNER_MAX_TOTAL_CHARS = 4_194_304;
+const PITCH_SYNTH_FALLBACK_MAX_CHARS = 384_000;
+
 export class LinearJsonSlideScanner {
   private inString = false;
   private escape = false;
   private depth = 0;
   private objChunks: string[] = [];
+  private objChars = 0;
+  private overflowedCurrentObj = false;
   private totalScanned = 0;
   private wrapperSlidesMode = false;
   private wrapperUsed = false;
   private wrapperArrayDepth = 0;
+  private readonly maxObjectChars: number;
+  private readonly maxTotalChars: number;
+
+  constructor(opts?: { maxObjectChars?: number; maxTotalChars?: number }) {
+    this.maxObjectChars = opts?.maxObjectChars ?? LINEAR_SCANNER_MAX_OBJECT_CHARS;
+    this.maxTotalChars = opts?.maxTotalChars ?? LINEAR_SCANNER_MAX_TOTAL_CHARS;
+  }
+
+  private resetObjBuffer(seed?: string): void {
+    this.overflowedCurrentObj = false;
+    if (seed) {
+      this.objChunks = [seed];
+      this.objChars = seed.length;
+    } else {
+      this.objChunks = [];
+      this.objChars = 0;
+    }
+  }
 
   private currentObjString(): string {
+    if (this.overflowedCurrentObj) return "";
     return this.objChunks.length <= 1 ? (this.objChunks[0] ?? "") : this.objChunks.join("");
   }
 
@@ -291,17 +329,32 @@ export class LinearJsonSlideScanner {
    */
   push(chunk: string): Array<{ kind: "ndjson" | "wrapper_slide"; json: string }> {
     const out: Array<{ kind: "ndjson" | "wrapper_slide"; json: string }> = [];
+    if (this.totalScanned >= this.maxTotalChars) return out;
+    const boundedChunk =
+      this.totalScanned + chunk.length > this.maxTotalChars
+        ? chunk.slice(0, this.maxTotalChars - this.totalScanned)
+        : chunk;
     let captureStart = this.depth > 0 ? 0 : -1;
 
     const flushCapture = (endExclusive: number) => {
       if (captureStart !== -1 && endExclusive > captureStart) {
-        this.objChunks.push(chunk.slice(captureStart, endExclusive));
+        if (!this.overflowedCurrentObj) {
+          const pieceLen = endExclusive - captureStart;
+          if (this.objChars + pieceLen > this.maxObjectChars) {
+            this.overflowedCurrentObj = true;
+            this.objChunks = [];
+            this.objChars = this.maxObjectChars + 1;
+          } else {
+            this.objChunks.push(boundedChunk.slice(captureStart, endExclusive));
+            this.objChars += pieceLen;
+          }
+        }
       }
       captureStart = -1;
     };
 
-    for (let i = 0; i < chunk.length; i++) {
-      const ch = chunk[i];
+    for (let i = 0; i < boundedChunk.length; i++) {
+      const ch = boundedChunk[i];
       this.totalScanned += 1;
 
       if (this.escape) {
@@ -326,7 +379,7 @@ export class LinearJsonSlideScanner {
           this.wrapperSlidesMode = true;
           this.wrapperUsed = true;
           this.wrapperArrayDepth = 1;
-          this.objChunks = [];
+          this.resetObjBuffer();
           captureStart = -1;
           continue;
         }
@@ -341,12 +394,12 @@ export class LinearJsonSlideScanner {
           if (this.wrapperArrayDepth === 0) {
             this.wrapperSlidesMode = false;
             // Remain at depth 1 inside outer wrapper object; tail parsed cleanly for qaBrief
-            this.objChunks = ["{"];
+            this.resetObjBuffer("{");
             captureStart = i + 1;
           }
         } else if (ch === "{") {
           if (this.depth === 1) {
-            this.objChunks = [];
+            this.resetObjBuffer();
             captureStart = i;
           }
           this.depth += 1;
@@ -358,7 +411,7 @@ export class LinearJsonSlideScanner {
             if (jsonStr.length > 1) {
               out.push({ kind: "wrapper_slide", json: jsonStr });
             }
-            this.objChunks = [];
+            this.resetObjBuffer();
           }
         }
         continue;
@@ -366,7 +419,7 @@ export class LinearJsonSlideScanner {
 
       if (ch === "{") {
         if (this.depth === 0) {
-          this.objChunks = [];
+          this.resetObjBuffer();
           captureStart = i;
           this.wrapperUsed = false;
         }
@@ -383,14 +436,14 @@ export class LinearJsonSlideScanner {
             const tail = jsonStr.replace(/^\{\s*,?\s*/, "{");
             out.push({ kind: "ndjson", json: tail });
           }
-          this.objChunks = [];
+          this.resetObjBuffer();
           this.wrapperUsed = false;
         }
       }
     }
 
     if (this.depth > 0 && !(this.wrapperSlidesMode && this.depth === 1)) {
-      flushCapture(chunk.length);
+      flushCapture(boundedChunk.length);
     }
 
     return out;
@@ -414,7 +467,7 @@ export async function consumePitchTokenStream(
   searchResults?: SearchSource[],
 ): Promise<void> {
   const payload = req.pitchPayload!;
-  const isEn = (req.locale ?? payload.intent.language) === "en";
+  const isEn = isNonChinesePitchLocale(req, payload.intent);
   const checkTextBudget = createTextBudget();
   emit("status", { stage: "streaming" });
 
@@ -423,7 +476,8 @@ export async function consumePitchTokenStream(
     const totalSlides = outline.slides.length;
     const startIdx = Math.min(Math.max(0, payload.startSlideIndex ?? 0), totalSlides);
     const scanner = new LinearJsonSlideScanner();
-    let accumulated = "";
+    const fallbackChunks: string[] = [];
+    let fallbackChars = 0;
     let emittedSlides = 0;
     let nextSequentialSlot = startIdx;
     let emittedQa = false;
@@ -470,7 +524,12 @@ export async function consumePitchTokenStream(
       if (!delta) continue;
       const textBytes = checkTextBudget(delta);
       lifetime.onText(delta, textBytes);
-      accumulated += delta;
+      if (fallbackChars < PITCH_SYNTH_FALLBACK_MAX_CHARS) {
+        const remaining = PITCH_SYNTH_FALLBACK_MAX_CHARS - fallbackChars;
+        const piece = delta.length > remaining ? delta.slice(0, remaining) : delta;
+        fallbackChunks.push(piece);
+        fallbackChars += piece.length;
+      }
 
       const completed = scanner.push(delta);
       for (const frame of completed) {
@@ -508,13 +567,22 @@ export async function consumePitchTokenStream(
 
     lifetime.signal.throwIfAborted();
 
-    // Final fallback parse for wrapped `{ slides, qaBrief }` or trailing `qaBrief`
+    // Final fallback parse for wrapped `{ slides, qaBrief }`, single slide JSON, or trailing `qaBrief`
     if (emittedSlides === 0 || !emittedQa) {
-      const fullObj = parseJsonObjectLoose(accumulated);
+      const fullObj = parseJsonObjectLoose(fallbackChunks.join(""));
       if (fullObj) {
-        if (emittedSlides === 0 && Array.isArray(fullObj.slides)) {
-          for (let i = 0; i < fullObj.slides.length; i++) {
-            tryEmitSlideObject(fullObj.slides[i], startIdx + i);
+        if (emittedSlides === 0) {
+          if (Array.isArray(fullObj.slides)) {
+            for (let i = 0; i < fullObj.slides.length; i++) {
+              tryEmitSlideObject(fullObj.slides[i], startIdx + i);
+            }
+          } else if (fullObj.type === "slide" && fullObj.slide) {
+            tryEmitSlideObject(
+              fullObj.slide,
+              typeof fullObj.index === "number" ? fullObj.index : startIdx,
+            );
+          } else if (typeof fullObj.headline === "string" && Array.isArray(fullObj.blocks)) {
+            tryEmitSlideObject(fullObj, startIdx);
           }
         }
         if (!emittedQa && Array.isArray(fullObj.qaBrief)) {
@@ -1550,7 +1618,7 @@ export async function runMockPitchStream(
   if (!payload) {
     throw new AiGenerationError("INVALID_OUTPUT", "Missing pitchPayload.");
   }
-  const isEn = (req.locale ?? payload.intent.language) === "en";
+  const isEn = isNonChinesePitchLocale(req, payload.intent);
   emit("status", { stage: "streaming" });
   signal.throwIfAborted();
 

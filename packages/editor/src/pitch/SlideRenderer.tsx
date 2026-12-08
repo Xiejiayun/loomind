@@ -23,6 +23,7 @@ import {
 import { EquationView } from "../canvas/EquationView.js";
 import { resolveInlineAssetImageSrc } from "../canvas/image-utils.js";
 import { isImeComposingEvent } from "../chrome/input-guards.js";
+import { getEditorMessages } from "../i18n.js";
 import { PitchChart } from "./PitchChart.js";
 
 // ============================================================================
@@ -64,24 +65,25 @@ function pt(fontPt: number): number {
 function getEpistemicBadgeMeta(
   kind: GroundedText["epistemic"],
   theme: PresentationThemeSpec,
-  isZh: boolean,
+  locale: Locale,
 ): { label: string; color: string; bg: string } {
+  const pm = getEditorMessages(locale).pitch;
   if (kind === "source") {
     return {
-      label: isZh ? "源" : "Source",
+      label: pm.badgeSource,
       color: hex8ToCss(theme.semanticOk),
       bg: theme.isDark ? "rgba(52,211,153,0.14)" : "rgba(5,150,105,0.10)",
     };
   }
   if (kind === "placeholder") {
     return {
-      label: isZh ? "待核验" : "Verify",
+      label: pm.badgeVerify,
       color: hex8ToCss(theme.semanticWarn),
       bg: theme.isDark ? "rgba(251,191,36,0.16)" : "rgba(217,119,6,0.12)",
     };
   }
   return {
-    label: isZh ? "归纳" : "Synthesis",
+    label: pm.badgeSynthesis,
     color: hex8ToCss(theme.accentPrimary),
     bg: hex8ToCss(theme.bgAccentTint),
   };
@@ -90,30 +92,31 @@ function getEpistemicBadgeMeta(
 function getTaskStatusStyle(
   status: MindmapTaskStatus,
   theme: PresentationThemeSpec,
-  isZh: boolean,
+  locale: Locale,
 ): { label: string; color: string; bg: string } {
+  const pm = getEditorMessages(locale).pitch;
   switch (status) {
     case "done":
       return {
-        label: isZh ? "已完成" : "Done",
+        label: pm.taskDone,
         color: hex8ToCss(theme.semanticOk),
         bg: theme.isDark ? "rgba(52,211,153,0.16)" : "rgba(5,150,105,0.12)",
       };
     case "blocked":
       return {
-        label: isZh ? "阻塞" : "Blocked",
+        label: pm.taskBlocked,
         color: hex8ToCss(theme.semanticDanger),
         bg: theme.isDark ? "rgba(248,113,113,0.16)" : "rgba(220,38,38,0.12)",
       };
     case "in_progress":
       return {
-        label: isZh ? "进行中" : "In Progress",
+        label: pm.taskInProgress,
         color: hex8ToCss(theme.accentPrimary),
         bg: hex8ToCss(theme.bgAccentTint),
       };
     default:
       return {
-        label: isZh ? "待办" : "To Do",
+        label: pm.taskTodo,
         color: hex8ToCss(theme.textMuted),
         bg: hex8ToCss(theme.bgSurfaceAlt),
       };
@@ -263,7 +266,7 @@ const InlineEditable: React.FC<InlineEditableProps> = ({
 interface EpistemicPillProps {
   grounded: GroundedText;
   theme: PresentationThemeSpec;
-  isZh: boolean;
+  locale: Locale;
   showBadges: boolean;
   citationIndexMap: Map<string, number>;
   mode: "studio" | "present" | "thumbnail";
@@ -274,7 +277,7 @@ interface EpistemicPillProps {
 const EpistemicFootprint: React.FC<EpistemicPillProps> = ({
   grounded,
   theme,
-  isZh,
+  locale,
   showBadges,
   citationIndexMap,
   mode,
@@ -318,7 +321,8 @@ const EpistemicFootprint: React.FC<EpistemicPillProps> = ({
     );
   }
 
-  const meta = getEpistemicBadgeMeta(grounded.epistemic, theme, isZh);
+  const pm = getEditorMessages(locale).pitch;
+  const meta = getEpistemicBadgeMeta(grounded.epistemic, theme, locale);
   return (
     <span className="ml-2 inline-flex items-center gap-1 align-middle">
       <button
@@ -362,7 +366,7 @@ const EpistemicFootprint: React.FC<EpistemicPillProps> = ({
             cursor: "pointer",
           }}
         >
-          {isZh ? "联网补证" : "Research Gap"}
+          {pm.researchGapInline}
         </button>
       )}
     </span>
@@ -558,6 +562,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
   onResearchGap,
 }) => {
   const isZh = isChineseLocale(locale);
+  const pm = getEditorMessages(locale).pitch;
   const editable = mode === "studio" && !readOnly && Boolean(onPatchSlide);
 
   const computed = useMemo(() => computeSlideLayout(slide, theme), [slide, theme]);
@@ -912,7 +917,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                         <EpistemicFootprint
                           grounded={item.body}
                           theme={theme}
-                          isZh={isZh}
+                          locale={locale}
                           showBadges={showEpistemicBadges}
                           citationIndexMap={citationIndexMap}
                           mode={mode}
@@ -1003,7 +1008,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                   top: rect.y - 34,
                 }}
               >
-                + {isZh ? "新增卡片" : "Add card"}
+                + {pm.addCard}
               </button>
             )}
           </React.Fragment>
@@ -1079,7 +1084,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
               <EpistemicFootprint
                 grounded={block.content}
                 theme={theme}
-                isZh={isZh}
+                locale={locale}
                 showBadges={showEpistemicBadges}
                 citationIndexMap={citationIndexMap}
                 mode={mode}
@@ -1136,7 +1141,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
             {block.items.map((item, idx) => {
               const rawBullets = rawBlockById.get(block.id);
               const rawBullet = rawBullets?.kind === "bullets" ? rawBullets.items[idx] : undefined;
-              const statusMeta = item.status ? getTaskStatusStyle(item.status, theme, isZh) : null;
+              const statusMeta = item.status ? getTaskStatusStyle(item.status, theme, locale) : null;
               const dotColor = hex8ToCss(theme.seriesColors[idx % theme.seriesColors.length]);
               return (
                 <div
@@ -1289,7 +1294,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                         <EpistemicFootprint
                           grounded={item.detail}
                           theme={theme}
-                          isZh={isZh}
+                          locale={locale}
                           showBadges={showEpistemicBadges}
                           citationIndexMap={citationIndexMap}
                           mode={mode}
@@ -1358,7 +1363,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                 }}
                 style={{ ...blockControlBtnStyle, alignSelf: "flex-end" }}
               >
-                + {isZh ? "新增要点" : "Add item"}
+                + {pm.addBullet}
               </button>
             )}
           </div>
@@ -1474,7 +1479,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                         <EpistemicFootprint
                           grounded={cell}
                           theme={theme}
-                          isZh={isZh}
+                          locale={locale}
                           showBadges={showEpistemicBadges}
                           citationIndexMap={citationIndexMap}
                           mode={mode}
@@ -1572,7 +1577,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                   }}
                   style={blockControlBtnStyle}
                 >
-                  + {isZh ? "新增一行" : "Add row"}
+                  + {pm.addRow}
                 </button>
               </div>
             )}
@@ -1604,7 +1609,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
               const rawTimelineItem = rawTimeline?.kind === "timeline" ? rawTimeline.items[idx] : undefined;
               const r = rects[idx] ?? rect;
               const nodeColor = hex8ToCss(theme.seriesColors[idx % theme.seriesColors.length]);
-              const statusMeta = item.status ? getTaskStatusStyle(item.status, theme, isZh) : null;
+              const statusMeta = item.status ? getTaskStatusStyle(item.status, theme, locale) : null;
               return (
                 <React.Fragment key={`${block.id}-${idx}`}>
                   {/* Milestone Circle */}
@@ -1787,7 +1792,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                       <EpistemicFootprint
                         grounded={item.detail}
                         theme={theme}
-                        isZh={isZh}
+                        locale={locale}
                         showBadges={showEpistemicBadges}
                         citationIndexMap={citationIndexMap}
                         mode={mode}
@@ -1836,7 +1841,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                   top: rect.y - 34,
                 }}
               >
-                + {isZh ? "新增里程碑" : "Add milestone"}
+                + {pm.addMilestone}
               </button>
             )}
           </React.Fragment>
@@ -1868,7 +1873,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
               <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-1">
                   <span style={{ fontSize: 12, fontWeight: 700, color: hex8ToCss(theme.textMuted) }}>
-                    {isZh ? "层级" : "Depth"}:
+                    {pm.depthLabel}:
                   </span>
                   {([1, 2, 3] as const).map((d) => (
                     <button
@@ -1912,7 +1917,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                     fontSize: 12,
                   }}
                 >
-                  <option value="">{isZh ? "自动结构" : "Auto structure"}</option>
+                  <option value="">{pm.autoStructure}</option>
                   {diagramStructures.map((st) => (
                     <option key={st} value={st}>
                       {st}
@@ -1960,7 +1965,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                       cursor: "pointer",
                     }}
                   >
-                    {isZh ? "↗ 定位子树" : "↗ Focus Subtree"}
+                    {pm.focusSubtree}
                   </button>
                 )}
               </div>
@@ -1970,6 +1975,8 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
       }
 
       case "quote": {
+        const rawQuoteBlock = rawBlockById.get(block.id);
+        const rawQuote = rawQuoteBlock?.kind === "quote" ? rawQuoteBlock : undefined;
         return (
           <div
             key={block.id}
@@ -2016,6 +2023,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
               “
               <InlineEditable
                 value={block.verbatim}
+                rawValue={rawQuote?.verbatim}
                 maxLength={600}
                 editable={editable}
                 multiline
@@ -2031,6 +2039,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                 —{" "}
                 <InlineEditable
                   value={block.attribution}
+                  rawValue={rawQuote?.attribution}
                   maxLength={160}
                   editable={editable}
                   ariaLabel={isZh ? "编辑引文出处" : "Edit quote attribution"}
@@ -2069,7 +2078,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                 <EpistemicFootprint
                   grounded={block.implication}
                   theme={theme}
-                  isZh={isZh}
+                  locale={locale}
                   showBadges={showEpistemicBadges}
                   citationIndexMap={citationIndexMap}
                   mode={mode}
@@ -2122,7 +2131,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                 />
               ) : (
                 <div style={{ fontSize: pt(15), color: hex8ToCss(theme.textMuted) }}>
-                  {block.caption?.text || (isZh ? "媒体视图" : "Visual Media")}
+                  {block.caption?.text || pm.visualMediaPlaceholder}
                 </div>
               )}
             </div>
@@ -2156,12 +2165,11 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
         })();
         const cells = itemRects && itemRects.length === 4 ? itemRects : defaultCellRects;
         const quadrantOrder = ["q1", "q2", "q3", "q4"] as const;
-        const defaultQuadLabels: [string, string, string, string] = isZh
-          ? ["高优先 / 速赢", "战略重点", "观察评估", "常规优化"]
-          : ["Quick Wins", "Strategic Bets", "Monitor", "Fill-Ins"];
+        const defaultQuadLabels: [string, string, string, string] = pm.quadrantDefaultLabels;
         const quadLabels = block.quadrantLabels ?? defaultQuadLabels;
-        const rawQuadrant = rawBlockById.get(block.id);
-        const rawItems = rawQuadrant?.kind === "quadrant" ? rawQuadrant.items : undefined;
+        const rawQuadrantBlock = rawBlockById.get(block.id);
+        const rawQuadrant = rawQuadrantBlock?.kind === "quadrant" ? rawQuadrantBlock : undefined;
+        const rawItems = rawQuadrant?.items;
         const yAxisX = rect.x;
         const plotTop = cells[1].y;
         const plotBottom = cells[2].y + cells[2].h;
@@ -2192,6 +2200,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                 ↑{" "}
                 <InlineEditable
                   value={block.yAxis[1]}
+                  rawValue={rawQuadrant?.yAxis[1]}
                   maxLength={64}
                   editable={editable}
                   ariaLabel={isZh ? "编辑纵轴高值标签" : "Edit Y-axis high label"}
@@ -2206,6 +2215,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                 ↓{" "}
                 <InlineEditable
                   value={block.yAxis[0]}
+                  rawValue={rawQuadrant?.yAxis[0]}
                   maxLength={64}
                   editable={editable}
                   ariaLabel={isZh ? "编辑纵轴低值标签" : "Edit Y-axis low label"}
@@ -2239,6 +2249,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                 ←{" "}
                 <InlineEditable
                   value={block.xAxis[0]}
+                  rawValue={rawQuadrant?.xAxis[0]}
                   maxLength={64}
                   editable={editable}
                   ariaLabel={isZh ? "编辑横轴低值标签" : "Edit X-axis low label"}
@@ -2252,6 +2263,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
               <span>
                 <InlineEditable
                   value={block.xAxis[1]}
+                  rawValue={rawQuadrant?.xAxis[1]}
                   maxLength={64}
                   editable={editable}
                   ariaLabel={isZh ? "编辑横轴高值标签" : "Edit X-axis high label"}
@@ -2495,7 +2507,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                               <EpistemicFootprint
                                 grounded={item.rationale}
                                 theme={theme}
-                                isZh={isZh}
+                                locale={locale}
                                 showBadges={showEpistemicBadges}
                                 citationIndexMap={citationIndexMap}
                                 mode={mode}
@@ -2696,7 +2708,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
               <EpistemicFootprint
                 grounded={s.footerTakeaway}
                 theme={theme}
-                isZh={isZh}
+                locale={locale}
                 showBadges={showEpistemicBadges}
                 citationIndexMap={citationIndexMap}
                 mode={mode}

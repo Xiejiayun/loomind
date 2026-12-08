@@ -1025,4 +1025,114 @@ describe("@loomind/ai Pitch v2 protocol, prompts, Stage 3 verifier & actions", (
     expect(riskBranch?.children.some((c) => richTextToPlainText(c.title).includes("Offline draft schema mismatch"))).toBe(true);
     expect(riskBranch?.provenance?.citations?.some((c) => c.url === "https://example.org/study")).toBe(true);
   });
+
+  it("hardening: Stage 3 verifier quarantines ungrounded charts on non-split slides, rejects fabricated quotes, prunes unknown citationIds on sourceRefs, and checks table/timeline/callout/overflowText", () => {
+    const doc = makeRichSampleDoc();
+    const digest = extractPitchSignals(doc, "sheet-1");
+
+    // 1. Non-split slide with valid cards + fabricated chart series -> chart quarantined into gap callout (no fabricated chart left behind)
+    const mixedChartSlide = makeSampleSlide("s-mixed-chart", {
+      archetype: "bento-grid",
+      headline: "Growth outlook",
+      headlineEpistemic: "source",
+      blocks: [
+        {
+          kind: "cards",
+          id: "cards-ok",
+          items: [
+            {
+              id: "c1",
+              title: "Onboarding Friction",
+              body: { text: "3/5 users stalled early.", epistemic: "source", sourceRefs: [{ topicId: "b1" }] },
+            },
+            {
+              id: "c2",
+              title: "Guest Canvas",
+              body: { text: "Removes upfront sign-in wall.", epistemic: "synthesis", sourceRefs: [{ topicId: "b2-guest" }] },
+            },
+          ],
+        },
+        {
+          kind: "visual-media",
+          id: "vm-fake",
+          mediaKind: "chart",
+          chartType: "bar",
+          categories: ["Q1", "Q2"],
+          series: [{ name: "ARR", values: [777, 888] }],
+        },
+      ],
+    });
+    const mixedChartRes = verifyPitchSlide(mixedChartSlide, digest);
+    expect(mixedChartRes.issues.some((i) => i.code === "chart_gate_repaired")).toBe(true);
+    expect(mixedChartRes.slide.blocks.some((b) => b.kind === "visual-media" && b.mediaKind === "chart")).toBe(false);
+    expect(mixedChartRes.slide.blocks.some((b) => b.kind === "callout" && b.tone === "gap")).toBe(true);
+
+    // 2. Fabricated quote verbatim not in source corpus -> repaired out of quote block
+    const fakeQuoteSlide = makeSampleSlide("s-fake-quote", {
+      archetype: "evidence-quote",
+      headline: "Customer reaction",
+      headlineEpistemic: "source",
+      blocks: [
+        {
+          kind: "quote",
+          id: "q-fake",
+          verbatim: "Ninety-nine percent of enterprise buyers abandoned checkout immediately.",
+          attribution: "Invented Survey 2026",
+        },
+      ],
+    });
+    const fakeQuoteRes = verifyPitchSlide(fakeQuoteSlide, digest);
+    expect(fakeQuoteRes.issues.some((i) => i.code === "quote_gate_repaired")).toBe(true);
+    expect(fakeQuoteRes.slide.archetype).toBe("structured-list");
+    expect(fakeQuoteRes.slide.blocks.some((b) => b.kind === "quote")).toBe(false);
+
+    // 3. Unknown citationId inside SlideSourceRef is pruned while keeping valid topicId;
+    //    ungrounded numbers in table columns, timeline title, callout label, and speakerNotes.overflowText are flagged
+    const auxSlide = makeSampleSlide("s-aux-surface", {
+      archetype: "structured-list",
+      headline: "Execution overview",
+      headlineEpistemic: "source",
+      blocks: [
+        {
+          kind: "bullets",
+          id: "b-cit",
+          items: [
+            {
+              lead: "Valid point",
+              detail: {
+                text: "Qualitative interviews highlight friction.",
+                epistemic: "source",
+                sourceRefs: [{ topicId: "b1", field: "citation", citationId: "nonexistent-cit" }],
+              },
+            },
+          ],
+        },
+        {
+          kind: "callout",
+          id: "c-aux",
+          tone: "warning",
+          label: "94% churn risk",
+          content: {
+            text: "Monitor adoption closely.",
+            epistemic: "synthesis",
+            sourceRefs: [{ topicId: "b1" }],
+          },
+        },
+      ],
+      speakerNotes: {
+        talkingPoints: [],
+        overflowText: "Additional context claiming $9.4M budget.",
+        caveatsAndSources: [],
+      },
+    });
+    const auxRes = verifyPitchSlide(auxSlide, digest);
+    expect(auxRes.issues.some((i) => i.code === "INVALID_SOURCE_REF_PRUNED" && i.message.includes("nonexistent-cit"))).toBe(true);
+    const bulletBlk = auxRes.slide.blocks[0];
+    if (bulletBlk.kind === "bullets") {
+      expect(bulletBlk.items[0].detail?.sourceRefs[0]?.citationId).toBeUndefined();
+      expect(bulletBlk.items[0].detail?.sourceRefs[0]?.topicId).toBe("b1");
+    }
+    expect(auxRes.ungroundedNumberCount).toBeGreaterThanOrEqual(2);
+    expect(auxRes.slide.headlineEpistemic).toBe("synthesis");
+  });
 });

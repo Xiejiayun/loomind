@@ -275,8 +275,13 @@ describe("R2 compressed content-addressed storage, KV public links & D1 Read Rep
     await env.DB.prepare("INSERT INTO mindmaps (id, owner, title, revision, document, deleted_at, deleted_by) VALUES (?, ?, 'Old Trash', 1, ?, ?, ?)")
       .bind(expiredTrashId, owner, JSON.stringify(legacyDoc), oldIso, owner).run();
 
+    const oldPitchOutlineMinute = new Date(nowMs - 2 * 24 * 60 * 60 * 1000).toISOString().slice(0, 16);
+    const freshPitchOutlineMinute = new Date(nowMs - 60 * 1000).toISOString().slice(0, 16);
+
     await env.DB.batch([
       env.DB.prepare("INSERT OR REPLACE INTO ai_usage_daily (bucket_key, day_utc, tier, request_count) VALUES ('sub:old', ?, 'pro', 5)").bind(oldQuotaDay),
+      env.DB.prepare("INSERT OR REPLACE INTO ai_usage_daily (bucket_key, day_utc, tier, request_count) VALUES ('pitch_outline:u1', ?, 'pro', 4)").bind(oldPitchOutlineMinute),
+      env.DB.prepare("INSERT OR REPLACE INTO ai_usage_daily (bucket_key, day_utc, tier, request_count) VALUES ('pitch_outline:u1', ?, 'pro', 1)").bind(freshPitchOutlineMinute),
       env.DB.prepare("INSERT OR REPLACE INTO ai_usage_daily (bucket_key, day_utc, tier, request_count) VALUES ('search:tavily', ?, 'pro', 12)").bind(currentMonthDay),
       env.DB.prepare("INSERT OR REPLACE INTO ai_usage_daily (bucket_key, day_utc, tier, request_count) VALUES ('sub:active', ?, 'pro', 3)").bind(today),
       env.DB.prepare("INSERT INTO share_invites (id, token_hash, type, resource_id, role, created_by, expires_at) VALUES (?, ?, 'mindmap', ?, 'viewer', ?, ?)")
@@ -312,9 +317,12 @@ describe("R2 compressed content-addressed storage, KV public links & D1 Read Rep
     const found = await (await req("knowledge/search?q=Unindexed", "GET", cookie, undefined, { [OWNER_HEADER]: owner })).json() as { results: Array<{ mapId: string }> };
     expect(found.results.some((r) => r.mapId === legacyMapId)).toBe(true);
 
-    // Verify current-month Tavily & today's Pro quota rows were preserved!
+    // Verify current-month Tavily, today's Pro quota, and fresh pitch_outline minute row were preserved,
+    // while stale >1d pitch_outline minute row was pruned!
     expect(await env.DB.prepare("SELECT request_count FROM ai_usage_daily WHERE bucket_key = 'search:tavily' AND day_utc = ?").bind(currentMonthDay).first<number>("request_count")).toBe(12);
     expect(await env.DB.prepare("SELECT request_count FROM ai_usage_daily WHERE bucket_key = 'sub:active' AND day_utc = ?").bind(today).first<number>("request_count")).toBe(3);
+    expect(await env.DB.prepare("SELECT request_count FROM ai_usage_daily WHERE bucket_key = 'pitch_outline:u1' AND day_utc = ?").bind(oldPitchOutlineMinute).first<number>("request_count")).toBeNull();
+    expect(await env.DB.prepare("SELECT request_count FROM ai_usage_daily WHERE bucket_key = 'pitch_outline:u1' AND day_utc = ?").bind(freshPitchOutlineMinute).first<number>("request_count")).toBe(1);
 
     // Verify daily backup object exists in R2 and decompresses cleanly to NDJSON.
     const backupObj = await env.CONTENT_BUCKET!.get(report.backupKey!);

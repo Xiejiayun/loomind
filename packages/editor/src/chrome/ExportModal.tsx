@@ -5,8 +5,10 @@ import {
   exportToOpml,
   exportToXMind,
   getExportFidelityReport,
+  inspectPitchExportReadiness,
   type ExportFormat,
   type MindmapLayoutResult,
+  type PitchExportReadinessSummary,
 } from "@loomind/core";
 import {
   downloadBlob,
@@ -16,6 +18,7 @@ import {
 } from "../canvas/export-raster.js";
 import { useMindmapStore } from "../context.js";
 import { useEditorI18n } from "../i18n.js";
+import { resolveActivePitchDeck } from "../pitch/compiler.js";
 import { exportPitchToPptx } from "../pitch/pptx-export.js";
 import { useExportAction } from "../use-export-action.js";
 import { FileDialog } from "./FileDialog.js";
@@ -25,10 +28,34 @@ export const ExportModal: React.FC<{ layout: MindmapLayoutResult; isDark?: boole
   const { locale, t } = useEditorI18n();
   const { status, imageTooLarge, format, runExport } = useExportAction();
   const [previewFormat, setPreviewFormat] = useState<ExportFormat>("pdf");
+  const [pptxWarning, setPptxWarning] = useState<PitchExportReadinessSummary | null>(null);
 
   const sheet = doc.sheets.find((s) => s.id === doc.activeSheetId) ?? doc.sheets[0];
   const baseName = sheet.title.replace(/[\\/:*?"<>|]/g, "_") || "mindmap";
   const fidelity = useMemo(() => getExportFidelityReport(doc, previewFormat, locale), [doc, previewFormat, locale]);
+
+  const performPptxExport = () =>
+    void runExport(async () => {
+      await exportPitchToPptx(doc, `${baseName}.pptx`, {
+        sheetId: sheet.id,
+        locale,
+        appearance: isDark ? "dark" : "light",
+      });
+    });
+
+  const handlePptxExportClick = () => {
+    const activeDeck = resolveActivePitchDeck(doc, {
+      sheetId: sheet.id,
+      locale,
+      appearance: isDark ? "dark" : "light",
+    });
+    const readiness = inspectPitchExportReadiness(activeDeck, sheet);
+    if (readiness.hasWarnings) {
+      setPptxWarning(readiness);
+      return;
+    }
+    performPptxExport();
+  };
 
   return (
     <FileDialog title={t.exportModal.title} description={t.exportModal.desc} isDark={isDark} onClose={onClose}>
@@ -105,15 +132,7 @@ export const ExportModal: React.FC<{ layout: MindmapLayoutResult; isDark?: boole
           label={t.exportModal.pptxLabel}
           desc={t.exportModal.pptxDesc}
           onPreview={() => setPreviewFormat("pptx")}
-          onClick={() =>
-            void runExport(async () => {
-              await exportPitchToPptx(doc, `${baseName}.pptx`, {
-                sheetId: sheet.id,
-                locale,
-                appearance: isDark ? "dark" : "light",
-              });
-            })
-          }
+          onClick={handlePptxExportClick}
         />
         <ExportBtn
           badge="MD"
@@ -216,6 +235,54 @@ export const ExportModal: React.FC<{ layout: MindmapLayoutResult; isDark?: boole
           </ul>
         )}
       </div>
+      {pptxWarning && (
+        <div
+          role="alertdialog"
+          aria-label={t.pitch.exportReadinessTitle}
+          className="mt-3 rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-xs"
+        >
+          <div className="font-semibold text-amber-700 dark:text-amber-300">
+            {t.pitch.exportReadinessTitle}
+          </div>
+          {pptxWarning.placeholderCount > 0 && (
+            <p className="mt-1 text-[var(--lm-text-secondary)]">
+              {t.pitch.exportReadinessPlaceholderItem(
+                pptxWarning.placeholderCount,
+                pptxWarning.placeholderSlideIds.length,
+              )}
+            </p>
+          )}
+          {(pptxWarning.staleUpdatedSlideIds.length > 0 ||
+            pptxWarning.staleDeletedSlideIds.length > 0) && (
+            <p className="mt-1 text-[var(--lm-text-secondary)]">
+              {t.pitch.exportReadinessStaleItem(
+                pptxWarning.staleUpdatedSlideIds.length,
+                pptxWarning.staleDeletedSlideIds.length,
+              )}
+            </p>
+          )}
+          <p className="mt-1 text-[11px] text-[var(--lm-text-secondary)]">{t.pitch.exportReadinessNote}</p>
+          <div className="mt-2.5 flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setPptxWarning(null)}
+              className="rounded-lg border border-[var(--lm-border-subtle)] px-2.5 py-1 font-medium text-[var(--lm-text-primary)] hover:bg-[var(--lm-bg-hover)]"
+            >
+              {t.pitch.exportReadinessCancel}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setPptxWarning(null);
+                performPptxExport();
+              }}
+              className="rounded-lg bg-amber-600 px-2.5 py-1 font-semibold text-white hover:bg-amber-500"
+            >
+              {t.pitch.exportReadinessConfirm}
+            </button>
+          </div>
+        </div>
+      )}
       {status === "exporting" && <p role="status" className="mt-3 text-sm text-[var(--lm-text-secondary)]">{t.exportModal.exporting}</p>}
       {status === "success" && <p role="status" className="mt-3 text-sm text-[var(--lm-text-secondary)]">{t.exportModal.downloadStarted}</p>}
       {status === "error" && <p role="alert" className={`mt-3 text-sm ${isDark ? "text-red-400" : "text-red-700"}`}>{imageTooLarge ? t.exportModal.imageTooLarge : format === "pdf" ? t.exportModal.pdfError : t.exportModal.exportError}</p>}

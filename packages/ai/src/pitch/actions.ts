@@ -259,18 +259,33 @@ export function defaultPitchIntentForSheet(
   ]
     .filter(Boolean)
     .join(" ");
+  const hasKana = /[\u3040-\u30FF]/.test(langSample);
+  const hasHangul = /[\uAC00-\uD7AF]/.test(langSample);
+  const hasCyrillic = /[\u0400-\u04FF]/.test(langSample);
   const hasCjk = /[\u3400-\u9FFF]/.test(langSample);
-  let language: "zh" | "en";
-  if (hasCjk) {
-    language = "zh";
+  let language: Locale;
+  if (hasKana) {
+    language = "ja";
+  } else if (hasHangul) {
+    language = "ko";
+  } else if (hasCyrillic) {
+    language = "ru";
+  } else if (hasCjk) {
+    language = resolvedLocale === "zh-TW" ? "zh-TW" : "zh";
   } else {
     const inferred = inferPromptLanguage(langSample);
     if (inferred === "Chinese") {
-      language = "zh";
+      language = resolvedLocale === "zh-TW" ? "zh-TW" : "zh";
     } else if (inferred === "English" || /[A-Za-z]{2,}/.test(digest.rootTitle)) {
-      language = "en";
+      language =
+        resolvedLocale === "es" ||
+        resolvedLocale === "fr" ||
+        resolvedLocale === "de" ||
+        resolvedLocale === "pt"
+          ? resolvedLocale
+          : "en";
     } else {
-      language = !isChineseLocale(resolvedLocale) ? "en" : "zh";
+      language = resolvedLocale;
     }
   }
 

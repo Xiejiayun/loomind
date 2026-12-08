@@ -3,6 +3,7 @@ import {
   getLocale,
   getPresentationTheme,
   getThemePalette,
+  guardStalePitchSlidesForDelivery,
   isAllowedImageMimeType,
   isChineseLocale,
   isSafeExternalAssetUrl,
@@ -21,6 +22,7 @@ import {
   type PresentationThemeSpec,
   type SlideBlock,
 } from "@loomind/core";
+import { getEditorMessages } from "../i18n.js";
 import { resolveActivePitchDeck, type PitchSlide } from "./compiler.js";
 
 // ============================================================================
@@ -68,16 +70,17 @@ function safeTextHeight(heightIn: number, text: string, locale: Locale): number 
   return Math.round(heightIn * factor * 1000) / 1000;
 }
 
-function formatTaskStatusLabel(status: MindmapTaskStatus, isZh: boolean): string {
+function formatTaskStatusLabel(status: MindmapTaskStatus, locale: Locale): string {
+  const pm = getEditorMessages(locale).pitch;
   switch (status) {
     case "done":
-      return isZh ? "[已完成]" : "[Done]";
+      return `[${pm.taskDone}]`;
     case "blocked":
-      return isZh ? "[阻塞]" : "[Blocked]";
+      return `[${pm.taskBlocked}]`;
     case "in_progress":
-      return isZh ? "[进行中]" : "[In Progress]";
+      return `[${pm.taskInProgress}]`;
     default:
-      return isZh ? "[待办]" : "[To Do]";
+      return `[${pm.taskTodo}]`;
   }
 }
 
@@ -367,13 +370,15 @@ export async function exportPitchV2ToPptx(
   const { default: PptxGenJS } = await import("pptxgenjs");
   const locale: Locale = opts?.locale ?? (deck.intent?.language as Locale | undefined) ?? getLocale();
   const isZh = isChineseLocale(locale);
-  const theme = getPresentationTheme(opts?.themeId ?? deck.theme.themeId, opts?.appearance, deck.theme.brandAccent);
-  const deckLayout = computeDeckLayout(deck, theme);
+  const sheet = doc.sheets.find((s) => s.id === (opts?.sheetId ?? doc.activeSheetId)) ?? doc.sheets[0];
+  const deliveryDeck = sheet ? guardStalePitchSlidesForDelivery(deck, sheet) : deck;
+  const theme = getPresentationTheme(opts?.themeId ?? deliveryDeck.theme.themeId, opts?.appearance, deliveryDeck.theme.brandAccent);
+  const deckLayout = computeDeckLayout(deliveryDeck, theme);
 
   const pptx = new PptxGenJS();
   pptx.layout = "LAYOUT_WIDE"; // 13.333 × 7.5 in
-  pptx.title = deck.title;
-  pptx.subject = deck.subtitle ?? deck.governingThought ?? "";
+  pptx.title = deliveryDeck.title;
+  pptx.subject = deliveryDeck.subtitle ?? deliveryDeck.governingThought ?? "";
   pptx.author = "Loomind";
 
   const bgHex = hex6(theme.bgCanvas);
@@ -972,7 +977,7 @@ async function renderBlockToPptx(args: RenderBlockArgs): Promise<void> {
 
         const metaLine = [
           item.timeframe,
-          item.status ? formatTaskStatusLabel(item.status, isZh) : undefined,
+          item.status ? formatTaskStatusLabel(item.status, locale) : undefined,
         ]
           .filter(Boolean)
           .join(" ");
@@ -1089,11 +1094,11 @@ async function renderBlockToPptx(args: RenderBlockArgs): Promise<void> {
                   ? colors.accentPrimaryHex
                   : colors.textMutedHex;
           runs.push({
-            text: `  ${formatTaskStatusLabel(item.status, isZh)}`,
+            text: `  ${formatTaskStatusLabel(item.status, locale)}`,
             options: {
               bold: true,
               fontSize: 11,
-              fontFace: pickFontFace(formatTaskStatusLabel(item.status, isZh), theme, false, locale),
+              fontFace: pickFontFace(formatTaskStatusLabel(item.status, locale), theme, false, locale),
               color: statusColor,
             },
           });
