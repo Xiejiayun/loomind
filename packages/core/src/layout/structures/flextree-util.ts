@@ -126,26 +126,48 @@ export function layoutHorizontalFlextree(
   const side: LayoutNode["side"] = dir === 1 ? "right" : "left";
   const measurements = ctx.measurements;
 
-  const buildFlex = (t: MindmapTopic, isRoot: boolean, parentFlex: FastFlexNode<MindmapTopic, NodeMeasurement> | null): FastFlexNode<MindmapTopic, NodeMeasurement> => {
+  interface HorizontalFlexMeta {
+    measurement: NodeMeasurement;
+    customBounds?: LayoutBox;
+  }
+
+  const isCustomStructure = (t: MindmapTopic): boolean =>
+    Boolean(
+      !t.collapsed &&
+      t.children.length > 0 &&
+      t.structure &&
+      t.structure !== parentStructure &&
+      (parentStructure === "brace" || (t.structure !== "logic" && t.structure !== "mindmap")),
+    );
+
+  // Measure any custom-structure subtree once so flextree allocates its true bounding box.
+  const buildFlex = (
+    t: MindmapTopic,
+    isRoot: boolean,
+    parentFlex: FastFlexNode<MindmapTopic, HorizontalFlexMeta> | null,
+  ): FastFlexNode<MindmapTopic, HorizontalFlexMeta> => {
     const m = measurements.get(t.id)!;
-    const node = new FastFlexNode<MindmapTopic, NodeMeasurement>(t, m.height + siblingGap, m.width + levelGap, m);
+    const custom = !isRoot && isCustomStructure(t);
+    const customBounds = custom ? ctx.measureSubtree(t, side, t.structure!) : undefined;
+    const xSize = (customBounds ? customBounds.height : m.height) + siblingGap;
+    const ySize = (customBounds ? customBounds.width : m.width) + levelGap;
+    const node = new FastFlexNode<MindmapTopic, HorizontalFlexMeta>(t, xSize, ySize, {
+      measurement: m,
+      customBounds,
+    });
     node.parent = parentFlex;
 
     if (isRoot) {
       const len = children.length;
       if (len > 0) {
-        const kids = new Array<FastFlexNode<MindmapTopic, NodeMeasurement>>(len);
+        const kids = new Array<FastFlexNode<MindmapTopic, HorizontalFlexMeta>>(len);
         for (let i = 0; i < len; i++) kids[i] = buildFlex(children[i], false, node);
         node.children = kids;
       }
-    } else if (
-      !t.collapsed &&
-      t.children.length > 0 &&
-      (!t.structure || t.structure === parentStructure || t.structure === "logic" || t.structure === "mindmap")
-    ) {
+    } else if (!custom && !t.collapsed && t.children.length > 0) {
       const tKids = t.children;
       const len = tKids.length;
-      const kids = new Array<FastFlexNode<MindmapTopic, NodeMeasurement>>(len);
+      const kids = new Array<FastFlexNode<MindmapTopic, HorizontalFlexMeta>>(len);
       for (let i = 0; i < len; i++) kids[i] = buildFlex(tKids[i], false, node);
       node.children = kids;
     }
@@ -238,23 +260,21 @@ export function layoutHorizontalFlextree(
     edgesArr.push(createStandardEdge(pNode, cNode, { x: p0x, y: p0y }, { x: p3x, y: p3y }, ctx));
   };
 
-  const placeChildren = (flexParent: FastFlexNode<MindmapTopic, NodeMeasurement>, pNode: LayoutNode) => {
+  const placeChildren = (flexParent: FastFlexNode<MindmapTopic, HorizontalFlexMeta>, pNode: LayoutNode) => {
     const kids = flexParent.children;
     if (kids === null) return;
     for (let i = 0; i < kids.length; i++) {
       const node = kids[i];
       const t = node.data;
-      const m = node.meta;
+      const m = node.meta.measurement;
+      const customBounds = node.meta.customBounds;
 
-      const x = dir === 1 ? parentBoxX + node.y : parentBoxRight - node.y - m.width;
-      const y = node.x + offsetY - m.height * 0.5;
-
-      const hasCustomStructure = Boolean(
-        t.structure && t.structure !== parentStructure && t.structure !== "logic" && t.structure !== "mindmap",
-      );
-
-      if (hasCustomStructure && !t.collapsed && t.children.length > 0) {
-        const subBox = ctx.placeSubtree(t, x, y, side, t.structure!);
+      if (customBounds) {
+        const slotMinX = dir === 1 ? parentBoxX + node.y : parentBoxRight - node.y - customBounds.width;
+        const slotMinY = node.x + offsetY - customBounds.height * 0.5;
+        const originX = slotMinX - customBounds.x;
+        const originY = slotMinY - customBounds.y;
+        const subBox = ctx.placeSubtree(t, originX, originY, side, t.structure!);
         const cNode = nodesMap.get(t.id)!;
         if (subBox.x < minX) minX = subBox.x;
         if (subBox.y < minY) minY = subBox.y;
@@ -271,6 +291,9 @@ export function layoutHorizontalFlextree(
         }
         continue;
       }
+
+      const x = dir === 1 ? parentBoxX + node.y : parentBoxRight - node.y - m.width;
+      const y = node.x + offsetY - m.height * 0.5;
 
       const cNode = ctx.makeLayoutNode(t, x, y, side);
       nodesMap.set(t.id, cNode);

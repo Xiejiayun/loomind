@@ -13,31 +13,16 @@ export const fishboneStructurePlugin: StructureLayoutPlugin = {
     const spineY = parentNode.contentBox.y + parentNode.contentBox.height / 2;
     const headLeftX = parentNode.contentBox.x;
     const tan60 = Math.tan(Math.PI / 3);
-    const levelGap = ctx.skeleton.levelGap * ctx.spacingScale;
-    const siblingGap = ctx.skeleton.siblingGap * ctx.spacingScale;
     const ribGapX = 40 * ctx.spacingScale;
     const subGapY = 14 * ctx.spacingScale;
 
-    // Estimate the full bounding size of any left-expanding subtree
-    const estimateSubtreeSize = (t: MindmapTopic): { width: number; height: number } => {
-      const m = ctx.measurements.get(t.id)!;
-      if (t.collapsed || t.children.length === 0) {
-        return { width: m.width, height: m.height };
-      }
-      const kidSizes = t.children.map(estimateSubtreeSize);
-      const maxKidW = Math.max(...kidSizes.map((s) => s.width));
-      const totalKidH =
-        kidSizes.reduce((acc, s) => acc + s.height, 0) + (kidSizes.length - 1) * siblingGap;
-      return {
-        width: m.width + levelGap + maxKidW,
-        height: Math.max(m.height, totalKidH),
-      };
-    };
+    const measureGrandSubtree = (t: MindmapTopic): LayoutBox =>
+      ctx.measureSubtree(t, "left", t.structure ?? "logic");
 
     // Pre-compute required vertical rib height for upper and lower halves independently
     const calcRibRequiredHeight = (child: MindmapTopic): number => {
       if (child.collapsed || child.children.length === 0) return 110 * ctx.spacingScale;
-      const heights = child.children.map((g) => estimateSubtreeSize(g).height);
+      const heights = child.children.map((g) => measureGrandSubtree(g).height);
       const sumH = heights.reduce((a, b) => a + b, 0) + heights.length * subGapY;
       return Math.max(120 * ctx.spacingScale, sumH + 44);
     };
@@ -98,25 +83,28 @@ export const fishboneStructurePlugin: StructureLayoutPlugin = {
         if (!child.collapsed && child.children.length > 0) {
           const grandSizes = child.children.map((g) => ({
             topic: g,
-            est: estimateSubtreeSize(g),
+            est: measureGrandSubtree(g),
             m: ctx.measurements.get(g.id)!,
           }));
 
           let curDistFromSpine = 24;
           for (const { topic: grand, est, m: gm } of grandSizes) {
-            const centerDist = curDistFromSpine + est.height / 2;
-            // Reserve the text's slot before choosing its connector anchor. Aligning an
-            // underline to the slot center shifts tall nodes into the spine or a sibling.
-            const gy = spineY + (above ? -centerDist : centerDist) - gm.height / 2;
+            // Reserve the entire subtree vertical slot so mixed-layout subtrees never overlap
+            // siblings or cross the horizontal spine.
+            const slotTop = above
+              ? spineY - curDistFromSpine - est.height
+              : spineY + curDistFromSpine;
+            const gy = slotTop - est.y;
             const probeNode = ctx.makeLayoutNode(grand, 0, gy, "left");
             const anchorOffset = gm.height - (probeNode.underlineMode ? 1 : gm.contentHeight / 2);
             const ry = gy + anchorOffset;
             const t = (ry - spineY) / (tipY - spineY);
             const rx = joinX + (tipX - joinX) * t;
 
-            // Keep the entire box to the left of the slanted rib, including callouts.
-            const ribClearance = 24 + (above ? anchorOffset : gm.height - anchorOffset) / tan60;
-            const gx = rx - ribClearance - gm.width;
+            // Keep the entire subtree box to the left of the slanted rib (including callouts & overrides).
+            const rightExtent = Math.max(gm.width, est.x + est.width);
+            const ribClearance = 24 + (above ? Math.max(anchorOffset, ry - slotTop) : Math.max(gm.height - anchorOffset, slotTop + est.height - ry)) / tan60;
+            const gx = rx - ribClearance - rightExtent;
 
             const subBox = ctx.placeSubtree(
               grand,

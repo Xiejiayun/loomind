@@ -25,35 +25,24 @@ export const matrixStructurePlugin: StructureLayoutPlugin = {
     const cols = computeMatrixColumns(parent.children.length);
     const cardMinW = cols >= 4 ? 210 : cols === 3 ? 225 : 240;
 
-    const estimateSubtreeBox = (t: MindmapTopic): { w: number; h: number } => {
-      const m = ctx.measurements.get(t.id)!;
-      if (t.collapsed || t.children.length === 0) return { w: m.width, h: m.height };
-      let maxW = m.width;
-      let totalH = m.height + 10;
-      for (const c of t.children) {
-        const sub = estimateSubtreeBox(c);
-        maxW = Math.max(maxW, sub.w + 28);
-        totalH += sub.h + 10;
-      }
-      return { w: maxW, h: totalH };
-    };
-
     const cells = parent.children.map((rowTopic) => {
       const rm = ctx.measurements.get(rowTopic.id)!;
       const headerBandH = rm.height + headerBandPadY * 2;
       let w = Math.max(cardMinW, rm.width + cellPad * 2);
       let h = headerBandH + cellPad;
+      const childMetrics: LayoutBox[] = [];
       if (!rowTopic.collapsed && rowTopic.children.length > 0) {
         h += 8;
         for (const c of rowTopic.children) {
-          const sub = estimateSubtreeBox(c);
-          w = Math.max(w, sub.w + cellPad * 2 + 12);
-          h += sub.h + 10;
+          const sub = ctx.measureSubtree(c, "right", c.structure ?? "indented");
+          childMetrics.push(sub);
+          w = Math.max(w, sub.width + cellPad * 2 + 12);
+          h += sub.height + 10;
         }
       } else {
         h += 6;
       }
-      return { topic: rowTopic, width: w, height: h, headerBandH };
+      return { topic: rowTopic, width: w, height: h, headerBandH, childMetrics };
     });
 
     const colWidths = Array.from({ length: cols }, (_, ci) =>
@@ -165,16 +154,20 @@ export const matrixStructurePlugin: StructureLayoutPlugin = {
 
         let itemY = cursorY + rowHeaderH + 12;
         if (!cell.topic.collapsed) {
-          for (const child of cell.topic.children) {
+          for (let childIdx = 0; childIdx < cell.topic.children.length; childIdx++) {
+            const child = cell.topic.children[childIdx];
+            const metrics = cell.childMetrics[childIdx];
+            const originX = cursorX + cellPad + 6 - (metrics ? metrics.x : 0);
+            const originY = itemY - (metrics ? metrics.y : 0);
             const subBox = ctx.placeSubtree(
               child,
-              cursorX + cellPad + 6,
-              itemY,
+              originX,
+              originY,
               "right",
               child.structure ?? "indented",
             );
             const item = ctx.nodes.get(child.id)!;
-            if (r(item.box.x) !== r(x + cellPad + 6) || r(item.box.y) !== r(itemY + (y - cursorY))) {
+            if (r(item.box.x) !== r(originX + (x - cursorX)) || r(item.box.y) !== r(originY + (y - cursorY))) {
               ctx.edges.push(createStandardEdge(headerNode, item, anchorForSide(headerNode, "bottom"),
                 anchorForSide(item, "top"), ctx, { forceKind: "elbow", verticalFirst: true }));
             }

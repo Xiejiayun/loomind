@@ -17,14 +17,29 @@ export const orgStructurePlugin: StructureLayoutPlugin = {
     const side: LayoutNode["side"] = dir === 1 ? "bottom" : "top";
     const measurements = ctx.measurements;
 
-    const buildFlex = (t: MindmapTopic, isRoot: boolean, parentFlex: FastFlexNode<MindmapTopic, NodeMeasurement> | null): FastFlexNode<MindmapTopic, NodeMeasurement> => {
+    interface OrgFlexMeta {
+      measurement: NodeMeasurement;
+      customBounds?: LayoutBox;
+    }
+
+    const buildFlex = (
+      t: MindmapTopic,
+      isRoot: boolean,
+      parentFlex: FastFlexNode<MindmapTopic, OrgFlexMeta> | null,
+    ): FastFlexNode<MindmapTopic, OrgFlexMeta> => {
       const m = measurements.get(t.id)!;
-      const node = new FastFlexNode<MindmapTopic, NodeMeasurement>(t, m.width + siblingGap, m.height + levelGap, m);
+      const hasOverride = !isRoot && !t.collapsed && t.children.length > 0 && Boolean(t.structure && t.structure !== "org");
+      const customBounds = hasOverride ? ctx.measureSubtree(t, side, t.structure!) : undefined;
+      const xSize = (customBounds ? customBounds.width : m.width) + siblingGap;
+      const ySize = (customBounds ? customBounds.height : m.height) + levelGap;
+      const node = new FastFlexNode<MindmapTopic, OrgFlexMeta>(t, xSize, ySize, {
+        measurement: m,
+        customBounds,
+      });
       node.parent = parentFlex;
-      const keepOrg = isRoot || (!t.collapsed && (!t.structure || t.structure === "org"));
-      if (keepOrg && !t.collapsed && t.children.length > 0) {
+      if (!hasOverride && !t.collapsed && t.children.length > 0) {
         const tKids = t.children;
-        const kids = new Array<FastFlexNode<MindmapTopic, NodeMeasurement>>(tKids.length);
+        const kids = new Array<FastFlexNode<MindmapTopic, OrgFlexMeta>>(tKids.length);
         for (let i = 0; i < tKids.length; i++) kids[i] = buildFlex(tKids[i], false, node);
         node.children = kids;
       }
@@ -54,20 +69,21 @@ export const orgStructurePlugin: StructureLayoutPlugin = {
       group.children.push(cNode);
     };
 
-    const placeChildren = (flexParent: FastFlexNode<MindmapTopic, NodeMeasurement>, pNode: LayoutNode) => {
+    const placeChildren = (flexParent: FastFlexNode<MindmapTopic, OrgFlexMeta>, pNode: LayoutNode) => {
       const kids = flexParent.children;
       if (kids === null) return;
       for (let i = 0; i < kids.length; i++) {
         const node = kids[i];
         const t = node.data;
-        const m = node.meta;
+        const m = node.meta.measurement;
+        const customBounds = node.meta.customBounds;
 
-        const x = node.x + offsetX - m.width * 0.5;
-        const y = dir === 1 ? parentBoxY + node.y : parentBoxBottom - node.y - m.height;
-
-        const hasOverride = Boolean(t.structure && t.structure !== "org");
-        if (hasOverride && !t.collapsed && t.children.length > 0) {
-          const subBox = ctx.placeSubtree(t, x, y, side, t.structure!);
+        if (customBounds) {
+          const slotMinX = node.x + offsetX - customBounds.width * 0.5;
+          const slotMinY = dir === 1 ? parentBoxY + node.y : parentBoxBottom - node.y - customBounds.height;
+          const originX = slotMinX - customBounds.x;
+          const originY = slotMinY - customBounds.y;
+          const subBox = ctx.placeSubtree(t, originX, originY, side, t.structure!);
           const cNode = ctx.nodes.get(t.id)!;
           if (subBox.x < minX) minX = subBox.x;
           if (subBox.y < minY) minY = subBox.y;
@@ -76,6 +92,9 @@ export const orgStructurePlugin: StructureLayoutPlugin = {
           recordChild(pNode, cNode);
           continue;
         }
+
+        const x = node.x + offsetX - m.width * 0.5;
+        const y = dir === 1 ? parentBoxY + node.y : parentBoxBottom - node.y - m.height;
 
         const cNode = ctx.makeLayoutNode(t, x, y, side);
         ctx.nodes.set(t.id, cNode);

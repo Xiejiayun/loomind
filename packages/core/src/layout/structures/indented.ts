@@ -23,13 +23,16 @@ export const indentedStructurePlugin: StructureLayoutPlugin = {
     let prevY = trunkStartY;
 
     for (const child of parent.children) {
-      const childX = parentNode.box.x + indentX;
+      const childStructure = child.structure ?? "indented";
+      const metrics = ctx.measureSubtree(child, "right", childStructure);
+      const childX = parentNode.box.x + indentX - Math.min(0, metrics.x);
+      const childY = cursorY - Math.min(0, metrics.y);
       const subBox = ctx.placeSubtree(
         child,
         childX,
-        cursorY,
+        childY,
         "right",
-        child.structure ?? "indented",
+        childStructure,
       );
       const cNode = ctx.nodes.get(child.id)!;
       const targetY = cNode.underlineMode

@@ -9,12 +9,18 @@ function estimateSubtreeWeight(t: MindmapTopic): number {
 
 function clockwiseSides(children: MindmapTopic[], ctx: LayoutBuildContext) {
   const gap = ctx.skeleton.siblingGap * ctx.spacingScale;
-  const height = (topic: MindmapTopic): number => {
+  const height = (topic: MindmapTopic, side: LayoutNode["side"]): number => {
     const own = ctx.measurements.get(topic.id)!.height;
     if (topic.collapsed || !topic.children.length) return own;
-    return Math.max(own, topic.children.reduce((sum, child) => sum + height(child), gap * (topic.children.length - 1)));
+    if (topic.structure && topic.structure !== "mindmap" && topic.structure !== "logic") {
+      return ctx.measureSubtree(topic, side, topic.structure).height;
+    }
+    return Math.max(own, topic.children.reduce((sum, child) => sum + height(child, side), gap * (topic.children.length - 1)));
   };
-  const weights = children.map((child) => height(child) + ctx.measurements.get(child.id)!.height + gap);
+  const weights = children.map((child) => {
+    const side: LayoutNode["side"] = child.direction === "left" ? "left" : "right";
+    return height(child, side) + ctx.measurements.get(child.id)!.height + gap;
+  });
   let total = 0, right = 0;
   children.forEach((child, index) => {
     total += weights[index];
