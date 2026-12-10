@@ -69,6 +69,7 @@ export interface EditorAiRuntime {
   onMeta?: (meta: AiStreamMeta) => void;
   onRefreshConfig?: () => void;
   onUpgradeToPro?: () => void;
+  onParseDocument?: (file: File) => Promise<{ fileName: string; passages: AiSourcePassageInput[]; pageCount: number }>;
 }
 
 export {

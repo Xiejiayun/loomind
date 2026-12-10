@@ -13,6 +13,8 @@ import { useEditorI18n } from "../i18n.js";
 
 const FLOATING_AI_ACTIONS: NodeAiActionKind[] = [
   "expand",
+  "deepDive",
+  "diverge",
   "tasks",
   "elaborateNote",
   "critique",

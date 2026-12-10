@@ -27,6 +27,8 @@ export type AiTopicTaskInput = MindmapTaskStatus | MindmapTask;
 export interface AiTopicNode {
   title: string;
   subtitle?: string;
+  /** Optional per-branch hybrid structure override (e.g. `timeline`, `treeTable`, `matrix`, `fishbone`, `logic`, `org`, `brace`). */
+  structure?: MindmapStructure;
   task?: AiTopicTaskInput;
   labels?: string[];
   markers?: string[];
@@ -72,6 +74,7 @@ export const AiTopicSchema: z.ZodType<AiTopicNode> = z.lazy(() =>
   z.object({
     title: z.string().trim().min(1).max(120),
     subtitle: z.string().max(120).optional(),
+    structure: MindmapStructureSchema.optional(),
     task: AiTopicTaskSchema.optional(),
     labels: z.array(z.string().max(18)).max(3).optional(),
     markers: z.array(z.string().max(32)).max(4).optional(),

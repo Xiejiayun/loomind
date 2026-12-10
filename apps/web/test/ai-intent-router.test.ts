@@ -535,4 +535,193 @@ describe("Worker Wave 2: Stage 1 Intent Router, Tier A/B/C routing, Tavily decou
     const finalSteerPatch = steerPatches[steerPatches.length - 1].data as { partial: { recommendedStructure?: string } };
     expect(finalSteerPatch.partial.recommendedStructure).toBe("mindmap");
   });
+
+  it("routes critique & diverge to PRO_CRITIC_MODEL and runs Multi-Model Council challenger pass when enabled", async () => {
+    const calledModels: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (_url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? "{}")) as { model?: string };
+      calledModels.push(String(body.model ?? ""));
+      if (body.model === "grok-4.7") {
+        // First call is Council challenger for generate_map, second is direct diverge action
+        const raw = String(init?.body ?? "");
+        if (raw.includes("Contrarian Challenger")) {
+          return Response.json({
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    branch: {
+                      title: "反方盲点：边际成本倒挂风险",
+                      subtitle: "被忽视的隐藏约束",
+                      markers: ["flag:orange"],
+                      children: [
+                        { title: "D1 写入放大与热分区瓶颈", note: "高频写入可能触发单库串行队列。" },
+                        { title: "供应商锁定与迁移成本" },
+                      ],
+                    },
+                    boundaryTitle: "反方思辨 · grok-4.7",
+                    tensionWithBranchIndex: 0,
+                    tensionLabel: "直接挑战",
+                  }),
+                },
+              },
+            ],
+          });
+        }
+        return Response.json({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  plan: { goal: "Diverge", steps: ["Generate analogies"] },
+                  message: "Added contrarian angles",
+                  summary: "Diverged 2 nodes",
+                  ops: [
+                    {
+                      kind: "addChildren",
+                      targetTopicId: "t1",
+                      items: [{ title: "[跨界] 航空黑匣子机制", labels: ["发散"] }],
+                    },
+                  ],
+                }),
+              },
+            },
+          ],
+        });
+      }
+      return Response.json({
+        choices: [
+          {
+            message: {
+              content: JSON.stringify({
+                title: "Edge Architecture",
+                recommendedStructure: "mindmap",
+                root: {
+                  title: "Edge Architecture",
+                  children: [
+                    { title: "Compute & Latency", structure: "treeTable", children: [{ title: "V8 Isolates" }] },
+                    { title: "Execution Plan", structure: "timeline", children: [{ title: "Phase 1" }] },
+                  ],
+                },
+                summary: "Generated edge architecture",
+              }),
+            },
+          },
+        ],
+      });
+    }));
+
+    const env = {
+      PRO_LLM_BASE_URL: "https://gateway.test/v1",
+      PRO_LLM_API_KEY: "primary-key",
+      PRO_LLM_MODEL: "gpt-6.2-sol",
+      PRO_LLM_API_MODE: "chat",
+      PRO_CRITIC_MODEL: "grok-4.7",
+    } as unknown as Env;
+
+    // 1) Multi-Model Council on generate_map merges challenger branch + cloud boundary + contradicts relationship
+    const councilEvents: Array<{ event: string; data: unknown }> = [];
+    await runProOpenAiStream(
+      env,
+      {
+        tier: "pro",
+        intent: "generate_map",
+        prompt: "Design an edge compute architecture",
+        targetTopicId: "root",
+        locale: "zh",
+        councilMode: true,
+        searchResults: [],
+      },
+      (event, data) => councilEvents.push({ event, data }),
+      new AbortController().signal,
+    );
+    expect(calledModels).toEqual(["gpt-6.2-sol", "grok-4.7"]);
+    const patches = councilEvents.filter((e) => e.event === "map_patch");
+    const finalPartial = (patches[patches.length - 1].data as {
+      partial: {
+        root: { children: Array<{ title: string; structure?: string }> };
+        boundaries?: Array<{ targetPath: string; title?: string }>;
+        relationships?: Array<{ fromPath: string; toPath: string; semanticKind?: string }>;
+      };
+    }).partial;
+    expect(finalPartial.root.children).toHaveLength(3);
+    expect(finalPartial.root.children[0].structure).toBe("treeTable");
+    expect(finalPartial.root.children[1].structure).toBe("timeline");
+    expect(finalPartial.root.children[2].title).toContain("反方盲点");
+    expect(finalPartial.boundaries?.some((b) => b.targetPath === "0-2")).toBe(true);
+    expect(finalPartial.relationships?.some((r) => r.fromPath === "0-2" && r.toPath === "0-0" && r.semanticKind === "contradicts")).toBe(true);
+
+    // 2) Diverge action directly routes to PRO_CRITIC_MODEL (`grok-4.7`)
+    calledModels.length = 0;
+    const divergeEvents: Array<{ event: string; data: unknown }> = [];
+    await runProOpenAiStream(
+      env,
+      {
+        tier: "pro",
+        intent: "diverge",
+        prompt: "",
+        targetTopicId: "t1",
+        locale: "zh",
+        searchResults: [],
+      },
+      (event, data) => divergeEvents.push({ event, data }),
+      new AbortController().signal,
+    );
+    expect(calledModels).toEqual(["grok-4.7"]);
+    expect(divergeEvents.some((e) => e.event === "commands")).toBe(true);
+  });
+
+  it("honors explicit researchMode deep/off overrides and exposes new capabilities in /api/ai/config", async () => {
+    const deepRouted = buildDeterministicIntentSpec({
+      tier: "pro",
+      intent: "generate_map",
+      prompt: "梳理个人周计划",
+      targetTopicId: "root",
+      locale: "zh",
+      researchMode: "deep",
+    });
+    expect(deepRouted.spec.groundingPolicy).toBe("web_verify");
+
+    const offRouted = buildDeterministicIntentSpec({
+      tier: "pro",
+      intent: "generate_map",
+      prompt: "Compare Cloudflare D1 and Turso official pricing",
+      targetTopicId: "root",
+      locale: "en",
+      researchMode: "off",
+    });
+    expect(offRouted.spec.groundingPolicy).toBe("none");
+
+    const env = {
+      ...platform.env,
+      AUTH_ORIGIN: origin,
+      SESSION_SECRET: "test-secret",
+      PRO_LLM_BASE_URL: "https://gateway.test/v1",
+      PRO_LLM_API_KEY: "key",
+      PRO_CRITIC_MODEL: "grok-4.7",
+      AZURE_BING_GROUNDING_ENDPOINT: "https://foundry.openai.azure.com",
+      AZURE_BING_GROUNDING_API_KEY: "bing-key",
+      AZURE_DOC_INTEL_ENDPOINT: "https://docintel.cognitiveservices.azure.com",
+      AZURE_DOC_INTEL_API_KEY: "doc-key",
+      AZURE_EMBEDDING_ENDPOINT: "https://embed.openai.azure.com/embeddings",
+      AZURE_EMBEDDING_API_KEY: "embed-key",
+    } as unknown as Env;
+
+    const cfgRes = await handleAi(
+      new Request(`${origin}/api/ai/config?tier=pro`),
+      env,
+      "cap-user",
+      "/api/ai/config",
+    );
+    expect(cfgRes.status).toBe(200);
+    expect(await cfgRes.json()).toMatchObject({
+      available: true,
+      webSearchAvailable: true,
+      azureBingAvailable: true,
+      multiModelCouncilAvailable: true,
+      docIntelligenceAvailable: true,
+      semanticSearchAvailable: true,
+      criticModelLabel: "grok-4.7",
+    });
+  });
 });

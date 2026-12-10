@@ -7,6 +7,7 @@ import {
   richTextToPlainText,
 } from "@loomind/core";
 import {
+  applyAiCommandsDetailed,
   buildPivotSuggestions,
   classifyInputKind,
   createHttpAiTransport,
@@ -17,6 +18,7 @@ import {
   intentSpecToSheetProfile,
   MindmapIntentSpecSchema,
   reconcileStreamingTree,
+  runNodeAiActionDetailed,
   sanitizeAiMindmapPartial,
   serializeAiContext,
   streamGenerateMindmap,
@@ -544,5 +546,72 @@ describe("@loomind/ai Wave 2: intent spec, passage extraction, rich streaming, u
     expect(adapter.getDocument().sheets[0].structure).toBe("logic");
     expect(res2.intentSpec?.recommendedStructure).toBe("logic");
     expect(res2.intentSpec?.ambiguity.assumptions.find((a) => a.key === "structure")?.value).toBe("logic");
+  });
+
+  it("supports per-branch hybrid structures, diversityMetrics, setBranchStructure, and deepDive/diverge demo actions", async () => {
+    const doc = createDocument([createSheet("s1", "Root", createTopic("root", "Root"))]);
+    const adapter = new LocalImmerSyncAdapter(doc);
+
+    const sanitized = sanitizeAiMindmapPartial({
+      title: "Hybrid Strategy",
+      recommendedStructure: "mindmap",
+      root: {
+        title: "Hybrid Strategy",
+        structure: "timeline", // depth 0 ignored
+        children: [
+          {
+            title: "Option Matrix",
+            structure: "treeTable",
+            properties: [{ key: "Cost", value: "$10/mo", kind: "text" }],
+            note: "### Analysis\nDetailed breakdown.",
+          },
+          {
+            title: "Execution Roadmap",
+            structure: "timeline",
+            callout: "Ship Q3",
+            children: [{ title: "Milestone 1", task: "todo" }],
+          },
+          {
+            title: "Key Risks & Blind Spots",
+            structure: "fishbone",
+            markers: ["flag:red"],
+          },
+        ],
+      },
+    });
+    expect(sanitized.root?.structure).toBeUndefined();
+    expect(sanitized.root?.children?.[0]?.structure).toBe("treeTable");
+    expect(sanitized.root?.children?.[1]?.structure).toBe("timeline");
+    expect(sanitized.root?.children?.[2]?.structure).toBe("fishbone");
+
+    reconcileStreamingTree(adapter, "s1", "root", sanitized.root, "hyb");
+    const branches = adapter.getDocument().sheets[0].rootTopic.children;
+    expect(branches[0].structure).toBe("treeTable");
+    expect(branches[1].structure).toBe("timeline");
+    expect(branches[2].structure).toBe("fishbone");
+
+    const { report } = evaluateAndRepairGeneratedMap(sanitized);
+    expect(report.diversityMetrics?.hybridStructureCount).toBe(3);
+    expect(report.diversityMetrics?.hasCounterpointOrRisk).toBe(true);
+    expect(report.diversityMetrics?.notesCount).toBe(1);
+    expect(report.diversityMetrics?.propertiesCount).toBe(1);
+    expect(report.diversityMetrics?.diversityScore).toBeGreaterThanOrEqual(45);
+
+    // setBranchStructure safe command updates branch override cleanly
+    const cmdReport = applyAiCommandsDetailed(
+      adapter,
+      "s1",
+      [{ kind: "setBranchStructure", targetTopicId: branches[0].id, structure: "matrix" }],
+      "hyb-cmd",
+      "en",
+    );
+    expect(cmdReport.appliedCount).toBe(1);
+    expect(adapter.getDocument().sheets[0].rootTopic.children[0].structure).toBe("matrix");
+
+    // deepDive & diverge demo actions expand rich subtopics
+    const deepRes = await runNodeAiActionDetailed(adapter, "s1", branches[0].id, "deepDive", "zh", { demo: true });
+    expect(deepRes.appliedCount).toBe(3);
+    const divRes = await runNodeAiActionDetailed(adapter, "s1", branches[1].id, "diverge", "en", { demo: true });
+    expect(divRes.appliedCount).toBe(3);
   });
 });

@@ -101,6 +101,9 @@ export const IntentAmbiguitySchema = z.object({
 });
 export type IntentAmbiguity = z.infer<typeof IntentAmbiguitySchema>;
 
+export const IntentResearchModeSchema = z.enum(["auto", "deep", "off"]);
+export type IntentResearchMode = z.infer<typeof IntentResearchModeSchema>;
+
 export const MindmapIntentSpecSchema = z.object({
   topic: z.string().min(1).max(120),
   goalSummary: z.string().min(1).max(300),
@@ -114,6 +117,7 @@ export const MindmapIntentSpecSchema = z.object({
   audienceAndTone: IntentAudienceAndToneSchema,
   groundingPolicy: IntentGroundingPolicySchema,
   searchQuery: z.string().max(256).optional(),
+  searchAngles: z.array(z.string().min(1).max(200)).max(4).optional(),
   constraints: IntentConstraintsSchema.default({}),
   ambiguity: IntentAmbiguitySchema,
   routeTier: z.enum(["A", "B", "C"]).optional(),
@@ -130,6 +134,8 @@ export const UserIntentHintsSchema = z.object({
   audience: z.string().max(80).optional(),
   language: z.string().max(40).optional(),
   groundingPolicy: IntentGroundingPolicySchema.optional(),
+  researchMode: IntentResearchModeSchema.optional(),
+  councilMode: z.boolean().optional(),
   templateId: z.string().max(64).optional(),
   preferOutlineReview: z.boolean().optional(),
 });
@@ -169,7 +175,7 @@ export const PivotSuggestionSchema = z.object({
   goalArchetype: IntentGoalArchetypeSchema.optional(),
   structure: MindmapStructureSchema.optional(),
   granularity: IntentGranularitySchema.optional(),
-  action: z.enum(["generate_map", "chat", "critique", "tasks", "restyle"]).optional(),
+  action: z.enum(["generate_map", "chat", "critique", "tasks", "restyle", "deepDive", "diverge"]).optional(),
 });
 export type PivotSuggestion = z.infer<typeof PivotSuggestionSchema>;
 
@@ -778,7 +784,11 @@ export function inferQuickIntentHints(
 
   // Grounding policy heuristic (strictly decouples Tavily!)
   let groundingPolicy: IntentGroundingPolicy;
-  if (hints?.groundingPolicy) {
+  if (hints?.researchMode === "off") {
+    groundingPolicy = effectiveHasSource ? "user_sources_only" : "none";
+  } else if (hints?.researchMode === "deep") {
+    groundingPolicy = "web_verify";
+  } else if (hints?.groundingPolicy) {
     groundingPolicy = hints.groundingPolicy;
   } else if (inputKind === "source_doc" || inputKind === "raw_notes" || effectiveHasSource) {
     groundingPolicy = "user_sources_only";

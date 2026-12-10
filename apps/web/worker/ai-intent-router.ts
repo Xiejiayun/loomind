@@ -505,7 +505,14 @@ export function buildDeterministicIntentSpec(req: WorkerAiRequest): IntentRouter
     }
   }
 
-  const hints: UserIntentHints | undefined = req.userIntentHints;
+  const hints: UserIntentHints | undefined =
+    req.researchMode || req.councilMode !== undefined
+      ? {
+          ...req.userIntentHints,
+          ...(req.researchMode ? { researchMode: req.researchMode } : {}),
+          ...(req.councilMode !== undefined ? { councilMode: req.councilMode } : {}),
+        }
+      : req.userIntentHints;
   const quick = inferQuickIntentHints(req.prompt, {
     hasSourcePassages: hasPassages,
     sourceChars: totalSourceChars,
@@ -663,7 +670,7 @@ export async function routeGenerateMapIntent(
 
     const systemPrompt = [
       "You are Loomind's ultra-fast Intent Router. Classify the user's mind-map request into a compact JSON object.",
-      "Output ONLY valid JSON with keys: topic, goalSummary, goalArchetype, recommendedStructure, granularity, groundingPolicy, searchQuery (optional), ambiguityScore (0..1).",
+      "Output ONLY valid JSON with keys: topic, goalSummary, goalArchetype, recommendedStructure, granularity, groundingPolicy, searchQuery (optional), searchAngles (optional array of up to 3 complementary search queries), ambiguityScore (0..1).",
       "Allowed goalArchetype: decision_compare, execution_plan, root_cause, system_breakdown, knowledge_study, brainstorm_strategy, meeting_sop, org_hierarchy, source_synthesis.",
       "Allowed recommendedStructure: mindmap, logic, org, brace, indented, timeline, fishbone, treeTable, matrix.",
       "Allowed granularity: executive, standard, deep_actionable.",
@@ -716,6 +723,20 @@ export async function routeGenerateMapIntent(
     const rawObj = extractFirstBalancedJsonObject(rawContent);
     if (!rawObj) return baseline;
 
+    const rawAngles = Array.isArray(rawObj.searchAngles)
+      ? rawObj.searchAngles
+          .filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+          .map((item) => item.trim().slice(0, 200))
+          .slice(0, 4)
+      : undefined;
+    const explicitResearchMode = req.researchMode ?? req.userIntentHints?.researchMode;
+    const forcedGrounding =
+      explicitResearchMode === "deep"
+        ? "web_verify"
+        : explicitResearchMode === "off"
+          ? (req.sourcePassages?.length ? "user_sources_only" : "none")
+          : undefined;
+
     const merged = MindmapIntentSpecSchema.safeParse({
       ...baseline.spec,
       ...(typeof rawObj.topic === "string" && rawObj.topic.trim() ? { topic: rawObj.topic.trim().slice(0, 120) } : {}),
@@ -723,8 +744,13 @@ export async function routeGenerateMapIntent(
       ...(typeof rawObj.goalArchetype === "string" ? { goalArchetype: rawObj.goalArchetype } : {}),
       ...(typeof rawObj.recommendedStructure === "string" ? { recommendedStructure: rawObj.recommendedStructure } : {}),
       ...(typeof rawObj.granularity === "string" ? { granularity: rawObj.granularity } : {}),
-      ...(typeof rawObj.groundingPolicy === "string" ? { groundingPolicy: rawObj.groundingPolicy } : {}),
+      ...(forcedGrounding
+        ? { groundingPolicy: forcedGrounding }
+        : typeof rawObj.groundingPolicy === "string"
+          ? { groundingPolicy: rawObj.groundingPolicy }
+          : {}),
       ...(typeof rawObj.searchQuery === "string" && rawObj.searchQuery.trim() ? { searchQuery: rawObj.searchQuery.trim().slice(0, 256) } : {}),
+      ...(rawAngles && rawAngles.length > 0 ? { searchAngles: rawAngles } : {}),
       ambiguity: {
         ...baseline.spec.ambiguity,
         ...(typeof rawObj.ambiguityScore === "number" && Number.isFinite(rawObj.ambiguityScore)

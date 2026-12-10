@@ -25,6 +25,7 @@ export interface MaintenanceReport {
   prunedQuotaRows: number;
   prunedIdempotencyKeys: number;
   prunedStalePresence: number;
+  prunedSearchCache: number;
   deletedOrphanD1Blobs: number;
   deletedOrphanR2Blobs: number;
   offloadedD1BlobsToR2: number;
@@ -58,6 +59,7 @@ export async function runMaintenance(
     prunedQuotaRows: 0,
     prunedIdempotencyKeys: 0,
     prunedStalePresence: 0,
+    prunedSearchCache: 0,
     deletedOrphanD1Blobs: 0,
     deletedOrphanR2Blobs: 0,
     offloadedD1BlobsToR2: 0,
@@ -88,6 +90,7 @@ export async function runMaintenance(
       db.prepare("DELETE FROM mindmaps WHERE id = ? AND deleted_at IS NOT NULL AND deleted_at < ? RETURNING id").bind(row.id, trashCutoffIso),
     ]);
     report.purgedTrashMaps += res[res.length - 1].results.length;
+    await db.prepare("DELETE FROM mindmap_topic_embeddings WHERE mindmap_id = ?").bind(row.id).run().catch(() => {});
     await invalidatePublicLinkKv(env, row.id);
   }
 
@@ -115,6 +118,14 @@ export async function runMaintenance(
     Number(gcResults[7].meta.changes ?? 0);
   report.prunedIdempotencyKeys = Number(gcResults[8].meta.changes ?? 0);
   report.prunedStalePresence = Number(gcResults[9].meta.changes ?? 0);
+
+  // Best-effort GC of expired D1 web search cache rows (table added in migration 0029).
+  try {
+    const searchCacheGc = await db.prepare("DELETE FROM ai_search_cache WHERE expires_at_ms <= ?").bind(nowMs).run();
+    report.prunedSearchCache = Number(searchCacheGc.meta.changes ?? 0);
+  } catch {
+    // Tolerate fixtures running pre-0029 schema.
+  }
 
   // 3. Sweep unreferenced content blobs from both D1 and R2 (5-minute grace window protects concurrent writers).
   const orphans = await pruneOrphanContentBlobs(env, db, { minAgeMs: 5 * 60 * 1000, limit: 200 });

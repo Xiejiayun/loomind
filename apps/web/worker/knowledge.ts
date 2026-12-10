@@ -5,6 +5,12 @@ import type { DbClient } from "./db-session.js";
 import { HttpError, json } from "./http.js";
 import { database, mapAccessSql } from "./permissions.js";
 
+const DEFAULT_EMBEDDING_MODEL = "text-embedding-3-small";
+const MAX_EMBED_TOPICS_PER_SYNC = 40;
+const MAX_EMBED_SCAN_ROWS = 600;
+const EMBEDDING_TIMEOUT_MS = 4_500;
+const RRF_K = 60;
+
 export interface KnowledgeSearchHit {
   mapId: string;
   mapTitle: string;
@@ -13,6 +19,7 @@ export interface KnowledgeSearchHit {
   title: string;
   snippet: string;
   updatedAt: string;
+  matchKind?: "keyword" | "semantic" | "hybrid";
 }
 
 export interface BacklinkRecord {
@@ -25,20 +32,148 @@ export interface BacklinkRecord {
   label: string | null;
 }
 
+export function hasAzureEmbeddingConfig(env?: Pick<Env, "AZURE_EMBEDDING_ENDPOINT" | "AZURE_EMBEDDING_API_KEY">): boolean {
+  return Boolean(env?.AZURE_EMBEDDING_ENDPOINT?.trim() && env?.AZURE_EMBEDDING_API_KEY?.trim());
+}
+
+export function cosineSimilarity(a: readonly number[], b: readonly number[]): number {
+  if (a.length === 0 || a.length !== b.length) return 0;
+  let dot = 0;
+  let normA = 0;
+  let normB = 0;
+  for (let i = 0; i < a.length; i++) {
+    dot += a[i] * b[i];
+    normA += a[i] * a[i];
+    normB += b[i] * b[i];
+  }
+  const denom = Math.sqrt(normA) * Math.sqrt(normB);
+  return denom > 0 ? dot / denom : 0;
+}
+
+async function fetchAzureEmbeddings(
+  env: Pick<Env, "AZURE_EMBEDDING_ENDPOINT" | "AZURE_EMBEDDING_API_KEY" | "AZURE_EMBEDDING_MODEL">,
+  inputs: string[],
+  signal?: AbortSignal,
+): Promise<number[][] | null> {
+  if (!hasAzureEmbeddingConfig(env) || inputs.length === 0) return null;
+  const endpoint = env.AZURE_EMBEDDING_ENDPOINT!.trim().replace(/\/+$/, "");
+  const apiKey = env.AZURE_EMBEDDING_API_KEY!.trim();
+  const model = env.AZURE_EMBEDDING_MODEL?.trim() || DEFAULT_EMBEDDING_MODEL;
+  const targetUrl = /\/embeddings(?:\?|$)/i.test(endpoint) ? endpoint : `${endpoint}/embeddings`;
+
+  try {
+    const deadline = signal
+      ? AbortSignal.any([signal, AbortSignal.timeout(EMBEDDING_TIMEOUT_MS)])
+      : AbortSignal.timeout(EMBEDDING_TIMEOUT_MS);
+    const res = await fetch(targetUrl, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "api-key": apiKey,
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify({
+        model,
+        input: inputs.map((t) => t.slice(0, 1_500)),
+      }),
+      redirect: "manual",
+      signal: deadline,
+    });
+    if (!res.ok) {
+      await res.body?.cancel();
+      return null;
+    }
+    const payload = (await res.json().catch(() => null)) as { data?: Array<{ index?: number; embedding?: unknown }> } | null;
+    if (!Array.isArray(payload?.data) || payload.data.length !== inputs.length) return null;
+    const sorted = [...payload.data].sort((a, b) => (a.index ?? 0) - (b.index ?? 0));
+    const vectors: number[][] = [];
+    for (const item of sorted) {
+      if (!Array.isArray(item.embedding) || item.embedding.length === 0) return null;
+      const vec = item.embedding.map((n) => (typeof n === "number" && Number.isFinite(n) ? Math.round(n * 1e5) / 1e5 : 0));
+      vectors.push(vec);
+    }
+    return vectors;
+  } catch {
+    return null;
+  }
+}
+
+async function syncTopicEmbeddingsBestEffort(
+  db: DbClient,
+  env: Pick<Env, "AZURE_EMBEDDING_ENDPOINT" | "AZURE_EMBEDDING_API_KEY" | "AZURE_EMBEDDING_MODEL"> | undefined,
+  mapId: string,
+  entries: Array<{ sheetId: string; topicId: string; title: string; body: string; hash: string }>,
+  removedTopicKeys: Array<{ sheetId: string; topicId: string }>,
+): Promise<void> {
+  if (!env || !hasAzureEmbeddingConfig(env)) return;
+  try {
+    // Prune embeddings for deleted topics first.
+    for (const removed of removedTopicKeys.slice(0, 40)) {
+      await db.prepare(
+        "DELETE FROM mindmap_topic_embeddings WHERE mindmap_id = ? AND sheet_id = ? AND topic_id = ?",
+      ).bind(mapId, removed.sheetId, removed.topicId).run();
+    }
+
+    const candidates = entries
+      .filter((e) => (e.title.length + e.body.length) >= 4)
+      .slice(0, MAX_EMBED_TOPICS_PER_SYNC);
+    if (candidates.length === 0) return;
+
+    const existing = await db.prepare(
+      "SELECT sheet_id AS sheetId, topic_id AS topicId, content_hash AS contentHash FROM mindmap_topic_embeddings WHERE mindmap_id = ?",
+    ).bind(mapId).all<{ sheetId: string; topicId: string; contentHash: string }>();
+
+    const existingHash = new Map<string, string>();
+    for (const row of existing.results) {
+      existingHash.set(`${row.sheetId}\0${row.topicId}`, row.contentHash);
+    }
+
+    const needEmbed = candidates.filter((c) => existingHash.get(`${c.sheetId}\0${c.topicId}`) !== c.hash);
+    if (needEmbed.length === 0) return;
+
+    const model = env.AZURE_EMBEDDING_MODEL?.trim() || DEFAULT_EMBEDDING_MODEL;
+    const vectors = await fetchAzureEmbeddings(
+      env,
+      needEmbed.map((item) => (item.body ? `${item.title}\n${item.body}` : item.title)),
+    );
+    if (!vectors) return;
+
+    const stmts: D1PreparedStatement[] = [];
+    for (let i = 0; i < needEmbed.length; i++) {
+      const item = needEmbed[i];
+      const vec = vectors[i];
+      if (!vec || vec.length === 0) continue;
+      stmts.push(
+        db.prepare(
+          `INSERT INTO mindmap_topic_embeddings (mindmap_id, sheet_id, topic_id, content_hash, model, dims, vector_json)
+           VALUES (?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(mindmap_id, sheet_id, topic_id) DO UPDATE SET
+             content_hash = excluded.content_hash,
+             model = excluded.model,
+             dims = excluded.dims,
+             vector_json = excluded.vector_json,
+             updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`,
+        ).bind(mapId, item.sheetId, item.topicId, item.hash, model, vec.length, JSON.stringify(vec)),
+      );
+    }
+    if (stmts.length > 0) {
+      await db.batch(stmts.slice(0, 40));
+    }
+  } catch {
+    // Gracefully ignore missing table on pre-0029 schemas or transient embedding outages.
+  }
+}
+
 /**
  * Incrementally synchronizes the per-map topic search index (`mindmap_topic_index`,
- * backed by External Content Trigram FTS5 triggers) and cross-map link table.
- *
- * Performance properties:
- * - Short-circuits with 0 writes when `mindmaps.text_index_hash` is unchanged (e.g. theme/layout edits).
- * - Diffs against existing per-map rows so editing 1 topic updates only 1 row instead of rewriting 1,000 rows.
- * - Never executes `DELETE FROM mindmap_topic_fts WHERE mindmap_id = ?` (which previously full-scanned the global FTS5 table).
+ * backed by External Content Trigram FTS5 triggers), optional semantic topic embeddings,
+ * and cross-map link table.
  */
 export async function syncKnowledgeIndex(
   db: DbClient,
   mapId: string,
   doc: MindmapDocument,
-  options: { force?: boolean } = {},
+  options: { force?: boolean; env?: Env } = {},
 ): Promise<{ skipped: boolean; inserted: number; updated: number; deleted: number }> {
   const entries = extractTopicSearchEntries(doc, 500);
   const links = extractCrossMapLinks(doc).slice(0, 200);
@@ -72,6 +207,7 @@ export async function syncKnowledgeIndex(
 
   const seenKeys = new Set<string>();
   const toUpsert: Array<{ sheetId: string; topicId: string; title: string; body: string; hash: string }> = [];
+  const allWithHash: Array<{ sheetId: string; topicId: string; title: string; body: string; hash: string }> = [];
   let insertedCount = 0;
   let updatedCount = 0;
 
@@ -79,19 +215,25 @@ export async function syncKnowledgeIndex(
     const key = `${entry.sheetId}\0${entry.topicId}`;
     seenKeys.add(key);
     const rowHash = await sha256HexString(`${entry.title}\0${entry.body}`);
+    const hashedEntry = { sheetId: entry.sheetId, topicId: entry.topicId, title: entry.title, body: entry.body, hash: rowHash };
+    allWithHash.push(hashedEntry);
     const prev = existingByKey.get(key);
     if (!prev) {
-      toUpsert.push({ sheetId: entry.sheetId, topicId: entry.topicId, title: entry.title, body: entry.body, hash: rowHash });
+      toUpsert.push(hashedEntry);
       insertedCount += 1;
     } else if (prev.contentHash !== rowHash || prev.title !== entry.title || prev.body !== entry.body) {
-      toUpsert.push({ sheetId: entry.sheetId, topicId: entry.topicId, title: entry.title, body: entry.body, hash: rowHash });
+      toUpsert.push(hashedEntry);
       updatedCount += 1;
     }
   }
 
   const toDeleteIds: number[] = [];
+  const removedKeys: Array<{ sheetId: string; topicId: string }> = [];
   for (const [key, row] of existingByKey) {
-    if (!seenKeys.has(key)) toDeleteIds.push(row.id);
+    if (!seenKeys.has(key)) {
+      toDeleteIds.push(row.id);
+      removedKeys.push({ sheetId: row.sheetId, topicId: row.topicId });
+    }
   }
 
   const stmts: D1PreparedStatement[] = [];
@@ -107,8 +249,7 @@ export async function syncKnowledgeIndex(
     );
   }
 
-  // Upsert new and modified topics together in 25-row multi-row statements (25 * 6 = 150 params/stmt,
-  // reducing 500 modified topics from 500 individual UPDATEs / 13 batches down to 20 statements / 1 batch).
+  // Upsert new and modified topics together in 25-row multi-row statements (25 * 6 = 150 params/stmt).
   const ENTRY_CHUNK = 25;
   for (let i = 0; i < toUpsert.length; i += ENTRY_CHUNK) {
     const slice = toUpsert.slice(i, i + ENTRY_CHUNK);
@@ -157,6 +298,9 @@ export async function syncKnowledgeIndex(
     await db.batch(stmts.slice(i, i + BATCH_LIMIT));
   }
 
+  // Optional best-effort semantic embeddings sync (no-op unless AZURE_EMBEDDING_ENDPOINT is set).
+  await syncTopicEmbeddingsBestEffort(db, options.env, mapId, allWithHash, removedKeys);
+
   return { skipped: false, inserted: insertedCount, updated: updatedCount, deleted: toDeleteIds.length };
 }
 
@@ -169,6 +313,7 @@ export async function clearKnowledgeIndex(db: DbClient, mapId: string): Promise<
     db.prepare("DELETE FROM mindmap_topic_index WHERE mindmap_id = ?").bind(mapId),
     db.prepare("DELETE FROM mindmap_cross_links WHERE source_map_id = ? OR target_map_id = ?").bind(mapId, mapId),
   ]).catch(() => {});
+  await db.prepare("DELETE FROM mindmap_topic_embeddings WHERE mindmap_id = ?").bind(mapId).run().catch(() => {});
 }
 
 function buildTrigramFtsQuery(raw: string): { ftsQuery: string | null; hasShortToken: boolean } {
@@ -207,24 +352,106 @@ async function listAccessibleMapIds(db: DbClient, subject: string): Promise<stri
   return results.map((r) => r.id);
 }
 
+function scoreKeywordRelevance(hit: KnowledgeSearchHit, queryLower: string): number {
+  const titleLower = hit.title.toLowerCase();
+  if (titleLower === queryLower) return 100;
+  if (titleLower.startsWith(queryLower)) return 75;
+  if (titleLower.includes(queryLower)) return 50;
+  const snippetLower = hit.snippet.toLowerCase();
+  if (snippetLower.includes(queryLower)) return 25;
+  return 10;
+}
+
+async function querySemanticHits(
+  db: DbClient,
+  env: Pick<Env, "AZURE_EMBEDDING_ENDPOINT" | "AZURE_EMBEDDING_API_KEY" | "AZURE_EMBEDDING_MODEL">,
+  accessibleIds: string[],
+  query: string,
+  limit: number,
+): Promise<Array<{ hit: KnowledgeSearchHit; similarity: number }>> {
+  if (!hasAzureEmbeddingConfig(env) || accessibleIds.length === 0) return [];
+  const queryVectors = await fetchAzureEmbeddings(env, [query]);
+  const queryVec = queryVectors?.[0];
+  if (!queryVec) return [];
+
+  const scored: Array<{ hit: KnowledgeSearchHit; similarity: number }> = [];
+  const ID_BATCH = 80;
+  let scanned = 0;
+
+  try {
+    for (let i = 0; i < accessibleIds.length && scanned < MAX_EMBED_SCAN_ROWS; i += ID_BATCH) {
+      const slice = accessibleIds.slice(i, i + ID_BATCH);
+      const placeholders = slice.map(() => "?").join(", ");
+      const remainingScan = MAX_EMBED_SCAN_ROWS - scanned;
+      const res = await db.prepare(`
+        SELECT e.mindmap_id AS mapId, m.title AS mapTitle, e.sheet_id AS sheetId, e.topic_id AS topicId,
+          idx.title AS title, substr(idx.body, 1, 220) AS snippet, m.updated_at AS updatedAt,
+          e.vector_json AS vectorJson
+        FROM mindmap_topic_embeddings e
+        JOIN mindmap_topic_index idx
+          ON idx.mindmap_id = e.mindmap_id AND idx.sheet_id = e.sheet_id AND idx.topic_id = e.topic_id
+        JOIN mindmaps m ON m.id = e.mindmap_id
+        WHERE e.mindmap_id IN (${placeholders}) AND m.deleted_at IS NULL
+        ORDER BY m.updated_at DESC
+        LIMIT ?
+      `).bind(...slice, remainingScan).all<KnowledgeSearchHit & { vectorJson: string }>();
+
+      scanned += res.results.length;
+      for (const row of res.results) {
+        try {
+          const vec = JSON.parse(row.vectorJson) as number[];
+          if (!Array.isArray(vec) || vec.length !== queryVec.length) continue;
+          const similarity = cosineSimilarity(queryVec, vec);
+          if (similarity >= 0.35) {
+            scored.push({
+              hit: {
+                mapId: row.mapId,
+                mapTitle: row.mapTitle,
+                sheetId: row.sheetId,
+                topicId: row.topicId,
+                title: row.title,
+                snippet: row.snippet,
+                updatedAt: row.updatedAt,
+                matchKind: "semantic",
+              },
+              similarity,
+            });
+          }
+        } catch {
+          // Ignore corrupt vector row
+        }
+      }
+    }
+  } catch {
+    // Gracefully tolerate pre-0029 schema without mindmap_topic_embeddings table.
+    return [];
+  }
+
+  scored.sort((a, b) => b.similarity - a.similarity);
+  return scored.slice(0, limit);
+}
+
 export async function queryKnowledgeForSubject(
   db: DbClient,
   subject: string,
   rawQuery: string,
   limit = 20,
+  options?: { env?: Pick<Env, "AZURE_EMBEDDING_ENDPOINT" | "AZURE_EMBEDDING_API_KEY" | "AZURE_EMBEDDING_MODEL"> },
 ): Promise<KnowledgeSearchHit[]> {
   const q = rawQuery.trim().slice(0, 160);
   if (!q) return [];
   const safeLimit = Math.max(1, Math.min(50, Math.floor(limit)));
+  const fetchCap = Math.min(50, safeLimit * 2);
   const likePattern = `%${q.replace(/[%_\\]/g, "\\$&")}%`;
   const { ftsQuery, hasShortToken } = buildTrigramFtsQuery(q);
 
-  const hitsByKey = new Map<string, KnowledgeSearchHit>();
+  const keywordHits: KnowledgeSearchHit[] = [];
+  const keywordKeys = new Set<string>();
   let ftsFailed = false;
 
   if (ftsQuery) {
     try {
-      // Trigram FTS5 supports both English and CJK >= 3-character substring matches via inverted index.
+      // Rank Trigram FTS5 results by BM25 relevance (title weighted 10x over body), then recency tie-breaker.
       const ftsRes = await db.prepare(`
         SELECT idx.mindmap_id AS mapId, m.title AS mapTitle, idx.sheet_id AS sheetId, idx.topic_id AS topicId,
           idx.title AS title, substr(idx.body, 1, 220) AS snippet, m.updated_at AS updatedAt
@@ -232,11 +459,15 @@ export async function queryKnowledgeForSubject(
         JOIN mindmap_topic_index idx ON idx.id = f.rowid
         JOIN mindmaps m ON m.id = idx.mindmap_id
         WHERE mindmap_topic_fts MATCH ? AND ${mapAccessSql()}
-        ORDER BY m.updated_at DESC
+        ORDER BY bm25(mindmap_topic_fts, 10.0, 1.0) ASC, m.updated_at DESC
         LIMIT ?
-      `).bind(ftsQuery, subject, subject, subject, subject, safeLimit).all<KnowledgeSearchHit>();
+      `).bind(ftsQuery, subject, subject, subject, subject, fetchCap).all<KnowledgeSearchHit>();
       for (const row of ftsRes.results) {
-        hitsByKey.set(`${row.mapId}:${row.sheetId}:${row.topicId}`, row);
+        const key = `${row.mapId}:${row.sheetId}:${row.topicId}`;
+        if (!keywordKeys.has(key)) {
+          keywordKeys.add(key);
+          keywordHits.push({ ...row, matchKind: "keyword" });
+        }
       }
     } catch {
       // Fall through cleanly to user-scoped LIKE below if FTS5 syntax fails.
@@ -244,15 +475,18 @@ export async function queryKnowledgeForSubject(
     }
   }
 
-  // Only run LIKE fallback when the query has a <3-character token (below trigram length) or FTS5 threw.
-  // Crucially, scope the LIKE scan strictly to the caller's own accessible mindmap_ids so it NEVER scans other users' rows.
-  if ((!ftsQuery || hasShortToken || ftsFailed) && hitsByKey.size < safeLimit) {
-    const accessibleIds = await listAccessibleMapIds(db, subject);
+  const semanticEnabled = hasAzureEmbeddingConfig(options?.env);
+  let accessibleIds: string[] | null = null;
+
+  // Run LIKE fallback when query has a <3-char token, FTS5 threw, or FTS returned fewer hits than requested.
+  if ((!ftsQuery || hasShortToken || ftsFailed) && keywordHits.length < safeLimit) {
+    accessibleIds = await listAccessibleMapIds(db, subject);
     if (accessibleIds.length > 0) {
+      const likeCandidates: KnowledgeSearchHit[] = [];
       const ID_BATCH = 80;
-      for (let i = 0; i < accessibleIds.length && hitsByKey.size < safeLimit; i += ID_BATCH) {
+      for (let i = 0; i < accessibleIds.length && likeCandidates.length < fetchCap; i += ID_BATCH) {
         const slice = accessibleIds.slice(i, i + ID_BATCH);
-        const remaining = safeLimit - hitsByKey.size;
+        const remaining = fetchCap - likeCandidates.length;
         const placeholders = slice.map(() => "?").join(", ");
         const likeRes = await db.prepare(`
           SELECT idx.mindmap_id AS mapId, m.title AS mapTitle, idx.sheet_id AS sheetId, idx.topic_id AS topicId,
@@ -267,13 +501,64 @@ export async function queryKnowledgeForSubject(
         `).bind(...slice, likePattern, likePattern, remaining).all<KnowledgeSearchHit>();
         for (const row of likeRes.results) {
           const key = `${row.mapId}:${row.sheetId}:${row.topicId}`;
-          if (!hitsByKey.has(key)) hitsByKey.set(key, row);
+          if (!keywordKeys.has(key)) {
+            keywordKeys.add(key);
+            likeCandidates.push({ ...row, matchKind: "keyword" });
+          }
         }
       }
+      // Relevance-sort LIKE hits (exact title > title prefix > title substring > body substring, then recency).
+      const qLower = q.toLowerCase();
+      likeCandidates.sort((a, b) =>
+        (scoreKeywordRelevance(b, qLower) - scoreKeywordRelevance(a, qLower)) ||
+        b.updatedAt.localeCompare(a.updatedAt),
+      );
+      keywordHits.push(...likeCandidates);
     }
   }
 
-  return Array.from(hitsByKey.values()).slice(0, safeLimit);
+  // Optional hybrid RRF fusion with Azure Embeddings semantic search (strictly tenant-isolated to accessibleIds).
+  if (semanticEnabled && options?.env) {
+    if (!accessibleIds) accessibleIds = await listAccessibleMapIds(db, subject);
+    const semanticHits = await querySemanticHits(db, options.env, accessibleIds, q, fetchCap);
+    if (semanticHits.length > 0) {
+      const rrfScores = new Map<string, { hit: KnowledgeSearchHit; score: number; inKeyword: boolean; inSemantic: boolean }>();
+      keywordHits.forEach((hit, idx) => {
+        const key = `${hit.mapId}:${hit.sheetId}:${hit.topicId}`;
+        rrfScores.set(key, {
+          hit,
+          score: 1 / (RRF_K + idx + 1),
+          inKeyword: true,
+          inSemantic: false,
+        });
+      });
+      semanticHits.forEach(({ hit }, idx) => {
+        const key = `${hit.mapId}:${hit.sheetId}:${hit.topicId}`;
+        const existing = rrfScores.get(key);
+        const add = 1 / (RRF_K + idx + 1);
+        if (existing) {
+          existing.score += add;
+          existing.inSemantic = true;
+        } else {
+          rrfScores.set(key, {
+            hit,
+            score: add,
+            inKeyword: false,
+            inSemantic: true,
+          });
+        }
+      });
+      return Array.from(rrfScores.values())
+        .sort((a, b) => (b.score - a.score) || b.hit.updatedAt.localeCompare(a.hit.updatedAt))
+        .slice(0, safeLimit)
+        .map((entry) => ({
+          ...entry.hit,
+          matchKind: entry.inKeyword && entry.inSemantic ? "hybrid" : entry.inSemantic ? "semantic" : "keyword",
+        }));
+    }
+  }
+
+  return keywordHits.slice(0, safeLimit);
 }
 
 export async function handleKnowledgeSearch(request: Request, env: Env, subject: string | undefined) {
@@ -286,7 +571,7 @@ export async function handleKnowledgeSearch(request: Request, env: Env, subject:
   const q = url.searchParams.get("q") ?? "";
   const limitRaw = Number(url.searchParams.get("limit") ?? 20);
   const limit = Number.isFinite(limitRaw) ? limitRaw : 20;
-  const results = await queryKnowledgeForSubject(database(env), subject, q, limit);
+  const results = await queryKnowledgeForSubject(database(env), subject, q, limit, { env });
   return json({ results });
 }
 

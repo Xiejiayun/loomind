@@ -13,7 +13,7 @@ import {
   type TopicProperty,
   type TopicProvenance,
 } from "@loomind/core";
-import { AI_LIMITS } from "./protocol.js";
+import { AI_LIMITS, isValidStructure } from "./protocol.js";
 import type {
   AiStreamBoundary,
   AiStreamRelationship,
@@ -263,6 +263,10 @@ export function reconcileStreamingTree(
         if (cleanSub && topic?.subtitle !== cleanSub) {
           commands.push({ type: "topic/setSubtitle", sheetId, topicId: nodeId, subtitle: cleanSub });
         }
+      }
+
+      if (depth >= 1 && isValidStructure(node.structure) && topic?.structure !== node.structure) {
+        commands.push({ type: "topic/setStructure", sheetId, topicId: nodeId, structure: node.structure });
       }
 
       const normalizedTask = normalizeTaskInput(node.task);

@@ -132,6 +132,7 @@ export async function handleDraft(
     if (!results[results.length - 1].meta.changes) throw new HttpError(404, "导图不存在或无权删除。");
     await Promise.all([
       invalidatePublicLinkKv(env, id),
+      db.prepare("DELETE FROM mindmap_topic_embeddings WHERE mindmap_id = ?").bind(id).run().catch(() => {}),
       pruneOrphanContentBlobs(env, db, { minAgeMs: 0, limit: 32, includeR2: false }).catch(() => {}),
     ]);
     return json({ deleted: true });
@@ -289,7 +290,7 @@ export async function handleDraft(
     throw new HttpError(409, "另一处已修改云端草稿，未覆盖任何云端内容。");
   }
   const backgroundTasks = (targetDb: typeof db) => Promise.all([
-    syncKnowledgeIndex(targetDb, id, parsedDoc).catch(() => {}),
+    syncKnowledgeIndex(targetDb, id, parsedDoc, { env }).catch(() => {}),
     ...(nextRevision > MAX_REVISIONS_PER_MAP ? [pruneOrphanContentBlobs(env, targetDb, { minAgeMs: 0, limit: 16, includeR2: false }).catch(() => {})] : []),
   ]);
   if (ctx) {
@@ -340,6 +341,7 @@ export async function handleTrash(request: Request, env: Env, subject: string | 
     if (deletedRows.length > 0) {
       await Promise.all([
         ...deletedRows.map((row) => invalidatePublicLinkKv(env, row.id)),
+        ...deletedRows.map((row) => db.prepare("DELETE FROM mindmap_topic_embeddings WHERE mindmap_id = ?").bind(row.id).run().catch(() => {})),
         pruneOrphanContentBlobs(env, db, { minAgeMs: 0, limit: 64, includeR2: false }).catch(() => {}),
       ]);
     }
@@ -406,7 +408,7 @@ export async function handleRestore(request: Request, env: Env, subject: string 
     db.prepare(`INSERT INTO mindmap_revisions (mindmap_id, revision, title, document, saved_by)
       VALUES (?, 1, ?, ?, ?)`).bind(newId, packed.indexTitle, packed.stored, subject),
   ]);
-  await syncKnowledgeIndex(db, newId, doc).catch(() => {});
+  await syncKnowledgeIndex(db, newId, doc, { env }).catch(() => {});
   return json({ restored: true, id: newId, title: packed.indexTitle, workspaceId: targetWorkspace, asCopy: true }, 201);
 }
 

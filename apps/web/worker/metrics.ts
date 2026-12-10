@@ -3,7 +3,7 @@
 const APP_SAMPLE_INTERVAL = 10;
 const fixedRoutes = new Set([
   "/api/auth/session", "/api/auth/challenge", "/api/auth/google", "/api/auth/logout",
-  "/api/ai/config", "/api/ai/stream",
+  "/api/ai/config", "/api/ai/stream", "/api/ai/parse-document",
   "/api/tokens", "/api/account/entitlements", "/api/knowledge/search",
   "/api/v1/knowledge/search", "/api/v1/maps",
   "/api/mindmaps", "/api/mindmaps/trash", "/api/workspace/bootstrap", "/api/workspaces", "/api/workspaces/order", "/api/shares", "/api/shares/members", "/api/shares/direct",
@@ -56,7 +56,7 @@ export interface AiMetricIntentDims {
 }
 
 const VALID_AI_INTENTS = new Set([
-  "generate_map", "expand", "tasks", "summarize", "cluster", "elaborateNote",
+  "generate_map", "expand", "deepDive", "diverge", "tasks", "summarize", "cluster", "elaborateNote",
   "restyle", "critique", "chat", "pitch_outline", "pitch_synthesize", "pitch_slide_op", "pitch_research_gap",
 ]);
 const VALID_ARCHETYPES = new Set([

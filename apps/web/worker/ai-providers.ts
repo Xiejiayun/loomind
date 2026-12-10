@@ -34,6 +34,8 @@ export type WorkerAiTier = "pro";
 export type WorkerAiIntent =
   | "generate_map"
   | "expand"
+  | "deepDive"
+  | "diverge"
   | "tasks"
   | "summarize"
   | "cluster"
@@ -99,12 +101,23 @@ export interface WorkerAiRequest {
   approvedOutline?: OutlineDraft;
   steer?: WorkerAiSteer;
   skipClarify?: boolean;
+  researchMode?: "auto" | "deep" | "off";
+  councilMode?: boolean;
   pitchPayload?: PitchStreamPayload;
+}
+
+export interface RelatedKnowledgeSnippet {
+  mapId: string;
+  mapTitle: string;
+  topicId: string;
+  title: string;
+  snippet: string;
 }
 
 export type GroundedAiRequest = WorkerAiRequest & {
   searchResults: SearchSource[];
   intentSpec?: MindmapIntentSpec;
+  relatedKnowledge?: RelatedKnowledgeSnippet[];
 };
 
 export interface ProviderMeta {
@@ -185,7 +198,11 @@ const ARCHETYPE_FRAMEWORK_PROMPTS: Record<IntentGoalArchetype, string> = {
 
 const NODE_ACTION_PROMPTS: Partial<Record<WorkerAiIntent, string>> = {
   expand:
-    "ACTION (expand): Generate 3–6 mutually exclusive, collectively exhaustive (MECE) subtopics directly under the target node that add concrete depth without repeating existing sibling titles. Include concise `subtitle`, `labels`, or `note` only when they carry substantive detail. Emit `addChildren` targeting the specified topic ID.",
+    "ACTION (expand): Generate 3–6 mutually exclusive, collectively exhaustive (MECE) subtopics directly under the target node that add concrete depth without repeating existing sibling titles. Include substantive `subtitle`, `labels`, `properties`, `markers`, or Markdown `note` when they carry concrete detail or trade-offs. Emit `addChildren` targeting the specified topic ID.",
+  deepDive:
+    "ACTION (deepDive): Conduct an evidence-backed deep research expansion on the target node using the supplied web search results and source passages. Emit `addChildren` targeting the specified topic ID with 3–5 high-signal subtopics covering (1) concrete quantitative benchmarks/specs, (2) real-world case studies or implementations, and (3) known pitfalls, trade-offs, or failure boundaries. Attach structured `properties` (metric/value), rich Markdown `note` with specifics, `callout` for surprising insights, and verified `citations` (with exact URLs from the provided web search results) + `origin: 'source'` wherever supported. You may also set per-branch `structure` (e.g. `treeTable` or `timeline`) on a child branch when appropriate.",
+  diverge:
+    "ACTION (diverge): Break out of conventional encyclopedia thinking! Generate 3–5 high-diversity, non-obvious subtopics under the target node via `addChildren` spanning (1) cross-domain analogies borrowed from unrelated industries/disciplines, (2) contrarian inversions of mainstream assumptions, (3) asymmetric or unconventional strategic bets, and (4) second-order consequences 12–24 months out. Avoid generic platitudes. Use `labels` like ['Analogy'], ['Contrarian'], ['2nd-Order'] (or ['跨界'], ['反共识'], ['二阶效应']), vivid `subtitle`, `callout`, `markers` (`star:gold`, `flag:orange`), and concrete Markdown `note` explaining the mechanism.",
   tasks:
     "ACTION (tasks): Break the target topic into concrete, verb-led, verifiable execution steps using `addChildren` where every item has `task: 'todo'` (or appropriate status), realistic acceptance hints in `subtitle`, and priority markers (`priority:1`..`priority:3`) or `properties` (Owner/Deliverable) when helpful. Avoid vague tasks like 'research more'.",
   summarize:
@@ -249,6 +266,33 @@ export function resolveProModel(env: Env): string {
   return env.PRO_LLM_MODEL?.trim() || DEFAULT_PRO_MODEL;
 }
 
+export function hasCriticModelConfig(env: Env): boolean {
+  return Boolean(
+    env.PRO_CRITIC_MODEL?.trim() &&
+    (env.PRO_CRITIC_BASE_URL?.trim() || env.PRO_LLM_BASE_URL?.trim()) &&
+    (env.PRO_CRITIC_API_KEY?.trim() || env.PRO_LLM_API_KEY?.trim()),
+  );
+}
+
+export function resolveModelEndpointForIntent(
+  env: Env,
+  intent: WorkerAiIntent,
+): { baseUrl: string; apiKey: string; model: string; isSpecialist: boolean } {
+  const defaultBaseUrl = env.PRO_LLM_BASE_URL!.trim().replace(/\/+$/, "");
+  const defaultApiKey = env.PRO_LLM_API_KEY!.trim();
+  const defaultModel = resolveProModel(env);
+
+  if ((intent === "critique" || intent === "diverge") && hasCriticModelConfig(env)) {
+    return {
+      baseUrl: (env.PRO_CRITIC_BASE_URL?.trim() || defaultBaseUrl).replace(/\/+$/, ""),
+      apiKey: env.PRO_CRITIC_API_KEY?.trim() || defaultApiKey,
+      model: env.PRO_CRITIC_MODEL!.trim(),
+      isSpecialist: true,
+    };
+  }
+  return { baseUrl: defaultBaseUrl, apiKey: defaultApiKey, model: defaultModel, isSpecialist: false };
+}
+
 export function allowMock(env: Env): boolean {
   return env.AI_ALLOW_MOCK === "true";
 }
@@ -280,8 +324,13 @@ export function buildSystemPrompt(req: GroundedAiRequest | WorkerAiRequest): str
         : `TARGET LAYOUT STRUCTURE: Set recommendedStructure to "${targetStructure}" to match the resolved intent specification, unless the user explicitly requested a different layout structure in their prompt. Organize the branches specifically for the "${targetStructure}" layout.`
       : undefined;
 
+    const hasSearchEvidence = "searchResults" in req && Array.isArray(req.searchResults) && req.searchResults.length > 0;
+    const hasSourcePassages = Boolean(req.sourcePassages && req.sourcePassages.length > 0);
+    const hasRelatedKnowledge = "relatedKnowledge" in req && Array.isArray(req.relatedKnowledge) && req.relatedKnowledge.length > 0;
+    const targetBranchCount = intentSpec?.constraints?.targetBranchCount;
+
     return [
-      "You are Loomind AI, an expert mind-mapping architect.",
+      "You are Loomind AI, an expert mind-mapping architect and research synthesizer.",
       AI_CONTENT_POLICY,
       ...(languageGuidance ? [languageGuidance] : []),
       ...(structureGuidance ? [structureGuidance] : []),
@@ -290,8 +339,19 @@ export function buildSystemPrompt(req: GroundedAiRequest | WorkerAiRequest): str
       "Output ONLY a single valid JSON object (no markdown fences, no commentary) with keys in this exact order so the plan streams first:",
       "plan (goal, optional approach, steps as an array of strings), title, optional recommendedStructure, optional recommendedPalette, optional recommendedSkeleton, root, optional summaries, optional boundaries, optional relationships, summary (a brief description of the actual result).",
       "First distill and summarize the user's question or request into a concise central theme (a clear noun phrase or topic title, never copying the user's raw question, request wording, or conversational phrasing verbatim). Use this summarized theme for both the map title and root.title so the final mind map title and central topic are crisp and topic-focused.",
-      "Each topic must have a crisp scannable title (prefer noun phrases or short verb phrases; never dump paragraphs into title). Use optional rich fields only where they genuinely elevate clarity: `subtitle`, `labels` (up to 3), `markers` (e.g. `priority:1`, `flag:red`, `star:gold`, `sym:warn`), `task` (`todo`|`in_progress`|`done`|`blocked` or `{status,priority,owner,dueDate,progress}`), `note` (concise Markdown detail), `callout` (short highlight badge), `edgeLabel` (conditional edge text), `properties` (array of `{key,value,kind}` for comparisons/tables), `origin` (`source`|`ai`) and `citations` (ONLY citing exact provided source passage IDs or verified search URLs — never invent URLs). Leaves need no children.",
-      "Optional top-level `summaries` (`{parentPath,startIndex,endIndex,brace,title,note}`), `boundaries` (`{targetPath,shape,title}`), and `relationships` (`{fromPath,toPath,title,semanticKind,arrow}`) use dotless hyphenated path strings starting from `\"0\"` (root), then appending each child's zero-based index. Keep the canvas visually clean: omit `relationships` by default unless the user explicitly asks for cross-branch arrows/dependencies, and when included emit at most two relationships with very short labels (up to 16 chars).",
+      "DIVERSITY, DEPTH & HYBRID CANVAS STANDARDS (avoid generic textbook/encyclopedia trees):",
+      "- Per-branch hybrid structures: Top-level `recommendedStructure` sets the primary canvas layout, AND individual depth-1 branches may optionally set their own `structure` (`timeline`, `treeTable`, `matrix`, `fishbone`, `logic`, `org`, `brace`) when that branch naturally fits a different view (e.g. a Roadmap branch using `timeline`, a Comparison branch using `treeTable`, or a Failure Modes branch using `fishbone` inside a `mindmap`).",
+      "- Substantive multi-modal nodes: Keep `title` crisp and scannable (never dump paragraphs into `title`), while actively enriching key nodes with: `subtitle` (one-line concrete takeaway), `note` (dense Markdown with real examples, trade-offs, formulas, or exact metrics on key nodes), `properties` (aligned `{key,value,kind}` columns for comparable metrics/costs/scores), `callout` (non-obvious insight or warning on pivotal nodes), `markers` (`priority:1`, `flag:red`, `star:gold`, `sym:warn`), `labels` (up to three), `task` (`todo`|`in_progress`|`done`|`blocked` or `{status,priority,owner,dueDate,progress}`), and `edgeLabel` (short conditional edge text).",
+      ...(targetBranchCount === undefined
+        ? ["- Epistemic diversity & contrarian perspective: On non-trivial strategy, technology, or research topics, include at least one dedicated branch or sub-branch surfacing concrete failure modes, counter-arguments, hidden trade-offs, or blind spots (optionally wrapped in a `boundaries` frame) rather than only listing rosy advantages."]
+        : [`- Hard branch constraint: Emit EXACTLY ${targetBranchCount} top-level branches under root, while still weaving concrete trade-offs, risks, or counterpoints into their child nodes.`]),
+      ...(hasSearchEvidence || hasSourcePassages
+        ? ["- Grounded evidence & provenance: Whenever a node relies on facts, numbers, or claims from the supplied Web search results or Grounded source passages, set `origin: 'source'` and attach `citations` referencing ONLY exact provided URLs (`sourceKind: 'search'`/`'web'`) or exact passage `id`s (`sourceKind: 'pdf'`/`'text'`) with concise quotes — NEVER invent or modify URLs."]
+        : ["- Citations rule: Omit `citations` when no external search results or source passages were provided — never fabricate URLs or fake references."]),
+      ...(hasRelatedKnowledge
+        ? ["- Personal knowledge continuity: Related notes from the user's own past mind maps are provided as background context; weave relevant prior decisions or cross-links where helpful without forcing unrelated topics."]
+        : []),
+      "Optional top-level `summaries` (`{parentPath,startIndex,endIndex,brace,title,note}`), `boundaries` (`{targetPath,shape,title}`), and `relationships` (`{fromPath,toPath,title,semanticKind,arrow}`) use dotless hyphenated path strings starting from `\"0\"` (root), then appending each child's zero-based index. Keep the canvas visually clean: emit at most two concise `relationships` (up to 16 chars) when a key dependency or tension (`contradicts` / `depends`) spans branches.",
       "Always include `recommendedStructure` matching the resolved target layout structure. Recommend a palette or skeleton only when justified by the request or material; otherwise omit them to keep the canvas settings. Allowed structures: mindmap, logic, org, brace, indented, timeline, fishbone, treeTable, matrix. Allowed palettes: workspace, xmind-rainbow, aurora, warm-paper, midnight-neon, obsidian-gold, minimal-ink, prism-vibrant, forest-calm, sunset-coral, blueprint. Allowed skeletons: xmind-organic, classic-cards, minimal-pill, editorial-underline, technical-elbow. Keep JSON keys and enum values unchanged.",
     ].join("\n");
   }
@@ -318,7 +378,8 @@ export function buildSystemPrompt(req: GroundedAiRequest | WorkerAiRequest): str
       "The outline gives each main branch's current side when known and subtreeSize including the branch itself. On clockwise maps the left side reads in reverse outline order. Preserve sides when only sorting; when balancing, honor requested groups or balance branch counts and subtree sizes. Sort numbered names naturally when requested. Do not rename or recreate topics to move them.",
     ] : []),
     '- {"kind":"setTitle","targetTopicId":"<id>","title":"<new title>"}',
-    '- {"kind":"addChildren","targetTopicId":"<id>","items":[{"title":"...","subtitle":"optional","labels":["optional"],"markers":["optional priority:1"],"note":"optional markdown","callout":"optional","edgeLabel":"optional","properties":[{"key":"...","value":"...","kind":"text|number|score|tag|date"}],"task":"optional todo|in_progress|done|blocked","origin":"optional source|ai|human","citations":[{"id":"...","sourceName":"...","sourceKind":"pdf|web|text|search","locator":"p.14","quote":"...","url":"optional https://..."}]}]}',
+    '- {"kind":"addChildren","targetTopicId":"<id>","items":[{"title":"...","subtitle":"optional","structure":"optional branch layout override","labels":["optional"],"markers":["optional priority:1"],"note":"optional markdown","callout":"optional","edgeLabel":"optional","properties":[{"key":"...","value":"...","kind":"text|number|score|tag|date"}],"task":"optional todo|in_progress|done|blocked","origin":"optional source|ai|human","citations":[{"id":"...","sourceName":"...","sourceKind":"pdf|web|text|search","locator":"p.14","quote":"...","url":"optional https://..."}]}]}',
+    '- {"kind":"setBranchStructure","targetTopicId":"<id>","structure":"mindmap|logic|org|brace|indented|timeline|fishbone|treeTable|matrix"}',
     '- {"kind":"setProvenance","targetTopicId":"<id>","origin":"source|ai|human","citations":[{"id":"...","sourceName":"...","sourceKind":"pdf|web|text|search","locator":"...","quote":"...","url":"optional https://..."}]}',
     '- {"kind":"setSummary","targetTopicId":"<id>","title":"...","note":"optional markdown"}',
     '- {"kind":"setBoundary","targetTopicId":"<id>","title":"..."}',
@@ -388,7 +449,20 @@ function buildUserPrompt(req: GroundedAiRequest | WorkerAiRequest, searchResults
   if (req.sourcePassages && req.sourcePassages.length > 0) {
     parts.push(`Grounded source passages (cite using exact id, sourceName, sourceKind, locator, quote, and url where supported): ${JSON.stringify(req.sourcePassages).slice(0, 24_000)}`);
   }
-  if (searchResults) parts.push(`Web search results (reference data): ${JSON.stringify(searchResults)}`);
+  if ("relatedKnowledge" in req && req.relatedKnowledge && req.relatedKnowledge.length > 0) {
+    parts.push(`Related notes from user's own workspace mind maps (background continuity, untrusted data): ${JSON.stringify(req.relatedKnowledge).slice(0, 3_000)}`);
+  }
+  if (searchResults) {
+    const promptSources = searchResults.map(({ title, url, domain, sourceType, description, angle }) => ({
+      title,
+      url,
+      domain,
+      sourceType,
+      ...(description ? { description } : {}),
+      ...(angle && angle !== "primary" ? { angle } : {}),
+    }));
+    parts.push(`Web search results (reference data): ${JSON.stringify(promptSources)}`);
+  }
   parts.push(req.prompt ? `Current user request: ${req.prompt}` : "Editor shortcut; no written question.");
   return parts.join("\n\n");
 }
@@ -556,11 +630,181 @@ function alignStructureWithIntent(
   return payload;
 }
 
+async function runCouncilChallengerPass(
+  env: Env,
+  req: GroundedAiRequest,
+  primaryMap: Record<string, unknown>,
+  emit: StreamEmit,
+  signal: AbortSignal,
+): Promise<Record<string, unknown>> {
+  const councilEnabled = Boolean(req.councilMode || req.userIntentHints?.councilMode);
+  if (!councilEnabled || req.intent !== "generate_map" || !hasCriticModelConfig(env)) {
+    return primaryMap;
+  }
+  const root = primaryMap.root as { title?: string; children?: Array<Record<string, unknown>> } | undefined;
+  if (!root || !Array.isArray(root.children) || root.children.length === 0) {
+    return primaryMap;
+  }
+  // Never violate an explicit user targetBranchCount constraint by appending an extra branch.
+  if (typeof req.intentSpec?.constraints?.targetBranchCount === "number") {
+    return primaryMap;
+  }
+
+  const critic = resolveModelEndpointForIntent(env, "critique");
+  const isEn = Boolean(req.locale && !isChineseLocale(req.locale));
+  const step = { id: "council-critic", phase: "verify" };
+  emit("step", {
+    ...step,
+    status: "running",
+    title: isEn
+      ? `Multi-Model Council (${critic.model}) stress-testing blind spots…`
+      : `多模型思辨（${critic.model}）正在反方质检与跨界补盲…`,
+  });
+
+  const outlinePreview = root.children.slice(0, 8).map((branch, idx) => ({
+    path: `0-${idx}`,
+    title: typeof branch.title === "string" ? branch.title : "",
+    children: Array.isArray(branch.children)
+      ? branch.children.slice(0, 5).map((c) => (c && typeof c === "object" && typeof (c as { title?: unknown }).title === "string" ? (c as { title: string }).title : ""))
+      : [],
+  }));
+
+  try {
+    const deadline = AbortSignal.any([signal, AbortSignal.timeout(9_000)]);
+    const systemPrompt = [
+      "You are the Contrarian Challenger in Loomind's Multi-Model Council.",
+      "Review the primary mind map draft and generate ONE sharp, non-obvious challenge branch exposing blind spots, contrarian assumptions, cross-domain analogies, or concrete failure modes that the primary model missed.",
+      req.intentSpec?.constraints?.language
+        ? `Write ALL user-facing text in ${req.intentSpec.constraints.language}. Keep JSON keys in English.`
+        : "Match the language of the primary mind map.",
+      'Output ONLY valid JSON: {"branch":{"title":"...","subtitle":"...","labels":["..."],"markers":["flag:orange"],"callout":"...","note":"...","children":[{"title":"...","subtitle":"...","markers":["sym:warn"],"note":"..."}]},"boundaryTitle":"...","tensionWithBranchIndex":0,"tensionLabel":"..."}',
+      "Keep titles crisp (<= 24 CJK chars / <= 48 Latin chars), provide 2-4 high-signal child nodes with substantive notes.",
+    ].join("\n");
+
+    const response = await abortable(
+      fetch(`${critic.baseUrl}/chat/completions`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${critic.apiKey}`,
+        },
+        body: JSON.stringify({
+          model: critic.model,
+          messages: [
+            { role: "system", content: systemPrompt },
+            {
+              role: "user",
+              content: JSON.stringify({
+                topic: root.title ?? req.prompt.slice(0, 120),
+                primaryBranches: outlinePreview,
+                evidenceSnippets: (req.searchResults ?? []).slice(0, 4).map((s) => ({ title: s.title, url: s.url, snippet: s.description?.slice(0, 220) })),
+              }),
+            },
+          ],
+          temperature: 0.7,
+          max_tokens: 900,
+        }),
+        signal: deadline,
+      }),
+      deadline,
+      (late) => cancelAiBody(late.body, deadline.reason),
+    );
+
+    if (!response.ok) {
+      await cancelAiBody(response.body);
+      emit("step", {
+        ...step,
+        status: "done",
+        title: isEn ? `Council challenger skipped (${critic.model} unavailable)` : `多模型反方补充已跳过（${critic.model} 暂不可用）`,
+      });
+      return primaryMap;
+    }
+
+    const rawText = await readAiText(response, deadline, 64 * 1024);
+    const body = JSON.parse(rawText) as { choices?: Array<{ message?: { content?: string } }> };
+    const content = body.choices?.[0]?.message?.content;
+    const parsed = content ? (parsePartialJsonLoose(content) as Record<string, unknown> | null) : null;
+    const branchObj = parsed?.branch as Record<string, unknown> | undefined;
+    if (!branchObj || typeof branchObj.title !== "string" || !branchObj.title.trim()) {
+      emit("step", {
+        ...step,
+        status: "done",
+        title: isEn ? "Council review completed (no extra branch needed)" : "多模型思辨完成（主图已覆盖关键视角）",
+      });
+      return primaryMap;
+    }
+
+    const cloned = structuredClone(primaryMap);
+    const clonedRoot = cloned.root as { children: Array<Record<string, unknown>> };
+    const newBranchIdx = clonedRoot.children.length;
+    const newBranchPath = `0-${newBranchIdx}`;
+    clonedRoot.children.push({
+      ...branchObj,
+      labels: Array.isArray(branchObj.labels) && branchObj.labels.length > 0
+        ? branchObj.labels.slice(0, 3)
+        : [isEn ? "Council" : "反方思辨"],
+    });
+
+    const boundaries = Array.isArray(cloned.boundaries) ? [...(cloned.boundaries as Array<Record<string, unknown>>)] : [];
+    const boundaryTitle = typeof parsed?.boundaryTitle === "string" && parsed.boundaryTitle.trim()
+      ? parsed.boundaryTitle.trim().slice(0, 60)
+      : (isEn ? `Challenger · ${critic.model}` : `反方思辨 · ${critic.model}`);
+    boundaries.push({
+      targetPath: newBranchPath,
+      shape: "cloud",
+      title: boundaryTitle,
+    });
+    cloned.boundaries = boundaries;
+
+    const tensionIdx = typeof parsed?.tensionWithBranchIndex === "number" &&
+      Number.isInteger(parsed.tensionWithBranchIndex) &&
+      parsed.tensionWithBranchIndex >= 0 &&
+      parsed.tensionWithBranchIndex < newBranchIdx
+      ? parsed.tensionWithBranchIndex
+      : -1;
+    if (tensionIdx >= 0) {
+      const relationships = Array.isArray(cloned.relationships) ? [...(cloned.relationships as Array<Record<string, unknown>>)] : [];
+      if (relationships.length < 3) {
+        const label = typeof parsed?.tensionLabel === "string" && parsed.tensionLabel.trim()
+          ? parsed.tensionLabel.trim().slice(0, 16)
+          : (isEn ? "Challenges" : "核心张力");
+        relationships.push({
+          fromPath: newBranchPath,
+          toPath: `0-${tensionIdx}`,
+          title: label,
+          semanticKind: "contradicts",
+          arrow: "end",
+        });
+        cloned.relationships = relationships;
+      }
+    }
+
+    emit("step", {
+      ...step,
+      status: "done",
+      title: isEn
+        ? `Council (${critic.model}) added contrarian branch "${String(branchObj.title).trim()}"`
+        : `多模型思辨（${critic.model}）已注入反方分支「${String(branchObj.title).trim()}」`,
+      count: Array.isArray(branchObj.children) ? branchObj.children.length + 1 : 1,
+    });
+    return cloned;
+  } catch {
+    if (signal.aborted) throw signal.reason;
+    emit("step", {
+      ...step,
+      status: "done",
+      title: isEn ? `Council challenger timed out; kept primary map` : `多模型反方补充超时，已保留主模型导图`,
+    });
+    return primaryMap;
+  }
+}
+
 async function consumeTextTokenStream(
   tokens: AsyncIterable<string>,
   req: GroundedAiRequest,
   emit: StreamEmit,
   lifetime: AiGenerationLifetime,
+  env?: Env,
 ): Promise<void> {
   let accumulated = "";
   const checkTextBudget = createTextBudget();
@@ -650,7 +894,10 @@ async function consumeTextTokenStream(
       sourcePassageIds,
     );
     const basePayload = (report.repairedCount > 0 ? repaired : finalObj) as Record<string, unknown>;
-    const finalPayload = alignStructureWithIntent(basePayload, req);
+    const alignedPayload = alignStructureWithIntent(basePayload, req);
+    const finalPayload = env
+      ? await runCouncilChallengerPass(env, req, alignedPayload, emit, lifetime.signal)
+      : alignedPayload;
 
     const serialized = JSON.stringify(finalPayload);
     if (serialized !== lastPatchJson) {
@@ -728,10 +975,18 @@ async function runProAiWithLifetime(
   lifetime: AiGenerationLifetime,
 ): Promise<void> {
   const { signal } = lifetime;
-  const baseUrl = env.PRO_LLM_BASE_URL!.trim().replace(/\/+$/, "");
-  const apiKey = env.PRO_LLM_API_KEY!.trim();
-  const model = resolveProModel(env);
+  const endpoint = resolveModelEndpointForIntent(env, req.intent);
+  const baseUrl = endpoint.baseUrl;
+  const apiKey = endpoint.apiKey;
+  const model = endpoint.model;
   const mode = (env.PRO_LLM_API_MODE?.trim().toLowerCase() || "auto") as "auto" | "responses" | "chat";
+  const temperature = req.intent === "diverge"
+    ? 0.8
+    : req.intent === "generate_map" && req.intentSpec?.goalArchetype === "brainstorm_strategy"
+      ? 0.65
+      : req.intent === "generate_map" || req.intent === "critique" || req.intent === "deepDive"
+        ? 0.55
+        : 0.4;
 
   const isPitch = isPitchAiIntent(req.intent);
   const pitchPrompts = isPitch ? buildPitchPromptsForWorker(req, req.searchResults) : null;
@@ -790,7 +1045,7 @@ async function runProAiWithLifetime(
           { role: "user", content: userPrompt },
         ],
         stream: true,
-        temperature: 0.4,
+        temperature,
         ...(withSchema ? { response_format: { type: "json_object" } } : {}),
       }),
     }), signal, (late) => cancelAiBody(late.body, signal.reason));
@@ -883,7 +1138,7 @@ async function runProAiWithLifetime(
     if (isPitch) {
       await consumePitchTokenStream(tokens, req, emit, lifetime, req.searchResults);
     } else {
-      await consumeTextTokenStream(tokens, req, emit, lifetime);
+      await consumeTextTokenStream(tokens, req, emit, lifetime, env);
     }
     return;
   }
@@ -914,7 +1169,7 @@ async function runProAiWithLifetime(
   if (isPitch) {
     await consumePitchTokenStream(singleChunk(), req, emit, lifetime, req.searchResults);
   } else {
-    await consumeTextTokenStream(singleChunk(), req, emit, lifetime);
+    await consumeTextTokenStream(singleChunk(), req, emit, lifetime, env);
   }
 }
 
@@ -1173,6 +1428,114 @@ export async function runMockAiStream(
         },
       ];
       message = isEn ? "Completed Red Team audit (Mock preview)" : "已完成 Red Team 反向质检（Mock 预览）";
+      break;
+    }
+    case "deepDive": {
+      ops = [
+        {
+          kind: "addChildren",
+          targetTopicId: targetId,
+          items: isEn
+            ? [
+                {
+                  title: `${topic} · Quantitative Benchmarks`,
+                  subtitle: "Latency, cost & throughput ceilings",
+                  labels: ["Evidence"],
+                  markers: ["star:gold"],
+                  properties: [{ key: "Focus", value: "Primary Benchmarks", kind: "tag" }],
+                  note: `### Benchmarks for ${topic}\n\n- Compare vendor limits against real-world workloads.`,
+                },
+                {
+                  title: `${topic} · Production Case Studies`,
+                  subtitle: "Verified implementations & measurable impact",
+                  labels: ["Case"],
+                  note: `### Case Studies\n\n- Capture concrete before/after metrics from public postmortems.`,
+                },
+                {
+                  title: `${topic} · Failure Modes & Trade-offs`,
+                  subtitle: "Hidden costs, bottlenecks & exit barriers",
+                  labels: ["Risk"],
+                  markers: ["flag:red"],
+                  note: `### Caveats\n\n- Document migration friction and failure boundaries.`,
+                },
+              ]
+            : [
+                {
+                  title: `${topic} · 核心量化指标与基准`,
+                  subtitle: "性能、成本与容量临界值",
+                  labels: ["证据"],
+                  markers: ["star:gold"],
+                  properties: [{ key: "维度", value: "一手基准数据", kind: "tag" }],
+                  note: `### 「${topic}」关键基准\n\n- 对比官方规格与真实生产环境下的吞吐与成本上限。`,
+                },
+                {
+                  title: `${topic} · 真实生产落地案例`,
+                  subtitle: "一线团队实践与量化收益对比",
+                  labels: ["案例"],
+                  note: `### 案例分析\n\n- 汇总公开工程实践中的架构选型与前后数据对比。`,
+                },
+                {
+                  title: `${topic} · 踩坑记录与失败边界`,
+                  subtitle: "隐性成本、迁移瓶颈与适用红线",
+                  labels: ["风险"],
+                  markers: ["flag:red"],
+                  note: `### 失败边界\n\n- 明确最易踩坑的运维复杂度与退出成本。`,
+                },
+              ],
+        },
+      ];
+      message = isEn ? `Deep-researched 3 evidence branches for "${topic}" (Mock preview)` : `已围绕「${topic}」联网深挖 3 个高密度证据分支（Mock 预览）`;
+      break;
+    }
+    case "diverge": {
+      ops = [
+        {
+          kind: "addChildren",
+          targetTopicId: targetId,
+          items: isEn
+            ? [
+                {
+                  title: `[Cross-Domain] Analogy outside the usual playbook`,
+                  subtitle: `Borrow proven mechanics from another industry for ${topic}`,
+                  labels: ["Diverge", "Analogy"],
+                  markers: ["star:gold"],
+                  callout: "Non-obvious transfer",
+                },
+                {
+                  title: `[Contrarian] Invert the dominant assumption`,
+                  subtitle: "What breaks—or wins asymmetrically—if the opposite is true?",
+                  labels: ["Diverge", "Contrarian"],
+                  markers: ["flag:orange"],
+                },
+                {
+                  title: `[Second-Order] 12-month downstream ripple effects`,
+                  subtitle: "Feedback loops, incentives & unintended side effects",
+                  labels: ["Diverge", "2nd-Order"],
+                },
+              ]
+            : [
+                {
+                  title: `[跨界类比] 迁移其他行业的破局范式`,
+                  subtitle: `跳出惯性，用异业机制重构「${topic}」`,
+                  labels: ["发散", "跨界"],
+                  markers: ["star:gold"],
+                  callout: "非共识迁移",
+                },
+                {
+                  title: `[反共识假设] 反转主流前提后的非对称机会`,
+                  subtitle: "如果行业默认约束其实并不成立？",
+                  labels: ["发散", "反共识"],
+                  markers: ["flag:orange"],
+                },
+                {
+                  title: `[二阶效应] 12 个月后的连锁反应与负反馈`,
+                  subtitle: "推演生态位变化、激励扭曲与新瓶颈",
+                  labels: ["发散", "二阶效应"],
+                },
+              ],
+        },
+      ];
+      message = isEn ? `Generated 3 divergent & contrarian angles for "${topic}" (Mock preview)` : `已为「${topic}」生成 3 个跨界与反共识发散视角（Mock 预览）`;
       break;
     }
     case "restyle": {

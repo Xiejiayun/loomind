@@ -3,6 +3,7 @@ import { getLocale } from "@mindmap/core/i18n";
 import {
   createHttpAiTransport,
   type AiConfigResponse,
+  type AiSourcePassageInput,
   type AiStreamMeta,
   type AiTier,
   type EditorAiRuntime,
@@ -100,6 +101,11 @@ export function useWebAiRuntime(tier: AiTier, onUpgradeToPro?: () => void, owner
         tier: meta.tier,
         available: true,
         webSearchAvailable: prev?.webSearchAvailable,
+        azureBingAvailable: prev?.azureBingAvailable,
+        multiModelCouncilAvailable: prev?.multiModelCouncilAvailable,
+        docIntelligenceAvailable: prev?.docIntelligenceAvailable,
+        semanticSearchAvailable: prev?.semanticSearchAvailable,
+        criticModelLabel: prev?.criticModelLabel,
         isMock: meta.isMock,
         providerLabel: meta.providerLabel,
         modelLabel: meta.modelLabel,
@@ -112,6 +118,29 @@ export function useWebAiRuntime(tier: AiTier, onUpgradeToPro?: () => void, owner
     });
   }, [tier, owner]);
 
+  const onParseDocument = useCallback(async (file: File) => {
+    const form = new FormData();
+    form.append("file", file, file.name);
+    const res = await fetch("/api/ai/parse-document", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "X-Loomind-Locale": getLocale() },
+      body: form,
+      signal: AbortSignal.timeout(30_000),
+    });
+    const data = (await res.json().catch(() => null)) as
+      | { fileName?: string; passages?: AiSourcePassageInput[]; pageCount?: number; error?: string }
+      | null;
+    if (!res.ok || !data?.passages) {
+      throw new Error(data?.error || `HTTP ${res.status}`);
+    }
+    return {
+      fileName: data.fileName || file.name,
+      passages: data.passages,
+      pageCount: data.pageCount ?? 1,
+    };
+  }, []);
+
   return useMemo<EditorAiRuntime>(
     () => ({
       tier,
@@ -121,7 +150,8 @@ export function useWebAiRuntime(tier: AiTier, onUpgradeToPro?: () => void, owner
       onMeta,
       onRefreshConfig: refresh,
       onUpgradeToPro,
+      onParseDocument,
     }),
-    [tier, config, loading, onMeta, refresh, onUpgradeToPro],
+    [tier, config, loading, onMeta, refresh, onUpgradeToPro, onParseDocument],
   );
 }

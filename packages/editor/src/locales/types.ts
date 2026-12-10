@@ -72,6 +72,8 @@ export interface EditorMessages {
     starterIdeas: string[];
     quickActions: {
       expand: { label: string; prompt: string };
+      deepDive: { label: string; prompt: string };
+      diverge: { label: string; prompt: string };
       tasks: { label: string; prompt: string };
       summarize: { label: string; prompt: string };
       elaborateNote: { label: string; prompt: string };
@@ -81,6 +83,15 @@ export interface EditorMessages {
     };
     reviewModeLabel: string;
     reviewModeTitle: string;
+    deepResearchLabel: string;
+    deepResearchTitle: string;
+    councilModeLabel: string;
+    councilModeTitle: string;
+    importSourceDocLabel: string;
+    importSourceDocTitle: string;
+    importSourceDocParsing: string;
+    importSourceDocReady: (fileName: string, count: number) => string;
+    importSourceDocError: (msg: string) => string;
     redTeamBtn: string;
     proposalsHeading: (n: number) => string;
     multiContext: (title: string, count: number) => string;

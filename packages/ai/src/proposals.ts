@@ -214,6 +214,25 @@ export function buildAiProposals(
         });
         break;
       }
+      case "setBranchStructure": {
+        const loc = findTopicLocation(sheet, op.targetTopicId);
+        if (!loc || !isValidStructure(op.structure)) break;
+        const targetTitle = richTextToPlainText(loc.topic.title) || (isEn ? "Topic" : "节点");
+        proposals.push({
+          id,
+          sheetId,
+          kind: "restyle",
+          targetTopicId: op.targetTopicId,
+          targetTitle,
+          title: isEn
+            ? `Switch branch "${targetTitle}" layout to ${op.structure}`
+            : `切换分支「${targetTitle}」局部结构`,
+          afterText: op.structure,
+          op,
+          status: "pending",
+        });
+        break;
+      }
       case "setStyle": {
         const rootTitle = richTextToPlainText(sheet.rootTopic.title) || (isEn ? "Canvas" : "画布");
         const parts = [

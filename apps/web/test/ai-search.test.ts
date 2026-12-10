@@ -5,7 +5,10 @@ import {
   cleanSearchQuery,
   extractEntityTokens,
   extractPromptDomains,
+  isPublicWebUrl,
   normalizeSearchSources,
+  parseAzureBingGroundingResponse,
+  planMultiAngleSearchQueries,
 } from "../worker/ai-search.js";
 
 describe("ai-search query refinement and official-source ranking", () => {
@@ -64,5 +67,88 @@ describe("ai-search query refinement and official-source ranking", () => {
       { url: "https://www.zhihu.com/question/999", sourceType: "community" },
       { url: "https://medium.com/@dev/d1-notes", sourceType: "community" },
     ]);
+  });
+
+  it("plans complementary multi-angle search queries including bilingual EN expansion for Chinese tech topics", () => {
+    const plan = buildSearchPlan({
+      tier: "pro",
+      intent: "generate_map",
+      prompt: "分析 Cloudflare D1 与 Turso 的架构与选型",
+      targetTopicId: "root",
+    });
+    const angles = planMultiAngleSearchQueries(plan, { maxQueries: 3 });
+    expect(angles).toHaveLength(3);
+    expect(angles[0].angle).toBe("primary");
+    expect(angles[1].angle).toBe("cases");
+    expect(angles[1].query).toContain("cloudflare");
+    expect(angles[2].angle).toBe("critique");
+    expect(angles[2].query).toMatch(/limitations|pitfalls/i);
+  });
+
+  it("parses Azure AI Foundry Grounding with Bing Search Responses annotations and webPages formats", () => {
+    const responsesPayload = {
+      output: [
+        {
+          type: "message",
+          content: [
+            {
+              type: "output_text",
+              text: "Cloudflare D1 supports 10GB per database on paid plans and 500MB on free plans.",
+              annotations: [
+                {
+                  type: "url_citation",
+                  start_index: 0,
+                  end_index: 42,
+                  url: "https://developers.cloudflare.com/d1/platform/limits/",
+                  title: "Cloudflare D1 Limits",
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+    const fromResponses = parseAzureBingGroundingResponse(responsesPayload, "primary");
+    expect(fromResponses).toHaveLength(1);
+    expect(fromResponses[0]).toMatchObject({
+      url: "https://developers.cloudflare.com/d1/platform/limits/",
+      title: "Cloudflare D1 Limits",
+      angle: "primary",
+      provider: "azure_bing",
+    });
+    expect(String(fromResponses[0].content)).toContain("10GB");
+
+    const bingDirect = parseAzureBingGroundingResponse({
+      webPages: {
+        value: [
+          { name: "Turso Pricing", url: "https://turso.tech/pricing", snippet: "Embedded replicas pricing" },
+        ],
+      },
+    }, "cases");
+    expect(bingDirect).toHaveLength(1);
+    expect(bingDirect[0]).toMatchObject({
+      url: "https://turso.tech/pricing",
+      title: "Turso Pricing",
+      angle: "cases",
+    });
+  });
+
+  it("preserves angle diversity in deep mode and enforces SSRF-safe public URL checks for web reader", () => {
+    const items = [
+      { title: "Spec 1", url: "https://docs.example.com/a", content: "Spec A", score: 0.99, angle: "primary" },
+      { title: "Spec 2", url: "https://docs.example.com/b", content: "Spec B", score: 0.98, angle: "primary" },
+      { title: "Spec 3", url: "https://other.example.com/c", content: "Spec C", score: 0.97, angle: "primary" },
+      { title: "Benchmark", url: "https://bench.example.org/d", content: "Benchmark data", score: 0.85, angle: "cases" },
+      { title: "Postmortem", url: "https://eng.example.net/e", content: "Caveats and pitfalls", score: 0.80, angle: "critique" },
+    ];
+    const selected = normalizeSearchSources(items, { maxSources: 3, preserveDiversity: true });
+    expect(selected.map((s) => s.angle)).toEqual(["primary", "cases", "critique"]);
+
+    expect(isPublicWebUrl("https://developers.cloudflare.com/d1/")).toBe(true);
+    expect(isPublicWebUrl("http://127.0.0.1:8787/secret")).toBe(false);
+    expect(isPublicWebUrl("http://169.254.169.254/latest/meta-data/")).toBe(false);
+    expect(isPublicWebUrl("http://localhost:3000/")).toBe(false);
+    expect(isPublicWebUrl("http://10.0.0.5/internal")).toBe(false);
+    expect(isPublicWebUrl("file:///etc/passwd")).toBe(false);
   });
 });

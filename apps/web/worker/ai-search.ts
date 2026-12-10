@@ -3,13 +3,18 @@ import type { StreamEmit, WorkerAiRequest } from "./ai-providers.js";
 import { readJson } from "./http.js";
 
 const MAX_SOURCES = 5;
+const DEEP_MAX_SOURCES = 8;
 const TAVILY_RECALL_RESULTS = 10;
 const TAVILY_FOLLOWUP_RESULTS = 5;
-const MAX_DESCRIPTION_CHARS = 1_000;
+const MAX_DESCRIPTION_CHARS = 1_400;
 const MONTHLY_SEARCH_LIMIT = 1_000;
 const USER_DAILY_SEARCH_LIMIT = 20;
 const SEARCH_TIMEOUT_MS = 12_000;
+const DEEP_SEARCH_TIMEOUT_MS = 16_000;
 const TAVILY_CACHE_TTL_SECONDS = 15 * 60;
+const D1_SEARCH_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+const WEB_READER_TIMEOUT_MS = 4_000;
+const WEB_READER_MAX_BYTES = 24 * 1024;
 const IN_MAP_SHORTCUT_INTENTS = new Set<WorkerAiRequest["intent"]>([
   "restyle",
   "cluster",
@@ -30,6 +35,10 @@ const LOW_SIGNAL_DOMAINS = [
   "book118.com",
   "w3cschool.cn",
   "runoob.com",
+  "sohu.com",
+  "163.com",
+  "sina.com.cn",
+  "cloud.tencent.com/developer",
 ] as const;
 
 const TWO_PART_TLDS = new Set([
@@ -80,6 +89,7 @@ const AUTHORITATIVE_DOCS_HOSTS = new Set([
   "platform.openai.com",
   "docs.anthropic.com",
   "docs.tavily.com",
+  "arxiv.org",
 ]);
 
 const COMMUNITY_HOSTS = new Set([
@@ -128,6 +138,7 @@ const VALID_SOURCE_TYPES = new Set<SearchSourceType>(["official", "docs", "commu
 class SearchQuotaReached extends Error {}
 
 export type SearchSourceType = "official" | "docs" | "community" | "web";
+export type SearchAngleKind = "primary" | "specs" | "cases" | "critique";
 
 export interface SearchSource {
   title: string;
@@ -135,6 +146,8 @@ export interface SearchSource {
   domain: string;
   sourceType: SearchSourceType;
   description?: string;
+  angle?: SearchAngleKind;
+  provider?: "azure_bing" | "tavily";
 }
 
 export interface SearchSourceContext {
@@ -142,6 +155,7 @@ export interface SearchSourceContext {
   promptDomains?: string[];
   maxSources?: number;
   singleDomainTarget?: boolean;
+  preserveDiversity?: boolean;
 }
 
 export interface SearchPlan {
@@ -149,6 +163,19 @@ export interface SearchPlan {
   promptDomains: string[];
   entityTokens: string[];
   officialIntent: boolean;
+}
+
+export interface PlannedAngleQuery {
+  angle: SearchAngleKind;
+  query: string;
+}
+
+export function hasAzureBingGroundingConfig(env: Env): boolean {
+  return Boolean(env.AZURE_BING_GROUNDING_ENDPOINT?.trim() && env.AZURE_BING_GROUNDING_API_KEY?.trim());
+}
+
+export function hasAnyWebSearchConfig(env: Env): boolean {
+  return Boolean(hasAzureBingGroundingConfig(env) || (env.TAVILY_API_KEY?.trim() && env.DB));
 }
 
 function normalizeHost(hostname: string): string {
@@ -177,6 +204,34 @@ function parseRootDomain(hostname: string): { rootDomain: string; primaryLabel: 
 
 function normalizeToken(value: string): string {
   return value.toLowerCase().replace(/[^a-z0-9]/g, "");
+}
+
+/**
+ * Blocks private/loopback/link-local hosts so optional web reader enrichment is SSRF-safe.
+ */
+export function isPublicWebUrl(rawUrl: string): boolean {
+  if (!URL.canParse(rawUrl)) return false;
+  const parsed = new URL(rawUrl);
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return false;
+  if (parsed.username || parsed.password) return false;
+  const host = parsed.hostname.toLowerCase();
+  if (!host || !host.includes(".")) return false;
+  if (
+    host === "localhost" ||
+    host.endsWith(".localhost") ||
+    host.endsWith(".local") ||
+    host.endsWith(".internal") ||
+    host.startsWith("[") ||
+    /^127\./.test(host) ||
+    /^10\./.test(host) ||
+    /^192\.168\./.test(host) ||
+    /^169\.254\./.test(host) ||
+    /^0\./.test(host) ||
+    /^172\.(?:1[6-9]|2\d|3[01])\./.test(host)
+  ) {
+    return false;
+  }
+  return true;
 }
 
 export function extractPromptDomains(text: string): string[] {
@@ -258,20 +313,41 @@ export function extractEntityTokens(text: string): string[] {
   return tokens.slice(0, 8);
 }
 
+function findTopicTitleWithParent(
+  outline: unknown,
+  targetTopicId: string,
+): { title: string; parentTitle?: string } | null {
+  const stack: Array<{ node: unknown; parentTitle?: string }> = [{ node: outline }];
+  while (stack.length > 0) {
+    const item = stack.pop()!;
+    const node = item.node;
+    if (!node || typeof node !== "object") continue;
+    const obj = node as { id?: unknown; title?: unknown; children?: unknown };
+    const title = typeof obj.title === "string" ? obj.title.trim() : "";
+    if (obj.id === targetTopicId && title) {
+      return { title, parentTitle: item.parentTitle };
+    }
+    if (Array.isArray(obj.children)) {
+      for (const child of obj.children) {
+        stack.push({ node: child, parentTitle: title || item.parentTitle });
+      }
+    }
+  }
+  return null;
+}
+
 function resolveRawSearchText(req: WorkerAiRequest): string {
   let text = req.prompt;
-  if (!text) {
-    const pending = [req.context?.outline];
-    while (pending.length) {
-      const node = pending.pop();
-      if (!node || typeof node !== "object") continue;
-      if ("id" in node && node.id === req.targetTopicId && "title" in node && typeof node.title === "string") {
-        text = node.title;
-        break;
-      }
-      if ("children" in node && Array.isArray(node.children)) {
-        for (const child of node.children) pending.push(child);
-      }
+  if (!text || req.intent === "deepDive") {
+    const found = findTopicTitleWithParent(req.context?.outline, req.targetTopicId);
+    if (found) {
+      // Preserve privacy for standard node shortcuts (send only the selected topic title);
+      // include parent context only when the user explicitly triggers deepDive research.
+      const contextual =
+        req.intent === "deepDive" && found.parentTitle && found.parentTitle !== found.title
+          ? `${found.parentTitle} ${found.title}`
+          : found.title;
+      text = text ? `${contextual} ${text}` : contextual;
     }
   }
   return text.trim().replace(/\s+/gu, " ").slice(0, 256);
@@ -286,7 +362,64 @@ export function buildSearchPlan(req: WorkerAiRequest): SearchPlan {
   return { query, promptDomains, entityTokens, officialIntent };
 }
 
+/**
+ * Decomposes a single topic query into up to 3 complementary research angles
+ * (primary/specs, real-world benchmarks & cases, and pitfalls/counterpoints)
+ * when running in deep research mode or `deepDive`.
+ */
+export function planMultiAngleSearchQueries(
+  plan: SearchPlan,
+  options?: { extraAngles?: readonly string[]; maxQueries?: number },
+): PlannedAngleQuery[] {
+  const base = plan.query.trim();
+  if (!base) return [];
+  const cap = Math.max(1, Math.min(4, options?.maxQueries ?? 3));
+  const out: PlannedAngleQuery[] = [{ angle: "primary", query: base }];
+  const seen = new Set<string>([base.toLowerCase()]);
+
+  const pushUnique = (angle: SearchAngleKind, raw: string) => {
+    const cleaned = cleanSearchQuery(raw).slice(0, 256);
+    if (!cleaned || out.length >= cap) return;
+    const key = cleaned.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push({ angle, query: cleaned });
+  };
+
+  // Honor router-provided angle queries first if supplied.
+  for (const extra of options?.extraAngles ?? []) {
+    pushUnique(out.length === 1 ? "cases" : "critique", extra);
+  }
+
+  if (out.length < cap && plan.promptDomains.length === 0) {
+    const hasCjk = CJK_RE.test(base);
+    const hasLatinEntities = plan.entityTokens.length > 0;
+    if (hasCjk && hasLatinEntities) {
+      // Bilingual expansion for Chinese tech/business queries with English entities -> unlocks primary EN benchmarks.
+      pushUnique("cases", `${plan.entityTokens.slice(0, 4).join(" ")} architecture benchmark case study`);
+    } else if (hasCjk) {
+      pushUnique("cases", `${base} 实战案例 数据 对比`);
+    } else {
+      pushUnique("cases", `${base} benchmark case study metrics`);
+    }
+  }
+
+  if (out.length < cap && plan.promptDomains.length === 0) {
+    const hasCjk = CJK_RE.test(base);
+    if (hasCjk && plan.entityTokens.length === 0) {
+      pushUnique("critique", `${base} 局限性 踩坑 争议 风险`);
+    } else if (hasCjk) {
+      pushUnique("critique", `${plan.entityTokens.slice(0, 3).join(" ")} limitations pitfalls trade-offs`);
+    } else {
+      pushUnique("critique", `${base} limitations pitfalls criticism trade-offs`);
+    }
+  }
+
+  return out;
+}
+
 function isPureInMapRequest(req: WorkerAiRequest): boolean {
+  if (req.intent === "deepDive") return false;
   // Pitch pipeline operates strictly on the mindmap digest + user context (never mandatory Tavily pre-search).
   if (req.intent === "pitch_outline" || req.intent === "pitch_synthesize" || req.intent === "pitch_slide_op") {
     return true;
@@ -431,12 +564,26 @@ export function normalizeSearchSources(
 
     const domain = normalizeHost(url.hostname);
     const title = "title" in item && typeof item.title === "string" ? item.title.trim().slice(0, 160) : "";
-    const description = "content" in item && typeof item.content === "string" ? item.content.trim().slice(0, MAX_DESCRIPTION_CHARS) : "";
+    const rawDesc =
+      "content" in item && typeof item.content === "string"
+        ? item.content
+        : "description" in item && typeof item.description === "string"
+          ? item.description
+          : "";
+    const description = rawDesc.trim().slice(0, MAX_DESCRIPTION_CHARS);
     const explicitType = "sourceType" in item && typeof item.sourceType === "string" && VALID_SOURCE_TYPES.has(item.sourceType as SearchSourceType)
       ? (item.sourceType as SearchSourceType)
       : undefined;
     const sourceType = explicitType ?? classifySearchSource(url, context);
     const rawScore = "score" in item && typeof item.score === "number" ? item.score : undefined;
+    const angle =
+      "angle" in item && (item.angle === "primary" || item.angle === "specs" || item.angle === "cases" || item.angle === "critique")
+        ? item.angle
+        : undefined;
+    const provider =
+      "provider" in item && (item.provider === "azure_bing" || item.provider === "tavily")
+        ? item.provider
+        : undefined;
 
     const source: SearchSource = {
       title: title || domain,
@@ -444,6 +591,8 @@ export function normalizeSearchSources(
       domain,
       sourceType,
       ...(description && { description }),
+      ...(angle ? { angle } : {}),
+      ...(provider ? { provider } : {}),
     };
     candidates.push({
       source,
@@ -459,14 +608,34 @@ export function normalizeSearchSources(
     candidates.sort((a, b) => (b.score - a.score) || (a.index - b.index));
   }
 
-  const maxPerHost = context.singleDomainTarget ? limit : 3;
+  const maxPerHost = context.singleDomainTarget ? limit : context.preserveDiversity ? 2 : 3;
   const hostCounts = new Map<string, number>();
   const selected: SearchSource[] = [];
+  const selectedUrls = new Set<string>();
+
+  // In diversity mode (multi-angle deep research), reserve at least 1 top slot per distinct search angle first.
+  if (context.preserveDiversity) {
+    const representedAngles = new Set<SearchAngleKind>();
+    for (const candidate of candidates) {
+      const angle = candidate.source.angle;
+      if (!angle || representedAngles.has(angle)) continue;
+      const used = hostCounts.get(candidate.host) ?? 0;
+      if (used >= maxPerHost) continue;
+      representedAngles.add(angle);
+      hostCounts.set(candidate.host, used + 1);
+      selected.push(candidate.source);
+      selectedUrls.add(candidate.source.url);
+      if (selected.length === limit) return selected;
+    }
+  }
+
   for (const candidate of candidates) {
+    if (selectedUrls.has(candidate.source.url)) continue;
     const used = hostCounts.get(candidate.host) ?? 0;
     if (used >= maxPerHost) continue;
     hostCounts.set(candidate.host, used + 1);
     selected.push(candidate.source);
+    selectedUrls.add(candidate.source.url);
     if (selected.length === limit) break;
   }
   return selected;
@@ -474,7 +643,8 @@ export function normalizeSearchSources(
 
 function buildExcludeDomains(plan: SearchPlan): string[] {
   const excluded: string[] = [];
-  for (const host of LOW_SIGNAL_DOMAINS) {
+  for (const rawEntry of LOW_SIGNAL_DOMAINS) {
+    const host = rawEntry.split("/")[0];
     const { rootDomain, primaryLabel } = parseRootDomain(host);
     const mentionedInPrompt =
       plan.promptDomains.some((d) => d === host || d === rootDomain) ||
@@ -529,11 +699,54 @@ function normalizeCacheValue(value: unknown): unknown {
   return value;
 }
 
-async function tavilyCacheRequest(payload: Record<string, unknown>): Promise<Request> {
-  const canonical = JSON.stringify(normalizeCacheValue(payload));
+async function computeSearchCacheKey(namespace: string, payload: Record<string, unknown>): Promise<{ hex: string; request: Request }> {
+  const canonical = JSON.stringify({ ns: namespace, payload: normalizeCacheValue(payload) });
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(canonical)));
   const hex = Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
-  return new Request(`https://edge-cache.loomind.internal/tavily-search/${hex}`);
+  return {
+    hex: `${namespace}:${hex}`,
+    request: new Request(`https://edge-cache.loomind.internal/${namespace}/${hex}`),
+  };
+}
+
+async function readD1SearchCache(env: Env, cacheKey: string): Promise<unknown[] | null> {
+  if (!env.DB) return null;
+  try {
+    const row = await env.DB.prepare(
+      "SELECT results_json AS resultsJson FROM ai_search_cache WHERE cache_key = ? AND expires_at_ms > ?",
+    ).bind(cacheKey, Date.now()).first<{ resultsJson: string }>();
+    if (!row?.resultsJson) return null;
+    const parsed = JSON.parse(row.resultsJson);
+    return Array.isArray(parsed) ? parsed : null;
+  } catch {
+    // Tolerate isolated test fixtures without migration 0029 (`ai_search_cache`).
+    return null;
+  }
+}
+
+async function writeD1SearchCache(
+  env: Env,
+  cacheKey: string,
+  provider: string,
+  query: string,
+  results: unknown[],
+): Promise<void> {
+  if (!env.DB || results.length === 0) return;
+  try {
+    const now = Date.now();
+    const serialized = JSON.stringify(results);
+    if (serialized.length > 64 * 1024) return;
+    await env.DB.prepare(
+      `INSERT INTO ai_search_cache (cache_key, provider, query, results_json, created_at_ms, expires_at_ms)
+       VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT(cache_key) DO UPDATE SET
+         results_json = excluded.results_json,
+         created_at_ms = excluded.created_at_ms,
+         expires_at_ms = excluded.expires_at_ms`,
+    ).bind(cacheKey, provider, query.slice(0, 256), serialized, now, now + D1_SEARCH_CACHE_TTL_MS).run();
+  } catch {
+    // Best-effort cache write; never fail search when table is absent.
+  }
 }
 
 async function reserveSearchCredit(env: Env, subject?: string): Promise<void> {
@@ -587,29 +800,286 @@ async function reserveSearchCredit(env: Env, subject?: string): Promise<void> {
   if (!reservation.meta.changes) throw new SearchQuotaReached();
 }
 
+/**
+ * Extracts normalized search candidates from Azure AI Foundry / Azure OpenAI Responses
+ * Grounding with Bing Search responses (supporting `url_citation` annotations, `webPages.value`,
+ * and JSON fallback arrays).
+ */
+export function parseAzureBingGroundingResponse(
+  data: unknown,
+  angle: SearchAngleKind = "primary",
+): Array<Record<string, unknown>> {
+  if (!data || typeof data !== "object") return [];
+  const obj = data as Record<string, unknown>;
+  const out: Array<Record<string, unknown>> = [];
+  const seen = new Set<string>();
+
+  const pushCandidate = (url: unknown, title: unknown, content: unknown, score?: number) => {
+    if (typeof url !== "string" || !url.trim() || seen.has(url.trim())) return;
+    seen.add(url.trim());
+    out.push({
+      url: url.trim(),
+      title: typeof title === "string" && title.trim() ? title.trim() : undefined,
+      content: typeof content === "string" ? content.trim() : "",
+      ...(typeof score === "number" ? { score } : {}),
+      angle,
+      provider: "azure_bing",
+    });
+  };
+
+  // Format 1: Azure Bing Search / Foundry Search JSON (`webPages.value` or `results`)
+  const webPages = obj.webPages as { value?: unknown[] } | undefined;
+  if (Array.isArray(webPages?.value)) {
+    webPages.value.forEach((entry, idx) => {
+      if (!entry || typeof entry !== "object") return;
+      const item = entry as Record<string, unknown>;
+      pushCandidate(item.url, item.name ?? item.title, item.snippet ?? item.description, Math.max(0.5, 0.96 - idx * 0.05));
+    });
+  }
+  if (Array.isArray(obj.results)) {
+    obj.results.forEach((entry, idx) => {
+      if (!entry || typeof entry !== "object") return;
+      const item = entry as Record<string, unknown>;
+      pushCandidate(item.url, item.title ?? item.name, item.content ?? item.snippet ?? item.description, typeof item.score === "number" ? item.score : Math.max(0.5, 0.95 - idx * 0.05));
+    });
+  }
+
+  // Format 2: Azure AI Foundry / Azure OpenAI Responses API (`output[].content[].annotations[]` with `url_citation`)
+  const summaryFragments: string[] = [];
+  if (Array.isArray(obj.output)) {
+    for (const block of obj.output) {
+      if (!block || typeof block !== "object") continue;
+      const b = block as Record<string, unknown>;
+      if (Array.isArray(b.content)) {
+        for (const part of b.content) {
+          if (!part || typeof part !== "object") continue;
+          const p = part as Record<string, unknown>;
+          const partText = typeof p.text === "string" ? p.text : "";
+          if (partText) summaryFragments.push(partText);
+          if (Array.isArray(p.annotations)) {
+            for (const ann of p.annotations) {
+              if (!ann || typeof ann !== "object") continue;
+              const a = ann as Record<string, unknown>;
+              const citation = (a.url_citation && typeof a.url_citation === "object"
+                ? (a.url_citation as Record<string, unknown>)
+                : a);
+              const url = citation.url;
+              const title = citation.title;
+              let snippet = typeof citation.snippet === "string" ? citation.snippet : "";
+              if (!snippet && partText) {
+                const start = typeof a.start_index === "number" ? Math.max(0, a.start_index - 180) : 0;
+                const end = typeof a.end_index === "number" ? Math.min(partText.length, a.end_index + 240) : Math.min(partText.length, 420);
+                snippet = partText.slice(start, end).trim();
+              }
+              pushCandidate(url, title, snippet, 0.92);
+            }
+          }
+        }
+      }
+      // Also support `web_search_call` action sources when present
+      const action = b.action as { sources?: unknown[] } | undefined;
+      if (Array.isArray(action?.sources)) {
+        for (const src of action.sources) {
+          if (!src || typeof src !== "object") continue;
+          const s = src as Record<string, unknown>;
+          pushCandidate(s.url, s.title, s.snippet ?? summaryFragments.join(" ").slice(0, 400), 0.88);
+        }
+      }
+    }
+  }
+
+  // Format 3: Chat Completions with `choices[0].message.annotations` or JSON array text
+  if (out.length === 0 && Array.isArray(obj.choices)) {
+    const msg = (obj.choices[0] as { message?: Record<string, unknown> } | undefined)?.message;
+    const msgContent = typeof msg?.content === "string" ? msg.content : "";
+    if (Array.isArray(msg?.annotations)) {
+      for (const ann of msg.annotations) {
+        if (!ann || typeof ann !== "object") continue;
+        const a = ann as Record<string, unknown>;
+        const citation = (a.url_citation && typeof a.url_citation === "object"
+          ? (a.url_citation as Record<string, unknown>)
+          : a);
+        pushCandidate(citation.url, citation.title, msgContent.slice(0, 450), 0.9);
+      }
+    }
+  }
+
+  return out;
+}
+
+/**
+ * Executes a web-grounded search via Azure AI Foundry / Azure OpenAI Grounding with Bing Search.
+ * Uses Edge Cache + persistent D1 `ai_search_cache` to protect the user's Azure $50/mo credits.
+ */
+export async function executeAzureBingGrounding(
+  env: Env,
+  query: string,
+  angle: SearchAngleKind,
+  signal: AbortSignal,
+  options?: { promptDomains?: string[]; ctx?: Pick<ExecutionContext, "waitUntil"> },
+): Promise<Array<Record<string, unknown>>> {
+  const rawEndpoint = env.AZURE_BING_GROUNDING_ENDPOINT?.trim();
+  const apiKey = env.AZURE_BING_GROUNDING_API_KEY?.trim();
+  if (!rawEndpoint || !apiKey) {
+    throw new Error("Missing Azure Bing Grounding configuration");
+  }
+
+  const model = env.AZURE_BING_GROUNDING_MODEL?.trim() || "gpt-4.1-mini";
+  const connectionId = env.AZURE_BING_CONNECTION_ID?.trim();
+  const domainSuffix = options?.promptDomains?.length
+    ? ` (${options.promptDomains.map((d) => `site:${d}`).join(" OR ")})`
+    : "";
+  const effectiveQuery = `${query}${domainSuffix}`.slice(0, 320);
+
+  const cachePayload = {
+    endpoint: rawEndpoint,
+    model,
+    query: effectiveQuery,
+    angle,
+  };
+  const cache = getDefaultEdgeCache();
+  const { hex: d1Key, request: edgeCacheReq } = await computeSearchCacheKey("azure-bing", cachePayload);
+
+  if (cache) {
+    try {
+      const hit = await cache.match(edgeCacheReq);
+      if (hit) {
+        const parsed = await hit.json().catch(() => null);
+        if (Array.isArray(parsed)) return parsed as Array<Record<string, unknown>>;
+      }
+    } catch {
+      // Best-effort edge cache lookup
+    }
+  }
+
+  const d1Hit = await readD1SearchCache(env, d1Key);
+  if (d1Hit) {
+    if (cache) {
+      const res = new Response(JSON.stringify(d1Hit), {
+        status: 200,
+        headers: { "Content-Type": "application/json", "Cache-Control": `public, max-age=${TAVILY_CACHE_TTL_SECONDS}` },
+      });
+      const write = cache.put(edgeCacheReq, res).catch(() => undefined);
+      if (options?.ctx) options.ctx.waitUntil(write);
+      else await write;
+    }
+    return d1Hit as Array<Record<string, unknown>>;
+  }
+
+  signal.throwIfAborted();
+  const normalizedBase = rawEndpoint.replace(/\/+$/, "");
+  const isResponsesEndpoint = /\/responses(?:\?|$)/i.test(normalizedBase);
+  const isDirectSearchEndpoint = /\/search(?:\?|$)/i.test(normalizedBase);
+  const apiVersion = env.AZURE_BING_API_VERSION?.trim();
+  let targetUrl = isResponsesEndpoint || isDirectSearchEndpoint
+    ? normalizedBase
+    : `${normalizedBase}/openai/v1/responses`;
+  if (apiVersion && !targetUrl.includes("api-version=")) {
+    targetUrl += `${targetUrl.includes("?") ? "&" : "?"}api-version=${encodeURIComponent(apiVersion)}`;
+  }
+
+  const response = isDirectSearchEndpoint
+    ? await fetch(`${targetUrl}${targetUrl.includes("?") ? "&" : "?"}q=${encodeURIComponent(effectiveQuery)}&count=8`, {
+        method: "GET",
+        headers: {
+          "Ocp-Apim-Subscription-Key": apiKey,
+          "api-key": apiKey,
+          Accept: "application/json",
+        },
+        redirect: "manual",
+        signal,
+      })
+    : await fetch(targetUrl, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "api-key": apiKey,
+          Authorization: `Bearer ${apiKey}`,
+        },
+        body: JSON.stringify({
+          model,
+          tools: [
+            connectionId
+              ? { type: "bing_grounding", bing_grounding: { search_configurations: [{ connection_id: connectionId, count: 8 }] } }
+              : { type: "web_search_preview" },
+          ],
+          input: `Search the web for authoritative, up-to-date facts, benchmarks, and primary sources about: ${effectiveQuery}. Cite exact source URLs with concise factual notes.`,
+        }),
+        redirect: "manual",
+        signal,
+      });
+
+  if (!response.ok) {
+    await response.body?.cancel();
+    if (response.status === 429) throw new SearchQuotaReached();
+    throw new Error(`Azure Bing Grounding HTTP ${response.status}`);
+  }
+
+  const data = await readJson(response, 384 * 1024, "Azure Bing grounding response too large", signal);
+  const parsed = parseAzureBingGroundingResponse(data, angle);
+
+  if (parsed.length > 0) {
+    const writes: Array<Promise<unknown>> = [
+      writeD1SearchCache(env, d1Key, "azure_bing", effectiveQuery, parsed),
+    ];
+    if (cache) {
+      const cacheRes = new Response(JSON.stringify(parsed), {
+        status: 200,
+        headers: {
+          "Content-Type": "application/json",
+          "Cache-Control": `public, max-age=${TAVILY_CACHE_TTL_SECONDS}`,
+        },
+      });
+      writes.push(cache.put(edgeCacheReq, cacheRes).catch(() => undefined));
+    }
+    const allWrites = Promise.all(writes);
+    if (options?.ctx) options.ctx.waitUntil(allWrites);
+    else await allWrites;
+  }
+
+  return parsed;
+}
+
 async function executeTavilyQuery(
   env: Env,
   payload: Record<string, unknown>,
   signal: AbortSignal,
   subject?: string,
   ctx?: Pick<ExecutionContext, "waitUntil">,
+  angle: SearchAngleKind = "primary",
 ): Promise<unknown[]> {
   const apiKey = env.TAVILY_API_KEY?.trim();
   if (!apiKey) throw new Error("Missing Tavily API key");
 
   const cache = getDefaultEdgeCache();
-  let cacheKey: Request | null = null;
+  const { hex: d1Key, request: cacheKey } = await computeSearchCacheKey("tavily-search", payload);
   if (cache) {
     try {
-      cacheKey = await tavilyCacheRequest(payload);
       const cached = await cache.match(cacheKey);
       if (cached) {
         const parsed = await cached.json().catch(() => null);
         if (Array.isArray(parsed)) return parsed;
       }
     } catch {
-      // Cache lookup is best-effort; proceed to live search.
+      // Cache lookup is best-effort; proceed to D1/live search.
     }
+  }
+
+  const d1Hit = await readD1SearchCache(env, d1Key);
+  if (d1Hit) {
+    if (cache) {
+      const cacheResponse = new Response(JSON.stringify(d1Hit), {
+        status: 200,
+        headers: {
+          "Content-Type": "application/json",
+          "Cache-Control": `public, max-age=${TAVILY_CACHE_TTL_SECONDS}`,
+        },
+      });
+      const write = cache.put(cacheKey, cacheResponse).catch(() => undefined);
+      if (ctx) ctx.waitUntil(write);
+      else await write;
+    }
+    return d1Hit;
   }
 
   await reserveSearchCredit(env, subject);
@@ -630,29 +1100,213 @@ async function executeTavilyQuery(
   if (!data || typeof data !== "object" || !("results" in data) || !Array.isArray(data.results)) {
     throw new Error("Invalid web search response");
   }
-  if (cache && cacheKey) {
-    const cacheResponse = new Response(JSON.stringify(data.results), {
+  const tagged = data.results.map((item) =>
+    item && typeof item === "object"
+      ? { ...(item as Record<string, unknown>), angle, provider: "tavily" }
+      : item,
+  );
+  const cacheWrites: Array<Promise<unknown>> = [];
+  if (tagged.length > 0 && env.DB) {
+    cacheWrites.push(writeD1SearchCache(env, d1Key, "tavily", String(payload.query ?? ""), tagged));
+  }
+  if (cache) {
+    const cacheResponse = new Response(JSON.stringify(tagged), {
       status: 200,
       headers: {
         "Content-Type": "application/json",
         "Cache-Control": `public, max-age=${TAVILY_CACHE_TTL_SECONDS}`,
       },
     });
-    const write = cache.put(cacheKey, cacheResponse).catch(() => undefined);
-    if (ctx) ctx.waitUntil(write);
-    else await write;
+    cacheWrites.push(cache.put(cacheKey, cacheResponse).catch(() => undefined));
   }
-  return data.results;
+  if (cacheWrites.length > 0) {
+    const writePromise = Promise.all(cacheWrites);
+    if (ctx) ctx.waitUntil(writePromise);
+    else await writePromise;
+  }
+  return tagged;
+}
+
+/**
+ * Best-effort Top-N clean page excerpt enrichment via an optional configured Web Reader
+ * (e.g. `WEB_READER_BASE_URL=https://r.jina.ai`). Strictly public `http(s)` URLs only.
+ */
+export async function enrichTopSourcesWithReader(
+  env: Env,
+  sources: SearchSource[],
+  signal: AbortSignal,
+  maxFetch = 2,
+): Promise<SearchSource[]> {
+  const readerBase = env.WEB_READER_BASE_URL?.trim().replace(/\/+$/, "");
+  if (!readerBase || sources.length === 0) return sources;
+  const readerKey = env.WEB_READER_API_KEY?.trim();
+
+  const targets = sources
+    .map((source, idx) => ({ source, idx }))
+    .filter(({ source }) => isPublicWebUrl(source.url) && (source.description?.length ?? 0) < 600)
+    .slice(0, maxFetch);
+
+  if (targets.length === 0) return sources;
+  const enriched = [...sources];
+
+  await Promise.all(
+    targets.map(async ({ source, idx }) => {
+      try {
+        const readerSignal = AbortSignal.any([signal, AbortSignal.timeout(WEB_READER_TIMEOUT_MS)]);
+        const targetUrl = `${readerBase}/${source.url}`;
+        const res = await fetch(targetUrl, {
+          method: "GET",
+          headers: {
+            Accept: "text/plain, text/markdown",
+            ...(readerKey ? { Authorization: `Bearer ${readerKey}` } : {}),
+          },
+          redirect: "manual",
+          signal: readerSignal,
+        });
+        if (!res.ok) {
+          await res.body?.cancel();
+          return;
+        }
+        const reader = res.body?.getReader();
+        if (!reader) return;
+        const decoder = new TextDecoder();
+        let text = "";
+        let totalBytes = 0;
+        try {
+          while (totalBytes < WEB_READER_MAX_BYTES) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            totalBytes += value.byteLength;
+            text += decoder.decode(value, { stream: true });
+          }
+          text += decoder.decode();
+        } finally {
+          await reader.cancel().catch(() => {});
+        }
+        const cleaned = text
+          .replace(/\r\n/g, "\n")
+          .replace(/!\[[^\]]*\]\([^)]*\)/g, "")
+          .replace(/\n{3,}/g, "\n\n")
+          .trim()
+          .slice(0, MAX_DESCRIPTION_CHARS);
+        if (cleaned.length > (source.description?.length ?? 0)) {
+          enriched[idx] = { ...source, description: cleaned };
+        }
+      } catch {
+        // Best-effort enrichment; keep original snippet on timeout/error.
+      }
+    }),
+  );
+
+  return enriched;
 }
 
 async function fetchSources(
   env: Env,
   plan: SearchPlan,
   signal: AbortSignal,
-  subject?: string,
-  ctx?: Pick<ExecutionContext, "waitUntil">,
-): Promise<SearchSource[]> {
+  options?: {
+    subject?: string;
+    ctx?: Pick<ExecutionContext, "waitUntil">;
+    deepMode?: boolean;
+    extraAngles?: readonly string[];
+  },
+): Promise<{ sources: SearchSource[]; providers: Array<"azure_bing" | "tavily"> }> {
   const excludeDomains = buildExcludeDomains(plan);
+  const azureEnabled = hasAzureBingGroundingConfig(env);
+  const tavilyEnabled = Boolean(env.TAVILY_API_KEY?.trim() && env.DB);
+  const deepMode = Boolean(options?.deepMode);
+  const maxSources = deepMode ? DEEP_MAX_SOURCES : MAX_SOURCES;
+  const usedProviders = new Set<"azure_bing" | "tavily">();
+  const context: SearchSourceContext = {
+    entityTokens: plan.entityTokens,
+    promptDomains: plan.promptDomains,
+    singleDomainTarget: plan.promptDomains.length === 1,
+    preserveDiversity: deepMode,
+  };
+
+  // Multi-angle deep research mode: fan out up to 3 complementary angles across Azure Bing Grounding & Tavily.
+  if (deepMode) {
+    const angleQueries = planMultiAngleSearchQueries(plan, {
+      extraAngles: options?.extraAngles,
+      maxQueries: 3,
+    });
+    const rawCombined: unknown[] = [];
+
+    const angleTasks = angleQueries.map(async (aq) => {
+      const results: unknown[] = [];
+      let azureSucceeded = false;
+      if (azureEnabled) {
+        try {
+          const bingItems = await executeAzureBingGrounding(env, aq.query, aq.angle, signal, {
+            promptDomains: plan.promptDomains,
+            ctx: options?.ctx,
+          });
+          if (bingItems.length > 0) {
+            results.push(...bingItems);
+            usedProviders.add("azure_bing");
+            azureSucceeded = true;
+          }
+        } catch (err) {
+          if (signal.aborted) throw err;
+          // Fall through cleanly to Tavily when configured.
+        }
+      }
+      // Run Tavily as fallback or as co-provider on primary angle for maximum accuracy & coverage.
+      if (tavilyEnabled && (!azureSucceeded || aq.angle === "primary")) {
+        try {
+          const payload: Record<string, unknown> = {
+            query: aq.query,
+            search_depth: aq.angle === "primary" ? "advanced" : "basic",
+            auto_parameters: false,
+            max_results: aq.angle === "primary" ? TAVILY_RECALL_RESULTS : TAVILY_FOLLOWUP_RESULTS,
+            include_answer: false,
+            include_raw_content: false,
+            ...(plan.promptDomains.length > 0
+              ? { include_domains: plan.promptDomains }
+              : excludeDomains.length > 0
+                ? { exclude_domains: excludeDomains }
+                : {}),
+          };
+          const tavilyItems = await executeTavilyQuery(env, payload, signal, options?.subject, options?.ctx, aq.angle);
+          results.push(...tavilyItems);
+          usedProviders.add("tavily");
+        } catch (err) {
+          if (signal.aborted) throw err;
+          if (!azureSucceeded && aq.angle === "primary" && err instanceof SearchQuotaReached) {
+            throw err;
+          }
+        }
+      }
+      return results;
+    });
+
+    const settled = await Promise.all(angleTasks);
+    for (const batch of settled) rawCombined.push(...batch);
+    let ranked = normalizeSearchSources(rawCombined, { ...context, maxSources });
+    ranked = await enrichTopSourcesWithReader(env, ranked, signal, 2);
+    return { sources: ranked, providers: Array.from(usedProviders) };
+  }
+
+  // Standard (auto) mode: prefer Azure Bing Grounding when configured, falling back to Tavily seamlessly.
+  if (azureEnabled) {
+    try {
+      const bingRaw = await executeAzureBingGrounding(env, plan.query, "primary", signal, {
+        promptDomains: plan.promptDomains,
+        ctx: options?.ctx,
+      });
+      if (bingRaw.length > 0) {
+        usedProviders.add("azure_bing");
+        const ranked = normalizeSearchSources(bingRaw, { ...context, maxSources });
+        return { sources: ranked, providers: Array.from(usedProviders) };
+      }
+    } catch (err) {
+      if (signal.aborted) throw err;
+      if (!tavilyEnabled) throw err;
+      // Fall through to Tavily on Azure Bing error.
+    }
+  }
+
   const firstPayload: Record<string, unknown> = {
     query: plan.query,
     search_depth: "basic",
@@ -667,12 +1321,8 @@ async function fetchSources(
         : {}),
   };
 
-  const firstRaw = await executeTavilyQuery(env, firstPayload, signal, subject, ctx);
-  const context: SearchSourceContext = {
-    entityTokens: plan.entityTokens,
-    promptDomains: plan.promptDomains,
-    singleDomainTarget: plan.promptDomains.length === 1,
-  };
+  const firstRaw = await executeTavilyQuery(env, firstPayload, signal, options?.subject, options?.ctx, "primary");
+  usedProviders.add("tavily");
   const firstRanked = normalizeSearchSources(firstRaw, { ...context, maxSources: TAVILY_RECALL_RESULTS });
 
   // Optional best-effort pass 2: when official docs are likely relevant and pass 1 lacks deep official pages,
@@ -685,7 +1335,7 @@ async function fetchSources(
     (Boolean(officialDomain) || (plan.officialIntent && firstRanked.filter((s) => s.sourceType === "official" || s.sourceType === "docs").length === 0));
 
   if (!needsOfficialFollowup) {
-    return firstRanked.slice(0, MAX_SOURCES);
+    return { sources: firstRanked.slice(0, maxSources), providers: Array.from(usedProviders) };
   }
 
   try {
@@ -710,14 +1360,17 @@ async function fetchSources(
           ...(excludeDomains.length > 0 ? { exclude_domains: excludeDomains } : {}),
         };
 
-    const secondRaw = await executeTavilyQuery(env, followupPayload, signal, subject, ctx);
-    return normalizeSearchSources([...secondRaw, ...firstRaw], {
-      ...context,
-      maxSources: MAX_SOURCES,
-    });
+    const secondRaw = await executeTavilyQuery(env, followupPayload, signal, options?.subject, options?.ctx, "specs");
+    return {
+      sources: normalizeSearchSources([...secondRaw, ...firstRaw], {
+        ...context,
+        maxSources,
+      }),
+      providers: Array.from(usedProviders),
+    };
   } catch {
     if (signal.aborted) throw signal.reason;
-    return firstRanked.slice(0, MAX_SOURCES);
+    return { sources: firstRanked.slice(0, maxSources), providers: Array.from(usedProviders) };
   }
 }
 
@@ -728,6 +1381,10 @@ export interface SearchBeforeGenerationOptions {
   groundingPolicy?: "none" | "user_sources_only" | "web_verify";
   /** Optional Stage 1 rewritten search query. */
   searchQuery?: string;
+  /** Optional complementary search angle queries (used in deep research mode). */
+  searchAngles?: readonly string[];
+  /** Explicit research mode (`"deep"` enables multi-angle search + Azure Bing/Tavily blending + optional reader). */
+  researchMode?: "auto" | "deep" | "off";
   /** Optional Worker execution context for background cache writes. */
   ctx?: Pick<ExecutionContext, "waitUntil">;
 }
@@ -737,6 +1394,7 @@ export interface SearchBeforeGenerationResult {
   usedWebSearch: boolean;
   degraded: boolean;
   degradeReason?: string;
+  providers?: Array<"azure_bing" | "tavily">;
 }
 
 export async function searchBeforeGenerationDetailed(
@@ -752,8 +1410,14 @@ export async function searchBeforeGenerationDetailed(
     return { sources: [], usedWebSearch: false, degraded: false };
   }
 
-  // Conditional grounding: skip Tavily completely when Stage 1 determines web verification is unnecessary
-  if (options?.groundingPolicy === "none" || options?.groundingPolicy === "user_sources_only") {
+  const effectiveMode = options?.researchMode ?? req.researchMode ?? req.userIntentHints?.researchMode ?? "auto";
+  const isDeepMode = effectiveMode === "deep" || req.intent === "deepDive";
+
+  // Conditional grounding: skip web search completely when disabled or Stage 1 determines web verification is unnecessary.
+  if (
+    effectiveMode === "off" ||
+    (!isDeepMode && (options?.groundingPolicy === "none" || options?.groundingPolicy === "user_sources_only"))
+  ) {
     return { sources: [], usedWebSearch: false, degraded: false };
   }
 
@@ -772,8 +1436,8 @@ export async function searchBeforeGenerationDetailed(
 
   const step = { id: "web-search", phase: "search" };
 
-  // Graceful degradation: missing TAVILY_API_KEY or DB never blocks generation (no 503!)
-  if (!env.TAVILY_API_KEY?.trim() || !env.DB) {
+  // Graceful degradation: missing search providers never blocks generation (no 503!)
+  if (!hasAnyWebSearchConfig(env)) {
     const title = isEn
       ? "Web search unavailable; generating from model knowledge & your input"
       : "联网检索暂不可用，已基于模型知识与输入内容生成";
@@ -781,22 +1445,38 @@ export async function searchBeforeGenerationDetailed(
     return { sources: [], usedWebSearch: false, degraded: true, degradeReason: "unconfigured" };
   }
 
-  emit("step", { ...step, status: "running", title: isEn ? "Searching official & web sources…" : "正在优先检索官网与网页资料…", detail: plan.query });
-  const deadline = AbortSignal.any([signal, AbortSignal.timeout(SEARCH_TIMEOUT_MS)]);
+  const runningTitle = isDeepMode
+    ? (isEn ? "Deep-researching across multiple angles & primary sources…" : "正在多视角深度检索官方资料、案例与反方观点…")
+    : (isEn ? "Searching official & web sources…" : "正在优先检索官网与网页资料…");
+  emit("step", { ...step, status: "running", title: runningTitle, detail: plan.query });
+
+  const timeoutMs = isDeepMode ? DEEP_SEARCH_TIMEOUT_MS : SEARCH_TIMEOUT_MS;
+  const deadline = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]);
   let onAbort: () => void;
   const interrupted = new Promise<never>((_, reject) => {
     onAbort = () => reject(deadline.reason);
     deadline.addEventListener("abort", onAbort, { once: true });
   });
   try {
-    const sources = await Promise.race([fetchSources(env, plan, deadline, options?.subject, options?.ctx), interrupted]);
+    const { sources, providers } = await Promise.race([
+      fetchSources(env, plan, deadline, {
+        subject: options?.subject,
+        ctx: options?.ctx,
+        deepMode: isDeepMode,
+        extraAngles: options?.searchAngles,
+      }),
+      interrupted,
+    ]);
     deadline.throwIfAborted();
     const count = sources.length;
     const officialCount = sources.filter((s) => s.sourceType === "official" || s.sourceType === "docs").length;
+    const providerTag = providers.includes("azure_bing")
+      ? (providers.includes("tavily") ? " · Bing + Tavily" : " · Azure Bing")
+      : "";
     const title = count
       ? (isEn
-        ? `Found ${count} web ${count === 1 ? "source" : "sources"}${officialCount > 0 ? ` (${officialCount} official/docs)` : ""}`
-        : `找到 ${count} 个网页来源${officialCount > 0 ? `（含 ${officialCount} 个官方/文档）` : ""}`)
+        ? `Found ${count} web ${count === 1 ? "source" : "sources"}${officialCount > 0 ? ` (${officialCount} official/docs)` : ""}${providerTag}`
+        : `找到 ${count} 个网页来源${officialCount > 0 ? `（含 ${officialCount} 个官方/文档）` : ""}${providerTag}`)
       : (isEn ? "No web sources found; using your input only" : "未找到网页来源，仅依据你的输入继续");
     emit("step", {
       ...step,
@@ -805,7 +1485,7 @@ export async function searchBeforeGenerationDetailed(
       count,
       sources: sources.map(({ title, url, domain, sourceType }) => ({ title, url, domain, sourceType })),
     });
-    return { sources, usedWebSearch: true, degraded: false };
+    return { sources, usedWebSearch: true, degraded: false, providers };
   } catch (error) {
     signal.throwIfAborted();
     // Graceful degradation on quota exhaustion, timeout, or upstream error — NEVER block generation!
@@ -842,8 +1522,8 @@ export interface PitchGapSearchOptions {
 }
 
 /**
- * Bounded opt-in Tavily search for `pitch_research_gap`.
- * Enforces a hard cap of `<= 2` Tavily calls per request and respects global monthly quota.
+ * Bounded opt-in web search for `pitch_research_gap` (supports Azure Bing Grounding & Tavily).
+ * Enforces a hard cap of `<= 2` search calls per request and respects global monthly quota.
  * Never throws on missing API key, quota exhaustion, or timeout — degrades gracefully instead.
  */
 export async function searchPitchGapDetailed(
@@ -862,7 +1542,7 @@ export async function searchPitchGapDetailed(
   }
 
   const step = { id: "pitch-gap-search", phase: "search" };
-  if (!env.TAVILY_API_KEY?.trim() || !env.DB) {
+  if (!hasAnyWebSearchConfig(env)) {
     const title = isEn
       ? "Web search is not configured; returning honest gap guidance without web lookup"
       : "联网检索未配置，已返回无联网情况下的缺口核验建议";
@@ -894,27 +1574,43 @@ export async function searchPitchGapDetailed(
 
   try {
     const excludeDomains = buildExcludeDomains(plan);
-    const firstPayload: Record<string, unknown> = {
-      query: plan.query,
-      search_depth: "basic",
-      auto_parameters: false,
-      max_results: TAVILY_RECALL_RESULTS,
-      include_answer: false,
-      include_raw_content: false,
-      ...(plan.promptDomains.length > 0
-        ? { include_domains: plan.promptDomains }
-        : excludeDomains.length > 0
-          ? { exclude_domains: excludeDomains }
-          : {}),
+    const context: SearchSourceContext = {
+      entityTokens: plan.entityTokens,
+      promptDomains: plan.promptDomains,
+      singleDomainTarget: plan.promptDomains.length === 1,
     };
 
     const runBounded = async (): Promise<SearchSource[]> => {
-      const firstRaw = await executeTavilyQuery(env, firstPayload, deadline, options.subject, ctx);
-      const context: SearchSourceContext = {
-        entityTokens: plan.entityTokens,
-        promptDomains: plan.promptDomains,
-        singleDomainTarget: plan.promptDomains.length === 1,
+      if (hasAzureBingGroundingConfig(env)) {
+        try {
+          const bingRaw = await executeAzureBingGrounding(env, plan.query, "primary", deadline, {
+            promptDomains: plan.promptDomains,
+            ctx,
+          });
+          if (bingRaw.length > 0) {
+            return normalizeSearchSources(bingRaw, { ...context, maxSources: MAX_SOURCES });
+          }
+        } catch (err) {
+          if (deadline.aborted) throw err;
+          if (!env.TAVILY_API_KEY?.trim() || !env.DB) throw err;
+        }
+      }
+
+      const firstPayload: Record<string, unknown> = {
+        query: plan.query,
+        search_depth: "basic",
+        auto_parameters: false,
+        max_results: TAVILY_RECALL_RESULTS,
+        include_answer: false,
+        include_raw_content: false,
+        ...(plan.promptDomains.length > 0
+          ? { include_domains: plan.promptDomains }
+          : excludeDomains.length > 0
+            ? { exclude_domains: excludeDomains }
+            : {}),
       };
+
+      const firstRaw = await executeTavilyQuery(env, firstPayload, deadline, options.subject, ctx, "primary");
       const firstRanked = normalizeSearchSources(firstRaw, { ...context, maxSources: TAVILY_RECALL_RESULTS });
       if (maxSearches < 2 || firstRanked.filter(isDeepOfficialOrDocs).length >= 2) {
         return firstRanked.slice(0, MAX_SOURCES);
@@ -941,7 +1637,7 @@ export async function searchPitchGapDetailed(
               include_raw_content: false,
               ...(excludeDomains.length > 0 ? { exclude_domains: excludeDomains } : {}),
             };
-        const secondRaw = await executeTavilyQuery(env, secondPayload, deadline, options.subject, ctx);
+        const secondRaw = await executeTavilyQuery(env, secondPayload, deadline, options.subject, ctx, "specs");
         return normalizeSearchSources([...secondRaw, ...firstRaw], { ...context, maxSources: MAX_SOURCES });
       } catch {
         if (signal.aborted) throw signal.reason;

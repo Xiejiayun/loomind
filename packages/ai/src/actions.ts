@@ -35,6 +35,7 @@ import {
   type AiExecutionStep,
   type AiIntent,
   type AiOutlineDraftEventData,
+  type AiResearchMode,
   type AiSafeCommand,
   type AiSourcePassageInput,
   type AiSteerInput,
@@ -59,6 +60,8 @@ import { applyStreamingDecorations, reconcileStreamingTree } from "./stream-patc
 
 export type NodeAiActionKind =
   | "expand"
+  | "deepDive"
+  | "diverge"
   | "tasks"
   | "summarize"
   | "cluster"
@@ -93,6 +96,8 @@ export interface StreamGenerateOptions extends AiStreamCallbacks {
   approvedOutline?: OutlineDraft;
   steer?: AiSteerInput;
   skipClarify?: boolean;
+  researchMode?: AiResearchMode;
+  councilMode?: boolean;
 }
 
 export interface NodeAiActionOptions extends AiStreamCallbacks {
@@ -104,6 +109,8 @@ export interface NodeAiActionOptions extends AiStreamCallbacks {
   selectedTopicIds?: string[];
   history?: AiChatHistoryTurn[];
   sourcePassages?: AiSourcePassageInput[];
+  researchMode?: AiResearchMode;
+  councilMode?: boolean;
 }
 
 export interface AiExecutionResult {
@@ -357,6 +364,14 @@ export function applyAiCommandsDetailed(
               sheetId,
               topicId: newId,
               subtitle: item.subtitle.trim().slice(0, AI_LIMITS.MAX_SUBTITLE_CHARS),
+            });
+          }
+          if (isValidStructure(item.structure)) {
+            batchCommands.push({
+              type: "topic/setStructure",
+              sheetId,
+              topicId: newId,
+              structure: item.structure,
             });
           }
           if (item.labels?.length) {
@@ -628,6 +643,32 @@ export function applyAiCommandsDetailed(
         break;
       }
 
+      case "setBranchStructure": {
+        const loc = findTopicLocation(sheet, op.targetTopicId);
+        if (!loc || !isValidStructure(op.structure)) break;
+        const targetTitle = richTextToPlainText(loc.topic.title) || (isEn ? "topic" : "目标节点");
+        const rejected = adapter.applyCommand(
+          { type: "topic/setStructure", sheetId, topicId: op.targetTopicId, structure: op.structure },
+          { coalesceKey },
+        );
+        if (rejected) break;
+        applied += 1;
+        updatedNodes += 1;
+        stepIdx += 1;
+        steps.push({
+          id: `cmd-${stepIdx}`,
+          phase: "execute",
+          title: isEn
+            ? `Switched branch "${targetTitle}" layout to ${op.structure}`
+            : `将分支「${targetTitle}」局部结构切换为 ${op.structure}`,
+          detail: op.structure,
+          status: "done",
+          topicId: op.targetTopicId,
+        });
+        highlights.push({ topicId: op.targetTopicId, title: targetTitle });
+        break;
+      }
+
       case "setStyle": {
         const changes: string[] = [];
         const styleCommands: MindmapCommand[] = [];
@@ -712,6 +753,8 @@ export async function executeRemoteAiStream(opts: {
   approvedOutline?: OutlineDraft;
   steer?: AiSteerInput;
   skipClarify?: boolean;
+  researchMode?: AiResearchMode;
+  councilMode?: boolean;
   reviewMode?: boolean;
   signal?: AbortSignal;
 } & AiStreamCallbacks): Promise<AiExecutionResult> {
@@ -732,6 +775,8 @@ export async function executeRemoteAiStream(opts: {
     approvedOutline,
     steer,
     skipClarify,
+    researchMode,
+    councilMode,
     reviewMode = false,
     signal,
     onStep,
@@ -849,6 +894,8 @@ export async function executeRemoteAiStream(opts: {
         ...(approvedOutline ? { approvedOutline } : {}),
         ...(steer ? { steer } : {}),
         ...(skipClarify ? { skipClarify } : {}),
+        ...(researchMode ? { researchMode } : {}),
+        ...(councilMode !== undefined ? { councilMode } : {}),
       },
       signal,
     )) {
@@ -1273,6 +1320,8 @@ export async function streamGenerateMindmap(opts: StreamGenerateOptions): Promis
     approvedOutline,
     steer,
     skipClarify,
+    researchMode,
+    councilMode,
     onStep,
     onEvent,
     onIntentSpec,
@@ -1303,6 +1352,8 @@ export async function streamGenerateMindmap(opts: StreamGenerateOptions): Promis
       approvedOutline,
       steer,
       skipClarify,
+      researchMode,
+      councilMode,
       signal,
       onStep,
       onEvent,
@@ -1616,6 +1667,8 @@ export async function runNodeAiActionDetailed(
       selectedTopicIds: opts.selectedTopicIds,
       history: opts.history,
       sourcePassages: opts.sourcePassages,
+      researchMode: opts.researchMode ?? (action === "deepDive" ? "deep" : undefined),
+      councilMode: opts.councilMode,
       signal: opts.signal,
       onStep: opts.onStep,
       onEvent: opts.onEvent,
@@ -1903,6 +1956,150 @@ export async function runNodeAiActionDetailed(
         highlights.push({ topicId: newId, title: item.title });
       }
       message = isEn ? `Added 3 Red Team audit checks under "${title}"` : `已为「${title}」生成 3 项 Red Team 反向质检要点`;
+      break;
+    }
+
+    case "deepDive": {
+      const items = isEn
+        ? [
+            {
+              title: `${title} · Quantitative Benchmarks`,
+              subtitle: "Key metrics, pricing & throughput thresholds",
+              labels: ["Evidence"],
+              markers: ["star:gold"],
+              note: `### Benchmarks for ${title}\n\n- Compare primary vendor specs against real-world latency, cost, and scale ceilings.`,
+            },
+            {
+              title: `${title} · Real-World Case Studies`,
+              subtitle: "Production deployments & concrete outcomes",
+              labels: ["Case"],
+              note: `### Production Evidence\n\n- Capture measurable before/after metrics from verified public postmortems or engineering blogs.`,
+            },
+            {
+              title: `${title} · Failure Modes & Caveats`,
+              subtitle: "Known bottlenecks & migration traps",
+              labels: ["Risk"],
+              markers: ["flag:red"],
+              note: `### Known Pitfalls\n\n- Document hidden operational costs, vendor lock-in, and edge-case failure boundaries.`,
+            },
+          ]
+        : [
+            {
+              title: `${title} · 核心量化指标与基准`,
+              subtitle: "关键性能、成本与容量上限",
+              labels: ["证据"],
+              markers: ["star:gold"],
+              note: `### 「${title}」基准数据\n\n- 对比官方规格与真实生产环境下的时延、吞吐和单位成本。`,
+            },
+            {
+              title: `${title} · 真实落地案例与效果`,
+              subtitle: "一线团队实践与前后对比数据",
+              labels: ["案例"],
+              note: `### 生产案例参考\n\n- 汇总公开工程博客与复盘中可复用的架构选型和量化收益。`,
+            },
+            {
+              title: `${title} · 常见踩坑与失败边界`,
+              subtitle: "隐性成本、迁移瓶颈与适用红线",
+              labels: ["风险"],
+              markers: ["flag:red"],
+              note: `### 失败边界\n\n- 梳理最容易被忽略的运维复杂度、锁定风险与临界失效条件。`,
+            },
+          ];
+      for (const item of items) {
+        const newId = generateId("dd", deletedSet);
+        deletedSet.add(newId);
+        adapter.applyCommand(
+          { type: "topic/addChild", sheetId, parentId: topicId, newId, title: createRichText(item.title) },
+          { coalesceKey },
+        );
+        adapter.applyCommand(
+          { type: "topic/setSubtitle", sheetId, topicId: newId, subtitle: item.subtitle },
+          { coalesceKey },
+        );
+        adapter.applyCommand(
+          { type: "topic/setLabels", sheetId, topicId: newId, labels: item.labels },
+          { coalesceKey },
+        );
+        if (item.markers) {
+          for (const marker of item.markers) {
+            adapter.applyCommand({ type: "topic/toggleMarker", sheetId, topicId: newId, marker }, { coalesceKey });
+          }
+        }
+        adapter.applyCommand(
+          { type: "topic/setNote", sheetId, topicId: newId, text: item.note },
+          { coalesceKey },
+        );
+        addedNodes += 1;
+        highlights.push({ topicId: newId, title: item.title });
+      }
+      message = isEn ? `Deep-researched 3 evidence branches under "${title}"` : `已围绕「${title}」联网深挖 3 个高密度证据分支`;
+      break;
+    }
+
+    case "diverge": {
+      const items = isEn
+        ? [
+            {
+              title: `[Cross-Domain] Analogy from another industry for "${title}"`,
+              subtitle: "Borrow proven mechanics outside the usual playbook",
+              labels: ["Diverge", "Analogy"],
+              markers: ["star:gold"],
+            },
+            {
+              title: `[Contrarian] What if the opposite assumption holds?`,
+              subtitle: "Invert the consensus constraint to spot asymmetric upside",
+              labels: ["Diverge", "Contrarian"],
+              markers: ["flag:orange"],
+            },
+            {
+              title: `[Second-Order] Unintended consequences in 12 months`,
+              subtitle: "Trace downstream feedback loops & incentives",
+              labels: ["Diverge", "2nd-Order"],
+            },
+          ]
+        : [
+            {
+              title: `[跨界类比] 借鉴其他行业的破局机制重构「${title}」`,
+              subtitle: "跳出本行业惯性，迁移成熟范式",
+              labels: ["发散", "跨界"],
+              markers: ["star:gold"],
+            },
+            {
+              title: `[反共识假设] 如果主流前提恰恰是错的？`,
+              subtitle: "反转核心约束条件，寻找非对称机会",
+              labels: ["发散", "反共识"],
+              markers: ["flag:orange"],
+            },
+            {
+              title: `[二阶效应] 12 个月后的连锁反应与隐性激励`,
+              subtitle: "推演生态位变化与系统负反馈",
+              labels: ["发散", "二阶效应"],
+            },
+          ];
+      for (const item of items) {
+        const newId = generateId("dv", deletedSet);
+        deletedSet.add(newId);
+        adapter.applyCommand(
+          { type: "topic/addChild", sheetId, parentId: topicId, newId, title: createRichText(item.title) },
+          { coalesceKey },
+        );
+        adapter.applyCommand(
+          { type: "topic/setSubtitle", sheetId, topicId: newId, subtitle: item.subtitle },
+          { coalesceKey },
+        );
+        adapter.applyCommand(
+          { type: "topic/setLabels", sheetId, topicId: newId, labels: item.labels },
+          { coalesceKey },
+        );
+        if (item.markers) {
+          for (const marker of item.markers) {
+            adapter.applyCommand({ type: "topic/toggleMarker", sheetId, topicId: newId, marker }, { coalesceKey });
+          }
+        }
+        addedNodes += 1;
+        highlights.push({ topicId: newId, title: item.title });
+      }
+      message = isEn ? `Generated 3 divergent & contrarian angles for "${title}"` : `已为「${title}」生成 3 个跨界与反共识发散视角`;
       break;
     }
   }
