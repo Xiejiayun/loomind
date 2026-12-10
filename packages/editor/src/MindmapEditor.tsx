@@ -1,4 +1,4 @@
-import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { StoreApi } from "zustand";
 import {
   createMindmapStore,
@@ -31,7 +31,6 @@ import { Minimap } from "./canvas/Minimap.js";
 import { filterProposalSelectedChildren } from "./chrome/ai-intent-helpers.js";
 import { AiChatPanel, type QueuedAiRequest } from "./chrome/AiChatPanel.js";
 import { CanvasDock } from "./chrome/CanvasDock.js";
-import { CommandK } from "./chrome/CommandK.js";
 import { ContextMenu } from "./chrome/ContextMenu.js";
 import { EvidenceDrawer } from "./chrome/EvidenceDrawer.js";
 import { resolveEditorGlobalShortcut } from "./chrome/editor-shortcuts.js";
@@ -49,6 +48,7 @@ import { useEditorI18n } from "./i18n.js";
 import type { OutlinerViewProps } from "./outline/OutlinerView.js";
 import { createReadOnlyGuardAdapter } from "./readonly-adapter.js";
 
+const LazyCommandK = lazy(() => import("./chrome/CommandK.js").then(({ CommandK }) => ({ default: CommandK })));
 const LazyExportModal = lazy(() => import("./chrome/ExportModal.js").then(({ ExportModal }) => ({ default: ExportModal })));
 const LazyImportModal = lazy(() => import("./chrome/ImportModal.js").then(({ ImportModal }) => ({ default: ImportModal })));
 const LazyPitchOverlay = lazy(() => import("./pitch/PitchOverlay.js").then(({ PitchOverlay }) => ({ default: PitchOverlay })));
@@ -109,12 +109,25 @@ const LazyOutlinerView: React.FC<OutlinerViewProps> = (props) => {
   return <Comp {...props} />;
 };
 
+const COMPACT_EDITOR_BREAKPOINT_PX = 768;
 const compactEditorQuery = "(width < 48rem)";
-const isCompactEditor = () => window.matchMedia(compactEditorQuery).matches;
-function subscribeToEditorWidth(notify: () => void) {
-  const media = window.matchMedia(compactEditorQuery);
-  media.addEventListener("change", notify);
-  return () => media.removeEventListener("change", notify);
+
+function readCompactMediaFallback(): boolean {
+  if (typeof window === "undefined") return false;
+  if (typeof window.matchMedia === "function") {
+    return window.matchMedia(compactEditorQuery).matches;
+  }
+  return window.innerWidth < COMPACT_EDITOR_BREAKPOINT_PX;
+}
+
+export function shouldHandleEditorScopedShortcut(editorRoot: HTMLElement | null): boolean {
+  if (typeof document === "undefined") return false;
+  const focused = document.activeElement as HTMLElement | null;
+  if (focused && focused !== document.body && focused !== document.documentElement) {
+    return Boolean(editorRoot?.contains(focused));
+  }
+  const allEditors = document.querySelectorAll("[data-loomind-editor-root]");
+  return allEditors.length <= 1;
 }
 
 export type { LeftPanelMode };
@@ -195,7 +208,7 @@ const MindmapEditorInner: React.FC<
   const pitchMode = useMindmapStore((s) => s.pitchMode);
   const formatPanelOpen = useMindmapStore((s) => s.formatPanelOpen);
   const setFormatPanelOpen = useMindmapStore((s) => s.setFormatPanelOpen);
-  const compact = useSyncExternalStore(subscribeToEditorWidth, isCompactEditor, () => false);
+  const [compact, setCompact] = useState<boolean>(readCompactMediaFallback);
   const formatCoversLeft = compact && formatPanelOpen;
   const lastRejection = useMindmapStore((s) => s.lastRejection);
   const clearRejection = useMindmapStore((s) => s.clearRejection);
@@ -400,6 +413,34 @@ const MindmapEditorInner: React.FC<
   const engineRef = useRef<LayoutEngine | null>(null);
   const editorRootRef = useRef<HTMLDivElement>(null);
   const viewportRef = useRef<HTMLDivElement>(null);
+
+  // Prefer container ResizeObserver width (< 768px) so embedded narrow SDK instances collapse cleanly,
+  // falling back to guarded window.matchMedia when ResizeObserver is unavailable.
+  useEffect(() => {
+    const rootEl = editorRootRef.current;
+    if (rootEl && typeof ResizeObserver !== "undefined") {
+      const updateFromRect = (width: number) => {
+        if (width > 0) setCompact(width < COMPACT_EDITOR_BREAKPOINT_PX);
+      };
+      updateFromRect(rootEl.getBoundingClientRect().width);
+      const ro = new ResizeObserver((entries) => {
+        const w = entries[0]?.contentRect?.width;
+        if (typeof w === "number" && w > 0) updateFromRect(w);
+      });
+      ro.observe(rootEl);
+      return () => ro.disconnect();
+    }
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const media = window.matchMedia(compactEditorQuery);
+    const update = () => setCompact(media.matches);
+    update();
+    if (typeof media.addEventListener === "function") {
+      media.addEventListener("change", update);
+      return () => media.removeEventListener("change", update);
+    }
+    media.addListener?.(update);
+    return () => media.removeListener?.(update);
+  }, []);
   if (!engineRef.current) {
     engineRef.current = new LayoutEngine(new DomTextMeasurer());
   }
@@ -561,6 +602,12 @@ const MindmapEditorInner: React.FC<
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.isComposing || pitchMode) return;
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "k") {
+        if (!cmdkOpen && !shouldHandleEditorScopedShortcut(editorRootRef.current)) return;
+        e.preventDefault();
+        setCmdkOpen((prev) => !prev);
+        return;
+      }
       if (e.key === "Escape") {
         if (connectSourceId) {
           e.preventDefault();
@@ -584,6 +631,7 @@ const MindmapEditorInner: React.FC<
           return;
         }
       }
+      if (!shouldHandleEditorScopedShortcut(editorRootRef.current)) return;
       const action = resolveEditorGlobalShortcut(e, {
         zenMode,
         readOnly,
@@ -626,7 +674,7 @@ const MindmapEditorInner: React.FC<
       ref={editorRootRef}
       data-loomind-editor-root=""
       data-editor-theme={isDark ? "dark" : "light"}
-      className="lm-editor-theme flex h-full w-full flex-col overflow-hidden overscroll-none touch-manipulation bg-[var(--lm-bg-canvas)] text-[var(--lm-text-primary)] font-sans"
+      className="lm-editor-theme relative flex h-full w-full flex-col overflow-hidden overscroll-none touch-manipulation bg-[var(--lm-bg-canvas)] text-[var(--lm-text-primary)] font-sans"
     >
       <TopToolbar
         isDark={isDark}
@@ -817,19 +865,26 @@ const MindmapEditorInner: React.FC<
           </Suspense>
         </EditorErrorBoundary>
       )}
-      <CommandK
-        open={cmdkOpen}
-        isDark={isDark}
-        readOnly={readOnly}
-        onOpenChange={setCmdkOpen}
-        layout={layout}
-        viewportRef={viewportRef}
-        onOpenFind={() => {
-          setFindOpen(true);
-          setShowReplace(!readOnly);
-        }}
-        onOpenAi={readOnly ? undefined : (prompt) => openAiChat(prompt ? { type: "prompt", prompt } : undefined)}
-      />
+      {cmdkOpen && (
+        <EditorErrorBoundary>
+          <Suspense fallback={null}>
+            <LazyCommandK
+              open={cmdkOpen}
+              isDark={isDark}
+              readOnly={readOnly}
+              onOpenChange={setCmdkOpen}
+              layout={layout}
+              editorRootRef={editorRootRef}
+              viewportRef={viewportRef}
+              onOpenFind={() => {
+                setFindOpen(true);
+                setShowReplace(!readOnly);
+              }}
+              onOpenAi={readOnly ? undefined : (prompt) => openAiChat(prompt ? { type: "prompt", prompt } : undefined)}
+            />
+          </Suspense>
+        </EditorErrorBoundary>
+      )}
       {pitchMode && (
         <EditorErrorBoundary label={t.toolbar.pitchTitle}>
           <Suspense fallback={null}>
@@ -856,7 +911,7 @@ const MindmapEditorInner: React.FC<
         <div
           role="status"
           aria-live="polite"
-          className={`pointer-events-none fixed bottom-12 left-1/2 z-50 -translate-x-1/2 rounded-lg border px-3.5 py-2 text-xs font-medium shadow-lg backdrop-blur ${
+          className={`pointer-events-none absolute bottom-12 left-1/2 z-50 -translate-x-1/2 rounded-lg border px-3.5 py-2 text-xs font-medium shadow-lg backdrop-blur ${
             isDark
               ? "border-amber-500/40 bg-amber-950/90 text-amber-100"
               : "border-amber-300/60 bg-amber-50/95 text-amber-950"

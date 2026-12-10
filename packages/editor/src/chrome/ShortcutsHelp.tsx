@@ -10,6 +10,7 @@ export const ShortcutsHelp: React.FC<{ isDark: boolean }> = ({ isDark }) => {
       <Popover.Trigger asChild>
         <button
           type="button"
+          aria-label={t.shortcuts.buttonTitle}
           title={t.shortcuts.buttonTitle}
           className="absolute bottom-3 left-3 z-30 flex h-8 w-8 items-center justify-center rounded-[7px] border border-[var(--lm-border-subtle)] bg-[var(--lm-bg-surface)]/95 text-[var(--lm-text-secondary)] transition hover:border-[var(--lm-border-strong)] hover:bg-[var(--lm-bg-elevated)] hover:text-[var(--lm-text-primary)] max-sm:hidden"
         >

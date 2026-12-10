@@ -92,7 +92,6 @@ import {
   getCompatibleArchetypes,
   resolveActivePitchDeck,
 } from "./compiler.js";
-import { exportPitchV2ToPptx } from "./pptx-export.js";
 import type { GapResearchTrigger } from "./SlideRenderer.js";
 import { SlideStage, SlideThumbnail } from "./SlideStage.js";
 import { StoryboardPanel } from "./StoryboardPanel.js";
@@ -288,7 +287,7 @@ const SortableThumbItem: React.FC<SortableThumbItemProps> = ({
           )}
         </div>
         {!readOnly && (
-          <div className="flex items-center gap-0.5 opacity-0 transition group-hover:opacity-100 focus-within:opacity-100">
+          <div className="flex items-center gap-0.5 opacity-0 transition group-hover:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100">
             <button
               type="button"
               onClick={(e) => {
@@ -377,7 +376,9 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
 
   const [mode, setMode] = useState<PitchStudioMode>("studio");
   const [slideIdx, setSlideIdx] = useState(0);
-  const [railOpen, setRailOpen] = useState(true);
+  const [railOpen, setRailOpen] = useState(() =>
+    typeof window === "undefined" ? true : window.innerWidth >= 768,
+  );
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerTab, setDrawerTab] = useState<"notes" | "qa">("notes");
   const [presentNotesOpen, setPresentNotesOpen] = useState(false);
@@ -1151,6 +1152,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
         },
       };
       if (!effectiveBrandAccent) delete exportDeck.theme.brandAccent;
+      const { exportPitchV2ToPptx } = await import("./pptx-export.js");
       await exportPitchV2ToPptx(doc, exportDeck, `${safeFileBase}.pptx`, {
         sheetId: sheet.id,
         locale,
@@ -1253,6 +1255,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
           <button
             type="button"
             onClick={() => setPitchMode(false)}
+            aria-label={t.pitch.exitTitle}
             title={t.pitch.exitTitle}
             className="rounded-full p-1 hover:bg-white/15"
           >
@@ -1644,6 +1647,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
           <button
             type="button"
             onClick={() => setPitchMode(false)}
+            aria-label={t.pitch.exitTitle}
             title={t.pitch.exitTitle}
             className="rounded-full p-1.5 hover:bg-black/10 dark:hover:bg-white/10"
           >
@@ -1757,15 +1761,21 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
           />
         </div>
       ) : (
-        <div className="flex min-h-0 flex-1 overflow-hidden">
-          {/* Left Collapsible 16:9 Live Thumbnail Rail */}
+        <div className="relative flex min-h-0 flex-1 overflow-hidden">
+          {/* Left Collapsible 16:9 Live Thumbnail Rail (overlay drawer on < md viewports) */}
           {railOpen && (
-            <aside
-              aria-label={t.pitch.slideThumbnailsAria}
-              className={`flex w-56 shrink-0 flex-col border-r ${
-                isDark ? "border-white/10 bg-[#0d1018]" : "border-slate-200 bg-slate-50/90"
-              }`}
-            >
+            <>
+              <div
+                aria-hidden="true"
+                onClick={() => setRailOpen(false)}
+                className="absolute inset-0 z-20 bg-black/35 md:hidden"
+              />
+              <aside
+                aria-label={t.pitch.slideThumbnailsAria}
+                className={`flex w-56 max-w-[82vw] shrink-0 flex-col border-r max-md:absolute max-md:inset-y-0 max-md:left-0 max-md:z-30 max-md:shadow-2xl ${
+                  isDark ? "border-white/10 bg-[#0d1018]" : "border-slate-200 bg-slate-50/95"
+                }`}
+              >
               <div className="flex items-center justify-between border-b border-current/10 px-3 py-2 text-[11px] font-semibold">
                 <span>
                   {safeSlideIdx + 1} / {slides.length}
@@ -1775,6 +1785,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
                     <button
                       type="button"
                       onClick={handleSmartCompile}
+                      aria-label={t.pitch.resetSmart}
                       title={t.pitch.resetSmart}
                       className="rounded p-1 opacity-70 hover:bg-black/10 hover:opacity-100 dark:hover:bg-white/10"
                     >
@@ -1825,7 +1836,12 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
                           duplicate: t.pitch.duplicateSlide,
                           del: t.pitch.deleteSlide,
                         }}
-                        onSelect={() => setSlideIdx(idx)}
+                        onSelect={() => {
+                          setSlideIdx(idx);
+                          if (typeof window !== "undefined" && window.innerWidth < 768) {
+                            setRailOpen(false);
+                          }
+                        }}
                         onDuplicate={() => handleDuplicateSlide(idx)}
                         onDelete={() => handleDeleteSlide(idx)}
                       />
@@ -1833,7 +1849,8 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
                   </SortableContext>
                 </DndContext>
               </div>
-            </aside>
+              </aside>
+            </>
           )}
 
           {/* Center 16:9 Interactive Stage + Collapsible Bottom Drawer */}
@@ -2189,6 +2206,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
                   <button
                     type="button"
                     onClick={() => setMode("present")}
+                    aria-label={t.pitch.modePresent}
                     title={t.pitch.modePresent}
                     className="ml-1 rounded-full p-1 opacity-75 hover:bg-black/10 hover:opacity-100 dark:hover:bg-white/10"
                   >

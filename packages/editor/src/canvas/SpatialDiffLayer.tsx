@@ -290,6 +290,15 @@ export interface SpatialDiffBarProps {
   onRejectAll: () => void;
 }
 
+export function advanceSpatialDiffLocateIndex(
+  lastLocatedIndex: number | null,
+  total: number,
+): number {
+  if (total <= 0) return -1;
+  if (lastLocatedIndex === null || lastLocatedIndex < 0) return 0;
+  return (lastLocatedIndex + 1) % total;
+}
+
 export const SpatialDiffBar: React.FC<SpatialDiffBarProps> = ({
   proposals,
   isDark,
@@ -298,8 +307,21 @@ export const SpatialDiffBar: React.FC<SpatialDiffBarProps> = ({
   onRejectAll,
 }) => {
   const { t } = useEditorI18n();
+  const [lastLocatedIndex, setLastLocatedIndex] = useState<number | null>(null);
   const pending = proposals.filter((p) => p.status === "pending");
   if (pending.length === 0) return null;
+
+  const displayIndex =
+    lastLocatedIndex === null
+      ? 0
+      : ((lastLocatedIndex % pending.length) + pending.length) % pending.length;
+
+  const handleLocateNext = () => {
+    const nextIdx = advanceSpatialDiffLocateIndex(lastLocatedIndex, pending.length);
+    if (nextIdx < 0) return;
+    setLastLocatedIndex(nextIdx);
+    onFocusTopic(pending[nextIdx].targetTopicId);
+  };
 
   return (
     <div
@@ -317,10 +339,15 @@ export const SpatialDiffBar: React.FC<SpatialDiffBarProps> = ({
       </span>
       <button
         type="button"
-        onClick={() => onFocusTopic(pending[0].targetTopicId)}
+        onClick={handleLocateNext}
         className="inline-flex items-center gap-1 whitespace-nowrap rounded-full border border-[var(--lm-border-subtle)] px-2 py-0.5 text-[11px] text-[var(--lm-text-secondary)] transition hover:bg-[var(--lm-bg-hover)] hover:text-[var(--lm-text-primary)]"
       >
         <Crosshair className="h-3 w-3" /> {t.spatialDiff.locateFirst}
+        {pending.length > 1 && (
+          <span className="font-mono text-[10px] opacity-80">
+            {displayIndex + 1}/{pending.length}
+          </span>
+        )}
       </button>
       <button
         type="button"

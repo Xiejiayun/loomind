@@ -18,15 +18,26 @@ import {
 import { useMindmapStore } from "../context.js";
 import { useEditorI18n } from "../i18n.js";
 
-interface CommandKProps {
+export interface CommandKProps {
   open: boolean;
   isDark?: boolean;
   readOnly?: boolean;
   onOpenChange: (open: boolean) => void;
   layout: MindmapLayoutResult;
+  editorRootRef?: React.RefObject<HTMLDivElement | null>;
   viewportRef?: React.RefObject<HTMLDivElement | null>;
   onOpenFind?: () => void;
   onOpenAi?: (initialPrompt?: string) => void;
+}
+
+export function shouldHandleCommandKShortcut(editorRoot: HTMLElement | null): boolean {
+  if (typeof document === "undefined") return false;
+  const focused = document.activeElement as HTMLElement | null;
+  if (focused && focused !== document.body && focused !== document.documentElement) {
+    return Boolean(editorRoot?.contains(focused));
+  }
+  const allEditors = document.querySelectorAll("[data-loomind-editor-root]");
+  return allEditors.length <= 1;
 }
 
 const STRUCTURE_IDS: MindmapStructure[] = [
@@ -42,13 +53,14 @@ const STRUCTURE_IDS: MindmapStructure[] = [
 ];
 
 export const CommandK: React.FC<CommandKProps> = (props) => {
-  const { open, onOpenChange } = props;
+  const { open, onOpenChange, editorRootRef } = props;
   const pitchMode = useMindmapStore((s) => s.pitchMode);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || pitchMode) return;
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        if (!open && editorRootRef && !shouldHandleCommandKShortcut(editorRootRef.current)) return;
         e.preventDefault();
         onOpenChange(!open);
       } else if (e.key === "Escape" && open) {
@@ -59,7 +71,7 @@ export const CommandK: React.FC<CommandKProps> = (props) => {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [open, pitchMode, onOpenChange]);
+  }, [open, pitchMode, onOpenChange, editorRootRef]);
 
   if (!open) return null;
   return <CommandKDialog {...props} />;

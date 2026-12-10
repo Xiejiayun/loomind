@@ -51,6 +51,7 @@ import { useEditorI18n } from "../i18n.js";
 import {
   buildChatSourcePassages,
   countTopicSubtree,
+  resolveRetryExplicitAction,
   resolveUndoableAiMessageId,
   shouldAutoEnableSpatialDiff,
 } from "./ai-intent-helpers.js";
@@ -391,6 +392,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
       steps: [],
       requestPrompt: rawTrimmed || question || text,
       requestAction: intent,
+      ...(targetId ? { requestTargetTopicId: targetId } : {}),
       createdAt: nowIso,
     };
 
@@ -1182,7 +1184,10 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
                               onClick={() =>
                                 void executePrompt(
                                   msg.requestPrompt,
-                                  msg.requestAction === "generate_map" ? "generate_map" : undefined,
+                                  resolveRetryExplicitAction(msg.requestAction),
+                                  msg.requestTargetTopicId && hasTopic(msg.requestTargetTopicId)
+                                    ? { forceTargetTopicId: msg.requestTargetTopicId }
+                                    : undefined,
                                 )
                               }
                               className="inline-flex items-center gap-1 rounded-full border border-[var(--lm-border-strong)] bg-[var(--lm-bg-elevated)] px-2.5 py-1 text-[11px] font-medium text-[var(--lm-text-primary)] transition hover:border-[var(--lm-iris-border)] hover:bg-[var(--lm-iris-soft)] disabled:opacity-45"
@@ -1208,10 +1213,13 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
                                 onClick={() =>
                                   void executePrompt(
                                     msg.requestPrompt,
-                                    msg.requestAction === "generate_map" ? "generate_map" : undefined,
+                                    resolveRetryExplicitAction(msg.requestAction),
                                     {
                                       userIntentHints: { groundingPolicy: "none" },
                                       skipClarify: true,
+                                      ...(msg.requestTargetTopicId && hasTopic(msg.requestTargetTopicId)
+                                        ? { forceTargetTopicId: msg.requestTargetTopicId }
+                                        : {}),
                                     },
                                   )
                                 }

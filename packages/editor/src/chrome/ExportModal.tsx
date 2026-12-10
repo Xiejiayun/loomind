@@ -19,7 +19,6 @@ import {
 import { useMindmapStore } from "../context.js";
 import { useEditorI18n } from "../i18n.js";
 import { resolveActivePitchDeck } from "../pitch/compiler.js";
-import { exportPitchToPptx } from "../pitch/pptx-export.js";
 import { useExportAction } from "../use-export-action.js";
 import { FileDialog } from "./FileDialog.js";
 
@@ -36,6 +35,7 @@ export const ExportModal: React.FC<{ layout: MindmapLayoutResult; isDark?: boole
 
   const performPptxExport = () =>
     void runExport(async () => {
+      const { exportPitchToPptx } = await import("../pitch/pptx-export.js");
       await exportPitchToPptx(doc, `${baseName}.pptx`, {
         sheetId: sheet.id,
         locale,

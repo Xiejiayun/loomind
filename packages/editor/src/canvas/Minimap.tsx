@@ -1,6 +1,7 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { getThemePalette, hex8ToCss, type MindmapLayoutResult } from "@loomind/core";
 import { useMindmapStore } from "../context.js";
+import { useEditorI18n } from "../i18n.js";
 
 export interface MinimapViewBox {
   x: number;
@@ -47,7 +48,9 @@ const MinimapContent: React.FC<MinimapProps> = ({ layout, appearance, viewportRe
   const doc = useMindmapStore((s) => s.doc);
   const camera = useMindmapStore((s) => s.camera);
   const setCamera = useMindmapStore((s) => s.setCamera);
+  const { t } = useEditorI18n();
   const [viewportSize, setViewportSize] = useState<{ width: number; height: number } | null>(null);
+  const scrubbingPointerIdRef = useRef<number | null>(null);
 
   useEffect(() => {
     const el = viewportRef?.current;
@@ -113,21 +116,20 @@ const MinimapContent: React.FC<MinimapProps> = ({ layout, appearance, viewportRe
   const vpW = vw / camera.scale;
   const vpH = vh / camera.scale;
 
-  const handleClick = (e: React.MouseEvent<SVGSVGElement>) => {
-    const svg = e.currentTarget;
+  const centerCameraAtClientPoint = (svg: SVGSVGElement, clientX: number, clientY: number) => {
     const rect = svg.getBoundingClientRect();
     let world: { x: number; y: number };
     const ctm = typeof svg.getScreenCTM === "function" ? svg.getScreenCTM() : null;
     if (ctm && typeof svg.createSVGPoint === "function") {
       const pt = svg.createSVGPoint();
-      pt.x = e.clientX;
-      pt.y = e.clientY;
+      pt.x = clientX;
+      pt.y = clientY;
       const mapped = pt.matrixTransform(ctm.inverse());
       world = { x: mapped.x, y: mapped.y };
     } else {
       world = mapMinimapPointToWorld(
-        e.clientX - rect.left,
-        e.clientY - rect.top,
+        clientX - rect.left,
+        clientY - rect.top,
         rect.width || w,
         rect.height || h,
         viewBox,
@@ -142,18 +144,45 @@ const MinimapContent: React.FC<MinimapProps> = ({ layout, appearance, viewportRe
     });
   };
 
+  const handlePointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (e.button !== 0) return;
+    e.stopPropagation();
+    scrubbingPointerIdRef.current = e.pointerId;
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+    centerCameraAtClientPoint(e.currentTarget, e.clientX, e.clientY);
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (scrubbingPointerIdRef.current !== e.pointerId) return;
+    e.stopPropagation();
+    centerCameraAtClientPoint(e.currentTarget, e.clientX, e.clientY);
+  };
+
+  const handlePointerEnd = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (scrubbingPointerIdRef.current !== e.pointerId) return;
+    scrubbingPointerIdRef.current = null;
+    if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+      e.currentTarget.releasePointerCapture?.(e.pointerId);
+    }
+  };
+
   return (
     <div
       className="absolute bottom-3.5 right-3.5 z-30 overflow-hidden rounded-2xl border border-[var(--lm-border-strong)] bg-[var(--lm-bg-glass)] p-2 shadow-[0_18px_48px_rgba(0,0,0,0.34)] backdrop-blur-2xl transition-all max-sm:right-2 max-sm:bottom-14"
       data-palette-dark={palette.isDark ? "true" : "false"}
     >
       <svg
+        role="img"
+        aria-label={t.sheetBar.minimap}
         width={w}
         height={h}
         viewBox={`${viewBox.x} ${viewBox.y} ${viewBox.width} ${viewBox.height}`}
         preserveAspectRatio="xMidYMid meet"
-        className="block cursor-pointer"
-        onClick={handleClick}
+        className="block cursor-grab touch-none active:cursor-grabbing"
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerEnd}
+        onPointerCancel={handlePointerEnd}
       >
         {nodeRects}
         {/* Live Viewport Indicator */}

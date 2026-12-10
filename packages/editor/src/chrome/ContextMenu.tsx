@@ -52,6 +52,23 @@ interface ContextMenuProps {
   onStartConnectRelationship?: (topicId: string) => void;
 }
 
+export function computeContextMenuNextIndex(
+  currentIndex: number,
+  total: number,
+  key: string,
+): number | null {
+  if (total <= 0) return null;
+  if (key === "ArrowDown") {
+    return currentIndex < 0 ? 0 : (currentIndex + 1) % total;
+  }
+  if (key === "ArrowUp") {
+    return currentIndex < 0 ? total - 1 : (currentIndex - 1 + total) % total;
+  }
+  if (key === "Home") return 0;
+  if (key === "End") return total - 1;
+  return null;
+}
+
 export const ContextMenu: React.FC<ContextMenuProps> = ({
   menu,
   isDark = false,
@@ -95,6 +112,21 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
         e.preventDefault();
         e.stopImmediatePropagation?.();
         onCloseRef.current();
+        return;
+      }
+      if (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === "Home" || e.key === "End") {
+        const panel = menuRef.current;
+        if (!panel) return;
+        const items = Array.from(
+          panel.querySelectorAll<HTMLElement>('[role="menuitem"]:not([disabled])'),
+        );
+        const currentIdx = items.indexOf(document.activeElement as HTMLElement);
+        const nextIdx = computeContextMenuNextIndex(currentIdx, items.length, e.key);
+        if (nextIdx !== null) {
+          e.preventDefault();
+          e.stopImmediatePropagation?.();
+          items[nextIdx]?.focus({ preventScroll: true });
+        }
       }
     };
     window.addEventListener("click", hide);
@@ -151,6 +183,7 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
                   <button
                     key={action}
                     type="button"
+                    role="menuitem"
                     onClick={() => run(() => onRunAiActionForTopic(menu.topicId, action))}
                     className="rounded-md border border-[var(--lm-border-subtle)] bg-[var(--lm-bg-elevated)]/80 px-2 py-1 text-[11px] font-medium text-[var(--lm-text-secondary)] transition hover:border-[var(--lm-iris-border)] hover:bg-[var(--lm-iris-soft)] hover:text-[var(--lm-text-primary)]"
                   >
@@ -435,8 +468,9 @@ const MenuItem: React.FC<{
 }> = ({ icon, label, danger, accent, isDark, onClick }) => (
   <button
     type="button"
+    role="menuitem"
     onClick={onClick}
-    className={`flex w-full items-center gap-2 rounded-[5px] px-2.5 py-1.5 text-left transition ${
+    className={`flex w-full items-center gap-2 rounded-[5px] px-2.5 py-1.5 text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--lm-iris-border)] ${
       danger
         ? isDark
           ? "text-red-400 hover:bg-red-500/15"

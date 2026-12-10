@@ -60,7 +60,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
       <button
         type="button"
         onClick={() => setZenMode(false)}
-        className={`fixed right-4 top-3 z-50 rounded-full border border-[var(--lm-border-strong)] bg-[var(--lm-bg-surface)]/95 px-3 py-1.5 text-xs font-medium text-[var(--lm-text-primary)] shadow-md backdrop-blur hover:bg-[var(--lm-bg-elevated)] ${focusCls}`}
+        className={`absolute right-4 top-3 z-50 rounded-full border border-[var(--lm-border-strong)] bg-[var(--lm-bg-surface)]/95 px-3 py-1.5 text-xs font-medium text-[var(--lm-text-primary)] shadow-md backdrop-blur hover:bg-[var(--lm-bg-elevated)] ${focusCls}`}
       >
         {t.toolbar.exitZen}
       </button>
@@ -152,6 +152,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
               type="button"
               disabled={!canUndo}
               onClick={undo}
+              aria-label={t.toolbar.undo}
               className={`rounded-[6px] p-1.5 disabled:opacity-30 ${hoverCls} ${focusCls}`}
               title={t.toolbar.undo}
             >
@@ -161,6 +162,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
               type="button"
               disabled={!canRedo}
               onClick={redo}
+              aria-label={t.toolbar.redo}
               className={`rounded-[6px] p-1.5 disabled:opacity-30 ${hoverCls} ${focusCls}`}
               title={t.toolbar.redo}
             >
@@ -184,6 +186,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
         <button
           type="button"
           onClick={() => setZenMode(true)}
+          aria-label={t.toolbar.zenTitle}
           className={`hidden rounded-[6px] p-1.5 xl:inline-flex ${hoverCls} ${focusCls}`}
           title={t.toolbar.zenTitle}
         >

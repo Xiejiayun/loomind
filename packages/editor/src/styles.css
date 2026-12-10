@@ -185,7 +185,7 @@
 
 .lm-editor-theme .editor-start-hint {
   position: absolute;
-  bottom: 14px;
+  bottom: 64px;
   left: 50%;
   transform: translateX(-50%);
   z-index: 20;
@@ -198,6 +198,12 @@
   font-size: 11px;
   color: var(--lm-text-secondary);
   backdrop-filter: blur(12px);
+}
+
+@media (max-width: 639.98px) {
+  .lm-editor-theme .editor-start-hint {
+    bottom: 72px;
+  }
 }
 
 .lm-editor-theme .editor-start-hint kbd {
@@ -233,6 +239,13 @@
    and causes text/tiles to vanish or corrupt adjacent UI layers. */
 .is-interacting .mindmap-node-motion {
   transition: none !important;
+}
+
+.is-interacting [data-topic-quick-pill],
+.is-interacting [data-decoration-popover] {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 80ms ease-out;
 }
 
 .mindmap-tiptap .ProseMirror {
