@@ -228,10 +228,16 @@ export async function handleCollab(
         updated_at = excluded.updated_at
       WHERE mindmap_presence.actor = excluded.actor
     `).bind(peerId, subject, name, color, JSON.stringify(selectedTopicIds), viewportJson, presenting, nowMs, id, subject, subject, subject, subject, room, room),
-    db.prepare(`DELETE FROM mindmap_presence WHERE mindmap_id = ? AND updated_at < ?
-      AND EXISTS (SELECT 1 FROM mindmaps m WHERE m.id = mindmap_id AND ${mapAccessSql()})`)
-      .bind(id, nowMs - PRESENCE_PRUNE_MS, subject, subject, subject, subject),
   );
+  // Run stale presence pruning probabilistically (~1 in 20 writes) instead of every POST;
+  // reads already filter by `updated_at >= nowMs - PRESENCE_TTL_MS` and scheduled GC sweeps the rest.
+  if (Math.random() < 0.05) {
+    batch.push(
+      db.prepare(`DELETE FROM mindmap_presence WHERE mindmap_id = ? AND updated_at < ?
+        AND EXISTS (SELECT 1 FROM mindmaps m WHERE m.id = mindmap_id AND ${mapAccessSql()})`)
+        .bind(id, nowMs - PRESENCE_PRUNE_MS, subject, subject, subject, subject),
+    );
+  }
   if (updateB64) {
     batch.push(
       db.prepare(`

@@ -16,6 +16,7 @@ import {
   type UserIntentHints,
 } from "../../../packages/ai/src/intent.js";
 import { evaluateAndRepairGeneratedMap } from "../../../packages/ai/src/quality.js";
+import { isChineseLocale, type Locale } from "@mindmap/core/i18n";
 import type { MindmapStructure } from "@mindmap/core";
 import { cleanSearchQuery } from "./ai-search.js";
 import { abortable, cancelAiBody, readAiText } from "./ai-lifecycle.js";
@@ -469,8 +470,9 @@ function extractOutlineLanguageHint(outline: unknown): string | undefined {
  * without an extra model round-trip or in Mock/test environments.
  */
 export function buildDeterministicIntentSpec(req: WorkerAiRequest): IntentRouterResult {
-  const locale = req.locale === "en" ? "en" : "zh";
-  const isEn = locale === "en";
+  const fullLocale: Locale = req.locale ?? "zh";
+  const isEn = !isChineseLocale(fullLocale);
+  const promptLocale: "zh" | "en" = isEn ? "en" : "zh";
   const hasPassages = Boolean(req.sourcePassages && req.sourcePassages.length > 0);
   const totalSourceChars = (req.sourcePassages ?? []).reduce((sum, p) => sum + p.quote.length, 0) + req.prompt.length;
 
@@ -508,7 +510,7 @@ export function buildDeterministicIntentSpec(req: WorkerAiRequest): IntentRouter
     hasSourcePassages: hasPassages,
     sourceChars: totalSourceChars,
     hints,
-    locale,
+    locale: fullLocale,
   });
 
   const tone: MindmapIntentSpec["audienceAndTone"]["tone"] =
@@ -594,7 +596,7 @@ export function buildDeterministicIntentSpec(req: WorkerAiRequest): IntentRouter
   const isLongComplexSource = totalSourceChars > 1_500 || Boolean(hints?.preferOutlineReview);
   if (!hasExplicitConfirmation && isLongComplexSource) {
     spec.routeTier = "C";
-    const outlineDraft = buildOutlineDraftFromSpec(spec, req, locale);
+    const outlineDraft = buildOutlineDraftFromSpec(spec, req, promptLocale);
     return {
       spec,
       routeTier: "C",
@@ -609,7 +611,7 @@ export function buildDeterministicIntentSpec(req: WorkerAiRequest): IntentRouter
   const normalizedPrompt = req.prompt.trim().replace(/[?？!！。.，,]+$/g, "").trim();
   const isUltraVagueTerm = ULTRA_VAGUE_PROMPT_RE.test(normalizedPrompt);
   if (!hasExplicitConfirmation && spec.ambiguity.score >= 0.7 && isUltraVagueTerm) {
-    const clarifyingQuestions = buildClarifyingQuestions(spec.topic, quick, locale);
+    const clarifyingQuestions = buildClarifyingQuestions(spec.topic, quick, promptLocale);
     spec.ambiguity.clarifyingQuestions = clarifyingQuestions;
     spec.routeTier = "B";
     return {
@@ -733,7 +735,8 @@ export async function routeGenerateMapIntent(
 
     if (!merged.success) return baseline;
     const spec = merged.data;
-    const locale = req.locale === "en" ? "en" : "zh";
+    const fullLocale: Locale = req.locale ?? "zh";
+    const promptLocale: "zh" | "en" = isChineseLocale(fullLocale) ? "zh" : "en";
     const totalSourceChars = (req.sourcePassages ?? []).reduce((sum, p) => sum + p.quote.length, 0) + req.prompt.length;
 
     if (!req.skipClarify && totalSourceChars > 1_500) {
@@ -741,7 +744,7 @@ export async function routeGenerateMapIntent(
       return {
         spec,
         routeTier: "C",
-        outlineDraft: buildOutlineDraftFromSpec(spec, req, locale),
+        outlineDraft: buildOutlineDraftFromSpec(spec, req, promptLocale),
         routerUsedModel: true,
       };
     }
@@ -749,8 +752,8 @@ export async function routeGenerateMapIntent(
     const normalizedPrompt = req.prompt.trim().replace(/[?？!！。.，,]+$/g, "").trim();
     const isUltraVagueTerm = ULTRA_VAGUE_PROMPT_RE.test(normalizedPrompt);
     if (!req.skipClarify && spec.ambiguity.score >= 0.7 && isUltraVagueTerm && !req.userIntentHints?.goalArchetype) {
-      const quick = inferQuickIntentHints(req.prompt, { locale });
-      const questions = buildClarifyingQuestions(spec.topic, quick, locale);
+      const quick = inferQuickIntentHints(req.prompt, { locale: fullLocale });
+      const questions = buildClarifyingQuestions(spec.topic, quick, promptLocale);
       spec.ambiguity.clarifyingQuestions = questions;
       spec.routeTier = "B";
       return {

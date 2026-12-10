@@ -142,6 +142,13 @@ export interface WebMessages {
     mapTitle: string;
     mapDesc: string;
   };
+  errorBoundary: {
+    eyebrow: string;
+    title: string;
+    desc: string;
+    reload: string;
+    backToWorkspace: string;
+  };
   workspace: {
     sidebarAria: string;
     libraryAria: string;
@@ -171,6 +178,7 @@ export interface WebMessages {
     navHome: string;
     navShared: string;
     navSearch: string;
+    navMcp: string;
     navPlanUsage: string;
     logoutTitle: string;
     logoutFailed: string;
@@ -204,6 +212,16 @@ export interface WebMessages {
     loadingPreview: string;
     previewUnavailable: string;
     viewAll: string;
+    importFile: string;
+    importingFile: string;
+    importUnsupported: string;
+    importTooLarge: (mb: number) => string;
+    importFailed: (detail: string) => string;
+    templates: string;
+    templatePickerEyebrow: string;
+    templatePickerTitle: string;
+    templatePickerDesc: string;
+    useTemplate: string;
   };
   cmdk: {
     dialogAria: string;
@@ -214,6 +232,8 @@ export interface WebMessages {
     groupActions: string;
     knowledgeMatches: (count: number) => string;
     newMap: string;
+    importFile: string;
+    browseTemplates: string;
     toggleTheme: string;
     toggleLang: string;
     switchToLang: (nativeName: string) => string;

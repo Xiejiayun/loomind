@@ -1,20 +1,19 @@
-import { lazy, Suspense, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { lazy, Suspense, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import {
   ArrowRight,
   Command,
-  CopyPlus,
   FilePlus2,
   FileText,
+  FileUp,
   FolderOpen,
   Gauge,
-  GitBranch,
   Globe,
+  LayoutGrid,
   LogOut,
   Mail,
   Menu,
   PanelLeft,
   Plus,
-  RotateCcw,
   Search,
   Sparkles,
   SquarePen,
@@ -28,10 +27,10 @@ import { authRequest } from "./auth/session.js";
 import type { Session } from "./auth/shared.js";
 import {
   acceptInboxInvite,
+  bootstrapWorkspace,
   createWorkspace,
   declineInboxInvite,
   deleteWorkspace,
-  getWorkspaceOrder,
   leaveWorkspace,
   listInboxInvites,
   listWorkspaces,
@@ -41,12 +40,11 @@ import {
   type WorkspaceSummary,
 } from "./api.js";
 import { clearLocalAiChatCache, seedLocalAiChatCache } from "./drafts/ai-chat.js";
-import { deleteCloud, emptyTrash, listCloud, listTrash, restoreCloud, type TrashedMapSummary } from "./drafts/cloud.js";
+import { deleteCloud, listCloud } from "./drafts/cloud.js";
 import { mapTitle, MAP_ID, type MindmapSummary } from "./drafts/shared.js";
 import { ConfirmDialog } from "./ConfirmDialog.js";
 import { getWebMessages, useI18n } from "./i18n.js";
 import { formatRelativeTime, WorkspaceMapsView } from "./WorkspaceMapsView.js";
-import { WorkspaceCommandK } from "./WorkspaceCommandK.js";
 import { WorkspaceTree } from "./WorkspaceTree.js";
 import { buildWorkspaceGroups, mapGroupId, PERSONAL, SHARED, spaceFromPath, spacePath } from "./workspace-groups.js";
 import { RecentMapThumbnail } from "./RecentMapThumbnail.js";
@@ -60,23 +58,28 @@ import {
   type OutlineSubmissionMode,
 } from "./home-composer.js";
 import { createLocalMap, deleteLocal, detachLocalWorkspace, listLocalMaps, loadLocal, saveLocal, updateLocalMapWorkspace } from "./persistence.js";
-import { ShareDialog, type ShareTarget } from "./ShareDialog.js";
-import { McpConnectDialog } from "./McpConnectDialog.js";
-import { PlanUsageDialog } from "./PlanUsageDialog.js";
-import { clearStagedTryImport, readStagedTryChat, readStagedTryDocument } from "./try-handoff.js";
+import type { ShareTarget } from "./ShareDialog.js";
 import { Brand, LanguageToggle, ThemeToggle, type UiTheme } from "./ui.js";
+
+const ShareDialog = lazy(() => import("./ShareDialog.js").then(({ ShareDialog }) => ({ default: ShareDialog })));
+const McpConnectDialog = lazy(() => import("./McpConnectDialog.js").then(({ McpConnectDialog }) => ({ default: McpConnectDialog })));
+const PlanUsageDialog = lazy(() => import("./PlanUsageDialog.js").then(({ PlanUsageDialog }) => ({ default: PlanUsageDialog })));
+const WorkspaceCommandK = lazy(() => import("./WorkspaceCommandK.js").then(({ WorkspaceCommandK }) => ({ default: WorkspaceCommandK })));
+const TrashMapsView = lazy(() => import("./TrashMapsView.js").then(({ TrashMapsView }) => ({ default: TrashMapsView })));
+const TemplatePickerDialog = lazy(() => import("./TemplatePickerDialog.js").then(({ TemplatePickerDialog }) => ({ default: TemplatePickerDialog })));
 
 let inFlightTryImport: Promise<{ id: string; doc: MindmapDocument } | null> | null = null;
 
 function importStagedTryOnce(owner: string): Promise<{ id: string; doc: MindmapDocument } | null> {
   if (inFlightTryImport) return inFlightTryImport;
-  const importedDoc = readStagedTryDocument();
-  const importedChat = importedDoc ? readStagedTryChat() : null;
-  if (!importedDoc) {
-    clearStagedTryImport();
-    return Promise.resolve(null);
-  }
   inFlightTryImport = (async () => {
+    const { clearStagedTryImport, readStagedTryChat, readStagedTryDocument } = await import("./try-handoff.js");
+    const importedDoc = readStagedTryDocument();
+    const importedChat = importedDoc ? readStagedTryChat() : null;
+    if (!importedDoc) {
+      clearStagedTryImport();
+      return null;
+    }
     const id = await createLocalMap(owner, importedDoc, null);
     if (importedChat?.length) {
       seedLocalAiChatCache(owner, id, importedChat);
@@ -116,6 +119,7 @@ export function WorkspaceApp({ route, session, changeSession, theme, toggleTheme
   const [workspaces, setWorkspaces] = useState<WorkspaceSummary[]>([]);
   const [inboxInvites, setInboxInvites] = useState<InboxInvite[]>([]);
   const [loading, setLoading] = useState(true);
+  const [cloudHydrated, setCloudHydrated] = useState(false);
   const [listError, setListError] = useState("");
   const [actionError, setActionError] = useState("");
   const [activeWorkspaceId, setActiveWorkspaceId] = useState<string | null>(() => {
@@ -138,11 +142,16 @@ export function WorkspaceApp({ route, session, changeSession, theme, toggleTheme
   const [mcpDialogOpen, setMcpDialogOpen] = useState(false);
   const [planDialogOpen, setPlanDialogOpen] = useState(false);
   const [workspaceDialogOpen, setWorkspaceDialogOpen] = useState(false);
+  const [templateDialogOpen, setTemplateDialogOpen] = useState(false);
+  const [templateTargetSpaceId, setTemplateTargetSpaceId] = useState<string | null>(null);
+  const [importingFile, setImportingFile] = useState(false);
   const [cmdkOpen, setCmdkOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const drawerClose = useRef<HTMLButtonElement>(null);
   const editorCleanupRef = useRef<(() => void) | null>(null);
+  const importFileInputRef = useRef<HTMLInputElement>(null);
+  const importTargetSpaceRef = useRef<string | null>(null);
 
   const editorMatch = /^\/app\/mindmaps\/([^/]+)$/.exec(route.pathname);
   const mapId = editorMatch?.[1] ?? null;
@@ -173,44 +182,71 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
 
   useEffect(() => {
     let active = true;
-    void (async () => {
-      const failures: string[] = [];
-      const messages = getWebMessages().workspace;
-      const loadLocalSide = async (): Promise<MindmapSummary[]> => {
-        let local = await listLocalMaps(owner);
-        if (!local.length) {
-          const legacy = await loadLocal(owner);
-          if (legacy) {
-            const id = crypto.randomUUID();
-            await saveLocal(owner, { ...legacy, workspaceId: null, access: "owner" }, id);
-            local = [{ id, title: mapTitle(legacy.document), updatedAt: "", workspaceId: null, access: "owner" }];
-          }
+    setLoading(true);
+    setCloudHydrated(false);
+    setListError("");
+    const failures: string[] = [];
+    const messages = getWebMessages().workspace;
+
+    const loadLocalSide = async (): Promise<MindmapSummary[]> => {
+      let local = await listLocalMaps(owner);
+      if (!local.length) {
+        const legacy = await loadLocal(owner);
+        if (legacy) {
+          const id = crypto.randomUUID();
+          await saveLocal(owner, { ...legacy, workspaceId: null, access: "owner" }, id);
+          local = [{ id, title: mapTitle(legacy.document), updatedAt: "", workspaceId: null, access: "owner" }];
         }
-        return local;
-      };
-      const [local, remote, spaces, order, inbox] = await Promise.all([
-        loadLocalSide().catch((reason) => { failures.push(errorText(reason, messages.readLocalError)); return [] as MindmapSummary[]; }),
-        listCloud(owner).catch((reason) => { failures.push(errorText(reason, messages.readCloudError)); return null; }),
-        listWorkspaces().catch((reason) => { failures.push(errorText(reason, messages.readSpacesError)); return null; }),
-        getWorkspaceOrder(owner).catch((reason) => { failures.push(errorText(reason, messages.orderFailed)); return null; }),
-        listInboxInvites().catch(() => [] as InboxInvite[]),
-      ]);
+      }
+      return local;
+    };
+
+    const localPromise = loadLocalSide().catch((reason) => {
+      failures.push(errorText(reason, messages.readLocalError));
+      return [] as MindmapSummary[];
+    });
+
+    const cloudPromise = bootstrapWorkspace(owner).catch((reason) => {
+      failures.push(errorText(reason, messages.readCloudError));
+      return null;
+    });
+
+    // Stage 1: render workspace shell & direct local `/app/mindmaps/:id` immediately from IndexedDB.
+    void localPromise.then((local) => {
       if (!active) return;
-      const remoteIds = remote ? new Set(remote.map((cloud) => cloud.id)) : null;
-      const merged = remote
-        ? [
-            ...remote,
-            ...local
-              .filter((item) => !remoteIds!.has(item.id))
-              .map((item) => ({ ...item, localOnly: true })),
-          ]
-        : local;
-      setMaps(sortMaps(merged));
-      setWorkspaces(spaces ?? []);
-      setInboxInvites(inbox);
-      setWorkspaceOrder(spaces ? order : null);
-      setActiveWorkspaceId((current) => spaces?.some((space) => space.id === current && space.role !== "viewer") ? current : null);
+      setMaps((current) => {
+        if (current.length > 0) return current;
+        return sortMaps(local);
+      });
+      if (failures.length > 0) setListError(failures.join(" "));
+      setLoading(false);
+    });
+
+    // Stage 2: hydrate cloud bootstrap (maps, workspaces, order, inbox invites) in 1 request.
+    void Promise.all([localPromise, cloudPromise]).then(async ([local, bootstrap]) => {
+      if (!active) return;
+      if (bootstrap) {
+        const remoteIds = new Set(bootstrap.maps.map((cloud) => cloud.id));
+        setMaps((current) => {
+          const localById = new Map<string, MindmapSummary>();
+          for (const item of local) localById.set(item.id, item);
+          for (const item of current) {
+            if (!remoteIds.has(item.id)) localById.set(item.id, item);
+          }
+          const localOnly = Array.from(localById.values())
+            .filter((item) => !remoteIds.has(item.id))
+            .map((item) => ({ ...item, localOnly: true }));
+          return sortMaps([...bootstrap.maps, ...localOnly]);
+        });
+        setWorkspaces(bootstrap.workspaces);
+        setInboxInvites(bootstrap.inboxInvites);
+        setWorkspaceOrder(bootstrap.order);
+        setActiveWorkspaceId((current) =>
+          bootstrap.workspaces.some((space) => space.id === current && space.role !== "viewer") ? current : null,
+        );
+      }
       setListError(failures.join(" "));
+      setCloudHydrated(true);
       setLoading(false);
 
       if (new URLSearchParams(window.location.search).get("importTry") === "1") {
@@ -234,7 +270,8 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
           }
         }
       }
-    })();
+    });
+
     return () => { active = false; };
   }, [owner]);
 
@@ -312,6 +349,38 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
   async function createMap(document: MindmapDocument, workspaceId: string | null, aiInput?: string | InitialAiPayload) {
     const id = await createLocalMap(owner, document, workspaceId);
     openCreatedMap(id, mapTitle(document), workspaceId, aiInput);
+  }
+
+  const triggerFileImport = useCallback((workspaceId: string | null) => {
+    importTargetSpaceRef.current = workspaceId;
+    importFileInputRef.current?.click();
+  }, []);
+
+  const openTemplatePicker = useCallback((workspaceId: string | null) => {
+    setTemplateTargetSpaceId(workspaceId);
+    setTemplateDialogOpen(true);
+  }, []);
+
+  async function handleImportedFileChange(event: ChangeEvent<HTMLInputElement>) {
+    const input = event.currentTarget;
+    const file = input.files?.[0];
+    input.value = "";
+    if (!file || importingFile) return;
+    setImportingFile(true);
+    setActionError("");
+    try {
+      const { importMindmapFile } = await import("./file-import.js");
+      const doc = await importMindmapFile(file);
+      const targetSpaceId = importTargetSpaceRef.current;
+      const validSpaceId = workspaces.some((space) => space.id === targetSpaceId && space.role !== "viewer")
+        ? targetSpaceId
+        : null;
+      await createMap(doc, validSpaceId);
+    } catch (reason) {
+      setActionError(errorText(reason, t.home.createError));
+    } finally {
+      setImportingFile(false);
+    }
   }
 
   function openCreatedMap(id: string, title: string, workspaceId: string | null, aiInput?: string | InitialAiPayload) {
@@ -516,7 +585,7 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
           <Trash2 size={14}/><span>{t.trash.navLabel}</span>
         </AppLink>
         <button type="button" className="lm-nav-item" onClick={() => { setMobileOpen(false); setMcpDialogOpen(true); }}>
-          <Terminal size={14}/><span>MCP / Agent</span>
+          <Terminal size={14}/><span>{t.workspace.navMcp}</span>
         </button>
         <button type="button" className="lm-nav-item" onClick={() => { setMobileOpen(false); setPlanDialogOpen(true); }}>
           <Gauge size={14}/><span>{t.workspace.navPlanUsage}</span>
@@ -600,6 +669,8 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
               listError={listError}
             />
           </Suspense>
+        ) : !cloudHydrated && MAP_ID.test(mapId) ? (
+          <div className="lm-loading">{t.common.openingMap}</div>
         ) : (
           <div className="lm-not-found">
             <span className="lm-eyebrow">{t.notFound.eyebrow}</span>
@@ -637,19 +708,21 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
               onMove={moveMap} onDelete={requestDeleteMap} onTemplateCopy={openCreatedMap}
               onDeleteSpace={requestDeleteSpace} onLeaveSpace={requestLeaveSpace}/>
           ) : route.pathname === "/app/trash" ? (
-            <TrashMapsView
-              owner={owner}
-              workspaces={workspaces}
-              onRestored={async () => {
-                const remote = await listCloud(owner).catch(() => null);
-                if (remote) {
-                  setMaps((current) => {
-                    const localOnly = current.filter((item) => item.localOnly && !remote.some((cloud) => cloud.id === item.id));
-                    return sortMaps([...remote, ...localOnly]);
-                  });
-                }
-              }}
-            />
+            <Suspense fallback={<div className="lm-loading">{t.trash.loading}</div>}>
+              <TrashMapsView
+                owner={owner}
+                workspaces={workspaces}
+                onRestored={async () => {
+                  const remote = await listCloud(owner).catch(() => null);
+                  if (remote) {
+                    setMaps((current) => {
+                      const localOnly = current.filter((item) => item.localOnly && !remote.some((cloud) => cloud.id === item.id));
+                      return sortMaps([...remote, ...localOnly]);
+                    });
+                  }
+                }}
+              />
+            </Suspense>
           ) : route.pathname === "/app" ? (
             <HomeComposerView
               owner={owner}
@@ -657,7 +730,10 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
               activeWorkspaceId={activeWorkspaceId}
               workspaces={workspaces}
               recentMaps={recent}
+              importingFile={importingFile}
               onCreate={createMap}
+              onImportFile={triggerFileImport}
+              onOpenTemplates={openTemplatePicker}
               onDeleteMap={requestDeleteMap}
             />
           ) : (
@@ -670,16 +746,53 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
       )}
     </div>
 
-    <ShareDialog
-      target={shareTarget}
-      onClose={() => setShareTarget(null)}
-      onMemberCountChange={(target, count) => {
-        if (target.type !== "workspace") return;
-        setWorkspaces((current) => current.map((space) => space.id === target.id ? { ...space, memberCount: count } : space));
-      }}
+    <input
+      ref={importFileInputRef}
+      type="file"
+      hidden
+      accept=".xmind,.md,.markdown,.opml,.xml,.json"
+      onChange={(event) => void handleImportedFileChange(event)}
     />
-    <McpConnectDialog open={mcpDialogOpen} onClose={() => setMcpDialogOpen(false)}/>
-    <PlanUsageDialog open={planDialogOpen} onClose={() => setPlanDialogOpen(false)}/>
+    {shareTarget && (
+      <Suspense fallback={null}>
+        <ShareDialog
+          target={shareTarget}
+          onClose={() => setShareTarget(null)}
+          onMemberCountChange={(target, count) => {
+            if (target.type === "workspace") {
+              setWorkspaces((current) => current.map((space) => space.id === target.id ? { ...space, memberCount: count } : space));
+            } else {
+              setMaps((current) => current.map((item) => item.id === target.id ? { ...item, shared: count > 0 || Boolean(item.workspaceId) } : item));
+            }
+          }}
+        />
+      </Suspense>
+    )}
+    {mcpDialogOpen && (
+      <Suspense fallback={null}>
+        <McpConnectDialog open={mcpDialogOpen} onClose={() => setMcpDialogOpen(false)}/>
+      </Suspense>
+    )}
+    {planDialogOpen && (
+      <Suspense fallback={null}>
+        <PlanUsageDialog open={planDialogOpen} onClose={() => setPlanDialogOpen(false)}/>
+      </Suspense>
+    )}
+    {templateDialogOpen && (
+      <Suspense fallback={null}>
+        <TemplatePickerDialog
+          open={templateDialogOpen}
+          theme={theme}
+          onClose={() => setTemplateDialogOpen(false)}
+          onSelect={async (doc) => {
+            const validSpaceId = workspaces.some((space) => space.id === templateTargetSpaceId && space.role !== "viewer")
+              ? templateTargetSpaceId
+              : null;
+            await createMap(doc, validSpaceId);
+          }}
+        />
+      </Suspense>
+    )}
     <CreateWorkspaceDialog open={workspaceDialogOpen} onClose={() => setWorkspaceDialogOpen(false)} onCreate={createSpace}/>
     <ConfirmDialog
       open={confirmAction !== null}
@@ -739,29 +852,38 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
       }}
       onClose={() => setConfirmAction(null)}
     />
-    <WorkspaceCommandK
-      open={cmdkOpen}
-      owner={owner}
-      maps={maps}
-      workspaces={workspaces}
-      onClose={() => setCmdkOpen(false)}
-      onToggleTheme={toggleTheme}
-      onToggleLocale={() => { toggleLocale(); }}
-      onQuickAiCreate={async (prompt) => {
-        const doc = documentFromTopic(aiSeedTitle(prompt), DEFAULT_TEMPLATE_ID);
-        await createMap(doc, activeWorkspaceId, prompt);
-      }}
-    />
+    {cmdkOpen && (
+      <Suspense fallback={null}>
+        <WorkspaceCommandK
+          open={cmdkOpen}
+          owner={owner}
+          maps={maps}
+          workspaces={workspaces}
+          onClose={() => setCmdkOpen(false)}
+          onToggleTheme={toggleTheme}
+          onToggleLocale={() => { toggleLocale(); }}
+          onImportFile={() => triggerFileImport(activeWorkspaceId)}
+          onOpenTemplates={() => openTemplatePicker(activeWorkspaceId)}
+          onQuickAiCreate={async (prompt) => {
+            const doc = documentFromTopic(aiSeedTitle(prompt), DEFAULT_TEMPLATE_ID);
+            await createMap(doc, activeWorkspaceId, prompt);
+          }}
+        />
+      </Suspense>
+    )}
   </div>;
 }
 
-function HomeComposerView({ owner, theme, activeWorkspaceId, workspaces, recentMaps, onCreate, onDeleteMap }: {
+function HomeComposerView({ owner, theme, activeWorkspaceId, workspaces, recentMaps, importingFile, onCreate, onImportFile, onOpenTemplates, onDeleteMap }: {
   owner: string;
   theme: UiTheme;
   activeWorkspaceId: string | null;
   workspaces: WorkspaceSummary[];
   recentMaps: MindmapSummary[];
+  importingFile: boolean;
   onCreate: (document: MindmapDocument, workspaceId: string | null, aiInput?: string | InitialAiPayload) => Promise<void>;
+  onImportFile: (workspaceId: string | null) => void;
+  onOpenTemplates: (workspaceId: string | null) => void;
   onDeleteMap: (map: MindmapSummary) => void;
 }) {
   const { locale, t } = useI18n();
@@ -911,8 +1033,8 @@ function HomeComposerView({ owner, theme, activeWorkspaceId, workspaces, recentM
           )}
 
           <div className="lm-composer-bar">
-            {writable.length > 0 && (
-              <div className="lm-composer-controls">
+            <div className="lm-composer-controls">
+              {writable.length > 0 && (
                 <label className="lm-chip-select" title={t.home.spaceTitle}>
                   <FolderOpen size={12}/>
                   <select aria-label={t.home.spaceAria} value={workspaceId ?? ""} onChange={(e) => setWorkspaceId(e.target.value || null)}>
@@ -920,8 +1042,26 @@ function HomeComposerView({ owner, theme, activeWorkspaceId, workspaces, recentM
                     {writable.map((space) => <option key={space.id} value={space.id}>{space.name}</option>)}
                   </select>
                 </label>
-              </div>
-            )}
+              )}
+              <button
+                type="button"
+                className="lm-chip-select lm-composer-action-btn"
+                disabled={busy || importingFile}
+                onClick={() => onImportFile(workspaceId)}
+              >
+                <FileUp size={12} aria-hidden="true"/>
+                <span>{importingFile ? t.home.importingFile : t.home.importFile}</span>
+              </button>
+              <button
+                type="button"
+                className="lm-chip-select lm-composer-action-btn"
+                disabled={busy || importingFile}
+                onClick={() => onOpenTemplates(workspaceId)}
+              >
+                <LayoutGrid size={12} aria-hidden="true"/>
+                <span>{t.home.templates}</span>
+              </button>
+            </div>
 
             <div className="lm-composer-submit-group">
               <span className="lm-composer-shortcut" aria-hidden="true">{t.home.shortcutHint}</span>
@@ -1008,190 +1148,4 @@ function CreateWorkspaceDialog({ open, onClose, onCreate }: { open: boolean; onC
     {error && <p className="lm-form-error" role="alert">{error}</p>}
     <div className="lm-modal-actions"><button type="button" className="lm-secondary-button" onClick={() => dialog.current?.close()}>{t.common.cancel}</button><button type="submit" className="lm-primary-button" disabled={busy || !name.trim()}>{busy ? t.createSpaceDialog.creating : t.createSpaceDialog.submit}</button></div>
   </form></dialog>;
-}
-
-function TrashMapsView({ owner, workspaces, onRestored }: {
-  owner: string;
-  workspaces: WorkspaceSummary[];
-  onRestored: () => Promise<void>;
-}) {
-  const { locale, t } = useI18n();
-  const [items, setItems] = useState<TrashedMapSummary[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [busyId, setBusyId] = useState<string | null>(null);
-  const [confirmTrash, setConfirmTrash] = useState<
-    | { kind: "single"; item: TrashedMapSummary }
-    | { kind: "all"; count: number }
-    | null
-  >(null);
-  const [error, setError] = useState("");
-  const workspaceNames = useMemo(() => new Map(workspaces.map((space) => [space.id, space.name])), [workspaces]);
-
-  useEffect(() => {
-    let active = true;
-    setLoading(true);
-    setError("");
-    void listTrash(owner)
-      .then((rows) => { if (active) setItems(rows); })
-      .catch((reason) => { if (active) setError(errorText(reason, t.trash.loadError)); })
-      .finally(() => { if (active) setLoading(false); });
-    return () => { active = false; };
-  }, [owner, t.trash.loadError]);
-
-  async function handleRestore(id: string, asCopy: boolean) {
-    setBusyId(id);
-    setError("");
-    try {
-      const result = await restoreCloud(owner, id, asCopy);
-      if (!asCopy) setItems((prev) => prev.filter((item) => item.id !== id));
-      await onRestored();
-      if (asCopy && result.id) navigate(`/app/mindmaps/${result.id}`);
-    } catch (reason) {
-      setError(errorText(reason, t.trash.actionError));
-    } finally {
-      setBusyId(null);
-    }
-  }
-
-  async function performPermanentDelete(item: TrashedMapSummary) {
-    setBusyId(item.id);
-    setError("");
-    try {
-      await deleteCloud(owner, item.id, true);
-      await deleteLocal(owner, item.id).catch(() => {});
-      clearLocalAiChatCache(owner, item.id);
-      setItems((prev) => prev.filter((row) => row.id !== item.id));
-    } finally {
-      setBusyId(null);
-    }
-  }
-
-  async function performEmptyTrash() {
-    setError("");
-    const toClean = items.map((row) => row.id);
-    await emptyTrash(owner);
-    await Promise.all(toClean.map(async (id) => {
-      await deleteLocal(owner, id).catch(() => {});
-      clearLocalAiChatCache(owner, id);
-    }));
-    setItems([]);
-  }
-
-  return (
-    <div className="lm-content-wide lm-trash-page">
-      <header className="lm-trash-header">
-        <div className="lm-trash-header-copy">
-          <span className="lm-eyebrow">TRASH / RECYCLE BIN</span>
-          <h1>
-            {t.trash.title}
-            {!loading && <span className="lm-library-count">{items.length}</span>}
-          </h1>
-          <p className="lm-trash-desc">{t.trash.desc}</p>
-        </div>
-        {!loading && items.length > 0 && (
-          <div className="lm-trash-header-actions">
-            <button
-              type="button"
-              className="lm-danger-button"
-              onClick={() => setConfirmTrash({ kind: "all", count: items.length })}
-            >
-              <Trash2 size={14} aria-hidden="true" />
-              {t.trash.emptyTrashBtn}
-            </button>
-          </div>
-        )}
-      </header>
-      {error && <p className="lm-form-error lm-trash-error" role="alert">{error}</p>}
-      {loading ? (
-        <div className="lm-library-empty lm-trash-empty" role="status" aria-live="polite">
-          <span className="lm-empty-icon"><Trash2 size={20} aria-hidden="true" /></span>
-          <p className="lm-trash-loading-text">{t.trash.loading}</p>
-        </div>
-      ) : items.length === 0 ? (
-        <div className="lm-library-empty lm-trash-empty">
-          <span className="lm-empty-icon"><Trash2 size={20} aria-hidden="true" /></span>
-          <h2>{t.trash.emptyTitle}</h2>
-          <p>{t.trash.emptyDesc}</p>
-        </div>
-      ) : (
-        <div className="lm-trash-list" role="list" aria-label={t.trash.title}>
-          {items.map((item) => {
-            const originLabel = item.workspaceId ? workspaceNames.get(item.workspaceId) : t.common.myMaps;
-            return (
-              <div key={item.id} className="lm-trash-row" role="listitem">
-                <div className="lm-trash-row-main">
-                  <span className="lm-trash-row-icon" aria-hidden="true">
-                    <GitBranch size={15} />
-                  </span>
-                  <div className="lm-trash-row-info">
-                    <strong className="lm-trash-row-title" title={item.title}>{item.title}</strong>
-                    <div className="lm-trash-row-meta">
-                      <span className="lm-trash-badge">v{item.revision}</span>
-                      {originLabel && (
-                        <>
-                          <span className="lm-trash-meta-sep" aria-hidden="true">·</span>
-                          <span className="lm-trash-origin">{originLabel}</span>
-                        </>
-                      )}
-                      <span className="lm-trash-meta-sep" aria-hidden="true">·</span>
-                      <span>{t.trash.deletedAt(formatRelativeTime(item.deletedAt, locale))}</span>
-                    </div>
-                  </div>
-                </div>
-                <div className="lm-trash-row-actions">
-                  <button
-                    type="button"
-                    className="lm-primary-button lm-trash-action-btn"
-                    disabled={busyId === item.id}
-                    onClick={() => void handleRestore(item.id, false)}
-                  >
-                    <RotateCcw size={13} aria-hidden="true" />
-                    {t.trash.restoreBtn}
-                  </button>
-                  <button
-                    type="button"
-                    className="lm-secondary-button lm-trash-action-btn"
-                    disabled={busyId === item.id}
-                    onClick={() => void handleRestore(item.id, true)}
-                  >
-                    <CopyPlus size={13} aria-hidden="true" />
-                    {t.trash.restoreCopyBtn}
-                  </button>
-                  <button
-                    type="button"
-                    className="lm-danger-button lm-trash-action-btn"
-                    disabled={busyId === item.id}
-                    onClick={() => setConfirmTrash({ kind: "single", item })}
-                  >
-                    <Trash2 size={13} aria-hidden="true" />
-                    {t.trash.deleteForeverBtn}
-                  </button>
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      )}
-      <ConfirmDialog
-        open={confirmTrash !== null}
-        eyebrow={t.deleteDialog.permanentEyebrow}
-        title={confirmTrash?.kind === "all" ? t.trash.emptyTrashTitle : t.deleteDialog.permanentTitle}
-        description={
-          confirmTrash?.kind === "all"
-            ? t.trash.emptyTrashConfirm(confirmTrash.count)
-            : confirmTrash?.kind === "single"
-              ? t.trash.permanentConfirm(confirmTrash.item.title)
-              : ""
-        }
-        confirmLabel={confirmTrash?.kind === "all" ? t.trash.emptyTrashBtn : t.trash.deleteForeverBtn}
-        busyLabel={t.deleteDialog.deleting}
-        onConfirm={async () => {
-          if (!confirmTrash) return;
-          if (confirmTrash.kind === "all") await performEmptyTrash();
-          else await performPermanentDelete(confirmTrash.item);
-        }}
-        onClose={() => setConfirmTrash(null)}
-      />
-    </div>
-  );
 }

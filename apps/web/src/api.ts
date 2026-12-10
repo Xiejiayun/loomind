@@ -2,10 +2,17 @@ import { getLocale } from "@mindmap/core/i18n";
 import { captureDbBookmark, dbBookmarkHeaders } from "./db-bookmark.js";
 import { getWebMessages } from "./i18n.js";
 import { OWNER_HEADER } from "./drafts/shared.js";
+import type { MindmapSummary } from "./drafts/shared.js";
 import type { ReviewDetail, ReviewList } from "./drafts/reviews.js";
 import type { WorkspaceSummary } from "./workspace-groups.js";
 
 export type { WorkspaceSummary } from "./workspace-groups.js";
+export interface WorkspaceBootstrapResponse {
+  maps: MindmapSummary[];
+  workspaces: WorkspaceSummary[];
+  order: string[];
+  inboxInvites: InboxInvite[];
+}
 export interface ShareSummary { id: string; role: "editor" | "viewer"; expiresAt: string }
 export interface CreatedShare extends ShareSummary { token: string }
 export interface DirectShareSummary { id: string; type: "workspace" | "mindmap"; resourceId: string; email: string; role: "editor" | "viewer"; createdAt: string; expiresAt: string }
@@ -40,6 +47,8 @@ function send<T>(path: string, value: unknown, method = "POST") {
   return request<T>(path, { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(value) });
 }
 
+export const bootstrapWorkspace = (owner: string) =>
+  request<WorkspaceBootstrapResponse>("/api/workspace/bootstrap", { headers: { [OWNER_HEADER]: owner } });
 export const listWorkspaces = () => request<WorkspaceSummary[]>("/api/workspaces");
 export interface TeamTemplate { id: string; title: string; createdAt: string }
 const templatesPath = (workspace: string) => `/api/workspaces/${encodeURIComponent(workspace)}/templates`;

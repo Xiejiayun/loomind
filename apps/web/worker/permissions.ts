@@ -77,7 +77,13 @@ export const accessibleMindmapsListSql = `
       WHEN m.owner = ?1 THEN 'owner'
       WHEN w.owner = ?1 OR wm.role = 'editor' OR mm.role = 'editor' THEN 'editor'
       ELSE 'viewer'
-    END AS access
+    END AS access,
+    CASE
+      WHEN m.workspace_id IS NOT NULL OR m.owner != ?1
+        OR EXISTS (SELECT 1 FROM mindmap_members mm2 WHERE mm2.mindmap_id = m.id)
+      THEN 1
+      ELSE 0
+    END AS shared
   FROM candidate_ids c
   JOIN mindmaps m ON m.id = c.id
   LEFT JOIN workspaces w ON w.id = m.workspace_id

@@ -16,7 +16,7 @@ export interface KnowledgeHit {
 export interface WorkspaceCommandItem {
   id: string;
   group: WorkspaceCommandGroup;
-  kind: "ai" | "map" | "new-map" | "theme" | "locale" | "space" | "knowledge";
+  kind: "ai" | "map" | "new-map" | "import-file" | "templates" | "theme" | "locale" | "space" | "knowledge";
   label: string;
   meta?: string;
   accent?: boolean;
@@ -39,6 +39,8 @@ export interface WorkspaceCommandInput {
     sharedMaps: string;
     createWithAi: (prompt: string) => string;
     newMap: string;
+    importFile?: string;
+    browseTemplates?: string;
     toggleTheme: string;
     toggleLang: string;
     switchToLang?: (nativeName: string) => string;
@@ -95,6 +97,8 @@ export function buildWorkspaceCommandItems(input: WorkspaceCommandInput): Worksp
 
   const actionItems: WorkspaceCommandItem[] = [
     { id: "action:new-map", group: "actions", kind: "new-map", label: input.labels.newMap },
+    ...(input.labels.importFile ? [{ id: "action:import-file", group: "actions" as const, kind: "import-file" as const, label: input.labels.importFile }] : []),
+    ...(input.labels.browseTemplates ? [{ id: "action:templates", group: "actions" as const, kind: "templates" as const, label: input.labels.browseTemplates }] : []),
     { id: "action:theme", group: "actions", kind: "theme", label: input.labels.toggleTheme },
     ...localeItems,
     { id: `space:${PERSONAL}`, group: "actions", kind: "space", label: input.labels.openCollection(input.labels.myMaps), spaceId: PERSONAL },

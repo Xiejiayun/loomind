@@ -81,6 +81,8 @@ export function fetchRoomUpdates(owner: string, mapId: string, room: string, cur
 
 const MAX_COALESCED_DELTA_BYTES = 256 * 1024;
 const IDLE_BACKOFF_MS = 60_000;
+const SOLO_ACTIVE_POLL_MS = 30_000;
+const SOLO_IDLE_POLL_MS = 60_000;
 
 interface QueuedDelta {
   fromVersion: ReturnType<LoroSyncAdapter["getVersion"]>;
@@ -108,6 +110,7 @@ export class CollabSession {
   private lastActivityAt = Date.now();
   private approxDocBytes = -1;
   private lastAssetsChars = -1;
+  private soloPrivate: boolean;
 
   constructor(
     private readonly owner: string,
@@ -120,9 +123,31 @@ export class CollabSession {
     public cursor: number,
     public revision: number,
     private readonly refresh: () => void,
+    soloPrivate = false,
   ) {
+    this.soloPrivate = soloPrivate;
     this.color = hashColor(`${displayName}:${this.peerId}`);
     this.lastSentVersion = adapter.getVersion();
+  }
+
+  private isSoloThrottled(): boolean {
+    return this.soloPrivate && this.getRemotePeers().length === 0;
+  }
+
+  setSoloPrivate(solo: boolean): void {
+    if (this.soloPrivate === solo) return;
+    const wasThrottled = this.isSoloThrottled();
+    this.soloPrivate = solo;
+    if (this.closed) return;
+    if (wasThrottled && !this.isSoloThrottled()) {
+      // Map was shared or moved into a workspace: wake up immediately.
+      void this.postUpdate(null);
+      void this.pollNow();
+    } else if (this.pollTimer !== null) {
+      globalThis.clearTimeout(this.pollTimer);
+      this.pollTimer = null;
+      this.scheduleNextPoll();
+    }
   }
 
   private checkExceedsDraftLimit(doc: MindmapDocument, deltaBytes: number): boolean {
@@ -183,6 +208,7 @@ export class CollabSession {
             if (!this.applyRemoteBase64(msg.updateB64)) this.refresh();
           }
           if (msg.selectedTopicIds) {
+            const hadPeers = this.getRemotePeers().length > 0;
             this.peerMap.set(msg.peerId, {
               peerId: msg.peerId,
               name: msg.name,
@@ -191,6 +217,11 @@ export class CollabSession {
               updatedAt: Date.now(),
             });
             this.emitPeers();
+            if (!hadPeers && this.soloPrivate && this.pollTimer !== null) {
+              globalThis.clearTimeout(this.pollTimer);
+              this.pollTimer = null;
+              this.scheduleNextPoll();
+            }
           }
         };
       } catch {
@@ -198,9 +229,11 @@ export class CollabSession {
       }
     }
 
-    // 3. Initial cloud pull + presence heartbeat
+    // 3. Initial cloud pull + presence heartbeat (skip presence-only POST when solo private)
     void this.pollNow();
-    void this.postUpdate(null);
+    if (!this.isSoloThrottled()) {
+      void this.postUpdate(null);
+    }
     if (unsentSince && unsentSince.compare(this.adapter.getVersion()) !== 0) {
       this.lastSentVersion = unsentSince;
       publish();
@@ -227,6 +260,8 @@ export class CollabSession {
       color: this.color,
       selectedTopicIds: this.localSelection,
     });
+    // Skip server presence-only POST on single-user private maps; local BroadcastChannel still syncs same-browser tabs instantly.
+    if (this.isSoloThrottled() && this.pendingDeltaBytes.length === 0) return;
     this.schedulePush(400);
   }
 
@@ -303,7 +338,9 @@ export class CollabSession {
     try {
       do {
         if (this.pendingDeltaBytes.length === 0) {
-          await this.postUpdate(null);
+          if (!this.isSoloThrottled()) {
+            await this.postUpdate(null);
+          }
           break;
         }
         // Coalesce consecutive unattempted small edits into a single frame before their first send,
@@ -458,7 +495,12 @@ export class CollabSession {
   private scheduleNextPoll(): void {
     if (this.closed) return;
     const hasOthers = this.getRemotePeers().length > 0;
-    const interval = hasOthers ? 2_000 : Date.now() - this.lastActivityAt > IDLE_BACKOFF_MS ? 10_000 : 5_000;
+    const isIdle = Date.now() - this.lastActivityAt > IDLE_BACKOFF_MS;
+    const interval = hasOthers
+      ? 2_000
+      : this.soloPrivate
+        ? (isIdle ? SOLO_IDLE_POLL_MS : SOLO_ACTIVE_POLL_MS)
+        : (isIdle ? 10_000 : 5_000);
     this.pollTimer = globalThis.setTimeout(() => {
       this.pollTimer = null;
       void this.pollNow();
@@ -466,6 +508,7 @@ export class CollabSession {
   }
 
   private mergeServerPeers(serverPeers: PeerPresence[]): void {
+    const hadPeers = this.getRemotePeers().length > 0;
     const now = Date.now();
     // Prune stale local broadcast peers (> 20s)
     for (const [id, peer] of this.peerMap) {
@@ -475,7 +518,12 @@ export class CollabSession {
       if (p.peerId === this.peerId) continue;
       this.peerMap.set(p.peerId, p);
     }
+    const nowHasPeers = this.getRemotePeers().length > 0;
     this.emitPeers();
+    if (!hadPeers && nowHasPeers && this.soloPrivate) {
+      // A peer appeared on a previously solo map: announce our presence immediately.
+      this.schedulePush(100);
+    }
   }
 
   private getRemotePeers(): PeerPresence[] {

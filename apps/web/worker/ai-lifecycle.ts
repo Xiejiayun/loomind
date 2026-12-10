@@ -1,3 +1,5 @@
+import { isChineseLocale, type Locale } from "@mindmap/core/i18n";
+
 export const AI_STREAM_LIMITS = {
   firstTextMs: 60_000,
   totalMs: 180_000,
@@ -74,15 +76,16 @@ export interface AiGenerationLifetime {
 
 export async function withinAiDeadline<T>(
   clientSignal: AbortSignal,
-  locale: "zh" | "en" | undefined,
+  locale: Locale | undefined,
   run: (lifetime: AiGenerationLifetime) => Promise<T>,
 ): Promise<T> {
   const controller = new AbortController();
   const cancel = () => controller.abort(clientSignal.reason);
   clientSignal.addEventListener("abort", cancel, { once: true });
   if (clientSignal.aborted) cancel();
+  const isNonZh = Boolean(locale && !isChineseLocale(locale));
   const timeout = () => controller.abort(new AiGenerationError("UPSTREAM_TIMEOUT",
-    locale === "en" ? "AI generation timed out. Please try again." : "AI 生成超时，请重试。"));
+    isNonZh ? "AI generation timed out. Please try again." : "AI 生成超时，请重试。"));
   const firstText = setTimeout(timeout, AI_STREAM_LIMITS.firstTextMs);
   const total = setTimeout(timeout, AI_STREAM_LIMITS.totalMs);
   try {

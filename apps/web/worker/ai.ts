@@ -1,3 +1,4 @@
+import { isChineseLocale, normalizeLocale } from "@mindmap/core/i18n";
 import { HttpError, json, readJson, requireOrigin, securityHeaders } from "./http.js";
 import { searchBeforeGenerationDetailed, searchPitchGapDetailed } from "./ai-search.js";
 import { buildDegradedPitchGapResult } from "./ai-pitch.js";
@@ -58,29 +59,111 @@ function getQuotaLimit(env: Env): number {
   return parsePositiveInt(env.AI_PRO_DAILY_LIMIT, 100);
 }
 
+function parseQuotaFromEntitlement(
+  row: { status: string; aiDailyLimit: number } | undefined,
+  defaultLimit: number,
+): { limit: number; blocked: boolean } {
+  if (!row) return { limit: defaultLimit, blocked: false };
+  if (row.status === "canceled" || row.status === "past_due") {
+    return { limit: 0, blocked: true };
+  }
+  const configured = Number(row.aiDailyLimit);
+  return {
+    limit: Number.isInteger(configured) && configured >= 0 ? configured : defaultLimit,
+    blocked: configured <= 0,
+  };
+}
+
 /**
- * Resolves a user's effective daily AI quota from `account_entitlements`, falling back cleanly
- * to `env.AI_PRO_DAILY_LIMIT` when no custom entitlement row exists.
+ * Resolves a user's effective daily AI quota and today's usage in a single D1 batch,
+ * falling back cleanly when `account_entitlements` is absent in isolated test fixtures.
  */
-async function resolveEffectiveQuotaLimit(env: Env, subject: string): Promise<{ limit: number; blocked: boolean }> {
+async function readQuotaAndUsageBatched(
+  env: Env,
+  subject: string,
+  bucketKey: string,
+  dayKey: string,
+): Promise<{ limit: number; blocked: boolean; used: number; usageError?: boolean }> {
   const defaultLimit = getQuotaLimit(env);
-  if (!env.DB) return { limit: defaultLimit, blocked: false };
+  if (!env.DB) return { limit: defaultLimit, blocked: false, used: 0 };
   try {
-    const row = await env.DB.prepare(
-      "SELECT status, ai_daily_limit AS aiDailyLimit FROM account_entitlements WHERE user_sub = ?",
-    ).bind(subject).first<{ status: string; aiDailyLimit: number }>();
-    if (!row) return { limit: defaultLimit, blocked: false };
-    if (row.status === "canceled" || row.status === "past_due") {
-      return { limit: 0, blocked: true };
-    }
-    const configured = Number(row.aiDailyLimit);
-    return {
-      limit: Number.isInteger(configured) && configured >= 0 ? configured : defaultLimit,
-      blocked: configured <= 0,
-    };
+    const [entitlementRes, usageRes] = await env.DB.batch([
+      env.DB.prepare(
+        "SELECT status, ai_daily_limit AS aiDailyLimit FROM account_entitlements WHERE user_sub = ?",
+      ).bind(subject),
+      env.DB.prepare(
+        "SELECT request_count AS count FROM ai_usage_daily WHERE bucket_key = ? AND day_utc = ? AND tier = 'pro'",
+      ).bind(bucketKey, dayKey),
+    ]);
+    const entitlementRow = (entitlementRes.results as Array<{ status: string; aiDailyLimit: number }> | undefined)?.[0];
+    const usageRow = (usageRes.results as Array<{ count: number }> | undefined)?.[0];
+    const { limit, blocked } = parseQuotaFromEntitlement(entitlementRow, defaultLimit);
+    return { limit, blocked, used: Number(usageRow?.count ?? 0) };
   } catch {
-    // Gracefully tolerate isolated test fixtures that only apply 0005_ai_usage.sql.
-    return { limit: defaultLimit, blocked: false };
+    // Gracefully tolerate isolated test fixtures that only apply 0005_ai_usage.sql (no account_entitlements table).
+    try {
+      const used = await readUsage(env, bucketKey, dayKey);
+      return { limit: defaultLimit, blocked: false, used };
+    } catch {
+      return { limit: defaultLimit, blocked: false, used: 0, usageError: true };
+    }
+  }
+}
+
+type BatchedConsumeResult =
+  | { allowed: true; limit: number; remaining: number }
+  | { allowed: false; blocked: true; limit: 0; remaining: 0 }
+  | { allowed: false; blocked: false; limit: number; remaining: 0; dbError?: boolean };
+
+/**
+ * Atomically checks `account_entitlements` and consumes 1 daily AI credit in a single D1 batch.
+ * Falls back cleanly to `consumeQuotaAtomic` with `defaultLimit` when `account_entitlements` does not exist.
+ */
+async function resolveAndConsumeQuotaBatched(
+  env: Env,
+  subject: string,
+  bucketKey: string,
+  dayKey: string,
+): Promise<BatchedConsumeResult> {
+  const defaultLimit = getQuotaLimit(env);
+  if (!env.DB) return { allowed: true, limit: defaultLimit, remaining: Math.max(0, defaultLimit - 1) };
+  try {
+    const [entitlementRes, , updateRes] = await env.DB.batch([
+      env.DB.prepare(
+        "SELECT status, ai_daily_limit AS aiDailyLimit FROM account_entitlements WHERE user_sub = ?",
+      ).bind(subject),
+      env.DB.prepare(
+        `INSERT INTO ai_usage_daily (bucket_key, day_utc, tier, request_count)
+         VALUES (?, ?, 'pro', 0)
+         ON CONFLICT(bucket_key, day_utc, tier) DO NOTHING`,
+      ).bind(bucketKey, dayKey),
+      env.DB.prepare(
+        `UPDATE ai_usage_daily
+         SET request_count = request_count + 1, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+         WHERE bucket_key = ? AND day_utc = ? AND tier = 'pro'
+           AND COALESCE((SELECT status FROM account_entitlements WHERE user_sub = ?), 'active') NOT IN ('canceled', 'past_due')
+           AND request_count < COALESCE((SELECT ai_daily_limit FROM account_entitlements WHERE user_sub = ?), ?)
+         RETURNING request_count AS count`,
+      ).bind(bucketKey, dayKey, subject, subject, defaultLimit),
+    ]);
+    const entitlementRow = (entitlementRes.results as Array<{ status: string; aiDailyLimit: number }> | undefined)?.[0];
+    const { limit, blocked } = parseQuotaFromEntitlement(entitlementRow, defaultLimit);
+    if (blocked) {
+      return { allowed: false, blocked: true, limit: 0, remaining: 0 };
+    }
+    const rows = (updateRes as { results?: Array<{ count: number }> }).results ?? [];
+    if (rows.length === 0) {
+      return { allowed: false, blocked: false, limit, remaining: 0 };
+    }
+    const nextCount = Number(rows[0].count);
+    return { allowed: true, limit, remaining: Math.max(0, limit - nextCount) };
+  } catch {
+    // Fallback for isolated fixtures that lack `account_entitlements`.
+    const quota = await consumeQuotaAtomic(env, bucketKey, dayKey, defaultLimit);
+    if (!quota.allowed) {
+      return { allowed: false, blocked: false, limit: defaultLimit, remaining: 0, dbError: quota.dbError };
+    }
+    return { allowed: true, limit: defaultLimit, remaining: quota.remaining };
   }
 }
 
@@ -293,8 +376,8 @@ function parseStreamBody(obj: Record<string, unknown>): WorkerAiRequest {
     : null;
   if (!intent) throw new HttpError(400, "不支持的 AI 意图类型。");
   const prompt = typeof obj.prompt === "string" ? obj.prompt.trim() : "";
-  const rawLocale = typeof obj.locale === "string" ? obj.locale.trim().toLowerCase() : "";
-  const locale = rawLocale ? (rawLocale === "zh" || rawLocale.startsWith("zh-") ? "zh" : "en") : undefined;
+  const rawLocale = typeof obj.locale === "string" ? obj.locale.trim() : "";
+  const locale = rawLocale ? normalizeLocale(rawLocale, "en") : undefined;
   const targetTopicId =
     typeof obj.targetTopicId === "string" && obj.targetTopicId.trim()
       ? obj.targetTopicId.trim().slice(0, 120)
@@ -435,19 +518,13 @@ export async function handleAi(
       return json({ code: "INVALID_TIER", error: INVALID_TIER_ERROR }, 400);
     }
     const status = buildConfigStatus(env);
-    const { limit, blocked } = await resolveEffectiveQuotaLimit(env, subject);
-
-    let remaining: number;
-    if (blocked) {
-      remaining = 0;
-    } else {
-      try {
-        const used = await readUsage(env, `sub:${subject}`, utcDayKey());
-        remaining = Math.max(0, limit - used);
-      } catch {
-        remaining = 0;
-      }
-    }
+    const { limit, blocked, used, usageError } = await readQuotaAndUsageBatched(
+      env,
+      subject,
+      `sub:${subject}`,
+      utcDayKey(),
+    );
+    const remaining = blocked || usageError ? 0 : Math.max(0, limit - used);
 
     return json(
       {
@@ -497,32 +574,31 @@ export async function handleAi(
     );
   }
 
-  const { limit, blocked } = await resolveEffectiveQuotaLimit(env, subject);
-  if (blocked) {
-    return json(
-      {
-        code: "PLAN_SUSPENDED",
-        error: "当前账户方案暂不可调用 AI，请检查账户状态。",
-      },
-      403,
-    );
-  }
   const bucketKey = `sub:${subject}`;
   const dayKey = utcDayKey();
   const isZeroCreditOutline = req.intent === "pitch_outline";
   const isPitchGapResearch = req.intent === "pitch_research_gap";
   const pitchGapDailyBucket = `pitch_gap_daily:${subject}`;
   let pitchGapDailyConsumed = false;
+  let limit: number;
   let remainingToday: number;
 
   if (isZeroCreditOutline) {
-    let usedToday: number;
-    try {
-      usedToday = await readUsage(env, bucketKey, dayKey);
-    } catch {
+    const quotaState = await readQuotaAndUsageBatched(env, subject, bucketKey, dayKey);
+    if (quotaState.blocked) {
+      return json(
+        {
+          code: "PLAN_SUSPENDED",
+          error: "当前账户方案暂不可调用 AI，请检查账户状态。",
+        },
+        403,
+      );
+    }
+    if (quotaState.usageError) {
       return json({ code: "UPSTREAM_ERROR", error: "服务暂时繁忙，请稍后重试。" }, 503);
     }
-    remainingToday = Math.max(0, limit - usedToday);
+    limit = quotaState.limit;
+    remainingToday = Math.max(0, limit - quotaState.used);
     if (remainingToday <= 0) {
       const retryAfterSec = secondsUntilUtcMidnight();
       return json(
@@ -557,9 +633,39 @@ export async function handleAi(
       );
     }
   } else {
+    const quota = await resolveAndConsumeQuotaBatched(env, subject, bucketKey, dayKey);
+    if (!quota.allowed) {
+      if (quota.blocked) {
+        return json(
+          {
+            code: "PLAN_SUSPENDED",
+            error: "当前账户方案暂不可调用 AI，请检查账户状态。",
+          },
+          403,
+        );
+      }
+      if (quota.dbError) {
+        return json({ code: "UPSTREAM_ERROR", error: "服务暂时繁忙，请稍后重试。" }, 503);
+      }
+      const retryAfterSec = secondsUntilUtcMidnight();
+      return json(
+        {
+          code: "RATE_LIMITED",
+          error: "今日 AI 调用额度已达上限，明天自动重置。",
+          retryAfterSec,
+        },
+        429,
+        [],
+        { "Retry-After": String(retryAfterSec) },
+      );
+    }
+    limit = quota.limit;
+    remainingToday = quota.remaining;
+
     if (isPitchGapResearch) {
       const gapQuota = await consumeQuotaAtomic(env, pitchGapDailyBucket, dayKey, PITCH_RESEARCH_GAP_DAILY_LIMIT);
       if (!gapQuota.allowed) {
+        await refundQuota(env, bucketKey, dayKey);
         if (gapQuota.dbError) {
           return json({ code: "UPSTREAM_ERROR", error: "服务暂时繁忙，请稍后重试。" }, 503);
         }
@@ -577,28 +683,6 @@ export async function handleAi(
       }
       pitchGapDailyConsumed = true;
     }
-
-    const quota = await consumeQuotaAtomic(env, bucketKey, dayKey, limit);
-    if (!quota.allowed) {
-      if (pitchGapDailyConsumed) {
-        await refundQuota(env, pitchGapDailyBucket, dayKey);
-      }
-      if (quota.dbError) {
-        return json({ code: "UPSTREAM_ERROR", error: "服务暂时繁忙，请稍后重试。" }, 503);
-      }
-      const retryAfterSec = secondsUntilUtcMidnight();
-      return json(
-        {
-          code: "RATE_LIMITED",
-          error: "今日 AI 调用额度已达上限，明天自动重置。",
-          retryAfterSec,
-        },
-        429,
-        [],
-        { "Retry-After": String(retryAfterSec) },
-      );
-    }
-    remainingToday = quota.remaining;
   }
 
   const meta: ProviderMeta = {
@@ -700,7 +784,8 @@ export async function handleAi(
                 questions: routed.clarifyingQuestions,
                 quotaCharged: false,
               });
-              const promptMsg = req.locale === "en"
+              const isNonZh = Boolean(req.locale && !isChineseLocale(req.locale));
+              const promptMsg = isNonZh
                 ? `Quickly pick your focus for "${routed.spec.topic}" (or generate directly with defaults).`
                 : `关于「${routed.spec.topic}」，选择你最关注的方向即可精准出图（也可直接按默认生成）。`;
               emit("done", { summary: promptMsg, appliedCount: 0, awaitingInput: "clarify" });
@@ -716,7 +801,8 @@ export async function handleAi(
                 outline: routed.outlineDraft,
                 quotaCharged: false,
               });
-              const promptMsg = routed.outlineDraft.summary || (req.locale === "en"
+              const isNonZh = Boolean(req.locale && !isChineseLocale(req.locale));
+              const promptMsg = routed.outlineDraft.summary || (isNonZh
                 ? `Review the proposed outline for "${routed.spec.topic}" before generating the full map.`
                 : `请先确认或调整「${routed.spec.topic}」的主干骨架，确认后即刻展开完整导图。`);
               emit("done", { summary: promptMsg, appliedCount: 0, awaitingInput: "outline_draft" });
@@ -743,6 +829,7 @@ export async function handleAi(
               },
               emit,
               signal,
+              ctx,
             );
             signal.throwIfAborted();
             measurement?.intent({
@@ -783,6 +870,7 @@ export async function handleAi(
             const searchResult = await searchBeforeGenerationDetailed(env, req, emit, signal, {
               subject,
               ...(intentSpec ? { groundingPolicy: intentSpec.groundingPolicy, searchQuery: intentSpec.searchQuery } : {}),
+              ctx,
             });
             signal.throwIfAborted();
             measurement?.intent({
@@ -814,11 +902,12 @@ export async function handleAi(
           }
           if (!signal.aborted) {
             const code = err instanceof AiGenerationError ? err.code : "UPSTREAM_ERROR";
+            const isNonZh = Boolean(req.locale && !isChineseLocale(req.locale));
             const msg = code === "INVALID_OUTPUT"
-              ? req.locale === "en" ? "The model response was invalid or too large. Please narrow the request and retry." : "模型输出无效或过大，请缩小问题后重试。"
+              ? isNonZh ? "The model response was invalid or too large. Please narrow the request and retry." : "模型输出无效或过大，请缩小问题后重试。"
               : code === "UPSTREAM_TIMEOUT"
-                ? req.locale === "en" ? "AI generation timed out. Please try again." : "AI 生成超时，请稍后重试。"
-                : req.locale === "en" ? "AI generation failed. Please try again later." : "AI 服务生成失败，请稍后重试。";
+                ? isNonZh ? "AI generation timed out. Please try again." : "AI 生成超时，请稍后重试。"
+                : isNonZh ? "AI generation failed. Please try again later." : "AI 服务生成失败，请稍后重试。";
             emit("error", { code, message: msg });
           }
         } finally {

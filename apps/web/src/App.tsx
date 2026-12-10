@@ -5,7 +5,7 @@ import type { Session } from "./auth/shared.js";
 import { getLocaleMeta } from "@mindmap/core/i18n";
 import { acceptInvite, previewInvite, type InvitePreview } from "./api.js";
 import { MAP_ID } from "./drafts/shared.js";
-import { useI18n } from "./i18n.js";
+import { getWebMessages, useI18n } from "./i18n.js";
 import { AppLink, navigate, useRoute } from "./navigation.js";
 import { Brand, LanguageToggle, LoomindMark, ThemeToggle, type UiTheme } from "./ui.js";
 import { PERSONAL, spacePath } from "./workspace-groups.js";
@@ -17,11 +17,14 @@ const WorkspaceApp = lazy(() => loadWorkspaceApp().then(({ WorkspaceApp }) => ({
 const PublicViewer = lazy(() => import("./ReadOnlyMap.js").then(({ ReadOnlyMap }) => ({ default: ReadOnlyMap })));
 type LandingShowcaseModule = typeof import("./LandingShowcase.js");
 let cachedShowcaseModule: LandingShowcaseModule | null = null;
+const loadLandingShowcase = () => import("./LandingShowcase.js");
 
 // Kick off route chunk + streaming Loro WASM downloads in parallel with /api/auth/session.
 if (typeof window !== "undefined") {
   const path = window.location.pathname;
-  if (path.startsWith("/app")) {
+  if (path === "/") {
+    void loadLandingShowcase().then((mod) => { cachedShowcaseModule = mod; }).catch(() => {});
+  } else if (path.startsWith("/app")) {
     void loadWorkspaceApp().catch(() => {});
     if (path.startsWith("/app/mindmaps/")) {
       void import("./EditorWorkspace.js").catch(() => {});
@@ -39,14 +42,15 @@ class AppErrorBoundary extends Component<{ children: ReactNode }, { hasError: bo
 
   render() {
     if (this.state.hasError) {
+      const copy = getWebMessages().errorBoundary;
       return (
         <div className="lm-theme lm-not-found" role="alert">
-          <span className="lm-eyebrow">UNEXPECTED ERROR</span>
-          <h1>Something went wrong</h1>
-          <p className="lm-muted">A rendering or network error interrupted this view. Your local drafts remain saved in this browser.</p>
+          <span className="lm-eyebrow">{copy.eyebrow}</span>
+          <h1>{copy.title}</h1>
+          <p className="lm-muted">{copy.desc}</p>
           <div style={{ display: "flex", gap: 10, justifyContent: "center", marginTop: 12 }}>
             <button type="button" className="lm-primary-button" onClick={() => window.location.reload()}>
-              Reload
+              {copy.reload}
             </button>
             <button
               type="button"
@@ -56,7 +60,7 @@ class AppErrorBoundary extends Component<{ children: ReactNode }, { hasError: bo
                 navigate("/app", true);
               }}
             >
-              Back to workspace
+              {copy.backToWorkspace}
             </button>
           </div>
         </div>
@@ -187,7 +191,7 @@ function Landing({ theme, toggle }: { theme: UiTheme; toggle: () => void }) {
   useEffect(() => {
     if (cachedShowcaseModule) return;
     let active = true;
-    void import("./LandingShowcase.js").then((mod) => {
+    void loadLandingShowcase().then((mod) => {
       cachedShowcaseModule = mod;
       if (active) setShowcaseMod(mod);
     }).catch(() => {});
@@ -219,7 +223,11 @@ function Landing({ theme, toggle }: { theme: UiTheme; toggle: () => void }) {
         </div>
       </section>
 
-      {Showcase ? <Showcase /> : null}
+      {Showcase ? (
+        <Showcase />
+      ) : (
+        <div className="lm-showcase lm-preview-wide lm-showcase-placeholder" aria-hidden="true" />
+      )}
 
       <section id="features" className="lm-features lm-container">
         <div className="lm-section-heading">
@@ -235,7 +243,11 @@ function Landing({ theme, toggle }: { theme: UiTheme; toggle: () => void }) {
                   <span className="lm-feature-number">{feat.num}</span>
                   <Icon size={15}/>
                 </div>
-                {FeatureVisual ? <FeatureVisual index={idx} /> : null}
+                {FeatureVisual ? (
+                  <FeatureVisual index={idx} />
+                ) : (
+                  <div className="lm-feat-visual lm-feat-visual-placeholder" aria-hidden="true" />
+                )}
                 <h3>{feat.title}</h3>
                 <p>{feat.desc}</p>
               </article>

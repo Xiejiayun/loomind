@@ -142,7 +142,7 @@ function EditableEditor({ map, owner, session, changeSession, theme, initialLeft
   listError: string;
 }) {
   const { t } = useI18n();
-  const proAiRuntime = useWebAiRuntime("pro");
+  const proAiRuntime = useWebAiRuntime("pro", undefined, owner);
   const [initial, setInitial] = useState<{ adapter: SyncAdapter; key: number }>();
   const [loroReady, setLoroReady] = useState<{ ctor: typeof LoroSyncAdapter | null; loaded: boolean }>(
     () => cachedLoroState ?? { ctor: null, loaded: false },
@@ -242,6 +242,13 @@ function EditableEditor({ map, owner, session, changeSession, theme, initialLeft
     preloadedStateRef.current = { key: stateKey, promise };
   }, [owner, map.id, stateKey]);
 
+  const soloPrivate = map.access === "owner" && !map.workspaceId && !map.shared;
+  const soloPrivateRef = useRef(soloPrivate);
+  soloPrivateRef.current = soloPrivate;
+  useEffect(() => {
+    liveRef.current?.setSoloPrivate(soloPrivate);
+  }, [soloPrivate]);
+
   const workspaceIdRef = useRef(map.workspaceId);
   workspaceIdRef.current = map.workspaceId;
   useEffect(() => {
@@ -287,7 +294,7 @@ function EditableEditor({ map, owner, session, changeSession, theme, initialLeft
         if (remote) current.acceptRemoteDocument(doc); else current.edit(doc);
         onRename(map.id, mapTitle(doc));
       },
-    }) : null;
+    }, soloPrivateRef.current) : null;
     const current: DraftWorkspace = new DraftWorkspace(owner, map.id,
       live?.show ?? ((doc) => open(new LocalImmerSyncAdapter(doc))), setSync, setLocalError,
       live

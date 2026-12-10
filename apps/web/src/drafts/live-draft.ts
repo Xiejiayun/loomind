@@ -28,10 +28,18 @@ export class LiveDraft {
   private closed = false;
   private mergingCheckpoint = false;
   private snapshot?: { adapter: LoroSyncAdapter; version: ReturnType<LoroSyncAdapter["getVersion"]>; bytes: Uint8Array; b64?: string };
+  private soloPrivate: boolean;
   session?: CollabSession;
 
   constructor(private readonly ctor: typeof LoroSyncAdapter, private readonly owner: string, private readonly id: string,
-    private readonly name: string, private readonly handlers: Handlers) {}
+    private readonly name: string, private readonly handlers: Handlers, soloPrivate = false) {
+    this.soloPrivate = soloPrivate;
+  }
+
+  setSoloPrivate(solo: boolean) {
+    this.soloPrivate = solo;
+    this.session?.setSoloPrivate(solo);
+  }
 
   captureHistory = (doc: MindmapDocument): DraftHistory | undefined => {
     if (!this.active || !sameDocument(this.active.adapter.getDocument(), doc)) return undefined;
@@ -114,7 +122,7 @@ export class LiveDraft {
   private connect(revision: number, cursor: number, unsentSince?: ReturnType<LoroSyncAdapter["getVersion"]>) {
     if (!this.active || this.closed) return;
     this.session = new CollabSession(this.owner, this.id, this.name, this.active.adapter, false, this.handlers.peers,
-      this.active.room, cursor, revision, this.handlers.refresh);
+      this.active.room, cursor, revision, this.handlers.refresh, this.soloPrivate);
     this.session.start(unsentSince);
   }
 

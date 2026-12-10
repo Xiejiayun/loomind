@@ -20,6 +20,7 @@ export interface MindmapSummary {
   updatedAt: string;
   workspaceId: string | null;
   access: MapAccess;
+  shared?: boolean;
   localOnly?: boolean;
   hasPendingDraft?: boolean;
 }

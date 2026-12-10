@@ -15,7 +15,32 @@ const sharedTransport = createHttpAiTransport("/api/ai/stream", (input, init) =>
   }),
 );
 
-export async function fetchAiConfig(tier: AiTier): Promise<AiConfigResponse | null> {
+const AI_CONFIG_CACHE_TTL_MS = 5 * 60 * 1000;
+const aiConfigCache = new Map<string, { config: AiConfigResponse; fetchedAt: number }>();
+
+function cacheKey(tier: AiTier, owner?: string): string {
+  return `${owner ?? "anonymous"}::${tier}`;
+}
+
+export function clearAiConfigCache(): void {
+  aiConfigCache.clear();
+}
+
+export function getCachedAiConfig(tier: AiTier, owner?: string): AiConfigResponse | null {
+  const entry = aiConfigCache.get(cacheKey(tier, owner));
+  if (!entry) return null;
+  if (Date.now() - entry.fetchedAt > AI_CONFIG_CACHE_TTL_MS) {
+    aiConfigCache.delete(cacheKey(tier, owner));
+    return null;
+  }
+  return entry.config;
+}
+
+export function setCachedAiConfig(tier: AiTier, config: AiConfigResponse, owner?: string): void {
+  aiConfigCache.set(cacheKey(tier, owner), { config, fetchedAt: Date.now() });
+}
+
+export async function fetchAiConfig(tier: AiTier, owner?: string): Promise<AiConfigResponse | null> {
   try {
     const response = await fetch(`/api/ai/config?tier=${encodeURIComponent(tier)}`, {
       credentials: "same-origin",
@@ -24,31 +49,41 @@ export async function fetchAiConfig(tier: AiTier): Promise<AiConfigResponse | nu
       signal: AbortSignal.timeout(10_000),
     });
     if (!response.ok) return null;
-    return (await response.json()) as AiConfigResponse;
+    const data = (await response.json()) as AiConfigResponse;
+    setCachedAiConfig(tier, data, owner);
+    return data;
   } catch {
     return null;
   }
 }
 
-export function useWebAiRuntime(tier: AiTier, onUpgradeToPro?: () => void): EditorAiRuntime {
-  const [config, setConfig] = useState<AiConfigResponse | null>(null);
-  const [loading, setLoading] = useState(true);
+export function useWebAiRuntime(tier: AiTier, onUpgradeToPro?: () => void, owner?: string): EditorAiRuntime {
+  const initialCached = getCachedAiConfig(tier, owner);
+  const [config, setConfig] = useState<AiConfigResponse | null>(initialCached);
+  const [loading, setLoading] = useState(!initialCached);
   const versionRef = useRef(0);
 
   const refresh = useCallback(() => {
     const reqVersion = ++versionRef.current;
     setLoading(true);
-    void fetchAiConfig(tier).then((next) => {
+    void fetchAiConfig(tier, owner).then((next) => {
       if (reqVersion !== versionRef.current) return;
       if (next) setConfig(next);
       setLoading(false);
     });
-  }, [tier]);
+  }, [tier, owner]);
 
   useEffect(() => {
+    const cached = getCachedAiConfig(tier, owner);
+    if (cached) {
+      setConfig(cached);
+      setLoading(false);
+      return;
+    }
     const reqVersion = ++versionRef.current;
+    setConfig(null);
     setLoading(true);
-    void fetchAiConfig(tier).then((next) => {
+    void fetchAiConfig(tier, owner).then((next) => {
       if (reqVersion !== versionRef.current) return;
       if (next) setConfig(next);
       setLoading(false);
@@ -56,21 +91,26 @@ export function useWebAiRuntime(tier: AiTier, onUpgradeToPro?: () => void): Edit
     return () => {
       versionRef.current += 1;
     };
-  }, [tier]);
+  }, [tier, owner]);
 
   const onMeta = useCallback((meta: AiStreamMeta) => {
     versionRef.current += 1;
-    setConfig((prev) => ({
-      tier: meta.tier,
-      available: true,
-      isMock: meta.isMock,
-      providerLabel: meta.providerLabel,
-      modelLabel: meta.modelLabel,
-      dailyLimit: meta.dailyLimit,
-      remainingToday: meta.remainingToday,
-      requiresLogin: prev?.requiresLogin ?? false,
-    }));
-  }, []);
+    setConfig((prev) => {
+      const next: AiConfigResponse = {
+        tier: meta.tier,
+        available: true,
+        webSearchAvailable: prev?.webSearchAvailable,
+        isMock: meta.isMock,
+        providerLabel: meta.providerLabel,
+        modelLabel: meta.modelLabel,
+        dailyLimit: meta.dailyLimit,
+        remainingToday: meta.remainingToday,
+        requiresLogin: prev?.requiresLogin ?? false,
+      };
+      setCachedAiConfig(tier, next, owner);
+      return next;
+    });
+  }, [tier, owner]);
 
   return useMemo<EditorAiRuntime>(
     () => ({
