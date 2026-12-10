@@ -437,4 +437,65 @@ describe("Wave 2 Worker hardening regressions", () => {
     ).bind(`sub:${owner}`).first<number>("total");
     expect(used).toBe(1);
   });
+
+  it("persists safe HTTPS search images on AI chat search steps, strips unsafe image URLs, and allows HTTPS images in CSP headers", async () => {
+    const owner = "search-img-owner";
+    const cookie = await login(owner);
+    const mapId = crypto.randomUUID();
+    const doc = getTemplate("blank-organic").create();
+    expect((await req(`mindmaps/${mapId}`, "PUT", cookie, doc, { [OWNER_HEADER]: owner, "If-Match": '"0"' })).status).toBe(200);
+
+    const safeImg1 = "https://images-assets.nasa.gov/image/PIA12345/PIA12345~medium.jpg";
+    const safeImg2 = "https://images-assets.nasa.gov/image/PIA12346/PIA12346~medium.jpg";
+    const pageUrl = "https://www.nasa.gov/mars/";
+
+    const saveRes = await req(`mindmaps/${mapId}/ai-chat`, "POST", cookie, {
+      messages: [
+        {
+          id: "m-search-img-1",
+          role: "assistant",
+          content: "Generated Mars map",
+          status: "done",
+          steps: [
+            {
+              id: "web-search",
+              phase: "search",
+              title: "Web search completed · 1 sources · 2 images",
+              status: "done",
+              sources: [
+                { title: "NASA Mars", url: pageUrl, domain: "nasa.gov", sourceType: "official", imageUrl: safeImg1 },
+              ],
+              images: [
+                { imageUrl: safeImg1, sourceUrl: pageUrl, title: "Rover", domain: "images-assets.nasa.gov" },
+                { imageUrl: safeImg2, sourceUrl: pageUrl, title: "Horizon", domain: "images-assets.nasa.gov" },
+                { imageUrl: "http://127.0.0.1/private.png", sourceUrl: pageUrl, title: "SSRF" },
+              ],
+            },
+          ],
+        },
+      ],
+    }, { [OWNER_HEADER]: owner });
+    expect(saveRes.status).toBe(200);
+
+    const readRes = await req(`mindmaps/${mapId}/ai-chat`, "GET", cookie, undefined, { [OWNER_HEADER]: owner });
+    expect(readRes.status).toBe(200);
+    const body = await readRes.json() as {
+      messages: Array<{
+        steps?: Array<{
+          sources?: Array<{ url: string; imageUrl?: string }>;
+          images?: Array<{ imageUrl: string; sourceUrl?: string; title?: string; domain?: string }>;
+        }>;
+      }>;
+    };
+    const searchStep = body.messages[0]?.steps?.[0];
+    expect(searchStep?.sources?.[0]).toMatchObject({ url: pageUrl, imageUrl: safeImg1 });
+    expect(searchStep?.images).toEqual([
+      { imageUrl: safeImg1, sourceUrl: pageUrl, title: "Rover", domain: "images-assets.nasa.gov" },
+      { imageUrl: safeImg2, sourceUrl: pageUrl, title: "Horizon", domain: "images-assets.nasa.gov" },
+    ]);
+
+    const headersText = await readFile(new URL("../public/_headers", import.meta.url), "utf8");
+    expect(headersText).toMatch(/img-src\s+'self'\s+data:\s+blob:\s+https:;/);
+    expect(headersText).toContain("Referrer-Policy: no-referrer");
+  });
 });

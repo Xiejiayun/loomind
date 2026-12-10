@@ -1,4 +1,42 @@
-import type { AiExecutionStep, AiSearchSource } from "@loomind/ai";
+import type { AiExecutionStep, AiSearchImage, AiSearchSource } from "@loomind/ai";
+
+function isPublicHttpsSearchImageUrl(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 512) return false;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "https:") return false;
+    if (parsed.username || parsed.password) return false;
+    const host = parsed.hostname.toLowerCase();
+    if (!host || !host.includes(".")) return false;
+    if (
+      host === "localhost" ||
+      host.endsWith(".localhost") ||
+      host.endsWith(".local") ||
+      host.endsWith(".internal") ||
+      host.startsWith("[") ||
+      /^127\./.test(host) ||
+      /^10\./.test(host) ||
+      /^192\.168\./.test(host) ||
+      /^169\.254\./.test(host) ||
+      /^0\./.test(host) ||
+      /^172\.(?:1[6-9]|2\d|3[01])\./.test(host)
+    ) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function readHostname(url: string): string {
+  try {
+    return new URL(url).hostname.replace(/^www\./i, "");
+  } catch {
+    return url;
+  }
+}
 
 export function collectSearchSources(steps: AiExecutionStep[] | undefined): AiSearchSource[] {
   if (!steps?.length) return [];
@@ -11,8 +49,8 @@ export function collectSearchSources(steps: AiExecutionStep[] | undefined): AiSe
       if (!source || typeof source.title !== "string" || typeof source.url !== "string") continue;
       if (!/^https?:\/\//i.test(source.url)) continue;
       const safeImageUrl =
-        typeof source.imageUrl === "string" && /^https:\/\//i.test(source.imageUrl)
-          ? source.imageUrl
+        typeof source.imageUrl === "string" && isPublicHttpsSearchImageUrl(source.imageUrl)
+          ? source.imageUrl.trim()
           : undefined;
       if (seen.has(source.url)) {
         // Upgrade an earlier web-only source entry if a later progressive media-search step
@@ -26,14 +64,9 @@ export function collectSearchSources(steps: AiExecutionStep[] | undefined): AiSe
         continue;
       }
       seen.add(source.url);
-      let domain = typeof source.domain === "string" && source.domain.trim() ? source.domain.trim() : "";
-      if (!domain) {
-        try {
-          domain = new URL(source.url).hostname.replace(/^www\./i, "");
-        } catch {
-          domain = source.url;
-        }
-      }
+      const domain = typeof source.domain === "string" && source.domain.trim()
+        ? source.domain.trim()
+        : readHostname(source.url);
       indexByUrl.set(source.url, sources.length);
       sources.push({
         title: source.title.trim() || domain,
@@ -45,4 +78,61 @@ export function collectSearchSources(steps: AiExecutionStep[] | undefined): AiSe
     }
   }
   return sources;
+}
+
+export function collectSearchImages(steps: AiExecutionStep[] | undefined): AiSearchImage[] {
+  if (!steps?.length) return [];
+  const images: AiSearchImage[] = [];
+  const seen = new Set<string>();
+
+  const pushImage = (raw: {
+    imageUrl?: unknown;
+    sourceUrl?: unknown;
+    title?: unknown;
+    domain?: unknown;
+  }) => {
+    if (typeof raw.imageUrl !== "string") return;
+    const imageUrl = raw.imageUrl.trim();
+    if (!imageUrl || seen.has(imageUrl) || !isPublicHttpsSearchImageUrl(imageUrl)) return;
+    seen.add(imageUrl);
+    const sourceUrl =
+      typeof raw.sourceUrl === "string" && /^https?:\/\//i.test(raw.sourceUrl.trim())
+        ? raw.sourceUrl.trim()
+        : undefined;
+    const domain =
+      typeof raw.domain === "string" && raw.domain.trim()
+        ? raw.domain.trim()
+        : readHostname(sourceUrl ?? imageUrl);
+    const title =
+      typeof raw.title === "string" && raw.title.trim()
+        ? raw.title.trim()
+        : undefined;
+    images.push({
+      imageUrl,
+      ...(sourceUrl ? { sourceUrl } : {}),
+      ...(title ? { title } : {}),
+      domain,
+    });
+  };
+
+  for (const step of steps) {
+    if (step.phase !== "search") continue;
+    if (Array.isArray(step.images)) {
+      for (const img of step.images) {
+        if (img && typeof img === "object") pushImage(img);
+      }
+    }
+    if (Array.isArray(step.sources)) {
+      for (const source of step.sources) {
+        if (!source || typeof source !== "object" || !source.imageUrl) continue;
+        pushImage({
+          imageUrl: source.imageUrl,
+          sourceUrl: source.url,
+          title: source.title,
+          domain: source.domain,
+        });
+      }
+    }
+  }
+  return images;
 }

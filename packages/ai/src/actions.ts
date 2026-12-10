@@ -1010,10 +1010,18 @@ export async function executeRemoteAiStream(opts: {
         }
       } else if (ev.event === "step") {
         stepsMap.set(ev.data.id, ev.data);
-        if (ev.data.phase === "search" && Array.isArray(ev.data.sources)) {
-          for (const src of ev.data.sources) {
-            if (src.url) groundingUrls.add(src.url);
-            if (src.imageUrl) groundingImageUrls.add(src.imageUrl);
+        if (ev.data.phase === "search") {
+          if (Array.isArray(ev.data.sources)) {
+            for (const src of ev.data.sources) {
+              if (src.url) groundingUrls.add(src.url);
+              if (src.imageUrl) groundingImageUrls.add(src.imageUrl);
+            }
+          }
+          if (Array.isArray(ev.data.images)) {
+            for (const img of ev.data.images) {
+              if (img.imageUrl) groundingImageUrls.add(img.imageUrl);
+              if (img.sourceUrl) groundingUrls.add(img.sourceUrl);
+            }
           }
         }
       } else if (ev.event === "map_patch") {

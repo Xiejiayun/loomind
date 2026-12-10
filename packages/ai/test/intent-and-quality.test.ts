@@ -742,4 +742,63 @@ describe("@loomind/ai Wave 2: intent spec, passage extraction, rich streaming, u
     expect(adapter.getDocument().sheets[0].rootTopic.children).toHaveLength(0);
     expect(adapter.getDocument().sheets[0].rootTopic.image).toBeUndefined();
   });
+
+  it("trusts multiple search images emitted via step.images even when they share the same sourceUrl", async () => {
+    const doc = createDocument([createSheet("s1", "Untitled", createTopic("root", "Untitled"))]);
+    const adapter = new LocalImmerSyncAdapter(doc);
+    const img1 = "https://images-assets.nasa.gov/image/PIA12345/PIA12345~medium.jpg";
+    const img2 = "https://images-assets.nasa.gov/image/PIA12346/PIA12346~medium.jpg";
+    const pageUrl = "https://www.nasa.gov/mars/";
+
+    const transport = {
+      async *stream() {
+        yield {
+          event: "step" as const,
+          data: {
+            id: "web-search",
+            phase: "search" as const,
+            status: "done" as const,
+            title: "Web search completed · 1 sources · 2 images",
+            sources: [{ title: "NASA Mars", url: pageUrl, domain: "nasa.gov", imageUrl: img1 }],
+            images: [
+              { imageUrl: img1, sourceUrl: pageUrl, title: "Rover", domain: "images-assets.nasa.gov" },
+              { imageUrl: img2, sourceUrl: pageUrl, title: "Horizon", domain: "images-assets.nasa.gov" },
+            ],
+          },
+        };
+        yield {
+          event: "map_patch" as const,
+          data: {
+            partial: {
+              title: "Mars Mission",
+              root: {
+                title: "Mars Mission",
+                image: { url: img1, sourceUrl: pageUrl, alt: "Rover", pos: "top" },
+                children: [
+                  { title: "Surface", image: { url: img2, sourceUrl: pageUrl, alt: "Horizon", pos: "top" } },
+                ],
+              },
+            } as never,
+          },
+        };
+        yield { event: "done" as const, data: { summary: "Done", appliedCount: 1 } };
+      },
+    };
+
+    const res = await streamGenerateMindmap({
+      adapter,
+      sheetId: "s1",
+      prompt: "Mars Mission",
+      transport,
+      tier: "pro",
+      locale: "en",
+    });
+
+    expect(res.qualityReport?.issues.some((i) => i.code === "UNVERIFIED_IMAGE_STRIPPED")).toBe(false);
+    const finalDoc = adapter.getDocument();
+    const rootTopic = finalDoc.sheets[0].rootTopic;
+    const childTopic = rootTopic.children[0];
+    expect(finalDoc.assets[rootTopic.image!.resourceId]?.externalUrl).toBe(img1);
+    expect(finalDoc.assets[childTopic.image!.resourceId]?.externalUrl).toBe(img2);
+  });
 });

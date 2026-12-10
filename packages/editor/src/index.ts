@@ -20,6 +20,7 @@ export {
   type AiExecutionStep,
   type AiOutlineDraftEventData,
   type AiProposalItem,
+  type AiSearchImage,
   type AiSearchSource,
   type AiSearchSourceKind,
   type AiSourcePassageInput,

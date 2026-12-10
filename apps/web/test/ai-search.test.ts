@@ -180,4 +180,60 @@ describe("ai-search query refinement and official-source ranking", () => {
     expect(isPublicWebUrl("http://10.0.0.5/internal")).toBe(false);
     expect(isPublicWebUrl("file:///etc/passwd")).toBe(false);
   });
+
+  it("extracts nested image_url objects, media arrays, and balanced JSON image lists with hash-normalized source matching", () => {
+    const plan = buildSearchPlan({
+      tier: "pro",
+      intent: "generate_map",
+      prompt: "James Webb Space Telescope images",
+      targetTopicId: "root",
+    });
+
+    const grokPayload = {
+      status: "completed",
+      output: [
+        {
+          type: "web_search_call",
+          status: "completed",
+          action: {
+            type: "search",
+            sources: [
+              {
+                url: "https://science.nasa.gov/mission/webb/#gallery",
+                title: "Webb Gallery",
+                snippet: "JWST infrared gallery.",
+                media: [{ media_url_https: "https://images-assets.nasa.gov/image/webb-1/webb-1~medium.jpg" }],
+              },
+            ],
+          },
+        },
+        {
+          type: "message",
+          content: [
+            {
+              type: "image_url",
+              image_url: { url: "https://images-assets.nasa.gov/image/webb-2/webb-2~medium.jpg" },
+              source_url: "https://science.nasa.gov/mission/webb/",
+              title: "Carina Nebula",
+            },
+            {
+              type: "output_text",
+              text: "Notes {not json} followed by {\"images\":[{\"image_url\":\"https://images-assets.nasa.gov/image/webb-3/webb-3~medium.jpg\",\"source_url\":\"https://science.nasa.gov/mission/webb/\",\"title\":\"Pillars of Creation\"}]} and trailing {braces}.",
+            },
+          ],
+        },
+      ],
+    };
+
+    const parsed = parseGrokMediaSearchResponse(grokPayload, plan, { requireImageSearch: true });
+    expect(parsed.images.map((i) => i.imageUrl)).toEqual([
+      "https://images-assets.nasa.gov/image/webb-1/webb-1~medium.jpg",
+      "https://images-assets.nasa.gov/image/webb-2/webb-2~medium.jpg",
+      "https://images-assets.nasa.gov/image/webb-3/webb-3~medium.jpg",
+    ]);
+    expect(parsed.sources).toContainEqual(expect.objectContaining({
+      url: "https://science.nasa.gov/mission/webb/",
+      imageUrl: "https://images-assets.nasa.gov/image/webb-1/webb-1~medium.jpg",
+    }));
+  });
 });

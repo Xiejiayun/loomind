@@ -94,6 +94,11 @@ export interface EditorMessages {
     searchHint: string;
     requiredSearchHint: string;
     referencesHeading: (count: number) => string;
+    searchImagesHeading: (count: number) => string;
+    searchImagePreviewAria: string;
+    searchImageInsertToNode: (topicTitle: string) => string;
+    searchImageInserted: string;
+    searchImageOpenSource: string;
     sourceTypeLabels: {
       official: string;
       docs: string;
