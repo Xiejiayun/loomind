@@ -667,4 +667,79 @@ describe("@loomind/ai Wave 2: intent spec, passage extraction, rich streaming, u
     expect(updatedChild.image?.pos).toBe("left");
     expect(adapter.getDocument().assets[updatedChild.image!.resourceId]?.externalUrl).toBe(verifiedImg);
   });
+
+  it("supports progressive image enrichment arriving in a later media-search step + map_patch without disturbing existing nodes", async () => {
+    const doc = createDocument([createSheet("s1", "Untitled", createTopic("root", "Untitled"))]);
+    const adapter = new LocalImmerSyncAdapter(doc);
+    const verifiedImg = "https://images-assets.nasa.gov/image/PIA12345/PIA12345~medium.jpg";
+
+    const skeletonPartial = {
+      title: "Mars Mission",
+      recommendedStructure: "mindmap" as const,
+      root: {
+        title: "Mars Mission",
+        children: [
+          { title: "Perseverance Rover" },
+          { title: "Ingenuity Helicopter" },
+        ],
+      },
+    };
+    const enrichedPartial = {
+      ...skeletonPartial,
+      root: {
+        ...skeletonPartial.root,
+        image: { url: verifiedImg, sourceUrl: "https://www.nasa.gov/mars/", alt: "Mars Rover", pos: "top" as const },
+      },
+    };
+
+    const transport = {
+      async *stream() {
+        yield {
+          event: "step" as const,
+          data: {
+            id: "web-search",
+            phase: "search" as const,
+            status: "done" as const,
+            title: "Web search completed",
+            sources: [{ title: "NASA Mars", url: "https://www.nasa.gov/mars/" }],
+          },
+        };
+        yield { event: "map_patch" as const, data: { partial: skeletonPartial } };
+        yield {
+          event: "step" as const,
+          data: {
+            id: "media-search",
+            phase: "search" as const,
+            status: "done" as const,
+            title: "Media search completed",
+            sources: [{ title: "Mars Photo", url: "https://www.nasa.gov/mars/", imageUrl: verifiedImg }],
+          },
+        };
+        yield { event: "map_patch" as const, data: { partial: enrichedPartial } };
+        yield { event: "done" as const, data: { summary: "Generated Mars Mission", appliedCount: 2 } };
+      },
+    };
+
+    const res = await streamGenerateMindmap({
+      adapter,
+      sheetId: "s1",
+      prompt: "Mars Mission",
+      transport,
+      tier: "pro",
+      locale: "en",
+    });
+
+    const sheet = adapter.getDocument().sheets[0];
+    expect(sheet.rootTopic.children.map((c) => richTextToPlainText(c.title))).toEqual([
+      "Perseverance Rover",
+      "Ingenuity Helicopter",
+    ]);
+    expect(sheet.rootTopic.image?.resourceId).toMatch(/^img-web-/);
+    expect(adapter.getDocument().assets[sheet.rootTopic.image!.resourceId]?.externalUrl).toBe(verifiedImg);
+    expect(res.qualityReport?.issues.some((i) => i.code === "UNVERIFIED_IMAGE_STRIPPED")).toBe(false);
+    // Single-step Undo rolls back both skeleton and progressive image patch cleanly
+    adapter.undo();
+    expect(adapter.getDocument().sheets[0].rootTopic.children).toHaveLength(0);
+    expect(adapter.getDocument().sheets[0].rootTopic.image).toBeUndefined();
+  });
 });

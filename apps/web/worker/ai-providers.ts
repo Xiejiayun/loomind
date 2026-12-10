@@ -17,7 +17,7 @@ import {
   consumePitchTokenStream,
   runMockPitchStream,
 } from "./ai-pitch.js";
-import type { SearchImageResult, SearchSource } from "./ai-search.js";
+import type { MediaSearchOutcome, SearchImageResult, SearchSource } from "./ai-search.js";
 import { readSseFrames } from "./sse.js";
 import {
   abortable,
@@ -117,6 +117,8 @@ export interface RelatedKnowledgeSnippet {
 export type GroundedAiRequest = WorkerAiRequest & {
   searchResults: SearchSource[];
   searchImages?: SearchImageResult[];
+  pendingMediaSearch?: Promise<MediaSearchOutcome>;
+  cancelPendingMediaSearch?: () => void;
   intentSpec?: MindmapIntentSpec;
   relatedKnowledge?: RelatedKnowledgeSnippet[];
 };
@@ -820,6 +822,285 @@ async function runCouncilChallengerPass(
   }
 }
 
+const MAX_PROGRESSIVE_IMAGES_ATTACHED = 4;
+
+interface MapImageCandidateNode {
+  path: string;
+  depth: number;
+  title: string;
+  subtitle?: string;
+  node: Record<string, unknown>;
+}
+
+function tokenizeForImageMatch(text: string): Set<string> {
+  const tokens = new Set<string>();
+  const lower = text.toLowerCase();
+  for (const match of lower.matchAll(/[a-z0-9]{2,}/g)) {
+    tokens.add(match[0]);
+  }
+  const cjkRuns = lower.match(/[\u3400-\u9fff]{2,}/gu) ?? [];
+  for (const run of cjkRuns) {
+    tokens.add(run);
+    for (let i = 0; i < run.length - 1; i++) {
+      tokens.add(run.slice(i, i + 2));
+    }
+  }
+  return tokens;
+}
+
+function collectMapNodesForImages(root: Record<string, unknown>): MapImageCandidateNode[] {
+  const nodes: MapImageCandidateNode[] = [];
+  const walk = (node: Record<string, unknown>, path: string, depth: number) => {
+    const title = typeof node.title === "string" ? node.title.trim() : "";
+    const subtitle = typeof node.subtitle === "string" ? node.subtitle.trim() : undefined;
+    if (title && !node.image) {
+      nodes.push({ path, depth, title, ...(subtitle ? { subtitle } : {}), node });
+    }
+    if (depth >= 2 || !Array.isArray(node.children)) return;
+    for (let i = 0; i < node.children.length; i++) {
+      const child = node.children[i];
+      if (child && typeof child === "object" && !Array.isArray(child)) {
+        walk(child as Record<string, unknown>, `${path}-${i}`, depth + 1);
+      }
+    }
+  };
+  walk(root, "0", 0);
+  return nodes;
+}
+
+/**
+ * Pure deterministic fallback matcher that maps verified search images to root & top-level
+ * nodes by lexical overlap (with root guaranteed the first hero image when available).
+ */
+export function matchImagesToMapNodesHeuristically(
+  candidates: readonly MapImageCandidateNode[],
+  images: readonly SearchImageResult[],
+  maxAttachments = MAX_PROGRESSIVE_IMAGES_ATTACHED,
+): Map<string, SearchImageResult> {
+  const assignments = new Map<string, SearchImageResult>();
+  if (candidates.length === 0 || images.length === 0 || maxAttachments <= 0) return assignments;
+
+  const usedPaths = new Set<string>();
+  const usedImages = new Set<string>();
+  const nodeTokens = new Map<string, Set<string>>();
+  for (const cand of candidates) {
+    nodeTokens.set(cand.path, tokenizeForImageMatch(`${cand.title} ${cand.subtitle ?? ""}`));
+  }
+
+  // Pass 1: score every (node, image) pair by token overlap so semantically matching images land on the right branch.
+  const pairs: Array<{ path: string; image: SearchImageResult; score: number; depth: number }> = [];
+  for (const img of images) {
+    const imgText = `${img.title ?? ""} ${img.sourceUrl ?? ""} ${img.domain}`;
+    const imgTokens = tokenizeForImageMatch(imgText);
+    for (const cand of candidates) {
+      const nTokens = nodeTokens.get(cand.path)!;
+      let overlap = 0;
+      for (const tok of nTokens) {
+        if (imgTokens.has(tok)) overlap += 1;
+      }
+      if (overlap > 0) {
+        // Slightly prefer root & depth-1 branches on ties.
+        const score = overlap * 10 + (cand.depth === 0 ? 3 : cand.depth === 1 ? 2 : 1);
+        pairs.push({ path: cand.path, image: img, score, depth: cand.depth });
+      }
+    }
+  }
+  pairs.sort((a, b) => b.score - a.score || a.depth - b.depth);
+  for (const pair of pairs) {
+    if (assignments.size >= maxAttachments) break;
+    if (usedPaths.has(pair.path) || usedImages.has(pair.image.imageUrl)) continue;
+    assignments.set(pair.path, pair.image);
+    usedPaths.add(pair.path);
+    usedImages.add(pair.image.imageUrl);
+  }
+
+  // Pass 2: always attach the top remaining verified image to the root (hero) and prominent depth-1 branches
+  // up to `Math.min(maxAttachments, images.length)` so visual enrichment visibly lands on the canvas.
+  const orderedFallback = [...candidates].sort((a, b) => a.depth - b.depth);
+  for (const cand of orderedFallback) {
+    if (assignments.size >= maxAttachments) break;
+    if (usedPaths.has(cand.path)) continue;
+    if (cand.depth > 1 && assignments.size >= 1) break;
+    const nextImg = images.find((img) => !usedImages.has(img.imageUrl));
+    if (!nextImg) break;
+    assignments.set(cand.path, nextImg);
+    usedPaths.add(cand.path);
+    usedImages.add(nextImg.imageUrl);
+  }
+
+  return assignments;
+}
+
+async function resolveImageAssignmentsWithFastModel(
+  env: Env,
+  candidates: readonly MapImageCandidateNode[],
+  images: readonly SearchImageResult[],
+  signal: AbortSignal,
+): Promise<Map<string, SearchImageResult> | null> {
+  const routerModel = env.PRO_ROUTER_MODEL?.trim();
+  const baseUrl = (env.PRO_ROUTER_BASE_URL?.trim() || env.PRO_LLM_BASE_URL?.trim() || "").replace(/\/+$/, "");
+  const apiKey = env.PRO_ROUTER_API_KEY?.trim() || env.PRO_LLM_API_KEY?.trim() || "";
+  if (!routerModel || !baseUrl || !apiKey) return null;
+
+  const deadline = AbortSignal.any([signal, AbortSignal.timeout(4_500)]);
+  try {
+    const response = await abortable(
+      fetch(`${baseUrl}/chat/completions`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${apiKey}`,
+        },
+        body: JSON.stringify({
+          model: routerModel,
+          messages: [
+            {
+              role: "system",
+              content:
+                'Match verified search images to the most relevant mind-map nodes (at most 4 assignments, each image used at most once). Output ONLY valid JSON: {"assignments":[{"path":"0","imageIndex":0,"alt":"short caption"}]}. Only pick pairs where the image genuinely clarifies the node.',
+            },
+            {
+              role: "user",
+              content: JSON.stringify({
+                nodes: candidates.slice(0, 18).map((c) => ({
+                  path: c.path,
+                  title: c.title,
+                  ...(c.subtitle ? { subtitle: c.subtitle } : {}),
+                })),
+                images: images.map((img, idx) => ({
+                  imageIndex: idx,
+                  title: img.title ?? img.domain,
+                  domain: img.domain,
+                })),
+              }),
+            },
+          ],
+          temperature: 0.1,
+          max_tokens: 320,
+        }),
+        signal: deadline,
+      }),
+      deadline,
+      (late) => cancelAiBody(late.body, deadline.reason),
+    );
+    if (!response.ok) {
+      await cancelAiBody(response.body);
+      return null;
+    }
+    const rawText = await readAiText(response, deadline, 32 * 1024);
+    const body = JSON.parse(rawText) as { choices?: Array<{ message?: { content?: string } }> };
+    const content = body.choices?.[0]?.message?.content;
+    const parsed = content ? (parsePartialJsonLoose(content) as { assignments?: unknown } | null) : null;
+    if (!parsed || !Array.isArray(parsed.assignments)) return null;
+
+    const validPaths = new Set(candidates.map((c) => c.path));
+    const assignments = new Map<string, SearchImageResult>();
+    const usedImages = new Set<number>();
+    for (const item of parsed.assignments) {
+      if (assignments.size >= MAX_PROGRESSIVE_IMAGES_ATTACHED) break;
+      if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+      const obj = item as { path?: unknown; imageIndex?: unknown; alt?: unknown };
+      const path = typeof obj.path === "string" ? obj.path.trim() : "";
+      const idx = typeof obj.imageIndex === "number" && Number.isInteger(obj.imageIndex) ? obj.imageIndex : -1;
+      if (!path || !validPaths.has(path) || assignments.has(path)) continue;
+      if (idx < 0 || idx >= images.length || usedImages.has(idx)) continue;
+      usedImages.add(idx);
+      const baseImg = images[idx];
+      const alt = typeof obj.alt === "string" && obj.alt.trim() ? obj.alt.trim().slice(0, 120) : baseImg.title;
+      assignments.set(path, { ...baseImg, ...(alt ? { title: alt } : {}) });
+    }
+    return assignments.size > 0 ? assignments : null;
+  } catch {
+    if (signal.aborted) throw signal.reason;
+    return null;
+  }
+}
+
+/**
+ * Waits for an in-flight background Grok media search (launched in parallel with primary
+ * web search) after the primary map skeleton/content has already streamed to the canvas,
+ * then patches verified HTTPS images directly into the matching nodes and emits one
+ * final incremental `map_patch` without disturbing any existing node titles or structure.
+ */
+async function applyProgressiveMediaEnrichment(
+  env: Env | undefined,
+  req: GroundedAiRequest,
+  primaryMap: Record<string, unknown>,
+  emit: StreamEmit,
+  signal: AbortSignal,
+): Promise<{ enrichedMap: Record<string, unknown>; attachedCount: number; images: SearchImageResult[] }> {
+  if (!req.pendingMediaSearch || req.intent !== "generate_map") {
+    return { enrichedMap: primaryMap, attachedCount: 0, images: [] };
+  }
+  const isEn = Boolean(req.locale && !isChineseLocale(req.locale));
+  const media = await abortable(req.pendingMediaSearch, signal);
+  signal.throwIfAborted();
+
+  if (media.images.length === 0) {
+    return { enrichedMap: primaryMap, attachedCount: 0, images: [] };
+  }
+
+  const cloned = structuredClone(primaryMap);
+  const root = cloned.root as Record<string, unknown> | undefined;
+  if (!root || typeof root !== "object") {
+    return { enrichedMap: primaryMap, attachedCount: 0, images: media.images };
+  }
+
+  const candidates = collectMapNodesForImages(root);
+  if (candidates.length === 0) {
+    return { enrichedMap: primaryMap, attachedCount: 0, images: media.images };
+  }
+
+  const enrichStep = { id: "media-enrich", phase: "execute" };
+  emit("step", {
+    ...enrichStep,
+    status: "running",
+    title: isEn
+      ? `Attaching ${Math.min(media.images.length, MAX_PROGRESSIVE_IMAGES_ATTACHED)} verified image(s) to map nodes…`
+      : `正在为导图关键节点增量补配 ${Math.min(media.images.length, MAX_PROGRESSIVE_IMAGES_ATTACHED)} 张实景图…`,
+  });
+
+  const modelAssignments = env
+    ? await resolveImageAssignmentsWithFastModel(env, candidates, media.images, signal)
+    : null;
+  signal.throwIfAborted();
+  const assignments =
+    modelAssignments ?? matchImagesToMapNodesHeuristically(candidates, media.images, MAX_PROGRESSIVE_IMAGES_ATTACHED);
+
+  const byPath = new Map<string, MapImageCandidateNode>(candidates.map((c) => [c.path, c]));
+  let attachedCount = 0;
+  for (const [path, img] of assignments.entries()) {
+    const target = byPath.get(path);
+    if (!target || target.node.image) continue;
+    target.node.image = {
+      url: img.imageUrl,
+      ...(img.sourceUrl ? { sourceUrl: img.sourceUrl } : {}),
+      alt: (img.title || target.title).slice(0, 120),
+      pos: "top",
+    };
+    attachedCount += 1;
+  }
+
+  if (attachedCount > 0) {
+    emit("step", {
+      ...enrichStep,
+      status: "done",
+      count: attachedCount,
+      title: isEn
+        ? `Attached ${attachedCount} verified image${attachedCount === 1 ? "" : "s"} to map nodes`
+        : `已为 ${attachedCount} 个导图节点原地补齐实景配图`,
+    });
+    return { enrichedMap: cloned, attachedCount, images: media.images };
+  }
+
+  emit("step", {
+    ...enrichStep,
+    status: "done",
+    title: isEn ? "No additional images needed" : "当前节点无需追加配图",
+  });
+  return { enrichedMap: primaryMap, attachedCount: 0, images: media.images };
+}
+
 async function consumeTextTokenStream(
   tokens: AsyncIterable<string>,
   req: GroundedAiRequest,
@@ -921,14 +1202,53 @@ async function consumeTextTokenStream(
     );
     const basePayload = (report.repairedCount > 0 ? repaired : finalObj) as Record<string, unknown>;
     const alignedPayload = alignStructureWithIntent(basePayload, req);
-    const finalPayload = env
+    const councilPayload = env
       ? await runCouncilChallengerPass(env, req, alignedPayload, emit, lifetime.signal)
       : alignedPayload;
 
-    const serialized = JSON.stringify(finalPayload);
-    if (serialized !== lastPatchJson) {
+    // Emit the complete text/structure map immediately so the user sees the full mind-map
+    // skeleton & notes on canvas before waiting for any slow background image search to finish.
+    let finalPayload = councilPayload;
+    const preMediaSerialized = JSON.stringify(councilPayload);
+    if (preMediaSerialized !== lastPatchJson) {
+      lastPatchJson = preMediaSerialized;
       emittedPatches += 1;
-      emit("map_patch", { partial: finalPayload });
+      emit("map_patch", { partial: councilPayload });
+    }
+
+    if (req.pendingMediaSearch) {
+      try {
+        const { enrichedMap, attachedCount } = await applyProgressiveMediaEnrichment(
+          env,
+          req,
+          councilPayload,
+          emit,
+          lifetime.signal,
+        );
+        if (attachedCount > 0) {
+          finalPayload = enrichedMap;
+          const enrichedSerialized = JSON.stringify(enrichedMap);
+          if (enrichedSerialized !== lastPatchJson) {
+            lastPatchJson = enrichedSerialized;
+            emittedPatches += 1;
+            emit("map_patch", { partial: enrichedMap });
+          }
+        }
+      } catch {
+        // Cancel background search cleanly on timeout/abort, and keep the already-emitted primary map
+        // intact unless the user explicitly cancelled the turn.
+        req.cancelPendingMediaSearch?.();
+        if (lifetime.signal.aborted && !((lifetime.signal.reason) instanceof AiGenerationError)) {
+          throw lifetime.signal.reason;
+        }
+        const isEn = Boolean(req.locale && !isChineseLocale(req.locale));
+        emit("step", {
+          id: "media-search",
+          phase: "search",
+          status: "done",
+          title: isEn ? "Image search timed out · kept generated map" : "搜图超时，已保留已生成的完整导图",
+        });
+      }
     }
 
     // Emit contextual post-generation Pivot Suggestions aligned with the final rendered structure
@@ -1000,8 +1320,52 @@ async function consumeTextTokenStream(
   if (ops.length > 0) {
     emit("commands", { ops });
   }
+  let extraApplied = 0;
+  if (req.pendingMediaSearch && req.intent !== "chat" && req.targetTopicId) {
+    try {
+      const media = await abortable(req.pendingMediaSearch, lifetime.signal);
+      lifetime.signal.throwIfAborted();
+      const heroImage = media.images[0];
+      const alreadyAttachedImage = ops.some(
+        (op) =>
+          op &&
+          typeof op === "object" &&
+          ((op as { kind?: unknown }).kind === "setImage" ||
+            ((op as { kind?: unknown }).kind === "addChildren" &&
+              Array.isArray((op as { items?: unknown }).items) &&
+              (op as { items: Array<{ image?: unknown }> }).items.some((item) => Boolean(item?.image)))),
+      );
+      if (heroImage && !alreadyAttachedImage) {
+        const isEn = Boolean(req.locale && !isChineseLocale(req.locale));
+        const imgOp = {
+          kind: "setImage",
+          targetTopicId: req.targetTopicId,
+          image: {
+            url: heroImage.imageUrl,
+            ...(heroImage.sourceUrl ? { sourceUrl: heroImage.sourceUrl } : {}),
+            ...(heroImage.title ? { alt: heroImage.title.slice(0, 120) } : {}),
+            pos: "top",
+          },
+        };
+        emit("commands", { ops: [imgOp] });
+        extraApplied = 1;
+        emit("step", {
+          id: "media-enrich",
+          phase: "execute",
+          status: "done",
+          count: 1,
+          title: isEn ? "Attached verified image to target topic" : "已为目标节点增量补配实景图片",
+        });
+      }
+    } catch {
+      if (lifetime.signal.aborted) throw lifetime.signal.reason;
+      // Progressive media enrichment is best-effort; never fail a completed turn.
+    }
+  } else if (req.cancelPendingMediaSearch) {
+    req.cancelPendingMediaSearch();
+  }
   if (message) emit("message_delta", { delta: message });
-  emit("done", { summary: modelSummary || message, appliedCount: ops.length });
+  emit("done", { summary: modelSummary || message, appliedCount: ops.length + extraApplied });
 }
 
 async function* iterateSseTextDeltas(
