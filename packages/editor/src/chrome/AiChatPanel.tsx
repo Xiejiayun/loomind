@@ -15,7 +15,6 @@ import {
   Globe,
   ListChecks,
   Loader2,
-  Paperclip,
   Pencil,
   Play,
   RefreshCw,
@@ -177,10 +176,6 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
   const [pivotsDismissedForMsgId, setPivotsDismissedForMsgId] = useState<string | null>(null);
   const [deepResearchMode, setDeepResearchMode] = useState(false);
   const [councilMode, setCouncilMode] = useState(false);
-  const [attachedDoc, setAttachedDoc] = useState<{ fileName: string; passages: AiSourcePassageInput[] } | null>(null);
-  const [docParsing, setDocParsing] = useState(false);
-  const [docParseError, setDocParseError] = useState<string | null>(null);
-  const docFileInputRef = useRef<HTMLInputElement>(null);
 
   // Track doc mutation version so Undo button is ONLY active on the latest AI mutation
   // before any manual user edit, and pivot chips gently fade out once the user starts editing manually.
@@ -358,9 +353,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
     const rawTrimmed = rawText?.trim() ?? "";
     const sliced = extras?.sourcePassages
       ? { prompt: rawTrimmed, sourcePassages: extras.sourcePassages }
-      : attachedDoc
-        ? { prompt: rawTrimmed || attachedDoc.fileName, sourcePassages: attachedDoc.passages }
-        : buildChatSourcePassages(rawTrimmed);
+      : buildChatSourcePassages(rawTrimmed);
     const question = sliced.prompt;
     const text =
       extras?.displayText ||
@@ -410,8 +403,6 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
 
     setMessages((prev) => [...prev, userMessage, pendingAssistant]);
     setInput("");
-    if (attachedDoc && !extras?.sourcePassages) setAttachedDoc(null);
-    setDocParseError(null);
     setBusy(true);
     setPivotsDismissedForMsgId(null);
     aiMutatingRef.current = true;
@@ -852,18 +843,25 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
           {sources.map((source, idx) => {
             const isOfficial = source.sourceType === "official";
             const isDocs = source.sourceType === "docs";
+            const isSocial = source.sourceType === "social";
             const badgeLabel = isOfficial
               ? t.aiChat.sourceTypeLabels.official
               : isDocs
                 ? t.aiChat.sourceTypeLabels.docs
-                : null;
+                : isSocial
+                  ? "X"
+                  : null;
             const badgeCls = isOfficial
               ? isDark
                 ? "bg-emerald-500/20 text-emerald-300 border border-emerald-400/25"
                 : "bg-emerald-50 text-emerald-700 border border-emerald-200"
-              : isDark
-                ? "bg-sky-500/20 text-sky-300 border border-sky-400/25"
-                : "bg-sky-50 text-sky-700 border border-sky-200";
+              : isSocial
+                ? isDark
+                  ? "bg-violet-500/20 text-violet-200 border border-violet-400/30"
+                  : "bg-violet-50 text-violet-700 border border-violet-200"
+                : isDark
+                  ? "bg-sky-500/20 text-sky-300 border border-sky-400/25"
+                  : "bg-sky-50 text-sky-700 border border-sky-200";
             return (
               <li key={source.url}>
                 <a
@@ -884,6 +882,16 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
                   >
                     {idx + 1}
                   </span>
+                  {source.imageUrl && (
+                    <img
+                      src={source.imageUrl}
+                      alt=""
+                      loading="lazy"
+                      referrerPolicy="no-referrer"
+                      className="h-8 w-11 shrink-0 rounded object-cover border border-black/10 dark:border-white/10"
+                      onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = "none"; }}
+                    />
+                  )}
                   <span className="min-w-0 flex-1">
                     <span className="flex items-center gap-1.5">
                       <span className="truncate font-medium leading-snug text-[var(--lm-text-primary)] group-hover:underline underline-offset-2">
@@ -1462,41 +1470,15 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
                 </div>
               )}
 
-              {/* Attached parsed document pill (PDF/Image/Word/Markdown via Azure Doc Intel or local parser) */}
-              {attachedDoc && (
-                <div className="mb-1.5 flex items-center justify-between gap-1.5 rounded-lg border border-emerald-500/35 bg-emerald-500/[0.08] px-2.5 py-1 text-[10.5px] text-emerald-700 dark:text-emerald-300">
-                  <span className="flex min-w-0 items-center gap-1.5">
-                    <FileText className="h-3 w-3 shrink-0" />
-                    <span className="truncate">{t.aiChat.importSourceDocReady(attachedDoc.fileName, attachedDoc.passages.length)}</span>
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setAttachedDoc(null)}
-                    aria-label={t.closeDialog}
-                    className="shrink-0 opacity-70 hover:opacity-100"
-                  >
-                    <X className="h-3 w-3" />
-                  </button>
-                </div>
-              )}
-              {docParseError && (
-                <div className="mb-1.5 flex items-center justify-between gap-1.5 rounded-lg border border-amber-500/35 bg-amber-500/[0.08] px-2.5 py-1 text-[10.5px] text-amber-700 dark:text-amber-300">
-                  <span className="truncate">{docParseError}</span>
-                  <button type="button" onClick={() => setDocParseError(null)} className="shrink-0 opacity-70 hover:opacity-100">
-                    <X className="h-3 w-3" />
-                  </button>
-                </div>
-              )}
-
               {/* Long-text source passage auto-detection pill */}
-              {!attachedDoc && pastedPreview.sourcePassages && pastedPreview.sourcePassages.length > 0 && (
+              {pastedPreview.sourcePassages && pastedPreview.sourcePassages.length > 0 && (
                 <div className="mb-1.5 flex items-center gap-1.5 rounded-lg border border-sky-500/30 bg-sky-500/[0.08] px-2.5 py-1 text-[10.5px] text-sky-700 dark:text-sky-300">
                   <FileText className="h-3 w-3 shrink-0" />
                   <span>{t.aiChat.pastedSourceHint(pastedPreview.sourcePassages.length)}</span>
                 </div>
               )}
 
-              {/* Mode toggles: Deep Research, Multi-Model Council, and Document Attachment */}
+              {/* Mode toggles: Deep Research & Multi-Model Council */}
               {aiRuntime?.tier === "pro" && aiRuntime.config?.available && (
                 <div className="mb-1.5 flex flex-wrap items-center gap-1.5">
                   {aiRuntime.config.webSearchAvailable !== false && (
@@ -1530,46 +1512,6 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
                       <Users className="h-3 w-3" />
                       <span>{t.aiChat.councilModeLabel}</span>
                     </button>
-                  )}
-                  {aiRuntime.onParseDocument && (
-                    <>
-                      <input
-                        ref={docFileInputRef}
-                        type="file"
-                        accept={aiRuntime.config.docIntelligenceAvailable ? ".pdf,.png,.jpg,.jpeg,.webp,.docx,.pptx,.md,.txt,.csv" : ".md,.txt,.csv"}
-                        className="hidden"
-                        onChange={(e) => {
-                          const file = e.target.files?.[0];
-                          e.target.value = "";
-                          if (!file || !aiRuntime.onParseDocument) return;
-                          setDocParsing(true);
-                          setDocParseError(null);
-                          void aiRuntime.onParseDocument(file)
-                            .then((res) => {
-                              if (!mountedRef.current) return;
-                              setAttachedDoc({ fileName: res.fileName, passages: res.passages });
-                            })
-                            .catch((err) => {
-                              if (!mountedRef.current) return;
-                              const msg = err instanceof Error ? err.message : t.aiChat.errorFallback;
-                              setDocParseError(t.aiChat.importSourceDocError(msg));
-                            })
-                            .finally(() => {
-                              if (mountedRef.current) setDocParsing(false);
-                            });
-                        }}
-                      />
-                      <button
-                        type="button"
-                        disabled={busy || docParsing}
-                        title={t.aiChat.importSourceDocTitle}
-                        onClick={() => docFileInputRef.current?.click()}
-                        className="inline-flex items-center gap-1 rounded-full border border-[var(--lm-border-subtle)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--lm-text-secondary)] transition hover:border-[var(--lm-border-strong)] hover:text-[var(--lm-text-primary)] disabled:opacity-50"
-                      >
-                        {docParsing ? <Loader2 className="h-3 w-3 animate-spin" /> : <Paperclip className="h-3 w-3" />}
-                        <span>{docParsing ? t.aiChat.importSourceDocParsing : t.aiChat.importSourceDocLabel}</span>
-                      </button>
-                    </>
                   )}
                 </div>
               )}
@@ -1628,7 +1570,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
                 ) : (
                   <button
                     type="button"
-                    disabled={!input.trim() && !attachedDoc}
+                    disabled={!input.trim()}
                     onClick={() => void executePrompt(input)}
                     aria-label={t.aiChat.sendAria}
                     className="inline-grid h-6 w-6 shrink-0 place-items-center rounded-[5px] bg-[var(--lm-button)] text-[var(--lm-button-text)] transition hover:bg-[var(--lm-button-hover)] disabled:opacity-35 max-md:h-9 max-md:w-9 max-md:rounded-[7px]"

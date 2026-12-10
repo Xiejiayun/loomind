@@ -192,19 +192,57 @@ describe("Worker Wave 2: Stage 1 Intent Router, Tier A/B/C routing, Tavily decou
     expect(afterConfirm).toBe(1);
   });
 
-  it("skips Tavily web search when Stage 1 groundingPolicy is none (e.g. personal plan/RCA) and runs it when web_verify", async () => {
-    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+  it("routes Stage 1 intent via dedicated PRO_ROUTER_BASE_URL / PRO_ROUTER_API_KEY (Gemini) and grounds with mandatory gateway search", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
-      if (url === "https://api.tavily.com/search") {
-        return Response.json({ results: [{ title: "Cloudflare D1", url: "https://developers.cloudflare.com/d1/", content: "D1 docs" }] });
+      if (url === "https://gemini.test/v1/chat/completions") {
+        expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer gemini-key");
+        const body = JSON.parse(String(init?.body));
+        expect(body.model).toBe("gemini-4-neon");
+        return Response.json({
+          choices: [{
+            message: {
+              content: JSON.stringify({
+                topic: "Cloudflare D1 vs Turso",
+                goalSummary: "Compare D1 and Turso architecture",
+                goalArchetype: "decision_compare",
+                recommendedStructure: "treeTable",
+                granularity: "standard",
+                groundingPolicy: "web_verify",
+                searchQuery: "Cloudflare D1 vs Turso pricing",
+                ambiguityScore: 0.1,
+              }),
+            },
+          }],
+        });
       }
-      return Response.json({
-        output_text: JSON.stringify({
-          title: "Plan",
-          root: { title: "Plan", children: [{ title: "Step 1" }] },
-          summary: "Done",
-        }),
-      });
+      if (url === "https://model.test/v1/responses") {
+        const body = JSON.parse(String(init?.body));
+        if (body.tool_choice === "required") {
+          return Response.json({
+            status: "completed",
+            output: [
+              { type: "web_search_call", status: "completed", action: { type: "search" } },
+              {
+                type: "message",
+                content: [{
+                  type: "output_text",
+                  text: "Cloudflare D1 official docs",
+                  annotations: [{ type: "url_citation", url: "https://developers.cloudflare.com/d1/", title: "Cloudflare D1" }],
+                }],
+              },
+            ],
+          });
+        }
+        return Response.json({
+          output_text: JSON.stringify({
+            title: "Cloudflare D1 vs Turso",
+            root: { title: "Cloudflare D1 vs Turso", children: [{ title: "Pricing" }] },
+            summary: "Done",
+          }),
+        });
+      }
+      throw new Error(`Unexpected URL: ${url}`);
     });
     vi.stubGlobal("fetch", fetchMock);
 
@@ -214,30 +252,13 @@ describe("Worker Wave 2: Stage 1 Intent Router, Tier A/B/C routing, Tavily decou
       SESSION_SECRET: "test-secret",
       PRO_LLM_BASE_URL: "https://model.test/v1",
       PRO_LLM_API_KEY: "test-key",
-      TAVILY_API_KEY: "tavily-key",
+      PRO_WEB_SEARCH_REQUIRED: "true",
+      PRO_ROUTER_MODEL: "gemini-4-neon",
+      PRO_ROUTER_BASE_URL: "https://gemini.test/v1",
+      PRO_ROUTER_API_KEY: "gemini-key",
     } as unknown as Env;
 
-    // 1) Personal execution plan -> groundingPolicy = none -> ZERO Tavily calls!
-    const res1 = await handleAi(
-      new Request(`${origin}/api/ai/stream`, {
-        method: "POST",
-        headers: { Origin: origin, "Content-Type": "application/json" },
-        body: JSON.stringify({
-          tier: "pro",
-          intent: "generate_map",
-          prompt: "帮我制定我们团队 Q3 个人成长与项目排期计划，包含阶段里程碑与待办任务",
-          locale: "zh",
-        }),
-      }),
-      env,
-      "grounding-user",
-      "/api/ai/stream",
-    );
-    await res1.text();
-    expect(fetchMock.mock.calls.filter(([u]) => String(u).includes("tavily"))).toHaveLength(0);
-
-    // 2) Tech comparison needing official docs -> groundingPolicy = web_verify -> calls Tavily
-    const res2 = await handleAi(
+    const res = await handleAi(
       new Request(`${origin}/api/ai/stream`, {
         method: "POST",
         headers: { Origin: origin, "Content-Type": "application/json" },
@@ -252,8 +273,10 @@ describe("Worker Wave 2: Stage 1 Intent Router, Tier A/B/C routing, Tavily decou
       "grounding-user",
       "/api/ai/stream",
     );
-    await res2.text();
-    expect(fetchMock.mock.calls.filter(([u]) => String(u).includes("tavily")).length).toBeGreaterThanOrEqual(1);
+    const stream = await res.text();
+    expect(stream).toContain("event: done");
+    expect(fetchMock.mock.calls.filter(([u]) => String(u) === "https://gemini.test/v1/chat/completions")).toHaveLength(1);
+    expect(fetchMock.mock.calls.filter(([u]) => String(u) === "https://model.test/v1/responses")).toHaveLength(2);
   });
 
   it("includes distinct specialized prompt guidance for all 6 NodeAiActionKind actions and 9 goalArchetypes", () => {
@@ -698,13 +721,9 @@ describe("Worker Wave 2: Stage 1 Intent Router, Tier A/B/C routing, Tavily decou
       SESSION_SECRET: "test-secret",
       PRO_LLM_BASE_URL: "https://gateway.test/v1",
       PRO_LLM_API_KEY: "key",
+      PRO_WEB_SEARCH_REQUIRED: "true",
+      PRO_ROUTER_MODEL: "gemini-4-neon",
       PRO_CRITIC_MODEL: "grok-4.7",
-      AZURE_BING_GROUNDING_ENDPOINT: "https://foundry.openai.azure.com",
-      AZURE_BING_GROUNDING_API_KEY: "bing-key",
-      AZURE_DOC_INTEL_ENDPOINT: "https://docintel.cognitiveservices.azure.com",
-      AZURE_DOC_INTEL_API_KEY: "doc-key",
-      AZURE_EMBEDDING_ENDPOINT: "https://embed.openai.azure.com/embeddings",
-      AZURE_EMBEDDING_API_KEY: "embed-key",
     } as unknown as Env;
 
     const cfgRes = await handleAi(
@@ -717,11 +736,12 @@ describe("Worker Wave 2: Stage 1 Intent Router, Tier A/B/C routing, Tavily decou
     expect(await cfgRes.json()).toMatchObject({
       available: true,
       webSearchAvailable: true,
-      azureBingAvailable: true,
+      webSearchRequired: true,
+      imageSearchAvailable: true,
+      xSearchAvailable: true,
       multiModelCouncilAvailable: true,
-      docIntelligenceAvailable: true,
-      semanticSearchAvailable: true,
       criticModelLabel: "grok-4.7",
+      routerModelLabel: "gemini-4-neon",
     });
   });
 });

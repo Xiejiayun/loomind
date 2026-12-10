@@ -87,11 +87,6 @@ export interface EditorMessages {
     deepResearchTitle: string;
     councilModeLabel: string;
     councilModeTitle: string;
-    importSourceDocLabel: string;
-    importSourceDocTitle: string;
-    importSourceDocParsing: string;
-    importSourceDocReady: (fileName: string, count: number) => string;
-    importSourceDocError: (msg: string) => string;
     redTeamBtn: string;
     proposalsHeading: (n: number) => string;
     multiContext: (title: string, count: number) => string;

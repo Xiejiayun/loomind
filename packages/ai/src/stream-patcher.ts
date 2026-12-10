@@ -4,7 +4,9 @@ import {
   createTopic,
   findTopicLocation,
   generateId,
+  isSafeExternalAssetUrl,
   richTextToPlainText,
+  type InlineAsset,
   type MindmapCommand,
   type MindmapTask,
   type MindmapTopic,
@@ -18,6 +20,7 @@ import type {
   AiStreamBoundary,
   AiStreamRelationship,
   AiStreamSummary,
+  AiTopicImage,
   AiTopicNode,
   AiTopicTaskInput,
   DeepPartial,
@@ -45,6 +48,50 @@ export interface ReconcileResult {
 }
 
 const VALID_MARKER_RE = /^[a-z]+:[a-z0-9_-]{1,20}$/;
+
+function inferExternalImageMimeType(url: string): InlineAsset["mimeType"] {
+  const lower = url.toLowerCase();
+  if (/\.png(?:$|[?#])/.test(lower)) return "image/png";
+  if (/\.webp(?:$|[?#])/.test(lower)) return "image/webp";
+  return "image/jpeg";
+}
+
+function stableShortHash(input: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < input.length; i++) {
+    const ch = input.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 0x01000193);
+    h2 = Math.imul(h2 ^ (ch + i), 0x85ebca6b);
+  }
+  return `${(h1 >>> 0).toString(16).padStart(8, "0")}${(h2 >>> 0).toString(16).padStart(8, "0")}`;
+}
+
+export function buildExternalImageAttachment(
+  image: DeepPartial<AiTopicImage> | undefined,
+): { image: NonNullable<MindmapTopic["image"]>; asset: InlineAsset } | null {
+  const url = typeof image?.url === "string" ? image.url.trim() : "";
+  if (!url || url.length > 512 || !/^https:\/\//i.test(url) || !isSafeExternalAssetUrl(url)) {
+    return null;
+  }
+  const hash = stableShortHash(url);
+  const resourceId = `img-web-${hash}`;
+  const pos = image?.pos === "left" || image?.pos === "right" ? image.pos : "top";
+  const width = pos === "top" ? 200 : 140;
+  const height = pos === "top" ? 120 : 96;
+  return {
+    image: { resourceId, width, height, pos },
+    asset: {
+      resourceId,
+      mimeType: inferExternalImageMimeType(url),
+      width,
+      height,
+      sha256: hash,
+      dataBase64: "",
+      externalUrl: url,
+    },
+  };
+}
 
 function buildSafeCalloutId(nodeId: string, usedIds: Set<string>): string {
   const candidate = `${nodeId}-callout`;
@@ -361,6 +408,26 @@ export function reconcileStreamingTree(
         if (cleanProps.length > 0 && !sameProperties(topic?.properties, cleanProps)) {
           commands.push({ type: "topic/setProperties", sheetId, topicId: nodeId, properties: cleanProps });
         }
+      }
+
+      const imageAttachment = buildExternalImageAttachment(node.image);
+      if (imageAttachment) {
+        const currentAsset = topic?.image?.resourceId ? doc.assets[topic.image.resourceId] : undefined;
+        if (
+          topic?.image?.resourceId !== imageAttachment.image.resourceId ||
+          currentAsset?.externalUrl !== imageAttachment.asset.externalUrl
+        ) {
+          commands.push({
+            type: "topic/setImage",
+            sheetId,
+            topicId: nodeId,
+            image: imageAttachment.image,
+            asset: imageAttachment.asset,
+          });
+        }
+      } else if (topic?.image?.resourceId?.startsWith("img-web-") && node.image === undefined) {
+        // Clear previously streamed external image if Stage 3 quality repair stripped an unverified URL.
+        commands.push({ type: "topic/setImage", sheetId, topicId: nodeId, image: undefined });
       }
 
       // Reconcile provenance & citations — including clearing previously applied citations

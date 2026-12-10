@@ -327,28 +327,15 @@ describe("Wave 2 Worker hardening regressions", () => {
     expect(remainingTopics).toBe(0);
 
     // Upstream LLM error body MUST be sanitized in SSE error event (never leaking raw gateway details)
-    // and per-user daily Tavily quota (20/day) gracefully degrades search without touching global Tavily budget.
-    const today = new Date().toISOString().slice(0, 10);
-    await env.DB.prepare(
-      "INSERT OR REPLACE INTO ai_usage_daily (bucket_key, day_utc, tier, request_count) VALUES (?, ?, 'pro', 20)",
-    ).bind(`search:tavily:user:${owner}`, today).run();
-
-    const tavilyCalled = vi.fn();
-    vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.includes("tavily")) {
-        tavilyCalled();
-        return Response.json({ results: [] });
-      }
-      return new Response("INTERNAL_GATEWAY_SECRET_KEY_LEAK: upstream 500 stacktrace", { status: 500 });
-    });
+    vi.stubGlobal("fetch", async () =>
+      new Response("INTERNAL_GATEWAY_SECRET_KEY_LEAK: upstream 500 stacktrace", { status: 500 }),
+    );
 
     const proEnv: Env = {
       ...env,
       AI_ALLOW_MOCK: "false",
       PRO_LLM_BASE_URL: "https://upstream-llm.test/v1",
       PRO_LLM_API_KEY: "secret-key",
-      TAVILY_API_KEY: "tavily-key",
     };
     const sseRes = await req("ai/stream", "POST", cookie, {
       tier: "pro",
@@ -361,8 +348,6 @@ describe("Wave 2 Worker hardening regressions", () => {
     expect(sseRes.headers.get("X-Frame-Options")).toBe("DENY");
     expect(sseRes.headers.get("Referrer-Policy")).toBe("no-referrer");
     const sseText = await sseRes.text();
-    expect(tavilyCalled).not.toHaveBeenCalled();
-    expect(sseText).toContain("Web search quota reached");
     expect(sseText).toContain("AI generation failed. Please try again later.");
     expect(sseText).not.toContain("INTERNAL_GATEWAY_SECRET_KEY_LEAK");
     expect(sseText).not.toContain("Pro LLM HTTP 500");
@@ -408,10 +393,9 @@ describe("Wave 2 Worker hardening regressions", () => {
     const upstreamStream = new ReadableStream<Uint8Array>({
       start(c) { streamController = c; },
     });
-    vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
-      if (String(input).includes("tavily")) return Response.json({ results: [] });
-      return new Response(upstreamStream, { status: 200, headers: { "Content-Type": "text/event-stream" } });
-    });
+    vi.stubGlobal("fetch", async () =>
+      new Response(upstreamStream, { status: 200, headers: { "Content-Type": "text/event-stream" } }),
+    );
 
     const proEnv: Env = {
       ...env,

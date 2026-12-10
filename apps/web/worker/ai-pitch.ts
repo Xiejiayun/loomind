@@ -1699,7 +1699,7 @@ export async function runMockPitchStream(
             : `与缺口「${gapQuery.gapPrompt.slice(0, 90)}」匹配的参考摘录`,
         },
       ],
-      caveat: isEn ? "Mock web-research preview; connect Tavily & Pro LLM for live citations." : "当前为 Mock 联网核验预览，接入 Tavily 与 Pro 模型后将返回真实来源。",
+      caveat: isEn ? "Mock web-research preview; configure Pro LLM gateway for live citations." : "当前为 Mock 联网核验预览，接入 Pro 模型网关后将返回真实来源。",
       usedWebSearch: true,
     };
     emit("pitch_gap_result", mockResult);

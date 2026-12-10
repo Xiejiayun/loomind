@@ -290,7 +290,7 @@ export async function handleDraft(
     throw new HttpError(409, "另一处已修改云端草稿，未覆盖任何云端内容。");
   }
   const backgroundTasks = (targetDb: typeof db) => Promise.all([
-    syncKnowledgeIndex(targetDb, id, parsedDoc, { env }).catch(() => {}),
+    syncKnowledgeIndex(targetDb, id, parsedDoc).catch(() => {}),
     ...(nextRevision > MAX_REVISIONS_PER_MAP ? [pruneOrphanContentBlobs(env, targetDb, { minAgeMs: 0, limit: 16, includeR2: false }).catch(() => {})] : []),
   ]);
   if (ctx) {
@@ -408,7 +408,7 @@ export async function handleRestore(request: Request, env: Env, subject: string 
     db.prepare(`INSERT INTO mindmap_revisions (mindmap_id, revision, title, document, saved_by)
       VALUES (?, 1, ?, ?, ?)`).bind(newId, packed.indexTitle, packed.stored, subject),
   ]);
-  await syncKnowledgeIndex(db, newId, doc, { env }).catch(() => {});
+  await syncKnowledgeIndex(db, newId, doc).catch(() => {});
   return json({ restored: true, id: newId, title: packed.indexTitle, workspaceId: targetWorkspace, asCopy: true }, 201);
 }
 

@@ -614,4 +614,57 @@ describe("@loomind/ai Wave 2: intent spec, passage extraction, rich streaming, u
     const divRes = await runNodeAiActionDetailed(adapter, "s1", branches[1].id, "diverge", "en", { demo: true });
     expect(divRes.appliedCount).toBe(3);
   });
+
+  it("attaches verified HTTPS search images via streaming tree and setImage op, while stripping fabricated image URLs", () => {
+    const doc = createDocument([createSheet("s1", "Space", createTopic("root", "NASA"))]);
+    const adapter = new LocalImmerSyncAdapter(doc);
+    const verifiedImg = "https://images-assets.nasa.gov/image/PIA12345/PIA12345~medium.jpg";
+    const fakeImg = "https://fabricated.example.com/fake.png";
+
+    const sanitized = sanitizeAiMindmapPartial({
+      title: "Mars Mission",
+      root: {
+        title: "Mars Mission",
+        image: { url: verifiedImg, sourceUrl: "https://www.nasa.gov/mars/", alt: "Mars Rover", pos: "top" },
+        children: [
+          {
+            title: "Perseverance",
+            image: { url: fakeImg, pos: "left" },
+          },
+        ],
+      },
+    });
+    expect(sanitized.root?.image?.url).toBe(verifiedImg);
+    expect(sanitized.root?.children?.[0]?.image?.url).toBe(fakeImg);
+
+    const { repaired, report } = evaluateAndRepairGeneratedMap(
+      sanitized,
+      null,
+      ["https://www.nasa.gov/mars/"],
+      [],
+      [verifiedImg],
+    );
+    expect(repaired.root?.image?.url).toBe(verifiedImg);
+    expect(repaired.root?.children?.[0]?.image).toBeUndefined();
+    expect(report.issues.some((i) => i.code === "UNVERIFIED_IMAGE_STRIPPED")).toBe(true);
+
+    reconcileStreamingTree(adapter, "s1", "root", repaired.root, "img");
+    const afterStream = adapter.getDocument();
+    const rootTopic = afterStream.sheets[0].rootTopic;
+    expect(rootTopic.image?.resourceId).toMatch(/^img-web-/);
+    expect(afterStream.assets[rootTopic.image!.resourceId]?.externalUrl).toBe(verifiedImg);
+    expect(rootTopic.children[0].image).toBeUndefined();
+
+    const setImgReport = applyAiCommandsDetailed(
+      adapter,
+      "s1",
+      [{ kind: "setImage", targetTopicId: rootTopic.children[0].id, image: { url: verifiedImg, alt: "Mars", pos: "left" } }],
+      "img-cmd",
+      "en",
+    );
+    expect(setImgReport.appliedCount).toBe(1);
+    const updatedChild = adapter.getDocument().sheets[0].rootTopic.children[0];
+    expect(updatedChild.image?.pos).toBe("left");
+    expect(adapter.getDocument().assets[updatedChild.image!.resourceId]?.externalUrl).toBe(verifiedImg);
+  });
 });

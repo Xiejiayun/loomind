@@ -170,6 +170,23 @@ export function buildAiProposals(
         });
         break;
       }
+      case "setImage": {
+        const loc = findTopicLocation(sheet, op.targetTopicId);
+        if (!loc) break;
+        const targetTitle = richTextToPlainText(loc.topic.title) || (isEn ? "Topic" : "节点");
+        proposals.push({
+          id,
+          sheetId,
+          kind: "modify",
+          targetTopicId: op.targetTopicId,
+          targetTitle,
+          title: isEn ? `Attach image to "${targetTitle}"` : `为「${targetTitle}」配上实景图片`,
+          detail: op.image.alt || op.image.url,
+          op,
+          status: "pending",
+        });
+        break;
+      }
       case "setProvenance": {
         const loc = findTopicLocation(sheet, op.targetTopicId);
         if (!loc) break;

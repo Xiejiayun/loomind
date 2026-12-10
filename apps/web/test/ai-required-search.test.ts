@@ -8,9 +8,6 @@ const env = {
   PRO_LLM_MODEL: "test-model",
   PRO_CRITIC_BASE_URL: "https://critic.example/v1",
   PRO_CRITIC_MODEL: "test-critic",
-  AZURE_BING_GROUNDING_ENDPOINT: "https://bing.example/search",
-  AZURE_BING_GROUNDING_API_KEY: "test-bing",
-  TAVILY_API_KEY: "test-tavily",
 } as Env;
 const request: WorkerAiRequest = { tier: "pro", intent: "critique", prompt: "RFC 9110", targetTopicId: "root" };
 const signal = new AbortController().signal;
@@ -146,5 +143,134 @@ describe("mandatory Pro gateway search", () => {
     timeout.abort();
     await expect(cancelled).rejects.toBe(reason);
     await expect(expired).rejects.toMatchObject({ name: "RequiredWebSearchError", code: "UPSTREAM_TIMEOUT" });
+  });
+
+  it("runs mandatory Grok image search (and x_search on deepDive/critique) in parallel with primary GPT search", async () => {
+    const grokEnv = {
+      PRO_LLM_BASE_URL: "https://gpt.example/v1",
+      PRO_LLM_API_KEY: "gpt-key",
+      PRO_LLM_MODEL: "gpt-6.2-sol",
+      PRO_CRITIC_BASE_URL: "https://grok.example/v1",
+      PRO_CRITIC_API_KEY: "grok-key",
+      PRO_CRITIC_MODEL: "grok-4.7",
+    } as Env;
+    const nasaImage = "https://images-assets.nasa.gov/image/PIA12345/PIA12345~thumb.jpg";
+    const nasaPage = "https://www.nasa.gov/mars/";
+    const xPost = "https://x.com/NASA/status/1900000000000000002";
+
+    const fetchMock = vi.fn(async (url: string, init: RequestInit) => {
+      const body = JSON.parse(String(init.body));
+      if (url === "https://gpt.example/v1/responses") {
+        expect(body.tools).toEqual([{ type: "web_search_preview" }]);
+        return Response.json({
+          status: "completed",
+          output: [
+            call,
+            {
+              type: "message",
+              content: [{
+                type: "output_text",
+                text: "Mars overview from NASA.",
+                annotations: [{ type: "url_citation", url: nasaPage, title: "Mars Exploration" }],
+              }],
+            },
+          ],
+        });
+      }
+      if (url === "https://grok.example/v1/responses") {
+        expect(body.model).toBe("grok-4.7");
+        expect(body.tool_choice).toBe("required");
+        expect(body.tools).toEqual([
+          { type: "web_search", enable_image_search: true },
+          { type: "x_search" },
+        ]);
+        return Response.json({
+          status: "completed",
+          output: [
+            {
+              type: "web_search_call",
+              status: "completed",
+              action: { type: "search", sources: [{ url: nasaPage, title: "Mars Photo", image_url: nasaImage }] },
+            },
+            {
+              type: "x_search_call",
+              status: "completed",
+              results: [{ url: xPost, title: "@NASA", text: "Perseverance latest sample" }],
+            },
+          ],
+        });
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const emit = vi.fn();
+    const res = await searchWithProGateway(grokEnv, { ...request, intent: "critique", prompt: "NASA Mars" }, emit, signal);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(res.usedWebSearch).toBe(true);
+    expect(res.usedImageSearch).toBe(true);
+    expect(res.usedXSearch).toBe(true);
+    expect(res.images).toEqual([
+      expect.objectContaining({ imageUrl: nasaImage, sourceUrl: nasaPage, domain: "images-assets.nasa.gov" }),
+    ]);
+    expect(res.sources.some((s) => s.url === xPost && s.sourceType === "social")).toBe(true);
+    expect(res.sources.some((s) => s.url === nasaPage && s.imageUrl === nasaImage)).toBe(true);
+  });
+
+  it("stops with RequiredWebSearchError when mandatory Grok image search fails", async () => {
+    const grokEnv = {
+      PRO_LLM_BASE_URL: "https://gpt.example/v1",
+      PRO_LLM_API_KEY: "gpt-key",
+      PRO_LLM_MODEL: "gpt-6.2-sol",
+      PRO_CRITIC_BASE_URL: "https://grok.example/v1",
+      PRO_CRITIC_API_KEY: "grok-key",
+      PRO_CRITIC_MODEL: "grok-4.7",
+    } as Env;
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      if (url === "https://gpt.example/v1/responses") {
+        return Response.json({ status: "completed", output: [call] });
+      }
+      return Response.json({ status: "completed", output: [{ type: "message", content: [] }] });
+    }));
+    await expect(searchWithProGateway(grokEnv, { ...request, intent: "generate_map" }, vi.fn(), signal))
+      .rejects.toMatchObject({ name: "RequiredWebSearchError", code: "INVALID_OUTPUT" });
+  });
+
+  it("supports decoupled PRO_SEARCH_* routing (e.g. Grok search -> Gemini synthesis)", async () => {
+    const decoupledEnv = {
+      PRO_LLM_BASE_URL: "https://gemini.example/v1",
+      PRO_LLM_API_KEY: "gemini-key",
+      PRO_LLM_MODEL: "gemini-4-neon",
+      PRO_SEARCH_BASE_URL: "https://grok.example/v1",
+      PRO_SEARCH_API_KEY: "grok-key",
+      PRO_SEARCH_MODEL: "grok-4.7",
+      PRO_SEARCH_TOOL: "web_search",
+    } as Env;
+    const fetchMock = vi.fn(async (url: string, init: RequestInit) => {
+      expect(url).toBe("https://grok.example/v1/responses");
+      expect(new Headers(init.headers).get("Authorization")).toBe("Bearer grok-key");
+      const body = JSON.parse(String(init.body));
+      expect(body.model).toBe("grok-4.7");
+      expect(body.tools).toEqual([{ type: "web_search", enable_image_search: true }]);
+      return Response.json({
+        status: "completed",
+        output: [
+          {
+            type: "web_search_call",
+            status: "completed",
+            action: {
+              type: "search",
+              sources: [{ url: citedUrl, title: "RFC 9110", image_url: "https://www.rfc-editor.org/assets/http.png" }],
+            },
+          },
+        ],
+      });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const res = await searchWithProGateway(decoupledEnv, { ...request, intent: "generate_map" }, vi.fn(), signal);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(res.providers).toEqual(["grok_web"]);
+    expect(res.images).toHaveLength(1);
+    expect(res.sources.some((s) => s.url === citedUrl)).toBe(true);
   });
 });

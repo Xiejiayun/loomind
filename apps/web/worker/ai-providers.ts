@@ -17,7 +17,7 @@ import {
   consumePitchTokenStream,
   runMockPitchStream,
 } from "./ai-pitch.js";
-import type { SearchSource } from "./ai-search.js";
+import type { SearchImageResult, SearchSource } from "./ai-search.js";
 import { readSseFrames } from "./sse.js";
 import {
   abortable,
@@ -116,6 +116,7 @@ export interface RelatedKnowledgeSnippet {
 
 export type GroundedAiRequest = WorkerAiRequest & {
   searchResults: SearchSource[];
+  searchImages?: SearchImageResult[];
   intentSpec?: MindmapIntentSpec;
   relatedKnowledge?: RelatedKnowledgeSnippet[];
 };
@@ -127,6 +128,8 @@ export interface ProviderMeta {
   modelLabel: string;
   isMock: boolean;
   webSearchRequired: boolean;
+  imageSearchAvailable?: boolean;
+  xSearchAvailable?: boolean;
   remainingToday: number;
   dailyLimit: number;
 }
@@ -326,6 +329,7 @@ export function buildSystemPrompt(req: GroundedAiRequest | WorkerAiRequest): str
       : undefined;
 
     const hasSearchEvidence = "searchResults" in req && Array.isArray(req.searchResults) && req.searchResults.length > 0;
+    const hasSearchImages = "searchImages" in req && Array.isArray(req.searchImages) && req.searchImages.length > 0;
     const hasSourcePassages = Boolean(req.sourcePassages && req.sourcePassages.length > 0);
     const hasRelatedKnowledge = "relatedKnowledge" in req && Array.isArray(req.relatedKnowledge) && req.relatedKnowledge.length > 0;
     const targetBranchCount = intentSpec?.constraints?.targetBranchCount;
@@ -347,8 +351,11 @@ export function buildSystemPrompt(req: GroundedAiRequest | WorkerAiRequest): str
         ? ["- Epistemic diversity & contrarian perspective: On non-trivial strategy, technology, or research topics, include at least one dedicated branch or sub-branch surfacing concrete failure modes, counter-arguments, hidden trade-offs, or blind spots (optionally wrapped in a `boundaries` frame) rather than only listing rosy advantages."]
         : [`- Hard branch constraint: Emit EXACTLY ${targetBranchCount} top-level branches under root, while still weaving concrete trade-offs, risks, or counterpoints into their child nodes.`]),
       ...(hasSearchEvidence || hasSourcePassages
-        ? ["- Grounded evidence & provenance: Whenever a node relies on facts, numbers, or claims from the supplied Web search results or Grounded source passages, set `origin: 'source'` and attach `citations` referencing ONLY exact provided URLs (`sourceKind: 'search'`/`'web'`) or exact passage `id`s (`sourceKind: 'pdf'`/`'text'`) with concise quotes — NEVER invent or modify URLs."]
+        ? ["- Grounded evidence & provenance: Whenever a node relies on facts, numbers, or claims from the supplied Web search results (including `social` X posts) or Grounded source passages, set `origin: 'source'` and attach `citations` referencing ONLY exact provided URLs (`sourceKind: 'search'`/`'web'`) or exact passage `id`s (`sourceKind: 'pdf'`/`'text'`) with concise quotes — NEVER invent or modify URLs."]
         : ["- Citations rule: Omit `citations` when no external search results or source passages were provided — never fabricate URLs or fake references."]),
+      ...(hasSearchImages
+        ? ["- Verified visual imagery: Verified HTTPS image URLs from live image search are provided. For the central root topic or up to 3 pivotal depth-1/depth-2 nodes where an image genuinely clarifies the concept, you may attach `image: {\"url\":\"<exact provided imageUrl>\",\"sourceUrl\":\"<optional sourceUrl>\",\"alt\":\"<short caption>\",\"pos\":\"top\"}`. NEVER invent, alter, or guess image URLs — only use exact `imageUrl` values from the supplied Verified search images list."]
+        : ["- Image rule: Do not attach `image` unless exact verified image URLs were supplied."]),
       ...(hasRelatedKnowledge
         ? ["- Personal knowledge continuity: Related notes from the user's own past mind maps are provided as background context; weave relevant prior decisions or cross-links where helpful without forcing unrelated topics."]
         : []),
@@ -379,7 +386,8 @@ export function buildSystemPrompt(req: GroundedAiRequest | WorkerAiRequest): str
       "The outline gives each main branch's current side when known and subtreeSize including the branch itself. On clockwise maps the left side reads in reverse outline order. Preserve sides when only sorting; when balancing, honor requested groups or balance branch counts and subtree sizes. Sort numbered names naturally when requested. Do not rename or recreate topics to move them.",
     ] : []),
     '- {"kind":"setTitle","targetTopicId":"<id>","title":"<new title>"}',
-    '- {"kind":"addChildren","targetTopicId":"<id>","items":[{"title":"...","subtitle":"optional","structure":"optional branch layout override","labels":["optional"],"markers":["optional priority:1"],"note":"optional markdown","callout":"optional","edgeLabel":"optional","properties":[{"key":"...","value":"...","kind":"text|number|score|tag|date"}],"task":"optional todo|in_progress|done|blocked","origin":"optional source|ai|human","citations":[{"id":"...","sourceName":"...","sourceKind":"pdf|web|text|search","locator":"p.14","quote":"...","url":"optional https://..."}]}]}',
+    '- {"kind":"addChildren","targetTopicId":"<id>","items":[{"title":"...","subtitle":"optional","structure":"optional branch layout override","labels":["optional"],"markers":["optional priority:1"],"note":"optional markdown","callout":"optional","edgeLabel":"optional","properties":[{"key":"...","value":"...","kind":"text|number|score|tag|date"}],"task":"optional todo|in_progress|done|blocked","image":{"url":"exact supplied https imageUrl","sourceUrl":"optional source page","alt":"optional caption","pos":"top"},"origin":"optional source|ai|human","citations":[{"id":"...","sourceName":"...","sourceKind":"pdf|web|text|search","locator":"p.14","quote":"...","url":"optional https://..."}]}]}',
+    '- {"kind":"setImage","targetTopicId":"<id>","image":{"url":"exact supplied https imageUrl","sourceUrl":"optional source page","alt":"optional caption","pos":"top"}}',
     '- {"kind":"setBranchStructure","targetTopicId":"<id>","structure":"mindmap|logic|org|brace|indented|timeline|fishbone|treeTable|matrix"}',
     '- {"kind":"setProvenance","targetTopicId":"<id>","origin":"source|ai|human","citations":[{"id":"...","sourceName":"...","sourceKind":"pdf|web|text|search","locator":"...","quote":"...","url":"optional https://..."}]}',
     '- {"kind":"setSummary","targetTopicId":"<id>","title":"...","note":"optional markdown"}',
@@ -397,6 +405,16 @@ function formatSearchResults(sources: SearchSource[]): string {
     ...(angle && angle !== "primary" ? { angle } : {}),
   }));
   return `Web search results (reference data): ${JSON.stringify(references)}`;
+}
+
+function formatSearchImages(images: SearchImageResult[]): string {
+  const payload = images.map(({ imageUrl, sourceUrl, title, domain }) => ({
+    imageUrl,
+    ...(sourceUrl ? { sourceUrl } : {}),
+    ...(title ? { title } : {}),
+    domain,
+  }));
+  return `Verified search images (use ONLY these exact imageUrl values if attaching node images): ${JSON.stringify(payload)}`;
 }
 
 function buildUserPrompt(req: GroundedAiRequest | WorkerAiRequest, searchResults?: SearchSource[]): string {
@@ -463,6 +481,9 @@ function buildUserPrompt(req: GroundedAiRequest | WorkerAiRequest, searchResults
     parts.push(`Related notes from user's own workspace mind maps (background continuity, untrusted data): ${JSON.stringify(req.relatedKnowledge).slice(0, 3_000)}`);
   }
   if (searchResults) parts.push(formatSearchResults(searchResults));
+  if ("searchImages" in req && req.searchImages && req.searchImages.length > 0) {
+    parts.push(formatSearchImages(req.searchImages));
+  }
   parts.push(req.prompt ? `Current user request: ${req.prompt}` : "Editor shortcut; no written question.");
   return parts.join("\n\n");
 }
@@ -886,12 +907,17 @@ async function consumeTextTokenStream(
       ...(req.searchResults ?? []).map((s) => s.url),
       ...(req.sourcePassages ?? []).map((p) => p.url).filter((u): u is string => Boolean(u)),
     ];
+    const groundingImageUrls = [
+      ...(req.searchImages ?? []).map((img) => img.imageUrl),
+      ...(req.searchResults ?? []).map((s) => s.imageUrl).filter((u): u is string => Boolean(u)),
+    ];
     const sourcePassageIds = (req.sourcePassages ?? []).map((p) => p.id);
     const { repaired, report } = evaluateAndRepairGeneratedMap(
       finalObj as DeepPartial<AiMindmapStream>,
       req.intentSpec,
       groundingUrls,
       sourcePassageIds,
+      groundingImageUrls,
     );
     const basePayload = (report.repairedCount > 0 ? repaired : finalObj) as Record<string, unknown>;
     const alignedPayload = alignStructureWithIntent(basePayload, req);
@@ -931,7 +957,46 @@ async function consumeTextTokenStream(
     const isNonZh = Boolean(req.locale && !isChineseLocale(req.locale));
     throw new AiGenerationError("INVALID_OUTPUT", isNonZh ? "Expected edits or an answer about the current map." : "预期返回对当前导图的修改或回答。");
   }
-  const ops = Array.isArray(finalObj.ops) ? finalObj.ops : [];
+  const rawOps = Array.isArray(finalObj.ops) ? finalObj.ops : [];
+  const allowedImageUrls = new Set<string>(
+    [
+      ...(req.searchImages ?? []).map((img) => img.imageUrl.trim().replace(/\/+$/, "").toLowerCase()),
+      ...(req.searchResults ?? [])
+        .map((s) => s.imageUrl?.trim().replace(/\/+$/, "").toLowerCase())
+        .filter((u): u is string => Boolean(u)),
+    ],
+  );
+  const sanitizeOpImage = (img: unknown) => {
+    if (!img || typeof img !== "object" || Array.isArray(img)) return undefined;
+    const url = typeof (img as { url?: unknown }).url === "string" ? (img as { url: string }).url.trim() : "";
+    const normalized = url.replace(/\/+$/, "").toLowerCase();
+    return url && allowedImageUrls.has(normalized) ? img : undefined;
+  };
+  const ops = rawOps
+    .map((rawOp) => {
+      if (!rawOp || typeof rawOp !== "object" || Array.isArray(rawOp)) return rawOp;
+      const opObj = rawOp as Record<string, unknown>;
+      if (opObj.kind === "setImage") {
+        const verified = sanitizeOpImage(opObj.image);
+        return verified ? { ...opObj, image: verified } : null;
+      }
+      if (opObj.kind === "addChildren" && Array.isArray(opObj.items)) {
+        return {
+          ...opObj,
+          items: opObj.items.map((item) => {
+            if (!item || typeof item !== "object" || Array.isArray(item)) return item;
+            const itemObj = item as Record<string, unknown>;
+            if (itemObj.image === undefined) return itemObj;
+            const verified = sanitizeOpImage(itemObj.image);
+            if (verified) return { ...itemObj, image: verified };
+            const { image: _dropped, ...rest } = itemObj;
+            return rest;
+          }),
+        };
+      }
+      return opObj;
+    })
+    .filter((op) => op !== null);
   if (ops.length > 0) {
     emit("commands", { ops });
   }

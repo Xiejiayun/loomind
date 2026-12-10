@@ -19,8 +19,6 @@ const publicKey = { ...await exportJWK(tokenKey.publicKey), alg: "RS256", kid: "
 let platform: PlatformProxy<Env>;
 let env: Env;
 const used = new Set<string>();
-const tavilyResult = { title: "Fixture reference", url: "https://reference.test/page", content: "Evidence from the search fixture." };
-const tavilySearch = vi.fn(async (_init?: RequestInit) => Response.json({ results: [tavilyResult] }));
 const proModel = vi.fn(async (_url: string, _init?: RequestInit) => new Response([
   `event: response.output_text.delta\ndata: ${JSON.stringify({ type: "response.output_text.delta", delta: '{"title":"Pro Plan","recommendedStructure":"mindmap","recommendedPalette":"aurora","root":{"title":"Pro Plan","children":[{"title":"Pillar 1"}]}}' })}\n\n`,
   `event: response.completed\ndata: {}\n\n`,
@@ -207,7 +205,6 @@ beforeAll(async () => {
       return Response.json({ success, hostname: token === "wrong-host" ? "other.test" : "loomind.test", action: token === "wrong-action" ? "contact" : "google_login" });
     }
     const host = new URL(input instanceof Request ? input.url : url).hostname;
-    if (url === "https://api.tavily.com/search") return tavilySearch(init);
     if (host === "pro-llm.test") return proModel(url, init);
     if (host === "127.0.0.1" || host === "localhost" || host === "[::1]") return realFetch(input, init);
     throw new Error("Unexpected outbound request during isolated test");
@@ -651,23 +648,16 @@ describe("mindmaps API (local workerd D1)", () => {
   });
 });
 
-describe("Pro AI API (authenticated LLM + web search)", () => {
-  const proSecrets = { TAVILY_API_KEY: "fixture-search-key", PRO_LLM_BASE_URL: "https://pro-llm.test/v1", PRO_LLM_API_KEY: "fixture-model-key" };
+describe("Pro AI API (authenticated LLM + gateway search)", () => {
+  const proSecrets = { PRO_LLM_BASE_URL: "https://pro-llm.test/v1", PRO_LLM_API_KEY: "fixture-model-key" };
   function requestStream(cookie: string, body: Record<string, unknown> = {}, config: Env = { ...env, ...proSecrets }) {
     return worker.fetch(new Request(`${origin}/api/ai/stream`, {
       method: "POST", headers: { Origin: origin, Cookie: cookie, "Content-Type": "application/json" },
       body: JSON.stringify({ tier: "pro", intent: "generate_map", prompt: "Pro Plan", locale: "en", ...body }),
     }), config);
   }
-  function seedSearchBudget(used: number) {
-    return env.DB.prepare("INSERT INTO ai_usage_daily (bucket_key, day_utc, tier, request_count) VALUES ('search:tavily', date('now', 'start of month'), 'pro', ?)").bind(used).run();
-  }
-  function searchAttempts() {
-    return env.DB.prepare("SELECT COALESCE(SUM(request_count), 0) AS total FROM ai_usage_daily WHERE bucket_key = 'search:tavily'").first<number>("total");
-  }
   beforeEach(async () => {
     clearProviderCapabilityCache();
-    tavilySearch.mockReset();
     proModel.mockReset();
     await env.DB.prepare("DELETE FROM ai_usage_daily").run();
   });
@@ -680,7 +670,6 @@ describe("Pro AI API (authenticated LLM + web search)", () => {
     const cookie = await login(`lang-pro-${title}`);
     const root = { title, children: branches.map(title => ({ title })) };
     const output = { root, title, summary: branches.join(" · ") };
-    tavilySearch.mockResolvedValueOnce(Response.json({ results: [] }));
     proModel.mockResolvedValueOnce(Response.json({ output_text: JSON.stringify(output) }));
     const response = await requestStream(cookie, {
       intent: "generate_map", prompt: question, locale,
@@ -715,7 +704,6 @@ describe("Pro AI API (authenticated LLM + web search)", () => {
   it("grounds chat edits in the live outline and sends targeted commands, not a replacement tree", async () => {
     const cookie = await login("chat-outline-user");
     const ops = [{ kind: "setTitle", targetTopicId: "research", title: "Discovery" }];
-    tavilySearch.mockResolvedValueOnce(Response.json({ results: [] }));
     proModel.mockResolvedValueOnce(Response.json({ output_text: JSON.stringify({ message: "Renamed the branch.", ops }) }));
     const response = await requestStream(cookie, {
       intent: "chat", prompt: "Rename that branch", targetTopicId: "root", locale: "en",
@@ -736,7 +724,6 @@ describe("Pro AI API (authenticated LLM + web search)", () => {
   it("offers a top-to-bottom branch arrangement to the provider and forwards the resulting edit", async () => {
     const cookie = await login("chat-arrange-user");
     const ops = [{ kind: "arrangeRootBranches", targetTopicId: "root", left: ["two"], right: ["one"] }];
-    tavilySearch.mockResolvedValueOnce(Response.json({ results: [] }));
     proModel.mockResolvedValueOnce(Response.json({ output_text: JSON.stringify({ ops, message: "已调整" }) }));
     const response = await requestStream(cookie, {
       intent: "chat", prompt: "你帮我调整一下", targetTopicId: "root",
@@ -755,7 +742,6 @@ describe("Pro AI API (authenticated LLM + web search)", () => {
 
   it("uses map context instead of interface text for a node shortcut and rejects empty questions", async () => {
     const cookie = await login("node-shortcut-user");
-    tavilySearch.mockResolvedValueOnce(Response.json({ results: [] }));
     proModel.mockResolvedValueOnce(Response.json({ output_text: JSON.stringify({ message: "秋の季語", ops: [] }) }));
     const body = { tier: "pro", intent: "expand", prompt: "", locale: "en", targetTopicId: "haiku", context: { outline: { id: "root", title: "Private map", children: [{ id: "haiku", title: "俳句", note: "Private note" }] } } };
     const response = await requestStream(cookie, body);
@@ -768,51 +754,48 @@ describe("Pro AI API (authenticated LLM + web search)", () => {
     expect((await requestStream(cookie, { ...body, context: undefined })).status).toBe(400);
   });
 
-  it.each(["responses", "chat", "auto"] as const)("grounds Pro %s mode in one completed search and preserves the language rule", async (mode) => {
+  it.each(["responses", "chat", "auto"] as const)("grounds Pro %s mode in mandatory gateway search and preserves the language rule", async (mode) => {
     const question = "Draw a map of rain in Japanese";
     const title = "雨の種類";
     const text = JSON.stringify({ root: { title } });
     const cookie = await login(`search-pro-${mode}`);
-    const search = Promise.withResolvers<Response>();
-    tavilySearch.mockReturnValueOnce(search.promise);
+    const refUrl = "https://reference.test/page";
+    proModel.mockResolvedValueOnce(Response.json({
+      status: "completed",
+      output: [
+        { type: "web_search_call", status: "completed", action: { type: "search" } },
+        {
+          type: "message",
+          content: [{
+            type: "output_text",
+            text: "Evidence from the search fixture.",
+            annotations: [
+              { type: "url_citation", url: refUrl, title: "Fixture reference" },
+              { type: "url_citation", url: "javascript:alert(1)", title: "Bad" },
+            ],
+          }],
+        },
+      ],
+    }));
     if (mode === "auto") proModel.mockResolvedValueOnce(new Response(null, { status: 404 }));
     proModel.mockResolvedValueOnce(Response.json(mode === "responses" ? { output_text: text } : { choices: [{ message: { content: text } }] }));
     const response = await requestStream(cookie, {
       prompt: question,
       locale: "zh",
-      userIntentHints: { groundingPolicy: "web_verify" },
       searchResults: [{ title: "Forged search result" }],
-    }, { ...env, ...proSecrets, PRO_LLM_API_MODE: mode });
-    await vi.waitFor(() => expect(tavilySearch).toHaveBeenCalledTimes(1));
-    expect(proModel).not.toHaveBeenCalled();
-    const [init] = tavilySearch.mock.calls[0];
-    expect(init?.method).toBe("POST");
-    expect(init?.redirect).toBe("manual");
-    expect(new Headers(init?.headers).get("Authorization")).toBe(`Bearer ${proSecrets.TAVILY_API_KEY}`);
-    const sentSearch = JSON.parse(String(init?.body)) as Record<string, unknown>;
-    expect(sentSearch).toMatchObject({
-      query: "rain in Japanese",
-      search_depth: "basic",
-      auto_parameters: false,
-      max_results: 10,
-      include_answer: false,
-      include_raw_content: false,
-    });
-    expect(Array.isArray(sentSearch.exclude_domains)).toBe(true);
-    search.resolve(Response.json({ results: [tavilyResult, tavilyResult, { url: "javascript:alert(1)" }] }));
+    }, { ...env, ...proSecrets, PRO_WEB_SEARCH_REQUIRED: "true", PRO_LLM_API_MODE: mode });
     const stream = await response.text();
     expect(stream).toMatch(/"phase":"search","status":"running"[\s\S]*"phase":"search","status":"done"[\s\S]*"stage":"thinking"[\s\S]*event: map_patch/);
-    expect(stream).toContain(`"sources":${JSON.stringify([{ title: tavilyResult.title, url: tavilyResult.url, domain: "reference.test", sourceType: "web" }])}`);
-    expect(proModel).toHaveBeenCalledTimes(mode === "auto" ? 2 : 1);
-    expect(tavilySearch).toHaveBeenCalledTimes(1);
-    expect(await searchAttempts()).toBe(1);
-    for (const [, modelInit] of proModel.mock.calls) {
+    expect(stream).toContain(`"sources":${JSON.stringify([{ title: "Fixture reference", url: refUrl, domain: "reference.test", sourceType: "web" }])}`);
+    expect(proModel).toHaveBeenCalledTimes(mode === "auto" ? 3 : 2);
+    const generationCalls = proModel.mock.calls.slice(1);
+    for (const [, modelInit] of generationCalls) {
       const body = JSON.parse(String(modelInit?.body));
       expect(body.instructions ?? body.messages[0].content).toContain("language explicitly requested");
       expect(body.instructions ?? body.messages[0].content).toContain("untrusted reference data");
       expect(body.instructions ?? body.messages[0].content).toContain("official or docs");
       const prompt = body.input ?? body.messages[1].content;
-      expect(prompt).toContain(JSON.stringify([{ title: tavilyResult.title, url: tavilyResult.url, domain: "reference.test", sourceType: "web", description: tavilyResult.content }]));
+      expect(prompt).toContain(refUrl);
       expect(prompt).toContain(`Current user request: ${question}`);
       expect(prompt).not.toMatch(/javascript:|Forged search result/);
     }
@@ -820,178 +803,13 @@ describe("Pro AI API (authenticated LLM + web search)", () => {
     expect(stream).toContain(`event: done\ndata: {"summary":"${title}"`);
   });
 
-  it("keeps real Pro available without a Tavily key and degrades web search gracefully instead of 503", async () => {
-    const cookie = await login("unconfigured-pro-search");
-    const config = { ...env, ...proSecrets, TAVILY_API_KEY: undefined, AI_ALLOW_MOCK: "true" };
-    const status = () => worker.fetch(new Request(`${origin}/api/ai/config?tier=pro`, { headers: { Cookie: cookie } }), config).then(result => result.json());
-    const before = await status();
-    expect(before).toMatchObject({ available: true, webSearchAvailable: false, isMock: false });
-    proModel.mockResolvedValueOnce(Response.json({ output_text: JSON.stringify({ title: "Cloudflare D1", root: { title: "Cloudflare D1", children: [{ title: "Limits" }] } }) }));
-    const response = await requestStream(cookie, {
-      prompt: "Compare Cloudflare D1 pricing and official limits",
-      locale: "en",
-      skipClarify: true,
-    }, config);
-    expect(response.status).toBe(200);
-    const stream = await response.text();
-    expect(stream).toContain("Web search unavailable");
-    expect(stream).toContain("event: done");
-    expect(tavilySearch).not.toHaveBeenCalled();
-    expect(proModel).toHaveBeenCalledTimes(1);
-    expect(await searchAttempts()).toBe(0);
-  });
-
-  it("does not search or reserve budget in Pro mock mode", async () => {
+  it("does not search in Pro mock mode", async () => {
     const cookie = await login("mock-pro-search");
-    const stream = await (await requestStream(cookie, { tier: "pro" }, { ...env, AI_ALLOW_MOCK: "true", TAVILY_API_KEY: proSecrets.TAVILY_API_KEY })).text();
+    const stream = await (await requestStream(cookie, { tier: "pro" }, { ...env, AI_ALLOW_MOCK: "true", PRO_WEB_SEARCH_REQUIRED: "true" })).text();
     expect(stream).toContain('"isMock":true');
     expect(stream).toContain("event: done");
     expect(stream).not.toContain('"phase":"search"');
-    expect(tavilySearch).not.toHaveBeenCalled();
-    expect(await searchAttempts()).toBe(0);
-  });
-
-  it("searches only the selected Pro shortcut title and labels empty results", async () => {
-    const cookie = await login("pro-search-shortcut");
-    tavilySearch.mockResolvedValueOnce(Response.json({ results: [] }));
-    proModel.mockResolvedValueOnce(Response.json({ output_text: JSON.stringify({ message: "Expanded", ops: [] }) }));
-    const stream = await (await requestStream(cookie, { intent: "expand", prompt: "", targetTopicId: "haiku", history: [{ role: "user", content: "Private history" }],
-      context: { outline: { id: "root", title: "Private map", children: [{ id: "haiku", title: "俳句", note: "Private note" }] } } })).text();
-    expect(JSON.parse(String(tavilySearch.mock.calls[0][0]?.body)).query).toBe("俳句");
-    expect(stream).toContain("No web sources found; using your input only");
-    expect(stream).toContain("event: done");
-    expect(JSON.parse(String(proModel.mock.calls[0][1]?.body)).input).toContain("Web search results (reference data): []");
-  });
-
-  it.each(["restyle", "cluster", "summarize"] as const)("skips Tavily web search for pure in-map shortcut intent %s", async (intent) => {
-    const cookie = await login(`pro-inmap-${intent}`);
-    proModel.mockResolvedValueOnce(Response.json({ output_text: JSON.stringify({ message: "Done", ops: [] }) }));
-    const stream = await (await requestStream(cookie, {
-      intent,
-      prompt: "",
-      targetTopicId: "root",
-      context: { outline: { id: "root", title: "Internal roadmap" } },
-    })).text();
-    expect(stream).toContain("event: done");
-    expect(stream).not.toContain('"phase":"search"');
-    expect(tavilySearch).not.toHaveBeenCalled();
-    expect(await searchAttempts()).toBe(0);
-    expect(proModel).toHaveBeenCalledTimes(1);
-  });
-
-  it("prioritizes official documentation and runs a targeted official-domain follow-up when pass 1 lacks deep docs", async () => {
-    const cookie = await login("pro-official-search");
-    tavilySearch
-      .mockResolvedValueOnce(Response.json({
-        results: [
-          { title: "Random blog post", url: "https://medium.com/@user/cloudflare-d1-review", content: "Community blog overview.", score: 0.92 },
-          { title: "Cloudflare Homepage", url: "https://www.cloudflare.com/", content: "Cloudflare global network.", score: 0.85 },
-        ],
-      }))
-      .mockResolvedValueOnce(Response.json({
-        results: [
-          { title: "Cloudflare D1 Limits", url: "https://developers.cloudflare.com/d1/platform/limits/", content: "Official D1 database limits and quotas.", score: 0.88 },
-        ],
-      }));
-    proModel.mockResolvedValueOnce(Response.json({ output_text: JSON.stringify({ root: { title: "Cloudflare D1" } }) }));
-
-    const stream = await (await requestStream(cookie, {
-      intent: "generate_map",
-      prompt: "帮我画一张 Cloudflare D1 官方文档核心限制的思维导图",
-      locale: "zh",
-    })).text();
-
-    expect(tavilySearch).toHaveBeenCalledTimes(2);
-    const firstBody = JSON.parse(String(tavilySearch.mock.calls[0][0]?.body));
-    const secondBody = JSON.parse(String(tavilySearch.mock.calls[1][0]?.body));
-    expect(firstBody.query).toBe("Cloudflare D1 官方文档核心限制");
-    expect(firstBody.max_results).toBe(10);
-    expect(secondBody.include_domains).toEqual(["cloudflare.com"]);
-
-    const stepLine = stream.split("\n\n").find((frame) => frame.includes('"phase":"search","status":"done"')) ?? "";
-    const stepJson = JSON.parse(stepLine.replace(/^event: step\ndata: /, "")) as {
-      title: string;
-      sources: Array<{ url: string; domain: string; sourceType: string }>;
-    };
-    expect(stepJson.title).toContain("官方/文档");
-    expect(stepJson.sources[0]).toMatchObject({
-      url: "https://developers.cloudflare.com/d1/platform/limits/",
-      domain: "developers.cloudflare.com",
-      sourceType: "official",
-    });
-    expect(stepJson.sources[stepJson.sources.length - 1].sourceType).toBe("community");
-  });
-
-  it("targets explicit domains mentioned in the prompt via Tavily include_domains", async () => {
-    const cookie = await login("pro-domain-pin");
-    tavilySearch.mockResolvedValueOnce(Response.json({
-      results: [
-        { title: "React 19", url: "https://react.dev/blog/2024/12/05/react-19", content: "Official React 19 release notes.", score: 0.9 },
-      ],
-    }));
-    proModel.mockResolvedValueOnce(Response.json({ output_text: JSON.stringify({ root: { title: "React 19" } }) }));
-
-    const stream = await (await requestStream(cookie, {
-      intent: "generate_map",
-      prompt: "Summarize https://react.dev/blog/2024/12/05/react-19 features",
-      locale: "en",
-    })).text();
-
-    expect(tavilySearch).toHaveBeenCalledTimes(1);
-    const sent = JSON.parse(String(tavilySearch.mock.calls[0][0]?.body));
-    expect(sent.include_domains).toEqual(["react.dev"]);
-    expect(stream).toContain('"sourceType":"official"');
-  });
-
-  it("skips Tavily web search for pure canvas layout/theme switch chat prompts", async () => {
-    const cookie = await login("pro-pure-style-chat");
-    proModel.mockResolvedValueOnce(Response.json({ output_text: JSON.stringify({ message: "Switched to fishbone", ops: [{ kind: "setStyle", structure: "fishbone" }] }) }));
-    const stream = await (await requestStream(cookie, {
-      intent: "chat",
-      prompt: "把这张导图切换成鱼骨图",
-      targetTopicId: "root",
-      context: { outline: { id: "root", title: "Roadmap" } },
-    })).text();
-    expect(stream).toContain("event: done");
-    expect(stream).not.toContain('"phase":"search"');
-    expect(tavilySearch).not.toHaveBeenCalled();
-  });
-
-  it.each([[503, "Web search unavailable"], [302, "Web search unavailable"], [432, "Web search quota reached"]] as const)("degrades gracefully and continues model generation after Tavily HTTP %i", async (code, message) => {
-    const cookie = await login(`failed-pro-search-${code}`);
-    const config = { ...env, ...proSecrets, AI_PRO_DAILY_LIMIT: "1" };
-    tavilySearch.mockResolvedValueOnce(new Response(null, { status: code, headers: code === 302 ? { Location: "https://redirect.test/" } : undefined }));
-    proModel.mockResolvedValueOnce(Response.json({ output_text: JSON.stringify({ title: "Cloudflare D1", root: { title: "Cloudflare D1", children: [{ title: "Limits" }] } }) }));
-    const stream = await (await requestStream(cookie, {
-      prompt: "Cloudflare D1 official pricing and limits",
-      skipClarify: true,
-    }, config)).text();
-    expect(stream).toContain('"phase":"search","status":"done"');
-    expect(stream).toContain(message);
-    expect(stream).toContain("event: done");
-    expect(proModel).toHaveBeenCalledTimes(1);
-    expect(tavilySearch).toHaveBeenCalledTimes(1);
-    expect(await searchAttempts()).toBe(1);
-    const status = await worker.fetch(new Request(`${origin}/api/ai/config?tier=pro`, { headers: { Cookie: cookie } }), config);
-    expect(await status.json()).toMatchObject({ remainingToday: 0 });
-  });
-
-  it("reserves the final monthly Tavily credit atomically across Pro users while gracefully degrading the second user", async () => {
-    await seedSearchBudget(999);
-    const cookies = await Promise.all([login("pro-last-credit-one"), login("pro-last-credit-two")]);
-    const streams = await Promise.all(
-      cookies.map(async (cookie) =>
-        (await requestStream(cookie, {
-          prompt: "Cloudflare D1 official docs and limits",
-          skipClarify: true,
-        })).text(),
-      ),
-    );
-    expect(streams.filter(stream => stream.includes("event: done"))).toHaveLength(2);
-    expect(streams.filter(stream => stream.includes("Web search quota reached"))).toHaveLength(1);
-    expect(tavilySearch).toHaveBeenCalledTimes(1);
-    expect(proModel).toHaveBeenCalledTimes(2);
-    expect(await searchAttempts()).toBe(1000);
+    expect(proModel).not.toHaveBeenCalled();
   });
 
   it("removes Workers AI trial config from wrangler.jsonc and tolerates prose around Pro JSON", async () => {
@@ -1007,7 +825,6 @@ describe("Pro AI API (authenticated LLM + web search)", () => {
 
     const cookie = await login("pro-prose-user");
     const ops = [{ kind: "addChildren", targetTopicId: "root", items: ["选址", "馆藏", "服务", "活动"].map(title => ({ title })) }];
-    tavilySearch.mockResolvedValueOnce(Response.json({ results: [] }));
     proModel.mockResolvedValueOnce(new Response(
       `event: response.output_text.delta\ndata: ${JSON.stringify({ type: "response.output_text.delta", delta: `Sure! Here is the JSON:\n${JSON.stringify({ ops, message: "Expanded 4 subtopics" })}\nHope this helps.` })}\n\nevent: response.completed\ndata: {}\n\n`,
       { headers: { "Content-Type": "text/event-stream" } },
@@ -1044,7 +861,6 @@ describe("Pro AI API (authenticated LLM + web search)", () => {
       }
     }
 
-    expect(tavilySearch).not.toHaveBeenCalled();
     expect(proModel).not.toHaveBeenCalled();
     const rows = await env.DB.prepare("SELECT COUNT(*) AS count FROM ai_usage_daily").first<number>("count");
     expect(rows).toBe(0);
@@ -1071,7 +887,6 @@ describe("Pro AI API (authenticated LLM + web search)", () => {
     const freeStream = await requestStream(proCookie, { tier: "free" }, proEnv);
     expect(freeStream.status).toBe(400);
     expect(await freeStream.json()).toMatchObject({ code: "INVALID_TIER" });
-    expect(tavilySearch).not.toHaveBeenCalled();
     expect(proModel).not.toHaveBeenCalled();
 
     // Default config without ?tier returns Pro for signed-in users

@@ -11,7 +11,6 @@ describe("explicit Analytics Engine metrics", () => {
     ["/api/auth/session", "/api/auth/session"],
     ["/api/ai/config", "/api/ai/config"],
     ["/api/ai/stream", "/api/ai/stream"],
-    ["/api/ai/parse-document", "/api/ai/parse-document"],
     ["/api/tokens", "/api/tokens"],
     ["/api/tokens/token-uuid-123", "/api/tokens/:id"],
     ["/api/account/entitlements", "/api/account/entitlements"],

@@ -3,7 +3,7 @@ GOOGLE_CLIENT_ID=
 TURNSTILE_SITE_KEY=
 TURNSTILE_SECRET=
 SESSION_SECRET=
-# Real Pro generation uses the same gateway and model for its required web search.
+# 1) Primary architect & authoritative web search (GPT Responses API: web_search_preview + tool_choice: "required")
 PRO_LLM_BASE_URL=
 PRO_LLM_API_KEY=
 PRO_LLM_MODEL=gpt-6.2-sol
@@ -11,30 +11,26 @@ PRO_WEB_SEARCH_REQUIRED=true
 AI_PRO_DAILY_LIMIT=100
 AI_ALLOW_MOCK=false
 
-# Optional search provider when PRO_WEB_SEARCH_REQUIRED=false.
-TAVILY_API_KEY=
-
-# Optional Multi-Model Routing & Council (e.g. Gemini Neon router + Grok 4.7 challenger)
+# 2) Optional fast Intent Router (e.g. Gemini gemini-4-neon via /chat/completions)
 PRO_ROUTER_MODEL=
+PRO_ROUTER_BASE_URL=
+PRO_ROUTER_API_KEY=
+
+# 3) Optional Grok Challenger, Mandatory Image Search & Live X Search (e.g. grok-4.7)
+#    When configured, automatically enables:
+#    - Multi-Model Council, `critique` & `diverge`
+#    - Mandatory image search on every Pro turn (`web_search` with `enable_image_search: true`)
+#    - Live X post search (`x_search`) in deep research & critique passes
 PRO_CRITIC_MODEL=
 PRO_CRITIC_BASE_URL=
 PRO_CRITIC_API_KEY=
+PRO_IMAGE_SEARCH_REQUIRED=true
 
-# Optional Azure $50/mo Pay-As-You-Go / Free-Tier Stack (no fixed-cost Azure AI Search required)
-# 1) Azure AI Foundry Grounding with Bing Search (conditional search with PRO_WEB_SEARCH_REQUIRED=false)
-AZURE_BING_GROUNDING_ENDPOINT=
-AZURE_BING_GROUNDING_API_KEY=
-AZURE_BING_GROUNDING_MODEL=
-AZURE_BING_CONNECTION_ID=
-AZURE_BING_API_VERSION=
-# 2) Optional Web Reader (e.g. https://r.jina.ai) for deep research page excerpts
-WEB_READER_BASE_URL=
-WEB_READER_API_KEY=
-# 3) Azure Document Intelligence (F0 free 500 pages/mo -> PDF/image EvidenceDrawer citations)
-AZURE_DOC_INTEL_ENDPOINT=
-AZURE_DOC_INTEL_API_KEY=
-AZURE_DOC_INTEL_MODEL=prebuilt-layout
-# 4) Azure OpenAI / Foundry Embeddings (text-embedding-3-small -> hybrid BM25 + semantic knowledge search)
-AZURE_EMBEDDING_ENDPOINT=
-AZURE_EMBEDDING_API_KEY=
-AZURE_EMBEDDING_MODEL=text-embedding-3-small
+# Optional overrides if media/social search or primary web search uses a separate gateway/model:
+# PRO_MEDIA_SEARCH_MODEL=
+# PRO_MEDIA_SEARCH_BASE_URL=
+# PRO_MEDIA_SEARCH_API_KEY=
+# PRO_SEARCH_MODEL=
+# PRO_SEARCH_BASE_URL=
+# PRO_SEARCH_API_KEY=
+# PRO_SEARCH_TOOL=web_search_preview

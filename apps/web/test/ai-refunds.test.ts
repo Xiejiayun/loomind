@@ -142,13 +142,12 @@ describe("pro stream quota cleanup with local D1", () => {
       return Promise.resolve(new Response(body, { headers: { "Content-Type": "text/event-stream" } }));
     };
     vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
-      if (String(input) === "https://api.tavily.com/search") return Promise.resolve(Response.json({ results: [] }));
       if (String(input).startsWith("https://model.test/")) return model(init?.signal ?? undefined);
       return realFetch(input, init);
     });
     const env = {
       ...platform.env, AUTH_ORIGIN: origin, SESSION_SECRET: "test-only-refund-session-secret",
-      PRO_LLM_BASE_URL: "https://model.test/v1", PRO_LLM_API_KEY: "fixture-model-key", TAVILY_API_KEY: "fixture-search-key",
+      PRO_LLM_BASE_URL: "https://model.test/v1", PRO_LLM_API_KEY: "fixture-model-key",
       AI_PRO_DAILY_LIMIT: "10",
     } as unknown as Env;
     const configuration = await handleAi(new Request(`${origin}/api/ai/config?tier=pro`), env, "refund-user", "/api/ai/config");
@@ -204,8 +203,6 @@ describe("pro stream quota cleanup with local D1", () => {
     client.abort();
     await response.body!.cancel();
     expect(await usage()).toEqual(baseline);
-    const search = await env.DB.prepare("SELECT request_count FROM ai_usage_daily WHERE bucket_key = 'search:tavily'").first<number>("request_count");
-    expect(search ?? 0).toBe(2);
     const records = captured.records();
     expect(records).toHaveLength(2);
     expect(records[0]).toMatchObject({ event: "ai_generation", tier: "pro", provider: "pro", outcome: "completed", output_bytes: new TextEncoder().encode(answer).byteLength });
@@ -221,7 +218,6 @@ it("preserves completed output and failed-request refunds when metrics writes th
   const jobs: Promise<unknown>[] = [];
   let valid = true;
   vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
-    if (String(input) === "https://api.tavily.com/search") return Promise.resolve(Response.json({ results: [] }));
     if (String(input).startsWith("https://model.test/")) {
       return Promise.resolve(Response.json({ output_text: valid ? answer : "invalid model output" }));
     }
@@ -230,7 +226,7 @@ it("preserves completed output and failed-request refunds when metrics writes th
   const writeDataPoint = vi.fn(() => { throw new Error("private metrics failure"); });
   const env = {
     ...platform.env, AUTH_ORIGIN: origin, SESSION_SECRET: "fixture-only",
-    PRO_LLM_BASE_URL: "https://model.test/v1", PRO_LLM_API_KEY: "fixture-model-key", TAVILY_API_KEY: "fixture-search-key",
+    PRO_LLM_BASE_URL: "https://model.test/v1", PRO_LLM_API_KEY: "fixture-model-key",
   } as unknown as Env;
   const invoke = () => {
     const request = new Request(`${origin}/api/ai/stream`, {
@@ -255,7 +251,6 @@ it("bounds repeated map previews and refunds when their combined output exceeds 
   let controller!: ReadableStreamDefaultController<Uint8Array>;
   const body = new ReadableStream<Uint8Array>({ start(value) { controller = value; }, cancel });
   vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
-    if (String(input) === "https://api.tavily.com/search") return Promise.resolve(Response.json({ results: [] }));
     if (String(input).startsWith("https://model.test/")) {
       return Promise.resolve(new Response(body, { headers: { "Content-Type": "text/event-stream" } }));
     }
@@ -263,7 +258,7 @@ it("bounds repeated map previews and refunds when their combined output exceeds 
   });
   const env = {
     ...platform.env, AUTH_ORIGIN: origin, SESSION_SECRET: "fixture-only",
-    PRO_LLM_BASE_URL: "https://model.test/v1", PRO_LLM_API_KEY: "fixture-model-key", TAVILY_API_KEY: "fixture-search-key",
+    PRO_LLM_BASE_URL: "https://model.test/v1", PRO_LLM_API_KEY: "fixture-model-key",
   } as unknown as Env;
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
   const response = await handleAi(new Request(`${origin}/api/ai/stream`, {

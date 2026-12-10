@@ -74,7 +74,7 @@ test("edits a saved single-topic map in place even without any conversation hist
   await expect(page.getByRole("button", { name: "Synced", exact: true })).toBeVisible();
   const chat = page.getByRole("complementary", { name: "AI Chat Assistant" });
   if (!await chat.isVisible()) await page.getByTitle("Toggle AI Chat Panel (⌘J)").click();
-  await expect(chat.getByText(/Pro searches Tavily/)).toBeVisible();
+  await expect(chat.getByText(/Web search runs|The AI searches the web/)).toBeVisible();
   const prompt = "Rename this topic to Research";
   await chat.getByRole("textbox").fill(prompt);
   await chat.getByRole("button", { name: "Regenerate entire map…" }).click();

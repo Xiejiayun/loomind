@@ -651,10 +651,12 @@ export async function routeGenerateMapIntent(
 
   // Skip LLM router call when already confirmed, in mock mode, or when no dedicated PRO_ROUTER_MODEL is configured
   const dedicatedRouterModel = env.PRO_ROUTER_MODEL?.trim();
+  const routerBaseUrl = (env.PRO_ROUTER_BASE_URL?.trim() || env.PRO_LLM_BASE_URL?.trim() || "").replace(/\/+$/, "");
+  const routerApiKey = env.PRO_ROUTER_API_KEY?.trim() || env.PRO_LLM_API_KEY?.trim() || "";
   if (
     !dedicatedRouterModel ||
-    !env.PRO_LLM_BASE_URL?.trim() ||
-    !env.PRO_LLM_API_KEY?.trim() ||
+    !routerBaseUrl ||
+    !routerApiKey ||
     req.confirmedIntentSpec ||
     req.approvedOutline ||
     req.clarificationAnswers ||
@@ -664,8 +666,8 @@ export async function routeGenerateMapIntent(
   }
 
   try {
-    const baseUrl = env.PRO_LLM_BASE_URL.trim().replace(/\/+$/, "");
-    const apiKey = env.PRO_LLM_API_KEY.trim();
+    const baseUrl = routerBaseUrl;
+    const apiKey = routerApiKey;
     const routerDeadline = AbortSignal.any([signal, AbortSignal.timeout(4_500)]);
 
     const systemPrompt = [
