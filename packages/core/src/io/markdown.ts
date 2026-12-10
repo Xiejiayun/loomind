@@ -57,18 +57,49 @@ export function importFromMarkdown(markdown: string): MindmapDocument {
   let lastTopic = root;
   let rootInitialized = false;
   let topicCount = 1;
+  let inCodeFence = false;
+  let fenceChar = "";
+  let fenceLen = 0;
+  let codeBlockLines: string[] = [];
+
+  const appendNoteText = (target: MindmapTopic, addition: string) => {
+    target.note = {
+      format: "markdown",
+      text: target.note ? `${target.note.text}\n${addition}` : addition,
+    };
+  };
 
   for (const rawLine of lines) {
     const trimmed = rawLine.trim();
+
+    if (inCodeFence) {
+      codeBlockLines.push(rawLine);
+      const closeRe = new RegExp(`^\\s*${fenceChar}{${fenceLen},}\\s*$`);
+      if (closeRe.test(rawLine)) {
+        appendNoteText(lastTopic, codeBlockLines.join("\n"));
+        inCodeFence = false;
+        fenceChar = "";
+        fenceLen = 0;
+        codeBlockLines = [];
+      }
+      continue;
+    }
+
+    const fenceOpen = /^\s*(`{3,}|~{3,})/.exec(rawLine);
+    if (fenceOpen) {
+      inCodeFence = true;
+      fenceChar = fenceOpen[1][0];
+      fenceLen = fenceOpen[1].length;
+      codeBlockLines = [rawLine];
+      continue;
+    }
+
     if (!trimmed) continue;
 
     // Blockquote -> attach as note to last topic (including bare `>` empty paragraph lines)
     if (trimmed === ">" || trimmed.startsWith("> ")) {
       const noteLine = trimmed === ">" ? "" : trimmed.slice(2);
-      lastTopic.note = {
-        format: "markdown",
-        text: lastTopic.note ? `${lastTopic.note.text}\n${noteLine}` : noteLine,
-      };
+      appendNoteText(lastTopic, noteLine);
       continue;
     }
 
@@ -77,7 +108,7 @@ export function importFromMarkdown(markdown: string): MindmapDocument {
     let task: MindmapTopic["task"] | undefined;
 
     const headingMatch = /^(#{1,6})\s+(.+)$/.exec(trimmed);
-    const listMatch = /^(\s*)[-*+]\s+(.+)$/.exec(rawLine);
+    const listMatch = /^(\s*)(?:[-*+]|\d+[.)])\s+(.+)$/.exec(rawLine);
 
     if (headingMatch) {
       const level = headingMatch[1].length;
@@ -126,6 +157,10 @@ export function importFromMarkdown(markdown: string): MindmapDocument {
     parent.children.push(node);
     stack.push({ depth, topic: node });
     lastTopic = node;
+  }
+
+  if (inCodeFence && codeBlockLines.length > 0) {
+    appendNoteText(lastTopic, codeBlockLines.join("\n"));
   }
 
   const doc = createDocument([createSheet("sheet-md", richTextToPlainText(root.title), root)]);

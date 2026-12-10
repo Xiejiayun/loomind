@@ -81,11 +81,16 @@ export const treeTableStructurePlugin: StructureLayoutPlugin = {
 
     const rawTableW = hierarchyTableW + totalPropW;
     const totalTableW = Math.max(rawTableW, parentNode.box.width + cellPadX * 2);
-    // If parentNode is wider than columns combined, distribute extra width to last hierarchy column (or total right edge)
+    // If parentNode is wider than columns combined, distribute extra width to last property column or last hierarchy column
     const extraW = totalTableW - rawTableW;
-    if (extraW > 0 && hasProperties) {
-      const lastKey = propertyKeys[propertyKeys.length - 1];
-      propColWidths.set(lastKey, (propColWidths.get(lastKey) ?? minPropColW) + extraW);
+    if (extraW > 0) {
+      if (hasProperties) {
+        const lastKey = propertyKeys[propertyKeys.length - 1];
+        propColWidths.set(lastKey, (propColWidths.get(lastKey) ?? minPropColW) + extraW);
+      } else {
+        colWidths.set(maxDepth, (colWidths.get(maxDepth) ?? minColW) + extraW);
+        hierarchyTableW += extraW;
+      }
     }
 
     // 2. Measure exact merged row heights (zero gap -> crisp shared gridlines)

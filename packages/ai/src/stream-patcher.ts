@@ -46,6 +46,24 @@ export interface ReconcileResult {
 
 const VALID_MARKER_RE = /^[a-z]+:[a-z0-9_-]{1,20}$/;
 
+function buildSafeCalloutId(nodeId: string, usedIds: Set<string>): string {
+  const candidate = `${nodeId}-callout`;
+  if (candidate.length <= 64 && !usedIds.has(candidate)) {
+    usedIds.add(candidate);
+    return candidate;
+  }
+  // Keep deterministic prefix within 64 chars if possible, falling back to generateId
+  const prefix = nodeId.slice(0, 55).replace(/[^A-Za-z0-9._:-]/g, "");
+  const trimmed = prefix ? `${prefix}-co` : "";
+  if (trimmed.length > 0 && trimmed.length <= 64 && /^[A-Za-z0-9]/.test(trimmed) && !usedIds.has(trimmed)) {
+    usedIds.add(trimmed);
+    return trimmed;
+  }
+  const fresh = generateId("co", usedIds);
+  usedIds.add(fresh);
+  return fresh;
+}
+
 function normalizeTaskInput(input: AiTopicTaskInput | DeepPartial<AiTopicTaskInput> | undefined): MindmapTask | null {
   if (!input) return null;
   if (typeof input === "string") {
@@ -162,6 +180,11 @@ export function reconcileStreamingTree(
 
   // Build O(N) topic lookup map ONCE per reconciliation frame instead of O(N²) findTopicLocation scans
   const existingTopics = collectAllTopics(sheet);
+  const usedIds = new Set<string>(doc.deletedIds);
+  for (const t of existingTopics.values()) {
+    usedIds.add(t.id);
+    if (t.callout) usedIds.add(t.callout.id);
+  }
 
   const coalesceKey = options?.coalesceKey ?? `ai-stream:${idPrefix}`;
   const cmdOpts = {
@@ -257,14 +280,35 @@ export function reconcileStreamingTree(
         }
       }
 
-      if (node.markers && node.markers.length > 0) {
-        const currentMarkers = new Set(topic?.markers ?? []);
-        for (const marker of node.markers) {
+      const existingHasMarkers = Boolean(topic?.markers && topic.markers.length > 0);
+      if (Array.isArray(node.markers) || existingHasMarkers) {
+        const desiredMarkers: string[] = [];
+        const desiredByGroup = new Map<string, string>();
+        for (const marker of node.markers ?? []) {
           if (typeof marker !== "string") continue;
           const cleanMarker = marker.trim();
-          if (!cleanMarker || !VALID_MARKER_RE.test(cleanMarker) || currentMarkers.has(cleanMarker)) continue;
-          commands.push({ type: "topic/toggleMarker", sheetId, topicId: nodeId, marker: cleanMarker });
-          currentMarkers.add(cleanMarker);
+          if (!cleanMarker || !VALID_MARKER_RE.test(cleanMarker)) continue;
+          const [group] = cleanMarker.split(":");
+          desiredByGroup.set(group, cleanMarker);
+        }
+        for (const m of desiredByGroup.values()) desiredMarkers.push(m);
+        const desiredSet = new Set(desiredMarkers);
+        const currentList = topic?.markers ?? [];
+        const currentSet = new Set(currentList);
+        // Remove markers that are no longer desired (and whose group isn't being replaced by a new marker in that group)
+        for (const existing of currentList) {
+          if (!desiredSet.has(existing)) {
+            const [group] = existing.split(":");
+            if (!desiredByGroup.has(group)) {
+              commands.push({ type: "topic/toggleMarker", sheetId, topicId: nodeId, marker: existing });
+            }
+          }
+        }
+        // Add or update desired markers
+        for (const cleanMarker of desiredMarkers) {
+          if (!currentSet.has(cleanMarker)) {
+            commands.push({ type: "topic/toggleMarker", sheetId, topicId: nodeId, marker: cleanMarker });
+          }
         }
       }
 
@@ -279,12 +323,13 @@ export function reconcileStreamingTree(
         const cleanCallout = node.callout.trim().slice(0, AI_LIMITS.MAX_CALLOUT_CHARS);
         const existingCallout = topic?.callout ? richTextToPlainText(topic.callout.title) : "";
         if (existingCallout !== cleanCallout) {
+          const calloutId = topic?.callout?.id ?? buildSafeCalloutId(nodeId, usedIds);
           commands.push({
             type: "topic/setCallout",
             sheetId,
             topicId: nodeId,
             callout: {
-              id: topic?.callout?.id ?? `${nodeId}-callout`,
+              id: calloutId,
               title: createRichText(cleanCallout),
             },
           });
@@ -391,7 +436,7 @@ export function applyStreamingDecorations(
     boundaries?: ReadonlyArray<DeepPartial<AiStreamBoundary> | undefined>;
     relationships?: ReadonlyArray<DeepPartial<AiStreamRelationship> | undefined>;
   },
-  options?: { coalesceKey?: string; coalesceWindowMs?: number | null },
+  options?: { coalesceKey?: string; coalesceWindowMs?: number | null; maxRelationships?: number },
 ): number {
   let applied = 0;
   const cmdOpts = {
@@ -462,8 +507,9 @@ export function applyStreamingDecorations(
   }
 
   if (Array.isArray(decorations.relationships)) {
+    const maxRels = Math.max(0, Math.min(20, options?.maxRelationships ?? 8));
     const seenPairs = new Set<string>();
-    for (const raw of decorations.relationships.slice(0, 3)) {
+    for (const raw of decorations.relationships.slice(0, maxRels)) {
       if (!raw?.fromPath || !raw.toPath) continue;
       const fromId = pathToTopicId.get(raw.fromPath.trim());
       const toId = pathToTopicId.get(raw.toPath.trim());

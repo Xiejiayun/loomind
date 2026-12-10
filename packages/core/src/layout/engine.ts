@@ -99,7 +99,8 @@ function topicMeasureHash(topic: MindmapTopic, token: DepthStyleToken, hasTaskSu
     !topic.properties?.length &&
     !topic.callout &&
     !topic.equation &&
-    !topic.image
+    !topic.image &&
+    !topic.provenance?.citations?.length
   ) {
     return base;
   }
@@ -113,9 +114,12 @@ function topicMeasureHash(topic: MindmapTopic, token: DepthStyleToken, hasTaskSu
   const img = topic.image
     ? `${topic.image.resourceId}:${topic.image.width}x${topic.image.height}:${topic.image.pos}`
     : "";
+  const cites = topic.provenance?.citations?.length
+    ? `${topic.provenance.citations.length}:${topic.provenance.citations[0]?.locator ?? ""}:${topic.provenance.citations[0]?.page ?? ""}:${topic.provenance.citations[0]?.paragraph ?? ""}`
+    : "";
   return `${base}\x1f${sub}\x1f${markers}\x1f${topic.stickerId ?? ""}\x1f${labels}\x1f${props}\x1f${callout}\x1f${
     topic.equation?.latex ?? ""
-  }\x1f${img}`;
+  }\x1f${img}\x1f${cites}`;
 }
 
 interface LayoutOptions {
@@ -163,7 +167,8 @@ function isPlainMeasureTopic(topic: MindmapTopic): boolean {
     topic.properties?.length ||
     topic.callout ||
     topic.equation ||
-    topic.image
+    topic.image ||
+    topic.provenance?.citations?.length
   );
 }
 
@@ -595,6 +600,7 @@ export class LayoutEngine {
         fillColor: effectiveFill,
         strokeColor: topic.style?.strokeColor ?? defaultStroke,
         strokeWidth: topic.style?.strokeWidth ?? (neonGlow && st.depth === 0 ? 2 : defaultStrokeWidth),
+        ...(topic.style?.strokeDash ? { strokeDash: topic.style.strokeDash } : {}),
         textColor: topic.style?.textColor ?? defaultText,
         fontSize: topic.style?.fontSize ?? token.fontSize,
         fontWeight: topic.style?.fontWeight ?? token.fontWeight,
@@ -736,12 +742,19 @@ export class LayoutEngine {
         const fillColor = b.style?.fillColor ?? mixHexWithAlpha(baseColor, 0.08);
         const badgeColor = b.style?.badgeColor ?? baseColor;
         const badgeBox: LayoutBox | undefined = b.title
-          ? {
-              x: padded.x + 14,
-              y: padded.y - 11,
-              width: Math.max(44, b.title.length * 10 + 18),
-              height: 22,
-            }
+          ? (() => {
+              const measuredTitle = this.measurer.measurePlainText(b.title, {
+                fontSize: 11,
+                fontWeight: 600,
+                maxWidth: 320,
+              });
+              return {
+                x: padded.x + 14,
+                y: padded.y - 11,
+                width: Math.max(44, Math.ceil(measuredTitle.width) + 18),
+                height: 22,
+              };
+            })()
           : undefined;
 
         boundaries.push({

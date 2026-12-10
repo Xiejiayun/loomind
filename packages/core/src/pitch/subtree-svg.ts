@@ -30,6 +30,7 @@ export interface RenderSubtreeToSvgOptions {
   appearance?: "light" | "dark";
   transparentBg?: boolean;
   padding?: number;
+  embedImages?: boolean;
   measurer?: TextMeasurer;
 }
 
@@ -198,6 +199,7 @@ export function renderSubtreeToSvg(
     layout,
     transparentBg: opts?.transparentBg ?? true,
     padding: opts?.padding ?? 24,
+    embedImages: opts?.embedImages ?? true,
     appearance: pitchTheme.isDark ? "dark" : "light",
     measurer,
   });

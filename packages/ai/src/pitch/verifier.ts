@@ -234,26 +234,60 @@ function canonicalizeEmpiricalToken(token: string): CanonicalEmpirical {
     };
   }
 
-  // Large count: 40000
-  if (/^\d{5,}$/.test(rawNorm)) {
+  // Large count: 15000 (comma-formatted >= 1,000 or >= 5 digits)
+  if (/^\d{4,}$/.test(rawNorm)) {
     return { kind: "large_count", value: Number(rawNorm), rawNorm };
   }
 
   return { kind: "other", rawNorm };
 }
 
+function scaleMultiplier(scale: string): number | null {
+  switch (scale) {
+    case "":
+      return 1;
+    case "k":
+      return 1_000;
+    case "万":
+      return 10_000;
+    case "m":
+      return 1_000_000;
+    case "亿":
+      return 100_000_000;
+    case "b":
+      return 1_000_000_000;
+    case "t":
+      return 1_000_000_000_000;
+    default:
+      return null;
+  }
+}
+
+function canonicalAbsoluteValue(amount: number, scale: string): number | null {
+  if (!Number.isFinite(amount)) return null;
+  const mult = scaleMultiplier(scale);
+  if (mult === null) return null;
+  const val = amount * mult;
+  // Normalize floating point artifacts like 1.5 * 10000 or 2.4 * 1e8
+  return Number.isFinite(val) ? Math.round(val * 1_000) / 1_000 : null;
+}
+
 function empiricalKey(c: CanonicalEmpirical): string {
   switch (c.kind) {
-    case "currency":
-      return `cur:${c.amount}:${c.scale}`;
+    case "currency": {
+      const abs = canonicalAbsoluteValue(c.amount, c.scale);
+      return abs !== null ? `cur_abs:${abs}` : `cur:${c.amount}:${c.scale}`;
+    }
     case "percent":
       return `pct:${c.value}`;
     case "multiplier":
       return `mult:${c.value}`;
-    case "magnitude":
-      return `mag:${c.amount}:${c.unit}`;
+    case "magnitude": {
+      const abs = canonicalAbsoluteValue(c.amount, c.unit);
+      return abs !== null ? `num_abs:${abs}` : `mag:${c.amount}:${c.unit}`;
+    }
     case "large_count":
-      return `cnt:${c.value}`;
+      return `num_abs:${c.value}`;
     case "date":
       return `date:${c.iso}`;
     case "year":
@@ -322,36 +356,78 @@ function collectAllowedEmpiricalIndex(corpus: string, rollupNumbers: Iterable<nu
     if (Number.isFinite(parsed)) {
       standaloneIntegers.add(String(parsed));
       keys.add(`pct:${parsed}`);
-      keys.add(`cnt:${parsed}`);
+      keys.add(`num_abs:${parsed}`);
       if (parsed >= 1900 && parsed <= 2099) keys.add(`yr:${parsed}`);
     }
   }
 
-  // Extract canonical tokens from the entire source corpus (without masking so everything in source counts)
+  // Extract canonical tokens from the entire source corpus using non-overlapping longest spans
+  // so "$15,000" is indexed ONLY as currency (`cur_abs:15000`) and not also as a bare large_count (`num_abs:15000`),
+  // and "$1.5M" is not also indexed as a non-currency magnitude.
+  const corpusMatches: Array<{ start: number; end: number; raw: string }> = [];
   for (const re of EMPIRICAL_PATTERNS) {
     re.lastIndex = 0;
     let m: RegExpExecArray | null;
     while ((m = re.exec(corpus)) !== null) {
-      const canon = canonicalizeEmpiricalToken(m[0]);
-      keys.add(empiricalKey(canon));
-      if (canon.kind === "date") {
-        keys.add(`yr:${canon.iso.slice(0, 4)}`);
-      }
-      if (canon.kind === "ratio") {
-        standaloneIntegers.add(canon.num);
-        standaloneIntegers.add(canon.den);
-      }
-      if (canon.kind === "sample_n") {
-        standaloneIntegers.add(canon.n);
+      const raw = m[0].trim();
+      if (!raw) continue;
+      corpusMatches.push({ start: m.index, end: m.index + m[0].length, raw });
+    }
+  }
+  corpusMatches.sort((a, b) => (b.end - b.start) - (a.end - a.start) || a.start - b.start);
+  const keptCorpusMatches: Array<{ start: number; end: number; raw: string }> = [];
+  for (const cand of corpusMatches) {
+    const overlaps = keptCorpusMatches.some((k) => cand.start < k.end && cand.end > k.start);
+    if (!overlaps) keptCorpusMatches.push(cand);
+  }
+  for (const item of keptCorpusMatches) {
+    const canon = canonicalizeEmpiricalToken(item.raw);
+    keys.add(empiricalKey(canon));
+    if (canon.kind === "date") {
+      keys.add(`yr:${canon.iso.slice(0, 4)}`);
+    }
+    if (canon.kind === "ratio") {
+      standaloneIntegers.add(canon.num);
+      standaloneIntegers.add(canon.den);
+    }
+    if (canon.kind === "sample_n") {
+      standaloneIntegers.add(canon.n);
+    }
+    if (canon.kind === "magnitude") {
+      const abs = canonicalAbsoluteValue(canon.amount, canon.unit);
+      if (abs !== null) {
+        standaloneIntegers.add(String(abs));
       }
     }
   }
 
   // Standalone numbers (bounded on both sides by non-digits — prevents "2029" inside "#99202911"!)
+  // Use `extractEmpiricalNumberTokens`-style boundaries while excluding currency-prefixed/scaled numbers
+  // from spuriously registering as bare plain counts.
+  const currencySpans: Array<{ start: number; end: number }> = [];
+  const curPrefixScan = /[$¥€£]\s*\d[\d,]*(?:\.\d+)?(?:\s*(?:k|m|b|t|bn|mn|million|billion|thousand|万|亿))?(?![0-9a-zA-Z])/giu;
+  let cm: RegExpExecArray | null;
+  while ((cm = curPrefixScan.exec(normalizedCorpus)) !== null) {
+    currencySpans.push({ start: cm.index, end: cm.index + cm[0].length });
+  }
+  const curSuffixScan = /(?<![0-9.])\d[\d,]*(?:\.\d+)?\s*(?:(?:k|m|b|bn|mn|thousand|million|billion|万|亿)\s*)?(?:usd|eur|gbp|cny|rmb|jpy|dollars?|euros?|pounds?|万元|亿元|美元|欧元|人民币|元)(?![a-zA-Z])/giu;
+  while ((cm = curSuffixScan.exec(normalizedCorpus)) !== null) {
+    currencySpans.push({ start: cm.index, end: cm.index + cm[0].length });
+  }
   for (const m of normalizedCorpus.matchAll(/(?<![0-9.])\d+(?:\.\d+)?(?![0-9])/g)) {
+    const start = m.index ?? 0;
+    const end = start + m[0].length;
+    const insideCurrency = currencySpans.some((sp) => start >= sp.start && end <= sp.end);
     const parsed = Number(m[0]);
     if (Number.isFinite(parsed)) {
-      standaloneIntegers.add(String(parsed));
+      if (!insideCurrency) {
+        standaloneIntegers.add(String(parsed));
+      }
+      // Record large standalone non-currency numbers (>= 1000) under `num_abs:` so scale-equivalent forms
+      // like "15000" <-> "15k" / "1.5万" match cleanly while small plain numbers never match scaled magnitudes.
+      if (!insideCurrency && parsed >= 1000) {
+        keys.add(`num_abs:${Math.round(parsed * 1_000) / 1_000}`);
+      }
     }
   }
 
@@ -418,7 +494,14 @@ export function verifyNumericGrounding(
       continue;
     }
 
-    // All other empirical units (currency with exact scale, percent, multiplier, magnitude, date)
+    if (canon.kind === "magnitude") {
+      const abs = canonicalAbsoluteValue(canon.amount, canon.unit);
+      if (abs !== null && index.standaloneIntegers.has(String(abs))) continue;
+      flaggedTokens.push(token);
+      continue;
+    }
+
+    // All other empirical units (currency with exact scale/absolute value, percent, multiplier, technical unit, date)
     // require an exact canonical match in `index.keys`.
     flaggedTokens.push(token);
   }
@@ -1293,8 +1376,10 @@ export function verifyPitchSlide(
             .join(" ");
           const check = verifyNumericGrounding(metricText, allowedCorpus, rollupNumbers);
           // Also verify plain numeric metric values like `{ value: "42", unit: "million" }` or `"92"`
+          // (Skip plain-number check when `metricText` already matched via canonical empirical grounding,
+          // e.g. scale-equivalent `{ value: "1.5万" }` backed by `"15,000"` in corpus.)
           let plainNumericUngrounded = false;
-          if (check.grounded) {
+          if (check.grounded && check.checkedTokens.length === 0) {
             const plainNumMatch = card.metric.value.replace(/,/g, "").match(/-?\d+(?:\.\d+)?/);
             if (plainNumMatch) {
               const parsedVal = Number(plainNumMatch[0]);

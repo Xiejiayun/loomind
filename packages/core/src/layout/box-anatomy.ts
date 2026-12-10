@@ -39,6 +39,24 @@ export function measureTopicBox(
   if (topic.stickerId) mainRowExtras += 30;
   if (topic.href) mainRowExtras += 18;
   if (topic.note) mainRowExtras += 18;
+  if (topic.provenance?.citations?.length) {
+    const firstCite = topic.provenance.citations[0];
+    const citeCount = topic.provenance.citations.length;
+    const badgeLabel = firstCite?.locator
+      ? firstCite.locator
+      : firstCite?.page
+        ? `p.${firstCite.page}`
+        : firstCite?.paragraph
+          ? `§${firstCite.paragraph}`
+          : `${citeCount}`;
+    const fullBadgeText = citeCount > 1 ? `${badgeLabel} +${citeCount - 1}` : badgeLabel;
+    const measuredBadge = measurer.measurePlainText(fullBadgeText, {
+      fontSize: 10,
+      fontWeight: 600,
+      maxWidth: 160,
+    });
+    mainRowExtras += Math.max(24, Math.min(120, Math.ceil(measuredBadge.width) + 22));
+  }
 
   let mainRowWidth = measuredTitle.width + mainRowExtras;
   let mainRowHeight = Math.max(measuredTitle.height, topic.stickerId ? 24 : 18);

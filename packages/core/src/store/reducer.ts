@@ -228,7 +228,7 @@ function collectSubtreeIds(topic: MindmapTopic, out: Set<string>): void {
 }
 
 const VALID_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/;
-const VALID_FONT_FAMILY_RE = /^[\p{L}\p{N}\s,'"-]{1,120}$/u;
+const VALID_FONT_FAMILY_RE = /^[\p{L}\p{M}\p{N} ,"'_-]{1,256}$/u;
 const VALID_STROKE_DASHES = new Set<NonNullable<TopicStyleOverride["strokeDash"]>>(["solid", "dashed", "dotted"]);
 const VALID_FONT_WEIGHTS = new Set<NonNullable<TopicStyleOverride["fontWeight"]>>([400, 500, 600, 700]);
 const VALID_FILL_PATTERNS = new Set<NonNullable<TopicStyleOverride["fillPattern"]>>(["none", "solid", "hachure"]);
@@ -237,6 +237,8 @@ const VALID_LINE_KINDS = new Set<NonNullable<TopicStyleOverride["lineKind"]>>(["
 function isValidEntityId(id: unknown): id is string {
   return typeof id === "string" && VALID_ID_RE.test(id);
 }
+
+const docEntityIdsCache = new WeakMap<MindmapDocument, Set<string>>();
 
 function collectAllDocEntityIds(doc: MindmapDocument): Set<string> {
   const ids = new Set<string>(doc.deletedIds);
@@ -254,8 +256,22 @@ function collectAllDocEntityIds(doc: MindmapDocument): Set<string> {
   return ids;
 }
 
-function validateNewIds(doc: MindmapDocument, newIds: Iterable<string>): CommandRejection | null {
-  const existing = collectAllDocEntityIds(doc);
+function getCachedDocEntityIds(doc: MindmapDocument): Set<string> {
+  if (isDraft(doc)) return collectAllDocEntityIds(doc);
+  let ids = docEntityIdsCache.get(doc);
+  if (!ids) {
+    ids = collectAllDocEntityIds(doc);
+    docEntityIdsCache.set(doc, ids);
+  }
+  return ids;
+}
+
+function validateNewIds(
+  doc: MindmapDocument,
+  newIds: Iterable<string>,
+  workingEntityIds?: Set<string>,
+): CommandRejection | null {
+  const existing = workingEntityIds ?? getCachedDocEntityIds(doc);
   const seen = new Set<string>();
   for (const id of newIds) {
     if (!isValidEntityId(id)) {
@@ -997,13 +1013,22 @@ function emptyReduce(doc: MindmapDocument, rejected?: CommandRejection): ReduceR
   };
 }
 
-function tryApplyFastCommand(doc: MindmapDocument, cmd: MindmapCommand): ReduceResult | null {
+function tryApplyFastCommand(
+  doc: MindmapDocument,
+  cmd: MindmapCommand,
+  workingEntityIds?: Set<string>,
+): ReduceResult | null {
   if (cmd.type === "sheet/switch") {
     if (doc.activeSheetId === cmd.sheetId || !doc.sheets.some((s) => s.id === cmd.sheetId)) {
       return emptyReduce(doc);
     }
+    const nextDoc = { ...doc, activeSheetId: cmd.sheetId };
+    if (!workingEntityIds) {
+      const prevIds = docEntityIdsCache.get(doc);
+      if (prevIds) docEntityIdsCache.set(nextDoc, prevIds);
+    }
     return {
-      nextDoc: { ...doc, activeSheetId: cmd.sheetId },
+      nextDoc,
       patches: [{ op: "replace", path: ["activeSheetId"], value: cmd.sheetId }],
       inversePatches: [{ op: "replace", path: ["activeSheetId"], value: doc.activeSheetId }],
       dirtyTopicIds: new Set<string>(),
@@ -1020,8 +1045,13 @@ function tryApplyFastCommand(doc: MindmapDocument, cmd: MindmapCommand): ReduceR
     if (existingIndex) sheetPathIndexCache.set(nextSheet, existingIndex);
     const nextSheets = doc.sheets.slice();
     nextSheets[sheetIdx] = nextSheet;
+    const nextDoc = { ...doc, sheets: nextSheets };
+    if (!workingEntityIds) {
+      const prevIds = docEntityIdsCache.get(doc);
+      if (prevIds) docEntityIdsCache.set(nextDoc, prevIds);
+    }
     return {
-      nextDoc: { ...doc, sheets: nextSheets },
+      nextDoc,
       patches: [{ op: "replace", path: ["sheets", sheetIdx, "title"], value: cmd.title }],
       inversePatches: [{ op: "replace", path: ["sheets", sheetIdx, "title"], value: sheet.title }],
       dirtyTopicIds: new Set<string>(),
@@ -1040,6 +1070,8 @@ function tryApplyFastCommand(doc: MindmapDocument, cmd: MindmapCommand): ReduceR
     changedFields: readonly (keyof MindmapTopic)[],
     topicId: string,
     preserveTopology = true,
+    addedIds?: readonly string[],
+    removedIds?: readonly string[],
   ): ReduceResult => {
     const basePath = buildTopicPatchBase(sheetIdx, found.path);
     const { patches, inversePatches } = buildFieldPatches(basePath, found.loc.topic, nextTopic, changedFields);
@@ -1051,6 +1083,32 @@ function tryApplyFastCommand(doc: MindmapDocument, cmd: MindmapCommand): ReduceR
       nextTopic,
       preserveTopology ? found.indexMap : undefined,
     );
+    const hasAdded = Boolean(addedIds && addedIds.length > 0);
+    const hasRemoved = Boolean(removedIds && removedIds.length > 0);
+    if (workingEntityIds) {
+      if (hasRemoved) {
+        for (const id of removedIds!) workingEntityIds.delete(id);
+      }
+      if (hasAdded) {
+        for (const id of addedIds!) workingEntityIds.add(id);
+      }
+    } else {
+      const prevIds = docEntityIdsCache.get(doc);
+      if (prevIds) {
+        if (hasAdded || hasRemoved) {
+          const nextIds = new Set(prevIds);
+          if (hasRemoved) {
+            for (const id of removedIds!) nextIds.delete(id);
+          }
+          if (hasAdded) {
+            for (const id of addedIds!) nextIds.add(id);
+          }
+          docEntityIdsCache.set(nextDoc, nextIds);
+        } else {
+          docEntityIdsCache.set(nextDoc, prevIds);
+        }
+      }
+    }
     return {
       nextDoc,
       patches,
@@ -1239,22 +1297,43 @@ function tryApplyFastCommand(doc: MindmapDocument, cmd: MindmapCommand): ReduceR
     case "topic/setCallout": {
       const found = findTopicPathFast(sheet, cmd.topicId);
       if (!found) return emptyReduce(doc);
+      const prevCalloutId = found.loc.topic.callout?.id;
       if (!cmd.callout) {
-        return finishSingleTopicEdit(found, omitField(found.loc.topic, "callout"), ["callout"], cmd.topicId);
+        return finishSingleTopicEdit(
+          found,
+          omitField(found.loc.topic, "callout"),
+          ["callout"],
+          cmd.topicId,
+          true,
+          undefined,
+          prevCalloutId ? [prevCalloutId] : undefined,
+        );
       }
       if (!isValidEntityId(cmd.callout.id)) {
         return emptyReduce(doc, { code: "INVALID_COMMAND", message: `无效的标注 ID："${String(cmd.callout.id)}"` });
       }
-      if (found.loc.topic.callout?.id !== cmd.callout.id) {
-        const idErr = validateNewIds(doc, [cmd.callout.id]);
+      let addedCalloutId: string | undefined;
+      let removedCalloutId: string | undefined;
+      if (prevCalloutId !== cmd.callout.id) {
+        const idErr = validateNewIds(doc, [cmd.callout.id], workingEntityIds);
         if (idErr) return emptyReduce(doc, idErr);
+        addedCalloutId = cmd.callout.id;
+        if (prevCalloutId) removedCalloutId = prevCalloutId;
       }
       const normStyle = normalizeStyle(cmd.callout.style);
       const nextCallout = normStyle
         ? { id: cmd.callout.id, title: cmd.callout.title, style: normStyle }
         : { id: cmd.callout.id, title: cmd.callout.title };
       const nextTopic: MindmapTopic = { ...found.loc.topic, callout: nextCallout };
-      return finishSingleTopicEdit(found, nextTopic, ["callout"], cmd.topicId);
+      return finishSingleTopicEdit(
+        found,
+        nextTopic,
+        ["callout"],
+        cmd.topicId,
+        true,
+        addedCalloutId ? [addedCalloutId] : undefined,
+        removedCalloutId ? [removedCalloutId] : undefined,
+      );
     }
     case "topic/setNote": {
       const found = findTopicPathFast(sheet, cmd.topicId);
@@ -1334,7 +1413,7 @@ function tryApplyFastCommand(doc: MindmapDocument, cmd: MindmapCommand): ReduceR
     case "topic/addChild": {
       const found = findTopicPathFast(sheet, cmd.parentId);
       if (!found) return emptyReduce(doc);
-      const idErr = validateNewIds(doc, [cmd.newId]);
+      const idErr = validateNewIds(doc, [cmd.newId], workingEntityIds);
       if (idErr) return emptyReduce(doc, idErr);
       const inherited = inferChildVisualStyle(sheet, found.loc);
       const defaultTitle = isChineseLocale(getLocale()) ? "子主题" : "Subtopic";
@@ -1365,6 +1444,16 @@ function tryApplyFastCommand(doc: MindmapDocument, cmd: MindmapCommand): ReduceR
         indices: [...found.path.indices, insertIdx],
       });
       const nextDoc = replaceTopicAtPath(doc, sheetIdx, found.path, nextTopic, nextIndexMap);
+      if (workingEntityIds) {
+        workingEntityIds.add(cmd.newId);
+      } else {
+        const prevIds = docEntityIdsCache.get(doc);
+        if (prevIds) {
+          const nextIds = new Set(prevIds);
+          nextIds.add(cmd.newId);
+          docEntityIdsCache.set(nextDoc, nextIds);
+        }
+      }
       return {
         nextDoc,
         patches,
@@ -1383,19 +1472,21 @@ function applyBatchCommand(
   doc: MindmapDocument,
   cmd: Extract<MindmapCommand, { type: "batch" }>,
   depth: number,
+  sharedWorkingIds?: Set<string>,
 ): ReduceResult {
   if (cmd.commands.length === 0 || depth > MAX_BATCH_DEPTH) return emptyReduce(doc);
   let curDoc = doc;
   const allPatches: Patch[] = [];
   const inverseGroups: Patch[][] = [];
   const allDirty = new Set<string>();
+  const workingEntityIds = sharedWorkingIds ?? new Set(getCachedDocEntityIds(doc));
 
   for (let i = 0; i < cmd.commands.length; i++) {
     const sub = cmd.commands[i];
     const res =
       sub.type === "batch"
-        ? applyBatchCommand(curDoc, sub, depth + 1)
-        : applyMindmapCommand(curDoc, sub);
+        ? applyBatchCommand(curDoc, sub, depth + 1, workingEntityIds)
+        : applyMindmapCommandInternal(curDoc, sub, workingEntityIds);
     if (res.rejected) {
       return emptyReduce(doc, res.rejected);
     }
@@ -1416,6 +1507,10 @@ function applyBatchCommand(
     for (let j = 0; j < grp.length; j++) allInversePatches.push(grp[j]);
   }
 
+  if (!sharedWorkingIds && curDoc !== doc) {
+    docEntityIdsCache.set(curDoc, workingEntityIds);
+  }
+
   return {
     nextDoc: curDoc,
     patches: allPatches,
@@ -1425,15 +1520,26 @@ function applyBatchCommand(
 }
 
 export function applyMindmapCommand(doc: MindmapDocument, cmd: MindmapCommand): ReduceResult {
+  return applyMindmapCommandInternal(doc, cmd);
+}
+
+function applyMindmapCommandInternal(
+  doc: MindmapDocument,
+  cmd: MindmapCommand,
+  workingEntityIds?: Set<string>,
+): ReduceResult {
   ensureImmerPatches();
   if (cmd.type === "batch") {
-    return applyBatchCommand(doc, cmd, 0);
+    return applyBatchCommand(doc, cmd, 0, workingEntityIds);
   }
-  const fast = tryApplyFastCommand(doc, cmd);
+  const fast = tryApplyFastCommand(doc, cmd, workingEntityIds);
   if (fast !== null) return fast;
 
   const dirtyTopicIds = new Set<string>();
   let rejected: CommandRejection | undefined;
+  const addedEntityIds: string[] = [];
+  const removedEntityIds: string[] = [];
+  let rebuildEntityIdsCache = false;
 
   const [nextDoc, patches, inversePatches] = produceWithPatches(doc, (draft) => {
     if (cmd.type === "sheet/add") {
@@ -1446,11 +1552,12 @@ export function applyMindmapCommand(doc: MindmapDocument, cmd: MindmapCommand): 
       }
       for (const b of cmd.sheet.boundaries) sheetIds.add(b.id);
       for (const r of cmd.sheet.relationships) sheetIds.add(r.id);
-      const idErr = validateNewIds(doc, sheetIds);
+      const idErr = validateNewIds(doc, sheetIds, workingEntityIds);
       if (idErr) {
         rejected = idErr;
         return;
       }
+      for (const id of sheetIds) addedEntityIds.push(id);
       draft.sheets.push(cmd.sheet);
       draft.activeSheetId = cmd.sheet.id;
       return;
@@ -1625,6 +1732,7 @@ export function applyMindmapCommand(doc: MindmapDocument, cmd: MindmapCommand): 
         for (const id of oldRootIds) {
           if (!newRootIds.has(id)) vanishedIds.add(id);
         }
+        for (const id of newRootIds) addedEntityIds.push(id);
         sheet.rootTopic = cmd.rootTopic;
         cascadeCleanup(draft, sheet, vanishedIds);
         gcUnreferencedAssets(draft);
@@ -1634,11 +1742,12 @@ export function applyMindmapCommand(doc: MindmapDocument, cmd: MindmapCommand): 
       case "topic/addChild": {
         const loc = findTopicLocation(sheet, cmd.parentId);
         if (!loc) break;
-        const idErr = validateNewIds(doc, [cmd.newId]);
+        const idErr = validateNewIds(doc, [cmd.newId], workingEntityIds);
         if (idErr) {
           rejected = idErr;
           break;
         }
+        addedEntityIds.push(cmd.newId);
         const inherited = inferChildVisualStyle(sheet, loc);
         const defaultTitle = isChineseLocale(getLocale()) ? "子主题" : "Subtopic";
         loc.topic.collapsed = false;
@@ -1652,11 +1761,12 @@ export function applyMindmapCommand(doc: MindmapDocument, cmd: MindmapCommand): 
       case "topic/addSibling": {
         const loc = findTopicLocation(sheet, cmd.targetId);
         if (!loc || !loc.parent) break;
-        const idErr = validateNewIds(doc, [cmd.newId]);
+        const idErr = validateNewIds(doc, [cmd.newId], workingEntityIds);
         if (idErr) {
           rejected = idErr;
           break;
         }
+        addedEntityIds.push(cmd.newId);
         const inherited = extractCustomVisual(loc.topic);
         const defaultTitle = isChineseLocale(getLocale()) ? "分支主题" : "Branch Topic";
         const insertIdx = cmd.position === "before" ? loc.index : loc.index + 1;
@@ -1692,11 +1802,12 @@ export function applyMindmapCommand(doc: MindmapDocument, cmd: MindmapCommand): 
       case "topic/addParent": {
         const loc = findTopicLocation(sheet, cmd.targetId);
         if (!loc || !loc.parent) break;
-        const idErr = validateNewIds(doc, [cmd.newId]);
+        const idErr = validateNewIds(doc, [cmd.newId], workingEntityIds);
         if (idErr) {
           rejected = idErr;
           break;
         }
+        addedEntityIds.push(cmd.newId);
         const inherited = extractCustomVisual(loc.topic);
         const defaultTitle = isChineseLocale(getLocale()) ? "父主题" : "Parent Topic";
         const wrapped = createTopic(cmd.newId, cmd.title ?? createRichText(defaultTitle), {
@@ -1719,11 +1830,12 @@ export function applyMindmapCommand(doc: MindmapDocument, cmd: MindmapCommand): 
           for (const c of t.children) walkInserted(c);
         };
         for (const t of cmd.topics) walkInserted(t);
-        const idErr = validateNewIds(doc, insertedIds);
+        const idErr = validateNewIds(doc, insertedIds, workingEntityIds);
         if (idErr) {
           rejected = idErr;
           break;
         }
+        for (const id of insertedIds) addedEntityIds.push(id);
         if (cmd.assets) {
           for (const asset of Object.values(cmd.assets)) {
             const assetErr = validateAssetSafety(asset);
@@ -1894,11 +2006,12 @@ export function applyMindmapCommand(doc: MindmapDocument, cmd: MindmapCommand): 
         break;
       }
       case "topic/addFloating": {
-        const idErr = validateNewIds(doc, [cmd.newId]);
+        const idErr = validateNewIds(doc, [cmd.newId], workingEntityIds);
         if (idErr) {
           rejected = idErr;
           break;
         }
+        addedEntityIds.push(cmd.newId);
         const defaultTitle = isChineseLocale(getLocale()) ? "自由主题" : "Floating Topic";
         sheet.floatingTopics.push(
           createTopic(cmd.newId, cmd.title ?? createRichText(defaultTitle), {
@@ -2135,19 +2248,23 @@ export function applyMindmapCommand(doc: MindmapDocument, cmd: MindmapCommand): 
       case "topic/setCallout": {
         const loc = findTopicLocation(sheet, cmd.topicId);
         if (loc) {
+          const prevCalloutId = loc.topic.callout?.id;
           if (!cmd.callout) {
+            if (prevCalloutId) removedEntityIds.push(prevCalloutId);
             delete loc.topic.callout;
           } else {
             if (!isValidEntityId(cmd.callout.id)) {
               rejected = { code: "INVALID_COMMAND", message: `无效的标注 ID："${String(cmd.callout.id)}"` };
               break;
             }
-            if (loc.topic.callout?.id !== cmd.callout.id) {
-              const idErr = validateNewIds(doc, [cmd.callout.id]);
+            if (prevCalloutId !== cmd.callout.id) {
+              const idErr = validateNewIds(doc, [cmd.callout.id], workingEntityIds);
               if (idErr) {
                 rejected = idErr;
                 break;
               }
+              if (prevCalloutId) removedEntityIds.push(prevCalloutId);
+              addedEntityIds.push(cmd.callout.id);
             }
             const normStyle = normalizeStyle(cmd.callout.style);
             loc.topic.callout = normStyle
@@ -2263,11 +2380,12 @@ export function applyMindmapCommand(doc: MindmapDocument, cmd: MindmapCommand): 
       case "boundary/upsert": {
         const idx = sheet.boundaries.findIndex((b) => b.id === cmd.boundary.id);
         if (idx < 0) {
-          const idErr = validateNewIds(doc, [cmd.boundary.id]);
+          const idErr = validateNewIds(doc, [cmd.boundary.id], workingEntityIds);
           if (idErr) {
             rejected = idErr;
             break;
           }
+          addedEntityIds.push(cmd.boundary.id);
         }
         if (cmd.boundary.target.kind === "subtree") {
           if (!findTopicLocation(sheet, cmd.boundary.target.topicId)) {
@@ -2329,14 +2447,20 @@ export function applyMindmapCommand(doc: MindmapDocument, cmd: MindmapCommand): 
             for (const c of t.children) walkSum(c);
           };
           walkSum(cmd.summary.topic);
-          const idErr = validateNewIds(doc, sumIds);
+          const idErr = validateNewIds(doc, sumIds, workingEntityIds);
           if (idErr) {
             rejected = idErr;
             break;
           }
+          for (const id of sumIds) addedEntityIds.push(id);
         }
-        if (idx >= 0) sheet.summaries[idx] = cmd.summary;
-        else sheet.summaries.push(cmd.summary);
+        if (idx >= 0) {
+          // Updating an existing summary can swap its nested summary topic subtree/callout IDs.
+          rebuildEntityIdsCache = true;
+          sheet.summaries[idx] = cmd.summary;
+        } else {
+          sheet.summaries.push(cmd.summary);
+        }
         dirtyTopicIds.add(cmd.summary.parentId);
         break;
       }
@@ -2354,11 +2478,12 @@ export function applyMindmapCommand(doc: MindmapDocument, cmd: MindmapCommand): 
       case "relationship/upsert": {
         const idx = sheet.relationships.findIndex((r) => r.id === cmd.relationship.id);
         if (idx < 0) {
-          const idErr = validateNewIds(doc, [cmd.relationship.id]);
+          const idErr = validateNewIds(doc, [cmd.relationship.id], workingEntityIds);
           if (idErr) {
             rejected = idErr;
             break;
           }
+          addedEntityIds.push(cmd.relationship.id);
         }
         if (!findTopicLocation(sheet, cmd.relationship.fromId) || !findTopicLocation(sheet, cmd.relationship.toId)) {
           rejected = { code: "INVALID_COMMAND", message: "关联线的起点或终点主题不存在。" };
@@ -2401,6 +2526,31 @@ export function applyMindmapCommand(doc: MindmapDocument, cmd: MindmapCommand): 
 
   if (rejected) {
     return { nextDoc: doc, patches: [], inversePatches: [], dirtyTopicIds: new Set(), rejected };
+  }
+
+  if (nextDoc !== doc) {
+    if (workingEntityIds) {
+      if (rebuildEntityIdsCache) {
+        const freshIds = collectAllDocEntityIds(nextDoc);
+        workingEntityIds.clear();
+        for (const id of freshIds) workingEntityIds.add(id);
+      } else {
+        for (const id of removedEntityIds) workingEntityIds.delete(id);
+        for (const id of addedEntityIds) workingEntityIds.add(id);
+      }
+    } else if (!rebuildEntityIdsCache) {
+      const prevIds = docEntityIdsCache.get(doc);
+      if (prevIds) {
+        if (addedEntityIds.length > 0 || removedEntityIds.length > 0) {
+          const nextIds = new Set(prevIds);
+          for (const id of removedEntityIds) nextIds.delete(id);
+          for (const id of addedEntityIds) nextIds.add(id);
+          docEntityIdsCache.set(nextDoc, nextIds);
+        } else {
+          docEntityIdsCache.set(nextDoc, prevIds);
+        }
+      }
+    }
   }
 
   return { nextDoc, patches, inversePatches, dirtyTopicIds };

@@ -285,6 +285,10 @@ const EXEC_HINT_RE = /速览|精简|一页纸|高管|汇报|提纲|概览|简明
 
 const DIRECTIONAL_LANGUAGE_RE: Array<{ lang: string; pattern: RegExp }> = [
   {
+    lang: "Traditional Chinese",
+    pattern: /(?:(?:改成|改为|转为|转换为|翻译成|翻译为|译成|译为|重写成|重写为|输出为|输出成|换成|切换为|切换成|改寫成|翻譯成|轉換為)\s*(?:繁体|繁體|正体|正體)(?:中文|汉语|漢語)?(?:版)?|(?:translate|convert|rewrite|output|switch)\b[^.!?\n]{0,40}\b(?:to|into)\s+traditional\s+chinese\b)/i,
+  },
+  {
     lang: "Chinese",
     pattern: /(?:(?:改成|改为|转为|转换为|翻译成|翻译为|译成|译为|重写成|重写为|输出为|输出成|换成|切换为|切换成)\s*(?:简体)?(?:中文|汉语)(?:版)?|(?:translate|convert|rewrite|output|switch)\b[^.!?\n]{0,40}\b(?:to|into)\s+(?:simplified\s+)?(?:chinese|mandarin)\b)/i,
   },
@@ -294,34 +298,45 @@ const DIRECTIONAL_LANGUAGE_RE: Array<{ lang: string; pattern: RegExp }> = [
   },
   {
     lang: "Japanese",
-    pattern: /(?:(?:改成|改为|转为|转换为|翻译成|翻译为|译成|译为|重写成|重写为|输出为|输出成)\s*(?:日语|日文)(?:版)?|(?:translate|convert|rewrite|output|switch)\b[^.!?\n]{0,40}\b(?:to|into)\s+japanese\b)/i,
-  },
-  {
-    lang: "Spanish",
-    pattern: /(?:(?:改成|改为|转为|转换为|翻译成|翻译为|译成|译为|重写成|重写为|输出为|输出成)\s*(?:西班牙语|西语)(?:版)?|(?:translate|convert|rewrite|output|switch)\b[^.!?\n]{0,40}\b(?:to|into)\s+spanish\b)/i,
-  },
-  {
-    lang: "French",
-    pattern: /(?:(?:改成|改为|转为|转换为|翻译成|翻译为|译成|译为|重写成|重写为|输出为|输出成)\s*法语(?:版)?|(?:translate|convert|rewrite|output|switch)\b[^.!?\n]{0,40}\b(?:to|into)\s+french\b)/i,
-  },
-  {
-    lang: "German",
-    pattern: /(?:(?:改成|改为|转为|转换为|翻译成|翻译为|译成|译为|重写成|重写为|输出为|输出成)\s*德语(?:版)?|(?:translate|convert|rewrite|output|switch)\b[^.!?\n]{0,40}\b(?:to|into)\s+german\b)/i,
+    pattern: /(?:(?:改成|改为|转为|转换为|翻译成|翻译为|译成|译为|重写成|重写为|输出为|输出成|换成|切换为|切换成)\s*(?:日语|日文|日本語)(?:版)?|(?:translate|convert|rewrite|output|switch)\b[^.!?\n]{0,40}\b(?:to|into)\s+japanese\b)/i,
   },
   {
     lang: "Korean",
-    pattern: /(?:(?:改成|改为|转为|转换为|翻译成|翻译为|译成|译为|重写成|重写为|输出为|输出成)\s*(?:韩语|韩文)(?:版)?|(?:translate|convert|rewrite|output|switch)\b[^.!?\n]{0,40}\b(?:to|into)\s+korean\b)/i,
+    pattern: /(?:(?:改成|改为|转为|转换为|翻译成|翻译为|译成|译为|重写成|重写为|输出为|输出成|换成|切换为|切换成)\s*(?:韩语|韩文|韓語|한국어)(?:版)?|(?:translate|convert|rewrite|output|switch)\b[^.!?\n]{0,40}\b(?:to|into)\s+korean\b)/i,
+  },
+  {
+    lang: "Spanish",
+    pattern: /(?:(?:改成|改为|转为|转换为|翻译成|翻译为|译成|译为|重写成|重写为|输出为|输出成|换成|切换为|切换成)\s*(?:西班牙语|西语)(?:版)?|(?:translate|convert|rewrite|output|switch)\b[^.!?\n]{0,40}\b(?:to|into)\s+spanish\b)/i,
+  },
+  {
+    lang: "French",
+    pattern: /(?:(?:改成|改为|转为|转换为|翻译成|翻译为|译成|译为|重写成|重写为|输出为|输出成|换成|切换为|切换成)\s*法语(?:版)?|(?:translate|convert|rewrite|output|switch)\b[^.!?\n]{0,40}\b(?:to|into)\s+french\b)/i,
+  },
+  {
+    lang: "German",
+    pattern: /(?:(?:改成|改为|转为|转换为|翻译成|翻译为|译成|译为|重写成|重写为|输出为|输出成|换成|切换为|切换成)\s*德语(?:版)?|(?:translate|convert|rewrite|output|switch)\b[^.!?\n]{0,40}\b(?:to|into)\s+german\b)/i,
+  },
+  {
+    lang: "Portuguese",
+    pattern: /(?:(?:改成|改为|转为|转换为|翻译成|翻译为|译成|译为|重写成|重写为|输出为|输出成|换成|切换为|切换成)\s*(?:葡萄牙语|葡语)(?:版)?|(?:translate|convert|rewrite|output|switch)\b[^.!?\n]{0,40}\b(?:to|into)\s+portuguese\b)/i,
+  },
+  {
+    lang: "Russian",
+    pattern: /(?:(?:改成|改为|转为|转换为|翻译成|翻译为|译成|译为|重写成|重写为|输出为|输出成|换成|切换为|切换成)\s*(?:俄语|俄文)(?:版)?|(?:translate|convert|rewrite|output|switch)\b[^.!?\n]{0,40}\b(?:to|into)\s+russian\b)/i,
   },
 ];
 
 const EXPLICIT_LANGUAGE_RE: Array<{ lang: string; pattern: RegExp }> = [
+  { lang: "Traditional Chinese", pattern: /(?:用繁体中文|用繁體中文|繁体中文|繁體中文|正體中文|繁体版|繁體版|in\s+traditional\s+chinese|write\s+in\s+traditional\s+chinese|output\s+in\s+traditional\s+chinese|\bzh-tw\b)/i },
   { lang: "English", pattern: /(?:用英文|用英语|英语输出|英文输出|英文版|in\s+english|write\s+in\s+english|output\s+in\s+english)/i },
   { lang: "Chinese", pattern: /(?:用中文|用汉语|简体中文|中文输出|汉语输出|中文版|in\s+chinese|in\s+mandarin|write\s+in\s+chinese|output\s+in\s+chinese)/i },
-  { lang: "Japanese", pattern: /(?:用日语|用日文|日语输出|日文版|in\s+japanese)/i },
-  { lang: "Spanish", pattern: /(?:用西班牙语|西语输出|in\s+spanish)/i },
-  { lang: "French", pattern: /(?:用法语|法语输出|in\s+french)/i },
-  { lang: "German", pattern: /(?:用德语|德语输出|in\s+german)/i },
-  { lang: "Korean", pattern: /(?:用韩语|韩语输出|in\s+korean)/i },
+  { lang: "Japanese", pattern: /(?:用日语|用日文|日语输出|日文版|日本語で|in\s+japanese|write\s+in\s+japanese|output\s+in\s+japanese)/i },
+  { lang: "Korean", pattern: /(?:用韩语|用韩文|韩语输出|韩文版|한국어로|in\s+korean|write\s+in\s+korean|output\s+in\s+korean)/i },
+  { lang: "Spanish", pattern: /(?:用西班牙语|用西语|西语输出|西班牙语版|en\s+español|in\s+spanish|write\s+in\s+spanish|output\s+in\s+spanish)/i },
+  { lang: "French", pattern: /(?:用法语|法语输出|法语版|en\s+français|in\s+french|write\s+in\s+french|output\s+in\s+french)/i },
+  { lang: "German", pattern: /(?:用德语|德语输出|德语版|auf\s+deutsch|in\s+german|write\s+in\s+german|output\s+in\s+german)/i },
+  { lang: "Portuguese", pattern: /(?:用葡萄牙语|用葡语|葡萄牙语输出|葡语版|em\s+português|in\s+portuguese|write\s+in\s+portuguese|output\s+in\s+portuguese)/i },
+  { lang: "Russian", pattern: /(?:用俄语|用俄文|俄语输出|俄文版|на\s+русском|in\s+russian|write\s+in\s+russian|output\s+in\s+russian)/i },
 ];
 
 const HIRAGANA_KATAKANA_RE = /[\u3040-\u30ff]/u;
@@ -366,10 +381,38 @@ export function resolveContentLocale(
   spec?: { topic?: string; constraints?: Pick<IntentConstraints, "language"> } | null,
   fallbackLocale: Locale = "zh",
 ): Locale {
-  const lang = (spec?.constraints?.language ?? (spec?.topic ? inferPromptLanguage(spec.topic) : undefined))?.toLowerCase();
+  const lang = (spec?.constraints?.language ?? (spec?.topic ? inferPromptLanguage(spec.topic) : undefined))?.trim().toLowerCase();
   if (lang) {
-    if (lang.includes("chinese") || lang.includes("zh") || lang.includes("中文") || lang.includes("mandarin")) return "zh";
-    if (lang.includes("english") || lang.includes("en") || lang.includes("英")) return "en";
+    if (lang === "zh-tw" || lang === "zh-hk" || lang.includes("traditional") || lang.includes("繁体") || lang.includes("繁體") || lang.includes("正體")) {
+      return "zh-TW";
+    }
+    if (lang === "zh" || lang.startsWith("zh-") || lang.includes("chinese") || lang.includes("中文") || lang.includes("mandarin") || lang.includes("汉语")) {
+      return "zh";
+    }
+    if (lang === "ja" || lang.startsWith("ja-") || lang.includes("japanese") || lang.includes("日") || lang.includes("にほんご")) {
+      return "ja";
+    }
+    if (lang === "ko" || lang.startsWith("ko-") || lang.includes("korean") || lang.includes("韩") || lang.includes("韓") || lang.includes("한국")) {
+      return "ko";
+    }
+    if (lang === "es" || lang.startsWith("es-") || lang.includes("spanish") || lang.includes("español") || lang.includes("西班牙") || lang.includes("西语")) {
+      return "es";
+    }
+    if (lang === "fr" || lang.startsWith("fr-") || lang.includes("french") || lang.includes("français") || lang.includes("法语")) {
+      return "fr";
+    }
+    if (lang === "de" || lang.startsWith("de-") || lang.includes("german") || lang.includes("deutsch") || lang.includes("德语")) {
+      return "de";
+    }
+    if (lang === "pt" || lang.startsWith("pt-") || lang.includes("portuguese") || lang.includes("português") || lang.includes("葡")) {
+      return "pt";
+    }
+    if (lang === "ru" || lang.startsWith("ru-") || lang.includes("russian") || lang.includes("русск") || lang.includes("俄")) {
+      return "ru";
+    }
+    if (lang === "en" || lang.startsWith("en-") || lang.includes("english") || lang.includes("英")) {
+      return "en";
+    }
   }
   return fallbackLocale;
 }
@@ -512,12 +555,25 @@ export function extractDeterministicConstraints(prompt: string): IntentConstrain
   // Extract explicit mustInclude terms after "必须包含/包括/涵盖/must include/cover"
   const mustMatch = prompt.match(/(?:必须包含|必须涵盖|需要包含|重点涵盖|must\s+include|must\s+cover)[:：\s]*([^。！？.\n]{2,140})/i);
   if (mustMatch?.[1]) {
-    const items = mustMatch[1]
+    const clause = mustMatch[1].split(/(?:不要包含|不包括|排除|避免提及|勿包含|exclude\b|excluding\b|do\s+not\s+include\b|don't\s+include\b|avoid\s+including\b|without\s+mentioning\b)/i)[0] ?? "";
+    const items = clause
       .split(/[、,，/；;和与&]|(?:\band\b)/i)
       .map((s) => s.trim().replace(/^["'「《]|["'」》]$/g, ""))
       .filter((s) => s.length >= 2 && s.length <= 60)
       .slice(0, 8);
     if (items.length > 0) constraints.mustInclude = items;
+  }
+
+  // Extract explicit exclude terms after "不要包含/排除/不包括/exclude/do not include/without mentioning"
+  const excludeMatch = prompt.match(/(?:不要包含|不要涉及|不包括|排除|勿包含|避免提及|do\s+not\s+include|don't\s+include|do\s+not\s+mention|exclude|excluding|without\s+mentioning|omit)[:：\s]*([^。！？.\n]{2,140})/i);
+  if (excludeMatch?.[1]) {
+    const clause = excludeMatch[1].split(/(?:必须包含|必须涵盖|must\s+include|must\s+cover)/i)[0] ?? "";
+    const items = clause
+      .split(/[、,，/；;和与或&]|(?:\b(?:and|or)\b)/i)
+      .map((s) => s.trim().replace(/^["'「《]|["'」》]$/g, "").replace(/(?:相关内容|等内容|内容|等)$/, "").trim())
+      .filter((s) => s.length >= 2 && s.length <= 60)
+      .slice(0, 8);
+    if (items.length > 0) constraints.exclude = items;
   }
 
   if (TASK_HINT_RE.test(prompt)) constraints.includeTasks = true;

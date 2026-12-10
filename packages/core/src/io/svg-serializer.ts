@@ -9,6 +9,7 @@ import {
   type MindmapTopic,
 } from "../model/document.js";
 import { collectAllTopics } from "../model/invariants.js";
+import { sanitizeSafeHref } from "../model/svg-safety.js";
 import { getThemePalette } from "../theme/palettes.js";
 import { hex8ToCss } from "../theme/tokens.js";
 
@@ -52,16 +53,32 @@ function richTextHasMarks(topic: MindmapTopic): boolean {
   return topic.title.content.some((p) => p.content?.some((run) => Boolean(run.marks?.length)));
 }
 
-function formatRunAttrs(marks: NonNullable<NonNullable<MindmapTopic["title"]["content"][number]["content"]>[number]["marks"]>): string[] {
+function formatRunAttrs(marks: NonNullable<NonNullable<MindmapTopic["title"]["content"][number]["content"]>[number]["marks"]>): { attrs: string[]; href?: string } {
   const attrs: string[] = [];
+  const decorations: string[] = [];
+  let href: string | undefined;
+  let hasExplicitColor = false;
   for (const m of marks) {
     if (m.type === "bold") attrs.push('font-weight="700"');
     else if (m.type === "italic") attrs.push('font-style="italic"');
-    else if (m.type === "strike") attrs.push('text-decoration="line-through"');
+    else if (m.type === "strike") decorations.push("line-through");
     else if (m.type === "code") attrs.push('font-family="monospace"');
-    else if (m.type === "textStyle" && m.attrs?.color) attrs.push(`fill="${hex8ToCss(m.attrs.color)}"`);
+    else if (m.type === "textStyle" && m.attrs?.color) {
+      hasExplicitColor = true;
+      attrs.push(`fill="${hex8ToCss(m.attrs.color)}"`);
+    } else if (m.type === "link") {
+      decorations.push("underline");
+      const safe = sanitizeSafeHref(m.attrs?.href);
+      if (safe) href = safe;
+    }
   }
-  return attrs;
+  if (decorations.length > 0) {
+    attrs.push(`text-decoration="${Array.from(new Set(decorations)).join(" ")}"`);
+  }
+  if (href && !hasExplicitColor) {
+    attrs.push('fill="#2563EB"');
+  }
+  return { attrs, ...(href ? { href } : {}) };
 }
 
 function richTextBlock(
@@ -83,11 +100,11 @@ function richTextBlock(
       continue;
     }
     const wrapped = measurer.measurePlainText(plain, measureOpts).lines;
-    const segments: Array<{ start: number; end: number; attrs: string[] }> = [];
+    const segments: Array<{ start: number; end: number; attrs: string[]; href?: string }> = [];
     let offset = 0;
     for (const run of runs) {
-      const attrs = run.marks?.length ? formatRunAttrs(run.marks) : [];
-      segments.push({ start: offset, end: offset + run.text.length, attrs });
+      const formatted = run.marks?.length ? formatRunAttrs(run.marks) : { attrs: [] };
+      segments.push({ start: offset, end: offset + run.text.length, attrs: formatted.attrs, href: formatted.href });
       offset += run.text.length;
     }
 
@@ -108,7 +125,8 @@ function richTextBlock(
         if (seg.end <= lineStart || seg.start >= lineEnd) continue;
         const slice = plain.slice(Math.max(seg.start, lineStart), Math.min(seg.end, lineEnd));
         if (!slice) continue;
-        parts.push(seg.attrs.length ? `<tspan ${seg.attrs.join(" ")}>${escapeXml(slice)}</tspan>` : escapeXml(slice));
+        const inner = seg.attrs.length ? `<tspan ${seg.attrs.join(" ")}>${escapeXml(slice)}</tspan>` : escapeXml(slice);
+        parts.push(seg.href ? `<a href="${escapeXml(seg.href)}" target="_blank" rel="noopener noreferrer">${inner}</a>` : inner);
       }
       renderedLines.push(parts.join("") || escapeXml(line));
     }
@@ -210,7 +228,12 @@ export function serializeToSvg(doc: MindmapDocument, opts?: {
       );
     }
     if (e.label && e.labelPos && !opts?.thumbnailSize) {
-      const pillW = Math.max(36, e.label.length * 8 + 14);
+      const measuredEdge = measurer.measurePlainText(e.label, {
+        fontSize: 10,
+        fontWeight: 600,
+        maxWidth: 260,
+      });
+      const pillW = Math.max(36, Math.ceil(measuredEdge.width) + 14);
       const pillH = 18;
       const colorCss = hex8ToCss(e.color);
       lines.push(
@@ -274,7 +297,12 @@ export function serializeToSvg(doc: MindmapDocument, opts?: {
       `<path d="${r.svgPath}" fill="none" stroke="${colorCss}" stroke-width="${r.strokeWidth}"${dash}${markerAttrs} />`,
     );
     if (r.labelPos && r.title) {
-      const pillW = Math.max(44, r.title.length * 7.5 + 16);
+      const measuredRel = measurer.measurePlainText(r.title, {
+        fontSize: 10.5,
+        fontWeight: 500,
+        maxWidth: 260,
+      });
+      const pillW = Math.max(44, Math.ceil(measuredRel.width) + 16);
       const relBg = palette.isDark ? "#0F172A" : "#FFFFFF";
       const relText = palette.isDark ? "#E2E8F0" : "#0F172A";
       lines.push(
@@ -311,17 +339,23 @@ export function serializeToSvg(doc: MindmapDocument, opts?: {
     }
 
     const shapePath = buildTopicShapePath(node.shape, b.width, b.height);
+    const dashAttr =
+      node.strokeDash === "dashed"
+        ? ' stroke-dasharray="6 4"'
+        : node.strokeDash === "dotted"
+          ? ' stroke-dasharray="2 3"'
+          : "";
     if (shapePath) {
-      lines.push(`<path d="${shapePath}" transform="translate(${b.x} ${b.y})" fill="${fillCss}" stroke="${strokeCss}" stroke-width="${Math.max(1.5, node.strokeWidth)}" stroke-linejoin="round" />`);
+      lines.push(`<path d="${shapePath}" transform="translate(${b.x} ${b.y})" fill="${fillCss}" stroke="${strokeCss}" stroke-width="${Math.max(1.5, node.strokeWidth)}"${dashAttr} stroke-linejoin="round" />`);
     } else if (node.underlineMode) {
       if (!node.underlineDrawnByEdge) {
         lines.push(
-          `<line x1="${b.x}" y1="${b.y + b.height - 1}" x2="${b.x + b.width}" y2="${b.y + b.height - 1}" stroke="${strokeCss}" stroke-width="${strokeWidth(Math.max(1.2, node.strokeWidth))}" />`,
+          `<line x1="${b.x}" y1="${b.y + b.height - 1}" x2="${b.x + b.width}" y2="${b.y + b.height - 1}" stroke="${strokeCss}" stroke-width="${strokeWidth(Math.max(1.2, node.strokeWidth))}"${dashAttr} />`,
         );
       }
     } else {
       const rx = Math.min(node.cornerRadius, b.height / 2);
-      const sw = node.strokeWidth > 0 ? ` stroke="${strokeCss}" stroke-width="${node.strokeWidth}"` : "";
+      const sw = node.strokeWidth > 0 ? ` stroke="${strokeCss}" stroke-width="${node.strokeWidth}"${dashAttr}` : "";
       lines.push(
         `<rect x="${b.x}" y="${b.y}" width="${b.width}" height="${b.height}" rx="${rx}" fill="${fillCss}"${sw} />`,
       );

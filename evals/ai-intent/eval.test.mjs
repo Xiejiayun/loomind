@@ -12,6 +12,7 @@ import {
   scoreGeneratedMindmap,
   scoreIntentPrediction,
   segmentSourcePassages,
+  VALID_LANGUAGES,
   validateDataset,
 } from "./scorer.mjs";
 import { formatMarkdownReport, runEval, runLiveSample } from "./run.mjs";
@@ -37,15 +38,33 @@ test("golden dataset has >=80 unique bilingual samples evenly distributed across
   assert.ok(enCount >= 35, `Expected >=35 en samples, got ${enCount}`);
 });
 
-test("validateDataset rejects malformed samples and duplicate IDs", () => {
+test("validateDataset rejects malformed samples, unsupported languages, and duplicate IDs while accepting all 10 supported locales", () => {
   const bad = [
     { id: "dup", category: "execution_plan", language: "en", prompt: "Plan", expected: { inputKind: "topic_seed", goalArchetype: "execution_plan", allowedStructures: ["timeline"], expectedTier: "A", groundingPolicy: "none" } },
-    { id: "dup", category: "unknown_cat", language: "fr", prompt: "", expected: { inputKind: "bad", goalArchetype: "bad", allowedStructures: [], expectedTier: "Z", groundingPolicy: "bad" } },
+    { id: "dup", category: "unknown_cat", language: "xx-invalid", prompt: "", expected: { inputKind: "bad", goalArchetype: "bad", allowedStructures: [], expectedTier: "Z", groundingPolicy: "bad" } },
   ];
   const res = validateDataset(bad);
   assert.equal(res.valid, false);
   assert.ok(res.errors.some((e) => e.includes("duplicate id")));
   assert.ok(res.errors.some((e) => e.includes("invalid category")));
+  assert.ok(res.errors.some((e) => e.includes("language must be one of")));
+
+  const multilingual = VALID_LANGUAGES.map((lang, idx) => ({
+    id: `lang-${idx}`,
+    category: "execution_plan",
+    language: lang,
+    prompt: `Sample ${lang}`,
+    expected: {
+      inputKind: "topic_seed",
+      goalArchetype: "execution_plan",
+      allowedStructures: ["timeline"],
+      expectedTier: "A",
+      groundingPolicy: "none",
+    },
+  }));
+  const multiRes = validateDataset(multilingual);
+  assert.equal(multiRes.valid, true, multiRes.errors.join("\n"));
+  assert.equal(Object.keys(multiRes.stats.byLanguage).length, 10);
 });
 
 test("segmentSourcePassages splits long documents into line-numbered locators capped at 24 passages", () => {
@@ -223,4 +242,82 @@ test("runLiveSample sends Worker-compatible sourcePassages (.quote) + Origin hea
   assert.ok(outcome.mapScore, "map_patch.partial must populate mapScore");
   assert.equal(outcome.mapScore.passed, true, JSON.stringify(outcome.mapScore));
   assert.equal(outcome.mapScore.checks.citationUrlsOk, true);
+});
+
+test("built @loomind/ai dist verifies multilingual language matching, negative exclude constraints, and evaluateAndRepairGeneratedMap", async () => {
+  const aiDist = resolve(__dirname, "../../packages/ai/dist/index.js");
+  const coreDist = resolve(__dirname, "../../packages/core/dist/index.js");
+  if (!existsSync(aiDist) || !existsSync(coreDist)) return;
+
+  // Trigger the core dist resolve hook via runEval once, then import compiled @loomind/ai exports directly
+  await runEval(["--adapter=ai-dist", "--limit=1", "--format=json"]);
+  const aiMod = await import(new URL("../../packages/ai/dist/index.js", import.meta.url).href);
+
+  // 1. Multilingual extraction + locale resolution across supported locales (ja, ko, ru, pt, zh-TW)
+  const jaHints = aiMod.inferQuickIntentHints("マイクロサービスの障害復旧計画を日本語で作成して、レガシーバッチは除外", { locale: "ja" });
+  assert.equal(jaHints.constraints.language, "Japanese");
+  assert.equal(aiMod.resolveContentLocale({ topic: jaHints.topic, constraints: jaHints.constraints }, "en"), "ja");
+
+  assert.equal(aiMod.extractExplicitLanguageConstraint("请用繁体中文整理台湾市场拓展计划"), "Traditional Chinese");
+  assert.equal(aiMod.resolveContentLocale({ constraints: { language: "Traditional Chinese" } }, "en"), "zh-TW");
+  assert.equal(aiMod.extractExplicitLanguageConstraint("Write a roadmap in Portuguese"), "Portuguese");
+  assert.equal(aiMod.resolveContentLocale({ constraints: { language: "Portuguese" } }, "en"), "pt");
+  assert.equal(aiMod.extractExplicitLanguageConstraint("Output in Russian"), "Russian");
+  assert.equal(aiMod.resolveContentLocale({ constraints: { language: "Russian" } }, "en"), "ru");
+  assert.equal(aiMod.resolveContentLocale({ constraints: { language: "Korean" } }, "en"), "ko");
+
+  // 2. Negative constraints (`exclude`) extraction in ZH and EN
+  const negEn = aiMod.extractDeterministicConstraints("Compare edge databases, must include latency and pricing, exclude blockchain and NFTs.");
+  assert.ok(negEn.mustInclude?.includes("latency"));
+  assert.ok(negEn.exclude?.includes("blockchain"));
+  assert.ok(negEn.exclude?.includes("NFTs"));
+
+  const negZh = aiMod.extractDeterministicConstraints("整理云原生架构方案，必须包含容灾与监控，不要包含区块链和元宇宙");
+  assert.ok(negZh.mustInclude?.includes("容灾"));
+  assert.ok(negZh.exclude?.includes("区块链"));
+  assert.ok(negZh.exclude?.includes("元宇宙"));
+
+  // 3. evaluateAndRepairGeneratedMap enforces multilingual matching AND negative exclude constraints
+  const jaSpec = aiMod.MindmapIntentSpecSchema.parse({
+    topic: "障害復旧計画",
+    goalSummary: "マイクロサービス障害復旧計画",
+    inputKind: "topic_seed",
+    goalArchetype: "execution_plan",
+    recommendedStructure: "timeline",
+    granularity: "standard",
+    audienceAndTone: { tone: "actionable" },
+    groundingPolicy: "none",
+    constraints: { language: "Japanese", exclude: ["Blockchain"] },
+    ambiguity: { score: 0.2, assumptions: [] },
+  });
+
+  const violatingMap = {
+    title: "Incident Recovery",
+    root: {
+      title: "Incident Recovery",
+      children: [
+        { title: "Detection and Triage" },
+        { title: "Blockchain Audit Trail" },
+      ],
+    },
+  };
+  const badEval = aiMod.evaluateAndRepairGeneratedMap(violatingMap, jaSpec);
+  assert.ok(badEval.report.issues.some((i) => i.code === "LANGUAGE_MISMATCH"));
+  assert.ok(badEval.report.issues.some((i) => i.code === "EXCLUDED_TERM_PRESENT"));
+  assert.ok(badEval.report.constraintCoverage.missing.includes("exclude:Blockchain"));
+
+  const compliantMap = {
+    title: "障害復旧計画",
+    root: {
+      title: "障害復旧計画",
+      children: [
+        { title: "検知とアラート対応" },
+        { title: "ロールバック手順" },
+      ],
+    },
+  };
+  const goodEval = aiMod.evaluateAndRepairGeneratedMap(compliantMap, jaSpec);
+  assert.equal(goodEval.report.issues.some((i) => i.code === "LANGUAGE_MISMATCH"), false);
+  assert.equal(goodEval.report.issues.some((i) => i.code === "EXCLUDED_TERM_PRESENT"), false);
+  assert.equal(goodEval.report.constraintCoverage.missing.length, 0);
 });

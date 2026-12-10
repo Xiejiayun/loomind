@@ -30,7 +30,15 @@ export interface TopicDiffEntry {
   nextParentId?: string | null;
 }
 
-export type SheetDiffEntityKind = "boundary" | "summary" | "relationship" | "intent" | "pitchPlan" | "structure";
+export type SheetDiffEntityKind =
+  | "boundary"
+  | "summary"
+  | "relationship"
+  | "intent"
+  | "pitchPlan"
+  | "pitchDeck"
+  | "theme"
+  | "structure";
 
 export interface SheetDiffEntry {
   sheetId: string;
@@ -116,12 +124,14 @@ function diffTopicFields(before: MindmapTopic, after: MindmapTopic, wasMoved: bo
   if ((before.edgeLabel ?? "") !== (after.edgeLabel ?? "")) fields.push("edgeLabel");
   if (canonicalJson(before.task ?? null) !== canonicalJson(after.task ?? null)) fields.push("task");
   if ((before.equation?.latex ?? "") !== (after.equation?.latex ?? "")) fields.push("equation");
-  if ((before.image?.resourceId ?? "") !== (after.image?.resourceId ?? "")) fields.push("image");
+  if (canonicalJson(before.image ?? null) !== canonicalJson(after.image ?? null)) fields.push("image");
   if (canonicalJson(before.href ?? null) !== canonicalJson(after.href ?? null)) fields.push("href");
   if (canonicalJson(before.provenance ?? null) !== canonicalJson(after.provenance ?? null)) fields.push("provenance");
   if (
     before.shape !== after.shape ||
     before.structure !== after.structure ||
+    before.direction !== after.direction ||
+    before.stickerId !== after.stickerId ||
     canonicalJson(before.style ?? null) !== canonicalJson(after.style ?? null)
   ) {
     fields.push("style");
@@ -278,6 +288,28 @@ export function diffMindmapDocuments(before: MindmapDocument, after: MindmapDocu
       canonicalJson(prevSheet.pitchPlan) !== canonicalJson(sheet.pitchPlan)
     ) {
       sheetChanges.push({ sheetId: sheet.id, sheetTitle: sheet.title, kind: "pitchPlan", change: "modified" });
+    }
+    if (!prevSheet.pitchDeck && sheet.pitchDeck) {
+      sheetChanges.push({ sheetId: sheet.id, sheetTitle: sheet.title, kind: "pitchDeck", change: "added" });
+    } else if (prevSheet.pitchDeck && !sheet.pitchDeck) {
+      sheetChanges.push({ sheetId: sheet.id, sheetTitle: sheet.title, kind: "pitchDeck", change: "removed" });
+    } else if (
+      prevSheet.pitchDeck &&
+      sheet.pitchDeck &&
+      canonicalJson(prevSheet.pitchDeck) !== canonicalJson(sheet.pitchDeck)
+    ) {
+      sheetChanges.push({ sheetId: sheet.id, sheetTitle: sheet.title, kind: "pitchDeck", change: "modified" });
+    }
+    if (!prevSheet.theme && sheet.theme) {
+      sheetChanges.push({ sheetId: sheet.id, sheetTitle: sheet.title, kind: "theme", change: "added" });
+    } else if (prevSheet.theme && !sheet.theme) {
+      sheetChanges.push({ sheetId: sheet.id, sheetTitle: sheet.title, kind: "theme", change: "removed" });
+    } else if (
+      prevSheet.theme &&
+      sheet.theme &&
+      canonicalJson(prevSheet.theme) !== canonicalJson(sheet.theme)
+    ) {
+      sheetChanges.push({ sheetId: sheet.id, sheetTitle: sheet.title, kind: "theme", change: "modified" });
     }
     if (
       prevSheet.structure !== sheet.structure ||
