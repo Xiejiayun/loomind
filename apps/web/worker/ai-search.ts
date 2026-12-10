@@ -223,7 +223,7 @@ export function hasGrokMediaSearchConfig(env: Env): boolean {
 
 export function isImageSearchRequired(env: Env): boolean {
   if (!hasGrokMediaSearchConfig(env)) return false;
-  return env.PRO_IMAGE_SEARCH_REQUIRED?.trim().toLowerCase() !== "false";
+  return env.PRO_IMAGE_SEARCH_REQUIRED?.trim().toLowerCase() === "true";
 }
 
 function normalizeHost(hostname: string): string {
@@ -727,6 +727,14 @@ export interface SearchBeforeGenerationOptions {
   ctx?: Pick<ExecutionContext, "waitUntil">;
 }
 
+export interface MediaSearchOutcome {
+  sources: SearchSource[];
+  images: SearchImageResult[];
+  usedXSearch: boolean;
+  usedImageSearch: boolean;
+  failedReason?: string;
+}
+
 export interface SearchBeforeGenerationResult {
   sources: SearchSource[];
   images: SearchImageResult[];
@@ -736,6 +744,17 @@ export interface SearchBeforeGenerationResult {
   degraded: boolean;
   degradeReason?: string;
   providers?: SearchProvider[];
+  /**
+   * Present when Grok media/image search was launched in parallel with primary web search
+   * in progressive mode (non-blocking). Resolves asynchronously with verified images/X posts
+   * (or a graceful `failedReason`) and emits its own `media-search` progress step events.
+   */
+  pendingMediaSearch?: Promise<MediaSearchOutcome>;
+  /**
+   * Aborts an in-flight background media search (e.g., when a turn exits early on Tier B
+   * clarification, Tier C outline review, or an unrecoverable error).
+   */
+  cancelPendingMediaSearch?: () => void;
 }
 
 function getGatewaySearchPlan(req: WorkerAiRequest, rewrittenQuery?: string): SearchPlan {
@@ -1136,9 +1155,14 @@ export async function searchMediaWithGrok(
 
 /**
  * Performs a fresh, mandatory web search via the primary gateway (GPT `web_search_preview` or
- * configured `PRO_SEARCH_*`) AND, whenever Grok media search is configured, runs a mandatory
- * Grok image search (`web_search` + `enable_image_search: true`) and optional live `x_search`
- * in parallel before generation.
+ * configured `PRO_SEARCH_*`) AND, whenever Grok media search is configured, launches Grok image
+ * search (`web_search` + `enable_image_search: true`) and optional live `x_search` in parallel.
+ *
+ * When `PRO_IMAGE_SEARCH_REQUIRED` is not `"true"` (the default progressive-enhancement mode),
+ * primary web search returns immediately once complete so mind-map generation starts streaming
+ * right away, while Grok continues in the background via `pendingMediaSearch` and emits its own
+ * `media-search` step progress. Set `PRO_IMAGE_SEARCH_REQUIRED=true` to preserve strict blocking
+ * before generation.
  */
 export async function searchWithProGateway(
   env: Env,
@@ -1150,6 +1174,7 @@ export async function searchWithProGateway(
   signal.throwIfAborted();
   const isEn = Boolean(req.locale && !isChineseLocale(req.locale));
   const step = { id: req.intent === "pitch_research_gap" ? "pitch-gap-search" : "web-search", phase: "search" };
+  const mediaStep = { id: "media-search", phase: "search" };
   const plan = getGatewaySearchPlan(req, options?.searchQuery);
   const deep = req.intent === "deepDive" || (options?.researchMode ?? req.researchMode ?? req.userIntentHints?.researchMode) === "deep";
   const includeXSearch = deep || req.intent === "critique" || req.intent === "diverge";
@@ -1159,20 +1184,76 @@ export async function searchWithProGateway(
     ? planMultiAngleSearchQueries(plan, { extraAngles: options?.searchAngles }).map((item) => item.query).join("\n")
     : plan.query;
 
-  const runningTitle = grokEnabled
-    ? (includeXSearch
-      ? (isEn ? "Searching web, images & live X posts…" : "正在并行联网检索、搜图并获取 X 实时动态…")
-      : (isEn ? "Searching web sources & images…" : "正在并行联网检索并搜图…"))
-    : (isEn ? "Searching web sources…" : "正在联网检索…");
+  const primaryEndpoint = resolvePrimarySearchEndpoint(env);
+  const primaryUsesGrok = primaryEndpoint?.toolMode === "web_search";
+  const runGrokParallel = grokEnabled && (!primaryUsesGrok || includeXSearch);
+  const progressiveMedia = runGrokParallel && !mandatoryImageSearch;
+
+  const runningTitle = progressiveMedia
+    ? (isEn ? "Searching web sources…" : "正在联网检索权威来源…")
+    : grokEnabled
+      ? (includeXSearch
+        ? (isEn ? "Searching web, images & live X posts…" : "正在并行联网检索、搜图并获取 X 实时动态…")
+        : (isEn ? "Searching web sources & images…" : "正在并行联网检索并搜图…"))
+      : (isEn ? "Searching web sources…" : "正在联网检索…");
   emit("step", { ...step, status: "running", title: runningTitle, detail: plan.query });
 
   const group = new AbortController();
   const searchSignal = AbortSignal.any([signal, group.signal]);
+
+  const toStepSources = (list: SearchSource[]) =>
+    list.map(({ title, url, domain, sourceType, imageUrl }) => ({
+      title,
+      url,
+      domain,
+      sourceType,
+      ...(imageUrl ? { imageUrl } : {}),
+    }));
+
+  const buildMediaStepSources = (
+    grokSources: SearchSource[],
+    grokImages: SearchImageResult[],
+    existingUrls: Set<string>,
+  ): SearchSource[] => {
+    const out: SearchSource[] = [];
+    const seen = new Set<string>(existingUrls);
+    const imgBySource = new Map<string, string>();
+    for (const img of grokImages) {
+      if (img.sourceUrl && !imgBySource.has(img.sourceUrl)) imgBySource.set(img.sourceUrl, img.imageUrl);
+    }
+    for (const src of grokSources) {
+      if (out.length >= MAX_SOURCES + MAX_X_SOURCES) break;
+      const attachedImg = src.imageUrl ?? imgBySource.get(src.url);
+      if (seen.has(src.url)) {
+        // Still forward the URL if it carries a newly discovered verified image thumbnail
+        // so the client's `groundingImageUrls` and source list upgrade seamlessly.
+        if (!attachedImg) continue;
+      } else {
+        seen.add(src.url);
+      }
+      out.push(attachedImg ? { ...src, imageUrl: attachedImg } : src);
+    }
+    const emittedImages = new Set(out.map((s) => s.imageUrl).filter((u): u is string => Boolean(u)));
+    for (const img of grokImages) {
+      const pageUrl = img.sourceUrl || img.imageUrl;
+      if (emittedImages.has(img.imageUrl)) continue;
+      emittedImages.add(img.imageUrl);
+      seen.add(pageUrl);
+      out.push({
+        title: img.title || img.domain,
+        url: pageUrl,
+        domain: normalizeHost(new URL(pageUrl).hostname),
+        sourceType: "web",
+        provider: "grok_web",
+        imageUrl: img.imageUrl,
+      });
+    }
+    return out;
+  };
+
   try {
-    const primaryEndpoint = resolvePrimarySearchEndpoint(env);
     if (!primaryEndpoint) throw new RequiredWebSearchError("UPSTREAM_ERROR");
 
-    const primaryUsesGrok = primaryEndpoint.toolMode === "web_search";
     const runPrimaryWebSearch = async (): Promise<{ sources: SearchSource[]; images: SearchImageResult[]; provider: SearchProvider }> => {
       const toolDef = primaryUsesGrok
         ? { type: "web_search", enable_image_search: true }
@@ -1190,7 +1271,183 @@ export async function searchWithProGateway(
       return { sources, images: [], provider: "pro_gateway" };
     };
 
-    const runGrokParallel = grokEnabled && (!primaryUsesGrok || includeXSearch);
+    if (progressiveMedia) {
+      // Launch Grok media/image search in parallel right away, decoupled from primary web search
+      // so mind-map generation streams as soon as primary sources arrive.
+      const mediaRunningTitle = includeXSearch
+        ? (isEn ? "Searching images & live X posts in parallel…" : "正在后台并行搜图并检索 X 实时动态…")
+        : (isEn ? "Searching verified images in parallel…" : "正在后台并行搜图…");
+      emit("step", { ...mediaStep, status: "running", title: mediaRunningTitle, detail: plan.query });
+
+      let mediaSettled = false;
+      let mediaResolved: MediaSearchOutcome | undefined;
+      const seenPrimaryUrls = new Set<string>();
+
+      const mediaPromise: Promise<MediaSearchOutcome> = searchMediaWithGrok(env, plan, searchSignal, {
+        includeXSearch,
+        mandatory: false,
+      }).then((grokRes): MediaSearchOutcome => {
+        const outcome: MediaSearchOutcome = {
+          sources: grokRes.sources,
+          images: grokRes.images,
+          usedXSearch: grokRes.usedXSearch,
+          usedImageSearch: true,
+        };
+        mediaSettled = true;
+        mediaResolved = outcome;
+        if (!signal.aborted && !group.signal.aborted) {
+          const mediaSources = buildMediaStepSources(grokRes.sources, grokRes.images, seenPrimaryUrls);
+          const xCount = mediaSources.filter((s) => s.sourceType === "social").length;
+          const imgCount = grokRes.images.length;
+          const parts: string[] = [];
+          if (imgCount > 0) parts.push(isEn ? `${imgCount} images` : `${imgCount} 张图片`);
+          if (xCount > 0) parts.push(isEn ? `${xCount} X posts` : `${xCount} 条 X 动态`);
+          if (parts.length === 0 && mediaSources.length > 0) {
+            parts.push(isEn ? `${mediaSources.length} sources` : `${mediaSources.length} 个来源`);
+          }
+          try {
+            emit("step", {
+              ...mediaStep,
+              status: "done",
+              ...(mediaSources.length > 0 ? { count: mediaSources.length } : {}),
+              title: parts.length > 0
+                ? (isEn ? `Media search completed · ${parts.join(" · ")}` : `配图检索完成 · ${parts.join(" · ")}`)
+                : (isEn ? "Media search completed · no matching images" : "配图检索完成 · 暂无匹配图片"),
+              ...(mediaSources.length > 0 ? { sources: toStepSources(mediaSources) } : {}),
+            });
+          } catch {
+            // Stream closed or aborted concurrently while background media search settled.
+          }
+        }
+        return outcome;
+      }).catch((err: unknown): MediaSearchOutcome => {
+        mediaSettled = true;
+        const code = err instanceof AiGenerationError ? err.code : "UPSTREAM_ERROR";
+        const outcome: MediaSearchOutcome = {
+          sources: [],
+          images: [],
+          usedXSearch: false,
+          usedImageSearch: false,
+          failedReason: code,
+        };
+        mediaResolved = outcome;
+        if (!signal.aborted && !group.signal.aborted) {
+          const title = code === "UPSTREAM_TIMEOUT"
+            ? (isEn ? "Image search timed out · skipped imagery" : "搜图超时，已跳过配图并保留主导图")
+            : (isEn ? "Image search unavailable · skipped imagery" : "搜图暂不可用，已跳过配图并保留主导图");
+          try {
+            emit("step", { ...mediaStep, status: "done", title });
+          } catch {
+            // Stream closed or aborted concurrently while background media search settled.
+          }
+        }
+        return outcome;
+      });
+
+      const primaryResult = await runPrimaryWebSearch();
+      signal.throwIfAborted();
+
+      for (const src of primaryResult.sources) seenPrimaryUrls.add(src.url);
+
+      // If Grok already finished before (or right with) primary web search, fold its results straight
+      // into the initial generation request for zero extra delay!
+      if (mediaSettled && mediaResolved) {
+        const mergedRaw: SearchSource[] = [];
+        const seenUrls = new Set<string>();
+        const mergedImages: SearchImageResult[] = [];
+        const seenImgs = new Set<string>();
+
+        for (const img of [...primaryResult.images, ...mediaResolved.images]) {
+          if (mergedImages.length >= MAX_IMAGE_RESULTS || seenImgs.has(img.imageUrl)) continue;
+          seenImgs.add(img.imageUrl);
+          mergedImages.push(img);
+        }
+        const imgBySource = new Map<string, string>();
+        for (const img of mergedImages) {
+          if (img.sourceUrl && !imgBySource.has(img.sourceUrl)) imgBySource.set(img.sourceUrl, img.imageUrl);
+        }
+        for (const src of primaryResult.sources) {
+          if (seenUrls.has(src.url)) continue;
+          seenUrls.add(src.url);
+          const attachedImg = src.imageUrl ?? imgBySource.get(src.url);
+          mergedRaw.push(attachedImg ? { ...src, imageUrl: attachedImg } : src);
+        }
+        for (const src of mediaResolved.sources) {
+          if (mergedRaw.length >= (deep ? DEEP_MAX_SOURCES + MAX_X_SOURCES : MAX_SOURCES + MAX_X_SOURCES)) break;
+          if (seenUrls.has(src.url)) continue;
+          seenUrls.add(src.url);
+          const attachedImg = src.imageUrl ?? imgBySource.get(src.url);
+          mergedRaw.push(attachedImg ? { ...src, imageUrl: attachedImg } : src);
+        }
+        const emittedImgUrls = new Set(mergedRaw.map((s) => s.imageUrl).filter((u): u is string => Boolean(u)));
+        for (const img of mergedImages) {
+          if (emittedImgUrls.has(img.imageUrl)) continue;
+          const pageUrl = img.sourceUrl || img.imageUrl;
+          emittedImgUrls.add(img.imageUrl);
+          seenUrls.add(pageUrl);
+          mergedRaw.push({
+            title: img.title || img.domain,
+            url: pageUrl,
+            domain: normalizeHost(new URL(pageUrl).hostname),
+            sourceType: "web",
+            provider: "grok_web",
+            imageUrl: img.imageUrl,
+          });
+        }
+
+        const providers: SearchProvider[] = [primaryResult.provider];
+        if (mediaResolved.usedImageSearch) providers.push("grok_web");
+        if (mediaResolved.usedXSearch) providers.push("grok_x");
+
+        emit("step", {
+          ...step,
+          status: "done",
+          count: primaryResult.sources.length,
+          title: isEn
+            ? `Web search completed · ${primaryResult.sources.length} sources`
+            : `联网检索完成 · ${primaryResult.sources.length} 个来源`,
+          sources: toStepSources(mergedRaw),
+        });
+
+        return {
+          sources: mergedRaw,
+          images: mergedImages,
+          usedWebSearch: true,
+          usedImageSearch: primaryUsesGrok || mediaResolved.usedImageSearch,
+          usedXSearch: mediaResolved.usedXSearch,
+          degraded: false,
+          providers,
+        };
+      }
+
+      // Primary web search is done while Grok is still running — emit primary completion
+      // immediately and hand off `pendingMediaSearch` for post-skeleton incremental enrichment.
+      emit("step", {
+        ...step,
+        status: "done",
+        count: primaryResult.sources.length,
+        title: isEn
+          ? `Web search completed · ${primaryResult.sources.length} sources (generating map while images load…)`
+          : `联网检索完成 · ${primaryResult.sources.length} 个来源（先出骨干导图，配图随后补齐）`,
+        sources: toStepSources(primaryResult.sources),
+      });
+
+      return {
+        sources: primaryResult.sources,
+        images: primaryResult.images,
+        usedWebSearch: true,
+        usedImageSearch: primaryUsesGrok,
+        usedXSearch: false,
+        degraded: false,
+        providers: [primaryResult.provider],
+        pendingMediaSearch: mediaPromise,
+        cancelPendingMediaSearch: () => {
+          if (!mediaSettled) {
+            group.abort(new Error("media search cancelled"));
+          }
+        },
+      };
+    }
 
     const [primaryResult, grokResult] = await Promise.all([
       runPrimaryWebSearch(),
@@ -1266,13 +1523,7 @@ export async function searchWithProGateway(
       title: isEn
         ? `Web search completed · ${summaryParts.join(" · ")}`
         : `联网检索完成 · ${summaryParts.join(" · ")}`,
-      sources: mergedRaw.map(({ title, url, domain, sourceType, imageUrl }) => ({
-        title,
-        url,
-        domain,
-        sourceType,
-        ...(imageUrl ? { imageUrl } : {}),
-      })),
+      sources: toStepSources(mergedRaw),
     });
 
     return {
@@ -1288,6 +1539,9 @@ export async function searchWithProGateway(
     group.abort(error);
     signal.throwIfAborted();
     emit("step", { ...step, status: "error", title: isEn ? "Web search failed" : "联网检索失败" });
+    if (progressiveMedia) {
+      emit("step", { ...mediaStep, status: "error", title: isEn ? "Media search cancelled" : "配图检索已取消" });
+    }
     if (error instanceof RequiredWebSearchError) throw error;
     if (error instanceof SyntaxError || error instanceof AiGenerationError) throw new RequiredWebSearchError("INVALID_OUTPUT");
     throw new RequiredWebSearchError("UPSTREAM_ERROR");

@@ -119,6 +119,165 @@ describe("required Pro web search through the Worker", () => {
     const buckets = intent === "pitch_research_gap" ? [`pitch_gap_daily:${subject}`, `sub:${subject}`] : [`sub:${subject}`];
     expect(usage.results).toEqual(buckets.map((bucket_key) => ({ bucket_key, request_count: 0 })));
   });
+
+  it("streams generated map skeleton immediately after GPT web search and incrementally patches verified Grok images on arrival", async () => {
+    const env = {
+      ...requiredEnv(),
+      PRO_CRITIC_BASE_URL: "https://grok-progressive.test/v1",
+      PRO_CRITIC_API_KEY: "grok-key",
+      PRO_CRITIC_MODEL: "grok-4.7",
+    };
+    const nasaImage = "https://images-assets.nasa.gov/image/PIA12345/PIA12345~thumb.jpg";
+    const nasaPage = "https://www.nasa.gov/mars/";
+    const generatedMap = {
+      title: "Mars Exploration",
+      recommendedStructure: "mindmap",
+      root: {
+        title: "Mars Exploration",
+        children: [
+          { title: "Perseverance Rover", subtitle: "Sample caching on Jezero Crater" },
+          { title: "Ingenuity Helicopter", subtitle: "First powered flight on Mars" },
+        ],
+      },
+      summary: "Structured overview of Mars exploration.",
+    };
+
+    let resolveGrok!: (response: Response) => void;
+    const grokDeferred = new Promise<Response>((resolve) => {
+      resolveGrok = resolve;
+    });
+    let generationStarted = false;
+    const realFetch = globalThis.fetch;
+
+    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (url === "https://grok-progressive.test/v1/responses") {
+        return grokDeferred;
+      }
+      if (url === endpoint) {
+        const body = JSON.parse(String(init?.body)) as { tool_choice?: string };
+        if (body.tool_choice === "required") {
+          return Promise.resolve(Response.json({
+            status: "completed",
+            output: [
+              { type: "web_search_call", status: "completed", action: { type: "search" } },
+              {
+                type: "message",
+                content: [{
+                  type: "output_text",
+                  text: "Mars missions from NASA.",
+                  annotations: [{ type: "url_citation", url: nasaPage, title: "Mars Exploration" }],
+                }],
+              },
+            ],
+          }));
+        }
+        // Main map generation runs BEFORE Grok resolves!
+        generationStarted = true;
+        return Promise.resolve(Response.json({ output_text: JSON.stringify(generatedMap) }));
+      }
+      if (url.startsWith("https:")) throw new Error(`Unexpected upstream: ${url}`);
+      return realFetch(input, init);
+    });
+
+    const request = new Request(`${origin}/api/ai/stream`, {
+      method: "POST",
+      headers: { Origin: origin, "Content-Type": "application/json" },
+      body: JSON.stringify({ tier: "pro", intent: "generate_map", prompt: "NASA Mars Exploration", locale: "en", skipClarify: true }),
+    });
+    const response = await handleAi(request, env, subject, "/api/ai/stream");
+    expect(response.status).toBe(200);
+
+    const events: Array<{ event: string; data: Record<string, unknown> }> = [];
+    const readerPromise = (async () => {
+      for await (const { event, data } of readSseFrames(response.body!)) {
+        const parsed = JSON.parse(data) as Record<string, unknown>;
+        events.push({ event, data: parsed });
+        // Once the skeleton map_patch is emitted on the wire, release the slow Grok image search!
+        if (event === "map_patch" && !((parsed.partial as { root?: { image?: unknown } })?.root?.image)) {
+          resolveGrok(Response.json({
+            status: "completed",
+            output: [{
+              type: "web_search_call",
+              status: "completed",
+              action: {
+                type: "search",
+                sources: [{ url: nasaPage, title: "Mars Exploration Rover Photo", image_url: nasaImage }],
+              },
+            }],
+          }));
+        }
+      }
+    })();
+
+    await readerPromise;
+    expect(generationStarted).toBe(true);
+
+    const mapPatches = events.filter((e) => e.event === "map_patch");
+    expect(mapPatches.length).toBeGreaterThanOrEqual(2);
+    // First map_patch contains the skeleton without images yet
+    const firstRoot = (mapPatches[0].data.partial as { root: { title: string; image?: unknown; children?: Array<{ title: string }> } }).root;
+    expect(firstRoot.title).toBe("Mars Exploration");
+    expect(firstRoot.image).toBeUndefined();
+    expect(firstRoot.children).toHaveLength(2);
+
+    // Final map_patch preserves all nodes and attaches the verified Grok image incrementally
+    const lastRoot = (mapPatches.at(-1)!.data.partial as { root: { title: string; image?: { url?: string }; children?: Array<{ title: string; image?: { url?: string } }> } }).root;
+    expect(lastRoot.title).toBe("Mars Exploration");
+    expect(lastRoot.children?.map((c) => c.title)).toEqual(["Perseverance Rover", "Ingenuity Helicopter"]);
+    const attachedUrls = [
+      lastRoot.image?.url,
+      ...(lastRoot.children ?? []).map((c) => c.image?.url),
+    ].filter(Boolean);
+    expect(attachedUrls).toContain(nasaImage);
+
+    // Verify media-search step carries the verified imageUrl so client Stage 3 quality keeps it
+    expect(events).toContainEqual({
+      event: "step",
+      data: expect.objectContaining({
+        id: "media-search",
+        phase: "search",
+        status: "done",
+        sources: expect.arrayContaining([expect.objectContaining({ imageUrl: nasaImage })]),
+      }),
+    });
+    expect(events.at(-1)?.event).toBe("done");
+  });
+
+  it("completes map generation cleanly even when background Grok image search fails in progressive mode", async () => {
+    const env = {
+      ...requiredEnv(),
+      PRO_CRITIC_BASE_URL: "https://grok-failing.test/v1",
+      PRO_CRITIC_API_KEY: "grok-key",
+      PRO_CRITIC_MODEL: "grok-4.7",
+    };
+    const generatedMap = {
+      title: "Mars Exploration",
+      recommendedStructure: "mindmap",
+      root: { title: "Mars Exploration", children: [{ title: "Orbiters" }] },
+      summary: "Done without images.",
+    };
+    const realFetch = globalThis.fetch;
+    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (url === "https://grok-failing.test/v1/responses") {
+        return Promise.resolve(new Response(null, { status: 503 }));
+      }
+      if (url === endpoint) {
+        const body = JSON.parse(String(init?.body)) as { tool_choice?: string };
+        return Promise.resolve(body.tool_choice === "required"
+          ? Response.json({ output: [{ type: "web_search_call", status: "completed", action: { type: "search" } }] })
+          : Response.json({ output_text: JSON.stringify(generatedMap) }));
+      }
+      if (url.startsWith("https:")) throw new Error(`Unexpected upstream: ${url}`);
+      return realFetch(input, init);
+    });
+
+    const events = await stream(env, { intent: "generate_map", prompt: "Mars Exploration", skipClarify: true });
+    expect(events.some((e) => e.event === "map_patch")).toBe(true);
+    expect(events.some((e) => e.event === "error")).toBe(false);
+    expect(events.at(-1)?.event).toBe("done");
+  });
 });
 
 describe("pro stream quota cleanup with local D1", () => {

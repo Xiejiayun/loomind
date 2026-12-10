@@ -178,7 +178,7 @@ describe("mandatory Pro gateway search", () => {
       }
       return new Promise<Response>(() => {});
     });
-    const grokEnv = { ...env, PRO_CRITIC_MODEL: "grok-4.7" };
+    const grokEnv = { ...env, PRO_CRITIC_MODEL: "grok-4.7", PRO_IMAGE_SEARCH_REQUIRED: "true" };
     const search = searchWithProGateway(grokEnv, request, vi.fn(), signal);
     const failed = expect(search).rejects.toMatchObject({ name: "RequiredWebSearchError", code: "UPSTREAM_TIMEOUT" });
 
@@ -201,6 +201,7 @@ describe("mandatory Pro gateway search", () => {
       PRO_CRITIC_BASE_URL: "https://grok.example/v1",
       PRO_CRITIC_API_KEY: "grok-key",
       PRO_CRITIC_MODEL: "grok-4.7",
+      PRO_IMAGE_SEARCH_REQUIRED: "true",
     } as Env;
     const nasaImage = "https://images-assets.nasa.gov/image/PIA12345/PIA12345~thumb.jpg";
     const nasaPage = "https://www.nasa.gov/mars/";
@@ -288,7 +289,7 @@ describe("mandatory Pro gateway search", () => {
     ["failed response", responseEvent("response.failed", { response: { status: "failed", output: [call] } })],
   ])("rejects Grok tool progress followed by %s", async (_, ending) => {
     const progress = responseEvent("response.output_item.done", { item: call });
-    const grokEnv = { ...env, PRO_CRITIC_MODEL: "grok-4.7" };
+    const grokEnv = { ...env, PRO_CRITIC_MODEL: "grok-4.7", PRO_IMAGE_SEARCH_REQUIRED: "true" };
     const fetch = vi.fn(async (url: string) => url === "https://critic.example/v1/responses"
       ? new Response(progress + ending, { headers: sseHeaders })
       : Response.json({ output: [call] }));
@@ -299,7 +300,7 @@ describe("mandatory Pro gateway search", () => {
   });
 
   it.each([406, 400])("retries Grok once as JSON when HTTP %i explicitly rejects streaming", async (status) => {
-    const grokEnv = { ...env, PRO_CRITIC_MODEL: "grok-4.7" };
+    const grokEnv = { ...env, PRO_CRITIC_MODEL: "grok-4.7", PRO_IMAGE_SEARCH_REQUIRED: "true" };
     const grok = vi.fn(async (init: RequestInit) => {
       if (JSON.parse(String(init.body)).stream) {
         return status === 406 ? new Response(null, { status }) :
@@ -325,7 +326,7 @@ describe("mandatory Pro gateway search", () => {
     { status: 502, code: "UPSTREAM_ERROR", data: {} },
     { status: 400, code: "UPSTREAM_ERROR", data: { error: { code: "unsupported_parameter", param: "model" } } },
   ])("stops without retrying failed mandatory Grok search (HTTP $status)", async ({ status, code, data }) => {
-    const grokEnv = { ...env, PRO_CRITIC_MODEL: "grok-4.7" };
+    const grokEnv = { ...env, PRO_CRITIC_MODEL: "grok-4.7", PRO_IMAGE_SEARCH_REQUIRED: "true" };
     const fetch = vi.fn(async (url: string) => url === "https://critic.example/v1/responses"
       ? Response.json(data, { status })
       : Response.json({ status: "completed", output: [call] }));
@@ -372,5 +373,107 @@ describe("mandatory Pro gateway search", () => {
     expect(res.providers).toEqual(["grok_web"]);
     expect(res.images).toHaveLength(1);
     expect(res.sources.some((s) => s.url === citedUrl)).toBe(true);
+  });
+
+  it("unblocks primary web search immediately in default progressive mode while Grok image search finishes in background", async () => {
+    useFakeSearchClock();
+    const grokEnv = {
+      PRO_LLM_BASE_URL: "https://gpt.example/v1",
+      PRO_LLM_API_KEY: "gpt-key",
+      PRO_LLM_MODEL: "gpt-6.2-sol",
+      PRO_CRITIC_BASE_URL: "https://grok.example/v1",
+      PRO_CRITIC_API_KEY: "grok-key",
+      PRO_CRITIC_MODEL: "grok-4.7",
+    } as Env;
+    const nasaImage = "https://images-assets.nasa.gov/image/PIA12345/PIA12345~thumb.jpg";
+    const nasaPage = "https://www.nasa.gov/mars/";
+    let finishGrok!: (response: Response) => void;
+    const grokDeferred = new Promise<Response>((resolve) => {
+      finishGrok = resolve;
+    });
+
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url === "https://gpt.example/v1/responses") {
+        return Response.json({
+          status: "completed",
+          output: [
+            call,
+            {
+              type: "message",
+              content: [{
+                type: "output_text",
+                text: "Mars overview from NASA.",
+                annotations: [{ type: "url_citation", url: nasaPage, title: "Mars Exploration" }],
+              }],
+            },
+          ],
+        });
+      }
+      if (url === "https://grok.example/v1/responses") {
+        return grokDeferred;
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const emit = vi.fn();
+    // Primary web search resolves immediately without waiting for Grok!
+    const res = await searchWithProGateway(grokEnv, { ...request, intent: "generate_map", prompt: "NASA Mars" }, emit, signal);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(res.usedWebSearch).toBe(true);
+    expect(res.sources).toHaveLength(1);
+    expect(res.pendingMediaSearch).toBeDefined();
+    expect(emit).toHaveBeenCalledWith("step", expect.objectContaining({ id: "media-search", status: "running" }));
+    expect(emit).toHaveBeenCalledWith("step", expect.objectContaining({ id: "web-search", status: "done" }));
+
+    // Now Grok completes later with verified imagery and emits its own media-search completion step.
+    finishGrok(Response.json({
+      status: "completed",
+      output: [
+        {
+          type: "web_search_call",
+          status: "completed",
+          action: { type: "search", sources: [{ url: nasaPage, title: "Mars Photo", image_url: nasaImage }] },
+        },
+      ],
+    }));
+    const mediaOutcome = await res.pendingMediaSearch!;
+    expect(mediaOutcome.usedImageSearch).toBe(true);
+    expect(mediaOutcome.images).toEqual([
+      expect.objectContaining({ imageUrl: nasaImage, sourceUrl: nasaPage, domain: "images-assets.nasa.gov" }),
+    ]);
+    expect(emit).toHaveBeenCalledWith("step", expect.objectContaining({
+      id: "media-search",
+      status: "done",
+      sources: expect.arrayContaining([expect.objectContaining({ imageUrl: nasaImage })]),
+    }));
+  });
+
+  it("gracefully skips imagery without failing the turn when background Grok media search errors in progressive mode", async () => {
+    const grokEnv = { ...env, PRO_CRITIC_MODEL: "grok-4.7" };
+    let rejectGrok!: (res: Response) => void;
+    const grokDeferred = new Promise<Response>((resolve) => {
+      rejectGrok = resolve;
+    });
+    const fetchMock = vi.fn((url: string) =>
+      url === "https://critic.example/v1/responses"
+        ? grokDeferred
+        : Promise.resolve(Response.json({ status: "completed", output: [call] })),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const emit = vi.fn();
+    const res = await searchWithProGateway(grokEnv, { ...request, intent: "generate_map", prompt: "Mars" }, emit, signal);
+    expect(res.usedWebSearch).toBe(true);
+    expect(res.pendingMediaSearch).toBeDefined();
+
+    rejectGrok(new Response(null, { status: 502 }));
+    const mediaOutcome = await res.pendingMediaSearch!;
+    expect(mediaOutcome.images).toEqual([]);
+    expect(mediaOutcome.failedReason).toBe("UPSTREAM_ERROR");
+    expect(emit).toHaveBeenCalledWith("step", expect.objectContaining({
+      id: "media-search",
+      status: "done",
+    }));
   });
 });

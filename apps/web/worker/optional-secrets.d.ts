@@ -20,7 +20,12 @@ interface Env {
   PRO_MEDIA_SEARCH_BASE_URL?: string;
   /** Optional dedicated API key for Grok media/social search; defaults to `PRO_CRITIC_API_KEY` or `PRO_LLM_API_KEY`. */
   PRO_MEDIA_SEARCH_API_KEY?: string;
-  /** Optional flag (`"true"` | `"false"`, defaults to `"true"` when Grok media search is configured) enforcing fresh image search on every Pro turn. */
+  /**
+   * Optional flag (`"true"` | `"false"`, defaults to `"false"` — progressive non-blocking mode).
+   * When `"false"` (default), Grok media/image search runs in parallel with primary web search and
+   * streams imagery onto the generated map incrementally as soon as it arrives (gracefully skipping
+   * imagery on timeout/failure). Set `"true"` to require Grok image search to finish before generation.
+   */
   PRO_IMAGE_SEARCH_REQUIRED?: string;
   /** Optional dedicated web search endpoint override (`PRO_SEARCH_MODEL` / `PRO_SEARCH_BASE_URL` / `PRO_SEARCH_API_KEY` / `PRO_SEARCH_TOOL`: `"web_search_preview"` | `"web_search"`). */
   PRO_SEARCH_MODEL?: string;

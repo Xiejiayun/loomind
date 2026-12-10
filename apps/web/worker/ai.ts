@@ -824,6 +824,7 @@ export async function handleAi(
 
             // Tier B: Ultra-short ambiguous prompt -> return clarify questions & refund quota
             if (routed.routeTier === "B" && routed.clarifyingQuestions?.length) {
+              requiredSearch?.cancelPendingMediaSearch?.();
               await refundOnce();
               emit("clarify", {
                 spec: routed.spec,
@@ -841,6 +842,7 @@ export async function handleAi(
 
             // Tier C: Long/complex source material -> return editable outline draft & refund quota
             if (routed.routeTier === "C" && routed.outlineDraft) {
+              requiredSearch?.cancelPendingMediaSearch?.();
               await refundOnce();
               emit("outline_draft", {
                 spec: routed.spec,
@@ -897,24 +899,39 @@ export async function handleAi(
                     : "none",
             });
             if (isPitchGapResearch && !searchResult.sources.length) {
+              requiredSearch?.cancelPendingMediaSearch?.();
               const reason = searchResult.degradeReason ?? "no_results";
               const gap = buildDegradedPitchGapResult(req, reason, searchResult.usedWebSearch);
               emit("pitch_gap_result", gap);
               emit("done", { summary: gap.caveat, appliedCount: 1 });
             } else {
-              await runProOpenAiStream(
-                env,
-                {
-                  ...req,
-                  searchResults: searchResult.sources,
-                  ...(searchResult.images.length > 0 ? { searchImages: searchResult.images } : {}),
-                  intentSpec,
-                  ...(relatedKnowledge.length > 0 ? { relatedKnowledge } : {}),
-                },
-                emit,
-                signal,
-                observeText,
-              );
+              if (isPitchAiIntent(req.intent)) {
+                // Pitch intents do not attach canvas images; avoid holding the SSE stream open for background image search.
+                requiredSearch?.cancelPendingMediaSearch?.();
+              }
+              try {
+                await runProOpenAiStream(
+                  env,
+                  {
+                    ...req,
+                    searchResults: searchResult.sources,
+                    ...(searchResult.images.length > 0 ? { searchImages: searchResult.images } : {}),
+                    ...(!isPitchAiIntent(req.intent) && requiredSearch?.pendingMediaSearch
+                      ? {
+                          pendingMediaSearch: requiredSearch.pendingMediaSearch,
+                          cancelPendingMediaSearch: requiredSearch.cancelPendingMediaSearch,
+                        }
+                      : {}),
+                    intentSpec,
+                    ...(relatedKnowledge.length > 0 ? { relatedKnowledge } : {}),
+                  },
+                  emit,
+                  signal,
+                  observeText,
+                );
+              } finally {
+                requiredSearch?.cancelPendingMediaSearch?.();
+              }
             }
           }
           if (!completed) signal.throwIfAborted();

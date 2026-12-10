@@ -424,10 +424,12 @@ export function reconcileStreamingTree(
             image: imageAttachment.image,
             asset: imageAttachment.asset,
           });
+          if (existingTopic) updatedNodes += 1;
         }
       } else if (topic?.image?.resourceId?.startsWith("img-web-") && node.image === undefined) {
         // Clear previously streamed external image if Stage 3 quality repair stripped an unverified URL.
         commands.push({ type: "topic/setImage", sheetId, topicId: nodeId, image: undefined });
+        if (existingTopic) updatedNodes += 1;
       }
 
       // Reconcile provenance & citations — including clearing previously applied citations

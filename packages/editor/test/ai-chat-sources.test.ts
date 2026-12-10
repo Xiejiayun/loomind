@@ -39,4 +39,43 @@ describe("collectSearchSources", () => {
     expect(collectSearchSources(undefined)).toEqual([]);
     expect(collectSearchSources([{ id: "web-search", phase: "search", title: "No results", status: "done", sources: [] }])).toEqual([]);
   });
+
+  it("upgrades an earlier web-search source with a verified imageUrl from a later progressive media-search step", () => {
+    const steps: AiExecutionStep[] = [
+      {
+        id: "web-search",
+        phase: "search",
+        title: "Web search completed",
+        status: "done",
+        sources: [
+          { title: "Mars Exploration", url: "https://www.nasa.gov/mars/", domain: "nasa.gov", sourceType: "official" },
+        ],
+      },
+      {
+        id: "media-search",
+        phase: "search",
+        title: "Media search completed",
+        status: "done",
+        sources: [
+          {
+            title: "Mars Photo",
+            url: "https://www.nasa.gov/mars/",
+            domain: "nasa.gov",
+            sourceType: "web",
+            imageUrl: "https://images-assets.nasa.gov/image/PIA12345/PIA12345~thumb.jpg",
+          },
+        ],
+      },
+    ];
+
+    expect(collectSearchSources(steps)).toEqual([
+      {
+        title: "Mars Exploration",
+        url: "https://www.nasa.gov/mars/",
+        domain: "nasa.gov",
+        sourceType: "official",
+        imageUrl: "https://images-assets.nasa.gov/image/PIA12345/PIA12345~thumb.jpg",
+      },
+    ]);
+  });
 });
