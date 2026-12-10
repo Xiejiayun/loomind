@@ -65,4 +65,29 @@ describe("thumbnail render cache", () => {
     expect(() => cache.getOrCreate("retry", "dark", () => { throw new Error("render failed"); })).toThrow("render failed");
     expect(cache.getOrCreate("retry", "dark", render).blob.size).toBe(3);
   });
+
+  it("preserves external image overlay metadata alongside cached SVG blobs", () => {
+    const cache = new ThumbnailCache();
+    const render = vi.fn(() => ({
+      blob: new Blob(["SVG"]),
+      backgroundColor: "#fff",
+      viewBox: { x: -100, y: -50, width: 400, height: 200 },
+      externalImages: [{
+        topicId: "root",
+        resourceId: "img-web",
+        src: "https://images.example.com/photo.jpg",
+        x: -20,
+        y: -10,
+        width: 120,
+        height: 80,
+      }],
+    }));
+    const key = thumbnailKey("alice", "map-img", ["synced", 1]);
+    const first = cache.getOrCreate(key, "light", render);
+    const second = cache.getOrCreate(key, "light", render);
+    expect(second).toBe(first);
+    expect(second.externalImages).toHaveLength(1);
+    expect(second.viewBox).toEqual({ x: -100, y: -50, width: 400, height: 200 });
+    expect(render).toHaveBeenCalledTimes(1);
+  });
 });

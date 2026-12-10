@@ -91,6 +91,82 @@ describe("@loomind/core I/O codecs", () => {
     expect(serializeToSvg(doc, { embedImages: true })).toContain("data:image/svg+xml;base64,");
   });
 
+  it("omits external-only image elements when externalImages is 'omit' while reporting overlay placements and keeping inline assets", () => {
+    const extImage = { resourceId: "img-web", width: 200, height: 120, pos: "top" as const };
+    const inlineImage = { resourceId: "img-inline", width: 40, height: 20, pos: "left" as const };
+    const root = createTopic("root", "Platform Strategy", {
+      image: extImage,
+      children: [
+        createTopic("c1", "Inline Branch", { image: inlineImage }),
+        createTopic("c2", "Unsafe External", { image: { resourceId: "img-bad", width: 100, height: 80, pos: "top" } }),
+      ],
+    });
+    const doc = createDocument([createSheet("sheet", "Preview", root)]);
+    const inlineBytes = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><rect width="40" height="20" fill="green"/></svg>');
+    doc.assets["img-web"] = {
+      resourceId: "img-web",
+      mimeType: "image/jpeg",
+      width: 200,
+      height: 120,
+      sha256: "a".repeat(64),
+      dataBase64: "",
+      externalUrl: "https://images.example.com/nvidia.jpg",
+    };
+    doc.assets["img-inline"] = {
+      resourceId: "img-inline",
+      mimeType: "image/svg+xml",
+      width: 40,
+      height: 20,
+      sha256: createHash("sha256").update(inlineBytes).digest("hex"),
+      dataBase64: inlineBytes.toString("base64"),
+    };
+    doc.assets["img-bad"] = {
+      resourceId: "img-bad",
+      mimeType: "image/png",
+      width: 100,
+      height: 80,
+      sha256: "c".repeat(64),
+      dataBase64: "",
+      externalUrl: "javascript:alert(1)",
+    };
+
+    const placements: Array<{
+      topicId: string;
+      resourceId: string;
+      src: string;
+      x: number;
+      y: number;
+      width: number;
+      height: number;
+      viewBox: { x: number; y: number; width: number; height: number };
+    }> = [];
+    const svg = serializeToSvg(doc, {
+      thumbnailSize: { width: 320, height: 160 },
+      externalImages: "omit",
+      onExternalImage: (placement) => placements.push(placement),
+    });
+
+    // External URL must NOT appear as an SVG <image> inside SVG-as-Image blobs (browsers paint broken-image icons).
+    expect(svg).not.toContain("https://images.example.com/nvidia.jpg");
+    expect(svg).not.toContain("javascript:alert(1)");
+    // Inline data-URI asset still renders inside the SVG.
+    expect(svg).toContain("data:image/svg+xml;base64,");
+    expect(svg.match(/<use href="#thumbnail-image-0"/g)).toHaveLength(1);
+    // Safe external image placement is reported with valid viewBox coordinates for HTML overlay rendering.
+    expect(placements).toHaveLength(1);
+    expect(placements[0]).toMatchObject({
+      topicId: "root",
+      resourceId: "img-web",
+      src: "https://images.example.com/nvidia.jpg",
+      width: 200,
+      height: 120,
+    });
+    expect(placements[0].viewBox.width).toBeGreaterThan(200);
+    expect(placements[0].viewBox.height).toBeGreaterThan(120);
+    expect(placements[0].x).toBeGreaterThanOrEqual(placements[0].viewBox.x);
+    expect(placements[0].y).toBeGreaterThanOrEqual(placements[0].viewBox.y);
+  });
+
   it("renders relationship arrowheads, task checkboxes/progress rings, labels, equations, and rich text marks in pure vector SVG", () => {
     const richTitle = {
       type: "doc" as const,

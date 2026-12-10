@@ -10,12 +10,13 @@ const title = "GitHub Copilot CLI 整体架构";
 const branches = ["产品边界", "终端入口与会话上下文", "代理编排与模型服务", "工具执行与权限边界", "配置与扩展", "端到端示例", "故障诊断"];
 
 async function artwork(card: Locator) {
-  return card.locator("img").evaluate(async (image: HTMLImageElement) => {
+  return card.locator("img.lm-thumb-image").evaluate(async (image: HTMLImageElement) => {
     const [source] = await Promise.all([fetch(image.src).then((response) => response.text()), image.decode()]);
     const svg = new DOMParser().parseFromString(source, "image/svg+xml");
     return {
       labels: [...svg.querySelectorAll("text")].map((label) => label.textContent),
       paths: [...svg.querySelectorAll("path")].map((path) => [path.getAttribute("d"), path.getAttribute("stroke") ?? path.getAttribute("fill")]),
+      images: [...svg.querySelectorAll("image")].map((node) => node.getAttribute("href")),
     };
   });
 }
@@ -339,4 +340,72 @@ test("View all renders the Recent card grid format while keeping card navigation
   expect(thumb).not.toBeNull();
   await page.mouse.click(thumb!.x + thumb!.width / 2, thumb!.y + thumb!.height / 2);
   await expect(page).toHaveURL(`/app/mindmaps/${id}`);
+});
+
+test("Recent renders external-URL node images via HTML overlays instead of broken SVG image tags", async ({ page }) => {
+  await useLocalFixtures(page, true);
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const id = randomUUID();
+  const validImageUrl = "https://images.example.test/nvidia-ceo.svg";
+  const brokenImageUrl = "https://images.example.test/broken.png";
+  const doc = createDocument([createSheet("sheet", "NVIDIA", createTopic("root", "黄仁勋与英伟达", {
+    image: { resourceId: "img-valid", width: 200, height: 120, pos: "top" },
+    children: [
+      createTopic("branch-broken", "失效配图", {
+        image: { resourceId: "img-broken", width: 200, height: 120, pos: "top" },
+      }),
+    ],
+  }))]);
+  doc.assets["img-valid"] = {
+    resourceId: "img-valid",
+    mimeType: "image/png",
+    width: 200,
+    height: 120,
+    sha256: "a".repeat(64),
+    dataBase64: "",
+    externalUrl: validImageUrl,
+  };
+  doc.assets["img-broken"] = {
+    resourceId: "img-broken",
+    mimeType: "image/png",
+    width: 200,
+    height: 120,
+    sha256: "b".repeat(64),
+    dataBase64: "",
+    externalUrl: brokenImageUrl,
+  };
+
+  await page.route(validImageUrl, (route) => route.fulfill({
+    status: 200,
+    contentType: "image/svg+xml",
+    body: '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="120"><rect width="200" height="120" fill="#16a34a"/></svg>',
+  }));
+  await page.route(brokenImageUrl, (route) => route.fulfill({ status: 404, body: "Not Found" }));
+  await page.route("**/api/workspace/bootstrap", (route) => route.fulfill({
+    json: {
+      maps: [{ id, title: "黄仁勋与英伟达", workspaceId: null, access: "owner", updatedAt: "2026-01-01T00:00:00Z" }],
+      workspaces: [],
+      order: [],
+      inboxInvites: [],
+    },
+  }));
+  await page.route("**/api/mindmaps", (route) => route.fulfill({ json: [
+    { id, title: "黄仁勋与英伟达", workspaceId: null, access: "owner", updatedAt: "2026-01-01T00:00:00Z" },
+  ] }));
+  await page.route(`**/api/mindmaps/${id}`, (route) => route.fulfill({ json: { revision: 1, document: doc } }));
+
+  await page.goto("/app");
+  const card = page.locator(".lm-home-recent .lm-recent-card").filter({ has: page.locator(`a[href$="${id}"]`) });
+  await expect.poll(async () => (await artwork(card)).labels).toEqual(["黄仁勋与英伟达", "失效配图"]);
+  // SVG blob must not contain external image hrefs that browsers render as broken image icons.
+  expect((await artwork(card)).images).toEqual([]);
+
+  // Valid external image loads and displays in the overlay stage.
+  const validOverlay = card.locator(`img.lm-thumb-node-image[src="${validImageUrl}"]`);
+  await expect(validOverlay).toBeVisible();
+  await expect.poll(() => validOverlay.evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0)).toBe(true);
+
+  // Broken external image hides itself gracefully via onError instead of showing a broken-image icon.
+  const brokenOverlay = card.locator(`img.lm-thumb-node-image[src="${brokenImageUrl}"]`);
+  await expect(brokenOverlay).toBeHidden();
 });

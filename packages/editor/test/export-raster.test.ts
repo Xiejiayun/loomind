@@ -97,4 +97,18 @@ describe("PNG failure cleanup", () => {
       embedImages: true,
     });
   });
+
+  it("omits external-only image elements when serializing SVG for PNG export", async () => {
+    vi.useFakeTimers();
+    serializeToSvgMock.mockClear();
+    canvas.toBlob.mockImplementation((callback: BlobCallback) => callback(new Blob(["PNG"], { type: "image/png" })));
+    await exportToPngFile(doc, layout, { scale: 1, transparentBg: true });
+    expect(serializeToSvgMock).toHaveBeenCalledWith(doc, {
+      layout,
+      transparentBg: true,
+      embedImages: true,
+      externalImages: "omit",
+    });
+    vi.runAllTimers();
+  });
 });

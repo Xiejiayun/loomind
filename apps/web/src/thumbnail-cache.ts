@@ -1,7 +1,26 @@
+export interface ThumbnailExternalImage {
+  topicId: string;
+  resourceId: string;
+  src: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface ThumbnailViewBox {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
 export interface ThumbnailArtwork {
   blob: Blob;
   backgroundColor: string;
   backgroundImage?: string;
+  viewBox?: ThumbnailViewBox;
+  externalImages?: ThumbnailExternalImage[];
 }
 
 export function thumbnailKey(owner: string, mapId: string, version: readonly (string | number | boolean | undefined)[]): string {

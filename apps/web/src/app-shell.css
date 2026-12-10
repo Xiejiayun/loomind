@@ -2347,7 +2347,24 @@
   background-size: 12px 12px;
   transition: transform .35s var(--lm-ease);
 }
-.lm-recent-card:hover .lm-thumb-image {
+.lm-thumb-overlay-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  transition: transform .35s var(--lm-ease);
+}
+.lm-thumb-overlay-stage {
+  position: absolute;
+}
+.lm-thumb-node-image {
+  position: absolute;
+  display: block;
+  object-fit: contain;
+  border-radius: 2px;
+  pointer-events: none;
+}
+.lm-recent-card:hover .lm-thumb-image,
+.lm-recent-card:hover .lm-thumb-overlay-layer {
   transform: scale(1.03);
 }
 .lm-thumb-status {
