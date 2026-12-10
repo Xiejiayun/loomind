@@ -365,6 +365,115 @@ describe("Core quick wins: layout fidelity, I/O codecs, reducer caching, diff & 
     });
     expect(dupSingle.rejected?.code).toBe("INVALID_COMMAND");
 
+    // Non-tombstoned removals (clearing/replacing callouts) keep cached entity IDs in exact parity
+    // with collectAllDocEntityIds(nextDoc), allowing re-use both across commands and inside a batch.
+    const withCallout = applyMindmapCommand(batchRes.nextDoc, {
+      type: "topic/setCallout",
+      sheetId: "s1",
+      topicId: "node-0",
+      callout: { id: "co-temp", title: createRichText("Temp") },
+    });
+    expect(withCallout.rejected).toBeUndefined();
+    const clearedCallout = applyMindmapCommand(withCallout.nextDoc, {
+      type: "topic/setCallout",
+      sheetId: "s1",
+      topicId: "node-0",
+      callout: null,
+    });
+    expect(clearedCallout.rejected).toBeUndefined();
+    const reusedAfterClear = applyMindmapCommand(clearedCallout.nextDoc, {
+      type: "topic/setCallout",
+      sheetId: "s1",
+      topicId: "node-1",
+      callout: { id: "co-temp", title: createRichText("Reused") },
+    });
+    expect(reusedAfterClear.rejected).toBeUndefined();
+
+    // Same parity inside a single batch: replace callout ID then immediately reuse the displaced ID
+    const batchSwapReuse = applyMindmapCommand(reusedAfterClear.nextDoc, {
+      type: "batch",
+      commands: [
+        {
+          type: "topic/setCallout",
+          sheetId: "s1",
+          topicId: "node-1",
+          callout: { id: "co-new", title: createRichText("Replaced") },
+        },
+        {
+          type: "topic/setCallout",
+          sheetId: "s1",
+          topicId: "node-2",
+          callout: { id: "co-temp", title: createRichText("Moved to node-2") },
+        },
+      ],
+    });
+    expect(batchSwapReuse.rejected).toBeUndefined();
+    expect(batchSwapReuse.nextDoc.sheets[0].rootTopic.children[2].callout?.id).toBe("co-temp");
+
+    // Tombstoned removals (e.g. boundary/remove) stay rejected via deletedIds
+    const withBoundary = applyMindmapCommand(batchSwapReuse.nextDoc, {
+      type: "boundary/upsert",
+      sheetId: "s1",
+      boundary: { id: "bnd-1", target: { kind: "subtree", topicId: "node-0" }, shape: "rounded" },
+    });
+    expect(withBoundary.rejected).toBeUndefined();
+    const removedBoundary = applyMindmapCommand(withBoundary.nextDoc, {
+      type: "boundary/remove",
+      sheetId: "s1",
+      boundaryId: "bnd-1",
+    });
+    expect(removedBoundary.rejected).toBeUndefined();
+    const reuseDeletedBoundary = applyMindmapCommand(removedBoundary.nextDoc, {
+      type: "boundary/upsert",
+      sheetId: "s1",
+      boundary: { id: "bnd-1", target: { kind: "subtree", topicId: "node-0" }, shape: "rounded" },
+    });
+    expect(reuseDeletedBoundary.rejected?.code).toBe("INVALID_COMMAND");
+
+    // Summary update swapping nested summary topic ID rebuilds cache cleanly
+    const withSummary = applyMindmapCommand(removedBoundary.nextDoc, {
+      type: "summary/upsert",
+      sheetId: "s1",
+      summary: {
+        id: "sum-1",
+        parentId: "root",
+        startIndex: 0,
+        endIndex: 1,
+        brace: "curly",
+        topic: createTopic("sumt-old", "Summary Old"),
+      },
+    });
+    expect(withSummary.rejected).toBeUndefined();
+    const updatedSummary = applyMindmapCommand(withSummary.nextDoc, {
+      type: "summary/upsert",
+      sheetId: "s1",
+      summary: {
+        id: "sum-1",
+        parentId: "root",
+        startIndex: 0,
+        endIndex: 1,
+        brace: "curly",
+        topic: createTopic("sumt-new", "Summary New"),
+      },
+    });
+    expect(updatedSummary.rejected).toBeUndefined();
+    const reuseOldSummaryTopicId = applyMindmapCommand(updatedSummary.nextDoc, {
+      type: "topic/addChild",
+      sheetId: "s1",
+      parentId: "root",
+      newId: "sumt-old",
+      title: createRichText("Reused Old Summary Topic ID"),
+    });
+    expect(reuseOldSummaryTopicId.rejected).toBeUndefined();
+    const dupNewSummaryTopicId = applyMindmapCommand(reuseOldSummaryTopicId.nextDoc, {
+      type: "topic/addChild",
+      sheetId: "s1",
+      parentId: "root",
+      newId: "sumt-new",
+      title: createRichText("Collides with Active Summary Topic"),
+    });
+    expect(dupNewSummaryTopicId.rejected?.code).toBe("INVALID_COMMAND");
+
     // Unified fontFamily accepts underscores, combining marks, and stacks > 120 chars up to 256 chars
     const longValidFont = `"Noto_Sans_SC", "PingFang SC", ${"Helvetica Neue, ".repeat(8)}sans-serif`;
     expect(longValidFont.length).toBeGreaterThan(120);

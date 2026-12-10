@@ -1071,6 +1071,7 @@ function tryApplyFastCommand(
     topicId: string,
     preserveTopology = true,
     addedIds?: readonly string[],
+    removedIds?: readonly string[],
   ): ReduceResult => {
     const basePath = buildTopicPatchBase(sheetIdx, found.path);
     const { patches, inversePatches } = buildFieldPatches(basePath, found.loc.topic, nextTopic, changedFields);
@@ -1082,16 +1083,26 @@ function tryApplyFastCommand(
       nextTopic,
       preserveTopology ? found.indexMap : undefined,
     );
+    const hasAdded = Boolean(addedIds && addedIds.length > 0);
+    const hasRemoved = Boolean(removedIds && removedIds.length > 0);
     if (workingEntityIds) {
-      if (addedIds) {
-        for (const id of addedIds) workingEntityIds.add(id);
+      if (hasRemoved) {
+        for (const id of removedIds!) workingEntityIds.delete(id);
+      }
+      if (hasAdded) {
+        for (const id of addedIds!) workingEntityIds.add(id);
       }
     } else {
       const prevIds = docEntityIdsCache.get(doc);
       if (prevIds) {
-        if (addedIds && addedIds.length > 0) {
+        if (hasAdded || hasRemoved) {
           const nextIds = new Set(prevIds);
-          for (const id of addedIds) nextIds.add(id);
+          if (hasRemoved) {
+            for (const id of removedIds!) nextIds.delete(id);
+          }
+          if (hasAdded) {
+            for (const id of addedIds!) nextIds.add(id);
+          }
           docEntityIdsCache.set(nextDoc, nextIds);
         } else {
           docEntityIdsCache.set(nextDoc, prevIds);
@@ -1286,17 +1297,28 @@ function tryApplyFastCommand(
     case "topic/setCallout": {
       const found = findTopicPathFast(sheet, cmd.topicId);
       if (!found) return emptyReduce(doc);
+      const prevCalloutId = found.loc.topic.callout?.id;
       if (!cmd.callout) {
-        return finishSingleTopicEdit(found, omitField(found.loc.topic, "callout"), ["callout"], cmd.topicId);
+        return finishSingleTopicEdit(
+          found,
+          omitField(found.loc.topic, "callout"),
+          ["callout"],
+          cmd.topicId,
+          true,
+          undefined,
+          prevCalloutId ? [prevCalloutId] : undefined,
+        );
       }
       if (!isValidEntityId(cmd.callout.id)) {
         return emptyReduce(doc, { code: "INVALID_COMMAND", message: `无效的标注 ID："${String(cmd.callout.id)}"` });
       }
       let addedCalloutId: string | undefined;
-      if (found.loc.topic.callout?.id !== cmd.callout.id) {
+      let removedCalloutId: string | undefined;
+      if (prevCalloutId !== cmd.callout.id) {
         const idErr = validateNewIds(doc, [cmd.callout.id], workingEntityIds);
         if (idErr) return emptyReduce(doc, idErr);
         addedCalloutId = cmd.callout.id;
+        if (prevCalloutId) removedCalloutId = prevCalloutId;
       }
       const normStyle = normalizeStyle(cmd.callout.style);
       const nextCallout = normStyle
@@ -1310,6 +1332,7 @@ function tryApplyFastCommand(
         cmd.topicId,
         true,
         addedCalloutId ? [addedCalloutId] : undefined,
+        removedCalloutId ? [removedCalloutId] : undefined,
       );
     }
     case "topic/setNote": {
@@ -1515,6 +1538,8 @@ function applyMindmapCommandInternal(
   const dirtyTopicIds = new Set<string>();
   let rejected: CommandRejection | undefined;
   const addedEntityIds: string[] = [];
+  const removedEntityIds: string[] = [];
+  let rebuildEntityIdsCache = false;
 
   const [nextDoc, patches, inversePatches] = produceWithPatches(doc, (draft) => {
     if (cmd.type === "sheet/add") {
@@ -2223,19 +2248,22 @@ function applyMindmapCommandInternal(
       case "topic/setCallout": {
         const loc = findTopicLocation(sheet, cmd.topicId);
         if (loc) {
+          const prevCalloutId = loc.topic.callout?.id;
           if (!cmd.callout) {
+            if (prevCalloutId) removedEntityIds.push(prevCalloutId);
             delete loc.topic.callout;
           } else {
             if (!isValidEntityId(cmd.callout.id)) {
               rejected = { code: "INVALID_COMMAND", message: `无效的标注 ID："${String(cmd.callout.id)}"` };
               break;
             }
-            if (loc.topic.callout?.id !== cmd.callout.id) {
+            if (prevCalloutId !== cmd.callout.id) {
               const idErr = validateNewIds(doc, [cmd.callout.id], workingEntityIds);
               if (idErr) {
                 rejected = idErr;
                 break;
               }
+              if (prevCalloutId) removedEntityIds.push(prevCalloutId);
               addedEntityIds.push(cmd.callout.id);
             }
             const normStyle = normalizeStyle(cmd.callout.style);
@@ -2426,8 +2454,13 @@ function applyMindmapCommandInternal(
           }
           for (const id of sumIds) addedEntityIds.push(id);
         }
-        if (idx >= 0) sheet.summaries[idx] = cmd.summary;
-        else sheet.summaries.push(cmd.summary);
+        if (idx >= 0) {
+          // Updating an existing summary can swap its nested summary topic subtree/callout IDs.
+          rebuildEntityIdsCache = true;
+          sheet.summaries[idx] = cmd.summary;
+        } else {
+          sheet.summaries.push(cmd.summary);
+        }
         dirtyTopicIds.add(cmd.summary.parentId);
         break;
       }
@@ -2497,12 +2530,20 @@ function applyMindmapCommandInternal(
 
   if (nextDoc !== doc) {
     if (workingEntityIds) {
-      for (const id of addedEntityIds) workingEntityIds.add(id);
-    } else {
+      if (rebuildEntityIdsCache) {
+        const freshIds = collectAllDocEntityIds(nextDoc);
+        workingEntityIds.clear();
+        for (const id of freshIds) workingEntityIds.add(id);
+      } else {
+        for (const id of removedEntityIds) workingEntityIds.delete(id);
+        for (const id of addedEntityIds) workingEntityIds.add(id);
+      }
+    } else if (!rebuildEntityIdsCache) {
       const prevIds = docEntityIdsCache.get(doc);
       if (prevIds) {
-        if (addedEntityIds.length > 0) {
+        if (addedEntityIds.length > 0 || removedEntityIds.length > 0) {
           const nextIds = new Set(prevIds);
+          for (const id of removedEntityIds) nextIds.delete(id);
           for (const id of addedEntityIds) nextIds.add(id);
           docEntityIdsCache.set(nextDoc, nextIds);
         } else {
