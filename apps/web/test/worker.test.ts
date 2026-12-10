@@ -7,7 +7,7 @@ import { getPlatformProxy, unstable_readConfig, type PlatformProxy } from "wrang
 import { createRichText, getTemplate } from "@mindmap/core";
 import { LoroSyncAdapter } from "@mindmap/core/loro";
 import worker from "../worker/auth.js";
-import { summarizePromptTopic } from "../worker/ai-providers.js";
+import { clearProviderCapabilityCache, summarizePromptTopic } from "../worker/ai-providers.js";
 import { extractSheetsArrayJson } from "../worker/document-storage.js";
 import { DRAFT_LIMIT, LIVE_HEADER, OWNER_HEADER, type LiveCheckpoint } from "../src/drafts/shared.js";
 import { captureMetrics } from "./fixtures/metrics.js";
@@ -666,6 +666,7 @@ describe("Pro AI API (authenticated LLM + web search)", () => {
     return env.DB.prepare("SELECT COALESCE(SUM(request_count), 0) AS total FROM ai_usage_daily WHERE bucket_key = 'search:tavily'").first<number>("total");
   }
   beforeEach(async () => {
+    clearProviderCapabilityCache();
     tavilySearch.mockReset();
     proModel.mockReset();
     await env.DB.prepare("DELETE FROM ai_usage_daily").run();

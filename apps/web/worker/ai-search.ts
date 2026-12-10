@@ -1,3 +1,4 @@
+import { isChineseLocale } from "@mindmap/core/i18n";
 import type { StreamEmit, WorkerAiRequest } from "./ai-providers.js";
 import { readJson } from "./http.js";
 
@@ -8,6 +9,7 @@ const MAX_DESCRIPTION_CHARS = 1_000;
 const MONTHLY_SEARCH_LIMIT = 1_000;
 const USER_DAILY_SEARCH_LIMIT = 20;
 const SEARCH_TIMEOUT_MS = 12_000;
+const TAVILY_CACHE_TTL_SECONDS = 15 * 60;
 const IN_MAP_SHORTCUT_INTENTS = new Set<WorkerAiRequest["intent"]>([
   "restyle",
   "cluster",
@@ -495,10 +497,49 @@ function findOfficialDomainCandidate(sources: SearchSource[], entityTokens: stri
   return null;
 }
 
+function getDefaultEdgeCache(): Cache | null {
+  try {
+    return typeof caches !== "undefined" && "default" in caches
+      ? (caches as unknown as { default: Cache }).default
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function normalizeCacheValue(value: unknown): unknown {
+  if (typeof value === "string") {
+    return value.trim().replace(/\s+/gu, " ").toLowerCase();
+  }
+  if (Array.isArray(value)) {
+    const normalized = value.map(normalizeCacheValue);
+    if (normalized.every((item) => typeof item === "string")) {
+      return [...(normalized as string[])].sort();
+    }
+    return normalized;
+  }
+  if (value && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(value as Record<string, unknown>).sort()) {
+      const val = (value as Record<string, unknown>)[key];
+      if (val !== undefined) out[key] = normalizeCacheValue(val);
+    }
+    return out;
+  }
+  return value;
+}
+
+async function tavilyCacheRequest(payload: Record<string, unknown>): Promise<Request> {
+  const canonical = JSON.stringify(normalizeCacheValue(payload));
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(canonical)));
+  const hex = Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  return new Request(`https://edge-cache.loomind.internal/tavily-search/${hex}`);
+}
+
 async function reserveSearchCredit(env: Env, subject?: string): Promise<void> {
   if (subject) {
     const userBucket = `search:tavily:user:${subject}`;
-    const [, userUpdate] = await env.DB.batch([
+    const [, userUpdate, monthlyReservation] = await env.DB.batch([
       env.DB.prepare(
         `INSERT INTO ai_usage_daily (bucket_key, day_utc, tier, request_count)
          VALUES (?, date('now'), 'pro', 0)
@@ -511,16 +552,25 @@ async function reserveSearchCredit(env: Env, subject?: string): Promise<void> {
            AND COALESCE((SELECT request_count FROM ai_usage_daily WHERE bucket_key = 'search:tavily' AND day_utc = date('now', 'start of month') AND tier = 'pro'), 0) < ?
          RETURNING request_count AS count`,
       ).bind(userBucket, USER_DAILY_SEARCH_LIMIT, MONTHLY_SEARCH_LIMIT),
+      env.DB.prepare(
+        `INSERT INTO ai_usage_daily (bucket_key, day_utc, tier, request_count)
+         SELECT 'search:tavily', date('now', 'start of month'), 'pro', 1
+         WHERE COALESCE((SELECT request_count FROM ai_usage_daily WHERE bucket_key = ? AND day_utc = date('now') AND tier = 'pro'), 0) <= ?
+           AND COALESCE((SELECT request_count FROM ai_usage_daily WHERE bucket_key = ? AND day_utc = date('now') AND tier = 'pro'), 0) > 0
+         ON CONFLICT(bucket_key, day_utc, tier) DO UPDATE SET request_count = request_count + 1,
+           updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE request_count < ?`,
+      ).bind(userBucket, USER_DAILY_SEARCH_LIMIT, userBucket, MONTHLY_SEARCH_LIMIT),
     ]);
     const userRows = (userUpdate as { results?: Array<{ count: number }> }).results ?? [];
-    if (userRows.length === 0) throw new SearchQuotaReached();
-
-    const reservation = await env.DB.prepare(`INSERT INTO ai_usage_daily (bucket_key, day_utc, tier, request_count)
-      VALUES ('search:tavily', date('now', 'start of month'), 'pro', 1)
-      ON CONFLICT(bucket_key, day_utc, tier) DO UPDATE SET request_count = request_count + 1,
-        updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE request_count < ?`)
-      .bind(MONTHLY_SEARCH_LIMIT).run();
-    if (!reservation.meta.changes) {
+    if (userRows.length === 0) {
+      if (monthlyReservation.meta.changes) {
+        await env.DB.prepare(
+          `UPDATE ai_usage_daily SET request_count = MAX(0, request_count - 1) WHERE bucket_key = 'search:tavily' AND day_utc = date('now', 'start of month') AND tier = 'pro'`,
+        ).run().catch(() => undefined);
+      }
+      throw new SearchQuotaReached();
+    }
+    if (!monthlyReservation.meta.changes) {
       await env.DB.prepare(
         `UPDATE ai_usage_daily SET request_count = MAX(0, request_count - 1) WHERE bucket_key = ? AND day_utc = date('now') AND tier = 'pro'`,
       ).bind(userBucket).run().catch(() => undefined);
@@ -542,9 +592,26 @@ async function executeTavilyQuery(
   payload: Record<string, unknown>,
   signal: AbortSignal,
   subject?: string,
+  ctx?: Pick<ExecutionContext, "waitUntil">,
 ): Promise<unknown[]> {
   const apiKey = env.TAVILY_API_KEY?.trim();
   if (!apiKey) throw new Error("Missing Tavily API key");
+
+  const cache = getDefaultEdgeCache();
+  let cacheKey: Request | null = null;
+  if (cache) {
+    try {
+      cacheKey = await tavilyCacheRequest(payload);
+      const cached = await cache.match(cacheKey);
+      if (cached) {
+        const parsed = await cached.json().catch(() => null);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {
+      // Cache lookup is best-effort; proceed to live search.
+    }
+  }
+
   await reserveSearchCredit(env, subject);
   signal.throwIfAborted();
   const response = await fetch("https://api.tavily.com/search", {
@@ -563,10 +630,28 @@ async function executeTavilyQuery(
   if (!data || typeof data !== "object" || !("results" in data) || !Array.isArray(data.results)) {
     throw new Error("Invalid web search response");
   }
+  if (cache && cacheKey) {
+    const cacheResponse = new Response(JSON.stringify(data.results), {
+      status: 200,
+      headers: {
+        "Content-Type": "application/json",
+        "Cache-Control": `public, max-age=${TAVILY_CACHE_TTL_SECONDS}`,
+      },
+    });
+    const write = cache.put(cacheKey, cacheResponse).catch(() => undefined);
+    if (ctx) ctx.waitUntil(write);
+    else await write;
+  }
   return data.results;
 }
 
-async function fetchSources(env: Env, plan: SearchPlan, signal: AbortSignal, subject?: string): Promise<SearchSource[]> {
+async function fetchSources(
+  env: Env,
+  plan: SearchPlan,
+  signal: AbortSignal,
+  subject?: string,
+  ctx?: Pick<ExecutionContext, "waitUntil">,
+): Promise<SearchSource[]> {
   const excludeDomains = buildExcludeDomains(plan);
   const firstPayload: Record<string, unknown> = {
     query: plan.query,
@@ -582,7 +667,7 @@ async function fetchSources(env: Env, plan: SearchPlan, signal: AbortSignal, sub
         : {}),
   };
 
-  const firstRaw = await executeTavilyQuery(env, firstPayload, signal, subject);
+  const firstRaw = await executeTavilyQuery(env, firstPayload, signal, subject, ctx);
   const context: SearchSourceContext = {
     entityTokens: plan.entityTokens,
     promptDomains: plan.promptDomains,
@@ -625,7 +710,7 @@ async function fetchSources(env: Env, plan: SearchPlan, signal: AbortSignal, sub
           ...(excludeDomains.length > 0 ? { exclude_domains: excludeDomains } : {}),
         };
 
-    const secondRaw = await executeTavilyQuery(env, followupPayload, signal, subject);
+    const secondRaw = await executeTavilyQuery(env, followupPayload, signal, subject, ctx);
     return normalizeSearchSources([...secondRaw, ...firstRaw], {
       ...context,
       maxSources: MAX_SOURCES,
@@ -643,6 +728,8 @@ export interface SearchBeforeGenerationOptions {
   groundingPolicy?: "none" | "user_sources_only" | "web_verify";
   /** Optional Stage 1 rewritten search query. */
   searchQuery?: string;
+  /** Optional Worker execution context for background cache writes. */
+  ctx?: Pick<ExecutionContext, "waitUntil">;
 }
 
 export interface SearchBeforeGenerationResult {
@@ -659,7 +746,7 @@ export async function searchBeforeGenerationDetailed(
   signal: AbortSignal,
   options?: SearchBeforeGenerationOptions,
 ): Promise<SearchBeforeGenerationResult> {
-  const isEn = req.locale === "en";
+  const isEn = Boolean(req.locale && !isChineseLocale(req.locale));
   signal.throwIfAborted();
   if (isPureInMapRequest(req)) {
     return { sources: [], usedWebSearch: false, degraded: false };
@@ -702,7 +789,7 @@ export async function searchBeforeGenerationDetailed(
     deadline.addEventListener("abort", onAbort, { once: true });
   });
   try {
-    const sources = await Promise.race([fetchSources(env, plan, deadline, options?.subject), interrupted]);
+    const sources = await Promise.race([fetchSources(env, plan, deadline, options?.subject, options?.ctx), interrupted]);
     deadline.throwIfAborted();
     const count = sources.length;
     const officialCount = sources.filter((s) => s.sourceType === "official" || s.sourceType === "docs").length;
@@ -764,6 +851,7 @@ export async function searchPitchGapDetailed(
   options: PitchGapSearchOptions,
   emit: StreamEmit,
   signal: AbortSignal,
+  ctx?: Pick<ExecutionContext, "waitUntil">,
 ): Promise<SearchBeforeGenerationResult> {
   const normalizedLocale = options.locale?.trim().toLowerCase() ?? "zh";
   const isEn = normalizedLocale !== "zh" && !normalizedLocale.startsWith("zh-");
@@ -821,7 +909,7 @@ export async function searchPitchGapDetailed(
     };
 
     const runBounded = async (): Promise<SearchSource[]> => {
-      const firstRaw = await executeTavilyQuery(env, firstPayload, deadline, options.subject);
+      const firstRaw = await executeTavilyQuery(env, firstPayload, deadline, options.subject, ctx);
       const context: SearchSourceContext = {
         entityTokens: plan.entityTokens,
         promptDomains: plan.promptDomains,
@@ -853,7 +941,7 @@ export async function searchPitchGapDetailed(
               include_raw_content: false,
               ...(excludeDomains.length > 0 ? { exclude_domains: excludeDomains } : {}),
             };
-        const secondRaw = await executeTavilyQuery(env, secondPayload, deadline, options.subject);
+        const secondRaw = await executeTavilyQuery(env, secondPayload, deadline, options.subject, ctx);
         return normalizeSearchSources([...secondRaw, ...firstRaw], { ...context, maxSources: MAX_SOURCES });
       } catch {
         if (signal.aborted) throw signal.reason;

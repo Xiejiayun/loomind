@@ -1,0 +1,498 @@
+import { readdir, readFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
+import { SignJWT } from "jose";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { getPlatformProxy, type PlatformProxy } from "wrangler";
+import { createRichText, getTemplate } from "@mindmap/core";
+import { LoroSyncAdapter } from "@mindmap/core/loro";
+import worker, { SESSION_TTL_SECONDS } from "../worker/auth.js";
+import { clearProviderCapabilityCache, runProOpenAiStream } from "../worker/ai-providers.js";
+import { searchBeforeGenerationDetailed } from "../worker/ai-search.js";
+import { OWNER_HEADER } from "../src/drafts/shared.js";
+import { CollabSession } from "../src/drafts/collab.js";
+import { clearAiConfigCache, fetchAiConfig, getCachedAiConfig, setCachedAiConfig } from "../src/ai.js";
+
+const origin = "https://quickwins.test";
+const sessionSecret = "test-only-quick-wins-session-secret-32-bytes";
+let platform: PlatformProxy<Env>;
+let env: Env;
+
+function splitSql(sql: string): string[] {
+  const out: string[] = [];
+  let current = "";
+  let inTrigger = false;
+  for (const rawLine of sql.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("--")) continue;
+    current = current ? `${current}\n${rawLine}` : rawLine;
+    if (/^CREATE\s+TRIGGER\b/i.test(current.trim())) inTrigger = true;
+    if (inTrigger) {
+      if (/\bEND\s*;\s*$/i.test(line)) {
+        out.push(current.trim().replace(/;$/, ""));
+        current = "";
+        inTrigger = false;
+      }
+    } else if (line.endsWith(";")) {
+      out.push(current.trim().replace(/;$/, ""));
+      current = "";
+    }
+  }
+  if (current.trim()) out.push(current.trim().replace(/;$/, ""));
+  return out;
+}
+
+async function signSessionCookie(sub: string, email: string, expSecondsFromNow: number): Promise<string> {
+  const now = Math.floor(Date.now() / 1000);
+  const jwt = await new SignJWT({ email })
+    .setProtectedHeader({ alg: "HS256" })
+    .setIssuer(origin)
+    .setAudience("__Host-loomind-session")
+    .setSubject(sub)
+    .setIssuedAt(now - 60)
+    .setExpirationTime(now + expSecondsFromNow)
+    .sign(new TextEncoder().encode(sessionSecret));
+  return `__Host-loomind-session=${jwt}`;
+}
+
+function createFakeCache() {
+  const store = new Map<string, Response>();
+  const cache = {
+    match: vi.fn(async (req: Request | string) => {
+      const key = typeof req === "string" ? req : req.url;
+      const hit = store.get(key);
+      return hit ? hit.clone() : undefined;
+    }),
+    put: vi.fn(async (req: Request | string, res: Response) => {
+      const key = typeof req === "string" ? req : req.url;
+      store.set(key, res.clone());
+    }),
+    delete: vi.fn(async (req: Request | string) => {
+      const key = typeof req === "string" ? req : req.url;
+      return store.delete(key);
+    }),
+  };
+  return { cache, store };
+}
+
+beforeAll(async () => {
+  platform = await getPlatformProxy<Env>({
+    configPath: fileURLToPath(new URL("./fixtures/wrangler.jsonc", import.meta.url)),
+    persist: false,
+    remoteBindings: false,
+  });
+  const migrationsDir = fileURLToPath(new URL("../migrations/", import.meta.url));
+  const files = (await readdir(migrationsDir)).filter((name) => name.endsWith(".sql")).sort();
+  for (const name of files) {
+    const sql = await readFile(new URL(`../migrations/${name}`, import.meta.url), "utf8");
+    for (const stmt of splitSql(sql)) {
+      await platform.env.DB.prepare(stmt).run();
+    }
+  }
+  env = {
+    ...platform.env,
+    AUTH_ORIGIN: origin,
+    SESSION_SECRET: sessionSecret,
+    GOOGLE_CLIENT_ID: "unit-client",
+    TURNSTILE_SITE_KEY: "test-site",
+    TURNSTILE_SECRET: "test-secret",
+    PRO_LLM_BASE_URL: "https://provider-cache.test/v1",
+    PRO_LLM_API_KEY: "fixture-key",
+    TAVILY_API_KEY: "fixture-tavily-key",
+  } as unknown as Env;
+}, 30_000);
+
+afterAll(async () => {
+  await platform?.dispose();
+});
+
+beforeEach(async () => {
+  clearProviderCapabilityCache();
+  clearAiConfigCache();
+  await env.DB.prepare("DELETE FROM ai_usage_daily").run();
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+describe("Web & Worker quick-wins", () => {
+  it("serves /api/workspace/bootstrap in one call with maps (incl. shared flag), workspaces, order, and inboxInvites", async () => {
+    const owner = "boot-owner";
+    const collaborator = "boot-collab";
+    const ownerCookie = await signSessionCookie(owner, "boot-owner@example.test", SESSION_TTL_SECONDS);
+    const collabCookie = await signSessionCookie(collaborator, "boot-collab@example.test", SESSION_TTL_SECONDS);
+
+    // Rejects unauthenticated, wrong method, and mismatched owner header.
+    expect((await worker.fetch(new Request(`${origin}/api/workspace/bootstrap`), env)).status).toBe(401);
+    expect((await worker.fetch(new Request(`${origin}/api/workspace/bootstrap`, { method: "POST", headers: { Cookie: ownerCookie, [OWNER_HEADER]: owner } }), env)).status).toBe(405);
+    expect((await worker.fetch(new Request(`${origin}/api/workspace/bootstrap`, { headers: { Cookie: ownerCookie, [OWNER_HEADER]: collaborator } }), env)).status).toBe(403);
+
+    // Create workspace, 2 maps (one private, one in workspace), sidebar order, and a direct invite to collaborator.
+    const wsRes = await worker.fetch(new Request(`${origin}/api/workspaces`, {
+      method: "POST",
+      headers: { Origin: origin, Cookie: ownerCookie, "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "Bootstrap Space" }),
+    }), env);
+    const ws = await wsRes.json() as { id: string; name: string };
+    const doc = getTemplate("blank-organic").create();
+    const privateMapId = crypto.randomUUID();
+    const teamMapId = crypto.randomUUID();
+    expect((await worker.fetch(new Request(`${origin}/api/mindmaps/${privateMapId}`, {
+      method: "PUT",
+      headers: { Origin: origin, Cookie: ownerCookie, [OWNER_HEADER]: owner, "If-Match": '"0"', "Content-Type": "application/json" },
+      body: JSON.stringify(doc),
+    }), env)).status).toBe(200);
+    expect((await worker.fetch(new Request(`${origin}/api/mindmaps/${teamMapId}`, {
+      method: "PUT",
+      headers: { Origin: origin, Cookie: ownerCookie, [OWNER_HEADER]: owner, "If-Match": '"0"', "X-Loomind-Workspace": ws.id, "Content-Type": "application/json" },
+      body: JSON.stringify(doc),
+    }), env)).status).toBe(200);
+    expect((await worker.fetch(new Request(`${origin}/api/workspaces/order`, {
+      method: "PUT",
+      headers: { Origin: origin, Cookie: ownerCookie, [OWNER_HEADER]: owner, "Content-Type": "application/json" },
+      body: JSON.stringify([ws.id]),
+    }), env)).status).toBe(200);
+    expect((await worker.fetch(new Request(`${origin}/api/shares/direct`, {
+      method: "POST",
+      headers: { Origin: origin, Cookie: ownerCookie, "Content-Type": "application/json" },
+      body: JSON.stringify({ type: "mindmap", resourceId: privateMapId, email: "boot-collab@example.test", role: "editor" }),
+    }), env)).status).toBe(201);
+
+    const ownerBoot = await worker.fetch(new Request(`${origin}/api/workspace/bootstrap`, {
+      headers: { Cookie: ownerCookie, [OWNER_HEADER]: owner },
+    }), env);
+    expect(ownerBoot.status).toBe(200);
+    const ownerData = await ownerBoot.json() as {
+      maps: Array<{ id: string; shared?: boolean; workspaceId: string | null }>;
+      workspaces: Array<{ id: string; name: string }>;
+      order: string[];
+      inboxInvites: unknown[];
+    };
+    expect(ownerData.workspaces).toMatchObject([{ id: ws.id, name: "Bootstrap Space" }]);
+    expect(ownerData.order).toEqual([ws.id]);
+    expect(ownerData.inboxInvites).toEqual([]);
+    expect(ownerData.maps.find((m) => m.id === privateMapId)).toMatchObject({ workspaceId: null, shared: false });
+    expect(ownerData.maps.find((m) => m.id === teamMapId)).toMatchObject({ workspaceId: ws.id, shared: true });
+
+    const collabBoot = await worker.fetch(new Request(`${origin}/api/workspace/bootstrap`, {
+      headers: { Cookie: collabCookie, [OWNER_HEADER]: collaborator },
+    }), env);
+    expect(collabBoot.status).toBe(200);
+    const collabData = await collabBoot.json() as { inboxInvites: Array<{ resourceId: string; role: string }> };
+    expect(collabData.inboxInvites).toMatchObject([{ resourceId: privateMapId, role: "editor" }]);
+  });
+
+  it("silently renews sliding session cookie in GET /api/auth/session when remaining TTL < 50%", async () => {
+    // Fresh session (>50% TTL left): no Set-Cookie renewal.
+    const freshCookie = await signSessionCookie("slide-fresh", "fresh@example.test", SESSION_TTL_SECONDS - 60);
+    const freshRes = await worker.fetch(new Request(`${origin}/api/auth/session`, {
+      headers: { Cookie: freshCookie },
+    }), env);
+    expect(freshRes.status).toBe(200);
+    expect(freshRes.headers.getSetCookie()).toEqual([]);
+
+    // Aging session (<50% TTL left): re-signs and sends refreshed HttpOnly; Secure; SameSite=Strict cookie.
+    const agingCookie = await signSessionCookie("slide-aging", "aging@example.test", Math.floor(SESSION_TTL_SECONDS * 0.25));
+    const agingRes = await worker.fetch(new Request(`${origin}/api/auth/session`, {
+      headers: { Cookie: agingCookie },
+    }), env);
+    expect(agingRes.status).toBe(200);
+    const cookies = agingRes.headers.getSetCookie();
+    expect(cookies).toHaveLength(1);
+    expect(cookies[0]).toMatch(/^__Host-loomind-session=[^;]+; Max-Age=604800; Path=\/; HttpOnly; Secure; SameSite=Strict$/);
+    const body = await agingRes.json() as { user: { id: string; email: string }; expiresAt: number };
+    expect(body.user).toEqual({ id: "slide-aging", email: "aging@example.test" });
+    expect(body.expiresAt).toBeGreaterThan(Date.now() + (SESSION_TTL_SECONDS - 120) * 1000);
+  });
+
+  it("offloads FTS5 knowledge indexing to ctx.waitUntil on draft PUT while preserving synchronous fallback and viewer 403", async () => {
+    const owner = "wt-owner";
+    const viewer = "wt-viewer";
+    const ownerCookie = await signSessionCookie(owner, "wt-owner@example.test", SESSION_TTL_SECONDS);
+    const viewerCookie = await signSessionCookie(viewer, "wt-viewer@example.test", SESSION_TTL_SECONDS);
+    const mapId = crypto.randomUUID();
+    const doc = getTemplate("blank-organic").create();
+    doc.sheets[0].rootTopic.title = createRichText("WaitUntilIndexedTitle");
+
+    const jobs: Promise<unknown>[] = [];
+    const ctx = {
+      waitUntil: vi.fn((promise: Promise<unknown>) => { jobs.push(promise); }),
+      passThroughOnException: vi.fn(),
+    } as unknown as ExecutionContext;
+
+    const putRes = await worker.fetch(new Request(`${origin}/api/mindmaps/${mapId}`, {
+      method: "PUT",
+      headers: { Origin: origin, Cookie: ownerCookie, [OWNER_HEADER]: owner, "If-Match": '"0"', "Content-Type": "application/json" },
+      body: JSON.stringify(doc),
+    }), env, ctx);
+    expect(putRes.status).toBe(200);
+    expect(ctx.waitUntil).toHaveBeenCalledTimes(1);
+    await Promise.all(jobs);
+
+    const indexed = await env.DB.prepare("SELECT title FROM mindmap_topic_index WHERE mindmap_id = ?").bind(mapId).all<{ title: string }>();
+    expect(indexed.results.some((r) => r.title === "WaitUntilIndexedTitle")).toBe(true);
+
+    // Add viewer and verify viewer PUT still returns 403 (not 409) without happy-path pre-read.
+    await env.DB.prepare("INSERT INTO mindmap_members (mindmap_id, subject, role) VALUES (?, ?, 'viewer')").bind(mapId, viewer).run();
+    const viewerPut = await worker.fetch(new Request(`${origin}/api/mindmaps/${mapId}`, {
+      method: "PUT",
+      headers: { Origin: origin, Cookie: viewerCookie, [OWNER_HEADER]: viewer, "If-Match": '"1"', "Content-Type": "application/json" },
+      body: JSON.stringify(doc),
+    }), env, ctx);
+    expect(viewerPut.status).toBe(403);
+  });
+
+  it("memoizes AI provider endpoint & schema capabilities across calls in isolate memory", async () => {
+    const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+      calls.push({ url, body });
+      if (url.endsWith("/responses")) {
+        return new Response("unknown url /responses", { status: 404 });
+      }
+      if (body.response_format) {
+        return new Response("unsupported parameter: response_format", { status: 400 });
+      }
+      return Response.json({
+        choices: [{ message: { content: JSON.stringify({ title: "Cached", root: { title: "Cached", children: [{ title: "A" }] } }) } }],
+      });
+    }));
+
+    const emit = vi.fn();
+    const baseReq = {
+      tier: "pro" as const,
+      intent: "generate_map" as const,
+      prompt: "Build a concise roadmap",
+      locale: "ja" as const,
+      targetTopicId: "root",
+      searchResults: [],
+    };
+
+    // Call 1 probes: /responses (404) -> /chat/completions + schema (400) -> /chat/completions no schema (200).
+    await runProOpenAiStream(env, baseReq, emit, new AbortController().signal);
+    expect(calls).toHaveLength(3);
+
+    // Call 2 hits cached capability directly: 1 call to /chat/completions without response_format.
+    calls.length = 0;
+    await runProOpenAiStream(env, baseReq, emit, new AbortController().signal);
+    expect(calls).toHaveLength(1);
+    expect(calls[0].url).toBe("https://provider-cache.test/v1/chat/completions");
+    expect(calls[0].body.response_format).toBeUndefined();
+  });
+
+  it("caches Tavily results in caches.default before consuming search credits and batches credit reservation", async () => {
+    const { cache } = createFakeCache();
+    vi.stubGlobal("caches", { default: cache });
+    const tavilyFetch = vi.fn(async () =>
+      Response.json({
+        results: [{ title: "Cloudflare Docs", url: "https://developers.cloudflare.com/d1/", content: "Official D1 docs.", score: 0.95 }],
+      }),
+    );
+    vi.stubGlobal("fetch", tavilyFetch);
+
+    const emit = vi.fn();
+    const req = {
+      tier: "pro" as const,
+      intent: "generate_map" as const,
+      prompt: "Cloudflare D1 limits https://developers.cloudflare.com/d1/",
+      locale: "ja" as const,
+      targetTopicId: "root",
+    };
+
+    // First query: cache miss -> consumes 1 credit and hits Tavily once.
+    const first = await searchBeforeGenerationDetailed(env, req, emit, new AbortController().signal, {
+      subject: "cache-user-1",
+      groundingPolicy: "web_verify",
+    });
+    expect(first.usedWebSearch).toBe(true);
+    expect(first.sources).toHaveLength(1);
+    expect(tavilyFetch).toHaveBeenCalledTimes(1);
+    expect(cache.put).toHaveBeenCalledTimes(1);
+    expect(await env.DB.prepare("SELECT request_count FROM ai_usage_daily WHERE bucket_key = 'search:tavily'").first<number>("request_count")).toBe(1);
+
+    // Second identical query from another user: cache hit -> 0 extra Tavily fetches, 0 extra credits consumed.
+    const second = await searchBeforeGenerationDetailed(env, req, emit, new AbortController().signal, {
+      subject: "cache-user-2",
+      groundingPolicy: "web_verify",
+    });
+    expect(second.usedWebSearch).toBe(true);
+    expect(second.sources).toHaveLength(1);
+    expect(tavilyFetch).toHaveBeenCalledTimes(1);
+    expect(await env.DB.prepare("SELECT request_count FROM ai_usage_daily WHERE bucket_key = 'search:tavily'").first<number>("request_count")).toBe(1);
+    expect(await env.DB.prepare("SELECT request_count FROM ai_usage_daily WHERE bucket_key = 'search:tavily:user:cache-user-2'").first<number>("request_count")).toBeNull();
+  });
+
+  it("enables Edge Cache for hideNotes and pinnedRevision public links while keeping passwordProtected bypassed", async () => {
+    const { cache } = createFakeCache();
+    vi.stubGlobal("caches", { default: cache });
+
+    const owner = "pub-cache-owner";
+    const ownerCookie = await signSessionCookie(owner, "pub-cache@example.test", SESSION_TTL_SECONDS);
+    const mapId = crypto.randomUUID();
+    const doc = getTemplate("blank-organic").create();
+    doc.sheets[0].rootTopic.note = { format: "markdown", text: "Secret internal note" };
+    expect((await worker.fetch(new Request(`${origin}/api/mindmaps/${mapId}`, {
+      method: "PUT",
+      headers: { Origin: origin, Cookie: ownerCookie, [OWNER_HEADER]: owner, "If-Match": '"0"', "Content-Type": "application/json" },
+      body: JSON.stringify(doc),
+    }), env)).status).toBe(200);
+
+    // Enable public link with hideNotes + pinnedRevision = 1 (no password).
+    const pubRes = await worker.fetch(new Request(`${origin}/api/mindmaps/${mapId}/public-link`, {
+      method: "PUT",
+      headers: { Origin: origin, Cookie: ownerCookie, "Content-Type": "application/json" },
+      body: JSON.stringify({ hideNotes: true, pinnedRevision: 1 }),
+    }), env);
+    expect(pubRes.status).toBe(200);
+    const { token } = await pubRes.json() as { token: string };
+
+    const read1 = await worker.fetch(new Request(`${origin}/api/public-maps/${mapId}`, {
+      headers: { Authorization: `Bearer ${token}` },
+    }), env);
+    expect(read1.status).toBe(200);
+    const body1 = await read1.json() as { revision: number; document: { sheets: Array<{ rootTopic: { note?: unknown } }> } };
+    expect(body1.revision).toBe(1);
+    expect(body1.document.sheets[0].rootTopic.note).toBeUndefined();
+    expect(cache.put).toHaveBeenCalledTimes(1);
+
+    // Second read hits Edge Cache directly.
+    const read2 = await worker.fetch(new Request(`${origin}/api/public-maps/${mapId}`, {
+      headers: { Authorization: `Bearer ${token}` },
+    }), env);
+    expect(read2.status).toBe(200);
+    expect(cache.match).toHaveBeenCalledTimes(2);
+    expect(cache.put).toHaveBeenCalledTimes(1);
+
+    // Enabling a password bypasses Edge Cache.
+    const pwdRes = await worker.fetch(new Request(`${origin}/api/mindmaps/${mapId}/public-link`, {
+      method: "PUT",
+      headers: { Origin: origin, Cookie: ownerCookie, "Content-Type": "application/json" },
+      body: JSON.stringify({ hideNotes: true, pinnedRevision: 1, password: "secret-password" }),
+    }), env);
+    const { token: pwdToken } = await pwdRes.json() as { token: string };
+    cache.match.mockClear();
+    cache.put.mockClear();
+    const pwdRead = await worker.fetch(new Request(`${origin}/api/public-maps/${mapId}`, {
+      headers: { Authorization: `Bearer ${pwdToken}`, "X-Loomind-Share-Password": "secret-password" },
+    }), env);
+    expect(pwdRead.status).toBe(200);
+    expect(cache.match).not.toHaveBeenCalled();
+    expect(cache.put).not.toHaveBeenCalled();
+  });
+
+  it("throttles solo private maps in CollabSession and wakes up immediately when shared", async () => {
+    vi.useFakeTimers();
+    const requests: Array<{ method: string; url: string }> = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      requests.push({ method: init?.method ?? "GET", url: String(input) });
+      return Response.json({ revision: 1, latestSeq: 0, updates: [], peers: [], seq: 0 });
+    }));
+
+    const adapter = new LoroSyncAdapter(getTemplate("blank-organic").create());
+    const session = new CollabSession(
+      "solo-owner",
+      crypto.randomUUID(),
+      "Solo",
+      adapter,
+      false,
+      () => {},
+      crypto.randomUUID(),
+      0,
+      1,
+      () => {},
+      true,
+    );
+
+    session.start();
+    await vi.advanceTimersByTimeAsync(100);
+    // Initial start polls once, skips empty presence POST when solo.
+    expect(requests.filter((r) => r.method === "GET")).toHaveLength(1);
+    expect(requests.filter((r) => r.method === "POST")).toHaveLength(0);
+
+    // Selection-only changes do NOT trigger server POSTs while solo.
+    session.setLocalSelection(["topic-1"]);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(requests.filter((r) => r.method === "POST")).toHaveLength(0);
+    // Still has not re-polled at 5s (stretched to 30s when solo).
+    expect(requests.filter((r) => r.method === "GET")).toHaveLength(1);
+
+    // At 30s, solo active poll fires.
+    await vi.advanceTimersByTimeAsync(26_000);
+    expect(requests.filter((r) => r.method === "GET")).toHaveLength(2);
+
+    // Marking map as shared wakes CollabSession immediately (sends presence POST + immediate GET poll).
+    session.setSoloPrivate(false);
+    await vi.advanceTimersByTimeAsync(50);
+    expect(requests.filter((r) => r.method === "POST")).toHaveLength(1);
+    expect(requests.filter((r) => r.method === "GET")).toHaveLength(3);
+
+    session.close();
+  });
+
+  it("caches client AiConfigResponse per (owner, tier) across map switches", async () => {
+    const fetchMock = vi.fn(async () =>
+      Response.json({
+        tier: "pro",
+        available: true,
+        webSearchAvailable: true,
+        isMock: false,
+        providerLabel: "Loomind AI",
+        modelLabel: "gpt-6.2-sol",
+        dailyLimit: 100,
+        remainingToday: 95,
+        requiresLogin: false,
+      }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    expect(getCachedAiConfig("pro", "user-a")).toBeNull();
+    const fetched = await fetchAiConfig("pro", "user-a");
+    expect(fetched?.remainingToday).toBe(95);
+    expect(getCachedAiConfig("pro", "user-a")?.remainingToday).toBe(95);
+    expect(getCachedAiConfig("pro", "user-b")).toBeNull();
+
+    setCachedAiConfig("pro", { ...fetched!, remainingToday: 94 }, "user-a");
+    expect(getCachedAiConfig("pro", "user-a")?.remainingToday).toBe(94);
+  });
+
+  it("preserves full 10-language Locale on /api/ai/stream and batches entitlements + usage in /api/ai/config", async () => {
+    const owner = "locale-owner";
+    const cookie = await signSessionCookie(owner, "locale@example.test", SESSION_TTL_SECONDS);
+    await env.DB.prepare(
+      "INSERT INTO account_entitlements (user_sub, plan_tier, status, ai_daily_limit) VALUES (?, 'pro', 'active', 42)",
+    ).bind(owner).run();
+
+    const cfgRes = await worker.fetch(new Request(`${origin}/api/ai/config?tier=pro`, {
+      headers: { Cookie: cookie },
+    }), env);
+    expect(cfgRes.status).toBe(200);
+    expect(await cfgRes.json()).toMatchObject({ dailyLimit: 42, remainingToday: 42 });
+
+    let capturedLocaleSeenByModel = false;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.startsWith("https://provider-cache.test/")) {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { instructions?: string; messages?: Array<{ content: string }> };
+        const text = body.instructions ?? body.messages?.[0]?.content ?? "";
+        if (text.includes("Japanese") || text.includes("日本語")) capturedLocaleSeenByModel = true;
+        return Response.json({
+          output_text: JSON.stringify({ title: "日本語テスト", root: { title: "日本語テスト", children: [{ title: "項目1" }] } }),
+        });
+      }
+      return Response.json({ results: [] });
+    }));
+
+    const streamRes = await worker.fetch(new Request(`${origin}/api/ai/stream`, {
+      method: "POST",
+      headers: { Origin: origin, Cookie: cookie, "Content-Type": "application/json" },
+      body: JSON.stringify({ tier: "pro", intent: "generate_map", prompt: "日本語でプロジェクト計画を作成", locale: "ja-JP", skipClarify: true }),
+    }), env);
+    expect(streamRes.status).toBe(200);
+    const sse = await streamRes.text();
+    expect(sse).toContain("event: done");
+    expect(capturedLocaleSeenByModel).toBe(true);
+  });
+});

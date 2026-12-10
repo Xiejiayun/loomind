@@ -2,6 +2,7 @@ import { safeParseMindmapDocument, validateDocumentInvariants } from "@mindmap/c
 import { DRAFT_LIMIT, DRAFT_SIZE_ERROR, LIVE_HEADER, LIVE_KNOWN_HEADER, MAP_ID, MAX_CHECKPOINT_B64, OWNER_HEADER, mapTitle, type CloudDraft, type MindmapSummary } from "../src/drafts/shared.js";
 import { checkpointQuery, parseCheckpoint, prepareCheckpoint, replaceCheckpoint, resolveCheckpoint } from "./checkpoints.js";
 import { pruneOrphanContentBlobs, upsertContentBlobStatement } from "./content-storage.js";
+import { getRawDatabase } from "./db-session.js";
 import { HttpError, json, readJson, requireOrigin, securityHeaders } from "./http.js";
 import { packDocument, pruneRevisionsStatements, unpackDocument, writeDocumentStorage } from "./document-storage.js";
 import { syncKnowledgeIndex } from "./knowledge.js";
@@ -23,7 +24,7 @@ import type { RequestMetrics } from "./metrics.js";
 const workspaceHeader = "X-Loomind-Workspace";
 const MAX_REVISIONS_PER_MAP = 20;
 const MAX_LISTED_MAPS = 500;
-type ListedMindmap = MindmapSummary & { workspaceId: string | null; access: Access };
+type ListedMindmap = Omit<MindmapSummary, "shared"> & { workspaceId: string | null; access: Access; shared?: number | boolean };
 
 export interface StoredRevisionSummary {
   revision: number;
@@ -43,7 +44,14 @@ export interface TrashedMindmapSummary {
   workspaceId: string | null;
 }
 
-export async function handleDraft(request: Request, env: Env, subject: string | undefined, id?: string, metrics?: RequestMetrics) {
+export async function handleDraft(
+  request: Request,
+  env: Env,
+  subject: string | undefined,
+  id?: string,
+  metrics?: RequestMetrics,
+  ctx?: Pick<ExecutionContext, "waitUntil">,
+) {
   const allowed = id ? "GET, PUT, DELETE" : "GET";
   if (!allowed.split(", ").includes(request.method)) return json({ error: "请求方法不支持。" }, 405, [], { Allow: allowed });
   if (!subject) throw new HttpError(401, "登录已过期，请重新登录后同步。");
@@ -55,7 +63,7 @@ export async function handleDraft(request: Request, env: Env, subject: string | 
 
   if (!id) {
     const rows = await db.prepare(accessibleMindmapsListSql).bind(subject, MAX_LISTED_MAPS).all<ListedMindmap>();
-    return json(rows.results);
+    return json(rows.results.map((row) => ({ ...row, shared: Boolean(row.shared) })));
   }
 
   if (request.method === "GET") {
@@ -139,9 +147,6 @@ export async function handleDraft(request: Request, env: Env, subject: string | 
   if (requestedWorkspace !== null) {
     const role = await workspaceRole(db, subject, requestedWorkspace);
     if (role !== "owner" && role !== "editor") throw new HttpError(403, "没有在该工作空间新建导图的权限。");
-  } else if (revision !== 0) {
-    const permit = await mindmapPermission(db, subject, id);
-    if (permit && permit.access !== "owner" && permit.access !== "editor") throw new HttpError(403, "没有编辑该导图的权限。");
   }
   const live = request.headers.get(LIVE_HEADER);
   if (live !== null && live !== "1" && live !== "seed") throw new HttpError(400, "协作快照请求无效。");
@@ -168,6 +173,12 @@ export async function handleDraft(request: Request, env: Env, subject: string | 
     if (!claimed.meta.changes) {
       if (preparedCheckpoint.mode === "blob" && preparedCheckpoint.blob.storageBackend === "r2") {
         await db.batch([upsertContentBlobStatement(db, preparedCheckpoint.blob)]).catch(() => {});
+      }
+      if (revision !== 0) {
+        const permit = await mindmapPermission(db, subject, id);
+        if (permit && permit.access !== "owner" && permit.access !== "editor") {
+          throw new HttpError(403, "没有编辑该导图的权限。");
+        }
       }
       throw new HttpError(409, "请重新读取协作快照。");
     }
@@ -269,13 +280,28 @@ export async function handleDraft(request: Request, env: Env, subject: string | 
     if (orphanBlobs.length > 0) {
       await db.batch(orphanBlobs.map((b) => upsertContentBlobStatement(db, b))).catch(() => {});
     }
+    if (revision !== 0) {
+      const permit = await mindmapPermission(db, subject, id);
+      if (permit && permit.access !== "owner" && permit.access !== "editor") {
+        throw new HttpError(403, "没有编辑该导图的权限。");
+      }
+    }
     throw new HttpError(409, "另一处已修改云端草稿，未覆盖任何云端内容。");
   }
-  await Promise.all([
-    syncKnowledgeIndex(db, id, parsedDoc).catch(() => {}),
-    syncPublicLinkKv(env, db, id),
-    ...(nextRevision > MAX_REVISIONS_PER_MAP ? [pruneOrphanContentBlobs(env, db, { minAgeMs: 0, limit: 16, includeR2: false }).catch(() => {})] : []),
+  const backgroundTasks = (targetDb: typeof db) => Promise.all([
+    syncKnowledgeIndex(targetDb, id, parsedDoc).catch(() => {}),
+    ...(nextRevision > MAX_REVISIONS_PER_MAP ? [pruneOrphanContentBlobs(env, targetDb, { minAgeMs: 0, limit: 16, includeR2: false }).catch(() => {})] : []),
   ]);
+  if (ctx) {
+    await syncPublicLinkKv(env, db, id);
+    const rawDb = getRawDatabase(env) ?? db;
+    ctx.waitUntil(backgroundTasks(rawDb).catch(() => {}));
+  } else {
+    await Promise.all([
+      syncPublicLinkKv(env, db, id),
+      backgroundTasks(db),
+    ]);
+  }
   metrics?.version(nextRevision);
   return json(
     { revision: nextRevision, ...(checkpoint && { room: checkpoint.room }) },

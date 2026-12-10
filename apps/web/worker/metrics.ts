@@ -6,7 +6,7 @@ const fixedRoutes = new Set([
   "/api/ai/config", "/api/ai/stream",
   "/api/tokens", "/api/account/entitlements", "/api/knowledge/search",
   "/api/v1/knowledge/search", "/api/v1/maps",
-  "/api/mindmaps", "/api/mindmaps/trash", "/api/workspaces", "/api/workspaces/order", "/api/shares", "/api/shares/members", "/api/shares/direct",
+  "/api/mindmaps", "/api/mindmaps/trash", "/api/workspace/bootstrap", "/api/workspaces", "/api/workspaces/order", "/api/shares", "/api/shares/members", "/api/shares/direct",
   "/api/invites/preview", "/api/invites/accept", "/api/invites/inbox",
 ]);
 const dynamicRoutes: Array<[RegExp, string]> = [
@@ -151,8 +151,9 @@ export class RequestMetrics {
       finish: (outcome: AiMetricOutcome, outputBytes: number) => {
         if (finished) return;
         finished = true;
+        const sampleInterval = outcome === "completed" ? APP_SAMPLE_INTERVAL : 1;
         this.write("ai_generation", outcome, Math.round(performance.now() - started), -1,
-          firstTextMs ?? -1, safeNumber(outputBytes) ?? -1, tier, provider, APP_SAMPLE_INTERVAL, dims);
+          firstTextMs ?? -1, safeNumber(outputBytes) ?? -1, tier, provider, sampleInterval, dims);
       },
     };
   }

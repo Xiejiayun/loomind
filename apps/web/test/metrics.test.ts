@@ -41,6 +41,7 @@ describe("explicit Analytics Engine metrics", () => {
     ["/api/mindmaps/private-id/comments/read", "/api/mindmaps/:id/comments/read"],
     ["/api/mindmaps/private-id/comments/comment-id", "/api/mindmaps/:id/comments/:id"],
     ["/api/mindmaps/trash", "/api/mindmaps/trash"],
+    ["/api/workspace/bootstrap", "/api/workspace/bootstrap"],
     ["/api/mindmaps/private-id/restore", "/api/mindmaps/:id/restore"],
     ["/api/unknown/credential", "unmatched"],
   ])("normalizes %s to a fixed route template", (path, expected) => expect(metricRoute(path)).toBe(expected));
@@ -112,6 +113,22 @@ describe("explicit Analytics Engine metrics", () => {
     expect(captured.records()[0]).toMatchObject({ event: "api_request", status: 503, outcome: "server_error", app_sample_interval: 1 });
   });
 
+  it("always records non-completed AI outcomes at sample interval 1 even when random sampling rejects", () => {
+    vi.mocked(Math.random).mockReturnValue(0.9999);
+    const captured = captureMetrics();
+    for (const outcome of ["cancelled", "timeout", "invalid_output", "upstream_error"] as const) {
+      const metrics = new RequestMetrics(new Request("https://loomind.test/api/ai/stream"), captured.dataset);
+      metrics.startAi("pro", "pro").finish(outcome, 0);
+    }
+    expect(captured.points).toHaveLength(4);
+    expect(captured.records().map((r) => ({ outcome: r.outcome, interval: r.app_sample_interval }))).toEqual([
+      { outcome: "cancelled", interval: 1 },
+      { outcome: "timeout", interval: 1 },
+      { outcome: "invalid_output", interval: 1 },
+      { outcome: "upstream_error", interval: 1 },
+    ]);
+  });
+
   it("records one AI outcome with first substantive text time and the same request correlation", () => {
     let now = 0;
     vi.spyOn(performance, "now").mockImplementation(() => now);
@@ -125,7 +142,7 @@ describe("explicit Analytics Engine metrics", () => {
     expect(captured.points).toHaveLength(2);
     expect(captured.records()[0].revision).toBe(12);
     expect(captured.records()[1]).toMatchObject({ event: "ai_generation", provider: "pro", tier: "pro", request_id: metrics.requestId,
-      outcome: "cancelled", first_text_ms: 250, duration_ms: 500, output_bytes: 20, status: -1, app_sample_interval: 10 });
+      outcome: "cancelled", first_text_ms: 250, duration_ms: 500, output_bytes: 20, status: -1, app_sample_interval: 1 });
     expect(captured.points[1].blobs?.slice(8)).toEqual(["", "", "user_sources", "generate_map"]);
     expect(captured.records()[0].request_id).toBe(captured.records()[1].request_id);
     expect(JSON.stringify(captured.points)).not.toContain("private model output");

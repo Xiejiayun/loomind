@@ -1,13 +1,41 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { SUPPORTED_LOCALES } from "@mindmap/core/i18n";
-import { getWebMessages } from "../src/i18n.js";
+import {
+  getWebMessages,
+  isWebLocaleLoaded,
+  loadWebLocale,
+  subscribeWebLocaleMessages,
+} from "../src/i18n.js";
 
 describe("web multi-language i18n", () => {
-  it("provides complete landing and app translations for every supported locale", () => {
+  it("keeps zh and en synchronous and falls back to en before lazy locales load", async () => {
+    expect(isWebLocaleLoaded("zh")).toBe(true);
+    expect(isWebLocaleLoaded("en")).toBe(true);
+    expect(getWebMessages("zh").landing.heroTitleLine1).not.toBe(getWebMessages("en").landing.heroTitleLine1);
+
+    // Before awaiting a lazy locale, synchronous lookup falls back cleanly to English without throwing.
+    const notified = vi.fn();
+    const unsub = subscribeWebLocaleMessages(notified);
+    try {
+      const beforeJa = getWebMessages("ja");
+      expect(beforeJa.meta.homeTitle.length).toBeGreaterThan(0);
+
+      const loadedJa = await loadWebLocale("ja");
+      expect(isWebLocaleLoaded("ja")).toBe(true);
+      expect(loadedJa.landing.heroTitleLine1).not.toBe(getWebMessages("en").landing.heroTitleLine1);
+      expect(getWebMessages("ja")).toBe(loadedJa);
+      expect(notified).toHaveBeenCalled();
+    } finally {
+      unsub();
+    }
+  });
+
+  it("provides complete landing and app translations for every supported locale once loaded", async () => {
     const seenHeroLines = new Set<string>();
 
     for (const locale of SUPPORTED_LOCALES) {
-      const m = getWebMessages(locale);
+      const m = await loadWebLocale(locale);
+      expect(getWebMessages(locale)).toBe(m);
       expect(m.meta.homeTitle.length, `${locale}.meta.homeTitle`).toBeGreaterThan(0);
       expect(m.common.langToggleLabel.length, `${locale}.common.langToggleLabel`).toBeGreaterThan(0);
       expect(m.common.languageMenuTitle.length, `${locale}.common.languageMenuTitle`).toBeGreaterThan(0);
@@ -21,6 +49,12 @@ describe("web multi-language i18n", () => {
       expect(m.landing.showcase.morph.layouts.length, `${locale}.landing.showcase.morph.layouts`).toBe(4);
       expect(m.landing.showcase.morph.branches.length, `${locale}.landing.showcase.morph.branches`).toBe(4);
       expect(m.login.continueWithGoogle.length, `${locale}.login.continueWithGoogle`).toBeGreaterThan(0);
+      expect(m.errorBoundary.title.length, `${locale}.errorBoundary.title`).toBeGreaterThan(0);
+      expect(m.workspace.navMcp.length, `${locale}.workspace.navMcp`).toBeGreaterThan(0);
+      expect(m.home.importFile.length, `${locale}.home.importFile`).toBeGreaterThan(0);
+      expect(m.home.templates.length, `${locale}.home.templates`).toBeGreaterThan(0);
+      expect(m.cmdk.importFile.length, `${locale}.cmdk.importFile`).toBeGreaterThan(0);
+      expect(m.cmdk.browseTemplates.length, `${locale}.cmdk.browseTemplates`).toBeGreaterThan(0);
       expect(m.mcpDialog.title.length, `${locale}.mcpDialog.title`).toBeGreaterThan(0);
       expect(m.planDialog.title.length, `${locale}.planDialog.title`).toBeGreaterThan(0);
       expect(m.cmdk.switchToLang("日本語"), `${locale}.cmdk.switchToLang`).toContain("日本語");

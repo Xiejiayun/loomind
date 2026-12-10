@@ -162,6 +162,23 @@ describe("WorkspaceCommandK model", () => {
     expect(stepCommandIndex(99, "ArrowDown", total)).toBe(0);
   });
 
+  it("includes import file and template actions when labels are provided", () => {
+    const items = buildWorkspaceCommandItems({
+      query: "",
+      intlLocale: "en-US",
+      maps: [],
+      workspaces: [],
+      labels: {
+        ...LABELS,
+        importFile: "Import file (.xmind / .md / .opml / .json)",
+        browseTemplates: "Create from built-in template",
+      },
+      formatTime: () => "",
+    });
+    expect(items.find((item) => item.id === "action:import-file")).toMatchObject({ kind: "import-file" });
+    expect(items.find((item) => item.id === "action:templates")).toMatchObject({ kind: "templates" });
+  });
+
   it("steps and wraps keyboard selection indices across ArrowDown, ArrowUp, Home, and End", () => {
     expect(stepCommandIndex(0, "ArrowDown", 4)).toBe(1);
     expect(stepCommandIndex(3, "ArrowDown", 4)).toBe(0);

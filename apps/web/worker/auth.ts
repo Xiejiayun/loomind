@@ -14,7 +14,7 @@ import { handleAccountEntitlements } from "./plans.js";
 import { managePublicLink, readPublicMap } from "./public-links.js";
 import { handleNodeReviews } from "./reviews.js";
 import { handleInboxInvite, handleInvite, handleShare } from "./sharing.js";
-import { handleWorkspace } from "./workspaces.js";
+import { handleWorkspace, handleWorkspaceBootstrap } from "./workspaces.js";
 import { RequestMetrics } from "./metrics.js";
 import { localizeErrorResponse, localizeWorkerError, resolveRequestLocale } from "./error-i18n.js";
 
@@ -22,7 +22,8 @@ const googleKeys = createRemoteJWKSet(new URL("https://www.googleapis.com/oauth2
 const challengeCookie = "__Host-loomind-login";
 const sessionCookie = "__Host-loomind-session";
 const challengeTtl = 10 * 60;
-const sessionTtl = 12 * 60 * 60;
+export const SESSION_TTL_SECONDS = 7 * 24 * 60 * 60;
+const sessionTtl = SESSION_TTL_SECONDS;
 const guest: Session = { user: null, expiresAt: null };
 
 function cookie(name: string, value = "", maxAge = 0) {
@@ -112,13 +113,17 @@ async function handle(request: Request, env: Env, metrics: RequestMetrics, ctx?:
     const session = await readCookie(request, env, sessionCookie);
     return handleKnowledgeSearch(request, env, session?.sub);
   }
+  if (path === "/api/workspace/bootstrap") {
+    const session = await readCookie(request, env, sessionCookie);
+    return handleWorkspaceBootstrap(request, env, session?.sub, typeof session?.email === "string" ? session.email : undefined);
+  }
   if (path === "/api/mindmaps" || path.startsWith("/api/mindmaps/")) {
     const session = await readCookie(request, env, sessionCookie);
-    if (path === "/api/mindmaps") return handleDraft(request, env, session?.sub, undefined, metrics);
+    if (path === "/api/mindmaps") return handleDraft(request, env, session?.sub, undefined, metrics, ctx);
     if (path === "/api/mindmaps/trash") return handleTrash(request, env, session?.sub);
     const rest = path.slice("/api/mindmaps/".length);
     const segments = rest.split("/");
-    if (segments.length === 1) return handleDraft(request, env, session?.sub, segments[0], metrics);
+    if (segments.length === 1) return handleDraft(request, env, session?.sub, segments[0], metrics, ctx);
     if (segments[1] === "restore" && segments.length === 2) return handleRestore(request, env, session?.sub, segments[0]);
     if (segments[1] === "backlinks" && segments.length === 2) return handleBacklinks(request, env, session?.sub, segments[0]);
     if (segments[1] === "public-link" && segments.length === 2) return managePublicLink(request, env, session?.sub, segments[0]);
@@ -166,9 +171,21 @@ async function handle(request: Request, env: Env, metrics: RequestMetrics, ctx?:
   if (request.method !== method) return json({ error: "请求方法不支持。" }, 405, [], { Allow: method });
   if (method === "GET") {
     const payload = await readCookie(request, env, sessionCookie);
-    const session: Session = payload?.sub && payload.exp && typeof payload.email === "string"
-      ? { user: { id: payload.sub, email: payload.email }, expiresAt: payload.exp * 1000 } : guest;
-    return json(session);
+    if (payload?.sub && payload.exp && typeof payload.email === "string") {
+      const now = Math.floor(Date.now() / 1000);
+      const remaining = payload.exp - now;
+      if (remaining < sessionTtl / 2) {
+        const nextExpires = now + sessionTtl;
+        const signed = await issue(env, sessionCookie, payload.sub, nextExpires, payload.email);
+        return json(
+          { user: { id: payload.sub, email: payload.email }, expiresAt: nextExpires * 1000 } satisfies Session,
+          200,
+          [cookie(sessionCookie, signed, sessionTtl)],
+        );
+      }
+      return json({ user: { id: payload.sub, email: payload.email }, expiresAt: payload.exp * 1000 } satisfies Session);
+    }
+    return json(guest);
   }
   if (path !== "/api/auth/logout" && (!env.GOOGLE_CLIENT_ID || !env.TURNSTILE_SITE_KEY || !env.TURNSTILE_SECRET)) {
     throw new HttpError(503, "账号登录尚未配置。");

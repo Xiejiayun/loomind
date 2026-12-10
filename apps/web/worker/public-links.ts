@@ -749,8 +749,8 @@ export async function readPublicMap(request: Request, env: Env, id: string, ctx?
   const responseHeaders = securityHeaders({ ETag: etag, "Cache-Control": "no-store" });
   if (ifNoneMatch === etag) return new Response(null, { status: 304, headers: responseHeaders });
 
-  // Edge cache only for un-protected, un-filtered current public maps.
-  const cache = !passwordProtected && !hideNotes && !pinnedRevision ? edgeCache() : null;
+  // Edge cache for all non-password-protected public maps (`effectiveRevision`, `viewTag`, and `grantTag` are in the cache key).
+  const cache = !passwordProtected ? edgeCache() : null;
   const cacheKeyUrl = `https://edge-cache.loomind.internal/public-map/${id}/rev-${effectiveRevision}-${viewTag}-${grantTag}`;
   if (cache) {
     const cacheKey = new Request(cacheKeyUrl);

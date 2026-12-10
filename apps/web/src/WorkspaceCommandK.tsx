@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { FileSearch, GitBranch, Languages, Layers, Plus, Search, Share2, Sparkles, Users } from "lucide-react";
+import { FileSearch, FileUp, GitBranch, Languages, Layers, LayoutGrid, Plus, Search, Share2, Sparkles, Users } from "lucide-react";
 import { getIntlLocale, getLocale, setLocale } from "@mindmap/core/i18n";
 import { captureDbBookmark, dbBookmarkHeaders } from "./db-bookmark.js";
 import { OWNER_HEADER, type MindmapSummary } from "./drafts/shared.js";
@@ -18,7 +18,7 @@ import {
   type WorkspaceCommandItem,
 } from "./workspace-commandk.js";
 
-export function WorkspaceCommandK({ open, owner, maps, workspaces, onClose, onToggleTheme, onToggleLocale, onQuickAiCreate }: {
+export function WorkspaceCommandK({ open, owner, maps, workspaces, onClose, onToggleTheme, onToggleLocale, onQuickAiCreate, onImportFile, onOpenTemplates }: {
   open: boolean;
   owner?: string;
   maps: MindmapSummary[];
@@ -27,6 +27,8 @@ export function WorkspaceCommandK({ open, owner, maps, workspaces, onClose, onTo
   onToggleTheme: () => void;
   onToggleLocale: () => void;
   onQuickAiCreate: (prompt: string) => Promise<void>;
+  onImportFile?: () => void;
+  onOpenTemplates?: () => void;
 }) {
   const { locale, t } = useI18n();
   const intlLocale = getIntlLocale(locale);
@@ -82,6 +84,8 @@ export function WorkspaceCommandK({ open, owner, maps, workspaces, onClose, onTo
           sharedMaps: t.workspace.navShared,
           createWithAi: t.cmdk.createWithAi,
           newMap: t.cmdk.newMap,
+          ...(onImportFile ? { importFile: t.cmdk.importFile } : {}),
+          ...(onOpenTemplates ? { browseTemplates: t.cmdk.browseTemplates } : {}),
           toggleTheme: t.cmdk.toggleTheme,
           toggleLang: t.cmdk.toggleLang,
           switchToLang: t.cmdk.switchToLang,
@@ -94,7 +98,7 @@ export function WorkspaceCommandK({ open, owner, maps, workspaces, onClose, onTo
         },
         formatTime: (updatedAt) => formatRelativeTime(updatedAt, locale),
       }),
-    [query, intlLocale, maps, workspaces, knowledgeHits, t, locale],
+    [query, intlLocale, maps, workspaces, knowledgeHits, t, locale, onImportFile, onOpenTemplates],
   );
 
   useEffect(() => {
@@ -142,6 +146,14 @@ export function WorkspaceCommandK({ open, owner, maps, workspaces, onClose, onTo
       void onQuickAiCreate(item.prompt);
       return;
     }
+    if (item.kind === "import-file") {
+      onImportFile?.();
+      return;
+    }
+    if (item.kind === "templates") {
+      onOpenTemplates?.();
+      return;
+    }
     if (item.kind === "theme") {
       onToggleTheme();
       return;
@@ -160,6 +172,8 @@ export function WorkspaceCommandK({ open, owner, maps, workspaces, onClose, onTo
     if (item.kind === "map") return <GitBranch size={13}/>;
     if (item.kind === "knowledge") return <FileSearch size={13}/>;
     if (item.kind === "new-map") return <Plus size={13}/>;
+    if (item.kind === "import-file") return <FileUp size={13}/>;
+    if (item.kind === "templates") return <LayoutGrid size={13}/>;
     if (item.kind === "theme") return <Sparkles size={13}/>;
     if (item.kind === "locale") return <Languages size={13}/>;
     if (item.spaceId === PERSONAL) return <Layers size={13}/>;

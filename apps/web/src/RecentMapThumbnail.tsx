@@ -1,7 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { CloudError, readViewSnapshot } from "./drafts/cloud.js";
 import { recoverLegacyBranches } from "./drafts/legacy-branches.js";
 import type { LocalDraft, MindmapSummary } from "./drafts/shared.js";
+import { useI18n } from "./i18n.js";
 import { MapThumbnail } from "./MapThumbnail.js";
 import { loadMapState, putSyncedCas, selectMapDraft, type LoadedMapState } from "./persistence.js";
 import { thumbnailKey } from "./thumbnail-cache.js";
@@ -23,12 +24,33 @@ function localPreview(owner: string, id: string, state: LoadedMapState): Preview
 }
 
 export function RecentMapThumbnail({ owner, map, appearance }: { owner: string; map: MindmapSummary; appearance: UiTheme }) {
+  const { t } = useI18n();
+  const hostRef = useRef<HTMLDivElement>(null);
+  const [visible, setVisible] = useState(() => typeof IntersectionObserver === "undefined");
   const { id, revision, updatedAt, localOnly, access, workspaceId } = map;
   const scope = JSON.stringify([owner, id, revision, updatedAt, localOnly, access, workspaceId]);
   const [state, setState] = useState<{ scope: string; preview: PreviewDocument | null }>();
   const preview = state?.scope === scope ? state.preview : undefined;
 
   useEffect(() => {
+    if (visible) return;
+    const element = hostRef.current;
+    if (!element) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setVisible(true);
+          observer.disconnect();
+        }
+      },
+      { root: element.closest(".lm-main-area"), rootMargin: "240px 0px" },
+    );
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [visible]);
+
+  useEffect(() => {
+    if (!visible) return;
     const controller = new AbortController();
     const { signal } = controller;
     setState(undefined);
@@ -61,7 +83,15 @@ export function RecentMapThumbnail({ owner, map, appearance }: { owner: string; 
       }
     })();
     return () => controller.abort();
-  }, [owner, id, revision, updatedAt, localOnly, access, workspaceId, scope]);
+  }, [visible, owner, id, revision, updatedAt, localOnly, access, workspaceId, scope]);
+
+  if (!visible) {
+    return (
+      <div ref={hostRef} className="lm-thumb-observer">
+        <span className="lm-thumb-status">{t.home.loadingPreview}</span>
+      </div>
+    );
+  }
 
   return <MapThumbnail doc={preview === undefined ? undefined : preview?.draft.document ?? null}
     cacheKey={preview?.cacheKey} appearance={appearance} />;

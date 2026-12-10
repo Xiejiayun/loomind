@@ -1,25 +1,102 @@
-import { MAP_ID, OWNER_HEADER } from "../src/drafts/shared.js";
+import { MAP_ID, OWNER_HEADER, type MindmapSummary } from "../src/drafts/shared.js";
 import { PERSONAL, SHARED, type WorkspaceSummary } from "../src/workspace-groups.js";
 import type { DbClient } from "./db-session.js";
 import { HttpError, json, readJson, requireOrigin } from "./http.js";
-import { database, workspaceRole } from "./permissions.js";
+import { accessibleMindmapsListSql, database, workspaceRole, type Access } from "./permissions.js";
 import { invalidatePublicLinkKv } from "./public-links.js";
 import { workspaceTemplates } from "./workspace-templates.js";
 
 const IDEMPOTENCY_TTL_MS = 24 * 60 * 60 * 1000;
 const IDEMPOTENCY_KEY_RE = /^[A-Za-z0-9._:-]{1,128}$/;
+const MAX_BOOTSTRAP_MAPS = 500;
+
+const VISIBLE_WORKSPACES_SQL = `
+  SELECT w.id, w.name, w.created_at AS createdAt,
+    CASE WHEN w.owner = ? THEN 'owner' ELSE wm.role END AS role,
+    (SELECT COUNT(*) FROM workspace_members wm2 WHERE wm2.workspace_id = w.id) AS memberCount
+  FROM workspaces w
+  LEFT JOIN workspace_members wm ON wm.workspace_id = w.id AND wm.subject = ?
+  WHERE w.owner = ? OR w.id IN (SELECT workspace_id FROM workspace_members WHERE subject = ?)
+  ORDER BY w.created_at DESC, w.id
+`;
+
+const PENDING_INBOX_INVITES_SQL = `
+  SELECT i.id, i.type, i.resource_id AS resourceId, i.role, i.inviter_email AS inviterEmail,
+    i.created_at AS createdAt, i.expires_at AS expiresAt, COALESCE(w.name, m.title) AS name
+  FROM direct_invites i
+  LEFT JOIN workspaces w ON i.type = 'workspace' AND w.id = i.resource_id AND w.owner = i.inviter_subject
+  LEFT JOIN mindmaps m ON i.type = 'mindmap' AND m.id = i.resource_id AND m.owner = i.inviter_subject AND m.deleted_at IS NULL
+  WHERE i.invitee_email = ? AND i.status = 'pending' AND i.expires_at > ?
+    AND ((i.type = 'workspace' AND w.id IS NOT NULL) OR (i.type = 'mindmap' AND m.id IS NOT NULL))
+  ORDER BY i.created_at DESC, i.id
+  LIMIT 50
+`;
 
 async function visibleWorkspaces(db: DbClient, subject: string) {
-  const rows = await db.prepare(`
-    SELECT w.id, w.name, w.created_at AS createdAt,
-      CASE WHEN w.owner = ? THEN 'owner' ELSE wm.role END AS role,
-      (SELECT COUNT(*) FROM workspace_members wm2 WHERE wm2.workspace_id = w.id) AS memberCount
-    FROM workspaces w
-    LEFT JOIN workspace_members wm ON wm.workspace_id = w.id AND wm.subject = ?
-    WHERE w.owner = ? OR w.id IN (SELECT workspace_id FROM workspace_members WHERE subject = ?)
-    ORDER BY w.created_at DESC, w.id
-  `).bind(subject, subject, subject, subject).all<WorkspaceSummary>();
+  const rows = await db.prepare(VISIBLE_WORKSPACES_SQL).bind(subject, subject, subject, subject).all<WorkspaceSummary>();
   return rows.results;
+}
+
+type RawBootstrapMap = Omit<MindmapSummary, "shared"> & { workspaceId: string | null; access: Access; shared?: number | boolean };
+type RawInboxInvite = {
+  id: string;
+  type: "workspace" | "mindmap";
+  resourceId: string;
+  role: "viewer" | "editor";
+  inviterEmail: string;
+  createdAt: string;
+  expiresAt: number;
+  name: string;
+};
+
+export async function handleWorkspaceBootstrap(
+  request: Request,
+  env: Env,
+  subject: string | undefined,
+  email: string | undefined,
+): Promise<Response> {
+  if (request.method !== "GET") return json({ error: "请求方法不支持。" }, 405, [], { Allow: "GET" });
+  if (!subject) throw new HttpError(401, "登录已过期，请重新登录后同步。");
+  if (request.headers.get(OWNER_HEADER) !== subject) throw new HttpError(403, "账号已切换，请刷新页面后重试。");
+  const db = database(env);
+  const normalizedEmail = email?.trim().toLowerCase() ?? "";
+
+  const statements: D1PreparedStatement[] = [
+    db.prepare(accessibleMindmapsListSql).bind(subject, MAX_BOOTSTRAP_MAPS),
+    db.prepare(VISIBLE_WORKSPACES_SQL).bind(subject, subject, subject, subject),
+    db.prepare("SELECT space_order FROM workspace_sidebar_orders WHERE subject = ?").bind(subject),
+    ...(normalizedEmail ? [db.prepare(PENDING_INBOX_INVITES_SQL).bind(normalizedEmail, Date.now())] : []),
+  ];
+  const results = await db.batch(statements);
+
+  const rawMaps = (results[0].results as RawBootstrapMap[]) ?? [];
+  const maps: MindmapSummary[] = rawMaps.map((row) => ({
+    id: row.id,
+    title: row.title,
+    revision: row.revision,
+    updatedAt: row.updatedAt,
+    workspaceId: row.workspaceId,
+    access: row.access,
+    shared: Boolean(row.shared),
+  }));
+  const workspaces = (results[1].results as WorkspaceSummary[]) ?? [];
+  const orderRow = (results[2].results as Array<{ space_order?: string }>)?.[0];
+  let order: string[] = [];
+  if (orderRow?.space_order) {
+    try {
+      const parsed = JSON.parse(orderRow.space_order);
+      if (Array.isArray(parsed)) order = parsed as string[];
+    } catch {
+      order = [];
+    }
+  }
+  const rawInvites = normalizedEmail ? ((results[3]?.results as RawInboxInvite[]) ?? []) : [];
+  const inboxInvites = rawInvites.map((row) => ({
+    ...row,
+    expiresAt: new Date(row.expiresAt).toISOString(),
+  }));
+
+  return json({ maps, workspaces, order, inboxInvites });
 }
 
 export async function handleWorkspace(request: Request, env: Env, subject: string | undefined, path: string): Promise<Response> {

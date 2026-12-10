@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createMapAiChatPersistence } from "../src/drafts/ai-chat.js";
 import { AI_STREAM_LIMITS, createTextBudget, readAiText } from "../worker/ai-lifecycle.js";
-import { runProOpenAiStream, type WorkerAiRequest } from "../worker/ai-providers.js";
+import { clearProviderCapabilityCache, runProOpenAiStream, type WorkerAiRequest } from "../worker/ai-providers.js";
 import { readSseFrames } from "../worker/sse.js";
 
 const encoder = new TextEncoder();
@@ -45,7 +45,7 @@ function startProvider(kind: ProviderKind, body: Promise<ReadableStream<Uint8Arr
 }
 
 describe("model deadlines and client cancellation", () => {
-  beforeEach(() => vi.useFakeTimers());
+  beforeEach(() => { clearProviderCapabilityCache(); vi.useFakeTimers(); });
   afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
   it.each(providerKinds)("%s times out pending headers and cancels a late response body", async (kind) => {

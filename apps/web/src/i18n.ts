@@ -1,14 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { getLocale, setLocale, subscribeLocale, toggleLocale, type Locale } from "@mindmap/core/i18n";
 import type { WebMessages } from "./locales/types.js";
-import { zhTW } from "./locales/zh-TW.js";
-import { ja } from "./locales/ja.js";
-import { ko } from "./locales/ko.js";
-import { es } from "./locales/es.js";
-import { fr } from "./locales/fr.js";
-import { de } from "./locales/de.js";
-import { pt } from "./locales/pt.js";
-import { ru } from "./locales/ru.js";
 
 export function useWebLocale(): Locale {
   return useSyncExternalStore(subscribeLocale, getLocale, getLocale);
@@ -211,6 +203,13 @@ const zh: WebMessages = {
     mapTitle: "找不到这张导图",
     mapDesc: "它可能已被删除，或者你没有访问权限。",
   },
+  errorBoundary: {
+    eyebrow: "UNEXPECTED ERROR",
+    title: "页面出现异常",
+    desc: "渲染或网络异常中断了当前视图。你的本机草稿仍安全保存在此浏览器中。",
+    reload: "刷新页面",
+    backToWorkspace: "返回工作区",
+  },
   workspace: {
     sidebarAria: "工作区侧栏",
     libraryAria: "导图导航",
@@ -240,6 +239,7 @@ const zh: WebMessages = {
     navHome: "新建",
     navShared: "共享导图",
     navSearch: "搜索",
+    navMcp: "MCP / Agent",
     navPlanUsage: "方案与用量",
     logoutTitle: "退出登录",
     logoutFailed: "退出失败，请重试。",
@@ -275,6 +275,16 @@ const zh: WebMessages = {
     loadingPreview: "正在加载预览…",
     previewUnavailable: "预览暂不可用",
     viewAll: "查看全部",
+    importFile: "导入文件",
+    importingFile: "正在导入…",
+    importUnsupported: "仅支持 .xmind、.md、.opml、.xml 或 .json 文件。",
+    importTooLarge: (mb: number) => `文件超过大小上限（${mb} MB）。`,
+    importFailed: (detail: string) => `导入文件失败：${detail}`,
+    templates: "模板",
+    templatePickerEyebrow: "TEMPLATES / BUILT-IN",
+    templatePickerTitle: "从内置模板开始",
+    templatePickerDesc: "选择结构与配色方案，快速创建新导图。",
+    useTemplate: "使用此模板",
   },
   cmdk: {
     dialogAria: "全局命令面板",
@@ -285,6 +295,8 @@ const zh: WebMessages = {
     groupActions: "快捷操作",
     knowledgeMatches: (count: number) => `跨图节点命中 (${count})`,
     newMap: "新建导图",
+    importFile: "导入文件（.xmind / .md / .opml / .json）",
+    browseTemplates: "从内置模板创建",
     toggleTheme: "切换暗色 / 亮色主题",
     toggleLang: "切换界面语言",
     switchToLang: (nativeName: string) => `切换语言：${nativeName}`,
@@ -799,6 +811,13 @@ const en: WebMessages = {
     mapTitle: "Mind map not found",
     mapDesc: "It may have been deleted or you don't have access.",
   },
+  errorBoundary: {
+    eyebrow: "UNEXPECTED ERROR",
+    title: "Something went wrong",
+    desc: "A rendering or network error interrupted this view. Your local drafts remain saved in this browser.",
+    reload: "Reload",
+    backToWorkspace: "Back to workspace",
+  },
   workspace: {
     sidebarAria: "Workspace sidebar",
     libraryAria: "Mind map library",
@@ -828,6 +847,7 @@ const en: WebMessages = {
     navHome: "New",
     navShared: "Shared maps",
     navSearch: "Search",
+    navMcp: "MCP / Agent",
     navPlanUsage: "Plan & Usage",
     logoutTitle: "Sign out",
     logoutFailed: "Sign out failed. Please try again.",
@@ -863,6 +883,16 @@ const en: WebMessages = {
     loadingPreview: "Loading preview…",
     previewUnavailable: "Preview unavailable",
     viewAll: "View all",
+    importFile: "Import file",
+    importingFile: "Importing…",
+    importUnsupported: "Only .xmind, .md, .opml, .xml, or .json files are supported.",
+    importTooLarge: (mb: number) => `File exceeds the ${mb} MB limit.`,
+    importFailed: (detail: string) => `Import failed: ${detail}`,
+    templates: "Templates",
+    templatePickerEyebrow: "TEMPLATES / BUILT-IN",
+    templatePickerTitle: "Start from a built-in template",
+    templatePickerDesc: "Pick a structure and theme to spin up a new mind map.",
+    useTemplate: "Use template",
   },
   cmdk: {
     dialogAria: "Global command palette",
@@ -873,6 +903,8 @@ const en: WebMessages = {
     groupActions: "Quick Actions",
     knowledgeMatches: (count: number) => `Knowledge Matches (${count})`,
     newMap: "New mind map",
+    importFile: "Import file (.xmind / .md / .opml / .json)",
+    browseTemplates: "Create from built-in template",
     toggleTheme: "Toggle dark / light theme",
     toggleLang: "Switch language",
     switchToLang: (nativeName: string) => `Switch language: ${nativeName}`,
@@ -1193,24 +1225,94 @@ const en: WebMessages = {
   },
 };
 
-const DICT: Record<Locale, WebMessages> = {
+const LOADED_DICT: Partial<Record<Locale, WebMessages>> = {
   zh,
-  "zh-TW": zhTW,
   en,
-  ja,
-  ko,
-  es,
-  fr,
-  de,
-  pt,
-  ru,
 };
 
+type LazyLocale = Exclude<Locale, "zh" | "en">;
+
+const LOCALE_LOADERS: Record<LazyLocale, () => Promise<WebMessages>> = {
+  "zh-TW": () => import("./locales/zh-TW.js").then((m) => m.zhTW),
+  ja: () => import("./locales/ja.js").then((m) => m.ja),
+  ko: () => import("./locales/ko.js").then((m) => m.ko),
+  es: () => import("./locales/es.js").then((m) => m.es),
+  fr: () => import("./locales/fr.js").then((m) => m.fr),
+  de: () => import("./locales/de.js").then((m) => m.de),
+  pt: () => import("./locales/pt.js").then((m) => m.pt),
+  ru: () => import("./locales/ru.js").then((m) => m.ru),
+};
+
+const inFlightLoads = new Map<Locale, Promise<WebMessages>>();
+const loadListeners = new Set<() => void>();
+let loadedVersion = 0;
+
+function notifyLocaleLoaded(): void {
+  loadedVersion += 1;
+  for (const listener of loadListeners) listener();
+}
+
+export function subscribeWebLocaleMessages(listener: () => void): () => void {
+  loadListeners.add(listener);
+  return () => {
+    loadListeners.delete(listener);
+  };
+}
+
+function getLoadedVersion(): number {
+  return loadedVersion;
+}
+
+export function isWebLocaleLoaded(locale: Locale): boolean {
+  return Boolean(LOADED_DICT[locale]);
+}
+
+export function loadWebLocale(locale: Locale): Promise<WebMessages> {
+  const existing = LOADED_DICT[locale];
+  if (existing) return Promise.resolve(existing);
+  const pending = inFlightLoads.get(locale);
+  if (pending) return pending;
+  const loader = LOCALE_LOADERS[locale as LazyLocale];
+  if (!loader) return Promise.resolve(en);
+  const promise = loader()
+    .then((messages) => {
+      LOADED_DICT[locale] = messages;
+      inFlightLoads.delete(locale);
+      notifyLocaleLoaded();
+      return messages;
+    })
+    .catch(() => {
+      inFlightLoads.delete(locale);
+      return en;
+    });
+  inFlightLoads.set(locale, promise);
+  return promise;
+}
+
+// Automatically prefetch the active locale whenever the user switches to a non-default language.
+subscribeLocale(() => {
+  const next = getLocale();
+  if (!LOADED_DICT[next]) {
+    void loadWebLocale(next);
+  }
+});
+if (!LOADED_DICT[getLocale()]) {
+  void loadWebLocale(getLocale());
+}
+
 export function getWebMessages(locale: Locale = getLocale()): WebMessages {
-  return DICT[locale] ?? DICT.en;
+  const loaded = LOADED_DICT[locale];
+  if (loaded) return loaded;
+  void loadWebLocale(locale);
+  return en;
 }
 
 export function useI18n() {
   const locale = useWebLocale();
-  return { locale, t: DICT[locale] ?? DICT.en, setLocale, toggleLocale };
+  useSyncExternalStore(subscribeWebLocaleMessages, getLoadedVersion, getLoadedVersion);
+  const loaded = LOADED_DICT[locale];
+  if (!loaded) {
+    void loadWebLocale(locale);
+  }
+  return { locale, t: loaded ?? en, setLocale, toggleLocale };
 }
