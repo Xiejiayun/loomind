@@ -123,6 +123,7 @@ export function buildPitchPromptsForWorker(
 export function buildDegradedPitchGapResult(
   req: WorkerAiRequest,
   degradedReason: string,
+  usedWebSearch = false,
 ): PitchGapResearchResult {
   const payload = req.pitchPayload!;
   const gapQuery = payload.gapQuery!;
@@ -158,7 +159,7 @@ export function buildDegradedPitchGapResult(
     epistemic: "synthesis",
     citations: [],
     caveat: reasonNote,
-    usedWebSearch: false,
+    usedWebSearch,
     degradedReason: degradedReason.slice(0, 120),
   };
 }

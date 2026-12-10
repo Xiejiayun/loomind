@@ -1,5 +1,6 @@
 import { isChineseLocale } from "@mindmap/core/i18n";
-import type { StreamEmit, WorkerAiRequest } from "./ai-providers.js";
+import { abortable, AiGenerationError, cancelAiBody, readAiText, RequiredWebSearchError } from "./ai-lifecycle.js";
+import { hasRealProConfig, resolveModelEndpointForIntent, type StreamEmit, type WorkerAiRequest } from "./ai-providers.js";
 import { readJson } from "./http.js";
 
 const MAX_SOURCES = 5;
@@ -11,6 +12,7 @@ const MONTHLY_SEARCH_LIMIT = 1_000;
 const USER_DAILY_SEARCH_LIMIT = 20;
 const SEARCH_TIMEOUT_MS = 12_000;
 const DEEP_SEARCH_TIMEOUT_MS = 16_000;
+const GATEWAY_SEARCH_TIMEOUT_MS = 60_000;
 const TAVILY_CACHE_TTL_SECONDS = 15 * 60;
 const D1_SEARCH_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const WEB_READER_TIMEOUT_MS = 4_000;
@@ -139,6 +141,7 @@ class SearchQuotaReached extends Error {}
 
 export type SearchSourceType = "official" | "docs" | "community" | "web";
 export type SearchAngleKind = "primary" | "specs" | "cases" | "critique";
+type SearchProvider = "pro_gateway" | "azure_bing" | "tavily";
 
 export interface SearchSource {
   title: string;
@@ -147,7 +150,7 @@ export interface SearchSource {
   sourceType: SearchSourceType;
   description?: string;
   angle?: SearchAngleKind;
-  provider?: "azure_bing" | "tavily";
+  provider?: SearchProvider;
 }
 
 export interface SearchSourceContext {
@@ -581,7 +584,7 @@ export function normalizeSearchSources(
         ? item.angle
         : undefined;
     const provider =
-      "provider" in item && (item.provider === "azure_bing" || item.provider === "tavily")
+      "provider" in item && (item.provider === "pro_gateway" || item.provider === "azure_bing" || item.provider === "tavily")
         ? item.provider
         : undefined;
 
@@ -800,6 +803,20 @@ async function reserveSearchCredit(env: Env, subject?: string): Promise<void> {
   if (!reservation.meta.changes) throw new SearchQuotaReached();
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function readUrlCitation(annotation: Record<string, unknown>, partText: string) {
+  const citation = isRecord(annotation.url_citation) ? annotation.url_citation : annotation;
+  const start = typeof annotation.start_index === "number" ? Math.max(0, annotation.start_index - 180) : 0;
+  const end = typeof annotation.end_index === "number" ? annotation.end_index + 240 : 420;
+  const content = typeof citation.snippet === "string" && citation.snippet
+    ? citation.snippet
+    : partText.slice(start, end).trim();
+  return { url: citation.url, title: citation.title, content };
+}
+
 /**
  * Extracts normalized search candidates from Azure AI Foundry / Azure OpenAI Responses
  * Grounding with Bing Search responses (supporting `url_citation` annotations, `webPages.value`,
@@ -860,18 +877,8 @@ export function parseAzureBingGroundingResponse(
             for (const ann of p.annotations) {
               if (!ann || typeof ann !== "object") continue;
               const a = ann as Record<string, unknown>;
-              const citation = (a.url_citation && typeof a.url_citation === "object"
-                ? (a.url_citation as Record<string, unknown>)
-                : a);
-              const url = citation.url;
-              const title = citation.title;
-              let snippet = typeof citation.snippet === "string" ? citation.snippet : "";
-              if (!snippet && partText) {
-                const start = typeof a.start_index === "number" ? Math.max(0, a.start_index - 180) : 0;
-                const end = typeof a.end_index === "number" ? Math.min(partText.length, a.end_index + 240) : Math.min(partText.length, 420);
-                snippet = partText.slice(start, end).trim();
-              }
-              pushCandidate(url, title, snippet, 0.92);
+              const { url, title, content } = readUrlCitation(a, partText);
+              pushCandidate(url, title, content, 0.92);
             }
           }
         }
@@ -1394,7 +1401,116 @@ export interface SearchBeforeGenerationResult {
   usedWebSearch: boolean;
   degraded: boolean;
   degradeReason?: string;
-  providers?: Array<"azure_bing" | "tavily">;
+  providers?: SearchProvider[];
+}
+
+function getGatewaySearchPlan(req: WorkerAiRequest, rewrittenQuery?: string): SearchPlan {
+  const pitch = req.pitchPayload;
+  // The canonical digest starts with the map title. Its remaining lines may contain private notes.
+  const pitchTopic = pitch?.slide?.headline || pitch?.outline?.deckTitle ||
+    pitch?.signalDigest.match(/^# MINDMAP SIGNAL DIGEST: ([^\r\n]+)/u)?.[1] || pitch?.intent.goal;
+  const text = (req.intent === "pitch_research_gap" && pitch?.gapQuery?.gapPrompt) ||
+    rewrittenQuery?.trim() || pitchTopic || resolveRawSearchText(req) || req.confirmedIntentSpec?.topic ||
+    (pitch ? pitch.intent.scenario.replaceAll("_", " ") : "mind mapping " + req.intent);
+  const query = cleanSearchQuery(text);
+  const promptDomains = extractPromptDomains(query);
+  return { query, promptDomains, entityTokens: extractEntityTokens(query), officialIntent: OFFICIAL_INTENT_RE.test(query) };
+}
+
+function getGatewaySearchSources(data: unknown, plan: SearchPlan, deep: boolean): SearchSource[] {
+  if (!isRecord(data) || data.error || data.incomplete_details ||
+      (data.status !== undefined && data.status !== "completed") || !Array.isArray(data.output)) {
+    throw new RequiredWebSearchError("INVALID_OUTPUT");
+  }
+  const output = data.output.filter(isRecord);
+  const calls = output.filter((item) => item.type === "web_search_call" && item.status === "completed");
+  const searched = calls.some(({ action }) => isRecord(action) && action.type === "search");
+  if (!searched) throw new RequiredWebSearchError("INVALID_OUTPUT");
+
+  const candidates: Array<{ url: unknown; title: unknown; content: unknown }> = [];
+  for (const message of output) {
+    if (message.type !== "message" || !Array.isArray(message.content)) continue;
+    for (const part of message.content) {
+      if (!isRecord(part) || part.type !== "output_text" || !Array.isArray(part.annotations)) continue;
+      const text = typeof part.text === "string" ? part.text : "";
+      for (const annotation of part.annotations) {
+        if (isRecord(annotation) && annotation.type === "url_citation") {
+          candidates.push(readUrlCitation(annotation, text));
+        }
+      }
+    }
+  }
+  // Prefer the cited title and snippet when the tool lists the same URL with less metadata.
+  for (const call of calls) {
+    if (!isRecord(call.action) || !Array.isArray(call.action.sources)) continue;
+    for (const source of call.action.sources) {
+      if (isRecord(source)) candidates.push({ url: source.url, title: source.title, content: source.snippet });
+    }
+  }
+  const publicSources = candidates.filter((source) => typeof source.url === "string" && isPublicWebUrl(source.url));
+  return normalizeSearchSources(publicSources, {
+    ...plan,
+    maxSources: deep ? DEEP_MAX_SOURCES : MAX_SOURCES,
+    singleDomainTarget: plan.promptDomains.length === 1,
+  }).map((source) => ({ ...source, provider: "pro_gateway" }));
+}
+
+/** Performs a fresh, mandatory tool call before a real Pro action. */
+export async function searchWithProGateway(
+  env: Env,
+  req: WorkerAiRequest,
+  emit: StreamEmit,
+  signal: AbortSignal,
+  options?: Pick<SearchBeforeGenerationOptions, "searchQuery" | "searchAngles" | "researchMode">,
+): Promise<SearchBeforeGenerationResult> {
+  signal.throwIfAborted();
+  const isEn = Boolean(req.locale && !isChineseLocale(req.locale));
+  const step = { id: req.intent === "pitch_research_gap" ? "pitch-gap-search" : "web-search", phase: "search" };
+  const plan = getGatewaySearchPlan(req, options?.searchQuery);
+  const deep = req.intent === "deepDive" || (options?.researchMode ?? req.researchMode ?? req.userIntentHints?.researchMode) === "deep";
+  const query = deep
+    ? planMultiAngleSearchQueries(plan, { extraAngles: options?.searchAngles }).map((item) => item.query).join("\n")
+    : plan.query;
+  emit("step", { ...step, status: "running", title: isEn ? "Searching web sources…" : "正在联网检索…", detail: plan.query });
+
+  const deadline = AbortSignal.any([signal, AbortSignal.timeout(GATEWAY_SEARCH_TIMEOUT_MS)]);
+  try {
+    if (!hasRealProConfig(env)) throw new RequiredWebSearchError("UPSTREAM_ERROR");
+    const { baseUrl, apiKey, model } = resolveModelEndpointForIntent(env, "generate_map");
+    const response = await abortable(fetch(`${baseUrl}/responses`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
+      redirect: "manual",
+      signal: deadline,
+      body: JSON.stringify({
+        model,
+        tools: [{ type: "web_search_preview" }],
+        tool_choice: "required",
+        instructions: "Begin by running a keyword search with the web search tool for the supplied topic, even when you already know the URL. Use the search results to identify authoritative sources. Cite their exact URLs and provide concise factual notes.",
+        input: query,
+      }),
+    }), deadline, (late) => cancelAiBody(late.body));
+    if (!response.ok) {
+      cancelAiBody(response.body);
+      throw new RequiredWebSearchError("UPSTREAM_ERROR");
+    }
+    const text = await readAiText(response, deadline, 384 * 1024);
+    const sources = getGatewaySearchSources(JSON.parse(text), plan, deep);
+    deadline.throwIfAborted();
+    emit("step", {
+      ...step, status: "done", count: sources.length,
+      title: isEn ? `Web search completed · ${sources.length} sources` : `联网检索完成 · ${sources.length} 个来源`,
+      sources: sources.map(({ title, url, domain, sourceType }) => ({ title, url, domain, sourceType })),
+    });
+    return { sources, usedWebSearch: true, degraded: false, providers: ["pro_gateway"] };
+  } catch (error) {
+    signal.throwIfAborted();
+    emit("step", { ...step, status: "error", title: isEn ? "Web search failed" : "联网检索失败" });
+    if (deadline.aborted) throw new RequiredWebSearchError("UPSTREAM_TIMEOUT");
+    if (error instanceof RequiredWebSearchError) throw error;
+    if (error instanceof SyntaxError || error instanceof AiGenerationError) throw new RequiredWebSearchError("INVALID_OUTPUT");
+    throw new RequiredWebSearchError("UPSTREAM_ERROR");
+  }
 }
 
 export async function searchBeforeGenerationDetailed(

@@ -19,6 +19,7 @@
     "AUTH_ORIGIN": "https://loomind.jeremyxie.com",
     "TURNSTILE_SITE_KEY": "0x4AAAAAAGSMsKL2gyj9cijh",
     "PRO_LLM_MODEL": "gpt-6.2-sol",
+    "PRO_WEB_SEARCH_REQUIRED": "true",
     "AI_PRO_DAILY_LIMIT": "100",
     "AI_ALLOW_MOCK": "false"
   },

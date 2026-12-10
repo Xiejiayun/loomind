@@ -101,6 +101,8 @@ export interface AiConfigResponse {
   tier: AiTier;
   available: boolean;
   webSearchAvailable?: boolean;
+  /** The host requires a completed web search for every AI generation. */
+  webSearchRequired?: boolean;
   azureBingAvailable?: boolean;
   multiModelCouncilAvailable?: boolean;
   docIntelligenceAvailable?: boolean;
@@ -424,6 +426,7 @@ export interface AiStreamMeta {
   providerLabel: string;
   modelLabel: string;
   isMock: boolean;
+  webSearchRequired?: boolean;
   remainingToday: number;
   dailyLimit: number;
 }

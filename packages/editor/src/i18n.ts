@@ -120,7 +120,7 @@ const zh: EditorMessages = {
     reviewModeLabel: "提案审阅",
     reviewModeTitle: "开启后，AI 修改先以画布空间 Diff 预览，支持按分支逐条采纳或拒绝",
     deepResearchLabel: "深度检索",
-    deepResearchTitle: "强制开启多视角联网检索（官方规格 + 实战案例 + 局限与反方），优先调用 Azure Bing Grounding / Tavily",
+    deepResearchTitle: "从官方资料、实际案例和局限等多个角度检索当前主题",
     councilModeLabel: "多模型思辨",
     councilModeTitle: "开启后，由第二模型作为反方挑战者补充盲点、反共识视角与跨分支冲突连线",
     importSourceDocLabel: "导入文档溯源",
@@ -133,6 +133,7 @@ const zh: EditorMessages = {
     multiContext: (title: string, count: number) => `${title} 等 ${count} 个节点`,
     pending: "正在等待结果…",
     searchHint: "按需联网核验权威资料；个人规划、笔记提炼与画布修改直接生成。",
+    requiredSearchHint: "每次生成前都会联网搜索。搜索失败时，请重试。",
     referencesHeading: (count: number) => `参考来源 (${count})`,
     sourceTypeLabels: {
       official: "官网",
@@ -827,7 +828,7 @@ const en: EditorMessages = {
     reviewModeLabel: "Review Diff",
     reviewModeTitle: "Preview AI edits as canvas spatial diffs with per-branch Accept / Reject before applying",
     deepResearchLabel: "Deep Research",
-    deepResearchTitle: "Force multi-angle web search (official specs + benchmarks/cases + pitfalls/counterpoints) via Azure Bing Grounding / Tavily",
+    deepResearchTitle: "Search the topic from several angles, including official sources, case studies, and limitations",
     councilModeLabel: "Council",
     councilModeTitle: "Invoke a second contrarian model to add a blind-spot & challenge branch after primary generation",
     importSourceDocLabel: "Attach Doc",
@@ -840,6 +841,7 @@ const en: EditorMessages = {
     multiContext: (title: string, count: number) => `${title} +${count - 1} more`,
     pending: "Waiting for results…",
     searchHint: "Web search runs only when live facts or docs are needed; notes and plans generate directly.",
+    requiredSearchHint: "The AI searches the web before generating content. If the search fails, retry the request.",
     referencesHeading: (count: number) => `References (${count})`,
     sourceTypeLabels: {
       official: "Official",

@@ -3,13 +3,16 @@ GOOGLE_CLIENT_ID=
 TURNSTILE_SITE_KEY=
 TURNSTILE_SECRET=
 SESSION_SECRET=
-# Required for real Pro generation.
-TAVILY_API_KEY=
+# Real Pro generation uses the same gateway and model for its required web search.
 PRO_LLM_BASE_URL=
 PRO_LLM_API_KEY=
 PRO_LLM_MODEL=gpt-6.2-sol
+PRO_WEB_SEARCH_REQUIRED=true
 AI_PRO_DAILY_LIMIT=100
 AI_ALLOW_MOCK=false
+
+# Optional search provider when PRO_WEB_SEARCH_REQUIRED=false.
+TAVILY_API_KEY=
 
 # Optional Multi-Model Routing & Council (e.g. Gemini Neon router + Grok 4.7 challenger)
 PRO_ROUTER_MODEL=
@@ -18,7 +21,7 @@ PRO_CRITIC_BASE_URL=
 PRO_CRITIC_API_KEY=
 
 # Optional Azure $50/mo Pay-As-You-Go / Free-Tier Stack (no fixed-cost Azure AI Search required)
-# 1) Azure AI Foundry Grounding with Bing Search (primary/co-provider web grounding)
+# 1) Azure AI Foundry Grounding with Bing Search (conditional search with PRO_WEB_SEARCH_REQUIRED=false)
 AZURE_BING_GROUNDING_ENDPOINT=
 AZURE_BING_GROUNDING_API_KEY=
 AZURE_BING_GROUNDING_MODEL=

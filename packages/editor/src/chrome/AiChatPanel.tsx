@@ -1230,9 +1230,10 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
                             >
                               <Pencil className="h-3 w-3" /> {t.aiChat.editPromptBtn}
                             </button>
-                            {(msg.errorCode === "UPSTREAM_TIMEOUT" ||
-                              msg.errorCode === "UPSTREAM_ERROR" ||
-                              msg.errorCode === "NETWORK_ERROR") && (
+                            {!aiRuntime?.config?.webSearchRequired &&
+                              (msg.errorCode === "UPSTREAM_TIMEOUT" ||
+                                msg.errorCode === "UPSTREAM_ERROR" ||
+                                msg.errorCode === "NETWORK_ERROR") && (
                               <button
                                 type="button"
                                 disabled={busy}
@@ -1578,7 +1579,9 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
                 aiRuntime.config?.available &&
                 !aiRuntime.config.isMock &&
                 aiRuntime.config.webSearchAvailable !== false && (
-                  <p className={`mb-1.5 text-[10.5px] ${mutedTextCls}`}>{t.aiChat.searchHint}</p>
+                  <p className={`mb-1.5 text-[10.5px] ${mutedTextCls}`}>
+                    {aiRuntime.config.webSearchRequired ? t.aiChat.requiredSearchHint : t.aiChat.searchHint}
+                  </p>
                 )}
               <div className="flex items-end gap-1.5 rounded-[8px] border border-[var(--lm-border-subtle)] bg-[var(--lm-bg-canvas)] px-2.5 py-2 transition focus-within:border-[var(--lm-accent-border)]">
                 <textarea

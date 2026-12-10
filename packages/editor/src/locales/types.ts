@@ -97,6 +97,7 @@ export interface EditorMessages {
     multiContext: (title: string, count: number) => string;
     pending: string;
     searchHint: string;
+    requiredSearchHint: string;
     referencesHeading: (count: number) => string;
     sourceTypeLabels: {
       official: string;
