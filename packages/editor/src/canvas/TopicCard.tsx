@@ -370,7 +370,7 @@ export const TopicCard: React.FC<TopicCardProps> = React.memo(
                   e.stopPropagation();
                   onUpdateCallout(topic.id, null);
                 }}
-                className="absolute -right-1.5 -top-1.5 flex h-4 w-4 items-center justify-center rounded-full bg-amber-400 text-amber-950 opacity-0 shadow-xs transition group-hover/co:opacity-100 hover:bg-amber-500"
+                className="absolute -right-1.5 -top-1.5 flex h-4 w-4 items-center justify-center rounded-full bg-amber-400 text-amber-950 opacity-0 shadow-xs transition group-hover/co:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100 hover:bg-amber-500"
                 title={t.topic.deleteCalloutTitle}
                 aria-label={t.topic.deleteCalloutTitle}
               >

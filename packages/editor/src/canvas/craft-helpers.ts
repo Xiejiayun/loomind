@@ -217,3 +217,38 @@ export function shouldAutoFitStreamingBounds(opts: {
   const dy = Math.abs(opts.nextBounds.y - opts.prevBounds.y);
   return dw >= 16 || dh >= 16 || dx >= 16 || dy >= 16;
 }
+
+export const MULTI_SELECT_SWATCHES_LIGHT: ReadonlyArray<{ fillColor: string; strokeColor: string; label: string }> = [
+  { fillColor: "#EFF6FFFF", strokeColor: "#3B82F6FF", label: "Blue" },
+  { fillColor: "#ECFDF5FF", strokeColor: "#10B981FF", label: "Emerald" },
+  { fillColor: "#FEF3C7FF", strokeColor: "#F59E0BFF", label: "Amber" },
+  { fillColor: "#FEF2F2FF", strokeColor: "#EF4444FF", label: "Rose" },
+  { fillColor: "#F5F3FFFF", strokeColor: "#8B5CF6FF", label: "Violet" },
+  { fillColor: "#F1F5F9FF", strokeColor: "#64748BFF", label: "Slate" },
+];
+
+export const MULTI_SELECT_SWATCHES_DARK: ReadonlyArray<{ fillColor: string; strokeColor: string; label: string }> = [
+  { fillColor: "#172554FF", strokeColor: "#60A5FAFF", label: "Blue" },
+  { fillColor: "#064E3BFF", strokeColor: "#34D399FF", label: "Emerald" },
+  { fillColor: "#451A03FF", strokeColor: "#FBBF24FF", label: "Amber" },
+  { fillColor: "#450A0AFF", strokeColor: "#F87171FF", label: "Rose" },
+  { fillColor: "#2E1065FF", strokeColor: "#A78BFAFF", label: "Violet" },
+  { fillColor: "#1E293BFF", strokeColor: "#94A3B8FF", label: "Slate" },
+];
+
+export function getMultiSelectRecolorSwatches(isDark: boolean) {
+  return isDark ? MULTI_SELECT_SWATCHES_DARK : MULTI_SELECT_SWATCHES_LIGHT;
+}
+
+export function restoreTopicDomFocus(
+  container: HTMLElement | null | undefined,
+  topicId: string | null | undefined,
+): void {
+  if (!container || !topicId) return;
+  const escaped =
+    typeof CSS !== "undefined" && typeof CSS.escape === "function"
+      ? CSS.escape(topicId)
+      : topicId.replace(/["\\]/g, "\\$&");
+  const el = container.querySelector<HTMLElement>(`[data-topic-id="${escaped}"]`);
+  el?.focus({ preventScroll: true });
+}

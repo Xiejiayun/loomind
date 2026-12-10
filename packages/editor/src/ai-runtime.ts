@@ -39,6 +39,7 @@ export interface AiChatMessage {
   pivotSuggestions?: PivotSuggestion[];
   requestPrompt?: string;
   requestAction?: string;
+  requestTargetTopicId?: string;
   errorCode?: AiErrorCode;
   partialNodeCount?: number;
   mutation?: {

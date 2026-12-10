@@ -313,6 +313,28 @@ export interface EditorMessages {
     recolor: string;
     defaultGroupBoundary: string;
     defaultGroupSummary: string;
+    editRelationshipAria: string;
+    relationshipLabelPlaceholder: string;
+    relationshipLineStyle: string;
+    lineSolid: string;
+    lineDashed: string;
+    lineDotted: string;
+    deleteRelationship: string;
+    editBoundaryAria: string;
+    boundaryLabelPlaceholder: string;
+    boundaryShape: string;
+    boundaryShapeRounded: string;
+    boundaryShapeCloud: string;
+    boundaryShapeBracket: string;
+    boundaryShapeWaves: string;
+    deleteBoundary: string;
+    semanticKinds: {
+      depends: string;
+      blocks: string;
+      supports: string;
+      contradicts: string;
+      relates: string;
+    };
   };
   topic: {
     editCalloutTitle: string;
@@ -327,7 +349,9 @@ export interface EditorMessages {
     bold: string;
     italic: string;
     strike: string;
+    code: string;
     highlight: string;
+    clearFormatting: string;
     unsupportedImageMime: string;
     deleteImage: string;
     imageTooLarge: string;

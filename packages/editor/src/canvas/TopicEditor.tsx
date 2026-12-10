@@ -5,7 +5,7 @@ import TextStyle from "@tiptap/extension-text-style";
 import Color from "@tiptap/extension-color";
 import Highlight from "@tiptap/extension-highlight";
 import Link from "@tiptap/extension-link";
-import { Bold, Highlighter, Italic, Strikethrough } from "lucide-react";
+import { Bold, Code, Highlighter, Italic, RemoveFormatting, Strikethrough } from "lucide-react";
 import type { RichTextDoc } from "@loomind/core";
 import { useEditorI18n } from "../i18n.js";
 import {
@@ -120,6 +120,7 @@ export const TopicEditor: React.FC<TopicEditorProps> = ({
             }`}
             onClick={() => editor.chain().focus().toggleBold().run()}
             title={t.topic.bold}
+            aria-label={t.topic.bold}
           >
             <Bold className="h-3.5 w-3.5" />
           </button>
@@ -132,6 +133,7 @@ export const TopicEditor: React.FC<TopicEditorProps> = ({
             }`}
             onClick={() => editor.chain().focus().toggleItalic().run()}
             title={t.topic.italic}
+            aria-label={t.topic.italic}
           >
             <Italic className="h-3.5 w-3.5" />
           </button>
@@ -144,8 +146,22 @@ export const TopicEditor: React.FC<TopicEditorProps> = ({
             }`}
             onClick={() => editor.chain().focus().toggleStrike().run()}
             title={t.topic.strike}
+            aria-label={t.topic.strike}
           >
             <Strikethrough className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            className={`rounded p-1 transition hover:bg-[var(--lm-bg-hover)] ${
+              editor.isActive("code")
+                ? "bg-[var(--lm-iris-soft)] text-[var(--lm-iris)]"
+                : "text-[var(--lm-text-secondary)] hover:text-[var(--lm-text-primary)]"
+            }`}
+            onClick={() => editor.chain().focus().toggleCode().run()}
+            title={t.topic.code}
+            aria-label={t.topic.code}
+          >
+            <Code className="h-3.5 w-3.5" />
           </button>
           <button
             type="button"
@@ -156,8 +172,18 @@ export const TopicEditor: React.FC<TopicEditorProps> = ({
             }`}
             onClick={() => editor.chain().focus().toggleHighlight({ color: DEFAULT_HIGHLIGHT_HEX8 }).run()}
             title={t.topic.highlight}
+            aria-label={t.topic.highlight}
           >
             <Highlighter className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            className="rounded p-1 text-[var(--lm-text-secondary)] transition hover:bg-[var(--lm-bg-hover)] hover:text-[var(--lm-text-primary)]"
+            onClick={() => editor.chain().focus().unsetAllMarks().run()}
+            title={t.topic.clearFormatting}
+            aria-label={t.topic.clearFormatting}
+          >
+            <RemoveFormatting className="h-3.5 w-3.5" />
           </button>
         </div>
       )}

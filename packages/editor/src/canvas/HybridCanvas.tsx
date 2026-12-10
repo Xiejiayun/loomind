@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import * as Popover from "@radix-ui/react-popover";
 import { useGesture } from "@use-gesture/react";
-import { ArrowLeft, BoxSelect, Link2, Palette, Sparkles, SquareDashedBottom, X } from "lucide-react";
+import { ArrowLeft, BoxSelect, Eraser, Link2, Palette, Sparkles, SquareDashedBottom, X } from "lucide-react";
 import {
   collectAllTopics,
   createRichText,
@@ -40,7 +41,13 @@ import { SvgLayer } from "./SvgLayer.js";
 import type { AiProposalItem, NodeAiActionKind } from "@loomind/ai";
 import { preloadTopicEditor } from "./TopicCard.js";
 import { TopicQuickPill } from "./TopicQuickPill.js";
-import { pickFocusTopicAfterDelete, shouldAutoFitStreamingBounds } from "./craft-helpers.js";
+import { BoundaryEditPopover, RelationshipEditPopover } from "./DecorationEditPopover.js";
+import {
+  getMultiSelectRecolorSwatches,
+  pickFocusTopicAfterDelete,
+  restoreTopicDomFocus,
+  shouldAutoFitStreamingBounds,
+} from "./craft-helpers.js";
 import {
   applyWheelGesture,
   computeFitCameraForBounds,
@@ -1232,17 +1239,24 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
       } else {
         selectTopics([topicId]);
       }
+      if (!editingTopicId) {
+        restoreTopicDomFocus(containerRef.current, topicId);
+      }
     },
-    [selectTopics, connectSourceId, onCompleteConnectRelationship],
+    [selectTopics, connectSourceId, onCompleteConnectRelationship, editingTopicId, containerRef],
   );
 
   const handleCommitEdit = useCallback(
     (topicId: string, title: RichTextDoc) => {
+      const shouldRestoreFocus = Boolean(containerRef.current?.contains(document.activeElement));
       dispatch({ type: "topic/setTitle", sheetId: sheet.id, topicId, title }, { coalesceKey: `edit:${topicId}` });
       setEditingTopicId(null);
       setInitialEditChar(undefined);
+      if (shouldRestoreFocus) {
+        requestAnimationFrame(() => restoreTopicDomFocus(containerRef.current, topicId));
+      }
     },
-    [dispatch, sheet.id, setEditingTopicId],
+    [dispatch, sheet.id, setEditingTopicId, containerRef],
   );
 
   const handleDoubleClickBlank = (e: React.MouseEvent) => {
@@ -1330,9 +1344,13 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
   );
 
   const handleCancelEdit = useCallback(() => {
+    const focusId = editingTopicId ?? sceneRef.current.selectedTopicIds[0];
     setEditingTopicId(null);
     setInitialEditChar(undefined);
-  }, [setEditingTopicId]);
+    if (focusId) {
+      requestAnimationFrame(() => restoreTopicDomFocus(containerRef.current, focusId));
+    }
+  }, [editingTopicId, setEditingTopicId, containerRef]);
 
   const handleToggleCollapse = useCallback(
     (id: string) => dispatch({ type: "topic/toggleCollapse", sheetId: sheet.id, topicId: id }),
@@ -1435,6 +1453,19 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
   const singleSelectedId = selectedTopicIds.length === 1 ? selectedTopicIds[0] : null;
   const singleSelectedTopic = singleSelectedId ? topicMap.get(singleSelectedId) : undefined;
   const singleSelectedNode = singleSelectedId ? renderLayout.nodes.get(singleSelectedId) : undefined;
+  const selectedRelationship = selectedRelationshipId
+    ? sheet.relationships.find((r) => r.id === selectedRelationshipId)
+    : undefined;
+  const selectedLayoutRelationship = selectedRelationshipId
+    ? svgLayout.relationships.find((r) => r.id === selectedRelationshipId)
+    : undefined;
+  const selectedBoundary = selectedBoundaryId
+    ? sheet.boundaries.find((b) => b.id === selectedBoundaryId)
+    : undefined;
+  const selectedLayoutBoundary = selectedBoundaryId
+    ? svgLayout.boundaries.find((b) => b.id === selectedBoundaryId)
+    : undefined;
+  const recolorSwatches = useMemo(() => getMultiSelectRecolorSwatches(palette.isDark), [palette.isDark]);
   const connectSourceTopic = connectSourceId ? topicMap.get(connectSourceId) : undefined;
 
   const selectionAnnouncement = useMemo(
@@ -1646,6 +1677,48 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
           />
         )}
 
+      {/* Selected Relationship / Boundary Inline Editor Popover (desktop + touch friendly) */}
+      {!readOnly && selectedRelationship && selectedLayoutRelationship && (
+        <RelationshipEditPopover
+          relationship={selectedRelationship}
+          layoutRelationship={selectedLayoutRelationship}
+          camera={camera}
+          viewportSize={viewportSize}
+          onUpdate={(next) =>
+            dispatch({ type: "relationship/upsert", sheetId: sheet.id, relationship: next })
+          }
+          onDelete={() => {
+            dispatch({
+              type: "relationship/remove",
+              sheetId: sheet.id,
+              relationshipId: selectedRelationship.id,
+            });
+            selectRelationship(null);
+          }}
+          onClose={() => selectRelationship(null)}
+        />
+      )}
+      {!readOnly && selectedBoundary && selectedLayoutBoundary && (
+        <BoundaryEditPopover
+          boundary={selectedBoundary}
+          layoutBoundary={selectedLayoutBoundary}
+          camera={camera}
+          viewportSize={viewportSize}
+          onUpdate={(next) =>
+            dispatch({ type: "boundary/upsert", sheetId: sheet.id, boundary: next })
+          }
+          onDelete={() => {
+            dispatch({
+              type: "boundary/remove",
+              sheetId: sheet.id,
+              boundaryId: selectedBoundary.id,
+            });
+            selectBoundary(null);
+          }}
+          onClose={() => selectBoundary(null)}
+        />
+      )}
+
       {/* Drill Down Breadcrumb (F6) */}
       {drillRootId && (
         <div className="absolute left-4 top-3 z-30 flex items-center gap-2 rounded-full border border-[var(--lm-border-strong)] bg-[var(--lm-bg-surface)]/95 px-3 py-1.5 text-xs font-medium text-[var(--lm-text-primary)] shadow-md backdrop-blur">
@@ -1682,20 +1755,73 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
           >
             <BoxSelect className="h-3.5 w-3.5" /> {t.canvas.addSummary}
           </button>
-          <button
-            type="button"
-            onClick={() =>
-              dispatch({
-                type: "topic/setStyle",
-                sheetId: sheet.id,
-                topicIds: selectedTopicIds,
-                style: { fillColor: "#EFF6FFFF", strokeColor: "#3B82F6FF", strokeWidth: 1.5 },
-              })
-            }
-            className="flex items-center gap-1 rounded-[6px] px-2 py-1 text-[var(--lm-text-secondary)] transition hover:bg-[var(--lm-bg-hover)] hover:text-[var(--lm-text-primary)]"
-          >
-            <Palette className="h-3.5 w-3.5" /> {t.canvas.recolor}
-          </button>
+          <Popover.Root>
+            <Popover.Trigger asChild>
+              <button
+                type="button"
+                className="flex items-center gap-1 rounded-[6px] px-2 py-1 text-[var(--lm-text-secondary)] transition hover:bg-[var(--lm-bg-hover)] hover:text-[var(--lm-text-primary)]"
+              >
+                <Palette className="h-3.5 w-3.5" /> {t.canvas.recolor}
+              </button>
+            </Popover.Trigger>
+            <Popover.Portal>
+              <Popover.Content
+                side="top"
+                sideOffset={8}
+                collisionPadding={8}
+                data-editor-theme={palette.isDark ? "dark" : "light"}
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={(e) => e.stopPropagation()}
+                className="lm-editor-theme z-50 rounded-xl border border-[var(--lm-border-strong)] bg-[var(--lm-bg-glass)] p-2 text-xs text-[var(--lm-text-primary)] shadow-2xl backdrop-blur-xl"
+              >
+                <div className="flex items-center gap-1.5">
+                  {recolorSwatches.map((swatch) => (
+                    <Popover.Close asChild key={swatch.fillColor}>
+                      <button
+                        type="button"
+                        aria-label={`${t.canvas.recolor}: ${swatch.label}`}
+                        title={swatch.label}
+                        onClick={() =>
+                          dispatch({
+                            type: "topic/setStyle",
+                            sheetId: sheet.id,
+                            topicIds: selectedTopicIds,
+                            style: {
+                              fillColor: swatch.fillColor,
+                              strokeColor: swatch.strokeColor,
+                              strokeWidth: 1.5,
+                            },
+                          })
+                        }
+                        className="h-6 w-6 rounded-full border-2 transition hover:scale-110"
+                        style={{
+                          backgroundColor: hex8ToCss(swatch.fillColor),
+                          borderColor: hex8ToCss(swatch.strokeColor),
+                        }}
+                      />
+                    </Popover.Close>
+                  ))}
+                  <div className="mx-0.5 h-4 w-px bg-[var(--lm-border-subtle)]" aria-hidden="true" />
+                  <Popover.Close asChild>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        dispatch({
+                          type: "topic/setStyle",
+                          sheetId: sheet.id,
+                          topicIds: selectedTopicIds,
+                          clear: true,
+                        })
+                      }
+                      className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] text-[var(--lm-text-secondary)] transition hover:bg-[var(--lm-bg-hover)] hover:text-[var(--lm-text-primary)]"
+                    >
+                      <Eraser className="h-3 w-3" /> {t.format.clearStyle}
+                    </button>
+                  </Popover.Close>
+                </div>
+              </Popover.Content>
+            </Popover.Portal>
+          </Popover.Root>
           {onOpenAi && (
             <button
               type="button"

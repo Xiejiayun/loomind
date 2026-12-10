@@ -73,7 +73,7 @@ export function MapPanel() {
 
 PDF 导出遇到中文时，会按需加载包内的 Noto Sans SC TrueType 字体，并将所用字形嵌入 PDF，保留矢量文字与搜索、复制能力。字体随编辑器分发，无需配置外部字体服务；宿主构建时需要保留并处理代码中的相对 `new URL(..., import.meta.url)` 字体资源引用（Vite 默认支持）。
 
-宿主不必安装 Tailwind：分发的 CSS 包含用到的工具类和全局 Preflight 重置。嵌入已有页面时，注意重置对宿主样式的影响；Loomind 的语言设置也是页面级的，会同步 `<html lang>`，不是每个编辑器实例独立的设置。
+宿主不必安装 Tailwind：分发的 CSS 包含编辑器用到的工具类以及限定在 `.lm-editor-theme` 容器作用域内的基础样式重置（不注入全局 Preflight），不会覆盖宿主页面的全局样式。Loomind 的语言设置仍是页面级的，会同步 `<html lang>`，不是每个编辑器实例独立的设置。
 
 `daily` 首次发布后可以直接运行[完整示例](../examples/embedded-editor/main.tsx)，双击修改节点，下方的 Markdown 会同步更新。首次发布前，用下方的「验证产物」命令运行同一个示例的本地 tarball 检查。
 

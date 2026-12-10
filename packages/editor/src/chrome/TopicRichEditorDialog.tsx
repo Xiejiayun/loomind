@@ -9,6 +9,7 @@ import {
   type MindmapTopic,
 } from "@loomind/core";
 import { sanitizeSafeHref } from "../canvas/contrast.js";
+import { EquationView } from "../canvas/EquationView.js";
 import { useEditorI18n } from "../i18n.js";
 import { isImeComposingEvent } from "./input-guards.js";
 
@@ -46,7 +47,9 @@ export const TopicRichEditorDialog: React.FC<{
   const [topicQuery, setTopicQuery] = useState("");
   const [selectedTopicTarget, setSelectedTopicTarget] = useState("");
   const [urlError, setUrlError] = useState<string | null>(null);
+  const noteComposingRef = React.useRef(false);
   const eqComposingRef = React.useRef(false);
+  const urlComposingRef = React.useRef(false);
 
   useEffect(() => {
     if (!state || !topic) return;
@@ -113,6 +116,36 @@ export const TopicRichEditorDialog: React.FC<{
       <Link2 className="h-4 w-4 text-[var(--lm-iris)]" />
     );
 
+  const submitHyperlink = () => {
+    if (linkTab === "url") {
+      const trimmed = urlValue.trim();
+      if (!trimmed || trimmed === "https://" || trimmed === "http://") {
+        setUrlError(t.rejections.INVALID_HREF);
+        return;
+      }
+      if (!sanitizeSafeHref(trimmed)) {
+        setUrlError(t.rejections.INVALID_HREF);
+        return;
+      }
+      setUrlError(null);
+      onSaveHref(topic.id, {
+        kind: "url",
+        target: trimmed,
+        ...(labelValue.trim() ? { label: labelValue.trim() } : {}),
+      });
+    } else {
+      if (!selectedTopicTarget) return;
+      const targetTopic = topicMap.get(selectedTopicTarget);
+      const autoLabel = targetTopic ? richTextToPlainText(targetTopic.title) : undefined;
+      onSaveHref(topic.id, {
+        kind: "topic",
+        target: selectedTopicTarget,
+        ...(autoLabel ? { label: autoLabel.slice(0, 60) } : {}),
+      });
+    }
+    onClose();
+  };
+
   return (
     <Dialog.Root open onOpenChange={(next) => { if (!next) onClose(); }}>
       <Dialog.Portal>
@@ -147,7 +180,21 @@ export const TopicRichEditorDialog: React.FC<{
                 autoFocus
                 rows={7}
                 value={noteText}
+                onCompositionStart={() => {
+                  noteComposingRef.current = true;
+                }}
+                onCompositionEnd={() => {
+                  noteComposingRef.current = false;
+                }}
                 onChange={(e) => setNoteText(e.target.value)}
+                onKeyDown={(e) => {
+                  if (isImeComposingEvent(e, noteComposingRef.current)) return;
+                  if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+                    e.preventDefault();
+                    onSaveNote(topic.id, noteText.trim());
+                    onClose();
+                  }
+                }}
                 placeholder={t.dock.noteDialogPlaceholder}
                 className={`${inputCls} resize-y leading-relaxed`}
               />
@@ -213,6 +260,14 @@ export const TopicRichEditorDialog: React.FC<{
                 placeholder={t.dock.equationDialogPlaceholder}
                 className={`${inputCls} font-mono`}
               />
+              {latexText.trim() && (
+                <div
+                  data-equation-preview="true"
+                  className="flex min-h-12 items-center justify-center rounded-xl border border-[var(--lm-border-subtle)] bg-[var(--lm-bg-canvas)] px-3 py-2 text-[var(--lm-text-primary)]"
+                >
+                  <EquationView latex={latexText.trim()} />
+                </div>
+              )}
               <div className="flex items-center justify-between gap-2">
                 {topic.equation?.latex ? (
                   <button
@@ -273,9 +328,22 @@ export const TopicRichEditorDialog: React.FC<{
                   autoFocus
                   type="url"
                   value={urlValue}
+                  onCompositionStart={() => {
+                    urlComposingRef.current = true;
+                  }}
+                  onCompositionEnd={() => {
+                    urlComposingRef.current = false;
+                  }}
                   onChange={(e) => {
                     setUrlValue(e.target.value);
                     if (urlError) setUrlError(null);
+                  }}
+                  onKeyDown={(e) => {
+                    if (isImeComposingEvent(e, urlComposingRef.current)) return;
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      submitHyperlink();
+                    }
                   }}
                   placeholder={t.dock.linkUrlPlaceholder}
                   className={inputCls}
@@ -288,7 +356,20 @@ export const TopicRichEditorDialog: React.FC<{
                 <input
                   type="text"
                   value={labelValue}
+                  onCompositionStart={() => {
+                    urlComposingRef.current = true;
+                  }}
+                  onCompositionEnd={() => {
+                    urlComposingRef.current = false;
+                  }}
                   onChange={(e) => setLabelValue(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (isImeComposingEvent(e, urlComposingRef.current)) return;
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      submitHyperlink();
+                    }
+                  }}
                   placeholder={t.dock.linkLabelPlaceholder}
                   className={inputCls}
                 />
@@ -351,35 +432,7 @@ export const TopicRichEditorDialog: React.FC<{
                   </button>
                   <button
                     type="button"
-                    onClick={() => {
-                      if (linkTab === "url") {
-                        const trimmed = urlValue.trim();
-                        if (!trimmed || trimmed === "https://" || trimmed === "http://") {
-                          setUrlError(t.rejections.INVALID_HREF);
-                          return;
-                        }
-                        if (!sanitizeSafeHref(trimmed)) {
-                          setUrlError(t.rejections.INVALID_HREF);
-                          return;
-                        }
-                        setUrlError(null);
-                        onSaveHref(topic.id, {
-                          kind: "url",
-                          target: trimmed,
-                          ...(labelValue.trim() ? { label: labelValue.trim() } : {}),
-                        });
-                      } else {
-                        if (!selectedTopicTarget) return;
-                        const targetTopic = topicMap.get(selectedTopicTarget);
-                        const autoLabel = targetTopic ? richTextToPlainText(targetTopic.title) : undefined;
-                        onSaveHref(topic.id, {
-                          kind: "topic",
-                          target: selectedTopicTarget,
-                          ...(autoLabel ? { label: autoLabel.slice(0, 60) } : {}),
-                        });
-                      }
-                      onClose();
-                    }}
+                    onClick={submitHyperlink}
                     className="rounded-lg bg-[var(--lm-button)] px-3.5 py-1.5 text-xs font-semibold text-[var(--lm-button-text)] hover:bg-[var(--lm-button-hover)]"
                   >
                     {t.dock.linkSave}

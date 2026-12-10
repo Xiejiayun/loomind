@@ -8,11 +8,37 @@ import {
   type IntentGoalArchetype,
   type IntentGranularity,
   type MindmapIntentSpec,
+  type NodeAiActionKind,
   type OutlineDraft,
   type OutlineDraftBranch,
 } from "@loomind/ai";
 import { isChineseLocale, type Locale, type MindmapStructure, type MindmapTopic } from "@loomind/core";
 import type { AiChatMessage } from "../ai-runtime.js";
+
+const RETRYABLE_EXPLICIT_ACTIONS = new Set<string>([
+  "generate_map",
+  "expand",
+  "tasks",
+  "summarize",
+  "elaborateNote",
+  "cluster",
+  "restyle",
+  "critique",
+]);
+
+/**
+ * Resolves the explicit action to preserve when retrying a failed AI message.
+ * Keeps `generate_map` and all node quick actions (`expand`, `tasks`, `critique`,
+ * `restyle`, etc.) intact instead of downgrading them to free-form `chat`.
+ */
+export function resolveRetryExplicitAction(
+  requestAction: string | undefined,
+): NodeAiActionKind | "generate_map" | undefined {
+  if (!requestAction || requestAction === "chat") return undefined;
+  return RETRYABLE_EXPLICIT_ACTIONS.has(requestAction)
+    ? (requestAction as NodeAiActionKind | "generate_map")
+    : undefined;
+}
 
 /**
  * Returns the ID of the ONLY assistant message whose "Undo" button is safe to expose:

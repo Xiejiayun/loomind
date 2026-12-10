@@ -7,18 +7,7 @@ import {
   type MindmapStructure,
   type TopicShape,
 } from "@loomind/core";
-import { mergeEditorMessages, type EditorMessages } from "./locales/types.js";
-import {
-  deOverrides,
-  esOverrides,
-  frOverrides,
-  jaOverrides,
-  koOverrides,
-  ptOverrides,
-  ruOverrides,
-  zhTWOverrides,
-} from "./locales/overrides.js";
-import { PITCH_LOCALE_OVERRIDES } from "./locales/pitch-overrides.js";
+import { mergeEditorMessages, type DeepPartial, type EditorMessages } from "./locales/types.js";
 
 export function useEditorLocale(): Locale {
   return useSyncExternalStore(subscribeLocale, getLocale, getLocale);
@@ -403,6 +392,28 @@ const zh: EditorMessages = {
     recolor: "统一改色",
     defaultGroupBoundary: "分组外框",
     defaultGroupSummary: "概要总结",
+    editRelationshipAria: "编辑节点联系",
+    relationshipLabelPlaceholder: "联系说明…",
+    relationshipLineStyle: "线型",
+    lineSolid: "实线",
+    lineDashed: "虚线",
+    lineDotted: "点线",
+    deleteRelationship: "删除联系",
+    editBoundaryAria: "编辑外框",
+    boundaryLabelPlaceholder: "外框标题…",
+    boundaryShape: "外框形状",
+    boundaryShapeRounded: "圆角",
+    boundaryShapeCloud: "云朵",
+    boundaryShapeBracket: "括号",
+    boundaryShapeWaves: "波浪",
+    deleteBoundary: "删除外框",
+    semanticKinds: {
+      depends: "依赖",
+      blocks: "阻塞",
+      supports: "支持",
+      contradicts: "冲突",
+      relates: "相关",
+    },
   },
   topic: {
     editCalloutTitle: "双击编辑批注",
@@ -417,7 +428,9 @@ const zh: EditorMessages = {
     bold: "加粗",
     italic: "斜体",
     strike: "删除线",
+    code: "行内代码",
     highlight: "高亮",
+    clearFormatting: "清除格式",
     unsupportedImageMime: "仅支持 PNG、JPEG、WebP 或 SVG 图片格式。",
     deleteImage: "删除图片",
     imageTooLarge: "图片压缩后仍超过 512 KB，请裁剪或换用更小的图片。",
@@ -1076,6 +1089,28 @@ const en: EditorMessages = {
     recolor: "Recolor",
     defaultGroupBoundary: "Group Boundary",
     defaultGroupSummary: "Summary",
+    editRelationshipAria: "Edit relationship",
+    relationshipLabelPlaceholder: "Relationship label…",
+    relationshipLineStyle: "Line style",
+    lineSolid: "Solid",
+    lineDashed: "Dashed",
+    lineDotted: "Dotted",
+    deleteRelationship: "Delete relationship",
+    editBoundaryAria: "Edit boundary",
+    boundaryLabelPlaceholder: "Boundary title…",
+    boundaryShape: "Boundary shape",
+    boundaryShapeRounded: "Rounded",
+    boundaryShapeCloud: "Cloud",
+    boundaryShapeBracket: "Bracket",
+    boundaryShapeWaves: "Waves",
+    deleteBoundary: "Delete boundary",
+    semanticKinds: {
+      depends: "Depends",
+      blocks: "Blocks",
+      supports: "Supports",
+      contradicts: "Contradicts",
+      relates: "Relates",
+    },
   },
   topic: {
     editCalloutTitle: "Double-click to edit callout",
@@ -1090,7 +1125,9 @@ const en: EditorMessages = {
     bold: "Bold",
     italic: "Italic",
     strike: "Strikethrough",
+    code: "Inline code",
     highlight: "Highlight",
+    clearFormatting: "Clear formatting",
     unsupportedImageMime: "Only PNG, JPEG, WebP, or SVG images are supported.",
     deleteImage: "Delete Image",
     imageTooLarge: "Image still exceeds 512 KB after compression. Please use a smaller image.",
@@ -1370,24 +1407,117 @@ const en: EditorMessages = {
   },
 };
 
-const DICT: Record<Locale, EditorMessages> = {
-  zh,
-  "zh-TW": mergeEditorMessages(mergeEditorMessages(zh, zhTWOverrides), { pitch: PITCH_LOCALE_OVERRIDES["zh-TW"] }),
-  en,
-  ja: mergeEditorMessages(mergeEditorMessages(en, jaOverrides), { pitch: PITCH_LOCALE_OVERRIDES.ja }),
-  ko: mergeEditorMessages(mergeEditorMessages(en, koOverrides), { pitch: PITCH_LOCALE_OVERRIDES.ko }),
-  es: mergeEditorMessages(mergeEditorMessages(en, esOverrides), { pitch: PITCH_LOCALE_OVERRIDES.es }),
-  fr: mergeEditorMessages(mergeEditorMessages(en, frOverrides), { pitch: PITCH_LOCALE_OVERRIDES.fr }),
-  de: mergeEditorMessages(mergeEditorMessages(en, deOverrides), { pitch: PITCH_LOCALE_OVERRIDES.de }),
-  pt: mergeEditorMessages(mergeEditorMessages(en, ptOverrides), { pitch: PITCH_LOCALE_OVERRIDES.pt }),
-  ru: mergeEditorMessages(mergeEditorMessages(en, ruOverrides), { pitch: PITCH_LOCALE_OVERRIDES.ru }),
+type NonBaseLocale = Exclude<Locale, "zh" | "en">;
+
+interface LazyLocaleModule {
+  overrides: DeepPartial<EditorMessages>;
+  pitchOverrides: EditorMessages["pitch"];
+}
+
+const LOCALE_LOADERS: Record<NonBaseLocale, () => Promise<LazyLocaleModule>> = {
+  "zh-TW": () => import("./locales/zh-TW.js"),
+  ja: () => import("./locales/ja.js"),
+  ko: () => import("./locales/ko.js"),
+  es: () => import("./locales/es.js"),
+  fr: () => import("./locales/fr.js"),
+  de: () => import("./locales/de.js"),
+  pt: () => import("./locales/pt.js"),
+  ru: () => import("./locales/ru.js"),
 };
 
+const DICT: Partial<Record<Locale, EditorMessages>> = {
+  zh,
+  en,
+};
+
+const INFLIGHT = new Map<Locale, Promise<EditorMessages>>();
+const bundleListeners = new Set<() => void>();
+let bundleVersion = 0;
+
+function notifyBundleListeners(): void {
+  bundleVersion += 1;
+  for (const listener of bundleListeners) {
+    listener();
+  }
+}
+
+function subscribeI18nBundle(listener: () => void): () => void {
+  const unsubLocale = subscribeLocale(listener);
+  bundleListeners.add(listener);
+  return () => {
+    unsubLocale();
+    bundleListeners.delete(listener);
+  };
+}
+
+function getI18nSnapshotKey(): string {
+  const locale = getLocale();
+  return `${locale}:${DICT[locale] ? 1 : 0}:${bundleVersion}`;
+}
+
+export function isEditorLocaleLoaded(locale: Locale): boolean {
+  return Boolean(DICT[locale]);
+}
+
+/**
+ * Dynamically imports a non-default locale bundle on demand, caches the merged
+ * `EditorMessages`, and notifies all `useEditorI18n()` subscribers once ready.
+ */
+export function ensureEditorLocale(locale: Locale = getLocale()): Promise<EditorMessages> {
+  const cached = DICT[locale];
+  if (cached) return Promise.resolve(cached);
+
+  const pending = INFLIGHT.get(locale);
+  if (pending) return pending;
+
+  const loader = LOCALE_LOADERS[locale as NonBaseLocale];
+  if (!loader) return Promise.resolve(en);
+
+  const task = loader()
+    .then((mod) => {
+      const base = locale === "zh-TW" ? zh : en;
+      const merged = mergeEditorMessages(mergeEditorMessages(base, mod.overrides), {
+        pitch: mod.pitchOverrides,
+      });
+      DICT[locale] = merged;
+      INFLIGHT.delete(locale);
+      notifyBundleListeners();
+      return merged;
+    })
+    .catch(() => {
+      INFLIGHT.delete(locale);
+      return locale === "zh-TW" ? zh : en;
+    });
+
+  INFLIGHT.set(locale, task);
+  return task;
+}
+
+// Kick off lazy loading automatically whenever core's active locale changes to a non-default locale
+subscribeLocale(() => {
+  const active = getLocale();
+  if (!DICT[active]) {
+    void ensureEditorLocale(active);
+  }
+});
+
+// Preload initial active locale if the host booted directly into a non-default locale
+{
+  const initial = getLocale();
+  if (!DICT[initial]) {
+    void ensureEditorLocale(initial);
+  }
+}
+
 export function getEditorMessages(locale: Locale = getLocale()): EditorMessages {
-  return DICT[locale] ?? DICT.en;
+  const cached = DICT[locale];
+  if (cached) return cached;
+  void ensureEditorLocale(locale);
+  return locale === "zh-TW" ? zh : en;
 }
 
 export function useEditorI18n() {
-  const locale = useEditorLocale();
-  return { locale, t: DICT[locale] ?? DICT.en };
+  useSyncExternalStore(subscribeI18nBundle, getI18nSnapshotKey, getI18nSnapshotKey);
+  const locale = getLocale();
+  return { locale, t: getEditorMessages(locale) };
 }

@@ -57,7 +57,10 @@ import {
   type PitchDeckV2,
   type PitchSlideV2,
 } from "@loomind/core";
-import { getEditorMessages } from "../src/i18n.js";
+import {
+  getEditorMessages,
+  ensureEditorLocale,
+} from "../src/i18n.js";
 import {
   convertSlideArchetype,
   getCompatibleArchetypes,
@@ -585,6 +588,7 @@ describe("Pitch v2 resolution, archetype switching, rendering, and native PPTX e
 
   it("hardening: 10-language Pitch i18n overrides, fractional PitchChart scales, and stale-slide PPTX export guard", async () => {
     // 1. Every supported locale has non-empty, localized Pitch studio strings (not falling back verbatim to en/zh)
+    await Promise.all(SUPPORTED_LOCALES.map((loc) => ensureEditorLocale(loc)));
     const zhPitch = getEditorMessages("zh").pitch;
     const enPitch = getEditorMessages("en").pitch;
     for (const loc of SUPPORTED_LOCALES) {

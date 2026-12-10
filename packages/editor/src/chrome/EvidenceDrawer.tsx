@@ -64,7 +64,7 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
     <aside
       role="dialog"
       aria-label={t.evidence.drawerAria}
-      className={`fixed right-3 top-14 bottom-12 z-50 flex w-[340px] max-w-[90vw] flex-col overflow-hidden rounded-2xl border shadow-2xl backdrop-blur-xl ${
+      className={`absolute right-3 top-14 bottom-12 z-50 flex w-[340px] max-w-[90vw] flex-col overflow-hidden rounded-2xl border shadow-2xl backdrop-blur-xl ${
         isDark
           ? "border-white/[0.12] bg-[#14171f]/95 text-slate-100"
           : "border-slate-900/[0.1] bg-white/95 text-slate-900"
