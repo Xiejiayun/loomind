@@ -1,19 +1,13 @@
 import { isChineseLocale, normalizeLocale } from "@mindmap/core/i18n";
 import { HttpError, json, readJson, requireOrigin, securityHeaders } from "./http.js";
 import {
-  hasAnyWebSearchConfig,
-  hasAzureBingGroundingConfig,
-  searchBeforeGenerationDetailed,
-  searchPitchGapDetailed,
+  hasGrokMediaSearchConfig,
   searchWithProGateway,
-  type SearchBeforeGenerationOptions,
-  type SearchBeforeGenerationResult,
 } from "./ai-search.js";
 import { buildDegradedPitchGapResult } from "./ai-pitch.js";
 import { AI_STREAM_LIMITS, AiGenerationError, RequiredWebSearchError, outputLimitError } from "./ai-lifecycle.js";
 import { routeGenerateMapIntent } from "./ai-intent-router.js";
-import { hasAzureDocIntelConfig } from "./doc-intelligence.js";
-import { hasAzureEmbeddingConfig, queryKnowledgeForSubject } from "./knowledge.js";
+import { queryKnowledgeForSubject } from "./knowledge.js";
 import type { AiMetricOutcome, RequestMetrics } from "./metrics.js";
 import {
   allowMock,
@@ -24,7 +18,6 @@ import {
   runProOpenAiStream,
   type ProviderMeta,
   type RelatedKnowledgeSnippet,
-  type StreamEmit,
   type WorkerAiIntent,
   type WorkerAiRequest,
   type WorkerAiSteer,
@@ -333,44 +326,23 @@ async function refundQuota(
 function buildConfigStatus(env: Env) {
   const real = hasRealProConfig(env);
   const isMock = !real && allowMock(env);
-  const azureBingAvailable = hasAzureBingGroundingConfig(env);
   const webSearchRequired = real && env.PRO_WEB_SEARCH_REQUIRED === "true";
+  const grokMediaAvailable = real && hasGrokMediaSearchConfig(env);
   const multiModelCouncilAvailable = hasCriticModelConfig(env);
-  const docIntelligenceAvailable = hasAzureDocIntelConfig(env);
-  const semanticSearchAvailable = hasAzureEmbeddingConfig(env);
+  const routerModelLabel = env.PRO_ROUTER_MODEL?.trim() || undefined;
   return {
     available: real || isMock,
-    webSearchAvailable: webSearchRequired || hasAnyWebSearchConfig(env),
+    webSearchAvailable: webSearchRequired,
     webSearchRequired,
-    azureBingAvailable,
+    imageSearchAvailable: grokMediaAvailable,
+    xSearchAvailable: grokMediaAvailable,
     multiModelCouncilAvailable,
-    docIntelligenceAvailable,
-    semanticSearchAvailable,
     ...(multiModelCouncilAvailable ? { criticModelLabel: env.PRO_CRITIC_MODEL!.trim() } : {}),
+    ...(routerModelLabel ? { routerModelLabel } : {}),
     isMock,
     providerLabel: isMock ? "Loomind AI (Mock)" : "Loomind AI",
     modelLabel: resolveProModel(env),
   };
-}
-
-async function searchWithOptionalProviders(
-  env: Env,
-  req: WorkerAiRequest,
-  emit: StreamEmit,
-  signal: AbortSignal,
-  options: SearchBeforeGenerationOptions & { subject: string },
-): Promise<SearchBeforeGenerationResult> {
-  if (req.intent === "pitch_research_gap") {
-    const gapQuery = req.pitchPayload!.gapQuery!;
-    return searchPitchGapDetailed(env, {
-      subject: options.subject,
-      query: gapQuery.gapPrompt,
-      maxSearches: gapQuery.maxSearches,
-      locale: req.locale ?? req.pitchPayload!.intent.language,
-    }, emit, signal, options.ctx);
-  }
-  if (isPitchAiIntent(req.intent)) return { sources: [], usedWebSearch: false, degraded: false };
-  return searchBeforeGenerationDetailed(env, req, emit, signal, options);
 }
 
 function parseTopicIds(raw: unknown, limit: number): string[] {
@@ -584,11 +556,11 @@ export async function handleAi(
         available: status.available,
         webSearchAvailable: status.webSearchAvailable,
         webSearchRequired: status.webSearchRequired,
-        azureBingAvailable: status.azureBingAvailable,
+        imageSearchAvailable: status.imageSearchAvailable,
+        xSearchAvailable: status.xSearchAvailable,
         multiModelCouncilAvailable: status.multiModelCouncilAvailable,
-        docIntelligenceAvailable: status.docIntelligenceAvailable,
-        semanticSearchAvailable: status.semanticSearchAvailable,
         ...(status.criticModelLabel ? { criticModelLabel: status.criticModelLabel } : {}),
+        ...(status.routerModelLabel ? { routerModelLabel: status.routerModelLabel } : {}),
         isMock: status.isMock,
         providerLabel: status.providerLabel,
         modelLabel: status.modelLabel,
@@ -750,6 +722,8 @@ export async function handleAi(
     modelLabel: status.modelLabel,
     isMock: status.isMock,
     webSearchRequired: status.webSearchRequired,
+    imageSearchAvailable: status.imageSearchAvailable,
+    xSearchAvailable: status.xSearchAvailable,
     remainingToday,
     dailyLimit: limit,
   };
@@ -889,12 +863,18 @@ export async function handleAi(
             measurement?.intent({ groundingUsed: req.sourcePassages?.length ? "user_sources" : "none" });
             await runMockAiStream({ ...req, intentSpec }, emit, signal);
           } else {
-            const searchPromise = requiredSearch ?? searchWithOptionalProviders(env, req, emit, signal, searchOptions);
+            const searchResult = requiredSearch ?? {
+              sources: [],
+              images: [],
+              usedWebSearch: false,
+              degraded: isPitchGapResearch,
+              ...(isPitchGapResearch ? { degradeReason: "unconfigured" } : {}),
+            };
             // Best-effort lookup of up to 3 related notes from the user's own workspace mind maps
             // to enable cross-map continuity without ever blocking or adding noticeable latency.
-            const relatedPromise: Promise<RelatedKnowledgeSnippet[]> =
+            const relatedKnowledge: RelatedKnowledgeSnippet[] =
               req.intent === "generate_map" && env.DB && (intentSpec?.topic || req.prompt)
-                ? queryKnowledgeForSubject(env.DB, subject, (intentSpec?.topic || req.prompt).slice(0, 100), 3, { env })
+                ? await queryKnowledgeForSubject(env.DB, subject, (intentSpec?.topic || req.prompt).slice(0, 100), 3)
                     .then((hits) =>
                       hits.map((h) => ({
                         mapId: h.mapId,
@@ -905,9 +885,7 @@ export async function handleAi(
                       })),
                     )
                     .catch(() => [])
-                : Promise.resolve([]);
-
-            const [searchResult, relatedKnowledge] = await Promise.all([searchPromise, relatedPromise]);
+                : [];
             signal.throwIfAborted();
             measurement?.intent({
               groundingUsed: searchResult.usedWebSearch
@@ -929,6 +907,7 @@ export async function handleAi(
                 {
                   ...req,
                   searchResults: searchResult.sources,
+                  ...(searchResult.images.length > 0 ? { searchImages: searchResult.images } : {}),
                   intentSpec,
                   ...(relatedKnowledge.length > 0 ? { relatedKnowledge } : {}),
                 },

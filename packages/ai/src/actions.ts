@@ -56,7 +56,7 @@ import { buildAiProposals, type AiProposalItem } from "./proposals.js";
 import { evaluateAndRepairGeneratedMap, type AiQualityReport } from "./quality.js";
 import { AI_CONTENT_POLICY, summarizePromptTopic } from "@loomind/core/ai-content-policy";
 import { AiMindmapStreamSchema, type AiMindmapStream, type AiTopicNode, type DeepPartial } from "./schema.js";
-import { applyStreamingDecorations, reconcileStreamingTree } from "./stream-patcher.js";
+import { applyStreamingDecorations, buildExternalImageAttachment, reconcileStreamingTree } from "./stream-patcher.js";
 
 export type NodeAiActionKind =
   | "expand"
@@ -432,6 +432,16 @@ export function applyAiCommandsDetailed(
               status: item.task,
             });
           }
+          const itemImage = buildExternalImageAttachment(item.image);
+          if (itemImage) {
+            batchCommands.push({
+              type: "topic/setImage",
+              sheetId,
+              topicId: newId,
+              image: itemImage.image,
+              asset: itemImage.asset,
+            });
+          }
           if (item.origin || item.citations?.length) {
             batchCommands.push({
               type: "topic/setProvenance",
@@ -567,6 +577,36 @@ export function applyAiCommandsDetailed(
           phase: "execute",
           title: isEn ? `Updated Markdown note for "${targetTitle}"` : `为「${targetTitle}」写入结构化长备注`,
           detail: `${cleanMarkdown.length} ${isEn ? "chars" : "字"}`,
+          status: "done",
+          topicId: op.targetTopicId,
+        });
+        highlights.push({ topicId: op.targetTopicId, title: targetTitle });
+        break;
+      }
+
+      case "setImage": {
+        const loc = findTopicLocation(sheet, op.targetTopicId);
+        const attachment = buildExternalImageAttachment(op.image);
+        if (!loc || !attachment) break;
+        const targetTitle = richTextToPlainText(loc.topic.title) || (isEn ? "topic" : "目标节点");
+        adapter.applyCommand(
+          {
+            type: "topic/setImage",
+            sheetId,
+            topicId: op.targetTopicId,
+            image: attachment.image,
+            asset: attachment.asset,
+          },
+          { coalesceKey },
+        );
+        applied += 1;
+        updatedNodes += 1;
+        stepIdx += 1;
+        steps.push({
+          id: `cmd-${stepIdx}`,
+          phase: "execute",
+          title: isEn ? `Attached image to "${targetTitle}"` : `为「${targetTitle}」配上实景图片`,
+          detail: op.image.alt || attachment.asset.externalUrl,
           status: "done",
           topicId: op.targetTopicId,
         });
@@ -861,6 +901,7 @@ export async function executeRemoteAiStream(opts: {
   let paletteChanged: string | undefined;
   let skeletonChanged: string | undefined;
   const groundingUrls = new Set<string>();
+  const groundingImageUrls = new Set<string>();
   for (const p of sourcePassages ?? []) {
     if (p.url) groundingUrls.add(p.url);
   }
@@ -972,6 +1013,7 @@ export async function executeRemoteAiStream(opts: {
         if (ev.data.phase === "search" && Array.isArray(ev.data.sources)) {
           for (const src of ev.data.sources) {
             if (src.url) groundingUrls.add(src.url);
+            if (src.imageUrl) groundingImageUrls.add(src.imageUrl);
           }
         }
       } else if (ev.event === "map_patch") {
@@ -1142,6 +1184,7 @@ export async function executeRemoteAiStream(opts: {
         intentSpec,
         Array.from(groundingUrls),
         sourcePassageIds,
+        Array.from(groundingImageUrls),
       );
       qualityReport = evaluated.report;
 

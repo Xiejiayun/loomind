@@ -996,7 +996,7 @@ describe("Pitch v2 Worker security, streaming & quota fairness", () => {
     );
   });
 
-  it("Phase 2: pitch_research_gap works in mock mode, degrades gracefully without TAVILY_API_KEY (never 503), caps Tavily at <=2 calls & 6/day, and verifies citation URLs", async () => {
+  it("Phase 2: pitch_research_gap works in mock mode, degrades gracefully without web search enabled (never 503), runs mandatory gateway search with PRO_WEB_SEARCH_REQUIRED=true, strips hallucinated URLs, and enforces 6/day limit", async () => {
     const doc = makeDocWithPrivatePitchData();
     const signalDigest = serializePitchSignalDigest(extractPitchSignals(doc, "sheet-1"), 16_000);
     const intent = {
@@ -1079,21 +1079,29 @@ describe("Pitch v2 Worker security, streaming & quota fairness", () => {
       citations: [],
     });
 
-    // 3. Real Pro mode WITH TAVILY_API_KEY: caps Tavily to <= 2 calls, strips hallucinated URLs, and enforces 6/day per-user limit
-    let tavilyCalls = 0;
+    // 3. Real Pro mode WITH PRO_WEB_SEARCH_REQUIRED=true: runs gateway search, strips hallucinated URLs, and enforces 6/day per-user limit
+    let gatewaySearchCalls = 0;
     vi.stubGlobal(
       "fetch",
-      vi.fn(async (input: RequestInfo | URL) => {
-        const url = String(input);
-        if (url.includes("api.tavily.com/search")) {
-          tavilyCalls += 1;
+      vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body ?? "{}"));
+        if (body.tool_choice === "required") {
+          gatewaySearchCalls += 1;
           return Response.json({
-            results: [
+            status: "completed",
+            output: [
+              { type: "web_search_call", status: "completed", action: { type: "search" } },
               {
-                title: "Japan SaaS Market Report 2025",
-                url: "https://official-saas.example.org/japan-2025",
-                content: "Japanese enterprise SaaS adoption grew 24% YoY with localization cited by 71% of buyers.",
-                score: 0.92,
+                type: "message",
+                content: [{
+                  type: "output_text",
+                  text: "Japanese enterprise SaaS adoption grew 24% YoY with localization cited by 71% of buyers.",
+                  annotations: [{
+                    type: "url_citation",
+                    url: "https://official-saas.example.org/japan-2025",
+                    title: "Japan SaaS Market Report 2025",
+                  }],
+                }],
               },
             ],
           });
@@ -1123,20 +1131,19 @@ describe("Pitch v2 Worker security, streaming & quota fairness", () => {
       }),
     );
 
-    const proTavilyEnv = {
+    const proSearchEnv = {
       ...proNoTavilyEnv,
-      TAVILY_API_KEY: "tavily-test-key",
+      PRO_WEB_SEARCH_REQUIRED: "true",
     } as unknown as Env;
 
-    const liveRes = await handleAi(makeGapRequest(2), proTavilyEnv, "gap-quota-user", "/api/ai/stream", {
+    const liveRes = await handleAi(makeGapRequest(2), proSearchEnv, "gap-quota-user", "/api/ai/stream", {
       waitUntil: (p) => { jobs.push(p); },
     });
     expect(liveRes.status).toBe(200);
     const liveEvents = parseSseEvents(await liveRes.text());
     await Promise.all(jobs);
 
-    expect(tavilyCalls).toBeGreaterThanOrEqual(1);
-    expect(tavilyCalls).toBeLessThanOrEqual(2);
+    expect(gatewaySearchCalls).toBe(1);
     const liveGap = liveEvents.find((e) => e.event === "pitch_gap_result")?.data as {
       usedWebSearch: boolean;
       epistemic: string;
@@ -1149,7 +1156,7 @@ describe("Pitch v2 Worker security, streaming & quota fairness", () => {
 
     // Exhaust remaining 5 calls (total 6/day), then 7th MUST return 429 RATE_LIMITED with Retry-After
     for (let i = 0; i < 5; i++) {
-      const r = await handleAi(makeGapRequest(1), proTavilyEnv, "gap-quota-user", "/api/ai/stream", {
+      const r = await handleAi(makeGapRequest(1), proSearchEnv, "gap-quota-user", "/api/ai/stream", {
         waitUntil: (p) => { jobs.push(p); },
       });
       expect(r.status).toBe(200);
@@ -1157,7 +1164,7 @@ describe("Pitch v2 Worker security, streaming & quota fairness", () => {
     }
     await Promise.all(jobs);
 
-    const seventh = await handleAi(makeGapRequest(1), proTavilyEnv, "gap-quota-user", "/api/ai/stream");
+    const seventh = await handleAi(makeGapRequest(1), proSearchEnv, "gap-quota-user", "/api/ai/stream");
     expect(seventh.status).toBe(429);
     expect(seventh.headers.get("Retry-After")).toBeTruthy();
     expect(await seventh.json()).toMatchObject({ code: "RATE_LIMITED" });
@@ -1365,27 +1372,19 @@ describe("Pitch v2 Worker security, streaming & quota fairness", () => {
     expect(localizeWorkerError("演示故事板生成过于频繁，请稍后再试。", "en")).toContain("storyboard");
     expect(localizeWorkerError("今日演示证据缺口联网核验次数已达上限（6 次/日），明天自动重置。", "en")).toContain("6/day");
 
-    // 5. pitch_research_gap deducts per-user daily Tavily bucket (`search:tavily:user:<subject>`)
-    const tavilyEnv = {
+    // 5. pitch_research_gap gracefully degrades when PRO_WEB_SEARCH_REQUIRED is not enabled
+    const noSearchEnv = {
       ...platform.env,
       AUTH_ORIGIN: origin,
       SESSION_SECRET: "test-secret",
       AI_PRO_DAILY_LIMIT: "20",
       PRO_LLM_API_KEY: "test-pro-key",
       PRO_LLM_BASE_URL: "https://llm.test/v1",
-      TAVILY_API_KEY: "test-tavily-key",
+      PRO_WEB_SEARCH_REQUIRED: "false",
     } as unknown as Env;
 
-    const subject = "tavily-user-bucket-test";
-    const dayKey = new Date().toISOString().slice(0, 10);
-    // Exhaust per-user daily Tavily quota (20) while leaving global monthly quota plenty
-    await platform.env.DB.prepare(
-      "INSERT OR REPLACE INTO ai_usage_daily (bucket_key, day_utc, tier, request_count) VALUES (?, ?, 'pro', 20)",
-    )
-      .bind(`search:tavily:user:${subject}`, dayKey)
-      .run();
-
-    const fetchMock = vi.fn(async () => new Response("should not call Tavily", { status: 500 }));
+    const subject = "gap-unconfigured-test";
+    const fetchMock = vi.fn(async () => new Response("should not call upstream", { status: 500 }));
     vi.stubGlobal("fetch", fetchMock);
 
     const jobs: Promise<unknown>[] = [];
@@ -1406,7 +1405,7 @@ describe("Pitch v2 Worker security, streaming & quota fairness", () => {
           },
         }),
       }),
-      tavilyEnv,
+      noSearchEnv,
       subject,
       "/api/ai/stream",
       { waitUntil: (p) => { jobs.push(p); } },
@@ -1416,7 +1415,7 @@ describe("Pitch v2 Worker security, streaming & quota fairness", () => {
     await Promise.all(jobs);
     const gapEv = events.find((e) => e.event === "pitch_gap_result")?.data as { degradedReason?: string; usedWebSearch?: boolean };
     expect(gapEv?.usedWebSearch).toBe(false);
-    expect(gapEv?.degradedReason).toBe("quota_reached");
+    expect(gapEv?.degradedReason).toBe("unconfigured");
     expect(fetchMock).not.toHaveBeenCalled();
   });
 });

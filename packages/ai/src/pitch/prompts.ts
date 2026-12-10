@@ -30,7 +30,7 @@ export interface PitchWebSourceInput {
   url: string;
   domain?: string;
   description?: string;
-  sourceType?: "official" | "docs" | "community" | "web";
+  sourceType?: "official" | "docs" | "community" | "social" | "web";
 }
 
 export interface BuildPitchOutlinePromptOptions {

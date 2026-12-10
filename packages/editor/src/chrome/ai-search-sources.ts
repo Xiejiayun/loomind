@@ -23,6 +23,7 @@ export function collectSearchSources(steps: AiExecutionStep[] | undefined): AiSe
         url: source.url,
         domain,
         ...(source.sourceType ? { sourceType: source.sourceType } : {}),
+        ...(typeof source.imageUrl === "string" && /^https:\/\//i.test(source.imageUrl) ? { imageUrl: source.imageUrl } : {}),
       });
     }
   }

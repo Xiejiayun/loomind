@@ -10,6 +10,7 @@ import {
   TopicCitationSchema,
   TopicOriginSchema,
   TopicPropertySchema,
+  isSafeExternalAssetUrl,
   type MindmapStructure,
   type MindmapTask,
   type MindmapTaskStatus,
@@ -24,6 +25,16 @@ import {
 
 export type AiTopicTaskInput = MindmapTaskStatus | MindmapTask;
 
+export interface AiTopicImage {
+  /** Verified direct HTTPS image URL returned by search. */
+  url: string;
+  /** Optional source webpage URL for provenance/attribution. */
+  sourceUrl?: string;
+  /** Optional short caption/alt text. */
+  alt?: string;
+  pos?: "top" | "left" | "right";
+}
+
 export interface AiTopicNode {
   title: string;
   subtitle?: string;
@@ -36,6 +47,7 @@ export interface AiTopicNode {
   callout?: string;
   properties?: TopicProperty[];
   edgeLabel?: string;
+  image?: AiTopicImage;
   origin?: TopicOrigin;
   citations?: TopicCitation[];
   children?: AiTopicNode[];
@@ -70,6 +82,13 @@ export interface AiStreamRelationship {
 
 const AiTopicTaskSchema = z.union([MindmapTaskStatusSchema, MindmapTaskSchema]);
 
+export const AiTopicImageSchema = z.object({
+  url: z.string().max(512).refine((val) => isSafeExternalAssetUrl(val), "Invalid image URL"),
+  sourceUrl: z.string().max(1024).optional(),
+  alt: z.string().max(160).optional(),
+  pos: z.enum(["top", "left", "right"]).optional(),
+});
+
 export const AiTopicSchema: z.ZodType<AiTopicNode> = z.lazy(() =>
   z.object({
     title: z.string().trim().min(1).max(120),
@@ -82,6 +101,7 @@ export const AiTopicSchema: z.ZodType<AiTopicNode> = z.lazy(() =>
     callout: z.string().max(120).optional(),
     properties: z.array(TopicPropertySchema).max(8).optional(),
     edgeLabel: z.string().max(60).optional(),
+    image: AiTopicImageSchema.optional(),
     origin: TopicOriginSchema.optional(),
     citations: z.array(TopicCitationSchema).max(12).optional(),
     children: z.array(AiTopicSchema).max(12).optional(),

@@ -5,9 +5,10 @@ import {
   cleanSearchQuery,
   extractEntityTokens,
   extractPromptDomains,
+  isPublicHttpsImageUrl,
   isPublicWebUrl,
   normalizeSearchSources,
-  parseAzureBingGroundingResponse,
+  parseGrokMediaSearchResponse,
   planMultiAngleSearchQueries,
 } from "../worker/ai-search.js";
 
@@ -85,22 +86,59 @@ describe("ai-search query refinement and official-source ranking", () => {
     expect(angles[2].query).toMatch(/limitations|pitfalls/i);
   });
 
-  it("parses Azure AI Foundry Grounding with Bing Search Responses annotations and webPages formats", () => {
-    const responsesPayload = {
+  it("parses Grok web_search (with image search) and x_search responses and rejects unsafe URLs", () => {
+    const plan = buildSearchPlan({
+      tier: "pro",
+      intent: "deepDive",
+      prompt: "NASA Artemis mission updates",
+      targetTopicId: "root",
+    });
+
+    const grokPayload = {
+      status: "completed",
       output: [
+        {
+          type: "web_search_call",
+          status: "completed",
+          action: {
+            type: "search",
+            sources: [
+              {
+                url: "https://www.nasa.gov/mission/artemis-ii/",
+                title: "Artemis II - NASA",
+                snippet: "NASA Artemis II crewed lunar flyby overview.",
+                image_url: "https://images-assets.nasa.gov/image/artemis-ii/artemis-ii~medium.jpg",
+              },
+              {
+                url: "http://127.0.0.1/private-image.png",
+                title: "Private SSRF",
+                image_url: "http://127.0.0.1/private-image.png",
+              },
+            ],
+          },
+        },
+        {
+          type: "x_search_call",
+          status: "completed",
+          results: [
+            {
+              url: "https://x.com/NASA/status/1900000000000000001",
+              title: "@NASA on X",
+              text: "Artemis II rocket stacking milestone completed at Kennedy Space Center.",
+            },
+          ],
+        },
         {
           type: "message",
           content: [
             {
               type: "output_text",
-              text: "Cloudflare D1 supports 10GB per database on paid plans and 500MB on free plans.",
+              text: "Artemis II updates from NASA and X.",
               annotations: [
                 {
                   type: "url_citation",
-                  start_index: 0,
-                  end_index: 42,
-                  url: "https://developers.cloudflare.com/d1/platform/limits/",
-                  title: "Cloudflare D1 Limits",
+                  url: "https://x.com/NASA/status/1900000000000000001",
+                  title: "@NASA on X",
                 },
               ],
             },
@@ -108,29 +146,20 @@ describe("ai-search query refinement and official-source ranking", () => {
         },
       ],
     };
-    const fromResponses = parseAzureBingGroundingResponse(responsesPayload, "primary");
-    expect(fromResponses).toHaveLength(1);
-    expect(fromResponses[0]).toMatchObject({
-      url: "https://developers.cloudflare.com/d1/platform/limits/",
-      title: "Cloudflare D1 Limits",
-      angle: "primary",
-      provider: "azure_bing",
-    });
-    expect(String(fromResponses[0].content)).toContain("10GB");
 
-    const bingDirect = parseAzureBingGroundingResponse({
-      webPages: {
-        value: [
-          { name: "Turso Pricing", url: "https://turso.tech/pricing", snippet: "Embedded replicas pricing" },
-        ],
-      },
-    }, "cases");
-    expect(bingDirect).toHaveLength(1);
-    expect(bingDirect[0]).toMatchObject({
-      url: "https://turso.tech/pricing",
-      title: "Turso Pricing",
-      angle: "cases",
+    const parsed = parseGrokMediaSearchResponse(grokPayload, plan, { requireImageSearch: true, includeXSearch: true });
+    expect(parsed.usedXSearch).toBe(true);
+    expect(parsed.images).toHaveLength(1);
+    expect(parsed.images[0]).toMatchObject({
+      imageUrl: "https://images-assets.nasa.gov/image/artemis-ii/artemis-ii~medium.jpg",
+      sourceUrl: "https://www.nasa.gov/mission/artemis-ii/",
+      domain: "images-assets.nasa.gov",
     });
+    expect(parsed.sources.some((s) => s.sourceType === "social" && s.domain === "x.com")).toBe(true);
+    expect(parsed.sources.some((s) => s.url === "https://www.nasa.gov/mission/artemis-ii/" && s.imageUrl === "https://images-assets.nasa.gov/image/artemis-ii/artemis-ii~medium.jpg")).toBe(true);
+    expect(isPublicHttpsImageUrl("https://images-assets.nasa.gov/image/artemis-ii/artemis-ii~medium.jpg")).toBe(true);
+    expect(isPublicHttpsImageUrl("http://images-assets.nasa.gov/image/artemis-ii/artemis-ii~medium.jpg")).toBe(false);
+    expect(isPublicHttpsImageUrl("https://127.0.0.1/secret.png")).toBe(false);
   });
 
   it("preserves angle diversity in deep mode and enforces SSRF-safe public URL checks for web reader", () => {

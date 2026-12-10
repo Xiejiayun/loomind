@@ -15,7 +15,8 @@ export interface QualityIssue {
     | "EXCLUDED_TERM_PRESENT"
     | "TASKS_MISSING"
     | "LANGUAGE_MISMATCH"
-    | "FABRICATED_CITATION_STRIPPED";
+    | "FABRICATED_CITATION_STRIPPED"
+    | "UNVERIFIED_IMAGE_STRIPPED";
   severity: QualityIssueSeverity;
   message: string;
   repaired: boolean;
@@ -242,6 +243,7 @@ export function evaluateAndRepairGeneratedMap(
   intentSpec?: MindmapIntentSpec | null,
   groundingUrls?: readonly string[],
   sourcePassageIds?: readonly string[],
+  groundingImageUrls?: readonly string[],
 ): QualityRepairResult {
   const clone: DeepPartial<AiMindmapStream> = partial ? structuredClone(partial) : {};
   const issues: QualityIssue[] = [];
@@ -252,6 +254,11 @@ export function evaluateAndRepairGeneratedMap(
     if (parsed) {
       allowedUrls.set(parsed.href, parsed);
     }
+  }
+  const allowedImageUrls = new Set<string>();
+  for (const rawImg of groundingImageUrls ?? []) {
+    const parsed = parseUrlForCheck(rawImg);
+    if (parsed) allowedImageUrls.add(parsed.href);
   }
   const allowedSourceIds = new Set<string>((sourcePassageIds ?? []).map((id) => id.trim()).filter(Boolean));
 
@@ -370,6 +377,27 @@ export function evaluateAndRepairGeneratedMap(
       /(?:风险|反方|盲点|争议|失败|局限|误区|陷阱|挑战|质疑|边界|risk|pitfall|trade-?off|counter|contrarian|blind\s*spot|failure|caveat|limitation|anti-?pattern)/i.test(node.title)
     ) {
       hasCounterpointOrRisk = true;
+    }
+
+    // 5b. Image authenticity guardrail — only keep verified image URLs returned by image search
+    if (node.image && typeof node.image === "object") {
+      const imgUrl = typeof node.image.url === "string" ? node.image.url.trim() : "";
+      const parsedImg = imgUrl ? parseUrlForCheck(imgUrl) : null;
+      const imageTrusted =
+        parsedImg !== null &&
+        /^https:\/\//i.test(imgUrl) &&
+        allowedImageUrls.has(parsedImg.href);
+      if (!imageTrusted) {
+        delete node.image;
+        repairedCount += 1;
+        issues.push({
+          code: "UNVERIFIED_IMAGE_STRIPPED",
+          severity: "warning",
+          message: `Stripped unverified image URL at ${path}: ${imgUrl.slice(0, 80)}`,
+          repaired: true,
+          path,
+        });
+      }
     }
 
     // 5. Citation authenticity guardrail — NEVER allow fabricated URLs

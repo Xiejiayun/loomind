@@ -1,6 +1,7 @@
 import { z } from "zod";
 import {
   findTopicLocation,
+  isSafeExternalAssetUrl,
   MindmapStructureSchema,
   MindmapTaskStatusSchema,
   PaletteIdSchema,
@@ -27,14 +28,16 @@ import {
   type TopicOrigin,
   type TopicProperty,
 } from "@loomind/core";
-import type {
-  AiMindmapStream,
-  AiStreamBoundary,
-  AiStreamRelationship,
-  AiStreamSummary,
-  AiTopicNode,
-  AiTopicTaskInput,
-  DeepPartial,
+import {
+  AiTopicImageSchema,
+  type AiMindmapStream,
+  type AiStreamBoundary,
+  type AiStreamRelationship,
+  type AiStreamSummary,
+  type AiTopicImage,
+  type AiTopicNode,
+  type AiTopicTaskInput,
+  type DeepPartial,
 } from "./schema.js";
 import type {
   ClarifyingQuestion,
@@ -103,11 +106,13 @@ export interface AiConfigResponse {
   webSearchAvailable?: boolean;
   /** The host requires a completed web search for every AI generation. */
   webSearchRequired?: boolean;
-  azureBingAvailable?: boolean;
+  /** The host performs Grok image search alongside web search so nodes can embed verified imagery. */
+  imageSearchAvailable?: boolean;
+  /** The host supports real-time X post search (Grok x_search) in deep research & critique passes. */
+  xSearchAvailable?: boolean;
   multiModelCouncilAvailable?: boolean;
-  docIntelligenceAvailable?: boolean;
-  semanticSearchAvailable?: boolean;
   criticModelLabel?: string;
+  routerModelLabel?: string;
   isMock: boolean;
   providerLabel: string;
   modelLabel: string;
@@ -179,13 +184,14 @@ export interface AiExecutionPlan {
 
 export type AiStepPhase = "analyze" | "search" | "plan" | "execute" | "verify";
 export type AiStepStatus = "pending" | "running" | "done" | "error";
-export type AiSearchSourceKind = "official" | "docs" | "community" | "web";
+export type AiSearchSourceKind = "official" | "docs" | "community" | "social" | "web";
 
 export interface AiSearchSource {
   title: string;
   url: string;
   domain?: string;
   sourceType?: AiSearchSourceKind;
+  imageUrl?: string;
 }
 
 export interface AiExecutionStep {
@@ -371,12 +377,18 @@ export const AiSafeCommandSchema = z.discriminatedUnion("kind", [
           edgeLabel: z.string().max(60).optional(),
           properties: z.array(TopicPropertySchema).max(8).optional(),
           task: MindmapTaskStatusSchema.optional(),
+          image: AiTopicImageSchema.optional(),
           origin: TopicOriginSchema.optional(),
           citations: z.array(TopicCitationSchema).max(6).optional(),
         }),
       )
       .min(1)
       .max(10),
+  }),
+  z.object({
+    kind: z.literal("setImage"),
+    targetTopicId: z.string().min(1).max(120),
+    image: AiTopicImageSchema,
   }),
   z.object({
     kind: z.literal("setProvenance"),
@@ -427,6 +439,8 @@ export interface AiStreamMeta {
   modelLabel: string;
   isMock: boolean;
   webSearchRequired?: boolean;
+  imageSearchAvailable?: boolean;
+  xSearchAvailable?: boolean;
   remainingToday: number;
   dailyLimit: number;
 }
@@ -837,6 +851,26 @@ function sanitizeNodeCitations(raw: unknown): TopicCitation[] | undefined {
   return out.length > 0 ? out : undefined;
 }
 
+function sanitizeTopicImageInput(raw: unknown): AiTopicImage | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const obj = raw as Record<string, unknown>;
+  const rawUrl = typeof obj.url === "string" ? obj.url.trim() : "";
+  if (!rawUrl || rawUrl.length > 512 || !/^https:\/\//i.test(rawUrl) || !isSafeExternalAssetUrl(rawUrl)) {
+    return undefined;
+  }
+  const sourceUrl = typeof obj.sourceUrl === "string" && obj.sourceUrl.trim()
+    ? sanitizeSafeHref(obj.sourceUrl.trim()) ?? undefined
+    : undefined;
+  const alt = typeof obj.alt === "string" && obj.alt.trim() ? obj.alt.trim().slice(0, 160) : undefined;
+  const pos = obj.pos === "top" || obj.pos === "left" || obj.pos === "right" ? obj.pos : undefined;
+  return {
+    url: rawUrl,
+    ...(sourceUrl ? { sourceUrl } : {}),
+    ...(alt ? { alt } : {}),
+    ...(pos ? { pos } : {}),
+  };
+}
+
 function sanitizePropertiesInput(raw: unknown): TopicProperty[] | undefined {
   if (!Array.isArray(raw)) return undefined;
   const out: TopicProperty[] = [];
@@ -938,6 +972,10 @@ export function sanitizeAiMindmapPartial(
     const cleanProps = sanitizePropertiesInput(node.properties);
     if (cleanProps) {
       clean.properties = cleanProps;
+    }
+    const cleanImage = sanitizeTopicImageInput(node.image);
+    if (cleanImage) {
+      clean.image = cleanImage;
     }
     if (node.origin === "source" || node.origin === "ai" || node.origin === "human") {
       clean.origin = node.origin;

@@ -6,7 +6,6 @@ import { handleAgentApi } from "./agent-api.js";
 import { handleApiTokens } from "./api-tokens.js";
 import { handleCollab } from "./collab.js";
 import { attachSessionBookmark, createRequestDbScope } from "./db-session.js";
-import { handleParseDocument } from "./doc-intelligence.js";
 import { handleDraft, handleMilestone, handleRestore, handleRevisions, handleTrash } from "./drafts.js";
 import { HttpError, json, readJson, requireOrigin, signingKey } from "./http.js";
 import { handleBacklinks, handleKnowledgeSearch } from "./knowledge.js";
@@ -160,10 +159,6 @@ async function handle(request: Request, env: Env, metrics: RequestMetrics, ctx?:
   if (path.startsWith("/api/invites/")) {
     const session = request.method === "GET" ? null : await readCookie(request, env, sessionCookie);
     return handleInvite(request, env, session?.sub, typeof session?.email === "string" ? session.email : undefined, path);
-  }
-  if (path === "/api/ai/parse-document") {
-    const session = await readCookie(request, env, sessionCookie);
-    return handleParseDocument(request, env, session?.sub);
   }
   if (path === "/api/ai/config" || path === "/api/ai/stream") {
     const session = await readCookie(request, env, sessionCookie);

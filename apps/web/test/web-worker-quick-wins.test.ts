@@ -7,7 +7,6 @@ import { createRichText, getTemplate } from "@mindmap/core";
 import { LoroSyncAdapter } from "@mindmap/core/loro";
 import worker, { SESSION_TTL_SECONDS } from "../worker/auth.js";
 import { clearProviderCapabilityCache, runProOpenAiStream } from "../worker/ai-providers.js";
-import { searchBeforeGenerationDetailed } from "../worker/ai-search.js";
 import { OWNER_HEADER } from "../src/drafts/shared.js";
 import { CollabSession } from "../src/drafts/collab.js";
 import { clearAiConfigCache, fetchAiConfig, getCachedAiConfig, setCachedAiConfig } from "../src/ai.js";
@@ -97,7 +96,7 @@ beforeAll(async () => {
     TURNSTILE_SECRET: "test-secret",
     PRO_LLM_BASE_URL: "https://provider-cache.test/v1",
     PRO_LLM_API_KEY: "fixture-key",
-    TAVILY_API_KEY: "fixture-tavily-key",
+    PRO_WEB_SEARCH_REQUIRED: "true",
   } as unknown as Env;
 }, 30_000);
 
@@ -283,48 +282,6 @@ describe("Web & Worker quick-wins", () => {
     expect(calls[0].body.response_format).toBeUndefined();
   });
 
-  it("caches Tavily results in caches.default before consuming search credits and batches credit reservation", async () => {
-    const { cache } = createFakeCache();
-    vi.stubGlobal("caches", { default: cache });
-    const tavilyFetch = vi.fn(async () =>
-      Response.json({
-        results: [{ title: "Cloudflare Docs", url: "https://developers.cloudflare.com/d1/", content: "Official D1 docs.", score: 0.95 }],
-      }),
-    );
-    vi.stubGlobal("fetch", tavilyFetch);
-
-    const emit = vi.fn();
-    const req = {
-      tier: "pro" as const,
-      intent: "generate_map" as const,
-      prompt: "Cloudflare D1 limits https://developers.cloudflare.com/d1/",
-      locale: "ja" as const,
-      targetTopicId: "root",
-    };
-
-    // First query: cache miss -> consumes 1 credit and hits Tavily once.
-    const first = await searchBeforeGenerationDetailed(env, req, emit, new AbortController().signal, {
-      subject: "cache-user-1",
-      groundingPolicy: "web_verify",
-    });
-    expect(first.usedWebSearch).toBe(true);
-    expect(first.sources).toHaveLength(1);
-    expect(tavilyFetch).toHaveBeenCalledTimes(1);
-    expect(cache.put).toHaveBeenCalledTimes(1);
-    expect(await env.DB.prepare("SELECT request_count FROM ai_usage_daily WHERE bucket_key = 'search:tavily'").first<number>("request_count")).toBe(1);
-
-    // Second identical query from another user: cache hit -> 0 extra Tavily fetches, 0 extra credits consumed.
-    const second = await searchBeforeGenerationDetailed(env, req, emit, new AbortController().signal, {
-      subject: "cache-user-2",
-      groundingPolicy: "web_verify",
-    });
-    expect(second.usedWebSearch).toBe(true);
-    expect(second.sources).toHaveLength(1);
-    expect(tavilyFetch).toHaveBeenCalledTimes(1);
-    expect(await env.DB.prepare("SELECT request_count FROM ai_usage_daily WHERE bucket_key = 'search:tavily'").first<number>("request_count")).toBe(1);
-    expect(await env.DB.prepare("SELECT request_count FROM ai_usage_daily WHERE bucket_key = 'search:tavily:user:cache-user-2'").first<number>("request_count")).toBeNull();
-  });
-
   it("enables Edge Cache for hideNotes and pinnedRevision public links while keeping passwordProtected bypassed", async () => {
     const { cache } = createFakeCache();
     vi.stubGlobal("caches", { default: cache });
@@ -475,7 +432,36 @@ describe("Web & Worker quick-wins", () => {
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       if (url.startsWith("https://provider-cache.test/")) {
-        const body = JSON.parse(String(init?.body ?? "{}")) as { instructions?: string; messages?: Array<{ content: string }> };
+        const body = JSON.parse(String(init?.body ?? "{}")) as {
+          tool_choice?: string;
+          instructions?: string;
+          messages?: Array<{ content: string }>;
+        };
+        if (body.tool_choice === "required") {
+          return Response.json({
+            status: "completed",
+            output: [
+              {
+                type: "web_search_call",
+                status: "completed",
+                action: {
+                  type: "search",
+                  sources: [{ url: "https://example.org/ja-plan", title: "プロジェクト計画ガイド" }],
+                },
+              },
+              {
+                type: "message",
+                content: [
+                  {
+                    type: "output_text",
+                    text: "プロジェクト計画の基本構成。",
+                    annotations: [{ type: "url_citation", url: "https://example.org/ja-plan", title: "プロジェクト計画ガイド" }],
+                  },
+                ],
+              },
+            ],
+          });
+        }
         const text = body.instructions ?? body.messages?.[0]?.content ?? "";
         if (text.includes("Japanese") || text.includes("日本語")) capturedLocaleSeenByModel = true;
         return Response.json({
