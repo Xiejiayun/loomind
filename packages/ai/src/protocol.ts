@@ -59,6 +59,8 @@ export type AiTier = "free" | "pro";
 export type AiIntent =
   | "generate_map"
   | "expand"
+  | "deepDive"
+  | "diverge"
   | "tasks"
   | "summarize"
   | "cluster"
@@ -99,6 +101,11 @@ export interface AiConfigResponse {
   tier: AiTier;
   available: boolean;
   webSearchAvailable?: boolean;
+  azureBingAvailable?: boolean;
+  multiModelCouncilAvailable?: boolean;
+  docIntelligenceAvailable?: boolean;
+  semanticSearchAvailable?: boolean;
+  criticModelLabel?: string;
   isMock: boolean;
   providerLabel: string;
   modelLabel: string;
@@ -234,6 +241,8 @@ export interface AiSteerInput {
   action?: string;
 }
 
+export type AiResearchMode = "auto" | "deep" | "off";
+
 export interface AiStreamRequest {
   tier: AiTier;
   intent: AiIntent;
@@ -249,6 +258,8 @@ export interface AiStreamRequest {
   approvedOutline?: OutlineDraft;
   steer?: AiSteerInput;
   skipClarify?: boolean;
+  researchMode?: AiResearchMode;
+  councilMode?: boolean;
   pitchPayload?: PitchStreamPayload;
 }
 
@@ -350,6 +361,7 @@ export const AiSafeCommandSchema = z.discriminatedUnion("kind", [
         z.object({
           title: z.string().trim().min(1).max(120),
           subtitle: z.string().max(120).optional(),
+          structure: MindmapStructureSchema.optional(),
           labels: z.array(z.string().trim().min(1).max(18)).max(3).optional(),
           markers: z.array(z.string().regex(MARKER_ID_RE)).max(4).optional(),
           note: z.string().max(8000).optional(),
@@ -390,6 +402,11 @@ export const AiSafeCommandSchema = z.discriminatedUnion("kind", [
     kind: z.literal("setProperties"),
     targetTopicId: z.string().min(1).max(120),
     properties: z.array(TopicPropertySchema).min(1).max(8),
+  }),
+  z.object({
+    kind: z.literal("setBranchStructure"),
+    targetTopicId: z.string().min(1).max(120),
+    structure: MindmapStructureSchema,
   }),
   z.object({
     kind: z.literal("setStyle"),
@@ -881,6 +898,9 @@ export function sanitizeAiMindmapPartial(
     if (typeof node.subtitle === "string") {
       const sub = node.subtitle.trim().slice(0, AI_LIMITS.MAX_SUBTITLE_CHARS);
       if (sub) clean.subtitle = sub;
+    }
+    if (depth >= 1 && isValidStructure(node.structure)) {
+      clean.structure = node.structure;
     }
     const cleanTask = sanitizeTaskInput(node.task);
     if (cleanTask) {

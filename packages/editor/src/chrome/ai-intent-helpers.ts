@@ -18,6 +18,8 @@ import type { AiChatMessage } from "../ai-runtime.js";
 const RETRYABLE_EXPLICIT_ACTIONS = new Set<string>([
   "generate_map",
   "expand",
+  "deepDive",
+  "diverge",
   "tasks",
   "summarize",
   "elaborateNote",

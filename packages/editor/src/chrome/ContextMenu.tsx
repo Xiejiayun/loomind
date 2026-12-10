@@ -33,6 +33,8 @@ import { useEditorI18n } from "../i18n.js";
 
 const CONTEXT_AI_ACTIONS: NodeAiActionKind[] = [
   "expand",
+  "deepDive",
+  "diverge",
   "tasks",
   "elaborateNote",
   "summarize",

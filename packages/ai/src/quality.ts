@@ -22,6 +22,17 @@ export interface QualityIssue {
   path?: string;
 }
 
+export interface AiDiversityMetrics {
+  richNodeCount: number;
+  richNodeRatio: number;
+  notesCount: number;
+  propertiesCount: number;
+  citationsCount: number;
+  hybridStructureCount: number;
+  hasCounterpointOrRisk: boolean;
+  diversityScore: number;
+}
+
 export interface AiQualityReport {
   score: number;
   passed: boolean;
@@ -31,6 +42,7 @@ export interface AiQualityReport {
   repairedCount: number;
   strippedCitationCount: number;
   boilerplateCount: number;
+  diversityMetrics?: AiDiversityMetrics;
   constraintCoverage: {
     checked: number;
     satisfied: number;
@@ -248,6 +260,12 @@ export function evaluateAndRepairGeneratedMap(
   let boilerplateCount = 0;
   let totalNodes = 0;
   let hasAnyTask = false;
+  let richNodeCount = 0;
+  let notesCount = 0;
+  let propertiesCount = 0;
+  let citationsCount = 0;
+  let hybridStructureCount = 0;
+  let hasCounterpointOrRisk = false;
   const titleLengths: number[] = [];
   const allTextFragments: string[] = [];
   const allTitles: string[] = [];
@@ -334,6 +352,25 @@ export function evaluateAndRepairGeneratedMap(
       }
     }
     if (node.task) hasAnyTask = true;
+    const hasNote = typeof node.note === "string" && node.note.trim().length > 0;
+    const hasProps = Array.isArray(node.properties) && node.properties.length > 0;
+    const hasCallout = typeof node.callout === "string" && node.callout.trim().length > 0;
+    const hasMarkers = Array.isArray(node.markers) && node.markers.length > 0;
+    if (hasNote) notesCount += 1;
+    if (hasProps) propertiesCount += 1;
+    if (depth >= 1 && typeof node.structure === "string" && node.structure.trim().length > 0) {
+      hybridStructureCount += 1;
+    }
+    if (depth >= 1 && (hasNote || hasProps || hasCallout || hasMarkers || Boolean(node.task))) {
+      richNodeCount += 1;
+    }
+    if (
+      depth >= 1 &&
+      typeof node.title === "string" &&
+      /(?:风险|反方|盲点|争议|失败|局限|误区|陷阱|挑战|质疑|边界|risk|pitfall|trade-?off|counter|contrarian|blind\s*spot|failure|caveat|limitation|anti-?pattern)/i.test(node.title)
+    ) {
+      hasCounterpointOrRisk = true;
+    }
 
     // 5. Citation authenticity guardrail — NEVER allow fabricated URLs
     if (Array.isArray(node.citations) && node.citations.length > 0) {
@@ -399,6 +436,7 @@ export function evaluateAndRepairGeneratedMap(
 
       if (kept.length > 0) {
         node.citations = kept;
+        citationsCount += kept.length;
       } else {
         // Explicitly set empty citations and downgrade origin to "ai" so downstream
         // stream-patcher reconciliation clears any previously applied fabricated citations.
@@ -528,6 +566,20 @@ export function evaluateAndRepairGeneratedMap(
 
   const passed = score >= 70 && missingConstraints.length <= 1;
 
+  const nonRootNodes = Math.max(1, totalNodes - 1);
+  const richNodeRatio = Math.round((richNodeCount / nonRootNodes) * 100) / 100;
+  const diversityScore = Math.min(
+    100,
+    Math.round(
+      Math.min(35, richNodeRatio * 70) +
+      Math.min(20, notesCount * 7) +
+      Math.min(15, propertiesCount * 5) +
+      Math.min(10, citationsCount * 3) +
+      Math.min(10, hybridStructureCount * 10) +
+      (hasCounterpointOrRisk ? 10 : 0),
+    ),
+  );
+
   return {
     repaired: clone,
     report: {
@@ -539,6 +591,16 @@ export function evaluateAndRepairGeneratedMap(
       repairedCount,
       strippedCitationCount,
       boilerplateCount,
+      diversityMetrics: {
+        richNodeCount,
+        richNodeRatio,
+        notesCount,
+        propertiesCount,
+        citationsCount,
+        hybridStructureCount,
+        hasCounterpointOrRisk,
+        diversityScore,
+      },
       constraintCoverage: {
         checked: checkedConstraints,
         satisfied: satisfiedConstraints,
