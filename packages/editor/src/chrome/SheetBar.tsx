@@ -82,11 +82,11 @@ export const SheetBar: React.FC<SheetBarProps> = ({ layout, isDark, viewportRef,
 
   return (
     <footer
-      className="flex h-9 shrink-0 items-center justify-between border-t border-[var(--lm-border-subtle)] bg-[var(--lm-bg-glass)] px-3 text-[11px] text-[var(--lm-text-secondary)] backdrop-blur-xl transition-colors
+      className="flex h-11 shrink-0 items-center justify-between border-t border-[var(--lm-border-subtle)] bg-[var(--lm-bg-glass)] px-4 text-xs text-[var(--lm-text-secondary)] backdrop-blur-xl transition-colors
         max-md:h-auto max-md:px-1.5 max-md:[&_button]:min-h-11 max-md:[&_button]:min-w-10"
     >
       {/* Multi-sheet tabs */}
-      <div role="tablist" aria-label={t.sheetBar.tabsAria} className="flex min-w-0 items-center gap-1.5 overflow-x-auto">
+      <div role="tablist" aria-label={t.sheetBar.tabsAria} className="flex min-w-0 items-center gap-2 overflow-x-auto">
         {doc.sheets.map((s, idx) => {
           const active = s.id === doc.activeSheetId;
           return (
@@ -122,7 +122,7 @@ export const SheetBar: React.FC<SheetBarProps> = ({ layout, isDark, viewportRef,
                   tabs?.[nextIdx]?.focus();
                 }
               }}
-              className={`group flex cursor-pointer items-center gap-1.5 rounded-full px-3 py-0.5 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--lm-iris-border)] max-md:min-h-11 max-md:shrink-0 ${
+              className={`group flex cursor-pointer items-center gap-1.5 rounded-full px-3.5 py-1 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--lm-iris-border)] max-md:min-h-11 max-md:shrink-0 ${
                 active
                   ? "bg-[var(--lm-iris-soft)] font-medium text-[var(--lm-text-primary)] ring-1 ring-[var(--lm-iris-border)]"
                   : "text-[var(--lm-text-secondary)] hover:bg-[var(--lm-bg-hover)] hover:text-[var(--lm-text-primary)]"
@@ -178,30 +178,30 @@ export const SheetBar: React.FC<SheetBarProps> = ({ layout, isDark, viewportRef,
         {!readOnly && <button
           type="button"
           onClick={handleAddSheet}
-          className={`rounded p-1 transition ${isDark ? "hover:bg-white/[0.07] hover:text-white" : "hover:bg-slate-900/[0.06]"}`}
+          className={`rounded-md p-1.5 transition ${isDark ? "hover:bg-white/[0.07] hover:text-white" : "hover:bg-slate-900/[0.06]"}`}
           title={t.sheetBar.addSheetTitle}
           aria-label={t.sheetBar.addSheetTitle}
         >
-          <Plus className="h-3 w-3" />
+          <Plus className="h-3.5 w-3.5" />
         </button>}
       </div>
 
       {/* Right: Zoom & Minimap (Canvas mode only) */}
       {viewMode === "canvas" ? (
-        <div className="flex items-center gap-1 max-sm:shrink-0 max-sm:gap-0">
+        <div className="flex items-center gap-1.5 max-sm:shrink-0 max-sm:gap-0">
           <button
             type="button"
             onClick={() => handleStepZoom("out")}
-            className={`rounded p-1 transition ${isDark ? "hover:bg-white/[0.07] hover:text-white" : "hover:bg-slate-900/[0.06]"}`}
+            className={`rounded-md p-1.5 transition ${isDark ? "hover:bg-white/[0.07] hover:text-white" : "hover:bg-slate-900/[0.06]"}`}
             title={t.sheetBar.zoomOut}
             aria-label={t.sheetBar.zoomOut}
           >
-            <Minus className="h-3 w-3" />
+            <Minus className="h-3.5 w-3.5" />
           </button>
           <button
             type="button"
             onClick={handleResetZoom}
-            className="w-10 text-center font-mono text-[11px] hover:underline"
+            className="w-11 text-center font-mono text-[11.5px] hover:underline"
             title={t.sheetBar.resetZoom}
             aria-label={`${t.sheetBar.resetZoom} (${zoomPercent}%)`}
           >
@@ -210,26 +210,26 @@ export const SheetBar: React.FC<SheetBarProps> = ({ layout, isDark, viewportRef,
           <button
             type="button"
             onClick={() => handleStepZoom("in")}
-            className={`rounded p-1 transition ${isDark ? "hover:bg-white/[0.07] hover:text-white" : "hover:bg-slate-900/[0.06]"}`}
+            className={`rounded-md p-1.5 transition ${isDark ? "hover:bg-white/[0.07] hover:text-white" : "hover:bg-slate-900/[0.06]"}`}
             title={t.sheetBar.zoomIn}
             aria-label={t.sheetBar.zoomIn}
           >
-            <Plus className="h-3 w-3" />
+            <Plus className="h-3.5 w-3.5" />
           </button>
           <button
             type="button"
             onClick={handleFitView}
-            className={`rounded p-1 transition ${isDark ? "hover:bg-white/[0.07] hover:text-white" : "hover:bg-slate-900/[0.06]"}`}
+            className={`rounded-md p-1.5 transition ${isDark ? "hover:bg-white/[0.07] hover:text-white" : "hover:bg-slate-900/[0.06]"}`}
             title={t.sheetBar.fitView}
             aria-label={t.sheetBar.fitView}
           >
-            <Maximize className="h-3 w-3" />
+            <Maximize className="h-3.5 w-3.5" />
           </button>
           <button
             type="button"
             onClick={() => setMinimapOpen(!minimapOpen)}
             aria-pressed={minimapOpen}
-            className={`rounded p-1 transition max-[360px]:hidden ${
+            className={`rounded-md p-1.5 transition max-[360px]:hidden ${
               minimapOpen
                 ? isDark
                   ? "bg-white/[0.12] text-white"
@@ -241,7 +241,7 @@ export const SheetBar: React.FC<SheetBarProps> = ({ layout, isDark, viewportRef,
             title={t.sheetBar.minimap}
             aria-label={t.sheetBar.minimap}
           >
-            <Map className="h-3 w-3" />
+            <Map className="h-3.5 w-3.5" />
           </button>
         </div>
       ) : (

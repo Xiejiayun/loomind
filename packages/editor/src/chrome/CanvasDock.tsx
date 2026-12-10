@@ -182,7 +182,7 @@ export const CanvasDock: React.FC<CanvasDockProps> = ({
 
   return (
     <div
-      className="pointer-events-auto absolute bottom-3.5 left-1/2 z-30 flex h-10 w-max -translate-x-1/2 items-center gap-1 overflow-x-auto whitespace-nowrap rounded-full border border-[var(--lm-border-strong)] bg-[var(--lm-bg-glass)] px-2 text-[12px] text-[var(--lm-text-primary)] shadow-[0_18px_48px_rgba(0,0,0,0.34),0_0_0_1px_rgba(255,255,255,0.06)_inset] backdrop-blur-2xl sm:max-w-[calc(100%-96px)]
+      className="pointer-events-auto absolute bottom-4 left-1/2 z-30 flex h-11 w-max -translate-x-1/2 items-center gap-1.5 overflow-x-auto whitespace-nowrap rounded-full border border-[var(--lm-border-strong)] bg-[var(--lm-bg-glass)] px-2.5 text-[12.5px] text-[var(--lm-text-primary)] shadow-[0_18px_48px_rgba(0,0,0,0.34),0_0_0_1px_rgba(255,255,255,0.06)_inset] backdrop-blur-2xl sm:max-w-[calc(100%-96px)]
         max-sm:bottom-2 max-sm:grid max-sm:h-auto max-sm:w-[calc(100%-1rem)] max-sm:max-w-96 max-sm:auto-cols-fr max-sm:grid-flow-col max-sm:rounded-2xl max-sm:px-1.5
         max-sm:[&>button]:min-h-11 max-sm:[&>button]:flex-col max-sm:[&>button]:justify-center max-sm:[&>button]:gap-0.5 max-sm:[&>button]:px-0"
       role="toolbar"
@@ -200,7 +200,7 @@ export const CanvasDock: React.FC<CanvasDockProps> = ({
         type="button"
         title={t.dock.addChildTitle}
         onClick={handleAddChild}
-        className={`flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-3 py-1.5 font-medium transition ${hoverCls}`}
+        className={`flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-3.5 py-2 font-medium transition ${hoverCls}`}
       >
         <CornerDownRight className="h-3.5 w-3.5 shrink-0" />
         <span>{t.dock.subtopic}</span>
@@ -211,7 +211,7 @@ export const CanvasDock: React.FC<CanvasDockProps> = ({
         type="button"
         title={t.dock.addSiblingTitle}
         onClick={handleAddSibling}
-        className={`flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-3 py-1.5 font-medium transition ${hoverCls}`}
+        className={`flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-3.5 py-2 font-medium transition ${hoverCls}`}
       >
         <Plus className="h-3.5 w-3.5 shrink-0" />
         <span>{t.dock.sibling}</span>
@@ -223,7 +223,7 @@ export const CanvasDock: React.FC<CanvasDockProps> = ({
         <Popover.Trigger asChild>
           <button
             type="button"
-            className={`flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-3 py-1.5 font-medium transition ${hoverCls}`}
+            className={`flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-3.5 py-2 font-medium transition ${hoverCls}`}
           >
             <ChevronDown className="order-last h-3 w-3 opacity-65 max-sm:order-first" />
             <span>{t.dock.insertElement}</span>

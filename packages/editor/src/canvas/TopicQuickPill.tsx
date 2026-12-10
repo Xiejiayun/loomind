@@ -69,21 +69,21 @@ export const TopicQuickPill: React.FC<TopicQuickPillProps> = ({
     return null;
   }
 
-  const placeBelow = topY < 54;
+  const placeBelow = topY < 58;
   const clampedX = Math.max(116, Math.min(viewportSize.width - 116, centerX));
   const posY = placeBelow
-    ? Math.min(viewportSize.height - 62, bottomY + 10)
-    : Math.max(10, topY - 40);
+    ? Math.min(viewportSize.height - 64, bottomY + 12)
+    : Math.max(10, topY - 46);
 
   const btnCls =
-    "inline-flex h-7 items-center gap-1 rounded-full px-2 text-[11px] font-medium text-[var(--lm-text-secondary)] transition hover:bg-[var(--lm-bg-hover)] hover:text-[var(--lm-text-primary)] max-md:h-8 max-md:px-2.5";
+    "inline-flex h-8 items-center gap-1 rounded-full px-2.5 text-[11.5px] font-medium text-[var(--lm-text-secondary)] transition hover:bg-[var(--lm-bg-hover)] hover:text-[var(--lm-text-primary)] max-md:h-9 max-md:px-2.5";
 
   return (
     <div
       data-topic-quick-pill="true"
       role="toolbar"
       aria-label={t.topic.quickMoreTitle}
-      className="pointer-events-auto absolute z-30 flex -translate-x-1/2 items-center gap-0.5 rounded-full border border-[var(--lm-border-strong)] bg-[var(--lm-bg-glass)] px-1.5 py-0.5 text-[var(--lm-text-primary)] shadow-[0_10px_28px_rgba(0,0,0,0.22)] backdrop-blur-xl"
+      className="pointer-events-auto absolute z-30 flex -translate-x-1/2 items-center gap-1 rounded-full border border-[var(--lm-border-strong)] bg-[var(--lm-bg-glass)] px-2 py-1 text-[var(--lm-text-primary)] shadow-[0_10px_28px_rgba(0,0,0,0.22)] backdrop-blur-xl"
       style={{ left: clampedX, top: posY }}
       onPointerDown={(e) => e.stopPropagation()}
       onClick={(e) => e.stopPropagation()}
@@ -95,7 +95,7 @@ export const TopicQuickPill: React.FC<TopicQuickPillProps> = ({
               type="button"
               title={t.topic.quickAiTitle}
               aria-label={t.topic.quickAiTitle}
-              className="inline-flex h-7 items-center gap-1 rounded-full bg-[var(--lm-iris-soft)] px-2 text-[11px] font-semibold text-[var(--lm-text-primary)] transition hover:brightness-110 max-md:h-8 max-md:px-2.5"
+              className="inline-flex h-8 items-center gap-1.5 rounded-full bg-[var(--lm-iris-soft)] px-2.5 text-[11.5px] font-semibold text-[var(--lm-text-primary)] transition hover:brightness-110 max-md:h-9 max-md:px-3"
             >
               <Sparkles className="h-3.5 w-3.5 text-[var(--lm-iris)]" />
               <span className="hidden sm:inline">AI</span>

@@ -16,7 +16,7 @@
 .lm-theme :focus-visible, .lm-portal-scope :focus-visible { outline: 2px solid var(--lm-accent); outline-offset: 2px; }
 .lm-theme .outline-none:focus-visible, .lm-portal-scope .outline-none:focus-visible { outline: none; }
 .lm-theme a { color: inherit; text-decoration: none; }
-.lm-theme h1, .lm-theme h2, .lm-theme h3, .lm-theme p { margin-top: 0; }
+.lm-theme :where(h1, h2, h3, p):not(.lm-editor-theme *) { margin-top: 0; }
 .lm-sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }
 .lm-muted { color: var(--lm-text-secondary); }
 .lm-eyebrow { color: var(--lm-text-muted); font: 600 10px/1.4 ui-monospace, "SFMono-Regular", Consolas, monospace; letter-spacing: .1em; text-transform: uppercase; }
@@ -1543,7 +1543,7 @@
    ========================================================= */
 .lm-app-shell {
   display: grid;
-  grid-template-columns: 232px minmax(0, 1fr);
+  grid-template-columns: 248px minmax(0, 1fr);
   width: 100%;
   height: 100dvh;
   overflow: hidden;
@@ -1596,20 +1596,20 @@
 .lm-sidebar-nav {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  padding: 12px 10px 10px;
+  gap: 5px;
+  padding: 14px 12px 12px;
 }
 .lm-nav-item {
   display: flex;
   align-items: center;
-  gap: 8px;
-  height: 34px;
-  padding: 0 11px;
+  gap: 9px;
+  height: 36px;
+  padding: 0 12px;
   border: 1px solid transparent;
   border-radius: var(--lm-radius-md);
   background: transparent;
   color: var(--lm-text-secondary);
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 500;
   text-align: left;
   transition: background .15s var(--lm-ease), color .15s var(--lm-ease), border-color .15s var(--lm-ease), box-shadow .16s var(--lm-ease);
@@ -1652,7 +1652,7 @@
 }
 .lm-sidebar-section {
   flex: none;
-  padding: 12px 8px 10px;
+  padding: 14px 10px 12px;
   border-top: 1px solid var(--lm-border-subtle);
 }
 .lm-sidebar-section-action {
@@ -1673,7 +1673,7 @@
 .lm-space-list {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 3px;
 }
 .lm-space-empty-cta {
   display: flex;
@@ -1754,9 +1754,9 @@
   flex: 1;
   min-width: 0;
   align-items: center;
-  gap: 7px;
-  height: 30px;
-  padding: 0 7px;
+  gap: 8px;
+  height: 33px;
+  padding: 0 9px;
   border: 0;
   border-radius: var(--lm-radius-md);
   background: transparent;
@@ -1860,9 +1860,9 @@
 .lm-space-maps {
   display: flex;
   flex-direction: column;
-  gap: 1px;
-  margin: 2px 0 6px 12px;
-  padding-left: 8px;
+  gap: 3px;
+  margin: 4px 0 8px 14px;
+  padding-left: 10px;
   border-left: 1px solid var(--lm-border-subtle);
 }
 .lm-space-map-row {
@@ -1885,13 +1885,13 @@
   display: flex;
   flex: 1;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
   min-width: 0;
-  height: 27px;
-  padding: 0 8px;
+  height: 30px;
+  padding: 0 9px;
   border-radius: var(--lm-radius-sm);
   color: var(--lm-text-secondary);
-  font-size: 12px;
+  font-size: 12.5px;
   font-weight: 450;
   transition: color .12s var(--lm-ease);
 }
@@ -1963,13 +1963,14 @@
 .lm-space-map-more {
   display: flex;
   align-items: center;
-  height: 25px;
-  padding: 0 8px;
+  height: 28px;
+  margin-top: 2px;
+  padding: 0 9px;
   border: 0;
   border-radius: var(--lm-radius-sm);
   background: transparent;
   color: var(--lm-text-muted);
-  font-size: 11px;
+  font-size: 11.5px;
   text-align: left;
   transition: background .12s var(--lm-ease), color .12s var(--lm-ease);
 }
@@ -1999,24 +2000,24 @@
   margin-top: auto;
   display: flex;
   align-items: center;
-  gap: 4px;
-  padding: 8px;
+  gap: 6px;
+  padding: 10px;
   border-top: 1px solid var(--lm-border-subtle);
 }
 .lm-sidebar-bottom-actions {
   display: inline-flex;
   align-items: center;
-  gap: 1px;
+  gap: 2px;
   flex: none;
 }
 .lm-sidebar-account-btn {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 9px;
   min-width: 0;
   flex: 1;
-  height: 32px;
-  padding: 0 6px;
+  height: 36px;
+  padding: 0 8px;
   border: 0;
   border-radius: var(--lm-radius-sm);
   background: transparent;
@@ -3001,12 +3002,12 @@
   flex-direction: column;
 }
 .lm-editor-host > .flex { height: 100%; width: 100%; }
-.lm-editor-navigation { display: inline-flex; align-items: center; gap: 4px; min-width: 0; }
+.lm-editor-navigation { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
 .lm-editor-navigation button.lm-editor-nav-btn {
-  display: inline-flex; align-items: center; gap: 5px; flex: none;
-  height: 28px; padding: 0 7px;
+  display: inline-flex; align-items: center; gap: 6px; flex: none;
+  height: 30px; padding: 0 10px;
   border: 1px solid transparent; border-radius: var(--lm-radius-sm);
-  background: transparent; color: var(--lm-text-secondary); font-size: 11.5px; font-weight: 500;
+  background: transparent; color: var(--lm-text-secondary); font-size: 12px; font-weight: 500;
   transition: background .12s var(--lm-ease), color .12s var(--lm-ease);
 }
 .lm-editor-navigation button.lm-editor-nav-btn:hover {
@@ -3014,19 +3015,19 @@
 }
 .lm-editor-map-title {
   display: inline-block; max-width: clamp(112px, 16vw, 220px); overflow: hidden;
-  padding-inline: 2px;
-  color: var(--lm-text-primary); font-size: 12.5px; font-weight: 550;
+  padding-inline: 4px;
+  color: var(--lm-text-primary); font-size: 13px; font-weight: 600;
   text-overflow: ellipsis; white-space: nowrap;
 }
 .lm-editor-viewer-label {
-  padding: 1px 6px; border-radius: 4px;
+  padding: 2px 8px; border-radius: 6px;
   background: var(--lm-bg-elevated); color: var(--lm-text-secondary); font-size: 11px;
 }
 .lm-editor-account {
-  display: inline-flex; align-items: center; gap: 6px; flex: none;
-  height: 26px; padding: 0 8px;
-  border: 1px solid var(--lm-border-subtle); border-radius: var(--lm-radius-sm);
-  background: transparent; color: var(--lm-text-secondary); font-size: 11.5px;
+  display: inline-flex; align-items: center; gap: 7px; flex: none;
+  height: 28px; padding: 0 10px;
+  border: 1px solid var(--lm-border-subtle); border-radius: var(--lm-radius-pill);
+  background: transparent; color: var(--lm-text-secondary); font-size: 11.5px; font-weight: 500;
 }
 .lm-editor-account:hover { border-color: var(--lm-border-strong); background: var(--lm-bg-elevated); color: var(--lm-text-primary); }
 .lm-sync-dot { width: 6px; height: 6px; border-radius: 50%; flex: none; }

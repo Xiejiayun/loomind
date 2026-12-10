@@ -84,19 +84,19 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
 
   return (
     <header
-      className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-[var(--lm-border-subtle)] bg-[var(--lm-bg-glass)] px-3 text-xs text-[var(--lm-text-primary)] backdrop-blur-xl transition-colors
+      className="flex h-[52px] shrink-0 items-center justify-between gap-3 border-b border-[var(--lm-border-subtle)] bg-[var(--lm-bg-glass)] px-4 text-xs text-[var(--lm-text-primary)] backdrop-blur-xl transition-colors
         max-md:grid max-md:h-auto max-md:grid-cols-[auto_1fr_auto] max-md:gap-0 max-md:px-1.5 max-[380px]:px-1
         max-md:[&_button]:min-h-10 max-md:[&_button]:min-w-10 max-md:[&_button]:justify-center max-md:[&_button>svg]:size-4"
     >
       {/* Left: Host Context + Panel Toggles */}
-      <div className="flex min-w-0 items-center gap-1.5 overflow-x-auto max-md:contents">
+      <div className="flex min-w-0 items-center gap-2 overflow-x-auto max-md:contents">
         {accountControl && (
           <div className="col-span-full flex min-w-0 md:contents max-md:border-b max-md:border-[var(--lm-border-subtle)]">
             {accountControl}
           </div>
         )}
         {accountControl && hasLeftPanelToggles && <div className={dividerCls} aria-hidden="true" />}
-        <div className="flex items-center gap-1 max-md:gap-0 md:contents">
+        <div className="flex items-center gap-1.5 max-md:gap-0 md:contents">
           {onToggleAi && (
             <button
               type="button"
@@ -104,7 +104,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
               aria-label={t.aiChat.title}
               aria-pressed={leftPanel === "ai"}
               title={t.toolbar.toggleAiTitle}
-              className={`flex shrink-0 items-center gap-1.5 rounded-[6px] px-2 py-1 text-[11.5px] font-medium transition ${focusCls} ${
+              className={`flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition ${focusCls} ${
                 leftPanel === "ai" ? activePillCls : ghostBtnCls
               }`}
             >
@@ -119,7 +119,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
               aria-label={t.toolbar.outlineSidebar}
               aria-pressed={leftPanel === "outline"}
               title={t.toolbar.toggleOutlineTitle}
-              className={`${readOnly ? "flex" : "hidden sm:flex"} shrink-0 items-center gap-1.5 rounded-[6px] px-2 py-1 text-[11.5px] font-medium transition ${focusCls} ${
+              className={`${readOnly ? "flex" : "hidden sm:flex"} shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition ${focusCls} ${
                 leftPanel === "outline" ? activePillCls : ghostBtnCls
               }`}
             >
@@ -131,13 +131,13 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
       </div>
 
       {/* Center: Back-to-Map (when in fullscreen outline) + Undo/Redo */}
-      <div className="flex items-center gap-1 max-md:justify-center max-md:gap-0">
+      <div className="flex items-center gap-1.5 max-md:justify-center max-md:gap-0">
         {viewMode === "outline" && (
           <button
             type="button"
             onClick={() => setViewMode("canvas")}
             aria-label={t.outliner.backToMap}
-            className={`flex items-center gap-1.5 rounded-[6px] border border-[var(--lm-border-subtle)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--lm-text-primary)] transition hover:border-[var(--lm-border-strong)] hover:bg-[var(--lm-bg-hover)] ${focusCls}`}
+            className={`flex items-center gap-1.5 rounded-lg border border-[var(--lm-border-subtle)] px-3 py-1.5 text-xs font-medium text-[var(--lm-text-primary)] transition hover:border-[var(--lm-border-strong)] hover:bg-[var(--lm-bg-hover)] ${focusCls}`}
           >
             <GitBranch className="h-3.5 w-3.5" /> <span className="hidden sm:inline">{t.outliner.backToMap}</span>
           </button>
@@ -146,14 +146,14 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
         {!readOnly && (
           <>
             {viewMode === "outline" && (
-              <div className="mx-0.5 h-3.5 w-px bg-[var(--lm-border-subtle)]" />
+              <div className="mx-1 h-4 w-px bg-[var(--lm-border-subtle)]" />
             )}
             <button
               type="button"
               disabled={!canUndo}
               onClick={undo}
               aria-label={t.toolbar.undo}
-              className={`rounded-[6px] p-1.5 disabled:opacity-30 ${hoverCls} ${focusCls}`}
+              className={`rounded-lg p-2 disabled:opacity-30 ${hoverCls} ${focusCls}`}
               title={t.toolbar.undo}
             >
               <Undo2 className="h-3.5 w-3.5" />
@@ -163,7 +163,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
               disabled={!canRedo}
               onClick={redo}
               aria-label={t.toolbar.redo}
-              className={`rounded-[6px] p-1.5 disabled:opacity-30 ${hoverCls} ${focusCls}`}
+              className={`rounded-lg p-2 disabled:opacity-30 ${hoverCls} ${focusCls}`}
               title={t.toolbar.redo}
             >
               <Redo2 className="h-3.5 w-3.5" />
@@ -173,28 +173,28 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
       </div>
 
       {/* Right: Present / File / Inspector + Compact Overflow Menu */}
-      <div className="flex items-center gap-1 max-md:gap-0">
+      <div className="flex items-center gap-1.5 max-md:gap-0">
         <button
           type="button"
           onClick={() => setPitchMode(true)}
-          className={`hidden items-center gap-1 rounded-[6px] px-2 py-1 text-[11.5px] font-medium xl:inline-flex ${hoverCls} ${focusCls}`}
+          className={`hidden items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium xl:inline-flex ${hoverCls} ${focusCls}`}
           title={t.toolbar.pitchTitle}
         >
-          <Play className="h-3 w-3" /> {t.toolbar.pitch}
+          <Play className="h-3.5 w-3.5" /> {t.toolbar.pitch}
         </button>
 
         <button
           type="button"
           onClick={() => setZenMode(true)}
           aria-label={t.toolbar.zenTitle}
-          className={`hidden rounded-[6px] p-1.5 xl:inline-flex ${hoverCls} ${focusCls}`}
+          className={`hidden rounded-lg p-2 xl:inline-flex ${hoverCls} ${focusCls}`}
           title={t.toolbar.zenTitle}
         >
           <Maximize2 className="h-3.5 w-3.5" />
         </button>
 
         {(onOpenImport || onOpenExport) && (
-          <div className="mx-0.5 hidden h-4 w-px shrink-0 bg-[var(--lm-border-subtle)] xl:block" aria-hidden="true" />
+          <div className="mx-1 hidden h-4 w-px shrink-0 bg-[var(--lm-border-subtle)] xl:block" aria-hidden="true" />
         )}
 
         {onOpenImport && (
@@ -203,7 +203,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
             onClick={onOpenImport}
             aria-label={t.toolbar.import}
             title={t.toolbar.import}
-            className={`flex items-center gap-1.5 rounded-[6px] px-2 py-1 text-[11.5px] font-medium transition ${ghostBtnCls} ${focusCls}`}
+            className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition ${ghostBtnCls} ${focusCls}`}
           >
             <Upload className="h-3.5 w-3.5" />
             <span className="hidden lg:inline">{t.toolbar.import}</span>
@@ -216,7 +216,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
             onClick={onOpenExport}
             aria-label={t.toolbar.export}
             title={t.toolbar.export}
-            className={`flex items-center gap-1.5 rounded-[6px] px-2 py-1 text-[11.5px] font-medium transition ${ghostBtnCls} ${focusCls}`}
+            className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition ${ghostBtnCls} ${focusCls}`}
           >
             <Download className="h-3.5 w-3.5" />
             <span className="hidden lg:inline">{t.toolbar.export}</span>
@@ -231,7 +231,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
               onClick={() => (onToggleFormat ? onToggleFormat() : setFormatPanelOpen(!formatPanelOpen))}
               aria-label={t.toolbar.format}
               aria-pressed={formatPanelOpen}
-              className={`flex items-center gap-1.5 rounded-[6px] px-2 py-1 text-[11.5px] font-medium transition ${focusCls} ${
+              className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition ${focusCls} ${
                 formatPanelOpen ? activePillCls : ghostBtnCls
               }`}
               title={t.toolbar.formatTitle}
@@ -248,7 +248,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
               type="button"
               aria-label={t.toolbar.more}
               title={t.toolbar.more}
-              className={`inline-flex items-center justify-center rounded-[6px] p-1.5 transition xl:hidden ${hoverCls} ${focusCls}`}
+              className={`inline-flex items-center justify-center rounded-lg p-2 transition xl:hidden ${hoverCls} ${focusCls}`}
             >
               <MoreHorizontal className="h-4 w-4" />
             </button>
