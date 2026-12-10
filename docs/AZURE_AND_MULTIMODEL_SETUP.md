@@ -2,6 +2,8 @@
 
 本指南面向希望在 **零固定月租**（充分榨干 Cloudflare Free + Azure $50/月免费额度 + GitHub Copilot / OpenAI 兼容多模型网关）的前提下，把 Loomind 的**检索准确性、内容多样性与差异化产品力**拉满的部署者。
 
+托管 Pro 默认启用 `PRO_WEB_SEARCH_REQUIRED=true`，每次生成前使用主 GPT 网关进行实时搜索。本指南的 Azure Bing、Tavily 与检索缓存适用于选择 `PRO_WEB_SEARCH_REQUIRED=false` 的按需检索部署。文档解析和 Embeddings 独立配置。
+
 ---
 
 ## 一、核心架构与成本预算（为什么不用 Azure AI Search）

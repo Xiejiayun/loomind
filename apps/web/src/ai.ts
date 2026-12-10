@@ -100,7 +100,8 @@ export function useWebAiRuntime(tier: AiTier, onUpgradeToPro?: () => void, owner
       const next: AiConfigResponse = {
         tier: meta.tier,
         available: true,
-        webSearchAvailable: prev?.webSearchAvailable,
+        webSearchAvailable: meta.webSearchRequired || prev?.webSearchAvailable,
+        webSearchRequired: meta.webSearchRequired ?? prev?.webSearchRequired,
         azureBingAvailable: prev?.azureBingAvailable,
         multiModelCouncilAvailable: prev?.multiModelCouncilAvailable,
         docIntelligenceAvailable: prev?.docIntelligenceAvailable,

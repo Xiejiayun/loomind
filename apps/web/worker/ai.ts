@@ -5,9 +5,12 @@ import {
   hasAzureBingGroundingConfig,
   searchBeforeGenerationDetailed,
   searchPitchGapDetailed,
+  searchWithProGateway,
+  type SearchBeforeGenerationOptions,
+  type SearchBeforeGenerationResult,
 } from "./ai-search.js";
 import { buildDegradedPitchGapResult } from "./ai-pitch.js";
-import { AI_STREAM_LIMITS, AiGenerationError, outputLimitError } from "./ai-lifecycle.js";
+import { AI_STREAM_LIMITS, AiGenerationError, RequiredWebSearchError, outputLimitError } from "./ai-lifecycle.js";
 import { routeGenerateMapIntent } from "./ai-intent-router.js";
 import { hasAzureDocIntelConfig } from "./doc-intelligence.js";
 import { hasAzureEmbeddingConfig, queryKnowledgeForSubject } from "./knowledge.js";
@@ -21,6 +24,7 @@ import {
   runProOpenAiStream,
   type ProviderMeta,
   type RelatedKnowledgeSnippet,
+  type StreamEmit,
   type WorkerAiIntent,
   type WorkerAiRequest,
   type WorkerAiSteer,
@@ -330,13 +334,14 @@ function buildConfigStatus(env: Env) {
   const real = hasRealProConfig(env);
   const isMock = !real && allowMock(env);
   const azureBingAvailable = hasAzureBingGroundingConfig(env);
-  const webSearchAvailable = hasAnyWebSearchConfig(env);
+  const webSearchRequired = real && env.PRO_WEB_SEARCH_REQUIRED === "true";
   const multiModelCouncilAvailable = hasCriticModelConfig(env);
   const docIntelligenceAvailable = hasAzureDocIntelConfig(env);
   const semanticSearchAvailable = hasAzureEmbeddingConfig(env);
   return {
     available: real || isMock,
-    webSearchAvailable,
+    webSearchAvailable: webSearchRequired || hasAnyWebSearchConfig(env),
+    webSearchRequired,
     azureBingAvailable,
     multiModelCouncilAvailable,
     docIntelligenceAvailable,
@@ -346,6 +351,26 @@ function buildConfigStatus(env: Env) {
     providerLabel: isMock ? "Loomind AI (Mock)" : "Loomind AI",
     modelLabel: resolveProModel(env),
   };
+}
+
+async function searchWithOptionalProviders(
+  env: Env,
+  req: WorkerAiRequest,
+  emit: StreamEmit,
+  signal: AbortSignal,
+  options: SearchBeforeGenerationOptions & { subject: string },
+): Promise<SearchBeforeGenerationResult> {
+  if (req.intent === "pitch_research_gap") {
+    const gapQuery = req.pitchPayload!.gapQuery!;
+    return searchPitchGapDetailed(env, {
+      subject: options.subject,
+      query: gapQuery.gapPrompt,
+      maxSearches: gapQuery.maxSearches,
+      locale: req.locale ?? req.pitchPayload!.intent.language,
+    }, emit, signal, options.ctx);
+  }
+  if (isPitchAiIntent(req.intent)) return { sources: [], usedWebSearch: false, degraded: false };
+  return searchBeforeGenerationDetailed(env, req, emit, signal, options);
 }
 
 function parseTopicIds(raw: unknown, limit: number): string[] {
@@ -558,6 +583,7 @@ export async function handleAi(
         tier: "pro",
         available: status.available,
         webSearchAvailable: status.webSearchAvailable,
+        webSearchRequired: status.webSearchRequired,
         azureBingAvailable: status.azureBingAvailable,
         multiModelCouncilAvailable: status.multiModelCouncilAvailable,
         docIntelligenceAvailable: status.docIntelligenceAvailable,
@@ -723,6 +749,7 @@ export async function handleAi(
     providerLabel: status.providerLabel,
     modelLabel: status.modelLabel,
     isMock: status.isMock,
+    webSearchRequired: status.webSearchRequired,
     remainingToday,
     dailyLimit: limit,
   };
@@ -798,11 +825,24 @@ export async function handleAi(
           emit("meta", meta);
           emit("status", { stage: "connecting" });
 
-          // Stage 1: Intent routing for generate_map (works in both real & mock modes)
-          let intentSpec;
-          if (req.intent === "generate_map") {
-            const routed = await routeGenerateMapIntent(env, req, signal);
-            intentSpec = routed.spec;
+          const routed = req.intent === "generate_map" ? await routeGenerateMapIntent(env, req, signal) : undefined;
+          const intentSpec = routed?.spec;
+          const searchOptions = {
+            subject,
+            groundingPolicy: intentSpec?.groundingPolicy,
+            searchQuery: intentSpec?.searchQuery,
+            searchAngles: intentSpec?.searchAngles,
+            researchMode: req.researchMode ?? req.userIntentHints?.researchMode,
+            ctx,
+          };
+          // Clarifications and outline previews are also successful Pro turns.
+          const requiredSearch = status.webSearchRequired
+            ? await searchWithProGateway(env, req, emit, signal, {
+                ...searchOptions, searchQuery: intentSpec?.searchQuery ?? intentSpec?.topic,
+              })
+            : undefined;
+          if (requiredSearch) measurement?.intent({ groundingUsed: "web_search" });
+          if (routed) {
             measurement?.intent({
               intentArchetype: routed.spec.goalArchetype,
               routeTier: routed.routeTier,
@@ -842,75 +882,14 @@ export async function handleAi(
               return;
             }
 
-            // Tier A: Emit visible intent_spec assumptions capsule, then proceed to conditional search + generation
             emit("intent_spec", { spec: routed.spec });
           }
 
           if (status.isMock) {
             measurement?.intent({ groundingUsed: req.sourcePassages?.length ? "user_sources" : "none" });
             await runMockAiStream({ ...req, intentSpec }, emit, signal);
-          } else if (req.intent === "pitch_research_gap") {
-            const gapQuery = req.pitchPayload!.gapQuery!;
-            const searchResult = await searchPitchGapDetailed(
-              env,
-              {
-                subject,
-                query: gapQuery.gapPrompt,
-                maxSearches: gapQuery.maxSearches ?? 1,
-                locale: req.locale ?? req.pitchPayload!.intent.language,
-              },
-              emit,
-              signal,
-              ctx,
-            );
-            signal.throwIfAborted();
-            measurement?.intent({
-              groundingUsed: searchResult.usedWebSearch && searchResult.sources.length > 0 ? "web_search" : "degraded",
-            });
-            if (searchResult.degraded || searchResult.sources.length === 0) {
-              const reason = searchResult.degradeReason ?? "no_results";
-              const degradedPayload = buildDegradedPitchGapResult(req, reason);
-              const effectiveLang = req.pitchPayload!.intent.language ?? req.locale ?? "zh";
-              const isNonZh = !effectiveLang.startsWith("zh");
-              emit("pitch_gap_result", degradedPayload);
-              emit("done", {
-                summary:
-                  isNonZh
-                    ? "Returned honest gap guidance without web lookup"
-                    : "已返回降级核验建议（未联网）",
-                appliedCount: 1,
-              });
-            } else {
-              await runProOpenAiStream(
-                env,
-                { ...req, searchResults: searchResult.sources, intentSpec },
-                emit,
-                signal,
-                observeText,
-              );
-            }
-          } else if (isPitchAiIntent(req.intent)) {
-            measurement?.intent({ groundingUsed: req.sourcePassages?.length ? "user_sources" : "none" });
-            await runProOpenAiStream(
-              env,
-              { ...req, searchResults: [], intentSpec },
-              emit,
-              signal,
-              observeText,
-            );
           } else {
-            const searchPromise = searchBeforeGenerationDetailed(env, req, emit, signal, {
-              subject,
-              ...(intentSpec
-                ? {
-                    groundingPolicy: intentSpec.groundingPolicy,
-                    searchQuery: intentSpec.searchQuery,
-                    searchAngles: intentSpec.searchAngles,
-                  }
-                : {}),
-              researchMode: req.researchMode ?? req.userIntentHints?.researchMode,
-              ctx,
-            });
+            const searchPromise = requiredSearch ?? searchWithOptionalProviders(env, req, emit, signal, searchOptions);
             // Best-effort lookup of up to 3 related notes from the user's own workspace mind maps
             // to enable cross-map continuity without ever blocking or adding noticeable latency.
             const relatedPromise: Promise<RelatedKnowledgeSnippet[]> =
@@ -939,37 +918,46 @@ export async function handleAi(
                     ? "user_sources"
                     : "none",
             });
-            await runProOpenAiStream(
-              env,
-              {
-                ...req,
-                searchResults: searchResult.sources,
-                intentSpec,
-                ...(relatedKnowledge.length > 0 ? { relatedKnowledge } : {}),
-              },
-              emit,
-              signal,
-              observeText,
-            );
+            if (isPitchGapResearch && !searchResult.sources.length) {
+              const reason = searchResult.degradeReason ?? "no_results";
+              const gap = buildDegradedPitchGapResult(req, reason, searchResult.usedWebSearch);
+              emit("pitch_gap_result", gap);
+              emit("done", { summary: gap.caveat, appliedCount: 1 });
+            } else {
+              await runProOpenAiStream(
+                env,
+                {
+                  ...req,
+                  searchResults: searchResult.sources,
+                  intentSpec,
+                  ...(relatedKnowledge.length > 0 ? { relatedKnowledge } : {}),
+                },
+                emit,
+                signal,
+                observeText,
+              );
+            }
           }
           if (!completed) signal.throwIfAborted();
           outcome = completed ? "completed" : "upstream_error";
         } catch (err) {
+          const code = err instanceof AiGenerationError ? err.code : "UPSTREAM_ERROR";
           outcome = completed ? "completed" : signal.aborted ? "cancelled"
-            : err instanceof AiGenerationError ? err.code === "UPSTREAM_TIMEOUT" ? "timeout" : "invalid_output" : "upstream_error";
+            : code === "UPSTREAM_TIMEOUT" ? "timeout" : code === "INVALID_OUTPUT" ? "invalid_output" : "upstream_error";
           // Refund failed requests and pre-output cancellations, but do not refund client disconnects
           // after substantive model output (map patches, commands, pitch slides, or message text) was delivered.
           if (!completed && (!signal.aborted || !deliveredSubstantiveOutput)) {
             await refundOnce();
           }
           if (!signal.aborted) {
-            const code = err instanceof AiGenerationError ? err.code : "UPSTREAM_ERROR";
             const isNonZh = Boolean(req.locale && !isChineseLocale(req.locale));
-            const msg = code === "INVALID_OUTPUT"
-              ? isNonZh ? "The model response was invalid or too large. Please narrow the request and retry." : "模型输出无效或过大，请缩小问题后重试。"
-              : code === "UPSTREAM_TIMEOUT"
-                ? isNonZh ? "AI generation timed out. Please try again." : "AI 生成超时，请稍后重试。"
-                : isNonZh ? "AI generation failed. Please try again later." : "AI 服务生成失败，请稍后重试。";
+            const msg = err instanceof RequiredWebSearchError
+              ? isNonZh ? "Web search did not complete. Please retry to generate." : "联网检索未完成，已停止生成，请重试。"
+              : code === "INVALID_OUTPUT"
+                ? isNonZh ? "The model response was invalid or too large. Please narrow the request and retry." : "模型输出无效或过大，请缩小问题后重试。"
+                : code === "UPSTREAM_TIMEOUT"
+                  ? isNonZh ? "AI generation timed out. Please try again." : "AI 生成超时，请稍后重试。"
+                  : isNonZh ? "AI generation failed. Please try again later." : "AI 服务生成失败，请稍后重试。";
             emit("error", { code, message: msg });
           }
         } finally {

@@ -96,6 +96,8 @@ const transport = createHttpAiTransport("/api/map-ai");
 
 该端点需实现 `@loomind/ai` 的 `AiStreamRequest` / `AiStreamEvent` SSE 协议，不是模型供应商的原始聊天接口。模型密钥留在服务端，服务端自行校验身份、权限和配额；客户端的 `tier` 或 `readOnly` 不是授权机制。登录、云端持久化和多人同步服务不随包分发。
 
+如果宿主在服务端强制联网检索，可以在 `aiRuntime.config` 和 SSE 的 `meta` 事件中返回 `webSearchRequired: true`。编辑器会显示每次联网的提示，并隐藏跳过搜索的重试选项。
+
 ## 验证产物
 
 在仓库根目录运行 `pnpm exec playwright install chromium`（首次）和 `pnpm run test:packages`。检查会在工作区外创建临时项目，用 npm 安装实际 tarball，运行 Node 入口、类型检查和 Vite 生产构建，并在 Chromium 中验证样式和编辑回调。

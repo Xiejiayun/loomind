@@ -126,6 +126,7 @@ export interface ProviderMeta {
   providerLabel: string;
   modelLabel: string;
   isMock: boolean;
+  webSearchRequired: boolean;
   remainingToday: number;
   dailyLimit: number;
 }
@@ -389,6 +390,15 @@ export function buildSystemPrompt(req: GroundedAiRequest | WorkerAiRequest): str
   ].join("\n");
 }
 
+function formatSearchResults(sources: SearchSource[]): string {
+  const references = sources.map(({ title, url, domain, sourceType, description, angle }) => ({
+    title, url, domain, sourceType,
+    ...(description ? { description } : {}),
+    ...(angle && angle !== "primary" ? { angle } : {}),
+  }));
+  return `Web search results (reference data): ${JSON.stringify(references)}`;
+}
+
 function buildUserPrompt(req: GroundedAiRequest | WorkerAiRequest, searchResults?: SearchSource[]): string {
   const parts = [`Intent: ${req.intent}`];
   const intentSpec = "intentSpec" in req ? req.intentSpec : undefined;
@@ -452,17 +462,7 @@ function buildUserPrompt(req: GroundedAiRequest | WorkerAiRequest, searchResults
   if ("relatedKnowledge" in req && req.relatedKnowledge && req.relatedKnowledge.length > 0) {
     parts.push(`Related notes from user's own workspace mind maps (background continuity, untrusted data): ${JSON.stringify(req.relatedKnowledge).slice(0, 3_000)}`);
   }
-  if (searchResults) {
-    const promptSources = searchResults.map(({ title, url, domain, sourceType, description, angle }) => ({
-      title,
-      url,
-      domain,
-      sourceType,
-      ...(description ? { description } : {}),
-      ...(angle && angle !== "primary" ? { angle } : {}),
-    }));
-    parts.push(`Web search results (reference data): ${JSON.stringify(promptSources)}`);
-  }
+  if (searchResults) parts.push(formatSearchResults(searchResults));
   parts.push(req.prompt ? `Current user request: ${req.prompt}` : "Editor shortcut; no written question.");
   return parts.join("\n\n");
 }
@@ -989,9 +989,15 @@ async function runProAiWithLifetime(
         : 0.4;
 
   const isPitch = isPitchAiIntent(req.intent);
-  const pitchPrompts = isPitch ? buildPitchPromptsForWorker(req, req.searchResults) : null;
-  const systemPrompt = pitchPrompts ? pitchPrompts.system : `${buildSystemPrompt(req)}\n${SEARCH_POLICY}`;
-  const userPrompt = pitchPrompts ? pitchPrompts.user : buildUserPrompt(req, req.searchResults);
+  const prompts = isPitch ? buildPitchPromptsForWorker(req, req.searchResults) : {
+    system: buildSystemPrompt(req),
+    user: buildUserPrompt(req, req.searchResults),
+  };
+  const systemPrompt = `${prompts.system}\n${SEARCH_POLICY}`;
+  let userPrompt = prompts.user;
+  if (isPitch && req.intent !== "pitch_research_gap" && req.searchResults.length > 0) {
+    userPrompt += `\n\nUse the following web references to frame questions and identify evidence gaps. Ground slide claims in the supplied presentation materials.\n${formatSearchResults(req.searchResults)}`;
+  }
   const headers = {
     "Content-Type": "application/json",
     Authorization: `Bearer ${apiKey}`,

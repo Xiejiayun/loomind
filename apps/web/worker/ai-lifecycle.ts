@@ -11,9 +11,16 @@ export const AI_STREAM_LIMITS = {
 } as const;
 
 export class AiGenerationError extends Error {
-  constructor(readonly code: "UPSTREAM_TIMEOUT" | "INVALID_OUTPUT", message: string) {
+  constructor(readonly code: "UPSTREAM_TIMEOUT" | "UPSTREAM_ERROR" | "INVALID_OUTPUT", message: string) {
     super(message);
     this.name = "AiGenerationError";
+  }
+}
+
+export class RequiredWebSearchError extends AiGenerationError {
+  constructor(code: AiGenerationError["code"]) {
+    super(code, "Required web search did not complete.");
+    this.name = "RequiredWebSearchError";
   }
 }
 

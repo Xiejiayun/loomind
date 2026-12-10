@@ -1,13 +1,16 @@
 # Hosted AI request limits
 
-Pro generation allows 60 seconds for the first non-whitespace model text and 180 seconds for the entire model request. Heartbeats, reasoning metadata, and status events do not extend the first-text deadline. Pro's Responses-to-Chat fallback shares both deadlines. When Stage 1 intent routing decides web verification is required (`groundingPolicy: "web_verify"`), Tavily search runs conditionally with a separate 12-second deadline before model generation; if Tavily is unconfigured, times out, fails, or reaches its monthly cap, generation degrades gracefully instead of blocking with 503.
+Hosted Pro runs a fresh gateway web search for each real AI turn, including clarification and outline review. With `PRO_WEB_SEARCH_REQUIRED=true`, the Worker allows 60 seconds for the Responses API to return a completed `web_search_call` with `action.type` set to `search`. If the gateway times out, only opens a page, or otherwise fails to confirm the search, the request ends before generation. Deployments using `PRO_WEB_SEARCH_REQUIRED=false` retain conditional Azure Bing or Tavily search with graceful degradation.
+
+After search, Pro generation allows 60 seconds for the first non-whitespace model text and 180 seconds for the entire model request. Heartbeats, reasoning metadata, and status events do not extend the first-text deadline. Pro's Responses-to-Chat fallback shares both deadlines.
 
 The Worker enforces these UTF-8 budgets while reading and generating output:
 
 | Data | Limit |
 | --- | --- |
 | Incoming `/api/ai/stream` JSON request body (including up to 24 `sourcePassages`) | 128 KiB |
-| Each upstream response body, including non-SSE JSON | 4 MiB |
+| Required web search response body | 384 KiB |
+| Each upstream generation response body, including non-SSE JSON | 4 MiB |
 | One SSE frame, including field names and comments | 1 MiB |
 | Accumulated model text | 4 MiB |
 | Pro HTTP error body | 16 KiB |

@@ -5,6 +5,7 @@ import { getPlatformProxy, type PlatformProxy } from "wrangler";
 import { handleAi } from "../worker/ai.js";
 import { AI_STREAM_LIMITS } from "../worker/ai-lifecycle.js";
 import { RequestMetrics } from "../worker/metrics.js";
+import { readSseFrames } from "../worker/sse.js";
 import { captureMetrics } from "./fixtures/metrics.js";
 
 const origin = "https://refunds.test";
@@ -19,6 +20,106 @@ beforeAll(async () => {
 afterAll(async () => { await platform?.dispose(); });
 beforeEach(async () => { await platform.env.DB.prepare("DELETE FROM ai_usage_daily").run(); });
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+
+describe("required Pro web search through the Worker", () => {
+  const subject = "required-search-user";
+  const endpoint = "https://required-search.test/v1/responses";
+  const citation = { type: "url_citation", url: "https://www.rfc-editor.org/rfc/rfc9110.html", title: "HTTP Semantics" };
+  const pitchGap = {
+    stage: "research_gap", intent: { scenario: "executive_briefing", density: "balanced", groundingMode: "map_only" },
+    signalDigest: "# MINDMAP SIGNAL DIGEST: HTTP\nPrivate notes", gapQuery: { slideId: "s1", gapPrompt: "HTTP caching benchmarks" },
+  };
+  function requiredEnv(): Env {
+    return {
+      ...platform.env, AUTH_ORIGIN: origin, PRO_WEB_SEARCH_REQUIRED: "true",
+      PRO_LLM_BASE_URL: "https://required-search.test/v1", PRO_LLM_API_KEY: "fixture-model-key",
+    };
+  }
+  function stubGateway(searchResponse: () => Response) {
+    const realFetch = globalThis.fetch;
+    const gateway = vi.fn((body: { tool_choice?: string; input: string }) =>
+      body.tool_choice === "required" ? searchResponse() : Response.json({ output_text: answer }));
+    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (url === endpoint) return Promise.resolve(gateway(JSON.parse(String(init?.body))));
+      if (url.startsWith("https:")) throw new Error(`Unexpected upstream: ${url}`);
+      return realFetch(input, init);
+    });
+    return gateway;
+  }
+  async function stream(env: Env, body: Record<string, unknown> = {}) {
+    const request = new Request(`${origin}/api/ai/stream`, {
+      method: "POST", headers: { Origin: origin, "Content-Type": "application/json" },
+      body: JSON.stringify({ tier: "pro", intent: "chat", prompt: "Explain HTTP", locale: "en", researchMode: "off", ...body }),
+    });
+    const response = await handleAi(request, env, subject, "/api/ai/stream");
+    expect(response.status).toBe(200);
+    const events: Array<{ event: string; data: Record<string, unknown> }> = [];
+    for await (const { event, data } of readSseFrames(response.body!)) {
+      events.push({ event, data: JSON.parse(data) });
+    }
+    return events;
+  }
+
+  it("advertises mandatory search and passes its verified sources to generation even for an old client's off setting", async () => {
+    const env = requiredEnv();
+    const config = await handleAi(new Request(`${origin}/api/ai/config?tier=pro`), env, subject, "/api/ai/config");
+    expect(config.status).toBe(200);
+    expect(await config.json()).toMatchObject({ isMock: false, available: true, webSearchAvailable: true, webSearchRequired: true });
+
+    const gateway = stubGateway(() => Response.json({
+      output: [
+        { type: "web_search_call", status: "completed", action: { type: "search" } },
+        { type: "message", content: [{ type: "output_text", text: "The HTTP Semantics standard.", annotations: [citation] }] },
+      ],
+      results: [{ url: "https://unverified.example/", title: "Uncited" }],
+    }));
+    const events = await stream(env);
+    expect(gateway).toHaveBeenCalledTimes(2);
+    expect(gateway.mock.calls[0][0]).toMatchObject({ tool_choice: "required", tools: [{ type: "web_search_preview" }] });
+    expect(gateway.mock.calls[1][0].input).toContain(citation.url);
+    expect(gateway.mock.calls[1][0].input).not.toContain("unverified.example");
+    expect(events).toContainEqual({ event: "meta", data: expect.objectContaining({ isMock: false, webSearchRequired: true }) });
+    expect(events).toContainEqual({ event: "step", data: expect.objectContaining({
+      phase: "search", status: "done", sources: [expect.objectContaining({ url: citation.url, title: citation.title })],
+    }) });
+    expect(events.at(-1)?.event).toBe("done");
+    expect(await env.DB.prepare("SELECT request_count FROM ai_usage_daily WHERE bucket_key = ?")
+      .bind(`sub:${subject}`).first<number>("request_count")).toBe(1);
+  });
+
+  it.each([
+    { event: "clarify", body: { prompt: "growth" } },
+    { event: "outline_draft", body: { prompt: "Plan the release", userIntentHints: { preferOutlineReview: true } } },
+  ])("completes search before returning a free $event turn", async ({ event, body }) => {
+    const env = requiredEnv();
+    const gateway = stubGateway(() => Response.json({ output: [{ type: "web_search_call", status: "completed", action: { type: "search" } }] }));
+    const events = await stream(env, { intent: "generate_map", ...body });
+    expect(gateway).toHaveBeenCalledTimes(1);
+    expect(gateway.mock.calls[0][0].tool_choice).toBe("required");
+    const completedSearch = events.findIndex((e) => e.event === "step" && e.data.status === "done");
+    expect(completedSearch).toBeGreaterThan(-1);
+    expect(events.findIndex((e) => e.event === event)).toBeGreaterThan(completedSearch);
+    expect(events.at(-1)).toMatchObject({ event: "done", data: { awaitingInput: event } });
+  });
+
+  it.each([
+    { intent: "chat", code: "INVALID_OUTPUT", search: () => Response.json({ output: [{ type: "message", content: [] }] }) },
+    { intent: "pitch_research_gap", code: "UPSTREAM_ERROR", search: () => new Response(null, { status: 503 }) },
+  ])("stops $intent after a $code search failure and refunds the request", async ({ intent, code, search }) => {
+    const env = requiredEnv();
+    const gateway = stubGateway(search);
+    const events = await stream(env, { intent, ...(intent === "pitch_research_gap" ? { pitchPayload: pitchGap } : {}) });
+    expect(gateway).toHaveBeenCalledTimes(1);
+    expect(gateway.mock.calls[0][0].tool_choice).toBe("required");
+    expect(events.at(-1)).toMatchObject({ event: "error", data: { code, message: expect.stringContaining("Web search") } });
+    expect(events.every(({ event }) => ["meta", "status", "step", "error"].includes(event))).toBe(true);
+    const usage = await env.DB.prepare("SELECT bucket_key, request_count FROM ai_usage_daily ORDER BY bucket_key")
+      .all<{ bucket_key: string; request_count: number }>();
+    const buckets = intent === "pitch_research_gap" ? [`pitch_gap_daily:${subject}`, `sub:${subject}`] : [`sub:${subject}`];
+    expect(usage.results).toEqual(buckets.map((bucket_key) => ({ bucket_key, request_count: 0 })));
+  });
+});
 
 describe("pro stream quota cleanup with local D1", () => {
   it.each(["timeout", "invalid", "cancel-body", "cancel-request"])("refunds only the failed %s request and keeps previous usage", async (failure) => {
