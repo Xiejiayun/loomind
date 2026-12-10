@@ -12,6 +12,7 @@ export interface QualityIssue {
     | "GENERIC_BOILERPLATE"
     | "BRANCH_COUNT_MISMATCH"
     | "MUST_INCLUDE_MISSING"
+    | "EXCLUDED_TERM_PRESENT"
     | "TASKS_MISSING"
     | "LANGUAGE_MISMATCH"
     | "FABRICATED_CITATION_STRIPPED";
@@ -54,7 +55,10 @@ const GENERIC_BOILERPLATE_PATTERNS: RegExp[] = [
 ];
 
 const CJK_RE = /[\u3400-\u9fff]/u;
-const LATIN_WORD_RE = /[A-Za-z]{3,}/g;
+const KANA_RE = /[\u3040-\u30ff]/u;
+const HANGUL_RE = /[\uac00-\ud7af\u1100-\u11ff]/u;
+const CYRILLIC_RE = /[\u0400-\u04ff]/u;
+const LATIN_WORD_RE = /[\p{Script=Latin}]{3,}/gu;
 
 interface ParsedAllowedUrl {
   origin: string;
@@ -137,14 +141,77 @@ function isGenericBoilerplate(title: string): boolean {
 function checkLanguageMatch(titles: string[], expectedLanguage: string): boolean {
   if (titles.length === 0) return true;
   const sample = titles.join(" ");
-  const lowerLang = expectedLanguage.toLowerCase();
-  if (lowerLang.includes("chinese") || lowerLang.includes("zh") || lowerLang.includes("中文")) {
+  const lowerLang = expectedLanguage.trim().toLowerCase();
+  if (
+    lowerLang === "zh" ||
+    lowerLang === "zh-tw" ||
+    lowerLang.startsWith("zh-") ||
+    lowerLang.includes("chinese") ||
+    lowerLang.includes("中文") ||
+    lowerLang.includes("mandarin") ||
+    lowerLang.includes("汉语")
+  ) {
     return CJK_RE.test(sample);
   }
-  if (lowerLang.includes("english") || lowerLang.includes("en") || lowerLang.includes("英")) {
+  if (
+    lowerLang === "ja" ||
+    lowerLang.startsWith("ja-") ||
+    lowerLang.includes("japanese") ||
+    lowerLang.includes("日") ||
+    lowerLang.includes("にほんご")
+  ) {
+    return KANA_RE.test(sample) || (CJK_RE.test(sample) && !HANGUL_RE.test(sample));
+  }
+  if (
+    lowerLang === "ko" ||
+    lowerLang.startsWith("ko-") ||
+    lowerLang.includes("korean") ||
+    lowerLang.includes("韩") ||
+    lowerLang.includes("韓") ||
+    lowerLang.includes("한국")
+  ) {
+    return HANGUL_RE.test(sample);
+  }
+  if (
+    lowerLang === "ru" ||
+    lowerLang.startsWith("ru-") ||
+    lowerLang.includes("russian") ||
+    lowerLang.includes("русск") ||
+    lowerLang.includes("俄")
+  ) {
+    return CYRILLIC_RE.test(sample);
+  }
+  if (
+    lowerLang === "en" ||
+    lowerLang.startsWith("en-") ||
+    lowerLang.includes("english") ||
+    lowerLang.includes("英") ||
+    lowerLang === "es" ||
+    lowerLang.startsWith("es-") ||
+    lowerLang.includes("spanish") ||
+    lowerLang.includes("español") ||
+    lowerLang.includes("西班牙") ||
+    lowerLang.includes("西语") ||
+    lowerLang === "fr" ||
+    lowerLang.startsWith("fr-") ||
+    lowerLang.includes("french") ||
+    lowerLang.includes("français") ||
+    lowerLang.includes("法语") ||
+    lowerLang === "de" ||
+    lowerLang.startsWith("de-") ||
+    lowerLang.includes("german") ||
+    lowerLang.includes("deutsch") ||
+    lowerLang.includes("德语") ||
+    lowerLang === "pt" ||
+    lowerLang.startsWith("pt-") ||
+    lowerLang.includes("portuguese") ||
+    lowerLang.includes("português") ||
+    lowerLang.includes("葡")
+  ) {
     const latinWords = sample.match(LATIN_WORD_RE)?.length ?? 0;
-    const cjkChars = (sample.match(/[\u3400-\u9fff]/gu) ?? []).length;
-    return latinWords >= 3 && cjkChars < latinWords * 2;
+    const cjkChars = (sample.match(/[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]/gu) ?? []).length;
+    const cyrillicChars = (sample.match(/[\u0400-\u04ff]/gu) ?? []).length;
+    return latinWords >= 3 && cjkChars < latinWords * 2 && cyrillicChars < latinWords * 2;
   }
   return true;
 }
@@ -390,6 +457,22 @@ export function evaluateAndRepairGeneratedMap(
             code: "MUST_INCLUDE_MISSING",
             severity: "warning",
             message: `Requested topic "${term}" was not explicitly covered.`,
+            repaired: false,
+          });
+        }
+      }
+    }
+    if (c.exclude && c.exclude.length > 0) {
+      for (const term of c.exclude) {
+        checkedConstraints += 1;
+        if (!fullTextLower.includes(term.toLowerCase())) {
+          satisfiedConstraints += 1;
+        } else {
+          missingConstraints.push(`exclude:${term}`);
+          issues.push({
+            code: "EXCLUDED_TERM_PRESENT",
+            severity: "warning",
+            message: `Excluded topic "${term}" appeared in generated map.`,
             repaired: false,
           });
         }

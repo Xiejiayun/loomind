@@ -9,6 +9,7 @@ import {
   richTextToPlainText,
   type CommandRejection,
   type Locale,
+  type MindmapCommand,
   type MindmapLayoutResult,
   type MindmapStructure,
   type PaletteId,
@@ -333,6 +334,8 @@ export function applyAiCommandsDetailed(
         if (!loc) break;
         const parentTitle = richTextToPlainText(loc.topic.title) || (isEn ? "topic" : "目标节点");
         const createdTitles: string[] = [];
+        const batchCommands: MindmapCommand[] = [];
+        const newHighlights: AiExecutionHighlight[] = [];
         let firstNewId: string | undefined;
         for (const item of op.items.slice(0, 10)) {
           const cleanTitle = item.title.trim().slice(0, AI_LIMITS.MAX_TITLE_CHARS);
@@ -341,107 +344,102 @@ export function applyAiCommandsDetailed(
           deletedSet.add(newId);
           if (!firstNewId) firstNewId = newId;
           createdTitles.push(cleanTitle);
-          adapter.applyCommand(
-            {
-              type: "topic/addChild",
-              sheetId,
-              parentId: op.targetTopicId,
-              newId,
-              title: createRichText(cleanTitle),
-            },
-            { coalesceKey },
-          );
+          batchCommands.push({
+            type: "topic/addChild",
+            sheetId,
+            parentId: op.targetTopicId,
+            newId,
+            title: createRichText(cleanTitle),
+          });
           if (item.subtitle?.trim()) {
-            adapter.applyCommand(
-              {
-                type: "topic/setSubtitle",
-                sheetId,
-                topicId: newId,
-                subtitle: item.subtitle.trim().slice(0, AI_LIMITS.MAX_SUBTITLE_CHARS),
-              },
-              { coalesceKey },
-            );
+            batchCommands.push({
+              type: "topic/setSubtitle",
+              sheetId,
+              topicId: newId,
+              subtitle: item.subtitle.trim().slice(0, AI_LIMITS.MAX_SUBTITLE_CHARS),
+            });
           }
           if (item.labels?.length) {
-            adapter.applyCommand(
-              {
-                type: "topic/setLabels",
-                sheetId,
-                topicId: newId,
-                labels: item.labels.slice(0, AI_LIMITS.MAX_LABELS),
-              },
-              { coalesceKey },
-            );
+            batchCommands.push({
+              type: "topic/setLabels",
+              sheetId,
+              topicId: newId,
+              labels: item.labels.slice(0, AI_LIMITS.MAX_LABELS),
+            });
           }
           if (item.markers?.length) {
             for (const marker of item.markers.slice(0, AI_LIMITS.MAX_MARKERS)) {
               const cleanMarker = marker.trim();
               if (/^[a-z]+:[a-z0-9_-]{1,20}$/.test(cleanMarker)) {
-                adapter.applyCommand(
-                  { type: "topic/toggleMarker", sheetId, topicId: newId, marker: cleanMarker },
-                  { coalesceKey },
-                );
+                batchCommands.push({ type: "topic/toggleMarker", sheetId, topicId: newId, marker: cleanMarker });
               }
             }
           }
           if (item.note?.trim()) {
-            adapter.applyCommand(
-              { type: "topic/setNote", sheetId, topicId: newId, text: item.note.trim().slice(0, AI_LIMITS.MAX_NOTE_CHARS) },
-              { coalesceKey },
-            );
+            batchCommands.push({
+              type: "topic/setNote",
+              sheetId,
+              topicId: newId,
+              text: item.note.trim().slice(0, AI_LIMITS.MAX_NOTE_CHARS),
+            });
           }
           if (item.callout?.trim()) {
-            adapter.applyCommand(
-              {
-                type: "topic/setCallout",
-                sheetId,
-                topicId: newId,
-                callout: { id: `${newId}-callout`, title: createRichText(item.callout.trim().slice(0, AI_LIMITS.MAX_CALLOUT_CHARS)) },
-              },
-              { coalesceKey },
-            );
+            const calloutId = newId.length + 8 <= 64 ? `${newId}-callout` : generateId("co", deletedSet);
+            deletedSet.add(calloutId);
+            batchCommands.push({
+              type: "topic/setCallout",
+              sheetId,
+              topicId: newId,
+              callout: { id: calloutId, title: createRichText(item.callout.trim().slice(0, AI_LIMITS.MAX_CALLOUT_CHARS)) },
+            });
           }
           if (item.edgeLabel?.trim()) {
-            adapter.applyCommand(
-              { type: "topic/setEdgeLabel", sheetId, topicId: newId, edgeLabel: item.edgeLabel.trim().slice(0, AI_LIMITS.MAX_EDGE_LABEL_CHARS) },
-              { coalesceKey },
-            );
+            batchCommands.push({
+              type: "topic/setEdgeLabel",
+              sheetId,
+              topicId: newId,
+              edgeLabel: item.edgeLabel.trim().slice(0, AI_LIMITS.MAX_EDGE_LABEL_CHARS),
+            });
           }
           if (item.properties?.length) {
-            adapter.applyCommand(
-              { type: "topic/setProperties", sheetId, topicId: newId, properties: item.properties.slice(0, AI_LIMITS.MAX_PROPERTIES) },
-              { coalesceKey },
-            );
+            batchCommands.push({
+              type: "topic/setProperties",
+              sheetId,
+              topicId: newId,
+              properties: item.properties.slice(0, AI_LIMITS.MAX_PROPERTIES),
+            });
           }
           if (item.task) {
-            adapter.applyCommand(
-              {
-                type: "topic/toggleTask",
-                sheetId,
-                topicId: newId,
-                status: item.task,
-              },
-              { coalesceKey },
-            );
+            batchCommands.push({
+              type: "topic/toggleTask",
+              sheetId,
+              topicId: newId,
+              status: item.task,
+            });
           }
           if (item.origin || item.citations?.length) {
-            adapter.applyCommand(
-              {
-                type: "topic/setProvenance",
-                sheetId,
-                topicId: newId,
-                provenance: {
-                  origin: item.origin ?? "ai",
-                  ...(item.citations?.length ? { citations: item.citations } : {}),
-                },
+            batchCommands.push({
+              type: "topic/setProvenance",
+              sheetId,
+              topicId: newId,
+              provenance: {
+                origin: item.origin ?? "ai",
+                ...(item.citations?.length ? { citations: item.citations } : {}),
               },
-              { coalesceKey },
-            );
+            });
           }
-          applied += 1;
-          addedNodes += 1;
-          if (highlights.length < 6) {
-            highlights.push({ topicId: newId, title: cleanTitle });
+          newHighlights.push({ topicId: newId, title: cleanTitle });
+        }
+        if (batchCommands.length > 0) {
+          const rejected =
+            batchCommands.length === 1
+              ? adapter.applyCommand(batchCommands[0], { coalesceKey })
+              : adapter.applyCommand({ type: "batch", commands: batchCommands }, { coalesceKey });
+          if (rejected) break;
+          applied += createdTitles.length;
+          addedNodes += createdTitles.length;
+          for (const h of newHighlights) {
+            if (highlights.length < 6) highlights.push(h);
           }
         }
         if (createdTitles.length > 0) {
@@ -632,22 +630,33 @@ export function applyAiCommandsDetailed(
 
       case "setStyle": {
         const changes: string[] = [];
+        const styleCommands: MindmapCommand[] = [];
+        let nextLayout: string | undefined;
+        let nextPalette: string | undefined;
         if (isValidStructure(op.structure)) {
-          adapter.applyCommand({ type: "sheet/setLayout", sheetId, structure: op.structure }, { coalesceKey });
-          applied += 1;
-          layoutChanged = op.structure;
+          styleCommands.push({ type: "sheet/setLayout", sheetId, structure: op.structure });
+          nextLayout = op.structure;
           changes.push(op.structure);
         }
         const patch: { skeletonId?: SkeletonId; paletteId?: PaletteId } = {};
         if (isValidSkeleton(op.skeletonId)) patch.skeletonId = op.skeletonId;
         if (isValidPalette(op.paletteId)) {
           patch.paletteId = op.paletteId;
-          paletteChanged = op.paletteId;
+          nextPalette = op.paletteId;
           changes.push(op.paletteId);
         }
         if (patch.skeletonId || patch.paletteId) {
-          adapter.applyCommand({ type: "theme/set", patch }, { coalesceKey });
-          applied += 1;
+          styleCommands.push({ type: "theme/set", patch });
+        }
+        if (styleCommands.length > 0) {
+          const rejected =
+            styleCommands.length === 1
+              ? adapter.applyCommand(styleCommands[0], { coalesceKey })
+              : adapter.applyCommand({ type: "batch", commands: styleCommands }, { coalesceKey });
+          if (rejected) break;
+          applied += styleCommands.length;
+          if (nextLayout) layoutChanged = nextLayout;
+          if (nextPalette) paletteChanged = nextPalette;
         }
         if (changes.length > 0) {
           stepIdx += 1;
@@ -803,6 +812,7 @@ export async function executeRemoteAiStream(opts: {
   let addedNodes = 0;
   let updatedNodes = 0;
   let layoutChanged: string | undefined;
+  let directionChanged: string | undefined;
   let paletteChanged: string | undefined;
   let skeletonChanged: string | undefined;
   const groundingUrls = new Set<string>();
@@ -959,18 +969,33 @@ export async function executeRemoteAiStream(opts: {
         const effectiveStructure =
           sanitized.recommendedStructure ??
           (!layoutChanged ? (steer?.structure ?? intentSpec?.recommendedStructure) : undefined);
-        if (effectiveStructure && effectiveStructure !== layoutChanged) {
+        const effectiveDirection =
+          !directionChanged ? intentSpec?.recommendedDirection : undefined;
+        if (
+          (effectiveStructure && effectiveStructure !== layoutChanged) ||
+          (effectiveDirection && effectiveDirection !== directionChanged)
+        ) {
           adapter.applyCommand(
-            { type: "sheet/setLayout", sheetId, structure: effectiveStructure },
+            {
+              type: "sheet/setLayout",
+              sheetId,
+              ...(effectiveStructure && effectiveStructure !== layoutChanged ? { structure: effectiveStructure } : {}),
+              ...(effectiveDirection && effectiveDirection !== directionChanged ? { direction: effectiveDirection } : {}),
+            },
             txCmdOpts,
           );
-          layoutChanged = effectiveStructure;
-          upsertStep({
-            id: "layout",
-            phase: "execute",
-            title: isEn ? `Selected layout: ${layoutChanged}` : `选定导图结构：${layoutChanged}`,
-            status: "done",
-          });
+          if (effectiveStructure && effectiveStructure !== layoutChanged) {
+            layoutChanged = effectiveStructure;
+            upsertStep({
+              id: "layout",
+              phase: "execute",
+              title: isEn ? `Selected layout: ${layoutChanged}` : `选定导图结构：${layoutChanged}`,
+              status: "done",
+            });
+          }
+          if (effectiveDirection && effectiveDirection !== directionChanged) {
+            directionChanged = effectiveDirection;
+          }
         }
         if (
           (sanitized.recommendedPalette && sanitized.recommendedPalette !== paletteChanged) ||
@@ -1085,19 +1110,20 @@ export async function executeRemoteAiStream(opts: {
         }
       }
 
+      const decoSource = evaluated.repaired;
       if (
-        lastSanitizedMap.summaries?.length ||
-        lastSanitizedMap.boundaries?.length ||
-        lastSanitizedMap.relationships?.length
+        decoSource.summaries?.length ||
+        decoSource.boundaries?.length ||
+        decoSource.relationships?.length
       ) {
         const decoCount = applyStreamingDecorations(
           adapter,
           sheetId,
           lastPathToTopicId,
           {
-            summaries: lastSanitizedMap.summaries,
-            boundaries: lastSanitizedMap.boundaries,
-            relationships: lastSanitizedMap.relationships,
+            summaries: decoSource.summaries,
+            boundaries: decoSource.boundaries,
+            relationships: decoSource.relationships,
           },
           txCmdOpts,
         );
@@ -1336,6 +1362,7 @@ export async function streamGenerateMindmap(opts: StreamGenerateOptions): Promis
     let summary = "";
     let addedNodes = 0;
     let layoutApplied: string | undefined;
+    let directionApplied: string | undefined;
     let paletteApplied: string | undefined;
     let skeletonApplied: string | undefined;
     let lastSanitized: DeepPartial<AiMindmapStream> | undefined;
@@ -1363,12 +1390,26 @@ export async function streamGenerateMindmap(opts: StreamGenerateOptions): Promis
           adapter.applyCommand({ type: "sheet/rename", sheetId, title: nextTitle }, txCmdOpts);
         }
         if (partial.summary?.trim()) summary = partial.summary.trim();
-        if (sanitized.recommendedStructure && sanitized.recommendedStructure !== layoutApplied) {
+        const nextStructure =
+          sanitized.recommendedStructure && sanitized.recommendedStructure !== layoutApplied
+            ? sanitized.recommendedStructure
+            : !layoutApplied
+              ? confirmedIntentSpec?.recommendedStructure
+              : undefined;
+        const nextDirection =
+          !directionApplied ? confirmedIntentSpec?.recommendedDirection : undefined;
+        if (nextStructure || nextDirection) {
           adapter.applyCommand(
-            { type: "sheet/setLayout", sheetId, structure: sanitized.recommendedStructure },
+            {
+              type: "sheet/setLayout",
+              sheetId,
+              ...(nextStructure ? { structure: nextStructure } : {}),
+              ...(nextDirection ? { direction: nextDirection } : {}),
+            },
             txCmdOpts,
           );
-          layoutApplied = sanitized.recommendedStructure;
+          if (nextStructure) layoutApplied = nextStructure;
+          if (nextDirection) directionApplied = nextDirection;
         }
         const themePatch: { paletteId?: PaletteId; skeletonId?: SkeletonId } = {};
         if (sanitized.recommendedPalette && sanitized.recommendedPalette !== paletteApplied) {
@@ -1402,19 +1443,20 @@ export async function streamGenerateMindmap(opts: StreamGenerateOptions): Promis
         const recRepair = reconcileStreamingTree(adapter, sheetId, rootId, evaluated.repaired.root, prefix, txCmdOpts);
         lastPathMap = recRepair.pathToTopicId;
       }
+      const decoSource = evaluated.repaired;
       if (
-        lastSanitized.summaries?.length ||
-        lastSanitized.boundaries?.length ||
-        lastSanitized.relationships?.length
+        decoSource.summaries?.length ||
+        decoSource.boundaries?.length ||
+        decoSource.relationships?.length
       ) {
         applyStreamingDecorations(
           adapter,
           sheetId,
           lastPathMap,
           {
-            summaries: lastSanitized.summaries,
-            boundaries: lastSanitized.boundaries,
-            relationships: lastSanitized.relationships,
+            summaries: decoSource.summaries,
+            boundaries: decoSource.boundaries,
+            relationships: decoSource.relationships,
           },
           txCmdOpts,
         );

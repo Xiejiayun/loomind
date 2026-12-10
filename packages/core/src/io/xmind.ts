@@ -42,11 +42,13 @@ import {
   MindmapTaskSchema,
   MindmapThemeConfigSchema,
   MindmapTopicSchema,
+  PitchStorylineSchema,
   SheetIntentProfileSchema,
   TopicPropertySchema,
   TopicProvenanceSchema,
   TopicStyleOverrideSchema,
 } from "../model/schema.js";
+import { PitchDeckV2Schema } from "../pitch/schema.js";
 import { imageReader, imageWriter, readTitle, titleRuns, type XMindImage } from "./xmind-content.js";
 import { readSheetAppearance, readTopicAppearance, writeSheetAppearance, writeTopicAppearance, type XMindStyle, type XMindTheme } from "./xmind-appearance.js";
 
@@ -210,6 +212,9 @@ function topicToXMind(
   if (topic.collapsed) extContent.collapsed = true;
   if (topic.direction) extContent.direction = topic.direction;
   if (!isRoot && topic.structure) extContent.structure = topic.structure;
+  if (topic.manualOffset) extContent.manualOffset = topic.manualOffset;
+  if (topic.customWidth !== undefined) extContent.customWidth = topic.customWidth;
+  if (topic.stickerId) extContent.stickerId = topic.stickerId;
   if (topic.href) extContent.href = topic.href;
   if (topic.provenance) extContent.provenance = topic.provenance;
   if (topic.properties?.length) extContent.properties = topic.properties;
@@ -397,6 +402,24 @@ function xmindToTopic(
   const properties = parseTopicProperties(ext?.properties);
   const edgeLabel = typeof ext?.edgeLabel === "string" && ext.edgeLabel.trim() ? ext.edgeLabel.trim().slice(0, 60) : undefined;
   const calloutStyle = parseCalloutStyle(ext?.calloutStyle);
+  const rawManualOffset = ext?.manualOffset as { dx?: unknown; dy?: unknown } | undefined;
+  const manualOffset =
+    rawManualOffset &&
+    typeof rawManualOffset === "object" &&
+    typeof rawManualOffset.dx === "number" &&
+    Number.isFinite(rawManualOffset.dx) &&
+    typeof rawManualOffset.dy === "number" &&
+    Number.isFinite(rawManualOffset.dy)
+      ? { dx: rawManualOffset.dx, dy: rawManualOffset.dy }
+      : undefined;
+  const customWidth =
+    typeof ext?.customWidth === "number" && Number.isFinite(ext.customWidth)
+      ? Math.max(80, Math.min(640, ext.customWidth))
+      : undefined;
+  const stickerId =
+    typeof ext?.stickerId === "string" && ext.stickerId.trim().length > 0
+      ? ext.stickerId.trim().slice(0, 64)
+      : undefined;
   const title = readTitle(typeof raw.title === "string" ? raw.title : "", raw.attributedTitle, ext?.richTitle);
   const topic = createTopic(topicId, title, {
     children,
@@ -404,6 +427,9 @@ function xmindToTopic(
     ...(Object.keys(style).length && { style }),
     ...(branchStructure ? { structure: branchStructure } : {}),
     ...(direction === "left" || direction === "right" || direction === "auto" || direction === "up" || direction === "down" ? { direction } : {}),
+    ...(manualOffset ? { manualOffset } : {}),
+    ...(customWidth !== undefined ? { customWidth } : {}),
+    ...(stickerId ? { stickerId } : {}),
     ...(typeof latex === "string" ? { equation: { latex } } : {}),
     ...(raw.image && !(raw.image.isMathJaxImage && typeof latex === "string") ? { image: images.read(raw.image, ext?.image) } : {}),
     ...(raw.notes?.plain?.content ? { note: { format: "markdown", text: raw.notes.plain.content } } : {}),
@@ -540,6 +566,8 @@ export function exportToXMind(doc: MindmapDocument): Uint8Array {
       spacing: sheet.spacing,
       ...(sheet.theme ? { theme: sheet.theme } : {}),
       ...(sheet.intent ? { intent: sheet.intent } : {}),
+      ...(sheet.pitchPlan ? { pitchPlan: sheet.pitchPlan } : {}),
+      ...(sheet.pitchDeck ? { pitchDeck: sheet.pitchDeck } : {}),
       ...(subtreeBoundaries.length > 0 ? { subtreeBoundaries } : {}),
       ...(Object.keys(rangeBoundaryMeta).length > 0 ? { rangeBoundaryMeta } : {}),
       ...(Object.keys(relationshipMeta).length > 0 ? { relationshipMeta } : {}),
@@ -783,9 +811,16 @@ export function analyzeXMindImport(zipBytes: Uint8Array, locale: Locale = getLoc
     throw new Error("Invalid .xmind archive: missing content.json");
   }
 
-  const rawSheets: XMindSheetJson[] = isLegacyXml
-    ? parseLegacyXMindXmlSheets(strFromU8(entries["content.xml"]))
-    : (JSON.parse(strFromU8(entries["content.json"])) as XMindSheetJson[]);
+  let rawSheets: XMindSheetJson[];
+  if (isLegacyXml) {
+    rawSheets = parseLegacyXMindXmlSheets(strFromU8(entries["content.xml"]));
+  } else {
+    try {
+      rawSheets = JSON.parse(strFromU8(entries["content.json"])) as XMindSheetJson[];
+    } catch {
+      throw new Error("Invalid .xmind archive: malformed content.json");
+    }
+  }
   if (!Array.isArray(rawSheets) || rawSheets.length === 0) {
     throw new Error("Invalid .xmind archive: content.json must contain at least one sheet");
   }
@@ -1011,6 +1046,14 @@ export function importFromXMind(zipBytes: Uint8Array): MindmapDocument {
       sheetExt?.intent !== undefined ? SheetIntentProfileSchema.safeParse(sheetExt.intent) : null;
     const intent: SheetIntentProfile | undefined = intentParsed?.success ? intentParsed.data : undefined;
 
+    const pitchPlanParsed =
+      sheetExt?.pitchPlan !== undefined ? PitchStorylineSchema.safeParse(sheetExt.pitchPlan) : null;
+    const pitchPlan = pitchPlanParsed?.success ? pitchPlanParsed.data : undefined;
+
+    const pitchDeckParsed =
+      sheetExt?.pitchDeck !== undefined ? PitchDeckV2Schema.safeParse(sheetExt.pitchDeck) : null;
+    const pitchDeck = pitchDeckParsed?.success ? pitchDeckParsed.data : undefined;
+
     const fromNativeClass = fromStructureClass(rs.rootTopic.structureClass);
     const validStructures = new Set<MindmapStructure>([
       "mindmap", "logic", "org", "brace", "indented", "timeline", "fishbone", "treeTable", "matrix",
@@ -1040,6 +1083,8 @@ export function importFromXMind(zipBytes: Uint8Array): MindmapDocument {
       ...((rs.rootTopic.structureClass === CLOCKWISE || rightCount !== undefined) && { branchOrder: "clockwise" }),
       ...((nativeTheme || sheetTheme.success) && { theme: { ...(sheetTheme.success ? sheetTheme.data : {}), ...nativeTheme } }),
       ...(intent ? { intent } : {}),
+      ...(pitchPlan ? { pitchPlan } : {}),
+      ...(pitchDeck ? { pitchDeck } : {}),
       floatingTopics,
       summaries,
       boundaries,

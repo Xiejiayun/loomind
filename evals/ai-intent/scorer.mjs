@@ -60,6 +60,19 @@ export const VALID_GROUNDING_POLICIES = Object.freeze([
   "web_verify",
 ]);
 
+export const VALID_LANGUAGES = Object.freeze([
+  "zh",
+  "zh-TW",
+  "en",
+  "ja",
+  "ko",
+  "es",
+  "fr",
+  "de",
+  "pt",
+  "ru",
+]);
+
 export const FILLER_BLACKLIST = Object.freeze([
   "相关内容",
   "其他事项",
@@ -155,8 +168,8 @@ export function validateDataset(dataset) {
       byCategory[item.category] = (byCategory[item.category] ?? 0) + 1;
     }
 
-    if (item.language !== "zh" && item.language !== "en") {
-      errors.push(`${prefix} (${item.id}): language must be "zh" or "en"`);
+    if (!VALID_LANGUAGES.includes(item.language)) {
+      errors.push(`${prefix} (${item.id}): language must be one of ${VALID_LANGUAGES.join(", ")}`);
     } else {
       byLanguage[item.language] = (byLanguage[item.language] ?? 0) + 1;
     }
@@ -567,12 +580,22 @@ export function scoreGeneratedMindmap(sample, generatedMap, context = {}) {
 
   // Output language check when explicitly constrained
   let languageOk = true;
-  if (exp.outputLanguage === "en") {
-    const cjkChars = (allText.match(/[\u4e00-\u9fff]/g) ?? []).length;
+  if (exp.outputLanguage === "en" || exp.outputLanguage === "es" || exp.outputLanguage === "fr" || exp.outputLanguage === "de" || exp.outputLanguage === "pt") {
+    const cjkChars = (allText.match(/[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]/g) ?? []).length;
     languageOk = cjkChars <= Math.max(2, allText.length * 0.03);
-  } else if (exp.outputLanguage === "zh") {
+  } else if (exp.outputLanguage === "zh" || exp.outputLanguage === "zh-TW") {
     const cjkChars = (allText.match(/[\u4e00-\u9fff]/g) ?? []).length;
     languageOk = cjkChars >= 8;
+  } else if (exp.outputLanguage === "ja") {
+    const kanaChars = (allText.match(/[\u3040-\u30ff]/g) ?? []).length;
+    const kanjiChars = (allText.match(/[\u4e00-\u9fff]/g) ?? []).length;
+    languageOk = kanaChars >= 2 || kanjiChars >= 6;
+  } else if (exp.outputLanguage === "ko") {
+    const hangulChars = (allText.match(/[\uac00-\ud7af]/g) ?? []).length;
+    languageOk = hangulChars >= 4;
+  } else if (exp.outputLanguage === "ru") {
+    const cyrillicChars = (allText.match(/[\u0400-\u04ff]/g) ?? []).length;
+    languageOk = cyrillicChars >= 6;
   }
 
   const checks = {

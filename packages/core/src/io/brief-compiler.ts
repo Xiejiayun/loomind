@@ -147,6 +147,14 @@ export function compileMindmapToBrief(
     renderTopicTree(branch, 1, lines);
   }
 
+  // Floating Topics (if any)
+  if (sheet.floatingTopics.length > 0) {
+    lines.push(`\n## ${isEn ? "Floating Notes & Topics" : "自由主题与补充笔记"}\n`);
+    for (const floating of sheet.floatingTopics) {
+      renderTopicTree(floating, 2, lines);
+    }
+  }
+
   // Structured Properties Comparison Table
   const topicsWithProps: MindmapTopic[] = [];
   collectTopicsWithProperties(root, topicsWithProps);
@@ -212,6 +220,7 @@ export function compileMindmapToBrief(
 
   const tasks: Array<{ title: string; task: MindmapTask }> = [];
   collectTasks(root, tasks);
+  for (const f of sheet.floatingTopics) collectTasks(f, tasks);
   if (tasks.length > 0) {
     lines.push(`\n## ${isEn ? "Action Items & Tasks" : "行动项与待办任务"}\n`);
     for (const entry of tasks) {
@@ -222,6 +231,7 @@ export function compileMindmapToBrief(
 
   const citations = new Map<string, TopicCitation>();
   collectCitations(root, citations);
+  for (const f of sheet.floatingTopics) collectCitations(f, citations);
   for (const s of sheet.summaries) collectCitations(s.topic, citations);
   if (citations.size > 0) {
     lines.push(`\n## ${isEn ? "References & Evidence" : "参考来源与证据附录"}\n`);

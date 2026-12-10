@@ -57,6 +57,7 @@ export interface LayoutNode {
   fillColor: string;
   strokeColor: string;
   strokeWidth: number;
+  strokeDash?: TopicStyleOverride["strokeDash"];
   textColor: string;
   fontSize: number;
   fontWeight: 400 | 500 | 600 | 700;

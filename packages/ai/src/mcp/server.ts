@@ -1,13 +1,18 @@
 import {
+  compileMindmapToBrief,
   createDocument,
   createSheet,
   createTopic,
   exportToMarkdown,
   importFromMarkdown,
+  isSupportedLocale,
   LocalImmerSyncAdapter,
   MindmapDocumentSchema,
   MindmapStructureSchema,
+  normalizeLocale,
   richTextToPlainText,
+  type BriefDeliverableKind,
+  type Locale,
   type MindmapDocument,
   type MindmapStructure,
 } from "@loomind/core";
@@ -57,6 +62,16 @@ function assertValidThreadId(threadId: number): number {
   }
   return threadId;
 }
+
+function assertNonEmptyString(value: unknown, fieldName: string): string {
+  const trimmed = typeof value === "string" ? value.trim() : "";
+  if (!trimmed) {
+    throw new Error(`Invalid ${fieldName}: must be a non-empty string.`);
+  }
+  return trimmed;
+}
+
+const VALID_BRIEF_KINDS = new Set<BriefDeliverableKind>(["prd", "decision-memo", "meeting-minutes"]);
 
 function stripInlineAssetsFromDocument(doc: MindmapDocument): MindmapDocument {
   if (!doc.assets || Object.keys(doc.assets).length === 0) return doc;
@@ -256,14 +271,112 @@ export const LOOMIND_MCP_TOOLS = [
   },
   {
     name: "loomind_apply_commands",
-    description: "Apply structured incremental edits (addChildren, setTitle, setNote, setSummary, setBoundary, setProvenance, setStyle) to an existing Loomind mind map.",
+    description: "Apply structured incremental edits (addChildren, setTitle, setNote, setSummary, setBoundary, setProvenance, setProperties, setStyle, arrangeRootBranches) to an existing Loomind mind map.",
     inputSchema: {
       type: "object",
       properties: {
-        mapId: { type: "string" },
-        ops: { type: "array", items: { type: "object" }, description: "Array of Loomind AiSafeCommand operations." },
+        mapId: { type: "string", minLength: 1, description: "Target mind map UUID." },
+        ops: {
+          type: "array",
+          minItems: 1,
+          description: "Array of Loomind AiSafeCommand operations discriminated by `kind`.",
+          items: {
+            type: "object",
+            properties: {
+              kind: {
+                type: "string",
+                enum: [
+                  "addChildren",
+                  "setTitle",
+                  "setNote",
+                  "setSummary",
+                  "setBoundary",
+                  "setProvenance",
+                  "setProperties",
+                  "setStyle",
+                  "arrangeRootBranches",
+                ],
+                description: "Operation discriminator.",
+              },
+              targetTopicId: { type: "string", description: "Target topic ID (required for all ops except setStyle)." },
+              title: { type: "string", description: "Topic, summary, or boundary title (setTitle, setSummary, setBoundary)." },
+              items: {
+                type: "array",
+                description: "Child items to add (addChildren): [{ title, subtitle?, labels?, markers?, note?, callout?, edgeLabel?, properties?, task?, origin?, citations? }].",
+                items: {
+                  type: "object",
+                  properties: {
+                    title: { type: "string" },
+                    subtitle: { type: "string" },
+                    labels: { type: "array", items: { type: "string" } },
+                    markers: { type: "array", items: { type: "string" } },
+                    note: { type: "string" },
+                    callout: { type: "string" },
+                    edgeLabel: { type: "string" },
+                    task: { type: "string", enum: ["todo", "in_progress", "done", "blocked"] },
+                    origin: { type: "string", enum: ["source", "ai", "human"] },
+                  },
+                  required: ["title"],
+                },
+              },
+              markdown: { type: "string", description: "Markdown note body (setNote)." },
+              note: { type: "string", description: "Optional note (setSummary)." },
+              origin: { type: "string", enum: ["source", "ai", "human"], description: "Provenance origin (setProvenance)." },
+              citations: { type: "array", items: { type: "object" }, description: "TopicCitation[] (setProvenance)." },
+              properties: {
+                type: "array",
+                description: "Structured TopicProperty[] (setProperties): [{ key, value, kind? }].",
+                items: {
+                  type: "object",
+                  properties: {
+                    key: { type: "string" },
+                    value: { type: "string" },
+                    kind: { type: "string", enum: ["text", "number", "score", "tag", "date"] },
+                  },
+                  required: ["key", "value"],
+                },
+              },
+              structure: {
+                type: "string",
+                enum: ["mindmap", "logic", "org", "brace", "indented", "timeline", "fishbone", "treeTable", "matrix"],
+                description: "Sheet layout structure (setStyle).",
+              },
+              skeletonId: {
+                type: "string",
+                enum: ["xmind-organic", "classic-cards", "minimal-pill", "editorial-underline", "technical-elbow"],
+                description: "Theme skeleton (setStyle).",
+              },
+              paletteId: {
+                type: "string",
+                enum: ["workspace", "xmind-rainbow", "aurora", "warm-paper", "midnight-neon", "obsidian-gold", "minimal-ink", "prism-vibrant", "forest-calm", "sunset-coral", "blueprint"],
+                description: "Theme palette (setStyle).",
+              },
+              left: { type: "array", items: { type: "string" }, description: "Left branch topic IDs (arrangeRootBranches)." },
+              right: { type: "array", items: { type: "string" }, description: "Right branch topic IDs (arrangeRootBranches)." },
+            },
+            required: ["kind"],
+          },
+        },
       },
       required: ["mapId", "ops"],
+    },
+  },
+  {
+    name: "loomind_export_brief",
+    description: "Compile a Loomind mind map into a structured Markdown deliverable (PRD, Decision Memo, or Meeting Minutes) including intent, notes, properties, summaries, relationships, tasks, and citations.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        mapId: { type: "string", minLength: 1, description: "Target mind map UUID." },
+        kind: {
+          type: "string",
+          enum: ["prd", "decision-memo", "meeting-minutes"],
+          description: "Deliverable kind (default: prd).",
+        },
+        locale: { type: "string", description: "Output locale code (e.g. en, zh, ja; default: en)." },
+        sheetId: { type: "string", description: "Optional sheet ID (defaults to activeSheetId)." },
+      },
+      required: ["mapId"],
     },
   },
   {
@@ -388,7 +501,8 @@ export class LoomindMcpServer {
       case "loomind_list_maps":
         return this.backend.listMaps();
       case "loomind_read_map": {
-        const data = await this.backend.readMap(String(args.mapId ?? ""));
+        const mapId = assertNonEmptyString(args.mapId, "mapId");
+        const data = await this.backend.readMap(mapId);
         const assetCount = data.document?.assets ? Object.keys(data.document.assets).length : 0;
         if (args.includeDocument === true && data.document) {
           return {
@@ -423,26 +537,66 @@ export class LoomindMcpServer {
           structure,
         });
       }
-      case "loomind_apply_commands":
-        return this.backend.applyCommands(
-          String(args.mapId ?? ""),
-          Array.isArray(args.ops) ? (args.ops as AiSafeCommand[]) : [],
-        );
-      case "loomind_read_reviews":
-        return this.backend.readReviews(String(args.mapId ?? ""));
+      case "loomind_apply_commands": {
+        const mapId = assertNonEmptyString(args.mapId, "mapId");
+        if (!Array.isArray(args.ops) || args.ops.length === 0) {
+          throw new Error("Invalid ops: must be a non-empty array of AiSafeCommand operations.");
+        }
+        const validatedOps: AiSafeCommand[] = [];
+        for (let i = 0; i < args.ops.length; i += 1) {
+          const parsed = AiSafeCommandSchema.safeParse(args.ops[i]);
+          if (!parsed.success) {
+            const issue = parsed.error.issues[0];
+            const path = issue?.path?.length ? `.${issue.path.join(".")}` : "";
+            throw new Error(`Invalid op at ops[${i}]${path}: ${issue?.message ?? "schema validation failed"}`);
+          }
+          validatedOps.push(parsed.data);
+        }
+        return this.backend.applyCommands(mapId, validatedOps);
+      }
+      case "loomind_export_brief": {
+        const mapId = assertNonEmptyString(args.mapId, "mapId");
+        const rawKind = args.kind !== undefined ? String(args.kind) : "prd";
+        if (!VALID_BRIEF_KINDS.has(rawKind as BriefDeliverableKind)) {
+          throw new Error(`Invalid brief kind: "${rawKind}". Expected "prd", "decision-memo", or "meeting-minutes".`);
+        }
+        const kind = rawKind as BriefDeliverableKind;
+        const locale: Locale =
+          typeof args.locale === "string" && args.locale.trim()
+            ? (isSupportedLocale(args.locale.trim()) ? args.locale.trim() as Locale : normalizeLocale(args.locale, "en"))
+            : "en";
+        const sheetId = typeof args.sheetId === "string" && args.sheetId.trim() ? args.sheetId.trim() : undefined;
+        const data = await this.backend.readMap(mapId);
+        if (!data.document) {
+          throw new Error(`Mind map "${mapId}" returned no document payload.`);
+        }
+        const markdown = compileMindmapToBrief(data.document, kind, locale, sheetId);
+        return {
+          mapId: data.id,
+          title: data.title,
+          revision: data.revision,
+          kind,
+          locale,
+          markdown,
+        };
+      }
+      case "loomind_read_reviews": {
+        const mapId = assertNonEmptyString(args.mapId, "mapId");
+        return this.backend.readReviews(mapId);
+      }
       case "loomind_reply_review": {
+        const mapId = assertNonEmptyString(args.mapId, "mapId");
         const threadId = assertValidThreadId(Number(args.threadId));
-        return this.backend.replyReview(
-          String(args.mapId ?? ""),
-          threadId,
-          String(args.body ?? ""),
+        const body = assertNonEmptyString(args.body, "body");
+        return this.backend.replyReview(mapId, threadId, body);
+      }
+      case "loomind_search_knowledge": {
+        const query = assertNonEmptyString(args.query, "query");
+        return this.backend.searchKnowledge(
+          query,
+          typeof args.limit === "number" && Number.isFinite(args.limit) ? args.limit : 20,
         );
       }
-      case "loomind_search_knowledge":
-        return this.backend.searchKnowledge(
-          String(args.query ?? ""),
-          typeof args.limit === "number" ? args.limit : 20,
-        );
       default:
         throw new Error(`Unknown MCP tool: ${name}`);
     }

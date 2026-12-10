@@ -11,6 +11,7 @@ import {
 } from "../model/document.js";
 import { MAX_DOCUMENT_TOPICS, MAX_TOPIC_DEPTH, validateDocumentInvariants } from "../model/invariants.js";
 import { MindmapDocumentSchema } from "../model/schema.js";
+import { sanitizeSafeHref } from "../model/svg-safety.js";
 
 const DEFAULT_MULTI_ROOT_TITLE = "OPML 导入";
 
@@ -88,6 +89,12 @@ export function exportToOpml(doc: MindmapDocument, sheetId?: string): string {
   const renderNode = (topic: MindmapTopic, indent: string): string => {
     const text = escapeAttr(richTextToPlainText(topic.title));
     const noteAttr = topic.note?.text ? ` _note="${escapeAttr(topic.note.text)}"` : "";
+    const safeUrl = topic.href?.kind === "url" ? sanitizeSafeHref(topic.href.target) : null;
+    const urlAttr = safeUrl ? ` url="${escapeAttr(safeUrl)}"` : "";
+    const subtitleAttr = topic.subtitle?.trim() ? ` _subtitle="${escapeAttr(topic.subtitle.trim())}"` : "";
+    const labelsAttr = topic.labels && topic.labels.length > 0
+      ? ` _labels="${escapeAttr(topic.labels.join(", "))}"`
+      : "";
     let taskAttrs = "";
     if (topic.task) {
       taskAttrs += ` _task="${escapeAttr(topic.task.status)}" _status="${escapeAttr(topic.task.status)}"`;
@@ -97,11 +104,12 @@ export function exportToOpml(doc: MindmapDocument, sheetId?: string): string {
       if (topic.task.dueDate) taskAttrs += ` _dueDate="${escapeAttr(topic.task.dueDate)}"`;
       if (topic.task.progress !== undefined) taskAttrs += ` _progress="${topic.task.progress}"`;
     }
+    const extraAttrs = `${noteAttr}${urlAttr}${subtitleAttr}${labelsAttr}${taskAttrs}`;
     if (topic.children.length === 0) {
-      return `${indent}<outline text="${text}"${noteAttr}${taskAttrs} />`;
+      return `${indent}<outline text="${text}"${extraAttrs} />`;
     }
     const inner = topic.children.map((c) => renderNode(c, `${indent}  `)).join("\n");
-    return `${indent}<outline text="${text}"${noteAttr}${taskAttrs}>\n${inner}\n${indent}</outline>`;
+    return `${indent}<outline text="${text}"${extraAttrs}>\n${inner}\n${indent}</outline>`;
   };
 
   return (
@@ -173,8 +181,21 @@ export function importFromOpml(xml: string): MindmapDocument {
     }
 
     const task = parseOpmlTask(attrs);
+    const rawUrl = attrs.url ?? attrs.htmlUrl ?? attrs.xmlUrl;
+    const safeUrl = rawUrl ? sanitizeSafeHref(rawUrl) : null;
+    const subtitle = attrs._subtitle?.trim();
+    const labels = attrs._labels
+      ? attrs._labels
+          .split(/[,，]/)
+          .map((l) => l.trim().slice(0, 24))
+          .filter(Boolean)
+          .slice(0, 6)
+      : undefined;
     const topic = createTopic(generateId("opml"), attrs.text ?? "节点", {
       ...(attrs._note ? { note: { format: "markdown", text: attrs._note } } : {}),
+      ...(safeUrl ? { href: { kind: "url", target: safeUrl } } : {}),
+      ...(subtitle ? { subtitle } : {}),
+      ...(labels && labels.length > 0 ? { labels } : {}),
       ...(task ? { task } : {}),
     });
 
