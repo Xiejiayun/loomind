@@ -1,14 +1,18 @@
 import { isChineseLocale } from "@mindmap/core/i18n";
-import { abortable, AiGenerationError, cancelAiBody, readAiText, RequiredWebSearchError } from "./ai-lifecycle.js";
+import { abortable, AiGenerationError, AI_STREAM_LIMITS, cancelAiBody, readAiText, RequiredWebSearchError } from "./ai-lifecycle.js";
 import { hasRealProConfig, resolveModelEndpointForIntent, type StreamEmit, type WorkerAiRequest } from "./ai-providers.js";
+import { readSseFrames } from "./sse.js";
 
 const MAX_SOURCES = 5;
 const DEEP_MAX_SOURCES = 8;
 const MAX_IMAGE_RESULTS = 6;
 const MAX_X_SOURCES = 4;
 const MAX_DESCRIPTION_CHARS = 1_400;
-const GATEWAY_SEARCH_TIMEOUT_MS = 60_000;
-const MEDIA_SEARCH_TIMEOUT_MS = 35_000;
+const GPT_SEARCH_TIMEOUT_MS = 60_000;
+const GROK_SEARCH_TIMEOUT_MS = 120_000;
+const SEARCH_RESPONSE_BYTES = 384 * 1024;
+const SEARCH_TERMINAL_EVENTS = new Set(["response.completed", "response.failed", "response.incomplete", "error"]);
+const X_SEARCH_TOOLS = new Set(["x_search", "x_keyword_search", "x_semantic_search"]);
 
 const TWO_PART_TLDS = new Set([
   "co.uk", "org.uk", "ac.uk", "gov.uk",
@@ -861,7 +865,8 @@ export function parseGrokMediaSearchResponse(
     (!isRecord(item.action) || typeof item.action.type !== "string" || item.action.type === "search"),
   );
   const xCalls = output.filter((item) =>
-    (item.type === "x_search_call" || (item.type === "custom_tool_call" && item.name === "x_search")) &&
+    (item.type === "x_search_call" ||
+      (item.type === "custom_tool_call" && typeof item.name === "string" && X_SEARCH_TOOLS.has(item.name))) &&
     item.status === "completed",
   );
   if (webCalls.length === 0 && (options.requireImageSearch || xCalls.length === 0)) {
@@ -873,7 +878,7 @@ export function parseGrokMediaSearchResponse(
   const seenImages = new Set<string>();
 
   for (const call of [...webCalls, ...xCalls]) {
-    const isXCall = call.type === "x_search_call" || call.name === "x_search";
+    const isXCall = call.type !== "web_search_call";
     const provider: SearchProvider = isXCall ? "grok_x" : "grok_web";
     if (isRecord(call.action)) {
       extractImagesFromRecord(call.action, images, seenImages);
@@ -1003,6 +1008,100 @@ export function parseGrokMediaSearchResponse(
   };
 }
 
+async function readCompletedSearchResponse(body: ReadableStream<Uint8Array>, signal: AbortSignal): Promise<unknown> {
+  const limits = { responseBytes: AI_STREAM_LIMITS.responseBytes, frameBytes: SEARCH_RESPONSE_BYTES };
+  for await (const frame of readSseFrames(body, signal, limits)) {
+    const eventName = frame.event === "message" ? "" : frame.event;
+    if (eventName && !SEARCH_TERMINAL_EVENTS.has(eventName)) continue;
+    if (frame.data.trim() === "[DONE]") break;
+
+    const payload: unknown = JSON.parse(frame.data);
+    if (!isRecord(payload) || payload.error ||
+        (eventName && payload.type !== undefined && payload.type !== eventName)) {
+      throw new RequiredWebSearchError("INVALID_OUTPUT");
+    }
+    const type = eventName || payload.type;
+    if (typeof type !== "string" || !SEARCH_TERMINAL_EVENTS.has(type)) continue;
+    if (type !== "response.completed" || !isRecord(payload.response) || payload.response.status !== "completed") {
+      throw new RequiredWebSearchError("INVALID_OUTPUT");
+    }
+    return payload.response;
+  }
+  throw new RequiredWebSearchError("INVALID_OUTPUT");
+}
+
+async function rejectsSearchStreaming(response: Response, signal: AbortSignal): Promise<boolean> {
+  if (response.status === 406) return true;
+  if (response.status !== 400 && response.status !== 422) return false;
+  let payload: unknown;
+  try {
+    payload = JSON.parse(await readAiText(response, signal, AI_STREAM_LIMITS.errorBytes));
+  } catch {
+    signal.throwIfAborted();
+    return false;
+  }
+  if (!isRecord(payload) || !isRecord(payload.error) || payload.output || payload.response) return false;
+  const { param, code, message } = payload.error;
+  const errorCode = typeof code === "string" ? code : "";
+  const errorMessage = typeof message === "string" ? message : "";
+  if (param === "stream") {
+    return /unsupported|unknown_parameter|unrecognized|not_supported/i.test(errorCode) ||
+      /\b(?:unsupported|unknown|unrecognized|not supported|not allowed|does not support)\b/i.test(errorMessage);
+  }
+  if (param != null) return false;
+  return /^(?:unsupported_stream(?:ing)?|stream(?:ing)?_not_supported)$/i.test(errorCode) ||
+    /\b(?:unsupported|unknown|unrecognized|does not support)\s+(?:(?:parameter|argument|field)\b\s*:?\s*)?['"]?stream(?:ing)?\b/i.test(errorMessage) ||
+    /\bstream(?:ing)?['"]?\s+(?:is\s+)?(?:not supported|unsupported)\b/i.test(errorMessage);
+}
+
+async function fetchSearchResponse(
+  endpoint: Omit<ResolvedSearchEndpoint, "toolMode">,
+  request: { tools: Record<string, unknown>[]; instructions: string; input: string },
+  signal: AbortSignal,
+  toolMode: ResolvedSearchEndpoint["toolMode"],
+): Promise<unknown> {
+  const stream = toolMode === "web_search";
+  const timeoutMs = stream ? GROK_SEARCH_TIMEOUT_MS : GPT_SEARCH_TIMEOUT_MS;
+  const deadline = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]);
+  const send = (useStream: boolean) => {
+    deadline.throwIfAborted();
+    return abortable(fetch(`${endpoint.baseUrl}/responses`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${endpoint.apiKey}`,
+        ...(useStream ? { Accept: "text/event-stream" } : {}),
+      },
+      redirect: "manual",
+      signal: deadline,
+      body: JSON.stringify({ model: endpoint.model, tool_choice: "required", ...request, ...(useStream ? { stream: true } : {}) }),
+    }), deadline, (late) => cancelAiBody(late.body));
+  };
+  try {
+    let response = await send(stream);
+    if (stream && !response.ok && await rejectsSearchStreaming(response, deadline)) {
+      cancelAiBody(response.body);
+      response = await send(false);
+    }
+    if (!response.ok) {
+      cancelAiBody(response.body);
+      throw new RequiredWebSearchError("UPSTREAM_ERROR");
+    }
+    if (response.body && response.headers.get("Content-Type")?.split(";", 1)[0].trim().toLowerCase() === "text/event-stream") {
+      return await readCompletedSearchResponse(response.body, deadline);
+    }
+    const text = await readAiText(response, deadline, SEARCH_RESPONSE_BYTES);
+    deadline.throwIfAborted();
+    return JSON.parse(text);
+  } catch (error) {
+    signal.throwIfAborted();
+    if (deadline.aborted) throw new RequiredWebSearchError("UPSTREAM_TIMEOUT");
+    if (error instanceof RequiredWebSearchError) throw error;
+    if (error instanceof SyntaxError || error instanceof AiGenerationError) throw new RequiredWebSearchError("INVALID_OUTPUT");
+    throw new RequiredWebSearchError("UPSTREAM_ERROR");
+  }
+}
+
 /**
  * Executes mandatory Grok image search (`web_search` with `enable_image_search: true`)
  * and optional live X search (`x_search` in deep research / critique / diverge turns).
@@ -1028,42 +1127,11 @@ export async function searchMediaWithGrok(
     ? "Run web_search with image search enabled to find high-resolution, direct HTTPS image URLs and their source pages for this topic, AND run x_search to capture notable real-time X posts and community reactions. Return concise factual notes with cited source URLs and a JSON object {\"images\":[{\"image_url\":\"https://...\",\"source_url\":\"https://...\",\"title\":\"...\"}]} listing only verified direct image URLs returned by the tool."
     : "Run web_search with image search enabled to find up to 4 high-resolution, direct HTTPS image URLs and their source pages that visually illustrate this topic. Return a concise JSON object {\"images\":[{\"image_url\":\"https://...\",\"source_url\":\"https://...\",\"title\":\"...\"}]} listing only verified direct image URLs returned by the tool.";
 
-  const deadline = AbortSignal.any([signal, AbortSignal.timeout(MEDIA_SEARCH_TIMEOUT_MS)]);
-  try {
-    const response = await abortable(fetch(`${endpoint.baseUrl}/responses`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${endpoint.apiKey}` },
-      redirect: "manual",
-      signal: deadline,
-      body: JSON.stringify({
-        model: endpoint.model,
-        tools,
-        tool_choice: "required",
-        instructions,
-        input: plan.query,
-      }),
-    }), deadline, (late) => cancelAiBody(late.body));
-
-    if (!response.ok) {
-      cancelAiBody(response.body);
-      throw new RequiredWebSearchError("UPSTREAM_ERROR");
-    }
-    const text = await readAiText(response, deadline, 384 * 1024);
-    const parsed = parseGrokMediaSearchResponse(JSON.parse(text), plan, {
-      requireImageSearch: Boolean(options.mandatory),
-      includeXSearch: includeX,
-    });
-    deadline.throwIfAborted();
-    return parsed;
-  } catch (error) {
-    signal.throwIfAborted();
-    if (deadline.aborted) throw new RequiredWebSearchError("UPSTREAM_TIMEOUT");
-    if (error instanceof RequiredWebSearchError) throw error;
-    if (error instanceof SyntaxError || error instanceof AiGenerationError) {
-      throw new RequiredWebSearchError("INVALID_OUTPUT");
-    }
-    throw new RequiredWebSearchError("UPSTREAM_ERROR");
-  }
+  const data = await fetchSearchResponse(endpoint, { tools, instructions, input: plan.query }, signal, "web_search");
+  return parseGrokMediaSearchResponse(data, plan, {
+    requireImageSearch: Boolean(options.mandatory),
+    includeXSearch: includeX,
+  });
 }
 
 /**
@@ -1098,35 +1166,23 @@ export async function searchWithProGateway(
     : (isEn ? "Searching web sources…" : "正在联网检索…");
   emit("step", { ...step, status: "running", title: runningTitle, detail: plan.query });
 
-  const deadline = AbortSignal.any([signal, AbortSignal.timeout(GATEWAY_SEARCH_TIMEOUT_MS)]);
+  const group = new AbortController();
+  const searchSignal = AbortSignal.any([signal, group.signal]);
   try {
     const primaryEndpoint = resolvePrimarySearchEndpoint(env);
     if (!primaryEndpoint) throw new RequiredWebSearchError("UPSTREAM_ERROR");
 
+    const primaryUsesGrok = primaryEndpoint.toolMode === "web_search";
     const runPrimaryWebSearch = async (): Promise<{ sources: SearchSource[]; images: SearchImageResult[]; provider: SearchProvider }> => {
-      const toolDef = primaryEndpoint.toolMode === "web_search"
+      const toolDef = primaryUsesGrok
         ? { type: "web_search", enable_image_search: true }
         : { type: "web_search_preview" };
-      const response = await abortable(fetch(`${primaryEndpoint.baseUrl}/responses`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${primaryEndpoint.apiKey}` },
-        redirect: "manual",
-        signal: deadline,
-        body: JSON.stringify({
-          model: primaryEndpoint.model,
-          tools: [toolDef],
-          tool_choice: "required",
-          instructions: "Begin by running a keyword search with the web search tool for the supplied topic, even when you already know the URL. Use the search results to identify authoritative sources. Cite their exact URLs and provide concise factual notes.",
-          input: query,
-        }),
-      }), deadline, (late) => cancelAiBody(late.body));
-      if (!response.ok) {
-        cancelAiBody(response.body);
-        throw new RequiredWebSearchError("UPSTREAM_ERROR");
-      }
-      const text = await readAiText(response, deadline, 384 * 1024);
-      const parsedJson = JSON.parse(text);
-      if (primaryEndpoint.toolMode === "web_search") {
+      const parsedJson = await fetchSearchResponse(primaryEndpoint, {
+        tools: [toolDef],
+        instructions: "Begin by running a keyword search with the web search tool for the supplied topic, even when you already know the URL. Use the search results to identify authoritative sources. Cite their exact URLs and provide concise factual notes.",
+        input: query,
+      }, searchSignal, primaryEndpoint.toolMode);
+      if (primaryUsesGrok) {
         const grokParsed = parseGrokMediaSearchResponse(parsedJson, plan, { requireImageSearch: true });
         return { sources: grokParsed.sources, images: grokParsed.images, provider: "grok_web" };
       }
@@ -1134,20 +1190,19 @@ export async function searchWithProGateway(
       return { sources, images: [], provider: "pro_gateway" };
     };
 
-    const primaryUsesGrok = primaryEndpoint.toolMode === "web_search";
     const runGrokParallel = grokEnabled && (!primaryUsesGrok || includeXSearch);
 
     const [primaryResult, grokResult] = await Promise.all([
       runPrimaryWebSearch(),
       runGrokParallel
-        ? searchMediaWithGrok(env, plan, deadline, {
+        ? searchMediaWithGrok(env, plan, searchSignal, {
             includeXSearch,
             mandatory: mandatoryImageSearch,
           })
         : Promise.resolve({ sources: [] as SearchSource[], images: [] as SearchImageResult[], usedXSearch: false }),
     ]);
 
-    deadline.throwIfAborted();
+    signal.throwIfAborted();
 
     // Merge primary authoritative sources + Grok social/image sources without losing X posts.
     const mergedRaw: SearchSource[] = [];
@@ -1230,9 +1285,9 @@ export async function searchWithProGateway(
       providers,
     };
   } catch (error) {
+    group.abort(error);
     signal.throwIfAborted();
     emit("step", { ...step, status: "error", title: isEn ? "Web search failed" : "联网检索失败" });
-    if (deadline.aborted) throw new RequiredWebSearchError("UPSTREAM_TIMEOUT");
     if (error instanceof RequiredWebSearchError) throw error;
     if (error instanceof SyntaxError || error instanceof AiGenerationError) throw new RequiredWebSearchError("INVALID_OUTPUT");
     throw new RequiredWebSearchError("UPSTREAM_ERROR");

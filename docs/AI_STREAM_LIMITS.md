@@ -1,6 +1,8 @@
 # Hosted AI request limits
 
-Hosted Pro runs a fresh gateway web search for each real AI turn, including clarification and outline review. With `PRO_WEB_SEARCH_REQUIRED=true`, the Worker allows 60 seconds for the Responses API to return a completed `web_search_call` with `action.type` set to `search`. When Grok media search is configured (`PRO_CRITIC_MODEL` / `PRO_MEDIA_SEARCH_MODEL`), a parallel Grok `web_search` (`enable_image_search: true`, plus `x_search` on deep research, critique, and diverge turns) also runs with a 35-second timeout and mandatory completion check (`PRO_IMAGE_SEARCH_REQUIRED`, default `true`). If a required search times out, only opens a page, or fails to confirm completion, the request ends before generation.
+Hosted Pro runs a fresh gateway web search for each real AI turn, including clarification and outline review. With `PRO_WEB_SEARCH_REQUIRED=true`, GPT has 60 seconds to return a completed `web_search_call` with `action.type` set to `search`. When Grok media search is configured (`PRO_CRITIC_MODEL` / `PRO_MEDIA_SEARCH_MODEL`), it runs in parallel with GPT and has its own 120-second deadline. Grok uses `web_search` with `enable_image_search: true` and adds `x_search` on deep research, critique, and diverge turns. The Worker requires Grok to complete the image search by default (`PRO_IMAGE_SEARCH_REQUIRED=true`). The same 120-second limit applies when `PRO_SEARCH_*` routes primary search to Grok.
+
+The Worker requests streaming Responses from Grok so the gateway can begin sending events while tools run. If the gateway rejects streaming with HTTP 406 or a structured HTTP 400 or 422 error identifying streaming as unsupported, the Worker retries once with a non-streaming request within the original 120-second deadline. For `text/event-stream`, the Worker verifies tool calls in the full response carried by the terminal `response.completed` event. It also accepts a non-streaming JSON response from the gateway and verifies the same tool calls. If a required search times out, reports an error, only opens a page, or ends without confirming completion, the Worker cancels any outstanding search and ends the turn before generation.
 
 After search, Pro generation allows 60 seconds for the first non-whitespace model text and 180 seconds for the entire model request. Heartbeats, reasoning metadata, and status events do not extend the first-text deadline. Pro's Responses-to-Chat fallback shares both deadlines.
 
@@ -9,9 +11,10 @@ The Worker enforces these UTF-8 budgets while reading and generating output:
 | Data | Limit |
 | --- | --- |
 | Incoming `/api/ai/stream` JSON request body (including up to 24 `sourcePassages`) | 128 KiB |
-| Required web search response body | 384 KiB |
+| Search JSON response body or one search SSE frame | 384 KiB |
+| Search SSE response body | 4 MiB |
 | Each upstream generation response body, including non-SSE JSON | 4 MiB |
-| One SSE frame, including field names and comments | 1 MiB |
+| One generation SSE frame, including field names and comments | 1 MiB |
 | Accumulated model text | 4 MiB |
 | Pro HTTP error body | 16 KiB |
 | Emitted SSE events, including repeated map previews | 16 MiB |
