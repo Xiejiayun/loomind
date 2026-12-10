@@ -1,10 +1,13 @@
+@layer theme, base, components, utilities;
 @import "tailwindcss/theme.css" layer(theme);
 @import "tailwindcss/utilities.css" layer(utilities) source(none);
 @source ".";
 @custom-variant dark (&:where([data-editor-theme="dark"], [data-editor-theme="dark"] *));
 
 /* Scoped base reset: applies strictly inside .lm-editor-theme so embedding
-   @loomind/editor/styles.css never clobbers a host application's global styles. */
+   @loomind/editor/styles.css never clobbers a host application's global styles.
+   Declared in @layer base (explicitly ordered before @layer utilities above)
+   so Tailwind utility classes always override base resets cleanly. */
 @layer base {
   .lm-editor-theme,
   .lm-editor-theme *,

@@ -274,26 +274,26 @@ const FormatPanelContent: React.FC<{ isDark: boolean }> = ({ isDark }) => {
 
   return (
     <aside
-      className="absolute inset-y-0 right-0 z-40 flex w-[304px] max-w-full shrink-0 flex-col border-l border-[var(--lm-border-subtle)] bg-[var(--lm-bg-glass)] text-xs text-[var(--lm-text-primary)] shadow-2xl backdrop-blur-2xl transition-colors max-md:w-full max-md:border-l-0 md:static md:h-full md:shadow-none"
+      className="absolute inset-y-0 right-0 z-40 flex w-[328px] max-w-full shrink-0 flex-col border-l border-[var(--lm-border-subtle)] bg-[var(--lm-bg-glass)] text-xs text-[var(--lm-text-primary)] shadow-2xl backdrop-blur-2xl transition-colors max-md:w-full max-md:border-l-0 md:static md:h-full md:shadow-none"
     >
       <Tabs.Root defaultValue="canvas" className="flex h-full flex-col">
-        <div className="flex items-center border-b border-[var(--lm-border-subtle)] bg-[var(--lm-bg-app)]/75 px-2 py-1.5">
-          <Tabs.List className="grid flex-1 grid-cols-3 gap-1 rounded-full border border-[var(--lm-border-subtle)] bg-[var(--lm-bg-canvas)] p-0.5">
+        <div className="flex items-center border-b border-[var(--lm-border-subtle)] bg-[var(--lm-bg-app)]/75 px-3.5 py-2.5">
+          <Tabs.List className="grid flex-1 grid-cols-3 gap-1 rounded-full border border-[var(--lm-border-subtle)] bg-[var(--lm-bg-canvas)] p-1">
             <Tabs.Trigger
               value="style"
-              className="rounded-full py-1.5 text-[11px] font-medium text-[var(--lm-text-secondary)] transition data-[state=active]:bg-[var(--lm-bg-elevated)] data-[state=active]:text-[var(--lm-text-primary)] data-[state=active]:shadow-2xs max-md:py-2.5 max-md:text-[12px]"
+              className="rounded-full py-1.5 text-[11.5px] font-medium text-[var(--lm-text-secondary)] transition data-[state=active]:bg-[var(--lm-bg-elevated)] data-[state=active]:text-[var(--lm-text-primary)] data-[state=active]:shadow-2xs max-md:py-2.5 max-md:text-[12px]"
             >
               {t.format.tabStyle}
             </Tabs.Trigger>
             <Tabs.Trigger
               value="canvas"
-              className="rounded-full py-1.5 text-[11px] font-medium text-[var(--lm-text-secondary)] transition data-[state=active]:bg-[var(--lm-bg-elevated)] data-[state=active]:text-[var(--lm-text-primary)] data-[state=active]:shadow-2xs max-md:py-2.5 max-md:text-[12px]"
+              className="rounded-full py-1.5 text-[11.5px] font-medium text-[var(--lm-text-secondary)] transition data-[state=active]:bg-[var(--lm-bg-elevated)] data-[state=active]:text-[var(--lm-text-primary)] data-[state=active]:shadow-2xs max-md:py-2.5 max-md:text-[12px]"
             >
               {t.format.tabCanvas}
             </Tabs.Trigger>
             <Tabs.Trigger
               value="markers"
-              className="rounded-full py-1.5 text-[11px] font-medium text-[var(--lm-text-secondary)] transition data-[state=active]:bg-[var(--lm-bg-elevated)] data-[state=active]:text-[var(--lm-text-primary)] data-[state=active]:shadow-2xs max-md:py-2.5 max-md:text-[12px]"
+              className="rounded-full py-1.5 text-[11.5px] font-medium text-[var(--lm-text-secondary)] transition data-[state=active]:bg-[var(--lm-bg-elevated)] data-[state=active]:text-[var(--lm-text-primary)] data-[state=active]:shadow-2xs max-md:py-2.5 max-md:text-[12px]"
             >
               {t.format.tabMarkers}
             </Tabs.Trigger>
@@ -309,10 +309,10 @@ const FormatPanelContent: React.FC<{ isDark: boolean }> = ({ isDark }) => {
         </div>
 
         {/* TAB 1: Node Style */}
-        <Tabs.Content value="style" className="flex-1 space-y-4 overflow-y-auto p-3.5">
+        <Tabs.Content value="style" className="flex-1 space-y-5 overflow-y-auto p-4">
           {/* Apply Scope Selector */}
           <Section title={t.format.scopeTitle(targetIds.length)} isDark={isDark}>
-            <div className={`grid grid-cols-3 gap-1 rounded-full p-0.5 text-[11px] ${scopeTrackCls}`}>
+            <div className={`grid grid-cols-3 gap-1 rounded-full p-1 text-[11.5px] ${scopeTrackCls}`}>
               {(
                 [
                   ["selected", t.format.scopeSelected],
@@ -324,7 +324,7 @@ const FormatPanelContent: React.FC<{ isDark: boolean }> = ({ isDark }) => {
                   key={id}
                   type="button"
                   onClick={() => setManualScope(id)}
-                  className={`rounded-full py-1 font-medium transition ${
+                  className={`rounded-full py-1.5 font-medium transition ${
                     styleScope === id ? scopeActiveCls : scopeIdleCls
                   }`}
                 >
@@ -335,14 +335,14 @@ const FormatPanelContent: React.FC<{ isDark: boolean }> = ({ isDark }) => {
           </Section>
 
           {/* Format Painter */}
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-2">
             <button
               type="button"
               onClick={() =>
                 primaryTopic &&
                 setStyleClipboard({ shape: primaryTopic.shape, style: primaryTopic.style })
               }
-              className={`flex flex-1 items-center justify-center gap-1 rounded border py-1.5 transition ${actionBtnCls}`}
+              className={`flex flex-1 items-center justify-center gap-1.5 rounded-lg border px-2.5 py-2 transition ${actionBtnCls}`}
             >
               <ClipboardCopy className="h-3.5 w-3.5" /> {t.format.copyStyle}
             </button>
@@ -359,7 +359,7 @@ const FormatPanelContent: React.FC<{ isDark: boolean }> = ({ isDark }) => {
                   style: styleClipboard.style,
                 })
               }
-              className={`flex flex-1 items-center justify-center gap-1 rounded border py-1.5 transition disabled:opacity-40 ${actionBtnCls}`}
+              className={`flex flex-1 items-center justify-center gap-1.5 rounded-lg border px-2.5 py-2 transition disabled:opacity-40 ${actionBtnCls}`}
             >
               <ClipboardPaste className="h-3.5 w-3.5" /> {t.format.pasteStyle}
             </button>
@@ -368,7 +368,7 @@ const FormatPanelContent: React.FC<{ isDark: boolean }> = ({ isDark }) => {
               onClick={() =>
                 dispatch({ type: "topic/setStyle", sheetId: sheet.id, topicIds: targetIds, clear: true })
               }
-              className={`rounded border p-1.5 transition ${actionBtnCls}`}
+              className={`rounded-lg border p-2 transition ${actionBtnCls}`}
               title={t.format.clearStyle}
             >
               <Eraser className="h-3.5 w-3.5" />
@@ -377,7 +377,7 @@ const FormatPanelContent: React.FC<{ isDark: boolean }> = ({ isDark }) => {
 
           {/* Shape Grid */}
           <Section title={t.format.nodeShape} isDark={isDark}>
-            <div className="grid grid-cols-4 gap-1.5">
+            <div className="grid grid-cols-4 gap-2">
               {SHAPE_IDS.map((shapeId) => {
                 const active = (primaryTopic?.shape ?? "auto") === shapeId;
                 return (
@@ -392,7 +392,7 @@ const FormatPanelContent: React.FC<{ isDark: boolean }> = ({ isDark }) => {
                         shape: shapeId,
                       })
                     }
-                    className={`flex flex-col items-center gap-1 rounded-lg border py-1.5 text-[10px] transition ${
+                    className={`flex flex-col items-center gap-1.5 rounded-xl border px-1.5 py-2 text-[10.5px] transition ${
                       active ? activeBtnCls : idleBtnCls
                     }`}
                   >
@@ -406,7 +406,7 @@ const FormatPanelContent: React.FC<{ isDark: boolean }> = ({ isDark }) => {
 
           {/* Fill Color */}
           <Section title={t.format.fillColor} isDark={isDark}>
-            <div className="grid grid-cols-6 gap-1.5">
+            <div className="grid grid-cols-6 gap-2">
               {SWATCHES.map((c) => (
                 <button
                   key={c}
@@ -421,7 +421,7 @@ const FormatPanelContent: React.FC<{ isDark: boolean }> = ({ isDark }) => {
                       style: { fillColor: c },
                     })
                   }
-                  className={`h-6 w-full rounded border transition hover:scale-110 ${swatchCls}`}
+                  className={`h-7 w-full rounded-lg border transition hover:scale-110 ${swatchCls}`}
                   style={{ backgroundColor: hex8ToCss(c) }}
                 />
               ))}
@@ -430,7 +430,7 @@ const FormatPanelContent: React.FC<{ isDark: boolean }> = ({ isDark }) => {
 
           {/* Text Color */}
           <Section title={t.format.textColor} isDark={isDark}>
-            <div className="grid grid-cols-6 gap-1.5">
+            <div className="grid grid-cols-6 gap-2">
               {SWATCHES.slice(0, 6)
                 .concat(["#FFFFFFFF", "#64748BFF"])
                 .map((c) => (
@@ -447,7 +447,7 @@ const FormatPanelContent: React.FC<{ isDark: boolean }> = ({ isDark }) => {
                         style: { textColor: c },
                       })
                     }
-                    className={`h-6 w-full rounded border transition hover:scale-110 ${swatchCls}`}
+                    className={`h-7 w-full rounded-lg border transition hover:scale-110 ${swatchCls}`}
                     style={{ backgroundColor: hex8ToCss(c) }}
                   />
                 ))}
@@ -456,7 +456,7 @@ const FormatPanelContent: React.FC<{ isDark: boolean }> = ({ isDark }) => {
 
           {/* Font Size */}
           <Section title={t.format.fontSize} isDark={isDark}>
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-2">
               {[12, 14, 16, 20, 24].map((sz) => (
                 <button
                   key={sz}
@@ -469,7 +469,7 @@ const FormatPanelContent: React.FC<{ isDark: boolean }> = ({ isDark }) => {
                       style: { fontSize: sz },
                     })
                   }
-                  className={`flex-1 rounded border py-1 transition ${actionBtnCls}`}
+                  className={`flex-1 rounded-lg border py-1.5 font-medium transition ${actionBtnCls}`}
                 >
                   {sz}
                 </button>
@@ -489,7 +489,7 @@ const FormatPanelContent: React.FC<{ isDark: boolean }> = ({ isDark }) => {
                   structure: (e.target.value || undefined) as MindmapStructure | undefined,
                 })
               }
-              className={`w-full rounded border px-2 py-1.5 outline-none transition ${inputCls}`}
+              className={`w-full rounded-lg border px-2.5 py-2 outline-none transition ${inputCls}`}
             >
               <option value="">{t.format.inheritStructure}</option>
               {STRUCTURE_IDS.map((structureId) => (
@@ -502,9 +502,9 @@ const FormatPanelContent: React.FC<{ isDark: boolean }> = ({ isDark }) => {
         </Tabs.Content>
 
         {/* TAB 2: Canvas Structure & Theme */}
-        <Tabs.Content value="canvas" className="flex-1 space-y-4 overflow-y-auto p-3">
+        <Tabs.Content value="canvas" className="flex-1 space-y-5 overflow-y-auto p-4">
           <Section title={t.format.canvasStructure} isDark={isDark}>
-            <div className="grid grid-cols-3 gap-1.5">
+            <div className="grid grid-cols-3 gap-2">
               {STRUCTURE_IDS.map((structureId) => {
                 const active = sheet.structure === structureId;
                 const iconColors = isDark
@@ -521,7 +521,7 @@ const FormatPanelContent: React.FC<{ isDark: boolean }> = ({ isDark }) => {
                     onClick={() =>
                       dispatch({ type: "sheet/setLayout", sheetId: sheet.id, structure: structureId })
                     }
-                    className={`flex flex-col items-center gap-1 rounded-xl border px-1.5 py-2 text-[11px] transition ${
+                    className={`flex flex-col items-center gap-1.5 rounded-xl border px-2 py-2.5 text-[11px] transition ${
                       active ? activeBtnCls : idleBtnCls
                     }`}
                   >
@@ -540,7 +540,7 @@ const FormatPanelContent: React.FC<{ isDark: boolean }> = ({ isDark }) => {
           </Section>
 
           <Section title={t.format.spacing} isDark={isDark}>
-            <div className="grid grid-cols-3 gap-1.5">
+            <div className="grid grid-cols-3 gap-2">
               {(
                 [
                   ["compact", t.format.spacingCompact],
@@ -554,7 +554,7 @@ const FormatPanelContent: React.FC<{ isDark: boolean }> = ({ isDark }) => {
                   onClick={() =>
                     dispatch({ type: "sheet/setLayout", sheetId: sheet.id, spacing: id })
                   }
-                  className={`rounded border py-1.5 transition ${
+                  className={`rounded-lg border px-2 py-2 font-medium transition ${
                     sheet.spacing === id ? activeBtnCls : idleBtnCls
                   }`}
                 >
@@ -565,7 +565,7 @@ const FormatPanelContent: React.FC<{ isDark: boolean }> = ({ isDark }) => {
           </Section>
 
           <Section title={t.format.skeleton} isDark={isDark}>
-            <div className="space-y-1.5">
+            <div className="space-y-2">
               {SKELETON_LIST.map((sk) => {
                 const info = getSkeletonInfo(sk.id, locale);
                 const active = theme.skeletonId === sk.id && !theme.topicStyles;
@@ -574,14 +574,14 @@ const FormatPanelContent: React.FC<{ isDark: boolean }> = ({ isDark }) => {
                     key={sk.id}
                     type="button"
                     onClick={() => setTheme({ skeletonId: sk.id })}
-                    className={`w-full rounded-lg border px-2.5 py-2 text-left transition ${
+                    className={`w-full rounded-xl border px-3 py-2.5 text-left transition ${
                       active ? activeBtnCls : idleBtnCls
                     }`}
                   >
                     <div className="font-semibold text-[var(--lm-text-primary)]">
                       {info.name}
                     </div>
-                    <div className="text-[10px] font-normal text-[var(--lm-text-secondary)]">
+                    <div className="mt-0.5 text-[10.5px] leading-snug font-normal text-[var(--lm-text-secondary)]">
                       {info.description}
                     </div>
                   </button>
@@ -591,7 +591,7 @@ const FormatPanelContent: React.FC<{ isDark: boolean }> = ({ isDark }) => {
           </Section>
 
           <Section title={t.format.palette} isDark={isDark}>
-            <div className="grid grid-cols-2 gap-1.5">
+            <div className="grid grid-cols-2 gap-2">
               {PALETTE_LIST.map((pal) => {
                 const active = theme.paletteId === pal.id && !theme.canvasColor && !theme.branchColors;
                 return (
@@ -599,7 +599,7 @@ const FormatPanelContent: React.FC<{ isDark: boolean }> = ({ isDark }) => {
                     key={pal.id}
                     type="button"
                     onClick={() => setTheme({ paletteId: pal.id })}
-                    className={`flex items-center gap-2 rounded-lg border px-2 py-1.5 text-left transition ${
+                    className={`flex items-center gap-2.5 rounded-xl border px-2.5 py-2 text-left transition ${
                       active ? activeBtnCls : idleBtnCls
                     }`}
                   >
@@ -618,7 +618,7 @@ const FormatPanelContent: React.FC<{ isDark: boolean }> = ({ isDark }) => {
                         style={{ backgroundColor: hex8ToCss(pal.branches[0]) }}
                       />
                     </span>
-                    <span className="truncate text-[11px] font-medium">{getPaletteLabel(pal.id, locale)}</span>
+                    <span className="truncate text-[11.5px] font-medium">{getPaletteLabel(pal.id, locale)}</span>
                   </button>
                 );
               })}
@@ -626,7 +626,7 @@ const FormatPanelContent: React.FC<{ isDark: boolean }> = ({ isDark }) => {
           </Section>
 
           <Section title={t.format.styleSwitches} isDark={isDark}>
-            <div className="space-y-2 rounded-xl border border-[var(--lm-border-subtle)] bg-[var(--lm-bg-elevated)] p-2.5">
+            <div className="space-y-3 rounded-xl border border-[var(--lm-border-subtle)] bg-[var(--lm-bg-elevated)] p-3.5">
               <label className="flex cursor-pointer items-center justify-between">
                 <span className="flex items-center gap-2 font-medium text-[var(--lm-text-primary)]">
                   <Palette className="h-3.5 w-3.5 text-[var(--lm-text-secondary)]" /> {t.format.rainbowBranches}
@@ -672,9 +672,9 @@ const FormatPanelContent: React.FC<{ isDark: boolean }> = ({ isDark }) => {
         </Tabs.Content>
 
         {/* TAB 3: Markers, Stickers & Rich Content */}
-        <Tabs.Content value="markers" className="flex-1 space-y-4 overflow-y-auto p-3">
+        <Tabs.Content value="markers" className="flex-1 space-y-5 overflow-y-auto p-4">
           <Section title={t.format.vectorMarkers(MARKER_CATALOG.length)} isDark={isDark}>
-            <div className="grid grid-cols-7 gap-1.5">
+            <div className="grid grid-cols-7 gap-2">
               {MARKER_CATALOG.map((m) => (
                 <button
                   key={m.id}
@@ -687,7 +687,7 @@ const FormatPanelContent: React.FC<{ isDark: boolean }> = ({ isDark }) => {
                       marker: m.id,
                     })
                   }
-                  className="flex h-6 w-6 items-center justify-center rounded-full text-[11px] font-bold shadow-xs transition hover:scale-110"
+                  className="flex h-7 w-7 items-center justify-center rounded-full text-[11px] font-bold shadow-xs transition hover:scale-110"
                   style={{ backgroundColor: m.bg, color: m.fg }}
                   title={`${t.markerGroups[m.group] ?? m.group}: ${m.id}`}
                 >
@@ -698,7 +698,7 @@ const FormatPanelContent: React.FC<{ isDark: boolean }> = ({ isDark }) => {
           </Section>
 
           <Section title={t.format.stickers} isDark={isDark}>
-            <div className="grid grid-cols-4 gap-1.5">
+            <div className="grid grid-cols-4 gap-2">
               {STICKER_CATALOG.map((st) => (
                 <button
                   key={st.id}
@@ -711,7 +711,7 @@ const FormatPanelContent: React.FC<{ isDark: boolean }> = ({ isDark }) => {
                       stickerId: primaryTopic?.stickerId === st.id ? undefined : st.id,
                     })
                   }
-                  className={`flex h-9 items-center justify-center rounded-lg border text-lg transition hover:scale-105 ${
+                  className={`flex h-10 items-center justify-center rounded-xl border text-lg transition hover:scale-105 ${
                     primaryTopic?.stickerId === st.id ? activeBtnCls : idleBtnCls
                   }`}
                   title={t.stickers[st.id] ?? st.label}
@@ -723,13 +723,13 @@ const FormatPanelContent: React.FC<{ isDark: boolean }> = ({ isDark }) => {
           </Section>
 
           <Section title={t.format.taskStatus} isDark={isDark}>
-            <div className="grid grid-cols-3 gap-1.5">
+            <div className="grid grid-cols-3 gap-2">
               <button
                 type="button"
                 onClick={() =>
                   dispatch({ type: "topic/toggleTask", sheetId: sheet.id, topicId: primaryId, status: "todo" })
                 }
-                className={`rounded border py-1.5 transition ${actionBtnCls}`}
+                className={`rounded-lg border px-2 py-2 font-medium transition ${actionBtnCls}`}
               >
                 {t.format.taskTodo}
               </button>
@@ -738,7 +738,7 @@ const FormatPanelContent: React.FC<{ isDark: boolean }> = ({ isDark }) => {
                 onClick={() =>
                   dispatch({ type: "topic/toggleTask", sheetId: sheet.id, topicId: primaryId, status: "done" })
                 }
-                className={`rounded border py-1.5 transition ${actionBtnCls}`}
+                className={`rounded-lg border px-2 py-2 font-medium transition ${actionBtnCls}`}
               >
                 {t.format.taskDone}
               </button>
@@ -747,7 +747,7 @@ const FormatPanelContent: React.FC<{ isDark: boolean }> = ({ isDark }) => {
                 onClick={() =>
                   dispatch({ type: "topic/toggleTask", sheetId: sheet.id, topicId: primaryId, status: null })
                 }
-                className={`rounded border py-1.5 transition ${actionBtnCls}`}
+                className={`rounded-lg border px-2 py-2 font-medium transition ${actionBtnCls}`}
               >
                 {t.format.taskRemove}
               </button>
@@ -776,7 +776,7 @@ const FormatPanelContent: React.FC<{ isDark: boolean }> = ({ isDark }) => {
                   flushPendingEquation();
                 }
               }}
-              className={`w-full rounded border px-2 py-1.5 font-mono text-[11px] outline-none transition ${inputCls}`}
+              className={`w-full rounded-lg border px-2.5 py-2 font-mono text-[11.5px] outline-none transition ${inputCls}`}
             />
           </Section>
 
@@ -821,7 +821,7 @@ const FormatPanelContent: React.FC<{ isDark: boolean }> = ({ isDark }) => {
                   e.currentTarget.blur();
                 }
               }}
-              className={`w-full rounded border px-2 py-1.5 text-[11px] outline-none transition ${inputCls}`}
+              className={`w-full rounded-lg border px-2.5 py-2 text-[11.5px] outline-none transition ${inputCls}`}
             />
           </Section>
 
@@ -847,7 +847,7 @@ const FormatPanelContent: React.FC<{ isDark: boolean }> = ({ isDark }) => {
                   flushPendingNote();
                 }
               }}
-              className={`w-full rounded border p-2 text-[11px] outline-none transition ${inputCls}`}
+              className={`w-full rounded-lg border p-2.5 text-[11.5px] outline-none transition ${inputCls}`}
             />
           </Section>
         </Tabs.Content>
@@ -860,8 +860,8 @@ const Section: React.FC<{ title: string; isDark?: boolean; children: React.React
   title,
   children,
 }) => (
-  <div className="space-y-1.5">
-    <div className="text-[11px] font-semibold text-[var(--lm-text-secondary)]">
+  <div className="space-y-2.5">
+    <div className="text-[11px] font-semibold tracking-wide text-[var(--lm-text-secondary)]">
       {title}
     </div>
     {children}

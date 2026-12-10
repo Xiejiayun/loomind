@@ -36,6 +36,9 @@ try {
     const canvas = page.getByRole("application");
     await expect(canvas).toHaveCSS("contain", "layout paint");
     await expect(canvas).toHaveCSS("position", "relative");
+    const exportBtn = page.getByRole("button", { name: "导出", exact: true });
+    const exportBtnPadLeft = await exportBtn.evaluate((el) => parseFloat(el.ownerDocument.defaultView.getComputedStyle(el).paddingLeft));
+    assert.ok(exportBtnPadLeft >= 8, `Expected Tailwind utility padding on toolbar button (>=8px), got ${exportBtnPadLeft}px`);
     await canvas.getByRole("treeitem").filter({ hasText: "需求" }).dblclick();
     const editor = page.locator(".ProseMirror[contenteditable=true]");
     await editor.fill("已验证");

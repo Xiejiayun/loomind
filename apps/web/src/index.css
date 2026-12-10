@@ -4,10 +4,8 @@ body {
   padding: 0;
 }
 
-.lm-theme ul,
-.lm-theme ol,
-.lm-portal-scope ul,
-.lm-portal-scope ol {
+.lm-theme :where(ul, ol):not(.lm-editor-theme *),
+.lm-portal-scope :where(ul, ol):not(.lm-editor-theme *) {
   list-style: none;
   margin: 0;
   padding: 0;

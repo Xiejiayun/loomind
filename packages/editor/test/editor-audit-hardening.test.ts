@@ -172,6 +172,10 @@ describe("Track B editor audit hardening", () => {
 
   it("scopes Tailwind resets and dark variant to .lm-editor-theme and [data-editor-theme='dark']", () => {
     const cssSource = readFileSync(fileURLToPath(new URL("../src/styles.css", import.meta.url)), "utf8");
+    expect(cssSource).toContain('@layer theme, base, components, utilities;');
+    expect(cssSource.indexOf('@layer theme, base, components, utilities;')).toBeLessThan(
+      cssSource.indexOf('@import "tailwindcss/utilities.css"'),
+    );
     expect(cssSource).toContain('@custom-variant dark (&:where([data-editor-theme="dark"], [data-editor-theme="dark"] *));');
     expect(cssSource).not.toContain('@import "tailwindcss" source(none);');
     expect(cssSource).toContain(".lm-editor-theme .editor-start-hint");
