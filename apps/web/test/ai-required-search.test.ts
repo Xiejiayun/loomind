@@ -446,6 +446,7 @@ describe("mandatory Pro gateway search", () => {
       id: "media-search",
       status: "done",
       sources: expect.arrayContaining([expect.objectContaining({ imageUrl: nasaImage })]),
+      images: expect.arrayContaining([expect.objectContaining({ imageUrl: nasaImage, sourceUrl: nasaPage })]),
     }));
   });
 
@@ -474,6 +475,45 @@ describe("mandatory Pro gateway search", () => {
     expect(emit).toHaveBeenCalledWith("step", expect.objectContaining({
       id: "media-search",
       status: "done",
+    }));
+  });
+
+  it("emits all verified search images in step.images including multiple images from the same page and primary gateway image payloads", async () => {
+    const img1 = "https://images-assets.nasa.gov/image/PIA00001/PIA00001~thumb.jpg";
+    const img2 = "https://images-assets.nasa.gov/image/PIA00002/PIA00002~thumb.jpg";
+    const nasaPage = "https://www.nasa.gov/mars/";
+    const fetchMock = vi.fn(async () => Response.json({
+      status: "completed",
+      output: [
+        {
+          ...call,
+          action: {
+            ...call.action,
+            sources: [
+              {
+                url: nasaPage,
+                title: "NASA Mars",
+                snippet: "Mars overview.",
+                images: [
+                  { image_url: img1, source_url: nasaPage, title: "Rover 1" },
+                  { image_url: img2, source_url: nasaPage, title: "Rover 2" },
+                ],
+              },
+            ],
+          },
+        },
+      ],
+    }));
+    vi.stubGlobal("fetch", fetchMock);
+    const emit = vi.fn();
+    const res = await searchWithProGateway(env, { ...request, intent: "generate_map", prompt: "Mars Rover" }, emit, signal);
+    expect(res.images.map((i) => i.imageUrl)).toEqual([img1, img2]);
+    expect(emit).toHaveBeenCalledWith("step", expect.objectContaining({
+      status: "done",
+      images: [
+        expect.objectContaining({ imageUrl: img1, sourceUrl: nasaPage, title: "Rover 1" }),
+        expect.objectContaining({ imageUrl: img2, sourceUrl: nasaPage, title: "Rover 2" }),
+      ],
     }));
   });
 });

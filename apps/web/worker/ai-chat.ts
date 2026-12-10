@@ -1,5 +1,5 @@
 import { MAP_ID, OWNER_HEADER } from "../src/drafts/shared.js";
-import { normalizeSearchSources } from "./ai-search.js";
+import { isPublicHttpsImageUrl, isPublicWebUrl, normalizeSearchSources } from "./ai-search.js";
 import { HttpError, json, readJson, requireOrigin } from "./http.js";
 import { canViewMindmap, database, mapAccessSql, mindmapPermission } from "./permissions.js";
 import {
@@ -13,7 +13,44 @@ const MAX_CHAT_BODY = 192 * 1024;
 const MAX_MESSAGES_PER_MAP = 100;
 const MAX_BATCH_MESSAGES = 40;
 const MAX_MSG_PAYLOAD_BYTES = 24 * 1024;
+const MAX_STORED_SEARCH_SOURCES = 20;
+const MAX_STORED_SEARCH_IMAGES = 12;
 const MSG_ID_RE = /^[A-Za-z0-9._:-]{1,80}$/;
+
+function sanitizeStoredSearchImages(raw: unknown): Array<{
+  imageUrl: string;
+  sourceUrl?: string;
+  title?: string;
+  domain: string;
+}> {
+  if (!Array.isArray(raw)) return [];
+  const out: Array<{ imageUrl: string; sourceUrl?: string; title?: string; domain: string }> = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (out.length >= MAX_STORED_SEARCH_IMAGES) break;
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const obj = item as Record<string, unknown>;
+    const imageUrl = typeof obj.imageUrl === "string" ? obj.imageUrl.trim() : "";
+    if (!isPublicHttpsImageUrl(imageUrl) || seen.has(imageUrl)) continue;
+    seen.add(imageUrl);
+    const rawSourceUrl = typeof obj.sourceUrl === "string" ? obj.sourceUrl.trim() : "";
+    let sourceUrl: string | undefined;
+    if (rawSourceUrl && isPublicWebUrl(rawSourceUrl)) {
+      const parsed = new URL(rawSourceUrl);
+      parsed.hash = "";
+      sourceUrl = parsed.href;
+    }
+    const title = typeof obj.title === "string" && obj.title.trim() ? obj.title.trim().slice(0, 120) : undefined;
+    const domain = new URL(imageUrl).hostname.toLowerCase().replace(/^www\./, "");
+    out.push({
+      imageUrl,
+      ...(sourceUrl ? { sourceUrl } : {}),
+      ...(title ? { title } : {}),
+      domain,
+    });
+  }
+  return out;
+}
 
 interface StoredChatRow {
   id: string;
@@ -92,13 +129,18 @@ function sanitizeIncomingMessage(raw: unknown, actor: string): {
           ...(topicId ? { topicId } : {}),
           ...(count !== undefined ? { count } : {}),
           ...(phase === "search" && Array.isArray(s.sources) ? {
-            sources: normalizeSearchSources(s.sources).map(({ title, url, domain, sourceType }) => ({
+            sources: normalizeSearchSources(s.sources, { maxSources: MAX_STORED_SEARCH_SOURCES }).map(({ title, url, domain, sourceType, imageUrl }) => ({
               title,
               url,
               domain,
               sourceType,
+              ...(imageUrl ? { imageUrl } : {}),
             })),
           } : {}),
+          ...(phase === "search" && Array.isArray(s.images) ? (() => {
+            const images = sanitizeStoredSearchImages(s.images);
+            return images.length > 0 ? { images } : {};
+          })() : {}),
         };
       })
       .filter((s) => s.title.length > 0);

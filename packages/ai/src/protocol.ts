@@ -194,6 +194,13 @@ export interface AiSearchSource {
   imageUrl?: string;
 }
 
+export interface AiSearchImage {
+  imageUrl: string;
+  sourceUrl?: string;
+  title?: string;
+  domain?: string;
+}
+
 export interface AiExecutionStep {
   id: string;
   phase: AiStepPhase;
@@ -203,6 +210,7 @@ export interface AiExecutionStep {
   topicId?: string;
   count?: number;
   sources?: AiSearchSource[];
+  images?: AiSearchImage[];
 }
 
 export interface AiExecutionHighlight {

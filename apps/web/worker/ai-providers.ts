@@ -356,7 +356,7 @@ export function buildSystemPrompt(req: GroundedAiRequest | WorkerAiRequest): str
         ? ["- Grounded evidence & provenance: Whenever a node relies on facts, numbers, or claims from the supplied Web search results (including `social` X posts) or Grounded source passages, set `origin: 'source'` and attach `citations` referencing ONLY exact provided URLs (`sourceKind: 'search'`/`'web'`) or exact passage `id`s (`sourceKind: 'pdf'`/`'text'`) with concise quotes — NEVER invent or modify URLs."]
         : ["- Citations rule: Omit `citations` when no external search results or source passages were provided — never fabricate URLs or fake references."]),
       ...(hasSearchImages
-        ? ["- Verified visual imagery: Verified HTTPS image URLs from live image search are provided. For the central root topic or up to 3 pivotal depth-1/depth-2 nodes where an image genuinely clarifies the concept, you may attach `image: {\"url\":\"<exact provided imageUrl>\",\"sourceUrl\":\"<optional sourceUrl>\",\"alt\":\"<short caption>\",\"pos\":\"top\"}`. NEVER invent, alter, or guess image URLs — only use exact `imageUrl` values from the supplied Verified search images list."]
+        ? ["- Verified visual imagery: Verified HTTPS image URLs from live image search are provided. Attach relevant images to the central root topic or up to 3 pivotal depth-1/depth-2 nodes using `image: {\"url\":\"<exact provided imageUrl>\",\"sourceUrl\":\"<optional sourceUrl>\",\"alt\":\"<short caption>\",\"pos\":\"top\"}` whenever they visually clarify the topic. NEVER invent, alter, or guess image URLs — only use exact `imageUrl` values from the supplied Verified search images list."]
         : ["- Image rule: Do not attach `image` unless exact verified image URLs were supplied."]),
       ...(hasRelatedKnowledge
         ? ["- Personal knowledge continuity: Related notes from the user's own past mind maps are provided as background context; weave relevant prior decisions or cross-links where helpful without forcing unrelated topics."]
@@ -367,6 +367,7 @@ export function buildSystemPrompt(req: GroundedAiRequest | WorkerAiRequest): str
   }
 
   const nodeActionGuidance = NODE_ACTION_PROMPTS[req.intent];
+  const hasSearchImages = "searchImages" in req && Array.isArray(req.searchImages) && req.searchImages.length > 0;
 
   return [
     "You are Loomind AI, an expert mind-mapping co-creator.",
@@ -378,6 +379,9 @@ export function buildSystemPrompt(req: GroundedAiRequest | WorkerAiRequest): str
       "For a question, answer in message with ops: []. If the target is missing or ambiguous, ask for clarification instead of guessing. For an entire replacement, direct the user to the regenerate-entire-map button.",
     ] : ["Use the supplied target topic ID when emitting operations."]),
     ...(nodeActionGuidance ? [nodeActionGuidance] : []),
+    ...(hasSearchImages
+      ? ["Verified search images are provided: when adding or enriching nodes where an image genuinely clarifies the subject, attach `image` on `addChildren` items or emit a `setImage` op using ONLY exact supplied `imageUrl` values. NEVER invent or modify image URLs."]
+      : ["Do not emit `setImage` or `image` fields unless exact verified image URLs were supplied."]),
     "Keep JSON keys, identifiers and enum values unchanged.",
     "Output ONLY a single valid JSON object (no markdown fences, no commentary) with keys in this exact order so the plan streams first:",
     "plan (goal, optional approach, steps as an array of strings), message (a short user-facing explanation), summary (a short mutation summary), ops (an array of operations).",

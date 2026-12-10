@@ -770,12 +770,72 @@ function getGatewaySearchPlan(req: WorkerAiRequest, rewrittenQuery?: string): Se
   return { query, promptDomains, entityTokens: extractEntityTokens(query), officialIntent: OFFICIAL_INTENT_RE.test(query) };
 }
 
-function getGatewaySearchSources(
+function canonicalizeWebUrl(rawUrl: string): string | null {
+  if (!isPublicWebUrl(rawUrl)) return null;
+  try {
+    const parsed = new URL(rawUrl);
+    parsed.hash = "";
+    return parsed.href;
+  } catch {
+    return null;
+  }
+}
+
+function readUrlString(value: unknown): string | undefined {
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    return trimmed || undefined;
+  }
+  if (isRecord(value)) {
+    const nested = value.url ?? value.href ?? value.src ?? value.image_url ?? value.imageUrl;
+    if (typeof nested === "string" && nested.trim()) return nested.trim();
+  }
+  return undefined;
+}
+
+function extractBalancedJsonObjects(text: string): string[] {
+  const candidates: string[] = [];
+  let inString = false;
+  let escape = false;
+  let depth = 0;
+  let start = -1;
+
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (escape) {
+      escape = false;
+      continue;
+    }
+    if (ch === "\\" && inString) {
+      escape = true;
+      continue;
+    }
+    if (ch === '"') {
+      inString = !inString;
+      continue;
+    }
+    if (!inString) {
+      if (ch === "{") {
+        if (depth === 0) start = i;
+        depth += 1;
+      } else if (ch === "}" && depth > 0) {
+        depth -= 1;
+        if (depth === 0 && start !== -1) {
+          candidates.push(text.slice(start, i + 1));
+          start = -1;
+        }
+      }
+    }
+  }
+  return candidates;
+}
+
+function getGatewaySearchResult(
   data: unknown,
   plan: SearchPlan,
   deep: boolean,
   provider: SearchProvider = "pro_gateway",
-): SearchSource[] {
+): { sources: SearchSource[]; images: SearchImageResult[] } {
   if (!isRecord(data) || data.error || data.incomplete_details ||
       (data.status !== undefined && data.status !== "completed") || !Array.isArray(data.output)) {
     throw new RequiredWebSearchError("INVALID_OUTPUT");
@@ -785,31 +845,70 @@ function getGatewaySearchSources(
   if (calls.length === 0) throw new RequiredWebSearchError("INVALID_OUTPUT");
 
   const candidates: Array<{ url: unknown; title: unknown; content: unknown }> = [];
+  const images: SearchImageResult[] = [];
+  const seenImages = new Set<string>();
+
   for (const message of output) {
     if (message.type !== "message" || !Array.isArray(message.content)) continue;
     for (const part of message.content) {
-      if (!isRecord(part) || part.type !== "output_text" || !Array.isArray(part.annotations)) continue;
+      if (!isRecord(part)) continue;
+      if (part.type === "output_image" || part.type === "image_url") {
+        extractImagesFromRecord(part, images, seenImages);
+        continue;
+      }
+      if (part.type !== "output_text" || !Array.isArray(part.annotations)) continue;
       const text = typeof part.text === "string" ? part.text : "";
       for (const annotation of part.annotations) {
-        if (isRecord(annotation) && annotation.type === "url_citation") {
-          candidates.push(readUrlCitation(annotation, text));
+        if (!isRecord(annotation)) continue;
+        if (annotation.type === "url_citation") {
+          const cited = readUrlCitation(annotation, text);
+          extractImagesFromRecord(annotation, images, seenImages, typeof cited.title === "string" ? cited.title : undefined);
+          candidates.push(cited);
+        } else if (annotation.type === "image_citation" || annotation.image_url || annotation.imageUrl) {
+          extractImagesFromRecord(annotation, images, seenImages);
         }
       }
     }
   }
   // Prefer the cited title and snippet when the tool lists the same URL with less metadata.
   for (const call of calls) {
-    if (!isRecord(call.action) || !Array.isArray(call.action.sources)) continue;
-    for (const source of call.action.sources) {
-      if (isRecord(source)) candidates.push({ url: source.url, title: source.title, content: source.snippet });
+    if (isRecord(call.action)) {
+      extractImagesFromRecord(call.action, images, seenImages);
+      if (Array.isArray(call.action.sources)) {
+        for (const source of call.action.sources) {
+          if (!isRecord(source)) continue;
+          extractImagesFromRecord(source, images, seenImages, typeof source.title === "string" ? source.title : undefined);
+          candidates.push({ url: source.url, title: source.title, content: source.snippet });
+        }
+      }
+    }
+    if (Array.isArray(call.results)) {
+      for (const result of call.results) {
+        if (!isRecord(result)) continue;
+        extractImagesFromRecord(result, images, seenImages, typeof result.title === "string" ? result.title : undefined);
+      }
     }
   }
-  const publicSources = candidates.filter((source) => typeof source.url === "string" && isPublicWebUrl(source.url));
-  return normalizeSearchSources(publicSources, {
+
+  const imageBySourceUrl = new Map<string, string>();
+  for (const img of images) {
+    const key = img.sourceUrl ? canonicalizeWebUrl(img.sourceUrl) : null;
+    if (key && !imageBySourceUrl.has(key)) imageBySourceUrl.set(key, img.imageUrl);
+  }
+
+  const publicSources = candidates
+    .filter((source) => typeof source.url === "string" && isPublicWebUrl(source.url))
+    .map((source) => {
+      const key = typeof source.url === "string" ? canonicalizeWebUrl(source.url) : null;
+      const imageUrl = key ? imageBySourceUrl.get(key) : undefined;
+      return imageUrl ? { ...source, imageUrl } : source;
+    });
+  const sources = normalizeSearchSources(publicSources, {
     ...plan,
     maxSources: deep ? DEEP_MAX_SOURCES : MAX_SOURCES,
     singleDomainTarget: plan.promptDomains.length === 1,
   }).map((source) => ({ ...source, provider }));
+  return { sources, images: images.slice(0, MAX_IMAGE_RESULTS) };
 }
 
 function extractImagesFromRecord(
@@ -820,14 +919,11 @@ function extractImagesFromRecord(
 ) {
   const pushImage = (rawImgUrl: unknown, rawSourceUrl?: unknown, rawTitle?: unknown) => {
     if (out.length >= MAX_IMAGE_RESULTS) return;
-    if (typeof rawImgUrl !== "string") return;
-    const imgUrl = rawImgUrl.trim();
-    if (!isPublicHttpsImageUrl(imgUrl) || seen.has(imgUrl)) return;
+    const imgUrl = readUrlString(rawImgUrl);
+    if (!imgUrl || !isPublicHttpsImageUrl(imgUrl) || seen.has(imgUrl)) return;
     seen.add(imgUrl);
-    const sourceUrl =
-      typeof rawSourceUrl === "string" && isPublicWebUrl(rawSourceUrl.trim())
-        ? rawSourceUrl.trim()
-        : undefined;
+    const rawSource = readUrlString(rawSourceUrl);
+    const sourceUrl = rawSource ? canonicalizeWebUrl(rawSource) ?? undefined : undefined;
     const title =
       typeof rawTitle === "string" && rawTitle.trim()
         ? rawTitle.trim().slice(0, 120)
@@ -840,17 +936,50 @@ function extractImagesFromRecord(
     });
   };
 
-  pushImage(record.image_url ?? record.imageUrl ?? record.thumbnail_url ?? record.thumbnailUrl, record.source_url ?? record.sourceUrl ?? record.page_url ?? record.url, record.title ?? record.alt ?? record.caption);
+  const pageUrl = record.source_url ?? record.sourceUrl ?? record.page_url ?? record.pageUrl ?? record.url;
+  const title = record.title ?? record.alt ?? record.caption ?? record.description;
 
-  if (Array.isArray(record.images)) {
-    for (const entry of record.images) {
+  pushImage(
+    record.image_url ??
+      record.imageUrl ??
+      record.thumbnail_url ??
+      record.thumbnailUrl ??
+      record.thumbnail ??
+      record.preview_image_url ??
+      record.previewImageUrl ??
+      record.media_url_https ??
+      record.og_image ??
+      record.ogImage,
+    pageUrl,
+    title,
+  );
+
+  if (isRecord(record.image)) {
+    pushImage(
+      record.image.image_url ?? record.image.imageUrl ?? record.image.url ?? record.image.src,
+      record.image.source_url ?? record.image.sourceUrl ?? record.image.page_url ?? pageUrl,
+      record.image.title ?? record.image.alt ?? record.image.caption ?? title,
+    );
+  }
+
+  for (const listKey of ["images", "media", "thumbnails"] as const) {
+    const entries = record[listKey];
+    if (!Array.isArray(entries)) continue;
+    for (const entry of entries) {
       if (typeof entry === "string") {
-        pushImage(entry, record.url ?? record.source_url, record.title);
+        pushImage(entry, pageUrl, title);
       } else if (isRecord(entry)) {
         pushImage(
-          entry.image_url ?? entry.imageUrl ?? entry.url ?? entry.src,
-          entry.source_url ?? entry.sourceUrl ?? entry.page_url ?? record.url,
-          entry.title ?? entry.alt ?? entry.caption ?? record.title,
+          entry.image_url ??
+            entry.imageUrl ??
+            entry.media_url_https ??
+            entry.preview_image_url ??
+            entry.thumbnail_url ??
+            entry.thumbnailUrl ??
+            entry.url ??
+            entry.src,
+          entry.source_url ?? entry.sourceUrl ?? entry.page_url ?? entry.pageUrl ?? pageUrl,
+          entry.title ?? entry.alt ?? entry.caption ?? title,
         );
       }
     }
@@ -906,7 +1035,17 @@ export function parseGrokMediaSearchResponse(
           if (!isRecord(source)) continue;
           extractImagesFromRecord(source, images, seenImages, typeof source.title === "string" ? source.title : undefined);
           const hasExplicitImage = Boolean(
-            source.image_url ?? source.imageUrl ?? source.thumbnail_url ?? source.thumbnailUrl,
+            source.image_url ??
+              source.imageUrl ??
+              source.thumbnail_url ??
+              source.thumbnailUrl ??
+              source.thumbnail ??
+              source.preview_image_url ??
+              source.previewImageUrl ??
+              source.media_url_https ??
+              source.og_image ??
+              source.ogImage ??
+              source.image,
           );
           if (typeof source.url === "string" && isPublicWebUrl(source.url)) {
             if (!hasExplicitImage && looksLikeDirectImageUrl(source.url)) {
@@ -938,6 +1077,11 @@ export function parseGrokMediaSearchResponse(
           });
         }
       }
+    }
+    if (isRecord(call.output)) {
+      extractImagesFromRecord(call.output, images, seenImages);
+    } else if (isRecord(call.result)) {
+      extractImagesFromRecord(call.result, images, seenImages);
     }
   }
 
@@ -988,14 +1132,14 @@ export function parseGrokMediaSearchResponse(
             });
           }
         }
-        try {
-          const jsonMatch = text.match(/\{[\s\S]*"images"\s*:\s*\[[\s\S]*\]\s*\}/);
-          if (jsonMatch) {
-            const parsed = JSON.parse(jsonMatch[0]);
+        for (const candidate of extractBalancedJsonObjects(text)) {
+          if (!candidate.includes("images") && !candidate.includes("image_url") && !candidate.includes("imageUrl")) continue;
+          try {
+            const parsed = JSON.parse(candidate);
             if (isRecord(parsed)) extractImagesFromRecord(parsed, images, seenImages);
+          } catch {
+            // Ignore non-JSON prose
           }
-        } catch {
-          // Ignore non-JSON prose
         }
       }
     }
@@ -1004,15 +1148,20 @@ export function parseGrokMediaSearchResponse(
   // Attach verified image thumbnails to matching source pages when available.
   const imageBySourceUrl = new Map<string, string>();
   for (const img of images) {
-    if (img.sourceUrl && !imageBySourceUrl.has(img.sourceUrl)) {
-      imageBySourceUrl.set(img.sourceUrl, img.imageUrl);
+    const key = img.sourceUrl ? canonicalizeWebUrl(img.sourceUrl) : null;
+    if (key && !imageBySourceUrl.has(key)) {
+      imageBySourceUrl.set(key, img.imageUrl);
     }
   }
 
-  const enrichedCandidates = candidates.map((c) => ({
-    ...c,
-    ...(typeof c.url === "string" && imageBySourceUrl.has(c.url) ? { imageUrl: imageBySourceUrl.get(c.url) } : {}),
-  }));
+  const enrichedCandidates = candidates.map((c) => {
+    const key = typeof c.url === "string" ? canonicalizeWebUrl(c.url) : null;
+    const imageUrl = key ? imageBySourceUrl.get(key) : undefined;
+    return {
+      ...c,
+      ...(imageUrl ? { imageUrl } : {}),
+    };
+  });
 
   const normalized = normalizeSearchSources(enrichedCandidates, {
     ...plan,
@@ -1210,6 +1359,14 @@ export async function searchWithProGateway(
       ...(imageUrl ? { imageUrl } : {}),
     }));
 
+  const toStepImages = (list: SearchImageResult[]) =>
+    list.map(({ imageUrl, sourceUrl, title, domain }) => ({
+      imageUrl,
+      ...(sourceUrl ? { sourceUrl } : {}),
+      ...(title ? { title } : {}),
+      domain,
+    }));
+
   const buildMediaStepSources = (
     grokSources: SearchSource[],
     grokImages: SearchImageResult[],
@@ -1219,30 +1376,33 @@ export async function searchWithProGateway(
     const seen = new Set<string>(existingUrls);
     const imgBySource = new Map<string, string>();
     for (const img of grokImages) {
-      if (img.sourceUrl && !imgBySource.has(img.sourceUrl)) imgBySource.set(img.sourceUrl, img.imageUrl);
+      const key = img.sourceUrl ? canonicalizeWebUrl(img.sourceUrl) : null;
+      if (key && !imgBySource.has(key)) imgBySource.set(key, img.imageUrl);
     }
     for (const src of grokSources) {
       if (out.length >= MAX_SOURCES + MAX_X_SOURCES) break;
-      const attachedImg = src.imageUrl ?? imgBySource.get(src.url);
-      if (seen.has(src.url)) {
+      const key = canonicalizeWebUrl(src.url) ?? src.url;
+      const attachedImg = src.imageUrl ?? imgBySource.get(key);
+      if (seen.has(key)) {
         // Still forward the URL if it carries a newly discovered verified image thumbnail
         // so the client's `groundingImageUrls` and source list upgrade seamlessly.
         if (!attachedImg) continue;
       } else {
-        seen.add(src.url);
+        seen.add(key);
       }
       out.push(attachedImg ? { ...src, imageUrl: attachedImg } : src);
     }
     const emittedImages = new Set(out.map((s) => s.imageUrl).filter((u): u is string => Boolean(u)));
     for (const img of grokImages) {
       const pageUrl = img.sourceUrl || img.imageUrl;
+      const key = canonicalizeWebUrl(pageUrl) ?? pageUrl;
       if (emittedImages.has(img.imageUrl)) continue;
       emittedImages.add(img.imageUrl);
-      seen.add(pageUrl);
+      seen.add(key);
       out.push({
         title: img.title || img.domain,
-        url: pageUrl,
-        domain: normalizeHost(new URL(pageUrl).hostname),
+        url: key,
+        domain: normalizeHost(new URL(key).hostname),
         sourceType: "web",
         provider: "grok_web",
         imageUrl: img.imageUrl,
@@ -1260,15 +1420,17 @@ export async function searchWithProGateway(
         : { type: "web_search_preview" };
       const parsedJson = await fetchSearchResponse(primaryEndpoint, {
         tools: [toolDef],
-        instructions: "Begin by running a keyword search with the web search tool for the supplied topic, even when you already know the URL. Use the search results to identify authoritative sources. Cite their exact URLs and provide concise factual notes.",
+        instructions: primaryUsesGrok
+          ? "Begin by running a keyword search with the web search tool (with image search enabled) for the supplied topic, even when you already know the URL. Identify authoritative sources with their exact URLs, provide concise factual notes, and include a JSON object {\"images\":[{\"image_url\":\"https://...\",\"source_url\":\"https://...\",\"title\":\"...\"}]} listing only verified direct HTTPS image URLs returned by the tool."
+          : "Begin by running a keyword search with the web search tool for the supplied topic, even when you already know the URL. Use the search results to identify authoritative sources. Cite their exact URLs and provide concise factual notes.",
         input: query,
       }, searchSignal, primaryEndpoint.toolMode);
       if (primaryUsesGrok) {
         const grokParsed = parseGrokMediaSearchResponse(parsedJson, plan, { requireImageSearch: true });
         return { sources: grokParsed.sources, images: grokParsed.images, provider: "grok_web" };
       }
-      const sources = getGatewaySearchSources(parsedJson, plan, deep, "pro_gateway");
-      return { sources, images: [], provider: "pro_gateway" };
+      const gatewayResult = getGatewaySearchResult(parsedJson, plan, deep, "pro_gateway");
+      return { sources: gatewayResult.sources, images: gatewayResult.images, provider: "pro_gateway" };
     };
 
     if (progressiveMedia) {
@@ -1314,6 +1476,7 @@ export async function searchWithProGateway(
                 ? (isEn ? `Media search completed · ${parts.join(" · ")}` : `配图检索完成 · ${parts.join(" · ")}`)
                 : (isEn ? "Media search completed · no matching images" : "配图检索完成 · 暂无匹配图片"),
               ...(mediaSources.length > 0 ? { sources: toStepSources(mediaSources) } : {}),
+              ...(grokRes.images.length > 0 ? { images: toStepImages(grokRes.images) } : {}),
             });
           } catch {
             // Stream closed or aborted concurrently while background media search settled.
@@ -1364,31 +1527,35 @@ export async function searchWithProGateway(
         }
         const imgBySource = new Map<string, string>();
         for (const img of mergedImages) {
-          if (img.sourceUrl && !imgBySource.has(img.sourceUrl)) imgBySource.set(img.sourceUrl, img.imageUrl);
+          const key = img.sourceUrl ? canonicalizeWebUrl(img.sourceUrl) : null;
+          if (key && !imgBySource.has(key)) imgBySource.set(key, img.imageUrl);
         }
         for (const src of primaryResult.sources) {
-          if (seenUrls.has(src.url)) continue;
-          seenUrls.add(src.url);
-          const attachedImg = src.imageUrl ?? imgBySource.get(src.url);
+          const key = canonicalizeWebUrl(src.url) ?? src.url;
+          if (seenUrls.has(key)) continue;
+          seenUrls.add(key);
+          const attachedImg = src.imageUrl ?? imgBySource.get(key);
           mergedRaw.push(attachedImg ? { ...src, imageUrl: attachedImg } : src);
         }
         for (const src of mediaResolved.sources) {
           if (mergedRaw.length >= (deep ? DEEP_MAX_SOURCES + MAX_X_SOURCES : MAX_SOURCES + MAX_X_SOURCES)) break;
-          if (seenUrls.has(src.url)) continue;
-          seenUrls.add(src.url);
-          const attachedImg = src.imageUrl ?? imgBySource.get(src.url);
+          const key = canonicalizeWebUrl(src.url) ?? src.url;
+          if (seenUrls.has(key)) continue;
+          seenUrls.add(key);
+          const attachedImg = src.imageUrl ?? imgBySource.get(key);
           mergedRaw.push(attachedImg ? { ...src, imageUrl: attachedImg } : src);
         }
         const emittedImgUrls = new Set(mergedRaw.map((s) => s.imageUrl).filter((u): u is string => Boolean(u)));
         for (const img of mergedImages) {
           if (emittedImgUrls.has(img.imageUrl)) continue;
           const pageUrl = img.sourceUrl || img.imageUrl;
+          const key = canonicalizeWebUrl(pageUrl) ?? pageUrl;
           emittedImgUrls.add(img.imageUrl);
-          seenUrls.add(pageUrl);
+          seenUrls.add(key);
           mergedRaw.push({
             title: img.title || img.domain,
-            url: pageUrl,
-            domain: normalizeHost(new URL(pageUrl).hostname),
+            url: key,
+            domain: normalizeHost(new URL(key).hostname),
             sourceType: "web",
             provider: "grok_web",
             imageUrl: img.imageUrl,
@@ -1407,6 +1574,7 @@ export async function searchWithProGateway(
             ? `Web search completed · ${primaryResult.sources.length} sources`
             : `联网检索完成 · ${primaryResult.sources.length} 个来源`,
           sources: toStepSources(mergedRaw),
+          ...(mergedImages.length > 0 ? { images: toStepImages(mergedImages) } : {}),
         });
 
         return {
@@ -1430,6 +1598,7 @@ export async function searchWithProGateway(
           ? `Web search completed · ${primaryResult.sources.length} sources (generating map while images load…)`
           : `联网检索完成 · ${primaryResult.sources.length} 个来源（先出骨干导图，配图随后补齐）`,
         sources: toStepSources(primaryResult.sources),
+        ...(primaryResult.images.length > 0 ? { images: toStepImages(primaryResult.images) } : {}),
       });
 
       return {
@@ -1475,13 +1644,15 @@ export async function searchWithProGateway(
 
     const imgBySource = new Map<string, string>();
     for (const img of mergedImages) {
-      if (img.sourceUrl && !imgBySource.has(img.sourceUrl)) imgBySource.set(img.sourceUrl, img.imageUrl);
+      const key = img.sourceUrl ? canonicalizeWebUrl(img.sourceUrl) : null;
+      if (key && !imgBySource.has(key)) imgBySource.set(key, img.imageUrl);
     }
 
     const pushSource = (src: SearchSource) => {
-      if (seenUrls.has(src.url)) return;
-      seenUrls.add(src.url);
-      const attachedImg = src.imageUrl ?? imgBySource.get(src.url);
+      const key = canonicalizeWebUrl(src.url) ?? src.url;
+      if (seenUrls.has(key)) return;
+      seenUrls.add(key);
+      const attachedImg = src.imageUrl ?? imgBySource.get(key);
       mergedRaw.push(attachedImg ? { ...src, imageUrl: attachedImg } : src);
     };
 
@@ -1493,12 +1664,13 @@ export async function searchWithProGateway(
     // Also surface standalone image source pages (if any) so verified image URLs travel in step.sources for client quality checks.
     for (const img of mergedImages) {
       const pageUrl = img.sourceUrl || img.imageUrl;
-      if (seenUrls.has(pageUrl)) continue;
-      seenUrls.add(pageUrl);
+      const key = canonicalizeWebUrl(pageUrl) ?? pageUrl;
+      if (seenUrls.has(key)) continue;
+      seenUrls.add(key);
       mergedRaw.push({
         title: img.title || img.domain,
-        url: pageUrl,
-        domain: normalizeHost(new URL(pageUrl).hostname),
+        url: key,
+        domain: normalizeHost(new URL(key).hostname),
         sourceType: "web",
         provider: "grok_web",
         imageUrl: img.imageUrl,
@@ -1524,6 +1696,7 @@ export async function searchWithProGateway(
         ? `Web search completed · ${summaryParts.join(" · ")}`
         : `联网检索完成 · ${summaryParts.join(" · ")}`,
       sources: toStepSources(mergedRaw),
+      ...(mergedImages.length > 0 ? { images: toStepImages(mergedImages) } : {}),
     });
 
     return {

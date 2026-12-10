@@ -130,6 +130,11 @@ const zh: EditorMessages = {
     searchHint: "按需联网核验权威资料；个人规划、笔记提炼与画布修改直接生成。",
     requiredSearchHint: "每次生成前都会联网检索（已配置 Grok 时同步强制搜图）。搜索失败时，请重试。",
     referencesHeading: (count: number) => `参考来源 (${count})`,
+    searchImagesHeading: (count: number) => `检索图片 (${count})`,
+    searchImagePreviewAria: "查看大图",
+    searchImageInsertToNode: (topicTitle: string) => `插入到「${topicTitle}」`,
+    searchImageInserted: "已插入",
+    searchImageOpenSource: "打开原网页",
     sourceTypeLabels: {
       official: "官网",
       docs: "文档",
@@ -833,6 +838,11 @@ const en: EditorMessages = {
     searchHint: "Web search runs only when live facts or docs are needed; notes and plans generate directly.",
     requiredSearchHint: "The AI searches the web (and images when Grok is configured) before every turn. If search fails, retry.",
     referencesHeading: (count: number) => `References (${count})`,
+    searchImagesHeading: (count: number) => `Search images (${count})`,
+    searchImagePreviewAria: "Preview image",
+    searchImageInsertToNode: (topicTitle: string) => `Insert into "${topicTitle}"`,
+    searchImageInserted: "Inserted",
+    searchImageOpenSource: "Open source",
     sourceTypeLabels: {
       official: "Official",
       docs: "Docs",

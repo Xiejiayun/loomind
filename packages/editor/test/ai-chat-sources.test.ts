@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { AiExecutionStep } from "@loomind/ai";
-import { collectSearchSources } from "../src/chrome/ai-search-sources.js";
+import { collectSearchImages, collectSearchSources } from "../src/chrome/ai-search-sources.js";
 
 describe("collectSearchSources", () => {
-  it("extracts deduplicated, safe search references with fallback domains and sourceType", () => {
+  it("extracts deduplicated, safe search references with fallback domains, imageUrl and sourceType", () => {
     const steps: AiExecutionStep[] = [
       { id: "analyze", phase: "analyze", title: "Analyzed", status: "done" },
       {
@@ -12,9 +12,19 @@ describe("collectSearchSources", () => {
         title: "Found 3 web sources",
         status: "done",
         sources: [
-          { title: "Cloudflare D1 Docs", url: "https://developers.cloudflare.com/d1/", domain: "developers.cloudflare.com", sourceType: "official" },
+          {
+            title: "Cloudflare D1 Docs",
+            url: "https://developers.cloudflare.com/d1/",
+            domain: "developers.cloudflare.com",
+            sourceType: "official",
+            imageUrl: "https://developers.cloudflare.com/assets/d1-arch.png",
+          },
           { title: "Duplicate D1 Docs", url: "https://developers.cloudflare.com/d1/", domain: "developers.cloudflare.com", sourceType: "official" },
-          { title: "React Reference", url: "https://www.react.dev/reference/react" },
+          {
+            title: "React Reference",
+            url: "https://www.react.dev/reference/react",
+            imageUrl: "https://127.0.0.1/ssrf.png",
+          },
           { title: "Unsafe Link", url: "javascript:alert(1)" },
         ],
       },
@@ -26,6 +36,7 @@ describe("collectSearchSources", () => {
         url: "https://developers.cloudflare.com/d1/",
         domain: "developers.cloudflare.com",
         sourceType: "official",
+        imageUrl: "https://developers.cloudflare.com/assets/d1-arch.png",
       },
       {
         title: "React Reference",
@@ -77,5 +88,78 @@ describe("collectSearchSources", () => {
         imageUrl: "https://images-assets.nasa.gov/image/PIA12345/PIA12345~thumb.jpg",
       },
     ]);
+  });
+});
+
+describe("collectSearchImages", () => {
+  it("collects deduplicated safe HTTPS images from both step.images and step.sources while filtering private/unsafe URLs", () => {
+    const steps: AiExecutionStep[] = [
+      {
+        id: "web-search",
+        phase: "search",
+        title: "Search completed",
+        status: "done",
+        images: [
+          {
+            imageUrl: "https://images-assets.nasa.gov/image/PIA12345/PIA12345~medium.jpg",
+            sourceUrl: "https://www.nasa.gov/mars/",
+            title: "Mars Rover",
+            domain: "images-assets.nasa.gov",
+          },
+          {
+            imageUrl: "https://images-assets.nasa.gov/image/PIA12346/PIA12346~medium.jpg",
+            sourceUrl: "https://www.nasa.gov/mars/",
+            title: "Mars Horizon",
+          },
+          {
+            imageUrl: "http://example.com/insecure.jpg",
+            sourceUrl: "https://example.com/",
+          },
+          {
+            imageUrl: "https://127.0.0.1/private.png",
+          },
+        ],
+        sources: [
+          {
+            title: "NASA Mars",
+            url: "https://www.nasa.gov/mars/",
+            domain: "nasa.gov",
+            imageUrl: "https://images-assets.nasa.gov/image/PIA12345/PIA12345~medium.jpg",
+          },
+          {
+            title: "ESA Mars",
+            url: "https://www.esa.int/mars",
+            domain: "esa.int",
+            imageUrl: "https://www.esa.int/var/esa/storage/images/mars.jpg",
+          },
+        ],
+      },
+    ];
+
+    expect(collectSearchImages(steps)).toEqual([
+      {
+        imageUrl: "https://images-assets.nasa.gov/image/PIA12345/PIA12345~medium.jpg",
+        sourceUrl: "https://www.nasa.gov/mars/",
+        title: "Mars Rover",
+        domain: "images-assets.nasa.gov",
+      },
+      {
+        imageUrl: "https://images-assets.nasa.gov/image/PIA12346/PIA12346~medium.jpg",
+        sourceUrl: "https://www.nasa.gov/mars/",
+        title: "Mars Horizon",
+        domain: "nasa.gov",
+      },
+      {
+        imageUrl: "https://www.esa.int/var/esa/storage/images/mars.jpg",
+        sourceUrl: "https://www.esa.int/mars",
+        title: "ESA Mars",
+        domain: "esa.int",
+      },
+    ]);
+  });
+
+  it("returns an empty array when no search steps contain images", () => {
+    expect(collectSearchImages(undefined)).toEqual([]);
+    expect(collectSearchImages([{ id: "plan", phase: "plan", title: "Plan", status: "done" }])).toEqual([]);
   });
 });

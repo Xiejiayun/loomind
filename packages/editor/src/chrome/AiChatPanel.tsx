@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import * as Dialog from "@radix-ui/react-dialog";
 import * as Popover from "@radix-ui/react-popover";
 import {
   AlertCircle,
@@ -13,6 +14,8 @@ import {
   FileText,
   GitCompare,
   Globe,
+  Image as ImageIcon,
+  ImagePlus,
   ListChecks,
   Loader2,
   Pencil,
@@ -33,10 +36,12 @@ import {
 } from "@loomind/core";
 import {
   AiClientError,
+  buildExternalImageAttachment,
   executeRemoteAiStream,
   type AiChatHistoryTurn,
   type AiExecutionStep,
   type AiProposalItem,
+  type AiSearchImage,
   type AiSourcePassageInput,
   type AiSteerInput,
   type AiStreamEvent,
@@ -62,7 +67,7 @@ import {
   OutlineDraftCard,
   PivotSuggestionsBar,
 } from "./AiIntentWidgets.js";
-import { collectSearchSources } from "./ai-search-sources.js";
+import { collectSearchImages, collectSearchSources } from "./ai-search-sources.js";
 import { EditorConfirmDialog } from "./EditorConfirmDialog.js";
 import { isImeComposingEvent } from "./input-guards.js";
 
@@ -176,6 +181,9 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
   const [pivotsDismissedForMsgId, setPivotsDismissedForMsgId] = useState<string | null>(null);
   const [deepResearchMode, setDeepResearchMode] = useState(false);
   const [councilMode, setCouncilMode] = useState(false);
+  const [brokenImageUrls, setBrokenImageUrls] = useState<Record<string, true>>({});
+  const [previewImage, setPreviewImage] = useState<AiSearchImage | null>(null);
+  const [insertedImageUrl, setInsertedImageUrl] = useState<string | null>(null);
 
   // Track doc mutation version so Undo button is ONLY active on the latest AI mutation
   // before any manual user edit, and pivot chips gently fade out once the user starts editing manually.
@@ -822,6 +830,122 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
     );
   };
 
+  const markImageBroken = (url: string) => {
+    setBrokenImageUrls((prev) => (prev[url] ? prev : { ...prev, [url]: true }));
+  };
+
+  const insertTargetTopicId = activeTopicId ?? sheet.rootTopic.id;
+  const insertTargetTopicTitle =
+    activeTopicTitle ?? (richTextToPlainText(sheet.rootTopic.title) || t.a11y.untitledTopic);
+
+  const attachSearchImageToTopic = (img: AiSearchImage) => {
+    if (readOnly) return;
+    const targetId = hasTopic(insertTargetTopicId) ? insertTargetTopicId : sheet.rootTopic.id;
+    const attachment = buildExternalImageAttachment({
+      url: img.imageUrl,
+      sourceUrl: img.sourceUrl,
+      alt: img.title,
+      pos: "top",
+    });
+    if (!attachment) return;
+    adapter.applyCommand({
+      type: "topic/setImage",
+      sheetId: sheet.id,
+      topicId: targetId,
+      image: attachment.image,
+      asset: attachment.asset,
+    });
+    setInsertedImageUrl(img.imageUrl);
+    window.setTimeout(() => {
+      setInsertedImageUrl((cur) => (cur === img.imageUrl ? null : cur));
+    }, 1800);
+  };
+
+  const renderSearchImages = (msg: AiChatMessage) => {
+    const images = collectSearchImages(msg.steps).filter((img) => !brokenImageUrls[img.imageUrl]);
+    if (images.length === 0) return null;
+
+    const insertLabel = t.aiChat.searchImageInsertToNode(insertTargetTopicTitle);
+
+    return (
+      <div
+        aria-label={t.aiChat.searchImagesHeading(images.length)}
+        className={`rounded-xl border p-2.5 text-[11.5px] ${
+          isDark
+            ? "border-white/[0.08] bg-[#101114]/85"
+            : "border-slate-900/[0.08] bg-[#f6f7f9]/95"
+        }`}
+      >
+        <div className={`mb-2 flex items-center gap-1.5 text-[10.5px] font-semibold ${mutedTextCls}`}>
+          <ImageIcon className="h-3 w-3 shrink-0" />
+          <span>{t.aiChat.searchImagesHeading(images.length)}</span>
+        </div>
+        <div className="grid grid-cols-2 gap-2">
+          {images.map((img) => {
+            const caption = img.title || img.domain || "";
+            const isInserted = insertedImageUrl === img.imageUrl;
+            return (
+              <div
+                key={img.imageUrl}
+                className={`group relative overflow-hidden rounded-lg border transition ${
+                  isDark
+                    ? "border-white/[0.08] bg-white/[0.03] hover:border-white/[0.2]"
+                    : "border-slate-900/[0.08] bg-white hover:border-slate-900/[0.2]"
+                }`}
+              >
+                <button
+                  type="button"
+                  onClick={() => setPreviewImage(img)}
+                  aria-label={caption ? `${t.aiChat.searchImagePreviewAria}: ${caption}` : t.aiChat.searchImagePreviewAria}
+                  className="block w-full text-left"
+                >
+                  <div className={`aspect-[16/10] w-full overflow-hidden ${isDark ? "bg-black/35" : "bg-slate-100"}`}>
+                    <img
+                      src={img.imageUrl}
+                      alt={caption}
+                      loading="lazy"
+                      referrerPolicy="no-referrer"
+                      className="h-full w-full object-cover transition duration-200 group-hover:scale-[1.03]"
+                      onError={() => markImageBroken(img.imageUrl)}
+                    />
+                  </div>
+                  <div className="px-2 py-1.5">
+                    {img.title && (
+                      <div className="truncate text-[11px] font-medium leading-snug text-[var(--lm-text-primary)]">
+                        {img.title}
+                      </div>
+                    )}
+                    {img.domain && (
+                      <div className={`truncate text-[10px] ${mutedTextCls}`}>{img.domain}</div>
+                    )}
+                  </div>
+                </button>
+                {!readOnly && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      attachSearchImageToTopic(img);
+                    }}
+                    title={isInserted ? t.aiChat.searchImageInserted : insertLabel}
+                    aria-label={isInserted ? t.aiChat.searchImageInserted : insertLabel}
+                    className={`absolute right-1.5 top-1.5 inline-flex h-6 w-6 items-center justify-center rounded-md border backdrop-blur-md transition ${
+                      isInserted
+                        ? "border-emerald-400/50 bg-emerald-600/90 text-white"
+                        : "border-white/20 bg-black/55 text-white opacity-90 hover:bg-black/75 md:opacity-0 md:group-hover:opacity-100 md:focus-visible:opacity-100"
+                    }`}
+                  >
+                    {isInserted ? <Check className="h-3.5 w-3.5" /> : <ImagePlus className="h-3.5 w-3.5" />}
+                  </button>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    );
+  };
+
   const renderSearchSources = (msg: AiChatMessage) => {
     const sources = collectSearchSources(msg.steps);
     if (sources.length === 0) return null;
@@ -882,14 +1006,14 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
                   >
                     {idx + 1}
                   </span>
-                  {source.imageUrl && (
+                  {source.imageUrl && !brokenImageUrls[source.imageUrl] && (
                     <img
                       src={source.imageUrl}
                       alt=""
                       loading="lazy"
                       referrerPolicy="no-referrer"
                       className="h-8 w-11 shrink-0 rounded object-cover border border-black/10 dark:border-white/10"
-                      onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = "none"; }}
+                      onError={() => markImageBroken(source.imageUrl!)}
                     />
                   )}
                   <span className="min-w-0 flex-1">
@@ -1137,6 +1261,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
                       />
                     )}
 
+                    {renderSearchImages(msg)}
                     {renderSearchSources(msg)}
 
                     {/* Spatial Diff Proposal List inside Chat */}
@@ -1638,6 +1763,87 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
         }}
         onClose={() => setRegenerateConfirmOpen(false)}
       />
+
+      <Dialog.Root open={previewImage !== null} onOpenChange={(next) => { if (!next) setPreviewImage(null); }}>
+        <Dialog.Portal>
+          <Dialog.Overlay
+            className={`fixed inset-0 z-50 backdrop-blur-sm ${isDark ? "bg-black/70" : "bg-slate-950/45"}`}
+          />
+          <Dialog.Content
+            data-editor-theme={isDark ? "dark" : "light"}
+            className="lm-editor-theme fixed left-1/2 top-1/2 z-50 w-[640px] max-w-[92vw] -translate-x-1/2 -translate-y-1/2 overflow-hidden rounded-2xl border border-[var(--lm-border-strong)] bg-[var(--lm-bg-surface)] text-[var(--lm-text-primary)] shadow-[0_24px_64px_rgba(0,0,0,0.45)]"
+          >
+            {previewImage && (
+              <>
+                <div className="flex items-center justify-between gap-3 border-b border-[var(--lm-border-subtle)] px-4 py-3">
+                  <div className="min-w-0">
+                    <Dialog.Title className="truncate text-xs font-semibold text-[var(--lm-text-primary)]">
+                      {previewImage.title || previewImage.domain || t.aiChat.searchImagePreviewAria}
+                    </Dialog.Title>
+                    {previewImage.domain && (
+                      <Dialog.Description className="truncate text-[11px] text-[var(--lm-text-secondary)]">
+                        {previewImage.domain}
+                      </Dialog.Description>
+                    )}
+                  </div>
+                  <Dialog.Close
+                    aria-label={t.closeDialog}
+                    className="shrink-0 rounded-lg p-1 text-[var(--lm-text-secondary)] transition hover:bg-[var(--lm-bg-hover)] hover:text-[var(--lm-text-primary)]"
+                  >
+                    <X className="h-4 w-4" />
+                  </Dialog.Close>
+                </div>
+                <div className={`flex max-h-[65vh] items-center justify-center overflow-auto p-3 ${isDark ? "bg-black/45" : "bg-slate-100/80"}`}>
+                  <img
+                    src={previewImage.imageUrl}
+                    alt={previewImage.title || previewImage.domain || ""}
+                    referrerPolicy="no-referrer"
+                    className="max-h-[60vh] max-w-full rounded-lg object-contain"
+                    onError={() => {
+                      markImageBroken(previewImage.imageUrl);
+                      setPreviewImage(null);
+                    }}
+                  />
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--lm-border-subtle)] px-4 py-3">
+                  {previewImage.sourceUrl ? (
+                    <a
+                      href={previewImage.sourceUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--lm-border-subtle)] px-3 py-1.5 text-xs font-medium text-[var(--lm-text-secondary)] transition hover:bg-[var(--lm-bg-hover)] hover:text-[var(--lm-text-primary)]"
+                    >
+                      <ExternalLink className="h-3.5 w-3.5" />
+                      <span>{t.aiChat.searchImageOpenSource}</span>
+                    </a>
+                  ) : (
+                    <span />
+                  )}
+                  {!readOnly && (
+                    <button
+                      type="button"
+                      onClick={() => attachSearchImageToTopic(previewImage)}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--lm-button)] px-3 py-1.5 text-xs font-semibold text-[var(--lm-button-text)] transition hover:bg-[var(--lm-button-hover)]"
+                    >
+                      {insertedImageUrl === previewImage.imageUrl ? (
+                        <>
+                          <Check className="h-3.5 w-3.5" />
+                          <span>{t.aiChat.searchImageInserted}</span>
+                        </>
+                      ) : (
+                        <>
+                          <ImagePlus className="h-3.5 w-3.5" />
+                          <span>{t.aiChat.searchImageInsertToNode(insertTargetTopicTitle)}</span>
+                        </>
+                      )}
+                    </button>
+                  )}
+                </div>
+              </>
+            )}
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>
     </>
   );
 
