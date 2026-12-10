@@ -39,23 +39,29 @@ export function measureTopicBox(
   if (topic.stickerId) mainRowExtras += 30;
   if (topic.href) mainRowExtras += 18;
   if (topic.note) mainRowExtras += 18;
-  if (topic.provenance?.citations?.length) {
-    const firstCite = topic.provenance.citations[0];
-    const citeCount = topic.provenance.citations.length;
+  if (topic.provenance) {
+    const firstCite = topic.provenance.citations?.[0];
+    const citeCount = topic.provenance.citations?.length ?? 0;
     const badgeLabel = firstCite?.locator
       ? firstCite.locator
       : firstCite?.page
         ? `p.${firstCite.page}`
         : firstCite?.paragraph
           ? `§${firstCite.paragraph}`
-          : `${citeCount}`;
+          : citeCount > 0
+            ? `${citeCount}`
+            : topic.provenance.origin === "source"
+              ? "SRC"
+              : topic.provenance.origin === "ai"
+                ? "AI"
+                : "OK";
     const fullBadgeText = citeCount > 1 ? `${badgeLabel} +${citeCount - 1}` : badgeLabel;
     const measuredBadge = measurer.measurePlainText(fullBadgeText, {
       fontSize: 10,
       fontWeight: 600,
       maxWidth: 160,
     });
-    mainRowExtras += Math.max(24, Math.min(120, Math.ceil(measuredBadge.width) + 22));
+    mainRowExtras += Math.max(30, Math.min(130, Math.ceil(measuredBadge.width) + 24));
   }
 
   let mainRowWidth = measuredTitle.width + mainRowExtras;
@@ -174,9 +180,9 @@ export function measureTopicBox(
     const co = measurer.measureRichText(topic.callout.title, {
       fontSize: 12,
       fontWeight: 500,
-      maxWidth: 180,
+      maxWidth: 220,
     });
-    calloutWidth = Math.max(48, co.width + 18);
+    calloutWidth = Math.max(48, co.width + 24);
     calloutHeight = Math.max(24, co.height + 10);
   }
 

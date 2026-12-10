@@ -200,6 +200,11 @@ export interface LayoutBuildContext {
     side: LayoutNode["side"],
     inheritedStructure: MindmapStructure,
   ) => LayoutBox;
+  measureSubtree: (
+    topic: MindmapTopic,
+    side: LayoutNode["side"],
+    inheritedStructure: MindmapStructure,
+  ) => LayoutBox;
   includeVisualBounds: (box: LayoutBox) => void;
   makeLayoutNode: (
     topic: MindmapTopic,

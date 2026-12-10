@@ -100,7 +100,7 @@ function topicMeasureHash(topic: MindmapTopic, token: DepthStyleToken, hasTaskSu
     !topic.callout &&
     !topic.equation &&
     !topic.image &&
-    !topic.provenance?.citations?.length
+    !topic.provenance
   ) {
     return base;
   }
@@ -114,8 +114,8 @@ function topicMeasureHash(topic: MindmapTopic, token: DepthStyleToken, hasTaskSu
   const img = topic.image
     ? `${topic.image.resourceId}:${topic.image.width}x${topic.image.height}:${topic.image.pos}`
     : "";
-  const cites = topic.provenance?.citations?.length
-    ? `${topic.provenance.citations.length}:${topic.provenance.citations[0]?.locator ?? ""}:${topic.provenance.citations[0]?.page ?? ""}:${topic.provenance.citations[0]?.paragraph ?? ""}`
+  const cites = topic.provenance
+    ? `${topic.provenance.origin}:${topic.provenance.citations?.length ?? 0}:${topic.provenance.citations?.[0]?.locator ?? ""}:${topic.provenance.citations?.[0]?.page ?? ""}:${topic.provenance.citations?.[0]?.paragraph ?? ""}`
     : "";
   return `${base}\x1f${sub}\x1f${markers}\x1f${topic.stickerId ?? ""}\x1f${labels}\x1f${props}\x1f${callout}\x1f${
     topic.equation?.latex ?? ""
@@ -168,7 +168,7 @@ function isPlainMeasureTopic(topic: MindmapTopic): boolean {
     topic.callout ||
     topic.equation ||
     topic.image ||
-    topic.provenance?.citations?.length
+    topic.provenance
   );
 }
 
@@ -624,31 +624,71 @@ export class LayoutEngine {
     };
 
     const hasOffsets = offsets.size > 0;
+    const subtreeMetricCache = new Map<string, LayoutBox>();
 
     // A structure lays out its descendants relative to its already-positioned root. Apply only
     // the remaining offset, before the structure reads node anchors to draw its connectors.
-    const contextAt = (frame: typeof zeroOffset): LayoutBuildContext => {
+    const createContext = (
+      frame: typeof zeroOffset,
+      targetNodes: Map<string, LayoutNode>,
+      targetEdges: LayoutEdge[],
+      targetTableHeaders: LayoutTableHeader[],
+      targetTableCells: LayoutTableCell[],
+      dryRun: boolean,
+    ): LayoutBuildContext => {
       const context: LayoutBuildContext = {
-        sheet, theme, skeleton, palette, spacingScale, stats, measurements, nodes, edges, tableHeaders, tableCells, measurer: this.measurer,
+        sheet,
+        theme,
+        skeleton,
+        palette,
+        spacingScale,
+        stats,
+        measurements,
+        nodes: targetNodes,
+        edges: targetEdges,
+        tableHeaders: targetTableHeaders,
+        tableCells: targetTableCells,
+        measurer: this.measurer,
         includeVisualBounds(box) {
-          displacedBounds = displacedBounds ? unionBox(displacedBounds, box) : box;
+          if (!dryRun) {
+            displacedBounds = displacedBounds ? unionBox(displacedBounds, box) : box;
+          }
         },
         makeLayoutNode(topic, x, y, side) {
-          if (!hasOffsets) return makeLayoutNode(topic, x, y, side);
+          if (dryRun || !hasOffsets) return makeLayoutNode(topic, x, y, side);
           const offset = offsets.get(topic.id) ?? zeroOffset;
           return makeLayoutNode(topic, x + (offset.dx - frame.dx), y + (offset.dy - frame.dy), side);
         },
+        measureSubtree(topic, side, inheritedStructure) {
+          const m = measurements.get(topic.id)!;
+          if (topic.collapsed || topic.children.length === 0) {
+            return { x: 0, y: 0, width: m.width, height: m.height };
+          }
+          const structure = topic.structure ?? inheritedStructure;
+          const cacheKey = `${topic.id}:${side}:${structure}`;
+          const cached = subtreeMetricCache.get(cacheKey);
+          if (cached) return cached;
+          const scratchNodes = new Map<string, LayoutNode>();
+          const scratchCtx = createContext(zeroOffset, scratchNodes, [], [], [], true);
+          const box = scratchCtx.placeSubtree(topic, 0, 0, side, structure);
+          subtreeMetricCache.set(cacheKey, box);
+          return box;
+        },
         placeSubtree(topic, originX, originY, side, inheritedStructure) {
           const node = context.makeLayoutNode(topic, originX, originY, side);
-          nodes.set(topic.id, node);
+          targetNodes.set(topic.id, node);
           let box = node.box;
           if (!topic.collapsed && topic.children.length > 0) {
             const plugin = getStructurePlugin(topic.structure ?? inheritedStructure);
-            const offset = offsets.get(topic.id) ?? zeroOffset;
-            box = plugin.layoutChildren(topic, node, offset === frame ? context : contextAt(offset));
+            const offset = dryRun ? zeroOffset : (offsets.get(topic.id) ?? zeroOffset);
+            const childCtx =
+              offset === frame
+                ? context
+                : createContext(offset, targetNodes, targetEdges, targetTableHeaders, targetTableCells, dryRun);
+            box = plugin.layoutChildren(topic, node, childCtx);
           }
           // Return the automatic slot for packing siblings; canvas bounds also include displaced geometry.
-          if (node.box.x !== originX || node.box.y !== originY) {
+          if (!dryRun && (node.box.x !== originX || node.box.y !== originY)) {
             context.includeVisualBounds(box);
             return { ...box, x: box.x - (node.box.x - originX), y: box.y - (node.box.y - originY) };
           }
@@ -657,7 +697,7 @@ export class LayoutEngine {
       };
       return context;
     };
-    const ctx = contextAt(zeroOffset);
+    const ctx = createContext(zeroOffset, nodes, edges, tableHeaders, tableCells, false);
 
     const rootM = measurements.get(activeRoot.id)!;
     let totalBounds = ctx.placeSubtree(

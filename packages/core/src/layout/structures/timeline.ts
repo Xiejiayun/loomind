@@ -10,27 +10,6 @@ export const timelineStructurePlugin: StructureLayoutPlugin = {
   layoutChildren(parent: MindmapTopic, parentNode: LayoutNode, ctx: LayoutBuildContext): LayoutBox {
     if (parent.children.length === 0) return parentNode.box;
 
-    const itemGapY = 10 * ctx.spacingScale;
-    const estimateIndentedHeight = (t: MindmapTopic): number => {
-      const m = ctx.measurements.get(t.id)!;
-      if (t.collapsed || t.children.length === 0) return m.height;
-      return (
-        m.height +
-        t.children.reduce((acc, c) => acc + itemGapY + estimateIndentedHeight(c), 0)
-      );
-    };
-
-    const estimateIndentedWidth = (t: MindmapTopic, indent = 0): number => {
-      const m = ctx.measurements.get(t.id)!;
-      let maxW = indent + m.width;
-      if (!t.collapsed) {
-        for (const c of t.children) {
-          maxW = Math.max(maxW, estimateIndentedWidth(c, indent + 28));
-        }
-      }
-      return maxW;
-    };
-
     const dir = ctx.sheet.direction;
     if (dir === "topDown" || dir === "bottomUp") {
       const goUp = dir === "bottomUp";
@@ -51,17 +30,20 @@ export const timelineStructurePlugin: StructureLayoutPlugin = {
         const child = parent.children[i];
         const onRight = i % 2 === 0;
         const m = ctx.measurements.get(child.id)!;
-        const fullSubtreeH = estimateIndentedHeight(child);
-        const fullSubtreeW = estimateIndentedWidth(child);
+        const childSide: LayoutNode["side"] = onRight ? "right" : "left";
+        const childStructure = child.structure ?? "indented";
+        const metrics = ctx.measureSubtree(child, childSide, childStructure);
 
-        const childX = onRight ? spineX + armX : spineX - armX - fullSubtreeW;
-        const childY = goUp ? cursorY - fullSubtreeH : cursorY;
+        const slotX = onRight ? spineX + armX : spineX - armX - metrics.width;
+        const slotY = goUp ? cursorY - metrics.height : cursorY;
+        const childX = slotX - metrics.x;
+        const childY = slotY - metrics.y;
         const subBox = ctx.placeSubtree(
           child,
           childX,
           childY,
-          onRight ? "right" : "left",
-          child.structure ?? "indented",
+          childSide,
+          childStructure,
         );
         const cNode = ctx.nodes.get(child.id)!;
         const stemY = cNode.contentBox.y + cNode.contentBox.height / 2;
@@ -135,32 +117,42 @@ export const timelineStructurePlugin: StructureLayoutPlugin = {
     const spineY = parentNode.contentBox.y + parentNode.contentBox.height / 2;
     const gapX = 40 * ctx.spacingScale;
     const armY = 34 * ctx.spacingScale;
+    const goLeft = parentNode.side === "left" || dir === "rightLeft";
 
-    let cursorX = parentNode.box.x + parentNode.box.width + gapX;
+    let cursorX = goLeft
+      ? parentNode.box.x - gapX
+      : parentNode.box.x + parentNode.box.width + gapX;
     let bounds = parentNode.box;
-    let spineStartX = parentNode.contentBox.x + parentNode.contentBox.width;
-    let lastAnchorX = spineStartX + 24;
+    let spineStartX = goLeft
+      ? parentNode.contentBox.x
+      : parentNode.contentBox.x + parentNode.contentBox.width;
+    let lastAnchorX = goLeft ? spineStartX - 24 : spineStartX + 24;
 
     for (let i = 0; i < parent.children.length; i++) {
       const child = parent.children[i];
       const above = i % 2 === 0;
       const m = ctx.measurements.get(child.id)!;
-      const fullSubtreeH = estimateIndentedHeight(child);
+      const childSide: LayoutNode["side"] = goLeft ? "left" : "right";
+      const childStructure = child.structure ?? "indented";
+      const metrics = ctx.measureSubtree(child, childSide, childStructure);
 
       // Place upper branches so the ENTIRE subtree clears the horizontal spine cleanly!
-      const childY = above ? spineY - armY - fullSubtreeH : spineY + armY;
+      const slotX = goLeft ? cursorX - metrics.width : cursorX;
+      const slotY = above ? spineY - armY - metrics.height : spineY + armY;
+      const childX = slotX - metrics.x;
+      const childY = slotY - metrics.y;
       const subBox = ctx.placeSubtree(
         child,
-        cursorX,
+        childX,
         childY,
-        "right",
-        child.structure ?? "indented",
+        childSide,
+        childStructure,
       );
       const cNode = ctx.nodes.get(child.id)!;
       // Align stemX with indented.ts trunkX (cNode.x + 14) so upper stems run seamlessly
       // from the spine all the way up into cNode with zero gap and zero card crossing!
       const stemX =
-        child.children.length > 0 && !child.collapsed
+        child.children.length > 0 && !child.collapsed && childStructure === "indented"
           ? cNode.contentBox.x + 14
           : cNode.contentBox.x + Math.min(20, cNode.contentBox.width / 2);
       const spineInset = 1.2;
@@ -199,18 +191,32 @@ export const timelineStructurePlugin: StructureLayoutPlugin = {
         seed,
       });
 
-      spineStartX = Math.min(spineStartX, stemX);
-      lastAnchorX = Math.max(lastAnchorX, stemX + 28);
+      if (goLeft) {
+        spineStartX = Math.max(spineStartX, stemX);
+        lastAnchorX = Math.min(lastAnchorX, stemX - 28);
+        cursorX = Math.min(cursorX - m.width, subBox.x) - gapX;
+      } else {
+        spineStartX = Math.min(spineStartX, stemX);
+        lastAnchorX = Math.max(lastAnchorX, stemX + 28);
+        cursorX = Math.max(cursorX + m.width, subBox.x + subBox.width) + gapX;
+      }
       bounds = unionBox(bounds, subBox);
-      cursorX = Math.max(cursorX + m.width, subBox.x + subBox.width) + gapX;
     }
 
-    // Main horizontal timeline spine with subtle right arrow chevron
-    const spinePath =
-      `M ${r(spineStartX)} ${r(spineY)} H ${r(lastAnchorX)} ` +
-      `M ${r(lastAnchorX - 8)} ${r(spineY - 6)} L ${r(lastAnchorX)} ${r(spineY)} L ${r(lastAnchorX - 8)} ${r(spineY + 6)}`;
+    // Main horizontal timeline spine with subtle directional arrow chevron
+    const spineChevron = goLeft
+      ? `M ${r(lastAnchorX + 8)} ${r(spineY - 6)} L ${r(lastAnchorX)} ${r(spineY)} L ${r(lastAnchorX + 8)} ${r(spineY + 6)}`
+      : `M ${r(lastAnchorX - 8)} ${r(spineY - 6)} L ${r(lastAnchorX)} ${r(spineY)} L ${r(lastAnchorX - 8)} ${r(spineY + 6)}`;
+    const spinePath = `M ${r(spineStartX)} ${r(spineY)} H ${r(lastAnchorX)} ${spineChevron}`;
     const spineSeed = fnv1aSeed(`tl-spine:${parent.id}`);
-    const spineBounds: LayoutBox = { x: spineStartX, y: spineY - 8, width: lastAnchorX - spineStartX + 4, height: 16 };
+    const spineMinX = Math.min(spineStartX, lastAnchorX) - (goLeft ? 4 : 0);
+    const spineMaxX = Math.max(spineStartX, lastAnchorX) + (goLeft ? 0 : 4);
+    const spineBounds: LayoutBox = {
+      x: spineMinX,
+      y: spineY - 8,
+      width: Math.max(8, spineMaxX - spineMinX),
+      height: 16,
+    };
     ctx.edges.push({
       id: `spine:${parent.id}`,
       fromId: parent.id,

@@ -323,12 +323,12 @@ export const TopicCard: React.FC<TopicCardProps> = React.memo(
         {/* Callout Bubble above contentBox (double-click to edit, × to remove) */}
         {topic.callout && layoutNode.calloutBox && !lodLow && (
           <div
-            className="group/co absolute flex items-center justify-center rounded-lg bg-amber-100 px-2.5 py-1 text-xs font-medium text-amber-900 shadow-sm ring-1 ring-amber-300"
+            className="group/co absolute flex items-center justify-center rounded-lg bg-amber-100 px-2.5 py-1 text-center text-xs font-medium leading-[1.42] text-amber-900 shadow-sm ring-1 ring-amber-300"
             style={{
               left: layoutNode.calloutBox.x - layoutNode.box.x,
               top: 0,
-              minWidth: layoutNode.calloutBox.width,
-              height: layoutNode.calloutBox.height,
+              width: layoutNode.calloutBox.width,
+              minHeight: layoutNode.calloutBox.height,
             }}
             onPointerDown={(e) => e.stopPropagation()}
             onClick={(e) => e.stopPropagation()}
@@ -361,7 +361,7 @@ export const TopicCard: React.FC<TopicCardProps> = React.memo(
                 className="w-28 rounded bg-white/90 px-1 text-center text-xs text-amber-950 outline-none"
               />
             ) : (
-              <span className="truncate">{richTextToPlainText(topic.callout.title)}</span>
+              <span className="whitespace-pre-wrap break-words">{richTextToPlainText(topic.callout.title)}</span>
             )}
             {!readOnly && !editingCallout && onUpdateCallout && (
               <button
