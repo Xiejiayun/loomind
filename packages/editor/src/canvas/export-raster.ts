@@ -41,7 +41,12 @@ export async function exportToPngFile(
   opts?: { scale?: 1 | 2 | 3; transparentBg?: boolean; filename?: string },
 ): Promise<void> {
   const scale = opts?.scale ?? 2;
-  const svgStr = serializeToSvg(doc, { layout, transparentBg: opts?.transparentBg, embedImages: true });
+  const svgStr = serializeToSvg(doc, {
+    layout,
+    transparentBg: opts?.transparentBg,
+    embedImages: true,
+    externalImages: "omit",
+  });
   const parser = new DOMParser();
   const svgEl = parser.parseFromString(svgStr, "image/svg+xml").documentElement;
   const width = Number(svgEl.getAttribute("width") ?? 1200);

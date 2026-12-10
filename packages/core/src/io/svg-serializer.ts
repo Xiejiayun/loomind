@@ -9,7 +9,7 @@ import {
   type MindmapTopic,
 } from "../model/document.js";
 import { collectAllTopics } from "../model/invariants.js";
-import { sanitizeSafeHref } from "../model/svg-safety.js";
+import { isSafeExternalAssetUrl, sanitizeSafeHref } from "../model/svg-safety.js";
 import { getThemePalette } from "../theme/palettes.js";
 import { hex8ToCss } from "../theme/tokens.js";
 
@@ -137,25 +137,62 @@ function richTextBlock(
     `</text>`;
 }
 
-function thumbnailImage(doc: MindmapDocument, topic: MindmapTopic, refs: Map<string, string>, svg: string[]) {
+export interface SvgExternalImagePlacement {
+  topicId: string;
+  resourceId: string;
+  src: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  viewBox: { x: number; y: number; width: number; height: number };
+}
+
+function thumbnailImage(
+  doc: MindmapDocument,
+  topic: MindmapTopic,
+  refs: Map<string, string>,
+  svg: string[],
+  externalImages: "embed" | "omit",
+) {
   const image = topic.image;
   const asset = image && doc.assets[image.resourceId];
   if (!image || !asset) return;
-  const href = asset.dataBase64
-    ? `data:${asset.mimeType};base64,${escapeXml(asset.dataBase64)}`
-    : asset.externalUrl
-      ? escapeXml(asset.externalUrl)
-      : null;
-  if (!href) return;
+  const top = image.pos === "top";
+  const scale = Math.min(1, Math.min(image.width, top ? 220 : 160) / asset.width, Math.min(image.height, top ? 140 : 120) / asset.height);
+  const width = asset.width * scale;
+  const height = asset.height * scale;
+
+  if (asset.dataBase64) {
+    const href = `data:${asset.mimeType};base64,${escapeXml(asset.dataBase64)}`;
+    let ref = refs.get(image.resourceId);
+    if (!ref) {
+      ref = `thumbnail-image-${refs.size}`;
+      refs.set(image.resourceId, ref);
+      svg.push(`<defs><symbol id="${ref}" viewBox="0 0 ${asset.width} ${asset.height}"><image width="${asset.width}" height="${asset.height}" href="${href}" /></symbol></defs>`);
+    }
+    return { ref, pos: image.pos, width, height };
+  }
+
+  const externalUrl = asset.externalUrl && isSafeExternalAssetUrl(asset.externalUrl) ? asset.externalUrl : null;
+  if (!externalUrl) return;
+  if (externalImages === "omit") {
+    return {
+      ref: null as string | null,
+      externalSrc: externalUrl,
+      resourceId: image.resourceId,
+      pos: image.pos,
+      width,
+      height,
+    };
+  }
   let ref = refs.get(image.resourceId);
   if (!ref) {
     ref = `thumbnail-image-${refs.size}`;
     refs.set(image.resourceId, ref);
-    svg.push(`<defs><symbol id="${ref}" viewBox="0 0 ${asset.width} ${asset.height}"><image width="${asset.width}" height="${asset.height}" href="${href}" /></symbol></defs>`);
+    svg.push(`<defs><symbol id="${ref}" viewBox="0 0 ${asset.width} ${asset.height}"><image width="${asset.width}" height="${asset.height}" href="${escapeXml(externalUrl)}" /></symbol></defs>`);
   }
-  const top = image.pos === "top";
-  const scale = Math.min(1, Math.min(image.width, top ? 220 : 160) / asset.width, Math.min(image.height, top ? 140 : 120) / asset.height);
-  return { ref, pos: image.pos, width: asset.width * scale, height: asset.height * scale };
+  return { ref, pos: image.pos, width, height };
 }
 
 /**
@@ -172,6 +209,15 @@ export function serializeToSvg(doc: MindmapDocument, opts?: {
   measurer?: TextMeasurer;
   thumbnailSize?: { width: number; height: number };
   embedImages?: boolean;
+  /**
+   * Controls how `externalUrl`-only assets (empty `dataBase64`) are serialized.
+   * - `"embed"` (default): emit `<image href="...">` directly into the SVG.
+   * - `"omit"`: omit `<image href="...">` (browsers block external subresources inside
+   *   `<img src="...svg">` and paint broken-image icons), while preserving topic box
+   *   spacing and reporting exact placement coordinates via `onExternalImage`.
+   */
+  externalImages?: "embed" | "omit";
+  onExternalImage?: (placement: SvgExternalImagePlacement) => void;
 }): string {
   const sheet =
     doc.sheets.find((s) => s.id === (opts?.sheetId ?? doc.activeSheetId)) ?? doc.sheets[0];
@@ -362,7 +408,10 @@ export function serializeToSvg(doc: MindmapDocument, opts?: {
       if (node.fillPattern === "hachure") lines.push(`<rect x="${b.x}" y="${b.y}" width="${b.width}" height="${b.height}" rx="${rx}" fill="url(#topic-hachure)" />`);
     }
 
-    const image = (opts?.thumbnailSize || opts?.embedImages) ? thumbnailImage(doc, topic, imageRefs, lines) : undefined;
+    const externalImages = opts?.externalImages ?? "embed";
+    const image = (opts?.thumbnailSize || opts?.embedImages)
+      ? thumbnailImage(doc, topic, imageRefs, lines, externalImages)
+      : undefined;
     const hasTaskIcon = Boolean(node.taskSummary || topic.task);
     const taskIconWidth = hasTaskIcon ? 20 : 0;
     const showBadges = !opts?.thumbnailSize;
@@ -461,7 +510,20 @@ export function serializeToSvg(doc: MindmapDocument, opts?: {
             ? rowX
             : rowX + taskIconWidth + markersWidth + title.width + trailingBadgesWidth + 8;
       const imageY = image.pos === "top" ? top : top + (rowHeight - image.height) / 2;
-      lines.push(`<use href="#${image.ref}" x="${imageX}" y="${imageY}" width="${image.width}" height="${image.height}" />`);
+      if (image.ref) {
+        lines.push(`<use href="#${image.ref}" x="${imageX}" y="${imageY}" width="${image.width}" height="${image.height}" />`);
+      } else if (image.externalSrc && opts?.onExternalImage) {
+        opts.onExternalImage({
+          topicId: topic.id,
+          resourceId: image.resourceId,
+          src: image.externalSrc,
+          x: imageX,
+          y: imageY,
+          width: image.width,
+          height: image.height,
+          viewBox: { x: vx, y: vy, width: vw, height: vh },
+        });
+      }
     }
     const leftOffset = (image?.pos === "left" ? image.width + 8 : 0);
     if (node.taskSummary) {

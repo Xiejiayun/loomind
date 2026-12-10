@@ -1167,6 +1167,7 @@ async function renderBlockToPptx(args: RenderBlockArgs): Promise<void> {
           highlightTopicIds: block.highlightTopicIds,
           transparentBg: true,
           padding: 18,
+          externalImages: "omit",
         });
       } catch {
         // Fallback text rendered below when subtree SVG generation fails

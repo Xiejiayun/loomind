@@ -470,6 +470,7 @@ function getCachedSubtreeSvgDataUrl(
       highlightTopicIds,
       transparentBg: true,
       padding: 18,
+      externalImages: "omit",
     });
     if (svgMarkup) {
       dataUrl = svgToDataUrl(svgMarkup);
