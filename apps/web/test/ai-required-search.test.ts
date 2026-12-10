@@ -14,8 +14,24 @@ const signal = new AbortController().signal;
 const call = { type: "web_search_call", status: "completed", action: { type: "search" } };
 const pitchIntent = { scenario: "executive_briefing", density: "balanced", groundingMode: "map_only" } as const;
 const citedUrl = "https://www.rfc-editor.org/rfc/rfc9110.html";
+const sseHeaders = { "Content-Type": "text/event-stream; charset=utf-8" };
+
+function responseEvent(type: string, fields: Record<string, unknown>) {
+  return `event: ${type}\ndata: ${JSON.stringify({ type, ...fields })}\n\n`;
+}
+
+function useFakeSearchClock() {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  // Node's native AbortSignal.timeout uses a separate clock.
+  vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(), ms);
+    return controller.signal;
+  });
+}
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -145,7 +161,39 @@ describe("mandatory Pro gateway search", () => {
     await expect(expired).rejects.toMatchObject({ name: "RequiredWebSearchError", code: "UPSTREAM_TIMEOUT" });
   });
 
-  it("runs mandatory Grok image search (and x_search on deepDive/critique) in parallel with primary GPT search", async () => {
+  it.each([
+    { provider: "GPT", deadlineMs: 60_000, pendingCount: 2 },
+    { provider: "Grok", deadlineMs: 120_000, pendingCount: 1 },
+  ])("aborts all pending searches when $provider reaches its $deadlineMs ms deadline", async ({ provider, deadlineMs, pendingCount }) => {
+    useFakeSearchClock();
+    const pending: AbortSignal[] = [];
+    const cancelGrokBody = vi.fn();
+    vi.stubGlobal("fetch", (url: string, init: RequestInit) => {
+      if (provider === "Grok" && url === "https://gateway.example/v1/responses") {
+        return Promise.resolve(Response.json({ output: [call] }));
+      }
+      pending.push(init.signal!);
+      if (url === "https://critic.example/v1/responses") {
+        return Promise.resolve(new Response(new ReadableStream({ cancel: cancelGrokBody }), { headers: sseHeaders }));
+      }
+      return new Promise<Response>(() => {});
+    });
+    const grokEnv = { ...env, PRO_CRITIC_MODEL: "grok-4.7" };
+    const search = searchWithProGateway(grokEnv, request, vi.fn(), signal);
+    const failed = expect(search).rejects.toMatchObject({ name: "RequiredWebSearchError", code: "UPSTREAM_TIMEOUT" });
+
+    await vi.advanceTimersByTimeAsync(deadlineMs - 1);
+    const activeBeforeDeadline = pending.filter((upstream) => !upstream.aborted).length;
+    await vi.advanceTimersByTimeAsync(1);
+    await failed;
+    expect(activeBeforeDeadline).toBe(pendingCount);
+    expect(pending).toHaveLength(pendingCount);
+    expect(pending.every((upstream) => upstream.aborted)).toBe(true);
+    expect(cancelGrokBody).toHaveBeenCalledOnce();
+  });
+
+  it.each(["x_keyword_search", "x_semantic_search"])("accepts Grok web and %s calls completed late in a stream", async (xToolName) => {
+    useFakeSearchClock();
     const grokEnv = {
       PRO_LLM_BASE_URL: "https://gpt.example/v1",
       PRO_LLM_API_KEY: "gpt-key",
@@ -179,12 +227,14 @@ describe("mandatory Pro gateway search", () => {
       }
       if (url === "https://grok.example/v1/responses") {
         expect(body.model).toBe("grok-4.7");
+        expect(body.stream).toBe(true);
         expect(body.tool_choice).toBe("required");
         expect(body.tools).toEqual([
           { type: "web_search", enable_image_search: true },
           { type: "x_search" },
         ]);
-        return Response.json({
+        const completed = {
+          model: "grok-4.7",
           status: "completed",
           output: [
             {
@@ -193,19 +243,34 @@ describe("mandatory Pro gateway search", () => {
               action: { type: "search", sources: [{ url: nasaPage, title: "Mars Photo", image_url: nasaImage }] },
             },
             {
-              type: "x_search_call",
+              type: "custom_tool_call",
+              name: xToolName,
+              input: JSON.stringify({ query: "NASA Mars" }),
               status: "completed",
               results: [{ url: xPost, title: "@NASA", text: "Perseverance latest sample" }],
             },
           ],
-        });
+        };
+        const encoder = new TextEncoder();
+        return new Response(new ReadableStream({
+          start(controller) {
+            controller.enqueue(encoder.encode(responseEvent("response.in_progress", { response: { status: "in_progress" } })));
+            setTimeout(() => {
+              controller.enqueue(encoder.encode(responseEvent("response.completed", { response: completed }) + "data: [DONE]\n\n"));
+              controller.close();
+            }, 85_600);
+          },
+        }), { headers: sseHeaders });
       }
       throw new Error(`Unexpected URL: ${url}`);
     });
     vi.stubGlobal("fetch", fetchMock);
 
     const emit = vi.fn();
-    const res = await searchWithProGateway(grokEnv, { ...request, intent: "critique", prompt: "NASA Mars" }, emit, signal);
+    const [res] = await Promise.all([
+      searchWithProGateway(grokEnv, { ...request, intent: "critique", prompt: "NASA Mars" }, emit, signal),
+      vi.advanceTimersByTimeAsync(85_600),
+    ]);
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(res.usedWebSearch).toBe(true);
     expect(res.usedImageSearch).toBe(true);
@@ -213,27 +278,61 @@ describe("mandatory Pro gateway search", () => {
     expect(res.images).toEqual([
       expect.objectContaining({ imageUrl: nasaImage, sourceUrl: nasaPage, domain: "images-assets.nasa.gov" }),
     ]);
-    expect(res.sources.some((s) => s.url === xPost && s.sourceType === "social")).toBe(true);
+    expect(res.sources).toContainEqual(expect.objectContaining({ url: xPost, sourceType: "social", provider: "grok_x" }));
     expect(res.sources.some((s) => s.url === nasaPage && s.imageUrl === nasaImage)).toBe(true);
   });
 
-  it("stops with RequiredWebSearchError when mandatory Grok image search fails", async () => {
-    const grokEnv = {
-      PRO_LLM_BASE_URL: "https://gpt.example/v1",
-      PRO_LLM_API_KEY: "gpt-key",
-      PRO_LLM_MODEL: "gpt-6.2-sol",
-      PRO_CRITIC_BASE_URL: "https://grok.example/v1",
-      PRO_CRITIC_API_KEY: "grok-key",
-      PRO_CRITIC_MODEL: "grok-4.7",
-    } as Env;
-    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
-      if (url === "https://gpt.example/v1/responses") {
-        return Response.json({ status: "completed", output: [call] });
+  it.each([
+    ["stream ending without a terminal response", ""],
+    ["[DONE] without a terminal response", "data: [DONE]\n\n"],
+    ["failed response", responseEvent("response.failed", { response: { status: "failed", output: [call] } })],
+  ])("rejects Grok tool progress followed by %s", async (_, ending) => {
+    const progress = responseEvent("response.output_item.done", { item: call });
+    const grokEnv = { ...env, PRO_CRITIC_MODEL: "grok-4.7" };
+    const fetch = vi.fn(async (url: string) => url === "https://critic.example/v1/responses"
+      ? new Response(progress + ending, { headers: sseHeaders })
+      : Response.json({ output: [call] }));
+    vi.stubGlobal("fetch", fetch);
+    await expect(searchWithProGateway(grokEnv, request, vi.fn(), signal))
+      .rejects.toMatchObject({ name: "RequiredWebSearchError" });
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([406, 400])("retries Grok once as JSON when HTTP %i explicitly rejects streaming", async (status) => {
+    const grokEnv = { ...env, PRO_CRITIC_MODEL: "grok-4.7" };
+    const grok = vi.fn(async (init: RequestInit) => {
+      if (JSON.parse(String(init.body)).stream) {
+        return status === 406 ? new Response(null, { status }) :
+          Response.json({ error: { code: "unsupported_parameter", param: "stream" } }, { status });
       }
-      return Response.json({ status: "completed", output: [{ type: "message", content: [] }] });
-    }));
+      return Response.json({ status: "completed", output: [call] });
+    });
+    vi.stubGlobal("fetch", (url: string, init: RequestInit) => url === "https://critic.example/v1/responses"
+      ? grok(init)
+      : Promise.resolve(Response.json({ output: [call] })));
+    const result = await searchWithProGateway(grokEnv, request, vi.fn(), signal);
+    expect(result.usedImageSearch).toBe(true);
+    expect(grok).toHaveBeenCalledTimes(2);
+    const [streamed, fallback] = grok.mock.calls.map(([init]) => JSON.parse(String(init.body)));
+    expect(streamed).toMatchObject({ stream: true, model: "grok-4.7", tool_choice: "required" });
+    expect(fallback.stream ?? false).toBe(false);
+    expect({ ...fallback, stream: true }).toEqual(streamed);
+    expect(new Headers(grok.mock.calls[1][0].headers).get("Accept")).not.toBe("text/event-stream");
+  });
+
+  it.each([
+    { status: 200, code: "INVALID_OUTPUT", data: { status: "completed", output: [{ type: "message", content: [] }] } },
+    { status: 502, code: "UPSTREAM_ERROR", data: {} },
+    { status: 400, code: "UPSTREAM_ERROR", data: { error: { code: "unsupported_parameter", param: "model" } } },
+  ])("stops without retrying failed mandatory Grok search (HTTP $status)", async ({ status, code, data }) => {
+    const grokEnv = { ...env, PRO_CRITIC_MODEL: "grok-4.7" };
+    const fetch = vi.fn(async (url: string) => url === "https://critic.example/v1/responses"
+      ? Response.json(data, { status })
+      : Response.json({ status: "completed", output: [call] }));
+    vi.stubGlobal("fetch", fetch);
     await expect(searchWithProGateway(grokEnv, { ...request, intent: "generate_map" }, vi.fn(), signal))
-      .rejects.toMatchObject({ name: "RequiredWebSearchError", code: "INVALID_OUTPUT" });
+      .rejects.toMatchObject({ name: "RequiredWebSearchError", code });
+    expect(fetch).toHaveBeenCalledTimes(2);
   });
 
   it("supports decoupled PRO_SEARCH_* routing (e.g. Grok search -> Gemini synthesis)", async () => {
@@ -251,6 +350,7 @@ describe("mandatory Pro gateway search", () => {
       expect(new Headers(init.headers).get("Authorization")).toBe("Bearer grok-key");
       const body = JSON.parse(String(init.body));
       expect(body.model).toBe("grok-4.7");
+      expect(body.stream).toBe(true);
       expect(body.tools).toEqual([{ type: "web_search", enable_image_search: true }]);
       return Response.json({
         status: "completed",
