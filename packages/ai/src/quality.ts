@@ -16,7 +16,9 @@ export interface QualityIssue {
     | "TASKS_MISSING"
     | "LANGUAGE_MISMATCH"
     | "FABRICATED_CITATION_STRIPPED"
-    | "UNVERIFIED_IMAGE_STRIPPED";
+    | "UNVERIFIED_IMAGE_STRIPPED"
+    | "SHALLOW_DEPTH"
+    | "LOW_CONCRETENESS";
   severity: QualityIssueSeverity;
   message: string;
   repaired: boolean;
@@ -32,6 +34,10 @@ export interface AiDiversityMetrics {
   hybridStructureCount: number;
   hasCounterpointOrRisk: boolean;
   diversityScore: number;
+  maxDepth: number;
+  avgLeafDepth: number;
+  concreteNodeCount: number;
+  concreteNodeRatio: number;
 }
 
 export interface AiQualityReport {
@@ -72,6 +78,7 @@ const KANA_RE = /[\u3040-\u30ff]/u;
 const HANGUL_RE = /[\uac00-\ud7af\u1100-\u11ff]/u;
 const CYRILLIC_RE = /[\u0400-\u04ff]/u;
 const LATIN_WORD_RE = /[\p{Script=Latin}]{3,}/gu;
+const CONCRETE_SIGNAL_RE = /(?:[¥$€£]\s?\d|\d+(?:\.\d+)?\s?(?:%|ms|s|min|mins|hr|hrs|km|cm|mm|GB|MB|KB|TB|USD|CNY|RMB|EUR|元|块|万|亿|小时|分钟|秒|公里|米|号线|站|折|倍)|(?<!第)\d+(?:\.\d+)?\s?(?:天|周|个月|年)|\b\d+(?:\.\d+)?\s?(?:days?|weeks?|months?|hours?|minutes?)\b|\b\d{1,2}:\d{2}\b|[<>≤≥]\s?\d+|\bv\d+(?:\.\d+)+|\b(?:19|20)\d{2}(?:年|[-/.]\d{1,2})?)/i;
 
 interface ParsedAllowedUrl {
   origin: string;
@@ -273,6 +280,9 @@ export function evaluateAndRepairGeneratedMap(
   let citationsCount = 0;
   let hybridStructureCount = 0;
   let hasCounterpointOrRisk = false;
+  let maxDepth = 0;
+  let concreteNodeCount = 0;
+  const leafDepths: number[] = [];
   const titleLengths: number[] = [];
   const allTextFragments: string[] = [];
   const allTitles: string[] = [];
@@ -309,6 +319,7 @@ export function evaluateAndRepairGeneratedMap(
   const walk = (node: DeepPartial<AiTopicNode> | undefined, path: string, depth: number) => {
     if (!node || typeof node !== "object") return;
     totalNodes += 1;
+    if (depth > maxDepth) maxDepth = depth;
 
     if (typeof node.title === "string" && node.title.trim()) {
       const cleanTitle = node.title.trim();
@@ -370,6 +381,20 @@ export function evaluateAndRepairGeneratedMap(
     }
     if (depth >= 1 && (hasNote || hasProps || hasCallout || hasMarkers || Boolean(node.task))) {
       richNodeCount += 1;
+    }
+    if (depth >= 1) {
+      const nodeTitleText = typeof node.title === "string" ? node.title.trim() : "";
+      const nodeSubtitleText = typeof node.subtitle === "string" ? node.subtitle.trim() : "";
+      const nodeNoteText = typeof node.note === "string" ? node.note.trim() : "";
+      const hasConcreteDetail =
+        hasProps ||
+        hasCallout ||
+        Boolean(node.task) ||
+        nodeNoteText.length >= 40 ||
+        nodeSubtitleText.length >= 12 ||
+        CONCRETE_SIGNAL_RE.test(nodeTitleText) ||
+        CONCRETE_SIGNAL_RE.test(nodeSubtitleText);
+      if (hasConcreteDetail) concreteNodeCount += 1;
     }
     if (
       depth >= 1 &&
@@ -475,10 +500,15 @@ export function evaluateAndRepairGeneratedMap(
       }
     }
 
-    if (Array.isArray(node.children)) {
-      for (let i = 0; i < node.children.length; i++) {
-        walk(node.children[i], `${path}-${i}`, depth + 1);
+    const validChildren = Array.isArray(node.children)
+      ? node.children.filter((c): c is DeepPartial<AiTopicNode> => Boolean(c && typeof c === "object"))
+      : [];
+    if (validChildren.length > 0) {
+      for (let i = 0; i < validChildren.length; i++) {
+        walk(validChildren[i], `${path}-${i}`, depth + 1);
       }
+    } else if (depth >= 1) {
+      leafDepths.push(depth);
     }
   };
 
@@ -596,15 +626,39 @@ export function evaluateAndRepairGeneratedMap(
 
   const nonRootNodes = Math.max(1, totalNodes - 1);
   const richNodeRatio = Math.round((richNodeCount / nonRootNodes) * 100) / 100;
+  const concreteNodeRatio = Math.round((concreteNodeCount / nonRootNodes) * 100) / 100;
+  const avgLeafDepth =
+    leafDepths.length === 0
+      ? 0
+      : Math.round((leafDepths.reduce((sum, d) => sum + d, 0) / leafDepths.length) * 100) / 100;
+
+  if (intentSpec?.granularity !== "executive" && totalNodes >= 6 && maxDepth < 2) {
+    issues.push({
+      code: "SHALLOW_DEPTH",
+      severity: "info",
+      message: `Generated map is flat (maxDepth=${maxDepth}, totalNodes=${totalNodes}); consider expanding major branches into deeper subtopics.`,
+      repaired: false,
+    });
+  }
+  if (intentSpec?.granularity !== "executive" && totalNodes >= 8 && concreteNodeRatio < 0.25) {
+    issues.push({
+      code: "LOW_CONCRETENESS",
+      severity: "info",
+      message: `Only ${Math.round(concreteNodeRatio * 100)}% of nodes carry concrete details (metrics, properties, notes, callouts, or substantive subtitles).`,
+      repaired: false,
+    });
+  }
+
   const diversityScore = Math.min(
     100,
     Math.round(
-      Math.min(35, richNodeRatio * 70) +
-      Math.min(20, notesCount * 7) +
-      Math.min(15, propertiesCount * 5) +
+      Math.min(30, richNodeRatio * 60) +
+      Math.min(18, notesCount * 6) +
+      Math.min(14, propertiesCount * 5) +
       Math.min(10, citationsCount * 3) +
       Math.min(10, hybridStructureCount * 10) +
-      (hasCounterpointOrRisk ? 10 : 0),
+      Math.min(10, Math.max(0, maxDepth - 1) * 5) +
+      (hasCounterpointOrRisk ? 8 : 0),
     ),
   );
 
@@ -628,6 +682,10 @@ export function evaluateAndRepairGeneratedMap(
         hybridStructureCount,
         hasCounterpointOrRisk,
         diversityScore,
+        maxDepth,
+        avgLeafDepth,
+        concreteNodeCount,
+        concreteNodeRatio,
       },
       constraintCoverage: {
         checked: checkedConstraints,

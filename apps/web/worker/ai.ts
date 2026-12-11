@@ -916,6 +916,7 @@ export async function handleAi(
                     ...req,
                     searchResults: searchResult.sources,
                     ...(searchResult.images.length > 0 ? { searchImages: searchResult.images } : {}),
+                    ...(searchResult.researchBrief ? { researchBrief: searchResult.researchBrief } : {}),
                     ...(!isPitchAiIntent(req.intent) && requiredSearch?.pendingMediaSearch
                       ? {
                           pendingMediaSearch: requiredSearch.pendingMediaSearch,

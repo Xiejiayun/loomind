@@ -4,7 +4,14 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { getPlatformProxy, type PlatformProxy } from "wrangler";
 import { handleAi } from "../worker/ai.js";
 import { buildDeterministicIntentSpec, routeGenerateMapIntent } from "../worker/ai-intent-router.js";
-import { buildSystemPrompt, runProOpenAiStream, type WorkerAiIntent, type WorkerAiRequest } from "../worker/ai-providers.js";
+import {
+  buildSystemPrompt,
+  buildUserPrompt,
+  GENERATE_MAP_JSON_SCHEMA,
+  runProOpenAiStream,
+  type WorkerAiIntent,
+  type WorkerAiRequest,
+} from "../worker/ai-providers.js";
 import { RequestMetrics } from "../worker/metrics.js";
 import { captureMetrics } from "./fixtures/metrics.js";
 
@@ -743,5 +750,49 @@ describe("Worker Wave 2: Stage 1 Intent Router, Tier A/B/C routing, Tavily decou
       criticModelLabel: "grok-4.7",
       routerModelLabel: "gemini-4-neon",
     });
+  });
+
+  it("enforces standard/deep concreteness guidance, forwards researchBrief into user prompt, and exposes rich child properties in GENERATE_MAP_JSON_SCHEMA", () => {
+    const standardSys = buildSystemPrompt({
+      tier: "pro",
+      intent: "generate_map",
+      prompt: "北京五日经典路线",
+      targetTopicId: "root",
+      locale: "zh",
+      searchResults: [{ title: "故宫博物院", url: "https://www.dpm.org.cn/Visit.html", domain: "dpm.org.cn", sourceType: "official" }],
+      researchBrief: "故宫旺季60元提前7天20:00预约，周一闭馆。",
+    });
+    expect(standardSys).toContain("GRANULARITY: Standard substantive depth");
+    expect(standardSys).toContain("CONCRETENESS & ANTI-VAGUENESS STANDARD");
+    expect(standardSys).toContain("Rich nested milestones on timelines & plans");
+
+    const userPrompt = buildUserPrompt(
+      {
+        tier: "pro",
+        intent: "generate_map",
+        prompt: "北京五日经典路线",
+        targetTopicId: "root",
+        locale: "zh",
+        searchResults: [{ title: "故宫博物院", url: "https://www.dpm.org.cn/Visit.html", domain: "dpm.org.cn", sourceType: "official" }],
+        researchBrief: "故宫旺季60元提前7天20:00预约，周一闭馆。",
+      },
+      [{ title: "故宫博物院", url: "https://www.dpm.org.cn/Visit.html", domain: "dpm.org.cn", sourceType: "official" }],
+    );
+    expect(userPrompt).toContain("Web search factual brief");
+    expect(userPrompt).toContain("故宫旺季60元提前7天20:00预约");
+
+    // Child node schema explicitly exposes substantive fields down multiple levels
+    const depth1Item = GENERATE_MAP_JSON_SCHEMA.properties.root.properties.children.items as {
+      properties?: Record<string, { items?: { properties?: Record<string, unknown> } }>;
+    };
+    expect(depth1Item.properties).toBeDefined();
+    expect(Object.keys(depth1Item.properties!)).toEqual(
+      expect.arrayContaining(["title", "subtitle", "structure", "properties", "note", "callout", "citations", "children"]),
+    );
+    const depth2Props = depth1Item.properties!.children?.items?.properties;
+    expect(depth2Props).toBeDefined();
+    expect(Object.keys(depth2Props!)).toEqual(
+      expect.arrayContaining(["title", "subtitle", "properties", "note", "children"]),
+    );
   });
 });

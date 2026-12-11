@@ -143,7 +143,7 @@ export const treeTableStructurePlugin: StructureLayoutPlugin = {
       seed: fnv1aSeed(`tt-hdr:${parent.id}`),
     });
 
-    // Place cells recursively with flush right-edge spanning for shallow leaves
+      // Place cells recursively with flush right-edge spanning for shallow leaves
     const gridLines: string[] = [`M ${r(tableLeft)} ${r(colHeaderTop)} H ${r(tableRight)}`];
 
     if (hasProperties) {
@@ -233,6 +233,7 @@ export const treeTableStructurePlugin: StructureLayoutPlugin = {
       if (!t.style?.fillColor) node.fillColor = "#00000000";
       if (!t.style?.strokeColor) node.strokeWidth = 0;
       node.underlineMode = false;
+      if (hasProperties) node.propertiesInTable = true;
       ctx.nodes.set(t.id, node);
       if (node.box.x !== nodeX || node.box.y !== nodeY) {
         ctx.edges.push(createStandardEdge(parentCell, node, anchorForSide(parentCell, "right"),

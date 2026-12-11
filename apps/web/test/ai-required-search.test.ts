@@ -516,4 +516,45 @@ describe("mandatory Pro gateway search", () => {
       ],
     }));
   });
+
+  it("extracts a synthesized researchBrief and wider citation snippets while never promoting prose URLs to sources", async () => {
+    const longLead = "Palace Museum tickets release 7 days ahead at 20:00 via official mini-program; closed Mondays. ".repeat(3);
+    const citedSpan = "Adult peak ticket costs 60 CNY (Apr-Oct) and off-peak 40 CNY (Nov-Mar); enter via Meridian Gate (Wumen) and exit Shenwumen.";
+    const longTail = " Badaling Great Wall high-speed train departs Beijingbei/Qinghe in ~30 min (approx 20-26 CNY) with cableway round-trip 140 CNY.".repeat(2);
+    const fullText = `${longLead}${citedSpan}${longTail}`;
+    const startIdx = longLead.length;
+    const endIdx = startIdx + citedSpan.length;
+
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({
+      status: "completed",
+      output: [
+        call,
+        {
+          type: "message",
+          content: [{
+            type: "output_text",
+            text: `${fullText}\nUnverified prose link: https://unverified-prose.example/fake`,
+            annotations: [{
+              type: "url_citation",
+              url: "https://www.dpm.org.cn/Visit.html",
+              title: "Palace Museum Visit Info",
+              start_index: startIdx,
+              end_index: endIdx,
+            }],
+          }],
+        },
+      ],
+    })));
+
+    const res = await searchWithProGateway(env, { ...request, intent: "generate_map", prompt: "北京五日经典路线" }, vi.fn(), signal);
+    expect(res.sources).toHaveLength(1);
+    expect(res.sources[0].url).toBe("https://www.dpm.org.cn/Visit.html");
+    expect(res.sources[0].description).toContain("60 CNY");
+    expect(res.sources[0].description).toContain("Badaling Great Wall");
+    expect(res.researchBrief).toBeDefined();
+    expect(res.researchBrief).toContain("Palace Museum tickets release 7 days ahead");
+    expect(res.researchBrief).toContain("140 CNY");
+    // Prose URL must never be promoted into verified sources
+    expect(res.sources.some((s) => s.url.includes("unverified-prose.example"))).toBe(false);
+  });
 });
