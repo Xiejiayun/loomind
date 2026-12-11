@@ -2110,6 +2110,12 @@ async function consumeTextTokenStream(
     // Throttled at 180ms and only emitted when serialized partial actually changes (cuts O(N^2) SSE amplification ~3x)
     const wantPatch = isGenerateMap && now - lastPatchAt >= MAP_PATCH_THROTTLE_MS;
     if (wantPlan || wantMessage || wantPatch) {
+      // Throttle attempts, including missing/unchanged fields and incomplete JSON.
+      // Otherwise an omitted optional plan keeps re-parsing the full prefix on every token.
+      // The final parse below always flushes the complete output and runs quality repair.
+      if (wantPlan) lastPlanAt = now;
+      if (wantMessage) lastMessageAt = now;
+      if (wantPatch) lastPatchAt = now;
       const partial = parsePartialJsonLoose(accumulated, true) as Record<string, unknown> | null;
       if (partial && typeof partial === "object") {
         if (partial.plan && wantPlan) {
@@ -2118,7 +2124,6 @@ async function consumeTextTokenStream(
             const planStr = JSON.stringify(cleanPlan);
             if (planStr !== lastPlanJson) {
               lastPlanJson = planStr;
-              lastPlanAt = now;
               emit("plan", cleanPlan);
             }
           }
@@ -2135,7 +2140,6 @@ async function consumeTextTokenStream(
           if (safeMsg.length > streamedMessage.length && safeMsg.startsWith(streamedMessage)) {
             const msgDelta = safeMsg.slice(streamedMessage.length);
             streamedMessage = safeMsg;
-            lastMessageAt = now;
             emit("message_delta", { delta: msgDelta });
           }
           if (isFinished) {
@@ -2147,7 +2151,6 @@ async function consumeTextTokenStream(
           const serialized = JSON.stringify(alignedPartial);
           if (serialized !== lastPatchJson) {
             lastPatchJson = serialized;
-            lastPatchAt = now;
             emittedPatches += 1;
             emit("map_patch", { partial: alignedPartial }, `{"partial":${serialized}}`);
           }
