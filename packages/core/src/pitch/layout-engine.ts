@@ -483,8 +483,27 @@ function layoutCardGrid(
   if (n <= 0) return [];
   if (n === 1) return [makeRect(body.x, body.y, body.w, body.h)];
 
+  // Hero Cover metadata cards: crisp single-row glass metadata strip (max 4 cols)
+  if (archetype === "hero-cover") {
+    const cols = Math.min(4, n);
+    const colW = (body.w - gap * (cols - 1)) / cols;
+    const stripH = Math.min(136, body.h);
+    const stripY = body.y + Math.max(0, body.h - stripH);
+    return Array.from({ length: cols }, (_, col) =>
+      makeRect(body.x + col * (colW + gap), stripY, colW, stripH),
+    );
+  }
+
   // KPI scorecard: single horizontal hero strip (2-up, 3-up, or 4-up) for high visual impact
   if (archetype === "kpi-scorecard" && n <= 4) {
+    const colW = (body.w - gap * (n - 1)) / n;
+    return Array.from({ length: n }, (_, col) =>
+      makeRect(body.x + col * (colW + gap), body.y, colW, body.h),
+    );
+  }
+
+  // Executive thesis supporting pillars: horizontal 2-up, 3-up, or 4-up row beneath the governing thesis
+  if (archetype === "executive-thesis" && n <= 4 && variant !== "decision-brief") {
     const colW = (body.w - gap * (n - 1)) / n;
     return Array.from({ length: n }, (_, col) =>
       makeRect(body.x + col * (colW + gap), body.y, colW, body.h),
@@ -500,6 +519,19 @@ function layoutCardGrid(
       makeRect(body.x, body.y, leftW, body.h),
       makeRect(body.x + leftW + gap, body.y, rightW, rightH),
       makeRect(body.x + leftW + gap, body.y + rightH + gap, rightW, body.h - rightH - gap),
+    ];
+  }
+
+  // Asymmetric 1+3 feature-first bento when 4 cards and variant requests bento-1+3 or first card spans 2
+  if (n === 4 && (variant === "bento-1+3" || items[0]?.span === 2)) {
+    const leftW = Math.round((body.w - gap) * 0.42);
+    const rightW = body.w - gap - leftW;
+    const rightH = Math.round((body.h - gap * 2) / 3);
+    return [
+      makeRect(body.x, body.y, leftW, body.h),
+      makeRect(body.x + leftW + gap, body.y, rightW, rightH),
+      makeRect(body.x + leftW + gap, body.y + rightH + gap, rightW, rightH),
+      makeRect(body.x + leftW + gap, body.y + (rightH + gap) * 2, rightW, body.h - (rightH + gap) * 2),
     ];
   }
 
@@ -626,11 +658,11 @@ export function computeSlideLayout(
   );
 
   if (normalized.archetype === "hero-cover") {
-    headerRect = makeRect(marginX, 170, contentW, 330);
-    bodyRect = makeRect(marginX, 530, contentW, 240);
+    headerRect = makeRect(marginX, 132, Math.round(contentW * 0.88), 410);
+    bodyRect = makeRect(marginX, 608, contentW, 176);
   } else if (normalized.archetype === "section-divider") {
-    headerRect = makeRect(marginX, 240, contentW, 320);
-    bodyRect = makeRect(marginX, 580, contentW, 180);
+    headerRect = makeRect(marginX, 220, Math.round(contentW * 0.86), 350);
+    bodyRect = makeRect(marginX, 590, contentW, 180);
   } else {
     const headlineLines = measureTextLineCount(
       activeMeasurer,

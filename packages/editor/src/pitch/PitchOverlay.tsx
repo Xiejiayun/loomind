@@ -21,6 +21,7 @@ import {
   ChevronLeft,
   ChevronRight,
   ChevronUp,
+  Clock,
   Copy,
   Download,
   ExternalLink,
@@ -30,6 +31,7 @@ import {
   GitBranch,
   Globe,
   GripVertical,
+  LayoutGrid,
   LayoutTemplate,
   ListChecks,
   Loader2,
@@ -38,6 +40,7 @@ import {
   Palette,
   PanelLeftClose,
   PanelLeftOpen,
+  Pause,
   Play,
   Plus,
   RefreshCw,
@@ -133,6 +136,55 @@ const BRAND_ACCENT_PRESETS: readonly string[] = [
   "#047857",
 ];
 
+type QuickSlideTemplateId =
+  | "structured-list"
+  | "bento-grid"
+  | "comparison-matrix"
+  | "timeline-roadmap"
+  | "kpi-scorecard"
+  | "section-divider";
+
+const QUICK_SLIDE_TEMPLATES: ReadonlyArray<{ id: QuickSlideTemplateId; archetype: SlideArchetype }> = [
+  { id: "structured-list", archetype: "structured-list" },
+  { id: "bento-grid", archetype: "bento-grid" },
+  { id: "comparison-matrix", archetype: "comparison-matrix" },
+  { id: "timeline-roadmap", archetype: "timeline-roadmap" },
+  { id: "kpi-scorecard", archetype: "kpi-scorecard" },
+  { id: "section-divider", archetype: "section-divider" },
+];
+
+const ARCHETYPE_VARIANT_OPTIONS: Partial<Record<SlideArchetype, ReadonlyArray<{ id: string; labelZh: string; labelEn: string }>>> = {
+  "bento-grid": [
+    { id: "bento-2x2", labelZh: "均衡 2×2", labelEn: "Balanced 2×2" },
+    { id: "bento-3col", labelZh: "三列等宽", labelEn: "3-Column Grid" },
+    { id: "bento-1+2", labelZh: "左大右二 (1+2)", labelEn: "Feature 1+2" },
+    { id: "bento-1+3", labelZh: "左大右三 (1+3)", labelEn: "Feature 1+3" },
+  ],
+  "structured-list": [
+    { id: "clean-list", labelZh: "编辑清单", labelEn: "Editorial List" },
+    { id: "numbered-list", labelZh: "编号步骤", labelEn: "Numbered Steps" },
+  ],
+  "executive-thesis": [
+    { id: "thesis-plus-pillars", labelZh: "上结论下支柱", labelEn: "Top Thesis + Pillars" },
+    { id: "decision-brief", labelZh: "左右决策简报", labelEn: "Split Decision Brief" },
+  ],
+  "subtree-spotlight": [
+    { id: "diagram-right-60", labelZh: "左文右图", labelEn: "Diagram Right" },
+    { id: "diagram-left-60", labelZh: "左图右文", labelEn: "Diagram Left" },
+  ],
+  "split-insight-visual": [
+    { id: "media-right", labelZh: "左洞察右图", labelEn: "Visual Right" },
+    { id: "media-left", labelZh: "左图右洞察", labelEn: "Visual Left" },
+    { id: "chart-dominant", labelZh: "图表主视觉", labelEn: "Chart Dominant" },
+  ],
+};
+
+function formatElapsedTime(totalSeconds: number): string {
+  const mins = Math.floor(totalSeconds / 60);
+  const secs = totalSeconds % 60;
+  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+}
+
 interface PendingSlideProposal {
   slideId: string;
   op: PitchSlideOp;
@@ -209,9 +261,10 @@ interface SortableThumbItemProps {
   readOnly: boolean;
   isDark: boolean;
   staleLabels: { updated: string; deleted: string };
-  actionLabels: { drag: string; duplicate: string; del: string };
+  actionLabels: { drag: string; duplicate: string; del: string; hide: string; show: string };
   onSelect: () => void;
   onDuplicate: () => void;
+  onToggleHidden: () => void;
   onDelete: () => void;
 }
 
@@ -231,6 +284,7 @@ const SortableThumbItem: React.FC<SortableThumbItemProps> = ({
   actionLabels,
   onSelect,
   onDuplicate,
+  onToggleHidden,
   onDelete,
 }) => {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
@@ -241,7 +295,7 @@ const SortableThumbItem: React.FC<SortableThumbItemProps> = ({
   const style: React.CSSProperties = {
     transform: CSS.Transform.toString(transform),
     transition,
-    opacity: isDragging ? 0.5 : 1,
+    opacity: isDragging ? 0.5 : slide.hidden ? 0.55 : 1,
   };
 
   return (
@@ -270,9 +324,12 @@ const SortableThumbItem: React.FC<SortableThumbItemProps> = ({
               <GripVertical className="h-3 w-3" />
             </button>
           )}
-          <span className="font-mono font-bold opacity-75">
+          <span className={`font-mono font-bold ${slide.hidden ? "line-through opacity-45" : "opacity-75"}`}>
             {String(index + 1).padStart(2, "0")}
           </span>
+          {slide.hidden && (
+            <EyeOff className="h-2.5 w-2.5 opacity-60" aria-hidden="true" />
+          )}
           {staleStatus !== "fresh" && (
             <span
               title={staleStatus === "deleted" ? staleLabels.deleted : staleLabels.updated}
@@ -288,6 +345,18 @@ const SortableThumbItem: React.FC<SortableThumbItemProps> = ({
         </div>
         {!readOnly && (
           <div className="flex items-center gap-0.5 opacity-0 transition group-hover:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100">
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggleHidden();
+              }}
+              aria-label={slide.hidden ? actionLabels.show : actionLabels.hide}
+              title={slide.hidden ? actionLabels.show : actionLabels.hide}
+              className="rounded p-0.5 hover:bg-black/10 dark:hover:bg-white/10"
+            >
+              {slide.hidden ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
+            </button>
             <button
               type="button"
               onClick={(e) => {
@@ -382,6 +451,11 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerTab, setDrawerTab] = useState<"notes" | "qa">("notes");
   const [presentNotesOpen, setPresentNotesOpen] = useState(false);
+  const [overviewGridOpen, setOverviewGridOpen] = useState(false);
+  const [presentBlackout, setPresentBlackout] = useState(false);
+  const [presentSeconds, setPresentSeconds] = useState(0);
+  const [presentTimerRunning, setPresentTimerRunning] = useState(true);
+  const [addMenuOpen, setAddMenuOpen] = useState(false);
   const [showBadges, setShowBadges] = useState(false);
   const [themeMenuOpen, setThemeMenuOpen] = useState(false);
   const [archetypeMenuOpen, setArchetypeMenuOpen] = useState(false);
@@ -473,8 +547,15 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
   const byteUsage = useMemo(() => getPitchDeckByteUsage(resolvedDeck), [resolvedDeck]);
 
   const slides = resolvedDeck.slides;
+  const presentableSlides = useMemo(() => {
+    const visible = slides.filter((s) => !s.hidden);
+    return visible.length > 0 ? visible : slides;
+  }, [slides]);
   const safeSlideIdx = Math.max(0, Math.min(slideIdx, Math.max(0, slides.length - 1)));
   const currentSlide = slides[safeSlideIdx];
+  const safePresentIdx = Math.max(0, Math.min(slideIdx, Math.max(0, presentableSlides.length - 1)));
+  const activePresentSlide = presentableSlides[safePresentIdx];
+  const nextPresentSlide = presentableSlides[safePresentIdx + 1];
 
   // Clear slide-scoped transient overlays when navigating to a different slide so
   // pending proposals never silently lock other slides read-only and gap closures stay fresh.
@@ -519,19 +600,41 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
     };
   }, []);
 
+  // Presentation elapsed timer
+  useEffect(() => {
+    if (mode !== "present") {
+      setPresentBlackout(false);
+      setOverviewGridOpen(false);
+      return;
+    }
+    setPresentSeconds(0);
+    setPresentTimerRunning(true);
+  }, [mode]);
+
+  useEffect(() => {
+    if (mode !== "present" || !presentTimerRunning) return;
+    const timer = setInterval(() => {
+      setPresentSeconds((s) => s + 1);
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [mode, presentTimerRunning]);
+
   // Close custom toolbar menus on outside pointerdown
   useEffect(() => {
-    if (!themeMenuOpen && !archetypeMenuOpen && !aiMenuOpen) return;
+    if (!themeMenuOpen && !archetypeMenuOpen && !aiMenuOpen && !addMenuOpen) return;
     const onPointerDown = (e: PointerEvent) => {
       if (menusRef.current && e.target instanceof Node && !menusRef.current.contains(e.target)) {
         setThemeMenuOpen(false);
         setArchetypeMenuOpen(false);
         setAiMenuOpen(false);
       }
+      if (addMenuOpen && e.target instanceof HTMLElement && !e.target.closest("[data-pitch-add-menu]")) {
+        setAddMenuOpen(false);
+      }
     };
     document.addEventListener("pointerdown", onPointerDown);
     return () => document.removeEventListener("pointerdown", onPointerDown);
-  }, [themeMenuOpen, archetypeMenuOpen, aiMenuOpen]);
+  }, [themeMenuOpen, archetypeMenuOpen, aiMenuOpen, addMenuOpen]);
 
   // Persist deck ONLY on explicit user edit / AI synthesis confirm
   const persistDeck = useCallback(
@@ -667,38 +770,172 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
     });
   };
 
-  const handleAddSlide = () => {
+  const handleSwitchVariant = (variantId: string) => {
+    setArchetypeMenuOpen(false);
+    if (readOnly || !currentSlide || currentSlide.variant === variantId) return;
+    handlePatchCurrentSlide({
+      variant: variantId,
+      userEdited: true,
+    });
+  };
+
+  const handleToggleSlideHidden = (idx: number) => {
+    if (readOnly) return;
+    const target = slides[idx];
+    if (!target) return;
+    const nextSlides = slides.map((s, i) => (i === idx ? { ...s, hidden: !s.hidden, userEdited: true } : s));
+    persistDeck({ ...resolvedDeck, slides: nextSlides });
+  };
+
+  const handleAddSlide = (templateId: QuickSlideTemplateId = "structured-list") => {
+    setAddMenuOpen(false);
     if (readOnly || slides.length >= 30) return;
-    const newSlide: PitchSlideV2 = {
+    const isZh = isChineseLocale(locale);
+    const baseCommon = {
       slideId: generateId("slide"),
-      archetype: "structured-list",
-      variant: "clean-list",
-      scqaStage: "evidence",
+      scqaStage: "evidence" as const,
       eyebrow: t.pitch.customSlideEyebrow,
       headline: t.pitch.newSlideTitle,
-      headlineEpistemic: "synthesis",
+      headlineEpistemic: "synthesis" as const,
       subheadline: t.pitch.newSlideSubtitle,
-      blocks: [
-        {
-          kind: "bullets",
-          id: generateId("blk"),
-          items: [
-            {
-              lead: t.pitch.newPointLead,
-              detail: {
-                text: t.pitch.newPointDetail,
-                epistemic: "synthesis",
-                sourceRefs: [],
-              },
-            },
-          ],
-        },
-      ],
       speakerNotes: { talkingPoints: [], caveatsAndSources: [] },
       sourceTopicIds: [],
       sourceHashes: {},
       userEdited: true,
     };
+    let newSlide: PitchSlideV2;
+    switch (templateId) {
+      case "bento-grid":
+        newSlide = {
+          ...baseCommon,
+          archetype: "bento-grid",
+          variant: "bento-1+2",
+          blocks: [
+            {
+              kind: "cards",
+              id: generateId("blk"),
+              items: [1, 2, 3].map((n) => ({
+                id: generateId("card"),
+                title: isZh ? `核心亮点 ${n}` : `Key Pillar ${n}`,
+                badge: `0${n}`,
+                span: n === 1 ? 2 : 1,
+                body: {
+                  text: t.pitch.newPointDetail,
+                  epistemic: "synthesis",
+                  sourceRefs: [],
+                },
+              })),
+            },
+          ],
+        };
+        break;
+      case "comparison-matrix":
+        newSlide = {
+          ...baseCommon,
+          archetype: "comparison-matrix",
+          variant: "structured-table",
+          blocks: [
+            {
+              kind: "table",
+              id: generateId("blk"),
+              tableRole: "comparison",
+              columns: isZh ? ["备选方案", "核心优势", "风险与成本"] : ["Option", "Strength", "Trade-off"],
+              rows: [
+                {
+                  highlight: true,
+                  cells: [
+                    { text: isZh ? "方案 A（推荐）" : "Option A (Recommended)", epistemic: "synthesis", sourceRefs: [] },
+                    { text: t.pitch.newPointDetail, epistemic: "synthesis", sourceRefs: [] },
+                    { text: "—", epistemic: "synthesis", sourceRefs: [] },
+                  ],
+                },
+                {
+                  cells: [
+                    { text: isZh ? "方案 B" : "Option B", epistemic: "synthesis", sourceRefs: [] },
+                    { text: t.pitch.newPointDetail, epistemic: "synthesis", sourceRefs: [] },
+                    { text: "—", epistemic: "synthesis", sourceRefs: [] },
+                  ],
+                },
+              ],
+            },
+          ],
+        };
+        break;
+      case "timeline-roadmap":
+        newSlide = {
+          ...baseCommon,
+          archetype: "timeline-roadmap",
+          variant: "horizontal-stepper",
+          scqaStage: "action",
+          blocks: [
+            {
+              kind: "timeline",
+              id: generateId("blk"),
+              items: [1, 2, 3].map((n) => ({
+                step: `0${n}`,
+                timeframe: `Phase ${n}`,
+                title: isZh ? `阶段里程碑 ${n}` : `Milestone ${n}`,
+                detail: { text: t.pitch.newPointDetail, epistemic: "synthesis", sourceRefs: [] },
+              })),
+            },
+          ],
+        };
+        break;
+      case "kpi-scorecard":
+        newSlide = {
+          ...baseCommon,
+          archetype: "kpi-scorecard",
+          variant: "3-up-hero",
+          blocks: [
+            {
+              kind: "cards",
+              id: generateId("blk"),
+              items: [1, 2, 3].map((n) => ({
+                id: generateId("card"),
+                title: isZh ? `关键指标 ${n}` : `Key Metric ${n}`,
+                badge: `KPI 0${n}`,
+                metric: { value: "TBD", delta: "+0%" },
+                body: { text: t.pitch.newPointDetail, epistemic: "placeholder", sourceRefs: [] },
+              })),
+            },
+          ],
+        };
+        break;
+      case "section-divider":
+        newSlide = {
+          ...baseCommon,
+          archetype: "section-divider",
+          variant: "big-number",
+          eyebrow: String(safeSlideIdx + 2).padStart(2, "0"),
+          headline: isZh ? "下一章节主题" : "Next Section Title",
+          subheadline: isZh ? "提炼承上启下的章节导语" : "Brief transition framing for the upcoming section",
+          blocks: [],
+        };
+        break;
+      default:
+        newSlide = {
+          ...baseCommon,
+          archetype: "structured-list",
+          variant: "clean-list",
+          blocks: [
+            {
+              kind: "bullets",
+              id: generateId("blk"),
+              items: [
+                {
+                  lead: t.pitch.newPointLead,
+                  detail: {
+                    text: t.pitch.newPointDetail,
+                    epistemic: "synthesis",
+                    sourceRefs: [],
+                  },
+                },
+              ],
+            },
+          ],
+        };
+        break;
+    }
     const insertAt = safeSlideIdx + 1;
     const nextSlides = [...slides.slice(0, insertAt), newSlide, ...slides.slice(insertAt)];
     persistDeck({ ...resolvedDeck, slides: nextSlides });
@@ -1075,6 +1312,14 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
         (e.target as HTMLElement | null)?.isContentEditable;
 
       if (e.key === "Escape") {
+        if (presentBlackout) {
+          setPresentBlackout(false);
+          return;
+        }
+        if (overviewGridOpen) {
+          setOverviewGridOpen(false);
+          return;
+        }
         if (exportWarning) {
           setExportWarning(null);
           return;
@@ -1085,10 +1330,11 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
           setPendingSlideProposal(null);
           return;
         }
-        if (themeMenuOpen || archetypeMenuOpen || aiMenuOpen) {
+        if (themeMenuOpen || archetypeMenuOpen || aiMenuOpen || addMenuOpen) {
           setThemeMenuOpen(false);
           setArchetypeMenuOpen(false);
           setAiMenuOpen(false);
+          setAddMenuOpen(false);
           return;
         }
         if (mode === "present") {
@@ -1104,15 +1350,30 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
       if (isEditingField || mode === "setup") return;
       if (e.ctrlKey || e.metaKey || e.altKey) return;
 
-      if (e.key === "n" || e.key === "N") {
+      const navLength = mode === "present" ? presentableSlides.length : slides.length;
+      if (e.key === "g" || e.key === "G") {
+        e.preventDefault();
+        setOverviewGridOpen((v) => !v);
+      } else if (mode === "present" && (e.key === "b" || e.key === "B")) {
+        e.preventDefault();
+        setPresentBlackout((v) => !v);
+      } else if (e.key === "n" || e.key === "N") {
         if (mode === "present") setPresentNotesOpen((v) => !v);
         else setDrawerOpen((v) => !v);
-      } else if (e.key === "ArrowRight" || (mode === "present" && e.key === " ")) {
+      } else if (e.key === "ArrowRight" || e.key === "PageDown" || (mode === "present" && e.key === " ")) {
         e.preventDefault();
-        setSlideIdx((i) => Math.min(slides.length - 1, i + 1));
-      } else if (e.key === "ArrowLeft") {
+        setPresentBlackout(false);
+        setSlideIdx((i) => Math.min(Math.max(0, navLength - 1), i + 1));
+      } else if (e.key === "ArrowLeft" || e.key === "PageUp") {
         e.preventDefault();
+        setPresentBlackout(false);
         setSlideIdx((i) => Math.max(0, i - 1));
+      } else if (e.key === "Home") {
+        e.preventDefault();
+        setSlideIdx(0);
+      } else if (e.key === "End") {
+        e.preventDefault();
+        setSlideIdx(Math.max(0, navLength - 1));
       }
     };
     window.addEventListener("keydown", onKey);
@@ -1120,21 +1381,29 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
   }, [
     mode,
     slides.length,
+    presentableSlides.length,
     setPitchMode,
     themeMenuOpen,
     archetypeMenuOpen,
     aiMenuOpen,
+    addMenuOpen,
+    overviewGridOpen,
+    presentBlackout,
     gapResearch,
     writeBackOpen,
     pendingSlideProposal,
     exportWarning,
   ]);
 
-  const progressPct = ((safeSlideIdx + 1) / Math.max(1, slides.length)) * 100;
+  const progressPct =
+    mode === "present"
+      ? ((safePresentIdx + 1) / Math.max(1, presentableSlides.length)) * 100
+      : ((safeSlideIdx + 1) / Math.max(1, slides.length)) * 100;
   const safeFileBase = sheet.title.replace(/[\\/:*?"<>|]/g, "_") || "mindmap";
   const compatibleArchetypes = currentSlide
     ? getCompatibleArchetypes(currentSlide.archetype, currentSlide)
     : [];
+  const variantOptions = currentSlide ? ARCHETYPE_VARIANT_OPTIONS[currentSlide.archetype] ?? [] : [];
 
   const shellBg = isDark ? "bg-[#090b10] text-slate-100" : "bg-[#f4f5f8] text-slate-900";
   const barBg = isDark
@@ -1171,16 +1440,17 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
   };
 
   const presentSlide = useMemo(() => {
-    if (mode !== "present" || !currentSlide) return currentSlide;
+    if (mode !== "present" || !activePresentSlide) return activePresentSlide;
     const guarded = guardStalePitchSlidesForDelivery(
-      { ...resolvedDeck, slides: [currentSlide] },
+      { ...resolvedDeck, slides: [activePresentSlide] },
       sheet,
     );
-    return guarded.slides[0] ?? currentSlide;
-  }, [mode, currentSlide, resolvedDeck, sheet]);
+    return guarded.slides[0] ?? activePresentSlide;
+  }, [mode, activePresentSlide, resolvedDeck, sheet]);
 
   // --------------------------------------------------------------------------
-  // PRESENT MODE: Ultra-clean fullscreen 16:9 playback
+  // PRESENT MODE: Ultra-clean fullscreen 16:9 playback with Presenter Console,
+  // Slide Overview Grid (G), Elapsed Timer, and Blackout Curtain (B)
   // --------------------------------------------------------------------------
   if (mode === "present" && presentSlide) {
     return (
@@ -1191,7 +1461,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
         aria-modal="true"
         aria-label={t.toolbar.pitchTitle}
         tabIndex={-1}
-        className="lm-editor-theme fixed inset-0 z-50 flex flex-col overflow-hidden bg-black text-white outline-none"
+        className="lm-editor-theme fixed inset-0 z-50 flex flex-col overflow-hidden bg-[#05060a] text-white outline-none"
       >
         <div className="h-1 w-full bg-white/10">
           <div
@@ -1201,24 +1471,193 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
         </div>
 
         <div className="relative flex min-h-0 flex-1 items-center justify-center p-2 sm:p-4">
-          <SlideStage
-            doc={doc}
-            sheetId={sheet.id}
-            slide={presentSlide}
-            theme={activeTheme}
-            slideIndex={safeSlideIdx}
-            totalSlides={slides.length}
-            locale={locale}
-            mode="present"
-            readOnly
-          />
+          <div className="flex h-full min-h-0 w-full flex-1 items-center justify-center">
+            <SlideStage
+              doc={doc}
+              sheetId={sheet.id}
+              slide={presentSlide}
+              theme={activeTheme}
+              slideIndex={safePresentIdx}
+              totalSlides={presentableSlides.length}
+              locale={locale}
+              mode="present"
+              readOnly
+            />
+          </div>
+
+          {/* Presenter Console Side Panel (Next Slide Preview + Timer + Speaker Script) */}
+          {presentNotesOpen && (
+            <aside className="ml-3 hidden h-full w-80 shrink-0 flex-col overflow-hidden rounded-2xl border border-white/12 bg-[#101420]/95 text-xs text-slate-100 shadow-2xl backdrop-blur-xl lg:flex">
+              <div className="flex items-center justify-between border-b border-white/10 px-4 py-3">
+                <span className="font-bold tracking-tight">{t.pitch.presenterConsole}</span>
+                <div className="flex items-center gap-1.5 font-mono text-[11px] text-indigo-300">
+                  <Clock className="h-3.5 w-3.5" />
+                  <span>{formatElapsedTime(presentSeconds)}</span>
+                  <button
+                    type="button"
+                    onClick={() => setPresentTimerRunning((v) => !v)}
+                    aria-label={presentTimerRunning ? "Pause timer" : "Resume timer"}
+                    className="rounded p-1 hover:bg-white/10"
+                  >
+                    {presentTimerRunning ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPresentSeconds(0)}
+                    aria-label="Reset timer"
+                    className="rounded p-1 hover:bg-white/10"
+                  >
+                    <RotateCcw className="h-3 w-3" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex-1 space-y-4 overflow-y-auto p-4">
+                {/* Up Next Thumbnail Preview */}
+                <div>
+                  <div className="mb-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                    {t.pitch.nextSlidePreview}
+                  </div>
+                  {nextPresentSlide ? (
+                    <button
+                      type="button"
+                      onClick={() => setSlideIdx(safePresentIdx + 1)}
+                      className="block w-full overflow-hidden rounded-lg border border-white/15 bg-black/40 p-1.5 text-left transition hover:border-indigo-400/60"
+                    >
+                      <SlideThumbnail
+                        doc={doc}
+                        sheetId={sheet.id}
+                        slide={nextPresentSlide}
+                        theme={activeTheme}
+                        slideIndex={safePresentIdx + 1}
+                        totalSlides={presentableSlides.length}
+                        locale={locale}
+                        width={268}
+                      />
+                      <div className="mt-1.5 truncate text-[11px] font-semibold text-slate-200">
+                        {String(safePresentIdx + 2).padStart(2, "0")} · {nextPresentSlide.headline}
+                      </div>
+                    </button>
+                  ) : (
+                    <div className="rounded-lg border border-dashed border-white/15 px-3 py-4 text-center text-[11px] text-slate-400">
+                      {t.pitch.endOfDeck}
+                    </div>
+                  )}
+                </div>
+
+                {/* Current Slide Speaker Script */}
+                <div>
+                  <div className="mb-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                    {t.pitch.speakerNotesTitle}
+                  </div>
+                  <div className="space-y-2.5 leading-relaxed text-slate-200">
+                    {presentSlide.speakerNotes.openingHook && (
+                      <p className="rounded-lg bg-indigo-500/15 px-3 py-2 font-medium text-indigo-200">
+                        {presentSlide.speakerNotes.openingHook}
+                      </p>
+                    )}
+                    {presentSlide.speakerNotes.talkingPoints.length > 0 ? (
+                      <ul className="space-y-1.5">
+                        {presentSlide.speakerNotes.talkingPoints.map((pt, i) => (
+                          <li key={i} className="flex gap-1.5">
+                            <span className="text-indigo-400">•</span>
+                            <span>{pt}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <p className="opacity-60">{t.pitch.noNotes}</p>
+                    )}
+                    {presentSlide.speakerNotes.transitionToNext && (
+                      <p className="border-t border-white/10 pt-2 text-[11px] text-emerald-300">
+                        → {presentSlide.speakerNotes.transitionToNext}
+                      </p>
+                    )}
+                    {presentSlide.speakerNotes.overflowText && (
+                      <div className="border-t border-white/10 pt-2 text-[11px] opacity-80 whitespace-pre-wrap">
+                        {presentSlide.speakerNotes.overflowText}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </aside>
+          )}
         </div>
 
+        {/* Blackout Audience Curtain (Key: B) */}
+        {presentBlackout && (
+          <div
+            onClick={() => setPresentBlackout(false)}
+            className="fixed inset-0 z-50 flex cursor-pointer items-center justify-center bg-black text-xs text-white/40"
+          >
+            <span>{t.pitch.blackoutHint}</span>
+          </div>
+        )}
+
+        {/* Fullscreen Slide Overview Grid (Key: G) */}
+        {overviewGridOpen && (
+          <div
+            role="dialog"
+            aria-label={t.pitch.overviewGridTitle}
+            className="fixed inset-0 z-50 flex flex-col bg-[#080a10]/95 p-6 backdrop-blur-xl"
+          >
+            <div className="mb-4 flex items-center justify-between">
+              <div className="flex items-center gap-2 text-sm font-bold">
+                <LayoutGrid className="h-4 w-4 text-indigo-400" />
+                <span>{t.pitch.overviewGridTitle}</span>
+                <span className="font-mono text-xs text-slate-400">
+                  ({presentableSlides.length})
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setOverviewGridOpen(false)}
+                className="rounded-full border border-white/15 px-3 py-1 text-xs hover:bg-white/10"
+              >
+                Esc
+              </button>
+            </div>
+            <div className="grid flex-1 grid-cols-2 gap-4 overflow-y-auto sm:grid-cols-3 lg:grid-cols-4">
+              {presentableSlides.map((sl, idx) => (
+                <button
+                  key={sl.slideId}
+                  type="button"
+                  onClick={() => {
+                    setSlideIdx(idx);
+                    setOverviewGridOpen(false);
+                  }}
+                  className={`flex flex-col items-center rounded-xl border p-2.5 text-left transition ${
+                    idx === safePresentIdx
+                      ? "border-indigo-400 bg-indigo-500/15 ring-2 ring-indigo-400/50"
+                      : "border-white/10 bg-white/[0.04] hover:border-white/30"
+                  }`}
+                >
+                  <SlideThumbnail
+                    doc={doc}
+                    sheetId={sheet.id}
+                    slide={sl}
+                    theme={activeTheme}
+                    slideIndex={idx}
+                    totalSlides={presentableSlides.length}
+                    locale={locale}
+                    width={240}
+                  />
+                  <div className="mt-2 w-full truncate text-[11px] font-semibold">
+                    <span className="mr-1.5 font-mono text-indigo-300">{String(idx + 1).padStart(2, "0")}</span>
+                    {sl.headline}
+                  </div>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
         {/* Floating Minimal Present HUD */}
-        <div className="fixed bottom-4 left-1/2 z-50 flex -translate-x-1/2 items-center gap-2 rounded-full border border-white/15 bg-black/70 px-3.5 py-1.5 text-xs text-white backdrop-blur-md">
+        <div className="fixed bottom-4 left-1/2 z-40 flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-white/15 bg-black/75 px-3.5 py-1.5 text-xs text-white shadow-2xl backdrop-blur-md">
           <button
             type="button"
-            disabled={safeSlideIdx === 0}
+            disabled={safePresentIdx === 0}
             aria-label={t.pitch.prevSlide}
             onClick={() => setSlideIdx((i) => Math.max(0, i - 1))}
             className="rounded-full p-1 hover:bg-white/15 disabled:opacity-30"
@@ -1226,24 +1665,47 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
             <ChevronLeft className="h-4 w-4" />
           </button>
           <span className="px-1 font-mono font-semibold">
-            {safeSlideIdx + 1} / {slides.length}
+            {safePresentIdx + 1} / {presentableSlides.length}
           </span>
           <button
             type="button"
-            disabled={safeSlideIdx >= slides.length - 1}
+            disabled={safePresentIdx >= presentableSlides.length - 1}
             aria-label={t.pitch.nextSlide}
-            onClick={() => setSlideIdx((i) => Math.min(slides.length - 1, i + 1))}
+            onClick={() => setSlideIdx((i) => Math.min(presentableSlides.length - 1, i + 1))}
             className="rounded-full p-1 hover:bg-white/15 disabled:opacity-30"
           >
             <ChevronRight className="h-4 w-4" />
           </button>
-          <span className="mx-1 h-3.5 w-px bg-white/20" />
+          <span className="mx-0.5 h-3.5 w-px bg-white/20" />
+          <span className="hidden items-center gap-1 px-1.5 font-mono text-[11px] text-slate-300 sm:inline-flex">
+            <Clock className="h-3 w-3 opacity-75" />
+            {formatElapsedTime(presentSeconds)}
+          </span>
+          <button
+            type="button"
+            onClick={() => setOverviewGridOpen((v) => !v)}
+            title={`${t.pitch.overviewGridBtn} (G)`}
+            className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 hover:bg-white/15"
+          >
+            <LayoutGrid className="h-3.5 w-3.5" />
+            <span className="hidden md:inline">{t.pitch.overviewGridBtn}</span>
+          </button>
           <button
             type="button"
             onClick={() => setPresentNotesOpen((v) => !v)}
-            className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 hover:bg-white/15"
+            className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 transition ${
+              presentNotesOpen ? "bg-indigo-500/35 text-indigo-200" : "hover:bg-white/15"
+            }`}
           >
             <FileText className="h-3.5 w-3.5" /> {t.pitch.notesBtn}
+          </button>
+          <button
+            type="button"
+            onClick={() => setPresentBlackout((v) => !v)}
+            title={`${t.pitch.blackoutBtn} (B)`}
+            className="hidden rounded-full px-2 py-0.5 hover:bg-white/15 sm:inline-flex"
+          >
+            {t.pitch.blackoutBtn}
           </button>
           <button
             type="button"
@@ -1263,25 +1725,29 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
           </button>
         </div>
 
+        {/* Mobile/Compact Floating Notes Popover when viewport < lg */}
         {presentNotesOpen && (
-          <div className="fixed bottom-16 right-6 z-50 w-96 max-w-[90vw] rounded-2xl border border-white/15 bg-[#121622]/95 p-4 text-xs text-slate-100 shadow-2xl backdrop-blur-xl">
-            <div className="mb-2 font-bold">{t.pitch.speakerNotesTitle}</div>
+          <div className="fixed bottom-16 right-4 z-40 w-96 max-w-[92vw] rounded-2xl border border-white/15 bg-[#121622]/95 p-4 text-xs text-slate-100 shadow-2xl backdrop-blur-xl lg:hidden">
+            <div className="mb-2 flex items-center justify-between font-bold">
+              <span>{t.pitch.speakerNotesTitle}</span>
+              <span className="font-mono text-[11px] text-indigo-300">{formatElapsedTime(presentSeconds)}</span>
+            </div>
             <div className="max-h-60 space-y-2 overflow-y-auto leading-relaxed opacity-90">
-              {currentSlide.speakerNotes.openingHook && (
-                <p className="font-medium text-indigo-300">{currentSlide.speakerNotes.openingHook}</p>
+              {presentSlide.speakerNotes.openingHook && (
+                <p className="font-medium text-indigo-300">{presentSlide.speakerNotes.openingHook}</p>
               )}
-              {currentSlide.speakerNotes.talkingPoints.length > 0 ? (
+              {presentSlide.speakerNotes.talkingPoints.length > 0 ? (
                 <ul className="space-y-1">
-                  {currentSlide.speakerNotes.talkingPoints.map((pt, i) => (
+                  {presentSlide.speakerNotes.talkingPoints.map((pt, i) => (
                     <li key={i}>• {pt}</li>
                   ))}
                 </ul>
               ) : (
                 <p className="opacity-65">{t.pitch.noNotes}</p>
               )}
-              {currentSlide.speakerNotes.overflowText && (
+              {presentSlide.speakerNotes.overflowText && (
                 <div className="border-t border-white/10 pt-2 text-[11px] opacity-80 whitespace-pre-wrap">
-                  {currentSlide.speakerNotes.overflowText}
+                  {presentSlide.speakerNotes.overflowText}
                 </div>
               )}
             </div>
@@ -1480,8 +1946,8 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
                 )}
               </div>
 
-              {/* Compatible Archetype Switcher */}
-              {!readOnly && compatibleArchetypes.length > 1 && (
+              {/* Compatible Archetype & Variant Switcher */}
+              {!readOnly && (compatibleArchetypes.length > 1 || variantOptions.length > 1) && (
                 <div className="relative">
                   <button
                     type="button"
@@ -1504,7 +1970,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
                     <div
                       role="menu"
                       aria-label={t.pitch.archetypeLabel}
-                      className={`absolute right-0 top-9 z-50 w-48 rounded-xl border p-1.5 shadow-xl ${
+                      className={`absolute right-0 top-9 z-50 w-56 rounded-xl border p-1.5 shadow-xl ${
                         isDark ? "border-white/15 bg-[#151a26] text-white" : "border-slate-200 bg-white text-slate-900"
                       }`}
                     >
@@ -1523,10 +1989,47 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
                           {t.pitch.archetypeNames[arch] ?? arch}
                         </button>
                       ))}
+                      {variantOptions.length > 1 && (
+                        <div className="mt-1.5 border-t border-current/10 pt-1.5">
+                          <div className="px-2.5 pb-1 text-[10px] font-bold uppercase tracking-wider opacity-60">
+                            {t.pitch.variantHeading}
+                          </div>
+                          {variantOptions.map((v) => (
+                            <button
+                              key={v.id}
+                              type="button"
+                              role="menuitem"
+                              onClick={() => handleSwitchVariant(v.id)}
+                              className={`block w-full rounded-lg px-2.5 py-1 text-left text-[11.5px] ${
+                                currentSlide.variant === v.id
+                                  ? "bg-indigo-500/15 font-bold text-indigo-500"
+                                  : "hover:bg-black/5 dark:hover:bg-white/10"
+                              }`}
+                            >
+                              {isChineseLocale(locale) ? v.labelZh : v.labelEn}
+                            </button>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
               )}
+
+              {/* Overview Slide Sorter Grid Toggle */}
+              <button
+                type="button"
+                onClick={() => setOverviewGridOpen((v) => !v)}
+                title={`${t.pitch.overviewGridBtn} (G)`}
+                className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 transition ${
+                  overviewGridOpen
+                    ? "border-indigo-500/50 bg-indigo-500/15 text-indigo-500"
+                    : "border-current/15 hover:bg-black/5 dark:hover:bg-white/10"
+                }`}
+              >
+                <LayoutGrid className="h-3.5 w-3.5" />
+                <span className="hidden xl:inline">{t.pitch.overviewGridBtn}</span>
+              </button>
 
               {/* Toggle Source Badges */}
               <button
@@ -1636,7 +2139,12 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
           {/* Present Button */}
           <button
             type="button"
-            onClick={() => setMode("present")}
+            onClick={() => {
+              const targetIdx = presentableSlides.findIndex((s) => s.slideId === currentSlide?.slideId);
+              if (targetIdx >= 0) setSlideIdx(targetIdx);
+              else setSlideIdx(0);
+              setMode("present");
+            }}
             className="inline-flex items-center gap-1 rounded-full bg-emerald-600 px-3 py-1 font-semibold text-white hover:bg-emerald-500"
           >
             <Play className="h-3.5 w-3.5" />
@@ -1791,14 +2299,40 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
                     >
                       <RotateCcw className="h-3.5 w-3.5" />
                     </button>
-                    <button
-                      type="button"
-                      onClick={handleAddSlide}
-                      title={t.pitch.addSlide}
-                      className="inline-flex items-center gap-0.5 rounded-md bg-indigo-600 px-2 py-0.5 text-[10.5px] font-semibold text-white hover:bg-indigo-500"
-                    >
-                      <Plus className="h-3 w-3" /> {t.pitch.addSlide}
-                    </button>
+                    <div className="relative" data-pitch-add-menu>
+                      <button
+                        type="button"
+                        onClick={() => setAddMenuOpen((v) => !v)}
+                        title={t.pitch.addSlide}
+                        className="inline-flex items-center gap-0.5 rounded-md bg-indigo-600 px-2 py-0.5 text-[10.5px] font-semibold text-white hover:bg-indigo-500"
+                      >
+                        <Plus className="h-3 w-3" /> {t.pitch.addSlide}
+                      </button>
+                      {addMenuOpen && (
+                        <div
+                          role="menu"
+                          aria-label={t.pitch.addSlideTemplateHeading}
+                          className={`absolute left-0 top-7 z-40 w-44 rounded-xl border p-1.5 shadow-xl ${
+                            isDark ? "border-white/15 bg-[#151a26] text-white" : "border-slate-200 bg-white text-slate-900"
+                          }`}
+                        >
+                          <div className="px-2 pb-1 text-[10px] font-bold uppercase tracking-wider opacity-60">
+                            {t.pitch.addSlideTemplateHeading}
+                          </div>
+                          {QUICK_SLIDE_TEMPLATES.map((tpl) => (
+                            <button
+                              key={tpl.id}
+                              type="button"
+                              role="menuitem"
+                              onClick={() => handleAddSlide(tpl.id)}
+                              className="block w-full rounded-lg px-2 py-1.5 text-left text-[11.5px] font-medium hover:bg-indigo-500/15"
+                            >
+                              {t.pitch.archetypeNames[tpl.archetype] ?? tpl.archetype}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
                   </div>
                 )}
               </div>
@@ -1835,6 +2369,8 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
                           drag: t.pitch.dragSlide,
                           duplicate: t.pitch.duplicateSlide,
                           del: t.pitch.deleteSlide,
+                          hide: t.pitch.hideSlide,
+                          show: t.pitch.showSlide,
                         }}
                         onSelect={() => {
                           setSlideIdx(idx);
@@ -1843,6 +2379,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
                           }
                         }}
                         onDuplicate={() => handleDuplicateSlide(idx)}
+                        onToggleHidden={() => handleToggleSlideHidden(idx)}
                         onDelete={() => handleDeleteSlide(idx)}
                       />
                     ))}
@@ -1929,28 +2466,90 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
             )}
 
             <div className="relative min-h-0 flex-1 overflow-hidden">
-              {currentSlide && (
-                <SlideStage
-                  doc={doc}
-                  sheetId={sheet.id}
-                  slide={
-                    pendingSlideProposal && currentSlide.slideId === pendingSlideProposal.slideId
-                      ? diffViewMode === "after"
-                        ? pendingSlideProposal.after
-                        : pendingSlideProposal.before
-                      : currentSlide
-                  }
-                  theme={activeTheme}
-                  slideIndex={safeSlideIdx}
-                  totalSlides={slides.length}
-                  locale={locale}
-                  mode="studio"
-                  showEpistemicBadges={showBadges}
-                  readOnly={readOnly || Boolean(pendingSlideProposal)}
-                  onPatchSlide={handlePatchCurrentSlide}
-                  onJumpToTopic={onJumpToTopic ? handleJump : undefined}
-                  onResearchGap={hasAi ? (tr) => void handleTriggerGapResearch(tr) : undefined}
-                />
+              {overviewGridOpen ? (
+                <div className="flex h-full flex-col overflow-y-auto p-6">
+                  <div className="mb-4 flex items-center justify-between">
+                    <div className="flex items-center gap-2 text-xs font-bold">
+                      <LayoutGrid className="h-4 w-4 text-indigo-500" />
+                      <span>{t.pitch.overviewGridTitle}</span>
+                      <span className="font-mono opacity-60">({slides.length})</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setOverviewGridOpen(false)}
+                      className="rounded-full border border-current/20 px-3 py-1 text-xs font-medium hover:bg-black/5 dark:hover:bg-white/10"
+                    >
+                      {t.pitch.closePanel}
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4">
+                    {slides.map((sl, idx) => (
+                      <div
+                        key={sl.slideId}
+                        className={`group flex flex-col rounded-xl border p-2.5 transition ${
+                          idx === safeSlideIdx
+                            ? "border-indigo-500 bg-indigo-500/10 ring-1 ring-indigo-500/40"
+                            : isDark
+                              ? "border-white/10 bg-white/[0.03] hover:border-white/25"
+                              : "border-slate-200 bg-white hover:border-slate-300"
+                        } ${sl.hidden ? "opacity-55" : ""}`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSlideIdx(idx);
+                            setOverviewGridOpen(false);
+                          }}
+                          className="flex flex-col items-center text-left outline-none"
+                        >
+                          <SlideThumbnail
+                            doc={doc}
+                            sheetId={sheet.id}
+                            slide={sl}
+                            theme={activeTheme}
+                            slideIndex={idx}
+                            totalSlides={slides.length}
+                            locale={locale}
+                            width={224}
+                          />
+                          <div className="mt-2 flex w-full items-center justify-between gap-2 text-[11px]">
+                            <span className="truncate font-semibold">
+                              <span className="mr-1.5 font-mono opacity-65">
+                                {String(idx + 1).padStart(2, "0")}
+                              </span>
+                              {sl.headline}
+                            </span>
+                            {sl.hidden && <EyeOff className="h-3 w-3 shrink-0 opacity-65" />}
+                          </div>
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ) : (
+                currentSlide && (
+                  <SlideStage
+                    doc={doc}
+                    sheetId={sheet.id}
+                    slide={
+                      pendingSlideProposal && currentSlide.slideId === pendingSlideProposal.slideId
+                        ? diffViewMode === "after"
+                          ? pendingSlideProposal.after
+                          : pendingSlideProposal.before
+                        : currentSlide
+                    }
+                    theme={activeTheme}
+                    slideIndex={safeSlideIdx}
+                    totalSlides={slides.length}
+                    locale={locale}
+                    mode="studio"
+                    showEpistemicBadges={showBadges}
+                    readOnly={readOnly || Boolean(pendingSlideProposal)}
+                    onPatchSlide={handlePatchCurrentSlide}
+                    onJumpToTopic={onJumpToTopic ? handleJump : undefined}
+                    onResearchGap={hasAi ? (tr) => void handleTriggerGapResearch(tr) : undefined}
+                  />
+                )
               )}
 
               {/* Opt-In Web Gap Research Result Popover */}

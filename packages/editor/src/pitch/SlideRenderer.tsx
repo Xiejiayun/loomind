@@ -610,11 +610,15 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
     });
   };
 
+  const isHero = s.archetype === "hero-cover";
+  const isDivider = s.archetype === "section-divider";
+  const isDarkStage = isHero || isDivider || theme.isDark;
+
   const cardShadow =
     theme.shadowLevel === "elevated"
-      ? "0 14px 36px rgba(0,0,0,0.38)"
+      ? "0 18px 40px rgba(0,0,0,0.34), inset 0 1px 0 rgba(255,255,255,0.06)"
       : theme.shadowLevel === "subtle"
-        ? "0 4px 16px rgba(15,23,42,0.06)"
+        ? "0 10px 28px rgba(15,23,42,0.055), 0 1px 2px rgba(15,23,42,0.04)"
         : "none";
 
   const blockControlBtnStyle: React.CSSProperties = {
@@ -627,6 +631,172 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
     color: hex8ToCss(theme.textPrimary),
     cursor: "pointer",
     lineHeight: 1.3,
+    boxShadow: theme.isDark ? "0 4px 12px rgba(0,0,0,0.4)" : "0 2px 8px rgba(15,23,42,0.08)",
+  };
+
+  const renderSlideBackdrop = () => {
+    const accentCss = hex8ToCss(isHero || isDivider ? theme.heroAccent : theme.accentPrimary);
+    const accent2Css = hex8ToCss(theme.accentSecondary);
+    const subtleGrid = isDarkStage ? "rgba(255,255,255,0.045)" : "rgba(15,23,42,0.04)";
+
+    if (isHero || isDivider) {
+      return (
+        <>
+          {/* Dramatic ambient stage lighting */}
+          <div
+            aria-hidden="true"
+            style={{
+              position: "absolute",
+              inset: 0,
+              background:
+                theme.backdropStyle === "tech-grid"
+                  ? `radial-gradient(circle at 84% 18%, ${accentCss}28 0%, transparent 48%), radial-gradient(circle at 12% 88%, ${accent2Css}1E 0%, transparent 46%)`
+                  : theme.backdropStyle === "warm-arch"
+                    ? `radial-gradient(ellipse at 86% 24%, ${accentCss}2C 0%, transparent 56%), radial-gradient(circle at 14% 90%, ${accent2Css}18 0%, transparent 48%)`
+                    : `radial-gradient(circle at 82% 20%, ${accentCss}30 0%, transparent 52%), radial-gradient(circle at 16% 86%, ${accent2Css}20 0%, transparent 46%)`,
+              pointerEvents: "none",
+            }}
+          />
+          {/* Theme-specific architectural motif */}
+          {theme.backdropStyle === "tech-grid" && (
+            <div
+              aria-hidden="true"
+              style={{
+                position: "absolute",
+                inset: 0,
+                backgroundImage: `linear-gradient(${subtleGrid} 1px, transparent 1px), linear-gradient(90deg, ${subtleGrid} 1px, transparent 1px)`,
+                backgroundSize: "48px 48px",
+                maskImage: "radial-gradient(circle at 75% 35%, black 15%, transparent 78%)",
+                WebkitMaskImage: "radial-gradient(circle at 75% 35%, black 15%, transparent 78%)",
+                pointerEvents: "none",
+              }}
+            />
+          )}
+          {(theme.backdropStyle === "editorial-orb" || theme.backdropStyle === "atelier-mesh") && (
+            <svg
+              aria-hidden="true"
+              viewBox="0 0 600 600"
+              style={{
+                position: "absolute",
+                right: -90,
+                top: -80,
+                width: 620,
+                height: 620,
+                opacity: 0.22,
+                pointerEvents: "none",
+              }}
+            >
+              <circle cx="320" cy="280" r="240" fill="none" stroke={accentCss} strokeWidth="1.2" />
+              <circle cx="320" cy="280" r="175" fill="none" stroke={accentCss} strokeWidth="0.9" strokeDasharray="6 8" />
+              <circle cx="320" cy="280" r="110" fill="none" stroke={accent2Css} strokeWidth="1" />
+            </svg>
+          )}
+          {theme.backdropStyle === "boardroom-band" && (
+            <div
+              aria-hidden="true"
+              style={{
+                position: "absolute",
+                right: 0,
+                top: 0,
+                bottom: 0,
+                width: 340,
+                background: `linear-gradient(160deg, ${accentCss}20 0%, transparent 65%)`,
+                borderLeft: `1px solid ${accentCss}28`,
+                pointerEvents: "none",
+              }}
+            />
+          )}
+          {theme.backdropStyle === "swiss-rule" && (
+            <div
+              aria-hidden="true"
+              style={{
+                position: "absolute",
+                right: 84,
+                top: 90,
+                bottom: 96,
+                width: 220,
+                borderLeft: "1px solid rgba(255,255,255,0.14)",
+                borderRight: "1px solid rgba(255,255,255,0.08)",
+                pointerEvents: "none",
+              }}
+            />
+          )}
+          {theme.backdropStyle === "warm-arch" && (
+            <div
+              aria-hidden="true"
+              style={{
+                position: "absolute",
+                right: 76,
+                top: 96,
+                width: 340,
+                height: 460,
+                borderRadius: "180px 180px 18px 18px",
+                border: `1.5px solid ${accentCss}32`,
+                background: `linear-gradient(180deg, ${accentCss}14 0%, transparent 100%)`,
+                pointerEvents: "none",
+              }}
+            />
+          )}
+          {/* Oversized typographic section watermark on Section Divider */}
+          {isDivider && (
+            <div
+              aria-hidden="true"
+              style={{
+                position: "absolute",
+                right: 72,
+                bottom: 58,
+                fontFamily: theme.fontDisplay,
+                fontSize: 280,
+                fontWeight: 800,
+                lineHeight: 0.85,
+                letterSpacing: "-0.05em",
+                color: accentCss,
+                opacity: 0.14,
+                pointerEvents: "none",
+                userSelect: "none",
+              }}
+            >
+              {s.eyebrow && /^\d{1,2}$/.test(s.eyebrow.trim())
+                ? s.eyebrow.trim().padStart(2, "0")
+                : String(slideIndex + 1).padStart(2, "0")}
+            </div>
+          )}
+        </>
+      );
+    }
+
+    // Subtle editorial atmosphere on content slides
+    return (
+      <>
+        {theme.backdropStyle === "tech-grid" && (
+          <div
+            aria-hidden="true"
+            style={{
+              position: "absolute",
+              inset: 0,
+              backgroundImage: `radial-gradient(${subtleGrid} 1px, transparent 1px)`,
+              backgroundSize: "28px 28px",
+              opacity: 0.7,
+              pointerEvents: "none",
+            }}
+          />
+        )}
+        <div
+          aria-hidden="true"
+          style={{
+            position: "absolute",
+            right: -140,
+            top: -160,
+            width: 480,
+            height: 480,
+            borderRadius: "50%",
+            background: `radial-gradient(circle, ${hex8ToCss(theme.bgAccentTint)} 0%, transparent 70%)`,
+            opacity: theme.isDark ? 0.5 : 0.65,
+            pointerEvents: "none",
+          }}
+        />
+      </>
+    );
   };
 
   const renderBlock = (block: SlideBlock, layoutInfo: ComputedBlockRect) => {
@@ -637,6 +807,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
         const rects = itemRects ?? [];
         const isCoverMeta = s.archetype === "hero-cover";
         const isKpiHero = s.archetype === "kpi-scorecard";
+        const isExecPillars = s.archetype === "executive-thesis";
         const rawCards = rawBlockById.get(block.id);
         const rawCardItems = rawCards?.kind === "cards" ? rawCards.items : undefined;
         const cardCap = isKpiHero ? 4 : 6;
@@ -645,21 +816,105 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
             {block.items.map((item, idx) => {
               const rawItem = rawCardItems?.find((it) => it.id === item.id) ?? rawCardItems?.[idx];
               const r = rects[idx] ?? rect;
-              const seriesAccent = hex8ToCss(theme.seriesColors[idx % theme.seriesColors.length]);
+              const seriesAccent = hex8ToCss(
+                isCoverMeta
+                  ? idx === 0
+                    ? theme.heroAccent
+                    : theme.seriesColors[idx % theme.seriesColors.length]
+                  : theme.seriesColors[idx % theme.seriesColors.length],
+              );
+              const isFeatureCard =
+                !isCoverMeta &&
+                !isKpiHero &&
+                idx === 0 &&
+                (s.variant === "bento-1+2" || s.variant === "bento-1+3" || item.span === 2);
+
+              if (isCoverMeta) {
+                return (
+                  <div
+                    key={item.id}
+                    className="lm-pitch-card"
+                    style={{
+                      position: "absolute",
+                      left: r.x,
+                      top: r.y,
+                      width: r.w,
+                      height: r.h,
+                      backgroundColor: "rgba(255,255,255,0.065)",
+                      border: "1px solid rgba(255,255,255,0.14)",
+                      borderTop: `2.5px solid ${hex8ToCss(theme.heroAccent)}`,
+                      borderRadius: Math.max(8, theme.radiusCard),
+                      padding: "16px 20px",
+                      display: "flex",
+                      flexDirection: "column",
+                      justifyContent: "space-between",
+                      overflow: "hidden",
+                      backdropFilter: "blur(10px)",
+                    }}
+                  >
+                    {item.badge && (
+                      <span
+                        style={{
+                          fontSize: pt(10.5),
+                          fontFamily: theme.fontMono,
+                          fontWeight: 700,
+                          letterSpacing: "0.1em",
+                          textTransform: "uppercase",
+                          color: hex8ToCss(theme.heroAccent),
+                        }}
+                      >
+                        {item.badge}
+                      </span>
+                    )}
+                    <div
+                      style={{
+                        fontSize: pt(16),
+                        fontWeight: 700,
+                        lineHeight: 1.32,
+                        color: hex8ToCss(theme.textOnHero),
+                      }}
+                    >
+                      <InlineEditable
+                        value={item.title}
+                        rawValue={rawItem?.title}
+                        maxLength={120}
+                        editable={editable}
+                        ariaLabel={isZh ? "编辑封面元数据" : "Edit cover metadata"}
+                        onCommit={(next) =>
+                          updateBlock(block.id, (b) =>
+                            b.kind === "cards"
+                              ? {
+                                  ...b,
+                                  items: b.items.map((it) => (it.id === item.id ? { ...it, title: next } : it)),
+                                }
+                              : b,
+                          )
+                        }
+                      />
+                    </div>
+                  </div>
+                );
+              }
+
               return (
                 <div
                   key={item.id}
+                  className="lm-pitch-card group"
                   style={{
                     position: "absolute",
                     left: r.x,
                     top: r.y,
                     width: r.w,
                     height: r.h,
-                    backgroundColor: hex8ToCss(theme.bgSurface),
-                    border: `1.5px solid ${hex8ToCss(theme.borderHairline)}`,
+                    backgroundColor: isFeatureCard
+                      ? hex8ToCss(theme.bgAccentTint)
+                      : hex8ToCss(theme.bgSurface),
+                    border: `1.5px solid ${
+                      isFeatureCard ? seriesAccent : hex8ToCss(theme.borderHairline)
+                    }`,
                     borderRadius: theme.radiusCard,
                     boxShadow: cardShadow,
-                    padding: isCoverMeta ? "22px 24px" : isKpiHero ? "26px 28px" : "24px 26px",
+                    padding: isKpiHero ? "26px 28px" : isFeatureCard ? "28px 30px" : "22px 26px",
                     display: "flex",
                     flexDirection: "column",
                     justifyContent: "space-between",
@@ -673,20 +928,44 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                       top: 0,
                       left: 0,
                       right: 0,
-                      height: isKpiHero ? 5 : 4,
+                      height: isKpiHero || isFeatureCard ? 5 : 3.5,
                       backgroundColor: seriesAccent,
                     }}
                   />
-                  <div>
-                    <div className="mb-2 flex items-center justify-between gap-2">
+                  {/* Subtle decorative ordinal watermark for executive pillars & feature card */}
+                  {(isExecPillars || isFeatureCard) && (
+                    <span
+                      aria-hidden="true"
+                      style={{
+                        position: "absolute",
+                        right: 18,
+                        bottom: 4,
+                        fontFamily: theme.fontDisplay,
+                        fontSize: isFeatureCard ? 96 : 68,
+                        fontWeight: 800,
+                        lineHeight: 0.9,
+                        color: seriesAccent,
+                        opacity: theme.isDark ? 0.1 : 0.08,
+                        pointerEvents: "none",
+                        userSelect: "none",
+                      }}
+                    >
+                      {String(idx + 1).padStart(2, "0")}
+                    </span>
+                  )}
+                  <div style={{ position: "relative", zIndex: 1 }}>
+                    <div className="mb-2.5 flex items-center justify-between gap-2">
                       {item.badge && (
                         <span
                           style={{
-                            fontSize: pt(typo.captionPt),
+                            fontSize: pt(Math.max(10.5, typo.captionPt - 0.5)),
                             fontFamily: theme.fontMono,
                             fontWeight: 700,
+                            letterSpacing: "0.04em",
                             color: seriesAccent,
-                            backgroundColor: hex8ToCss(theme.bgAccentTint),
+                            backgroundColor: isFeatureCard
+                              ? hex8ToCss(theme.bgSurface)
+                              : hex8ToCss(theme.bgAccentTint),
                             padding: "2px 10px",
                             borderRadius: 999,
                           }}
@@ -698,10 +977,11 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                         <div className="ml-auto flex items-baseline gap-1.5" style={{ fontVariantNumeric: "tabular-nums" }}>
                           <span
                             style={{
-                              fontSize: pt(24),
+                              fontSize: pt(isFeatureCard ? 28 : 23),
                               fontWeight: 800,
                               color: seriesAccent,
-                              fontFamily: theme.fontDisplay,
+                              fontFamily: theme.fontMono,
+                              letterSpacing: "-0.02em",
                             }}
                           >
                             <InlineEditable
@@ -736,7 +1016,9 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                               style={{
                                 fontSize: pt(11),
                                 fontWeight: 700,
-                                color: hex8ToCss(theme.semanticOk),
+                                color: item.metric.delta.trim().startsWith("-")
+                                  ? hex8ToCss(theme.semanticDanger)
+                                  : hex8ToCss(theme.semanticOk),
                               }}
                             >
                               {item.metric.delta}
@@ -744,8 +1026,8 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                           )}
                         </div>
                       )}
-                      {editable && !isCoverMeta && (
-                        <div className="ml-auto flex items-center gap-1">
+                      {editable && (
+                        <div className="lm-pitch-hover-ctrl ml-auto flex items-center gap-1">
                           {idx > 0 && (
                             <button
                               type="button"
@@ -805,12 +1087,12 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
 
                     {/* KPI Hero Numeral Strip */}
                     {isKpiHero && item.metric && (
-                      <div className="my-2 flex flex-wrap items-baseline gap-2" style={{ fontVariantNumeric: "tabular-nums" }}>
+                      <div className="my-2.5 flex flex-wrap items-baseline gap-2" style={{ fontVariantNumeric: "tabular-nums" }}>
                         <span
                           style={{
-                            fontSize: pt(40),
+                            fontSize: pt(block.items.length >= 4 ? 36 : 44),
                             fontWeight: 800,
-                            lineHeight: 1.05,
+                            lineHeight: 1.02,
                             letterSpacing: "-0.03em",
                             color: seriesAccent,
                             fontFamily: theme.fontMono,
@@ -862,7 +1144,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
 
                     <div
                       style={{
-                        fontSize: pt(typo.cardTitlePt),
+                        fontSize: pt(isFeatureCard ? typo.cardTitlePt + 3 : typo.cardTitlePt),
                         fontWeight: 700,
                         lineHeight: 1.28,
                         color: hex8ToCss(theme.textPrimary),
@@ -887,81 +1169,81 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                         }
                       />
                     </div>
-                    {!isCoverMeta && (
-                      <div
-                        style={{
-                          fontSize: pt(typo.bodyPt),
-                          lineHeight: 1.48,
-                          color: hex8ToCss(theme.textSecondary),
-                        }}
-                      >
-                        <InlineEditable
-                          value={item.body.text}
-                          rawValue={rawItem?.body.text}
-                          maxLength={600}
-                          editable={editable}
-                          multiline
-                          ariaLabel={isZh ? "编辑卡片正文" : "Edit card body"}
-                          onCommit={(next) =>
-                            updateBlock(block.id, (b) =>
-                              b.kind === "cards"
-                                ? {
-                                    ...b,
-                                    items: b.items.map((it) =>
-                                      it.id === item.id ? { ...it, body: { ...it.body, text: next } } : it,
+                    <div
+                      style={{
+                        fontSize: pt(isFeatureCard ? typo.bodyPt + 1 : typo.bodyPt),
+                        lineHeight: 1.5,
+                        color: hex8ToCss(theme.textSecondary),
+                      }}
+                    >
+                      <InlineEditable
+                        value={item.body.text}
+                        rawValue={rawItem?.body.text}
+                        maxLength={600}
+                        editable={editable}
+                        multiline
+                        ariaLabel={isZh ? "编辑卡片正文" : "Edit card body"}
+                        onCommit={(next) =>
+                          updateBlock(block.id, (b) =>
+                            b.kind === "cards"
+                              ? {
+                                  ...b,
+                                  items: b.items.map((it) =>
+                                    it.id === item.id ? { ...it, body: { ...it.body, text: next } } : it,
+                                  ),
+                                }
+                              : b,
+                          )
+                        }
+                      />
+                      <EpistemicFootprint
+                        grounded={item.body}
+                        theme={theme}
+                        locale={locale}
+                        showBadges={showEpistemicBadges}
+                        citationIndexMap={citationIndexMap}
+                        mode={mode}
+                        onJumpToTopic={onJumpToTopic}
+                        onResearch={
+                          editable && onResearchGap
+                            ? () =>
+                                onResearchGap({
+                                  blockId: block.id,
+                                  gapPrompt: item.body.placeholderPrompt || `${item.title}: ${item.body.text}`,
+                                  targetTopicId: item.body.sourceRefs[0]?.topicId,
+                                  applyToSlide: (candidateText) =>
+                                    updateBlock(block.id, (b) =>
+                                      b.kind === "cards"
+                                        ? {
+                                            ...b,
+                                            items: b.items.map((it) =>
+                                              it.id === item.id
+                                                ? {
+                                                    ...it,
+                                                    body: {
+                                                      ...it.body,
+                                                      text: candidateText,
+                                                      epistemic: "source",
+                                                      placeholderPrompt: undefined,
+                                                    },
+                                                  }
+                                                : it,
+                                            ),
+                                          }
+                                        : b,
                                     ),
-                                  }
-                                : b,
-                            )
-                          }
-                        />
-                        <EpistemicFootprint
-                          grounded={item.body}
-                          theme={theme}
-                          locale={locale}
-                          showBadges={showEpistemicBadges}
-                          citationIndexMap={citationIndexMap}
-                          mode={mode}
-                          onJumpToTopic={onJumpToTopic}
-                          onResearch={
-                            editable && onResearchGap
-                              ? () =>
-                                  onResearchGap({
-                                    blockId: block.id,
-                                    gapPrompt: item.body.placeholderPrompt || `${item.title}: ${item.body.text}`,
-                                    targetTopicId: item.body.sourceRefs[0]?.topicId,
-                                    applyToSlide: (candidateText) =>
-                                      updateBlock(block.id, (b) =>
-                                        b.kind === "cards"
-                                          ? {
-                                              ...b,
-                                              items: b.items.map((it) =>
-                                                it.id === item.id
-                                                  ? {
-                                                      ...it,
-                                                      body: {
-                                                        ...it.body,
-                                                        text: candidateText,
-                                                        epistemic: "source",
-                                                        placeholderPrompt: undefined,
-                                                      },
-                                                    }
-                                                  : it,
-                                              ),
-                                            }
-                                          : b,
-                                      ),
-                                  })
-                              : undefined
-                          }
-                        />
-                      </div>
-                    )}
+                                })
+                            : undefined
+                        }
+                      />
+                    </div>
                   </div>
                   {isKpiHero && item.metric?.sample && (
                     <div
                       style={{
-                        marginTop: 8,
+                        position: "relative",
+                        zIndex: 1,
+                        marginTop: 10,
                         paddingTop: 8,
                         borderTop: `1px solid ${hex8ToCss(theme.borderHairline)}`,
                         fontSize: pt(11),
@@ -978,6 +1260,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
             {editable && !isCoverMeta && (rawCardItems?.length ?? block.items.length) < cardCap && (
               <button
                 type="button"
+                className="lm-pitch-stage-add"
                 onClick={(e) => {
                   e.stopPropagation();
                   updateBlock(block.id, (b) =>
@@ -1122,7 +1405,8 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
       }
 
       case "bullets": {
-        const isNumbered = s.variant === "numbered-list";
+        const isNumbered = s.variant === "numbered-list" || s.archetype === "structured-list";
+        const isEditorialRail = s.archetype === "structured-list" && s.blocks.length === 1;
         return (
           <div
             key={block.id}
@@ -1135,8 +1419,17 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
               display: "flex",
               flexDirection: "column",
               justifyContent: "center",
-              gap: 18,
+              gap: isEditorialRail ? 0 : 16,
               overflow: "hidden",
+              ...(isEditorialRail
+                ? {
+                    backgroundColor: hex8ToCss(theme.bgSurface),
+                    border: `1.5px solid ${hex8ToCss(theme.borderHairline)}`,
+                    borderRadius: theme.radiusCard,
+                    boxShadow: cardShadow,
+                    padding: "10px 32px",
+                  }
+                : {}),
             }}
           >
             {block.items.map((item, idx) => {
@@ -1147,32 +1440,49 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
               return (
                 <div
                   key={`${block.id}-${idx}`}
-                  style={{
-                    backgroundColor: hex8ToCss(theme.bgSurface),
-                    border: `1.5px solid ${hex8ToCss(theme.borderHairline)}`,
-                    borderRadius: theme.radiusCard,
-                    padding: "16px 22px",
-                    display: "flex",
-                    alignItems: "flex-start",
-                    gap: 16,
-                    boxShadow: cardShadow,
-                  }}
+                  className="lm-pitch-card group"
+                  style={
+                    isEditorialRail
+                      ? {
+                          padding: "18px 4px",
+                          display: "flex",
+                          alignItems: "flex-start",
+                          gap: 20,
+                          borderTop:
+                            idx > 0 ? `1px solid ${hex8ToCss(theme.borderHairline)}` : undefined,
+                        }
+                      : {
+                          backgroundColor: hex8ToCss(theme.bgSurface),
+                          border: `1.5px solid ${hex8ToCss(theme.borderHairline)}`,
+                          borderLeft: `4px solid ${dotColor}`,
+                          borderRadius: theme.radiusCard,
+                          padding: "15px 20px",
+                          display: "flex",
+                          alignItems: "flex-start",
+                          gap: 14,
+                          boxShadow: cardShadow,
+                        }
+                  }
                 >
                   {isNumbered ? (
                     <span
                       style={{
-                        minWidth: 34,
-                        height: 34,
-                        borderRadius: 999,
-                        backgroundColor: dotColor,
-                        color: hex8ToCss(theme.textOnAccent),
+                        minWidth: isEditorialRail ? 40 : 32,
+                        height: isEditorialRail ? 40 : 32,
+                        borderRadius: isEditorialRail ? 10 : 999,
+                        backgroundColor: isEditorialRail
+                          ? hex8ToCss(theme.bgAccentTint)
+                          : dotColor,
+                        color: isEditorialRail ? dotColor : hex8ToCss(theme.textOnAccent),
+                        border: isEditorialRail ? `1.5px solid ${dotColor}55` : undefined,
                         display: "inline-flex",
                         alignItems: "center",
                         justifyContent: "center",
                         fontSize: pt(12),
-                        fontWeight: 700,
+                        fontWeight: 800,
                         fontFamily: theme.fontMono,
                         flexShrink: 0,
+                        marginTop: 2,
                       }}
                     >
                       {String(idx + 1).padStart(2, "0")}
@@ -1180,11 +1490,11 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                   ) : (
                     <span
                       style={{
-                        width: 12,
-                        height: 12,
+                        width: 10,
+                        height: 10,
                         borderRadius: 999,
                         backgroundColor: dotColor,
-                        marginTop: 10,
+                        marginTop: 11,
                         flexShrink: 0,
                       }}
                     />
@@ -1248,6 +1558,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                       {editable && block.items.length > 1 && (
                         <button
                           type="button"
+                          className="lm-pitch-hover-ctrl"
                           aria-label={isZh ? "删除要点" : "Delete bullet"}
                           onClick={(e) => {
                             e.stopPropagation();
@@ -1266,9 +1577,9 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                     {item.detail && (
                       <div
                         style={{
-                          marginTop: 6,
+                          marginTop: 5,
                           fontSize: pt(typo.bodyPt),
-                          lineHeight: 1.45,
+                          lineHeight: 1.48,
                           color: hex8ToCss(theme.textSecondary),
                         }}
                       >
@@ -1341,6 +1652,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
             {editable && block.items.length < 6 && (
               <button
                 type="button"
+                className="lm-pitch-stage-add"
                 onClick={(e) => {
                   e.stopPropagation();
                   updateBlock(block.id, (b) =>
@@ -1362,7 +1674,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                       : b,
                   );
                 }}
-                style={{ ...blockControlBtnStyle, alignSelf: "flex-end" }}
+                style={{ ...blockControlBtnStyle, alignSelf: "flex-end", marginTop: isEditorialRail ? 8 : 0 }}
               >
                 + {pm.addBullet}
               </button>
@@ -1372,6 +1684,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
       }
 
       case "table": {
+        const isFirstColWide = block.columns.length >= 3;
         return (
           <div
             key={block.id}
@@ -1382,7 +1695,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
               width: rect.w,
               height: rect.h,
               backgroundColor: hex8ToCss(theme.bgSurface),
-              border: `1.5px solid ${hex8ToCss(theme.borderStrong)}`,
+              border: `1.5px solid ${hex8ToCss(theme.borderHairline)}`,
               borderRadius: theme.radiusCard,
               overflow: "hidden",
               boxShadow: cardShadow,
@@ -1398,19 +1711,39 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                 tableLayout: "fixed",
               }}
             >
+              <colgroup>
+                {block.columns.map((_, ci) => (
+                  <col
+                    key={ci}
+                    style={{
+                      width: isFirstColWide
+                        ? ci === 0
+                          ? "26%"
+                          : `${74 / (block.columns.length - 1)}%`
+                        : `${100 / block.columns.length}%`,
+                    }}
+                  />
+                ))}
+              </colgroup>
               <thead>
-                <tr style={{ backgroundColor: hex8ToCss(theme.accentPrimary) }}>
+                <tr
+                  style={{
+                    backgroundColor: hex8ToCss(theme.bgSurfaceAlt),
+                    borderBottom: `2px solid ${hex8ToCss(theme.accentPrimary)}`,
+                  }}
+                >
                   {block.columns.map((col, ci) => (
                     <th
                       key={ci}
                       style={{
                         textAlign: "left",
-                        padding: "16px 20px",
-                        fontSize: pt(typo.bodyPt),
-                        fontWeight: 700,
-                        color: hex8ToCss(theme.textOnAccent),
-                        borderRight:
-                          ci < block.columns.length - 1 ? `1px solid ${hex8ToCss(theme.borderHairline)}` : undefined,
+                        padding: "16px 22px",
+                        fontSize: pt(Math.max(12, typo.captionPt + 1)),
+                        fontFamily: theme.fontMono,
+                        letterSpacing: "0.05em",
+                        textTransform: "uppercase",
+                        fontWeight: 800,
+                        color: ci === 0 ? hex8ToCss(theme.accentPrimary) : hex8ToCss(theme.textSecondary),
                       }}
                     >
                       {col}
@@ -1422,6 +1755,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                 {block.rows.map((row, ri) => (
                   <tr
                     key={ri}
+                    className="lm-pitch-card group"
                     style={{
                       backgroundColor: row.highlight
                         ? hex8ToCss(theme.bgAccentTint)
@@ -1435,19 +1769,21 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                       <td
                         key={ci}
                         style={{
-                          padding: "14px 20px",
-                          verticalAlign: "top",
-                          fontSize: pt(Math.max(15, typo.bodyPt - 1)),
-                          lineHeight: 1.42,
+                          padding: "14px 22px",
+                          verticalAlign: "middle",
+                          fontSize: pt(Math.max(15, typo.bodyPt - 0.5)),
+                          lineHeight: 1.44,
                           fontWeight: ci === 0 ? 700 : 400,
+                          borderLeft:
+                            ci === 0 && row.highlight
+                              ? `4px solid ${hex8ToCss(theme.accentPrimary)}`
+                              : undefined,
                           color:
                             cell.epistemic === "placeholder"
                               ? hex8ToCss(theme.semanticWarn)
                               : ci === 0
                                 ? hex8ToCss(theme.textPrimary)
                                 : hex8ToCss(theme.textSecondary),
-                          borderRight:
-                            ci < row.cells.length - 1 ? `1px solid ${hex8ToCss(theme.borderHairline)}` : undefined,
                         }}
                       >
                         <InlineEditable
@@ -1524,6 +1860,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                         {editable && ci === row.cells.length - 1 && block.rows.length > 1 && (
                           <button
                             type="button"
+                            className="lm-pitch-hover-ctrl"
                             aria-label={isZh ? "删除行" : "Delete row"}
                             onClick={(e) => {
                               e.stopPropagation();
@@ -1546,12 +1883,11 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
             </table>
             {editable && block.rows.length < 8 && (
               <div
+                className="lm-pitch-stage-add"
                 style={{
-                  padding: "6px 12px",
-                  borderTop: `1px solid ${hex8ToCss(theme.borderHairline)}`,
-                  display: "flex",
-                  justifyContent: "flex-end",
-                  backgroundColor: hex8ToCss(theme.bgSurfaceAlt),
+                  position: "absolute",
+                  right: 12,
+                  bottom: 10,
                 }}
               >
                 <button
@@ -1653,6 +1989,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                   </div>
                   {/* Milestone Card */}
                   <div
+                    className="lm-pitch-card group"
                     style={{
                       position: "absolute",
                       left: r.x,
@@ -1674,6 +2011,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                     <div className="flex flex-wrap items-center gap-1.5">
                       {(item.timeframe || editable) && (
                         <span
+                          className={!item.timeframe ? "lm-pitch-hover-ctrl" : undefined}
                           style={{
                             fontSize: pt(11),
                             fontFamily: theme.fontMono,
@@ -1721,6 +2059,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                       {editable && block.items.length > 1 && (
                         <button
                           type="button"
+                          className="lm-pitch-hover-ctrl"
                           aria-label={isZh ? "删除里程碑" : "Delete milestone"}
                           onClick={(e) => {
                             e.stopPropagation();
@@ -1812,6 +2151,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
             {editable && block.items.length < 6 && (
               <button
                 type="button"
+                className="lm-pitch-stage-add"
                 onClick={(e) => {
                   e.stopPropagation();
                   updateBlock(block.id, (b) =>
@@ -1871,7 +2211,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
             }}
           >
             {editable && (
-              <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+              <div className="lm-pitch-stage-add mb-2 flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-1">
                   <span style={{ fontSize: 12, fontWeight: 700, color: hex8ToCss(theme.textMuted) }}>
                     {pm.depthLabel}:
@@ -2287,6 +2627,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
               return (
                 <div
                   key={`${block.id}-${pos}`}
+                  className="lm-pitch-card group"
                   data-quadrant-cell={pos}
                   style={{
                     position: "absolute",
@@ -2332,6 +2673,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                       {editable && block.items.length < 12 && (
                         <button
                           type="button"
+                          className="lm-pitch-hover-ctrl"
                           aria-label={isZh ? `新增 ${pos.toUpperCase()} 象限项` : `Add item to ${pos.toUpperCase()}`}
                           onClick={(e) => {
                             e.stopPropagation();
@@ -2404,7 +2746,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                             </span>
                             <div className="flex shrink-0 items-center gap-1">
                               {editable ? (
-                                <>
+                                <div className="lm-pitch-hover-ctrl flex items-center gap-1">
                                   <select
                                     aria-label={isZh ? "切换象限" : "Switch quadrant"}
                                     value={item.quadrant}
@@ -2456,7 +2798,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                                       ×
                                     </button>
                                   )}
-                                </>
+                                </div>
                               ) : item.badge ? (
                                 <span
                                   style={{
@@ -2529,19 +2871,17 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
     }
   };
 
-  const isHero = s.archetype === "hero-cover";
-  const isDivider = s.archetype === "section-divider";
-
   return (
     <div
+      className="lm-pitch-stage"
       data-pitch-slide-id={s.slideId}
       data-pitch-archetype={s.archetype}
       style={{
         position: "relative",
         width: PITCH_STAGE_WIDTH_PX,
         height: PITCH_STAGE_HEIGHT_PX,
-        backgroundColor: hex8ToCss(theme.bgCanvas),
-        color: hex8ToCss(theme.textPrimary),
+        backgroundColor: hex8ToCss(isHero || isDivider ? theme.bgHero : theme.bgCanvas),
+        color: hex8ToCss(isHero || isDivider ? theme.textOnHero : theme.textPrimary),
         fontFamily: theme.fontBody,
         overflow: "hidden",
         userSelect: mode === "studio" ? "text" : "none",
@@ -2554,27 +2894,14 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
           top: 0,
           left: 0,
           right: 0,
-          height: isHero || isDivider ? 8 : 5,
-          background: `linear-gradient(90deg, ${hex8ToCss(theme.accentPrimary)}, ${hex8ToCss(theme.accentSecondary)})`,
+          height: isHero || isDivider ? 6 : 4,
+          background: `linear-gradient(90deg, ${hex8ToCss(isHero || isDivider ? theme.heroAccent : theme.accentPrimary)}, ${hex8ToCss(theme.accentSecondary)})`,
+          zIndex: 2,
         }}
       />
 
-      {/* Ambient decorative geometry for cover & section divider */}
-      {(isHero || isDivider) && (
-        <div
-          aria-hidden="true"
-          style={{
-            position: "absolute",
-            right: -120,
-            top: -120,
-            width: 560,
-            height: 560,
-            borderRadius: "50%",
-            background: `radial-gradient(circle, ${hex8ToCss(theme.bgAccentTint)} 0%, transparent 72%)`,
-            pointerEvents: "none",
-          }}
-        />
-      )}
+      {/* Curated per-theme architectural backdrop */}
+      {renderSlideBackdrop()}
 
       {/* Header Region */}
       <header
@@ -2597,27 +2924,50 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
               : undefined,
           paddingLeft: !isHero && !isDivider && theme.headerRuleStyle === "left-bar" ? 20 : 0,
           paddingBottom: !isHero && !isDivider && theme.headerRuleStyle === "hairline-bottom" ? 10 : 0,
+          zIndex: 1,
         }}
       >
         {s.eyebrow && (
-          <div style={{ marginBottom: isHero || isDivider ? 16 : 8 }}>
+          <div style={{ marginBottom: isHero || isDivider ? 22 : 8 }}>
             <span
               style={{
-                display: "inline-block",
-                fontSize: pt(isDivider ? 18 : typo.captionPt),
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 8,
+                fontSize: pt(isDivider ? 16 : isHero ? 12.5 : typo.captionPt),
                 fontFamily: theme.fontMono,
                 fontWeight: 700,
-                letterSpacing: "0.1em",
+                letterSpacing: "0.12em",
                 textTransform: "uppercase",
-                color: hex8ToCss(theme.accentPrimary),
+                color: hex8ToCss(isHero || isDivider ? theme.heroAccent : theme.accentPrimary),
                 backgroundColor:
+                  isHero || isDivider
+                    ? "rgba(255,255,255,0.08)"
+                    : theme.headerRuleStyle === "eyebrow-pill"
+                      ? hex8ToCss(theme.bgAccentTint)
+                      : "transparent",
+                border:
+                  isHero || isDivider
+                    ? `1px solid ${hex8ToCss(theme.heroAccent)}44`
+                    : undefined,
+                padding:
                   theme.headerRuleStyle === "eyebrow-pill" || isHero || isDivider
-                    ? hex8ToCss(theme.bgAccentTint)
-                    : "transparent",
-                padding: theme.headerRuleStyle === "eyebrow-pill" || isHero || isDivider ? "4px 14px" : 0,
+                    ? "5px 15px"
+                    : 0,
                 borderRadius: 999,
               }}
             >
+              {(isHero || isDivider) && (
+                <span
+                  aria-hidden="true"
+                  style={{
+                    width: 7,
+                    height: 7,
+                    borderRadius: 999,
+                    backgroundColor: hex8ToCss(theme.heroAccent),
+                  }}
+                />
+              )}
               {s.eyebrow}
             </span>
           </div>
@@ -2627,11 +2977,11 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
           style={{
             margin: 0,
             fontFamily: theme.fontDisplay,
-            fontSize: pt(typo.headlinePt),
+            fontSize: pt(isHero ? 54 : isDivider ? 48 : typo.headlinePt),
             fontWeight: 800,
-            lineHeight: 1.18,
-            letterSpacing: "-0.02em",
-            color: hex8ToCss(theme.textPrimary),
+            lineHeight: isHero || isDivider ? 1.1 : 1.18,
+            letterSpacing: isHero || isDivider ? "-0.03em" : "-0.02em",
+            color: hex8ToCss(isHero || isDivider ? theme.textOnHero : theme.textPrimary),
           }}
         >
           <InlineEditable
@@ -2644,14 +2994,27 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
           />
         </h1>
 
+        {(isHero || isDivider) && (
+          <div
+            aria-hidden="true"
+            style={{
+              width: 96,
+              height: 4,
+              borderRadius: 999,
+              marginTop: 22,
+              background: `linear-gradient(90deg, ${hex8ToCss(theme.heroAccent)}, ${hex8ToCss(theme.accentSecondary)})`,
+            }}
+          />
+        )}
+
         {s.subheadline && (
           <p
             style={{
-              margin: "12px 0 0 0",
-              fontSize: pt(typo.subheadlinePt),
-              lineHeight: 1.42,
-              color: hex8ToCss(theme.textSecondary),
-              maxWidth: isHero || isDivider ? 1120 : undefined,
+              margin: isHero || isDivider ? "20px 0 0 0" : "10px 0 0 0",
+              fontSize: pt(isHero || isDivider ? 21 : typo.subheadlinePt),
+              lineHeight: 1.46,
+              color: hex8ToCss(isHero || isDivider ? theme.textMutedOnHero : theme.textSecondary),
+              maxWidth: isHero || isDivider ? 1040 : undefined,
             }}
           >
             <InlineEditable
@@ -2681,18 +3044,26 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
           top: computed.footerRect.y,
           width: computed.footerRect.w,
           height: computed.footerRect.h,
-          borderTop: `1px solid ${hex8ToCss(theme.borderHairline)}`,
+          borderTop: `1px solid ${
+            isHero || isDivider ? "rgba(255,255,255,0.16)" : hex8ToCss(theme.borderHairline)
+          }`,
           display: "flex",
           alignItems: "center",
           justifyContent: "space-between",
           gap: 16,
           fontSize: pt(typo.captionPt),
-          color: hex8ToCss(theme.textMuted),
+          color: hex8ToCss(isHero || isDivider ? theme.textMutedOnHero : theme.textMuted),
+          zIndex: 1,
         }}
       >
         <div className="min-w-0 flex-1 truncate">
           {s.footerTakeaway ? (
-            <span style={{ color: hex8ToCss(theme.textSecondary), fontWeight: 600 }}>
+            <span
+              style={{
+                color: hex8ToCss(isHero || isDivider ? theme.textOnHero : theme.textSecondary),
+                fontWeight: 600,
+              }}
+            >
               <InlineEditable
                 value={s.footerTakeaway.text}
                 rawValue={slide.footerTakeaway?.text}
@@ -2720,8 +3091,41 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
             <span>{doc.sheets.find((sh) => sh.id === (sheetId ?? doc.activeSheetId))?.title ?? ""}</span>
           )}
         </div>
-        <div style={{ fontFamily: theme.fontMono, fontWeight: 700, flexShrink: 0 }}>
-          {String(slideIndex + 1).padStart(2, "0")} / {String(totalSlides).padStart(2, "0")}
+        <div
+          style={{
+            fontFamily: theme.fontMono,
+            fontWeight: 700,
+            flexShrink: 0,
+            display: "flex",
+            alignItems: "center",
+            gap: 10,
+          }}
+        >
+          <span
+            aria-hidden="true"
+            style={{
+              width: 56,
+              height: 3,
+              borderRadius: 999,
+              backgroundColor:
+                isHero || isDivider ? "rgba(255,255,255,0.18)" : hex8ToCss(theme.borderHairline),
+              overflow: "hidden",
+              display: "inline-block",
+            }}
+          >
+            <span
+              style={{
+                display: "block",
+                height: "100%",
+                width: `${Math.round(((slideIndex + 1) / Math.max(1, totalSlides)) * 100)}%`,
+                backgroundColor: hex8ToCss(isHero || isDivider ? theme.heroAccent : theme.accentPrimary),
+                borderRadius: 999,
+              }}
+            />
+          </span>
+          <span>
+            {String(slideIndex + 1).padStart(2, "0")} / {String(totalSlides).padStart(2, "0")}
+          </span>
         </div>
       </footer>
     </div>

@@ -753,11 +753,16 @@ describe("Pitch v2 Core Engine (@loomind/core)", () => {
       expect(contrastRatio(spec.textPrimary, spec.bgCanvas)).toBeGreaterThanOrEqual(7.0);
       expect(contrastRatio(spec.accentPrimary, spec.bgCanvas)).toBeGreaterThanOrEqual(3.0);
       expect(contrastRatio(spec.textOnAccent, spec.accentPrimary)).toBeGreaterThanOrEqual(4.5);
+      // Dramatic Hero/Divider surface contrast checks
+      expect(contrastRatio(spec.textOnHero, spec.bgHero)).toBeGreaterThanOrEqual(7.0);
+      expect(contrastRatio(spec.textMutedOnHero, spec.bgHero)).toBeGreaterThanOrEqual(4.5);
+      expect(contrastRatio(spec.heroAccent, spec.bgHero)).toBeGreaterThanOrEqual(3.0);
 
       const hostileAccent = spec.isDark ? "#0A0A0A" : "#FAFAFA";
       const guarded = getPresentationTheme(spec.id, spec.isDark ? "dark" : "light", hostileAccent);
       expect(contrastRatio(guarded.accentPrimary, guarded.bgCanvas)).toBeGreaterThanOrEqual(3.0);
       expect(contrastRatio(guarded.textOnAccent, guarded.accentPrimary)).toBeGreaterThanOrEqual(4.5);
+      expect(contrastRatio(guarded.heroAccent, guarded.bgHero)).toBeGreaterThanOrEqual(3.0);
     }
 
     const quadBlock: QuadrantSlideBlock = {

@@ -169,6 +169,40 @@
   animation: mindmap-pitch-slide-in 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
+/* Pitch Studio hover-reveal editing chrome: keeps slides crisp & presentation-grade
+   at rest while revealing inline reorder/delete/add controls on hover, focus, or touch. */
+.lm-pitch-stage .lm-pitch-hover-ctrl {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 140ms ease;
+}
+
+.lm-pitch-stage .lm-pitch-card:hover .lm-pitch-hover-ctrl,
+.lm-pitch-stage .lm-pitch-card:focus-within .lm-pitch-hover-ctrl,
+.lm-pitch-stage .lm-pitch-hover-ctrl:focus-within {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.lm-pitch-stage .lm-pitch-stage-add {
+  opacity: 0.18;
+  transition: opacity 150ms ease, transform 150ms ease;
+}
+
+.lm-pitch-stage:hover .lm-pitch-stage-add,
+.lm-pitch-stage .lm-pitch-stage-add:focus-within,
+.lm-pitch-stage .lm-pitch-stage-add:hover {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .lm-pitch-stage .lm-pitch-hover-ctrl,
+  .lm-pitch-stage .lm-pitch-stage-add {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .lm-editor-theme *,
   .lm-editor-theme ::before,
