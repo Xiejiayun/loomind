@@ -1,316 +1,129 @@
 # Office 文档与 YouTube 视频集成技术与产品方案
 
 - **日期**：2026-12-11
-- **代码基线**：`main @ a1442f7`
-- **适用范围**：`@loomind/core`（OOXML 解码器、引用与导入契约）、`@loomind/ai`（来源切段、时间戳识别与意图引导）、`@loomind/editor`（前端 YouTube 悬浮小窗播放器、节点/证据抽屉触发、导入对话框）、`apps/web`（首页创作流、`_headers` CSP/Referrer 策略、Worker 私有资料搜网分流）
-- **文档定位**：面向后续开发排期的架构设计规格与分阶段实施蓝图（本 PR 仅交付方案文档，不包含功能实现或线上变更）。
+- **审阅基线**：`main @ 3ee188e`。本文描述待实现的产品与接口契约。
+- **范围**：`@loomind/core` 解析 Office 并保存兼容引用，`@loomind/ai` 选择与核对证据，`@loomind/editor` 负责证据展示和视频回看，`apps/web` 承接资料选择、生成请求和云同步。[产品战略](LOOMIND_PRODUCT_VISION_AND_STRATEGY.md)
 
----
+## 1. 第一版要回答的问题
 
-## 1. 背景与核心结论
+用户带来一份访谈和一份项目报告，问“下周先解决什么？”第一版允许在同一问题下加入多份粘贴文本和 DOCX。导图围绕问题组织判断，在同一节点并排呈现相关材料的原句与定位，区分共同观察、尚有分歧的解释和下一步需要验证的事。材料只支持一个来源时如实显示一个，材料不足时指出缺口。
 
-### 1.1 架构红线（为什么不能照搬传统后端方案）
+例如，访谈把首图保存失败归因于空白页，项目报告则认为保存按钮难找。图中应保留两种解释及各自的出处，并提出“观察新用户首次创建，记录退出发生在获得内容之前还是点击保存时”这一验证动作。此处是验收用例，验证动作应标为推断或建议。
 
-Loomind 在演进中确立了极简、零固定云费的边缘架构约束（参见 [`apps/web/wrangler.jsonc`](../apps/web/wrangler.jsonc)、[`docs/MULTI_MODEL_SETUP.md`](MULTI_MODEL_SETUP.md) 与历史提交 `#185` / `#187` / `#188` / `#220`）：
+首期用粘贴文本和 DOCX 验证这段体验。PPTX、XLSX 和字幕随后复用同一套来源与引用契约。单个 Office 文件的按结构直导以及编辑器内播放，各有独立的入口和验收。
 
-1. **纯 Cloudflare Workers + D1**：生产不依赖 R2、KV、Durable Objects、独立转码/爬虫代理或云端 OCR 服务。
-2. **文档体积预算**：单张导图云同步上限 4 MiB UTF-8 JSON，AI 请求体上限 128 KiB（[`docs/AI_STREAM_LIMITS.md`](AI_STREAM_LIMITS.md)），最多携带 24 段 `sourcePassages`。
-3. **已有成熟底座可复用**：
-   - `fflate` 已内置于 [`packages/core/package.json`](../packages/core/package.json) 与 [`apps/web/package.json`](../apps/web/package.json)，且 [`packages/core/src/io/xmind.ts`](../packages/core/src/io/xmind.ts) 已实现带防炸弹限额的流式 ZIP 解压与安全 XML 实体解码；
-   - 节点模型已内置 `href` 与一等证据溯源字段 `TopicProvenance` / `TopicCitation`（[`packages/core/src/model/document.ts`](../packages/core/src/model/document.ts)），编辑器已有 [`EvidenceDrawer.tsx`](../packages/editor/src/chrome/EvidenceDrawer.tsx)；
-   - 首页创作流 [`apps/web/src/home-composer.ts`](../apps/web/src/home-composer.ts) 已打通长文切段生成 `sourcePassages` 的端到端链路。
+## 2. 从材料到可核对的导图
 
-### 1.2 核心战略判断
+1. **浏览器收集。** 为每份材料保留独立身份，解析成候选原文片段和定位。原文件留在本地，沿用 Workers + D1 部署。用户只选择结构直导时，在浏览器完成转换。[部署配置](../apps/web/wrangler.jsonc) · [单文件导入入口](../apps/web/src/file-import.ts)
+2. **按问题选段。** 从选中的来源各取与问题相关的原文，再按相关性分配剩余预算。选择顺序不能使长文件耗尽全部名额。有来源未选入时，预检显示原因、可调整的范围，以及每份材料实际会发送的片段数。[请求上限](AI_STREAM_LIMITS.md)
+3. **模型归纳。** 提交问题、选定片段和资料模式。模型输出结论及支持它的片段 ID，程序核对 ID 并回填引用。模型归纳、实验建议和原文分别展示。
+4. **保存和回看。** 保存导图时一并保存已引用的原文摘录、来源名和定位，重新打开图仍可核对。原 Office 文件和未选用的全文留在本地。字幕引用可回到对应视频。普通 Office 引用展示文档名与位置。[节点引用模型](../packages/core/src/model/document.ts) · [证据抽屉](../packages/editor/src/chrome/EvidenceDrawer.tsx)
 
-| 集成方向 | 结论 | 核心实现原则 | 明确不做（Anti-Goals） |
-| --- | --- | --- | --- |
-| **Office 文档（`.docx` / `.pptx` / `.xlsx`）** | **高优先级引入** | **100% 浏览器本地解析**（复用 `fflate` 解压 OOXML）→ 支持「按文档结构直导导图」与「切分为带坐标 `sourcePassages` 交给 AI 提炼并落盘 `EvidenceDrawer` 溯源」；原始文件不上传服务器 | 不做老旧二进制 `.doc/.ppt/.xls`；不做扫描件/图片 OCR；不做云端文件托管或原文件持久化 |
-| **YouTube 视频（前端悬浮小窗 + 字幕时间戳）** | **高性价比引入** | ① **编辑器外层悬浮小窗（Mini-Player）**，点击节点 `href` 或 `EvidenceDrawer` 中的 YouTube 链接直接原位/带时间戳播放；<br>② **前端识别粘贴的 YouTube 字幕 / `.srt` / `.vtt`**，自动提取时间戳并拼接 `https://youtu.be/<id>?t=<sec>` 溯源链接 | 不在 Worker 端自建 YouTube 反爬/字幕抓取器；不做音频下载与 ASR 转写；绝不把 `<iframe>` 塞进画布节点 `TopicCard` |
+## 3. Office 文档集成方案
 
----
+### 3.1 本地解析与容量预算
 
-## 2. 总体协同架构
+原始文件留在浏览器。第一阶段把粘贴文本和 DOCX 解析成按原文排序的候选片段，第二阶段为 PPTX、XLSX 提供同一输出。用户选择 AI 提炼时，浏览器将问题、入选原文及定位发送给 Worker 和配置的模型服务。用户也可以只在本地按文件结构建图。
 
-```text
-┌────────────────────────────────────────────────────────────────────────────┐
-│                        浏览器客户端（零原文件上传）                         │
-│                                                                            │
-│  [1. Office 文档解析器 (@loomind/core/io/office)]                          │
-│    .docx / .pptx / .xlsx ──▶ fflate 有界解压 ──▶ OOXML 结构解析            │
-│      ├─ 路径 A（直导）：标题树 / 幻灯片树 / 工作表树 ──▶ MindmapDocument    │
-│      └─ 路径 B（AI 提炼）：带 locator (§/Slide/Sheet!Range) 的 24 段摘要    │
-│                                                                            │
-│  [2. YouTube 字幕与链接解析 (@loomind/ai/intent + @loomind/editor)]        │
-│    • 粘贴字幕 / 导入 .srt .vtt ──▶ 时间戳切段 (locator: "12:34")           │
-│    • 关联视频 URL ──▶ 自动生成带 ?t=754 的 TopicCitation.url               │
-│                                                                            │
-│  [3. 前端悬浮视频小窗 (FloatingYouTubePlayer @ MindmapEditor 外层)]        │
-│    • 挂载于画布外层（与 EvidenceDrawer 同级），不随缩放/RBush 裁剪销毁      │
-│    • 严格解析 11 位 videoId + 非负 start 秒，仅拼 youtube-nocookie.com     │
-│    • 支持拖拽、缩放、折叠胶囊、跨节点无缝跳转时间戳、外链兜底               │
-└───────────────────────────────────────┬────────────────────────────────────┘
-                                        │ POST /api/ai/stream (<= 128 KiB)
-                                        │ 携带 sourcePassages + groundingPolicy
-                                        ▼
-┌────────────────────────────────────────────────────────────────────────────┐
-│                   Cloudflare Worker (apps/web/worker/ai.ts)                │
-│                                                                            │
-│  • 私有资料分流护栏：当请求携带私有文档 sourcePassages 且策略为            │
-│    `user_sources_only` 时，允许显式跳过强制公网搜索（防机密外泄与结果污染）│
-│  • 保持既有 128 KiB 请求体预算、配额扣减/退款与 Stage 3 幻觉引用核验       │
-└────────────────────────────────────────────────────────────────────────────┘
-```
+- 复用 [XMind 有界解压](../packages/core/src/io/xmind.ts) 的 `fflate` 逻辑。每份压缩包最多 24 MiB、512 个条目，每个 XML 解压后最多 4 MiB，所有选中 XML 解压后合计最多 16 MiB。按实际产出字节计数，超限即停止。仅展开识别出的 XML 部件和关系文件，略过图片、宏及其他二进制部件。
+- ZIP 条目名须在包根内。内部关系的 `Target` 按所属**源部件**的位置解析，允许幻灯片指向 `../notesSlides/notesSlide7.xml` 这样的合法相对路径。归一化后核对目标的部件类型和允许路径，拒绝越出包根的目标，忽略外部关系。遇到 DTD 或实体声明即拒绝该 XML，禁用外部资源解析。
+- 在创建、替换或同步地图前，校验 `MindmapDocumentSchema`、文档不变量以及最终 JSON 的 UTF-8 字节数。超过 [4 MiB 云同步上限](../apps/web/src/drafts/shared.ts) 时，预检给出实际大小，允许选择部分章节、页或工作表，或分图保存。只有确认后的产物才替换当前图。
 
----
+### 3.2 格式映射、来源标识与片段选择
 
-## 3. Office 文档集成方案（`.docx` / `.pptx` / `.xlsx`）
-
-### 3.1 为什么采用纯前端 OOXML 解码
-
-- **零新增云依赖与零存储成本**：原始 Office 文件（动辄 5–20 MiB）留在用户浏览器内存中解析，绝不进入 D1 4 MiB 文档或 Worker 内存。
-- **零新增重型第三方库**：三种格式均为标准 OpenXML ZIP 包（`[Content_Types].xml` + 关系 XML + 正文 XML），可直接复用 `packages/core` 已有的 `fflate` 流式有界解压方案，保持 `@loomind/core` 零外部运行时膨胀且兼容 SDK 打包（`pnpm run test:packages`）。
-- **隐私安全**：用户上传公司内部 PRD、财报或方案 PPT 时，仅提炼后的结构化文本进入当前会话（且在“仅基于文档”模式下不发送关键词至公网搜索引擎）。
-
-### 3.2 模块划分与格式映射规范
-
-在 `packages/core/src/io/` 新增共享基础设施与解码模块：
-
-1. **抽出共享安全工具 `packages/core/src/io/zip-xml.ts`**（复用并抽象 [`xmind.ts`](../packages/core/src/io/xmind.ts#L635-L715) 已有逻辑）：
-   - **ZIP 炸弹防护硬限额**：
-     - 单文件上传体积上限：`24 MiB`；
-     - 最大条目数：`512`（Office 媒体资源多，需仅白名单读取目标 XML 条目，直接跳过 `word/media/*`、`ppt/media/*`、`xl/media/*` 二进制大文件，不解压媒体字节）；
-     - 单个 XML 条目解压上限：`4 MiB`；所有白名单 XML 解压总量上限：`16 MiB`；
-     - 路径穿越校验（拒绝含 `..`、绝对路径或非预期前缀的条目）。
-   - **XML 实体安全解码**：仅解析文本节点与受控属性，**严禁**解析外部实体（XXE）或执行任何内联脚本，同时将 `<!DOCTYPE` / `<!ENTITY` 声明直接拒绝或剥离。
-
-2. **三种格式的解析与导图映射契约（`packages/core/src/io/office.ts`）**：
-
-| 格式 | 读取的白名单 XML 条目 | 提取内容 | 直接建图默认结构 | AI 溯源 `locator` 格式 |
-| --- | --- | --- | --- | --- |
-| **Word (`.docx`)** | `word/document.xml`、`word/styles.xml`、`word/numbering.xml`（可选） | 按 `w:pStyle`（`Heading1..Heading6` / 中英文标题样式名）构建层级树；正文段落与表格文本（`w:tbl`）归属最近标题；自动跳过页眉页脚噪音 | `mindmap` / `logic`（按标题层级生成节点，正文挂为 `note` 或子节点） | `§2.1` 或 `H2: 架构设计` |
-| **PowerPoint (`.pptx`)** | `ppt/presentation.xml`、`ppt/_rels/presentation.xml.rels`、`ppt/slides/slide*.xml`、`ppt/notesSlides/notesSlide*.xml` | 按演示文稿真实播放顺序读取每页标题（`p:ph type="title"/"ctrTitle"`）、要点正文与演讲者备注（`notesSlide`） | `logic` / `timeline`（每页幻灯片为一个主分支，正文为子主题，演讲备注写入 `topic.note`） | `Slide 4` / `Slide 4 (Notes)` |
-| **Excel (`.xlsx`)** | `xl/workbook.xml`、`xl/_rels/workbook.xml.rels`、`xl/sharedStrings.xml`、`xl/worksheets/sheet*.xml` | 还原 `sharedStrings` 索引与行/列坐标；将首行识别为列头，后续行转为带 `TopicProperty`（最多 8 列，契合 `MindmapTopic.properties`）的记录节点；超过 150 行时按分块摘要截断并给出诊断提示 | `treeTable` / `matrix`（多 Sheet 映射为多 `MindmapSheet`，上限遵循 `MAX_SHEETS_PER_DOCUMENT`） | `Sheet1!A1:F25` |
-
-3. **统一诊断与解析输出结构**：
-
-```ts
-export type OfficeFileFormat = "docx" | "pptx" | "xlsx";
-
-export interface OfficePassage {
-  id: string;
-  sourceName: string;
-  sourceKind: "office";
-  locator: string;          // e.g. "Slide 4", "§2.1 成本评估", "Sheet1!A1:E20"
-  quote: string;            // <= 800 chars，对齐 Worker sourcePassages 单段上限
-}
-
-export interface OfficeParseReport {
-  format: OfficeFileFormat;
-  fileName: string;
-  sectionCount: number;     // 标题节数 / Slide 页数 / Sheet 数量
-  extractedChars: number;
-  truncated: boolean;
-  warnings: string[];       // 如：加密文档、含纯图/扫描页未做 OCR、超出节点/行数上限已截断
-}
-
-export interface OfficeParseResult {
-  document: MindmapDocument;     // 供「按文档结构直接建图」使用，必过 MindmapDocumentSchema + validateDocumentInvariants
-  passages: OfficePassage[];     // 供「AI 深度提炼（带 EvidenceDrawer 溯源）」使用，上限 24 段
-  recommendedStructure: MindmapStructure;
-  report: OfficeParseReport;
-}
-```
-
-### 3.3 数据模型与协议兼容性扩展
-
-当前 [`packages/core/src/model/document.ts`](../packages/core/src/model/document.ts#L134-L145) 与 [`packages/core/src/model/schema.ts`](../packages/core/src/model/schema.ts#L157-L171) 中 `TopicCitation.sourceKind` 枚举为 `"pdf" | "web" | "text" | "search"`，Worker [`apps/web/worker/ai.ts`](../apps/web/worker/ai.ts#L429-L430) 接收的 `sourcePassages[].sourceKind` 为 `"pdf" | "web" | "text"`。
-
-- **向后兼容方案**：
-  - 方案 A（推荐）：在 `TopicCitationSchema` 与 `WorkerSourcePassage` 的 `sourceKind` 枚举中平滑新增 `"office"` 与 `"video"`，同时为旧版消费者（或无法识别新枚举的调用方）在 `EvidenceDrawer` 中保留默认图标回退。
-  - 若需要严格保持 `@loomind/core` v0.1 枚举不变，也可以在过渡期将 Office 映射为 `"text"`、YouTube 映射为 `"web"`，通过 `locator` 前缀（`Slide 4`、`03:25`）区分；待统一发版时再升级联合类型。**建议一步到位扩展枚举并补充兼容性单测，因为历史文档只增不删枚举值完全向后兼容。**
-
-### 3.4 与现有 AI 管线的关键衔接：私有文档防外泄策略
-
-当前 [`apps/web/wrangler.jsonc`](../apps/web/wrangler.jsonc#L22) 默认开启 `PRO_WEB_SEARCH_REQUIRED=true`，[`apps/web/worker/ai.ts`](../apps/web/worker/ai.ts#L813-L817) 会在每轮真实 Pro 请求前强制触发主模型联网搜索。
-
-针对用户导入的私有 Office 文档，如果不调整该策略会带来三个问题：
-1. **隐私风险**：把内部 PRD / 财报里的项目代号发往公网搜索；
-2. **内容污染**：公网泛百科结果冲淡或覆盖用户文档本身的事实；
-3. **无谓延迟**：多等待数秒到数十秒的联网检索。
-
-**设计规范**：
-- 前端提交 Office 文档 AI 提炼时，提供两种清晰模式开关（默认选 1）：
-  1. **「仅依据文档（推荐 · 保护隐私）」**：传递 `userIntentHints: { groundingPolicy: "user_sources_only", researchMode: "off" }`；
-  2. **「文档 + 联网补充」**：传递 `userIntentHints: { groundingPolicy: "web_verify", researchMode: "auto" }`。
-- Worker 侧（[`apps/web/worker/ai.ts`](../apps/web/worker/ai.ts#L813-L818)）：
-  - 当且仅当 `req.sourcePassages?.length > 0` **且** 显式声明 `groundingPolicy === "user_sources_only"`（且未要求强制联网）时，允许跳过 `searchWithProGateway`，将 `measurement.intent({ groundingUsed: "user_sources" })` 记账，同时在 `meta` / `step` 事件中清晰告知前端「本次仅基于上传文档生成，未执行公网搜索」。
-  - 普通纯文本提问依然 100% 维持 `PRO_WEB_SEARCH_REQUIRED=true` 的既有生产行为，不影响现有单测（`ai-required-search.test.ts`）。
-
-### 3.5 前端入口与交互流
-
-1. **首页创作框（[`WorkspaceApp.tsx`](../apps/web/src/WorkspaceApp.tsx#L771-L777) & [`file-import.ts`](../apps/web/src/file-import.ts)）**：
-   - 将文件选择器和拖拽上传扩展支持 `.docx, .pptx, .xlsx`（同时明确对 `.doc/.ppt/.xls` 弹出友好转换引导，而非静默报错）；
-   - 选择 Office 文件后弹出轻量预检卡（参考现有 XMind 诊断卡样式）：展示解析出的章节/页数/工作表数、截断或纯图警告，并提供双按钮：
-     - **「按文档结构直接建图」**（0 AI 额度，毫秒级打开画布）；
-     - **「AI 智能提炼与重组」**（附带“仅依据文档 / 结合联网补充”勾选，生成带 `EvidenceDrawer` 溯源的导图）。
-2. **编辑器内导入（[`ImportModal.tsx`](../packages/editor/src/chrome/ImportModal.tsx)）**：
-   - 支持直接导入 `.docx/.pptx/.xlsx` 转为结构化导图（替换前保留现有二次确认与诊断报告）。
-3. **异常与边界兜底**：
-   - 加密/受密码保护的 Office 文档（OLE2 头部 `D0 CF 11 E0` 而非 ZIP `50 4B`）：明确提示「不支持加密或旧版二进制 Office 文档，请先解除密码或另存为 `.docx/.pptx/.xlsx`」；
-   - 提取文本低于 20 字（如全图扫描 PPT/Word）：提示「未检测到可提取文字（当前不支持图片 OCR）」。
-
----
-
-## 4. YouTube 视频集成方案（前端悬浮小窗 + 字幕时间戳闭环）
-
-### 4.1 设计原则：为什么必须是“画布外层悬浮小窗”
-
-1. **严禁把 `<iframe>` 放进 [`TopicCard.tsx`](../packages/editor/src/canvas/TopicCard.tsx)**：
-   - 画布使用 CSS 缩放平移 + RBush 视口裁剪，节点移出视口即卸载 DOM，嵌入节点的视频会频繁重载丢进度；
-   - 跨域 iframe 会吞噬画布滚轮缩放与拖拽手势；
-   - 导出 SVG / PNG / PDF / PPTX 无法序列化跨域 iframe。
-2. **挂在 [`MindmapEditor.tsx`](../packages/editor/src/MindmapEditor.tsx#L903-L909) 外层（与 `EvidenceDrawer` 同级）**：
-   - 缩放/平移画布、编辑节点、切换大纲视图或切换多 Sheet 时视频全程不中断；
-   - 导图数据模型完全干净，不污染任何导出格式；
-   - 公开只读分享页 [`ReadOnlyMap.tsx`](../apps/web/src/ReadOnlyMap.tsx) 自动获得同等的小窗回看体验。
-
-### 4.2 URL 规范化与安全白名单（Zero-Trust Parser）
-
-在 `packages/editor/src/chrome/youtube-utils.ts` 实现纯函数解析器：
-
-- **允许识别的域名**：`youtube.com`、`www.youtube.com`、`m.youtube.com`、`music.youtube.com`、`youtu.be`、`www.youtube-nocookie.com`。
-- **允许识别的路径形态**：
-  - `/watch?v=<id>`
-  - `/shorts/<id>`
-  - `/live/<id>`
-  - `/embed/<id>`
-  - `youtu.be/<id>`
-- **严格校验规则**：
-  - `videoId` 必须严格匹配 `/^[A-Za-z0-9_-]{11}$/`；
-  - 时间戳支持 `t` / `start` 参数（解析纯秒数 `125` 以及复合格式 `1h2m3s` / `12m34s`，限制范围 `0 .. 86400`）；
-  - **永远不把用户输入 URL 直接赋给 `iframe.src`**，一律由白名单拼接：
-    ```text
-    https://www.youtube-nocookie.com/embed/${videoId}?start=${startSec}&autoplay=1&rel=0&modestbranding=1
-    ```
-  - 同时生成标准外链兜底地址：`https://www.youtube.com/watch?v=${videoId}${startSec > 0 ? `&t=${startSec}s` : ""}`。
-
-### 4.3 CSP 与 `Referrer-Policy` 关键配置（必避大坑）
-
-当前 [`apps/web/public/_headers`](../apps/web/public/_headers#L4-L7) 存在两处直接影响 YouTube 嵌入的响应头，落地时必须同步调整：
-
-1. **CSP `frame-src` 扩展**：
-   - 现状：`frame-src https://accounts.google.com https://challenges.cloudflare.com;`
-   - 调整为：`frame-src https://accounts.google.com https://challenges.cloudflare.com https://www.youtube-nocookie.com;`
-   - **V1 不引入 `https://www.youtube.com/iframe_api`**，因此**无需放宽 `script-src`**，保持最小安全面。
-2. **`Referrer-Policy` 避坑（防止 YouTube Error 153）**：
-   - 现状：`_headers` 第 4 行全局设置为 `Referrer-Policy: no-referrer`。当浏览器向 `youtube-nocookie.com/embed/*` 发请求时若不携带 `Referer`，YouTube 播放器在较多地区和视频上会直接报 **Error 153 / 视频不可用**。
-   - 解决方案：
-     - 在小窗 `<iframe referrerPolicy="strict-origin-when-cross-origin" ...>` 上显式声明 Referrer 策略（仅发送站点 Origin，不泄漏 `/app/:id` 或 `/view/:id` 路径与分享 token，安全边界清晰）；
-     - 将 [`apps/web/public/_headers`](../apps/web/public/_headers#L4) 静态页面头调整为 `Referrer-Policy: strict-origin-when-cross-origin`（保持 [`apps/web/worker/http.ts`](../apps/web/worker/http.ts#L16) 的 API 响应头不变，或与现有隐私审计确认无邀请凭证经路径泄漏后同步放行）；在 Chromium + WebKit 下实测真实播放请求头确保 `Referer` 为纯 Origin 且无 Error 153。
-
-### 4.4 悬浮小窗组件设计（`FloatingYouTubePlayer.tsx`）
-
-挂在 [`MindmapEditor.tsx`](../packages/editor/src/MindmapEditor.tsx) 内部根容器下，由编辑器内部轻量 React state 驱动（**不写入文档 JSON、不参与 Loro CRDT 同步、不影响 Undo 栈**）：
-
-```ts
-export interface ActiveVideoPlayerState {
-  videoId: string;
-  startSec: number;
-  title?: string;
-  sourceTopicId?: string;
-  canonicalUrl: string;
-  /** 递增 nonce，确保连续两次点击同一 videoId + 同一 startSec 时仍可重新定位播放 */
-  seekNonce: number;
-}
-```
-
-#### 核心交互与细节要求
-1. **窗口形态**：
-   - **标准态**：默认 `360 × 203`（16:9），固定在右下角上方（自动避让 `Minimap` 与 `CanvasDock`，当右侧 `AiChatPanel` / `FormatPanel` / `EvidenceDrawer` 打开时自动左移避让）；
-   - **大窗态**：一键切换 `560 × 315`（用于看清视频里的代码/图表）；
-   - **折叠胶囊态**：收起为一个轻薄标题条（不中断或按需暂停，方便腾出完整画布空间）；
-   - **关闭**：一键销毁 iframe 释放内存与音频焦点。
-2. **无卡顿拖拽（防 iframe 吞噬事件）**：
-   - 仅通过顶部标题栏拖拽定位（支持鼠标与触控 Pointer Events，限制在编辑器容器可视边界内）；
-   - 在 `isDragging === true` 期间，给 `<iframe>` 叠加一层透明 `pointer-events-auto` 遮罩或设置 `iframe` `pointer-events: none`，避免光标滑入跨域 iframe 时丢失 `pointermove`/`pointerup` 事件。
-3. **无障碍与兜底**：
-   - 标题栏常驻 **「定位到来源节点」**（若由某节点触发）与 **「在 YouTube 打开 ↗」** 按钮（应对禁止嵌入的版权视频或网络受限场景）；
-   - 键盘 `Escape` 在焦点位于小窗内时可收起或关闭；
-   - 移动端（`< 768px`）：提供顶部紧凑折叠条（点击展开 16:9 顶栏播放器或外链打开），避免悬浮窗遮死小屏画布。
-4. **SDK 宿主可控性（`@loomind/editor`）**：
-   - 在 `MindmapEditorProps` 新增可选属性 `enableVideoPreview?: boolean`（Web App 默认 `true`，外部 SDK 嵌入默认 `true` 或允许宿主按自身 CSP 显式关闭为 `false`；关闭时退回普通 `target="_blank"` 外链，零破坏性）。
-
-### 4.5 触发入口与「字幕粘贴 → 时间戳回跳」闭环
-
-1. **三处自然触发点**：
-   - **画布节点外链（[`TopicCard.tsx`](../packages/editor/src/canvas/TopicCard.tsx#L618-L636)）**：当 `topic.href.kind === "url"` 命中 YouTube URL 时，渲染播放图标按钮，点击唤起/更新小窗（同时保留右键/辅助操作外链打开）；
-   - **证据溯源抽屉（[`EvidenceDrawer.tsx`](../packages/editor/src/chrome/EvidenceDrawer.tsx#L158-L168)）**：当 `citation.url` 为 YouTube 链接时，提供「▶ 小窗定位播放（如 `12:34`）」按钮与普通外链并排；
-   - **超链接编辑弹窗（[`TopicRichEditorDialog.tsx`](../packages/editor/src/chrome/TopicRichEditorDialog.tsx#L60-L80)）**：当用户粘贴 YouTube URL 时，自动识别并显示轻量预览徽标（含提取出的时间点 `mm:ss`），可选快捷微调起始秒数。
-2. **YouTube 字幕粘贴 & `.srt` / `.vtt` 导入（零反爬、100% 稳定）**：
-   - 在 [`packages/ai/src/intent.ts`](../packages/ai/src/intent.ts) / [`apps/web/src/home-composer.ts`](../apps/web/src/home-composer.ts) 增加时间戳转录本识别器：
-     - 兼容 YouTube 网页“显示转录文本（Show transcript）”直接复制的多行格式（如 `0:00\nIntro...\n1:24\nKey point...` 或 `00:12:34 Text`）；
-     - 兼容导入 `.srt` / `.vtt` 字幕文件（纯文本解析，无外部依赖）。
-   - 若输入中同时包含一条 YouTube URL（用户贴在首行或末尾），切段生成 `sourcePassages` 时自动为每段填充：
-     - `sourceKind: "video"`
-     - `locator: "12:34"`
-     - `url: "https://youtu.be/<videoId>?t=754"`
-   - AI 生成导图后，每个核心节点自动带上对应时间戳的 `TopicCitation`——用户点击节点上的出处徽标，即可在右下角小窗精准跳到视频第 `12:34` 处回看原话。
-
-### 4.6 V2 演进预留（按需决策，V1 不提前引入）
-
-只有在 V1 上线后验证「边看视频边打点做笔记」成为高频刚需时，再评估 V2：
-- 引入 YouTube IFrame Player API（需评估放宽 `script-src` 至 `https://www.youtube.com` 的安全影响）；
-- 在小窗增加 **「+ 记当前时间点（如 14:22）到选中节点 / 新建子节点」** 快捷按钮；
-- 若上游多模型网关的 Gemini 稳定支持原生 YouTube URL 理解，再考虑在首页创作框检测单条 YouTube 链接时开放“AI 尝试理解该视频（失败自动引导粘贴字幕）”的可选入口。
-
----
-
-## 5. 分阶段实施路线图（PR 切片）
-
-建议拆分为 **3 个独立、可独立验收的小 PR** 顺序落地，严控单次改动半径：
-
-| 阶段 | 建议分支 | 核心交付 | 主要改动文件 |
-| --- | --- | --- | --- |
-| **Phase 1：YouTube 前端悬浮小窗 V1** | `feat/youtube-floating-player` | URL 白名单解析器、外层可拖拽/缩放/折叠小窗、`TopicCard` & `EvidenceDrawer` 触发、`_headers` CSP/Referrer 调整、`MindmapEditorProps.enableVideoPreview` | `packages/editor/src/chrome/youtube-utils.ts`<br>`packages/editor/src/chrome/FloatingYouTubePlayer.tsx`<br>`packages/editor/src/MindmapEditor.tsx`<br>`packages/editor/src/canvas/TopicCard.tsx`<br>`packages/editor/src/chrome/EvidenceDrawer.tsx`<br>`apps/web/public/_headers` |
-| **Phase 2：字幕时间戳解析与溯源闭环** | `feat/video-transcript-citations` | 首页创作框识别 YouTube 粘贴字幕与 `.srt`/`.vtt`、自动关联视频 `?t=` 链接并写入 `sourcePassages`、扩展 `TopicCitation.sourceKind`（含 `"video"` / `"office"`） | `packages/core/src/model/document.ts`<br>`packages/core/src/model/schema.ts`<br>`packages/ai/src/intent.ts`<br>`apps/web/src/home-composer.ts`<br>`apps/web/worker/ai.ts` |
-| **Phase 3：纯前端 Office 文档解析 + 私有文档分流** | `feat/office-client-import` | 抽出共享 `zip-xml.ts`、实现 `.docx`/`.pptx`/`.xlsx` 纯前端解析器与诊断报告、首页与 `ImportModal` 双模式入口（直导结构 / AI 提炼）、Worker `user_sources_only` 跳过公网搜索护栏 | `packages/core/src/io/zip-xml.ts`<br>`packages/core/src/io/office.ts`<br>`packages/core/src/io/xmind.ts`（复用工具）<br>`packages/editor/src/chrome/ImportModal.tsx`<br>`apps/web/src/file-import.ts`<br>`apps/web/src/WorkspaceApp.tsx`<br>`apps/web/worker/ai.ts` |
-
-> [!TIP]
-> **为什么先做 Phase 1（YouTube 小窗），再做 Phase 2/3？**
-> Phase 1 改动面最小、不涉及文档模型与 Worker 逻辑，能最快交付肉眼可见的差异化体验，并提前在真实浏览器中验证 `_headers` 的 CSP 与 `Referrer-Policy` 配置；随后 Phase 2 把字幕时间戳接到小窗形成闭环，Phase 3 集中攻坚 OOXML 边界用例与私有文档搜网分流。
-
----
-
-## 6. 测试、安全与质量验收清单
-
-每个阶段合入前均需满足仓库既有门禁（`pnpm lint`、`pnpm typecheck`、`pnpm test`、`pnpm build`，触及 `packages/` 时加跑 `pnpm run build:ci` 与 `pnpm run test:packages`），并覆盖以下专项验收项：
-
-### 6.1 Office 解析专项验收
-- **格式样例库（Vitest 单测）**：
-  - `.docx`：多级中英文标题、无标题纯段落、嵌套表格、XML 特殊实体与 emoji；
-  - `.pptx`：乱序 slide XML（验证严格按 `presentation.xml` 顺序读取）、含演讲者备注、空白/纯图页警告；
-  - `.xlsx`：含 `sharedStrings` + 内联字符串 + 数值公式缓存值、多 Sheet 转换、超 150 行截断提示；
-- **安全与畸形文件防护**：
-  - 构造高压缩比 ZIP 炸弹、超 512 条目、超 24 MiB 文件、路径穿越条目、含 `<!ENTITY` 的 XML、旧版二进制 `.doc`/加密文档（OLE2 头），全部安全拒绝且不导致标签页 OOM；
-- **私有资料搜网分流（Worker 单测）**：
-  - 验证 `sourcePassages` + `user_sources_only` 模式下不触发外部 `web_search`；普通提问在 `PRO_WEB_SEARCH_REQUIRED=true` 下依然严格强制搜索。
-
-### 6.2 YouTube 悬浮小窗与字幕专项验收
-- **URL 白名单单测**：覆盖 6 类合法 YouTube URL、`t=1h2m3s`/`t=95`/`start=30` 解析，以及恶意 URL（`javascript:`、伪造子域 `youtube.com.evil.com`、非法 videoId、负数/超大时间戳）全部拒绝；
-- **真实浏览器交互验收（Chromium + WebKit）**：
-  - 点击带 YouTube 链接的节点或 `EvidenceDrawer` 引用后，小窗正常加载 `youtube-nocookie.com/embed/...` 且无 CSP 报错、无 Error 153；
-  - 拖拽小窗经过 iframe 区域不卡死，画布缩放/平移/切换 Sheet 时小窗不卸载；
-  - 连续点击不同时间戳节点（如 `01:15` → `05:40`）原地更新播放起点且保持小窗当前位置；
-  - 验证导出 SVG / PNG / PDF / PPTX 与 `.loomind.json` 备份不受悬浮小窗影响，且 `ReadOnlyMap` 只读页同样可正常触发小窗；
-  - 验证 SDK 消费者设置 `enableVideoPreview={false}` 时不渲染播放器、退回外链。
-
----
-
-## 7. 风险与权衡总结
-
-| 风险点 | 影响 | 缓解策略 |
+| 材料 | 提取与原文定位 | 可选的按结构建图 |
 | --- | --- | --- |
-| **Office 复杂排版（批注/文本框/合并单元格/宏）保真不足** | 极复杂文档结构抽取可能偏平或遗漏非正文框 | 通过诊断预检卡透明告知覆盖范围与警告，引导用户切换「AI 提炼重组」兜底；明确不承诺像素级文档还原 |
-| **YouTube 部分版权视频禁止第三方嵌入 / 地区网络受限** | 小窗内显示播放器不可用提示 | 标题栏常驻「在 YouTube 打开 ↗」按钮，不阻断原外链能力 |
-| **调整全局 `Referrer-Policy` 对隐私链接的潜在影响** | 若采用 `strict-origin-when-cross-origin`，跨域仅发 Origin（不含路径与 token） | 严格禁止使用 `unsafe-url` 或 `no-referrer-when-downgrade`；所有私密 token 均在路径/Header 中而非 Origin，发布前在 `apps/web/test/` 补充响应头断言测试 |
-| **长 Office 文档超出 128 KiB 请求体或 24 段预算** | 超长百页文档无法一次全量喂给 AI | 客户端按章节权重均匀采样 24 段精炼 `sourcePassages`（每段 ≤ 800 字）并在预检卡明示采样覆盖率，不无声截断 |
+| 粘贴文本 / DOCX | 粘贴时分别命名，记录段落或行号。Word 读取正文、样式及可选编号部件，从标题样式和大纲层级建立章节。段落、表格单元格保留在所属章节，重复标题用段落序号区分，如 `成本评估 / 第 3 段`。 | 按标题生成 `mindmap` 或 `logic`，正文可附到节点备注。无标题时按段落组织。 |
+| PPTX | 以 `ppt/presentation.xml` 的幻灯片列表和对应关系确定页序。每页通过自身的 `ppt/slides/_rels/slide*.xml.rels` 查找备注部件，保留标题、要点及备注原文，定位如 `Slide 4 (Notes) / 段 2`。 | 每页一个主分支，备注写入对应节点，支持 `logic` 或 `timeline`。 |
+| XLSX | 通过工作簿关系定位工作表，读取共享或内联字符串、单元格坐标及公式缓存。按 `xl/styles.xml` 的数字格式和工作簿日期系统（1900/1904）解释百分比与日期。无法可靠显示的格式、缺失的公式缓存列入诊断。定位含表名、区域，如 `销售!B4:C4`。 | 工作表映射为 `treeTable` 或 `matrix`，遵循 `MAX_SHEETS_PER_DOCUMENT`。预检确认表头，每个记录节点最多 8 个属性。超过 150 行时提示选择区域或分块，并标明实际覆盖范围。 |
+
+每份材料获得独立且稳定的 `sourceId`。候选片段的 `passageId` 由该标识和材料内的稳定段序组成，同名文件也可区分。材料内容改变时分配新版本标识，用户确认大纲或重试时复用原片段标识。每段同时保留文件名、定位和可在原材料中核对的 `quote`。长段按原文边界分割，摘要另存为生成内容。传给现有 `sourcePassages[].id` 时使用全局唯一的 `passageId`（最多 64 字符）。
+
+解析结果包含各来源的章节、页或工作表数、候选片段及诊断。**24 段是一次生成的总预算。** 浏览器结合问题和用户选择从各份材料挑选证据，同时核对每段 800 字符、整请求 128 KiB 和最终模型提示可容纳的片段长度。按完整片段取舍，预检逐份显示入选量、可用量与未覆盖范围。同名材料可加显示别名，保留原文件名供核对。加密文件、纯图页面、数据截断和空工作表分别说明原因。
+
+前后端须对同一份序列化结果计量。现有 Worker 另有来源名 120 字符、定位 80 字符的限制。长文件名或深层标题路径应在预检时缩写，保留可区分的名称后缀和实际段号、页码或单元格坐标。使用者在抽屉中看到的定位应与提交前预览一致。[Worker 入参处理](../apps/web/worker/ai.ts)
+
+### 3.3 引用回填与旧版读取
+
+对用户提交的材料，以**本次实际发送给模型的原文片段**建立索引。生成协议用 `passageIds` 表示某一判断依据的一个或多个片段。模型可在节点正文写归纳。程序按 ID 从索引回填 `TopicCitation.id`、`sourceName`、`sourceKind`、`locator`、`quote` 和原段已有的 `url`，短引文须能在该段原文中逐字找到。两个文件同名或两个视频都有 `12:34` 时，仍按来源和片段 ID 区分。忽略未知引用。没有可核对出处的推断标为 AI 判断。流式预览、最终补丁及保存均使用核对过的引用，拒绝显示模型自行改写的引文或时间参数。
+
+现有生成管线将允许的 URL 和片段 ID 传给质量校验器。文本 ID 匹配无法核对原句和页码，同一 URL 路径也可匹配不同的时间参数。实施时，把**解析得到的片段记录**传到回填步骤，并让流式输出协议和客户端补丁使用同一结果。公网补证继续走现有的搜索来源核验。[生成管线](../apps/web/worker/ai-providers.ts) · [质量校验](../packages/ai/src/quality.ts) · [客户端生成流程](../packages/ai/src/actions.ts)
+
+V1 在持久化格式以及现有 `sourcePassages` 接口中，Office 和独立字幕使用 `text`，关联 YouTube 的字幕使用 `web`。文件名和定位区分 Word 章节、幻灯片、工作表及视频时间。旧版导入器及快速校验器在渲染前就会拒绝未知的 `sourceKind`。若未来引入 `office` 或 `video`，需先约定文件版本和迁移办法，再通过新旧读写样例发布。[引用 schema](../packages/core/src/model/schema.ts) · [快速校验器](../packages/core/src/model/fast-validate.ts) · [AI 协议](../packages/ai/src/protocol.ts)
+
+### 3.4 “仅依据所选资料”的请求边界
+
+默认选中“仅依据所选资料”。界面在提交前说明：原文件在浏览器解析，选定的原文片段会送至 Worker 和配置的模型服务。用户可另选“资料 + 联网补充”。生成结果应能区分用户材料和公网来源。
+
+- **一次任务共用一个资料快照。** 保留用户的问题、选定来源及片段版本、实际片段、资料模式。首次生成、澄清、大纲确认及重试重用同一快照。当前确认处理器会重新组装请求，须让待确认的大纲与澄清卡都持有这次资料任务的引用，由同一入口构造后续请求。刷新后若无法恢复资料，提示重新选择，再继续生成。用户改变材料或模式时重新预检。[首页交接](../apps/web/src/WorkspaceApp.tsx) · [大纲确认处理](../packages/editor/src/chrome/AiChatPanel.tsx)
+- **在搜索前决定来源范围。** 对显式选定资料且片段有效的请求，Worker 将 `user_sources_only` 和 `researchMode: "off"` 贯穿路由、生成及后续请求。跳过 `searchWithProGateway` 及并行网页、图片和 X 检索，同时关闭 `queryKnowledgeForSubject` 自动引入其他导图的路径。传入生成模型的证据只来自本次选择。如片段缺失或不一致，返回可恢复的资料错误，不能自动转为普通联网请求。步骤事件标明来源模式，沿用现有扣费和退款规则。[Worker 搜索与跨图检索](../apps/web/worker/ai.ts) · [模型上下文组装](../apps/web/worker/ai-providers.ts)
+- **联网补充由用户显式选择。** 此模式可用 `web_verify` 检索用户问题所需的公开材料，并将外部事实单独附上出处。常规 Pro 提问仍遵循 `PRO_WEB_SEARCH_REQUIRED` 配置。[现行 Pro 请求行为](AI_STREAM_LIMITS.md)
+
+资料任务的续跑请求应单独携带任务标识和已选模式。Worker 即使收不到片段，也能区分“等待恢复的资料任务”和普通 Pro 提问。生成器按任务关联校验片段集，模型路由产出的意图提示不能覆盖用户选择。
+
+### 3.5 首页与编辑器入口
+
+首页支持逐份添加、命名或移除资料。预检列表逐项显示文档名称、格式、章节或页数、入选原文及定位、未覆盖范围和解析警告。用户填写问题后，可直接生成**一张**综合图。内容目标是问题涉及的判断、依据和待验证动作，来源名显示在节点引文中。
+
+单份 Office 文件仍可选择“按文档结构直接建图”，无需 AI 额度。编辑器内使用现有导入对话框，先展示预检，再确认替换。对旧式二进制 `.doc/.ppt/.xls` 或加密文件提示转换或解密，对扫描件和纯图片页提示补充文本。本期范围限于可提取的文本，不调用 OCR 或语音转写服务。[首页资料处理](../apps/web/src/home-composer.ts) · [编辑器导入](../packages/editor/src/chrome/ImportModal.tsx)
+
+## 4. YouTube 字幕来源与视频回看
+
+### 4.1 先交付带时间戳的引用
+
+用户提供带时间戳的转录文本、SRT 或 VTT，并为每份字幕关联一个视频链接。粘贴入口识别独占一行的 `0:00` 及行首的 `00:12:34 Text`。SRT/VTT 按 cue 读取起止时间与多行原文，定位链接取起始秒的整数部分。无视频 URL 时，仍可作为带时间定位的文本资料使用。若只粘贴视频 URL，界面提供观看链接并提示添加字幕。视频内容理解依赖实际取得的字幕或另经验证的视频输入接口。YouTube 官方下载字幕要求调用者有编辑视频的权限。[字幕下载权限](https://developers.google.com/youtube/v3/docs/captions/download)
+
+字幕和文档进入同一份资料清单，共享本次问题的片段预算。每个 cue 的 `passageId` 唯一归属于一个来源，供模型引用。接收端用该 ID 从本次提交的片段回填原句、来源名、`locator` 和 URL。例如 `12:34` 对应 `https://youtu.be/<videoId>?t=754`。关联视频的字幕沿用 `sourceKind: "web"`，独立字幕沿用 `"text"`。从[证据抽屉](../packages/editor/src/chrome/EvidenceDrawer.tsx)打开带时间戳的外链，即可交付第一版字幕回看。验收时用两个视频各自的 `12:34` 检查引文归属，并确认模型提供的错误秒数会被原始定位替换。
+
+### 4.2 URL 识别与播放器地址
+
+用 URL 解析器匹配 HTTPS 协议和完整主机名。常规域名 `youtube.com`、`www.youtube.com`、`m.youtube.com`、`music.youtube.com` 识别 `/watch?v=<id>`、`/shorts/<id>`、`/live/<id>`、`/embed/<id>`。`youtu.be` 识别短链，`www.youtube-nocookie.com` 识别 `/embed/<id>`。视频 ID 须匹配 `^[A-Za-z0-9_-]{11}$`。`t` 和 `start` 接受整数秒或 `1h2m3s` 等时间表达，解析结果在 0 到 86400 秒内。解析失败时不创建播放器。
+
+外链及嵌入地址均由校验后的 ID 和时间重新构造。小窗使用 `https://www.youtube-nocookie.com/embed/<videoId>?start=<sec>`。引用保存字幕的起始秒。播放器按 YouTube 的关键帧定位规则开始播放。[播放器参数](https://developers.google.com/youtube/player_parameters#start)
+
+### 4.3 用户点击后在编辑器内播放
+
+在 [MindmapEditor](../packages/editor/src/MindmapEditor.tsx) 外层与证据抽屉同级挂载一个播放器。点击[节点外链](../packages/editor/src/canvas/TopicCard.tsx)或引用旁的播放按钮才创建 iframe。缩放、平移画布时可见的小窗保持挂载。播放器位置、来源节点和播放状态属于本地界面。导图、协作记录和导出物只保存链接及其引用。
+
+在[超链接编辑弹窗](../packages/editor/src/chrome/TopicRichEditorDialog.tsx)粘贴 YouTube 地址时，展示识别出的时间点供用户确认。小窗保留“定位到来源节点”与普通外链入口。
+
+- **定位。** V1 点击另一条引用时在原窗口重新加载 iframe，并使用该条引用的起始秒。再次点击同一引用也可重新定位。关闭、折叠成标题条或播放器不可见时，卸载 iframe 并停止音视频。重新展开由用户点击，从所选引用处重新加载。
+- **尺寸与操作。** 默认播放区域为 360 × 203，可扩大至 560 × 315。标题栏放在画面外，通过 `setPointerCapture` 处理鼠标和触屏拖拽，播放器画面和原生控件上不放遮罩。窗口避让侧栏和画布工具，容器放不下至少 200 × 200 的播放区域时使用外链。提供可聚焦的关闭与「在 YouTube 打开」按钮，焦点在标题栏时可按 Escape 关闭并返回触发位置。[YouTube 播放器尺寸与覆盖物要求](https://developers.google.com/youtube/terms/required-minimum-functionality) · [后台播放规定](https://developers.google.com/youtube/terms/developer-policies)
+- **SDK 与只读页。** Web 编辑器和[公开只读页](../apps/web/src/ReadOnlyMap.tsx)显式启用 `enableVideoPreview`。外部 SDK 宿主默认沿用链接行为，可根据宿主 CSP 启用预览。禁止嵌入、网络受限或预览关闭时，仍可在 YouTube 打开原时间点。只读页播放不产生文档修改。
+- **响应头。** 在 [Web 静态响应头](../apps/web/public/_headers)的 `frame-src` 放行 `https://www.youtube-nocookie.com`。保留站点已有的 `Referrer-Policy: no-referrer`，仅 iframe 设置 `referrerPolicy="strict-origin-when-cross-origin"`，让跨站嵌入请求携带 Loomind 的 Origin。V1 直接嵌入官方播放器，沿用现有 `script-src`。[YouTube 客户端标识要求](https://developers.google.com/youtube/terms/required-minimum-functionality)
+
+在 Chromium 与 WebKit 用可嵌入的公开视频验证实际播放、换段重新加载和折叠停止。网络面板应显示 iframe 请求的 Referer 只含 Origin。另测受限视频、移动端可用尺寸与 SDK 关闭预览时的外链。需要保留实时进度、原位 `seekTo` 或记录当前播放点时，再评估 IFrame Player API 及其脚本来源。[IFrame Player API](https://developers.google.com/youtube/iframe_api_reference)
+
+---
+
+## 5. 实施顺序与验收
+
+| 阶段 | 可独立评审的交付 | 验收示例 |
+| --- | --- | --- |
+| 1. 多份文本 / DOCX 回答一个问题 | 先打通来源清单、共享预算、资料模式和引用回填，再将本地 DOCX 接入相同流程。 | 两份材料对同一问题给出不同解释。经大纲确认后，用户在同一节点看到两条带定位的原文和一个可执行的验证动作。保存、重新打开和备份导入后仍可核对。 |
+| 2. PPTX / XLSX 解析 | 分格式扩展解析器和预检。两类文件复用第一期的资料选择与引用契约。 | 从演讲者备注和工作表选区各取一条证据，核对实际页序、单元格数值显示以及引用归属。 |
+| 3. 字幕与外链回跳 | 支持粘贴转录文本、SRT/VTT、绑定视频及按段生成引用。 | 文档与字幕可共同支持一个判断。用户点抽屉中的 `12:34` 可在 YouTube 回看该视频的对应原话。 |
+| 4. 画布外播放器 | 节点与抽屉按需播放，支持只读页、移动端和 SDK 宿主设置。 | 从一条引用切换到另一条可见引用，播放器按新起点重新加载。折叠后音视频停止，外链仍可用。 |
+
+## 6. 专项验证
+
+### 6.1 多来源、隐私与引用
+
+| 场景 | 验证内容 |
+| --- | --- |
+| 一长一短两份材料，短文含唯一反例 | 以同一问题生成，同时取得两份原文，能看到分歧和下一步。互换文件添加顺序后，两份来源仍有代表。给未入选的来源显示零覆盖及原因。 |
+| 接近请求预算 | 对最终请求按 UTF-8 计量（128 KiB），对原文按整段选取（合计最多 24 段，每段最多 800 字符）。计入定位和 JSON 序列化开销。检查最终模型提示现有的 24,000 字符片段区限制，确保预检所列的每个片段完整到达模型，状态统计与实际一致。 |
+| 长文经过大纲预览、确认、澄清或重试 | 捕获各轮的搜索调用和最终模型输入。仅资料模式下公网搜索调用为零，无其他导图的笔记，所选片段 ID、原文及模式一致。快照缺失时请求恢复资料。普通 Pro 和显式联网补充各自走既有联网路径。 |
+| 有效 ID 配错误文件、页码、引文或同视频错误秒数 | 显示和落盘的引用均来自 ID 对应的实际片段。模型返回的错误字段不进入预览、抽屉或导出。未知 ID 无法产生来源徽标。 |
+| 当前写入、旧版读回 | 用当前发布格式的读入器打开带文档引用及字幕引用的新版样例，同时用新读入器打开旧备份。两方向均检查来源、定位、引文和链接。 |
+
+### 6.2 Office 文件
+
+- 用中英文多级标题、无标题正文、嵌套表格和特殊字符检查 DOCX。用放映顺序与部件编号不同、备注编号与幻灯片不同的 PPTX 检查页序和备注归属。用共享/内联字符串、多表、日期、百分比及有无公式缓存的 XLSX 检查显示值、选区和诊断。
+- 用受控样例核对条目数、解压字节与路径边界、外部关系和 XML 声明。加密文件、纯图片页和超限选区应有可操作的提示。对结构合法但最终 JSON 超过 4 MiB 的文件，在替换或云同步前提供缩小范围或拆图选项。[云端保存校验](../apps/web/worker/document-storage.ts)
+
+### 6.3 YouTube 字幕和播放器
+
+- 覆盖同名来源、不同视频相同时间点、多行字幕、缺视频 URL、非法视频 ID 或起始秒。确认证据回填与单独的外链回跳能独立验收。
+- 在 Chromium 与 WebKit 用可嵌入的公开视频验证真实播放及仅含 Origin 的 iframe 请求。另测播放器折叠、切换时间点、受限视频、最小尺寸、只读页和 SDK 关闭预览。普通 SVG、PNG、PDF、PPTX 导出及备份打开均应正常。
+- 上述是功能实施时的检查。常规 PR、SDK 打包和手动浏览器流程沿用[仓库验证说明](../AGENTS.md)，真实播放单独记录浏览器、视频和结果。
