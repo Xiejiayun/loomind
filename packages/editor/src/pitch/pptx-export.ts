@@ -585,7 +585,14 @@ export async function exportPitchV2ToPptx(
 
   const activeSheet =
     doc.sheets.find((s) => s.id === (opts?.sheetId ?? doc.activeSheetId)) ?? doc.sheets[0];
-  const visibleSlideLayouts = deckLayout.slides.filter((sl) => !sl.normalizedSlide.hidden);
+  // Layout preserves source order; IDs may repeat, including on hidden slides.
+  const visibleSlideLayouts = deckLayout.slides.map((layout, sourceIndex) => {
+    const sourceSlide = deliveryDeck.slides[sourceIndex];
+    if (!sourceSlide || sourceSlide.slideId !== layout.normalizedSlide.slideId) {
+      throw new Error("Pitch layout is missing its source slide");
+    }
+    return { layout, sourceSlide };
+  }).filter(({ layout }) => !layout.normalizedSlide.hidden);
   const totalSlides = visibleSlideLayouts.length;
   const deliveryReport: PptxImageDeliveryReport = {
     totalImages: 0,
@@ -595,10 +602,8 @@ export async function exportPitchV2ToPptx(
   };
 
   for (let slideIdx = 0; slideIdx < visibleSlideLayouts.length; slideIdx++) {
-    const slLayout = visibleSlideLayouts[slideIdx];
+    const { layout: slLayout, sourceSlide } = visibleSlideLayouts[slideIdx];
     const s = slLayout.normalizedSlide;
-    const sourceSlide = deliveryDeck.slides.find(candidate => candidate.slideId === s.slideId);
-    if (!sourceSlide) throw new Error("Pitch layout is missing its source slide");
     const typo = slLayout.typography;
     const isHero = s.archetype === "hero-cover";
     const isDivider = s.archetype === "section-divider";
@@ -657,9 +662,14 @@ export async function exportPitchV2ToPptx(
     }
 
     // Render all canonical blocks in exact layout-engine geometry
-    for (const block of s.blocks) {
+    for (const [blockIndex, block] of s.blocks.entries()) {
       const layoutInfo: ComputedBlockRect | undefined = slLayout.blockRects.find((br) => br.blockId === block.id);
       if (!layoutInfo) continue;
+      // Density normalization retains an ordered prefix of the original blocks.
+      const sourceBlock = sourceSlide.blocks[blockIndex];
+      if (!sourceBlock || sourceBlock.id !== block.id || sourceBlock.kind !== block.kind) {
+        throw new Error("Pitch layout is missing its source block");
+      }
 
       await renderBlockToPptx({
         pptx,
@@ -667,7 +677,7 @@ export async function exportPitchV2ToPptx(
         doc,
         sheetId: activeSheet.id,
         block,
-        sourceBlock: sourceSlide.blocks.find(candidate => candidate.id === block.id),
+        sourceBlock,
         notesTruncated: slLayout.notesTruncated,
         layoutInfo,
         slideData: s,

@@ -2,7 +2,7 @@ import { inflateRawSync } from "node:zlib";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { createDocument, createSheet, createTopic, getPresentationTheme, projectPitchChart,
+import { createDocument, createSheet, createTopic, getPresentationTheme, PitchDeckV2Schema, projectPitchChart,
   type PitchChartInput, type PitchSlideV2 } from "@loomind/core";
 import { PitchChart } from "../src/pitch/PitchChart.js";
 import { ChartDataNotes } from "../src/pitch/ChartDataNotes.js";
@@ -48,14 +48,27 @@ function slide(input: PitchChartInput): PitchSlideV2 {
     speakerNotes: { talkingPoints: ["Authored note stays unchanged."], caveatsAndSources: [] }, sourceTopicIds: [], sourceHashes: {} };
 }
 async function exported(input: PitchChartInput, withContext = false) {
-  const doc = createDocument([createSheet("sheet", "Chart fixture", createTopic("root", "Chart fixture"))]);
-  const deck = resolveActivePitchDeck(doc, { locale: "en" }); deck.slides = [slide(input)];
-  if (withContext) deck.slides[0].blocks.push({ kind: "callout", id: "context", tone: "warning", label: "Data context",
+  const rawSlide = slide(input);
+  if (withContext) rawSlide.blocks.push({ kind: "callout", id: "context", tone: "warning", label: "Data context",
     content: { text: "Synthetic values for chart fidelity checks only.", epistemic: "synthesis", sourceRefs: [] } });
+  return exportedSlides([rawSlide]);
+}
+async function exportedSlides(slides: PitchSlideV2[]) {
+  const doc = createDocument([createSheet("sheet", "Chart fixture", createTopic("root", "Chart fixture"))]);
+  const deck = resolveActivePitchDeck(doc, { locale: "en" }); deck.slides = slides;
+  expect(PitchDeckV2Schema.safeParse(deck).success).toBe(true);
   const original = JSON.stringify(deck);
   const archive = unzip(await exportPitchV2ToPptx(doc, deck, "chart.pptx", { locale: "en", themeId: theme.id, outputMode: "uint8array" }) as Uint8Array);
   expect(JSON.stringify(deck)).toBe(original);
   return archive;
+}
+function nativeChartCaches(archive: Map<string, Uint8Array>) {
+  return [...archive.keys()].filter(name => /^ppt\/charts\/chart\d+\.xml$/.test(name)).map(name => {
+    const chart = xml(archive, name);
+    const points = (field: string) => [...(chart.match(new RegExp(`<c:${field}>[\\s\\S]*?<\\/c:${field}>`))?.[0] ?? "")
+      .matchAll(/<c:pt idx="\d+"><c:v>(.*?)<\/c:v><\/c:pt>/g)].map(match => match[1]);
+    return { chart, name: points("tx")[0], categories: points("cat"), values: points("val").map(Number) };
+  });
 }
 
 describe("Pitch chart delivery", () => {
@@ -223,6 +236,56 @@ describe("Pitch chart delivery", () => {
     expect(notes).toContain("Negative values and multiple series shown as grouped bars");
     expect(notes).toContain("Series 2 (Comparison): 0.001");
     expect(xml(archive, "ppt/slides/slide1.xml")).toContain("Chart type: Doughnut");
+  });
+
+  it("keeps independent native chart data and Notes for repeated block IDs", async () => {
+    const inputs: PitchChartInput[] = [
+      { chartType: "bar", categories: ["First A", "First B"], series: [{ name: "First series", values: [11, 12] }], unit: "%" },
+      { chartType: "col", categories: ["Second A", "Second B"], series: [{ name: "Second series", values: [21, 22] }], unit: "ms" },
+    ];
+    const rawSlide = slide(inputs[0]);
+    rawSlide.blocks.push(slide(inputs[1]).blocks[0]);
+    const archive = await exportedSlides([rawSlide]);
+    const charts = nativeChartCaches(archive);
+    expect(charts).toHaveLength(2);
+    for (const [index, input] of inputs.entries()) {
+      expect(charts[index]).toMatchObject({ name: input.series![0].name, categories: input.categories, values: input.series![0].values });
+      expect(charts[index].chart).toContain(`&quot;${input.unit}&quot;`);
+      expect(charts[index].chart).not.toContain(`&quot;${inputs[1 - index].unit}&quot;`);
+    }
+    const notes = xml(archive, "ppt/notesSlides/notesSlide1.xml");
+    for (const [index, input] of inputs.entries()) {
+      expect(notes).toContain(`Chart data ${index + 1}`);
+      expect(notes).toContain(`Unit: ${input.unit}`);
+      for (const [categoryIndex, category] of input.categories!.entries()) {
+        expect(notes).toContain(`Category ${categoryIndex + 1}: ${category}`);
+        expect(notes).toContain(`Series 1 (${input.series![0].name}): ${input.series![0].values[categoryIndex]}`);
+      }
+    }
+  });
+
+  it("pairs repeated slide IDs with their own native chart and Notes before filtering hidden slides", async () => {
+    const inputs: PitchChartInput[] = [
+      { chartType: "bar", categories: ["Hidden category"], series: [{ name: "Hidden series", values: [99] }], unit: "hidden-unit" },
+      { chartType: "bar", categories: ["Visible first"], series: [{ name: "First series", values: [11] }], unit: "%" },
+      { chartType: "col", categories: ["Visible second"], series: [{ name: "Second series", values: [22] }], unit: "ms" },
+    ];
+    const slides = inputs.map(input => slide(input));
+    slides[0].hidden = true;
+    const archive = await exportedSlides(slides);
+    const charts = nativeChartCaches(archive);
+    expect(charts).toHaveLength(2);
+    for (const [index, input] of inputs.slice(1).entries()) {
+      expect(charts[index]).toMatchObject({ name: input.series![0].name, categories: input.categories, values: input.series![0].values });
+      expect(charts[index].chart).toContain(`&quot;${input.unit}&quot;`);
+      const notes = xml(archive, `ppt/notesSlides/notesSlide${index + 1}.xml`);
+      expect(notes).toContain(`Category 1: ${input.categories![0]}`);
+      expect(notes).toContain(`Series 1 (${input.series![0].name}): ${input.series![0].values[0]}`);
+      for (const other of inputs.filter(item => item !== input)) {
+        expect(notes).not.toContain(other.categories![0]);
+        expect(notes).not.toContain(other.series![0].name);
+      }
+    }
   });
 
   it("keeps all-zero native data real and does not create numeric charts for unsupported ranges", async () => {
