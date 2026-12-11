@@ -101,6 +101,8 @@ export class LoroSyncAdapter implements SyncAdapter {
   private cachedDoc: MindmapDocument;
   private topicIdToTreeId = new Map<string, TreeID>();
   private parsedAssetCache = new Map<string, { encoded: string; asset: InlineAsset }>();
+  private pitchSlideStorageKeys = new Map<string, string[]>();
+  private pitchSlideKeySequence = 0;
   private listeners = new Set<(doc: MindmapDocument, dirtyTopicIds: ReadonlySet<string>) => void>();
   private presences = new Map<string, PeerPresence>();
   private presenceListeners = new Set<(peers: PeerPresence[]) => void>();
@@ -360,7 +362,7 @@ export class LoroSyncAdapter implements SyncAdapter {
     for (const l of this.listeners) l(this.cachedDoc, dirty);
   }
 
-  private writeMetaToLoro(doc: MindmapDocument, prevDoc?: MindmapDocument): void {
+  private writeMetaToLoro(doc: MindmapDocument, prevDoc?: MindmapDocument, command?: MindmapCommand): void {
     const meta = this.loro.getMap("meta");
     const setChanged = (key: string, value: string) => { if (meta.get(key) !== value) meta.set(key, value); };
     if (!prevDoc || doc.activeSheetId !== prevDoc.activeSheetId) {
@@ -421,7 +423,7 @@ export class LoroSyncAdapter implements SyncAdapter {
         }));
         setChanged("sheetsMeta", JSON.stringify(sheetsMeta));
       } else {
-        this.writeV2Sheets(doc, prevDoc);
+        this.writeV2Sheets(doc, prevDoc, command);
       }
     }
   }
@@ -480,7 +482,124 @@ export class LoroSyncAdapter implements SyncAdapter {
     }
   }
 
-  private writeV2Sheets(doc: MindmapDocument, prevDoc?: MindmapDocument): void {
+  private writePitchDeck(sheetId: string, deck?: PitchDeckV2, previous?: PitchDeckV2, command?: MindmapCommand): void {
+    const sheetMeta = this.loro.getMap("sheetMeta");
+    const entities = this.loro.getMap("sheetEntities");
+    const prefix = encodeURIComponent(sheetId);
+    const legacyKey = `${prefix}:pitchDeck`;
+    const metaKey = `${prefix}:pitchDeckMeta`;
+    const orderKey = `${prefix}:pitchSlideOrder`;
+    const itemPrefix = `${prefix}:pitchSlide:`;
+    const entityKeys = Array.from(entities.keys()).filter((key) => key.startsWith(itemPrefix));
+    if (!deck) {
+      for (const key of [legacyKey, metaKey, orderKey]) {
+        if (sheetMeta.get(key) !== undefined) sheetMeta.delete(key);
+      }
+      for (const key of entityKeys) entities.delete(key);
+      this.pitchSlideStorageKeys.delete(sheetId);
+      return;
+    }
+
+    if (typeof sheetMeta.get(legacyKey) === "string" && typeof sheetMeta.get(metaKey) !== "string") {
+      // Retain legacy whole-deck semantics. Splitting the same baseline on two
+      // offline peers can overwrite their independent edits during migration.
+      const encoded = JSON.stringify(deck);
+      if (sheetMeta.get(legacyKey) !== encoded) sheetMeta.set(legacyKey, encoded);
+      this.pitchSlideStorageKeys.delete(sheetId);
+      return;
+    }
+    if (sheetMeta.get(legacyKey) !== undefined) sheetMeta.delete(legacyKey);
+    const { slides, ...metadata } = deck;
+    const encodedMeta = JSON.stringify(metadata);
+    if (sheetMeta.get(metaKey) !== encodedMeta) sheetMeta.set(metaKey, encodedMeta);
+
+    const previousKeys = this.pitchSlideStorageKeys.get(sheetId) ?? [];
+    const oldSlides = previous && previousKeys.length === previous.slides.length ? previous.slides : [];
+    const scopedCommand = command && "sheetId" in command && command.sheetId === sheetId ? command : undefined;
+    let origins: readonly (number | null)[];
+    if (scopedCommand?.type === "sheet/setPitchDeck" && scopedCommand.sourceSlideIndices) {
+      origins = scopedCommand.sourceSlideIndices;
+    } else if (scopedCommand?.type === "sheet/updatePitchSlide") {
+      origins = slides.map((_, index) => index);
+    } else {
+      // Whole-deck callers may supply parsed clones. Only recover identities
+      // that are unambiguous in both arrays; changed duplicate IDs are new
+      // instances unless the command supplies explicit source positions.
+      const inputs = scopedCommand?.type === "sheet/setPitchDeck" ? scopedCommand.pitchDeck?.slides ?? slides : slides;
+      const inferred: Array<number | null> = slides.map(() => null);
+      const claimed = new Set<number>();
+      const matchUnique = <T>(oldValues: T[], nextValues: T[]) => {
+        const oldPositions = new Map<T, number[]>();
+        const nextPositions = new Map<T, number[]>();
+        oldValues.forEach((value, index) => oldPositions.set(value, [...(oldPositions.get(value) ?? []), index]));
+        nextValues.forEach((value, index) => nextPositions.set(value, [...(nextPositions.get(value) ?? []), index]));
+        nextPositions.forEach((positions, value) => {
+          const candidates = oldPositions.get(value);
+          if (positions.length !== 1 || candidates?.length !== 1) return;
+          const target = positions[0];
+          const source = candidates[0];
+          if (inferred[target] !== null || claimed.has(source) || oldSlides[source].slideId !== slides[target].slideId) return;
+          inferred[target] = source;
+          claimed.add(source);
+        });
+      };
+      if (oldSlides.length > 0) {
+        matchUnique(oldSlides, inputs);
+        if (inferred.some((index) => index === null)) matchUnique(oldSlides.map(canonicalJson), slides.map(canonicalJson));
+        if (inferred.some((index) => index === null)) matchUnique(oldSlides.map((slide) => slide.slideId), slides.map((slide) => slide.slideId));
+      }
+      origins = inferred;
+    }
+
+    const existingKeys = new Set(entityKeys.map((key) => decodeURIComponent(key.slice(itemPrefix.length))));
+    const rawIdCounts = new Map<string, number>();
+    for (const slide of slides) rawIdCounts.set(slide.slideId, (rawIdCounts.get(slide.slideId) ?? 0) + 1);
+    const reserved = new Set([...existingKeys, ...rawIdCounts.keys()]);
+    const used = new Set<string>();
+    const peer = this.loro.peerIdStr;
+    const counter = this.loro.oplogVersion().get(peer) ?? 0;
+    const nextOrder = slides.map((slide, index) => {
+      const source = origins[index];
+      let key = source !== null && source !== undefined && oldSlides[source]?.slideId === slide.slideId
+        ? previousKeys[source] : undefined;
+      if (!key || used.has(key)) {
+        // Keep ordinary unique pages writable by existing clients. Only pages
+        // that cannot safely use their raw ID need a separate instance key.
+        if (rawIdCounts.get(slide.slideId) === 1 && !existingKeys.has(slide.slideId) && !used.has(slide.slideId)) {
+          key = slide.slideId;
+        } else {
+          do { key = `@pitch:${peer}:${counter}:${this.pitchSlideKeySequence++}`; } while (reserved.has(key));
+        }
+      }
+      reserved.add(key);
+      used.add(key);
+      return key;
+    });
+    for (const key of entityKeys) {
+      if (!used.has(decodeURIComponent(key.slice(itemPrefix.length)))) entities.delete(key);
+    }
+    slides.forEach((slide, index) => {
+      const key = `${itemPrefix}${encodeURIComponent(nextOrder[index])}`;
+      // Reordering writes order only, so another peer's independent page edit
+      // cannot be overwritten by this peer's unchanged baseline payload.
+      const source = origins[index];
+      const old = source !== null && source !== undefined ? oldSlides[source] : undefined;
+      if (scopedCommand && source !== null && source !== undefined && old && previousKeys[source] === nextOrder[index] &&
+        (old === slide || canonicalJson(old) === canonicalJson(slide))) return;
+      const encoded = JSON.stringify(slide);
+      const stored = entities.get(key);
+      if (stored === encoded) return;
+      // Full replacements may reuse and mutate cached objects. Compare against
+      // persisted content, while ignoring property order in an unchanged draft.
+      if (!scopedCommand && typeof stored === "string" && canonicalJson(JSON.parse(stored)) === canonicalJson(slide)) return;
+      entities.set(key, encoded);
+    });
+    const encodedOrder = JSON.stringify(nextOrder);
+    if (sheetMeta.get(orderKey) !== encodedOrder) sheetMeta.set(orderKey, encodedOrder);
+    this.pitchSlideStorageKeys.set(sheetId, nextOrder);
+  }
+
+  private writeV2Sheets(doc: MindmapDocument, prevDoc?: MindmapDocument, command?: MindmapCommand): void {
     const meta = this.loro.getMap("meta");
     const sheetMeta = this.loro.getMap("sheetMeta");
     const sheetEntities = this.loro.getMap("sheetEntities");
@@ -597,63 +716,7 @@ export class LoroSyncAdapter implements SyncAdapter {
       if (!prev || prev.intent !== s.intent) setOptJson(`${prefix}:intent`, s.intent);
       if (!prev || prev.pitchPlan !== s.pitchPlan) setOptJson(`${prefix}:pitchPlan`, s.pitchPlan);
       if (!prev || prev.pitchDeck !== s.pitchDeck) {
-        const deck = s.pitchDeck;
-        const prevDeck = prev?.pitchDeck;
-        if (!deck) {
-          if (sheetMeta.get(`${prefix}:pitchDeck`) !== undefined) sheetMeta.delete(`${prefix}:pitchDeck`);
-          if (sheetMeta.get(`${prefix}:pitchDeckMeta`) !== undefined) sheetMeta.delete(`${prefix}:pitchDeckMeta`);
-          const itemPrefix = `${prefix}:pitchSlide:`;
-          for (const key of Array.from(sheetEntities.keys())) {
-            if (key.startsWith(itemPrefix)) sheetEntities.delete(key);
-          }
-          const orderKey = `${prefix}:pitchSlideOrder`;
-          if (sheetMeta.get(orderKey) !== undefined) sheetMeta.delete(orderKey);
-        } else {
-          // Remove any legacy whole-deck blob when migrating to per-slide CRDT storage
-          if (sheetMeta.get(`${prefix}:pitchDeck`) !== undefined) sheetMeta.delete(`${prefix}:pitchDeck`);
-          const { slides, ...deckMeta } = deck;
-          const prevMeta = prevDeck ? (({ slides: _s, ...m }) => m)(prevDeck) : undefined;
-          if (!prevMeta || canonicalJson(prevMeta) !== canonicalJson(deckMeta)) {
-            setOptJson(`${prefix}:pitchDeckMeta`, deckMeta);
-          }
-          const itemPrefix = `${prefix}:pitchSlide:`;
-          const nextById = new Map<string, PitchSlideV2>();
-          const nextOrder: string[] = [];
-          for (const sl of slides) {
-            nextById.set(sl.slideId, sl);
-            nextOrder.push(sl.slideId);
-          }
-          if (prevDeck) {
-            const prevBySlideId = new Map(prevDeck.slides.map((sl) => [sl.slideId, sl]));
-            for (const oldSl of prevDeck.slides) {
-              if (!nextById.has(oldSl.slideId)) {
-                sheetEntities.delete(`${itemPrefix}${encodeURIComponent(oldSl.slideId)}`);
-              }
-            }
-            for (const sl of slides) {
-              const prevSlide = prevBySlideId.get(sl.slideId);
-              if (prevSlide === sl) continue;
-              if (prevSlide && canonicalJson(prevSlide) === canonicalJson(sl)) continue;
-              const key = `${itemPrefix}${encodeURIComponent(sl.slideId)}`;
-              const encoded = JSON.stringify(sl);
-              if (sheetEntities.get(key) !== encoded) sheetEntities.set(key, encoded);
-            }
-          } else {
-            for (const key of Array.from(sheetEntities.keys())) {
-              if (!key.startsWith(itemPrefix)) continue;
-              const decodedId = decodeURIComponent(key.slice(itemPrefix.length));
-              if (!nextById.has(decodedId)) sheetEntities.delete(key);
-            }
-            for (const sl of slides) {
-              const key = `${itemPrefix}${encodeURIComponent(sl.slideId)}`;
-              const encoded = JSON.stringify(sl);
-              if (sheetEntities.get(key) !== encoded) sheetEntities.set(key, encoded);
-            }
-          }
-          const orderKey = `${prefix}:pitchSlideOrder`;
-          const encodedOrder = JSON.stringify(nextOrder);
-          if (sheetMeta.get(orderKey) !== encodedOrder) sheetMeta.set(orderKey, encodedOrder);
-        }
+        this.writePitchDeck(s.id, s.pitchDeck, prev?.pitchDeck ?? this.cachedDoc.sheets.find((sheet) => sheet.id === s.id)?.pitchDeck, command);
       }
       syncCollection(prefix, "float", s.floatingTopics, prev?.floatingTopics);
       syncCollection(prefix, "boundary", s.boundaries, prev?.boundaries);
@@ -847,7 +910,7 @@ export class LoroSyncAdapter implements SyncAdapter {
       return;
     }
 
-    this.writeMetaToLoro(nextDoc, prevDoc);
+    this.writeMetaToLoro(nextDoc, prevDoc, cmd);
 
     if (cmd.type === "doc/replaceSheetRoot") {
       this.reconcileTree(nextDoc);
@@ -1035,9 +1098,11 @@ export class LoroSyncAdapter implements SyncAdapter {
       if (used.size < bucket.size) {
         const missing = Array.from(bucket.keys()).filter((id) => !used.has(id)).sort();
         for (const id of missing) {
+          used.add(id);
           out.push(bucket.get(id) as T);
         }
       }
+      if (kind === "pitchSlide") this.pitchSlideStorageKeys.set(decodeURIComponent(sheetPrefix), [...used]);
       return out;
     };
 
@@ -1095,6 +1160,7 @@ export class LoroSyncAdapter implements SyncAdapter {
 
   private readDocumentFromLoro(rebuildIndex = false): MindmapDocument {
     if (rebuildIndex) this.topicIdToTreeId.clear();
+    this.pitchSlideStorageKeys.clear();
     const meta = this.loro.getMap("meta");
     const activeSheetId = String(meta.get("activeSheetId") ?? this.cachedDoc.activeSheetId);
     let theme: MindmapThemeConfig;

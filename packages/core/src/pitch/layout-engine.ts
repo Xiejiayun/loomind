@@ -49,6 +49,8 @@ export interface PitchRect {
 
 export interface ComputedBlockRect {
   blockId: string;
+  /** Original slide.blocks position; IDs need not be unique. */
+  sourceIndex: number;
   kind: SlideBlock["kind"];
   rect: PitchRect;
   /** Sub-item rects (e.g. grid cards or timeline milestone columns) */
@@ -463,10 +465,10 @@ function enforceDensityCaps(
   slide: PitchSlideV2,
   measurer: TextMeasurer,
 ): { normalized: PitchSlideV2; overflowMovedToNotes: boolean; itemPressure: number;
-  headerOverflow: string[]; blockOverflow: Map<string, string[]> } {
+  headerOverflow: string[]; blockOverflow: Map<number, string[]> } {
   const normalized = cloneSlide(slide);
   const overflowChunks: string[] = [];
-  const blockOverflow = new Map<string, string[]>();
+  const blockOverflow = new Map<number, string[]>();
 
   // Headline cap (2 lines max at 32pt on 1456px width)
   const headlineLines = measureTextLineCount(measurer, normalized.headline, 32, 700, 1456);
@@ -481,15 +483,15 @@ function enforceDensityCaps(
 
   // Preserve any 4th+ block cleanly in speakerNotes.overflowText rather than silently dropping it
   const droppedBlocks = normalized.blocks.slice(3);
-  for (const dropped of droppedBlocks) {
+  for (const [index, dropped] of droppedBlocks.entries()) {
     const chunks: string[] = [];
     appendBlockOverflow(dropped, chunks);
-    blockOverflow.set(dropped.id, chunks);
+    blockOverflow.set(index + 3, chunks);
   }
 
-  normalized.blocks = normalized.blocks.slice(0, 3).map((block) => {
+  normalized.blocks = normalized.blocks.slice(0, 3).map((block, index) => {
     const overflowChunks: string[] = [];
-    blockOverflow.set(block.id, overflowChunks);
+    blockOverflow.set(index, overflowChunks);
     switch (block.kind) {
       case "cards": {
         const cap = slide.archetype === "kpi-scorecard" ? 4 : slide.archetype === "executive-thesis" ? 4 : 6;
@@ -1051,9 +1053,9 @@ function denseOverflow(source: SlideBlock, candidate: SlideBlock, content: Compu
         (includeLegacy && (old?.lead !== item.lead || old?.detail?.text !== item.detail?.text))) appendBlockOverflow({ ...source, items: [item] }, chunks);
     });
   } else if (source.kind === "cards" && candidate.kind === "cards" && content.kind === "cards") {
-    source.items.forEach((item) => {
-      const visible = content.items.find(entry => entry.cardId === item.id);
-      const old = candidate.items.find(entry => entry.id === item.id);
+    source.items.forEach((item, index) => {
+      const visible = content.items.find(entry => entry.sourceIndex === index);
+      const old = candidate.items[index];
       if (!visible || visible.title.excerpted || visible.body?.excerpted || visible.badge?.excerpted ||
         (!visible.body && Boolean(item.body.text)) || (includeLegacy && (old?.title !== item.title || old?.body.text !== item.body.text)) ||
         (item.metric && (!visible.metric || ["unit", "delta", "sample"].some(field =>
@@ -1221,18 +1223,18 @@ export function computeSlideLayout(
     const visualX = marginX + Math.round(contentW * 0.58);
     const visualW = contentW - Math.round(contentW * 0.58);
     const visualRect = makeRect(visualX, 92, visualW, 492);
-    for (const blk of blocks) {
+    for (const [sourceIndex, blk] of blocks.entries()) {
       if (blk.kind === "visual-media") {
-        blockRects.push({ blockId: blk.id, kind: blk.kind, rect: visualRect });
+        blockRects.push({ blockId: blk.id, sourceIndex, kind: blk.kind, rect: visualRect });
       } else {
         const itemRects = layoutBlockItems(blk, bodyRect, normalized.variant, normalized.archetype);
-        blockRects.push({ blockId: blk.id, kind: blk.kind, rect: bodyRect, itemRects });
+        blockRects.push({ blockId: blk.id, sourceIndex, kind: blk.kind, rect: bodyRect, itemRects });
       }
     }
   } else if (blocks.length === 1) {
     const blk = blocks[0];
     const itemRects = layoutBlockItems(blk, bodyRect, normalized.variant, normalized.archetype);
-    blockRects.push({ blockId: blk.id, kind: blk.kind, rect: bodyRect, itemRects });
+    blockRects.push({ blockId: blk.id, sourceIndex: 0, kind: blk.kind, rect: bodyRect, itemRects });
   } else if (blocks.length >= 2) {
     const gap = 24;
     const isSubtreeSpotlight =
@@ -1284,7 +1286,7 @@ export function computeSlideLayout(
       blocks.forEach((blk, idx) => {
         const rect = idx === primaryIdx ? primaryRect : (secondaryRectMap.get(idx) ?? secondaryRect);
         const itemRects = layoutBlockItems(blk, rect, normalized.variant, normalized.archetype);
-        blockRects.push({ blockId: blk.id, kind: blk.kind, rect, itemRects });
+        blockRects.push({ blockId: blk.id, sourceIndex: idx, kind: blk.kind, rect, itemRects });
       });
     } else if (isKpiScorecard) {
       // KPI hero card strip on top (~54%) + commentary/callout/bullets below (~42%)
@@ -1302,7 +1304,7 @@ export function computeSlideLayout(
             ? makeRect(bodyRect.x, bodyRect.y, bodyRect.w, topH)
             : makeRect(bodyRect.x + otherIndices.indexOf(idx) * (eachW + gap), restTop, eachW, restH);
         const itemRects = layoutBlockItems(blk, rect, normalized.variant, normalized.archetype);
-        blockRects.push({ blockId: blk.id, kind: blk.kind, rect, itemRects });
+        blockRects.push({ blockId: blk.id, sourceIndex: idx, kind: blk.kind, rect, itemRects });
       });
     } else if (isEvidenceQuote) {
       // Hero pull-quote (left 58%) + implication/evidence callout or bullets (right 42%)
@@ -1324,7 +1326,7 @@ export function computeSlideLayout(
                 eachH,
               );
         const itemRects = layoutBlockItems(blk, rect, normalized.variant, normalized.archetype);
-        blockRects.push({ blockId: blk.id, kind: blk.kind, rect, itemRects });
+        blockRects.push({ blockId: blk.id, sourceIndex: idx, kind: blk.kind, rect, itemRects });
       });
     } else if (isQuadrant) {
       // 2×2 quadrant plot (left 66%) + strategic takeaway callout/bullets (right 34%)
@@ -1346,7 +1348,7 @@ export function computeSlideLayout(
                 eachH,
               );
         const itemRects = layoutBlockItems(blk, rect, normalized.variant, normalized.archetype);
-        blockRects.push({ blockId: blk.id, kind: blk.kind, rect, itemRects });
+        blockRects.push({ blockId: blk.id, sourceIndex: idx, kind: blk.kind, rect, itemRects });
       });
     } else if (normalized.archetype === "executive-thesis" || blocks[0].kind === "callout") {
       // Top callout banner + bottom pillars/cards/bullets (or side-by-side if variant === "decision-brief")
@@ -1358,7 +1360,7 @@ export function computeSlideLayout(
         blocks.forEach((blk, idx) => {
           const rect = idx === 0 ? leftRect : rightRect;
           const itemRects = layoutBlockItems(blk, rect, normalized.variant, normalized.archetype);
-          blockRects.push({ blockId: blk.id, kind: blk.kind, rect, itemRects });
+          blockRects.push({ blockId: blk.id, sourceIndex: idx, kind: blk.kind, rect, itemRects });
         });
       } else {
         const calloutH = Math.min(168, Math.round(bodyRect.h * 0.3));
@@ -1366,12 +1368,12 @@ export function computeSlideLayout(
         const restTop = bodyRect.y + calloutH + gap;
         const restH = Math.max(160, bodyRect.y + bodyRect.h - restTop);
         const bottomBlocks = blocks.slice(1);
-        blockRects.push({ blockId: blocks[0].id, kind: blocks[0].kind, rect: topRect });
+        blockRects.push({ blockId: blocks[0].id, sourceIndex: 0, kind: blocks[0].kind, rect: topRect });
         const eachH = (restH - gap * (bottomBlocks.length - 1)) / bottomBlocks.length;
         bottomBlocks.forEach((blk, idx) => {
           const rect = makeRect(bodyRect.x, restTop + idx * (eachH + gap), bodyRect.w, eachH);
           const itemRects = layoutBlockItems(blk, rect, normalized.variant, normalized.archetype);
-          blockRects.push({ blockId: blk.id, kind: blk.kind, rect, itemRects });
+          blockRects.push({ blockId: blk.id, sourceIndex: idx + 1, kind: blk.kind, rect, itemRects });
         });
       }
     } else if (normalized.archetype === "risk-action-plan" && blocks.length === 2) {
@@ -1386,7 +1388,7 @@ export function computeSlideLayout(
       blocks.forEach((blk, idx) => {
         const rect = idx === 0 ? topRect : bottomRect;
         const itemRects = layoutBlockItems(blk, rect, normalized.variant, normalized.archetype);
-        blockRects.push({ blockId: blk.id, kind: blk.kind, rect, itemRects });
+        blockRects.push({ blockId: blk.id, sourceIndex: idx, kind: blk.kind, rect, itemRects });
       });
     } else {
       // Balanced 2-column horizontal split for general multi-block slides
@@ -1394,7 +1396,7 @@ export function computeSlideLayout(
       blocks.forEach((blk, idx) => {
         const rect = makeRect(bodyRect.x + idx * (colW + gap), bodyRect.y, colW, bodyRect.h);
         const itemRects = layoutBlockItems(blk, rect, normalized.variant, normalized.archetype);
-        blockRects.push({ blockId: blk.id, kind: blk.kind, rect, itemRects });
+        blockRects.push({ blockId: blk.id, sourceIndex: idx, kind: blk.kind, rect, itemRects });
       });
     }
   }
@@ -1402,13 +1404,14 @@ export function computeSlideLayout(
   // Dense fields are fitted from original source, never from earlier excerpts.
   // The normalized slide remains a compatibility display projection, not storage.
   for (const layout of blockRects) {
-    const source = slide.blocks.find(block => block.id === layout.blockId);
-    const candidate = normalized.blocks.find(block => block.id === layout.blockId);
-    if (!source || !candidate) continue;
+    const source = slide.blocks[layout.sourceIndex];
+    const candidate = normalized.blocks[layout.sourceIndex];
+    if (!source || !candidate || source.id !== layout.blockId || candidate.id !== layout.blockId ||
+      source.kind !== layout.kind || candidate.kind !== layout.kind) continue;
     const chunks = applyDenseLayout(source, candidate, layout, normalized, typography, activeMeasurer);
-    if (chunks) blockOverflow.set(source.id, chunks);
+    if (chunks) blockOverflow.set(layout.sourceIndex, chunks);
   }
-  const overflowChunks = [...headerOverflow, ...footerOverflow, ...slide.blocks.flatMap(block => blockOverflow.get(block.id) ?? [])];
+  const overflowChunks = [...headerOverflow, ...footerOverflow, ...slide.blocks.flatMap((_, index) => blockOverflow.get(index) ?? [])];
   const notesTruncated = assignDeliveryOverflow(normalized, overflowChunks);
 
   // Approximate whitespace ratio (stage negative space outside tight content regions)

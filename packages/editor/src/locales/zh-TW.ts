@@ -1,6 +1,7 @@
 import type { DeepPartial, EditorMessages } from "./types.js";
 
 export const overrides: DeepPartial<EditorMessages> = {
+  rejections: { STALE_PITCH_EDIT: "頁面已發生變化，此次變更未儲存。請檢查最新內容後重試。" },
   closeDialog: "關閉視窗",
   cancel: "取消",
   structures: {

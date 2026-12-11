@@ -1,6 +1,7 @@
 import type { DeepPartial, EditorMessages } from "./types.js";
 
 export const overrides: DeepPartial<EditorMessages> = {
+  rejections: { STALE_PITCH_EDIT: "Die Folie wurde während der Bearbeitung geändert. Ihre Änderung wurde nicht gespeichert. Prüfen Sie den aktuellen Inhalt und versuchen Sie es erneut." },
   closeDialog: "Dialog schließen",
   cancel: "Abbrechen",
   structures: {

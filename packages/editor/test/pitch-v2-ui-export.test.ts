@@ -225,13 +225,13 @@ describe("Pitch v2 resolution, archetype switching, rendering, and native PPTX e
       const html = renderToStaticMarkup(React.createElement(SlideRenderer, { doc, slide: raw, theme, slideIndex: index,
         totalSlides: 2, locale: "en", mode: "studio", onPatchSlide: () => {} }));
       if (body.kind === "bullets") for (const item of body.items) {
-        assertSlot(xml, denseSlotName(raw.blocks[0].id, item.sourceIndex, "lead"), item.lead);
-        assertSlot(xml, denseSlotName(raw.blocks[0].id, item.sourceIndex, "detail"), item.detail!);
+        assertSlot(xml, denseSlotName(0, item.sourceIndex, "lead"), item.lead);
+        assertSlot(xml, denseSlotName(0, item.sourceIndex, "detail"), item.detail!);
         expect(item.detail!.fontPt).toBeGreaterThanOrEqual(15);
       }
       if (body.kind === "cards") for (const item of body.items) {
-        assertSlot(xml, denseSlotName(raw.blocks[0].id, item.cardId, "title"), item.title);
-        assertSlot(xml, denseSlotName(raw.blocks[0].id, item.cardId, "body"), item.body!);
+        assertSlot(xml, denseSlotName(0, item.sourceIndex, "title"), item.title);
+        assertSlot(xml, denseSlotName(0, item.sourceIndex, "body"), item.body!);
         expect(html).toContain(`data-pitch-card-id="${item.cardId}"`);
       }
       if (body.kind === "cards") {
@@ -273,7 +273,7 @@ describe("Pitch v2 resolution, archetype switching, rendering, and native PPTX e
       expect(slot.maxLines).toBeGreaterThan(1);
       expect(slot.text).toMatch(/^W[WM]+…$/u);
       expect(html).toContain(slot.text);
-      const body = shapes.find(shape => shape.includes(`name="pitch:native-edge-cards:${card.cardId}:body"`))!;
+      const body = shapes.find(shape => shape.includes(`name="pitch:0:${card.sourceIndex}:body"`))!;
       expect([...body.matchAll(/<a:t>(.*?)<\/a:t>/gs)].map(match => match[1]).join("")).toBe(slot.text);
       expect(body).toContain(`<a:off x="${Math.round(slot.rect.xIn * 914400)}" y="${Math.round(slot.rect.yIn * 914400)}"`);
       expect(body).toContain(`<a:ext cx="${Math.round(slot.rect.wIn * 914400)}" cy="${Math.round(slot.rect.hIn * 914400)}"`);
@@ -305,7 +305,7 @@ describe("Pitch v2 resolution, archetype switching, rendering, and native PPTX e
     const archive = unzipPptx(await exportPitchV2ToPptx(doc, deck, "table.pptx", { locale: "en", themeId: theme.id, outputMode: "uint8array" }) as Uint8Array);
     const xml = archive["ppt/slides/slide1.xml"];
     expect(xml).toContain("<a:tbl>");
-    expect(xml).toContain('name="pitch:native-table:table:cells"');
+    expect(xml).toContain('name="pitch:0:table:cells"');
     expect([...xml.matchAll(/<a:tr h="(\d+)"/g)].map(match => Number(match[1]))).toEqual(
       [table.headerRect.hIn, ...table.rows.map(row => row.rect.hIn)].map(height => Math.round(height * 914400)));
     expect([...xml.matchAll(/<a:gridCol w="(\d+)"/g)].map(match => Number(match[1]))).toEqual(table.columns.map(column => Math.round(column.rect.wIn * 914400)));
@@ -353,7 +353,7 @@ describe("Pitch v2 resolution, archetype switching, rendering, and native PPTX e
     expect(cells[0]).toContain("Only source provided");
     expect(cells[0]).toContain('aria-label="Edit table cell"');
     for (const [index, cell] of cells.slice(1, 3).entries()) {
-      expect(cell).toContain(`data-pitch-slot="pitch:ragged-table:0:cell-${index + 1}"`);
+      expect(cell).toContain(`data-pitch-slot="pitch:0:0:cell-${index + 1}"`);
       expect(cell).not.toContain('aria-label="Edit table cell"');
       expect(cell).not.toContain("data-pitch-evidence");
       expect(cell).not.toContain("—");
@@ -398,7 +398,7 @@ describe("Pitch v2 resolution, archetype switching, rendering, and native PPTX e
         const archive = unzipPptx(await exportPitchV2ToPptx(doc, deck, "image.pptx", { locale: "en", themeId: "editorial-porcelain", outputMode: "uint8array",
           proxyUrlBuilder: url => `/proxy?url=${encodeURIComponent(url)}`, onDeliveryReport: report }) as Uint8Array);
         const xml = archive["ppt/slides/slide1.xml"];
-        const body = xml.match(/<p:sp>.*?<\/p:sp>/gs)!.find(shape => shape.includes('name="pitch:image-cards:stable-card:body"'))!;
+        const body = xml.match(/<p:sp>.*?<\/p:sp>/gs)!.find(shape => shape.includes('name="pitch:0:0:body"'))!;
         geometries.push(body.match(/<a:xfrm>.*?<\/a:xfrm>/s)![0]);
         const imageShape = mode === "failure" ? xml.match(/<p:sp>.*?<\/p:sp>/gs)!.find(shape => shape.includes(":image-placeholder"))!
           : xml.match(/<p:pic>.*?<\/p:pic>/gs)!.find(shape => shape.includes(":image"))!;

@@ -1,6 +1,7 @@
 import type { DeepPartial, EditorMessages } from "./types.js";
 
 export const overrides: DeepPartial<EditorMessages> = {
+  rejections: { STALE_PITCH_EDIT: "O slide mudou durante a edição. A alteração não foi salva. Revise o conteúdo atual e tente novamente." },
   closeDialog: "Fechar diálogo",
   cancel: "Cancelar",
   structures: {

@@ -662,9 +662,10 @@ export async function exportPitchV2ToPptx(
     }
 
     // Render all canonical blocks in exact layout-engine geometry
-    for (const [blockIndex, block] of s.blocks.entries()) {
-      const layoutInfo: ComputedBlockRect | undefined = slLayout.blockRects.find((br) => br.blockId === block.id);
-      if (!layoutInfo) continue;
+    for (const layoutInfo of slLayout.blockRects) {
+      const blockIndex = layoutInfo.sourceIndex;
+      const block = s.blocks[blockIndex];
+      if (!block || block.kind !== layoutInfo.kind || block.id !== layoutInfo.blockId) throw new Error("Pitch layout points to a missing source block");
       // Density normalization retains an ordered prefix of the original blocks.
       const sourceBlock = sourceSlide.blocks[blockIndex];
       if (!sourceBlock || sourceBlock.id !== block.id || sourceBlock.kind !== block.kind) {
@@ -847,7 +848,7 @@ async function renderDenseBlockToPptx(args: RenderBlockArgs): Promise<void> {
   const box = (rect: PitchRect) => ({ x: rect.xIn, y: rect.yIn, w: rect.wIn, h: rect.hIn });
   const text = (slot: ComputedPitchTextBox, sourceId: number | string, field: string, color: string) => {
     slide.addText(slot.text, {
-      ...box(slot.rect), objectName: denseSlotName(source.id, sourceId, field),
+      ...box(slot.rect), objectName: denseSlotName(layoutInfo.sourceIndex, sourceId, field),
       fontSize: slot.fontPt, bold: slot.fontWeight >= 600, fontFace: pickFontFace(slot.text, theme, false, locale),
       lineSpacing: slot.lineHeightPx * 72 / 120, paraSpaceAfter: 0, color,
       // Office can let an unbroken run plus ellipsis paint beyond a zero-inset
@@ -857,7 +858,7 @@ async function renderDenseBlockToPptx(args: RenderBlockArgs): Promise<void> {
     });
   };
   const label = (value: string, rect: PitchRect, sourceId: number | string, field: string, color: string, fontPt = 11) => {
-    slide.addText(value, { ...box(rect), objectName: denseSlotName(source.id, sourceId, field),
+    slide.addText(value, { ...box(rect), objectName: denseSlotName(layoutInfo.sourceIndex, sourceId, field),
       fontSize: fontPt, fontFace: pickFontFace(value, theme, false, locale), lineSpacing: rect.h * 72 / 120,
       color, margin: 0, valign: "top", paraSpaceAfter: 0 });
   };
@@ -918,7 +919,7 @@ async function renderDenseBlockToPptx(args: RenderBlockArgs): Promise<void> {
     });
     slide.addTable([header, ...rows], {
       ...box(layoutInfo.rect), h: content.headerRect.hIn + content.rows.reduce((sum, row) => sum + row.rect.hIn, 0),
-      objectName: denseSlotName(source.id, "table", "cells"), colW: content.columns.map(column => column.rect.wIn),
+      objectName: denseSlotName(layoutInfo.sourceIndex, "table", "cells"), colW: content.columns.map(column => column.rect.wIn),
       rowH: [content.headerRect.hIn, ...content.rows.map(row => row.rect.hIn)],
       border: { type: "solid", pt: 0.5, color: colors.borderHairHex }, autoPage: false,
     });
@@ -929,7 +930,7 @@ async function renderDenseBlockToPptx(args: RenderBlockArgs): Promise<void> {
     const cover = slideData.archetype === "hero-cover";
     const kpi = slideData.archetype === "kpi-scorecard";
     for (const item of content.items) {
-      const raw = source.items.find(candidate => candidate.id === item.cardId);
+      const raw = source.items[item.sourceIndex];
       if (!raw) throw new Error("Pitch card layout points to a missing source card");
       const accent = hex6(cover ? theme.heroAccent : theme.seriesColors[item.sourceIndex % theme.seriesColors.length]);
       const featured = !cover && !kpi && item.sourceIndex === 0 && (slideData.variant === "bento-1+2" || slideData.variant === "bento-1+3" || raw.span === 2);
@@ -954,29 +955,29 @@ async function renderDenseBlockToPptx(args: RenderBlockArgs): Promise<void> {
           deliveryReport.embeddedImageCount++;
           if (resolved.viaProxy) deliveryReport.proxiedImageCount++;
           slide.addImage({ data: resolved.dataUrl, ...box(item.imageRect),
-            objectName: denseSlotName(source.id, item.cardId, "image"),
+            objectName: denseSlotName(layoutInfo.sourceIndex, item.sourceIndex, "image"),
             sizing: { type: "cover", w: item.imageRect.wIn, h: item.imageRect.hIn } });
           imageAttributionNotes.push(attribution);
         } else {
           const reason = resolved.reason ?? "unavailable";
           deliveryReport.failedImages.push({ slideId: slideData.slideId, resourceId: raw.imageResourceId ?? raw.id, externalUrl, sourceUrl, reason });
           imageAttributionNotes.push(`${pm.imageUnavailable} (${reason}): ${attribution}`);
-          slide.addText(pm.imageUnavailable, { ...box(item.imageRect), objectName: denseSlotName(source.id, item.cardId, "image-placeholder"),
+          slide.addText(pm.imageUnavailable, { ...box(item.imageRect), objectName: denseSlotName(layoutInfo.sourceIndex, item.sourceIndex, "image-placeholder"),
             fontSize: 11, fontFace: pickFontFace(pm.imageUnavailable, theme, false, locale), color: colors.textMutedHex,
             fill: { color: denseSurfaceHex(theme, theme.bgSurfaceAlt) }, align: "center", valign: "middle", margin: 0 });
         }
       }
-      if (item.iconRect && raw.icon) label(raw.icon, item.iconRect, item.cardId, "icon", accent, 18);
-      if (item.badge) text(item.badge, item.cardId, "badge", accent);
-      text(item.title, item.cardId, "title", cover ? colors.textOnHeroHex : colors.textPrimaryHex);
-      if (item.body) text(item.body, item.cardId, "body", raw.body.epistemic === "placeholder" ? hex6(denseWarningInk(theme, fill)) : colors.textSecondaryHex);
+      if (item.iconRect && raw.icon) label(raw.icon, item.iconRect, item.sourceIndex, "icon", accent, 18);
+      if (item.badge) text(item.badge, item.sourceIndex, "badge", accent);
+      text(item.title, item.sourceIndex, "title", cover ? colors.textOnHeroHex : colors.textPrimaryHex);
+      if (item.body) text(item.body, item.sourceIndex, "body", raw.body.epistemic === "placeholder" ? hex6(denseWarningInk(theme, fill)) : colors.textSecondaryHex);
       if (item.metric) {
-        text(item.metric.value, item.cardId, "metric-value", accent);
-        if (item.metric.unit) text(item.metric.unit, item.cardId, "metric-unit", colors.textSecondaryHex);
-        if (item.metric.delta) text(item.metric.delta, item.cardId, "metric-delta", raw.metric?.delta?.trim().startsWith("-") ? colors.dangerHex : colors.okHex);
-        if (item.metric.sample) text(item.metric.sample, item.cardId, "metric-sample", colors.textMutedHex);
+        text(item.metric.value, item.sourceIndex, "metric-value", accent);
+        if (item.metric.unit) text(item.metric.unit, item.sourceIndex, "metric-unit", colors.textSecondaryHex);
+        if (item.metric.delta) text(item.metric.delta, item.sourceIndex, "metric-delta", raw.metric?.delta?.trim().startsWith("-") ? colors.dangerHex : colors.okHex);
+        if (item.metric.sample) text(item.metric.sample, item.sourceIndex, "metric-sample", colors.textMutedHex);
       }
-      evidence(raw.body, item.evidenceRect, item.cardId);
+      evidence(raw.body, item.evidenceRect, item.sourceIndex);
     }
   } else throw new Error("Pitch dense layout does not match its source block kind");
   if (layoutInfo.excerptCueRect) label(args.notesTruncated ? pm.excerptLimitedCue : pm.excerptCue,
@@ -1456,7 +1457,7 @@ async function renderBlockToPptx(args: RenderBlockArgs): Promise<void> {
         const status = chartStatusText(projection, locale);
         const addLabel = (text: string, field: string, x: number, y: number, w: number, fontSize = 10,
           align: "left" | "right" | "center" = "left", color = colors.textSecondaryHex) => {
-          slide.addText(text, { x, y, w, h: Math.max(0.2, fontSize * 1.5 / 72), objectName: denseSlotName(block.id, "chart", field),
+          slide.addText(text, { x, y, w, h: Math.max(0.2, fontSize * 1.5 / 72), objectName: denseSlotName(layoutInfo.sourceIndex, "chart", field),
             fontSize, fontFace: pickFontFace(text, theme, false, locale), color, align, valign: "top",
             margin: [0, 2, 0, 0], lineSpacing: fontSize * 1.5, paraSpaceAfter: 0, wrap: false });
         };
@@ -1497,7 +1498,7 @@ async function renderBlockToPptx(args: RenderBlockArgs): Promise<void> {
           const chartData = projection.series.map(item => ({ name: item.name,
             labels: projection.categories.map(category => category.label), values: [...item.values] }));
           slide.addChart(chartMap[projection.renderType], chartData, {
-            x: innerX, y: chartY, w: chartW, h: chartH, objectName: denseSlotName(block.id, "chart", "data"),
+            x: innerX, y: chartY, w: chartW, h: chartH, objectName: denseSlotName(layoutInfo.sourceIndex, "chart", "data"),
             altText: describeChartForDelivery(chartInput, projection, locale),
             barDir: projection.renderType === "bar" ? "bar" : "col", barGrouping: "clustered", barGapWidthPct: 150,
             chartColors: (isDoughnut ? projection.categories : projection.series).map(item => hex6(theme.seriesColors[item.sourceIndex % theme.seriesColors.length])),

@@ -456,14 +456,16 @@ export function computePitchTopicHashes(sheet: MindmapSheet): Record<string, str
   return hashTopicForest(roots, contexts);
 }
 
+export type PitchSlideStaleness = "fresh" | "updated" | "deleted";
+
 /**
  * Evaluates source staleness for each slide in a PitchDeckV2 against the
- * current MindmapSheet without mutating the deck.
+ * current MindmapSheet in raw slide order without mutating the deck.
  */
-export function computeDeckStaleness(
+export function computeDeckSlideStaleness(
   deck: PitchDeckV2,
   sheet: MindmapSheet,
-): Record<string, "fresh" | "updated" | "deleted"> {
+): PitchSlideStaleness[] {
   const currentHashes = computePitchTopicHashes(sheet);
   const parents = new Map<string, string>();
   const indexParents = (topic: MindmapTopic, parentId?: string) => {
@@ -476,7 +478,7 @@ export function computeDeckStaleness(
     indexParents(topic, sheet.rootTopic.id);
   }
 
-  const result: Record<string, "fresh" | "updated" | "deleted"> = {};
+  const result: PitchSlideStaleness[] = [];
   for (const slide of deck.slides) {
     const hashKeys = Object.keys(slide.sourceHashes);
     const usesRelationships = getPitchGroundedTextEntries(slide)
@@ -486,7 +488,7 @@ export function computeDeckStaleness(
       ...(usesRelationships ? [sheet.rootTopic.id] : []),
     ]);
     if (refIds.size === 0) {
-      result[slide.slideId] = "fresh";
+      result.push("fresh");
       continue;
     }
 
@@ -510,11 +512,26 @@ export function computeDeckStaleness(
       }
     }
 
-    if (anyDeleted) result[slide.slideId] = "deleted";
-    else if (anyUpdated) result[slide.slideId] = "updated";
-    else result[slide.slideId] = "fresh";
+    result.push(anyDeleted ? "deleted" : anyUpdated ? "updated" : "fresh");
   }
 
+  return result;
+}
+
+/** Compatibility summary by ID; duplicate IDs retain the most severe status. */
+export function computeDeckStaleness(
+  deck: PitchDeckV2,
+  sheet: MindmapSheet,
+): Record<string, PitchSlideStaleness> {
+  const statuses = computeDeckSlideStaleness(deck, sheet);
+  const result: Record<string, PitchSlideStaleness> = {};
+  const severity = { fresh: 0, updated: 1, deleted: 2 };
+  deck.slides.forEach((slide, index) => {
+    const previous = Object.hasOwn(result, slide.slideId) ? result[slide.slideId] : undefined;
+    if (!previous || severity[statuses[index]] > severity[previous]) {
+      Object.defineProperty(result, slide.slideId, { value: statuses[index], enumerable: true, configurable: true, writable: true });
+    }
+  });
   return result;
 }
 
@@ -538,7 +555,7 @@ export function inspectPitchExportReadiness(
   sheet?: MindmapSheet,
   assets?: Record<string, InlineAsset>,
 ): PitchExportReadinessSummary {
-  const staleness = sheet ? computeDeckStaleness(deck, sheet) : {};
+  const staleness = sheet ? computeDeckSlideStaleness(deck, sheet) : [];
   const placeholderSlideIds: string[] = [];
   const staleUpdatedSlideIds: string[] = [];
   const staleDeletedSlideIds: string[] = [];
@@ -546,9 +563,9 @@ export function inspectPitchExportReadiness(
   let placeholderCount = 0;
   let externalImageCount = 0;
 
-  for (const slide of deck.slides) {
+  for (const [index, slide] of deck.slides.entries()) {
     if (slide.hidden) continue;
-    const status = staleness[slide.slideId];
+    const status = staleness[index];
     if (status === "updated") staleUpdatedSlideIds.push(slide.slideId);
     else if (status === "deleted") staleDeletedSlideIds.push(slide.slideId);
 
@@ -596,11 +613,8 @@ export function guardStalePitchSlidesForDelivery(
   deck: PitchDeckV2,
   sheet: MindmapSheet,
 ): PitchDeckV2 {
-  const staleness = computeDeckStaleness(deck, sheet);
-  const hasAnyStale = deck.slides.some((s) => {
-    const st = staleness[s.slideId];
-    return st === "updated" || st === "deleted";
-  });
+  const staleness = computeDeckSlideStaleness(deck, sheet);
+  const hasAnyStale = staleness.some((status) => status !== "fresh");
   if (!hasAnyStale) return deck;
 
   const downgradeGrounded = <T extends { epistemic: "source" | "synthesis" | "placeholder" }>(gt: T): T =>
@@ -608,8 +622,8 @@ export function guardStalePitchSlidesForDelivery(
 
   return {
     ...deck,
-    slides: deck.slides.map((slide) => {
-      const st = staleness[slide.slideId];
+    slides: deck.slides.map((slide, index) => {
+      const st = staleness[index];
       if (st !== "updated" && st !== "deleted") return slide;
       const caveat =
         st === "deleted"
