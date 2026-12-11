@@ -1,12 +1,6 @@
 import type { WebMessages } from "./types.js";
 
 export const ja: WebMessages = {
-  meta: {
-    mapTitle: "マインドマップ — Loomind",
-    workspaceTitle: "ワークスペース — Loomind",
-    loginTitle: "ログイン — Loomind",
-    homeTitle: "Loomind — 思考を明晰なマインドマップへ",
-  },
   common: {
     loadingApp: "Loomind を読み込み中…",
     enteringWorkspace: "ワークスペースへ移動中…",

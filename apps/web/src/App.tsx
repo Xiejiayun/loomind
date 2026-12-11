@@ -109,12 +109,8 @@ export function App() {
   }, [locale]);
 
   useEffect(() => {
-    document.title = route.pathname.startsWith("/view/") ? t.shareDialog.publicTitle
-      : route.pathname.startsWith("/app/mindmaps/") ? t.meta.mapTitle
-      : route.pathname.startsWith("/app") ? t.meta.workspaceTitle
-      : route.pathname === "/login" ? t.meta.loginTitle
-      : t.meta.homeTitle;
-  }, [route.pathname, t]);
+    document.title = "Loomind";
+  }, []);
 
   if (route.pathname.startsWith("/view/")) return <AppErrorBoundary><div className="lm-theme lm-public-map" data-theme={theme}>
     <Suspense fallback={<div className="lm-loading">{t.editorWorkspace.loadingShared}</div>}>

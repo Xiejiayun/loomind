@@ -1,12 +1,6 @@
 import type { WebMessages } from "./types.js";
 
 export const ko: WebMessages = {
-  meta: {
-    mapTitle: "마인드맵 — Loomind",
-    workspaceTitle: "워크스페이스 — Loomind",
-    loginTitle: "로그인 — Loomind",
-    homeTitle: "Loomind — 생각을 선명한 마인드맵으로",
-  },
   common: {
     loadingApp: "Loomind 불러오는 중…",
     enteringWorkspace: "워크스페이스로 이동 중…",

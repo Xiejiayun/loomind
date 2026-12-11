@@ -1,10 +1,4 @@
 export interface WebMessages {
-  meta: {
-    mapTitle: string;
-    workspaceTitle: string;
-    loginTitle: string;
-    homeTitle: string;
-  };
   common: {
     loadingApp: string;
     enteringWorkspace: string;

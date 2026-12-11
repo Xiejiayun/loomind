@@ -1,12 +1,6 @@
 import type { WebMessages } from "./types.js";
 
 export const zhTW: WebMessages = {
-  meta: {
-    mapTitle: "心智圖 — Loomind",
-    workspaceTitle: "工作區 — Loomind",
-    loginTitle: "登入 — Loomind",
-    homeTitle: "Loomind — 把想法織成清晰的心智圖",
-  },
   common: {
     loadingApp: "正在載入 Loomind…",
     enteringWorkspace: "正在進入工作區…",
