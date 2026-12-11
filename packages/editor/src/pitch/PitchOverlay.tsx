@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import * as Dialog from "@radix-ui/react-dialog";
 import {
   DndContext,
   KeyboardSensor,
@@ -112,7 +113,7 @@ import { StoryboardPanel } from "./StoryboardPanel.js";
 
 // ============================================================================
 // PitchOverlay: 3-Mode Interactive Pitch Studio (Setup / Studio / Present)
-// - Offline-first: resolves persisted `sheet.pitchDeck` or compiles 0ms offline
+// - Offline-first: resolves persisted `sheet.pitchDeck` or compiles offline
 //   without mutating the document on mere open/preview.
 // - AI-enhanced when `aiRuntime` is passed: Storyboard checkpoint, streaming
 //   slide-by-slide synthesis, and per-slide AI refinement menu.
@@ -207,6 +208,39 @@ function formatElapsedTime(totalSeconds: number): string {
   return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
 }
 
+function PresenterTimerControls({ seconds, running, onToggle, onReset }: {
+  seconds: number;
+  running: boolean;
+  onToggle: () => void;
+  onReset: () => void;
+}) {
+  const { t } = useEditorI18n();
+  return (
+    <div className="flex items-center gap-1 font-mono text-xs text-indigo-300">
+      <span role="timer" aria-label={t.pitch.elapsedTime} aria-live="off" className="mr-auto inline-flex items-center gap-1.5 pr-2">
+        <Clock className="h-3.5 w-3.5" aria-hidden="true" />
+        {formatElapsedTime(seconds)}
+      </span>
+      <button
+        type="button"
+        onClick={onToggle}
+        aria-label={running ? t.pitch.pauseTimer : t.pitch.resumeTimer}
+        className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-full hover:bg-white/10 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-300"
+      >
+        {running ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
+      </button>
+      <button
+        type="button"
+        onClick={onReset}
+        aria-label={t.pitch.resetTimer}
+        className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-full hover:bg-white/10 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-300"
+      >
+        <RotateCcw className="h-4 w-4" />
+      </button>
+    </div>
+  );
+}
+
 interface PendingSlideProposal {
   slideId: string;
   op: PitchSlideOp;
@@ -283,7 +317,7 @@ interface SortableThumbItemProps {
   readOnly: boolean;
   isDark: boolean;
   staleLabels: { updated: string; deleted: string };
-  actionLabels: { drag: string; duplicate: string; del: string; hide: string; show: string };
+  actionLabels: { drag: string; duplicate: string; del: string; hide: string; show: string; navigate: string };
   onSelect: () => void;
   onDuplicate: () => void;
   onToggleHidden: () => void;
@@ -342,7 +376,7 @@ const SortableThumbItem: React.FC<SortableThumbItemProps> = ({
               aria-label={actionLabels.drag}
               data-pitch-drag-handle
               title={actionLabels.drag}
-              className="cursor-grab rounded p-0.5 opacity-40 hover:opacity-100 active:cursor-grabbing"
+              className="inline-flex min-h-8 min-w-8 cursor-grab items-center justify-center rounded opacity-60 hover:opacity-100 focus-visible:outline-2 focus-visible:outline-indigo-500 active:cursor-grabbing"
             >
               <GripVertical className="h-3 w-3" />
             </button>
@@ -376,7 +410,7 @@ const SortableThumbItem: React.FC<SortableThumbItemProps> = ({
               }}
               aria-label={slide.hidden ? actionLabels.show : actionLabels.hide}
               title={slide.hidden ? actionLabels.show : actionLabels.hide}
-              className="rounded p-0.5 hover:bg-black/10 dark:hover:bg-white/10"
+              className="inline-flex min-h-8 min-w-8 items-center justify-center rounded hover:bg-black/10 focus-visible:outline-2 focus-visible:outline-indigo-500 dark:hover:bg-white/10"
             >
               {slide.hidden ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
             </button>
@@ -388,7 +422,7 @@ const SortableThumbItem: React.FC<SortableThumbItemProps> = ({
               }}
               aria-label={actionLabels.duplicate}
               title={actionLabels.duplicate}
-              className="rounded p-0.5 hover:bg-black/10 dark:hover:bg-white/10"
+              className="inline-flex min-h-8 min-w-8 items-center justify-center rounded hover:bg-black/10 focus-visible:outline-2 focus-visible:outline-indigo-500 dark:hover:bg-white/10"
             >
               <Copy className="h-3 w-3" />
             </button>
@@ -401,7 +435,7 @@ const SortableThumbItem: React.FC<SortableThumbItemProps> = ({
                 }}
                 aria-label={actionLabels.del}
                 title={actionLabels.del}
-                className="rounded p-0.5 hover:bg-red-500/15 hover:text-red-500"
+                className="inline-flex min-h-8 min-w-8 items-center justify-center rounded hover:bg-red-500/15 hover:text-red-500 focus-visible:outline-2 focus-visible:outline-indigo-500"
               >
                 <Trash2 className="h-3 w-3" />
               </button>
@@ -413,7 +447,9 @@ const SortableThumbItem: React.FC<SortableThumbItemProps> = ({
       <button
         type="button"
         onClick={onSelect}
-        className="block w-full min-w-0 overflow-hidden text-left outline-none"
+        aria-label={actionLabels.navigate}
+        aria-current={selected ? "true" : undefined}
+        className="block w-full min-w-0 overflow-hidden rounded-lg text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-500"
       >
         <SlideThumbnail
           doc={doc}
@@ -423,6 +459,7 @@ const SortableThumbItem: React.FC<SortableThumbItemProps> = ({
           slideIndex={index}
           totalSlides={total}
           locale={locale}
+          eager={selected}
         />
       </button>
     </div>
@@ -518,10 +555,12 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
   const [exportDeliveryNotice, setExportDeliveryNotice] = useState<string | null>(null);
 
   // Storyboard / AI states
-  const digest = useMemo(() => extractPitchSignals(doc, sheet.id), [doc, sheet.id]);
-  const [intent, setIntent] = useState<PitchIntentConfig>(() =>
-    sheet.pitchDeck?.intent ?? defaultPitchIntentForSheet(doc, sheet.id, locale),
-  );
+  const digest = useMemo(() => mode === "setup" ? extractPitchSignals(doc, sheet.id) : null, [mode, doc, sheet.id]);
+  const [intent, setIntent] = useState<PitchIntentConfig | undefined>(() => sheet.pitchDeck?.intent);
+  const enterSetup = () => {
+    setIntent((previous) => previous ?? defaultPitchIntentForSheet(doc, sheet.id, locale));
+    setMode("setup");
+  };
   const [contextBooster, setContextBooster] = useState("");
   const [outline, setOutline] = useState<PitchOutline | null>(null);
   const [gapFills, setGapFills] = useState<Record<number, string>>({});
@@ -547,6 +586,14 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
   const currentSlideIdRef = useRef<string | undefined>(undefined);
   const mountedRef = useRef(true);
   const rootRef = useRef<HTMLDivElement>(null);
+  const overlayId = useId();
+  const overviewId = `${overlayId}-overview`;
+  const notesId = `${overlayId}-notes`;
+  const desktopNotesId = `${overlayId}-desktop-notes`;
+  const overviewTriggerRef = useRef<HTMLButtonElement>(null);
+  const overviewSelectedRef = useRef<HTMLButtonElement>(null);
+  const studioOverviewRef = useRef<HTMLDivElement>(null);
+  const notesTriggerRef = useRef<HTMLButtonElement>(null);
   const menusRef = useRef<HTMLDivElement>(null);
   const returnFocusRef = useRef<HTMLElement | null>(null);
   const openingHookTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -594,7 +641,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
     dismissImagePicker();
   }, [readOnly, cancelAiRequest, cancelPendingEdits, dismissImagePicker]);
 
-  // Resolve active PitchDeckV2 (streaming draft > persisted sheet.pitchDeck > offline 0ms smart compile)
+  // Resolve active PitchDeckV2 (streaming draft > persisted sheet.pitchDeck > offline smart compile)
   const resolvedDeck: PitchDeckV2 = useMemo(() => {
     if (streamingDeck) return streamingDeck;
     return resolveActivePitchDeck(doc, {
@@ -641,6 +688,33 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
   const safePresentIdx = Math.max(0, Math.min(presentIdx, Math.max(0, presentableSlides.length - 1)));
   const activePresentSlide = presentableSlides[safePresentIdx];
   const nextPresentSlide = presentableSlides[safePresentIdx + 1];
+
+  const closeOverview = useCallback(() => {
+    setOverviewGridOpen(false);
+    overviewTriggerRef.current?.focus({ preventScroll: true });
+  }, []);
+  const toggleOverview = () => {
+    if (overviewGridOpen) closeOverview();
+    else setOverviewGridOpen(true);
+  };
+  const closePresentNotes = useCallback(() => {
+    setPresentNotesOpen(false);
+    notesTriggerRef.current?.focus({ preventScroll: true });
+  }, []);
+  const togglePresentNotes = () => {
+    if (presentNotesOpen) closePresentNotes();
+    else setPresentNotesOpen(true);
+  };
+
+  useEffect(() => {
+    if (mode !== "studio" || !overviewGridOpen) return;
+    const frame = requestAnimationFrame(() => {
+      const selected = studioOverviewRef.current?.querySelector<HTMLButtonElement>("[aria-current='true']");
+      selected?.focus({ preventScroll: true });
+      selected?.scrollIntoView({ block: "nearest" });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [mode, overviewGridOpen]);
 
   const enterPresentation = () => {
     if (presentableSlides.length === 0) return;
@@ -1125,7 +1199,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
   };
 
   const handleGenerateStoryboard = async () => {
-    if (!aiRuntime?.transport || readOnly) return;
+    if (!aiRuntime?.transport || readOnly || !intent) return;
     cancelAiRequest();
     const ctrl = new AbortController();
     abortRef.current = ctrl;
@@ -1159,7 +1233,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
   };
 
   const handleGenerateDeck = async () => {
-    if (!aiRuntime?.transport || !outline || readOnly) return;
+    if (!aiRuntime?.transport || !outline || readOnly || !intent) return;
     cancelPendingEdits();
     cancelAiRequest();
     const ctrl = new AbortController();
@@ -1282,7 +1356,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
         deck: latestDeckRef.current,
         slideId: targetSlideId,
         slideOp,
-        targetAudience: intent.audience,
+        targetAudience: (intent ?? defaultPitchIntentForSheet(doc, sheet.id, locale)).audience,
         ...(resolvedTargetArchetype ? { targetArchetype: resolvedTargetArchetype } : {}),
         contextNotes: buildCombinedContextNotes(),
         ...(sourcePassages?.length ? { sourcePassages } : {}),
@@ -1437,6 +1511,16 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || isImeComposingEvent(e)) return;
 
+      // Radix owns the modal overview's Tab/Escape handling. Do not let the
+      // parent presentation consume navigation keys while that dialog is open.
+      if (mode === "present" && overviewGridOpen) {
+        if ((e.key === "g" || e.key === "G") && !e.ctrlKey && !e.metaKey && !e.altKey) {
+          e.preventDefault();
+          closeOverview();
+        }
+        return;
+      }
+
       // Keep Tab focus trapped inside the fullscreen Pitch dialog
       if (e.key === "Tab" && rootRef.current) {
         const focusables = getFocusableElements(rootRef.current);
@@ -1476,7 +1560,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
           return;
         }
         if (overviewGridOpen) {
-          setOverviewGridOpen(false);
+          closeOverview();
           return;
         }
         if (exportWarning) {
@@ -1498,6 +1582,10 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
           return;
         }
         if (mode === "present") {
+          if (presentNotesOpen) {
+            closePresentNotes();
+            return;
+          }
           leavePresentation();
           return;
         }
@@ -1509,6 +1597,13 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
 
       if (isEditingField || mode === "setup") return;
       if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (overviewGridOpen) {
+        if (e.key === "g" || e.key === "G") {
+          e.preventDefault();
+          closeOverview();
+        }
+        return;
+      }
       if ((e.target as HTMLElement | null)?.closest("[data-pitch-drag-handle]")) return;
       // Space activates the focused control; it advances slides only from the
       // presentation surface, never while a button or link owns keyboard focus.
@@ -1523,7 +1618,10 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
         e.preventDefault();
         setPresentBlackout((v) => !v);
       } else if (e.key === "n" || e.key === "N") {
-        if (mode === "present") setPresentNotesOpen((v) => !v);
+        if (mode === "present") {
+          if (presentNotesOpen) closePresentNotes();
+          else setPresentNotesOpen(true);
+        }
         else {
           setDrawerTab("notes");
           setDrawerOpen((v) => !v);
@@ -1556,6 +1654,9 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
     aiMenuOpen,
     addMenuOpen,
     overviewGridOpen,
+    closeOverview,
+    presentNotesOpen,
+    closePresentNotes,
     presentBlackout,
     gapResearch,
     activeImagePicker,
@@ -1652,7 +1753,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
         aria-modal="true"
         aria-label={t.toolbar.pitchTitle}
         tabIndex={-1}
-        className="lm-editor-theme fixed inset-0 z-50 flex flex-col overflow-hidden bg-[#05060a] text-white outline-none"
+        className="lm-editor-theme fixed inset-0 z-80 flex flex-col overflow-hidden bg-[#05060a] text-white outline-none"
       >
         <div className="h-1 w-full bg-white/10">
           <div
@@ -1662,7 +1763,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
         </div>
 
         <div className="relative flex min-h-0 flex-1 items-center justify-center p-2 sm:p-4">
-          <div className="flex h-full min-h-0 w-full flex-1 items-center justify-center">
+          <div className="flex h-full min-h-0 w-full min-w-0 flex-1 items-center justify-center">
             <SlideStage
               doc={doc}
               sheetId={sheet.id}
@@ -1678,29 +1779,15 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
 
           {/* Presenter Console Side Panel (Next Slide Preview + Timer + Speaker Script) */}
           {presentNotesOpen && (
-            <aside className="ml-3 hidden h-full w-80 shrink-0 flex-col overflow-hidden rounded-2xl border border-white/12 bg-[#101420]/95 text-xs text-slate-100 shadow-2xl backdrop-blur-xl lg:flex">
-              <div className="flex items-center justify-between border-b border-white/10 px-4 py-3">
-                <span className="font-bold tracking-tight">{t.pitch.presenterConsole}</span>
-                <div className="flex items-center gap-1.5 font-mono text-[11px] text-indigo-300">
-                  <Clock className="h-3.5 w-3.5" />
-                  <span>{formatElapsedTime(presentSeconds)}</span>
-                  <button
-                    type="button"
-                    onClick={() => setPresentTimerRunning((v) => !v)}
-                    aria-label={presentTimerRunning ? "Pause timer" : "Resume timer"}
-                    className="rounded p-1 hover:bg-white/10"
-                  >
-                    {presentTimerRunning ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setPresentSeconds(0)}
-                    aria-label="Reset timer"
-                    className="rounded p-1 hover:bg-white/10"
-                  >
-                    <RotateCcw className="h-3 w-3" />
+            <aside id={desktopNotesId} role="region" aria-label={t.pitch.speakerNotesTitle} className="ml-3 hidden h-full w-80 shrink-0 flex-col overflow-hidden rounded-2xl border border-white/12 bg-[#101420]/95 text-xs text-slate-100 shadow-2xl backdrop-blur-xl lg:flex [@media(min-width:640px)_and_(max-height:500px)]:flex [@media(min-width:640px)_and_(max-height:500px)]:w-72">
+              <div className="border-b border-white/10 px-4 py-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold tracking-tight">{t.pitch.presenterConsole}</span>
+                  <button type="button" onClick={closePresentNotes} aria-label={t.pitch.closeNotes} className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-full hover:bg-white/10 focus-visible:outline-2 focus-visible:outline-indigo-300">
+                    <X className="h-4 w-4" />
                   </button>
                 </div>
+                <PresenterTimerControls seconds={presentSeconds} running={presentTimerRunning} onToggle={() => setPresentTimerRunning((v) => !v)} onReset={() => setPresentSeconds(0)} />
               </div>
 
               <div className="flex-1 space-y-4 overflow-y-auto p-4">
@@ -1713,7 +1800,8 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
                     <button
                       type="button"
                       onClick={() => setPresentIdx(safePresentIdx + 1)}
-                      className="block w-full overflow-hidden rounded-lg border border-white/15 bg-black/40 p-1.5 text-left transition hover:border-indigo-400/60"
+                      aria-label={t.pitch.goToSlide(safePresentIdx + 2, nextPresentSlide.headline)}
+                      className="block w-full overflow-hidden rounded-lg border border-white/15 bg-black/40 p-1.5 text-left transition hover:border-indigo-400/60 focus-visible:outline-2 focus-visible:outline-indigo-300"
                     >
                       <SlideThumbnail
                         doc={doc}
@@ -1723,6 +1811,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
                         slideIndex={safePresentIdx + 1}
                         totalSlides={presentableSlides.length}
                         locale={locale}
+                        eager
                       />
                       <div className="mt-1.5 truncate text-[11px] font-semibold text-slate-200">
                         {String(safePresentIdx + 2).padStart(2, "0")} · {nextPresentSlide.headline}
@@ -1786,38 +1875,54 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
         )}
 
         {/* Fullscreen Slide Overview Grid (Key: G) */}
-        {overviewGridOpen && (
-          <div
-            role="dialog"
-            aria-label={t.pitch.overviewGridTitle}
-            className="fixed inset-0 z-50 flex flex-col bg-[#080a10]/95 p-6 backdrop-blur-xl"
+        <Dialog.Root open={overviewGridOpen} onOpenChange={setOverviewGridOpen}>
+          <Dialog.Portal>
+          <Dialog.Content
+            id={overviewId}
+            aria-modal="true"
+            data-editor-theme="dark"
+            aria-describedby={undefined}
+            onOpenAutoFocus={(event) => {
+              event.preventDefault();
+              overviewSelectedRef.current?.focus();
+            }}
+            onCloseAutoFocus={(event) => {
+              event.preventDefault();
+              overviewTriggerRef.current?.focus({ preventScroll: true });
+            }}
+            onEscapeKeyDown={(event) => event.stopPropagation()}
+            className="lm-editor-theme fixed inset-0 z-80 flex flex-col bg-[#080a10] p-3 text-white outline-none sm:p-6"
           >
-            <div className="mb-4 flex items-center justify-between">
+            <div className="mb-3 flex shrink-0 items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-sm font-bold">
                 <LayoutGrid className="h-4 w-4 text-indigo-400" />
-                <span>{t.pitch.overviewGridTitle}</span>
+                <Dialog.Title>{t.pitch.overviewGridTitle}</Dialog.Title>
                 <span className="font-mono text-xs text-slate-400">
                   ({presentableSlides.length})
                 </span>
               </div>
               <button
                 type="button"
-                onClick={() => setOverviewGridOpen(false)}
-                className="rounded-full border border-white/15 px-3 py-1 text-xs hover:bg-white/10"
+                onClick={closeOverview}
+                aria-label={t.pitch.closeOverview}
+                className="min-h-11 min-w-11 rounded-full border border-white/15 px-3 text-xs hover:bg-white/10 focus-visible:outline-2 focus-visible:outline-indigo-300"
               >
                 Esc
               </button>
             </div>
-            <div className="grid flex-1 grid-cols-2 gap-4 overflow-y-auto sm:grid-cols-3 lg:grid-cols-4">
+            <div className="grid min-h-0 flex-1 auto-rows-min grid-cols-2 gap-3 overflow-y-auto p-1 sm:grid-cols-3 lg:grid-cols-4">
               {presentableSlides.map((sl, idx) => (
                 <button
                   key={sl.slideId}
+                  ref={idx === safePresentIdx ? overviewSelectedRef : undefined}
                   type="button"
+                  aria-label={t.pitch.goToSlide(idx + 1, sl.headline)}
+                  aria-current={idx === safePresentIdx ? "true" : undefined}
                   onClick={() => {
                     setPresentIdx(idx);
-                    setOverviewGridOpen(false);
+                    closeOverview();
                   }}
-                  className={`flex min-w-0 flex-col items-center overflow-hidden rounded-xl border p-2.5 text-left transition ${
+                  className={`flex min-w-0 flex-col items-center overflow-hidden rounded-xl border p-2.5 text-left transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-300 ${
                     idx === safePresentIdx
                       ? "border-indigo-400 bg-indigo-500/15 ring-2 ring-indigo-400/50"
                       : "border-white/10 bg-white/[0.04] hover:border-white/30"
@@ -1831,6 +1936,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
                     slideIndex={idx}
                     totalSlides={presentableSlides.length}
                     locale={locale}
+                    eager={idx === safePresentIdx}
                   />
                   <div className="mt-2 w-full truncate text-[11px] font-semibold">
                     <span className="mr-1.5 font-mono text-indigo-300">{String(idx + 1).padStart(2, "0")}</span>
@@ -1839,109 +1945,71 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
                 </button>
               ))}
             </div>
-          </div>
-        )}
+          </Dialog.Content>
+          </Dialog.Portal>
+        </Dialog.Root>
 
-        {/* Floating Minimal Present HUD */}
-        <div className="fixed bottom-4 left-1/2 z-40 flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-white/15 bg-black/75 px-3.5 py-1.5 text-xs text-white shadow-2xl backdrop-blur-md">
-          <button
-            type="button"
-            disabled={safePresentIdx === 0}
-            aria-label={t.pitch.prevSlide}
-            onClick={() => setPresentIdx((i) => Math.max(0, i - 1))}
-            className="rounded-full p-1 hover:bg-white/15 disabled:opacity-30"
-          >
-            <ChevronLeft className="h-4 w-4" />
-          </button>
-          <span className="px-1 font-mono font-semibold">
-            {safePresentIdx + 1} / {presentableSlides.length}
-          </span>
-          <button
-            type="button"
-            disabled={safePresentIdx >= presentableSlides.length - 1}
-            aria-label={t.pitch.nextSlide}
-            onClick={() => setPresentIdx((i) => Math.min(presentableSlides.length - 1, i + 1))}
-            className="rounded-full p-1 hover:bg-white/15 disabled:opacity-30"
-          >
-            <ChevronRight className="h-4 w-4" />
-          </button>
-          <span className="mx-0.5 h-3.5 w-px bg-white/20" />
-          <span className="hidden items-center gap-1 px-1.5 font-mono text-[11px] text-slate-300 sm:inline-flex">
-            <Clock className="h-3 w-3 opacity-75" />
-            {formatElapsedTime(presentSeconds)}
-          </span>
-          <button
-            type="button"
-            onClick={() => setOverviewGridOpen((v) => !v)}
-            title={`${t.pitch.overviewGridBtn} (G)`}
-            className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 hover:bg-white/15"
-          >
-            <LayoutGrid className="h-3.5 w-3.5" />
-            <span className="hidden md:inline">{t.pitch.overviewGridBtn}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setPresentNotesOpen((v) => !v)}
-            className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 transition ${
-              presentNotesOpen ? "bg-indigo-500/35 text-indigo-200" : "hover:bg-white/15"
-            }`}
-          >
-            <FileText className="h-3.5 w-3.5" /> {t.pitch.notesBtn}
-          </button>
-          <button
-            type="button"
-            onClick={() => setPresentBlackout((v) => !v)}
-            title={`${t.pitch.blackoutBtn} (B)`}
-            className="hidden rounded-full px-2 py-0.5 hover:bg-white/15 sm:inline-flex"
-          >
-            {t.pitch.blackoutBtn}
-          </button>
-          <button
-            type="button"
-            onClick={leavePresentation}
-            className="rounded-full px-2.5 py-0.5 hover:bg-white/15"
-          >
-            {t.pitch.backToStudio}
-          </button>
-          <button
-            type="button"
-            onClick={() => setPitchMode(false)}
-            aria-label={t.pitch.exitTitle}
-            title={t.pitch.exitTitle}
-            className="rounded-full p-1 hover:bg-white/15"
-          >
-            <X className="h-4 w-4" />
-          </button>
+        {/* Notes and controls share normal flow, including safe-area space. */}
+        <div className="z-40 flex shrink-0 flex-col items-center gap-2 px-2 pt-1 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
+          {presentNotesOpen && (
+            <section id={notesId} aria-label={t.pitch.speakerNotesTitle} className="w-full max-w-xl rounded-2xl border border-white/15 bg-[#121622] px-3 pb-3 text-xs text-slate-100 shadow-xl lg:hidden [@media(min-width:640px)_and_(max-height:500px)]:hidden">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-bold">{t.pitch.speakerNotesTitle}</span>
+                <button type="button" onClick={closePresentNotes} aria-label={t.pitch.closeNotes} className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-full hover:bg-white/10 focus-visible:outline-2 focus-visible:outline-indigo-300">
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              <PresenterTimerControls seconds={presentSeconds} running={presentTimerRunning} onToggle={() => setPresentTimerRunning((v) => !v)} onReset={() => setPresentSeconds(0)} />
+              <div className="max-h-[25dvh] space-y-2 overflow-y-auto overscroll-contain leading-relaxed opacity-90">
+                {presentSlide.speakerNotes.openingHook && (
+                  <p className="font-medium text-indigo-300">{presentSlide.speakerNotes.openingHook}</p>
+                )}
+                {presentSlide.speakerNotes.talkingPoints.length > 0 ? (
+                  <ul className="space-y-1">
+                    {presentSlide.speakerNotes.talkingPoints.map((pt, i) => (
+                      <li key={i}>• {pt}</li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="opacity-65">{t.pitch.noNotes}</p>
+                )}
+                {presentSlide.speakerNotes.transitionToNext && (
+                  <p className="border-t border-white/10 pt-2 text-emerald-300">→ {presentSlide.speakerNotes.transitionToNext}</p>
+                )}
+                {presentSlide.speakerNotes.overflowText && (
+                  <div className="border-t border-white/10 pt-2 text-[11px] opacity-80 whitespace-pre-wrap">
+                    {presentSlide.speakerNotes.overflowText}
+                  </div>
+                )}
+              </div>
+            </section>
+          )}
+          <div className="flex w-full max-w-xl flex-col items-center gap-1 rounded-2xl border border-white/15 bg-black/75 p-1 text-xs text-white shadow-xl sm:w-auto sm:max-w-none sm:flex-row sm:rounded-full sm:px-2">
+            <div className="flex min-w-0 items-center justify-center gap-1">
+              <button type="button" disabled={safePresentIdx === 0} aria-label={t.pitch.prevSlide} onClick={() => setPresentIdx((i) => Math.max(0, i - 1))} className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-full hover:bg-white/15 focus-visible:outline-2 focus-visible:outline-indigo-300 disabled:opacity-30">
+                <ChevronLeft className="h-4 w-4" />
+              </button>
+              <span className="whitespace-nowrap px-1 font-mono font-semibold">{safePresentIdx + 1} / {presentableSlides.length}</span>
+              <button type="button" disabled={safePresentIdx >= presentableSlides.length - 1} aria-label={t.pitch.nextSlide} onClick={() => setPresentIdx((i) => Math.min(presentableSlides.length - 1, i + 1))} className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-full hover:bg-white/15 focus-visible:outline-2 focus-visible:outline-indigo-300 disabled:opacity-30">
+                <ChevronRight className="h-4 w-4" />
+              </button>
+              <span role="timer" aria-label={t.pitch.elapsedTime} aria-live="off" className="hidden items-center gap-1 px-1.5 font-mono text-[11px] text-slate-300 md:inline-flex">
+                <Clock className="h-3 w-3 opacity-75" aria-hidden="true" />{formatElapsedTime(presentSeconds)}
+              </span>
+              <button ref={overviewTriggerRef} type="button" onClick={toggleOverview} aria-label={`${t.pitch.overviewGridBtn} (G)`} aria-haspopup="dialog" aria-expanded={overviewGridOpen} aria-controls={overviewId} title={`${t.pitch.overviewGridBtn} (G)`} className="inline-flex min-h-11 min-w-11 items-center justify-center gap-1 rounded-full px-2 hover:bg-white/15 focus-visible:outline-2 focus-visible:outline-indigo-300">
+                <LayoutGrid className="h-3.5 w-3.5" /><span className="hidden lg:inline">{t.pitch.overviewGridBtn}</span>
+              </button>
+              <button ref={notesTriggerRef} type="button" onClick={togglePresentNotes} aria-expanded={presentNotesOpen} aria-controls={`${notesId} ${desktopNotesId}`} aria-label={t.pitch.notesBtn} className={`inline-flex min-h-11 items-center justify-center gap-1 rounded-full px-2 transition focus-visible:outline-2 focus-visible:outline-indigo-300 ${presentNotesOpen ? "bg-indigo-500/35 text-indigo-200" : "hover:bg-white/15"}`}>
+                <FileText className="h-3.5 w-3.5" />{t.pitch.notesBtn}
+              </button>
+            </div>
+            <div className="flex items-center justify-center gap-1">
+              <button type="button" onClick={() => setPresentBlackout((v) => !v)} title={`${t.pitch.blackoutBtn} (B)`} aria-pressed={presentBlackout} className="hidden min-h-11 items-center rounded-full px-2 hover:bg-white/15 focus-visible:outline-2 focus-visible:outline-indigo-300 sm:inline-flex">{t.pitch.blackoutBtn}</button>
+              <button type="button" onClick={leavePresentation} className="min-h-11 rounded-full px-3 hover:bg-white/15 focus-visible:outline-2 focus-visible:outline-indigo-300">{t.pitch.backToStudio}</button>
+              <button type="button" onClick={() => setPitchMode(false)} aria-label={t.pitch.exitTitle} title={t.pitch.exitTitle} className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-full hover:bg-white/15 focus-visible:outline-2 focus-visible:outline-indigo-300"><X className="h-4 w-4" /></button>
+            </div>
+          </div>
         </div>
-
-        {/* Mobile/Compact Floating Notes Popover when viewport < lg */}
-        {presentNotesOpen && (
-          <div className="fixed bottom-16 right-4 z-40 w-96 max-w-[92vw] rounded-2xl border border-white/15 bg-[#121622]/95 p-4 text-xs text-slate-100 shadow-2xl backdrop-blur-xl lg:hidden">
-            <div className="mb-2 flex items-center justify-between font-bold">
-              <span>{t.pitch.speakerNotesTitle}</span>
-              <span className="font-mono text-[11px] text-indigo-300">{formatElapsedTime(presentSeconds)}</span>
-            </div>
-            <div className="max-h-60 space-y-2 overflow-y-auto leading-relaxed opacity-90">
-              {presentSlide.speakerNotes.openingHook && (
-                <p className="font-medium text-indigo-300">{presentSlide.speakerNotes.openingHook}</p>
-              )}
-              {presentSlide.speakerNotes.talkingPoints.length > 0 ? (
-                <ul className="space-y-1">
-                  {presentSlide.speakerNotes.talkingPoints.map((pt, i) => (
-                    <li key={i}>• {pt}</li>
-                  ))}
-                </ul>
-              ) : (
-                <p className="opacity-65">{t.pitch.noNotes}</p>
-              )}
-              {presentSlide.speakerNotes.overflowText && (
-                <div className="border-t border-white/10 pt-2 text-[11px] opacity-80 whitespace-pre-wrap">
-                  {presentSlide.speakerNotes.overflowText}
-                </div>
-              )}
-            </div>
-          </div>
-        )}
       </div>
     );
   }
@@ -1957,7 +2025,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
       aria-modal="true"
       aria-label={t.toolbar.pitchTitle}
       tabIndex={-1}
-      className={`lm-editor-theme fixed inset-0 z-50 flex flex-col overflow-hidden outline-none ${shellBg}`}
+      className={`lm-editor-theme fixed inset-0 z-80 flex flex-col overflow-hidden outline-none ${shellBg}`}
     >
       {/* Top Studio Bar */}
       <div className={`flex shrink-0 flex-wrap items-center justify-between gap-2 border-b px-3 py-2 text-xs sm:px-5 ${barBg}`}>
@@ -1978,7 +2046,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
           <div className={`flex items-center rounded-full border p-0.5 ${isDark ? "border-white/10 bg-white/5" : "border-slate-200 bg-slate-100"}`}>
             <button
               type="button"
-              onClick={() => setMode("setup")}
+              onClick={enterSetup}
               className={`rounded-full px-2.5 py-1 text-[11px] font-semibold transition ${
                 mode === "setup"
                   ? "bg-indigo-600 text-white shadow-2xs"
@@ -2207,10 +2275,14 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
 
               {/* Overview Slide Sorter Grid Toggle */}
               <button
+                ref={overviewTriggerRef}
                 type="button"
-                onClick={() => setOverviewGridOpen((v) => !v)}
+                onClick={toggleOverview}
+                aria-label={`${t.pitch.overviewGridBtn} (G)`}
+                aria-expanded={overviewGridOpen}
+                aria-controls={overviewId}
                 title={`${t.pitch.overviewGridBtn} (G)`}
-                className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 transition ${
+                className={`inline-flex min-h-9 min-w-9 items-center justify-center gap-1 rounded-full border px-2.5 py-1 transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-500 ${
                   overviewGridOpen
                     ? "border-indigo-500/50 bg-indigo-500/15 text-indigo-500"
                     : "border-current/15 hover:bg-black/5 dark:hover:bg-white/10"
@@ -2224,7 +2296,9 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
               <button
                 type="button"
                 onClick={() => setShowBadges((v) => !v)}
-                className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 transition ${
+                aria-label={showBadges ? t.pitch.hideBadges : t.pitch.showBadges}
+                aria-pressed={showBadges}
+                className={`inline-flex min-h-9 min-w-9 items-center justify-center gap-1 rounded-full border px-2.5 py-1 transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-500 ${
                   showBadges
                     ? "border-indigo-500/50 bg-indigo-500/15 text-indigo-500"
                     : "border-current/15 hover:bg-black/5 dark:hover:bg-white/10"
@@ -2241,7 +2315,9 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
                 <button
                   type="button"
                   onClick={() => openWriteBackReview()}
-                  className="inline-flex items-center gap-1 rounded-full border border-current/15 px-2.5 py-1 hover:bg-black/5 dark:hover:bg-white/10"
+                  aria-label={t.pitch.syncMindmapBtn}
+                  aria-expanded={writeBackOpen}
+                  className="inline-flex min-h-9 min-w-9 items-center justify-center gap-1 rounded-full border border-current/15 px-2.5 py-1 hover:bg-black/5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-500 dark:hover:bg-white/10"
                 >
                   <GitBranch className="h-3.5 w-3.5" />
                   <span className="hidden xl:inline">{t.pitch.syncMindmapBtn}</span>
@@ -2452,7 +2528,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
       )}
 
       {/* Main Content Area */}
-      {mode === "setup" ? (
+      {mode === "setup" && digest && intent ? (
         <div className="min-h-0 flex-1 overflow-hidden">
           <StoryboardPanel
             digest={digest}
@@ -2580,6 +2656,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
                           del: t.pitch.deleteSlide,
                           hide: t.pitch.hideSlide,
                           show: t.pitch.showSlide,
+                          navigate: t.pitch.goToSlide(idx + 1, s.headline),
                         }}
                         onSelect={() => {
                           setSlideIdx(idx);
@@ -2676,7 +2753,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
 
             <div className="relative min-h-0 flex-1 overflow-hidden">
               {overviewGridOpen ? (
-                <div className="flex h-full flex-col overflow-y-auto p-6">
+                <div ref={studioOverviewRef} id={overviewId} role="region" aria-label={t.pitch.overviewGridTitle} className="flex h-full flex-col overflow-y-auto p-3 sm:p-6">
                   <div className="mb-4 flex items-center justify-between">
                     <div className="flex items-center gap-2 text-xs font-bold">
                       <LayoutGrid className="h-4 w-4 text-indigo-500" />
@@ -2685,8 +2762,9 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
                     </div>
                     <button
                       type="button"
-                      onClick={() => setOverviewGridOpen(false)}
-                      className="rounded-full border border-current/20 px-3 py-1 text-xs font-medium hover:bg-black/5 dark:hover:bg-white/10"
+                      onClick={closeOverview}
+                      aria-label={t.pitch.closeOverview}
+                      className="min-h-11 rounded-full border border-current/20 px-3 py-1 text-xs font-medium hover:bg-black/5 focus-visible:outline-2 focus-visible:outline-indigo-500 dark:hover:bg-white/10"
                     >
                       {t.pitch.closePanel}
                     </button>
@@ -2705,11 +2783,13 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
                       >
                         <button
                           type="button"
+                          aria-label={t.pitch.goToSlide(idx + 1, sl.headline)}
+                          aria-current={idx === safeSlideIdx ? "true" : undefined}
                           onClick={() => {
                             setSlideIdx(idx);
-                            setOverviewGridOpen(false);
+                            closeOverview();
                           }}
-                          className="flex w-full min-w-0 flex-col items-center text-left outline-none"
+                          className="flex w-full min-w-0 flex-col items-center rounded-lg text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-500"
                         >
                           <SlideThumbnail
                             doc={doc}
@@ -2719,6 +2799,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
                             slideIndex={idx}
                             totalSlides={slides.length}
                             locale={locale}
+                            eager={idx === safeSlideIdx}
                           />
                           <div className="mt-2 flex w-full items-center justify-between gap-2 text-[11px]">
                             <span className="truncate font-semibold">

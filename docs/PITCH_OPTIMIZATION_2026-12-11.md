@@ -179,3 +179,118 @@ After correcting only the fixture header list, all four stream-integrity browser
 executions passed with unchanged assertions, including real HTTP disconnection on
 Stop and persistence/reopen of the partial draft. PPTX tests inspect actual OOXML;
 native PowerPoint rendering and real provider output quality remain separate checks.
+
+### Step 3 — released
+
+[PR #259](https://github.com/Xiejiayun/loomind/pull/259) was squash-merged as
+`3d2b887c713683ad3679cf033dcf25e04a1a8559` after
+[CI](https://github.com/Xiejiayun/loomind/actions/runs/48823798613) passed, including
+SDK consumer verification. [Production deployment](https://github.com/Xiejiayun/loomind/actions/runs/48824772105)
+passed recovery snapshot, main/SHA checks, domain/API smoke and active-version
+verification. Worker `57f1ec67-7da6-431d-a6f7-abe59e190401` became active at 100%;
+no database migrations were pending. The existing production browser session
+reloaded the Monet map, opened Pitch, advanced in Present and returned to page 2
+in Studio without changing the map.
+
+### Step 4 — controlled baseline and acceptance
+
+Use the same saved 30-slide, 541-topic document for both measurements, without
+recompiling its content. Fixture SHA-256:
+`62085f7801debee6b02fbf347f166ff280e388112aa607c1ed8fce5e18eaaecb`.
+The before build contains the validated step-3 source later committed as `6e99cba`;
+its index SHA-256 is `77249f17f244a8637189511702f675987648e0ecdfc1ff2181ca7633f074a8b5`.
+The first report captured the preceding HEAD while these changes were staged;
+the build hash and unchanged raw measurements are retained in the local evidence.
+
+On the same Windows host, Chromium 153 at 1280×900, click to the stage's second
+animation frame took 377.3 ms cold and 91.0 / 114.5 / 88.7 / 85.4 / 85.6 ms warm
+(median 88.7 ms). Every opening mounted 31 renderers and 2,525–2,527 dialog elements.
+Cold long tasks lasted 165 and 148 ms. This is a local paint proxy, not field
+Core Web Vitals. No competing local builds ran during measurement.
+
+Chromium 320×640 and WebKit 390×844 both showed 18 px vertical overlap between
+notes and the wrapped presenter controls. Notes lacked their own close and timer
+controls. In the overview, focus escaped in 5 of 36 sampled positions; ArrowRight
+changed the underlying slide. Headline editing kept zero ancestor scroll offsets;
+the previous image-control focus concern needs a separate explicit regression.
+
+Acceptance: fewer initially mounted thumbnail renderers while retaining all page
+and sorting controls; named navigation and selection state; isolated Present
+overview focus and shortcuts; ordinary Studio overview region; non-overlapping
+mobile notes and controls with close, pause/resume/reset and safe-area spacing;
+stable scaled-stage geometry during native control focus. Recheck the same saved
+fixture at 1280px and UI interactions at 320px and 390px, alongside all earlier
+Pitch browser regressions and full repository/package gates.
+
+Cross-review also identified stale subtree diagrams: the old SVG cache skipped
+folded descendants even though the renderer expands them, omitted image assets
+and relationships, and used a narrower topic lookup than the renderer. The
+thumbnail comparator omitted relationship changes too. This round must invalidate
+on the actual rendering inputs and verify changed SVG content, while keeping
+cache growth bounded. Check the stage with notes open in short landscape viewports
+as well as portrait layouts.
+
+Browser checks also reproduced a host offline-save alert covering the top Present
+button at 390px. Keep the error state available after exiting Pitch while placing
+the fullscreen presentation above the host notification layer. The modal overview
+must explicitly expose `aria-modal` in addition to its working focus scope.
+At 844×390 with notes open, the stage's old minimum scale forced a 108px-high
+slide into an 80.5px clipping container, cutting 27.5px. Fit actual available
+space and reuse side notes in short landscape layouts to preserve stage area.
+Continuous-frame inspection at 667×375 in WebKit additionally found a flex
+min-content/ResizeObserver feedback loop: the container initially crossed the
+viewport and shrank by 16px across several frames (93ms after the first sample).
+Explicit `min-width: 0` on both stage containers removes that sizing dependency;
+check container bounds immediately as well as the final scaled renderer.
+
+Local lint, typecheck, build and 1,107 unit tests in 103 files passed.
+Thirteen new SVG/cache regressions inspect actual output after folded descendant,
+asset, relationship, summary, style and theme changes, and verify bounded eviction
+and reuse after deck-only changes. The actual SDK tarball consumer passed Node
+entry points, AI streaming, editor CSS, React editing and Chinese PDF export.
+All 45 browser executions passed: 20 each in Chromium 320px and WebKit 390px,
+plus five at desktop 1280px. The notes case also checks 844×390 and 667×375,
+the retained host error, the top Present entry and restored focus. Earlier failing
+traces were retained; assertions were preserved while fixing the product.
+
+Thumbnail contents now load near the viewport while every labeled navigation and
+sort control stays mounted. Selected and next previews load immediately, and
+loaded previews remain available. Stage memoization excludes presenter timer
+rerenders, and source extraction waits until Setup. Overview uses a modal focus
+scope in Present and an ordinary named region in Studio. Notes have localized
+close/timer controls, safe-area spacing and a short-landscape side layout.
+
+After the final two flex-sizing classes changed, the affected notes flow passed
+again in all three browser configurations, including immediate container bounds.
+Four landscape captures passed with complete slides: 484×272 at 844×390 and
+319×179 at 667×375. In WebKit 667px, the stage and 335px container remained stable
+for all 20 recorded frames; the earlier resize feedback loop was gone.
+
+The unchanged fixed-document performance probe passed all three cases on the
+same host/browser with no competing heavy work. Cold opening fell from 377.3 to
+176.6 ms (53.2%); warm median fell from 88.7 to 52.7 ms (40.6%), with an after
+range of 50.1–58.1 ms. At the second-animation-frame measurement endpoint, mounted
+renderers fell from 31 to two and dialog elements from 2,525–2,527 to 1,188.
+The two renderers are the active stage and eager selected thumbnail; other visible
+previews load afterward, so this is not the final settled renderer count.
+Both mobile probes measured zero notes/control overlap (previously 18px), zero
+overview focus escapes in 36 samples (previously five), and no underlying slide
+change from ArrowRight. These are local diagnostic results, not field Web Vitals.
+
+### Step 5 — dense slide readability and delivery layout (pending)
+
+Actual screenshots of a schema-valid mixed-content fixture exposed content being
+clipped in both desktop and narrow views: a five-item structured list loses the
+first title and last item, and an eight-row comparison table only shows its first
+rows. Review card-body fitting too. The fixed 1600×900 content regions must account
+for rendered text, with readable bounds and explicit retained overflow rather
+than cutting lines. Align browser and PPTX treatment and verify actual output.
+Also check long chart units and colliding value labels. Correct the light-theme
+unverified table label: computed amber-on-white contrast was 3.19:1, though that
+cell was in a clipped row, so confirm it on a visible short-table fixture too.
+The visible presentation warning footer passed at 8.15:1.
+
+Implement this independently after step 4 is merged and deployed, starting from
+updated main. Preserve the exploratory fixture and screenshots for before/after
+comparison. Passing the exploratory script only established no browser exception;
+it did not establish visual acceptance.

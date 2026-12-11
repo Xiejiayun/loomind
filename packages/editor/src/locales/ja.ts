@@ -315,6 +315,13 @@ export const overrides: DeepPartial<EditorMessages> = {
 
 export const pitchOverrides: EditorMessages["pitch"] = {
   notesBtn: "ノート (N)",
+  closeNotes: "ノートを閉じる",
+  elapsedTime: "経過時間",
+  pauseTimer: "タイマーを一時停止",
+  resumeTimer: "タイマーを再開",
+  resetTimer: "タイマーをリセット",
+  closeOverview: "一覧を閉じる",
+  goToSlide: (slide, headline) => `スライド ${slide} に移動：${headline}`,
   exportPptx: ".pptx エクスポート",
   exitTitle: "終了 (Esc)",
   stepHint: "Space / → 次のスライド",

@@ -424,6 +424,13 @@ export interface EditorMessages {
   };
   pitch: {
     notesBtn: string;
+    closeNotes: string;
+    elapsedTime: string;
+    pauseTimer: string;
+    resumeTimer: string;
+    resetTimer: string;
+    closeOverview: string;
+    goToSlide: (slide: number, headline: string) => string;
     exportPptx: string;
     exitTitle: string;
     stepHint: string;
