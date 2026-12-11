@@ -321,6 +321,15 @@ export function normalizeImageDedupeKey(rawUrl: string): string {
     const parsed = new URL(rawUrl);
     parsed.hash = "";
     parsed.hostname = parsed.hostname.toLowerCase();
+    // Collapse Wikimedia Commons thumbnail URLs (`/thumb/a/ab/File.jpg/800px-File.jpg`)
+    // onto the canonical original asset path (`/a/ab/File.jpg`) so different preview widths
+    // of the same artwork/photograph are deduplicated cleanly.
+    if (parsed.hostname === "upload.wikimedia.org") {
+      const thumbMatch = parsed.pathname.match(/^(\/wikipedia\/[^/]+)\/thumb\/([^/]+\/[^/]+\/[^/]+)\/[^/]+$/);
+      if (thumbMatch) {
+        parsed.pathname = `${thumbMatch[1]}/${thumbMatch[2]}`;
+      }
+    }
     const kept = [...parsed.searchParams.entries()]
       .filter(([key]) => !IMAGE_DEDUPE_VARIANT_PARAMS.has(key.toLowerCase()))
       .sort(([a], [b]) => a.localeCompare(b));
@@ -1384,8 +1393,8 @@ export async function searchMediaWithGrok(
     ...(includeX ? [{ type: "x_search" }] : []),
   ];
   const instructions = includeX
-    ? "Run web_search with image search enabled to find high-resolution, direct HTTPS image URLs and their source pages that visually illustrate the key entities, concepts, diagrams, or scenes of this topic (exclude favicons, icons, logos, or sprites), AND run x_search to capture notable real-time X posts and community reactions. Return concise factual notes with cited source URLs and a JSON object {\"images\":[{\"image_url\":\"https://...\",\"source_url\":\"https://...\",\"title\":\"...\"}]} listing all verified direct image URLs returned by the tool."
-    : "Run web_search with image search enabled to find high-resolution, direct HTTPS image URLs and their source pages that visually illustrate the key entities, concepts, diagrams, or scenes of this topic (exclude favicons, icons, logos, or sprites). Return a concise JSON object {\"images\":[{\"image_url\":\"https://...\",\"source_url\":\"https://...\",\"title\":\"...\"}]} listing all verified direct image URLs returned by the tool.";
+    ? "Run web_search with image search enabled to find distinct, high-resolution, direct HTTPS image URLs and their source pages covering as many distinct concrete items, entities, artworks, places, diagrams, or examples of this topic as possible (avoid returning multiple crops or copies of the same subject; exclude favicons, icons, logos, or sprites), AND run x_search to capture notable real-time X posts and community reactions. Return concise factual notes with cited source URLs and a JSON object {\"images\":[{\"image_url\":\"https://...\",\"source_url\":\"https://...\",\"title\":\"<exact subject name shown in the image>\"}]} listing all verified direct image URLs returned by the tool."
+    : "Run web_search with image search enabled to find distinct, high-resolution, direct HTTPS image URLs and their source pages covering as many distinct concrete items, entities, artworks, places, diagrams, or examples of this topic as possible (avoid returning multiple crops or copies of the same subject; exclude favicons, icons, logos, or sprites). Return a concise JSON object {\"images\":[{\"image_url\":\"https://...\",\"source_url\":\"https://...\",\"title\":\"<exact subject name shown in the image>\"}]} listing all verified direct image URLs returned by the tool.";
 
   const data = await fetchSearchResponse(endpoint, { tools, instructions, input: plan.query }, signal, "web_search");
   return parseGrokMediaSearchResponse(data, plan, {
@@ -1516,7 +1525,7 @@ export async function searchWithProGateway(
       const parsedJson = await fetchSearchResponse(primaryEndpoint, {
         tools: [toolDef],
         instructions: primaryUsesGrok
-          ? "Begin by running a keyword search with the web search tool (with image search enabled) for the supplied topic, even when you already know the URL. Identify authoritative sources with their exact URLs and write a dense, structured factual brief capturing concrete specifics: named entities/places/tools, exact rules/schedules/booking windows/versions, prices/metrics/benchmarks/limits, practical execution sequences, and common pitfalls or trade-offs. Also include a JSON object {\"images\":[{\"image_url\":\"https://...\",\"source_url\":\"https://...\",\"title\":\"...\"}]} listing only verified direct HTTPS image URLs returned by the tool."
+          ? "Begin by running a keyword search with the web search tool (with image search enabled) for the supplied topic, even when you already know the URL. Identify authoritative sources with their exact URLs and write a dense, structured factual brief capturing concrete specifics: named entities/places/tools, exact rules/schedules/booking windows/versions, prices/metrics/benchmarks/limits, practical execution sequences, and common pitfalls or trade-offs. Also include a JSON object {\"images\":[{\"image_url\":\"https://...\",\"source_url\":\"https://...\",\"title\":\"<exact subject name shown in the image>\"}]} listing verified direct HTTPS image URLs covering distinct concrete subjects/entities (never duplicate the same subject)."
           : "Begin by running a keyword search with the web search tool for the supplied topic, even when you already know the URL. Use the search results to identify authoritative sources, cite their exact URLs, and synthesize a dense factual brief covering concrete specifics: named entities/places/tools, exact rules/schedules/versions/prerequisites, verified numbers/prices/benchmarks/quotas, step-by-step operational details, and common pitfalls or trade-offs.",
         input: query,
       }, searchSignal, primaryEndpoint.toolMode);

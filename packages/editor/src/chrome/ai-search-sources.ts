@@ -98,6 +98,12 @@ function normalizeSearchImageDedupeKey(rawUrl: string): string {
     const parsed = new URL(rawUrl);
     parsed.hash = "";
     parsed.hostname = parsed.hostname.toLowerCase();
+    if (parsed.hostname === "upload.wikimedia.org") {
+      const thumbMatch = parsed.pathname.match(/^(\/wikipedia\/[^/]+)\/thumb\/([^/]+\/[^/]+\/[^/]+)\/[^/]+$/);
+      if (thumbMatch) {
+        parsed.pathname = `${thumbMatch[1]}/${thumbMatch[2]}`;
+      }
+    }
     const kept = [...parsed.searchParams.entries()]
       .filter(([key]) => !IMAGE_DEDUPE_VARIANT_PARAMS.has(key.toLowerCase()))
       .sort(([a], [b]) => a.localeCompare(b));

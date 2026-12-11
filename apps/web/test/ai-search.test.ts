@@ -7,10 +7,12 @@ import {
   extractPromptDomains,
   isPublicHttpsImageUrl,
   isPublicWebUrl,
+  normalizeImageDedupeKey,
   normalizeSearchSources,
   parseGrokMediaSearchResponse,
   planMultiAngleSearchQueries,
 } from "../worker/ai-search.js";
+import { matchImagesToMapNodesHeuristically, type MapImageCandidateNode } from "../worker/ai-providers.js";
 
 describe("ai-search query refinement and official-source ranking", () => {
   it("strips mind-map boilerplate while preserving the core topic", () => {
@@ -298,5 +300,72 @@ describe("ai-search query refinement and official-source ranking", () => {
     expect(parsed.images.filter((img) => img.imageUrl.includes("/photo-1.jpg"))).toHaveLength(1);
     expect(parsed.images.some((img) => img.imageUrl.includes("favicon") || img.imageUrl.endsWith(".svg") || img.imageUrl.includes("/icons/") || img.imageUrl.includes("w=32"))).toBe(false);
     expect(isPublicHttpsImageUrl(longImageUrl)).toBe(true);
+  });
+
+  it("deduplicates Wikimedia Commons thumbnail width variants onto the canonical asset path", () => {
+    const thumb400 = "https://upload.wikimedia.org/wikipedia/commons/thumb/e/ea/Van_Gogh_-_Starry_Night_-_Google_Art_Project.jpg/400px-Van_Gogh_-_Starry_Night_-_Google_Art_Project.jpg";
+    const thumb1280 = "https://upload.wikimedia.org/wikipedia/commons/thumb/e/ea/Van_Gogh_-_Starry_Night_-_Google_Art_Project.jpg/1280px-Van_Gogh_-_Starry_Night_-_Google_Art_Project.jpg";
+    const orig = "https://upload.wikimedia.org/wikipedia/commons/e/ea/Van_Gogh_-_Starry_Night_-_Google_Art_Project.jpg";
+    expect(normalizeImageDedupeKey(thumb400)).toBe(orig);
+    expect(normalizeImageDedupeKey(thumb1280)).toBe(orig);
+    expect(normalizeImageDedupeKey(orig)).toBe(orig);
+  });
+
+  it("matches images accurately to specific leaf nodes and never force-attaches unmatched images to root or category branches", () => {
+    const candidates: MapImageCandidateNode[] = [
+      { path: "0", depth: 0, title: "梵高经典作品导览", subtitle: "从灯下的农家晚餐，到漩涡般的夜空", isLeaf: false, node: {} },
+      { path: "0-0", depth: 1, title: "夜景与灯光", subtitle: "灯照在街角，倒映在水里", parentTitle: "梵高经典作品导览", isLeaf: false, node: {} },
+      { path: "0-0-0", depth: 2, title: "《星月夜》", subtitle: "天空横向卷动，前景柏树像火焰一样向上伸展", parentTitle: "夜景与灯光", isLeaf: true, node: {} },
+      { path: "0-0-1", depth: 2, title: "《夜晚的咖啡馆露台》", subtitle: "阿尔勒街角的暖黄煤气灯", parentTitle: "夜景与灯光", isLeaf: true, node: {} },
+      { path: "0-1", depth: 1, title: "人物与室内", subtitle: "饭桌上的双手，卧室里倾斜的线条", parentTitle: "梵高经典作品导览", isLeaf: false, node: {} },
+      { path: "0-1-0", depth: 2, title: "《吃土豆的人》", subtitle: "灯下最值得看的不是土豆而是手", parentTitle: "人物与室内", isLeaf: true, node: {} },
+      { path: "0-2", depth: 1, title: "花卉与田野", subtitle: "从瓶中的花心，到铺满画面的麦田", parentTitle: "梵高经典作品导览", isLeaf: false, node: {} },
+      { path: "0-2-0", depth: 2, title: "《向日葵》", subtitle: "伦敦版的15朵花，同在一瓶，却有不同的黄", parentTitle: "花卉与田野", isLeaf: true, node: {} },
+      { path: "0-2-1", depth: 2, title: "《盛开的杏花》", subtitle: "送给新生侄子的画：浅色花枝伸向蓝天", parentTitle: "花卉与田野", isLeaf: true, node: {} },
+      { path: "0-3", depth: 1, title: "入门路线与对照看法", subtitle: "先看三幅建立印象，再把两幅画并排看", parentTitle: "梵高经典作品导览", isLeaf: false, node: {} },
+    ];
+
+    const images = [
+      {
+        imageUrl: "https://upload.wikimedia.org/wikipedia/commons/e/ea/Van_Gogh_-_Starry_Night_-_Google_Art_Project.jpg",
+        title: "梵高《星月夜》1889",
+        domain: "upload.wikimedia.org",
+      },
+      // Duplicate subject of Starry Night from another host — must NOT be attached to an unrelated branch or root!
+      {
+        imageUrl: "https://cdn.museum.example/art/Van_Gogh_-_Starry_Night_-_Google_Art_Project.jpg",
+        title: "梵高经典作品《星月夜》",
+        domain: "cdn.museum.example",
+      },
+      {
+        imageUrl: "https://upload.wikimedia.org/wikipedia/commons/4/46/Vincent_Willem_van_Gogh_127.jpg",
+        title: "梵高《向日葵》伦敦国家美术馆",
+        domain: "upload.wikimedia.org",
+      },
+      {
+        imageUrl: "https://upload.wikimedia.org/wikipedia/commons/6/68/Vincent_van_Gogh_-_Almond_blossom_-_Google_Art_Project.jpg",
+        title: "梵高《盛开的杏花》1890",
+        domain: "upload.wikimedia.org",
+      },
+      // An image whose title is purely English without Chinese token overlap -> deterministic heuristic must NOT
+      // blindly attach it to root or category branches (semantic model handles cross-language matching).
+      {
+        imageUrl: "https://upload.wikimedia.org/wikipedia/commons/b/b1/Van-willem-vincent-gogh-die-kartoffelesser-03850.jpg",
+        title: "The Potato Eaters by Vincent van Gogh",
+        domain: "upload.wikimedia.org",
+      },
+    ];
+
+    const matched = matchImagesToMapNodesHeuristically(candidates, images);
+    expect(matched.get("0-0-0")?.imageUrl).toContain("Starry_Night");
+    expect(matched.get("0-2-0")?.imageUrl).toContain("Vincent_Willem_van_Gogh_127");
+    expect(matched.get("0-2-1")?.imageUrl).toContain("Almond_blossom");
+    // Root and abstract category branches must NOT be polluted by forced fallback or duplicate artwork copies!
+    expect(matched.has("0")).toBe(false);
+    expect(matched.has("0-0")).toBe(false);
+    expect(matched.has("0-1")).toBe(false);
+    expect(matched.has("0-2")).toBe(false);
+    expect(matched.has("0-3")).toBe(false);
+    expect(matched.size).toBe(3);
   });
 });
