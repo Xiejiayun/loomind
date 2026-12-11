@@ -302,12 +302,14 @@ describe("ai-search query refinement and official-source ranking", () => {
     expect(isPublicHttpsImageUrl(longImageUrl)).toBe(true);
   });
 
-  it("deduplicates Wikimedia Commons thumbnail width variants onto the canonical asset path", () => {
+  it("deduplicates Wikimedia Commons thumbnail width variants and mirror hosts onto the canonical asset path", () => {
     const thumb400 = "https://upload.wikimedia.org/wikipedia/commons/thumb/e/ea/Van_Gogh_-_Starry_Night_-_Google_Art_Project.jpg/400px-Van_Gogh_-_Starry_Night_-_Google_Art_Project.jpg";
     const thumb1280 = "https://upload.wikimedia.org/wikipedia/commons/thumb/e/ea/Van_Gogh_-_Starry_Night_-_Google_Art_Project.jpg/1280px-Van_Gogh_-_Starry_Night_-_Google_Art_Project.jpg";
+    const thumbMirror = "https://thumb.wikimedia.org/wikipedia/commons/thumb/e/ea/Van_Gogh_-_Starry_Night_-_Google_Art_Project.jpg/1280px-Van_Gogh_-_Starry_Night_-_Google_Art_Project.jpg?utm_source=commons.wikimedia.org&utm_campaign=index&utm_content=thumbnail";
     const orig = "https://upload.wikimedia.org/wikipedia/commons/e/ea/Van_Gogh_-_Starry_Night_-_Google_Art_Project.jpg";
     expect(normalizeImageDedupeKey(thumb400)).toBe(orig);
     expect(normalizeImageDedupeKey(thumb1280)).toBe(orig);
+    expect(normalizeImageDedupeKey(thumbMirror)).toBe(orig);
     expect(normalizeImageDedupeKey(orig)).toBe(orig);
   });
 

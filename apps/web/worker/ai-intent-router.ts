@@ -710,6 +710,7 @@ export async function routeGenerateMapIntent(
         apiKey,
         model: dedicatedRouterModel,
         mode: env.PRO_ROUTER_BASE_URL?.trim() ? "auto" : ((env.PRO_LLM_API_MODE?.trim().toLowerCase() || "auto") as "auto" | "responses" | "chat"),
+        cacheUnavailable: true,
       },
       {
         systemPrompt,
@@ -959,6 +960,7 @@ export async function routeChatIntent(
         apiKey: routerApiKey,
         model: dedicatedRouterModel,
         mode: env.PRO_ROUTER_BASE_URL?.trim() ? "auto" : ((env.PRO_LLM_API_MODE?.trim().toLowerCase() || "auto") as "auto" | "responses" | "chat"),
+        cacheUnavailable: true,
       },
       {
         systemPrompt,

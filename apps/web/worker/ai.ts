@@ -774,12 +774,13 @@ export async function handleAi(
           return false;
         }
       };
-      const emit = (event: string, data: unknown) => {
+      const emit = (event: string, data: unknown, preSerializedData?: string) => {
         signal.throwIfAborted();
         if (status.isMock && event === "message_delta" && data && typeof data === "object" && "delta" in data && typeof data.delta === "string") {
           observeText(data.delta, modelOutputBytes + encoder.encode(data.delta).byteLength);
         }
-        const enqueued = safeEnqueue(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`, event !== "error");
+        const serializedData = preSerializedData ?? JSON.stringify(data);
+        const enqueued = safeEnqueue(`event: ${event}\ndata: ${serializedData}\n\n`, event !== "error");
         if (enqueued) {
           if (event === "done") {
             completed = true;
@@ -799,7 +800,7 @@ export async function handleAi(
 
       const heartbeat = setInterval(() => {
         safeEnqueue(": ping\n\n");
-      }, 15_000);
+      }, 5_000);
 
       generation = (async () => {
         try {
