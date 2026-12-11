@@ -70,8 +70,10 @@ slide renderers and 2,535 dialog elements. Click to second animation frame was
 255 ms. These are local diagnostic samples, not field Core Web Vitals or a
 cross-device promise. No page errors were observed.
 
-Browser inspection confirmed that mobile Presenter Notes remains CSS-hidden after
-clicking Notes; Overview focus can reach underlying controls. Source badges and
+Review of the saved mobile screenshot confirms that Presenter Notes has a separate
+mobile panel. The original probe inspected only the hidden desktop aside; the actual
+mobile issues are overlap with the presentation controls and missing timer controls.
+Overview focus can reach underlying controls. Source badges and
 Sync icons also lose accessible names when their text is hidden. Audit the remaining
 mobile controls, menus, contrast and dense content.
 Also inspect scaled-stage scrolling after focus moves to an inline image control;
