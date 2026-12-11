@@ -368,4 +368,116 @@ describe("ai-search query refinement and official-source ranking", () => {
     expect(matched.has("0-3")).toBe(false);
     expect(matched.size).toBe(3);
   });
+
+  it("matches cross-language images deterministically via shared citation/source URLs even with zero lexical overlap", () => {
+    const ngSunflowersPage = "https://www.nationalgallery.org.uk/paintings/vincent-van-gogh-sunflowers";
+    const momaStarryPage = "https://www.moma.org/collection/works/79802";
+    const genericMuseumHome = "https://www.nationalgallery.org.uk/";
+    const sharedOverviewPage = "https://www.vangoghmuseum.nl/en/art-and-stories/art/vincent-van-gogh";
+
+    const candidates: MapImageCandidateNode[] = [
+      {
+        path: "0",
+        depth: 0,
+        title: "梵高经典画作导览",
+        isLeaf: false,
+        node: {
+          citations: [{ id: "c0", sourceName: "National Gallery", sourceKind: "search", url: ngSunflowersPage }],
+        },
+      },
+      {
+        path: "0-0",
+        depth: 1,
+        title: "花卉与静物",
+        parentTitle: "梵高经典画作导览",
+        isLeaf: false,
+        node: {
+          citations: [
+            { id: "c1", sourceName: "Museum", sourceKind: "search", url: genericMuseumHome },
+            { id: "c2", sourceName: "Overview", sourceKind: "search", url: sharedOverviewPage },
+          ],
+        },
+      },
+      {
+        path: "0-0-0",
+        depth: 2,
+        title: "《向日葵》",
+        subtitle: "1888年 阿尔勒 伦敦版15朵",
+        parentTitle: "花卉与静物",
+        isLeaf: true,
+        node: {
+          citations: [
+            {
+              id: "c3",
+              sourceName: "National Gallery",
+              sourceKind: "search",
+              url: `${ngSunflowersPage}/?utm_source=search#overview`,
+            },
+            { id: "c4", sourceName: "Overview", sourceKind: "search", url: sharedOverviewPage },
+          ],
+        },
+      },
+      {
+        path: "0-1-0",
+        depth: 2,
+        title: "《星月夜》",
+        subtitle: "1889年 圣雷米",
+        parentTitle: "夜景与星空",
+        isLeaf: true,
+        node: {
+          citations: [
+            { id: "c5", sourceName: "MoMA", sourceKind: "search", url: `${momaStarryPage}?locale=en` },
+            { id: "c6", sourceName: "Overview", sourceKind: "search", url: sharedOverviewPage },
+          ],
+        },
+      },
+      {
+        path: "0-2-0",
+        depth: 2,
+        title: "《吃土豆的人》",
+        parentTitle: "人物与室内",
+        isLeaf: true,
+        node: {
+          citations: [{ id: "c7", sourceName: "Overview", sourceKind: "search", url: sharedOverviewPage }],
+        },
+      },
+    ];
+
+    const images = [
+      {
+        imageUrl: "https://www.nationalgallery.org.uk/media/33443/n-3863-00-000084-hd.jpg",
+        sourceUrl: ngSunflowersPage,
+        title: "Sunflowers",
+        domain: "nationalgallery.org.uk",
+      },
+      {
+        imageUrl: "https://www.moma.org/media/W1siZiIsIjQ2NzUxNyJdXQ.jpg",
+        sourceUrl: momaStarryPage,
+        title: "The Starry Night",
+        domain: "moma.org",
+      },
+      // Homepage source URL is too generic and must NOT attach to category branch 0-0
+      {
+        imageUrl: "https://www.nationalgallery.org.uk/media/banner.jpg",
+        sourceUrl: genericMuseumHome,
+        title: "National Gallery London",
+        domain: "nationalgallery.org.uk",
+      },
+      // Shared overview URL cited by 4 nodes (df > 2) must NOT ambiguously attach to a random node
+      {
+        imageUrl: "https://www.vangoghmuseum.nl/media/overview.jpg",
+        sourceUrl: sharedOverviewPage,
+        title: "Van Gogh Museum Collection",
+        domain: "vangoghmuseum.nl",
+      },
+    ];
+
+    const matched = matchImagesToMapNodesHeuristically(candidates, images);
+    expect(matched.get("0-0-0")?.imageUrl).toBe("https://www.nationalgallery.org.uk/media/33443/n-3863-00-000084-hd.jpg");
+    expect(matched.get("0-1-0")?.imageUrl).toBe("https://www.moma.org/media/W1siZiIsIjQ2NzUxNyJdXQ.jpg");
+    expect(matched.has("0")).toBe(false);
+    expect(matched.has("0-0")).toBe(false);
+    expect(matched.has("0-2-0")).toBe(false);
+    expect(matched.size).toBe(2);
+  });
 });

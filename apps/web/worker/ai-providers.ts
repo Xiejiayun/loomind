@@ -150,6 +150,7 @@ const CAPABILITY_CACHE_MAX_ENTRIES = 64;
 interface ProviderCapabilityEntry {
   endpoint?: "responses" | "chat";
   supportsSchema?: boolean;
+  chatUnsupported?: boolean;
   expiresAt: number;
 }
 
@@ -169,7 +170,10 @@ function getCachedCapability(key: string): ProviderCapabilityEntry | null {
   return entry;
 }
 
-function setCachedCapability(key: string, patch: { endpoint?: "responses" | "chat"; supportsSchema?: boolean }): void {
+function setCachedCapability(
+  key: string,
+  patch: { endpoint?: "responses" | "chat"; supportsSchema?: boolean; chatUnsupported?: boolean },
+): void {
   const existing = getCachedCapability(key);
   if (providerCapabilityCache.size >= CAPABILITY_CACHE_MAX_ENTRIES && !existing) {
     const oldest = providerCapabilityCache.keys().next().value;
@@ -178,6 +182,7 @@ function setCachedCapability(key: string, patch: { endpoint?: "responses" | "cha
   providerCapabilityCache.set(key, {
     endpoint: patch.endpoint ?? existing?.endpoint,
     supportsSchema: patch.supportsSchema ?? existing?.supportsSchema,
+    chatUnsupported: patch.chatUnsupported ?? existing?.chatUnsupported,
     expiresAt: Date.now() + CAPABILITY_CACHE_TTL_MS,
   });
 }
@@ -991,7 +996,50 @@ export interface MapImageCandidateNode {
   subtitle?: string;
   parentTitle?: string;
   isLeaf?: boolean;
+  citationUrls?: string[];
   node: Record<string, unknown>;
+}
+
+const TRACKING_QUERY_PARAMS = new Set([
+  "utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content",
+  "fbclid", "gclid", "mc_cid", "mc_eid", "ref", "source",
+]);
+
+function normalizeUrlForImageMatch(rawUrl: string | undefined): string | null {
+  if (!rawUrl) return null;
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
+    parsed.hash = "";
+    const host = parsed.hostname.toLowerCase().replace(/^(?:www|m|mobile)\./, "");
+    const pathname = decodeURIComponent(parsed.pathname).replace(/\/+$/, "").toLowerCase() || "/";
+    const kept = [...parsed.searchParams.entries()]
+      .filter(([key]) => !TRACKING_QUERY_PARAMS.has(key.toLowerCase()))
+      .sort(([a], [b]) => a.localeCompare(b));
+    const search = kept.length > 0 ? `?${new URLSearchParams(kept).toString()}` : "";
+    return `${host}${pathname}${search}`;
+  } catch {
+    return null;
+  }
+}
+
+function extractNodeCitationUrls(node: Record<string, unknown>): string[] {
+  if (!Array.isArray(node.citations)) return [];
+  const urls: string[] = [];
+  const seen = new Set<string>();
+  for (const item of node.citations) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const rawUrl = (item as { url?: unknown }).url;
+    if (typeof rawUrl !== "string") continue;
+    const trimmed = rawUrl.trim();
+    if (!trimmed) continue;
+    const normalized = normalizeUrlForImageMatch(trimmed);
+    const key = normalized ?? trimmed;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    urls.push(trimmed);
+  }
+  return urls;
 }
 
 function tokenizeForImageMatch(text: string): Set<string> {
@@ -1055,6 +1103,7 @@ function collectMapNodesForImages(root: Record<string, unknown>): MapImageCandid
       ? node.children.filter((c): c is Record<string, unknown> => Boolean(c && typeof c === "object" && !Array.isArray(c)))
       : [];
     const isLeaf = validChildren.length === 0;
+    const citationUrls = extractNodeCitationUrls(node);
     if (title && !node.image) {
       nodes.push({
         path,
@@ -1063,6 +1112,7 @@ function collectMapNodesForImages(root: Record<string, unknown>): MapImageCandid
         ...(subtitle ? { subtitle } : {}),
         ...(parentTitle ? { parentTitle } : {}),
         isLeaf,
+        ...(citationUrls.length > 0 ? { citationUrls } : {}),
         node,
       });
     }
@@ -1074,10 +1124,74 @@ function collectMapNodesForImages(root: Record<string, unknown>): MapImageCandid
   return nodes;
 }
 
+function collectExistingMapImages(root: Record<string, unknown>): {
+  usedImages: Set<string>;
+  usedSubjects: Set<string>;
+} {
+  const usedImages = new Set<string>();
+  const usedSubjects = new Set<string>();
+  const walk = (node: Record<string, unknown>) => {
+    const img = node.image;
+    if (img && typeof img === "object" && !Array.isArray(img)) {
+      const obj = img as { url?: unknown; sourceUrl?: unknown; alt?: unknown };
+      const url = typeof obj.url === "string" ? obj.url.trim() : "";
+      if (url) {
+        usedImages.add(url);
+        let domain = "";
+        try {
+          domain = new URL(url).hostname.toLowerCase().replace(/^www\./, "");
+        } catch {
+          // leave domain empty for unparseable URLs
+        }
+        usedSubjects.add(
+          normalizeImageSubjectKey({
+            imageUrl: url,
+            ...(typeof obj.sourceUrl === "string" && obj.sourceUrl.trim() ? { sourceUrl: obj.sourceUrl.trim() } : {}),
+            ...(typeof obj.alt === "string" && obj.alt.trim() ? { title: obj.alt.trim() } : {}),
+            domain,
+          }),
+        );
+      }
+    }
+    if (Array.isArray(node.children)) {
+      for (const child of node.children) {
+        if (child && typeof child === "object" && !Array.isArray(child)) {
+          walk(child as Record<string, unknown>);
+        }
+      }
+    }
+  };
+  walk(root);
+  return { usedImages, usedSubjects };
+}
+
+function getCandidateCitationUrls(cand: MapImageCandidateNode): string[] {
+  const urls: string[] = [];
+  const seen = new Set<string>();
+  const add = (raw: string) => {
+    const norm = normalizeUrlForImageMatch(raw);
+    if (!norm || seen.has(norm)) return;
+    seen.add(norm);
+    urls.push(norm);
+  };
+  for (const url of cand.citationUrls ?? []) add(url);
+  for (const url of extractNodeCitationUrls(cand.node)) add(url);
+  return urls;
+}
+
+function collectImageSourceUrls(img: SearchImageResult): string[] {
+  const out: string[] = [];
+  const normSource = normalizeUrlForImageMatch(img.sourceUrl);
+  if (normSource) out.push(normSource);
+  return out;
+}
+
 /**
- * Pure deterministic fallback matcher that maps verified search images ONLY to nodes with
- * direct, specific lexical evidence (prioritizing concrete leaf/entity nodes over abstract
- * category branches and the root). Never force-attaches unmatched images to root or branches.
+ * Pure deterministic matcher that maps verified search images ONLY to nodes with direct,
+ * specific evidence: either exact normalized source URL overlap with a node's grounded citations
+ * (which works reliably across languages, e.g., an English museum page image for a Chinese node
+ * citing that exact page) or specificity-weighted lexical match (prioritizing concrete leaf/entity
+ * nodes over abstract category branches and the root). Never force-attaches unmatched images.
  */
 export function matchImagesToMapNodesHeuristically(
   candidates: readonly MapImageCandidateNode[],
@@ -1097,20 +1211,27 @@ export function matchImagesToMapNodesHeuristically(
 
   const nodeTitleTokens = new Map<string, Set<string>>();
   const nodeSubtitleTokens = new Map<string, Set<string>>();
+  const nodeCitationUrls = new Map<string, Set<string>>();
+  const citationUrlDocFreq = new Map<string, number>();
   const tokenDocFreq = new Map<string, number>();
 
   for (const cand of candidates) {
     const tTokens = tokenizeForImageMatch(cand.title);
     const sTokens = tokenizeForImageMatch(cand.subtitle ?? "");
+    const cUrls = new Set<string>(getCandidateCitationUrls(cand));
     nodeTitleTokens.set(cand.path, tTokens);
     nodeSubtitleTokens.set(cand.path, sTokens);
+    nodeCitationUrls.set(cand.path, cUrls);
+    for (const normUrl of cUrls) {
+      citationUrlDocFreq.set(normUrl, (citationUrlDocFreq.get(normUrl) ?? 0) + 1);
+    }
     const union = new Set<string>([...tTokens, ...sTokens]);
     for (const tok of union) {
       tokenDocFreq.set(tok, (tokenDocFreq.get(tok) ?? 0) + 1);
     }
   }
 
-  // Score every (node, image) pair by specificity-weighted lexical match.
+  // Score every (node, image) pair by exact citation-URL overlap and specificity-weighted lexical match.
   // Specific leaf/entity nodes beat generic category containers and root so a painting/item
   // photo lands on that item's own leaf node rather than getting hijacked by the root/category.
   const pairs: Array<{
@@ -1127,18 +1248,65 @@ export function matchImagesToMapNodesHeuristically(
     const imgTitleTokens = tokenizeForImageMatch(img.title ?? "");
     const imgUrlTokens = tokenizeForImageMatch(`${decodeUrlForMatch(img.imageUrl)} ${decodeUrlForMatch(img.sourceUrl)}`);
     const imgTokens = new Set<string>([...imgTitleTokens, ...imgUrlTokens]);
-    if (imgTokens.size === 0) continue;
+    const imgSourceUrls = collectImageSourceUrls(img);
+    if (imgTokens.size === 0 && imgSourceUrls.length === 0) continue;
     const subjectKey = normalizeImageSubjectKey(img);
 
     for (const cand of candidates) {
       const tTokens = nodeTitleTokens.get(cand.path)!;
       const sTokens = nodeSubtitleTokens.get(cand.path)!;
+      const cUrls = nodeCitationUrls.get(cand.path)!;
       const isLeaf = cand.isLeaf ?? cand.depth >= 2;
 
       let titleSpecificScore = 0;
       let subtitleSpecificScore = 0;
+      let citationUrlScore = 0;
       let titleMatches = 0;
       let distinctTitleMatches = 0;
+      let specificCitationMatches = 0;
+
+      for (const normImgUrl of imgSourceUrls) {
+        if (!cUrls.has(normImgUrl)) continue;
+        // Skip homepage-level URLs (pathname === "/") because they are too generic to identify a specific entity.
+        const slashIdx = normImgUrl.indexOf("/");
+        const pathname = slashIdx >= 0 ? normImgUrl.slice(slashIdx) : "/";
+        if (pathname === "/" || pathname.length <= 2) continue;
+        const urlDf = citationUrlDocFreq.get(normImgUrl) ?? 1;
+        // Require the shared page URL to be specific to this node (or at most 2 closely related nodes,
+        // e.g., when a branch summary and its leaf cite the same artwork page).
+        if (urlDf <= 2 && cand.depth > 0) {
+          specificCitationMatches += 1;
+          citationUrlScore += (urlDf === 1 ? 18 : 11) + (isLeaf ? 4 : 0);
+        }
+      }
+
+      // Also check path-level normalized URL overlap (ignoring query params like `?lang=en` or `?ref=...`
+      // when exact normalized URL did not match, still requiring a specific non-root pathname).
+      if (specificCitationMatches === 0 && cand.depth > 0 && imgSourceUrls.length > 0 && cUrls.size > 0) {
+        const stripQuery = (u: string) => u.split("?", 1)[0];
+        const candBasePaths = new Set([...cUrls].map(stripQuery));
+        for (const normImgUrl of imgSourceUrls) {
+          const base = stripQuery(normImgUrl);
+          if (!candBasePaths.has(base)) continue;
+          const slashIdx = base.indexOf("/");
+          const pathname = slashIdx >= 0 ? base.slice(slashIdx) : "/";
+          if (pathname === "/" || pathname.length <= 2) continue;
+          // Count how many candidate nodes cite this base path
+          let baseDf = 0;
+          for (const otherUrls of nodeCitationUrls.values()) {
+            for (const u of otherUrls) {
+              if (stripQuery(u) === base) {
+                baseDf += 1;
+                break;
+              }
+            }
+          }
+          if (baseDf <= 2) {
+            specificCitationMatches += 1;
+            citationUrlScore += (baseDf === 1 ? 16 : 10) + (isLeaf ? 4 : 0);
+          }
+        }
+      }
 
       for (const tok of tTokens) {
         if (!imgTokens.has(tok)) continue;
@@ -1162,19 +1330,23 @@ export function matchImagesToMapNodesHeuristically(
       }
 
       // Accuracy gate:
-      // - Require at least one direct title token match (never attach from broad subtitle/domain overlap alone).
+      // - Require either a specific citation-URL match OR at least one direct title token match
+      //   (never attach from broad subtitle/domain overlap alone).
       // - On root (depth 0), require a stronger match across the root's own title tokens so a single-item photo
       //   doesn't steal the root slot when it wasn't meant for the whole map.
-      if (titleMatches === 0) continue;
-      if (cand.depth === 0) {
-        const rootCoverage = tTokens.size > 0 ? titleMatches / tTokens.size : 0;
-        if (titleMatches < 2 && rootCoverage < 0.5) continue;
-      } else if (distinctTitleMatches === 0) {
-        continue;
+      const hasCitationEvidence = specificCitationMatches > 0;
+      if (!hasCitationEvidence) {
+        if (titleMatches === 0) continue;
+        if (cand.depth === 0) {
+          const rootCoverage = tTokens.size > 0 ? titleMatches / tTokens.size : 0;
+          if (titleMatches < 2 && rootCoverage < 0.5) continue;
+        } else if (distinctTitleMatches === 0) {
+          continue;
+        }
       }
 
       const specificityBonus = isLeaf ? 3.5 : cand.depth >= 2 ? 2.5 : cand.depth === 1 ? 0.5 : 0;
-      const totalScore = titleSpecificScore * 10 + subtitleSpecificScore * 4 + specificityBonus;
+      const totalScore = citationUrlScore + titleSpecificScore * 10 + subtitleSpecificScore * 4 + specificityBonus;
       if (totalScore < 5) continue;
 
       pairs.push({
@@ -1208,28 +1380,60 @@ export function matchImagesToMapNodesHeuristically(
   return assignments;
 }
 
-function buildImageMatcherEndpoint(env: Env): { baseUrl: string; apiKey: string; model: string } | null {
+interface ImageMatcherEndpoint {
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+  isPrimary: boolean;
+  isDedicatedRouter: boolean;
+}
+
+function buildImageMatcherEndpoints(env: Env): ImageMatcherEndpoint[] {
+  const endpoints: ImageMatcherEndpoint[] = [];
+  const seen = new Set<string>();
+  const add = (ep: ImageMatcherEndpoint) => {
+    const key = `${ep.baseUrl}::${ep.model}`;
+    if (!ep.baseUrl || !ep.apiKey || !ep.model || seen.has(key)) return;
+    seen.add(key);
+    endpoints.push(ep);
+  };
+
   const routerModel = env.PRO_ROUTER_MODEL?.trim();
   if (routerModel) {
     const baseUrl = (env.PRO_ROUTER_BASE_URL?.trim() || env.PRO_LLM_BASE_URL?.trim() || "").replace(/\/+$/, "");
     const apiKey = env.PRO_ROUTER_API_KEY?.trim() || env.PRO_LLM_API_KEY?.trim() || "";
-    if (baseUrl && apiKey) return { baseUrl, apiKey, model: routerModel };
+    if (baseUrl && apiKey) {
+      add({ baseUrl, apiKey, model: routerModel, isPrimary: false, isDedicatedRouter: true });
+    }
   }
   if (hasRealProConfig(env)) {
     const primary = resolveModelEndpointForIntent(env, "generate_map");
-    return { baseUrl: primary.baseUrl, apiKey: primary.apiKey, model: primary.model };
+    add({
+      baseUrl: primary.baseUrl,
+      apiKey: primary.apiKey,
+      model: primary.model,
+      isPrimary: true,
+      isDedicatedRouter: false,
+    });
   }
-  return null;
+  return endpoints;
 }
 
 function readMatcherJsonContent(rawText: string): string | null {
   const body = JSON.parse(rawText) as {
-    choices?: Array<{ message?: { content?: string } }>;
+    choices?: Array<{ message?: { content?: string | Array<{ text?: string }> } }>;
     output_text?: string;
     output?: Array<{ content?: Array<{ text?: string }> }>;
   };
   const chatContent = body.choices?.[0]?.message?.content;
   if (typeof chatContent === "string" && chatContent.trim()) return chatContent;
+  if (Array.isArray(chatContent)) {
+    const joined = chatContent
+      .map((part) => (part && typeof part.text === "string" ? part.text : ""))
+      .join("")
+      .trim();
+    if (joined) return joined;
+  }
   if (typeof body.output_text === "string" && body.output_text.trim()) return body.output_text;
   if (Array.isArray(body.output)) {
     const chunks: string[] = [];
@@ -1244,56 +1448,41 @@ function readMatcherJsonContent(rawText: string): string | null {
   return null;
 }
 
-async function resolveImageAssignmentsWithFastModel(
+interface SemanticMatcherOutcome {
+  assignments: Map<string, SearchImageResult>;
+  status: "matched" | "empty";
+  model: string;
+}
+
+async function callImageMatcherEndpoint(
   env: Env,
+  endpoint: ImageMatcherEndpoint,
+  systemPrompt: string,
+  userPayload: string,
   candidates: readonly MapImageCandidateNode[],
   images: readonly SearchImageResult[],
   signal: AbortSignal,
-): Promise<Map<string, SearchImageResult> | null> {
-  const endpoint = buildImageMatcherEndpoint(env);
-  if (!endpoint) return null;
-
-  const isDedicatedRouter = Boolean(env.PRO_ROUTER_MODEL?.trim());
-  const timeoutMs = isDedicatedRouter ? 6_000 : 10_000;
+): Promise<SemanticMatcherOutcome | null> {
+  const timeoutMs = endpoint.isDedicatedRouter ? 10_000 : 15_000;
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]);
-
-  const systemPrompt = [
-    "You are a strict, accuracy-first image-to-node matcher for Loomind mind maps.",
-    "Match each verified search image ONLY to the exact mind-map node whose specific subject it directly depicts.",
-    "STRICT ACCURACY RULES:",
-    "1. SPECIFICITY FIRST: Always prefer specific leaf/entity nodes (e.g., an individual artwork, place, product, person, species, or diagram node) over abstract category branches or the central root.",
-    "2. CROSS-LANGUAGE MATCHING: Match accurately across languages (e.g., an English title/filename like 'The Starry Night' or 'Sunflowers' matches Chinese node '《星月夜》' or '《向日葵》', 'The Potato Eaters' matches '《吃土豆的人》', 'Cafe Terrace at Night' matches '《夜晚的咖啡馆露台》', 'Almond Blossom' matches '《盛开的杏花》', 'Irises' matches '《鸢尾花》', 'Wheatfield with Crows' matches '《麦田群鸦》', 'Bedroom in Arles' matches '《阿尔勒的卧室》'). Inspect title, imageUrl filename, and sourceUrl carefully.",
-    "3. NO FORCED ROOT OR CATEGORY IMAGES: Do NOT attach an image of one specific sub-item (like a single painting or single place) to the root node or to an unrelated category branch (e.g., NEVER put Starry Night on '人物与室内' or Sunflowers on '入门路线与对照看法'). Only attach an image to the root ('0') if the image genuinely represents the overall topic itself (such as a portrait of the artist or an overview diagram), AND only attach to a category branch if no specific child node matches better and the image truly illustrates that category.",
-    "4. NO DUPLICATE SUBJECTS: Each image may be used at most once, each node gets at most one image, and NEVER attach two images depicting the same subject/artwork to different nodes.",
-    "5. ZERO FABRICATION / OMIT WHEN UNCERTAIN: If an image does not clearly and accurately depict any node, leave it unassigned. Returning {\"assignments\":[]} is strictly better than making an inaccurate assignment.",
-    'Output ONLY valid JSON: {"assignments":[{"path":"0-0-2","imageIndex":0,"alt":"exact concise caption in the node language"}]}.',
-  ].join("\n");
-
-  const userPayload = JSON.stringify({
-    nodes: candidates.map((c) => ({
-      path: c.path,
-      depth: c.depth,
-      role: c.depth === 0 ? "root" : c.isLeaf ? "leaf" : "category",
-      ...(c.parentTitle ? { parent: c.parentTitle } : {}),
-      title: c.title,
-      ...(c.subtitle ? { subtitle: c.subtitle } : {}),
-    })),
-    images: images.map((img, idx) => ({
-      imageIndex: idx,
-      title: img.title ?? "",
-      imageUrlHint: decodeUrlForMatch(img.imageUrl).slice(0, 140),
-      ...(img.sourceUrl ? { sourceUrlHint: decodeUrlForMatch(img.sourceUrl).slice(0, 140) } : {}),
-      domain: img.domain,
-    })),
-  });
-
   const headers = {
     "Content-Type": "application/json",
     Authorization: `Bearer ${endpoint.apiKey}`,
   };
 
-  try {
-    let response = await abortable(
+  const mode = endpoint.isPrimary
+    ? ((env.PRO_LLM_API_MODE?.trim().toLowerCase() || "auto") as "auto" | "responses" | "chat")
+    : "auto";
+  const capabilityKey = `${endpoint.baseUrl}::${endpoint.model}`;
+  const cachedCap = getCachedCapability(capabilityKey);
+
+  // Use `/responses` directly when `PRO_LLM_API_MODE=responses` or we already observed that
+  // `/chat/completions` is unsupported for this model/gateway; otherwise try `/chat/completions`
+  // first and transparently fall back to `/responses` on 400/404/405/422.
+  const preferResponses = mode === "responses" || Boolean(cachedCap?.chatUnsupported);
+
+  const callChat = (withFormat: boolean) =>
+    abortable(
       fetch(`${endpoint.baseUrl}/chat/completions`, {
         method: "POST",
         headers,
@@ -1304,34 +1493,61 @@ async function resolveImageAssignmentsWithFastModel(
             { role: "user", content: userPayload },
           ],
           temperature: 0.0,
-          max_tokens: 1024,
+          max_tokens: 1536,
+          ...(withFormat ? { response_format: { type: "json_object" } } : {}),
         }),
         signal: deadline,
       }),
       deadline,
       (late) => cancelAiBody(late.body, deadline.reason),
     );
-    if (!response.ok && (response.status === 400 || response.status === 404)) {
-      await cancelAiBody(response.body);
-      response = await abortable(
-        fetch(`${endpoint.baseUrl}/responses`, {
-          method: "POST",
-          headers,
-          body: JSON.stringify({
-            model: endpoint.model,
-            instructions: systemPrompt,
-            input: userPayload,
-          }),
-          signal: deadline,
+
+  const callResponses = (withFormat: boolean) =>
+    abortable(
+      fetch(`${endpoint.baseUrl}/responses`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          model: endpoint.model,
+          instructions: systemPrompt,
+          input: userPayload,
+          ...(withFormat ? { text: { format: { type: "json_object" } } } : {}),
         }),
-        deadline,
-        (late) => cancelAiBody(late.body, deadline.reason),
-      );
-    }
-    if (!response.ok) {
+        signal: deadline,
+      }),
+      deadline,
+      (late) => cancelAiBody(late.body, deadline.reason),
+    );
+
+  const attempts: Array<{ kind: "chat" | "responses"; withFormat: boolean }> = preferResponses
+    ? [
+        { kind: "responses", withFormat: false },
+        ...(mode !== "responses" ? [{ kind: "chat" as const, withFormat: false }] : []),
+      ]
+    : [
+        { kind: "chat", withFormat: false },
+        ...(mode !== "chat" ? [{ kind: "responses" as const, withFormat: false }] : []),
+      ];
+
+  try {
+    let response: Response | null = null;
+    for (let i = 0; i < attempts.length; i++) {
+      const attempt = attempts[i];
+      response = attempt.kind === "responses"
+        ? await callResponses(attempt.withFormat)
+        : await callChat(attempt.withFormat);
+      if (response.ok) break;
       await cancelAiBody(response.body);
-      return null;
+      const shouldTryNext =
+        i + 1 < attempts.length &&
+        (response.status === 400 || response.status === 404 || response.status === 405 || response.status === 422);
+      if (attempt.kind === "chat" && shouldTryNext) {
+        setCachedCapability(capabilityKey, { chatUnsupported: true });
+      }
+      if (!shouldTryNext) return null;
     }
+    if (!response || !response.ok) return null;
+
     const rawText = await readAiText(response, deadline, 64 * 1024);
     const content = readMatcherJsonContent(rawText);
     const parsed = content ? (parsePartialJsonLoose(content) as { assignments?: unknown } | null) : null;
@@ -1345,7 +1561,13 @@ async function resolveImageAssignmentsWithFastModel(
       if (!item || typeof item !== "object" || Array.isArray(item)) continue;
       const obj = item as { path?: unknown; imageIndex?: unknown; alt?: unknown };
       const path = typeof obj.path === "string" ? obj.path.trim() : "";
-      const idx = typeof obj.imageIndex === "number" && Number.isInteger(obj.imageIndex) ? obj.imageIndex : -1;
+      const rawIdx = obj.imageIndex;
+      const idx =
+        typeof rawIdx === "number" && Number.isInteger(rawIdx)
+          ? rawIdx
+          : typeof rawIdx === "string" && /^\d+$/.test(rawIdx.trim())
+            ? Number.parseInt(rawIdx.trim(), 10)
+            : -1;
       if (!path || !validPaths.has(path) || assignments.has(path)) continue;
       if (idx < 0 || idx >= images.length || usedImages.has(idx)) continue;
       const baseImg = images[idx];
@@ -1356,13 +1578,80 @@ async function resolveImageAssignmentsWithFastModel(
       const alt = typeof obj.alt === "string" && obj.alt.trim() ? obj.alt.trim().slice(0, 120) : baseImg.title;
       assignments.set(path, { ...baseImg, ...(alt ? { title: alt } : {}) });
     }
-    // Preserve an explicit empty `assignments: []` from the semantic matcher rather than falling back
-    // to a weaker heuristic — when the model judges no image accurately matches any node, keep nodes clean.
-    return assignments;
+    return {
+      assignments,
+      status: assignments.size > 0 ? "matched" : "empty",
+      model: endpoint.model,
+    };
   } catch {
     if (signal.aborted) throw signal.reason;
     return null;
   }
+}
+
+async function resolveImageAssignmentsWithFastModel(
+  env: Env,
+  candidates: readonly MapImageCandidateNode[],
+  images: readonly SearchImageResult[],
+  signal: AbortSignal,
+): Promise<SemanticMatcherOutcome | null> {
+  const endpoints = buildImageMatcherEndpoints(env);
+  if (endpoints.length === 0) return null;
+
+  const systemPrompt = [
+    "You are an accuracy-first image-to-node matcher for Loomind mind maps.",
+    "Match each verified search image to the exact mind-map node whose specific subject it directly depicts.",
+    "RULES:",
+    "1. SPECIFICITY FIRST: Always prefer specific leaf/entity nodes (e.g., an individual artwork, place, product, person, species, or diagram node) over abstract category branches or the central root.",
+    "2. CROSS-LANGUAGE & SOURCE-URL MATCHING: Match accurately across languages (e.g., an English title/filename like 'The Starry Night' or 'Sunflowers' matches Chinese node '《星月夜》' or '《向日葵》', 'The Potato Eaters' matches '《吃土豆的人》', 'Cafe Terrace at Night' matches '《夜晚的咖啡馆露台》', 'Almond Blossom' matches '《盛开的杏花》', 'Irises' matches '《鸢尾花》', 'Wheatfield with Crows' matches '《麦田群鸦》', 'Bedroom in Arles' matches '《阿尔勒的卧室》'). Inspect `title`, `subtitle`, `citationUrls` on nodes together with `title`, `imageUrlHint`, `sourceUrl`, and `sourceUrlHint` on images — if an image's `sourceUrl` matches a node's `citationUrls`, that is strong evidence they refer to the same subject.",
+    "3. NO FORCED ROOT OR CATEGORY IMAGES: Do NOT attach an image of one specific sub-item (like a single painting or single place) to the root node or to an unrelated category branch (e.g., NEVER put Starry Night on '人物与室内' or Sunflowers on '入门路线与对照看法'). Only attach an image to the root ('0') if the image genuinely represents the overall topic itself (such as a portrait of the artist or an overview diagram), AND only attach to a category branch if no specific child node matches better and the image truly illustrates that category.",
+    "4. NO DUPLICATE SUBJECTS: Each image may be used at most once, each node gets at most one image, and NEVER attach two images depicting the same subject/artwork to different nodes.",
+    "5. ACCURACY WITHOUT OVER-REFUSAL: Whenever an image clearly depicts a specific node (including well-known cross-language equivalents or shared museum/reference URLs), include that assignment. Only leave an image unassigned when it genuinely does not match any node.",
+    'Output ONLY valid JSON: {"assignments":[{"path":"0-0-2","imageIndex":0,"alt":"exact concise caption in the node language"}]}.',
+  ].join("\n");
+
+  const userPayload = JSON.stringify({
+    nodes: candidates.map((c) => {
+      const citations = getCandidateCitationUrls(c);
+      return {
+        path: c.path,
+        depth: c.depth,
+        role: c.depth === 0 ? "root" : c.isLeaf ? "leaf" : "category",
+        ...(c.parentTitle ? { parent: c.parentTitle } : {}),
+        title: c.title,
+        ...(c.subtitle ? { subtitle: c.subtitle } : {}),
+        ...(citations.length > 0 ? { citationUrls: citations.slice(0, 3) } : {}),
+      };
+    }),
+    images: images.map((img, idx) => ({
+      imageIndex: idx,
+      title: img.title ?? "",
+      imageUrlHint: decodeUrlForMatch(img.imageUrl).slice(0, 140),
+      ...(img.sourceUrl ? { sourceUrl: normalizeUrlForImageMatch(img.sourceUrl) ?? img.sourceUrl } : {}),
+      ...(img.sourceUrl ? { sourceUrlHint: decodeUrlForMatch(img.sourceUrl).slice(0, 140) } : {}),
+      domain: img.domain,
+    })),
+  });
+
+  let emptyOutcome: SemanticMatcherOutcome | null = null;
+  for (const endpoint of endpoints) {
+    const result = await callImageMatcherEndpoint(
+      env,
+      endpoint,
+      systemPrompt,
+      userPayload,
+      candidates,
+      images,
+      signal,
+    );
+    signal.throwIfAborted();
+    if (!result) continue;
+    if (result.status === "matched") return result;
+    if (!emptyOutcome) emptyOutcome = result;
+    // If a dedicated router returned empty while the primary model is also available,
+    // allow the primary model a single verification pass before concluding no matches exist.
+  }
+  return emptyOutcome;
 }
 
 function findTopicTitleById(outline: unknown, targetTopicId: string): string | undefined {
@@ -1410,9 +1699,9 @@ function pickBestMatchingImageForTarget(
 }
 
 /**
- * Waits for an in-flight background Grok media search (launched in parallel with primary
- * web search) after the primary map skeleton/content has already streamed to the canvas,
- * then patches verified HTTPS images directly into the matching nodes and emits one
+ * Matches verified search images (either arriving asynchronously via `req.pendingMediaSearch`
+ * or already fetched in `req.searchImages` before generation) onto un-illustrated mind-map
+ * nodes, then patches verified HTTPS images directly into the matching nodes and emits one
  * final incremental `map_patch` without disturbing any existing node titles or structure.
  */
 async function applyProgressiveMediaEnrichment(
@@ -1422,26 +1711,58 @@ async function applyProgressiveMediaEnrichment(
   emit: StreamEmit,
   signal: AbortSignal,
 ): Promise<{ enrichedMap: Record<string, unknown>; attachedCount: number; images: SearchImageResult[] }> {
-  if (!req.pendingMediaSearch || req.intent !== "generate_map") {
+  if (req.intent !== "generate_map") {
     return { enrichedMap: primaryMap, attachedCount: 0, images: [] };
   }
-  const isEn = Boolean(req.locale && !isChineseLocale(req.locale));
-  const media = await abortable(req.pendingMediaSearch, signal);
-  signal.throwIfAborted();
+  const hasPreFetchedImages = Array.isArray(req.searchImages) && req.searchImages.length > 0;
+  if (!req.pendingMediaSearch && !hasPreFetchedImages) {
+    return { enrichedMap: primaryMap, attachedCount: 0, images: [] };
+  }
 
-  if (media.images.length === 0) {
+  const isEn = Boolean(req.locale && !isChineseLocale(req.locale));
+  const mediaImages: SearchImageResult[] = [];
+  const seenCandidateImages = new Set<string>();
+  const addCandidateImage = (img: SearchImageResult) => {
+    const key = img.imageUrl.trim();
+    if (!key || seenCandidateImages.has(key)) return;
+    seenCandidateImages.add(key);
+    mediaImages.push(img);
+  };
+  for (const img of req.searchImages ?? []) addCandidateImage(img);
+  if (req.pendingMediaSearch) {
+    const media = await abortable(req.pendingMediaSearch, signal);
+    signal.throwIfAborted();
+    for (const img of media.images) addCandidateImage(img);
+  }
+
+  if (mediaImages.length === 0) {
     return { enrichedMap: primaryMap, attachedCount: 0, images: [] };
   }
 
   const cloned = structuredClone(primaryMap);
   const root = cloned.root as Record<string, unknown> | undefined;
   if (!root || typeof root !== "object") {
-    return { enrichedMap: primaryMap, attachedCount: 0, images: media.images };
+    return { enrichedMap: primaryMap, attachedCount: 0, images: mediaImages };
+  }
+
+  const existing = collectExistingMapImages(root);
+  // If pre-fetched images were already attached directly by the main model (and no async
+  // media search brought new images), skip redundant post-generation matching.
+  if (!req.pendingMediaSearch && existing.usedImages.size > 0) {
+    return { enrichedMap: primaryMap, attachedCount: 0, images: mediaImages };
+  }
+
+  const availableImages = mediaImages.filter((img) => {
+    if (existing.usedImages.has(img.imageUrl)) return false;
+    return !existing.usedSubjects.has(normalizeImageSubjectKey(img));
+  });
+  if (availableImages.length === 0) {
+    return { enrichedMap: primaryMap, attachedCount: 0, images: mediaImages };
   }
 
   const candidates = collectMapNodesForImages(root);
   if (candidates.length === 0) {
-    return { enrichedMap: primaryMap, attachedCount: 0, images: media.images };
+    return { enrichedMap: primaryMap, attachedCount: 0, images: mediaImages };
   }
 
   const enrichStep = { id: "media-enrich", phase: "execute" };
@@ -1449,18 +1770,50 @@ async function applyProgressiveMediaEnrichment(
     ...enrichStep,
     status: "running",
     title: isEn
-      ? `Matching ${media.images.length} ${media.images.length === 1 ? "image" : "images"} to map…`
-      : `正在为导图匹配 ${media.images.length} 张图片…`,
+      ? `Matching ${availableImages.length} ${availableImages.length === 1 ? "image" : "images"} to map…`
+      : `正在为导图匹配 ${availableImages.length} 张图片…`,
   });
 
-  const modelAssignments = env
-    ? await resolveImageAssignmentsWithFastModel(env, candidates, media.images, signal)
+  const modelOutcome = env
+    ? await resolveImageAssignmentsWithFastModel(env, candidates, availableImages, signal)
     : null;
   signal.throwIfAborted();
-  const assignments =
-    modelAssignments ?? matchImagesToMapNodesHeuristically(candidates, media.images);
 
+  // Always compute deterministic matches (exact citation URL overlap + lexical specificity) so
+  // even when the semantic matcher times out, fails, or under-matches obvious shared-source nodes,
+  // verified images still attach to their exact nodes without ever forcing images onto root/branches.
+  const heuristicAssignments = matchImagesToMapNodesHeuristically(candidates, availableImages);
+  const assignments = new Map<string, SearchImageResult>();
+  const usedUrls = new Set<string>(existing.usedImages);
+  const usedSubjects = new Set<string>(existing.usedSubjects);
+  let semanticCount = 0;
+  let heuristicCount = 0;
+
+  const tryAddAssignment = (path: string, img: SearchImageResult, source: "semantic" | "heuristic") => {
+    if (assignments.has(path)) return;
+    const subjectKey = normalizeImageSubjectKey(img);
+    if (usedUrls.has(img.imageUrl) || usedSubjects.has(subjectKey)) return;
+    assignments.set(path, img);
+    usedUrls.add(img.imageUrl);
+    usedSubjects.add(subjectKey);
+    if (source === "semantic") semanticCount += 1;
+    else heuristicCount += 1;
+  };
+
+  if (modelOutcome) {
+    for (const [path, img] of modelOutcome.assignments.entries()) {
+      tryAddAssignment(path, img, "semantic");
+    }
+  }
   const byPath = new Map<string, MapImageCandidateNode>(candidates.map((c) => [c.path, c]));
+  for (const [path, img] of heuristicAssignments.entries()) {
+    const cand = byPath.get(path);
+    // When the semantic matcher ran and succeeded, only supplement with deterministic matches
+    // for non-root nodes so we never re-pollute the root node that the semantic model kept clean.
+    if (modelOutcome && (!cand || cand.depth === 0)) continue;
+    tryAddAssignment(path, img, "heuristic");
+  }
+
   let attachedCount = 0;
   for (const [path, img] of assignments.entries()) {
     const target = byPath.get(path);
@@ -1475,23 +1828,36 @@ async function applyProgressiveMediaEnrichment(
   }
 
   if (attachedCount > 0) {
+    const matchDetail =
+      semanticCount > 0 && heuristicCount > 0
+        ? (isEn ? `semantic:${semanticCount} · fallback:${heuristicCount}` : `语义匹配 ${semanticCount} · 规则补充 ${heuristicCount}`)
+        : semanticCount > 0
+          ? (isEn ? `semantic (${modelOutcome?.model ?? "model"})` : `语义匹配（${modelOutcome?.model ?? "模型"}）`)
+          : (isEn ? "matched via source URL / title" : "通过来源链接或标题匹配");
     emit("step", {
       ...enrichStep,
       status: "done",
       count: attachedCount,
+      detail: matchDetail,
       title: isEn
         ? `Added ${attachedCount} ${attachedCount === 1 ? "image" : "images"} to map`
         : `已为导图添加 ${attachedCount} 张图片`,
     });
-    return { enrichedMap: cloned, attachedCount, images: media.images };
+    return { enrichedMap: cloned, attachedCount, images: mediaImages };
   }
 
+  const emptyDetail = !env
+    ? (isEn ? "heuristic matcher found 0 exact matches" : "规则匹配未命中精确节点")
+    : modelOutcome === null
+      ? (isEn ? "semantic matcher unavailable; fallback found 0 matches" : "语义匹配未返回有效结果，规则匹配也未命中")
+      : (isEn ? `semantic matcher (${modelOutcome.model}) returned 0 matches` : `语义匹配（${modelOutcome.model}）判定无精确对应节点`);
   emit("step", {
     ...enrichStep,
     status: "done",
+    detail: emptyDetail,
     title: isEn ? "No additional images needed" : "无需额外配图",
   });
-  return { enrichedMap: primaryMap, attachedCount: 0, images: media.images };
+  return { enrichedMap: primaryMap, attachedCount: 0, images: mediaImages };
 }
 
 async function consumeTextTokenStream(
@@ -1624,7 +1990,7 @@ async function consumeTextTokenStream(
       emit("map_patch", { partial: councilPayload });
     }
 
-    if (req.pendingMediaSearch) {
+    if (req.pendingMediaSearch || (req.searchImages && req.searchImages.length > 0)) {
       try {
         const { enrichedMap, attachedCount } = await applyProgressiveMediaEnrichment(
           env,

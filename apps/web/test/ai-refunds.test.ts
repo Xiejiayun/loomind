@@ -449,6 +449,264 @@ describe("required Pro web search through the Worker", () => {
     expect(events.at(-1)?.event).toBe("done");
   });
 
+  it("falls back to primary model and shared citation URLs when dedicated router fails or returns empty, and enriches pre-fetched searchImages", async () => {
+    const ngSunflowersPage = "https://www.nationalgallery.org.uk/paintings/vincent-van-gogh-sunflowers";
+    const momaStarryPage = "https://www.moma.org/collection/works/79802";
+    const sunflowersImg = "https://www.nationalgallery.org.uk/media/33443/n-3863-00-000084-hd.jpg";
+    const starryImg = "https://www.moma.org/media/W1siZiIsIjQ2NzUxNyJdXQ.jpg";
+
+    const env = {
+      ...requiredEnv(),
+      PRO_ROUTER_MODEL: "gemini-4-neon",
+      PRO_ROUTER_BASE_URL: "https://router-empty.test/v1",
+      PRO_ROUTER_API_KEY: "router-key",
+      PRO_CRITIC_BASE_URL: "https://grok-fast.test/v1",
+      PRO_CRITIC_API_KEY: "grok-key",
+      PRO_CRITIC_MODEL: "grok-4.7",
+    };
+
+    const vanGoghMap = {
+      title: "梵高经典画作导览",
+      recommendedStructure: "mindmap",
+      root: {
+        title: "梵高经典画作导览",
+        children: [
+          {
+            title: "花卉与田野",
+            children: [
+              {
+                title: "《向日葵》",
+                subtitle: "伦敦国家美术馆 1888",
+                citations: [
+                  { id: "c1", sourceName: "The National Gallery", sourceKind: "search", url: ngSunflowersPage },
+                ],
+              },
+            ],
+          },
+          {
+            title: "夜景与星空",
+            children: [
+              {
+                title: "《星月夜》",
+                subtitle: "MoMA 1889",
+                citations: [
+                  { id: "c2", sourceName: "MoMA", sourceKind: "search", url: momaStarryPage },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+      summary: "梵高经典画作导览。",
+    };
+
+    let routerMatcherCalls = 0;
+    let primaryMatcherCalls = 0;
+    const realFetch = globalThis.fetch;
+    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = input instanceof Request ? input.url : String(input);
+      // Grok finishes IMMEDIATELY (before primary GPT search completes), so images arrive via req.searchImages
+      // instead of pendingMediaSearch!
+      if (url === "https://grok-fast.test/v1/responses") {
+        return Promise.resolve(Response.json({
+          status: "completed",
+          output: [{
+            type: "web_search_call",
+            status: "completed",
+            action: {
+              type: "search",
+              sources: [
+                { url: ngSunflowersPage, title: "Sunflowers", image_url: sunflowersImg },
+                { url: momaStarryPage, title: "The Starry Night", image_url: starryImg },
+              ],
+            },
+          }],
+        }));
+      }
+      if (url === "https://router-empty.test/v1/chat/completions") {
+        const body = JSON.parse(String(init?.body)) as { messages: Array<{ content: string }> };
+        if (body.messages[0]?.content.includes("Intent Router")) {
+          return Promise.resolve(Response.json({
+            choices: [{
+              message: {
+                content: JSON.stringify({
+                  topic: "梵高经典画作导览",
+                  goalSummary: "Van Gogh paintings guide",
+                  goalArchetype: "knowledge_study",
+                  recommendedStructure: "mindmap",
+                  granularity: "standard",
+                  groundingPolicy: "web_verify",
+                  ambiguityScore: 0.1,
+                }),
+              },
+            }],
+          }));
+        }
+        routerMatcherCalls += 1;
+        // Simulate dedicated router conservatively returning empty assignments
+        return Promise.resolve(Response.json({
+          choices: [{ message: { content: JSON.stringify({ assignments: [] }) } }],
+        }));
+      }
+      if (url === endpoint) {
+        const body = JSON.parse(String(init?.body)) as { tool_choice?: string; instructions?: string };
+        if (body.tool_choice === "required") {
+          // Delay primary search slightly so Grok finishes first and takes the pre-fetched searchImages path
+          return new Promise<Response>((resolve) => {
+            setTimeout(() => {
+              resolve(Response.json({
+                status: "completed",
+                output: [
+                  { type: "web_search_call", status: "completed", action: { type: "search" } },
+                  {
+                    type: "message",
+                    content: [{
+                      type: "output_text",
+                      text: "National Gallery Sunflowers and MoMA Starry Night.",
+                      annotations: [
+                        { type: "url_citation", url: ngSunflowersPage, title: "Sunflowers | National Gallery" },
+                        { type: "url_citation", url: momaStarryPage, title: "The Starry Night | MoMA" },
+                      ],
+                    }],
+                  },
+                ],
+              }));
+            }, 15);
+          });
+        }
+        if (body.instructions?.includes("image-to-node matcher")) {
+          primaryMatcherCalls += 1;
+          // Primary matcher via /responses matches Starry Night (with string imageIndex) but omits Sunflowers;
+          // citation-URL heuristic should still fill Sunflowers cleanly!
+          return Promise.resolve(Response.json({
+            output_text: JSON.stringify({
+              assignments: [{ path: "0-1-0", imageIndex: "1", alt: "《星月夜》" }],
+            }),
+          }));
+        }
+        // Main map generation omits node.image even though req.searchImages was supplied
+        return Promise.resolve(Response.json({ output_text: JSON.stringify(vanGoghMap) }));
+      }
+      if (url === "https://required-search.test/v1/chat/completions") {
+        // Primary gateway rejects /chat/completions with 405, forcing fallback to /responses
+        return Promise.resolve(new Response("Method Not Allowed", { status: 405 }));
+      }
+      if (url.startsWith("https:")) throw new Error(`Unexpected upstream: ${url}`);
+      return realFetch(input, init);
+    });
+
+    const events = await stream(env, {
+      intent: "generate_map",
+      prompt: "梳理梵高经典画作导览",
+      locale: "zh",
+      skipClarify: true,
+    });
+
+    expect(routerMatcherCalls).toBe(1);
+    expect(primaryMatcherCalls).toBe(1);
+    const mapPatches = events.filter((e) => e.event === "map_patch");
+    const lastRoot = (mapPatches.at(-1)!.data.partial as {
+      root: {
+        image?: { url?: string };
+        children: Array<{
+          title: string;
+          image?: { url?: string };
+          children: Array<{ title: string; image?: { url?: string } }>;
+        }>;
+      };
+    }).root;
+
+    // Both leaf artworks receive their verified museum images (Starry Night via primary semantic matcher,
+    // Sunflowers via exact shared citation URL), while root & categories remain clean.
+    expect(lastRoot.image).toBeUndefined();
+    expect(lastRoot.children.every((branch) => branch.image === undefined)).toBe(true);
+    expect(lastRoot.children[0].children[0].image?.url).toBe(sunflowersImg);
+    expect(lastRoot.children[1].children[0].image?.url).toBe(starryImg);
+    const enrichDone = events.find(
+      (e) => e.event === "step" && e.data.id === "media-enrich" && e.data.status === "done",
+    );
+    expect(enrichDone?.data).toMatchObject({
+      count: 2,
+      detail: expect.stringContaining("语义匹配 1"),
+    });
+    expect(events.at(-1)?.event).toBe("done");
+  });
+
+  it("records clear diagnostic detail when semantic matcher fails and no deterministic matches exist", async () => {
+    const env = {
+      ...requiredEnv(),
+      PRO_CRITIC_BASE_URL: "https://grok-nomatch.test/v1",
+      PRO_CRITIC_API_KEY: "grok-key",
+      PRO_CRITIC_MODEL: "grok-4.7",
+    };
+    const generatedMap = {
+      title: "抽象方法论",
+      recommendedStructure: "mindmap",
+      root: {
+        title: "抽象方法论",
+        children: [{ title: "原则一", children: [{ title: "第一性原理" }] }],
+      },
+      summary: "抽象方法论。",
+    };
+    const realFetch = globalThis.fetch;
+    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (url === "https://grok-nomatch.test/v1/responses") {
+        return new Promise<Response>((resolve) => {
+          setTimeout(() => {
+            resolve(Response.json({
+              status: "completed",
+              output: [{
+                type: "web_search_call",
+                status: "completed",
+                action: {
+                  type: "search",
+                  sources: [{
+                    url: "https://example.org/unrelated",
+                    title: "Unrelated Landscape",
+                    image_url: "https://images.example.org/landscape.jpg",
+                  }],
+                },
+              }],
+            }));
+          }, 15);
+        });
+      }
+      if (url === endpoint) {
+        const body = JSON.parse(String(init?.body)) as { tool_choice?: string; instructions?: string };
+        if (body.tool_choice === "required") {
+          return Promise.resolve(Response.json({
+            status: "completed",
+            output: [{ type: "web_search_call", status: "completed", action: { type: "search" } }],
+          }));
+        }
+        if (body.instructions?.includes("image-to-node matcher")) {
+          return Promise.resolve(new Response("Upstream error", { status: 500 }));
+        }
+        return Promise.resolve(Response.json({ output_text: JSON.stringify(generatedMap) }));
+      }
+      if (url === "https://required-search.test/v1/chat/completions") {
+        return Promise.resolve(new Response("Upstream error", { status: 500 }));
+      }
+      if (url.startsWith("https:")) throw new Error(`Unexpected upstream: ${url}`);
+      return realFetch(input, init);
+    });
+
+    const events = await stream(env, {
+      intent: "generate_map",
+      prompt: "抽象方法论",
+      locale: "zh",
+      skipClarify: true,
+    });
+    const enrichDone = events.find(
+      (e) => e.event === "step" && e.data.id === "media-enrich" && e.data.status === "done",
+    );
+    expect(enrichDone?.data).toMatchObject({
+      title: "无需额外配图",
+      detail: "语义匹配未返回有效结果，规则匹配也未命中",
+    });
+  });
+
   it("completes map generation cleanly even when background Grok image search fails in progressive mode", async () => {
     const env = {
       ...requiredEnv(),
