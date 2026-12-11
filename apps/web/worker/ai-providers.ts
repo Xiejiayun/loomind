@@ -4,11 +4,13 @@ export { summarizePromptTopic } from "@mindmap/core/ai-content-policy";
 import {
   buildPivotSuggestions,
   resolveContentLocale,
+  resolveRequestedStructure,
   type IntentGoalArchetype,
   type MindmapIntentSpec,
   type OutlineDraft,
   type UserIntentHints,
 } from "../../../packages/ai/src/intent.js";
+import { AI_MAP_LAYOUT_GUIDANCE } from "../../../packages/ai/src/layout-guidance.js";
 import { evaluateAndRepairGeneratedMap } from "../../../packages/ai/src/quality.js";
 import { sanitizeAiSafeCommands } from "../../../packages/ai/src/protocol.js";
 import { isPitchAiIntent, type PitchStreamPayload } from "../../../packages/ai/src/pitch/protocol.js";
@@ -213,7 +215,7 @@ const ARCHETYPE_FRAMEWORK_PROMPTS: Record<IntentGoalArchetype, string> = {
   system_breakdown:
     "FRAMEWORK (System & Architecture Breakdown): Decompose into crisp MECE architectural layers, core components, interfaces/data contracts, and non-functional guardrails (latency/SLOs, reliability, security, cost). Attach concrete specs/benchmarks via `properties` and `note` rather than drawing messy crossing relationship arrows.",
   knowledge_study:
-    "FRAMEWORK (Knowledge & Study Map): Build a progressive mental model: Core Concept -> Mechanism/Rule -> Concrete Worked Example & Counter-example -> Key Takeaways. Keep node `title` crisp and memorizable, placing derivations, formulas, or worked comparisons in `note`.",
+    "FRAMEWORK (Knowledge & Study Map): Organize around the subject's own relationships: periods and developments, works and their attributes, categories and examples, or concepts and mechanisms as appropriate. Use concrete examples where they clarify the subject; keep node `title` crisp and memorizable, placing derivations, evidence, and extended analysis in `note`.",
   brainstorm_strategy:
     "FRAMEWORK (Strategy & Ideation): Organize into balanced MECE pillars spanning opportunity/insight, strategic bets, tactical levers, and validation experiments with clear kill/scale thresholds. Emphasize non-obvious, concrete options over generic platitudes; highlight highest-leverage ideas with `callout` or `markers` (`star:gold`).",
   meeting_sop:
@@ -580,17 +582,20 @@ export function buildSystemPrompt(req: GroundedAiRequest | WorkerAiRequest): str
       intentSpec?.granularity === "executive"
         ? "GRANULARITY: Executive brief — keep the map ultra-crisp, headline-driven, and presentation-ready with key figures and decisive takeaways."
         : intentSpec?.granularity === "deep_actionable"
-          ? "GRANULARITY: Deep actionable — build a thorough, multi-level executable blueprint unless the user requested brevity or supplied sparse source material. Expand every major branch into concrete sub-steps and nested operational details; attach `task`, `properties` (metrics, timings, costs, thresholds), `markers`, `callout` warnings, and rich Markdown `note` on key nodes."
-          : "GRANULARITY: Standard substantive depth — unless the user explicitly asks for a brief overview, strict count, or faithful summary of short source material, develop rich multi-level depth where every major branch, milestone, day, or module breaks down into concrete sub-branches and specific leaf details (exact actions, named places/components, rules, schedules, trade-offs, or metrics) rather than collapsing into a single leaf with a short subtitle.";
+          ? "GRANULARITY: Deep actionable — build a thorough, multi-level executable blueprint unless the user requested brevity or supplied sparse source material. Expand substantial branches into concrete sub-steps and operational details; use `task` for actual actions, comparable `properties` where useful, and rich Markdown `note` for supporting detail. Let simple branches remain simple."
+          : "GRANULARITY: Standard substantive depth — unless the user asks for brevity, a strict count, or a faithful summary of short source material, develop substantial branches into concrete sub-branches and specific leaf details (actions, named places/components, rules, schedules, trade-offs, or metrics). Expand only where the material warrants it; do not inflate simple branches to match others.";
     const languageGuidance = intentSpec?.constraints?.language
       ? `OUTPUT LANGUAGE: Write ALL user-facing text (plan, title, root and child titles, subtitles, notes, callouts, labels, and summary) in ${intentSpec.constraints.language}, unless the current user request explicitly asks to translate or switch languages. Keep JSON keys and enum values in English.`
       : undefined;
-    const targetStructure = req.steer?.structure ?? intentSpec?.recommendedStructure;
-    const structureGuidance = targetStructure
-      ? req.steer?.structure
-        ? `REQUESTED STRUCTURE: Set recommendedStructure to "${targetStructure}" and organize the map specifically for that layout.`
-        : `TARGET LAYOUT STRUCTURE: Set recommendedStructure to "${targetStructure}" to match the resolved intent specification, unless the user explicitly requested a different layout structure in their prompt. Organize the branches specifically for the "${targetStructure}" layout.`
-      : undefined;
+    const requestedStructure = resolveRequestedStructure({
+      ...req,
+      confirmedIntentSpec: req.confirmedIntentSpec ? intentSpec ?? req.confirmedIntentSpec : undefined,
+    });
+    const structureGuidance = requestedStructure
+      ? `REQUESTED STRUCTURE: Set recommendedStructure to "${requestedStructure}" and organize the map specifically for that layout.`
+      : intentSpec?.recommendedStructure
+        ? `INITIAL LAYOUT SUGGESTION: "${intentSpec.recommendedStructure}" is inferred from the request, not a fixed template. Select a more suitable layout when the content has a clearer dominant relationship; otherwise keep this suggestion.`
+        : undefined;
 
     const hasSearchEvidence = "searchResults" in req && Array.isArray(req.searchResults) && req.searchResults.length > 0;
     const hasSearchImages = "searchImages" in req && Array.isArray(req.searchImages) && req.searchImages.length > 0;
@@ -599,13 +604,13 @@ export function buildSystemPrompt(req: GroundedAiRequest | WorkerAiRequest): str
     const targetBranchCount = intentSpec?.constraints?.targetBranchCount;
     const mustInclude = intentSpec?.constraints?.mustInclude?.filter(Boolean) ?? [];
     const excludeTerms = intentSpec?.constraints?.exclude?.filter(Boolean) ?? [];
-    const isFixedSymmetryLayout = targetStructure === "matrix" || targetStructure === "timeline";
 
     return [
       "You are Loomind AI, an expert mind-mapping architect and research synthesizer.",
       AI_CONTENT_POLICY,
       ...(languageGuidance ? [languageGuidance] : []),
       ...(structureGuidance ? [structureGuidance] : []),
+      AI_MAP_LAYOUT_GUIDANCE,
       ...(frameworkGuidance ? [frameworkGuidance] : []),
       ...(granularityGuidance ? [granularityGuidance] : []),
       ...(mustInclude.length > 0
@@ -618,16 +623,13 @@ export function buildSystemPrompt(req: GroundedAiRequest | WorkerAiRequest): str
       "plan (goal, optional approach, steps as an array of strings), title, optional recommendedStructure, optional recommendedPalette, optional recommendedSkeleton, root, optional summaries, optional boundaries, optional relationships, summary (a brief description of the actual result).",
       "First distill and summarize the user's question or request into a concise central theme (a clear noun phrase or topic title, never copying the user's raw question, request wording, or conversational phrasing verbatim). Use this summarized theme for both the map title and root.title so the final mind map title and central topic are crisp and topic-focused.",
       "DIVERSITY, DEPTH & HYBRID CANVAS STANDARDS (avoid generic textbook/encyclopedia trees):",
-      "- TITLE CONCISENESS & MECE DISCIPLINE: Target ultra-crisp noun/verb phrases for `title` (short scannable phrases, never full sentences; keep explanations, numbers, caveats, and full sentences inside `subtitle`, `properties`, `callout`, and `note`, never echoing `title` verbatim in `subtitle`). Enforce strict MECE sibling uniqueness: never repeat or overlap sibling titles under the same parent, keep sibling branch depth balanced, and BAN generic filler headings ('其他事项', '相关内容', '综合分析', '关键要点', '总结归纳', 'Misc', 'Other Considerations', 'General Overview', 'Summary').",
+      "- TITLE CONCISENESS & MECE DISCIPLINE: Target short scannable noun/verb phrases for `title`; put extended explanations and caveats in `note`, never echoing `title` verbatim in `subtitle`. Avoid duplicate or overlapping sibling headings and generic filler headings ('其他事项', '相关内容', '综合分析', '关键要点', '总结归纳', 'Misc', 'Other Considerations', 'General Overview', 'Summary'). Preserve meaningful differences in branch depth instead of padding branches for symmetry.",
       "- CONCRETENESS & ANTI-VAGUENESS STANDARD: Every leaf and sub-branch must carry real, usable specifics — concrete named entities (places, tools, transit lines, districts, APIs, venues, versions), verifiable schedules/opening or booking windows/deadlines, realistic costs/budgets/durations/benchmarks/thresholds, exact prerequisites, and specific fallback triggers. Ban empty platitudes or generic advice like 'plan ahead', 'stay near the subway', 'manage risks', or 'eat when not rushed' unless anchored to exact named choices, timings, numbers, or rules (while never fabricating unsupported claims when strictly synthesizing sparse user source passages).",
       "- Rich nested milestones on timelines & plans: Whenever the map or a hybrid branch uses `timeline` (e.g., multi-day itineraries, roadmaps, historical eras, launch phases), each milestone node should expand into concrete nested child nodes (such as time-blocked segments, exact route/logistics, booking/entry rules, or key deliverables) plus compact `properties` (e.g., Duration, Budget/Cost, Booking window) rather than flattening an entire day/phase into one leaf.",
-      "- Per-branch hybrid structures: Top-level `recommendedStructure` sets the primary canvas layout, AND individual depth-1 branches may optionally set their own `structure` (`timeline`, `treeTable`, `matrix`, `fishbone`, `logic`, `org`, `brace`) when that branch naturally fits a different view (e.g. a Roadmap branch using `timeline`, a Comparison branch using `treeTable`, or a Failure Modes branch using `fishbone` inside a `mindmap`).",
-      "- Substantive multi-modal nodes: Keep `title` crisp and scannable (never dump paragraphs into `title`), while actively enriching key nodes with: `subtitle` (one-line concrete takeaway with key figures/names), `note` (dense Markdown with real examples, exact steps, booking/config details, trade-offs, formulas, or metrics on pivotal nodes), `properties` (compact `{key,value,kind}` chips rendered directly on canvas cards and aligned as columns in `treeTable` — use for comparable metrics, durations, costs, scores, dates, or booking rules), `callout` (non-obvious insight or critical pitfall warning on pivotal nodes), `markers` (`priority:1`, `flag:red`, `star:gold`, `sym:warn`), `labels` (up to three), `task` (`todo`|`in_progress`|`done`|`blocked` or `{status,priority:1..4,owner,startDate,dueDate,progress}`), and `edgeLabel` (short conditional edge text).",
+      "- Selective rich nodes: Use `subtitle` for a useful one-line takeaway, `note` for detailed examples, steps, evidence or trade-offs, and `properties` (`{key,value,kind}`) for comparable attributes aligned as columns in `treeTable`. Reserve `callout`, `markers` (`priority:1`, `flag:red`, `star:gold`, `sym:warn`) and `labels` (up to three) for exceptional insights or warnings. Use `task` (`todo`|`in_progress`|`done`|`blocked` or `{status,priority:1..4,owner,startDate,dueDate,progress}`) for actual actions and `edgeLabel` for meaningful conditions. Omit fields that add visual noise or repeat another field.",
       ...(targetBranchCount !== undefined
         ? [`- Hard branch constraint: Emit EXACTLY ${targetBranchCount} top-level branches under root, while still weaving concrete trade-offs, risks, or counterpoints into their child nodes.`]
-        : isFixedSymmetryLayout
-          ? ["- Epistemic diversity & contrarian perspective: Preserve the symmetric quadrant/chronological structure (do not break a 2x2 matrix or sequential timeline with an extra mismatched top-level branch); embed concrete failure modes, counter-arguments, and hidden trade-offs inside relevant quadrants/milestones via child nodes, `callout`, or `note`."]
-          : ["- Epistemic diversity & contrarian perspective: On non-trivial strategy, technology, or research topics, include at least one dedicated branch or sub-branch surfacing concrete failure modes, counter-arguments, hidden trade-offs, or blind spots (optionally wrapped in a `boundaries` frame) rather than only listing rosy advantages."]),
+        : ["- Epistemic diversity & contrarian perspective: Where relevant to the subject, surface concrete failure modes, counter-arguments, hidden trade-offs, or uncertainty within the most appropriate branch or note. If the chosen layout is a matrix or timeline, preserve its quadrant/chronological structure rather than adding a mismatched top-level branch. Do not invent a risk branch for material that does not support one."]),
       ...(hasSearchEvidence || hasSourcePassages
         ? ["- Grounded evidence & provenance: Whenever a node relies on facts, numbers, or claims from the supplied Web search results (including `social` X posts) or Grounded source passages, set `origin: 'source'` and attach `citations` referencing ONLY exact provided URLs (`sourceKind: 'search'`/`'web'`) or exact passage `id`s (`sourceKind: 'pdf'`/`'text'`) with concise quotes — NEVER invent or modify URLs."]
         : ["- Citations rule: Omit `citations` when no external search results or source passages were provided — never fabricate URLs or fake references."]),
@@ -638,7 +640,7 @@ export function buildSystemPrompt(req: GroundedAiRequest | WorkerAiRequest): str
         ? ["- Personal knowledge continuity: Related notes from the user's own past mind maps are provided as background context; weave relevant prior decisions or cross-links where helpful without forcing unrelated topics."]
         : []),
       "Optional top-level `summaries` (`{parentPath,startIndex,endIndex,brace,title,note}`), `boundaries` (`{targetPath,shape,title}`), and `relationships` (`{fromPath,toPath,title,semanticKind,arrow}`) use dotless hyphenated path strings starting from `\"0\"` (root) and appending each child's zero-based index (root's first branch is `\"0\"` plus `\"-0\"`, its child is `\"-0\"` appended again). Keep the canvas visually clean: emit at most two concise `relationships` (up to 16 chars) when a key dependency or tension (`contradicts` / `depends`) spans branches.",
-      "Always include `recommendedStructure` matching the resolved target layout structure. Recommend a palette or skeleton only when justified by the request or material; otherwise omit them to keep the canvas settings. Allowed structures: mindmap, logic, org, brace, indented, timeline, fishbone, treeTable, matrix. Allowed palettes: workspace, xmind-rainbow, aurora, warm-paper, midnight-neon, obsidian-gold, minimal-ink, prism-vibrant, forest-calm, sunset-coral, blueprint. Allowed skeletons: xmind-organic, classic-cards, minimal-pill, editorial-underline, technical-elbow. Keep JSON keys and enum values unchanged.",
+      "Always include `recommendedStructure` for the chosen content-appropriate layout, honoring any REQUESTED STRUCTURE. Recommend a palette or skeleton only when justified by the request or material; otherwise omit them to keep the canvas settings. Allowed structures: mindmap, logic, org, brace, indented, timeline, fishbone, treeTable, matrix. Allowed palettes: workspace, xmind-rainbow, aurora, warm-paper, midnight-neon, obsidian-gold, minimal-ink, prism-vibrant, forest-calm, sunset-coral, blueprint. Allowed skeletons: xmind-organic, classic-cards, minimal-pill, editorial-underline, technical-elbow. Keep JSON keys and enum values unchanged.",
     ].join("\n");
   }
 
@@ -963,12 +965,12 @@ export function parsePartialJsonLoose(rawText: string, streaming = false): unkno
 
 function alignStructureWithIntent(
   payload: Record<string, unknown>,
-  req: Pick<GroundedAiRequest, "intentSpec" | "steer" | "userIntentHints" | "approvedOutline">,
+  req: Pick<GroundedAiRequest, "intentSpec" | "steer" | "userIntentHints" | "approvedOutline" | "prompt" | "confirmedIntentSpec">,
 ): Record<string, unknown> {
-  const explicitTarget =
-    req.steer?.structure ??
-    req.approvedOutline?.structure ??
-    req.userIntentHints?.structure;
+  const explicitTarget = resolveRequestedStructure({
+    ...req,
+    confirmedIntentSpec: req.confirmedIntentSpec ? req.intentSpec ?? req.confirmedIntentSpec : undefined,
+  });
   const intentTarget = req.intentSpec?.recommendedStructure;
   const current = typeof payload.recommendedStructure === "string" ? payload.recommendedStructure : undefined;
 

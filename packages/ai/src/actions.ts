@@ -46,12 +46,15 @@ import {
   type AiTransport,
 } from "./protocol.js";
 import {
+  inferQuickIntentHints,
   intentSpecToSheetProfile,
+  resolveRequestedStructure,
   type MindmapIntentSpec,
   type OutlineDraft,
   type PivotSuggestion,
   type UserIntentHints,
 } from "./intent.js";
+import { AI_MAP_LAYOUT_GUIDANCE } from "./layout-guidance.js";
 import { isPitchAiIntent } from "./pitch/protocol.js";
 import { buildAiProposals, type AiProposalItem } from "./proposals.js";
 import { evaluateAndRepairGeneratedMap, type AiQualityReport } from "./quality.js";
@@ -983,6 +986,9 @@ export async function executeRemoteAiStream(opts: {
   const coalesceKey = `copilot:${prefix}`;
   const txCmdOpts = { coalesceKey, coalesceWindowMs: null as null };
   const context = serializeAiContext(doc, sheetId, targetTopicId ?? null, selectedTopicIds ?? [], AI_LIMITS.MAX_CONTEXT_CHARS, opts.layout);
+  const inferredStructure = intent === "generate_map"
+    ? inferQuickIntentHints(prompt, { hints: userIntentHints, hasSourcePassages: Boolean(sourcePassages?.length), locale }).recommendedStructure
+    : undefined;
   const targetLoc = targetTopicId ? findTopicLocation(sheet, targetTopicId) : null;
   const targetLabel = targetLoc ? richTextToPlainText(targetLoc.topic.title) : richTextToPlainText(sheet.rootTopic.title);
 
@@ -1168,6 +1174,13 @@ export async function executeRemoteAiStream(opts: {
           });
         }
         const sanitized = sanitizeAiMindmapPartial(ev.data.partial);
+        const requestedStructure = resolveRequestedStructure({
+          ...opts,
+          // A goal clarification can update a confirmed layout. A provider's
+          // unsolicited intent event must not override an existing user choice.
+          confirmedIntentSpec: confirmedIntentSpec && clarificationAnswers?.goal ? intentSpec : confirmedIntentSpec,
+        });
+        if (requestedStructure) sanitized.recommendedStructure = requestedStructure;
         lastSanitizedMap = sanitized;
         if (!rootReset) {
           if (!sanitized.root?.title) continue;
@@ -1195,7 +1208,7 @@ export async function executeRemoteAiStream(opts: {
         }
         const effectiveStructure =
           sanitized.recommendedStructure ??
-          (!layoutChanged ? (steer?.structure ?? intentSpec?.recommendedStructure) : undefined);
+          (!layoutChanged ? (intentSpec?.recommendedStructure ?? inferredStructure) : undefined);
         const effectiveDirection =
           !directionChanged ? intentSpec?.recommendedDirection : undefined;
         if (
@@ -1560,6 +1573,12 @@ export async function streamGenerateMindmap(opts: StreamGenerateOptions): Promis
   };
 
   if (model) {
+    const requestedStructure = resolveRequestedStructure(opts);
+    const inferredStructure = inferQuickIntentHints(prompt, {
+      hints: userIntentHints,
+      hasSourcePassages: Boolean(sourcePassages?.length),
+      locale,
+    }).recommendedStructure;
     const { streamObject } = await import("ai");
     const { partialObjectStream } = streamObject({
       model,
@@ -1568,6 +1587,10 @@ export async function streamGenerateMindmap(opts: StreamGenerateOptions): Promis
         "Generate a mind map from the user's request.",
         "First distill and summarize the user's question or request into a concise central theme (a clear noun phrase or topic title, never copying the raw question verbatim). Use this summarized theme for both the map title and root.title.",
         AI_CONTENT_POLICY,
+        AI_MAP_LAYOUT_GUIDANCE,
+        requestedStructure
+          ? `REQUESTED STRUCTURE: Set recommendedStructure to "${requestedStructure}" and organize the content for that layout.`
+          : `INITIAL LAYOUT SUGGESTION: "${inferredStructure}" is provisional. Choose the most suitable recommendedStructure from the actual content and explain the choice briefly in plan.approach.`,
       ].join("\n"),
       prompt,
       abortSignal: signal,
@@ -1598,6 +1621,7 @@ export async function streamGenerateMindmap(opts: StreamGenerateOptions): Promis
       for await (const partial of partialObjectStream) {
         if (signal?.aborted) break;
         const sanitized = sanitizeAiMindmapPartial(partial as DeepPartial<AiMindmapStream>);
+        if (requestedStructure) sanitized.recommendedStructure = requestedStructure;
         if (!sanitized.root?.title) continue;
         lastSanitized = sanitized;
         if (!title) {
@@ -1618,7 +1642,7 @@ export async function streamGenerateMindmap(opts: StreamGenerateOptions): Promis
           sanitized.recommendedStructure && sanitized.recommendedStructure !== layoutApplied
             ? sanitized.recommendedStructure
             : !layoutApplied
-              ? confirmedIntentSpec?.recommendedStructure
+              ? inferredStructure
               : undefined;
         const nextDirection =
           !directionApplied ? confirmedIntentSpec?.recommendedDirection : undefined;

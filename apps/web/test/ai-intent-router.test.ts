@@ -476,7 +476,7 @@ describe("Worker Wave 2: Stage 1 Intent Router, Tier A/B/C routing, Tavily decou
     expect(legacyPivoted.spec.recommendedStructure).toBe("mindmap");
   });
 
-  it("enforces intentSpec recommendedStructure (e.g. timeline for '北京历史') without conflicting framework prompts or model fallback to mindmap", async () => {
+  it("suggests the inferred layout and keeps specialized intent as fallback when the model returns generic mindmap", async () => {
     const routed = buildDeterministicIntentSpec({
       tier: "pro",
       intent: "generate_map",
@@ -496,7 +496,9 @@ describe("Worker Wave 2: Stage 1 Intent Router, Tier A/B/C routing, Tavily decou
       intentSpec: routed.spec,
       searchResults: [],
     });
-    expect(sys).toContain('TARGET LAYOUT STRUCTURE: Set recommendedStructure to "timeline"');
+    expect(sys).toContain('INITIAL LAYOUT SUGGESTION: "timeline"');
+    expect(sys).toContain("CONTENT-FIRST LAYOUT SELECTION");
+    expect(sys).not.toContain('REQUESTED STRUCTURE: Set recommendedStructure');
     expect(sys).not.toContain("Use `mindmap`");
 
     // Even if the upstream LLM emits `recommendedStructure: "mindmap"` or omits it, the stream aligns it to `timeline`
@@ -570,6 +572,124 @@ describe("Worker Wave 2: Stage 1 Intent Router, Tier A/B/C routing, Tavily decou
     const steerPatches = steerEvents.filter((e) => e.event === "map_patch");
     const finalSteerPatch = steerPatches[steerPatches.length - 1].data as { partial: { recommendedStructure?: string } };
     expect(finalSteerPatch.partial.recommendedStructure).toBe("mindmap");
+  });
+
+  it.each(["treeTable", "timeline", "brace", "logic"] as const)("keeps the model's content-driven %s layout when the initial suggestion is mindmap", async (structure) => {
+    const req: WorkerAiRequest = {
+      tier: "pro",
+      intent: "generate_map",
+      prompt: "莫奈作品选读",
+      targetTopicId: "root",
+      locale: "zh",
+    };
+    const initial = buildDeterministicIntentSpec(req).spec;
+    const intentSpec = { ...initial, recommendedStructure: "mindmap" as const };
+    const sys = buildSystemPrompt({ ...req, intentSpec, searchResults: [] });
+    expect(sys).toContain('INITIAL LAYOUT SUGGESTION: "mindmap"');
+    expect(sys).toContain("comparable items, alternatives, artworks");
+    expect(sys).not.toContain("Core Concept -> Mechanism/Rule");
+
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({
+      output_text: JSON.stringify({
+        title: "莫奈作品选读",
+        recommendedStructure: structure,
+        root: { title: "莫奈作品选读", children: [{ title: "早期作品" }, { title: "晚期作品" }] },
+      }),
+    })));
+    const events: Array<{ event: string; data: unknown }> = [];
+    await runProOpenAiStream({
+      PRO_LLM_BASE_URL: "https://gateway.test/v1",
+      PRO_LLM_API_KEY: "key",
+      PRO_LLM_API_MODE: "responses",
+    } as unknown as Env, { ...req, intentSpec, searchResults: [] },
+    (event, data) => events.push({ event, data }), new AbortController().signal);
+
+    const patches = events.filter((event) => event.event === "map_patch");
+    expect(patches.length).toBeGreaterThan(0);
+    for (const patch of patches) {
+      expect((patch.data as { partial: { recommendedStructure?: string } }).partial.recommendedStructure).toBe(structure);
+    }
+    expect(events.some((event) => event.event === "pivot_suggestions")).toBe(true);
+  });
+
+  it.each(["steer", "outline", "hints", "prompt", "confirmed", "clarification"] as const)("honors %s layout selection in both the generation prompt and emitted patches", async (source) => {
+    const req: WorkerAiRequest = {
+      tier: "pro",
+      intent: "generate_map",
+      prompt: "北京历史",
+      targetTopicId: "root",
+      locale: "zh",
+    };
+    const confirmed = buildDeterministicIntentSpec(req).spec;
+    if (source === "steer") {
+      req.steer = { structure: "brace" };
+      req.userIntentHints = { structure: "mindmap" };
+    } else if (source === "outline") {
+      req.approvedOutline = {
+        title: "北京历史",
+        structure: "brace",
+        granularity: "standard",
+        branches: [{ id: "b1", title: "都城" }, { id: "b2", title: "文化" }],
+      };
+      req.userIntentHints = { structure: "mindmap" };
+    } else if (source === "hints") {
+      req.userIntentHints = { structure: "brace" };
+      req.confirmedIntentSpec = confirmed;
+    } else if (source === "prompt") {
+      req.prompt = "用括号图梳理北京历史";
+      req.confirmedIntentSpec = confirmed;
+    } else if (source === "confirmed") {
+      req.confirmedIntentSpec = { ...confirmed, recommendedStructure: "brace" };
+    } else {
+      req.confirmedIntentSpec = confirmed;
+      req.clarificationAnswers = { structure: "brace" };
+    }
+    const intentSpec = buildDeterministicIntentSpec(req).spec;
+    expect(intentSpec.recommendedStructure).toBe("brace");
+    const sys = buildSystemPrompt({ ...req, intentSpec, searchResults: [] });
+    expect(sys).toContain('REQUESTED STRUCTURE: Set recommendedStructure to "brace"');
+
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({
+      output_text: JSON.stringify({
+        title: "北京历史",
+        recommendedStructure: "timeline",
+        root: { title: "北京历史", children: [{ title: "都城" }, { title: "文化" }] },
+      }),
+    })));
+    const events: Array<{ event: string; data: unknown }> = [];
+    await runProOpenAiStream({
+      PRO_LLM_BASE_URL: "https://gateway.test/v1",
+      PRO_LLM_API_KEY: "key",
+      PRO_LLM_API_MODE: "responses",
+    } as unknown as Env, { ...req, intentSpec, searchResults: [] },
+    (event, data) => events.push({ event, data }), new AbortController().signal);
+    const patches = events.filter((event) => event.event === "map_patch");
+    expect(patches.length).toBeGreaterThan(0);
+    for (const patch of patches) {
+      expect((patch.data as { partial: { recommendedStructure?: string } }).partial.recommendedStructure).toBe("brace");
+    }
+  });
+
+  it("preserves a user-selected layout when the optional intent router recommends another", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({
+      choices: [{ message: { content: JSON.stringify({
+        topic: "北京历史",
+        recommendedStructure: "timeline",
+      }) } }],
+    })));
+    const routed = await routeGenerateMapIntent({
+      PRO_LLM_BASE_URL: "https://gateway.test/v1",
+      PRO_LLM_API_KEY: "key",
+      PRO_ROUTER_MODEL: "router-test",
+    } as unknown as Env, {
+      tier: "pro",
+      intent: "generate_map",
+      prompt: "北京历史",
+      targetTopicId: "root",
+      userIntentHints: { structure: "mindmap" },
+    }, new AbortController().signal);
+    expect(routed.routerUsedModel).toBe(true);
+    expect(routed.spec.recommendedStructure).toBe("mindmap");
   });
 
   it("routes critique & diverge to PRO_CRITIC_MODEL and runs Multi-Model Council challenger pass when enabled", async () => {

@@ -100,6 +100,8 @@ const transport = createHttpAiTransport("/api/map-ai");
 
 AI 配图完成后，编辑器会下载并解码图片，将不超过 512 KiB 的缩略图写入文档资源，随 `onDocumentChange` 正常保存。跨域图片可通过可选的 `aiRuntime.imageProxyUrlBuilder` 指定宿主自己的鉴权代理（例如 `(url) => "/api/image?url=" + encodeURIComponent(url)`）；代理必须在服务端校验公网 HTTPS 地址、重定向、图片类型和体积。未配置时仅尝试浏览器直接下载。下载或解码失败会显示失败数量和重试入口，不会声称缩略图已保存。自动保存保留原始图片及来源页地址；宿主仍负责使用和存储第三方图片的许可。仅使用无 DOM 的 `@loomind/ai` 时，图片保持外链资源，下载和持久化由宿主实现。
 
+生成导图时，自动布局依据内容关系选择：年代与阶段适合 `timeline`，同维度比较适合 `treeTable`，组成分类适合 `brace`，开放探索可保留 `mindmap`。模型通过 `recommendedStructure` 返回布局，客户端会应用并同步最终意图；缺少有效推荐时使用意图推断作为回退。显式选择优先级为 `steer.structure`、`approvedOutline.structure`、`userIntentHints.structure`、当前请求中的明确布局指令、`clarificationAnswers.structure`、`confirmedIntentSpec.recommendedStructure`。自定义 transport 和直接传入 `model` 都遵循这些选择，自动生成不会覆盖用户确认的布局。
+
 ## 验证产物
 
 在仓库根目录运行 `pnpm exec playwright install chromium`（首次）和 `pnpm run test:packages`。检查会在工作区外创建临时项目，用 npm 安装实际 tarball，运行 Node 入口、类型检查和 Vite 生产构建，并在 Chromium 中验证样式和编辑回调。

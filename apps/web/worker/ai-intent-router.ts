@@ -4,6 +4,7 @@ import {
   extractSourcePassages,
   inferPromptLanguage,
   inferQuickIntentHints,
+  resolveRequestedStructure,
   MindmapIntentSpecSchema,
   OutlineDraftSchema,
   type ClarifyingQuestion,
@@ -451,9 +452,8 @@ function applySteerOverrides(
     next.goalArchetype = steer.goalArchetype;
     next.recommendedPalette = DEFAULT_PALETTE_FOR_ARCHETYPE[steer.goalArchetype];
   }
-  if (steer.structure) {
-    next.recommendedStructure = steer.structure as MindmapStructure;
-  }
+  const requestedStructure = resolveRequestedStructure({ steer });
+  if (requestedStructure) next.recommendedStructure = requestedStructure;
   if (steer.granularity) {
     next.granularity = steer.granularity;
   }
@@ -470,6 +470,26 @@ function applySteerOverrides(
   next.ambiguity.score = Math.min(next.ambiguity.score, 0.15);
   next.routeTier = "A";
   return next;
+}
+
+function applyRequestedStructure(spec: MindmapIntentSpec, req: WorkerAiRequest): MindmapIntentSpec {
+  // Clarification can update a confirmed layout; preserve that resolved value as
+  // the fallback while still giving new explicit layout choices precedence.
+  const requested = resolveRequestedStructure({
+    ...req,
+    confirmedIntentSpec: req.confirmedIntentSpec ? spec : undefined,
+  });
+  if (!requested || requested === spec.recommendedStructure) return spec;
+  return {
+    ...spec,
+    recommendedStructure: requested,
+    ambiguity: {
+      ...spec.ambiguity,
+      assumptions: spec.ambiguity.assumptions.map((item) => item.key === "structure"
+        ? { ...item, value: requested, alternatives: item.alternatives?.filter((value) => value !== requested) }
+        : item),
+    },
+  };
 }
 
 function extractOutlineLanguageHint(outline: unknown): string | undefined {
@@ -526,6 +546,7 @@ export function buildDeterministicIntentSpec(req: WorkerAiRequest): IntentRouter
       if (req.steer) {
         spec = applySteerOverrides(spec, req.steer, isEn);
       }
+      spec = applyRequestedStructure(spec, req);
       spec.routeTier = "A";
       return { spec, routeTier: "A", routerUsedModel: false };
     }
@@ -615,6 +636,7 @@ export function buildDeterministicIntentSpec(req: WorkerAiRequest): IntentRouter
       spec.ambiguity.score = 0.08;
     }
   }
+  spec = applyRequestedStructure(spec, req);
 
   // Decide adaptive tier (A = direct generate, B = fast clarify, C = outline confirmation)
   const hasExplicitConfirmation = Boolean(
@@ -700,6 +722,7 @@ export async function routeGenerateMapIntent(
       "Output ONLY valid JSON with keys: topic, goalSummary, goalArchetype, recommendedStructure, granularity, groundingPolicy, searchQuery (optional), searchAngles (optional array of up to 3 complementary search queries), ambiguityScore (0..1).",
       "Allowed goalArchetype: decision_compare, execution_plan, root_cause, system_breakdown, knowledge_study, brainstorm_strategy, meeting_sop, org_hierarchy, source_synthesis.",
       "Allowed recommendedStructure: mindmap, logic, org, brace, indented, timeline, fishbone, treeTable, matrix.",
+      "Choose the layout from the dominant content relationship: chronology -> timeline; comparable items with shared attributes -> treeTable; two-axis/quadrant classification -> matrix; reporting hierarchy -> org; composition/categories -> brace; reasoning/procedure -> logic; grouped causes -> fishbone; compact reference outline -> indented; thematic exploration -> mindmap. Honor explicit user layout choices; do not use mindmap as a universal template or vary layouts without a content reason.",
       "Allowed granularity: executive, standard, deep_actionable.",
       "Allowed groundingPolicy: none (personal plan/brainstorm/framework), user_sources_only (pasted text/notes/docs), web_verify (latest facts/product docs/pricing/tech comparisons).",
     ].join("\n");
@@ -748,13 +771,16 @@ export async function routeGenerateMapIntent(
         : explicitResearchMode === "off"
           ? (req.sourcePassages?.length ? "user_sources_only" : "none")
           : undefined;
+    const requestedStructure = resolveRequestedStructure(req);
 
     const merged = MindmapIntentSpecSchema.safeParse({
       ...baseline.spec,
       ...(typeof rawObj.topic === "string" && rawObj.topic.trim() ? { topic: rawObj.topic.trim().slice(0, 120) } : {}),
       ...(typeof rawObj.goalSummary === "string" && rawObj.goalSummary.trim() ? { goalSummary: rawObj.goalSummary.trim().slice(0, 300) } : {}),
       ...(typeof rawObj.goalArchetype === "string" ? { goalArchetype: rawObj.goalArchetype } : {}),
-      ...(typeof rawObj.recommendedStructure === "string" ? { recommendedStructure: rawObj.recommendedStructure } : {}),
+      ...(requestedStructure
+        ? { recommendedStructure: requestedStructure }
+        : typeof rawObj.recommendedStructure === "string" ? { recommendedStructure: rawObj.recommendedStructure } : {}),
       ...(typeof rawObj.granularity === "string" ? { granularity: rawObj.granularity } : {}),
       ...(forcedGrounding
         ? { groundingPolicy: forcedGrounding }

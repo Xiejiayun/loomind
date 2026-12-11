@@ -276,6 +276,75 @@ const TIMELINE_HINT_RE = /时间轴|路线图|里程碑|倒排|阶段|timeline|r
 const INDENTED_HINT_RE = /分级列表|indented|outline\s+view/i;
 const LOGIC_HINT_RE = /逻辑图|推导|因果链|决策树|流程|logic\s+chart|decision\s+tree|flowchart/i;
 
+const STRUCTURE_REQUEST_ALIASES: Array<[MindmapStructure, string]> = [
+  ["mindmap", "(?:思维导图|脑图)(?:布局|结构)|mind\\s*map\\s+(?:layout|structure)"],
+  ["logic", "逻辑图|逻辑树|逻辑结构|logic\\s+(?:chart|tree|map)|flowchart|decision\\s+tree"],
+  ["org", "组织架构图|组织图|org(?:anization(?:al)?)?\\s*chart"],
+  ["brace", "大括号图|括号图|brace(?:\\s+(?:chart|map))?"],
+  ["indented", "缩进大纲|缩进列表|分级列表|大纲视图|indented(?:\\s+(?:outline|list))?|outline\\s+view"],
+  ["timeline", "时间轴|时间线|timeline"],
+  ["fishbone", "鱼骨图|因果图|fishbone(?:\\s+(?:diagram|chart))?|ishikawa"],
+  ["treeTable", "树形表格|树表|表格|tree\\s*table|comparison\\s+table|table"],
+  ["matrix", "四象限|矩阵|matrix|quadrant(?:\\s+(?:chart|matrix))?|2\\s*[x×]\\s*2"],
+];
+const STRUCTURE_REQUEST_PATTERNS = STRUCTURE_REQUEST_ALIASES.map(([structure, aliases]) => ({
+  structure,
+  pattern: new RegExp(
+    `(?:使用|采用|改用|换成|改成|切换成|切换为|改为|转为|输出(?:成|为)?|绘制|画成|用|以)\\s*(?:一个|一张|一份)?\\s*(?:${aliases})(?![a-z])` +
+    `|\\b(?:use|using|choose|select|switch\\s+to|convert\\s+to|(?:output|present|render|organize|show|draw|create|generate)(?:\\s+(?:it|this|the\\s+(?:map|content)))?\\s+(?:as|in)|draw|create|generate)\\s+(?:(?:a|an|the)\\s+)?(?:${aliases})(?![a-z])` +
+    `|(?:布局|结构|layout|structure)\\s*[:：]\\s*(?:${aliases})(?![a-z])`,
+    "gi",
+  ),
+}));
+
+/** Only explicit layout requests in the instruction can lock automatic selection. */
+function requestedStructureFromPrompt(prompt: string): MindmapStructure | undefined {
+  // Pasted source paragraphs, labeled excerpts, fenced code and quote blocks are data.
+  // Their layout words must not become user instructions, even in a short excerpt.
+  const instruction = prompt.trim()
+    .split(/\r?\n\s*\r?\n|```|^\s*>|(?:以下|如下|下面的?)(?:内容|文本)\s*[:：]|(?:以下|如下|下面的?)?(?:原文|材料|正文|资料|参考内容|引用内容|下文|摘录)(?:如下)?\s*[:：]|\b(?:source(?:\s+(?:material|text))?|quoted\s+text|notes|following(?:\s+(?:text|material|source))?)\s*:/im)[0]
+    .replace(/“[^”]*”|「[^」]*」|『[^』]*』|‘[^’]*’|"[^"\n]*"|(?:^|[\s:：])'[^'\n]*'/g, " ");
+  let result: MindmapStructure | undefined;
+  let lastIndex = -1;
+  for (const { structure, pattern } of STRUCTURE_REQUEST_PATTERNS) {
+    for (const match of instruction.matchAll(pattern)) {
+      const prefix = instruction.slice(0, match.index);
+      if (/(?:不|不要|不必|无需|不想|避免|别|勿|禁止|do\s+not|don['’]t|not|never|avoid|without)\s*$/i.test(prefix)) continue;
+      // Bare "matrix" and "table" also name mathematical/storage concepts.
+      // Lock them only when the rest of the phrase describes a presentation.
+      const ambiguousFormat = /(?:表格|矩阵|\btable|\bmatrix)$/i.test(match[0]) &&
+        !/(?:树形表格|comparison\s+table|tree\s*table)/i.test(match[0]);
+      const suffix = instruction.slice(match.index + match[0].length).trimStart();
+      if (ambiguousFormat && !/^(?:$|[，。！？；：,.!?;:]|布局|结构|形式|展示|呈现|组织|整理|比较|梳理|对照|(?:layout|structure|format|view)\b|to\s+(?:show|present|organize|compare|summarize|display)\b)/i.test(suffix)) continue;
+      if (match.index > lastIndex) {
+        result = structure;
+        lastIndex = match.index;
+      }
+    }
+  }
+  return result;
+}
+
+export function resolveRequestedStructure(input: {
+  prompt?: string;
+  steer?: { structure?: string };
+  approvedOutline?: { structure?: string };
+  userIntentHints?: { structure?: string };
+  clarificationAnswers?: { structure?: string };
+  confirmedIntentSpec?: { recommendedStructure?: string };
+}): MindmapStructure | undefined {
+  for (const candidate of [input.steer?.structure, input.approvedOutline?.structure, input.userIntentHints?.structure]) {
+    const parsed = MindmapStructureSchema.safeParse(candidate);
+    if (parsed.success) return parsed.data;
+  }
+  const requested = input.prompt ? requestedStructureFromPrompt(input.prompt) : undefined;
+  if (requested) return requested;
+  const clarified = MindmapStructureSchema.safeParse(input.clarificationAnswers?.structure?.trim());
+  if (clarified.success) return clarified.data;
+  const confirmed = MindmapStructureSchema.safeParse(input.confirmedIntentSpec?.recommendedStructure);
+  return confirmed.success ? confirmed.data : undefined;
+}
+
 // Tightened web-verify trigger: ONLY factual/current-data/pricing/official-docs/URL/vendor-comparison queries.
 // Never fires on personal plans, generic strategies, conceptual study maps, or pasted source documents.
 const EXPLICIT_WEB_VERIFY_RE = /(?:最新定价|最新价格|官方定价|官方限制|官方文档|官网文档|最新文档|官方发布|更新日志|release\s+notes|changelog|latest\s+(?:official|docs?|pricing|release|version)|official\s+(?:docs?|documentation|pricing|limits?)|202[5-9]\s*(?:年)?\s*(?:定价|价格|pricing|market|mid-market|benchmark)|in\s+202[5-9]\b)/i;
@@ -726,7 +795,8 @@ export function inferQuickIntentHints(
   }
 
   const goalArchetype = hints?.goalArchetype ?? bestArchetype;
-  const recommendedStructure = hints?.structure ?? defaultStructureForArchetype(goalArchetype, bestStructure, classifyTarget);
+  const recommendedStructure = resolveRequestedStructure({ prompt: rawInput, userIntentHints: hints }) ??
+    defaultStructureForArchetype(goalArchetype, bestStructure, classifyTarget);
 
   // Granularity heuristic
   let granularity: IntentGranularity = "standard";
@@ -873,7 +943,7 @@ function defaultStructureForArchetype(
     case "brainstorm_strategy":
     case "knowledge_study":
     default:
-      return "mindmap";
+      return detected;
   }
 }
 
