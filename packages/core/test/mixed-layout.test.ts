@@ -383,4 +383,104 @@ describe("mixed per-branch layout overlap prevention", () => {
       }
     }
   });
+
+  it("staggers horizontal timeline milestones compactly and extends the spine past the outermost milestone", () => {
+    const timelineBranch = createTopic("tl-days", "五日行程", {
+      structure: "timeline",
+      children: [
+        createTopic("d1", "第1天｜故宫与中轴线", { subtitle: "天安门广场 → 故宫 → 景山公园" }),
+        createTopic("d2", "第2天｜天坛与前门", { subtitle: "上午看祈年殿，下午逛前门和大栅栏" }),
+        createTopic("d3", "第3天｜八达岭长城", { subtitle: "市区 → 八达岭长城 → 市区，单独留一天" }),
+        createTopic("d4", "第4天｜颐和园与圆明园", { subtitle: "颐和园是主线，圆明园看兴趣和体力再加" }),
+        createTopic("d5", "第5天｜什刹海与胡同", { subtitle: "什刹海 → 烟袋斜街 → 鼓楼周边，按返程时间截短" }),
+      ],
+    });
+    const root = createTopic("root", "北京五日经典路线", { children: [timelineBranch] });
+
+    for (const direction of ["leftRight", "rightLeft"] as const) {
+      const doc = createDocument([
+        createSheet("s1", `Timeline ${direction}`, root, {
+          structure: "logic",
+          direction,
+          spacing: "balanced",
+        }),
+      ]);
+      const layout = computeSheetLayout(doc);
+      expect(findNodeOverlaps(layout)).toEqual([]);
+      expect(findTimelineSpineCollisions(layout, timelineBranch)).toEqual([]);
+
+      const spine = layout.edges.find((e) => e.id === "spine:tl-days");
+      expect(spine?.bounds).toBeDefined();
+      const spineMinX = spine!.bounds!.x;
+      const spineMaxX = spine!.bounds!.x + spine!.bounds!.width;
+
+      const milestones = ["d1", "d2", "d3", "d4", "d5"].map((id) => layout.nodes.get(id)!);
+      const stems = ["d1", "d2", "d3", "d4", "d5"].map((id) => {
+        const edge = layout.edges.find((e) => e.id === `e:tl-days->${id}`)!;
+        return Number(edge.svgPath.match(/^M ([\d.-]+)/)?.[1]);
+      });
+
+      // Every milestone card (including the outermost one) stays inside the spine span
+      for (const m of milestones) {
+        if (direction === "leftRight") {
+          expect(spineMaxX).toBeGreaterThan(m.box.x + m.box.width);
+        } else {
+          expect(spineMinX).toBeLessThan(m.box.x);
+        }
+      }
+
+      // Chronological stem order is strictly monotonic along the timeline direction
+      for (let i = 1; i < stems.length; i++) {
+        if (direction === "leftRight") {
+          expect(stems[i]).toBeGreaterThan(stems[i - 1]);
+        } else {
+          expect(stems[i]).toBeLessThan(stems[i - 1]);
+        }
+      }
+
+      // Alternating above/below milestones stagger more compactly than stacking every card sequentially
+      const sumWidths = milestones.reduce((acc, m) => acc + m.box.width, 0);
+      const span =
+        Math.max(...milestones.map((m) => m.box.x + m.box.width)) -
+        Math.min(...milestones.map((m) => m.box.x));
+      expect(span).toBeLessThan(sumWidths);
+    }
+  });
+
+  it("extends vertical timeline spines (topDown & bottomUp) past the outermost milestone cleanly", () => {
+    const root = createTopic("root", "项目里程碑", {
+      children: [
+        createTopic("v1", "阶段一", { subtitle: "需求调研与架构设计\n关键风险梳理" }),
+        createTopic("v2", "阶段二", { subtitle: "核心功能研发与联调" }),
+        createTopic("v3", "阶段三", { subtitle: "灰度发布与复盘总结\n沉淀长期维护手册" }),
+      ],
+    });
+
+    for (const direction of ["topDown", "bottomUp"] as const) {
+      const doc = createDocument([
+        createSheet("s1", `Vertical ${direction}`, root, {
+          structure: "timeline",
+          direction,
+          spacing: "balanced",
+        }),
+      ]);
+      const layout = computeSheetLayout(doc);
+      expect(findNodeOverlaps(layout)).toEqual([]);
+      expect(findTimelineSpineCollisions(layout, root)).toEqual([]);
+
+      const spine = layout.edges.find((e) => e.id === "spine:root");
+      expect(spine?.bounds).toBeDefined();
+      const spineMinY = spine!.bounds!.y;
+      const spineMaxY = spine!.bounds!.y + spine!.bounds!.height;
+
+      const milestones = ["v1", "v2", "v3"].map((id) => layout.nodes.get(id)!);
+      for (const m of milestones) {
+        if (direction === "topDown") {
+          expect(spineMaxY).toBeGreaterThan(m.box.y + m.box.height);
+        } else {
+          expect(spineMinY).toBeLessThan(m.box.y);
+        }
+      }
+    }
+  });
 });
