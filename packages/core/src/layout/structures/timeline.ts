@@ -14,16 +14,24 @@ export const timelineStructurePlugin: StructureLayoutPlugin = {
     if (dir === "topDown" || dir === "bottomUp") {
       const goUp = dir === "bottomUp";
       const spineX = parentNode.contentBox.x + parentNode.contentBox.width / 2;
-      const gapY = 36 * ctx.spacingScale;
-      const armX = 36 * ctx.spacingScale;
+      const startGapY = 30 * ctx.spacingScale;
+      const sameSideGapY = 28 * ctx.spacingScale;
+      const minStepY = 56 * ctx.spacingScale;
+      const armX = 32 * ctx.spacingScale;
+      const tailPadY = 24 * ctx.spacingScale;
 
       let bounds = parentNode.box;
       const spineStartY = goUp
         ? parentNode.contentBox.y
         : parentNode.contentBox.y + parentNode.contentBox.height;
-      let cursorY = goUp
-        ? parentNode.box.y - gapY
-        : parentNode.box.y + parentNode.box.height + gapY;
+      const firstSlotY = goUp
+        ? parentNode.box.y - startGapY
+        : parentNode.box.y + parentNode.box.height + startGapY;
+      let rightCursorY = firstSlotY;
+      let leftCursorY = firstSlotY;
+      let prevStemY: number | undefined;
+      let prevSlotTop = firstSlotY;
+      let prevSlotBottom = firstSlotY;
       let lastAnchorY = goUp ? spineStartY - 24 : spineStartY + 24;
 
       for (let i = 0; i < parent.children.length; i++) {
@@ -34,8 +42,19 @@ export const timelineStructurePlugin: StructureLayoutPlugin = {
         const childStructure = child.structure ?? "indented";
         const metrics = ctx.measureSubtree(child, childSide, childStructure);
 
+        const contentOffsetY = m.calloutHeight > 0 ? m.calloutHeight + 10 : 0;
+        const stemOffsetFromSlotTop = -metrics.y + contentOffsetY + m.contentHeight / 2;
+        const sideCursorY = onRight ? rightCursorY : leftCursorY;
+        let slotY = goUp ? sideCursorY - metrics.height : sideCursorY;
+        if (prevStemY !== undefined) {
+          const prevSpanAdvance = goUp
+            ? Math.min(prevStemY - minStepY, (prevStemY + prevSlotTop) / 2)
+            : Math.max(prevStemY + minStepY, (prevStemY + prevSlotBottom) / 2);
+          const minChronoSlotY = prevSpanAdvance - stemOffsetFromSlotTop;
+          slotY = goUp ? Math.min(slotY, minChronoSlotY) : Math.max(slotY, minChronoSlotY);
+        }
+
         const slotX = onRight ? spineX + armX : spineX - armX - metrics.width;
-        const slotY = goUp ? cursorY - metrics.height : cursorY;
         const childX = slotX - metrics.x;
         const childY = slotY - metrics.y;
         const subBox = ctx.placeSubtree(
@@ -81,11 +100,27 @@ export const timelineStructurePlugin: StructureLayoutPlugin = {
           seed,
         });
 
-        lastAnchorY = goUp ? Math.min(lastAnchorY, stemY - 28) : Math.max(lastAnchorY, stemY + 28);
+        // Keep chronological progression from the slot edge (not manual drag offsets) and
+        // extend the spine cleanly past the outermost milestone's full vertical extent.
+        prevStemY = slotY + stemOffsetFromSlotTop;
+        const slotTop = slotY;
+        const slotBottom = slotY + metrics.height;
+        prevSlotTop = slotTop;
+        prevSlotBottom = slotBottom;
+        if (onRight) {
+          rightCursorY = goUp ? slotTop - sameSideGapY : slotBottom + sameSideGapY;
+        } else {
+          leftCursorY = goUp ? slotTop - sameSideGapY : slotBottom + sameSideGapY;
+        }
+        // Track the actual visual extent (including manual drag offsets) so the spine
+        // covers dragged milestones too without disturbing sibling slot packing.
+        const visualTop = Math.min(subBox.y, cNode.box.y);
+        const visualBottom = Math.max(subBox.y + subBox.height, cNode.box.y + cNode.box.height);
+        const outerY = goUp
+          ? Math.min(stemY - 28, visualTop - tailPadY)
+          : Math.max(stemY + 28, visualBottom + tailPadY);
+        lastAnchorY = goUp ? Math.min(lastAnchorY, outerY) : Math.max(lastAnchorY, outerY);
         bounds = unionBox(bounds, subBox);
-        cursorY = goUp
-          ? Math.min(cursorY - m.height, subBox.y) - gapY
-          : Math.max(cursorY + m.height, subBox.y + subBox.height) + gapY;
       }
 
       // Main vertical timeline spine with directional arrow chevron
@@ -95,9 +130,9 @@ export const timelineStructurePlugin: StructureLayoutPlugin = {
         : `M ${r(spineX - 6)} ${r(arrowY - 8)} L ${r(spineX)} ${r(arrowY)} L ${r(spineX + 6)} ${r(arrowY - 8)}`;
       const spinePath = `M ${r(spineX)} ${r(spineStartY)} V ${r(arrowY)} ${chevron}`;
       const spineSeed = fnv1aSeed(`tl-vspine:${parent.id}`);
-      const minY = Math.min(spineStartY, arrowY);
-      const maxY = Math.max(spineStartY, arrowY);
-      const spineBounds: LayoutBox = { x: spineX - 8, y: minY, width: 16, height: Math.max(8, maxY - minY + 4) };
+      const minY = Math.min(spineStartY, arrowY) - (goUp ? 4 : 0);
+      const maxY = Math.max(spineStartY, arrowY) + (goUp ? 0 : 4);
+      const spineBounds: LayoutBox = { x: spineX - 8, y: minY, width: 16, height: Math.max(8, maxY - minY) };
       ctx.edges.push({
         id: `spine:${parent.id}`,
         fromId: parent.id,
@@ -115,13 +150,21 @@ export const timelineStructurePlugin: StructureLayoutPlugin = {
     }
 
     const spineY = parentNode.contentBox.y + parentNode.contentBox.height / 2;
-    const gapX = 40 * ctx.spacingScale;
-    const armY = 34 * ctx.spacingScale;
+    const startGapX = 34 * ctx.spacingScale;
+    const sameSideGapX = 36 * ctx.spacingScale;
+    const minStepX = 76 * ctx.spacingScale;
+    const armY = 28 * ctx.spacingScale;
+    const tailPadX = 24 * ctx.spacingScale;
     const goLeft = parentNode.side === "left" || dir === "rightLeft";
 
-    let cursorX = goLeft
-      ? parentNode.box.x - gapX
-      : parentNode.box.x + parentNode.box.width + gapX;
+    const firstSlotX = goLeft
+      ? parentNode.box.x - startGapX
+      : parentNode.box.x + parentNode.box.width + startGapX;
+    let aboveCursorX = firstSlotX;
+    let belowCursorX = firstSlotX;
+    let prevStemX: number | undefined;
+    let prevSlotRight = firstSlotX;
+    let prevSlotLeft = firstSlotX;
     let bounds = parentNode.box;
     let spineStartX = goLeft
       ? parentNode.contentBox.x
@@ -136,8 +179,28 @@ export const timelineStructurePlugin: StructureLayoutPlugin = {
       const childStructure = child.structure ?? "indented";
       const metrics = ctx.measureSubtree(child, childSide, childStructure);
 
+      // Compute the automatic stem X offset relative to the subtree's slot left edge so
+      // alternating above/below milestones stagger smoothly in chronological order without
+      // leaving excessive gaps between consecutive milestones.
+      const isIndentedWithKids =
+        child.children.length > 0 && !child.collapsed && childStructure === "indented";
+      const stemInset = isIndentedWithKids ? 14 : Math.min(20, m.contentWidth / 2);
+      const stemOffsetFromSlotLeft =
+        -metrics.x + (goLeft && !isIndentedWithKids ? m.contentWidth - stemInset : stemInset);
+      const sideCursorX = above ? aboveCursorX : belowCursorX;
+      let slotX = goLeft ? sideCursorX - metrics.width : sideCursorX;
+      if (prevStemX !== undefined) {
+        // Advance each alternating milestone past at least the previous stem + minStepX
+        // and roughly halfway through the previous milestone so alternating cards read as
+        // a cohesive staggered timeline rather than widely separated columns.
+        const prevSpanAdvance = goLeft
+          ? Math.min(prevStemX - minStepX, (prevStemX + prevSlotLeft) / 2)
+          : Math.max(prevStemX + minStepX, (prevStemX + prevSlotRight) / 2);
+        const chronoSlotX = prevSpanAdvance - stemOffsetFromSlotLeft;
+        slotX = goLeft ? Math.min(slotX, chronoSlotX) : Math.max(slotX, chronoSlotX);
+      }
+
       // Place upper branches so the ENTIRE subtree clears the horizontal spine cleanly!
-      const slotX = goLeft ? cursorX - metrics.width : cursorX;
       const slotY = above ? spineY - armY - metrics.height : spineY + armY;
       const childX = slotX - metrics.x;
       const childY = slotY - metrics.y;
@@ -149,12 +212,15 @@ export const timelineStructurePlugin: StructureLayoutPlugin = {
         childStructure,
       );
       const cNode = ctx.nodes.get(child.id)!;
-      // Align stemX with indented.ts trunkX (cNode.x + 14) so upper stems run seamlessly
-      // from the spine all the way up into cNode with zero gap and zero card crossing!
+      // Align stemX with indented.ts trunkX (cNode.x + 14) whenever indented children are shown,
+      // and otherwise mirror near the leading edge (right edge for left-expanding timelines).
+      const resolvedStemInset = isIndentedWithKids
+        ? 14
+        : Math.min(20, cNode.contentBox.width / 2);
       const stemX =
-        child.children.length > 0 && !child.collapsed && childStructure === "indented"
-          ? cNode.contentBox.x + 14
-          : cNode.contentBox.x + Math.min(20, cNode.contentBox.width / 2);
+        goLeft && !isIndentedWithKids
+          ? cNode.contentBox.x + cNode.contentBox.width - resolvedStemInset
+          : cNode.contentBox.x + resolvedStemInset;
       const spineInset = 1.2;
       const stemStartY = above ? spineY - spineInset : spineY + spineInset;
       const targetY = above
@@ -191,14 +257,34 @@ export const timelineStructurePlugin: StructureLayoutPlugin = {
         seed,
       });
 
+      const slotLeft = slotX;
+      const slotRight = slotX + metrics.width;
+      prevStemX = slotLeft + stemOffsetFromSlotLeft;
+      prevSlotLeft = slotLeft;
+      prevSlotRight = slotRight;
+
+      const visualLeft = Math.min(subBox.x, cNode.box.x);
+      const visualRight = Math.max(subBox.x + subBox.width, cNode.box.x + cNode.box.width);
       if (goLeft) {
+        if (above) {
+          aboveCursorX = slotLeft - sameSideGapX;
+        } else {
+          belowCursorX = slotLeft - sameSideGapX;
+        }
         spineStartX = Math.max(spineStartX, stemX);
-        lastAnchorX = Math.min(lastAnchorX, stemX - 28);
-        cursorX = Math.min(cursorX - m.width, subBox.x) - gapX;
+        // Extend spine past the outermost milestone's full horizontal extent so the
+        // last item never protrudes beyond the spine arrow.
+        lastAnchorX = Math.min(lastAnchorX, stemX - 28, visualLeft - tailPadX);
       } else {
+        if (above) {
+          aboveCursorX = slotRight + sameSideGapX;
+        } else {
+          belowCursorX = slotRight + sameSideGapX;
+        }
         spineStartX = Math.min(spineStartX, stemX);
-        lastAnchorX = Math.max(lastAnchorX, stemX + 28);
-        cursorX = Math.max(cursorX + m.width, subBox.x + subBox.width) + gapX;
+        // Extend spine past the outermost milestone's full horizontal extent so the
+        // rightmost item never protrudes beyond the spine arrow.
+        lastAnchorX = Math.max(lastAnchorX, stemX + 28, visualRight + tailPadX);
       }
       bounds = unionBox(bounds, subBox);
     }
