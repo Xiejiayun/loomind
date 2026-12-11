@@ -3,7 +3,10 @@ import ReactDOM from "react-dom/client";
 import "./index.css";
 import "./tokens.css";
 import "./app-shell.css";
+import { installChunkRecoveryListener } from "./chunk-recovery.js";
 import { App } from "./App.js";
+
+installChunkRecoveryListener();
 
 // Load editorial serif fonts asynchronously without blocking first paint or violating strict CSP.
 const GOOGLE_FONTS_HREF =

@@ -1,4 +1,4 @@
-import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { StoreApi } from "zustand";
 import {
   createMindmapStore,
@@ -45,69 +45,30 @@ import { TopToolbar } from "./chrome/TopToolbar.js";
 import { MindmapStoreContext, useMindmapStore, useMindmapStoreApi } from "./context.js";
 import { EditorErrorBoundary } from "./EditorErrorBoundary.js";
 import { useEditorI18n } from "./i18n.js";
+import { createRetryableLazy } from "./lazy-component.js";
 import type { OutlinerViewProps } from "./outline/OutlinerView.js";
 import { createReadOnlyGuardAdapter } from "./readonly-adapter.js";
 
-const LazyCommandK = lazy(() => import("./chrome/CommandK.js").then(({ CommandK }) => ({ default: CommandK })));
-const LazyExportModal = lazy(() => import("./chrome/ExportModal.js").then(({ ExportModal }) => ({ default: ExportModal })));
-const LazyImportModal = lazy(() => import("./chrome/ImportModal.js").then(({ ImportModal }) => ({ default: ImportModal })));
-const LazyPitchOverlay = lazy(() => import("./pitch/PitchOverlay.js").then(({ PitchOverlay }) => ({ default: PitchOverlay })));
-
-type OutlinerViewComponent = React.ComponentType<OutlinerViewProps>;
-let cachedOutlinerView: OutlinerViewComponent | null = null;
-let loadingOutlinerView: Promise<OutlinerViewComponent> | null = null;
-
-function loadOutlinerView(): Promise<OutlinerViewComponent> {
-  if (cachedOutlinerView) return Promise.resolve(cachedOutlinerView);
-  loadingOutlinerView ??= import("./outline/OutlinerView.js")
-    .then((mod) => {
-      cachedOutlinerView = mod.OutlinerView;
-      return mod.OutlinerView;
-    })
-    .catch((err) => {
-      loadingOutlinerView = null;
-      throw err;
-    });
-  return loadingOutlinerView;
-}
-
-const LazyOutlinerView: React.FC<OutlinerViewProps> = (props) => {
-  const [Comp, setComp] = useState<OutlinerViewComponent | null>(() => cachedOutlinerView);
-  const [loadFailed, setLoadFailed] = useState(false);
-  const [retryToken, setRetryToken] = useState(0);
-  useEffect(() => {
-    if (cachedOutlinerView) {
-      setComp(() => cachedOutlinerView);
-      setLoadFailed(false);
-      return;
-    }
-    let active = true;
-    setLoadFailed(false);
-    void loadOutlinerView()
-      .then((loaded) => {
-        if (active) setComp(() => loaded);
-      })
-      .catch(() => {
-        if (active) setLoadFailed(true);
-      });
-    return () => { active = false; };
-  }, [retryToken]);
-  if (loadFailed) {
-    return (
-      <div role="alert" className="flex h-full w-full flex-col items-center justify-center gap-2 p-4 text-xs text-[var(--lm-text-secondary)]">
-        <button
-          type="button"
-          onClick={() => setRetryToken((n) => n + 1)}
-          className="rounded-lg border border-[var(--lm-border-strong)] px-3 py-1 text-[var(--lm-text-primary)] hover:bg-[var(--lm-bg-hover)]"
-        >
-          Retry
-        </button>
-      </div>
-    );
-  }
-  if (!Comp) return null;
-  return <Comp {...props} />;
-};
+const LazyCommandK = createRetryableLazy(
+  () => import("./chrome/CommandK.js").then(({ CommandK }) => CommandK),
+  { displayName: "LazyCommandK" },
+);
+const LazyExportModal = createRetryableLazy(
+  () => import("./chrome/ExportModal.js").then(({ ExportModal }) => ExportModal),
+  { displayName: "LazyExportModal" },
+);
+const LazyImportModal = createRetryableLazy(
+  () => import("./chrome/ImportModal.js").then(({ ImportModal }) => ImportModal),
+  { displayName: "LazyImportModal" },
+);
+const LazyPitchOverlay = createRetryableLazy(
+  () => import("./pitch/PitchOverlay.js").then(({ PitchOverlay }) => PitchOverlay),
+  { displayName: "LazyPitchOverlay" },
+);
+const LazyOutlinerView: React.FC<OutlinerViewProps> = createRetryableLazy(
+  () => import("./outline/OutlinerView.js").then(({ OutlinerView }) => OutlinerView),
+  { displayName: "LazyOutlinerView" },
+);
 
 const COMPACT_EDITOR_BREAKPOINT_PX = 768;
 const compactEditorQuery = "(width < 48rem)";
@@ -206,6 +167,7 @@ const MindmapEditorInner: React.FC<
   const zenMode = useMindmapStore((s) => s.zenMode);
   const setZenMode = useMindmapStore((s) => s.setZenMode);
   const pitchMode = useMindmapStore((s) => s.pitchMode);
+  const setPitchMode = useMindmapStore((s) => s.setPitchMode);
   const formatPanelOpen = useMindmapStore((s) => s.formatPanelOpen);
   const setFormatPanelOpen = useMindmapStore((s) => s.setFormatPanelOpen);
   const [compact, setCompact] = useState<boolean>(readCompactMediaFallback);
@@ -883,54 +845,62 @@ const MindmapEditorInner: React.FC<
         />
       )}
       {fileAction === "import" && !readOnly && (
-        <EditorErrorBoundary>
-          <Suspense fallback={null}>
-            <LazyImportModal isDark={isDark} onClose={() => setFileAction(null)} />
-          </Suspense>
+        <EditorErrorBoundary
+          label={t.toolbar.import}
+          overlay
+          onClose={() => setFileAction(null)}
+        >
+          <LazyImportModal isDark={isDark} onClose={() => setFileAction(null)} />
         </EditorErrorBoundary>
       )}
       {fileAction === "export" && (
-        <EditorErrorBoundary>
-          <Suspense fallback={null}>
-            <LazyExportModal isDark={isDark} layout={exportLayout} onClose={() => setFileAction(null)} />
-          </Suspense>
+        <EditorErrorBoundary
+          label={t.toolbar.export}
+          overlay
+          onClose={() => setFileAction(null)}
+        >
+          <LazyExportModal isDark={isDark} layout={exportLayout} onClose={() => setFileAction(null)} />
         </EditorErrorBoundary>
       )}
       {cmdkOpen && (
-        <EditorErrorBoundary>
-          <Suspense fallback={null}>
-            <LazyCommandK
-              open={cmdkOpen}
-              isDark={isDark}
-              readOnly={readOnly}
-              onOpenChange={setCmdkOpen}
-              layout={layout}
-              editorRootRef={editorRootRef}
-              viewportRef={viewportRef}
-              onOpenFind={() => {
-                setFindOpen(true);
-                setShowReplace(!readOnly);
-              }}
-              onOpenAi={readOnly ? undefined : (prompt) => openAiChat(prompt ? { type: "prompt", prompt } : undefined)}
-            />
-          </Suspense>
+        <EditorErrorBoundary
+          label={t.cmdk.ariaLabel}
+          overlay
+          onClose={() => setCmdkOpen(false)}
+        >
+          <LazyCommandK
+            open={cmdkOpen}
+            isDark={isDark}
+            readOnly={readOnly}
+            onOpenChange={setCmdkOpen}
+            layout={layout}
+            editorRootRef={editorRootRef}
+            viewportRef={viewportRef}
+            onOpenFind={() => {
+              setFindOpen(true);
+              setShowReplace(!readOnly);
+            }}
+            onOpenAi={readOnly ? undefined : (prompt) => openAiChat(prompt ? { type: "prompt", prompt } : undefined)}
+          />
         </EditorErrorBoundary>
       )}
       {pitchMode && (
-        <EditorErrorBoundary label={t.toolbar.pitchTitle}>
-          <Suspense fallback={null}>
-            <LazyPitchOverlay
-              appearance={chromeTheme}
-              readOnly={readOnly}
-              aiRuntime={aiRuntime}
-              sourcePassages={pitchSourceContext.sourcePassages}
-              researchContextNotes={pitchSourceContext.researchContextNotes}
-              onJumpToTopic={(topicId) => {
-                selectTopics([topicId]);
-                requestAnimationFrame(() => focusTopicOnCanvas(topicId));
-              }}
-            />
-          </Suspense>
+        <EditorErrorBoundary
+          label={t.toolbar.pitchTitle}
+          overlay
+          onClose={() => setPitchMode(false)}
+        >
+          <LazyPitchOverlay
+            appearance={chromeTheme}
+            readOnly={readOnly}
+            aiRuntime={aiRuntime}
+            sourcePassages={pitchSourceContext.sourcePassages}
+            researchContextNotes={pitchSourceContext.researchContextNotes}
+            onJumpToTopic={(topicId) => {
+              selectTopics([topicId]);
+              requestAnimationFrame(() => focusTopicOnCanvas(topicId));
+            }}
+          />
         </EditorErrorBoundary>
       )}
       <EvidenceDrawer

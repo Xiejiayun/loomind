@@ -1,9 +1,10 @@
-import { Component, lazy, Suspense, useEffect, useState, type ReactNode } from "react";
+import { Component, Suspense, useEffect, useState, type ReactNode } from "react";
 import { ArrowDown, ArrowRight, Boxes, GitBranch, Sparkles } from "lucide-react";
 import { useSession } from "./auth/session.js";
 import type { Session } from "./auth/shared.js";
 import { getLocaleMeta } from "@mindmap/core/i18n";
 import { acceptInvite, previewInvite, type InvitePreview } from "./api.js";
+import { attemptChunkReload, isStaleChunkError, lazyWithChunkRecovery } from "./chunk-recovery.js";
 import { MAP_ID } from "./drafts/shared.js";
 import { getWebMessages, useI18n } from "./i18n.js";
 import { AppLink, navigate, useRoute } from "./navigation.js";
@@ -12,9 +13,9 @@ import { PERSONAL, spacePath } from "./workspace-groups.js";
 
 const themeKey = "loomind-ui-theme";
 const loadWorkspaceApp = () => import("./WorkspaceApp.js");
-const LoginForm = lazy(() => import("./auth/LoginForm.js").then(({ LoginForm }) => ({ default: LoginForm })));
-const WorkspaceApp = lazy(() => loadWorkspaceApp().then(({ WorkspaceApp }) => ({ default: WorkspaceApp })));
-const PublicViewer = lazy(() => import("./ReadOnlyMap.js").then(({ ReadOnlyMap }) => ({ default: ReadOnlyMap })));
+const LoginForm = lazyWithChunkRecovery(() => import("./auth/LoginForm.js").then(({ LoginForm }) => ({ default: LoginForm })));
+const WorkspaceApp = lazyWithChunkRecovery(() => loadWorkspaceApp().then(({ WorkspaceApp }) => ({ default: WorkspaceApp })));
+const PublicViewer = lazyWithChunkRecovery(() => import("./ReadOnlyMap.js").then(({ ReadOnlyMap }) => ({ default: ReadOnlyMap })));
 type LandingShowcaseModule = typeof import("./LandingShowcase.js");
 let cachedShowcaseModule: LandingShowcaseModule | null = null;
 const loadLandingShowcase = () => import("./LandingShowcase.js");
@@ -38,6 +39,12 @@ class AppErrorBoundary extends Component<{ children: ReactNode }, { hasError: bo
 
   static getDerivedStateFromError() {
     return { hasError: true };
+  }
+
+  componentDidCatch(error: Error) {
+    if (isStaleChunkError(error)) {
+      attemptChunkReload();
+    }
   }
 
   render() {

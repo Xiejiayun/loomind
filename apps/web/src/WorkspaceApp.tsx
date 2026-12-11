@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from "react";
+import { Suspense, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import {
   ArrowRight,
   Command,
@@ -44,6 +44,7 @@ import { clearLocalAiChatCache, seedLocalAiChatCache } from "./drafts/ai-chat.js
 import { deleteCloud, listCloud } from "./drafts/cloud.js";
 import { mapTitle, MAP_ID, type MindmapSummary } from "./drafts/shared.js";
 import { ConfirmDialog } from "./ConfirmDialog.js";
+import { lazyWithChunkRecovery } from "./chunk-recovery.js";
 import { getWebMessages, useI18n } from "./i18n.js";
 import { formatRelativeTime, WorkspaceMapsView } from "./WorkspaceMapsView.js";
 import { WorkspaceTree } from "./WorkspaceTree.js";
@@ -62,12 +63,12 @@ import { createLocalMap, deleteLocal, detachLocalWorkspace, listLocalMaps, loadL
 import type { ShareTarget } from "./ShareDialog.js";
 import { Brand, LanguageToggle, ThemeToggle, type UiTheme } from "./ui.js";
 
-const ShareDialog = lazy(() => import("./ShareDialog.js").then(({ ShareDialog }) => ({ default: ShareDialog })));
-const McpConnectDialog = lazy(() => import("./McpConnectDialog.js").then(({ McpConnectDialog }) => ({ default: McpConnectDialog })));
-const PlanUsageDialog = lazy(() => import("./PlanUsageDialog.js").then(({ PlanUsageDialog }) => ({ default: PlanUsageDialog })));
-const WorkspaceCommandK = lazy(() => import("./WorkspaceCommandK.js").then(({ WorkspaceCommandK }) => ({ default: WorkspaceCommandK })));
-const TrashMapsView = lazy(() => import("./TrashMapsView.js").then(({ TrashMapsView }) => ({ default: TrashMapsView })));
-const TemplatePickerDialog = lazy(() => import("./TemplatePickerDialog.js").then(({ TemplatePickerDialog }) => ({ default: TemplatePickerDialog })));
+const ShareDialog = lazyWithChunkRecovery(() => import("./ShareDialog.js").then(({ ShareDialog }) => ({ default: ShareDialog })));
+const McpConnectDialog = lazyWithChunkRecovery(() => import("./McpConnectDialog.js").then(({ McpConnectDialog }) => ({ default: McpConnectDialog })));
+const PlanUsageDialog = lazyWithChunkRecovery(() => import("./PlanUsageDialog.js").then(({ PlanUsageDialog }) => ({ default: PlanUsageDialog })));
+const WorkspaceCommandK = lazyWithChunkRecovery(() => import("./WorkspaceCommandK.js").then(({ WorkspaceCommandK }) => ({ default: WorkspaceCommandK })));
+const TrashMapsView = lazyWithChunkRecovery(() => import("./TrashMapsView.js").then(({ TrashMapsView }) => ({ default: TrashMapsView })));
+const TemplatePickerDialog = lazyWithChunkRecovery(() => import("./TemplatePickerDialog.js").then(({ TemplatePickerDialog }) => ({ default: TemplatePickerDialog })));
 
 let inFlightTryImport: Promise<{ id: string; doc: MindmapDocument } | null> | null = null;
 
@@ -94,7 +95,7 @@ function importStagedTryOnce(owner: string): Promise<{ id: string; doc: MindmapD
 }
 
 const loadEditorWorkspace = () => import("./EditorWorkspace.js");
-const EditorWorkspace = lazy(() => loadEditorWorkspace().then(({ EditorWorkspace }) => ({ default: EditorWorkspace })));
+const EditorWorkspace = lazyWithChunkRecovery(() => loadEditorWorkspace().then(({ EditorWorkspace }) => ({ default: EditorWorkspace })));
 const DEFAULT_TEMPLATE_ID = "blank-organic";
 
 interface Props {
