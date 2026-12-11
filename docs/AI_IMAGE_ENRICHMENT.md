@@ -13,6 +13,8 @@ Optional metadata requests are limited to known cited museum catalogue routes, f
 
 The editor uses its host's authenticated image proxy, validates raster bytes, decodes and shrinks thumbnails with the existing image pipeline, and writes them into normal document assets. Persistence runs inside the AI transaction so one Undo reverts the turn. Async writes re-check the live node and resource before applying; they cannot resurrect deleted nodes or overwrite a replacement image. Hosted proxy limits and authorization remain unchanged. See [SDK integration](PACKAGES.md) for the optional proxy hook.
 
+The proxy and standalone editor normalize the legacy JPEG MIME alias `image/jpg` to `image/jpeg`. The incident's WikiArt candidate uses this alias. Other unsupported content types remain rejected, and successful browser decoding is still required before saving a thumbnail.
+
 ## Regression evidence
 
 `apps/web/test/fixtures/monet-image-replay.json` contains the incident's 16 original node titles/citations and seven image URLs, with anonymized IDs. It retains the three relevant original-language source titles from the saved search UI. The provider's raw search response was not retained, so the parser regression reproduces the observed Markdown-plus-JSON loss separately.

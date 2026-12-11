@@ -49,6 +49,26 @@ describe("AI image persistence", () => {
     expect(await persistAiImages(adapter, "sheet")).toMatchObject({ saved: 1, failed: 0 });
   });
 
+  it("normalizes the image/jpg alias before decoding direct SDK downloads", async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(new Response("jpeg fixture bytes", { headers: { "content-type": "Image/JPG; charset=binary" } }));
+    vi.mocked(processImageFileForTopic).mockResolvedValueOnce({ ...decoded, mimeType: "image/jpeg" });
+    expect(await prepareAiImage(attachment.asset)).toMatchObject({ ok: true, asset: { mimeType: "image/jpeg" } });
+    expect(fetch).toHaveBeenCalledWith(url, expect.objectContaining({ credentials: "omit", redirect: "error" }));
+    const [blob, mimeType] = vi.mocked(processImageFileForTopic).mock.calls[0];
+    expect(blob.type).toBe("image/jpeg");
+    expect(mimeType).toBe("image/jpeg");
+    expect(await blob.text()).toBe("jpeg fixture bytes");
+  });
+
+  it("still rejects corrupt JPEG bytes advertised with image/jpg", async () => {
+    const adapter = adapterWithImage();
+    vi.mocked(fetch).mockResolvedValueOnce(new Response("not a JPEG", { headers: { "content-type": "image/jpg" } }));
+    vi.mocked(processImageFileForTopic).mockResolvedValueOnce({ ok: false, error: "IMAGE_DECODE_FAILED" });
+    expect(await persistAiImages(adapter, "sheet")).toMatchObject({ saved: 0, failed: 1 });
+    expect(processImageFileForTopic).toHaveBeenCalledWith(expect.objectContaining({ type: "image/jpeg" }), "image/jpeg");
+    expect(adapter.getDocument().assets[attachment.asset.resourceId]).toEqual(attachment.asset);
+  });
+
   it("does not resurrect a deleted image or overwrite an image replaced during download", async () => {
     for (const replace of [false, true]) {
       const adapter = adapterWithImage();
@@ -70,6 +90,10 @@ describe("AI image persistence", () => {
     expect(fetch).not.toHaveBeenCalled();
     for (const headers of [new Headers({ "content-type": "text/html" }), new Headers({ "content-type": "image/png", "content-length": "6000000" })]) {
       vi.mocked(fetch).mockResolvedValueOnce(new Response("picture", { headers }));
+      expect(await prepareAiImage(attachment.asset)).toEqual({ ok: false, error: "download" });
+    }
+    for (const mime of ["image/pjpeg", "image/jpe", "image/jpgx"]) {
+      vi.mocked(fetch).mockResolvedValueOnce(new Response("picture", { headers: { "content-type": mime } }));
       expect(await prepareAiImage(attachment.asset)).toEqual({ ok: false, error: "download" });
     }
     vi.mocked(fetch).mockResolvedValueOnce(new Response(new Uint8Array(5 * 1024 * 1024 + 1), { headers: { "content-type": "image/png" } }));

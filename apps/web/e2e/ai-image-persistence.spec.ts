@@ -12,7 +12,12 @@ test.use({ ...cloudBrowser, isMobile: false, hasTouch: false, viewport: { width:
 // Original sanitized incident nodes/candidates run through the real Worker matcher.
 // Image bytes alone are controlled raster fixtures; browser decoding and D1 persistence are real.
 const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l9sAAAAASUVORK5CYII=", "base64");
+// The real WikiArt candidate uses image/jpg; keep that header with valid JPEG bytes.
+const jpeg = Buffer.from("/9j/4AAQSkZJRgABAQEAYABgAAD/2wBDAAMCAgMCAgMDAwMEAwMEBQgFBQQEBQoHBwYIDAoMDAsKCwsNDhIQDQ4RDgsLEBYQERMUFRUVDA8XGBYUGBIUFRT/2wBDAQMEBAUEBQkFBQkUDQsNFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBT/wAARCAABAAEDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDzyiiivnD8sP/Z", "base64");
 const images = monetReplay.images;
+const imageFixture = (url: string | null) => url === images[5].imageUrl
+  ? { contentType: "image/jpg", body: jpeg }
+  : { contentType: "image/png", body: png };
 type ReplayNode = { title: string; children: ReplayNode[]; image?: { url: string; sourceUrl?: string; alt?: string } };
 const nodeAtPath = (root: ReplayNode, path: string) => path.split("-").slice(1).reduce((node, part) => node.children[Number(part)], root);
 const assignments = Object.entries(monetReplay.expectedAssignments).map(([path, name]) => ({
@@ -80,9 +85,10 @@ async function generate(page: Page) {
 }
 
 async function expectSavedImages(page: Page) {
-  for (const { title } of assignments) {
+  for (const { title, imageUrl } of assignments) {
     const image = page.getByRole("application").getByRole("treeitem", { name: new RegExp(`^${title},`) }).locator("img");
-    await expect(image).toHaveAttribute("src", /^data:image\/png;base64,/);
+    await expect(image).toHaveAttribute("src", imageUrl === images[5].imageUrl
+      ? /^data:image\/(?:jpeg|webp);base64,/ : /^data:image\/png;base64,/);
     await expect(image).toHaveJSProperty("naturalWidth", 1);
     await expect(image).toBeVisible();
   }
@@ -102,7 +108,7 @@ test("three matched images decode, persist to D1, and reopen without their exter
   let downloads = 0;
   await page.route("**/api/assets/proxy?*", async (route) => {
     downloads++;
-    await route.fulfill({ contentType: "image/png", body: png });
+    await route.fulfill(imageFixture(new URL(route.request().url()).searchParams.get("url")));
   });
   await page.goto(`${cloud.origin}/app/mindmaps/${id}`);
   await expect(page.getByRole("button", { name: "Synced", exact: true })).toBeVisible();
@@ -122,7 +128,10 @@ test("three matched images decode, persist to D1, and reopen without their exter
     expect(asset.externalUrl).toBe(imageUrl);
     expect(asset.alt).toBeTruthy();
     expect(monetReplay.sources.map((source) => source.url)).toContain(asset.sourceUrl);
-    expect(asset.dataBase64).toBe(png.toString("base64"));
+    if (imageUrl === images[5].imageUrl) {
+      expect(["image/jpeg", "image/webp"]).toContain(asset.mimeType);
+      expect(asset.dataBase64).toBeTruthy();
+    } else expect(asset.dataBase64).toBe(png.toString("base64"));
   }
   const freshContext = await browser.newContext({ ...cloudBrowser, viewport: { width: 1600, height: 1100 } });
   try {
@@ -147,8 +156,9 @@ test("corrupt image bytes show a failure and retry only the uncached image", asy
   let corrupt = true;
   await page.route("**/api/assets/proxy?*", (route) => {
     downloads++;
-    const failed = corrupt && new URL(route.request().url()).searchParams.get("url") === images[1].imageUrl;
-    return route.fulfill({ contentType: "image/png", body: failed ? Buffer.from("not an image") : png });
+    const url = new URL(route.request().url()).searchParams.get("url");
+    const failed = corrupt && url === images[1].imageUrl;
+    return route.fulfill(failed ? { contentType: "image/png", body: Buffer.from("not an image") } : imageFixture(url));
   });
   await page.goto(`${cloud.origin}/app/mindmaps/${id}`);
   const chat = await generate(page);
