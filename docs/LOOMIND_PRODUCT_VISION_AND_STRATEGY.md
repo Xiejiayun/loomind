@@ -11,7 +11,7 @@
 
 **Loomind 是 AI 时代面向一线知识工作者与小团队决策者的「可验真研究与结构化决策工作台」（Research → Structure → Pitch/PRD）。**
 
-它跳出“传统静态导图软件”和“只读 AI 对话工具”的双重泥潭，把**「多源证据搜集（私有材料 + 实时公网）→ 多结构空间化思考（人机 Spatial Diff 共写）→ 可溯源交付（Pitch v2 演示稿 / PRD / 决策备忘录 / 交互式 Web 简报）」**压缩进一个零安装、多人可协作、外部 AI Agent 可双向读写的活体图谱工作台。
+用户带着一个问题和已有材料进入工作台，梳理哪些判断有证据、哪里仍有分歧、下一步要验证什么。用户可按需联网补证，通过 Spatial Diff 与团队共同修改导图，再形成可追溯的 Pitch、PRD 或决策备忘录。
 
 | 赛道 | 代表产品 | 优势 | 结构性天花板 | Loomind 的错位代差 |
 | --- | --- | --- | --- | --- |
@@ -26,7 +26,7 @@
 | **终极形态与重心** | **双引擎并行（SaaS Web 主力 > Open-Core SDK 生态）** | Web SaaS 负责跑通 PMF、用户留存与商业变现；`@loomind/core` / `ai` / `editor` 作为 MIT/Apache-2.0 免费开源 SDK 建立开发者心智、社区背书与自然导流 |
 | **第一种子用户群** | **一线知识工作者与小团队决策者**（PM、咨询/战略、研发负责人、教研与独立研究者） | 所有默认体验、首页范例、模板与营销语言，均服务于「调研搜证 → 结构拆解 → 评审汇报」真实工作流，而非面向泛学生或纯画图爱好者 |
 | **核心 Hero Workflow** | **AI 研究到决策交付闭环**（Research → Structure → Pitch/PRD） | 取代 NotebookLM 的“只读感”与 Xmind 的“静态感”：强制证据溯源 + Spatial Diff 共写 + 可验真 Pitch v2 与文稿编译 |
-| **输入侧战略** | **私有资料 + 实时公网“双源证据图谱”** | 必须恢复并升级自有资料输入（PDF / 长文档 / 会议纪要 / URL），与现有 GPT+Grok 强制联网搜证并行，实现“私有材料为锚、公网事实补全、出处可追溯” |
+| **输入侧战略** | **围绕一个问题整合多份材料** | 默认只用本次选定的资料，每项综合判断可引用多份原文。用户明确选择联网补证后，才从公网补充材料。 |
 | **目标市场** | **海外市场优先（English-first / Global）** | 天然契合现有技术栈（Google OAuth + Cloudflare 全球边缘 + GPT/Grok/Gemini + 10 国语言）；官网叙事、案例库、Pricing、发布渠道（Product Hunt / X / HN / Reddit）全部以英文为第一视角 |
 | **商业化节奏** | **渐进式 Freemium（先验证留存与付费意愿）** | 基础编辑、9 大结构、无水印导出（SVG/PNG/PDF/XMind/MD/OPML）与基础分享**永久免费**；按深度多模型 AI 研究额度、私有资料容量、高级 Pitch/文稿编译、团队权限与 MCP 高配额收取 Pro/Team 订阅 |
 | **未来 3–6 个月主战场** | **打通「最小闭环与增长冷启动」** | 在保持 Cloudflare Workers + D1 零固定月租的前提下，优先拆除增长阻塞（免登录试用、登录摩擦）、补齐双源输入、将沉睡的高价值功能串成直觉工作流 |
@@ -77,7 +77,7 @@ Loomind 远非概念 Demo，而是一套工程完整度极高、测试与 CI 体
 | 断点编号 | 症状与代码证据 | 对战略目标的直接伤害 |
 | --- | --- | --- |
 | **GAP-1：零门槛试用通道被移除，冷启动流失极高** | [`apps/web/src/App.tsx`](../apps/web/src/App.tsx#L130-L135) 已将 `/try` 重定向回 `/app`（强制登录）；登录页串联「Turnstile 挑战 → Google OAuth」两重门禁。 | 海外 Product Hunt / X / HN 流量点进 Landing 后，无法在 10 秒内亲手体验画布交互、AI 结构化生成或 Pitch 预览，首日转化率会断崖下跌。 |
-| **GAP-2：私有资料输入源被移出主链路，“双源证据图谱”缺半壁江山** | [`README.md`](../README.md#L55) 明确记录独立网页/文本附件导入器已被移除；当前 [`home-composer.ts`](../apps/web/src/home-composer.ts) 仅靠纯文本框粘贴（上限 24,000 字）提取 `sourcePassages`，无 PDF / Markdown / 长文档 / URL 证据池管理。 | 知识工作者真实工作往往始于“手头已有的 PDF 研报 / 访谈记录 / PRD / 网页链接”。缺少私有材料证据池，`EvidenceDrawer` 与 Pitch v2 证据页的威力被削减一半。 |
+| **GAP-2：不同材料在首页粘贴后共用一个来源名** | 首页把最多 24,000 字的粘贴内容切成 `sourcePassages`，统一标记为“首页粘贴资料”。[首页处理逻辑](../apps/web/src/home-composer.ts) | 一起粘贴访谈记录和项目报告后，用户很难从节点引用判断哪份材料支持结论、哪份提出异议。 |
 | **GAP-3：核心差异化功能（Spatial Diff、Pitch v2、文稿编译、模板）发现成本过高** | 首页与 Landing 仍主要围绕“画图/变结构”讲故事（[`LandingShowcase.tsx`](../apps/web/src/LandingShowcase.tsx) 仅演播 `weave / dialogue / morph` 三幕）；`Spatial Diff`、`Red Team`、`Pitch v2 评审模式`、`PRD/决策备忘录编译` 与 `14 套内置模板` 藏在深层菜单中，没有组成连贯的引导式主流程。 | 用户进来看见的是“又一个 AI 思维导图工具”，根本不知道 Loomind 能做空间审查、反向质检、有据可查的 PPTX 和决策备忘录。 |
 | **GAP-4：外部 MCP 接入门槛过高，只适合仓库开发者** | [`apps/web/src/McpConnectDialog.tsx`](../apps/web/src/McpConnectDialog.tsx#L118-L133) 生成的配置片段是 `command: "node", args: ["scripts/loomind-mcp.mjs"]`——要求用户先 clone 整个 monorepo 仓库！ | 普通 Claude Desktop / Cursor / Claude Code 用户无法通过 `npx -y @loomind/mcp` 或 Remote Streamable HTTP MCP 一键接入，MCP 生态飞轮转不起来。 |
 | **GAP-5：商业化与成本防线尚未真正立起来** | [`apps/web/worker/plans.ts`](../apps/web/worker/plans.ts#L62-L70) 中 `features` 全部硬编码 `true`；[`wrangler.jsonc`](../apps/web/wrangler.jsonc#L23) 默认 `AI_PRO_DAILY_LIMIT=100` 且每轮强制触发 GPT 联网搜证 + Grok 并行搜图，同时尚未接入 Stripe / LemonSqueezy 订阅回调与账单页。 | 一旦海外流量起量，高成本多模型联网搜索可能瞬间击穿个人钱包；同时即便用户想付费，也没有自助升级通道。 |
@@ -91,7 +91,7 @@ Loomind 远非概念 Demo，而是一套工程完整度极高、测试与 CI 体
 围绕**「研究 → 结构 → 交付」主闭环**与**「SaaS + Open-Core SDK」双引擎**，梳理 Loomind 可拓展的四大方向与具体机会池（按投入产出比与战略贴合度分级）：
 
 ### 方向 A：强化「双源证据研究引擎」（让 Loomind 成为“可编辑的 NotebookLM + Perplexity”）
-1. **[P0] 轻量私有证据池（Source Dock）**：在导图侧边/创建器支持拖入 PDF、Markdown/TXT、网页 URL（经 Worker 安全抓取清洗）与音频转写文本；所有材料切分为带页码/行号/URL 的 `SourcePassage` 持久关联到导图，支持勾选“仅基于私有材料 / 私有材料 + 公网补证”双模式。
+1. **[P0] 轻量私有证据池（Source Dock）**。首期从多份分别命名的粘贴文本和 DOCX 开始，保留每份材料及其原文片段的身份。后续扩展 PPTX、XLSX 和带时间戳的字幕，先支持从引文跳回视频片段，再接入编辑器播放器。PDF 文本层、Markdown/TXT 文件和网页正文提取作为后续候选来源。[Office 与 YouTube 实施方案](OFFICE_AND_YOUTUBE_INTEGRATION_PLAN_2026-12-11.md)
 2. **[P1] 证据覆盖率与可信度体检仪**：利用已有 `TopicProvenance` 与 `Red Team (critique)` 能力，在画布顶栏一键高亮“有原文支撑（绿） / AI 综合推理（蓝） / 无依据假设（琥珀）”三态覆盖率，一键发起针对性补证或质检。
 3. **[P1] 多模型思辨对比视图（Council Debate）**：将后端已支持的 `councilMode`（GPT + Grok 对抗思辨）升级为可视化辩论卡片，在决策矩阵或关键分支旁直接给出“正方论据 vs 反共识质疑”，一键采纳进画布。
 4. **[P2] 浏览器 Web Clipper 扩展**：一键把正在读的网页文章、论文、X 帖子或选中段落，带原文锚点推送到指定 Loomind 导图的证据池或浮动主题。
@@ -126,11 +126,12 @@ Loomind 远非概念 Demo，而是一套工程完整度极高、测试与 CI 体
 - **1. 拆除冷启动门禁**
   - 上线免登录交互沙箱（`/try` 或首页直达），开放完整编辑器、14 套模板、`.xmind/.md` 导入与 1–2 次受限 AI 试玩；登录后自动同步云端。
   - 登录方式在 Google OAuth 外评估补充 GitHub OAuth / Magic Link（降低海外开发者与企业邮箱用户门槛）。
-- **2. 补齐“私有资料 + 公网”双源证据输入**
-  - 在首页 Composer 与画布侧栏恢复轻量化 **Source Dock**：支持拖入 PDF（客户端文本层提取 + 页码定位）、Markdown/TXT 与 URL（服务端安全抓取），将解析出的 `sourcePassages` 接入现有 `EvidenceDrawer` 与 AI 上下文。
-  - 提供清晰开关：`Sources Only`（严格基于私有材料）/ `Sources + Live Web`（私有材料 + 实时公网补证）。
+- **2. 跑通“一个问题、多份资料、一张决策图”**
+  - 用户分别添加资料、选择本次要用的来源，再提问。各来源共用一次请求的片段预算，提交前可查看每份材料实际选入的片段数。
+  - 默认 `Sources Only`。大纲预览、确认生成和重试沿用同一批资料，只把选定片段作为证据，不触发公网搜索或引入其他导图笔记。用户可显式切换到 `Sources + Live Web` 补证。
+  - 首期用一份访谈和一份持不同观点的项目报告回答“下周先解决什么”。用户应能在同一决策节点看见分歧，在证据抽屉核对两份原文和各自位置，并得到一项可执行的验证任务。
 - **3. 重塑官网与编辑器第一印象（English-first）**
-  - 升级 [`LandingShowcase.tsx`](../apps/web/src/LandingShowcase.tsx) 的演播脚本与文案：从“画图三幕”升级为 **「1. Dual-Source Research（搜证建图）→ 2. Spatial Diff & Red Team（空间审查与反共识质检）→ 3. Grounded Pitch & PRD（可验真 PPTX/决策稿交付）」**。
+  - 官网演示先展示如何围绕同一个问题核对两份材料，再演示 Spatial Diff 与 Red Team 审查，最后从图中生成可溯源的 Pitch 或 PRD。[首页演示](../apps/web/src/LandingShowcase.tsx)
   - 在编辑器主工具栏与右键菜单显性化 **Spatial Diff 开关（对局部修改默认开启）**、**Evidence 溯源角标**、**Pitch Studio** 与 **Export Brief（PRD / Memo）**。
   - 启用独立品牌域名（如 `loomind.app` / `loomind.ai`），做好英文 OG 元数据与基础文档页。
 
@@ -171,7 +172,7 @@ Loomind 远非概念 Demo，而是一套工程完整度极高、测试与 CI 体
 | 层级 | 归属与许可 | 包含内容 | 战略作用 |
 | --- | --- | --- | --- |
 | **开源生态层** | **MIT / Apache-2.0**（npm 公开分发） | `@loomind/core`（数据模型、9 大布局、14 模板、Loro 适配器、I/O 编解码、Brief/Pitch IR）<br>`@loomind/ai`（SSE 协议、Intent Router 规则、Spatial Diff 提案模型、MCP Server 核心）<br>`@loomind/editor`（React 混合画布、Outliner、Pitch 渲染器、PPTX/PDF 导出器）<br>`@loomind/mcp`（开源 MCP 客户端/CLI 桥接） | 建立行业事实标准、吸引 AI 应用开发者嵌入、赢得技术信任与 GitHub Star、向云端工作台导流 |
-| **托管商业层** | **私有闭源**（`apps/web` 云端托管服务） | 多模型编排网关（GPT + Grok + Gemini 深度搜证、搜图与 Council 思辨）、私有资料证据池与服务端解析、D1/R2 托管存储与 20+ 历史/命名里程碑、跨图 FTS5 知识网络、团队工作区/权限/评论/分享密码控制、Hosted Remote MCP API 与计费权限体系 | 承担算力/检索/存储成本、交付开箱即用的“零配置终极体验”、实现高毛利 SaaS 订阅变现 |
+| **托管商业层** | **私有闭源**（`apps/web` 云端托管服务） | 多模型编排网关（GPT + Grok + Gemini 深度搜证、搜图与 Council 思辨）、选定资料的 AI 综合与按需联网补证、D1/R2 托管存储与 20+ 历史/命名里程碑、跨图 FTS5 知识网络、团队工作区/权限/评论/分享密码控制、Hosted Remote MCP API 与计费权限体系 | 承担算力/检索/存储成本、交付开箱即用的“零配置终极体验”、实现高毛利 SaaS 订阅变现 |
 
 ### 6.2 渐进式 Freemium 权益矩阵（建议方案）
 
