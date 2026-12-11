@@ -40,7 +40,42 @@ export function mapGroupId(map: MindmapSummary, groups: ReadonlyMap<string, Work
   return map.workspaceId && groups.has(map.workspaceId) ? map.workspaceId : map.access === "owner" ? PERSONAL : SHARED;
 }
 
-export function buildWorkspaceGroups(workspaces: WorkspaceSummary[], maps: MindmapSummary[], order: string[], personalName: string, sharedName: string) {
+export interface BuildWorkspaceGroupsOptions {
+  pendingInviteCount?: number;
+  pageId?: string | null;
+  showShared?: boolean;
+}
+
+export function sortMapsByUpdatedAt(items: readonly MindmapSummary[]) {
+  return [...items].sort((a, b) => (b.updatedAt || "").localeCompare(a.updatedAt || ""));
+}
+
+export function recentVisibleMaps(maps: readonly MindmapSummary[], limit = 6) {
+  return sortMapsByUpdatedAt(maps).slice(0, limit);
+}
+
+export function shouldShowSharedGroup(sharedMapCount: number, pendingInviteCount: number, pageId?: string | null) {
+  return sharedMapCount > 0 || pendingInviteCount > 0 || pageId === SHARED;
+}
+
+export function resolveHomeViewAllPath(
+  groups: Pick<ReturnType<typeof buildWorkspaceGroups>, "personal" | "shared" | "workspaces">,
+) {
+  if (groups.personal.maps.length > 0) return spacePath(PERSONAL);
+  const firstWorkspace = groups.workspaces.find((group) => group.maps.length > 0);
+  if (firstWorkspace) return spacePath(firstWorkspace.id);
+  if (groups.shared.maps.length > 0) return spacePath(SHARED);
+  return spacePath(PERSONAL);
+}
+
+export function buildWorkspaceGroups(
+  workspaces: WorkspaceSummary[],
+  maps: MindmapSummary[],
+  order: string[],
+  personalName: string,
+  sharedName: string,
+  options?: BuildWorkspaceGroupsOptions,
+) {
   const personal: WorkspaceGroup = { id: PERSONAL, name: personalName, maps: [] };
   const shared: WorkspaceGroup = { id: SHARED, name: sharedName, maps: [] };
   const spaceGroups: WorkspaceGroup[] = workspaces.map((workspace) => ({ id: workspace.id, name: workspace.name, workspace, maps: [] }));
@@ -50,11 +85,13 @@ export function buildWorkspaceGroups(workspaces: WorkspaceSummary[], maps: Mindm
     ...spaceGroups.map((group): [string, WorkspaceGroup] => [group.id, group]),
   ]);
   for (const map of maps) byId.get(mapGroupId(map, byId))!.maps.push(map);
+  const showShared = options?.showShared ?? shouldShowSharedGroup(shared.maps.length, options?.pendingInviteCount ?? 0, options?.pageId);
   return {
-    library: [personal, shared],
+    library: showShared ? [personal, shared] : [personal],
     workspaces: orderedGroups(spaceGroups, order),
     personal,
     shared,
+    showShared,
     byId,
   };
 }

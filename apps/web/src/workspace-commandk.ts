@@ -33,6 +33,7 @@ export interface WorkspaceCommandInput {
   intlLocale: string;
   maps: MindmapSummary[];
   workspaces: WorkspaceSummary[];
+  showShared?: boolean;
   knowledgeHits?: KnowledgeHit[];
   labels: {
     myMaps: string;
@@ -95,6 +96,8 @@ export function buildWorkspaceCommandItems(input: WorkspaceCommandInput): Worksp
       }))
     : [{ id: "action:locale", group: "actions", kind: "locale", label: input.labels.toggleLang }];
 
+  const showShared = input.showShared ?? true;
+
   const actionItems: WorkspaceCommandItem[] = [
     { id: "action:new-map", group: "actions", kind: "new-map", label: input.labels.newMap },
     ...(input.labels.importFile ? [{ id: "action:import-file", group: "actions" as const, kind: "import-file" as const, label: input.labels.importFile }] : []),
@@ -102,7 +105,9 @@ export function buildWorkspaceCommandItems(input: WorkspaceCommandInput): Worksp
     { id: "action:theme", group: "actions", kind: "theme", label: input.labels.toggleTheme },
     ...localeItems,
     { id: `space:${PERSONAL}`, group: "actions", kind: "space", label: input.labels.openCollection(input.labels.myMaps), spaceId: PERSONAL },
-    { id: `space:${SHARED}`, group: "actions", kind: "space", label: input.labels.openCollection(input.labels.sharedMaps), spaceId: SHARED },
+    ...(showShared
+      ? [{ id: `space:${SHARED}`, group: "actions" as const, kind: "space" as const, label: input.labels.openCollection(input.labels.sharedMaps), spaceId: SHARED }]
+      : []),
     ...input.workspaces.map<WorkspaceCommandItem>((ws) => ({
       id: `space:${ws.id}`,
       group: "actions",

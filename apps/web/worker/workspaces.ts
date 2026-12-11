@@ -32,6 +32,17 @@ const PENDING_INBOX_INVITES_SQL = `
   LIMIT 50
 `;
 
+async function readWorkspaceName(request: Request): Promise<string> {
+  const input = await readJson(request, 1024, "工作空间名称过长。");
+  const name = input && typeof input === "object" && !Array.isArray(input) && "name" in input && typeof input.name === "string"
+    ? input.name.trim() : "";
+  // eslint-disable-next-line no-control-regex
+  if (!name || [...name].length > 80 || new TextEncoder().encode(name).length > 240 || /[\u0000-\u001f\u007f]/u.test(name)) {
+    throw new HttpError(400, "工作空间名称须为 1 至 80 个字符。");
+  }
+  return name;
+}
+
 async function visibleWorkspaces(db: DbClient, subject: string) {
   const rows = await db.prepare(VISIBLE_WORKSPACES_SQL).bind(subject, subject, subject, subject).all<WorkspaceSummary>();
   return rows.results;
@@ -127,13 +138,7 @@ export async function handleWorkspace(request: Request, env: Env, subject: strin
     if (request.method === "GET") return json(await visibleWorkspaces(db, subject));
     if (request.method !== "POST") return json({ error: "请求方法不支持。" }, 405, [], { Allow: "GET, POST" });
     requireOrigin(request, env);
-    const input = await readJson(request, 1024, "工作空间名称过长。");
-    const name = input && typeof input === "object" && !Array.isArray(input) && "name" in input && typeof input.name === "string"
-      ? input.name.trim() : "";
-    // eslint-disable-next-line no-control-regex
-    if (!name || [...name].length > 80 || new TextEncoder().encode(name).length > 240 || /[\u0000-\u001f\u007f]/u.test(name)) {
-      throw new HttpError(400, "工作空间名称须为 1 至 80 个字符。");
-    }
+    const name = await readWorkspaceName(request);
     const idempotencyKey = request.headers.get("Idempotency-Key")?.trim() ?? "";
     const validKey = idempotencyKey && IDEMPOTENCY_KEY_RE.test(idempotencyKey) ? idempotencyKey : null;
     const nowMs = Date.now();
@@ -180,10 +185,19 @@ export async function handleWorkspace(request: Request, env: Env, subject: strin
 
   const singleSpace = /^\/api\/workspaces\/([^/]+)$/.exec(path);
   if (singleSpace) {
-    if (request.method !== "DELETE") return json({ error: "请求方法不支持。" }, 405, [], { Allow: "DELETE" });
+    if (request.method !== "PATCH" && request.method !== "DELETE") {
+      return json({ error: "请求方法不支持。" }, 405, [], { Allow: "PATCH, DELETE" });
+    }
     requireOrigin(request, env);
     const workspaceId = singleSpace[1];
     if (!MAP_ID.test(workspaceId)) throw new HttpError(400, "工作空间 ID 无效。");
+    if (request.method === "PATCH") {
+      const name = await readWorkspaceName(request);
+      const result = await db.prepare("UPDATE workspaces SET name = ? WHERE id = ? AND owner = ?")
+        .bind(name, workspaceId, subject).run();
+      if (!result.meta.changes) throw new HttpError(404, "工作空间不存在或无权修改。");
+      return json({ id: workspaceId, name });
+    }
     const trashOwnedMaps = new URL(request.url).searchParams.get("trashOwnedMaps") === "true";
     const batch: D1PreparedStatement[] = [
       ...(trashOwnedMaps ? [

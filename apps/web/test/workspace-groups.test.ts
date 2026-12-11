@@ -1,6 +1,17 @@
 import { describe, expect, it } from "vitest";
 import type { MindmapSummary } from "../src/drafts/shared.js";
-import { buildWorkspaceGroups, isSharedWorkspace, PERSONAL, SHARED, spaceFromPath, spacePath, type WorkspaceSummary } from "../src/workspace-groups.js";
+import {
+  buildWorkspaceGroups,
+  isSharedWorkspace,
+  PERSONAL,
+  recentVisibleMaps,
+  resolveHomeViewAllPath,
+  SHARED,
+  shouldShowSharedGroup,
+  spaceFromPath,
+  spacePath,
+  type WorkspaceSummary,
+} from "../src/workspace-groups.js";
 
 const space = (name: string, role: WorkspaceSummary["role"], memberCount?: number): WorkspaceSummary => ({
   id: crypto.randomUUID(),
@@ -9,7 +20,12 @@ const space = (name: string, role: WorkspaceSummary["role"], memberCount?: numbe
   createdAt: "",
   ...(memberCount !== undefined ? { memberCount } : {}),
 });
-const map = (title: string, access: MindmapSummary["access"], workspaceId: string | null = null): MindmapSummary => ({ id: crypto.randomUUID(), title, access, workspaceId, updatedAt: "" });
+const map = (
+  title: string,
+  access: MindmapSummary["access"],
+  workspaceId: string | null = null,
+  updatedAt = "",
+): MindmapSummary => ({ id: crypto.randomUUID(), title, access, workspaceId, updatedAt });
 
 describe("workspace navigation", () => {
   it("keeps owned and joined workspaces flat while routing only direct shares to Shared maps", () => {
@@ -33,8 +49,96 @@ describe("workspace navigation", () => {
     const own = space("Work", "owner"), added = space("New", "owner"), first = space("A", "viewer"), second = space("B", "editor");
     const order = [second.id, SHARED, PERSONAL, own.id, first.id, crypto.randomUUID(), own.id];
     const groups = buildWorkspaceGroups([added, first, own, second], [], order, "个人空间", "共享导图");
-    expect(groups.library.map((group) => group.id)).toEqual([PERSONAL, SHARED]);
+    expect(groups.library.map((group) => group.id)).toEqual([PERSONAL]);
+    expect(groups.byId.has(SHARED)).toBe(true);
     expect(groups.workspaces.map((group) => group.id)).toEqual([second.id, own.id, first.id, added.id]);
     for (const id of groups.byId.keys()) expect(spaceFromPath(spacePath(id))).toBe(id);
+  });
+
+  it("demotes Shared maps from sidebar library unless shared maps, pending invites, or /app/shared is active", () => {
+    expect(shouldShowSharedGroup(0, 0, null)).toBe(false);
+    expect(shouldShowSharedGroup(0, 0, PERSONAL)).toBe(false);
+    expect(shouldShowSharedGroup(1, 0, PERSONAL)).toBe(true);
+    expect(shouldShowSharedGroup(0, 2, null)).toBe(true);
+    expect(shouldShowSharedGroup(0, 0, SHARED)).toBe(true);
+
+    const hidden = buildWorkspaceGroups([], [map("Solo", "owner")], [], "Personal", "Shared maps", {
+      pendingInviteCount: 0,
+      pageId: null,
+    });
+    expect(hidden.showShared).toBe(false);
+    expect(hidden.library.map((group) => group.id)).toEqual([PERSONAL]);
+    expect(hidden.byId.get(SHARED)).toEqual({ id: SHARED, name: "Shared maps", maps: [] });
+
+    const withInvites = buildWorkspaceGroups([], [], [], "Personal", "Shared maps", {
+      pendingInviteCount: 1,
+      pageId: null,
+    });
+    expect(withInvites.showShared).toBe(true);
+    expect(withInvites.library.map((group) => group.id)).toEqual([PERSONAL, SHARED]);
+
+    const onSharedRoute = buildWorkspaceGroups([], [], [], "Personal", "Shared maps", {
+      pendingInviteCount: 0,
+      pageId: SHARED,
+    });
+    expect(onSharedRoute.showShared).toBe(true);
+    expect(onSharedRoute.library.map((group) => group.id)).toEqual([PERSONAL, SHARED]);
+  });
+
+  it("aggregates top 6 recent maps across all visible spaces sorted by updatedAt descending", () => {
+    const team = space("Team", "editor", 2);
+    const allMaps = [
+      map("Oldest", "owner", null, "2026-01-01T00:00:00Z"),
+      map("Shared direct", "viewer", null, "2026-01-07T00:00:00Z"),
+      map("Team newest", "editor", team.id, "2026-01-08T00:00:00Z"),
+      map("Personal 4", "owner", null, "2026-01-04T00:00:00Z"),
+      map("Team 6", "owner", team.id, "2026-01-06T00:00:00Z"),
+      map("Personal 5", "owner", null, "2026-01-05T00:00:00Z"),
+      map("Personal 3", "owner", null, "2026-01-03T00:00:00Z"),
+      map("Local draft", "owner", null, ""),
+    ];
+    expect(recentVisibleMaps(allMaps).map((item) => item.title)).toEqual([
+      "Team newest",
+      "Shared direct",
+      "Team 6",
+      "Personal 5",
+      "Personal 4",
+      "Personal 3",
+    ]);
+  });
+
+  it("resolves Home View all link to Personal when populated, otherwise first non-empty group, else Personal", () => {
+    const emptyWs = space("Empty", "owner", 0);
+    const activeWs = space("Active", "editor", 2);
+
+    const personalHasMaps = buildWorkspaceGroups(
+      [emptyWs, activeWs],
+      [map("Personal map", "owner", null), map("Team map", "editor", activeWs.id)],
+      [emptyWs.id, activeWs.id],
+      "Personal",
+      "Shared maps",
+    );
+    expect(resolveHomeViewAllPath(personalHasMaps)).toBe(spacePath(PERSONAL));
+
+    const onlyWorkspaceHasMaps = buildWorkspaceGroups(
+      [emptyWs, activeWs],
+      [map("Team map", "editor", activeWs.id)],
+      [emptyWs.id, activeWs.id],
+      "Personal",
+      "Shared maps",
+    );
+    expect(resolveHomeViewAllPath(onlyWorkspaceHasMaps)).toBe(spacePath(activeWs.id));
+
+    const onlySharedHasMaps = buildWorkspaceGroups(
+      [emptyWs],
+      [map("Direct share", "viewer", null)],
+      [emptyWs.id],
+      "Personal",
+      "Shared maps",
+    );
+    expect(resolveHomeViewAllPath(onlySharedHasMaps)).toBe(spacePath(SHARED));
+
+    const allEmpty = buildWorkspaceGroups([emptyWs], [], [emptyWs.id], "Personal", "Shared maps");
+    expect(resolveHomeViewAllPath(allEmpty)).toBe(spacePath(PERSONAL));
   });
 });

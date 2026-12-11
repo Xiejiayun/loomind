@@ -63,6 +63,8 @@ export const saveWorkspaceOrder = (owner: string, order: string[]) => request<st
   method: "PUT", headers: { "Content-Type": "application/json", [OWNER_HEADER]: owner }, body: JSON.stringify(order),
 });
 export const createWorkspace = (name: string) => send<WorkspaceSummary>("/api/workspaces", { name });
+export const renameWorkspace = (workspaceId: string, name: string) =>
+  send<{ id: string; name: string }>(`/api/workspaces/${encodeURIComponent(workspaceId)}`, { name }, "PATCH");
 export const deleteWorkspace = (workspaceId: string, options?: { trashOwnedMaps?: boolean }) =>
   request<{ deleted: boolean; trashedOwnedMaps?: number }>(
     `/api/workspaces/${encodeURIComponent(workspaceId)}${options?.trashOwnedMaps ? "?trashOwnedMaps=true" : ""}`,

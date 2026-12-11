@@ -1607,6 +1607,95 @@ describe("Member management, access revocation, and workspace lifecycle (D1)", (
     expect(rowB?.workspaceId).toBeNull();
   });
 
+  it("allows only the workspace owner to rename a workspace and enforces validation, origin, auth, and method checks", async () => {
+    const owner = "ws-rename-owner", editor = "ws-rename-editor", viewer = "ws-rename-viewer", outsider = "ws-rename-outsider";
+    const [ownerCookie, editorCookie, viewerCookie, outsiderCookie] = await Promise.all([owner, editor, viewer, outsider].map(login));
+
+    const createdRes = await request("workspaces", "POST", ownerCookie, { name: "Original Space" });
+    expect(createdRes.status).toBe(201);
+    const { id: spaceId } = await createdRes.json() as { id: string };
+
+    const editorInvite = await (await request("shares", "POST", ownerCookie, { type: "workspace", resourceId: spaceId, role: "editor" })).json() as { token: string };
+    const viewerInvite = await (await request("shares", "POST", ownerCookie, { type: "workspace", resourceId: spaceId, role: "viewer" })).json() as { token: string };
+    expect((await request(`invites/${editorInvite.token}/accept`, "POST", editorCookie)).status).toBe(200);
+    expect((await request(`invites/${viewerInvite.token}/accept`, "POST", viewerCookie)).status).toBe(200);
+
+    // Unauthenticated request -> 401
+    expect((await request(`workspaces/${spaceId}`, "PATCH", "", { name: "No Auth" })).status).toBe(401);
+
+    // Missing or wrong Origin -> 403
+    expect((await request(`workspaces/${spaceId}`, "PATCH", ownerCookie, { name: "Wrong Origin" }, { Origin: "https://other.test" })).status).toBe(403);
+    const missingOrigin = await worker.fetch(new Request(`${origin}/api/workspaces/${spaceId}`, {
+      method: "PATCH",
+      headers: { Cookie: ownerCookie, "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "No Origin" }),
+    }), env);
+    expect(missingOrigin.status).toBe(403);
+
+    // Unsupported method -> 405 with Allow: PATCH, DELETE
+    const unsupported = await request(`workspaces/${spaceId}`, "PUT", ownerCookie, { name: "Wrong Method" });
+    expect(unsupported.status).toBe(405);
+    expect(unsupported.headers.get("Allow")).toBe("PATCH, DELETE");
+
+    // Invalid workspace ID -> 400
+    expect((await request("workspaces/not-a-uuid", "PATCH", ownerCookie, { name: "Valid Name" })).status).toBe(400);
+
+    // Non-existent workspace -> 404 (including localized EN error)
+    const missingSpace = await request(`workspaces/${crypto.randomUUID()}`, "PATCH", ownerCookie, { name: "Valid Name" }, { "X-Loomind-Locale": "en" });
+    expect(missingSpace.status).toBe(404);
+    expect(await missingSpace.json()).toEqual({ error: "Workspace not found or you cannot rename it." });
+
+    // Invalid names -> 400 (empty, whitespace-only, >80 chars, >240 UTF-8 bytes, control chars, non-string)
+    const invalidBodies: unknown[] = [
+      {},
+      { name: "" },
+      { name: "   \t  " },
+      { name: "a".repeat(81) },
+      { name: "😀".repeat(61) }, // 61 codepoints <= 80, 244 UTF-8 bytes > 240
+      { name: "Bad\u0000Name" },
+      { name: "Bad\nName" },
+      { name: "Bad\u007fName" },
+      { name: 123 },
+    ];
+    for (const body of invalidBodies) {
+      expect((await request(`workspaces/${spaceId}`, "PATCH", ownerCookie, body)).status).toBe(400);
+    }
+
+    // Non-owners (editor, viewer, outsider) -> 404 and name remains unchanged
+    for (const [label, cookie] of [["editor", editorCookie], ["viewer", viewerCookie], ["outsider", outsiderCookie]] as const) {
+      const res = await request(`workspaces/${spaceId}`, "PATCH", cookie, { name: `Renamed by ${label}` });
+      expect(res.status).toBe(404);
+    }
+    const unchangedSpaces = await (await request("workspaces", "GET", ownerCookie)).json() as Array<{ id: string; name: string }>;
+    expect(unchangedSpaces.find((s) => s.id === spaceId)?.name).toBe("Original Space");
+
+    // Owner renames successfully (trims whitespace, accepts 80 codepoints / <=240 UTF-8 bytes)
+    const renamedRes = await request(`workspaces/${spaceId}`, "PATCH", ownerCookie, { name: "  产品研发空间  " });
+    expect(renamedRes.status).toBe(200);
+    expect(await renamedRes.json()).toEqual({ id: spaceId, name: "产品研发空间" });
+
+    // Reflected in GET /api/workspaces (for owner and members) and GET /api/workspace/bootstrap
+    const ownerSpaces = await (await request("workspaces", "GET", ownerCookie)).json() as Array<{ id: string; name: string }>;
+    expect(ownerSpaces.find((s) => s.id === spaceId)?.name).toBe("产品研发空间");
+    const editorSpaces = await (await request("workspaces", "GET", editorCookie)).json() as Array<{ id: string; name: string }>;
+    expect(editorSpaces.find((s) => s.id === spaceId)?.name).toBe("产品研发空间");
+    const bootstrapRes = await request("workspace/bootstrap", "GET", ownerCookie, undefined, { [OWNER_HEADER]: owner });
+    expect(bootstrapRes.status).toBe(200);
+    const bootstrap = await bootstrapRes.json() as { workspaces: Array<{ id: string; name: string }> };
+    expect(bootstrap.workspaces.find((s) => s.id === spaceId)?.name).toBe("产品研发空间");
+
+    // Boundary check: exactly 80 ASCII chars and exactly 60 4-byte emoji (240 bytes) succeed
+    const maxAscii = "a".repeat(80);
+    const asciiRes = await request(`workspaces/${spaceId}`, "PATCH", ownerCookie, { name: maxAscii });
+    expect(asciiRes.status).toBe(200);
+    expect(await asciiRes.json()).toEqual({ id: spaceId, name: maxAscii });
+
+    const maxBytesEmoji = "😀".repeat(60); // 60 codepoints, 240 UTF-8 bytes
+    const emojiRes = await request(`workspaces/${spaceId}`, "PATCH", ownerCookie, { name: maxBytesEmoji });
+    expect(emojiRes.status).toBe(200);
+    expect(await emojiRes.json()).toEqual({ id: spaceId, name: maxBytesEmoji });
+  });
+
   it("localizes Worker API error responses into English when X-Loomind-Locale or Accept-Language requests English", async () => {
     const enHeader = { "X-Loomind-Locale": "en" };
     const unauth = await request("mindmaps", "GET", "", undefined, enHeader);

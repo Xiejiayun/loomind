@@ -129,6 +129,7 @@ const EN_ERRORS: Readonly<Record<string, string>> = {
   "工作空间名称须为 1 至 80 个字符。": "Workspace name must be between 1 and 80 characters.",
   "工作空间 ID 无效。": "Invalid workspace ID.",
   "工作空间不存在或无权访问。": "Workspace not found or access denied.",
+  "工作空间不存在或无权修改。": "Workspace not found or you cannot rename it.",
   "工作空间不存在或无权删除。": "Workspace not found or you cannot delete it.",
   "未加入该工作空间或你是所有者。": "You are not a member of this workspace or you are its owner.",
   "没有向该工作空间添加导图的权限。": "You do not have permission to add mind maps to this workspace.",

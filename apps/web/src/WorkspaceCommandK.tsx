@@ -18,11 +18,12 @@ import {
   type WorkspaceCommandItem,
 } from "./workspace-commandk.js";
 
-export function WorkspaceCommandK({ open, owner, maps, workspaces, onClose, onToggleTheme, onToggleLocale, onQuickAiCreate, onImportFile, onOpenTemplates }: {
+export function WorkspaceCommandK({ open, owner, maps, workspaces, showShared = true, onClose, onToggleTheme, onToggleLocale, onQuickAiCreate, onImportFile, onOpenTemplates }: {
   open: boolean;
   owner?: string;
   maps: MindmapSummary[];
   workspaces: WorkspaceSummary[];
+  showShared?: boolean;
   onClose: () => void;
   onToggleTheme: () => void;
   onToggleLocale: () => void;
@@ -78,6 +79,7 @@ export function WorkspaceCommandK({ open, owner, maps, workspaces, onClose, onTo
         intlLocale,
         maps,
         workspaces,
+        showShared,
         knowledgeHits,
         labels: {
           myMaps: t.common.myMaps,
@@ -98,7 +100,7 @@ export function WorkspaceCommandK({ open, owner, maps, workspaces, onClose, onTo
         },
         formatTime: (updatedAt) => formatRelativeTime(updatedAt, locale),
       }),
-    [query, intlLocale, maps, workspaces, knowledgeHits, t, locale, onImportFile, onOpenTemplates],
+    [query, intlLocale, maps, workspaces, showShared, knowledgeHits, t, locale, onImportFile, onOpenTemplates],
   );
 
   useEffect(() => {
