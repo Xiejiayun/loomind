@@ -32,6 +32,8 @@ import {
 } from "./schema.js";
 import {
   extractPitchSignals,
+  filterMeaningfulIntentCriteria,
+  getMeaningfulIntentGoal,
   stripPitchMarkdownNoise,
   type PitchBranchSignal,
   type PitchChartCandidate,
@@ -164,10 +166,34 @@ function buildCaveatsForTopics(
   return caveats;
 }
 
+const CJK_CHAR_RE = /[\u3400-\u9FFF\uF900-\uFAFF]/g;
+const LATIN_LETTER_RE = /[A-Za-z]/g;
+
+/**
+ * Infers whether the mindmap content itself is predominantly Chinese so Chinese
+ * mindmaps opened in an English UI (e.g. `locale: "en"`) generate cohesive Chinese
+ * slide chrome and headlines instead of mixing Chinese titles with English boilerplate.
+ */
+function inferContentIsZh(digest: PitchSignalDigest, fallbackLocale: Locale): boolean {
+  const sample = [
+    digest.rootTitle,
+    digest.rootSubtitle ?? "",
+    ...digest.branches.slice(0, 6).map((b) => b.title),
+  ]
+    .filter(Boolean)
+    .join(" ");
+  const cjkCount = (sample.match(CJK_CHAR_RE) ?? []).length;
+  const latinCount = (sample.match(LATIN_LETTER_RE) ?? []).length;
+  if (cjkCount >= 2 && cjkCount * 3 >= latinCount) return true;
+  if (cjkCount === 0 && latinCount >= 4) return false;
+  return isChineseLocale(fallbackLocale);
+}
+
 function isVisualGuideDigest(digest: PitchSignalDigest): boolean {
-  const combined = `${digest.rootTitle} ${digest.rootSubtitle ?? ""} ${digest.intent?.goal ?? ""} ${digest.intent?.scenario ?? ""}`;
+  const meaningfulGoal = getMeaningfulIntentGoal(digest.intent?.goal) ?? "";
+  const combined = `${digest.rootTitle} ${digest.rootSubtitle ?? ""} ${meaningfulGoal} ${digest.intent?.scenario ?? ""} ${digest.branches.slice(0, 6).map((b) => b.title).join(" ")}`;
   if (
-    /导览|指南|教程|科普|赏析|艺术|画作|博物馆|历史|攻略|入门|路线|学习|课程|读书|笔记|人物|建筑|影评|书评|旅行|游记|guide|tour|gallery|museum|art|paint|history|explainer|study|course|handbook|travel|itinerary|culture/i.test(
+    /导览|指南|教程|科普|赏析|艺术|画作|作品|名画|画家|图谱|睡莲|麦垛|博物馆|美术馆|展览|历史|攻略|入门|路线|学习|课程|读书|笔记|人物|建筑|影评|书评|旅行|游记|guide|tour|gallery|museum|exhibition|masterpiece|art|paint|history|explainer|study|course|handbook|travel|itinerary|culture/i.test(
       combined,
     )
   ) {
@@ -281,13 +307,14 @@ function buildHeroCoverSlide(
   const rootTitle = digest.rootTitle || sheet.title;
   const inferredScenario = inferScenario(digest);
   const isTeachingGuide = inferredScenario === "teaching_explainer";
+  const meaningfulGoal = getMeaningfulIntentGoal(digest.intent?.goal);
   const coverCards: SlideCardItem[] = [];
   if (digest.intent?.audience) {
     coverCards.push({
       id: "cover-meta-audience",
       title: digest.intent.audience,
       body: makeSourceGrounded(
-        digest.intent.goal || rootTitle,
+        meaningfulGoal || rootTitle,
         [{ topicId: sheet.rootTopic.id, field: "title" }],
         "source",
       ),
@@ -350,7 +377,7 @@ function buildHeroCoverSlide(
 
   const subheadline =
     digest.rootSubtitle?.trim() ||
-    digest.intent?.goal?.trim() ||
+    meaningfulGoal ||
     digest.summaries[0]?.text ||
     (digest.branches.length > 0
       ? (isZh ? "围绕 " : "Structured across ") +
@@ -407,8 +434,8 @@ function buildHeroCoverSlide(
   if (rootCalloutText) {
     rootNotes.push(cleanText(rootCalloutText).slice(0, 340));
   }
-  if (digest.intent?.goal) {
-    rootNotes.push(`${isZh ? "核心目标" : "Core goal"}: ${digest.intent.goal}`);
+  if (meaningfulGoal) {
+    rootNotes.push(`${isZh ? "核心目标" : "Core goal"}: ${meaningfulGoal}`);
   }
 
   return {
@@ -454,7 +481,9 @@ function buildExecutiveThesisSlide(
   isZh: boolean,
 ): PitchSlideV2 {
   const isTeachingGuide = inferScenario(digest) === "teaching_explainer";
-  // Synthesize core thesis from summaries -> callouts -> intent.goal -> top branches
+  const meaningfulGoal = getMeaningfulIntentGoal(digest.intent?.goal);
+  const meaningfulCriteria = filterMeaningfulIntentCriteria(digest.intent?.criteria);
+  // Synthesize core thesis from summaries -> meaningful user goal -> callouts -> top branches
   const topSummary = digest.summaries[0];
   const topCallout = digest.callouts[0];
   let thesisText: string;
@@ -464,8 +493,8 @@ function buildExecutiveThesisSlide(
   if (topSummary && topSummary.text) {
     thesisText = topSummary.text;
     thesisRefs = [{ topicId: topSummary.summaryTopicId, field: "summary" }];
-  } else if (digest.intent?.goal) {
-    thesisText = digest.intent.goal;
+  } else if (meaningfulGoal) {
+    thesisText = meaningfulGoal;
     thesisRefs = [{ topicId: sheet.rootTopic.id, field: "title" }];
   } else if (topCallout && topCallout.text) {
     thesisText =
@@ -473,11 +502,18 @@ function buildExecutiveThesisSlide(
         ? topCallout.text
         : `${topCallout.topicTitle}: ${topCallout.text}`;
     thesisRefs = [{ topicId: topCallout.topicId, field: "callout" }];
+  } else if (isTeachingGuide && digest.rootSubtitle?.trim()) {
+    thesisText = digest.rootSubtitle.trim();
+    thesisRefs = [{ topicId: sheet.rootTopic.id, field: "subtitle" }];
   } else {
     const names = digest.branches.slice(0, 4).map((b) => b.title);
     thesisText = isZh
-      ? `「${digest.rootTitle}」的核心落点集中在 ${names.join("、")} 等 ${digest.branches.length} 个关键维度。`
-      : `"${digest.rootTitle}" centers on ${digest.branches.length} core pillars: ${names.join(", ")}.`;
+      ? isTeachingGuide
+        ? `「${digest.rootTitle}」围绕 ${names.join("、")} 等 ${digest.branches.length} 个主题篇章展开。`
+        : `「${digest.rootTitle}」的核心落点集中在 ${names.join("、")} 等 ${digest.branches.length} 个关键维度。`
+      : isTeachingGuide
+        ? `"${digest.rootTitle}" unfolds across ${digest.branches.length} thematic chapters: ${names.join(", ")}.`
+        : `"${digest.rootTitle}" centers on ${digest.branches.length} core pillars: ${names.join(", ")}.`;
     thesisRefs = digest.branches.slice(0, 4).map((b) => ({ topicId: b.topicId, field: "title" }));
     thesisEpistemic = "synthesis";
   }
@@ -580,8 +616,8 @@ function buildExecutiveThesisSlide(
     eyebrow: isTeachingGuide ? (isZh ? "导览总览" : "CURATORIAL OVERVIEW") : isZh ? "执行摘要" : "EXECUTIVE SUMMARY",
     headline: firstSentence(thesisText, isZh ? 34 : 76),
     headlineEpistemic: thesisEpistemic,
-    subheadline: digest.intent?.criteria?.length
-      ? `${isZh ? "决策标准" : "Decision criteria"}: ${digest.intent.criteria.slice(0, 4).join(" · ")}`
+    subheadline: meaningfulCriteria.length > 0
+      ? `${isZh ? "决策标准" : "Decision criteria"}: ${meaningfulCriteria.slice(0, 4).join(" · ")}`
       : undefined,
     blocks,
     footerTakeaway,
@@ -668,8 +704,8 @@ function buildComparisonSlide(
       ? `${title}：跨 ${group.keys.length} 项核心维度对比`
       : `${title}: Comparing ${group.rows.length} options across ${group.keys.length} dimensions`,
     headlineEpistemic: "source",
-    subheadline: digest.intent?.criteria?.length
-      ? `${isZh ? "评估标准" : "Criteria"}: ${digest.intent.criteria.slice(0, 4).join(" · ")}`
+    subheadline: filterMeaningfulIntentCriteria(digest.intent?.criteria).length > 0
+      ? `${isZh ? "评估标准" : "Criteria"}: ${filterMeaningfulIntentCriteria(digest.intent?.criteria).slice(0, 4).join(" · ")}`
       : undefined,
     blocks: [tableBlock],
     speakerNotes: {
@@ -1227,22 +1263,23 @@ function buildKpiScorecardSlide(
   isZh: boolean,
 ): PitchSlideV2 {
   const selected = kpis.slice(0, 4);
-  const items: SlideCardItem[] = selected.map((kpi, idx) => ({
-    id: `${slideId}-kpi-${idx + 1}`,
-    title: kpi.label,
-    badge: kpi.delta ?? (isZh ? "实测指标" : "KPI"),
-    metric: {
-      value: kpi.value,
-      unit: kpi.unit,
-      delta: kpi.delta,
-      sample: kpi.sample,
-    },
-    body: makeSourceGrounded(
-      kpi.sample || (isZh ? "基于导图结构化数值属性提取" : "Grounded directly from structured mindmap data"),
-      kpi.sourceRefs,
-      "source",
-    ),
-  }));
+  const items: SlideCardItem[] = selected.map((kpi, idx) => {
+    const bodyText =
+      kpi.sample || (isZh ? "基于导图结构化数值属性提取" : "Grounded directly from structured mindmap data");
+    const metricSample = kpi.sample && kpi.sample.trim() !== bodyText.trim() ? kpi.sample : undefined;
+    return {
+      id: `${slideId}-kpi-${idx + 1}`,
+      title: kpi.label,
+      badge: kpi.delta ?? (isZh ? "实测指标" : "KPI"),
+      metric: {
+        value: kpi.value,
+        unit: kpi.unit,
+        delta: kpi.delta,
+        ...(metricSample ? { sample: metricSample } : {}),
+      },
+      body: makeSourceGrounded(bodyText, kpi.sourceRefs, "source"),
+    };
+  });
 
   const cardsBlock: CardsSlideBlock = {
     kind: "cards",
@@ -1527,13 +1564,18 @@ function buildEvidenceQuoteSlide(
   digest: PitchSignalDigest,
   isZh: boolean,
 ): PitchSlideV2 {
+  const isTeachingGuide = inferScenario(digest) === "teaching_explainer";
   const implicationText =
     signal.summaryTexts[0] ||
     signal.calloutText ||
     (signal.noteExcerpt ? firstSentence(signal.noteExcerpt, 140) : "") ||
-    (isZh
-      ? `该引证直接支撑「${signal.title}」的核心判断，建议在决策讨论中保留原始出处口径。`
-      : `Directly grounds the "${signal.title}" takeaway — retain source scope during decision review.`);
+    (isTeachingGuide
+      ? isZh
+        ? `该原始记录直接佐证「${signal.title}」中的细节与馆藏脉络，可供深入对照阅读。`
+        : `Directly documents the details and provenance behind "${signal.title}" for closer study.`
+      : isZh
+        ? `该引证直接支撑「${signal.title}」的核心判断，建议在决策讨论中保留原始出处口径。`
+        : `Directly grounds the "${signal.title}" takeaway — retain source scope during decision review.`);
 
   const quoteBlock: QuoteSlideBlock = {
     kind: "quote",
@@ -1783,11 +1825,14 @@ export function compileSmartPitchDeck(
   const sheet =
     doc.sheets.find((s) => s.id === (opts?.sheetId ?? doc.activeSheetId)) ?? doc.sheets[0];
   const locale: Locale = opts?.locale ?? getLocale();
-  const isZh = isChineseLocale(locale);
   const themeId: PresentationThemeId =
     opts?.themeId ?? (opts?.appearance === "dark" ? "obsidian-atelier" : "editorial-porcelain");
 
   const digest = extractPitchSignals(doc, sheet.id);
+  const isZh = inferContentIsZh(digest, locale);
+  const effectiveLocale: Locale = isZh ? (locale === "zh-TW" ? "zh-TW" : "zh") : locale;
+  const isTeachingGuide = inferScenario(digest) === "teaching_explainer";
+  const meaningfulIntentGoal = getMeaningfulIntentGoal(digest.intent?.goal);
   const slides: PitchSlideV2[] = [];
   const validAssetIds = new Set(Object.keys(doc.assets));
   const usedImageResourceIds = new Set<string>();
@@ -1795,8 +1840,8 @@ export function compileSmartPitchDeck(
   // 1. Hero Cover
   slides.push(buildHeroCoverSlide(sheet, digest, isZh, usedImageResourceIds));
 
-  // 2. Executive Thesis (when the map has >= 2 branches or summaries/intent)
-  if (digest.branches.length >= 2 || digest.summaries.length > 0 || digest.intent?.goal) {
+  // 2. Executive Thesis (when the map has >= 2 branches or summaries/meaningful intent)
+  if (digest.branches.length >= 2 || digest.summaries.length > 0 || meaningfulIntentGoal) {
     slides.push(buildExecutiveThesisSlide(sheet, digest, isZh));
   }
 
@@ -1896,7 +1941,10 @@ export function compileSmartPitchDeck(
       slides.push(buildTimelineSlide(slideId, branch, signal, digest, isZh));
     } else if (isRiskOrActionBranch(branch, signal)) {
       slides.push(buildRiskActionSlide(slideId, branch, signal, digest, isZh));
-    } else if (branchKpis.length >= 2 && (isKpiNamed || (!branchComparable && !branchChart))) {
+    } else if (
+      branchKpis.length >= 2 &&
+      (isKpiNamed || (!isTeachingGuide && !branchComparable && !branchChart))
+    ) {
       slides.push(buildKpiScorecardSlide(slideId, signal.title, branchKpis, branch, digest, isZh));
     } else if (branchChart && (!branchComparable || branchComparable.keys.length <= 2)) {
       const variant = splitVisualCount % 2 === 0 ? "media-right" : "media-left";
@@ -2122,7 +2170,7 @@ export function compileSmartPitchDeck(
   }
 
   // 6. Optimize visual rhythm (anti-repetition, variant alternation, and breather insertion for >= 8 slides)
-  const rhythmicSlides = optimizeDeckRhythm(slides.slice(0, PITCH_DECK_MAX_SLIDES), locale)
+  const rhythmicSlides = optimizeDeckRhythm(slides.slice(0, PITCH_DECK_MAX_SLIDES), effectiveLocale)
     .slice(0, PITCH_DECK_MAX_SLIDES)
     .map((slide) => sanitizeSlideForSchema(slide, isZh));
   const now = new Date().toISOString();
@@ -2131,13 +2179,13 @@ export function compileSmartPitchDeck(
     version: 2,
     deckId: `deck-${sheet.id}`.slice(0, 64),
     title: clampNonEmpty(digest.rootTitle || sheet.title, 200, isZh ? "演示文稿" : "Presentation"),
-    subtitle: clampOptional(digest.rootSubtitle ?? digest.intent?.goal, 300),
-    governingThought: clampOptional(digest.summaries[0]?.text ?? digest.intent?.goal, 400),
+    subtitle: clampOptional(digest.rootSubtitle ?? meaningfulIntentGoal, 300),
+    governingThought: clampOptional(digest.summaries[0]?.text ?? meaningfulIntentGoal, 400),
     mode: "offline_smart",
     intent: {
       scenario: inferScenario(digest),
       audience: clampOptional(digest.intent?.audience, 160),
-      goal: clampOptional(digest.intent?.goal, 400),
+      goal: clampOptional(meaningfulIntentGoal, 400),
       density: "balanced",
       groundingMode: digest.citations.length > 0 ? "with_sources" : "map_only",
       targetSlideCount: Math.max(3, Math.min(PITCH_DECK_MAX_SLIDES, rhythmicSlides.length)),
