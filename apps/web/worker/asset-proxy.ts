@@ -111,7 +111,8 @@ export async function handleAssetProxy(
   }
 
   const headerMime = (upstream.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
-  const mime = headerMime || inferImageMimeFromUrl(targetUrl) || "";
+  // Some image hosts use this nonstandard JPEG alias; emit the canonical type.
+  const mime = headerMime === "image/jpg" ? "image/jpeg" : headerMime || inferImageMimeFromUrl(targetUrl) || "";
   if (!ALLOWED_PROXY_IMAGE_MIMES.has(mime)) {
     void upstream.body?.cancel();
     throw new HttpError(415, "目标地址未返回受支持的光栅图片类型。");

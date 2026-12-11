@@ -51,7 +51,9 @@ export async function prepareAiImage(
       credentials: options.proxyUrlBuilder ? "same-origin" : "omit",
       redirect: "error",
     });
-    const mimeType = (response.headers.get("content-type") ?? "").split(";", 1)[0].trim().toLowerCase();
+    const headerMime = (response.headers.get("content-type") ?? "").split(";", 1)[0].trim().toLowerCase();
+    // Some image hosts use this JPEG alias; decoding and byte limits still apply.
+    const mimeType = headerMime === "image/jpg" ? "image/jpeg" : headerMime;
     if (!response.ok || !RASTER_MIMES.has(mimeType) || Number(response.headers.get("content-length")) > MAX_DOWNLOAD_BYTES) {
       await response.body?.cancel();
       return { ok: false, error: "download" };
