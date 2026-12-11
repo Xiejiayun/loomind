@@ -6,7 +6,7 @@ import {
 } from "./ai-search.js";
 import { buildDegradedPitchGapResult } from "./ai-pitch.js";
 import { AI_STREAM_LIMITS, AiGenerationError, RequiredWebSearchError, outputLimitError } from "./ai-lifecycle.js";
-import { routeGenerateMapIntent } from "./ai-intent-router.js";
+import { routeChatIntent, routeGenerateMapIntent } from "./ai-intent-router.js";
 import { queryKnowledgeForSubject } from "./knowledge.js";
 import type { AiMetricOutcome, RequestMetrics } from "./metrics.js";
 import {
@@ -410,6 +410,12 @@ function parseStreamBody(obj: Record<string, unknown>): WorkerAiRequest {
     direction: typeof rawContext.direction === "string" ? rawContext.direction.slice(0, 40) : undefined,
     branchOrder: rawContext.branchOrder === "clockwise" ? "clockwise" : undefined,
     paletteId: typeof rawContext.paletteId === "string" ? rawContext.paletteId.slice(0, 40) : undefined,
+    activeTopicId:
+      typeof rawContext.activeTopicId === "string" && rawContext.activeTopicId.trim()
+        ? rawContext.activeTopicId.trim().slice(0, 120)
+        : rawContext.activeTopicId === null
+          ? null
+          : undefined,
     selectedTopicIds: parseTopicIds(rawContext.selectedTopicIds, 10),
     ...(rawContext.intent && typeof rawContext.intent === "object" && !Array.isArray(rawContext.intent)
       ? { intent: rawContext.intent }
@@ -471,12 +477,12 @@ function parseStreamBody(obj: Record<string, unknown>): WorkerAiRequest {
   const history = Array.isArray(obj.history)
     ? obj.history
         .filter((h): h is Record<string, unknown> => Boolean(h && typeof h === "object" && !Array.isArray(h)))
-        .slice(-6)
+        .slice(-10)
         .map((h) => {
           const role = h.role === "assistant" ? ("assistant" as const) : ("user" as const);
-          const content = typeof h.content === "string" ? h.content.trim().slice(0, 400) : "";
+          const content = typeof h.content === "string" ? h.content.trim().slice(0, 800) : "";
           const planSummary = typeof h.planSummary === "string" ? h.planSummary.trim().slice(0, 220) : undefined;
-          const resultSummary = typeof h.resultSummary === "string" ? h.resultSummary.trim().slice(0, 220) : undefined;
+          const resultSummary = typeof h.resultSummary === "string" ? h.resultSummary.trim().slice(0, 260) : undefined;
           const topicIds = parseTopicIds(h.topicIds, 6);
           return {
             role,
@@ -724,6 +730,7 @@ export async function handleAi(
     webSearchRequired: status.webSearchRequired,
     imageSearchAvailable: status.imageSearchAvailable,
     xSearchAvailable: status.xSearchAvailable,
+    multiModelCouncilAvailable: status.multiModelCouncilAvailable,
     remainingToday,
     dailyLimit: limit,
   };
@@ -800,6 +807,7 @@ export async function handleAi(
           emit("status", { stage: "connecting" });
 
           const routed = req.intent === "generate_map" ? await routeGenerateMapIntent(env, req, signal) : undefined;
+          const chatRouted = req.intent === "chat" && !status.isMock ? await routeChatIntent(env, req, signal) : undefined;
           const intentSpec = routed?.spec;
           if (routed) {
             measurement?.intent({
@@ -863,19 +871,56 @@ export async function handleAi(
             effectiveResearchMode !== "deep" &&
             ((hasUserSourcePassages && effectiveGroundingPolicy === "user_sources_only") || isPitchSourcesOnly);
 
+          // Launch personal cross-map workspace knowledge lookup in parallel with web search so
+          // both `generate_map` and `chat` / `deepDive` get cross-map continuity at zero added latency.
+          const knowledgeQuery = (intentSpec?.topic || chatRouted?.searchQuery || req.prompt).trim().slice(0, 100);
+          const shouldLookupKnowledge =
+            !status.isMock &&
+            Boolean(env.DB) &&
+            Boolean(knowledgeQuery) &&
+            (req.intent === "generate_map" || req.intent === "chat" || req.intent === "deepDive");
+          const knowledgePromise: Promise<RelatedKnowledgeSnippet[]> = shouldLookupKnowledge
+            ? Promise.race([
+                queryKnowledgeForSubject(env.DB, subject, knowledgeQuery, 3)
+                  .then((hits) =>
+                    hits.map((h) => ({
+                      mapId: h.mapId,
+                      mapTitle: h.mapTitle,
+                      topicId: h.topicId,
+                      title: h.title,
+                      snippet: h.snippet,
+                    })),
+                  )
+                  .catch(() => [] as RelatedKnowledgeSnippet[]),
+                new Promise<RelatedKnowledgeSnippet[]>((resolve) => {
+                  const timer = setTimeout(() => resolve([]), 350);
+                  signal.addEventListener("abort", () => { clearTimeout(timer); resolve([]); }, { once: true });
+                }),
+              ])
+            : Promise.resolve([]);
+
           const searchOptions = {
             subject,
             groundingPolicy: effectiveGroundingPolicy,
-            searchQuery: intentSpec?.searchQuery,
-            searchAngles: intentSpec?.searchAngles,
+            searchQuery: intentSpec?.searchQuery ?? chatRouted?.searchQuery,
+            searchAngles: intentSpec?.searchAngles ?? chatRouted?.searchAngles,
             researchMode: effectiveResearchMode,
+            ...(chatRouted
+              ? {
+                  includeMediaSearch: chatRouted.needsMediaSearch,
+                  includeXSearch: chatRouted.chatMode === "critique" || chatRouted.chatMode === "diverge",
+                }
+              : {}),
             ctx,
           };
-          const requiredSearch = status.webSearchRequired && !skipWebSearchForUserSources
-            ? await searchWithProGateway(env, req, emit, signal, {
-                ...searchOptions, searchQuery: intentSpec?.searchQuery ?? intentSpec?.topic,
+          const searchPromise = status.webSearchRequired && !skipWebSearchForUserSources
+            ? searchWithProGateway(env, req, emit, signal, {
+                ...searchOptions,
+                searchQuery: intentSpec?.searchQuery ?? intentSpec?.topic ?? chatRouted?.searchQuery,
               })
-            : undefined;
+            : Promise.resolve(undefined);
+
+          const [requiredSearch, relatedKnowledge] = await Promise.all([searchPromise, knowledgePromise]);
           if (requiredSearch) {
             measurement?.intent({ groundingUsed: "web_search" });
           } else if (skipWebSearchForUserSources && !status.isMock) {
@@ -901,22 +946,6 @@ export async function handleAi(
               degraded: isPitchGapResearch,
               ...(isPitchGapResearch ? { degradeReason: "unconfigured" } : {}),
             };
-            // Best-effort lookup of up to 3 related notes from the user's own workspace mind maps
-            // to enable cross-map continuity without ever blocking or adding noticeable latency.
-            const relatedKnowledge: RelatedKnowledgeSnippet[] =
-              req.intent === "generate_map" && env.DB && (intentSpec?.topic || req.prompt)
-                ? await queryKnowledgeForSubject(env.DB, subject, (intentSpec?.topic || req.prompt).slice(0, 100), 3)
-                    .then((hits) =>
-                      hits.map((h) => ({
-                        mapId: h.mapId,
-                        mapTitle: h.mapTitle,
-                        topicId: h.topicId,
-                        title: h.title,
-                        snippet: h.snippet,
-                      })),
-                    )
-                    .catch(() => [])
-                : [];
             signal.throwIfAborted();
             measurement?.intent({
               groundingUsed: searchResult.usedWebSearch
@@ -993,6 +1022,12 @@ export async function handleAi(
                       : {}),
                     intentSpec,
                     ...(relatedKnowledge.length > 0 ? { relatedKnowledge } : {}),
+                    ...(chatRouted
+                      ? {
+                          chatMode: chatRouted.chatMode,
+                          preferCriticSpecialist: chatRouted.preferCriticSpecialist,
+                        }
+                      : {}),
                   },
                   emit,
                   signal,

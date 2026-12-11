@@ -103,7 +103,7 @@ export function useWebAiRuntime(tier: AiTier, onUpgradeToPro?: () => void, owner
         webSearchRequired: meta.webSearchRequired ?? prev?.webSearchRequired,
         imageSearchAvailable: meta.imageSearchAvailable ?? prev?.imageSearchAvailable,
         xSearchAvailable: meta.xSearchAvailable ?? prev?.xSearchAvailable,
-        multiModelCouncilAvailable: prev?.multiModelCouncilAvailable,
+        multiModelCouncilAvailable: meta.multiModelCouncilAvailable ?? prev?.multiModelCouncilAvailable,
         criticModelLabel: prev?.criticModelLabel,
         routerModelLabel: prev?.routerModelLabel,
         isMock: meta.isMock,

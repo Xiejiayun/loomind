@@ -19,12 +19,12 @@ import {
 import {
   AI_LIMITS,
   AiClientError,
-  AiSafeCommandSchema,
   isValidPalette,
   isValidSkeleton,
   isValidStructure,
   sanitizeAiMindmapPartial,
   sanitizeAiPlan,
+  sanitizeAiSafeCommands,
   serializeAiContext,
   type AiChatHistoryTurn,
   type AiClarifyEventData,
@@ -36,6 +36,7 @@ import {
   type AiIntent,
   type AiOutlineDraftEventData,
   type AiResearchMode,
+  type AiSafeChildItem,
   type AiSafeCommand,
   type AiSourcePassageInput,
   type AiSteerInput,
@@ -395,11 +396,7 @@ export function applyAiCommandsDetailed(
   const highlights: AiExecutionHighlight[] = [];
   let stepIdx = 0;
 
-  for (const rawOp of ops) {
-    const parsed = AiSafeCommandSchema.safeParse(rawOp);
-    if (!parsed.success) continue;
-    const op = parsed.data;
-
+  for (const op of sanitizeAiSafeCommands(ops)) {
     const doc = adapter.getDocument();
     const sheet = doc.sheets.find((s) => s.id === sheetId);
     if (!sheet) break;
@@ -452,17 +449,23 @@ export function applyAiCommandsDetailed(
         const batchCommands: MindmapCommand[] = [];
         const newHighlights: AiExecutionHighlight[] = [];
         let firstNewId: string | undefined;
-        for (const item of op.items.slice(0, 10)) {
+        let totalCreated = 0;
+
+        const appendChildItem = (parentId: string, item: AiSafeChildItem, depth: number) => {
           const cleanTitle = item.title.trim().slice(0, AI_LIMITS.MAX_TITLE_CHARS);
-          if (!cleanTitle) continue;
+          if (!cleanTitle) return;
           const newId = generateId("ai", deletedSet);
           deletedSet.add(newId);
-          if (!firstNewId) firstNewId = newId;
-          createdTitles.push(cleanTitle);
+          totalCreated += 1;
+          if (depth === 0) {
+            if (!firstNewId) firstNewId = newId;
+            createdTitles.push(cleanTitle);
+            newHighlights.push({ topicId: newId, title: cleanTitle });
+          }
           batchCommands.push({
             type: "topic/addChild",
             sheetId,
-            parentId: op.targetTopicId,
+            parentId,
             newId,
             title: createRichText(cleanTitle),
           });
@@ -570,7 +573,15 @@ export function applyAiCommandsDetailed(
               },
             });
           }
-          newHighlights.push({ topicId: newId, title: cleanTitle });
+          if (depth < 2 && item.children?.length) {
+            for (const nested of item.children.slice(0, 8)) {
+              appendChildItem(newId, nested, depth + 1);
+            }
+          }
+        };
+
+        for (const item of op.items.slice(0, 10)) {
+          appendChildItem(op.targetTopicId, item, 0);
         }
         if (batchCommands.length > 0) {
           const rejected =
@@ -578,24 +589,24 @@ export function applyAiCommandsDetailed(
               ? adapter.applyCommand(batchCommands[0], { coalesceKey })
               : adapter.applyCommand({ type: "batch", commands: batchCommands }, { coalesceKey });
           if (rejected) break;
-          applied += createdTitles.length;
-          addedNodes += createdTitles.length;
+          applied += totalCreated;
+          addedNodes += totalCreated;
           for (const h of newHighlights) {
             if (highlights.length < 6) highlights.push(h);
           }
         }
-        if (createdTitles.length > 0) {
+        if (totalCreated > 0) {
           stepIdx += 1;
           steps.push({
             id: `cmd-${stepIdx}`,
             phase: "execute",
             title: isEn
-              ? `Added ${createdTitles.length} child ${createdTitles.length === 1 ? "node" : "nodes"} under "${parentTitle}"`
-              : `在「${parentTitle}」下新增 ${createdTitles.length} 个子节点`,
+              ? `Added ${totalCreated} child ${totalCreated === 1 ? "node" : "nodes"} under "${parentTitle}"`
+              : `在「${parentTitle}」下新增 ${totalCreated} 个子节点`,
             detail: createdTitles.slice(0, 3).join(" · ") + (createdTitles.length > 3 ? "…" : ""),
             status: "done",
             topicId: firstNewId ?? op.targetTopicId,
-            count: createdTitles.length,
+            count: totalCreated,
           });
         }
         break;
@@ -1044,7 +1055,7 @@ export async function executeRemoteAiStream(opts: {
         locale,
         targetTopicId: targetTopicId ?? rootId,
         context,
-        ...(history && history.length > 0 ? { history: history.slice(-6) } : {}),
+        ...(history && history.length > 0 ? { history: history.slice(-10) } : {}),
         ...(sourcePassages && sourcePassages.length > 0 ? { sourcePassages: sourcePassages.slice(0, 24) } : {}),
         ...(userIntentHints ? { userIntentHints } : {}),
         ...(confirmedIntentSpec ? { confirmedIntentSpec } : {}),

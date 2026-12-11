@@ -19,8 +19,7 @@ import { evaluateAndRepairGeneratedMap } from "../../../packages/ai/src/quality.
 import { isChineseLocale, type Locale } from "@mindmap/core/i18n";
 import type { MindmapStructure } from "@mindmap/core";
 import { cleanSearchQuery } from "./ai-search.js";
-import { abortable, cancelAiBody, readAiText } from "./ai-lifecycle.js";
-import type { WorkerAiRequest } from "./ai-providers.js";
+import { callAuxiliaryJsonModel, type WorkerAiRequest } from "./ai-providers.js";
 
 const ULTRA_VAGUE_PROMPT_RE = /^(?:增长|出海|管理|架构|架构评审|性能|性能优化|安全|营销|产品|运营|团队|学习|创业|复盘|规划|战略|品牌|体验|效率|商业化|ai\s*应用|转型|创新|数据|研发|测试|部署|面试|晋升|职场|理财|growth|strategy|architecture|performance|security|marketing|product|operations|management|leadership|learning|startup|roadmap|scaling|branding|monetization|pricing|onboarding|ai|agent|agents|ai\s+agent|rust|cloud|testing|career)$/i;
 
@@ -695,7 +694,6 @@ export async function routeGenerateMapIntent(
   try {
     const baseUrl = routerBaseUrl;
     const apiKey = routerApiKey;
-    const routerDeadline = AbortSignal.any([signal, AbortSignal.timeout(4_500)]);
 
     const systemPrompt = [
       "You are Loomind's ultra-fast Intent Router. Classify the user's mind-map request into a compact JSON object.",
@@ -706,47 +704,31 @@ export async function routeGenerateMapIntent(
       "Allowed groundingPolicy: none (personal plan/brainstorm/framework), user_sources_only (pasted text/notes/docs), web_verify (latest facts/product docs/pricing/tech comparisons).",
     ].join("\n");
 
-    const response = await abortable(
-      fetch(`${baseUrl}/chat/completions`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${apiKey}`,
-        },
-        body: JSON.stringify({
-          model: dedicatedRouterModel,
-          messages: [
-            { role: "system", content: systemPrompt },
-            {
-              role: "user",
-              content: JSON.stringify({
-                prompt: req.prompt.slice(0, 1200),
-                hasSourcePassages: Boolean(req.sourcePassages?.length),
-                hints: req.userIntentHints,
-                baseline: {
-                  goalArchetype: baseline.spec.goalArchetype,
-                  recommendedStructure: baseline.spec.recommendedStructure,
-                  groundingPolicy: baseline.spec.groundingPolicy,
-                },
-              }),
-            },
-          ],
-          temperature: 0.1,
-          max_tokens: 320,
+    const rawContent = await callAuxiliaryJsonModel(
+      {
+        baseUrl,
+        apiKey,
+        model: dedicatedRouterModel,
+        mode: env.PRO_ROUTER_BASE_URL?.trim() ? "auto" : ((env.PRO_LLM_API_MODE?.trim().toLowerCase() || "auto") as "auto" | "responses" | "chat"),
+      },
+      {
+        systemPrompt,
+        userContent: JSON.stringify({
+          prompt: req.prompt.slice(0, 1200),
+          hasSourcePassages: Boolean(req.sourcePassages?.length),
+          hints: req.userIntentHints,
+          baseline: {
+            goalArchetype: baseline.spec.goalArchetype,
+            recommendedStructure: baseline.spec.recommendedStructure,
+            groundingPolicy: baseline.spec.groundingPolicy,
+          },
         }),
-        signal: routerDeadline,
-      }),
-      routerDeadline,
-      (late) => cancelAiBody(late.body, routerDeadline.reason),
+        temperature: 0.1,
+        maxTokens: 320,
+        timeoutMs: 4_500,
+      },
+      signal,
     );
-
-    if (!response.ok) {
-      await cancelAiBody(response.body);
-      return baseline;
-    }
-    const rawBodyText = await readAiText(response, routerDeadline, 64 * 1024);
-    const jsonBody = JSON.parse(rawBodyText) as { choices?: Array<{ message?: { content?: string } }> };
-    const rawContent = jsonBody?.choices?.[0]?.message?.content;
     if (!rawContent) return baseline;
 
     const rawObj = extractFirstBalancedJsonObject(rawContent);
@@ -821,6 +803,223 @@ export async function routeGenerateMapIntent(
 
     spec.routeTier = "A";
     return { spec, routeTier: "A", routerUsedModel: true };
+  } catch {
+    if (signal.aborted) throw signal.reason;
+    return baseline;
+  }
+}
+
+export type ChatRouteMode =
+  | "qa"
+  | "map_edit"
+  | "research_qa"
+  | "critique"
+  | "diverge"
+  | "media_request";
+
+export interface ChatRouteResult {
+  chatMode: ChatRouteMode;
+  searchQuery?: string;
+  searchAngles?: string[];
+  needsMediaSearch: boolean;
+  preferCriticSpecialist: boolean;
+  routerUsedModel: boolean;
+}
+
+const CHAT_MEDIA_REQUEST_RE = /(?:图|图片|配图|照片|插图|示意图|架构图|截图|海报|封面|\b(?:image|images|photo|photos|picture|pictures|visual|visuals|diagram|illustration)\b)/i;
+const CHAT_CRITIQUE_RE = /(?:盲点|质检|反方|质疑|漏洞|挑刺|红队|审视风险|批判|反对意见|\b(?:red\s*team|blind\s*spots?|critique|devil'?s\s+advocate|stress[- ]?test|counter[- ]?arguments?|poke\s+holes)\b)/i;
+const CHAT_DIVERGE_RE = /(?:跨界|反共识|二阶效应|发散|脑洞|另类视角|逆向思维|\b(?:diverge|contrarian|cross[- ]?domain|second[- ]?order|unconventional|lateral\s+thinking)\b)/i;
+const CHAT_PURE_EDIT_RE = /(?:重命名|改名|改标题|移动|挪到|调整|平衡|左右|排序|排列|加外框|聚类|概要|摘要|换配色|换布局|换结构|切到|改成|转为|拆分任务|待办|\b(?:rename|retitle|move|reorder|rearrange|balance|sort|left|right|boundary|cluster|summarize|summary|restyle|palette|layout|skeleton|structure|tasks?|todo)\b)/i;
+const CHAT_RESEARCH_RE = /(?:最新|查一下|搜索|联网|调研|数据|价格|定价|官方文档|基准|案例|对比|\b(?:latest|search|lookup|look\s+up|research|official\s+docs?|pricing|benchmark|metrics?|stats?|case\s+study|202[5-9])\b)/i;
+const CHAT_QA_RE = /(?:为什么|怎么|如何|是什么|有哪些|解释|区别|含义|多少|[?？]|\b(?:why|how|what|which|who|when|where|explain|compare|difference|summarize\s+what)\b)/i;
+const VALID_CHAT_MODES = new Set<ChatRouteMode>(["qa", "map_edit", "research_qa", "critique", "diverge", "media_request"]);
+
+function findOutlineTopicChain(
+  outline: unknown,
+  targetTopicId: string,
+): { rootTitle?: string; targetTitle?: string; parentTitle?: string } {
+  if (!outline || typeof outline !== "object" || Array.isArray(outline)) return {};
+  const rootObj = outline as { id?: unknown; title?: unknown; children?: unknown };
+  const rootTitle = typeof rootObj.title === "string" && rootObj.title.trim() ? rootObj.title.trim() : undefined;
+  const stack: Array<{ node: unknown; parentTitle?: string }> = [{ node: outline }];
+  while (stack.length > 0) {
+    const cur = stack.pop()!;
+    if (!cur.node || typeof cur.node !== "object" || Array.isArray(cur.node)) continue;
+    const obj = cur.node as { id?: unknown; title?: unknown; children?: unknown };
+    const title = typeof obj.title === "string" && obj.title.trim() ? obj.title.trim() : undefined;
+    if (obj.id === targetTopicId && title) {
+      return { rootTitle, targetTitle: title, parentTitle: cur.parentTitle };
+    }
+    if (Array.isArray(obj.children)) {
+      for (const child of obj.children) {
+        stack.push({ node: child, parentTitle: title ?? cur.parentTitle });
+      }
+    }
+  }
+  return { rootTitle };
+}
+
+function buildDeterministicChatSearchQuery(
+  req: WorkerAiRequest,
+  chatMode: ChatRouteMode,
+): string | undefined {
+  const prompt = req.prompt.trim();
+  const chain = findOutlineTopicChain(req.context?.outline, req.targetTopicId);
+  const focusTitle = chain.targetTitle && chain.targetTitle !== chain.rootTitle
+    ? (chain.rootTitle ? `${chain.rootTitle} ${chain.targetTitle}` : chain.targetTitle)
+    : (chain.targetTitle ?? chain.rootTitle);
+
+  if (!prompt) return focusTitle ? cleanSearchQuery(focusTitle) : undefined;
+
+  // When the user gives a short referential or structural command (e.g. "把左右分支平衡一下", "rename this",
+  // "展开这个节点", "查一下最新数据"), anchor the search query onto the actual map/topic subject.
+  const isReferential =
+    prompt.length <= 28 &&
+    /(?:这个|当前|该节点|这个分支|刚才|上面|这里|左右|一下|\b(?:this|that|here|current|above|it|them)\b)/i.test(prompt);
+  if ((chatMode === "map_edit" || isReferential) && focusTitle) {
+    const cleanedPrompt = cleanSearchQuery(prompt);
+    if (chatMode === "map_edit" && CHAT_PURE_EDIT_RE.test(prompt) && !CHAT_RESEARCH_RE.test(prompt)) {
+      return cleanSearchQuery(focusTitle);
+    }
+    if (!cleanedPrompt.toLowerCase().includes((chain.targetTitle ?? focusTitle).toLowerCase())) {
+      return cleanSearchQuery(`${focusTitle} ${cleanedPrompt}`);
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Deterministic <1ms chat turn classifier used as baseline for multi-model chat orchestration.
+ */
+export function buildDeterministicChatRoute(req: WorkerAiRequest): ChatRouteResult {
+  const prompt = req.prompt.trim();
+  const wantsImages = CHAT_MEDIA_REQUEST_RE.test(prompt);
+  const deep = req.researchMode === "deep" || req.userIntentHints?.researchMode === "deep";
+  const isCritique = CHAT_CRITIQUE_RE.test(prompt);
+  const isDiverge = !isCritique && CHAT_DIVERGE_RE.test(prompt);
+  const isPureEdit = CHAT_PURE_EDIT_RE.test(prompt) && !CHAT_RESEARCH_RE.test(prompt) && !wantsImages;
+  const isResearch = deep || CHAT_RESEARCH_RE.test(prompt);
+
+  let chatMode: ChatRouteMode;
+  if (wantsImages) chatMode = "media_request";
+  else if (isCritique) chatMode = "critique";
+  else if (isDiverge) chatMode = "diverge";
+  else if (isPureEdit) chatMode = "map_edit";
+  else if (isResearch) chatMode = "research_qa";
+  else if (CHAT_QA_RE.test(prompt)) chatMode = "qa";
+  else chatMode = "map_edit";
+
+  const searchQuery = buildDeterministicChatSearchQuery(req, chatMode);
+  const needsMediaSearch = Boolean(
+    wantsImages ||
+    deep ||
+    chatMode === "critique" ||
+    chatMode === "diverge",
+  );
+  const preferCriticSpecialist = Boolean(chatMode === "critique" || chatMode === "diverge");
+
+  return {
+    chatMode,
+    ...(searchQuery ? { searchQuery } : {}),
+    needsMediaSearch,
+    preferCriticSpecialist,
+    routerUsedModel: false,
+  };
+}
+
+/**
+ * Optional Stage 1 fast router for `chat` turns when `PRO_ROUTER_MODEL` is configured.
+ * Classifies sub-intent, refines contextual search queries using the selected node & history,
+ * and signals whether Grok media search or Critic specialist cooperation adds value.
+ */
+export async function routeChatIntent(
+  env: Env,
+  req: WorkerAiRequest,
+  signal: AbortSignal,
+): Promise<ChatRouteResult> {
+  const baseline = buildDeterministicChatRoute(req);
+  const dedicatedRouterModel = env.PRO_ROUTER_MODEL?.trim();
+  const routerBaseUrl = (env.PRO_ROUTER_BASE_URL?.trim() || env.PRO_LLM_BASE_URL?.trim() || "").replace(/\/+$/, "");
+  const routerApiKey = env.PRO_ROUTER_API_KEY?.trim() || env.PRO_LLM_API_KEY?.trim() || "";
+  if (!dedicatedRouterModel || !routerBaseUrl || !routerApiKey || !req.prompt.trim()) {
+    return baseline;
+  }
+
+  try {
+    const chain = findOutlineTopicChain(req.context?.outline, req.targetTopicId);
+    const systemPrompt = [
+      "You are Loomind's ultra-fast Chat Intent Router. Classify the user's follow-up chat turn on an existing mind map.",
+      "Output ONLY valid JSON with keys: chatMode, searchQuery (optional concise factual search query anchored to the map topic, never raw editing verbs), searchAngles (optional up to 3 angles for deep research), needsMediaSearch (boolean: true ONLY if images/diagrams/social sentiment genuinely help this turn), preferCriticSpecialist (boolean: true ONLY if user asks for red-team critique, blind spots, contrarian, or divergent brainstorming).",
+      "Allowed chatMode: qa, map_edit, research_qa, critique, diverge, media_request.",
+    ].join("\n");
+
+    const rawContent = await callAuxiliaryJsonModel(
+      {
+        baseUrl: routerBaseUrl,
+        apiKey: routerApiKey,
+        model: dedicatedRouterModel,
+        mode: env.PRO_ROUTER_BASE_URL?.trim() ? "auto" : ((env.PRO_LLM_API_MODE?.trim().toLowerCase() || "auto") as "auto" | "responses" | "chat"),
+      },
+      {
+        systemPrompt,
+        userContent: JSON.stringify({
+          prompt: req.prompt.slice(0, 800),
+          mapTitle: chain.rootTitle,
+          targetTopic: chain.targetTitle,
+          parentTopic: chain.parentTitle,
+          recentHistory: (req.history ?? []).slice(-4).map((h) => ({ role: h.role, content: h.content.slice(0, 200) })),
+          deepResearch: req.researchMode === "deep" || req.userIntentHints?.researchMode === "deep",
+          baseline: {
+            chatMode: baseline.chatMode,
+            needsMediaSearch: baseline.needsMediaSearch,
+            preferCriticSpecialist: baseline.preferCriticSpecialist,
+          },
+        }),
+        temperature: 0.1,
+        maxTokens: 220,
+        timeoutMs: 3_500,
+      },
+      signal,
+    );
+    if (!rawContent) return baseline;
+
+    const rawObj = extractFirstBalancedJsonObject(rawContent);
+    if (!rawObj) return baseline;
+
+    const chatMode: ChatRouteMode =
+      typeof rawObj.chatMode === "string" && VALID_CHAT_MODES.has(rawObj.chatMode as ChatRouteMode)
+        ? (rawObj.chatMode as ChatRouteMode)
+        : baseline.chatMode;
+    const rawQuery = typeof rawObj.searchQuery === "string" && rawObj.searchQuery.trim()
+      ? cleanSearchQuery(rawObj.searchQuery.trim().slice(0, 220))
+      : baseline.searchQuery;
+    const rawAngles = Array.isArray(rawObj.searchAngles)
+      ? rawObj.searchAngles
+          .filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+          .map((item) => item.trim().slice(0, 180))
+          .slice(0, 3)
+      : undefined;
+    const deep = req.researchMode === "deep" || req.userIntentHints?.researchMode === "deep";
+    const needsMediaSearch = Boolean(
+      baseline.needsMediaSearch ||
+      deep ||
+      chatMode === "media_request" ||
+      rawObj.needsMediaSearch === true,
+    );
+    const preferCriticSpecialist = Boolean(
+      chatMode === "critique" ||
+      chatMode === "diverge" ||
+      rawObj.preferCriticSpecialist === true,
+    );
+
+    return {
+      chatMode,
+      ...(rawQuery ? { searchQuery: rawQuery } : {}),
+      ...(rawAngles && rawAngles.length > 0 ? { searchAngles: rawAngles } : {}),
+      needsMediaSearch,
+      preferCriticSpecialist,
+      routerUsedModel: true,
+    };
   } catch {
     if (signal.aborted) throw signal.reason;
     return baseline;

@@ -839,6 +839,10 @@ export interface SearchBeforeGenerationOptions {
   searchQuery?: string;
   searchAngles?: readonly string[];
   researchMode?: "auto" | "deep" | "off";
+  /** When false (and `PRO_IMAGE_SEARCH_REQUIRED !== "true"`), skips launching parallel Grok media search on pure text chat turns. */
+  includeMediaSearch?: boolean;
+  /** Forces Grok `x_search` when a chat turn explicitly asks for critique / contrarian perspectives. */
+  includeXSearch?: boolean;
   ctx?: Pick<ExecutionContext, "waitUntil">;
 }
 
@@ -1519,7 +1523,7 @@ export async function searchWithProGateway(
   req: WorkerAiRequest,
   emit: StreamEmit,
   signal: AbortSignal,
-  options?: Pick<SearchBeforeGenerationOptions, "searchQuery" | "searchAngles" | "researchMode">,
+  options?: Pick<SearchBeforeGenerationOptions, "searchQuery" | "searchAngles" | "researchMode" | "includeMediaSearch" | "includeXSearch">,
 ): Promise<SearchBeforeGenerationResult> {
   signal.throwIfAborted();
   const isEn = Boolean(req.locale && !isChineseLocale(req.locale));
@@ -1527,9 +1531,10 @@ export async function searchWithProGateway(
   const mediaStep = { id: "media-search", phase: "search" };
   const plan = getGatewaySearchPlan(req, options?.searchQuery);
   const deep = req.intent === "deepDive" || (options?.researchMode ?? req.researchMode ?? req.userIntentHints?.researchMode) === "deep";
-  const includeXSearch = deep || req.intent === "critique" || req.intent === "diverge";
+  const includeXSearch = Boolean(options?.includeXSearch || deep || req.intent === "critique" || req.intent === "diverge");
   const grokEnabled = hasGrokMediaSearchConfig(env);
   const mandatoryImageSearch = isImageSearchRequired(env);
+  const wantsMediaSearch = mandatoryImageSearch || includeXSearch || options?.includeMediaSearch !== false;
   const plannedAngles = deep
     ? planMultiAngleSearchQueries(plan, { extraAngles: options?.searchAngles })
     : [{ angle: "primary" as const, query: plan.query }];
@@ -1539,7 +1544,7 @@ export async function searchWithProGateway(
 
   const primaryEndpoint = resolvePrimarySearchEndpoint(env);
   const primaryUsesGrok = primaryEndpoint?.toolMode === "web_search";
-  const runGrokParallel = grokEnabled && (!primaryUsesGrok || includeXSearch);
+  const runGrokParallel = grokEnabled && wantsMediaSearch && (!primaryUsesGrok || includeXSearch);
   const progressiveMedia = runGrokParallel && !mandatoryImageSearch;
 
   const runningTitle = progressiveMedia

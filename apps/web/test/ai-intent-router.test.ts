@@ -3,10 +3,16 @@ import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { getPlatformProxy, type PlatformProxy } from "wrangler";
 import { handleAi } from "../worker/ai.js";
-import { buildDeterministicIntentSpec, routeGenerateMapIntent } from "../worker/ai-intent-router.js";
+import {
+  buildDeterministicChatRoute,
+  buildDeterministicIntentSpec,
+  routeChatIntent,
+  routeGenerateMapIntent,
+} from "../worker/ai-intent-router.js";
 import {
   buildSystemPrompt,
   buildUserPrompt,
+  clearProviderCapabilityCache,
   GENERATE_MAP_JSON_SCHEMA,
   runProOpenAiStream,
   type WorkerAiIntent,
@@ -849,5 +855,435 @@ describe("Worker Wave 2: Stage 1 Intent Router, Tier A/B/C routing, Tavily decou
     });
     expect(offlineSys).toContain("Omit `citations` when no external search results");
     expect(standardSys).toContain("Grounded evidence & provenance");
+  });
+
+  it("classifies chat turns deterministically and upgrades via PRO_ROUTER_MODEL with /chat -> /responses fallback", async () => {
+    clearProviderCapabilityCache();
+
+    // 1) Pure structural edit anchors searchQuery to the selected map topic and skips wasted media search
+    const pureEdit = buildDeterministicChatRoute({
+      tier: "pro",
+      intent: "chat",
+      prompt: "把左右分支平衡一下",
+      targetTopicId: "t-arch",
+      locale: "zh",
+      context: {
+        sheetId: "s1",
+        activeTopicId: "t-arch",
+        outline: {
+          id: "root",
+          title: "Cloudflare Workers 架构",
+          children: [{ id: "t-arch", title: "边缘存储" }],
+        },
+      },
+    });
+    expect(pureEdit.chatMode).toBe("map_edit");
+    expect(pureEdit.searchQuery).toContain("Cloudflare Workers");
+    expect(pureEdit.searchQuery).toContain("边缘存储");
+    expect(pureEdit.needsMediaSearch).toBe(false);
+    expect(pureEdit.preferCriticSpecialist).toBe(false);
+
+    // 2) Critique & media requests activate specialist routing and media search respectively
+    const critique = buildDeterministicChatRoute({
+      tier: "pro",
+      intent: "chat",
+      prompt: "帮我红队质疑一下这个方案有哪些盲点和风险",
+      targetTopicId: "root",
+      locale: "zh",
+    });
+    expect(critique.chatMode).toBe("critique");
+    expect(critique.preferCriticSpecialist).toBe(true);
+    expect(critique.needsMediaSearch).toBe(true);
+
+    const mediaReq = buildDeterministicChatRoute({
+      tier: "pro",
+      intent: "chat",
+      prompt: "给主要节点配几张高清实景图",
+      targetTopicId: "root",
+      locale: "zh",
+    });
+    expect(mediaReq.chatMode).toBe("media_request");
+    expect(mediaReq.needsMediaSearch).toBe(true);
+
+    // 3) Dedicated PRO_ROUTER_MODEL gracefully falls back from 405 /chat/completions to /responses
+    const hitUrls: string[] = [];
+    vi.stubGlobal("fetch", async (input: string | URL) => {
+      const url = String(input);
+      hitUrls.push(url);
+      if (url.endsWith("/chat/completions")) {
+        return new Response("Method Not Allowed", { status: 405 });
+      }
+      return new Response(
+        JSON.stringify({
+          output_text: JSON.stringify({
+            chatMode: "research_qa",
+            searchQuery: "Cloudflare D1 read replication latency benchmark 2026",
+            searchAngles: ["D1 read replication latency", "D1 vs Turso pricing"],
+            needsMediaSearch: false,
+            preferCriticSpecialist: false,
+          }),
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    });
+
+    const routed = await routeChatIntent(
+      {
+        ...platform.env,
+        PRO_LLM_BASE_URL: "https://gateway.test/v1",
+        PRO_LLM_API_KEY: "key",
+        PRO_ROUTER_MODEL: "gemini-4-neon",
+      } as unknown as Env,
+      {
+        tier: "pro",
+        intent: "chat",
+        prompt: "查一下它最新延迟表现",
+        targetTopicId: "t-d1",
+        locale: "zh",
+        context: {
+          sheetId: "s1",
+          activeTopicId: "t-d1",
+          outline: { id: "root", title: "Cloudflare D1", children: [{ id: "t-d1", title: "Read Replication" }] },
+        },
+      },
+      new AbortController().signal,
+    );
+
+    expect(hitUrls).toEqual([
+      "https://gateway.test/v1/chat/completions",
+      "https://gateway.test/v1/responses",
+    ]);
+    expect(routed.routerUsedModel).toBe(true);
+    expect(routed.chatMode).toBe("research_qa");
+    expect(routed.searchQuery).toContain("Cloudflare D1 read replication");
+    expect(routed.searchAngles).toHaveLength(2);
+    expect(routed.needsMediaSearch).toBe(false);
+  });
+
+  it("streams incremental chat message_delta frames, strips fabricated citations/images, supports chat Council pass, routes critique chat to PRO_CRITIC_MODEL, and falls back on plain prose Q&A", async () => {
+    clearProviderCapabilityCache();
+    const calledModels: string[] = [];
+    const encoder = new TextEncoder();
+
+    const makeSseResponse = (chunks: string[]) =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            for (const c of chunks) {
+              controller.enqueue(
+                encoder.encode(`data: ${JSON.stringify({ type: "response.output_text.delta", delta: c })}\n\n`),
+              );
+            }
+            controller.close();
+          },
+        }),
+        { status: 200, headers: { "Content-Type": "text/event-stream; charset=utf-8" } },
+      );
+
+    let scenario: "council_stream" | "critic_specialist" | "plain_prose" = "council_stream";
+    vi.stubGlobal("fetch", async (input: string | URL, init?: RequestInit) => {
+      const url = String(input);
+      const body = JSON.parse(String(init?.body ?? "{}")) as { model?: string };
+      calledModels.push(String(body.model ?? ""));
+
+      if (scenario === "council_stream") {
+        if (body.model === "grok-4.7") {
+          // Verify Council Challenger handles /chat/completions -> 405 -> /responses seamlessly
+          if (url.endsWith("/chat/completions")) {
+            return new Response("Method Not Allowed", { status: 405 });
+          }
+          return new Response(
+            JSON.stringify({
+              output_text: JSON.stringify({
+                counterpoint: "还需警惕跨区写放大与冷启动 tail latency 风险。",
+                extraOps: [
+                  {
+                    kind: "addChildren",
+                    targetTopicId: "t1",
+                    items: [
+                      {
+                        title: "反方盲点：写放大成本",
+                        citations: [
+                          { id: "c-good", sourceName: "Official", sourceKind: "web", url: "https://docs.example.com/d1" },
+                          { id: "c-fake", sourceName: "Fake", sourceKind: "web", url: "https://hallucinated.example/404" },
+                        ],
+                      },
+                    ],
+                  },
+                ],
+              }),
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        // Primary model streaming JSON in multiple chunks with nested children + unverified citation/image
+        const jsonPayload = JSON.stringify({
+          message: "已为你补充核心缓存策略与多级细节，并核对了官方文档来源。",
+          ops: [
+            {
+              kind: "addChildren",
+              targetTopicId: "t1",
+              items: [
+                {
+                  title: "分层缓存策略",
+                  citations: [
+                    { id: "c-1", sourceName: "D1 Docs", sourceKind: "web", url: "https://docs.example.com/d1#cache" },
+                    { id: "c-fake", sourceName: "Hallucinated", sourceKind: "web", url: "https://fake.example.com/nope" },
+                  ],
+                  image: { url: "https://cdn.example.com/unverified.png", alt: "Unverified" },
+                  children: [
+                    {
+                      title: "边缘 KV 二级缓存",
+                      image: { url: "https://cdn.example.com/verified.png", alt: "Verified" },
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        });
+        return makeSseResponse([
+          jsonPayload.slice(0, 26),
+          jsonPayload.slice(26, 56),
+          jsonPayload.slice(56),
+        ]);
+      }
+
+      if (scenario === "critic_specialist") {
+        return new Response(
+          JSON.stringify({
+            output_text: JSON.stringify({
+              message: "发现两处核心假设漏洞。",
+              ops: [{ kind: "addChildren", targetTopicId: "t1", items: [{ title: "假设盲点 1" }] }],
+            }),
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+
+      // plain_prose Q&A fallback
+      return new Response(
+        JSON.stringify({
+          output_text: "根据当前导图，建议优先将读多写少的公开视图迁移到边缘只读副本，预计可将 P95 延迟从 120ms 降至 25ms 以内。",
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    });
+
+    const env = {
+      ...platform.env,
+      PRO_LLM_BASE_URL: "https://gateway.test/v1",
+      PRO_LLM_API_KEY: "key",
+      PRO_LLM_MODEL: "gpt-6.2-sol",
+      PRO_CRITIC_MODEL: "grok-4.7",
+    } as unknown as Env;
+
+    // 1) Chat + councilMode: progressive message_delta + grounded op sanitization + Critic counterpoint
+    const events1: Array<{ event: string; data: unknown }> = [];
+    await runProOpenAiStream(
+      env,
+      {
+        tier: "pro",
+        intent: "chat",
+        prompt: "细化缓存策略",
+        targetTopicId: "t1",
+        locale: "zh",
+        councilMode: true,
+        searchResults: [{ title: "D1 Docs", url: "https://docs.example.com/d1", domain: "docs.example.com", sourceType: "official" }],
+        searchImages: [{ title: "Cache Diagram", imageUrl: "https://cdn.example.com/verified.png", domain: "cdn.example.com" }],
+      },
+      (event, data) => events1.push({ event, data }),
+      new AbortController().signal,
+    );
+
+    expect(calledModels).toContain("gpt-6.2-sol");
+    expect(calledModels).toContain("grok-4.7");
+    const deltas1 = events1
+      .filter((e) => e.event === "message_delta")
+      .map((e) => String((e.data as { delta?: string }).delta ?? ""));
+    expect(deltas1.length).toBeGreaterThanOrEqual(2);
+    const fullStreamedMessage = deltas1.join("");
+    expect(fullStreamedMessage).toContain("已为你补充核心缓存策略与多级细节，并核对了官方文档来源。");
+    expect(fullStreamedMessage).toContain("反方视角与盲点提醒");
+    expect(fullStreamedMessage).toContain("写放大");
+
+    const allOps1 = events1
+      .filter((e) => e.event === "commands")
+      .flatMap((e) =>
+        ((e.data as {
+          ops?: Array<{
+            kind: string;
+            items?: Array<{
+              title: string;
+              citations?: Array<{ url?: string }>;
+              image?: { url?: string };
+              children?: Array<{ title: string; image?: { url?: string } }>;
+            }>;
+          }>;
+        }).ops ?? []),
+      );
+    expect(allOps1).toHaveLength(2);
+    const primaryItem = allOps1[0].items?.[0];
+    expect(primaryItem?.citations?.map((c) => c.url)).toEqual(["https://docs.example.com/d1#cache"]);
+    expect(primaryItem?.image).toBeUndefined();
+    expect(primaryItem?.children?.[0]?.image?.url).toBe("https://cdn.example.com/verified.png");
+    const councilItem = allOps1[1].items?.[0];
+    expect(councilItem?.title).toContain("写放大");
+    expect(councilItem?.citations?.map((c) => c.url)).toEqual(["https://docs.example.com/d1"]);
+
+    // User-facing step titles must never leak internal model names
+    for (const stepEv of events1.filter((e) => e.event === "step")) {
+      const title = String((stepEv.data as { title?: unknown }).title ?? "");
+      expect(title).not.toMatch(/grok|gpt|gemini|多模型|反方挑战者/i);
+    }
+
+    // 2) Critique chat turn with preferCriticSpecialist routes directly to PRO_CRITIC_MODEL
+    scenario = "critic_specialist";
+    calledModels.length = 0;
+    const events2: Array<{ event: string; data: unknown }> = [];
+    await runProOpenAiStream(
+      env,
+      {
+        tier: "pro",
+        intent: "chat",
+        chatMode: "critique",
+        preferCriticSpecialist: true,
+        prompt: "找出这里的假设漏洞",
+        targetTopicId: "t1",
+        locale: "zh",
+        searchResults: [],
+      },
+      (event, data) => events2.push({ event, data }),
+      new AbortController().signal,
+    );
+    expect(calledModels).toEqual(["grok-4.7"]);
+    expect(events2.some((e) => e.event === "commands")).toBe(true);
+
+    // 3) Plain prose Q&A output degrades gracefully instead of failing with INVALID_OUTPUT
+    scenario = "plain_prose";
+    calledModels.length = 0;
+    const events3: Array<{ event: string; data: unknown }> = [];
+    await runProOpenAiStream(
+      env,
+      {
+        tier: "pro",
+        intent: "chat",
+        prompt: "哪个方案延迟更低？",
+        targetTopicId: "t1",
+        locale: "zh",
+        searchResults: [],
+      },
+      (event, data) => events3.push({ event, data }),
+      new AbortController().signal,
+    );
+    const proseMsg = events3
+      .filter((e) => e.event === "message_delta")
+      .map((e) => String((e.data as { delta?: string }).delta ?? ""))
+      .join("");
+    expect(proseMsg).toContain("P95 延迟从 120ms 降至 25ms 以内");
+    expect(events3.some((e) => e.event === "commands")).toBe(false);
+    expect(events3.some((e) => e.event === "done")).toBe(true);
+  });
+
+  it("skips unnecessary Grok media search on pure chat edits while preserving mandatory web search and workspace knowledge continuity", async () => {
+    clearProviderCapabilityCache();
+    const jobs: Promise<unknown>[] = [];
+    const fetchedBodies: Array<{ url: string; model?: string; tools?: Array<{ type?: string }> }> = [];
+
+    vi.stubGlobal("fetch", async (input: string | URL, init?: RequestInit) => {
+      const url = String(input);
+      const body = init?.body ? (JSON.parse(String(init.body)) as { model?: string; tools?: Array<{ type?: string }> }) : {};
+      fetchedBodies.push({ url, model: body.model, tools: body.tools });
+
+      // Gateway web search (Responses API with web_search tool)
+      if (Array.isArray(body.tools) && body.tools.some((t) => t.type === "web_search" || t.type === "web_search_preview")) {
+        return new Response(
+          JSON.stringify({
+            status: "completed",
+            output: [
+              {
+                type: "web_search_call",
+                status: "completed",
+                action: {
+                  type: "search",
+                  sources: [{ url: "https://developers.cloudflare.com/workers/", title: "CF Docs" }],
+                },
+              },
+              {
+                type: "message",
+                content: [
+                  {
+                    type: "output_text",
+                    text: "Cloudflare Workers architecture best practices.",
+                    annotations: [
+                      { type: "url_citation", url: "https://developers.cloudflare.com/workers/", title: "CF Docs" },
+                    ],
+                  },
+                ],
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+
+      // Main LLM chat edit response
+      return new Response(
+        JSON.stringify({
+          output_text: JSON.stringify({
+            message: "已将左右分支重新平衡。",
+            ops: [{ kind: "setStyle", structure: "mindmap" }],
+          }),
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    });
+
+    const env = {
+      ...platform.env,
+      AUTH_ORIGIN: origin,
+      SESSION_SECRET: "test-secret",
+      PRO_LLM_BASE_URL: "https://gateway.test/v1",
+      PRO_LLM_API_KEY: "key",
+      PRO_LLM_MODEL: "gpt-6.2-sol",
+      PRO_WEB_SEARCH_REQUIRED: "true",
+      PRO_MEDIA_SEARCH_MODEL: "grok-4.7",
+      AI_PRO_DAILY_LIMIT: "10",
+    } as unknown as Env;
+
+    const req = new Request(`${origin}/api/ai/stream`, {
+      method: "POST",
+      headers: { Origin: origin, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        tier: "pro",
+        intent: "chat",
+        prompt: "把左右分支平衡一下",
+        targetTopicId: "root",
+        locale: "zh",
+        context: {
+          sheetId: "s1",
+          activeTopicId: "root",
+          outline: { id: "root", title: "Cloudflare Workers", children: [{ id: "c1", title: "KV" }] },
+        },
+      }),
+    });
+
+    const res = await handleAi(
+      req,
+      env,
+      "chat-skip-media-user",
+      "/api/ai/stream",
+      { waitUntil: (p) => { jobs.push(p); } },
+    );
+    const text = await res.text();
+    await Promise.all(jobs);
+
+    expect(res.status).toBe(200);
+    expect(text).toContain("event: meta");
+    expect(text).toContain('"multiModelCouncilAvailable":false');
+    expect(text).toContain("已将左右分支重新平衡");
+    // Mandatory primary web search still ran, while Grok media search (`grok-4.7`) was NOT wasted on a pure layout edit
+    expect(fetchedBodies.some((b) => Array.isArray(b.tools) && b.tools.some((t) => t.type === "web_search" || t.type === "web_search_preview"))).toBe(true);
+    expect(fetchedBodies.some((b) => b.model === "grok-4.7")).toBe(false);
   });
 });

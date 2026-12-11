@@ -9,6 +9,7 @@ import {
   buildAssumptionPivotPrompt,
   buildAssumptionPivotSteer,
   buildChatSourcePassages,
+  buildMultiTurnChatHistory,
   countTopicSubtree,
   filterProposalSelectedChildren,
   resolveUndoableAiMessageId,
@@ -403,5 +404,42 @@ describe("Wave 3 Editor Craft helpers & Spatial Diff", () => {
     expect(shouldAutoFitStreamingBounds({ isStreaming: true, userMovedCamera: true, prevBounds: small, nextBounds: grown, viewport: vp })).toBe(false);
     expect(shouldAutoFitStreamingBounds({ isStreaming: true, userMovedCamera: false, prevBounds: small, nextBounds: tinyDelta, viewport: vp })).toBe(false);
     expect(shouldAutoFitStreamingBounds({ isStreaming: true, userMovedCamera: false, prevBounds: small, nextBounds: grown, viewport: vp })).toBe(true);
+  });
+
+  it("builds multi-turn chat history with 10-turn retention, filtering failed turns, and encoding Spatial Diff outcomes", () => {
+    const msgs: AiChatMessage[] = [
+      { id: "u1", role: "user", content: "First turn" },
+      { id: "a1", role: "assistant", content: "Failed response", status: "error" },
+      { id: "a2", role: "assistant", content: "Stopped response", status: "stopped" },
+      { id: "a3", role: "assistant", content: "Still streaming...", pending: true, status: "running" },
+      ...Array.from({ length: 12 }, (_, idx): AiChatMessage => ({
+        id: `m-${idx}`,
+        role: idx % 2 === 0 ? "user" : "assistant",
+        content: idx === 11 ? "X".repeat(900) : `Message ${idx}`,
+        ...(idx === 9
+          ? {
+              mutation: { summary: "Added 3 children", targetTopicId: "t1" },
+              proposals: [
+                { id: "p1", kind: "add", sheetId: "s1", targetTopicId: "t1", targetTitle: "Branch", title: "Add A", op: { kind: "setTitle", targetTopicId: "t1", title: "A" }, status: "pending" },
+                { id: "p2", kind: "modify", sheetId: "s1", targetTopicId: "t1", targetTitle: "Branch", title: "Note B", op: { kind: "setTitle", targetTopicId: "t1", title: "B" }, status: "pending" },
+              ],
+            }
+          : {}),
+      })),
+    ];
+
+    const liveProposals: NonNullable<AiChatMessage["proposals"]> = [
+      { id: "p1", kind: "add", sheetId: "s1", targetTopicId: "t1", targetTitle: "Branch", title: "Add A", op: { kind: "setTitle", targetTopicId: "t1", title: "A" }, status: "accepted" },
+      { id: "p2", kind: "modify", sheetId: "s1", targetTopicId: "t1", targetTitle: "Branch", title: "Note B", op: { kind: "setTitle", targetTopicId: "t1", title: "B" }, status: "rejected" },
+    ];
+
+    const history = buildMultiTurnChatHistory(msgs, liveProposals);
+    expect(history).toHaveLength(10);
+    expect(history.some((h) => h.content.includes("Failed") || h.content.includes("Stopped") || h.content.includes("Still streaming"))).toBe(false);
+    expect(history[history.length - 1].content.length).toBe(800);
+    const withProposals = history.find((h) => h.content === "Message 9");
+    expect(withProposals?.resultSummary).toContain("Added 3 children");
+    expect(withProposals?.resultSummary).toContain("accepted=1");
+    expect(withProposals?.resultSummary).toContain("rejected=1");
   });
 });

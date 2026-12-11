@@ -2,6 +2,7 @@ import {
   extractSourcePassages,
   inferPromptLanguage,
   resolveContentLocale,
+  type AiChatHistoryTurn,
   type AiProposalItem,
   type AiSourcePassageInput,
   type AiSteerInput,
@@ -27,6 +28,57 @@ const RETRYABLE_EXPLICIT_ACTIONS = new Set<string>([
   "restyle",
   "critique",
 ]);
+
+/**
+ * Builds clean multi-turn conversation history for AI follow-up turns:
+ * - Excludes pending, error, and stopped assistant turns so failure notices don't pollute context.
+ * - Retains up to 10 recent turns with 800-char content budget.
+ * - Appends compact accepted/rejected Spatial Diff review outcomes so follow-up turns know what the user kept.
+ */
+export function buildMultiTurnChatHistory(
+  messages: readonly AiChatMessage[],
+  liveProposals?: readonly AiProposalItem[],
+): AiChatHistoryTurn[] {
+  const statusById = liveProposals?.length
+    ? new Map(liveProposals.map((p) => [p.id, p.status]))
+    : null;
+
+  return messages
+    .filter((m) => {
+      if (m.pending || !m.content.trim()) return false;
+      if (m.role === "assistant" && (m.status === "error" || m.status === "stopped")) return false;
+      return true;
+    })
+    .slice(-10)
+    .map((m) => {
+      let proposalSummary = "";
+      if (m.role === "assistant" && m.proposals && m.proposals.length > 0) {
+        let accepted = 0;
+        let rejected = 0;
+        let pending = 0;
+        for (const prop of m.proposals) {
+          const st = statusById?.get(prop.id) ?? prop.status;
+          if (st === "accepted") accepted += 1;
+          else if (st === "rejected") rejected += 1;
+          else pending += 1;
+        }
+        const parts: string[] = [];
+        if (accepted > 0) parts.push(`accepted=${accepted}`);
+        if (rejected > 0) parts.push(`rejected=${rejected}`);
+        if (pending > 0) parts.push(`pending=${pending}`);
+        if (parts.length > 0) proposalSummary = `proposals(${parts.join(",")})`;
+      }
+      const baseResult = (m.outcome?.summary ?? m.mutation?.summary)?.slice(0, 200);
+      const resultSummary = [baseResult, proposalSummary].filter(Boolean).join(" | ").slice(0, 260);
+      return {
+        role: m.role,
+        content: (m.contextLabel ? `@${m.contextLabel}: ${m.content}` : m.content).slice(0, 800),
+        ...(m.plan?.goal ? { planSummary: m.plan.goal.slice(0, 200) } : {}),
+        ...(resultSummary ? { resultSummary } : {}),
+        ...(m.outcome?.highlights?.length ? { topicIds: m.outcome.highlights.slice(0, 6).map((topic) => topic.topicId) } : {}),
+      };
+    });
+}
 
 /**
  * Resolves the explicit action to preserve when retrying a failed AI message.

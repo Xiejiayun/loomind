@@ -38,7 +38,6 @@ import {
   AiClientError,
   buildExternalImageAttachment,
   executeRemoteAiStream,
-  type AiChatHistoryTurn,
   type AiExecutionStep,
   type AiProposalItem,
   type AiSearchImage,
@@ -56,6 +55,7 @@ import { useMindmapStore, useMindmapStoreApi } from "../context.js";
 import { useEditorI18n } from "../i18n.js";
 import {
   buildChatSourcePassages,
+  buildMultiTurnChatHistory,
   countTopicSubtree,
   resolveRetryExplicitAction,
   resolveReusableSourcePassages,
@@ -126,19 +126,6 @@ function upsertStepList(list: AiExecutionStep[] | undefined, next: AiExecutionSt
   const copy = current.slice();
   copy[idx] = next;
   return copy;
-}
-
-function buildMultiTurnHistory(messages: AiChatMessage[]): AiChatHistoryTurn[] {
-  return messages
-    .filter((m) => !m.pending && m.content.trim().length > 0)
-    .slice(-6)
-    .map((m) => ({
-      role: m.role,
-      content: (m.contextLabel ? `@${m.contextLabel}: ${m.content}` : m.content).slice(0, 400),
-      ...(m.plan?.goal ? { planSummary: m.plan.goal.slice(0, 200) } : {}),
-      ...(m.outcome?.summary ? { resultSummary: m.outcome.summary.slice(0, 200) } : {}),
-      ...(m.outcome?.highlights?.length ? { topicIds: m.outcome.highlights.slice(0, 6).map((topic) => topic.topicId) } : {}),
-    }));
 }
 
 export const AiChatPanel: React.FC<AiChatPanelProps> = ({
@@ -273,6 +260,31 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
     onMessagesChange?.(messages);
   }, [messages, onMessagesChange]);
 
+  // Keep message-embedded proposal statuses in sync when the user accepts/rejects Spatial Diff proposals
+  useEffect(() => {
+    if (!pendingProposals || pendingProposals.length === 0) return;
+    const statusById = new Map(pendingProposals.map((p) => [p.id, p.status]));
+    setMessages((prev) => {
+      let changed = false;
+      const next = prev.map((m) => {
+        if (!m.proposals?.length) return m;
+        let msgChanged = false;
+        const nextProps = m.proposals.map((prop) => {
+          const liveStatus = statusById.get(prop.id);
+          if (liveStatus && liveStatus !== prop.status) {
+            msgChanged = true;
+            return { ...prop, status: liveStatus };
+          }
+          return prop;
+        });
+        if (!msgChanged) return m;
+        changed = true;
+        return { ...m, proposals: nextProps };
+      });
+      return changed ? next : prev;
+    });
+  }, [pendingProposals]);
+
   const sheet = useMemo(
     () => doc.sheets.find((s) => s.id === doc.activeSheetId) ?? doc.sheets[0],
     [doc],
@@ -388,7 +400,13 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
     const nowIso = new Date().toISOString();
     const userMsgId = `u-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     const assistantMsgId = `a-${Date.now() + 1}-${Math.random().toString(36).slice(2, 6)}`;
-    const history = buildMultiTurnHistory(messagesRef.current);
+    const history = buildMultiTurnChatHistory(messagesRef.current, pendingProposals);
+    const effectiveSourcePassages =
+      sliced.sourcePassages && sliced.sourcePassages.length > 0
+        ? sliced.sourcePassages
+        : intent === "chat"
+          ? resolveReusableSourcePassages(undefined, messagesRef.current)
+          : undefined;
 
     const userMessage: AiChatMessage = {
       id: userMsgId,
@@ -424,6 +442,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
     abortRef.current = controller;
     const startingNodes = countTopicSubtree(sheet.rootTopic);
     let sawMapMutation = false;
+    let streamedDeltaText = "";
 
     const effectiveReviewMode = shouldAutoEnableSpatialDiff({
       intent,
@@ -471,6 +490,12 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
             m.id === assistantMsgId ? { ...m, steps: upsertStepList(m.steps, ev.data) } : m,
           ),
         );
+      } else if (ev.event === "message_delta" && ev.data.delta) {
+        streamedDeltaText += ev.data.delta;
+        const liveText = streamedDeltaText;
+        setMessages((prev) =>
+          prev.map((m) => (m.id === assistantMsgId ? { ...m, content: liveText } : m)),
+        );
       } else if (ev.event === "map_patch") {
         sawMapMutation = true;
       }
@@ -495,7 +520,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
         targetTopicId: targetId,
         selectedTopicIds: targetId ? (extras?.forceTargetTopicId ? [targetId] : selectedTopicIds) : [],
         history,
-        sourcePassages: sliced.sourcePassages,
+        sourcePassages: effectiveSourcePassages,
         userIntentHints: extras?.userIntentHints,
         confirmedIntentSpec: extras?.confirmedIntentSpec,
         clarificationAnswers: extras?.clarificationAnswers,
@@ -795,6 +820,11 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
                           </span>
                           <div className="min-w-0">
                             <span className="leading-snug">{step.title}</span>
+                            {step.detail && (
+                              <div className={`truncate text-[10px] leading-snug ${mutedTextCls}`}>
+                                {step.detail}
+                              </div>
+                            )}
                           </div>
                         </div>
                         {canFocus && (
@@ -1201,7 +1231,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
                       />
                     )}
 
-                    <div className={`text-[12.5px] leading-relaxed ${msg.pending ? mutedTextCls : ""}`}>
+                    <div className={`whitespace-pre-wrap break-words text-[12.5px] leading-relaxed ${msg.pending && msg.content === t.aiChat.pending ? mutedTextCls : ""}`}>
                       {msg.content}
                     </div>
 

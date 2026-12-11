@@ -6,8 +6,8 @@ import {
   type AiTransport,
 } from "./protocol.js";
 
-/** Maximum buffered characters for a single incomplete SSE frame (~512 KiB). */
-export const MAX_SSE_BUFFER_CHARS = 512_000;
+/** Maximum buffered characters for a single incomplete SSE frame (aligned with Worker 1 MiB frame cap). */
+export const MAX_SSE_BUFFER_CHARS = 1_048_576;
 
 function mapHttpStatusToCode(status: number, bodyCode?: string): AiErrorCode {
   if (bodyCode) {
