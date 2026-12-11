@@ -1123,3 +1123,19 @@ describe("CRDT remote sync, 409 auto-reconcile, and conflict resolution", () => 
     ws.close();
   });
 });
+
+describe("app shell scroll containment CSS invariants", () => {
+  it("establishes positioning contexts on .lm-app-shell and .lm-sidebar-scroll so absolute descendants cannot trigger an outer document scrollbar", () => {
+    const cssPath = fileURLToPath(new URL("../src/app-shell.css", import.meta.url));
+    const css = readFileSync(cssPath, "utf8");
+
+    const appShellBlock = css.match(/\.lm-app-shell\s*\{([^}]*)\}/)?.[1] ?? "";
+    expect(appShellBlock).toMatch(/position:\s*relative\b/);
+    expect(appShellBlock).toMatch(/height:\s*100dvh\b/);
+    expect(appShellBlock).toMatch(/overflow:\s*hidden\b/);
+
+    const sidebarScrollBlock = css.match(/\.lm-sidebar-scroll\s*\{([^}]*)\}/)?.[1] ?? "";
+    expect(sidebarScrollBlock).toMatch(/position:\s*relative\b/);
+    expect(sidebarScrollBlock).toMatch(/overflow-y:\s*auto\b/);
+  });
+});

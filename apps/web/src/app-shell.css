@@ -17,7 +17,7 @@
 .lm-theme .outline-none:focus-visible, .lm-portal-scope .outline-none:focus-visible { outline: none; }
 .lm-theme a { color: inherit; text-decoration: none; }
 .lm-theme :where(h1, h2, h3, p):not(.lm-editor-theme *) { margin-top: 0; }
-.lm-sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }
+.lm-sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); clip-path: inset(50%); white-space: nowrap; border: 0; }
 .lm-muted { color: var(--lm-text-secondary); }
 .lm-eyebrow { color: var(--lm-text-muted); font: 600 10px/1.4 ui-monospace, "SFMono-Regular", Consolas, monospace; letter-spacing: .1em; text-transform: uppercase; }
 .lm-live-dot { display: inline-block; width: 6px; height: 6px; flex: none; margin-right: 7px; border-radius: 50%; background: var(--lm-status-ok); vertical-align: 1px; }
@@ -1542,6 +1542,7 @@
    UNIFIED LINEAR APP SHELL (Workspace + Persistent Editor)
    ========================================================= */
 .lm-app-shell {
+  position: relative;
   display: grid;
   grid-template-columns: 248px minmax(0, 1fr);
   width: 100%;
@@ -1645,6 +1646,7 @@
 }
 
 .lm-sidebar-scroll {
+  position: relative;
   flex: 1;
   min-height: 0;
   overflow-y: auto;
