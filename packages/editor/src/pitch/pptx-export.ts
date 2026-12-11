@@ -382,6 +382,10 @@ export async function exportPitchV2ToPptx(
   pptx.author = "Loomind";
 
   const bgHex = hex6(theme.bgCanvas);
+  const bgHeroHex = hex6(theme.bgHero);
+  const textOnHeroHex = hex6(theme.textOnHero);
+  const textMutedOnHeroHex = hex6(theme.textMutedOnHero);
+  const heroAccentHex = hex6(theme.heroAccent);
   const surfaceHex = hex6(theme.bgSurface);
   const surfaceAltHex = hex6(theme.bgSurfaceAlt);
   const accentTintHex = hex6(theme.bgAccentTint);
@@ -397,8 +401,9 @@ export async function exportPitchV2ToPptx(
   const dangerHex = hex6(theme.semanticDanger);
   const okHex = hex6(theme.semanticOk);
 
-  // Define reusable Slide Master per theme
+  // Define reusable Slide Masters per theme (Content + Dramatic Hero/Divider)
   const masterName = `LOOMIND_${theme.id.toUpperCase().replace(/-/g, "_")}`;
+  const heroMasterName = `${masterName}_HERO`;
   pptx.defineSlideMaster({
     title: masterName,
     background: { color: bgHex },
@@ -408,7 +413,7 @@ export async function exportPitchV2ToPptx(
           x: 0,
           y: 0,
           w: PITCH_STAGE_WIDTH_IN,
-          h: 0.055,
+          h: 0.045,
           fill: { color: accentPrimaryHex },
         },
       },
@@ -423,6 +428,30 @@ export async function exportPitchV2ToPptx(
       },
     ],
   });
+  pptx.defineSlideMaster({
+    title: heroMasterName,
+    background: { color: bgHeroHex },
+    objects: [
+      {
+        rect: {
+          x: 0,
+          y: 0,
+          w: PITCH_STAGE_WIDTH_IN,
+          h: 0.06,
+          fill: { color: heroAccentHex },
+        },
+      },
+      {
+        line: {
+          x: pxToIn(72),
+          y: pxToInY(814),
+          w: pxToIn(1456),
+          h: 0,
+          line: { color: textMutedOnHeroHex, width: 0.5 },
+        },
+      },
+    ],
+  });
 
   const activeSheet =
     doc.sheets.find((s) => s.id === (opts?.sheetId ?? doc.activeSheetId)) ?? doc.sheets[0];
@@ -433,10 +462,13 @@ export async function exportPitchV2ToPptx(
     const slLayout = visibleSlideLayouts[slideIdx];
     const s = slLayout.normalizedSlide;
     const typo = slLayout.typography;
-    const slide = pptx.addSlide({ masterName });
+    const isHero = s.archetype === "hero-cover";
+    const isDivider = s.archetype === "section-divider";
+    const isDramatic = isHero || isDivider;
+    const slide = pptx.addSlide({ masterName: isDramatic ? heroMasterName : masterName });
 
     // Also set explicit background color on slide so strict XML parsers see <p:bg>
-    slide.background = { color: bgHex };
+    slide.background = { color: isDramatic ? bgHeroHex : bgHex };
 
     // Speaker notes combining hook, talking points, overflowText, transition, caveats/sources
     const notesText = buildSpeakerNotesText(s);
@@ -444,11 +476,20 @@ export async function exportPitchV2ToPptx(
       slide.addNotes(notesText);
     }
 
-    const isHero = s.archetype === "hero-cover";
-    const isDivider = s.archetype === "section-divider";
+    // Subtle right architectural accent shape on Hero / Section Divider slides
+    if (isDramatic) {
+      slide.addShape(pptx.ShapeType.rect, {
+        x: PITCH_STAGE_WIDTH_IN - 2.6,
+        y: 0.06,
+        w: 2.6,
+        h: 7.44,
+        fill: { color: heroAccentHex, transparency: 92 },
+        line: { color: heroAccentHex, transparency: 85, width: 0.5 },
+      });
+    }
 
-    // Decorative left accent bar for executive-slate header style on content slides
-    if (!isHero && !isDivider && theme.headerRuleStyle === "left-bar") {
+    // Decorative left accent bar for executive-slate / warm-studio header style on content slides
+    if (!isDramatic && theme.headerRuleStyle === "left-bar") {
       slide.addShape(pptx.ShapeType.rect, {
         x: slLayout.headerRect.xIn,
         y: slLayout.headerRect.yIn + 0.04,
@@ -459,7 +500,7 @@ export async function exportPitchV2ToPptx(
       });
     }
 
-    const headerOffsetX = !isHero && !isDivider && theme.headerRuleStyle === "left-bar" ? 0.16 : 0;
+    const headerOffsetX = !isDramatic && theme.headerRuleStyle === "left-bar" ? 0.16 : 0;
     let cursorY = slLayout.headerRect.yIn;
 
     if (s.eyebrow) {
@@ -471,45 +512,56 @@ export async function exportPitchV2ToPptx(
         fontSize: isDivider ? 16 : typo.captionPt,
         bold: true,
         fontFace: pickFontFace(s.eyebrow, theme, false, locale),
-        color: accentPrimaryHex,
+        color: isDramatic ? heroAccentHex : accentPrimaryHex,
         valign: "top",
         margin: 0,
       });
-      cursorY += isHero || isDivider ? 0.42 : 0.28;
+      cursorY += isDramatic ? 0.42 : 0.28;
     }
 
-    const headlineH = isHero || isDivider ? 1.35 : Math.min(1.15, slLayout.headerRect.hIn - (s.subheadline ? 0.45 : 0.1));
+    const headlineH = isDramatic ? 1.5 : Math.min(1.15, slLayout.headerRect.hIn - (s.subheadline ? 0.45 : 0.1));
     slide.addText(s.headline, {
       x: slLayout.headerRect.xIn + headerOffsetX,
       y: cursorY,
       w: slLayout.headerRect.wIn - headerOffsetX,
       h: safeTextHeight(Math.max(0.45, headlineH), s.headline, locale),
-      fontSize: typo.headlinePt,
+      fontSize: isHero ? 46 : isDivider ? 42 : typo.headlinePt,
       bold: true,
       fontFace: pickFontFace(s.headline, theme, true, locale),
-      color: textPrimaryHex,
+      color: isDramatic ? textOnHeroHex : textPrimaryHex,
       valign: "top",
       fit: "shrink",
       margin: 0,
     });
 
+    if (isDramatic) {
+      slide.addShape(pptx.ShapeType.rect, {
+        x: slLayout.headerRect.xIn + headerOffsetX,
+        y: cursorY + 1.48,
+        w: 0.85,
+        h: 0.045,
+        fill: { color: heroAccentHex },
+        line: { color: heroAccentHex, width: 0 },
+      });
+    }
+
     if (s.subheadline) {
-      const subY = cursorY + (isHero || isDivider ? 1.25 : Math.max(0.55, headlineH * 0.72));
+      const subY = cursorY + (isDramatic ? 1.66 : Math.max(0.55, headlineH * 0.72));
       slide.addText(s.subheadline, {
         x: slLayout.headerRect.xIn + headerOffsetX,
         y: Math.min(slLayout.headerRect.yIn + slLayout.headerRect.hIn - 0.25, subY),
         w: slLayout.headerRect.wIn - headerOffsetX,
-        h: safeTextHeight(0.46, s.subheadline, locale),
-        fontSize: typo.subheadlinePt,
+        h: safeTextHeight(0.52, s.subheadline, locale),
+        fontSize: isDramatic ? 19 : typo.subheadlinePt,
         fontFace: pickFontFace(s.subheadline, theme, false, locale),
-        color: textSecondaryHex,
+        color: isDramatic ? textMutedOnHeroHex : textSecondaryHex,
         valign: "top",
         fit: "shrink",
         margin: 0,
       });
     }
 
-    if (!isHero && !isDivider && theme.headerRuleStyle === "hairline-bottom") {
+    if (!isDramatic && theme.headerRuleStyle === "hairline-bottom") {
       slide.addShape(pptx.ShapeType.line, {
         x: slLayout.headerRect.xIn,
         y: slLayout.headerRect.yIn + slLayout.headerRect.hIn,
@@ -551,6 +603,10 @@ export async function exportPitchV2ToPptx(
           warnHex,
           dangerHex,
           okHex,
+          bgHeroHex,
+          textOnHeroHex,
+          textMutedOnHeroHex,
+          heroAccentHex,
         },
       });
     }
@@ -564,7 +620,13 @@ export async function exportPitchV2ToPptx(
       h: safeTextHeight(0.3, footerText, locale),
       fontSize: typo.captionPt,
       fontFace: pickFontFace(footerText, theme, false, locale),
-      color: s.footerTakeaway ? textSecondaryHex : textMutedHex,
+      color: isDramatic
+        ? s.footerTakeaway
+          ? textOnHeroHex
+          : textMutedOnHeroHex
+        : s.footerTakeaway
+          ? textSecondaryHex
+          : textMutedHex,
       bold: Boolean(s.footerTakeaway),
       valign: "top",
       margin: 0,
@@ -579,7 +641,7 @@ export async function exportPitchV2ToPptx(
       bold: true,
       align: "right",
       fontFace: theme.pptxFontBodyEn,
-      color: textMutedHex,
+      color: isDramatic ? textMutedOnHeroHex : textMutedHex,
       valign: "top",
       margin: 0,
     });
@@ -628,6 +690,10 @@ interface RenderBlockArgs {
     warnHex: string;
     dangerHex: string;
     okHex: string;
+    bgHeroHex: string;
+    textOnHeroHex: string;
+    textMutedOnHeroHex: string;
+    heroAccentHex: string;
   };
 }
 
@@ -644,15 +710,17 @@ async function renderBlockToPptx(args: RenderBlockArgs): Promise<void> {
         const r = rects[idx] ?? rect;
         const seriesHex = hex6(theme.seriesColors[idx % theme.seriesColors.length]);
 
-        // Native rounded card surface
+        // Native rounded card surface (translucent dark-glass tile on Hero Cover)
         slide.addShape(pptx.ShapeType.roundRect, {
           x: r.xIn,
           y: r.yIn,
           w: r.wIn,
           h: r.hIn,
           rectRadius: 0.08,
-          fill: { color: colors.surfaceHex },
-          line: { color: colors.borderHairHex, width: 1 },
+          fill: isCover ? { color: "FFFFFF", transparency: 92 } : { color: colors.surfaceHex },
+          line: isCover
+            ? { color: "FFFFFF", transparency: 82, width: 0.75 }
+            : { color: colors.borderHairHex, width: 1 },
         });
 
         // Top series accent strip
@@ -660,14 +728,46 @@ async function renderBlockToPptx(args: RenderBlockArgs): Promise<void> {
           x: r.xIn + 0.06,
           y: r.yIn,
           w: Math.max(0.2, r.wIn - 0.12),
-          h: isKpi ? 0.06 : 0.045,
-          fill: { color: seriesHex },
-          line: { color: seriesHex, width: 0 },
+          h: isKpi ? 0.06 : isCover ? 0.035 : 0.045,
+          fill: { color: isCover ? colors.heroAccentHex : seriesHex },
+          line: { color: isCover ? colors.heroAccentHex : seriesHex, width: 0 },
         });
 
         const padX = 0.2;
         let innerY = r.yIn + 0.16;
         const innerW = Math.max(0.5, r.wIn - padX * 2);
+
+        if (isCover) {
+          if (item.badge) {
+            slide.addText(item.badge.toUpperCase(), {
+              x: r.xIn + padX,
+              y: innerY,
+              w: innerW,
+              h: safeTextHeight(0.24, item.badge, locale),
+              fontSize: 10.5,
+              bold: true,
+              fontFace: pickFontFace(item.badge, theme, false, locale),
+              color: colors.heroAccentHex,
+              valign: "top",
+              margin: 0,
+            });
+            innerY += 0.28;
+          }
+          slide.addText(item.title, {
+            x: r.xIn + padX,
+            y: innerY,
+            w: innerW,
+            h: Math.max(0.4, r.hIn - (innerY - r.yIn) - 0.12),
+            fontSize: 15,
+            bold: true,
+            fontFace: pickFontFace(item.title, theme, false, locale),
+            color: colors.textOnHeroHex,
+            valign: "top",
+            fit: "shrink",
+            margin: 0,
+          });
+          return;
+        }
 
         if (isKpi && item.metric) {
           // Hero KPI numeral strip (32–38pt bold numeral + unit + delta + sample)
@@ -852,16 +952,22 @@ async function renderBlockToPptx(args: RenderBlockArgs): Promise<void> {
         Math.round((i === 0 ? firstColW : otherColW) * 1000) / 1000,
       );
 
-      const headerRow = block.columns.map((col) => ({
-        text: col,
+      const headerRow = block.columns.map((col, ci) => ({
+        text: col.toUpperCase(),
         options: {
           bold: true,
-          fontSize: Math.max(13, typo.bodyPt - 1),
+          fontSize: Math.max(12, typo.captionPt + 1),
           fontFace: pickFontFace(col, theme, false, locale),
-          color: colors.textOnAccentHex,
-          fill: { color: colors.accentPrimaryHex },
+          color: ci === 0 ? colors.accentPrimaryHex : colors.textSecondaryHex,
+          fill: { color: colors.surfaceAltHex },
+          border: [
+            { pt: 0, color: colors.borderHairHex },
+            { pt: 0, color: colors.borderHairHex },
+            { pt: 2, color: colors.accentPrimaryHex },
+            { pt: 0, color: colors.borderHairHex },
+          ] as Array<{ pt: number; color: string }>,
           valign: "middle" as const,
-          margin: [6, 10, 6, 10] as [number, number, number, number],
+          margin: [8, 10, 8, 10] as [number, number, number, number],
         },
       }));
 

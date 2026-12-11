@@ -681,6 +681,53 @@ describe("Pitch v2 resolution, archetype switching, rendering, and native PPTX e
     expect(fracBarHtml).toContain("0.68");
     expect(fracBarHtml).toContain("0.9");
 
+    // Fractional vertical column & line charts also keep precision (never collapse to 0/1)
+    const fracColHtml = renderToStaticMarkup(
+      React.createElement(PitchChart, {
+        chartType: "col",
+        categories: ["A", "B"],
+        series: [{ name: "Ratio", values: [0.25, 0.75] }],
+        theme: themeSpec,
+      }),
+    );
+    expect(fracColHtml).toContain("0.23");
+    expect(fracColHtml).toContain("0.68");
+
+    const fracLineHtml = renderToStaticMarkup(
+      React.createElement(PitchChart, {
+        chartType: "line",
+        categories: ["Q1", "Q2"],
+        series: [{ name: "Trend", values: [0.2, 0.8] }],
+        theme: themeSpec,
+      }),
+    );
+    expect(fracLineHtml).toContain("fill-opacity");
+
+    // Dramatic dark-hero cover uses bgHero and slide progress bar while keeping hover-reveal controls in Studio
+    const heroHtml = renderToStaticMarkup(
+      React.createElement(SlideRenderer, {
+        doc,
+        sheetId: "sheet-main",
+        slide: resolveActivePitchDeck(doc, { locale: "zh" }).slides[0],
+        theme: themeSpec,
+        slideIndex: 0,
+        totalSlides: 5,
+        locale: "zh",
+        mode: "studio",
+        onPatchSlide: () => {},
+      }),
+    );
+    expect(heroHtml).toContain("lm-pitch-stage");
+    expect(heroHtml).toContain("rgb(22, 24, 40)"); // editorial-porcelain bgHero #161828
+
+    // All 10 locales include new Pitch studio presenter/overview/template labels
+    for (const loc of SUPPORTED_LOCALES) {
+      const pm = getEditorMessages(loc).pitch;
+      expect(pm.overviewGridBtn.length).toBeGreaterThan(0);
+      expect(pm.presenterConsole.length).toBeGreaterThan(0);
+      expect(pm.addSlideTemplateHeading.length).toBeGreaterThan(0);
+    }
+
     // 4. exportPitchV2ToPptx adds stale-source re-verification note when source topic hash drifted
     const staleDeck: PitchDeckV2 = {
       version: 2,

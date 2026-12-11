@@ -7,6 +7,7 @@ import type { PresentationThemeId } from "./schema.js";
 // ============================================================================
 
 export type PitchHeaderRuleStyle = "none" | "left-bar" | "hairline-bottom" | "eyebrow-pill";
+export type PitchBackdropStyle = "editorial-orb" | "atelier-mesh" | "boardroom-band" | "tech-grid" | "swiss-rule" | "warm-arch";
 
 export interface PresentationThemeSpec {
   id: PresentationThemeId;
@@ -20,6 +21,14 @@ export interface PresentationThemeSpec {
   bgSurface: string;
   bgSurfaceAlt: string;
   bgAccentTint: string;
+  /** Deep dramatic canvas for hero-cover and section-divider contrast pacing */
+  bgHero: string;
+  /** Primary text color guaranteed >= 7:1 contrast on bgHero */
+  textOnHero: string;
+  /** Secondary muted text color guaranteed >= 4.5:1 contrast on bgHero */
+  textMutedOnHero: string;
+  /** Luminous highlight accent tuned for bgHero */
+  heroAccent: string;
   borderHairline: string;
   borderStrong: string;
   textPrimary: string;
@@ -42,6 +51,7 @@ export interface PresentationThemeSpec {
   pptxFontZh: string;
   radiusCard: number;
   headerRuleStyle: PitchHeaderRuleStyle;
+  backdropStyle: PitchBackdropStyle;
   shadowLevel: "none" | "subtle" | "elevated";
 }
 
@@ -102,6 +112,10 @@ export const PITCH_THEMES: Record<PresentationThemeId, PresentationThemeSpec> = 
     bgSurface: "#FFFFFFFF",
     bgSurfaceAlt: "#F3F1ECFF",
     bgAccentTint: "#EEF2FFFF",
+    bgHero: "#161828FF",
+    textOnHero: "#FAF9F6FF",
+    textMutedOnHero: "#BFC5D9FF",
+    heroAccent: "#A5B4FCFF",
     borderHairline: "#E5E2DAFF",
     borderStrong: "#CBC5B9FF",
     textPrimary: "#11131AFF",
@@ -122,6 +136,7 @@ export const PITCH_THEMES: Record<PresentationThemeId, PresentationThemeSpec> = 
     pptxFontZh: "Microsoft YaHei",
     radiusCard: 14,
     headerRuleStyle: "hairline-bottom",
+    backdropStyle: "editorial-orb",
     shadowLevel: "subtle",
   },
   "obsidian-atelier": {
@@ -135,6 +150,10 @@ export const PITCH_THEMES: Record<PresentationThemeId, PresentationThemeSpec> = 
     bgSurface: "#131722FF",
     bgSurfaceAlt: "#1A2030FF",
     bgAccentTint: "#1E1F3BFF",
+    bgHero: "#070912FF",
+    textOnHero: "#F8FAFCFF",
+    textMutedOnHero: "#94A3B8FF",
+    heroAccent: "#A5B4FCFF",
     borderHairline: "#252C3FFF",
     borderStrong: "#3A4461FF",
     textPrimary: "#F8FAFCFF",
@@ -155,6 +174,7 @@ export const PITCH_THEMES: Record<PresentationThemeId, PresentationThemeSpec> = 
     pptxFontZh: "Microsoft YaHei",
     radiusCard: 14,
     headerRuleStyle: "eyebrow-pill",
+    backdropStyle: "atelier-mesh",
     shadowLevel: "elevated",
   },
   "executive-slate": {
@@ -168,6 +188,10 @@ export const PITCH_THEMES: Record<PresentationThemeId, PresentationThemeSpec> = 
     bgSurface: "#F8FAFCFF",
     bgSurfaceAlt: "#F1F5F9FF",
     bgAccentTint: "#EFF6FFFF",
+    bgHero: "#0F172AFF",
+    textOnHero: "#F8FAFCFF",
+    textMutedOnHero: "#94A3B8FF",
+    heroAccent: "#60A5FAFF",
     borderHairline: "#E2E8F0FF",
     borderStrong: "#CBD5E1FF",
     textPrimary: "#0F172AFF",
@@ -188,6 +212,7 @@ export const PITCH_THEMES: Record<PresentationThemeId, PresentationThemeSpec> = 
     pptxFontZh: "Microsoft YaHei",
     radiusCard: 10,
     headerRuleStyle: "left-bar",
+    backdropStyle: "boardroom-band",
     shadowLevel: "none",
   },
   "midnight-tech": {
@@ -201,6 +226,10 @@ export const PITCH_THEMES: Record<PresentationThemeId, PresentationThemeSpec> = 
     bgSurface: "#101727FF",
     bgSurfaceAlt: "#172136FF",
     bgAccentTint: "#0B2938FF",
+    bgHero: "#04070FFF",
+    textOnHero: "#F8FAFCFF",
+    textMutedOnHero: "#94A3B8FF",
+    heroAccent: "#22D3EEFF",
     borderHairline: "#1E2C45FF",
     borderStrong: "#2E4266FF",
     textPrimary: "#F8FAFCFF",
@@ -221,6 +250,7 @@ export const PITCH_THEMES: Record<PresentationThemeId, PresentationThemeSpec> = 
     pptxFontZh: "Microsoft YaHei",
     radiusCard: 12,
     headerRuleStyle: "eyebrow-pill",
+    backdropStyle: "tech-grid",
     shadowLevel: "elevated",
   },
   "minimal-ink": {
@@ -234,6 +264,10 @@ export const PITCH_THEMES: Record<PresentationThemeId, PresentationThemeSpec> = 
     bgSurface: "#F6F6F6FF",
     bgSurfaceAlt: "#ECECECFF",
     bgAccentTint: "#F3F4F6FF",
+    bgHero: "#0A0A0AFF",
+    textOnHero: "#FAFAFAFF",
+    textMutedOnHero: "#A1A1AAFF",
+    heroAccent: "#E4E4E7FF",
     borderHairline: "#D4D4D8FF",
     borderStrong: "#A1A1AAFF",
     textPrimary: "#0A0A0AFF",
@@ -254,6 +288,7 @@ export const PITCH_THEMES: Record<PresentationThemeId, PresentationThemeSpec> = 
     pptxFontZh: "Microsoft YaHei",
     radiusCard: 6,
     headerRuleStyle: "hairline-bottom",
+    backdropStyle: "swiss-rule",
     shadowLevel: "none",
   },
   "warm-studio": {
@@ -267,6 +302,10 @@ export const PITCH_THEMES: Record<PresentationThemeId, PresentationThemeSpec> = 
     bgSurface: "#FFFDF9FF",
     bgSurfaceAlt: "#EFE8DCFF",
     bgAccentTint: "#E7F1ECFF",
+    bgHero: "#1F2A26FF",
+    textOnHero: "#F7F3ECFF",
+    textMutedOnHero: "#C4BEB3FF",
+    heroAccent: "#86C8B6FF",
     borderHairline: "#DFD6C7FF",
     borderStrong: "#C8BBA6FF",
     textPrimary: "#241C18FF",
@@ -287,6 +326,7 @@ export const PITCH_THEMES: Record<PresentationThemeId, PresentationThemeSpec> = 
     pptxFontZh: "Microsoft YaHei",
     radiusCard: 14,
     headerRuleStyle: "left-bar",
+    backdropStyle: "warm-arch",
     shadowLevel: "subtle",
   },
 };
@@ -321,9 +361,11 @@ export function getPresentationTheme(
 
   const normalized = normalizeHexColor(brandAccent);
   const guarded = guardAccentContrast(normalized, base.bgCanvas, base.isDark);
+  const guardedOnHero = guardAccentContrast(normalized, base.bgHero, true);
   return {
     ...base,
     accentPrimary: guarded,
+    heroAccent: guardedOnHero,
     textOnAccent: pickTextOnFill(guarded),
     bgAccentTint: mixHexWithAlpha(guarded, base.isDark ? 0.16 : 0.1),
     seriesColors: [guarded, ...base.seriesColors.slice(1)],

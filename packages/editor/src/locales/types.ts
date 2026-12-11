@@ -538,6 +538,17 @@ export interface EditorMessages {
     focusSubtree: string;
     visualMediaPlaceholder: string;
     quadrantDefaultLabels: [string, string, string, string];
+    overviewGridBtn: string;
+    overviewGridTitle: string;
+    presenterConsole: string;
+    nextSlidePreview: string;
+    endOfDeck: string;
+    blackoutBtn: string;
+    blackoutHint: string;
+    hideSlide: string;
+    showSlide: string;
+    variantHeading: string;
+    addSlideTemplateHeading: string;
   };
   markerGroups: Record<string, string>;
   stickers: Record<string, string>;

@@ -321,7 +321,7 @@ export const PitchChart: React.FC<PitchChartProps> = ({
               fill={mutedInk}
               style={{ fontFamily: theme.fontMono, fontVariantNumeric: "tabular-nums" }}
             >
-              {formatNumber(Math.round(tickVal), unit)}
+              {formatTickNumber(tickVal, niceSpan, unit)}
             </text>
           </g>
         );
@@ -341,8 +341,20 @@ export const PitchChart: React.FC<PitchChartProps> = ({
               const y = valToY(v);
               return { x, y, v };
             });
+            const areaBaseY = Math.min(padT + plotH, Math.max(padT, zeroY));
+            const areaPath =
+              pts.length >= 2
+                ? `M ${pts[0].x} ${areaBaseY} L ${pts.map((p) => `${p.x} ${p.y}`).join(" L ")} L ${pts[pts.length - 1].x} ${areaBaseY} Z`
+                : "";
             return (
               <g key={si}>
+                {areaPath && (
+                  <path
+                    d={areaPath}
+                    fill={color}
+                    fillOpacity={theme.isDark ? 0.14 : 0.09}
+                  />
+                )}
                 <polyline
                   fill="none"
                   stroke={color}

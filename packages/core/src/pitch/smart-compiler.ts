@@ -221,26 +221,67 @@ function buildHeroCoverSlide(
   isZh: boolean,
 ): PitchSlideV2 {
   const rootTitle = digest.rootTitle || sheet.title;
-  const metaPills: string[] = [];
+  const coverCards: SlideCardItem[] = [];
   if (digest.intent?.audience) {
-    metaPills.push(`${isZh ? "受众" : "Audience"}: ${digest.intent.audience}`);
+    coverCards.push({
+      id: "cover-meta-audience",
+      title: digest.intent.audience,
+      body: makeSourceGrounded(
+        digest.intent.goal || rootTitle,
+        [{ topicId: sheet.rootTopic.id, field: "title" }],
+        "source",
+      ),
+      badge: isZh ? "目标受众" : "AUDIENCE",
+    });
   }
-  metaPills.push(
-    isZh
-      ? `${digest.topology.branchCount} 个核心主题 · ${digest.topology.nodeCount} 个节点`
-      : `${digest.topology.branchCount} core pillars · ${digest.topology.nodeCount} topics`,
-  );
+  coverCards.push({
+    id: "cover-meta-scope",
+    title: isZh
+      ? `${digest.topology.branchCount} 个核心议题 · ${digest.topology.nodeCount} 个节点`
+      : `${digest.topology.branchCount} Core Pillars · ${digest.topology.nodeCount} Topics`,
+    body: makeSourceGrounded(
+      digest.branches.slice(0, 3).map((b) => b.title).join(" · ") || rootTitle,
+      [{ topicId: sheet.rootTopic.id, field: "title" }],
+      "source",
+    ),
+    badge: isZh ? "结构脉络" : "SCOPE",
+  });
   if (digest.tasks.total > 0) {
-    metaPills.push(
-      isZh
-        ? `${digest.tasks.total} 项任务 (${digest.tasks.byStatus.done} 已完成${digest.tasks.byStatus.blocked > 0 ? ` · ${digest.tasks.byStatus.blocked} 阻塞` : ""})`
-        : `${digest.tasks.total} tasks (${digest.tasks.byStatus.done} done${digest.tasks.byStatus.blocked > 0 ? ` · ${digest.tasks.byStatus.blocked} blocked` : ""})`,
-    );
+    coverCards.push({
+      id: "cover-meta-tasks",
+      title: isZh
+        ? `${digest.tasks.byStatus.done}/${digest.tasks.total} 已完成${digest.tasks.byStatus.blocked > 0 ? ` · ${digest.tasks.byStatus.blocked} 项阻塞` : ""}`
+        : `${digest.tasks.byStatus.done}/${digest.tasks.total} Done${digest.tasks.byStatus.blocked > 0 ? ` · ${digest.tasks.byStatus.blocked} Blocked` : ""}`,
+      body: makeSourceGrounded(
+        isZh ? "来自导图任务进度追踪" : "Tracked from mindmap milestones",
+        [{ topicId: sheet.rootTopic.id, field: "task" }],
+        "source",
+      ),
+      badge: isZh ? "执行状态" : "EXECUTION",
+    });
   }
   if (digest.citations.length > 0) {
-    metaPills.push(
-      isZh ? `${digest.citations.length} 条溯源引证` : `${digest.citations.length} grounded citations`,
-    );
+    coverCards.push({
+      id: "cover-meta-citations",
+      title: isZh ? `${digest.citations.length} 条可核验引证` : `${digest.citations.length} Verified Citations`,
+      body: makeSourceGrounded(
+        digest.citations[0]?.sourceName || rootTitle,
+        [{ topicId: digest.citations[0]?.topicId ?? sheet.rootTopic.id, field: "citation" }],
+        "source",
+      ),
+      badge: isZh ? "证据来源" : "EVIDENCE",
+    });
+  } else if (coverCards.length < 3 && digest.branches.length > 0) {
+    coverCards.push({
+      id: "cover-meta-agenda",
+      title: digest.branches.slice(0, 3).map((b) => b.title).join(" · "),
+      body: makeSourceGrounded(
+        rootTitle,
+        digest.branches.slice(0, 3).map((b) => ({ topicId: b.topicId, field: "title" as const })),
+        "source",
+      ),
+      badge: isZh ? "核心议程" : "AGENDA",
+    });
   }
 
   const subheadline =
@@ -255,16 +296,20 @@ function buildHeroCoverSlide(
           .join(isZh ? "、" : ", ")
       : undefined);
 
-  const cards: SlideCardItem[] = metaPills.slice(0, 4).map((pill, idx) => ({
-    id: `cover-meta-${idx + 1}`,
-    title: pill,
-    body: makeSourceGrounded(
-      idx === 0 && digest.intent?.goal ? digest.intent.goal : rootTitle,
-      [{ topicId: sheet.rootTopic.id, field: "title" }],
-      "source",
-    ),
-    badge: isZh ? `概览 ${idx + 1}` : `0${idx + 1}`,
-  }));
+  const cards = coverCards.slice(0, 4);
+
+  const scenarioEyebrowMap: Record<PitchScenario, { zh: string; en: string }> = {
+    executive_briefing: { zh: "高管战略汇报", en: "EXECUTIVE BRIEFING" },
+    decision_review: { zh: "方案决策评审", en: "DECISION REVIEW" },
+    investor_pitch: { zh: "核心叙事路演", en: "INVESTOR PITCH" },
+    product_launch: { zh: "产品发布演示", en: "PRODUCT LAUNCH" },
+    project_review: { zh: "项目里程碑复盘", en: "PROJECT REVIEW" },
+    teaching_explainer: { zh: "结构化知识讲解", en: "STRUCTURED EXPLAINER" },
+  };
+  const inferredScenario = inferScenario(digest);
+  const coverEyebrow = isZh
+    ? scenarioEyebrowMap[inferredScenario].zh
+    : scenarioEyebrowMap[inferredScenario].en;
 
   const rootNotes: string[] = [];
   if (sheet.rootTopic.note?.text.trim()) {
@@ -279,9 +324,7 @@ function buildHeroCoverSlide(
     archetype: "hero-cover",
     variant: "editorial-left",
     scqaStage: "cover",
-    eyebrow:
-      digest.intent?.scenario ||
-      (isZh ? "结构化决策演示" : "STRUCTURED BRIEFING"),
+    eyebrow: coverEyebrow,
     headline: rootTitle.slice(0, 200),
     headlineEpistemic: "source",
     subheadline: subheadline?.slice(0, 280),
