@@ -4,6 +4,7 @@ import {
   getLocale,
   isChineseLocale,
   richTextToPlainText,
+  type GroundedText,
   type InlineAsset,
   type Locale,
   type MindmapDocument,
@@ -74,7 +75,7 @@ const ARCHETYPE_SWITCH_GROUPS: ReadonlyArray<readonly SlideArchetype[]> = [
  * Returns the compatible target archetypes for lossless 1-click switching on a slide,
  * enforcing strict eligibility gates when `slide` is provided (e.g. never offering
  * `split-insight-visual` without an existing `visual-media` block, or `kpi-scorecard`
- * without grounded metrics, or `quadrant-2x2` unless quadrant/matrix items exist).
+ * without grounded metrics, or `quadrant-2x2` without explicit quadrant positions).
  */
 export function getCompatibleArchetypes(
   archetype: SlideArchetype,
@@ -96,10 +97,7 @@ export function getCompatibleArchetypes(
       (b) => b.kind === "cards" && b.items.some((it) => Boolean(it.metric)),
     );
     const hasQuote = slide.blocks.some((b) => b.kind === "quote");
-    const hasQuadrantOrMatrix =
-      slide.archetype === "quadrant-2x2" ||
-      slide.archetype === "comparison-matrix" ||
-      slide.blocks.some((b) => b.kind === "quadrant" || b.kind === "table");
+    const hasQuadrant = slide.blocks.some((b) => b.kind === "quadrant");
 
     if (!hasVisualMedia && archetype !== "split-insight-visual") {
       set.delete("split-insight-visual");
@@ -110,7 +108,7 @@ export function getCompatibleArchetypes(
     if (!hasQuote && archetype !== "evidence-quote") {
       set.delete("evidence-quote");
     }
-    if (!hasQuadrantOrMatrix && archetype !== "quadrant-2x2") {
+    if (!hasQuadrant && archetype !== "quadrant-2x2") {
       set.delete("quadrant-2x2");
     }
   } else {
@@ -118,16 +116,16 @@ export function getCompatibleArchetypes(
     if (archetype !== "split-insight-visual") set.delete("split-insight-visual");
     if (archetype !== "evidence-quote") set.delete("evidence-quote");
     if (archetype !== "kpi-scorecard") set.delete("kpi-scorecard");
+    if (archetype !== "quadrant-2x2") set.delete("quadrant-2x2");
   }
 
   return Array.from(set);
 }
 
-interface ExtractedItem {
+interface ExtractedItem extends Pick<GroundedText, "epistemic" | "sourceRefs" | "placeholderPrompt" | "groundingWarning"> {
   title: string;
   bodyText: string;
-  epistemic: "source" | "synthesis" | "placeholder";
-  sourceRefs: Array<{ topicId: string; field?: "title" | "subtitle" | "note" | "property" | "task" | "callout" | "summary" | "relationship" | "citation"; citationId?: string; locator?: string }>;
+  annotations?: string[];
   badge?: string;
   status?: MindmapTaskStatus;
   owner?: string;
@@ -139,7 +137,24 @@ interface ExtractedItem {
   imageUrl?: string;
   imageSourceUrl?: string;
   imageAlt?: string;
-  extraCells?: Array<{ text: string; epistemic: "source" | "synthesis" | "placeholder"; sourceRefs: Array<{ topicId: string; field?: "title" | "subtitle" | "note" | "property" | "task" | "callout" | "summary" | "relationship" | "citation"; citationId?: string; locator?: string }> }>;
+}
+
+function mergeGrounding(texts: readonly GroundedText[]): Pick<ExtractedItem, "epistemic" | "sourceRefs" | "placeholderPrompt" | "groundingWarning" | "annotations"> {
+  const prompts = [...new Set(texts.flatMap((text) => text.placeholderPrompt ? [text.placeholderPrompt] : []))];
+  const warnings = [...new Set(texts.flatMap((text) => text.groundingWarning ? [text.groundingWarning] : []))];
+  const refs = new Map<string, GroundedText["sourceRefs"][number]>();
+  for (const text of texts) for (const ref of text.sourceRefs) {
+    refs.set(JSON.stringify([ref.topicId, ref.field, ref.citationId, ref.locator]), ref);
+  }
+  return {
+    // Combining a verified label with an unresolved claim cannot verify the claim.
+    epistemic: texts.some((text) => text.epistemic === "placeholder") ? "placeholder"
+      : texts.length === 0 || texts.some((text) => text.epistemic === "synthesis") ? "synthesis" : "source",
+    sourceRefs: [...refs.values()],
+    ...(prompts.length ? { placeholderPrompt: prompts.join(" · ").slice(0, 240) } : {}),
+    ...(warnings.length ? { groundingWarning: warnings.join(" · ").slice(0, 240) } : {}),
+    annotations: [...warnings, ...prompts],
+  };
 }
 
 function formatOverflowItemLine(item: ExtractedItem): string {
@@ -158,14 +173,15 @@ function formatOverflowItemLine(item: ExtractedItem): string {
 function appendSpeakerOverflow(
   existing: string | undefined,
   extraLines: string[],
+  limitNotice: string,
 ): string | undefined {
-  const cleaned = extraLines.map((line) => line.trim()).filter(Boolean);
+  const cleaned = [...new Set(extraLines.map((line) => line.trim()).filter(Boolean))];
   if (cleaned.length === 0) return existing;
   const existingLines = new Set((existing ?? "").split("\n").map((l) => l.trim()).filter(Boolean));
   const novel = cleaned.filter((line) => !existingLines.has(line));
   if (novel.length === 0) return existing;
   const combined = existing?.trim() ? `${existing.trim()}\n${novel.join("\n")}` : novel.join("\n");
-  return combined.slice(0, 2400);
+  return combined.length <= 2400 ? combined : `${combined.slice(0, 2400 - limitNotice.length - 1)}\n${limitNotice}`;
 }
 
 function extractItemsFromBlocks(blocks: SlideBlock[]): ExtractedItem[] {
@@ -176,8 +192,7 @@ function extractItemsFromBlocks(blocks: SlideBlock[]): ExtractedItem[] {
         out.push({
           title: card.title,
           bodyText: card.body.text,
-          epistemic: card.body.epistemic,
-          sourceRefs: card.body.sourceRefs,
+          ...mergeGrounding([card.body]),
           badge: card.badge,
           metric: card.metric,
           icon: card.icon,
@@ -193,8 +208,7 @@ function extractItemsFromBlocks(blocks: SlideBlock[]): ExtractedItem[] {
         out.push({
           title: item.lead,
           bodyText: item.detail?.text ?? item.lead,
-          epistemic: item.detail?.epistemic ?? "source",
-          sourceRefs: item.detail?.sourceRefs ?? [],
+          ...mergeGrounding(item.detail ? [item.detail] : []),
           badge: item.badge,
           status: item.status,
         });
@@ -204,8 +218,7 @@ function extractItemsFromBlocks(blocks: SlideBlock[]): ExtractedItem[] {
         out.push({
           title: item.title,
           bodyText: item.detail.text,
-          epistemic: item.detail.epistemic,
-          sourceRefs: item.detail.sourceRefs,
+          ...mergeGrounding([item.detail]),
           badge: item.timeframe ?? item.step,
           status: item.status,
           owner: item.owner,
@@ -224,9 +237,7 @@ function extractItemsFromBlocks(blocks: SlideBlock[]): ExtractedItem[] {
           out.push({
             title: first.text,
             bodyText: rest || first.text,
-            epistemic: first.epistemic,
-            sourceRefs: row.cells.flatMap((c) => c.sourceRefs).slice(0, 8),
-            extraCells: row.cells.slice(1),
+            ...mergeGrounding(row.cells),
           });
         }
       }
@@ -234,8 +245,7 @@ function extractItemsFromBlocks(blocks: SlideBlock[]): ExtractedItem[] {
       out.push({
         title: blk.label,
         bodyText: blk.content.text,
-        epistemic: blk.content.epistemic,
-        sourceRefs: blk.content.sourceRefs,
+        ...mergeGrounding([blk.content]),
         badge: blk.tone,
       });
     } else if (blk.kind === "quote") {
@@ -246,11 +256,15 @@ function extractItemsFromBlocks(blocks: SlideBlock[]): ExtractedItem[] {
       ]
         .filter(Boolean)
         .join(" ");
+      const grounding = mergeGrounding(blk.implication ? [blk.implication] : []);
       out.push({
         title: blk.attribution,
         bodyText: detail,
-        epistemic: blk.implication?.epistemic ?? "source",
-        sourceRefs: blk.implication?.sourceRefs ?? [],
+        ...grounding,
+        annotations: [
+          ...(grounding.annotations ?? []),
+          [blk.attribution, blk.citationId, blk.locator].filter(Boolean).join(" · "),
+        ],
         badge: "Quote",
       });
     } else if (blk.kind === "quadrant") {
@@ -260,8 +274,7 @@ function extractItemsFromBlocks(blocks: SlideBlock[]): ExtractedItem[] {
         out.push({
           title: item.label,
           bodyText: item.rationale.text,
-          epistemic: item.rationale.epistemic,
-          sourceRefs: item.rationale.sourceRefs,
+          ...mergeGrounding([item.rationale]),
           badge: item.badge ?? quadLabel,
         });
       }
@@ -277,8 +290,7 @@ function extractItemsFromBlocks(blocks: SlideBlock[]): ExtractedItem[] {
         out.push({
           title: blk.mediaKind.toUpperCase(),
           bodyText: mediaDetail,
-          epistemic: blk.caption?.epistemic ?? "source",
-          sourceRefs: blk.caption?.sourceRefs ?? [],
+          ...mergeGrounding(blk.caption ? [blk.caption] : []),
           badge: blk.mediaKind,
         });
       }
@@ -288,7 +300,7 @@ function extractItemsFromBlocks(blocks: SlideBlock[]): ExtractedItem[] {
 }
 
 /**
- * Losslessly converts a slide between compatible archetypes (e.g. bento-grid <->
+ * Converts a slide between compatible archetypes (e.g. bento-grid <->
  * structured-list <-> timeline-roadmap <-> comparison-matrix <-> risk-action-plan)
  * while preserving source references, metrics, auxiliary blocks, overflow items,
  * speaker notes, and epistemic tags.
@@ -304,11 +316,16 @@ export function convertSlideArchetype(
   const preservedCallout = slide.blocks.find((b) => b.kind === "callout");
   const preservedMedia = slide.blocks.find((b) => b.kind === "visual-media");
   const preservedQuote = slide.blocks.find((b) => b.kind === "quote");
+  const preservedQuadrant = slide.blocks.find((b) => b.kind === "quadrant");
+  // Layout changes cannot supply missing analytical judgments or verbatim evidence.
+  // Keep the original slide intact for direct callers as well as the filtered UI.
+  if ((target === "quadrant-2x2" && !preservedQuadrant) || (target === "evidence-quote" && !preservedQuote)) return slide;
   const sourceBlocksForItems =
     target === "executive-thesis" && preservedCallout
       ? slide.blocks.filter((b) => b !== preservedCallout)
       : slide.blocks;
   const items = extractItemsFromBlocks(sourceBlocksForItems);
+  const allSourceItems = sourceBlocksForItems === slide.blocks ? items : extractItemsFromBlocks(slide.blocks);
   const fallbackRef = slide.sourceTopicIds[0] ? [{ topicId: slide.sourceTopicIds[0], field: "title" as const }] : [];
 
   const safeItems: ExtractedItem[] =
@@ -327,15 +344,29 @@ export function convertSlideArchetype(
   let nextVariant: string | undefined;
   let overflowItems: ExtractedItem[] = [];
   const overflowNoteLines: string[] = [];
+  const idFor = (suffix: string) => `${slide.slideId.slice(0, 63 - suffix.length)}-${suffix}`;
+  const bounded = (text: string, limit: number) => {
+    if (text.length > limit) overflowNoteLines.push(text);
+    return text.slice(0, limit);
+  };
+  const titleFor = (text: string, limit: number) => bounded(text || (isZh ? "条目" : "Item"), limit);
+  const badgeFor = (text: string | undefined) => text === undefined ? undefined : bounded(text, 48);
+  const grounded = (item: ExtractedItem, text = item.bodyText, epistemic = item.epistemic): GroundedText => ({
+    text: bounded(text, 600),
+    epistemic,
+    sourceRefs: item.sourceRefs.slice(0, 16),
+    ...(item.placeholderPrompt ? { placeholderPrompt: item.placeholderPrompt } : {}),
+    ...(item.groundingWarning ? { groundingWarning: item.groundingWarning } : {}),
+  });
 
   if (target === "bento-grid") {
     const cap = 6;
     const kept = safeItems.slice(0, cap);
     overflowItems = safeItems.slice(cap);
     const cards: SlideCardItem[] = kept.map((item, idx) => ({
-      id: `${slide.slideId}-card-${idx + 1}`,
-      title: item.title,
-      badge: item.badge ?? `0${idx + 1}`,
+      id: idFor(`card-${idx + 1}`),
+      title: titleFor(item.title, 160),
+      badge: badgeFor(item.badge) ?? `0${idx + 1}`,
       ...(item.metric ? { metric: item.metric } : {}),
       ...(item.icon ? { icon: item.icon } : {}),
       ...(item.span ? { span: item.span } : {}),
@@ -343,13 +374,9 @@ export function convertSlideArchetype(
       ...(item.imageUrl ? { imageUrl: item.imageUrl } : {}),
       ...(item.imageSourceUrl ? { imageSourceUrl: item.imageSourceUrl } : {}),
       ...(item.imageAlt ? { imageAlt: item.imageAlt } : {}),
-      body: {
-        text: item.bodyText,
-        epistemic: item.epistemic,
-        sourceRefs: item.sourceRefs.slice(0, 8),
-      },
+      body: grounded(item),
     }));
-    nextBlocks = [{ kind: "cards", id: `${slide.slideId}-cards`, items: cards }];
+    nextBlocks = [{ kind: "cards", id: idFor("cards"), items: cards }];
     nextVariant = cards.length === 3 ? "bento-1+2" : cards.length === 4 ? "bento-2x2" : "bento-3col";
   } else if (target === "structured-list") {
     const cap = 5;
@@ -358,23 +385,19 @@ export function convertSlideArchetype(
     nextBlocks = [
       {
         kind: "bullets",
-        id: `${slide.slideId}-bullets`,
+        id: idFor("bullets"),
         items: kept.map((item) => {
           const metricPrefix = item.metric
             ? `[${item.metric.value}${item.metric.unit ?? ""}${item.metric.delta ? ` ${item.metric.delta}` : ""}] `
             : "";
           const detailText = `${metricPrefix}${item.bodyText && item.bodyText !== item.title ? item.bodyText : ""}`.trim();
           return {
-            lead: item.title,
-            detail: detailText
-              ? {
-                  text: detailText,
-                  epistemic: item.epistemic,
-                  sourceRefs: item.sourceRefs.slice(0, 8),
-                }
+            lead: titleFor(item.title, 180),
+            detail: detailText || item.sourceRefs.length || item.placeholderPrompt || item.groundingWarning || item.epistemic !== "source"
+              ? grounded(item, detailText)
               : undefined,
             status: item.status,
-            badge: item.badge,
+            badge: badgeFor(item.badge),
           };
         }),
       },
@@ -388,18 +411,14 @@ export function convertSlideArchetype(
       const metricSuffix = item.metric ? ` (${item.metric.value}${item.metric.unit ?? ""})` : "";
       return {
         step: `0${idx + 1}`,
-        timeframe: item.timeframe ?? item.badge,
-        title: item.title,
-        detail: {
-          text: `${item.bodyText}${metricSuffix}`.trim(),
-          epistemic: item.epistemic,
-          sourceRefs: item.sourceRefs.slice(0, 8),
-        },
+        timeframe: badgeFor(item.timeframe ?? item.badge),
+        title: titleFor(item.title, 140),
+        detail: grounded(item, `${item.bodyText}${metricSuffix}`.trim()),
         owner: item.owner,
         status: item.status,
       };
     });
-    nextBlocks = [{ kind: "timeline", id: `${slide.slideId}-timeline`, items: timelineItems }];
+    nextBlocks = [{ kind: "timeline", id: idFor("timeline"), items: timelineItems }];
     nextVariant = "horizontal-stepper";
   } else if (target === "comparison-matrix" || target === "risk-action-plan") {
     const cap = 6;
@@ -419,30 +438,22 @@ export function convertSlideArchetype(
         highlight: item.status === "blocked",
         cells: isRisk
           ? [
-              { text: item.title, epistemic: item.epistemic, sourceRefs: item.sourceRefs.slice(0, 6) },
-              { text: item.status ?? (isZh ? "待确认" : "Open"), epistemic: item.epistemic, sourceRefs: item.sourceRefs.slice(0, 6) },
-              {
-                text: [item.owner, item.timeframe].filter(Boolean).join(" · ") || "TBD",
-                epistemic: (item.owner || item.timeframe ? item.epistemic : "placeholder") as "source" | "synthesis" | "placeholder",
-                sourceRefs: item.sourceRefs.slice(0, 6),
-              },
-              {
-                text: metricTag ? `${item.bodyText} (${metricTag})` : item.bodyText,
-                epistemic: item.epistemic,
-                sourceRefs: item.sourceRefs.slice(0, 6),
-              },
+              grounded(item, item.title),
+              grounded(item, item.status ?? (isZh ? "待确认" : "TBD"), item.status ? item.epistemic : "placeholder"),
+              grounded(item, [item.owner, item.timeframe].filter(Boolean).join(" · ") || "TBD", item.owner || item.timeframe ? item.epistemic : "placeholder"),
+              grounded(item, metricTag ? `${item.bodyText} (${metricTag})` : item.bodyText),
             ]
           : [
-              { text: item.title, epistemic: item.epistemic, sourceRefs: item.sourceRefs.slice(0, 6) },
-              { text: item.bodyText, epistemic: item.epistemic, sourceRefs: item.sourceRefs.slice(0, 6) },
-              { text: metricTag ?? item.badge ?? item.status ?? "—", epistemic: item.epistemic, sourceRefs: item.sourceRefs.slice(0, 6) },
+              grounded(item, item.title),
+              grounded(item),
+              grounded(item, metricTag ?? item.badge ?? item.status ?? "—", metricTag || item.badge || item.status ? item.epistemic : "synthesis"),
             ],
       };
     });
     nextBlocks = [
       {
         kind: "table",
-        id: `${slide.slideId}-table`,
+        id: idFor("table"),
         tableRole: isRisk ? "action" : "comparison",
         columns,
         rows,
@@ -455,7 +466,7 @@ export function convertSlideArchetype(
     overflowItems = safeItems.slice(cap);
     const callout: SlideBlock = preservedCallout ?? {
       kind: "callout",
-      id: `${slide.slideId}-thesis`,
+      id: idFor("thesis"),
       tone: "thesis",
       label: isZh ? "核心结论" : "Executive Thesis",
       content: {
@@ -465,103 +476,50 @@ export function convertSlideArchetype(
       },
     };
     const cards: SlideCardItem[] = kept.map((item, idx) => ({
-      id: `${slide.slideId}-pillar-${idx + 1}`,
-      title: item.title,
-      badge: item.badge ?? `0${idx + 1}`,
+      id: idFor(`pillar-${idx + 1}`),
+      title: titleFor(item.title, 160),
+      badge: badgeFor(item.badge) ?? `0${idx + 1}`,
       ...(item.metric ? { metric: item.metric } : {}),
       ...(item.icon ? { icon: item.icon } : {}),
-      body: {
-        text: item.bodyText,
-        epistemic: item.epistemic,
-        sourceRefs: item.sourceRefs.slice(0, 8),
-      },
+      body: grounded(item),
     }));
-    nextBlocks = [callout, { kind: "cards", id: `${slide.slideId}-pillars`, items: cards }];
+    nextBlocks = [callout, { kind: "cards", id: idFor("pillars"), items: cards }];
     nextVariant = "thesis-plus-pillars";
-  } else if (target === "quadrant-2x2") {
-    const cap = 8;
-    const kept = safeItems.slice(0, cap);
-    overflowItems = safeItems.slice(cap);
-    const ensured: ExtractedItem[] =
-      kept.length >= 2
-        ? kept
-        : [
-            ...kept,
-            {
-              title: isZh ? "补充评估项" : "Secondary Candidate",
-              bodyText: slide.subheadline || slide.headline,
-              epistemic: "placeholder" as const,
-              sourceRefs: fallbackRef,
-            },
-          ];
-    const positions = ["q1", "q2", "q3", "q4"] as const;
-    nextBlocks = [
-      {
-        kind: "quadrant",
-        id: `${slide.slideId}-quadrant`,
-        xAxis: isZh ? ["低投入", "高投入"] : ["Lower Effort", "Higher Effort"],
-        yAxis: isZh ? ["低影响", "高影响"] : ["Lower Impact", "Higher Impact"],
-        quadrantLabels: isZh
-          ? ["优先速赢", "战略押注", "观察跟进", "常规优化"]
-          : ["Quick Wins", "Strategic Bets", "Monitor", "Fill-Ins"],
-        items: ensured.map((item, idx) => ({
-          id: `${slide.slideId}-q-${idx + 1}`,
-          label: item.title.slice(0, 120),
-          quadrant: positions[idx % 4],
-          rationale: {
-            text: item.bodyText.slice(0, 600),
-            epistemic: item.epistemic,
-            sourceRefs: item.sourceRefs.slice(0, 8),
-          },
-          ...(item.badge ? { badge: item.badge.slice(0, 48) } : {}),
-        })),
-      },
-    ];
-    nextVariant = "impact-effort";
+  } else if (target === "quadrant-2x2" && preservedQuadrant) {
+    nextBlocks = [preservedQuadrant];
+    overflowItems = extractItemsFromBlocks(slide.blocks.filter((block) => block !== preservedQuadrant));
+    nextVariant = "labeled-quadrants";
   } else if (target === "kpi-scorecard") {
     const cap = 4;
     const kept = safeItems.slice(0, cap);
     overflowItems = safeItems.slice(cap);
     const cards: SlideCardItem[] = kept.map((item, idx) => ({
-      id: `${slide.slideId}-kpi-${idx + 1}`,
-      title: item.title,
-      badge: item.badge ?? (isZh ? "关键指标" : "KPI"),
+      id: idFor(`kpi-${idx + 1}`),
+      title: titleFor(item.title, 160),
+      badge: badgeFor(item.badge) ?? (isZh ? "关键指标" : "KPI"),
       metric: item.metric ?? {
-        value: item.badge ?? "TBD",
+        value: bounded(item.badge?.trim() || (isZh ? "待确认" : "TBD"), 48),
       },
-      body: {
-        text: item.bodyText,
-        epistemic: item.metric ? item.epistemic : "placeholder",
-        sourceRefs: item.sourceRefs.slice(0, 8),
-      },
+      body: grounded(item, item.bodyText, item.metric ? item.epistemic : "placeholder"),
     }));
-    nextBlocks = [{ kind: "cards", id: `${slide.slideId}-kpi-cards`, items: cards }];
+    nextBlocks = [{ kind: "cards", id: idFor("kpi-cards"), items: cards }];
     if (preservedCallout) nextBlocks.push(preservedCallout);
     nextVariant = cards.length === 4 ? "4-up-strip" : "3-up-hero";
-  } else if (target === "evidence-quote") {
-    const quote: SlideBlock = preservedQuote ?? {
-      kind: "quote",
-      id: `${slide.slideId}-quote`,
-      verbatim: safeItems[0]?.bodyText || slide.headline,
-      attribution: safeItems[0]?.title || (isZh ? "来源引证" : "Primary Source"),
-      implication: {
-        text: slide.subheadline || slide.headline,
-        epistemic: safeItems[0]?.epistemic ?? "synthesis",
-        sourceRefs: safeItems[0]?.sourceRefs.slice(0, 8) ?? fallbackRef,
-      },
-    };
+  } else if (target === "evidence-quote" && preservedQuote) {
+    const supportingItem = extractItemsFromBlocks(slide.blocks.filter((block) => block !== preservedQuote))[0];
     const implication: SlideBlock = preservedCallout ?? {
       kind: "callout",
-      id: `${slide.slideId}-implication`,
+      id: idFor("implication"),
       tone: "thesis",
       label: isZh ? "核心启示" : "So What / Implication",
-      content: {
-        text: slide.subheadline || safeItems[1]?.bodyText || slide.headline,
+      content: !slide.subheadline && supportingItem ? grounded(supportingItem) : {
+        text: bounded(slide.subheadline || slide.headline, 600),
         epistemic: "synthesis",
         sourceRefs: fallbackRef,
       },
     };
-    nextBlocks = [quote, implication];
+    nextBlocks = [preservedQuote, implication];
+    overflowItems = extractItemsFromBlocks(slide.blocks.filter((block) => block !== preservedQuote && block !== preservedCallout));
     nextVariant = "evidence-plus-implication";
   } else if (target === "split-insight-visual" && preservedMedia) {
     const cap = 4;
@@ -569,15 +527,15 @@ export function convertSlideArchetype(
     overflowItems = safeItems.slice(cap);
     const bullets: SlideBlock = {
       kind: "bullets",
-      id: `${slide.slideId}-insights`,
+      id: idFor("insights"),
       items: kept.map((item) => ({
-        lead: item.title,
+        lead: titleFor(item.title, 180),
         detail:
-          item.bodyText && item.bodyText !== item.title
-            ? { text: item.bodyText, epistemic: item.epistemic, sourceRefs: item.sourceRefs.slice(0, 6) }
+          item.bodyText !== item.title || item.sourceRefs.length || item.epistemic !== "source" || item.placeholderPrompt || item.groundingWarning
+            ? grounded(item, item.bodyText === item.title ? "" : item.bodyText)
             : undefined,
         status: item.status,
-        badge: item.badge,
+        badge: badgeFor(item.badge),
       })),
     };
     nextBlocks = [bullets, preservedMedia];
@@ -588,33 +546,36 @@ export function convertSlideArchetype(
     overflowItems = safeItems.slice(cap);
     const diagram: SlideBlock = preservedDiagram ?? {
       kind: "subtree-diagram",
-      id: `${slide.slideId}-diagram`,
+      id: idFor("diagram"),
       rootTopicId: slide.sourceTopicIds[0] ?? "root",
       maxDepth: 2,
     };
     const bullets: SlideBlock = {
       kind: "bullets",
-      id: `${slide.slideId}-bullets`,
+      id: idFor("bullets"),
       items: kept.map((item) => ({
-        lead: item.title,
+        lead: titleFor(item.title, 180),
         detail:
-          item.bodyText && item.bodyText !== item.title
-            ? { text: item.bodyText, epistemic: item.epistemic, sourceRefs: item.sourceRefs.slice(0, 6) }
+          item.bodyText !== item.title || item.sourceRefs.length || item.epistemic !== "source" || item.placeholderPrompt || item.groundingWarning
+            ? grounded(item, item.bodyText === item.title ? "" : item.bodyText)
             : undefined,
         status: item.status,
-        badge: item.badge,
+        badge: badgeFor(item.badge),
       })),
     };
     nextBlocks = [bullets, diagram];
     nextVariant = "diagram-right-60";
   }
 
-  // Preserve visual-media or quote blocks when the target archetype has room (<= 2 blocks) or record in overflow notes
-  if (preservedMedia && !nextBlocks.some((b) => b.kind === "visual-media")) {
-    if (nextBlocks.length < 2) {
-      nextBlocks = [...nextBlocks, preservedMedia];
-    } else if (preservedMedia.caption?.text) {
-      overflowNoteLines.push(`[${preservedMedia.mediaKind}] ${preservedMedia.caption.text}`);
+  // Captions alone cannot preserve a chart's categories, values, units or image
+  // identity. Canonical delivery renders at most three blocks even though the
+  // storage schema permits four, so record every extra visual in bounded notes.
+  for (const media of slide.blocks.filter((block) => block.kind === "visual-media")) {
+    if (nextBlocks.includes(media)) continue;
+    if (nextBlocks.length < 3) {
+      nextBlocks = [...nextBlocks, media];
+    } else {
+      overflowNoteLines.push(`${isZh ? "补充视觉数据（版式容量限制）" : "Additional visual data (layout capacity reached)"}: ${JSON.stringify(media)}`);
     }
   }
   if (preservedQuote && !nextBlocks.some((b) => b.kind === "quote")) {
@@ -626,17 +587,47 @@ export function convertSlideArchetype(
     overflowNoteLines.push(formatOverflowItemLine(extra));
   }
 
-  const nextOverflowText = appendSpeakerOverflow(slide.speakerNotes.overflowText, overflowNoteLines);
+  // Grounding metadata is visible in Studio, while exported PPTX keeps it in
+  // speaker notes. Repeated layout changes must not drop or duplicate caveats.
+  const caveatsAndSources = [...slide.speakerNotes.caveatsAndSources];
+  const diagramCaptions = slide.blocks.flatMap((block) => block.kind === "subtree-diagram" && block.caption ? [block.caption] : []);
+  const annotations = new Set([
+    ...allSourceItems.flatMap((item) => item.annotations ?? []),
+    ...(mergeGrounding(diagramCaptions).annotations ?? []),
+  ]);
+  for (const item of allSourceItems) {
+    if (!item.metric) continue;
+    const metric = item.metric;
+    annotations.add([
+      `${isZh ? "指标" : "Metric"}: ${item.title} — ${metric.value}${metric.unit ? ` ${metric.unit}` : ""}`,
+      metric.delta ? `${isZh ? "变化" : "Change"}: ${metric.delta}` : undefined,
+      metric.sample ? `${isZh ? "样本" : "Sample"}: ${metric.sample}` : undefined,
+    ].filter(Boolean).join("; "));
+  }
+  const overflowRefs = [
+    ...safeItems.flatMap((item) => item.sourceRefs.slice(16)),
+    ...overflowItems.flatMap((item) => item.sourceRefs),
+  ];
+  for (const ref of overflowRefs) {
+    annotations.add(`${isZh ? "补充来源" : "Additional source"}: ${ref.topicId}${ref.citationId ? ` / ${ref.citationId}` : ""}${ref.locator ? ` (${ref.locator})` : ""}`);
+  }
+  for (const annotation of annotations) {
+    if (caveatsAndSources.includes(annotation)) continue;
+    if (caveatsAndSources.length < 10 && annotation.length <= 280) caveatsAndSources.push(annotation);
+    else overflowNoteLines.push(annotation);
+  }
+  const nextOverflowText = appendSpeakerOverflow(
+    slide.speakerNotes.overflowText,
+    overflowNoteLines,
+    isZh ? "[部分内容超过备注容量，请核对原始资料后再交付。]" : "[Some detail exceeds the notes limit. Review the original material before delivery.]",
+  );
 
   return {
     ...slide,
     archetype: target,
     variant: nextVariant ?? slide.variant,
     blocks: nextBlocks,
-    speakerNotes:
-      nextOverflowText !== slide.speakerNotes.overflowText
-        ? { ...slide.speakerNotes, overflowText: nextOverflowText }
-        : slide.speakerNotes,
+    speakerNotes: { ...slide.speakerNotes, overflowText: nextOverflowText, caveatsAndSources },
     userEdited: true,
   };
 }

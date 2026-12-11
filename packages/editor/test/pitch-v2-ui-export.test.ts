@@ -171,6 +171,111 @@ function buildRichTestDoc(): MindmapDocument {
 }
 
 describe("Pitch v2 resolution, archetype switching, rendering, and native PPTX export", () => {
+  it("keeps the deck capacity disclosure visible in presentation and the exported PowerPoint", async () => {
+    const root = createTopic("root", "Program review", {
+      children: Array.from({ length: 40 }, (_, index) => createTopic(`branch-${index}`, `Program ${index + 1}`, {
+        children: [createTopic(`detail-${index}`, `Delivery detail ${index + 1}`)],
+      })),
+    });
+    const doc = createDocument([createSheet("capacity", "Program review", root)]);
+    const original = JSON.stringify(doc);
+    const deck = resolveActivePitchDeck(doc, { locale: "en" });
+    expect(deck.slides).toHaveLength(30);
+    const disclosure = deck.slides[0].footerTakeaway?.text;
+    expect(disclosure).toContain("30-slide limit reached");
+    expect(disclosure).toContain("some content is omitted");
+    expect(PitchDeckV2Schema.safeParse(deck).success).toBe(true);
+    const html = renderToStaticMarkup(React.createElement(SlideRenderer, {
+      doc, slide: deck.slides[0], theme: getPresentationTheme("executive-slate"),
+      slideIndex: 0, totalSlides: deck.slides.length, locale: "en", mode: "present", readOnly: true,
+    }));
+    expect(html).toContain(disclosure);
+    const bytes = await exportPitchV2ToPptx(doc, deck, "capacity.pptx", {
+      locale: "en", outputMode: "uint8array",
+    });
+    const archive = unzipPptx(bytes as Uint8Array);
+    expect(archive["ppt/slides/slide1.xml"]).toContain(disclosure);
+    expect(JSON.stringify(doc)).toBe(original);
+  });
+
+  it("keeps mixed-evidence conversion warnings in Studio and the delivered PowerPoint notes", async () => {
+    const doc = createDocument([createSheet("fidelity", "Decision review", createTopic("root", "Decision review"))]);
+    const deck = resolveActivePitchDeck(doc, { locale: "en" });
+    const warning = "The cost estimate has not been verified against the source.";
+    const slide: PitchSlideV2 = {
+      ...deck.slides[0],
+      slideId: "mixed-evidence",
+      archetype: "comparison-matrix",
+      headline: "Decision options",
+      blocks: [{
+        kind: "table", id: "options", columns: ["Option", "Cost"],
+        rows: [{ cells: [
+          { text: "Option A", epistemic: "source", sourceRefs: [{ topicId: "root", field: "title" }] },
+          {
+            text: "Estimate pending", epistemic: "placeholder", sourceRefs: [],
+            placeholderPrompt: "Verify the cost estimate", groundingWarning: warning,
+          },
+        ] }],
+      }],
+      speakerNotes: { talkingPoints: [], caveatsAndSources: [] },
+    };
+    const converted = convertSlideArchetype(slide, "bento-grid", "en");
+    const convertedDeck = { ...deck, slides: [converted] };
+    expect(PitchDeckV2Schema.safeParse(convertedDeck).success).toBe(true);
+    const cards = converted.blocks.find((block) => block.kind === "cards");
+    expect(cards?.items[0].body.epistemic).toBe("placeholder");
+    expect(cards?.items[0].body.groundingWarning).toContain(warning);
+    const html = renderToStaticMarkup(React.createElement(SlideRenderer, {
+      doc, slide: converted, theme: getPresentationTheme("executive-slate"),
+      slideIndex: 0, totalSlides: 1, locale: "en", mode: "studio", readOnly: true,
+    }));
+    expect(html).toContain("Estimate pending");
+    expect(html).toContain(getEditorMessages("en").pitch.badgeVerify);
+    const bytes = await exportPitchV2ToPptx(doc, convertedDeck, "fidelity.pptx", {
+      locale: "en", outputMode: "uint8array",
+    });
+    const archive = unzipPptx(bytes as Uint8Array);
+    const notes = Object.entries(archive).filter(([name]) => /^ppt\/notesSlides\/notesSlide\d+\.xml$/.test(name))
+      .map(([, xml]) => xml).join("\n");
+    expect(notes).toContain(warning);
+    expect(archive["ppt/slides/slide1.xml"]).toContain("Estimate pending");
+    expect(slide.blocks[0]).toMatchObject({ kind: "table" });
+    expect(slide.speakerNotes.caveatsAndSources).toEqual([]);
+  });
+
+  it("delivers chart values and evidence context moved out of a dense slide in PowerPoint notes", async () => {
+    const doc = createDocument([createSheet("density", "Research review", createTopic("root", "Research review"))]);
+    const deck = resolveActivePitchDeck(doc, { locale: "en" });
+    const slide: PitchSlideV2 = {
+      ...deck.slides[0], slideId: "dense-evidence", archetype: "structured-list", headline: "Research review",
+      blocks: [
+        ...["Context", "Method", "Limitations"].map((label, index) => ({
+          kind: "callout" as const, id: `context-${index}`, tone: "thesis" as const, label,
+          content: { text: `${label} for the research`, epistemic: "synthesis" as const, sourceRefs: [] },
+        })),
+        {
+          kind: "visual-media", id: "supporting-chart", mediaKind: "chart", chartType: "bar",
+          categories: ["Cohort Alpha", "Cohort Beta"], series: [{ name: "Response time", values: [173, 291] }],
+          unit: "ms", sampleNote: "Synthetic requests only",
+          caption: { text: "Preliminary observations", epistemic: "placeholder", sourceRefs: [],
+            groundingWarning: "Validate these observations against the original study." },
+        },
+      ],
+      speakerNotes: { talkingPoints: [], caveatsAndSources: [] },
+    };
+    const before = structuredClone(slide);
+    const bytes = await exportPitchV2ToPptx(doc, { ...deck, slides: [slide] }, "density.pptx", {
+      locale: "en", outputMode: "uint8array",
+    });
+    const archive = unzipPptx(bytes as Uint8Array);
+    const notes = archive["ppt/notesSlides/notesSlide1.xml"];
+    for (const detail of ["Cohort Alpha", "Cohort Beta", "173", "291", "Response time", "ms",
+      "Synthetic requests only", "Validate these observations against the original study."]) {
+      expect(notes).toContain(detail);
+    }
+    expect(slide).toEqual(before);
+  });
+
   it("rejects all-hidden decks instead of downloading an empty PowerPoint", async () => {
     const doc = buildRichTestDoc();
     const deck = resolveActivePitchDeck(doc, { locale: "en" });

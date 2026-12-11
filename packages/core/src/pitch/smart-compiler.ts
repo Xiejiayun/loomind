@@ -1,11 +1,13 @@
 import { getLocale, isChineseLocale, type Locale } from "../i18n.js";
 import {
+  createRichText,
   richTextToPlainText,
   type MindmapDocument,
   type MindmapSheet,
   type MindmapStructure,
   type MindmapTopic,
 } from "../model/document.js";
+import { collectAllTopics } from "../model/invariants.js";
 import {
   getPitchDeckJsonByteLength,
   PITCH_DECK_MAX_JSON_BYTES,
@@ -31,6 +33,7 @@ import {
   type VisualMediaSlideBlock,
 } from "./schema.js";
 import {
+  computeTopicHash,
   extractPitchSignals,
   filterMeaningfulIntentCriteria,
   getMeaningfulIntentGoal,
@@ -378,7 +381,7 @@ function buildHeroCoverSlide(
   const subheadline =
     digest.rootSubtitle?.trim() ||
     meaningfulGoal ||
-    digest.summaries[0]?.text ||
+    findGlobalSummary(sheet, digest)?.text ||
     (digest.branches.length > 0
       ? (isZh ? "围绕 " : "Structured across ") +
         digest.branches
@@ -475,55 +478,62 @@ function buildHeroCoverSlide(
   };
 }
 
+function findGlobalSummary(sheet: MindmapSheet, digest: PitchSignalDigest) {
+  const root = sheet.rootTopic;
+  // Local summaries belong on their source slides, not the cover or deck thesis.
+  return digest.summaries.find((summary) =>
+    summary.text.trim().length > 0 && summary.parentId === root.id && root.children.length > 0 &&
+    root.children.every((child) => summary.coveredTopicIds.includes(child.id)),
+  );
+}
+
+function selectGlobalThesis(sheet: MindmapSheet, digest: PitchSignalDigest, isZh: boolean): GroundedText {
+  const root = sheet.rootTopic;
+  const goal = getMeaningfulIntentGoal(digest.intent?.goal);
+  if (goal) return makeSourceGrounded(goal, [{ topicId: root.id }]);
+
+  const globalSummary = findGlobalSummary(sheet, digest);
+  if (globalSummary) {
+    return makeSourceGrounded(globalSummary.text, [{ topicId: globalSummary.summaryTopicId, field: "summary" }]);
+  }
+  const rootCallout = getTopicCalloutText(root);
+  if (rootCallout) return makeSourceGrounded(rootCallout, [{ topicId: root.id, field: "callout" }]);
+  const rootNote = root.note?.text ? cleanText(root.note.text) : "";
+  if (rootNote) return makeSourceGrounded(rootNote, [{ topicId: root.id, field: "note" }]);
+  if (root.subtitle?.trim()) return makeSourceGrounded(root.subtitle.trim(), [{ topicId: root.id, field: "subtitle" }]);
+
+  const names = digest.branches.slice(0, 4).map((branch) => branch.title).join(isZh ? "、" : ", ");
+  return makeSourceGrounded(
+    isZh ? `「${digest.rootTitle}」的主题概览${names ? `：${names}` : ""}。`
+      : `Overview of "${digest.rootTitle}"${names ? `: ${names}` : ""}.`,
+    digest.branches.slice(0, 4).map((branch) => ({ topicId: branch.topicId, field: "title" })),
+    "synthesis",
+  );
+}
+
 function buildExecutiveThesisSlide(
   sheet: MindmapSheet,
   digest: PitchSignalDigest,
   isZh: boolean,
 ): PitchSlideV2 {
   const isTeachingGuide = inferScenario(digest) === "teaching_explainer";
-  const meaningfulGoal = getMeaningfulIntentGoal(digest.intent?.goal);
   const meaningfulCriteria = filterMeaningfulIntentCriteria(digest.intent?.criteria);
-  // Synthesize core thesis from summaries -> meaningful user goal -> callouts -> top branches
-  const topSummary = digest.summaries[0];
-  const topCallout = digest.callouts[0];
-  let thesisText: string;
-  let thesisRefs: SlideSourceRef[];
-  let thesisEpistemic: "source" | "synthesis" = "source";
-
-  if (topSummary && topSummary.text) {
-    thesisText = topSummary.text;
-    thesisRefs = [{ topicId: topSummary.summaryTopicId, field: "summary" }];
-  } else if (meaningfulGoal) {
-    thesisText = meaningfulGoal;
-    thesisRefs = [{ topicId: sheet.rootTopic.id, field: "title" }];
-  } else if (topCallout && topCallout.text) {
-    thesisText =
-      topCallout.topicId === sheet.rootTopic.id
-        ? topCallout.text
-        : `${topCallout.topicTitle}: ${topCallout.text}`;
-    thesisRefs = [{ topicId: topCallout.topicId, field: "callout" }];
-  } else if (isTeachingGuide && digest.rootSubtitle?.trim()) {
-    thesisText = digest.rootSubtitle.trim();
-    thesisRefs = [{ topicId: sheet.rootTopic.id, field: "subtitle" }];
-  } else {
-    const names = digest.branches.slice(0, 4).map((b) => b.title);
-    thesisText = isZh
-      ? isTeachingGuide
-        ? `「${digest.rootTitle}」围绕 ${names.join("、")} 等 ${digest.branches.length} 个主题篇章展开。`
-        : `「${digest.rootTitle}」的核心落点集中在 ${names.join("、")} 等 ${digest.branches.length} 个关键维度。`
-      : isTeachingGuide
-        ? `"${digest.rootTitle}" unfolds across ${digest.branches.length} thematic chapters: ${names.join(", ")}.`
-        : `"${digest.rootTitle}" centers on ${digest.branches.length} core pillars: ${names.join(", ")}.`;
-    thesisRefs = digest.branches.slice(0, 4).map((b) => ({ topicId: b.topicId, field: "title" }));
-    thesisEpistemic = "synthesis";
-  }
+  const thesis = selectGlobalThesis(sheet, digest, isZh);
+  const thesisText = thesis.text;
+  // A local clause cut at a semicolon is not a deck-wide conclusion. Keep long
+  // source statements in the body and use a complete, neutral heading instead.
+  const headlineLimit = isZh ? 34 : 76;
+  const overviewTitle = isZh ? `${digest.rootTitle}：主题概览` : `${digest.rootTitle}: Overview`;
+  const headline = thesisText.length <= headlineLimit
+    ? thesisText
+    : overviewTitle.length <= headlineLimit ? overviewTitle : isZh ? "主题概览" : "Presentation Overview";
 
   const calloutBlock: CalloutSlideBlock = {
     kind: "callout",
     id: "exec-thesis-callout",
     tone: "thesis",
     label: isTeachingGuide ? (isZh ? "导览主线" : "CURATORIAL THREAD") : isZh ? "核心结论" : "Executive Thesis",
-    content: makeSourceGrounded(thesisText, thesisRefs, thesisEpistemic),
+    content: thesis,
   };
 
   // Up to 4 supporting pillar cards (preserve branch order for guides; size-sorted for exec briefings)
@@ -605,7 +615,7 @@ function buildExecutiveThesisSlide(
   }
 
   const sourceIds = Array.from(
-    new Set([sheet.rootTopic.id, ...pillarBranches.map((b) => b.topicId)]),
+    new Set([sheet.rootTopic.id, ...thesis.sourceRefs.map((ref) => ref.topicId), ...pillarBranches.map((b) => b.topicId)]),
   );
 
   return {
@@ -614,8 +624,8 @@ function buildExecutiveThesisSlide(
     variant: "thesis-plus-pillars",
     scqaStage: "answer",
     eyebrow: isTeachingGuide ? (isZh ? "导览总览" : "CURATORIAL OVERVIEW") : isZh ? "执行摘要" : "EXECUTIVE SUMMARY",
-    headline: firstSentence(thesisText, isZh ? 34 : 76),
-    headlineEpistemic: thesisEpistemic,
+    headline,
+    headlineEpistemic: headline === thesisText && thesis.epistemic === "source" ? "source" : "synthesis",
     subheadline: meaningfulCriteria.length > 0
       ? `${isZh ? "决策标准" : "Decision criteria"}: ${meaningfulCriteria.slice(0, 4).join(" · ")}`
       : undefined,
@@ -727,6 +737,7 @@ function buildTimelineSlide(
   signal: PitchBranchSignal,
   digest: PitchSignalDigest,
   isZh: boolean,
+  stepOffset = 0,
 ): PitchSlideV2 {
   const sourceTopics = branch.children.length > 0 ? branch.children : [branch];
   const items: SlideTimelineItem[] = sourceTopics.slice(0, 5).map((child, idx) => {
@@ -747,7 +758,7 @@ function buildTimelineSlide(
       child.properties?.find((p) => p.kind === "date")?.value;
 
     return {
-      step: `0${idx + 1}`,
+      step: String(stepOffset + idx + 1).padStart(2, "0"),
       timeframe,
       title: childTitle,
       detail: makeSourceGrounded(
@@ -1741,14 +1752,19 @@ export function optimizeDeckRhythm(slides: PitchSlideV2[], locale: Locale = "en"
       const variants = ["bento-2x2", "bento-3col", "bento-1+2"];
       cur.variant = variants.find((v) => v !== prev.variant) ?? "bento-3col";
     } else if (cur.archetype === "structured-list") {
-      // Convert a clean structured list with 3-6 bullets into a bento-grid for rhythm variety
+      // Cards cannot retain task status or the longer titles allowed in bullets.
       const bulletsBlk = cur.blocks.find((b): b is BulletsSlideBlock => b.kind === "bullets");
-      if (bulletsBlk && bulletsBlk.items.length >= 3 && bulletsBlk.items.length <= 6) {
+      if (
+        bulletsBlk &&
+        bulletsBlk.items.length >= 3 &&
+        bulletsBlk.items.length <= 6 &&
+        bulletsBlk.items.every((item) => item.lead.length <= 160 && item.status === undefined)
+      ) {
         const cardsBlk: CardsSlideBlock = {
           kind: "cards",
-          id: `${cur.slideId}-cards`,
+          id: bulletsBlk.id,
           items: bulletsBlk.items.map((item, idx) => ({
-            id: `${cur.slideId}-c-${idx + 1}`,
+            id: `${cur.slideId.slice(0, 60)}-c-${idx + 1}`,
             title: item.lead,
             badge: item.badge ?? `0${idx + 1}`,
             body:
@@ -1762,7 +1778,7 @@ export function optimizeDeckRhythm(slides: PitchSlideV2[], locale: Locale = "en"
         };
         cur.archetype = "bento-grid";
         cur.variant = bulletsBlk.items.length === 3 ? "bento-1+2" : "bento-2x2";
-        cur.blocks = [cardsBlk];
+        cur.blocks = cur.blocks.map((block) => block === bulletsBlk ? cardsBlk : block);
       } else {
         cur.variant = prev.variant === "clean-list" ? "numbered-list" : "clean-list";
       }
@@ -1812,6 +1828,123 @@ export function optimizeDeckRhythm(slides: PitchSlideV2[], locale: Locale = "en"
   return out;
 }
 
+function compileAuthoredPitchPlan(
+  doc: MindmapDocument,
+  sheet: MindmapSheet,
+  locale: Locale,
+  themeId: PresentationThemeId,
+): PitchDeckV2 {
+  const topicMap = collectAllTopics(sheet);
+  const entries = sheet.pitchPlan!.slides.flatMap((config) => {
+    const topic = !config.hidden ? topicMap.get(config.topicId) : undefined;
+    return topic ? [{ config, topic }] : [];
+  });
+  const projectTopic = (topic: MindmapTopic, depth: number): MindmapTopic => ({
+    ...topic,
+    children: depth > 0 ? topic.children.map((child) => projectTopic(child, depth - 1)) : [],
+  });
+  const selectedRoots = new Map<string, MindmapTopic>();
+  for (const { config, topic } of entries) {
+    const projected = projectTopic(topic, config.includeDeepChildren ? Infinity : 2);
+    projected.title = createRichText(config.customTitle?.trim() || richTextToPlainText(topic.title));
+    if (config.customNote !== undefined) projected.note = { format: "markdown", text: config.customNote };
+    for (const root of topic.id === sheet.rootTopic.id ? projected.children : [projected]) {
+      if (!selectedRoots.has(root.id) || config.includeDeepChildren) selectedRoots.set(root.id, root);
+    }
+  }
+  const nestedIds = new Set<string>();
+  for (const root of selectedRoots.values()) {
+    for (const child of root.children) collectSubtreeTopicIds(child).forEach((id) => nestedIds.add(id));
+  }
+  const safeRoot: MindmapTopic = {
+    ...sheet.rootTopic,
+    children: [...selectedRoots.values()].filter((topic) => !nestedIds.has(topic.id)),
+  };
+  if (entries.length === 0) {
+    // An explicit plan with no visible/resolvable entries must not fall back to
+    // the original map or leak its notes, callouts, images, tasks or citations.
+    safeRoot.subtitle = undefined;
+    safeRoot.note = undefined;
+    safeRoot.callout = undefined;
+    safeRoot.image = undefined;
+    safeRoot.equation = undefined;
+    safeRoot.task = undefined;
+    safeRoot.properties = undefined;
+    safeRoot.provenance = undefined;
+  }
+  const safeSheet: MindmapSheet = {
+    ...sheet,
+    rootTopic: safeRoot,
+    intent: entries.length ? sheet.intent : undefined,
+    floatingTopics: [],
+    summaries: [],
+    boundaries: [],
+    relationships: [],
+  };
+  const digest = extractPitchSignals({ ...doc, sheets: [safeSheet], activeSheetId: safeSheet.id }, safeSheet.id);
+  // Overrides are presentation copy, not edits to the underlying source. Keep
+  // source freshness anchored to the real document, including repeated entries.
+  digest.topicHashes = Object.fromEntries([...topicMap].map(([id, topic]) => [id, computeTopicHash(topic)]));
+  const isZh = inferContentIsZh(digest, locale);
+  const slides: PitchSlideV2[] = [buildHeroCoverSlide(safeSheet, digest, isZh, new Set())];
+  if (entries.length === 0) {
+    slides[0] = {
+      slideId: "slide-plan-empty",
+      archetype: "hero-cover",
+      headline: isZh ? "暂无可展示的章节" : "No visible sections",
+      headlineEpistemic: "synthesis",
+      subheadline: isZh ? "请在演示计划中显示有效章节。" : "Show a valid section in the presentation plan to continue.",
+      blocks: [],
+      speakerNotes: { talkingPoints: [], caveatsAndSources: [] },
+      sourceTopicIds: [],
+      sourceHashes: {},
+    };
+  }
+
+  let slideLimitReached = false;
+  for (const [entryIndex, { config, topic }] of entries.entries()) {
+    const title = config.customTitle?.trim() || richTextToPlainText(topic.title);
+    const note = config.customNote ?? topic.note?.text;
+    const items: MindmapTopic[] = [];
+    const collect = (children: MindmapTopic[], depth: number) => {
+      for (const child of children) {
+        items.push({ ...child, children: [] });
+        if (depth > 0) collect(child.children, depth - 1);
+      }
+    };
+    collect(topic.children, config.includeDeepChildren ? Infinity : 1);
+    if (items.length === 0) items.push({ ...topic, title: createRichText(title), note: undefined, children: [] });
+    const pages = Math.ceil(items.length / 5);
+    for (let page = 0; page < pages; page++) {
+      if (slides.length >= PITCH_DECK_MAX_SLIDES) { slideLimitReached = true; break; }
+      const pageTitle = pages > 1 ? `${title} (${page + 1}/${pages})` : title;
+      const parent = { ...topic, title: createRichText(title), note: undefined, children: [] };
+      const slide = buildStructuredListSlide(
+        `slide-plan-${entryIndex + 1}-p${page + 1}`,
+        pageTitle,
+        items.slice(page * 5, (page + 1) * 5).map((item) => ({ topic: item })),
+        digest, isZh, undefined, parent,
+      );
+      if (note?.trim()) {
+        slide.speakerNotes.talkingPoints.unshift(cleanText(note));
+        if (note.length > 400) slide.speakerNotes.overflowText = cleanText(note);
+      }
+      if (page === 0 && topic.image && doc.assets[topic.image.resourceId]) {
+        slide.archetype = "split-insight-visual";
+        slide.variant = "media-right";
+        slide.blocks.push({
+          kind: "visual-media", id: `${slide.slideId}-image`, mediaKind: "image",
+          resourceId: topic.image.resourceId,
+          caption: makeSourceGrounded(title, [{ topicId: topic.id, field: "title" }]),
+        });
+      }
+      slides.push(slide);
+    }
+    if (slideLimitReached) break;
+  }
+  return finishCompiledDeck(safeSheet, digest, slides, themeId, isZh, locale, true, slideLimitReached);
+}
+
 /**
  * Offline Smart Compiler v2. Runs 100% deterministically in `@loomind/core`
  * without any network, LLM, or DOM dependencies. Uses Stage 0 signals to map
@@ -1827,6 +1960,10 @@ export function compileSmartPitchDeck(
   const locale: Locale = opts?.locale ?? getLocale();
   const themeId: PresentationThemeId =
     opts?.themeId ?? (opts?.appearance === "dark" ? "obsidian-atelier" : "editorial-porcelain");
+
+  if (sheet.pitchPlan?.slides.length) {
+    return compileAuthoredPitchPlan(doc, sheet, locale, themeId);
+  }
 
   const digest = extractPitchSignals(doc, sheet.id);
   const isZh = inferContentIsZh(digest, locale);
@@ -1866,8 +2003,13 @@ export function compileSmartPitchDeck(
   const thinStubs: MindmapTopic[] = [];
   let spotlightCount = 0;
   let splitVisualCount = 0;
+  let slideLimitReached = false;
 
   for (let i = 0; i < sheet.rootTopic.children.length; i++) {
+    if (slides.length >= PITCH_DECK_MAX_SLIDES) {
+      slideLimitReached = true;
+      break;
+    }
     const branch = sheet.rootTopic.children[i];
     const signal = digest.branches[i];
     if (!signal) continue;
@@ -1938,9 +2080,23 @@ export function compileSmartPitchDeck(
         ),
       );
     } else if (isTimelineBranch(branch, signal, sheet.structure)) {
-      slides.push(buildTimelineSlide(slideId, branch, signal, digest, isZh));
+      const pages = Math.max(1, Math.ceil(branch.children.length / 5));
+      for (let page = 0; page < pages; page++) {
+        if (slides.length >= PITCH_DECK_MAX_SLIDES) { slideLimitReached = true; break; }
+        const pageBranch = { ...branch, children: branch.children.slice(page * 5, (page + 1) * 5) };
+        const slide = buildTimelineSlide(page === 0 ? slideId : `${slideId}-p${page + 1}`, pageBranch, signal, digest, isZh, page * 5);
+        if (pages > 1) slide.headline = `${signal.title} (${page + 1}/${pages})`;
+        slides.push(slide);
+      }
     } else if (isRiskOrActionBranch(branch, signal)) {
-      slides.push(buildRiskActionSlide(slideId, branch, signal, digest, isZh));
+      const pages = Math.max(1, Math.ceil(branch.children.length / 6));
+      for (let page = 0; page < pages; page++) {
+        if (slides.length >= PITCH_DECK_MAX_SLIDES) { slideLimitReached = true; break; }
+        const pageBranch = { ...branch, children: branch.children.slice(page * 6, (page + 1) * 6) };
+        const slide = buildRiskActionSlide(page === 0 ? slideId : `${slideId}-p${page + 1}`, pageBranch, signal, digest, isZh);
+        if (pages > 1) slide.headline = `${signal.title} (${page + 1}/${pages})`;
+        slides.push(slide);
+      }
     } else if (
       branchKpis.length >= 2 &&
       (isKpiNamed || (!isTeachingGuide && !branchComparable && !branchChart))
@@ -2145,16 +2301,17 @@ export function compileSmartPitchDeck(
         ),
       });
     } else {
-      slides.push(
-        buildStructuredListSlide(
-          "slide-merged-stubs",
+      for (let start = 0; start < thinStubs.length; start += 5) {
+        if (slides.length >= PITCH_DECK_MAX_SLIDES) { slideLimitReached = true; break; }
+        slides.push(buildStructuredListSlide(
+          `slide-merged-stubs-${start / 5 + 1}`,
           isZh ? "补充要点概览" : "Additional Key Themes",
-          thinStubs.map((topic) => ({ topic })),
+          thinStubs.slice(start, start + 5).map((topic) => ({ topic })),
           digest,
           isZh,
           isZh ? "补充维度" : "ADDITIONAL THEMES",
-        ),
-      );
+        ));
+      }
     }
   }
 
@@ -2169,18 +2326,36 @@ export function compileSmartPitchDeck(
     slides.push(buildSynthesisClosingSlide(digest, isZh));
   }
 
-  // 6. Optimize visual rhythm (anti-repetition, variant alternation, and breather insertion for >= 8 slides)
-  const rhythmicSlides = optimizeDeckRhythm(slides.slice(0, PITCH_DECK_MAX_SLIDES), effectiveLocale)
-    .slice(0, PITCH_DECK_MAX_SLIDES)
+  return finishCompiledDeck(sheet, digest, slides, themeId, isZh, effectiveLocale, false, slideLimitReached);
+}
+
+function finishCompiledDeck(
+  sheet: MindmapSheet,
+  digest: PitchSignalDigest,
+  slides: PitchSlideV2[],
+  themeId: PresentationThemeId,
+  isZh: boolean,
+  locale: Locale,
+  authored = false,
+  slideLimitReached = false,
+): PitchDeckV2 {
+  slideLimitReached ||= slides.length > PITCH_DECK_MAX_SLIDES;
+  // Keep the closing action when a large source reaches the presentation limit.
+  const closing = slides.at(-1);
+  const limited = slides.length > PITCH_DECK_MAX_SLIDES && closing?.scqaStage === "action"
+    ? [...slides.slice(0, PITCH_DECK_MAX_SLIDES - 1), closing]
+    : slides.slice(0, PITCH_DECK_MAX_SLIDES);
+  const rhythmicSlides = (authored ? limited : optimizeDeckRhythm(limited, locale))
     .map((slide) => sanitizeSlideForSchema(slide, isZh));
   const now = new Date().toISOString();
+  const meaningfulIntentGoal = getMeaningfulIntentGoal(digest.intent?.goal);
 
   const deck: PitchDeckV2 = {
     version: 2,
     deckId: `deck-${sheet.id}`.slice(0, 64),
     title: clampNonEmpty(digest.rootTitle || sheet.title, 200, isZh ? "演示文稿" : "Presentation"),
     subtitle: clampOptional(digest.rootSubtitle ?? meaningfulIntentGoal, 300),
-    governingThought: clampOptional(digest.summaries[0]?.text ?? meaningfulIntentGoal, 400),
+    governingThought: clampOptional(selectGlobalThesis(sheet, digest, isZh).text, 400),
     mode: "offline_smart",
     intent: {
       scenario: inferScenario(digest),
@@ -2199,7 +2374,11 @@ export function compileSmartPitchDeck(
     generatedAt: now,
   };
 
-  return enforceDeckByteBudget(deck);
+  // Offline builders intentionally select representative rows, metrics, images,
+  // quotes and excerpts. Say so on the delivered cover, not only in editor chrome.
+  const originalFooter = deck.slides[0]?.footerTakeaway;
+  setCompiledCoverageNotice(deck, isZh, slideLimitReached, false, originalFooter);
+  return enforceDeckByteBudget(deck, isZh, slideLimitReached, originalFooter);
 }
 
 function sanitizeSlideForSchema(slide: PitchSlideV2, isZh: boolean): PitchSlideV2 {
@@ -2393,10 +2572,39 @@ function sanitizeSlideForSchema(slide: PitchSlideV2, isZh: boolean): PitchSlideV
   };
 }
 
-function enforceDeckByteBudget(deck: PitchDeckV2): PitchDeckV2 {
+function setCompiledCoverageNotice(
+  deck: PitchDeckV2,
+  isZh: boolean,
+  slideLimitReached: boolean,
+  byteLimitReached: boolean,
+  originalFooter?: GroundedText,
+): void {
+  const cover = deck.slides[0];
+  if (!cover || cover.slideId === "slide-plan-empty") return;
+  const limit = slideLimitReached && byteLimitReached ? "30-slide / 128 KiB"
+    : slideLimitReached ? "30-slide" : "128 KiB";
+  const notice = slideLimitReached || byteLimitReached
+    ? isZh
+      ? `已按${slideLimitReached ? " 30 页" : ""}${slideLimitReached && byteLimitReached ? " /" : ""}${byteLimitReached ? " 128 KiB" : ""}上限精简；部分内容未纳入，请查看原导图。`
+      : `${limit} limit reached; some content is omitted. See the mind map for full content.`
+    : isZh ? "精选摘要；完整内容请查看原导图。" : "Selected summary; see the mind map for full content.";
+  cover.footerTakeaway = makeSourceGrounded(
+    [originalFooter?.text, notice].filter(Boolean).join("\n"),
+    originalFooter?.sourceRefs ?? [],
+    originalFooter?.epistemic ?? "synthesis",
+  );
+}
+
+function enforceDeckByteBudget(
+  deck: PitchDeckV2,
+  isZh: boolean,
+  slideLimitReached: boolean,
+  originalFooter?: GroundedText,
+): PitchDeckV2 {
   if (getPitchDeckJsonByteLength(deck) <= PITCH_DECK_MAX_JSON_BYTES) return deck;
 
   const trimmed: PitchDeckV2 = structuredClone(deck);
+  setCompiledCoverageNotice(trimmed, isZh, slideLimitReached, true, originalFooter);
 
   // Pass 1: Trim verbose speaker notes & caveats
   for (const slide of trimmed.slides) {
@@ -2469,9 +2677,10 @@ function enforceDeckByteBudget(deck: PitchDeckV2): PitchDeckV2 {
   }
   if (getPitchDeckJsonByteLength(trimmed) <= PITCH_DECK_MAX_JSON_BYTES) return trimmed;
 
-  // Pass 3: Trim trailing middle slides while keeping cover, executive thesis, and closing action slide
-  while (trimmed.slides.length > 3 && getPitchDeckJsonByteLength(trimmed) > PITCH_DECK_MAX_JSON_BYTES) {
-    const dropIdx = trimmed.slides.length - 2;
+  // Pass 3: Retain the cover and closing action as long as possible. The cover
+  // disclosure remains present even when unusually large sources need fewer pages.
+  while (trimmed.slides.length > 1 && getPitchDeckJsonByteLength(trimmed) > PITCH_DECK_MAX_JSON_BYTES) {
+    const dropIdx = trimmed.slides.length > 2 ? trimmed.slides.length - 2 : 1;
     trimmed.slides.splice(dropIdx, 1);
   }
   if (trimmed.intent) {
