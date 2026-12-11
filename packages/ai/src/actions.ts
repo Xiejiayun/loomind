@@ -533,12 +533,21 @@ export function applyAiCommandsDetailed(
             });
           }
           if (item.task) {
-            batchCommands.push({
-              type: "topic/toggleTask",
-              sheetId,
-              topicId: newId,
-              status: item.task,
-            });
+            if (typeof item.task === "string") {
+              batchCommands.push({
+                type: "topic/toggleTask",
+                sheetId,
+                topicId: newId,
+                status: item.task,
+              });
+            } else {
+              batchCommands.push({
+                type: "topic/setTask",
+                sheetId,
+                topicId: newId,
+                task: item.task,
+              });
+            }
           }
           const itemImage = buildExternalImageAttachment(item.image);
           if (itemImage) {
@@ -1306,7 +1315,10 @@ export async function executeRemoteAiStream(opts: {
       qualityReport = evaluated.report;
 
       if (evaluated.report.repairedCount > 0 && evaluated.repaired.root) {
-        const recRepair = reconcileStreamingTree(adapter, sheetId, rootId, evaluated.repaired.root, prefix, txCmdOpts);
+        const recRepair = reconcileStreamingTree(adapter, sheetId, rootId, evaluated.repaired.root, prefix, {
+          ...txCmdOpts,
+          pruneRemoved: true,
+        });
         lastPathToTopicId = recRepair.pathToTopicId;
         updatedNodes += recRepair.updatedNodes;
         if (evaluated.repaired.title) {
@@ -1635,7 +1647,10 @@ export async function streamGenerateMindmap(opts: StreamGenerateOptions): Promis
         sourcePassageIds,
       );
       if (evaluated.report.repairedCount > 0 && evaluated.repaired.root) {
-        const recRepair = reconcileStreamingTree(adapter, sheetId, rootId, evaluated.repaired.root, prefix, txCmdOpts);
+        const recRepair = reconcileStreamingTree(adapter, sheetId, rootId, evaluated.repaired.root, prefix, {
+          ...txCmdOpts,
+          pruneRemoved: true,
+        });
         lastPathMap = recRepair.pathToTopicId;
       }
       const decoSource = evaluated.repaired;

@@ -49,6 +49,7 @@ import {
   isEditorLocaleLoaded,
 } from "../src/i18n.js";
 import { shouldHandleEditorScopedShortcut } from "../src/MindmapEditor.js";
+import { OutlinerView } from "../src/outline/OutlinerView.js";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -564,5 +565,23 @@ describe("Editor UX, Perf & SDK quick wins", () => {
     );
     expect(drawerHtml).toContain("max-w-[55%]");
     expect(drawerHtml).toContain(`title="${longLocator}"`);
+  });
+
+  it("virtualizes large OutlinerView lists (>120 rows) while preserving total topic count", () => {
+    const children = Array.from({ length: 200 }, (_, i) => createTopic(`item-${i}`, `Outline Node ${i}`));
+    const doc = createDocument([createSheet("s1", "Large", createTopic("root", "Root Topic", { children }))]);
+    const store = createMindmapStore(doc);
+
+    const html = renderToStaticMarkup(
+      React.createElement(MindmapStoreContext.Provider, {
+        value: store,
+        children: React.createElement(OutlinerView, { variant: "sidebar", isDark: false }),
+      }),
+    );
+
+    expect(html).toContain('data-outline-virtualized="true"');
+    expect(html).toContain("Outline Node 0");
+    // Distant row beyond initial viewport + overscan is not mounted into the DOM
+    expect(html).not.toContain("Outline Node 199");
   });
 });

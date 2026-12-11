@@ -134,7 +134,7 @@ export function wrapTextLines(
 
 export class HeadlessTextMeasurer implements TextMeasurer {
   private cache = new Map<string, MeasuredText>();
-  private static readonly MAX_CACHE = 4096;
+  private static readonly MAX_CACHE = 8192;
 
   measureRichText(
     doc: RichTextDoc,
@@ -152,12 +152,22 @@ export class HeadlessTextMeasurer implements TextMeasurer {
     const key = cacheable ? `${opts.fontSize}\0${opts.fontWeight}\0${maxW}\0${text}` : "";
     if (cacheable) {
       const hit = this.cache.get(key);
-      if (hit) return hit;
+      if (hit) {
+        // Refresh LRU recency on hit so hot labels/badges never thrash out on huge maps
+        this.cache.delete(key);
+        this.cache.set(key, hit);
+        return hit;
+      }
     }
     const measure = (s: string) => estimateStringWidth(s, opts.fontSize, opts.fontWeight);
     const finalLines = wrapTextLines(text, maxW, measure);
-    const width = Math.min(maxW, Math.max(24, ...finalLines.map(measure)));
-    const lineHeight = Math.round(opts.fontSize * 1.4);
+    let maxLineW = 24;
+    for (let i = 0; i < finalLines.length; i++) {
+      const lw = measure(finalLines[i]);
+      if (lw > maxLineW) maxLineW = lw;
+    }
+    const width = Math.min(maxW, maxLineW);
+    const lineHeight = Math.round(opts.fontSize * 1.42);
     const height = Math.max(lineHeight, finalLines.length * lineHeight);
     const result: MeasuredText = { width: Math.ceil(width), height: Math.ceil(height), lines: finalLines };
     if (cacheable) {

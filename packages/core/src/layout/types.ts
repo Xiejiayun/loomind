@@ -122,6 +122,7 @@ export interface LayoutRelationship {
   id: string;
   svgPath: string;
   labelPos?: Point;
+  bounds?: LayoutBox;
   title?: string;
   semanticKind?: RelationshipSemanticKind;
   arrow?: RelationshipArrow;
@@ -212,6 +213,10 @@ export interface LayoutBuildContext {
     side: LayoutNode["side"],
     inheritedStructure: MindmapStructure,
   ) => LayoutBox;
+  /** True during dry-run subtree metric probes where SVG paths, edges, and table chrome can be skipped. */
+  dryRun?: boolean;
+  /** Re-measures a topic excluding inline property chips (used by treeTable when properties render in columns). */
+  measureTopicWithoutProperties?: (topic: MindmapTopic) => NodeMeasurement;
   includeVisualBounds: (box: LayoutBox) => void;
   makeLayoutNode: (
     topic: MindmapTopic,

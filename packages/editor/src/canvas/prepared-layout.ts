@@ -14,58 +14,122 @@ function equalValue(a: unknown, b: unknown): boolean {
   return equalFields(a, b);
 }
 
-function equalFields(a: object, b: object, skip: readonly string[] = []): boolean {
+function equalFields(a: object, b: object, skip?: ReadonlySet<string>): boolean {
   const first = a as Record<string, unknown>, second = b as Record<string, unknown>;
-  const keys = Object.keys(first).filter((key) => !skip.includes(key));
-  return keys.length === Object.keys(second).filter((key) => !skip.includes(key)).length
-    && keys.every((key) => Object.hasOwn(second, key) && equalValue(first[key], second[key]));
+  let countA = 0;
+  for (const key in first) {
+    if (!Object.hasOwn(first, key)) continue;
+    if (skip && skip.has(key)) continue;
+    countA += 1;
+    if (!Object.hasOwn(second, key) || !equalValue(first[key], second[key])) return false;
+  }
+  let countB = 0;
+  for (const key in second) {
+    if (!Object.hasOwn(second, key)) continue;
+    if (skip && skip.has(key)) continue;
+    countB += 1;
+  }
+  return countA === countB;
 }
 
-function sameBadge<T extends object>(a: T | undefined, b: T | undefined, field: keyof T): boolean {
+const SKIP_TOPIC = new Set(["children", "note", "href"]);
+const SKIP_SHEET = new Set(["title", "rootTopic", "floatingTopics", "summaries", "pitchDeck", "pitchPlan", "intent", "intentProfile"]);
+const SKIP_SUMMARY = new Set(["topic"]);
+const SKIP_DOC = new Set(["sheets", "assets", "deletedIds"]);
+const SKIP_NOTE_TEXT = new Set(["text"]);
+const SKIP_HREF_TARGET = new Set(["target"]);
+
+function sameBadge<T extends object>(a: T | undefined, b: T | undefined, field: keyof T, skipField: ReadonlySet<string>): boolean {
   if (a === b) return true;
   return Boolean(a?.[field]) === Boolean(b?.[field])
-    && equalFields(a ?? {}, b ?? {}, [String(field)]);
+    && equalFields(a ?? {}, b ?? {}, skipField);
 }
 
 function sameTopics(a: MindmapTopic[], b: MindmapTopic[]): boolean {
-  return a === b || (a.length === b.length && a.every((topic, index) => sameTopic(topic, b[index])));
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (!sameTopic(a[i], b[i])) return false;
+  }
+  return true;
 }
 
 function sameTopic(a: MindmapTopic, b: MindmapTopic): boolean {
-  return a === b || (equalFields(a, b, ["children", "note", "href"])
-    && sameBadge(a.note, b.note, "text") && sameBadge(a.href, b.href, "target")
+  return a === b || (equalFields(a, b, SKIP_TOPIC)
+    && sameBadge(a.note, b.note, "text", SKIP_NOTE_TEXT) && sameBadge(a.href, b.href, "target", SKIP_HREF_TARGET)
     && sameTopics(a.children, b.children));
 }
 
 function sameSheet(a: MindmapSheet, b: MindmapSheet): boolean {
-  return a === b || (equalFields(a, b, ["title", "rootTopic", "floatingTopics", "summaries", "pitchDeck", "pitchPlan", "intent", "intentProfile"])
-    && sameTopic(a.rootTopic, b.rootTopic) && sameTopics(a.floatingTopics, b.floatingTopics)
-    && a.summaries.length === b.summaries.length && a.summaries.every((summary, index) => {
-      const other = b.summaries[index];
-      return equalFields(summary, other, ["topic"]) && sameTopic(summary.topic, other.topic);
-    }));
+  if (a === b) return true;
+  if (!equalFields(a, b, SKIP_SHEET)) return false;
+  if (!sameTopic(a.rootTopic, b.rootTopic) || !sameTopics(a.floatingTopics, b.floatingTopics)) return false;
+  if (a.summaries.length !== b.summaries.length) return false;
+  for (let i = 0; i < a.summaries.length; i++) {
+    const summary = a.summaries[i];
+    const other = b.summaries[i];
+    if (!equalFields(summary, other, SKIP_SUMMARY) || !sameTopic(summary.topic, other.topic)) return false;
+  }
+  return true;
 }
 
 function activeSheet(doc: MindmapDocument): MindmapSheet {
-  return doc.sheets.find((sheet) => sheet.id === doc.activeSheetId) ?? doc.sheets[0];
+  for (let i = 0; i < doc.sheets.length; i++) {
+    if (doc.sheets[i].id === doc.activeSheetId) return doc.sheets[i];
+  }
+  return doc.sheets[0];
+}
+
+function cloneDepthToken(t: ReturnType<typeof getSkeleton>["depth0"]) {
+  return { ...t };
+}
+
+function snapshotSkeleton(s: ReturnType<typeof getSkeleton>) {
+  return {
+    ...s,
+    depth0: cloneDepthToken(s.depth0),
+    depth1: cloneDepthToken(s.depth1),
+    depth2Plus: cloneDepthToken(s.depth2Plus),
+  };
+}
+
+function snapshotPalette(p: ReturnType<typeof getThemePalette>) {
+  return { ...p, branches: [...p.branches] };
 }
 
 export function createLayoutPreparer(engine: LayoutEngine) {
-  let previous: { doc: MindmapDocument; options: Options; styleSignature: string; place: PlaceLayout } | undefined;
+  let previous: {
+    doc: MindmapDocument;
+    options: Options;
+    skeletonSnap: ReturnType<typeof snapshotSkeleton>;
+    paletteSnap: ReturnType<typeof snapshotPalette>;
+    place: PlaceLayout;
+  } | undefined;
   return (doc: MindmapDocument, options?: Options): PlaceLayout => {
     const sheet = activeSheet(doc), theme = { ...doc.theme, ...sheet.theme };
     const builtInStructures = !hasCustomStructurePlugins();
-    // Public palette/skeleton definitions can change without changing their IDs.
-    const styleSignature = JSON.stringify([getSkeleton(theme.skeletonId), getThemePalette(theme, options?.appearance)]);
-    // Assets contain image bytes; geometry uses the dimensions on each topic.
-    // Compare every other field by default so new layout inputs invalidate safely.
-    // A custom structure receives the complete topic/sheet, including metadata.
-    const reuse = previous && builtInStructures && previous.styleSignature === styleSignature
+    const skeleton = getSkeleton(theme.skeletonId);
+    const palette = getThemePalette(theme, options?.appearance);
+    // Public palette/skeleton definitions can change in place without changing their IDs;
+    // compare against frozen structural snapshots instead of allocating JSON.stringify strings.
+    const reuse = previous && builtInStructures
       && equalValue(previous.options, options)
-      && equalFields(previous.doc, doc, ["sheets", "assets", "deletedIds"])
-      && sameSheet(activeSheet(previous.doc), sheet);
+      && equalValue(previous.skeletonSnap, skeleton)
+      && equalValue(previous.paletteSnap, palette)
+      && (previous.doc === doc || (
+        equalFields(previous.doc, doc, SKIP_DOC)
+        && sameSheet(activeSheet(previous.doc), sheet)
+      ));
     const place = reuse ? previous!.place : engine.prepare(doc, doc.activeSheetId, options);
-    previous = builtInStructures ? { doc, options, styleSignature, place } : undefined;
+    previous = builtInStructures
+      ? {
+          doc,
+          options,
+          skeletonSnap: reuse ? previous!.skeletonSnap : snapshotSkeleton(skeleton),
+          paletteSnap: reuse ? previous!.paletteSnap : snapshotPalette(palette),
+          place,
+        }
+      : undefined;
     return place;
   };
 }

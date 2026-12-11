@@ -915,4 +915,170 @@ describe("@loomind/ai Wave 2: intent spec, passage extraction, rich streaming, u
       shallowRes.report.diversityMetrics!.diversityScore,
     );
   });
+
+  it("coerces string & numeric task priorities, prunes stale repair fields, blocks homepage citation spoofing, and detects MECE duplicates & invalid decorations", () => {
+    // 1. Rich task priority coercion on addChildren & streaming patch
+    const doc = createDocument([createSheet("s1", "Tasks", createTopic("root", "Launch"))]);
+    const adapter = new LocalImmerSyncAdapter(doc);
+    const cmdRes = applyAiCommandsDetailed(
+      adapter,
+      "s1",
+      [
+        {
+          kind: "addChildren",
+          targetTopicId: "root",
+          items: [
+            { title: "Run load test", task: { status: "in_progress", priority: 1, owner: "SRE", progress: 40 } },
+            { title: "Freeze schema", task: "todo" },
+          ],
+        },
+      ],
+      "task-test",
+      "en",
+    );
+    expect(cmdRes.appliedCount).toBe(2);
+    const kids = adapter.getDocument().sheets[0].rootTopic.children;
+    expect(kids[0].task).toMatchObject({ status: "in_progress", priority: 1, owner: "SRE", progress: 40 });
+    expect(kids[1].task?.status).toBe("todo");
+
+    // 2. pruneRemoved clears stale subtitle/callout/note removed during Stage 3 repair
+    const pruneDoc = createDocument([createSheet("s1", "Prune", createTopic("root", "Launch"))]);
+    const pruneAdapter = new LocalImmerSyncAdapter(pruneDoc);
+    reconcileStreamingTree(
+      pruneAdapter,
+      "s1",
+      "root",
+      {
+        title: "Launch",
+        children: [{ title: "Run load test", subtitle: "Run load test", callout: "Old callout" }],
+      },
+      "prune-run",
+    );
+    expect(pruneAdapter.getDocument().sheets[0].rootTopic.children[0].callout).toBeDefined();
+    reconcileStreamingTree(
+      pruneAdapter,
+      "s1",
+      "root",
+      {
+        title: "Launch",
+        children: [{ title: "Run load test" }],
+      },
+      "prune-run",
+      { pruneRemoved: true },
+    );
+    expect(pruneAdapter.getDocument().sheets[0].rootTopic.children[0].subtitle).toBeUndefined();
+    expect(pruneAdapter.getDocument().sheets[0].rootTopic.children[0].callout).toBeUndefined();
+
+    // 3. Quality evaluator: blocks fabricated subpath under trusted homepage, strips title-echo subtitles,
+    // detects duplicate sibling titles, unbalanced branches, and prunes invalid decorations
+    const spec = MindmapIntentSpecSchema.parse({
+      topic: "Edge Database Benchmark",
+      goalSummary: "Compare edge databases with hard metrics",
+      inputKind: "question",
+      goalArchetype: "decision_compare",
+      recommendedStructure: "treeTable",
+      granularity: "standard",
+      audienceAndTone: { tone: "analytical" },
+      groundingPolicy: "web_verify",
+      constraints: { includeMetrics: true },
+      ambiguity: { score: 0.1, assumptions: [] },
+    });
+
+    const { repaired, report } = evaluateAndRepairGeneratedMap(
+      {
+        title: "Edge Database Benchmark",
+        root: {
+          title: "Edge Database Benchmark",
+          children: [
+            {
+              title: "Cloudflare D1",
+              subtitle: "Cloudflare D1",
+              citations: [
+                {
+                  id: "c-spoof",
+                  sourceName: "Cloudflare",
+                  sourceKind: "search",
+                  url: "https://cloudflare.com/fabricated-2026-report",
+                },
+                {
+                  id: "c-valid",
+                  sourceName: "Cloudflare Docs",
+                  sourceKind: "search",
+                  url: "https://developers.cloudflare.com/d1/platform/limits/",
+                },
+              ],
+              children: [
+                { title: "Latency 12ms" },
+                { title: "Latency 12ms" },
+                { title: "Pricing $0.75/M reads" },
+                { title: "Backup Time Travel" },
+                { title: "Limit 10GB per DB" },
+                { title: "Replication Read replicas" },
+                { title: "SDK Workers binding" },
+                { title: "CLI Wrangler D1" },
+                { title: "Migration SQL files" },
+              ],
+            },
+            {
+              title: "Turso",
+              children: [{ title: "Embedded replicas" }],
+            },
+            {
+              title: "Neon",
+            },
+          ],
+        },
+        summaries: [
+          { parentPath: "0", startIndex: 0, endIndex: 99, title: "Clamped summary" },
+          { parentPath: "0-99", startIndex: 0, endIndex: 1, title: "Missing parent" },
+        ],
+        boundaries: [{ targetPath: "0-99", title: "Missing target" }],
+        relationships: [{ fromPath: "0-0", toPath: "0-0", title: "Self" }],
+      },
+      spec,
+      ["https://cloudflare.com/", "https://developers.cloudflare.com/d1/"],
+      [],
+    );
+
+    expect(report.issues.some((i) => i.code === "TITLE_ECHO_SUBTITLE_STRIPPED")).toBe(true);
+    expect(repaired.root?.children?.[0]?.subtitle).toBeUndefined();
+    // Spoofed subpath under root homepage "/" must be stripped while real subpath under "/d1/" is kept
+    expect(report.issues.some((i) => i.code === "FABRICATED_CITATION_STRIPPED")).toBe(true);
+    expect(repaired.root?.children?.[0]?.citations?.map((c) => c?.id)).toEqual(["c-valid"]);
+    // Duplicate sibling, unbalanced branch ratio, missing structured properties, and invalid decorations all caught
+    expect(report.issues.some((i) => i.code === "DUPLICATE_SIBLING_TITLE")).toBe(true);
+    expect(report.issues.some((i) => i.code === "UNBALANCED_BRANCHES")).toBe(true);
+    expect(report.issues.some((i) => i.code === "MISSING_STRUCTURED_PROPERTIES")).toBe(true);
+    expect(report.issues.some((i) => i.code === "INVALID_DECORATION_PRUNED")).toBe(true);
+    // Valid parentPath summary is clamped to max valid child index (2), while missing parentPath is pruned
+    expect(repaired.summaries).toHaveLength(1);
+    expect(repaired.summaries?.[0]?.endIndex).toBe(2);
+    expect(repaired.boundaries ?? []).toHaveLength(0);
+    expect(repaired.relationships ?? []).toHaveLength(0);
+  });
+
+  it("serializes rich branch structure, taskMeta, citations, and summary/boundary details in serializeAiContext", () => {
+    const richChild = createTopic("c1", "Core Milestone", {
+      structure: "timeline",
+      task: { status: "in_progress", priority: 1, owner: "Bob", startDate: "2026-04-01", dueDate: "2026-04-30", progress: 50 },
+      note: { format: "markdown", text: "Detailed implementation notes explaining rollout gates and canary thresholds." },
+      provenance: {
+        origin: "source",
+        citations: [{ id: "src-1", sourceName: "Spec.pdf", sourceKind: "pdf", locator: "p.4", url: "https://example.com/spec" }],
+      },
+    });
+    const doc = createDocument([
+      createSheet("s1", "Rich", createTopic("root", "Roadmap", { children: [richChild] }), {
+        summaries: [{ id: "sum1", parentId: "root", startIndex: 0, endIndex: 0, brace: "bracket", topic: createTopic("st", "Q2 Summary", { note: { format: "markdown", text: "Key takeaway" } }) }],
+        boundaries: [{ id: "b1", target: { kind: "range", parentId: "root", startIndex: 0, endIndex: 0 }, shape: "rounded", title: "Phase 1" }],
+      }),
+    ]);
+    const ctx = serializeAiContext(doc, "s1", "c1", ["c1"], 4000);
+    const childCtx = ctx.outline.children![0];
+    expect(childCtx.structure).toBe("timeline");
+    expect(childCtx.taskMeta).toEqual({ priority: 1, owner: "Bob", startDate: "2026-04-01", dueDate: "2026-04-30", progress: 50 });
+    expect(childCtx.citations?.[0]?.sourceName).toBe("Spec.pdf");
+    expect(ctx.summaries?.[0]).toMatchObject({ brace: "bracket", note: "Key takeaway" });
+    expect(ctx.boundaries?.[0]).toMatchObject({ startIndex: 0, endIndex: 0, title: "Phase 1" });
+  });
 });

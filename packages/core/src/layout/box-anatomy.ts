@@ -42,9 +42,52 @@ export function formatProvenanceBadge(
   return { label, extraCount, fullText };
 }
 
+function measureWeightedLength(text: string): number {
+  let units = 0;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (
+      (code >= 0x3000 && code <= 0x303f) ||
+      (code >= 0x3040 && code <= 0x30ff) ||
+      (code >= 0x3400 && code <= 0x4dbf) ||
+      (code >= 0x4e00 && code <= 0x9fff) ||
+      (code >= 0xac00 && code <= 0xd7af) ||
+      (code >= 0xff00 && code <= 0xffef)
+    ) {
+      units += 2;
+    } else {
+      units += 1;
+    }
+  }
+  return units;
+}
+
 export function isSingleLineTitle(topic: MindmapTopic): boolean {
   const text = richTextToPlainText(topic.title);
-  return !topic.customWidth && text.length <= 24 && !text.includes("\n");
+  if (topic.customWidth || text.includes("\n") || text.length > 24) return false;
+  // Keep short Latin titles (<=24 chars) and concise CJK titles (<=15 CJK chars / <=30 weighted units)
+  // single-line while wrapping long 18..24 CJK titles cleanly instead of blowing cards past 450px.
+  return measureWeightedLength(text) <= 30;
+}
+
+function fitProportionalImage(
+  width: number,
+  height: number,
+  maxWidth: number,
+  maxHeight: number,
+): { width: number; height: number } {
+  const safeW = Math.max(1, width);
+  const safeH = Math.max(1, height);
+  const scale = Math.min(1, maxWidth / safeW, maxHeight / safeH);
+  return {
+    width: Math.max(1, Math.round(safeW * scale)),
+    height: Math.max(1, Math.round(safeH * scale)),
+  };
+}
+
+export interface MeasureTopicBoxOptions {
+  /** Omit inline property chips when rendered in aligned treeTable columns. */
+  omitInlineProperties?: boolean;
 }
 
 export function measureTopicBox(
@@ -52,14 +95,24 @@ export function measureTopicBox(
   token: DepthStyleToken,
   measurer: TextMeasurer,
   hasTaskSummary: boolean,
+  options?: MeasureTopicBoxOptions,
 ): NodeMeasurement {
   const fontSize = topic.style?.fontSize ?? token.fontSize;
   const fontWeight = topic.style?.fontWeight ?? token.fontWeight;
   const padX = token.paddingX;
   const padY = token.paddingY;
 
+  const strokeW = topic.style?.strokeWidth ?? token.strokeWidth;
+  const effShape = topic.shape && topic.shape !== "auto" ? topic.shape : token.shape;
+  const isUnderline = effShape === "underline" || (topic.shape === undefined && token.underlineMode);
+  const borderExtra = Math.ceil(strokeW * (isUnderline ? 1 : 2));
+  const shapeExtraX =
+    effShape === "diamond" ? 32 : effShape === "hexagon" ? 22 : effShape === "cloud" ? 20 : effShape === "pill" ? 12 : 0;
+  const shapeExtraY =
+    effShape === "diamond" ? 16 : effShape === "cloud" ? 12 : 0;
+
   const maxTextWidth = topic.customWidth
-    ? Math.max(48, topic.customWidth - padX * 2)
+    ? Math.max(48, topic.customWidth - padX * 2 - borderExtra - shapeExtraX)
     : 280;
 
   const measuredTitle = measurer.measureRichText(topic.title, {
@@ -96,21 +149,19 @@ export function measureTopicBox(
   let mainRowWidth = measuredTitle.width + mainRowExtras;
   let mainRowHeight = Math.max(measuredTitle.height, topic.stickerId ? 24 : 18);
 
-  // Side image
+  // Side image (proportional scaling matching CSS object-contain & SVG export)
+  let sideImgW = 0;
   if (topic.image && (topic.image.pos === "left" || topic.image.pos === "right")) {
-    const imgW = Math.min(topic.image.width, 160);
-    const imgH = Math.min(topic.image.height, 120);
-    mainRowWidth += imgW + 8;
-    mainRowHeight = Math.max(mainRowHeight, imgH);
+    const fitted = fitProportionalImage(topic.image.width, topic.image.height, 160, 120);
+    sideImgW = fitted.width;
+    mainRowWidth += fitted.width + 8;
+    mainRowHeight = Math.max(mainRowHeight, fitted.height);
   }
 
   // When a user sets customWidth on a topic that also has badges/icons/side images, the title
   // column shares the inner width with those extras. Re-measure wrapped title height if needed.
-  if (topic.customWidth && mainRowExtras > 0) {
-    const sideImgExtra =
-      topic.image && (topic.image.pos === "left" || topic.image.pos === "right")
-        ? Math.min(topic.image.width, 160) + 8
-        : 0;
+  if (topic.customWidth && (mainRowExtras > 0 || sideImgW > 0)) {
+    const sideImgExtra = sideImgW > 0 ? sideImgW + 8 : 0;
     const availableTitleW = Math.max(48, maxTextWidth - mainRowExtras - sideImgExtra);
     if (availableTitleW < maxTextWidth) {
       const constrainedTitle = measurer.measureRichText(topic.title, {
@@ -131,12 +182,11 @@ export function measureTopicBox(
   let bodyWidth = mainRowWidth;
   let bodyHeight = mainRowHeight;
 
-  // Top image
+  // Top image (proportional scaling matching CSS object-contain & SVG export)
   if (topic.image && topic.image.pos === "top") {
-    const imgW = Math.min(topic.image.width, 220);
-    const imgH = Math.min(topic.image.height, 140);
-    bodyWidth = Math.max(bodyWidth, imgW);
-    bodyHeight += imgH + 8;
+    const fitted = fitProportionalImage(topic.image.width, topic.image.height, 220, 140);
+    bodyWidth = Math.max(bodyWidth, fitted.width);
+    bodyHeight += fitted.height + 8;
   }
 
   // Labels row(s) — simulate flex-wrap row packing so multi-label topics never overflow vertically
@@ -167,8 +217,8 @@ export function measureTopicBox(
     bodyHeight += labelRows * 20 + (labelRows - 1) * 4 + 4;
   }
 
-  // Structured properties chips (key: value)
-  if (topic.properties && topic.properties.length > 0) {
+  // Structured properties chips (key: value) — skipped when rendered as aligned treeTable columns
+  if (!options?.omitInlineProperties && topic.properties && topic.properties.length > 0) {
     const maxPropLineW = topic.customWidth
       ? Math.max(80, maxTextWidth)
       : Math.max(140, maxTextWidth + 40);
@@ -218,15 +268,6 @@ export function measureTopicBox(
     bodyWidth = Math.max(bodyWidth, eqW);
     bodyHeight += eqH;
   }
-
-  const strokeW = topic.style?.strokeWidth ?? token.strokeWidth;
-  const effShape = topic.shape && topic.shape !== "auto" ? topic.shape : token.shape;
-  const isUnderline = effShape === "underline" || (topic.shape === undefined && token.underlineMode);
-  const borderExtra = Math.ceil(strokeW * (isUnderline ? 1 : 2));
-  const shapeExtraX =
-    effShape === "diamond" ? 32 : effShape === "hexagon" ? 22 : effShape === "cloud" ? 20 : effShape === "pill" ? 12 : 0;
-  const shapeExtraY =
-    effShape === "diamond" ? 16 : effShape === "cloud" ? 12 : 0;
 
   const contentWidth = topic.customWidth
     ? Math.max(topic.customWidth, bodyWidth + padX * 2 + borderExtra + 8 + shapeExtraX)

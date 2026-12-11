@@ -110,6 +110,7 @@ function separate<T, M>(
   i: number,
   lows: LowNode,
   spacingFn?: SpacingFn<T>,
+  extraRootGap = 0,
 ): void {
   const lSib = kids[i - 1];
   const curSubtree = kids[i];
@@ -127,7 +128,8 @@ function separate<T, M>(
       rSumMods +
       rContour.prelim -
       (lSumMods + lContour.prelim) +
-      (rContour.xSize + lContour.xSize) * 0.5;
+      (rContour.xSize + lContour.xSize) * 0.5 +
+      extraRootGap;
     if (spacingFn !== undefined) {
       dist += spacingFn(rContour.data, lContour.data);
     }
@@ -163,7 +165,12 @@ function updateLows(lowY: number, index: number, lastLows: LowNode | null): LowN
   return { lowY, index, next: cur };
 }
 
-function layoutChildren<T, M>(w: FastFlexNode<T, M>, y: number, spacingFn?: SpacingFn<T>): void {
+function layoutChildren<T, M>(
+  w: FastFlexNode<T, M>,
+  y: number,
+  spacingFn?: SpacingFn<T>,
+  rootChildGap = 0,
+): void {
   w.y = y;
   const kids = w.children;
   if (kids === null) return;
@@ -173,10 +180,10 @@ function layoutChildren<T, M>(w: FastFlexNode<T, M>, y: number, spacingFn?: Spac
 
   for (let i = 0; i < len; i++) {
     const kid = kids[i];
-    layoutChildren(kid, childY, spacingFn);
+    layoutChildren(kid, childY, spacingFn, 0);
     const ext = i === 0 ? kid.lExt : kid.rExt;
     const lowY = ext.y + ext.ySize;
-    if (i !== 0) separate(kids, i, lastLows!, spacingFn);
+    if (i !== 0) separate(kids, i, lastLows!, spacingFn, rootChildGap);
     lastLows = updateLows(lowY, i, lastLows);
   }
 
@@ -214,7 +221,11 @@ function resolveX<T, M>(w: FastFlexNode<T, M>, prevSum: number, parentX: number)
   }
 }
 
-export function runFastFlextree<T, M>(root: FastFlexNode<T, M>, spacingFn?: SpacingFn<T>): void {
-  layoutChildren(root, 0, spacingFn);
+export function runFastFlextree<T, M>(
+  root: FastFlexNode<T, M>,
+  spacingFn?: SpacingFn<T>,
+  rootChildGap = 0,
+): void {
+  layoutChildren(root, 0, spacingFn, rootChildGap);
   resolveX(root, -root.relX - root.prelim, 0);
 }

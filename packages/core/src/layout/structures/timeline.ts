@@ -82,50 +82,64 @@ export const timelineStructurePlugin: StructureLayoutPlugin = {
         const stemStartX = onRight ? spineX + spineInset : spineX - spineInset;
         const targetX = onRight ? cNode.contentBox.x : cNode.contentBox.x + cNode.contentBox.width;
 
-        const stemPath = `M ${r(stemStartX)} ${r(stemY)} H ${r(targetX)}`;
-        const seed = fnv1aSeed(`tl-vstem:${child.id}`);
-        const stemEdge: LayoutEdge = {
-          id: `e:${parent.id}->${child.id}`,
-          fromId: parent.id,
-          toId: child.id,
-          kind: "elbow",
-          svgPath: ctx.theme.handdrawn ? buildRoughSvgPath(stemPath, seed, true) : stemPath,
-          color: cNode.accentColor,
-          strokeWidth: 2,
-          handdrawn: ctx.theme.handdrawn,
-          seed,
-        };
         const label = ctx.edgeLabels.get(child.id);
         const measuredLabel = ctx.edgeLabelSizes.get(child.id);
-        if (label && measuredLabel) {
+        if (!ctx.dryRun) {
+          const stemPath = `M ${r(stemStartX)} ${r(stemY)} H ${r(targetX)}`;
+          const seed = fnv1aSeed(`tl-vstem:${child.id}`);
+          const stemEdge: LayoutEdge = {
+            id: `e:${parent.id}->${child.id}`,
+            fromId: parent.id,
+            toId: child.id,
+            kind: "elbow",
+            svgPath: ctx.theme.handdrawn ? buildRoughSvgPath(stemPath, seed, true) : stemPath,
+            color: cNode.accentColor,
+            strokeWidth: 2,
+            handdrawn: ctx.theme.handdrawn,
+            seed,
+          };
+          if (label && measuredLabel) {
+            const dotOffset = 5;
+            const armInnerX = onRight ? spineX + dotOffset : spineX - dotOffset;
+            const clearEndX = onRight
+              ? (subBox.x > armInnerX ? Math.min(targetX, subBox.x) : targetX)
+              : (subBox.x + subBox.width < armInnerX ? Math.max(targetX, subBox.x + subBox.width) : targetX);
+            attachEdgeLabel(stemEdge, label, measuredLabel, {
+              x: (armInnerX + clearEndX) / 2,
+              y: stemY,
+            });
+            if (stemEdge.labelBox) bounds = unionBox(bounds, stemEdge.labelBox);
+          }
+          ctx.edges.push(stemEdge);
+
+          // Milestone dot on vertical spine
+          const dotR = 4.5;
+          const dotPath = `M ${r(spineX - dotR)} ${r(stemY)} A ${dotR} ${dotR} 0 1 0 ${r(spineX + dotR)} ${r(stemY)} A ${dotR} ${dotR} 0 1 0 ${r(spineX - dotR)} ${r(stemY)} Z`;
+          ctx.edges.push({
+            id: `tl-dot:${child.id}`,
+            fromId: parent.id,
+            toId: child.id,
+            kind: "tapered",
+            svgPath: dotPath,
+            fillPath: dotPath,
+            color: cNode.accentColor,
+            strokeWidth: 1,
+            handdrawn: false,
+            seed,
+          });
+        } else if (label && measuredLabel) {
           const dotOffset = 5;
           const armInnerX = onRight ? spineX + dotOffset : spineX - dotOffset;
           const clearEndX = onRight
             ? (subBox.x > armInnerX ? Math.min(targetX, subBox.x) : targetX)
             : (subBox.x + subBox.width < armInnerX ? Math.max(targetX, subBox.x + subBox.width) : targetX);
-          attachEdgeLabel(stemEdge, label, measuredLabel, {
-            x: (armInnerX + clearEndX) / 2,
-            y: stemY,
+          bounds = unionBox(bounds, {
+            x: (armInnerX + clearEndX) / 2 - measuredLabel.width / 2,
+            y: stemY - measuredLabel.height / 2,
+            width: measuredLabel.width,
+            height: measuredLabel.height,
           });
-          if (stemEdge.labelBox) bounds = unionBox(bounds, stemEdge.labelBox);
         }
-        ctx.edges.push(stemEdge);
-
-        // Milestone dot on vertical spine
-        const dotR = 4.5;
-        const dotPath = `M ${r(spineX - dotR)} ${r(stemY)} A ${dotR} ${dotR} 0 1 0 ${r(spineX + dotR)} ${r(stemY)} A ${dotR} ${dotR} 0 1 0 ${r(spineX - dotR)} ${r(stemY)} Z`;
-        ctx.edges.push({
-          id: `tl-dot:${child.id}`,
-          fromId: parent.id,
-          toId: child.id,
-          kind: "tapered",
-          svgPath: dotPath,
-          fillPath: dotPath,
-          color: cNode.accentColor,
-          strokeWidth: 1,
-          handdrawn: false,
-          seed,
-        });
 
         // Keep chronological progression from the slot edge (not manual drag offsets) and
         // extend the spine cleanly past the outermost milestone's full vertical extent.
@@ -152,26 +166,28 @@ export const timelineStructurePlugin: StructureLayoutPlugin = {
 
       // Main vertical timeline spine with directional arrow chevron
       const arrowY = lastAnchorY;
-      const chevron = goUp
-        ? `M ${r(spineX - 6)} ${r(arrowY + 8)} L ${r(spineX)} ${r(arrowY)} L ${r(spineX + 6)} ${r(arrowY + 8)}`
-        : `M ${r(spineX - 6)} ${r(arrowY - 8)} L ${r(spineX)} ${r(arrowY)} L ${r(spineX + 6)} ${r(arrowY - 8)}`;
-      const spinePath = `M ${r(spineX)} ${r(spineStartY)} V ${r(arrowY)} ${chevron}`;
-      const spineSeed = fnv1aSeed(`tl-vspine:${parent.id}`);
       const minY = Math.min(spineStartY, arrowY) - (goUp ? 4 : 0);
       const maxY = Math.max(spineStartY, arrowY) + (goUp ? 0 : 4);
       const spineBounds: LayoutBox = { x: spineX - 8, y: minY, width: 16, height: Math.max(8, maxY - minY) };
-      ctx.edges.push({
-        id: `spine:${parent.id}`,
-        fromId: parent.id,
-        toId: parent.children[parent.children.length - 1].id,
-        kind: "timeline-spine",
-        svgPath: ctx.theme.handdrawn ? buildRoughSvgPath(spinePath, spineSeed, true) : spinePath,
-        bounds: spineBounds,
-        color: parentNode.accentColor,
-        strokeWidth: 3.5,
-        handdrawn: ctx.theme.handdrawn,
-        seed: spineSeed,
-      });
+      if (!ctx.dryRun) {
+        const chevron = goUp
+          ? `M ${r(spineX - 6)} ${r(arrowY + 8)} L ${r(spineX)} ${r(arrowY)} L ${r(spineX + 6)} ${r(arrowY + 8)}`
+          : `M ${r(spineX - 6)} ${r(arrowY - 8)} L ${r(spineX)} ${r(arrowY)} L ${r(spineX + 6)} ${r(arrowY - 8)}`;
+        const spinePath = `M ${r(spineX)} ${r(spineStartY)} V ${r(arrowY)} ${chevron}`;
+        const spineSeed = fnv1aSeed(`tl-vspine:${parent.id}`);
+        ctx.edges.push({
+          id: `spine:${parent.id}`,
+          fromId: parent.id,
+          toId: parent.children[parent.children.length - 1].id,
+          kind: "timeline-spine",
+          svgPath: ctx.theme.handdrawn ? buildRoughSvgPath(spinePath, spineSeed, true) : spinePath,
+          bounds: spineBounds,
+          color: parentNode.accentColor,
+          strokeWidth: 3.5,
+          handdrawn: ctx.theme.handdrawn,
+          seed: spineSeed,
+        });
+      }
 
       return unionBox(bounds, spineBounds);
     }
@@ -276,50 +292,64 @@ export const timelineStructurePlugin: StructureLayoutPlugin = {
           ? cNode.calloutBox.y
           : cNode.contentBox.y;
 
-      const stemPath = `M ${r(stemX)} ${r(stemStartY)} V ${r(targetY)}`;
-      const seed = fnv1aSeed(`tl-stem:${child.id}`);
-      const stemEdge: LayoutEdge = {
-        id: `e:${parent.id}->${child.id}`,
-        fromId: parent.id,
-        toId: child.id,
-        kind: "elbow",
-        svgPath: ctx.theme.handdrawn ? buildRoughSvgPath(stemPath, seed, true) : stemPath,
-        color: cNode.accentColor,
-        strokeWidth: 2,
-        handdrawn: ctx.theme.handdrawn,
-        seed,
-      };
       const label = ctx.edgeLabels.get(child.id);
       const measuredLabel = ctx.edgeLabelSizes.get(child.id);
-      if (label && measuredLabel) {
+      if (!ctx.dryRun) {
+        const stemPath = `M ${r(stemX)} ${r(stemStartY)} V ${r(targetY)}`;
+        const seed = fnv1aSeed(`tl-stem:${child.id}`);
+        const stemEdge: LayoutEdge = {
+          id: `e:${parent.id}->${child.id}`,
+          fromId: parent.id,
+          toId: child.id,
+          kind: "elbow",
+          svgPath: ctx.theme.handdrawn ? buildRoughSvgPath(stemPath, seed, true) : stemPath,
+          color: cNode.accentColor,
+          strokeWidth: 2,
+          handdrawn: ctx.theme.handdrawn,
+          seed,
+        };
+        if (label && measuredLabel) {
+          const dotOffset = 5;
+          const armInnerY = above ? spineY - dotOffset : spineY + dotOffset;
+          const clearEndY = above
+            ? (subBox.y + subBox.height < armInnerY ? Math.max(targetY, subBox.y + subBox.height) : targetY)
+            : (subBox.y > armInnerY ? Math.min(targetY, subBox.y) : targetY);
+          attachEdgeLabel(stemEdge, label, measuredLabel, {
+            x: stemX,
+            y: (armInnerY + clearEndY) / 2,
+          });
+          if (stemEdge.labelBox) bounds = unionBox(bounds, stemEdge.labelBox);
+        }
+        ctx.edges.push(stemEdge);
+
+        // Milestone dot on spine
+        const dotR = 4.5;
+        const dotPath = `M ${r(stemX - dotR)} ${r(spineY)} A ${dotR} ${dotR} 0 1 0 ${r(stemX + dotR)} ${r(spineY)} A ${dotR} ${dotR} 0 1 0 ${r(stemX - dotR)} ${r(spineY)} Z`;
+        ctx.edges.push({
+          id: `tl-dot:${child.id}`,
+          fromId: parent.id,
+          toId: child.id,
+          kind: "tapered",
+          svgPath: dotPath,
+          fillPath: dotPath,
+          color: cNode.accentColor,
+          strokeWidth: 1,
+          handdrawn: false,
+          seed,
+        });
+      } else if (label && measuredLabel) {
         const dotOffset = 5;
         const armInnerY = above ? spineY - dotOffset : spineY + dotOffset;
         const clearEndY = above
           ? (subBox.y + subBox.height < armInnerY ? Math.max(targetY, subBox.y + subBox.height) : targetY)
           : (subBox.y > armInnerY ? Math.min(targetY, subBox.y) : targetY);
-        attachEdgeLabel(stemEdge, label, measuredLabel, {
-          x: stemX,
-          y: (armInnerY + clearEndY) / 2,
+        bounds = unionBox(bounds, {
+          x: stemX - measuredLabel.width / 2,
+          y: (armInnerY + clearEndY) / 2 - measuredLabel.height / 2,
+          width: measuredLabel.width,
+          height: measuredLabel.height,
         });
-        if (stemEdge.labelBox) bounds = unionBox(bounds, stemEdge.labelBox);
       }
-      ctx.edges.push(stemEdge);
-
-      // Milestone dot on spine
-      const dotR = 4.5;
-      const dotPath = `M ${r(stemX - dotR)} ${r(spineY)} A ${dotR} ${dotR} 0 1 0 ${r(stemX + dotR)} ${r(spineY)} A ${dotR} ${dotR} 0 1 0 ${r(stemX - dotR)} ${r(spineY)} Z`;
-      ctx.edges.push({
-        id: `tl-dot:${child.id}`,
-        fromId: parent.id,
-        toId: child.id,
-        kind: "tapered",
-        svgPath: dotPath,
-        fillPath: dotPath,
-        color: cNode.accentColor,
-        strokeWidth: 1,
-        handdrawn: false,
-        seed,
-      });
 
       const slotLeft = slotX;
       const slotRight = slotX + metrics.width;
@@ -354,11 +384,6 @@ export const timelineStructurePlugin: StructureLayoutPlugin = {
     }
 
     // Main horizontal timeline spine with subtle directional arrow chevron
-    const spineChevron = goLeft
-      ? `M ${r(lastAnchorX + 8)} ${r(spineY - 6)} L ${r(lastAnchorX)} ${r(spineY)} L ${r(lastAnchorX + 8)} ${r(spineY + 6)}`
-      : `M ${r(lastAnchorX - 8)} ${r(spineY - 6)} L ${r(lastAnchorX)} ${r(spineY)} L ${r(lastAnchorX - 8)} ${r(spineY + 6)}`;
-    const spinePath = `M ${r(spineStartX)} ${r(spineY)} H ${r(lastAnchorX)} ${spineChevron}`;
-    const spineSeed = fnv1aSeed(`tl-spine:${parent.id}`);
     const spineMinX = Math.min(spineStartX, lastAnchorX) - (goLeft ? 4 : 0);
     const spineMaxX = Math.max(spineStartX, lastAnchorX) + (goLeft ? 0 : 4);
     const spineBounds: LayoutBox = {
@@ -367,18 +392,25 @@ export const timelineStructurePlugin: StructureLayoutPlugin = {
       width: Math.max(8, spineMaxX - spineMinX),
       height: 16,
     };
-    ctx.edges.push({
-      id: `spine:${parent.id}`,
-      fromId: parent.id,
-      toId: parent.children[parent.children.length - 1].id,
-      kind: "timeline-spine",
-      svgPath: ctx.theme.handdrawn ? buildRoughSvgPath(spinePath, spineSeed, true) : spinePath,
-      bounds: spineBounds,
-      color: parentNode.accentColor,
-      strokeWidth: 3.5,
-      handdrawn: ctx.theme.handdrawn,
-      seed: spineSeed,
-    });
+    if (!ctx.dryRun) {
+      const spineChevron = goLeft
+        ? `M ${r(lastAnchorX + 8)} ${r(spineY - 6)} L ${r(lastAnchorX)} ${r(spineY)} L ${r(lastAnchorX + 8)} ${r(spineY + 6)}`
+        : `M ${r(lastAnchorX - 8)} ${r(spineY - 6)} L ${r(lastAnchorX)} ${r(spineY)} L ${r(lastAnchorX - 8)} ${r(spineY + 6)}`;
+      const spinePath = `M ${r(spineStartX)} ${r(spineY)} H ${r(lastAnchorX)} ${spineChevron}`;
+      const spineSeed = fnv1aSeed(`tl-spine:${parent.id}`);
+      ctx.edges.push({
+        id: `spine:${parent.id}`,
+        fromId: parent.id,
+        toId: parent.children[parent.children.length - 1].id,
+        kind: "timeline-spine",
+        svgPath: ctx.theme.handdrawn ? buildRoughSvgPath(spinePath, spineSeed, true) : spinePath,
+        bounds: spineBounds,
+        color: parentNode.accentColor,
+        strokeWidth: 3.5,
+        handdrawn: ctx.theme.handdrawn,
+        seed: spineSeed,
+      });
+    }
 
     return unionBox(bounds, spineBounds);
   },

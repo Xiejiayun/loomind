@@ -32,7 +32,13 @@ import { mindmapStructurePlugin } from "./structures/mindmap.js";
 import { orgStructurePlugin } from "./structures/org.js";
 import { timelineStructurePlugin } from "./structures/timeline.js";
 import { treeTableStructurePlugin } from "./structures/tree-table.js";
-import { buildBoundaryPath, buildRoughSvgPath, buildSummaryBracePath, fnv1aSeed } from "./svg-paths.js";
+import {
+  buildBoundaryPath,
+  buildHorizontalSummaryBracePath,
+  buildRoughSvgPath,
+  buildSummaryBracePath,
+  fnv1aSeed,
+} from "./svg-paths.js";
 import type {
   BranchDragOffset,
   LayoutBoundary,
@@ -73,7 +79,10 @@ export function registerStructurePlugin(plugin: StructureLayoutPlugin): void {
 
 /** Custom plugins may use metadata that the built-in layouts ignore. */
 export function hasCustomStructurePlugins(): boolean {
-  return [...STRUCTURE_REGISTRY].some(([id, plugin]) => plugin.layoutChildren !== BUILTIN_STRUCTURE_LAYOUTS.get(id));
+  for (const [id, plugin] of STRUCTURE_REGISTRY) {
+    if (plugin.layoutChildren !== BUILTIN_STRUCTURE_LAYOUTS.get(id)) return true;
+  }
+  return false;
 }
 
 export function getStructurePlugin(structure: MindmapStructure): StructureLayoutPlugin {
@@ -226,15 +235,17 @@ export class LayoutEngine {
         ? findTopicLocation(sheet, opts.drillRootId)?.topic ?? sheet.rootTopic
         : sheet.rootTopic;
 
-    // Stage 1: Stats DFS (also computes visibleWeight for bilateral balancing in a single pass)
+    // Stage 1: Stats DFS (also populates O(1) topicById & visibleWeight in a single pass)
     const stats = new Map<string, TopicStats>();
     const offsets = new Map<string, typeof zeroOffset>();
+    const topicById = new Map<string, MindmapTopic>();
     const collectStats = (
       topic: MindmapTopic,
       depth: number,
       branchIndex: number,
       inherited = zeroOffset,
     ): { done: number; total: number; totalDescendants: number; visibleWeight: number } => {
+      topicById.set(topic.id, topic);
       const offset = topic.manualOffset ? {
         dx: inherited.dx + topic.manualOffset.dx,
         dy: inherited.dy + topic.manualOffset.dy,
@@ -381,14 +392,14 @@ export class LayoutEngine {
       }
     }
 
-    return { sheet, theme, skeleton, palette, spacingScale, activeRoot, stats, offsets, measurements, edgeLabels, edgeLabelSizes, styledTopics, tokenForDepth, opts };
+    return { sheet, theme, skeleton, palette, spacingScale, activeRoot, stats, offsets, topicById, measurements, edgeLabels, edgeLabelSizes, styledTopics, tokenForDepth, opts };
   }
 
   private place(measured: ReturnType<LayoutEngine["measureSheet"]>, dragOffset?: BranchDragOffset): MindmapLayoutResult {
-    const { sheet, theme, skeleton, palette, spacingScale, activeRoot, stats, measurements, edgeLabels, edgeLabelSizes, styledTopics, tokenForDepth, opts } = measured;
+    const { sheet, theme, skeleton, palette, spacingScale, activeRoot, stats, topicById, measurements, edgeLabels, edgeLabelSizes, styledTopics, tokenForDepth, opts } = measured;
     const offsets = dragOffset ? new Map(measured.offsets) : measured.offsets;
     if (dragOffset) {
-      const branch = findTopicLocation(sheet, dragOffset.topicId)?.topic;
+      const branch = topicById.get(dragOffset.topicId);
       const shift = (topic: MindmapTopic) => {
         const base = measured.offsets.get(topic.id) ?? zeroOffset;
         offsets.set(topic.id, { dx: base.dx + dragOffset.dx, dy: base.dy + dragOffset.dy });
@@ -671,6 +682,15 @@ export class LayoutEngine {
         tableHeaders: targetTableHeaders,
         tableCells: targetTableCells,
         measurer: this.measurer,
+        dryRun,
+        measureTopicWithoutProperties: (source: MindmapTopic) => {
+          const styled = hasStyledTopics ? (styledTopics.get(source.id) ?? source) : source;
+          const st = stats.get(source.id);
+          const token = tokenForDepth(st?.depth ?? 2);
+          return measureTopicBox(styled, token, this.measurer, st?.taskSummary !== undefined, {
+            omitInlineProperties: true,
+          });
+        },
         includeVisualBounds(box) {
           if (!dryRun) {
             displacedBounds = displacedBounds ? unionBox(displacedBounds, box) : box;
@@ -742,15 +762,88 @@ export class LayoutEngine {
       }
 
       for (const s of sheet.summaries) {
-        const parentLoc = findTopicLocation(sheet, s.parentId);
-        if (!parentLoc) continue;
-        const slice = parentLoc.topic.children.slice(s.startIndex, s.endIndex + 1);
+        const parentTopic = topicById.get(s.parentId);
+        if (!parentTopic) continue;
+        const slice = parentTopic.children.slice(s.startIndex, s.endIndex + 1);
         const subBox = collectVisibleSubtreeBox(slice, nodes);
         if (!subBox) continue;
 
-        const firstNode = nodes.get(slice[0].id);
+        const sliceNodes = slice.map((c) => nodes.get(c.id)).filter((n): n is LayoutNode => Boolean(n));
+        const firstNode = sliceNodes[0];
+        const allVertical = sliceNodes.length > 0 && sliceNodes.every((n) => n.side === "bottom" || n.side === "top");
+        const sumM = measurements.get(s.topic.id)!;
+
+        // Collect topic IDs inside the summarized slice so collision avoidance ignores them
+        const sliceIds = new Set<string>();
+        const collectSliceIds = (t: MindmapTopic) => {
+          sliceIds.add(t.id);
+          if (!t.collapsed) {
+            for (let i = 0; i < t.children.length; i++) collectSliceIds(t.children[i]);
+          }
+        };
+        for (let i = 0; i < slice.length; i++) collectSliceIds(slice[i]);
+
+        if (allVertical) {
+          const isTop = firstNode?.side === "top";
+          let braceY = isTop ? subBox.y - 16 : subBox.y + subBox.height + 16;
+          // Push brace clear of any non-slice node intruding in the horizontal span
+          for (const other of nodes.values()) {
+            if (sliceIds.has(other.id)) continue;
+            if (other.box.x < subBox.x + subBox.width && other.box.x + other.box.width > subBox.x) {
+              if (isTop && other.box.y < subBox.y && other.box.y + other.box.height + 14 > braceY - 14 - sumM.height) {
+                braceY = Math.min(braceY, other.box.y - 14);
+              } else if (!isTop && other.box.y + other.box.height > subBox.y + subBox.height && other.box.y - 14 < braceY + 14 + sumM.height) {
+                braceY = Math.max(braceY, other.box.y + other.box.height + 14);
+              }
+            }
+          }
+          const rawBracePath = buildHorizontalSummaryBracePath(
+            braceY,
+            subBox.x,
+            subBox.x + subBox.width,
+            isTop ? -1 : 1,
+            s.brace,
+            14,
+          );
+          const bracePath = theme.handdrawn
+            ? buildRoughSvgPath(rawBracePath, fnv1aSeed(`sum:${s.id}`))
+            : rawBracePath;
+          const sumX = subBox.x + (subBox.width - sumM.width) / 2;
+          const sumY = isTop ? braceY - 14 - sumM.height : braceY + 14;
+          const placedSumBox = ctx.placeSubtree(
+            s.topic,
+            sumX,
+            sumY,
+            isTop ? "top" : "bottom",
+            s.topic.structure ?? "org",
+          );
+          totalBounds = unionBox(totalBounds, { x: subBox.x, y: braceY - 8, width: subBox.width, height: 16 });
+          totalBounds = unionBox(totalBounds, placedSumBox);
+          summaries.push({
+            id: s.id,
+            bracePath,
+            color: firstNode?.accentColor ?? palette.branches[0],
+            topicId: s.topic.id,
+          });
+          continue;
+        }
+
         const isLeft = firstNode?.side === "left";
-        const braceX = isLeft ? subBox.x - 16 : subBox.x + subBox.width + 16;
+        let braceX = isLeft ? subBox.x - 16 : subBox.x + subBox.width + 16;
+        // Ensure brace + summary box clear any non-slice node overlapping the vertical span
+        const sumY = subBox.y + (subBox.height - sumM.height) / 2;
+        const bandTop = Math.min(subBox.y, sumY);
+        const bandBottom = Math.max(subBox.y + subBox.height, sumY + sumM.height);
+        for (const other of nodes.values()) {
+          if (sliceIds.has(other.id)) continue;
+          if (other.box.y < bandBottom && other.box.y + other.box.height > bandTop) {
+            if (isLeft && other.box.x < subBox.x && other.box.x + other.box.width > braceX - 14 - sumM.width - 8) {
+              braceX = Math.min(braceX, other.box.x - 16);
+            } else if (!isLeft && other.box.x + other.box.width > subBox.x + subBox.width && other.box.x < braceX + 14 + sumM.width + 8) {
+              braceX = Math.max(braceX, other.box.x + other.box.width + 16);
+            }
+          }
+        }
         const rawBracePath = buildSummaryBracePath(
           braceX,
           subBox.y,
@@ -762,9 +855,7 @@ export class LayoutEngine {
         const bracePath = theme.handdrawn
           ? buildRoughSvgPath(rawBracePath, fnv1aSeed(`sum:${s.id}`))
           : rawBracePath;
-        const sumM = measurements.get(s.topic.id)!;
         const sumX = isLeft ? braceX - 14 - sumM.width : braceX + 14;
-        const sumY = subBox.y + (subBox.height - sumM.height) / 2;
         const placedSumBox = ctx.placeSubtree(
           s.topic,
           sumX,
@@ -772,6 +863,7 @@ export class LayoutEngine {
           isLeft ? "left" : "right",
           s.topic.structure ?? "logic",
         );
+        totalBounds = unionBox(totalBounds, { x: braceX - 8, y: subBox.y, width: 16, height: subBox.height });
         totalBounds = unionBox(totalBounds, placedSumBox);
         summaries.push({
           id: s.id,
@@ -784,18 +876,18 @@ export class LayoutEngine {
       for (const b of sheet.boundaries) {
         let targets: MindmapTopic[] = [];
         if (b.target.kind === "subtree") {
-          const loc = findTopicLocation(sheet, b.target.topicId);
-          if (loc) targets = [loc.topic];
+          const targetTopic = topicById.get(b.target.topicId);
+          if (targetTopic) targets = [targetTopic];
         } else {
-          const loc = findTopicLocation(sheet, b.target.parentId);
-          if (loc) targets = loc.topic.children.slice(b.target.startIndex, b.target.endIndex + 1);
+          const parentTopic = topicById.get(b.target.parentId);
+          if (parentTopic) targets = parentTopic.children.slice(b.target.startIndex, b.target.endIndex + 1);
         }
         const subBox = collectVisibleSubtreeBox(targets, nodes);
         if (!subBox) continue;
 
         const padded: LayoutBox = {
           x: subBox.x - 16,
-          y: subBox.y - 18,
+          y: subBox.y - 16,
           width: subBox.width + 32,
           height: subBox.height + 32,
         };
@@ -829,6 +921,7 @@ export class LayoutEngine {
           badgeColor,
         });
         totalBounds = unionBox(totalBounds, padded);
+        if (badgeBox) totalBounds = unionBox(totalBounds, badgeBox);
       }
     }
 
@@ -875,9 +968,11 @@ export class LayoutEngine {
     const spatialIndex = new RBush<SpatialItem>(16);
     const items = new Array<SpatialItem>(nodes.size);
     if (displacedBounds) totalBounds = unionBox(totalBounds, displacedBounds);
-    for (let i = 0; i < edges.length; i++) {
-      const lb = edges[i].labelBox;
-      if (lb) totalBounds = unionBox(totalBounds, lb);
+    if (edgeLabels.size > 0) {
+      for (let i = 0; i < edges.length; i++) {
+        const lb = edges[i].labelBox;
+        if (lb) totalBounds = unionBox(totalBounds, lb);
+      }
     }
     let itemIdx = 0;
     for (const node of nodes.values()) {
@@ -894,16 +989,26 @@ export class LayoutEngine {
     spatialIndex.load(items);
 
     let edgeSpatialIndex: RBush<SpatialEdgeItem> | undefined;
-    if (edges.length > 64) {
+    const edgeLen = edges.length;
+    if (edgeLen > 64) {
       edgeSpatialIndex = new RBush<SpatialEdgeItem>(16);
-      const edgeLen = edges.length;
       const edgeItems = new Array<SpatialEdgeItem>(edgeLen);
       for (let i = 0; i < edgeLen; i++) {
         const edge = edges[i];
         const lb = edge.labelBox;
-        if (edge.bounds) {
-          const b = lb ? unionBox(edge.bounds, lb) : edge.bounds;
-          edgeItems[i] = { minX: b.x, minY: b.y, maxX: b.x + b.width, maxY: b.y + b.height, edge };
+        const eb = edge.bounds;
+        if (eb) {
+          let minX = eb.x;
+          let minY = eb.y;
+          let maxX = eb.x + eb.width;
+          let maxY = eb.y + eb.height;
+          if (lb) {
+            if (lb.x < minX) minX = lb.x;
+            if (lb.y < minY) minY = lb.y;
+            if (lb.x + lb.width > maxX) maxX = lb.x + lb.width;
+            if (lb.y + lb.height > maxY) maxY = lb.y + lb.height;
+          }
+          edgeItems[i] = { minX, minY, maxX, maxY, edge };
           continue;
         }
         const from = nodes.get(edge.fromId)?.box;
@@ -950,6 +1055,10 @@ export class LayoutEngine {
             ? { ...rel, svgPath: buildRoughSvgPath(rel.svgPath, fnv1aSeed(`rel:${rel.id}`)) }
             : rel,
         );
+    for (let i = 0; i < relationships.length; i++) {
+      const rb = relationships[i].bounds;
+      if (rb) totalBounds = unionBox(totalBounds, rb);
+    }
 
     return {
       sheetId: sheet.id,

@@ -18,19 +18,13 @@ export const treeTableStructurePlugin: StructureLayoutPlugin = {
     const minColW = Math.round(128 * ctx.spacingScale);
     const minPropColW = Math.round(96 * ctx.spacingScale);
 
-    // 1. Measure max depth, uniform column width per depth (1..maxDepth), and structured property columns
-    let maxDepth = 1;
-    const colWidths = new Map<number, number>();
+    // 1. Scan structured property keys first so we know whether properties will render
+    // as aligned table columns (in which case inline property chips are omitted from topic boxes!).
     const propertyKeys: string[] = [];
     const propertyKeySet = new Set<string>();
     const propColWidths = new Map<string, number>();
 
-    const scanCols = (t: MindmapTopic, depth: number) => {
-      maxDepth = Math.max(maxDepth, depth);
-      const m = ctx.measurements.get(t.id)!;
-      const neededW = Math.max(minColW, m.width + cellPadX * 2 + (depth === 1 ? 10 : 4));
-      colWidths.set(depth, Math.max(colWidths.get(depth) ?? 0, neededW));
-
+    const scanPropKeys = (t: MindmapTopic) => {
       if (t.properties?.length) {
         for (const prop of t.properties) {
           if (!propertyKeySet.has(prop.key) && propertyKeys.length < 8) {
@@ -54,14 +48,39 @@ export const treeTableStructurePlugin: StructureLayoutPlugin = {
           }
         }
       }
+      if (!t.collapsed) {
+        for (const c of t.children) scanPropKeys(c);
+      }
+    };
+    for (const child of parent.children) scanPropKeys(child);
 
+    const hasProperties = propertyKeys.length > 0;
+    const cellMeasurements = new Map<string, ReturnType<NonNullable<LayoutBuildContext["measureTopicWithoutProperties"]>>>();
+    const getCellMeasurement = (t: MindmapTopic) => {
+      if (!hasProperties || !t.properties?.length || !ctx.measureTopicWithoutProperties) {
+        return ctx.measurements.get(t.id)!;
+      }
+      let cached = cellMeasurements.get(t.id);
+      if (!cached) {
+        cached = ctx.measureTopicWithoutProperties(t);
+        cellMeasurements.set(t.id, cached);
+      }
+      return cached;
+    };
+
+    // 2. Measure max depth & uniform column width per depth (1..maxDepth) using true rendered box widths
+    let maxDepth = 1;
+    const colWidths = new Map<number, number>();
+    const scanCols = (t: MindmapTopic, depth: number) => {
+      maxDepth = Math.max(maxDepth, depth);
+      const m = getCellMeasurement(t);
+      const neededW = Math.max(minColW, m.width + cellPadX * 2 + (depth === 1 ? 10 : 4));
+      colWidths.set(depth, Math.max(colWidths.get(depth) ?? 0, neededW));
       if (!t.collapsed) {
         for (const c of t.children) scanCols(c, depth + 1);
       }
     };
     for (const child of parent.children) scanCols(child, 1);
-
-    const hasProperties = propertyKeys.length > 0;
 
     // Pre-compute hierarchy column X offsets (relative to tableLeft)
     const colOffsets = new Map<number, number>();
@@ -93,10 +112,10 @@ export const treeTableStructurePlugin: StructureLayoutPlugin = {
       }
     }
 
-    // 2. Measure exact merged row heights (zero gap -> crisp shared gridlines)
+    // 3. Measure exact merged row heights (zero gap -> crisp shared gridlines)
     const rowHeights = new Map<string, number>();
     const measureRowH = (t: MindmapTopic): number => {
-      const m = ctx.measurements.get(t.id)!;
+      const m = getCellMeasurement(t);
       const selfH = Math.max(minRowH, m.height + cellPadY * 2);
       if (t.collapsed || t.children.length === 0) {
         rowHeights.set(t.id, selfH);
@@ -121,6 +140,18 @@ export const treeTableStructurePlugin: StructureLayoutPlugin = {
     const tableBottom = bodyTop + bodyH;
     const hierarchyRight = hasProperties ? tableLeft + hierarchyTableW : tableRight;
     const gridColor = ctx.palette.cardBorder;
+
+    const tableBounds: LayoutBox = {
+      x: tableLeft,
+      y: tableTop,
+      width: totalTableW,
+      height: headerH + colHeaderH + bodyH,
+    };
+
+    // Fast path for dry-run subtree metric probes: exact bounds already computed above!
+    if (ctx.dryRun) {
+      return unionBox(parentNode.box, tableBounds);
+    }
 
     // Subtle header background fill
     const rad = 12;
@@ -212,7 +243,7 @@ export const treeTableStructurePlugin: StructureLayoutPlugin = {
       const colX = tableLeft + (colOffsets.get(depth) ?? 0);
       const isLeaf = t.collapsed || t.children.length === 0;
       const cellW = isLeaf ? hierarchyRight - colX : (colWidths.get(depth) ?? minColW);
-      const m = ctx.measurements.get(t.id)!;
+      const m = getCellMeasurement(t);
 
       // Merge ancestor properties with this topic's own properties (child overrides ancestor)
       // so non-leaf topic properties appear in aligned leaf rows instead of being dropped.
@@ -228,6 +259,29 @@ export const treeTableStructurePlugin: StructureLayoutPlugin = {
       const nodeX = colX + (depth === 1 ? cellPadX + 4 : cellPadX);
       const nodeY = rowY + (allocatedH - m.height) / 2;
       const node = ctx.makeLayoutNode(t, nodeX, nodeY, "right");
+      if (hasProperties && t.properties?.length) {
+        // Align rendered card box with inline-properties-omitted measurement (no phantom whitespace)
+        const dx = node.box.x - nodeX;
+        const dy = node.box.y - nodeY;
+        const hasCallout = m.calloutHeight > 0;
+        node.box = { x: nodeX + dx, y: nodeY + dy, width: m.width, height: m.height };
+        node.contentBox = hasCallout
+          ? {
+              x: node.box.x + Math.round((m.width - m.contentWidth) * 0.5),
+              y: node.box.y + m.calloutHeight + 10,
+              width: m.contentWidth,
+              height: m.contentHeight,
+            }
+          : node.box;
+        if (hasCallout) {
+          node.calloutBox = {
+            x: node.box.x + Math.round((m.width - m.calloutWidth) * 0.5),
+            y: node.box.y,
+            width: m.calloutWidth,
+            height: m.calloutHeight,
+          };
+        }
+      }
 
       // Clean flat cell typography inside the table (no ugly double-border box inside box)
       if (!t.style?.fillColor) {
@@ -328,13 +382,6 @@ export const treeTableStructurePlugin: StructureLayoutPlugin = {
       placeCell(child, 1, cursorY, ch, parentNode);
       cursorY += ch;
     }
-
-    const tableBounds: LayoutBox = {
-      x: tableLeft,
-      y: tableTop,
-      width: totalTableW,
-      height: headerH + colHeaderH + bodyH,
-    };
 
     // Emit shared inner hairline gridlines
     ctx.edges.push({

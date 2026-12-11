@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   DndContext,
   PointerSensor,
@@ -182,10 +182,196 @@ export const OutlinerView: React.FC<OutlinerViewProps> = ({
     [sheet.rootTopic],
   );
   const deletedSet = useMemo(() => new Set(doc.deletedIds), [doc.deletedIds]);
+  const selectedSet = useMemo(() => new Set(selectedTopicIds), [selectedTopicIds]);
+  const rowIds = useMemo(() => rows.map((r) => r.topic.id), [rows]);
 
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
   const isSidebar = variant === "sidebar";
   const indentStep = isSidebar ? 16 : 24;
+
+  // Scroll virtualization for large maps (>120 rows) so 3,000-node outlines stay 60fps
+  const VIRTUAL_THRESHOLD = 120;
+  const ESTIMATED_ROW_HEIGHT = isSidebar ? 30 : 38;
+  const OVERSCAN_ROWS = 18;
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const [scrollWindow, setScrollWindow] = useState<{ top: number; height: number }>({ top: 0, height: 720 });
+  const virtualized = rows.length > VIRTUAL_THRESHOLD;
+
+  useEffect(() => {
+    if (!virtualized) return;
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    const sync = () => {
+      const nextTop = el.scrollTop;
+      const nextHeight = el.clientHeight || 720;
+      setScrollWindow((prev) =>
+        Math.abs(prev.top - nextTop) < ESTIMATED_ROW_HEIGHT && prev.height === nextHeight
+          ? prev
+          : { top: nextTop, height: nextHeight },
+      );
+    };
+    sync();
+    el.addEventListener("scroll", sync, { passive: true });
+    let ro: ResizeObserver | undefined;
+    if (typeof ResizeObserver !== "undefined") {
+      ro = new ResizeObserver(sync);
+      ro.observe(el);
+    }
+    return () => {
+      el.removeEventListener("scroll", sync);
+      ro?.disconnect();
+    };
+  }, [virtualized, ESTIMATED_ROW_HEIGHT]);
+
+  const { visibleRows, topSpacerPx, bottomSpacerPx } = useMemo(() => {
+    if (!virtualized) {
+      return { visibleRows: rows, topSpacerPx: 0, bottomSpacerPx: 0 };
+    }
+    const startIdx = Math.max(0, Math.floor(scrollWindow.top / ESTIMATED_ROW_HEIGHT) - OVERSCAN_ROWS);
+    const visibleCount = Math.ceil(scrollWindow.height / ESTIMATED_ROW_HEIGHT) + OVERSCAN_ROWS * 2;
+    const endIdx = Math.min(rows.length, startIdx + visibleCount);
+    return {
+      visibleRows: rows.slice(startIdx, endIdx),
+      topSpacerPx: startIdx * ESTIMATED_ROW_HEIGHT,
+      bottomSpacerPx: Math.max(0, (rows.length - endIdx) * ESTIMATED_ROW_HEIGHT),
+    };
+  }, [virtualized, rows, scrollWindow.top, scrollWindow.height, ESTIMATED_ROW_HEIGHT]);
+
+  const actionStateRef = useRef({
+    sheetId: sheet.id,
+    rootTopicId: sheet.rootTopic.id,
+    readOnly,
+    draftText,
+    deletedSet,
+    onSelectTopic,
+    defaultSubtopic: t.outliner.defaultSubtopic,
+    defaultNewTopic: t.outliner.defaultNewTopic,
+  });
+  actionStateRef.current = {
+    sheetId: sheet.id,
+    rootTopicId: sheet.rootTopic.id,
+    readOnly,
+    draftText,
+    deletedSet,
+    onSelectTopic,
+    defaultSubtopic: t.outliner.defaultSubtopic,
+    defaultNewTopic: t.outliner.defaultNewTopic,
+  };
+
+  const handleSelectRow = useCallback(
+    (topicId: string) => {
+      selectTopics([topicId]);
+      actionStateRef.current.onSelectTopic?.(topicId);
+    },
+    [selectTopics],
+  );
+
+  const handleStartEditRow = useCallback((topicId: string, currentTitle: string) => {
+    if (actionStateRef.current.readOnly) return;
+    setEditingId(topicId);
+    setDraftText(currentTitle);
+  }, []);
+
+  const handleCommitEditRow = useCallback(
+    (topicId: string, originalTitle: string) => {
+      const s = actionStateRef.current;
+      if (s.readOnly) {
+        setEditingId(null);
+        return;
+      }
+      if (s.draftText !== originalTitle) {
+        dispatch({
+          type: "topic/setTitle",
+          sheetId: s.sheetId,
+          topicId,
+          title: createRichText(s.draftText),
+        });
+      }
+      setEditingId(null);
+    },
+    [dispatch],
+  );
+
+  const handleCancelEditRow = useCallback(() => {
+    setEditingId(null);
+  }, []);
+
+  const handleToggleCollapseRow = useCallback(
+    (topicId: string) => {
+      dispatch({ type: "topic/toggleCollapse", sheetId: actionStateRef.current.sheetId, topicId });
+    },
+    [dispatch],
+  );
+
+  const handleToggleTaskRow = useCallback(
+    (topicId: string) => {
+      const s = actionStateRef.current;
+      if (s.readOnly) return;
+      dispatch({ type: "topic/toggleTask", sheetId: s.sheetId, topicId });
+    },
+    [dispatch],
+  );
+
+  const handleToggleNoteRow = useCallback((topicId: string) => {
+    setOpenNoteIds((prev) => ({ ...prev, [topicId]: !prev[topicId] }));
+  }, []);
+
+  const handleSaveNoteRow = useCallback(
+    (topicId: string, text: string) => {
+      const s = actionStateRef.current;
+      if (s.readOnly) return;
+      dispatch({ type: "topic/setNote", sheetId: s.sheetId, topicId, text });
+    },
+    [dispatch],
+  );
+
+  const handleAddChildRow = useCallback(
+    (topicId: string) => {
+      const s = actionStateRef.current;
+      if (s.readOnly) return;
+      const newId = generateId("t", s.deletedSet);
+      dispatch({ type: "topic/addChild", sheetId: s.sheetId, parentId: topicId, newId });
+      selectTopics([newId]);
+      s.onSelectTopic?.(newId);
+      setEditingId(newId);
+      setDraftText(s.defaultSubtopic);
+    },
+    [dispatch, selectTopics],
+  );
+
+  const handleKeyActionRow = useCallback(
+    (topicId: string, isRoot: boolean, action: "indent" | "outdent" | "up" | "down" | "sibling") => {
+      const s = actionStateRef.current;
+      if (s.readOnly) return;
+      if (action === "indent") {
+        dispatch({ type: "topic/indent", sheetId: s.sheetId, topicId });
+      } else if (action === "outdent") {
+        dispatch({ type: "topic/outdent", sheetId: s.sheetId, topicId });
+      } else if (action === "up") {
+        dispatch({ type: "topic/reorder", sheetId: s.sheetId, topicId, delta: -1 });
+      } else if (action === "down") {
+        dispatch({ type: "topic/reorder", sheetId: s.sheetId, topicId, delta: 1 });
+      } else if (action === "sibling") {
+        const newId = generateId("t", s.deletedSet);
+        if (isRoot) {
+          dispatch({ type: "topic/addChild", sheetId: s.sheetId, parentId: topicId, newId });
+        } else {
+          dispatch({
+            type: "topic/addSibling",
+            sheetId: s.sheetId,
+            targetId: topicId,
+            position: "after",
+            newId,
+          });
+        }
+        selectTopics([newId]);
+        s.onSelectTopic?.(newId);
+        setEditingId(newId);
+        setDraftText(s.defaultNewTopic);
+      }
+    },
+    [dispatch, selectTopics],
+  );
 
   const handleToggleExpandAll = () => {
     const targetCollapsed = anyExpanded;
@@ -346,13 +532,15 @@ export const OutlinerView: React.FC<OutlinerViewProps> = ({
 
   const listBody = (
     <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
-      <SortableContext items={rows.map((r) => r.topic.id)} strategy={verticalListSortingStrategy}>
+      <SortableContext items={rowIds} strategy={verticalListSortingStrategy}>
         {rows.length === 0 ? (
           <p className={`py-8 text-center text-xs ${mutedTextCls}`}>{t.outliner.noMatches}</p>
         ) : (
-          <div className={isSidebar ? "space-y-0.5" : "space-y-1"}>
-            {rows.map((row) => {
+          <div className={isSidebar ? "space-y-0.5" : "space-y-1"} data-outline-virtualized={virtualized ? "true" : "false"}>
+            {topSpacerPx > 0 && <div style={{ height: topSpacerPx }} aria-hidden="true" />}
+            {visibleRows.map((row) => {
               const isRoot = row.topic.id === sheet.rootTopic.id;
+              const isEditing = !readOnly && editingId === row.topic.id;
               const noteOpen = Boolean(openNoteIds[row.topic.id]);
               return (
                 <OutlineItem
@@ -363,96 +551,28 @@ export const OutlinerView: React.FC<OutlinerViewProps> = ({
                   isSidebar={isSidebar}
                   indentStep={indentStep}
                   readOnly={readOnly}
-                  selected={selectedTopicIds.includes(row.topic.id)}
-                  editing={!readOnly && editingId === row.topic.id}
-                  draftText={draftText}
+                  selected={selectedSet.has(row.topic.id)}
+                  editing={isEditing}
+                  draftText={isEditing ? draftText : ""}
                   noteOpen={noteOpen}
                   onDraftChange={setDraftText}
-                  onSelect={() => {
-                    selectTopics([row.topic.id]);
-                    onSelectTopic?.(row.topic.id);
-                  }}
-                  onStartEdit={() => {
-                    if (readOnly) return;
-                    setEditingId(row.topic.id);
-                    setDraftText(richTextToPlainText(row.topic.title));
-                  }}
-                  onCommitEdit={() => {
-                    if (readOnly) {
-                      setEditingId(null);
-                      return;
-                    }
-                    if (draftText !== richTextToPlainText(row.topic.title)) {
-                      dispatch({
-                        type: "topic/setTitle",
-                        sheetId: sheet.id,
-                        topicId: row.topic.id,
-                        title: createRichText(draftText),
-                      });
-                    }
-                    setEditingId(null);
-                  }}
-                  onCancelEdit={() => {
-                    setEditingId(null);
-                  }}
-                  onToggleCollapse={() =>
-                    dispatch({ type: "topic/toggleCollapse", sheetId: sheet.id, topicId: row.topic.id })
-                  }
-                  onToggleTask={() => {
-                    if (readOnly) return;
-                    dispatch({ type: "topic/toggleTask", sheetId: sheet.id, topicId: row.topic.id });
-                  }}
-                  onToggleNote={() =>
-                    setOpenNoteIds((prev) => ({ ...prev, [row.topic.id]: !prev[row.topic.id] }))
-                  }
-                  onSaveNote={(text) => {
-                    if (readOnly) return;
-                    dispatch({ type: "topic/setNote", sheetId: sheet.id, topicId: row.topic.id, text });
-                  }}
-                  onAddChild={() => {
-                    if (readOnly) return;
-                    const newId = generateId("t", deletedSet);
-                    dispatch({ type: "topic/addChild", sheetId: sheet.id, parentId: row.topic.id, newId });
-                    selectTopics([newId]);
-                    onSelectTopic?.(newId);
-                    setEditingId(newId);
-                    setDraftText(t.outliner.defaultSubtopic);
-                  }}
-                  onKeyAction={(action) => {
-                    if (readOnly) return;
-                    if (action === "indent") {
-                      dispatch({ type: "topic/indent", sheetId: sheet.id, topicId: row.topic.id });
-                    } else if (action === "outdent") {
-                      dispatch({ type: "topic/outdent", sheetId: sheet.id, topicId: row.topic.id });
-                    } else if (action === "up") {
-                      dispatch({ type: "topic/reorder", sheetId: sheet.id, topicId: row.topic.id, delta: -1 });
-                    } else if (action === "down") {
-                      dispatch({ type: "topic/reorder", sheetId: sheet.id, topicId: row.topic.id, delta: 1 });
-                    } else if (action === "sibling") {
-                      const newId = generateId("t", deletedSet);
-                      if (isRoot) {
-                        dispatch({ type: "topic/addChild", sheetId: sheet.id, parentId: row.topic.id, newId });
-                      } else {
-                        dispatch({
-                          type: "topic/addSibling",
-                          sheetId: sheet.id,
-                          targetId: row.topic.id,
-                          position: "after",
-                          newId,
-                        });
-                      }
-                      selectTopics([newId]);
-                      onSelectTopic?.(newId);
-                      setEditingId(newId);
-                      setDraftText(t.outliner.defaultNewTopic);
-                    }
-                  }}
+                  onSelect={handleSelectRow}
+                  onStartEdit={handleStartEditRow}
+                  onCommitEdit={handleCommitEditRow}
+                  onCancelEdit={handleCancelEditRow}
+                  onToggleCollapse={handleToggleCollapseRow}
+                  onToggleTask={handleToggleTaskRow}
+                  onToggleNote={handleToggleNoteRow}
+                  onSaveNote={handleSaveNoteRow}
+                  onAddChild={handleAddChildRow}
+                  onKeyAction={handleKeyActionRow}
                   addSubtopicTitle={t.outliner.addSubtopicTitle}
                   toggleNoteTitle={t.outliner.toggleNoteTitle}
                   notePlaceholder={t.outliner.notePlaceholder}
                 />
               );
             })}
+            {bottomSpacerPx > 0 && <div style={{ height: bottomSpacerPx }} aria-hidden="true" />}
           </div>
         )}
       </SortableContext>
@@ -463,7 +583,7 @@ export const OutlinerView: React.FC<OutlinerViewProps> = ({
     return (
       <div className="editor-outline-sidebar flex min-h-0 flex-1 flex-col overflow-hidden">
         {toolbar}
-        <div className="min-h-0 flex-1 overflow-y-auto px-2 py-2">{listBody}</div>
+        <div ref={scrollContainerRef} className="min-h-0 flex-1 overflow-y-auto px-2 py-2">{listBody}</div>
         <div
           className={`flex shrink-0 items-center justify-between border-t px-3 py-1.5 text-[10.5px] ${borderCls} ${mutedTextCls}`}
         >
@@ -475,7 +595,7 @@ export const OutlinerView: React.FC<OutlinerViewProps> = ({
   }
 
   return (
-    <div className="editor-outline flex-1 overflow-y-auto bg-[var(--lm-bg-app)] px-4 py-6 text-[var(--lm-text-primary)] sm:px-6 sm:py-8">
+    <div ref={scrollContainerRef} className="editor-outline flex-1 overflow-y-auto bg-[var(--lm-bg-app)] px-4 py-6 text-[var(--lm-text-primary)] sm:px-6 sm:py-8">
       <div className="mx-auto max-w-3xl rounded-xl border border-[var(--lm-border-subtle)] bg-[var(--lm-bg-surface)] px-5 py-6 shadow-xs sm:px-8 sm:py-7">
         {toolbar}
         {listBody}
@@ -496,22 +616,22 @@ interface OutlineItemProps {
   draftText: string;
   noteOpen: boolean;
   onDraftChange: (v: string) => void;
-  onSelect: () => void;
-  onStartEdit: () => void;
-  onCommitEdit: () => void;
+  onSelect: (topicId: string) => void;
+  onStartEdit: (topicId: string, currentTitle: string) => void;
+  onCommitEdit: (topicId: string, originalTitle: string) => void;
   onCancelEdit: () => void;
-  onToggleCollapse: () => void;
-  onToggleTask: () => void;
-  onToggleNote: () => void;
-  onSaveNote: (text: string) => void;
-  onAddChild: () => void;
-  onKeyAction: (action: "indent" | "outdent" | "up" | "down" | "sibling") => void;
+  onToggleCollapse: (topicId: string) => void;
+  onToggleTask: (topicId: string) => void;
+  onToggleNote: (topicId: string) => void;
+  onSaveNote: (topicId: string, text: string) => void;
+  onAddChild: (topicId: string) => void;
+  onKeyAction: (topicId: string, isRoot: boolean, action: "indent" | "outdent" | "up" | "down" | "sibling") => void;
   addSubtopicTitle: string;
   toggleNoteTitle: string;
   notePlaceholder: string;
 }
 
-const OutlineItem: React.FC<OutlineItemProps> = ({
+const OutlineItem: React.FC<OutlineItemProps> = React.memo(({
   row,
   isRoot,
   isDark,
@@ -537,6 +657,8 @@ const OutlineItem: React.FC<OutlineItemProps> = ({
   toggleNoteTitle,
   notePlaceholder,
 }) => {
+  const topicId = row.topic.id;
+  const plainTitle = richTextToPlainText(row.topic.title);
   const { attributes, listeners, setNodeRef, transform, transition } = useSortable({
     id: row.topic.id,
     disabled: isRoot || readOnly,
@@ -570,22 +692,22 @@ const OutlineItem: React.FC<OutlineItemProps> = ({
     <div ref={setNodeRef} style={style}>
       <div
         style={{ paddingLeft: row.depth * indentStep + (isSidebar ? 4 : 6) }}
-        onClick={onSelect}
+        onClick={() => onSelect(topicId)}
         onKeyDown={(e) => {
           if (e.nativeEvent.isComposing || e.keyCode === 229) return;
           if (editing || readOnly) return;
           if (e.key === "Tab") {
             e.preventDefault();
-            onKeyAction(e.shiftKey ? "outdent" : "indent");
+            onKeyAction(topicId, isRoot, e.shiftKey ? "outdent" : "indent");
           } else if (e.altKey && e.key === "ArrowUp") {
             e.preventDefault();
-            onKeyAction("up");
+            onKeyAction(topicId, isRoot, "up");
           } else if (e.altKey && e.key === "ArrowDown") {
             e.preventDefault();
-            onKeyAction("down");
+            onKeyAction(topicId, isRoot, "down");
           } else if (e.key === "Enter") {
             e.preventDefault();
-            onKeyAction("sibling");
+            onKeyAction(topicId, isRoot, "sibling");
           }
         }}
         tabIndex={0}
@@ -638,7 +760,7 @@ const OutlineItem: React.FC<OutlineItemProps> = ({
             type="button"
             onClick={(e) => {
               e.stopPropagation();
-              onToggleCollapse();
+              onToggleCollapse(topicId);
             }}
             className={`rounded p-0.5 transition ${
               isDark
@@ -684,7 +806,7 @@ const OutlineItem: React.FC<OutlineItemProps> = ({
             disabled={readOnly}
             onClick={(e) => {
               e.stopPropagation();
-              onToggleTask();
+              onToggleTask(topicId);
             }}
             className={`flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded border ${
               row.topic.task.status === "done"
@@ -711,7 +833,7 @@ const OutlineItem: React.FC<OutlineItemProps> = ({
                   ? "text-[#cfd5e2]"
                   : "text-slate-700"
           } ${row.topic.task?.status === "done" ? "line-through opacity-55" : ""}`}
-          onDoubleClick={onStartEdit}
+          onDoubleClick={() => onStartEdit(topicId, plainTitle)}
         >
           {editing ? (
             <input
@@ -728,7 +850,7 @@ const OutlineItem: React.FC<OutlineItemProps> = ({
                 if (editSettledRef.current) return;
                 editSettledRef.current = true;
                 editComposingRef.current = false;
-                onCommitEdit();
+                onCommitEdit(topicId, plainTitle);
               }}
               onKeyDown={(e) => {
                 if (isImeComposingEvent(e, editComposingRef.current)) return;
@@ -737,7 +859,7 @@ const OutlineItem: React.FC<OutlineItemProps> = ({
                   e.stopPropagation();
                   if (editSettledRef.current) return;
                   editSettledRef.current = true;
-                  onCommitEdit();
+                  onCommitEdit(topicId, plainTitle);
                 } else if (e.key === "Escape") {
                   e.preventDefault();
                   e.stopPropagation();
@@ -753,7 +875,7 @@ const OutlineItem: React.FC<OutlineItemProps> = ({
               }`}
             />
           ) : (
-            <span className="block truncate">{richTextToPlainText(row.topic.title)}</span>
+            <span className="block truncate">{plainTitle}</span>
           )}
         </div>
 
@@ -790,7 +912,7 @@ const OutlineItem: React.FC<OutlineItemProps> = ({
             type="button"
             onClick={(e) => {
               e.stopPropagation();
-              onToggleNote();
+              onToggleNote(topicId);
             }}
             title={toggleNoteTitle}
             className={`shrink-0 rounded p-1 transition ${
@@ -813,7 +935,7 @@ const OutlineItem: React.FC<OutlineItemProps> = ({
             type="button"
             onClick={(e) => {
               e.stopPropagation();
-              onAddChild();
+              onAddChild(topicId);
             }}
             className={`shrink-0 rounded p-1 opacity-0 transition group-hover:opacity-100 ${
               selected ? "max-md:opacity-100" : ""
@@ -857,7 +979,7 @@ const OutlineItem: React.FC<OutlineItemProps> = ({
               onChange={(e) => setNoteDraft(e.target.value)}
               onBlur={(e) => {
                 noteFocusedRef.current = false;
-                if (e.target.value !== canonicalNote) onSaveNote(e.target.value);
+                if (e.target.value !== canonicalNote) onSaveNote(topicId, e.target.value);
               }}
               className={`block w-full resize-y rounded-[6px] border px-2.5 py-1.5 text-[11.5px] leading-relaxed outline-none max-md:text-[16px] ${
                 isDark
@@ -870,4 +992,5 @@ const OutlineItem: React.FC<OutlineItemProps> = ({
       )}
     </div>
   );
-};
+});
+OutlineItem.displayName = "OutlineItem";

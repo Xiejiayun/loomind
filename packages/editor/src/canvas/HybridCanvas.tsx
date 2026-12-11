@@ -985,17 +985,46 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
   }, [editorRootRef, readOnly, editingTopicId, pitchMode, selectedTopicIds, sheet, doc.assets, deletedSet, dispatch, reportRejection, selectTopics, t]);
 
   // Global keyboard matrix (with strict IME guard)
+  const keyStateRef = useRef({
+    readOnly,
+    editingTopicId,
+    pitchMode,
+    selectedRelationshipId,
+    selectedBoundaryId,
+    drillRootId,
+    connectSourceId,
+    onCancelConnectRelationship,
+  });
+  keyStateRef.current = {
+    readOnly,
+    editingTopicId,
+    pitchMode,
+    selectedRelationshipId,
+    selectedBoundaryId,
+    drillRootId,
+    connectSourceId,
+    onCancelConnectRelationship,
+  };
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.isComposing || e.keyCode === 229) return;
-      if (editingTopicId || pitchMode || !acceptsCanvasInput(editorRootRef.current)) return;
+      const ks = keyStateRef.current;
+      if (ks.editingTopicId || ks.pitchMode || !acceptsCanvasInput(editorRootRef.current)) return;
 
-      const primaryId = selectedTopicIds[0];
+      const {
+        sheet: curSheet,
+        layout: curLayout,
+        selectedTopicIds: curSelectedTopicIds,
+        deletedSet: curDeletedSet,
+        viewportSize: curViewportSize,
+      } = sceneRef.current;
+      const primaryId = curSelectedTopicIds[0];
 
       // Zoom keyboard shortcuts: Ctrl/Cmd + = / - / 0 (fit) / 1 (100%)
       if ((e.metaKey || e.ctrlKey) && !e.altKey) {
-        const vw = viewportSize.width || containerRef.current?.clientWidth || window.innerWidth;
-        const vh = viewportSize.height || containerRef.current?.clientHeight || window.innerHeight;
+        const vw = curViewportSize.width || containerRef.current?.clientWidth || window.innerWidth;
+        const vh = curViewportSize.height || containerRef.current?.clientHeight || window.innerHeight;
         if (e.key === "=" || e.key === "+") {
           e.preventDefault();
           userMovedCameraRef.current = true;
@@ -1017,7 +1046,7 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
         if (e.key === "0") {
           e.preventDefault();
           userMovedCameraRef.current = false;
-          const next = computeFitCamera(vw, vh);
+          const next = computeFitCameraRef.current(vw, vh);
           cameraRef.current = next;
           applyTransformDom(next);
           setCamera(next);
@@ -1041,12 +1070,12 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
         !e.altKey
       ) {
         e.preventDefault();
-        const nextId = findNextTopicByArrow(sheet, layout, primaryId, e.key as ArrowDirection);
+        const nextId = findNextTopicByArrow(curSheet, curLayout, primaryId, e.key as ArrowDirection);
         if (nextId) {
           selectTopics([nextId]);
-          const nextNode = layout.nodes.get(nextId);
+          const nextNode = curLayout.nodes.get(nextId);
           if (nextNode) {
-            const pan = computePanToRevealNode(nextNode, cameraRef.current, viewportSize);
+            const pan = computePanToRevealNode(nextNode, cameraRef.current, curViewportSize);
             if (pan) {
               userMovedCameraRef.current = true;
               const nextCam = { ...cameraRef.current, ...pan };
@@ -1066,23 +1095,23 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
       }
 
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z") {
-        if (readOnly) return;
+        if (ks.readOnly) return;
         e.preventDefault();
         if (e.shiftKey) redo();
         else undo();
         return;
       }
 
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "d" && primaryId && !readOnly) {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "d" && primaryId && !ks.readOnly) {
         e.preventDefault();
-        if (primaryId === sheet.rootTopic.id) return;
-        const loc = findTopicLocation(sheet, primaryId);
+        if (primaryId === curSheet.rootTopic.id) return;
+        const loc = findTopicLocation(curSheet, primaryId);
         if (!loc?.parent) return;
-        const takenIds = buildTakenTopicIds(sheet);
-        const cloned = cloneTopicWithFreshIds(loc.topic, deletedSet, takenIds);
+        const takenIds = buildTakenTopicIds(curSheet);
+        const cloned = cloneTopicWithFreshIds(loc.topic, curDeletedSet, takenIds);
         const rejected = dispatch({
           type: "topic/insertSubtrees",
-          sheetId: sheet.id,
+          sheetId: curSheet.id,
           parentId: loc.parent.id,
           index: loc.index + 1,
           topics: [cloned],
@@ -1095,22 +1124,22 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
 
       if (e.key === "F6" && primaryId) {
         e.preventDefault();
-        setDrillRootId(drillRootId === primaryId ? null : primaryId === sheet.rootTopic.id ? null : primaryId);
+        setDrillRootId(ks.drillRootId === primaryId ? null : primaryId === curSheet.rootTopic.id ? null : primaryId);
         return;
       }
 
       if (e.key === " " && primaryId) {
         e.preventDefault();
-        dispatch({ type: "topic/toggleCollapse", sheetId: sheet.id, topicId: primaryId });
+        dispatch({ type: "topic/toggleCollapse", sheetId: curSheet.id, topicId: primaryId });
         return;
       }
 
-      if (readOnly) return;
+      if (ks.readOnly) return;
 
       if (e.key === "Tab" && primaryId) {
         e.preventDefault();
-        const newId = generateId("t", deletedSet);
-        dispatch({ type: "topic/addChild", sheetId: sheet.id, parentId: primaryId, newId });
+        const newId = generateId("t", curDeletedSet);
+        dispatch({ type: "topic/addChild", sheetId: curSheet.id, parentId: primaryId, newId });
         selectTopics([newId]);
         requestAnimationFrame(() => {
           setInitialEditChar(undefined);
@@ -1119,15 +1148,15 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
         return;
       }
 
-      if (e.key === "Enter" && primaryId && primaryId !== sheet.rootTopic.id) {
+      if (e.key === "Enter" && primaryId && primaryId !== curSheet.rootTopic.id) {
         e.preventDefault();
-        const newId = generateId("t", deletedSet);
+        const newId = generateId("t", curDeletedSet);
         if (e.metaKey || e.ctrlKey) {
-          dispatch({ type: "topic/addParent", sheetId: sheet.id, targetId: primaryId, newId });
+          dispatch({ type: "topic/addParent", sheetId: curSheet.id, targetId: primaryId, newId });
         } else {
           dispatch({
             type: "topic/addSibling",
-            sheetId: sheet.id,
+            sheetId: curSheet.id,
             targetId: primaryId,
             position: "after",
             newId,
@@ -1148,27 +1177,27 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
         return;
       }
 
-      if (e.key === "Escape" && connectSourceId) {
+      if (e.key === "Escape" && ks.connectSourceId) {
         e.preventDefault();
-        onCancelConnectRelationship?.();
+        ks.onCancelConnectRelationship?.();
         return;
       }
 
       if (e.key === "Delete" || e.key === "Backspace") {
-        if (selectedRelationshipId) {
+        if (ks.selectedRelationshipId) {
           e.preventDefault();
-          dispatch({ type: "relationship/remove", sheetId: sheet.id, relationshipId: selectedRelationshipId });
+          dispatch({ type: "relationship/remove", sheetId: curSheet.id, relationshipId: ks.selectedRelationshipId });
           selectRelationship(null);
-        } else if (selectedBoundaryId) {
+        } else if (ks.selectedBoundaryId) {
           e.preventDefault();
-          dispatch({ type: "boundary/remove", sheetId: sheet.id, boundaryId: selectedBoundaryId });
+          dispatch({ type: "boundary/remove", sheetId: curSheet.id, boundaryId: ks.selectedBoundaryId });
           selectBoundary(null);
-        } else if (selectedTopicIds.length > 0) {
+        } else if (curSelectedTopicIds.length > 0) {
           e.preventDefault();
-          const deletable = selectedTopicIds.filter((id) => id !== sheet.rootTopic.id);
+          const deletable = curSelectedTopicIds.filter((id) => id !== curSheet.rootTopic.id);
           if (deletable.length > 0) {
-            const nextFocusId = pickFocusTopicAfterDelete(sheet, deletable);
-            dispatch({ type: "topic/delete", sheetId: sheet.id, topicIds: deletable });
+            const nextFocusId = pickFocusTopicAfterDelete(curSheet, deletable);
+            dispatch({ type: "topic/delete", sheetId: curSheet.id, topicIds: deletable });
             selectTopics([nextFocusId]);
           }
         }
@@ -1193,17 +1222,6 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
-    readOnly,
-    editingTopicId,
-    pitchMode,
-    selectedTopicIds,
-    selectedRelationshipId,
-    selectedBoundaryId,
-    drillRootId,
-    sheet,
-    layout,
-    viewportSize,
-    deletedSet,
     dispatch,
     undo,
     redo,
@@ -1213,9 +1231,6 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
     setEditingTopicId,
     setDrillRootId,
     applyTransformDom,
-    computeFitCamera,
-    connectSourceId,
-    onCancelConnectRelationship,
     containerRef,
     editorRootRef,
     setCamera,

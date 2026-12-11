@@ -15,7 +15,7 @@ import {
   type TopicProperty,
   type TopicProvenance,
 } from "@loomind/core";
-import { AI_LIMITS, isValidStructure } from "./protocol.js";
+import { AI_LIMITS, coerceTaskPriority, isValidStructure } from "./protocol.js";
 import type {
   AiStreamBoundary,
   AiStreamRelationship,
@@ -32,6 +32,8 @@ export interface ReconcileOptions {
   maxNodes?: number;
   maxDepth?: number;
   maxChildrenPerNode?: number;
+  /** When true (final post-stream Stage 3 repair pass), clear stale fields removed during repair. */
+  pruneRemoved?: boolean;
 }
 
 export interface ReconcileBranchSummary {
@@ -124,11 +126,10 @@ function normalizeTaskInput(input: AiTopicTaskInput | DeepPartial<AiTopicTaskInp
     if (status !== "todo" && status !== "in_progress" && status !== "done" && status !== "blocked") {
       return null;
     }
+    const coercedPriority = coerceTaskPriority(input.priority);
     return {
       status,
-      ...(input.priority === 1 || input.priority === 2 || input.priority === 3 || input.priority === 4
-        ? { priority: input.priority }
-        : {}),
+      ...(coercedPriority !== undefined ? { priority: coercedPriority } : {}),
       ...(typeof input.owner === "string" && input.owner.trim() ? { owner: input.owner.trim().slice(0, 80) } : {}),
       ...(typeof input.startDate === "string" && input.startDate.trim() ? { startDate: input.startDate.trim().slice(0, 32) } : {}),
       ...(typeof input.dueDate === "string" && input.dueDate.trim() ? { dueDate: input.dueDate.trim().slice(0, 32) } : {}),
@@ -305,20 +306,28 @@ export function reconcileStreamingTree(
     if (topicExists) {
       const topic = existingTopic;
 
+      const pruneRemoved = Boolean(options?.pruneRemoved);
+
       if (node.subtitle) {
         const cleanSub = node.subtitle.trim().slice(0, AI_LIMITS.MAX_SUBTITLE_CHARS);
         if (cleanSub && topic?.subtitle !== cleanSub) {
           commands.push({ type: "topic/setSubtitle", sheetId, topicId: nodeId, subtitle: cleanSub });
+          if (existingTopic) updatedNodes += 1;
         }
+      } else if (pruneRemoved && topic?.subtitle) {
+        commands.push({ type: "topic/setSubtitle", sheetId, topicId: nodeId, subtitle: "" });
+        updatedNodes += 1;
       }
 
       if (depth >= 1 && isValidStructure(node.structure) && topic?.structure !== node.structure) {
         commands.push({ type: "topic/setStructure", sheetId, topicId: nodeId, structure: node.structure });
+        if (existingTopic) updatedNodes += 1;
       }
 
       const normalizedTask = normalizeTaskInput(node.task);
       if (normalizedTask && !sameTask(topic?.task, normalizedTask)) {
         commands.push({ type: "topic/setTask", sheetId, topicId: nodeId, task: normalizedTask });
+        if (existingTopic) updatedNodes += 1;
       }
 
       if (node.labels && node.labels.length > 0) {
@@ -328,7 +337,11 @@ export function reconcileStreamingTree(
           .slice(0, AI_LIMITS.MAX_LABELS);
         if (clean.length > 0 && !sameStringArray(topic?.labels, clean)) {
           commands.push({ type: "topic/setLabels", sheetId, topicId: nodeId, labels: clean });
+          if (existingTopic) updatedNodes += 1;
         }
+      } else if (pruneRemoved && topic?.labels?.length) {
+        commands.push({ type: "topic/setLabels", sheetId, topicId: nodeId, labels: [] });
+        updatedNodes += 1;
       }
 
       const existingHasMarkers = Boolean(topic?.markers && topic.markers.length > 0);
@@ -367,7 +380,11 @@ export function reconcileStreamingTree(
         const cleanNote = node.note.trim().slice(0, AI_LIMITS.MAX_NOTE_CHARS);
         if (topic?.note?.text !== cleanNote) {
           commands.push({ type: "topic/setNote", sheetId, topicId: nodeId, text: cleanNote });
+          if (existingTopic) updatedNodes += 1;
         }
+      } else if (pruneRemoved && topic?.note?.text) {
+        commands.push({ type: "topic/setNote", sheetId, topicId: nodeId, text: "" });
+        updatedNodes += 1;
       }
 
       if (typeof node.callout === "string" && node.callout.trim()) {
@@ -384,14 +401,22 @@ export function reconcileStreamingTree(
               title: createRichText(cleanCallout),
             },
           });
+          if (existingTopic) updatedNodes += 1;
         }
+      } else if (pruneRemoved && topic?.callout) {
+        commands.push({ type: "topic/setCallout", sheetId, topicId: nodeId, callout: null });
+        updatedNodes += 1;
       }
 
       if (typeof node.edgeLabel === "string" && node.edgeLabel.trim()) {
         const cleanEdge = node.edgeLabel.trim().slice(0, AI_LIMITS.MAX_EDGE_LABEL_CHARS);
         if (topic?.edgeLabel !== cleanEdge) {
           commands.push({ type: "topic/setEdgeLabel", sheetId, topicId: nodeId, edgeLabel: cleanEdge });
+          if (existingTopic) updatedNodes += 1;
         }
+      } else if (pruneRemoved && topic?.edgeLabel) {
+        commands.push({ type: "topic/setEdgeLabel", sheetId, topicId: nodeId, edgeLabel: null });
+        updatedNodes += 1;
       }
 
       if (Array.isArray(node.properties) && node.properties.length > 0) {
@@ -407,7 +432,11 @@ export function reconcileStreamingTree(
           }));
         if (cleanProps.length > 0 && !sameProperties(topic?.properties, cleanProps)) {
           commands.push({ type: "topic/setProperties", sheetId, topicId: nodeId, properties: cleanProps });
+          if (existingTopic) updatedNodes += 1;
         }
+      } else if (pruneRemoved && topic?.properties?.length) {
+        commands.push({ type: "topic/setProperties", sheetId, topicId: nodeId, properties: [] });
+        updatedNodes += 1;
       }
 
       const imageAttachment = buildExternalImageAttachment(node.image);
@@ -524,6 +553,7 @@ export function applyStreamingDecorations(
   const commands: MindmapCommand[] = [];
 
   if (Array.isArray(decorations.summaries)) {
+    const seenSummaryKeys = new Set<string>();
     for (const raw of decorations.summaries.slice(0, 12)) {
       if (!raw?.parentPath || !raw.title?.trim()) continue;
       const parentId = pathToTopicId.get(raw.parentPath.trim());
@@ -533,6 +563,9 @@ export function applyStreamingDecorations(
       const maxIdx = loc.topic.children.length - 1;
       const startIndex = Math.max(0, Math.min(maxIdx, raw.startIndex ?? 0));
       const endIndex = Math.max(startIndex, Math.min(maxIdx, raw.endIndex ?? maxIdx));
+      const sumKey = `${parentId}:${startIndex}:${endIndex}`;
+      if (seenSummaryKeys.has(sumKey)) continue;
+      seenSummaryKeys.add(sumKey);
       const sumId = generateId("sum", deletedSet);
       deletedSet.add(sumId);
       const sumTopicId = generateId("sumt", deletedSet);
@@ -558,10 +591,12 @@ export function applyStreamingDecorations(
   }
 
   if (Array.isArray(decorations.boundaries)) {
+    const seenBoundaryTargets = new Set<string>();
     for (const raw of decorations.boundaries.slice(0, 12)) {
       if (!raw?.targetPath) continue;
       const targetId = pathToTopicId.get(raw.targetPath.trim());
-      if (!targetId) continue;
+      if (!targetId || seenBoundaryTargets.has(targetId)) continue;
+      seenBoundaryTargets.add(targetId);
       if (!findTopicLocation(sheet, targetId)) continue;
       const bndId = generateId("bnd", deletedSet);
       deletedSet.add(bndId);

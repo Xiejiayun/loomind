@@ -116,7 +116,7 @@ export function buildTaperedRibbonPath(
     ribbonLowerY[i] = py - oy;
   }
 
-  const parts = new Array<string>(samples * 2 + 3);
+  const parts: string[] = new Array(samples * 2 + 3);
   let pIdx = 0;
   parts[pIdx++] = `M ${r(ribbonUpperX[0])} ${r(ribbonUpperY[0])}`;
   for (let i = 1; i <= samples; i++) {
@@ -205,7 +205,55 @@ export function buildSummaryBracePath(
   );
 }
 
-/** Deterministic scalloped cloud boundary */
+/** Horizontal summary brace path for vertical structures (org, topDown/bottomUp). */
+export function buildHorizontalSummaryBracePath(
+  cy: number,
+  x0: number,
+  x1: number,
+  dir: 1 | -1,
+  brace: MindmapSummary["brace"] = "curly",
+  height = 14,
+): string {
+  const xm = (x0 + x1) / 2;
+  const halfH = height * 0.5;
+  const yOuter = cy - dir * halfH;
+  const yTip = cy + dir * halfH;
+
+  if (brace === "bracket") {
+    const yStem = cy + dir * (halfH * 0.35);
+    return (
+      `M ${r(x0)} ${r(yOuter)} V ${r(yStem)} H ${r(x1)} V ${r(yOuter)} ` +
+      `M ${r(xm)} ${r(yStem)} V ${r(yTip)}`
+    );
+  }
+  if (brace === "angled") {
+    const span = Math.max(0, x1 - x0);
+    const bevel = Math.min(10, span * 0.18);
+    return (
+      `M ${r(x0)} ${r(yOuter)} L ${r(x0 + bevel)} ${r(cy)} ` +
+      `L ${r(xm - bevel * 0.6)} ${r(cy)} L ${r(xm)} ${r(yTip)} ` +
+      `L ${r(xm + bevel * 0.6)} ${r(cy)} L ${r(x1 - bevel)} ${r(cy)} ` +
+      `L ${r(x1)} ${r(yOuter)}`
+    );
+  }
+  if (brace === "round") {
+    const rad = Math.min(Math.max(4, (x1 - x0) * 0.25), height * 0.9);
+    const ySpine = cy + dir * (halfH * 0.45);
+    return (
+      `M ${r(x0)} ${r(yOuter)} ` +
+      `Q ${r(x0)} ${r(ySpine)} ${r(x0 + rad)} ${r(ySpine)} ` +
+      `H ${r(x1 - rad)} ` +
+      `Q ${r(x1)} ${r(ySpine)} ${r(x1)} ${r(yOuter)} ` +
+      `M ${r(xm)} ${r(ySpine)} V ${r(yTip)}`
+    );
+  }
+  // curly
+  return (
+    `M ${r(x0)} ${r(yOuter)} ` +
+    `C ${r(x0)} ${r(cy)}, ${r(xm)} ${r(cy)}, ${r(xm)} ${r(yTip)} ` +
+    `C ${r(xm)} ${r(cy)}, ${r(x1)} ${r(cy)}, ${r(x1)} ${r(yOuter)}`
+  );
+}
 export function buildCloudBoundaryPath(box: LayoutBox, step = 26): string {
   const { x, y, width, height } = box;
   const parts: string[] = [];
