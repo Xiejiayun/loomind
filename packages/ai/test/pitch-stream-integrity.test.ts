@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
-  computeDeckStaleness, createDocument, createSheet, createTopic, getPitchDeckJsonByteLength,
+  collectPitchSlideGrounding, computeDeckStaleness, createDocument, createSheet, createTopic, getPitchDeckJsonByteLength,
   PITCH_DECK_MAX_JSON_BYTES, PitchDeckV2Schema, type PitchOutline, type PitchSlideV2,
 } from "@loomind/core";
 import {
@@ -144,7 +144,7 @@ describe("Pitch approved-outline stream integrity", () => {
     expect(computeDeckStaleness(result, input.doc.sheets[0])["slide-0"]).toBe("deleted");
   });
 
-  it("retains unknown source freshness when a prefix dependency moves into plain notes", async () => {
+  it("retains the original prefix dependency and its unknown source freshness", async () => {
     const input = fixture();
     const old: PitchSlideV2 = {
       ...slide(0), sourceTopicIds: [], sourceHashes: {},
@@ -156,7 +156,8 @@ describe("Pitch approved-outline stream integrity", () => {
     const result = await synthesizePitchDeck({
       ...input, existingSlides: [old], transport: transport([event(1), event(2)]),
     });
-    expect(result.slides[0].speakerNotes.overflowText).toContain("A saved conclusion");
+    expect(result.slides[0].blocks[0]).toEqual(old.blocks[0]);
+    expect(result.slides[0].speakerNotes.overflowText).toBeUndefined();
     expect(computeDeckStaleness(result, input.doc.sheets[0])["slide-0"]).toBe("updated");
   });
 
@@ -188,10 +189,16 @@ describe("Pitch approved-outline stream integrity", () => {
         })),
       })),
     }));
+    const lastBlock = pages.at(-1)!.blocks.at(-1)!;
+    if (lastBlock.kind !== "cards") throw new Error("Expected card fixture");
+    lastBlock.items.at(-1)!.body.text = "The result increased 999999%, without supporting source data.";
+    const before = structuredClone(pages);
     const result = await synthesizePitchDeck({ ...input, transport: transport(pages.map((page, index) => event(index, total, page))) });
     expect(result.slides).toHaveLength(total);
     expect(result.slides[0].footerTakeaway?.text).toContain("128 KiB limit reached");
     expect(getPitchDeckJsonByteLength(result)).toBeLessThanOrEqual(PITCH_DECK_MAX_JSON_BYTES);
     expect(PitchDeckV2Schema.safeParse(result).success).toBe(true);
+    expect(collectPitchSlideGrounding(result.slides.at(-1)!).warnings.some(warning => warning.message.includes("999999%"))).toBe(true);
+    expect(pages).toEqual(before);
   });
 });

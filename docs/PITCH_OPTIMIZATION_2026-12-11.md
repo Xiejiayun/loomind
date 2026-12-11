@@ -322,7 +322,22 @@ process-local `core.autocrlf=false` on Windows to match Linux CI; no global conf
 assertion or production check was changed. Actual Cloudflare confirmation remains
 pending the protected workflow after merge.
 
-### Step 5 — dense slide readability and delivery layout (pending)
+### Step 4b — released
+
+[PR #261](https://github.com/Xiejiayun/loomind/pull/261) was squash-merged as
+`197d46ab46e178c02a273dec160f8fdf60daa419` after
+[CI](https://github.com/Xiejiayun/loomind/actions/runs/48837060746) passed the scoped
+checks, including release script tests. Its workflow/script-only scope correctly
+skipped the SDK consumer. An explicit dispatch of the existing
+[production workflow](https://github.com/Xiejiayun/loomind/actions/runs/48837644664)
+passed all gates and domain/API smoke with no pending D1 migrations. Its first
+observation confirmed uploaded Worker `a5b43558-01d6-45bb-893b-dca103707b3d` at
+100% and the exact approved SHA tag. The prior version was the second step-4
+upload, `fb3a5477-e400-4800-9391-fff86707ebd8`. The sanitized artifact records the
+actual observation. This confirms the current deployment including step 4;
+it does not retrospectively prove why the earlier two confirmation reads failed.
+
+### Step 5 — dense slide readability and delivery layout
 
 Actual screenshots of a schema-valid mixed-content fixture exposed content being
 clipped in both desktop and narrow views: a five-item structured list loses the
@@ -330,12 +345,155 @@ first title and last item, and an eight-row comparison table only shows its firs
 rows. Review card-body fitting too. The fixed 1600×900 content regions must account
 for rendered text, with readable bounds and explicit retained overflow rather
 than cutting lines. Align browser and PPTX treatment and verify actual output.
-Also check long chart units and colliding value labels. Correct the light-theme
+Correct the light-theme
 unverified table label: computed amber-on-white contrast was 3.19:1, though that
 cell was in a clipped row, so confirm it on a visible short-table fixture too.
 The visible presentation warning footer passed at 8.15:1.
 
-Implement this independently after step 4 is merged and deployed, starting from
-updated main. Preserve the exploratory fixture and screenshots for before/after
-comparison. Passing the exploratory script only established no browser exception;
-it did not establish visual acceptance.
+Implementation starts from deployed `197d46a`. The clean production build is
+frozen for before/after comparison (index SHA-256
+`30c6853b7cab4ba250b9e697755ae555e2786d62435c723b60c3f063c2835684`). The two saved
+fixture files are imported directly; the earlier exploratory script established
+no browser exception, not visual acceptance.
+
+Shared list/table/card text boxes must account for typography, badges, evidence,
+images and controls. HTML and PPTX consume the same display text and geometry,
+with explicit excerpt/notes disclosure and ordered original detail in bounded
+delivery notes. Source indexes and card IDs continue to address the raw edit
+target. Opening, presenting and exporting must not write computed excerpts or
+derived notes into saved source. A declared card image keeps its reserved box
+even when fetching fails, with an explicit placeholder and delivery report.
+
+AI verification currently persists `normalizedSlide`, turning display limits
+into lost editable source. Return the semantically verified original clone;
+retain `normalizedSlide` as the existing computed display API. The independent
+128 KiB budget and approved slide count remain enforced. Only a genuinely
+over-budget deck may use the existing bounded projection as a final capacity
+fallback after the ordinary notes/text passes; the capacity notice and warning
+archive remain mandatory. Already truncated saved source cannot be reconstructed.
+
+Native PowerPoint 16.0.20729.20032 successfully rendered a separate, explicitly
+synthetic 17-slide export at 1600×900 through hidden read-only COM opening without
+changing the source file. This establishes a native rendering path for step-5/6
+comparison; it is not acceptance of the dense-content fixtures themselves.
+
+The frozen dense fixture's actual UI-exported PPTX then confirmed overlapping
+two-line headlines/subheadlines and table rows extending through the footer in
+PowerPoint. Include shared headline/subheadline text boxes in this round rather
+than preserving separate export height guesses. All 48 browser before states
+across two themes, Chromium/WebKit and desktop/narrow viewports reproduced the
+known body clipping. Those are baseline failures, not acceptance passes.
+
+### Step 5 — implementation and validation
+
+Lists, tables and cards now share source-addressed text boxes, typography and
+reserved evidence/image/control regions across HTML and PPTX. Header and footer
+geometry also match. Wide Latin runs receive a conservative width guard; excerpts
+keep grapheme boundaries, full authored source stays editable, and derived notes
+disclose their own capacity limit. Missing table cells stay blank, declared failed
+images keep their slots, and card moves address the original card IDs including
+neighbors omitted from the display. Warning ink accounts for the actual surface.
+
+AI verification preserves original text/counts within the existing deck budget.
+Only generation or an explicitly stopped generation may compact a genuinely
+over-budget result with a visible notice. Normal edits and accepted proposals
+validate the complete candidate including its timestamp; rejected saves keep the
+draft/proposal and error. Inline edits can be shortened and retried or canceled.
+The public AI helper and source/display distinction are documented in PACKAGES.md.
+
+Local lint, typecheck, complete build and 1,133 unit tests passed, followed by 71
+editor Pitch tests on the final UI changes. Actual SDK tarballs installed outside
+the workspace passed Node/AI entry points, CSS, React editing and Chinese PDF
+export. The existing browser test exposed a header Enter regression introduced
+during the shared-layout refactor. Restoring the original single-line headline
+and subtitle inputs fixed it; both mobile engines plus the affected desktop
+focus path passed five final-build executions with the original assertions.
+The final production build index SHA-256 is
+`2faf54de67533ea3ccc6c50faba7193ef06089a0f3b021009e6e69de14f50e79`.
+
+The existing 45-case browser run passed 43 cases; its two Enter failures passed
+on the corrected build along with three focus cases. The new 36-case matrix
+passed 35 initially; the remaining failure was a test image route installed after
+thumbnail loading began. Installing that route before import fixed it, and all
+12 affected image/edit cases passed across both engines and desktop/narrow views,
+including subtitle Enter/Undo and retained rejected drafts. Original failures and
+assertions remain recorded. The unchanged immutable fixtures produced 48 visual
+states with zero clipped text slots, measurement errors or page errors. A separate
+review inspected all narrow screenshots and representative desktop views.
+
+Native PowerPoint exposed a 1.454pt right overhang for unbroken wide-character
+card text. A read-only inset sweep found 2pt was the smallest sampled reserve that
+fit, keeping exact text, font, line spacing and outer shape. The final exporter
+adds that reserve only to multi-line dense text; its 18 focused ZIP/export tests,
+typecheck and lint passed. Four final browser exports passed source, geometry,
+text and image-slot checks. Their actual downloaded PPTX files produced 14 native
+PNGs and 216 text measurements with zero API errors; all 200 measurements in the
+non-chart scope fit their shape or table's available inner dimensions. Twelve
+relevant PNGs were reviewed. Both theme variants kept successful-image and failed-
+image slots aligned. Native input/copy hashes remained unchanged and only the
+test presentations were closed. Chart rendering remains step 6's responsibility.
+
+The unchanged fixed 30-slide performance/interaction probe passed three cases in
+a quiet window on the preceding UI-identical build (`5ecd1129…`). Cold opening was
+212.2 ms; five warm openings had a 47.2 ms median and 42.4–56.4 ms range, with two
+renderers and 1,190 DOM elements at the measurement endpoint. Notes/control overlap
+and overview focus escapes stayed at zero. Compared with step 4, the single cold
+sample is higher (176.6 ms previously) and the warm median lower (52.7 ms); this
+does not establish a uniform speedup or a statistically established regression.
+The final difference is export-only. Preserve a paired cold-opening comparison
+for integrated acceptance. These local paint proxies use mocked external fonts;
+they do not establish production Web Vitals or real-provider AI quality.
+
+The repeated short excerpts, portrait text/control sizes and clipped trailing
+Studio action found during visual review remain mandatory follow-up work in step 8.
+This round establishes source preservation and bounded delivery, not completion
+of every content-quality or mobile-usability issue.
+
+### Step 6 — chart readability and numeric fidelity (pending)
+
+Follow step 5 with a separate PR from its successfully deployed main. Long units
+currently repeat on every axis tick and can hide the numeric value. Multiple
+series' direct labels collide, and sliced category/legend labels lack ellipses.
+Give labels explicit width/spacing budgets, show long units once, and retain full
+names and data in accessible descriptions, notes and native chart data.
+
+The doughnut denominator fallback also displays a false total of one for all-zero
+data and its minimum-angle slices draw false nonzero wedges. Cartesian minimum
+bar sizes likewise need zero-value scrutiny. Inspect negative doughnut semantics
+before choosing an explicit supported representation. Align PPTX unit semantics
+and validate actual browser and native PowerPoint output without changing source
+data to make a chart look populated.
+
+### Step 7 — complete source editing access (pending)
+
+Visible excerpts open their full original text, but an entirely omitted row or
+card currently has no direct edit entry point. Its stored data and delivered
+notes are insufficient as an editing workflow. Add a lightweight complete-content
+editor in a separate PR after the preceding deployed main, reusing existing
+patching, grounding and read-only permissions. Preserve source identity, explicit
+save/cancel and IME behavior, and ensure the full set is reachable without deleting
+earlier content. Do not mount that editor's fields during ordinary Pitch opening.
+
+### Step 8 — readable content and mobile access (pending)
+
+The conservative fitting contract removes clipping, but the dense synthetic cards
+and comparison rows can display repeated short prefixes while leaving unused
+line space. This remains a content-quality gap, not final visual acceptance.
+Evaluate text allocation, calibrated widths and explicit content splitting after
+the chart and complete-source editor work. Keep meaningful distinctions visible
+without inventing summaries, dropping source or loosening overflow checks. Reuse
+the immutable fixtures and compare browser/native output and opening performance.
+
+Portrait mobile also scales a 15pt slide body to roughly 4.5 CSS px at 320px and
+5.6px at 390px. A fully bounded slide is not a comfortable reading/editing flow;
+provide accessible detail/zoom or another deliberate mobile reading surface with
+usable controls. The 320px Studio bottom action group keeps its individual buttons
+in a nowrap row inside clipped ancestors, hiding the trailing Research Gap action.
+Fix that toolbar defect and verify its actual controls, not only stage bounds.
+
+### Step 9 — integrated production acceptance (pending)
+
+Repeat the critical Pitch entry, edit, presentation and export paths on the final
+deployed main, review remaining defects against the audit, and record the precise
+validation scope. Local synthetic tests do not establish every real AI provider's
+content quality or universal visual perfection.

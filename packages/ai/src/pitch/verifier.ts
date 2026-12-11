@@ -1870,7 +1870,7 @@ export function verifyPitchSlide(
     };
   });
 
-  // 7. Density normalization via @loomind/core's canonical 16:9 layout solver
+  // 7. Diagnose delivery density without persisting the layout's display excerpts.
   stampDependencies();
   clone.groundingWarnings = limitPitchGroundingWarnings(groundingWarnings);
   if (clone.groundingWarnings.length === 0) delete clone.groundingWarnings;
@@ -1879,13 +1879,13 @@ export function verifyPitchSlide(
     issues.push({
       code: "DENSITY_OVERFLOW_MOVED",
       slideId: clone.slideId,
-      message: "Moved excess on-slide content to speakerNotes.overflowText via computeSlideLayout.",
+      message: "Delivery layout uses excerpts and derived speaker notes; verified source text remains editable.",
       repaired: true,
     });
   }
 
   return {
-    slide: computed.normalizedSlide,
+    slide: clone,
     issues,
     placeholderCount: keptPlaceholders,
     ungroundedNumberCount,

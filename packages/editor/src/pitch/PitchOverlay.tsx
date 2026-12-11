@@ -57,6 +57,7 @@ import {
 import {
   compileSmartPitchDeck,
   computeDeckStaleness,
+  computeSlideLayout,
   extractPitchSignals,
   generateId,
   getPitchDeckByteUsage,
@@ -65,6 +66,7 @@ import {
   inspectPitchExportReadiness,
   isChineseLocale,
   PITCH_THEME_LIST,
+  PitchDeckV2Schema,
   scoreDeckRhythm,
   type InlineAsset,
   type PitchDeckV2,
@@ -83,6 +85,7 @@ import {
   buildSlideWriteBackProposals,
   defaultPitchIntentForSheet,
   generatePitchOutline,
+  prepareGeneratedPitchDeck,
   researchPitchGap,
   runPitchSlideOp,
   synthesizePitchDeck,
@@ -814,41 +817,47 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
 
   // Persist deck ONLY on explicit user edit / AI synthesis confirm
   const persistDeck = useCallback(
-    (nextDeck: PitchDeckV2, coalesceKey?: string, extraAssets?: Record<string, InlineAsset>) => {
-      if (readOnlyRef.current || !mountedRef.current) return;
-      // Bulk edits (including hide/reorder) supersede a slide's old AI snapshot.
-      // Deck synthesis has no slide-scoped owner and keeps its completion path.
-      if (requestSlideRef.current) cancelAiRequest();
-      setPendingSlideProposal(null);
-      dispatch(
+    (nextDeck: PitchDeckV2, coalesceKey?: string, extraAssets?: Record<string, InlineAsset>): boolean => {
+      if (readOnlyRef.current || !mountedRef.current) return false;
+      // Include the persistence timestamp in the same schema/byte-budget check
+      // used by the reducer before dismissing an unsaved AI draft or proposal.
+      const parsed = PitchDeckV2Schema.safeParse({ ...nextDeck, updatedAt: new Date().toISOString() });
+      if (!parsed.success) {
+        setAiError(t.rejections.INVALID_PITCH_DECK);
+        return false;
+      }
+      const rejection = dispatch(
         {
           type: "sheet/setPitchDeck",
           sheetId: sheet.id,
-          pitchDeck: {
-            ...nextDeck,
-            updatedAt: new Date().toISOString(),
-          },
+          pitchDeck: parsed.data,
           ...(extraAssets ? { assets: extraAssets } : {}),
         },
         coalesceKey ? { coalesceKey } : undefined,
       );
+      if (rejection) {
+        setAiError(t.rejections[rejection.code]);
+        return false;
+      }
+      // Bulk edits (including hide/reorder) supersede a slide's old AI snapshot.
+      // Deck synthesis has no slide-scoped owner and keeps its completion path.
+      if (requestSlideRef.current) cancelAiRequest();
+      setPendingSlideProposal(null);
+      setAiError(null);
+      return true;
     },
-    [dispatch, sheet.id, cancelAiRequest],
+    [dispatch, sheet.id, cancelAiRequest, t.rejections],
   );
 
   const handlePatchCurrentSlide = useCallback(
-    (patch: Partial<PitchSlideV2>, opts?: { coalesceKey?: string; slideId?: string; asset?: InlineAsset }) => {
-      if (readOnlyRef.current || deckStreamingRef.current || !mountedRef.current) return;
+    (patch: Partial<PitchSlideV2>, opts?: { coalesceKey?: string; slideId?: string; asset?: InlineAsset }): boolean => {
+      if (readOnlyRef.current || deckStreamingRef.current || !mountedRef.current) return false;
       const targetSlideId = opts?.slideId ?? currentSlide?.slideId;
-      if (!targetSlideId) return;
-      // Manual edits supersede a request based on the previous slide snapshot.
-      // Never offer that stale rewrite for acceptance over the user's new text.
-      if (requestSlideRef.current === targetSlideId) cancelAiRequest();
-      setPendingSlideProposal(null);
+      if (!targetSlideId) return false;
       const latestDeck = latestDeckRef.current;
       const updatedAt = new Date().toISOString();
       if (sheet.pitchDeck && sheet.pitchDeck.slides.some((s) => s.slideId === targetSlideId)) {
-        dispatch(
+        const rejection = dispatch(
           {
             type: "sheet/updatePitchSlide",
             sheetId: sheet.id,
@@ -859,11 +868,21 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
           },
           opts?.coalesceKey ? { coalesceKey: opts.coalesceKey } : undefined,
         );
+        if (rejection) {
+          setAiError(t.rejections[rejection.code]);
+          return false;
+        }
+        // Only a saved edit supersedes an AI snapshot. Failed edits retain
+        // both the draft input and any existing proposal for review.
+        if (requestSlideRef.current === targetSlideId) cancelAiRequest();
+        setPendingSlideProposal(null);
+        setAiError(null);
+        return true;
       } else {
         const nextSlides = latestDeck.slides.map((s) =>
           s.slideId === targetSlideId ? { ...s, ...patch, userEdited: true } : s,
         );
-        persistDeck(
+        return persistDeck(
           {
             ...latestDeck,
             mode: latestDeck.mode === "ai_synthesized" ? "hybrid_edited" : latestDeck.mode,
@@ -874,7 +893,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
         );
       }
     },
-    [currentSlide?.slideId, sheet.pitchDeck, sheet.id, dispatch, persistDeck, cancelAiRequest],
+    [currentSlide?.slideId, sheet.pitchDeck, sheet.id, dispatch, persistDeck, cancelAiRequest, t.rejections],
   );
 
   const commitOpeningHook = useCallback(
@@ -1262,10 +1281,20 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
     };
     const keepStoppedDraft = () => {
       const partial = liveSlides.filter(Boolean);
-      setStreamingDeck(null);
-      if (partial.length > 0) {
-        persistDeck({ ...baseDraft, slides: partial });
-        setMode("studio");
+      if (partial.length === 0) {
+        setStreamingDeck(null);
+        return;
+      }
+      const draft = { ...baseDraft, slides: partial };
+      try {
+        const prepared = prepareGeneratedPitchDeck(draft, locale);
+        if (persistDeck(prepared)) {
+          setStreamingDeck(null);
+          setMode("studio");
+        }
+      } catch (error) {
+        setStreamingDeck(draft);
+        setAiError(`${t.rejections.INVALID_PITCH_DECK} ${error instanceof Error ? error.message : t.pitch.aiErrorFallback}`);
       }
     };
 
@@ -1308,18 +1337,21 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
         keepStoppedDraft();
         return;
       }
-      setStreamingDeck(null);
-      persistDeck(finalDeck);
-      setMode("studio");
-      setSlideIdx(0);
-      aiRuntime.onRefreshConfig?.();
+      if (persistDeck(finalDeck)) {
+        setStreamingDeck(null);
+        setMode("studio");
+        setSlideIdx(0);
+        aiRuntime.onRefreshConfig?.();
+      }
     } catch (err) {
       if (!ownsAiRequest(ctrl)) return;
       if (isAbortError(err, ctrl.signal)) {
         keepStoppedDraft();
       } else {
-        setStreamingDeck(null);
-        setAiError(err instanceof Error && err.message ? err.message : t.pitch.aiErrorFallback);
+        const completePreview = liveSlides.filter(Boolean).length === outline.slides.length;
+        if (!completePreview) setStreamingDeck(null);
+        const reason = err instanceof Error && err.message ? err.message : t.pitch.aiErrorFallback;
+        setAiError(completePreview ? `${t.rejections.INVALID_PITCH_DECK} ${reason}` : reason);
       }
     } finally {
       if (ownsAiRequest(ctrl)) {
@@ -1405,12 +1437,13 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
     const nextSlides = latestDeck.slides.map((s) =>
       s.slideId === pendingSlideProposal.slideId ? pendingSlideProposal.after : s,
     );
-    persistDeck({
+    const saved = persistDeck({
       ...latestDeck,
       mode: "hybrid_edited",
       slides: nextSlides,
       ...(mergedQa ? { qaBrief: mergedQa } : {}),
     });
+    if (!saved) return;
     if (pendingSlideProposal.qaAdditions?.length) {
       setDrawerOpen(true);
       setDrawerTab("qa");
@@ -1740,6 +1773,16 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
     return guarded.slides[0] ?? activePresentSlide;
   }, [mode, activePresentSlide, resolvedDeck, sheet]);
 
+  const studioSlide = pendingSlideProposal && currentSlide?.slideId === pendingSlideProposal.slideId
+    ? diffViewMode === "after" ? pendingSlideProposal.after : pendingSlideProposal.before
+    : currentSlide;
+  const studioNotes = useMemo(() => mode !== "present" && drawerOpen && drawerTab === "notes" && studioSlide
+    ? computeSlideLayout(studioSlide, activeTheme).normalizedSlide.speakerNotes : undefined,
+    [mode, drawerOpen, drawerTab, studioSlide, activeTheme]);
+  const presentNotes = useMemo(() => mode === "present" && presentNotesOpen && presentSlide
+    ? computeSlideLayout(presentSlide, activeTheme).normalizedSlide.speakerNotes : undefined,
+    [mode, presentNotesOpen, presentSlide, activeTheme]);
+
   // --------------------------------------------------------------------------
   // PRESENT MODE: Ultra-clean fullscreen 16:9 playback with Presenter Console,
   // Slide Overview Grid (G), Elapsed Timer, and Blackout Curtain (B)
@@ -1830,14 +1873,14 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
                     {t.pitch.speakerNotesTitle}
                   </div>
                   <div className="space-y-2.5 leading-relaxed text-slate-200">
-                    {presentSlide.speakerNotes.openingHook && (
+                    {presentNotes!.openingHook && (
                       <p className="rounded-lg bg-indigo-500/15 px-3 py-2 font-medium text-indigo-200">
-                        {presentSlide.speakerNotes.openingHook}
+                        {presentNotes!.openingHook}
                       </p>
                     )}
-                    {presentSlide.speakerNotes.talkingPoints.length > 0 ? (
+                    {presentNotes!.talkingPoints.length > 0 ? (
                       <ul className="space-y-1.5">
-                        {presentSlide.speakerNotes.talkingPoints.map((pt, i) => (
+                        {presentNotes!.talkingPoints.map((pt, i) => (
                           <li key={i} className="flex gap-1.5">
                             <span className="text-indigo-400">•</span>
                             <span>{pt}</span>
@@ -1847,14 +1890,20 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
                     ) : (
                       <p className="opacity-60">{t.pitch.noNotes}</p>
                     )}
-                    {presentSlide.speakerNotes.transitionToNext && (
+                    {presentNotes!.transitionToNext && (
                       <p className="border-t border-white/10 pt-2 text-[11px] text-emerald-300">
-                        → {presentSlide.speakerNotes.transitionToNext}
+                        → {presentNotes!.transitionToNext}
                       </p>
                     )}
-                    {presentSlide.speakerNotes.overflowText && (
+                    {presentNotes!.overflowText && (
                       <div className="border-t border-white/10 pt-2 text-[11px] opacity-80 whitespace-pre-wrap">
-                        {presentSlide.speakerNotes.overflowText}
+                        {presentNotes!.overflowText}
+                      </div>
+                    )}
+                    {presentNotes!.caveatsAndSources.length > 0 && (
+                      <div className="border-t border-white/10 pt-2 text-[11px] opacity-80">
+                        <div className="mb-1 font-semibold">{t.pitch.caveatsLabel}</div>
+                        <ul className="space-y-1">{presentNotes!.caveatsAndSources.map((source, index) => <li key={index}>{source}</li>)}</ul>
                       </div>
                     )}
                   </div>
@@ -1961,24 +2010,30 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
               </div>
               <PresenterTimerControls seconds={presentSeconds} running={presentTimerRunning} onToggle={() => setPresentTimerRunning((v) => !v)} onReset={() => setPresentSeconds(0)} />
               <div className="max-h-[25dvh] space-y-2 overflow-y-auto overscroll-contain leading-relaxed opacity-90">
-                {presentSlide.speakerNotes.openingHook && (
-                  <p className="font-medium text-indigo-300">{presentSlide.speakerNotes.openingHook}</p>
+                {presentNotes!.openingHook && (
+                  <p className="font-medium text-indigo-300">{presentNotes!.openingHook}</p>
                 )}
-                {presentSlide.speakerNotes.talkingPoints.length > 0 ? (
+                {presentNotes!.talkingPoints.length > 0 ? (
                   <ul className="space-y-1">
-                    {presentSlide.speakerNotes.talkingPoints.map((pt, i) => (
+                    {presentNotes!.talkingPoints.map((pt, i) => (
                       <li key={i}>• {pt}</li>
                     ))}
                   </ul>
                 ) : (
                   <p className="opacity-65">{t.pitch.noNotes}</p>
                 )}
-                {presentSlide.speakerNotes.transitionToNext && (
-                  <p className="border-t border-white/10 pt-2 text-emerald-300">→ {presentSlide.speakerNotes.transitionToNext}</p>
+                {presentNotes!.transitionToNext && (
+                  <p className="border-t border-white/10 pt-2 text-emerald-300">→ {presentNotes!.transitionToNext}</p>
                 )}
-                {presentSlide.speakerNotes.overflowText && (
+                {presentNotes!.overflowText && (
                   <div className="border-t border-white/10 pt-2 text-[11px] opacity-80 whitespace-pre-wrap">
-                    {presentSlide.speakerNotes.overflowText}
+                    {presentNotes!.overflowText}
+                  </div>
+                )}
+                {presentNotes!.caveatsAndSources.length > 0 && (
+                  <div className="border-t border-white/10 pt-2 text-[11px] opacity-80">
+                    <div className="mb-1 font-semibold">{t.pitch.caveatsLabel}</div>
+                    <ul className="space-y-1">{presentNotes!.caveatsAndSources.map((source, index) => <li key={index}>{source}</li>)}</ul>
                   </div>
                 )}
               </div>
@@ -2820,13 +2875,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
                   <SlideStage
                     doc={doc}
                     sheetId={sheet.id}
-                    slide={
-                      pendingSlideProposal && currentSlide.slideId === pendingSlideProposal.slideId
-                        ? diffViewMode === "after"
-                          ? pendingSlideProposal.after
-                          : pendingSlideProposal.before
-                        : currentSlide
-                    }
+                    slide={studioSlide}
                     theme={activeTheme}
                     slideIndex={safeSlideIdx}
                     totalSlides={slides.length}
@@ -3404,7 +3453,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
                         </div>
                       </div>
                       <div className="space-y-2">
-                        {currentSlide.speakerNotes.overflowText && (
+                        {studioNotes?.overflowText && (
                           <div>
                             <div className="mb-1 text-[10.5px] font-bold uppercase opacity-60">
                               {t.pitch.overflowLabel}
@@ -3414,17 +3463,17 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
                                 isDark ? "border-white/10 bg-white/5" : "border-slate-200 bg-slate-50"
                               }`}
                             >
-                              {currentSlide.speakerNotes.overflowText}
+                              {studioNotes?.overflowText}
                             </div>
                           </div>
                         )}
-                        {currentSlide.speakerNotes.caveatsAndSources.length > 0 && (
+                        {(studioNotes?.caveatsAndSources.length ?? 0) > 0 && (
                           <div>
                             <div className="mb-1 text-[10.5px] font-bold uppercase opacity-60">
                               {t.pitch.caveatsLabel}
                             </div>
                             <ul className="space-y-1 text-[11px] opacity-80">
-                              {currentSlide.speakerNotes.caveatsAndSources.map((src, i) => (
+                              {studioNotes?.caveatsAndSources.map((src, i) => (
                                 <li key={i} className="flex items-start gap-1">
                                   <ListChecks className="mt-0.5 h-3 w-3 shrink-0 opacity-60" />
                                   <span>{src}</span>

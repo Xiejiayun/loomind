@@ -1,0 +1,582 @@
+{
+  "format": "mindmap-document",
+  "version": 1,
+  "activeSheetId": "visual-sheet",
+  "theme": {
+    "skeletonId": "xmind-organic",
+    "paletteId": "workspace",
+    "handdrawn": false,
+    "rainbowBranches": true
+  },
+  "sheets": [
+    {
+      "id": "visual-sheet",
+      "title": "Controlled visual review fixture",
+      "structure": "mindmap",
+      "direction": "bilateral",
+      "spacing": "balanced",
+      "rootTopic": {
+        "id": "visual-root",
+        "title": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Controlled visual review fixture"
+                }
+              ]
+            }
+          ]
+        },
+        "children": [
+          {
+            "id": "evidence",
+            "title": {
+              "type": "doc",
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Synthetic content for layout inspection only"
+                    }
+                  ]
+                }
+              ]
+            },
+            "children": []
+          }
+        ]
+      },
+      "floatingTopics": [],
+      "boundaries": [],
+      "summaries": [],
+      "relationships": [],
+      "pitchDeck": {
+        "version": 2,
+        "deckId": "deck-visual-sheet",
+        "title": "Controlled visual review fixture",
+        "governingThought": "Overview of \"Controlled visual review fixture\": Synthetic content for layout inspection only.",
+        "mode": "offline_smart",
+        "intent": {
+          "scenario": "executive_briefing",
+          "density": "balanced",
+          "groundingMode": "map_only",
+          "targetSlideCount": 3,
+          "language": "en"
+        },
+        "theme": {
+          "themeId": "editorial-porcelain",
+          "showEpistemicBadges": false
+        },
+        "slides": [
+          {
+            "slideId": "dense-brief",
+            "archetype": "structured-list",
+            "headline": "Dense briefing: verify readiness before committing to delivery",
+            "headlineEpistemic": "synthesis",
+            "subheadline": "Synthetic fixture • Mixed English / 中文 • Six discussion points with retained overflow",
+            "blocks": [
+              {
+                "kind": "bullets",
+                "id": "points",
+                "items": [
+                  {
+                    "lead": "1. Review delivery assumptions, dependencies and the source evidence",
+                    "detail": {
+                      "text": "A controlled review fixture: verify source coverage, delivery ownership and acceptance before presenting a decision. 保留原始资料及限制，确认负责人和验收结果。 A controlled review fixture: verify source coverage, delivery ownership and acceptance before presenting a decision. 保留原始资料及限制，确认负责人和验收结果。",
+                      "epistemic": "synthesis",
+                      "sourceRefs": []
+                    }
+                  },
+                  {
+                    "lead": "2. Review delivery assumptions, dependencies and the source evidence",
+                    "detail": {
+                      "text": "A controlled review fixture: verify source coverage, delivery ownership and acceptance before presenting a decision. 保留原始资料及限制，确认负责人和验收结果。 A controlled review fixture: verify source coverage, delivery ownership and acceptance before presenting a decision. 保留原始资料及限制，确认负责人和验收结果。",
+                      "epistemic": "placeholder",
+                      "sourceRefs": [],
+                      "groundingWarning": "Confirm this assumption against the original evidence before presenting it as fact."
+                    }
+                  },
+                  {
+                    "lead": "3. Review delivery assumptions, dependencies and the source evidence",
+                    "detail": {
+                      "text": "A controlled review fixture: verify source coverage, delivery ownership and acceptance before presenting a decision. 保留原始资料及限制，确认负责人和验收结果。 A controlled review fixture: verify source coverage, delivery ownership and acceptance before presenting a decision. 保留原始资料及限制，确认负责人和验收结果。",
+                      "epistemic": "synthesis",
+                      "sourceRefs": []
+                    }
+                  },
+                  {
+                    "lead": "4. Review delivery assumptions, dependencies and the source evidence",
+                    "detail": {
+                      "text": "A controlled review fixture: verify source coverage, delivery ownership and acceptance before presenting a decision. 保留原始资料及限制，确认负责人和验收结果。 A controlled review fixture: verify source coverage, delivery ownership and acceptance before presenting a decision. 保留原始资料及限制，确认负责人和验收结果。",
+                      "epistemic": "synthesis",
+                      "sourceRefs": []
+                    }
+                  },
+                  {
+                    "lead": "5. Review delivery assumptions, dependencies and the source evidence",
+                    "detail": {
+                      "text": "A controlled review fixture: verify source coverage, delivery ownership and acceptance before presenting a decision. 保留原始资料及限制，确认负责人和验收结果。 A controlled review fixture: verify source coverage, delivery ownership and acceptance before presenting a decision. 保留原始资料及限制，确认负责人和验收结果。",
+                      "epistemic": "synthesis",
+                      "sourceRefs": []
+                    }
+                  },
+                  {
+                    "lead": "6. Review delivery assumptions, dependencies and the source evidence",
+                    "detail": {
+                      "text": "A controlled review fixture: verify source coverage, delivery ownership and acceptance before presenting a decision. 保留原始资料及限制，确认负责人和验收结果。 A controlled review fixture: verify source coverage, delivery ownership and acceptance before presenting a decision. 保留原始资料及限制，确认负责人和验收结果。",
+                      "epistemic": "synthesis",
+                      "sourceRefs": []
+                    }
+                  }
+                ]
+              }
+            ],
+            "footerTakeaway": {
+              "text": "A bounded slide must keep its caveats visible; additional detail belongs in speaker notes, with an explicit disclosure when capacity is reached.",
+              "epistemic": "synthesis",
+              "sourceRefs": []
+            },
+            "speakerNotes": {
+              "talkingPoints": [
+                "Synthetic content for visual acceptance only."
+              ],
+              "caveatsAndSources": []
+            },
+            "sourceTopicIds": [
+              "visual-root"
+            ],
+            "sourceHashes": {
+              "visual-root": "v2:52177545c1c3"
+            }
+          },
+          {
+            "slideId": "dense-table",
+            "archetype": "comparison-matrix",
+            "headline": "Compare delivery options with explicit owners and unresolved dependencies",
+            "headlineEpistemic": "synthesis",
+            "subheadline": "Synthetic fixture • Eight rows × four columns • No option scores imply a recommendation",
+            "blocks": [
+              {
+                "kind": "table",
+                "id": "matrix",
+                "tableRole": "comparison",
+                "columns": [
+                  "Option / 方案",
+                  "Evidence and delivery trade-off",
+                  "Owner and timing",
+                  "Acceptance / 验收"
+                ],
+                "rows": [
+                  {
+                    "cells": [
+                      {
+                        "text": "Approach 1: staged delivery with source review",
+                        "epistemic": "synthesis",
+                        "sourceRefs": []
+                      },
+                      {
+                        "text": "A controlled review fixture: verify source coverage, delivery ownership and acceptance before presenting a decision. 保留原始资料及限制，确认负责人和验收结果。",
+                        "epistemic": "synthesis",
+                        "sourceRefs": []
+                      },
+                      {
+                        "text": "Joint owner review; timing depends on verified approvals.",
+                        "epistemic": "synthesis",
+                        "sourceRefs": []
+                      },
+                      {
+                        "text": "Confirm coverage and retained caveats before final approval.",
+                        "epistemic": "synthesis",
+                        "sourceRefs": []
+                      }
+                    ],
+                    "highlight": false
+                  },
+                  {
+                    "cells": [
+                      {
+                        "text": "Approach 2: staged delivery with source review",
+                        "epistemic": "synthesis",
+                        "sourceRefs": []
+                      },
+                      {
+                        "text": "A controlled review fixture: verify source coverage, delivery ownership and acceptance before presenting a decision. 保留原始资料及限制，确认负责人和验收结果。",
+                        "epistemic": "synthesis",
+                        "sourceRefs": []
+                      },
+                      {
+                        "text": "Joint owner review; timing depends on verified approvals.",
+                        "epistemic": "synthesis",
+                        "sourceRefs": []
+                      },
+                      {
+                        "text": "Confirm coverage and retained caveats before final approval.",
+                        "epistemic": "synthesis",
+                        "sourceRefs": []
+                      }
+                    ],
+                    "highlight": true
+                  },
+                  {
+                    "cells": [
+                      {
+                        "text": "Approach 3: staged delivery with source review",
+                        "epistemic": "synthesis",
+                        "sourceRefs": []
+                      },
+                      {
+                        "text": "A controlled review fixture: verify source coverage, delivery ownership and acceptance before presenting a decision. 保留原始资料及限制，确认负责人和验收结果。",
+                        "epistemic": "synthesis",
+                        "sourceRefs": []
+                      },
+                      {
+                        "text": "Joint owner review; timing depends on verified approvals.",
+                        "epistemic": "synthesis",
+                        "sourceRefs": []
+                      },
+                      {
+                        "text": "Confirm coverage and retained caveats before final approval.",
+                        "epistemic": "placeholder",
+                        "sourceRefs": [],
+                        "groundingWarning": "An acceptance dependency remains unverified."
+                      }
+                    ],
+                    "highlight": false
+                  },
+                  {
+                    "cells": [
+                      {
+                        "text": "Approach 4: staged delivery with source review",
+                        "epistemic": "synthesis",
+                        "sourceRefs": []
+                      },
+                      {
+                        "text": "A controlled review fixture: verify source coverage, delivery ownership and acceptance before presenting a decision. 保留原始资料及限制，确认负责人和验收结果。",
+                        "epistemic": "synthesis",
+                        "sourceRefs": []
+                      },
+                      {
+                        "text": "Joint owner review; timing depends on verified approvals.",
+                        "epistemic": "synthesis",
+                        "sourceRefs": []
+                      },
+                      {
+                        "text": "Confirm coverage and retained caveats before final approval.",
+                        "epistemic": "synthesis",
+                        "sourceRefs": []
+                      }
+                    ],
+                    "highlight": false
+                  },
+                  {
+                    "cells": [
+                      {
+                        "text": "Approach 5: staged delivery with source review",
+                        "epistemic": "synthesis",
+                        "sourceRefs": []
+                      },
+                      {
+                        "text": "A controlled review fixture: verify source coverage, delivery ownership and acceptance before presenting a decision. 保留原始资料及限制，确认负责人和验收结果。",
+                        "epistemic": "synthesis",
+                        "sourceRefs": []
+                      },
+                      {
+                        "text": "Joint owner review; timing depends on verified approvals.",
+                        "epistemic": "synthesis",
+                        "sourceRefs": []
+                      },
+                      {
+                        "text": "Confirm coverage and retained caveats before final approval.",
+                        "epistemic": "synthesis",
+                        "sourceRefs": []
+                      }
+                    ],
+                    "highlight": false
+                  },
+                  {
+                    "cells": [
+                      {
+                        "text": "Approach 6: staged delivery with source review",
+                        "epistemic": "synthesis",
+                        "sourceRefs": []
+                      },
+                      {
+                        "text": "A controlled review fixture: verify source coverage, delivery ownership and acceptance before presenting a decision. 保留原始资料及限制，确认负责人和验收结果。",
+                        "epistemic": "synthesis",
+                        "sourceRefs": []
+                      },
+                      {
+                        "text": "Joint owner review; timing depends on verified approvals.",
+                        "epistemic": "synthesis",
+                        "sourceRefs": []
+                      },
+                      {
+                        "text": "Confirm coverage and retained caveats before final approval.",
+                        "epistemic": "synthesis",
+                        "sourceRefs": []
+                      }
+                    ],
+                    "highlight": false
+                  },
+                  {
+                    "cells": [
+                      {
+                        "text": "Approach 7: staged delivery with source review",
+                        "epistemic": "synthesis",
+                        "sourceRefs": []
+                      },
+                      {
+                        "text": "A controlled review fixture: verify source coverage, delivery ownership and acceptance before presenting a decision. 保留原始资料及限制，确认负责人和验收结果。",
+                        "epistemic": "synthesis",
+                        "sourceRefs": []
+                      },
+                      {
+                        "text": "Joint owner review; timing depends on verified approvals.",
+                        "epistemic": "synthesis",
+                        "sourceRefs": []
+                      },
+                      {
+                        "text": "Confirm coverage and retained caveats before final approval.",
+                        "epistemic": "synthesis",
+                        "sourceRefs": []
+                      }
+                    ],
+                    "highlight": false
+                  },
+                  {
+                    "cells": [
+                      {
+                        "text": "Approach 8: staged delivery with source review",
+                        "epistemic": "synthesis",
+                        "sourceRefs": []
+                      },
+                      {
+                        "text": "A controlled review fixture: verify source coverage, delivery ownership and acceptance before presenting a decision. 保留原始资料及限制，确认负责人和验收结果。",
+                        "epistemic": "synthesis",
+                        "sourceRefs": []
+                      },
+                      {
+                        "text": "Joint owner review; timing depends on verified approvals.",
+                        "epistemic": "synthesis",
+                        "sourceRefs": []
+                      },
+                      {
+                        "text": "Confirm coverage and retained caveats before final approval.",
+                        "epistemic": "synthesis",
+                        "sourceRefs": []
+                      }
+                    ],
+                    "highlight": false
+                  }
+                ]
+              }
+            ],
+            "footerTakeaway": {
+              "text": "A bounded slide must keep its caveats visible; additional detail belongs in speaker notes, with an explicit disclosure when capacity is reached.",
+              "epistemic": "synthesis",
+              "sourceRefs": []
+            },
+            "speakerNotes": {
+              "talkingPoints": [
+                "Synthetic content for visual acceptance only."
+              ],
+              "caveatsAndSources": []
+            },
+            "sourceTopicIds": [
+              "visual-root"
+            ],
+            "sourceHashes": {
+              "visual-root": "v2:52177545c1c3"
+            }
+          },
+          {
+            "slideId": "dense-chart",
+            "archetype": "split-insight-visual",
+            "variant": "chart-dominant",
+            "headline": "Illustrative chart: distinguish measurements from unverified assumptions",
+            "headlineEpistemic": "synthesis",
+            "subheadline": "Synthetic fixture • Values are fabricated only for layout inspection",
+            "blocks": [
+              {
+                "kind": "visual-media",
+                "id": "chart",
+                "mediaKind": "chart",
+                "chartType": "col",
+                "categories": [
+                  "Discovery / 调研",
+                  "Planning / 规划",
+                  "Pilot / 试点",
+                  "Review / 复核",
+                  "Delivery / 交付",
+                  "Follow-up / 追踪"
+                ],
+                "series": [
+                  {
+                    "name": "Synthetic baseline",
+                    "values": [
+                      18,
+                      24,
+                      31,
+                      28,
+                      37,
+                      43
+                    ]
+                  },
+                  {
+                    "name": "Synthetic comparison",
+                    "values": [
+                      21,
+                      28,
+                      25,
+                      34,
+                      39,
+                      47
+                    ]
+                  }
+                ],
+                "unit": "illustrative units",
+                "sampleNote": "Synthetic sample only — not product performance data",
+                "caption": {
+                  "text": "This chart is a controlled layout fixture. Confirm actual definitions, collection period and missing values before presentation.",
+                  "epistemic": "placeholder",
+                  "sourceRefs": [],
+                  "groundingWarning": "The illustrated values must not be presented as real measurements."
+                }
+              },
+              {
+                "kind": "callout",
+                "id": "chart-note",
+                "tone": "warning",
+                "label": "Interpretation / 解释",
+                "content": {
+                  "text": "A controlled review fixture: verify source coverage, delivery ownership and acceptance before presenting a decision. 保留原始资料及限制，确认负责人和验收结果。",
+                  "epistemic": "synthesis",
+                  "sourceRefs": []
+                }
+              }
+            ],
+            "footerTakeaway": {
+              "text": "A bounded slide must keep its caveats visible; additional detail belongs in speaker notes, with an explicit disclosure when capacity is reached.",
+              "epistemic": "synthesis",
+              "sourceRefs": []
+            },
+            "speakerNotes": {
+              "talkingPoints": [
+                "Synthetic content for visual acceptance only."
+              ],
+              "caveatsAndSources": []
+            },
+            "sourceTopicIds": [
+              "visual-root"
+            ],
+            "sourceHashes": {
+              "visual-root": "v2:52177545c1c3"
+            }
+          },
+          {
+            "slideId": "dense-cards",
+            "archetype": "bento-grid",
+            "variant": "bento-3col",
+            "headline": "Six dense cards: preserve the evidence and disclose unresolved conclusions",
+            "headlineEpistemic": "synthesis",
+            "blocks": [
+              {
+                "kind": "cards",
+                "id": "cards",
+                "items": [
+                  {
+                    "id": "card-0",
+                    "title": "Review 1: ownership, evidence and delivery acceptance",
+                    "body": {
+                      "text": "A controlled review fixture: verify source coverage, delivery ownership and acceptance before presenting a decision. 保留原始资料及限制，确认负责人和验收结果。 A controlled review fixture: verify source coverage, delivery ownership and acceptance before presenting a decision. 保留原始资料及限制，确认负责人和验收结果。",
+                      "epistemic": "synthesis",
+                      "sourceRefs": []
+                    },
+                    "badge": "01"
+                  },
+                  {
+                    "id": "card-1",
+                    "title": "Review 2: ownership, evidence and delivery acceptance",
+                    "body": {
+                      "text": "A controlled review fixture: verify source coverage, delivery ownership and acceptance before presenting a decision. 保留原始资料及限制，确认负责人和验收结果。 A controlled review fixture: verify source coverage, delivery ownership and acceptance before presenting a decision. 保留原始资料及限制，确认负责人和验收结果。",
+                      "epistemic": "synthesis",
+                      "sourceRefs": []
+                    },
+                    "badge": "02"
+                  },
+                  {
+                    "id": "card-2",
+                    "title": "Review 3: ownership, evidence and delivery acceptance",
+                    "body": {
+                      "text": "A controlled review fixture: verify source coverage, delivery ownership and acceptance before presenting a decision. 保留原始资料及限制，确认负责人和验收结果。 A controlled review fixture: verify source coverage, delivery ownership and acceptance before presenting a decision. 保留原始资料及限制，确认负责人和验收结果。",
+                      "epistemic": "synthesis",
+                      "sourceRefs": []
+                    },
+                    "badge": "03"
+                  },
+                  {
+                    "id": "card-3",
+                    "title": "Review 4: ownership, evidence and delivery acceptance",
+                    "body": {
+                      "text": "A controlled review fixture: verify source coverage, delivery ownership and acceptance before presenting a decision. 保留原始资料及限制，确认负责人和验收结果。 A controlled review fixture: verify source coverage, delivery ownership and acceptance before presenting a decision. 保留原始资料及限制，确认负责人和验收结果。",
+                      "epistemic": "synthesis",
+                      "sourceRefs": []
+                    },
+                    "badge": "04"
+                  },
+                  {
+                    "id": "card-4",
+                    "title": "Review 5: ownership, evidence and delivery acceptance",
+                    "body": {
+                      "text": "A controlled review fixture: verify source coverage, delivery ownership and acceptance before presenting a decision. 保留原始资料及限制，确认负责人和验收结果。 A controlled review fixture: verify source coverage, delivery ownership and acceptance before presenting a decision. 保留原始资料及限制，确认负责人和验收结果。",
+                      "epistemic": "placeholder",
+                      "sourceRefs": [],
+                      "groundingWarning": "Reconnect this conclusion to its original source before approval."
+                    },
+                    "badge": "05"
+                  },
+                  {
+                    "id": "card-5",
+                    "title": "Review 6: ownership, evidence and delivery acceptance",
+                    "body": {
+                      "text": "A controlled review fixture: verify source coverage, delivery ownership and acceptance before presenting a decision. 保留原始资料及限制，确认负责人和验收结果。 A controlled review fixture: verify source coverage, delivery ownership and acceptance before presenting a decision. 保留原始资料及限制，确认负责人和验收结果。",
+                      "epistemic": "synthesis",
+                      "sourceRefs": []
+                    },
+                    "badge": "06"
+                  }
+                ]
+              }
+            ],
+            "footerTakeaway": {
+              "text": "A bounded slide must keep its caveats visible; additional detail belongs in speaker notes, with an explicit disclosure when capacity is reached.",
+              "epistemic": "synthesis",
+              "sourceRefs": []
+            },
+            "speakerNotes": {
+              "talkingPoints": [
+                "Synthetic content for visual acceptance only."
+              ],
+              "caveatsAndSources": []
+            },
+            "sourceTopicIds": [
+              "visual-root"
+            ],
+            "sourceHashes": {
+              "visual-root": "v2:52177545c1c3"
+            }
+          }
+        ],
+        "generatedAt": "2026-12-11T16:46:56.198Z"
+      }
+    }
+  ],
+  "assets": {},
+  "deletedIds": []
+}

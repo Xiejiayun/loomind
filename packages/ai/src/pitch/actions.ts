@@ -1,10 +1,12 @@
 import {
   collectPitchSlideSourceTopicIds,
   computeDeckStaleness,
+  computeSlideLayout,
   extractPitchSignals,
   generateId,
   getLocale,
   getMeaningfulIntentGoal,
+  getPresentationTheme,
   isChineseLocale,
   getPitchDeckJsonByteLength,
   PITCH_DECK_MAX_JSON_BYTES,
@@ -171,7 +173,9 @@ function enforcePitchDeckByteBudget(deck: PitchDeckV2): PitchDeckV2 {
       // the disclosure. Existing unresolved footer evidence remains unresolved.
       cover.footerTakeaway = {
         ...originalFooter,
-        text: [originalFooter?.text.slice(0, 400), notice].filter(Boolean).join("\n"),
+        // Put the disclosure first so a long authored footer cannot hide it in
+        // the bounded visible footer box.
+        text: [notice, originalFooter?.text.slice(0, 400)].filter(Boolean).join("\n"),
         epistemic: originalFooter?.epistemic ?? "synthesis",
         sourceRefs: originalFooter?.sourceRefs ?? [],
       };
@@ -247,7 +251,45 @@ function enforcePitchDeckByteBudget(deck: PitchDeckV2): PitchDeckV2 {
     if (fitsBudget()) return trimmed;
   }
 
+  // The verifier keeps editable source counts now. Apply the existing bounded
+  // delivery projection only when that source still exceeds the storage limit,
+  // retaining every approved page and its warning archive. Ordinary decks never
+  // enter this lossy capacity fallback, and the cover always discloses omission.
+  const theme = getPresentationTheme(deck.theme.themeId, undefined, deck.theme.brandAccent);
+  trimmed.slides = trimmed.slides.map(slide => computeSlideLayout(slide, theme).normalizedSlide);
+  if (fitsBudget()) return trimmed;
+  // Layout can add derived overflow notes back after the earlier notes passes.
+  // Their source is already covered by the explicit capacity disclosure.
+  for (const slide of trimmed.slides) delete slide.speakerNotes.overflowText;
+  if (fitsBudget()) return trimmed;
+
   return trimmed;
+}
+
+/**
+ * Prepares a verified AI result or explicitly stopped AI draft for persistence.
+ * Over-budget drafts may lose detail with a visible capacity notice. Do not use
+ * this for ordinary authored edits or accepting a proposal into an existing deck;
+ * those edits must fail validation without compacting unrelated saved content.
+ */
+export function prepareGeneratedPitchDeck(
+  deck: PitchDeckV2,
+  locale: Locale = deck.intent?.language ?? getLocale(),
+): PitchDeckV2 {
+  // The editor stamps this same fixed-width timestamp when saving. Account for
+  // it here so an otherwise exact-limit generation is not rejected by the reducer.
+  const budgetedDeck = enforcePitchDeckByteBudget({ ...deck, updatedAt: new Date().toISOString() });
+  const schemaCheck = PitchDeckV2Schema.safeParse(budgetedDeck);
+  if (!schemaCheck.success) {
+    const byteLen = getPitchDeckJsonByteLength(budgetedDeck);
+    throw new AiClientError(
+      "INVALID_OUTPUT",
+      !isChineseLocale(locale)
+        ? `Generated presentation deck failed schema validation (${byteLen} bytes): ${schemaCheck.error.issues[0]?.message ?? "invalid structure"}.`
+        : `生成的演示文稿未通过结构或体积校验（${byteLen} 字节）：${schemaCheck.error.issues[0]?.message ?? "结构无效"}。`,
+    );
+  }
+  return schemaCheck.data;
 }
 
 /**
@@ -681,25 +723,15 @@ export async function synthesizePitchDeck(
   }
 
   // Enforce the UTF-8 persistence budget (`PITCH_DECK_MAX_JSON_BYTES`) + schema validation before returning
-  const budgetedDeck = enforcePitchDeckByteBudget(hashedDeck);
-  const schemaCheck = PitchDeckV2Schema.safeParse(budgetedDeck);
-  if (!schemaCheck.success) {
-    const byteLen = getPitchDeckJsonByteLength(budgetedDeck);
-    throw new AiClientError(
-      "INVALID_OUTPUT",
-      !isChineseLocale(locale)
-        ? `Generated presentation deck failed schema validation (${byteLen} bytes): ${schemaCheck.error.issues[0]?.message ?? "invalid structure"}.`
-        : `生成的演示文稿未通过结构或体积校验（${byteLen} 字节）：${schemaCheck.error.issues[0]?.message ?? "结构无效"}。`,
-    );
-  }
+  const preparedDeck = prepareGeneratedPitchDeck(hashedDeck, locale);
 
   const finalVerification: VerifyPitchDeckResult = {
     ...verification,
-    deck: schemaCheck.data,
+    deck: preparedDeck,
   };
   onVerification?.(finalVerification);
 
-  return schemaCheck.data;
+  return preparedDeck;
 }
 
 /**

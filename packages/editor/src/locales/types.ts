@@ -468,6 +468,9 @@ export interface EditorMessages {
     openingHookLabel: string;
     talkingPointsLabel: string;
     overflowLabel: string;
+    excerptCue: string;
+    excerptLimitedCue: string;
+    imageUnavailable: string;
     caveatsLabel: string;
     noQaItems: string;
     scenarioHeading: string;

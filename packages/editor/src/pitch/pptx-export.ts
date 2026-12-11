@@ -1,5 +1,6 @@
 import {
   computeDeckLayout,
+  fitPitchFooterText,
   getLocale,
   getPresentationTheme,
   getThemePalette,
@@ -12,18 +13,22 @@ import {
   pxToInY,
   renderSubtreeToSvg,
   type ComputedBlockRect,
+  type ComputedPitchTextBox,
+  type GroundedText,
   type InlineAsset,
   type Locale,
   type MindmapDocument,
   type MindmapTaskStatus,
   type PitchDeckV2,
   type PitchSlideV2,
+  type PitchRect,
   type PresentationThemeId,
   type PresentationThemeSpec,
   type SlideBlock,
 } from "@loomind/core";
 import { getEditorMessages } from "../i18n.js";
 import { resolveActivePitchDeck, type PitchSlide } from "./compiler.js";
+import { denseSlotName, denseSurfaceHex, denseWarningInk, pitchCitationNumbers } from "./dense-content.js";
 
 // ============================================================================
 // Publication-Grade Native PPTX Exporter (Pitch v2 + Legacy PitchSlide compat)
@@ -543,6 +548,8 @@ export async function exportPitchV2ToPptx(
   for (let slideIdx = 0; slideIdx < visibleSlideLayouts.length; slideIdx++) {
     const slLayout = visibleSlideLayouts[slideIdx];
     const s = slLayout.normalizedSlide;
+    const sourceSlide = deliveryDeck.slides.find(candidate => candidate.slideId === s.slideId);
+    if (!sourceSlide) throw new Error("Pitch layout is missing its source slide");
     const typo = slLayout.typography;
     const isHero = s.archetype === "hero-cover";
     const isDivider = s.archetype === "section-divider";
@@ -577,67 +584,19 @@ export async function exportPitchV2ToPptx(
       });
     }
 
-    const headerOffsetX = !isDramatic && theme.headerRuleStyle === "left-bar" ? 0.16 : 0;
-    let cursorY = slLayout.headerRect.yIn;
-
-    if (s.eyebrow) {
-      slide.addText(s.eyebrow.toUpperCase(), {
-        x: slLayout.headerRect.xIn + headerOffsetX,
-        y: cursorY,
-        w: slLayout.headerRect.wIn - headerOffsetX,
-        h: safeTextHeight(0.28, s.eyebrow, locale),
-        fontSize: isDivider ? 16 : typo.captionPt,
-        bold: true,
-        fontFace: pickFontFace(s.eyebrow, theme, false, locale),
-        color: isDramatic ? heroAccentHex : accentPrimaryHex,
-        valign: "top",
-        margin: 0,
-      });
-      cursorY += isDramatic ? 0.42 : 0.28;
-    }
-
-    const headlineH = isDramatic ? 1.5 : Math.min(1.15, slLayout.headerRect.hIn - (s.subheadline ? 0.45 : 0.1));
-    slide.addText(s.headline, {
-      x: slLayout.headerRect.xIn + headerOffsetX,
-      y: cursorY,
-      w: slLayout.headerRect.wIn - headerOffsetX,
-      h: safeTextHeight(Math.max(0.45, headlineH), s.headline, locale),
-      fontSize: isHero ? 46 : isDivider ? 42 : typo.headlinePt,
-      bold: true,
-      fontFace: pickFontFace(s.headline, theme, true, locale),
-      color: isDramatic ? textOnHeroHex : textPrimaryHex,
-      valign: "top",
-      fit: "shrink",
-      margin: 0,
-    });
-
-    if (isDramatic) {
-      slide.addShape(pptx.ShapeType.rect, {
-        x: slLayout.headerRect.xIn + headerOffsetX,
-        y: cursorY + 1.48,
-        w: 0.85,
-        h: 0.045,
-        fill: { color: heroAccentHex },
-        line: { color: heroAccentHex, width: 0 },
+    for (const field of ["eyebrow", "headline", "subheadline"] as const) {
+      const slot = slLayout.headerLayout[field];
+      if (!slot) continue;
+      const color = field === "eyebrow" ? isDramatic ? heroAccentHex : accentPrimaryHex
+        : field === "headline" ? isDramatic ? textOnHeroHex : textPrimaryHex
+          : isDramatic ? textMutedOnHeroHex : textSecondaryHex;
+      slide.addText(slot.text, {
+        x: slot.rect.xIn, y: slot.rect.yIn, w: slot.rect.wIn, h: slot.rect.hIn,
+        objectName: denseSlotName(s.slideId, "header", field), fontSize: slot.fontPt, bold: slot.fontWeight >= 600,
+        lineSpacing: slot.lineHeightPx * 72 / 120, paraSpaceAfter: 0,
+        fontFace: pickFontFace(slot.text, theme, field === "headline", locale), color, valign: "top", margin: 0,
       });
     }
-
-    if (s.subheadline) {
-      const subY = cursorY + (isDramatic ? 1.66 : Math.max(0.55, headlineH * 0.72));
-      slide.addText(s.subheadline, {
-        x: slLayout.headerRect.xIn + headerOffsetX,
-        y: Math.min(slLayout.headerRect.yIn + slLayout.headerRect.hIn - 0.25, subY),
-        w: slLayout.headerRect.wIn - headerOffsetX,
-        h: safeTextHeight(0.52, s.subheadline, locale),
-        fontSize: isDramatic ? 19 : typo.subheadlinePt,
-        fontFace: pickFontFace(s.subheadline, theme, false, locale),
-        color: isDramatic ? textMutedOnHeroHex : textSecondaryHex,
-        valign: "top",
-        fit: "shrink",
-        margin: 0,
-      });
-    }
-
     if (!isDramatic && theme.headerRuleStyle === "hairline-bottom") {
       slide.addShape(pptx.ShapeType.line, {
         x: slLayout.headerRect.xIn,
@@ -659,6 +618,8 @@ export async function exportPitchV2ToPptx(
         doc,
         sheetId: activeSheet.id,
         block,
+        sourceBlock: sourceSlide.blocks.find(candidate => candidate.id === block.id),
+        notesTruncated: slLayout.notesTruncated,
         layoutInfo,
         slideData: s,
         theme,
@@ -691,6 +652,9 @@ export async function exportPitchV2ToPptx(
       });
     }
 
+    const footerCitation = s.footerTakeaway?.sourceRefs[0] ? pitchCitationNumbers(s).get(s.footerTakeaway.sourceRefs[0].topicId) : undefined;
+    if (footerCitation && s.footerTakeaway) imageAttributionNotes.push(`[${footerCitation}] ${s.footerTakeaway.text}\n${s.footerTakeaway.sourceRefs.map(ref => `${ref.topicId}${ref.locator ? ` — ${ref.locator}` : ""}`).join("\n")}`);
+
     // Speaker notes combining hook, talking points, overflowText, transition, caveats/sources, and image attributions
     const baseNotesText = buildSpeakerNotesText(s);
     const verificationNotes = slLayout.grounding.hasWarnings
@@ -702,14 +666,12 @@ export async function exportPitchV2ToPptx(
     }
 
     // Footer takeaway + slide counter
-    const footerText = s.footerTakeaway?.text ?? activeSheet.title;
-    slide.addText(footerText, {
-      x: slLayout.footerTextRect.xIn,
-      y: slLayout.footerTextRect.yIn + 0.05,
-      w: slLayout.footerTextRect.wIn,
-      h: safeTextHeight(0.3, footerText, locale),
-      fontSize: typo.captionPt,
-      fontFace: pickFontFace(footerText, theme, false, locale),
+    const footerText = slLayout.footerTakeaway ?? fitPitchFooterText(activeSheet.title, slLayout);
+    slide.addText(footerText.text, {
+      x: footerText.rect.xIn, y: footerText.rect.yIn, w: footerText.rect.wIn, h: footerText.rect.hIn,
+      objectName: denseSlotName(s.slideId, "footer", "takeaway"),
+      fontSize: footerText.fontPt, lineSpacing: footerText.lineHeightPx * 72 / 120, paraSpaceAfter: 0,
+      fontFace: pickFontFace(footerText.text, theme, false, locale),
       color: isDramatic
         ? s.footerTakeaway
           ? textOnHeroHex
@@ -717,10 +679,17 @@ export async function exportPitchV2ToPptx(
         : s.footerTakeaway
           ? textSecondaryHex
           : textMutedHex,
-      bold: Boolean(s.footerTakeaway),
+      bold: footerText.fontWeight >= 600,
       valign: "top",
       margin: 0,
+      wrap: false,
     });
+    if (footerCitation && slLayout.footerEvidenceRect) {
+      const rect = slLayout.footerEvidenceRect;
+      slide.addText(`[${footerCitation}]`, { x: rect.xIn, y: rect.yIn, w: rect.wIn, h: rect.hIn,
+        objectName: denseSlotName(s.slideId, "footer", "evidence"), fontSize: 11, fontFace: theme.pptxFontBodyEn,
+        lineSpacing: rect.h * 72 / 120, color: isDramatic ? textMutedOnHeroHex : textMutedHex, margin: 0, valign: "top", wrap: false });
+    }
 
     if (slLayout.footerWarningRect) {
       const rect = slLayout.footerWarningRect;
@@ -733,17 +702,20 @@ export async function exportPitchV2ToPptx(
     }
 
     slide.addText(`${String(slideIdx + 1).padStart(2, "0")} / ${String(totalSlides).padStart(2, "0")}`, {
-      x: slLayout.footerCounterRect.xIn,
-      y: slLayout.footerCounterRect.yIn + 0.05,
-      w: slLayout.footerCounterRect.wIn,
-      h: 0.28,
+      x: slLayout.footerCounterTextRect.xIn, y: slLayout.footerCounterTextRect.yIn,
+      w: slLayout.footerCounterTextRect.wIn, h: slLayout.footerCounterTextRect.hIn,
+      objectName: denseSlotName(s.slideId, "footer", "counter"),
       fontSize: typo.captionPt,
+      lineSpacing: slLayout.footerCounterTextRect.h * 72 / 120, paraSpaceAfter: 0,
       bold: true,
       align: "right",
       fontFace: theme.pptxFontBodyEn,
       color: isDramatic ? textMutedOnHeroHex : textMutedHex,
       valign: "top",
-      margin: 0,
+      // Match the browser's 8px right padding; Office's bold glyph bounds can
+      // overhang a right-aligned zero-inset box even when the advance fits.
+      margin: [0, 8 * 72 / 120, 0, 0],
+      wrap: false,
     });
   }
 
@@ -765,6 +737,8 @@ interface RenderBlockArgs {
   doc: MindmapDocument;
   sheetId: string;
   block: SlideBlock;
+  sourceBlock?: SlideBlock;
+  notesTruncated: boolean;
   layoutInfo: ComputedBlockRect;
   slideData: PitchSlideV2;
   theme: PresentationThemeSpec;
@@ -802,7 +776,154 @@ interface RenderBlockArgs {
   imageAttributionNotes: string[];
 }
 
+async function renderDenseBlockToPptx(args: RenderBlockArgs): Promise<void> {
+  const { pptx, slide, doc, sourceBlock: source, layoutInfo, slideData, theme, locale, colors,
+    proxyUrlBuilder, deliveryReport, imageAttributionNotes } = args;
+  const content = layoutInfo.contentLayout;
+  if (!content || !source) throw new Error("Pitch dense layout is missing its source block");
+  const citationNumbers = pitchCitationNumbers(slideData);
+  const pm = getEditorMessages(locale).pitch;
+  const box = (rect: PitchRect) => ({ x: rect.xIn, y: rect.yIn, w: rect.wIn, h: rect.hIn });
+  const text = (slot: ComputedPitchTextBox, sourceId: number | string, field: string, color: string) => {
+    slide.addText(slot.text, {
+      ...box(slot.rect), objectName: denseSlotName(source.id, sourceId, field),
+      fontSize: slot.fontPt, bold: slot.fontWeight >= 600, fontFace: pickFontFace(slot.text, theme, false, locale),
+      lineSpacing: slot.lineHeightPx * 72 / 120, paraSpaceAfter: 0, color,
+      // Office can let an unbroken run plus ellipsis paint beyond a zero-inset
+      // box. Native boundary checks require this 2pt right-edge reserve to wrap
+      // inside the shared shape; keep its text, font, and outer geometry intact.
+      margin: [0, slot.maxLines > 1 ? 2 : 0, 0, 0], valign: "top", breakLine: false,
+    });
+  };
+  const label = (value: string, rect: PitchRect, sourceId: number | string, field: string, color: string, fontPt = 11) => {
+    slide.addText(value, { ...box(rect), objectName: denseSlotName(source.id, sourceId, field),
+      fontSize: fontPt, fontFace: pickFontFace(value, theme, false, locale), lineSpacing: rect.h * 72 / 120,
+      color, margin: 0, valign: "top", paraSpaceAfter: 0 });
+  };
+  const evidence = (grounded: GroundedText | undefined, rect: PitchRect | undefined, sourceId: number | string) => {
+    if (!rect || !grounded) return;
+    const ref = grounded.sourceRefs[0];
+    if (ref) {
+      // Keep native evidence separate from the fitted claim, just as on the slide stage.
+      const marker = `[${citationNumbers.get(ref.topicId)}]`;
+      label(marker, rect, sourceId, "evidence", colors.textMutedHex);
+      imageAttributionNotes.push(`${marker} ${grounded.text}\n${grounded.sourceRefs.map(item => `${item.topicId}${item.locator ? ` — ${item.locator}` : ""}`).join("\n")}`);
+    }
+  };
+  const surface = (rect: PitchRect, fill: string, border = colors.borderHairHex) => {
+    slide.addShape(pptx.ShapeType.roundRect, { ...box(rect), rectRadius: 0.08,
+      fill: { color: denseSurfaceHex(theme, fill) }, line: { color: border, width: 0.75 } });
+  };
+
+  if (content.kind === "bullets" && source.kind === "bullets") {
+    for (const item of content.items) {
+      const raw = source.items[item.sourceIndex];
+      if (!raw) throw new Error("Pitch bullet layout points to a missing source item");
+      const accent = hex6(theme.seriesColors[item.sourceIndex % theme.seriesColors.length]);
+      surface(item.rect, theme.bgSurface);
+      if (item.markerRect) label(slideData.archetype === "structured-list" || slideData.variant === "numbered-list"
+        ? `${item.sourceIndex + 1}.` : "•", item.markerRect, item.sourceIndex, "marker", accent, 16);
+      text(item.lead, item.sourceIndex, "lead", colors.textPrimaryHex);
+      if (item.badge) text(item.badge, item.sourceIndex, "badge", accent);
+      if (item.statusRect && raw.status) label(formatTaskStatusLabel(raw.status, locale), item.statusRect, item.sourceIndex, "status",
+        raw.status === "done" ? colors.okHex : raw.status === "blocked" ? colors.dangerHex : raw.status === "in_progress" ? colors.accentPrimaryHex : colors.textMutedHex);
+      if (item.detail && raw.detail) text(item.detail, item.sourceIndex, "detail",
+        raw.detail.epistemic === "placeholder" ? hex6(denseWarningInk(theme, theme.bgSurface)) : colors.textSecondaryHex);
+      evidence(raw.detail, item.evidenceRect, item.sourceIndex);
+    }
+  } else if (content.kind === "table" && source.kind === "table") {
+    const cell = (slot: ComputedPitchTextBox, rect: PitchRect, fill: string, color: string) => ({
+      text: [{ text: slot.text, options: { lineSpacing: slot.lineHeightPx * 72 / 120, paraSpaceAfter: 0 } }],
+      options: {
+        bold: slot.fontWeight >= 600, fontSize: slot.fontPt, fontFace: pickFontFace(slot.text, theme, false, locale),
+        color, fill: { color: denseSurfaceHex(theme, fill) }, valign: "top",
+        // pptxgenjs 3.x interprets all margins as points when the first is >= 1.
+        // Explicit points retain the exact shared text slot, including evidence/control space.
+        margin: [(slot.rect.y - rect.y) * 72 / 120, (rect.x + rect.w - slot.rect.x - slot.rect.w) * 72 / 120,
+          (rect.y + rect.h - slot.rect.y - slot.rect.h) * 72 / 120, (slot.rect.x - rect.x) * 72 / 120],
+      },
+    });
+    const header = content.columns.map(column => cell(column.header, column.rect, theme.bgSurfaceAlt,
+      column.sourceIndex === 0 ? colors.accentPrimaryHex : colors.textSecondaryHex));
+    const rows = content.rows.map(row => {
+      const raw = source.rows[row.sourceIndex];
+      if (!raw) throw new Error("Pitch table layout points to a missing source row");
+      const fill = raw.highlight ? theme.bgAccentTint : row.sourceIndex % 2 ? theme.bgSurfaceAlt : theme.bgSurface;
+      return row.cells.map(entry => {
+        const grounded = raw.cells[entry.sourceColumnIndex];
+        return cell(entry.text, entry.cellRect, fill, grounded?.epistemic === "placeholder" ? hex6(denseWarningInk(theme, fill))
+          : entry.sourceColumnIndex === 0 ? colors.textPrimaryHex : colors.textSecondaryHex);
+      });
+    });
+    slide.addTable([header, ...rows], {
+      ...box(layoutInfo.rect), h: content.headerRect.hIn + content.rows.reduce((sum, row) => sum + row.rect.hIn, 0),
+      objectName: denseSlotName(source.id, "table", "cells"), colW: content.columns.map(column => column.rect.wIn),
+      rowH: [content.headerRect.hIn, ...content.rows.map(row => row.rect.hIn)],
+      border: { type: "solid", pt: 0.5, color: colors.borderHairHex }, autoPage: false,
+    });
+    for (const row of content.rows) for (const entry of row.cells) {
+      evidence(source.rows[row.sourceIndex].cells[entry.sourceColumnIndex], entry.evidenceRect, `${row.sourceIndex}-${entry.sourceColumnIndex}`);
+    }
+  } else if (content.kind === "cards" && source.kind === "cards") {
+    const cover = slideData.archetype === "hero-cover";
+    const kpi = slideData.archetype === "kpi-scorecard";
+    for (const item of content.items) {
+      const raw = source.items.find(candidate => candidate.id === item.cardId);
+      if (!raw) throw new Error("Pitch card layout points to a missing source card");
+      const accent = hex6(cover ? theme.heroAccent : theme.seriesColors[item.sourceIndex % theme.seriesColors.length]);
+      const featured = !cover && !kpi && item.sourceIndex === 0 && (slideData.variant === "bento-1+2" || slideData.variant === "bento-1+3" || raw.span === 2);
+      const fill = featured ? theme.bgAccentTint : theme.bgSurface;
+      if (cover) slide.addShape(pptx.ShapeType.roundRect, { ...box(item.rect), rectRadius: 0.08,
+        fill: { color: "FFFFFF", transparency: 93.5 }, line: { color: "FFFFFF", transparency: 82, width: 0.75 } });
+      else surface(item.rect, fill, featured ? accent : colors.borderHairHex);
+      slide.addShape(pptx.ShapeType.rect, { x: item.rect.xIn, y: item.rect.yIn, w: item.rect.wIn, h: 3 / 120,
+        fill: { color: accent }, line: { color: accent, width: 0 } });
+      if (item.imageRect) {
+        const asset = raw.imageResourceId ? doc.assets[raw.imageResourceId] : undefined;
+        deliveryReport.totalImages++;
+        let resolved = asset ? await resolveAssetToDataUrlDetailed(asset, { proxyUrlBuilder })
+          : { dataUrl: null as string | null, viaProxy: false, reason: "missing_asset" };
+        if (!resolved.dataUrl && raw.imageUrl) resolved = await resolveAssetToDataUrlDetailed(
+          { mimeType: "image/png", dataBase64: "", externalUrl: raw.imageUrl }, { proxyUrlBuilder });
+        const externalUrl = asset?.externalUrl ?? raw.imageUrl;
+        const sourceUrl = asset?.sourceUrl ?? raw.imageSourceUrl;
+        const attribution = [`Image: ${asset?.alt ?? raw.imageAlt ?? raw.title}`,
+          sourceUrl ? `Source: ${sourceUrl}` : externalUrl ? `Image URL: ${externalUrl}` : ""].filter(Boolean).join(" — ");
+        if (resolved.dataUrl) {
+          deliveryReport.embeddedImageCount++;
+          if (resolved.viaProxy) deliveryReport.proxiedImageCount++;
+          slide.addImage({ data: resolved.dataUrl, ...box(item.imageRect),
+            objectName: denseSlotName(source.id, item.cardId, "image"),
+            sizing: { type: "cover", w: item.imageRect.wIn, h: item.imageRect.hIn } });
+          imageAttributionNotes.push(attribution);
+        } else {
+          const reason = resolved.reason ?? "unavailable";
+          deliveryReport.failedImages.push({ slideId: slideData.slideId, resourceId: raw.imageResourceId ?? raw.id, externalUrl, sourceUrl, reason });
+          imageAttributionNotes.push(`${pm.imageUnavailable} (${reason}): ${attribution}`);
+          slide.addText(pm.imageUnavailable, { ...box(item.imageRect), objectName: denseSlotName(source.id, item.cardId, "image-placeholder"),
+            fontSize: 11, fontFace: pickFontFace(pm.imageUnavailable, theme, false, locale), color: colors.textMutedHex,
+            fill: { color: denseSurfaceHex(theme, theme.bgSurfaceAlt) }, align: "center", valign: "middle", margin: 0 });
+        }
+      }
+      if (item.iconRect && raw.icon) label(raw.icon, item.iconRect, item.cardId, "icon", accent, 18);
+      if (item.badge) text(item.badge, item.cardId, "badge", accent);
+      text(item.title, item.cardId, "title", cover ? colors.textOnHeroHex : colors.textPrimaryHex);
+      if (item.body) text(item.body, item.cardId, "body", raw.body.epistemic === "placeholder" ? hex6(denseWarningInk(theme, fill)) : colors.textSecondaryHex);
+      if (item.metric) {
+        text(item.metric.value, item.cardId, "metric-value", accent);
+        if (item.metric.unit) text(item.metric.unit, item.cardId, "metric-unit", colors.textSecondaryHex);
+        if (item.metric.delta) text(item.metric.delta, item.cardId, "metric-delta", raw.metric?.delta?.trim().startsWith("-") ? colors.dangerHex : colors.okHex);
+        if (item.metric.sample) text(item.metric.sample, item.cardId, "metric-sample", colors.textMutedHex);
+      }
+      evidence(raw.body, item.evidenceRect, item.cardId);
+    }
+  } else throw new Error("Pitch dense layout does not match its source block kind");
+  if (layoutInfo.excerptCueRect) label(args.notesTruncated ? pm.excerptLimitedCue : pm.excerptCue,
+    layoutInfo.excerptCueRect, "block", "excerpt", colors.textMutedHex);
+}
+
 async function renderBlockToPptx(args: RenderBlockArgs): Promise<void> {
+  if (args.layoutInfo.contentLayout) return renderDenseBlockToPptx(args);
   const {
     pptx,
     slide,
@@ -823,245 +944,10 @@ async function renderBlockToPptx(args: RenderBlockArgs): Promise<void> {
   const { rect, itemRects } = layoutInfo;
 
   switch (block.kind) {
-    case "cards": {
-      const rects = itemRects ?? [];
-      const isCover = slideData.archetype === "hero-cover";
-      const isKpi = slideData.archetype === "kpi-scorecard";
-      for (let idx = 0; idx < block.items.length; idx++) {
-        const item = block.items[idx];
-        const r = rects[idx] ?? rect;
-        const seriesHex = hex6(theme.seriesColors[idx % theme.seriesColors.length]);
-
-        // Native rounded card surface (translucent dark-glass tile on Hero Cover)
-        slide.addShape(pptx.ShapeType.roundRect, {
-          x: r.xIn,
-          y: r.yIn,
-          w: r.wIn,
-          h: r.hIn,
-          rectRadius: 0.08,
-          fill: isCover ? { color: "FFFFFF", transparency: 92 } : { color: colors.surfaceHex },
-          line: isCover
-            ? { color: "FFFFFF", transparency: 82, width: 0.75 }
-            : { color: colors.borderHairHex, width: 1 },
-        });
-
-        // Optional Visual Card Top Image Banner (non-cover, non-KPI cards)
-        let cardVisualDataUrl: string | null = null;
-        if (!isCover && !isKpi && (item.imageResourceId || item.imageUrl)) {
-          const cardAsset = item.imageResourceId ? doc.assets[item.imageResourceId] : undefined;
-          deliveryReport.totalImages += 1;
-          let resolvedCard = cardAsset
-            ? await resolveAssetToDataUrlDetailed(cardAsset, { proxyUrlBuilder })
-            : { dataUrl: null as string | null, viaProxy: false, reason: "missing_asset" };
-          if (!resolvedCard.dataUrl && item.imageUrl) {
-            resolvedCard = await resolveAssetToDataUrlDetailed(
-              { mimeType: "image/png", dataBase64: "", externalUrl: item.imageUrl },
-              { proxyUrlBuilder },
-            );
-          }
-          if (resolvedCard.dataUrl) {
-            cardVisualDataUrl = resolvedCard.dataUrl;
-            deliveryReport.embeddedImageCount += 1;
-            if (resolvedCard.viaProxy) deliveryReport.proxiedImageCount += 1;
-            const attrParts = [
-              (cardAsset?.alt || item.imageAlt) ? `Image: ${cardAsset?.alt || item.imageAlt}` : "",
-              (cardAsset?.sourceUrl || item.imageSourceUrl)
-                ? `Source: ${cardAsset?.sourceUrl || item.imageSourceUrl}`
-                : (cardAsset?.externalUrl || item.imageUrl)
-                  ? `Image URL: ${cardAsset?.externalUrl || item.imageUrl}`
-                  : "",
-            ].filter(Boolean);
-            if (attrParts.length > 0) imageAttributionNotes.push(attrParts.join(" — "));
-          } else {
-            deliveryReport.failedImages.push({
-              slideId: slideData.slideId,
-              resourceId: item.imageResourceId ?? item.id,
-              externalUrl: cardAsset?.externalUrl ?? item.imageUrl,
-              sourceUrl: cardAsset?.sourceUrl ?? item.imageSourceUrl,
-              reason: resolvedCard.reason ?? "unavailable",
-            });
-          }
-        }
-
-        if (!cardVisualDataUrl) {
-          // Top series accent strip
-          slide.addShape(pptx.ShapeType.rect, {
-            x: r.xIn + 0.06,
-            y: r.yIn,
-            w: Math.max(0.2, r.wIn - 0.12),
-            h: isKpi ? 0.06 : isCover ? 0.035 : 0.045,
-            fill: { color: isCover ? colors.heroAccentHex : seriesHex },
-            line: { color: isCover ? colors.heroAccentHex : seriesHex, width: 0 },
-          });
-        }
-
-        const padX = 0.2;
-        let innerY = r.yIn + 0.16;
-        const innerW = Math.max(0.5, r.wIn - padX * 2);
-
-        if (cardVisualDataUrl) {
-          const bannerH = Math.max(0.85, Math.min(1.65, r.hIn * 0.44));
-          slide.addImage({
-            data: cardVisualDataUrl,
-            x: r.xIn + 0.04,
-            y: r.yIn + 0.04,
-            w: Math.max(0.4, r.wIn - 0.08),
-            h: bannerH,
-            sizing: { type: "cover", w: Math.max(0.4, r.wIn - 0.08), h: bannerH },
-          });
-          innerY = r.yIn + bannerH + 0.14;
-        }
-
-        if (isCover) {
-          if (item.badge) {
-            slide.addText(item.badge.toUpperCase(), {
-              x: r.xIn + padX,
-              y: innerY,
-              w: innerW,
-              h: safeTextHeight(0.24, item.badge, locale),
-              fontSize: 10.5,
-              bold: true,
-              fontFace: pickFontFace(item.badge, theme, false, locale),
-              color: colors.heroAccentHex,
-              valign: "top",
-              margin: 0,
-            });
-            innerY += 0.28;
-          }
-          slide.addText(item.title, {
-            x: r.xIn + padX,
-            y: innerY,
-            w: innerW,
-            h: Math.max(0.4, r.hIn - (innerY - r.yIn) - 0.12),
-            fontSize: 15,
-            bold: true,
-            fontFace: pickFontFace(item.title, theme, false, locale),
-            color: colors.textOnHeroHex,
-            valign: "top",
-            fit: "shrink",
-            margin: 0,
-          });
-          continue;
-        }
-
-        if (isKpi && item.metric) {
-          // Hero KPI numeral strip (32–38pt bold numeral + unit + delta + sample)
-          const kpiRuns: Array<{ text: string; options: Record<string, unknown> }> = [
-            {
-              text: item.metric.value,
-              options: {
-                fontSize: 34,
-                bold: true,
-                fontFace: pickFontFace(item.metric.value, theme, true, locale),
-                color: seriesHex,
-              },
-            },
-          ];
-          if (item.metric.unit) {
-            kpiRuns.push({
-              text: ` ${item.metric.unit}`,
-              options: {
-                fontSize: 16,
-                bold: true,
-                fontFace: pickFontFace(item.metric.unit, theme, false, locale),
-                color: colors.textSecondaryHex,
-              },
-            });
-          }
-          if (item.metric.delta) {
-            kpiRuns.push({
-              text: `   ${item.metric.delta}`,
-              options: {
-                fontSize: 13,
-                bold: true,
-                fontFace: pickFontFace(item.metric.delta, theme, false, locale),
-                color: colors.okHex,
-              },
-            });
-          }
-          slide.addText(kpiRuns, {
-            x: r.xIn + padX,
-            y: innerY,
-            w: innerW,
-            h: 0.78,
-            valign: "top",
-            fit: "shrink",
-            margin: 0,
-          });
-          innerY += 0.84;
-        } else if (item.badge || item.metric) {
-          const headerLine = [
-            item.badge ?? "",
-            item.metric ? `${item.metric.value}${item.metric.unit ? ` ${item.metric.unit}` : ""}` : "",
-          ]
-            .filter(Boolean)
-            .join("   ");
-          slide.addText(headerLine, {
-            x: r.xIn + padX,
-            y: innerY,
-            w: innerW,
-            h: safeTextHeight(0.28, headerLine, locale),
-            fontSize: item.metric ? 16 : typo.captionPt,
-            bold: true,
-            fontFace: pickFontFace(headerLine, theme, false, locale),
-            color: seriesHex,
-            valign: "top",
-            margin: 0,
-          });
-          innerY += item.metric ? 0.36 : 0.26;
-        }
-
-        const titleH = isCover
-          ? Math.max(0.45, r.hIn - (innerY - r.yIn) - 0.12)
-          : Math.min(cardVisualDataUrl ? 0.45 : 0.65, r.hIn * 0.34);
-        slide.addText(item.title, {
-          x: r.xIn + padX,
-          y: innerY,
-          w: innerW,
-          h: safeTextHeight(titleH, item.title, locale),
-          fontSize: cardVisualDataUrl ? Math.max(15, typo.cardTitlePt - 1) : typo.cardTitlePt,
-          bold: true,
-          fontFace: pickFontFace(item.title, theme, false, locale),
-          color: colors.textPrimaryHex,
-          valign: "top",
-          fit: "shrink",
-          margin: 0,
-        });
-
-        if (!isCover && item.body.text) {
-          const bodyY = innerY + Math.max(0.32, titleH * 0.82);
-          const sampleReserve = isKpi && item.metric?.sample ? 0.34 : 0.12;
-          const availBodyH = Math.max(0.35, r.yIn + r.hIn - bodyY - sampleReserve);
-          slide.addText(item.body.text, {
-            x: r.xIn + padX,
-            y: bodyY,
-            w: innerW,
-            h: Math.min(availBodyH, safeTextHeight(availBodyH * 0.92, item.body.text, locale)),
-            fontSize: Math.max(13, typo.bodyPt - (cardVisualDataUrl ? 2 : 1)),
-            fontFace: pickFontFace(item.body.text, theme, false, locale),
-            color: item.body.epistemic === "placeholder" ? colors.warnHex : colors.textSecondaryHex,
-            valign: "top",
-            fit: "shrink",
-            margin: 0,
-          });
-        }
-
-        if (isKpi && item.metric?.sample) {
-          slide.addText(item.metric.sample, {
-            x: r.xIn + padX,
-            y: r.yIn + r.hIn - 0.3,
-            w: innerW,
-            h: safeTextHeight(0.24, item.metric.sample, locale),
-            fontSize: 11,
-            fontFace: pickFontFace(item.metric.sample, theme, false, locale),
-            color: colors.textMutedHex,
-            valign: "top",
-            margin: 0,
-          });
-        }
-      }
-      return;
-    }
+    case "cards":
+    case "bullets":
+    case "table":
+      throw new Error("Pitch dense block has no computed content layout");
 
     case "callout": {
       const toneHex =
@@ -1117,77 +1003,6 @@ async function renderBlockToPptx(args: RenderBlockArgs): Promise<void> {
         valign: "top",
         fit: "shrink",
         margin: 0,
-      });
-      return;
-    }
-
-    case "table": {
-      const colCount = Math.max(1, block.columns.length);
-      const firstColW = colCount >= 3 ? rect.wIn * 0.26 : rect.wIn / colCount;
-      const otherColW = colCount >= 3 ? (rect.wIn - firstColW) / (colCount - 1) : rect.wIn / colCount;
-      const colW = Array.from({ length: colCount }, (_, i) =>
-        Math.round((i === 0 ? firstColW : otherColW) * 1000) / 1000,
-      );
-
-      const headerRow = block.columns.map((col, ci) => ({
-        text: col.toUpperCase(),
-        options: {
-          bold: true,
-          fontSize: Math.max(12, typo.captionPt + 1),
-          fontFace: pickFontFace(col, theme, false, locale),
-          color: ci === 0 ? colors.accentPrimaryHex : colors.textSecondaryHex,
-          fill: { color: colors.surfaceAltHex },
-          border: [
-            { pt: 0, color: colors.borderHairHex },
-            { pt: 0, color: colors.borderHairHex },
-            { pt: 2, color: colors.accentPrimaryHex },
-            { pt: 0, color: colors.borderHairHex },
-          ] as Array<{ pt: number; color: string }>,
-          valign: "middle" as const,
-          margin: [8, 10, 8, 10] as [number, number, number, number],
-        },
-      }));
-
-      const dataRows = block.rows.map((row, ri) => {
-        const rowBg = row.highlight
-          ? colors.accentTintHex
-          : ri % 2 === 1
-            ? colors.surfaceAltHex
-            : colors.surfaceHex;
-        return block.columns.map((_, ci) => {
-          const cell = row.cells[ci];
-          const text = cell?.text ?? "—";
-          return {
-            text,
-            options: {
-              bold: ci === 0,
-              fontSize: Math.max(12, typo.bodyPt - 2),
-              fontFace: pickFontFace(text, theme, false, locale),
-              color:
-                cell?.epistemic === "placeholder"
-                  ? colors.warnHex
-                  : ci === 0
-                    ? colors.textPrimaryHex
-                    : colors.textSecondaryHex,
-              fill: { color: rowBg },
-              valign: "top" as const,
-              margin: [6, 10, 6, 10] as [number, number, number, number],
-            },
-          };
-        });
-      });
-
-      const rowCount = 1 + dataRows.length;
-      const estRowH = Math.min(0.75, Math.max(0.38, (rect.hIn / Math.max(1, rowCount)) * (isChineseLocale(locale) ? 1.05 : 1)));
-
-      slide.addTable([headerRow, ...dataRows], {
-        x: rect.xIn,
-        y: rect.yIn,
-        w: rect.wIn,
-        colW,
-        rowH: estRowH,
-        border: { type: "solid", pt: 0.75, color: colors.borderHairHex },
-        autoPage: false,
       });
       return;
     }
@@ -1323,102 +1138,6 @@ async function renderBlockToPptx(args: RenderBlockArgs): Promise<void> {
             margin: 0,
           });
         }
-      });
-      return;
-    }
-
-    case "bullets": {
-      const count = Math.max(1, block.items.length);
-      const gapIn = 0.14;
-      const itemH = Math.min(1.1, Math.max(0.55, (rect.hIn - gapIn * (count - 1)) / count));
-
-      block.items.forEach((item, idx) => {
-        const y = rect.yIn + idx * (itemH + gapIn);
-        const dotHex = hex6(theme.seriesColors[idx % theme.seriesColors.length]);
-
-        slide.addShape(pptx.ShapeType.roundRect, {
-          x: rect.xIn,
-          y,
-          w: rect.wIn,
-          h: itemH,
-          rectRadius: 0.07,
-          fill: { color: colors.surfaceHex },
-          line: { color: colors.borderHairHex, width: 0.9 },
-        });
-
-        slide.addShape(pptx.ShapeType.rect, {
-          x: rect.xIn,
-          y: y + 0.06,
-          w: 0.065,
-          h: Math.max(0.2, itemH - 0.12),
-          fill: { color: dotHex },
-          line: { color: dotHex, width: 0 },
-        });
-
-        const runs: Array<{ text: string; options: Record<string, unknown> }> = [
-          {
-            text: item.lead,
-            options: {
-              bold: true,
-              fontSize: Math.max(15, typo.cardTitlePt - 1),
-              fontFace: pickFontFace(item.lead, theme, false, locale),
-              color: colors.textPrimaryHex,
-            },
-          },
-        ];
-
-        if (item.status) {
-          const statusColor =
-            item.status === "done"
-              ? colors.okHex
-              : item.status === "blocked"
-                ? colors.dangerHex
-                : item.status === "in_progress"
-                  ? colors.accentPrimaryHex
-                  : colors.textMutedHex;
-          runs.push({
-            text: `  ${formatTaskStatusLabel(item.status, locale)}`,
-            options: {
-              bold: true,
-              fontSize: 11,
-              fontFace: pickFontFace(formatTaskStatusLabel(item.status, locale), theme, false, locale),
-              color: statusColor,
-            },
-          });
-        }
-
-        if (item.badge) {
-          runs.push({
-            text: `  [${item.badge}]`,
-            options: {
-              bold: true,
-              fontSize: 11,
-              fontFace: pickFontFace(item.badge, theme, false, locale),
-              color: colors.accentPrimaryHex,
-            },
-          });
-        }
-
-        if (item.detail?.text) {
-          runs.push({
-            text: `\n${item.detail.text}`,
-            options: {
-              fontSize: Math.max(13, typo.bodyPt - 1),
-              fontFace: pickFontFace(item.detail.text, theme, false, locale),
-              color: item.detail.epistemic === "placeholder" ? colors.warnHex : colors.textSecondaryHex,
-            },
-          });
-        }
-
-        slide.addText(runs, {
-          x: rect.xIn + 0.18,
-          y: y + 0.08,
-          w: rect.wIn - 0.3,
-          h: Math.max(0.36, itemH - 0.14),
-          valign: "top",
-          fit: "shrink",
-          margin: 0,
-        });
       });
       return;
     }

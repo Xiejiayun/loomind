@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   computeSlideLayout,
+  fitPitchFooterText,
   generateId,
   getPalette,
   getPresentationTheme,
@@ -13,6 +14,7 @@ import {
   reconcilePitchGroundingWarnings,
   renderSubtreeToSvg,
   type ComputedBlockRect,
+  type ComputedPitchTextBox,
   type GroundedText,
   type InlineAsset,
   type Locale,
@@ -20,6 +22,7 @@ import {
   type MindmapStructure,
   type MindmapTaskStatus,
   type PitchSlideV2,
+  type PitchRect,
   type PresentationThemeSpec,
   type QuadrantPosition,
   type SlideBlock,
@@ -30,6 +33,7 @@ import { resolveInlineAssetImageSrc } from "../canvas/image-utils.js";
 import { isImeComposingEvent } from "../chrome/input-guards.js";
 import { getEditorMessages } from "../i18n.js";
 import { PitchChart } from "./PitchChart.js";
+import { denseSlotName, denseWarningInk, pitchCitationNumbers } from "./dense-content.js";
 
 // ============================================================================
 // SlideRenderer: Canonical 1600×900 16:9 Stage Renderer for Pitch v2
@@ -149,7 +153,8 @@ export interface SlideRendererProps {
   mode: "studio" | "present" | "thumbnail";
   showEpistemicBadges?: boolean;
   readOnly?: boolean;
-  onPatchSlide?: (patch: Partial<PitchSlideV2>, opts?: { asset?: InlineAsset }) => void;
+  /** Return false when persistence rejects an edit to keep its inline draft open. */
+  onPatchSlide?: (patch: Partial<PitchSlideV2>, opts?: { asset?: InlineAsset }) => boolean | void;
   onJumpToTopic?: (topicId: string) => void;
   onResearchGap?: (trigger: GapResearchTrigger) => void;
   onOpenImagePicker?: (trigger: ImagePickerTrigger) => void;
@@ -233,8 +238,10 @@ interface InlineEditableProps {
   placeholder?: string;
   className?: string;
   style?: React.CSSProperties;
+  /** A full-text editor may extend beyond its display excerpt without moving the slide. */
+  editStyle?: React.CSSProperties;
   ariaLabel?: string;
-  onCommit: (next: string) => void;
+  onCommit: (next: string) => boolean | void;
 }
 
 const InlineEditable: React.FC<InlineEditableProps> = ({
@@ -246,6 +253,7 @@ const InlineEditable: React.FC<InlineEditableProps> = ({
   placeholder,
   className,
   style,
+  editStyle,
   ariaLabel,
   onCommit,
 }) => {
@@ -254,6 +262,7 @@ const InlineEditable: React.FC<InlineEditableProps> = ({
   const [draft, setDraft] = useState(editSource);
   const composingRef = useRef(false);
   const cancelledRef = useRef(false);
+  const committedRef = useRef(false);
   const inputRef = useRef<HTMLInputElement | HTMLTextAreaElement | null>(null);
 
   useEffect(() => {
@@ -265,6 +274,7 @@ const InlineEditable: React.FC<InlineEditableProps> = ({
   useEffect(() => {
     if (editing) {
       cancelledRef.current = false;
+      committedRef.current = false;
       composingRef.current = false;
       setDraft(editSource);
       inputRef.current?.focus({ preventScroll: true });
@@ -281,15 +291,22 @@ const InlineEditable: React.FC<InlineEditableProps> = ({
   }
 
   const commit = () => {
+    if (committedRef.current) return;
     if (cancelledRef.current) {
       cancelledRef.current = false;
       return;
     }
-    setEditing(false);
+    committedRef.current = true;
     const trimmed = draft.trim();
-    if (trimmed !== editSource) {
-      onCommit(trimmed || editSource);
+    const next = trimmed || editSource;
+    if (draft !== editSource && next !== editSource && onCommit(next) === false) {
+      // Rejection leaves the draft editable. Reset the guard so a corrected
+      // value can be submitted again after either Enter or a failed blur.
+      committedRef.current = false;
+      queueMicrotask(() => inputRef.current?.focus({ preventScroll: true }));
+      return;
     }
+    setEditing(false);
   };
 
   if (editing) {
@@ -310,6 +327,7 @@ const InlineEditable: React.FC<InlineEditableProps> = ({
         if (isImeComposingEvent(e, composingRef.current)) return;
         if (e.key === "Escape") {
           cancelledRef.current = true;
+          committedRef.current = true;
           setDraft(editSource);
           setEditing(false);
         } else if (e.key === "Enter" && (!multiline || e.metaKey || e.ctrlKey)) {
@@ -318,7 +336,7 @@ const InlineEditable: React.FC<InlineEditableProps> = ({
         }
       },
       className: `${className ?? ""} w-full rounded-md border border-indigo-400/70 bg-black/5 px-1.5 py-0.5 outline-none`,
-      style: { ...style, color: style?.color ?? "inherit", font: "inherit" },
+      style: { ...style, color: style?.color ?? "inherit", font: "inherit", ...editStyle },
     };
 
     return multiline ? (
@@ -371,6 +389,7 @@ interface EpistemicPillProps {
   mode: "studio" | "present" | "thumbnail";
   onJumpToTopic?: (topicId: string) => void;
   onResearch?: () => void;
+  compact?: boolean;
 }
 
 const EpistemicFootprint: React.FC<EpistemicPillProps> = ({
@@ -382,6 +401,7 @@ const EpistemicFootprint: React.FC<EpistemicPillProps> = ({
   mode,
   onJumpToTopic,
   onResearch,
+  compact = false,
 }) => {
   if (mode === "thumbnail") return null;
 
@@ -394,7 +414,7 @@ const EpistemicFootprint: React.FC<EpistemicPillProps> = ({
       <sup
         style={{
           color: hex8ToCss(theme.textMuted),
-          fontSize: 13,
+          fontSize: compact ? pt(11) : 13,
           marginLeft: 4,
           fontFamily: theme.fontMono,
         }}
@@ -410,7 +430,7 @@ const EpistemicFootprint: React.FC<EpistemicPillProps> = ({
       <sup
         style={{
           color: hex8ToCss(theme.textMuted),
-          fontSize: 13,
+          fontSize: compact ? pt(11) : 13,
           marginLeft: 4,
           fontFamily: theme.fontMono,
         }}
@@ -423,7 +443,7 @@ const EpistemicFootprint: React.FC<EpistemicPillProps> = ({
   const pm = getEditorMessages(locale).pitch;
   const meta = getEpistemicBadgeMeta(grounded.epistemic, theme, locale);
   return (
-    <span className="ml-2 inline-flex items-center gap-1 align-middle">
+    <span className={compact ? "flex h-full min-w-0 items-center gap-1" : "ml-2 inline-flex items-center gap-1 align-middle"}>
       <button
         type="button"
         onClick={(e) => {
@@ -436,10 +456,11 @@ const EpistemicFootprint: React.FC<EpistemicPillProps> = ({
           backgroundColor: meta.bg,
           border: `1px solid ${meta.color}`,
           borderRadius: 999,
-          padding: "1px 8px",
-          fontSize: 13,
+          padding: compact ? "0 4px" : "1px 8px",
+          fontSize: compact ? pt(11) : 13,
           fontWeight: 600,
-          lineHeight: 1.4,
+          lineHeight: compact ? "24px" : 1.4,
+          ...(compact ? { minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } : {}),
           cursor: firstRef?.topicId && onJumpToTopic ? "pointer" : "default",
         }}
       >
@@ -449,6 +470,8 @@ const EpistemicFootprint: React.FC<EpistemicPillProps> = ({
       {grounded.epistemic === "placeholder" && onResearch && (
         <button
           type="button"
+          aria-label={pm.researchGapInline}
+          title={pm.researchGapInline}
           onClick={(e) => {
             e.stopPropagation();
             onResearch();
@@ -458,10 +481,11 @@ const EpistemicFootprint: React.FC<EpistemicPillProps> = ({
             backgroundColor: hex8ToCss(theme.bgAccentTint),
             border: `1px solid ${hex8ToCss(theme.accentPrimary)}`,
             borderRadius: 999,
-            padding: "1px 9px",
-            fontSize: 12,
+            padding: compact ? "0 4px" : "1px 9px",
+            fontSize: compact ? pt(11) : 12,
             fontWeight: 700,
-            lineHeight: 1.4,
+            lineHeight: compact ? "24px" : 1.4,
+            ...(compact ? { minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } : {}),
             cursor: "pointer",
           }}
         >
@@ -639,6 +663,17 @@ export const SimpleChartSvg: React.FC<{
   theme: PresentationThemeSpec;
 }> = (props) => <PitchChart {...props} />;
 
+const DenseCardImage: React.FC<{ src?: string; alt: string; label: string; style: React.CSSProperties }> = ({ src, alt, label, style }) => {
+  const [failed, setFailed] = useState(false);
+  useEffect(() => setFailed(false), [src]);
+  return (
+    <div data-pitch-image-slot="true" style={{ ...style, overflow: "hidden", display: "grid", placeItems: "center" }}>
+      {src && !failed ? <img src={src} alt={alt} draggable={false} onError={() => setFailed(true)} style={{ width: "100%", height: "100%", objectFit: "cover" }} />
+        : <span role="img" aria-label={`${label}: ${alt}`} style={{ fontSize: pt(11), padding: 8, textAlign: "center" }}>{label}</span>}
+    </div>
+  );
+};
+
 export const SlideRenderer: React.FC<SlideRendererProps> = ({
   doc,
   sheetId,
@@ -662,30 +697,12 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
   const computed = useMemo(() => computeSlideLayout(slide, theme), [slide, theme]);
   const s = computed.normalizedSlide;
   const typo = computed.typography;
+  const footerText = computed.footerTakeaway ?? fitPitchFooterText(
+    doc.sheets.find(value => value.id === (sheetId ?? doc.activeSheetId))?.title ?? "", computed,
+  );
 
   // Build deterministic citation footnote numbering for this slide's referenced topicIds
-  const citationIndexMap = useMemo(() => {
-    const map = new Map<string, number>();
-    let n = 1;
-    const register = (refs: GroundedText["sourceRefs"]) => {
-      for (const r of refs) {
-        if (!map.has(r.topicId)) map.set(r.topicId, n++);
-      }
-    };
-    for (const b of s.blocks) {
-      if (b.kind === "cards") b.items.forEach((i) => register(i.body.sourceRefs));
-      else if (b.kind === "bullets") b.items.forEach((i) => i.detail && register(i.detail.sourceRefs));
-      else if (b.kind === "timeline") b.items.forEach((i) => register(i.detail.sourceRefs));
-      else if (b.kind === "table") b.rows.forEach((r) => r.cells.forEach((c) => register(c.sourceRefs)));
-      else if (b.kind === "callout") register(b.content.sourceRefs);
-      else if (b.kind === "quote" && b.implication) register(b.implication.sourceRefs);
-      else if (b.kind === "subtree-diagram" && b.caption) register(b.caption.sourceRefs);
-      else if (b.kind === "visual-media" && b.caption) register(b.caption.sourceRefs);
-      else if (b.kind === "quadrant") b.items.forEach((i) => register(i.rationale.sourceRefs));
-    }
-    if (s.footerTakeaway) register(s.footerTakeaway.sourceRefs);
-    return map;
-  }, [s]);
+  const citationIndexMap = useMemo(() => pitchCitationNumbers(s), [s]);
 
   const rawBlockById = useMemo(() => {
     const map = new Map<string, SlideBlock>();
@@ -700,8 +717,8 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
     updater: (block: SlideBlock) => SlideBlock,
     opts?: { asset?: InlineAsset },
   ) => {
-    if (!onPatchSlide) return;
-    onPatchSlide(
+    if (!onPatchSlide) return false;
+    return onPatchSlide(
       {
         blocks: slide.blocks.map((b) => (b.id === blockId ? updater(b) : b)),
         userEdited: true,
@@ -921,692 +938,196 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
     );
   };
 
+  const place = (r: PitchRect, parent?: PitchRect): React.CSSProperties => ({
+    position: "absolute", left: r.x - (parent?.x ?? 0), top: r.y - (parent?.y ?? 0), width: r.w, height: r.h,
+  });
+
+  const denseText = (
+    slot: ComputedPitchTextBox, name: string, rawValue: string, label: string,
+    onCommit: (next: string) => boolean | void, options: { parent?: PitchRect; color?: string; maxLength?: number; multiline?: boolean } = {},
+  ) => {
+    const editWidth = Math.max(280, Math.min(640, slot.rect.w));
+    const editHeight = options.multiline ? 150 : Math.max(48, Math.ceil(pt(Math.max(15, slot.fontPt)) * 1.45 + 12));
+    return <div key={name} data-pitch-slot={name} data-pitch-excerpted={slot.excerpted || undefined} style={{
+      ...place(slot.rect, options.parent), fontSize: pt(slot.fontPt), fontWeight: slot.fontWeight,
+      lineHeight: `${slot.lineHeightPx}px`, color: options.color ?? hex8ToCss(theme.textPrimary),
+    }}>
+      <InlineEditable value={slot.text} rawValue={rawValue} editable={editable} maxLength={options.maxLength ?? 600}
+        multiline={options.multiline} ariaLabel={label} onCommit={onCommit}
+        style={{ display: "block", height: "100%", whiteSpace: "pre-wrap", overflowWrap: "anywhere", overflow: "hidden" }}
+        editStyle={{ position: "absolute", zIndex: 70, left: Math.min(0, PITCH_STAGE_WIDTH_PX - slot.rect.x - editWidth - 12),
+          top: Math.min(0, PITCH_STAGE_HEIGHT_PX - slot.rect.y - editHeight - 12), width: editWidth, height: editHeight,
+          overflow: "auto", resize: "none", backgroundColor: hex8ToCss(theme.bgSurface), color: hex8ToCss(theme.textPrimary),
+          boxShadow: "0 12px 36px rgba(0,0,0,0.28)", lineHeight: "1.45", fontSize: pt(Math.max(15, slot.fontPt)),
+        }} />
+    </div>;
+  };
+
+  const denseLabel = (slot: ComputedPitchTextBox, name: string, color: string, parent?: PitchRect) =>
+    <div key={name} data-pitch-slot={name} data-pitch-excerpted={slot.excerpted || undefined} style={{ ...place(slot.rect, parent),
+      fontSize: pt(slot.fontPt), fontWeight: slot.fontWeight, lineHeight: `${slot.lineHeightPx}px`, color,
+      whiteSpace: "pre-wrap", overflowWrap: "anywhere", overflow: "hidden",
+    }}>{slot.text}</div>;
+
+  const denseEvidence = (grounded: GroundedText, r: PitchRect | undefined, parent: PitchRect | undefined, blockId: string,
+    apply: (result: PitchGapResearchResult, block: SlideBlock) => SlideBlock) => r && <div data-pitch-evidence="true" style={place(r, parent)}>
+    <EpistemicFootprint grounded={grounded} theme={theme} locale={locale} compact showBadges={showEpistemicBadges}
+      citationIndexMap={citationIndexMap} mode={mode} onJumpToTopic={onJumpToTopic}
+      onResearch={editable && onResearchGap ? () => onResearchGap({ blockId,
+        gapPrompt: grounded.placeholderPrompt || grounded.text, targetTopicId: grounded.sourceRefs[0]?.topicId,
+        applyToSlide: result => applyGapResultToBlock(blockId, result, b => apply(result, b)),
+      }) : undefined} />
+  </div>;
+
+  const renderDenseBlock = (block: SlideBlock, layoutInfo: ComputedBlockRect): React.ReactNode => {
+    const content = layoutInfo.contentLayout;
+    const source = rawBlockById.get(block.id);
+    if (!content || !source) throw new Error("Pitch dense layout is missing its source block");
+    const { rect } = layoutInfo;
+    const cue = layoutInfo.excerptCueRect && <div data-pitch-excerpt-cue="true" style={{ ...place(layoutInfo.excerptCueRect),
+      fontSize: pt(11), lineHeight: "26px", color: hex8ToCss(theme.textMuted), overflow: "hidden", whiteSpace: "nowrap",
+    }}>{computed.notesTruncated ? pm.excerptLimitedCue : pm.excerptCue}</div>;
+    const controlStyle: React.CSSProperties = { ...blockControlBtnStyle, fontSize: pt(11), lineHeight: "24px", padding: "0 5px" };
+    const addButton = (label: string, add: () => void) => <button type="button" className="lm-pitch-stage-add" data-pitch-control="add"
+      onClick={event => { event.stopPropagation(); add(); }} style={{ ...controlStyle, position: "absolute", right: PITCH_STAGE_WIDTH_PX - rect.x - rect.w, top: rect.y - 30 }}>+ {label}</button>;
+
+    if (content.kind === "bullets" && source.kind === "bullets") {
+      return <React.Fragment key={block.id}>
+        {content.items.map(item => {
+          const raw = source.items[item.sourceIndex];
+          if (!raw) throw new Error("Pitch bullet layout points to a missing source item");
+          const patch = (fn: (value: NonNullable<typeof raw>) => NonNullable<typeof raw>) => updateBlock(block.id, b => b.kind === "bullets"
+            ? { ...b, items: b.items.map((value, index) => index === item.sourceIndex ? fn(value) : value) } : b);
+          const accent = hex8ToCss(theme.seriesColors[item.sourceIndex % theme.seriesColors.length]);
+          const surface = theme.bgSurface;
+          const status = raw.status ? getTaskStatusStyle(raw.status, theme, locale) : null;
+          return <div key={item.sourceIndex} data-pitch-source-index={item.sourceIndex} data-pitch-block-id={block.id}
+            className="lm-pitch-card group" style={{ ...place(item.rect), backgroundColor: hex8ToCss(surface),
+              boxShadow: `inset 0 0 0 1px ${hex8ToCss(theme.borderHairline)}`, borderRadius: theme.radiusCard }}>
+            {item.markerRect && <span aria-hidden="true" style={{ ...place(item.markerRect, item.rect), fontSize: pt(16), lineHeight: "32px", fontWeight: 700, color: accent }}>{s.archetype === "structured-list" || s.variant === "numbered-list" ? `${item.sourceIndex + 1}.` : "•"}</span>}
+            {denseText(item.lead, denseSlotName(block.id, item.sourceIndex, "lead"), raw.lead, isZh ? "编辑要点标题" : "Edit bullet lead", next => patch(value => ({ ...value, lead: next })), { parent: item.rect, maxLength: 160 })}
+            {item.badge && denseLabel(item.badge, denseSlotName(block.id, item.sourceIndex, "badge"), accent, item.rect)}
+            {status && item.statusRect && <span style={{ ...place(item.statusRect, item.rect), color: status.color, fontSize: pt(11), lineHeight: "26px", whiteSpace: "nowrap" }}>{status.label}</span>}
+            {item.detail && raw.detail && denseText(item.detail, denseSlotName(block.id, item.sourceIndex, "detail"), raw.detail.text, isZh ? "编辑要点详情" : "Edit bullet detail", next => patch(value => value.detail ? { ...value, detail: { ...value.detail, text: next } } : value), {
+              parent: item.rect, multiline: true, color: raw.detail.epistemic === "placeholder" ? denseWarningInk(theme, surface) : hex8ToCss(theme.textSecondary),
+            })}
+            {raw.detail && denseEvidence(raw.detail, item.evidenceRect, item.rect, block.id, (result, b) => b.kind === "bullets" ? { ...b, items: b.items.map((value, index) => index === item.sourceIndex && value.detail ? { ...value, detail: applyGapResearchResultToGrounded(value.detail, result, slide.sourceTopicIds[0], isZh) } : value) } : b)}
+            {editable && item.controlsRect && source.items.length > 1 && <div data-pitch-control="delete" style={{ ...place(item.controlsRect, item.rect), textAlign: "right" }}><button type="button" aria-label={isZh ? "删除要点" : "Delete bullet"} style={controlStyle}
+              onClick={event => { event.stopPropagation(); updateBlock(block.id, b => b.kind === "bullets" ? { ...b, items: b.items.filter((_, index) => index !== item.sourceIndex) } : b); }}>×</button></div>}
+          </div>;
+        })}
+        {editable && source.items.length < 6 && addButton(pm.addBullet, () => updateBlock(block.id, b => b.kind === "bullets" && b.items.length < 6 ? { ...b, items: [...b.items, { lead: `${pm.newPointLead} ${b.items.length + 1}`, detail: { text: pm.newPointDetail, epistemic: "synthesis", sourceRefs: [] } }] } : b))}
+        {cue}
+      </React.Fragment>;
+    }
+
+    if (content.kind === "table" && source.kind === "table") {
+      return <React.Fragment key={block.id}>
+        <table data-pitch-block-id={block.id} style={{ ...place(rect), height: content.headerRect.h + content.rows.reduce((sum, row) => sum + row.rect.h, 0), borderSpacing: 0, tableLayout: "fixed", borderCollapse: "separate" }}>
+          <colgroup>{content.columns.map(column => <col key={column.sourceIndex} style={{ width: column.rect.w }} />)}</colgroup>
+          <thead><tr style={{ height: content.headerRect.h }}>{content.columns.map(column => {
+            const cellRect = { ...column.rect, y: content.headerRect.y, h: content.headerRect.h };
+            return <th key={column.sourceIndex} scope="col" style={{ position: "relative", padding: 0, textAlign: "left", backgroundColor: hex8ToCss(theme.bgSurfaceAlt), borderBottom: `2px solid ${hex8ToCss(theme.accentPrimary)}` }}>
+              {denseLabel(column.header, denseSlotName(block.id, "header", String(column.sourceIndex)), hex8ToCss(column.sourceIndex === 0 ? theme.accentPrimary : theme.textSecondary), cellRect)}
+            </th>;
+          })}</tr></thead>
+          <tbody>{content.rows.map(row => {
+            const rawRow = source.rows[row.sourceIndex];
+            if (!rawRow) throw new Error("Pitch table layout points to a missing source row");
+            const surface = rawRow.highlight ? theme.bgAccentTint : row.sourceIndex % 2 ? theme.bgSurfaceAlt : theme.bgSurface;
+            return <tr key={row.sourceIndex} className="lm-pitch-card group" data-pitch-source-index={row.sourceIndex} style={{ height: row.rect.h }}>
+              {row.cells.map((cell, visibleIndex) => {
+                // Legal ragged rows retain a blank column slot without inventing an editable claim.
+                const raw = rawRow.cells[cell.sourceColumnIndex];
+                return <td key={cell.sourceColumnIndex} style={{ position: "relative", padding: 0, backgroundColor: hex8ToCss(surface), borderBottom: `1px solid ${hex8ToCss(theme.borderHairline)}` }}>
+                  {raw ? denseText(cell.text, denseSlotName(block.id, row.sourceIndex, `cell-${cell.sourceColumnIndex}`), raw.text, isZh ? "编辑单元格" : "Edit table cell", next => updateBlock(block.id, b => b.kind === "table" ? { ...b, rows: b.rows.map((value, index) => index === row.sourceIndex ? { ...value, cells: value.cells.map((entry, colIndex) => colIndex === cell.sourceColumnIndex ? { ...entry, text: next } : entry) } : value) } : b), {
+                    parent: cell.cellRect, multiline: true, color: raw.epistemic === "placeholder" ? denseWarningInk(theme, surface) : hex8ToCss(cell.sourceColumnIndex === 0 ? theme.textPrimary : theme.textSecondary),
+                  }) : denseLabel(cell.text, denseSlotName(block.id, row.sourceIndex, `cell-${cell.sourceColumnIndex}`), hex8ToCss(theme.textSecondary), cell.cellRect)}
+                  {raw && denseEvidence(raw, cell.evidenceRect, cell.cellRect, block.id, (result, b) => b.kind === "table" ? { ...b, rows: b.rows.map((value, index) => index === row.sourceIndex ? { ...value, cells: value.cells.map((entry, colIndex) => colIndex === cell.sourceColumnIndex ? applyGapResearchResultToGrounded(entry, result, slide.sourceTopicIds[0], isZh) : entry) } : value) } : b)}
+                  {editable && row.controlsRect && visibleIndex === row.cells.length - 1 && source.rows.length > 1 && <div data-pitch-control="delete" style={place(row.controlsRect, cell.cellRect)}><button type="button" aria-label={isZh ? "删除行" : "Delete row"} style={controlStyle} onClick={event => { event.stopPropagation(); updateBlock(block.id, b => b.kind === "table" ? { ...b, rows: b.rows.filter((_, index) => index !== row.sourceIndex) } : b); }}>×</button></div>}
+                </td>;
+              })}
+            </tr>;
+          })}</tbody>
+        </table>
+        {editable && source.rows.length < 8 && addButton(pm.addRow, () => updateBlock(block.id, b => b.kind === "table" && b.rows.length < 8 ? { ...b, rows: [...b.rows, { cells: b.columns.map((_, index) => ({ text: index === 0 ? `${isZh ? "新行" : "Row"} ${b.rows.length + 1}` : "—", epistemic: "synthesis", sourceRefs: [] })) }] } : b))}
+        {cue}
+      </React.Fragment>;
+    }
+
+    if (content.kind === "cards" && source.kind === "cards") {
+      const isCover = s.archetype === "hero-cover";
+      const isKpi = s.archetype === "kpi-scorecard";
+      const cardCap = isKpi ? 4 : 6;
+      return <React.Fragment key={block.id}>
+        {content.items.map(item => {
+          const raw = source.items.find(value => value.id === item.cardId);
+          if (!raw) throw new Error("Pitch card layout points to a missing source card");
+          const sourceIndex = source.items.findIndex(value => value.id === item.cardId);
+          const move = (offset: -1 | 1) => updateBlock(block.id, b => {
+            if (b.kind !== "cards") return b;
+            const from = b.items.findIndex(value => value.id === item.cardId);
+            const to = from + offset;
+            if (from < 0 || to < 0 || to >= b.items.length) return b;
+            const items = [...b.items];
+            [items[from], items[to]] = [items[to], items[from]];
+            return { ...b, items };
+          });
+          const patch = (fn: (value: NonNullable<typeof raw>) => NonNullable<typeof raw>) => updateBlock(block.id, b => b.kind === "cards" ? { ...b, items: b.items.map(value => value.id === item.cardId ? fn(value) : value) } : b);
+          const feature = !isCover && !isKpi && item.sourceIndex === 0 && (s.variant === "bento-1+2" || s.variant === "bento-1+3" || raw.span === 2);
+          const surface = feature ? theme.bgAccentTint : theme.bgSurface;
+          const accent = hex8ToCss(isCover ? theme.heroAccent : theme.seriesColors[item.sourceIndex % theme.seriesColors.length]);
+          const primary = hex8ToCss(isCover ? theme.textOnHero : theme.textPrimary);
+          return <div key={item.cardId} data-pitch-card-id={item.cardId} data-pitch-block-id={block.id} className="lm-pitch-card group" style={{ ...place(item.rect),
+            backgroundColor: isCover ? "rgba(255,255,255,0.065)" : hex8ToCss(surface),
+            borderRadius: theme.radiusCard, boxShadow: `${cardShadow === "none" ? "" : `${cardShadow}, `}inset 0 0 0 1px ${isCover ? "rgba(255,255,255,0.18)" : feature ? accent : hex8ToCss(theme.borderHairline)}`,
+          }}>
+            <div aria-hidden="true" style={{ position: "absolute", inset: "0 0 auto", height: 3, backgroundColor: accent, pointerEvents: "none" }} />
+            {item.imageRect && <DenseCardImage src={getAssetImageSrc(doc, raw.imageResourceId, raw.imageUrl)} alt={raw.imageAlt ?? raw.title} label={pm.imageUnavailable}
+              style={{ ...place(item.imageRect, item.rect), backgroundColor: hex8ToCss(theme.bgSurfaceAlt), color: hex8ToCss(theme.textMuted), borderRadius: `${theme.radiusCard}px ${theme.radiusCard}px 0 0` }} />}
+            {item.iconRect && raw.icon && <span aria-hidden="true" style={{ ...place(item.iconRect, item.rect), fontSize: pt(18), color: accent, overflow: "hidden" }}>{raw.icon}</span>}
+            {item.badge && denseLabel(item.badge, denseSlotName(block.id, item.cardId, "badge"), accent, item.rect)}
+            {denseText(item.title, denseSlotName(block.id, item.cardId, "title"), raw.title, isZh ? "编辑卡片标题" : "Edit card title", next => patch(value => ({ ...value, title: next })), { parent: item.rect, maxLength: 120, color: primary })}
+            {item.body && denseText(item.body, denseSlotName(block.id, item.cardId, "body"), raw.body.text, isZh ? "编辑卡片正文" : "Edit card body", next => patch(value => ({ ...value, body: { ...value.body, text: next } })), { parent: item.rect, multiline: true, color: raw.body.epistemic === "placeholder" ? denseWarningInk(theme, surface) : hex8ToCss(theme.textSecondary) })}
+            {item.metric && raw.metric && <>
+              {denseText(item.metric.value, denseSlotName(block.id, item.cardId, "metric-value"), raw.metric.value, isZh ? "编辑指标数值" : "Edit metric value", next => patch(value => value.metric ? { ...value, metric: { ...value.metric, value: next } } : value), { parent: item.rect, maxLength: 48, color: accent })}
+              {item.metric.unit && denseLabel(item.metric.unit, denseSlotName(block.id, item.cardId, "metric-unit"), hex8ToCss(theme.textSecondary), item.rect)}
+              {item.metric.delta && denseLabel(item.metric.delta, denseSlotName(block.id, item.cardId, "metric-delta"), hex8ToCss(raw.metric.delta?.trim().startsWith("-") ? theme.semanticDanger : theme.semanticOk), item.rect)}
+              {item.metric.sample && denseLabel(item.metric.sample, denseSlotName(block.id, item.cardId, "metric-sample"), hex8ToCss(theme.textMuted), item.rect)}
+            </>}
+            {denseEvidence(raw.body, item.evidenceRect, item.rect, block.id, (result, b) => b.kind === "cards" ? { ...b, items: b.items.map(value => value.id === item.cardId ? { ...value, body: applyGapResearchResultToGrounded(value.body, result, slide.sourceTopicIds[0], isZh) } : value) } : b)}
+            {editable && item.controlsRect && <div data-pitch-control="card" style={{ ...place(item.controlsRect, item.rect), display: "flex", justifyContent: "flex-end", gap: 4 }}>
+              {!isCover && !isKpi && onOpenImagePicker && <button type="button" aria-label={pm.pickImageBtn} title={pm.pickImageBtn} style={controlStyle} onClick={event => {
+                event.stopPropagation(); onOpenImagePicker({ blockId: block.id, cardId: item.cardId, currentResourceId: raw.imageResourceId, currentImageUrl: raw.imageUrl,
+                  applySelection: selection => updateBlock(block.id, b => b.kind === "cards" ? { ...b, items: b.items.map(value => {
+                    if (value.id !== item.cardId) return value;
+                    const { imageResourceId: _resource, imageUrl: _url, imageSourceUrl: _source, imageAlt: _alt, ...rest } = value;
+                    return selection ? { ...rest, ...(selection.imageResourceId ? { imageResourceId: selection.imageResourceId } : {}), ...(selection.imageUrl ? { imageUrl: selection.imageUrl } : {}), ...(selection.imageSourceUrl ? { imageSourceUrl: selection.imageSourceUrl } : {}), ...(selection.imageAlt ? { imageAlt: selection.imageAlt } : {}) } : rest;
+                  }) } : b, selection?.asset ? { asset: selection.asset } : undefined),
+                });
+              }}>▧</button>}
+              {sourceIndex > 0 && <button type="button" aria-label={isZh ? "左移卡片" : "Move card left"} style={controlStyle} onClick={event => { event.stopPropagation(); move(-1); }}>←</button>}
+              {sourceIndex < source.items.length - 1 && <button type="button" aria-label={isZh ? "右移卡片" : "Move card right"} style={controlStyle} onClick={event => { event.stopPropagation(); move(1); }}>→</button>}
+              {source.items.length > 1 && <button type="button" aria-label={isZh ? "删除卡片" : "Delete card"} style={controlStyle} onClick={event => { event.stopPropagation(); updateBlock(block.id, b => b.kind === "cards" ? { ...b, items: b.items.filter(value => value.id !== item.cardId) } : b); }}>×</button>}
+            </div>}
+          </div>;
+        })}
+        {editable && !isCover && source.items.length < cardCap && addButton(pm.addCard, () => updateBlock(block.id, b => b.kind === "cards" && b.items.length < cardCap ? { ...b, items: [...b.items, { id: generateId("card"), title: `${pm.newPointLead} ${b.items.length + 1}`, badge: String(b.items.length + 1).padStart(2, "0"), ...(isKpi ? { metric: { value: "TBD" } } : {}), body: { text: pm.newPointDetail, epistemic: "synthesis", sourceRefs: [] } }] } : b))}
+        {cue}
+      </React.Fragment>;
+    }
+    throw new Error("Pitch dense layout does not match its source block kind");
+  };
+
   const renderBlock = (block: SlideBlock, layoutInfo: ComputedBlockRect) => {
+    if (layoutInfo.contentLayout) return renderDenseBlock(block, layoutInfo);
     const { rect, itemRects } = layoutInfo;
 
     switch (block.kind) {
-      case "cards": {
-        const rects = itemRects ?? [];
-        const isCoverMeta = s.archetype === "hero-cover";
-        const isKpiHero = s.archetype === "kpi-scorecard";
-        const isExecPillars = s.archetype === "executive-thesis";
-        const rawCards = rawBlockById.get(block.id);
-        const rawCardItems = rawCards?.kind === "cards" ? rawCards.items : undefined;
-        const cardCap = isKpiHero ? 4 : 6;
-        return (
-          <React.Fragment key={block.id}>
-            {block.items.map((item, idx) => {
-              const rawItem = rawCardItems?.find((it) => it.id === item.id) ?? rawCardItems?.[idx];
-              const r = rects[idx] ?? rect;
-              const seriesAccent = hex8ToCss(
-                isCoverMeta
-                  ? idx === 0
-                    ? theme.heroAccent
-                    : theme.seriesColors[idx % theme.seriesColors.length]
-                  : theme.seriesColors[idx % theme.seriesColors.length],
-              );
-              const isFeatureCard =
-                !isCoverMeta &&
-                !isKpiHero &&
-                idx === 0 &&
-                (s.variant === "bento-1+2" || s.variant === "bento-1+3" || item.span === 2);
-
-              if (isCoverMeta) {
-                return (
-                  <div
-                    key={item.id}
-                    className="lm-pitch-card"
-                    style={{
-                      position: "absolute",
-                      left: r.x,
-                      top: r.y,
-                      width: r.w,
-                      height: r.h,
-                      backgroundColor: "rgba(255,255,255,0.065)",
-                      border: "1px solid rgba(255,255,255,0.14)",
-                      borderTop: `2.5px solid ${hex8ToCss(theme.heroAccent)}`,
-                      borderRadius: Math.max(8, theme.radiusCard),
-                      padding: "16px 20px",
-                      display: "flex",
-                      flexDirection: "column",
-                      justifyContent: "space-between",
-                      overflow: "hidden",
-                      backdropFilter: "blur(10px)",
-                    }}
-                  >
-                    {item.badge && (
-                      <span
-                        style={{
-                          fontSize: pt(10.5),
-                          fontFamily: theme.fontMono,
-                          fontWeight: 700,
-                          letterSpacing: "0.1em",
-                          textTransform: "uppercase",
-                          color: hex8ToCss(theme.heroAccent),
-                        }}
-                      >
-                        {item.badge}
-                      </span>
-                    )}
-                    <div
-                      style={{
-                        fontSize: pt(16),
-                        fontWeight: 700,
-                        lineHeight: 1.32,
-                        color: hex8ToCss(theme.textOnHero),
-                      }}
-                    >
-                      <InlineEditable
-                        value={item.title}
-                        rawValue={rawItem?.title}
-                        maxLength={120}
-                        editable={editable}
-                        ariaLabel={isZh ? "编辑封面元数据" : "Edit cover metadata"}
-                        onCommit={(next) =>
-                          updateBlock(block.id, (b) =>
-                            b.kind === "cards"
-                              ? {
-                                  ...b,
-                                  items: b.items.map((it) => (it.id === item.id ? { ...it, title: next } : it)),
-                                }
-                              : b,
-                          )
-                        }
-                      />
-                    </div>
-                  </div>
-                );
-              }
-
-              const cardImgSrc = getAssetImageSrc(doc, item.imageResourceId, item.imageUrl);
-              const hasCardVisual = Boolean(cardImgSrc && !isKpiHero);
-              const cardVisualH = hasCardVisual ? Math.max(92, Math.min(220, Math.round(r.h * (r.h >= 340 ? 0.5 : 0.44)))) : 0;
-
-              return (
-                <div
-                  key={item.id}
-                  className="lm-pitch-card group"
-                  style={{
-                    position: "absolute",
-                    left: r.x,
-                    top: r.y,
-                    width: r.w,
-                    height: r.h,
-                    backgroundColor: isFeatureCard
-                      ? hex8ToCss(theme.bgAccentTint)
-                      : hex8ToCss(theme.bgSurface),
-                    border: `1.5px solid ${
-                      isFeatureCard ? seriesAccent : hex8ToCss(theme.borderHairline)
-                    }`,
-                    borderRadius: theme.radiusCard,
-                    boxShadow: cardShadow,
-                    padding: hasCardVisual
-                      ? 0
-                      : isKpiHero
-                        ? "26px 28px"
-                        : isFeatureCard
-                          ? "28px 30px"
-                          : "22px 26px",
-                    display: "flex",
-                    flexDirection: "column",
-                    justifyContent: "space-between",
-                    overflow: "hidden",
-                  }}
-                >
-                  {/* Top subtle series rule */}
-                  {!hasCardVisual && (
-                    <div
-                      style={{
-                        position: "absolute",
-                        top: 0,
-                        left: 0,
-                        right: 0,
-                        height: isKpiHero || isFeatureCard ? 5 : 3.5,
-                        backgroundColor: seriesAccent,
-                      }}
-                    />
-                  )}
-                  {/* Optional Full-Bleed Visual Card Artwork Banner */}
-                  {hasCardVisual && cardImgSrc && (
-                    <div
-                      style={{
-                        position: "relative",
-                        width: "100%",
-                        height: cardVisualH,
-                        flexShrink: 0,
-                        overflow: "hidden",
-                        backgroundColor: hex8ToCss(theme.bgSurfaceAlt),
-                        borderBottom: `1px solid ${hex8ToCss(theme.borderHairline)}`,
-                      }}
-                    >
-                      <img
-                        src={cardImgSrc}
-                        alt={item.imageAlt ?? item.title}
-                        draggable={false}
-                        style={{
-                          width: "100%",
-                          height: "100%",
-                          objectFit: "cover",
-                          display: "block",
-                        }}
-                      />
-                      <div
-                        aria-hidden="true"
-                        style={{
-                          position: "absolute",
-                          inset: 0,
-                          background: "linear-gradient(180deg, rgba(0,0,0,0) 45%, rgba(0,0,0,0.48) 100%)",
-                          pointerEvents: "none",
-                        }}
-                      />
-                      {item.badge && (
-                        <span
-                          style={{
-                            position: "absolute",
-                            left: 14,
-                            bottom: 10,
-                            fontSize: pt(Math.max(10, typo.captionPt - 1)),
-                            fontFamily: theme.fontMono,
-                            fontWeight: 700,
-                            letterSpacing: "0.03em",
-                            color: "#FFFFFF",
-                            backgroundColor: "rgba(15,23,42,0.72)",
-                            border: "1px solid rgba(255,255,255,0.22)",
-                            padding: "2px 10px",
-                            borderRadius: 999,
-                            backdropFilter: "blur(6px)",
-                            maxWidth: "calc(100% - 28px)",
-                            overflow: "hidden",
-                            textOverflow: "ellipsis",
-                            whiteSpace: "nowrap",
-                          }}
-                        >
-                          {item.badge}
-                        </span>
-                      )}
-                      {editable && onOpenImagePicker && (
-                        <button
-                          type="button"
-                          className="lm-pitch-hover-ctrl"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onOpenImagePicker({
-                              blockId: block.id,
-                              cardId: item.id,
-                              currentResourceId: item.imageResourceId,
-                              currentImageUrl: item.imageUrl,
-                              applySelection: (sel) =>
-                                updateBlock(
-                                  block.id,
-                                  (b) =>
-                                    b.kind === "cards"
-                                      ? {
-                                          ...b,
-                                          items: b.items.map((it) => {
-                                            if (it.id !== item.id) return it;
-                                            const {
-                                              imageResourceId: _r,
-                                              imageUrl: _u,
-                                              imageSourceUrl: _s,
-                                              imageAlt: _a,
-                                              ...rest
-                                            } = it;
-                                            if (!sel) return rest;
-                                            return {
-                                              ...rest,
-                                              ...(sel.imageResourceId ? { imageResourceId: sel.imageResourceId } : {}),
-                                              ...(sel.imageUrl ? { imageUrl: sel.imageUrl } : {}),
-                                              ...(sel.imageSourceUrl ? { imageSourceUrl: sel.imageSourceUrl } : {}),
-                                              ...(sel.imageAlt ? { imageAlt: sel.imageAlt } : {}),
-                                            };
-                                          }),
-                                        }
-                                      : b,
-                                  sel?.asset ? { asset: sel.asset } : undefined,
-                                ),
-                            });
-                          }}
-                          style={{
-                            ...blockControlBtnStyle,
-                            position: "absolute",
-                            top: 10,
-                            right: 10,
-                            fontSize: 12,
-                            padding: "2px 10px",
-                          }}
-                        >
-                          {pm.replaceImageBtn}
-                        </button>
-                      )}
-                    </div>
-                  )}
-                  {/* Subtle decorative ordinal watermark for executive pillars & feature card */}
-                  {(isExecPillars || isFeatureCard) && !hasCardVisual && (
-                    <span
-                      aria-hidden="true"
-                      style={{
-                        position: "absolute",
-                        right: 18,
-                        bottom: 4,
-                        fontFamily: theme.fontDisplay,
-                        fontSize: isFeatureCard ? 96 : 68,
-                        fontWeight: 800,
-                        lineHeight: 0.9,
-                        color: seriesAccent,
-                        opacity: theme.isDark ? 0.1 : 0.08,
-                        pointerEvents: "none",
-                        userSelect: "none",
-                      }}
-                    >
-                      {String(idx + 1).padStart(2, "0")}
-                    </span>
-                  )}
-                  <div
-                    style={{
-                      position: "relative",
-                      zIndex: 1,
-                      padding: hasCardVisual ? "14px 20px 16px" : 0,
-                      flex: hasCardVisual ? 1 : undefined,
-                      minHeight: 0,
-                      display: "flex",
-                      flexDirection: "column",
-                    }}
-                  >
-                    <div className={`${hasCardVisual ? "mb-1" : "mb-2.5"} flex items-center justify-between gap-2`}>
-                      {!hasCardVisual && item.badge && (
-                        <span
-                          style={{
-                            fontSize: pt(Math.max(10.5, typo.captionPt - 0.5)),
-                            fontFamily: theme.fontMono,
-                            fontWeight: 700,
-                            letterSpacing: "0.04em",
-                            color: seriesAccent,
-                            backgroundColor: isFeatureCard
-                              ? hex8ToCss(theme.bgSurface)
-                              : hex8ToCss(theme.bgAccentTint),
-                            padding: "2px 10px",
-                            borderRadius: 999,
-                            maxWidth: "85%",
-                            overflow: "hidden",
-                            textOverflow: "ellipsis",
-                            whiteSpace: "nowrap",
-                          }}
-                        >
-                          {item.badge}
-                        </span>
-                      )}
-                      {!isKpiHero && item.metric && (
-                        <div className="ml-auto flex items-baseline gap-1.5" style={{ fontVariantNumeric: "tabular-nums" }}>
-                          <span
-                            style={{
-                              fontSize: pt(isFeatureCard ? 28 : 23),
-                              fontWeight: 800,
-                              color: seriesAccent,
-                              fontFamily: theme.fontMono,
-                              letterSpacing: "-0.02em",
-                            }}
-                          >
-                            <InlineEditable
-                              value={item.metric.value}
-                              rawValue={rawItem?.metric?.value}
-                              maxLength={48}
-                              editable={editable}
-                              ariaLabel={isZh ? "编辑指标数值" : "Edit metric value"}
-                              onCommit={(next) =>
-                                updateBlock(block.id, (b) =>
-                                  b.kind === "cards"
-                                    ? {
-                                        ...b,
-                                        items: b.items.map((it) =>
-                                          it.id === item.id && it.metric
-                                            ? { ...it, metric: { ...it.metric, value: next } }
-                                            : it,
-                                        ),
-                                      }
-                                    : b,
-                                )
-                              }
-                            />
-                          </span>
-                          {item.metric.unit && (
-                            <span style={{ fontSize: pt(12), color: hex8ToCss(theme.textMuted) }}>
-                              {item.metric.unit}
-                            </span>
-                          )}
-                          {item.metric.delta && (
-                            <span
-                              style={{
-                                fontSize: pt(11),
-                                fontWeight: 700,
-                                color: item.metric.delta.trim().startsWith("-")
-                                  ? hex8ToCss(theme.semanticDanger)
-                                  : hex8ToCss(theme.semanticOk),
-                              }}
-                            >
-                              {item.metric.delta}
-                            </span>
-                          )}
-                        </div>
-                      )}
-                      {editable && (
-                        <div className="lm-pitch-hover-ctrl ml-auto flex items-center gap-1">
-                          {!hasCardVisual && !isKpiHero && onOpenImagePicker && (
-                            <button
-                              type="button"
-                              aria-label={pm.pickImageBtn}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                onOpenImagePicker({
-                                  blockId: block.id,
-                                  cardId: item.id,
-                                  currentResourceId: item.imageResourceId,
-                                  currentImageUrl: item.imageUrl,
-                                  applySelection: (sel) =>
-                                    updateBlock(block.id, (b) =>
-                                      b.kind === "cards"
-                                        ? {
-                                            ...b,
-                                            items: b.items.map((it) => {
-                                              if (it.id !== item.id) return it;
-                                              const {
-                                                imageResourceId: _r,
-                                                imageUrl: _u,
-                                                imageSourceUrl: _s,
-                                                imageAlt: _a,
-                                                ...rest
-                                              } = it;
-                                              if (!sel) return rest;
-                                              return {
-                                                ...rest,
-                                                ...(sel.imageResourceId ? { imageResourceId: sel.imageResourceId } : {}),
-                                                ...(sel.imageUrl ? { imageUrl: sel.imageUrl } : {}),
-                                                ...(sel.imageSourceUrl ? { imageSourceUrl: sel.imageSourceUrl } : {}),
-                                                ...(sel.imageAlt ? { imageAlt: sel.imageAlt } : {}),
-                                              };
-                                            }),
-                                          }
-                                        : b,
-                                      sel?.asset ? { asset: sel.asset } : undefined,
-                                    ),
-                                });
-                              }}
-                              style={{ ...blockControlBtnStyle, padding: "1px 8px", fontSize: 11.5 }}
-                            >
-                              {pm.pickImageBtn}
-                            </button>
-                          )}
-                          {idx > 0 && (
-                            <button
-                              type="button"
-                              aria-label={isZh ? "左移卡片" : "Move card left"}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                updateBlock(block.id, (b) => {
-                                  if (b.kind !== "cards") return b;
-                                  const next = [...b.items];
-                                  [next[idx - 1], next[idx]] = [next[idx], next[idx - 1]];
-                                  return { ...b, items: next };
-                                });
-                              }}
-                              style={{ ...blockControlBtnStyle, padding: "1px 6px", fontSize: 12 }}
-                            >
-                              ←
-                            </button>
-                          )}
-                          {idx < (rawCardItems?.length ?? block.items.length) - 1 && (
-                            <button
-                              type="button"
-                              aria-label={isZh ? "右移卡片" : "Move card right"}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                updateBlock(block.id, (b) => {
-                                  if (b.kind !== "cards") return b;
-                                  const next = [...b.items];
-                                  [next[idx], next[idx + 1]] = [next[idx + 1], next[idx]];
-                                  return { ...b, items: next };
-                                });
-                              }}
-                              style={{ ...blockControlBtnStyle, padding: "1px 6px", fontSize: 12 }}
-                            >
-                              →
-                            </button>
-                          )}
-                          {(rawCardItems?.length ?? block.items.length) > 1 && (
-                            <button
-                              type="button"
-                              aria-label={isZh ? "删除卡片" : "Delete card"}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                updateBlock(block.id, (b) =>
-                                  b.kind === "cards" && b.items.length > 1
-                                    ? { ...b, items: b.items.filter((it) => it.id !== item.id) }
-                                    : b,
-                                );
-                              }}
-                              style={{ ...blockControlBtnStyle, padding: "1px 6px", fontSize: 12 }}
-                            >
-                              ×
-                            </button>
-                          )}
-                        </div>
-                      )}
-                    </div>
-
-                    {/* KPI Hero Numeral Strip */}
-                    {isKpiHero && item.metric && (
-                      <div className="my-2.5 flex flex-wrap items-baseline gap-2" style={{ fontVariantNumeric: "tabular-nums" }}>
-                        <span
-                          style={{
-                            fontSize: pt(block.items.length >= 4 ? 36 : 44),
-                            fontWeight: 800,
-                            lineHeight: 1.02,
-                            letterSpacing: "-0.03em",
-                            color: seriesAccent,
-                            fontFamily: theme.fontMono,
-                          }}
-                        >
-                          <InlineEditable
-                            value={item.metric.value}
-                            rawValue={rawItem?.metric?.value}
-                            maxLength={48}
-                            editable={editable}
-                            ariaLabel={isZh ? "编辑 KPI 数值" : "Edit KPI value"}
-                            onCommit={(next) =>
-                              updateBlock(block.id, (b) =>
-                                b.kind === "cards"
-                                  ? {
-                                      ...b,
-                                      items: b.items.map((it) =>
-                                        it.id === item.id && it.metric
-                                          ? { ...it, metric: { ...it.metric, value: next } }
-                                          : it,
-                                      ),
-                                    }
-                                  : b,
-                              )
-                            }
-                          />
-                        </span>
-                        {item.metric.unit && (
-                          <span style={{ fontSize: pt(16), fontWeight: 700, color: hex8ToCss(theme.textSecondary) }}>
-                            {item.metric.unit}
-                          </span>
-                        )}
-                        {item.metric.delta && (
-                          <span
-                            style={{
-                              fontSize: pt(12),
-                              fontWeight: 700,
-                              color: hex8ToCss(theme.semanticOk),
-                              backgroundColor: theme.isDark ? "rgba(52,211,153,0.14)" : "rgba(5,150,105,0.10)",
-                              padding: "2px 10px",
-                              borderRadius: 999,
-                            }}
-                          >
-                            {item.metric.delta}
-                          </span>
-                        )}
-                      </div>
-                    )}
-
-                    <div
-                      style={{
-                        fontSize: pt(isFeatureCard ? typo.cardTitlePt + 3 : typo.cardTitlePt),
-                        fontWeight: 700,
-                        lineHeight: 1.28,
-                        color: hex8ToCss(theme.textPrimary),
-                        marginBottom: 8,
-                      }}
-                    >
-                      <InlineEditable
-                        value={item.title}
-                        rawValue={rawItem?.title}
-                        maxLength={120}
-                        editable={editable}
-                        ariaLabel={isZh ? "编辑卡片标题" : "Edit card title"}
-                        onCommit={(next) =>
-                          updateBlock(block.id, (b) =>
-                            b.kind === "cards"
-                              ? {
-                                  ...b,
-                                  items: b.items.map((it) => (it.id === item.id ? { ...it, title: next } : it)),
-                                }
-                              : b,
-                          )
-                        }
-                      />
-                    </div>
-                    <div
-                      style={{
-                        fontSize: pt(isFeatureCard ? typo.bodyPt + 1 : typo.bodyPt),
-                        lineHeight: 1.5,
-                        color: hex8ToCss(theme.textSecondary),
-                      }}
-                    >
-                      <InlineEditable
-                        value={item.body.text}
-                        rawValue={rawItem?.body.text}
-                        maxLength={600}
-                        editable={editable}
-                        multiline
-                        ariaLabel={isZh ? "编辑卡片正文" : "Edit card body"}
-                        onCommit={(next) =>
-                          updateBlock(block.id, (b) =>
-                            b.kind === "cards"
-                              ? {
-                                  ...b,
-                                  items: b.items.map((it) =>
-                                    it.id === item.id ? { ...it, body: { ...it.body, text: next } } : it,
-                                  ),
-                                }
-                              : b,
-                          )
-                        }
-                      />
-                      <EpistemicFootprint
-                        grounded={item.body}
-                        theme={theme}
-                        locale={locale}
-                        showBadges={showEpistemicBadges}
-                        citationIndexMap={citationIndexMap}
-                        mode={mode}
-                        onJumpToTopic={onJumpToTopic}
-                        onResearch={
-                          editable && onResearchGap
-                            ? () =>
-                                onResearchGap({
-                                  blockId: block.id,
-                                  gapPrompt: item.body.placeholderPrompt || `${item.title}: ${item.body.text}`,
-                                  targetTopicId: item.body.sourceRefs[0]?.topicId,
-                                  applyToSlide: (result) =>
-                                    applyGapResultToBlock(block.id, result, (b) =>
-                                      b.kind === "cards"
-                                        ? {
-                                            ...b,
-                                            items: b.items.map((it) =>
-                                              it.id === item.id
-                                                ? {
-                                                    ...it,
-                                                    body: applyGapResearchResultToGrounded(
-                                                      it.body,
-                                                      result,
-                                                      slide.sourceTopicIds[0],
-                                                      isZh,
-                                                    ),
-                                                  }
-                                                : it,
-                                            ),
-                                          }
-                                        : b,
-                                    ),
-                                })
-                            : undefined
-                        }
-                      />
-                    </div>
-                  </div>
-                  {isKpiHero &&
-                    item.metric?.sample &&
-                    item.metric.sample.trim() !== item.body.text.trim() && (
-                    <div
-                      style={{
-                        position: "relative",
-                        zIndex: 1,
-                        marginTop: 10,
-                        paddingTop: 8,
-                        borderTop: `1px solid ${hex8ToCss(theme.borderHairline)}`,
-                        fontSize: pt(11),
-                        color: hex8ToCss(theme.textMuted),
-                        fontFamily: theme.fontMono,
-                      }}
-                    >
-                      {item.metric.sample}
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-            {editable && !isCoverMeta && (rawCardItems?.length ?? block.items.length) < cardCap && (
-              <button
-                type="button"
-                className="lm-pitch-stage-add"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  updateBlock(block.id, (b) =>
-                    b.kind === "cards" && b.items.length < cardCap
-                      ? {
-                          ...b,
-                          items: [
-                            ...b.items,
-                            {
-                              id: generateId("card"),
-                              title: isZh ? `新增要点 ${b.items.length + 1}` : `Card ${b.items.length + 1}`,
-                              badge: `0${b.items.length + 1}`,
-                              ...(isKpiHero ? { metric: { value: "TBD" } } : {}),
-                              body: {
-                                text: isZh ? "点击编辑说明" : "Click to edit details",
-                                epistemic: "synthesis",
-                                sourceRefs: [],
-                              },
-                            },
-                          ],
-                        }
-                      : b,
-                  );
-                }}
-                style={{
-                  ...blockControlBtnStyle,
-                  position: "absolute",
-                  left: rect.x + rect.w - 118,
-                  top: rect.y - 34,
-                }}
-              >
-                + {pm.addCard}
-              </button>
-            )}
-          </React.Fragment>
-        );
-      }
+      case "cards":
+      case "bullets":
+      case "table":
+        throw new Error("Pitch dense block has no computed content layout");
 
       case "callout": {
         const toneColor =
@@ -1711,524 +1232,6 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                 }
               />
             </div>
-          </div>
-        );
-      }
-
-      case "bullets": {
-        const isNumbered = s.variant === "numbered-list" || s.archetype === "structured-list";
-        const isEditorialRail = s.archetype === "structured-list" && s.blocks.length === 1;
-        return (
-          <div
-            key={block.id}
-            style={{
-              position: "absolute",
-              left: rect.x,
-              top: rect.y,
-              width: rect.w,
-              height: rect.h,
-              display: "flex",
-              flexDirection: "column",
-              justifyContent: "center",
-              gap: isEditorialRail ? 0 : 16,
-              overflow: "hidden",
-              ...(isEditorialRail
-                ? {
-                    backgroundColor: hex8ToCss(theme.bgSurface),
-                    border: `1.5px solid ${hex8ToCss(theme.borderHairline)}`,
-                    borderRadius: theme.radiusCard,
-                    boxShadow: cardShadow,
-                    padding: "10px 32px",
-                  }
-                : {}),
-            }}
-          >
-            {block.items.map((item, idx) => {
-              const rawBullets = rawBlockById.get(block.id);
-              const rawBullet = rawBullets?.kind === "bullets" ? rawBullets.items[idx] : undefined;
-              const statusMeta = item.status ? getTaskStatusStyle(item.status, theme, locale) : null;
-              const dotColor = hex8ToCss(theme.seriesColors[idx % theme.seriesColors.length]);
-              return (
-                <div
-                  key={`${block.id}-${idx}`}
-                  className="lm-pitch-card group"
-                  style={
-                    isEditorialRail
-                      ? {
-                          padding: "18px 4px",
-                          display: "flex",
-                          alignItems: "flex-start",
-                          gap: 20,
-                          borderTop:
-                            idx > 0 ? `1px solid ${hex8ToCss(theme.borderHairline)}` : undefined,
-                        }
-                      : {
-                          backgroundColor: hex8ToCss(theme.bgSurface),
-                          border: `1.5px solid ${hex8ToCss(theme.borderHairline)}`,
-                          borderLeft: `4px solid ${dotColor}`,
-                          borderRadius: theme.radiusCard,
-                          padding: "15px 20px",
-                          display: "flex",
-                          alignItems: "flex-start",
-                          gap: 14,
-                          boxShadow: cardShadow,
-                        }
-                  }
-                >
-                  {isNumbered ? (
-                    <span
-                      style={{
-                        minWidth: isEditorialRail ? 40 : 32,
-                        height: isEditorialRail ? 40 : 32,
-                        borderRadius: isEditorialRail ? 10 : 999,
-                        backgroundColor: isEditorialRail
-                          ? hex8ToCss(theme.bgAccentTint)
-                          : dotColor,
-                        color: isEditorialRail ? dotColor : hex8ToCss(theme.textOnAccent),
-                        border: isEditorialRail ? `1.5px solid ${dotColor}55` : undefined,
-                        display: "inline-flex",
-                        alignItems: "center",
-                        justifyContent: "center",
-                        fontSize: pt(12),
-                        fontWeight: 800,
-                        fontFamily: theme.fontMono,
-                        flexShrink: 0,
-                        marginTop: 2,
-                      }}
-                    >
-                      {String(idx + 1).padStart(2, "0")}
-                    </span>
-                  ) : (
-                    <span
-                      style={{
-                        width: 10,
-                        height: 10,
-                        borderRadius: 999,
-                        backgroundColor: dotColor,
-                        marginTop: 11,
-                        flexShrink: 0,
-                      }}
-                    />
-                  )}
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span
-                        style={{
-                          fontSize: pt(typo.cardTitlePt),
-                          fontWeight: 700,
-                          color: hex8ToCss(theme.textPrimary),
-                          lineHeight: 1.3,
-                        }}
-                      >
-                        <InlineEditable
-                          value={item.lead}
-                          rawValue={rawBullet?.lead}
-                          maxLength={160}
-                          editable={editable}
-                          ariaLabel={isZh ? "编辑要点标题" : "Edit bullet lead"}
-                          onCommit={(next) =>
-                            updateBlock(block.id, (b) =>
-                              b.kind === "bullets"
-                                ? {
-                                    ...b,
-                                    items: b.items.map((it, i) => (i === idx ? { ...it, lead: next } : it)),
-                                  }
-                                : b,
-                            )
-                          }
-                        />
-                      </span>
-                      {statusMeta && (
-                        <span
-                          style={{
-                            fontSize: pt(11),
-                            fontWeight: 700,
-                            color: statusMeta.color,
-                            backgroundColor: statusMeta.bg,
-                            borderRadius: 999,
-                            padding: "2px 10px",
-                          }}
-                        >
-                          {statusMeta.label}
-                        </span>
-                      )}
-                      {item.badge && (
-                        <span
-                          style={{
-                            fontSize: pt(11),
-                            fontWeight: 600,
-                            color: hex8ToCss(theme.accentPrimary),
-                            backgroundColor: hex8ToCss(theme.bgAccentTint),
-                            borderRadius: 999,
-                            padding: "2px 10px",
-                          }}
-                        >
-                          {item.badge}
-                        </span>
-                      )}
-                      {editable && block.items.length > 1 && (
-                        <button
-                          type="button"
-                          className="lm-pitch-hover-ctrl"
-                          aria-label={isZh ? "删除要点" : "Delete bullet"}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            updateBlock(block.id, (b) =>
-                              b.kind === "bullets" && b.items.length > 1
-                                ? { ...b, items: b.items.filter((_, i) => i !== idx) }
-                                : b,
-                            );
-                          }}
-                          style={{ ...blockControlBtnStyle, marginLeft: "auto", padding: "1px 7px", fontSize: 12 }}
-                        >
-                          ×
-                        </button>
-                      )}
-                    </div>
-                    {item.detail && (
-                      <div
-                        style={{
-                          marginTop: 5,
-                          fontSize: pt(typo.bodyPt),
-                          lineHeight: 1.48,
-                          color: hex8ToCss(theme.textSecondary),
-                        }}
-                      >
-                        <InlineEditable
-                          value={item.detail.text}
-                          rawValue={rawBullet?.detail?.text}
-                          maxLength={600}
-                          editable={editable}
-                          multiline
-                          ariaLabel={isZh ? "编辑要点详情" : "Edit bullet detail"}
-                          onCommit={(next) =>
-                            updateBlock(block.id, (b) =>
-                              b.kind === "bullets"
-                                ? {
-                                    ...b,
-                                    items: b.items.map((it, i) =>
-                                      i === idx && it.detail ? { ...it, detail: { ...it.detail, text: next } } : it,
-                                    ),
-                                  }
-                                : b,
-                            )
-                          }
-                        />
-                        <EpistemicFootprint
-                          grounded={item.detail}
-                          theme={theme}
-                          locale={locale}
-                          showBadges={showEpistemicBadges}
-                          citationIndexMap={citationIndexMap}
-                          mode={mode}
-                          onJumpToTopic={onJumpToTopic}
-                          onResearch={
-                            editable && onResearchGap
-                              ? () =>
-                                  onResearchGap({
-                                    blockId: block.id,
-                                    gapPrompt: item.detail?.placeholderPrompt || `${item.lead}: ${item.detail?.text ?? ""}`,
-                                    targetTopicId: item.detail?.sourceRefs[0]?.topicId,
-                                    applyToSlide: (result) =>
-                                      applyGapResultToBlock(block.id, result, (b) =>
-                                        b.kind === "bullets"
-                                          ? {
-                                              ...b,
-                                              items: b.items.map((it, i) =>
-                                                i === idx && it.detail
-                                                  ? {
-                                                      ...it,
-                                                      detail: applyGapResearchResultToGrounded(
-                                                        it.detail,
-                                                        result,
-                                                        slide.sourceTopicIds[0],
-                                                        isZh,
-                                                      ),
-                                                    }
-                                                  : it,
-                                              ),
-                                            }
-                                          : b,
-                                      ),
-                                  })
-                              : undefined
-                          }
-                        />
-                      </div>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
-            {editable && block.items.length < 6 && (
-              <button
-                type="button"
-                className="lm-pitch-stage-add"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  updateBlock(block.id, (b) =>
-                    b.kind === "bullets" && b.items.length < 6
-                      ? {
-                          ...b,
-                          items: [
-                            ...b.items,
-                            {
-                              lead: isZh ? `新增要点 ${b.items.length + 1}` : `Key Point ${b.items.length + 1}`,
-                              detail: {
-                                text: isZh ? "点击编辑说明" : "Click to add details",
-                                epistemic: "synthesis",
-                                sourceRefs: [],
-                              },
-                            },
-                          ],
-                        }
-                      : b,
-                  );
-                }}
-                style={{ ...blockControlBtnStyle, alignSelf: "flex-end", marginTop: isEditorialRail ? 8 : 0 }}
-              >
-                + {pm.addBullet}
-              </button>
-            )}
-          </div>
-        );
-      }
-
-      case "table": {
-        const isFirstColWide = block.columns.length >= 3;
-        return (
-          <div
-            key={block.id}
-            style={{
-              position: "absolute",
-              left: rect.x,
-              top: rect.y,
-              width: rect.w,
-              height: rect.h,
-              backgroundColor: hex8ToCss(theme.bgSurface),
-              border: `1.5px solid ${hex8ToCss(theme.borderHairline)}`,
-              borderRadius: theme.radiusCard,
-              overflow: "hidden",
-              boxShadow: cardShadow,
-              display: "flex",
-              flexDirection: "column",
-            }}
-          >
-            <table
-              style={{
-                width: "100%",
-                height: "100%",
-                borderCollapse: "collapse",
-                tableLayout: "fixed",
-              }}
-            >
-              <colgroup>
-                {block.columns.map((_, ci) => (
-                  <col
-                    key={ci}
-                    style={{
-                      width: isFirstColWide
-                        ? ci === 0
-                          ? "26%"
-                          : `${74 / (block.columns.length - 1)}%`
-                        : `${100 / block.columns.length}%`,
-                    }}
-                  />
-                ))}
-              </colgroup>
-              <thead>
-                <tr
-                  style={{
-                    backgroundColor: hex8ToCss(theme.bgSurfaceAlt),
-                    borderBottom: `2px solid ${hex8ToCss(theme.accentPrimary)}`,
-                  }}
-                >
-                  {block.columns.map((col, ci) => (
-                    <th
-                      key={ci}
-                      style={{
-                        textAlign: "left",
-                        padding: "16px 22px",
-                        fontSize: pt(Math.max(12, typo.captionPt + 1)),
-                        fontFamily: theme.fontMono,
-                        letterSpacing: "0.05em",
-                        textTransform: "uppercase",
-                        fontWeight: 800,
-                        color: ci === 0 ? hex8ToCss(theme.accentPrimary) : hex8ToCss(theme.textSecondary),
-                      }}
-                    >
-                      {col}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {block.rows.map((row, ri) => (
-                  <tr
-                    key={ri}
-                    className="lm-pitch-card group"
-                    style={{
-                      backgroundColor: row.highlight
-                        ? hex8ToCss(theme.bgAccentTint)
-                        : ri % 2 === 1
-                          ? hex8ToCss(theme.bgSurfaceAlt)
-                          : hex8ToCss(theme.bgSurface),
-                      borderTop: `1px solid ${hex8ToCss(theme.borderHairline)}`,
-                    }}
-                  >
-                    {row.cells.map((cell, ci) => (
-                      <td
-                        key={ci}
-                        style={{
-                          padding: "14px 22px",
-                          verticalAlign: "middle",
-                          fontSize: pt(Math.max(15, typo.bodyPt - 0.5)),
-                          lineHeight: 1.44,
-                          fontWeight: ci === 0 ? 700 : 400,
-                          borderLeft:
-                            ci === 0 && row.highlight
-                              ? `4px solid ${hex8ToCss(theme.accentPrimary)}`
-                              : undefined,
-                          color:
-                            cell.epistemic === "placeholder"
-                              ? hex8ToCss(theme.semanticWarn)
-                              : ci === 0
-                                ? hex8ToCss(theme.textPrimary)
-                                : hex8ToCss(theme.textSecondary),
-                        }}
-                      >
-                        <InlineEditable
-                          value={cell.text}
-                          rawValue={(() => {
-                            const rawTable = rawBlockById.get(block.id);
-                            return rawTable?.kind === "table" ? rawTable.rows[ri]?.cells[ci]?.text : undefined;
-                          })()}
-                          maxLength={600}
-                          editable={editable}
-                          ariaLabel={isZh ? "编辑单元格" : "Edit table cell"}
-                          onCommit={(next) =>
-                            updateBlock(block.id, (b) =>
-                              b.kind === "table"
-                                ? {
-                                    ...b,
-                                    rows: b.rows.map((r, rIdx) =>
-                                      rIdx === ri
-                                        ? {
-                                            ...r,
-                                            cells: r.cells.map((c, cIdx) => (cIdx === ci ? { ...c, text: next } : c)),
-                                          }
-                                        : r,
-                                    ),
-                                  }
-                                : b,
-                            )
-                          }
-                        />
-                        <EpistemicFootprint
-                          grounded={cell}
-                          theme={theme}
-                          locale={locale}
-                          showBadges={showEpistemicBadges}
-                          citationIndexMap={citationIndexMap}
-                          mode={mode}
-                          onJumpToTopic={onJumpToTopic}
-                          onResearch={
-                            editable && onResearchGap
-                              ? () =>
-                                  onResearchGap({
-                                    blockId: block.id,
-                                    gapPrompt: cell.placeholderPrompt || `${row.cells[0]?.text ?? ""} (${block.columns[ci] ?? ""}): ${cell.text}`,
-                                    targetTopicId: cell.sourceRefs[0]?.topicId,
-                                    applyToSlide: (result) =>
-                                      applyGapResultToBlock(block.id, result, (b) =>
-                                        b.kind === "table"
-                                          ? {
-                                              ...b,
-                                              rows: b.rows.map((r, rIdx) =>
-                                                rIdx === ri
-                                                  ? {
-                                                      ...r,
-                                                      cells: r.cells.map((c, cIdx) =>
-                                                        cIdx === ci
-                                                          ? applyGapResearchResultToGrounded(
-                                                              c,
-                                                              result,
-                                                              slide.sourceTopicIds[0],
-                                                              isZh,
-                                                            )
-                                                          : c,
-                                                      ),
-                                                    }
-                                                  : r,
-                                              ),
-                                            }
-                                          : b,
-                                      ),
-                                  })
-                              : undefined
-                          }
-                        />
-                        {editable && ci === row.cells.length - 1 && block.rows.length > 1 && (
-                          <button
-                            type="button"
-                            className="lm-pitch-hover-ctrl"
-                            aria-label={isZh ? "删除行" : "Delete row"}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              updateBlock(block.id, (b) =>
-                                b.kind === "table" && b.rows.length > 1
-                                  ? { ...b, rows: b.rows.filter((_, rIdx) => rIdx !== ri) }
-                                  : b,
-                              );
-                            }}
-                            style={{ ...blockControlBtnStyle, float: "right", padding: "0 6px", fontSize: 12 }}
-                          >
-                            ×
-                          </button>
-                        )}
-                      </td>
-                    ))}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-            {editable && block.rows.length < 8 && (
-              <div
-                className="lm-pitch-stage-add"
-                style={{
-                  position: "absolute",
-                  right: 12,
-                  bottom: 10,
-                }}
-              >
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    updateBlock(block.id, (b) =>
-                      b.kind === "table" && b.rows.length < 8
-                        ? {
-                            ...b,
-                            rows: [
-                              ...b.rows,
-                              {
-                                cells: b.columns.map((_, colIdx) => ({
-                                  text: colIdx === 0 ? (isZh ? `新行 ${b.rows.length + 1}` : `Row ${b.rows.length + 1}`) : "—",
-                                  epistemic: "synthesis" as const,
-                                  sourceRefs: [],
-                                })),
-                              },
-                            ],
-                          }
-                        : b,
-                    );
-                  }}
-                  style={blockControlBtnStyle}
-                >
-                  + {pm.addRow}
-                </button>
-              </div>
-            )}
           </div>
         );
       }
@@ -3451,131 +2454,19 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
       {renderSlideBackdrop()}
 
       {/* Header Region */}
-      <header
-        style={{
-          position: "absolute",
-          left: computed.headerRect.x,
-          top: computed.headerRect.y,
-          width: computed.headerRect.w,
-          height: computed.headerRect.h,
-          display: "flex",
-          flexDirection: "column",
-          justifyContent: isHero || isDivider ? "center" : "flex-start",
-          borderBottom:
-            !isHero && !isDivider && theme.headerRuleStyle === "hairline-bottom"
-              ? `1.5px solid ${hex8ToCss(theme.borderHairline)}`
-              : undefined,
-          borderLeft:
-            !isHero && !isDivider && theme.headerRuleStyle === "left-bar"
-              ? `6px solid ${hex8ToCss(theme.accentPrimary)}`
-              : undefined,
-          paddingLeft: !isHero && !isDivider && theme.headerRuleStyle === "left-bar" ? 20 : 0,
-          paddingBottom: !isHero && !isDivider && theme.headerRuleStyle === "hairline-bottom" ? 10 : 0,
-          zIndex: 1,
-        }}
-      >
-        {s.eyebrow && (
-          <div style={{ marginBottom: isHero || isDivider ? 22 : 8 }}>
-            <span
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                gap: 8,
-                fontSize: pt(isDivider ? 16 : isHero ? 12.5 : typo.captionPt),
-                fontFamily: theme.fontMono,
-                fontWeight: 700,
-                letterSpacing: "0.12em",
-                textTransform: "uppercase",
-                color: hex8ToCss(isHero || isDivider ? theme.heroAccent : theme.accentPrimary),
-                backgroundColor:
-                  isHero || isDivider
-                    ? "rgba(255,255,255,0.08)"
-                    : theme.headerRuleStyle === "eyebrow-pill"
-                      ? hex8ToCss(theme.bgAccentTint)
-                      : "transparent",
-                border:
-                  isHero || isDivider
-                    ? `1px solid ${hex8ToCss(theme.heroAccent)}44`
-                    : undefined,
-                padding:
-                  theme.headerRuleStyle === "eyebrow-pill" || isHero || isDivider
-                    ? "5px 15px"
-                    : 0,
-                borderRadius: 999,
-              }}
-            >
-              {(isHero || isDivider) && (
-                <span
-                  aria-hidden="true"
-                  style={{
-                    width: 7,
-                    height: 7,
-                    borderRadius: 999,
-                    backgroundColor: hex8ToCss(theme.heroAccent),
-                  }}
-                />
-              )}
-              {s.eyebrow}
-            </span>
-          </div>
-        )}
-
-        <h1
-          style={{
-            margin: 0,
-            fontFamily: theme.fontDisplay,
-            fontSize: pt(isHero ? 54 : isDivider ? 48 : typo.headlinePt),
-            fontWeight: 800,
-            lineHeight: isHero || isDivider ? 1.1 : 1.18,
-            letterSpacing: isHero || isDivider ? "-0.03em" : "-0.02em",
-            color: hex8ToCss(isHero || isDivider ? theme.textOnHero : theme.textPrimary),
-          }}
-        >
-          <InlineEditable
-            value={s.headline}
-            rawValue={slide.headline}
-            maxLength={200}
-            editable={editable}
-            ariaLabel={isZh ? "编辑幻灯片主标题" : "Edit slide headline"}
-            onCommit={(next) => onPatchSlide?.({ headline: next, userEdited: true })}
-          />
+      <header style={{ ...place(computed.headerRect), zIndex: 1 }}>
+        {!isHero && !isDivider && theme.headerRuleStyle === "hairline-bottom" && <div aria-hidden="true" style={{ position: "absolute", left: 0, right: 0, bottom: 0, height: 1.5, backgroundColor: hex8ToCss(theme.borderHairline) }} />}
+        {!isHero && !isDivider && theme.headerRuleStyle === "left-bar" && <div aria-hidden="true" style={{ position: "absolute", left: 0, top: 0, bottom: 0, width: 6, backgroundColor: hex8ToCss(theme.accentPrimary) }} />}
+        {computed.headerLayout.eyebrow && denseLabel(computed.headerLayout.eyebrow, denseSlotName(s.slideId, "header", "eyebrow"), hex8ToCss(isHero || isDivider ? theme.heroAccent : theme.accentPrimary), computed.headerRect)}
+        <h1 style={{ margin: 0, fontFamily: theme.fontDisplay }}>
+          {denseText(computed.headerLayout.headline, denseSlotName(s.slideId, "header", "headline"), slide.headline,
+            isZh ? "编辑幻灯片主标题" : "Edit slide headline", next => onPatchSlide?.({ headline: next, userEdited: true }),
+            { parent: computed.headerRect, maxLength: 200, color: hex8ToCss(isHero || isDivider ? theme.textOnHero : theme.textPrimary) })}
         </h1>
-
-        {(isHero || isDivider) && (
-          <div
-            aria-hidden="true"
-            style={{
-              width: 96,
-              height: 4,
-              borderRadius: 999,
-              marginTop: 22,
-              background: `linear-gradient(90deg, ${hex8ToCss(theme.heroAccent)}, ${hex8ToCss(theme.accentSecondary)})`,
-            }}
-          />
-        )}
-
-        {s.subheadline && (
-          <p
-            style={{
-              margin: isHero || isDivider ? "20px 0 0 0" : "10px 0 0 0",
-              fontSize: pt(isHero || isDivider ? 21 : typo.subheadlinePt),
-              lineHeight: 1.46,
-              color: hex8ToCss(isHero || isDivider ? theme.textMutedOnHero : theme.textSecondary),
-              maxWidth: isHero || isDivider ? 1040 : undefined,
-            }}
-          >
-            <InlineEditable
-              value={s.subheadline}
-              rawValue={slide.subheadline}
-              maxLength={280}
-              editable={editable}
-              ariaLabel={isZh ? "编辑副标题" : "Edit slide subtitle"}
-              onCommit={(next) => onPatchSlide?.({ subheadline: next, userEdited: true })}
-            />
-          </p>
-        )}
+        {computed.headerLayout.subheadline && denseText(computed.headerLayout.subheadline, denseSlotName(s.slideId, "header", "subheadline"), slide.subheadline ?? "",
+          isZh ? "编辑副标题" : "Edit slide subtitle", next => onPatchSlide?.({ subheadline: next, userEdited: true }),
+          { parent: computed.headerRect, maxLength: 280, color: hex8ToCss(isHero || isDivider ? theme.textMutedOnHero : theme.textSecondary) })}
       </header>
-
       {/* Content Blocks */}
       {s.blocks.map((block) => {
         const info = computed.blockRects.find((br) => br.blockId === block.id);
@@ -3583,125 +2474,36 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
         return renderBlock(block, info);
       })}
 
-      {/* Footer Takeaway & Slide Number */}
-      <footer
-        style={{
-          position: "absolute",
-          left: computed.footerRect.x,
-          top: computed.footerRect.y,
-          width: computed.footerRect.w,
-          height: computed.footerRect.h,
-          borderTop: `1px solid ${
-            isHero || isDivider ? "rgba(255,255,255,0.16)" : hex8ToCss(theme.borderHairline)
-          }`,
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          gap: 16,
-          fontSize: pt(typo.captionPt),
-          color: hex8ToCss(isHero || isDivider ? theme.textMutedOnHero : theme.textMuted),
-          zIndex: 1,
-        }}
-      >
-        <div className="min-w-0 truncate" style={{ width: computed.footerTextRect.w, flexShrink: 1 }}>
-          {s.footerTakeaway ? (
-            <span
-              style={{
-                color: hex8ToCss(isHero || isDivider ? theme.textOnHero : theme.textSecondary),
-                fontWeight: 600,
-              }}
-            >
-              <InlineEditable
-                value={s.footerTakeaway.text}
-                rawValue={slide.footerTakeaway?.text}
-                maxLength={600}
-                editable={editable}
-                ariaLabel={isZh ? "编辑页脚结论" : "Edit footer takeaway"}
-                onCommit={(next) =>
-                  onPatchSlide?.({
-                    footerTakeaway: { ...(slide.footerTakeaway ?? s.footerTakeaway!), text: next },
-                    userEdited: true,
-                  })
-                }
-              />
-              <EpistemicFootprint
-                grounded={s.footerTakeaway}
-                theme={theme}
-                locale={locale}
-                showBadges={showEpistemicBadges}
-                citationIndexMap={citationIndexMap}
-                mode={mode}
-                onJumpToTopic={onJumpToTopic}
-              />
-            </span>
-          ) : (
-            <span>{doc.sheets.find((sh) => sh.id === (sheetId ?? doc.activeSheetId))?.title ?? ""}</span>
-          )}
-        </div>
+      {/* Footer text, evidence, warning, and counter occupy separate shared slots. */}
+      <footer style={{ ...place(computed.footerRect), zIndex: 1 }}>
+        <div aria-hidden="true" style={{ position: "absolute", inset: "0 0 auto", height: 1, backgroundColor: hex8ToCss(isHero || isDivider ? "#FFFFFF29" : theme.borderHairline) }} />
+        {s.footerTakeaway ? denseText(footerText, denseSlotName(s.slideId, "footer", "takeaway"), slide.footerTakeaway?.text ?? s.footerTakeaway.text,
+          isZh ? "编辑页脚结论" : "Edit footer takeaway", next => onPatchSlide?.({ footerTakeaway: { ...(slide.footerTakeaway ?? s.footerTakeaway!), text: next }, userEdited: true }),
+          { parent: computed.footerRect, maxLength: 600, color: hex8ToCss(isHero || isDivider ? theme.textOnHero : theme.textSecondary) })
+          : denseLabel(footerText, denseSlotName(s.slideId, "footer", "takeaway"), hex8ToCss(isHero || isDivider ? theme.textMutedOnHero : theme.textMuted), computed.footerRect)}
+        {s.footerTakeaway && computed.footerEvidenceRect && <div data-pitch-evidence="true" style={place(computed.footerEvidenceRect, computed.footerRect)}>
+          <EpistemicFootprint grounded={s.footerTakeaway} theme={theme} locale={locale} compact showBadges={showEpistemicBadges}
+            citationIndexMap={citationIndexMap} mode={mode} onJumpToTopic={onJumpToTopic} />
+        </div>}
         {computed.footerWarningRect && (
-          <span
-            data-pitch-verification-warning="true"
-            role="note"
-            title={computed.grounding.warnings.map((warning) => warning.message).join("\n")}
-            aria-label={`${isZh ? "需核实" : "Needs verification"}: ${computed.grounding.warnings.map((warning) => warning.message).join("; ")}`}
-            style={{
-              width: computed.footerWarningRect.w,
-              height: computed.footerWarningRect.h,
-              flexShrink: 0,
-              display: "inline-flex",
-              alignItems: "center",
-              justifyContent: "center",
-              gap: 8,
-              borderRadius: 6,
-              border: "1px solid #D97706",
-              color: "#78350F",
-              backgroundColor: "#FEF3C7",
-              fontSize: pt(11),
-              fontWeight: 700,
-              whiteSpace: "nowrap",
-            }}
-          >
-            <span aria-hidden="true">!</span>
-            {isZh ? "需核实" : "Needs verification"}
+          <span data-pitch-verification-warning="true" role="note"
+            title={computed.grounding.warnings.map(warning => warning.message).join("\n")}
+            aria-label={`${isZh ? "需核实" : "Needs verification"}: ${computed.grounding.warnings.map(warning => warning.message).join("; ")}`}
+            style={{ ...place(computed.footerWarningRect, computed.footerRect), display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 8,
+              borderRadius: 6, border: "1px solid #D97706", color: "#78350F", backgroundColor: "#FEF3C7", fontSize: pt(11), fontWeight: 700, whiteSpace: "nowrap" }}>
+            <span aria-hidden="true">!</span>{isZh ? "需核实" : "Needs verification"}
           </span>
         )}
-        <div
-          style={{
-            fontFamily: theme.fontMono,
-            fontWeight: 700,
-            width: computed.footerCounterRect.w,
-            flexShrink: 0,
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "flex-end",
-            gap: 10,
-          }}
-        >
-          <span
-            aria-hidden="true"
-            style={{
-              width: 56,
-              height: 3,
-              borderRadius: 999,
-              backgroundColor:
-                isHero || isDivider ? "rgba(255,255,255,0.18)" : hex8ToCss(theme.borderHairline),
-              overflow: "hidden",
-              display: "inline-block",
-            }}
-          >
-            <span
-              style={{
-                display: "block",
-                height: "100%",
-                width: `${Math.round(((slideIndex + 1) / Math.max(1, totalSlides)) * 100)}%`,
-                backgroundColor: hex8ToCss(isHero || isDivider ? theme.heroAccent : theme.accentPrimary),
-                borderRadius: 999,
-              }}
-            />
-          </span>
-          <span>
-            {String(slideIndex + 1).padStart(2, "0")} / {String(totalSlides).padStart(2, "0")}
-          </span>
+        <span aria-hidden="true" style={{ position: "absolute", left: computed.footerCounterRect.x - computed.footerRect.x,
+          top: computed.footerCounterRect.y - computed.footerRect.y + (computed.footerCounterRect.h - 3) / 2,
+          width: 56, height: 3, borderRadius: 999, overflow: "hidden", backgroundColor: hex8ToCss(isHero || isDivider ? "#FFFFFF2E" : theme.borderHairline) }}>
+          <span style={{ display: "block", height: "100%", width: `${Math.round(((slideIndex + 1) / Math.max(1, totalSlides)) * 100)}%`,
+            backgroundColor: hex8ToCss(isHero || isDivider ? theme.heroAccent : theme.accentPrimary) }} />
+        </span>
+        <div data-pitch-slot={denseSlotName(s.slideId, "footer", "counter")} style={{ ...place(computed.footerCounterTextRect, computed.footerRect),
+          fontFamily: theme.fontMono, fontSize: pt(typo.captionPt), fontWeight: 700, lineHeight: `${computed.footerCounterTextRect.h}px`,
+          paddingRight: 8, textAlign: "right", whiteSpace: "nowrap", color: hex8ToCss(isHero || isDivider ? theme.textMutedOnHero : theme.textMuted) }}>
+          {String(slideIndex + 1).padStart(2, "0")} / {String(Math.max(1, totalSlides)).padStart(2, "0")}
         </div>
       </footer>
     </div>
