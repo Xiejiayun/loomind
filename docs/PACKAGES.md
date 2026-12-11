@@ -102,6 +102,12 @@ AI 配图完成后，编辑器会下载并解码图片，将不超过 512 KiB �
 
 生成导图时，自动布局依据内容关系选择：年代与阶段适合 `timeline`，同维度比较适合 `treeTable`，组成分类适合 `brace`，开放探索可保留 `mindmap`。模型通过 `recommendedStructure` 返回布局，客户端会应用并同步最终意图；缺少有效推荐时使用意图推断作为回退。显式选择优先级为 `steer.structure`、`approvedOutline.structure`、`userIntentHints.structure`、当前请求中的明确布局指令、`clarificationAnswers.structure`、`confirmedIntentSpec.recommendedStructure`。自定义 transport 和直接传入 `model` 都遵循这些选择，自动生成不会覆盖用户确认的布局。
 
+## Pitch 原文与保存
+
+Pitch 的 `verifyPitchSlide` / `verifyPitchDeck` 保留经过语义与来源校验的可编辑原文。`computeSlideLayout` 的 `normalizedSlide`、`contentLayout` 和 `headerLayout` 是交付用的展示投影；不要把拟合摘录或派生备注写回原文。HTML 与 PPTX 应使用同一份计算结果，编辑仍按原始索引或卡片 ID 定位。
+
+直接集成 `@loomind/ai` 时，`synthesizePitchDeck` 会校验完整文稿的 128 KiB 保存上限。显式停止生成并保存部分草稿时，可调用 `prepareGeneratedPitchDeck(draft, locale)`：它计入保存时间戳、在确实超限时精简并保留可见提示，无法满足限制则抛出 `AiClientError`。不要对普通手写修改或向既有文稿接受单页提案调用这个有损容量处理；应校验完整候选文稿并在失败时保留待保存结果。只有保存成功后才能关闭提案或清除临时草稿。
+
 ## 验证产物
 
 在仓库根目录运行 `pnpm exec playwright install chromium`（首次）和 `pnpm run test:packages`。检查会在工作区外创建临时项目，用 npm 安装实际 tarball，运行 Node 入口、类型检查和 Vite 生产构建，并在 Chromium 中验证样式和编辑回调。

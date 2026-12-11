@@ -26,7 +26,8 @@ export interface SlideStageProps {
   mode: "studio" | "present";
   showEpistemicBadges?: boolean;
   readOnly?: boolean;
-  onPatchSlide?: (patch: Partial<PitchSlideV2>, opts?: { asset?: InlineAsset }) => void;
+  /** Return false when persistence rejects an edit to keep its inline draft open. */
+  onPatchSlide?: (patch: Partial<PitchSlideV2>, opts?: { asset?: InlineAsset }) => boolean | void;
   onJumpToTopic?: (topicId: string) => void;
   onResearchGap?: (trigger: GapResearchTrigger) => void;
   onOpenImagePicker?: (trigger: ImagePickerTrigger) => void;

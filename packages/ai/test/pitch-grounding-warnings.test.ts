@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  collectPitchSlideGrounding, computeDeckStaleness, createDocument, createSheet, createTopic, extractPitchSignals, getPitchGroundedTextEntries, inspectPitchExportReadiness,
+  collectPitchSlideGrounding, computeDeckStaleness, computeSlideLayout, createDocument, createSheet, createTopic, extractPitchSignals, getPitchGroundedTextEntries, inspectPitchExportReadiness,
   PitchSlideV2Schema, type PitchDeckV2, type PitchSlideV2,
 } from "@loomind/core";
 import { verifyPitchDeck, verifyPitchSlide } from "../src/index.js";
@@ -138,15 +138,22 @@ describe("persistent verification warnings", () => {
     expect(collectPitchSlideGrounding(corrected).hasWarnings).toBe(false);
   });
 
-  it("preserves failures moved out of a long headline even if overflow notes were full", () => {
+  it("keeps the original long headline and flags its excerpt even when notes are full", () => {
     const source = slide({ headline: `${"Detailed delivery context ".repeat(5)}has achieved 999%.` });
     source.speakerNotes.overflowText = "Known background. ".repeat(140).slice(0, 2400);
     const flagged = verifyPitchSlide(source, digest).slide;
-    expect(flagged.headline).not.toContain("999%");
-    expect(flagged.groundingWarnings).toContainEqual({ key: "overflow:surface:headline", message: "Verify headline figure(s): 999%" });
+    expect(flagged.headline).toBe(source.headline);
+    expect(flagged.speakerNotes.overflowText).toBe(source.speakerNotes.overflowText);
+    expect(flagged.groundingWarnings).toContainEqual({ key: "surface:headline", message: "Verify headline figure(s): 999%" });
     const reverified = verifyPitchSlide(flagged, digest).slide;
-    expect(reverified.groundingWarnings).toContainEqual({ key: "overflow:surface:headline", message: "Verify headline figure(s): 999%" });
+    expect(reverified.headline).toBe(source.headline);
+    expect(reverified.groundingWarnings).toContainEqual({ key: "surface:headline", message: "Verify headline figure(s): 999%" });
     expect(collectPitchSlideGrounding(reverified).hasWarnings).toBe(true);
+    const display = computeSlideLayout(reverified);
+    expect(display.normalizedSlide.headline).not.toContain("999%");
+    expect(display.normalizedSlide.groundingWarnings).toContainEqual({ key: "overflow:surface:headline", message: "Verify headline figure(s): 999%" });
+    expect(display.grounding.hasWarnings).toBe(true);
+    expect(display.footerWarningRect).toBeDefined();
     expect(PitchSlideV2Schema.safeParse(reverified).success).toBe(true);
   });
 

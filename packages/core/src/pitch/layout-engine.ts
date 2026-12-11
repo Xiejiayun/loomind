@@ -1,4 +1,4 @@
-import { HeadlessTextMeasurer, type TextMeasurer } from "../layout/measurer.js";
+import { HeadlessTextMeasurer, wrapTextLines, type TextMeasurer } from "../layout/measurer.js";
 import type {
   BulletsSlideBlock,
   CalloutSlideBlock,
@@ -53,7 +53,76 @@ export interface ComputedBlockRect {
   rect: PitchRect;
   /** Sub-item rects (e.g. grid cards or timeline milestone columns) */
   itemRects?: PitchRect[];
+  /** Display-only content; source indexes always address the original slide. */
+  contentLayout?: ComputedDenseContent;
+  excerptCueRect?: PitchRect;
 }
+
+export interface ComputedPitchTextBox {
+  rect: PitchRect;
+  text: string;
+  fontPt: number;
+  fontWeight: number;
+  lineHeightPx: number;
+  maxLines: number;
+  excerpted: boolean;
+}
+
+export interface ComputedBulletItem {
+  sourceIndex: number;
+  rect: PitchRect;
+  markerRect?: PitchRect;
+  lead: ComputedPitchTextBox;
+  detail?: ComputedPitchTextBox;
+  badge?: ComputedPitchTextBox;
+  statusRect?: PitchRect;
+  evidenceRect?: PitchRect;
+  controlsRect?: PitchRect;
+}
+
+export interface ComputedTableColumn {
+  sourceIndex: number;
+  rect: PitchRect;
+  header: ComputedPitchTextBox;
+}
+
+export interface ComputedTableRow {
+  sourceIndex: number;
+  rect: PitchRect;
+  controlsRect?: PitchRect;
+  cells: Array<{
+    sourceColumnIndex: number;
+    cellRect: PitchRect;
+    text: ComputedPitchTextBox;
+    evidenceRect?: PitchRect;
+  }>;
+}
+
+export interface ComputedCardItem {
+  sourceIndex: number;
+  cardId: string;
+  rect: PitchRect;
+  imageRect?: PitchRect;
+  badge?: ComputedPitchTextBox;
+  iconRect?: PitchRect;
+  title: ComputedPitchTextBox;
+  /** Cover metadata cards intentionally show a title only. */
+  body?: ComputedPitchTextBox;
+  metric?: {
+    value: ComputedPitchTextBox;
+    unit?: ComputedPitchTextBox;
+    delta?: ComputedPitchTextBox;
+    sample?: ComputedPitchTextBox;
+  };
+  evidenceRect?: PitchRect;
+  controlsRect?: PitchRect;
+}
+
+export type ComputedDenseContent =
+  | { kind: "bullets"; items: ComputedBulletItem[]; omittedSourceIndices: number[] }
+  | { kind: "table"; headerRect: PitchRect; columns: ComputedTableColumn[]; rows: ComputedTableRow[];
+      omittedSourceRowIndices: number[]; omittedSourceColumnIndices: number[] }
+  | { kind: "cards"; items: ComputedCardItem[]; omittedSourceIndices: number[] };
 
 export interface ComputedSlideTypography {
   headlinePt: number;
@@ -70,10 +139,18 @@ export interface ComputedSlideLayout {
   stageWidthIn: number;
   stageHeightIn: number;
   headerRect: PitchRect;
+  headerLayout: {
+    eyebrow?: ComputedPitchTextBox;
+    headline: ComputedPitchTextBox;
+    subheadline?: ComputedPitchTextBox;
+  };
   bodyRect: PitchRect;
   footerRect: PitchRect;
   footerTextRect: PitchRect;
+  footerTakeaway?: ComputedPitchTextBox;
+  footerEvidenceRect?: PitchRect;
   footerCounterRect: PitchRect;
+  footerCounterTextRect: PitchRect;
   footerWarningRect?: PitchRect;
   grounding: PitchSlideGroundingSummary;
   blockRects: ComputedBlockRect[];
@@ -82,6 +159,8 @@ export interface ComputedSlideLayout {
   /** Non-mutating normalized slide with overflow safely moved into speakerNotes.overflowText */
   normalizedSlide: PitchSlideV2;
   overflowMovedToNotes: boolean;
+  /** Some original detail did not fit the bounded delivery notes projection. */
+  notesTruncated: boolean;
   estimatedWhitespaceRatio: number;
 }
 
@@ -383,9 +462,11 @@ function measureTextLineCount(
 function enforceDensityCaps(
   slide: PitchSlideV2,
   measurer: TextMeasurer,
-): { normalized: PitchSlideV2; overflowMovedToNotes: boolean; itemPressure: number } {
+): { normalized: PitchSlideV2; overflowMovedToNotes: boolean; itemPressure: number;
+  headerOverflow: string[]; blockOverflow: Map<string, string[]> } {
   const normalized = cloneSlide(slide);
   const overflowChunks: string[] = [];
+  const blockOverflow = new Map<string, string[]>();
 
   // Headline cap (2 lines max at 32pt on 1456px width)
   const headlineLines = measureTextLineCount(measurer, normalized.headline, 32, 700, 1456);
@@ -401,10 +482,14 @@ function enforceDensityCaps(
   // Preserve any 4th+ block cleanly in speakerNotes.overflowText rather than silently dropping it
   const droppedBlocks = normalized.blocks.slice(3);
   for (const dropped of droppedBlocks) {
-    appendBlockOverflow(dropped, overflowChunks);
+    const chunks: string[] = [];
+    appendBlockOverflow(dropped, chunks);
+    blockOverflow.set(dropped.id, chunks);
   }
 
   normalized.blocks = normalized.blocks.slice(0, 3).map((block) => {
+    const overflowChunks: string[] = [];
+    blockOverflow.set(block.id, overflowChunks);
     switch (block.kind) {
       case "cards": {
         const cap = slide.archetype === "kpi-scorecard" ? 4 : slide.archetype === "executive-thesis" ? 4 : 6;
@@ -519,24 +604,52 @@ function enforceDensityCaps(
     }
   });
 
-  if (overflowChunks.length > 0) {
-    const existing = normalized.speakerNotes.overflowText?.trim();
-    const existingLines = new Set((existing ?? "").split("\n"));
-    const appended = [...new Set(overflowChunks)].filter((chunk) => !existingLines.has(chunk)).join("\n");
-    const combined = [existing, appended].filter(Boolean).join("\n");
-    const limitNotice = isMostlyCjk(normalized.headline)
-      ? "[部分内容超过备注容量，请核对原始资料后再交付。]"
-      : "[Some detail exceeds the notes limit. Review the original material before delivery.]";
-    normalized.speakerNotes.overflowText = combined.length <= 2400
-      ? combined
-      : `${combined.slice(0, 2400 - limitNotice.length - 1)}\n${limitNotice}`;
-  }
-
   return {
     normalized,
-    overflowMovedToNotes: overflowChunks.length > 0,
+    overflowMovedToNotes: overflowChunks.length > 0 || [...blockOverflow.values()].some(chunks => chunks.length > 0),
     itemPressure: totalItems,
+    headerOverflow: overflowChunks,
+    blockOverflow,
   };
+}
+
+function assignDeliveryOverflow(slide: PitchSlideV2, chunks: string[]): boolean {
+  if (!chunks.length) return false;
+  const existing = slide.speakerNotes.overflowText?.trim() ?? "";
+  const existingLines = new Set(existing.split("\n"));
+  const entries = [existing, ...chunks.filter(chunk => !existingLines.has(chunk))].filter(Boolean);
+  const combined = entries.join("\n");
+  if (combined.length <= 2400) {
+    slide.speakerNotes.overflowText = combined;
+    return false;
+  }
+  const notice = isMostlyCjk(slide.headline)
+    ? "[部分内容超过备注容量，请核对原始资料后再交付。]"
+    : "[Some detail exceeds the notes limit. Review the original material before delivery.]";
+  const budget = 2400 - notice.length - 1;
+  const kept: string[] = [];
+  let length = 0;
+  for (const entry of entries) {
+    const available = budget - length - (kept.length ? 1 : 0);
+    if (entry.length <= available) {
+      kept.push(entry);
+      length += entry.length + (kept.length > 1 ? 1 : 0);
+    } else {
+      // Keep ordered complete records where possible; a first oversized record
+      // gets a Unicode-safe prefix followed by an explicit capacity notice.
+      if (!kept.length && available > 0) {
+        let prefix = "";
+        for (const char of entry) {
+          if (prefix.length + char.length > available) break;
+          prefix += char;
+        }
+        kept.push(prefix);
+      }
+      break;
+    }
+  }
+  slide.speakerNotes.overflowText = [...kept, notice].join("\n");
+  return true;
 }
 
 function layoutCardGrid(
@@ -674,6 +787,313 @@ function layoutTimelineItems(body: PitchRect, count: number): PitchRect[] {
   );
 }
 
+const DENSE_CAPTION_PT = 11;
+const DENSE_CHROME_H = 26;
+const DENSE_CUE_H = 28;
+const denseLineHeight = (fontPt: number) => fontPt === DENSE_CAPTION_PT ? DENSE_CHROME_H
+  : Math.ceil(fontPt * PITCH_PX_PER_INCH / 72 * 1.45);
+const pitchGraphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+const hasEvidence = (text?: GroundedText) => Boolean(text &&
+  (text.sourceRefs.length || text.epistemic !== "source" || text.groundingWarning));
+
+function pitchTextLineCount(text: string, width: number, fontPt: number, fontWeight: number, measurer: TextMeasurer): number {
+  const fontSize = fontPt * PITCH_PX_PER_INCH / 72;
+  const maxWidth = Math.max(40, width * 0.9);
+  const measured = measurer.measurePlainText(text, { fontSize, fontWeight, maxWidth }).lines.length;
+  // The generic map measurer uses an average 0.58em for Latin characters. That
+  // underestimates runs such as W/M (about 1em in Inter/YaHei/Segoe UI), even with
+  // horizontal tolerance. Keep a conservative glyph-width floor for delivery
+  // fonts without changing mind-map sizing or depending on browser-only APIs.
+  const guarded = wrapTextLines(text, maxWidth, value => {
+    let em = 0;
+    for (const char of value) {
+      if (char === "\r" || char === "\u200C" || char === "\u200D" || /\p{Mark}/u.test(char)) continue;
+      if (char === "\t") em += 8 * 0.36;
+      else if (char === " ") em += 0.36;
+      else if (/[MWmw@%&]/u.test(char)) em += 1.12;
+      else if (/[A-Z]/u.test(char)) em += 0.84;
+      else if (/[a-z0-9]/u.test(char)) em += 0.65;
+      else if (/[\u0021-\u007E]/u.test(char)) em += 0.6;
+      else em += 1.1; // CJK/full-width glyphs, ellipsis and fallback symbols.
+    }
+    return em * fontSize * (fontWeight >= 600 ? 1.05 : 1);
+  }).length;
+  return Math.max(measured, guarded);
+}
+
+function fittedText(text: string, rect: PitchRect, fontPt: number, fontWeight: number,
+  measurer: TextMeasurer, lineLimit = Number.POSITIVE_INFINITY): ComputedPitchTextBox {
+  const clean = text.trim();
+  const lineHeightPx = denseLineHeight(fontPt);
+  const maxLines = Math.max(0, Math.min(lineLimit, Math.floor(rect.h / lineHeightPx)));
+  const fits = (value: string) => !value || (maxLines > 0 &&
+    pitchTextLineCount(value, rect.w, fontPt, fontWeight, measurer) <= maxLines);
+  let visible = clean;
+  if (!fits(clean)) {
+    const graphemes = [...pitchGraphemes.segment(clean)].map(part => part.segment);
+    let low = 0;
+    let high = graphemes.length;
+    while (low < high) {
+      const mid = Math.ceil((low + high) / 2);
+      if (fits(graphemes.slice(0, mid).join("").trimEnd() + "…")) low = mid;
+      else high = mid - 1;
+    }
+    let prefix = graphemes.slice(0, low).join("").trimEnd();
+    const boundary = Math.max(prefix.lastIndexOf(" "), prefix.lastIndexOf("。"), prefix.lastIndexOf("; "));
+    if (boundary >= prefix.length * 0.65) prefix = prefix.slice(0, boundary).trimEnd();
+    visible = maxLines > 0 && fits("…") ? `${prefix}…` : "";
+  }
+  return { rect, text: visible, fontPt, fontWeight, lineHeightPx, maxLines, excerpted: visible !== clean };
+}
+
+function textRect(x: number, y: number, w: number, h: number): PitchRect {
+  return makeRect(x, y, Math.max(1, w), Math.max(1, h));
+}
+
+/** Fits a footer takeaway or sheet-title fallback to the same single-line slot. */
+export function fitPitchFooterText(text: string,
+  layout: Pick<ComputedSlideLayout, "footerTextRect" | "footerEvidenceRect" | "typography">,
+  fontWeight = 400, measurer: TextMeasurer = new HeadlessTextMeasurer()): ComputedPitchTextBox {
+  const { footerTextRect: rect, footerEvidenceRect, typography } = layout;
+  const lineHeight = denseLineHeight(typography.captionPt);
+  const width = footerEvidenceRect ? footerEvidenceRect.x - rect.x - 12 : rect.w;
+  return fittedText(text, textRect(rect.x, rect.y + (rect.h - lineHeight) / 2, width, lineHeight),
+    typography.captionPt, fontWeight, measurer, 1);
+}
+
+function headerLineCount(text: string, width: number, fontPt: number, weight: number, measurer: TextMeasurer): number {
+  return Math.max(1, Math.min(2, pitchTextLineCount(text, width, fontPt, weight, measurer)));
+}
+
+function layoutHeader(slide: PitchSlideV2, rect: PitchRect, typography: ComputedSlideTypography,
+  theme: PresentationThemeSpec, measurer: TextMeasurer): ComputedSlideLayout["headerLayout"] {
+  const dramatic = slide.archetype === "hero-cover" || slide.archetype === "section-divider";
+  const inset = !dramatic && theme.headerRuleStyle === "left-bar" ? 20 : 0;
+  const x = rect.x + inset;
+  const width = rect.w - inset;
+  let y = rect.y;
+  const eyebrowPt = slide.archetype === "section-divider" ? 16 : typography.captionPt;
+  const eyebrow = slide.eyebrow ? fittedText(slide.eyebrow,
+    textRect(x, y, width, denseLineHeight(eyebrowPt)), eyebrowPt, 700, measurer, 1) : undefined;
+  if (eyebrow) y += eyebrow.rect.h + (dramatic ? 12 : 8);
+  const gap = dramatic ? 18 : 12;
+  const subtitleReserve = slide.subheadline ? denseLineHeight(typography.subheadlinePt) + gap : 0;
+  const headlineH = Math.min(headerLineCount(slide.headline, width, typography.headlinePt, 700, measurer) * denseLineHeight(typography.headlinePt),
+    rect.y + rect.h - y - subtitleReserve);
+  const headline = fittedText(slide.headline, textRect(x, y, width, headlineH), typography.headlinePt, 700, measurer, 2);
+  y += headline.rect.h + gap;
+  const subheadline = slide.subheadline ? fittedText(slide.subheadline,
+    textRect(x, y, width, rect.y + rect.h - y), typography.subheadlinePt, 400, measurer, 2) : undefined;
+  return { eyebrow, headline, subheadline };
+}
+
+function layoutDenseBullets(source: BulletsSlideBlock, candidate: BulletsSlideBlock,
+  rect: PitchRect, typography: ComputedSlideTypography, measurer: TextMeasurer): ComputedDenseContent {
+  const gap = 10;
+  const titleH = denseLineHeight(typography.cardTitlePt);
+  const bodyH = denseLineHeight(typography.bodyPt);
+  let count = candidate.items.length;
+  const required = (index: number) => 16 + titleH + (source.items[index].detail ? bodyH + 5 : 0) +
+    (source.items[index].badge || source.items[index].status ? DENSE_CHROME_H + 4 : 0) +
+    (hasEvidence(source.items[index].detail) ? DENSE_CHROME_H + 4 : 0);
+  while (count > 0 && source.items.slice(0, count).some((_, index) => required(index) > (rect.h - gap * (count - 1)) / count)) count--;
+  const height = count ? (rect.h - gap * (count - 1)) / count : 0;
+  const items = source.items.slice(0, count).map((item, sourceIndex): ComputedBulletItem => {
+    const r = makeRect(rect.x, rect.y + sourceIndex * (height + gap), rect.w, height);
+    const x = r.x + 60;
+    const width = r.w - 76;
+    let y = r.y + 8;
+    const controlsRect = makeRect(r.x + r.w - 42, y, 26, 26);
+    const lead = fittedText(item.lead, textRect(x, y, width - 34, titleH), typography.cardTitlePt, 700, measurer, 1);
+    y += titleH + 5;
+    let statusRect: PitchRect | undefined;
+    let badge: ComputedPitchTextBox | undefined;
+    if (item.status || item.badge) {
+      if (item.status) statusRect = makeRect(x, y, Math.min(160, width), DENSE_CHROME_H);
+      if (item.badge) badge = fittedText(item.badge,
+        textRect(x + (statusRect ? statusRect.w + 8 : 0), y, width - (statusRect ? statusRect.w + 8 : 0), DENSE_CHROME_H),
+        DENSE_CAPTION_PT, 600, measurer, 1);
+      y += DENSE_CHROME_H + 4;
+    }
+    const evidenceRect = hasEvidence(item.detail) ? makeRect(x, r.y + r.h - 8 - DENSE_CHROME_H, width, DENSE_CHROME_H) : undefined;
+    const detailBottom = evidenceRect ? evidenceRect.y - 4 : r.y + r.h - 8;
+    const detail = item.detail ? fittedText(item.detail.text, textRect(x, y, width, detailBottom - y), typography.bodyPt, 400, measurer) : undefined;
+    return { sourceIndex, rect: r, markerRect: makeRect(r.x + 16, r.y + 8, 32, 32), lead, detail, badge, statusRect, evidenceRect, controlsRect };
+  });
+  return { kind: "bullets", items, omittedSourceIndices: source.items.map((_, index) => index).slice(count) };
+}
+
+function layoutDenseTable(source: TableSlideBlock, candidate: TableSlideBlock,
+  rect: PitchRect, typography: ComputedSlideTypography, measurer: TextMeasurer): ComputedDenseContent {
+  const columnCount = Math.min(candidate.columns.length, Math.max(2, Math.floor(rect.w / 140)));
+  const headerH = Math.min(rect.h, denseLineHeight(DENSE_CAPTION_PT) * 2 + 16);
+  const headerRect = makeRect(rect.x, rect.y, rect.w, headerH);
+  const widths = candidate.columns.slice(0, columnCount).map((_, index) => columnCount >= 3
+    ? rect.w * (index === 0 ? 0.26 : 0.74 / (columnCount - 1)) : rect.w / columnCount);
+  let columnX = rect.x;
+  const columns = widths.map((width, sourceIndex): ComputedTableColumn => {
+    const r = makeRect(columnX, rect.y, width, headerH);
+    columnX += width;
+    return { sourceIndex, rect: r, header: fittedText(source.columns[sourceIndex],
+      textRect(r.x + 14, r.y + 8, r.w - 28, r.h - 16), DENSE_CAPTION_PT, 700, measurer, 2) };
+  });
+  const bodyH = Math.max(0, rect.h - headerH);
+  let count = candidate.rows.length;
+  const required = (index: number) => denseLineHeight(typography.bodyPt) + 16 +
+    (source.rows[index].cells.some(hasEvidence) ? DENSE_CHROME_H + 4 : 0);
+  while (count > 0 && source.rows.slice(0, count).some((_, index) => required(index) > bodyH / count)) count--;
+  const rowH = count ? bodyH / count : 0;
+  const rows = source.rows.slice(0, count).map((row, sourceIndex): ComputedTableRow => {
+    const rowRect = makeRect(rect.x, rect.y + headerH + sourceIndex * rowH, rect.w, rowH);
+    const controlsRect = makeRect(rowRect.x + rowRect.w - 30, rowRect.y + 4, 26, 26);
+    return { sourceIndex, rect: rowRect, controlsRect, cells: columns.map((column, sourceColumnIndex) => {
+      const cell = row.cells[sourceColumnIndex];
+      const cellRect = makeRect(column.rect.x, rowRect.y, column.rect.w, rowRect.h);
+      const width = cellRect.w - 28 - (sourceColumnIndex === columnCount - 1 ? 30 : 0);
+      const evidenceRect = hasEvidence(cell)
+        ? makeRect(cellRect.x + 14, cellRect.y + cellRect.h - 8 - DENSE_CHROME_H, width, DENSE_CHROME_H) : undefined;
+      return { sourceColumnIndex, cellRect, evidenceRect, text: fittedText(cell?.text ?? "", textRect(cellRect.x + 14, cellRect.y + 8,
+        width, (evidenceRect ? evidenceRect.y - 4 : cellRect.y + cellRect.h - 8) - (cellRect.y + 8)),
+        typography.bodyPt, sourceColumnIndex === 0 ? 700 : 400, measurer) };
+    }) };
+  });
+  return { kind: "table", headerRect, columns, rows,
+    omittedSourceRowIndices: source.rows.map((_, index) => index).slice(count),
+    omittedSourceColumnIndices: source.columns.map((_, index) => index).slice(columnCount) };
+}
+
+function layoutDenseCards(source: CardsSlideBlock, candidate: CardsSlideBlock, rect: PitchRect,
+  slide: PitchSlideV2, typography: ComputedSlideTypography, measurer: TextMeasurer): ComputedDenseContent {
+  const cover = slide.archetype === "hero-cover";
+  const kpi = slide.archetype === "kpi-scorecard";
+  const titlePt = cover ? 16 : typography.cardTitlePt;
+  const titleLine = denseLineHeight(titlePt);
+  const bodyLine = denseLineHeight(typography.bodyPt);
+  let count = Math.min(candidate.items.length, cover ? 4 : 6);
+  let rects: PitchRect[] = [];
+  while (count > 0) {
+    rects = layoutCardGrid(rect, source.items.slice(0, count), slide.variant, slide.archetype);
+    const fits = rects.every((r, index) => {
+      const item = source.items[index];
+      const image = !cover && !kpi && Boolean(item.imageResourceId || item.imageUrl);
+      const minHeight = 32 + (cover ? 0 : DENSE_CHROME_H + 4) + (item.badge ? DENSE_CHROME_H + 4 : 0) +
+        titleLine + (cover ? 0 : bodyLine + 6) + (hasEvidence(item.body) && !cover ? DENSE_CHROME_H + 4 : 0) + (image ? 80 : 0);
+      return r.h >= minHeight && r.w >= (cover ? 180 : 220);
+    });
+    if (fits) break;
+    count--;
+  }
+  const items = source.items.slice(0, count).map((item, sourceIndex): ComputedCardItem => {
+    const r = rects[sourceIndex];
+    const x = r.x + 16;
+    const width = r.w - 32;
+    let y = r.y + 16;
+    const controlsRect = cover ? undefined : makeRect(x, y, width, DENSE_CHROME_H);
+    if (controlsRect) y += DENSE_CHROME_H + 4;
+    const hasImage = !cover && !kpi && Boolean(item.imageResourceId || item.imageUrl);
+    const evidenceRect = hasEvidence(item.body) && !cover ? makeRect(x, r.y + r.h - 16 - DENSE_CHROME_H, width, DENSE_CHROME_H) : undefined;
+    const bottom = evidenceRect ? evidenceRect.y - 4 : r.y + r.h - 16;
+    let imageRect: PitchRect | undefined;
+    if (hasImage) {
+      const maximum = bottom - y - titleLine - bodyLine - 12 - (item.badge ? DENSE_CHROME_H + 4 : 0);
+      const imageH = Math.min(180, Math.max(72, Math.floor(r.h * 0.3)), maximum);
+      imageRect = makeRect(x, y, width, imageH);
+      y += imageH + 8;
+    }
+    let badge: ComputedPitchTextBox | undefined;
+    if (item.badge) {
+      badge = fittedText(item.badge, textRect(x, y, width, DENSE_CHROME_H), DENSE_CAPTION_PT, 700, measurer, 1);
+      y += DENSE_CHROME_H + 4;
+    }
+    let metric: ComputedCardItem["metric"];
+    if (item.metric && !cover) {
+      const available = bottom - y - titleLine - bodyLine - 12;
+      const valueWidth = item.metric.unit ? width * 0.62 : width;
+      for (let fontPt = kpi ? 34 : 23; fontPt >= 15; fontPt--) {
+        const height = Math.min(available, denseLineHeight(fontPt) * 2);
+        if (height < denseLineHeight(fontPt)) continue;
+        const value = fittedText(item.metric.value, textRect(x, y, valueWidth, height), fontPt, 800, measurer, 2);
+        const unit = item.metric.unit ? fittedText(item.metric.unit,
+          textRect(x + valueWidth + 6, y, width - valueWidth - 6, height), DENSE_CAPTION_PT, 600, measurer) : undefined;
+        if (value.excerpted || unit?.excerpted) continue;
+        const requiredHeight = (box: ComputedPitchTextBox) => box.lineHeightPx * Math.max(1,
+          pitchTextLineCount(box.text, box.rect.w, box.fontPt, box.fontWeight, measurer));
+        const needed = Math.max(requiredHeight(value), unit ? requiredHeight(unit) : 0);
+        metric = { value: { ...value, rect: makeRect(value.rect.x, value.rect.y, value.rect.w, needed), maxLines: Math.floor(needed / value.lineHeightPx) },
+          ...(unit ? { unit: { ...unit, rect: makeRect(unit.rect.x, unit.rect.y, unit.rect.w, needed), maxLines: Math.floor(needed / unit.lineHeightPx) } } : {}) };
+        y += needed + 6;
+        for (const field of ["delta", "sample"] as const) {
+          if (!item.metric[field] || bottom - y - titleLine - bodyLine - 12 < DENSE_CHROME_H) continue;
+          const box = fittedText(item.metric[field], textRect(x, y, width, DENSE_CHROME_H), DENSE_CAPTION_PT, field === "delta" ? 700 : 400, measurer, 1);
+          if (field === "delta" && box.excerpted) continue;
+          metric[field] = box;
+          y += DENSE_CHROME_H + 4;
+        }
+        break;
+      }
+    }
+    const titleH = cover ? bottom - y : Math.min(titleLine * 2, Math.max(titleLine, bottom - y - bodyLine - 6));
+    const title = fittedText(item.title, textRect(x, y, width, titleH), titlePt, 700, measurer, 2);
+    y += titleH + 6;
+    const body = cover ? undefined : fittedText(item.body.text, textRect(x, y, width, bottom - y), typography.bodyPt, 400, measurer);
+    return { sourceIndex, cardId: item.id, rect: r, imageRect, badge, title, body, metric, evidenceRect, controlsRect };
+  });
+  return { kind: "cards", items, omittedSourceIndices: source.items.map((_, index) => index).slice(count) };
+}
+
+function denseOverflow(source: SlideBlock, candidate: SlideBlock, content: ComputedDenseContent, includeLegacy = true): string[] {
+  const chunks: string[] = [];
+  if (source.kind === "bullets" && candidate.kind === "bullets" && content.kind === "bullets") {
+    source.items.forEach((item, index) => {
+      const visible = content.items.find(entry => entry.sourceIndex === index);
+      const old = candidate.items[index];
+      if (!visible || visible.lead.excerpted || visible.detail?.excerpted || visible.badge?.excerpted ||
+        (includeLegacy && (old?.lead !== item.lead || old?.detail?.text !== item.detail?.text))) appendBlockOverflow({ ...source, items: [item] }, chunks);
+    });
+  } else if (source.kind === "cards" && candidate.kind === "cards" && content.kind === "cards") {
+    source.items.forEach((item) => {
+      const visible = content.items.find(entry => entry.cardId === item.id);
+      const old = candidate.items.find(entry => entry.id === item.id);
+      if (!visible || visible.title.excerpted || visible.body?.excerpted || visible.badge?.excerpted ||
+        (!visible.body && Boolean(item.body.text)) || (includeLegacy && (old?.title !== item.title || old?.body.text !== item.body.text)) ||
+        (item.metric && (!visible.metric || ["unit", "delta", "sample"].some(field =>
+          Boolean(item.metric?.[field as "unit" | "delta" | "sample"]) &&
+          (!visible.metric?.[field as "unit" | "delta" | "sample"] || visible.metric[field as "unit" | "delta" | "sample"]?.excerpted))))) {
+        appendBlockOverflow({ ...source, items: [item] }, chunks);
+      }
+    });
+  } else if (source.kind === "table" && candidate.kind === "table" && content.kind === "table") {
+    if (content.omittedSourceColumnIndices.length || content.columns.some(column => column.header.excerpted)) {
+      chunks.push(`Table columns: ${source.columns.join(" | ")}`);
+    }
+    source.rows.forEach((row, index) => {
+      const visible = content.rows.find(entry => entry.sourceIndex === index);
+      if (!visible || row.cells.length > content.columns.length || visible.cells.some(cell => cell.text.excerpted) ||
+        (includeLegacy && row.cells.some((cell, ci) => candidate.rows[index]?.cells[ci]?.text !== cell.text))) chunks.push(formatTableRowOverflow(source, index));
+    });
+  }
+  return chunks;
+}
+
+function applyDenseLayout(source: SlideBlock, candidate: SlideBlock, layout: ComputedBlockRect,
+  slide: PitchSlideV2, typography: ComputedSlideTypography, measurer: TextMeasurer): string[] | undefined {
+  const build = (rect: PitchRect): ComputedDenseContent | undefined => {
+    if (source.kind === "bullets" && candidate.kind === "bullets") return layoutDenseBullets(source, candidate, rect, typography, measurer);
+    if (source.kind === "table" && candidate.kind === "table") return layoutDenseTable(source, candidate, rect, typography, measurer);
+    if (source.kind === "cards" && candidate.kind === "cards") return layoutDenseCards(source, candidate, rect, slide, typography, measurer);
+    return undefined;
+  };
+  let content = build(layout.rect);
+  if (!content) return undefined;
+  if (denseOverflow(source, candidate, content, false).length) {
+    layout.excerptCueRect = makeRect(layout.rect.x, layout.rect.y + layout.rect.h - DENSE_CUE_H, layout.rect.w, DENSE_CUE_H);
+    content = build(makeRect(layout.rect.x, layout.rect.y, layout.rect.w, layout.rect.h - DENSE_CUE_H - 6))!;
+  }
+  layout.contentLayout = content;
+  if (content.kind !== "table") layout.itemRects = content.items.map(item => item.rect);
+  return denseOverflow(source, candidate, content);
+}
+
 /**
  * Computes exact deterministic 16:9 presentation coordinates (`13.333 × 7.5 in`
  * and `1600 × 900` virtual px) for a single PitchSlideV2.
@@ -686,7 +1106,7 @@ export function computeSlideLayout(
   const activeTheme = theme ?? getPresentationTheme();
   const activeMeasurer = measurer ?? new HeadlessTextMeasurer();
   const grounding = collectPitchSlideGrounding(slide);
-  const { normalized, overflowMovedToNotes, itemPressure } = enforceDensityCaps(slide, activeMeasurer);
+  const { normalized, overflowMovedToNotes, itemPressure, headerOverflow, blockOverflow } = enforceDensityCaps(slide, activeMeasurer);
   const originalKeys = new Set(getPitchGroundedTextEntries(slide).map((entry) => entry.key));
   const retainedKeys = new Set(getPitchGroundedTextEntries(normalized).map((entry) => entry.key));
   const originalSurfaces = new Map(getPitchTextSurfaceEntries(slide).map((entry) => [entry.key, entry.text]));
@@ -740,10 +1160,21 @@ export function computeSlideLayout(
     footerH,
   );
   const footerCounterRect = makeRect(footerRect.x + footerRect.w - 184, footerRect.y, 184, footerH);
+  const footerLineHeight = denseLineHeight(typography.captionPt);
+  // Reserve the HTML progress rule and keep native right-aligned glyphs clear of the edge.
+  const footerCounterTextRect = makeRect(footerCounterRect.x + 66, footerRect.y + (footerH - footerLineHeight) / 2,
+    footerCounterRect.w - 74, footerLineHeight);
   const footerWarningRect = grounding.hasWarnings
     ? makeRect(footerCounterRect.x - 280, footerRect.y + 6, 264, 32)
     : undefined;
   const footerTextRect = makeRect(footerRect.x, footerRect.y, (footerWarningRect?.x ?? footerCounterRect.x) - footerRect.x - 16, footerH);
+  const footerEvidenceRect = hasEvidence(slide.footerTakeaway)
+    ? makeRect(footerTextRect.x + footerTextRect.w - 160, footerRect.y + (footerH - DENSE_CHROME_H) / 2, 160, DENSE_CHROME_H)
+    : undefined;
+  const footerTakeaway = slide.footerTakeaway ? fitPitchFooterText(slide.footerTakeaway.text,
+    { footerTextRect, footerEvidenceRect, typography }, 600, activeMeasurer) : undefined;
+  const footerOverflow = footerTakeaway?.excerpted && slide.footerTakeaway
+    ? [`Footer takeaway: ${formatGroundedOverflow(slide.footerTakeaway)}`] : [];
 
   const hasHeroVisual =
     normalized.archetype === "hero-cover" &&
@@ -764,25 +1195,22 @@ export function computeSlideLayout(
     headerRect = makeRect(marginX, 220, Math.round(contentW * 0.86), 350);
     bodyRect = makeRect(marginX, 590, contentW, 180);
   } else {
-    const headlineLines = measureTextLineCount(
-      activeMeasurer,
-      normalized.headline,
-      typography.headlinePt,
-      700,
-      contentW,
-    );
-    const hasEyebrow = Boolean(normalized.eyebrow);
-    const hasSub = Boolean(normalized.subheadline);
-    const headerH = Math.min(
-      210,
-      (hasEyebrow ? 30 : 0) +
-        Math.max(1, Math.min(2, headlineLines)) * Math.round(typography.headlinePt * 2.15) +
-        (hasSub ? 44 : 16),
-    );
+    const textW = contentW - (activeTheme.headerRuleStyle === "left-bar" ? 20 : 0);
+    const headlineLines = headerLineCount(normalized.headline, textW, typography.headlinePt, 700, activeMeasurer);
+    const headerH = (normalized.eyebrow ? denseLineHeight(typography.captionPt) + 8 : 0) +
+      headlineLines * denseLineHeight(typography.headlinePt) +
+      (normalized.subheadline ? 12 + headerLineCount(normalized.subheadline, textW, typography.subheadlinePt, 400, activeMeasurer) * denseLineHeight(typography.subheadlinePt) : 0);
     headerRect = makeRect(marginX, marginTop, contentW, headerH);
     const bodyTop = headerRect.y + headerRect.h + 24;
     const bodyH = Math.max(260, footerRect.y - 20 - bodyTop);
     bodyRect = makeRect(marginX, bodyTop, contentW, bodyH);
+  }
+  const headerLayout = layoutHeader(normalized, headerRect, typography, activeTheme, activeMeasurer);
+  for (const [field, label] of [["eyebrow", "Eyebrow"], ["headline", "Headline"], ["subheadline", "Subtitle"]] as const) {
+    if (headerLayout[field]?.excerpted && slide[field]) {
+      const entry = `${label}: ${slide[field]!.trim()}`;
+      if (!headerOverflow.includes(entry)) headerOverflow.push(entry);
+    }
   }
 
   // Compute block rects based on archetype + blocks composition
@@ -971,6 +1399,18 @@ export function computeSlideLayout(
     }
   }
 
+  // Dense fields are fitted from original source, never from earlier excerpts.
+  // The normalized slide remains a compatibility display projection, not storage.
+  for (const layout of blockRects) {
+    const source = slide.blocks.find(block => block.id === layout.blockId);
+    const candidate = normalized.blocks.find(block => block.id === layout.blockId);
+    if (!source || !candidate) continue;
+    const chunks = applyDenseLayout(source, candidate, layout, normalized, typography, activeMeasurer);
+    if (chunks) blockOverflow.set(source.id, chunks);
+  }
+  const overflowChunks = [...headerOverflow, ...footerOverflow, ...slide.blocks.flatMap(block => blockOverflow.get(block.id) ?? [])];
+  const notesTruncated = assignDeliveryOverflow(normalized, overflowChunks);
+
   // Approximate whitespace ratio (stage negative space outside tight content regions)
   const stageArea = PITCH_STAGE_WIDTH_PX * PITCH_STAGE_HEIGHT_PX;
   const occupied =
@@ -986,17 +1426,22 @@ export function computeSlideLayout(
     stageWidthIn: PITCH_STAGE_WIDTH_IN,
     stageHeightIn: PITCH_STAGE_HEIGHT_IN,
     headerRect,
+    headerLayout,
     bodyRect,
     footerRect,
     footerTextRect,
+    footerTakeaway,
+    footerEvidenceRect,
     footerCounterRect,
+    footerCounterTextRect,
     footerWarningRect,
     grounding,
     blockRects,
     densityTier,
     typography,
     normalizedSlide: normalized,
-    overflowMovedToNotes,
+    overflowMovedToNotes: overflowChunks.length > 0,
+    notesTruncated,
     estimatedWhitespaceRatio,
   };
 }
