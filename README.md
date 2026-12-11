@@ -106,6 +106,8 @@ To reuse the engine or embed the React editor in another project, see the
 [SDK integration guide](docs/PACKAGES.md) and [standalone React example](examples/embedded-editor/).
 Maintainers: see the [npm release runbook](packages/AGENTS.md) for initial authorization and daily releases.
 
+Product planning: see the [competitive strategy and execution plan (Chinese, 2026-12-11)](docs/COMPETITIVE_STRATEGY_AND_EXECUTION_PLAN_2026-12-11.md) for current competitor comparisons, positioning hypotheses, and the proposed implementation roadmap.
+
 ## Getting Started
 
 ### Prerequisites
