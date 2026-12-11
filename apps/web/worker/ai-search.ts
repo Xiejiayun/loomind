@@ -948,6 +948,50 @@ function canonicalizeWebUrl(rawUrl: string): string | null {
   }
 }
 
+function imageTitleQuality(title: string | undefined): number {
+  if (!title) return 0;
+  return /^(?:(?:img|image|photo|picture|thumbnail)[\s_-]*\d*|图片\s*\d*)$/i.test(title) ? 1 : 2;
+}
+
+function mergeSearchImage(
+  out: SearchImageResult[],
+  seen: Map<string, SearchImageResult>,
+  image: SearchImageResult,
+): void {
+  const imageUrl = image.imageUrl.trim();
+  if (!isPublicHttpsImageUrl(imageUrl) || isLowQualityImageUrl(imageUrl)) return;
+  const key = normalizeImageDedupeKey(imageUrl);
+  const source = image.sourceUrl ? canonicalizeWebUrl(image.sourceUrl) : null;
+  // An image URL is not evidence of its source page. Keep the slot available for
+  // a later structured result that actually identifies the artwork/entity page.
+  const sourceUrl = source && normalizeImageDedupeKey(source) !== key ? source : undefined;
+  const title = image.title?.trim().slice(0, 120) || undefined;
+  const existing = seen.get(key);
+  if (existing) {
+    if (!existing.sourceUrl && sourceUrl) existing.sourceUrl = sourceUrl;
+    if (imageTitleQuality(title) > imageTitleQuality(existing.title)) existing.title = title;
+    return;
+  }
+  const merged: SearchImageResult = {
+    imageUrl,
+    ...(sourceUrl ? { sourceUrl } : {}),
+    ...(title ? { title } : {}),
+    domain: normalizeHost(new URL(imageUrl).hostname),
+  };
+  seen.set(key, merged);
+  out.push(merged);
+}
+
+/** Preserve first-seen image order/URLs while filling richer metadata from duplicates. */
+export function mergeSearchImages(...groups: (readonly SearchImageResult[])[]): SearchImageResult[] {
+  const images: SearchImageResult[] = [];
+  const seen = new Map<string, SearchImageResult>();
+  for (const group of groups) {
+    for (const image of group) mergeSearchImage(images, seen, image);
+  }
+  return images;
+}
+
 function readUrlString(value: unknown): string | undefined {
   if (typeof value === "string") {
     const trimmed = value.trim();
@@ -1018,7 +1062,7 @@ function getGatewaySearchResult(
     descriptionKind?: SearchDescriptionKind;
   }> = [];
   const images: SearchImageResult[] = [];
-  const seenImages = new Set<string>();
+  const seenImages = new Map<string, SearchImageResult>();
   const briefParts: string[] = [];
 
   for (const message of output) {
@@ -1101,22 +1145,19 @@ function getGatewaySearchResult(
 function extractImagesFromRecord(
   record: Record<string, unknown>,
   out: SearchImageResult[],
-  seen: Set<string>,
+  seen: Map<string, SearchImageResult>,
   fallbackTitle?: string,
 ) {
   const pushImage = (rawImgUrl: unknown, rawSourceUrl?: unknown, rawTitle?: unknown) => {
     const imgUrl = readUrlString(rawImgUrl);
     if (!imgUrl || !isPublicHttpsImageUrl(imgUrl) || isLowQualityImageUrl(imgUrl)) return;
-    const dedupeKey = normalizeImageDedupeKey(imgUrl);
-    if (seen.has(dedupeKey)) return;
-    seen.add(dedupeKey);
     const rawSource = readUrlString(rawSourceUrl);
     const sourceUrl = rawSource ? canonicalizeWebUrl(rawSource) ?? undefined : undefined;
     const title =
       typeof rawTitle === "string" && rawTitle.trim()
         ? rawTitle.trim().slice(0, 120)
         : fallbackTitle?.slice(0, 120);
-    out.push({
+    mergeSearchImage(out, seen, {
       imageUrl: imgUrl,
       ...(sourceUrl ? { sourceUrl } : {}),
       ...(title ? { title } : {}),
@@ -1218,7 +1259,7 @@ export function parseGrokMediaSearchResponse(
     provider?: SearchProvider;
   }> = [];
   const images: SearchImageResult[] = [];
-  const seenImages = new Set<string>();
+  const seenImages = new Map<string, SearchImageResult>();
   const briefParts: string[] = [];
 
   for (const call of [...webCalls, ...xCalls]) {
@@ -1326,15 +1367,11 @@ export function parseGrokMediaSearchResponse(
         for (const match of mdImages) {
           const imgUrl = match[2].trim();
           if (isPublicHttpsImageUrl(imgUrl) && !isLowQualityImageUrl(imgUrl)) {
-            const dedupeKey = normalizeImageDedupeKey(imgUrl);
-            if (!seenImages.has(dedupeKey)) {
-              seenImages.add(dedupeKey);
-              images.push({
-                imageUrl: imgUrl,
-                ...(match[1].trim() ? { title: match[1].trim() } : {}),
-                domain: normalizeHost(new URL(imgUrl).hostname),
-              });
-            }
+            mergeSearchImage(images, seenImages, {
+              imageUrl: imgUrl,
+              ...(match[1].trim() ? { title: match[1].trim() } : {}),
+              domain: normalizeHost(new URL(imgUrl).hostname),
+            });
           }
         }
         for (const candidate of extractBalancedJsonObjects(text)) {
@@ -1724,7 +1761,7 @@ export async function searchWithProGateway(
       const angleCoverage: SearchAngleCoverage[] = [];
       const allAngleSources: SearchSource[] = [];
       const allAngleImages: SearchImageResult[] = [];
-      const seenAngleImages = new Set<string>();
+      const seenAngleImages = new Map<string, SearchImageResult>();
       const briefSections: string[] = [];
 
       for (let i = 0; i < activeAngles.length; i++) {
@@ -1740,10 +1777,7 @@ export async function searchWithProGateway(
           });
           allAngleSources.push(...outcome.value.sources);
           for (const img of outcome.value.images) {
-            const key = normalizeImageDedupeKey(img.imageUrl);
-            if (seenAngleImages.has(key)) continue;
-            seenAngleImages.add(key);
-            allAngleImages.push(img);
+            mergeSearchImage(allAngleImages, seenAngleImages, img);
           }
           if (outcome.value.researchBrief) {
             briefSections.push(`[Angle: ${angleItem.angle} | ${angleItem.query}]\n${outcome.value.researchBrief}`);
@@ -1858,15 +1892,7 @@ export async function searchWithProGateway(
       if (mediaSettled && mediaResolved) {
         const mergedRaw: SearchSource[] = [];
         const seenUrls = new Set<string>();
-        const mergedImages: SearchImageResult[] = [];
-        const seenImgs = new Set<string>();
-
-        for (const img of [...primaryResult.images, ...mediaResolved.images]) {
-          const dedupeKey = normalizeImageDedupeKey(img.imageUrl);
-          if (seenImgs.has(dedupeKey)) continue;
-          seenImgs.add(dedupeKey);
-          mergedImages.push(img);
-        }
+        const mergedImages = mergeSearchImages(primaryResult.images, mediaResolved.images);
         const imgBySource = new Map<string, string>();
         for (const img of mergedImages) {
           const key = img.sourceUrl ? canonicalizeWebUrl(img.sourceUrl) : null;
@@ -2000,15 +2026,7 @@ export async function searchWithProGateway(
     // Merge primary authoritative sources + Grok social/image sources without losing X posts.
     const mergedRaw: SearchSource[] = [];
     const seenUrls = new Set<string>();
-    const mergedImages: SearchImageResult[] = [];
-    const seenImgs = new Set<string>();
-
-    for (const img of [...primaryResult.images, ...grokResult.images]) {
-      const dedupeKey = normalizeImageDedupeKey(img.imageUrl);
-      if (seenImgs.has(dedupeKey)) continue;
-      seenImgs.add(dedupeKey);
-      mergedImages.push(img);
-    }
+    const mergedImages = mergeSearchImages(primaryResult.images, grokResult.images);
 
     const imgBySource = new Map<string, string>();
     for (const img of mergedImages) {

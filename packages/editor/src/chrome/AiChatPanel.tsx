@@ -69,6 +69,7 @@ import {
   PivotSuggestionsBar,
 } from "./AiIntentWidgets.js";
 import { collectSearchImages, collectSearchSources, filterVisibleExecutionSteps } from "./ai-search-sources.js";
+import { persistAiImages, prepareAiImage, type AiImagePersistenceResult } from "./ai-image-persistence.js";
 import { EditorConfirmDialog } from "./EditorConfirmDialog.js";
 import { isImeComposingEvent } from "./input-guards.js";
 
@@ -172,6 +173,8 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
   const [brokenImageUrls, setBrokenImageUrls] = useState<Record<string, true>>({});
   const [previewImage, setPreviewImage] = useState<AiSearchImage | null>(null);
   const [insertedImageUrl, setInsertedImageUrl] = useState<string | null>(null);
+  const [imageInsertPending, setImageInsertPending] = useState(false);
+  const [imageInsertError, setImageInsertError] = useState<string | null>(null);
 
   // Track doc mutation version so Undo button is ONLY active on the latest AI mutation
   // before any manual user edit, and pivot chips gently fade out once the user starts editing manually.
@@ -366,6 +369,40 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
     void chatPersistence.saveMessages(nextMessages);
   };
 
+  const imagePersistenceStep = (result: AiImagePersistenceResult, alreadySaved = 0): AiExecutionStep => ({
+    id: "media-persist", phase: "execute", status: result.failed ? "error" : "done",
+    title: t.aiChat.imageSaved(alreadySaved + result.saved, result.failed),
+    ...(result.failed ? { detail: t.aiChat.imageSaveFailure } : {}),
+    count: alreadySaved + result.saved, images: result.images,
+  });
+
+  const retryImagePersistence = async (msg: AiChatMessage) => {
+    if (busy || readOnly) return;
+    const previous = msg.steps?.find((step) => step.id === "media-persist");
+    if (!previous?.images?.length) return;
+    setBusy(true);
+    const controller = new AbortController();
+    abortRef.current = controller;
+    try {
+      const result = await persistAiImages(adapter, sheet.id, {
+        signal: controller.signal,
+        proxyUrlBuilder: aiRuntime?.imageProxyUrlBuilder,
+        onlyUrls: new Set(previous.images.map((image) => image.imageUrl)),
+      });
+      if (!mountedRef.current || controller.signal.aborted) return;
+      const step = imagePersistenceStep(result, previous.count ?? 0);
+      step.images = previous.images;
+      const next = messagesRef.current.map((message) => message.id === msg.id
+        ? { ...message, steps: upsertStepList(message.steps, step) } : message);
+      messagesRef.current = next;
+      setMessages(next);
+      persistSnapshot(next);
+    } finally {
+      if (abortRef.current === controller) abortRef.current = null;
+      if (mountedRef.current) setBusy(false);
+    }
+  };
+
   const executePrompt = async (
     rawText: string | undefined,
     explicitAction?: NodeAiActionKind | "generate_map",
@@ -532,6 +569,17 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
         reviewMode: effectiveReviewMode,
         signal: controller.signal,
         onEvent,
+        finalizeAppliedImages: async (coalesceKey) => {
+          if (Object.values(adapter.getDocument().assets).some((asset) => asset.resourceId.startsWith("img-web-") && asset.externalUrl && !asset.dataBase64)) {
+            onEvent({ event: "step", data: { id: "media-persist", phase: "execute", status: "running", title: t.aiChat.imageSaving } });
+          }
+          const persisted = await persistAiImages(adapter, sheet.id, {
+            signal: controller.signal,
+            proxyUrlBuilder: aiRuntime?.imageProxyUrlBuilder,
+            commandOptions: { coalesceKey, coalesceWindowMs: null },
+          });
+          return persisted.images.length ? imagePersistenceStep(persisted) : undefined;
+        },
       });
 
       if (result.proposals && result.proposals.length > 0) {
@@ -860,9 +908,11 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
   const insertTargetTopicTitle =
     activeTopicTitle ?? (richTextToPlainText(sheet.rootTopic.title) || t.a11y.untitledTopic);
 
-  const attachSearchImageToTopic = (img: AiSearchImage) => {
-    if (readOnly) return;
+  const attachSearchImageToTopic = async (img: AiSearchImage) => {
+    if (readOnly || busy || imageInsertPending) return;
     const targetId = hasTopic(insertTargetTopicId) ? insertTargetTopicId : sheet.rootTopic.id;
+    const startingSheet = adapter.getDocument().sheets.find((entry) => entry.id === sheet.id);
+    const startingImage = startingSheet && findTopicLocation(startingSheet, targetId)?.topic.image;
     const attachment = buildExternalImageAttachment({
       url: img.imageUrl,
       sourceUrl: img.sourceUrl,
@@ -870,13 +920,29 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
       pos: "top",
     });
     if (!attachment) return;
-    adapter.applyCommand({
+    setImageInsertPending(true);
+    setImageInsertError(null);
+    const prepared = await prepareAiImage(attachment.asset, { proxyUrlBuilder: aiRuntime?.imageProxyUrlBuilder });
+    if (!mountedRef.current) return;
+    setImageInsertPending(false);
+    if (!prepared.ok) {
+      setImageInsertError(img.imageUrl);
+      return;
+    }
+    const currentSheet = adapter.getDocument().sheets.find((entry) => entry.id === sheet.id);
+    const currentTarget = currentSheet && findTopicLocation(currentSheet, targetId)?.topic;
+    if (!currentTarget || currentTarget.image !== startingImage) return;
+    const rejected = adapter.applyCommand({
       type: "topic/setImage",
       sheetId: sheet.id,
       topicId: targetId,
-      image: attachment.image,
-      asset: attachment.asset,
+      image: { ...attachment.image, width: prepared.displayWidth, height: prepared.displayHeight },
+      asset: prepared.asset,
     });
+    if (rejected) {
+      setImageInsertError(img.imageUrl);
+      return;
+    }
     setInsertedImageUrl(img.imageUrl);
     window.setTimeout(() => {
       setInsertedImageUrl((cur) => (cur === img.imageUrl ? null : cur));
@@ -947,8 +1013,9 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
                     type="button"
                     onClick={(e) => {
                       e.stopPropagation();
-                      attachSearchImageToTopic(img);
+                      void attachSearchImageToTopic(img);
                     }}
+                    disabled={busy || imageInsertPending}
                     title={isInserted ? t.aiChat.searchImageInserted : insertLabel}
                     aria-label={isInserted ? t.aiChat.searchImageInserted : insertLabel}
                     className={`absolute right-1.5 top-1.5 inline-flex h-6 w-6 items-center justify-center rounded-md border backdrop-blur-md transition ${
@@ -1180,6 +1247,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
           messages.map((msg) => {
             const isLatestAssistant = msg.id === latestAssistantId;
             const canShowUndo = msg.id === undoableMsgId;
+            const imagePersistence = msg.steps?.find((step) => step.id === "media-persist");
             const showPivots =
               !readOnly &&
               !msg.pending &&
@@ -1285,6 +1353,19 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
                       />
                     )}
 
+                    {imagePersistence && (
+                      <div className="space-y-1 text-[11px]" role="status">
+                        <p>{imagePersistence.title}</p>
+                        {imagePersistence.status === "error" && !readOnly && (
+                          <button type="button" disabled={busy} className="underline" onClick={() => void retryImagePersistence(msg)}>
+                            {t.aiChat.imageSaveRetry}
+                          </button>
+                        )}
+                      </div>
+                    )}
+                    {imageInsertError && collectSearchImages(msg.steps).some((image) => image.imageUrl === imageInsertError) && (
+                      <p role="alert" className="text-[11px] text-amber-600">{t.aiChat.imageSaveFailure}</p>
+                    )}
                     {renderSearchImages(msg)}
                     {renderSearchSources(msg)}
 
@@ -1865,7 +1946,8 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
                   {!readOnly && (
                     <button
                       type="button"
-                      onClick={() => attachSearchImageToTopic(previewImage)}
+                      onClick={() => void attachSearchImageToTopic(previewImage)}
+                      disabled={busy || imageInsertPending}
                       className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--lm-button)] px-3 py-1.5 text-xs font-semibold text-[var(--lm-button-text)] transition hover:bg-[var(--lm-button-hover)]"
                     >
                       {insertedImageUrl === previewImage.imageUrl ? (

@@ -122,6 +122,7 @@ export function useWebAiRuntime(tier: AiTier, onUpgradeToPro?: () => void, owner
     () => ({
       tier,
       transport: sharedTransport,
+      imageProxyUrlBuilder: (externalUrl) => `/api/assets/proxy?url=${encodeURIComponent(externalUrl)}`,
       config,
       loading,
       onMeta,

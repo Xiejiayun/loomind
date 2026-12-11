@@ -450,7 +450,7 @@ describe("required Pro web search through the Worker", () => {
     expect(events.at(-1)?.event).toBe("done");
   });
 
-  it("falls back to primary model and shared citation URLs when dedicated router fails or returns empty, and enriches pre-fetched searchImages", async () => {
+  it("reserves shared-source images before using the primary matcher for candidates left by an empty router", async () => {
     const ngSunflowersPage = "https://www.nationalgallery.org.uk/paintings/vincent-van-gogh-sunflowers";
     const momaStarryPage = "https://www.moma.org/collection/works/79802";
     const sunflowersImg = "https://www.nationalgallery.org.uk/media/33443/n-3863-00-000084-hd.jpg";
@@ -490,9 +490,7 @@ describe("required Pro web search through the Worker", () => {
               {
                 title: "《星月夜》",
                 subtitle: "MoMA 1889",
-                citations: [
-                  { id: "c2", sourceName: "MoMA", sourceKind: "search", url: momaStarryPage },
-                ],
+                // No exact page citation: this remaining cross-language candidate needs the model.
               },
             ],
           },
@@ -577,11 +575,10 @@ describe("required Pro web search through the Worker", () => {
         }
         if (body.instructions?.includes("image-to-node matcher")) {
           primaryMatcherCalls += 1;
-          // Primary matcher via /responses matches Starry Night (with string imageIndex) but omits Sunflowers;
-          // citation-URL heuristic should still fill Sunflowers cleanly!
+          // Sunflowers is already attached and excluded from this request. Remaining image 0 is Starry Night.
           return Promise.resolve(Response.json({
             output_text: JSON.stringify({
-              assignments: [{ path: "0-1-0", imageIndex: "1", alt: "《星月夜》" }],
+              assignments: [{ path: "0-1-0", imageIndex: "0", alt: "《星月夜》" }],
             }),
           }));
         }
@@ -703,7 +700,7 @@ describe("required Pro web search through the Worker", () => {
       (e) => e.event === "step" && e.data.id === "media-enrich" && e.data.status === "done",
     );
     expect(enrichDone?.data).toMatchObject({
-      title: "无需额外配图",
+      title: "找到 1 张图片 · 已配 0 张 · 待确认 1 张",
       detail: "语义匹配未返回有效结果，规则匹配也未命中",
     });
   });
@@ -905,8 +902,8 @@ describe("required Pro web search through the Worker", () => {
         (e) => e.event === "step" && e.data.id === "media-enrich" && e.data.status === "done",
       );
       expect(enrichDone?.data).toMatchObject({
-        title: "无需额外配图",
-        detail: "配图超时已跳过",
+        title: "找到 1 张图片 · 已配 0 张 · 待确认 1 张",
+        detail: "配图超时；已保留 0 张证据匹配图片",
       });
       expect(events.some((e) => e.event === "error")).toBe(false);
       expect(events.at(-1)?.event).toBe("done");
