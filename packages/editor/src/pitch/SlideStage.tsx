@@ -32,7 +32,9 @@ export interface SlideStageProps {
   onOpenImagePicker?: (trigger: ImagePickerTrigger) => void;
 }
 
-export const SlideStage: React.FC<SlideStageProps> = ({
+// Presenter timer updates leave these props unchanged; shallow memoization keeps
+// those updates outside the canonical renderer without hiding content changes.
+export const SlideStage: React.FC<SlideStageProps> = React.memo(({
   doc,
   sheetId,
   slide,
@@ -58,10 +60,12 @@ export const SlideStage: React.FC<SlideStageProps> = ({
     const recompute = () => {
       const rect = el.getBoundingClientRect();
       const pad = mode === "present" ? 16 : 32;
-      const availW = Math.max(160, rect.width - pad);
-      const availH = Math.max(90, rect.height - pad);
+      const availW = Math.max(0, rect.width - pad);
+      const availH = Math.max(0, rect.height - pad);
       const next = Math.min(availW / PITCH_STAGE_WIDTH_PX, availH / PITCH_STAGE_HEIGHT_PX);
-      setScale(Math.max(0.12, Math.min(1.5, next)));
+      // Compact presenter panels can leave less than 108px of height. A minimum
+      // stage size would exceed that space and clip the slide instead of fitting.
+      setScale(Math.min(1.5, next));
     };
 
     recompute();
@@ -80,11 +84,11 @@ export const SlideStage: React.FC<SlideStageProps> = ({
   return (
     <div
       ref={containerRef}
-      className="flex h-full w-full items-center justify-center overflow-hidden"
+      className="flex h-full w-full min-w-0 items-center justify-center overflow-clip"
     >
       <div
         key={slide.slideId}
-        className="mindmap-pitch-slide relative shrink-0 overflow-hidden rounded-xl shadow-2xl ring-1 ring-black/15"
+        className="mindmap-pitch-slide relative shrink-0 overflow-clip rounded-xl shadow-2xl ring-1 ring-black/15"
         style={{ width: scaledW, height: scaledH }}
       >
         <div
@@ -116,7 +120,8 @@ export const SlideStage: React.FC<SlideStageProps> = ({
       </div>
     </div>
   );
-};
+});
+SlideStage.displayName = "SlideStage";
 
 export interface SlideThumbnailProps {
   doc: MindmapDocument;
@@ -128,6 +133,8 @@ export interface SlideThumbnailProps {
   locale: Locale;
   /** Optional explicit thumbnail width in px; when omitted, responsively fills container width at 16:9. */
   width?: number;
+  /** Render selected/next previews immediately; other previews load once visible. */
+  eager?: boolean;
 }
 
 function slideUsesDocContent(slide: PitchSlideV2): boolean {
@@ -150,6 +157,7 @@ function areSlideThumbnailPropsEqual(
     prev.totalSlides !== next.totalSlides ||
     prev.locale !== next.locale ||
     prev.width !== next.width ||
+    prev.eager !== next.eager ||
     prev.sheetId !== next.sheetId
   ) {
     return false;
@@ -161,8 +169,11 @@ function areSlideThumbnailPropsEqual(
     return prevSheet?.title === nextSheet?.title;
   }
   return (
+    prevSheet?.id === nextSheet?.id &&
     prevSheet?.rootTopic === nextSheet?.rootTopic &&
     prevSheet?.floatingTopics === nextSheet?.floatingTopics &&
+    prevSheet?.summaries === nextSheet?.summaries &&
+    prevSheet?.relationships === nextSheet?.relationships &&
     prevSheet?.structure === nextSheet?.structure &&
     prev.doc.assets === next.doc.assets &&
     prevSheet?.title === nextSheet?.title
@@ -170,9 +181,30 @@ function areSlideThumbnailPropsEqual(
 }
 
 export const SlideThumbnail: React.FC<SlideThumbnailProps> = React.memo(
-  ({ doc, sheetId, slide, theme, slideIndex, totalSlides, locale, width }) => {
+  ({ doc, sheetId, slide, theme, slideIndex, totalSlides, locale, width, eager = false }) => {
     const frameRef = useRef<HTMLDivElement>(null);
     const [measuredWidth, setMeasuredWidth] = useState<number>(width ?? 188);
+    const [hasBeenVisible, setHasBeenVisible] = useState(eager);
+
+    useEffect(() => {
+      if (hasBeenVisible) return;
+      if (eager || typeof IntersectionObserver === "undefined") {
+        setHasBeenVisible(true);
+        return;
+      }
+      const el = frameRef.current;
+      if (!el) return;
+      // Keep every fixed-size shell mounted so navigation and drag targets never
+      // change as previews load. Once visible, retain content for smooth scrolling.
+      const observer = new IntersectionObserver((entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          observer.disconnect();
+          setHasBeenVisible(true);
+        }
+      }, { rootMargin: "160px 0px" });
+      observer.observe(el);
+      return () => observer.disconnect();
+    }, [eager, hasBeenVisible]);
 
     useEffect(() => {
       if (width !== undefined) {
@@ -206,6 +238,8 @@ export const SlideThumbnail: React.FC<SlideThumbnailProps> = React.memo(
     return (
       <div
         ref={frameRef}
+        aria-hidden="true"
+        inert
         className="pointer-events-none relative w-full max-w-full overflow-hidden rounded-md ring-1 ring-black/10"
         style={
           width !== undefined
@@ -222,7 +256,7 @@ export const SlideThumbnail: React.FC<SlideThumbnailProps> = React.memo(
             transformOrigin: "top left",
           }}
         >
-          <SlideRenderer
+          {(eager || hasBeenVisible) && <SlideRenderer
             doc={doc}
             sheetId={sheetId}
             slide={slide}
@@ -231,7 +265,7 @@ export const SlideThumbnail: React.FC<SlideThumbnailProps> = React.memo(
             totalSlides={totalSlides}
             locale={locale}
             mode="thumbnail"
-          />
+          />}
         </div>
       </div>
     );

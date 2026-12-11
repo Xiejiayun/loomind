@@ -2,7 +2,10 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   computeSlideLayout,
   generateId,
+  getPalette,
   getPresentationTheme,
+  getSkeleton,
+  hasCustomStructurePlugins,
   hex8ToCss,
   isChineseLocale,
   PITCH_STAGE_HEIGHT_PX,
@@ -16,7 +19,6 @@ import {
   type MindmapDocument,
   type MindmapStructure,
   type MindmapTaskStatus,
-  type MindmapTopic,
   type PitchSlideV2,
   type PresentationThemeSpec,
   type QuadrantPosition,
@@ -265,7 +267,7 @@ const InlineEditable: React.FC<InlineEditableProps> = ({
       cancelledRef.current = false;
       composingRef.current = false;
       setDraft(editSource);
-      inputRef.current?.focus();
+      inputRef.current?.focus({ preventScroll: true });
       inputRef.current?.select();
     }
   }, [editing, editSource]);
@@ -494,46 +496,19 @@ function getSourceDomainLabel(rawUrl?: string): string | undefined {
   }
 }
 
-function findTopicInTree(root: MindmapTopic, targetId: string): MindmapTopic | undefined {
-  if (root.id === targetId) return root;
-  for (const child of root.children) {
-    const found = findTopicInTree(child, targetId);
-    if (found) return found;
-  }
-  return undefined;
-}
-
-function hashSubtreeContent(topic: MindmapTopic | undefined, depth: number): string {
-  if (!topic) return "";
-  const parts: string[] = [
-    topic.id,
-    JSON.stringify(topic.title),
-    topic.subtitle ?? "",
-    topic.task?.status ?? "",
-    topic.collapsed ? "1" : "0",
-    topic.callout ? JSON.stringify(topic.callout.title) : "",
-    topic.labels?.join(",") ?? "",
-    topic.markers?.join(",") ?? "",
-  ];
-  if (depth > 0 && !topic.collapsed) {
-    for (const child of topic.children) {
-      parts.push(hashSubtreeContent(child, depth - 1));
-    }
-  }
-  return parts.join("|");
-}
-
-function fnv1aHex(input: string): string {
-  let hash = 0x811c9dc5;
-  for (let i = 0; i < input.length; i++) {
-    hash ^= input.charCodeAt(i);
-    hash = Math.imul(hash, 0x01000193);
-  }
-  return (hash >>> 0).toString(16).padStart(8, "0");
-}
-
 const SUBTREE_SVG_CACHE = new Map<string, string>();
 const MAX_SUBTREE_SVG_CACHE = 96;
+const SUBTREE_INPUT_IDS = new WeakMap<object, number>();
+let nextSubtreeInputId = 1;
+
+function subtreeInputId(value: object): number {
+  let id = SUBTREE_INPUT_IDS.get(value);
+  if (id === undefined) {
+    id = nextSubtreeInputId++;
+    SUBTREE_INPUT_IDS.set(value, id);
+  }
+  return id;
+}
 
 function svgToDataUrl(svgMarkup: string): string {
   return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgMarkup)}`;
@@ -549,31 +524,30 @@ function getCachedSubtreeSvgDataUrl(
   theme: PresentationThemeSpec,
 ): string {
   const sheet = doc.sheets.find((sh) => sh.id === (sheetId ?? doc.activeSheetId)) ?? doc.sheets[0];
-  let rootTopic: MindmapTopic | undefined;
-  if (sheet) {
-    rootTopic = findTopicInTree(sheet.rootTopic, rootTopicId);
-    if (!rootTopic) {
-      for (const ft of sheet.floatingTopics) {
-        rootTopic = findTopicInTree(ft, rootTopicId);
-        if (rootTopic) break;
-      }
-    }
-    if (!rootTopic) rootTopic = sheet.rootTopic;
-  }
-  const contentHash = fnv1aHex(hashSubtreeContent(rootTopic, maxDepth));
-  const cacheKey = [
-    sheet?.id ?? "",
+  if (!sheet) return "";
+  // Immer/Loro editor snapshots replace changed source objects. Use their weak
+  // identities instead of a partial content hash: the core renderer expands
+  // folded descendants, resolves summary topics, and reads styles/assets/edges.
+  // Ignore deck-only changes; the bounded cache never retains source documents.
+  const cacheKey = JSON.stringify([
+    sheet.id, sheet.title, sheet.structure,
+    subtreeInputId(sheet.rootTopic),
+    subtreeInputId(sheet.floatingTopics),
+    subtreeInputId(sheet.summaries),
+    subtreeInputId(sheet.relationships),
+    subtreeInputId(doc.assets),
     rootTopicId,
     maxDepth,
-    structureOverride ?? sheet?.structure ?? "",
-    (highlightTopicIds ?? []).join(","),
-    theme.id,
-    theme.accentPrimary,
-    theme.bgCanvas,
-    contentHash,
-  ].join("::");
+    structureOverride,
+    highlightTopicIds ?? [],
+    theme,
+    // These public definitions can change in place without changing their IDs.
+    getSkeleton("classic-cards"),
+    getPalette(theme.isDark ? "obsidian-gold" : "minimal-ink"),
+  ]);
 
-  const hit = SUBTREE_SVG_CACHE.get(cacheKey);
+  const cacheable = !hasCustomStructurePlugins();
+  const hit = cacheable ? SUBTREE_SVG_CACHE.get(cacheKey) : undefined;
   if (hit !== undefined) return hit;
 
   let dataUrl = "";
@@ -595,11 +569,13 @@ function getCachedSubtreeSvgDataUrl(
     dataUrl = "";
   }
 
-  if (SUBTREE_SVG_CACHE.size >= MAX_SUBTREE_SVG_CACHE) {
-    const oldest = SUBTREE_SVG_CACHE.keys().next().value;
-    if (oldest !== undefined) SUBTREE_SVG_CACHE.delete(oldest);
+  if (cacheable) {
+    if (SUBTREE_SVG_CACHE.size >= MAX_SUBTREE_SVG_CACHE) {
+      const oldest = SUBTREE_SVG_CACHE.keys().next().value;
+      if (oldest !== undefined) SUBTREE_SVG_CACHE.delete(oldest);
+    }
+    SUBTREE_SVG_CACHE.set(cacheKey, dataUrl);
   }
-  SUBTREE_SVG_CACHE.set(cacheKey, dataUrl);
   return dataUrl;
 }
 
@@ -3452,7 +3428,9 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
         backgroundColor: hex8ToCss(isHero || isDivider ? theme.bgHero : theme.bgCanvas),
         color: hex8ToCss(isHero || isDivider ? theme.textOnHero : theme.textPrimary),
         fontFamily: theme.fontBody,
-        overflow: "hidden",
+        // A transformed stage must clip without becoming a programmatic scroll
+        // container when the browser focuses a control in canonical coordinates.
+        overflow: "clip",
         userSelect: mode === "studio" ? "text" : "none",
       }}
     >

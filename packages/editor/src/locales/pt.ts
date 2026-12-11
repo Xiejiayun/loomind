@@ -206,6 +206,13 @@ export const overrides: DeepPartial<EditorMessages> = {
 
 export const pitchOverrides: EditorMessages["pitch"] = {
   notesBtn: "Notas (N)",
+  closeNotes: "Fechar notas",
+  elapsedTime: "Tempo decorrido",
+  pauseTimer: "Pausar cronómetro",
+  resumeTimer: "Retomar cronómetro",
+  resetTimer: "Reiniciar cronómetro",
+  closeOverview: "Fechar visão geral",
+  goToSlide: (slide, headline) => `Ir para o slide ${slide}: ${headline}`,
   exportPptx: "Exportar .pptx",
   exitTitle: "Sair (Esc)",
   stepHint: "Espaço / → Próximo slide",

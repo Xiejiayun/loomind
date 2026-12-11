@@ -314,6 +314,13 @@ export const overrides: DeepPartial<EditorMessages> = {
 
 export const pitchOverrides: EditorMessages["pitch"] = {
   notesBtn: "備註 (N)",
+  closeNotes: "關閉備註",
+  elapsedTime: "已用時間",
+  pauseTimer: "暫停計時",
+  resumeTimer: "繼續計時",
+  resetTimer: "重設計時",
+  closeOverview: "關閉總覽",
+  goToSlide: (slide, headline) => `跳轉到第 ${slide} 頁：${headline}`,
   exportPptx: "匯出 .pptx",
   exitTitle: "退出 (Esc)",
   stepHint: "Space / → 下一頁",
