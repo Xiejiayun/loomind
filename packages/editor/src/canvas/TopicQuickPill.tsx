@@ -55,8 +55,9 @@ export const TopicQuickPill: React.FC<TopicQuickPillProps> = ({
   if (viewportSize.width <= 0 || viewportSize.height <= 0) return null;
 
   const box = layoutNode.contentBox;
+  const topAnchorWorldY = layoutNode.calloutBox ? Math.min(box.y, layoutNode.calloutBox.y) : box.y;
   const centerX = (box.x + box.width / 2) * camera.scale + camera.x;
-  const topY = box.y * camera.scale + camera.y;
+  const topY = topAnchorWorldY * camera.scale + camera.y;
   const bottomY = (box.y + box.height) * camera.scale + camera.y;
 
   // Hide when node is completely scrolled outside the viewport
@@ -70,7 +71,8 @@ export const TopicQuickPill: React.FC<TopicQuickPillProps> = ({
   }
 
   const placeBelow = topY < 58;
-  const clampedX = Math.max(116, Math.min(viewportSize.width - 116, centerX));
+  const halfPillMargin = Math.min(116, Math.max(88, Math.floor((viewportSize.width - 16) / 2)));
+  const clampedX = Math.max(halfPillMargin, Math.min(viewportSize.width - halfPillMargin, centerX));
   const posY = placeBelow
     ? Math.min(viewportSize.height - 64, bottomY + 12)
     : Math.max(10, topY - 46);
@@ -83,7 +85,7 @@ export const TopicQuickPill: React.FC<TopicQuickPillProps> = ({
       data-topic-quick-pill="true"
       role="toolbar"
       aria-label={t.topic.quickMoreTitle}
-      className="pointer-events-auto absolute z-30 flex -translate-x-1/2 items-center gap-1 rounded-full border border-[var(--lm-border-strong)] bg-[var(--lm-bg-glass)] px-2 py-1 text-[var(--lm-text-primary)] shadow-[0_10px_28px_rgba(0,0,0,0.22)] backdrop-blur-xl"
+      className="pointer-events-auto absolute z-30 flex max-w-[calc(100%-1rem)] -translate-x-1/2 items-center gap-1 rounded-full border border-[var(--lm-border-strong)] bg-[var(--lm-bg-glass)] px-2 py-1 text-[var(--lm-text-primary)] shadow-[0_10px_28px_rgba(0,0,0,0.22)] backdrop-blur-xl"
       style={{ left: clampedX, top: posY }}
       onPointerDown={(e) => e.stopPropagation()}
       onClick={(e) => e.stopPropagation()}

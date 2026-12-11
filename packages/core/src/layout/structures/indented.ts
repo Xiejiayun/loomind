@@ -53,7 +53,11 @@ export const indentedStructurePlugin: StructureLayoutPlugin = {
         if (cursorY < neededCursorY) cursorY = neededCursorY;
       }
 
-      const childX = parentNode.box.x + indentX - Math.min(0, metrics.x);
+      // Ensure indented child cards always start to the right of the parent's vertical trunk
+      // even when the parent has a wide callout (where contentBox.x > box.x) or the child has one.
+      const childContentOffsetX = childM.calloutHeight > 0 ? Math.round((childM.width - childM.contentWidth) * 0.5) : 0;
+      const minChildXForTrunk = trunkX + Math.max(14, indentX - 14) - childContentOffsetX;
+      const childX = Math.max(parentNode.box.x + indentX, minChildXForTrunk) - Math.min(0, metrics.x);
       const childY = cursorY - Math.min(0, metrics.y);
       const subBox = ctx.placeSubtree(
         child,

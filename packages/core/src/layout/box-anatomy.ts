@@ -4,6 +4,43 @@ import type { TextMeasurer } from "./measurer.js";
 import type { NodeMeasurement } from "./types.js";
 
 export const CALLOUT_GAP = 10;
+export const PROVENANCE_BADGE_MAX_WIDTH = 130;
+export const PROVENANCE_BADGE_FONT_SIZE = 9.5;
+export const PROVENANCE_BADGE_FONT_WEIGHT = 600;
+export const CALLOUT_MAX_TEXT_WIDTH = 220;
+
+export interface ProvenanceBadgeInfo {
+  label: string;
+  extraCount: number;
+  fullText: string;
+}
+
+export function formatProvenanceBadge(
+  provenance: NonNullable<MindmapTopic["provenance"]>,
+): ProvenanceBadgeInfo {
+  const firstCite = provenance.citations?.[0];
+  const citeCount = provenance.citations?.length ?? 0;
+  const label = firstCite?.locator?.trim()
+    ? firstCite.locator.trim()
+    : firstCite?.page
+      ? `p.${firstCite.page}`
+      : firstCite?.paragraph
+        ? `§${firstCite.paragraph}`
+        : firstCite?.firstLine
+          ? firstCite.lastLine && firstCite.lastLine !== firstCite.firstLine
+            ? `L${firstCite.firstLine}-${firstCite.lastLine}`
+            : `L${firstCite.firstLine}`
+          : citeCount > 0
+            ? `${citeCount}`
+            : provenance.origin === "source"
+              ? "SRC"
+              : provenance.origin === "ai"
+                ? "AI"
+                : "OK";
+  const extraCount = citeCount > 1 ? citeCount - 1 : 0;
+  const fullText = extraCount > 0 ? `${label} +${extraCount}` : label;
+  return { label, extraCount, fullText };
+}
 
 export function isSingleLineTitle(topic: MindmapTopic): boolean {
   const text = richTextToPlainText(topic.title);
@@ -32,36 +69,28 @@ export function measureTopicBox(
     maxWidth: isSingleLineTitle(topic) ? Infinity : maxTextWidth,
   });
 
-  // Main row horizontal extras
+  // Main row horizontal extras (each sibling item inside the flex row also adds `gap-1.5` = 6px)
   let mainRowExtras = 0;
   if (hasTaskSummary || topic.task) mainRowExtras += 22;
-  if (topic.markers && topic.markers.length > 0) mainRowExtras += topic.markers.length * 20 + 4;
+  if (topic.markers && topic.markers.length > 0) mainRowExtras += topic.markers.length * 22;
   if (topic.stickerId) mainRowExtras += 30;
-  if (topic.href) mainRowExtras += 18;
-  if (topic.note) mainRowExtras += 18;
+  if (topic.href) mainRowExtras += 20;
+  if (topic.note) mainRowExtras += 24;
   if (topic.provenance) {
-    const firstCite = topic.provenance.citations?.[0];
-    const citeCount = topic.provenance.citations?.length ?? 0;
-    const badgeLabel = firstCite?.locator
-      ? firstCite.locator
-      : firstCite?.page
-        ? `p.${firstCite.page}`
-        : firstCite?.paragraph
-          ? `§${firstCite.paragraph}`
-          : citeCount > 0
-            ? `${citeCount}`
-            : topic.provenance.origin === "source"
-              ? "SRC"
-              : topic.provenance.origin === "ai"
-                ? "AI"
-                : "OK";
-    const fullBadgeText = citeCount > 1 ? `${badgeLabel} +${citeCount - 1}` : badgeLabel;
-    const measuredBadge = measurer.measurePlainText(fullBadgeText, {
-      fontSize: 10,
-      fontWeight: 600,
-      maxWidth: 160,
+    const badge = formatProvenanceBadge(topic.provenance);
+    const measuredBadge = measurer.measurePlainText(badge.fullText, {
+      fontSize: PROVENANCE_BADGE_FONT_SIZE,
+      fontWeight: PROVENANCE_BADGE_FONT_WEIGHT,
+      maxWidth: Infinity,
+      fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
     });
-    mainRowExtras += Math.max(30, Math.min(130, Math.ceil(measuredBadge.width) + 24));
+    // Badge chrome: px-1.5 (12px) + 6px dot + 4px gap (+4px gap if +N) + 6px row gap = 28..32px
+    const badgeChrome = badge.extraCount > 0 ? 32 : 28;
+    const badgeOuterW = Math.max(
+      32,
+      Math.min(PROVENANCE_BADGE_MAX_WIDTH, Math.ceil(measuredBadge.width) + badgeChrome - 6),
+    );
+    mainRowExtras += badgeOuterW + 6;
   }
 
   let mainRowWidth = measuredTitle.width + mainRowExtras;
@@ -73,6 +102,30 @@ export function measureTopicBox(
     const imgH = Math.min(topic.image.height, 120);
     mainRowWidth += imgW + 8;
     mainRowHeight = Math.max(mainRowHeight, imgH);
+  }
+
+  // When a user sets customWidth on a topic that also has badges/icons/side images, the title
+  // column shares the inner width with those extras. Re-measure wrapped title height if needed.
+  if (topic.customWidth && mainRowExtras > 0) {
+    const sideImgExtra =
+      topic.image && (topic.image.pos === "left" || topic.image.pos === "right")
+        ? Math.min(topic.image.width, 160) + 8
+        : 0;
+    const availableTitleW = Math.max(48, maxTextWidth - mainRowExtras - sideImgExtra);
+    if (availableTitleW < maxTextWidth) {
+      const constrainedTitle = measurer.measureRichText(topic.title, {
+        fontFamily: topic.style?.fontFamily,
+        fontSize,
+        fontWeight,
+        maxWidth: availableTitleW,
+      });
+      mainRowWidth = constrainedTitle.width + mainRowExtras + sideImgExtra;
+      mainRowHeight = Math.max(
+        mainRowHeight,
+        constrainedTitle.height,
+        topic.stickerId ? 24 : 18,
+      );
+    }
   }
 
   let bodyWidth = mainRowWidth;
@@ -88,7 +141,9 @@ export function measureTopicBox(
 
   // Labels row(s) — simulate flex-wrap row packing so multi-label topics never overflow vertically
   if (topic.labels && topic.labels.length > 0) {
-    const maxLabelLineW = Math.max(120, maxTextWidth + 40);
+    const maxLabelLineW = topic.customWidth
+      ? Math.max(80, maxTextWidth)
+      : Math.max(120, maxTextWidth + 40);
     let labelRows = 1;
     let curRowW = 0;
     let maxRowW = 0;
@@ -114,7 +169,9 @@ export function measureTopicBox(
 
   // Structured properties chips (key: value)
   if (topic.properties && topic.properties.length > 0) {
-    const maxPropLineW = Math.max(140, maxTextWidth + 40);
+    const maxPropLineW = topic.customWidth
+      ? Math.max(80, maxTextWidth)
+      : Math.max(140, maxTextWidth + 40);
     let propRows = 1;
     let curRowW = 0;
     let maxRowW = 0;
@@ -122,10 +179,11 @@ export function measureTopicBox(
       const text = prop.value ? `${prop.key}: ${prop.value}` : prop.key;
       const measured = measurer.measurePlainText(text, {
         fontSize: 10,
-        fontWeight: 500,
+        fontWeight: 600,
         maxWidth: maxPropLineW,
       });
-      const chipW = Math.min(maxPropLineW, measured.width + 12);
+      // Chip chrome: px-1.5 (12px) + border (2px) + gap-1 (4px when value present) = 14..18px
+      const chipW = Math.min(maxPropLineW, measured.width + (prop.value ? 18 : 14));
       if (curRowW > 0 && curRowW + 4 + chipW > maxPropLineW) {
         maxRowW = Math.max(maxRowW, curRowW);
         propRows += 1;
@@ -136,7 +194,7 @@ export function measureTopicBox(
     }
     maxRowW = Math.max(maxRowW, curRowW);
     bodyWidth = Math.max(bodyWidth, maxRowW);
-    bodyHeight += propRows * 18 + (propRows - 1) * 4 + 4;
+    bodyHeight += propRows * 19 + (propRows - 1) * 4 + 4;
   }
 
   // Subtitle
@@ -162,8 +220,9 @@ export function measureTopicBox(
   }
 
   const strokeW = topic.style?.strokeWidth ?? token.strokeWidth;
-  const borderExtra = Math.ceil(strokeW * (topic.shape === "underline" ? 1 : 2));
   const effShape = topic.shape && topic.shape !== "auto" ? topic.shape : token.shape;
+  const isUnderline = effShape === "underline" || (topic.shape === undefined && token.underlineMode);
+  const borderExtra = Math.ceil(strokeW * (isUnderline ? 1 : 2));
   const shapeExtraX =
     effShape === "diamond" ? 32 : effShape === "hexagon" ? 22 : effShape === "cloud" ? 20 : effShape === "pill" ? 12 : 0;
   const shapeExtraY =
@@ -180,7 +239,7 @@ export function measureTopicBox(
     const co = measurer.measureRichText(topic.callout.title, {
       fontSize: 12,
       fontWeight: 500,
-      maxWidth: 220,
+      maxWidth: CALLOUT_MAX_TEXT_WIDTH,
     });
     calloutWidth = Math.max(48, co.width + 24);
     calloutHeight = Math.max(24, co.height + 10);

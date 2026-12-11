@@ -215,9 +215,10 @@ export const timelineStructurePlugin: StructureLayoutPlugin = {
       // leaving excessive gaps between consecutive milestones.
       const isIndentedWithKids =
         child.children.length > 0 && !child.collapsed && childStructure === "indented";
+      const contentOffsetX = m.calloutHeight > 0 ? Math.round((m.width - m.contentWidth) * 0.5) : 0;
       const stemInset = isIndentedWithKids ? 14 : Math.min(20, m.contentWidth / 2);
       const stemOffsetFromSlotLeft =
-        -metrics.x + (goLeft && !isIndentedWithKids ? m.contentWidth - stemInset : stemInset);
+        -metrics.x + contentOffsetX + (goLeft && !isIndentedWithKids ? m.contentWidth - stemInset : stemInset);
       const sideCursorX = above ? aboveCursorX : belowCursorX;
       let slotX = goLeft ? sideCursorX - metrics.width : sideCursorX;
       if (prevStemX !== undefined) {
@@ -271,7 +272,9 @@ export const timelineStructurePlugin: StructureLayoutPlugin = {
       const stemStartY = above ? spineY - spineInset : spineY + spineInset;
       const targetY = above
         ? cNode.contentBox.y + cNode.contentBox.height
-        : cNode.contentBox.y;
+        : cNode.calloutBox
+          ? cNode.calloutBox.y
+          : cNode.contentBox.y;
 
       const stemPath = `M ${r(stemX)} ${r(stemStartY)} V ${r(targetY)}`;
       const seed = fnv1aSeed(`tl-stem:${child.id}`);

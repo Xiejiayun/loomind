@@ -2,10 +2,12 @@ import React, { useEffect, useState } from "react";
 import { Check, ExternalLink, FileText, Minus, X } from "lucide-react";
 import {
   buildTopicShapePath,
+  formatProvenanceBadge,
   hex8ToCss,
   isDarkFill,
   isSingleLineTitle,
   mixHexWithAlpha,
+  PROVENANCE_BADGE_MAX_WIDTH,
   richTextToPlainText,
   type InlineAsset,
   type LayoutNode,
@@ -219,12 +221,15 @@ export const TopicCard: React.FC<TopicCardProps> = React.memo(
       minContrast: 4.5,
     });
 
+    const relContentLeft = layoutNode.contentBox.x - layoutNode.box.x;
     const relContentTop = layoutNode.contentBox.y - layoutNode.box.y;
 
     const cardW = previewWidth ?? layoutNode.contentBox.width;
     const cardH = layoutNode.contentBox.height;
     const shapePath = buildTopicShapePath(layoutNode.shape, cardW, cardH);
     const isSvgShape = Boolean(shapePath);
+    const hasCardSurface = !layoutNode.underlineMode && !isTransparentFill;
+    const isCardBox = !isSvgShape && (hasCardSurface || layoutNode.strokeWidth > 0);
 
     const cardStyle: React.CSSProperties = {
       width: cardW,
@@ -259,13 +264,13 @@ export const TopicCard: React.FC<TopicCardProps> = React.memo(
       boxShadow:
         isSvgShape || layoutNode.flatStyle
           ? undefined
-          : layoutNode.neonGlow && !layoutNode.underlineMode && !isTransparentFill
+          : layoutNode.neonGlow && hasCardSurface
             ? layoutNode.depth === 0
               ? `0 0 28px ${hex8ToCss(mixHexWithAlpha(layoutNode.accentColor, 0.55))}, 0 0 10px ${hex8ToCss(mixHexWithAlpha(layoutNode.accentColor, 0.45))}, inset 0 0 12px ${hex8ToCss(mixHexWithAlpha(layoutNode.accentColor, 0.25))}`
               : `0 0 14px ${hex8ToCss(mixHexWithAlpha(layoutNode.accentColor, 0.38))}, inset 0 0 8px ${hex8ToCss(mixHexWithAlpha(layoutNode.accentColor, 0.16))}`
-            : layoutNode.depth === 0
+            : layoutNode.depth === 0 && isCardBox
               ? "0 8px 24px -6px rgba(15,23,42,0.22)"
-              : layoutNode.depth === 1 && !layoutNode.underlineMode && !isTransparentFill
+              : layoutNode.depth === 1 && hasCardSurface
                 ? "0 2px 8px -2px rgba(15,23,42,0.08)"
                 : undefined,
     };
@@ -321,71 +326,98 @@ export const TopicCard: React.FC<TopicCardProps> = React.memo(
         onContextMenu={(e) => onContextMenu(topic.id, e)}
       >
         {/* Callout Bubble above contentBox (double-click to edit, × to remove) */}
-        {topic.callout && layoutNode.calloutBox && !lodLow && (
-          <div
-            className="group/co absolute flex items-center justify-center rounded-lg bg-amber-100 px-2.5 py-1 text-center text-xs font-medium leading-[1.42] text-amber-900 shadow-sm ring-1 ring-amber-300"
-            style={{
-              left: layoutNode.calloutBox.x - layoutNode.box.x,
-              top: 0,
-              width: layoutNode.calloutBox.width,
-              minHeight: layoutNode.calloutBox.height,
-            }}
-            onPointerDown={(e) => e.stopPropagation()}
-            onClick={(e) => e.stopPropagation()}
-            onDoubleClick={readOnly ? undefined : (e) => {
-              e.stopPropagation();
-              setCalloutDraft(richTextToPlainText(topic.callout!.title));
-              setEditingCallout(true);
-            }}
-            title={readOnly ? undefined : t.topic.editCalloutTitle}
-          >
-            {editingCallout ? (
-              <input
-                value={calloutDraft}
-                autoFocus
-                onChange={(e) => setCalloutDraft(e.target.value)}
-                onBlur={() => {
-                  onUpdateCallout?.(topic.id, calloutDraft);
-                  setEditingCallout(false);
-                }}
-                onKeyDown={(e) => {
-                  if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-                  if (e.key === "Enter") {
-                    e.preventDefault();
+        {topic.callout && layoutNode.calloutBox && !lodLow && (() => {
+          const coStyle = topic.callout.style;
+          const coBgCss = coStyle?.fillColor ? hex8ToCss(coStyle.fillColor) : undefined;
+          const coBorderCss = coStyle?.strokeColor ? hex8ToCss(coStyle.strokeColor) : undefined;
+          const coTextCss = coStyle?.textColor ? hex8ToCss(coStyle.textColor) : undefined;
+          const coStrokeW = coStyle?.strokeWidth;
+          return (
+            <div
+              data-topic-callout="true"
+              className="group/co absolute flex items-center justify-center rounded-lg bg-amber-100 px-2.5 py-1 text-center text-xs font-medium leading-[1.42] text-amber-900 shadow-sm ring-1 ring-amber-300"
+              style={{
+                left: layoutNode.calloutBox.x - layoutNode.box.x,
+                top: 0,
+                width: layoutNode.calloutBox.width,
+                minHeight: layoutNode.calloutBox.height,
+                ...(coBgCss ? { backgroundColor: coBgCss } : {}),
+                ...(coTextCss ? { color: coTextCss } : {}),
+                ...(coBorderCss || coStrokeW !== undefined
+                  ? {
+                      boxShadow: `0 1px 2px rgba(0,0,0,0.06), 0 0 0 ${coStrokeW ?? 1}px ${coBorderCss ?? "#FCD34D"}`,
+                    }
+                  : {}),
+              }}
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => e.stopPropagation()}
+              onDoubleClick={readOnly ? undefined : (e) => {
+                e.stopPropagation();
+                setCalloutDraft(richTextToPlainText(topic.callout!.title));
+                setEditingCallout(true);
+              }}
+              title={readOnly ? undefined : t.topic.editCalloutTitle}
+            >
+              {editingCallout ? (
+                <input
+                  value={calloutDraft}
+                  autoFocus
+                  onChange={(e) => setCalloutDraft(e.target.value)}
+                  onBlur={() => {
                     onUpdateCallout?.(topic.id, calloutDraft);
                     setEditingCallout(false);
-                  } else if (e.key === "Escape") {
-                    setEditingCallout(false);
-                  }
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      onUpdateCallout?.(topic.id, calloutDraft);
+                      setEditingCallout(false);
+                    } else if (e.key === "Escape") {
+                      setEditingCallout(false);
+                    }
+                  }}
+                  className="w-full min-w-[80px] rounded bg-white/90 px-1 text-center text-xs text-amber-950 outline-none"
+                />
+              ) : (
+                <span className="max-w-full whitespace-pre-wrap break-words">
+                  {richTextToPlainText(topic.callout.title)}
+                </span>
+              )}
+              {!readOnly && !editingCallout && onUpdateCallout && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onUpdateCallout(topic.id, null);
+                  }}
+                  className="absolute -right-1.5 -top-1.5 flex h-4 w-4 items-center justify-center rounded-full bg-amber-400 text-amber-950 opacity-0 shadow-xs transition group-hover/co:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100 hover:bg-amber-500"
+                  title={t.topic.deleteCalloutTitle}
+                  aria-label={t.topic.deleteCalloutTitle}
+                >
+                  <X className="h-2.5 w-2.5" />
+                </button>
+              )}
+              <span
+                className="pointer-events-none absolute -bottom-1.5 left-1/2 h-2.5 w-2.5 -translate-x-1/2 rotate-45 border-b border-r border-amber-300 bg-amber-100"
+                style={{
+                  ...(coBgCss ? { backgroundColor: coBgCss } : {}),
+                  ...(coBorderCss ? { borderColor: coBorderCss } : {}),
                 }}
-                className="w-28 rounded bg-white/90 px-1 text-center text-xs text-amber-950 outline-none"
               />
-            ) : (
-              <span className="whitespace-pre-wrap break-words">{richTextToPlainText(topic.callout.title)}</span>
-            )}
-            {!readOnly && !editingCallout && onUpdateCallout && (
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onUpdateCallout(topic.id, null);
-                }}
-                className="absolute -right-1.5 -top-1.5 flex h-4 w-4 items-center justify-center rounded-full bg-amber-400 text-amber-950 opacity-0 shadow-xs transition group-hover/co:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100 hover:bg-amber-500"
-                title={t.topic.deleteCalloutTitle}
-                aria-label={t.topic.deleteCalloutTitle}
-              >
-                <X className="h-2.5 w-2.5" />
-              </button>
-            )}
-            <span className="pointer-events-none absolute -bottom-1.5 left-1/2 h-2.5 w-2.5 -translate-x-1/2 rotate-45 border-b border-r border-amber-300 bg-amber-100" />
-          </div>
-        )}
+            </div>
+          );
+        })()}
 
         {/* Remote Collaborator Presence Pill */}
         {remotePeer && !lodLow && (
           <div
-            className="pointer-events-none absolute -top-5 right-0 z-30 flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-semibold text-white shadow-sm"
-            style={{ backgroundColor: hex8ToCss(remotePeer.color) }}
+            className="pointer-events-none absolute z-30 flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-semibold text-white shadow-sm"
+            style={{
+              top: relContentTop > 0 ? Math.max(-20, relContentTop - 20) : -20,
+              right: Math.max(0, layoutNode.box.width - (relContentLeft + cardW)),
+              backgroundColor: hex8ToCss(remotePeer.color),
+            }}
           >
             <span className="max-w-[90px] truncate">{remotePeer.name}</span>
           </div>
@@ -393,7 +425,7 @@ export const TopicCard: React.FC<TopicCardProps> = React.memo(
 
         {/* Unbordered wrapper keeps highlight coordinates on the card's outer edge,
             independent of its stroke width and actual content height. */}
-        <div className="relative" style={{ width: cardW }}>
+        <div className="relative" style={{ width: cardW, marginLeft: relContentLeft }}>
           {/* Dedicated Selection / Search / Collaborator Highlight Ring (immune to card boxShadow & borderRadius) */}
           {selectionOverlay ? (
             <div
@@ -462,7 +494,7 @@ export const TopicCard: React.FC<TopicCardProps> = React.memo(
           })()}
 
           {/* Main Horizontal Row */}
-          <div className={`relative z-10 flex items-center gap-1.5 ${centerAlign ? "justify-center text-center" : ""}`}>
+          <div className={`relative z-10 flex w-full max-w-full items-center gap-1.5 ${centerAlign ? "justify-center text-center" : ""}`}>
             {(() => {
               const leftSrc = !lodLow && topic.image?.pos === "left" ? resolveInlineAssetImageSrc(asset) : undefined;
               if (!leftSrc || !topic.image) return null;
@@ -486,7 +518,7 @@ export const TopicCard: React.FC<TopicCardProps> = React.memo(
                   cy={10}
                   r={7.5}
                   fill="none"
-                  stroke={darkBg ? "rgba(248,250,252,0.28)" : "rgba(15,23,42,0.16)"}
+                  stroke={effectiveDarkBg ? "rgba(248,250,252,0.28)" : "rgba(15,23,42,0.16)"}
                   strokeWidth={2.5}
                 />
                 <circle
@@ -494,7 +526,7 @@ export const TopicCard: React.FC<TopicCardProps> = React.memo(
                   cy={10}
                   r={7.5}
                   fill="none"
-                  stroke={darkBg ? "#34D399" : accentCss}
+                  stroke={effectiveDarkBg ? "#34D399" : accentCss}
                   strokeWidth={2.5}
                   strokeDasharray={`${(layoutNode.taskSummary.done / layoutNode.taskSummary.total) * 47.1} 47.1`}
                   transform="rotate(-90 10 10)"
@@ -507,14 +539,19 @@ export const TopicCard: React.FC<TopicCardProps> = React.memo(
                 type="button"
                 role="checkbox"
                 disabled={readOnly}
+                data-task-status={topic.task.status}
                 aria-checked={topic.task.status === "done"}
                 aria-label={t.topic.toggleTaskTitle}
                 className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-colors ${
                   topic.task.status === "done"
                     ? "border-emerald-500 bg-emerald-500 text-white"
-                    : darkBg
-                      ? "border-slate-300 bg-transparent"
-                      : "border-slate-400 bg-white"
+                    : topic.task.status === "in_progress"
+                      ? "border-amber-500 bg-amber-100 text-amber-600"
+                      : topic.task.status === "blocked"
+                        ? "border-red-500 bg-red-100 text-red-600"
+                        : effectiveDarkBg
+                          ? "border-slate-300 bg-transparent"
+                          : "border-slate-400 bg-white"
                 }`}
                 onClick={(e) => {
                   e.stopPropagation();
@@ -523,6 +560,10 @@ export const TopicCard: React.FC<TopicCardProps> = React.memo(
                 title={t.topic.toggleTaskTitle}
               >
                 {topic.task.status === "done" && <Check className="h-3 w-3" strokeWidth={3} />}
+                {topic.task.status === "in_progress" && (
+                  <span className="h-2 w-2 rounded-full bg-amber-500" />
+                )}
+                {topic.task.status === "blocked" && <X className="h-3 w-3" strokeWidth={2.75} />}
               </button>
             )}
 
@@ -549,7 +590,8 @@ export const TopicCard: React.FC<TopicCardProps> = React.memo(
 
             {/* Title or TipTap Editor */}
             <div
-              className={`min-w-0 flex-1 ${topic.task?.status === "done" ? "line-through opacity-65" : ""}`}
+              data-topic-title="true"
+              className={`min-w-0 ${centerAlign ? "shrink" : "flex-1"} ${topic.task?.status === "done" ? "line-through opacity-65" : ""}`}
               style={{
                 fontSize: layoutNode.fontSize,
                 fontFamily: layoutNode.fontFamily,
@@ -633,27 +675,17 @@ export const TopicCard: React.FC<TopicCardProps> = React.memo(
             )}
 
             {!lodLow && topic.provenance && (() => {
-              const firstCite = topic.provenance.citations?.[0];
-              const citeCount = topic.provenance.citations?.length ?? 0;
-              const badgeText = firstCite?.locator
-                ? firstCite.locator
-                : firstCite?.page
-                  ? `p.${firstCite.page}`
-                  : firstCite?.paragraph
-                    ? `§${firstCite.paragraph}`
-                    : citeCount > 0
-                      ? `${citeCount}`
-                      : topic.provenance.origin === "source"
-                        ? "SRC"
-                        : topic.provenance.origin === "ai"
-                          ? "AI"
-                          : "OK";
+              const badge = formatProvenanceBadge(topic.provenance);
               const dotColor =
                 topic.provenance.origin === "source"
                   ? "#10B981"
                   : topic.provenance.origin === "ai"
                     ? "#8B5CF6"
                     : "#0EA5E9";
+              const badgeTitle =
+                badge.fullText && badge.fullText !== t.evidence.openBadgeTitle
+                  ? `${t.evidence.openBadgeTitle} (${badge.fullText})`
+                  : t.evidence.openBadgeTitle;
               return (
                 <button
                   type="button"
@@ -663,17 +695,18 @@ export const TopicCard: React.FC<TopicCardProps> = React.memo(
                     e.stopPropagation();
                     onOpenEvidence?.(topic.id);
                   }}
-                  title={t.evidence.openBadgeTitle}
+                  title={badgeTitle}
                   aria-label={t.evidence.openBadgeTitle}
-                  className="inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 font-mono text-[9.5px] font-semibold transition hover:opacity-100"
+                  className="inline-flex min-w-0 shrink-0 items-center gap-1 overflow-hidden whitespace-nowrap rounded-full px-1.5 py-0.5 font-mono text-[9.5px] font-semibold transition hover:opacity-100"
                   style={{
+                    maxWidth: PROVENANCE_BADGE_MAX_WIDTH,
                     backgroundColor: effectiveDarkBg ? "rgba(255,255,255,0.14)" : "rgba(15,23,42,0.08)",
                     color: effectiveDarkBg ? "#F8FAFC" : "#0F172A",
                   }}
                 >
-                  <span className="inline-block h-1.5 w-1.5 rounded-full" style={{ backgroundColor: dotColor }} />
-                  <span>{badgeText}</span>
-                  {citeCount > 1 && <span>+{citeCount - 1}</span>}
+                  <span className="inline-block h-1.5 w-1.5 shrink-0 rounded-full" style={{ backgroundColor: dotColor }} />
+                  <span className="min-w-0 truncate">{badge.label}</span>
+                  {badge.extraCount > 0 && <span className="shrink-0">+{badge.extraCount}</span>}
                 </button>
               );
             })()}
@@ -779,7 +812,7 @@ export const TopicCard: React.FC<TopicCardProps> = React.memo(
           {/* Subtitle */}
           {!lodLow && topic.subtitle && (
             <div
-              className="mt-1 text-[11px]"
+              className={`mt-1 max-w-full whitespace-pre-wrap break-words text-[11px] leading-[1.42] ${centerAlign ? "text-center" : ""}`}
               style={{ color: effectiveDarkBg ? "rgba(248,250,252,0.85)" : "rgba(51,65,85,0.92)" }}
             >
               {topic.subtitle}
@@ -882,6 +915,7 @@ export const TopicCard: React.FC<TopicCardProps> = React.memo(
       a.box.height === b.box.height &&
       a.contentBox.width === b.contentBox.width &&
       a.contentBox.height === b.contentBox.height &&
+      a.contentBox.x - a.box.x === b.contentBox.x - b.box.x &&
       a.contentBox.y - a.box.y === b.contentBox.y - b.box.y &&
       a.accentColor === b.accentColor &&
       a.fillColor === b.fillColor &&

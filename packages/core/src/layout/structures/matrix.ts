@@ -99,13 +99,14 @@ export const matrixStructurePlugin: StructureLayoutPlugin = {
       for (let ci = 0; ci < rowCells.length; ci++) {
         const cell = rowCells[ci];
         const cw = colWidths[ci];
-        const headerNode = ctx.makeLayoutNode(cell.topic, cursorX + cellPad, cursorY + headerBandPadY, "bottom");
+        const headerY = cursorY + headerBandPadY + Math.round((rowHeaderH - cell.headerBandH) / 2);
+        const headerNode = ctx.makeLayoutNode(cell.topic, cursorX + cellPad, headerY, "bottom");
         ctx.nodes.set(cell.topic.id, headerNode);
 
         // Rounded matrix cell border + subtle tinted header band with crisp divider
         const rad = 10;
         const x = headerNode.box.x - cellPad;
-        const y = headerNode.box.y - headerBandPadY;
+        const y = cursorY + (headerNode.box.y - headerY);
         const dividerY = y + rowHeaderH;
         if (r(x) !== r(cursorX) || r(y) !== r(cursorY)) {
           ctx.includeVisualBounds({ x, y, width: cw, height: rowH });

@@ -31,6 +31,7 @@ import {
   SpatialDiffBar,
 } from "../src/canvas/SpatialDiffLayer.js";
 import { TopicCard } from "../src/canvas/TopicCard.js";
+import { TopicQuickPill } from "../src/canvas/TopicQuickPill.js";
 import { resolveRetryExplicitAction } from "../src/chrome/ai-intent-helpers.js";
 import { shouldHandleCommandKShortcut } from "../src/chrome/CommandK.js";
 import {
@@ -444,5 +445,124 @@ describe("Editor UX, Perf & SDK quick wins", () => {
     );
     expect(packagesDoc).toContain(".lm-editor-theme");
     expect(packagesDoc).not.toContain("包含用到的工具类和全局 Preflight 重置");
+  });
+
+  it("truncates long provenance badges, honors custom callout styles, renders distinct task states, and anchors TopicQuickPill above callouts", () => {
+    const longLocator = "第3-5章：竞争、垄断与持久优势";
+    const citedWithCallout = createTopic("c1", "护城河：创造价值，也留住价值", {
+      task: { status: "in_progress" },
+      callout: {
+        id: "co-1",
+        title: createRichText("这条批注明显比下方主题卡片宽得多，用来验证卡片居中与样式生效。"),
+        style: {
+          fillColor: "#DBEAFEFF",
+          strokeColor: "#3B82F6FF",
+          textColor: "#1E3A8AFF",
+        },
+      },
+      provenance: {
+        origin: "source",
+        citations: [
+          {
+            id: "cit-1",
+            sourceName: "《从0到1》",
+            sourceKind: "text",
+            locator: longLocator,
+          },
+          { id: "cit-2", sourceName: "补充笔记", sourceKind: "text", page: 88 },
+        ],
+      },
+    });
+    const blocked = createTopic("c2", "阻塞项", { task: { status: "blocked" } });
+    const root = createTopic("root", "Root", { children: [citedWithCallout, blocked] });
+    const doc = createDocument([createSheet("s1", "Sheet", root)]);
+    const layout = new LayoutEngine().compute(doc);
+    const node1 = layout.nodes.get("c1")!;
+    const node2 = layout.nodes.get("c2")!;
+
+    const baseHandlers = {
+      selected: false,
+      editing: false,
+      readOnly: false,
+      lodLow: false,
+      onSelect: () => {},
+      onStartEdit: () => {},
+      onCommitEdit: () => {},
+      onCancelEdit: () => {},
+      onToggleCollapse: () => {},
+      onToggleTask: () => {},
+      onStartDrag: () => {},
+      onStartResizeWidth: () => {},
+      onContextMenu: () => {},
+      onUpdateCallout: () => {},
+    };
+
+    const card1Html = renderToStaticMarkup(
+      React.createElement(TopicCard, { ...baseHandlers, topic: citedWithCallout, layoutNode: node1 }),
+    );
+    expect(card1Html).toContain('data-evidence-badge="true"');
+    expect(card1Html).toContain("max-width:130px");
+    expect(card1Html).toContain("truncate");
+    expect(card1Html).toContain("+1");
+    expect(card1Html).toContain(longLocator);
+    expect(card1Html).toContain('data-task-status="in_progress"');
+    expect(card1Html).toContain('data-topic-callout="true"');
+    expect(card1Html).toContain("rgb(219, 234, 254)");
+    expect(card1Html).toContain("rgb(30, 58, 138)");
+
+    const card2Html = renderToStaticMarkup(
+      React.createElement(TopicCard, { ...baseHandlers, topic: blocked, layoutNode: node2 }),
+    );
+    expect(card2Html).toContain('data-task-status="blocked"');
+    expect(card2Html).toContain("border-red-500");
+
+    // Short card with wider callout gets positive margin-left to align card under callout center
+    const narrowTopic = createTopic("c3", "短卡", {
+      callout: {
+        id: "co-3",
+        title: createRichText("这条批注明显比下方主题卡片宽得多，用来验证卡片居中对齐。"),
+      },
+    });
+    const narrowDoc = createDocument([createSheet("s2", "Narrow", createTopic("r", "Root", { children: [narrowTopic] }))]);
+    const narrowLayout = new LayoutEngine().compute(narrowDoc);
+    const narrowNode = narrowLayout.nodes.get("c3")!;
+    const expectedOffset = narrowNode.contentBox.x - narrowNode.box.x;
+    expect(expectedOffset).toBeGreaterThan(0);
+    const narrowHtml = renderToStaticMarkup(
+      React.createElement(TopicCard, { ...baseHandlers, topic: narrowTopic, layoutNode: narrowNode }),
+    );
+    expect(narrowHtml).toContain(`margin-left:${expectedOffset}px`);
+
+    // TopicQuickPill anchors above calloutBox.y rather than contentBox.y
+    const pillHtml = renderToStaticMarkup(
+      React.createElement(TopicQuickPill, {
+        topic: citedWithCallout,
+        layoutNode: node1,
+        camera: { x: 400, y: 300, scale: 1 },
+        viewportSize: { width: 1200, height: 800 },
+        isDark: false,
+        onAddChild: () => {},
+        onToggleTask: () => {},
+        onOpenNote: () => {},
+        onOpenMoreMenu: () => {},
+      }),
+    );
+    const topMatch = pillHtml.match(/top:([-\d.]+)px/);
+    expect(topMatch).not.toBeNull();
+    const pillTop = Number(topMatch![1]);
+    const calloutScreenTop = node1.calloutBox!.y + 300;
+    expect(pillTop + 40).toBeLessThanOrEqual(calloutScreenTop);
+
+    // EvidenceDrawer truncates long citation locators cleanly
+    const drawerHtml = renderToStaticMarkup(
+      React.createElement(EvidenceDrawer, {
+        topic: citedWithCallout,
+        isDark: false,
+        readOnly: false,
+        onClose: () => {},
+      }),
+    );
+    expect(drawerHtml).toContain("max-w-[55%]");
+    expect(drawerHtml).toContain(`title="${longLocator}"`);
   });
 });
