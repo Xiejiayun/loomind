@@ -786,7 +786,20 @@ describe("Pro AI API (authenticated LLM + gateway search)", () => {
     }, { ...env, ...proSecrets, PRO_WEB_SEARCH_REQUIRED: "true", PRO_LLM_API_MODE: mode });
     const stream = await response.text();
     expect(stream).toMatch(/"phase":"search","status":"running"[\s\S]*"phase":"search","status":"done"[\s\S]*"stage":"thinking"[\s\S]*event: map_patch/);
-    expect(stream).toContain(`"sources":${JSON.stringify([{ title: "Fixture reference", url: refUrl, domain: "reference.test", sourceType: "web" }])}`);
+    const doneStepMatch = stream.match(/event: step\ndata: (\{[^\n]*"phase":"search","status":"done"[^\n]*\})/);
+    expect(doneStepMatch).toBeTruthy();
+    const doneStep = JSON.parse(doneStepMatch![1]) as { sources?: Array<Record<string, unknown>>; researchBrief?: string };
+    expect(doneStep.sources).toEqual([
+      expect.objectContaining({
+        title: "Fixture reference",
+        url: refUrl,
+        domain: "reference.test",
+        sourceType: "web",
+        description: "Evidence from the search fixture.",
+        descriptionKind: "context_excerpt",
+      }),
+    ]);
+    expect(doneStep.researchBrief).toContain("Evidence from the search fixture.");
     expect(proModel).toHaveBeenCalledTimes(mode === "auto" ? 3 : 2);
     const generationCalls = proModel.mock.calls.slice(1);
     for (const [, modelInit] of generationCalls) {
@@ -2292,5 +2305,134 @@ describe("Phase 3 Worker API: Public Link Controls, Follow-Me Presence, Review M
     expect(plan.planTier).toBe("free");
     expect(plan.usage.mapCount).toBeGreaterThanOrEqual(1);
     expect(plan.features.watermarkFreeExports).toBe(true);
+  });
+
+  it("persists search source descriptions, researchBrief, angleCoverage, and requestSourcePassages in AI chat storage", async () => {
+    const owner = "chat-grounding-owner";
+    const cookie = await login(owner);
+    const id = crypto.randomUUID();
+    const doc = getTemplate("blank-organic").create();
+    expect((await request(`mindmaps/${id}`, "PUT", cookie, doc, { [OWNER_HEADER]: owner, "If-Match": '"0"' })).status).toBe(200);
+
+    const postRes = await request(`mindmaps/${id}/ai-chat`, "POST", cookie, {
+      messages: [
+        {
+          id: "a-ground-1",
+          role: "assistant",
+          content: "Synthesized map from interview and search.",
+          status: "done",
+          requestPrompt: "Summarize pilot findings",
+          requestAction: "generate_map",
+          requestSourcePassages: [
+            {
+              id: "src-1",
+              sourceName: "Interview.txt",
+              sourceKind: "text",
+              locator: "L1-L2",
+              quote: "北区试点覆盖率为 35%。",
+            },
+          ],
+          steps: [
+            {
+              id: "web-search",
+              phase: "search",
+              status: "done",
+              title: "Found 1 source",
+              researchBrief: "External report confirms regional benchmarks.",
+              angleCoverage: [
+                { angle: "primary", query: "pilot coverage", sourceCount: 1, status: "ok" },
+                { angle: "critique", query: "pilot risks", sourceCount: 0, status: "empty" },
+              ],
+              sources: [
+                {
+                  title: "Regional Benchmark",
+                  url: "https://bench.example.org/pilot",
+                  domain: "bench.example.org",
+                  sourceType: "docs",
+                  description: "Direct tool snippet describing regional pilot baselines.",
+                  descriptionKind: "snippet",
+                  angle: "primary",
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    }, { [OWNER_HEADER]: owner });
+    expect(postRes.status).toBe(200);
+
+    const getRes = await request(`mindmaps/${id}/ai-chat`, "GET", cookie, undefined, { [OWNER_HEADER]: owner });
+    expect(getRes.status).toBe(200);
+    const data = await getRes.json() as {
+      messages: Array<{
+        requestPrompt?: string;
+        requestSourcePassages?: Array<{ id: string; quote: string }>;
+        steps?: Array<{
+          researchBrief?: string;
+          angleCoverage?: Array<{ angle: string; status: string }>;
+          sources?: Array<{ description?: string; descriptionKind?: string; angle?: string }>;
+        }>;
+      }>;
+    };
+    expect(data.messages).toHaveLength(1);
+    expect(data.messages[0].requestPrompt).toBe("Summarize pilot findings");
+    expect(data.messages[0].requestSourcePassages).toEqual([
+      expect.objectContaining({ id: "src-1", quote: "北区试点覆盖率为 35%。" }),
+    ]);
+    expect(data.messages[0].steps?.[0]?.researchBrief).toBe("External report confirms regional benchmarks.");
+    expect(data.messages[0].steps?.[0]?.angleCoverage).toEqual([
+      { angle: "primary", query: "pilot coverage", sourceCount: 1, status: "ok" },
+      { angle: "critique", query: "pilot risks", sourceCount: 0, status: "empty" },
+    ]);
+    expect(data.messages[0].steps?.[0]?.sources?.[0]).toMatchObject({
+      description: "Direct tool snippet describing regional pilot baselines.",
+      descriptionKind: "snippet",
+      angle: "primary",
+    });
+  });
+
+  it("proxies verified public HTTPS raster images via /api/assets/proxy while blocking unauthenticated, SSRF, redirect, and non-image requests", async () => {
+    const cookie = await login("asset-proxy-user");
+
+    // 1. Unauthenticated request rejected with 401
+    expect((await request("assets/proxy?url=https://images.example.org/pic.png", "GET")).status).toBe(401);
+
+    // 2. Private / non-HTTPS URLs rejected with 400
+    expect((await request("assets/proxy?url=http://images.example.org/pic.png", "GET", cookie)).status).toBe(400);
+    expect((await request("assets/proxy?url=https://127.0.0.1/secret.png", "GET", cookie)).status).toBe(400);
+    expect((await request("assets/proxy?url=https://169.254.169.254/latest", "GET", cookie)).status).toBe(400);
+
+    // 3. Cross-site Sec-Fetch-Site rejected with 403
+    expect((await request("assets/proxy?url=https://images.example.org/pic.png", "GET", cookie, undefined, { "Sec-Fetch-Site": "cross-site" })).status).toBe(403);
+
+    // 4. Upstream redirect, non-image MIME, and valid raster image behavior
+    const realFetch = globalThis.fetch;
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
+      const target = String(input);
+      if (target === "https://images.example.org/redirect.png") {
+        return Promise.resolve(new Response(null, { status: 302, headers: { Location: "https://127.0.0.1/internal" } }));
+      }
+      if (target === "https://images.example.org/page.html") {
+        return Promise.resolve(new Response("<html></html>", { status: 200, headers: { "Content-Type": "text/html" } }));
+      }
+      if (target === "https://images.example.org/valid.png") {
+        expect(init?.redirect).toBe("manual");
+        return Promise.resolve(new Response(pngBytes, { status: 200, headers: { "Content-Type": "image/png" } }));
+      }
+      return realFetch(input, init);
+    });
+    try {
+      expect((await request("assets/proxy?url=https://images.example.org/redirect.png", "GET", cookie)).status).toBe(502);
+      expect((await request("assets/proxy?url=https://images.example.org/page.html", "GET", cookie)).status).toBe(415);
+
+      const ok = await request("assets/proxy?url=https://images.example.org/valid.png", "GET", cookie, undefined, { "Sec-Fetch-Site": "same-origin" });
+      expect(ok.status).toBe(200);
+      expect(ok.headers.get("Content-Type")).toBe("image/png");
+      expect(ok.headers.get("X-Content-Type-Options")).toBe("nosniff");
+      expect(new Uint8Array(await ok.arrayBuffer())).toEqual(pngBytes);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

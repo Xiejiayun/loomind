@@ -40,6 +40,7 @@ export interface AiChatMessage {
   requestPrompt?: string;
   requestAction?: string;
   requestTargetTopicId?: string;
+  requestSourcePassages?: AiSourcePassageInput[];
   errorCode?: AiErrorCode;
   partialNodeCount?: number;
   mutation?: {

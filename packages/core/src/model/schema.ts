@@ -344,6 +344,8 @@ export const InlineAssetSchema = z.object({
   sha256: z.string(),
   dataBase64: z.string(),
   externalUrl: z.string().refine((val) => isSafeExternalAssetUrl(val), "Invalid external asset URL").optional(),
+  sourceUrl: z.string().max(1024).refine((val) => isSafeExternalAssetUrl(val), "Invalid asset source URL").optional(),
+  alt: z.string().max(160).optional(),
 }).superRefine((asset, ctx) => {
   if (asset.mimeType !== "image/svg+xml" || !asset.dataBase64) return;
   const decoded = decodeBase64Utf8(asset.dataBase64);

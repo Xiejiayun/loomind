@@ -4,9 +4,11 @@ import { hasRealProConfig, resolveModelEndpointForIntent, type StreamEmit, type 
 import { readSseFrames } from "./sse.js";
 
 const MAX_SOURCES = 8;
-const DEEP_MAX_SOURCES = 10;
+const DEEP_MAX_SOURCES = 12;
 const MAX_X_SOURCES = 4;
 const MAX_DESCRIPTION_CHARS = 2_000;
+const MAX_STEP_DESCRIPTION_CHARS = 400;
+const MAX_STEP_BRIEF_CHARS = 2_000;
 const MAX_RESEARCH_BRIEF_CHARS = 3_600;
 const GPT_SEARCH_TIMEOUT_MS = 60_000;
 const GROK_SEARCH_TIMEOUT_MS = 120_000;
@@ -128,6 +130,7 @@ const GROK_MODEL_RE = /\bgrok\b/i;
 
 export type SearchSourceType = "official" | "docs" | "community" | "social" | "web";
 export type SearchAngleKind = "primary" | "specs" | "cases" | "critique";
+export type SearchDescriptionKind = "snippet" | "context_excerpt";
 type SearchProvider = "pro_gateway" | "grok_web" | "grok_x";
 
 export interface SearchSource {
@@ -136,9 +139,17 @@ export interface SearchSource {
   domain: string;
   sourceType: SearchSourceType;
   description?: string;
+  descriptionKind?: SearchDescriptionKind;
   angle?: SearchAngleKind;
   provider?: SearchProvider;
   imageUrl?: string;
+}
+
+export interface SearchAngleCoverage {
+  angle: SearchAngleKind;
+  query: string;
+  sourceCount: number;
+  status: "ok" | "empty" | "error";
 }
 
 export interface SearchImageResult {
@@ -654,6 +665,10 @@ export function normalizeSearchSources(
       : undefined;
     const sourceType = explicitType ?? classifySearchSource(url, context);
     const rawScore = "score" in item && typeof item.score === "number" ? item.score : undefined;
+    const descriptionKind =
+      "descriptionKind" in item && (item.descriptionKind === "snippet" || item.descriptionKind === "context_excerpt")
+        ? item.descriptionKind
+        : undefined;
     const angle =
       "angle" in item && (item.angle === "primary" || item.angle === "specs" || item.angle === "cases" || item.angle === "critique")
         ? item.angle
@@ -673,6 +688,7 @@ export function normalizeSearchSources(
       domain,
       sourceType,
       ...(description && { description }),
+      ...(description && descriptionKind ? { descriptionKind } : {}),
       ...(angle ? { angle } : {}),
       ...(provider ? { provider } : {}),
       ...(imageUrl ? { imageUrl } : {}),
@@ -728,12 +744,26 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function readUrlCitation(annotation: Record<string, unknown>, partText: string) {
   const citation = isRecord(annotation.url_citation) ? annotation.url_citation : annotation;
+  const toolSnippet = typeof citation.snippet === "string" && citation.snippet.trim()
+    ? citation.snippet.trim()
+    : undefined;
+  if (toolSnippet) {
+    return {
+      url: citation.url,
+      title: citation.title,
+      content: toolSnippet,
+      descriptionKind: "snippet" as const,
+    };
+  }
   const start = typeof annotation.start_index === "number" ? Math.max(0, annotation.start_index - 320) : 0;
   const end = typeof annotation.end_index === "number" ? annotation.end_index + 520 : 840;
-  const content = typeof citation.snippet === "string" && citation.snippet
-    ? citation.snippet
-    : partText.slice(start, end).trim();
-  return { url: citation.url, title: citation.title, content };
+  const excerpt = partText.slice(start, end).trim();
+  return {
+    url: citation.url,
+    title: citation.title,
+    content: excerpt,
+    ...(excerpt ? { descriptionKind: "context_excerpt" as const } : {}),
+  };
 }
 
 function buildResearchBrief(parts: string[], stripImageJson = false): string | undefined {
@@ -824,6 +854,7 @@ export interface SearchBeforeGenerationResult {
   sources: SearchSource[];
   images: SearchImageResult[];
   researchBrief?: string;
+  angleCoverage?: SearchAngleCoverage[];
   usedWebSearch: boolean;
   usedImageSearch?: boolean;
   usedXSearch?: boolean;
@@ -974,7 +1005,12 @@ function getGatewaySearchResult(
   const calls = output.filter((item) => isCompletedSearchToolCall(item, ["web_search_call"]));
   if (calls.length === 0) throw new RequiredWebSearchError("INVALID_OUTPUT");
 
-  const candidates: Array<{ url: unknown; title: unknown; content: unknown }> = [];
+  const candidates: Array<{
+    url: unknown;
+    title: unknown;
+    content: unknown;
+    descriptionKind?: SearchDescriptionKind;
+  }> = [];
   const images: SearchImageResult[] = [];
   const seenImages = new Set<string>();
   const briefParts: string[] = [];
@@ -1011,7 +1047,14 @@ function getGatewaySearchResult(
         for (const source of call.action.sources) {
           if (!isRecord(source)) continue;
           extractImagesFromRecord(source, images, seenImages, typeof source.title === "string" ? source.title : undefined);
-          candidates.push({ url: source.url, title: source.title, content: source.snippet });
+          candidates.push({
+            url: source.url,
+            title: source.title,
+            content: source.snippet,
+            ...(typeof source.snippet === "string" && source.snippet.trim()
+              ? { descriptionKind: "snippet" as const }
+              : {}),
+          });
         }
       }
     }
@@ -1160,7 +1203,14 @@ export function parseGrokMediaSearchResponse(
     throw new RequiredWebSearchError("INVALID_OUTPUT");
   }
 
-  const candidates: Array<{ url: unknown; title: unknown; content: unknown; sourceType?: SearchSourceType; provider?: SearchProvider }> = [];
+  const candidates: Array<{
+    url: unknown;
+    title: unknown;
+    content: unknown;
+    descriptionKind?: SearchDescriptionKind;
+    sourceType?: SearchSourceType;
+    provider?: SearchProvider;
+  }> = [];
   const images: SearchImageResult[] = [];
   const seenImages = new Set<string>();
   const briefParts: string[] = [];
@@ -1195,6 +1245,9 @@ export function parseGrokMediaSearchResponse(
                 url: source.url,
                 title: source.title,
                 content: source.snippet ?? source.content,
+                ...(typeof (source.snippet ?? source.content) === "string" && String(source.snippet ?? source.content).trim()
+                  ? { descriptionKind: "snippet" as const }
+                  : {}),
                 ...(isXCall ? { sourceType: "social" as const } : {}),
                 provider,
               });
@@ -1212,6 +1265,9 @@ export function parseGrokMediaSearchResponse(
             url: result.url,
             title: result.title,
             content: result.snippet ?? result.text ?? result.content,
+            ...(typeof (result.snippet ?? result.text ?? result.content) === "string" && String(result.snippet ?? result.text ?? result.content).trim()
+              ? { descriptionKind: "snippet" as const }
+              : {}),
             ...(isXCall ? { sourceType: "social" as const } : {}),
             provider,
           });
@@ -1474,9 +1530,12 @@ export async function searchWithProGateway(
   const includeXSearch = deep || req.intent === "critique" || req.intent === "diverge";
   const grokEnabled = hasGrokMediaSearchConfig(env);
   const mandatoryImageSearch = isImageSearchRequired(env);
-  const query = deep
-    ? planMultiAngleSearchQueries(plan, { extraAngles: options?.searchAngles }).map((item) => item.query).join("\n")
-    : plan.query;
+  const plannedAngles = deep
+    ? planMultiAngleSearchQueries(plan, { extraAngles: options?.searchAngles })
+    : [{ angle: "primary" as const, query: plan.query }];
+  const activeAngles = plannedAngles.length > 0
+    ? plannedAngles
+    : [{ angle: "primary" as const, query: plan.query }];
 
   const primaryEndpoint = resolvePrimarySearchEndpoint(env);
   const primaryUsesGrok = primaryEndpoint?.toolMode === "web_search";
@@ -1494,13 +1553,42 @@ export async function searchWithProGateway(
   const searchSignal = AbortSignal.any([signal, group.signal]);
 
   const toStepSources = (list: SearchSource[]) =>
-    list.map(({ title, url, domain, sourceType, imageUrl }) => ({
+    list.map(({ title, url, domain, sourceType, imageUrl, description, descriptionKind, angle }) => ({
       title,
       url,
       domain,
       sourceType,
       ...(imageUrl ? { imageUrl } : {}),
+      ...(description ? { description: description.slice(0, MAX_STEP_DESCRIPTION_CHARS) } : {}),
+      ...(description && descriptionKind ? { descriptionKind } : {}),
+      ...(angle ? { angle } : {}),
     }));
+
+  const formatSearchDoneTitle = (sourceCount: number, imageCount = 0) => {
+    if (sourceCount === 0 && imageCount === 0) {
+      return isEn
+        ? "Search completed with 0 verified citations"
+        : "已完成联网检索，但未返回可核验来源";
+    }
+    const parts: string[] = [];
+    parts.push(isEn ? `${sourceCount} ${sourceCount === 1 ? "source" : "sources"}` : `${sourceCount} 个参考来源`);
+    if (imageCount > 0) parts.push(isEn ? `${imageCount} ${imageCount === 1 ? "image" : "images"}` : `${imageCount} 张图片`);
+    return isEn ? `Found ${parts.join(" · ")}` : `已找到 ${parts.join(" · ")}`;
+  };
+
+  const formatAngleCoverageSummary = (coverage: SearchAngleCoverage[]): string | undefined => {
+    if (coverage.length <= 1) return undefined;
+    const labels: Record<SearchAngleKind, string> = isEn
+      ? { primary: "Core", specs: "Specs", cases: "Cases", critique: "Risks" }
+      : { primary: "核心", specs: "规格", cases: "案例", critique: "反例" };
+    return coverage
+      .map((entry) => {
+        const tag = labels[entry.angle] ?? entry.angle;
+        if (entry.status === "ok") return `${tag}:${entry.sourceCount}`;
+        return `${tag}:${entry.status === "error" ? (isEn ? "failed" : "失败") : "0"}`;
+      })
+      .join(" · ");
+  };
 
   const toStepImages = (list: SearchImageResult[]) =>
     list.map(({ imageUrl, sourceUrl, title, domain }) => ({
@@ -1562,32 +1650,126 @@ export async function searchWithProGateway(
       images: SearchImageResult[];
       provider: SearchProvider;
       researchBrief?: string;
+      angleCoverage?: SearchAngleCoverage[];
     }> => {
       const toolDef = primaryUsesGrok
         ? { type: "web_search", enable_image_search: true }
         : { type: "web_search_preview" };
-      const parsedJson = await fetchSearchResponse(primaryEndpoint, {
-        tools: [toolDef],
-        instructions: primaryUsesGrok
-          ? "Begin by running a keyword search with the web search tool (with image search enabled) for the supplied topic, even when you already know the URL. Identify authoritative sources with their exact URLs and write a dense, structured factual brief capturing concrete specifics: named entities/places/tools, exact rules/schedules/booking windows/versions, prices/metrics/benchmarks/limits, practical execution sequences, and common pitfalls or trade-offs. Also include a JSON object {\"images\":[{\"image_url\":\"https://...\",\"source_url\":\"https://...\",\"title\":\"<exact subject name shown in the image>\"}]} listing verified direct HTTPS image URLs covering distinct concrete subjects/entities (never duplicate the same subject)."
-          : "Begin by running a keyword search with the web search tool for the supplied topic, even when you already know the URL. Use the search results to identify authoritative sources, cite their exact URLs, and synthesize a dense factual brief covering concrete specifics: named entities/places/tools, exact rules/schedules/versions/prerequisites, verified numbers/prices/benchmarks/quotas, step-by-step operational details, and common pitfalls or trade-offs.",
-        input: query,
-      }, searchSignal, primaryEndpoint.toolMode);
-      if (primaryUsesGrok) {
-        const grokParsed = parseGrokMediaSearchResponse(parsedJson, plan, { requireImageSearch: true });
+      const baseInstructions = primaryUsesGrok
+        ? "Begin by running a keyword search with the web search tool (with image search enabled) for the supplied topic, even when you already know the URL. Identify authoritative sources with their exact URLs and write a dense, structured factual brief capturing concrete specifics: named entities/places/tools, exact rules/schedules/booking windows/versions, prices/metrics/benchmarks/limits, practical execution sequences, and common pitfalls or trade-offs. Also include a JSON object {\"images\":[{\"image_url\":\"https://...\",\"source_url\":\"https://...\",\"title\":\"<exact subject name shown in the image>\"}]} listing verified direct HTTPS image URLs covering distinct concrete subjects/entities (never duplicate the same subject)."
+        : "Begin by running a keyword search with the web search tool for the supplied topic, even when you already know the URL. Use the search results to identify authoritative sources, cite their exact URLs, and synthesize a dense factual brief covering concrete specifics: named entities/places/tools, exact rules/schedules/versions/prerequisites, verified numbers/prices/benchmarks/quotas, step-by-step operational details, and common pitfalls or trade-offs.";
+
+      const executeSingleAngle = async (angleItem: PlannedAngleQuery) => {
+        const angleInstructions =
+          angleItem.angle === "critique"
+            ? `${baseInstructions} Focus on verified limitations, trade-offs, failure modes, and counter-evidence.`
+            : angleItem.angle === "cases"
+              ? `${baseInstructions} Focus on real-world benchmarks, metrics, pricing, and concrete case studies.`
+              : baseInstructions;
+        const parsedJson = await fetchSearchResponse(primaryEndpoint, {
+          tools: [toolDef],
+          instructions: angleInstructions,
+          input: angleItem.query,
+        }, searchSignal, primaryEndpoint.toolMode);
+        if (primaryUsesGrok) {
+          const grokParsed = parseGrokMediaSearchResponse(parsedJson, plan, { requireImageSearch: true });
+          return {
+            sources: grokParsed.sources.map((s) => ({ ...s, angle: angleItem.angle })),
+            images: grokParsed.images,
+            provider: "grok_web" as const,
+            ...(grokParsed.researchBrief ? { researchBrief: grokParsed.researchBrief } : {}),
+          };
+        }
+        const gatewayResult = getGatewaySearchResult(parsedJson, plan, deep, "pro_gateway");
         return {
-          sources: grokParsed.sources,
-          images: grokParsed.images,
-          provider: "grok_web",
-          ...(grokParsed.researchBrief ? { researchBrief: grokParsed.researchBrief } : {}),
+          sources: gatewayResult.sources.map((s) => ({ ...s, angle: angleItem.angle })),
+          images: gatewayResult.images,
+          provider: "pro_gateway" as const,
+          ...(gatewayResult.researchBrief ? { researchBrief: gatewayResult.researchBrief } : {}),
+        };
+      };
+
+      if (activeAngles.length <= 1) {
+        const single = await executeSingleAngle(activeAngles[0]);
+        return {
+          ...single,
+          angleCoverage: [
+            {
+              angle: activeAngles[0].angle,
+              query: activeAngles[0].query,
+              sourceCount: single.sources.length,
+              status: single.sources.length > 0 ? "ok" : "empty",
+            },
+          ],
         };
       }
-      const gatewayResult = getGatewaySearchResult(parsedJson, plan, deep, "pro_gateway");
+
+      // Multi-angle deep search: execute each planned angle independently in parallel so we
+      // can verify which angles returned grounded sources and surface explicit coverage gaps.
+      // Primary angle failure still fails the required search; secondary angles degrade gracefully.
+      const settled = await Promise.allSettled(activeAngles.map((item) => executeSingleAngle(item)));
+      signal.throwIfAborted();
+      const primaryOutcome = settled[0];
+      if (primaryOutcome.status === "rejected") {
+        throw primaryOutcome.reason;
+      }
+
+      const angleCoverage: SearchAngleCoverage[] = [];
+      const allAngleSources: SearchSource[] = [];
+      const allAngleImages: SearchImageResult[] = [];
+      const seenAngleImages = new Set<string>();
+      const briefSections: string[] = [];
+
+      for (let i = 0; i < activeAngles.length; i++) {
+        const angleItem = activeAngles[i];
+        const outcome = settled[i];
+        if (outcome.status === "fulfilled") {
+          const count = outcome.value.sources.length;
+          angleCoverage.push({
+            angle: angleItem.angle,
+            query: angleItem.query,
+            sourceCount: count,
+            status: count > 0 ? "ok" : "empty",
+          });
+          allAngleSources.push(...outcome.value.sources);
+          for (const img of outcome.value.images) {
+            const key = normalizeImageDedupeKey(img.imageUrl);
+            if (seenAngleImages.has(key)) continue;
+            seenAngleImages.add(key);
+            allAngleImages.push(img);
+          }
+          if (outcome.value.researchBrief) {
+            briefSections.push(`[Angle: ${angleItem.angle} | ${angleItem.query}]\n${outcome.value.researchBrief}`);
+          }
+        } else {
+          angleCoverage.push({
+            angle: angleItem.angle,
+            query: angleItem.query,
+            sourceCount: 0,
+            status: "error",
+          });
+        }
+      }
+
+      const coverageLines = angleCoverage.map(
+        (c) => `- ${c.angle} ("${c.query}"): ${c.status === "ok" ? `${c.sourceCount} verified source(s)` : c.status === "empty" ? "0 verified sources (gap)" : "search failed (gap)"}`,
+      );
+      briefSections.unshift(`[Multi-Angle Search Coverage]\n${coverageLines.join("\n")}`);
+
+      const combinedSources = normalizeSearchSources(allAngleSources, {
+        ...plan,
+        maxSources: DEEP_MAX_SOURCES,
+        singleDomainTarget: plan.promptDomains.length === 1,
+        preserveDiversity: true,
+      }).map((source) => ({ ...source, provider: primaryOutcome.value.provider }));
+
+      const researchBrief = buildResearchBrief(briefSections);
       return {
-        sources: gatewayResult.sources,
-        images: gatewayResult.images,
-        provider: "pro_gateway",
-        ...(gatewayResult.researchBrief ? { researchBrief: gatewayResult.researchBrief } : {}),
+        sources: combinedSources,
+        images: allAngleImages,
+        provider: primaryOutcome.value.provider,
+        ...(researchBrief ? { researchBrief } : {}),
+        angleCoverage,
       };
     };
 
@@ -1719,21 +1901,30 @@ export async function searchWithProGateway(
         if (mediaResolved.usedImageSearch) providers.push("grok_web");
         if (mediaResolved.usedXSearch) providers.push("grok_x");
 
+        const coverageDetail = primaryResult.angleCoverage
+          ? formatAngleCoverageSummary(primaryResult.angleCoverage)
+          : undefined;
         emit("step", {
           ...step,
           status: "done",
           count: primaryResult.sources.length,
-          title: isEn
-            ? `Found ${primaryResult.sources.length} ${primaryResult.sources.length === 1 ? "source" : "sources"}`
-            : `已找到 ${primaryResult.sources.length} 个参考来源`,
+          title: formatSearchDoneTitle(primaryResult.sources.length),
+          ...(coverageDetail ? { detail: coverageDetail } : {}),
           sources: toStepSources(mergedRaw),
           ...(mergedImages.length > 0 ? { images: toStepImages(mergedImages) } : {}),
+          ...(primaryResult.researchBrief
+            ? { researchBrief: primaryResult.researchBrief.slice(0, MAX_STEP_BRIEF_CHARS) }
+            : {}),
+          ...(primaryResult.angleCoverage && primaryResult.angleCoverage.length > 1
+            ? { angleCoverage: primaryResult.angleCoverage }
+            : {}),
         });
 
         return {
           sources: mergedRaw,
           images: mergedImages,
           ...(primaryResult.researchBrief ? { researchBrief: primaryResult.researchBrief } : {}),
+          ...(primaryResult.angleCoverage ? { angleCoverage: primaryResult.angleCoverage } : {}),
           usedWebSearch: true,
           usedImageSearch: primaryUsesGrok || mediaResolved.usedImageSearch,
           usedXSearch: mediaResolved.usedXSearch,
@@ -1744,21 +1935,30 @@ export async function searchWithProGateway(
 
       // Primary web search is done while Grok is still running — emit primary completion
       // immediately and hand off `pendingMediaSearch` for post-skeleton incremental enrichment.
+      const coverageDetail = primaryResult.angleCoverage
+        ? formatAngleCoverageSummary(primaryResult.angleCoverage)
+        : undefined;
       emit("step", {
         ...step,
         status: "done",
         count: primaryResult.sources.length,
-        title: isEn
-          ? `Found ${primaryResult.sources.length} ${primaryResult.sources.length === 1 ? "source" : "sources"}`
-          : `已找到 ${primaryResult.sources.length} 个参考来源`,
+        title: formatSearchDoneTitle(primaryResult.sources.length),
+        ...(coverageDetail ? { detail: coverageDetail } : {}),
         sources: toStepSources(primaryResult.sources),
         ...(primaryResult.images.length > 0 ? { images: toStepImages(primaryResult.images) } : {}),
+        ...(primaryResult.researchBrief
+          ? { researchBrief: primaryResult.researchBrief.slice(0, MAX_STEP_BRIEF_CHARS) }
+          : {}),
+        ...(primaryResult.angleCoverage && primaryResult.angleCoverage.length > 1
+          ? { angleCoverage: primaryResult.angleCoverage }
+          : {}),
       });
 
       return {
         sources: primaryResult.sources,
         images: primaryResult.images,
         ...(primaryResult.researchBrief ? { researchBrief: primaryResult.researchBrief } : {}),
+        ...(primaryResult.angleCoverage ? { angleCoverage: primaryResult.angleCoverage } : {}),
         usedWebSearch: true,
         usedImageSearch: primaryUsesGrok,
         usedXSearch: false,
@@ -1843,26 +2043,30 @@ export async function searchWithProGateway(
     if (grokResult.usedXSearch) providers.push("grok_x");
 
     const imgCount = mergedImages.length;
-    const summaryParts: string[] = [];
-    summaryParts.push(isEn ? `${mergedRaw.length} ${mergedRaw.length === 1 ? "source" : "sources"}` : `${mergedRaw.length} 个来源`);
-    if (imgCount > 0) summaryParts.push(isEn ? `${imgCount} ${imgCount === 1 ? "image" : "images"}` : `${imgCount} 张图片`);
+    const mergedBrief: string | undefined = primaryResult.researchBrief || grokResult.researchBrief;
+    const coverageDetail = primaryResult.angleCoverage
+      ? formatAngleCoverageSummary(primaryResult.angleCoverage)
+      : undefined;
 
     emit("step", {
       ...step,
       status: "done",
       count: mergedRaw.length,
-      title: isEn
-        ? `Found ${summaryParts.join(" · ")}`
-        : `已找到 ${summaryParts.join(" · ")}`,
+      title: formatSearchDoneTitle(mergedRaw.length, imgCount),
+      ...(coverageDetail ? { detail: coverageDetail } : {}),
       sources: toStepSources(mergedRaw),
       ...(mergedImages.length > 0 ? { images: toStepImages(mergedImages) } : {}),
+      ...(mergedBrief ? { researchBrief: mergedBrief.slice(0, MAX_STEP_BRIEF_CHARS) } : {}),
+      ...(primaryResult.angleCoverage && primaryResult.angleCoverage.length > 1
+        ? { angleCoverage: primaryResult.angleCoverage }
+        : {}),
     });
 
-    const mergedBrief: string | undefined = primaryResult.researchBrief || grokResult.researchBrief;
     return {
       sources: mergedRaw,
       images: mergedImages,
       ...(mergedBrief ? { researchBrief: mergedBrief } : {}),
+      ...(primaryResult.angleCoverage ? { angleCoverage: primaryResult.angleCoverage } : {}),
       usedWebSearch: true,
       usedImageSearch: primaryUsesGrok || runGrokParallel,
       usedXSearch: grokResult.usedXSearch,

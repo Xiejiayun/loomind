@@ -1670,4 +1670,91 @@ describe("Pitch v2 Core Engine (@loomind/core)", () => {
     });
     expect(savedCardDoc.assets["img-card-only"]).toBeDefined();
   });
+
+  it("preserves image asset sourceUrl and alt through Zod + fast-validate, emits VISUAL ASSETS & img=resourceId in signal digest, and counts non-inlined external images in export readiness", () => {
+    const doc = buildRichEnterpriseDoc();
+    doc.assets["img-ext-1"] = {
+      resourceId: "img-ext-1",
+      mimeType: "image/jpeg",
+      width: 800,
+      height: 500,
+      sha256: "extsha256",
+      dataBase64: "",
+      externalUrl: "https://cdn.example.org/photos/architecture.jpg",
+      sourceUrl: "https://museum.example.org/collection/architecture",
+      alt: "System architecture schematic diagram",
+    };
+    doc.sheets[0].rootTopic.children[0].image = {
+      resourceId: "img-ext-1",
+      width: 200,
+      height: 120,
+      pos: "top",
+    };
+
+    // Zod & fast-validate parity for sourceUrl + alt
+    const zodParsed = MindmapDocumentSchema.safeParse(doc);
+    const fastParsed = safeParseMindmapDocument(doc);
+    expect(zodParsed.success).toBe(true);
+    expect(fastParsed.success).toBe(true);
+    if (zodParsed.success && fastParsed.success) {
+      expect(fastParsed.data.assets["img-ext-1"]).toEqual(zodParsed.data.assets["img-ext-1"]);
+      expect(fastParsed.data.assets["img-ext-1"].sourceUrl).toBe("https://museum.example.org/collection/architecture");
+      expect(fastParsed.data.assets["img-ext-1"].alt).toBe("System architecture schematic diagram");
+    }
+
+    // Invalid javascript: sourceUrl is rejected by BOTH Zod and fast-validate
+    const badDoc = structuredClone(doc);
+    badDoc.assets["img-ext-1"].sourceUrl = "javascript:alert(1)";
+    expect(MindmapDocumentSchema.safeParse(badDoc).success).toBe(false);
+    expect(safeParseMindmapDocument(badDoc).success).toBe(false);
+
+    // Signal digest exposes image provenance & exact resourceId in serialized outline
+    const digest = extractPitchSignals(doc);
+    const extSignal = digest.images.find((img) => img.resourceId === "img-ext-1");
+    expect(extSignal).toMatchObject({
+      resourceId: "img-ext-1",
+      sourceUrl: "https://museum.example.org/collection/architecture",
+      alt: "System architecture schematic diagram",
+      hasExternalUrl: true,
+    });
+    expect(digest.branches[0].imageResourceId).toBe("img-ext-1");
+    const serialized = serializePitchSignalDigest(digest, 16_000);
+    expect(serialized).toContain("## VISUAL ASSETS");
+    expect(serialized).toContain('resourceId="img-ext-1"');
+    expect(serialized).toContain('alt="System architecture schematic diagram"');
+    expect(serialized).toContain('src="https://museum.example.org/collection/architecture"');
+    expect(serialized).toContain("img=img-ext-1");
+
+    // Export readiness reports external non-inlined images when assets are passed
+    const deckWithExtImg: PitchDeckV2 = {
+      version: 2,
+      deckId: "deck-ext-img",
+      title: "Visual Deck",
+      mode: "offline_smart",
+      theme: { themeId: "editorial-porcelain" },
+      generatedAt: new Date().toISOString(),
+      slides: [
+        {
+          slideId: "s-img",
+          archetype: "split-insight-visual",
+          headline: "Visual Evidence",
+          headlineEpistemic: "synthesis",
+          blocks: [
+            {
+              kind: "visual-media",
+              id: "vm-ext",
+              mediaKind: "image",
+              resourceId: "img-ext-1",
+            },
+          ],
+          speakerNotes: { talkingPoints: [], caveatsAndSources: [] },
+          sourceTopicIds: ["b-timeline"],
+          sourceHashes: { "b-timeline": computeTopicHash(doc.sheets[0].rootTopic.children[0]) },
+        },
+      ],
+    };
+    const readiness = inspectPitchExportReadiness(deckWithExtImg, doc.sheets[0], doc.assets);
+    expect(readiness.externalImageCount).toBe(1);
+    expect(readiness.externalImageSlideIds).toEqual(["s-img"]);
+  });
 });

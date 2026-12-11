@@ -12,6 +12,7 @@ import {
   AiTopicSchema,
   applyAiCommandsDetailed,
   buildAiProposals,
+  buildExternalImageAttachment,
   createHttpAiTransport,
   evaluateAndRepairGeneratedMap,
   executeRemoteAiStream,
@@ -65,8 +66,12 @@ describe("Audit hardening: quality, stream-patcher, SSE, partial JSON, commands,
             citations: [{ id: "p1", sourceName: "Fake Report.pdf", sourceKind: "pdf" as const }],
           },
           {
-            title: "Valid subpath",
-            citations: [{ id: "w4", sourceName: "Official Docs", sourceKind: "web" as const, url: "https://official.example/docs/guide" }],
+            title: "Unverified same-domain subpath",
+            citations: [{ id: "w4", sourceName: "Official Docs Subpath", sourceKind: "web" as const, url: "https://official.example/docs/guide" }],
+          },
+          {
+            title: "Exact verified URL",
+            citations: [{ id: "w5", sourceName: "Official Docs", sourceKind: "web" as const, url: "https://official.example/docs/#section" }],
           },
         ],
       },
@@ -78,10 +83,11 @@ describe("Audit hardening: quality, stream-patcher, SSE, partial JSON, commands,
       ["https://official.example/docs", "https://a.co.evil.com/page"],
       [],
     );
-    expect(evaluated.report.strippedCitationCount).toBe(4);
+    expect(evaluated.report.strippedCitationCount).toBe(5);
     expect(evaluated.repaired.root?.children?.[0]?.citations).toEqual([]);
     expect(evaluated.repaired.root?.children?.[0]?.origin).toBe("ai");
-    expect(evaluated.repaired.root?.children?.[4]?.citations).toHaveLength(1);
+    expect(evaluated.repaired.root?.children?.[4]?.citations).toEqual([]);
+    expect(evaluated.repaired.root?.children?.[5]?.citations).toHaveLength(1);
 
     // End-to-end canvas reconciliation: streaming node WITHOUT `origin` + fabricated citation
     // MUST have its citation cleared from the live canvas after Stage 3 repair!
@@ -139,6 +145,24 @@ describe("Audit hardening: quality, stream-patcher, SSE, partial JSON, commands,
     expect(spy).toHaveBeenCalledTimes(1);
     expect(spy.mock.calls[0][0].type).toBe("batch");
     expect(adapter.getDocument().sheets[0].rootTopic.children).toHaveLength(2);
+
+    // External image attachments preserve sourceUrl and alt metadata safely
+    const attached = buildExternalImageAttachment({
+      url: "https://cdn.example.org/van-gogh-starry-night.jpg",
+      sourceUrl: "https://www.moma.org/collection/works/79802",
+      alt: "The Starry Night (1889)",
+      pos: "top",
+    });
+    expect(attached?.asset.sourceUrl).toBe("https://www.moma.org/collection/works/79802");
+    expect(attached?.asset.alt).toBe("The Starry Night (1889)");
+    // Unsafe sourceUrl is dropped while keeping valid image URL
+    const sanitized = buildExternalImageAttachment({
+      url: "https://cdn.example.org/van-gogh-starry-night.jpg",
+      sourceUrl: "javascript:alert(1)",
+      alt: "Safe caption",
+    });
+    expect(sanitized?.asset.sourceUrl).toBeUndefined();
+    expect(sanitized?.asset.alt).toBe("Safe caption");
   });
 
   it("validates SSE frames safely (never TypeError on data: null), handles standalone CR, and enforces buffer cap", async () => {

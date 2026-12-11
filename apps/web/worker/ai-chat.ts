@@ -14,7 +14,90 @@ const MAX_MESSAGES_PER_MAP = 100;
 const MAX_BATCH_MESSAGES = 40;
 const MAX_MSG_PAYLOAD_BYTES = 64 * 1024;
 const MAX_STORED_SEARCH_SOURCES = 20;
+const MAX_STORED_SOURCE_DESC_CHARS = 400;
+const MAX_STORED_RESEARCH_BRIEF_CHARS = 2_000;
+const MAX_STORED_SOURCE_PASSAGES = 24;
+const MAX_STORED_PASSAGE_QUOTE_CHARS = 600;
 const MSG_ID_RE = /^[A-Za-z0-9._:-]{1,80}$/;
+const VALID_PASSAGE_KINDS = new Set(["pdf", "web", "text"]);
+const VALID_COVERAGE_STATUSES = new Set(["ok", "empty", "error"]);
+
+function sanitizeStoredSourcePassages(raw: unknown): Array<{
+  id: string;
+  sourceName: string;
+  sourceKind: "pdf" | "web" | "text";
+  locator?: string;
+  quote: string;
+  url?: string;
+}> {
+  if (!Array.isArray(raw)) return [];
+  const out: Array<{
+    id: string;
+    sourceName: string;
+    sourceKind: "pdf" | "web" | "text";
+    locator?: string;
+    quote: string;
+    url?: string;
+  }> = [];
+  for (let i = 0; i < raw.length && out.length < MAX_STORED_SOURCE_PASSAGES; i++) {
+    const item = raw[i];
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const obj = item as Record<string, unknown>;
+    const quote = typeof obj.quote === "string" ? obj.quote.trim().slice(0, MAX_STORED_PASSAGE_QUOTE_CHARS) : "";
+    if (!quote) continue;
+    const id = typeof obj.id === "string" && obj.id.trim() ? obj.id.trim().slice(0, 64) : `src-${out.length + 1}`;
+    const sourceName = typeof obj.sourceName === "string" && obj.sourceName.trim()
+      ? obj.sourceName.trim().slice(0, 120)
+      : "Source";
+    const sourceKind = typeof obj.sourceKind === "string" && VALID_PASSAGE_KINDS.has(obj.sourceKind)
+      ? (obj.sourceKind as "pdf" | "web" | "text")
+      : "text";
+    const locator = typeof obj.locator === "string" && obj.locator.trim()
+      ? obj.locator.trim().slice(0, 80)
+      : undefined;
+    const rawUrl = typeof obj.url === "string" ? obj.url.trim() : "";
+    let url: string | undefined;
+    if (rawUrl && isPublicWebUrl(rawUrl)) {
+      const parsed = new URL(rawUrl);
+      parsed.hash = "";
+      url = parsed.href;
+    }
+    out.push({
+      id,
+      sourceName,
+      sourceKind,
+      ...(locator ? { locator } : {}),
+      quote,
+      ...(url ? { url } : {}),
+    });
+  }
+  return out;
+}
+
+function sanitizeStoredAngleCoverage(raw: unknown): Array<{
+  angle: string;
+  query: string;
+  sourceCount: number;
+  status: "ok" | "empty" | "error";
+}> {
+  if (!Array.isArray(raw)) return [];
+  const out: Array<{ angle: string; query: string; sourceCount: number; status: "ok" | "empty" | "error" }> = [];
+  for (const item of raw.slice(0, 6)) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const obj = item as Record<string, unknown>;
+    const angle = typeof obj.angle === "string" && obj.angle.trim() ? obj.angle.trim().slice(0, 32) : "";
+    const query = typeof obj.query === "string" ? obj.query.trim().slice(0, 180) : "";
+    const status = typeof obj.status === "string" && VALID_COVERAGE_STATUSES.has(obj.status)
+      ? (obj.status as "ok" | "empty" | "error")
+      : null;
+    if (!angle || !status) continue;
+    const sourceCount = typeof obj.sourceCount === "number" && Number.isFinite(obj.sourceCount)
+      ? Math.max(0, Math.floor(obj.sourceCount))
+      : 0;
+    out.push({ angle, query, sourceCount, status });
+  }
+  return out;
+}
 
 function sanitizeStoredSearchImages(raw: unknown): Array<{
   imageUrl: string;
@@ -118,6 +201,11 @@ function sanitizeIncomingMessage(raw: unknown, actor: string): {
         const detail = typeof s.detail === "string" && s.detail.trim() ? s.detail.trim().slice(0, 220) : undefined;
         const topicId = typeof s.topicId === "string" && s.topicId.trim() ? s.topicId.trim().slice(0, 120) : undefined;
         const count = typeof s.count === "number" && Number.isFinite(s.count) ? Math.max(0, Math.floor(s.count)) : undefined;
+        const researchBrief =
+          phase === "search" && typeof s.researchBrief === "string" && s.researchBrief.trim()
+            ? s.researchBrief.trim().slice(0, MAX_STORED_RESEARCH_BRIEF_CHARS)
+            : undefined;
+        const angleCoverage = phase === "search" ? sanitizeStoredAngleCoverage(s.angleCoverage) : [];
         return {
           id: sid,
           phase,
@@ -127,18 +215,25 @@ function sanitizeIncomingMessage(raw: unknown, actor: string): {
           ...(topicId ? { topicId } : {}),
           ...(count !== undefined ? { count } : {}),
           ...(phase === "search" && Array.isArray(s.sources) ? {
-            sources: normalizeSearchSources(s.sources, { maxSources: MAX_STORED_SEARCH_SOURCES }).map(({ title, url, domain, sourceType, imageUrl }) => ({
-              title,
-              url,
-              domain,
-              sourceType,
-              ...(imageUrl ? { imageUrl } : {}),
-            })),
+            sources: normalizeSearchSources(s.sources, { maxSources: MAX_STORED_SEARCH_SOURCES }).map(
+              ({ title, url, domain, sourceType, imageUrl, description, descriptionKind, angle }) => ({
+                title,
+                url,
+                domain,
+                sourceType,
+                ...(imageUrl ? { imageUrl } : {}),
+                ...(description ? { description: description.slice(0, MAX_STORED_SOURCE_DESC_CHARS) } : {}),
+                ...(description && descriptionKind ? { descriptionKind } : {}),
+                ...(angle ? { angle } : {}),
+              }),
+            ),
           } : {}),
           ...(phase === "search" && Array.isArray(s.images) ? (() => {
             const images = sanitizeStoredSearchImages(s.images);
             return images.length > 0 ? { images } : {};
           })() : {}),
+          ...(researchBrief ? { researchBrief } : {}),
+          ...(angleCoverage.length > 0 ? { angleCoverage } : {}),
         };
       })
       .filter((s) => s.title.length > 0);
@@ -231,7 +326,52 @@ function sanitizeIncomingMessage(raw: unknown, actor: string): {
     }
   }
 
-  const payload = JSON.stringify(clean);
+  if (typeof obj.requestPrompt === "string" && obj.requestPrompt.trim()) {
+    clean.requestPrompt = obj.requestPrompt.trim().slice(0, 2_000);
+  }
+  if (typeof obj.requestAction === "string" && obj.requestAction.trim()) {
+    clean.requestAction = obj.requestAction.trim().slice(0, 40);
+  }
+  if (typeof obj.requestTargetTopicId === "string" && obj.requestTargetTopicId.trim()) {
+    clean.requestTargetTopicId = obj.requestTargetTopicId.trim().slice(0, 120);
+  }
+  if (Array.isArray(obj.requestSourcePassages)) {
+    const passages = sanitizeStoredSourcePassages(obj.requestSourcePassages);
+    if (passages.length > 0) {
+      clean.requestSourcePassages = passages;
+    }
+  }
+
+  let payload = JSON.stringify(clean);
+  if (payload.length > MAX_MSG_PAYLOAD_BYTES) {
+    // Gracefully trim large optional research/passage payloads before dropping the message
+    if (Array.isArray(clean.steps)) {
+      for (const st of clean.steps as Array<Record<string, unknown>>) {
+        if (typeof st.researchBrief === "string" && st.researchBrief.length > 800) {
+          st.researchBrief = st.researchBrief.slice(0, 800);
+        }
+        if (Array.isArray(st.sources)) {
+          for (const src of st.sources as Array<Record<string, unknown>>) {
+            if (typeof src.description === "string" && src.description.length > 160) {
+              src.description = src.description.slice(0, 160);
+            }
+          }
+        }
+      }
+    }
+    payload = JSON.stringify(clean);
+    if (payload.length > MAX_MSG_PAYLOAD_BYTES && Array.isArray(clean.requestSourcePassages)) {
+      clean.requestSourcePassages = (clean.requestSourcePassages as Array<Record<string, unknown>>).map((p) => ({
+        ...p,
+        quote: typeof p.quote === "string" ? p.quote.slice(0, 320) : "",
+      }));
+      payload = JSON.stringify(clean);
+    }
+    if (payload.length > MAX_MSG_PAYLOAD_BYTES) {
+      delete clean.requestSourcePassages;
+      payload = JSON.stringify(clean);
+    }
+  }
   if (payload.length > MAX_MSG_PAYLOAD_BYTES) return null;
   return { id, role, payload, createdAt };
 }

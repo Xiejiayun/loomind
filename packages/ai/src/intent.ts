@@ -944,13 +944,15 @@ export function extractSourcePassages(
   }
   flush(lines.length);
 
-  // Merge tiny neighboring blocks so short headings attach to their paragraph body
+  // Merge neighboring blocks so short headings attach to their paragraph body,
+  // and pack contiguous blocks up to maxQuoteChars when block count exceeds maxPassages
+  // so long interviews/transcripts retain full coverage without silently dropping paragraphs.
   const merged: RawBlock[] = [];
   for (const block of blocks) {
     const prev = merged[merged.length - 1];
     if (
       prev &&
-      (prev.text.length < minPassageChars || prev.text.length + block.text.length + 1 <= Math.min(maxQuoteChars, 420)) &&
+      (prev.text.length < minPassageChars || prev.text.length + block.text.length + 1 <= maxQuoteChars) &&
       blocks.length > maxPassages
     ) {
       prev.endLine = block.endLine;
@@ -991,16 +993,32 @@ export function extractSourcePassages(
     }
   }
 
-  // If still > maxPassages, sample evenly across start, middle, and end so tail conclusions aren't dropped
-  let selected = chunked;
+  // Re-pack adjacent sub-chunks up to maxQuoteChars if splitting pushed count above maxPassages
+  let packed = chunked;
   if (chunked.length > maxPassages) {
+    packed = [];
+    for (const piece of chunked) {
+      const prev = packed[packed.length - 1];
+      if (prev && prev.text.length + piece.text.length + 1 <= maxQuoteChars) {
+        prev.endLine = Math.max(prev.endLine, piece.endLine);
+        prev.text = `${prev.text}\n${piece.text}`;
+      } else {
+        packed.push({ ...piece });
+      }
+    }
+  }
+
+  // If still > maxPassages (very long document exceeding maxPassages * maxQuoteChars),
+  // sample evenly across start, middle, and end so tail conclusions aren't dropped
+  let selected = packed;
+  if (packed.length > maxPassages) {
     selected = [];
     for (let i = 0; i < maxPassages; i++) {
       const idx = Math.min(
-        chunked.length - 1,
-        Math.round((i * (chunked.length - 1)) / Math.max(1, maxPassages - 1)),
+        packed.length - 1,
+        Math.round((i * (packed.length - 1)) / Math.max(1, maxPassages - 1)),
       );
-      selected.push(chunked[idx]);
+      selected.push(packed[idx]);
     }
   }
 

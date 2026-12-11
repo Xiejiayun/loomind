@@ -203,12 +203,17 @@ export type AiStepPhase = "analyze" | "search" | "plan" | "execute" | "verify";
 export type AiStepStatus = "pending" | "running" | "done" | "error";
 export type AiSearchSourceKind = "official" | "docs" | "community" | "social" | "web";
 
+export type AiSearchDescriptionKind = "snippet" | "context_excerpt";
+
 export interface AiSearchSource {
   title: string;
   url: string;
   domain?: string;
   sourceType?: AiSearchSourceKind;
   imageUrl?: string;
+  description?: string;
+  descriptionKind?: AiSearchDescriptionKind;
+  angle?: string;
 }
 
 export interface AiSearchImage {
@@ -216,6 +221,13 @@ export interface AiSearchImage {
   sourceUrl?: string;
   title?: string;
   domain?: string;
+}
+
+export interface AiSearchAngleCoverage {
+  angle: string;
+  query: string;
+  sourceCount: number;
+  status: "ok" | "empty" | "error";
 }
 
 export interface AiExecutionStep {
@@ -228,6 +240,8 @@ export interface AiExecutionStep {
   count?: number;
   sources?: AiSearchSource[];
   images?: AiSearchImage[];
+  researchBrief?: string;
+  angleCoverage?: AiSearchAngleCoverage[];
 }
 
 export interface AiExecutionHighlight {

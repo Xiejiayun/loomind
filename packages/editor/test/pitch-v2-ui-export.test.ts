@@ -1,7 +1,7 @@
 import { inflateRawSync } from "node:zlib";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 /** Minimal ZIP reader using Node's built-in zlib so tests need zero extra dependencies. */
 function unzipPptx(bytes: Uint8Array): Record<string, string> {
@@ -69,9 +69,18 @@ import {
   resolveActivePitchDeck,
 } from "../src/pitch/compiler.js";
 import { PitchChart } from "../src/pitch/PitchChart.js";
-import { exportPitchToPptx, exportPitchV2ToPptx } from "../src/pitch/pptx-export.js";
-import { SlideRenderer } from "../src/pitch/SlideRenderer.js";
+import { exportPitchToPptx, exportPitchV2ToPptx, resolveAssetToDataUrlDetailed, type PptxImageDeliveryReport } from "../src/pitch/pptx-export.js";
+import {
+  applyGapResearchResultToGrounded,
+  mergeGapResearchSpeakerCaveats,
+  SlideRenderer,
+} from "../src/pitch/SlideRenderer.js";
 import { SlideThumbnail } from "../src/pitch/SlideStage.js";
+import {
+  buildChatSourcePassages,
+  collectMapPitchContext,
+  resolveReusableSourcePassages,
+} from "../src/chrome/ai-intent-helpers.js";
 
 function buildRichTestDoc(): MindmapDocument {
   const root = createTopic("root", "Q3 架构演进与决策汇报", {
@@ -964,5 +973,222 @@ describe("Pitch v2 resolution, archetype switching, rendering, and native PPTX e
     );
     expect(fixedHtml).toContain("width:160px;height:90px");
     expect(fixedHtml).toContain("transform:scale(0.1)");
+  });
+
+  it("preserves sourcePassages across follow-up turns & Pitch Studio, keeps unverified Gap Apply as synthesis, and uses PPTX proxy fallback + delivery report", async () => {
+    // 1. Repro: short instruction + 45-paragraph interview sliced initially -> outline confirm / retry / Pitch Studio keep all passages
+    const rawInterview = Array.from({ length: 45 }, (_, i) => `Q${i + 1}: Respondent ${i + 1} highlighted bottleneck #${i + 1} with 35% drop-off.`).join("\n\n");
+    const initial = buildChatSourcePassages(`Analyze this interview\n\n${rawInterview}`, "User Interviews");
+    expect(initial.sourcePassages?.length).toBeGreaterThan(0);
+
+    // Follow-up outline confirm only has short prompt in requestPrompt, yet resolveReusableSourcePassages restores full passages
+    const msgs = [
+      {
+        id: "a-1",
+        role: "assistant" as const,
+        content: "Review outline",
+        requestPrompt: "Analyze this interview",
+        requestSourcePassages: initial.sourcePassages,
+        steps: [
+          {
+            id: "web-search",
+            phase: "search" as const,
+            status: "done" as const,
+            title: "Found 1 source",
+            researchBrief: "External market benchmark confirms 35% drop-off baseline.",
+            sources: [
+              {
+                title: "Benchmark Study",
+                url: "https://bench.example.org/report",
+                domain: "bench.example.org",
+                sourceType: "docs" as const,
+                description: "Baseline study description.",
+                descriptionKind: "snippet" as const,
+              },
+            ],
+          },
+        ],
+      },
+      {
+        id: "a-2",
+        role: "assistant" as const,
+        content: "Outline confirmed",
+        requestPrompt: "Analyze this interview",
+      },
+    ];
+    const restored = resolveReusableSourcePassages(msgs[1], msgs);
+    expect(restored).toEqual(initial.sourcePassages);
+
+    const pitchCtx = collectMapPitchContext(msgs);
+    expect(pitchCtx.sourcePassages).toEqual(initial.sourcePassages);
+    expect(pitchCtx.researchContextNotes).toContain("External market benchmark confirms 35% drop-off baseline.");
+    expect(pitchCtx.researchContextNotes).toContain("Baseline study description.");
+
+    // 2. Honest Gap Apply UI: unverified result (epistemic: "synthesis", citations: []) MUST NOT become "source"
+    const unverifiedGap = {
+      slideId: "s1",
+      blockId: "b1",
+      gapPrompt: "Verify conversion lift",
+      candidateText: "Unable to verify exact conversion lift from public web sources.",
+      epistemic: "synthesis" as const,
+      citations: [],
+      usedWebSearch: false,
+      caveat: "未找到可验证公开数据，请人工复核。",
+    };
+    const appliedUnverified = applyGapResearchResultToGrounded(
+      { text: "[TBD]", epistemic: "placeholder", sourceRefs: [{ topicId: "opt-a" }], placeholderPrompt: "Fill metric" },
+      unverifiedGap,
+      "opt-a",
+      true,
+    );
+    expect(appliedUnverified.epistemic).toBe("synthesis");
+    expect(appliedUnverified.groundingWarning).toContain("未找到可验证公开数据");
+    const unverifiedNotes = mergeGapResearchSpeakerCaveats([], unverifiedGap, true);
+    expect(unverifiedNotes[0]).toContain("未找到可验证公开数据");
+
+    // Verified result (epistemic: "source" + citations) upgrades to "source" and appends citation ref + speaker note
+    const verifiedGap = {
+      slideId: "s1",
+      blockId: "b1",
+      gapPrompt: "Verify conversion lift",
+      candidateText: "Industry study reports 54% completion.",
+      epistemic: "source" as const,
+      citations: [
+        {
+          id: "web-1",
+          sourceName: "Growth Benchmark",
+          sourceKind: "search" as const,
+          url: "https://bench.example.org/growth",
+          locator: "bench.example.org",
+        },
+      ],
+      usedWebSearch: true,
+    };
+    const appliedVerified = applyGapResearchResultToGrounded(
+      { text: "[TBD]", epistemic: "placeholder", sourceRefs: [{ topicId: "opt-a" }] },
+      verifiedGap,
+      "opt-a",
+      false,
+    );
+    expect(appliedVerified.epistemic).toBe("source");
+    expect(appliedVerified.groundingWarning).toBeUndefined();
+    expect(appliedVerified.sourceRefs.some((r) => r.citationId === "web-1")).toBe(true);
+    const verifiedNotes = mergeGapResearchSpeakerCaveats([], verifiedGap, false);
+    expect(verifiedNotes[0]).toContain("Growth Benchmark");
+
+    // 3. PPTX external image proxy fallback & delivery report
+    const tinyPng = new Uint8Array([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
+      0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+      0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4, 0x89, 0x00, 0x00, 0x00,
+      0x0a, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x00, 0x01, 0x00, 0x00,
+      0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00, 0x00, 0x00, 0x00, 0x49,
+      0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+    ]);
+    const fetchSpy = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.startsWith("https://cors-blocked.example.org/")) {
+        throw new TypeError("Failed to fetch (CORS)");
+      }
+      if (url.startsWith("/api/assets/proxy?url=") && url.includes("cors-blocked.example.org")) {
+        return new Response(tinyPng, { status: 200, headers: { "Content-Type": "image/png" } });
+      }
+      return new Response(null, { status: 404 });
+    });
+    vi.stubGlobal("fetch", fetchSpy);
+    try {
+      const proxied = await resolveAssetToDataUrlDetailed(
+        {
+          mimeType: "image/png",
+          dataBase64: "",
+          externalUrl: "https://cors-blocked.example.org/art.png",
+        },
+        { proxyUrlBuilder: (u) => `/api/assets/proxy?url=${encodeURIComponent(u)}` },
+      );
+      expect(proxied.viaProxy).toBe(true);
+      expect(proxied.dataUrl).toMatch(/^data:image\/png;base64,/);
+
+      // Export deck containing one proxy-recovered image and one broken image -> report & speaker notes capture both
+      const imgDoc = buildRichTestDoc();
+      imgDoc.assets["img-proxy-ok"] = {
+        resourceId: "img-proxy-ok",
+        mimeType: "image/png",
+        width: 400,
+        height: 300,
+        sha256: "okhash",
+        dataBase64: "",
+        externalUrl: "https://cors-blocked.example.org/art.png",
+        sourceUrl: "https://museum.example.org/art",
+        alt: "Recovered artwork",
+      };
+      imgDoc.assets["img-broken"] = {
+        resourceId: "img-broken",
+        mimeType: "image/png",
+        width: 400,
+        height: 300,
+        sha256: "badhash",
+        dataBase64: "",
+        externalUrl: "https://dead-link.example.org/missing.png",
+        sourceUrl: "https://museum.example.org/missing",
+        alt: "Unavailable painting",
+      };
+      const imgDeck: PitchDeckV2 = {
+        version: 2,
+        deckId: "deck-img-delivery",
+        title: "Image Delivery Check",
+        mode: "offline_smart",
+        theme: { themeId: "editorial-porcelain" },
+        generatedAt: new Date().toISOString(),
+        slides: [
+          {
+            slideId: "s-img-1",
+            archetype: "split-insight-visual",
+            headline: "Recovered Image",
+            headlineEpistemic: "synthesis",
+            blocks: [{ kind: "visual-media", id: "v1", mediaKind: "image", resourceId: "img-proxy-ok" }],
+            speakerNotes: { talkingPoints: [], caveatsAndSources: [] },
+            sourceTopicIds: ["opt-a"],
+            sourceHashes: {},
+          },
+          {
+            slideId: "s-img-2",
+            archetype: "split-insight-visual",
+            headline: "Broken Image",
+            headlineEpistemic: "synthesis",
+            blocks: [{ kind: "visual-media", id: "v2", mediaKind: "image", resourceId: "img-broken" }],
+            speakerNotes: { talkingPoints: [], caveatsAndSources: [] },
+            sourceTopicIds: ["opt-a"],
+            sourceHashes: {},
+          },
+        ],
+      };
+
+      let report: PptxImageDeliveryReport | undefined;
+      const outBytes = await exportPitchV2ToPptx(imgDoc, imgDeck, "delivery.pptx", {
+        sheetId: "sheet-main",
+        locale: "en",
+        outputMode: "uint8array",
+        proxyUrlBuilder: (u) => `/api/assets/proxy?url=${encodeURIComponent(u)}`,
+        onDeliveryReport: (r) => {
+          report = r;
+        },
+      });
+      expect(report).toMatchObject({
+        totalImages: 2,
+        embeddedImageCount: 1,
+        proxiedImageCount: 1,
+      });
+      expect(report?.failedImages).toHaveLength(1);
+      expect(report?.failedImages[0].resourceId).toBe("img-broken");
+      const archive = unzipPptx(outBytes as Uint8Array);
+      const notesXml = Object.entries(archive)
+        .filter(([name]) => /^ppt\/notesSlides\/notesSlide\d+\.xml$/.test(name))
+        .map(([, xml]) => xml)
+        .join("\n");
+      expect(notesXml).toContain("https://museum.example.org/art");
+      expect(notesXml).toContain("https://museum.example.org/missing");
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

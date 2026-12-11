@@ -263,6 +263,10 @@ export interface InlineAsset {
   sha256: string;
   dataBase64: string; // <= 3 MiB (empty when offloaded to externalUrl)
   externalUrl?: string;
+  /** Optional origin page URL where this image was sourced. */
+  sourceUrl?: string;
+  /** Optional human-readable caption or alt text describing the image. */
+  alt?: string;
 }
 
 export interface MindmapDocument {

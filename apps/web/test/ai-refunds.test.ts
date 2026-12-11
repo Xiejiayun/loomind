@@ -91,16 +91,76 @@ describe("required Pro web search through the Worker", () => {
   it.each([
     { event: "clarify", body: { prompt: "growth" } },
     { event: "outline_draft", body: { prompt: "Plan the release", userIntentHints: { preferOutlineReview: true } } },
-  ])("completes search before returning a free $event turn", async ({ event, body }) => {
+  ])("returns a free $event turn immediately without burning a premature web search", async ({ event, body }) => {
     const env = requiredEnv();
     const gateway = stubGateway(() => Response.json({ output: [{ type: "web_search_call", status: "completed", action: { type: "search" } }] }));
     const events = await stream(env, { intent: "generate_map", ...body });
-    expect(gateway).toHaveBeenCalledTimes(1);
-    expect(gateway.mock.calls[0][0].tool_choice).toBe("required");
-    const completedSearch = events.findIndex((e) => e.event === "step" && e.data.status === "done");
-    expect(completedSearch).toBeGreaterThan(-1);
-    expect(events.findIndex((e) => e.event === event)).toBeGreaterThan(completedSearch);
+    expect(gateway).not.toHaveBeenCalled();
+    expect(events.some((e) => e.event === event)).toBe(true);
     expect(events.at(-1)).toMatchObject({ event: "done", data: { awaitingInput: event } });
+    expect(await env.DB.prepare("SELECT request_count FROM ai_usage_daily WHERE bucket_key = ?")
+      .bind(`sub:${subject}`).first<number>("request_count")).toBe(0);
+  });
+
+  it("skips public web search in Sources Only mode when user sourcePassages are attached, unless deep research is requested", async () => {
+    const env = requiredEnv();
+    const realFetch = globalThis.fetch;
+    const mapAnswer = JSON.stringify({
+      title: "Internal Interview Summary",
+      recommendedStructure: "mindmap",
+      root: {
+        title: "Internal Interview Summary",
+        children: [{ title: "North Pilot", subtitle: "35% coverage" }],
+      },
+      summary: "Grounded in internal interview passages.",
+    });
+    const gateway = vi.fn((body: { tool_choice?: string; input: string }) =>
+      body.tool_choice === "required"
+        ? Response.json({
+            output: [
+              { type: "web_search_call", status: "completed", action: { type: "search" } },
+              { type: "message", content: [{ type: "output_text", text: "Public benchmark", annotations: [citation] }] },
+            ],
+          })
+        : Response.json({ output_text: mapAnswer }));
+    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (url === endpoint) return Promise.resolve(gateway(JSON.parse(String(init?.body))));
+      if (url.startsWith("https:")) throw new Error(`Unexpected upstream: ${url}`);
+      return realFetch(input, init);
+    });
+    const passages = [
+      { id: "src-1", sourceName: "Internal Interview", sourceKind: "text", locator: "L1", quote: "North pilot coverage is 35%." },
+    ];
+    const events = await stream(env, {
+      intent: "generate_map",
+      prompt: "Summarize the internal interview",
+      skipClarify: true,
+      sourcePassages: passages,
+      userIntentHints: { groundingPolicy: "user_sources_only", researchMode: "auto" },
+      researchMode: "auto",
+    });
+    // Only the generation call runs (no web_search_preview call)
+    expect(gateway).toHaveBeenCalledTimes(1);
+    expect(gateway.mock.calls[0][0].tool_choice).toBeUndefined();
+    expect(events).toContainEqual({
+      event: "step",
+      data: expect.objectContaining({ id: "sources-only", phase: "analyze", status: "done" }),
+    });
+    expect(events.at(-1)?.event).toBe("done");
+
+    // Deep research explicitly opts back into public web search even with sourcePassages
+    gateway.mockClear();
+    const deepEvents = await stream(env, {
+      intent: "generate_map",
+      prompt: "Summarize the internal interview with market benchmarks",
+      skipClarify: true,
+      sourcePassages: passages,
+      userIntentHints: { groundingPolicy: "user_sources_only", researchMode: "deep" },
+      researchMode: "deep",
+    });
+    expect(gateway.mock.calls.some(([b]) => b.tool_choice === "required")).toBe(true);
+    expect(deepEvents.at(-1)?.event).toBe("done");
   });
 
   it.each([

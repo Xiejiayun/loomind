@@ -1450,6 +1450,20 @@ function parseInlineAsset(v: unknown): Result<InlineAsset> {
       if (typeof ext !== "string" || !isSafeExternalAssetUrl(ext)) return INVALID;
     }
   }
+  if (Object.hasOwn(v, "sourceUrl")) {
+    matched += 1;
+    const src = v.sourceUrl;
+    if (src !== undefined) {
+      if (typeof src !== "string" || src.length > 1024 || !isSafeExternalAssetUrl(src)) return INVALID;
+    }
+  }
+  if (Object.hasOwn(v, "alt")) {
+    matched += 1;
+    const alt = v.alt;
+    if (alt !== undefined) {
+      if (typeof alt !== "string" || alt.length > 160) return INVALID;
+    }
+  }
 
   if (v.mimeType === "image/svg+xml" && v.dataBase64) {
     const decoded = decodeBase64Utf8(v.dataBase64);
@@ -1466,6 +1480,8 @@ function parseInlineAsset(v: unknown): Result<InlineAsset> {
       dataBase64: v.dataBase64,
     };
     if (v.externalUrl !== undefined) out.externalUrl = v.externalUrl as string;
+    if (v.sourceUrl !== undefined) out.sourceUrl = v.sourceUrl as string;
+    if (v.alt !== undefined) out.alt = v.alt as string;
     return out;
   }
   return v as unknown as InlineAsset;

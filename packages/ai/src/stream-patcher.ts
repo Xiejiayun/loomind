@@ -76,6 +76,16 @@ export function buildExternalImageAttachment(
   if (!url || !/^https:\/\//i.test(url) || !isSafeExternalAssetUrl(url)) {
     return null;
   }
+  const rawSourceUrl = typeof image?.sourceUrl === "string" ? image.sourceUrl.trim() : "";
+  const sourceUrl =
+    rawSourceUrl &&
+    rawSourceUrl.length <= 1024 &&
+    /^https?:\/\//i.test(rawSourceUrl) &&
+    isSafeExternalAssetUrl(rawSourceUrl)
+      ? rawSourceUrl
+      : undefined;
+  const rawAlt = typeof image?.alt === "string" ? image.alt.replace(/\s+/g, " ").trim() : "";
+  const alt = rawAlt ? rawAlt.slice(0, 160) : undefined;
   const hash = stableShortHash(url);
   const resourceId = `img-web-${hash}`;
   const pos = image?.pos === "left" || image?.pos === "right" ? image.pos : "top";
@@ -91,6 +101,8 @@ export function buildExternalImageAttachment(
       sha256: hash,
       dataBase64: "",
       externalUrl: url,
+      ...(sourceUrl ? { sourceUrl } : {}),
+      ...(alt ? { alt } : {}),
     },
   };
 }
@@ -444,7 +456,9 @@ export function reconcileStreamingTree(
         const currentAsset = topic?.image?.resourceId ? doc.assets[topic.image.resourceId] : undefined;
         if (
           topic?.image?.resourceId !== imageAttachment.image.resourceId ||
-          currentAsset?.externalUrl !== imageAttachment.asset.externalUrl
+          currentAsset?.externalUrl !== imageAttachment.asset.externalUrl ||
+          currentAsset?.sourceUrl !== imageAttachment.asset.sourceUrl ||
+          currentAsset?.alt !== imageAttachment.asset.alt
         ) {
           commands.push({
             type: "topic/setImage",

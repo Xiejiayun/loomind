@@ -306,3 +306,103 @@ export function buildAssumptionPivotPrompt(
   }
   return `围绕「${spec.topic}」，将「${assumptionLabel}」调整为「${alternative}」并据此重构导图。${langInstruction}`;
 }
+
+/**
+ * Resolves the `sourcePassages` to carry forward when rebuilding a request from a
+ * follow-up UI card (outline confirmation, clarification answers, assumption pivot,
+ * retry, or continue) where `requestPrompt` alone may be a short instruction.
+ */
+export function resolveReusableSourcePassages(
+  msg: AiChatMessage | undefined,
+  messages: readonly AiChatMessage[],
+  fallbackPassages?: readonly AiSourcePassageInput[],
+): AiSourcePassageInput[] | undefined {
+  if (msg?.requestSourcePassages && msg.requestSourcePassages.length > 0) {
+    return msg.requestSourcePassages.slice(0, 24);
+  }
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const candidate = messages[i]?.requestSourcePassages;
+    if (candidate && candidate.length > 0) {
+      return candidate.slice(0, 24);
+    }
+  }
+  if (fallbackPassages && fallbackPassages.length > 0) {
+    return fallbackPassages.slice(0, 24);
+  }
+  return undefined;
+}
+
+export interface MapPitchSourceContext {
+  sourcePassages?: AiSourcePassageInput[];
+  researchContextNotes?: string;
+}
+
+/**
+ * Collects user-supplied `sourcePassages` and persisted web-search research briefs /
+ * source descriptions from the map's AI conversation history so Pitch Studio
+ * automatically inherits grounding materials across outline, synthesis, and slide ops.
+ */
+export function collectMapPitchContext(
+  messages: readonly AiChatMessage[],
+  initialSourcePassages?: readonly AiSourcePassageInput[],
+  maxNotesChars = 2400,
+): MapPitchSourceContext {
+  const passages: AiSourcePassageInput[] = [];
+  const seenPassageKeys = new Set<string>();
+  const addPassage = (p: AiSourcePassageInput) => {
+    if (passages.length >= 24) return;
+    const quote = p.quote?.trim();
+    if (!quote) return;
+    const key = `${p.sourceName}::${p.locator ?? ""}::${quote.slice(0, 80)}`;
+    if (seenPassageKeys.has(key)) return;
+    seenPassageKeys.add(key);
+    passages.push({ ...p, quote });
+  };
+
+  for (let i = messages.length - 1; i >= 0; i--) {
+    for (const p of messages[i]?.requestSourcePassages ?? []) {
+      addPassage(p);
+    }
+  }
+  for (const p of initialSourcePassages ?? []) {
+    addPassage(p);
+  }
+
+  const noteLines: string[] = [];
+  const seenBriefs = new Set<string>();
+  const seenSourceUrls = new Set<string>();
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const steps = messages[i]?.steps ?? [];
+    for (const step of steps) {
+      if (step.researchBrief?.trim()) {
+        const brief = step.researchBrief.trim();
+        const key = brief.slice(0, 120);
+        if (!seenBriefs.has(key)) {
+          seenBriefs.add(key);
+          noteLines.push(`[Research Brief]\n${brief.slice(0, 1200)}`);
+        }
+      }
+      for (const src of step.sources ?? []) {
+        if (!src.description?.trim()) continue;
+        const urlKey = src.url.trim().toLowerCase();
+        if (seenSourceUrls.has(urlKey)) continue;
+        seenSourceUrls.add(urlKey);
+        const kindTag = src.descriptionKind === "context_excerpt" ? " [model summary]" : "";
+        noteLines.push(`- ${src.title} (${src.url})${kindTag}: ${src.description.trim().slice(0, 260)}`);
+        if (seenSourceUrls.size >= 8) break;
+      }
+    }
+  }
+
+  const joinedNotes = noteLines.join("\n").trim();
+  const researchContextNotes = joinedNotes
+    ? joinedNotes.length > maxNotesChars
+      ? `${joinedNotes.slice(0, maxNotesChars - 3)}...`
+      : joinedNotes
+    : undefined;
+
+  return {
+    ...(passages.length > 0 ? { sourcePassages: passages } : {}),
+    ...(researchContextNotes ? { researchContextNotes } : {}),
+  };
+}
