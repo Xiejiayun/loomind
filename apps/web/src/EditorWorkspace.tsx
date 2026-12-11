@@ -1,6 +1,6 @@
 import "./editor-styles.css";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
-import { History, Link2, MoreHorizontal, PanelLeft, Share2, Trash2 } from "lucide-react";
+import { History, Link2, MoreHorizontal, PanelLeft, Share2, Trash2, X } from "lucide-react";
 import {
   getLocale,
   hex8ToCss,
@@ -150,6 +150,7 @@ function EditableEditor({ map, owner, session, changeSession, theme, initialLeft
   const [remotePeers, setRemotePeers] = useState<PeerPresence[]>([]);
   const [sync, setSync] = useState<SyncState>(() => ({ label: t.sync.connectingLabel, detail: t.sync.connectingDetail, status: "connecting" }));
   const [localError, setLocalError] = useState("");
+  const [dismissedErrorKey, setDismissedErrorKey] = useState("");
   const [historyOpen, setHistoryOpen] = useState(false);
   const [backlinks, setBacklinks] = useState<Array<{ sourceMapId: string; sourceMapTitle: string; sourceTopicId: string; sourceTitle: string }>>([]);
   const [backlinksOpen, setBacklinksOpen] = useState(false);
@@ -367,11 +368,30 @@ function EditableEditor({ map, owner, session, changeSession, theme, initialLeft
 
   if (!initial || !editorAdapter) return <div className="lm-loading">{t.common.openingMap}</div>;
 
+  const activeError = localError || listError;
+  const showErrorAlert = Boolean(activeError && activeError !== dismissedErrorKey);
+
   return <div className="lm-editor-host">
-    {(!loroReady.ctor || localError || listError) && (
+    {(!loroReady.ctor || showErrorAlert) && (
       <div className="lm-editor-alerts">
         {!loroReady.ctor && <div className="lm-editor-error" role="status">{t.editorWorkspace.liveUnavailable}</div>}
-        {(localError || listError) && <div className="lm-editor-error" role="alert">{localError || listError}</div>}
+        {showErrorAlert && (
+          <div className="lm-editor-error" role="alert">
+            <span>{activeError}</span>
+            <button
+              type="button"
+              className="lm-editor-error-dismiss"
+              aria-label={t.common.close}
+              title={t.common.close}
+              onClick={() => {
+                if (localError) setLocalError("");
+                setDismissedErrorKey(activeError);
+              }}
+            >
+              <X size={13} />
+            </button>
+          </div>
+        )}
       </div>
     )}
     <MindmapEditor

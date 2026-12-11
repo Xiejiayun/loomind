@@ -127,12 +127,16 @@ export const orgStructurePlugin: StructureLayoutPlugin = {
 
     // Emit non-overlapping bus-style elbow edges per parent (shared stem drawn once, rails chained outward)
     const handdrawn = ctx.theme.handdrawn;
+    const topTargetFor = (cNode: LayoutNode) =>
+      dir === 1 && cNode.calloutBox
+        ? { x: cNode.calloutBox.x + cNode.calloutBox.width / 2, y: cNode.calloutBox.y }
+        : anchorForSide(cNode, dir === 1 ? "top" : "bottom");
     for (const { pNode, children } of parentGroups.values()) {
       const p0 = anchorForSide(pNode, dir === 1 ? "bottom" : "top");
       const hasLabeledChild = edgeLabelSizes.size > 0 && children.some((c) => edgeLabelSizes.has(c.id));
       if (children.length === 1) {
         const cNode = children[0];
-        const p3 = anchorForSide(cNode, dir === 1 ? "top" : "bottom");
+        const p3 = topTargetFor(cNode);
         const edge = createStandardEdge(pNode, cNode, p0, p3, ctx, { forceKind: "elbow", verticalFirst: true });
         const label = edgeLabels.get(cNode.id);
         const measured = edgeLabelSizes.get(cNode.id);
@@ -146,7 +150,7 @@ export const orgStructurePlugin: StructureLayoutPlugin = {
 
       const items = children.map((cNode) => ({
         cNode,
-        p3: anchorForSide(cNode, dir === 1 ? "top" : "bottom"),
+        p3: topTargetFor(cNode),
       }));
       const targetRailY =
         dir === 1

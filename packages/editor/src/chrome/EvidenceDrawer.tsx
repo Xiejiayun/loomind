@@ -142,7 +142,10 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
                       <span className="truncate">{citation.sourceName}</span>
                     </div>
                     {locator && (
-                      <span className="shrink-0 rounded bg-[var(--lm-bg-hover)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--lm-text-secondary)]">
+                      <span
+                        title={locator}
+                        className="max-w-[55%] shrink-0 truncate rounded bg-[var(--lm-bg-hover)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--lm-text-secondary)]"
+                      >
                         {locator}
                       </span>
                     )}

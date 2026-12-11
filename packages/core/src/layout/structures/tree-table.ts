@@ -230,7 +230,13 @@ export const treeTableStructurePlugin: StructureLayoutPlugin = {
       const node = ctx.makeLayoutNode(t, nodeX, nodeY, "right");
 
       // Clean flat cell typography inside the table (no ugly double-border box inside box)
-      if (!t.style?.fillColor) node.fillColor = "#00000000";
+      if (!t.style?.fillColor) {
+        node.fillColor = "#00000000";
+        node.isDarkBg = ctx.palette.isDark;
+        if (!t.style?.textColor) {
+          node.textColor = ctx.palette.isDark ? "#F8FAFCFF" : ctx.palette.textPrimary;
+        }
+      }
       if (!t.style?.strokeColor) node.strokeWidth = 0;
       node.underlineMode = false;
       if (hasProperties) node.propertiesInTable = true;

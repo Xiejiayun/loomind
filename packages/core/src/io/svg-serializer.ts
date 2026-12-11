@@ -1,7 +1,10 @@
 import { LayoutEngine } from "../layout/engine.js";
 import { EDGE_LABEL_LINE_HEIGHT, measureEdgeLabel } from "../layout/edge-label.js";
 import { HeadlessTextMeasurer, type TextMeasurer } from "../layout/measurer.js";
-import { isSingleLineTitle } from "../layout/box-anatomy.js";
+import {
+  CALLOUT_MAX_TEXT_WIDTH,
+  isSingleLineTitle,
+} from "../layout/box-anatomy.js";
 import { buildTopicShapePath } from "../layout/svg-paths.js";
 import type { MindmapLayoutResult } from "../layout/types.js";
 import {
@@ -403,12 +406,34 @@ export function serializeToSvg(doc: MindmapDocument, opts?: {
       const coStroke = coStyle?.strokeColor ? hex8ToCss(coStyle.strokeColor) : "#FCD34D";
       const coText = coStyle?.textColor ? hex8ToCss(coStyle.textColor) : "#78350F";
       const coStrokeWidth = coStyle?.strokeWidth ?? 1;
+      const coPlain = richTextToPlainText(topic.callout.title);
+      const coMeasured = measurer.measurePlainText(coPlain, {
+        fontSize: 12,
+        fontWeight: 500,
+        maxWidth: Math.min(CALLOUT_MAX_TEXT_WIDTH, Math.max(40, cb.width - 16)),
+      });
+      const coLines = coMeasured.lines.length > 0 ? coMeasured.lines : [coPlain];
+      const coLineHeight = Math.round(12 * 1.42);
+      const coTextStartY = cb.y + (cb.height - coLines.length * coLineHeight) / 2 + 12;
       lines.push(
         `<rect x="${cb.x}" y="${cb.y}" width="${cb.width}" height="${cb.height}" rx="8" fill="${coFill}" stroke="${coStroke}" stroke-width="${coStrokeWidth}" />`,
       );
-      lines.push(
-        `<text x="${cb.x + cb.width / 2}" y="${cb.y + cb.height / 2 + 4}" text-anchor="middle" font-family="sans-serif" font-size="11" fill="${coText}">${escapeXml(richTextToPlainText(topic.callout.title))}</text>`,
-      );
+      if (coLines.length <= 1) {
+        lines.push(
+          `<text x="${cb.x + cb.width / 2}" y="${cb.y + cb.height / 2 + 4}" text-anchor="middle" font-family="sans-serif" font-size="12" font-weight="500" fill="${coText}">${escapeXml(coLines[0] ?? coPlain)}</text>`,
+        );
+      } else {
+        lines.push(
+          `<text x="${cb.x + cb.width / 2}" y="${coTextStartY}" text-anchor="middle" font-family="sans-serif" font-size="12" font-weight="500" fill="${coText}">` +
+            coLines
+              .map(
+                (line, idx) =>
+                  `<tspan x="${cb.x + cb.width / 2}" dy="${idx === 0 ? 0 : coLineHeight}">${escapeXml(line)}</tspan>`,
+              )
+              .join("") +
+            `</text>`,
+        );
+      }
     }
 
     const shapePath = buildTopicShapePath(node.shape, b.width, b.height);
@@ -447,8 +472,10 @@ export function serializeToSvg(doc: MindmapDocument, opts?: {
     const hasNoteBadge = Boolean(showBadges && topic.note?.text.trim());
     const hasHrefBadge = Boolean(showBadges && topic.href);
     const hasProvenanceBadge = Boolean(showBadges && topic.provenance?.citations?.length);
+    const provenanceCountText = hasProvenanceBadge ? String(topic.provenance!.citations!.length) : "";
+    const provenancePillW = hasProvenanceBadge ? Math.max(13, provenanceCountText.length * 5.5 + 8) : 0;
     const trailingBadgesWidth =
-      (hasNoteBadge ? 16 : 0) + (hasHrefBadge ? 16 : 0) + (hasProvenanceBadge ? 16 : 0);
+      (hasNoteBadge ? 16 : 0) + (hasHrefBadge ? 16 : 0) + (hasProvenanceBadge ? provenancePillW + 4 : 0);
     const sideWidth =
       (image && image.pos !== "top" ? image.width + 8 : 0) +
       taskIconWidth +
@@ -628,7 +655,7 @@ export function serializeToSvg(doc: MindmapDocument, opts?: {
       if (hasProvenanceBadge && topic.provenance?.citations) {
         const count = topic.provenance.citations.length;
         lines.push(
-          `<g data-badge="provenance"><rect x="${bx}" y="${by}" width="13" height="12" rx="6" fill="#0EA5E9" fill-opacity="0.18" stroke="#0EA5E9" stroke-width="0.9" /><text x="${bx + 6.5}" y="${by + 9}" text-anchor="middle" font-family="sans-serif" font-size="8" font-weight="700" fill="#0284C7">${count}</text></g>`,
+          `<g data-badge="provenance"><rect x="${bx}" y="${by}" width="${provenancePillW}" height="12" rx="6" fill="#0EA5E9" fill-opacity="0.18" stroke="#0EA5E9" stroke-width="0.9" /><text x="${bx + provenancePillW / 2}" y="${by + 9}" text-anchor="middle" font-family="sans-serif" font-size="8" font-weight="700" fill="#0284C7">${count}</text></g>`,
         );
       }
     }

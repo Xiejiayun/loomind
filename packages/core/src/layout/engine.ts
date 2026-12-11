@@ -120,7 +120,7 @@ function topicMeasureHash(topic: MindmapTopic, token: DepthStyleToken, hasTaskSu
     ? `${topic.image.resourceId}:${topic.image.width}x${topic.image.height}:${topic.image.pos}`
     : "";
   const cites = topic.provenance
-    ? `${topic.provenance.origin}:${topic.provenance.citations?.length ?? 0}:${topic.provenance.citations?.[0]?.locator ?? ""}:${topic.provenance.citations?.[0]?.page ?? ""}:${topic.provenance.citations?.[0]?.paragraph ?? ""}`
+    ? `${topic.provenance.origin}:${topic.provenance.citations?.length ?? 0}:${topic.provenance.citations?.[0]?.locator ?? ""}:${topic.provenance.citations?.[0]?.page ?? ""}:${topic.provenance.citations?.[0]?.paragraph ?? ""}:${topic.provenance.citations?.[0]?.firstLine ?? ""}:${topic.provenance.citations?.[0]?.lastLine ?? ""}`
     : "";
   return `${base}\x1f${sub}\x1f${markers}\x1f${topic.stickerId ?? ""}\x1f${labels}\x1f${props}\x1f${callout}\x1f${
     topic.equation?.latex ?? ""
@@ -483,12 +483,13 @@ export class LayoutEngine {
               : presets2[st.branchIndex % branchCount];
         const hasCallout = m.calloutHeight > 0;
         const box: LayoutBox = { x, y, width: m.width, height: m.height };
+        const contentOffsetX = hasCallout ? Math.round((m.width - m.contentWidth) * 0.5) : 0;
         const contentBox: LayoutBox = hasCallout
-          ? { x, y: y + m.calloutHeight + CALLOUT_GAP, width: m.contentWidth, height: m.contentHeight }
+          ? { x: x + contentOffsetX, y: y + m.calloutHeight + CALLOUT_GAP, width: m.contentWidth, height: m.contentHeight }
           : box;
         const calloutBox: LayoutBox | undefined = hasCallout
           ? {
-              x: x + Math.max(0, (m.contentWidth - m.calloutWidth) * 0.5),
+              x: x + Math.round((m.width - m.calloutWidth) * 0.5),
               y,
               width: m.calloutWidth,
               height: m.calloutHeight,
@@ -595,12 +596,13 @@ export class LayoutEngine {
 
       const hasCallout = m.calloutHeight > 0;
       const box: LayoutBox = { x, y, width: m.width, height: m.height };
+      const contentOffsetX = hasCallout ? Math.round((m.width - m.contentWidth) * 0.5) : 0;
       const contentBox: LayoutBox = hasCallout
-        ? { x, y: y + m.calloutHeight + CALLOUT_GAP, width: m.contentWidth, height: m.contentHeight }
+        ? { x: x + contentOffsetX, y: y + m.calloutHeight + CALLOUT_GAP, width: m.contentWidth, height: m.contentHeight }
         : box;
       const calloutBox: LayoutBox | undefined = hasCallout
         ? {
-            x: x + Math.max(0, (m.contentWidth - m.calloutWidth) * 0.5),
+            x: x + Math.round((m.width - m.calloutWidth) * 0.5),
             y,
             width: m.calloutWidth,
             height: m.calloutHeight,
