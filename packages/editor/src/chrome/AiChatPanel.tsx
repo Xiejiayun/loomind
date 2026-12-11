@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import * as Popover from "@radix-ui/react-popover";
 import {
@@ -72,6 +72,7 @@ import { collectSearchImages, collectSearchSources, filterVisibleExecutionSteps 
 import { persistAiImages, prepareAiImage, type AiImagePersistenceResult } from "./ai-image-persistence.js";
 import { EditorConfirmDialog } from "./EditorConfirmDialog.js";
 import { isImeComposingEvent } from "./input-guards.js";
+import { createAiMessageBuffer } from "./ai-message-buffer.js";
 
 export type { AiChatMessage };
 
@@ -221,7 +222,13 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
   const abortRef = useRef<AbortController | null>(null);
   const mountedRef = useRef(true);
   const messagesRef = useRef<AiChatMessage[]>(messages);
-  messagesRef.current = messages;
+  // Stream completion may arrive before React renders the preceding events.
+  // Keep the terminal/persisted snapshot current independently of rendering.
+  const updateMessages = useCallback((update: AiChatMessage[] | ((previous: AiChatMessage[]) => AiChatMessage[])) => {
+    const next = typeof update === "function" ? update(messagesRef.current) : update;
+    messagesRef.current = next;
+    setMessages(next);
+  }, []);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -237,7 +244,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
     let active = true;
     const cached = chatPersistence.loadCached?.() ?? [];
     if (cached.length > 0) {
-      setMessages((prev) => {
+      updateMessages((prev) => {
         if (prev.some((m) => m.pending)) return prev;
         return cached;
       });
@@ -245,7 +252,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
     if (chatPersistence.loadRemote) {
       void chatPersistence.loadRemote().then((remote) => {
         if (!active || !remote) return;
-        setMessages((prev) => {
+        updateMessages((prev) => {
           // Never wipe out in-flight or freshly completed local turns with a stale/empty remote snapshot
           if (prev.length > 0) {
             const existingIds = new Set(prev.map((m) => m.id));
@@ -257,7 +264,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
       });
     }
     return () => { active = false; };
-  }, [chatPersistence]);
+  }, [chatPersistence, updateMessages]);
 
   useEffect(() => {
     onMessagesChange?.(messages);
@@ -267,7 +274,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
   useEffect(() => {
     if (!pendingProposals || pendingProposals.length === 0) return;
     const statusById = new Map(pendingProposals.map((p) => [p.id, p.status]));
-    setMessages((prev) => {
+    updateMessages((prev) => {
       let changed = false;
       const next = prev.map((m) => {
         if (!m.proposals?.length) return m;
@@ -286,7 +293,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
       });
       return changed ? next : prev;
     });
-  }, [pendingProposals]);
+  }, [pendingProposals, updateMessages]);
 
   const sheet = useMemo(
     () => doc.sheets.find((s) => s.id === doc.activeSheetId) ?? doc.sheets[0],
@@ -468,7 +475,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
       createdAt: nowIso,
     };
 
-    setMessages((prev) => [...prev, userMessage, pendingAssistant]);
+    updateMessages((prev) => [...prev, userMessage, pendingAssistant]);
     setInput("");
     setBusy(true);
     setPivotsDismissedForMsgId(null);
@@ -479,7 +486,13 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
     abortRef.current = controller;
     const startingNodes = countTopicSubtree(sheet.rootTopic);
     let sawMapMutation = false;
-    let streamedDeltaText = "";
+    const deltaBuffer = createAiMessageBuffer((text) => {
+      if (!mountedRef.current || controller.signal.aborted) return;
+      updateMessages((prev) =>
+        prev.map((m) => (m.id === assistantMsgId ? { ...m, content: text } : m)),
+      );
+    });
+    controller.signal.addEventListener("abort", deltaBuffer.dispose, { once: true });
 
     const effectiveReviewMode = shouldAutoEnableSpatialDiff({
       intent,
@@ -492,11 +505,11 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
       if (ev.event === "meta" && aiRuntime?.onMeta) {
         aiRuntime.onMeta(ev.data);
       } else if (ev.event === "intent_spec") {
-        setMessages((prev) =>
+        updateMessages((prev) =>
           prev.map((m) => (m.id === assistantMsgId ? { ...m, intentSpec: ev.data.spec } : m)),
         );
       } else if (ev.event === "clarify") {
-        setMessages((prev) =>
+        updateMessages((prev) =>
           prev.map((m) =>
             m.id === assistantMsgId
               ? { ...m, intentSpec: ev.data.spec, clarification: ev.data }
@@ -504,7 +517,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
           ),
         );
       } else if (ev.event === "outline_draft") {
-        setMessages((prev) =>
+        updateMessages((prev) =>
           prev.map((m) =>
             m.id === assistantMsgId
               ? { ...m, intentSpec: ev.data.spec, outlineDraft: ev.data }
@@ -512,27 +525,23 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
           ),
         );
       } else if (ev.event === "pivot_suggestions") {
-        setMessages((prev) =>
+        updateMessages((prev) =>
           prev.map((m) =>
             m.id === assistantMsgId ? { ...m, pivotSuggestions: ev.data.suggestions } : m,
           ),
         );
       } else if (ev.event === "plan") {
-        setMessages((prev) =>
+        updateMessages((prev) =>
           prev.map((m) => (m.id === assistantMsgId ? { ...m, plan: ev.data } : m)),
         );
       } else if (ev.event === "step") {
-        setMessages((prev) =>
+        updateMessages((prev) =>
           prev.map((m) =>
             m.id === assistantMsgId ? { ...m, steps: upsertStepList(m.steps, ev.data) } : m,
           ),
         );
       } else if (ev.event === "message_delta" && ev.data.delta) {
-        streamedDeltaText += ev.data.delta;
-        const liveText = streamedDeltaText;
-        setMessages((prev) =>
-          prev.map((m) => (m.id === assistantMsgId ? { ...m, content: liveText } : m)),
-        );
+        deltaBuffer.append(ev.data.delta);
       } else if (ev.event === "map_patch") {
         sawMapMutation = true;
       }
@@ -582,6 +591,8 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
         },
       });
 
+      // The SDK result contains every delta; a queued preview must not overwrite it.
+      deltaBuffer.dispose();
       if (result.proposals && result.proposals.length > 0) {
         onAddProposals?.(result.proposals);
       }
@@ -621,10 +632,10 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
                 : undefined,
             },
       );
-      messagesRef.current = nextMessages;
-      setMessages(nextMessages);
+      updateMessages(nextMessages);
       persistSnapshot(nextMessages);
     } catch (err) {
+      deltaBuffer.dispose();
       if (!mountedRef.current) return;
       if (err instanceof AiClientError && err.code === "ABORTED") {
         const curSheet = storeApi.getState().doc.sheets.find((s) => s.id === sheet.id) ?? sheet;
@@ -648,8 +659,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
               }
             : m,
         );
-        messagesRef.current = nextMessages;
-        setMessages(nextMessages);
+        updateMessages(nextMessages);
         persistSnapshot(nextMessages);
       } else {
         const msg = err instanceof Error ? err.message : t.aiChat.errorFallback;
@@ -683,11 +693,12 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
               }
             : m,
         );
-        messagesRef.current = nextMessages;
-        setMessages(nextMessages);
+        updateMessages(nextMessages);
         persistSnapshot(nextMessages);
       }
     } finally {
+      deltaBuffer.dispose();
+      controller.signal.removeEventListener("abort", deltaBuffer.dispose);
       if (abortRef.current === controller) abortRef.current = null;
       if (mountedRef.current) {
         setBusy(false);

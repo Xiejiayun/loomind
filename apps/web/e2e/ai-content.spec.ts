@@ -84,7 +84,7 @@ test("edits the selected topic in AI Chat with or without a written instruction"
 
   const topic = page.getByRole("treeitem", { name: /^Solide,/ });
   const targetTopicId = await topic.getAttribute("data-topic-id");
-  const askInChat = page.getByRole("button", { name: "Ask about this topic in AI Chat" });
+  const askInChat = page.getByRole("menuitem", { name: "Ask about this topic in AI Chat" });
   await page.getByTitle("Zen Mode").click();
   await topic.click({ button: "right" });
   await askInChat.click();
@@ -221,11 +221,14 @@ test("collapses AI Chat by default when entering a mind map from the left sideba
   const secondId = "22222222-2222-4222-8222-222222222222";
   const firstDoc = documentFromTopic("History Timeline");
   const secondDoc = documentFromTopic("Org Chart");
-  await page.route("**/api/mindmaps", (route) => route.fulfill({
-    json: [
-      { id: firstId, title: "History Timeline", access: "owner", workspaceId: null, updatedAt: "2026-12-04T10:00:00Z" },
-      { id: secondId, title: "Org Chart", access: "owner", workspaceId: null, updatedAt: "2026-12-04T09:00:00Z" },
-    ],
+  await page.route("**/api/workspace/bootstrap", (route) => route.fulfill({
+    json: {
+      maps: [
+        { id: firstId, title: "History Timeline", access: "owner", workspaceId: null, updatedAt: "2026-12-04T10:00:00Z" },
+        { id: secondId, title: "Org Chart", access: "owner", workspaceId: null, updatedAt: "2026-12-04T09:00:00Z" },
+      ],
+      workspaces: [], order: [], inboxInvites: [],
+    },
   }));
   await page.route(`**/api/mindmaps/${firstId}`, (route) => route.fulfill({ json: { revision: 1, document: firstDoc } }));
   await page.route(`**/api/mindmaps/${secondId}`, (route) => route.fulfill({ json: { revision: 1, document: secondDoc } }));
