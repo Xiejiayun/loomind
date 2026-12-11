@@ -21,6 +21,7 @@ import {
   type QuadrantPosition,
   type SlideBlock,
 } from "@loomind/core";
+import type { PitchGapResearchResult } from "@loomind/ai";
 import { EquationView } from "../canvas/EquationView.js";
 import { resolveInlineAssetImageSrc } from "../canvas/image-utils.js";
 import { isImeComposingEvent } from "../chrome/input-guards.js";
@@ -38,7 +39,86 @@ export interface GapResearchTrigger {
   blockId: string;
   gapPrompt: string;
   targetTopicId?: string;
-  applyToSlide: (candidateText: string) => void;
+  applyToSlide: (result: PitchGapResearchResult) => void;
+}
+
+/**
+ * Applies a Gap Research result onto a `GroundedText` claim without ever
+ * fabricating `"source"` status when the backend returned unverified synthesis
+ * or zero citations.
+ */
+export function applyGapResearchResultToGrounded(
+  current: GroundedText,
+  result: PitchGapResearchResult,
+  fallbackTopicId?: string,
+  isZh = false,
+): GroundedText {
+  const verified = result.epistemic === "source" && result.citations.length > 0;
+  const nextRefs = [...current.sourceRefs];
+  if (verified) {
+    const topicId = current.sourceRefs[0]?.topicId ?? fallbackTopicId;
+    if (topicId) {
+      for (const cit of result.citations) {
+        if (nextRefs.length >= 16) break;
+        const already = nextRefs.some((r) => r.citationId === cit.id && r.topicId === topicId);
+        if (!already) {
+          nextRefs.push({
+            topicId,
+            field: "citation",
+            citationId: cit.id,
+            ...(cit.locator ? { locator: cit.locator.slice(0, 120) } : {}),
+          });
+        }
+      }
+    }
+  }
+  const warningText = verified
+    ? undefined
+    : (
+        result.caveat?.trim() ||
+        result.degradedReason?.trim() ||
+        (isZh ? "补证未附带可核验来源，已保留为综合推理" : "Unverified gap result — kept as synthesis")
+      ).slice(0, 240);
+
+  return {
+    ...current,
+    text: result.candidateText.slice(0, 600),
+    epistemic: verified ? "source" : "synthesis",
+    sourceRefs: nextRefs,
+    placeholderPrompt: undefined,
+    groundingWarning: warningText,
+  };
+}
+
+/**
+ * Merges citations or unverified caveat notices from a Gap Research result into
+ * a slide's `speakerNotes.caveatsAndSources` list.
+ */
+export function mergeGapResearchSpeakerCaveats(
+  existing: readonly string[],
+  result: PitchGapResearchResult,
+  isZh = false,
+): string[] {
+  const next = [...existing];
+  const pushUnique = (entry: string) => {
+    const clean = entry.trim().slice(0, 280);
+    if (!clean || next.includes(clean) || next.length >= 10) return;
+    next.push(clean);
+  };
+  const verified = result.epistemic === "source" && result.citations.length > 0;
+  if (verified) {
+    for (const cit of result.citations.slice(0, 3)) {
+      const label = cit.url ? `${cit.sourceName} (${cit.url})` : cit.sourceName;
+      pushUnique(`Source: ${label}`);
+    }
+  } else {
+    const note =
+      result.caveat?.trim() ||
+      result.degradedReason?.trim() ||
+      (isZh ? "补证结果未通过来源核验（综合推理）" : "Gap fill applied without verified citation (synthesis)");
+    pushUnique(note);
+  }
+  return next;
 }
 
 export interface ImagePickerTrigger {
@@ -651,6 +731,26 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
       },
       opts,
     );
+  };
+
+  const applyGapResultToBlock = (
+    blockId: string,
+    result: PitchGapResearchResult,
+    updater: (block: SlideBlock) => SlideBlock,
+  ) => {
+    if (!onPatchSlide) return;
+    onPatchSlide({
+      blocks: slide.blocks.map((b) => (b.id === blockId ? updater(b) : b)),
+      speakerNotes: {
+        ...slide.speakerNotes,
+        caveatsAndSources: mergeGapResearchSpeakerCaveats(
+          slide.speakerNotes.caveatsAndSources,
+          result,
+          isZh,
+        ),
+      },
+      userEdited: true,
+    });
   };
 
   const isHero = s.archetype === "hero-cover";
@@ -1438,8 +1538,8 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                                   blockId: block.id,
                                   gapPrompt: item.body.placeholderPrompt || `${item.title}: ${item.body.text}`,
                                   targetTopicId: item.body.sourceRefs[0]?.topicId,
-                                  applyToSlide: (candidateText) =>
-                                    updateBlock(block.id, (b) =>
+                                  applyToSlide: (result) =>
+                                    applyGapResultToBlock(block.id, result, (b) =>
                                       b.kind === "cards"
                                         ? {
                                             ...b,
@@ -1447,12 +1547,12 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                                               it.id === item.id
                                                 ? {
                                                     ...it,
-                                                    body: {
-                                                      ...it.body,
-                                                      text: candidateText,
-                                                      epistemic: "source",
-                                                      placeholderPrompt: undefined,
-                                                    },
+                                                    body: applyGapResearchResultToGrounded(
+                                                      it.body,
+                                                      result,
+                                                      slide.sourceTopicIds[0],
+                                                      isZh,
+                                                    ),
                                                   }
                                                 : it,
                                             ),
@@ -1607,21 +1707,23 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                           blockId: block.id,
                           gapPrompt: block.content.placeholderPrompt || `${block.label}: ${block.content.text}`,
                           targetTopicId: block.content.sourceRefs[0]?.topicId,
-                          applyToSlide: (candidateText) =>
-                            updateBlock(block.id, (b) =>
+                          applyToSlide: (result) => {
+                            const verified = result.epistemic === "source" && result.citations.length > 0;
+                            applyGapResultToBlock(block.id, result, (b) =>
                               b.kind === "callout"
                                 ? {
                                     ...b,
-                                    tone: b.tone === "gap" ? "thesis" : b.tone,
-                                    content: {
-                                      ...b.content,
-                                      text: candidateText,
-                                      epistemic: "source",
-                                      placeholderPrompt: undefined,
-                                    },
+                                    tone: verified && b.tone === "gap" ? "thesis" : b.tone,
+                                    content: applyGapResearchResultToGrounded(
+                                      b.content,
+                                      result,
+                                      slide.sourceTopicIds[0],
+                                      isZh,
+                                    ),
                                   }
                                 : b,
-                            ),
+                            );
+                          },
                         })
                     : undefined
                 }
@@ -1845,8 +1947,8 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                                     blockId: block.id,
                                     gapPrompt: item.detail?.placeholderPrompt || `${item.lead}: ${item.detail?.text ?? ""}`,
                                     targetTopicId: item.detail?.sourceRefs[0]?.topicId,
-                                    applyToSlide: (candidateText) =>
-                                      updateBlock(block.id, (b) =>
+                                    applyToSlide: (result) =>
+                                      applyGapResultToBlock(block.id, result, (b) =>
                                         b.kind === "bullets"
                                           ? {
                                               ...b,
@@ -1854,12 +1956,12 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                                                 i === idx && it.detail
                                                   ? {
                                                       ...it,
-                                                      detail: {
-                                                        ...it.detail,
-                                                        text: candidateText,
-                                                        epistemic: "source" as const,
-                                                        placeholderPrompt: undefined,
-                                                      },
+                                                      detail: applyGapResearchResultToGrounded(
+                                                        it.detail,
+                                                        result,
+                                                        slide.sourceTopicIds[0],
+                                                        isZh,
+                                                      ),
                                                     }
                                                   : it,
                                               ),
@@ -2055,8 +2157,8 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                                     blockId: block.id,
                                     gapPrompt: cell.placeholderPrompt || `${row.cells[0]?.text ?? ""} (${block.columns[ci] ?? ""}): ${cell.text}`,
                                     targetTopicId: cell.sourceRefs[0]?.topicId,
-                                    applyToSlide: (candidateText) =>
-                                      updateBlock(block.id, (b) =>
+                                    applyToSlide: (result) =>
+                                      applyGapResultToBlock(block.id, result, (b) =>
                                         b.kind === "table"
                                           ? {
                                               ...b,
@@ -2066,12 +2168,12 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                                                       ...r,
                                                       cells: r.cells.map((c, cIdx) =>
                                                         cIdx === ci
-                                                          ? {
-                                                              ...c,
-                                                              text: candidateText,
-                                                              epistemic: "source",
-                                                              placeholderPrompt: undefined,
-                                                            }
+                                                          ? applyGapResearchResultToGrounded(
+                                                              c,
+                                                              result,
+                                                              slide.sourceTopicIds[0],
+                                                              isZh,
+                                                            )
                                                           : c,
                                                       ),
                                                     }

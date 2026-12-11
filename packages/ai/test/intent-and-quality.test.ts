@@ -1001,6 +1001,12 @@ describe("@loomind/ai Wave 2: intent spec, passage extraction, rich streaming, u
                   url: "https://cloudflare.com/fabricated-2026-report",
                 },
                 {
+                  id: "c-subpath-spoof",
+                  sourceName: "Cloudflare Unverified Subpath",
+                  sourceKind: "search",
+                  url: "https://developers.cloudflare.com/d1/unverified-subpath/",
+                },
+                {
                   id: "c-valid",
                   sourceName: "Cloudflare Docs",
                   sourceKind: "search",
@@ -1036,13 +1042,13 @@ describe("@loomind/ai Wave 2: intent spec, passage extraction, rich streaming, u
         relationships: [{ fromPath: "0-0", toPath: "0-0", title: "Self" }],
       },
       spec,
-      ["https://cloudflare.com/", "https://developers.cloudflare.com/d1/"],
+      ["https://cloudflare.com/", "https://developers.cloudflare.com/d1/", "https://developers.cloudflare.com/d1/platform/limits/"],
       [],
     );
 
     expect(report.issues.some((i) => i.code === "TITLE_ECHO_SUBTITLE_STRIPPED")).toBe(true);
     expect(repaired.root?.children?.[0]?.subtitle).toBeUndefined();
-    // Spoofed subpath under root homepage "/" must be stripped while real subpath under "/d1/" is kept
+    // Spoofed subpaths under root homepage "/" or unverified subpaths under "/d1/" must be stripped while exact verified URLs are kept
     expect(report.issues.some((i) => i.code === "FABRICATED_CITATION_STRIPPED")).toBe(true);
     expect(repaired.root?.children?.[0]?.citations?.map((c) => c?.id)).toEqual(["c-valid"]);
     // Duplicate sibling, unbalanced branch ratio, missing structured properties, and invalid decorations all caught
@@ -1080,5 +1086,56 @@ describe("@loomind/ai Wave 2: intent spec, passage extraction, rich streaming, u
     expect(childCtx.citations?.[0]?.sourceName).toBe("Spec.pdf");
     expect(ctx.summaries?.[0]).toMatchObject({ brace: "bracket", note: "Key takeaway" });
     expect(ctx.boundaries?.[0]).toMatchObject({ startIndex: 0, endIndex: 0, title: "Phase 1" });
+  });
+
+  it("retains full paragraph coverage for a 45-paragraph interview in extractSourcePassages and preserves image sourceUrl/alt on external attachments", () => {
+    const paragraphs = Array.from({ length: 45 }, (_, idx) => {
+      const n = idx + 1;
+      return `Interview Segment ${n}: Respondent #${n} reported metric M${n}=${n * 2}% during onboarding step ${n}.`;
+    });
+    const passages = extractSourcePassages(paragraphs.join("\n\n"), {
+      sourceName: "45-Paragraph User Interviews",
+      sourceKind: "text",
+      maxPassages: 24,
+      maxQuoteChars: 600,
+    });
+    expect(passages.length).toBeGreaterThan(0);
+    expect(passages.length).toBeLessThanOrEqual(24);
+    const combinedQuotes = passages.map((p) => p.quote).join("\n");
+    // Every single one of the 45 interview paragraphs should be retained without silent drops
+    for (let n = 1; n <= 45; n++) {
+      expect(combinedQuotes).toContain(`Interview Segment ${n}:`);
+    }
+
+    // Strict URL citation check rejects arbitrary same-domain subpaths and root-domain wildcards
+    const strictEval = evaluateAndRepairGeneratedMap(
+      {
+        title: "Strict Citation",
+        root: {
+          title: "Strict Citation",
+          children: [
+            {
+              title: "Domain wildcard attempt",
+              citations: [{ id: "c1", sourceName: "Site", sourceKind: "web", url: "https://docs.example.com/fabricated-page" }],
+            },
+            {
+              title: "Subpath attempt",
+              citations: [{ id: "c2", sourceName: "Sub", sourceKind: "web", url: "https://api.example.com/v1/secret" }],
+            },
+            {
+              title: "Exact match with hash",
+              citations: [{ id: "c3", sourceName: "Exact", sourceKind: "web", url: "https://api.example.com/v1/#overview" }],
+            },
+          ],
+        },
+      },
+      null,
+      ["https://docs.example.com/", "https://api.example.com/v1"],
+      [],
+    );
+    expect(strictEval.report.strippedCitationCount).toBe(2);
+    expect(strictEval.repaired.root?.children?.[0]?.citations).toEqual([]);
+    expect(strictEval.repaired.root?.children?.[1]?.citations).toEqual([]);
+    expect(strictEval.repaired.root?.children?.[2]?.citations).toHaveLength(1);
   });
 });

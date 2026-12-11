@@ -98,11 +98,11 @@ function parseUrlForCheck(rawUrl: string): ParsedAllowedUrl | null {
     if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
     parsed.hash = "";
     const pathname = parsed.pathname.replace(/\/+$/, "") || "/";
-    const href = parsed.href.replace(/\/+$/, "").toLowerCase();
+    const normalizedHref = `${parsed.origin.toLowerCase()}${pathname.toLowerCase()}${parsed.search}`;
     return {
       origin: parsed.origin.toLowerCase(),
       pathname: pathname.toLowerCase(),
-      href,
+      href: normalizedHref,
     };
   } catch {
     return null;
@@ -113,23 +113,9 @@ function isTrustedCitationUrl(
   candidate: ParsedAllowedUrl,
   allowedUrls: ReadonlyMap<string, ParsedAllowedUrl>,
 ): boolean {
-  if (allowedUrls.has(candidate.href)) return true;
-  for (const allowed of allowedUrls.values()) {
-    if (candidate.origin !== allowed.origin) continue;
-    // Exact root homepage only trusts root homepage itself (prevents fabricating arbitrary deep paths
-    // under a returned homepage URL like https://example.com/fake-2026-report).
-    if (allowed.pathname === "/") {
-      if (candidate.pathname === "/") return true;
-      continue;
-    }
-    if (
-      candidate.pathname === allowed.pathname ||
-      candidate.pathname.startsWith(`${allowed.pathname}/`)
-    ) {
-      return true;
-    }
-  }
-  return false;
+  // Require exact normalized URL match (same origin, path, and query; ignoring trailing slash & #fragment).
+  // Do NOT allow arbitrary sibling/subpath URLs or whole-domain wildcards.
+  return allowedUrls.has(candidate.href);
 }
 
 function splitOverlongTitle(rawTitle: string, isRoot = false): { shortTitle: string; overflow: string } | null {

@@ -32,6 +32,21 @@ import { resolveActivePitchDeck, type PitchSlide } from "./compiler.js";
 // safety (+15% height buffer), and rich speaker notes.
 // ============================================================================
 
+export interface PptxFailedImage {
+  slideId: string;
+  resourceId: string;
+  externalUrl?: string;
+  sourceUrl?: string;
+  reason: string;
+}
+
+export interface PptxImageDeliveryReport {
+  totalImages: number;
+  embeddedImageCount: number;
+  proxiedImageCount: number;
+  failedImages: PptxFailedImage[];
+}
+
 export interface ExportPitchPptxOptions {
   sheetId?: string;
   locale?: Locale;
@@ -41,6 +56,10 @@ export interface ExportPitchPptxOptions {
   deck?: PitchDeckV2;
   /** When true, returns ArrayBuffer / Uint8Array bytes instead of triggering browser download (useful for testing) */
   outputMode?: "download" | "uint8array";
+  /** Optional same-origin proxy URL builder used as fallback when direct external image fetches fail (e.g. CORS). */
+  proxyUrlBuilder?: (externalUrl: string) => string;
+  /** Optional callback receiving image embedding & fallback delivery diagnostics after export completes. */
+  onDeliveryReport?: (report: PptxImageDeliveryReport) => void;
 }
 
 function hex6(hex8: string): string {
@@ -168,16 +187,28 @@ async function readResponseBytesWithLimit(res: Response, maxBytes: number): Prom
   return merged;
 }
 
+export interface ResolveAssetOptions {
+  timeoutMs?: number;
+  maxBytes?: number;
+  /** Optional same-origin proxy URL builder tried when direct fetch fails (e.g. due to CORS). */
+  proxyUrlBuilder?: (externalUrl: string) => string;
+}
+
+export interface ResolveAssetDetailedResult {
+  dataUrl: string | null;
+  viaProxy: boolean;
+  reason?: string;
+}
+
 /**
- * Resolves an InlineAsset into a `data:<mime>;base64,...` URI safe for `pptxgenjs`.
- * Enforces URL protocol allowlist, MIME allowlist, fetch timeout, byte-size cap,
- * and rasterizes `image/svg+xml` assets to PNG so `pptxgenjs` never breaks on SVGs.
+ * Resolves an InlineAsset into a `data:<mime>;base64,...` URI safe for `pptxgenjs`,
+ * returning detailed delivery diagnostics (including whether proxy fallback was used).
  */
-export async function resolveAssetToDataUrl(
+export async function resolveAssetToDataUrlDetailed(
   asset: Pick<InlineAsset, "mimeType" | "dataBase64" | "externalUrl"> | undefined,
-  opts?: { timeoutMs?: number; maxBytes?: number },
-): Promise<string | null> {
-  if (!asset) return null;
+  opts?: ResolveAssetOptions,
+): Promise<ResolveAssetDetailedResult> {
+  if (!asset) return { dataUrl: null, viaProxy: false, reason: "missing_asset" };
   const timeoutMs = opts?.timeoutMs ?? ASSET_FETCH_TIMEOUT_MS;
   const maxBytes = opts?.maxBytes ?? MAX_FETCHED_ASSET_BYTES;
 
@@ -199,51 +230,93 @@ export async function resolveAssetToDataUrl(
   };
 
   if (asset.dataBase64) {
-    if (!isAllowedImageMimeType(asset.mimeType)) return null;
+    if (!isAllowedImageMimeType(asset.mimeType)) return { dataUrl: null, viaProxy: false, reason: "disallowed_mime" };
     const rawDataUrl = `data:${asset.mimeType};base64,${asset.dataBase64}`;
-    return finalizeDataUrl(asset.mimeType, rawDataUrl);
+    const dataUrl = await finalizeDataUrl(asset.mimeType, rawDataUrl);
+    return { dataUrl, viaProxy: false, ...(dataUrl ? {} : { reason: "svg_rasterize_failed" }) };
   }
-  if (!asset.externalUrl) return null;
+  if (!asset.externalUrl) return { dataUrl: null, viaProxy: false, reason: "no_source_data" };
   if (asset.externalUrl.startsWith("data:")) {
-    if (!ALLOWED_DATA_IMAGE_URI_RE.test(asset.externalUrl)) return null;
+    if (!ALLOWED_DATA_IMAGE_URI_RE.test(asset.externalUrl)) {
+      return { dataUrl: null, viaProxy: false, reason: "disallowed_data_uri" };
+    }
     const mimeMatch = /^data:(image\/[^;,]+)/i.exec(asset.externalUrl);
-    if (!mimeMatch) return null;
-    return finalizeDataUrl(mimeMatch[1], asset.externalUrl);
+    if (!mimeMatch) return { dataUrl: null, viaProxy: false, reason: "invalid_data_uri" };
+    const dataUrl = await finalizeDataUrl(mimeMatch[1], asset.externalUrl);
+    return { dataUrl, viaProxy: false, ...(dataUrl ? {} : { reason: "svg_rasterize_failed" }) };
   }
-  if (!isSafeExternalAssetUrl(asset.externalUrl)) return null;
+  if (!isSafeExternalAssetUrl(asset.externalUrl)) {
+    return { dataUrl: null, viaProxy: false, reason: "unsafe_url" };
+  }
 
-  if (typeof fetch !== "function") return null;
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
-  try {
-    const res = await fetch(asset.externalUrl, {
-      credentials: "same-origin",
-      signal: ctrl.signal,
-    });
-    if (!res.ok) {
-      void res.body?.cancel();
-      return null;
+  if (typeof fetch !== "function") return { dataUrl: null, viaProxy: false, reason: "fetch_unavailable" };
+
+  const attemptFetch = async (targetUrl: string): Promise<{ dataUrl: string | null; reason?: string }> => {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    try {
+      const res = await fetch(targetUrl, {
+        credentials: "same-origin",
+        signal: ctrl.signal,
+      });
+      if (!res.ok) {
+        void res.body?.cancel();
+        return { dataUrl: null, reason: `http_${res.status}` };
+      }
+      const headerMime = (res.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
+      const mime = headerMime || asset.mimeType || "image/png";
+      if (!isAllowedImageMimeType(mime)) {
+        void res.body?.cancel();
+        return { dataUrl: null, reason: "disallowed_mime" };
+      }
+      const bytes = await readResponseBytesWithLimit(res, maxBytes);
+      if (!bytes || bytes.byteLength === 0) return { dataUrl: null, reason: "empty_or_oversized" };
+      if (mime === "image/svg+xml") {
+        const svgText = new TextDecoder().decode(bytes);
+        const dataUrl = await finalizeDataUrl(mime, "", svgText);
+        return { dataUrl, ...(dataUrl ? {} : { reason: "svg_rasterize_failed" }) };
+      }
+      const b64 = bytesToBase64(bytes);
+      if (!b64) return { dataUrl: null, reason: "encode_failed" };
+      return { dataUrl: `data:${mime};base64,${b64}` };
+    } catch {
+      return { dataUrl: null, reason: "network_or_cors_error" };
+    } finally {
+      clearTimeout(timer);
     }
-    const headerMime = (res.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
-    const mime = headerMime || asset.mimeType || "image/png";
-    if (!isAllowedImageMimeType(mime)) {
-      void res.body?.cancel();
-      return null;
-    }
-    const bytes = await readResponseBytesWithLimit(res, maxBytes);
-    if (!bytes || bytes.byteLength === 0) return null;
-    if (mime === "image/svg+xml") {
-      const svgText = new TextDecoder().decode(bytes);
-      return finalizeDataUrl(mime, "", svgText);
-    }
-    const b64 = bytesToBase64(bytes);
-    if (!b64) return null;
-    return `data:${mime};base64,${b64}`;
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(timer);
+  };
+
+  const direct = await attemptFetch(asset.externalUrl);
+  if (direct.dataUrl) {
+    return { dataUrl: direct.dataUrl, viaProxy: false };
   }
+
+  // Fallback to same-origin authenticated proxy for remote http(s) assets blocked by CORS/hotlink rules
+  if (opts?.proxyUrlBuilder && /^https?:\/\//i.test(asset.externalUrl)) {
+    const proxyUrl = opts.proxyUrlBuilder(asset.externalUrl);
+    if (proxyUrl && proxyUrl !== asset.externalUrl) {
+      const proxied = await attemptFetch(proxyUrl);
+      if (proxied.dataUrl) {
+        return { dataUrl: proxied.dataUrl, viaProxy: true };
+      }
+      return { dataUrl: null, viaProxy: true, reason: proxied.reason ?? direct.reason ?? "proxy_fetch_failed" };
+    }
+  }
+
+  return { dataUrl: null, viaProxy: false, reason: direct.reason ?? "fetch_failed" };
+}
+
+/**
+ * Resolves an InlineAsset into a `data:<mime>;base64,...` URI safe for `pptxgenjs`.
+ * Enforces URL protocol allowlist, MIME allowlist, fetch timeout, byte-size cap,
+ * optional same-origin proxy fallback, and rasterizes `image/svg+xml` assets to PNG.
+ */
+export async function resolveAssetToDataUrl(
+  asset: Pick<InlineAsset, "mimeType" | "dataBase64" | "externalUrl"> | undefined,
+  opts?: ResolveAssetOptions,
+): Promise<string | null> {
+  const res = await resolveAssetToDataUrlDetailed(asset, opts);
+  return res.dataUrl;
 }
 
 /**
@@ -252,7 +325,7 @@ export async function resolveAssetToDataUrl(
  */
 export async function resolveSlideImageForPptx(
   imageUrl: string | undefined,
-  opts?: { timeoutMs?: number; maxBytes?: number },
+  opts?: ResolveAssetOptions,
 ): Promise<string | null> {
   if (!imageUrl) return null;
   return resolveAssetToDataUrl(
@@ -457,6 +530,12 @@ export async function exportPitchV2ToPptx(
     doc.sheets.find((s) => s.id === (opts?.sheetId ?? doc.activeSheetId)) ?? doc.sheets[0];
   const visibleSlideLayouts = deckLayout.slides.filter((sl) => !sl.normalizedSlide.hidden);
   const totalSlides = visibleSlideLayouts.length;
+  const deliveryReport: PptxImageDeliveryReport = {
+    totalImages: 0,
+    embeddedImageCount: 0,
+    proxiedImageCount: 0,
+    failedImages: [],
+  };
 
   for (let slideIdx = 0; slideIdx < visibleSlideLayouts.length; slideIdx++) {
     const slLayout = visibleSlideLayouts[slideIdx];
@@ -469,12 +548,7 @@ export async function exportPitchV2ToPptx(
 
     // Also set explicit background color on slide so strict XML parsers see <p:bg>
     slide.background = { color: isDramatic ? bgHeroHex : bgHex };
-
-    // Speaker notes combining hook, talking points, overflowText, transition, caveats/sources
-    const notesText = buildSpeakerNotesText(s);
-    if (notesText) {
-      slide.addNotes(notesText);
-    }
+    const imageAttributionNotes: string[] = [];
 
     // Subtle right architectural accent shape on Hero / Section Divider slides
     if (isDramatic) {
@@ -608,7 +682,17 @@ export async function exportPitchV2ToPptx(
           textMutedOnHeroHex,
           heroAccentHex,
         },
+        proxyUrlBuilder: opts?.proxyUrlBuilder,
+        deliveryReport,
+        imageAttributionNotes,
       });
+    }
+
+    // Speaker notes combining hook, talking points, overflowText, transition, caveats/sources, and image attributions
+    const baseNotesText = buildSpeakerNotesText(s);
+    const fullNotes = [baseNotesText, ...imageAttributionNotes].filter(Boolean).join("\n\n");
+    if (fullNotes) {
+      slide.addNotes(fullNotes);
     }
 
     // Footer takeaway + slide counter
@@ -646,6 +730,8 @@ export async function exportPitchV2ToPptx(
       margin: 0,
     });
   }
+
+  opts?.onDeliveryReport?.(deliveryReport);
 
   if (opts?.outputMode === "uint8array") {
     const out = await pptx.write({ outputType: "uint8array" });
@@ -695,10 +781,29 @@ interface RenderBlockArgs {
     textMutedOnHeroHex: string;
     heroAccentHex: string;
   };
+  proxyUrlBuilder?: (externalUrl: string) => string;
+  deliveryReport: PptxImageDeliveryReport;
+  imageAttributionNotes: string[];
 }
 
 async function renderBlockToPptx(args: RenderBlockArgs): Promise<void> {
-  const { pptx, slide, doc, sheetId, block, layoutInfo, slideData, theme, typo, locale, isZh, colors } = args;
+  const {
+    pptx,
+    slide,
+    doc,
+    sheetId,
+    block,
+    layoutInfo,
+    slideData,
+    theme,
+    typo,
+    locale,
+    isZh,
+    colors,
+    proxyUrlBuilder,
+    deliveryReport,
+    imageAttributionNotes,
+  } = args;
   const { rect, itemRects } = layoutInfo;
 
   switch (block.kind) {
@@ -727,11 +832,38 @@ async function renderBlockToPptx(args: RenderBlockArgs): Promise<void> {
         // Optional Visual Card Top Image Banner (non-cover, non-KPI cards)
         let cardVisualDataUrl: string | null = null;
         if (!isCover && !isKpi && (item.imageResourceId || item.imageUrl)) {
-          if (item.imageResourceId && doc.assets[item.imageResourceId]) {
-            cardVisualDataUrl = await resolveAssetToDataUrl(doc.assets[item.imageResourceId]);
+          const cardAsset = item.imageResourceId ? doc.assets[item.imageResourceId] : undefined;
+          deliveryReport.totalImages += 1;
+          let resolvedCard = cardAsset
+            ? await resolveAssetToDataUrlDetailed(cardAsset, { proxyUrlBuilder })
+            : { dataUrl: null as string | null, viaProxy: false, reason: "missing_asset" };
+          if (!resolvedCard.dataUrl && item.imageUrl) {
+            resolvedCard = await resolveAssetToDataUrlDetailed(
+              { mimeType: "image/png", dataBase64: "", externalUrl: item.imageUrl },
+              { proxyUrlBuilder },
+            );
           }
-          if (!cardVisualDataUrl && item.imageUrl) {
-            cardVisualDataUrl = await resolveSlideImageForPptx(item.imageUrl);
+          if (resolvedCard.dataUrl) {
+            cardVisualDataUrl = resolvedCard.dataUrl;
+            deliveryReport.embeddedImageCount += 1;
+            if (resolvedCard.viaProxy) deliveryReport.proxiedImageCount += 1;
+            const attrParts = [
+              (cardAsset?.alt || item.imageAlt) ? `Image: ${cardAsset?.alt || item.imageAlt}` : "",
+              (cardAsset?.sourceUrl || item.imageSourceUrl)
+                ? `Source: ${cardAsset?.sourceUrl || item.imageSourceUrl}`
+                : (cardAsset?.externalUrl || item.imageUrl)
+                  ? `Image URL: ${cardAsset?.externalUrl || item.imageUrl}`
+                  : "",
+            ].filter(Boolean);
+            if (attrParts.length > 0) imageAttributionNotes.push(attrParts.join(" — "));
+          } else {
+            deliveryReport.failedImages.push({
+              slideId: slideData.slideId,
+              resourceId: item.imageResourceId ?? item.id,
+              externalUrl: cardAsset?.externalUrl ?? item.imageUrl,
+              sourceUrl: cardAsset?.sourceUrl ?? item.imageSourceUrl,
+              reason: resolvedCard.reason ?? "unavailable",
+            });
           }
         }
 
@@ -1446,14 +1578,32 @@ async function renderBlockToPptx(args: RenderBlockArgs): Promise<void> {
 
       if (block.mediaKind === "image" && (block.resourceId || block.imageUrl)) {
         const asset = block.resourceId ? doc.assets[block.resourceId] : undefined;
-        let dataUrl = asset ? await resolveAssetToDataUrl(asset) : null;
-        if (!dataUrl && block.imageUrl) {
-          dataUrl = await resolveSlideImageForPptx(block.imageUrl);
+        deliveryReport.totalImages += 1;
+        let resolved = asset
+          ? await resolveAssetToDataUrlDetailed(asset, { proxyUrlBuilder })
+          : { dataUrl: null as string | null, viaProxy: false, reason: "missing_asset" };
+        if (!resolved.dataUrl && block.imageUrl) {
+          resolved = await resolveAssetToDataUrlDetailed(
+            { mimeType: "image/png", dataBase64: "", externalUrl: block.imageUrl },
+            { proxyUrlBuilder },
+          );
         }
-        if (dataUrl) {
+        const effectiveAlt = asset?.alt ?? block.caption?.text;
+        const effectiveSourceUrl = asset?.sourceUrl ?? block.imageSourceUrl;
+        const effectiveExternalUrl = asset?.externalUrl ?? block.imageUrl;
+        const attributionParts = [
+          effectiveAlt ? `Image: ${effectiveAlt}` : "",
+          effectiveSourceUrl ? `Source: ${effectiveSourceUrl}` : effectiveExternalUrl ? `Image URL: ${effectiveExternalUrl}` : "",
+        ].filter(Boolean);
+        if (resolved.dataUrl) {
+          deliveryReport.embeddedImageCount += 1;
+          if (resolved.viaProxy) deliveryReport.proxiedImageCount += 1;
+          if (attributionParts.length > 0) {
+            imageAttributionNotes.push(attributionParts.join(" — "));
+          }
           if (block.imageFit === "cover" || isHeroMedia) {
             slide.addImage({
-              data: dataUrl,
+              data: resolved.dataUrl,
               x: innerX,
               y: innerY,
               w: innerW,
@@ -1464,7 +1614,7 @@ async function renderBlockToPptx(args: RenderBlockArgs): Promise<void> {
             const aspect = asset && asset.width > 0 && asset.height > 0 ? asset.width / asset.height : 4 / 3;
             const fitted = fitContainedBox(innerX, innerY, innerW, innerH, aspect);
             slide.addImage({
-              data: dataUrl,
+              data: resolved.dataUrl,
               x: fitted.x,
               y: fitted.y,
               w: fitted.w,
@@ -1472,17 +1622,35 @@ async function renderBlockToPptx(args: RenderBlockArgs): Promise<void> {
             });
           }
         } else {
-          const fallback = block.caption?.text ?? (isZh ? "图片资源未内联" : "Image asset unavailable offline");
+          const reason = resolved.reason ?? "unavailable";
+          deliveryReport.failedImages.push({
+            slideId: slideData.slideId,
+            resourceId: block.resourceId ?? block.id,
+            externalUrl: effectiveExternalUrl,
+            sourceUrl: effectiveSourceUrl,
+            reason,
+          });
+          if (attributionParts.length > 0) {
+            imageAttributionNotes.push(
+              `${isZh ? "外链图片导出失败" : "External image could not be embedded"} (${reason}): ${attributionParts.join(" — ")}`,
+            );
+          }
+          const baseFallback =
+            block.caption?.text ??
+            effectiveAlt ??
+            (isZh ? "外链图片无法内联（已记录图源链接至演讲备注）" : "External image unavailable (source URL saved in speaker notes)");
+          const fallback = effectiveSourceUrl ? `${baseFallback}\n${effectiveSourceUrl}` : baseFallback;
           slide.addText(fallback, {
             x: innerX,
             y: innerY,
             w: innerW,
             h: innerH,
-            fontSize: 14,
+            fontSize: 13,
             align: "center",
             valign: "middle",
             fontFace: pickFontFace(fallback, theme, false, locale),
             color: isHeroMedia ? colors.textMutedOnHeroHex : colors.textMutedHex,
+            fit: "shrink",
           });
         }
       } else if (block.mediaKind === "chart" && block.chartType && block.categories && block.series) {

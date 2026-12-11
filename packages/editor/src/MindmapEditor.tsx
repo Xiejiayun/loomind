@@ -28,7 +28,7 @@ import { computeCenterCameraForBox } from "./canvas/viewport-camera.js";
 import type { AiChatMessage, AiChatPersistence, EditorAiRuntime, InitialAiPayload } from "./ai-runtime.js";
 import { HybridCanvas } from "./canvas/HybridCanvas.js";
 import { Minimap } from "./canvas/Minimap.js";
-import { filterProposalSelectedChildren } from "./chrome/ai-intent-helpers.js";
+import { collectMapPitchContext, filterProposalSelectedChildren } from "./chrome/ai-intent-helpers.js";
 import { AiChatPanel, type QueuedAiRequest } from "./chrome/AiChatPanel.js";
 import { CanvasDock } from "./chrome/CanvasDock.js";
 import { ContextMenu } from "./chrome/ContextMenu.js";
@@ -338,6 +338,37 @@ const MindmapEditorInner: React.FC<
   const [pendingProposals, setPendingProposals] = useState<AiProposalItem[]>([]);
   const pendingProposalsRef = useRef(pendingProposals);
   pendingProposalsRef.current = pendingProposals;
+  const [aiMessages, setAiMessages] = useState<AiChatMessage[]>(() => chatPersistence?.loadCached?.() ?? []);
+  const handleAiMessagesChange = useCallback(
+    (nextMessages: AiChatMessage[]) => {
+      setAiMessages(nextMessages);
+      onAiMessagesChange?.(nextMessages);
+    },
+    [onAiMessagesChange],
+  );
+
+  // Hydrate persisted chat history when Pitch opens even if the AI chat panel was never opened in this session
+  useEffect(() => {
+    if (!pitchMode || aiMessages.length > 0 || !chatPersistence?.loadRemote) return;
+    let cancelled = false;
+    void chatPersistence
+      .loadRemote()
+      .then((remote) => {
+        if (!cancelled && remote && remote.length > 0) {
+          setAiMessages((prev) => (prev.length === 0 ? remote : prev));
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [pitchMode, aiMessages.length, chatPersistence]);
+
+  const pitchSourceContext = useMemo(
+    () => collectMapPitchContext(aiMessages, initialAiPayload?.sourcePassages),
+    [aiMessages, initialAiPayload?.sourcePassages],
+  );
+
   const [evidenceTopicId, setEvidenceTopicId] = useState<string | null>(null);
   const adapter = useMindmapStore((s) => s.adapter);
   const evidenceTopic = evidenceTopicId ? findTopicLocation(activeSheet, evidenceTopicId)?.topic ?? null : null;
@@ -721,7 +752,7 @@ const MindmapEditorInner: React.FC<
                     onAiStreamingChange={setAiStreaming}
                     onFocusTopic={focusTopicOnCanvas}
                     onConsumeQueuedRequest={() => setQueuedAiRequest(undefined)}
-                    onMessagesChange={onAiMessagesChange}
+                    onMessagesChange={handleAiMessagesChange}
                     pendingProposals={pendingProposals}
                     onAddProposals={handleAddProposals}
                     onAcceptProposal={handleAcceptProposal}
@@ -892,6 +923,8 @@ const MindmapEditorInner: React.FC<
               appearance={chromeTheme}
               readOnly={readOnly}
               aiRuntime={aiRuntime}
+              sourcePassages={pitchSourceContext.sourcePassages}
+              researchContextNotes={pitchSourceContext.researchContextNotes}
               onJumpToTopic={(topicId) => {
                 selectTopics([topicId]);
                 requestAnimationFrame(() => focusTopicOnCanvas(topicId));

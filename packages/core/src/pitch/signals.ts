@@ -2,6 +2,7 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
 import {
   richTextToPlainText,
+  type InlineAsset,
   type MindmapDocument,
   type MindmapSheet,
   type MindmapStructure,
@@ -138,6 +139,8 @@ export interface PitchImageSignal {
   width: number;
   height: number;
   hasExternalUrl: boolean;
+  sourceUrl?: string;
+  alt?: string;
 }
 
 export type PitchGapKind = "thin_branch" | "blocked_work" | "unresolved_conflict" | "missing_metrics";
@@ -393,23 +396,28 @@ export interface PitchExportReadinessSummary {
   placeholderSlideIds: string[];
   staleUpdatedSlideIds: string[];
   staleDeletedSlideIds: string[];
+  externalImageCount: number;
+  externalImageSlideIds: string[];
   hasWarnings: boolean;
 }
 
 /**
  * Inspects a PitchDeckV2 against its backing MindmapSheet to count unverified
- * `[TBD]` / `placeholder` claims and stale (`updated` / `deleted`) slides before
- * presenting or exporting. Never mutates the deck.
+ * `[TBD]` / `placeholder` claims, stale (`updated` / `deleted`) slides, and
+ * non-inlined external image assets before presenting or exporting. Never mutates the deck.
  */
 export function inspectPitchExportReadiness(
   deck: PitchDeckV2,
   sheet?: MindmapSheet,
+  assets?: Record<string, InlineAsset>,
 ): PitchExportReadinessSummary {
   const staleness = sheet ? computeDeckStaleness(deck, sheet) : {};
   const placeholderSlideIds: string[] = [];
   const staleUpdatedSlideIds: string[] = [];
   const staleDeletedSlideIds: string[] = [];
+  const externalImageSlideIds: string[] = [];
   let placeholderCount = 0;
+  let externalImageCount = 0;
 
   const isPlaceholderText = (gt?: { epistemic: string; text: string; groundingWarning?: string }) =>
     Boolean(
@@ -426,6 +434,7 @@ export function inspectPitchExportReadiness(
     else if (status === "deleted") staleDeletedSlideIds.push(slide.slideId);
 
     let slidePlaceholders = 0;
+    let slideExternalImages = 0;
     const check = (gt?: { epistemic: string; text: string; groundingWarning?: string }) => {
       if (isPlaceholderText(gt)) slidePlaceholders += 1;
     };
@@ -457,6 +466,12 @@ export function inspectPitchExportReadiness(
           break;
         case "visual-media":
           check(block.caption);
+          if (assets && block.resourceId) {
+            const asset = assets[block.resourceId];
+            if (asset && !asset.dataBase64 && asset.externalUrl) {
+              slideExternalImages += 1;
+            }
+          }
           break;
         case "quadrant":
           for (const item of block.items) check(item.rationale);
@@ -469,6 +484,10 @@ export function inspectPitchExportReadiness(
       placeholderCount += slidePlaceholders;
       placeholderSlideIds.push(slide.slideId);
     }
+    if (slideExternalImages > 0) {
+      externalImageCount += slideExternalImages;
+      externalImageSlideIds.push(slide.slideId);
+    }
   }
 
   return {
@@ -476,6 +495,8 @@ export function inspectPitchExportReadiness(
     placeholderSlideIds,
     staleUpdatedSlideIds,
     staleDeletedSlideIds,
+    externalImageCount,
+    externalImageSlideIds,
     hasWarnings:
       placeholderCount > 0 ||
       staleUpdatedSlideIds.length > 0 ||
@@ -1366,6 +1387,8 @@ export function extractPitchSignals(doc: MindmapDocument, sheetId?: string): Pit
         width: topic.image.width,
         height: topic.image.height,
         hasExternalUrl: Boolean(asset.externalUrl),
+        sourceUrl: asset.sourceUrl,
+        alt: asset.alt,
       });
     }
 
@@ -1421,7 +1444,7 @@ export function extractPitchSignals(doc: MindmapDocument, sheetId?: string): Pit
         : undefined,
       citationCount: topicCitations.length,
       hasImage: hasValidImage,
-      imageResourceId: hasValidImage ? topic.image?.resourceId : undefined,
+      imageResourceId: hasValidImage && topic.image ? topic.image.resourceId : undefined,
       contentHash: hash,
     });
 
@@ -1579,8 +1602,7 @@ export function extractPitchSignals(doc: MindmapDocument, sheetId?: string): Pit
       noteWordCount: acc.noteWordCount,
       noteExcerpt: acc.noteClean ? acc.noteClean.slice(0, 240) : undefined,
       hasImage: Boolean(branch.image && doc.assets[branch.image.resourceId]),
-      imageResourceId:
-        branch.image && doc.assets[branch.image.resourceId] ? branch.image.resourceId : undefined,
+      imageResourceId: branch.image && doc.assets[branch.image.resourceId] ? branch.image.resourceId : undefined,
       descendantImageCount: acc.descendantImageCount,
       hasCallout: Boolean(acc.calloutText),
       calloutText: acc.calloutText,
@@ -1858,12 +1880,15 @@ export function serializePitchSignalDigest(
     for (const img of digest.images.slice(0, 16)) {
       const dupTag = seenRes.has(img.resourceId) ? " [duplicate-asset]" : "";
       seenRes.add(img.resourceId);
+      const extras = [
+        img.alt ? `alt="${img.alt.slice(0, 120)}"` : "",
+        img.sourceUrl ? `src="${img.sourceUrl}"` : "",
+      ].filter(Boolean).join(" ");
       push(
-        `- resourceId="${img.resourceId}" topicId="${img.topicId}" title="${img.topicTitle}" branchId="${img.branchId}" size=${img.width}x${img.height}${dupTag}`,
+        `- resourceId="${img.resourceId}" topicId="${img.topicId}" title="${img.topicTitle}" branchId="${img.branchId}" size=${img.width}x${img.height}${extras ? ` ${extras}` : ""}${dupTag}`,
       );
     }
   }
-
   if (digest.citations.length > 0) {
     push("\n## CITATIONS");
     for (const c of digest.citations.slice(0, 12)) {

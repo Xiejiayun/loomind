@@ -1135,7 +1135,6 @@ describe("@loomind/ai Pitch v2 protocol, prompts, Stage 3 verifier & actions", (
     expect(auxRes.ungroundedNumberCount).toBeGreaterThanOrEqual(2);
     expect(auxRes.slide.headlineEpistemic).toBe("synthesis");
   });
-
   it("supports web-enriched prompts, pitch_web_context grounding in verifier/actions, and verified imageUrl allowlisting", async () => {
     const doc = makeRichSampleDoc();
     const digest = extractPitchSignals(doc, "sheet-1");
@@ -1240,6 +1239,108 @@ describe("@loomind/ai Pitch v2 protocol, prompts, Stage 3 verifier & actions", (
     if (finalCards.kind === "cards") {
       expect(finalCards.items[0].imageUrl).toBe("https://upload.wikimedia.org/wikipedia/commons/starry.jpg");
       expect(finalCards.items[1].imageUrl).toBeUndefined();
+    }
+  });
+
+  it("rejects cross-attributed empirical numbers when cited sourceRefs do not support the figure (North 35% vs South not started)", () => {
+    const pilotDoc = createDocument([
+      createSheet(
+        "s-pilot",
+        "Regional Pilot Progress",
+        createTopic("root", "Regional Pilot Progress", {
+          children: [
+            createTopic("north", "北区试点", {
+              note: { format: "markdown", text: "北区试点覆盖率为 35%。" },
+            }),
+            createTopic("south", "南区试点", {
+              note: { format: "markdown", text: "南区试点尚未开始。" },
+            }),
+          ],
+        }),
+      ),
+    ]);
+    const digest = extractPitchSignals(pilotDoc);
+    const sourcePassages = [
+      {
+        id: "src-north",
+        sourceName: "Pilot Report",
+        sourceKind: "text" as const,
+        locator: "L1",
+        quote: "北区试点覆盖率为 35%。",
+      },
+      {
+        id: "src-south",
+        sourceName: "Pilot Report",
+        sourceKind: "text" as const,
+        locator: "L2",
+        quote: "南区试点尚未开始。",
+      },
+    ];
+
+    // Cross-attributed claim: cites ONLY south / src-south, yet claims 35% from north!
+    const misattributedSlide = makeSampleSlide("s-cross-attr", {
+      archetype: "structured-list",
+      headline: "南区试点覆盖率进展",
+      headlineEpistemic: "source",
+      sourceTopicIds: ["south"],
+      speakerNotes: { talkingPoints: [], caveatsAndSources: [] },
+      blocks: [
+        {
+          kind: "bullets",
+          id: "b-south",
+          items: [
+            {
+              lead: "南区覆盖率",
+              detail: {
+                text: "南区覆盖率为 35%。",
+                epistemic: "source",
+                sourceRefs: [{ topicId: "south", field: "citation", citationId: "src-south" }],
+              },
+            },
+          ],
+        },
+      ],
+    });
+
+    const badRes = verifyPitchSlide(misattributedSlide, digest, { sourcePassages });
+    expect(badRes.issues.some((i) => i.code === "UNGROUNDED_EMPIRICAL_NUMBER")).toBe(true);
+    expect(badRes.ungroundedNumberCount).toBeGreaterThanOrEqual(1);
+    const badBlk = badRes.slide.blocks[0];
+    if (badBlk.kind === "bullets") {
+      expect(badBlk.items[0].detail?.epistemic).toBe("placeholder");
+      expect(badBlk.items[0].detail?.groundingWarning).toContain("35%");
+    }
+    expect(badRes.slide.headlineEpistemic).toBe("synthesis");
+
+    // Properly attributed claim citing north / src-north passes cleanly as "source" with 0 issues
+    const validSlide = makeSampleSlide("s-valid-attr", {
+      archetype: "structured-list",
+      headline: "北区试点覆盖率进展",
+      headlineEpistemic: "source",
+      sourceTopicIds: ["north"],
+      speakerNotes: { talkingPoints: [], caveatsAndSources: [] },
+      blocks: [
+        {
+          kind: "bullets",
+          id: "b-north",
+          items: [
+            {
+              lead: "北区覆盖率",
+              detail: {
+                text: "北区试点覆盖率为 35%。",
+                epistemic: "source",
+                sourceRefs: [{ topicId: "north", field: "citation", citationId: "src-north" }],
+              },
+            },
+          ],
+        },
+      ],
+    });
+    const goodRes = verifyPitchSlide(validSlide, digest, { sourcePassages });
+    expect(goodRes.issues).toHaveLength(0);
+    const goodBlk = goodRes.slide.blocks[0];
+    if (goodBlk.kind === "bullets") {
+      expect(goodBlk.items[0].detail?.epistemic).toBe("source");
     }
   });
 });

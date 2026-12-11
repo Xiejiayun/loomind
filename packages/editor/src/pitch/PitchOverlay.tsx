@@ -84,6 +84,7 @@ import {
   runPitchSlideOp,
   synthesizePitchDeck,
   type AiProposalItem,
+  type AiSourcePassageInput,
   type PitchGapResearchResult,
   type PitchSlideOp,
   type PitchWebContextImage,
@@ -99,7 +100,11 @@ import {
   getCompatibleArchetypes,
   resolveActivePitchDeck,
 } from "./compiler.js";
-import type { GapResearchTrigger, ImagePickerTrigger } from "./SlideRenderer.js";
+import {
+  mergeGapResearchSpeakerCaveats,
+  type GapResearchTrigger,
+  type ImagePickerTrigger,
+} from "./SlideRenderer.js";
 import { SlideStage, SlideThumbnail } from "./SlideStage.js";
 import { StoryboardPanel } from "./StoryboardPanel.js";
 
@@ -118,6 +123,12 @@ export interface PitchOverlayProps {
   appearance?: "dark" | "light";
   readOnly?: boolean;
   aiRuntime?: EditorAiRuntime;
+  /** User-supplied source passages preserved from home/chat so Pitch grounds in original materials. */
+  sourcePassages?: AiSourcePassageInput[];
+  /** Optional persisted research briefs / source descriptions collected from the map's AI chat. */
+  researchContextNotes?: string;
+  /** Optional proxy URL builder used by PPTX export when direct external image fetches fail. */
+  assetProxyUrlBuilder?: (externalUrl: string) => string;
   onJumpToTopic?: (topicId: string) => void;
 }
 
@@ -419,6 +430,9 @@ export const PitchOverlay: React.FC<PitchOverlayProps> = ({
   appearance,
   readOnly = false,
   aiRuntime,
+  sourcePassages,
+  researchContextNotes,
+  assetProxyUrlBuilder,
   onJumpToTopic,
 }) => {
   const pitchMode = useMindmapStore((s) => s.pitchMode);
@@ -430,6 +444,9 @@ export const PitchOverlay: React.FC<PitchOverlayProps> = ({
       appearance={appearance}
       readOnly={readOnly}
       aiRuntime={aiRuntime}
+      sourcePassages={sourcePassages}
+      researchContextNotes={researchContextNotes}
+      assetProxyUrlBuilder={assetProxyUrlBuilder}
       onJumpToTopic={onJumpToTopic}
     />
   );
@@ -439,6 +456,9 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
   appearance,
   readOnly = false,
   aiRuntime,
+  sourcePassages,
+  researchContextNotes,
+  assetProxyUrlBuilder,
   onJumpToTopic,
 }) => {
   const setPitchMode = useMindmapStore((s) => s.setPitchMode);
@@ -486,6 +506,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
   const [writeBackSelected, setWriteBackSelected] = useState<Record<string, boolean>>({});
   const [writeBackNotice, setWriteBackNotice] = useState<string | null>(null);
   const [exportWarning, setExportWarning] = useState<PitchExportReadinessSummary | null>(null);
+  const [exportDeliveryNotice, setExportDeliveryNotice] = useState<string | null>(null);
 
   // Storyboard / AI states
   const digest = useMemo(() => extractPitchSignals(doc, sheet.id), [doc, sheet.id]);
@@ -995,7 +1016,9 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
       .filter(([, v]) => v.trim().length > 0)
       .map(([, v]) => `- ${v.trim()}`)
       .join("\n");
-    const combined = [contextBooster.trim(), gapNotes].filter(Boolean).join("\n\n");
+    const combined = [contextBooster.trim(), gapNotes, researchContextNotes?.trim() ?? ""]
+      .filter(Boolean)
+      .join("\n\n");
     return combined || undefined;
   };
 
@@ -1032,6 +1055,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
         sheetId: sheet.id,
         intent: { ...intent, language: intent.language ?? locale },
         contextNotes: buildCombinedContextNotes(),
+        ...(sourcePassages?.length ? { sourcePassages } : {}),
         locale,
         signal: ctrl.signal,
       });
@@ -1086,6 +1110,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
         outline,
         intent: { ...intent, language: intent.language ?? locale },
         contextNotes: buildCombinedContextNotes(),
+        ...(sourcePassages?.length ? { sourcePassages } : {}),
         themeId: activeTheme.id,
         ...(effectiveBrandAccent ? { brandAccent: effectiveBrandAccent } : {}),
         showEpistemicBadges: showBadges,
@@ -1166,6 +1191,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
         targetAudience: intent.audience,
         ...(resolvedTargetArchetype ? { targetArchetype: resolvedTargetArchetype } : {}),
         contextNotes: buildCombinedContextNotes(),
+        ...(sourcePassages?.length ? { sourcePassages } : {}),
         locale,
         signal: ctrl.signal,
         onWebContext: (ctx) => {
@@ -1443,8 +1469,15 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
     ? "border-white/10 bg-[#10131c]/95 text-slate-100"
     : "border-slate-200/90 bg-white/95 text-slate-800";
 
+  const effectiveAssetProxyUrlBuilder =
+    assetProxyUrlBuilder ??
+    (typeof window !== "undefined" && /^https?:$/i.test(window.location.protocol)
+      ? (externalUrl: string) => `/api/assets/proxy?url=${encodeURIComponent(externalUrl)}`
+      : undefined);
+
   const executePptxExport = () =>
     void runExport(async () => {
+      setExportDeliveryNotice(null);
       const exportDeck: PitchDeckV2 = {
         ...resolvedDeck,
         theme: {
@@ -1460,11 +1493,22 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
         locale,
         appearance,
         themeId: activeTheme.id,
+        proxyUrlBuilder: effectiveAssetProxyUrlBuilder,
+        onDeliveryReport: (report) => {
+          if (!mountedRef.current) return;
+          if (report.failedImages.length > 0) {
+            setExportDeliveryNotice(
+              isChineseLocale(locale)
+                ? `PPTX 已导出，但有 ${report.failedImages.length}/${report.totalImages} 张外链图片无法下载内联（已保留占位说明并在演讲备注写入图源链接）。`
+                : `PPTX exported, but ${report.failedImages.length}/${report.totalImages} external image(s) could not be embedded (placeholders inserted and source URLs saved in speaker notes).`,
+            );
+          }
+        },
       });
     });
 
   const handleRequestPptxExport = () => {
-    const readiness = inspectPitchExportReadiness(resolvedDeck, sheet);
+    const readiness = inspectPitchExportReadiness(resolvedDeck, sheet, doc.assets);
     if (readiness.hasWarnings) {
       setExportWarning(readiness);
       return;
@@ -2239,6 +2283,13 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
                 )}
               </p>
             )}
+            {exportWarning.externalImageCount > 0 && (
+              <p className="opacity-90">
+                {isChineseLocale(locale)
+                  ? `含 ${exportWarning.externalImageCount} 张未内联外链图片（分布于 ${exportWarning.externalImageSlideIds.length} 页），导出时将尝试自动下载内联。`
+                  : `${exportWarning.externalImageCount} external image(s) across ${exportWarning.externalImageSlideIds.length} slide(s) will be fetched and embedded on export.`}
+              </p>
+            )}
             <p className="text-[11px] opacity-75">{t.pitch.exportReadinessNote}</p>
           </div>
           <div className="flex shrink-0 items-center gap-2">
@@ -2260,6 +2311,22 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
               {t.pitch.exportReadinessConfirm}
             </button>
           </div>
+        </div>
+      )}
+      {exportDeliveryNotice && (
+        <div
+          role="status"
+          className="flex items-center justify-between gap-3 border-b border-amber-500/30 bg-amber-500/10 px-5 py-1.5 text-xs text-amber-700 dark:text-amber-300"
+        >
+          <span>{exportDeliveryNotice}</span>
+          <button
+            type="button"
+            onClick={() => setExportDeliveryNotice(null)}
+            aria-label={t.pitch.closePanel}
+            className="rounded p-0.5 opacity-70 hover:opacity-100"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
         </div>
       )}
       {writeBackNotice && (
@@ -2792,9 +2859,13 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
                     <p className="text-red-500">{gapResearch.error}</p>
                   ) : gapResearch.result ? (
                     <div className="space-y-2.5">
-                      {!gapResearch.result.usedWebSearch && (
+                      {(!gapResearch.result.usedWebSearch ||
+                        gapResearch.result.epistemic !== "source" ||
+                        gapResearch.result.citations.length === 0) && (
                         <div className="rounded-lg bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-600 dark:text-amber-300">
-                          {gapResearch.result.degradedReason || t.pitch.gapDegradedNotice}
+                          {gapResearch.result.caveat ||
+                            gapResearch.result.degradedReason ||
+                            t.pitch.gapDegradedNotice}
                         </div>
                       )}
                       <p className="leading-relaxed">{gapResearch.result.candidateText}</p>
@@ -2822,13 +2893,17 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
                         <button
                           type="button"
                           onClick={() => {
-                            gapResearch.trigger.applyToSlide(gapResearch.result!.candidateText);
+                            gapResearch.trigger.applyToSlide(gapResearch.result!);
                             setGapResearch(null);
                           }}
                           className="inline-flex items-center gap-1 rounded-full bg-indigo-600 px-3 py-1 font-semibold text-white hover:bg-indigo-500"
                         >
                           <Check className="h-3 w-3" />
-                          {t.pitch.gapApplyToSlide}
+                          {gapResearch.result.epistemic === "source" && gapResearch.result.citations.length > 0
+                            ? t.pitch.gapApplyToSlide
+                            : isChineseLocale(locale)
+                              ? "按综合推理应用"
+                              : "Apply as Synthesis"}
                         </button>
                       </div>
                     </div>
@@ -2960,15 +3035,26 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
                             currentSlide.speakerNotes.caveatsAndSources[0] ||
                             `${currentSlide.headline} ${currentSlide.subheadline ?? ""}`.trim(),
                           targetTopicId: currentSlide.sourceTopicIds[0],
-                          applyToSlide: (candidateText) => {
+                          applyToSlide: (result) => {
                             const latestSlide = latestDeckRef.current.slides.find(
                               (s) => s.slideId === researchedSlideId,
                             );
                             if (!latestSlide) return;
-                            const updatedCaveats = [
+                            const verified = result.epistemic === "source" && result.citations.length > 0;
+                            const prefix = verified
+                              ? ""
+                              : isChineseLocale(locale)
+                                ? "[综合推理] "
+                                : "[Synthesis] ";
+                            const withCandidate = [
                               ...latestSlide.speakerNotes.caveatsAndSources,
-                              candidateText.slice(0, 280),
+                              `${prefix}${result.candidateText}`.slice(0, 280),
                             ].slice(0, 10);
+                            const updatedCaveats = mergeGapResearchSpeakerCaveats(
+                              withCandidate,
+                              result,
+                              isChineseLocale(locale),
+                            );
                             handlePatchCurrentSlide(
                               {
                                 speakerNotes: {

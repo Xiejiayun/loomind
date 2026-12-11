@@ -2,6 +2,7 @@ import { createRemoteJWKSet, errors, jwtVerify, SignJWT } from "jose";
 import { LOGIN_ACTION, type AuthUser, type LoginChallenge, type Session } from "../src/auth/shared.js";
 import { handleAi } from "./ai.js";
 import { handleAiChat } from "./ai-chat.js";
+import { handleAssetProxy } from "./asset-proxy.js";
 import { handleAgentApi } from "./agent-api.js";
 import { handleApiTokens } from "./api-tokens.js";
 import { handleCollab } from "./collab.js";
@@ -163,6 +164,10 @@ async function handle(request: Request, env: Env, metrics: RequestMetrics, ctx?:
   if (path === "/api/ai/config" || path === "/api/ai/stream") {
     const session = await readCookie(request, env, sessionCookie);
     return handleAi(request, env, session?.sub, path, ctx, metrics);
+  }
+  if (path === "/api/assets/proxy") {
+    const session = await readCookie(request, env, sessionCookie);
+    return handleAssetProxy(request, session?.sub);
   }
   if (!["/api/auth/session", "/api/auth/challenge", "/api/auth/google", "/api/auth/logout"].includes(path)) {
     return json({ error: "接口不存在。" }, 404);

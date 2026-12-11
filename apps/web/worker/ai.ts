@@ -801,30 +801,14 @@ export async function handleAi(
 
           const routed = req.intent === "generate_map" ? await routeGenerateMapIntent(env, req, signal) : undefined;
           const intentSpec = routed?.spec;
-          const searchOptions = {
-            subject,
-            groundingPolicy: intentSpec?.groundingPolicy,
-            searchQuery: intentSpec?.searchQuery,
-            searchAngles: intentSpec?.searchAngles,
-            researchMode: req.researchMode ?? req.userIntentHints?.researchMode,
-            ctx,
-          };
-          // Clarifications and outline previews are also successful Pro turns.
-          const requiredSearch = status.webSearchRequired
-            ? await searchWithProGateway(env, req, emit, signal, {
-                ...searchOptions, searchQuery: intentSpec?.searchQuery ?? intentSpec?.topic,
-              })
-            : undefined;
-          if (requiredSearch) measurement?.intent({ groundingUsed: "web_search" });
           if (routed) {
             measurement?.intent({
               intentArchetype: routed.spec.goalArchetype,
               routeTier: routed.routeTier,
             });
 
-            // Tier B: Ultra-short ambiguous prompt -> return clarify questions & refund quota
+            // Tier B: Ultra-short ambiguous prompt -> return clarify questions & refund quota BEFORE running public web search
             if (routed.routeTier === "B" && routed.clarifyingQuestions?.length) {
-              requiredSearch?.cancelPendingMediaSearch?.();
               await refundOnce();
               emit("clarify", {
                 spec: routed.spec,
@@ -840,9 +824,8 @@ export async function handleAi(
               return;
             }
 
-            // Tier C: Long/complex source material -> return editable outline draft & refund quota
+            // Tier C: Long/complex source material -> return editable outline draft & refund quota BEFORE running public web search
             if (routed.routeTier === "C" && routed.outlineDraft) {
-              requiredSearch?.cancelPendingMediaSearch?.();
               await refundOnce();
               emit("outline_draft", {
                 spec: routed.spec,
@@ -859,6 +842,52 @@ export async function handleAi(
             }
 
             emit("intent_spec", { spec: routed.spec });
+          }
+
+          const effectiveResearchMode = req.researchMode ?? req.userIntentHints?.researchMode;
+          const effectiveGroundingPolicy =
+            intentSpec?.groundingPolicy ??
+            req.confirmedIntentSpec?.groundingPolicy ??
+            req.userIntentHints?.groundingPolicy;
+          const hasUserSourcePassages = Boolean(req.sourcePassages && req.sourcePassages.length > 0);
+          const isPitchSourcesOnly =
+            isPitchAiIntent(req.intent) &&
+            req.intent !== "pitch_research_gap" &&
+            req.pitchPayload?.intent.groundingMode !== "opt_in_web" &&
+            effectiveResearchMode !== "deep";
+          // Honor Sources Only when user materials are attached (or non-gap Pitch is in map_only / with_sources mode)
+          // unless Deep Research was explicitly requested. Legacy `researchMode: "off"` without user sources still
+          // runs mandatory web search when `webSearchRequired` is true.
+          const skipWebSearchForUserSources =
+            !isPitchGapResearch &&
+            effectiveResearchMode !== "deep" &&
+            ((hasUserSourcePassages && effectiveGroundingPolicy === "user_sources_only") || isPitchSourcesOnly);
+
+          const searchOptions = {
+            subject,
+            groundingPolicy: effectiveGroundingPolicy,
+            searchQuery: intentSpec?.searchQuery,
+            searchAngles: intentSpec?.searchAngles,
+            researchMode: effectiveResearchMode,
+            ctx,
+          };
+          const requiredSearch = status.webSearchRequired && !skipWebSearchForUserSources
+            ? await searchWithProGateway(env, req, emit, signal, {
+                ...searchOptions, searchQuery: intentSpec?.searchQuery ?? intentSpec?.topic,
+              })
+            : undefined;
+          if (requiredSearch) {
+            measurement?.intent({ groundingUsed: "web_search" });
+          } else if (skipWebSearchForUserSources && !status.isMock) {
+            const isNonZh = Boolean(req.locale && !isChineseLocale(req.locale));
+            emit("step", {
+              id: "sources-only",
+              phase: "analyze",
+              status: "done",
+              title: isNonZh
+                ? "Grounded in provided sources only (skipped public web search)"
+                : "已启用仅基于所选材料模式（未发起公网搜索）",
+            });
           }
 
           if (status.isMock) {
@@ -953,6 +982,7 @@ export async function handleAi(
                   {
                     ...req,
                     searchResults: mergedSearchSources,
+                    usedWebSearch: searchResult.usedWebSearch,
                     ...(mergedSearchImages.length > 0 ? { searchImages: mergedSearchImages } : {}),
                     ...(searchResult.researchBrief ? { researchBrief: searchResult.researchBrief } : {}),
                     ...(!isPitchAiIntent(req.intent) && requiredSearch?.pendingMediaSearch

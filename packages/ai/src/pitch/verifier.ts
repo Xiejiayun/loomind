@@ -60,6 +60,9 @@ export interface PitchGroundingContext {
   allowedCorpus: string;
   rollupNumbers: Set<string>;
   allowedPlainNumbers: Set<number>;
+  rootTopicId: string;
+  topicCorpusById: Map<string, string>;
+  citationCorpusById: Map<string, string>;
 }
 
 export interface VerifyPitchOptions {
@@ -553,6 +556,25 @@ export function buildPitchGroundingContext(
     ? new Set(Array.from(opts.verifiedImageUrls).filter((u) => isSafeExternalAssetUrl(u)))
     : undefined;
 
+  const topicPartsById = new Map<string, string[]>();
+  const addTopicPart = (topicId: string, text: string | undefined) => {
+    const trimmed = text?.trim();
+    if (!trimmed) return;
+    const list = topicPartsById.get(topicId);
+    if (list) list.push(trimmed);
+    else topicPartsById.set(topicId, [trimmed]);
+  };
+  const citationPartsById = new Map<string, string[]>();
+  const addCitationPart = (citationId: string, text: string | undefined) => {
+    const trimmed = text?.trim();
+    if (!trimmed) return;
+    const list = citationPartsById.get(citationId);
+    if (list) list.push(trimmed);
+    else citationPartsById.set(citationId, [trimmed]);
+  };
+
+  addTopicPart(digest.rootTopicId, digest.rootTitle);
+  addTopicPart(digest.rootTopicId, digest.rootSubtitle);
   const corpusParts: string[] = [
     serializePitchSignalDigest(digest, 32_000),
     digest.rootTitle,
@@ -560,44 +582,113 @@ export function buildPitchGroundingContext(
   ];
   for (const brief of digest.topicBriefs) {
     corpusParts.push(brief.title);
-    if (brief.subtitle) corpusParts.push(brief.subtitle);
-    if (brief.noteExcerpt) corpusParts.push(brief.noteExcerpt);
-    if (brief.calloutText) corpusParts.push(brief.calloutText);
-    if (brief.edgeLabel) corpusParts.push(brief.edgeLabel);
-    for (const p of brief.properties ?? []) corpusParts.push(`${p.key} ${p.value}`);
-    if (brief.task?.startDate) corpusParts.push(brief.task.startDate);
-    if (brief.task?.dueDate) corpusParts.push(brief.task.dueDate);
-    if (typeof brief.task?.progress === "number") corpusParts.push(`${brief.task.progress}%`);
+    addTopicPart(brief.topicId, brief.title);
+    if (brief.subtitle) {
+      corpusParts.push(brief.subtitle);
+      addTopicPart(brief.topicId, brief.subtitle);
+    }
+    if (brief.noteExcerpt) {
+      corpusParts.push(brief.noteExcerpt);
+      addTopicPart(brief.topicId, brief.noteExcerpt);
+    }
+    if (brief.calloutText) {
+      corpusParts.push(brief.calloutText);
+      addTopicPart(brief.topicId, brief.calloutText);
+    }
+    if (brief.edgeLabel) {
+      corpusParts.push(brief.edgeLabel);
+      addTopicPart(brief.topicId, brief.edgeLabel);
+    }
+    for (const p of brief.properties ?? []) {
+      const propText = `${p.key} ${p.value}`;
+      corpusParts.push(propText);
+      addTopicPart(brief.topicId, propText);
+    }
+    if (brief.task?.startDate) {
+      corpusParts.push(brief.task.startDate);
+      addTopicPart(brief.topicId, brief.task.startDate);
+    }
+    if (brief.task?.dueDate) {
+      corpusParts.push(brief.task.dueDate);
+      addTopicPart(brief.topicId, brief.task.dueDate);
+    }
+    if (typeof brief.task?.progress === "number") {
+      corpusParts.push(`${brief.task.progress}%`);
+      addTopicPart(brief.topicId, `${brief.task.progress}%`);
+    }
   }
   for (const c of digest.citations) {
     corpusParts.push(c.sourceName);
-    if (c.locator) corpusParts.push(c.locator);
-    if (c.quote) corpusParts.push(c.quote);
+    addCitationPart(c.citationId, c.sourceName);
+    addTopicPart(c.topicId, c.sourceName);
+    if (c.locator) {
+      corpusParts.push(c.locator);
+      addCitationPart(c.citationId, c.locator);
+      addTopicPart(c.topicId, c.locator);
+    }
+    if (c.quote) {
+      corpusParts.push(c.quote);
+      addCitationPart(c.citationId, c.quote);
+      addTopicPart(c.topicId, c.quote);
+    }
+  }
+  for (const q of digest.verbatimQuotes ?? []) {
+    addCitationPart(q.citationId, q.attribution);
+    addCitationPart(q.citationId, q.locator);
+    addCitationPart(q.citationId, q.verbatim);
+    addTopicPart(q.topicId, q.verbatim);
   }
   for (const s of digest.summaries) {
     corpusParts.push(s.text, ...s.childrenTexts);
+    addTopicPart(s.summaryTopicId, s.text);
+    addTopicPart(s.id, s.text);
+    for (const ct of s.childrenTexts) {
+      addTopicPart(s.summaryTopicId, ct);
+      addTopicPart(s.id, ct);
+    }
+  }
+  for (const rel of digest.relationships) {
+    const relText = `${rel.fromTitle} ${rel.semanticKind} ${rel.title ?? ""} ${rel.toTitle}`.trim();
+    addTopicPart(rel.id, relText);
   }
   for (const kpi of digest.kpiCandidates ?? []) {
-    corpusParts.push(`${kpi.label} ${kpi.value} ${kpi.unit ?? ""} ${kpi.delta ?? ""}`);
+    const kpiText = `${kpi.label} ${kpi.value} ${kpi.unit ?? ""} ${kpi.delta ?? ""}`;
+    corpusParts.push(kpiText);
+    addTopicPart(kpi.topicId, kpiText);
   }
   for (const ch of digest.chartCandidates ?? []) {
     corpusParts.push(ch.title, ch.unit ?? "", ...ch.categories);
+    addTopicPart(ch.parentId, `${ch.title} ${ch.unit ?? ""} ${ch.categories.join(" ")}`);
     for (const ser of ch.series) {
       corpusParts.push(ser.name, ...ser.values.map((v) => String(v)));
+      addTopicPart(ch.parentId, `${ser.name} ${ser.values.join(" ")}`);
     }
   }
   if (opts?.contextNotes?.trim()) corpusParts.push(opts.contextNotes.trim());
   for (const p of opts?.sourcePassages ?? []) {
     corpusParts.push(p.sourceName, p.quote, p.locator ?? "");
+    addCitationPart(p.id, p.sourceName);
+    addCitationPart(p.id, p.locator);
+    addCitationPart(p.id, p.quote);
   }
   if (opts?.researchBrief?.trim()) {
     corpusParts.push(opts.researchBrief.trim());
+    addTopicPart(digest.rootTopicId, opts.researchBrief.trim());
   }
   for (const ws of opts?.webSources ?? []) {
     corpusParts.push(ws.title, ws.description ?? "", ws.domain ?? "");
+    addTopicPart(digest.rootTopicId, `${ws.title} ${ws.description ?? ""}`);
   }
 
   const allowedCorpus = corpusParts.filter(Boolean).join("\n");
+  const topicCorpusById = new Map<string, string>();
+  for (const [id, parts] of topicPartsById) {
+    topicCorpusById.set(id, parts.join("\n"));
+  }
+  const citationCorpusById = new Map<string, string>();
+  for (const [id, parts] of citationPartsById) {
+    citationCorpusById.set(id, parts.join("\n"));
+  }
 
   const rollupNumbers = new Set<string>();
   const allowedPlainNumbers = new Set<number>();
@@ -656,6 +747,9 @@ export function buildPitchGroundingContext(
     allowedCorpus,
     rollupNumbers,
     allowedPlainNumbers,
+    rootTopicId: digest.rootTopicId,
+    topicCorpusById,
+    citationCorpusById,
   };
 }
 
@@ -725,19 +819,41 @@ function isQuoteGroundedInCorpus(verbatim: string, allowedCorpus: string): boole
   return matched / words.length >= 0.75;
 }
 
+function buildScopedCorpusForRefs(
+  refs: readonly SlideSourceRef[],
+  ctx: Pick<PitchGroundingContext, "rootTopicId" | "topicCorpusById" | "citationCorpusById">,
+): { corpus: string; allowRollups: boolean } | null {
+  if (refs.length === 0) return null;
+  const parts: string[] = [];
+  let allowRollups = false;
+  for (const ref of refs) {
+    if (ref.citationId) {
+      const citText = ctx.citationCorpusById.get(ref.citationId);
+      if (citText) {
+        parts.push(citText);
+        continue;
+      }
+    }
+    const topicText = ctx.topicCorpusById.get(ref.topicId);
+    if (topicText) parts.push(topicText);
+    if (ref.topicId === ctx.rootTopicId || ref.field === "task" || ref.field === "summary") {
+      allowRollups = true;
+    }
+  }
+  if (parts.length === 0) return null;
+  return { corpus: parts.join("\n"), allowRollups };
+}
+
 function verifyGroundedText(
   gt: GroundedText,
-  validTopicIds: ReadonlySet<string>,
-  validCitationIds: ReadonlySet<string>,
-  allowedCorpus: string,
-  rollupNumbers: ReadonlySet<string>,
+  ctx: PitchGroundingContext,
   slideId: string,
   issues: PitchVerificationIssue[],
 ): { next: GroundedText; ungroundedCount: number } {
   const sourceRefs = pruneSourceRefs(
     gt.sourceRefs ?? [],
-    validTopicIds,
-    validCitationIds,
+    ctx.validTopicIds,
+    ctx.validCitationIds,
     slideId,
     issues,
   );
@@ -750,7 +866,7 @@ function verifyGroundedText(
     epistemic = "synthesis";
   }
 
-  const numCheck = verifyNumericGrounding(gt.text, allowedCorpus, rollupNumbers);
+  const numCheck = verifyNumericGrounding(gt.text, ctx.allowedCorpus, ctx.rollupNumbers);
   if (!numCheck.grounded) {
     ungroundedCount = numCheck.flaggedTokens.length;
     if (epistemic === "source" || epistemic === "synthesis") {
@@ -765,6 +881,36 @@ function verifyGroundedText(
         message: `Downgraded claim containing ungrounded empirical figure(s): ${numCheck.flaggedTokens.join(", ")}.`,
         repaired: true,
       });
+    }
+  } else if (
+    epistemic === "source" &&
+    sourceRefs.length > 0 &&
+    numCheck.checkedTokens.length > 0
+  ) {
+    // Source-scoped verification: a "source" claim with empirical figures must be
+    // supported by the specific topic(s)/citation(s) it cites, not borrowed from an
+    // unrelated branch or source passage elsewhere in the document.
+    const scoped = buildScopedCorpusForRefs(sourceRefs, ctx);
+    if (scoped) {
+      const scopedCheck = verifyNumericGrounding(
+        gt.text,
+        scoped.corpus,
+        scoped.allowRollups ? ctx.rollupNumbers : undefined,
+      );
+      if (!scopedCheck.grounded) {
+        ungroundedCount = scopedCheck.flaggedTokens.length;
+        epistemic = "placeholder";
+        groundingWarning = `Cited source does not support figure(s): ${scopedCheck.flaggedTokens.slice(0, 4).join(", ")}`.slice(0, 240);
+        if (!placeholderPrompt) {
+          placeholderPrompt = `Verify cited source supports: ${scopedCheck.flaggedTokens.slice(0, 3).join(", ")}`.slice(0, 240);
+        }
+        issues.push({
+          code: "UNGROUNDED_EMPIRICAL_NUMBER",
+          slideId,
+          message: `Downgraded claim whose cited sourceRefs do not support empirical figure(s): ${scopedCheck.flaggedTokens.join(", ")}.`,
+          repaired: true,
+        });
+      }
     }
   }
 
@@ -898,15 +1044,18 @@ function quadrantBlockToCards(block: Extract<SlideBlock, { kind: "quadrant" }>, 
 
 function repairArchetypeGates(
   slide: PitchSlideV2,
-  validTopicIds: ReadonlySet<string>,
-  validCitationIds: ReadonlySet<string>,
-  validAssetResourceIds: ReadonlySet<string>,
-  verifiedImageUrls: ReadonlySet<string> | undefined,
-  allowedCorpus: string,
-  allowedPlainNumbers: ReadonlySet<number>,
+  ctx: PitchGroundingContext,
   digest: PitchSignalDigest,
   issues: PitchVerificationIssue[],
 ): { ungroundedChartNumbers: number } {
+  const {
+    validTopicIds,
+    validCitationIds,
+    validAssetResourceIds,
+    verifiedImageUrls,
+    allowedCorpus,
+    allowedPlainNumbers,
+  } = ctx;
   const allArchetypesSet = new Set<SlideArchetype>(ALL_SLIDE_ARCHETYPES);
   const nextBlocks: SlideBlock[] = [];
   let quadrantRepaired = false;
@@ -1097,11 +1246,15 @@ function repairArchetypeGates(
 
     if (blk.kind === "quote") {
       const hasVerbatim = blk.verbatim.trim().length > 0 && blk.attribution.trim().length > 0;
-      const verbatimGrounded = hasVerbatim && isQuoteGroundedInCorpus(blk.verbatim, allowedCorpus);
       const sanitizedCitationId =
         blk.citationId && !validCitationIds.has(blk.citationId)
           ? undefined
           : blk.citationId;
+      const quoteTargetCorpus =
+        sanitizedCitationId && ctx.citationCorpusById.has(sanitizedCitationId)
+          ? ctx.citationCorpusById.get(sanitizedCitationId)!
+          : allowedCorpus;
+      const verbatimGrounded = hasVerbatim && isQuoteGroundedInCorpus(blk.verbatim, quoteTargetCorpus);
       if (blk.citationId && !sanitizedCitationId) {
         issues.push({
           code: "INVALID_SOURCE_REF_PRUNED",
@@ -1363,10 +1516,7 @@ export function verifyPitchQaItems(
   const verified = qaItems.map((qa) => {
     const res = verifyGroundedText(
       qa.suggestedAnswer,
-      ctx.validTopicIds,
-      ctx.validCitationIds,
-      ctx.allowedCorpus,
-      ctx.rollupNumbers,
+      ctx,
       qa.relatedSlideIds[0] ?? qa.id,
       issues,
     );
@@ -1392,15 +1542,8 @@ export function verifyPitchSlide(
   const maxPerSlide = opts?.maxPlaceholdersPerSlide ?? DEFAULT_MAX_PLACEHOLDERS_PER_SLIDE;
   const clone: PitchSlideV2 = structuredClone(slide);
   const issues: PitchVerificationIssue[] = [];
-  const {
-    validTopicIds,
-    validCitationIds,
-    validAssetResourceIds,
-    verifiedImageUrls,
-    allowedCorpus,
-    rollupNumbers,
-    allowedPlainNumbers,
-  } = opts?.groundingContext ?? buildPitchGroundingContext(digest, opts);
+  const groundingCtx = opts?.groundingContext ?? buildPitchGroundingContext(digest, opts);
+  const { validTopicIds, allowedCorpus, rollupNumbers, allowedPlainNumbers } = groundingCtx;
 
   // 1. Prune unknown slide-level sourceTopicIds & attach fresh topicHashes
   const validSlideTopicIds: string[] = [];
@@ -1456,11 +1599,34 @@ export function verifyPitchSlide(
             .filter(Boolean)
             .join(" ");
           const check = verifyNumericGrounding(metricText, allowedCorpus, rollupNumbers);
+          // When card body claims epistemic === "source" with explicit sourceRefs, also ensure
+          // the cited source(s) actually support the card metric rather than borrowing from another branch.
+          let scopedMetricFailed = false;
+          let scopedMetricFlagged: string[] = [];
+          if (
+            check.grounded &&
+            check.checkedTokens.length > 0 &&
+            card.body.epistemic === "source" &&
+            card.body.sourceRefs.length > 0
+          ) {
+            const scoped = buildScopedCorpusForRefs(card.body.sourceRefs, groundingCtx);
+            if (scoped) {
+              const scopedCheck = verifyNumericGrounding(
+                metricText,
+                scoped.corpus,
+                scoped.allowRollups ? rollupNumbers : undefined,
+              );
+              if (!scopedCheck.grounded) {
+                scopedMetricFailed = true;
+                scopedMetricFlagged = scopedCheck.flaggedTokens;
+              }
+            }
+          }
           // Also verify plain numeric metric values like `{ value: "42", unit: "million" }` or `"92"`
           // (Skip plain-number check when `metricText` already matched via canonical empirical grounding,
           // e.g. scale-equivalent `{ value: "1.5万" }` backed by `"15,000"` in corpus.)
           let plainNumericUngrounded = false;
-          if (check.grounded && check.checkedTokens.length === 0) {
+          if (check.grounded && !scopedMetricFailed && check.checkedTokens.length === 0) {
             const plainNumMatch = card.metric.value.replace(/,/g, "").match(/-?\d+(?:\.\d+)?/);
             if (plainNumMatch) {
               const parsedVal = Number(plainNumMatch[0]);
@@ -1470,8 +1636,12 @@ export function verifyPitchSlide(
             }
           }
 
-          if (!check.grounded || plainNumericUngrounded) {
-            const flagged = !check.grounded ? check.flaggedTokens : [card.metric.value];
+          if (!check.grounded || scopedMetricFailed || plainNumericUngrounded) {
+            const flagged = !check.grounded
+              ? check.flaggedTokens
+              : scopedMetricFailed
+                ? scopedMetricFlagged
+                : [card.metric.value];
             ungroundedNumberCount += flagged.length;
             delete card.metric;
             card.body = {
@@ -1535,10 +1705,7 @@ export function verifyPitchSlide(
     totalGroundedClaims += 1;
     const { next, ungroundedCount } = verifyGroundedText(
       gt,
-      validTopicIds,
-      validCitationIds,
-      allowedCorpus,
-      rollupNumbers,
+      groundingCtx,
       clone.slideId,
       issues,
     );
@@ -1594,12 +1761,7 @@ export function verifyPitchSlide(
   // 5. Hard Phase-1 + Phase-2 archetype gate repair (quadrant, chart, quote, kpi, risk, thesis, comparison, timeline, subtree, bento)
   const gateRes = repairArchetypeGates(
     clone,
-    validTopicIds,
-    validCitationIds,
-    validAssetResourceIds,
-    verifiedImageUrls,
-    allowedCorpus,
-    allowedPlainNumbers,
+    groundingCtx,
     digest,
     issues,
   );

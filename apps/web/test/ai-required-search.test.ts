@@ -115,19 +115,72 @@ describe("mandatory Pro gateway search", () => {
     expect(fetch).toHaveBeenCalledTimes(3);
   });
 
-  it("does not submit source passages or sibling topics and includes deep research angles", async () => {
-    const fetch = vi.fn(async (_url: string, _init: RequestInit) => Response.json({ output: [call] }));
+  it("does not submit source passages or sibling topics and runs deep research angles independently with coverage tracking", async () => {
+    const fetch = vi.fn(async (_url: string, init: RequestInit) => {
+      const body = JSON.parse(String(init.body)) as { input?: string };
+      if (body.input === "Databases Replication") {
+        return Response.json({
+          output: [
+            call,
+            {
+              type: "message",
+              content: [{
+                type: "output_text",
+                text: "Primary replication overview.",
+                annotations: [{ type: "url_citation", url: "https://docs.db.example/replication", title: "DB Replication Docs", snippet: "Synchronous replication adds ~2ms RTT." }],
+              }],
+            },
+          ],
+        });
+      }
+      if (body.input === "replication latency metrics") {
+        return Response.json({
+          output: [
+            call,
+            {
+              type: "message",
+              content: [{
+                type: "output_text",
+                text: "Latency benchmark cases.",
+                annotations: [{ type: "url_citation", url: "https://bench.db.example/latency", title: "Latency Benchmarks", snippet: "Cross-region p99 latency measured at 42ms." }],
+              }],
+            },
+          ],
+        });
+      }
+      // Third angle returns 0 citations -> explicitly tracked as an empty coverage gap
+      return Response.json({ output: [call] });
+    });
     vi.stubGlobal("fetch", fetch);
-    await searchWithProGateway(env, {
+    const emit = vi.fn();
+    const res = await searchWithProGateway(env, {
       ...request, intent: "deepDive", prompt: "", targetTopicId: "target",
       context: { outline: { title: "Databases", children: [
         { id: "target", title: "Replication" }, { id: "other", title: "PRIVATE sibling" },
       ] } },
       sourcePassages: [{ id: "p", sourceName: "PRIVATE attachment", quote: "PRIVATE quote", sourceKind: "pdf" }],
-    }, vi.fn(), signal, { searchAngles: ["replication latency metrics", "replication trade-offs"] });
-    const body = JSON.parse(String(fetch.mock.calls[0][1].body));
-    expect(body.input).toBe("Databases Replication\nreplication latency metrics\nreplication trade-offs");
-    expect(JSON.stringify(body)).not.toContain("PRIVATE");
+    }, emit, signal, { searchAngles: ["replication latency metrics", "replication trade-offs"] });
+    const bodies = fetch.mock.calls.map(([, init]) => JSON.parse(String(init.body)));
+    expect(bodies.map((b) => b.input)).toEqual([
+      "Databases Replication",
+      "replication latency metrics",
+      "replication trade-offs",
+    ]);
+    expect(JSON.stringify(bodies)).not.toContain("PRIVATE");
+    expect(res.angleCoverage).toEqual([
+      { angle: "primary", query: "Databases Replication", sourceCount: 1, status: "ok" },
+      { angle: "cases", query: "replication latency metrics", sourceCount: 1, status: "ok" },
+      { angle: "critique", query: "replication trade-offs", sourceCount: 0, status: "empty" },
+    ]);
+    expect(res.sources.some((s) => s.angle === "primary" && s.descriptionKind === "snippet")).toBe(true);
+    expect(res.sources.some((s) => s.angle === "cases" && s.descriptionKind === "snippet")).toBe(true);
+    expect(res.researchBrief).toContain("[Multi-Angle Search Coverage]");
+    expect(res.researchBrief).toContain("0 verified sources (gap)");
+    expect(emit).toHaveBeenCalledWith("step", expect.objectContaining({
+      status: "done",
+      angleCoverage: res.angleCoverage,
+      researchBrief: expect.stringContaining("[Multi-Angle Search Coverage]"),
+    }));
   });
 
   it("uses the specific pitch gap or the digest title without sending the deck and notes", async () => {

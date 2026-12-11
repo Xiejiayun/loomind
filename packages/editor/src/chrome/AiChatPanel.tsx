@@ -58,6 +58,7 @@ import {
   buildChatSourcePassages,
   countTopicSubtree,
   resolveRetryExplicitAction,
+  resolveReusableSourcePassages,
   resolveUndoableAiMessageId,
   shouldAutoEnableSpatialDiff,
 } from "./ai-intent-helpers.js";
@@ -406,6 +407,9 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
       requestPrompt: rawTrimmed || question || text,
       requestAction: intent,
       ...(targetId ? { requestTargetTopicId: targetId } : {}),
+      ...(sliced.sourcePassages && sliced.sourcePassages.length > 0
+        ? { requestSourcePassages: sliced.sourcePassages }
+        : {}),
       createdAt: nowIso,
     };
 
@@ -668,7 +672,11 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
     return null;
   })();
 
-  const handleSelectPivot = (suggestion: PivotSuggestion, sourceSpec?: MindmapIntentSpec) => {
+  const handleSelectPivot = (
+    suggestion: PivotSuggestion,
+    sourceSpec?: MindmapIntentSpec,
+    sourceMsg?: AiChatMessage,
+  ) => {
     const action: NodeAiActionKind | "generate_map" =
       suggestion.action === "critique"
         ? "critique"
@@ -684,10 +692,12 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
                   ? "expand"
                   : "generate_map";
     const explicit = suggestion.action === "chat" ? undefined : action;
+    const reusablePassages = resolveReusableSourcePassages(sourceMsg, messagesRef.current);
     void executePrompt(suggestion.prompt, explicit, {
       displayText: suggestion.label,
       skipClarify: true,
       ...(sourceSpec && action === "generate_map" ? { confirmedIntentSpec: sourceSpec } : {}),
+      ...(reusablePassages ? { sourcePassages: reusablePassages } : {}),
       steer: {
         goalArchetype: suggestion.goalArchetype,
         structure: suggestion.structure,
@@ -1176,13 +1186,16 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
                         sourceLanguageHint={msg.requestPrompt || msg.content}
                         onPivotAssumption={
                           !readOnly
-                            ? (prompt, steer, displayText) =>
+                            ? (prompt, steer, displayText) => {
+                                const reusablePassages = resolveReusableSourcePassages(msg, messagesRef.current);
                                 void executePrompt(prompt, "generate_map", {
                                   skipClarify: true,
                                   confirmedIntentSpec: msg.intentSpec,
+                                  ...(reusablePassages ? { sourcePassages: reusablePassages } : {}),
                                   ...(steer ? { steer } : {}),
                                   ...(displayText ? { displayText } : {}),
-                                })
+                                });
+                              }
                             : undefined
                         }
                       />
@@ -1200,17 +1213,21 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
                         disabled={busy}
                         onSubmitAnswers={(answers, displaySummary) => {
                           const origPrompt = msg.requestPrompt || msg.clarification!.spec.topic;
+                          const reusablePassages = resolveReusableSourcePassages(msg, messagesRef.current);
                           void executePrompt(origPrompt, "generate_map", {
                             confirmedIntentSpec: msg.clarification!.spec,
                             clarificationAnswers: answers,
+                            ...(reusablePassages ? { sourcePassages: reusablePassages } : {}),
                             skipClarify: true,
                             displayText: displaySummary || Object.values(answers).join(" · "),
                           });
                         }}
                         onSkipDefault={() => {
                           const origPrompt = msg.requestPrompt || msg.clarification!.spec.topic;
+                          const reusablePassages = resolveReusableSourcePassages(msg, messagesRef.current);
                           void executePrompt(origPrompt, "generate_map", {
                             confirmedIntentSpec: msg.clarification!.spec,
+                            ...(reusablePassages ? { sourcePassages: reusablePassages } : {}),
                             skipClarify: true,
                             displayText: t.aiChat.clarifySkip,
                           });
@@ -1226,9 +1243,11 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
                         disabled={busy}
                         onConfirmOutline={(approved) => {
                           const origPrompt = msg.requestPrompt || msg.outlineDraft!.spec.topic;
+                          const reusablePassages = resolveReusableSourcePassages(msg, messagesRef.current);
                           void executePrompt(origPrompt, "generate_map", {
                             confirmedIntentSpec: msg.outlineDraft!.spec,
                             approvedOutline: approved,
+                            ...(reusablePassages ? { sourcePassages: reusablePassages } : {}),
                             skipClarify: true,
                             displayText: `${t.aiChat.outlineConfirm.replace(" ↵", "")} (${approved.branches.length})`,
                           });
@@ -1315,15 +1334,20 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
                             <button
                               type="button"
                               disabled={busy}
-                              onClick={() =>
+                              onClick={() => {
+                                const reusablePassages = resolveReusableSourcePassages(msg, messagesRef.current);
+                                const retryExtras: ExecutePromptExtras = {
+                                  ...(reusablePassages ? { sourcePassages: reusablePassages } : {}),
+                                  ...(msg.requestTargetTopicId && hasTopic(msg.requestTargetTopicId)
+                                    ? { forceTargetTopicId: msg.requestTargetTopicId }
+                                    : {}),
+                                };
                                 void executePrompt(
                                   msg.requestPrompt,
                                   resolveRetryExplicitAction(msg.requestAction),
-                                  msg.requestTargetTopicId && hasTopic(msg.requestTargetTopicId)
-                                    ? { forceTargetTopicId: msg.requestTargetTopicId }
-                                    : undefined,
-                                )
-                              }
+                                  Object.keys(retryExtras).length > 0 ? retryExtras : undefined,
+                                );
+                              }}
                               className="inline-flex items-center gap-1 rounded-full border border-[var(--lm-border-strong)] bg-[var(--lm-bg-elevated)] px-2.5 py-1 text-[11px] font-medium text-[var(--lm-text-primary)] transition hover:border-[var(--lm-iris-border)] hover:bg-[var(--lm-iris-soft)] disabled:opacity-45"
                             >
                               <RefreshCw className="h-3 w-3" /> {t.aiChat.retryBtn}
@@ -1345,19 +1369,23 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
                               <button
                                 type="button"
                                 disabled={busy}
-                                onClick={() =>
+                                onClick={() => {
+                                  const reusablePassages = resolveReusableSourcePassages(msg, messagesRef.current);
                                   void executePrompt(
                                     msg.requestPrompt,
                                     resolveRetryExplicitAction(msg.requestAction),
                                     {
-                                      userIntentHints: { groundingPolicy: "none" },
+                                      userIntentHints: {
+                                        groundingPolicy: reusablePassages?.length ? "user_sources_only" : "none",
+                                      },
+                                      ...(reusablePassages ? { sourcePassages: reusablePassages } : {}),
                                       skipClarify: true,
                                       ...(msg.requestTargetTopicId && hasTopic(msg.requestTargetTopicId)
                                         ? { forceTargetTopicId: msg.requestTargetTopicId }
                                         : {}),
                                     },
-                                  )
-                                }
+                                  );
+                                }}
                                 className="inline-flex items-center gap-1 rounded-full border border-[var(--lm-border-subtle)] px-2.5 py-1 text-[11px] text-[var(--lm-text-secondary)] transition hover:bg-[var(--lm-bg-hover)] hover:text-[var(--lm-text-primary)] disabled:opacity-45"
                               >
                                 {t.aiChat.retryWithoutSearchBtn}
@@ -1383,13 +1411,16 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
                           <button
                             type="button"
                             disabled={busy}
-                            onClick={() =>
+                            onClick={() => {
+                              const reusablePassages = resolveReusableSourcePassages(msg, messagesRef.current);
                               void executePrompt(
                                 !isChineseLocale(locale)
                                   ? `Continue completing the remaining branches and details for "${msg.requestPrompt || richTextToPlainText(sheet.rootTopic.title)}".`
                                   : `基于当前画布已完成的内容，继续补全「${msg.requestPrompt || richTextToPlainText(sheet.rootTopic.title)}」尚未展开的分支与细节。`,
-                              )
-                            }
+                                undefined,
+                                reusablePassages ? { sourcePassages: reusablePassages } : undefined,
+                              );
+                            }}
                             className="inline-flex items-center gap-1 rounded-full bg-[var(--lm-button)] px-2.5 py-1 font-medium text-[var(--lm-button-text)] transition hover:bg-[var(--lm-button-hover)] disabled:opacity-45"
                           >
                             <Play className="h-3 w-3" /> {t.aiChat.continueBtn}
@@ -1488,7 +1519,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
                       <PivotSuggestionsBar
                         suggestions={msg.pivotSuggestions!}
                         disabled={busy}
-                        onSelectPivot={(suggestion) => handleSelectPivot(suggestion, msg.intentSpec)}
+                        onSelectPivot={(suggestion) => handleSelectPivot(suggestion, msg.intentSpec, msg)}
                         onDismiss={() => setPivotsDismissedForMsgId(msg.id)}
                       />
                     )}
