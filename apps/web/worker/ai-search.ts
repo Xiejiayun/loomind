@@ -3,11 +3,12 @@ import { abortable, AiGenerationError, AI_STREAM_LIMITS, cancelAiBody, readAiTex
 import { hasRealProConfig, resolveModelEndpointForIntent, type StreamEmit, type WorkerAiRequest } from "./ai-providers.js";
 import { readSseFrames } from "./sse.js";
 
-const MAX_SOURCES = 5;
-const DEEP_MAX_SOURCES = 8;
+const MAX_SOURCES = 8;
+const DEEP_MAX_SOURCES = 10;
 const MAX_IMAGE_RESULTS = 6;
 const MAX_X_SOURCES = 4;
-const MAX_DESCRIPTION_CHARS = 1_400;
+const MAX_DESCRIPTION_CHARS = 2_000;
+const MAX_RESEARCH_BRIEF_CHARS = 3_600;
 const GPT_SEARCH_TIMEOUT_MS = 60_000;
 const GROK_SEARCH_TIMEOUT_MS = 120_000;
 const SEARCH_RESPONSE_BYTES = 384 * 1024;
@@ -675,12 +676,44 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function readUrlCitation(annotation: Record<string, unknown>, partText: string) {
   const citation = isRecord(annotation.url_citation) ? annotation.url_citation : annotation;
-  const start = typeof annotation.start_index === "number" ? Math.max(0, annotation.start_index - 180) : 0;
-  const end = typeof annotation.end_index === "number" ? annotation.end_index + 240 : 420;
+  const start = typeof annotation.start_index === "number" ? Math.max(0, annotation.start_index - 320) : 0;
+  const end = typeof annotation.end_index === "number" ? annotation.end_index + 520 : 840;
   const content = typeof citation.snippet === "string" && citation.snippet
     ? citation.snippet
     : partText.slice(start, end).trim();
   return { url: citation.url, title: citation.title, content };
+}
+
+function buildResearchBrief(parts: string[], stripImageJson = false): string | undefined {
+  const cleanedParts: string[] = [];
+  for (const raw of parts) {
+    let text = raw.trim();
+    if (!text) continue;
+    if (stripImageJson) {
+      for (const candidate of extractBalancedJsonObjects(text)) {
+        if (candidate.includes("images") || candidate.includes("image_url") || candidate.includes("imageUrl")) {
+          text = text.replace(candidate, " ");
+        }
+      }
+      text = text.replace(/```json[\s\S]*?```/gi, " ").trim();
+    }
+    // Skip raw JSON-only payloads that do not read like factual prose (e.g. fallback URL lists).
+    if ((text.startsWith("[") && text.endsWith("]")) || (text.startsWith("{") && text.endsWith("}"))) {
+      try {
+        JSON.parse(text);
+        continue;
+      } catch {
+        // Not valid JSON; keep as prose.
+      }
+    }
+    const normalized = text.replace(/[ \t]{2,}/g, " ").replace(/\n{3,}/g, "\n\n").trim();
+    if (normalized) cleanedParts.push(normalized);
+  }
+  const combined = cleanedParts.join("\n\n").trim();
+  if (!combined) return undefined;
+  return combined.length > MAX_RESEARCH_BRIEF_CHARS
+    ? `${combined.slice(0, MAX_RESEARCH_BRIEF_CHARS - 1).trimEnd()}…`
+    : combined;
 }
 
 function isCompletedSearchToolCall(item: Record<string, unknown>, allowedTypes: readonly string[]): boolean {
@@ -738,6 +771,7 @@ export interface MediaSearchOutcome {
 export interface SearchBeforeGenerationResult {
   sources: SearchSource[];
   images: SearchImageResult[];
+  researchBrief?: string;
   usedWebSearch: boolean;
   usedImageSearch?: boolean;
   usedXSearch?: boolean;
@@ -835,7 +869,7 @@ function getGatewaySearchResult(
   plan: SearchPlan,
   deep: boolean,
   provider: SearchProvider = "pro_gateway",
-): { sources: SearchSource[]; images: SearchImageResult[] } {
+): { sources: SearchSource[]; images: SearchImageResult[]; researchBrief?: string } {
   if (!isRecord(data) || data.error || data.incomplete_details ||
       (data.status !== undefined && data.status !== "completed") || !Array.isArray(data.output)) {
     throw new RequiredWebSearchError("INVALID_OUTPUT");
@@ -847,6 +881,7 @@ function getGatewaySearchResult(
   const candidates: Array<{ url: unknown; title: unknown; content: unknown }> = [];
   const images: SearchImageResult[] = [];
   const seenImages = new Set<string>();
+  const briefParts: string[] = [];
 
   for (const message of output) {
     if (message.type !== "message" || !Array.isArray(message.content)) continue;
@@ -856,8 +891,10 @@ function getGatewaySearchResult(
         extractImagesFromRecord(part, images, seenImages);
         continue;
       }
-      if (part.type !== "output_text" || !Array.isArray(part.annotations)) continue;
+      if (part.type !== "output_text") continue;
       const text = typeof part.text === "string" ? part.text : "";
+      if (text.trim()) briefParts.push(text);
+      if (!Array.isArray(part.annotations)) continue;
       for (const annotation of part.annotations) {
         if (!isRecord(annotation)) continue;
         if (annotation.type === "url_citation") {
@@ -908,7 +945,12 @@ function getGatewaySearchResult(
     maxSources: deep ? DEEP_MAX_SOURCES : MAX_SOURCES,
     singleDomainTarget: plan.promptDomains.length === 1,
   }).map((source) => ({ ...source, provider }));
-  return { sources, images: images.slice(0, MAX_IMAGE_RESULTS) };
+  const researchBrief = buildResearchBrief(briefParts);
+  return {
+    sources,
+    images: images.slice(0, MAX_IMAGE_RESULTS),
+    ...(researchBrief ? { researchBrief } : {}),
+  };
 }
 
 function extractImagesFromRecord(
@@ -995,7 +1037,7 @@ export function parseGrokMediaSearchResponse(
   data: unknown,
   plan: SearchPlan,
   options: { requireImageSearch?: boolean; includeXSearch?: boolean } = {},
-): { sources: SearchSource[]; images: SearchImageResult[]; usedXSearch: boolean } {
+): { sources: SearchSource[]; images: SearchImageResult[]; usedXSearch: boolean; researchBrief?: string } {
   if (
     !isRecord(data) ||
     data.error ||
@@ -1024,6 +1066,7 @@ export function parseGrokMediaSearchResponse(
   const candidates: Array<{ url: unknown; title: unknown; content: unknown; sourceType?: SearchSourceType; provider?: SearchProvider }> = [];
   const images: SearchImageResult[] = [];
   const seenImages = new Set<string>();
+  const briefParts: string[] = [];
 
   for (const call of [...webCalls, ...xCalls]) {
     const isXCall = call.type !== "web_search_call";
@@ -1095,6 +1138,7 @@ export function parseGrokMediaSearchResponse(
       }
       if (part.type !== "output_text") continue;
       const text = typeof part.text === "string" ? part.text : "";
+      if (text.trim()) briefParts.push(text);
       if (Array.isArray(part.annotations)) {
         for (const annotation of part.annotations) {
           if (!isRecord(annotation)) continue;
@@ -1169,10 +1213,12 @@ export function parseGrokMediaSearchResponse(
     preserveDiversity: Boolean(options.includeXSearch),
   });
 
+  const researchBrief = buildResearchBrief(briefParts, true);
   return {
     sources: normalized,
     images: images.slice(0, MAX_IMAGE_RESULTS),
     usedXSearch: xCalls.length > 0 || normalized.some((s) => s.sourceType === "social"),
+    ...(researchBrief ? { researchBrief } : {}),
   };
 }
 
@@ -1279,7 +1325,7 @@ export async function searchMediaWithGrok(
   plan: SearchPlan,
   signal: AbortSignal,
   options: { includeXSearch?: boolean; mandatory?: boolean } = {},
-): Promise<{ sources: SearchSource[]; images: SearchImageResult[]; usedXSearch: boolean }> {
+): Promise<{ sources: SearchSource[]; images: SearchImageResult[]; usedXSearch: boolean; researchBrief?: string }> {
   const endpoint = resolveGrokMediaSearchEndpoint(env);
   if (!endpoint) {
     if (options.mandatory) throw new RequiredWebSearchError("UPSTREAM_ERROR");
@@ -1414,23 +1460,38 @@ export async function searchWithProGateway(
   try {
     if (!primaryEndpoint) throw new RequiredWebSearchError("UPSTREAM_ERROR");
 
-    const runPrimaryWebSearch = async (): Promise<{ sources: SearchSource[]; images: SearchImageResult[]; provider: SearchProvider }> => {
+    const runPrimaryWebSearch = async (): Promise<{
+      sources: SearchSource[];
+      images: SearchImageResult[];
+      provider: SearchProvider;
+      researchBrief?: string;
+    }> => {
       const toolDef = primaryUsesGrok
         ? { type: "web_search", enable_image_search: true }
         : { type: "web_search_preview" };
       const parsedJson = await fetchSearchResponse(primaryEndpoint, {
         tools: [toolDef],
         instructions: primaryUsesGrok
-          ? "Begin by running a keyword search with the web search tool (with image search enabled) for the supplied topic, even when you already know the URL. Identify authoritative sources with their exact URLs, provide concise factual notes, and include a JSON object {\"images\":[{\"image_url\":\"https://...\",\"source_url\":\"https://...\",\"title\":\"...\"}]} listing only verified direct HTTPS image URLs returned by the tool."
-          : "Begin by running a keyword search with the web search tool for the supplied topic, even when you already know the URL. Use the search results to identify authoritative sources. Cite their exact URLs and provide concise factual notes.",
+          ? "Begin by running a keyword search with the web search tool (with image search enabled) for the supplied topic, even when you already know the URL. Identify authoritative sources with their exact URLs and write a dense, structured factual brief capturing concrete specifics: named entities/places/tools, exact rules/schedules/booking windows/versions, prices/metrics/benchmarks/limits, practical execution sequences, and common pitfalls or trade-offs. Also include a JSON object {\"images\":[{\"image_url\":\"https://...\",\"source_url\":\"https://...\",\"title\":\"...\"}]} listing only verified direct HTTPS image URLs returned by the tool."
+          : "Begin by running a keyword search with the web search tool for the supplied topic, even when you already know the URL. Use the search results to identify authoritative sources, cite their exact URLs, and synthesize a dense factual brief covering concrete specifics: named entities/places/tools, exact rules/schedules/versions/prerequisites, verified numbers/prices/benchmarks/quotas, step-by-step operational details, and common pitfalls or trade-offs.",
         input: query,
       }, searchSignal, primaryEndpoint.toolMode);
       if (primaryUsesGrok) {
         const grokParsed = parseGrokMediaSearchResponse(parsedJson, plan, { requireImageSearch: true });
-        return { sources: grokParsed.sources, images: grokParsed.images, provider: "grok_web" };
+        return {
+          sources: grokParsed.sources,
+          images: grokParsed.images,
+          provider: "grok_web",
+          ...(grokParsed.researchBrief ? { researchBrief: grokParsed.researchBrief } : {}),
+        };
       }
       const gatewayResult = getGatewaySearchResult(parsedJson, plan, deep, "pro_gateway");
-      return { sources: gatewayResult.sources, images: gatewayResult.images, provider: "pro_gateway" };
+      return {
+        sources: gatewayResult.sources,
+        images: gatewayResult.images,
+        provider: "pro_gateway",
+        ...(gatewayResult.researchBrief ? { researchBrief: gatewayResult.researchBrief } : {}),
+      };
     };
 
     if (progressiveMedia) {
@@ -1580,6 +1641,7 @@ export async function searchWithProGateway(
         return {
           sources: mergedRaw,
           images: mergedImages,
+          ...(primaryResult.researchBrief ? { researchBrief: primaryResult.researchBrief } : {}),
           usedWebSearch: true,
           usedImageSearch: primaryUsesGrok || mediaResolved.usedImageSearch,
           usedXSearch: mediaResolved.usedXSearch,
@@ -1604,6 +1666,7 @@ export async function searchWithProGateway(
       return {
         sources: primaryResult.sources,
         images: primaryResult.images,
+        ...(primaryResult.researchBrief ? { researchBrief: primaryResult.researchBrief } : {}),
         usedWebSearch: true,
         usedImageSearch: primaryUsesGrok,
         usedXSearch: false,
@@ -1625,7 +1688,12 @@ export async function searchWithProGateway(
             includeXSearch,
             mandatory: mandatoryImageSearch,
           })
-        : Promise.resolve({ sources: [] as SearchSource[], images: [] as SearchImageResult[], usedXSearch: false }),
+        : Promise.resolve({
+            sources: [] as SearchSource[],
+            images: [] as SearchImageResult[],
+            usedXSearch: false,
+            researchBrief: undefined as string | undefined,
+          }),
     ]);
 
     signal.throwIfAborted();
@@ -1699,9 +1767,11 @@ export async function searchWithProGateway(
       ...(mergedImages.length > 0 ? { images: toStepImages(mergedImages) } : {}),
     });
 
+    const mergedBrief: string | undefined = primaryResult.researchBrief || grokResult.researchBrief;
     return {
       sources: mergedRaw,
       images: mergedImages,
+      ...(mergedBrief ? { researchBrief: mergedBrief } : {}),
       usedWebSearch: true,
       usedImageSearch: primaryUsesGrok || runGrokParallel,
       usedXSearch: grokResult.usedXSearch,

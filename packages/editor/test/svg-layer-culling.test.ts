@@ -1,8 +1,9 @@
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { createDocument, createSheet, createTopic, LayoutEngine } from "@loomind/core";
+import { createDocument, createSheet, createTopic, LayoutEngine, serializeToSvg } from "@loomind/core";
 import { selectVisibleEdges, SvgLayer } from "../src/canvas/SvgLayer.js";
+import { TopicCard } from "../src/canvas/TopicCard.js";
 
 describe("selectVisibleEdges", () => {
   it("culls far off-screen edges while preserving edges inside or spanning the viewport", () => {
@@ -162,5 +163,101 @@ describe("SvgLayer rendering", () => {
     expect(handlesSlice).toContain(`y1="${relEnd.startPort!.y}"`);
     expect(handlesSlice).toContain(`x1="${relEnd.endPort!.x}"`);
     expect(handlesSlice).toContain(`y1="${relEnd.endPort!.y}"`);
+  });
+
+  it("renders treeTable column headers & property cells on SvgLayer and inline property chips on non-table TopicCards", () => {
+    const tableItem = createTopic("tt-item", "Cloudflare D1", {
+      properties: [
+        { key: "Latency", value: "<20ms", kind: "number" },
+        { key: "Tier", value: "Edge SQLite", kind: "tag" },
+      ],
+    });
+    const tableBranch = createTopic("tt-branch", "Comparison", {
+      structure: "treeTable",
+      children: [tableItem],
+    });
+    const mindmapItem = createTopic("mm-item", "Day 1: Forbidden City", {
+      properties: [
+        { key: "Ticket", value: "60 CNY", kind: "number" },
+        { key: "Booking", value: "7d @ 20:00", kind: "date" },
+      ],
+    });
+    const root = createTopic("root", "Hybrid Map", { children: [tableBranch, mindmapItem] });
+    const doc = createDocument([createSheet("sheet", "Hybrid", root, { structure: "mindmap" })]);
+    const layout = new LayoutEngine().compute(doc);
+
+    expect(layout.tableHeaders?.length).toBeGreaterThan(0);
+    expect(layout.tableCells?.length).toBeGreaterThan(0);
+    expect(layout.nodes.get("tt-item")?.propertiesInTable).toBe(true);
+    expect(layout.nodes.get("mm-item")?.propertiesInTable).toBeUndefined();
+
+    // 1. SvgLayer renders aligned treeTable headers & property cells
+    const svgHtml = renderToStaticMarkup(
+      React.createElement(SvgLayer, {
+        layout,
+        isDarkCanvas: false,
+        selectedRelationshipId: null,
+        selectedBoundaryId: null,
+        onSelectRelationship: () => {},
+        onSelectBoundary: () => {},
+      }),
+    );
+    expect(svgHtml).toContain('data-layer="tree-table"');
+    expect(svgHtml).toContain(">Latency</text>");
+    expect(svgHtml).toContain(">&lt;20ms</text>");
+    expect(svgHtml).toContain(">Edge SQLite</text>");
+
+    const noop = () => {};
+    // 2. Non-table TopicCard renders structured property chips directly on the canvas card
+    const mindmapCardHtml = renderToStaticMarkup(
+      React.createElement(TopicCard, {
+        topic: mindmapItem,
+        layoutNode: layout.nodes.get("mm-item")!,
+        readOnly: false,
+        selected: false,
+        editing: false,
+        lodLow: false,
+        onSelect: noop,
+        onStartEdit: noop,
+        onCommitEdit: noop,
+        onCancelEdit: noop,
+        onToggleCollapse: noop,
+        onToggleTask: noop,
+        onStartDrag: noop,
+        onStartResizeWidth: noop,
+        onContextMenu: noop,
+      }),
+    );
+    expect(mindmapCardHtml).toContain('data-topic-properties="mm-item"');
+    expect(mindmapCardHtml).toContain("Ticket:");
+    expect(mindmapCardHtml).toContain("60 CNY");
+    expect(mindmapCardHtml).toContain("7d @ 20:00");
+
+    // 3. TreeTable TopicCard suppresses duplicate inline chips since properties are rendered in aligned columns
+    const tableCardHtml = renderToStaticMarkup(
+      React.createElement(TopicCard, {
+        topic: tableItem,
+        layoutNode: layout.nodes.get("tt-item")!,
+        readOnly: false,
+        selected: false,
+        editing: false,
+        lodLow: false,
+        onSelect: noop,
+        onStartEdit: noop,
+        onCommitEdit: noop,
+        onCancelEdit: noop,
+        onToggleCollapse: noop,
+        onToggleTask: noop,
+        onStartDrag: noop,
+        onStartResizeWidth: noop,
+        onContextMenu: noop,
+      }),
+    );
+    expect(tableCardHtml).not.toContain('data-topic-properties="tt-item"');
+
+    // 4. SVG export preserves inline property chips on non-table branches even when a hybrid treeTable branch exists
+    const exportedSvg = serializeToSvg(doc, { sheetId: "sheet" });
+    expect(exportedSvg).toContain("Ticket: 60 CNY");
+    expect(exportedSvg).toContain("&lt;20ms");
   });
 });

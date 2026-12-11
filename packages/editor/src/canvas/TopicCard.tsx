@@ -698,7 +698,7 @@ export const TopicCard: React.FC<TopicCardProps> = React.memo(
 
           {/* Labels */}
           {!lodLow && topic.labels && topic.labels.length > 0 && (
-            <div className="mt-1 flex flex-wrap gap-1">
+            <div className={`mt-1 flex flex-wrap gap-1 ${centerAlign ? "justify-center" : ""}`}>
               {topic.labels.map((label) => (
                 <span
                   key={label}
@@ -711,6 +711,68 @@ export const TopicCard: React.FC<TopicCardProps> = React.memo(
                   {label}
                 </span>
               ))}
+            </div>
+          )}
+
+          {/* Structured Properties Chips (omitted when represented as aligned treeTable columns) */}
+          {!lodLow && !layoutNode.propertiesInTable && topic.properties && topic.properties.length > 0 && (
+            <div
+              data-topic-properties={topic.id}
+              className={`mt-1 flex flex-wrap gap-1 ${centerAlign ? "justify-center" : ""}`}
+            >
+              {topic.properties.map((prop, idx) => {
+                const isNumeric = prop.kind === "number" || prop.kind === "score";
+                const isDate = prop.kind === "date";
+                const isTag = prop.kind === "tag";
+                const chipBg = isNumeric
+                  ? effectiveDarkBg
+                    ? "rgba(56,189,248,0.18)"
+                    : "rgba(14,165,233,0.10)"
+                  : isDate
+                    ? effectiveDarkBg
+                      ? "rgba(251,191,36,0.18)"
+                      : "rgba(245,158,11,0.10)"
+                    : isTag
+                      ? effectiveDarkBg
+                        ? "rgba(167,139,250,0.18)"
+                        : "rgba(139,92,246,0.10)"
+                      : effectiveDarkBg
+                        ? "rgba(255,255,255,0.11)"
+                        : "rgba(15,23,42,0.055)";
+                const chipBorder = isNumeric
+                  ? effectiveDarkBg
+                    ? "rgba(56,189,248,0.35)"
+                    : "rgba(14,165,233,0.28)"
+                  : isDate
+                    ? effectiveDarkBg
+                      ? "rgba(251,191,36,0.35)"
+                      : "rgba(245,158,11,0.28)"
+                    : isTag
+                      ? effectiveDarkBg
+                        ? "rgba(167,139,250,0.35)"
+                        : "rgba(139,92,246,0.26)"
+                      : effectiveDarkBg
+                        ? "rgba(255,255,255,0.20)"
+                        : "rgba(15,23,42,0.14)";
+                const keyColor = effectiveDarkBg ? "rgba(226,232,240,0.78)" : "rgba(71,85,105,0.92)";
+                const valColor = effectiveDarkBg ? "#F8FAFC" : "#0F172A";
+                return (
+                  <span
+                    key={`${prop.key}-${idx}`}
+                    className="inline-flex max-w-full items-center gap-1 rounded px-1.5 py-[1px] text-[10px] leading-[15px]"
+                    style={{
+                      backgroundColor: chipBg,
+                      border: `1px solid ${chipBorder}`,
+                      color: valColor,
+                    }}
+                  >
+                    <span className="shrink-0 font-medium" style={{ color: keyColor }}>
+                      {prop.value ? `${prop.key}:` : prop.key}
+                    </span>
+                    {prop.value && <span className="truncate font-semibold">{prop.value}</span>}
+                  </span>
+                );
+              })}
             </div>
           )}
 
@@ -840,6 +902,7 @@ export const TopicCard: React.FC<TopicCardProps> = React.memo(
       a.isDarkBg === b.isDarkBg &&
       a.neonGlow === b.neonGlow &&
       a.hiddenCount === b.hiddenCount &&
+      a.propertiesInTable === b.propertiesInTable &&
       a.taskSummary?.done === b.taskSummary?.done &&
       a.taskSummary?.total === b.taskSummary?.total &&
       (a.calloutBox === b.calloutBox ||

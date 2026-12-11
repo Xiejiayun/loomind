@@ -78,6 +78,8 @@ export interface LayoutNode {
   taskSummary?: { done: number; total: number };
   hiddenCount: number;
   calloutBox?: LayoutBox;
+  /** True when this node's properties are already rendered as aligned tree-table columns. */
+  propertiesInTable?: boolean;
 }
 
 export interface LayoutEdge {

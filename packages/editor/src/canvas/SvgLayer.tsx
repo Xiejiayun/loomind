@@ -191,6 +191,9 @@ export const SvgLayer: React.FC<SvgLayerProps> = React.memo(
     const edgeLabelTextCss = pickReadableTextColor(edgeLabelBgHex, { dark: "#0F172A", light: "#F8FAFC" });
     const relLabelBgCss = isDarkCanvas ? "rgba(15, 23, 42, 0.88)" : "rgba(255, 255, 255, 0.92)";
     const relLabelTextCss = isDarkCanvas ? "#E2E8F0" : "#0F172A";
+    const tableHeaderTextCss = pickReadableTextColor(edgeLabelBgHex, { dark: "#0F172A", light: "#F8FAFC" });
+    const tableCellTextCss = pickReadableTextColor(edgeLabelBgHex, { dark: "#1E293B", light: "#E2E8F0" });
+    const hasTableOverlay = Boolean(layout.tableHeaders?.length || layout.tableCells?.length);
 
     const relColors = useMemo(
       () => Array.from(new Set(layout.relationships.map((r) => hex8ToCss(r.color)))),
@@ -223,6 +226,26 @@ export const SvgLayer: React.FC<SvgLayerProps> = React.memo(
             >
               <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill={css} />
             </marker>
+          ))}
+          {layout.tableHeaders?.map((h, idx) => (
+            <clipPath key={h.id} id={`${markerPrefix}-tth-${idx}`}>
+              <rect
+                x={h.box.x + 8}
+                y={h.box.y}
+                width={Math.max(12, h.box.width - 16)}
+                height={h.box.height}
+              />
+            </clipPath>
+          ))}
+          {layout.tableCells?.map((c, idx) => (
+            <clipPath key={c.id} id={`${markerPrefix}-ttc-${idx}`}>
+              <rect
+                x={c.box.x + 8}
+                y={c.box.y}
+                width={Math.max(12, c.box.width - 16)}
+                height={c.box.height}
+              />
+            </clipPath>
           ))}
         </defs>
 
@@ -328,6 +351,44 @@ export const SvgLayer: React.FC<SvgLayerProps> = React.memo(
             );
           })}
         </g>
+
+        {/* Tree-Table Column Headers & Aligned Property Cells */}
+        {hasTableOverlay && (
+          <g data-layer="tree-table">
+            {layout.tableHeaders?.map((h, idx) => (
+              <g key={h.id} data-table-header={h.id} clipPath={`url(#${markerPrefix}-tth-${idx})`}>
+                <title>{h.label}</title>
+                <text
+                  x={h.box.x + 12}
+                  y={h.box.y + h.box.height / 2 + 4}
+                  fontSize={11}
+                  fontWeight={600}
+                  fill={tableHeaderTextCss}
+                  fillOpacity={h.kind === "property" ? 0.94 : 0.78}
+                >
+                  {h.label}
+                </text>
+              </g>
+            ))}
+            {layout.tableCells?.map((c, idx) =>
+              c.value ? (
+                <g key={c.id} data-table-cell={c.id} clipPath={`url(#${markerPrefix}-ttc-${idx})`}>
+                  <title>{`${c.propertyKey}: ${c.value}`}</title>
+                  <text
+                    x={c.box.x + 12}
+                    y={c.box.y + c.box.height / 2 + 4}
+                    fontSize={11}
+                    fontWeight={500}
+                    fill={tableCellTextCss}
+                    fillOpacity={0.9}
+                  >
+                    {c.value}
+                  </text>
+                </g>
+              ) : null,
+            )}
+          </g>
+        )}
 
         {/* Summary Braces */}
         <g>

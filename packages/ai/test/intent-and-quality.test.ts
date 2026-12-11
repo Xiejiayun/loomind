@@ -801,4 +801,87 @@ describe("@loomind/ai Wave 2: intent spec, passage extraction, rich streaming, u
     expect(finalDoc.assets[rootTopic.image!.resourceId]?.externalUrl).toBe(img1);
     expect(finalDoc.assets[childTopic.image!.resourceId]?.externalUrl).toBe(img2);
   });
+
+  it("computes depth and concreteness metrics and flags flat/vague non-executive maps", () => {
+    const standardSpec = MindmapIntentSpecSchema.parse({
+      topic: "Beijing 5-Day Itinerary",
+      goalSummary: "Plan a concrete 5-day Beijing itinerary",
+      inputKind: "topic_seed",
+      goalArchetype: "execution_plan",
+      recommendedStructure: "mindmap",
+      granularity: "standard",
+      audienceAndTone: { tone: "actionable" },
+      groundingPolicy: "none",
+      constraints: {},
+      ambiguity: { score: 0.1, assumptions: [] },
+    });
+
+    // Flat, vague 1-level map with 8 generic nodes
+    const shallowRes = evaluateAndRepairGeneratedMap(
+      {
+        title: "Beijing Trip",
+        root: {
+          title: "Beijing Trip",
+          children: [
+            { title: "Day 1" },
+            { title: "Day 2" },
+            { title: "Day 3" },
+            { title: "Day 4" },
+            { title: "Day 5" },
+            { title: "Food" },
+            { title: "Hotel" },
+            { title: "Tips" },
+          ],
+        },
+      },
+      standardSpec,
+    );
+    expect(shallowRes.report.diversityMetrics?.maxDepth).toBe(1);
+    expect(shallowRes.report.diversityMetrics?.avgLeafDepth).toBe(1);
+    expect(shallowRes.report.diversityMetrics?.concreteNodeRatio).toBeLessThan(0.25);
+    expect(shallowRes.report.issues.some((i) => i.code === "SHALLOW_DEPTH")).toBe(true);
+    expect(shallowRes.report.issues.some((i) => i.code === "LOW_CONCRETENESS")).toBe(true);
+
+    // Deep, concrete 3-level map with properties, notes, callouts, and numbers
+    const deepRes = evaluateAndRepairGeneratedMap(
+      {
+        title: "Beijing 5-Day Itinerary",
+        root: {
+          title: "Beijing 5-Day Itinerary",
+          children: [
+            {
+              title: "5-Day Core Route",
+              structure: "timeline",
+              children: [
+                {
+                  title: "Day 1: Forbidden City & Jingshan",
+                  properties: [{ key: "Ticket", value: "60 CNY", kind: "number" }],
+                  callout: "Book 7 days ahead at 20:00",
+                  children: [
+                    { title: "08:30 Meridian Gate Entry", subtitle: "Exit via Shenwumen by 14:30" },
+                    { title: "15:00 Jingshan Sunset", note: "Climb Wanchun Pavilion for panoramic axis view (2 CNY ticket, 15 min walk)." },
+                  ],
+                },
+              ],
+            },
+            {
+              title: "Pitfalls & Contingencies",
+              children: [
+                { title: "Monday Closures", subtitle: "Forbidden City & National Museum closed Mondays" },
+              ],
+            },
+          ],
+        },
+      },
+      standardSpec,
+    );
+    expect(deepRes.report.diversityMetrics?.maxDepth).toBe(3);
+    expect(deepRes.report.diversityMetrics?.avgLeafDepth).toBeGreaterThanOrEqual(2);
+    expect(deepRes.report.diversityMetrics?.concreteNodeRatio).toBeGreaterThanOrEqual(0.6);
+    expect(deepRes.report.issues.some((i) => i.code === "SHALLOW_DEPTH")).toBe(false);
+    expect(deepRes.report.issues.some((i) => i.code === "LOW_CONCRETENESS")).toBe(false);
+    expect(deepRes.report.diversityMetrics!.diversityScore).toBeGreaterThan(
+      shallowRes.report.diversityMetrics!.diversityScore,
+    );
+  });
 });

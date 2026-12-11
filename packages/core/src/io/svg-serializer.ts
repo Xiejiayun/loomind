@@ -438,7 +438,7 @@ export function serializeToSvg(doc: MindmapDocument, opts?: {
     const title = measurer.measureRichText(topic.title, titleMeasureOpts);
     const subtitle = topic.subtitle ? measurer.measurePlainText(topic.subtitle, { fontSize: 11, fontWeight: 400, maxWidth }) : null;
     const hasLabels = Boolean(topic.labels?.length && !opts?.thumbnailSize);
-    const hasProps = Boolean(topic.properties?.length && !opts?.thumbnailSize && !layout.tableCells?.length);
+    const hasProps = Boolean(topic.properties?.length && !opts?.thumbnailSize && !node.propertiesInTable);
     const hasEquation = Boolean(topic.equation?.latex && !opts?.thumbnailSize);
     const labelRows: Array<Array<{ label: string; width: number }>> = [];
     if (hasLabels && topic.labels) {
