@@ -2,6 +2,7 @@ import {
   ALL_SLIDE_ARCHETYPES,
   computeSlideLayout,
   getPresentationTheme,
+  isSafeExternalAssetUrl,
   optimizeDeckRhythm,
   serializePitchSignalDigest,
   type BulletsSlideBlock,
@@ -18,6 +19,7 @@ import {
   type SlideSourceRef,
 } from "@loomind/core";
 import type { AiSourcePassageInput } from "../protocol.js";
+import type { PitchWebContextSource } from "./protocol.js";
 
 // ============================================================================
 // Stage 3 Deterministic Pitch Grounding & Quality Verifier (@loomind/ai)
@@ -53,6 +55,8 @@ export interface PitchVerificationIssue {
 export interface PitchGroundingContext {
   validTopicIds: Set<string>;
   validCitationIds: Set<string>;
+  validAssetResourceIds: Set<string>;
+  verifiedImageUrls?: Set<string>;
   allowedCorpus: string;
   rollupNumbers: Set<string>;
   allowedPlainNumbers: Set<number>;
@@ -61,6 +65,12 @@ export interface PitchGroundingContext {
 export interface VerifyPitchOptions {
   contextNotes?: string;
   sourcePassages?: AiSourcePassageInput[];
+  /** Optional web sources returned by Pro gateway search for opt-in web grounding */
+  webSources?: PitchWebContextSource[];
+  /** Optional synthesized web research brief returned by Pro gateway search */
+  researchBrief?: string;
+  /** Optional allowlist of verified external image URLs returned by Pro media search */
+  verifiedImageUrls?: Iterable<string>;
   /** Optional precomputed grounding context to avoid recomputing across slides */
   groundingContext?: PitchGroundingContext;
   /** Override max placeholders per slide (default: 2) */
@@ -520,7 +530,7 @@ export function verifyNumericGrounding(
  */
 export function buildPitchGroundingContext(
   digest: PitchSignalDigest,
-  opts?: Pick<VerifyPitchOptions, "contextNotes" | "sourcePassages">,
+  opts?: Pick<VerifyPitchOptions, "contextNotes" | "sourcePassages" | "webSources" | "researchBrief" | "verifiedImageUrls">,
 ): PitchGroundingContext {
   const validTopicIds = new Set<string>(Object.keys(digest.topicHashes));
   validTopicIds.add(digest.rootTopicId);
@@ -535,6 +545,13 @@ export function buildPitchGroundingContext(
   for (const c of digest.citations) validCitationIds.add(c.citationId);
   for (const q of digest.verbatimQuotes ?? []) validCitationIds.add(q.citationId);
   for (const p of opts?.sourcePassages ?? []) validCitationIds.add(p.id);
+
+  const validAssetResourceIds = new Set<string>();
+  for (const img of digest.images ?? []) validAssetResourceIds.add(img.resourceId);
+
+  const verifiedImageUrls = opts?.verifiedImageUrls
+    ? new Set(Array.from(opts.verifiedImageUrls).filter((u) => isSafeExternalAssetUrl(u)))
+    : undefined;
 
   const corpusParts: string[] = [
     serializePitchSignalDigest(digest, 32_000),
@@ -572,6 +589,12 @@ export function buildPitchGroundingContext(
   if (opts?.contextNotes?.trim()) corpusParts.push(opts.contextNotes.trim());
   for (const p of opts?.sourcePassages ?? []) {
     corpusParts.push(p.sourceName, p.quote, p.locator ?? "");
+  }
+  if (opts?.researchBrief?.trim()) {
+    corpusParts.push(opts.researchBrief.trim());
+  }
+  for (const ws of opts?.webSources ?? []) {
+    corpusParts.push(ws.title, ws.description ?? "", ws.domain ?? "");
   }
 
   const allowedCorpus = corpusParts.filter(Boolean).join("\n");
@@ -628,6 +651,8 @@ export function buildPitchGroundingContext(
   return {
     validTopicIds,
     validCitationIds,
+    validAssetResourceIds,
+    ...(verifiedImageUrls ? { verifiedImageUrls } : {}),
     allowedCorpus,
     rollupNumbers,
     allowedPlainNumbers,
@@ -875,6 +900,8 @@ function repairArchetypeGates(
   slide: PitchSlideV2,
   validTopicIds: ReadonlySet<string>,
   validCitationIds: ReadonlySet<string>,
+  validAssetResourceIds: ReadonlySet<string>,
+  verifiedImageUrls: ReadonlySet<string> | undefined,
   allowedCorpus: string,
   allowedPlainNumbers: ReadonlySet<number>,
   digest: PitchSignalDigest,
@@ -940,6 +967,53 @@ function repairArchetypeGates(
       } else {
         nextBlocks.push({ ...blk, items: validItems });
       }
+      continue;
+    }
+
+    if (blk.kind === "cards") {
+      // Sanitize optional image references on cards so invalid resourceIds or unverified URLs never leak
+      const cleanedItems = blk.items.map((item) => {
+        const nextItem: SlideCardItem = { ...item };
+        if (nextItem.imageResourceId && !validAssetResourceIds.has(nextItem.imageResourceId)) {
+          delete nextItem.imageResourceId;
+        }
+        if (
+          nextItem.imageUrl &&
+          (!isSafeExternalAssetUrl(nextItem.imageUrl) ||
+            (verifiedImageUrls && !verifiedImageUrls.has(nextItem.imageUrl)))
+        ) {
+          delete nextItem.imageUrl;
+          delete nextItem.imageSourceUrl;
+        }
+        return nextItem;
+      });
+      nextBlocks.push({ ...blk, items: cleanedItems });
+      continue;
+    }
+
+    if (blk.kind === "visual-media" && blk.mediaKind === "image") {
+      const hasValidRes = Boolean(blk.resourceId && validAssetResourceIds.has(blk.resourceId));
+      const hasValidUrl = Boolean(
+        blk.imageUrl &&
+          isSafeExternalAssetUrl(blk.imageUrl) &&
+          (!verifiedImageUrls || verifiedImageUrls.has(blk.imageUrl)),
+      );
+      if (!hasValidRes && !hasValidUrl) {
+        issues.push({
+          code: "INVALID_SOURCE_REF_PRUNED",
+          slideId: slide.slideId,
+          message: "Removed visual-media image block referencing an unknown resourceId or unverified imageUrl.",
+          repaired: true,
+        });
+        continue;
+      }
+      const nextMedia = { ...blk };
+      if (!hasValidRes) delete nextMedia.resourceId;
+      if (!hasValidUrl) {
+        delete nextMedia.imageUrl;
+        delete nextMedia.imageSourceUrl;
+      }
+      nextBlocks.push(nextMedia);
       continue;
     }
 
@@ -1318,8 +1392,15 @@ export function verifyPitchSlide(
   const maxPerSlide = opts?.maxPlaceholdersPerSlide ?? DEFAULT_MAX_PLACEHOLDERS_PER_SLIDE;
   const clone: PitchSlideV2 = structuredClone(slide);
   const issues: PitchVerificationIssue[] = [];
-  const { validTopicIds, validCitationIds, allowedCorpus, rollupNumbers, allowedPlainNumbers } =
-    opts?.groundingContext ?? buildPitchGroundingContext(digest, opts);
+  const {
+    validTopicIds,
+    validCitationIds,
+    validAssetResourceIds,
+    verifiedImageUrls,
+    allowedCorpus,
+    rollupNumbers,
+    allowedPlainNumbers,
+  } = opts?.groundingContext ?? buildPitchGroundingContext(digest, opts);
 
   // 1. Prune unknown slide-level sourceTopicIds & attach fresh topicHashes
   const validSlideTopicIds: string[] = [];
@@ -1515,6 +1596,8 @@ export function verifyPitchSlide(
     clone,
     validTopicIds,
     validCitationIds,
+    validAssetResourceIds,
+    verifiedImageUrls,
     allowedCorpus,
     allowedPlainNumbers,
     digest,

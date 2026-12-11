@@ -178,12 +178,33 @@ export interface PitchSlidePatchEventData {
   qaAdditions?: PitchQaItem[];
 }
 
+export interface PitchWebContextSource {
+  title: string;
+  url: string;
+  domain?: string;
+  description?: string;
+}
+
+export interface PitchWebContextImage {
+  imageUrl: string;
+  sourceUrl?: string;
+  title?: string;
+  domain?: string;
+}
+
+export interface PitchWebContextEventData {
+  sources: PitchWebContextSource[];
+  images: PitchWebContextImage[];
+  researchBrief?: string;
+}
+
 export type PitchStreamEvent =
   | { event: "pitch_outline"; data: PitchOutline }
   | { event: "pitch_slide"; data: PitchSlideEventData }
   | { event: "pitch_qa"; data: PitchQaEventData }
   | { event: "pitch_slide_patch"; data: PitchSlidePatchEventData }
-  | { event: "pitch_gap_result"; data: PitchGapResearchResult };
+  | { event: "pitch_gap_result"; data: PitchGapResearchResult }
+  | { event: "pitch_web_context"; data: PitchWebContextEventData };
 
 export const PitchSlideEventDataSchema = z.object({
   index: z.number().int().min(0),

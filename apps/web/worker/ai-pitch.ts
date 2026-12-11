@@ -32,7 +32,7 @@ import {
 import type { AiGenerationLifetime } from "./ai-lifecycle.js";
 import { AiGenerationError, createTextBudget } from "./ai-lifecycle.js";
 import type { StreamEmit, WorkerAiRequest } from "./ai-providers.js";
-import type { SearchSource } from "./ai-search.js";
+import type { SearchImageResult, SearchSource } from "./ai-search.js";
 
 // ============================================================================
 // Pitch v2 Worker Helpers: Linear O(N) NDJSON / Brace-Depth Slide Scanner,
@@ -57,18 +57,45 @@ function isNonChinesePitchLocale(req: WorkerAiRequest, intent: PitchIntentConfig
 export function buildPitchPromptsForWorker(
   req: WorkerAiRequest,
   searchResults?: SearchSource[],
+  researchBrief?: string,
+  searchImages?: SearchImageResult[],
 ): PitchPromptResolution {
   const payload = req.pitchPayload;
   if (!payload) {
     throw new AiGenerationError("INVALID_OUTPUT", "Missing pitchPayload for pitch request.");
   }
   const locale = resolvePitchLocale(req, payload.intent);
+  const wantsWebEnrichment = payload.intent.groundingMode === "opt_in_web";
+  const mappedWebSources =
+    wantsWebEnrichment && searchResults?.length
+      ? searchResults.map((s) => ({
+          title: s.title,
+          url: s.url,
+          domain: s.domain,
+          sourceType: s.sourceType,
+          description: s.description,
+        }))
+      : undefined;
+  const mappedSearchImages =
+    searchImages?.length
+      ? searchImages.map((img) => ({
+          imageUrl: img.imageUrl,
+          sourceUrl: img.sourceUrl,
+          title: img.title,
+          domain: img.domain,
+        }))
+      : undefined;
+  const activeBrief = wantsWebEnrichment ? researchBrief : undefined;
+
   if (req.intent === "pitch_outline") {
     return buildPitchOutlinePrompts({
       digest: payload.signalDigest,
       intent: payload.intent,
       contextNotes: payload.contextNotes,
       sourcePassages: req.sourcePassages,
+      webSources: mappedWebSources,
+      researchBrief: activeBrief,
+      searchImages: mappedSearchImages,
       locale,
     });
   }
@@ -79,6 +106,9 @@ export function buildPitchPromptsForWorker(
       intent: payload.intent,
       contextNotes: payload.contextNotes,
       sourcePassages: req.sourcePassages,
+      webSources: mappedWebSources,
+      researchBrief: activeBrief,
+      searchImages: mappedSearchImages,
       locale,
       startSlideIndex: payload.startSlideIndex ?? 0,
     });
@@ -94,6 +124,9 @@ export function buildPitchPromptsForWorker(
       existingSlideTitles: payload.existingSlideTitles,
       contextNotes: payload.contextNotes,
       sourcePassages: req.sourcePassages,
+      webSources: mappedWebSources,
+      researchBrief: activeBrief,
+      searchImages: mappedSearchImages,
       locale,
     });
   }
@@ -460,17 +493,203 @@ export class LinearJsonSlideScanner {
  * `pitch_slide_op`, or `pitch_research_gap`, emitting typed Pitch SSE events
  * with O(N) per-slide streaming for `pitch_synthesize`.
  */
+function sanitizeSlideVerifiedImageUrls(
+  slide: PitchSlideV2,
+  allowedImagesByUrl: ReadonlyMap<string, SearchImageResult>,
+): PitchSlideV2 {
+  const nextBlocks: SlideBlock[] = [];
+  for (const blk of slide.blocks) {
+    if (blk.kind === "visual-media" && blk.mediaKind === "image") {
+      const next = { ...blk };
+      if (next.imageUrl) {
+        const verified = allowedImagesByUrl.get(next.imageUrl.trim());
+        if (verified) {
+          next.imageUrl = verified.imageUrl;
+          if (verified.sourceUrl) next.imageSourceUrl = verified.sourceUrl;
+        } else {
+          delete next.imageUrl;
+          delete next.imageSourceUrl;
+        }
+      }
+      if (next.resourceId || next.imageUrl) {
+        nextBlocks.push(next);
+      }
+      continue;
+    }
+    if (blk.kind === "cards") {
+      const items = blk.items.map((item) => {
+        if (!item.imageUrl) return item;
+        const verified = allowedImagesByUrl.get(item.imageUrl.trim());
+        if (verified) {
+          return {
+            ...item,
+            imageUrl: verified.imageUrl,
+            ...(verified.sourceUrl ? { imageSourceUrl: verified.sourceUrl } : {}),
+          };
+        }
+        const { imageUrl: _droppedUrl, imageSourceUrl: _droppedSrc, ...rest } = item;
+        return rest;
+      });
+      nextBlocks.push({ ...blk, items });
+      continue;
+    }
+    nextBlocks.push(blk);
+  }
+  return { ...slide, blocks: nextBlocks };
+}
+
+function scoreImageRelevance(text: string, img: SearchImageResult): number {
+  const haystack = `${img.title ?? ""} ${img.sourceUrl ?? ""} ${img.imageUrl}`.toLowerCase();
+  const tokens = text
+    .toLowerCase()
+    .split(/[^a-z0-9\u4e00-\u9fff]+/)
+    .filter((t) => t.length >= 2);
+  let score = 0;
+  for (const tok of tokens) {
+    if (haystack.includes(tok)) {
+      score += tok.length >= 4 ? 3 : 2;
+    }
+  }
+  return score;
+}
+
+function attachVerifiedSearchImagesFallback(
+  slide: PitchSlideV2,
+  pool: SearchImageResult[],
+  usedUrls: Set<string>,
+): PitchSlideV2 {
+  if (pool.length === 0) return slide;
+  // Record URLs already chosen by the LLM on this slide
+  for (const blk of slide.blocks) {
+    if (blk.kind === "visual-media" && blk.imageUrl) usedUrls.add(blk.imageUrl);
+    if (blk.kind === "cards") {
+      for (const item of blk.items) {
+        if (item.imageUrl) usedUrls.add(item.imageUrl);
+      }
+    }
+  }
+
+  const pickBestUnused = (queryText: string, minScore = 0): SearchImageResult | undefined => {
+    const unused = pool.filter((img) => !usedUrls.has(img.imageUrl));
+    if (unused.length === 0) return undefined;
+    let best: SearchImageResult | undefined;
+    let bestScore = -1;
+    for (const img of unused) {
+      const sc = scoreImageRelevance(queryText, img);
+      if (sc > bestScore) {
+        bestScore = sc;
+        best = img;
+      }
+    }
+    if (best && bestScore >= minScore) {
+      usedUrls.add(best.imageUrl);
+      return best;
+    }
+    return undefined;
+  };
+
+  // 1. Hero cover: attach a signature visual if it has no visual-media block yet
+  if (slide.archetype === "hero-cover") {
+    const hasVisual = slide.blocks.some((b) => b.kind === "visual-media" && b.mediaKind === "image");
+    if (!hasVisual && slide.blocks.length < 4) {
+      const picked = pickBestUnused(`${slide.headline} ${slide.subheadline ?? ""}`, 0);
+      if (picked) {
+        return {
+          ...slide,
+          variant: "editorial-split-visual",
+          blocks: [
+            {
+              kind: "visual-media",
+              id: `${slide.slideId}-hero-img`,
+              mediaKind: "image",
+              imageUrl: picked.imageUrl,
+              ...(picked.sourceUrl ? { imageSourceUrl: picked.sourceUrl } : {}),
+              imageFit: "cover",
+              caption: {
+                text: (picked.title || slide.headline).slice(0, 120),
+                epistemic: "source",
+                sourceRefs: slide.sourceTopicIds.slice(0, 1).map((topicId) => ({ topicId, field: "title" as const })),
+              },
+            },
+            ...slide.blocks,
+          ],
+        };
+      }
+    }
+    return slide;
+  }
+
+  // 2. Bento-grid visual cards: match verified images to cards lacking visuals when strong match exists
+  if (slide.archetype === "bento-grid") {
+    let changed = false;
+    const nextBlocks = slide.blocks.map((blk) => {
+      if (blk.kind !== "cards") return blk;
+      const nextItems = blk.items.map((item) => {
+        if (item.imageResourceId || item.imageUrl) return item;
+        const picked = pickBestUnused(`${item.title} ${item.body.text}`, 2);
+        if (!picked) return item;
+        changed = true;
+        return {
+          ...item,
+          imageUrl: picked.imageUrl,
+          ...(picked.sourceUrl ? { imageSourceUrl: picked.sourceUrl } : {}),
+          imageAlt: (picked.title || item.title).slice(0, 160),
+        };
+      });
+      return { ...blk, items: nextItems };
+    });
+    return changed ? { ...slide, blocks: nextBlocks } : slide;
+  }
+
+  return slide;
+}
+
 export async function consumePitchTokenStream(
   tokens: AsyncIterable<string>,
   req: WorkerAiRequest,
   emit: StreamEmit,
   lifetime: AiGenerationLifetime,
   searchResults?: SearchSource[],
+  searchImages?: SearchImageResult[],
+  researchBrief?: string,
 ): Promise<void> {
   const payload = req.pitchPayload!;
   const isEn = isNonChinesePitchLocale(req, payload.intent);
   const checkTextBudget = createTextBudget();
   emit("status", { stage: "streaming" });
+
+  // Build strict allowlist of verified external image URLs returned by Worker media search
+  const verifiedImages = searchImages ?? [];
+  const allowedImagesByUrl = new Map<string, SearchImageResult>();
+  for (const img of verifiedImages) {
+    if (img.imageUrl) allowedImagesByUrl.set(img.imageUrl.trim(), img);
+  }
+  const wantsWebContextEvent =
+    (req.intent === "pitch_synthesize" || req.intent === "pitch_slide_op") &&
+    ((payload.intent.groundingMode === "opt_in_web" && ((searchResults?.length ?? 0) > 0 || Boolean(researchBrief))) ||
+      verifiedImages.length > 0);
+  if (wantsWebContextEvent) {
+    emit("pitch_web_context", {
+      sources:
+        payload.intent.groundingMode === "opt_in_web"
+          ? (searchResults ?? []).slice(0, 8).map((s) => ({
+              title: s.title,
+              url: s.url,
+              ...(s.domain ? { domain: s.domain } : {}),
+              ...(s.description ? { description: s.description.slice(0, 320) } : {}),
+            }))
+          : [],
+      images: verifiedImages.slice(0, 16).map((img) => ({
+        imageUrl: img.imageUrl,
+        ...(img.sourceUrl ? { sourceUrl: img.sourceUrl } : {}),
+        ...(img.title ? { title: img.title } : {}),
+        ...(img.domain ? { domain: img.domain } : {}),
+      })),
+      ...(payload.intent.groundingMode === "opt_in_web" && researchBrief
+        ? { researchBrief: researchBrief.slice(0, 3_500) }
+        : {}),
+    });
+  }
 
   if (req.intent === "pitch_synthesize") {
     const outline = payload.outline!;
@@ -483,6 +702,7 @@ export async function consumePitchTokenStream(
     let nextSequentialSlot = startIdx;
     let emittedQa = false;
     const seenIndices = new Set<number>();
+    const usedImageUrls = new Set<string>();
 
     const tryEmitSlideObject = (rawSlide: unknown, explicitIdx?: number) => {
       let idx: number;
@@ -502,9 +722,11 @@ export async function consumePitchTokenStream(
         outlineSlide?.archetype ?? "structured-list",
       );
       if (!normalized) return;
+      const sanitized = sanitizeSlideVerifiedImageUrls(normalized, allowedImagesByUrl);
+      const enriched = attachVerifiedSearchImagesFallback(sanitized, verifiedImages, usedImageUrls);
       seenIndices.add(idx);
       emittedSlides += 1;
-      emit("pitch_slide", { index: idx, total: totalSlides, slide: normalized });
+      emit("pitch_slide", { index: idx, total: totalSlides, slide: enriched });
     };
 
     const tryEmitQa = (rawQa: unknown) => {
@@ -745,6 +967,7 @@ export async function consumePitchTokenStream(
       isEn ? "Model returned an invalid updated slide." : "模型返回的更新页面结构无效。",
     );
   }
+  const sanitizedPatchSlide = sanitizeSlideVerifiedImageUrls(normalized, allowedImagesByUrl);
   const qaAdditions: PitchQaItem[] = [];
   if (Array.isArray(parsedObj.qaAdditions)) {
     for (const item of parsedObj.qaAdditions.slice(0, 6)) {
@@ -754,11 +977,11 @@ export async function consumePitchTokenStream(
   }
   emit("pitch_slide_patch", {
     slideId: targetSlide.slideId,
-    slide: { ...normalized, slideId: targetSlide.slideId },
+    slide: { ...sanitizedPatchSlide, slideId: targetSlide.slideId },
     ...(qaAdditions.length > 0 ? { qaAdditions } : {}),
   });
   emit("done", {
-    summary: isEn ? `Updated slide "${normalized.headline}"` : `已更新页面「${normalized.headline}」`,
+    summary: isEn ? `Updated slide "${sanitizedPatchSlide.headline}"` : `已更新页面「${sanitizedPatchSlide.headline}」`,
     appliedCount: 1,
   });
 }

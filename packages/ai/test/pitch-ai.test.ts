@@ -1135,4 +1135,111 @@ describe("@loomind/ai Pitch v2 protocol, prompts, Stage 3 verifier & actions", (
     expect(auxRes.ungroundedNumberCount).toBeGreaterThanOrEqual(2);
     expect(auxRes.slide.headlineEpistemic).toBe("synthesis");
   });
+
+  it("supports web-enriched prompts, pitch_web_context grounding in verifier/actions, and verified imageUrl allowlisting", async () => {
+    const doc = makeRichSampleDoc();
+    const digest = extractPitchSignals(doc, "sheet-1");
+
+    // 1. Prompt builder injects <web_research_brief>, <web_sources>, and <verified_search_images>
+    const synthPrompts = buildPitchSynthesizePrompts({
+      digest,
+      outline: {
+        deckTitle: "Van Gogh Highlights",
+        governingThought: "Trace brushstroke evolution from Nuenen to Saint-Rémy.",
+        intent: { scenario: "teaching_explainer", density: "balanced", groundingMode: "opt_in_web", language: "en" },
+        slides: [
+          { slideId: "s1", order: 0, scqaStage: "cover", archetype: "hero-cover", headline: "Van Gogh Highlights", objective: "Cover", sourceTopicIds: ["root"] },
+        ],
+      },
+      intent: { scenario: "teaching_explainer", density: "balanced", groundingMode: "opt_in_web", language: "en" },
+      researchBrief: "The Starry Night was painted in June 1889 (73.7 x 92.1 cm) and joined MoMA in 1941.",
+      webSources: [{ title: "MoMA Collection", url: "https://www.moma.org/collection/works/79802", domain: "moma.org" }],
+      searchImages: [
+        {
+          imageUrl: "https://upload.wikimedia.org/wikipedia/commons/starry.jpg",
+          sourceUrl: "https://commons.wikimedia.org/wiki/File:Starry.jpg",
+          title: "The Starry Night",
+          domain: "upload.wikimedia.org",
+        },
+      ],
+      locale: "en",
+    });
+    expect(synthPrompts.user).toContain("<web_research_brief>");
+    expect(synthPrompts.user).toContain("<web_sources>");
+    expect(synthPrompts.user).toContain("<verified_search_images>");
+    expect(synthPrompts.user).toContain("https://upload.wikimedia.org/wikipedia/commons/starry.jpg");
+
+    // 2. Verifier accepts numbers grounded in web researchBrief & allowlisted imageUrl while stripping unverified imageUrl
+    const webSlide = makeSampleSlide("s-web-media", {
+      archetype: "bento-grid",
+      headline: "MoMA acquired The Starry Night in 1941",
+      headlineEpistemic: "source",
+      sourceTopicIds: ["root"],
+      blocks: [
+        {
+          kind: "cards",
+          id: "b-web-cards",
+          items: [
+            {
+              id: "c-ok",
+              title: "Verified Artwork",
+              imageUrl: "https://upload.wikimedia.org/wikipedia/commons/starry.jpg",
+              body: { text: "Acquired by MoMA in 1941.", epistemic: "source", sourceRefs: [{ topicId: "root" }] },
+            },
+            {
+              id: "c-fake",
+              title: "Hallucinated Image",
+              imageUrl: "https://evil.example/unverified.jpg",
+              body: { text: "Qualitative commentary.", epistemic: "synthesis", sourceRefs: [{ topicId: "root" }] },
+            },
+          ],
+        },
+      ],
+    });
+    const verified = verifyPitchSlide(webSlide, digest, {
+      researchBrief: "The Starry Night joined MoMA in 1941.",
+      verifiedImageUrls: ["https://upload.wikimedia.org/wikipedia/commons/starry.jpg"],
+    });
+    expect(verified.ungroundedNumberCount).toBe(0);
+    const cardsBlk = verified.slide.blocks[0];
+    expect(cardsBlk.kind).toBe("cards");
+    if (cardsBlk.kind === "cards") {
+      expect(cardsBlk.items[0].imageUrl).toBe("https://upload.wikimedia.org/wikipedia/commons/starry.jpg");
+      expect(cardsBlk.items[1].imageUrl).toBeUndefined();
+    }
+
+    // 3. synthesizePitchDeck consumes streamed `pitch_web_context` SSE event and forwards discovered images to `onWebContext`
+    const discovered: Array<{ imageUrl: string }> = [];
+    const webTransport = createHttpAiTransport("/api/ai/stream", async () =>
+      sseResponse([
+        `event: pitch_web_context\ndata: ${JSON.stringify({
+          sources: [{ title: "MoMA", url: "https://www.moma.org/collection/works/79802", domain: "moma.org" }],
+          images: [{ imageUrl: "https://upload.wikimedia.org/wikipedia/commons/starry.jpg", title: "Starry Night" }],
+          researchBrief: "Joined MoMA in 1941.",
+        })}\n\n`,
+        `event: pitch_slide\ndata: ${JSON.stringify({ index: 0, total: 1, slide: webSlide })}\n\n`,
+        `event: done\ndata: ${JSON.stringify({ summary: "OK", appliedCount: 1 })}\n\n`,
+      ]),
+    );
+    const deck = await synthesizePitchDeck({
+      transport: webTransport,
+      doc,
+      sheetId: "sheet-1",
+      outline: {
+        deckTitle: "Van Gogh Highlights",
+        governingThought: "Visual guide",
+        intent: { scenario: "teaching_explainer", density: "balanced", groundingMode: "opt_in_web", language: "en" },
+        slides: [{ slideId: "s-web-media", order: 0, scqaStage: "evidence", archetype: "bento-grid", headline: "Highlights", objective: "Show", sourceTopicIds: ["root"] }],
+      },
+      intent: { scenario: "teaching_explainer", density: "balanced", groundingMode: "opt_in_web", language: "en" },
+      onWebContext: (ctx) => discovered.push(...ctx.images),
+    });
+    expect(discovered).toHaveLength(1);
+    expect(discovered[0].imageUrl).toBe("https://upload.wikimedia.org/wikipedia/commons/starry.jpg");
+    const finalCards = deck.slides[0].blocks[0];
+    if (finalCards.kind === "cards") {
+      expect(finalCards.items[0].imageUrl).toBe("https://upload.wikimedia.org/wikipedia/commons/starry.jpg");
+      expect(finalCards.items[1].imageUrl).toBeUndefined();
+    }
+  });
 });

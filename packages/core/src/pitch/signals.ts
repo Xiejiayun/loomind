@@ -33,6 +33,7 @@ export interface PitchBranchSignal {
   noteWordCount: number;
   noteExcerpt?: string;
   hasImage: boolean;
+  imageResourceId?: string;
   descendantImageCount: number;
   hasCallout: boolean;
   calloutText?: string;
@@ -172,6 +173,7 @@ export interface PitchTopicBrief {
   };
   citationCount: number;
   hasImage: boolean;
+  imageResourceId?: string;
   contentHash: string;
 }
 
@@ -1419,6 +1421,7 @@ export function extractPitchSignals(doc: MindmapDocument, sheetId?: string): Pit
         : undefined,
       citationCount: topicCitations.length,
       hasImage: hasValidImage,
+      imageResourceId: hasValidImage ? topic.image?.resourceId : undefined,
       contentHash: hash,
     });
 
@@ -1576,6 +1579,8 @@ export function extractPitchSignals(doc: MindmapDocument, sheetId?: string): Pit
       noteWordCount: acc.noteWordCount,
       noteExcerpt: acc.noteClean ? acc.noteClean.slice(0, 240) : undefined,
       hasImage: Boolean(branch.image && doc.assets[branch.image.resourceId]),
+      imageResourceId:
+        branch.image && doc.assets[branch.image.resourceId] ? branch.image.resourceId : undefined,
       descendantImageCount: acc.descendantImageCount,
       hasCallout: Boolean(acc.calloutText),
       calloutText: acc.calloutText,
@@ -1659,7 +1664,18 @@ export function extractPitchSignals(doc: MindmapDocument, sheetId?: string): Pit
   const metricNamedBranch = branches.find((b) =>
     /metric|kpi|roi|target|revenue|cost|budget|指标|数据|目标|成本|收益/i.test(b.title),
   );
-  if (!anyEmpiricalMetric && (metricNamedBranch || nodeCount >= 6)) {
+  const rootTitleText = richTextToPlainText(sheet.rootTopic.title).trim() || sheet.title;
+  const combinedGuideText = `${rootTitleText} ${sheet.rootTopic.subtitle ?? ""} ${sheet.intent?.scenario ?? ""} ${sheet.intent?.goal ?? ""}`;
+  const isVisualCuratorialOrGuideMap =
+    tasksCount === 0 &&
+    !metricNamedBranch &&
+    (sheet.intent?.scenario === "teaching_explainer" ||
+      /导览|指南|教程|科普|赏析|艺术|画作|博物馆|历史|攻略|入门|路线|学习|课程|读书|笔记|人物传|guide|tour|gallery|museum|art|paint|history|explainer|study|course|handbook|travel|itinerary/i.test(
+        combinedGuideText,
+      ) ||
+      (images.length >= 3 && propertiesCount > 0));
+
+  if (!anyEmpiricalMetric && (metricNamedBranch || (nodeCount >= 6 && !isVisualCuratorialOrGuideMap))) {
     gaps.push({
       kind: "missing_metrics",
       severity: "info",
@@ -1836,6 +1852,18 @@ export function serializePitchSignalDigest(
     }
   }
 
+  if (digest.images.length > 0) {
+    push("\n## VISUAL ASSETS (existing mindmap images — reuse resourceId in visual-media or card.imageResourceId)");
+    const seenRes = new Set<string>();
+    for (const img of digest.images.slice(0, 16)) {
+      const dupTag = seenRes.has(img.resourceId) ? " [duplicate-asset]" : "";
+      seenRes.add(img.resourceId);
+      push(
+        `- resourceId="${img.resourceId}" topicId="${img.topicId}" title="${img.topicTitle}" branchId="${img.branchId}" size=${img.width}x${img.height}${dupTag}`,
+      );
+    }
+  }
+
   if (digest.citations.length > 0) {
     push("\n## CITATIONS");
     for (const c of digest.citations.slice(0, 12)) {
@@ -1878,7 +1906,7 @@ export function serializePitchSignalDigest(
     }
     if (brief.labels?.length) meta.push(`tags=[${brief.labels.join(",")}]`);
     if (brief.noteExcerpt) meta.push(`note="${brief.noteExcerpt.slice(0, 160)}"`);
-    if (brief.hasImage) meta.push("hasImage");
+    if (brief.hasImage) meta.push(brief.imageResourceId ? `img=${brief.imageResourceId}` : "hasImage");
     if (brief.citationCount > 0) meta.push(`cites=${brief.citationCount}`);
     push(`${pad}- [${brief.topicId}] ${brief.title}${meta.length > 0 ? ` (${meta.join(" | ")})` : ""}`);
   };

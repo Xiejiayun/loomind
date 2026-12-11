@@ -41,6 +41,8 @@ function unzipPptx(bytes: Uint8Array): Record<string, string> {
     if (name.endsWith(".xml") || name.endsWith(".rels")) {
       const content = method === 8 ? inflateRawSync(raw) : raw;
       out[name] = decoder.decode(content);
+    } else if (name.startsWith("ppt/media/")) {
+      out[name] = `[binary:${compSize}]`;
     }
   }
   return out;
@@ -771,5 +773,156 @@ describe("Pitch v2 resolution, archetype switching, rendering, and native PPTX e
       .map(([, xml]) => xml)
       .join("\n");
     expect(notesXml).toContain("re-verify claims before presenting as confirmed fact");
+
+    // 5. Visual cards + Hero visual artwork + verified external imageUrl render cleanly and export to PPTX
+    const visualDoc = createDocument([
+      createSheet("s-vis", "Art Tour", createTopic("root", "Art Tour")),
+    ]);
+    visualDoc.assets["img-art-1"] = {
+      resourceId: "img-art-1",
+      mimeType: "image/png",
+      width: 400,
+      height: 300,
+      sha256: "vis123",
+      dataBase64: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+    };
+    const visualDeck: PitchDeckV2 = {
+      version: 2,
+      deckId: "deck-visual-art",
+      title: "Art Tour",
+      mode: "offline_smart",
+      theme: { themeId: "editorial-porcelain" },
+      slides: [
+        {
+          slideId: "s-hero-art",
+          archetype: "hero-cover",
+          variant: "editorial-split-visual",
+          scqaStage: "cover",
+          eyebrow: "CURATED VISUAL GUIDE",
+          headline: "Van Gogh Masterpieces",
+          headlineEpistemic: "source",
+          subheadline: "From Nuenen candlelight to Saint-Rémy night skies",
+          blocks: [
+            {
+              kind: "visual-media",
+              id: "hero-img",
+              mediaKind: "image",
+              resourceId: "img-art-1",
+              imageFit: "cover",
+              caption: { text: "The Starry Night", epistemic: "source", sourceRefs: [{ topicId: "root" }] },
+            },
+            {
+              kind: "cards",
+              id: "hero-meta",
+              items: [
+                {
+                  id: "m1",
+                  title: "4 Curated Chapters",
+                  badge: "CHAPTERS",
+                  body: { text: "Overview", epistemic: "source", sourceRefs: [{ topicId: "root" }] },
+                },
+              ],
+            },
+          ],
+          speakerNotes: { talkingPoints: [], caveatsAndSources: [] },
+          sourceTopicIds: ["root"],
+          sourceHashes: {},
+        },
+        {
+          slideId: "s-gallery-cards",
+          archetype: "bento-grid",
+          variant: "bento-2x2",
+          scqaStage: "evidence",
+          eyebrow: "GALLERY",
+          headline: "Signature paintings side-by-side",
+          headlineEpistemic: "source",
+          blocks: [
+            {
+              kind: "cards",
+              id: "gallery-cards",
+              items: [
+                {
+                  id: "gc-1",
+                  title: "Sunflowers",
+                  badge: "1888 · National Gallery",
+                  imageResourceId: "img-art-1",
+                  imageAlt: "Sunflowers",
+                  body: { text: "Fifteen blooms in layered yellows.", epistemic: "source", sourceRefs: [{ topicId: "root" }] },
+                },
+                {
+                  id: "gc-2",
+                  title: "The Starry Night",
+                  badge: "1889 · MoMA",
+                  imageUrl: "https://upload.wikimedia.org/wikipedia/commons/starry.jpg",
+                  imageAlt: "Starry Night",
+                  body: { text: "Swirling sky anchored by cypress.", epistemic: "source", sourceRefs: [{ topicId: "root" }] },
+                },
+              ],
+            },
+          ],
+          speakerNotes: { talkingPoints: [], caveatsAndSources: [] },
+          sourceTopicIds: ["root"],
+          sourceHashes: {},
+        },
+      ],
+      generatedAt: new Date().toISOString(),
+    };
+
+    const heroVisualHtml = renderToStaticMarkup(
+      React.createElement(SlideRenderer, {
+        doc: visualDoc,
+        sheetId: "s-vis",
+        slide: visualDeck.slides[0],
+        theme: themeSpec,
+        slideIndex: 0,
+        totalSlides: 2,
+        locale: "en",
+        mode: "studio",
+        onPatchSlide: () => {},
+        onOpenImagePicker: () => {},
+      }),
+    );
+    expect(heroVisualHtml).toContain("data:image/png;base64,");
+    expect(heroVisualHtml).toContain("Replace");
+
+    const galleryHtml = renderToStaticMarkup(
+      React.createElement(SlideRenderer, {
+        doc: visualDoc,
+        sheetId: "s-vis",
+        slide: visualDeck.slides[1],
+        theme: themeSpec,
+        slideIndex: 1,
+        totalSlides: 2,
+        locale: "en",
+        mode: "studio",
+        onPatchSlide: () => {},
+        onOpenImagePicker: () => {},
+      }),
+    );
+    expect(galleryHtml).toContain("https://upload.wikimedia.org/wikipedia/commons/starry.jpg");
+    expect(galleryHtml).toContain("1888 · National Gallery");
+
+    // All 10 locales include new grounding & image picker labels
+    for (const loc of SUPPORTED_LOCALES) {
+      const pm = getEditorMessages(loc).pitch;
+      expect(pm.groundingModeLabel.length).toBeGreaterThan(0);
+      expect(pm.groundingModes.opt_in_web.length).toBeGreaterThan(0);
+      expect(pm.imagePickerTitle.length).toBeGreaterThan(0);
+      expect(pm.replaceImageBtn.length).toBeGreaterThan(0);
+    }
+
+    const visualPptxBytes = await exportPitchV2ToPptx(visualDoc, visualDeck, "visual-art.pptx", {
+      sheetId: "s-vis",
+      locale: "en",
+      outputMode: "uint8array",
+    });
+    const visualArchive = unzipPptx(visualPptxBytes as Uint8Array);
+    // Embedded PNG media files and image relationships exist for both Hero artwork (slide1) & visual card (slide2)
+    const mediaFiles = Object.keys(visualArchive).filter((name) => name.startsWith("ppt/media/"));
+    expect(mediaFiles.length).toBeGreaterThanOrEqual(2);
+    expect(visualArchive["ppt/slides/_rels/slide1.xml.rels"]).toContain("../media/");
+    expect(visualArchive["ppt/slides/_rels/slide2.xml.rels"]).toContain("../media/");
+    expect(visualArchive["ppt/slides/slide1.xml"]).toContain("<p:pic>");
+    expect(visualArchive["ppt/slides/slide2.xml"]).toContain("<p:pic>");
   });
 });

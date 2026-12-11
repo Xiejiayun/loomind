@@ -549,6 +549,18 @@ export interface EditorMessages {
     showSlide: string;
     variantHeading: string;
     addSlideTemplateHeading: string;
+    groundingModeLabel: string;
+    groundingModes: Record<string, string>;
+    groundingOptInWebHint: string;
+    pickImageBtn: string;
+    replaceImageBtn: string;
+    removeImageBtn: string;
+    uploadImageBtn: string;
+    imagePickerTitle: string;
+    imagePickerMapAssets: string;
+    imagePickerWebAssets: string;
+    imageFitCover: string;
+    imageFitContain: string;
   };
   markerGroups: Record<string, string>;
   stickers: Record<string, string>;

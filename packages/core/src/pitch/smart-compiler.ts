@@ -164,6 +164,21 @@ function buildCaveatsForTopics(
   return caveats;
 }
 
+function isVisualGuideDigest(digest: PitchSignalDigest): boolean {
+  const combined = `${digest.rootTitle} ${digest.rootSubtitle ?? ""} ${digest.intent?.goal ?? ""} ${digest.intent?.scenario ?? ""}`;
+  if (
+    /导览|指南|教程|科普|赏析|艺术|画作|博物馆|历史|攻略|入门|路线|学习|课程|读书|笔记|人物|建筑|影评|书评|旅行|游记|guide|tour|gallery|museum|art|paint|history|explainer|study|course|handbook|travel|itinerary|culture/i.test(
+      combined,
+    )
+  ) {
+    return true;
+  }
+  const hasMetricOrExecBranch = digest.branches.some((b) =>
+    /metric|kpi|roi|revenue|budget|target|quarter|okr|指标|营收|预算|目标|战略|商业/i.test(b.title),
+  );
+  return digest.tasks.total === 0 && !hasMetricOrExecBranch && digest.images.length >= 3;
+}
+
 function inferScenario(digest: PitchSignalDigest): PitchScenario {
   const sc = digest.intent?.scenario?.toLowerCase() ?? "";
   if (sc.includes("decision") || sc.includes("compare")) return "decision_review";
@@ -173,6 +188,7 @@ function inferScenario(digest: PitchSignalDigest): PitchScenario {
   if (sc.includes("teach") || sc.includes("learn") || sc.includes("study")) return "teaching_explainer";
   if (digest.relationships.some((r) => r.semanticKind === "contradicts")) return "decision_review";
   if (digest.tasks.total >= 3) return "project_review";
+  if (isVisualGuideDigest(digest)) return "teaching_explainer";
   return "executive_briefing";
 }
 
@@ -215,12 +231,56 @@ function findComparableGroupForTopic(
   return groups.find((g) => g.parentId === topicId);
 }
 
+function getTopicCalloutText(topic: MindmapTopic): string {
+  return topic.callout ? richTextToPlainText(topic.callout.title).trim() : "";
+}
+
+function isCatalogMetadataGroup(
+  branch: MindmapTopic,
+  group: PitchComparablePropertyGroup,
+): boolean {
+  if (group.keys.length > 2) return false;
+  // Quantitative/decision tables stay tables
+  const hasNumericKeys = Object.values(group.keyKinds).some((k) => k === "number" || k === "score");
+  if (hasNumericKeys) return false;
+  const isCatalogKey = (k: string) =>
+    /年代|年份|时期|时间|馆藏|收藏|博物馆|地点|位置|城市|作者|流派|尺寸|材质|版本|出处|来源|year|date|era|period|museum|collection|location|place|artist|author|medium|style|city/i.test(
+      k,
+    );
+  const allCatalogKeys = group.keys.every(isCatalogKey);
+  const childrenWithRichProse = branch.children.filter(
+    (c) => Boolean(c.subtitle?.trim()) || Boolean(getTopicCalloutText(c)) || Boolean(c.note?.text?.trim()),
+  ).length;
+  return (allCatalogKeys && childrenWithRichProse >= 2) || (childrenWithRichProse >= Math.ceil(branch.children.length * 0.7) && group.keys.length <= 2);
+}
+
+function formatCompactChildMetadata(child: MindmapTopic): string | undefined {
+  if (!child.properties?.length) return undefined;
+  const parts = child.properties
+    .slice(0, 2)
+    .map((p) => p.value.trim())
+    .filter(Boolean);
+  if (parts.length === 0) return undefined;
+  return parts.join(" · ").slice(0, 48);
+}
+
+function pickDistinctImage(
+  candidates: PitchImageSignal[],
+  usedResourceIds: Set<string>,
+): PitchImageSignal | undefined {
+  const unused = candidates.find((img) => !usedResourceIds.has(img.resourceId));
+  return unused ?? candidates[0];
+}
+
 function buildHeroCoverSlide(
   sheet: MindmapSheet,
   digest: PitchSignalDigest,
   isZh: boolean,
+  usedImageResourceIds: Set<string>,
 ): PitchSlideV2 {
   const rootTitle = digest.rootTitle || sheet.title;
+  const inferredScenario = inferScenario(digest);
+  const isTeachingGuide = inferredScenario === "teaching_explainer";
   const coverCards: SlideCardItem[] = [];
   if (digest.intent?.audience) {
     coverCards.push({
@@ -236,15 +296,19 @@ function buildHeroCoverSlide(
   }
   coverCards.push({
     id: "cover-meta-scope",
-    title: isZh
-      ? `${digest.topology.branchCount} 个核心议题 · ${digest.topology.nodeCount} 个节点`
-      : `${digest.topology.branchCount} Core Pillars · ${digest.topology.nodeCount} Topics`,
+    title: isTeachingGuide
+      ? isZh
+        ? `${digest.topology.branchCount} 大主题篇章 · ${digest.topology.nodeCount} 项精选内容`
+        : `${digest.topology.branchCount} Curated Chapters · ${digest.topology.nodeCount} Entries`
+      : isZh
+        ? `${digest.topology.branchCount} 个核心议题 · ${digest.topology.nodeCount} 个节点`
+        : `${digest.topology.branchCount} Core Pillars · ${digest.topology.nodeCount} Topics`,
     body: makeSourceGrounded(
-      digest.branches.slice(0, 3).map((b) => b.title).join(" · ") || rootTitle,
+      digest.branches.slice(0, 4).map((b) => b.title).join(" · ") || rootTitle,
       [{ topicId: sheet.rootTopic.id, field: "title" }],
       "source",
     ),
-    badge: isZh ? "结构脉络" : "SCOPE",
+    badge: isTeachingGuide ? (isZh ? "导览脉络" : "CHAPTERS") : isZh ? "结构脉络" : "SCOPE",
   });
   if (digest.tasks.total > 0) {
     coverCards.push({
@@ -304,16 +368,44 @@ function buildHeroCoverSlide(
     investor_pitch: { zh: "核心叙事路演", en: "INVESTOR PITCH" },
     product_launch: { zh: "产品发布演示", en: "PRODUCT LAUNCH" },
     project_review: { zh: "项目里程碑复盘", en: "PROJECT REVIEW" },
-    teaching_explainer: { zh: "结构化知识讲解", en: "STRUCTURED EXPLAINER" },
+    teaching_explainer: { zh: "专题导览与深度赏析", en: "CURATED VISUAL GUIDE" },
   };
-  const inferredScenario = inferScenario(digest);
   const coverEyebrow = isZh
     ? scenarioEyebrowMap[inferredScenario].zh
     : scenarioEyebrowMap[inferredScenario].en;
 
+  // Pick featured cover visual from root topic image (preferred), or a top-level chapter image on visual guides
+  const rootImage = digest.images.find((img) => img.topicId === sheet.rootTopic.id);
+  const heroImage =
+    rootImage ??
+    (isTeachingGuide ? digest.images.find((img) => img.depth <= 1) : undefined);
+  const heroBlocks: SlideBlock[] = [];
+  if (heroImage) {
+    usedImageResourceIds.add(heroImage.resourceId);
+    heroBlocks.push({
+      kind: "visual-media",
+      id: "cover-hero-visual",
+      mediaKind: "image",
+      resourceId: heroImage.resourceId,
+      imageFit: "cover",
+      caption: makeSourceGrounded(
+        heroImage.topicTitle || rootTitle,
+        [{ topicId: heroImage.topicId, field: "title" }],
+        "source",
+      ),
+    });
+  }
+  if (cards.length > 0) {
+    heroBlocks.push({ kind: "cards", id: "cover-cards", items: cards });
+  }
+
   const rootNotes: string[] = [];
   if (sheet.rootTopic.note?.text.trim()) {
     rootNotes.push(cleanText(sheet.rootTopic.note.text).slice(0, 340));
+  }
+  const rootCalloutText = getTopicCalloutText(sheet.rootTopic);
+  if (rootCalloutText) {
+    rootNotes.push(cleanText(rootCalloutText).slice(0, 340));
   }
   if (digest.intent?.goal) {
     rootNotes.push(`${isZh ? "核心目标" : "Core goal"}: ${digest.intent.goal}`);
@@ -322,24 +414,32 @@ function buildHeroCoverSlide(
   return {
     slideId: "slide-cover",
     archetype: "hero-cover",
-    variant: "editorial-left",
+    variant: heroImage ? "editorial-split-visual" : "editorial-left",
     scqaStage: "cover",
     eyebrow: coverEyebrow,
     headline: rootTitle.slice(0, 200),
     headlineEpistemic: "source",
     subheadline: subheadline?.slice(0, 280),
-    blocks: cards.length > 0 ? [{ kind: "cards", id: "cover-cards", items: cards }] : [],
+    blocks: heroBlocks,
     speakerNotes: {
-      openingHook: isZh
-        ? `本次汇报围绕「${rootTitle}」展开，梳理关键结论、结构脉络与可执行下一步。`
-        : `This briefing distills "${rootTitle}" into key conclusions, structural analysis, and concrete next steps.`,
+      openingHook: isTeachingGuide
+        ? isZh
+          ? `欢迎进入「${rootTitle}」专题导览，我们将在关键脉络与代表作品中建立直观印象。`
+          : `Welcome to "${rootTitle}" — a curated visual walkthrough highlighting core themes and signature works.`
+        : isZh
+          ? `本次汇报围绕「${rootTitle}」展开，梳理关键结论、结构脉络与可执行下一步。`
+          : `This briefing distills "${rootTitle}" into key conclusions, structural analysis, and concrete next steps.`,
       talkingPoints:
         rootNotes.length > 0
           ? rootNotes
           : digest.branches.slice(0, 4).map((b) => `${b.title} (${b.subtreeSize} nodes)`),
-      transitionToNext: isZh
-        ? "接下来先看本次汇报的核心结论与支撑支柱。"
-        : "Let's start with the executive thesis and supporting pillars.",
+      transitionToNext: isTeachingGuide
+        ? isZh
+          ? "先从导览主线和整体章节结构切入。"
+          : "Let's start with the viewing arc and core chapters."
+        : isZh
+          ? "接下来先看本次汇报的核心结论与支撑支柱。"
+          : "Let's start with the executive thesis and supporting pillars.",
       caveatsAndSources: digest.citations.slice(0, 3).map((c) => c.sourceName),
       estimatedSeconds: 30,
     },
@@ -353,6 +453,7 @@ function buildExecutiveThesisSlide(
   digest: PitchSignalDigest,
   isZh: boolean,
 ): PitchSlideV2 {
+  const isTeachingGuide = inferScenario(digest) === "teaching_explainer";
   // Synthesize core thesis from summaries -> callouts -> intent.goal -> top branches
   const topSummary = digest.summaries[0];
   const topCallout = digest.callouts[0];
@@ -367,7 +468,10 @@ function buildExecutiveThesisSlide(
     thesisText = digest.intent.goal;
     thesisRefs = [{ topicId: sheet.rootTopic.id, field: "title" }];
   } else if (topCallout && topCallout.text) {
-    thesisText = `${topCallout.topicTitle}: ${topCallout.text}`;
+    thesisText =
+      topCallout.topicId === sheet.rootTopic.id
+        ? topCallout.text
+        : `${topCallout.topicTitle}: ${topCallout.text}`;
     thesisRefs = [{ topicId: topCallout.topicId, field: "callout" }];
   } else {
     const names = digest.branches.slice(0, 4).map((b) => b.title);
@@ -382,15 +486,16 @@ function buildExecutiveThesisSlide(
     kind: "callout",
     id: "exec-thesis-callout",
     tone: "thesis",
-    label: isZh ? "核心结论" : "Executive Thesis",
+    label: isTeachingGuide ? (isZh ? "导览主线" : "CURATORIAL THREAD") : isZh ? "核心结论" : "Executive Thesis",
     content: makeSourceGrounded(thesisText, thesisRefs, thesisEpistemic),
   };
 
-  // Up to 3 supporting pillar cards
-  const pillarBranches = [...digest.branches]
-    .sort((a, b) => b.subtreeSize - a.subtreeSize)
-    .slice(0, 3);
+  // Up to 4 supporting pillar cards (preserve branch order for guides; size-sorted for exec briefings)
+  const pillarBranches = isTeachingGuide
+    ? digest.branches.slice(0, 4)
+    : [...digest.branches].sort((a, b) => b.subtreeSize - a.subtreeSize).slice(0, 3);
 
+  const usedPillarAssets = new Set<string>();
   const pillarItems: SlideCardItem[] = pillarBranches.map((b, idx) => {
     const branchTopic = sheet.rootTopic.children.find((c) => c.id === b.topicId);
     const childTitles = (branchTopic?.children ?? [])
@@ -399,11 +504,19 @@ function buildExecutiveThesisSlide(
       .filter(Boolean);
     const bodyText =
       b.summaryTexts[0] ||
+      (isTeachingGuide && b.subtitle ? b.subtitle : "") ||
       b.calloutText ||
       (b.noteExcerpt ? firstSentence(b.noteExcerpt, 110) : "") ||
       (childTitles.length > 0
         ? childTitles.join(isZh ? " · " : " · ")
         : b.subtitle || (isZh ? "关键支撑维度" : "Key supporting pillar"));
+
+    // Attach distinct branch image if available without duplicating identical assets across pillar cards
+    let pillarImageRes: string | undefined;
+    if (b.imageResourceId && !usedPillarAssets.has(b.imageResourceId)) {
+      pillarImageRes = b.imageResourceId;
+      usedPillarAssets.add(b.imageResourceId);
+    }
 
     return {
       id: `pillar-${idx + 1}`,
@@ -416,6 +529,7 @@ function buildExecutiveThesisSlide(
           : b.taskCount > 0
             ? `${b.taskCount} ${isZh ? "任务" : "tasks"}`
             : `0${idx + 1}`,
+      ...(pillarImageRes ? { imageResourceId: pillarImageRes, imageAlt: b.title } : {}),
       body: makeSourceGrounded(
         bodyText,
         [{ topicId: b.topicId, field: b.summaryTexts[0] ? "summary" : "title" }],
@@ -463,7 +577,7 @@ function buildExecutiveThesisSlide(
     archetype: "executive-thesis",
     variant: "thesis-plus-pillars",
     scqaStage: "answer",
-    eyebrow: isZh ? "执行摘要" : "EXECUTIVE SUMMARY",
+    eyebrow: isTeachingGuide ? (isZh ? "导览总览" : "CURATORIAL OVERVIEW") : isZh ? "执行摘要" : "EXECUTIVE SUMMARY",
     headline: firstSentence(thesisText, isZh ? 34 : 76),
     headlineEpistemic: thesisEpistemic,
     subheadline: digest.intent?.criteria?.length
@@ -472,16 +586,24 @@ function buildExecutiveThesisSlide(
     blocks,
     footerTakeaway,
     speakerNotes: {
-      openingHook: isZh
-        ? "如果本次会议只记住一页，就是这一页的核心判断。"
-        : "If there is one slide to remember from this deck, it is this synthesis.",
+      openingHook: isTeachingGuide
+        ? isZh
+          ? "先抓住这条主线，再去细看每个篇章里的代表作品与对照细节。"
+          : "Keep this core viewing thread in mind as we explore each thematic chapter."
+        : isZh
+          ? "如果本次会议只记住一页，就是这一页的核心判断。"
+          : "If there is one slide to remember from this deck, it is this synthesis.",
       talkingPoints: [
         thesisText,
         ...pillarItems.map((p) => `${p.title}: ${p.body.text}`),
       ],
-      transitionToNext: isZh
-        ? "下面逐一拆解各核心主题与关键支撑细节。"
-        : "Next, let's examine each major workstream and its supporting structure.",
+      transitionToNext: isTeachingGuide
+        ? isZh
+          ? "接下来逐章赏析各主题的代表作与细节特征。"
+          : "Next, let's walk through each thematic chapter and its signature works."
+        : isZh
+          ? "下面逐一拆解各核心主题与关键支撑细节。"
+          : "Next, let's examine each major workstream and its supporting structure.",
       caveatsAndSources: digest.gaps.slice(0, 3).map((g) => g.summary),
       estimatedSeconds: 60,
     },
@@ -496,19 +618,36 @@ function buildComparisonSlide(
   group: PitchComparablePropertyGroup,
   digest: PitchSignalDigest,
   isZh: boolean,
+  parentBranch?: MindmapTopic,
 ): PitchSlideV2 {
-  const columns = [isZh ? "对象" : "Option", ...group.keys.slice(0, 4)];
-  const rows: SlideTableRow[] = group.rows.slice(0, 6).map((row) => ({
-    cells: [
+  const childById = new Map<string, MindmapTopic>();
+  for (const c of parentBranch?.children ?? []) childById.set(c.id, c);
+  const subtitleCount = group.rows.filter((r) => Boolean(childById.get(r.topicId)?.subtitle?.trim())).length;
+  const includeTakeawayCol = subtitleCount >= 2 && group.keys.length <= 3;
+
+  const baseKeys = group.keys.slice(0, includeTakeawayCol ? 3 : 4);
+  const columns = [
+    isZh ? "对象" : "Option",
+    ...baseKeys,
+    ...(includeTakeawayCol ? [isZh ? "看点与洞察" : "Key Highlight"] : []),
+  ];
+  const rows: SlideTableRow[] = group.rows.slice(0, 6).map((row) => {
+    const child = childById.get(row.topicId);
+    const cells: GroundedText[] = [
       makeSourceGrounded(row.title, [{ topicId: row.topicId, field: "title" }], "source"),
-      ...group.keys.slice(0, 4).map((key) => {
+      ...baseKeys.map((key) => {
         const val = row.values[key];
         return val
           ? makeSourceGrounded(val, [{ topicId: row.topicId, field: "property" }], "source")
           : makeSourceGrounded("TBD", [{ topicId: row.topicId, field: "property" }], "placeholder", `Fill ${key} for ${row.title}`);
       }),
-    ],
-  }));
+    ];
+    if (includeTakeawayCol) {
+      const insight = child?.subtitle?.trim() || (child?.note?.text ? firstSentence(child.note.text, 70) : "—");
+      cells.push(makeSourceGrounded(insight, [{ topicId: row.topicId, field: child?.subtitle ? "subtitle" : "title" }], "source"));
+    }
+    return { cells };
+  });
 
   const tableBlock: TableSlideBlock = {
     kind: "table",
@@ -835,6 +974,7 @@ function buildBentoGridSlide(
   digest: PitchSignalDigest,
   isZh: boolean,
   variant: "bento-2x2" | "bento-3col" | "bento-1+2",
+  validAssetIds?: ReadonlySet<string>,
 ): PitchSlideV2 {
   const items: SlideCardItem[] = branch.children.slice(0, 6).map((child, idx) => {
     const childTitle = richTextToPlainText(child.title).trim();
@@ -842,26 +982,38 @@ function buildBentoGridSlide(
       .slice(0, 3)
       .map((g) => richTextToPlainText(g.title).trim())
       .filter(Boolean);
+    const compactMeta = formatCompactChildMetadata(child);
     const propsText = child.properties
       ?.slice(0, 2)
       .map((p) => `${p.key}: ${p.value}`)
       .join(" · ");
+    // Prioritize evocative curatorial subtitle/children over raw property dumps (compactMeta goes into badge!)
     const bodyText =
       grand.join(" · ") ||
-      propsText ||
-      child.subtitle ||
+      child.subtitle?.trim() ||
+      getTopicCalloutText(child) ||
       (child.note?.text ? firstSentence(child.note.text, 100) : "") ||
+      propsText ||
       (isZh ? "核心要点" : "Key takeaway");
 
     const numericProp = child.properties?.find((p) => p.kind === "number" || p.kind === "score");
+    const childImageRes =
+      child.image?.resourceId && (!validAssetIds || validAssetIds.has(child.image.resourceId))
+        ? child.image.resourceId
+        : undefined;
 
     return {
       id: `${slideId}-card-${idx + 1}`,
       title: childTitle,
-      badge: child.labels?.[0] ?? child.task?.status ?? `0${idx + 1}`,
+      badge: compactMeta ?? child.labels?.[0] ?? child.task?.status ?? `0${idx + 1}`,
       metric: numericProp ? { value: numericProp.value, unit: numericProp.key } : undefined,
       span: variant === "bento-1+2" && idx === 0 ? 2 : 1,
-      body: makeSourceGrounded(bodyText, [{ topicId: child.id, field: "title" }], "source"),
+      ...(childImageRes ? { imageResourceId: childImageRes, imageAlt: childTitle } : {}),
+      body: makeSourceGrounded(
+        bodyText,
+        [{ topicId: child.id, field: child.subtitle ? "subtitle" : "title" }],
+        "source",
+      ),
     };
   });
 
@@ -870,6 +1022,17 @@ function buildBentoGridSlide(
     id: `${slideId}-cards`,
     items,
   };
+
+  // Surface a child callout as crisp footerTakeaway so critical notes (e.g. "《向日葵》不是单独一幅画") aren't lost
+  const childWithCallout = branch.children.find((c) => Boolean(getTopicCalloutText(c)));
+  const childCalloutText = childWithCallout ? getTopicCalloutText(childWithCallout) : "";
+  const footerTakeaway = childCalloutText
+    ? makeSourceGrounded(
+        cleanText(childCalloutText).slice(0, 220),
+        [{ topicId: childWithCallout!.id, field: "callout" }],
+        "source",
+      )
+    : undefined;
 
   const notes: string[] = [];
   collectSubtreeNotes(branch, notes);
@@ -880,15 +1043,16 @@ function buildBentoGridSlide(
     archetype: "bento-grid",
     variant,
     scqaStage: "evidence",
-    eyebrow: isZh ? "关键洞察" : "KEY INSIGHTS",
+    eyebrow: isZh ? "主题赏析" : "KEY HIGHLIGHTS",
     headline: signal.summaryTexts[0]
       ? firstSentence(signal.summaryTexts[0], isZh ? 34 : 76)
       : isZh
-        ? `${signal.title}：${items.length} 项核心要点`
-        : `${signal.title}: ${items.length} core takeaways`,
+        ? `${signal.title}：${items.length} 项核心看点`
+        : `${signal.title}: ${items.length} core highlights`,
     headlineEpistemic: "source",
     subheadline: signal.subtitle || signal.calloutText,
     blocks: [block],
+    footerTakeaway,
     speakerNotes: {
       talkingPoints:
         notes.length > 0 ? notes : items.map((c) => `${c.title}: ${c.body.text}`),
@@ -1258,20 +1422,25 @@ function buildSplitInsightVisualSlide(
     branch.children.length > 0
       ? branch.children.slice(0, 4).map((child) => {
           const ct = richTextToPlainText(child.title).trim();
+          const compactMeta = formatCompactChildMetadata(child);
           const detailText =
+            child.subtitle?.trim() ||
+            (child.note?.text ? firstSentence(child.note.text, 90) : undefined) ||
             child.properties
               ?.slice(0, 2)
               .map((p) => `${p.key}: ${p.value}`)
-              .join(" · ") ||
-            child.subtitle ||
-            (child.note?.text ? firstSentence(child.note.text, 90) : undefined);
+              .join(" · ");
           return {
             lead: ct,
             detail: detailText
-              ? makeSourceGrounded(detailText, [{ topicId: child.id, field: "title" }], "source")
+              ? makeSourceGrounded(
+                  detailText,
+                  [{ topicId: child.id, field: child.subtitle ? "subtitle" : "title" }],
+                  "source",
+                )
               : undefined,
             status: child.task?.status,
-            badge: child.labels?.[0] ?? child.edgeLabel,
+            badge: compactMeta ?? child.labels?.[0] ?? child.edgeLabel,
           };
         })
       : [
@@ -1292,6 +1461,16 @@ function buildSplitInsightVisualSlide(
     id: `${slideId}-insights`,
     items: bulletItems,
   };
+
+  const childWithCallout = branch.children.find((c) => Boolean(getTopicCalloutText(c)));
+  const childCalloutText = childWithCallout ? getTopicCalloutText(childWithCallout) : "";
+  const footerTakeaway = childCalloutText
+    ? makeSourceGrounded(
+        cleanText(childCalloutText).slice(0, 220),
+        [{ topicId: childWithCallout!.id, field: "callout" }],
+        "source",
+      )
+    : undefined;
 
   const notes: string[] = [];
   collectSubtreeNotes(branch, notes);
@@ -1326,6 +1505,7 @@ function buildSplitInsightVisualSlide(
         ? visual.chart.sampleNote
         : signal.subtitle || signal.calloutText,
     blocks: [bulletsBlock, mediaBlock],
+    footerTakeaway,
     speakerNotes: {
       talkingPoints:
         notes.length > 0
@@ -1609,9 +1789,11 @@ export function compileSmartPitchDeck(
 
   const digest = extractPitchSignals(doc, sheet.id);
   const slides: PitchSlideV2[] = [];
+  const validAssetIds = new Set(Object.keys(doc.assets));
+  const usedImageResourceIds = new Set<string>();
 
   // 1. Hero Cover
-  slides.push(buildHeroCoverSlide(sheet, digest, isZh));
+  slides.push(buildHeroCoverSlide(sheet, digest, isZh, usedImageResourceIds));
 
   // 2. Executive Thesis (when the map has >= 2 branches or summaries/intent)
   if (digest.branches.length >= 2 || digest.summaries.length > 0 || digest.intent?.goal) {
@@ -1681,6 +1863,18 @@ export function compileSmartPitchDeck(
           signal.title,
         ));
 
+    const isCatalogVisualBranch =
+      Boolean(branchComparable && isCatalogMetadataGroup(branch, branchComparable)) &&
+      branch.structure !== "matrix" &&
+      branch.structure !== "treeTable";
+    const distinctChildImages = branch.children.filter(
+      (c) => Boolean(c.image?.resourceId && validAssetIds.has(c.image.resourceId)),
+    );
+    const chosenBranchImage = pickDistinctImage(branchImages, usedImageResourceIds);
+    const hasFreshBranchImage = Boolean(
+      chosenBranchImage && !usedImageResourceIds.has(chosenBranchImage.resourceId),
+    );
+
     if (branchQuadrant) {
       // Strictly gated 2×2 quadrant (ONLY triggers on explicit 2 numeric axes or matrix + explicit xAxis/yAxis)
       slides.push(buildQuadrantSlide(slideId, branchQuadrant, branch, digest, isZh));
@@ -1718,13 +1912,50 @@ export function compileSmartPitchDeck(
           variant,
         ),
       );
+    } else if (distinctChildImages.length >= 2 && branch.children.length >= 2 && branch.children.length <= 6) {
+      // Visual card gallery when children carry their own images
+      for (const c of distinctChildImages) {
+        if (c.image?.resourceId) usedImageResourceIds.add(c.image.resourceId);
+      }
+      const variant =
+        branch.children.length === 3
+          ? "bento-1+2"
+          : branch.children.length === 4
+            ? "bento-2x2"
+            : "bento-3col";
+      slides.push(buildBentoGridSlide(slideId, branch, signal, digest, isZh, variant, validAssetIds));
+    } else if (isCatalogVisualBranch && chosenBranchImage && (hasFreshBranchImage || branch.children.length <= 3)) {
+      // Curatorial / catalog branch with an artwork image -> visual split showcase instead of dry table
+      usedImageResourceIds.add(chosenBranchImage.resourceId);
+      const variant = splitVisualCount % 2 === 0 ? "media-right" : "media-left";
+      splitVisualCount += 1;
+      slides.push(
+        buildSplitInsightVisualSlide(
+          slideId,
+          branch,
+          signal,
+          { kind: "image", image: chosenBranchImage },
+          digest,
+          isZh,
+          variant,
+        ),
+      );
+    } else if (isCatalogVisualBranch && branch.children.length >= 3 && branch.children.length <= 6) {
+      // Rich curatorial catalog (e.g. 4 paintings with Year/Museum badges + evocative subtitles + callouts) -> Bento Cards!
+      const variant =
+        branch.children.length === 3
+          ? "bento-1+2"
+          : branch.children.length === 4
+            ? "bento-2x2"
+            : "bento-3col";
+      slides.push(buildBentoGridSlide(slideId, branch, signal, digest, isZh, variant, validAssetIds));
     } else if (
       branchComparable ||
       branch.structure === "matrix" ||
       branch.structure === "treeTable"
     ) {
       if (branchComparable) {
-        slides.push(buildComparisonSlide(slideId, signal.title, branchComparable, digest, isZh));
+        slides.push(buildComparisonSlide(slideId, signal.title, branchComparable, digest, isZh, branch));
       } else {
         // Synthesize structured comparison table from children + subchildren
         const synthGroup: PitchComparablePropertyGroup = {
@@ -1745,7 +1976,7 @@ export function compileSmartPitchDeck(
           })),
         };
         if (synthGroup.rows.length >= 2) {
-          slides.push(buildComparisonSlide(slideId, signal.title, synthGroup, digest, isZh));
+          slides.push(buildComparisonSlide(slideId, signal.title, synthGroup, digest, isZh, branch));
         } else {
           slides.push(buildStructuredListSlide(slideId, signal.title, [{ topic: branch }], digest, isZh));
         }
@@ -1775,7 +2006,8 @@ export function compileSmartPitchDeck(
           variant,
         ),
       );
-    } else if (branchImages.length > 0) {
+    } else if (chosenBranchImage && (hasFreshBranchImage || branch.children.length < 3)) {
+      usedImageResourceIds.add(chosenBranchImage.resourceId);
       const variant = splitVisualCount % 2 === 0 ? "media-right" : "media-left";
       splitVisualCount += 1;
       slides.push(
@@ -1783,7 +2015,7 @@ export function compileSmartPitchDeck(
           slideId,
           branch,
           signal,
-          { kind: "image", image: branchImages[0] },
+          { kind: "image", image: chosenBranchImage },
           digest,
           isZh,
           variant,
@@ -1796,7 +2028,7 @@ export function compileSmartPitchDeck(
           : branch.children.length === 4
             ? "bento-2x2"
             : "bento-3col";
-      slides.push(buildBentoGridSlide(slideId, branch, signal, digest, isZh, variant));
+      slides.push(buildBentoGridSlide(slideId, branch, signal, digest, isZh, variant, validAssetIds));
     } else if (signal.subtreeSize >= 5) {
       const variant = spotlightCount % 2 === 0 ? "diagram-right-60" : "diagram-left-60";
       spotlightCount += 1;
@@ -1936,6 +2168,10 @@ function sanitizeSlideForSchema(slide: PitchSlideV2, isZh: boolean): PitchSlideV
             title: clampNonEmpty(item.title, 160, defaultTitle),
             icon: clampOptional(item.icon, 40),
             badge: clampOptional(item.badge, 48),
+            imageResourceId: clampOptional(item.imageResourceId, 128),
+            imageUrl: clampOptional(item.imageUrl, 2048),
+            imageAlt: clampOptional(item.imageAlt, 160),
+            imageSourceUrl: clampOptional(item.imageSourceUrl, 2048),
             metric: item.metric
               ? {
                   value: clampNonEmpty(item.metric.value, 48, "—"),
@@ -2023,6 +2259,9 @@ function sanitizeSlideForSchema(slide: PitchSlideV2, isZh: boolean): PitchSlideV
         return {
           ...block,
           id: block.id.slice(0, 64),
+          resourceId: clampOptional(block.resourceId, 128),
+          imageUrl: clampOptional(block.imageUrl, 2048),
+          imageSourceUrl: clampOptional(block.imageSourceUrl, 2048),
           sampleNote: clampOptional(block.sampleNote, 160),
           caption: block.caption
             ? makeSourceGrounded(block.caption.text, block.caption.sourceRefs, block.caption.epistemic, block.caption.placeholderPrompt)

@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { SUPPORTED_LOCALES, type Locale } from "../i18n.js";
 import type { MindmapStructure, MindmapTaskStatus } from "../model/document.js";
+import { isSafeExternalAssetUrl } from "../model/svg-safety.js";
 
 // ============================================================================
 // Pitch v2 Canonical Intermediate Representation (IR) & Zod Schemas
@@ -255,6 +256,18 @@ export const SlideCardMetricSchema = z.object({
   sample: z.string().max(120).optional(),
 });
 
+const SafePitchImageUrlSchema = z
+  .string()
+  .min(1)
+  .max(2048)
+  .refine(
+    (v) => !v.startsWith("data:") && !v.includes("<svg") && isSafeExternalAssetUrl(v),
+    "imageUrl must be a safe http/https or workspace asset URL (never inline base64 or SVG)",
+  );
+
+export type SlideImageFit = "cover" | "contain";
+export const SlideImageFitSchema = z.enum(["cover", "contain"]);
+
 export interface SlideCardItem {
   id: string;
   title: string;
@@ -263,6 +276,12 @@ export interface SlideCardItem {
   badge?: string;
   metric?: SlideCardMetric;
   span?: 1 | 2;
+  /** Optional reference to InlineAsset.resourceId (NEVER inline base64 data URI) */
+  imageResourceId?: string;
+  /** Optional verified external/workspace image URL */
+  imageUrl?: string;
+  imageAlt?: string;
+  imageSourceUrl?: string;
 }
 
 export const SlideCardItemSchema = z.object({
@@ -273,6 +292,15 @@ export const SlideCardItemSchema = z.object({
   badge: z.string().max(48).optional(),
   metric: SlideCardMetricSchema.optional(),
   span: z.union([z.literal(1), z.literal(2)]).optional(),
+  imageResourceId: z
+    .string()
+    .min(1)
+    .max(128)
+    .refine((v) => !v.startsWith("data:") && !v.includes("<svg"), "imageResourceId must not inline base64 or SVG")
+    .optional(),
+  imageUrl: SafePitchImageUrlSchema.optional(),
+  imageAlt: z.string().max(160).optional(),
+  imageSourceUrl: SafePitchImageUrlSchema.optional(),
 });
 
 export interface CardsSlideBlock {
@@ -450,6 +478,10 @@ export interface VisualMediaSlideBlock {
   mediaKind: VisualMediaKind;
   /** Reference to InlineAsset.resourceId (NEVER inline base64 data URI) */
   resourceId?: string;
+  /** Verified external or workspace image URL (NEVER inline base64 data URI) */
+  imageUrl?: string;
+  imageSourceUrl?: string;
+  imageFit?: SlideImageFit;
   latex?: string;
   chartType?: "bar" | "col" | "line" | "doughnut";
   categories?: string[];
@@ -459,48 +491,51 @@ export interface VisualMediaSlideBlock {
   caption?: GroundedText;
 }
 
-export const VisualMediaSlideBlockSchema = z
-  .object({
-    kind: z.literal("visual-media"),
-    id: z.string().min(1).max(64),
-    mediaKind: VisualMediaKindSchema,
-    resourceId: z
-      .string()
-      .min(1)
-      .max(128)
-      .refine((v) => !v.startsWith("data:") && !v.includes("<svg"), "resourceId must not inline base64 or SVG")
-      .optional(),
-    latex: z.string().max(600).optional(),
-    chartType: z.enum(["bar", "col", "line", "doughnut"]).optional(),
-    categories: z.array(z.string().max(64)).max(16).optional(),
-    series: z.array(SlideChartSeriesSchema).max(6).optional(),
-    unit: z.string().max(32).optional(),
-    sampleNote: z.string().max(160).optional(),
-    caption: GroundedTextSchema.optional(),
-  })
-  .superRefine((block, ctx) => {
-    if (block.mediaKind === "image" && !block.resourceId) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ["resourceId"],
-        message: "image visual-media block requires resourceId",
-      });
-    }
-    if (block.mediaKind === "equation" && !block.latex) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ["latex"],
-        message: "equation visual-media block requires latex",
-      });
-    }
-    if (block.mediaKind === "chart" && (!block.chartType || !block.categories?.length || !block.series?.length)) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ["chartType"],
-        message: "chart visual-media block requires chartType, categories, and series",
-      });
-    }
-  });
+const VisualMediaSlideBlockObjectSchema = z.object({
+  kind: z.literal("visual-media"),
+  id: z.string().min(1).max(64),
+  mediaKind: VisualMediaKindSchema,
+  resourceId: z
+    .string()
+    .min(1)
+    .max(128)
+    .refine((v) => !v.startsWith("data:") && !v.includes("<svg"), "resourceId must not inline base64 or SVG")
+    .optional(),
+  imageUrl: SafePitchImageUrlSchema.optional(),
+  imageSourceUrl: SafePitchImageUrlSchema.optional(),
+  imageFit: SlideImageFitSchema.optional(),
+  latex: z.string().max(600).optional(),
+  chartType: z.enum(["bar", "col", "line", "doughnut"]).optional(),
+  categories: z.array(z.string().max(64)).max(16).optional(),
+  series: z.array(SlideChartSeriesSchema).max(6).optional(),
+  unit: z.string().max(32).optional(),
+  sampleNote: z.string().max(160).optional(),
+  caption: GroundedTextSchema.optional(),
+});
+
+export const VisualMediaSlideBlockSchema = VisualMediaSlideBlockObjectSchema.superRefine((block, ctx) => {
+  if (block.mediaKind === "image" && !block.resourceId && !block.imageUrl) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["resourceId"],
+      message: "image visual-media block requires resourceId or imageUrl",
+    });
+  }
+  if (block.mediaKind === "equation" && !block.latex) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["latex"],
+      message: "equation visual-media block requires latex",
+    });
+  }
+  if (block.mediaKind === "chart" && (!block.chartType || !block.categories?.length || !block.series?.length)) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["chartType"],
+      message: "chart visual-media block requires chartType, categories, and series",
+    });
+  }
+});
 
 export type QuadrantPosition = "q1" | "q2" | "q3" | "q4";
 export const QuadrantPositionSchema = z.enum(["q1", "q2", "q3", "q4"]);
@@ -567,24 +602,7 @@ export const SlideBlockSchema: z.ZodType<SlideBlock> = z.discriminatedUnion("kin
   QuoteSlideBlockSchema,
   QuadrantSlideBlockSchema,
   // Zod discriminatedUnion requires ZodObject; superRefine wraps ZodEffects, so validate base object then refine
-  z.object({
-    kind: z.literal("visual-media"),
-    id: z.string().min(1).max(64),
-    mediaKind: VisualMediaKindSchema,
-    resourceId: z
-      .string()
-      .min(1)
-      .max(128)
-      .refine((v) => !v.startsWith("data:") && !v.includes("<svg"), "resourceId must not inline base64 or SVG")
-      .optional(),
-    latex: z.string().max(600).optional(),
-    chartType: z.enum(["bar", "col", "line", "doughnut"]).optional(),
-    categories: z.array(z.string().max(64)).max(16).optional(),
-    series: z.array(SlideChartSeriesSchema).max(6).optional(),
-    unit: z.string().max(32).optional(),
-    sampleNote: z.string().max(160).optional(),
-    caption: GroundedTextSchema.optional(),
-  }),
+  VisualMediaSlideBlockObjectSchema,
 ]).superRefine((block, ctx) => {
   if (block.kind === "visual-media") {
     const res = VisualMediaSlideBlockSchema.safeParse(block);
@@ -764,7 +782,19 @@ function hasInlineImageOrSvgPayload(deck: PitchDeckV2): boolean {
     }
     for (const block of slide.blocks) {
       if (block.kind === "cards") {
-        if (block.items.some((item) => checkText(item.title) || checkText(item.body.text))) return true;
+        if (
+          block.items.some(
+            (item) =>
+              checkText(item.title) ||
+              checkText(item.body.text) ||
+              checkText(item.imageResourceId) ||
+              checkText(item.imageUrl) ||
+              checkText(item.imageAlt) ||
+              checkText(item.imageSourceUrl),
+          )
+        ) {
+          return true;
+        }
       } else if (block.kind === "table") {
         if (block.columns.some(checkText) || block.rows.some((row) => row.cells.some((c) => checkText(c.text)))) {
           return true;
@@ -782,7 +812,14 @@ function hasInlineImageOrSvgPayload(deck: PitchDeckV2): boolean {
           return true;
         }
       } else if (block.kind === "visual-media") {
-        if (checkText(block.caption?.text) || checkText(block.sampleNote)) return true;
+        if (
+          checkText(block.caption?.text) ||
+          checkText(block.sampleNote) ||
+          checkText(block.imageUrl) ||
+          checkText(block.imageSourceUrl)
+        ) {
+          return true;
+        }
       } else if (block.kind === "quadrant") {
         if (
           block.xAxis.some(checkText) ||

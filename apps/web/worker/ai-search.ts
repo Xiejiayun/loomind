@@ -843,11 +843,55 @@ export interface SearchBeforeGenerationResult {
   cancelPendingMediaSearch?: () => void;
 }
 
+function extractPitchBranchTitlesFromDigest(digest: string): string[] {
+  const lines = digest.split(/\r?\n/);
+  const titles: string[] = [];
+  let inOutline = false;
+  for (const line of lines) {
+    if (line.startsWith("## ")) {
+      inOutline = line.startsWith("## BRANCHES & OUTLINE");
+      continue;
+    }
+    if (!inOutline) continue;
+    // Match ONLY top-level branch titles (`- [topicId] Title (...)`) — NEVER notes/callouts/properties
+    const m = line.match(/^- \[[^\]]+\]\s+([^(\r\n]+)/);
+    if (m) {
+      const clean = m[1].trim();
+      if (clean && clean.length <= 48 && !titles.includes(clean)) {
+        titles.push(clean);
+      }
+    }
+    if (titles.length >= 4) break;
+  }
+  return titles;
+}
+
 function getGatewaySearchPlan(req: WorkerAiRequest, rewrittenQuery?: string): SearchPlan {
   const pitch = req.pitchPayload;
-  // The canonical digest starts with the map title. Its remaining lines may contain private notes.
-  const pitchTopic = pitch?.slide?.headline || pitch?.outline?.deckTitle ||
-    pitch?.signalDigest.match(/^# MINDMAP SIGNAL DIGEST: ([^\r\n]+)/u)?.[1] || pitch?.intent.goal;
+  // The canonical digest starts with the map title. Its remaining lines may contain private notes,
+  // so for `pitch_outline` we keep ONLY the title; for `pitch_synthesize` / `pitch_slide_op` we may
+  // append public top-level branch headings (never notes) when web enrichment is opted in.
+  const digestTitle = pitch?.signalDigest.match(/^# MINDMAP SIGNAL DIGEST: ([^\r\n]+)/u)?.[1]?.split("—")[0]?.trim();
+  const pitchBaseTopic =
+    pitch?.slide?.headline ||
+    pitch?.outline?.deckTitle ||
+    digestTitle ||
+    pitch?.intent.goal;
+  let pitchTopic = pitchBaseTopic;
+  if (
+    pitch &&
+    pitchTopic &&
+    (req.intent === "pitch_synthesize" || req.intent === "pitch_slide_op") &&
+    pitch.intent.groundingMode === "opt_in_web"
+  ) {
+    const branchTitles =
+      req.intent === "pitch_synthesize"
+        ? extractPitchBranchTitlesFromDigest(pitch.signalDigest).slice(0, 3)
+        : [];
+    if (branchTitles.length > 0) {
+      pitchTopic = `${pitchTopic} ${branchTitles.join(" ")}`.slice(0, 220);
+    }
+  }
   const text = (req.intent === "pitch_research_gap" && pitch?.gapQuery?.gapPrompt) ||
     rewrittenQuery?.trim() || pitchTopic || resolveRawSearchText(req) || req.confirmedIntentSpec?.topic ||
     (pitch ? pitch.intent.scenario.replaceAll("_", " ") : "mind mapping " + req.intent);

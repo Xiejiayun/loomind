@@ -54,6 +54,7 @@ import type {
   PitchSlideEventData,
   PitchSlidePatchEventData,
   PitchStreamPayload,
+  PitchWebContextEventData,
 } from "./pitch/protocol.js";
 import type { PitchOutline } from "@loomind/core";
 
@@ -486,6 +487,7 @@ export type AiStreamEvent =
   | { event: "pitch_qa"; data: PitchQaEventData }
   | { event: "pitch_slide_patch"; data: PitchSlidePatchEventData }
   | { event: "pitch_gap_result"; data: PitchGapResearchResult }
+  | { event: "pitch_web_context"; data: PitchWebContextEventData }
   | { event: "error"; data: { code: AiErrorCode; message: string; retryAfterSec?: number } }
   | {
       event: "done";

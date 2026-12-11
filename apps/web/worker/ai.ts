@@ -905,17 +905,55 @@ export async function handleAi(
               emit("pitch_gap_result", gap);
               emit("done", { summary: gap.caveat, appliedCount: 1 });
             } else {
+              const wantsPitchVisualWebEnrichment =
+                (req.intent === "pitch_synthesize" || req.intent === "pitch_slide_op") &&
+                (req.pitchPayload?.intent.groundingMode === "opt_in_web" || searchResult.images.length > 0);
+              let mergedSearchSources = searchResult.sources;
+              let mergedSearchImages = searchResult.images;
+
               if (isPitchAiIntent(req.intent)) {
-                // Pitch intents do not attach canvas images; avoid holding the SSE stream open for background image search.
-                requiredSearch?.cancelPendingMediaSearch?.();
+                if (wantsPitchVisualWebEnrichment && requiredSearch?.pendingMediaSearch) {
+                  // Wait briefly (up to 6s) for parallel Grok image search so Pitch synthesis receives verified imagery
+                  // without blocking indefinitely when image search is slow.
+                  const mediaGraceMs = 6_000;
+                  const mediaOutcome = await Promise.race([
+                    requiredSearch.pendingMediaSearch.catch(() => null),
+                    new Promise<null>((resolve) => {
+                      const timer = setTimeout(() => resolve(null), mediaGraceMs);
+                      signal.addEventListener("abort", () => { clearTimeout(timer); resolve(null); }, { once: true });
+                    }),
+                  ]);
+                  if (mediaOutcome) {
+                    if (mediaOutcome.images.length > 0) {
+                      const seenImg = new Set(mergedSearchImages.map((img) => img.imageUrl));
+                      mergedSearchImages = [
+                        ...mergedSearchImages,
+                        ...mediaOutcome.images.filter((img) => !seenImg.has(img.imageUrl)),
+                      ].slice(0, 16);
+                    }
+                    if (mediaOutcome.sources.length > 0) {
+                      const seenSrc = new Set(mergedSearchSources.map((s) => s.url));
+                      mergedSearchSources = [
+                        ...mergedSearchSources,
+                        ...mediaOutcome.sources.filter((s) => !seenSrc.has(s.url)),
+                      ].slice(0, 12);
+                    }
+                  } else {
+                    requiredSearch.cancelPendingMediaSearch?.();
+                  }
+                } else {
+                  // Outline / map-only / gap-research turns do not wait on background image search.
+                  requiredSearch?.cancelPendingMediaSearch?.();
+                }
               }
+
               try {
                 await runProOpenAiStream(
                   env,
                   {
                     ...req,
-                    searchResults: searchResult.sources,
-                    ...(searchResult.images.length > 0 ? { searchImages: searchResult.images } : {}),
+                    searchResults: mergedSearchSources,
+                    ...(mergedSearchImages.length > 0 ? { searchImages: mergedSearchImages } : {}),
                     ...(searchResult.researchBrief ? { researchBrief: searchResult.researchBrief } : {}),
                     ...(!isPitchAiIntent(req.intent) && requiredSearch?.pendingMediaSearch
                       ? {

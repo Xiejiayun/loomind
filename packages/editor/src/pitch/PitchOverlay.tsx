@@ -31,6 +31,7 @@ import {
   GitBranch,
   Globe,
   GripVertical,
+  Image as ImageIcon,
   LayoutGrid,
   LayoutTemplate,
   ListChecks,
@@ -62,6 +63,7 @@ import {
   isChineseLocale,
   PITCH_THEME_LIST,
   scoreDeckRhythm,
+  type InlineAsset,
   type PitchDeckV2,
   type PitchExportReadinessSummary,
   type PitchIntentConfig,
@@ -84,8 +86,10 @@ import {
   type AiProposalItem,
   type PitchGapResearchResult,
   type PitchSlideOp,
+  type PitchWebContextImage,
 } from "@loomind/ai";
 import type { EditorAiRuntime } from "../ai-runtime.js";
+import { processImageFileForTopic, resolveInlineAssetImageSrc } from "../canvas/image-utils.js";
 import { isImeComposingEvent } from "../chrome/input-guards.js";
 import { useMindmapStore } from "../context.js";
 import { useEditorI18n } from "../i18n.js";
@@ -95,7 +99,7 @@ import {
   getCompatibleArchetypes,
   resolveActivePitchDeck,
 } from "./compiler.js";
-import type { GapResearchTrigger } from "./SlideRenderer.js";
+import type { GapResearchTrigger, ImagePickerTrigger } from "./SlideRenderer.js";
 import { SlideStage, SlideThumbnail } from "./SlideStage.js";
 import { StoryboardPanel } from "./StoryboardPanel.js";
 
@@ -175,7 +179,12 @@ const ARCHETYPE_VARIANT_OPTIONS: Partial<Record<SlideArchetype, ReadonlyArray<{ 
   "split-insight-visual": [
     { id: "media-right", labelZh: "左洞察右图", labelEn: "Visual Right" },
     { id: "media-left", labelZh: "左图右洞察", labelEn: "Visual Left" },
+    { id: "visual-focus", labelZh: "大图画廊主视觉", labelEn: "Gallery Focus" },
     { id: "chart-dominant", labelZh: "图表主视觉", labelEn: "Chart Dominant" },
+  ],
+  "hero-cover": [
+    { id: "editorial-split-visual", labelZh: "左文右画廊封面", labelEn: "Split Visual Cover" },
+    { id: "editorial-left", labelZh: "纯排版封面", labelEn: "Editorial Typography" },
   ],
 };
 
@@ -470,6 +479,9 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
   const [pendingSlideProposal, setPendingSlideProposal] = useState<PendingSlideProposal | null>(null);
   const [diffViewMode, setDiffViewMode] = useState<"after" | "before">("after");
   const [gapResearch, setGapResearch] = useState<ActiveGapResearch | null>(null);
+  const [discoveredWebImages, setDiscoveredWebImages] = useState<PitchWebContextImage[]>([]);
+  const [activeImagePicker, setActiveImagePicker] = useState<ImagePickerTrigger | null>(null);
+  const [imageUploadBusy, setImageUploadBusy] = useState(false);
   const [writeBackOpen, setWriteBackOpen] = useState(false);
   const [writeBackProposals, setWriteBackProposals] = useState<AiProposalItem[]>([]);
   const [writeBackSelected, setWriteBackSelected] = useState<Record<string, boolean>>({});
@@ -562,6 +574,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
   useEffect(() => {
     setPendingSlideProposal((prev) => (prev && prev.slideId !== currentSlide?.slideId ? null : prev));
     setGapResearch(null);
+    setActiveImagePicker(null);
     setWriteBackOpen(false);
   }, [currentSlide?.slideId]);
 
@@ -638,7 +651,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
 
   // Persist deck ONLY on explicit user edit / AI synthesis confirm
   const persistDeck = useCallback(
-    (nextDeck: PitchDeckV2, coalesceKey?: string) => {
+    (nextDeck: PitchDeckV2, coalesceKey?: string, extraAssets?: Record<string, InlineAsset>) => {
       if (readOnly || !mountedRef.current) return;
       dispatch(
         {
@@ -648,6 +661,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
             ...nextDeck,
             updatedAt: new Date().toISOString(),
           },
+          ...(extraAssets ? { assets: extraAssets } : {}),
         },
         coalesceKey ? { coalesceKey } : undefined,
       );
@@ -656,7 +670,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
   );
 
   const handlePatchCurrentSlide = useCallback(
-    (patch: Partial<PitchSlideV2>, opts?: { coalesceKey?: string; slideId?: string }) => {
+    (patch: Partial<PitchSlideV2>, opts?: { coalesceKey?: string; slideId?: string; asset?: InlineAsset }) => {
       if (readOnly || !mountedRef.current) return;
       const targetSlideId = opts?.slideId ?? currentSlide?.slideId;
       if (!targetSlideId) return;
@@ -670,6 +684,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
             slideId: targetSlideId,
             patch,
             updatedAt,
+            ...(opts?.asset ? { asset: opts.asset } : {}),
           },
           opts?.coalesceKey ? { coalesceKey: opts.coalesceKey } : undefined,
         );
@@ -684,6 +699,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
             slides: nextSlides,
           },
           opts?.coalesceKey,
+          opts?.asset ? { [opts.asset.resourceId]: opts.asset } : undefined,
         );
       }
     },
@@ -1076,6 +1092,14 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
         showEpistemicBadges: showBadges,
         locale,
         signal: ctrl.signal,
+        onWebContext: (ctx) => {
+          if (!mountedRef.current || ctx.images.length === 0) return;
+          setDiscoveredWebImages((prev) => {
+            const seen = new Set(prev.map((img) => img.imageUrl));
+            const added = ctx.images.filter((img) => !seen.has(img.imageUrl));
+            return added.length > 0 ? [...added, ...prev].slice(0, 24) : prev;
+          });
+        },
         onSlide: (slide, idx, total) => {
           if (!mountedRef.current) return;
           liveSlides[idx] = slide;
@@ -1145,6 +1169,14 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
         contextNotes: buildCombinedContextNotes(),
         locale,
         signal: ctrl.signal,
+        onWebContext: (ctx) => {
+          if (!mountedRef.current || ctx.images.length === 0) return;
+          setDiscoveredWebImages((prev) => {
+            const seen = new Set(prev.map((img) => img.imageUrl));
+            const added = ctx.images.filter((img) => !seen.has(img.imageUrl));
+            return added.length > 0 ? [...added, ...prev].slice(0, 24) : prev;
+          });
+        },
       });
       if (!mountedRef.current) return;
       // Non-destructive diff preview: let user inspect Before <-> After and Accept or Discard
@@ -1324,8 +1356,9 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
           setExportWarning(null);
           return;
         }
-        if (gapResearch || writeBackOpen || pendingSlideProposal) {
+        if (gapResearch || writeBackOpen || pendingSlideProposal || activeImagePicker) {
           setGapResearch(null);
+          setActiveImagePicker(null);
           setWriteBackOpen(false);
           setPendingSlideProposal(null);
           return;
@@ -1390,6 +1423,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
     overviewGridOpen,
     presentBlackout,
     gapResearch,
+    activeImagePicker,
     writeBackOpen,
     pendingSlideProposal,
     exportWarning,
@@ -2548,8 +2582,188 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
                     onPatchSlide={handlePatchCurrentSlide}
                     onJumpToTopic={onJumpToTopic ? handleJump : undefined}
                     onResearchGap={hasAi ? (tr) => void handleTriggerGapResearch(tr) : undefined}
+                    onOpenImagePicker={!readOnly ? (tr) => setActiveImagePicker(tr) : undefined}
                   />
                 )
+              )}
+
+              {/* Studio Slide / Card Visual Image Picker Popover */}
+              {activeImagePicker && !readOnly && (
+                <div
+                  role="dialog"
+                  aria-label={t.pitch.imagePickerTitle}
+                  className={`absolute bottom-4 right-4 z-40 w-[400px] max-w-[92vw] rounded-2xl border p-4 text-xs shadow-2xl backdrop-blur-xl ${
+                    isDark ? "border-white/15 bg-[#121725]/95 text-slate-100" : "border-slate-200 bg-white/95 text-slate-900"
+                  }`}
+                >
+                  <div className="mb-3 flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 font-bold text-indigo-500">
+                      <ImageIcon className="h-3.5 w-3.5" />
+                      {t.pitch.imagePickerTitle}
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      {(activeImagePicker.currentResourceId || activeImagePicker.currentImageUrl) && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            activeImagePicker.applySelection(null);
+                            setActiveImagePicker(null);
+                          }}
+                          className="rounded-full border border-red-400/40 px-2.5 py-0.5 text-[11px] font-semibold text-red-500 hover:bg-red-500/10"
+                        >
+                          {t.pitch.removeImageBtn}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setActiveImagePicker(null)}
+                        aria-label={t.pitch.closePanel}
+                        className="rounded p-1 opacity-70 hover:bg-black/10 hover:opacity-100 dark:hover:bg-white/10"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Upload Local Image */}
+                  <div className="mb-3">
+                    <label
+                      className={`flex cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-dashed px-3 py-2 text-[11.5px] font-semibold transition ${
+                        isDark
+                          ? "border-white/20 hover:border-indigo-400 hover:bg-indigo-500/10"
+                          : "border-slate-300 hover:border-indigo-400 hover:bg-indigo-50"
+                      }`}
+                    >
+                      {imageUploadBusy ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin text-indigo-500" />
+                      ) : (
+                        <Plus className="h-3.5 w-3.5 text-indigo-500" />
+                      )}
+                      <span>{t.pitch.uploadImageBtn}</span>
+                      <input
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp,image/gif"
+                        disabled={imageUploadBusy}
+                        className="hidden"
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          e.target.value = "";
+                          if (!file) return;
+                          setImageUploadBusy(true);
+                          void processImageFileForTopic(file)
+                            .then((res) => {
+                              if (!mountedRef.current || !res.ok) return;
+                              const resourceId = `img-${res.sha256.slice(0, 16)}`;
+                              const asset: InlineAsset = {
+                                resourceId,
+                                mimeType: res.mimeType,
+                                dataBase64: res.dataBase64,
+                                width: res.assetWidth,
+                                height: res.assetHeight,
+                                sha256: res.sha256,
+                              };
+                              // Pass asset atomically alongside the slide patch so gcUnreferencedAssets preserves it
+                              activeImagePicker.applySelection({
+                                imageResourceId: resourceId,
+                                imageAlt: file.name.slice(0, 120),
+                                asset,
+                              });
+                              setActiveImagePicker(null);
+                            })
+                            .catch(() => {
+                              // Keep picker open if file decode fails
+                            })
+                            .finally(() => {
+                              if (mountedRef.current) setImageUploadBusy(false);
+                            });
+                        }}
+                      />
+                    </label>
+                  </div>
+
+                  <div className="max-h-64 space-y-3 overflow-y-auto pr-0.5">
+                    {/* Mindmap Assets */}
+                    {Object.keys(doc.assets).length > 0 && (
+                      <div>
+                        <div className="mb-1.5 text-[10.5px] font-bold uppercase tracking-wider opacity-65">
+                          {t.pitch.imagePickerMapAssets}
+                        </div>
+                        <div className="grid grid-cols-3 gap-2">
+                          {Object.values(doc.assets).map((asset) => {
+                            const src = resolveInlineAssetImageSrc(asset);
+                            if (!src) return null;
+                            const isSelected = activeImagePicker.currentResourceId === asset.resourceId;
+                            return (
+                              <button
+                                key={asset.resourceId}
+                                type="button"
+                                onClick={() => {
+                                  activeImagePicker.applySelection({ imageResourceId: asset.resourceId });
+                                  setActiveImagePicker(null);
+                                }}
+                                className={`overflow-hidden rounded-lg border p-0.5 transition ${
+                                  isSelected
+                                    ? "border-indigo-500 ring-2 ring-indigo-500/40"
+                                    : isDark
+                                      ? "border-white/15 hover:border-white/35"
+                                      : "border-slate-200 hover:border-indigo-400"
+                                }`}
+                              >
+                                <img
+                                  src={src}
+                                  alt={asset.resourceId}
+                                  className="h-16 w-full rounded object-cover"
+                                />
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Web-Searched Verified Images from Current Session */}
+                    {discoveredWebImages.length > 0 && (
+                      <div>
+                        <div className="mb-1.5 text-[10.5px] font-bold uppercase tracking-wider opacity-65">
+                          {t.pitch.imagePickerWebAssets}
+                        </div>
+                        <div className="grid grid-cols-3 gap-2">
+                          {discoveredWebImages.map((img) => {
+                            const isSelected = activeImagePicker.currentImageUrl === img.imageUrl;
+                            return (
+                              <button
+                                key={img.imageUrl}
+                                type="button"
+                                title={img.title || img.domain || img.imageUrl}
+                                onClick={() => {
+                                  activeImagePicker.applySelection({
+                                    imageUrl: img.imageUrl,
+                                    imageSourceUrl: img.sourceUrl,
+                                    imageAlt: img.title?.slice(0, 160),
+                                  });
+                                  setActiveImagePicker(null);
+                                }}
+                                className={`overflow-hidden rounded-lg border p-0.5 text-left transition ${
+                                  isSelected
+                                    ? "border-indigo-500 ring-2 ring-indigo-500/40"
+                                    : isDark
+                                      ? "border-white/15 hover:border-white/35"
+                                      : "border-slate-200 hover:border-indigo-400"
+                                }`}
+                              >
+                                <img
+                                  src={img.imageUrl}
+                                  alt={img.title ?? ""}
+                                  className="h-16 w-full rounded object-cover"
+                                />
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </div>
               )}
 
               {/* Opt-In Web Gap Research Result Popover */}

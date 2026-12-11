@@ -92,6 +92,10 @@ function validateSseEventPayload(eventName: AiStreamEvent["event"], data: unknow
       return typeof data.slideId === "string" && typeof data.candidateText === "string" && Array.isArray(data.citations)
         ? ({ event: "pitch_gap_result", data } as unknown as AiStreamEvent)
         : null;
+    case "pitch_web_context":
+      return Array.isArray(data.sources) && Array.isArray(data.images)
+        ? ({ event: "pitch_web_context", data } as unknown as AiStreamEvent)
+        : null;
     case "error": {
       const code = mapHttpStatusToCode(500, typeof data.code === "string" ? data.code : undefined);
       const message =
@@ -291,6 +295,7 @@ const KNOWN_SSE_EVENTS = new Set<AiStreamEvent["event"]>([
   "pitch_qa",
   "pitch_slide_patch",
   "pitch_gap_result",
+  "pitch_web_context",
   "error",
   "done",
 ]);

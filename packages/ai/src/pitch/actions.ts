@@ -36,6 +36,7 @@ import {
   PitchGapResearchResultSchema,
   type PitchGapResearchResult,
   type PitchSlideOp,
+  type PitchWebContextEventData,
 } from "./protocol.js";
 import {
   buildPitchGroundingContext,
@@ -89,6 +90,7 @@ export interface SynthesizePitchDeckOptions {
   onStatus?: (stage: PitchStreamStatusStage) => void;
   onSlide?: (slide: PitchSlideV2, index: number, total: number) => void;
   onQa?: (qaBrief: PitchQaItem[]) => void;
+  onWebContext?: (ctx: PitchWebContextEventData) => void;
   onVerification?: (result: VerifyPitchDeckResult) => void;
   onEvent?: (event: AiStreamEvent) => void;
 }
@@ -107,6 +109,7 @@ export interface RunPitchSlideOpOptions {
   locale?: Locale;
   signal?: AbortSignal;
   onStatus?: (stage: PitchStreamStatusStage) => void;
+  onWebContext?: (ctx: PitchWebContextEventData) => void;
   onEvent?: (event: AiStreamEvent) => void;
 }
 
@@ -128,6 +131,7 @@ export interface ResearchPitchGapOptions {
   locale?: Locale;
   signal?: AbortSignal;
   onStatus?: (stage: PitchStreamStatusStage) => void;
+  onWebContext?: (ctx: PitchWebContextEventData) => void;
   onEvent?: (event: AiStreamEvent) => void;
 }
 
@@ -290,6 +294,12 @@ export function defaultPitchIntentForSheet(
   }
 
   const rawScenario = digest.intent?.scenario?.toLowerCase() ?? "";
+  const combinedGuideText = `${digest.rootTitle} ${digest.rootSubtitle ?? ""} ${digest.intent?.goal ?? ""}`;
+  const isVisualGuide =
+    /导览|指南|教程|科普|赏析|艺术|画作|博物馆|历史|攻略|入门|路线|学习|课程|读书|笔记|旅行|游记|guide|tour|gallery|museum|art|paint|history|explainer|study|course|handbook|travel|itinerary|culture/i.test(
+      combinedGuideText,
+    ) ||
+    (digest.tasks.total === 0 && digest.images.length >= 3);
   let scenario: PitchScenario = "executive_briefing";
   if (/decision|compare|trade.?off|选型|决策|对比/.test(rawScenario)) {
     scenario = "decision_review";
@@ -299,7 +309,9 @@ export function defaultPitchIntentForSheet(
     scenario = "product_launch";
   } else if (/project|review|retro|roadmap|复盘|进度|项目/.test(rawScenario)) {
     scenario = "project_review";
-  } else if (/teach|learn|study|explain|课程|教学|知识/.test(rawScenario)) {
+  } else if (/teach|learn|study|explain|课程|教学|知识|导览|赏析/.test(rawScenario)) {
+    scenario = "teaching_explainer";
+  } else if (isVisualGuide) {
     scenario = "teaching_explainer";
   } else if (
     digest.relationships.some((r) => r.semanticKind === "contradicts") ||
@@ -442,6 +454,7 @@ export async function synthesizePitchDeck(
     onStatus,
     onSlide,
     onQa,
+    onWebContext,
     onVerification,
     onEvent,
   } = opts;
@@ -450,8 +463,9 @@ export async function synthesizePitchDeck(
   const digest = extractPitchSignals(doc, sheet.id);
   const signalDigest = serializePitchSignalDigest(digest, 16_000);
   const topicHashMap = buildTopicHashMap(doc, sheet.id);
-  // Precompute grounding context ONCE for both live preview verification and final deck verification
-  const groundingContext = buildPitchGroundingContext(digest, { contextNotes, sourcePassages });
+  // Precompute grounding context (rebuilt dynamically if Worker streams verified `pitch_web_context`)
+  let webContext: PitchWebContextEventData | undefined;
+  let groundingContext = buildPitchGroundingContext(digest, { contextNotes, sourcePassages });
 
   const maxAllowedSlides = Math.min(PITCH_DECK_MAX_SLIDES, Math.max(outline.slides.length, existingSlides.length));
   const clampedStart =
@@ -496,6 +510,16 @@ export async function synthesizePitchDeck(
       onEvent?.(ev);
       if (ev.event === "status") {
         onStatus?.(ev.data.stage);
+      } else if (ev.event === "pitch_web_context") {
+        webContext = ev.data;
+        onWebContext?.(ev.data);
+        groundingContext = buildPitchGroundingContext(digest, {
+          contextNotes,
+          sourcePassages,
+          webSources: ev.data.sources,
+          researchBrief: ev.data.researchBrief,
+          verifiedImageUrls: ev.data.images.map((img) => img.imageUrl),
+        });
       } else if (ev.event === "pitch_slide") {
         const parsed = PitchSlideV2Schema.safeParse(ev.data.slide);
         if (!parsed.success) continue;
@@ -584,10 +608,17 @@ export async function synthesizePitchDeck(
     updatedAt: now,
   };
 
-  // Single authoritative Stage 3 full-deck verification (uses precomputed groundingContext)
+  // Single authoritative Stage 3 full-deck verification (uses precomputed or web-enriched groundingContext)
   const verification = verifyPitchDeck(rawDeck, digest, {
     contextNotes,
     sourcePassages,
+    ...(webContext
+      ? {
+          webSources: webContext.sources,
+          researchBrief: webContext.researchBrief,
+          verifiedImageUrls: webContext.images.map((img) => img.imageUrl),
+        }
+      : {}),
     groundingContext,
   });
 
@@ -639,6 +670,7 @@ export async function runPitchSlideOp(
     sourcePassages,
     signal,
     onStatus,
+    onWebContext,
     onEvent,
   } = opts;
   const sheet = resolveSheet(doc, sheetId);
@@ -656,7 +688,7 @@ export async function runPitchSlideOp(
   const digest = extractPitchSignals(doc, sheet.id);
   const signalDigest = serializePitchSignalDigest(digest, 16_000);
   const topicHashMap = buildTopicHashMap(doc, sheet.id);
-  const groundingContext = buildPitchGroundingContext(digest, { contextNotes, sourcePassages });
+  let groundingContext = buildPitchGroundingContext(digest, { contextNotes, sourcePassages });
 
   let patchedSlide: PitchSlideV2 | null = null;
   let qaAdditions: PitchQaItem[] | undefined;
@@ -688,6 +720,15 @@ export async function runPitchSlideOp(
     onEvent?.(ev);
     if (ev.event === "status") {
       onStatus?.(ev.data.stage);
+    } else if (ev.event === "pitch_web_context") {
+      onWebContext?.(ev.data);
+      groundingContext = buildPitchGroundingContext(digest, {
+        contextNotes,
+        sourcePassages,
+        webSources: ev.data.sources,
+        researchBrief: ev.data.researchBrief,
+        verifiedImageUrls: ev.data.images.map((img) => img.imageUrl),
+      });
     } else if (ev.event === "pitch_slide_patch") {
       const parsed = PitchSlideV2Schema.safeParse(ev.data.slide);
       if (!parsed.success) {

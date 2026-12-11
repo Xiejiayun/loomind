@@ -2,12 +2,13 @@ import React, { useEffect, useRef, useState } from "react";
 import {
   PITCH_STAGE_HEIGHT_PX,
   PITCH_STAGE_WIDTH_PX,
+  type InlineAsset,
   type Locale,
   type MindmapDocument,
   type PitchSlideV2,
   type PresentationThemeSpec,
 } from "@loomind/core";
-import { SlideRenderer, type GapResearchTrigger } from "./SlideRenderer.js";
+import { SlideRenderer, type GapResearchTrigger, type ImagePickerTrigger } from "./SlideRenderer.js";
 
 // ============================================================================
 // SlideStage: Responsive 16:9 Canonical Scaled Stage (1600×900 -> container fit)
@@ -25,9 +26,10 @@ export interface SlideStageProps {
   mode: "studio" | "present";
   showEpistemicBadges?: boolean;
   readOnly?: boolean;
-  onPatchSlide?: (patch: Partial<PitchSlideV2>) => void;
+  onPatchSlide?: (patch: Partial<PitchSlideV2>, opts?: { asset?: InlineAsset }) => void;
   onJumpToTopic?: (topicId: string) => void;
   onResearchGap?: (trigger: GapResearchTrigger) => void;
+  onOpenImagePicker?: (trigger: ImagePickerTrigger) => void;
 }
 
 export const SlideStage: React.FC<SlideStageProps> = ({
@@ -44,6 +46,7 @@ export const SlideStage: React.FC<SlideStageProps> = ({
   onPatchSlide,
   onJumpToTopic,
   onResearchGap,
+  onOpenImagePicker,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const [scale, setScale] = useState(0.5);
@@ -106,6 +109,7 @@ export const SlideStage: React.FC<SlideStageProps> = ({
             onPatchSlide={onPatchSlide}
             onJumpToTopic={onJumpToTopic}
             onResearchGap={onResearchGap}
+            onOpenImagePicker={onOpenImagePicker}
           />
         </div>
       </div>
@@ -126,7 +130,10 @@ export interface SlideThumbnailProps {
 
 function slideUsesDocContent(slide: PitchSlideV2): boolean {
   return slide.blocks.some(
-    (b) => b.kind === "subtree-diagram" || (b.kind === "visual-media" && b.mediaKind === "image"),
+    (b) =>
+      b.kind === "subtree-diagram" ||
+      (b.kind === "visual-media" && b.mediaKind === "image") ||
+      (b.kind === "cards" && b.items.some((it) => Boolean(it.imageResourceId))),
   );
 }
 
