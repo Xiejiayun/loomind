@@ -376,7 +376,7 @@ export const pitchOverrides: EditorMessages["pitch"] = {
   closePanel: "Schließen",
   exportReadinessTitle: "Prüfung vor dem Export",
   exportReadinessPlaceholderItem: (count, slides) =>
-    `${count} ungeprüfte Platzhalter ([TBD] / unbestätigte Zahlen) auf ${slides} Folie(n) offen.`,
+    `${count} Inhalte auf ${slides} Folie(n) müssen überprüft werden.`,
   exportReadinessStaleItem: (updated, deleted) =>
     `${updated + deleted} Folie(n) verweisen auf geänderte oder gelöschte Knoten (${updated} aktualisiert · ${deleted} gelöscht). Ungeprüfte Aussagen werden beim Export herabgestuft.`,
   exportReadinessNote: "Zuerst im Studio prüfen oder den aktuellen Stand trotzdem als .pptx exportieren.",

@@ -376,7 +376,7 @@ export const pitchOverrides: EditorMessages["pitch"] = {
   closePanel: "Fechar",
   exportReadinessTitle: "Verificação antes de exportar",
   exportReadinessPlaceholderItem: (count, slides) =>
-    `Restam ${count} espaço(s) não verificado(s) ([TBD] / números sem confirmação) em ${slides} slide(s).`,
+    `${count} item(ns) de conteúdo precisam de verificação em ${slides} slide(s).`,
   exportReadinessStaleItem: (updated, deleted) =>
     `${updated + deleted} slide(s) citam nós alterados ou excluídos (${updated} atualizados · ${deleted} excluídos). Afirmações não revisadas serão rebaixadas ao exportar.`,
   exportReadinessNote: "Revise primeiro no Estúdio ou exporte o rascunho atual para .pptx mesmo assim.",

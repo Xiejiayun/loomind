@@ -467,7 +467,7 @@ deck. Its four-card overview was visually inspected; no source content was edite
 All 1,997 local evidence files were copied and SHA-256 verified before the old
 worktree was removed. Step 6 starts from the deployed merge SHA above.
 
-### Step 6 — chart readability and numeric fidelity (validated; release pending)
+### Step 6 — chart readability and numeric fidelity (released)
 
 Follow step 5 with a separate PR from its successfully deployed main. Long units
 currently repeat on every axis tick and can hide the numeric value. Multiple
@@ -588,7 +588,20 @@ These are local second-animation-frame paint proxies with mocked fonts, not fiel
 Web Vitals or a statistically established speedup. The paired cold comparison
 remains part of step 9's integrated acceptance.
 
-### Step 6b — chart source association (pending)
+PR [#263](https://github.com/Xiejiayun/loomind/pull/263) passed all PR checks and
+merged as `393eb26fdb615b037749f2332a939bc91a78d43a`. Production run
+[48868946543](https://github.com/Xiejiayun/loomind/actions/runs/48868946543) passed
+reusable CI, recovery capture, schema and HTTP/API checks, and exact version
+confirmation. No migrations were pending. Worker
+`164c4cdd-c616-40bf-9b18-1462c41538e1` received 100% of traffic and its tag matched
+the full merge SHA on the first observation. The sanitized verification artifact
+was preserved locally. A fresh production reload passed read-only Pitch entry,
+slide selection, Studio/Present Notes, overview and return-to-Studio checks on the
+existing Monet deck. This non-chart production smoke complements the local
+synthetic chart validation above; it does not extend its scope. All 6,302 local
+evidence files were copied and SHA-256 verified before the old worktree was removed.
+
+### Step 6b — chart source association (validated; release pending)
 
 A separate five-case characterization reproduces an AI-verifier content gap.
 With source Sensor A = 120 ms and Sensor B = 240 ms, the control passes, but so do
@@ -599,13 +612,54 @@ series, unit and value association. All four incorrect cases remain chart blocks
 with no verification issues. This is independent of faithful rendering of saved
 source data and requires its own PR after step 6 deploys.
 
-Establish a narrowly defined source-tuple contract from actual chart candidates
-and evidence, allowing justified source reordering/subsets while quarantining
-unestablished associations explicitly. Inspect the generation prompts and prose /
-research paths before changing compatibility. Preserve original evidence and
-unsupported-data warnings; numeric coincidence or successful schema validation
-does not prove a chart's claim. Reuse the five characterization cases as negative
-regressions alongside legitimate generated charts.
+This round aligns verification with the existing prompt's verified CHART CANDIDATE
+contract. One structured candidate must establish every category, series, unit
+and value together. Names and units match exactly except surrounding whitespace;
+legitimate subsets and reordering move complete data vectors. Ambiguous source
+identity, incompatible units, unsupported explicit citations/locators and mixed
+candidate data produce a visible verification gap. References are inspected before
+pruning, and accepted charts add the candidate parent and selected point topics to
+the existing source-hash dependency union. Numeric coincidence alone is insufficient.
+
+Compatibility change: prose, context notes, source passages and web-research
+numbers no longer authorize an AI chart by themselves. Their supported facts
+retain the existing text/KPI/table paths; chart-specific prompts request comparable
+numeric topic properties. This is an unverified association, not an assertion that
+the individual figures were fabricated. Ordinary opening, manual saving, importing
+and exporting of saved decks do not invoke this AI verifier. Explicit AI generation,
+resume and slide operations do, including operations that rewrite speaker notes.
+Slide operations retain the original document until the user accepts the proposal.
+The before/after speaker-script preview defect remains part of step 7.
+
+Rejected charts become explicit gap blocks while valid neighboring content,
+caption text, existing speaker notes and distinct prior warnings are retained.
+The warning drives existing readiness and delivery surfaces and survives
+placeholder caps and layout excerpts.
+
+Final local validation passed lint, typecheck, 1,297 unit tests in 114 files,
+53 CI/release script tests, build and actual installed-package verification. The
+98 new unit cases cover tuple matching, attribution, duplicate labels, staleness,
+three prose-source compatibility paths and HTTP SSE generation/resume/slide
+operations, including a speaker-notes-only response. The installed consumer also
+checks a compiler-generated chart and rejects swapped values through the compiled
+public AI API. Its existing Node entrypoint, AI streaming, CSS, React editing and
+Chinese PDF checks passed.
+
+Four Chromium/WebKit workflows passed using controlled SSE, two initial slide
+archetypes and desktop 1280x900 viewports. They check saved manual chart opening,
+Before/After, unchanged backup after Discard, target-only changes after Accept,
+reopening, and actual PPTX downloads with persistent warnings and author notes.
+All four screenshots were reviewed. Source and built-asset hashes were unchanged
+through the run, no page errors occurred, and the owned preview service stopped.
+Run with `pnpm exec playwright test apps/web/e2e/pitch-chart-grounding.spec.ts`;
+this acceptance used `CI=1 --retries=0 --workers=1 --trace retain-on-failure` to
+require a fresh local server. It is not mobile or real-provider AI validation.
+
+Earlier diagnostics are retained: two existing Worker history tests timed out at
+5 seconds on the first full run; isolated diagnostics and the unchanged full retry
+passed without altering assertions or timeouts. CI script fixtures initially
+failed `git add` under the host's CRLF safety settings; all 53 passed with only
+process-local `core.autocrlf=false`, preserving `safecrlf` and repository settings.
 
 ### Step 7 — complete source editing access (pending)
 

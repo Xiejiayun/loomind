@@ -3,6 +3,7 @@ import {
   collectPitchSlideSourceTopicIds,
   computeSlideLayout,
   getPresentationTheme,
+  getPitchGroundingClaimKey,
   getPitchGroundedTextEntries,
   getPitchTextSurfaceEntries,
   limitPitchGroundingWarnings,
@@ -13,6 +14,7 @@ import {
   type CardsSlideBlock,
   type GroundedText,
   type PitchDeckV2,
+  type PitchGroundingWarning,
   type PitchQaItem,
   type PitchSignalDigest,
   type PitchSlideV2,
@@ -24,6 +26,7 @@ import {
 } from "@loomind/core";
 import type { AiSourcePassageInput } from "../protocol.js";
 import type { PitchWebContextSource } from "./protocol.js";
+import { arePitchChartValuesEqual, matchPitchChartSource, type PitchChartSourceMatch } from "./chart-grounding.js";
 
 // ============================================================================
 // Stage 3 Deterministic Pitch Grounding & Quality Verifier (@loomind/ai)
@@ -794,9 +797,7 @@ export function buildPitchGroundingContext(
 function isPlainNumberAllowed(val: number, allowedPlainNumbers: ReadonlySet<number>): boolean {
   if (allowedPlainNumbers.has(val)) return true;
   for (const allowed of allowedPlainNumbers) {
-    // Allow only floating-point arithmetic noise; a fixed epsilon accepts invented tiny values.
-    const tolerance = Number.EPSILON * 4 * Math.max(Math.abs(allowed), Math.abs(val));
-    if (Math.abs(allowed - val) <= tolerance) return true;
+    if (arePitchChartValuesEqual(allowed, val)) return true;
   }
   return false;
 }
@@ -1113,7 +1114,9 @@ function repairArchetypeGates(
   ctx: PitchGroundingContext,
   digest: PitchSignalDigest,
   issues: PitchVerificationIssue[],
-): { ungroundedChartNumbers: number } {
+  chartMatches: readonly (PitchChartSourceMatch | undefined)[],
+  groundingWarnings: PitchGroundingWarning[],
+): { ungroundedChartNumbers: number; chartRepaired?: boolean } {
   const {
     validTopicIds,
     validCitationIds,
@@ -1128,8 +1131,9 @@ function repairArchetypeGates(
   let chartRepaired = false;
   let quoteRepaired = false;
   let ungroundedChartNumbers = 0;
+  const usedBlockIds = new Set(slide.blocks.map((block) => block.id));
 
-  for (const blk of slide.blocks) {
+  for (const [blockIndex, blk] of slide.blocks.entries()) {
     if (blk.kind === "subtree-diagram") {
       if (!validTopicIds.has(blk.rootTopicId)) {
         const fallbackBranch =
@@ -1233,18 +1237,12 @@ function repairArchetypeGates(
     }
 
     if (blk.kind === "visual-media" && blk.mediaKind === "chart") {
-      const cats = blk.categories ?? [];
       const series = blk.series ?? [];
-      const structuralValid =
-        Boolean(blk.chartType) &&
-        cats.length >= 2 &&
-        series.length >= 1 &&
-        series.every(
-          (s) =>
-            s.name.trim().length > 0 &&
-            s.values.length === cats.length &&
-            s.values.every((v) => typeof v === "number" && Number.isFinite(v)),
-        );
+      // These results use the original caption refs. Rechecking after pruning could
+      // turn an explicit wrong attribution into the supported no-ref path.
+      const match = chartMatches[blockIndex];
+      if (!match) throw new Error("Missing original chart source verification result");
+      const structuralValid = match.matched || match.reason !== "invalid-structure";
 
       const ungroundedValues: number[] = [];
       if (structuralValid) {
@@ -1255,55 +1253,47 @@ function repairArchetypeGates(
         }
       }
 
-      if (!structuralValid || ungroundedValues.length > 0) {
+      if (!match.matched) {
         chartRepaired = true;
         ungroundedChartNumbers += ungroundedValues.length;
+        const explanation = !structuralValid
+          ? "Chart data is incomplete: provide at least two categories with matching finite series."
+          : "Chart source association is unverified. The source does not establish these categories, series, units and values together.";
         issues.push({
           code: "chart_gate_repaired",
           slideId: slide.slideId,
-          message: !structuralValid
-            ? "Repaired chart block failing structural gate (>=2 categories, matching finite series)."
-            : `Flagged/repaired chart block containing ungrounded series number(s): ${ungroundedValues.slice(0, 6).join(", ")}.`,
+          message: `${explanation} (${match.reason})`,
           repaired: true,
         });
-        if (slide.archetype === "split-insight-visual") {
-          // On split-insight-visual, drop the ungrounded chart block so archetype repairs cleanly to structured-list
-          if (blk.caption?.text) {
-            nextBlocks.push({
-              kind: "callout",
-              id: derivedBlockId(blk.id, "gap"),
-              tone: "gap",
-              label: "Chart Data Verification Needed",
-              content: {
-                ...blk.caption,
-                epistemic: "placeholder",
-                groundingWarning: ungroundedValues.length > 0
-                  ? `Verify ungrounded chart values: ${ungroundedValues.slice(0, 4).join(", ")}`
-                  : "Chart series incomplete",
-                placeholderPrompt: "Attach verified comparable numeric series before rendering chart",
-              },
-            });
-          }
-        } else {
-          // On non-split slides too, quarantine fabricated chart series into an explicit gap callout
-          // so ungrounded numbers are never rendered as a visual chart.
-          nextBlocks.push({
-            kind: "callout",
-            id: derivedBlockId(blk.id, "gap"),
-            tone: "gap",
-            label: "Chart Data Verification Needed",
-            content: {
-              text: blk.caption?.text || "Chart series requires source verification",
-              epistemic: "placeholder",
-              sourceRefs: blk.caption?.sourceRefs ?? [],
-              groundingWarning:
-                ungroundedValues.length > 0
-                  ? `Verify ungrounded chart series value(s): ${ungroundedValues.slice(0, 4).join(", ")}`.slice(0, 240)
-                  : "Chart series incomplete",
-              placeholderPrompt: "Replace chart series with verified source data",
-            },
+        if (blk.caption?.groundingWarning && blk.caption.groundingWarning !== explanation &&
+          !groundingWarnings.some((warning) => warning.key === `overflow:chart:${blockIndex}:original:${blk.id}` &&
+            warning.message === blk.caption?.groundingWarning)) {
+          // A separate caption defect is a separate warning, not a second copy of
+          // this chart warning. Preserve its complete bounded message and identity.
+          groundingWarnings.push({
+            key: `overflow:chart:${blockIndex}:${blk.id}`.slice(0, 160),
+            message: blk.caption.groundingWarning,
+            claimKey: getPitchGroundingClaimKey(blk.caption, "CHART"),
           });
         }
+        let suffix = blockIndex + 1;
+        let gapId = derivedBlockId(blk.id, `gap-${suffix}`);
+        while (usedBlockIds.has(gapId)) gapId = derivedBlockId(blk.id, `gap-${++suffix}`);
+        usedBlockIds.add(gapId);
+        nextBlocks.push({
+          kind: "callout",
+          id: gapId,
+          tone: "gap",
+          label: structuralValid ? "Chart Source Verification Needed" : "Chart Data Verification Needed",
+          content: {
+            ...blk.caption,
+            text: blk.caption?.text || explanation,
+            epistemic: "placeholder",
+            sourceRefs: blk.caption?.sourceRefs ?? [],
+            groundingWarning: explanation,
+            placeholderPrompt: "Add comparable numeric topic properties and use their exact categories, series and units.",
+          },
+        });
       } else {
         nextBlocks.push(blk);
       }
@@ -1368,6 +1358,15 @@ function repairArchetypeGates(
   }
 
   slide.blocks = nextBlocks;
+
+  if (chartRepaired) {
+    // Keep every neighboring block and the visible gap, even if an earlier block
+    // already contains five bullets. Layout owns excerpts; repair must not discard
+    // source content through the generic archetype-to-bullets fallback below.
+    slide.archetype = "structured-list";
+    delete slide.variant;
+    return { ungroundedChartNumbers, chartRepaired };
+  }
 
   // Slide-level archetype gate checks & clean downgrades
   if (slide.archetype === "quadrant-2x2") {
@@ -1622,6 +1621,23 @@ export function verifyPitchSlide(
   // 1. Track the content's actual topic dependencies, not only generator-supplied
   // page metadata. Page anchors never replace claim-level refs or quote scopes.
   const validDependencies = new Set(collectPitchSlideSourceTopicIds(clone).filter((id) => validTopicIds.has(id)));
+  // Block IDs are not unique in the persisted schema; preserve raw ordinal identity
+  // before GroundedText reference pruning or any archetype repair.
+  const chartMatches = clone.blocks.map((block, index) => {
+    if (block.kind !== "visual-media" || block.mediaKind !== "chart") return undefined;
+    const result = matchPitchChartSource(block, digest);
+    if (result.matched) result.sourceTopicIds.forEach((id) => validDependencies.add(id));
+    else if (block.caption?.groundingWarning) {
+      // Reference checks below may replace a caption warning with a new one. Keep
+      // the original defect as well when this chart will become a verification gap.
+      groundingWarnings.push({
+        key: `overflow:chart:${index}:original:${block.id}`,
+        message: block.caption.groundingWarning,
+        claimKey: getPitchGroundingClaimKey(block.caption, "CHART"),
+      });
+    }
+    return result;
+  });
   for (const tid of clone.sourceTopicIds ?? []) {
     if (!validTopicIds.has(tid)) {
       issues.push({
@@ -1825,14 +1841,16 @@ export function verifyPitchSlide(
     groundingCtx,
     digest,
     issues,
+    chartMatches,
+    groundingWarnings,
   );
   ungroundedNumberCount += gateRes.ungroundedChartNumbers;
-  if (gateRes.ungroundedChartNumbers > 0 && clone.headlineEpistemic === "source") {
+  if (gateRes.chartRepaired && clone.headlineEpistemic === "source") {
     clone.headlineEpistemic = "synthesis";
     issues.push({
       code: "HEADLINE_EPISTEMIC_DOWNGRADED",
       slideId: clone.slideId,
-      message: "Downgraded headlineEpistemic from \"source\" due to ungrounded chart series values.",
+      message: "Downgraded headlineEpistemic from \"source\" because the chart's source association or structure could not be verified.",
       repaired: true,
     });
   }
