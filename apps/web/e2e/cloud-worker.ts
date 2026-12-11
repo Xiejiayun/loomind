@@ -20,6 +20,8 @@ interface CloudServer {
 
 // Ordered child-before-parent so foreign keys without ON DELETE CASCADE stay valid.
 const CLOUD_TABLES = [
+  "ai_search_cache",
+  "mindmap_topic_embeddings",
   "idempotency_keys",
   "mindmap_review_mentions",
   "content_blob_refs",

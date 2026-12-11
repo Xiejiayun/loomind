@@ -67,6 +67,8 @@ export interface EditorAiRuntime {
   transport: AiTransport;
   config: AiConfigResponse | null;
   loading?: boolean;
+  /** Optional authenticated host proxy for decoding and storing AI image thumbnails. */
+  imageProxyUrlBuilder?: (externalUrl: string) => string;
   onMeta?: (meta: AiStreamMeta) => void;
   onRefreshConfig?: () => void;
   onUpgradeToPro?: () => void;

@@ -489,6 +489,7 @@ export const TopicCard: React.FC<TopicCardProps> = React.memo(
                 style={{ maxWidth: Math.min(topic.image.width, 220), maxHeight: Math.min(topic.image.height, 140) }}
                 draggable={false}
                 onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = "none"; }}
+                onLoad={(e) => { e.currentTarget.style.removeProperty("display"); }}
               />
             );
           })()}
@@ -508,6 +509,7 @@ export const TopicCard: React.FC<TopicCardProps> = React.memo(
                   style={{ maxWidth: Math.min(topic.image.width, 160), maxHeight: Math.min(topic.image.height, 120) }}
                   draggable={false}
                   onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = "none"; }}
+                  onLoad={(e) => { e.currentTarget.style.removeProperty("display"); }}
                 />
               );
             })()}
@@ -724,6 +726,7 @@ export const TopicCard: React.FC<TopicCardProps> = React.memo(
                   style={{ maxWidth: Math.min(topic.image.width, 160), maxHeight: Math.min(topic.image.height, 120) }}
                   draggable={false}
                   onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = "none"; }}
+                  onLoad={(e) => { e.currentTarget.style.removeProperty("display"); }}
                 />
               );
             })()}

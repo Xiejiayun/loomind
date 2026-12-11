@@ -18,7 +18,8 @@ import {
   consumePitchTokenStream,
   runMockPitchStream,
 } from "./ai-pitch.js";
-import type { MediaSearchOutcome, SearchImageResult, SearchSource } from "./ai-search.js";
+import { mergeSearchImages, normalizeImageDedupeKey, type MediaSearchOutcome, type SearchImageResult, type SearchSource } from "./ai-search.js";
+import { resolveImageEvidence } from "./ai-image-evidence.js";
 import { readSseFrames } from "./sse.js";
 import {
   abortable,
@@ -1355,7 +1356,7 @@ function normalizeImageSubjectKey(img: SearchImageResult): string {
   return `url:${img.imageUrl}`;
 }
 
-function collectMapNodesForImages(root: Record<string, unknown>): MapImageCandidateNode[] {
+function collectMapNodesForImages(root: Record<string, unknown>, includeIllustrated = false): MapImageCandidateNode[] {
   const nodes: MapImageCandidateNode[] = [];
   const walk = (node: Record<string, unknown>, path: string, depth: number, parentTitle?: string) => {
     const title = typeof node.title === "string" ? node.title.trim() : "";
@@ -1365,7 +1366,7 @@ function collectMapNodesForImages(root: Record<string, unknown>): MapImageCandid
       : [];
     const isLeaf = validChildren.length === 0;
     const citationUrls = extractNodeCitationUrls(node);
-    if (title && !node.image) {
+    if (title && (includeIllustrated || !node.image)) {
       nodes.push({
         path,
         depth,
@@ -1931,170 +1932,142 @@ function pickBestMatchingImageForTarget(
 /**
  * Matches verified search images (either arriving asynchronously via `req.pendingMediaSearch`
  * or already fetched in `req.searchImages` before generation) onto un-illustrated mind-map
- * nodes, then patches verified HTTPS images directly into the matching nodes and emits one
- * final incremental `map_patch` without disturbing any existing node titles or structure.
+ * nodes. Evidence patches are published before subsequent network waits without disturbing
+ * any existing node titles or structure; a later timeout cannot discard them.
  */
-async function applyProgressiveMediaEnrichment(
+export async function applyProgressiveMediaEnrichment(
   env: Env | undefined,
   req: GroundedAiRequest,
   primaryMap: Record<string, unknown>,
   emit: StreamEmit,
   signal: AbortSignal,
+  onProgress?: (map: Record<string, unknown>) => void,
 ): Promise<{ enrichedMap: Record<string, unknown>; attachedCount: number; images: SearchImageResult[] }> {
+  signal.throwIfAborted();
   if (req.intent !== "generate_map") {
     return { enrichedMap: primaryMap, attachedCount: 0, images: [] };
   }
-  const hasPreFetchedImages = Array.isArray(req.searchImages) && req.searchImages.length > 0;
-  if (!req.pendingMediaSearch && !hasPreFetchedImages) {
-    return { enrichedMap: primaryMap, attachedCount: 0, images: [] };
+  let mediaImages = mergeSearchImages(req.searchImages ?? []);
+  let evidenceSources = req.searchResults ?? [];
+  const root = primaryMap.root as Record<string, unknown> | undefined;
+  if (!root || typeof root !== "object" || (mediaImages.length === 0 && !req.pendingMediaSearch)) {
+    return { enrichedMap: primaryMap, attachedCount: 0, images: mediaImages };
   }
 
   const isEn = Boolean(req.locale && !isChineseLocale(req.locale));
-  const mediaImages: SearchImageResult[] = [];
-  const seenCandidateImages = new Set<string>();
-  const addCandidateImage = (img: SearchImageResult) => {
-    const key = img.imageUrl.trim();
-    if (!key || seenCandidateImages.has(key)) return;
-    seenCandidateImages.add(key);
-    mediaImages.push(img);
-  };
-  for (const img of req.searchImages ?? []) addCandidateImage(img);
-  if (req.pendingMediaSearch) {
-    const media = await abortable(req.pendingMediaSearch, signal);
-    signal.throwIfAborted();
-    for (const img of media.images) addCandidateImage(img);
-  }
-
-  if (mediaImages.length === 0) {
-    return { enrichedMap: primaryMap, attachedCount: 0, images: [] };
-  }
-
-  const root = primaryMap.root as Record<string, unknown> | undefined;
-  if (!root || typeof root !== "object") {
-    return { enrichedMap: primaryMap, attachedCount: 0, images: mediaImages };
-  }
-
-  const existing = collectExistingMapImages(root);
-  // If pre-fetched images were already attached directly by the main model (and no async
-  // media search brought new images), skip redundant post-generation matching.
-  if (!req.pendingMediaSearch && existing.usedImages.size > 0) {
-    return { enrichedMap: primaryMap, attachedCount: 0, images: mediaImages };
-  }
-
-  const availableImages = mediaImages.filter((img) => {
-    if (existing.usedImages.has(img.imageUrl)) return false;
-    return !existing.usedSubjects.has(normalizeImageSubjectKey(img));
-  });
-  if (availableImages.length === 0) {
-    return { enrichedMap: primaryMap, attachedCount: 0, images: mediaImages };
-  }
-
-  const candidates = collectMapNodesForImages(root);
-  if (candidates.length === 0) {
-    return { enrichedMap: primaryMap, attachedCount: 0, images: mediaImages };
-  }
-
   const enrichStep = { id: "media-enrich", phase: "execute" };
-  emit("step", {
-    ...enrichStep,
-    status: "running",
-    title: isEn
-      ? `Matching ${availableImages.length} ${availableImages.length === 1 ? "image" : "images"} to map…`
-      : `正在为导图匹配 ${availableImages.length} 张图片…`,
-  });
-
-  const modelOutcome = env
-    ? await resolveImageAssignmentsWithFastModel(env, candidates, availableImages, signal)
-    : null;
-  signal.throwIfAborted();
-
-  // Always compute deterministic matches (exact citation URL overlap + lexical specificity) so
-  // even when the semantic matcher times out, fails, or under-matches obvious shared-source nodes,
-  // verified images still attach to their exact nodes without ever forcing images onto root/branches.
-  const heuristicAssignments = matchImagesToMapNodesHeuristically(candidates, availableImages);
-  const assignments = new Map<string, SearchImageResult>();
-  const usedUrls = new Set<string>(existing.usedImages);
-  const usedSubjects = new Set<string>(existing.usedSubjects);
+  const enrichedMap = structuredClone(primaryMap);
+  const clonedRoot = enrichedMap.root as Record<string, unknown>;
+  const existing = collectExistingMapImages(clonedRoot);
+  const usedUrls = new Set([...existing.usedImages].map(normalizeImageDedupeKey));
+  const usedSubjects = new Set(existing.usedSubjects);
+  const allCandidates = collectMapNodesForImages(clonedRoot, true);
+  const allByPath = new Map(allCandidates.map((candidate) => [candidate.path, candidate]));
+  const candidates = allCandidates.filter((candidate) => !candidate.node.image);
+  const byPath = new Map(candidates.map((c) => [c.path, c]));
+  const reservedUrls = new Set<string>();
+  let attachedCount = 0;
   let semanticCount = 0;
-  let heuristicCount = 0;
-
-  const tryAddAssignment = (path: string, img: SearchImageResult, source: "semantic" | "heuristic") => {
-    if (assignments.has(path)) return;
-    const subjectKey = normalizeImageSubjectKey(img);
-    if (usedUrls.has(img.imageUrl) || usedSubjects.has(subjectKey)) return;
-    assignments.set(path, img);
-    usedUrls.add(img.imageUrl);
-    usedSubjects.add(subjectKey);
-    if (source === "semantic") semanticCount += 1;
-    else heuristicCount += 1;
+  let evidenceCount = 0;
+  let modelOutcome: SemanticMatcherOutcome | null = null;
+  let interruption: "timeout" | "error" | undefined;
+  const remainingImages = () => mediaImages.filter((img) => !usedUrls.has(normalizeImageDedupeKey(img.imageUrl)) && !reservedUrls.has(normalizeImageDedupeKey(img.imageUrl)) && !usedSubjects.has(normalizeImageSubjectKey(img)));
+  const remainingNodes = () => candidates.filter((c) => !c.node.image);
+  const counts = () => {
+    const assigned = mediaImages.filter((img) => usedUrls.has(normalizeImageDedupeKey(img.imageUrl))).length;
+    return { found: mediaImages.length, assigned, pending: mediaImages.length - assigned };
   };
-
-  if (modelOutcome) {
-    for (const [path, img] of modelOutcome.assignments.entries()) {
-      tryAddAssignment(path, img, "semantic");
-    }
-  }
-  const byPath = new Map<string, MapImageCandidateNode>(candidates.map((c) => [c.path, c]));
-  for (const [path, img] of heuristicAssignments.entries()) {
-    const cand = byPath.get(path);
-    // When the semantic matcher ran and succeeded, only supplement with deterministic matches
-    // for non-root nodes so we never re-pollute the root node that the semantic model kept clean.
-    if (modelOutcome && (!cand || cand.depth === 0)) continue;
-    tryAddAssignment(path, img, "heuristic");
-  }
-
-  if (assignments.size > 0) {
-    const cloned = structuredClone(primaryMap);
-    const clonedRoot = cloned.root as Record<string, unknown> | undefined;
-    const clonedByPath = clonedRoot && typeof clonedRoot === "object"
-      ? new Map<string, MapImageCandidateNode>(collectMapNodesForImages(clonedRoot).map((c) => [c.path, c]))
-      : new Map<string, MapImageCandidateNode>();
-
-    let attachedCount = 0;
-    for (const [path, img] of assignments.entries()) {
-      const target = clonedByPath.get(path);
-      if (!target || target.node.image) continue;
+  const countTitle = () => {
+    const { found, assigned, pending } = counts();
+    return isEn ? `Found ${found} images · assigned ${assigned} · pending ${pending}` : `找到 ${found} 张图片 · 已配 ${assigned} 张 · 待确认 ${pending} 张`;
+  };
+  const attach = (assignments: Map<string, SearchImageResult>, source: "evidence" | "semantic") => {
+    let changed = false;
+    for (const [path, img] of assignments) {
+      const target = byPath.get(path);
+      const subject = normalizeImageSubjectKey(img);
+      // Evidence still reserves a subject when its exact node already has a manual image.
+      // Do not hand that candidate to a model which can only see the other empty nodes.
+      if (source === "evidence" && allByPath.get(path)?.node.image) reservedUrls.add(normalizeImageDedupeKey(img.imageUrl));
+      if (!target || target.node.image || usedUrls.has(normalizeImageDedupeKey(img.imageUrl)) || usedSubjects.has(subject)) continue;
       target.node.image = {
         url: img.imageUrl,
         ...(img.sourceUrl ? { sourceUrl: img.sourceUrl } : {}),
-        alt: (img.title || target.title).slice(0, 120),
+        alt: (img.title && !/^img[-_\s]?\d+$/i.test(img.title) ? img.title : target.title).slice(0, 120),
         pos: "top",
       };
+      usedUrls.add(normalizeImageDedupeKey(img.imageUrl));
+      usedSubjects.add(subject);
       attachedCount += 1;
+      if (source === "evidence") evidenceCount += 1;
+      else semanticCount += 1;
+      changed = true;
     }
+    if (changed) {
+      // Publish a snapshot before any further network await. A later model timeout must not
+      // discard these assignments, nor mutate an already emitted event by reference.
+      const snapshot = structuredClone(enrichedMap);
+      if (onProgress) onProgress(snapshot);
+      else emit("map_patch", { partial: snapshot });
+      emit("step", { ...enrichStep, status: "running", title: countTitle(), count: counts().assigned });
+    }
+  };
 
-    if (attachedCount > 0) {
-      const matchDetail =
-        semanticCount > 0 && heuristicCount > 0
-          ? (isEn ? `semantic:${semanticCount} · fallback:${heuristicCount}` : `语义匹配 ${semanticCount} · 规则补充 ${heuristicCount}`)
-          : semanticCount > 0
-            ? (isEn ? `semantic (${modelOutcome?.model ?? "model"})` : `语义匹配（${modelOutcome?.model ?? "模型"}）`)
-            : (isEn ? "matched via source URL / title" : "通过来源链接或标题匹配");
-      emit("step", {
-        ...enrichStep,
-        status: "done",
-        count: attachedCount,
-        detail: matchDetail,
-        title: isEn
-          ? `Added ${attachedCount} ${attachedCount === 1 ? "image" : "images"} to map`
-          : `已为导图添加 ${attachedCount} 张图片`,
-      });
-      return { enrichedMap: cloned, attachedCount, images: mediaImages };
+  emit("step", { ...enrichStep, status: "running", title: countTitle() });
+  const applyEvidence = async () => {
+    // Shared, specific source URLs are immediately usable, even if metadata lookup or the
+    // background search later exhausts the generation deadline. Root/category guesses wait.
+    const direct = new Map<string, SearchImageResult>();
+    for (const img of remainingImages()) {
+      const source = normalizeUrlForImageMatch(img.sourceUrl);
+      if (!source || source.slice(source.indexOf("/")).split("?", 1)[0].length <= 2) continue;
+      const owners = allCandidates.filter((c) => c.depth > 0 && c.isLeaf && getCandidateCitationUrls(c).includes(source));
+      if (owners.length === 1 && !direct.has(owners[0].path)) direct.set(owners[0].path, img);
     }
+    attach(direct, "evidence");
+    if (remainingImages().length > 0 && remainingNodes().length > 0) {
+      attach(await resolveImageEvidence(allCandidates, remainingImages(), evidenceSources, signal, [], (confirmed) => attach(confirmed, "evidence")), "evidence");
+    }
+  };
+
+  try {
+    await applyEvidence();
+    if (req.pendingMediaSearch) {
+      const media = await abortable(req.pendingMediaSearch, signal);
+      signal.throwIfAborted();
+      mediaImages = mergeSearchImages(mediaImages, media.images);
+      // Keep original-language title aliases for evidence even when the display's
+      // deduped source already has a localized title. The resolver counts distinct
+      // canonical pages, so aliases cannot corroborate their own creator.
+      evidenceSources = [...evidenceSources, ...media.sources];
+      await applyEvidence();
+    }
+    signal.throwIfAborted();
+    if (env && remainingImages().length > 0 && remainingNodes().length > 0) {
+      modelOutcome = await resolveImageAssignmentsWithFastModel(env, remainingNodes(), remainingImages(), signal);
+      signal.throwIfAborted();
+      if (modelOutcome) attach(modelOutcome.assignments, "semantic");
+    }
+    // Unresolved candidates remain visible for confirmation. A single shared title
+    // token or a citation shared by multiple leaves is not enough to assign an image.
+  } catch {
+    req.cancelPendingMediaSearch?.();
+    const timedOut = signal.aborted && signal.reason instanceof AiGenerationError && signal.reason.code === "UPSTREAM_TIMEOUT";
+    if (signal.aborted && !timedOut) throw signal.reason;
+    interruption = timedOut ? "timeout" : "error";
   }
 
-  const emptyDetail = !env
-    ? (isEn ? "heuristic matcher found 0 exact matches" : "规则匹配未命中精确节点")
-    : modelOutcome === null
-      ? (isEn ? "semantic matcher unavailable; fallback found 0 matches" : "语义匹配未返回有效结果，规则匹配也未命中")
-      : (isEn ? `semantic matcher (${modelOutcome.model}) returned 0 matches` : `语义匹配（${modelOutcome.model}）判定无精确对应节点`);
-  emit("step", {
-    ...enrichStep,
-    status: "done",
-    detail: emptyDetail,
-    title: isEn ? "No additional images needed" : "无需额外配图",
-  });
-  return { enrichedMap: primaryMap, attachedCount: 0, images: mediaImages };
+  const detail = interruption
+    ? (isEn ? `${interruption === "timeout" ? "matching timed out" : "matching failed"}; preserved ${evidenceCount} evidence matches` : `${interruption === "timeout" ? "配图超时" : "配图异常"}；已保留 ${evidenceCount} 张证据匹配图片`)
+    : attachedCount > 0
+      ? (isEn ? `evidence:${evidenceCount} · semantic:${semanticCount}` : `证据匹配 ${evidenceCount} · 语义匹配 ${semanticCount}`)
+      : !env
+        ? (isEn ? "heuristic matcher found 0 exact matches" : "规则匹配未命中精确节点")
+        : modelOutcome === null
+          ? (isEn ? "semantic matcher unavailable; fallback found 0 matches" : "语义匹配未返回有效结果，规则匹配也未命中")
+          : (isEn ? `semantic matcher (${modelOutcome.model}) returned 0 matches` : `语义匹配（${modelOutcome.model}）判定无精确对应节点`);
+  emit("step", { ...enrichStep, status: "done", count: counts().assigned, title: countTitle(), detail });
+  return { enrichedMap: attachedCount > 0 ? enrichedMap : primaryMap, attachedCount, images: mediaImages };
 }
 
 async function consumeTextTokenStream(
@@ -2274,6 +2247,15 @@ async function consumeTextTokenStream(
           councilPayload,
           emitEnrichStep,
           lifetime.signal,
+          (progressMap) => {
+            finalPayload = progressMap;
+            const serialized = JSON.stringify(progressMap);
+            if (serialized !== lastPatchJson) {
+              lastPatchJson = serialized;
+              emittedPatches += 1;
+              emit("map_patch", { partial: progressMap }, `{"partial":${serialized}}`);
+            }
+          },
         );
         if (attachedCount > 0) {
           finalPayload = enrichedMap;
@@ -2304,7 +2286,7 @@ async function consumeTextTokenStream(
             detail: isEn
               ? (isTimeoutAbort ? "skipped due to timeout" : "skipped after matcher error")
               : (isTimeoutAbort ? "配图超时已跳过" : "配图异常已跳过"),
-            title: isEn ? "No additional images needed" : "无需额外配图",
+            title: isEn ? "Image matching interrupted" : "图片匹配已中断",
           });
         } else {
           emit("step", {

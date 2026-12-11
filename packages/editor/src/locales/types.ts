@@ -100,6 +100,10 @@ export interface EditorMessages {
     searchImageInsertToNode: (topicTitle: string) => string;
     searchImageInserted: string;
     searchImageOpenSource: string;
+    imageSaving: string;
+    imageSaved: (saved: number, failed: number) => string;
+    imageSaveFailure: string;
+    imageSaveRetry: string;
     sourceTypeLabels: {
       official: string;
       docs: string;

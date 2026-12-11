@@ -136,6 +136,10 @@ const zh: EditorMessages = {
     searchImageInsertToNode: (topicTitle: string) => `插入到「${topicTitle}」`,
     searchImageInserted: "已插入",
     searchImageOpenSource: "打开原网页",
+    imageSaving: "正在验证并保存配图…",
+    imageSaved: (saved: number, failed: number) => `已保存 ${saved} 张配图${failed ? `，${failed} 张下载或解码失败` : ""}`,
+    imageSaveFailure: "图片未能下载或解码，尚未保存缩略图。可以重试。",
+    imageSaveRetry: "重试保存配图",
     sourceTypeLabels: {
       official: "官网",
       docs: "文档",
@@ -872,6 +876,10 @@ const en: EditorMessages = {
     searchImageInsertToNode: (topicTitle: string) => `Insert into "${topicTitle}"`,
     searchImageInserted: "Inserted",
     searchImageOpenSource: "Open source",
+    imageSaving: "Checking and saving attached images…",
+    imageSaved: (saved: number, failed: number) => `${saved} attached images saved${failed ? `; ${failed} failed to download or decode` : ""}`,
+    imageSaveFailure: "The image could not be downloaded or decoded. Its thumbnail has not been saved. You can retry.",
+    imageSaveRetry: "Retry saving images",
     sourceTypeLabels: {
       official: "Official",
       docs: "Docs",

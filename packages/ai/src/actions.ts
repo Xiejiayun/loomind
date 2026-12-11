@@ -925,6 +925,8 @@ export async function executeRemoteAiStream(opts: {
   councilMode?: boolean;
   reviewMode?: boolean;
   signal?: AbortSignal;
+  /** Finalize image bytes after quality repair, inside the same undo transaction as the AI changes. */
+  finalizeAppliedImages?: (coalesceKey: string) => Promise<AiExecutionStep | undefined>;
 } & AiStreamCallbacks): Promise<AiExecutionResult> {
   const {
     adapter,
@@ -1386,6 +1388,10 @@ export async function executeRemoteAiStream(opts: {
           txCmdOpts,
         );
       }
+    }
+    if (appliedCount > 0 && opts.finalizeAppliedImages) {
+      const step = await opts.finalizeAppliedImages(coalesceKey);
+      if (step) upsertStep(step);
     }
   } finally {
     if (txOpen && typeof adapter.endTransaction === "function") {

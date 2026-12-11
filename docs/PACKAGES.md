@@ -98,6 +98,8 @@ const transport = createHttpAiTransport("/api/map-ai");
 
 如果宿主在服务端强制联网检索，可以在 `aiRuntime.config` 和 SSE 的 `meta` 事件中返回 `webSearchRequired: true`。编辑器会显示每次联网的提示，并隐藏跳过搜索的重试选项。
 
+AI 配图完成后，编辑器会下载并解码图片，将不超过 512 KiB 的缩略图写入文档资源，随 `onDocumentChange` 正常保存。跨域图片可通过可选的 `aiRuntime.imageProxyUrlBuilder` 指定宿主自己的鉴权代理（例如 `(url) => "/api/image?url=" + encodeURIComponent(url)`）；代理必须在服务端校验公网 HTTPS 地址、重定向、图片类型和体积。未配置时仅尝试浏览器直接下载。下载或解码失败会显示失败数量和重试入口，不会声称缩略图已保存。自动保存保留原始图片及来源页地址；宿主仍负责使用和存储第三方图片的许可。仅使用无 DOM 的 `@loomind/ai` 时，图片保持外链资源，下载和持久化由宿主实现。
+
 ## 验证产物
 
 在仓库根目录运行 `pnpm exec playwright install chromium`（首次）和 `pnpm run test:packages`。检查会在工作区外创建临时项目，用 npm 安装实际 tarball，运行 Node 入口、类型检查和 Vite 生产构建，并在 Chromium 中验证样式和编辑回调。

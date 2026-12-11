@@ -1,13 +1,13 @@
 import type { AiExecutionStep, AiSearchImage, AiSearchSource } from "@loomind/ai";
 
-function isPublicHttpsSearchImageUrl(raw: string): boolean {
+export function isPublicHttpsSearchImageUrl(raw: string): boolean {
   const trimmed = raw.trim();
   if (!trimmed) return false;
   try {
     const parsed = new URL(trimmed);
     if (parsed.protocol !== "https:") return false;
     if (parsed.username || parsed.password) return false;
-    const host = parsed.hostname.toLowerCase();
+    const host = parsed.hostname.toLowerCase().replace(/\.$/, "");
     if (!host || !host.includes(".")) return false;
     if (
       host === "localhost" ||

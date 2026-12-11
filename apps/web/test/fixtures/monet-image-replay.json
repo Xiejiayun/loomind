@@ -1,0 +1,207 @@
+{
+  "provenance": {
+    "document": "Sanitized UI export of the incident document, 2026-12-11; stable test IDs replace original IDs. Titles/subtitles/citations/order are preserved.",
+    "images": "Seven original image candidates read from the saved search UI, 2026-12-11. No sourceUrl was recorded.",
+    "sources": "Three relevant grounded source titles read from the saved search UI. Other source cards are omitted."
+  },
+  "map": {
+    "id": "monet-0",
+    "title": "莫奈代表作：从晨雾到睡莲",
+    "subtitle": "八件作品与系列，读懂莫奈怎样画光、空气与倒影",
+    "children": [
+      {
+        "id": "monet-0-0",
+        "title": "瞬间的光与空气",
+        "subtitle": "1870年代：从港口、草坡到巴黎车站",
+        "children": [
+          {
+            "id": "monet-0-0-0",
+            "title": "《印象·日出》",
+            "subtitle": "灰蓝晨雾托出橙红太阳",
+            "citations": [
+              {
+                "url": "https://www.marmottan.fr/en/notice/4014/?trk=article-ssr-frontend-pulse_little-text-block&utm_source=openai"
+              }
+            ],
+            "children": []
+          },
+          {
+            "id": "monet-0-0-1",
+            "title": "《罂粟花田》",
+            "subtitle": "红色块点亮草坡，远近人物拉开纵深",
+            "citations": [
+              {
+                "url": "https://www.musee-orsay.fr/en/artworks/coquelicots-1010?utm_source=openai"
+              }
+            ],
+            "children": []
+          },
+          {
+            "id": "monet-0-0-2",
+            "title": "《撑阳伞的女人》",
+            "subtitle": "从草坡下仰望卡米耶与儿子让",
+            "citations": [
+              {
+                "url": "https://www.nga.gov/artworks/61379-woman-parasol-madame-monet-and-her-son?utm_source=openai"
+              }
+            ],
+            "children": []
+          },
+          {
+            "id": "monet-0-0-3",
+            "title": "《圣拉扎尔火车站》",
+            "subtitle": "玻璃顶棚透进的光照亮机车蒸汽",
+            "citations": [
+              {
+                "url": "https://www.musee-orsay.fr/en/artworks/la-gare-saint-lazare-10897?utm_source=openai"
+              }
+            ],
+            "children": []
+          }
+        ]
+      },
+      {
+        "id": "monet-0-1",
+        "title": "同一题材的光色变化",
+        "subtitle": "1890年代初：把不同天气与时刻并排看",
+        "children": [
+          {
+            "id": "monet-0-1-0",
+            "title": "《麦垛》系列",
+            "subtitle": "从夏末到雪中日落，比较季节与光色",
+            "citations": [
+              {
+                "url": "https://publications.artic.edu/node/135598?utm_source=openai"
+              }
+            ],
+            "children": []
+          },
+          {
+            "id": "monet-0-1-1",
+            "title": "《鲁昂大教堂》系列",
+            "subtitle": "同一座教堂的石墙随光线呈现不同色调",
+            "citations": [
+              {
+                "url": "https://www.nga.gov/artworks/46654-rouen-cathedral-west-facade-sunlight?utm_source=openai"
+              }
+            ],
+            "children": []
+          }
+        ]
+      },
+      {
+        "id": "monet-0-2",
+        "title": "从花园到水面",
+        "subtitle": "吉维尼：从有桥可辨的池塘，到满幅倒影",
+        "children": [
+          {
+            "id": "monet-0-2-0",
+            "title": "《日本桥》",
+            "subtitle": "蓝绿色拱桥为睡莲池提供空间参照",
+            "citations": [
+              {
+                "url": "https://www.nga.gov/artworks/74796-japanese-footbridge?utm_source=openai"
+              }
+            ],
+            "children": []
+          },
+          {
+            "id": "monet-0-2-1",
+            "title": "《睡莲》系列",
+            "subtitle": "部分构图省去桥与岸，让水面和倒影铺满视野",
+            "citations": [
+              {
+                "url": "https://www.musee-orangerie.fr/en/node/33?utm_source=openai"
+              }
+            ],
+            "children": []
+          }
+        ]
+      },
+      {
+        "id": "monet-0-3",
+        "title": "三步读画练习",
+        "subtitle": "先找线索，再做比较，最后用画面细节解释",
+        "children": [
+          {
+            "id": "monet-0-3-0",
+            "title": "三件入门",
+            "children": []
+          },
+          {
+            "id": "monet-0-3-1",
+            "title": "辨别模糊的作用",
+            "children": []
+          },
+          {
+            "id": "monet-0-3-2",
+            "title": "检验光色判断",
+            "children": []
+          }
+        ]
+      }
+    ]
+  },
+  "images": [
+    {
+      "imageUrl": "https://www.claude-monet.com/assets/img/paintings/impression-sunrise.jpg",
+      "title": "img-1",
+      "domain": "claude-monet.com"
+    },
+    {
+      "imageUrl": "https://api.nga.gov/iiif/99758d9d-c10b-4d02-a198-7e49afb1f3a6/0,4524,12666,6649/!1200,630/0/default.jpg",
+      "title": "img-2",
+      "domain": "api.nga.gov"
+    },
+    {
+      "imageUrl": "https://customprints.metmuseum.org/vitruvius/render/1200/489519.jpg",
+      "title": "img-3",
+      "domain": "customprints.metmuseum.org"
+    },
+    {
+      "imageUrl": "https://blog.artsper.com/wp-content/uploads/2025/03/Claude_Monet_-_Stacks_of_Wheat_End_of_Summer_1890_-1891.jpg",
+      "title": "img-4",
+      "domain": "blog.artsper.com"
+    },
+    {
+      "imageUrl": "https://www.nationalgallery.org.uk/media/lqobdtst/n-4240-00-000069-xl-hd.jpg?rxy=0.49032258064516127,0.39467849223946783&width=1920&height=1080&v=1dbcc977106f150",
+      "title": "img-5",
+      "domain": "nationalgallery.org.uk"
+    },
+    {
+      "imageUrl": "https://uploads3.wikiart.org/images/claude-monet/water-lilies-1919-1.jpg!Large.jpg",
+      "title": "img-6",
+      "domain": "uploads3.wikiart.org"
+    },
+    {
+      "imageUrl": "https://d1nn9x4fgzyvn4.cloudfront.net/2020-11/Monet_cathedrals_4x3.jpg",
+      "title": "img-7",
+      "domain": "d1nn9x4fgzyvn4.cloudfront.net"
+    }
+  ],
+  "sources": [
+    {
+      "url": "https://www.nga.gov/artworks/61379-woman-parasol-madame-monet-and-her-son",
+      "title": "Woman with a Parasol - Madame Monet and Her Son by Claude Monet",
+      "domain": "nga.gov",
+      "sourceType": "official"
+    },
+    {
+      "url": "https://publications.artic.edu/node/135598",
+      "title": "Cats. 27–33. Stacks of Wheat, 1890/91 | Monet | Online Scholarly Catalogues | The Art Institute of Chicago",
+      "domain": "publications.artic.edu",
+      "sourceType": "official"
+    },
+    {
+      "url": "https://www.musee-orangerie.fr/en/node/33",
+      "title": "History of the Water Lilies cycle | Musée de l'Orangerie",
+      "domain": "musee-orangerie.fr",
+      "sourceType": "official"
+    }
+  ],
+  "expectedAssignments": {
+    "0-0-2": "img-2",
+    "0-1-0": "img-4",
+    "0-2-1": "img-6"
+  }
+}
