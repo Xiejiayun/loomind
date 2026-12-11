@@ -1,6 +1,7 @@
 import type { MindmapTopic } from "../../model/document.js";
+import { attachEdgeLabel } from "../edge-label.js";
 import { buildRoughSvgPath, fnv1aSeed } from "../svg-paths.js";
-import type { LayoutBox, LayoutBuildContext, LayoutNode, StructureLayoutPlugin } from "../types.js";
+import type { LayoutBox, LayoutBuildContext, LayoutEdge, LayoutNode, StructureLayoutPlugin } from "../types.js";
 import { unionBox } from "./flextree-util.js";
 
 const r = (n: number) => Math.round(n * 10) / 10;
@@ -11,13 +12,24 @@ export const timelineStructurePlugin: StructureLayoutPlugin = {
     if (parent.children.length === 0) return parentNode.box;
 
     const dir = ctx.sheet.direction;
+    let maxChildLabelW = 0;
+    let maxChildLabelH = 0;
+    if (ctx.edgeLabelSizes.size > 0) {
+      for (const child of parent.children) {
+        const ls = ctx.edgeLabelSizes.get(child.id);
+        if (!ls) continue;
+        if (ls.width > maxChildLabelW) maxChildLabelW = ls.width;
+        if (ls.height > maxChildLabelH) maxChildLabelH = ls.height;
+      }
+    }
     if (dir === "topDown" || dir === "bottomUp") {
       const goUp = dir === "bottomUp";
       const spineX = parentNode.contentBox.x + parentNode.contentBox.width / 2;
       const startGapY = 30 * ctx.spacingScale;
       const sameSideGapY = 28 * ctx.spacingScale;
       const minStepY = 56 * ctx.spacingScale;
-      const armX = 32 * ctx.spacingScale;
+      const baseArmX = 32 * ctx.spacingScale;
+      const armX = maxChildLabelW > 0 ? Math.max(baseArmX, maxChildLabelW + 24) : baseArmX;
       const tailPadY = 24 * ctx.spacingScale;
 
       let bounds = parentNode.box;
@@ -72,7 +84,7 @@ export const timelineStructurePlugin: StructureLayoutPlugin = {
 
         const stemPath = `M ${r(stemStartX)} ${r(stemY)} H ${r(targetX)}`;
         const seed = fnv1aSeed(`tl-vstem:${child.id}`);
-        ctx.edges.push({
+        const stemEdge: LayoutEdge = {
           id: `e:${parent.id}->${child.id}`,
           fromId: parent.id,
           toId: child.id,
@@ -82,7 +94,22 @@ export const timelineStructurePlugin: StructureLayoutPlugin = {
           strokeWidth: 2,
           handdrawn: ctx.theme.handdrawn,
           seed,
-        });
+        };
+        const label = ctx.edgeLabels.get(child.id);
+        const measuredLabel = ctx.edgeLabelSizes.get(child.id);
+        if (label && measuredLabel) {
+          const dotOffset = 5;
+          const armInnerX = onRight ? spineX + dotOffset : spineX - dotOffset;
+          const clearEndX = onRight
+            ? (subBox.x > armInnerX ? Math.min(targetX, subBox.x) : targetX)
+            : (subBox.x + subBox.width < armInnerX ? Math.max(targetX, subBox.x + subBox.width) : targetX);
+          attachEdgeLabel(stemEdge, label, measuredLabel, {
+            x: (armInnerX + clearEndX) / 2,
+            y: stemY,
+          });
+          if (stemEdge.labelBox) bounds = unionBox(bounds, stemEdge.labelBox);
+        }
+        ctx.edges.push(stemEdge);
 
         // Milestone dot on vertical spine
         const dotR = 4.5;
@@ -150,10 +177,14 @@ export const timelineStructurePlugin: StructureLayoutPlugin = {
     }
 
     const spineY = parentNode.contentBox.y + parentNode.contentBox.height / 2;
-    const startGapX = 34 * ctx.spacingScale;
-    const sameSideGapX = 36 * ctx.spacingScale;
-    const minStepX = 76 * ctx.spacingScale;
-    const armY = 28 * ctx.spacingScale;
+    const baseStartGapX = 34 * ctx.spacingScale;
+    const startGapX = maxChildLabelW > 0 ? Math.max(baseStartGapX, Math.ceil(maxChildLabelW / 2) + 18) : baseStartGapX;
+    const baseSameSideGapX = 36 * ctx.spacingScale;
+    const sameSideGapX = maxChildLabelW > 0 ? Math.max(baseSameSideGapX, Math.ceil(maxChildLabelW / 2) + 20) : baseSameSideGapX;
+    const baseMinStepX = 76 * ctx.spacingScale;
+    const minStepX = maxChildLabelW > 0 ? Math.max(baseMinStepX, maxChildLabelW + 20) : baseMinStepX;
+    const baseArmY = 28 * ctx.spacingScale;
+    const armY = maxChildLabelH > 0 ? Math.max(baseArmY, maxChildLabelH + 22) : baseArmY;
     const tailPadX = 24 * ctx.spacingScale;
     const goLeft = parentNode.side === "left" || dir === "rightLeft";
 
@@ -200,6 +231,21 @@ export const timelineStructurePlugin: StructureLayoutPlugin = {
         slotX = goLeft ? Math.min(slotX, chronoSlotX) : Math.max(slotX, chronoSlotX);
       }
 
+      // Ensure the stem's label pill (centered at stemX) clears the root box.
+      const ownLabelSize = ctx.edgeLabelSizes.get(child.id);
+      if (ownLabelSize) {
+        const halfLabelW = ownLabelSize.width / 2;
+        if (goLeft) {
+          const maxStemFromRoot = parentNode.box.x - 10 - halfLabelW;
+          const maxSlotFromRoot = maxStemFromRoot - stemOffsetFromSlotLeft;
+          if (slotX > maxSlotFromRoot) slotX = maxSlotFromRoot;
+        } else {
+          const minStemFromRoot = parentNode.box.x + parentNode.box.width + 10 + halfLabelW;
+          const minSlotFromRoot = minStemFromRoot - stemOffsetFromSlotLeft;
+          if (slotX < minSlotFromRoot) slotX = minSlotFromRoot;
+        }
+      }
+
       // Place upper branches so the ENTIRE subtree clears the horizontal spine cleanly!
       const slotY = above ? spineY - armY - metrics.height : spineY + armY;
       const childX = slotX - metrics.x;
@@ -229,7 +275,7 @@ export const timelineStructurePlugin: StructureLayoutPlugin = {
 
       const stemPath = `M ${r(stemX)} ${r(stemStartY)} V ${r(targetY)}`;
       const seed = fnv1aSeed(`tl-stem:${child.id}`);
-      ctx.edges.push({
+      const stemEdge: LayoutEdge = {
         id: `e:${parent.id}->${child.id}`,
         fromId: parent.id,
         toId: child.id,
@@ -239,7 +285,22 @@ export const timelineStructurePlugin: StructureLayoutPlugin = {
         strokeWidth: 2,
         handdrawn: ctx.theme.handdrawn,
         seed,
-      });
+      };
+      const label = ctx.edgeLabels.get(child.id);
+      const measuredLabel = ctx.edgeLabelSizes.get(child.id);
+      if (label && measuredLabel) {
+        const dotOffset = 5;
+        const armInnerY = above ? spineY - dotOffset : spineY + dotOffset;
+        const clearEndY = above
+          ? (subBox.y + subBox.height < armInnerY ? Math.max(targetY, subBox.y + subBox.height) : targetY)
+          : (subBox.y > armInnerY ? Math.min(targetY, subBox.y) : targetY);
+        attachEdgeLabel(stemEdge, label, measuredLabel, {
+          x: stemX,
+          y: (armInnerY + clearEndY) / 2,
+        });
+        if (stemEdge.labelBox) bounds = unionBox(bounds, stemEdge.labelBox);
+      }
+      ctx.edges.push(stemEdge);
 
       // Milestone dot on spine
       const dotR = 4.5;

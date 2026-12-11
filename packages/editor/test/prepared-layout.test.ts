@@ -37,6 +37,7 @@ describe("editor prepared geometry", () => {
     ["first href badge", (d) => { d.sheets[0].rootTopic.children[0].href = { kind: "url", target: "https://example.com" }; }],
     ["task", (d) => { d.sheets[0].rootTopic.children[0].task = { status: "done" }; }],
     ["style", (d) => { d.sheets[0].rootTopic.style = { fontSize: 32 }; }],
+    ["edgeLabel add", (d) => { d.sheets[0].rootTopic.children[0].edgeLabel = "天气不佳"; }],
     ["offset", (d) => { d.sheets[0].rootTopic.children[0].manualOffset = { dx: 70, dy: 20 }; }],
     ["children", (d) => { d.sheets[0].rootTopic.children.reverse(); }],
     ["collapsed", (d) => { d.sheets[0].rootTopic.collapsed = true; }],
@@ -53,6 +54,32 @@ describe("editor prepared geometry", () => {
     const before = prepare(doc), next = structuredClone(doc);
     change(next);
     expect(prepare(next)).not.toBe(before);
+  });
+
+  it("invalidates prepared geometry when edgeLabel is added, edited, or removed", () => {
+    const prepare = createLayoutPreparer(new LayoutEngine());
+    const doc0 = fixture();
+    const p0 = prepare(doc0);
+
+    const doc1 = structuredClone(doc0);
+    doc1.sheets[0].rootTopic.children[0].edgeLabel = "天气不佳";
+    const p1 = prepare(doc1);
+    expect(p1).not.toBe(p0);
+    expect(p1().edges.find((e) => e.toId === "leaf-0")?.labelBox).toBeDefined();
+
+    const doc2 = structuredClone(doc1);
+    doc2.sheets[0].rootTopic.children[0].edgeLabel = "首日不足半天";
+    const p2 = prepare(doc2);
+    expect(p2).not.toBe(p1);
+    expect(p2().edges.find((e) => e.toId === "leaf-0")?.labelBox!.width).toBeGreaterThan(
+      p1().edges.find((e) => e.toId === "leaf-0")?.labelBox!.width ?? 0,
+    );
+
+    const doc3 = structuredClone(doc2);
+    delete doc3.sheets[0].rootTopic.children[0].edgeLabel;
+    const p3 = prepare(doc3);
+    expect(p3).not.toBe(p2);
+    expect(p3().edges.find((e) => e.toId === "leaf-0")?.labelBox).toBeUndefined();
   });
 
   it("invalidates sheet, drill root and appearance, preserving drag placement", () => {

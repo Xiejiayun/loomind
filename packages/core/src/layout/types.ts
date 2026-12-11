@@ -10,6 +10,7 @@ import type {
   TopicStyleOverride,
 } from "../model/document.js";
 import type { PaletteSpec, SkeletonSpec } from "../theme/tokens.js";
+import type { MeasuredEdgeLabel } from "./edge-label.js";
 import type { TextMeasurer } from "./measurer.js";
 
 export interface Point {
@@ -92,6 +93,8 @@ export interface LayoutEdge {
   bounds?: LayoutBox;
   label?: string;
   labelPos?: Point;
+  labelBox?: LayoutBox;
+  labelLines?: string[];
   color: string;
   strokeWidth: number;
   handdrawn: boolean;
@@ -191,6 +194,8 @@ export interface LayoutBuildContext {
   spacingScale: number;
   stats: Map<string, TopicStats>;
   measurements: Map<string, NodeMeasurement>;
+  edgeLabels: Map<string, string>;
+  edgeLabelSizes: Map<string, MeasuredEdgeLabel>;
   nodes: Map<string, LayoutNode>;
   edges: LayoutEdge[];
   tableHeaders: LayoutTableHeader[];

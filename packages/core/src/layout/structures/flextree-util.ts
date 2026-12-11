@@ -1,5 +1,14 @@
 import type { MindmapTopic } from "../../model/document.js";
 import {
+  attachEdgeLabel,
+  EDGE_LABEL_CORRIDOR_X,
+  EDGE_LABEL_MARGIN_X,
+  EDGE_LABEL_SIBLING_GAP_Y,
+  evaluateHorizontalBezier,
+  resolveHorizontalSiblingLabelCollisions,
+  type MeasuredEdgeLabel,
+} from "../edge-label.js";
+import {
   buildBezierSvgPath,
   buildElbowPath,
   buildRoughSvgPath,
@@ -42,7 +51,7 @@ export function createStandardEdge(
   p0: Point,
   p3: Point,
   ctx: LayoutBuildContext,
-  opts?: { forceKind?: LayoutEdge["kind"]; verticalFirst?: boolean },
+  opts?: { forceKind?: LayoutEdge["kind"]; verticalFirst?: boolean; busOffset?: number },
 ): LayoutEdge {
   const defaultKind = ctx.skeleton.defaultEdgeKind;
   const kind: LayoutEdge["kind"] =
@@ -51,7 +60,9 @@ export function createStandardEdge(
 
   const seed = fnv1aSeedArrow(parentNode.id, childNode.id);
   const handdrawn = ctx.theme.handdrawn;
-  const foldX = (p0.x + p3.x) / 2;
+  const dirX = p3.x >= p0.x ? 1 : -1;
+  const hasBusOffset = opts?.busOffset !== undefined && !opts?.verticalFirst && Math.abs(p3.x - p0.x) > opts.busOffset + 4;
+  const foldX = hasBusOffset ? p0.x + dirX * opts.busOffset! : (p0.x + p3.x) / 2;
   if (parentNode.depth === 0 && ctx.sheet.branchOrder === "clockwise" && parentNode.lineKind && !opts?.forceKind &&
       (childNode.side === "left" || childNode.side === "right")) {
     const box = parentNode.contentBox;
@@ -62,6 +73,7 @@ export function createStandardEdge(
   }
   let svgPath: string;
   let fillPath: string | undefined;
+  const r1 = (n: number) => Math.round(n * 10) / 10;
 
   if (kind === "tapered") {
     // Slightly tuck endpoints into pill cards so there is never a hairline seam
@@ -73,8 +85,13 @@ export function createStandardEdge(
     svgPath = handdrawn ? buildRoughSvgPath(res.svgPath, seed) : res.svgPath;
     fillPath = !handdrawn ? res.fillPath : parentNode.lineKind === "tapered" ? buildRoughSvgPath(res.fillPath, seed, true) : undefined;
   } else {
-    let raw = kind === "fold" ? `M ${p0.x} ${p0.y} L ${foldX} ${p3.y} H ${p3.x}`
-      : kind === "elbow" ? buildElbowPath(p0, p3, opts?.verticalFirst) : buildBezierSvgPath(p0.x, p0.y, p3.x, p3.y, !opts?.verticalFirst);
+    let raw = kind === "fold"
+      ? `M ${r1(p0.x)} ${r1(p0.y)} L ${r1(foldX)} ${r1(p3.y)} H ${r1(p3.x)}`
+      : kind === "elbow"
+        ? hasBusOffset
+          ? `M ${r1(p0.x)} ${r1(p0.y)} H ${r1(foldX)} V ${r1(p3.y)} H ${r1(p3.x)}`
+          : buildElbowPath(p0, p3, opts?.verticalFirst)
+        : buildBezierSvgPath(p0.x, p0.y, p3.x, p3.y, !opts?.verticalFirst);
     if (childNode.underlineMode && !opts?.verticalFirst) {
       const farX =
         childNode.side === "left"
@@ -125,10 +142,17 @@ export function layoutHorizontalFlextree(
   const parentStructure = parent.structure ?? ctx.sheet.structure;
   const side: LayoutNode["side"] = dir === 1 ? "right" : "left";
   const measurements = ctx.measurements;
+  const edgeLabels = ctx.edgeLabels;
+  const edgeLabelSizes = ctx.edgeLabelSizes;
+  const skipEdges = Boolean(opts?.skipEdges);
+  const elbowBusOffset = Math.min(18, Math.max(12, levelGap * 0.35));
 
   interface HorizontalFlexMeta {
     measurement: NodeMeasurement;
     customBounds?: LayoutBox;
+    corridorStartOffset: number;
+    corridorGap: number;
+    hasLabeledChildren: boolean;
   }
 
   const isCustomStructure = (t: MindmapTopic): boolean =>
@@ -140,41 +164,117 @@ export function layoutHorizontalFlextree(
       (parentStructure === "brace" || (t.structure !== "logic" && t.structure !== "mindmap")),
     );
 
+  const isTopicUnderline = (t: MindmapTopic): boolean => {
+    const depth = ctx.stats.get(t.id)?.depth ?? 2;
+    const token = depth === 0 ? ctx.skeleton.depth0 : depth === 1 ? ctx.skeleton.depth1 : ctx.skeleton.depth2Plus;
+    const shape = t.shape && t.shape !== "auto" ? t.shape : token.shape;
+    return shape === "underline" || (t.shape === undefined && token.underlineMode);
+  };
+
+  const resolveEdgeKindForParent = (t: MindmapTopic): LayoutEdge["kind"] => {
+    const defaultKind = ctx.skeleton.defaultEdgeKind;
+    const lineKind = t.style?.lineKind;
+    if (lineKind) return lineKind;
+    const depth = ctx.stats.get(t.id)?.depth ?? 2;
+    return defaultKind === "tapered" && depth === 0 ? "tapered" : defaultKind === "tapered" ? "bezier" : defaultKind;
+  };
+
   // Measure any custom-structure subtree once so flextree allocates its true bounding box.
   const buildFlex = (
     t: MindmapTopic,
     isRoot: boolean,
     parentFlex: FastFlexNode<MindmapTopic, HorizontalFlexMeta> | null,
+    parentHasMultiCurveLabels: boolean,
+    parentMaxLabelH: number,
   ): FastFlexNode<MindmapTopic, HorizontalFlexMeta> => {
     const m = measurements.get(t.id)!;
     const custom = !isRoot && isCustomStructure(t);
     const customBounds = custom ? ctx.measureSubtree(t, side, t.structure!) : undefined;
-    const xSize = (customBounds ? customBounds.height : m.height) + siblingGap;
-    const ySize = (customBounds ? customBounds.width : m.width) + levelGap;
+    const visibleKids = isRoot ? children : (!custom && !t.collapsed ? t.children : []);
+
+    let maxChildLabelW = 0;
+    let maxChildLabelH = 0;
+    let labeledChildCount = 0;
+    if (!skipEdges && edgeLabelSizes.size > 0 && visibleKids.length > 0) {
+      for (let i = 0; i < visibleKids.length; i++) {
+        const ls = edgeLabelSizes.get(visibleKids[i].id);
+        if (!ls) continue;
+        labeledChildCount += 1;
+        if (ls.width > maxChildLabelW) maxChildLabelW = ls.width;
+        if (ls.height > maxChildLabelH) maxChildLabelH = ls.height;
+      }
+    }
+
+    const parentKind = resolveEdgeKindForParent(t);
+    const usesBus = parentKind === "elbow" || parentKind === "fold";
+    let outgoingLevelGap = levelGap;
+    if (maxChildLabelW > 0) {
+      const corridorMin = usesBus
+        ? elbowBusOffset + maxChildLabelW + 24
+        : maxChildLabelW + EDGE_LABEL_CORRIDOR_X;
+      outgoingLevelGap = Math.max(levelGap, corridorMin);
+    }
+
+    const ownHeight = customBounds ? customBounds.height : m.height;
+    let xSize = ownHeight + siblingGap;
+
+    // For bezier/tapered parents with >=2 labeled children, curve midpoints compress Y separation by ~50%
+    // (or ~65% toward child). Reserve enough sibling slot height so adjacent label pills always clear cleanly.
+    if (!isRoot && parentHasMultiCurveLabels) {
+      const ownLabel = edgeLabelSizes.get(t.id);
+      const refH = ownLabel ? ownLabel.height : parentMaxLabelH;
+      const minSlotForLabels = Math.ceil((refH + EDGE_LABEL_SIBLING_GAP_Y) * 1.9);
+      if (xSize < minSlotForLabels) xSize = minSlotForLabels;
+    }
+
+    // If an underline-mode node has a labeled child whose label sits centered near y = bottom - 1
+    // (protruding ~halfLabelH below the node's own bottom), pad its vertical slot so a wider sibling
+    // below it in compact spacing never overlaps the protruding label pill.
+    if (!isRoot && maxChildLabelH > 0 && isTopicUnderline(t)) {
+      const overhang = Math.ceil(maxChildLabelH / 2) + 8;
+      if (xSize < ownHeight + overhang * 2) {
+        xSize = ownHeight + overhang * 2;
+      }
+    }
+
+    // Also ensure the vertical slot covers any edge label attached to this child's incoming edge
+    // (including tall wrapped multi-line labels or underline-mode overhang below the child's bottom edge)
+    // so adjacent cousins in a neighboring branch column cannot tuck into the label's vertical span.
+    const ownLabel = !isRoot && !skipEdges ? edgeLabelSizes.get(t.id) : undefined;
+    if (ownLabel) {
+      const minForOwnLabel = ownLabel.height + siblingGap + 6;
+      if (xSize < minForOwnLabel) xSize = minForOwnLabel;
+      if (isTopicUnderline(t)) {
+        const overhang = Math.ceil(ownLabel.height / 2) + 8;
+        if (xSize < ownHeight + overhang * 2) {
+          xSize = ownHeight + overhang * 2;
+        }
+      }
+    }
+
+    const ySize = (customBounds ? customBounds.width : m.width) + outgoingLevelGap;
     const node = new FastFlexNode<MindmapTopic, HorizontalFlexMeta>(t, xSize, ySize, {
       measurement: m,
       customBounds,
+      corridorStartOffset: customBounds ? customBounds.width : m.width,
+      corridorGap: outgoingLevelGap,
+      hasLabeledChildren: maxChildLabelW > 0,
     });
     node.parent = parentFlex;
 
-    if (isRoot) {
-      const len = children.length;
-      if (len > 0) {
-        const kids = new Array<FastFlexNode<MindmapTopic, HorizontalFlexMeta>>(len);
-        for (let i = 0; i < len; i++) kids[i] = buildFlex(children[i], false, node);
-        node.children = kids;
-      }
-    } else if (!custom && !t.collapsed && t.children.length > 0) {
-      const tKids = t.children;
-      const len = tKids.length;
+    const passMultiCurveLabels = !usesBus && labeledChildCount >= 2;
+    if (visibleKids.length > 0) {
+      const len = visibleKids.length;
       const kids = new Array<FastFlexNode<MindmapTopic, HorizontalFlexMeta>>(len);
-      for (let i = 0; i < len; i++) kids[i] = buildFlex(tKids[i], false, node);
+      for (let i = 0; i < len; i++) {
+        kids[i] = buildFlex(visibleKids[i], false, node, passMultiCurveLabels, maxChildLabelH);
+      }
       node.children = kids;
     }
     return node;
   };
 
-  const treeRoot = buildFlex(parent, true, null);
+  const treeRoot = buildFlex(parent, true, null, false, 0);
   const isClockwiseRoot = ctx.sheet.branchOrder === "clockwise" && parentNode.depth === 0;
   let spacingFn: ((a: MindmapTopic, b: MindmapTopic) => number) | undefined;
   if (isClockwiseRoot) {
@@ -193,6 +293,124 @@ export function layoutHorizontalFlextree(
 
   runFastFlextree(treeRoot, spacingFn);
 
+  // When a subtree has a widened outgoing edge-label corridor, an adjacent sibling's shallower
+  // children can overlap that corridor in the depth axis (y) and tuck vertically into the fan
+  // space between the parent and its outer children (since flextree only tracks the parent's own
+  // height `xSize` across the corridor span, not the vertical envelope of the outgoing edge labels).
+  // Detect any sibling pair whose bounding envelopes collide with a labeled corridor and shift
+  // the later sibling subtree down cleanly.
+  if (!skipEdges && edgeLabelSizes.size > 0) {
+    interface SubtreeSpan {
+      yStart: number;
+      yEnd: number;
+      xMin: number;
+      xMax: number;
+    }
+    const collectSpans = (
+      flex: FastFlexNode<MindmapTopic, HorizontalFlexMeta>,
+      outNodes: SubtreeSpan[],
+      outCorridors: SubtreeSpan[],
+    ) => {
+      const ownW = flex.meta.corridorStartOffset;
+      outNodes.push({
+        yStart: flex.y,
+        yEnd: flex.y + ownW,
+        xMin: flex.x - flex.xSize * 0.5,
+        xMax: flex.x + flex.xSize * 0.5,
+      });
+      if (flex.children && flex.children.length > 0) {
+        if (flex.meta.hasLabeledChildren) {
+          let cMinX = Infinity;
+          let cMaxX = -Infinity;
+          for (let i = 0; i < flex.children.length; i++) {
+            const kid = flex.children[i];
+            const ls = edgeLabelSizes.get(kid.data.id);
+            if (!ls) continue;
+            // Label center lies between parent.x and kid.x (typically t=0.5..0.58 for curves, or kid.x for elbow/fold)
+            const lo = Math.min(flex.x, kid.x) - ls.height * 0.5 - 6;
+            const hi = Math.max(flex.x, kid.x) + ls.height * 0.5 + 6;
+            if (lo < cMinX) cMinX = lo;
+            if (hi > cMaxX) cMaxX = hi;
+          }
+          if (cMinX < cMaxX) {
+            outCorridors.push({
+              yStart: flex.y + ownW,
+              yEnd: flex.y + flex.ySize,
+              xMin: cMinX,
+              xMax: cMaxX,
+            });
+          }
+        }
+        for (let i = 0; i < flex.children.length; i++) {
+          collectSpans(flex.children[i], outNodes, outCorridors);
+        }
+      }
+    };
+    const shiftSubtreeX = (flex: FastFlexNode<MindmapTopic, HorizontalFlexMeta>, dx: number) => {
+      flex.x += dx;
+      if (flex.children) {
+        for (let i = 0; i < flex.children.length; i++) shiftSubtreeX(flex.children[i], dx);
+      }
+    };
+    const separateCorridorSiblings = (flex: FastFlexNode<MindmapTopic, HorizontalFlexMeta>) => {
+      const kids = flex.children;
+      if (!kids || kids.length === 0) return;
+      for (let i = 0; i < kids.length; i++) separateCorridorSiblings(kids[i]);
+      if (kids.length < 2) return;
+
+      const prevNodes: SubtreeSpan[] = [];
+      const prevCorridors: SubtreeSpan[] = [];
+      collectSpans(kids[0], prevNodes, prevCorridors);
+
+      let totalShift = 0;
+      for (let i = 1; i < kids.length; i++) {
+        const curNodes: SubtreeSpan[] = [];
+        const curCorridors: SubtreeSpan[] = [];
+        collectSpans(kids[i], curNodes, curCorridors);
+
+        let needed = 0;
+        const checkPair = (upperList: SubtreeSpan[], lowerList: SubtreeSpan[]) => {
+          for (let a = 0; a < upperList.length; a++) {
+            const u = upperList[a];
+            for (let b = 0; b < lowerList.length; b++) {
+              const l = lowerList[b];
+              if (u.yStart < l.yEnd && u.yEnd > l.yStart) {
+                const overlap = u.xMax - l.xMin + 8;
+                if (overlap > needed) needed = overlap;
+              }
+            }
+          }
+        };
+        checkPair(prevCorridors, curNodes);
+        checkPair(prevNodes, curCorridors);
+        checkPair(prevCorridors, curCorridors);
+
+        if (needed > 0) {
+          shiftSubtreeX(kids[i], needed);
+          totalShift += needed;
+          for (let k = 0; k < curNodes.length; k++) {
+            curNodes[k].xMin += needed;
+            curNodes[k].xMax += needed;
+          }
+          for (let k = 0; k < curCorridors.length; k++) {
+            curCorridors[k].xMin += needed;
+            curCorridors[k].xMax += needed;
+          }
+        }
+        for (let k = 0; k < curNodes.length; k++) prevNodes.push(curNodes[k]);
+        for (let k = 0; k < curCorridors.length; k++) prevCorridors.push(curCorridors[k]);
+      }
+
+      // Re-center parent vertically over its adjusted children span
+      if (totalShift > 0) {
+        const first = kids[0];
+        const last = kids[kids.length - 1];
+        flex.x = (first.x - first.xSize * 0.5 + last.x + last.xSize * 0.5) * 0.5;
+      }
+    };
+    separateCorridorSiblings(treeRoot);
+  }
+
   // Align flextree root with parentNode.box
   const parentBoxX = parentNode.box.x;
   const parentBoxRight = parentBoxX + parentNode.box.width;
@@ -204,7 +422,6 @@ export function layoutHorizontalFlextree(
   let maxX = parentBoxRight;
   let maxY = parentNode.box.y + parentNode.box.height;
 
-  const skipEdges = Boolean(opts?.skipEdges);
   const useSharedElbowBus = !skipEdges && ctx.skeleton.defaultEdgeKind === "elbow" && !ctx.theme.topicStyles && !parentNode.lineKind;
   const elbowGroups = useSharedElbowBus ? new Map<string, { pNode: LayoutNode; children: LayoutNode[] }>() : null;
 
@@ -224,7 +441,90 @@ export function layoutHorizontalFlextree(
   const defaultEdgeKind = ctx.skeleton.defaultEdgeKind;
   const handdrawn = ctx.theme.handdrawn;
 
-  const pushFastHorizontalEdge = (pNode: LayoutNode, cNode: LayoutNode) => {
+  interface PendingCurveLabel {
+    edge: LayoutEdge;
+    measured: MeasuredEdgeLabel;
+    p0: Point;
+    p3: Point;
+    minCenterX: number;
+    maxCenterX: number;
+  }
+  const curveLabelGroups = edgeLabelSizes.size > 0 && !skipEdges
+    ? new Map<string, PendingCurveLabel[]>()
+    : null;
+
+  const attachHorizontalEdgeLabel = (
+    edge: LayoutEdge,
+    pNode: LayoutNode,
+    cNode: LayoutNode,
+    p0: Point,
+    p3: Point,
+    busX?: number,
+  ) => {
+    if (!curveLabelGroups) return;
+    const label = edgeLabels.get(cNode.id);
+    const measured = edgeLabelSizes.get(cNode.id);
+    if (!label || !measured) return;
+
+    const gapLeft = Math.min(p0.x, p3.x);
+    const gapRight = Math.max(p0.x, p3.x);
+    const corridorSpan = gapRight - gapLeft;
+    const halfW = measured.width / 2;
+    const marginX = Math.min(EDGE_LABEL_MARGIN_X, Math.max(0, (corridorSpan - measured.width) / 2));
+    const minCenterX = gapLeft + halfW + marginX;
+    const maxCenterX = gapRight - halfW - marginX;
+    const clampX = (x: number) =>
+      minCenterX <= maxCenterX ? Math.max(minCenterX, Math.min(maxCenterX, x)) : (gapLeft + gapRight) / 2;
+
+    if (busX !== undefined && (edge.kind === "elbow" || edge.kind === "fold")) {
+      const segMinX = Math.min(busX, p3.x);
+      const segMaxX = Math.max(busX, p3.x);
+      const segSpan = segMaxX - segMinX;
+      const segMargin = Math.min(10, Math.max(0, (segSpan - measured.width) / 2));
+      const segMinCenter = segMinX + halfW + segMargin;
+      const segMaxCenter = segMaxX - halfW - segMargin;
+      const centerX =
+        segMinCenter <= segMaxCenter
+          ? (segMinX + segMaxX) / 2
+          : clampX((gapLeft + gapRight) / 2);
+      attachEdgeLabel(edge, label, measured, { x: centerX, y: p3.y });
+      let group = curveLabelGroups.get(pNode.id);
+      if (!group) {
+        group = [];
+        curveLabelGroups.set(pNode.id, group);
+      }
+      group.push({
+        edge,
+        measured,
+        p0,
+        p3,
+        minCenterX: segMinCenter <= segMaxCenter ? segMinCenter : minCenterX,
+        maxCenterX: segMinCenter <= segMaxCenter ? segMaxCenter : maxCenterX,
+      });
+      return;
+    }
+
+    // Evaluate along the actual cubic Bezier curve slightly toward the child (t = 0.58)
+    // when the corridor has slack so sibling fan labels separate cleanly while keeping
+    // generous clearance from both parent and child cards.
+    const pt = evaluateHorizontalBezier(p0, p3, 0.56);
+    const cx = clampX(pt.x);
+    // Re-match curve Y at clamped X if clamping shifted X back near midpoint
+    const midX = (p0.x + p3.x) / 2;
+    const cy =
+      Math.abs(cx - pt.x) > 1 && Math.abs(pt.x - midX) > 0.5
+        ? evaluateHorizontalBezier(p0, p3, 0.5 + 0.06 * ((cx - midX) / (pt.x - midX))).y
+        : pt.y;
+    attachEdgeLabel(edge, label, measured, { x: cx, y: cy });
+    let group = curveLabelGroups.get(pNode.id);
+    if (!group) {
+      group = [];
+      curveLabelGroups.set(pNode.id, group);
+    }
+    group.push({ edge, measured, p0, p3, minCenterX, maxCenterX });
+  };
+
+  const pushFastHorizontalEdge = (pNode: LayoutNode, cNode: LayoutNode, parentHasLabeledChild: boolean) => {
     const pb = pNode.contentBox;
     const cb = cNode.contentBox;
     const p0x = dir === 1 ? pb.x + pb.width : pb.x;
@@ -242,7 +542,7 @@ export function layoutHorizontalFlextree(
         svgPath = `${svgPath} H ${Math.round(farX * 10) / 10}`;
         cNode.underlineDrawnByEdge = true;
       }
-      edgesArr.push({
+      const edge: LayoutEdge = {
         id: `e:${pNode.id}->${cNode.id}`,
         fromId: pNode.id,
         toId: cNode.id,
@@ -253,16 +553,39 @@ export function layoutHorizontalFlextree(
         strokeWidth: pNode.lineWidth ?? (cNode.underlineDrawnByEdge ? Math.max(1.2, cNode.strokeWidth) : pNode.depth === 0 ? 2.6 : 1.6),
         handdrawn: false,
         seed: fnv1aSeedArrow(pNode.id, cNode.id),
-      });
+      };
+      edgesArr.push(edge);
+      attachHorizontalEdgeLabel(edge, pNode, cNode, { x: p0x, y: p0y }, { x: p3x, y: p3y });
       return;
     }
 
-    edgesArr.push(createStandardEdge(pNode, cNode, { x: p0x, y: p0y }, { x: p3x, y: p3y }, ctx));
+    const useBus = parentHasLabeledChild && (kind === "elbow" || kind === "fold");
+    const edge = createStandardEdge(
+      pNode,
+      cNode,
+      { x: p0x, y: p0y },
+      { x: p3x, y: p3y },
+      ctx,
+      useBus ? { busOffset: elbowBusOffset } : undefined,
+    );
+    edgesArr.push(edge);
+    const dirX = p3x >= p0x ? 1 : -1;
+    const busX = useBus && Math.abs(p3x - p0x) > elbowBusOffset + 4 ? p0x + dirX * elbowBusOffset : undefined;
+    attachHorizontalEdgeLabel(edge, pNode, cNode, { x: p0x, y: p0y }, { x: p3x, y: p3y }, busX);
   };
 
   const placeChildren = (flexParent: FastFlexNode<MindmapTopic, HorizontalFlexMeta>, pNode: LayoutNode) => {
     const kids = flexParent.children;
     if (kids === null) return;
+    let parentHasLabeledChild = false;
+    if (edgeLabelSizes.size > 0) {
+      for (let i = 0; i < kids.length; i++) {
+        if (edgeLabelSizes.has(kids[i].data.id)) {
+          parentHasLabeledChild = true;
+          break;
+        }
+      }
+    }
     for (let i = 0; i < kids.length; i++) {
       const node = kids[i];
       const t = node.data;
@@ -286,7 +609,15 @@ export function layoutHorizontalFlextree(
           } else {
             const p0 = anchorForSide(pNode, pSide);
             const p3 = anchorForSide(cNode, cSide);
-            edgesArr.push(createStandardEdge(pNode, cNode, p0, p3, ctx));
+            const kind =
+              pNode.lineKind ??
+              (defaultEdgeKind === "tapered" && pNode.depth === 0 ? "tapered" : defaultEdgeKind === "tapered" ? "bezier" : defaultEdgeKind);
+            const useBus = parentHasLabeledChild && (kind === "elbow" || kind === "fold");
+            const edge = createStandardEdge(pNode, cNode, p0, p3, ctx, useBus ? { busOffset: elbowBusOffset } : undefined);
+            edgesArr.push(edge);
+            const dirX = p3.x >= p0.x ? 1 : -1;
+            const busX = useBus && Math.abs(p3.x - p0.x) > elbowBusOffset + 4 ? p0.x + dirX * elbowBusOffset : undefined;
+            attachHorizontalEdgeLabel(edge, pNode, cNode, p0, p3, busX);
           }
         }
         continue;
@@ -308,7 +639,7 @@ export function layoutHorizontalFlextree(
         if (useSharedElbowBus) {
           recordElbow(pNode, cNode);
         } else {
-          pushFastHorizontalEdge(pNode, cNode);
+          pushFastHorizontalEdge(pNode, cNode, parentHasLabeledChild);
         }
       }
 
@@ -325,10 +656,15 @@ export function layoutHorizontalFlextree(
     const handdrawn = ctx.theme.handdrawn;
     for (const { pNode, children: kids } of elbowGroups.values()) {
       const p0 = anchorForSide(pNode, dir === 1 ? "right" : "left");
+      const hasLabeledChild = edgeLabelSizes.size > 0 && kids.some((k) => edgeLabelSizes.has(k.id));
       if (kids.length === 1) {
         const cNode = kids[0];
         const p3 = anchorForSide(cNode, dir === 1 ? "left" : "right");
-        ctx.edges.push(createStandardEdge(pNode, cNode, p0, p3, ctx));
+        const edge = createStandardEdge(pNode, cNode, p0, p3, ctx, hasLabeledChild ? { busOffset: elbowBusOffset } : undefined);
+        ctx.edges.push(edge);
+        const dirX = p3.x >= p0.x ? 1 : -1;
+        const busX = hasLabeledChild && Math.abs(p3.x - p0.x) > elbowBusOffset + 4 ? p0.x + dirX * elbowBusOffset : undefined;
+        attachHorizontalEdgeLabel(edge, pNode, cNode, p0, p3, busX);
         continue;
       }
 
@@ -340,7 +676,11 @@ export function layoutHorizontalFlextree(
         dir === 1
           ? Math.min(...items.map((it) => it.p3.x))
           : Math.max(...items.map((it) => it.p3.x));
-      const xm = (p0.x + targetRailX) / 2;
+      const span = Math.abs(targetRailX - p0.x);
+      const xm =
+        hasLabeledChild && span > elbowBusOffset + 12
+          ? p0.x + dir * elbowBusOffset
+          : (p0.x + targetRailX) / 2;
       const baseStroke = pNode.depth === 0 ? 2.4 : 1.6;
 
       // Single horizontal stem from parent to shared vertical rail
@@ -383,7 +723,7 @@ export function layoutHorizontalFlextree(
               : `M ${rr(xm)} ${rr(prevY)} V ${rr(p3.y)} H ${rr(endX)}`;
           const seed = fnv1aSeedArrow(pNode.id, cNode.id);
           const sw = cNode.underlineDrawnByEdge ? Math.max(1.2, cNode.strokeWidth) : baseStroke;
-          ctx.edges.push({
+          const edge: LayoutEdge = {
             id: `e:${pNode.id}->${cNode.id}`,
             fromId: pNode.id,
             toId: cNode.id,
@@ -399,13 +739,22 @@ export function layoutHorizontalFlextree(
             strokeWidth: sw,
             handdrawn,
             seed,
-          });
+          };
+          ctx.edges.push(edge);
+          attachHorizontalEdgeLabel(edge, pNode, cNode, p0, p3, xm);
           prevY = p3.y;
         }
       };
 
       emitVerticalSide(upper);
       emitVerticalSide(lower);
+    }
+  }
+
+  if (curveLabelGroups && curveLabelGroups.size > 0) {
+    const allNodes = nodesMap.values();
+    for (const group of curveLabelGroups.values()) {
+      resolveHorizontalSiblingLabelCollisions(group, allNodes, EDGE_LABEL_SIBLING_GAP_Y);
     }
   }
 

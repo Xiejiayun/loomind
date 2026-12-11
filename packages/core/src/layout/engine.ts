@@ -15,6 +15,11 @@ import { getThemePalette } from "../theme/palettes.js";
 import { getSkeleton } from "../theme/skeletons.js";
 import { compositeHexOverBg, isDarkFill, mixHexWithAlpha, type DepthStyleToken } from "../theme/tokens.js";
 import { CALLOUT_GAP, measureTopicBox } from "./box-anatomy.js";
+import {
+  attachEdgeLabel,
+  measureEdgeLabel,
+  type MeasuredEdgeLabel,
+} from "./edge-label.js";
 import { HeadlessTextMeasurer, type TextMeasurer } from "./measurer.js";
 import { routeRelationships } from "./routing.js";
 import { braceStructurePlugin } from "./structures/brace.js";
@@ -176,6 +181,7 @@ const zeroOffset = { dx: 0, dy: 0 };
 
 export class LayoutEngine {
   private measureCache = new Map<string, MeasureCacheEntry>();
+  private edgeLabelCache = new Map<string, MeasuredEdgeLabel>();
   private seedCache = new Map<string, number>();
   private measurer: TextMeasurer;
 
@@ -186,6 +192,7 @@ export class LayoutEngine {
   setMeasurer(measurer: TextMeasurer): void {
     this.measurer = measurer;
     this.measureCache.clear();
+    this.edgeLabelCache.clear();
   }
 
   private getTopicSeed(id: string): number {
@@ -272,17 +279,28 @@ export class LayoutEngine {
     // Stage 2: Incremental measurements
     const measurements = new Map<string, NodeMeasurement>();
     const edgeLabels = new Map<string, string>();
+    const edgeLabelSizes = new Map<string, MeasuredEdgeLabel>();
     const tokenForDepth = (depth: number): DepthStyleToken =>
       depth === 0 ? skeleton.depth0 : depth === 1 ? skeleton.depth1 : skeleton.depth2Plus;
 
     const styledTopics = new Map<string, MindmapTopic>();
     const topicStyles = theme.topicStyles;
     const measureCache = this.measureCache;
+    const edgeLabelCache = this.edgeLabelCache;
     const measurer = this.measurer;
 
     const measureTree = (source: MindmapTopic, role: TopicThemeRole, parentStyle?: TopicStyleOverride) => {
       let topic = source;
-      if (source.edgeLabel) edgeLabels.set(source.id, source.edgeLabel);
+      if (source.edgeLabel) {
+        edgeLabels.set(source.id, source.edgeLabel);
+        let measuredLabel = edgeLabelCache.get(source.edgeLabel);
+        if (!measuredLabel) {
+          measuredLabel = measureEdgeLabel(source.edgeLabel, measurer);
+          if (edgeLabelCache.size > 4096) edgeLabelCache.clear();
+          edgeLabelCache.set(source.edgeLabel, measuredLabel);
+        }
+        edgeLabelSizes.set(source.id, measuredLabel);
+      }
       const preset = topicStyles?.[role];
       if (preset || parentStyle?.lineWidth !== undefined || parentStyle?.lineKind || parentStyle?.lineColor) {
         const { shape, ...defaults } = preset ?? {};
@@ -363,11 +381,11 @@ export class LayoutEngine {
       }
     }
 
-    return { sheet, theme, skeleton, palette, spacingScale, activeRoot, stats, offsets, measurements, edgeLabels, styledTopics, tokenForDepth, opts };
+    return { sheet, theme, skeleton, palette, spacingScale, activeRoot, stats, offsets, measurements, edgeLabels, edgeLabelSizes, styledTopics, tokenForDepth, opts };
   }
 
   private place(measured: ReturnType<LayoutEngine["measureSheet"]>, dragOffset?: BranchDragOffset): MindmapLayoutResult {
-    const { sheet, theme, skeleton, palette, spacingScale, activeRoot, stats, measurements, edgeLabels, styledTopics, tokenForDepth, opts } = measured;
+    const { sheet, theme, skeleton, palette, spacingScale, activeRoot, stats, measurements, edgeLabels, edgeLabelSizes, styledTopics, tokenForDepth, opts } = measured;
     const offsets = dragOffset ? new Map(measured.offsets) : measured.offsets;
     if (dragOffset) {
       const branch = findTopicLocation(sheet, dragOffset.topicId)?.topic;
@@ -644,6 +662,8 @@ export class LayoutEngine {
         spacingScale,
         stats,
         measurements,
+        edgeLabels,
+        edgeLabelSizes,
         nodes: targetNodes,
         edges: targetEdges,
         tableHeaders: targetTableHeaders,
@@ -810,28 +830,40 @@ export class LayoutEngine {
       }
     }
 
-    // Stage 4.5: Propagate child topic.edgeLabel onto incoming parent->child LayoutEdge (collected during measureSheet)
+    // Stage 4.5: Propagate child topic.edgeLabel onto any incoming parent->child LayoutEdge
+    // not already positioned by its structure plugin, and ensure labelBox/labelLines are set.
     if (edgeLabels.size > 0) {
       for (let i = 0; i < edges.length; i++) {
         const edge = edges[i];
-        if (!edge.id.startsWith("e:") || edge.label) continue;
-        const label = edgeLabels.get(edge.toId);
+        if (!edge.id.startsWith("e:")) continue;
+        const label = edge.label ?? edgeLabels.get(edge.toId);
         if (!label) continue;
-        edge.label = label;
-        if (!edge.labelPos) {
-          const from = nodes.get(edge.fromId)?.contentBox;
-          const to = nodes.get(edge.toId)?.contentBox;
-          if (from && to) {
-            const fromCx = from.x + from.width / 2;
-            const fromCy = from.y + from.height / 2;
-            const toCx = to.x + to.width / 2;
-            const toCy = to.y + to.height / 2;
-            // Place edge label near the midpoint between the two boxes' facing sides
+        const measuredLabel = edgeLabelSizes.get(edge.toId) ?? measureEdgeLabel(label, this.measurer);
+        if (edge.label && edge.labelPos && edge.labelBox && edge.labelLines) continue;
+        if (edge.labelPos) {
+          attachEdgeLabel(edge, label, measuredLabel, edge.labelPos);
+          continue;
+        }
+        const fromNode = nodes.get(edge.fromId);
+        const toNode = nodes.get(edge.toId);
+        const from = fromNode?.contentBox;
+        const to = toNode?.contentBox;
+        if (from && to) {
+          const fromCx = from.x + from.width / 2;
+          const fromCy = from.y + from.height / 2;
+          const toCx = to.x + to.width / 2;
+          const toCy = to.y + to.height / 2;
+          const horizontal = Math.abs(toCx - fromCx) > Math.abs(toCy - fromCy);
+          if (horizontal) {
             const x0 = toCx >= fromCx ? Math.min(from.x + from.width, to.x) : Math.max(from.x, to.x + to.width);
             const x1 = toCx >= fromCx ? Math.max(from.x + from.width, to.x) : Math.min(from.x, to.x + to.width);
-            const mx = Math.abs(toCx - fromCx) > Math.abs(toCy - fromCy) ? (x0 + x1) / 2 : (fromCx + toCx) / 2;
-            const my = (fromCy + toCy) / 2;
-            edge.labelPos = { x: Math.round(mx * 10) / 10, y: Math.round(my * 10) / 10 };
+            const p0y = fromNode.underlineMode ? from.y + from.height - 1 : fromCy;
+            const p3y = toNode.underlineMode ? to.y + to.height - 1 : toCy;
+            attachEdgeLabel(edge, label, measuredLabel, { x: (x0 + x1) / 2, y: (p0y + p3y) / 2 });
+          } else {
+            const y0 = toCy >= fromCy ? Math.min(from.y + from.height, to.y) : Math.max(from.y, to.y + to.height);
+            const y1 = toCy >= fromCy ? Math.max(from.y + from.height, to.y) : Math.min(from.y, to.y + to.height);
+            attachEdgeLabel(edge, label, measuredLabel, { x: toCx, y: (y0 + y1) / 2 });
           }
         }
       }
@@ -841,6 +873,10 @@ export class LayoutEngine {
     const spatialIndex = new RBush<SpatialItem>(16);
     const items = new Array<SpatialItem>(nodes.size);
     if (displacedBounds) totalBounds = unionBox(totalBounds, displacedBounds);
+    for (let i = 0; i < edges.length; i++) {
+      const lb = edges[i].labelBox;
+      if (lb) totalBounds = unionBox(totalBounds, lb);
+    }
     let itemIdx = 0;
     for (const node of nodes.values()) {
       const box = node.box;
@@ -862,8 +898,9 @@ export class LayoutEngine {
       const edgeItems = new Array<SpatialEdgeItem>(edgeLen);
       for (let i = 0; i < edgeLen; i++) {
         const edge = edges[i];
+        const lb = edge.labelBox;
         if (edge.bounds) {
-          const b = edge.bounds;
+          const b = lb ? unionBox(edge.bounds, lb) : edge.bounds;
           edgeItems[i] = { minX: b.x, minY: b.y, maxX: b.x + b.width, maxY: b.y + b.height, edge };
           continue;
         }
@@ -883,11 +920,21 @@ export class LayoutEngine {
         const tRight = to.x + to.width;
         const fBot = from.y + from.height;
         const tBot = to.y + to.height;
+        let minX = from.x < to.x ? from.x : to.x;
+        let minY = from.y < to.y ? from.y : to.y;
+        let maxX = fRight > tRight ? fRight : tRight;
+        let maxY = fBot > tBot ? fBot : tBot;
+        if (lb) {
+          if (lb.x < minX) minX = lb.x;
+          if (lb.y < minY) minY = lb.y;
+          if (lb.x + lb.width > maxX) maxX = lb.x + lb.width;
+          if (lb.y + lb.height > maxY) maxY = lb.y + lb.height;
+        }
         edgeItems[i] = {
-          minX: from.x < to.x ? from.x : to.x,
-          minY: from.y < to.y ? from.y : to.y,
-          maxX: fRight > tRight ? fRight : tRight,
-          maxY: fBot > tBot ? fBot : tBot,
+          minX,
+          minY,
+          maxX,
+          maxY,
           edge,
         };
       }

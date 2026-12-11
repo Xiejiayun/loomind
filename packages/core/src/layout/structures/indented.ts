@@ -1,6 +1,7 @@
 import type { MindmapTopic } from "../../model/document.js";
+import { attachEdgeLabel } from "../edge-label.js";
 import { buildRoughSvgPath, fnv1aSeed } from "../svg-paths.js";
-import type { LayoutBox, LayoutBuildContext, LayoutNode, StructureLayoutPlugin } from "../types.js";
+import type { LayoutBox, LayoutBuildContext, LayoutEdge, LayoutNode, StructureLayoutPlugin } from "../types.js";
 import { unionBox } from "./flextree-util.js";
 
 const r = (n: number) => Math.round(n * 10) / 10;
@@ -10,8 +11,16 @@ export const indentedStructurePlugin: StructureLayoutPlugin = {
   layoutChildren(parent: MindmapTopic, parentNode: LayoutNode, ctx: LayoutBuildContext): LayoutBox {
     if (parent.children.length === 0) return parentNode.box;
 
-    const indentX = 28;
+    const baseIndentX = 28;
     const gapY = 10 * ctx.spacingScale;
+    let maxChildLabelW = 0;
+    if (ctx.edgeLabelSizes.size > 0) {
+      for (const child of parent.children) {
+        const ls = ctx.edgeLabelSizes.get(child.id);
+        if (ls && ls.width > maxChildLabelW) maxChildLabelW = ls.width;
+      }
+    }
+    const indentX = maxChildLabelW > 0 ? Math.max(baseIndentX, 14 + maxChildLabelW + 24) : baseIndentX;
     let cursorY = parentNode.box.y + parentNode.box.height + gapY;
     let bounds = parentNode.box;
 
@@ -21,10 +30,29 @@ export const indentedStructurePlugin: StructureLayoutPlugin = {
       : parentNode.contentBox.y + parentNode.contentBox.height;
 
     let prevY = trunkStartY;
+    let prevLabelBottom = parentNode.box.y + parentNode.box.height;
 
-    for (const child of parent.children) {
+    for (let i = 0; i < parent.children.length; i++) {
+      const child = parent.children[i];
       const childStructure = child.structure ?? "indented";
       const metrics = ctx.measureSubtree(child, "right", childStructure);
+      const childLabel = ctx.edgeLabels.get(child.id);
+      const childLabelSize = ctx.edgeLabelSizes.get(child.id);
+      const childM = ctx.measurements.get(child.id)!;
+      const contentOffsetY = childM.calloutHeight > 0 ? childM.calloutHeight + 10 : 0;
+      const childDepth = ctx.stats.get(child.id)?.depth ?? 2;
+      const childToken = childDepth === 0 ? ctx.skeleton.depth0 : childDepth === 1 ? ctx.skeleton.depth1 : ctx.skeleton.depth2Plus;
+      const childShape = child.shape && child.shape !== "auto" ? child.shape : childToken.shape;
+      const childUnderline = childShape === "underline" || (child.shape === undefined && childToken.underlineMode);
+
+      if (childLabelSize) {
+        const targetOffsetInSlot =
+          -Math.min(0, metrics.y) + contentOffsetY + (childUnderline ? childM.contentHeight - 1 : childM.contentHeight / 2);
+        const minTargetY = prevLabelBottom + childLabelSize.height / 2 + 6;
+        const neededCursorY = minTargetY - targetOffsetInSlot;
+        if (cursorY < neededCursorY) cursorY = neededCursorY;
+      }
+
       const childX = parentNode.box.x + indentX - Math.min(0, metrics.x);
       const childY = cursorY - Math.min(0, metrics.y);
       const subBox = ctx.placeSubtree(
@@ -49,7 +77,7 @@ export const indentedStructurePlugin: StructureLayoutPlugin = {
       // is drawn exactly once (zero multi-stroke overlap & zero color overwriting).
       const rawPath = `M ${r(trunkX)} ${r(prevY)} V ${r(targetY)} H ${r(endX)}`;
       const seed = fnv1aSeed(`ind:${parent.id}->${child.id}`);
-      ctx.edges.push({
+      const edge: LayoutEdge = {
         id: `e:${parent.id}->${child.id}`,
         fromId: parent.id,
         toId: child.id,
@@ -59,11 +87,27 @@ export const indentedStructurePlugin: StructureLayoutPlugin = {
         strokeWidth: cNode.underlineDrawnByEdge ? Math.max(1.2, cNode.strokeWidth) : 1.5,
         handdrawn: ctx.theme.handdrawn,
         seed,
-      });
+      };
+      if (childLabel && childLabelSize) {
+        const stubLeft = Math.min(trunkX, cNode.contentBox.x);
+        const stubRight = Math.max(trunkX, cNode.contentBox.x);
+        attachEdgeLabel(edge, childLabel, childLabelSize, {
+          x: (stubLeft + stubRight) / 2,
+          y: targetY,
+        });
+        if (edge.labelBox) {
+          bounds = unionBox(bounds, edge.labelBox);
+          prevLabelBottom = Math.max(subBox.y + subBox.height, edge.labelBox.y + edge.labelBox.height);
+        }
+      } else {
+        prevLabelBottom = subBox.y + subBox.height;
+      }
+      ctx.edges.push(edge);
 
       prevY = targetY;
       bounds = unionBox(bounds, subBox);
-      cursorY = subBox.y + subBox.height + gapY;
+      const nextFloor = Math.max(subBox.y + subBox.height, prevLabelBottom);
+      cursorY = nextFloor + gapY;
     }
 
     return bounds;

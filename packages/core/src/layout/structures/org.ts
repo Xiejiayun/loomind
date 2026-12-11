@@ -1,6 +1,7 @@
 import type { MindmapTopic } from "../../model/document.js";
+import { attachEdgeLabel } from "../edge-label.js";
 import { buildRoughSvgPath, fnv1aSeed, fnv1aSeedArrow } from "../svg-paths.js";
-import type { LayoutBox, LayoutBuildContext, LayoutNode, NodeMeasurement, StructureLayoutPlugin } from "../types.js";
+import type { LayoutBox, LayoutBuildContext, LayoutEdge, LayoutNode, NodeMeasurement, StructureLayoutPlugin } from "../types.js";
 import { FastFlexNode, runFastFlextree } from "./flextree-fast.js";
 import { anchorForSide, createStandardEdge } from "./flextree-util.js";
 
@@ -16,6 +17,9 @@ export const orgStructurePlugin: StructureLayoutPlugin = {
     const levelGap = 44 * ctx.spacingScale;
     const side: LayoutNode["side"] = dir === 1 ? "bottom" : "top";
     const measurements = ctx.measurements;
+    const edgeLabels = ctx.edgeLabels;
+    const edgeLabelSizes = ctx.edgeLabelSizes;
+    const railOffset = Math.min(18, Math.max(12, levelGap * 0.35));
 
     interface OrgFlexMeta {
       measurement: NodeMeasurement;
@@ -30,8 +34,20 @@ export const orgStructurePlugin: StructureLayoutPlugin = {
       const m = measurements.get(t.id)!;
       const hasOverride = !isRoot && !t.collapsed && t.children.length > 0 && Boolean(t.structure && t.structure !== "org");
       const customBounds = hasOverride ? ctx.measureSubtree(t, side, t.structure!) : undefined;
-      const xSize = (customBounds ? customBounds.width : m.width) + siblingGap;
-      const ySize = (customBounds ? customBounds.height : m.height) + levelGap;
+      const ownLabel = !isRoot ? edgeLabelSizes.get(t.id) : undefined;
+      const ownW = customBounds ? customBounds.width : m.width;
+      const xSize = Math.max(ownW, ownLabel ? ownLabel.width + 10 : 0) + siblingGap;
+
+      let maxChildLabelH = 0;
+      if (!hasOverride && !t.collapsed && t.children.length > 0 && edgeLabelSizes.size > 0) {
+        for (let i = 0; i < t.children.length; i++) {
+          const ls = edgeLabelSizes.get(t.children[i].id);
+          if (ls && ls.height > maxChildLabelH) maxChildLabelH = ls.height;
+        }
+      }
+      const outgoingLevelGap =
+        maxChildLabelH > 0 ? Math.max(levelGap, railOffset + maxChildLabelH + 24) : levelGap;
+      const ySize = (customBounds ? customBounds.height : m.height) + outgoingLevelGap;
       const node = new FastFlexNode<MindmapTopic, OrgFlexMeta>(t, xSize, ySize, {
         measurement: m,
         customBounds,
@@ -113,10 +129,18 @@ export const orgStructurePlugin: StructureLayoutPlugin = {
     const handdrawn = ctx.theme.handdrawn;
     for (const { pNode, children } of parentGroups.values()) {
       const p0 = anchorForSide(pNode, dir === 1 ? "bottom" : "top");
+      const hasLabeledChild = edgeLabelSizes.size > 0 && children.some((c) => edgeLabelSizes.has(c.id));
       if (children.length === 1) {
         const cNode = children[0];
         const p3 = anchorForSide(cNode, dir === 1 ? "top" : "bottom");
-        ctx.edges.push(createStandardEdge(pNode, cNode, p0, p3, ctx, { forceKind: "elbow", verticalFirst: true }));
+        const edge = createStandardEdge(pNode, cNode, p0, p3, ctx, { forceKind: "elbow", verticalFirst: true });
+        const label = edgeLabels.get(cNode.id);
+        const measured = edgeLabelSizes.get(cNode.id);
+        if (label && measured) {
+          const dropY = (p0.y + p3.y) / 2;
+          attachEdgeLabel(edge, label, measured, { x: p3.x, y: dropY });
+        }
+        ctx.edges.push(edge);
         continue;
       }
 
@@ -128,7 +152,11 @@ export const orgStructurePlugin: StructureLayoutPlugin = {
         dir === 1
           ? Math.min(...items.map((it) => it.p3.y))
           : Math.max(...items.map((it) => it.p3.y));
-      const ym = (p0.y + targetRailY) / 2;
+      const verticalSpan = Math.abs(targetRailY - p0.y);
+      const ym =
+        hasLabeledChild && verticalSpan > railOffset + 12
+          ? p0.y + dir * railOffset
+          : (p0.y + targetRailY) / 2;
       const strokeWidth = pNode.depth === 0 ? 2.4 : 1.6;
 
       // Single vertical stem from parent to horizontal rail
@@ -162,7 +190,7 @@ export const orgStructurePlugin: StructureLayoutPlugin = {
               ? `M ${r(prevX)} ${r(ym)} V ${r(p3.y)}`
               : `M ${r(prevX)} ${r(ym)} H ${r(p3.x)} V ${r(p3.y)}`;
           const seed = fnv1aSeedArrow(pNode.id, cNode.id);
-          ctx.edges.push({
+          const edge: LayoutEdge = {
             id: `e:${pNode.id}->${cNode.id}`,
             fromId: pNode.id,
             toId: cNode.id,
@@ -178,7 +206,13 @@ export const orgStructurePlugin: StructureLayoutPlugin = {
             strokeWidth,
             handdrawn,
             seed,
-          });
+          };
+          const label = edgeLabels.get(cNode.id);
+          const measured = edgeLabelSizes.get(cNode.id);
+          if (label && measured) {
+            attachEdgeLabel(edge, label, measured, { x: p3.x, y: (ym + p3.y) / 2 });
+          }
+          ctx.edges.push(edge);
           prevX = p3.x;
         }
       };
