@@ -166,6 +166,8 @@ describe("collectSearchImages", () => {
 
   it("preserves long signed HTTPS image URLs (> 512 chars) and deduplicates size-variant duplicates", () => {
     const longImg = `https://cdn.example.com/signed/photo.jpg?token=${"z".repeat(600)}`;
+    const wikiThumb400 = "https://upload.wikimedia.org/wikipedia/commons/thumb/e/ea/Van_Gogh_-_Starry_Night.jpg/400px-Van_Gogh_-_Starry_Night.jpg";
+    const wikiThumb1280 = "https://upload.wikimedia.org/wikipedia/commons/thumb/e/ea/Van_Gogh_-_Starry_Night.jpg/1280px-Van_Gogh_-_Starry_Night.jpg";
     const steps: AiExecutionStep[] = [
       {
         id: "media-search",
@@ -176,12 +178,15 @@ describe("collectSearchImages", () => {
           { imageUrl: longImg, title: "Signed High-Res" },
           { imageUrl: "https://images.example.com/hero.jpg?w=1200&q=90", title: "Hero Large" },
           { imageUrl: "https://images.example.com/hero.jpg?w=400&q=60", title: "Hero Small Duplicate" },
+          { imageUrl: wikiThumb400, title: "Starry Night 400px" },
+          { imageUrl: wikiThumb1280, title: "Starry Night 1280px Duplicate" },
         ],
       },
     ];
     expect(collectSearchImages(steps)).toEqual([
       { imageUrl: longImg, title: "Signed High-Res", domain: "cdn.example.com" },
       { imageUrl: "https://images.example.com/hero.jpg?w=1200&q=90", title: "Hero Large", domain: "images.example.com" },
+      { imageUrl: wikiThumb400, title: "Starry Night 400px", domain: "upload.wikimedia.org" },
     ]);
   });
 });

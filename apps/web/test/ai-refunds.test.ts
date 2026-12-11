@@ -176,6 +176,12 @@ describe("required Pro web search through the Worker", () => {
         generationStarted = true;
         return Promise.resolve(Response.json({ output_text: JSON.stringify(generatedMap) }));
       }
+      if (url === "https://required-search.test/v1/chat/completions") {
+        // Semantic image-to-node matcher call on primary endpoint when PRO_ROUTER_MODEL is unset
+        return Promise.resolve(Response.json({
+          choices: [{ message: { content: JSON.stringify({ assignments: [{ path: "0-0", imageIndex: 0, alt: "Perseverance Rover" }] }) } }],
+        }));
+      }
       if (url.startsWith("https:")) throw new Error(`Unexpected upstream: ${url}`);
       return realFetch(input, init);
     });
@@ -230,6 +236,9 @@ describe("required Pro web search through the Worker", () => {
       ...(lastRoot.children ?? []).map((c) => c.image?.url),
     ].filter(Boolean);
     expect(attachedUrls).toContain(nasaImage);
+    // The rover photo should land specifically on the "Perseverance Rover" leaf node, not root!
+    expect(lastRoot.image).toBeUndefined();
+    expect(lastRoot.children?.[0]?.image?.url).toBe(nasaImage);
 
     // Verify media-search step carries the verified imageUrl so client Stage 3 quality keeps it
     expect(events).toContainEqual({
@@ -241,6 +250,142 @@ describe("required Pro web search through the Worker", () => {
         sources: expect.arrayContaining([expect.objectContaining({ imageUrl: nasaImage })]),
       }),
     });
+    expect(events.at(-1)?.event).toBe("done");
+  });
+
+  it("matches cross-language images onto exact leaf nodes via semantic matcher and never forces images onto root/categories when matcher returns empty", async () => {
+    const env = {
+      ...requiredEnv(),
+      PRO_CRITIC_BASE_URL: "https://grok-vangogh.test/v1",
+      PRO_CRITIC_API_KEY: "grok-key",
+      PRO_CRITIC_MODEL: "grok-4.7",
+    };
+    const starryUrl = "https://upload.wikimedia.org/wikipedia/commons/e/ea/Van_Gogh_-_Starry_Night_-_Google_Art_Project.jpg";
+    const sunflowersUrl = "https://upload.wikimedia.org/wikipedia/commons/4/46/Vincent_Willem_van_Gogh_127.jpg";
+    const potatoesUrl = "https://upload.wikimedia.org/wikipedia/commons/b/b1/Van-willem-vincent-gogh-die-kartoffelesser-03850.jpg";
+    const vanGoghMap = {
+      title: "梵高经典作品导览",
+      recommendedStructure: "mindmap",
+      root: {
+        title: "梵高经典作品导览",
+        children: [
+          {
+            title: "夜景与灯光",
+            children: [
+              { title: "《星月夜》", subtitle: "1889年6月 MoMA" },
+            ],
+          },
+          {
+            title: "人物与室内",
+            children: [
+              { title: "《吃土豆的人》", subtitle: "1885年 梵高博物馆" },
+            ],
+          },
+          {
+            title: "花卉与田野",
+            children: [
+              { title: "《向日葵》", subtitle: "1888年 伦敦国家美术馆" },
+            ],
+          },
+          {
+            title: "入门路线与对照看法",
+            children: [
+              { title: "三幅入门：手、黄、笔触" },
+            ],
+          },
+        ],
+      },
+      summary: "梵高代表画作结构导览。",
+    };
+
+    const matcherCalls: Array<Record<string, unknown>> = [];
+    const realFetch = globalThis.fetch;
+    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (url === "https://grok-vangogh.test/v1/responses") {
+        return new Promise<Response>((resolve) => {
+          setTimeout(() => {
+            resolve(Response.json({
+              status: "completed",
+              output: [{
+                type: "web_search_call",
+                status: "completed",
+                action: {
+                  type: "search",
+                  sources: [
+                    { url: "https://en.wikipedia.org/wiki/The_Starry_Night", title: "The Starry Night", image_url: starryUrl },
+                    { url: "https://en.wikipedia.org/wiki/Sunflowers_(Van_Gogh_series)", title: "Sunflowers", image_url: sunflowersUrl },
+                    { url: "https://en.wikipedia.org/wiki/The_Potato_Eaters", title: "The Potato Eaters", image_url: potatoesUrl },
+                  ],
+                },
+              }],
+            }));
+          }, 15);
+        });
+      }
+      if (url === endpoint) {
+        const body = JSON.parse(String(init?.body)) as { tool_choice?: string };
+        if (body.tool_choice === "required") {
+          return Promise.resolve(Response.json({
+            status: "completed",
+            output: [{ type: "web_search_call", status: "completed", action: { type: "search" } }],
+          }));
+        }
+        return Promise.resolve(Response.json({ output_text: JSON.stringify(vanGoghMap) }));
+      }
+      if (url === "https://required-search.test/v1/chat/completions") {
+        const body = JSON.parse(String(init?.body)) as { messages: Array<{ content: string }> };
+        matcherCalls.push(JSON.parse(body.messages[1].content) as Record<string, unknown>);
+        return Promise.resolve(Response.json({
+          choices: [{
+            message: {
+              content: JSON.stringify({
+                assignments: [
+                  { path: "0-0-0", imageIndex: 0, alt: "《星月夜》" },
+                  { path: "0-2-0", imageIndex: 1, alt: "《向日葵》" },
+                  { path: "0-1-0", imageIndex: 2, alt: "《吃土豆的人》" },
+                ],
+              }),
+            },
+          }],
+        }));
+      }
+      if (url.startsWith("https:")) throw new Error(`Unexpected upstream: ${url}`);
+      return realFetch(input, init);
+    });
+
+    const events = await stream(env, {
+      intent: "generate_map",
+      prompt: "梳理梵高经典作品导览",
+      locale: "zh",
+      skipClarify: true,
+    });
+
+    expect(matcherCalls).toHaveLength(1);
+    const matcherNodes = matcherCalls[0].nodes as Array<{ path: string; role: string }>;
+    expect(matcherNodes.find((n) => n.path === "0")?.role).toBe("root");
+    expect(matcherNodes.find((n) => n.path === "0-0")?.role).toBe("category");
+    expect(matcherNodes.find((n) => n.path === "0-0-0")?.role).toBe("leaf");
+
+    const mapPatches = events.filter((e) => e.event === "map_patch");
+    const lastRoot = (mapPatches.at(-1)!.data.partial as {
+      root: {
+        image?: { url?: string };
+        children: Array<{
+          title: string;
+          image?: { url?: string };
+          children: Array<{ title: string; image?: { url?: string } }>;
+        }>;
+      };
+    }).root;
+
+    // Root and abstract category nodes stay clean; exact leaf nodes receive their exact paintings!
+    expect(lastRoot.image).toBeUndefined();
+    expect(lastRoot.children.every((branch) => branch.image === undefined)).toBe(true);
+    expect(lastRoot.children[0].children[0].image?.url).toBe(starryUrl);
+    expect(lastRoot.children[1].children[0].image?.url).toBe(potatoesUrl);
+    expect(lastRoot.children[2].children[0].image?.url).toBe(sunflowersUrl);
+    expect(lastRoot.children[3].children[0].image).toBeUndefined();
     expect(events.at(-1)?.event).toBe("done");
   });
 

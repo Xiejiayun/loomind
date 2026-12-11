@@ -439,7 +439,7 @@ export function buildSystemPrompt(req: GroundedAiRequest | WorkerAiRequest): str
         ? ["- Grounded evidence & provenance: Whenever a node relies on facts, numbers, or claims from the supplied Web search results (including `social` X posts) or Grounded source passages, set `origin: 'source'` and attach `citations` referencing ONLY exact provided URLs (`sourceKind: 'search'`/`'web'`) or exact passage `id`s (`sourceKind: 'pdf'`/`'text'`) with concise quotes — NEVER invent or modify URLs."]
         : ["- Citations rule: Omit `citations` when no external search results or source passages were provided — never fabricate URLs or fake references."]),
       ...(hasSearchImages
-        ? ["- Verified visual imagery: Verified HTTPS image URLs from live image search are provided. Attach relevant images to the central root topic and any pivotal nodes where visual imagery genuinely clarifies the subject using `image: {\"url\":\"<exact provided imageUrl>\",\"sourceUrl\":\"<optional sourceUrl>\",\"alt\":\"<short caption>\",\"pos\":\"top\"}` (each image used at most once, keeping the canvas visually balanced). NEVER invent, alter, or guess image URLs — only use exact `imageUrl` values from the supplied Verified search images list."]
+        ? ["- Verified visual imagery (strict accuracy first): Verified HTTPS image URLs from live image search are provided. Data accuracy is mandatory — ONLY attach an image to the exact node whose specific subject it directly depicts (for example, attach an artwork/product/landmark/species photo to that specific leaf node, NOT to an unrelated category node or generically to the root). Prefer specific leaf/entity nodes over abstract grouping branches or the root; only attach an image to the root if the image genuinely represents the entire topic as a whole (not just one sub-item). Never duplicate the same image or visually identical subject across multiple nodes. Omit `image` on any node that has no directly matching image — no image is strictly better than a wrong or forced image. Format: `image: {\"url\":\"<exact provided imageUrl>\",\"sourceUrl\":\"<optional sourceUrl>\",\"alt\":\"<short caption>\",\"pos\":\"top\"}`. NEVER invent, alter, or guess image URLs."]
         : ["- Image rule: Do not attach `image` unless exact verified image URLs were supplied."]),
       ...(hasRelatedKnowledge
         ? ["- Personal knowledge continuity: Related notes from the user's own past mind maps are provided as background context; weave relevant prior decisions or cross-links where helpful without forcing unrelated topics."]
@@ -463,7 +463,7 @@ export function buildSystemPrompt(req: GroundedAiRequest | WorkerAiRequest): str
     ] : ["Use the supplied target topic ID when emitting operations."]),
     ...(nodeActionGuidance ? [nodeActionGuidance] : []),
     ...(hasSearchImages
-      ? ["Verified search images are provided: when adding or enriching nodes where an image genuinely clarifies the subject, attach `image` on `addChildren` items or emit a `setImage` op using ONLY exact supplied `imageUrl` values. NEVER invent or modify image URLs."]
+      ? ["Verified search images are provided: ONLY attach `image` on `addChildren` items or emit a `setImage` op when the image directly and accurately depicts that specific node's subject, using ONLY exact supplied `imageUrl` values (each image used at most once; omit images when none match accurately). NEVER invent or modify image URLs."]
       : ["Do not emit `setImage` or `image` fields unless exact verified image URLs were supplied."]),
     "Keep JSON keys, identifiers and enum values unchanged.",
     "Output ONLY a single valid JSON object (no markdown fences, no commentary) with keys in this exact order so the plan streams first:",
@@ -915,12 +915,22 @@ async function runCouncilChallengerPass(
 }
 
 const CHAT_MEDIA_GRACE_MS = 5_000;
+const IMAGE_MATCH_STOPWORDS = new Set([
+  "http", "https", "www", "com", "org", "net", "gov", "edu", "jpg", "jpeg", "png", "webp", "gif",
+  "image", "images", "img", "photo", "photos", "pic", "pics", "media", "thumb", "thumbnail",
+  "upload", "uploads", "commons", "wikimedia", "wikipedia", "wiki", "file", "px", "medium", "large",
+  "small", "original", "full", "page", "html", "htm", "php", "asp", "index", "gallery", "collection",
+  "the", "and", "for", "with", "from", "that", "this", "into", "over", "under", "about", "more",
+  "导览", "概览", "总览", "简介", "介绍", "指南", "作品", "经典", "大全", "汇总", "梳理", "分析", "对比", "路线", "入门", "看懂", "看法",
+]);
 
-interface MapImageCandidateNode {
+export interface MapImageCandidateNode {
   path: string;
   depth: number;
   title: string;
   subtitle?: string;
+  parentTitle?: string;
+  isLeaf?: boolean;
   node: Record<string, unknown>;
 }
 
@@ -928,32 +938,76 @@ function tokenizeForImageMatch(text: string): Set<string> {
   const tokens = new Set<string>();
   const lower = text.toLowerCase();
   for (const match of lower.matchAll(/[a-z0-9]{2,}/g)) {
-    tokens.add(match[0]);
+    const tok = match[0];
+    if (!IMAGE_MATCH_STOPWORDS.has(tok) && !/^\d+$/.test(tok)) {
+      tokens.add(tok);
+    }
   }
   const cjkRuns = lower.match(/[\u3400-\u9fff]{2,}/gu) ?? [];
   for (const run of cjkRuns) {
-    tokens.add(run);
+    if (!IMAGE_MATCH_STOPWORDS.has(run)) {
+      tokens.add(run);
+    }
     for (let i = 0; i < run.length - 1; i++) {
-      tokens.add(run.slice(i, i + 2));
+      const bigram = run.slice(i, i + 2);
+      if (!IMAGE_MATCH_STOPWORDS.has(bigram)) {
+        tokens.add(bigram);
+      }
     }
   }
   return tokens;
 }
 
+function decodeUrlForMatch(rawUrl: string | undefined): string {
+  if (!rawUrl) return "";
+  try {
+    const parsed = new URL(rawUrl);
+    return decodeURIComponent(parsed.pathname).replace(/[/_+.%-]+/g, " ").trim();
+  } catch {
+    return rawUrl;
+  }
+}
+
+/**
+ * Extracts a subject-level fingerprint from an image's URL filename / title so near-duplicate
+ * copies of the exact same artwork or photo hosted on different domains/paths cannot be
+ * attached twice across nodes.
+ */
+function normalizeImageSubjectKey(img: SearchImageResult): string {
+  const filename = decodeUrlForMatch(img.imageUrl)
+    .split(/\s+/)
+    .filter((part) => part.length >= 3 && !IMAGE_MATCH_STOPWORDS.has(part.toLowerCase()) && !/^\d+(?:px)?$/i.test(part))
+    .slice(-5)
+    .join(" ")
+    .toLowerCase();
+  if (filename.length >= 8) return `file:${filename}`;
+  const titleTokens = [...tokenizeForImageMatch(img.title ?? "")].filter((t) => t.length >= 3).sort().slice(0, 6);
+  if (titleTokens.length >= 2) return `title:${titleTokens.join("|")}`;
+  return `url:${img.imageUrl}`;
+}
+
 function collectMapNodesForImages(root: Record<string, unknown>): MapImageCandidateNode[] {
   const nodes: MapImageCandidateNode[] = [];
-  const walk = (node: Record<string, unknown>, path: string, depth: number) => {
+  const walk = (node: Record<string, unknown>, path: string, depth: number, parentTitle?: string) => {
     const title = typeof node.title === "string" ? node.title.trim() : "";
     const subtitle = typeof node.subtitle === "string" ? node.subtitle.trim() : undefined;
+    const validChildren = Array.isArray(node.children)
+      ? node.children.filter((c): c is Record<string, unknown> => Boolean(c && typeof c === "object" && !Array.isArray(c)))
+      : [];
+    const isLeaf = validChildren.length === 0;
     if (title && !node.image) {
-      nodes.push({ path, depth, title, ...(subtitle ? { subtitle } : {}), node });
+      nodes.push({
+        path,
+        depth,
+        title,
+        ...(subtitle ? { subtitle } : {}),
+        ...(parentTitle ? { parentTitle } : {}),
+        isLeaf,
+        node,
+      });
     }
-    if (!Array.isArray(node.children)) return;
-    for (let i = 0; i < node.children.length; i++) {
-      const child = node.children[i];
-      if (child && typeof child === "object" && !Array.isArray(child)) {
-        walk(child as Record<string, unknown>, `${path}-${i}`, depth + 1);
-      }
+    for (let i = 0; i < validChildren.length; i++) {
+      walk(validChildren[i], `${path}-${i}`, depth + 1, title || parentTitle);
     }
   };
   walk(root, "0", 0);
@@ -961,8 +1015,9 @@ function collectMapNodesForImages(root: Record<string, unknown>): MapImageCandid
 }
 
 /**
- * Pure deterministic fallback matcher that maps verified search images to relevant
- * nodes by lexical overlap (with root and primary branches prioritized when available).
+ * Pure deterministic fallback matcher that maps verified search images ONLY to nodes with
+ * direct, specific lexical evidence (prioritizing concrete leaf/entity nodes over abstract
+ * category branches and the root). Never force-attaches unmatched images to root or branches.
  */
 export function matchImagesToMapNodesHeuristically(
   candidates: readonly MapImageCandidateNode[],
@@ -975,53 +1030,158 @@ export function matchImagesToMapNodesHeuristically(
 
   const usedPaths = new Set<string>();
   const usedImages = new Set<string>();
-  const nodeTokens = new Map<string, Set<string>>();
-  for (const cand of candidates) {
-    nodeTokens.set(cand.path, tokenizeForImageMatch(`${cand.title} ${cand.subtitle ?? ""}`));
-  }
+  const usedSubjects = new Set<string>();
 
-  // Pass 1: score every (node, image) pair by token overlap so semantically matching images land on the right branch.
-  const pairs: Array<{ path: string; image: SearchImageResult; score: number; depth: number }> = [];
-  for (const img of images) {
-    const imgText = `${img.title ?? ""} ${img.sourceUrl ?? ""} ${img.domain}`;
-    const imgTokens = tokenizeForImageMatch(imgText);
-    for (const cand of candidates) {
-      const nTokens = nodeTokens.get(cand.path)!;
-      let overlap = 0;
-      for (const tok of nTokens) {
-        if (imgTokens.has(tok)) overlap += 1;
-      }
-      if (overlap > 0) {
-        // Slightly prefer root & depth-1 branches on ties.
-        const score = overlap * 10 + (cand.depth === 0 ? 3 : cand.depth === 1 ? 2 : 1);
-        pairs.push({ path: cand.path, image: img, score, depth: cand.depth });
-      }
+  const rootCandidate = candidates.find((c) => c.depth === 0);
+  const rootTokens = rootCandidate ? tokenizeForImageMatch(rootCandidate.title) : new Set<string>();
+
+  const nodeTitleTokens = new Map<string, Set<string>>();
+  const nodeSubtitleTokens = new Map<string, Set<string>>();
+  const tokenDocFreq = new Map<string, number>();
+
+  for (const cand of candidates) {
+    const tTokens = tokenizeForImageMatch(cand.title);
+    const sTokens = tokenizeForImageMatch(cand.subtitle ?? "");
+    nodeTitleTokens.set(cand.path, tTokens);
+    nodeSubtitleTokens.set(cand.path, sTokens);
+    const union = new Set<string>([...tTokens, ...sTokens]);
+    for (const tok of union) {
+      tokenDocFreq.set(tok, (tokenDocFreq.get(tok) ?? 0) + 1);
     }
   }
-  pairs.sort((a, b) => b.score - a.score || a.depth - b.depth);
+
+  // Score every (node, image) pair by specificity-weighted lexical match.
+  // Specific leaf/entity nodes beat generic category containers and root so a painting/item
+  // photo lands on that item's own leaf node rather than getting hijacked by the root/category.
+  const pairs: Array<{
+    path: string;
+    image: SearchImageResult;
+    subjectKey: string;
+    score: number;
+    depth: number;
+    isLeaf: boolean;
+  }> = [];
+
+  const totalNodes = Math.max(1, candidates.length);
+  for (const img of images) {
+    const imgTitleTokens = tokenizeForImageMatch(img.title ?? "");
+    const imgUrlTokens = tokenizeForImageMatch(`${decodeUrlForMatch(img.imageUrl)} ${decodeUrlForMatch(img.sourceUrl)}`);
+    const imgTokens = new Set<string>([...imgTitleTokens, ...imgUrlTokens]);
+    if (imgTokens.size === 0) continue;
+    const subjectKey = normalizeImageSubjectKey(img);
+
+    for (const cand of candidates) {
+      const tTokens = nodeTitleTokens.get(cand.path)!;
+      const sTokens = nodeSubtitleTokens.get(cand.path)!;
+      const isLeaf = cand.isLeaf ?? cand.depth >= 2;
+
+      let titleSpecificScore = 0;
+      let subtitleSpecificScore = 0;
+      let titleMatches = 0;
+      let distinctTitleMatches = 0;
+
+      for (const tok of tTokens) {
+        if (!imgTokens.has(tok)) continue;
+        titleMatches += 1;
+        const df = tokenDocFreq.get(tok) ?? 1;
+        // Downweight broad topic tokens that appear across many nodes or on the root itself.
+        const isBroadTopicToken = cand.depth > 0 && rootTokens.has(tok) && df > Math.max(2, totalNodes * 0.25);
+        const idfWeight = isBroadTopicToken ? 0.25 : 1 / Math.sqrt(df);
+        const lengthWeight = tok.length >= 4 ? 1.4 : tok.length >= 3 ? 1.15 : 1.0;
+        const inTitleBoost = imgTitleTokens.has(tok) ? 1.35 : 1.0;
+        titleSpecificScore += idfWeight * lengthWeight * inTitleBoost;
+        if (!isBroadTopicToken) distinctTitleMatches += 1;
+      }
+
+      for (const tok of sTokens) {
+        if (tTokens.has(tok) || !imgTokens.has(tok)) continue;
+        const df = tokenDocFreq.get(tok) ?? 1;
+        const isBroadTopicToken = cand.depth > 0 && rootTokens.has(tok) && df > Math.max(2, totalNodes * 0.25);
+        const idfWeight = isBroadTopicToken ? 0.15 : 0.45 / Math.sqrt(df);
+        subtitleSpecificScore += idfWeight;
+      }
+
+      // Accuracy gate:
+      // - Require at least one direct title token match (never attach from broad subtitle/domain overlap alone).
+      // - On root (depth 0), require a stronger match across the root's own title tokens so a single-item photo
+      //   doesn't steal the root slot when it wasn't meant for the whole map.
+      if (titleMatches === 0) continue;
+      if (cand.depth === 0) {
+        const rootCoverage = tTokens.size > 0 ? titleMatches / tTokens.size : 0;
+        if (titleMatches < 2 && rootCoverage < 0.5) continue;
+      } else if (distinctTitleMatches === 0) {
+        continue;
+      }
+
+      const specificityBonus = isLeaf ? 3.5 : cand.depth >= 2 ? 2.5 : cand.depth === 1 ? 0.5 : 0;
+      const totalScore = titleSpecificScore * 10 + subtitleSpecificScore * 4 + specificityBonus;
+      if (totalScore < 5) continue;
+
+      pairs.push({
+        path: cand.path,
+        image: img,
+        subjectKey,
+        score: totalScore,
+        depth: cand.depth,
+        isLeaf,
+      });
+    }
+  }
+
+  // Prefer higher semantic specificity score first; on ties prefer deeper leaf nodes over container/root nodes.
+  pairs.sort((a, b) => b.score - a.score || Number(b.isLeaf) - Number(a.isLeaf) || b.depth - a.depth);
   for (const pair of pairs) {
     if (assignments.size >= limit) break;
-    if (usedPaths.has(pair.path) || usedImages.has(pair.image.imageUrl)) continue;
+    if (
+      usedPaths.has(pair.path) ||
+      usedImages.has(pair.image.imageUrl) ||
+      usedSubjects.has(pair.subjectKey)
+    ) {
+      continue;
+    }
     assignments.set(pair.path, pair.image);
     usedPaths.add(pair.path);
     usedImages.add(pair.image.imageUrl);
-  }
-
-  // Pass 2: fallback attach remaining verified images to root and depth-1 branches
-  // when lexical overlap didn't match enough nodes, keeping visual balance without flooding deep leaves.
-  const fallbackCap = Math.min(limit, 1 + candidates.filter((c) => c.depth === 1).length);
-  const orderedFallback = [...candidates].filter((c) => c.depth <= 1).sort((a, b) => a.depth - b.depth);
-  for (const cand of orderedFallback) {
-    if (assignments.size >= fallbackCap) break;
-    if (usedPaths.has(cand.path)) continue;
-    const nextImg = images.find((img) => !usedImages.has(img.imageUrl));
-    if (!nextImg) break;
-    assignments.set(cand.path, nextImg);
-    usedPaths.add(cand.path);
-    usedImages.add(nextImg.imageUrl);
+    usedSubjects.add(pair.subjectKey);
   }
 
   return assignments;
+}
+
+function buildImageMatcherEndpoint(env: Env): { baseUrl: string; apiKey: string; model: string } | null {
+  const routerModel = env.PRO_ROUTER_MODEL?.trim();
+  if (routerModel) {
+    const baseUrl = (env.PRO_ROUTER_BASE_URL?.trim() || env.PRO_LLM_BASE_URL?.trim() || "").replace(/\/+$/, "");
+    const apiKey = env.PRO_ROUTER_API_KEY?.trim() || env.PRO_LLM_API_KEY?.trim() || "";
+    if (baseUrl && apiKey) return { baseUrl, apiKey, model: routerModel };
+  }
+  if (hasRealProConfig(env)) {
+    const primary = resolveModelEndpointForIntent(env, "generate_map");
+    return { baseUrl: primary.baseUrl, apiKey: primary.apiKey, model: primary.model };
+  }
+  return null;
+}
+
+function readMatcherJsonContent(rawText: string): string | null {
+  const body = JSON.parse(rawText) as {
+    choices?: Array<{ message?: { content?: string } }>;
+    output_text?: string;
+    output?: Array<{ content?: Array<{ text?: string }> }>;
+  };
+  const chatContent = body.choices?.[0]?.message?.content;
+  if (typeof chatContent === "string" && chatContent.trim()) return chatContent;
+  if (typeof body.output_text === "string" && body.output_text.trim()) return body.output_text;
+  if (Array.isArray(body.output)) {
+    const chunks: string[] = [];
+    for (const item of body.output) {
+      for (const part of item.content ?? []) {
+        if (typeof part.text === "string") chunks.push(part.text);
+      }
+    }
+    const joined = chunks.join("").trim();
+    if (joined) return joined;
+  }
+  return null;
 }
 
 async function resolveImageAssignmentsWithFastModel(
@@ -1030,45 +1190,60 @@ async function resolveImageAssignmentsWithFastModel(
   images: readonly SearchImageResult[],
   signal: AbortSignal,
 ): Promise<Map<string, SearchImageResult> | null> {
-  const routerModel = env.PRO_ROUTER_MODEL?.trim();
-  const baseUrl = (env.PRO_ROUTER_BASE_URL?.trim() || env.PRO_LLM_BASE_URL?.trim() || "").replace(/\/+$/, "");
-  const apiKey = env.PRO_ROUTER_API_KEY?.trim() || env.PRO_LLM_API_KEY?.trim() || "";
-  if (!routerModel || !baseUrl || !apiKey) return null;
+  const endpoint = buildImageMatcherEndpoint(env);
+  if (!endpoint) return null;
 
-  const deadline = AbortSignal.any([signal, AbortSignal.timeout(4_500)]);
+  const isDedicatedRouter = Boolean(env.PRO_ROUTER_MODEL?.trim());
+  const timeoutMs = isDedicatedRouter ? 6_000 : 10_000;
+  const deadline = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]);
+
+  const systemPrompt = [
+    "You are a strict, accuracy-first image-to-node matcher for Loomind mind maps.",
+    "Match each verified search image ONLY to the exact mind-map node whose specific subject it directly depicts.",
+    "STRICT ACCURACY RULES:",
+    "1. SPECIFICITY FIRST: Always prefer specific leaf/entity nodes (e.g., an individual artwork, place, product, person, species, or diagram node) over abstract category branches or the central root.",
+    "2. CROSS-LANGUAGE MATCHING: Match accurately across languages (e.g., an English title/filename like 'The Starry Night' or 'Sunflowers' matches Chinese node '《星月夜》' or '《向日葵》', 'The Potato Eaters' matches '《吃土豆的人》', 'Cafe Terrace at Night' matches '《夜晚的咖啡馆露台》', 'Almond Blossom' matches '《盛开的杏花》', 'Irises' matches '《鸢尾花》', 'Wheatfield with Crows' matches '《麦田群鸦》', 'Bedroom in Arles' matches '《阿尔勒的卧室》'). Inspect title, imageUrl filename, and sourceUrl carefully.",
+    "3. NO FORCED ROOT OR CATEGORY IMAGES: Do NOT attach an image of one specific sub-item (like a single painting or single place) to the root node or to an unrelated category branch (e.g., NEVER put Starry Night on '人物与室内' or Sunflowers on '入门路线与对照看法'). Only attach an image to the root ('0') if the image genuinely represents the overall topic itself (such as a portrait of the artist or an overview diagram), AND only attach to a category branch if no specific child node matches better and the image truly illustrates that category.",
+    "4. NO DUPLICATE SUBJECTS: Each image may be used at most once, each node gets at most one image, and NEVER attach two images depicting the same subject/artwork to different nodes.",
+    "5. ZERO FABRICATION / OMIT WHEN UNCERTAIN: If an image does not clearly and accurately depict any node, leave it unassigned. Returning {\"assignments\":[]} is strictly better than making an inaccurate assignment.",
+    'Output ONLY valid JSON: {"assignments":[{"path":"0-0-2","imageIndex":0,"alt":"exact concise caption in the node language"}]}.',
+  ].join("\n");
+
+  const userPayload = JSON.stringify({
+    nodes: candidates.map((c) => ({
+      path: c.path,
+      depth: c.depth,
+      role: c.depth === 0 ? "root" : c.isLeaf ? "leaf" : "category",
+      ...(c.parentTitle ? { parent: c.parentTitle } : {}),
+      title: c.title,
+      ...(c.subtitle ? { subtitle: c.subtitle } : {}),
+    })),
+    images: images.map((img, idx) => ({
+      imageIndex: idx,
+      title: img.title ?? "",
+      imageUrlHint: decodeUrlForMatch(img.imageUrl).slice(0, 140),
+      ...(img.sourceUrl ? { sourceUrlHint: decodeUrlForMatch(img.sourceUrl).slice(0, 140) } : {}),
+      domain: img.domain,
+    })),
+  });
+
+  const headers = {
+    "Content-Type": "application/json",
+    Authorization: `Bearer ${endpoint.apiKey}`,
+  };
+
   try {
-    const response = await abortable(
-      fetch(`${baseUrl}/chat/completions`, {
+    let response = await abortable(
+      fetch(`${endpoint.baseUrl}/chat/completions`, {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${apiKey}`,
-        },
+        headers,
         body: JSON.stringify({
-          model: routerModel,
+          model: endpoint.model,
           messages: [
-            {
-              role: "system",
-              content:
-                'Match verified search images to the most relevant mind-map nodes (each image and each node used at most once; assign as many or as few as genuinely clarify the nodes while keeping the canvas visually clear). Output ONLY valid JSON: {"assignments":[{"path":"0","imageIndex":0,"alt":"short caption"}]}. Only pick pairs where the image genuinely clarifies the node.',
-            },
-            {
-              role: "user",
-              content: JSON.stringify({
-                nodes: candidates.map((c) => ({
-                  path: c.path,
-                  title: c.title,
-                  ...(c.subtitle ? { subtitle: c.subtitle } : {}),
-                })),
-                images: images.map((img, idx) => ({
-                  imageIndex: idx,
-                  title: img.title ?? img.domain,
-                  domain: img.domain,
-                })),
-              }),
-            },
+            { role: "system", content: systemPrompt },
+            { role: "user", content: userPayload },
           ],
-          temperature: 0.1,
+          temperature: 0.0,
           max_tokens: 1024,
         }),
         signal: deadline,
@@ -1076,19 +1251,36 @@ async function resolveImageAssignmentsWithFastModel(
       deadline,
       (late) => cancelAiBody(late.body, deadline.reason),
     );
+    if (!response.ok && (response.status === 400 || response.status === 404)) {
+      await cancelAiBody(response.body);
+      response = await abortable(
+        fetch(`${endpoint.baseUrl}/responses`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            model: endpoint.model,
+            instructions: systemPrompt,
+            input: userPayload,
+          }),
+          signal: deadline,
+        }),
+        deadline,
+        (late) => cancelAiBody(late.body, deadline.reason),
+      );
+    }
     if (!response.ok) {
       await cancelAiBody(response.body);
       return null;
     }
     const rawText = await readAiText(response, deadline, 64 * 1024);
-    const body = JSON.parse(rawText) as { choices?: Array<{ message?: { content?: string } }> };
-    const content = body.choices?.[0]?.message?.content;
+    const content = readMatcherJsonContent(rawText);
     const parsed = content ? (parsePartialJsonLoose(content) as { assignments?: unknown } | null) : null;
     if (!parsed || !Array.isArray(parsed.assignments)) return null;
 
     const validPaths = new Set(candidates.map((c) => c.path));
     const assignments = new Map<string, SearchImageResult>();
     const usedImages = new Set<number>();
+    const usedSubjects = new Set<string>();
     for (const item of parsed.assignments) {
       if (!item || typeof item !== "object" || Array.isArray(item)) continue;
       const obj = item as { path?: unknown; imageIndex?: unknown; alt?: unknown };
@@ -1096,16 +1288,65 @@ async function resolveImageAssignmentsWithFastModel(
       const idx = typeof obj.imageIndex === "number" && Number.isInteger(obj.imageIndex) ? obj.imageIndex : -1;
       if (!path || !validPaths.has(path) || assignments.has(path)) continue;
       if (idx < 0 || idx >= images.length || usedImages.has(idx)) continue;
-      usedImages.add(idx);
       const baseImg = images[idx];
+      const subjectKey = normalizeImageSubjectKey(baseImg);
+      if (usedSubjects.has(subjectKey)) continue;
+      usedImages.add(idx);
+      usedSubjects.add(subjectKey);
       const alt = typeof obj.alt === "string" && obj.alt.trim() ? obj.alt.trim().slice(0, 120) : baseImg.title;
       assignments.set(path, { ...baseImg, ...(alt ? { title: alt } : {}) });
     }
-    return assignments.size > 0 ? assignments : null;
+    // Preserve an explicit empty `assignments: []` from the semantic matcher rather than falling back
+    // to a weaker heuristic — when the model judges no image accurately matches any node, keep nodes clean.
+    return assignments;
   } catch {
     if (signal.aborted) throw signal.reason;
     return null;
   }
+}
+
+function findTopicTitleById(outline: unknown, targetTopicId: string): string | undefined {
+  const stack: unknown[] = [outline];
+  while (stack.length > 0) {
+    const cur = stack.pop();
+    if (!cur || typeof cur !== "object") continue;
+    const obj = cur as { id?: unknown; title?: unknown; children?: unknown };
+    if (obj.id === targetTopicId && typeof obj.title === "string" && obj.title.trim()) {
+      return obj.title.trim();
+    }
+    if (Array.isArray(obj.children)) {
+      for (const child of obj.children) stack.push(child);
+    }
+  }
+  return undefined;
+}
+
+function pickBestMatchingImageForTarget(
+  images: readonly SearchImageResult[],
+  targetTitle: string | undefined,
+  prompt: string,
+  allowUnmatchedFallback: boolean,
+): SearchImageResult | undefined {
+  if (images.length === 0) return undefined;
+  const queryText = `${targetTitle ?? ""} ${prompt}`.trim();
+  const queryTokens = tokenizeForImageMatch(queryText);
+  let bestImg: SearchImageResult | undefined;
+  let bestScore = 0;
+  for (const img of images) {
+    const imgTokens = tokenizeForImageMatch(
+      `${img.title ?? ""} ${decodeUrlForMatch(img.imageUrl)} ${decodeUrlForMatch(img.sourceUrl)}`,
+    );
+    let score = 0;
+    for (const tok of queryTokens) {
+      if (imgTokens.has(tok)) score += tok.length >= 4 ? 2 : 1;
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      bestImg = img;
+    }
+  }
+  if (bestImg) return bestImg;
+  return allowUnmatchedFallback ? images[0] : undefined;
 }
 
 /**
@@ -1423,7 +1664,8 @@ async function consumeTextTokenStream(
     try {
       const media = await abortable(req.pendingMediaSearch, graceSignal);
       lifetime.signal.throwIfAborted();
-      const heroImage = media.images[0];
+      const targetTitle = req.targetTopicId ? findTopicTitleById(req.context?.outline, req.targetTopicId) : undefined;
+      const heroImage = pickBestMatchingImageForTarget(media.images, targetTitle, req.prompt, wantsImages);
       const alreadyAttachedImage = ops.some(
         (op) =>
           op &&
@@ -1463,7 +1705,9 @@ async function consumeTextTokenStream(
     try {
       const media = await abortable(req.pendingMediaSearch, lifetime.signal);
       lifetime.signal.throwIfAborted();
-      const heroImage = media.images[0];
+      const targetTitle = findTopicTitleById(req.context?.outline, req.targetTopicId);
+      // Only auto-attach an image on non-chat shortcuts when it actually matches the target node's subject.
+      const heroImage = pickBestMatchingImageForTarget(media.images, targetTitle, req.prompt, false);
       const alreadyAttachedImage = ops.some(
         (op) =>
           op &&
