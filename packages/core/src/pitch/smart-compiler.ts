@@ -193,7 +193,7 @@ function isVisualGuideDigest(digest: PitchSignalDigest): boolean {
   const meaningfulGoal = getMeaningfulIntentGoal(digest.intent?.goal) ?? "";
   const combined = `${digest.rootTitle} ${digest.rootSubtitle ?? ""} ${meaningfulGoal} ${digest.intent?.scenario ?? ""} ${digest.branches.slice(0, 6).map((b) => b.title).join(" ")}`;
   if (
-    /导览|指南|教程|科普|赏析|艺术|画作|作品|名画|画家|图谱|睡莲|麦垛|博物馆|美术馆|展览|历史|攻略|入门|路线|学习|课程|读书|笔记|人物|建筑|影评|书评|旅行|游记|guide|tour|gallery|museum|exhibition|masterpiece|art|paint|history|explainer|study|course|handbook|travel|itinerary|culture/i.test(
+    /导览|指南|教程|科普|赏析|艺术|画作|作品|名画|画家|图谱|睡莲|麦垛|博物馆|美术馆|展览|历史|攻略|入门|路线|学习|课程|读书|笔记|人物|建筑|影评|书评|旅行|游记|\b(?:guides?|tours?|galler(?:y|ies)|museums?|exhibitions?|masterpieces?|art(?:s|ists?|works?)?|paint(?:ings?|ers?)?|histor(?:y|ies)|explainers?|stud(?:y|ies)|courses?|handbooks?|travel|itinerar(?:y|ies)|cultures?)\b/i.test(
       combined,
     )
   ) {

@@ -440,6 +440,9 @@ export async function exportPitchV2ToPptx(
   filename = "mindmap-pitch.pptx",
   opts?: ExportPitchPptxOptions,
 ): Promise<Uint8Array | void> {
+  if (!deck.slides.some((slide) => !slide.hidden)) {
+    throw new Error("Include at least one slide before exporting the presentation.");
+  }
   const { default: PptxGenJS } = await import("pptxgenjs");
   const locale: Locale = opts?.locale ?? (deck.intent?.language as Locale | undefined) ?? getLocale();
   const isZh = isChineseLocale(locale);

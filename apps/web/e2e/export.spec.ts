@@ -81,7 +81,11 @@ test("reports PNG encoding failure, prevents concurrent exports, and allows a re
 });
 
 test("exports all 13 sections in Pitch v2 wide PPTX with bounded geometry and Pitch Studio navigation", async ({ page }, testInfo) => {
+  // This fixture asserts the light presentation palette, independent of the app default.
+  await page.addInitScript(() => localStorage.setItem("loomind-ui-theme", "light"));
   const root = createTopic("root", "Quarterly review", {
+    // A real blocker requires the closing action page; neutral sections alone do not.
+    task: { status: "blocked" },
     children: Array.from({ length: 13 }, (_, i) => createTopic(`section-${i}`, `Section ${i + 1}`, {
       children: [createTopic(`detail-${i}`, `Detail ${i + 1}`)],
     })),
@@ -99,6 +103,8 @@ test("exports all 13 sections in Pitch v2 wide PPTX with bounded geometry and Pi
   const dialog = await openFileDialog(page, "Export");
   const downloading = page.waitForEvent("download");
   await dialog.getByRole("button", { name: /Pitch Slides/ }).click();
+  await expect(page.getByRole("alertdialog", { name: "Pre-Export Verification Check" })).toBeVisible();
+  await page.getByRole("button", { name: "Export .pptx Anyway", exact: true }).click();
   const file = await downloading;
   // Linux WebKit normalizes spaces in download names; both retain the active sheet title.
   expect(["Quarterly review.pptx", "Quarterly_review.pptx"]).toContain(file.suggestedFilename());
@@ -135,7 +141,7 @@ test("exports all 13 sections in Pitch v2 wide PPTX with bounded geometry and Pi
   expect(deck.width).toBe(12192000);
   expect(deck.height).toBe(6858000);
   expect(deck.slides).toHaveLength(17);
-  expect(deck.slides.every((slide) => slide.background === "FAF9F6" || slide.background === "0B0D13")).toBe(true);
+  expect(deck.slides.every((slide) => slide.background === "FAF9F6" || slide.background === "161828")).toBe(true);
   const allText = deck.slides.map((s) => s.texts.join(" ")).join("\n");
   for (let i = 1; i <= 13; i += 1) {
     expect(allText).toContain(`Section ${i}`);
@@ -152,9 +158,12 @@ test("exports all 13 sections in Pitch v2 wide PPTX with bounded geometry and Pi
   await dialog.getByRole("button", { name: "Close dialog" }).click();
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.getByRole("button", { name: "Pitch", exact: true }).click();
-  await expect(page.locator("[data-pitch-archetype='hero-cover']")).toBeVisible();
+  const pitch = page.getByRole("dialog", { name: "Pitch Mode", exact: true });
+  const stage = page.locator(".mindmap-pitch-slide");
+  await expect(stage.locator("[data-pitch-archetype='hero-cover']")).toBeVisible();
+  await expect(pitch).toBeFocused();
   await page.keyboard.press("ArrowRight");
-  await expect(page.locator("[data-pitch-archetype='executive-thesis']")).toBeVisible();
+  await expect(stage.locator("[data-pitch-archetype='executive-thesis']")).toBeVisible();
   await page.keyboard.press("ArrowRight");
   await expect(page.getByText("Section 1").first()).toBeVisible();
   await expect(page.getByText("Detail 1").first()).toBeVisible();
@@ -171,11 +180,13 @@ test("exports all 13 sections in Pitch v2 wide PPTX with bounded geometry and Pi
   });
   const exportPptx = page.getByRole("button", { name: "Export .pptx", exact: true });
   await exportPptx.click();
-  await expect(page.getByRole("alert")).toHaveText("Export failed. Please try again or choose another format.");
+  await page.getByRole("button", { name: "Export .pptx Anyway", exact: true }).click();
+  await expect(pitch.getByRole("alert")).toHaveText("Export failed. Please try again or choose another format.");
   await expect(exportPptx).toBeEnabled();
   const retry = page.waitForEvent("download");
   await exportPptx.click();
+  await page.getByRole("button", { name: "Export .pptx Anyway", exact: true }).click();
   expect((await retry).suggestedFilename()).toBe(file.suggestedFilename());
-  await expect(page.getByRole("alert")).toHaveCount(0);
-  await expect(page.getByRole("status").filter({ hasText: "Your file is ready." })).toHaveText("Your file is ready. The download has started.");
+  await expect(pitch.getByRole("alert")).toHaveCount(0);
+  await expect(pitch.getByRole("status").filter({ hasText: "Your file is ready." })).toHaveText("Your file is ready. The download has started.");
 });

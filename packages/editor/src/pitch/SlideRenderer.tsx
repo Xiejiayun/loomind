@@ -1347,6 +1347,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                                             }),
                                           }
                                         : b,
+                                      sel?.asset ? { asset: sel.asset } : undefined,
                                     ),
                                 });
                               }}

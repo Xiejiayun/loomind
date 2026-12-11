@@ -171,6 +171,14 @@ function buildRichTestDoc(): MindmapDocument {
 }
 
 describe("Pitch v2 resolution, archetype switching, rendering, and native PPTX export", () => {
+  it("rejects all-hidden decks instead of downloading an empty PowerPoint", async () => {
+    const doc = buildRichTestDoc();
+    const deck = resolveActivePitchDeck(doc, { locale: "en" });
+    deck.slides = deck.slides.map((slide) => ({ ...slide, hidden: true }));
+    await expect(exportPitchV2ToPptx(doc, deck, "hidden.pptx", { outputMode: "uint8array" }))
+      .rejects.toThrow("Include at least one slide");
+  });
+
   it("resolves persisted sheet.pitchDeck when present and falls back to offline Smart Compile otherwise", () => {
     const doc = buildRichTestDoc();
     const offline = resolveActivePitchDeck(doc, { locale: "zh", appearance: "light" });
