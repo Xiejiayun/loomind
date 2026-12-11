@@ -69,7 +69,13 @@ test("supports keyboard slide ordering and prevents all-hidden presentation or e
   const handles = page.getByRole("button", { name: "Drag slide to reorder", exact: true });
   await handles.nth(1).focus();
   await page.keyboard.press("Space");
+  await expect(handles.nth(1)).toHaveAttribute("aria-pressed", "true");
   await page.keyboard.press("ArrowDown");
+  // The keyboard move updates the transform before DnD commits its collision
+  // target. Wait for the same target announcement a screen-reader user gets
+  // before dropping; an immediate Space can still drop over the original slot.
+  await expect(page.getByRole("complementary", { name: "Slide thumbnails", exact: true }).getByRole("status"))
+    .toHaveText("Draggable item slide-1 was moved over droppable area slide-2.");
   await page.keyboard.press("Space");
   // The moved slide is selected after drop, preserving its identity.
   await expect(page.locator(".mindmap-pitch-slide")).toContainText("Beta decision");
