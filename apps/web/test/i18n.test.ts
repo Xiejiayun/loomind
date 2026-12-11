@@ -18,7 +18,7 @@ describe("web multi-language i18n", () => {
     const unsub = subscribeWebLocaleMessages(notified);
     try {
       const beforeJa = getWebMessages("ja");
-      expect(beforeJa.meta.homeTitle.length).toBeGreaterThan(0);
+      expect(beforeJa.common.loadingApp.length).toBeGreaterThan(0);
 
       const loadedJa = await loadWebLocale("ja");
       expect(isWebLocaleLoaded("ja")).toBe(true);
@@ -36,7 +36,7 @@ describe("web multi-language i18n", () => {
     for (const locale of SUPPORTED_LOCALES) {
       const m = await loadWebLocale(locale);
       expect(getWebMessages(locale)).toBe(m);
-      expect(m.meta.homeTitle.length, `${locale}.meta.homeTitle`).toBeGreaterThan(0);
+      expect(m.common.loadingApp.length, `${locale}.common.loadingApp`).toBeGreaterThan(0);
       expect(m.common.langToggleLabel.length, `${locale}.common.langToggleLabel`).toBeGreaterThan(0);
       expect(m.common.languageMenuTitle.length, `${locale}.common.languageMenuTitle`).toBeGreaterThan(0);
       expect(m.landing.workspaceCta.length, `${locale}.landing.workspaceCta`).toBeGreaterThan(0);

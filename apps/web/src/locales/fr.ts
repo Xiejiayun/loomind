@@ -1,12 +1,6 @@
 import type { WebMessages } from "./types.js";
 
 export const fr: WebMessages = {
-  meta: {
-    mapTitle: "Carte mentale — Loomind",
-    workspaceTitle: "Espace de travail — Loomind",
-    loginTitle: "Connexion — Loomind",
-    homeTitle: "Loomind — Transformez vos idées en cartes mentales claires",
-  },
   common: {
     loadingApp: "Chargement de Loomind…",
     enteringWorkspace: "Accès à l'espace de travail…",

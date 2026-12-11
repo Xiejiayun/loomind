@@ -7,12 +7,6 @@ export function useWebLocale(): Locale {
 }
 
 const zh: WebMessages = {
-  meta: {
-    mapTitle: "导图 — Loomind",
-    workspaceTitle: "工作区 — Loomind",
-    loginTitle: "登录 — Loomind",
-    homeTitle: "Loomind — 把想法变成清晰的导图",
-  },
   common: {
     loadingApp: "正在加载 Loomind…",
     enteringWorkspace: "正在进入工作区…",
@@ -628,12 +622,6 @@ const zh: WebMessages = {
 };
 
 const en: WebMessages = {
-  meta: {
-    mapTitle: "Mind Map — Loomind",
-    workspaceTitle: "Workspace — Loomind",
-    loginTitle: "Sign In — Loomind",
-    homeTitle: "Loomind — Turn Ideas into Clear Mind Maps",
-  },
   common: {
     loadingApp: "Loading Loomind…",
     enteringWorkspace: "Entering workspace…",
