@@ -88,6 +88,7 @@ export const SlideStage: React.FC<SlideStageProps> = ({
         style={{ width: scaledW, height: scaledH }}
       >
         <div
+          className="absolute left-0 top-0"
           style={{
             width: PITCH_STAGE_WIDTH_PX,
             height: PITCH_STAGE_HEIGHT_PX,
@@ -125,6 +126,7 @@ export interface SlideThumbnailProps {
   slideIndex: number;
   totalSlides: number;
   locale: Locale;
+  /** Optional explicit thumbnail width in px; when omitted, responsively fills container width at 16:9. */
   width?: number;
 }
 
@@ -168,16 +170,51 @@ function areSlideThumbnailPropsEqual(
 }
 
 export const SlideThumbnail: React.FC<SlideThumbnailProps> = React.memo(
-  ({ doc, sheetId, slide, theme, slideIndex, totalSlides, locale, width = 188 }) => {
-    const scale = width / PITCH_STAGE_WIDTH_PX;
-    const height = Math.round(PITCH_STAGE_HEIGHT_PX * scale);
+  ({ doc, sheetId, slide, theme, slideIndex, totalSlides, locale, width }) => {
+    const frameRef = useRef<HTMLDivElement>(null);
+    const [measuredWidth, setMeasuredWidth] = useState<number>(width ?? 188);
+
+    useEffect(() => {
+      if (width !== undefined) {
+        setMeasuredWidth(width);
+        return;
+      }
+      const el = frameRef.current;
+      if (!el) return;
+
+      const recompute = () => {
+        const w = el.getBoundingClientRect().width;
+        if (w > 0) {
+          setMeasuredWidth((prev) => (Math.abs(prev - w) < 0.5 ? prev : w));
+        }
+      };
+
+      recompute();
+      if (typeof ResizeObserver !== "undefined") {
+        const ro = new ResizeObserver(recompute);
+        ro.observe(el);
+        return () => ro.disconnect();
+      }
+      window.addEventListener("resize", recompute);
+      return () => window.removeEventListener("resize", recompute);
+    }, [width]);
+
+    const effectiveWidth = Math.max(48, width ?? measuredWidth);
+    const scale = effectiveWidth / PITCH_STAGE_WIDTH_PX;
+    const explicitHeight = width !== undefined ? Math.round(PITCH_STAGE_HEIGHT_PX * scale) : undefined;
 
     return (
       <div
-        className="pointer-events-none relative overflow-hidden rounded-md ring-1 ring-black/10"
-        style={{ width, height }}
+        ref={frameRef}
+        className="pointer-events-none relative w-full max-w-full overflow-hidden rounded-md ring-1 ring-black/10"
+        style={
+          width !== undefined
+            ? { width, height: explicitHeight }
+            : { aspectRatio: `${PITCH_STAGE_WIDTH_PX} / ${PITCH_STAGE_HEIGHT_PX}` }
+        }
       >
         <div
+          className="absolute left-0 top-0"
           style={{
             width: PITCH_STAGE_WIDTH_PX,
             height: PITCH_STAGE_HEIGHT_PX,
