@@ -4,6 +4,11 @@ export {
   type LeftPanelMode,
 } from "./MindmapEditor.js";
 export { EditorErrorBoundary, type EditorErrorBoundaryProps } from "./EditorErrorBoundary.js";
+export {
+  createRetryableLazy,
+  isDynamicImportError,
+  type RetryableLazyOptions,
+} from "./lazy-component.js";
 export { resolveInitialLeftPanel, type ResolveInitialLeftPanelOptions } from "./chrome/left-panel.js";
 export {
   AiClientError,

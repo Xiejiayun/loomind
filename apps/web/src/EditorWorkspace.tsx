@@ -1,5 +1,5 @@
 import "./editor-styles.css";
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
 import { History, Link2, MoreHorizontal, PanelLeft, Share2, Trash2, X } from "lucide-react";
 import {
   getLocale,
@@ -20,6 +20,7 @@ import { useWebAiRuntime } from "./ai.js";
 import { AccountControl } from "./auth/AccountControl.js";
 import type { Session } from "./auth/shared.js";
 import { captureDbBookmark, dbBookmarkHeaders } from "./db-bookmark.js";
+import { lazyWithChunkRecovery } from "./chunk-recovery.js";
 import { ReadOnlyMap } from "./ReadOnlyMap.js";
 import { NodeReview } from "./NodeReview.js";
 import { createMapAiChatPersistence } from "./drafts/ai-chat.js";
@@ -32,7 +33,7 @@ import { navigate } from "./navigation.js";
 import { loadMapState } from "./persistence.js";
 import type { UiTheme } from "./ui.js";
 
-const VersionHistoryDialog = lazy(() =>
+const VersionHistoryDialog = lazyWithChunkRecovery(() =>
   import("./VersionHistoryDialog.js").then(({ VersionHistoryDialog }) => ({ default: VersionHistoryDialog })),
 );
 

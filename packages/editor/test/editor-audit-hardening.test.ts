@@ -17,6 +17,7 @@ import { createLayoutPreparer } from "../src/canvas/prepared-layout.js";
 import { TopicCard } from "../src/canvas/TopicCard.js";
 import { EditorErrorBoundary } from "../src/EditorErrorBoundary.js";
 import { getEditorMessages } from "../src/i18n.js";
+import { createRetryableLazy, isDynamicImportError } from "../src/lazy-component.js";
 import { resolveSlideImageForPptx } from "../src/pitch/pptx-export.js";
 
 afterEach(() => {
@@ -189,5 +190,55 @@ describe("Track B editor audit hardening", () => {
       }),
     );
     expect(html).toContain("OK");
+  });
+
+  it("recovers from rejected dynamic imports in createRetryableLazy and surfaces Reload/Close actions for chunk errors", async () => {
+    expect(
+      isDynamicImportError(
+        new TypeError("Failed to fetch dynamically imported module: https://loomind.jeremyxie.com/assets/PitchOverlay-DMoLG1Er.js"),
+      ),
+    ).toBe(true);
+    expect(isDynamicImportError(new Error("Importing a module script failed."))).toBe(true);
+    expect(isDynamicImportError(new Error("Regular render crash"))).toBe(false);
+
+    // Rejected first preload clears inflight promise so a retry succeeds cleanly
+    const Sample: React.FC<{ text: string }> = ({ text }) => React.createElement("span", null, text);
+    let attempt = 0;
+    const Retryable = createRetryableLazy(async () => {
+      attempt += 1;
+      if (attempt === 1) {
+        throw new TypeError("Failed to fetch dynamically imported module: /assets/PitchOverlay-old.js");
+      }
+      return Sample;
+    });
+
+    expect(await Retryable.preload()).toBeNull();
+    expect(attempt).toBe(1);
+    const loaded = await Retryable.preload();
+    expect(loaded).toBe(Sample);
+    expect(attempt).toBe(2);
+
+    // Once resolved, SSR renders the cached component directly
+    const resolvedHtml = renderToStaticMarkup(React.createElement(Retryable, { text: "Pitch Ready" }));
+    expect(resolvedHtml).toContain("Pitch Ready");
+
+    // EditorErrorBoundary renders overlay + Reload page + Retry + Close buttons for dynamic import failures
+    const boundary = new EditorErrorBoundary({
+      label: "Pitch Mode",
+      overlay: true,
+      onClose: () => {},
+      children: React.createElement("div", null, "ignored"),
+    });
+    boundary.state = {
+      error: new TypeError(
+        "Failed to fetch dynamically imported module: https://loomind.jeremyxie.com/assets/PitchOverlay-DMoLG1Er.js",
+      ),
+    };
+    const fallbackHtml = renderToStaticMarkup(boundary.render() as React.ReactElement);
+    expect(fallbackHtml).toContain("Pitch Mode");
+    expect(fallbackHtml).toContain("Reload page");
+    expect(fallbackHtml).toContain("Retry");
+    expect(fallbackHtml).toContain("Close");
+    expect(fallbackHtml).toContain("fixed inset-0 z-50");
   });
 });
