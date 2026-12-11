@@ -10,6 +10,7 @@ import {
   AiClientError,
   AiSafeCommandSchema,
   AiTopicSchema,
+  MAX_SSE_BUFFER_CHARS,
   applyAiCommandsDetailed,
   buildAiProposals,
   buildExternalImageAttachment,
@@ -21,6 +22,7 @@ import {
   parseSseStream,
   reconcileStreamingTree,
   runNodeAiActionDetailed,
+  sanitizeAiSafeCommands,
   streamGenerateMindmap,
 } from "../src/index.js";
 import { createMemoryMcpBackend, createRemoteMcpBackend, LoomindMcpServer } from "../src/mcp/server.js";
@@ -320,5 +322,110 @@ describe("Audit hardening: quality, stream-patcher, SSE, partial JSON, commands,
       fetchImpl: vi.fn(),
     });
     await expect(remote.replyReview("m1", Number.NaN, "hi")).rejects.toThrow("Invalid review threadId");
+  });
+
+  it("sanitizes chat/node ops (nested children, priority coercion, grounded citations/images) and aligns SSE buffer cap", () => {
+    expect(MAX_SSE_BUFFER_CHARS).toBe(1_048_576);
+
+    const sanitized = sanitizeAiSafeCommands(
+      [
+        {
+          kind: "addChildren",
+          targetTopicId: "root",
+          items: [
+            {
+              title: "A".repeat(160),
+              subtitle: "B".repeat(260),
+              labels: ["L1", "L2", "L3", "L4"],
+              task: { status: "todo", priority: "high" },
+              citations: [
+                { id: "c-good", sourceName: "Official", sourceKind: "web", url: "https://docs.example.com/guide#top" },
+                { id: "c-bad", sourceName: "Hallucinated", sourceKind: "web", url: "https://fake.example.com/404" },
+                { id: "src-1", sourceName: "Notes", sourceKind: "text", locator: "L1-L3" },
+                { id: "src-999", sourceName: "Missing", sourceKind: "pdf", locator: "p.9" },
+              ],
+              image: { url: "https://cdn.example.com/unverified.jpg", alt: "Unverified" },
+              children: [
+                {
+                  title: "Nested Level 1",
+                  image: { url: "https://cdn.example.com/verified.jpg", alt: "Verified" },
+                  children: [
+                    {
+                      title: "Nested Level 2",
+                      children: [{ title: "Too Deep Level 3" }],
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+        {
+          kind: "setProvenance",
+          targetTopicId: "root",
+          origin: "source",
+          citations: [
+            { id: "c-spoof", sourceName: "Spoof", sourceKind: "web", url: "https://evil.example.com/x" },
+          ],
+        },
+      ],
+      {
+        allowedCitationUrls: ["https://docs.example.com/guide"],
+        allowedSourcePassageIds: ["src-1"],
+        allowedImageUrls: ["https://cdn.example.com/verified.jpg"],
+        enforceGrounding: true,
+      },
+    );
+
+    expect(sanitized).toHaveLength(1);
+    const addOp = sanitized[0];
+    expect(addOp.kind).toBe("addChildren");
+    if (addOp.kind !== "addChildren") throw new Error("expected addChildren");
+    const firstItem = addOp.items[0];
+    expect(firstItem.title.length).toBe(120);
+    expect(firstItem.subtitle?.length).toBe(120);
+    expect(firstItem.labels).toHaveLength(3);
+    expect(firstItem.task).toEqual({ status: "todo", priority: 2 });
+    expect(firstItem.citations?.map((c) => c.id)).toEqual(["c-good", "src-1"]);
+    expect(firstItem.image).toBeUndefined();
+    expect(firstItem.children?.[0]?.title).toBe("Nested Level 1");
+    expect(firstItem.children?.[0]?.image?.url).toBe("https://cdn.example.com/verified.jpg");
+    expect(firstItem.children?.[0]?.children?.[0]?.title).toBe("Nested Level 2");
+    expect(firstItem.children?.[0]?.children?.[0]?.children).toBeUndefined();
+
+    // Unverified `setProvenance` with only spoofed citations was dropped entirely (never corrupts target node);
+    // valid `setProvenance` with verified citation passes cleanly.
+    const verifiedProv = sanitizeAiSafeCommands(
+      [
+        {
+          kind: "setProvenance",
+          targetTopicId: "root",
+          origin: "source",
+          citations: [
+            { id: "c-good", sourceName: "Official", sourceKind: "web", url: "https://docs.example.com/guide" },
+          ],
+        },
+      ],
+      {
+        allowedCitationUrls: ["https://docs.example.com/guide"],
+        enforceGrounding: true,
+      },
+    );
+    expect(verifiedProv).toHaveLength(1);
+    expect(verifiedProv[0]).toMatchObject({ kind: "setProvenance", origin: "source" });
+
+    // applyAiCommandsDetailed applies nested addChildren atomically and counts all created nodes
+    const doc = createDocument([createSheet("s1", "Root", createTopic("root", "Root"))]);
+    const adapter = new LocalImmerSyncAdapter(doc);
+    const applySpy = vi.spyOn(adapter, "applyCommand");
+    const applied = applyAiCommandsDetailed(adapter, "s1", [addOp], "nested-test", "en");
+    expect(applySpy).toHaveBeenCalledTimes(1);
+    expect(applied.addedNodes).toBe(3);
+    const rootChildren = adapter.getDocument().sheets[0].rootTopic.children;
+    expect(rootChildren).toHaveLength(1);
+    expect(rootChildren[0].children).toHaveLength(1);
+    expect(richTextToPlainText(rootChildren[0].children[0].title)).toBe("Nested Level 1");
+    expect(rootChildren[0].children[0].children).toHaveLength(1);
+    expect(richTextToPlainText(rootChildren[0].children[0].children[0].title)).toBe("Nested Level 2");
   });
 });

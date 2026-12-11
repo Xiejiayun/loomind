@@ -388,6 +388,43 @@ const MARKER_ID_RE = /^[a-z]+:[a-z0-9_-]{1,20}$/;
 
 const branchIdList = z.array(z.string().min(1).max(120)).max(240);
 
+export type AiSafeChildItem = {
+  title: string;
+  subtitle?: string;
+  structure?: MindmapStructure;
+  labels?: string[];
+  markers?: string[];
+  note?: string;
+  callout?: string;
+  edgeLabel?: string;
+  properties?: TopicProperty[];
+  task?: MindmapTaskStatus | MindmapTask;
+  image?: AiTopicImage;
+  origin?: TopicOrigin;
+  citations?: TopicCitation[];
+  children?: AiSafeChildItem[];
+};
+
+const AiSafeChildItemBaseSchema = z.object({
+  title: z.string().trim().min(1).max(120),
+  subtitle: z.string().max(120).optional(),
+  structure: MindmapStructureSchema.optional(),
+  labels: z.array(z.string().trim().min(1).max(18)).max(3).optional(),
+  markers: z.array(z.string().regex(MARKER_ID_RE)).max(4).optional(),
+  note: z.string().max(8000).optional(),
+  callout: z.string().max(120).optional(),
+  edgeLabel: z.string().max(60).optional(),
+  properties: z.array(TopicPropertySchema).max(8).optional(),
+  task: z.union([MindmapTaskStatusSchema, MindmapTaskSchema]).optional(),
+  image: AiTopicImageSchema.optional(),
+  origin: TopicOriginSchema.optional(),
+  citations: z.array(TopicCitationSchema).max(6).optional(),
+});
+
+export const AiSafeChildItemSchema: z.ZodType<AiSafeChildItem> = AiSafeChildItemBaseSchema.extend({
+  children: z.array(z.lazy(() => AiSafeChildItemSchema)).max(8).optional(),
+});
+
 export const AiSafeCommandSchema = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("arrangeRootBranches"),
@@ -403,26 +440,7 @@ export const AiSafeCommandSchema = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("addChildren"),
     targetTopicId: z.string().min(1).max(120),
-    items: z
-      .array(
-        z.object({
-          title: z.string().trim().min(1).max(120),
-          subtitle: z.string().max(120).optional(),
-          structure: MindmapStructureSchema.optional(),
-          labels: z.array(z.string().trim().min(1).max(18)).max(3).optional(),
-          markers: z.array(z.string().regex(MARKER_ID_RE)).max(4).optional(),
-          note: z.string().max(8000).optional(),
-          callout: z.string().max(120).optional(),
-          edgeLabel: z.string().max(60).optional(),
-          properties: z.array(TopicPropertySchema).max(8).optional(),
-          task: z.union([MindmapTaskStatusSchema, MindmapTaskSchema]).optional(),
-          image: AiTopicImageSchema.optional(),
-          origin: TopicOriginSchema.optional(),
-          citations: z.array(TopicCitationSchema).max(6).optional(),
-        }),
-      )
-      .min(1)
-      .max(10),
+    items: z.array(AiSafeChildItemSchema).min(1).max(10),
   }),
   z.object({
     kind: z.literal("setImage"),
@@ -480,6 +498,7 @@ export interface AiStreamMeta {
   webSearchRequired?: boolean;
   imageSearchAvailable?: boolean;
   xSearchAvailable?: boolean;
+  multiModelCouncilAvailable?: boolean;
   remainingToday: number;
   dailyLimit: number;
 }
@@ -991,6 +1010,277 @@ function sanitizePropertiesInput(raw: unknown): TopicProperty[] | undefined {
     out.push({ key, value, ...(kind ? { kind } : {}) });
   }
   return out.length > 0 ? out : undefined;
+}
+
+export interface SanitizeAiSafeCommandsOptions {
+  allowedCitationUrls?: readonly string[];
+  allowedSourcePassageIds?: readonly string[];
+  allowedImageUrls?: readonly string[];
+  enforceGrounding?: boolean;
+}
+
+function normalizeUrlKeyForCitationCheck(rawUrl: string): string | null {
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
+    parsed.hash = "";
+    const pathname = parsed.pathname.replace(/\/+$/, "") || "/";
+    return `${parsed.origin.toLowerCase()}${pathname.toLowerCase()}${parsed.search}`;
+  } catch {
+    return null;
+  }
+}
+
+function normalizeImageKeyForCheck(rawUrl: string): string {
+  return rawUrl.trim().replace(/\/+$/, "").toLowerCase();
+}
+
+function filterGroundedCitations(
+  citations: TopicCitation[] | undefined,
+  allowedUrls: ReadonlySet<string>,
+  allowedSourceIds: ReadonlySet<string>,
+  enforceGrounding: boolean,
+): TopicCitation[] | undefined {
+  if (!citations?.length) return undefined;
+  if (!enforceGrounding) return citations;
+  const kept: TopicCitation[] = [];
+  for (const cite of citations) {
+    if (cite.sourceKind === "web" || cite.sourceKind === "search") {
+      const normalized = cite.url ? normalizeUrlKeyForCitationCheck(cite.url) : null;
+      if (normalized && allowedUrls.has(normalized)) {
+        kept.push(cite);
+      }
+    } else if (allowedSourceIds.has(cite.id)) {
+      kept.push(cite);
+    } else if (cite.url) {
+      const normalized = normalizeUrlKeyForCitationCheck(cite.url);
+      if (normalized && allowedUrls.has(normalized)) {
+        kept.push(cite);
+      }
+    }
+  }
+  return kept.length > 0 ? kept : undefined;
+}
+
+function sanitizeChildItemInput(
+  raw: unknown,
+  depth: number,
+  allowedUrls: ReadonlySet<string>,
+  allowedSourceIds: ReadonlySet<string>,
+  allowedImages: ReadonlySet<string>,
+  enforceGrounding: boolean,
+): AiSafeChildItem | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const title = typeof obj.title === "string" ? obj.title.trim().slice(0, AI_LIMITS.MAX_TITLE_CHARS) : "";
+  if (!title) return null;
+
+  const item: AiSafeChildItem = { title };
+  if (typeof obj.subtitle === "string" && obj.subtitle.trim()) {
+    item.subtitle = obj.subtitle.trim().slice(0, AI_LIMITS.MAX_SUBTITLE_CHARS);
+  }
+  if (isValidStructure(obj.structure)) {
+    item.structure = obj.structure;
+  }
+  if (Array.isArray(obj.labels)) {
+    const labels = obj.labels
+      .filter((l): l is string => typeof l === "string" && l.trim().length > 0)
+      .map((l) => l.trim().slice(0, AI_LIMITS.MAX_LABEL_CHARS))
+      .slice(0, AI_LIMITS.MAX_LABELS);
+    if (labels.length > 0) item.labels = labels;
+  }
+  if (Array.isArray(obj.markers)) {
+    const markers = obj.markers
+      .filter((m): m is string => typeof m === "string" && MARKER_ID_RE.test(m.trim()))
+      .map((m) => m.trim())
+      .slice(0, AI_LIMITS.MAX_MARKERS);
+    if (markers.length > 0) item.markers = markers;
+  }
+  if (typeof obj.note === "string" && obj.note.trim()) {
+    item.note = obj.note.trim().slice(0, AI_LIMITS.MAX_NOTE_CHARS);
+  }
+  if (typeof obj.callout === "string" && obj.callout.trim()) {
+    item.callout = obj.callout.trim().slice(0, AI_LIMITS.MAX_CALLOUT_CHARS);
+  }
+  if (typeof obj.edgeLabel === "string" && obj.edgeLabel.trim()) {
+    item.edgeLabel = obj.edgeLabel.trim().slice(0, AI_LIMITS.MAX_EDGE_LABEL_CHARS);
+  }
+  const properties = sanitizePropertiesInput(obj.properties);
+  if (properties) item.properties = properties;
+  const task = sanitizeTaskInput(obj.task);
+  if (task) item.task = task;
+
+  const image = sanitizeTopicImageInput(obj.image);
+  if (image && (!enforceGrounding || allowedImages.has(normalizeImageKeyForCheck(image.url)))) {
+    item.image = image;
+  }
+
+  const rawCitations = sanitizeNodeCitations(obj.citations)?.slice(0, 6);
+  const citations = filterGroundedCitations(rawCitations, allowedUrls, allowedSourceIds, enforceGrounding);
+  if (citations) {
+    item.citations = citations;
+  }
+  if (obj.origin === "source" || obj.origin === "ai" || obj.origin === "human") {
+    item.origin = obj.origin === "source" && enforceGrounding && !citations ? "ai" : obj.origin;
+  } else if (citations) {
+    item.origin = "source";
+  }
+
+  if (depth < 2 && Array.isArray(obj.children)) {
+    const children: AiSafeChildItem[] = [];
+    for (const child of obj.children.slice(0, 8)) {
+      const cleanChild = sanitizeChildItemInput(
+        child,
+        depth + 1,
+        allowedUrls,
+        allowedSourceIds,
+        allowedImages,
+        enforceGrounding,
+      );
+      if (cleanChild) children.push(cleanChild);
+    }
+    if (children.length > 0) item.children = children;
+  }
+  return item;
+}
+
+/**
+ * Normalizes and validates raw model-emitted `ops` into strictly compliant `AiSafeCommand[]`:
+ * clamps overlong strings/arrays, coerces task priorities, and when `enforceGrounding` is set,
+ * strips unverified external image URLs and fabricated citations instead of dropping valid ops.
+ */
+export function sanitizeAiSafeCommands(
+  rawOps: unknown,
+  options: SanitizeAiSafeCommandsOptions = {},
+): AiSafeCommand[] {
+  if (!Array.isArray(rawOps)) return [];
+  const enforceGrounding = Boolean(options.enforceGrounding);
+  const allowedUrls = new Set<string>();
+  for (const url of options.allowedCitationUrls ?? []) {
+    const norm = normalizeUrlKeyForCitationCheck(url);
+    if (norm) allowedUrls.add(norm);
+  }
+  const allowedSourceIds = new Set<string>(
+    (options.allowedSourcePassageIds ?? []).map((id) => id.trim()).filter(Boolean),
+  );
+  const allowedImages = new Set<string>(
+    (options.allowedImageUrls ?? []).map((url) => normalizeImageKeyForCheck(url)).filter(Boolean),
+  );
+
+  const out: AiSafeCommand[] = [];
+  for (const rawOp of rawOps.slice(0, 24)) {
+    if (!rawOp || typeof rawOp !== "object" || Array.isArray(rawOp)) continue;
+    const obj = rawOp as Record<string, unknown>;
+    const kind = typeof obj.kind === "string" ? obj.kind.trim() : "";
+    const targetTopicId = typeof obj.targetTopicId === "string" ? obj.targetTopicId.trim().slice(0, 120) : "";
+
+    let candidate: unknown = null;
+    switch (kind) {
+      case "arrangeRootBranches": {
+        if (!targetTopicId || !Array.isArray(obj.left) || !Array.isArray(obj.right)) break;
+        const left = obj.left
+          .filter((id): id is string => typeof id === "string" && id.trim().length > 0)
+          .map((id) => id.trim().slice(0, 120))
+          .slice(0, 240);
+        const right = obj.right
+          .filter((id): id is string => typeof id === "string" && id.trim().length > 0)
+          .map((id) => id.trim().slice(0, 120))
+          .slice(0, 240);
+        candidate = { kind, targetTopicId, left, right };
+        break;
+      }
+      case "setTitle": {
+        const title = typeof obj.title === "string" ? obj.title.trim().slice(0, AI_LIMITS.MAX_TITLE_CHARS) : "";
+        if (!targetTopicId || !title) break;
+        candidate = { kind, targetTopicId, title };
+        break;
+      }
+      case "addChildren": {
+        if (!targetTopicId || !Array.isArray(obj.items)) break;
+        const items: AiSafeChildItem[] = [];
+        for (const rawItem of obj.items.slice(0, 10)) {
+          const clean = sanitizeChildItemInput(
+            rawItem,
+            0,
+            allowedUrls,
+            allowedSourceIds,
+            allowedImages,
+            enforceGrounding,
+          );
+          if (clean) items.push(clean);
+        }
+        if (items.length === 0) break;
+        candidate = { kind, targetTopicId, items };
+        break;
+      }
+      case "setImage": {
+        if (!targetTopicId) break;
+        const image = sanitizeTopicImageInput(obj.image);
+        if (!image) break;
+        if (enforceGrounding && !allowedImages.has(normalizeImageKeyForCheck(image.url))) break;
+        candidate = { kind, targetTopicId, image };
+        break;
+      }
+      case "setProvenance": {
+        if (!targetTopicId) break;
+        const rawCitations = sanitizeNodeCitations(obj.citations);
+        const citations = filterGroundedCitations(rawCitations, allowedUrls, allowedSourceIds, enforceGrounding);
+        const rawOrigin = obj.origin === "source" || obj.origin === "ai" || obj.origin === "human" ? obj.origin : null;
+        if (!rawOrigin) break;
+        const origin = rawOrigin === "source" && enforceGrounding && !citations ? "ai" : rawOrigin;
+        if (enforceGrounding && rawOrigin === "source" && !citations && rawCitations?.length) break;
+        candidate = { kind, targetTopicId, origin, ...(citations ? { citations } : {}) };
+        break;
+      }
+      case "setSummary": {
+        const title = typeof obj.title === "string" ? obj.title.trim().slice(0, AI_LIMITS.MAX_TITLE_CHARS) : "";
+        if (!targetTopicId || !title) break;
+        const note = typeof obj.note === "string" && obj.note.trim() ? obj.note.trim().slice(0, 2000) : undefined;
+        candidate = { kind, targetTopicId, title, ...(note ? { note } : {}) };
+        break;
+      }
+      case "setBoundary": {
+        const title = typeof obj.title === "string" ? obj.title.trim().slice(0, 60) : "";
+        if (!targetTopicId || !title) break;
+        candidate = { kind, targetTopicId, title };
+        break;
+      }
+      case "setNote": {
+        const markdown = typeof obj.markdown === "string" ? obj.markdown.trim().slice(0, AI_LIMITS.MAX_NOTE_CHARS) : "";
+        if (!targetTopicId || !markdown) break;
+        candidate = { kind, targetTopicId, markdown };
+        break;
+      }
+      case "setProperties": {
+        if (!targetTopicId) break;
+        const properties = sanitizePropertiesInput(obj.properties);
+        if (!properties?.length) break;
+        candidate = { kind, targetTopicId, properties };
+        break;
+      }
+      case "setBranchStructure": {
+        if (!targetTopicId || !isValidStructure(obj.structure)) break;
+        candidate = { kind, targetTopicId, structure: obj.structure };
+        break;
+      }
+      case "setStyle": {
+        const styleOp: Record<string, unknown> = { kind };
+        if (isValidStructure(obj.structure)) styleOp.structure = obj.structure;
+        if (isValidSkeleton(obj.skeletonId)) styleOp.skeletonId = obj.skeletonId;
+        if (isValidPalette(obj.paletteId)) styleOp.paletteId = obj.paletteId;
+        if (Object.keys(styleOp).length <= 1) break;
+        candidate = styleOp;
+        break;
+      }
+      default:
+        break;
+    }
+
+    if (!candidate) continue;
+    const parsed = AiSafeCommandSchema.safeParse(candidate);
+    if (parsed.success) out.push(parsed.data);
+  }
+  return out;
 }
 
 /**

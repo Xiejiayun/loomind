@@ -11,10 +11,10 @@ import {
   type TopicOrigin,
 } from "@loomind/core";
 import {
-  AiSafeCommandSchema,
   isValidPalette,
   isValidSkeleton,
   isValidStructure,
+  sanitizeAiSafeCommands,
   type AiSafeCommand,
 } from "./protocol.js";
 import { applyAiCommandsDetailed, type ApplyAiCommandsReport } from "./actions.js";
@@ -63,10 +63,7 @@ export function buildAiProposals(
   const proposals: AiProposalItem[] = [];
   let idx = 0;
 
-  for (const rawOp of ops) {
-    const parsed = AiSafeCommandSchema.safeParse(rawOp);
-    if (!parsed.success) continue;
-    const op = parsed.data;
+  for (const op of sanitizeAiSafeCommands(ops)) {
     idx += 1;
     const id = `${batchPrefix}-${idx}`;
 
