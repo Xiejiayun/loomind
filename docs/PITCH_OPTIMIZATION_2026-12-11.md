@@ -449,7 +449,25 @@ Studio action found during visual review remain mandatory follow-up work in step
 This round establishes source preservation and bounded delivery, not completion
 of every content-quality or mobile-usability issue.
 
-### Step 6 — chart readability and numeric fidelity (pending)
+### Step 5 — released
+
+[PR #262](https://github.com/Xiejiayun/loomind/pull/262) was squash-merged as
+`94028da2e68fa5c9df0f5b9026631d5f8ece885b`. PR CI passed all 1,135 unit tests and
+the installed SDK consumer checks. Production run
+[48849561056](https://github.com/Xiejiayun/loomind/actions/runs/48849561056) passed
+the reusable gates, recovery-point checks, schema check, HTTP/API health checks
+and exact version confirmation. No database migrations were pending. Worker
+`00c8ca5e-c250-44c4-abf4-e785c28afe70` received 100% of traffic and its tag matched
+the full merge SHA on the first observation. The sanitized verification artifact
+was retained locally before cleanup.
+
+A fresh production-page reload passed read-only Pitch entry, slide selection,
+Notes, overview, presentation and return-to-Studio checks on the existing Monet
+deck. Its four-card overview was visually inspected; no source content was edited.
+All 1,997 local evidence files were copied and SHA-256 verified before the old
+worktree was removed. Step 6 starts from the deployed merge SHA above.
+
+### Step 6 — chart readability and numeric fidelity (in progress)
 
 Follow step 5 with a separate PR from its successfully deployed main. Long units
 currently repeat on every axis tick and can hide the numeric value. Multiple
@@ -463,6 +481,67 @@ bar sizes likewise need zero-value scrutiny. Inspect negative doughnut semantics
 before choosing an explicit supported representation. Align PPTX unit semantics
 and validate actual browser and native PowerPoint output without changing source
 data to make a chart look populated.
+
+The shared delivery contract preserves original data and accepts schema-valid
+single-category charts. Missing or mismatched values produce an explicit incomplete
+state. A negative or multi-series doughnut uses a disclosed signed grouped-bar
+view in both outputs. An all-zero doughnut shows a neutral ring and total zero;
+zero bars have zero numerical extent. Numbers outside the shared reliable native
+range produce an explicit unavailable-range state with full raw data in notes,
+instead of invented numeric chart data. `%` is a literal supplied unit, so 45 means
+45%, not 4,500%. Native charts explicitly disable default share percentages and
+use equivalent value/axis formats. Complete data is also available in the existing
+normal-size Notes surface without overwriting authored notes.
+
+Extraction regression tests exposed a second source defect: the optional magnitude
+regex consumed the `m` in `ms`, turning `0.001ms` into `1000s`. Prefer complete units
+before magnitude prefixes, retain original numeric precision and reject decimal
+underflow or scaled values that overflow the finite source range. Chart ratios
+that underflow to a false zero also use the explicit unavailable-range state.
+The AI numeric verifier's former
+absolute `1e-6` tolerance also accepted invented micro-values. Replace that with
+relative floating-point arithmetic tolerance; exact grounded micro-values and
+ordinary arithmetic noise remain accepted, while invented near-zero values are
+quarantined. These fixes retain mixed-unit rejection and the existing parser's
+accepted syntax.
+
+Final delivery checks also reproduced two UI defects. Sixteen horizontal-chart
+categories overlapped at 320px, so visible category labels now reserve enough
+line height while all data marks and complete Notes remain available. Legal
+repeated block IDs caused React to retain previous-slide chart data in the Notes
+panel; its identity now includes the original block position. A real React
+reconciliation probe verifies the old data disappears when changing slides.
+
+Actual PowerPoint rendering exposed optional-decimal format codes producing bare
+separators such as `45.%`, `1.ms` and `2.`. Native formatting now uses the shared
+precision with fixed fractional places and a separate zero section; SVG retains
+its trimmed display. Chart status wrapping also respects word boundaries when
+a word fits, keeping the grapheme fallback for long unspaced text. These are
+native-display fixes, not changes to stored chart values.
+
+The native C00 chart fixture additionally reproduces a general visual-media
+caption overrun with only 128 characters: its second caption line crosses the
+lower card boundary. This remains an explicit step-8 slide-wide typography fix;
+chart-internal bounds do not establish that surrounding captions fit.
+
+### Step 6b — chart source association (pending)
+
+A separate five-case characterization reproduces an AI-verifier content gap.
+With source Sensor A = 120 ms and Sensor B = 240 ms, the control passes, but so do
+swapped values `[240, 120]`, the same values mislabeled as `%`, a value borrowed
+from an unrelated topology count, and invented category names. The current gate
+compares each number against one global set instead of verifying the category,
+series, unit and value association. All four incorrect cases remain chart blocks
+with no verification issues. This is independent of faithful rendering of saved
+source data and requires its own PR after step 6 deploys.
+
+Establish a narrowly defined source-tuple contract from actual chart candidates
+and evidence, allowing justified source reordering/subsets while quarantining
+unestablished associations explicitly. Inspect the generation prompts and prose /
+research paths before changing compatibility. Preserve original evidence and
+unsupported-data warnings; numeric coincidence or successful schema validation
+does not prove a chart's claim. Reuse the five characterization cases as negative
+regressions alongside legitimate generated charts.
 
 ### Step 7 — complete source editing access (pending)
 

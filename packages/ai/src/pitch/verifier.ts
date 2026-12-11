@@ -794,7 +794,9 @@ export function buildPitchGroundingContext(
 function isPlainNumberAllowed(val: number, allowedPlainNumbers: ReadonlySet<number>): boolean {
   if (allowedPlainNumbers.has(val)) return true;
   for (const allowed of allowedPlainNumbers) {
-    if (Math.abs(allowed - val) < 1e-6) return true;
+    // Allow only floating-point arithmetic noise; a fixed epsilon accepts invented tiny values.
+    const tolerance = Number.EPSILON * 4 * Math.max(Math.abs(allowed), Math.abs(val));
+    if (Math.abs(allowed - val) <= tolerance) return true;
   }
   return false;
 }

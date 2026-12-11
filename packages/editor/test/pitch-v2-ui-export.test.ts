@@ -1076,8 +1076,8 @@ describe("Pitch v2 resolution, archetype switching, rendering, and native PPTX e
       }),
     );
     expect(donutHtml).toContain("0.5");
-    expect(donutHtml).toContain("(40%)");
-    expect(donutHtml).toContain("(60%)");
+    expect(donutHtml).toContain("Share of total: 40%");
+    expect(donutHtml).toContain("Share of total: 60%");
 
     const fracBarHtml = renderToStaticMarkup(
       React.createElement(PitchChart, {
@@ -1087,10 +1087,9 @@ describe("Pitch v2 resolution, archetype switching, rendering, and native PPTX e
         theme: themeSpec,
       }),
     );
-    expect(fracBarHtml).toContain("0.23");
-    expect(fracBarHtml).toContain("0.45");
-    expect(fracBarHtml).toContain("0.68");
-    expect(fracBarHtml).toContain("0.9");
+    // Both renderers now use the same finite, evenly spaced core domain.
+    expect([...fracBarHtml.matchAll(/data-chart-label="tick"[^>]*>(.*?)<\/text>/g)].map(match => match[1]))
+      .toEqual(["0", "0.25", "0.5", "0.75", "1"]);
 
     // Fractional vertical column & line charts also keep precision (never collapse to 0/1)
     const fracColHtml = renderToStaticMarkup(
@@ -1101,8 +1100,8 @@ describe("Pitch v2 resolution, archetype switching, rendering, and native PPTX e
         theme: themeSpec,
       }),
     );
-    expect(fracColHtml).toContain("0.23");
-    expect(fracColHtml).toContain("0.68");
+    expect([...fracColHtml.matchAll(/data-chart-label="tick"[^>]*>(.*?)<\/text>/g)].map(match => match[1]))
+      .toEqual(["0", "0.25", "0.5", "0.75", "1"]);
 
     const fracLineHtml = renderToStaticMarkup(
       React.createElement(PitchChart, {

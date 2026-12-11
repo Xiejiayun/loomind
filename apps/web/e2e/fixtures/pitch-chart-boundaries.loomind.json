@@ -1,0 +1,211 @@
+{
+  "format": "mindmap-document",
+  "version": 1,
+  "activeSheetId": "visual-sheet",
+  "theme": {
+    "skeletonId": "xmind-organic",
+    "paletteId": "workspace",
+    "handdrawn": false,
+    "rainbowBranches": true
+  },
+  "sheets": [
+    {
+      "id": "visual-sheet",
+      "title": "Controlled visual review fixture",
+      "structure": "mindmap",
+      "direction": "bilateral",
+      "spacing": "balanced",
+      "rootTopic": {
+        "id": "visual-root",
+        "title": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Controlled visual review fixture"
+                }
+              ]
+            }
+          ]
+        },
+        "children": [
+          {
+            "id": "evidence",
+            "title": {
+              "type": "doc",
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Synthetic content for layout inspection only"
+                    }
+                  ]
+                }
+              ]
+            },
+            "children": []
+          }
+        ]
+      },
+      "floatingTopics": [],
+      "boundaries": [],
+      "summaries": [],
+      "relationships": [],
+      "pitchDeck": {
+        "version": 2,
+        "deckId": "deck-visual-sheet",
+        "title": "Synthetic line category boundaries",
+        "governingThought": "Synthetic regression fixtures preserve exact source data across chart rendering and native export.",
+        "mode": "offline_smart",
+        "intent": {
+          "scenario": "executive_briefing",
+          "density": "balanced",
+          "groundingMode": "map_only",
+          "language": "en"
+        },
+        "theme": {
+          "themeId": "editorial-porcelain",
+          "showEpistemicBadges": false
+        },
+        "slides": [
+          {
+            "slideId": "chart-e01",
+            "archetype": "split-insight-visual",
+            "variant": "chart-dominant",
+            "headline": "E01 — Long line category labels",
+            "headlineEpistemic": "synthesis",
+            "subheadline": "Synthetic acceptance fixture • original values retained",
+            "blocks": [
+              {
+                "kind": "visual-media",
+                "id": "chart",
+                "mediaKind": "chart",
+                "chartType": "line",
+                "categories": [
+                  "Single category / 单类别 — WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW"
+                ],
+                "series": [
+                  {
+                    "name": "Synthetic boundary values",
+                    "values": [
+                      0.001
+                    ]
+                  }
+                ],
+                "sampleNote": "Synthetic values only; not measurements.",
+                "caption": {
+                  "text": "Read original values and units; inspect the full chart data in Notes.",
+                  "epistemic": "synthesis",
+                  "sourceRefs": []
+                }
+              },
+              {
+                "kind": "callout",
+                "id": "chart-note",
+                "tone": "warning",
+                "label": "Data context",
+                "content": {
+                  "text": "Synthetic values for chart fidelity checks only.",
+                  "epistemic": "synthesis",
+                  "sourceRefs": []
+                }
+              }
+            ],
+            "footerTakeaway": {
+              "text": "Synthetic fixture: preserve all original values, labels and units.",
+              "epistemic": "synthesis",
+              "sourceRefs": []
+            },
+            "speakerNotes": {
+              "talkingPoints": [
+                "Authored note for chart-e01; preserve exact source."
+              ],
+              "caveatsAndSources": [
+                "Synthetic chart fixture, not product performance data."
+              ]
+            },
+            "sourceTopicIds": [
+              "visual-root"
+            ],
+            "sourceHashes": {
+              "visual-root": "v2:52177545c1c3"
+            }
+          },
+          {
+            "slideId": "chart-e02",
+            "archetype": "split-insight-visual",
+            "variant": "chart-dominant",
+            "headline": "E02 — Long line category labels",
+            "headlineEpistemic": "synthesis",
+            "subheadline": "Synthetic acceptance fixture • original values retained",
+            "blocks": [
+              {
+                "kind": "visual-media",
+                "id": "chart",
+                "mediaKind": "chart",
+                "chartType": "line",
+                "categories": [
+                  "First endpoint / 起点 — WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW",
+                  "Last endpoint / 终点 — MMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMM"
+                ],
+                "series": [
+                  {
+                    "name": "Synthetic boundary values",
+                    "values": [
+                      0.001,
+                      0.002
+                    ]
+                  }
+                ],
+                "sampleNote": "Synthetic values only; not measurements.",
+                "caption": {
+                  "text": "Read original values and units; inspect the full chart data in Notes.",
+                  "epistemic": "synthesis",
+                  "sourceRefs": []
+                }
+              },
+              {
+                "kind": "callout",
+                "id": "chart-note",
+                "tone": "warning",
+                "label": "Data context",
+                "content": {
+                  "text": "Synthetic values for chart fidelity checks only.",
+                  "epistemic": "synthesis",
+                  "sourceRefs": []
+                }
+              }
+            ],
+            "footerTakeaway": {
+              "text": "Synthetic fixture: preserve all original values, labels and units.",
+              "epistemic": "synthesis",
+              "sourceRefs": []
+            },
+            "speakerNotes": {
+              "talkingPoints": [
+                "Authored note for chart-e02; preserve exact source."
+              ],
+              "caveatsAndSources": [
+                "Synthetic chart fixture, not product performance data."
+              ]
+            },
+            "sourceTopicIds": [
+              "visual-root"
+            ],
+            "sourceHashes": {
+              "visual-root": "v2:52177545c1c3"
+            }
+          }
+        ],
+        "generatedAt": "2026-12-12T00:00:00.000Z"
+      }
+    }
+  ],
+  "assets": {},
+  "deletedIds": []
+}

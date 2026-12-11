@@ -1,6 +1,9 @@
 import {
   computeDeckLayout,
   fitPitchFooterText,
+  formatPitchChartValue,
+  getPitchChartNumberFormat,
+  projectPitchChart,
   getLocale,
   getPresentationTheme,
   getThemePalette,
@@ -29,6 +32,7 @@ import {
 import { getEditorMessages } from "../i18n.js";
 import { resolveActivePitchDeck, type PitchSlide } from "./compiler.js";
 import { denseSlotName, denseSurfaceHex, denseWarningInk, pitchCitationNumbers } from "./dense-content.js";
+import { chartShowsValues, chartStatusText, chartTextWidth, describeChartForDelivery, fitChartLabel, fitChartName, getSlideChartData, wrapChartText } from "./chart-presentation.js";
 
 // ============================================================================
 // Publication-Grade Native PPTX Exporter (Pitch v2 + Legacy PitchSlide compat)
@@ -83,6 +87,51 @@ function pickFontFace(
 ): string {
   if (isChineseLocale(locale) || hasCjk(text)) return theme.pptxFontZh;
   return isDisplay ? theme.pptxFontDisplayEn : theme.pptxFontBodyEn;
+}
+
+/** Match the fixed native format, including zeros that SVG display text trims. */
+function nativeChartNumberText(value: number, format: ReturnType<typeof getPitchChartNumberFormat>, role: "value" | "tick"): string {
+  const precision = role === "value" ? format.valuePrecision : format.tickPrecision;
+  const number = value === 0 ? "0" : precision.notation === "scientific"
+    ? value.toExponential(precision.decimals).replace(/e([+-])(\d+)$/, (_, sign: string, exponent: string) => `E${sign}${exponent.padStart(2, "0")}`)
+    : value.toFixed(precision.decimals);
+  const unit = format.unitMode === "inline" ? format.unit : undefined;
+  if (!unit) return number;
+  if (["$", "¥", "€", "£"].includes(unit)) return number.startsWith("-") ? `-${unit}${number.slice(1)}` : `${unit}${number}`;
+  return `${number}${unit}`;
+}
+
+/** Budget actual native labels before Office lays them outside their marks. */
+function nativeChartLabelLayout(projection: Extract<ReturnType<typeof projectPitchChart>, { status: "ready" }>,
+  format: ReturnType<typeof getPitchChartNumberFormat>, chartW: number, chartH: number,
+  plot: { x: number; y: number; w: number; h: number }, categoryGutter: number) {
+  if (!projection.domain) return { showValue: false, majorUnit: undefined };
+  const { domain, categories, series, renderType } = projection;
+  const span = domain.max - domain.min, width = chartW * 72, plotLeft = width * plot.x, plotWidth = width * plot.w;
+  const horizontal = renderType === "bar", categoryBand = (horizontal ? chartH * 72 * plot.h : plotWidth) / categories.length;
+  // Native clustered bars use 150% gap width. Data-label boxes are about 16.3pt high.
+  const markPitch = categoryBand / (series.length === 1 ? 1 : series.length + 1.5);
+  const showValue = chartShowsValues(projection) && (!horizontal || markPitch >= 18) && series.every(item => item.values.every((value, index) => {
+    const textWidth = chartTextWidth(nativeChartNumberText(value, format, "value"), 10);
+    if (horizontal) {
+      const position = (value - domain.min) / span * plotWidth;
+      const room = value < 0 ? position + categoryGutter * 72 : width - plotLeft - position;
+      return textWidth + 8 <= room;
+    }
+    const center = plotLeft + (index + 0.5) * categoryBand;
+    const room = renderType === "line" ? Math.min(categoryBand, width - center) : markPitch;
+    return textWidth + 8 <= room;
+  }));
+  let majorUnit = domain.majorUnit;
+  if (horizontal) {
+    const tickWidth = Math.max(...domain.ticks.map(value => chartTextWidth(nativeChartNumberText(value, format, "tick"), 10)));
+    const spacing = plotWidth * (domain.majorUnit / span);
+    // Integer multiples preserve the existing precision and zero-aligned scale.
+    const maxStride = Math.max(1, Math.floor(Math.max(Math.abs(domain.min), Math.abs(domain.max)) / domain.majorUnit + 1e-10));
+    const stride = Math.min(maxStride, Math.max(1, Math.ceil((tickWidth + 12) / spacing)));
+    if (stride > 1) majorUnit = Number((domain.majorUnit * stride).toPrecision(14));
+  }
+  return { showValue, majorUnit };
 }
 
 /**
@@ -660,7 +709,9 @@ export async function exportPitchV2ToPptx(
     const verificationNotes = slLayout.grounding.hasWarnings
       ? `${isZh ? "需核实" : "Needs verification"}:\n${slLayout.grounding.warnings.map((warning) => `• ${warning.message}`).join("\n")}`
       : undefined;
-    const fullNotes = [baseNotesText, verificationNotes, ...imageAttributionNotes].filter(Boolean).join("\n\n");
+    const chartDataNotes = getSlideChartData(sourceSlide, locale).map((section, index) =>
+      `${getEditorMessages(locale).pitch.chart.data} ${index + 1}\n${section.description}`);
+    const fullNotes = [baseNotesText, verificationNotes, ...imageAttributionNotes, ...chartDataNotes].filter(Boolean).join("\n\n");
     if (fullNotes) {
       slide.addNotes(fullNotes);
     }
@@ -1388,49 +1439,116 @@ async function renderBlockToPptx(args: RenderBlockArgs): Promise<void> {
             fit: "shrink",
           });
         }
-      } else if (block.mediaKind === "chart" && block.chartType && block.categories && block.series) {
-        const chartMap = {
-          bar: pptx.ChartType.bar,
-          col: pptx.ChartType.bar,
-          line: pptx.ChartType.line,
-          doughnut: pptx.ChartType.doughnut,
+      } else if (block.mediaKind === "chart") {
+        const chartInput = args.sourceBlock?.kind === "visual-media" ? args.sourceBlock : block;
+        const projection = projectPitchChart(chartInput);
+        const messages = getEditorMessages(locale).pitch.chart;
+        const status = chartStatusText(projection, locale);
+        const addLabel = (text: string, field: string, x: number, y: number, w: number, fontSize = 10,
+          align: "left" | "right" | "center" = "left", color = colors.textSecondaryHex) => {
+          slide.addText(text, { x, y, w, h: Math.max(0.2, fontSize * 1.5 / 72), objectName: denseSlotName(block.id, "chart", field),
+            fontSize, fontFace: pickFontFace(text, theme, false, locale), color, align, valign: "top",
+            margin: [0, 2, 0, 0], lineSpacing: fontSize * 1.5, paraSpaceAfter: 0, wrap: false });
         };
-        const chartData = block.series.map((s) => ({
-          name: s.name,
-          labels: block.categories ?? [],
-          values: s.values,
-        }));
-        const isCartesian = block.chartType !== "doughnut";
-        slide.addChart(chartMap[block.chartType], chartData, {
-          x: innerX,
-          y: innerY,
-          w: innerW,
-          h: innerH,
-          barDir: block.chartType === "bar" ? "bar" : "col",
-          chartColors: theme.seriesColors.map(hex6),
-          showLegend: block.series.length > 1 || block.chartType === "doughnut",
-          legendPos: "b",
-          legendColor: colors.textSecondaryHex,
-          legendFontSize: 10,
-          showValue: true,
-          dataLabelColor: colors.textPrimaryHex,
-          dataLabelFontSize: 10,
-          titleColor: colors.textPrimaryHex,
-          showTitle: Boolean(block.sampleNote),
-          ...(block.sampleNote ? { title: block.sampleNote, titleFontSize: 10 } : {}),
-          ...(isCartesian
-            ? {
-                catAxisLabelColor: colors.textSecondaryHex,
-                catAxisLabelFontSize: 10,
-                catAxisLineColor: colors.borderStrongHex,
-                valAxisLabelColor: colors.textSecondaryHex,
-                valAxisLabelFontSize: 10,
-                valAxisLineColor: colors.borderHairHex,
-                valGridLine: { color: colors.borderHairHex, style: "dash", size: 0.75 },
-                catGridLine: { style: "none" },
+        if (projection.status !== "ready") {
+          wrapChartText(status!, innerW * 72 - 12, 14, 3).forEach((line, index) =>
+            addLabel(line, `status-${index}`, innerX, innerY + innerH * 0.32 + index * 0.3, innerW, 14, "center", colors.textPrimaryHex));
+          addLabel(fitChartLabel(messages.detailsCue, innerW * 72 - 8, 10), "details", innerX, innerY + innerH - 0.22, innerW);
+        } else {
+          const isDoughnut = projection.renderType === "doughnut";
+          const format = getPitchChartNumberFormat([
+            ...projection.series.flatMap(item => item.values), ...(projection.doughnut ? [projection.doughnut.total] : []),
+          ], projection.domain?.ticks ?? [], projection.unit);
+          const meta = [
+            ...(status ? wrapChartText(status, innerW * 72 - 8, 10, 2) : []),
+            ...(format.unitMode === "once" && chartInput.unit ? wrapChartText(`${messages.unit}: ${chartInput.unit}`, innerW * 72 - 8, 10, 1) : []),
+            ...(projection.doughnut ? [`${messages.total}: ${formatPitchChartValue(projection.doughnut.total, format)}`] : []),
+          ];
+          meta.forEach((text, index) => addLabel(text, `meta-${index}`, innerX, innerY + index * 0.22, innerW));
+          const samples = chartInput.sampleNote ? wrapChartText(chartInput.sampleNote, innerW * 72 - 8, 10, 2) : [];
+          samples.forEach((text, index) => addLabel(text, `sample-${index}`, innerX,
+            innerY + innerH - 0.22 * (samples.length + 1 - index), innerW));
+          addLabel(fitChartLabel(messages.detailsCue, innerW * 72 - 8, 10), "details", innerX, innerY + innerH - 0.22, innerW);
+          const legendRows = !isDoughnut && projection.series.length > 1 ? Math.ceil(projection.series.length / 3) : 0;
+          if (legendRows) projection.series.forEach((item, index) => {
+            const x = innerX + (index % 3) * innerW / 3, y = innerY + meta.length * 0.22 + Math.floor(index / 3) * 0.24;
+            slide.addShape(pptx.ShapeType.rect, { x, y: y + 0.025, w: 0.1, h: 0.1,
+              fill: { color: hex6(theme.seriesColors[item.sourceIndex % theme.seriesColors.length]) }, line: { transparency: 100 } });
+            addLabel(fitChartName(item.name, (innerW / 3 - 0.17) * 72 - 4, 10, item.sourceIndex), `legend-${index}`, x + 0.15, y, innerW / 3 - 0.17);
+          });
+          const chartY = innerY + meta.length * 0.22 + legendRows * 0.24;
+          const chartH = Math.max(0.5, innerY + innerH - (samples.length + 1) * 0.22 - chartY);
+          const chartW = isDoughnut ? innerW * 0.49 : innerW;
+          const horizontal = projection.renderType === "bar";
+          const plot = { x: horizontal ? 0.24 : 0.18, y: 0.07, w: horizontal ? 0.7 : 0.76, h: 0.78 };
+          const categoryGutter = 0.3;
+          const nativeLabels = nativeChartLabelLayout(projection, format, chartW, chartH, plot, categoryGutter);
+          const chartMap = { bar: pptx.ChartType.bar, col: pptx.ChartType.bar, line: pptx.ChartType.line, doughnut: pptx.ChartType.doughnut };
+          const chartData = projection.series.map(item => ({ name: item.name,
+            labels: projection.categories.map(category => category.label), values: [...item.values] }));
+          slide.addChart(chartMap[projection.renderType], chartData, {
+            x: innerX, y: chartY, w: chartW, h: chartH, objectName: denseSlotName(block.id, "chart", "data"),
+            altText: describeChartForDelivery(chartInput, projection, locale),
+            barDir: projection.renderType === "bar" ? "bar" : "col", barGrouping: "clustered", barGapWidthPct: 150,
+            chartColors: (isDoughnut ? projection.categories : projection.series).map(item => hex6(theme.seriesColors[item.sourceIndex % theme.seriesColors.length])),
+            showLegend: false, showTitle: false, showPercent: false, showValue: nativeLabels.showValue,
+            dataLabelFormatCode: format.nativeValueFormatCode, valAxisLabelFormatCode: format.nativeTickFormatCode,
+            dataLabelColor: colors.textPrimaryHex, dataLabelFontSize: 10,
+            dataLabelFontFace: pickFontFace(projection.unit ?? "", theme, false, locale),
+            chartArea: { fill: { color: colors.surfaceHex }, border: { color: colors.surfaceHex, pt: 0 } },
+            plotArea: { fill: { color: colors.surfaceHex }, border: { color: colors.surfaceHex, pt: 0 } },
+            ...(!isDoughnut ? {
+              // Keep original category strings in the editable chart data. The
+              // bounded labels below use its explicit native plot geometry.
+              layout: plot, catAxisLabelPos: "none", catAxisOrientation: horizontal ? "maxMin" : "minMax",
+              valAxisMinVal: projection.domain!.min, valAxisMaxVal: projection.domain!.max, valAxisMajorUnit: nativeLabels.majorUnit,
+              dataLabelPosition: projection.renderType === "line" ? "r" : "outEnd",
+              catAxisLabelColor: colors.textSecondaryHex, catAxisLabelFontSize: 10,
+              catAxisLabelFontFace: pickFontFace(projection.categories.map(item => item.label).join(""), theme, false, locale),
+              catAxisLineColor: colors.borderStrongHex, catAxisLabelRotate: 0,
+              valAxisLabelColor: colors.textSecondaryHex, valAxisLabelFontSize: 10,
+              valAxisLabelFontFace: theme.pptxFontBodyEn, valAxisLineColor: colors.borderHairHex,
+              valGridLine: { color: colors.borderHairHex, style: "dash", size: 0.75 }, catGridLine: { style: "none" },
+            } : {}),
+          });
+          if (!isDoughnut) {
+            const categoryBand = (horizontal ? chartH * plot.h : chartW * plot.w) / projection.categories.length;
+            const stride = Math.max(1, Math.ceil((horizontal ? 16 : 48) / (categoryBand * 72)));
+            projection.categories.forEach((category, index) => {
+              if (index % stride) return;
+              if (horizontal) {
+                const width = chartW * plot.x - categoryGutter;
+                const y = chartY + chartH * plot.y + (index + 0.5) * categoryBand - 0.1;
+                addLabel(fitChartName(category.label, width * 72 - 4, 10, category.sourceIndex), `category-label-${index}`, innerX, y, width, 10, "right");
+              } else {
+                const width = Math.min(categoryBand * stride - 0.04, chartW * 0.3);
+                const center = innerX + chartW * plot.x + (index + 0.5) * categoryBand;
+                const x = Math.min(innerX + chartW - width, Math.max(innerX, center - width / 2));
+                addLabel(fitChartName(category.label, width * 72 - 4, 10, category.sourceIndex), `category-label-${index}`, x,
+                  chartY + chartH * (plot.y + plot.h) + 0.02, width, 10, "center");
               }
-            : {}),
-        });
+            });
+          }
+          if (projection.doughnut) {
+            const listX = innerX + innerW * 0.53, listW = innerW * 0.47;
+            projection.categories.forEach((category, index) => {
+              const y = chartY + chartH * (index + 0.5) / projection.categories.length - 0.08;
+              slide.addShape(pptx.ShapeType.rect, { x: listX, y: y + 0.025, w: 0.1, h: 0.1,
+                fill: { color: hex6(theme.seriesColors[category.sourceIndex % theme.seriesColors.length]) }, line: { transparency: 100 } });
+              addLabel(fitChartName(category.label, (listW * 0.57 - 0.16) * 72 - 4, 10, category.sourceIndex), `category-${index}`, listX + 0.15, y, listW * 0.57 - 0.15);
+              addLabel(formatPitchChartValue(projection.series[0].values[index], format), `value-${index}`,
+                listX + listW * 0.57, y, listW * 0.43, 10, "right", colors.textPrimaryHex);
+            });
+            if (projection.doughnut.allZero) {
+              const diameter = Math.min(chartW * 0.75, chartH * 0.65), x = innerX + (chartW - diameter) / 2, y = chartY + (chartH - diameter) / 2 - 0.12;
+              slide.addShape(pptx.ShapeType.ellipse, { x, y, w: diameter, h: diameter, fill: { color: colors.borderHairHex }, line: { transparency: 100 } });
+              slide.addShape(pptx.ShapeType.ellipse, { x: x + diameter * 0.2, y: y + diameter * 0.2, w: diameter * 0.6, h: diameter * 0.6,
+                fill: { color: colors.surfaceHex }, line: { transparency: 100 } });
+              addLabel(formatPitchChartValue(0, format), "zero-total", innerX, y + diameter / 2 - 0.08, chartW, 14, "center", colors.textPrimaryHex);
+              addLabel(fitChartLabel(messages.allZero, chartW * 72 - 8, 10), "zero-status", innerX, y + diameter + 0.12, chartW, 10, "center");
+            }
+          }
+        }
       } else if (block.mediaKind === "equation" && block.latex) {
         slide.addShape(pptx.ShapeType.roundRect, {
           x: innerX + 0.15,

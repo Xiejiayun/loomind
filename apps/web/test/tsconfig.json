@@ -6,5 +6,5 @@
     "types": ["@cloudflare/workers-types", "vite/client"],
     "noEmit": true
   },
-  "include": ["*.ts", "../worker/*.d.ts", "../e2e/*.ts", "../../../playwright.config.ts"]
+  "include": ["*.ts", "../worker/*.d.ts", "../e2e/*.ts", "../../../playwright.config.ts", "../../../playwright.pitch-charts.config.ts"]
 }

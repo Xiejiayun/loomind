@@ -700,6 +700,13 @@ const MAGNITUDE_MULTIPLIERS: Record<string, number> = {
   "亿": 100_000_000,
 };
 
+/** A strictly matched decimal token must not silently underflow into a claimed zero. */
+function parseFiniteMetricNumber(token: string): number | null {
+  const value = Number(token.replace(/,/g, ""));
+  if (!Number.isFinite(value) || (value === 0 && /[1-9]/.test(token))) return null;
+  return value;
+}
+
 /**
  * Parses a strictly formatted numeric/metric string (e.g. "$1.2M", "45%", "120ms",
  * "8.5/10", "92", "3.4x") into a finite number and canonical unit bucket.
@@ -725,9 +732,9 @@ function parseStructuredMetricValue(raw: string, kind?: TopicPropertyKind): Pars
   // Score ratio e.g. "8.5/10" or "92/100"
   const scoreMatch = core.match(/^(-?\d+(?:\.\d+)?)\s*\/\s*(\d+(?:\.\d+)?)$/);
   if (scoreMatch) {
-    const num = Number(scoreMatch[1]);
-    const denom = Number(scoreMatch[2]);
-    if (!Number.isFinite(num) || !Number.isFinite(denom) || denom <= 0) return null;
+    const num = parseFiniteMetricNumber(scoreMatch[1]);
+    const denom = parseFiniteMetricNumber(scoreMatch[2]);
+    if (num === null || denom === null || denom <= 0) return null;
     return {
       numericValue: num,
       unitBucket: `/${denom}`,
@@ -743,16 +750,18 @@ function parseStructuredMetricValue(raw: string, kind?: TopicPropertyKind): Pars
   );
   if (currencyPrefixMatch) {
     const sym = currencyPrefixMatch[1];
-    const baseNum = Number(currencyPrefixMatch[2].replace(/,/g, ""));
-    if (!Number.isFinite(baseNum)) return null;
+    const baseNum = parseFiniteMetricNumber(currencyPrefixMatch[2]);
+    if (baseNum === null) return null;
     const mag = currencyPrefixMatch[3]?.toLowerCase() ?? "";
     const per = currencyPrefixMatch[4]?.toLowerCase() ?? "";
     const mult = mag ? (MAGNITUDE_MULTIPLIERS[mag] ?? 1) : 1;
+    const numericValue = baseNum * mult;
+    if (!Number.isFinite(numericValue)) return null;
     const cur = CURRENCY_MAP[sym];
     const bucket = per ? `${cur.bucket}/${per}` : cur.bucket;
     const displayUnit = per ? `${cur.display}/${per}` : cur.display;
     return {
-      numericValue: baseNum * mult,
+      numericValue,
       unitBucket: bucket,
       displayUnit,
       formattedValue: core,
@@ -761,12 +770,13 @@ function parseStructuredMetricValue(raw: string, kind?: TopicPropertyKind): Pars
   }
 
   // Number + optional magnitude + optional unit suffix (e.g. "45%", "200ms", "3.2x", "1200 USD", "9.5")
+  // Prefer a complete unit before consuming a magnitude: "ms" means milliseconds, not million seconds.
   const suffixMatch = core.match(
-    /^([+-]?\d{1,3}(?:,\d{3})*(?:\.\d+)?|[+-]?\d+(?:\.\d+)?)\s*([kmbKMB万亿])?\s*(%|ms|s|sec|min|h|hr|hrs|days?|weeks?|wks?|months?|yrs?|x|pts?|usd|cny|rmb|eur|gbp|req\/s|rps|qps|mb|gb|tb|kb|px)?$/i,
+    /^([+-]?\d{1,3}(?:,\d{3})*(?:\.\d+)?|[+-]?\d+(?:\.\d+)?)\s*([kmbKMB万亿])??\s*(%|ms|s|sec|min|h|hr|hrs|days?|weeks?|wks?|months?|yrs?|x|pts?|usd|cny|rmb|eur|gbp|req\/s|rps|qps|mb|gb|tb|kb|px)?$/i,
   );
   if (suffixMatch) {
-    const baseNum = Number(suffixMatch[1].replace(/,/g, ""));
-    if (!Number.isFinite(baseNum)) return null;
+    const baseNum = parseFiniteMetricNumber(suffixMatch[1]);
+    if (baseNum === null) return null;
     const magRaw = suffixMatch[2] ?? "";
     const unitRaw = (suffixMatch[3] ?? "").trim();
 
@@ -774,6 +784,8 @@ function parseStructuredMetricValue(raw: string, kind?: TopicPropertyKind): Pars
     const unitLower = unitRaw.toLowerCase();
     const magLower = magRaw.toLowerCase();
     const mult = magLower ? (MAGNITUDE_MULTIPLIERS[magLower] ?? 1) : 1;
+    const numericValue = baseNum * mult;
+    if (!Number.isFinite(numericValue)) return null;
 
     if (!unitLower && !magRaw && kind !== "number" && kind !== "score") {
       // Bare number in a text property without explicit numeric kind or unit is still accepted if strictly numeric
@@ -822,7 +834,7 @@ function parseStructuredMetricValue(raw: string, kind?: TopicPropertyKind): Pars
     }
 
     return {
-      numericValue: baseNum * mult,
+      numericValue,
       unitBucket,
       displayUnit,
       formattedValue: core,
@@ -1073,7 +1085,8 @@ export function extractComparableChartCandidates(sheet: MindmapSheet): PitchChar
             name: g.key,
             values: categoryIds.map((id) => {
               const found = g.entries.find((e) => e.topicId === id)!;
-              return Number(found.parsed.numericValue.toFixed(2));
+              // Keep source precision; delivery formatters decide how to label the value.
+              return found.parsed.numericValue;
             }),
           }));
 
