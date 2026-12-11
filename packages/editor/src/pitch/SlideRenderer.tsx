@@ -2009,7 +2009,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                 <div style={{ transform: "scale(1.8)" }}>
                   <EquationView latex={block.latex} />
                 </div>
-              ) : block.mediaKind === "chart" && block.chartType && block.categories && block.series ? (
+              ) : block.mediaKind === "chart" ? (
                 <PitchChart
                   chartType={block.chartType}
                   categories={block.categories}
@@ -2017,6 +2017,8 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                   unit={block.unit}
                   sampleNote={block.sampleNote}
                   theme={theme}
+                  locale={locale}
+                  title={block.caption?.text || slide.headline}
                 />
               ) : (
                 <div style={{ fontSize: pt(15), color: hex8ToCss(theme.textMuted) }}>

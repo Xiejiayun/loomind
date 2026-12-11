@@ -1,0 +1,1574 @@
+{
+  "format": "mindmap-document",
+  "version": 1,
+  "activeSheetId": "visual-sheet",
+  "theme": {
+    "skeletonId": "xmind-organic",
+    "paletteId": "workspace",
+    "handdrawn": false,
+    "rainbowBranches": true
+  },
+  "sheets": [
+    {
+      "id": "visual-sheet",
+      "title": "Controlled visual review fixture",
+      "structure": "mindmap",
+      "direction": "bilateral",
+      "spacing": "balanced",
+      "rootTopic": {
+        "id": "visual-root",
+        "title": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Controlled visual review fixture"
+                }
+              ]
+            }
+          ]
+        },
+        "children": [
+          {
+            "id": "evidence",
+            "title": {
+              "type": "doc",
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Synthetic content for layout inspection only"
+                    }
+                  ]
+                }
+              ]
+            },
+            "children": []
+          }
+        ]
+      },
+      "floatingTopics": [],
+      "boundaries": [],
+      "summaries": [],
+      "relationships": [],
+      "pitchDeck": {
+        "version": 2,
+        "deckId": "deck-visual-sheet",
+        "title": "Synthetic chart semantics acceptance",
+        "governingThought": "Synthetic regression fixtures preserve exact source data across chart rendering and native export.",
+        "mode": "offline_smart",
+        "intent": {
+          "scenario": "executive_briefing",
+          "density": "balanced",
+          "groundingMode": "map_only",
+          "targetSlideCount": 22,
+          "language": "en"
+        },
+        "theme": {
+          "themeId": "editorial-porcelain",
+          "showEpistemicBadges": false
+        },
+        "slides": [
+          {
+            "slideId": "dense-chart",
+            "archetype": "split-insight-visual",
+            "variant": "chart-dominant",
+            "headline": "Illustrative chart: distinguish measurements from unverified assumptions",
+            "headlineEpistemic": "synthesis",
+            "subheadline": "Synthetic fixture • Values are fabricated only for layout inspection",
+            "blocks": [
+              {
+                "kind": "visual-media",
+                "id": "chart",
+                "mediaKind": "chart",
+                "chartType": "col",
+                "categories": [
+                  "Discovery / 调研",
+                  "Planning / 规划",
+                  "Pilot / 试点",
+                  "Review / 复核",
+                  "Delivery / 交付",
+                  "Follow-up / 追踪"
+                ],
+                "series": [
+                  {
+                    "name": "Synthetic baseline",
+                    "values": [
+                      18,
+                      24,
+                      31,
+                      28,
+                      37,
+                      43
+                    ]
+                  },
+                  {
+                    "name": "Synthetic comparison",
+                    "values": [
+                      21,
+                      28,
+                      25,
+                      34,
+                      39,
+                      47
+                    ]
+                  }
+                ],
+                "unit": "illustrative units",
+                "sampleNote": "Synthetic sample only — not product performance data",
+                "caption": {
+                  "text": "This chart is a controlled layout fixture. Confirm actual definitions, collection period and missing values before presentation.",
+                  "epistemic": "placeholder",
+                  "sourceRefs": [],
+                  "groundingWarning": "The illustrated values must not be presented as real measurements."
+                }
+              },
+              {
+                "kind": "callout",
+                "id": "chart-note",
+                "tone": "warning",
+                "label": "Interpretation / 解释",
+                "content": {
+                  "text": "A controlled review fixture: verify source coverage, delivery ownership and acceptance before presenting a decision. 保留原始资料及限制，确认负责人和验收结果。",
+                  "epistemic": "synthesis",
+                  "sourceRefs": []
+                }
+              }
+            ],
+            "footerTakeaway": {
+              "text": "A bounded slide must keep its caveats visible; additional detail belongs in speaker notes, with an explicit disclosure when capacity is reached.",
+              "epistemic": "synthesis",
+              "sourceRefs": []
+            },
+            "speakerNotes": {
+              "talkingPoints": [
+                "Synthetic content for visual acceptance only."
+              ],
+              "caveatsAndSources": []
+            },
+            "sourceTopicIds": [
+              "visual-root"
+            ],
+            "sourceHashes": {
+              "visual-root": "v2:52177545c1c3"
+            }
+          },
+          {
+            "slideId": "chart-d01",
+            "archetype": "split-insight-visual",
+            "variant": "chart-dominant",
+            "headline": "D01 — Synthetic doughnut data",
+            "headlineEpistemic": "synthesis",
+            "subheadline": "Synthetic acceptance fixture • original values retained",
+            "blocks": [
+              {
+                "kind": "visual-media",
+                "id": "chart",
+                "mediaKind": "chart",
+                "chartType": "doughnut",
+                "categories": [
+                  "A",
+                  "B"
+                ],
+                "series": [
+                  {
+                    "name": "Observed synthetic values",
+                    "values": [
+                      0,
+                      0
+                    ]
+                  }
+                ],
+                "sampleNote": "Synthetic values only; not measurements.",
+                "caption": {
+                  "text": "Read original values and units; inspect the full chart data in Notes.",
+                  "epistemic": "synthesis",
+                  "sourceRefs": []
+                }
+              },
+              {
+                "kind": "callout",
+                "id": "chart-note",
+                "tone": "warning",
+                "label": "Data context",
+                "content": {
+                  "text": "Synthetic values for chart fidelity checks only.",
+                  "epistemic": "synthesis",
+                  "sourceRefs": []
+                }
+              }
+            ],
+            "footerTakeaway": {
+              "text": "Synthetic fixture: preserve all original values, labels and units.",
+              "epistemic": "synthesis",
+              "sourceRefs": []
+            },
+            "speakerNotes": {
+              "talkingPoints": [
+                "Authored note for D01; this text must remain unchanged."
+              ],
+              "caveatsAndSources": [
+                "Synthetic chart fixture, not product performance data."
+              ]
+            },
+            "sourceTopicIds": [
+              "visual-root"
+            ],
+            "sourceHashes": {
+              "visual-root": "v2:52177545c1c3"
+            }
+          },
+          {
+            "slideId": "chart-d02",
+            "archetype": "split-insight-visual",
+            "variant": "chart-dominant",
+            "headline": "D02 — Synthetic doughnut data",
+            "headlineEpistemic": "synthesis",
+            "subheadline": "Synthetic acceptance fixture • original values retained",
+            "blocks": [
+              {
+                "kind": "visual-media",
+                "id": "chart",
+                "mediaKind": "chart",
+                "chartType": "doughnut",
+                "categories": [
+                  "A",
+                  "B",
+                  "C"
+                ],
+                "series": [
+                  {
+                    "name": "Observed synthetic values",
+                    "values": [
+                      0,
+                      2,
+                      3
+                    ]
+                  }
+                ],
+                "sampleNote": "Synthetic values only; not measurements.",
+                "caption": {
+                  "text": "Read original values and units; inspect the full chart data in Notes.",
+                  "epistemic": "synthesis",
+                  "sourceRefs": []
+                }
+              },
+              {
+                "kind": "callout",
+                "id": "chart-note",
+                "tone": "warning",
+                "label": "Data context",
+                "content": {
+                  "text": "Synthetic values for chart fidelity checks only.",
+                  "epistemic": "synthesis",
+                  "sourceRefs": []
+                }
+              }
+            ],
+            "footerTakeaway": {
+              "text": "Synthetic fixture: preserve all original values, labels and units.",
+              "epistemic": "synthesis",
+              "sourceRefs": []
+            },
+            "speakerNotes": {
+              "talkingPoints": [
+                "Authored note for D02; this text must remain unchanged."
+              ],
+              "caveatsAndSources": [
+                "Synthetic chart fixture, not product performance data."
+              ]
+            },
+            "sourceTopicIds": [
+              "visual-root"
+            ],
+            "sourceHashes": {
+              "visual-root": "v2:52177545c1c3"
+            }
+          },
+          {
+            "slideId": "chart-d03",
+            "archetype": "split-insight-visual",
+            "variant": "chart-dominant",
+            "headline": "D03 — Synthetic doughnut data",
+            "headlineEpistemic": "synthesis",
+            "subheadline": "Synthetic acceptance fixture • original values retained",
+            "blocks": [
+              {
+                "kind": "visual-media",
+                "id": "chart",
+                "mediaKind": "chart",
+                "chartType": "doughnut",
+                "categories": [
+                  "A",
+                  "B"
+                ],
+                "series": [
+                  {
+                    "name": "Observed synthetic values",
+                    "values": [
+                      0.2,
+                      0.3
+                    ]
+                  }
+                ],
+                "sampleNote": "Synthetic values only; not measurements.",
+                "caption": {
+                  "text": "Read original values and units; inspect the full chart data in Notes.",
+                  "epistemic": "synthesis",
+                  "sourceRefs": []
+                }
+              },
+              {
+                "kind": "callout",
+                "id": "chart-note",
+                "tone": "warning",
+                "label": "Data context",
+                "content": {
+                  "text": "Synthetic values for chart fidelity checks only.",
+                  "epistemic": "synthesis",
+                  "sourceRefs": []
+                }
+              }
+            ],
+            "footerTakeaway": {
+              "text": "Synthetic fixture: preserve all original values, labels and units.",
+              "epistemic": "synthesis",
+              "sourceRefs": []
+            },
+            "speakerNotes": {
+              "talkingPoints": [
+                "Authored note for D03; this text must remain unchanged."
+              ],
+              "caveatsAndSources": [
+                "Synthetic chart fixture, not product performance data."
+              ]
+            },
+            "sourceTopicIds": [
+              "visual-root"
+            ],
+            "sourceHashes": {
+              "visual-root": "v2:52177545c1c3"
+            }
+          },
+          {
+            "slideId": "chart-d04",
+            "archetype": "split-insight-visual",
+            "variant": "chart-dominant",
+            "headline": "D04 — Synthetic doughnut data",
+            "headlineEpistemic": "synthesis",
+            "subheadline": "Synthetic acceptance fixture • original values retained",
+            "blocks": [
+              {
+                "kind": "visual-media",
+                "id": "chart",
+                "mediaKind": "chart",
+                "chartType": "doughnut",
+                "categories": [
+                  "A"
+                ],
+                "series": [
+                  {
+                    "name": "Observed synthetic values",
+                    "values": [
+                      0.001
+                    ]
+                  }
+                ],
+                "sampleNote": "Synthetic values only; not measurements.",
+                "caption": {
+                  "text": "Read original values and units; inspect the full chart data in Notes.",
+                  "epistemic": "synthesis",
+                  "sourceRefs": []
+                }
+              },
+              {
+                "kind": "callout",
+                "id": "chart-note",
+                "tone": "warning",
+                "label": "Data context",
+                "content": {
+                  "text": "Synthetic values for chart fidelity checks only.",
+                  "epistemic": "synthesis",
+                  "sourceRefs": []
+                }
+              }
+            ],
+            "footerTakeaway": {
+              "text": "Synthetic fixture: preserve all original values, labels and units.",
+              "epistemic": "synthesis",
+              "sourceRefs": []
+            },
+            "speakerNotes": {
+              "talkingPoints": [
+                "Authored note for D04; this text must remain unchanged."
+              ],
+              "caveatsAndSources": [
+                "Synthetic chart fixture, not product performance data."
+              ]
+            },
+            "sourceTopicIds": [
+              "visual-root"
+            ],
+            "sourceHashes": {
+              "visual-root": "v2:52177545c1c3"
+            }
+          },
+          {
+            "slideId": "chart-d05",
+            "archetype": "split-insight-visual",
+            "variant": "chart-dominant",
+            "headline": "D05 — Synthetic doughnut data",
+            "headlineEpistemic": "synthesis",
+            "subheadline": "Synthetic acceptance fixture • original values retained",
+            "blocks": [
+              {
+                "kind": "visual-media",
+                "id": "chart",
+                "mediaKind": "chart",
+                "chartType": "doughnut",
+                "categories": [
+                  "A",
+                  "B"
+                ],
+                "series": [
+                  {
+                    "name": "Observed synthetic values",
+                    "values": [
+                      -2,
+                      3
+                    ]
+                  }
+                ],
+                "sampleNote": "Synthetic values only; not measurements.",
+                "caption": {
+                  "text": "Read original values and units; inspect the full chart data in Notes.",
+                  "epistemic": "synthesis",
+                  "sourceRefs": []
+                }
+              },
+              {
+                "kind": "callout",
+                "id": "chart-note",
+                "tone": "warning",
+                "label": "Data context",
+                "content": {
+                  "text": "Synthetic values for chart fidelity checks only.",
+                  "epistemic": "synthesis",
+                  "sourceRefs": []
+                }
+              }
+            ],
+            "footerTakeaway": {
+              "text": "Synthetic fixture: preserve all original values, labels and units.",
+              "epistemic": "synthesis",
+              "sourceRefs": []
+            },
+            "speakerNotes": {
+              "talkingPoints": [
+                "Authored note for D05; this text must remain unchanged."
+              ],
+              "caveatsAndSources": [
+                "Synthetic chart fixture, not product performance data."
+              ]
+            },
+            "sourceTopicIds": [
+              "visual-root"
+            ],
+            "sourceHashes": {
+              "visual-root": "v2:52177545c1c3"
+            }
+          },
+          {
+            "slideId": "chart-d06",
+            "archetype": "split-insight-visual",
+            "variant": "chart-dominant",
+            "headline": "D06 — Synthetic doughnut data",
+            "headlineEpistemic": "synthesis",
+            "subheadline": "Synthetic acceptance fixture • original values retained",
+            "blocks": [
+              {
+                "kind": "visual-media",
+                "id": "chart",
+                "mediaKind": "chart",
+                "chartType": "doughnut",
+                "categories": [
+                  "A",
+                  "B"
+                ],
+                "series": [
+                  {
+                    "name": "Alpha",
+                    "values": [
+                      1,
+                      2
+                    ]
+                  },
+                  {
+                    "name": "Beta",
+                    "values": [
+                      3,
+                      4
+                    ]
+                  }
+                ],
+                "sampleNote": "Synthetic values only; not measurements.",
+                "caption": {
+                  "text": "Read original values and units; inspect the full chart data in Notes.",
+                  "epistemic": "synthesis",
+                  "sourceRefs": []
+                }
+              },
+              {
+                "kind": "callout",
+                "id": "chart-note",
+                "tone": "warning",
+                "label": "Data context",
+                "content": {
+                  "text": "Synthetic values for chart fidelity checks only.",
+                  "epistemic": "synthesis",
+                  "sourceRefs": []
+                }
+              }
+            ],
+            "footerTakeaway": {
+              "text": "Synthetic fixture: preserve all original values, labels and units.",
+              "epistemic": "synthesis",
+              "sourceRefs": []
+            },
+            "speakerNotes": {
+              "talkingPoints": [
+                "Authored note for D06; this text must remain unchanged."
+              ],
+              "caveatsAndSources": [
+                "Synthetic chart fixture, not product performance data."
+              ]
+            },
+            "sourceTopicIds": [
+              "visual-root"
+            ],
+            "sourceHashes": {
+              "visual-root": "v2:52177545c1c3"
+            }
+          },
+          {
+            "slideId": "chart-d07",
+            "archetype": "split-insight-visual",
+            "variant": "chart-dominant",
+            "headline": "D07 — Synthetic doughnut data",
+            "headlineEpistemic": "synthesis",
+            "subheadline": "Synthetic acceptance fixture • original values retained",
+            "blocks": [
+              {
+                "kind": "visual-media",
+                "id": "chart",
+                "mediaKind": "chart",
+                "chartType": "doughnut",
+                "categories": [
+                  "A",
+                  "B"
+                ],
+                "series": [
+                  {
+                    "name": "Alpha",
+                    "values": [
+                      -1,
+                      0
+                    ]
+                  },
+                  {
+                    "name": "Beta",
+                    "values": [
+                      2,
+                      -3
+                    ]
+                  }
+                ],
+                "sampleNote": "Synthetic values only; not measurements.",
+                "caption": {
+                  "text": "Read original values and units; inspect the full chart data in Notes.",
+                  "epistemic": "synthesis",
+                  "sourceRefs": []
+                }
+              },
+              {
+                "kind": "callout",
+                "id": "chart-note",
+                "tone": "warning",
+                "label": "Data context",
+                "content": {
+                  "text": "Synthetic values for chart fidelity checks only.",
+                  "epistemic": "synthesis",
+                  "sourceRefs": []
+                }
+              }
+            ],
+            "footerTakeaway": {
+              "text": "Synthetic fixture: preserve all original values, labels and units.",
+              "epistemic": "synthesis",
+              "sourceRefs": []
+            },
+            "speakerNotes": {
+              "talkingPoints": [
+                "Authored note for D07; this text must remain unchanged."
+              ],
+              "caveatsAndSources": [
+                "Synthetic chart fixture, not product performance data."
+              ]
+            },
+            "sourceTopicIds": [
+              "visual-root"
+            ],
+            "sourceHashes": {
+              "visual-root": "v2:52177545c1c3"
+            }
+          },
+          {
+            "slideId": "chart-b01",
+            "archetype": "split-insight-visual",
+            "variant": "chart-dominant",
+            "headline": "B01 — Synthetic bar data",
+            "headlineEpistemic": "synthesis",
+            "subheadline": "Synthetic acceptance fixture • original values retained",
+            "blocks": [
+              {
+                "kind": "visual-media",
+                "id": "chart",
+                "mediaKind": "chart",
+                "chartType": "bar",
+                "categories": [
+                  "A",
+                  "B"
+                ],
+                "series": [
+                  {
+                    "name": "Observed synthetic values",
+                    "values": [
+                      -2,
+                      -3
+                    ]
+                  }
+                ],
+                "sampleNote": "Synthetic values only; not measurements.",
+                "caption": {
+                  "text": "Read original values and units; inspect the full chart data in Notes.",
+                  "epistemic": "synthesis",
+                  "sourceRefs": []
+                }
+              },
+              {
+                "kind": "callout",
+                "id": "chart-note",
+                "tone": "warning",
+                "label": "Data context",
+                "content": {
+                  "text": "Synthetic values for chart fidelity checks only.",
+                  "epistemic": "synthesis",
+                  "sourceRefs": []
+                }
+              }
+            ],
+            "footerTakeaway": {
+              "text": "Synthetic fixture: preserve all original values, labels and units.",
+              "epistemic": "synthesis",
+              "sourceRefs": []
+            },
+            "speakerNotes": {
+              "talkingPoints": [
+                "Authored note for B01; this text must remain unchanged."
+              ],
+              "caveatsAndSources": [
+                "Synthetic chart fixture, not product performance data."
+              ]
+            },
+            "sourceTopicIds": [
+              "visual-root"
+            ],
+            "sourceHashes": {
+              "visual-root": "v2:52177545c1c3"
+            }
+          },
+          {
+            "slideId": "chart-b02",
+            "archetype": "split-insight-visual",
+            "variant": "chart-dominant",
+            "headline": "B02 — Synthetic bar data",
+            "headlineEpistemic": "synthesis",
+            "subheadline": "Synthetic acceptance fixture • original values retained",
+            "blocks": [
+              {
+                "kind": "visual-media",
+                "id": "chart",
+                "mediaKind": "chart",
+                "chartType": "bar",
+                "categories": [
+                  "A",
+                  "B",
+                  "C",
+                  "D"
+                ],
+                "series": [
+                  {
+                    "name": "Observed synthetic values",
+                    "values": [
+                      0,
+                      0.001,
+                      -0.001,
+                      2
+                    ]
+                  }
+                ],
+                "sampleNote": "Synthetic values only; not measurements.",
+                "caption": {
+                  "text": "Read original values and units; inspect the full chart data in Notes.",
+                  "epistemic": "synthesis",
+                  "sourceRefs": []
+                }
+              },
+              {
+                "kind": "callout",
+                "id": "chart-note",
+                "tone": "warning",
+                "label": "Data context",
+                "content": {
+                  "text": "Synthetic values for chart fidelity checks only.",
+                  "epistemic": "synthesis",
+                  "sourceRefs": []
+                }
+              }
+            ],
+            "footerTakeaway": {
+              "text": "Synthetic fixture: preserve all original values, labels and units.",
+              "epistemic": "synthesis",
+              "sourceRefs": []
+            },
+            "speakerNotes": {
+              "talkingPoints": [
+                "Authored note for B02; this text must remain unchanged."
+              ],
+              "caveatsAndSources": [
+                "Synthetic chart fixture, not product performance data."
+              ]
+            },
+            "sourceTopicIds": [
+              "visual-root"
+            ],
+            "sourceHashes": {
+              "visual-root": "v2:52177545c1c3"
+            }
+          },
+          {
+            "slideId": "chart-c01",
+            "archetype": "split-insight-visual",
+            "variant": "chart-dominant",
+            "headline": "C01 — Synthetic col data",
+            "headlineEpistemic": "synthesis",
+            "subheadline": "Synthetic acceptance fixture • original values retained",
+            "blocks": [
+              {
+                "kind": "visual-media",
+                "id": "chart",
+                "mediaKind": "chart",
+                "chartType": "col",
+                "categories": [
+                  "A",
+                  "B",
+                  "C",
+                  "D"
+                ],
+                "series": [
+                  {
+                    "name": "Observed synthetic values",
+                    "values": [
+                      0,
+                      0.001,
+                      -0.001,
+                      2
+                    ]
+                  }
+                ],
+                "sampleNote": "Synthetic values only; not measurements.",
+                "caption": {
+                  "text": "Read original values and units; inspect the full chart data in Notes.",
+                  "epistemic": "synthesis",
+                  "sourceRefs": []
+                }
+              },
+              {
+                "kind": "callout",
+                "id": "chart-note",
+                "tone": "warning",
+                "label": "Data context",
+                "content": {
+                  "text": "Synthetic values for chart fidelity checks only.",
+                  "epistemic": "synthesis",
+                  "sourceRefs": []
+                }
+              }
+            ],
+            "footerTakeaway": {
+              "text": "Synthetic fixture: preserve all original values, labels and units.",
+              "epistemic": "synthesis",
+              "sourceRefs": []
+            },
+            "speakerNotes": {
+              "talkingPoints": [
+                "Authored note for C01; this text must remain unchanged."
+              ],
+              "caveatsAndSources": [
+                "Synthetic chart fixture, not product performance data."
+              ]
+            },
+            "sourceTopicIds": [
+              "visual-root"
+            ],
+            "sourceHashes": {
+              "visual-root": "v2:52177545c1c3"
+            }
+          },
+          {
+            "slideId": "chart-l01",
+            "archetype": "split-insight-visual",
+            "variant": "chart-dominant",
+            "headline": "L01 — Synthetic line data",
+            "headlineEpistemic": "synthesis",
+            "subheadline": "Synthetic acceptance fixture • original values retained",
+            "blocks": [
+              {
+                "kind": "visual-media",
+                "id": "chart",
+                "mediaKind": "chart",
+                "chartType": "line",
+                "categories": [
+                  "A",
+                  "B",
+                  "C",
+                  "D"
+                ],
+                "series": [
+                  {
+                    "name": "Observed synthetic values",
+                    "values": [
+                      -0.001,
+                      0,
+                      0.001,
+                      0.002
+                    ]
+                  }
+                ],
+                "unit": "ms",
+                "sampleNote": "Synthetic values only; not measurements.",
+                "caption": {
+                  "text": "Read original values and units; inspect the full chart data in Notes.",
+                  "epistemic": "synthesis",
+                  "sourceRefs": []
+                }
+              },
+              {
+                "kind": "callout",
+                "id": "chart-note",
+                "tone": "warning",
+                "label": "Data context",
+                "content": {
+                  "text": "Synthetic values for chart fidelity checks only.",
+                  "epistemic": "synthesis",
+                  "sourceRefs": []
+                }
+              }
+            ],
+            "footerTakeaway": {
+              "text": "Synthetic fixture: preserve all original values, labels and units.",
+              "epistemic": "synthesis",
+              "sourceRefs": []
+            },
+            "speakerNotes": {
+              "talkingPoints": [
+                "Authored note for L01; this text must remain unchanged."
+              ],
+              "caveatsAndSources": [
+                "Synthetic chart fixture, not product performance data."
+              ]
+            },
+            "sourceTopicIds": [
+              "visual-root"
+            ],
+            "sourceHashes": {
+              "visual-root": "v2:52177545c1c3"
+            }
+          },
+          {
+            "slideId": "chart-a01",
+            "archetype": "split-insight-visual",
+            "variant": "chart-dominant",
+            "headline": "A01 — Synthetic col data",
+            "headlineEpistemic": "synthesis",
+            "subheadline": "Synthetic acceptance fixture • original values retained",
+            "blocks": [
+              {
+                "kind": "visual-media",
+                "id": "chart",
+                "mediaKind": "chart",
+                "chartType": "col",
+                "categories": [
+                  "A",
+                  "B",
+                  "C"
+                ],
+                "series": [
+                  {
+                    "name": "Observed synthetic values",
+                    "values": [
+                      0,
+                      0,
+                      0
+                    ]
+                  }
+                ],
+                "sampleNote": "Synthetic values only; not measurements.",
+                "caption": {
+                  "text": "Read original values and units; inspect the full chart data in Notes.",
+                  "epistemic": "synthesis",
+                  "sourceRefs": []
+                }
+              },
+              {
+                "kind": "callout",
+                "id": "chart-note",
+                "tone": "warning",
+                "label": "Data context",
+                "content": {
+                  "text": "Synthetic values for chart fidelity checks only.",
+                  "epistemic": "synthesis",
+                  "sourceRefs": []
+                }
+              }
+            ],
+            "footerTakeaway": {
+              "text": "Synthetic fixture: preserve all original values, labels and units.",
+              "epistemic": "synthesis",
+              "sourceRefs": []
+            },
+            "speakerNotes": {
+              "talkingPoints": [
+                "Authored note for A01; this text must remain unchanged."
+              ],
+              "caveatsAndSources": [
+                "Synthetic chart fixture, not product performance data."
+              ]
+            },
+            "sourceTopicIds": [
+              "visual-root"
+            ],
+            "sourceHashes": {
+              "visual-root": "v2:52177545c1c3"
+            }
+          },
+          {
+            "slideId": "chart-u01",
+            "archetype": "split-insight-visual",
+            "variant": "chart-dominant",
+            "headline": "U01 — Synthetic col data",
+            "headlineEpistemic": "synthesis",
+            "subheadline": "Synthetic acceptance fixture • original values retained",
+            "blocks": [
+              {
+                "kind": "visual-media",
+                "id": "chart",
+                "mediaKind": "chart",
+                "chartType": "col",
+                "categories": [
+                  "A",
+                  "B",
+                  "C",
+                  "D"
+                ],
+                "series": [
+                  {
+                    "name": "Observed synthetic values",
+                    "values": [
+                      45,
+                      0.45,
+                      0.001,
+                      0
+                    ]
+                  }
+                ],
+                "unit": "%",
+                "sampleNote": "Synthetic values only; not measurements.",
+                "caption": {
+                  "text": "Read original values and units; inspect the full chart data in Notes.",
+                  "epistemic": "synthesis",
+                  "sourceRefs": []
+                }
+              },
+              {
+                "kind": "callout",
+                "id": "chart-note",
+                "tone": "warning",
+                "label": "Data context",
+                "content": {
+                  "text": "Synthetic values for chart fidelity checks only.",
+                  "epistemic": "synthesis",
+                  "sourceRefs": []
+                }
+              }
+            ],
+            "footerTakeaway": {
+              "text": "Synthetic fixture: preserve all original values, labels and units.",
+              "epistemic": "synthesis",
+              "sourceRefs": []
+            },
+            "speakerNotes": {
+              "talkingPoints": [
+                "Authored note for U01; this text must remain unchanged."
+              ],
+              "caveatsAndSources": [
+                "Synthetic chart fixture, not product performance data."
+              ]
+            },
+            "sourceTopicIds": [
+              "visual-root"
+            ],
+            "sourceHashes": {
+              "visual-root": "v2:52177545c1c3"
+            }
+          },
+          {
+            "slideId": "chart-u02",
+            "archetype": "split-insight-visual",
+            "variant": "chart-dominant",
+            "headline": "U02 — Synthetic bar data",
+            "headlineEpistemic": "synthesis",
+            "subheadline": "Synthetic acceptance fixture • original values retained",
+            "blocks": [
+              {
+                "kind": "visual-media",
+                "id": "chart",
+                "mediaKind": "chart",
+                "chartType": "bar",
+                "categories": [
+                  "A",
+                  "B",
+                  "C"
+                ],
+                "series": [
+                  {
+                    "name": "Observed synthetic values",
+                    "values": [
+                      -12.5,
+                      0,
+                      24.125
+                    ]
+                  }
+                ],
+                "unit": "$",
+                "sampleNote": "Synthetic values only; not measurements.",
+                "caption": {
+                  "text": "Read original values and units; inspect the full chart data in Notes.",
+                  "epistemic": "synthesis",
+                  "sourceRefs": []
+                }
+              },
+              {
+                "kind": "callout",
+                "id": "chart-note",
+                "tone": "warning",
+                "label": "Data context",
+                "content": {
+                  "text": "Synthetic values for chart fidelity checks only.",
+                  "epistemic": "synthesis",
+                  "sourceRefs": []
+                }
+              }
+            ],
+            "footerTakeaway": {
+              "text": "Synthetic fixture: preserve all original values, labels and units.",
+              "epistemic": "synthesis",
+              "sourceRefs": []
+            },
+            "speakerNotes": {
+              "talkingPoints": [
+                "Authored note for U02; this text must remain unchanged."
+              ],
+              "caveatsAndSources": [
+                "Synthetic chart fixture, not product performance data."
+              ]
+            },
+            "sourceTopicIds": [
+              "visual-root"
+            ],
+            "sourceHashes": {
+              "visual-root": "v2:52177545c1c3"
+            }
+          },
+          {
+            "slideId": "chart-u03",
+            "archetype": "split-insight-visual",
+            "variant": "chart-dominant",
+            "headline": "U03 — Synthetic line data",
+            "headlineEpistemic": "synthesis",
+            "subheadline": "Synthetic acceptance fixture • original values retained",
+            "blocks": [
+              {
+                "kind": "visual-media",
+                "id": "chart",
+                "mediaKind": "chart",
+                "chartType": "line",
+                "categories": [
+                  "A",
+                  "B"
+                ],
+                "series": [
+                  {
+                    "name": "Observed synthetic values",
+                    "values": [
+                      0.25,
+                      0.75
+                    ]
+                  }
+                ],
+                "unit": "ms",
+                "sampleNote": "Synthetic values only; not measurements.",
+                "caption": {
+                  "text": "Read original values and units; inspect the full chart data in Notes.",
+                  "epistemic": "synthesis",
+                  "sourceRefs": []
+                }
+              },
+              {
+                "kind": "callout",
+                "id": "chart-note",
+                "tone": "warning",
+                "label": "Data context",
+                "content": {
+                  "text": "Synthetic values for chart fidelity checks only.",
+                  "epistemic": "synthesis",
+                  "sourceRefs": []
+                }
+              }
+            ],
+            "footerTakeaway": {
+              "text": "Synthetic fixture: preserve all original values, labels and units.",
+              "epistemic": "synthesis",
+              "sourceRefs": []
+            },
+            "speakerNotes": {
+              "talkingPoints": [
+                "Authored note for U03; this text must remain unchanged."
+              ],
+              "caveatsAndSources": [
+                "Synthetic chart fixture, not product performance data."
+              ]
+            },
+            "sourceTopicIds": [
+              "visual-root"
+            ],
+            "sourceHashes": {
+              "visual-root": "v2:52177545c1c3"
+            }
+          },
+          {
+            "slideId": "chart-u04",
+            "archetype": "split-insight-visual",
+            "variant": "chart-dominant",
+            "headline": "U04 — Synthetic bar data",
+            "headlineEpistemic": "synthesis",
+            "subheadline": "Synthetic acceptance fixture • original values retained",
+            "blocks": [
+              {
+                "kind": "visual-media",
+                "id": "chart",
+                "mediaKind": "chart",
+                "chartType": "bar",
+                "categories": [
+                  "A",
+                  "B",
+                  "C"
+                ],
+                "series": [
+                  {
+                    "name": "Observed synthetic values",
+                    "values": [
+                      0,
+                      0.001,
+                      1.25
+                    ]
+                  }
+                ],
+                "unit": "x",
+                "sampleNote": "Synthetic values only; not measurements.",
+                "caption": {
+                  "text": "Read original values and units; inspect the full chart data in Notes.",
+                  "epistemic": "synthesis",
+                  "sourceRefs": []
+                }
+              },
+              {
+                "kind": "callout",
+                "id": "chart-note",
+                "tone": "warning",
+                "label": "Data context",
+                "content": {
+                  "text": "Synthetic values for chart fidelity checks only.",
+                  "epistemic": "synthesis",
+                  "sourceRefs": []
+                }
+              }
+            ],
+            "footerTakeaway": {
+              "text": "Synthetic fixture: preserve all original values, labels and units.",
+              "epistemic": "synthesis",
+              "sourceRefs": []
+            },
+            "speakerNotes": {
+              "talkingPoints": [
+                "Authored note for U04; this text must remain unchanged."
+              ],
+              "caveatsAndSources": [
+                "Synthetic chart fixture, not product performance data."
+              ]
+            },
+            "sourceTopicIds": [
+              "visual-root"
+            ],
+            "sourceHashes": {
+              "visual-root": "v2:52177545c1c3"
+            }
+          },
+          {
+            "slideId": "chart-i01",
+            "archetype": "split-insight-visual",
+            "variant": "chart-dominant",
+            "headline": "I01 — Synthetic col data",
+            "headlineEpistemic": "synthesis",
+            "subheadline": "Synthetic acceptance fixture • original values retained",
+            "blocks": [
+              {
+                "kind": "visual-media",
+                "id": "chart",
+                "mediaKind": "chart",
+                "chartType": "col",
+                "categories": [
+                  "A",
+                  "B",
+                  "C"
+                ],
+                "series": [
+                  {
+                    "name": "Observed synthetic values",
+                    "values": [
+                      1,
+                      2
+                    ]
+                  }
+                ],
+                "sampleNote": "Synthetic values only; not measurements.",
+                "caption": {
+                  "text": "Read original values and units; inspect the full chart data in Notes.",
+                  "epistemic": "synthesis",
+                  "sourceRefs": []
+                }
+              },
+              {
+                "kind": "callout",
+                "id": "chart-note",
+                "tone": "warning",
+                "label": "Data context",
+                "content": {
+                  "text": "Synthetic values for chart fidelity checks only.",
+                  "epistemic": "synthesis",
+                  "sourceRefs": []
+                }
+              }
+            ],
+            "footerTakeaway": {
+              "text": "Synthetic fixture: preserve all original values, labels and units.",
+              "epistemic": "synthesis",
+              "sourceRefs": []
+            },
+            "speakerNotes": {
+              "talkingPoints": [
+                "Authored note for I01; this text must remain unchanged."
+              ],
+              "caveatsAndSources": [
+                "Synthetic chart fixture, not product performance data."
+              ]
+            },
+            "sourceTopicIds": [
+              "visual-root"
+            ],
+            "sourceHashes": {
+              "visual-root": "v2:52177545c1c3"
+            }
+          },
+          {
+            "slideId": "chart-i02",
+            "archetype": "split-insight-visual",
+            "variant": "chart-dominant",
+            "headline": "I02 — Synthetic col data",
+            "headlineEpistemic": "synthesis",
+            "subheadline": "Synthetic acceptance fixture • original values retained",
+            "blocks": [
+              {
+                "kind": "visual-media",
+                "id": "chart",
+                "mediaKind": "chart",
+                "chartType": "col",
+                "categories": [
+                  "A",
+                  "B"
+                ],
+                "series": [
+                  {
+                    "name": "Observed synthetic values",
+                    "values": [
+                      1,
+                      2,
+                      999
+                    ]
+                  }
+                ],
+                "sampleNote": "Synthetic values only; not measurements.",
+                "caption": {
+                  "text": "Read original values and units; inspect the full chart data in Notes.",
+                  "epistemic": "synthesis",
+                  "sourceRefs": []
+                }
+              },
+              {
+                "kind": "callout",
+                "id": "chart-note",
+                "tone": "warning",
+                "label": "Data context",
+                "content": {
+                  "text": "Synthetic values for chart fidelity checks only.",
+                  "epistemic": "synthesis",
+                  "sourceRefs": []
+                }
+              }
+            ],
+            "footerTakeaway": {
+              "text": "Synthetic fixture: preserve all original values, labels and units.",
+              "epistemic": "synthesis",
+              "sourceRefs": []
+            },
+            "speakerNotes": {
+              "talkingPoints": [
+                "Authored note for I02; this text must remain unchanged."
+              ],
+              "caveatsAndSources": [
+                "Synthetic chart fixture, not product performance data."
+              ]
+            },
+            "sourceTopicIds": [
+              "visual-root"
+            ],
+            "sourceHashes": {
+              "visual-root": "v2:52177545c1c3"
+            }
+          },
+          {
+            "slideId": "chart-s01",
+            "archetype": "split-insight-visual",
+            "variant": "chart-dominant",
+            "headline": "S01 — Synthetic line data",
+            "headlineEpistemic": "synthesis",
+            "subheadline": "Synthetic acceptance fixture • original values retained",
+            "blocks": [
+              {
+                "kind": "visual-media",
+                "id": "chart",
+                "mediaKind": "chart",
+                "chartType": "line",
+                "categories": [
+                  "A"
+                ],
+                "series": [
+                  {
+                    "name": "Observed synthetic values",
+                    "values": [
+                      0.001
+                    ]
+                  }
+                ],
+                "sampleNote": "Synthetic values only; not measurements.",
+                "caption": {
+                  "text": "Read original values and units; inspect the full chart data in Notes.",
+                  "epistemic": "synthesis",
+                  "sourceRefs": []
+                }
+              },
+              {
+                "kind": "callout",
+                "id": "chart-note",
+                "tone": "warning",
+                "label": "Data context",
+                "content": {
+                  "text": "Synthetic values for chart fidelity checks only.",
+                  "epistemic": "synthesis",
+                  "sourceRefs": []
+                }
+              }
+            ],
+            "footerTakeaway": {
+              "text": "Synthetic fixture: preserve all original values, labels and units.",
+              "epistemic": "synthesis",
+              "sourceRefs": []
+            },
+            "speakerNotes": {
+              "talkingPoints": [
+                "Authored note for S01; this text must remain unchanged."
+              ],
+              "caveatsAndSources": [
+                "Synthetic chart fixture, not product performance data."
+              ]
+            },
+            "sourceTopicIds": [
+              "visual-root"
+            ],
+            "sourceHashes": {
+              "visual-root": "v2:52177545c1c3"
+            }
+          },
+          {
+            "slideId": "chart-x01",
+            "archetype": "split-insight-visual",
+            "variant": "chart-dominant",
+            "headline": "X01 — Synthetic doughnut data",
+            "headlineEpistemic": "synthesis",
+            "subheadline": "Synthetic acceptance fixture • original values retained",
+            "blocks": [
+              {
+                "kind": "visual-media",
+                "id": "chart",
+                "mediaKind": "chart",
+                "chartType": "doughnut",
+                "categories": [
+                  "A",
+                  "B"
+                ],
+                "series": [
+                  {
+                    "name": "Observed synthetic values",
+                    "values": [
+                      1e+308,
+                      1e+308
+                    ]
+                  }
+                ],
+                "sampleNote": "Synthetic values only; not measurements.",
+                "caption": {
+                  "text": "Read original values and units; inspect the full chart data in Notes.",
+                  "epistemic": "synthesis",
+                  "sourceRefs": []
+                }
+              },
+              {
+                "kind": "callout",
+                "id": "chart-note",
+                "tone": "warning",
+                "label": "Data context",
+                "content": {
+                  "text": "Synthetic values for chart fidelity checks only.",
+                  "epistemic": "synthesis",
+                  "sourceRefs": []
+                }
+              }
+            ],
+            "footerTakeaway": {
+              "text": "Synthetic fixture: preserve all original values, labels and units.",
+              "epistemic": "synthesis",
+              "sourceRefs": []
+            },
+            "speakerNotes": {
+              "talkingPoints": [
+                "Authored note for X01; this text must remain unchanged."
+              ],
+              "caveatsAndSources": [
+                "Synthetic chart fixture, not product performance data."
+              ]
+            },
+            "sourceTopicIds": [
+              "visual-root"
+            ],
+            "sourceHashes": {
+              "visual-root": "v2:52177545c1c3"
+            }
+          },
+          {
+            "slideId": "chart-x02",
+            "archetype": "split-insight-visual",
+            "variant": "chart-dominant",
+            "headline": "X02 — Synthetic col data",
+            "headlineEpistemic": "synthesis",
+            "subheadline": "Synthetic acceptance fixture • original values retained",
+            "blocks": [
+              {
+                "kind": "visual-media",
+                "id": "chart",
+                "mediaKind": "chart",
+                "chartType": "col",
+                "categories": [
+                  "A",
+                  "B"
+                ],
+                "series": [
+                  {
+                    "name": "Observed synthetic values",
+                    "values": [
+                      -1e+308,
+                      1e+308
+                    ]
+                  }
+                ],
+                "sampleNote": "Synthetic values only; not measurements.",
+                "caption": {
+                  "text": "Read original values and units; inspect the full chart data in Notes.",
+                  "epistemic": "synthesis",
+                  "sourceRefs": []
+                }
+              },
+              {
+                "kind": "callout",
+                "id": "chart-note",
+                "tone": "warning",
+                "label": "Data context",
+                "content": {
+                  "text": "Synthetic values for chart fidelity checks only.",
+                  "epistemic": "synthesis",
+                  "sourceRefs": []
+                }
+              }
+            ],
+            "footerTakeaway": {
+              "text": "Synthetic fixture: preserve all original values, labels and units.",
+              "epistemic": "synthesis",
+              "sourceRefs": []
+            },
+            "speakerNotes": {
+              "talkingPoints": [
+                "Authored note for X02; this text must remain unchanged."
+              ],
+              "caveatsAndSources": [
+                "Synthetic chart fixture, not product performance data."
+              ]
+            },
+            "sourceTopicIds": [
+              "visual-root"
+            ],
+            "sourceHashes": {
+              "visual-root": "v2:52177545c1c3"
+            }
+          }
+        ],
+        "generatedAt": "2026-12-12T00:00:00.000Z"
+      }
+    }
+  ],
+  "assets": {},
+  "deletedIds": []
+}

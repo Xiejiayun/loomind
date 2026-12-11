@@ -113,6 +113,8 @@ import {
 } from "./SlideRenderer.js";
 import { SlideStage, SlideThumbnail } from "./SlideStage.js";
 import { StoryboardPanel } from "./StoryboardPanel.js";
+import { ChartDataNotes } from "./ChartDataNotes.js";
+import { getSlideChartData } from "./chart-presentation.js";
 
 // ============================================================================
 // PitchOverlay: 3-Mode Interactive Pitch Studio (Setup / Studio / Present)
@@ -1782,6 +1784,10 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
   const presentNotes = useMemo(() => mode === "present" && presentNotesOpen && presentSlide
     ? computeSlideLayout(presentSlide, activeTheme).normalizedSlide.speakerNotes : undefined,
     [mode, presentNotesOpen, presentSlide, activeTheme]);
+  const studioChartData = useMemo(() => mode !== "present" && drawerOpen && drawerTab === "notes" && studioSlide
+    ? getSlideChartData(studioSlide, locale) : [], [mode, drawerOpen, drawerTab, studioSlide, locale]);
+  const presentChartData = useMemo(() => mode === "present" && presentNotesOpen && presentSlide
+    ? getSlideChartData(presentSlide, locale) : [], [mode, presentNotesOpen, presentSlide, locale]);
 
   // --------------------------------------------------------------------------
   // PRESENT MODE: Ultra-clean fullscreen 16:9 playback with Presenter Console,
@@ -1906,6 +1912,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
                         <ul className="space-y-1">{presentNotes!.caveatsAndSources.map((source, index) => <li key={index}>{source}</li>)}</ul>
                       </div>
                     )}
+                    <ChartDataNotes sections={presentChartData} locale={locale} />
                   </div>
                 </div>
               </div>
@@ -2036,6 +2043,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
                     <ul className="space-y-1">{presentNotes!.caveatsAndSources.map((source, index) => <li key={index}>{source}</li>)}</ul>
                   </div>
                 )}
+                <ChartDataNotes sections={presentChartData} locale={locale} />
               </div>
             </section>
           )}
@@ -3482,6 +3490,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
                             </ul>
                           </div>
                         )}
+                        <ChartDataNotes sections={studioChartData} locale={locale} />
                       </div>
                     </div>
                   ) : (

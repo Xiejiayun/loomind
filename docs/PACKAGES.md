@@ -106,6 +106,8 @@ AI 配图完成后，编辑器会下载并解码图片，将不超过 512 KiB �
 
 Pitch 的 `verifyPitchSlide` / `verifyPitchDeck` 保留经过语义与来源校验的可编辑原文。`computeSlideLayout` 的 `normalizedSlide`、`contentLayout` 和 `headerLayout` 是交付用的展示投影；不要把拟合摘录或派生备注写回原文。HTML 与 PPTX 应使用同一份计算结果，编辑仍按原始索引或卡片 ID 定位。
 
+图表可通过 `@loomind/core` 的 `projectPitchChart(source)` 获取临时交付结果：`ready` 包含完整数据、实际图表类型与数轴；`incomplete` 表示缺失或不匹配的数据；`unavailable-range` 表示无法可靠交付的数字范围。负数或多系列圆环图会显式改用分组条形图，原始类型和数据保持不变。使用 `getPitchChartNumberFormat`、`formatPitchChartValue` / `formatPitchChartTick` 与对应原生格式代码保持单位和小数显示一致；`%` 是原始数值的字面单位，不进行乘以 100 的转换。`describePitchChartData` 提供完整原始数据说明，供辅助阅读与导出备注使用，不受展示摘录长度限制，也不应写回作者备注。
+
 直接集成 `@loomind/ai` 时，`synthesizePitchDeck` 会校验完整文稿的 128 KiB 保存上限。显式停止生成并保存部分草稿时，可调用 `prepareGeneratedPitchDeck(draft, locale)`：它计入保存时间戳、在确实超限时精简并保留可见提示，无法满足限制则抛出 `AiClientError`。不要对普通手写修改或向既有文稿接受单页提案调用这个有损容量处理；应校验完整候选文稿并在失败时保留待保存结果。只有保存成功后才能关闭提案或清除临时草稿。
 
 ## 验证产物
