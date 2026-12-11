@@ -269,6 +269,114 @@ function branchArrangementNotice(rejected: CommandRejection | void, locale: Loca
   return rejected.message;
 }
 
+const STRUCTURE_LABELS_ZH: Record<MindmapStructure, string> = {
+  mindmap: "思维导图",
+  logic: "逻辑图",
+  org: "组织结构",
+  brace: "括号图",
+  indented: "缩进目录",
+  timeline: "时间轴",
+  fishbone: "鱼骨图",
+  treeTable: "树型表格",
+  matrix: "矩阵图",
+};
+
+const STRUCTURE_LABELS_EN: Record<MindmapStructure, string> = {
+  mindmap: "Mind Map",
+  logic: "Logic Chart",
+  org: "Org Chart",
+  brace: "Brace Map",
+  indented: "Indented Tree",
+  timeline: "Timeline",
+  fishbone: "Fishbone",
+  treeTable: "Tree Table",
+  matrix: "Matrix",
+};
+
+const ARCHETYPE_LABELS_ZH: Record<string, string> = {
+  decision_compare: "决策对比",
+  execution_plan: "执行计划",
+  root_cause: "根因复盘",
+  system_breakdown: "系统拆解",
+  knowledge_study: "知识学习",
+  brainstorm_strategy: "创意战略",
+  meeting_sop: "会议 / SOP",
+  org_hierarchy: "组织架构",
+  source_synthesis: "资料提炼",
+};
+
+const ARCHETYPE_LABELS_EN: Record<string, string> = {
+  decision_compare: "Decision Compare",
+  execution_plan: "Execution Plan",
+  root_cause: "Root Cause",
+  system_breakdown: "System Breakdown",
+  knowledge_study: "Knowledge Study",
+  brainstorm_strategy: "Brainstorm & Strategy",
+  meeting_sop: "Meeting / SOP",
+  org_hierarchy: "Org Hierarchy",
+  source_synthesis: "Source Synthesis",
+};
+
+const GRANULARITY_LABELS_ZH: Record<string, string> = {
+  executive: "速览骨架",
+  standard: "标准深度",
+  deep_actionable: "深度执行",
+};
+
+const GRANULARITY_LABELS_EN: Record<string, string> = {
+  executive: "Executive Brief",
+  standard: "Standard",
+  deep_actionable: "Deep Actionable",
+};
+
+const INTENT_LABELS_ZH: Record<string, string> = {
+  generate_map: "生成导图",
+  expand: "扩展子节点",
+  deepDive: "深度研究",
+  diverge: "发散视角",
+  tasks: "拆解任务",
+  summarize: "生成概要",
+  cluster: "聚类外框",
+  elaborateNote: "补充备注",
+  restyle: "调整结构与样式",
+  critique: "盲点质检",
+  chat: "对话编辑",
+};
+
+const INTENT_LABELS_EN: Record<string, string> = {
+  generate_map: "Generate map",
+  expand: "Expand",
+  deepDive: "Deep research",
+  diverge: "Diverge",
+  tasks: "Tasks",
+  summarize: "Summarize",
+  cluster: "Cluster",
+  elaborateNote: "Add note",
+  restyle: "Restyle",
+  critique: "Blind-spot check",
+  chat: "Edit map",
+};
+
+function formatStructureName(structure: string, isEn: boolean): string {
+  const map = isEn ? STRUCTURE_LABELS_EN : STRUCTURE_LABELS_ZH;
+  return (map as Record<string, string>)[structure] ?? structure;
+}
+
+function formatIntentName(intent: string, isEn: boolean): string {
+  const map = isEn ? INTENT_LABELS_EN : INTENT_LABELS_ZH;
+  return map[intent] ?? intent;
+}
+
+function formatArchetypeName(archetype: string, isEn: boolean): string {
+  const map = isEn ? ARCHETYPE_LABELS_EN : ARCHETYPE_LABELS_ZH;
+  return map[archetype] ?? archetype;
+}
+
+function formatGranularityName(granularity: string, isEn: boolean): string {
+  const map = isEn ? GRANULARITY_LABELS_EN : GRANULARITY_LABELS_ZH;
+  return map[granularity] ?? granularity;
+}
+
 export function applyAiCommandsDetailed(
   adapter: SyncAdapter,
   sheetId: string,
@@ -605,8 +713,8 @@ export function applyAiCommandsDetailed(
         steps.push({
           id: `cmd-${stepIdx}`,
           phase: "execute",
-          title: isEn ? `Attached image to "${targetTitle}"` : `为「${targetTitle}」配上实景图片`,
-          detail: op.image.alt || attachment.asset.externalUrl,
+          title: isEn ? `Added image to "${targetTitle}"` : `为「${targetTitle}」添加图片`,
+          ...(op.image.alt ? { detail: op.image.alt } : {}),
           status: "done",
           topicId: op.targetTopicId,
         });
@@ -695,13 +803,13 @@ export function applyAiCommandsDetailed(
         applied += 1;
         updatedNodes += 1;
         stepIdx += 1;
+        const structureLabel = formatStructureName(op.structure, isEn);
         steps.push({
           id: `cmd-${stepIdx}`,
           phase: "execute",
           title: isEn
-            ? `Switched branch "${targetTitle}" layout to ${op.structure}`
-            : `将分支「${targetTitle}」局部结构切换为 ${op.structure}`,
-          detail: op.structure,
+            ? `Switched branch "${targetTitle}" layout to ${structureLabel}`
+            : `将分支「${targetTitle}」布局切换为${structureLabel}`,
           status: "done",
           topicId: op.targetTopicId,
         });
@@ -717,7 +825,7 @@ export function applyAiCommandsDetailed(
         if (isValidStructure(op.structure)) {
           styleCommands.push({ type: "sheet/setLayout", sheetId, structure: op.structure });
           nextLayout = op.structure;
-          changes.push(op.structure);
+          changes.push(formatStructureName(op.structure, isEn));
         }
         const patch: { skeletonId?: SkeletonId; paletteId?: PaletteId } = {};
         if (isValidSkeleton(op.skeletonId)) patch.skeletonId = op.skeletonId;
@@ -866,15 +974,15 @@ export async function executeRemoteAiStream(opts: {
   upsertStep({
     id: "analyze",
     phase: "analyze",
-    title: isEn ? "Analyzed canvas context & intent" : "已解析画布上下文与意图",
+    title: isEn ? "Understanding your request" : "已理解需求与画布内容",
     detail:
       intent === "generate_map"
         ? isEn
-          ? `Full map generation · ${sheet.structure}`
-          : `整图生成 · 当前结构 ${sheet.structure}`
+          ? `Full map · ${formatStructureName(sheet.structure, true)}`
+          : `整图生成 · ${formatStructureName(sheet.structure, false)}`
         : isEn
-          ? `Target "${targetLabel}" · intent: ${intent}`
-          : `目标节点「${targetLabel}」· 动作：${intent}`,
+          ? `"${targetLabel}" · ${formatIntentName(intent, true)}`
+          : `「${targetLabel}」· ${formatIntentName(intent, false)}`,
     status: "done",
     topicId: targetTopicId ?? rootId,
   });
@@ -961,8 +1069,8 @@ export async function executeRemoteAiStream(opts: {
         upsertStep({
           id: "analyze",
           phase: "analyze",
-          title: isEn ? "Recognized user intent" : "已识别建图意图",
-          detail: `${ev.data.spec.goalArchetype} · ${ev.data.spec.recommendedStructure} · ${ev.data.spec.granularity}`,
+          title: isEn ? "Understood your goal" : "已明确导图方向",
+          detail: `${formatArchetypeName(ev.data.spec.goalArchetype, isEn)} · ${formatStructureName(ev.data.spec.recommendedStructure, isEn)} · ${formatGranularityName(ev.data.spec.granularity, isEn)}`,
           status: "done",
           topicId: targetTopicId ?? rootId,
         });
@@ -1083,10 +1191,11 @@ export async function executeRemoteAiStream(opts: {
           );
           if (effectiveStructure && effectiveStructure !== layoutChanged) {
             layoutChanged = effectiveStructure;
+            const layoutLabel = formatStructureName(layoutChanged, isEn);
             upsertStep({
               id: "layout",
               phase: "execute",
-              title: isEn ? `Selected layout: ${layoutChanged}` : `选定导图结构：${layoutChanged}`,
+              title: isEn ? `Using ${layoutLabel} layout` : `使用${layoutLabel}布局`,
               status: "done",
             });
           }
@@ -1281,37 +1390,21 @@ export async function executeRemoteAiStream(opts: {
   };
   const highlights = Array.from(highlightsMap.values()).slice(0, 6);
 
-  // Truthful verify step (reports real quality score / repairs / missing constraints instead of hollow counts)
+  // User-facing completion summary step (keeps quality telemetry internal)
   if (!clarification && !outlineDraft) {
-    let verifyDetail = pendingProposals.length > 0
+    const verifyDetail = pendingProposals.length > 0
       ? (isEn ? "Accept or reject each branch directly on canvas" : "可在画布上逐分支采纳或拒绝")
       : isEn
         ? `+${addedNodes} added${updatedNodes > 0 ? ` · ${updatedNodes} updated` : ""}`
         : `新增 ${addedNodes} 个节点${updatedNodes > 0 ? ` · 更新 ${updatedNodes} 处` : ""}`;
 
-    if (qualityReport) {
-      const qParts = [
-        isEn ? `Quality ${qualityReport.score}/100` : `质量分 ${qualityReport.score}/100`,
-        ...(qualityReport.repairedCount > 0
-          ? [isEn ? `${qualityReport.repairedCount} auto-repaired` : `自动修复 ${qualityReport.repairedCount} 处`]
-          : []),
-        ...(qualityReport.strippedCitationCount > 0
-          ? [isEn ? `${qualityReport.strippedCitationCount} unverified citations removed` : `剥离 ${qualityReport.strippedCitationCount} 条无效引用`]
-          : []),
-        ...(qualityReport.constraintCoverage.missing.length > 0
-          ? [isEn ? `Missing: ${qualityReport.constraintCoverage.missing.join(", ")}` : `未满足约束：${qualityReport.constraintCoverage.missing.join("、")}`]
-          : []),
-      ];
-      verifyDetail = `${verifyDetail} · ${qParts.join(" · ")}`;
-    }
-
     upsertStep({
       id: "verify",
       phase: "verify",
       title: pendingProposals.length > 0
-        ? (isEn ? `${pendingProposals.length} spatial diff proposals ready for review` : `已生成 ${pendingProposals.length} 项画布提案待审阅`)
+        ? (isEn ? `${pendingProposals.length} proposed changes ready for review` : `已生成 ${pendingProposals.length} 项修改待审阅`)
         : appliedCount
-          ? (isEn ? "Canvas changes verified" : "画布变更已校验并落盘")
+          ? (isEn ? "Map updated" : "导图已更新")
           : (isEn ? "Canvas unchanged" : "画布未改动"),
       detail: verifyDetail,
       status: "done",

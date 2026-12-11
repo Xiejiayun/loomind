@@ -448,6 +448,12 @@ describe("mandatory Pro gateway search", () => {
       sources: expect.arrayContaining([expect.objectContaining({ imageUrl: nasaImage })]),
       images: expect.arrayContaining([expect.objectContaining({ imageUrl: nasaImage, sourceUrl: nasaPage })]),
     }));
+    const emittedStepTitles = emit.mock.calls
+      .filter(([ev]) => ev === "step")
+      .map(([, payload]) => String((payload as { title?: unknown }).title ?? ""));
+    for (const title of emittedStepTitles) {
+      expect(title).not.toMatch(/grok|gpt|gemini|in parallel|while images load|并行|骨干导图/i);
+    }
   });
 
   it("gracefully skips imagery without failing the turn when background Grok media search errors in progressive mode", async () => {

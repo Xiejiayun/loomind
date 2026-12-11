@@ -680,6 +680,14 @@ describe("Worker Wave 2: Stage 1 Intent Router, Tier A/B/C routing, Tavily decou
     expect(finalPartial.root.children[2].title).toContain("反方盲点");
     expect(finalPartial.boundaries?.some((b) => b.targetPath === "0-2")).toBe(true);
     expect(finalPartial.relationships?.some((r) => r.fromPath === "0-2" && r.toPath === "0-0" && r.semanticKind === "contradicts")).toBe(true);
+    // Ensure emitted user-facing step titles never expose internal model names like grok-4.7
+    const stepTitles = councilEvents
+      .filter((e) => e.event === "step")
+      .map((e) => String((e.data as { title?: unknown }).title ?? ""));
+    expect(stepTitles.length).toBeGreaterThan(0);
+    for (const title of stepTitles) {
+      expect(title).not.toMatch(/grok|gpt|gemini|多模型/i);
+    }
 
     // 2) Diverge action directly routes to PRO_CRITIC_MODEL (`grok-4.7`)
     calledModels.length = 0;

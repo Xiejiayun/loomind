@@ -66,6 +66,30 @@ export interface IntentRouterResult {
   routerUsedModel: boolean;
 }
 
+const STRUCTURE_LABELS_ZH: Record<MindmapStructure, string> = {
+  mindmap: "思维导图",
+  logic: "逻辑图",
+  org: "组织结构",
+  brace: "括号图",
+  indented: "缩进目录",
+  timeline: "时间轴",
+  fishbone: "鱼骨图",
+  treeTable: "树型表格",
+  matrix: "矩阵图",
+};
+
+const STRUCTURE_LABELS_EN: Record<MindmapStructure, string> = {
+  mindmap: "Mind Map",
+  logic: "Logic Chart",
+  org: "Org Chart",
+  brace: "Brace Map",
+  indented: "Indented Tree",
+  timeline: "Timeline",
+  fishbone: "Fishbone",
+  treeTable: "Tree Table",
+  matrix: "Matrix",
+};
+
 const ARCHETYPE_LABELS_ZH: Record<IntentGoalArchetype, string> = {
   decision_compare: "决策对比与权衡",
   execution_plan: "阶段排期与落地计划",
@@ -267,13 +291,16 @@ function buildOutlineDraftFromSpec(
     }
   }
 
+  const structureLabel = isEn
+    ? STRUCTURE_LABELS_EN[spec.recommendedStructure]
+    : STRUCTURE_LABELS_ZH[spec.recommendedStructure];
   return {
     title: spec.topic,
     structure: spec.recommendedStructure,
     granularity: spec.granularity,
     summary: isEn
-      ? `Proposed ${branches.length}-branch ${spec.recommendedStructure} skeleton for "${spec.topic}". Edit or confirm to generate the full map.`
-      : `已围绕「${spec.topic}」规划 ${branches.length} 个主分支（${spec.recommendedStructure} 结构），确认或调整骨架后即刻展开完整导图。`,
+      ? `Proposed ${branches.length}-branch ${structureLabel} skeleton for "${spec.topic}". Edit or confirm to generate the full map.`
+      : `已围绕「${spec.topic}」规划 ${branches.length} 个主分支（${structureLabel}），确认或调整骨架后即可展开完整导图。`,
     branches,
   };
 }
