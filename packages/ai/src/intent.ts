@@ -254,7 +254,7 @@ const ARCHETYPE_RULES: Array<{
   {
     archetype: "knowledge_study",
     structure: "mindmap",
-    pattern: /学习路线|学习笔记|读书笔记|知识体系|知识点|考纲|面试准备|课程|教材|教程|概念梳理|核心原理|补写.*备注|历史|朝代|沿革|演进史|发展史|传记|百科|\bddia\b|study\s+(?:map|guide|plan|notes)|book\s+summary|interview\s+prep|curriculum|fundamentals|summarize\s+key\s+concepts|history\s+of|\brust\b|\blearn\s+/i,
+    pattern: /学习路线|学习笔记|读书笔记|知识体系|知识点|考纲|面试准备|课程|教材|教程|概念梳理|核心原理|补写.*备注|历史|朝代|沿革|演进史|发展史|传记|百科|导览|赏析|艺术|画作|作品|名画|画家|博物馆|美术馆|展览|\bddia\b|study\s+(?:map|guide|plan|notes)|book\s+summary|interview\s+prep|curriculum|fundamentals|summarize\s+key\s+concepts|history\s+of|art\s+guide|museum\s+tour|masterpieces?|\brust\b|\blearn\s+/i,
     weight: 3.2,
   },
   {
@@ -746,7 +746,7 @@ export function inferQuickIntentHints(
   const charCount = compact.length;
   const lower = compact.toLowerCase();
 
-  const isClearTopicalSubject = /(?:历史|朝代|沿革|攻略|游记|简介|演进|发展史|传记|地理|文化|美食|景点|百科|history\s+of|guide\s+to|overview\s+of)/i.test(compact);
+  const isClearTopicalSubject = /(?:历史|朝代|沿革|攻略|游记|简介|演进|发展史|传记|地理|文化|美食|景点|百科|作品|画作|名画|画家|导览|赏析|博物馆|美术馆|艺术|展览|history\s+of|guide\s+to|overview\s+of|masterpieces?)/i.test(compact);
   let ambiguityScore = 0.22;
   const isShortAmbiguous =
     inputKind !== "source_doc" &&
@@ -1053,6 +1053,7 @@ export function intentSpecToSheetProfile(spec: MindmapIntentSpec): SheetIntentPr
   }
 
   const criteria = spec.ambiguity.assumptions
+    .filter((a) => a.key !== "goalArchetype" && a.key !== "structure" && a.key !== "granularity")
     .slice(0, 6)
     .map((a) => `${a.label || a.key}: ${a.value}`.slice(0, 200));
 

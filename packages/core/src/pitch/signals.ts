@@ -748,6 +748,53 @@ function parseStructuredMetricValue(raw: string, kind?: TopicPropertyKind): Pars
   return null;
 }
 
+const SYNTHETIC_ROUTER_GOAL_RE =
+  /^(?:Strategy\s*&\s*ideation|Decision\s+comparison\s*&\s*trade-?offs|Execution\s+roadmap\s*&\s*milestones|Root-cause\s+postmortem|System\s+architecture\s+breakdown|Knowledge\s*&\s*study\s+map|Meeting\s+notes\s*&\s*SOP|Organization\s*&\s*ownership|Faithful\s+source\s+synthesis)\s+for\s+["“]|^围绕「[^」]+」构建(?:决策对比与权衡|阶段排期与落地计划|故障\/因果根因复盘|系统架构与模块拆解|知识学习与体系梳理|策略发散与头脑风暴|会议纪要与标准流程\s*SOP|组织架构与职责分工|原文资料忠实萃取)\s*$/i;
+
+const SYNTHETIC_ROUTER_CRITERION_RE =
+  /^(?:Scenario|Layout|Depth|场景框架|导图结构|颗粒度)\s*[:：]/i;
+
+const VISUAL_GUIDE_CONTENT_RE =
+  /导览|指南|教程|科普|赏析|艺术|画作|作品|名画|画家|图谱|睡莲|麦垛|博物馆|美术馆|展览|历史|攻略|入门|路线|学习|课程|读书|笔记|人物|建筑|影评|书评|旅行|游记|guide|tour|gallery|museum|exhibition|masterpiece|art|paint|history|explainer|study|course|handbook|travel|itinerary|culture/i;
+
+/**
+ * Detects auto-generated Stage-1 Intent Router boilerplate (e.g.
+ * `Strategy & ideation for "莫奈经典作品"`) persisted in `sheet.intent.goal` so
+ * Pitch slides never surface internal AI router labels as presentation copy.
+ */
+export function isSyntheticRouterGoal(goal: string | undefined): boolean {
+  const trimmed = goal?.trim();
+  if (!trimmed) return false;
+  return SYNTHETIC_ROUTER_GOAL_RE.test(trimmed);
+}
+
+/**
+ * Detects internal AI router configuration assumptions persisted into
+ * `sheet.intent.criteria` (e.g. `Scenario: Strategy & ideation`,
+ * `Layout: mindmap`, `Depth: Standard balanced (3–4 levels)`).
+ */
+export function isSyntheticRouterCriterion(criterion: string | undefined): boolean {
+  const trimmed = criterion?.trim();
+  if (!trimmed) return false;
+  return SYNTHETIC_ROUTER_CRITERION_RE.test(trimmed);
+}
+
+/** Returns only substantive, user-authored intent criteria (filtering internal router assumptions). */
+export function filterMeaningfulIntentCriteria(criteria: readonly string[] | undefined): string[] {
+  if (!criteria?.length) return [];
+  return criteria.map((c) => c.trim()).filter((c) => c.length > 0 && !isSyntheticRouterCriterion(c));
+}
+
+/** Returns `goal` only when it carries substantive user intent rather than auto-generated router boilerplate. */
+export function getMeaningfulIntentGoal(goal: string | undefined): string | undefined {
+  const trimmed = goal?.trim();
+  if (!trimmed || isSyntheticRouterGoal(trimmed)) return undefined;
+  return trimmed;
+}
+
+const NON_KPI_CATALOG_PROPERTY_KEY_RE =
+  /^(?:年代|年份|时期|时间|馆藏|收藏|博物馆|美术馆|数量|幅数|件数|编号|序号|页码|版本|尺寸|画幅|系列|组画|year|date|era|period|museum|collection|count|number|index|page|edition|size|series)|(?:馆藏|数量|幅数|件数|组画|张数|集数|章节|页数)$/i;
+
 /**
  * Extracts grounded KPI candidates from a MindmapSheet (numeric/score properties
  * + deterministic task completion/progress rollups).
@@ -764,6 +811,8 @@ export function extractKpiCandidates(sheet: MindmapSheet): PitchKpiCandidate[] {
       // Require explicit number/score kind OR explicit unit (%, $, ms, x, /10, etc.) so plain IDs/years aren't treated as KPIs
       const hasExplicitUnit = parsed.unitBucket.length > 0;
       if (prop.kind !== "number" && prop.kind !== "score" && !hasExplicitUnit) continue;
+      // Skip bare unitless catalog/inventory counts (e.g. museum holding counts or painting series counts)
+      if (!hasExplicitUnit && NON_KPI_CATALOG_PROPERTY_KEY_RE.test(prop.key.trim())) continue;
 
       const dedupeKey = `${topic.id}:${prop.key}`;
       if (seen.has(dedupeKey)) continue;
@@ -1687,14 +1736,13 @@ export function extractPitchSignals(doc: MindmapDocument, sheetId?: string): Pit
     /metric|kpi|roi|target|revenue|cost|budget|指标|数据|目标|成本|收益/i.test(b.title),
   );
   const rootTitleText = richTextToPlainText(sheet.rootTopic.title).trim() || sheet.title;
-  const combinedGuideText = `${rootTitleText} ${sheet.rootTopic.subtitle ?? ""} ${sheet.intent?.scenario ?? ""} ${sheet.intent?.goal ?? ""}`;
+  const meaningfulIntentGoal = getMeaningfulIntentGoal(sheet.intent?.goal);
+  const combinedGuideText = `${rootTitleText} ${sheet.rootTopic.subtitle ?? ""} ${sheet.intent?.scenario ?? ""} ${meaningfulIntentGoal ?? ""} ${branches.slice(0, 6).map((b) => b.title).join(" ")}`;
   const isVisualCuratorialOrGuideMap =
     tasksCount === 0 &&
     !metricNamedBranch &&
     (sheet.intent?.scenario === "teaching_explainer" ||
-      /导览|指南|教程|科普|赏析|艺术|画作|博物馆|历史|攻略|入门|路线|学习|课程|读书|笔记|人物传|guide|tour|gallery|museum|art|paint|history|explainer|study|course|handbook|travel|itinerary/i.test(
-        combinedGuideText,
-      ) ||
+      VISUAL_GUIDE_CONTENT_RE.test(combinedGuideText) ||
       (images.length >= 3 && propertiesCount > 0));
 
   if (!anyEmpiricalMetric && (metricNamedBranch || (nodeCount >= 6 && !isVisualCuratorialOrGuideMap))) {
@@ -1782,15 +1830,19 @@ export function serializePitchSignalDigest(
   );
 
   if (digest.intent) {
+    const cleanGoal = getMeaningfulIntentGoal(digest.intent.goal);
+    const cleanCriteria = filterMeaningfulIntentCriteria(digest.intent.criteria);
     const intentParts = [
-      `goal="${digest.intent.goal}"`,
+      cleanGoal ? `goal="${cleanGoal}"` : "",
       digest.intent.scenario ? `scenario=${digest.intent.scenario}` : "",
       digest.intent.audience ? `audience="${digest.intent.audience}"` : "",
       digest.intent.tone ? `tone=${digest.intent.tone}` : "",
       digest.intent.constraints?.length ? `constraints=[${digest.intent.constraints.join("; ")}]` : "",
-      digest.intent.criteria?.length ? `criteria=[${digest.intent.criteria.join("; ")}]` : "",
+      cleanCriteria.length ? `criteria=[${cleanCriteria.join("; ")}]` : "",
     ].filter(Boolean);
-    push(`INTENT: ${intentParts.join(" | ")}`);
+    if (intentParts.length > 0) {
+      push(`INTENT: ${intentParts.join(" | ")}`);
+    }
   }
 
   if (digest.summaries.length > 0) {

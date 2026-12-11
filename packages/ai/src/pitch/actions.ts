@@ -4,6 +4,7 @@ import {
   extractPitchSignals,
   generateId,
   getLocale,
+  getMeaningfulIntentGoal,
   isChineseLocale,
   getPitchDeckJsonByteLength,
   PITCH_DECK_MAX_JSON_BYTES,
@@ -294,9 +295,10 @@ export function defaultPitchIntentForSheet(
   }
 
   const rawScenario = digest.intent?.scenario?.toLowerCase() ?? "";
-  const combinedGuideText = `${digest.rootTitle} ${digest.rootSubtitle ?? ""} ${digest.intent?.goal ?? ""}`;
+  const meaningfulGoal = getMeaningfulIntentGoal(digest.intent?.goal);
+  const combinedGuideText = `${digest.rootTitle} ${digest.rootSubtitle ?? ""} ${meaningfulGoal ?? ""} ${digest.branches.slice(0, 6).map((b) => b.title).join(" ")}`;
   const isVisualGuide =
-    /导览|指南|教程|科普|赏析|艺术|画作|博物馆|历史|攻略|入门|路线|学习|课程|读书|笔记|旅行|游记|guide|tour|gallery|museum|art|paint|history|explainer|study|course|handbook|travel|itinerary|culture/i.test(
+    /导览|指南|教程|科普|赏析|艺术|画作|作品|名画|画家|图谱|睡莲|麦垛|博物馆|美术馆|展览|历史|攻略|入门|路线|学习|课程|读书|笔记|旅行|游记|guide|tour|gallery|museum|exhibition|masterpiece|art|paint|history|explainer|study|course|handbook|travel|itinerary|culture/i.test(
       combinedGuideText,
     ) ||
     (digest.tasks.total === 0 && digest.images.length >= 3);
@@ -346,7 +348,7 @@ export function defaultPitchIntentForSheet(
   return {
     scenario,
     ...(digest.intent?.audience ? { audience: digest.intent.audience } : {}),
-    ...(digest.intent?.goal ? { goal: digest.intent.goal } : {}),
+    ...(meaningfulGoal ? { goal: meaningfulGoal } : {}),
     density,
     groundingMode: digest.citations.length > 0 ? "with_sources" : "map_only",
     targetSlideCount,

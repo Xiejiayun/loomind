@@ -1240,6 +1240,31 @@ describe("@loomind/ai Pitch v2 protocol, prompts, Stage 3 verifier & actions", (
       expect(finalCards.items[0].imageUrl).toBe("https://upload.wikimedia.org/wikipedia/commons/starry.jpg");
       expect(finalCards.items[1].imageUrl).toBeUndefined();
     }
+
+    // 4. defaultPitchIntentForSheet strips auto-generated router boilerplate goal and infers teaching_explainer on art maps
+    const artRouterDoc = createDocument([
+      createSheet(
+        "s-art-router",
+        "莫奈经典作品：从晨雾到睡莲",
+        createTopic("root", "莫奈经典作品：从晨雾到睡莲", {
+          children: [
+            createTopic("b1", "作品图谱"),
+            createTopic("b2", "对照路线"),
+          ],
+        }),
+        {
+          intent: {
+            goal: 'Strategy & ideation for "莫奈经典作品"',
+            scenario: "brainstorm_strategy",
+            criteria: ["Scenario: Strategy & ideation", "Layout: mindmap"],
+          },
+        },
+      ),
+    ]);
+    const prefilled = defaultPitchIntentForSheet(artRouterDoc, "s-art-router", "en");
+    expect(prefilled.goal).toBeUndefined();
+    expect(prefilled.scenario).toBe("teaching_explainer");
+    expect(prefilled.language).toBe("zh");
   });
 
   it("rejects cross-attributed empirical numbers when cited sourceRefs do not support the figure (North 35% vs South not started)", () => {

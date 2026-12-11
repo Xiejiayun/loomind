@@ -1757,4 +1757,101 @@ describe("Pitch v2 Core Engine (@loomind/core)", () => {
     expect(readiness.externalImageCount).toBe(1);
     expect(readiness.externalImageSlideIds).toEqual(["s-img"]);
   });
+
+  it("strips auto-generated AI router boilerplate (e.g. 'Strategy & ideation for ...', 'Scenario/Layout/Depth'), uses content language on Chinese maps in English UI, and avoids false KPI cards on museum/art counts", () => {
+    // Reproduces the exact Monet mindmap scenario created under English UI with synthetic Stage-1 router metadata
+    const monetDoc = createDocument([
+      createSheet(
+        "s-monet",
+        "莫奈经典作品：从晨雾到睡莲",
+        createTopic("root", "莫奈经典作品：从晨雾到睡莲", {
+          subtitle: "在光影瞬息万变中，捕捉水、雾与时间的颜色",
+          children: [
+            createTopic("b-works", "作品图谱", {
+              subtitle: "从捕捉转瞬即逝的景象，到反复描绘同一对象",
+              children: [
+                createTopic("w-haystacks", "《麦垛》系列", {
+                  subtitle: "同一类麦垛，在雪地、晨光和夕阳下呈现不同色彩",
+                  properties: [{ key: "芝加哥艺术博物馆馆藏", value: "6", kind: "number" }],
+                }),
+                createTopic("w-lilies", "《睡莲》系列", {
+                  subtitle: "浮叶留在水面，天空和树影却仿佛沉入水中",
+                  properties: [{ key: "橘园巨幅组画", value: "8", kind: "number" }],
+                }),
+                createTopic("w-sunrise", "《印象·日出》", {
+                  subtitle: "勒阿弗尔港的晨雾与橘红日影，为印象派定名",
+                  properties: [{ key: "年代", value: "1872年", kind: "text" }],
+                }),
+              ],
+            }),
+            createTopic("b-contrast", "对照路线", {
+              subtitle: "先对比同一个对象，再理解莫奈的画廊看画视角",
+              children: [
+                createTopic("c-1", "鲁昂大教堂：不同时间的光影"),
+                createTopic("c-2", "吉维尼花园：池塘与日本桥"),
+              ],
+            }),
+            createTopic("b-evidence", "验证与辨识", {
+              provenance: {
+                origin: "source",
+                citations: [
+                  {
+                    id: "cit-monet-1",
+                    sourceName: "莫奈传记与馆藏目录",
+                    sourceKind: "text",
+                    quote: "《日出·印象》1872年创作，成为印象派名称的直接由来。",
+                  },
+                ],
+              },
+              children: [createTopic("ev-1", "奥赛与橘园美术馆对照")],
+            }),
+          ],
+        }),
+        {
+          intent: {
+            goal: 'Strategy & ideation for "莫奈经典作品"',
+            scenario: "brainstorm_strategy",
+            tone: "creative",
+            granularity: "standard",
+            criteria: [
+              "Scenario: Strategy & ideation",
+              "Layout: mindmap",
+              "Depth: Standard balanced (3–4 levels)",
+            ],
+          },
+        },
+      ),
+    ]);
+
+    // 1. Signal digest strips synthetic router goal & criteria and skips museum/art counts as KPIs
+    const digest = extractPitchSignals(monetDoc, "s-monet");
+    expect(digest.kpiCandidates).toHaveLength(0);
+    const serialized = serializePitchSignalDigest(digest);
+    expect(serialized).not.toContain("Strategy & ideation");
+    expect(serialized).not.toContain("Layout: mindmap");
+    expect(serialized).not.toContain("Standard balanced");
+
+    // 2. Smart compiler produces cohesive Chinese slides even when UI locale is "en"
+    const deck = compileSmartPitchDeck(monetDoc, { locale: "en" });
+    expect(deck.intent?.scenario).toBe("teaching_explainer");
+    expect(deck.intent?.language).toBe("zh");
+    expect(deck.intent?.goal).toBeUndefined();
+
+    const deckJson = JSON.stringify(deck);
+    expect(deckJson).not.toContain("Strategy & ideation");
+    expect(deckJson).not.toContain("Layout: mindmap");
+    expect(deckJson).not.toContain("Standard balanced");
+    expect(deckJson).not.toContain("grounded key metrics");
+    expect(deckJson).not.toContain("core structural branches");
+    expect(deckJson).not.toContain("Grounded evidence from");
+    expect(deckJson).not.toContain("Decision criteria");
+
+    // 3. Does not turn Monet artwork catalog into a corporate KPI scorecard
+    expect(deck.slides.some((s) => s.archetype === "kpi-scorecard")).toBe(false);
+    // Executive thesis uses real content (root subtitle / curatorial chapters), never synthetic router goal
+    const thesis = deck.slides.find((s) => s.archetype === "executive-thesis");
+    expect(thesis).toBeDefined();
+    expect(thesis?.headline).toContain("光影");
+    expect(thesis?.subheadline).toBeUndefined();
+  });
 });

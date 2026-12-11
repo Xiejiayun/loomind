@@ -1565,7 +1565,9 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                       />
                     </div>
                   </div>
-                  {isKpiHero && item.metric?.sample && (
+                  {isKpiHero &&
+                    item.metric?.sample &&
+                    item.metric.sample.trim() !== item.body.text.trim() && (
                     <div
                       style={{
                         position: "relative",
