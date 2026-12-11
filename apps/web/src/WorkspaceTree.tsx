@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { DndContext, MouseSensor, pointerWithin, TouchSensor, useDndContext, useDndMonitor, useSensor, useSensors, type UniqueIdentifier } from "@dnd-kit/core";
 import { arrayMove, SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
-import { ChevronRight, Eye, GitBranch, Layers, LogOut, Share2, Trash2, Users } from "lucide-react";
+import { ChevronRight, Eye, GitBranch, Layers, LogOut, Pencil, Share2, Trash2, Users } from "lucide-react";
 import type { MindmapSummary } from "./drafts/shared.js";
 import { useI18n } from "./i18n.js";
 import { AppLink } from "./navigation.js";
@@ -9,13 +9,14 @@ import { isSharedWorkspace, PERSONAL, SHARED, spacePath, type WorkspaceGroup, ty
 
 const MAP_LIMIT = 10;
 
-export function WorkspaceTree({ groups, selectedId, mapId, pendingInviteCount = 0, onNavigate, onOpenMap, onShare, onDeleteSpace, onLeaveSpace, onDeleteMap, onReorder }: {
+export function WorkspaceTree({ groups, selectedId, mapId, pendingInviteCount = 0, onNavigate, onOpenMap, onRenameSpace, onShare, onDeleteSpace, onLeaveSpace, onDeleteMap, onReorder }: {
   groups: WorkspaceGroup[];
   selectedId: string | undefined;
   mapId: string | null;
   pendingInviteCount?: number;
   onNavigate: () => void;
   onOpenMap?: (mapId: string) => void;
+  onRenameSpace?: (space: WorkspaceSummary) => void;
   onShare?: (space: WorkspaceSummary) => void;
   onDeleteSpace?: (space: WorkspaceSummary) => void;
   onLeaveSpace?: (space: WorkspaceSummary) => void;
@@ -50,7 +51,7 @@ export function WorkspaceTree({ groups, selectedId, mapId, pendingInviteCount = 
       <WorkspaceDropList groups={groups} onMove={move}>
         {groups.map((group, index) => <WorkspaceBranch key={group.id} group={group} current={group.id === selectedId}
           open={!!expanded[group.id]} mapId={mapId} pendingInviteCount={group.id === SHARED ? pendingInviteCount : 0}
-          onNavigate={onNavigate} onOpenMap={onOpenMap} onShare={onShare}
+          onNavigate={onNavigate} onOpenMap={onOpenMap} onRenameSpace={onRenameSpace} onShare={onShare}
           onDeleteSpace={onDeleteSpace} onLeaveSpace={onLeaveSpace} onDeleteMap={onDeleteMap}
           onToggle={() => setExpanded((prev) => ({ ...prev, [group.id]: !prev[group.id] }))}
           onStep={onReorder && groups.length > 1 ? (offset) => {
@@ -88,9 +89,10 @@ function WorkspaceDropList({ groups, onMove, children }: {
   </SortableContext>;
 }
 
-function WorkspaceBranch({ group, current, open, mapId, pendingInviteCount = 0, onToggle, onNavigate, onOpenMap, onShare, onDeleteSpace, onLeaveSpace, onDeleteMap, onStep }: {
+function WorkspaceBranch({ group, current, open, mapId, pendingInviteCount = 0, onToggle, onNavigate, onOpenMap, onRenameSpace, onShare, onDeleteSpace, onLeaveSpace, onDeleteMap, onStep }: {
   group: WorkspaceGroup; current: boolean; open: boolean; mapId: string | null; pendingInviteCount?: number;
   onToggle: () => void; onNavigate: () => void; onOpenMap?: (mapId: string) => void;
+  onRenameSpace?: (space: WorkspaceSummary) => void;
   onShare?: (space: WorkspaceSummary) => void;
   onDeleteSpace?: (space: WorkspaceSummary) => void;
   onLeaveSpace?: (space: WorkspaceSummary) => void;
@@ -151,8 +153,12 @@ function WorkspaceBranch({ group, current, open, mapId, pendingInviteCount = 0, 
         {count > 0 && <span className="lm-space-count">{count}</span>}
         {current && <span className="lm-space-active-dot" aria-hidden="true"/>}
       </button>
-      {((workspace?.role === "owner" && (onShare || onDeleteSpace)) || (workspace && workspace.role !== "owner" && onLeaveSpace)) && (
+      {((workspace?.role === "owner" && (onRenameSpace || onShare || onDeleteSpace)) || (workspace && workspace.role !== "owner" && onLeaveSpace)) && (
         <div className="lm-space-row-actions">
+          {workspace.role === "owner" && onRenameSpace && (
+            <button type="button" className="lm-space-action-btn" title={t.workspace.renameSpace}
+              aria-label={t.workspace.renameSpaceAria(name)} onClick={() => onRenameSpace(workspace)}><Pencil size={12}/></button>
+          )}
           {workspace.role === "owner" && onShare && (
             <button type="button" className="lm-space-share-btn lm-space-action-btn" title={t.workspace.shareSpace}
               aria-label={`${t.workspace.shareSpace}: ${name}`} onClick={() => onShare(workspace)}><Share2 size={12}/></button>

@@ -179,6 +179,20 @@ describe("WorkspaceCommandK model", () => {
     expect(items.find((item) => item.id === "action:templates")).toMatchObject({ kind: "templates" });
   });
 
+  it("omits Shared maps collection action when showShared is false", () => {
+    const items = buildWorkspaceCommandItems({
+      query: "",
+      intlLocale: "en-US",
+      maps: [],
+      workspaces: [],
+      showShared: false,
+      labels: LABELS,
+      formatTime: () => "",
+    });
+    expect(items.find((item) => item.id === "space:personal")).toMatchObject({ label: "Open: Personal" });
+    expect(items.find((item) => item.id === "space:shared")).toBeUndefined();
+  });
+
   it("steps and wraps keyboard selection indices across ArrowDown, ArrowUp, Home, and End", () => {
     expect(stepCommandIndex(0, "ArrowDown", 4)).toBe(1);
     expect(stepCommandIndex(3, "ArrowDown", 4)).toBe(0);

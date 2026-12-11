@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { BookCopy, Check, FilePlus2, GitBranch, LogOut, Mail, MoveRight, Search, Share2, Trash2, Users, X } from "lucide-react";
+import { BookCopy, Check, FilePlus2, GitBranch, LogOut, Mail, MoveRight, Pencil, Search, Share2, Trash2, Users, X } from "lucide-react";
 import { getIntlLocale, getLocale, type Locale } from "@mindmap/core";
 import { saveTeamTemplate, type InboxInvite, type WorkspaceSummary } from "./api.js";
 import type { MindmapSummary } from "./drafts/shared.js";
@@ -59,7 +59,7 @@ export function formatRelativeTime(value: string, locale: Locale = getLocale()) 
   return new Intl.DateTimeFormat(getIntlLocale(locale), { month: "short", day: "numeric" }).format(date);
 }
 
-export function WorkspaceMapsView({ owner, theme, group, workspaces, pendingInvites = [], onAcceptInvite, onDeclineInvite, onShare, onShareSpace, onMove, onDelete, onTemplateCopy, onDeleteSpace, onLeaveSpace }: {
+export function WorkspaceMapsView({ owner, theme, group, workspaces, pendingInvites = [], onAcceptInvite, onDeclineInvite, onShare, onRenameSpace, onShareSpace, onMove, onDelete, onTemplateCopy, onDeleteSpace, onLeaveSpace }: {
   owner: string;
   theme: UiTheme;
   group: WorkspaceGroup;
@@ -68,6 +68,7 @@ export function WorkspaceMapsView({ owner, theme, group, workspaces, pendingInvi
   onAcceptInvite?: (invite: InboxInvite) => Promise<void>;
   onDeclineInvite?: (invite: InboxInvite) => Promise<void>;
   onShare: (map: MindmapSummary) => void;
+  onRenameSpace?: (space: WorkspaceSummary) => void;
   onShareSpace?: (space: WorkspaceSummary) => void;
   onMove: (map: MindmapSummary, workspaceId: string) => Promise<void>;
   onDelete: (map: MindmapSummary) => void;
@@ -135,6 +136,16 @@ export function WorkspaceMapsView({ owner, theme, group, workspaces, pendingInvi
         )}
       </div>
       <div className="lm-library-header-actions">
+        {space && space.role === "owner" && onRenameSpace && (
+          <button
+            type="button"
+            className="lm-secondary-button"
+            aria-label={t.workspace.renameSpaceAria(space.name)}
+            onClick={() => onRenameSpace(space)}
+          >
+            <Pencil size={14}/> {t.mapList.renameSpace}
+          </button>
+        )}
         {space && space.role === "owner" && onShareSpace && (
           <button
             type="button"

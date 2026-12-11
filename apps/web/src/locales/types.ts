@@ -161,6 +161,8 @@ export interface WebMessages {
     orderPosition: (name: string, position: number, total: number) => string;
     orderFailed: string;
     shareSpace: string;
+    renameSpace: string;
+    renameSpaceAria: (name: string) => string;
     deleteSpaceAria: (name: string) => string;
     leaveSpaceAria: (name: string) => string;
     sharedMembersTooltip: (total: number) => string;
@@ -251,6 +253,16 @@ export interface WebMessages {
     submit: string;
     failed: string;
   };
+  renameSpaceDialog: {
+    eyebrow: string;
+    title: string;
+    desc: string;
+    nameLabel: string;
+    namePlaceholder: string;
+    saving: string;
+    submit: string;
+    failed: string;
+  };
   mapList: {
     teamHeading: (space: string) => string;
     teamHint: string;
@@ -296,6 +308,7 @@ export interface WebMessages {
     clearSearch: string;
     startCreating: string;
     shareSpace: string;
+    renameSpace: string;
     spacePrivateBadge: string;
     spaceSharedBadge: (total: number) => string;
     spaceJoinedBadge: (role: string) => string;

@@ -51,6 +51,15 @@ describe("web multi-language i18n", () => {
       expect(m.login.continueWithGoogle.length, `${locale}.login.continueWithGoogle`).toBeGreaterThan(0);
       expect(m.errorBoundary.title.length, `${locale}.errorBoundary.title`).toBeGreaterThan(0);
       expect(m.workspace.navMcp.length, `${locale}.workspace.navMcp`).toBeGreaterThan(0);
+      expect(m.workspace.renameSpace.length, `${locale}.workspace.renameSpace`).toBeGreaterThan(0);
+      expect(m.workspace.renameSpaceAria("Product"), `${locale}.workspace.renameSpaceAria`).toContain("Product");
+      expect(m.mapList.renameSpace.length, `${locale}.mapList.renameSpace`).toBeGreaterThan(0);
+      expect(m.renameSpaceDialog.title.length, `${locale}.renameSpaceDialog.title`).toBeGreaterThan(0);
+      expect(m.renameSpaceDialog.desc.length, `${locale}.renameSpaceDialog.desc`).toBeGreaterThan(0);
+      expect(m.renameSpaceDialog.nameLabel.length, `${locale}.renameSpaceDialog.nameLabel`).toBeGreaterThan(0);
+      expect(m.renameSpaceDialog.saving.length, `${locale}.renameSpaceDialog.saving`).toBeGreaterThan(0);
+      expect(m.renameSpaceDialog.submit.length, `${locale}.renameSpaceDialog.submit`).toBeGreaterThan(0);
+      expect(m.renameSpaceDialog.failed.length, `${locale}.renameSpaceDialog.failed`).toBeGreaterThan(0);
       expect(m.home.importFile.length, `${locale}.home.importFile`).toBeGreaterThan(0);
       expect(m.home.templates.length, `${locale}.home.templates`).toBeGreaterThan(0);
       expect(m.cmdk.importFile.length, `${locale}.cmdk.importFile`).toBeGreaterThan(0);

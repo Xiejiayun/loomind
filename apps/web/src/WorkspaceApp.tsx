@@ -35,6 +35,7 @@ import {
   listInboxInvites,
   listWorkspaces,
   moveMindmap,
+  renameWorkspace,
   saveWorkspaceOrder,
   type InboxInvite,
   type WorkspaceSummary,
@@ -46,7 +47,7 @@ import { ConfirmDialog } from "./ConfirmDialog.js";
 import { getWebMessages, useI18n } from "./i18n.js";
 import { formatRelativeTime, WorkspaceMapsView } from "./WorkspaceMapsView.js";
 import { WorkspaceTree } from "./WorkspaceTree.js";
-import { buildWorkspaceGroups, mapGroupId, PERSONAL, SHARED, spaceFromPath, spacePath } from "./workspace-groups.js";
+import { buildWorkspaceGroups, mapGroupId, PERSONAL, recentVisibleMaps, resolveHomeViewAllPath, SHARED, sortMapsByUpdatedAt, spaceFromPath, spacePath } from "./workspace-groups.js";
 import { RecentMapThumbnail } from "./RecentMapThumbnail.js";
 import { AppLink, navigate } from "./navigation.js";
 import { aiSeedTitle, documentFromOutline, documentFromTopic } from "./outline.js";
@@ -108,9 +109,7 @@ function errorText(reason: unknown, fallback: string) {
   return reason instanceof Error ? reason.message : fallback;
 }
 
-function sortMaps(items: MindmapSummary[]) {
-  return [...items].sort((a, b) => (b.updatedAt || "").localeCompare(a.updatedAt || ""));
-}
+const sortMaps = sortMapsByUpdatedAt;
 
 export function WorkspaceApp({ route, session, changeSession, theme, toggleTheme }: Props) {
   const { t, toggleLocale } = useI18n();
@@ -142,6 +141,7 @@ export function WorkspaceApp({ route, session, changeSession, theme, toggleTheme
   const [mcpDialogOpen, setMcpDialogOpen] = useState(false);
   const [planDialogOpen, setPlanDialogOpen] = useState(false);
   const [workspaceDialogOpen, setWorkspaceDialogOpen] = useState(false);
+  const [renameSpaceTarget, setRenameSpaceTarget] = useState<WorkspaceSummary | null>(null);
   const [templateDialogOpen, setTemplateDialogOpen] = useState(false);
   const [templateTargetSpaceId, setTemplateTargetSpaceId] = useState<string | null>(null);
   const [importingFile, setImportingFile] = useState(false);
@@ -316,14 +316,22 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
     return () => window.removeEventListener("keydown", shortcut);
   }, [mapId, toggleSidebar]);
 
-  const groups = useMemo(() => buildWorkspaceGroups(workspaces, sortMaps(maps), workspaceOrder ?? [], t.common.myMaps, t.workspace.navShared),
-    [workspaces, maps, workspaceOrder, t.common.myMaps, t.workspace.navShared]);
+  const sortedMaps = useMemo(() => sortMaps(maps), [maps]);
   const pageId = spaceFromPath(route.pathname);
+  const groups = useMemo(
+    () =>
+      buildWorkspaceGroups(workspaces, sortedMaps, workspaceOrder ?? [], t.common.myMaps, t.workspace.navShared, {
+        pendingInviteCount: inboxInvites.length,
+        pageId,
+      }),
+    [workspaces, sortedMaps, workspaceOrder, t.common.myMaps, t.workspace.navShared, inboxInvites.length, pageId],
+  );
   const pageGroup = pageId ? groups.byId.get(pageId) : undefined;
   const activeMap = mapId && MAP_ID.test(mapId) ? maps.find((item) => item.id === mapId) : undefined;
   const browsedGroup = activeMap ? groups.byId.get(mapGroupId(activeMap, groups.byId)) : pageGroup;
   const selected = browsedGroup ?? (!pageId && !mapId ? groups.byId.get(activeWorkspaceId ?? PERSONAL) : undefined);
-  const recent = useMemo(() => groups.byId.get(activeWorkspaceId ?? PERSONAL)?.maps.slice(0, 6) ?? [], [groups, activeWorkspaceId]);
+  const recent = useMemo(() => recentVisibleMaps(sortedMaps, 6), [sortedMaps]);
+  const homeViewAllPath = useMemo(() => resolveHomeViewAllPath(groups), [groups]);
 
   useEffect(() => {
     if (!browsedGroup) return;
@@ -401,6 +409,12 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
     setActiveWorkspaceId(space.id);
     setMobileOpen(false);
     navigate(spacePath(space.id));
+    setActionError("");
+  }
+
+  async function renameSpace(space: WorkspaceSummary, name: string) {
+    const updated = await renameWorkspace(space.id, name);
+    setWorkspaces((current) => current.map((item) => item.id === space.id ? { ...item, name: updated.name } : item));
     setActionError("");
   }
 
@@ -508,6 +522,11 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
     setConfirmAction({ kind: "delete-map", map });
   }, []);
 
+  const requestRenameSpace = useCallback((space: WorkspaceSummary) => {
+    setMobileOpen(false);
+    setRenameSpaceTarget(space);
+  }, []);
+
   const requestDeleteSpace = useCallback((space: WorkspaceSummary) => {
     setMobileOpen(false);
     const ownedMapCount = maps.filter((item) => item.workspaceId === space.id && item.access === "owner").length;
@@ -609,6 +628,7 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
           {groups.workspaces.length > 0 ? (
             <WorkspaceTree groups={groups.workspaces} selectedId={selected?.id} mapId={mapId} onNavigate={() => setMobileOpen(false)} onOpenMap={handleSidebarOpenMap}
               onReorder={workspaceOrder && !savingOrder ? reorderWorkspaces : undefined}
+              onRenameSpace={requestRenameSpace}
               onShare={(space) => setShareTarget({ type: "workspace", id: space.id, name: space.name })}
               onDeleteSpace={requestDeleteSpace}
               onLeaveSpace={requestLeaveSpace}
@@ -704,6 +724,7 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
             <WorkspaceMapsView key={pageGroup.id} owner={owner} theme={theme} group={pageGroup} workspaces={workspaces}
               pendingInvites={inboxInvites} onAcceptInvite={acceptDirectInvite} onDeclineInvite={declineDirectInvite}
               onShare={(map) => setShareTarget({ type: "mindmap", id: map.id, name: map.title })}
+              onRenameSpace={requestRenameSpace}
               onShareSpace={(space) => setShareTarget({ type: "workspace", id: space.id, name: space.name })}
               onMove={moveMap} onDelete={requestDeleteMap} onTemplateCopy={openCreatedMap}
               onDeleteSpace={requestDeleteSpace} onLeaveSpace={requestLeaveSpace}/>
@@ -728,6 +749,7 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
               owner={owner}
               theme={theme}
               activeWorkspaceId={activeWorkspaceId}
+              viewAllPath={homeViewAllPath}
               workspaces={workspaces}
               recentMaps={recent}
               importingFile={importingFile}
@@ -794,6 +816,11 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
       </Suspense>
     )}
     <CreateWorkspaceDialog open={workspaceDialogOpen} onClose={() => setWorkspaceDialogOpen(false)} onCreate={createSpace}/>
+    <RenameWorkspaceDialog
+      space={renameSpaceTarget}
+      onClose={() => setRenameSpaceTarget(null)}
+      onRename={renameSpace}
+    />
     <ConfirmDialog
       open={confirmAction !== null}
       eyebrow={
@@ -859,6 +886,7 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
           owner={owner}
           maps={maps}
           workspaces={workspaces}
+          showShared={groups.showShared}
           onClose={() => setCmdkOpen(false)}
           onToggleTheme={toggleTheme}
           onToggleLocale={() => { toggleLocale(); }}
@@ -874,10 +902,11 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
   </div>;
 }
 
-function HomeComposerView({ owner, theme, activeWorkspaceId, workspaces, recentMaps, importingFile, onCreate, onImportFile, onOpenTemplates, onDeleteMap }: {
+function HomeComposerView({ owner, theme, activeWorkspaceId, viewAllPath, workspaces, recentMaps, importingFile, onCreate, onImportFile, onOpenTemplates, onDeleteMap }: {
   owner: string;
   theme: UiTheme;
   activeWorkspaceId: string | null;
+  viewAllPath: string;
   workspaces: WorkspaceSummary[];
   recentMaps: MindmapSummary[];
   importingFile: boolean;
@@ -1080,7 +1109,7 @@ function HomeComposerView({ owner, theme, activeWorkspaceId, workspaces, recentM
         <section className="lm-home-recent" aria-label={t.home.recentAria}>
           <div className="lm-home-recent-head">
             <span className="lm-eyebrow">{t.home.recentHeading}</span>
-            <AppLink href={spacePath(activeWorkspaceId ?? PERSONAL)}>{t.home.viewAll} <ArrowRight size={12}/></AppLink>
+            <AppLink href={viewAllPath}>{t.home.viewAll} <ArrowRight size={12}/></AppLink>
           </div>
           <div className="lm-recent-grid" role="list">
             {recentMaps.map((map) => (
@@ -1144,8 +1173,110 @@ function CreateWorkspaceDialog({ open, onClose, onCreate }: { open: boolean; onC
   return <dialog ref={dialog} className="lm-modal" aria-labelledby="lm-create-space-title" onClose={onClose}><form className="lm-modal-inner" onSubmit={(event) => void submit(event)}>
     <div className="lm-modal-heading"><div><span className="lm-eyebrow">{t.createSpaceDialog.eyebrow}</span><h2 id="lm-create-space-title">{t.createSpaceDialog.title}</h2></div><button type="button" className="lm-icon-button-sm" aria-label={t.common.close} onClick={() => dialog.current?.close()}><X size={15}/></button></div>
     <p className="lm-modal-description">{t.createSpaceDialog.desc}</p>
-    <label htmlFor="lm-space-name">{t.createSpaceDialog.nameLabel}</label><input id="lm-space-name" value={name} onChange={(event) => setName(event.target.value)} maxLength={64} placeholder={t.createSpaceDialog.namePlaceholder} autoFocus/>
+    <label htmlFor="lm-space-name">{t.createSpaceDialog.nameLabel}</label><input id="lm-space-name" value={name} onChange={(event) => setName(event.target.value)} maxLength={80} placeholder={t.createSpaceDialog.namePlaceholder} autoFocus/>
     {error && <p className="lm-form-error" role="alert">{error}</p>}
     <div className="lm-modal-actions"><button type="button" className="lm-secondary-button" onClick={() => dialog.current?.close()}>{t.common.cancel}</button><button type="submit" className="lm-primary-button" disabled={busy || !name.trim()}>{busy ? t.createSpaceDialog.creating : t.createSpaceDialog.submit}</button></div>
   </form></dialog>;
+}
+
+function RenameWorkspaceDialog({ space, onClose, onRename }: {
+  space: WorkspaceSummary | null;
+  onClose: () => void;
+  onRename: (space: WorkspaceSummary, name: string) => Promise<void>;
+}) {
+  const { t } = useI18n();
+  const dialog = useRef<HTMLDialogElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const busyRef = useRef(false);
+  const [name, setName] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    const node = dialog.current;
+    if (!node) return;
+    if (space) {
+      setName(space.name);
+      setError("");
+      setBusy(false);
+      busyRef.current = false;
+      if (!node.open) node.showModal();
+      window.requestAnimationFrame(() => {
+        inputRef.current?.focus();
+        inputRef.current?.select();
+      });
+    } else if (node.open) {
+      node.close();
+    }
+  }, [space]);
+
+  const clean = name.trim();
+  const unchanged = Boolean(space && clean === space.name.trim());
+  const canSubmit = Boolean(space && clean && !unchanged && !busy);
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    if (!space || !clean || unchanged || busyRef.current) return;
+    busyRef.current = true;
+    setBusy(true);
+    setError("");
+    try {
+      await onRename(space, clean);
+      busyRef.current = false;
+      setBusy(false);
+      if (dialog.current?.open) dialog.current.close();
+      else onClose();
+    } catch (reason) {
+      busyRef.current = false;
+      setBusy(false);
+      setError(errorText(reason, t.renameSpaceDialog.failed));
+    }
+  }
+
+  return <dialog
+    ref={dialog}
+    className="lm-modal"
+    aria-labelledby="lm-rename-space-title"
+    onCancel={(event) => { if (busyRef.current) event.preventDefault(); }}
+    onClick={(event) => { if (!busyRef.current && event.target === dialog.current) dialog.current?.close(); }}
+    onClose={() => { if (!busyRef.current) onClose(); }}
+  >
+    <form className="lm-modal-inner" onSubmit={(event) => void submit(event)}>
+      <div className="lm-modal-heading">
+        <div>
+          <span className="lm-eyebrow">{t.renameSpaceDialog.eyebrow}</span>
+          <h2 id="lm-rename-space-title">{t.renameSpaceDialog.title}</h2>
+        </div>
+        <button
+          type="button"
+          className="lm-icon-button-sm"
+          aria-label={t.common.close}
+          disabled={busy}
+          onClick={() => dialog.current?.close()}
+        >
+          <X size={15}/>
+        </button>
+      </div>
+      <p className="lm-modal-description">{t.renameSpaceDialog.desc}</p>
+      <label htmlFor="lm-rename-space-name">{t.renameSpaceDialog.nameLabel}</label>
+      <input
+        ref={inputRef}
+        id="lm-rename-space-name"
+        value={name}
+        onChange={(event) => { setName(event.target.value); if (error) setError(""); }}
+        maxLength={80}
+        placeholder={t.renameSpaceDialog.namePlaceholder}
+        disabled={busy}
+      />
+      {error && <p className="lm-form-error" role="alert">{error}</p>}
+      <div className="lm-modal-actions">
+        <button type="button" className="lm-secondary-button" disabled={busy} onClick={() => dialog.current?.close()}>
+          {t.common.cancel}
+        </button>
+        <button type="submit" className="lm-primary-button" disabled={!canSubmit}>
+          {busy ? t.renameSpaceDialog.saving : t.renameSpaceDialog.submit}
+        </button>
+      </div>
+    </form>
+  </dialog>;
 }
