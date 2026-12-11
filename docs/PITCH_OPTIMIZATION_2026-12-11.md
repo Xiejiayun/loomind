@@ -672,7 +672,7 @@ slide selection, Studio/Present Notes, overview focus return and return-to-Studi
 on the existing Monet deck. The 6,362 local evidence files (832,409,598 bytes) were
 copied and SHA-256 verified before cleanup of the merged worktree.
 
-### Step 7a — source identity and guarded saves (local acceptance)
+### Step 7a — source identity and guarded saves (released)
 
 Legal repeated slide, block, card and quadrant IDs exposed distinct identity
 failures: layout rectangles and overflow used ID maps, inline edits could change
@@ -730,18 +730,114 @@ control without first hovering it. The original trace and screenshot were read;
 adding that normal hover step made the full rerun pass without product changes,
 forced clicks or increased timeouts. Initial command and in-place Loro-save
 regressions were repaired and covered by the final tests; an earlier full-test
-failure is retained separately from the successful complete run. Merge and
-production verification are still pending.
+failure is retained separately from the successful complete run.
 
-### Step 7b — complete source editing access (pending)
+PR [#265](https://github.com/Xiejiayun/loomind/pull/265) passed all PR checks and
+merged as `dd1e5c9afabd561b5166f9fa038673bcfd35ca71`. Production run
+[48881863865](https://github.com/Xiejiayun/loomind/actions/runs/48881863865) passed
+reusable CI, recovery capture, schema and HTTP/API checks, and exact version
+confirmation. No migrations were pending. Worker
+`f0a1fa61-f195-4232-a19c-a86dbdfad015` received all traffic with the full merge SHA
+on the first observation. A fresh production reload passed read-only Pitch entry,
+slide selection, Studio/Present Notes, overview focus return and return-to-Studio
+on the existing Monet deck. The 6,532 local evidence files (859,747,083 bytes) were
+copied and SHA-256 verified before cleanup of the merged worktree.
 
-Visible excerpts open their full original text, but an entirely omitted row or
-card currently has no direct edit entry point. Its stored data and delivered
-notes are insufficient as an editing workflow. Add a lightweight complete-content
-editor in a separate PR after the preceding deployed main, reusing existing
-patching, grounding and read-only permissions. Preserve source identity, explicit
-save/cancel and IME behavior, and ensure the full set is reachable without deleting
-earlier content. Do not mount that editor's fields during ordinary Pitch opening.
+### Step 7b — complete source editing and whole-slide review (validated; release pending)
+
+Visible excerpts opened their full original text, but entirely omitted rows,
+cards and blocks had no direct editing entry point. This round adds an on-demand
+source panel for all nine block kinds and all six speaker-notes fields. It uses
+normal CSS text sizes, raw ordinal identity and explicit Save/Cancel. The closed
+panel constructs no source form fields. Read-only users receive the same complete
+content as selectable text, without editable controls or Save.
+
+The form preserves exact whitespace, embedded newlines, explicit empty values,
+absent optional fields and ragged arrays. Notes lists alone support add/remove;
+block structure and provenance remain under their existing dedicated actions.
+Numeric inputs use finite decimal/exponent syntax and reject nonzero underflow;
+duration remains an integer from 10 to 900. Existing schema and 128 KiB guards
+remain authoritative. Invalid, stale or over-budget saves retain the whole draft;
+a no-op does not persist, and a successful Save is one undoable edit. Inline text
+editing also stops trimming or clipping values below the schema limits.
+
+Manual semantic changes to source claims retain refs, hashes and prior warnings,
+change their source certainty to synthesis, and display a verification notice.
+An existing field warning is never replaced. Changes needing a page-level notice
+reuse the generic `manual:source-review` marker without a positional claim key.
+If the bounded warning list cannot retain the notice, the save is rejected rather
+than evicting an earlier reason. Editing already-unverified synthesis does not
+promote its certainty. Notes, accessibility text and presentation-only moves do
+not undergo evidence reconciliation.
+
+The old debounced opening-hook and joined talking-point editors are removed.
+Studio Notes shows all authored fields and opens the explicit script editor;
+derived delivery overflow/caveats and chart data remain separately accessible.
+The independent brand-accent debounce remains intact.
+
+AI script expansion still proposes a complete slide. Its initial view compares
+both complete raw scripts, with every non-note change and final verification
+metadata inspectable alongside either view. The generic manual-review marker is
+retained before displaying After. Accept applies that same reviewed slide and
+Q&A result; warning/Q&A capacity conflicts disable Accept while retaining review
+and Discard. Saving failures retain the proposal. This does not redesign the
+legacy policy for merging unrelated specific AI warnings.
+
+Local lint, full typecheck, 1,482 unit tests in 123 files and 53 CI/release script
+tests passed. The first build and actual installed-package consumer passed,
+including lazy source-panel loading, saving/reopening and Chinese PDF delivery.
+The consumer's first attempt used an English button label in the explicitly
+Chinese example; the retained screenshot/trace identified the test selector,
+which was corrected without changing the product, assertions or timeouts.
+
+Browser inspection then found stale validation messages after correcting an
+input or removing a note row. User draft changes now clear the previous errors;
+the next explicit Save still validates the complete draft. Final lint and all
+1,482 unit tests passed again after that fix. The final build and complete
+installed-package consumer also passed.
+
+A later 320x640 visual check reproduced a zero-height script comparison when
+switching from an open Notes drawer to Full script. Entering Full script now
+closes that drawer; Notes, Q&A and the N shortcut explicitly return to Slide view
+and open the requested drawer without changing the proposal or Before/After
+selection. Its regression checks the actual clipped viewport and scrollable
+After tail, rather than only the presence of the comparison DOM. The measured
+320x640 comparison viewport recovered from zero to 173px. Full lint, full
+typecheck, build and 122 affected tests passed after this final product fix.
+Final E2E typecheck and lint also passed after the collaboration test correction.
+
+Forty-seven browser executions passed: eight complete-source, two script-editor,
+two read-only, four proposal, one paired live-client and thirty existing Pitch
+regressions. Twelve unaffected source/script/viewer executions retain their
+earlier frozen-build evidence; the final build reran the four proposal cases,
+real collaboration and all thirty existing regressions. Three additional visual
+capture journeys checked the normal desktop source panel, initial/returned script
+view and mobile capacity-error footer. Chromium and WebKit cover 320x640,
+390x844 and desktop paths; the paired collaboration journey uses both engines
+against the real local Worker/D1 and independently decodes its synced Loro
+checkpoint. Offline source saves likewise decode actual persisted draft snapshots.
+
+Final build index SHA-256 is
+`043d9e65f9a4a6948f7e21254b5c772084c95187ac8dfa5cd6c6b5af37b9440f`.
+All 547 non-Markdown source inputs and 132 built files were checked without drift
+at the final browser boundary. Owned preview/Worker services exited. New specs
+assert no uncaught page errors; this is not a uniform console/network assertion
+for the legacy specs. Offline legacy teardown produced background requests to an
+unavailable local API. Fonts and AI output use controlled responses, except that
+the paired flow uses real local authentication, sharing and persistence.
+
+Earlier screenshots, traces and failures remain retained. Harness corrections
+include selecting the intended raw page after reopening, awaiting the actual
+Redo checkpoint before reload, matching viewer bootstrap metadata and localized
+controls, reading a clean collaborator's synced checkpoint instead of a dirty
+draft, and updating the legacy keyboard-sort announcement to the current ordinal
+ID. The legacy batch passed 28 initially; the two corrected announcement cases
+then passed on both engines. Assertions and timeouts were not weakened.
+
+The hosted app remounts a separate viewer when access changes; this is not
+evidence that an unsaved panel survives a live membership downgrade in that host.
+Controlled SSE does not establish real-provider content quality. The final
+view-state fix will receive installed-package validation again in PR CI.
 
 ### Step 8 — readable content and mobile access (pending)
 
@@ -759,6 +855,24 @@ provide accessible detail/zoom or another deliberate mobile reading surface with
 usable controls. The 320px Studio bottom action group keeps its individual buttons
 in a nowrap row inside clipped ancestors, hiding the trailing Research Gap action.
 Fix that toolbar defect and verify its actual controls, not only stage bounds.
+
+Split this work into a mobile reading/actions PR and a shared text-fitting/caption
+PR, each from the preceding deployed main. Reuse 7b's normal-size complete-content
+surface and add direct read-only access from Present using the original raw slide
+position, including hidden/repeated-ID pages.
+
+Two native defects remain confirmed: the long unbroken W/M card fixture leaves
+an ellipsis alone on its final line, and the ordinary 128-character C00 chart
+caption crosses the card's lower border. Existing strict shape/chart checks do
+not close those findings. Keep their source fixtures unchanged and inspect actual
+PowerPoint lines/captions after the fix; preserve the proven native right inset.
+Sweep representative normal and maximum legal content across all 13 archetypes
+and nine block kinds, and fix reproduced failures without weakening the bounds.
+
+The original density fixture deliberately repeats card bodies and several table
+columns. It remains a geometry fixture, not evidence that differing statements
+were lost. Add a separate common-prefix/distinct-suffix fixture when measuring
+useful text allocation; do not invent summaries or alter the original evidence.
 
 ### Step 9 — integrated production acceptance (pending)
 

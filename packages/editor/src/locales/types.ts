@@ -607,6 +607,34 @@ export interface EditorMessages {
     imagePickerWebAssets: string;
     imageFitCover: string;
     imageFitContain: string;
+    sourceEditor: {
+      open: string; viewOpen: string; openNotes: string; viewNotes: string;
+      title: (slide: number) => string; viewTitle: (slide: number) => string;
+      description: string; viewDescription: string;
+      slideSection: string; sourceSection: string;
+      blockSection: (index: number, kind: string) => string;
+      save: string; keepEditing: string; discard: string; discardPrompt: string;
+      addField: string; removeField: string; unset: string; addItem: string;
+      removeItem: (index: number) => string; item: (index: number) => string;
+      row: (index: number) => string; column: (index: number) => string;
+      series: (index: number) => string; value: (index: number) => string;
+      validationSummary: (count: number) => string;
+      saveRejected: string; readOnly: string; manualNotice: string; warningCapacity: string;
+      invalidNumber: string; invalidDuration: string; invalidField: string; requiredField: string;
+      tooLong: (limit: number) => string; tooMany: (limit: number) => string;
+      fields: Record<string, string>; blocks: Record<string, string>;
+    };
+    scriptPreview: {
+      title: string; slideView: string; scriptView: string;
+      acceptWholeSlide: string; editLocked: string;
+      notProvided: string; emptyItem: string; emptyList: string;
+      transition: string; duration: string; seconds: (value: number) => string; rawOverflow: string;
+      otherChanges: (count: number) => string; noOtherChanges: string;
+      deliveryNotes: string; deliveryDescription: string;
+      qaCapacity: string; qaPersona: string; qaQuestion: string; qaAnswer: string;
+      qaPrepGap: string; qaRelatedSlides: string;
+      changeCategories: Record<"content" | "structure" | "verification" | "source", string>;
+    };
   };
   markerGroups: Record<string, string>;
   stickers: Record<string, string>;

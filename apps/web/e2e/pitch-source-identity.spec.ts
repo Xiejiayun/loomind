@@ -1,10 +1,9 @@
 import { createHash } from "node:crypto";
-import { writeFile } from "node:fs/promises";
 import { expect, test, type Locator, type Page, type Route, type TestInfo } from "@playwright/test";
 import type { MindmapDocument, PitchSlideV2 } from "@mindmap/core";
-import { LoroSyncAdapter } from "@mindmap/core/loro";
 import { confirmImport, openBlankEditor, openFileDialog } from "./fixtures.js";
 import { chartBackup, inspectChartExport } from "./pitch-chart-helpers.js";
+import { verifyBinaryPersistence } from "./pitch-persistence-helpers.js";
 import { duplicateBlocksFixture, duplicateCardsFixture, duplicateSlidesFixture, identityRootTitle } from "./pitch-source-identity-fixtures.js";
 
 // These are desktop identity/persistence flows on both engines, regardless of
@@ -76,49 +75,6 @@ async function editFullText(target: Locator, label: string, original: string, re
   }
   await editor.fill(replacement); await editor.press("Control+Enter");
   await expect(editor).toHaveCount(0);
-}
-
-type BinaryDraft = { document: MindmapDocument; snapshot: number[]; localGen: number; updatedAt: number };
-
-async function readBinaryDraft(page: Page, deckId: string): Promise<BinaryDraft | null> {
-  return page.evaluate(id => new Promise<BinaryDraft | null>((resolve, reject) => {
-    const request = indexedDB.open("loomind-db");
-    request.onerror = () => reject(request.error);
-    request.onsuccess = () => {
-      const db = request.result;
-      const read = db.transaction("docs", "readonly").objectStore("docs").getAll();
-      read.onerror = () => { db.close(); reject(read.error); };
-      read.onsuccess = () => {
-        db.close();
-        const draft = read.result.filter(record => record.kind === "draft" && record.document?.sheets?.[0]?.pitchDeck?.deckId === id)
-          .sort((left, right) => right.updatedAt - left.updatedAt || right.localGen - left.localGen)[0];
-        resolve(draft ? { document: draft.document, localGen: draft.localGen, updatedAt: draft.updatedAt,
-          snapshot: draft.history?.snapshot instanceof Uint8Array ? Array.from(draft.history.snapshot) : [],
-        } : null);
-      };
-    };
-  }), deckId);
-}
-
-async function verifyBinaryPersistence(page: Page, testInfo: TestInfo, name: string, expected: MindmapDocument) {
-  const deckId = expected.sheets[0].pitchDeck!.deckId;
-  // Cached JSON alone can look correct while ID-keyed CRDT entities overwrite
-  // one another. Require the actual persisted nonempty binary boundary too.
-  await expect.poll(async () => {
-    const draft = await readBinaryDraft(page, deckId);
-    return { slides: draft ? slides(draft.document) : null, hasSnapshot: (draft?.snapshot.length ?? 0) > 0 };
-  }).toEqual({ slides: slides(expected), hasSnapshot: true });
-  const draft = await readBinaryDraft(page, deckId);
-  if (!draft?.snapshot.length) throw new Error("Missing actual persisted Loro snapshot");
-  const bytes = new Uint8Array(draft.snapshot);
-  const reconstructed = LoroSyncAdapter.fromSnapshot(bytes).getDocument();
-  expect(reconstructed, "Independently decoded binary preserves the entire saved document").toEqual(draft.document);
-  expect(slides(reconstructed), "Duplicate slide IDs survive the binary representation in original order").toEqual(slides(expected));
-  await writeFile(testInfo.outputPath(`${name}.loro.bin`), bytes);
-  await writeFile(testInfo.outputPath(`${name}.json`), JSON.stringify({
-    localGen: draft.localGen, updatedAt: draft.updatedAt, snapshotSha256: createHash("sha256").update(bytes).digest("hex"),
-    document: reconstructed,
-  }, null, 2));
 }
 
 function eventStream(event: string, data: unknown) {

@@ -46,7 +46,7 @@ test("keeps slide identity through both presentation controls and returns to the
   await expect(page.locator(".mindmap-pitch-slide")).toContainText("Gamma delivery");
 });
 
-test("traps initial reverse focus and switches from Q&A back to editable speaker notes", async ({ page }) => {
+test("traps initial reverse focus and switches from Q&A back to complete speaker notes", async ({ page }) => {
   await openPitch(page);
   const pitch = page.getByRole("dialog", { name: "Pitch Mode", exact: true });
   // Root focus is set on open; reverse traversal must stay inside the dialog.
@@ -55,7 +55,9 @@ test("traps initial reverse focus and switches from Q&A back to editable speaker
   await page.getByRole("button", { name: /Anticipated Q&A/ }).click();
   await expect(page.getByText("No Q&A prep items yet.", { exact: false })).toBeVisible();
   await page.getByRole("button", { name: "Speaker Notes", exact: true }).click();
-  await expect(page.locator("input[value='Opening 1']")).toBeVisible();
+  await expect(page.locator('[data-pitch-script="current"] [data-pitch-script-field="openingHook"] [data-pitch-script-value]'))
+    .toHaveText("Opening 1");
+  await expect(page.getByRole("button", { name: "Edit script", exact: true })).toBeVisible();
   await expect(page.getByText("No Q&A prep items yet.", { exact: false })).toBeHidden();
   // Exit restores focus to the toolbar trigger, keeping keyboard users in context.
   await page.getByRole("button", { name: "Exit (Esc)", exact: true }).click();
@@ -75,7 +77,7 @@ test("supports keyboard slide ordering and prevents all-hidden presentation or e
   // target. Wait for the same target announcement a screen-reader user gets
   // before dropping; an immediate Space can still drop over the original slot.
   await expect(page.getByRole("complementary", { name: "Slide thumbnails", exact: true }).getByRole("status"))
-    .toHaveText("Draggable item slide-1 was moved over droppable area slide-2.");
+    .toHaveText("Draggable item slide:1 was moved over droppable area slide:2.");
   await page.keyboard.press("Space");
   // The moved slide is selected after drop, preserving its identity.
   await expect(page.locator(".mindmap-pitch-slide")).toContainText("Beta decision");
