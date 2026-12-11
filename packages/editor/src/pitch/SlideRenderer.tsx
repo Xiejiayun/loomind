@@ -10,6 +10,7 @@ import {
   renderSubtreeToSvg,
   type ComputedBlockRect,
   type GroundedText,
+  type InlineAsset,
   type Locale,
   type MindmapDocument,
   type MindmapStructure,
@@ -40,6 +41,20 @@ export interface GapResearchTrigger {
   applyToSlide: (candidateText: string) => void;
 }
 
+export interface ImagePickerTrigger {
+  blockId: string;
+  cardId?: string;
+  currentResourceId?: string;
+  currentImageUrl?: string;
+  applySelection: (selection: {
+    imageResourceId?: string;
+    imageUrl?: string;
+    imageSourceUrl?: string;
+    imageAlt?: string;
+    asset?: InlineAsset;
+  } | null) => void;
+}
+
 export interface SlideRendererProps {
   doc: MindmapDocument;
   sheetId?: string;
@@ -51,9 +66,10 @@ export interface SlideRendererProps {
   mode: "studio" | "present" | "thumbnail";
   showEpistemicBadges?: boolean;
   readOnly?: boolean;
-  onPatchSlide?: (patch: Partial<PitchSlideV2>) => void;
+  onPatchSlide?: (patch: Partial<PitchSlideV2>, opts?: { asset?: InlineAsset }) => void;
   onJumpToTopic?: (topicId: string) => void;
   onResearchGap?: (trigger: GapResearchTrigger) => void;
+  onOpenImagePicker?: (trigger: ImagePickerTrigger) => void;
 }
 
 const PT_TO_PX = 120 / 72; // 1.6667 px per pt on 1600x900 virtual stage (120 px/in)
@@ -373,9 +389,28 @@ const EpistemicFootprint: React.FC<EpistemicPillProps> = ({
   );
 };
 
-function getAssetImageSrc(doc: MindmapDocument, resourceId?: string): string | undefined {
-  if (!resourceId) return undefined;
-  return resolveInlineAssetImageSrc(doc.assets[resourceId]);
+function getAssetImageSrc(
+  doc: MindmapDocument,
+  resourceId?: string,
+  imageUrl?: string,
+): string | undefined {
+  if (resourceId) {
+    const resolved = resolveInlineAssetImageSrc(doc.assets[resourceId]);
+    if (resolved) return resolved;
+  }
+  if (imageUrl && /^(?:https?:\/\/|\/api\/mindmaps\/)/i.test(imageUrl.trim())) {
+    return imageUrl.trim();
+  }
+  return undefined;
+}
+
+function getSourceDomainLabel(rawUrl?: string): string | undefined {
+  if (!rawUrl) return undefined;
+  try {
+    return new URL(rawUrl).hostname.replace(/^www\./i, "");
+  } catch {
+    return undefined;
+  }
 }
 
 function findTopicInTree(root: MindmapTopic, targetId: string): MindmapTopic | undefined {
@@ -561,6 +596,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
   onPatchSlide,
   onJumpToTopic,
   onResearchGap,
+  onOpenImagePicker,
 }) => {
   const isZh = isChineseLocale(locale);
   const pm = getEditorMessages(locale).pitch;
@@ -602,12 +638,19 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
     return map;
   }, [slide.blocks]);
 
-  const updateBlock = (blockId: string, updater: (block: SlideBlock) => SlideBlock) => {
+  const updateBlock = (
+    blockId: string,
+    updater: (block: SlideBlock) => SlideBlock,
+    opts?: { asset?: InlineAsset },
+  ) => {
     if (!onPatchSlide) return;
-    onPatchSlide({
-      blocks: slide.blocks.map((b) => (b.id === blockId ? updater(b) : b)),
-      userEdited: true,
-    });
+    onPatchSlide(
+      {
+        blocks: slide.blocks.map((b) => (b.id === blockId ? updater(b) : b)),
+        userEdited: true,
+      },
+      opts,
+    );
   };
 
   const isHero = s.archetype === "hero-cover";
@@ -896,6 +939,10 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                 );
               }
 
+              const cardImgSrc = getAssetImageSrc(doc, item.imageResourceId, item.imageUrl);
+              const hasCardVisual = Boolean(cardImgSrc && !isKpiHero);
+              const cardVisualH = hasCardVisual ? Math.max(92, Math.min(220, Math.round(r.h * (r.h >= 340 ? 0.5 : 0.44)))) : 0;
+
               return (
                 <div
                   key={item.id}
@@ -914,7 +961,13 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                     }`,
                     borderRadius: theme.radiusCard,
                     boxShadow: cardShadow,
-                    padding: isKpiHero ? "26px 28px" : isFeatureCard ? "28px 30px" : "22px 26px",
+                    padding: hasCardVisual
+                      ? 0
+                      : isKpiHero
+                        ? "26px 28px"
+                        : isFeatureCard
+                          ? "28px 30px"
+                          : "22px 26px",
                     display: "flex",
                     flexDirection: "column",
                     justifyContent: "space-between",
@@ -922,18 +975,134 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                   }}
                 >
                   {/* Top subtle series rule */}
-                  <div
-                    style={{
-                      position: "absolute",
-                      top: 0,
-                      left: 0,
-                      right: 0,
-                      height: isKpiHero || isFeatureCard ? 5 : 3.5,
-                      backgroundColor: seriesAccent,
-                    }}
-                  />
+                  {!hasCardVisual && (
+                    <div
+                      style={{
+                        position: "absolute",
+                        top: 0,
+                        left: 0,
+                        right: 0,
+                        height: isKpiHero || isFeatureCard ? 5 : 3.5,
+                        backgroundColor: seriesAccent,
+                      }}
+                    />
+                  )}
+                  {/* Optional Full-Bleed Visual Card Artwork Banner */}
+                  {hasCardVisual && cardImgSrc && (
+                    <div
+                      style={{
+                        position: "relative",
+                        width: "100%",
+                        height: cardVisualH,
+                        flexShrink: 0,
+                        overflow: "hidden",
+                        backgroundColor: hex8ToCss(theme.bgSurfaceAlt),
+                        borderBottom: `1px solid ${hex8ToCss(theme.borderHairline)}`,
+                      }}
+                    >
+                      <img
+                        src={cardImgSrc}
+                        alt={item.imageAlt ?? item.title}
+                        draggable={false}
+                        style={{
+                          width: "100%",
+                          height: "100%",
+                          objectFit: "cover",
+                          display: "block",
+                        }}
+                      />
+                      <div
+                        aria-hidden="true"
+                        style={{
+                          position: "absolute",
+                          inset: 0,
+                          background: "linear-gradient(180deg, rgba(0,0,0,0) 45%, rgba(0,0,0,0.48) 100%)",
+                          pointerEvents: "none",
+                        }}
+                      />
+                      {item.badge && (
+                        <span
+                          style={{
+                            position: "absolute",
+                            left: 14,
+                            bottom: 10,
+                            fontSize: pt(Math.max(10, typo.captionPt - 1)),
+                            fontFamily: theme.fontMono,
+                            fontWeight: 700,
+                            letterSpacing: "0.03em",
+                            color: "#FFFFFF",
+                            backgroundColor: "rgba(15,23,42,0.72)",
+                            border: "1px solid rgba(255,255,255,0.22)",
+                            padding: "2px 10px",
+                            borderRadius: 999,
+                            backdropFilter: "blur(6px)",
+                            maxWidth: "calc(100% - 28px)",
+                            overflow: "hidden",
+                            textOverflow: "ellipsis",
+                            whiteSpace: "nowrap",
+                          }}
+                        >
+                          {item.badge}
+                        </span>
+                      )}
+                      {editable && onOpenImagePicker && (
+                        <button
+                          type="button"
+                          className="lm-pitch-hover-ctrl"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onOpenImagePicker({
+                              blockId: block.id,
+                              cardId: item.id,
+                              currentResourceId: item.imageResourceId,
+                              currentImageUrl: item.imageUrl,
+                              applySelection: (sel) =>
+                                updateBlock(
+                                  block.id,
+                                  (b) =>
+                                    b.kind === "cards"
+                                      ? {
+                                          ...b,
+                                          items: b.items.map((it) => {
+                                            if (it.id !== item.id) return it;
+                                            const {
+                                              imageResourceId: _r,
+                                              imageUrl: _u,
+                                              imageSourceUrl: _s,
+                                              imageAlt: _a,
+                                              ...rest
+                                            } = it;
+                                            if (!sel) return rest;
+                                            return {
+                                              ...rest,
+                                              ...(sel.imageResourceId ? { imageResourceId: sel.imageResourceId } : {}),
+                                              ...(sel.imageUrl ? { imageUrl: sel.imageUrl } : {}),
+                                              ...(sel.imageSourceUrl ? { imageSourceUrl: sel.imageSourceUrl } : {}),
+                                              ...(sel.imageAlt ? { imageAlt: sel.imageAlt } : {}),
+                                            };
+                                          }),
+                                        }
+                                      : b,
+                                  sel?.asset ? { asset: sel.asset } : undefined,
+                                ),
+                            });
+                          }}
+                          style={{
+                            ...blockControlBtnStyle,
+                            position: "absolute",
+                            top: 10,
+                            right: 10,
+                            fontSize: 12,
+                            padding: "2px 10px",
+                          }}
+                        >
+                          {pm.replaceImageBtn}
+                        </button>
+                      )}
+                    </div>
+                  )}
                   {/* Subtle decorative ordinal watermark for executive pillars & feature card */}
-                  {(isExecPillars || isFeatureCard) && (
+                  {(isExecPillars || isFeatureCard) && !hasCardVisual && (
                     <span
                       aria-hidden="true"
                       style={{
@@ -953,9 +1122,19 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                       {String(idx + 1).padStart(2, "0")}
                     </span>
                   )}
-                  <div style={{ position: "relative", zIndex: 1 }}>
-                    <div className="mb-2.5 flex items-center justify-between gap-2">
-                      {item.badge && (
+                  <div
+                    style={{
+                      position: "relative",
+                      zIndex: 1,
+                      padding: hasCardVisual ? "14px 20px 16px" : 0,
+                      flex: hasCardVisual ? 1 : undefined,
+                      minHeight: 0,
+                      display: "flex",
+                      flexDirection: "column",
+                    }}
+                  >
+                    <div className={`${hasCardVisual ? "mb-1" : "mb-2.5"} flex items-center justify-between gap-2`}>
+                      {!hasCardVisual && item.badge && (
                         <span
                           style={{
                             fontSize: pt(Math.max(10.5, typo.captionPt - 0.5)),
@@ -968,6 +1147,10 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                               : hex8ToCss(theme.bgAccentTint),
                             padding: "2px 10px",
                             borderRadius: 999,
+                            maxWidth: "85%",
+                            overflow: "hidden",
+                            textOverflow: "ellipsis",
+                            whiteSpace: "nowrap",
                           }}
                         >
                           {item.badge}
@@ -1028,6 +1211,50 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                       )}
                       {editable && (
                         <div className="lm-pitch-hover-ctrl ml-auto flex items-center gap-1">
+                          {!hasCardVisual && !isKpiHero && onOpenImagePicker && (
+                            <button
+                              type="button"
+                              aria-label={pm.pickImageBtn}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onOpenImagePicker({
+                                  blockId: block.id,
+                                  cardId: item.id,
+                                  currentResourceId: item.imageResourceId,
+                                  currentImageUrl: item.imageUrl,
+                                  applySelection: (sel) =>
+                                    updateBlock(block.id, (b) =>
+                                      b.kind === "cards"
+                                        ? {
+                                            ...b,
+                                            items: b.items.map((it) => {
+                                              if (it.id !== item.id) return it;
+                                              const {
+                                                imageResourceId: _r,
+                                                imageUrl: _u,
+                                                imageSourceUrl: _s,
+                                                imageAlt: _a,
+                                                ...rest
+                                              } = it;
+                                              if (!sel) return rest;
+                                              return {
+                                                ...rest,
+                                                ...(sel.imageResourceId ? { imageResourceId: sel.imageResourceId } : {}),
+                                                ...(sel.imageUrl ? { imageUrl: sel.imageUrl } : {}),
+                                                ...(sel.imageSourceUrl ? { imageSourceUrl: sel.imageSourceUrl } : {}),
+                                                ...(sel.imageAlt ? { imageAlt: sel.imageAlt } : {}),
+                                              };
+                                            }),
+                                          }
+                                        : b,
+                                    ),
+                                });
+                              }}
+                              style={{ ...blockControlBtnStyle, padding: "1px 8px", fontSize: 11.5 }}
+                            >
+                              {pm.pickImageBtn}
+                            </button>
+                          )}
                           {idx > 0 && (
                             <button
                               type="button"
@@ -2432,7 +2659,243 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
       }
 
       case "visual-media": {
-        const imgSrc = block.mediaKind === "image" ? getAssetImageSrc(doc, block.resourceId) : undefined;
+        const imgSrc =
+          block.mediaKind === "image"
+            ? getAssetImageSrc(doc, block.resourceId, block.imageUrl)
+            : undefined;
+        const isHeroVisual = isHero && block.mediaKind === "image";
+        const imageFit = block.imageFit ?? (isHeroVisual ? "cover" : "contain");
+        const sourceDomain = getSourceDomainLabel(block.imageSourceUrl ?? block.imageUrl);
+
+        if (block.mediaKind === "image") {
+          return (
+            <div
+              key={block.id}
+              className="lm-pitch-card group"
+              style={{
+                position: "absolute",
+                left: rect.x,
+                top: rect.y,
+                width: rect.w,
+                height: rect.h,
+                backgroundColor: isHeroVisual ? "rgba(255,255,255,0.06)" : hex8ToCss(theme.bgSurface),
+                border: isHeroVisual
+                  ? `1.5px solid rgba(255,255,255,0.20)`
+                  : `1.5px solid ${hex8ToCss(theme.borderHairline)}`,
+                borderRadius: Math.max(12, theme.radiusCard + 2),
+                padding: isHeroVisual ? 10 : imageFit === "cover" ? 0 : 16,
+                display: "flex",
+                flexDirection: "column",
+                alignItems: "center",
+                justifyContent: "center",
+                boxShadow: isHeroVisual
+                  ? `0 28px 64px rgba(0,0,0,0.48), 0 0 0 1px ${hex8ToCss(theme.heroAccent)}33`
+                  : cardShadow,
+                overflow: "hidden",
+                zIndex: 1,
+              }}
+            >
+              <div
+                style={{
+                  position: "relative",
+                  width: "100%",
+                  flex: 1,
+                  minHeight: 0,
+                  borderRadius: isHeroVisual ? Math.max(8, theme.radiusCard - 2) : imageFit === "cover" ? 0 : 10,
+                  overflow: "hidden",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  backgroundColor: isHeroVisual ? "rgba(0,0,0,0.35)" : hex8ToCss(theme.bgSurfaceAlt),
+                }}
+              >
+                {imgSrc ? (
+                  <>
+                    {/* Soft blurred gallery matte behind contained artwork so mismatched ratios never show harsh bars */}
+                    {imageFit === "contain" && (
+                      <img
+                        src={imgSrc}
+                        alt=""
+                        aria-hidden="true"
+                        draggable={false}
+                        style={{
+                          position: "absolute",
+                          inset: -16,
+                          width: "calc(100% + 32px)",
+                          height: "calc(100% + 32px)",
+                          objectFit: "cover",
+                          filter: "blur(24px) saturate(1.15)",
+                          opacity: theme.isDark || isHeroVisual ? 0.32 : 0.22,
+                          pointerEvents: "none",
+                        }}
+                      />
+                    )}
+                    <img
+                      src={imgSrc}
+                      alt={block.caption?.text ?? ""}
+                      draggable={false}
+                      style={{
+                        position: "relative",
+                        zIndex: 1,
+                        width: imageFit === "cover" ? "100%" : "auto",
+                        height: imageFit === "cover" ? "100%" : "auto",
+                        maxWidth: "100%",
+                        maxHeight: "100%",
+                        objectFit: imageFit,
+                        borderRadius: imageFit === "contain" ? 8 : 0,
+                        boxShadow: imageFit === "contain" ? "0 12px 32px rgba(0,0,0,0.22)" : undefined,
+                      }}
+                    />
+                  </>
+                ) : (
+                  <div style={{ fontSize: pt(15), color: hex8ToCss(isHeroVisual ? theme.textMutedOnHero : theme.textMuted) }}>
+                    {block.caption?.text || pm.visualMediaPlaceholder}
+                  </div>
+                )}
+
+                {/* Subtle Studio hover controls: Toggle Fit + Replace Image */}
+                {editable && (
+                  <div
+                    className="lm-pitch-hover-ctrl"
+                    style={{
+                      position: "absolute",
+                      top: 12,
+                      right: 12,
+                      zIndex: 3,
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 6,
+                    }}
+                  >
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        updateBlock(block.id, (b) =>
+                          b.kind === "visual-media"
+                            ? { ...b, imageFit: (b.imageFit ?? (isHeroVisual ? "cover" : "contain")) === "cover" ? "contain" : "cover" }
+                            : b,
+                        );
+                      }}
+                      style={{ ...blockControlBtnStyle, fontSize: 12, padding: "3px 10px" }}
+                    >
+                      {imageFit === "cover" ? pm.imageFitContain : pm.imageFitCover}
+                    </button>
+                    {onOpenImagePicker && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onOpenImagePicker({
+                            blockId: block.id,
+                            currentResourceId: block.resourceId,
+                            currentImageUrl: block.imageUrl,
+                            applySelection: (sel) => {
+                              if (!sel) {
+                                // Remove visual-media block cleanly on hero-cover
+                                if (isHeroVisual && onPatchSlide) {
+                                  onPatchSlide({
+                                    variant: "editorial-left",
+                                    blocks: slide.blocks.filter((b) => b.id !== block.id),
+                                    userEdited: true,
+                                  });
+                                }
+                                return;
+                              }
+                              updateBlock(
+                                block.id,
+                                (b) => {
+                                  if (b.kind !== "visual-media") return b;
+                                  const { resourceId: _r, imageUrl: _u, imageSourceUrl: _s, ...rest } = b;
+                                  return {
+                                    ...rest,
+                                    ...(sel.imageResourceId ? { resourceId: sel.imageResourceId } : {}),
+                                    ...(sel.imageUrl ? { imageUrl: sel.imageUrl } : {}),
+                                    ...(sel.imageSourceUrl ? { imageSourceUrl: sel.imageSourceUrl } : {}),
+                                  };
+                                },
+                                sel.asset ? { asset: sel.asset } : undefined,
+                              );
+                            },
+                          });
+                        }}
+                        style={{ ...blockControlBtnStyle, fontSize: 12, padding: "3px 10px" }}
+                      >
+                        {pm.replaceImageBtn}
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {/* Gallery caption & domain overlay for Hero Cover or Full-bleed image */}
+                {(block.caption || sourceDomain) && (isHeroVisual || imageFit === "cover") && (
+                  <div
+                    style={{
+                      position: "absolute",
+                      left: 0,
+                      right: 0,
+                      bottom: 0,
+                      zIndex: 2,
+                      padding: "22px 18px 12px",
+                      background: "linear-gradient(180deg, rgba(0,0,0,0) 0%, rgba(0,0,0,0.68) 100%)",
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 12,
+                      color: "#FFFFFF",
+                      fontSize: pt(Math.max(10.5, typo.captionPt - 0.5)),
+                    }}
+                  >
+                    <span className="min-w-0 truncate" style={{ fontWeight: 600 }}>
+                      {block.caption?.text ?? ""}
+                    </span>
+                    {sourceDomain && (
+                      <span
+                        style={{
+                          flexShrink: 0,
+                          fontFamily: theme.fontMono,
+                          fontSize: pt(9.5),
+                          opacity: 0.85,
+                          backgroundColor: "rgba(255,255,255,0.16)",
+                          padding: "1px 8px",
+                          borderRadius: 999,
+                        }}
+                      >
+                        {sourceDomain}
+                      </span>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {!isHeroVisual && imageFit === "contain" && (block.caption || sourceDomain) && (
+                <div
+                  style={{
+                    width: "100%",
+                    marginTop: 10,
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 12,
+                    fontSize: pt(typo.captionPt),
+                    color: hex8ToCss(theme.textMuted),
+                  }}
+                >
+                  <span className="min-w-0 truncate">
+                    {block.caption?.text ?? ""}
+                    {block.sampleNote ? ` · ${block.sampleNote}` : ""}
+                  </span>
+                  {sourceDomain && (
+                    <span style={{ flexShrink: 0, fontFamily: theme.fontMono, opacity: 0.8 }}>
+                      {sourceDomain}
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        }
+
         return (
           <div
             key={block.id}
@@ -2455,9 +2918,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
             }}
           >
             <div className="flex min-h-0 w-full flex-1 items-center justify-center">
-              {block.mediaKind === "image" && imgSrc ? (
-                <img src={imgSrc} alt={block.caption?.text ?? ""} className="max-h-full max-w-full rounded-lg object-contain" />
-              ) : block.mediaKind === "equation" && block.latex ? (
+              {block.mediaKind === "equation" && block.latex ? (
                 <div style={{ transform: "scale(1.8)" }}>
                   <EquationView latex={block.latex} />
                 </div>

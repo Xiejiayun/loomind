@@ -657,9 +657,21 @@ export function computeSlideLayout(
     footerH,
   );
 
+  const hasHeroVisual =
+    normalized.archetype === "hero-cover" &&
+    normalized.blocks.some(
+      (b) => b.kind === "visual-media" && b.mediaKind === "image" && Boolean(b.resourceId || b.imageUrl),
+    );
+
   if (normalized.archetype === "hero-cover") {
-    headerRect = makeRect(marginX, 132, Math.round(contentW * 0.88), 410);
-    bodyRect = makeRect(marginX, 608, contentW, 176);
+    if (hasHeroVisual) {
+      // Split editorial typography (left 54%) + gallery artwork frame (right 42%) above bottom metadata strip
+      headerRect = makeRect(marginX, 118, Math.round(contentW * 0.54), 456);
+      bodyRect = makeRect(marginX, 616, contentW, 168);
+    } else {
+      headerRect = makeRect(marginX, 132, Math.round(contentW * 0.88), 410);
+      bodyRect = makeRect(marginX, 608, contentW, 176);
+    }
   } else if (normalized.archetype === "section-divider") {
     headerRect = makeRect(marginX, 220, Math.round(contentW * 0.86), 350);
     bodyRect = makeRect(marginX, 590, contentW, 180);
@@ -689,7 +701,19 @@ export function computeSlideLayout(
   const blockRects: ComputedBlockRect[] = [];
   const blocks = normalized.blocks;
 
-  if (blocks.length === 1) {
+  if (hasHeroVisual) {
+    const visualX = marginX + Math.round(contentW * 0.58);
+    const visualW = contentW - Math.round(contentW * 0.58);
+    const visualRect = makeRect(visualX, 92, visualW, 492);
+    for (const blk of blocks) {
+      if (blk.kind === "visual-media") {
+        blockRects.push({ blockId: blk.id, kind: blk.kind, rect: visualRect });
+      } else {
+        const itemRects = layoutBlockItems(blk, bodyRect, normalized.variant, normalized.archetype);
+        blockRects.push({ blockId: blk.id, kind: blk.kind, rect: bodyRect, itemRects });
+      }
+    }
+  } else if (blocks.length === 1) {
     const blk = blocks[0];
     const itemRects = layoutBlockItems(blk, bodyRect, normalized.variant, normalized.archetype);
     blockRects.push({ blockId: blk.id, kind: blk.kind, rect: bodyRect, itemRects });
@@ -711,7 +735,7 @@ export function computeSlideLayout(
       const primaryIdx = diagramIdx >= 0 ? diagramIdx : 1;
 
       const primaryRatio = isSplitVisual
-        ? normalized.variant === "chart-dominant"
+        ? normalized.variant === "chart-dominant" || normalized.variant === "visual-focus"
           ? 0.62
           : 0.55
         : 0.58;

@@ -1800,15 +1800,14 @@ async function runProAiWithLifetime(
         : 0.4;
 
   const isPitch = isPitchAiIntent(req.intent);
-  const prompts = isPitch ? buildPitchPromptsForWorker(req, req.searchResults) : {
-    system: buildSystemPrompt(req),
-    user: buildUserPrompt(req, req.searchResults),
-  };
+  const prompts = isPitch
+    ? buildPitchPromptsForWorker(req, req.searchResults, req.researchBrief, req.searchImages)
+    : {
+        system: buildSystemPrompt(req),
+        user: buildUserPrompt(req, req.searchResults),
+      };
   const systemPrompt = `${prompts.system}\n${SEARCH_POLICY}`;
-  let userPrompt = prompts.user;
-  if (isPitch && req.intent !== "pitch_research_gap" && req.searchResults.length > 0) {
-    userPrompt += `\n\nUse the following web references to frame questions and identify evidence gaps. Ground slide claims in the supplied presentation materials.\n${formatSearchResults(req.searchResults)}`;
-  }
+  const userPrompt = prompts.user;
   const headers = {
     "Content-Type": "application/json",
     Authorization: `Bearer ${apiKey}`,
@@ -1953,7 +1952,7 @@ async function runProAiWithLifetime(
       return typeof choices?.[0]?.delta?.content === "string" ? choices[0].delta.content : null;
     }, signal);
     if (isPitch) {
-      await consumePitchTokenStream(tokens, req, emit, lifetime, req.searchResults);
+      await consumePitchTokenStream(tokens, req, emit, lifetime, req.searchResults, req.searchImages, req.researchBrief);
     } else {
       await consumeTextTokenStream(tokens, req, emit, lifetime, env);
     }
@@ -1984,7 +1983,7 @@ async function runProAiWithLifetime(
     if (fullText) yield fullText;
   }
   if (isPitch) {
-    await consumePitchTokenStream(singleChunk(), req, emit, lifetime, req.searchResults);
+    await consumePitchTokenStream(singleChunk(), req, emit, lifetime, req.searchResults, req.searchImages, req.researchBrief);
   } else {
     await consumeTextTokenStream(singleChunk(), req, emit, lifetime, env);
   }

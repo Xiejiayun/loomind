@@ -1386,4 +1386,288 @@ describe("Pitch v2 Core Engine (@loomind/core)", () => {
     });
     expect(outlineWithJa.success).toBe(true);
   });
+
+  it("Visual & Curatorial Guide Optimization: compiles Van-Gogh-style illustrated maps with Hero artwork, visual cards, preserved subtitles/callouts, VISUAL ASSETS digest, and zero bogus KPI risk tables", () => {
+    const artDoc = createDocument([
+      createSheet(
+        "s-vangogh",
+        "梵高经典作品导览",
+        createTopic("root", "梵高经典作品导览", {
+          subtitle: "从灯下的农家晚餐，到旋涡满布的夜空",
+          image: { resourceId: "img-starry", width: 800, height: 600, pos: "top" },
+          callout: {
+            id: "c-root",
+            title: {
+              type: "doc",
+              content: [
+                {
+                  type: "paragraph",
+                  content: [
+                    {
+                      type: "text",
+                      text: "只看三幅：先看《吃土豆的人》的手，再看《向日葵》的黄，最后沿《星月夜》的笔触走一圈。",
+                    },
+                  ],
+                },
+              ],
+            },
+          },
+          children: [
+            createTopic("b-indoor", "人物与室内", {
+              subtitle: "饭桌上的双手，卧室里倾斜的线条",
+              image: { resourceId: "img-bedroom", width: 800, height: 600, pos: "top" },
+              children: [
+                createTopic("w-potato", "《吃土豆的人》", {
+                  subtitle: "灯下最值得看的，不是土豆，而是手",
+                  properties: [
+                    { key: "年代", value: "1885年", kind: "text" },
+                    { key: "馆藏", value: "阿姆斯特丹梵高博物馆", kind: "text" },
+                  ],
+                }),
+                createTopic("w-bedroom", "《阿尔勒的卧室》", {
+                  subtitle: "床和地板把视线引向后端，平涂的色块又把空间拉回画面",
+                  properties: [
+                    { key: "年代", value: "1888年初版", kind: "text" },
+                    { key: "馆藏", value: "阿姆斯特丹梵高博物馆", kind: "text" },
+                  ],
+                }),
+              ],
+            }),
+            createTopic("b-flora", "花卉与田野", {
+              subtitle: "从瓶中的花心，到铺满画面的麦田",
+              image: { resourceId: "img-sunflowers", width: 800, height: 600, pos: "top" },
+              children: [
+                createTopic("w-sunflowers", "《向日葵》", {
+                  subtitle: "伦敦版的15朵花，同在一瓶，却有不同的黄",
+                  callout: {
+                    id: "c-sun",
+                    title: {
+                      type: "doc",
+                      content: [
+                        {
+                          type: "paragraph",
+                          content: [
+                            { type: "text", text: "《向日葵》不是单独一幅画；查馆藏时，要把版本和馆名一起记。" },
+                          ],
+                        },
+                      ],
+                    },
+                  },
+                  properties: [
+                    { key: "年代", value: "1888–1889年", kind: "text" },
+                    { key: "馆藏", value: "伦敦国家美术馆 (1888年版)", kind: "text" },
+                  ],
+                }),
+                createTopic("w-irises", "《鸢尾花》", {
+                  subtitle: "深紫色花丛里，一朵白花先抓住视线",
+                  properties: [
+                    { key: "年代", value: "1889年", kind: "text" },
+                    { key: "馆藏", value: "洛杉矶盖蒂博物馆", kind: "text" },
+                  ],
+                }),
+                createTopic("w-almond", "《盛开的杏花》", {
+                  subtitle: "送给新生侄子的画：浅色花枝伸向蓝天",
+                  properties: [
+                    { key: "年代", value: "1890年", kind: "text" },
+                    { key: "馆藏", value: "阿姆斯特丹梵高博物馆", kind: "text" },
+                  ],
+                }),
+                createTopic("w-crows", "《麦田群鸦》", {
+                  subtitle: "金黄的麦田与深蓝的天空之间，散着黑色鸦群",
+                  properties: [
+                    { key: "年代", value: "1890年", kind: "text" },
+                    { key: "馆藏", value: "阿姆斯特丹梵高博物馆", kind: "text" },
+                  ],
+                }),
+              ],
+            }),
+            createTopic("b-night", "夜景与灯光", {
+              subtitle: "灯照在街角，倒映在水里，也能在天空中转起来",
+              image: { resourceId: "img-starry", width: 800, height: 600, pos: "top" },
+              children: [
+                createTopic("w-cafe", "《夜晚的咖啡馆露台》", {
+                  subtitle: "阿尔勒街角的暖黄煤气灯，衬着深蓝夜空",
+                  properties: [
+                    { key: "年代", value: "1888年", kind: "text" },
+                    { key: "馆藏", value: "荷兰奥特洛·克勒勒-米勒博物馆", kind: "text" },
+                  ],
+                }),
+                createTopic("w-rhone", "《罗纳河上的星夜》", {
+                  subtitle: "岸边灯火在河面上拉出一道金色倒影",
+                  properties: [
+                    { key: "年代", value: "1888年", kind: "text" },
+                    { key: "馆藏", value: "巴黎奥赛博物馆", kind: "text" },
+                  ],
+                }),
+                createTopic("w-starry", "《星月夜》", {
+                  subtitle: "天空横向卷动，前景柏树像火焰一样向上伸展",
+                  properties: [
+                    { key: "年代", value: "1889年6月", kind: "text" },
+                    { key: "馆藏", value: "纽约现代艺术博物馆 (MoMA)", kind: "text" },
+                  ],
+                }),
+              ],
+            }),
+          ],
+        }),
+      ),
+    ]);
+
+    for (const [id, sha] of [
+      ["img-starry", "aaa111"],
+      ["img-bedroom", "bbb222"],
+      ["img-sunflowers", "ccc333"],
+    ] as const) {
+      artDoc.assets[id] = {
+        resourceId: id,
+        mimeType: "image/png",
+        width: 800,
+        height: 600,
+        sha256: sha,
+        dataBase64: "iVBORw0KGgo=",
+      };
+    }
+
+    // 1. Signal digest includes VISUAL ASSETS with resourceIds and does NOT emit bogus missing_metrics gap
+    const digest = extractPitchSignals(artDoc, "s-vangogh");
+    expect(digest.gaps.some((g) => g.kind === "missing_metrics")).toBe(false);
+    const serialized = serializePitchSignalDigest(digest);
+    expect(serialized).toContain("## VISUAL ASSETS");
+    expect(serialized).toContain('resourceId="img-starry"');
+    expect(serialized).toContain('resourceId="img-sunflowers"');
+
+    // 2. Smart compiler infers teaching_explainer, adds Hero visual, avoids dry corporate tables & bogus risk slide
+    const deck = compileSmartPitchDeck(artDoc, { locale: "zh" });
+    expect(deck.intent?.scenario).toBe("teaching_explainer");
+    expect(deck.slides.some((s) => s.archetype === "risk-action-plan")).toBe(false);
+    expect(deck.slides.some((s) => s.archetype === "comparison-matrix")).toBe(false);
+
+    const cover = deck.slides[0];
+    expect(cover.archetype).toBe("hero-cover");
+    expect(cover.variant).toBe("editorial-split-visual");
+    expect(cover.blocks.some((b) => b.kind === "visual-media" && b.mediaKind === "image" && b.resourceId === "img-starry")).toBe(true);
+
+    // Executive thesis slide does NOT prefix root title onto root callout and attaches distinct branch images on pillar cards
+    const thesis = deck.slides[1];
+    expect(thesis.archetype).toBe("executive-thesis");
+    const calloutBlk = thesis.blocks.find((b) => b.kind === "callout");
+    if (calloutBlk?.kind === "callout") {
+      expect(calloutBlk.content.text).toContain("只看三幅");
+      expect(calloutBlk.content.text).not.toContain("梵高经典作品导览:");
+    }
+    const pillarCards = thesis.blocks.find((b) => b.kind === "cards");
+    if (pillarCards?.kind === "cards") {
+      const cardResIds = pillarCards.items.map((it) => it.imageResourceId).filter(Boolean);
+      expect(cardResIds.length).toBeGreaterThanOrEqual(2);
+      expect(new Set(cardResIds).size).toBe(cardResIds.length);
+    }
+
+    // Visual branches keep evocative subtitles & child callout instead of discarding them
+    const floraSlide = deck.slides.find(
+      (s) => s.archetype !== "executive-thesis" && s.sourceTopicIds.includes("b-flora"),
+    );
+    expect(floraSlide).toBeDefined();
+    expect(floraSlide?.footerTakeaway?.text).toContain("《向日葵》不是单独一幅画");
+
+    // 3. Hero cover visual layout positions visual-media on the right without overlapping header
+    const layout = computeDeckLayout(deck);
+    const coverLayout = layout.slides[0];
+    const heroMediaRect = coverLayout.blockRects.find((b) => b.kind === "visual-media")?.rect;
+    expect(heroMediaRect).toBeDefined();
+    expect(heroMediaRect!.x).toBeGreaterThanOrEqual(coverLayout.headerRect.x + coverLayout.headerRect.w);
+
+    // 4. Schema validates verified external imageUrl on visual-media & cards and rejects data:/svg payloads
+    const validExtDeck: PitchDeckV2 = {
+      ...deck,
+      slides: [
+        {
+          ...deck.slides[0],
+          blocks: [
+            {
+              kind: "visual-media",
+              id: "ext-hero-img",
+              mediaKind: "image",
+              imageUrl: "https://upload.wikimedia.org/wikipedia/commons/starry-night.jpg",
+              imageSourceUrl: "https://commons.wikimedia.org/wiki/File:Starry_Night.jpg",
+              imageFit: "cover",
+            },
+            {
+              kind: "cards",
+              id: "ext-cards",
+              items: [
+                {
+                  id: "c-1",
+                  title: "《星月夜》",
+                  badge: "1889 · MoMA",
+                  imageUrl: "https://upload.wikimedia.org/wikipedia/commons/starry-night.jpg",
+                  imageAlt: "Starry Night",
+                  body: { text: "天空横向卷动", epistemic: "source", sourceRefs: [{ topicId: "w-starry" }] },
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+    expect(PitchDeckV2Schema.safeParse(validExtDeck).success).toBe(true);
+
+    const badBase64CardDeck: PitchDeckV2 = {
+      ...validExtDeck,
+      slides: [
+        {
+          ...validExtDeck.slides[0],
+          blocks: [
+            {
+              kind: "cards",
+              id: "bad-cards",
+              items: [
+                {
+                  id: "c-bad",
+                  title: "Bad",
+                  imageUrl: "data:image/png;base64,iVBORw0KGgo=",
+                  body: { text: "No inline data URI allowed", epistemic: "synthesis", sourceRefs: [] },
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+    expect(PitchDeckV2Schema.safeParse(badBase64CardDeck).success).toBe(false);
+
+    // 5. gcUnreferencedAssets retains assets referenced by card.imageResourceId
+    const cardAssetDoc = createDocument([
+      createSheet("s-card-gc", "Card GC", createTopic("root", "Card GC")),
+    ]);
+    const cardAsset = {
+      resourceId: "img-card-only",
+      mimeType: "image/png" as const,
+      width: 400,
+      height: 300,
+      sha256: "cardgc123",
+      dataBase64: "iVBORw0KGgo=",
+    };
+    const cardDeck = compileSmartPitchDeck(cardAssetDoc, { locale: "en" });
+    cardDeck.slides[0].blocks = [
+      {
+        kind: "cards",
+        id: "gc-cards",
+        items: [
+          {
+            id: "c1",
+            title: "Artwork",
+            imageResourceId: "img-card-only",
+            body: { text: "Protected asset", epistemic: "source", sourceRefs: [{ topicId: "root" }] },
+          },
+        ],
+      },
+    ];
+    const { nextDoc: savedCardDoc } = applyMindmapCommand(cardAssetDoc, {
+      type: "sheet/setPitchDeck",
+      sheetId: "s-card-gc",
+      pitchDeck: cardDeck,
+      assets: { "img-card-only": cardAsset },
+    });
+    expect(savedCardDoc.assets["img-card-only"]).toBeDefined();
+  });
 });

@@ -1418,4 +1418,202 @@ describe("Pitch v2 Worker security, streaming & quota fairness", () => {
     expect(gapEv?.degradedReason).toBe("unconfigured");
     expect(fetchMock).not.toHaveBeenCalled();
   });
+
+  it("enriches pitch_synthesize with verified web search + image search when opt_in_web is enabled, strips hallucinated imageUrls, and emits pitch_web_context", async () => {
+    const doc = makeDocWithPrivatePitchData();
+    const signalDigest = serializePitchSignalDigest(extractPitchSignals(doc, "sheet-1"), 16_000);
+    const intent = {
+      scenario: "teaching_explainer" as const,
+      density: "balanced" as const,
+      groundingMode: "opt_in_web" as const,
+      language: "en" as const,
+    };
+    const outline: PitchOutline = {
+      deckTitle: "Japan Expansion Visual Tour",
+      governingThought: "Ground every visual slide with verified imagery.",
+      intent,
+      slides: [
+        { slideId: "slide-1", order: 0, scqaStage: "cover", archetype: "hero-cover", headline: "Japan Expansion", objective: "Cover", sourceTopicIds: ["root"] },
+        { slideId: "slide-2", order: 1, scqaStage: "evidence", archetype: "bento-grid", headline: "Key Pillars", objective: "Cards", sourceTopicIds: ["b1"] },
+      ],
+    };
+
+    const verifiedImg1 = "https://upload.wikimedia.org/wikipedia/commons/tokyo-tower.jpg";
+    const verifiedImg2 = "https://upload.wikimedia.org/wikipedia/commons/kyoto-shrine.jpg";
+    const verifiedPage = "https://en.wikipedia.org/wiki/Tokyo";
+    const hallucinatedImg = "https://evil.example/fabricated.jpg";
+
+    const ndjsonSlides = [
+      JSON.stringify({
+        type: "slide",
+        index: 0,
+        slide: {
+          slideId: "slide-1",
+          archetype: "hero-cover",
+          headline: "Japan Expansion Visual Tour",
+          headlineEpistemic: "source",
+          blocks: [
+            {
+              kind: "cards",
+              id: "c-meta",
+              items: [{ id: "m1", title: "2 Pillars", body: { text: "Scope", epistemic: "source", sourceRefs: [{ topicId: "root" }] } }],
+            },
+          ],
+          speakerNotes: { talkingPoints: [], caveatsAndSources: [] },
+          sourceTopicIds: ["root"],
+          sourceHashes: {},
+        },
+      }),
+      JSON.stringify({
+        type: "slide",
+        index: 1,
+        slide: {
+          slideId: "slide-2",
+          archetype: "bento-grid",
+          headline: "Key Pillars",
+          headlineEpistemic: "source",
+          blocks: [
+            {
+              kind: "cards",
+              id: "c-pillars",
+              items: [
+                {
+                  id: "p1",
+                  title: "Kyoto Shrine",
+                  imageUrl: verifiedImg2,
+                  body: { text: "Verified image kept", epistemic: "source", sourceRefs: [{ topicId: "b1" }] },
+                },
+                {
+                  id: "p2",
+                  title: "Hallucinated Card",
+                  imageUrl: hallucinatedImg,
+                  body: { text: "Unverified URL stripped", epistemic: "synthesis", sourceRefs: [{ topicId: "b1" }] },
+                },
+              ],
+            },
+          ],
+          speakerNotes: { talkingPoints: [], caveatsAndSources: [] },
+          sourceTopicIds: ["b1"],
+          sourceHashes: {},
+        },
+      }),
+    ].join("\n") + "\n";
+
+    let capturedSynthesisInput = "";
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { tools?: unknown[]; input?: string };
+        // Search call via web_search_preview
+        if (Array.isArray(body.tools) && body.tools.length > 0) {
+          return Response.json({
+            status: "completed",
+            output: [
+              {
+                type: "web_search_call",
+                status: "completed",
+                action: {
+                  type: "search",
+                  sources: [
+                    {
+                      url: verifiedPage,
+                      title: "Tokyo Overview",
+                      snippet: "Tokyo has 23 special wards.",
+                      images: [
+                        { image_url: verifiedImg1, source_url: verifiedPage, title: "Tokyo Tower Japan Expansion" },
+                        { image_url: verifiedImg2, source_url: verifiedPage, title: "Kyoto Shrine" },
+                      ],
+                    },
+                  ],
+                },
+              },
+              {
+                type: "message",
+                content: [
+                  {
+                    type: "output_text",
+                    text: "Tokyo serves as Japan's commercial hub with 23 special wards.",
+                    annotations: [{ type: "url_citation", url: verifiedPage, title: "Tokyo Overview" }],
+                  },
+                ],
+              },
+            ],
+          });
+        }
+        // Main synthesis LLM call
+        capturedSynthesisInput = String(body.input ?? "");
+        return new Response(
+          `event: response.output_text.delta\ndata: ${JSON.stringify({ type: "response.output_text.delta", delta: ndjsonSlides })}\n\n`,
+          { status: 200, headers: { "Content-Type": "text/event-stream" } },
+        );
+      }),
+    );
+
+    const searchEnv = {
+      ...platform.env,
+      AUTH_ORIGIN: origin,
+      SESSION_SECRET: "test-secret",
+      PRO_LLM_BASE_URL: "https://pro-llm.test/v1",
+      PRO_LLM_API_KEY: "test-key",
+      PRO_LLM_MODEL: "gpt-test",
+      PRO_WEB_SEARCH_REQUIRED: "true",
+    } as unknown as Env;
+
+    const jobs: Promise<unknown>[] = [];
+    const res = await handleAi(
+      new Request(`${origin}/api/ai/stream`, {
+        method: "POST",
+        headers: { Origin: origin, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          tier: "pro",
+          intent: "pitch_synthesize",
+          prompt: "",
+          locale: "en",
+          pitchPayload: { stage: "synthesize", intent, signalDigest, outline },
+        }),
+      }),
+      searchEnv,
+      "pitch-web-media-user",
+      "/api/ai/stream",
+      { waitUntil: (p) => { jobs.push(p); } },
+    );
+    expect(res.status).toBe(200);
+    const events = parseSseEvents(await res.text());
+    await Promise.all(jobs);
+
+    // Synthesis prompt received verified images and research brief
+    expect(capturedSynthesisInput).toContain("<verified_search_images>");
+    expect(capturedSynthesisInput).toContain(verifiedImg1);
+    expect(capturedSynthesisInput).toContain("<web_research_brief>");
+
+    // Worker emitted pitch_web_context with sources + verified images
+    const webCtxEv = events.find((e) => e.event === "pitch_web_context")?.data as {
+      sources: Array<{ url: string }>;
+      images: Array<{ imageUrl: string }>;
+      researchBrief?: string;
+    };
+    expect(webCtxEv).toBeDefined();
+    expect(webCtxEv.sources.some((s) => s.url === verifiedPage)).toBe(true);
+    expect(webCtxEv.images.map((i) => i.imageUrl)).toEqual([verifiedImg1, verifiedImg2]);
+
+    const emittedSlides = events
+      .filter((e) => e.event === "pitch_slide")
+      .map((e) => (e.data as { slide: PitchDeckV2["slides"][number] }).slide);
+    expect(emittedSlides).toHaveLength(2);
+
+    // Hero cover automatically received an unused verified image via fallback when LLM omitted visual-media
+    const heroMedia = emittedSlides[0].blocks.find((b) => b.kind === "visual-media");
+    expect(heroMedia).toBeDefined();
+    if (heroMedia?.kind === "visual-media") {
+      expect(heroMedia.imageUrl).toBe(verifiedImg1);
+    }
+
+    // Bento cards kept verified imageUrl and stripped hallucinated imageUrl
+    const cardsBlk = emittedSlides[1].blocks[0];
+    expect(cardsBlk.kind).toBe("cards");
+    if (cardsBlk.kind === "cards") {
+      expect(cardsBlk.items[0].imageUrl).toBe(verifiedImg2);
+      expect(cardsBlk.items[1].imageUrl).toBeUndefined();
+    }
+  });
 });

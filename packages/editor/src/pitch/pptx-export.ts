@@ -706,7 +706,8 @@ async function renderBlockToPptx(args: RenderBlockArgs): Promise<void> {
       const rects = itemRects ?? [];
       const isCover = slideData.archetype === "hero-cover";
       const isKpi = slideData.archetype === "kpi-scorecard";
-      block.items.forEach((item, idx) => {
+      for (let idx = 0; idx < block.items.length; idx++) {
+        const item = block.items[idx];
         const r = rects[idx] ?? rect;
         const seriesHex = hex6(theme.seriesColors[idx % theme.seriesColors.length]);
 
@@ -723,19 +724,45 @@ async function renderBlockToPptx(args: RenderBlockArgs): Promise<void> {
             : { color: colors.borderHairHex, width: 1 },
         });
 
-        // Top series accent strip
-        slide.addShape(pptx.ShapeType.rect, {
-          x: r.xIn + 0.06,
-          y: r.yIn,
-          w: Math.max(0.2, r.wIn - 0.12),
-          h: isKpi ? 0.06 : isCover ? 0.035 : 0.045,
-          fill: { color: isCover ? colors.heroAccentHex : seriesHex },
-          line: { color: isCover ? colors.heroAccentHex : seriesHex, width: 0 },
-        });
+        // Optional Visual Card Top Image Banner (non-cover, non-KPI cards)
+        let cardVisualDataUrl: string | null = null;
+        if (!isCover && !isKpi && (item.imageResourceId || item.imageUrl)) {
+          if (item.imageResourceId && doc.assets[item.imageResourceId]) {
+            cardVisualDataUrl = await resolveAssetToDataUrl(doc.assets[item.imageResourceId]);
+          }
+          if (!cardVisualDataUrl && item.imageUrl) {
+            cardVisualDataUrl = await resolveSlideImageForPptx(item.imageUrl);
+          }
+        }
+
+        if (!cardVisualDataUrl) {
+          // Top series accent strip
+          slide.addShape(pptx.ShapeType.rect, {
+            x: r.xIn + 0.06,
+            y: r.yIn,
+            w: Math.max(0.2, r.wIn - 0.12),
+            h: isKpi ? 0.06 : isCover ? 0.035 : 0.045,
+            fill: { color: isCover ? colors.heroAccentHex : seriesHex },
+            line: { color: isCover ? colors.heroAccentHex : seriesHex, width: 0 },
+          });
+        }
 
         const padX = 0.2;
         let innerY = r.yIn + 0.16;
         const innerW = Math.max(0.5, r.wIn - padX * 2);
+
+        if (cardVisualDataUrl) {
+          const bannerH = Math.max(0.85, Math.min(1.65, r.hIn * 0.44));
+          slide.addImage({
+            data: cardVisualDataUrl,
+            x: r.xIn + 0.04,
+            y: r.yIn + 0.04,
+            w: Math.max(0.4, r.wIn - 0.08),
+            h: bannerH,
+            sizing: { type: "cover", w: Math.max(0.4, r.wIn - 0.08), h: bannerH },
+          });
+          innerY = r.yIn + bannerH + 0.14;
+        }
 
         if (isCover) {
           if (item.badge) {
@@ -766,7 +793,7 @@ async function renderBlockToPptx(args: RenderBlockArgs): Promise<void> {
             fit: "shrink",
             margin: 0,
           });
-          return;
+          continue;
         }
 
         if (isKpi && item.metric) {
@@ -833,16 +860,18 @@ async function renderBlockToPptx(args: RenderBlockArgs): Promise<void> {
             valign: "top",
             margin: 0,
           });
-          innerY += item.metric ? 0.36 : 0.28;
+          innerY += item.metric ? 0.36 : 0.26;
         }
 
-        const titleH = isCover ? Math.max(0.45, r.hIn - (innerY - r.yIn) - 0.12) : Math.min(0.65, r.hIn * 0.34);
+        const titleH = isCover
+          ? Math.max(0.45, r.hIn - (innerY - r.yIn) - 0.12)
+          : Math.min(cardVisualDataUrl ? 0.45 : 0.65, r.hIn * 0.34);
         slide.addText(item.title, {
           x: r.xIn + padX,
           y: innerY,
           w: innerW,
           h: safeTextHeight(titleH, item.title, locale),
-          fontSize: typo.cardTitlePt,
+          fontSize: cardVisualDataUrl ? Math.max(15, typo.cardTitlePt - 1) : typo.cardTitlePt,
           bold: true,
           fontFace: pickFontFace(item.title, theme, false, locale),
           color: colors.textPrimaryHex,
@@ -852,7 +881,7 @@ async function renderBlockToPptx(args: RenderBlockArgs): Promise<void> {
         });
 
         if (!isCover && item.body.text) {
-          const bodyY = innerY + Math.max(0.36, titleH * 0.82);
+          const bodyY = innerY + Math.max(0.32, titleH * 0.82);
           const sampleReserve = isKpi && item.metric?.sample ? 0.34 : 0.12;
           const availBodyH = Math.max(0.35, r.yIn + r.hIn - bodyY - sampleReserve);
           slide.addText(item.body.text, {
@@ -860,7 +889,7 @@ async function renderBlockToPptx(args: RenderBlockArgs): Promise<void> {
             y: bodyY,
             w: innerW,
             h: Math.min(availBodyH, safeTextHeight(availBodyH * 0.92, item.body.text, locale)),
-            fontSize: Math.max(14, typo.bodyPt - 1),
+            fontSize: Math.max(13, typo.bodyPt - (cardVisualDataUrl ? 2 : 1)),
             fontFace: pickFontFace(item.body.text, theme, false, locale),
             color: item.body.epistemic === "placeholder" ? colors.warnHex : colors.textSecondaryHex,
             valign: "top",
@@ -882,7 +911,7 @@ async function renderBlockToPptx(args: RenderBlockArgs): Promise<void> {
             margin: 0,
           });
         }
-      });
+      }
       return;
     }
 
@@ -1397,34 +1426,51 @@ async function renderBlockToPptx(args: RenderBlockArgs): Promise<void> {
     }
 
     case "visual-media": {
+      const isHeroMedia = slideData.archetype === "hero-cover";
       slide.addShape(pptx.ShapeType.roundRect, {
         x: rect.xIn,
         y: rect.yIn,
         w: rect.wIn,
         h: rect.hIn,
         rectRadius: 0.08,
-        fill: { color: colors.surfaceHex },
-        line: { color: colors.borderHairHex, width: 1 },
+        fill: isHeroMedia ? { color: "FFFFFF", transparency: 92 } : { color: colors.surfaceHex },
+        line: isHeroMedia
+          ? { color: "FFFFFF", transparency: 78, width: 1 }
+          : { color: colors.borderHairHex, width: 1 },
       });
 
-      const innerX = rect.xIn + 0.18;
-      const innerY = rect.yIn + 0.18;
-      const innerW = Math.max(0.5, rect.wIn - 0.36);
-      const innerH = Math.max(0.5, rect.hIn - (block.caption ? 0.64 : 0.36));
+      const innerX = rect.xIn + (isHeroMedia ? 0.1 : 0.18);
+      const innerY = rect.yIn + (isHeroMedia ? 0.1 : 0.18);
+      const innerW = Math.max(0.5, rect.wIn - (isHeroMedia ? 0.2 : 0.36));
+      const innerH = Math.max(0.5, rect.hIn - (block.caption ? (isHeroMedia ? 0.44 : 0.64) : isHeroMedia ? 0.2 : 0.36));
 
-      if (block.mediaKind === "image" && block.resourceId) {
-        const asset = doc.assets[block.resourceId];
-        const dataUrl = await resolveAssetToDataUrl(asset);
+      if (block.mediaKind === "image" && (block.resourceId || block.imageUrl)) {
+        const asset = block.resourceId ? doc.assets[block.resourceId] : undefined;
+        let dataUrl = asset ? await resolveAssetToDataUrl(asset) : null;
+        if (!dataUrl && block.imageUrl) {
+          dataUrl = await resolveSlideImageForPptx(block.imageUrl);
+        }
         if (dataUrl) {
-          const aspect = asset && asset.width > 0 && asset.height > 0 ? asset.width / asset.height : 4 / 3;
-          const fitted = fitContainedBox(innerX, innerY, innerW, innerH, aspect);
-          slide.addImage({
-            data: dataUrl,
-            x: fitted.x,
-            y: fitted.y,
-            w: fitted.w,
-            h: fitted.h,
-          });
+          if (block.imageFit === "cover" || isHeroMedia) {
+            slide.addImage({
+              data: dataUrl,
+              x: innerX,
+              y: innerY,
+              w: innerW,
+              h: innerH,
+              sizing: { type: "cover", w: innerW, h: innerH },
+            });
+          } else {
+            const aspect = asset && asset.width > 0 && asset.height > 0 ? asset.width / asset.height : 4 / 3;
+            const fitted = fitContainedBox(innerX, innerY, innerW, innerH, aspect);
+            slide.addImage({
+              data: dataUrl,
+              x: fitted.x,
+              y: fitted.y,
+              w: fitted.w,
+              h: fitted.h,
+            });
+          }
         } else {
           const fallback = block.caption?.text ?? (isZh ? "图片资源未内联" : "Image asset unavailable offline");
           slide.addText(fallback, {
@@ -1436,7 +1482,7 @@ async function renderBlockToPptx(args: RenderBlockArgs): Promise<void> {
             align: "center",
             valign: "middle",
             fontFace: pickFontFace(fallback, theme, false, locale),
-            color: colors.textMutedHex,
+            color: isHeroMedia ? colors.textMutedOnHeroHex : colors.textMutedHex,
           });
         }
       } else if (block.mediaKind === "chart" && block.chartType && block.categories && block.series) {
@@ -1515,7 +1561,7 @@ async function renderBlockToPptx(args: RenderBlockArgs): Promise<void> {
           h: safeTextHeight(0.28, block.caption.text, locale),
           fontSize: typo.captionPt,
           fontFace: pickFontFace(block.caption.text, theme, false, locale),
-          color: colors.textMutedHex,
+          color: isHeroMedia ? colors.textMutedOnHeroHex : colors.textMutedHex,
           valign: "top",
           margin: 0,
         });

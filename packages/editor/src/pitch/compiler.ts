@@ -135,6 +135,10 @@ interface ExtractedItem {
   metric?: SlideCardItem["metric"];
   icon?: string;
   span?: 1 | 2;
+  imageResourceId?: string;
+  imageUrl?: string;
+  imageSourceUrl?: string;
+  imageAlt?: string;
   extraCells?: Array<{ text: string; epistemic: "source" | "synthesis" | "placeholder"; sourceRefs: Array<{ topicId: string; field?: "title" | "subtitle" | "note" | "property" | "task" | "callout" | "summary" | "relationship" | "citation"; citationId?: string; locator?: string }> }>;
 }
 
@@ -178,6 +182,10 @@ function extractItemsFromBlocks(blocks: SlideBlock[]): ExtractedItem[] {
           metric: card.metric,
           icon: card.icon,
           span: card.span,
+          imageResourceId: card.imageResourceId,
+          imageUrl: card.imageUrl,
+          imageSourceUrl: card.imageSourceUrl,
+          imageAlt: card.imageAlt,
         });
       }
     } else if (blk.kind === "bullets") {
@@ -331,6 +339,10 @@ export function convertSlideArchetype(
       ...(item.metric ? { metric: item.metric } : {}),
       ...(item.icon ? { icon: item.icon } : {}),
       ...(item.span ? { span: item.span } : {}),
+      ...(item.imageResourceId ? { imageResourceId: item.imageResourceId } : {}),
+      ...(item.imageUrl ? { imageUrl: item.imageUrl } : {}),
+      ...(item.imageSourceUrl ? { imageSourceUrl: item.imageSourceUrl } : {}),
+      ...(item.imageAlt ? { imageAlt: item.imageAlt } : {}),
       body: {
         text: item.bodyText,
         epistemic: item.epistemic,

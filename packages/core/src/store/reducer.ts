@@ -883,6 +883,10 @@ function gcUnreferencedAssets(doc: MindmapDocument): void {
         for (const block of slide.blocks) {
           if (block.kind === "visual-media" && block.mediaKind === "image" && block.resourceId) {
             referenced.add(block.resourceId);
+          } else if (block.kind === "cards") {
+            for (const item of block.items) {
+              if (item.imageResourceId) referenced.add(item.imageResourceId);
+            }
           }
         }
       }
@@ -1656,6 +1660,19 @@ function applyMindmapCommandInternal(
             };
             break;
           }
+          if (cmd.assets) {
+            for (const asset of Object.values(cmd.assets)) {
+              const assetErr = validateAssetSafety(asset);
+              if (assetErr) {
+                rejected = assetErr;
+                break;
+              }
+            }
+            if (rejected) break;
+            for (const [resId, asset] of Object.entries(cmd.assets)) {
+              draft.assets[resId] = asset;
+            }
+          }
           sheet.pitchDeck = parsed.data;
           gcUnreferencedAssets(draft);
         }
@@ -1714,6 +1731,14 @@ function applyMindmapCommandInternal(
             message: parsed.error.issues[0]?.message ?? "Invalid PitchSlideV2 patch.",
           };
           break;
+        }
+        if (cmd.asset) {
+          const assetErr = validateAssetSafety(cmd.asset);
+          if (assetErr) {
+            rejected = assetErr;
+            break;
+          }
+          draft.assets[cmd.asset.resourceId] = cmd.asset;
         }
         // Preserve untouched slide object references so Immer patches & Loro per-slide sync only touch the edited slide
         sheet.pitchDeck = {

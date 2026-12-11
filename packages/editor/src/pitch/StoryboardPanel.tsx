@@ -16,6 +16,7 @@ import {
 import { CSS } from "@dnd-kit/utilities";
 import {
   AlertTriangle,
+  Globe,
   GripVertical,
   Loader2,
   Play,
@@ -27,6 +28,7 @@ import {
 import {
   ALL_SLIDE_ARCHETYPES,
   type PitchDensity,
+  type PitchGroundingMode,
   type PitchIntentConfig,
   type PitchOutline,
   type PitchOutlineSlide,
@@ -56,6 +58,12 @@ const DENSITIES: readonly PitchDensity[] = [
   "concise_exec",
   "balanced",
   "detailed_readahead",
+];
+
+const GROUNDING_MODES: readonly PitchGroundingMode[] = [
+  "map_only",
+  "with_sources",
+  "opt_in_web",
 ];
 
 export interface StoryboardPanelProps {
@@ -398,6 +406,45 @@ export const StoryboardPanel: React.FC<StoryboardPanelProps> = ({
             })}
           </div>
         </div>
+
+        {/* Web Search & Image Grounding Mode */}
+        {hasAi && (
+          <div className="md:col-span-2">
+            <div className="mb-1.5 flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1 text-[11px] font-semibold opacity-75">
+                <Globe className="h-3.5 w-3.5 text-indigo-500" />
+                {t.pitch.groundingModeLabel}
+              </span>
+              {intent.groundingMode === "opt_in_web" && (
+                <span className="text-[10.5px] font-medium text-indigo-500">
+                  {t.pitch.groundingOptInWebHint}
+                </span>
+              )}
+            </div>
+            <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3">
+              {GROUNDING_MODES.map((gm) => {
+                const active = intent.groundingMode === gm;
+                return (
+                  <button
+                    key={gm}
+                    type="button"
+                    disabled={readOnly}
+                    onClick={() => onIntentChange({ ...intent, groundingMode: gm })}
+                    className={`rounded-xl border px-3 py-2 text-left text-xs font-semibold transition ${
+                      active
+                        ? "border-indigo-500 bg-indigo-500/15 text-indigo-600 dark:text-indigo-300"
+                        : isDark
+                          ? "border-white/10 bg-white/5 text-slate-300 hover:bg-white/10"
+                          : "border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100"
+                    }`}
+                  >
+                    {t.pitch.groundingModes[gm] ?? gm}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
         {/* Optional Goal */}
         <div className="md:col-span-2">
