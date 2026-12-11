@@ -71,7 +71,7 @@ export function buildExternalImageAttachment(
   image: DeepPartial<AiTopicImage> | undefined,
 ): { image: NonNullable<MindmapTopic["image"]>; asset: InlineAsset } | null {
   const url = typeof image?.url === "string" ? image.url.trim() : "";
-  if (!url || url.length > 512 || !/^https:\/\//i.test(url) || !isSafeExternalAssetUrl(url)) {
+  if (!url || !/^https:\/\//i.test(url) || !isSafeExternalAssetUrl(url)) {
     return null;
   }
   const hash = stableShortHash(url);

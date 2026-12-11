@@ -446,7 +446,13 @@ describe("Wave 2 Worker hardening regressions", () => {
     expect((await req(`mindmaps/${mapId}`, "PUT", cookie, doc, { [OWNER_HEADER]: owner, "If-Match": '"0"' })).status).toBe(200);
 
     const safeImg1 = "https://images-assets.nasa.gov/image/PIA12345/PIA12345~medium.jpg";
-    const safeImg2 = "https://images-assets.nasa.gov/image/PIA12346/PIA12346~medium.jpg";
+    const safeImg2 = `https://images-assets.nasa.gov/image/PIA12346/PIA12346~medium.jpg?sig=${"x".repeat(600)}`;
+    const extraSafeImgs = Array.from({ length: 14 }, (_, idx) => ({
+      imageUrl: `https://images-assets.nasa.gov/image/PIA900${idx}/photo.jpg`,
+      sourceUrl: "https://www.nasa.gov/mars/",
+      title: `Mars ${idx + 1}`,
+      domain: "images-assets.nasa.gov",
+    }));
     const pageUrl = "https://www.nasa.gov/mars/";
 
     const saveRes = await req(`mindmaps/${mapId}/ai-chat`, "POST", cookie, {
@@ -460,7 +466,7 @@ describe("Wave 2 Worker hardening regressions", () => {
             {
               id: "web-search",
               phase: "search",
-              title: "Web search completed · 1 sources · 2 images",
+              title: "Web search completed · 1 sources · 16 images",
               status: "done",
               sources: [
                 { title: "NASA Mars", url: pageUrl, domain: "nasa.gov", sourceType: "official", imageUrl: safeImg1 },
@@ -468,6 +474,7 @@ describe("Wave 2 Worker hardening regressions", () => {
               images: [
                 { imageUrl: safeImg1, sourceUrl: pageUrl, title: "Rover", domain: "images-assets.nasa.gov" },
                 { imageUrl: safeImg2, sourceUrl: pageUrl, title: "Horizon", domain: "images-assets.nasa.gov" },
+                ...extraSafeImgs,
                 { imageUrl: "http://127.0.0.1/private.png", sourceUrl: pageUrl, title: "SSRF" },
               ],
             },
@@ -492,6 +499,7 @@ describe("Wave 2 Worker hardening regressions", () => {
     expect(searchStep?.images).toEqual([
       { imageUrl: safeImg1, sourceUrl: pageUrl, title: "Rover", domain: "images-assets.nasa.gov" },
       { imageUrl: safeImg2, sourceUrl: pageUrl, title: "Horizon", domain: "images-assets.nasa.gov" },
+      ...extraSafeImgs,
     ]);
 
     const headersText = await readFile(new URL("../public/_headers", import.meta.url), "utf8");

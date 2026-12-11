@@ -802,6 +802,37 @@ describe("@loomind/ai Wave 2: intent spec, passage extraction, rich streaming, u
     expect(finalDoc.assets[childTopic.image!.resourceId]?.externalUrl).toBe(img2);
   });
 
+  it("accepts verified external image URLs longer than 512 characters end-to-end", () => {
+    const doc = createDocument([createSheet("s1", "Gallery", createTopic("root", "Gallery"))]);
+    const adapter = new LocalImmerSyncAdapter(doc);
+    const longSignedUrl = `https://cdn.example.com/photos/mars-rover.jpg?signature=${"a".repeat(640)}&expires=1999999999`;
+    expect(longSignedUrl.length).toBeGreaterThan(680);
+
+    const sanitized = sanitizeAiMindmapPartial({
+      title: "Mars Gallery",
+      root: {
+        title: "Mars Gallery",
+        image: { url: longSignedUrl, alt: "Signed Mars Photo", pos: "top" },
+      },
+    });
+    expect(sanitized.root?.image?.url).toBe(longSignedUrl);
+
+    const { repaired, report } = evaluateAndRepairGeneratedMap(
+      sanitized,
+      null,
+      [],
+      [],
+      [longSignedUrl],
+    );
+    expect(repaired.root?.image?.url).toBe(longSignedUrl);
+    expect(report.issues.some((i) => i.code === "UNVERIFIED_IMAGE_STRIPPED")).toBe(false);
+
+    reconcileStreamingTree(adapter, "s1", "root", repaired.root, "long-img");
+    const finalDoc = adapter.getDocument();
+    const rootTopic = finalDoc.sheets[0].rootTopic;
+    expect(finalDoc.assets[rootTopic.image!.resourceId]?.externalUrl).toBe(longSignedUrl);
+  });
+
   it("computes depth and concreteness metrics and flags flat/vague non-executive maps", () => {
     const standardSpec = MindmapIntentSpecSchema.parse({
       topic: "Beijing 5-Day Itinerary",

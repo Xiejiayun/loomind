@@ -163,6 +163,27 @@ describe("collectSearchImages", () => {
     expect(collectSearchImages(undefined)).toEqual([]);
     expect(collectSearchImages([{ id: "plan", phase: "plan", title: "Plan", status: "done" }])).toEqual([]);
   });
+
+  it("preserves long signed HTTPS image URLs (> 512 chars) and deduplicates size-variant duplicates", () => {
+    const longImg = `https://cdn.example.com/signed/photo.jpg?token=${"z".repeat(600)}`;
+    const steps: AiExecutionStep[] = [
+      {
+        id: "media-search",
+        phase: "search",
+        title: "Found images",
+        status: "done",
+        images: [
+          { imageUrl: longImg, title: "Signed High-Res" },
+          { imageUrl: "https://images.example.com/hero.jpg?w=1200&q=90", title: "Hero Large" },
+          { imageUrl: "https://images.example.com/hero.jpg?w=400&q=60", title: "Hero Small Duplicate" },
+        ],
+      },
+    ];
+    expect(collectSearchImages(steps)).toEqual([
+      { imageUrl: longImg, title: "Signed High-Res", domain: "cdn.example.com" },
+      { imageUrl: "https://images.example.com/hero.jpg?w=1200&q=90", title: "Hero Large", domain: "images.example.com" },
+    ]);
+  });
 });
 
 describe("AI Chat user-facing simplification", () => {

@@ -439,7 +439,7 @@ export function buildSystemPrompt(req: GroundedAiRequest | WorkerAiRequest): str
         ? ["- Grounded evidence & provenance: Whenever a node relies on facts, numbers, or claims from the supplied Web search results (including `social` X posts) or Grounded source passages, set `origin: 'source'` and attach `citations` referencing ONLY exact provided URLs (`sourceKind: 'search'`/`'web'`) or exact passage `id`s (`sourceKind: 'pdf'`/`'text'`) with concise quotes — NEVER invent or modify URLs."]
         : ["- Citations rule: Omit `citations` when no external search results or source passages were provided — never fabricate URLs or fake references."]),
       ...(hasSearchImages
-        ? ["- Verified visual imagery: Verified HTTPS image URLs from live image search are provided. Attach relevant images to the central root topic or up to 3 pivotal depth-1/depth-2 nodes using `image: {\"url\":\"<exact provided imageUrl>\",\"sourceUrl\":\"<optional sourceUrl>\",\"alt\":\"<short caption>\",\"pos\":\"top\"}` whenever they visually clarify the topic. NEVER invent, alter, or guess image URLs — only use exact `imageUrl` values from the supplied Verified search images list."]
+        ? ["- Verified visual imagery: Verified HTTPS image URLs from live image search are provided. Attach relevant images to the central root topic and any pivotal nodes where visual imagery genuinely clarifies the subject using `image: {\"url\":\"<exact provided imageUrl>\",\"sourceUrl\":\"<optional sourceUrl>\",\"alt\":\"<short caption>\",\"pos\":\"top\"}` (each image used at most once, keeping the canvas visually balanced). NEVER invent, alter, or guess image URLs — only use exact `imageUrl` values from the supplied Verified search images list."]
         : ["- Image rule: Do not attach `image` unless exact verified image URLs were supplied."]),
       ...(hasRelatedKnowledge
         ? ["- Personal knowledge continuity: Related notes from the user's own past mind maps are provided as background context; weave relevant prior decisions or cross-links where helpful without forcing unrelated topics."]
@@ -914,7 +914,7 @@ async function runCouncilChallengerPass(
   }
 }
 
-const MAX_PROGRESSIVE_IMAGES_ATTACHED = 4;
+const CHAT_MEDIA_GRACE_MS = 5_000;
 
 interface MapImageCandidateNode {
   path: string;
@@ -948,7 +948,7 @@ function collectMapNodesForImages(root: Record<string, unknown>): MapImageCandid
     if (title && !node.image) {
       nodes.push({ path, depth, title, ...(subtitle ? { subtitle } : {}), node });
     }
-    if (depth >= 2 || !Array.isArray(node.children)) return;
+    if (!Array.isArray(node.children)) return;
     for (let i = 0; i < node.children.length; i++) {
       const child = node.children[i];
       if (child && typeof child === "object" && !Array.isArray(child)) {
@@ -961,16 +961,17 @@ function collectMapNodesForImages(root: Record<string, unknown>): MapImageCandid
 }
 
 /**
- * Pure deterministic fallback matcher that maps verified search images to root & top-level
- * nodes by lexical overlap (with root guaranteed the first hero image when available).
+ * Pure deterministic fallback matcher that maps verified search images to relevant
+ * nodes by lexical overlap (with root and primary branches prioritized when available).
  */
 export function matchImagesToMapNodesHeuristically(
   candidates: readonly MapImageCandidateNode[],
   images: readonly SearchImageResult[],
-  maxAttachments = MAX_PROGRESSIVE_IMAGES_ATTACHED,
+  maxAttachments?: number,
 ): Map<string, SearchImageResult> {
   const assignments = new Map<string, SearchImageResult>();
-  if (candidates.length === 0 || images.length === 0 || maxAttachments <= 0) return assignments;
+  const limit = maxAttachments === undefined ? images.length : Math.min(maxAttachments, images.length);
+  if (candidates.length === 0 || images.length === 0 || limit <= 0) return assignments;
 
   const usedPaths = new Set<string>();
   const usedImages = new Set<string>();
@@ -999,20 +1000,20 @@ export function matchImagesToMapNodesHeuristically(
   }
   pairs.sort((a, b) => b.score - a.score || a.depth - b.depth);
   for (const pair of pairs) {
-    if (assignments.size >= maxAttachments) break;
+    if (assignments.size >= limit) break;
     if (usedPaths.has(pair.path) || usedImages.has(pair.image.imageUrl)) continue;
     assignments.set(pair.path, pair.image);
     usedPaths.add(pair.path);
     usedImages.add(pair.image.imageUrl);
   }
 
-  // Pass 2: always attach the top remaining verified image to the root (hero) and prominent depth-1 branches
-  // up to `Math.min(maxAttachments, images.length)` so visual enrichment visibly lands on the canvas.
-  const orderedFallback = [...candidates].sort((a, b) => a.depth - b.depth);
+  // Pass 2: fallback attach remaining verified images to root and depth-1 branches
+  // when lexical overlap didn't match enough nodes, keeping visual balance without flooding deep leaves.
+  const fallbackCap = Math.min(limit, 1 + candidates.filter((c) => c.depth === 1).length);
+  const orderedFallback = [...candidates].filter((c) => c.depth <= 1).sort((a, b) => a.depth - b.depth);
   for (const cand of orderedFallback) {
-    if (assignments.size >= maxAttachments) break;
+    if (assignments.size >= fallbackCap) break;
     if (usedPaths.has(cand.path)) continue;
-    if (cand.depth > 1 && assignments.size >= 1) break;
     const nextImg = images.find((img) => !usedImages.has(img.imageUrl));
     if (!nextImg) break;
     assignments.set(cand.path, nextImg);
@@ -1049,12 +1050,12 @@ async function resolveImageAssignmentsWithFastModel(
             {
               role: "system",
               content:
-                'Match verified search images to the most relevant mind-map nodes (at most 4 assignments, each image used at most once). Output ONLY valid JSON: {"assignments":[{"path":"0","imageIndex":0,"alt":"short caption"}]}. Only pick pairs where the image genuinely clarifies the node.',
+                'Match verified search images to the most relevant mind-map nodes (each image and each node used at most once; assign as many or as few as genuinely clarify the nodes while keeping the canvas visually clear). Output ONLY valid JSON: {"assignments":[{"path":"0","imageIndex":0,"alt":"short caption"}]}. Only pick pairs where the image genuinely clarifies the node.',
             },
             {
               role: "user",
               content: JSON.stringify({
-                nodes: candidates.slice(0, 18).map((c) => ({
+                nodes: candidates.map((c) => ({
                   path: c.path,
                   title: c.title,
                   ...(c.subtitle ? { subtitle: c.subtitle } : {}),
@@ -1068,7 +1069,7 @@ async function resolveImageAssignmentsWithFastModel(
             },
           ],
           temperature: 0.1,
-          max_tokens: 320,
+          max_tokens: 1024,
         }),
         signal: deadline,
       }),
@@ -1079,7 +1080,7 @@ async function resolveImageAssignmentsWithFastModel(
       await cancelAiBody(response.body);
       return null;
     }
-    const rawText = await readAiText(response, deadline, 32 * 1024);
+    const rawText = await readAiText(response, deadline, 64 * 1024);
     const body = JSON.parse(rawText) as { choices?: Array<{ message?: { content?: string } }> };
     const content = body.choices?.[0]?.message?.content;
     const parsed = content ? (parsePartialJsonLoose(content) as { assignments?: unknown } | null) : null;
@@ -1089,7 +1090,6 @@ async function resolveImageAssignmentsWithFastModel(
     const assignments = new Map<string, SearchImageResult>();
     const usedImages = new Set<number>();
     for (const item of parsed.assignments) {
-      if (assignments.size >= MAX_PROGRESSIVE_IMAGES_ATTACHED) break;
       if (!item || typeof item !== "object" || Array.isArray(item)) continue;
       const obj = item as { path?: unknown; imageIndex?: unknown; alt?: unknown };
       const path = typeof obj.path === "string" ? obj.path.trim() : "";
@@ -1144,13 +1144,12 @@ async function applyProgressiveMediaEnrichment(
   }
 
   const enrichStep = { id: "media-enrich", phase: "execute" };
-  const imageGoalCount = Math.min(media.images.length, MAX_PROGRESSIVE_IMAGES_ATTACHED);
   emit("step", {
     ...enrichStep,
     status: "running",
     title: isEn
-      ? `Adding ${imageGoalCount} ${imageGoalCount === 1 ? "image" : "images"} to map…`
-      : `正在为导图补充 ${imageGoalCount} 张图片…`,
+      ? `Matching ${media.images.length} ${media.images.length === 1 ? "image" : "images"} to map…`
+      : `正在为导图匹配 ${media.images.length} 张图片…`,
   });
 
   const modelAssignments = env
@@ -1158,7 +1157,7 @@ async function applyProgressiveMediaEnrichment(
     : null;
   signal.throwIfAborted();
   const assignments =
-    modelAssignments ?? matchImagesToMapNodesHeuristically(candidates, media.images, MAX_PROGRESSIVE_IMAGES_ATTACHED);
+    modelAssignments ?? matchImagesToMapNodesHeuristically(candidates, media.images);
 
   const byPath = new Map<string, MapImageCandidateNode>(candidates.map((c) => [c.path, c]));
   let attachedCount = 0;
@@ -1414,7 +1413,53 @@ async function consumeTextTokenStream(
     emit("commands", { ops });
   }
   let extraApplied = 0;
-  if (req.pendingMediaSearch && req.intent !== "chat" && req.targetTopicId) {
+  if (req.pendingMediaSearch && req.intent === "chat") {
+    // Allow an in-flight background image search a brief grace window in chat turns so
+    // discovered images still surface in the chat gallery without stalling fast replies.
+    const wantsImages = /(?:图|图片|配图|照片|插图|示意图|架构图|截图|海报|封面|\b(?:image|images|photo|photos|picture|pictures|visual|visuals|diagram|illustration)\b)/i.test(req.prompt);
+    const graceSignal = wantsImages
+      ? lifetime.signal
+      : AbortSignal.any([lifetime.signal, AbortSignal.timeout(CHAT_MEDIA_GRACE_MS)]);
+    try {
+      const media = await abortable(req.pendingMediaSearch, graceSignal);
+      lifetime.signal.throwIfAborted();
+      const heroImage = media.images[0];
+      const alreadyAttachedImage = ops.some(
+        (op) =>
+          op &&
+          typeof op === "object" &&
+          ((op as { kind?: unknown }).kind === "setImage" ||
+            ((op as { kind?: unknown }).kind === "addChildren" &&
+              Array.isArray((op as { items?: unknown }).items) &&
+              (op as { items: Array<{ image?: unknown }> }).items.some((item) => Boolean(item?.image)))),
+      );
+      if (wantsImages && heroImage && !alreadyAttachedImage && req.targetTopicId) {
+        const isEn = Boolean(req.locale && !isChineseLocale(req.locale));
+        const imgOp = {
+          kind: "setImage",
+          targetTopicId: req.targetTopicId,
+          image: {
+            url: heroImage.imageUrl,
+            ...(heroImage.sourceUrl ? { sourceUrl: heroImage.sourceUrl } : {}),
+            ...(heroImage.title ? { alt: heroImage.title.slice(0, 120) } : {}),
+            pos: "top",
+          },
+        };
+        emit("commands", { ops: [imgOp] });
+        extraApplied = 1;
+        emit("step", {
+          id: "media-enrich",
+          phase: "execute",
+          status: "done",
+          count: 1,
+          title: isEn ? "Added image to topic" : "已为节点添加图片",
+        });
+      }
+    } catch {
+      if (lifetime.signal.aborted) throw lifetime.signal.reason;
+      req.cancelPendingMediaSearch?.();
+    }
+  } else if (req.pendingMediaSearch && req.intent !== "chat" && req.targetTopicId) {
     try {
       const media = await abortable(req.pendingMediaSearch, lifetime.signal);
       lifetime.signal.throwIfAborted();

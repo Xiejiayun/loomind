@@ -236,4 +236,67 @@ describe("ai-search query refinement and official-source ranking", () => {
       imageUrl: "https://images-assets.nasa.gov/image/webb-1/webb-1~medium.jpg",
     }));
   });
+
+  it("does not cap image count or URL length, deduplicates size variants, and filters low-quality icons/favicons", () => {
+    const plan = buildSearchPlan({
+      tier: "pro",
+      intent: "generate_map",
+      prompt: "Comprehensive architecture gallery",
+      targetTopicId: "root",
+    });
+
+    const longSignedQuery = `sig=${"a".repeat(620)}&expires=1999999999`;
+    const longImageUrl = `https://cdn.example.com/photos/signed-hero.jpg?${longSignedQuery}`;
+    expect(longImageUrl.length).toBeGreaterThan(600);
+
+    const sources = [
+      // 10 distinct high-res images (exceeding legacy 6-image cap)
+      ...Array.from({ length: 10 }, (_, idx) => ({
+        url: `https://gallery.example.com/item-${idx + 1}`,
+        title: `Gallery Photo ${idx + 1}`,
+        image_url: `https://images.example.com/photo-${idx + 1}.jpg?w=1200`,
+      })),
+      // Duplicate of item 1 with a different width/quality param -> should deduplicate
+      {
+        url: "https://gallery.example.com/item-1-small",
+        title: "Gallery Photo 1 Duplicate",
+        image_url: "https://images.example.com/photo-1.jpg?w=400&q=70",
+      },
+      // Very long signed HTTPS image URL (> 512 chars) -> should be kept
+      {
+        url: "https://gallery.example.com/signed",
+        title: "Long Signed Photo",
+        image_url: longImageUrl,
+      },
+      // Low-quality favicon / svg / tiny thumbnail -> should be filtered out
+      {
+        url: "https://gallery.example.com/noise",
+        title: "Site Assets",
+        images: [
+          "https://gallery.example.com/favicon.ico",
+          "https://gallery.example.com/assets/logo.svg",
+          "https://gallery.example.com/icons/badge.png",
+          "https://images.example.com/tiny-avatar.png?w=32",
+        ],
+      },
+    ];
+
+    const grokPayload = {
+      status: "completed",
+      output: [
+        {
+          type: "web_search_call",
+          status: "completed",
+          action: { type: "search", sources },
+        },
+      ],
+    };
+
+    const parsed = parseGrokMediaSearchResponse(grokPayload, plan, { requireImageSearch: true });
+    expect(parsed.images).toHaveLength(11);
+    expect(parsed.images.some((img) => img.imageUrl === longImageUrl)).toBe(true);
+    expect(parsed.images.filter((img) => img.imageUrl.includes("/photo-1.jpg"))).toHaveLength(1);
+    expect(parsed.images.some((img) => img.imageUrl.includes("favicon") || img.imageUrl.endsWith(".svg") || img.imageUrl.includes("/icons/") || img.imageUrl.includes("w=32"))).toBe(false);
+    expect(isPublicHttpsImageUrl(longImageUrl)).toBe(true);
+  });
 });

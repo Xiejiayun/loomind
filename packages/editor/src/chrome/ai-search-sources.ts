@@ -2,7 +2,7 @@ import type { AiExecutionStep, AiSearchImage, AiSearchSource } from "@loomind/ai
 
 function isPublicHttpsSearchImageUrl(raw: string): boolean {
   const trimmed = raw.trim();
-  if (!trimmed || trimmed.length > 512) return false;
+  if (!trimmed) return false;
   try {
     const parsed = new URL(trimmed);
     if (parsed.protocol !== "https:") return false;
@@ -88,6 +88,27 @@ export function collectSearchSources(steps: AiExecutionStep[] | undefined): AiSe
   return sources;
 }
 
+const IMAGE_DEDUPE_VARIANT_PARAMS = new Set([
+  "w", "width", "h", "height", "size", "s", "q", "quality",
+  "dpr", "fit", "crop", "auto", "fm", "format", "resize", "scale", "zoom",
+]);
+
+function normalizeSearchImageDedupeKey(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    parsed.hash = "";
+    parsed.hostname = parsed.hostname.toLowerCase();
+    const kept = [...parsed.searchParams.entries()]
+      .filter(([key]) => !IMAGE_DEDUPE_VARIANT_PARAMS.has(key.toLowerCase()))
+      .sort(([a], [b]) => a.localeCompare(b));
+    parsed.search = "";
+    for (const [k, v] of kept) parsed.searchParams.append(k, v);
+    return parsed.href;
+  } catch {
+    return rawUrl.trim();
+  }
+}
+
 export function collectSearchImages(steps: AiExecutionStep[] | undefined): AiSearchImage[] {
   if (!steps?.length) return [];
   const images: AiSearchImage[] = [];
@@ -101,8 +122,10 @@ export function collectSearchImages(steps: AiExecutionStep[] | undefined): AiSea
   }) => {
     if (typeof raw.imageUrl !== "string") return;
     const imageUrl = raw.imageUrl.trim();
-    if (!imageUrl || seen.has(imageUrl) || !isPublicHttpsSearchImageUrl(imageUrl)) return;
-    seen.add(imageUrl);
+    if (!imageUrl || !isPublicHttpsSearchImageUrl(imageUrl)) return;
+    const dedupeKey = normalizeSearchImageDedupeKey(imageUrl);
+    if (seen.has(dedupeKey)) return;
+    seen.add(dedupeKey);
     const sourceUrl =
       typeof raw.sourceUrl === "string" && /^https?:\/\//i.test(raw.sourceUrl.trim())
         ? raw.sourceUrl.trim()

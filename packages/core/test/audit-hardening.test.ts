@@ -161,6 +161,21 @@ describe("Core audit hardening regressions", () => {
     expect(isSafeExternalAssetUrl("/api/mindmaps/../../secrets")).toBe(false);
     expect(isSafeExternalAssetUrl("/api/mindmaps/map-1/assets/img-1")).toBe(true);
     expect(isSafeExternalAssetUrl("https://cdn.example.com/a.png")).toBe(true);
+    const longSignedExtUrl = `https://cdn.example.com/signed/a.png?token=${"x".repeat(600)}`;
+    expect(isSafeExternalAssetUrl(longSignedExtUrl)).toBe(true);
+
+    const docWithLongExtUrl = structuredClone(doc);
+    docWithLongExtUrl.assets["long-ext"] = {
+      resourceId: "long-ext",
+      mimeType: "image/png",
+      width: 10,
+      height: 10,
+      sha256: "b".repeat(64),
+      dataBase64: "",
+      externalUrl: longSignedExtUrl,
+    };
+    expect(safeParseMindmapDocument(docWithLongExtUrl).success).toBe(true);
+    expect(MindmapDocumentSchema.safeParse(docWithLongExtUrl).success).toBe(true);
 
     const docWithBadExtUrl = structuredClone(doc);
     docWithBadExtUrl.assets["bad-ext"] = {

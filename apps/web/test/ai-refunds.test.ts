@@ -278,6 +278,89 @@ describe("required Pro web search through the Worker", () => {
     expect(events.some((e) => e.event === "error")).toBe(false);
     expect(events.at(-1)?.event).toBe("done");
   });
+
+  it("allows in-flight Grok image search to finish in chat turns and attaches hero image when user asks for images", async () => {
+    const env = {
+      ...requiredEnv(),
+      PRO_CRITIC_BASE_URL: "https://grok-chat.test/v1",
+      PRO_CRITIC_API_KEY: "grok-key",
+      PRO_CRITIC_MODEL: "grok-4.7",
+    };
+    const nasaImage = "https://images-assets.nasa.gov/image/PIA99999/PIA99999~large.jpg";
+    const nasaPage = "https://www.nasa.gov/mars/";
+    const chatReply = {
+      plan: { goal: "Add mars photo", steps: ["Find mars image"] },
+      message: "已为你找到火星探测器的实拍图。",
+      summary: "补充火星配图",
+      ops: [],
+    };
+    let resolveGrok!: (response: Response) => void;
+    const grokDeferred = new Promise<Response>((resolve) => {
+      resolveGrok = resolve;
+    });
+    const realFetch = globalThis.fetch;
+    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (url === "https://grok-chat.test/v1/responses") {
+        return grokDeferred;
+      }
+      if (url === endpoint) {
+        const body = JSON.parse(String(init?.body)) as { tool_choice?: string };
+        if (body.tool_choice === "required") {
+          return Promise.resolve(Response.json({
+            status: "completed",
+            output: [{ type: "web_search_call", status: "completed", action: { type: "search" } }],
+          }));
+        }
+        // Release Grok shortly after chat model returns
+        setTimeout(() => {
+          resolveGrok(Response.json({
+            status: "completed",
+            output: [{
+              type: "web_search_call",
+              status: "completed",
+              action: {
+                type: "search",
+                sources: [{ url: nasaPage, title: "Mars Photo", image_url: nasaImage }],
+              },
+            }],
+          }));
+        }, 20);
+        return Promise.resolve(Response.json({ output_text: JSON.stringify(chatReply) }));
+      }
+      if (url.startsWith("https:")) throw new Error(`Unexpected upstream: ${url}`);
+      return realFetch(input, init);
+    });
+
+    const events = await stream(env, {
+      intent: "chat",
+      prompt: "给这个节点找几张火星配图",
+      targetTopicId: "topic-mars",
+    });
+
+    expect(events).toContainEqual({
+      event: "step",
+      data: expect.objectContaining({
+        id: "media-search",
+        phase: "search",
+        status: "done",
+        images: expect.arrayContaining([expect.objectContaining({ imageUrl: nasaImage })]),
+      }),
+    });
+    expect(events).toContainEqual({
+      event: "commands",
+      data: {
+        ops: [
+          expect.objectContaining({
+            kind: "setImage",
+            targetTopicId: "topic-mars",
+            image: expect.objectContaining({ url: nasaImage }),
+          }),
+        ],
+      },
+    });
+    expect(events.at(-1)?.event).toBe("done");
+  });
 });
 
 describe("pro stream quota cleanup with local D1", () => {
