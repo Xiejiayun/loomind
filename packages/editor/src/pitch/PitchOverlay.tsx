@@ -742,6 +742,10 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
   const persistDeck = useCallback(
     (nextDeck: PitchDeckV2, coalesceKey?: string, extraAssets?: Record<string, InlineAsset>) => {
       if (readOnlyRef.current || !mountedRef.current) return;
+      // Bulk edits (including hide/reorder) supersede a slide's old AI snapshot.
+      // Deck synthesis has no slide-scoped owner and keeps its completion path.
+      if (requestSlideRef.current) cancelAiRequest();
+      setPendingSlideProposal(null);
       dispatch(
         {
           type: "sheet/setPitchDeck",
@@ -755,7 +759,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
         coalesceKey ? { coalesceKey } : undefined,
       );
     },
-    [dispatch, sheet.id],
+    [dispatch, sheet.id, cancelAiRequest],
   );
 
   const handlePatchCurrentSlide = useCallback(

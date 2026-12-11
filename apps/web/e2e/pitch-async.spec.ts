@@ -123,6 +123,21 @@ test("a manual edit supersedes an in-flight rewrite of the same slide", async ({
   await expect(page.getByRole("button", { name: "AI Refine", exact: true })).toBeEnabled();
 });
 
+test("hiding a slide supersedes a rewrite instead of allowing it to unhide the slide", async ({ page }) => {
+  await openAsyncPitch(page);
+  const routes: Route[] = [];
+  await page.route("**/api/ai/stream", (route) => { routes.push(route); });
+  await startRefine(page);
+  await expect.poll(() => routes.length).toBe(1);
+  const cancelled = page.waitForEvent("requestfailed", { predicate: (request) => request === routes[0].request() });
+  await page.getByRole("button", { name: "Skip slide in presentation", exact: true }).first().click();
+  await cancelled;
+  await returnSlidePatch(routes[0], "Obsolete visible slide");
+  await expect(page.getByRole("button", { name: "Include slide in presentation", exact: true })).toHaveCount(1);
+  await expect(page.getByRole("button", { name: "Accept", exact: true })).toBeHidden();
+  await expect(page.locator(".mindmap-pitch-slide")).toContainText("Original decision");
+});
+
 test("invalid slide images show an error and a valid retry can be applied", async ({ page }) => {
   await openAsyncPitch(page);
   const stage = page.locator(".mindmap-pitch-slide");
