@@ -63,6 +63,9 @@ export interface PitchGroundingContext {
   rootTopicId: string;
   topicCorpusById: Map<string, string>;
   citationCorpusById: Map<string, string>;
+  /** Separate original passages prevent quotes from spanning unrelated sources. */
+  quotePassages?: string[];
+  quotePassagesByCitationId?: Map<string, string[]>;
 }
 
 export interface VerifyPitchOptions {
@@ -572,15 +575,32 @@ export function buildPitchGroundingContext(
     if (list) list.push(trimmed);
     else citationPartsById.set(citationId, [trimmed]);
   };
+  const quotePassages: string[] = [];
+  const quotePassagesByCitationId = new Map<string, string[]>();
+  const addQuotePassage = (text: string | undefined, citationId?: string) => {
+    const trimmed = text?.trim();
+    if (!trimmed) return;
+    quotePassages.push(trimmed);
+    if (citationId) {
+      const passages = quotePassagesByCitationId.get(citationId);
+      if (passages) passages.push(trimmed);
+      else quotePassagesByCitationId.set(citationId, [trimmed]);
+    }
+  };
 
   addTopicPart(digest.rootTopicId, digest.rootTitle);
   addTopicPart(digest.rootTopicId, digest.rootSubtitle);
+  addQuotePassage(digest.rootTitle);
+  addQuotePassage(digest.rootSubtitle);
   const corpusParts: string[] = [
     serializePitchSignalDigest(digest, 32_000),
     digest.rootTitle,
     digest.rootSubtitle ?? "",
   ];
   for (const brief of digest.topicBriefs) {
+    for (const text of [brief.title, brief.subtitle, brief.noteExcerpt, brief.calloutText, brief.edgeLabel]) {
+      addQuotePassage(text);
+    }
     corpusParts.push(brief.title);
     addTopicPart(brief.topicId, brief.title);
     if (brief.subtitle) {
@@ -600,6 +620,8 @@ export function buildPitchGroundingContext(
       addTopicPart(brief.topicId, brief.edgeLabel);
     }
     for (const p of brief.properties ?? []) {
+      addQuotePassage(p.key);
+      addQuotePassage(p.value);
       const propText = `${p.key} ${p.value}`;
       corpusParts.push(propText);
       addTopicPart(brief.topicId, propText);
@@ -627,18 +649,22 @@ export function buildPitchGroundingContext(
       addTopicPart(c.topicId, c.locator);
     }
     if (c.quote) {
+      addQuotePassage(c.quote, c.citationId);
       corpusParts.push(c.quote);
       addCitationPart(c.citationId, c.quote);
       addTopicPart(c.topicId, c.quote);
     }
   }
   for (const q of digest.verbatimQuotes ?? []) {
+    addQuotePassage(q.verbatim, q.citationId);
     addCitationPart(q.citationId, q.attribution);
     addCitationPart(q.citationId, q.locator);
     addCitationPart(q.citationId, q.verbatim);
     addTopicPart(q.topicId, q.verbatim);
   }
   for (const s of digest.summaries) {
+    addQuotePassage(s.text);
+    for (const text of s.childrenTexts) addQuotePassage(text);
     corpusParts.push(s.text, ...s.childrenTexts);
     addTopicPart(s.summaryTopicId, s.text);
     addTopicPart(s.id, s.text);
@@ -664,8 +690,12 @@ export function buildPitchGroundingContext(
       addTopicPart(ch.parentId, `${ser.name} ${ser.values.join(" ")}`);
     }
   }
-  if (opts?.contextNotes?.trim()) corpusParts.push(opts.contextNotes.trim());
+  if (opts?.contextNotes?.trim()) {
+    corpusParts.push(opts.contextNotes.trim());
+    addQuotePassage(opts.contextNotes);
+  }
   for (const p of opts?.sourcePassages ?? []) {
+    addQuotePassage(p.quote, p.id);
     corpusParts.push(p.sourceName, p.quote, p.locator ?? "");
     addCitationPart(p.id, p.sourceName);
     addCitationPart(p.id, p.locator);
@@ -676,6 +706,8 @@ export function buildPitchGroundingContext(
     addTopicPart(digest.rootTopicId, opts.researchBrief.trim());
   }
   for (const ws of opts?.webSources ?? []) {
+    addQuotePassage(ws.title);
+    addQuotePassage(ws.description);
     corpusParts.push(ws.title, ws.description ?? "", ws.domain ?? "");
     addTopicPart(digest.rootTopicId, `${ws.title} ${ws.description ?? ""}`);
   }
@@ -750,6 +782,8 @@ export function buildPitchGroundingContext(
     rootTopicId: digest.rootTopicId,
     topicCorpusById,
     citationCorpusById,
+    quotePassages,
+    quotePassagesByCitationId,
   };
 }
 
@@ -797,26 +831,37 @@ function pruneSourceRefs(
 
 function normalizeQuoteForMatch(text: string): string {
   return text
-    .toLowerCase()
-    .replace(/[\u2018\u2019\u201C\u201D"']/g, "")
+    .normalize("NFC")
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/[\u201C\u201D]/g, '"')
     .replace(/\s+/g, " ")
     .trim();
 }
 
-function isQuoteGroundedInCorpus(verbatim: string, allowedCorpus: string): boolean {
+function isQuoteGroundedInCorpus(verbatim: string, passages: readonly string[]): boolean {
   const normQuote = normalizeQuoteForMatch(verbatim);
   if (!normQuote) return false;
-  const normCorpus = normalizeQuoteForMatch(allowedCorpus);
-  if (normCorpus.includes(normQuote)) return true;
-  // Also accept high-overlap excerpts when ellipsis/minor punctuation edits occurred,
-  // while rejecting fabricated quotes with novel wording.
-  const words = normQuote.split(/[^a-z0-9\u4e00-\u9fff]+/).filter((w) => w.length >= 2);
-  if (words.length < 3) return false;
-  let matched = 0;
-  for (const w of words) {
-    if (normCorpus.includes(w)) matched += 1;
-  }
-  return matched / words.length >= 0.75;
+  // A quote must be a contiguous excerpt of one original passage. Word overlap
+  // can approve deleted negations, reordered claims, and cross-source stitching.
+  const wordCharacter = /[\p{Script=Latin}\p{N}_]/u;
+  return passages.some((passage) => {
+    const normalized = normalizeQuoteForMatch(passage);
+    let index = normalized.indexOf(normQuote);
+    while (index >= 0) {
+      const end = index + normQuote.length;
+      const before = normalized[index - 1] ?? "";
+      const after = normalized[end] ?? "";
+      const startsInsideWord = wordCharacter.test(normQuote[0]) && (
+        wordCharacter.test(before) || (before === "'" && wordCharacter.test(normalized[index - 2] ?? ""))
+      );
+      const endsInsideWord = wordCharacter.test(normQuote.at(-1)!) && (
+        wordCharacter.test(after) || (after === "'" && wordCharacter.test(normalized[end + 1] ?? ""))
+      );
+      if (!startsInsideWord && !endsInsideWord) return true;
+      index = normalized.indexOf(normQuote, index + 1);
+    }
+    return false;
+  });
 }
 
 function buildScopedCorpusForRefs(
@@ -976,6 +1021,10 @@ function forEachGroundedInSlide(
   }
 }
 
+function derivedBlockId(base: string, suffix: string): string {
+  return `${base.slice(0, 63 - suffix.length)}-${suffix}`;
+}
+
 function blocksToFallbackBullets(blocks: SlideBlock[], slideId: string, headline: string): BulletsSlideBlock {
   const items: SlideBulletItem[] = [];
   for (const blk of blocks) {
@@ -1029,17 +1078,17 @@ function blocksToFallbackBullets(blocks: SlideBlock[], slideId: string, headline
       detail: { text: headline, epistemic: "synthesis", sourceRefs: [] },
     });
   }
-  return { kind: "bullets", id: `${slideId}-bullets`, items: items.slice(0, 5) };
+  return { kind: "bullets", id: derivedBlockId(slideId, "bullets"), items: items.slice(0, 5) };
 }
 
 function quadrantBlockToCards(block: Extract<SlideBlock, { kind: "quadrant" }>, slideId: string): CardsSlideBlock {
   const items: SlideCardItem[] = block.items.slice(0, 6).map((item, idx) => ({
-    id: item.id || `${slideId}-card-${idx + 1}`,
+    id: item.id || derivedBlockId(slideId, `card-${idx + 1}`),
     title: item.label,
     badge: item.badge,
     body: item.rationale,
   }));
-  return { kind: "cards", id: `${slideId}-cards`, items };
+  return { kind: "cards", id: derivedBlockId(slideId, "cards"), items };
 }
 
 function repairArchetypeGates(
@@ -1205,7 +1254,7 @@ function repairArchetypeGates(
           if (blk.caption?.text) {
             nextBlocks.push({
               kind: "callout",
-              id: `${blk.id}-gap`,
+              id: derivedBlockId(blk.id, "gap"),
               tone: "gap",
               label: "Chart Data Verification Needed",
               content: {
@@ -1223,7 +1272,7 @@ function repairArchetypeGates(
           // so ungrounded numbers are never rendered as a visual chart.
           nextBlocks.push({
             kind: "callout",
-            id: `${blk.id}-gap`,
+            id: derivedBlockId(blk.id, "gap"),
             tone: "gap",
             label: "Chart Data Verification Needed",
             content: {
@@ -1250,11 +1299,14 @@ function repairArchetypeGates(
         blk.citationId && !validCitationIds.has(blk.citationId)
           ? undefined
           : blk.citationId;
-      const quoteTargetCorpus =
-        sanitizedCitationId && ctx.citationCorpusById.has(sanitizedCitationId)
-          ? ctx.citationCorpusById.get(sanitizedCitationId)!
-          : allowedCorpus;
-      const verbatimGrounded = hasVerbatim && isQuoteGroundedInCorpus(blk.verbatim, quoteTargetCorpus);
+      // Older caller-provided contexts can still verify within individual lines;
+      // never join separate citation fields into an invented continuous quote.
+      const quoteTargetPassages = sanitizedCitationId
+        ? ctx.quotePassagesByCitationId
+          ? ctx.quotePassagesByCitationId.get(sanitizedCitationId) ?? []
+          : (ctx.citationCorpusById.get(sanitizedCitationId) ?? "").split(/\r?\n/)
+        : ctx.quotePassages ?? allowedCorpus.split(/\r?\n/);
+      const verbatimGrounded = hasVerbatim && isQuoteGroundedInCorpus(blk.verbatim, quoteTargetPassages);
       if (blk.citationId && !sanitizedCitationId) {
         issues.push({
           code: "INVALID_SOURCE_REF_PRUNED",
@@ -1275,7 +1327,7 @@ function repairArchetypeGates(
         });
         nextBlocks.push({
           kind: "callout",
-          id: `${blk.id}-gap`,
+          id: derivedBlockId(blk.id, "gap"),
           tone: "gap",
           label: "Source Quote Verification Needed",
           content: {

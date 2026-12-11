@@ -218,6 +218,104 @@ function isMostlyCjk(text: string): boolean {
   return cjk > text.length * 0.25;
 }
 
+function formatGroundedOverflow(text: GroundedText): string {
+  const refs = text.sourceRefs.map((ref) =>
+    `${ref.topicId}${ref.field ? `.${ref.field}` : ""}${ref.citationId ? ` / ${ref.citationId}` : ""}${ref.locator ? ` (${ref.locator})` : ""}`,
+  );
+  return [
+    text.text,
+    text.epistemic !== "source" ? `Evidence: ${text.epistemic}` : undefined,
+    text.groundingWarning ? `Warning: ${text.groundingWarning}` : undefined,
+    text.placeholderPrompt ? `Verify: ${text.placeholderPrompt}` : undefined,
+    refs.length ? `Sources: ${[...new Set(refs)].join("; ")}` : undefined,
+  ].filter(Boolean).join(" | ");
+}
+
+function formatTableRowOverflow(block: TableSlideBlock, rowIndex: number, fromColumn = 0): string {
+  const row = block.rows[rowIndex];
+  const cells = row.cells.slice(fromColumn).map((cell, index) =>
+    `${block.columns[fromColumn + index] ?? `Column ${fromColumn + index + 1}`}: ${formatGroundedOverflow(cell)}`,
+  );
+  return `Row ${rowIndex + 1}${row.highlight ? " [highlighted]" : ""}: ${cells.join(" | ")}`;
+}
+
+/** Preserve substantive fields and their evidence context when a block leaves the stage. */
+function appendBlockOverflow(block: SlideBlock, chunks: string[]): void {
+  switch (block.kind) {
+    case "cards":
+      for (const item of block.items) {
+        chunks.push([
+          `${item.badge ? `[${item.badge}] ` : ""}${item.title}: ${formatGroundedOverflow(item.body)}`,
+          item.metric ? `Metric: ${item.metric.value}${item.metric.unit ?? ""}` : undefined,
+          item.metric?.delta ? `Change: ${item.metric.delta}` : undefined,
+          item.metric?.sample ? `Sample: ${item.metric.sample}` : undefined,
+          item.imageResourceId ? `Image: ${item.imageResourceId}` : undefined,
+          item.imageUrl,
+          item.imageAlt,
+          item.imageSourceUrl ? `Image source: ${item.imageSourceUrl}` : undefined,
+        ].filter(Boolean).join(" | "));
+      }
+      break;
+    case "bullets":
+      for (const item of block.items) {
+        chunks.push(`${[item.badge, item.status].filter(Boolean).map((value) => `[${value}] `).join("")}${item.lead}${item.detail ? ` — ${formatGroundedOverflow(item.detail)}` : ""}`);
+      }
+      break;
+    case "timeline":
+      for (const item of block.items) {
+        chunks.push([
+          `${item.step} ${item.title}${item.timeframe ? ` (${item.timeframe})` : ""}: ${formatGroundedOverflow(item.detail)}`,
+          item.owner ? `Owner: ${item.owner}` : undefined,
+          item.status ? `Status: ${item.status}` : undefined,
+        ].filter(Boolean).join(" | "));
+      }
+      break;
+    case "table":
+      chunks.push(`Table${block.tableRole ? ` (${block.tableRole})` : ""}: ${block.columns.join(" | ")}`);
+      block.rows.forEach((_, index) => chunks.push(formatTableRowOverflow(block, index)));
+      break;
+    case "callout":
+      chunks.push(`${block.label} [${block.tone}]: ${formatGroundedOverflow(block.content)}`);
+      break;
+    case "quote":
+      chunks.push([
+        `"${block.verbatim}" — ${block.attribution}`,
+        block.citationId ? `Citation: ${block.citationId}` : undefined,
+        block.locator,
+        block.implication ? `Implication: ${formatGroundedOverflow(block.implication)}` : undefined,
+      ].filter(Boolean).join(" | "));
+      break;
+    case "subtree-diagram":
+      chunks.push([
+        `Subtree diagram: ${block.rootTopicId} (depth ${block.maxDepth})`,
+        block.structureOverride,
+        block.highlightTopicIds?.length ? `Highlights: ${block.highlightTopicIds.join(", ")}` : undefined,
+        block.caption ? formatGroundedOverflow(block.caption) : undefined,
+      ].filter(Boolean).join(" | "));
+      break;
+    case "visual-media":
+      chunks.push([
+        `Visual media: ${block.mediaKind}${block.chartType ? ` (${block.chartType})` : ""}`,
+        block.caption ? formatGroundedOverflow(block.caption) : undefined,
+        block.categories?.length ? `Categories: ${block.categories.join(", ")}` : undefined,
+        ...(block.series ?? []).map((series) => `${series.name}: ${series.values.join(", ")}`),
+        block.unit ? `Unit: ${block.unit}` : undefined,
+        block.sampleNote ? `Sample: ${block.sampleNote}` : undefined,
+        block.latex,
+        block.resourceId ? `Image: ${block.resourceId}` : undefined,
+        block.imageUrl,
+        block.imageSourceUrl ? `Image source: ${block.imageSourceUrl}` : undefined,
+      ].filter(Boolean).join(" | "));
+      break;
+    case "quadrant":
+      chunks.push(`Quadrant axes: X ${block.xAxis.join(" → ")}; Y ${block.yAxis.join(" → ")}${block.quadrantLabels ? ` | Labels: ${block.quadrantLabels.join(", ")}` : ""}`);
+      for (const item of block.items) {
+        chunks.push(`[${item.quadrant.toUpperCase()}] ${item.label}${item.badge ? ` [${item.badge}]` : ""}: ${formatGroundedOverflow(item.rationale)}`);
+      }
+      break;
+  }
+}
+
 /**
  * Splits overly verbose on-slide text at a clean boundary and returns
  * `{ kept, overflow }` so detail moves to `speakerNotes.overflowText` cleanly.
@@ -228,6 +326,7 @@ function trimWithOverflow(
   maxCjkChars: number,
   label: string,
   overflowChunks: string[],
+  grounding?: GroundedText,
 ): string {
   const clean = text.trim();
   const limit = isMostlyCjk(clean) ? maxCjkChars : maxLatinChars;
@@ -250,7 +349,7 @@ function trimWithOverflow(
     if (!/[。！？.!?…]$/.test(kept)) kept += "…";
   }
 
-  overflowChunks.push(`${label}: ${clean}`);
+  overflowChunks.push(`${label}: ${grounding ? formatGroundedOverflow({ ...grounding, text: clean }) : clean}`);
   return kept;
 }
 
@@ -296,41 +395,7 @@ function enforceDensityCaps(
   // Preserve any 4th+ block cleanly in speakerNotes.overflowText rather than silently dropping it
   const droppedBlocks = normalized.blocks.slice(3);
   for (const dropped of droppedBlocks) {
-    switch (dropped.kind) {
-      case "cards":
-        for (const item of dropped.items) overflowChunks.push(`${item.title}: ${item.body.text}`);
-        break;
-      case "bullets":
-        for (const item of dropped.items) {
-          overflowChunks.push(`${item.lead}${item.detail?.text ? ` — ${item.detail.text}` : ""}`);
-        }
-        break;
-      case "timeline":
-        for (const item of dropped.items) {
-          overflowChunks.push(`${item.step} ${item.title}${item.timeframe ? ` (${item.timeframe})` : ""}: ${item.detail.text}`);
-        }
-        break;
-      case "table":
-        for (const row of dropped.rows) overflowChunks.push(row.cells.map((c) => c.text).join(" | "));
-        break;
-      case "callout":
-        overflowChunks.push(`${dropped.label}: ${dropped.content.text}`);
-        break;
-      case "quote":
-        overflowChunks.push(`"${dropped.verbatim}" — ${dropped.attribution}`);
-        break;
-      case "subtree-diagram":
-        overflowChunks.push(dropped.caption?.text ?? `Subtree diagram (${dropped.rootTopicId})`);
-        break;
-      case "visual-media":
-        overflowChunks.push(dropped.caption?.text ?? dropped.sampleNote ?? `Visual media (${dropped.mediaKind})`);
-        break;
-      case "quadrant":
-        for (const item of dropped.items) {
-          overflowChunks.push(`[${item.quadrant.toUpperCase()}] ${item.label}: ${item.rationale.text}`);
-        }
-        break;
-    }
+    appendBlockOverflow(dropped, overflowChunks);
   }
 
   normalized.blocks = normalized.blocks.slice(0, 3).map((block) => {
@@ -339,15 +404,13 @@ function enforceDensityCaps(
         const cap = slide.archetype === "kpi-scorecard" ? 4 : slide.archetype === "executive-thesis" ? 4 : 6;
         const keptItems = block.items.slice(0, cap);
         const droppedItems = block.items.slice(cap);
-        for (const extra of droppedItems) {
-          overflowChunks.push(`${extra.title}: ${extra.body.text}`);
-        }
+        appendBlockOverflow({ ...block, items: droppedItems }, overflowChunks);
         const trimmedItems = keptItems.map((card) => ({
           ...card,
           title: trimWithOverflow(card.title, 54, 24, card.title, overflowChunks),
           body: {
             ...card.body,
-            text: trimWithOverflow(card.body.text, 145, 72, card.title, overflowChunks),
+            text: trimWithOverflow(card.body.text, 145, 72, card.title, overflowChunks, card.body),
           },
         }));
         totalItems += trimmedItems.length;
@@ -358,18 +421,14 @@ function enforceDensityCaps(
         const cap = 5;
         const keptItems = block.items.slice(0, cap);
         const droppedItems = block.items.slice(cap);
-        for (const extra of droppedItems) {
-          overflowChunks.push(
-            `${extra.lead}${extra.detail?.text ? ` — ${extra.detail.text}` : ""}`,
-          );
-        }
+        appendBlockOverflow({ ...block, items: droppedItems }, overflowChunks);
         const trimmedItems = keptItems.map((item) => ({
           ...item,
           lead: trimWithOverflow(item.lead, 90, 42, item.lead, overflowChunks),
           detail: item.detail
             ? {
                 ...item.detail,
-                text: trimWithOverflow(item.detail.text, 130, 64, item.lead, overflowChunks),
+                text: trimWithOverflow(item.detail.text, 130, 64, item.lead, overflowChunks, item.detail),
               }
             : undefined,
         }));
@@ -381,17 +440,13 @@ function enforceDensityCaps(
         const cap = 5;
         const keptItems = block.items.slice(0, cap);
         const droppedItems = block.items.slice(cap);
-        for (const extra of droppedItems) {
-          overflowChunks.push(
-            `${extra.step} ${extra.title}${extra.timeframe ? ` (${extra.timeframe})` : ""}: ${extra.detail.text}`,
-          );
-        }
+        appendBlockOverflow({ ...block, items: droppedItems }, overflowChunks);
         const trimmedItems = keptItems.map((item) => ({
           ...item,
           title: trimWithOverflow(item.title, 48, 22, item.title, overflowChunks),
           detail: {
             ...item.detail,
-            text: trimWithOverflow(item.detail.text, 110, 54, item.title, overflowChunks),
+            text: trimWithOverflow(item.detail.text, 110, 54, item.title, overflowChunks, item.detail),
           },
         }));
         totalItems += trimmedItems.length;
@@ -403,15 +458,18 @@ function enforceDensityCaps(
         const maxRows = 6;
         const cols = block.columns.slice(0, maxCols);
         const keptRows = block.rows.slice(0, maxRows);
-        const droppedRows = block.rows.slice(maxRows);
-        for (const extra of droppedRows) {
-          overflowChunks.push(extra.cells.map((c) => c.text).join(" | "));
+        if (block.columns.length > maxCols) {
+          overflowChunks.push(`Additional table columns: ${block.columns.slice(maxCols).join(" | ")}`);
         }
+        block.rows.forEach((row, index) => {
+          if (index >= maxRows) overflowChunks.push(formatTableRowOverflow(block, index));
+          else if (row.cells.length > maxCols) overflowChunks.push(formatTableRowOverflow(block, index, maxCols));
+        });
         const trimmedRows = keptRows.map((row) => ({
           ...row,
           cells: row.cells.slice(0, maxCols).map((cell, ci) => ({
             ...cell,
-            text: trimWithOverflow(cell.text, 90, 44, cols[ci] ?? `Col ${ci + 1}`, overflowChunks),
+            text: trimWithOverflow(cell.text, 90, 44, cols[ci] ?? `Col ${ci + 1}`, overflowChunks, cell),
           })),
         }));
         totalItems += trimmedRows.length;
@@ -424,7 +482,7 @@ function enforceDensityCaps(
           ...block,
           content: {
             ...block.content,
-            text: trimWithOverflow(block.content.text, 220, 110, block.label, overflowChunks),
+            text: trimWithOverflow(block.content.text, 220, 110, block.label, overflowChunks, block.content),
           },
         } satisfies CalloutSlideBlock;
       }
@@ -433,15 +491,13 @@ function enforceDensityCaps(
         const cap = 12;
         const keptItems = block.items.slice(0, cap);
         const droppedItems = block.items.slice(cap);
-        for (const extra of droppedItems) {
-          overflowChunks.push(`[${extra.quadrant.toUpperCase()}] ${extra.label}: ${extra.rationale.text}`);
-        }
+        if (droppedItems.length) appendBlockOverflow({ ...block, items: droppedItems }, overflowChunks);
         const trimmedItems = keptItems.map((item) => ({
           ...item,
           label: trimWithOverflow(item.label, 48, 22, item.label, overflowChunks),
           rationale: {
             ...item.rationale,
-            text: trimWithOverflow(item.rationale.text, 96, 46, item.label, overflowChunks),
+            text: trimWithOverflow(item.rationale.text, 96, 46, item.label, overflowChunks, item.rationale),
           },
         }));
         totalItems += Math.min(4, trimmedItems.length);
@@ -459,10 +515,15 @@ function enforceDensityCaps(
 
   if (overflowChunks.length > 0) {
     const existing = normalized.speakerNotes.overflowText?.trim();
-    const appended = overflowChunks.join("\n");
-    normalized.speakerNotes.overflowText = existing
-      ? `${existing}\n${appended}`.slice(0, 2400)
-      : appended.slice(0, 2400);
+    const existingLines = new Set((existing ?? "").split("\n"));
+    const appended = [...new Set(overflowChunks)].filter((chunk) => !existingLines.has(chunk)).join("\n");
+    const combined = [existing, appended].filter(Boolean).join("\n");
+    const limitNotice = isMostlyCjk(normalized.headline)
+      ? "[部分内容超过备注容量，请核对原始资料后再交付。]"
+      : "[Some detail exceeds the notes limit. Review the original material before delivery.]";
+    normalized.speakerNotes.overflowText = combined.length <= 2400
+      ? combined
+      : `${combined.slice(0, 2400 - limitNotice.length - 1)}\n${limitNotice}`;
   }
 
   return {
