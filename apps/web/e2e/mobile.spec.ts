@@ -511,6 +511,53 @@ test("desktop creation and map navigation share a persistent workspace sidebar",
   await expect(sidebar).toBeHidden();
 });
 
+test("workspace shell never triggers an outer page scrollbar when sidebar and main content overflow", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 810 });
+  await useLocalFixtures(page, true);
+  const workspaceId = crypto.randomUUID();
+  const maps = Array.from({ length: 20 }, (_, index) => ({
+    id: crypto.randomUUID(),
+    title: `Overflow check map ${index + 1}`,
+    workspaceId: index >= 15 ? workspaceId : null,
+    access: "owner",
+    updatedAt: "2026-01-01T00:00:00Z",
+  }));
+  await page.route("**/api/workspace/bootstrap", (route) => route.fulfill({
+    json: {
+      maps,
+      workspaces: [{ id: workspaceId, name: "Team Space", role: "owner", memberCount: 0, createdAt: "2026-01-01T00:00:00Z" }],
+      order: [workspaceId],
+      inboxInvites: [],
+    },
+  }));
+  await page.route("**/api/mindmaps", (route) => route.fulfill({ json: maps }));
+
+  await page.goto("/app");
+  await expect(page.locator("#lm-home-prompt")).toBeVisible();
+
+  // Expand Team Space too so the sidebar tree overflows well past the viewport height.
+  await page.getByRole("button", { name: "Toggle mind maps in Team Space" }).click();
+
+  const metrics = await page.evaluate(() => {
+    const doc = document.documentElement;
+    const sidebarScroll = document.querySelector<HTMLElement>(".lm-sidebar-scroll")!;
+    const mainArea = document.querySelector<HTMLElement>(".lm-main-area")!;
+    return {
+      docScrollHeight: doc.scrollHeight,
+      docClientHeight: doc.clientHeight,
+      docScrollWidth: doc.scrollWidth,
+      docClientWidth: doc.clientWidth,
+      sidebarOverflows: sidebarScroll.scrollHeight > sidebarScroll.clientHeight,
+      mainOverflows: mainArea.scrollHeight > mainArea.clientHeight,
+    };
+  });
+
+  expect(metrics.sidebarOverflows).toBe(true);
+  expect(metrics.mainOverflows).toBe(true);
+  expect(metrics.docScrollHeight).toBeLessThanOrEqual(metrics.docClientHeight);
+  expect(metrics.docScrollWidth).toBeLessThanOrEqual(metrics.docClientWidth);
+});
+
 test("desktop editor shows only one sidebar toggle icon whether expanded or collapsed", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await useLocalFixtures(page, true);
