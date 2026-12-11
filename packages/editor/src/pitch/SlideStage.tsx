@@ -21,6 +21,7 @@ export interface SlideStageProps {
   slide: PitchSlideV2;
   theme: PresentationThemeSpec;
   slideIndex: number;
+  sourceSlideIndex?: number;
   totalSlides: number;
   locale: Locale;
   mode: "studio" | "present";
@@ -41,6 +42,7 @@ export const SlideStage: React.FC<SlideStageProps> = React.memo(({
   slide,
   theme,
   slideIndex,
+  sourceSlideIndex,
   totalSlides,
   locale,
   mode,
@@ -88,7 +90,7 @@ export const SlideStage: React.FC<SlideStageProps> = React.memo(({
       className="flex h-full w-full min-w-0 items-center justify-center overflow-clip"
     >
       <div
-        key={slide.slideId}
+        key={sourceSlideIndex ?? slideIndex}
         className="mindmap-pitch-slide relative shrink-0 overflow-clip rounded-xl shadow-2xl ring-1 ring-black/15"
         style={{ width: scaledW, height: scaledH }}
       >
@@ -107,6 +109,7 @@ export const SlideStage: React.FC<SlideStageProps> = React.memo(({
             slide={slide}
             theme={theme}
             slideIndex={slideIndex}
+            sourceSlideIndex={sourceSlideIndex}
             totalSlides={totalSlides}
             locale={locale}
             mode={mode}

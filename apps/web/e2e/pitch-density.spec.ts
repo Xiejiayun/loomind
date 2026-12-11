@@ -168,15 +168,15 @@ for (const theme of ["editorial-porcelain", "midnight-tech"] as const) test(`den
       expect(pptx.notes).toContain("保留原始资料及限制");
       for (const [index, slots] of observed) {
         const native = pptx.slides[index];
-        for (const slot of slots.filter(value => !value.name.startsWith("pitch:matrix:"))) {
+        for (const slot of slots.filter(value => index !== 1 || !value.name.startsWith("pitch:0:"))) {
           const shape = native.shapes.find(value => value.name === slot.name);
           expect(shape, `${slot.name} exported as a named native text box`).toBeDefined();
           expect(shape!.text).toBe(slot.text);
           for (const key of ["x", "y", "width", "height"] as const) expect(Math.abs(shape![key] - slot.canonical[key]), `${slot.name} ${key}`).toBeLessThanOrEqual(1);
         }
         if (index === 1) {
-          const header = slots.filter(value => /^pitch:matrix:header:/.test(value.name));
-          const cells = slots.filter(value => /^pitch:matrix:\d+:cell-/.test(value.name));
+          const header = slots.filter(value => /^pitch:0:header:/.test(value.name));
+          const cells = slots.filter(value => /^pitch:0:\d+:cell-/.test(value.name));
           expect(native.tables).toHaveLength(1);
           expect(native.tables[0].flat()).toEqual([...header, ...cells].map(value => value.text));
         }
@@ -198,9 +198,9 @@ test("dense excerpts edit full source, preserve composition and discard canceled
   const expected = structuredClone(before.sheets[0].pitchDeck!.slides);
   const pitch = page.getByRole("dialog", { name: "Pitch Mode", exact: true });
   const cases = [
-    { slide: 0, id: "dense-brief", slot: "pitch:points:0:detail", label: "Edit bullet detail" },
-    { slide: 1, id: "dense-table", slot: "pitch:matrix:0:cell-1", label: "Edit table cell" },
-    { slide: 3, id: "dense-cards", slot: "pitch:cards:card-0:body", label: "Edit card body" },
+    { slide: 0, id: "dense-brief", slot: "pitch:0:0:detail", label: "Edit bullet detail" },
+    { slide: 1, id: "dense-table", slot: "pitch:0:0:cell-1", label: "Edit table cell" },
+    { slide: 3, id: "dense-cards", slot: "pitch:0:0:body", label: "Edit card body" },
   ];
   const rawField = (slide: PitchSlideV2) => {
     const block = slide.blocks[0];
@@ -344,7 +344,7 @@ for (const theme of ["editorial-porcelain", "midnight-tech"] as const) test(`bou
   await goTo(page, 0, "dense-table");
   await readAndCheckSlots(page);
   for (const index of [0, 1]) {
-    const text = page.locator(`.mindmap-pitch-slide [data-pitch-slot="pitch:matrix:${index}:cell-1"]`);
+    const text = page.locator(`.mindmap-pitch-slide [data-pitch-slot="pitch:0:${index}:cell-1"]`);
     await expect(text).toBeVisible();
     const contrast = await text.evaluate(element => {
       const rgba = (value: string) => {
@@ -377,8 +377,8 @@ for (const theme of ["editorial-porcelain", "midnight-tech"] as const) test(`bou
   await expect(second.getByRole("img", { name: /^Image unavailable:/ })).toBeVisible();
   const slots = await readAndCheckSlots(page);
   for (const field of ["title", "body"]) {
-    const left = slots.find(slot => slot.name === `pitch:cards:card-0:${field}`)!;
-    const right = slots.find(slot => slot.name === `pitch:cards:card-1:${field}`)!;
+    const left = slots.find(slot => slot.name === `pitch:0:0:${field}`)!;
+    const right = slots.find(slot => slot.name === `pitch:0:1:${field}`)!;
     expect(right.text).toBe(left.text);
     for (const key of ["y", "width", "height"] as const) expect(Math.abs(left.canonical[key] - right.canonical[key])).toBeLessThanOrEqual(1);
   }
@@ -390,14 +390,14 @@ for (const theme of ["editorial-porcelain", "midnight-tech"] as const) test(`bou
   await page.screenshot({ path: testInfo.outputPath(`${theme}-wide-latin-cjk-url.png`) });
   const pptx = await exportPptx(page, testInfo, `SYNTHETIC-${theme}-boundary-images`);
   expect(pptx.slides).toHaveLength(3);
-  const nativeImage = pptx.slides[1].pictures.find(shape => shape.name === "pitch:cards:card-0:image");
-  const failedImage = pptx.slides[1].shapes.find(shape => shape.name === "pitch:cards:card-1:image-placeholder");
+  const nativeImage = pptx.slides[1].pictures.find(shape => shape.name === "pitch:0:0:image");
+  const failedImage = pptx.slides[1].shapes.find(shape => shape.name === "pitch:0:1:image-placeholder");
   expect(nativeImage).toBeDefined(); expect(failedImage).toBeDefined();
   expect(failedImage!.text).toBe("Image unavailable");
   for (const key of ["y", "width", "height"] as const) expect(Math.abs(nativeImage![key] - failedImage![key])).toBeLessThanOrEqual(1);
   for (const field of ["title", "body"]) {
-    expect(pptx.slides[1].shapes.find(shape => shape.name === `pitch:cards:card-0:${field}`)?.text)
-      .toBe(pptx.slides[1].shapes.find(shape => shape.name === `pitch:cards:card-1:${field}`)?.text);
+    expect(pptx.slides[1].shapes.find(shape => shape.name === `pitch:0:0:${field}`)?.text)
+      .toBe(pptx.slides[1].shapes.find(shape => shape.name === `pitch:0:1:${field}`)?.text);
   }
   expect(pptx.notes).toContain("Image unavailable");
   await pitch.getByRole("button", { name: "Exit (Esc)", exact: true }).click();

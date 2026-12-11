@@ -47,7 +47,7 @@ describe("shared Pitch delivery grounding", () => {
     const original = structuredClone(source);
     const computed = computeSlideLayout(source);
     expect(computed.grounding.count).toBe(1);
-    expect(computed.normalizedSlide.groundingWarnings).toEqual([{ key: "overflow:block:points:bullet:5", message: pending.groundingWarning, claimKey: getPitchGroundingClaimKey(pending, "Point 5") }]);
+    expect(computed.normalizedSlide.groundingWarnings).toEqual([{ key: "overflow:block:0:bullets:bullet:5", message: pending.groundingWarning, claimKey: getPitchGroundingClaimKey(pending, "Point 5") }]);
     expect(collectPitchSlideGrounding(computed.normalizedSlide).hasWarnings).toBe(true);
     expect(PitchSlideV2Schema.safeParse(computed.normalizedSlide).success).toBe(true);
     expect(source).toEqual(original);

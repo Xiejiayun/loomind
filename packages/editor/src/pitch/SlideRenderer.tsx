@@ -46,7 +46,7 @@ export interface GapResearchTrigger {
   blockId: string;
   gapPrompt: string;
   targetTopicId?: string;
-  applyToSlide: (result: PitchGapResearchResult) => void;
+  applyToSlide: (result: PitchGapResearchResult) => boolean;
 }
 
 /**
@@ -139,7 +139,7 @@ export interface ImagePickerTrigger {
     imageSourceUrl?: string;
     imageAlt?: string;
     asset?: InlineAsset;
-  } | null) => void;
+  } | null) => boolean;
 }
 
 export interface SlideRendererProps {
@@ -148,6 +148,8 @@ export interface SlideRendererProps {
   slide: PitchSlideV2;
   theme: PresentationThemeSpec;
   slideIndex: number;
+  /** Original deck ordinal when presentation pages exclude hidden slides. */
+  sourceSlideIndex?: number;
   totalSlides: number;
   locale: Locale;
   mode: "studio" | "present" | "thumbnail";
@@ -264,6 +266,14 @@ const InlineEditable: React.FC<InlineEditableProps> = ({
   const cancelledRef = useRef(false);
   const committedRef = useRef(false);
   const inputRef = useRef<HTMLInputElement | HTMLTextAreaElement | null>(null);
+  const editSessionRef = useRef({ source: editSource, commit: onCommit });
+  const beginEditing = () => {
+    // Keep this draft bound to the callback/snapshot that opened it. A later
+    // render must not silently retarget an outstanding edit to a new source.
+    editSessionRef.current = { source: editSource, commit: onCommit };
+    setDraft(editSource);
+    setEditing(true);
+  };
 
   useEffect(() => {
     if (!editing) {
@@ -276,11 +286,10 @@ const InlineEditable: React.FC<InlineEditableProps> = ({
       cancelledRef.current = false;
       committedRef.current = false;
       composingRef.current = false;
-      setDraft(editSource);
       inputRef.current?.focus({ preventScroll: true });
       inputRef.current?.select();
     }
-  }, [editing, editSource]);
+  }, [editing]);
 
   if (!editable) {
     return (
@@ -297,9 +306,10 @@ const InlineEditable: React.FC<InlineEditableProps> = ({
       return;
     }
     committedRef.current = true;
+    const session = editSessionRef.current;
     const trimmed = draft.trim();
-    const next = trimmed || editSource;
-    if (draft !== editSource && next !== editSource && onCommit(next) === false) {
+    const next = trimmed || session.source;
+    if (draft !== session.source && next !== session.source && session.commit(next) === false) {
       // Rejection leaves the draft editable. Reset the guard so a corrected
       // value can be submitted again after either Enter or a failed blur.
       committedRef.current = false;
@@ -361,14 +371,14 @@ const InlineEditable: React.FC<InlineEditableProps> = ({
       aria-label={ariaLabel}
       onClick={(e) => {
         e.stopPropagation();
-        setEditing(true);
+        beginEditing();
       }}
       onKeyDown={(e) => {
         if (isImeComposingEvent(e)) return;
         if (e.key === "Enter" || e.key === "F2") {
           e.preventDefault();
           e.stopPropagation();
-          setEditing(true);
+          beginEditing();
         }
       }}
       title={ariaLabel}
@@ -680,6 +690,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
   slide,
   theme,
   slideIndex,
+  sourceSlideIndex = slideIndex,
   totalSlides,
   locale,
   mode,
@@ -704,37 +715,29 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
   // Build deterministic citation footnote numbering for this slide's referenced topicIds
   const citationIndexMap = useMemo(() => pitchCitationNumbers(s), [s]);
 
-  const rawBlockById = useMemo(() => {
-    const map = new Map<string, SlideBlock>();
-    for (const blk of slide.blocks) {
-      map.set(blk.id, blk);
-    }
-    return map;
-  }, [slide.blocks]);
-
   const updateBlock = (
-    blockId: string,
+    sourceIndex: number,
     updater: (block: SlideBlock) => SlideBlock,
     opts?: { asset?: InlineAsset },
   ) => {
-    if (!onPatchSlide) return false;
+    if (!onPatchSlide || !slide.blocks[sourceIndex]) return false;
     return onPatchSlide(
       {
-        blocks: slide.blocks.map((b) => (b.id === blockId ? updater(b) : b)),
+        blocks: slide.blocks.map((b, index) => (index === sourceIndex ? updater(b) : b)),
         userEdited: true,
       },
       opts,
-    );
+    ) !== false;
   };
 
   const applyGapResultToBlock = (
-    blockId: string,
+    sourceIndex: number,
     result: PitchGapResearchResult,
     updater: (block: SlideBlock) => SlideBlock,
   ) => {
-    if (!onPatchSlide) return;
-    const blocks = slide.blocks.map((b) => (b.id === blockId ? updater(b) : b));
-    onPatchSlide({
+    if (!onPatchSlide || !slide.blocks[sourceIndex]) return false;
+    const blocks = slide.blocks.map((b, index) => (index === sourceIndex ? updater(b) : b));
+    return onPatchSlide({
       blocks,
       groundingWarnings: reconcilePitchGroundingWarnings(slide, { ...slide, blocks }),
       speakerNotes: {
@@ -746,7 +749,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
         ),
       },
       userEdited: true,
-    });
+    }) !== false;
   };
 
   const isHero = s.archetype === "hero-cover";
@@ -969,19 +972,19 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
       whiteSpace: "pre-wrap", overflowWrap: "anywhere", overflow: "hidden",
     }}>{slot.text}</div>;
 
-  const denseEvidence = (grounded: GroundedText, r: PitchRect | undefined, parent: PitchRect | undefined, blockId: string,
+  const denseEvidence = (grounded: GroundedText, r: PitchRect | undefined, parent: PitchRect | undefined, sourceIndex: number,
     apply: (result: PitchGapResearchResult, block: SlideBlock) => SlideBlock) => r && <div data-pitch-evidence="true" style={place(r, parent)}>
     <EpistemicFootprint grounded={grounded} theme={theme} locale={locale} compact showBadges={showEpistemicBadges}
       citationIndexMap={citationIndexMap} mode={mode} onJumpToTopic={onJumpToTopic}
-      onResearch={editable && onResearchGap ? () => onResearchGap({ blockId,
+      onResearch={editable && onResearchGap ? () => onResearchGap({ blockId: slide.blocks[sourceIndex].id,
         gapPrompt: grounded.placeholderPrompt || grounded.text, targetTopicId: grounded.sourceRefs[0]?.topicId,
-        applyToSlide: result => applyGapResultToBlock(blockId, result, b => apply(result, b)),
+        applyToSlide: result => applyGapResultToBlock(sourceIndex, result, b => apply(result, b)),
       }) : undefined} />
   </div>;
 
   const renderDenseBlock = (block: SlideBlock, layoutInfo: ComputedBlockRect): React.ReactNode => {
     const content = layoutInfo.contentLayout;
-    const source = rawBlockById.get(block.id);
+    const source = slide.blocks[layoutInfo.sourceIndex];
     if (!content || !source) throw new Error("Pitch dense layout is missing its source block");
     const { rect } = layoutInfo;
     const cue = layoutInfo.excerptCueRect && <div data-pitch-excerpt-cue="true" style={{ ...place(layoutInfo.excerptCueRect),
@@ -992,11 +995,11 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
       onClick={event => { event.stopPropagation(); add(); }} style={{ ...controlStyle, position: "absolute", right: PITCH_STAGE_WIDTH_PX - rect.x - rect.w, top: rect.y - 30 }}>+ {label}</button>;
 
     if (content.kind === "bullets" && source.kind === "bullets") {
-      return <React.Fragment key={block.id}>
+      return <React.Fragment key={layoutInfo.sourceIndex}>
         {content.items.map(item => {
           const raw = source.items[item.sourceIndex];
           if (!raw) throw new Error("Pitch bullet layout points to a missing source item");
-          const patch = (fn: (value: NonNullable<typeof raw>) => NonNullable<typeof raw>) => updateBlock(block.id, b => b.kind === "bullets"
+          const patch = (fn: (value: NonNullable<typeof raw>) => NonNullable<typeof raw>) => updateBlock(layoutInfo.sourceIndex, b => b.kind === "bullets"
             ? { ...b, items: b.items.map((value, index) => index === item.sourceIndex ? fn(value) : value) } : b);
           const accent = hex8ToCss(theme.seriesColors[item.sourceIndex % theme.seriesColors.length]);
           const surface = theme.bgSurface;
@@ -1005,30 +1008,30 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
             className="lm-pitch-card group" style={{ ...place(item.rect), backgroundColor: hex8ToCss(surface),
               boxShadow: `inset 0 0 0 1px ${hex8ToCss(theme.borderHairline)}`, borderRadius: theme.radiusCard }}>
             {item.markerRect && <span aria-hidden="true" style={{ ...place(item.markerRect, item.rect), fontSize: pt(16), lineHeight: "32px", fontWeight: 700, color: accent }}>{s.archetype === "structured-list" || s.variant === "numbered-list" ? `${item.sourceIndex + 1}.` : "•"}</span>}
-            {denseText(item.lead, denseSlotName(block.id, item.sourceIndex, "lead"), raw.lead, isZh ? "编辑要点标题" : "Edit bullet lead", next => patch(value => ({ ...value, lead: next })), { parent: item.rect, maxLength: 160 })}
-            {item.badge && denseLabel(item.badge, denseSlotName(block.id, item.sourceIndex, "badge"), accent, item.rect)}
+            {denseText(item.lead, denseSlotName(layoutInfo.sourceIndex, item.sourceIndex, "lead"), raw.lead, isZh ? "编辑要点标题" : "Edit bullet lead", next => patch(value => ({ ...value, lead: next })), { parent: item.rect, maxLength: 160 })}
+            {item.badge && denseLabel(item.badge, denseSlotName(layoutInfo.sourceIndex, item.sourceIndex, "badge"), accent, item.rect)}
             {status && item.statusRect && <span style={{ ...place(item.statusRect, item.rect), color: status.color, fontSize: pt(11), lineHeight: "26px", whiteSpace: "nowrap" }}>{status.label}</span>}
-            {item.detail && raw.detail && denseText(item.detail, denseSlotName(block.id, item.sourceIndex, "detail"), raw.detail.text, isZh ? "编辑要点详情" : "Edit bullet detail", next => patch(value => value.detail ? { ...value, detail: { ...value.detail, text: next } } : value), {
+            {item.detail && raw.detail && denseText(item.detail, denseSlotName(layoutInfo.sourceIndex, item.sourceIndex, "detail"), raw.detail.text, isZh ? "编辑要点详情" : "Edit bullet detail", next => patch(value => value.detail ? { ...value, detail: { ...value.detail, text: next } } : value), {
               parent: item.rect, multiline: true, color: raw.detail.epistemic === "placeholder" ? denseWarningInk(theme, surface) : hex8ToCss(theme.textSecondary),
             })}
-            {raw.detail && denseEvidence(raw.detail, item.evidenceRect, item.rect, block.id, (result, b) => b.kind === "bullets" ? { ...b, items: b.items.map((value, index) => index === item.sourceIndex && value.detail ? { ...value, detail: applyGapResearchResultToGrounded(value.detail, result, slide.sourceTopicIds[0], isZh) } : value) } : b)}
+            {raw.detail && denseEvidence(raw.detail, item.evidenceRect, item.rect, layoutInfo.sourceIndex, (result, b) => b.kind === "bullets" ? { ...b, items: b.items.map((value, index) => index === item.sourceIndex && value.detail ? { ...value, detail: applyGapResearchResultToGrounded(value.detail, result, slide.sourceTopicIds[0], isZh) } : value) } : b)}
             {editable && item.controlsRect && source.items.length > 1 && <div data-pitch-control="delete" style={{ ...place(item.controlsRect, item.rect), textAlign: "right" }}><button type="button" aria-label={isZh ? "删除要点" : "Delete bullet"} style={controlStyle}
-              onClick={event => { event.stopPropagation(); updateBlock(block.id, b => b.kind === "bullets" ? { ...b, items: b.items.filter((_, index) => index !== item.sourceIndex) } : b); }}>×</button></div>}
+              onClick={event => { event.stopPropagation(); updateBlock(layoutInfo.sourceIndex, b => b.kind === "bullets" ? { ...b, items: b.items.filter((_, index) => index !== item.sourceIndex) } : b); }}>×</button></div>}
           </div>;
         })}
-        {editable && source.items.length < 6 && addButton(pm.addBullet, () => updateBlock(block.id, b => b.kind === "bullets" && b.items.length < 6 ? { ...b, items: [...b.items, { lead: `${pm.newPointLead} ${b.items.length + 1}`, detail: { text: pm.newPointDetail, epistemic: "synthesis", sourceRefs: [] } }] } : b))}
+        {editable && source.items.length < 6 && addButton(pm.addBullet, () => updateBlock(layoutInfo.sourceIndex, b => b.kind === "bullets" && b.items.length < 6 ? { ...b, items: [...b.items, { lead: `${pm.newPointLead} ${b.items.length + 1}`, detail: { text: pm.newPointDetail, epistemic: "synthesis", sourceRefs: [] } }] } : b))}
         {cue}
       </React.Fragment>;
     }
 
     if (content.kind === "table" && source.kind === "table") {
-      return <React.Fragment key={block.id}>
+      return <React.Fragment key={layoutInfo.sourceIndex}>
         <table data-pitch-block-id={block.id} style={{ ...place(rect), height: content.headerRect.h + content.rows.reduce((sum, row) => sum + row.rect.h, 0), borderSpacing: 0, tableLayout: "fixed", borderCollapse: "separate" }}>
           <colgroup>{content.columns.map(column => <col key={column.sourceIndex} style={{ width: column.rect.w }} />)}</colgroup>
           <thead><tr style={{ height: content.headerRect.h }}>{content.columns.map(column => {
             const cellRect = { ...column.rect, y: content.headerRect.y, h: content.headerRect.h };
             return <th key={column.sourceIndex} scope="col" style={{ position: "relative", padding: 0, textAlign: "left", backgroundColor: hex8ToCss(theme.bgSurfaceAlt), borderBottom: `2px solid ${hex8ToCss(theme.accentPrimary)}` }}>
-              {denseLabel(column.header, denseSlotName(block.id, "header", String(column.sourceIndex)), hex8ToCss(column.sourceIndex === 0 ? theme.accentPrimary : theme.textSecondary), cellRect)}
+              {denseLabel(column.header, denseSlotName(layoutInfo.sourceIndex, "header", String(column.sourceIndex)), hex8ToCss(column.sourceIndex === 0 ? theme.accentPrimary : theme.textSecondary), cellRect)}
             </th>;
           })}</tr></thead>
           <tbody>{content.rows.map(row => {
@@ -1040,17 +1043,17 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                 // Legal ragged rows retain a blank column slot without inventing an editable claim.
                 const raw = rawRow.cells[cell.sourceColumnIndex];
                 return <td key={cell.sourceColumnIndex} style={{ position: "relative", padding: 0, backgroundColor: hex8ToCss(surface), borderBottom: `1px solid ${hex8ToCss(theme.borderHairline)}` }}>
-                  {raw ? denseText(cell.text, denseSlotName(block.id, row.sourceIndex, `cell-${cell.sourceColumnIndex}`), raw.text, isZh ? "编辑单元格" : "Edit table cell", next => updateBlock(block.id, b => b.kind === "table" ? { ...b, rows: b.rows.map((value, index) => index === row.sourceIndex ? { ...value, cells: value.cells.map((entry, colIndex) => colIndex === cell.sourceColumnIndex ? { ...entry, text: next } : entry) } : value) } : b), {
+                  {raw ? denseText(cell.text, denseSlotName(layoutInfo.sourceIndex, row.sourceIndex, `cell-${cell.sourceColumnIndex}`), raw.text, isZh ? "编辑单元格" : "Edit table cell", next => updateBlock(layoutInfo.sourceIndex, b => b.kind === "table" ? { ...b, rows: b.rows.map((value, index) => index === row.sourceIndex ? { ...value, cells: value.cells.map((entry, colIndex) => colIndex === cell.sourceColumnIndex ? { ...entry, text: next } : entry) } : value) } : b), {
                     parent: cell.cellRect, multiline: true, color: raw.epistemic === "placeholder" ? denseWarningInk(theme, surface) : hex8ToCss(cell.sourceColumnIndex === 0 ? theme.textPrimary : theme.textSecondary),
-                  }) : denseLabel(cell.text, denseSlotName(block.id, row.sourceIndex, `cell-${cell.sourceColumnIndex}`), hex8ToCss(theme.textSecondary), cell.cellRect)}
-                  {raw && denseEvidence(raw, cell.evidenceRect, cell.cellRect, block.id, (result, b) => b.kind === "table" ? { ...b, rows: b.rows.map((value, index) => index === row.sourceIndex ? { ...value, cells: value.cells.map((entry, colIndex) => colIndex === cell.sourceColumnIndex ? applyGapResearchResultToGrounded(entry, result, slide.sourceTopicIds[0], isZh) : entry) } : value) } : b)}
-                  {editable && row.controlsRect && visibleIndex === row.cells.length - 1 && source.rows.length > 1 && <div data-pitch-control="delete" style={place(row.controlsRect, cell.cellRect)}><button type="button" aria-label={isZh ? "删除行" : "Delete row"} style={controlStyle} onClick={event => { event.stopPropagation(); updateBlock(block.id, b => b.kind === "table" ? { ...b, rows: b.rows.filter((_, index) => index !== row.sourceIndex) } : b); }}>×</button></div>}
+                  }) : denseLabel(cell.text, denseSlotName(layoutInfo.sourceIndex, row.sourceIndex, `cell-${cell.sourceColumnIndex}`), hex8ToCss(theme.textSecondary), cell.cellRect)}
+                  {raw && denseEvidence(raw, cell.evidenceRect, cell.cellRect, layoutInfo.sourceIndex, (result, b) => b.kind === "table" ? { ...b, rows: b.rows.map((value, index) => index === row.sourceIndex ? { ...value, cells: value.cells.map((entry, colIndex) => colIndex === cell.sourceColumnIndex ? applyGapResearchResultToGrounded(entry, result, slide.sourceTopicIds[0], isZh) : entry) } : value) } : b)}
+                  {editable && row.controlsRect && visibleIndex === row.cells.length - 1 && source.rows.length > 1 && <div data-pitch-control="delete" style={place(row.controlsRect, cell.cellRect)}><button type="button" aria-label={isZh ? "删除行" : "Delete row"} style={controlStyle} onClick={event => { event.stopPropagation(); updateBlock(layoutInfo.sourceIndex, b => b.kind === "table" ? { ...b, rows: b.rows.filter((_, index) => index !== row.sourceIndex) } : b); }}>×</button></div>}
                 </td>;
               })}
             </tr>;
           })}</tbody>
         </table>
-        {editable && source.rows.length < 8 && addButton(pm.addRow, () => updateBlock(block.id, b => b.kind === "table" && b.rows.length < 8 ? { ...b, rows: [...b.rows, { cells: b.columns.map((_, index) => ({ text: index === 0 ? `${isZh ? "新行" : "Row"} ${b.rows.length + 1}` : "—", epistemic: "synthesis", sourceRefs: [] })) }] } : b))}
+        {editable && source.rows.length < 8 && addButton(pm.addRow, () => updateBlock(layoutInfo.sourceIndex, b => b.kind === "table" && b.rows.length < 8 ? { ...b, rows: [...b.rows, { cells: b.columns.map((_, index) => ({ text: index === 0 ? `${isZh ? "新行" : "Row"} ${b.rows.length + 1}` : "—", epistemic: "synthesis", sourceRefs: [] })) }] } : b))}
         {cue}
       </React.Fragment>;
     }
@@ -1059,26 +1062,26 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
       const isCover = s.archetype === "hero-cover";
       const isKpi = s.archetype === "kpi-scorecard";
       const cardCap = isKpi ? 4 : 6;
-      return <React.Fragment key={block.id}>
+      return <React.Fragment key={layoutInfo.sourceIndex}>
         {content.items.map(item => {
-          const raw = source.items.find(value => value.id === item.cardId);
+          const raw = source.items[item.sourceIndex];
           if (!raw) throw new Error("Pitch card layout points to a missing source card");
-          const sourceIndex = source.items.findIndex(value => value.id === item.cardId);
-          const move = (offset: -1 | 1) => updateBlock(block.id, b => {
+          const sourceIndex = item.sourceIndex;
+          const move = (offset: -1 | 1) => updateBlock(layoutInfo.sourceIndex, b => {
             if (b.kind !== "cards") return b;
-            const from = b.items.findIndex(value => value.id === item.cardId);
+            const from = item.sourceIndex;
             const to = from + offset;
             if (from < 0 || to < 0 || to >= b.items.length) return b;
             const items = [...b.items];
             [items[from], items[to]] = [items[to], items[from]];
             return { ...b, items };
           });
-          const patch = (fn: (value: NonNullable<typeof raw>) => NonNullable<typeof raw>) => updateBlock(block.id, b => b.kind === "cards" ? { ...b, items: b.items.map(value => value.id === item.cardId ? fn(value) : value) } : b);
+          const patch = (fn: (value: NonNullable<typeof raw>) => NonNullable<typeof raw>) => updateBlock(layoutInfo.sourceIndex, b => b.kind === "cards" ? { ...b, items: b.items.map((value, index) => index === item.sourceIndex ? fn(value) : value) } : b);
           const feature = !isCover && !isKpi && item.sourceIndex === 0 && (s.variant === "bento-1+2" || s.variant === "bento-1+3" || raw.span === 2);
           const surface = feature ? theme.bgAccentTint : theme.bgSurface;
           const accent = hex8ToCss(isCover ? theme.heroAccent : theme.seriesColors[item.sourceIndex % theme.seriesColors.length]);
           const primary = hex8ToCss(isCover ? theme.textOnHero : theme.textPrimary);
-          return <div key={item.cardId} data-pitch-card-id={item.cardId} data-pitch-block-id={block.id} className="lm-pitch-card group" style={{ ...place(item.rect),
+          return <div key={item.sourceIndex} data-pitch-source-index={item.sourceIndex} data-pitch-card-id={item.cardId} data-pitch-block-id={block.id} className="lm-pitch-card group" style={{ ...place(item.rect),
             backgroundColor: isCover ? "rgba(255,255,255,0.065)" : hex8ToCss(surface),
             borderRadius: theme.radiusCard, boxShadow: `${cardShadow === "none" ? "" : `${cardShadow}, `}inset 0 0 0 1px ${isCover ? "rgba(255,255,255,0.18)" : feature ? accent : hex8ToCss(theme.borderHairline)}`,
           }}>
@@ -1086,21 +1089,21 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
             {item.imageRect && <DenseCardImage src={getAssetImageSrc(doc, raw.imageResourceId, raw.imageUrl)} alt={raw.imageAlt ?? raw.title} label={pm.imageUnavailable}
               style={{ ...place(item.imageRect, item.rect), backgroundColor: hex8ToCss(theme.bgSurfaceAlt), color: hex8ToCss(theme.textMuted), borderRadius: `${theme.radiusCard}px ${theme.radiusCard}px 0 0` }} />}
             {item.iconRect && raw.icon && <span aria-hidden="true" style={{ ...place(item.iconRect, item.rect), fontSize: pt(18), color: accent, overflow: "hidden" }}>{raw.icon}</span>}
-            {item.badge && denseLabel(item.badge, denseSlotName(block.id, item.cardId, "badge"), accent, item.rect)}
-            {denseText(item.title, denseSlotName(block.id, item.cardId, "title"), raw.title, isZh ? "编辑卡片标题" : "Edit card title", next => patch(value => ({ ...value, title: next })), { parent: item.rect, maxLength: 120, color: primary })}
-            {item.body && denseText(item.body, denseSlotName(block.id, item.cardId, "body"), raw.body.text, isZh ? "编辑卡片正文" : "Edit card body", next => patch(value => ({ ...value, body: { ...value.body, text: next } })), { parent: item.rect, multiline: true, color: raw.body.epistemic === "placeholder" ? denseWarningInk(theme, surface) : hex8ToCss(theme.textSecondary) })}
+            {item.badge && denseLabel(item.badge, denseSlotName(layoutInfo.sourceIndex, item.sourceIndex, "badge"), accent, item.rect)}
+            {denseText(item.title, denseSlotName(layoutInfo.sourceIndex, item.sourceIndex, "title"), raw.title, isZh ? "编辑卡片标题" : "Edit card title", next => patch(value => ({ ...value, title: next })), { parent: item.rect, maxLength: 120, color: primary })}
+            {item.body && denseText(item.body, denseSlotName(layoutInfo.sourceIndex, item.sourceIndex, "body"), raw.body.text, isZh ? "编辑卡片正文" : "Edit card body", next => patch(value => ({ ...value, body: { ...value.body, text: next } })), { parent: item.rect, multiline: true, color: raw.body.epistemic === "placeholder" ? denseWarningInk(theme, surface) : hex8ToCss(theme.textSecondary) })}
             {item.metric && raw.metric && <>
-              {denseText(item.metric.value, denseSlotName(block.id, item.cardId, "metric-value"), raw.metric.value, isZh ? "编辑指标数值" : "Edit metric value", next => patch(value => value.metric ? { ...value, metric: { ...value.metric, value: next } } : value), { parent: item.rect, maxLength: 48, color: accent })}
-              {item.metric.unit && denseLabel(item.metric.unit, denseSlotName(block.id, item.cardId, "metric-unit"), hex8ToCss(theme.textSecondary), item.rect)}
-              {item.metric.delta && denseLabel(item.metric.delta, denseSlotName(block.id, item.cardId, "metric-delta"), hex8ToCss(raw.metric.delta?.trim().startsWith("-") ? theme.semanticDanger : theme.semanticOk), item.rect)}
-              {item.metric.sample && denseLabel(item.metric.sample, denseSlotName(block.id, item.cardId, "metric-sample"), hex8ToCss(theme.textMuted), item.rect)}
+              {denseText(item.metric.value, denseSlotName(layoutInfo.sourceIndex, item.sourceIndex, "metric-value"), raw.metric.value, isZh ? "编辑指标数值" : "Edit metric value", next => patch(value => value.metric ? { ...value, metric: { ...value.metric, value: next } } : value), { parent: item.rect, maxLength: 48, color: accent })}
+              {item.metric.unit && denseLabel(item.metric.unit, denseSlotName(layoutInfo.sourceIndex, item.sourceIndex, "metric-unit"), hex8ToCss(theme.textSecondary), item.rect)}
+              {item.metric.delta && denseLabel(item.metric.delta, denseSlotName(layoutInfo.sourceIndex, item.sourceIndex, "metric-delta"), hex8ToCss(raw.metric.delta?.trim().startsWith("-") ? theme.semanticDanger : theme.semanticOk), item.rect)}
+              {item.metric.sample && denseLabel(item.metric.sample, denseSlotName(layoutInfo.sourceIndex, item.sourceIndex, "metric-sample"), hex8ToCss(theme.textMuted), item.rect)}
             </>}
-            {denseEvidence(raw.body, item.evidenceRect, item.rect, block.id, (result, b) => b.kind === "cards" ? { ...b, items: b.items.map(value => value.id === item.cardId ? { ...value, body: applyGapResearchResultToGrounded(value.body, result, slide.sourceTopicIds[0], isZh) } : value) } : b)}
+            {denseEvidence(raw.body, item.evidenceRect, item.rect, layoutInfo.sourceIndex, (result, b) => b.kind === "cards" ? { ...b, items: b.items.map((value, index) => index === item.sourceIndex ? { ...value, body: applyGapResearchResultToGrounded(value.body, result, slide.sourceTopicIds[0], isZh) } : value) } : b)}
             {editable && item.controlsRect && <div data-pitch-control="card" style={{ ...place(item.controlsRect, item.rect), display: "flex", justifyContent: "flex-end", gap: 4 }}>
               {!isCover && !isKpi && onOpenImagePicker && <button type="button" aria-label={pm.pickImageBtn} title={pm.pickImageBtn} style={controlStyle} onClick={event => {
                 event.stopPropagation(); onOpenImagePicker({ blockId: block.id, cardId: item.cardId, currentResourceId: raw.imageResourceId, currentImageUrl: raw.imageUrl,
-                  applySelection: selection => updateBlock(block.id, b => b.kind === "cards" ? { ...b, items: b.items.map(value => {
-                    if (value.id !== item.cardId) return value;
+                  applySelection: selection => updateBlock(layoutInfo.sourceIndex, b => b.kind === "cards" ? { ...b, items: b.items.map((value, index) => {
+                    if (index !== item.sourceIndex) return value;
                     const { imageResourceId: _resource, imageUrl: _url, imageSourceUrl: _source, imageAlt: _alt, ...rest } = value;
                     return selection ? { ...rest, ...(selection.imageResourceId ? { imageResourceId: selection.imageResourceId } : {}), ...(selection.imageUrl ? { imageUrl: selection.imageUrl } : {}), ...(selection.imageSourceUrl ? { imageSourceUrl: selection.imageSourceUrl } : {}), ...(selection.imageAlt ? { imageAlt: selection.imageAlt } : {}) } : rest;
                   }) } : b, selection?.asset ? { asset: selection.asset } : undefined),
@@ -1108,11 +1111,11 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
               }}>▧</button>}
               {sourceIndex > 0 && <button type="button" aria-label={isZh ? "左移卡片" : "Move card left"} style={controlStyle} onClick={event => { event.stopPropagation(); move(-1); }}>←</button>}
               {sourceIndex < source.items.length - 1 && <button type="button" aria-label={isZh ? "右移卡片" : "Move card right"} style={controlStyle} onClick={event => { event.stopPropagation(); move(1); }}>→</button>}
-              {source.items.length > 1 && <button type="button" aria-label={isZh ? "删除卡片" : "Delete card"} style={controlStyle} onClick={event => { event.stopPropagation(); updateBlock(block.id, b => b.kind === "cards" ? { ...b, items: b.items.filter(value => value.id !== item.cardId) } : b); }}>×</button>}
+              {source.items.length > 1 && <button type="button" aria-label={isZh ? "删除卡片" : "Delete card"} style={controlStyle} onClick={event => { event.stopPropagation(); updateBlock(layoutInfo.sourceIndex, b => b.kind === "cards" ? { ...b, items: b.items.filter((_, index) => index !== item.sourceIndex) } : b); }}>×</button>}
             </div>}
           </div>;
         })}
-        {editable && !isCover && source.items.length < cardCap && addButton(pm.addCard, () => updateBlock(block.id, b => b.kind === "cards" && b.items.length < cardCap ? { ...b, items: [...b.items, { id: generateId("card"), title: `${pm.newPointLead} ${b.items.length + 1}`, badge: String(b.items.length + 1).padStart(2, "0"), ...(isKpi ? { metric: { value: "TBD" } } : {}), body: { text: pm.newPointDetail, epistemic: "synthesis", sourceRefs: [] } }] } : b))}
+        {editable && !isCover && source.items.length < cardCap && addButton(pm.addCard, () => updateBlock(layoutInfo.sourceIndex, b => b.kind === "cards" && b.items.length < cardCap ? { ...b, items: [...b.items, { id: generateId("card"), title: `${pm.newPointLead} ${b.items.length + 1}`, badge: String(b.items.length + 1).padStart(2, "0"), ...(isKpi ? { metric: { value: "TBD" } } : {}), body: { text: pm.newPointDetail, epistemic: "synthesis", sourceRefs: [] } }] } : b))}
         {cue}
       </React.Fragment>;
     }
@@ -1141,7 +1144,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
 
         return (
           <div
-            key={block.id}
+            key={layoutInfo.sourceIndex}
             style={{
               position: "absolute",
               left: rect.x,
@@ -1182,7 +1185,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
               <InlineEditable
                 value={block.content.text}
                 rawValue={(() => {
-                  const rawBlk = rawBlockById.get(block.id);
+                  const rawBlk = slide.blocks[layoutInfo.sourceIndex];
                   return rawBlk?.kind === "callout" ? rawBlk.content.text : undefined;
                 })()}
                 maxLength={600}
@@ -1190,7 +1193,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                 multiline
                 ariaLabel={isZh ? "编辑核心观点" : "Edit callout text"}
                 onCommit={(next) =>
-                  updateBlock(block.id, (b) =>
+                  updateBlock(layoutInfo.sourceIndex, (b) =>
                     b.kind === "callout" ? { ...b, content: { ...b.content, text: next } } : b,
                   )
                 }
@@ -1212,7 +1215,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                           targetTopicId: block.content.sourceRefs[0]?.topicId,
                           applyToSlide: (result) => {
                             const verified = result.epistemic === "source" && result.citations.length > 0;
-                            applyGapResultToBlock(block.id, result, (b) =>
+                            return applyGapResultToBlock(layoutInfo.sourceIndex, result, (b) =>
                               b.kind === "callout"
                                 ? {
                                     ...b,
@@ -1240,7 +1243,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
         const rects = itemRects ?? [];
         const lineY = rect.y + 24;
         return (
-          <React.Fragment key={block.id}>
+          <React.Fragment key={layoutInfo.sourceIndex}>
             {/* Horizontal vector connector track */}
             {rects.length > 1 && (
               <div
@@ -1256,13 +1259,13 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
               />
             )}
             {block.items.map((item, idx) => {
-              const rawTimeline = rawBlockById.get(block.id);
+              const rawTimeline = slide.blocks[layoutInfo.sourceIndex];
               const rawTimelineItem = rawTimeline?.kind === "timeline" ? rawTimeline.items[idx] : undefined;
               const r = rects[idx] ?? rect;
               const nodeColor = hex8ToCss(theme.seriesColors[idx % theme.seriesColors.length]);
               const statusMeta = item.status ? getTaskStatusStyle(item.status, theme, locale) : null;
               return (
-                <React.Fragment key={`${block.id}-${idx}`}>
+                <React.Fragment key={`${layoutInfo.sourceIndex}-${idx}`}>
                   {/* Milestone Circle */}
                   <div
                     style={{
@@ -1290,7 +1293,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                       editable={editable}
                       ariaLabel={isZh ? "编辑阶段编号" : "Edit step"}
                       onCommit={(next) =>
-                        updateBlock(block.id, (b) =>
+                        updateBlock(layoutInfo.sourceIndex, (b) =>
                           b.kind === "timeline"
                             ? {
                                 ...b,
@@ -1344,7 +1347,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                             editable={editable}
                             ariaLabel={isZh ? "编辑时间节点" : "Edit timeframe"}
                             onCommit={(next) =>
-                              updateBlock(block.id, (b) =>
+                              updateBlock(layoutInfo.sourceIndex, (b) =>
                                 b.kind === "timeline"
                                   ? {
                                       ...b,
@@ -1377,7 +1380,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                           aria-label={isZh ? "删除里程碑" : "Delete milestone"}
                           onClick={(e) => {
                             e.stopPropagation();
-                            updateBlock(block.id, (b) =>
+                            updateBlock(layoutInfo.sourceIndex, (b) =>
                               b.kind === "timeline" && b.items.length > 1
                                 ? { ...b, items: b.items.filter((_, i) => i !== idx) }
                                 : b,
@@ -1404,7 +1407,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                         editable={editable}
                         ariaLabel={isZh ? "编辑里程碑标题" : "Edit milestone title"}
                         onCommit={(next) =>
-                          updateBlock(block.id, (b) =>
+                          updateBlock(layoutInfo.sourceIndex, (b) =>
                             b.kind === "timeline"
                               ? {
                                   ...b,
@@ -1431,7 +1434,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                         multiline
                         ariaLabel={isZh ? "编辑里程碑详情" : "Edit milestone detail"}
                         onCommit={(next) =>
-                          updateBlock(block.id, (b) =>
+                          updateBlock(layoutInfo.sourceIndex, (b) =>
                             b.kind === "timeline"
                               ? {
                                   ...b,
@@ -1468,7 +1471,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                 className="lm-pitch-stage-add"
                 onClick={(e) => {
                   e.stopPropagation();
-                  updateBlock(block.id, (b) =>
+                  updateBlock(layoutInfo.sourceIndex, (b) =>
                     b.kind === "timeline" && b.items.length < 6
                       ? {
                           ...b,
@@ -1507,7 +1510,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
         const diagramStructures: readonly MindmapStructure[] = ["mindmap", "logic", "org", "fishbone", "timeline"];
         return (
           <div
-            key={block.id}
+            key={layoutInfo.sourceIndex}
             style={{
               position: "absolute",
               left: rect.x,
@@ -1536,7 +1539,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                       type="button"
                       onClick={(e) => {
                         e.stopPropagation();
-                        updateBlock(block.id, (b) =>
+                        updateBlock(layoutInfo.sourceIndex, (b) =>
                           b.kind === "subtree-diagram" ? { ...b, maxDepth: d } : b,
                         );
                       }}
@@ -1560,7 +1563,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                   onClick={(e) => e.stopPropagation()}
                   onChange={(e) => {
                     const val = e.target.value as MindmapStructure | "";
-                    updateBlock(block.id, (b) =>
+                    updateBlock(layoutInfo.sourceIndex, (b) =>
                       b.kind === "subtree-diagram"
                         ? { ...b, structureOverride: val || undefined }
                         : b,
@@ -1630,11 +1633,11 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
       }
 
       case "quote": {
-        const rawQuoteBlock = rawBlockById.get(block.id);
+        const rawQuoteBlock = slide.blocks[layoutInfo.sourceIndex];
         const rawQuote = rawQuoteBlock?.kind === "quote" ? rawQuoteBlock : undefined;
         return (
           <div
-            key={block.id}
+            key={layoutInfo.sourceIndex}
             style={{
               position: "absolute",
               left: rect.x,
@@ -1684,7 +1687,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                 multiline
                 ariaLabel={isZh ? "编辑引文内容" : "Edit verbatim quote"}
                 onCommit={(next) =>
-                  updateBlock(block.id, (b) => (b.kind === "quote" ? { ...b, verbatim: next } : b))
+                  updateBlock(layoutInfo.sourceIndex, (b) => (b.kind === "quote" ? { ...b, verbatim: next } : b))
                 }
               />
               ”
@@ -1699,7 +1702,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                   editable={editable}
                   ariaLabel={isZh ? "编辑引文出处" : "Edit quote attribution"}
                   onCommit={(next) =>
-                    updateBlock(block.id, (b) => (b.kind === "quote" ? { ...b, attribution: next } : b))
+                    updateBlock(layoutInfo.sourceIndex, (b) => (b.kind === "quote" ? { ...b, attribution: next } : b))
                   }
                 />
               </span>
@@ -1757,7 +1760,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
         if (block.mediaKind === "image") {
           return (
             <div
-              key={block.id}
+              key={layoutInfo.sourceIndex}
               className="lm-pitch-card group"
               style={{
                 position: "absolute",
@@ -1858,7 +1861,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                       type="button"
                       onClick={(e) => {
                         e.stopPropagation();
-                        updateBlock(block.id, (b) =>
+                        updateBlock(layoutInfo.sourceIndex, (b) =>
                           b.kind === "visual-media"
                             ? { ...b, imageFit: (b.imageFit ?? (isHeroVisual ? "cover" : "contain")) === "cover" ? "contain" : "cover" }
                             : b,
@@ -1881,16 +1884,16 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                               if (!sel) {
                                 // Remove visual-media block cleanly on hero-cover
                                 if (isHeroVisual && onPatchSlide) {
-                                  onPatchSlide({
+                                  return onPatchSlide({
                                     variant: "editorial-left",
-                                    blocks: slide.blocks.filter((b) => b.id !== block.id),
+                                    blocks: slide.blocks.filter((_, index) => index !== layoutInfo.sourceIndex),
                                     userEdited: true,
-                                  });
+                                  }) !== false;
                                 }
-                                return;
+                                return false;
                               }
-                              updateBlock(
-                                block.id,
+                              return updateBlock(
+                                layoutInfo.sourceIndex,
                                 (b) => {
                                   if (b.kind !== "visual-media") return b;
                                   const { resourceId: _r, imageUrl: _u, imageSourceUrl: _s, ...rest } = b;
@@ -1985,7 +1988,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
 
         return (
           <div
-            key={block.id}
+            key={layoutInfo.sourceIndex}
             style={{
               position: "absolute",
               left: rect.x,
@@ -2058,7 +2061,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
         const quadrantOrder = ["q1", "q2", "q3", "q4"] as const;
         const defaultQuadLabels: [string, string, string, string] = pm.quadrantDefaultLabels;
         const quadLabels = block.quadrantLabels ?? defaultQuadLabels;
-        const rawQuadrantBlock = rawBlockById.get(block.id);
+        const rawQuadrantBlock = slide.blocks[layoutInfo.sourceIndex];
         const rawQuadrant = rawQuadrantBlock?.kind === "quadrant" ? rawQuadrantBlock : undefined;
         const rawItems = rawQuadrant?.items;
         const yAxisX = rect.x;
@@ -2068,7 +2071,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
         const plotRight = cells[0].x + cells[0].w;
 
         return (
-          <React.Fragment key={block.id}>
+          <React.Fragment key={layoutInfo.sourceIndex}>
             {/* Y-axis vertical rail (high at top, low at bottom) */}
             <div
               style={{
@@ -2096,7 +2099,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                   editable={editable}
                   ariaLabel={isZh ? "编辑纵轴高值标签" : "Edit Y-axis high label"}
                   onCommit={(next) =>
-                    updateBlock(block.id, (b) =>
+                    updateBlock(layoutInfo.sourceIndex, (b) =>
                       b.kind === "quadrant" ? { ...b, yAxis: [b.yAxis[0], next] } : b,
                     )
                   }
@@ -2111,7 +2114,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                   editable={editable}
                   ariaLabel={isZh ? "编辑纵轴低值标签" : "Edit Y-axis low label"}
                   onCommit={(next) =>
-                    updateBlock(block.id, (b) =>
+                    updateBlock(layoutInfo.sourceIndex, (b) =>
                       b.kind === "quadrant" ? { ...b, yAxis: [next, b.yAxis[1]] } : b,
                     )
                   }
@@ -2145,7 +2148,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                   editable={editable}
                   ariaLabel={isZh ? "编辑横轴低值标签" : "Edit X-axis low label"}
                   onCommit={(next) =>
-                    updateBlock(block.id, (b) =>
+                    updateBlock(layoutInfo.sourceIndex, (b) =>
                       b.kind === "quadrant" ? { ...b, xAxis: [next, b.xAxis[1]] } : b,
                     )
                   }
@@ -2159,7 +2162,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                   editable={editable}
                   ariaLabel={isZh ? "编辑横轴高值标签" : "Edit X-axis high label"}
                   onCommit={(next) =>
-                    updateBlock(block.id, (b) =>
+                    updateBlock(layoutInfo.sourceIndex, (b) =>
                       b.kind === "quadrant" ? { ...b, xAxis: [b.xAxis[0], next] } : b,
                     )
                   }
@@ -2172,11 +2175,11 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
             {quadrantOrder.map((pos, qIdx) => {
               const r = cells[qIdx];
               const qColor = hex8ToCss(theme.seriesColors[qIdx % theme.seriesColors.length]);
-              const qItems = block.items.filter((it) => it.quadrant === pos);
+              const qItems = block.items.map((item, sourceIndex) => ({ item, sourceIndex })).filter(({ item }) => item.quadrant === pos);
               const isPrimaryQ = pos === "q1";
               return (
                 <div
-                  key={`${block.id}-${pos}`}
+                  key={`${layoutInfo.sourceIndex}-${pos}`}
                   className="lm-pitch-card group"
                   data-quadrant-cell={pos}
                   style={{
@@ -2227,7 +2230,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                           aria-label={isZh ? `新增 ${pos.toUpperCase()} 象限项` : `Add item to ${pos.toUpperCase()}`}
                           onClick={(e) => {
                             e.stopPropagation();
-                            updateBlock(block.id, (b) =>
+                            updateBlock(layoutInfo.sourceIndex, (b) =>
                               b.kind === "quadrant" && b.items.length < 12
                                 ? {
                                     ...b,
@@ -2256,11 +2259,12 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                     </div>
                   </div>
                   <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden">
-                    {qItems.map((item) => {
-                      const rawItem = rawItems?.find((it) => it.id === item.id);
+                    {qItems.map(({ item, sourceIndex }) => {
+                      const rawItem = rawItems?.[sourceIndex];
                       return (
                         <div
-                          key={item.id}
+                          key={sourceIndex}
+                          data-pitch-source-index={sourceIndex}
                           style={{
                             borderRadius: Math.max(6, Math.round(theme.radiusCard * 0.65)),
                             backgroundColor: hex8ToCss(theme.bgSurfaceAlt),
@@ -2283,11 +2287,11 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                                 editable={editable}
                                 ariaLabel={isZh ? "编辑象限项标题" : "Edit quadrant item label"}
                                 onCommit={(next) =>
-                                  updateBlock(block.id, (b) =>
+                                  updateBlock(layoutInfo.sourceIndex, (b) =>
                                     b.kind === "quadrant"
                                       ? {
                                           ...b,
-                                          items: b.items.map((it) => (it.id === item.id ? { ...it, label: next } : it)),
+                                          items: b.items.map((it, index) => (index === sourceIndex ? { ...it, label: next } : it)),
                                         }
                                       : b,
                                   )
@@ -2303,12 +2307,12 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                                     onClick={(e) => e.stopPropagation()}
                                     onChange={(e) => {
                                       const nextPos = e.target.value as QuadrantPosition;
-                                      updateBlock(block.id, (b) =>
+                                      updateBlock(layoutInfo.sourceIndex, (b) =>
                                         b.kind === "quadrant"
                                           ? {
                                               ...b,
-                                              items: b.items.map((it) =>
-                                                it.id === item.id ? { ...it, quadrant: nextPos } : it,
+                                              items: b.items.map((it, index) =>
+                                                index === sourceIndex ? { ...it, quadrant: nextPos } : it,
                                               ),
                                             }
                                           : b,
@@ -2337,9 +2341,9 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                                       aria-label={isZh ? "删除象限项" : "Delete quadrant item"}
                                       onClick={(e) => {
                                         e.stopPropagation();
-                                        updateBlock(block.id, (b) =>
+                                        updateBlock(layoutInfo.sourceIndex, (b) =>
                                           b.kind === "quadrant" && b.items.length > 2
-                                            ? { ...b, items: b.items.filter((it) => it.id !== item.id) }
+                                            ? { ...b, items: b.items.filter((_, index) => index !== sourceIndex) }
                                             : b,
                                         );
                                       }}
@@ -2383,12 +2387,12 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                                 multiline
                                 ariaLabel={isZh ? "编辑象限项说明" : "Edit quadrant rationale"}
                                 onCommit={(next) =>
-                                  updateBlock(block.id, (b) =>
+                                  updateBlock(layoutInfo.sourceIndex, (b) =>
                                     b.kind === "quadrant"
                                       ? {
                                           ...b,
-                                          items: b.items.map((it) =>
-                                            it.id === item.id
+                                          items: b.items.map((it, index) =>
+                                            index === sourceIndex
                                               ? { ...it, rationale: { ...it.rationale, text: next } }
                                               : it,
                                           ),
@@ -2425,6 +2429,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
     <div
       className="lm-pitch-stage"
       data-pitch-slide-id={s.slideId}
+      data-pitch-source-slide-index={sourceSlideIndex}
       data-pitch-archetype={s.archetype}
       style={{
         position: "relative",
@@ -2470,10 +2475,12 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
           { parent: computed.headerRect, maxLength: 280, color: hex8ToCss(isHero || isDivider ? theme.textMutedOnHero : theme.textSecondary) })}
       </header>
       {/* Content Blocks */}
-      {s.blocks.map((block) => {
-        const info = computed.blockRects.find((br) => br.blockId === block.id);
-        if (!info) return null;
-        return renderBlock(block, info);
+      {computed.blockRects.map((info) => {
+        const block = s.blocks[info.sourceIndex];
+        if (!block || block.kind !== info.kind || block.id !== info.blockId) throw new Error("Pitch layout points to a missing source block");
+        return <div key={info.sourceIndex} data-pitch-source-block-index={info.sourceIndex} data-pitch-block-id={block.id} style={{ display: "contents" }}>
+          {renderBlock(block, info)}
+        </div>;
       })}
 
       {/* Footer text, evidence, warning, and counter occupy separate shared slots. */}

@@ -80,7 +80,7 @@ describe("verified Pitch source dependency tracking", () => {
       { kind: "quote", id: "quote", verbatim: "Research context", attribution: "Research", citationId: "missing-quote" },
     ] });
     const result = verifyPitchSlide(source, digest).slide;
-    const grounded = getPitchGroundedTextEntries(result).find(({ key }) => key === "block:claim:content")!.grounded;
+    const grounded = getPitchGroundedTextEntries(result).find(({ key }) => key === "block:0:callout:content")!.grounded;
     expect(grounded.epistemic).toBe("placeholder");
     expect(grounded.sourceRefs).toEqual([{ topicId: "root" }]);
     expect(grounded.groundingWarning).toContain("missing-body");
@@ -160,7 +160,7 @@ describe("persistent verification warnings", () => {
   it("captures auxiliary titles separately and clears them after a correction", () => {
     const source = slide({ blocks: [{ kind: "cards", id: "results", items: [{ id: "reach", title: "Reach grew 777%", body: { text: "Context", epistemic: "synthesis", sourceRefs: [] } }] }] });
     const result = verifyPitchSlide(source, digest).slide;
-    expect(result.groundingWarnings?.some((warning) => warning.key.endsWith(":reach:title"))).toBe(true);
+    expect(result.groundingWarnings?.some((warning) => warning.key === "surface:0:card:0:title")).toBe(true);
     expect(collectPitchSlideGrounding(result).hasWarnings).toBe(true);
     const block = result.blocks[0];
     if (block.kind !== "cards") throw new Error("Expected card");

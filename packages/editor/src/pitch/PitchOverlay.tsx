@@ -56,7 +56,7 @@ import {
 } from "lucide-react";
 import {
   compileSmartPitchDeck,
-  computeDeckStaleness,
+  computeDeckSlideStaleness,
   computeSlideLayout,
   extractPitchSignals,
   generateId,
@@ -98,7 +98,7 @@ import {
 import type { EditorAiRuntime } from "../ai-runtime.js";
 import { processImageFileForTopic, resolveInlineAssetImageSrc } from "../canvas/image-utils.js";
 import { isImeComposingEvent } from "../chrome/input-guards.js";
-import { useMindmapStore } from "../context.js";
+import { useMindmapStore, useMindmapStoreApi } from "../context.js";
 import { useEditorI18n } from "../i18n.js";
 import { useExportAction } from "../use-export-action.js";
 import {
@@ -115,6 +115,7 @@ import { SlideStage, SlideThumbnail } from "./SlideStage.js";
 import { StoryboardPanel } from "./StoryboardPanel.js";
 import { ChartDataNotes } from "./ChartDataNotes.js";
 import { getSlideChartData } from "./chart-presentation.js";
+import { capturePitchSlideTarget, getPitchSourceSlideIndices, isPitchSlideTargetCurrent, type PitchSlideTarget } from "./source-target.js";
 
 // ============================================================================
 // PitchOverlay: 3-Mode Interactive Pitch Studio (Setup / Studio / Present)
@@ -248,6 +249,7 @@ function PresenterTimerControls({ seconds, running, onToggle, onReset }: {
 
 interface PendingSlideProposal {
   slideId: string;
+  target: PitchSlideTarget;
   op: PitchSlideOp;
   before: PitchSlideV2;
   after: PitchSlideV2;
@@ -256,6 +258,7 @@ interface PendingSlideProposal {
 
 interface ActiveGapResearch {
   trigger: GapResearchTrigger;
+  target: PitchSlideTarget;
   loading: boolean;
   result?: PitchGapResearchResult;
   error?: string;
@@ -349,7 +352,7 @@ const SortableThumbItem: React.FC<SortableThumbItemProps> = ({
   onDelete,
 }) => {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
-    id: slide.slideId,
+    id: `slide:${index}`,
     disabled: readOnly,
   });
 
@@ -506,6 +509,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
   assetProxyUrlBuilder,
   onJumpToTopic,
 }) => {
+  const storeApi = useMindmapStoreApi();
   const setPitchMode = useMindmapStore((s) => s.setPitchMode);
   const dispatch = useMindmapStore((s) => s.dispatch);
   const adapter = useMindmapStore((s) => s.adapter);
@@ -551,8 +555,10 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
   const [imageUploadBusy, setImageUploadBusy] = useState(false);
   const [imageUploadError, setImageUploadError] = useState<string | null>(null);
   const activeImagePickerRef = useRef(activeImagePicker);
+  const imagePickerTargetRef = useRef<PitchSlideTarget | undefined>(undefined);
   activeImagePickerRef.current = activeImagePicker;
   const [writeBackOpen, setWriteBackOpen] = useState(false);
+  const writeBackTargetRef = useRef<PitchSlideTarget | undefined>(undefined);
   const [writeBackProposals, setWriteBackProposals] = useState<AiProposalItem[]>([]);
   const [writeBackSelected, setWriteBackSelected] = useState<Record<string, boolean>>({});
   const [writeBackNotice, setWriteBackNotice] = useState<string | null>(null);
@@ -578,8 +584,10 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
   const [aiError, setAiError] = useState<string | null>(null);
   const [notesDraft, setNotesDraft] = useState("");
   const [notesFocused, setNotesFocused] = useState(false);
+  const [notesSaveRejected, setNotesSaveRejected] = useState(false);
   const [openingHookDraft, setOpeningHookDraft] = useState("");
   const [openingHookFocused, setOpeningHookFocused] = useState(false);
+  const [openingHookSaveRejected, setOpeningHookSaveRejected] = useState(false);
 
   const isAbortError = (err: unknown, signal: AbortSignal): boolean =>
     signal.aborted ||
@@ -587,8 +595,11 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
     (err as Error)?.name === "AbortError";
 
   const abortRef = useRef<AbortController | null>(null);
-  const requestSlideRef = useRef<string | null>(null);
-  const currentSlideIdRef = useRef<string | undefined>(undefined);
+  const requestSlideRef = useRef<PitchSlideTarget | null>(null);
+  const currentTargetRef = useRef<PitchSlideTarget | undefined>(undefined);
+  const dragDeckRef = useRef<PitchDeckV2 | null>(null);
+  const notesTargetRef = useRef<PitchSlideTarget | undefined>(undefined);
+  const openingHookTargetRef = useRef<PitchSlideTarget | undefined>(undefined);
   const mountedRef = useRef(true);
   const rootRef = useRef<HTMLDivElement>(null);
   const overlayId = useId();
@@ -627,14 +638,14 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
     setPendingSlideProposal(null);
   }, []);
   const ownsAiRequest = useCallback((controller: AbortController) =>
-    mountedRef.current && !readOnlyRef.current && abortRef.current === controller &&
-    (!requestSlideRef.current || requestSlideRef.current === currentSlideIdRef.current), []);
+    mountedRef.current && !readOnlyRef.current && abortRef.current === controller, []);
   const dismissGapResearch = useCallback(() => {
     cancelAiRequest();
     setGapResearch(null);
   }, [cancelAiRequest]);
   const dismissImagePicker = useCallback(() => {
     activeImagePickerRef.current = null;
+    imagePickerTargetRef.current = undefined;
     setActiveImagePicker(null);
     setImageUploadBusy(false);
     setImageUploadError(null);
@@ -676,7 +687,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
   );
 
   const staleness = useMemo(
-    () => computeDeckStaleness(resolvedDeck, sheet),
+    () => computeDeckSlideStaleness(resolvedDeck, sheet),
     [resolvedDeck, sheet],
   );
 
@@ -684,12 +695,13 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
   const byteUsage = useMemo(() => getPitchDeckByteUsage(resolvedDeck), [resolvedDeck]);
 
   const slides = resolvedDeck.slides;
-  const presentableSlides = useMemo(() => {
-    return slides.filter((s) => !s.hidden);
-  }, [slides]);
+  const presentableEntries = useMemo(() => slides.map((slide, sourceIndex) => ({ slide, sourceIndex })).filter(entry => !entry.slide.hidden), [slides]);
+  const presentableSlides = useMemo(() => presentableEntries.map(entry => entry.slide), [presentableEntries]);
   const safeSlideIdx = Math.max(0, Math.min(slideIdx, Math.max(0, slides.length - 1)));
   const currentSlide = slides[safeSlideIdx];
-  currentSlideIdRef.current = currentSlide?.slideId;
+  const slideOwner = useMemo(() => ({ sheetId: sheet.id, index: safeSlideIdx, mode, readOnly, deckStreaming }), [sheet.id, safeSlideIdx, mode, readOnly, deckStreaming]);
+  const currentTarget = useMemo(() => capturePitchSlideTarget(doc, sheet.id, resolvedDeck, safeSlideIdx, slideOwner), [doc, sheet.id, resolvedDeck, safeSlideIdx, slideOwner]);
+  currentTargetRef.current = currentTarget;
   const safePresentIdx = Math.max(0, Math.min(presentIdx, Math.max(0, presentableSlides.length - 1)));
   const activePresentSlide = presentableSlides[safePresentIdx];
   const nextPresentSlide = presentableSlides[safePresentIdx + 1];
@@ -723,41 +735,51 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
 
   const enterPresentation = () => {
     if (presentableSlides.length === 0) return;
-    const index = presentableSlides.findIndex((slide) => slide.slideId === currentSlide?.slideId);
+    const index = presentableEntries.findIndex(entry => entry.sourceIndex === safeSlideIdx);
     setPresentIdx(Math.max(0, index));
     setMode("present");
   };
   const leavePresentation = useCallback(() => {
-    const index = slides.findIndex((slide) => slide.slideId === activePresentSlide?.slideId);
-    if (index >= 0) setSlideIdx(index);
+    const index = presentableEntries[safePresentIdx]?.sourceIndex;
+    if (index !== undefined) setSlideIdx(index);
     setMode("studio");
-  }, [slides, activePresentSlide?.slideId]);
+  }, [presentableEntries, safePresentIdx]);
 
   // Clear slide-scoped transient overlays when navigating to a different slide so
   // pending proposals never silently lock other slides read-only and gap closures stay fresh.
   useEffect(() => {
-    if (requestSlideRef.current && (mode !== "studio" || requestSlideRef.current !== currentSlide?.slideId)) {
+    if (requestSlideRef.current && (mode !== "studio" || requestSlideRef.current.sheetId !== sheet.id || requestSlideRef.current.slideIndex !== safeSlideIdx)) {
       cancelAiRequest();
     }
-    setPendingSlideProposal((prev) => (mode !== "studio" || (prev && prev.slideId !== currentSlide?.slideId) ? null : prev));
+    setPendingSlideProposal((prev) => (mode !== "studio" || (prev && (prev.target.sheetId !== sheet.id || prev.target.slideIndex !== safeSlideIdx)) ? null : prev));
     setGapResearch(null);
     dismissImagePicker();
     setWriteBackOpen(false);
-  }, [currentSlide?.slideId, mode, cancelAiRequest, dismissImagePicker]);
+  }, [sheet.id, safeSlideIdx, mode, cancelAiRequest, dismissImagePicker]);
 
   const currentTalkingPointsJoined = currentSlide?.speakerNotes.talkingPoints.join("\n") ?? "";
   useEffect(() => {
-    if (!notesFocused) {
+    if (!notesFocused && !notesSaveRejected) {
       setNotesDraft(currentTalkingPointsJoined);
     }
-  }, [currentSlide?.slideId, currentTalkingPointsJoined, notesFocused]);
+  }, [safeSlideIdx, currentTalkingPointsJoined, notesFocused, notesSaveRejected]);
 
   const currentOpeningHook = currentSlide?.speakerNotes.openingHook ?? "";
   useEffect(() => {
-    if (!openingHookFocused) {
+    if (!openingHookFocused && !openingHookSaveRejected) {
       setOpeningHookDraft(currentOpeningHook);
     }
-  }, [currentSlide?.slideId, currentOpeningHook, openingHookFocused]);
+  }, [safeSlideIdx, currentOpeningHook, openingHookFocused, openingHookSaveRejected]);
+  useEffect(() => {
+    setNotesFocused(false);
+    setOpeningHookFocused(false);
+    setNotesSaveRejected(false);
+    setOpeningHookSaveRejected(false);
+    notesTargetRef.current = undefined;
+    openingHookTargetRef.current = undefined;
+    if (openingHookTimerRef.current) clearTimeout(openingHookTimerRef.current);
+    openingHookTimerRef.current = null;
+  }, [sheet.id, safeSlideIdx]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -818,9 +840,31 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
   }, [themeMenuOpen, archetypeMenuOpen, aiMenuOpen, addMenuOpen]);
 
   // Persist deck ONLY on explicit user edit / AI synthesis confirm
+  const rejectStaleEdit = useCallback(() => {
+    setAiError(t.rejections.STALE_PITCH_EDIT);
+    return false;
+  }, [t.rejections.STALE_PITCH_EDIT]);
+  const canEditTarget = useCallback((target: PitchSlideTarget | undefined): target is PitchSlideTarget => {
+    const active = currentTargetRef.current;
+    return Boolean(target && active && target.owner === active.owner &&
+      target.sheetId === active.sheetId && target.slideIndex === active.slideIndex &&
+      isPitchSlideTargetCurrent(target, storeApi.getState().doc));
+  }, [storeApi]);
+  const applyImageSelection = (picker: ImagePickerTrigger, selection: Parameters<ImagePickerTrigger["applySelection"]>[0]): boolean => {
+    if (readOnlyRef.current || deckStreamingRef.current || !mountedRef.current) return false;
+    if (activeImagePickerRef.current !== picker || !canEditTarget(imagePickerTargetRef.current)) {
+      setImageUploadError(t.rejections.STALE_PITCH_EDIT);
+      return false;
+    }
+    const saved = picker.applySelection(selection);
+    return saved;
+  };
   const persistDeck = useCallback(
-    (nextDeck: PitchDeckV2, coalesceKey?: string, extraAssets?: Record<string, InlineAsset>): boolean => {
+    (nextDeck: PitchDeckV2, coalesceKey?: string, extraAssets?: Record<string, InlineAsset>, sourceSlideIndices?: readonly (number | null)[]): boolean => {
       if (readOnlyRef.current || !mountedRef.current) return false;
+      const liveDoc = storeApi.getState().doc;
+      if (liveDoc !== doc) return rejectStaleEdit();
+      const sourceIndices = sourceSlideIndices ?? getPitchSourceSlideIndices(sheet.pitchDeck, nextDeck);
       // Include the persistence timestamp in the same schema/byte-budget check
       // used by the reducer before dismissing an unsaved AI draft or proposal.
       const parsed = PitchDeckV2Schema.safeParse({ ...nextDeck, updatedAt: new Date().toISOString() });
@@ -833,6 +877,8 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
           type: "sheet/setPitchDeck",
           sheetId: sheet.id,
           pitchDeck: parsed.data,
+          expectedDeck: sheet.pitchDeck ?? null,
+          sourceSlideIndices: sourceIndices,
           ...(extraAssets ? { assets: extraAssets } : {}),
         },
         coalesceKey ? { coalesceKey } : undefined,
@@ -848,22 +894,24 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
       setAiError(null);
       return true;
     },
-    [dispatch, sheet.id, cancelAiRequest, t.rejections],
+    [dispatch, doc, sheet.id, sheet.pitchDeck, storeApi, rejectStaleEdit, cancelAiRequest, t.rejections],
   );
 
   const handlePatchCurrentSlide = useCallback(
-    (patch: Partial<PitchSlideV2>, opts?: { coalesceKey?: string; slideId?: string; asset?: InlineAsset }): boolean => {
+    (patch: Partial<PitchSlideV2>, opts?: { coalesceKey?: string; target?: PitchSlideTarget; asset?: InlineAsset }): boolean => {
       if (readOnlyRef.current || deckStreamingRef.current || !mountedRef.current) return false;
-      const targetSlideId = opts?.slideId ?? currentSlide?.slideId;
-      if (!targetSlideId) return false;
-      const latestDeck = latestDeckRef.current;
+      const target = opts?.target ?? currentTarget;
+      if (!canEditTarget(target)) return rejectStaleEdit();
+      const latestDeck = target.persistedDeck ?? resolvedDeck;
       const updatedAt = new Date().toISOString();
-      if (sheet.pitchDeck && sheet.pitchDeck.slides.some((s) => s.slideId === targetSlideId)) {
+      if (target.persistedDeck) {
         const rejection = dispatch(
           {
             type: "sheet/updatePitchSlide",
             sheetId: sheet.id,
-            slideId: targetSlideId,
+            slideId: target.slide.slideId,
+            slideIndex: target.slideIndex,
+            expectedDeck: target.persistedDeck,
             patch,
             updatedAt,
             ...(opts?.asset ? { asset: opts.asset } : {}),
@@ -876,13 +924,13 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
         }
         // Only a saved edit supersedes an AI snapshot. Failed edits retain
         // both the draft input and any existing proposal for review.
-        if (requestSlideRef.current === targetSlideId) cancelAiRequest();
+        if (requestSlideRef.current) cancelAiRequest();
         setPendingSlideProposal(null);
         setAiError(null);
         return true;
       } else {
-        const nextSlides = latestDeck.slides.map((s) =>
-          s.slideId === targetSlideId ? { ...s, ...patch, userEdited: true } : s,
+        const nextSlides = latestDeck.slides.map((s, index) =>
+          index === target.slideIndex ? { ...s, ...patch, userEdited: true } : s,
         );
         return persistDeck(
           {
@@ -895,27 +943,34 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
         );
       }
     },
-    [currentSlide?.slideId, sheet.pitchDeck, sheet.id, dispatch, persistDeck, cancelAiRequest, t.rejections],
+    [currentTarget, resolvedDeck, canEditTarget, rejectStaleEdit, sheet.id, dispatch, persistDeck, cancelAiRequest, t.rejections],
   );
 
   const commitOpeningHook = useCallback(
-    (nextValue: string, slideSnapshot?: PitchSlideV2) => {
-      const targetSlide = slideSnapshot ?? currentSlide;
-      if (!targetSlide) return;
+    (nextValue: string, target = openingHookTargetRef.current ?? currentTarget) => {
+      const targetSlide = target?.slide;
+      if (!targetSlide) return false;
       const trimmed = nextValue.slice(0, 400);
-      if (trimmed === (targetSlide.speakerNotes.openingHook ?? "")) return;
+      if (trimmed === (targetSlide.speakerNotes.openingHook ?? "")) return true;
       const coalesceKey = openingHookCoalesceRef.current ?? `pitch-hook:${targetSlide.slideId}`;
-      handlePatchCurrentSlide(
+      const saved = handlePatchCurrentSlide(
         {
           speakerNotes: {
             ...targetSlide.speakerNotes,
             openingHook: trimmed,
           },
         },
-        { coalesceKey, slideId: targetSlide.slideId },
+        { coalesceKey, target },
       );
+      setOpeningHookSaveRejected(!saved);
+      if (saved) {
+        const latestDoc = storeApi.getState().doc;
+        const latest = latestDoc.sheets.find(value => value.id === target.sheetId)?.pitchDeck;
+        if (latest) openingHookTargetRef.current = capturePitchSlideTarget(latestDoc, target.sheetId, latest, target.slideIndex, target.owner);
+      }
+      return saved;
     },
-    [currentSlide, handlePatchCurrentSlide],
+    [currentTarget, handlePatchCurrentSlide, storeApi],
   );
 
   const handleSelectTheme = (themeId: PresentationThemeId) => {
@@ -995,7 +1050,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
     const target = slides[idx];
     if (!target) return;
     const nextSlides = slides.map((s, i) => (i === idx ? { ...s, hidden: !s.hidden, userEdited: true } : s));
-    persistDeck({ ...resolvedDeck, slides: nextSlides });
+    persistDeck({ ...resolvedDeck, slides: nextSlides }, undefined, undefined, sheet.pitchDeck ? slides.map((_, index) => index) : undefined);
   };
 
   const handleAddSlide = (templateId: QuickSlideTemplateId = "structured-list") => {
@@ -1149,8 +1204,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
     }
     const insertAt = safeSlideIdx + 1;
     const nextSlides = [...slides.slice(0, insertAt), newSlide, ...slides.slice(insertAt)];
-    persistDeck({ ...resolvedDeck, slides: nextSlides });
-    setSlideIdx(insertAt);
+    if (persistDeck({ ...resolvedDeck, slides: nextSlides })) setSlideIdx(insertAt);
   };
 
   const handleDuplicateSlide = (idx: number) => {
@@ -1159,15 +1213,15 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
     if (!target) return;
     const copy = cloneSlideWithFreshIds(target);
     const nextSlides = [...slides.slice(0, idx + 1), copy, ...slides.slice(idx + 1)];
-    persistDeck({ ...resolvedDeck, slides: nextSlides });
-    setSlideIdx(idx + 1);
+    if (persistDeck({ ...resolvedDeck, slides: nextSlides })) setSlideIdx(idx + 1);
   };
 
   const handleDeleteSlide = (idx: number) => {
     if (readOnly || deckStreaming || slides.length <= 1) return;
     const nextSlides = slides.filter((_, i) => i !== idx);
-    persistDeck({ ...resolvedDeck, slides: nextSlides });
-    setSlideIdx((prev) => Math.max(0, Math.min(prev, nextSlides.length - 1)));
+    if (persistDeck({ ...resolvedDeck, slides: nextSlides })) {
+      setSlideIdx((prev) => Math.max(0, Math.min(idx < prev ? prev - 1 : prev, nextSlides.length - 1)));
+    }
   };
 
   const sensors = useSensors(
@@ -1179,12 +1233,12 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
     if (readOnly || deckStreaming) return;
     const { active, over } = event;
     if (!over || active.id === over.id) return;
-    const oldIndex = slides.findIndex((s) => s.slideId === active.id);
-    const newIndex = slides.findIndex((s) => s.slideId === over.id);
+    if (dragDeckRef.current !== resolvedDeck) { rejectStaleEdit(); return; }
+    const oldIndex = slides.findIndex((_, index) => `slide:${index}` === active.id);
+    const newIndex = slides.findIndex((_, index) => `slide:${index}` === over.id);
     if (oldIndex < 0 || newIndex < 0) return;
     const reordered = arrayMove(slides, oldIndex, newIndex);
-    persistDeck({ ...resolvedDeck, slides: reordered });
-    setSlideIdx(newIndex);
+    if (persistDeck({ ...resolvedDeck, slides: reordered })) setSlideIdx(newIndex);
   };
 
   const buildCombinedContextNotes = (): string | undefined => {
@@ -1213,7 +1267,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
       ? { ...compiled, theme: { ...compiled.theme, brandAccent: effectiveBrandAccent } }
       : compiled;
     if (!readOnly && sheet.pitchDeck) {
-      persistDeck(nextDeck);
+      if (!persistDeck(nextDeck)) return;
     }
     setSlideIdx(0);
     setMode("studio");
@@ -1365,12 +1419,12 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
 
   const handleRunSlideOp = async (slideOp: PitchSlideOp, targetArchetype?: SlideArchetype) => {
     setAiMenuOpen(false);
-    if (!aiRuntime?.transport || !currentSlide || readOnly || deckStreaming) return;
+    if (!aiRuntime?.transport || !currentSlide || !currentTarget || readOnly || deckStreaming) return;
     cancelAiRequest();
     const ctrl = new AbortController();
     abortRef.current = ctrl;
     const targetSlideId = currentSlide.slideId;
-    requestSlideRef.current = targetSlideId;
+    requestSlideRef.current = currentTarget;
     const beforeSnapshot = currentSlide;
     const resolvedTargetArchetype: SlideArchetype | undefined =
       slideOp === "switch_archetype"
@@ -1389,6 +1443,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
         sheetId: sheet.id,
         deck: latestDeckRef.current,
         slideId: targetSlideId,
+        slideIndex: currentTarget.slideIndex,
         slideOp,
         targetAudience: (intent ?? defaultPitchIntentForSheet(doc, sheet.id, locale)).audience,
         ...(resolvedTargetArchetype ? { targetArchetype: resolvedTargetArchetype } : {}),
@@ -1407,8 +1462,10 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
       });
       if (!ownsAiRequest(ctrl) || ctrl.signal.aborted) return;
       // Non-destructive diff preview: let user inspect Before <-> After and Accept or Discard
+      if (!canEditTarget(currentTarget) || storeApi.getState().doc !== doc) { rejectStaleEdit(); return; }
       setPendingSlideProposal({
         slideId: targetSlideId,
+        target: currentTarget,
         op: slideOp,
         before: beforeSnapshot,
         after: res.slide,
@@ -1431,20 +1488,21 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
   };
 
   const handleAcceptSlideProposal = () => {
-    if (!pendingSlideProposal || readOnly) return;
+    if (!pendingSlideProposal || readOnly || deckStreaming) return;
+    if (!canEditTarget(pendingSlideProposal.target) || pendingSlideProposal.target.document !== storeApi.getState().doc) { rejectStaleEdit(); return; }
     const latestDeck = latestDeckRef.current;
     const mergedQa = pendingSlideProposal.qaAdditions?.length
       ? [...(latestDeck.qaBrief ?? []), ...pendingSlideProposal.qaAdditions].slice(0, 12)
       : latestDeck.qaBrief;
-    const nextSlides = latestDeck.slides.map((s) =>
-      s.slideId === pendingSlideProposal.slideId ? pendingSlideProposal.after : s,
+    const nextSlides = latestDeck.slides.map((s, index) =>
+      index === pendingSlideProposal.target.slideIndex ? pendingSlideProposal.after : s,
     );
     const saved = persistDeck({
       ...latestDeck,
       mode: "hybrid_edited",
       slides: nextSlides,
       ...(mergedQa ? { qaBrief: mergedQa } : {}),
-    });
+    }, undefined, undefined, latestDeck.slides.map((_, index) => pendingSlideProposal.target.persistedDeck ? index : null));
     if (!saved) return;
     if (pendingSlideProposal.qaAdditions?.length) {
       setDrawerOpen(true);
@@ -1455,13 +1513,13 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
 
   const handleTriggerGapResearch = useCallback(
     async (trigger: GapResearchTrigger) => {
-      if (!aiRuntime?.transport || !currentSlide || readOnly || deckStreaming) return;
+      if (!aiRuntime?.transport || !currentSlide || !currentTarget || readOnly || deckStreaming) return;
       cancelAiRequest();
       const ctrl = new AbortController();
       abortRef.current = ctrl;
-      requestSlideRef.current = currentSlide.slideId;
+      requestSlideRef.current = currentTarget;
       setAiError(null);
-      setGapResearch({ trigger, loading: true });
+      setGapResearch({ trigger, target: currentTarget, loading: true });
       try {
         const result = await researchPitchGap({
           transport: aiRuntime.transport,
@@ -1469,6 +1527,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
           sheetId: sheet.id,
           deck: latestDeckRef.current,
           slideId: currentSlide.slideId,
+          slideIndex: currentTarget.slideIndex,
           blockId: trigger.blockId,
           gapPrompt: trigger.gapPrompt,
           targetTopicId: trigger.targetTopicId,
@@ -1476,7 +1535,11 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
           signal: ctrl.signal,
         });
         if (!ownsAiRequest(ctrl) || ctrl.signal.aborted) return;
-        setGapResearch({ trigger, loading: false, result });
+        if (!canEditTarget(currentTarget) || storeApi.getState().doc !== doc) {
+          setGapResearch({ trigger, target: currentTarget, loading: false, error: t.rejections.STALE_PITCH_EDIT });
+          return;
+        }
+        setGapResearch({ trigger, target: currentTarget, loading: false, result });
         aiRuntime.onRefreshConfig?.();
       } catch (err) {
         if (!ownsAiRequest(ctrl)) return;
@@ -1485,6 +1548,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
         } else {
           setGapResearch({
             trigger,
+            target: currentTarget,
             loading: false,
             error: err instanceof Error && err.message ? err.message : t.pitch.aiErrorFallback,
           });
@@ -1496,11 +1560,15 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
         }
       }
     },
-    [aiRuntime, currentSlide, readOnly, deckStreaming, doc, sheet.id, locale, t.pitch.aiErrorFallback, cancelAiRequest, ownsAiRequest],
+    [aiRuntime, currentSlide, currentTarget, canEditTarget, storeApi, readOnly, deckStreaming, doc, sheet.id, locale, t.pitch.aiErrorFallback, t.rejections.STALE_PITCH_EDIT, cancelAiRequest, ownsAiRequest],
   );
 
   const openWriteBackReview = (extraCitations?: PitchGapResearchResult["citations"]) => {
-    if (!currentSlide || readOnly || deckStreaming) return;
+    if (!currentSlide || !currentTarget || readOnly || deckStreaming) return;
+    if (extraCitations?.length && gapResearch && (!canEditTarget(gapResearch.target) || gapResearch.target.document !== storeApi.getState().doc)) {
+      rejectStaleEdit();
+      return;
+    }
     const proposals = buildSlideWriteBackProposals(doc, sheet.id, currentSlide, {
       action: "all",
       ...(extraCitations?.length ? { candidateCitations: extraCitations } : {}),
@@ -1509,6 +1577,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
     const selected: Record<string, boolean> = {};
     for (const p of proposals) selected[p.id] = true;
     setWriteBackProposals(proposals);
+    writeBackTargetRef.current = currentTarget;
     setWriteBackSelected(selected);
     setWriteBackNotice(null);
     setWriteBackOpen(true);
@@ -1516,6 +1585,8 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
 
   const handleApplyWriteBack = () => {
     if (readOnly || deckStreaming) return;
+    const target = writeBackTargetRef.current;
+    if (!canEditTarget(target) || target.document !== storeApi.getState().doc) { rejectStaleEdit(); return; }
     const chosen = writeBackProposals.filter((p) => writeBackSelected[p.id]);
     if (chosen.length === 0) {
       setWriteBackOpen(false);
@@ -1775,7 +1846,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
     return guarded.slides[0] ?? activePresentSlide;
   }, [mode, activePresentSlide, resolvedDeck, sheet]);
 
-  const studioSlide = pendingSlideProposal && currentSlide?.slideId === pendingSlideProposal.slideId
+  const studioSlide = pendingSlideProposal && safeSlideIdx === pendingSlideProposal.target.slideIndex
     ? diffViewMode === "after" ? pendingSlideProposal.after : pendingSlideProposal.before
     : currentSlide;
   const studioNotes = useMemo(() => mode !== "present" && drawerOpen && drawerTab === "notes" && studioSlide
@@ -1819,6 +1890,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
               slide={presentSlide}
               theme={activeTheme}
               slideIndex={safePresentIdx}
+              sourceSlideIndex={presentableEntries[safePresentIdx]?.sourceIndex}
               totalSlides={presentableSlides.length}
               locale={locale}
               mode="present"
@@ -1969,7 +2041,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
             <div className="grid min-h-0 flex-1 auto-rows-min grid-cols-2 gap-3 overflow-y-auto p-1 sm:grid-cols-3 lg:grid-cols-4">
               {presentableSlides.map((sl, idx) => (
                 <button
-                  key={sl.slideId}
+                  key={`present:${idx}`}
                   ref={idx === safePresentIdx ? overviewSelectedRef : undefined}
                   type="button"
                   aria-label={t.pitch.goToSlide(idx + 1, sl.headline)}
@@ -2436,7 +2508,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
                           </button>
                         );
                       })}
-                      {staleness[currentSlide.slideId] && staleness[currentSlide.slideId] !== "fresh" && (
+                      {staleness[safeSlideIdx] && staleness[safeSlideIdx] !== "fresh" && (
                         <button
                           type="button"
                           role="menuitem"
@@ -2690,14 +2762,15 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
                   sensors={sensors}
                   collisionDetection={closestCenter}
                   onDragEnd={handleThumbDragEnd}
+                  onDragStart={() => { dragDeckRef.current = resolvedDeck; }}
                 >
                   <SortableContext
-                    items={slides.map((s) => s.slideId)}
+                    items={slides.map((_, index) => `slide:${index}`)}
                     strategy={verticalListSortingStrategy}
                   >
                     {slides.map((s, idx) => (
                       <SortableThumbItem
-                        key={s.slideId}
+                        key={`slide:${idx}`}
                         doc={doc}
                         sheetId={sheet.id}
                         slide={s}
@@ -2705,7 +2778,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
                         index={idx}
                         total={slides.length}
                         selected={idx === safeSlideIdx}
-                        staleStatus={staleness[s.slideId] ?? "fresh"}
+                        staleStatus={staleness[idx] ?? "fresh"}
                         locale={locale}
                         readOnly={readOnly || deckStreaming}
                         isDark={isDark}
@@ -2744,8 +2817,8 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
             {/* Stale-source refresh banner (Phase 2) */}
             {currentSlide &&
               !pendingSlideProposal &&
-              staleness[currentSlide.slideId] &&
-              staleness[currentSlide.slideId] !== "fresh" && (
+              staleness[safeSlideIdx] &&
+              staleness[safeSlideIdx] !== "fresh" && (
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-400/30 bg-amber-500/10 px-4 py-1.5 text-xs text-amber-700 dark:text-amber-200">
                   <div className="flex items-center gap-1.5 font-medium">
                     <AlertCircle className="h-3.5 w-3.5 shrink-0" />
@@ -2766,7 +2839,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
               )}
 
             {/* Non-destructive Per-Slide AI Diff Preview Banner */}
-            {pendingSlideProposal && currentSlide?.slideId === pendingSlideProposal.slideId && (
+            {pendingSlideProposal && safeSlideIdx === pendingSlideProposal.target.slideIndex && (
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-indigo-500/30 bg-indigo-500/12 px-4 py-2 text-xs">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="inline-flex items-center gap-1 font-bold text-indigo-600 dark:text-indigo-300">
@@ -2835,7 +2908,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
                   <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4">
                     {slides.map((sl, idx) => (
                       <div
-                        key={sl.slideId}
+                        key={`overview:${idx}`}
                         className={`group flex min-w-0 flex-col overflow-hidden rounded-xl border p-2.5 transition ${
                           idx === safeSlideIdx
                             ? "border-indigo-500 bg-indigo-500/10 ring-1 ring-indigo-500/40"
@@ -2886,6 +2959,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
                     slide={studioSlide}
                     theme={activeTheme}
                     slideIndex={safeSlideIdx}
+                    sourceSlideIndex={safeSlideIdx}
                     totalSlides={slides.length}
                     locale={locale}
                     mode="studio"
@@ -2897,6 +2971,8 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
                     onOpenImagePicker={!readOnly && !deckStreaming ? (tr) => {
                       setImageUploadError(null);
                       setActiveImagePicker(tr);
+                      activeImagePickerRef.current = tr;
+                      imagePickerTargetRef.current = currentTarget;
                     } : undefined}
                   />
                 )
@@ -2921,8 +2997,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
                         <button
                           type="button"
                           onClick={() => {
-                            activeImagePicker.applySelection(null);
-                            dismissImagePicker();
+                            if (applyImageSelection(activeImagePicker, null)) dismissImagePicker();
                           }}
                           className="rounded-full border border-red-400/40 px-2.5 py-0.5 text-[11px] font-semibold text-red-500 hover:bg-red-500/10"
                         >
@@ -2965,8 +3040,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
                           e.target.value = "";
                           if (!file) return;
                           const picker = activeImagePicker;
-                          const pickerSlideId = currentSlide?.slideId;
-                          const isCurrentPicker = () => mountedRef.current && !readOnlyRef.current && activeImagePickerRef.current === picker && currentSlideIdRef.current === pickerSlideId;
+                          const isCurrentPicker = () => mountedRef.current && !readOnlyRef.current && !deckStreamingRef.current && activeImagePickerRef.current === picker;
                           const decodeFailure = isChineseLocale(locale)
                             ? "无法读取此图片，请选择有效的图片后重试。"
                             : "This image could not be read. Choose a valid image and try again.";
@@ -2991,12 +3065,12 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
                                 sha256: res.sha256,
                               };
                               // Pass asset atomically alongside the slide patch so gcUnreferencedAssets preserves it
-                              picker.applySelection({
+                              const saved = applyImageSelection(picker, {
                                 imageResourceId: resourceId,
                                 imageAlt: file.name.slice(0, 120),
                                 asset,
                               });
-                              dismissImagePicker();
+                              if (saved) dismissImagePicker();
                             })
                             .catch(() => {
                               if (isCurrentPicker()) setImageUploadError(decodeFailure);
@@ -3028,8 +3102,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
                                 key={asset.resourceId}
                                 type="button"
                                 onClick={() => {
-                                  activeImagePicker.applySelection({ imageResourceId: asset.resourceId });
-                                  dismissImagePicker();
+                                  if (applyImageSelection(activeImagePicker, { imageResourceId: asset.resourceId })) dismissImagePicker();
                                 }}
                                 className={`overflow-hidden rounded-lg border p-0.5 transition ${
                                   isSelected
@@ -3066,12 +3139,12 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
                                 type="button"
                                 title={img.title || img.domain || img.imageUrl}
                                 onClick={() => {
-                                  activeImagePicker.applySelection({
+                                  const saved = applyImageSelection(activeImagePicker, {
                                     imageUrl: img.imageUrl,
                                     imageSourceUrl: img.sourceUrl,
                                     imageAlt: img.title?.slice(0, 160),
                                   });
-                                  dismissImagePicker();
+                                  if (saved) dismissImagePicker();
                                 }}
                                 className={`overflow-hidden rounded-lg border p-0.5 text-left transition ${
                                   isSelected
@@ -3160,8 +3233,11 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
                         <button
                           type="button"
                           onClick={() => {
-                            gapResearch.trigger.applyToSlide(gapResearch.result!);
-                            setGapResearch(null);
+                            if (!canEditTarget(gapResearch.target) || gapResearch.target.document !== storeApi.getState().doc) {
+                              rejectStaleEdit();
+                              return;
+                            }
+                            if (gapResearch.trigger.applyToSlide(gapResearch.result!)) setGapResearch(null);
                           }}
                           className="inline-flex items-center gap-1 rounded-full bg-indigo-600 px-3 py-1 font-semibold text-white hover:bg-indigo-500"
                         >
@@ -3298,18 +3374,14 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
                     <button
                       type="button"
                       onClick={() => {
-                        const researchedSlideId = currentSlide.slideId;
+                        const researchedSlide = currentSlide;
                         void handleTriggerGapResearch({
-                          blockId: currentSlide.blocks[0]?.id ?? researchedSlideId,
+                          blockId: currentSlide.blocks[0]?.id ?? currentSlide.slideId,
                           gapPrompt:
                             currentSlide.speakerNotes.caveatsAndSources[0] ||
                             `${currentSlide.headline} ${currentSlide.subheadline ?? ""}`.trim(),
                           targetTopicId: currentSlide.sourceTopicIds[0],
                           applyToSlide: (result) => {
-                            const latestSlide = latestDeckRef.current.slides.find(
-                              (s) => s.slideId === researchedSlideId,
-                            );
-                            if (!latestSlide) return;
                             const verified = result.epistemic === "source" && result.citations.length > 0;
                             const prefix = verified
                               ? ""
@@ -3317,7 +3389,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
                                 ? "[综合推理] "
                                 : "[Synthesis] ";
                             const withCandidate = [
-                              ...latestSlide.speakerNotes.caveatsAndSources,
+                              ...researchedSlide.speakerNotes.caveatsAndSources,
                               `${prefix}${result.candidateText}`.slice(0, 280),
                             ].slice(0, 10);
                             const updatedCaveats = mergeGapResearchSpeakerCaveats(
@@ -3325,14 +3397,14 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
                               result,
                               isChineseLocale(locale),
                             );
-                            handlePatchCurrentSlide(
+                            return handlePatchCurrentSlide(
                               {
                                 speakerNotes: {
-                                  ...latestSlide.speakerNotes,
+                                  ...researchedSlide.speakerNotes,
                                   caveatsAndSources: updatedCaveats,
                                 },
                               },
-                              { slideId: researchedSlideId },
+                              { target: currentTarget },
                             );
                           },
                         });
@@ -3397,16 +3469,18 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
                             value={openingHookDraft}
                             onFocus={() => {
                               setOpeningHookFocused(true);
+                              setOpeningHookSaveRejected(false);
+                              openingHookTargetRef.current = currentTarget;
                               openingHookCoalesceRef.current = `pitch-hook:${currentSlide.slideId}:${Date.now()}`;
                             }}
                             onChange={(e) => {
                               const nextVal = e.target.value;
                               setOpeningHookDraft(nextVal);
                               if (openingHookTimerRef.current) clearTimeout(openingHookTimerRef.current);
-                              const slideSnapshot = currentSlide;
+                              const target = openingHookTargetRef.current ?? currentTarget;
                               openingHookTimerRef.current = setTimeout(() => {
                                 openingHookTimerRef.current = null;
-                                commitOpeningHook(nextVal, slideSnapshot);
+                                commitOpeningHook(nextVal, target);
                               }, 450);
                             }}
                             onBlur={() => {
@@ -3415,7 +3489,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
                                 clearTimeout(openingHookTimerRef.current);
                                 openingHookTimerRef.current = null;
                               }
-                              commitOpeningHook(openingHookDraft, currentSlide);
+                              commitOpeningHook(openingHookDraft);
                               openingHookCoalesceRef.current = null;
                             }}
                             className={`w-full rounded-lg border px-2.5 py-1.5 text-xs outline-none focus:border-indigo-500 ${
@@ -3433,7 +3507,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
                             rows={3}
                             disabled={readOnly || deckStreaming}
                             value={notesDraft}
-                            onFocus={() => setNotesFocused(true)}
+                            onFocus={() => { setNotesFocused(true); setNotesSaveRejected(false); notesTargetRef.current = currentTarget; }}
                             onChange={(e) => setNotesDraft(e.target.value)}
                             onBlur={() => {
                               setNotesFocused(false);
@@ -3442,14 +3516,17 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
                                 .map((line) => line.trim().slice(0, 280))
                                 .filter(Boolean)
                                 .slice(0, 10);
-                              setNotesDraft(nextPoints.join("\n"));
                               if (nextPoints.join("\n") !== currentTalkingPointsJoined) {
-                                handlePatchCurrentSlide({
+                                const target = notesTargetRef.current;
+                                if (!target) return;
+                                const saved = handlePatchCurrentSlide({
                                   speakerNotes: {
-                                    ...currentSlide.speakerNotes,
+                                    ...target.slide.speakerNotes,
                                     talkingPoints: nextPoints,
                                   },
-                                });
+                                }, { target });
+                                setNotesSaveRejected(!saved);
+                                if (saved) setNotesDraft(nextPoints.join("\n"));
                               }
                             }}
                             className={`w-full rounded-lg border px-2.5 py-1.5 text-xs outline-none focus:border-indigo-500 ${

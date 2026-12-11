@@ -104,7 +104,13 @@ AI 配图完成后，编辑器会下载并解码图片，将不超过 512 KiB �
 
 ## Pitch 原文与保存
 
-Pitch 的 `verifyPitchSlide` / `verifyPitchDeck` 保留经过语义与来源校验的可编辑原文。`computeSlideLayout` 的 `normalizedSlide`、`contentLayout` 和 `headerLayout` 是交付用的展示投影；不要把拟合摘录或派生备注写回原文。HTML 与 PPTX 应使用同一份计算结果，编辑仍按原始索引或卡片 ID 定位。
+Pitch 的 `verifyPitchSlide` / `verifyPitchDeck` 保留经过语义与来源校验的可编辑原文。`computeSlideLayout` 的 `normalizedSlide`、`contentLayout` 和 `headerLayout` 是交付用的展示投影；不要把拟合摘录或派生备注写回原文。HTML 与 PPTX 应使用同一份计算结果。`ComputedBlockRect.sourceIndex` 和卡片等条目的 `sourceIndex` 对应原始数组位置；合法 ID 可以重复，不应用 ID 查找替代原始位置。
+
+`computeDeckSlideStaleness(deck, sheet)` 返回与原始 `deck.slides` 一一对应的状态数组。旧 `computeDeckStaleness` ID 映射保留兼容，重复 ID 按 `deleted > updated > fresh` 汇总。`runPitchSlideOp`、`researchPitchGap` 和 `sheet/updatePitchSlide` 可传 `slideIndex`；省略时仅接受唯一 ID。无效位置不回退到同 ID 的其他页面。
+
+保存回调应持有原始快照，在提交前检查它是否仍然有效。`sheet/setPitchDeck` 的 `expectedDeck`（无已保存文稿时传 `null`）和 `sheet/updatePitchSlide` 的 `expectedDeck` 是同一 store 内的引用快照保护，不是可序列化版本号。`setPitchDeck.sourceSlideIndices` 与新 slides 数组一一对应：数字为提交前的原始页面序号，`null` 表示新页面；它帮助 Loro 保留重排后各页的独立存储身份。映射必须无重复、位置有效、对应原始 ID 一致。`STALE_PITCH_EDIT` 表示目标已变或无法唯一定位，调用方应保留草稿并提示复核，不能把它当作保存成功。
+
+Loro 对重复页面使用内部存储键，公开 `slideId` 不变；普通唯一 ID 页面沿用既有存储键。旧格式整份文稿仍遵循原有覆盖语义，旧客户端的重复 ID 写入问题并未被新版读取兼容性修复。需要编辑重复 ID 文稿的协作者应使用新版；已在旧快照中丢失的内容无法自动恢复。
 
 图表可通过 `@loomind/core` 的 `projectPitchChart(source)` 获取临时交付结果：`ready` 包含完整数据、实际图表类型与数轴；`incomplete` 表示缺失或不匹配的数据；`unavailable-range` 表示无法可靠交付的数字范围。负数或多系列圆环图会显式改用分组条形图，原始类型和数据保持不变。使用 `getPitchChartNumberFormat`、`formatPitchChartValue` / `formatPitchChartTick` 与对应原生格式代码保持单位和小数显示一致；`%` 是原始数值的字面单位，不进行乘以 100 的转换。`describePitchChartData` 提供完整原始数据说明，供辅助阅读与导出备注使用，不受展示摘录长度限制，也不应写回作者备注。
 

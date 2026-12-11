@@ -601,7 +601,7 @@ existing Monet deck. This non-chart production smoke complements the local
 synthetic chart validation above; it does not extend its scope. All 6,302 local
 evidence files were copied and SHA-256 verified before the old worktree was removed.
 
-### Step 6b — chart source association (validated; release pending)
+### Step 6b — chart source association (released)
 
 A separate five-case characterization reproduces an AI-verifier content gap.
 With source Sensor A = 120 ms and Sensor B = 240 ms, the control passes, but so do
@@ -661,7 +661,79 @@ passed without altering assertions or timeouts. CI script fixtures initially
 failed `git add` under the host's CRLF safety settings; all 53 passed with only
 process-local `core.autocrlf=false`, preserving `safecrlf` and repository settings.
 
-### Step 7 — complete source editing access (pending)
+PR [#264](https://github.com/Xiejiayun/loomind/pull/264) passed all PR checks and
+merged as `b691233a206c552b7a826a5af6a8d2badfdd2a19`. Production run
+[48874450137](https://github.com/Xiejiayun/loomind/actions/runs/48874450137) passed
+reusable CI, recovery capture, schema and HTTP/API checks, and exact version
+confirmation. No migrations were pending. Worker
+`c6ac4446-6c41-4de6-8e2b-47cf1b63c5fa` received all traffic with the full merge SHA
+on the first observation. A fresh production reload passed read-only Pitch entry,
+slide selection, Studio/Present Notes, overview focus return and return-to-Studio
+on the existing Monet deck. The 6,362 local evidence files (832,409,598 bytes) were
+copied and SHA-256 verified before cleanup of the merged worktree.
+
+### Step 7a — source identity and guarded saves (local acceptance)
+
+Legal repeated slide, block, card and quadrant IDs exposed distinct identity
+failures: layout rectangles and overflow used ID maps, inline edits could change
+multiple entries, and the Loro snapshot stored one payload for several pages.
+The saved in-memory document could conceal that loss until snapshot reload.
+
+Computed block/item ordinals now identify raw content, geometry, warning traversal,
+ephemeral slots and native-export objects. Per-slide staleness uses a parallel raw
+array; the compatibility ID map conservatively retains the strongest warning.
+Persisted IDs and source data remain unchanged. AI single-slide actions accept an
+optional source index and reject ambiguous ID-only requests before transport.
+
+Editor saves pin their source deck and raw slide position, check current store state
+before dispatch, and reject outdated callbacks visibly. Commands support guarded
+slide indices and explicit source-position mapping for whole-deck reorder/replace.
+Image/evidence failures retain the open review, and a rejected add/duplicate/delete
+does not navigate. Full content editing and script-proposal preview remain 7b.
+
+The existing per-slide CRDT format retains stable internal keys across edits and
+reorders. Repeated instances receive distinct keys; ordinary new unique-ID pages
+retain raw-ID keys for existing-client compatibility. Legacy whole-deck formats
+retain their prior replacement semantics. Older clients can read duplicate instances,
+but their old duplicate-ID writer remains unsafe; no mixed-version duplicate-edit
+guarantee is made. Concurrent first creation of the same previously absent ID and
+conflicting edits to one instance retain existing conflict semantics. Missing data
+from an already-collapsed snapshot cannot be reconstructed by this fix.
+
+Local lint, typecheck, 1,370 unit tests in 120 files, 53 CI/release script tests,
+build and actual installed-package verification passed. Final lint/typecheck and
+the frozen build include the navigation-timer adjustment that preserves an
+unrelated deck-accent debounce. The installed consumer checked Node entry points,
+AI streaming, chart association, React editing, CSS and Chinese PDF delivery.
+
+Sixteen final browser executions passed in Chromium and WebKit. Eight new desktop
+1280x900 executions cover repeated blocks/cards/quadrants, target-only image and
+evidence edits, same-slide stale image rejection, independent actual IndexedDB
+Loro binary decoding, two reloads, hidden-page Present return and out-of-order
+same-ID AI responses. Eight retained density/capacity executions cover full-source
+inline editing, IME, cancellation, reordering/undo and retained over-budget drafts.
+Density used 320x640 / 390x844; capacity's existing helper uses 1280x900. All 16
+saved screenshots were reviewed. Actual PPTX XML preserves distinct overflow
+markers; this round did not repeat native Office rendering.
+
+The immutable browser build's index SHA-256 is
+`fc0964d720e097a57f6571074a8cb7bb657b21c1d0680bb4e707c284a37bc7c4`.
+All 37 source and 66 built-asset hashes were checked at the browser boundary,
+with the single test-action correction recorded separately. No page errors were
+reported in the new workflows; owned preview listeners exited. Fonts used a
+controlled empty CSS response and AI responses were controlled SSE fixtures, so
+these results do not establish production-font or real-provider quality.
+
+Earlier diagnostics remain retained. The first Chromium attempt passed three
+workflows and failed one because the test clicked a hover-only quadrant delete
+control without first hovering it. The original trace and screenshot were read;
+adding that normal hover step made the full rerun pass without product changes,
+forced clicks or increased timeouts. Initial command and in-place Loro-save
+regressions were repaired and covered by the final tests; an earlier full-test
+failure is retained separately from the successful complete run. Merge and
+production verification are still pending.
+
+### Step 7b — complete source editing access (pending)
 
 Visible excerpts open their full original text, but an entirely omitted row or
 card currently has no direct edit entry point. Its stored data and delivered

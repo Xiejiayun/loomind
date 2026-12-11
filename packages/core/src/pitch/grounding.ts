@@ -37,7 +37,7 @@ export function reconcilePitchGroundingWarnings(previous: PitchSlideV2, next: Pi
   return warnings?.length ? warnings : undefined;
 }
 
-/** Stable identities for numeric checks and for tracking text moved into notes. */
+/** Original array positions for numeric checks and for tracking text moved into notes. */
 export function getPitchTextSurfaceEntries(slide: PitchSlideV2): Array<{ key: string; label: string; text: string }> {
   const entries: Array<{ key: string; label: string; text: string }> = [];
   const add = (key: string, label: string, text?: string) => {
@@ -53,9 +53,9 @@ export function getPitchTextSurfaceEntries(slide: PitchSlideV2): Array<{ key: st
   for (const [index, block] of slide.blocks.entries()) {
     switch (block.kind) {
       case "cards":
-        for (const card of block.items) {
-          add(`${index}:card:${card.id}:title`, `card title "${card.title.slice(0, 32)}"`, card.title);
-          add(`${index}:card:${card.id}:sample`, "metric sample", card.metric?.sample);
+        for (const [itemIndex, card] of block.items.entries()) {
+          add(`${index}:card:${itemIndex}:title`, `card title "${card.title.slice(0, 32)}"`, card.title);
+          add(`${index}:card:${itemIndex}:sample`, "metric sample", card.metric?.sample);
         }
         break;
       case "bullets": block.items.forEach((item, i) => add(`${index}:bullet:${i}`, "bullet lead", item.lead)); break;
@@ -73,7 +73,7 @@ export function getPitchTextSurfaceEntries(slide: PitchSlideV2): Array<{ key: st
         block.xAxis.forEach((text, i) => add(`${index}:x:${i}`, "quadrant xAxis", text));
         block.yAxis.forEach((text, i) => add(`${index}:y:${i}`, "quadrant yAxis", text));
         block.quadrantLabels?.forEach((text, i) => add(`${index}:label:${i}`, "quadrant label", text));
-        block.items.forEach((item) => add(`${index}:item:${item.id}`, "quadrant item", item.label));
+        block.items.forEach((item, itemIndex) => add(`${index}:item:${itemIndex}`, "quadrant item", item.label));
         break;
       case "visual-media":
         add(`${index}:sample`, "visual sample", block.sampleNote);
@@ -92,16 +92,18 @@ export function getPitchGroundedTextEntries(slide: PitchSlideV2): Array<{ key: s
   const add = (key: string, grounded?: GroundedText, context?: string) => {
     if (grounded) entries.push({ key, grounded, claimKey: getPitchGroundingClaimKey(grounded, context) });
   };
-  for (const block of slide.blocks) {
-    const key = `block:${block.id}`;
+  for (const [index, block] of slide.blocks.entries()) {
+    // Positions distinguish legal duplicate IDs, including IDs longer than the
+    // persisted warning-key limit. Claim identity remains content/evidence based.
+    const key = `block:${index}:${block.kind}`;
     switch (block.kind) {
-      case "cards": block.items.forEach((item) => add(`${key}:card:${item.id}`, item.body, item.title)); break;
+      case "cards": block.items.forEach((item, itemIndex) => add(`${key}:card:${itemIndex}`, item.body, item.title)); break;
       case "table": block.rows.forEach((row, ri) => row.cells.forEach((cell, ci) => add(`${key}:cell:${ri}:${ci}`, cell, row.cells[0]?.text))); break;
       case "timeline": block.items.forEach((item, index) => add(`${key}:step:${index}`, item.detail, item.title)); break;
       case "bullets": block.items.forEach((item, index) => add(`${key}:bullet:${index}`, item.detail, item.lead)); break;
       case "callout": add(`${key}:content`, block.content, block.label); break;
       case "quote": add(`${key}:implication`, block.implication, block.attribution); break;
-      case "quadrant": block.items.forEach((item) => add(`${key}:item:${item.id}`, item.rationale, item.label)); break;
+      case "quadrant": block.items.forEach((item, itemIndex) => add(`${key}:item:${itemIndex}`, item.rationale, item.label)); break;
       case "subtree-diagram": add(`${key}:caption`, block.caption); break;
       case "visual-media": add(`${key}:caption`, block.caption, block.mediaKind.toUpperCase()); break;
     }

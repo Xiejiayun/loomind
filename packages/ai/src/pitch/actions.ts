@@ -104,6 +104,8 @@ export interface RunPitchSlideOpOptions {
   sheetId?: string;
   deck: PitchDeckV2;
   slideId: string;
+  /** Original deck position; required when the deck contains repeated slide IDs. */
+  slideIndex?: number;
   slideOp: PitchSlideOp;
   targetAudience?: string;
   targetArchetype?: SlideArchetype;
@@ -127,6 +129,8 @@ export interface ResearchPitchGapOptions {
   sheetId?: string;
   deck: PitchDeckV2;
   slideId: string;
+  /** Original deck position; required when the deck contains repeated slide IDs. */
+  slideIndex?: number;
   blockId?: string;
   gapPrompt: string;
   targetTopicId?: string;
@@ -140,6 +144,14 @@ export interface ResearchPitchGapOptions {
 
 function resolveSheet(doc: MindmapDocument, sheetId?: string) {
   return doc.sheets.find((s) => s.id === (sheetId ?? doc.activeSheetId)) ?? doc.sheets[0];
+}
+
+function resolveSlideIndex(deck: PitchDeckV2, slideId: string, slideIndex?: number): number {
+  if (slideIndex !== undefined) {
+    return Number.isInteger(slideIndex) && slideIndex >= 0 && deck.slides[slideIndex]?.slideId === slideId ? slideIndex : -1;
+  }
+  const matches = deck.slides.flatMap((slide, index) => slide.slideId === slideId ? [index] : []);
+  return matches.length === 1 ? matches[0] : -1;
 }
 
 function attachTopicHashesToSlide(
@@ -759,7 +771,8 @@ export async function runPitchSlideOp(
     onEvent,
   } = opts;
   const sheet = resolveSheet(doc, sheetId);
-  const targetSlide = deck.slides.find((s) => s.slideId === slideId);
+  const targetIndex = resolveSlideIndex(deck, slideId, opts.slideIndex);
+  const targetSlide = deck.slides[targetIndex];
   const intent = deck.intent ?? defaultPitchIntentForSheet(doc, sheet.id, opts.locale);
   const locale = opts.locale ?? intent.language ?? getLocale();
 
@@ -795,7 +808,7 @@ export async function runPitchSlideOp(
         ...(targetAudience ? { targetAudience } : {}),
         ...(targetArchetype ? { targetArchetype } : {}),
         existingSlideTitles: deck.slides
-          .filter((s) => s.slideId !== slideId)
+          .filter((_, index) => index !== targetIndex)
           .map((s) => s.headline),
         ...(contextNotes?.trim() ? { contextNotes: contextNotes.trim().slice(0, 4_000) } : {}),
       },
@@ -884,10 +897,17 @@ export async function researchPitchGap(
     onEvent,
   } = opts;
   const sheet = resolveSheet(doc, sheetId);
-  const targetSlide = deck.slides.find((s) => s.slideId === slideId);
+  const targetIndex = resolveSlideIndex(deck, slideId, opts.slideIndex);
+  const targetSlide = deck.slides[targetIndex];
   const intent = deck.intent ?? defaultPitchIntentForSheet(doc, sheet.id, opts.locale);
   const locale = opts.locale ?? intent.language ?? getLocale();
   const cleanPrompt = gapPrompt.trim().slice(0, 300);
+
+  if (!targetSlide) {
+    throw new AiClientError("INVALID_REQUEST", !isChineseLocale(locale)
+      ? "The selected slide is missing or ambiguous. Select its original deck position."
+      : "所选页面不存在或无法唯一定位，请指定它在演示文稿中的原始位置。");
+  }
 
   if (!cleanPrompt) {
     throw new AiClientError(

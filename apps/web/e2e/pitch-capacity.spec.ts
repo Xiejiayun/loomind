@@ -212,7 +212,7 @@ test("an over-budget inline draft remains editable for retry or Escape without m
   expect(bytes(deck)).toBe(targetBytes); expect(PitchDeckV2Schema.safeParse(deck).success).toBe(true);
   const before = await openSaved(page, doc, testInfo);
   const pitch = page.getByRole("dialog", { name: "Pitch Mode", exact: true });
-  const slot = page.locator('.mindmap-pitch-slide [data-pitch-slot="pitch:capacity-original-points:0:detail"]');
+  const slot = page.locator('.mindmap-pitch-slide [data-pitch-slot="pitch:0:0:detail"]');
   const field = slot.getByRole("textbox", { name: "Edit bullet detail", exact: true });
   const rejected = "保留超限草稿以便修改".repeat(40);
   const openAndReject = async (byBlur = false) => {

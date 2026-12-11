@@ -35,9 +35,9 @@ export function denseWarningInk(theme: PresentationThemeSpec, surface: string): 
   return contrast("#0F172AFF") >= contrast("#FFFFFFFF") ? "#0F172A" : "#FFFFFF";
 }
 
-/** Shared HTML diagnostics and native PowerPoint Selection Pane identity. */
-export function denseSlotName(blockId: string, sourceId: number | string, field: string): string {
-  return `pitch:${blockId}:${sourceId}:${field}`;
+/** Shared diagnostics; body slots use raw block/item ordinals, not persisted IDs. */
+export function denseSlotName(blockIndex: number | string, sourceIndex: number | string, field: string): string {
+  return `pitch:${blockIndex}:${sourceIndex}:${field}`;
 }
 
 export function pitchCitationNumbers(slide: PitchSlideV2): Map<string, number> {

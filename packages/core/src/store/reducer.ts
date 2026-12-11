@@ -53,6 +53,7 @@ export interface CommandRejection {
     | "BRANCH_SET_MISMATCH"
     | "BRANCH_RANGE_BROKEN"
     | "INVALID_PITCH_DECK"
+    | "STALE_PITCH_EDIT"
     | "INVALID_COMMAND";
   message: string;
 }
@@ -1063,6 +1064,8 @@ function tryApplyFastCommand(
   }
 
   // Only handle single-topic sheet commands on this fast path.
+  // Pitch saves must report a removed target, not return a successful no-op.
+  if (cmd.type === "sheet/setPitchDeck" || cmd.type === "sheet/updatePitchSlide") return null;
   if (!("sheetId" in cmd) || typeof cmd.sheetId !== "string") return null;
   const sheetIdx = doc.sheets.findIndex((s) => s.id === cmd.sheetId);
   if (sheetIdx === -1) return emptyReduce(doc);
@@ -1616,7 +1619,19 @@ function applyMindmapCommandInternal(
     }
 
     const sheet = draft.sheets.find((s) => s.id === cmd.sheetId);
-    if (!sheet) return;
+    if (!sheet) {
+      if (cmd.type === "sheet/setPitchDeck" || cmd.type === "sheet/updatePitchSlide") {
+        rejected = { code: "STALE_PITCH_EDIT", message: "The presentation sheet no longer exists." };
+      }
+      return;
+    }
+
+    if ((cmd.type === "sheet/setPitchDeck" || cmd.type === "sheet/updatePitchSlide") &&
+        cmd.expectedDeck !== undefined &&
+        (doc.sheets.find((s) => s.id === cmd.sheetId)?.pitchDeck ?? null) !== cmd.expectedDeck) {
+      rejected = { code: "STALE_PITCH_EDIT", message: "The presentation changed after this edit started." };
+      return;
+    }
 
     switch (cmd.type) {
       case "sheet/arrangeRootBranches": {
@@ -1648,18 +1663,33 @@ function applyMindmapCommandInternal(
         break;
       }
       case "sheet/setPitchDeck": {
-        if (!cmd.pitchDeck || cmd.pitchDeck.slides.length === 0) {
+        const removing = !cmd.pitchDeck || cmd.pitchDeck.slides?.length === 0;
+        const parsed = removing ? undefined : PitchDeckV2Schema.safeParse(cmd.pitchDeck);
+        if (parsed && !parsed.success) {
+          rejected = { code: "INVALID_PITCH_DECK", message: parsed.error.issues[0]?.message ?? "Invalid PitchDeckV2 payload." };
+          break;
+        }
+        // These are command-local source addresses, never persisted slide IDs.
+        // A whole-deck reorder must carry each original CRDT entity with it.
+        if (cmd.sourceSlideIndices) {
+          const nextSlides = parsed?.data.slides ?? [];
+          const used = new Set<number>();
+          const valid = cmd.sourceSlideIndices.length === nextSlides.length && Array.from(cmd.sourceSlideIndices).every((index, i) => {
+            if (index === null) return true;
+            if (!Number.isInteger(index) || index < 0 || used.has(index) ||
+                sheet.pitchDeck?.slides[index]?.slideId !== nextSlides[i].slideId) return false;
+            used.add(index);
+            return true;
+          });
+          if (!valid) {
+            rejected = { code: "STALE_PITCH_EDIT", message: "The presentation source positions no longer match." };
+            break;
+          }
+        }
+        if (!parsed) {
           delete sheet.pitchDeck;
           gcUnreferencedAssets(draft);
         } else {
-          const parsed = PitchDeckV2Schema.safeParse(cmd.pitchDeck);
-          if (!parsed.success) {
-            rejected = {
-              code: "INVALID_PITCH_DECK",
-              message: parsed.error.issues[0]?.message ?? "Invalid PitchDeckV2 payload.",
-            };
-            break;
-          }
           if (cmd.assets) {
             for (const asset of Object.values(cmd.assets)) {
               const assetErr = validateAssetSafety(asset);
@@ -1686,11 +1716,12 @@ function applyMindmapCommandInternal(
           };
           break;
         }
-        const idx = sheet.pitchDeck.slides.findIndex((s) => s.slideId === cmd.slideId);
-        if (idx < 0) {
+        const matches = sheet.pitchDeck.slides.flatMap((s, i) => s.slideId === cmd.slideId ? [i] : []);
+        const idx = cmd.slideIndex ?? (matches.length === 1 ? matches[0] : -1);
+        if (!Number.isInteger(idx) || idx < 0 || sheet.pitchDeck.slides[idx]?.slideId !== cmd.slideId) {
           rejected = {
-            code: "INVALID_PITCH_DECK",
-            message: `Cannot update slide: slideId "${cmd.slideId}" not found.`,
+            code: "STALE_PITCH_EDIT",
+            message: `Cannot update slide: source position for "${cmd.slideId}" is missing or ambiguous.`,
           };
           break;
         }
