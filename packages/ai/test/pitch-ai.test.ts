@@ -382,8 +382,9 @@ describe("@loomind/ai Pitch v2 protocol, prompts, Stage 3 verifier & actions", (
 
     const res = verifyPitchSlide(badSlide, digest);
 
-    // Invalid topicId pruned, valid one hashed
-    expect(res.slide.sourceTopicIds).toEqual(["b1"]);
+    // Unknown IDs are pruned; valid body references also become page dependencies.
+    expect(res.slide.sourceTopicIds).toEqual(["b1", "b2", "b3"]);
+    expect(Object.keys(res.slide.sourceHashes)).toEqual(["b1", "b2", "b3"]);
     expect(res.slide.sourceHashes.b1).toBe(computeTopicHash(doc.sheets[0].rootTopic.children[0]));
 
     // Broken comparison-matrix cleanly repaired to structured-list

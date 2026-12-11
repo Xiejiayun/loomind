@@ -1,8 +1,11 @@
 import {
   collectAllTopics,
+  collectPitchSlideGrounding,
   compileSmartPitchDeck,
   getLocale,
+  getPitchGroundingClaimKey,
   isChineseLocale,
+  limitPitchGroundingWarnings,
   richTextToPlainText,
   type GroundedText,
   type InlineAsset,
@@ -126,6 +129,7 @@ interface ExtractedItem extends Pick<GroundedText, "epistemic" | "sourceRefs" | 
   title: string;
   bodyText: string;
   annotations?: string[];
+  claimKeys?: string[];
   badge?: string;
   status?: MindmapTaskStatus;
   owner?: string;
@@ -139,7 +143,7 @@ interface ExtractedItem extends Pick<GroundedText, "epistemic" | "sourceRefs" | 
   imageAlt?: string;
 }
 
-function mergeGrounding(texts: readonly GroundedText[]): Pick<ExtractedItem, "epistemic" | "sourceRefs" | "placeholderPrompt" | "groundingWarning" | "annotations"> {
+function mergeGrounding(texts: readonly GroundedText[], context?: string): Pick<ExtractedItem, "epistemic" | "sourceRefs" | "placeholderPrompt" | "groundingWarning" | "annotations" | "claimKeys"> {
   const prompts = [...new Set(texts.flatMap((text) => text.placeholderPrompt ? [text.placeholderPrompt] : []))];
   const warnings = [...new Set(texts.flatMap((text) => text.groundingWarning ? [text.groundingWarning] : []))];
   const refs = new Map<string, GroundedText["sourceRefs"][number]>();
@@ -154,6 +158,7 @@ function mergeGrounding(texts: readonly GroundedText[]): Pick<ExtractedItem, "ep
     ...(prompts.length ? { placeholderPrompt: prompts.join(" · ").slice(0, 240) } : {}),
     ...(warnings.length ? { groundingWarning: warnings.join(" · ").slice(0, 240) } : {}),
     annotations: [...warnings, ...prompts],
+    claimKeys: texts.map((text) => getPitchGroundingClaimKey(text, context)),
   };
 }
 
@@ -192,7 +197,7 @@ function extractItemsFromBlocks(blocks: SlideBlock[]): ExtractedItem[] {
         out.push({
           title: card.title,
           bodyText: card.body.text,
-          ...mergeGrounding([card.body]),
+          ...mergeGrounding([card.body], card.title),
           badge: card.badge,
           metric: card.metric,
           icon: card.icon,
@@ -208,7 +213,7 @@ function extractItemsFromBlocks(blocks: SlideBlock[]): ExtractedItem[] {
         out.push({
           title: item.lead,
           bodyText: item.detail?.text ?? item.lead,
-          ...mergeGrounding(item.detail ? [item.detail] : []),
+          ...mergeGrounding(item.detail ? [item.detail] : [], item.lead),
           badge: item.badge,
           status: item.status,
         });
@@ -218,7 +223,7 @@ function extractItemsFromBlocks(blocks: SlideBlock[]): ExtractedItem[] {
         out.push({
           title: item.title,
           bodyText: item.detail.text,
-          ...mergeGrounding([item.detail]),
+          ...mergeGrounding([item.detail], item.title),
           badge: item.timeframe ?? item.step,
           status: item.status,
           owner: item.owner,
@@ -237,7 +242,7 @@ function extractItemsFromBlocks(blocks: SlideBlock[]): ExtractedItem[] {
           out.push({
             title: first.text,
             bodyText: rest || first.text,
-            ...mergeGrounding(row.cells),
+            ...mergeGrounding(row.cells, first.text),
           });
         }
       }
@@ -245,7 +250,7 @@ function extractItemsFromBlocks(blocks: SlideBlock[]): ExtractedItem[] {
       out.push({
         title: blk.label,
         bodyText: blk.content.text,
-        ...mergeGrounding([blk.content]),
+        ...mergeGrounding([blk.content], blk.label),
         badge: blk.tone,
       });
     } else if (blk.kind === "quote") {
@@ -256,7 +261,7 @@ function extractItemsFromBlocks(blocks: SlideBlock[]): ExtractedItem[] {
       ]
         .filter(Boolean)
         .join(" ");
-      const grounding = mergeGrounding(blk.implication ? [blk.implication] : []);
+      const grounding = mergeGrounding(blk.implication ? [blk.implication] : [], blk.attribution);
       out.push({
         title: blk.attribution,
         bodyText: detail,
@@ -274,7 +279,7 @@ function extractItemsFromBlocks(blocks: SlideBlock[]): ExtractedItem[] {
         out.push({
           title: item.label,
           bodyText: item.rationale.text,
-          ...mergeGrounding([item.rationale]),
+          ...mergeGrounding([item.rationale], item.label),
           badge: item.badge ?? quadLabel,
         });
       }
@@ -290,7 +295,7 @@ function extractItemsFromBlocks(blocks: SlideBlock[]): ExtractedItem[] {
         out.push({
           title: blk.mediaKind.toUpperCase(),
           bodyText: mediaDetail,
-          ...mergeGrounding(blk.caption ? [blk.caption] : []),
+          ...mergeGrounding(blk.caption ? [blk.caption] : [], blk.mediaKind.toUpperCase()),
           badge: blk.mediaKind,
         });
       }
@@ -351,13 +356,17 @@ export function convertSlideArchetype(
   };
   const titleFor = (text: string, limit: number) => bounded(text || (isZh ? "条目" : "Item"), limit);
   const badgeFor = (text: string | undefined) => text === undefined ? undefined : bounded(text, 48);
-  const grounded = (item: ExtractedItem, text = item.bodyText, epistemic = item.epistemic): GroundedText => ({
-    text: bounded(text, 600),
-    epistemic,
-    sourceRefs: item.sourceRefs.slice(0, 16),
-    ...(item.placeholderPrompt ? { placeholderPrompt: item.placeholderPrompt } : {}),
-    ...(item.groundingWarning ? { groundingWarning: item.groundingWarning } : {}),
-  });
+  const retainedClaimKeys = new Set<string>();
+  const grounded = (item: ExtractedItem, text = item.bodyText, epistemic = item.epistemic): GroundedText => {
+    item.claimKeys?.forEach((key) => retainedClaimKeys.add(key));
+    return {
+      text: bounded(text, 600),
+      epistemic,
+      sourceRefs: item.sourceRefs.slice(0, 16),
+      ...(item.placeholderPrompt ? { placeholderPrompt: item.placeholderPrompt } : {}),
+      ...(item.groundingWarning ? { groundingWarning: item.groundingWarning } : {}),
+    };
+  };
 
   if (target === "bento-grid") {
     const cap = 6;
@@ -498,7 +507,7 @@ export function convertSlideArchetype(
       title: titleFor(item.title, 160),
       badge: badgeFor(item.badge) ?? (isZh ? "关键指标" : "KPI"),
       metric: item.metric ?? {
-        value: bounded(item.badge?.trim() || (isZh ? "待确认" : "TBD"), 48),
+        value: isZh ? "待确认" : "TBD",
       },
       body: grounded(item, item.bodyText, item.metric ? item.epistemic : "placeholder"),
     }));
@@ -622,7 +631,7 @@ export function convertSlideArchetype(
     isZh ? "[部分内容超过备注容量，请核对原始资料后再交付。]" : "[Some detail exceeds the notes limit. Review the original material before delivery.]",
   );
 
-  return {
+  const converted: PitchSlideV2 = {
     ...slide,
     archetype: target,
     variant: nextVariant ?? slide.variant,
@@ -630,6 +639,19 @@ export function convertSlideArchetype(
     speakerNotes: { ...slide.speakerNotes, overflowText: nextOverflowText, caveatsAndSources },
     userEdited: true,
   };
+  const retainedWarnings = collectPitchSlideGrounding(converted).warnings;
+  for (const warning of retainedWarnings) if (warning.claimKey) retainedClaimKeys.add(warning.claimKey);
+  const retainedKeys = new Set(retainedWarnings.map((warning) => warning.key));
+  const removedWarnings = collectPitchSlideGrounding(slide).warnings.filter((warning) =>
+    warning.claimKey ? !retainedClaimKeys.has(warning.claimKey) : !retainedKeys.has(warning.key),
+  );
+  if (removedWarnings.length) {
+    converted.groundingWarnings = limitPitchGroundingWarnings([
+      ...(converted.groundingWarnings ?? []),
+      ...removedWarnings.map((warning) => ({ ...warning, key: `overflow:${warning.key}` })),
+    ]);
+  }
+  return converted;
 }
 
 export type PitchSlideLayout = "cover" | "toc-grid" | "bullet-list" | "split-media";

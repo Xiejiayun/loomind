@@ -693,7 +693,10 @@ export async function exportPitchV2ToPptx(
 
     // Speaker notes combining hook, talking points, overflowText, transition, caveats/sources, and image attributions
     const baseNotesText = buildSpeakerNotesText(s);
-    const fullNotes = [baseNotesText, ...imageAttributionNotes].filter(Boolean).join("\n\n");
+    const verificationNotes = slLayout.grounding.hasWarnings
+      ? `${isZh ? "需核实" : "Needs verification"}:\n${slLayout.grounding.warnings.map((warning) => `• ${warning.message}`).join("\n")}`
+      : undefined;
+    const fullNotes = [baseNotesText, verificationNotes, ...imageAttributionNotes].filter(Boolean).join("\n\n");
     if (fullNotes) {
       slide.addNotes(fullNotes);
     }
@@ -701,9 +704,9 @@ export async function exportPitchV2ToPptx(
     // Footer takeaway + slide counter
     const footerText = s.footerTakeaway?.text ?? activeSheet.title;
     slide.addText(footerText, {
-      x: slLayout.footerRect.xIn,
-      y: slLayout.footerRect.yIn + 0.05,
-      w: slLayout.footerRect.wIn - 1.1,
+      x: slLayout.footerTextRect.xIn,
+      y: slLayout.footerTextRect.yIn + 0.05,
+      w: slLayout.footerTextRect.wIn,
       h: safeTextHeight(0.3, footerText, locale),
       fontSize: typo.captionPt,
       fontFace: pickFontFace(footerText, theme, false, locale),
@@ -719,10 +722,20 @@ export async function exportPitchV2ToPptx(
       margin: 0,
     });
 
+    if (slLayout.footerWarningRect) {
+      const rect = slLayout.footerWarningRect;
+      slide.addText(`!  ${isZh ? "需核实" : "Needs verification"}`, {
+        x: rect.xIn, y: rect.yIn, w: rect.wIn, h: rect.hIn,
+        fontSize: 11, bold: true, fontFace: pickFontFace(isZh ? "需核实" : "Needs verification", theme, false, locale),
+        color: "78350F", fill: { color: "FEF3C7" }, line: { color: "D97706", width: 0.75 },
+        align: "center", valign: "middle", margin: 0,
+      });
+    }
+
     slide.addText(`${String(slideIdx + 1).padStart(2, "0")} / ${String(totalSlides).padStart(2, "0")}`, {
-      x: slLayout.footerRect.xIn + slLayout.footerRect.wIn - 1.0,
-      y: slLayout.footerRect.yIn + 0.05,
-      w: 1.0,
+      x: slLayout.footerCounterRect.xIn,
+      y: slLayout.footerCounterRect.yIn + 0.05,
+      w: slLayout.footerCounterRect.wIn,
       h: 0.28,
       fontSize: typo.captionPt,
       bold: true,

@@ -1,7 +1,11 @@
 import {
   ALL_SLIDE_ARCHETYPES,
+  collectPitchSlideSourceTopicIds,
   computeSlideLayout,
   getPresentationTheme,
+  getPitchGroundedTextEntries,
+  getPitchTextSurfaceEntries,
+  limitPitchGroundingWarnings,
   isSafeExternalAssetUrl,
   optimizeDeckRhythm,
   serializePitchSignalDigest,
@@ -906,6 +910,17 @@ function verifyGroundedText(
   let groundingWarning = gt.groundingWarning;
   let placeholderPrompt = gt.placeholderPrompt;
   let ungroundedCount = 0;
+  const invalidRefs = (gt.sourceRefs ?? []).filter((ref) =>
+    !ctx.validTopicIds.has(ref.topicId) || (ref.citationId && !ctx.validCitationIds.has(ref.citationId)),
+  );
+  if (invalidRefs.length) {
+    epistemic = "placeholder";
+    const invalidNames = invalidRefs.slice(0, 3).map((ref) =>
+      !ctx.validTopicIds.has(ref.topicId) ? `topic ${ref.topicId}` : `citation ${ref.citationId}`,
+    );
+    groundingWarning = [`Invalid source reference: ${invalidNames.join(", ")}.`, groundingWarning].filter(Boolean).join(" ").slice(0, 240);
+    placeholderPrompt ??= "Reconnect this claim to a valid source before presenting.";
+  }
 
   if (epistemic === "source" && sourceRefs.length === 0) {
     epistemic = "synthesis";
@@ -1597,34 +1612,59 @@ export function verifyPitchSlide(
   const groundingCtx = opts?.groundingContext ?? buildPitchGroundingContext(digest, opts);
   const { validTopicIds, allowedCorpus, rollupNumbers, allowedPlainNumbers } = groundingCtx;
 
-  // 1. Prune unknown slide-level sourceTopicIds & attach fresh topicHashes
-  const validSlideTopicIds: string[] = [];
+  const groundingWarnings = (clone.groundingWarnings ?? []).filter((warning) => !warning.key.startsWith("surface:"));
+  const preserveInvalidReference = (key: string, message: string) => {
+    groundingWarnings.push({ key: `source:invalid:${key}`.slice(0, 160), message: message.slice(0, 240) });
+  };
+
+  // 1. Track the content's actual topic dependencies, not only generator-supplied
+  // page metadata. Page anchors never replace claim-level refs or quote scopes.
+  const validDependencies = new Set(collectPitchSlideSourceTopicIds(clone).filter((id) => validTopicIds.has(id)));
   for (const tid of clone.sourceTopicIds ?? []) {
-    if (validTopicIds.has(tid)) {
-      if (!validSlideTopicIds.includes(tid)) validSlideTopicIds.push(tid);
-    } else {
+    if (!validTopicIds.has(tid)) {
       issues.push({
         code: "INVALID_SOURCE_REF_PRUNED",
         slideId: clone.slideId,
         message: `Removed unknown slide sourceTopicId "${tid}".`,
         repaired: true,
       });
+      preserveInvalidReference(`topic:${tid}`, `Source topic "${tid}" could not be verified. Reconnect the slide to its original source.`);
     }
   }
-  clone.sourceTopicIds = validSlideTopicIds;
-  const nextHashes: Record<string, string> = {};
-  for (const tid of validSlideTopicIds) {
-    if (digest.topicHashes[tid]) nextHashes[tid] = digest.topicHashes[tid];
+  for (const block of clone.blocks) {
+    if (block.kind === "quote" && block.citationId && !groundingCtx.validCitationIds.has(block.citationId)) {
+      preserveInvalidReference(`quote:${block.id}`, `Quote citation "${block.citationId}" could not be verified. Confirm the original attribution.`);
+    }
+    if (block.kind === "subtree-diagram") {
+      const missing = [block.rootTopicId, ...(block.highlightTopicIds ?? [])].filter((id) => !validTopicIds.has(id));
+      if (missing.length) preserveInvalidReference(`diagram:${block.id}`, `Diagram source topic(s) could not be verified: ${missing.slice(0, 3).join(", ")}.`);
+    }
   }
-  clone.sourceHashes = nextHashes;
+  const stampDependencies = () => {
+    collectPitchSlideSourceTopicIds(clone).forEach((id) => { if (validTopicIds.has(id)) validDependencies.add(id); });
+    if (getPitchGroundedTextEntries(clone).some(({ grounded }) => grounded.sourceRefs.some((ref) => ref.field === "relationship"))) {
+      validDependencies.add(digest.rootTopicId);
+    }
+    const ids = [...validDependencies];
+    clone.sourceTopicIds = ids.length > 40
+      ? [digest.rootTopicId, ...ids.filter((id) => id !== digest.rootTopicId).slice(0, 39)]
+      : ids;
+    clone.sourceHashes = Object.fromEntries(clone.sourceTopicIds.filter((id) => digest.topicHashes[id]).map((id) => [id, digest.topicHashes[id]]));
+  };
+  stampDependencies();
 
   // 2. Verify all non-GroundedText surfaces (card metrics, card titles, bullet leads,
   //    quadrant axes/labels/item labels, subheadline, speakerNotes)
   let ungroundedNumberCount = 0;
   let totalGroundedClaims = 0;
   let placeholderClaims = 0;
+  // Recheck visible/unstructured surfaces on every verification. Archived warnings
+  // refer to content moved out of the layout and must survive notes truncation.
+  const recordWarning = (key: string, message: string) => {
+    groundingWarnings.push({ key: `surface:${key}`.slice(0, 160), message: message.slice(0, 240) });
+  };
 
-  const checkAuxiliaryText = (text: string | undefined, surfaceLabel: string) => {
+  const checkAuxiliaryText = (text: string | undefined, surfaceLabel: string, surfaceKey = surfaceLabel) => {
     if (!text?.trim()) return;
     const chk = verifyNumericGrounding(text, allowedCorpus, rollupNumbers);
     if (!chk.grounded) {
@@ -1636,16 +1676,20 @@ export function verifyPitchSlide(
         repaired: false,
       });
       const noteEntry = `Verify ${surfaceLabel} figure(s): ${chk.flaggedTokens.slice(0, 4).join(", ")}`.slice(0, 280);
+      recordWarning(surfaceKey, noteEntry);
       if (clone.speakerNotes.caveatsAndSources.length < 10 && !clone.speakerNotes.caveatsAndSources.includes(noteEntry)) {
         clone.speakerNotes.caveatsAndSources.push(noteEntry);
       }
     }
   };
 
+  for (const surface of getPitchTextSurfaceEntries(clone)) {
+    if (surface.key !== "surface:headline") checkAuxiliaryText(surface.text, surface.label, surface.key.slice(8));
+  }
+
   for (const blk of clone.blocks) {
     if (blk.kind === "cards") {
       for (const card of blk.items) {
-        checkAuxiliaryText(card.title, `card title "${card.title.slice(0, 32)}"`);
         if (card.metric) {
           const metricText = [card.metric.value, card.metric.unit, card.metric.delta]
             .filter(Boolean)
@@ -1711,46 +1755,8 @@ export function verifyPitchSlide(
           }
         }
       }
-    } else if (blk.kind === "bullets") {
-      for (const item of blk.items) {
-        checkAuxiliaryText(item.lead, "bullet lead");
-      }
-    } else if (blk.kind === "quadrant") {
-      checkAuxiliaryText(blk.xAxis[0], "quadrant xAxis");
-      checkAuxiliaryText(blk.xAxis[1], "quadrant xAxis");
-      checkAuxiliaryText(blk.yAxis[0], "quadrant yAxis");
-      checkAuxiliaryText(blk.yAxis[1], "quadrant yAxis");
-      for (const lbl of blk.quadrantLabels ?? []) {
-        checkAuxiliaryText(lbl, "quadrant label");
-      }
-      for (const qItem of blk.items) {
-        checkAuxiliaryText(qItem.label, "quadrant item");
-      }
-    } else if (blk.kind === "table") {
-      for (const col of blk.columns) {
-        checkAuxiliaryText(col, "table column");
-      }
-    } else if (blk.kind === "timeline") {
-      for (const tItem of blk.items) {
-        checkAuxiliaryText(tItem.title, "timeline title");
-        checkAuxiliaryText(tItem.timeframe, "timeline timeframe");
-      }
-    } else if (blk.kind === "callout") {
-      checkAuxiliaryText(blk.label, "callout label");
-    } else if (blk.kind === "quote") {
-      checkAuxiliaryText(blk.verbatim, "quote verbatim");
-      checkAuxiliaryText(blk.attribution, "quote attribution");
     }
   }
-
-  checkAuxiliaryText(clone.eyebrow, "eyebrow");
-  checkAuxiliaryText(clone.subheadline, "subheadline");
-  checkAuxiliaryText(clone.speakerNotes.openingHook, "speakerNotes.openingHook");
-  for (const tp of clone.speakerNotes.talkingPoints) {
-    checkAuxiliaryText(tp, "speakerNotes.talkingPoints");
-  }
-  checkAuxiliaryText(clone.speakerNotes.overflowText, "speakerNotes.overflowText");
-  checkAuxiliaryText(clone.speakerNotes.transitionToNext, "speakerNotes.transitionToNext");
 
   // 3. Verify every GroundedText field across all blocks & footerTakeaway
   forEachGroundedInSlide(clone, (gt) => {
@@ -1780,6 +1786,7 @@ export function verifyPitchSlide(
       });
     }
     const noteEntry = `Verify headline figure(s): ${headlineNumCheck.flaggedTokens.join(", ")}`;
+    recordWarning("headline", noteEntry);
     if (!clone.speakerNotes.caveatsAndSources.includes(noteEntry) && clone.speakerNotes.caveatsAndSources.length < 10) {
       clone.speakerNotes.caveatsAndSources.push(noteEntry);
     }
@@ -1859,10 +1866,14 @@ export function verifyPitchSlide(
     return {
       ...rest,
       epistemic: "synthesis",
+      groundingWarning: `Evidence still required: ${prepHint}`.slice(0, 240),
     };
   });
 
   // 7. Density normalization via @loomind/core's canonical 16:9 layout solver
+  stampDependencies();
+  clone.groundingWarnings = limitPitchGroundingWarnings(groundingWarnings);
+  if (clone.groundingWarnings.length === 0) delete clone.groundingWarnings;
   const computed = computeSlideLayout(clone, getPresentationTheme());
   if (computed.overflowMovedToNotes) {
     issues.push({
@@ -1919,6 +1930,7 @@ export function verifyPitchDeck(
   const rhythmOptimizedSlides = optimizeDeckRhythm(
     verifiedSlides,
     deck.intent?.language ?? "zh",
+    { insertSectionDivider: false },
   );
 
   let verifiedQa: PitchQaItem[] | undefined;
