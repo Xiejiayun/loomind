@@ -1,6 +1,7 @@
 import type { MindmapTopic } from "../../model/document.js";
+import { attachEdgeLabel } from "../edge-label.js";
 import { buildRoughSvgPath, fnv1aSeed } from "../svg-paths.js";
-import type { LayoutBox, LayoutBuildContext, LayoutNode, StructureLayoutPlugin } from "../types.js";
+import type { LayoutBox, LayoutBuildContext, LayoutEdge, LayoutNode, StructureLayoutPlugin } from "../types.js";
 import { unionBox } from "./flextree-util.js";
 
 const r = (n: number) => Math.round(n * 10) / 10;
@@ -20,11 +21,28 @@ export const fishboneStructurePlugin: StructureLayoutPlugin = {
       ctx.measureSubtree(t, "left", t.structure ?? "logic");
 
     // Pre-compute required vertical rib height for upper and lower halves independently
+    const calcGrandSlotHeight = (grand: MindmapTopic, est: LayoutBox): number => {
+      const labelSize = ctx.edgeLabelSizes.get(grand.id);
+      if (!labelSize) return est.height;
+      const gm = ctx.measurements.get(grand.id)!;
+      const probeNode = ctx.makeLayoutNode(grand, 0, 0, "left");
+      const anchorOffset = gm.height - (probeNode.underlineMode ? 1 : gm.contentHeight / 2);
+      const slotH = est.height;
+      const anchorInSlot = -est.y + anchorOffset;
+      const labelTop = anchorInSlot - labelSize.height / 2;
+      const labelBottom = anchorInSlot + labelSize.height / 2;
+      const extraTop = Math.max(0, -labelTop + 4);
+      const extraBottom = Math.max(0, labelBottom - slotH + 4);
+      return slotH + extraTop + extraBottom;
+    };
+
     const calcRibRequiredHeight = (child: MindmapTopic): number => {
-      if (child.collapsed || child.children.length === 0) return 110 * ctx.spacingScale;
-      const heights = child.children.map((g) => measureGrandSubtree(g).height);
+      const ownRibLabel = ctx.edgeLabelSizes.get(child.id);
+      const minForRibLabel = ownRibLabel ? Math.max(120 * ctx.spacingScale, ownRibLabel.height + 90) : 110 * ctx.spacingScale;
+      if (child.collapsed || child.children.length === 0) return minForRibLabel;
+      const heights = child.children.map((g) => calcGrandSlotHeight(g, measureGrandSubtree(g)));
       const sumH = heights.reduce((a, b) => a + b, 0) + heights.length * subGapY;
-      return Math.max(120 * ctx.spacingScale, sumH + 44);
+      return Math.max(120 * ctx.spacingScale, minForRibLabel, sumH + 44);
     };
 
     const aboveChildren = parent.children.filter((_, i) => i % 2 === 0);
@@ -44,9 +62,24 @@ export const fishboneStructurePlugin: StructureLayoutPlugin = {
       for (const child of ribs) {
         const m = ctx.measurements.get(child.id)!;
         const tipDx = ribHeight / tan60;
+        const ribLabel = ctx.edgeLabels.get(child.id);
+        const ribLabelSize = ctx.edgeLabelSizes.get(child.id);
+        const hasSubBones = !child.collapsed && child.children.length > 0;
+        // When a primary rib has both sub-bones and a primary edgeLabel, its label sits to the right
+        // of the slanted rib at frac = 0.25 (x = joinX - 0.25*tipDx + 10 .. + ribLabelSize.width).
+        // Shift joinX left if needed so the label's right edge stays strictly <= rightLimitX!
+        const ribLabelRightOverhang =
+          ribLabelSize && hasSubBones
+            ? Math.max(0, 10 + ribLabelSize.width - tipDx * 0.25)
+            : ribLabelSize
+              ? Math.max(0, ribLabelSize.width * 0.5 - tipDx * 0.5)
+              : 0;
 
-        // Ensure header right edge (tipX + m.width / 2) AND joinX stay strictly <= rightLimitX
-        const joinX = Math.min(rightLimitX, rightLimitX + tipDx - m.width / 2);
+        // Ensure header right edge (tipX + m.width / 2), joinX, and rib label right edge stay strictly <= rightLimitX
+        const joinX = Math.min(
+          rightLimitX - ribLabelRightOverhang,
+          rightLimitX + tipDx - m.width / 2,
+        );
         const tipX = joinX - tipDx;
         const tipY = above ? spineY - ribHeight : spineY + ribHeight;
 
@@ -65,9 +98,11 @@ export const fishboneStructurePlugin: StructureLayoutPlugin = {
         const spineInset = 1.2;
         const ribStartY = above ? spineY - spineInset : spineY + spineInset;
         const ribStartX = joinX - spineInset / tan60;
-        const ribPath = `M ${r(ribStartX)} ${r(ribStartY)} L ${r(tipX + tipDxOffset)} ${r(tipY + tipDyOffset)}`;
+        const ribEndX = tipX + tipDxOffset;
+        const ribEndY = tipY + tipDyOffset;
+        const ribPath = `M ${r(ribStartX)} ${r(ribStartY)} L ${r(ribEndX)} ${r(ribEndY)}`;
         const ribSeed = fnv1aSeed(`fish-rib:${child.id}`);
-        ctx.edges.push({
+        const ribEdge: LayoutEdge = {
           id: `e:${parent.id}->${child.id}`,
           fromId: parent.id,
           toId: child.id,
@@ -77,7 +112,24 @@ export const fishboneStructurePlugin: StructureLayoutPlugin = {
           strokeWidth: 2.0,
           handdrawn: ctx.theme.handdrawn,
           seed: ribSeed,
-        });
+        };
+        if (ribLabel && ribLabelSize) {
+          // Place primary rib label near the spine-side quarter of the slanted rib (shifted right of rib
+          // when sub-bones exist on the left) so it stays clear of sub-bone nodes/labels and other ribs.
+          const frac = hasSubBones ? 0.25 : 0.5;
+          const midX = ribStartX + (ribEndX - ribStartX) * frac;
+          const midY = ribStartY + (ribEndY - ribStartY) * frac;
+          const labelX = hasSubBones ? midX + ribLabelSize.width * 0.5 + 10 : midX;
+          attachEdgeLabel(ribEdge, ribLabel, ribLabelSize, {
+            x: labelX,
+            y: midY,
+          });
+          if (ribEdge.labelBox) {
+            bounds = unionBox(bounds, ribEdge.labelBox);
+            ribLeftmostX = Math.min(ribLeftmostX, ribEdge.labelBox.x);
+          }
+        }
+        ctx.edges.push(ribEdge);
 
         // Stack secondary sub-bones vertically with exact on-rib (rx, ry) attachment
         if (!child.collapsed && child.children.length > 0) {
@@ -89,21 +141,34 @@ export const fishboneStructurePlugin: StructureLayoutPlugin = {
 
           let curDistFromSpine = 24;
           for (const { topic: grand, est, m: gm } of grandSizes) {
-            // Reserve the entire subtree vertical slot so mixed-layout subtrees never overlap
-            // siblings or cross the horizontal spine.
-            const slotTop = above
-              ? spineY - curDistFromSpine - est.height
-              : spineY + curDistFromSpine;
-            const gy = slotTop - est.y;
-            const probeNode = ctx.makeLayoutNode(grand, 0, gy, "left");
+            const grandLabel = ctx.edgeLabels.get(grand.id);
+            const grandLabelSize = ctx.edgeLabelSizes.get(grand.id);
+            const probeNode = ctx.makeLayoutNode(grand, 0, 0, "left");
             const anchorOffset = gm.height - (probeNode.underlineMode ? 1 : gm.contentHeight / 2);
+            const anchorInSlot = -est.y + anchorOffset;
+            const extraTop = grandLabelSize ? Math.max(0, grandLabelSize.height / 2 - anchorInSlot + 4) : 0;
+            const extraBottom = grandLabelSize
+              ? Math.max(0, anchorInSlot + grandLabelSize.height / 2 - est.height + 4)
+              : 0;
+            const slotTotalH = est.height + extraTop + extraBottom;
+
+            // Reserve the entire subtree + label vertical slot so mixed-layout subtrees and
+            // underline-mode sub-bone labels never overlap siblings or cross the horizontal spine.
+            const slotTop = above
+              ? spineY - curDistFromSpine - slotTotalH + extraTop
+              : spineY + curDistFromSpine + extraTop;
+            const gy = slotTop - est.y;
             const ry = gy + anchorOffset;
             const t = (ry - spineY) / (tipY - spineY);
             const rx = joinX + (tipX - joinX) * t;
 
-            // Keep the entire subtree box to the left of the slanted rib (including callouts & overrides).
+            // Keep the entire subtree box to the left of the slanted rib (including callouts, overrides & edge labels).
             const rightExtent = Math.max(gm.width, est.x + est.width);
-            const ribClearance = 24 + (above ? Math.max(anchorOffset, ry - slotTop) : Math.max(gm.height - anchorOffset, slotTop + est.height - ry)) / tan60;
+            const extraLabelClearance = grandLabelSize ? grandLabelSize.width + 24 : 0;
+            const ribClearance =
+              24 +
+              extraLabelClearance +
+              (above ? Math.max(anchorOffset, ry - slotTop) : Math.max(gm.height - anchorOffset, slotTop + est.height - ry)) / tan60;
             const gx = rx - ribClearance - rightExtent;
 
             const subBox = ctx.placeSubtree(
@@ -129,7 +194,7 @@ export const fishboneStructurePlugin: StructureLayoutPlugin = {
             const lead = r(junctionY) === r(anchorY) ? "" : ` L ${r(gNode.contentBox.x + gNode.contentBox.width)} ${r(anchorY)}`;
             const subPath = `M ${r(junctionX)} ${r(junctionY)}${lead} H ${r(subEndX)}`;
             const subSeed = fnv1aSeed(`fish-sub:${grand.id}`);
-            ctx.edges.push({
+            const subEdge: LayoutEdge = {
               id: `e:${child.id}->${grand.id}`,
               fromId: child.id,
               toId: grand.id,
@@ -139,9 +204,20 @@ export const fishboneStructurePlugin: StructureLayoutPlugin = {
               strokeWidth: gNode.underlineMode ? Math.max(1.2, gNode.strokeWidth) : 1.5,
               handdrawn: ctx.theme.handdrawn,
               seed: subSeed,
-            });
+            };
+            if (grandLabel && grandLabelSize) {
+              const gNodeRight = gNode.contentBox.x + gNode.contentBox.width;
+              attachEdgeLabel(subEdge, grandLabel, grandLabelSize, {
+                x: (gNodeRight + junctionX) / 2,
+                y: anchorY,
+              });
+              if (subEdge.labelBox) {
+                bounds = unionBox(bounds, subEdge.labelBox);
+              }
+            }
+            ctx.edges.push(subEdge);
 
-            curDistFromSpine += est.height + subGapY;
+            curDistFromSpine += slotTotalH + subGapY;
           }
         }
 

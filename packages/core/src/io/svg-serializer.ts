@@ -1,4 +1,5 @@
 import { LayoutEngine } from "../layout/engine.js";
+import { EDGE_LABEL_LINE_HEIGHT, measureEdgeLabel } from "../layout/edge-label.js";
 import { HeadlessTextMeasurer, type TextMeasurer } from "../layout/measurer.js";
 import { isSingleLineTitle } from "../layout/box-anatomy.js";
 import { buildTopicShapePath } from "../layout/svg-paths.js";
@@ -273,21 +274,47 @@ export function serializeToSvg(doc: MindmapDocument, opts?: {
         `<path d="${e.svgPath}" fill="none" stroke="${hex8ToCss(e.color)}" stroke-width="${strokeWidth(e.strokeWidth)}" stroke-linecap="round" stroke-linejoin="round" />`,
       );
     }
-    if (e.label && e.labelPos && !opts?.thumbnailSize) {
-      const measuredEdge = measurer.measurePlainText(e.label, {
-        fontSize: 10,
-        fontWeight: 600,
-        maxWidth: 260,
-      });
-      const pillW = Math.max(36, Math.ceil(measuredEdge.width) + 14);
-      const pillH = 18;
+  }
+
+  // Edge label pills drawn in a dedicated second pass after all edge strokes so later sibling
+  // edge paths never draw on top of earlier label pills.
+  if (!opts?.thumbnailSize) {
+    const labelTextCss = hex8ToCss(palette.textPrimary);
+    const labelBgCss = hex8ToCss(palette.canvasBg);
+    for (const e of layout.edges) {
+      if (!e.label || (!e.labelBox && !e.labelPos)) continue;
+      const measuredEdge = e.labelBox && e.labelLines?.length ? null : measureEdgeLabel(e.label, measurer);
+      const box = e.labelBox ?? {
+        x: e.labelPos!.x - measuredEdge!.width / 2,
+        y: e.labelPos!.y - measuredEdge!.height / 2,
+        width: measuredEdge!.width,
+        height: measuredEdge!.height,
+      };
+      const labelLines = e.labelLines?.length ? e.labelLines : (measuredEdge?.lines ?? [e.label]);
+      const cx = e.labelPos ? e.labelPos.x : box.x + box.width / 2;
+      const cy = e.labelPos ? e.labelPos.y : box.y + box.height / 2;
       const colorCss = hex8ToCss(e.color);
       lines.push(
-        `<rect x="${e.labelPos.x - pillW / 2}" y="${e.labelPos.y - pillH / 2}" width="${pillW}" height="${pillH}" rx="5" fill="${hex8ToCss(palette.canvasBg)}" stroke="${colorCss}" stroke-width="1" />`,
+        `<rect x="${box.x}" y="${box.y}" width="${box.width}" height="${box.height}" rx="5" fill="${labelBgCss}" stroke="${colorCss}" stroke-width="1" />`,
       );
-      lines.push(
-        `<text x="${e.labelPos.x}" y="${e.labelPos.y + 3.5}" text-anchor="middle" font-family="sans-serif" font-size="10" font-weight="600" fill="${hex8ToCss(palette.textPrimary)}">${escapeXml(e.label)}</text>`,
-      );
+      if (labelLines.length <= 1) {
+        lines.push(
+          `<text x="${cx}" y="${cy + 3.5}" text-anchor="middle" font-family="sans-serif" font-size="10" font-weight="600" fill="${labelTextCss}">${escapeXml(labelLines[0] ?? e.label)}</text>`,
+        );
+      } else {
+        const firstBaselineY =
+          cy - ((labelLines.length - 1) * EDGE_LABEL_LINE_HEIGHT) / 2 + 3.5;
+        lines.push(
+          `<text x="${cx}" y="${firstBaselineY}" text-anchor="middle" font-family="sans-serif" font-size="10" font-weight="600" fill="${labelTextCss}">` +
+            labelLines
+              .map(
+                (line, idx) =>
+                  `<tspan x="${cx}" dy="${idx === 0 ? 0 : EDGE_LABEL_LINE_HEIGHT}">${escapeXml(line)}</tspan>`,
+              )
+              .join("") +
+            `</text>`,
+        );
+      }
     }
   }
 

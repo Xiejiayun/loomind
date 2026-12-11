@@ -1,7 +1,13 @@
 import React, { useId, useMemo, useRef } from "react";
 import {
+  EDGE_LABEL_FONT_SIZE,
+  EDGE_LABEL_FONT_WEIGHT,
+  EDGE_LABEL_LINE_HEIGHT,
+  EDGE_LABEL_MULTI_LINE_PAD_Y,
+  EDGE_LABEL_SINGLE_LINE_HEIGHT,
   hex8ToCss,
   type CameraState,
+  type LayoutBox,
   type LayoutEdge,
   type MindmapLayoutResult,
   type RelationshipSemanticKind,
@@ -30,6 +36,16 @@ function estimatePillWidth(text: string, minWidth: number, charPx: number, padPx
     units += text.charCodeAt(i) > 0xff ? 1.55 : 1;
   }
   return Math.max(minWidth, Math.ceil(units * charPx + padPx));
+}
+
+function boxIntersectsRect(
+  box: LayoutBox,
+  minX: number,
+  minY: number,
+  maxX: number,
+  maxY: number,
+): boolean {
+  return box.x + box.width >= minX && box.x <= maxX && box.y + box.height >= minY && box.y <= maxY;
 }
 
 export function selectVisibleEdges(
@@ -64,9 +80,12 @@ export function selectVisibleEdges(
 
   const visible: LayoutEdge[] = [];
   for (const edge of layout.edges) {
+    if (edge.labelBox && boxIntersectsRect(edge.labelBox, viewMinX, viewMinY, viewMaxX, viewMaxY)) {
+      visible.push(edge);
+      continue;
+    }
     if (edge.bounds) {
-      const b = edge.bounds;
-      if (b.x + b.width >= viewMinX && b.x <= viewMaxX && b.y + b.height >= viewMinY && b.y <= viewMaxY) {
+      if (boxIntersectsRect(edge.bounds, viewMinX, viewMinY, viewMaxX, viewMaxY)) {
         visible.push(edge);
       }
       continue;
@@ -77,10 +96,18 @@ export function selectVisibleEdges(
       visible.push(edge);
       continue;
     }
-    const edgeMinX = Math.min(from.x, to.x);
-    const edgeMinY = Math.min(from.y, to.y);
-    const edgeMaxX = Math.max(from.x + from.width, to.x + to.width);
-    const edgeMaxY = Math.max(from.y + from.height, to.y + to.height);
+    let edgeMinX = Math.min(from.x, to.x);
+    let edgeMinY = Math.min(from.y, to.y);
+    let edgeMaxX = Math.max(from.x + from.width, to.x + to.width);
+    let edgeMaxY = Math.max(from.y + from.height, to.y + to.height);
+    if (!edge.labelBox && edge.label && edge.labelPos) {
+      const halfW = estimatePillWidth(edge.label, 36, 7.5, 14) / 2;
+      const halfH = EDGE_LABEL_SINGLE_LINE_HEIGHT / 2;
+      edgeMinX = Math.min(edgeMinX, edge.labelPos.x - halfW);
+      edgeMinY = Math.min(edgeMinY, edge.labelPos.y - halfH);
+      edgeMaxX = Math.max(edgeMaxX, edge.labelPos.x + halfW);
+      edgeMaxY = Math.max(edgeMaxY, edge.labelPos.y + halfH);
+    }
     if (edgeMaxX >= viewMinX && edgeMinX <= viewMaxX && edgeMaxY >= viewMinY && edgeMinY <= viewMaxY) {
       visible.push(edge);
     }
@@ -321,32 +348,73 @@ export const SvgLayer: React.FC<SvgLayerProps> = React.memo(
             ),
           )}
           {visibleEdges.map((edge) => {
-            if (!edge.label || !edge.labelPos) return null;
-            const pillW = estimatePillWidth(edge.label, 36, 7.5, 14);
-            const pillH = 18;
+            if (!edge.label || (!edge.labelBox && !edge.labelPos)) return null;
+            const labelLines = edge.labelLines && edge.labelLines.length > 0 ? edge.labelLines : [edge.label];
+            const box: LayoutBox = edge.labelBox ?? (() => {
+              const pillW = Math.max(...labelLines.map((line) => estimatePillWidth(line, 36, 7.5, 14)));
+              const pillH =
+                labelLines.length <= 1
+                  ? EDGE_LABEL_SINGLE_LINE_HEIGHT
+                  : labelLines.length * EDGE_LABEL_LINE_HEIGHT + EDGE_LABEL_MULTI_LINE_PAD_Y;
+              return {
+                x: edge.labelPos!.x - pillW / 2,
+                y: edge.labelPos!.y - pillH / 2,
+                width: pillW,
+                height: pillH,
+              };
+            })();
+            const cx = box.x + box.width / 2;
+            const cy = box.y + box.height / 2;
             const colorCss = hex8ToCss(edge.color);
+            const firstBaselineY =
+              labelLines.length <= 1
+                ? cy
+                : cy - ((labelLines.length - 1) * EDGE_LABEL_LINE_HEIGHT) / 2;
             return (
               <g key={`label:${edge.id}`} data-edge-label={edge.id}>
                 <rect
-                  x={edge.labelPos.x - pillW / 2}
-                  y={edge.labelPos.y - pillH / 2}
-                  width={pillW}
-                  height={pillH}
+                  x={box.x}
+                  y={box.y}
+                  width={box.width}
+                  height={box.height}
                   rx={5}
                   fill={edgeLabelBgCss}
                   stroke={colorCss}
                   strokeWidth={1}
                 />
-                <text
-                  x={edge.labelPos.x}
-                  y={edge.labelPos.y + 3.5}
-                  textAnchor="middle"
-                  fontSize={10}
-                  fontWeight={600}
-                  fill={edgeLabelTextCss}
-                >
-                  {edge.label}
-                </text>
+                {labelLines.length <= 1 ? (
+                  <text
+                    x={cx}
+                    y={cy}
+                    textAnchor="middle"
+                    dominantBaseline="central"
+                    fontSize={EDGE_LABEL_FONT_SIZE}
+                    fontWeight={EDGE_LABEL_FONT_WEIGHT}
+                    fill={edgeLabelTextCss}
+                  >
+                    {labelLines[0]}
+                  </text>
+                ) : (
+                  <text
+                    x={cx}
+                    y={firstBaselineY}
+                    textAnchor="middle"
+                    dominantBaseline="central"
+                    fontSize={EDGE_LABEL_FONT_SIZE}
+                    fontWeight={EDGE_LABEL_FONT_WEIGHT}
+                    fill={edgeLabelTextCss}
+                  >
+                    {labelLines.map((line, idx) => (
+                      <tspan
+                        key={idx}
+                        x={cx}
+                        dy={idx === 0 ? 0 : EDGE_LABEL_LINE_HEIGHT}
+                      >
+                        {line}
+                      </tspan>
+                    ))}
+                  </text>
+                )}
               </g>
             );
           })}

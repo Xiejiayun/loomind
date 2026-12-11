@@ -19,6 +19,7 @@ export * from "./theme/templates.js";
 export * from "./layout/types.js";
 export * from "./layout/measurer.js";
 export * from "./layout/box-anatomy.js";
+export * from "./layout/edge-label.js";
 export * from "./layout/svg-paths.js";
 export * from "./layout/routing.js";
 export * from "./layout/engine.js";

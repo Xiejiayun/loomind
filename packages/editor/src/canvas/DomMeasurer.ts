@@ -10,26 +10,68 @@ import {
 const DEFAULT_EDITOR_FONT_FAMILY =
   'ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif';
 
+function isWideFallbackChar(code: number): boolean {
+  return (
+    (code >= 0x4e00 && code <= 0x9fff) ||
+    (code >= 0x3000 && code <= 0x303f) ||
+    (code >= 0x3040 && code <= 0x30ff) ||
+    (code >= 0xac00 && code <= 0xd7af) ||
+    (code >= 0xff00 && code <= 0xffef) ||
+    (code >= 0x3400 && code <= 0x4dbf)
+  );
+}
+
+function estimateDomFallbackWidth(text: string, fontSize: number, fontWeight: number): number {
+  const weightFactor = fontWeight >= 600 ? 1.05 : 1.0;
+  let width = 0;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (isWideFallbackChar(code)) {
+      width += fontSize * 1.04;
+    } else if (text[i] === " ") {
+      width += fontSize * 0.34;
+    } else {
+      width += fontSize * 0.62;
+    }
+  }
+  return width * weightFactor;
+}
+
 export class DomTextMeasurer implements TextMeasurer {
   private ctx: CanvasRenderingContext2D | null = null;
   private fontFamily: string;
+  private explicitFontFamily: boolean;
+  private rootElement: Element | null;
+  private resolvedFromDom = false;
   private lastFont = "";
   private cache = new Map<string, MeasuredText>();
   private static readonly MAX_CACHE = 4096;
 
   constructor(fontFamily?: string, rootElement?: Element | null) {
+    this.explicitFontFamily = Boolean(fontFamily);
+    this.rootElement = rootElement ?? null;
     if (typeof document !== "undefined") {
-      if (fontFamily) {
-        this.fontFamily = fontFamily;
-      } else {
-        const fontHost = rootElement ?? document.querySelector(".lm-editor-theme");
-        const computed = fontHost ? window.getComputedStyle(fontHost).fontFamily : "";
-        this.fontFamily = computed && computed.length > 0 ? computed : DEFAULT_EDITOR_FONT_FAMILY;
+      this.fontFamily = fontFamily ?? DEFAULT_EDITOR_FONT_FAMILY;
+      if (!this.explicitFontFamily) {
+        this.syncFontFamilyFromDom();
       }
       const canvas = document.createElement("canvas");
       this.ctx = canvas.getContext("2d");
     } else {
       this.fontFamily = fontFamily ?? "sans-serif";
+    }
+  }
+
+  private syncFontFamilyFromDom(): void {
+    if (this.explicitFontFamily || this.resolvedFromDom || typeof document === "undefined") return;
+    const fontHost = this.rootElement ?? document.querySelector(".lm-editor-theme");
+    if (!fontHost) return;
+    const computed = window.getComputedStyle(fontHost).fontFamily;
+    this.resolvedFromDom = true;
+    if (computed && computed.length > 0 && computed !== this.fontFamily) {
+      this.fontFamily = computed;
+      this.lastFont = "";
+      this.cache.clear();
     }
   }
 
@@ -44,6 +86,9 @@ export class DomTextMeasurer implements TextMeasurer {
     text: string,
     opts: TextMeasureOptions,
   ): MeasuredText {
+    if (!opts.fontFamily && !this.resolvedFromDom) {
+      this.syncFontFamilyFromDom();
+    }
     const maxW = Math.max(40, opts.maxWidth);
     const font = `${opts.fontWeight} ${opts.fontSize}px ${opts.fontFamily ?? this.fontFamily}`;
     const cacheable = text.length <= 512;
@@ -60,7 +105,7 @@ export class DomTextMeasurer implements TextMeasurer {
 
     const measureStr = (s: string) => {
       if (this.ctx) return this.ctx.measureText(s).width * 1.04;
-      return s.length * opts.fontSize * 0.78;
+      return estimateDomFallbackWidth(s, opts.fontSize, opts.fontWeight);
     };
 
     const finalLines = wrapTextLines(text, maxW, measureStr);
