@@ -29,20 +29,22 @@ export const matrixStructurePlugin: StructureLayoutPlugin = {
       const rm = ctx.measurements.get(rowTopic.id)!;
       const headerBandH = rm.height + headerBandPadY * 2;
       let w = Math.max(cardMinW, rm.width + cellPad * 2);
-      let h = headerBandH + cellPad;
+      let bodyContentH: number;
       const childMetrics: LayoutBox[] = [];
       if (!rowTopic.collapsed && rowTopic.children.length > 0) {
-        h += 8;
-        for (const c of rowTopic.children) {
+        bodyContentH = 12;
+        for (let ci = 0; ci < rowTopic.children.length; ci++) {
+          const c = rowTopic.children[ci];
           const sub = ctx.measureSubtree(c, "right", c.structure ?? "indented");
           childMetrics.push(sub);
           w = Math.max(w, sub.width + cellPad * 2 + 12);
-          h += sub.height + 10;
+          bodyContentH += sub.height + (ci + 1 < rowTopic.children.length ? 10 : 0);
         }
+        bodyContentH += cellPad;
       } else {
-        h += 6;
+        bodyContentH = cellPad + 6;
       }
-      return { topic: rowTopic, width: w, height: h, headerBandH, childMetrics };
+      return { topic: rowTopic, width: w, headerBandH, bodyContentH, childMetrics };
     });
 
     const colWidths = Array.from({ length: cols }, (_, ci) =>
@@ -63,37 +65,41 @@ export const matrixStructurePlugin: StructureLayoutPlugin = {
       colCenters.push(accX + colWidths[ci] / 2);
       accX += colWidths[ci] + gap;
     }
-    const railLeft = colCenters[0];
-    const railRight = colCenters[cols - 1];
-    const drops = colCenters.map((cx) => `M ${r(cx)} ${r(railY)} V ${r(cursorY)}`).join(" ");
-    const connectorPath =
-      `M ${r(rootCenterX)} ${r(stemTop)} V ${r(railY)} ` +
-      (cols > 1 ? `M ${r(railLeft)} ${r(railY)} H ${r(railRight)} ` : "") +
-      drops;
-    const stemMinX = cols > 1 ? Math.min(rootCenterX, railLeft) : rootCenterX - 2;
-    const stemMaxX = cols > 1 ? Math.max(rootCenterX, railRight) : rootCenterX + 2;
-    ctx.edges.push({
-      id: `matrix-stem:${parent.id}`,
-      fromId: parent.id,
-      toId: parent.children[0].id,
-      kind: "elbow",
-      svgPath: connectorPath,
-      bounds: {
-        x: stemMinX,
-        y: Math.min(stemTop, railY),
-        width: Math.max(4, stemMaxX - stemMinX),
-        height: Math.max(4, Math.abs(cursorY - stemTop)),
-      },
-      color: parentNode.accentColor,
-      strokeWidth: 1.6,
-      handdrawn: false,
-      seed: fnv1aSeed(`matrix-stem:${parent.id}`),
-    });
+    if (!ctx.dryRun) {
+      const railLeft = colCenters[0];
+      const railRight = colCenters[cols - 1];
+      const drops = colCenters.map((cx) => `M ${r(cx)} ${r(railY)} V ${r(cursorY)}`).join(" ");
+      const connectorPath =
+        `M ${r(rootCenterX)} ${r(stemTop)} V ${r(railY)} ` +
+        (cols > 1 ? `M ${r(railLeft)} ${r(railY)} H ${r(railRight)} ` : "") +
+        drops;
+      const stemMinX = cols > 1 ? Math.min(rootCenterX, railLeft) : rootCenterX - 2;
+      const stemMaxX = cols > 1 ? Math.max(rootCenterX, railRight) : rootCenterX + 2;
+      ctx.edges.push({
+        id: `matrix-stem:${parent.id}`,
+        fromId: parent.id,
+        toId: parent.children[0].id,
+        kind: "elbow",
+        svgPath: connectorPath,
+        bounds: {
+          x: stemMinX,
+          y: Math.min(stemTop, railY),
+          width: Math.max(4, stemMaxX - stemMinX),
+          height: Math.max(4, Math.abs(cursorY - stemTop)),
+        },
+        color: parentNode.accentColor,
+        strokeWidth: 1.6,
+        handdrawn: false,
+        seed: fnv1aSeed(`matrix-stem:${parent.id}`),
+      });
+    }
 
     for (let row = 0; row < Math.ceil(cells.length / cols); row++) {
       const rowCells = cells.slice(row * cols, (row + 1) * cols);
-      const rowH = Math.max(...rowCells.map((c) => c.height));
+      // Compute shared rowHeaderH first so every cell's bodyHeight starts below the SAME dividerY
+      // and tall-body cells never overflow past the bottom border of the row!
       const rowHeaderH = Math.max(...rowCells.map((c) => c.headerBandH));
+      const rowH = Math.max(...rowCells.map((c) => rowHeaderH + c.bodyContentH));
       let cursorX = startX;
 
       for (let ci = 0; ci < rowCells.length; ci++) {
@@ -108,50 +114,52 @@ export const matrixStructurePlugin: StructureLayoutPlugin = {
         const x = headerNode.box.x - cellPad;
         const y = cursorY + (headerNode.box.y - headerY);
         const dividerY = y + rowHeaderH;
-        if (r(x) !== r(cursorX) || r(y) !== r(cursorY)) {
-          ctx.includeVisualBounds({ x, y, width: cw, height: rowH });
+        if (!ctx.dryRun) {
+          if (r(x) !== r(cursorX) || r(y) !== r(cursorY)) {
+            ctx.includeVisualBounds({ x, y, width: cw, height: rowH });
+            ctx.edges.push({
+              id: `matrix-link:${cell.topic.id}`, fromId: parent.id, toId: cell.topic.id, kind: "elbow",
+              svgPath: `M ${r(cursorX + cw / 2)} ${r(railY)} L ${r(x + cw / 2)} ${r(y)}`,
+              color: headerNode.accentColor, strokeWidth: 1.6, handdrawn: false, seed: fnv1aSeed(cell.topic.id),
+            });
+          }
+          const headerBandPath =
+            `M ${r(x + rad)} ${r(y)} H ${r(x + cw - rad)} Q ${r(x + cw)} ${r(y)} ${r(x + cw)} ${r(y + rad)} ` +
+            `V ${r(dividerY)} H ${r(x)} V ${r(y + rad)} Q ${r(x)} ${r(y)} ${r(x + rad)} ${r(y)} Z`;
           ctx.edges.push({
-            id: `matrix-link:${cell.topic.id}`, fromId: parent.id, toId: cell.topic.id, kind: "elbow",
-            svgPath: `M ${r(cursorX + cw / 2)} ${r(railY)} L ${r(x + cw / 2)} ${r(y)}`,
-            color: headerNode.accentColor, strokeWidth: 1.6, handdrawn: false, seed: fnv1aSeed(cell.topic.id),
+            id: `matrix-hdr:${parent.id}->${cell.topic.id}`,
+            fromId: parent.id,
+            toId: cell.topic.id,
+            kind: "tapered",
+            svgPath: headerBandPath,
+            fillPath: headerBandPath,
+            bounds: { x, y, width: cw, height: rowHeaderH },
+            color: mixHexWithAlpha(headerNode.accentColor, ctx.palette.isDark ? 0.16 : 0.08),
+            strokeWidth: 0,
+            handdrawn: false,
+            seed: fnv1aSeed(`matrix-hdr:${cell.topic.id}`),
+          });
+
+          const cellPath =
+            `M ${r(x + rad)} ${r(y)} H ${r(x + cw - rad)} Q ${r(x + cw)} ${r(y)} ${r(x + cw)} ${r(y + rad)} ` +
+            `V ${r(y + rowH - rad)} Q ${r(x + cw)} ${r(y + rowH)} ${r(x + cw - rad)} ${r(y + rowH)} ` +
+            `H ${r(x + rad)} Q ${r(x)} ${r(y + rowH)} ${r(x)} ${r(y + rowH - rad)} ` +
+            `V ${r(y + rad)} Q ${r(x)} ${r(y)} ${r(x + rad)} ${r(y)} Z ` +
+            `M ${r(x)} ${r(dividerY)} H ${r(x + cw)}`;
+
+          ctx.edges.push({
+            id: `matrix:${parent.id}->${cell.topic.id}`,
+            fromId: parent.id,
+            toId: cell.topic.id,
+            kind: "table-cell",
+            svgPath: cellPath,
+            bounds: { x, y, width: cw, height: rowH },
+            color: headerNode.accentColor,
+            strokeWidth: 1.5,
+            handdrawn: false,
+            seed: fnv1aSeed(cell.topic.id),
           });
         }
-        const headerBandPath =
-          `M ${r(x + rad)} ${r(y)} H ${r(x + cw - rad)} Q ${r(x + cw)} ${r(y)} ${r(x + cw)} ${r(y + rad)} ` +
-          `V ${r(dividerY)} H ${r(x)} V ${r(y + rad)} Q ${r(x)} ${r(y)} ${r(x + rad)} ${r(y)} Z`;
-        ctx.edges.push({
-          id: `matrix-hdr:${parent.id}->${cell.topic.id}`,
-          fromId: parent.id,
-          toId: cell.topic.id,
-          kind: "tapered",
-          svgPath: headerBandPath,
-          fillPath: headerBandPath,
-          bounds: { x, y, width: cw, height: rowHeaderH },
-          color: mixHexWithAlpha(headerNode.accentColor, ctx.palette.isDark ? 0.16 : 0.08),
-          strokeWidth: 0,
-          handdrawn: false,
-          seed: fnv1aSeed(`matrix-hdr:${cell.topic.id}`),
-        });
-
-        const cellPath =
-          `M ${r(x + rad)} ${r(y)} H ${r(x + cw - rad)} Q ${r(x + cw)} ${r(y)} ${r(x + cw)} ${r(y + rad)} ` +
-          `V ${r(y + rowH - rad)} Q ${r(x + cw)} ${r(y + rowH)} ${r(x + cw - rad)} ${r(y + rowH)} ` +
-          `H ${r(x + rad)} Q ${r(x)} ${r(y + rowH)} ${r(x)} ${r(y + rowH - rad)} ` +
-          `V ${r(y + rad)} Q ${r(x)} ${r(y)} ${r(x + rad)} ${r(y)} Z ` +
-          `M ${r(x)} ${r(dividerY)} H ${r(x + cw)}`;
-
-        ctx.edges.push({
-          id: `matrix:${parent.id}->${cell.topic.id}`,
-          fromId: parent.id,
-          toId: cell.topic.id,
-          kind: "table-cell",
-          svgPath: cellPath,
-          bounds: { x, y, width: cw, height: rowH },
-          color: headerNode.accentColor,
-          strokeWidth: 1.5,
-          handdrawn: false,
-          seed: fnv1aSeed(cell.topic.id),
-        });
 
         let itemY = cursorY + rowHeaderH + 12;
         if (!cell.topic.collapsed) {
@@ -168,7 +176,7 @@ export const matrixStructurePlugin: StructureLayoutPlugin = {
               child.structure ?? "indented",
             );
             const item = ctx.nodes.get(child.id)!;
-            if (r(item.box.x) !== r(originX + (x - cursorX)) || r(item.box.y) !== r(originY + (y - cursorY))) {
+            if (!ctx.dryRun && (r(item.box.x) !== r(originX + (x - cursorX)) || r(item.box.y) !== r(originY + (y - cursorY)))) {
               ctx.edges.push(createStandardEdge(headerNode, item, anchorForSide(headerNode, "bottom"),
                 anchorForSide(item, "top"), ctx, { forceKind: "elbow", verticalFirst: true }));
             }

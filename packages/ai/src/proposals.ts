@@ -79,7 +79,7 @@ export function buildAiProposals(
           title: item.title.trim(),
           subtitle: item.subtitle?.trim() || undefined,
           labels: item.labels,
-          task: item.task,
+          task: typeof item.task === "string" ? item.task : item.task?.status,
           origin: item.origin,
           citations: item.citations,
         }));

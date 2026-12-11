@@ -381,6 +381,22 @@ function quoteKey(key: string): string {
   return quoted;
 }
 
+/**
+ * Fast JSON string serializer for plain ASCII strings without quotes/backslashes/control chars
+ * (covers 99%+ of mindmap IDs, enum values, titles, and keys without native JSON.stringify call overhead).
+ */
+function quoteStringFast(s: string): string {
+  const len = s.length;
+  if (len === 0) return '""';
+  for (let i = 0; i < len; i++) {
+    const c = s.charCodeAt(i);
+    if (c < 0x20 || c === 0x22 || c === 0x5c || (c >= 0xd800 && c <= 0xdfff)) {
+      return JSON.stringify(s);
+    }
+  }
+  return `"${s}"`;
+}
+
 function sortKeysInPlace(keys: string[]): string[] {
   const len = keys.length;
   if (len <= 1) return keys;
@@ -403,13 +419,26 @@ function sortKeysInPlace(keys: string[]): string[] {
     keys[2] = c;
     return keys;
   }
+  // Insertion sort for small objects (4..16 keys) avoids V8 TimSort overhead and preserves JS UTF-16 lexicographic order
+  if (len <= 16) {
+    for (let i = 1; i < len; i++) {
+      const key = keys[i];
+      let j = i - 1;
+      while (j >= 0 && keys[j] > key) {
+        keys[j + 1] = keys[j];
+        j -= 1;
+      }
+      keys[j + 1] = key;
+    }
+    return keys;
+  }
   return keys.sort();
 }
 
 function writeCanonicalValue(value: unknown): string {
   if (value === null) return "null";
   const t = typeof value;
-  if (t === "string") return JSON.stringify(value);
+  if (t === "string") return quoteStringFast(value as string);
   if (t === "number") return Number.isFinite(value as number) ? String(value) : "null";
   if (t === "boolean") return value ? "true" : "false";
   if (t !== "object") return "null";

@@ -114,6 +114,9 @@ export const orgStructurePlugin: StructureLayoutPlugin = {
 
         const cNode = ctx.makeLayoutNode(t, x, y, side);
         ctx.nodes.set(t.id, cNode);
+        if (cNode.box.x !== x || cNode.box.y !== y) {
+          ctx.includeVisualBounds(cNode.box);
+        }
         if (x < minX) minX = x;
         if (y < minY) minY = y;
         if (x + cNode.box.width > maxX) maxX = x + cNode.box.width;
@@ -124,6 +127,10 @@ export const orgStructurePlugin: StructureLayoutPlugin = {
     };
 
     placeChildren(treeRoot, parentNode);
+
+    if (ctx.dryRun) {
+      return { x: minX, y: minY, width: maxX - minX, height: maxY - minY };
+    }
 
     // Emit non-overlapping bus-style elbow edges per parent (shared stem drawn once, rails chained outward)
     const handdrawn = ctx.theme.handdrawn;

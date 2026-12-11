@@ -1,5 +1,9 @@
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { mapMinimapPointToWorld } from "../src/canvas/Minimap.js";
+import { createDocument, createMindmapStore, createSheet, createTopic, LayoutEngine } from "@loomind/core";
+import { MindmapStoreContext } from "../src/context.js";
+import { mapMinimapPointToWorld, Minimap } from "../src/canvas/Minimap.js";
 
 describe("Minimap coordinate mapping", () => {
   it("maps SVG center to viewBox center on wide maps with vertical letterboxing", () => {
@@ -22,5 +26,31 @@ describe("Minimap coordinate mapping", () => {
 
     const leftEdgeOfMap = mapMinimapPointToWorld(94 - (240 * (124 / 1800)) / 2, 62, 188, 124, viewBox);
     expect(leftEdgeOfMap.x).toBeCloseTo(-120, 5);
+  });
+
+  it("batches large-map (>120 topics) minimap nodes into grouped SVG <path> elements instead of 1 <rect> per topic", () => {
+    const children = Array.from({ length: 150 }, (_, i) => createTopic(`n-${i}`, `Topic ${i}`));
+    const doc = createDocument([createSheet("s1", "Big", createTopic("root", "Root", { children }))]);
+    const layout = new LayoutEngine().compute(doc);
+    const store = createMindmapStore(doc);
+    const openMinimapStore = {
+      ...store,
+      getState: () => ({ ...store.getState(), minimapOpen: true }),
+      getInitialState: () => ({ ...store.getInitialState(), minimapOpen: true }),
+    };
+
+    const html = renderToStaticMarkup(
+      React.createElement(MindmapStoreContext.Provider, {
+        value: openMinimapStore,
+        children: React.createElement(Minimap, { layout }),
+      }),
+    );
+
+    const batchPaths = html.match(/data-minimap-batch=/g) ?? [];
+    const rects = html.match(/<rect\b/g) ?? [];
+    expect(batchPaths.length).toBeGreaterThan(0);
+    expect(batchPaths.length).toBeLessThan(20);
+    // Only the live viewport indicator remains a <rect>
+    expect(rects).toHaveLength(1);
   });
 });

@@ -72,25 +72,58 @@ const MinimapContent: React.FC<MinimapProps> = ({ layout, appearance, viewportRe
     return () => observer.disconnect();
   }, [viewportRef]);
 
-  const nodeRects = useMemo(
-    () =>
-      Array.from(layout.nodes.values()).map((n) => (
-        <rect
-          key={n.id}
-          x={n.contentBox.x}
-          y={n.contentBox.y}
-          width={Math.max(8, n.contentBox.width)}
-          height={Math.max(6, n.contentBox.height)}
-          rx={4}
-          fill={hex8ToCss(n.accentColor)}
-          opacity={n.depth === 0 ? 1 : 0.75}
+  const nodeShapes = useMemo(() => {
+    // For large maps (>120 topics), batch minimap rectangles by (fill, opacity) into
+    // grouped SVG <path> elements so 3,000-node maps mount ~10 SVG nodes instead of 3,000 <rect>s.
+    if (layout.nodes.size > 120) {
+      const groups = new Map<string, { fill: string; opacity: number; parts: string[] }>();
+      for (const n of layout.nodes.values()) {
+        const fill = hex8ToCss(n.accentColor);
+        const opacity = n.depth === 0 ? 1 : 0.75;
+        const key = `${fill}|${opacity}`;
+        let group = groups.get(key);
+        if (!group) {
+          group = { fill, opacity, parts: [] };
+          groups.set(key, group);
+        }
+        const x = Math.round(n.contentBox.x * 10) / 10;
+        const y = Math.round(n.contentBox.y * 10) / 10;
+        const rw = Math.round(Math.max(8, n.contentBox.width) * 10) / 10;
+        const rh = Math.round(Math.max(6, n.contentBox.height) * 10) / 10;
+        group.parts.push(`M${x} ${y}h${rw}v${rh}h${-rw}Z`);
+      }
+      return Array.from(groups.entries()).map(([key, g]) => (
+        <path
+          key={key}
+          data-minimap-batch={key}
+          d={g.parts.join("")}
+          fill={g.fill}
+          opacity={g.opacity}
         />
-      )),
-    [layout.nodes],
-  );
+      ));
+    }
+    return Array.from(layout.nodes.values()).map((n) => (
+      <rect
+        key={n.id}
+        x={n.contentBox.x}
+        y={n.contentBox.y}
+        width={Math.max(8, n.contentBox.width)}
+        height={Math.max(6, n.contentBox.height)}
+        rx={4}
+        fill={hex8ToCss(n.accentColor)}
+        opacity={n.depth === 0 ? 1 : 0.75}
+      />
+    ));
+  }, [layout.nodes]);
 
-  const sheet = doc.sheets.find((s) => s.id === doc.activeSheetId) ?? doc.sheets[0];
-  const palette = getThemePalette({ ...doc.theme, ...sheet.theme }, appearance);
+  const sheet = useMemo(
+    () => doc.sheets.find((s) => s.id === doc.activeSheetId) ?? doc.sheets[0],
+    [doc.sheets, doc.activeSheetId],
+  );
+  const palette = useMemo(
+    () => getThemePalette({ ...doc.theme, ...sheet.theme }, appearance),
+    [doc.theme, sheet.theme, appearance],
+  );
 
   const w = 188;
   const h = 124;
@@ -184,7 +217,7 @@ const MinimapContent: React.FC<MinimapProps> = ({ layout, appearance, viewportRe
         onPointerUp={handlePointerEnd}
         onPointerCancel={handlePointerEnd}
       >
-        {nodeRects}
+        {nodeShapes}
         {/* Live Viewport Indicator */}
         <rect
           x={vpX}

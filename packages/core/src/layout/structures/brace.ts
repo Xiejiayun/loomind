@@ -17,6 +17,8 @@ export const braceStructurePlugin: StructureLayoutPlugin = {
       skipEdges: true,
     });
 
+    if (ctx.dryRun) return bounds;
+
     // Emit calligraphic curly brace for every non-leaf node in this brace subtree
     const emitBraces = (t: MindmapTopic) => {
       if (t.collapsed || t.children.length === 0) return;
@@ -30,10 +32,20 @@ export const braceStructurePlugin: StructureLayoutPlugin = {
 
       const y0 = Math.min(...childNodes.map((n) => n.contentBox.y));
       const y1 = Math.max(...childNodes.map((n) => n.contentBox.y + n.contentBox.height));
+      // Center the brace cleanly inside the scaled corridor between parent and child column
+      const corridorAnchor =
+        dir === 1
+          ? Math.min(...childNodes.map((n) => n.contentBox.x))
+          : Math.max(...childNodes.map((n) => n.contentBox.x + n.contentBox.width));
+      const parentEdge = dir === 1 ? pNode.contentBox.x + pNode.contentBox.width : pNode.contentBox.x;
       const cx =
         dir === 1
-          ? pNode.contentBox.x + pNode.contentBox.width + 18
-          : pNode.contentBox.x - 18;
+          ? corridorAnchor > parentEdge + 10
+            ? (parentEdge + corridorAnchor) / 2
+            : parentEdge + Math.round(18 * ctx.spacingScale)
+          : parentEdge > corridorAnchor + 10
+            ? (parentEdge + corridorAnchor) / 2
+            : parentEdge - Math.round(18 * ctx.spacingScale);
 
       const rawPath = buildCurlyBracePath(cx, y0, y1, dir === 1 ? -1 : 1, 14);
       const seed = fnv1aSeed(`brace:${t.id}`);

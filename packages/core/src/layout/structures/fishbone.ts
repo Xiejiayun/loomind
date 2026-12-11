@@ -100,36 +100,51 @@ export const fishboneStructurePlugin: StructureLayoutPlugin = {
         const ribStartX = joinX - spineInset / tan60;
         const ribEndX = tipX + tipDxOffset;
         const ribEndY = tipY + tipDyOffset;
-        const ribPath = `M ${r(ribStartX)} ${r(ribStartY)} L ${r(ribEndX)} ${r(ribEndY)}`;
-        const ribSeed = fnv1aSeed(`fish-rib:${child.id}`);
-        const ribEdge: LayoutEdge = {
-          id: `e:${parent.id}->${child.id}`,
-          fromId: parent.id,
-          toId: child.id,
-          kind: "fishbone-rib",
-          svgPath: ctx.theme.handdrawn ? buildRoughSvgPath(ribPath, ribSeed, true) : ribPath,
-          color: cNode.accentColor,
-          strokeWidth: 2.0,
-          handdrawn: ctx.theme.handdrawn,
-          seed: ribSeed,
-        };
-        if (ribLabel && ribLabelSize) {
-          // Place primary rib label near the spine-side quarter of the slanted rib (shifted right of rib
-          // when sub-bones exist on the left) so it stays clear of sub-bone nodes/labels and other ribs.
+        if (!ctx.dryRun) {
+          const ribPath = `M ${r(ribStartX)} ${r(ribStartY)} L ${r(ribEndX)} ${r(ribEndY)}`;
+          const ribSeed = fnv1aSeed(`fish-rib:${child.id}`);
+          const ribEdge: LayoutEdge = {
+            id: `e:${parent.id}->${child.id}`,
+            fromId: parent.id,
+            toId: child.id,
+            kind: "fishbone-rib",
+            svgPath: ctx.theme.handdrawn ? buildRoughSvgPath(ribPath, ribSeed, true) : ribPath,
+            color: cNode.accentColor,
+            strokeWidth: 2.0,
+            handdrawn: ctx.theme.handdrawn,
+            seed: ribSeed,
+          };
+          if (ribLabel && ribLabelSize) {
+            // Place primary rib label near the spine-side quarter of the slanted rib (shifted right of rib
+            // when sub-bones exist on the left) so it stays clear of sub-bone nodes/labels and other ribs.
+            const frac = hasSubBones ? 0.25 : 0.5;
+            const midX = ribStartX + (ribEndX - ribStartX) * frac;
+            const midY = ribStartY + (ribEndY - ribStartY) * frac;
+            const labelX = hasSubBones ? midX + ribLabelSize.width * 0.5 + 10 : midX;
+            attachEdgeLabel(ribEdge, ribLabel, ribLabelSize, {
+              x: labelX,
+              y: midY,
+            });
+            if (ribEdge.labelBox) {
+              bounds = unionBox(bounds, ribEdge.labelBox);
+              ribLeftmostX = Math.min(ribLeftmostX, ribEdge.labelBox.x);
+            }
+          }
+          ctx.edges.push(ribEdge);
+        } else if (ribLabel && ribLabelSize) {
           const frac = hasSubBones ? 0.25 : 0.5;
           const midX = ribStartX + (ribEndX - ribStartX) * frac;
           const midY = ribStartY + (ribEndY - ribStartY) * frac;
           const labelX = hasSubBones ? midX + ribLabelSize.width * 0.5 + 10 : midX;
-          attachEdgeLabel(ribEdge, ribLabel, ribLabelSize, {
-            x: labelX,
-            y: midY,
-          });
-          if (ribEdge.labelBox) {
-            bounds = unionBox(bounds, ribEdge.labelBox);
-            ribLeftmostX = Math.min(ribLeftmostX, ribEdge.labelBox.x);
-          }
+          const lb: LayoutBox = {
+            x: labelX - ribLabelSize.width / 2,
+            y: midY - ribLabelSize.height / 2,
+            width: ribLabelSize.width,
+            height: ribLabelSize.height,
+          };
+          bounds = unionBox(bounds, lb);
+          ribLeftmostX = Math.min(ribLeftmostX, lb.x);
         }
-        ctx.edges.push(ribEdge);
 
         // Stack secondary sub-bones vertically with exact on-rib (rx, ry) attachment
         if (!child.collapsed && child.children.length > 0) {
@@ -191,31 +206,41 @@ export const fishboneStructurePlugin: StructureLayoutPlugin = {
             const junctionX = rx + t * tipDxOffset;
             const junctionY = ry + t * tipDyOffset;
             const anchorY = gNode.contentBox.y + (gNode.underlineMode ? gNode.contentBox.height - 1 : gNode.contentBox.height / 2);
-            const lead = r(junctionY) === r(anchorY) ? "" : ` L ${r(gNode.contentBox.x + gNode.contentBox.width)} ${r(anchorY)}`;
-            const subPath = `M ${r(junctionX)} ${r(junctionY)}${lead} H ${r(subEndX)}`;
-            const subSeed = fnv1aSeed(`fish-sub:${grand.id}`);
-            const subEdge: LayoutEdge = {
-              id: `e:${child.id}->${grand.id}`,
-              fromId: child.id,
-              toId: grand.id,
-              kind: "fishbone-rib",
-              svgPath: ctx.theme.handdrawn ? buildRoughSvgPath(subPath, subSeed, true) : subPath,
-              color: cNode.accentColor,
-              strokeWidth: gNode.underlineMode ? Math.max(1.2, gNode.strokeWidth) : 1.5,
-              handdrawn: ctx.theme.handdrawn,
-              seed: subSeed,
-            };
-            if (grandLabel && grandLabelSize) {
-              const gNodeRight = gNode.contentBox.x + gNode.contentBox.width;
-              attachEdgeLabel(subEdge, grandLabel, grandLabelSize, {
-                x: (gNodeRight + junctionX) / 2,
-                y: anchorY,
-              });
-              if (subEdge.labelBox) {
-                bounds = unionBox(bounds, subEdge.labelBox);
+            if (!ctx.dryRun) {
+              const lead = r(junctionY) === r(anchorY) ? "" : ` L ${r(gNode.contentBox.x + gNode.contentBox.width)} ${r(anchorY)}`;
+              const subPath = `M ${r(junctionX)} ${r(junctionY)}${lead} H ${r(subEndX)}`;
+              const subSeed = fnv1aSeed(`fish-sub:${grand.id}`);
+              const subEdge: LayoutEdge = {
+                id: `e:${child.id}->${grand.id}`,
+                fromId: child.id,
+                toId: grand.id,
+                kind: "fishbone-rib",
+                svgPath: ctx.theme.handdrawn ? buildRoughSvgPath(subPath, subSeed, true) : subPath,
+                color: cNode.accentColor,
+                strokeWidth: gNode.underlineMode ? Math.max(1.2, gNode.strokeWidth) : 1.5,
+                handdrawn: ctx.theme.handdrawn,
+                seed: subSeed,
+              };
+              if (grandLabel && grandLabelSize) {
+                const gNodeRight = gNode.contentBox.x + gNode.contentBox.width;
+                attachEdgeLabel(subEdge, grandLabel, grandLabelSize, {
+                  x: (gNodeRight + junctionX) / 2,
+                  y: anchorY,
+                });
+                if (subEdge.labelBox) {
+                  bounds = unionBox(bounds, subEdge.labelBox);
+                }
               }
+              ctx.edges.push(subEdge);
+            } else if (grandLabel && grandLabelSize) {
+              const gNodeRight = gNode.contentBox.x + gNode.contentBox.width;
+              bounds = unionBox(bounds, {
+                x: (gNodeRight + junctionX) / 2 - grandLabelSize.width / 2,
+                y: anchorY - grandLabelSize.height / 2,
+                width: grandLabelSize.width,
+                height: grandLabelSize.height,
+              });
             }
-            ctx.edges.push(subEdge);
 
             curDistFromSpine += slotTotalH + subGapY;
           }
@@ -231,29 +256,31 @@ export const fishboneStructurePlugin: StructureLayoutPlugin = {
     layoutSide(belowChildren, false, lowerRibH, 96);
 
     // Main horizontal spine + tail fin chevron on the left + arrow pointing into fish head
-    const tailFin =
-      `M ${r(tailX - 18)} ${r(spineY - 22)} L ${r(tailX)} ${r(spineY)} L ${r(tailX - 18)} ${r(spineY + 22)} ` +
-      `M ${r(tailX)} ${r(spineY)} H ${r(headLeftX - 4)} ` +
-      `M ${r(headLeftX - 12)} ${r(spineY - 6)} L ${r(headLeftX - 2)} ${r(spineY)} L ${r(headLeftX - 12)} ${r(spineY + 6)}`;
-    const spineSeed = fnv1aSeed(`fish-spine:${parent.id}`);
     const spineBounds: LayoutBox = {
       x: tailX - 20,
       y: spineY - 24,
       width: headLeftX - tailX + 22,
       height: 48,
     };
-    ctx.edges.push({
-      id: `spine:${parent.id}`,
-      fromId: parent.id,
-      toId: parent.children[0].id,
-      kind: "timeline-spine",
-      svgPath: ctx.theme.handdrawn ? buildRoughSvgPath(tailFin, spineSeed) : tailFin,
-      bounds: spineBounds,
-      color: parentNode.accentColor,
-      strokeWidth: 3.2,
-      handdrawn: ctx.theme.handdrawn,
-      seed: spineSeed,
-    });
+    if (!ctx.dryRun) {
+      const tailFin =
+        `M ${r(tailX - 18)} ${r(spineY - 22)} L ${r(tailX)} ${r(spineY)} L ${r(tailX - 18)} ${r(spineY + 22)} ` +
+        `M ${r(tailX)} ${r(spineY)} H ${r(headLeftX - 4)} ` +
+        `M ${r(headLeftX - 12)} ${r(spineY - 6)} L ${r(headLeftX - 2)} ${r(spineY)} L ${r(headLeftX - 12)} ${r(spineY + 6)}`;
+      const spineSeed = fnv1aSeed(`fish-spine:${parent.id}`);
+      ctx.edges.push({
+        id: `spine:${parent.id}`,
+        fromId: parent.id,
+        toId: parent.children[0].id,
+        kind: "timeline-spine",
+        svgPath: ctx.theme.handdrawn ? buildRoughSvgPath(tailFin, spineSeed) : tailFin,
+        bounds: spineBounds,
+        color: parentNode.accentColor,
+        strokeWidth: 3.2,
+        handdrawn: ctx.theme.handdrawn,
+        seed: spineSeed,
+      });
+    }
 
     return unionBox(bounds, spineBounds);
   },

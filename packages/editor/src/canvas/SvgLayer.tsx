@@ -153,12 +153,7 @@ export const SvgLayer: React.FC<SvgLayerProps> = React.memo(
     const width = Math.max(800, layout.bounds.width + pad * 2);
     const height = Math.max(600, layout.bounds.height + pad * 2);
 
-    const hasNeon = useMemo(() => {
-      for (const node of layout.nodes.values()) {
-        if (node.neonGlow) return true;
-      }
-      return false;
-    }, [layout.nodes]);
+    const hasNeon = useMemo(() => Boolean(layout.nodes.values().next().value?.neonGlow), [layout.nodes]);
 
     const edgeCullRef = useRef<{
       layout: MindmapLayoutResult;
@@ -222,11 +217,62 @@ export const SvgLayer: React.FC<SvgLayerProps> = React.memo(
     const tableCellTextCss = pickReadableTextColor(edgeLabelBgHex, { dark: "#1E293B", light: "#E2E8F0" });
     const hasTableOverlay = Boolean(layout.tableHeaders?.length || layout.tableCells?.length);
 
-    const relColors = useMemo(
-      () => Array.from(new Set(layout.relationships.map((r) => hex8ToCss(r.color)))),
-      [layout.relationships],
-    );
-    const markerIdForColor = (css: string) => `${markerPrefix}-rel-arrow-${relColors.indexOf(css)}`;
+    const { relColors, relColorIndex } = useMemo(() => {
+      const colors: string[] = [];
+      const index = new Map<string, number>();
+      for (let i = 0; i < layout.relationships.length; i++) {
+        const css = hex8ToCss(layout.relationships[i].color);
+        if (!index.has(css)) {
+          index.set(css, colors.length);
+          colors.push(css);
+        }
+      }
+      return { relColors: colors, relColorIndex: index };
+    }, [layout.relationships]);
+    const markerIdForColor = (css: string) => `${markerPrefix}-rel-arrow-${relColorIndex.get(css) ?? 0}`;
+
+    const labeledVisibleEdges = useMemo(() => {
+      const result: LayoutEdge[] = [];
+      for (let i = 0; i < visibleEdges.length; i++) {
+        const edge = visibleEdges[i];
+        if (edge.label && (edge.labelBox || edge.labelPos)) {
+          result.push(edge);
+        }
+      }
+      return result;
+    }, [visibleEdges]);
+
+    const blockedRelLabelIds = useMemo(() => {
+      const blocked = new Set<string>();
+      if (!layout.spatialIndex || layout.relationships.length === 0) return blocked;
+      for (let i = 0; i < layout.relationships.length; i++) {
+        const rel = layout.relationships[i];
+        const badgeText = rel.semanticKind ? SEMANTIC_KIND_LABEL[rel.semanticKind] : undefined;
+        const labelText =
+          rel.title && badgeText
+            ? `${badgeText} · ${rel.title}`
+            : rel.title ?? badgeText;
+        if (!labelText) continue;
+        const startAnchor = rel.startPort ?? rel.p0;
+        const endAnchor = rel.endPort ?? rel.p3;
+        const labelPos = rel.labelPos ?? (badgeText
+          ? {
+              x: 0.125 * startAnchor.x + 0.375 * rel.c1.x + 0.375 * rel.c2.x + 0.125 * endAnchor.x,
+              y: 0.125 * startAnchor.y + 0.375 * rel.c1.y + 0.375 * rel.c2.y + 0.125 * endAnchor.y,
+            }
+          : undefined);
+        if (!labelPos) continue;
+        const halfW = estimatePillWidth(labelText, 44, 6.6, 16) / 2;
+        const hits = layout.spatialIndex.search({
+          minX: labelPos.x - halfW,
+          minY: labelPos.y - 10,
+          maxX: labelPos.x + halfW,
+          maxY: labelPos.y + 10,
+        });
+        if (hits.length > 0) blocked.add(rel.id);
+      }
+      return blocked;
+    }, [layout.relationships, layout.spatialIndex]);
 
     return (
       <svg
@@ -308,8 +354,9 @@ export const SvgLayer: React.FC<SvgLayerProps> = React.memo(
                     />
                     <text
                       x={b.badgeBox.x + b.badgeBox.width / 2}
-                      y={b.badgeBox.y + 15}
+                      y={b.badgeBox.y + b.badgeBox.height / 2}
                       textAnchor="middle"
+                      dominantBaseline="central"
                       fontSize={11}
                       fontWeight={600}
                       fill={pickReadableTextColor(b.badgeColor, { dark: "#0F172A", light: "#FFFFFF" })}
@@ -347,9 +394,8 @@ export const SvgLayer: React.FC<SvgLayerProps> = React.memo(
               />
             ),
           )}
-          {visibleEdges.map((edge) => {
-            if (!edge.label || (!edge.labelBox && !edge.labelPos)) return null;
-            const labelLines = edge.labelLines && edge.labelLines.length > 0 ? edge.labelLines : [edge.label];
+          {labeledVisibleEdges.map((edge) => {
+            const labelLines = edge.labelLines && edge.labelLines.length > 0 ? edge.labelLines : [edge.label!];
             const box: LayoutBox = edge.labelBox ?? (() => {
               const pillW = Math.max(...labelLines.map((line) => estimatePillWidth(line, 36, 7.5, 14)));
               const pillH =
@@ -500,19 +546,8 @@ export const SvgLayer: React.FC<SvgLayerProps> = React.memo(
             const pillStroke = semanticAccent ? hex8ToCss(semanticAccent) : colorCss;
             const pillWidth = labelText ? estimatePillWidth(labelText, 44, 6.6, 16) : 0;
             // Avoid cluttering the canvas when a relationship label sits directly over another topic card:
-            // keep it always visible when selected or when there are no overlapping topics, otherwise render
-            // a clean, subtle dot on the curve that reveals the full label when selected.
-            let labelBlockedByNode = false;
-            if (!isSel && labelPos && labelText && layout.spatialIndex) {
-              const halfW = pillWidth / 2;
-              const hits = layout.spatialIndex.search({
-                minX: labelPos.x - halfW,
-                minY: labelPos.y - 10,
-                maxX: labelPos.x + halfW,
-                maxY: labelPos.y + 10,
-              });
-              labelBlockedByNode = hits.length > 0;
-            }
+            // keep it always visible when selected or when there are no overlapping topics.
+            const labelBlockedByNode = !isSel && blockedRelLabelIds.has(rel.id);
             return (
               <g
                 key={rel.id}

@@ -79,34 +79,49 @@ export const indentedStructurePlugin: StructureLayoutPlugin = {
 
       // Chain vertical trunk segment from previous child's junction so each vertical span
       // is drawn exactly once (zero multi-stroke overlap & zero color overwriting).
-      const rawPath = `M ${r(trunkX)} ${r(prevY)} V ${r(targetY)} H ${r(endX)}`;
-      const seed = fnv1aSeed(`ind:${parent.id}->${child.id}`);
-      const edge: LayoutEdge = {
-        id: `e:${parent.id}->${child.id}`,
-        fromId: parent.id,
-        toId: child.id,
-        kind: "elbow",
-        svgPath: ctx.theme.handdrawn ? buildRoughSvgPath(rawPath, seed) : rawPath,
-        color: cNode.accentColor,
-        strokeWidth: cNode.underlineDrawnByEdge ? Math.max(1.2, cNode.strokeWidth) : 1.5,
-        handdrawn: ctx.theme.handdrawn,
-        seed,
-      };
-      if (childLabel && childLabelSize) {
+      if (!ctx.dryRun) {
+        const rawPath = `M ${r(trunkX)} ${r(prevY)} V ${r(targetY)} H ${r(endX)}`;
+        const seed = fnv1aSeed(`ind:${parent.id}->${child.id}`);
+        const edge: LayoutEdge = {
+          id: `e:${parent.id}->${child.id}`,
+          fromId: parent.id,
+          toId: child.id,
+          kind: "elbow",
+          svgPath: ctx.theme.handdrawn ? buildRoughSvgPath(rawPath, seed) : rawPath,
+          color: cNode.accentColor,
+          strokeWidth: cNode.underlineDrawnByEdge ? Math.max(1.2, cNode.strokeWidth) : 1.5,
+          handdrawn: ctx.theme.handdrawn,
+          seed,
+        };
+        if (childLabel && childLabelSize) {
+          const stubLeft = Math.min(trunkX, cNode.contentBox.x);
+          const stubRight = Math.max(trunkX, cNode.contentBox.x);
+          attachEdgeLabel(edge, childLabel, childLabelSize, {
+            x: (stubLeft + stubRight) / 2,
+            y: targetY,
+          });
+          if (edge.labelBox) {
+            bounds = unionBox(bounds, edge.labelBox);
+            prevLabelBottom = Math.max(subBox.y + subBox.height, edge.labelBox.y + edge.labelBox.height);
+          }
+        } else {
+          prevLabelBottom = subBox.y + subBox.height;
+        }
+        ctx.edges.push(edge);
+      } else if (childLabel && childLabelSize) {
         const stubLeft = Math.min(trunkX, cNode.contentBox.x);
         const stubRight = Math.max(trunkX, cNode.contentBox.x);
-        attachEdgeLabel(edge, childLabel, childLabelSize, {
-          x: (stubLeft + stubRight) / 2,
-          y: targetY,
-        });
-        if (edge.labelBox) {
-          bounds = unionBox(bounds, edge.labelBox);
-          prevLabelBottom = Math.max(subBox.y + subBox.height, edge.labelBox.y + edge.labelBox.height);
-        }
+        const lb: LayoutBox = {
+          x: (stubLeft + stubRight) / 2 - childLabelSize.width / 2,
+          y: targetY - childLabelSize.height / 2,
+          width: childLabelSize.width,
+          height: childLabelSize.height,
+        };
+        bounds = unionBox(bounds, lb);
+        prevLabelBottom = Math.max(subBox.y + subBox.height, lb.y + lb.height);
       } else {
         prevLabelBottom = subBox.y + subBox.height;
       }
-      ctx.edges.push(edge);
 
       prevY = targetY;
       bounds = unionBox(bounds, subBox);

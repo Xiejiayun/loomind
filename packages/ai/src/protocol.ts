@@ -3,6 +3,7 @@ import {
   findTopicLocation,
   isSafeExternalAssetUrl,
   MindmapStructureSchema,
+  MindmapTaskSchema,
   MindmapTaskStatusSchema,
   PaletteIdSchema,
   richTextToPlainText,
@@ -122,9 +123,17 @@ export interface AiConfigResponse {
   requiresLogin: boolean;
 }
 
+export interface CompactCitationRef {
+  id: string;
+  sourceName: string;
+  locator?: string;
+  url?: string;
+}
+
 export interface CompactTopicNode {
   id: string;
   title: string;
+  structure?: MindmapStructure;
   side?: "left" | "right";
   subtreeSize?: number;
   subtitle?: string;
@@ -134,9 +143,12 @@ export interface CompactTopicNode {
   edgeLabel?: string;
   properties?: TopicProperty[];
   task?: MindmapTaskStatus;
+  taskMeta?: Omit<MindmapTask, "status">;
+  hasImage?: true;
   note?: string;
   origin?: TopicOrigin;
   citationsCount?: number;
+  citations?: CompactCitationRef[];
   truncatedChildren?: number;
   children?: CompactTopicNode[];
 }
@@ -146,11 +158,15 @@ export interface CompactSummaryRef {
   title: string;
   startIndex: number;
   endIndex: number;
+  brace?: string;
+  note?: string;
 }
 
 export interface CompactBoundaryRef {
   targetTopicId?: string;
   parentId?: string;
+  startIndex?: number;
+  endIndex?: number;
   title?: string;
 }
 
@@ -385,7 +401,7 @@ export const AiSafeCommandSchema = z.discriminatedUnion("kind", [
           callout: z.string().max(120).optional(),
           edgeLabel: z.string().max(60).optional(),
           properties: z.array(TopicPropertySchema).max(8).optional(),
-          task: MindmapTaskStatusSchema.optional(),
+          task: z.union([MindmapTaskStatusSchema, MindmapTaskSchema]).optional(),
           image: AiTopicImageSchema.optional(),
           origin: TopicOriginSchema.optional(),
           citations: z.array(TopicCitationSchema).max(6).optional(),
@@ -600,6 +616,10 @@ export function serializeAiContext(
       budget -= 20;
     }
 
+    if (topic.structure && depth >= 1) {
+      node.structure = topic.structure;
+      budget -= topic.structure.length + 16;
+    }
     if (topic.subtitle && budget > 120) {
       const sub = topic.subtitle.trim().slice(0, 80);
       if (sub) {
@@ -640,19 +660,55 @@ export function serializeAiContext(
     if (topic.task?.status) {
       node.task = topic.task.status;
       budget -= 16;
+      const meta: Omit<MindmapTask, "status"> = {};
+      if (topic.task.priority !== undefined) meta.priority = topic.task.priority;
+      if (topic.task.owner) meta.owner = topic.task.owner;
+      if (topic.task.startDate) meta.startDate = topic.task.startDate;
+      if (topic.task.dueDate) meta.dueDate = topic.task.dueDate;
+      if (topic.task.progress !== undefined) meta.progress = topic.task.progress;
+      if (Object.keys(meta).length > 0 && budget > 220) {
+        node.taskMeta = meta;
+        budget -= Math.min(120, JSON.stringify(meta).length + 14);
+      }
+    }
+    if (topic.image && budget > 160) {
+      node.hasImage = true;
+      budget -= 16;
     }
     if (topic.provenance) {
       node.origin = topic.provenance.origin;
       if (topic.provenance.citations?.length) {
         node.citationsCount = topic.provenance.citations.length;
+        if ((inFocusBranch || topic.id === activeTopicId) && budget > 600) {
+          const compactCites: CompactCitationRef[] = topic.provenance.citations.slice(0, 3).map((c) => ({
+            id: c.id.slice(0, 40),
+            sourceName: c.sourceName.slice(0, 80),
+            ...(c.locator ? { locator: c.locator.slice(0, 48) } : {}),
+            ...(c.url ? { url: c.url.slice(0, 180) } : {}),
+          }));
+          if (compactCites.length > 0) {
+            node.citations = compactCites;
+            budget -= Math.min(360, JSON.stringify(compactCites).length + 16);
+          }
+        }
       }
       budget -= 24;
     }
-    if (topic.note?.text && (inFocusBranch || topic.id === activeTopicId) && budget > 240) {
-      const snippet = topic.note.text.trim().slice(0, 280);
-      if (snippet) {
-        node.note = snippet;
-        budget -= snippet.length + 12;
+    if (topic.note?.text && budget > 240) {
+      const isActive = topic.id === activeTopicId;
+      const maxNoteLen = isActive
+        ? Math.min(1200, Math.max(280, Math.floor(budget * 0.25)))
+        : inFocusBranch
+          ? 400
+          : budget > 3000
+            ? 160
+            : 0;
+      if (maxNoteLen > 0) {
+        const snippet = topic.note.text.trim().slice(0, maxNoteLen);
+        if (snippet) {
+          node.note = snippet;
+          budget -= snippet.length + 12;
+        }
       }
     }
 
@@ -689,11 +745,14 @@ export function serializeAiContext(
   if (sheet.summaries.length > 0 && budget > 120) {
     const out: CompactSummaryRef[] = [];
     for (const s of sheet.summaries.slice(0, 8)) {
+      const summaryNote = s.topic.note?.text?.trim().slice(0, 160);
       const entry: CompactSummaryRef = {
         parentId: s.parentId,
         title: richTextToPlainText(s.topic.title).trim().slice(0, 80),
         startIndex: s.startIndex,
         endIndex: s.endIndex,
+        ...(s.brace ? { brace: s.brace } : {}),
+        ...(summaryNote ? { note: summaryNote } : {}),
       };
       const cost = JSON.stringify(entry).length + 2;
       if (budget - cost < 0) {
@@ -713,7 +772,7 @@ export function serializeAiContext(
       const entry: CompactBoundaryRef = {
         ...(b.target.kind === "subtree"
           ? { targetTopicId: b.target.topicId }
-          : { parentId: b.target.parentId }),
+          : { parentId: b.target.parentId, startIndex: b.target.startIndex, endIndex: b.target.endIndex }),
         ...(b.title ? { title: b.title.slice(0, 60) } : {}),
       };
       const cost = JSON.stringify(entry).length + 2;
@@ -797,6 +856,18 @@ export function sanitizeAiPlan(raw: unknown): AiExecutionPlan | null {
   };
 }
 
+export function coerceTaskPriority(raw: unknown): 1 | 2 | 3 | 4 | undefined {
+  if (raw === 1 || raw === 2 || raw === 3 || raw === 4) return raw;
+  if (typeof raw === "string") {
+    const lower = raw.trim().toLowerCase();
+    if (lower === "1" || lower === "urgent" || lower === "critical" || lower === "p0" || lower === "p1") return 1;
+    if (lower === "2" || lower === "high" || lower === "p2") return 2;
+    if (lower === "3" || lower === "medium" || lower === "normal" || lower === "p3") return 3;
+    if (lower === "4" || lower === "low" || lower === "p4") return 4;
+  }
+  return undefined;
+}
+
 function sanitizeTaskInput(raw: unknown): AiTopicTaskInput | undefined {
   if (typeof raw === "string") {
     return VALID_TASK_STATUSES.has(raw as MindmapTaskStatus) ? (raw as MindmapTaskStatus) : undefined;
@@ -807,8 +878,9 @@ function sanitizeTaskInput(raw: unknown): AiTopicTaskInput | undefined {
     return undefined;
   }
   const task: MindmapTask = { status: obj.status as MindmapTaskStatus };
-  if (obj.priority === 1 || obj.priority === 2 || obj.priority === 3 || obj.priority === 4) {
-    task.priority = obj.priority;
+  const coercedPriority = coerceTaskPriority(obj.priority);
+  if (coercedPriority !== undefined) {
+    task.priority = coercedPriority;
   }
   if (typeof obj.owner === "string" && obj.owner.trim()) {
     task.owner = obj.owner.trim().slice(0, 80);

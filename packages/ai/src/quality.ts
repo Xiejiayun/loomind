@@ -10,10 +10,16 @@ export interface QualityIssue {
     | "ROOT_QUESTION_COPIED"
     | "OVERLONG_TITLE_SPLIT"
     | "GENERIC_BOILERPLATE"
+    | "DUPLICATE_SIBLING_TITLE"
     | "BRANCH_COUNT_MISMATCH"
+    | "UNBALANCED_BRANCHES"
     | "MUST_INCLUDE_MISSING"
     | "EXCLUDED_TERM_PRESENT"
     | "TASKS_MISSING"
+    | "MISSING_STRUCTURED_PROPERTIES"
+    | "MISSING_SOURCE_CITATIONS"
+    | "INVALID_DECORATION_PRUNED"
+    | "TITLE_ECHO_SUBTITLE_STRIPPED"
     | "LANGUAGE_MISMATCH"
     | "FABRICATED_CITATION_STRIPPED"
     | "UNVERIFIED_IMAGE_STRIPPED"
@@ -68,8 +74,8 @@ const QUESTION_BOILERPLATE_RE = /^(?:请问|请帮我|帮我|帮忙|能不能|�
 const GENERIC_BOILERPLATE_PATTERNS: RegExp[] = [
   /^分支主题\s*\d+$/u,
   /^子主题\s*\d*$/u,
-  /^(?:核心要素|关键要素|最佳实践|潜在挑战|其他事项|相关内容|注意事项|总结归纳)$/u,
-  /^(?:key\s+elements?|core\s+scenarios?|best\s+practices?|other\s+aspects?|misc(?:ellaneous)?|general\s+overview|branch\s+\d+|subtopic\s*\d*)$/i,
+  /^(?:核心要素|关键要素|关键要点|最佳实践|潜在挑战|其他事项|其他方面|相关内容|综合分析|各种因素|各方面|重要环节|注意事项|总结归纳|概述|简介|总结)$/u,
+  /^(?:key\s+(?:elements?|points?)|core\s+scenarios?|best\s+practices?|other\s+(?:aspects?|considerations?)|various\s+aspects?|misc(?:ellaneous)?|etc\.?|general\s+overview|overview|summary|conclusion|details|notes|branch\s+\d+|subtopic\s*\d*)$/i,
   /^待补充|^TBD$|^TODO$/i,
 ];
 
@@ -110,8 +116,12 @@ function isTrustedCitationUrl(
   if (allowedUrls.has(candidate.href)) return true;
   for (const allowed of allowedUrls.values()) {
     if (candidate.origin !== allowed.origin) continue;
-    // Allow exact path or strict subpath beneath an allowed URL on the exact same origin
-    if (allowed.pathname === "/") return true;
+    // Exact root homepage only trusts root homepage itself (prevents fabricating arbitrary deep paths
+    // under a returned homepage URL like https://example.com/fake-2026-report).
+    if (allowed.pathname === "/") {
+      if (candidate.pathname === "/") return true;
+      continue;
+    }
     if (
       candidate.pathname === allowed.pathname ||
       candidate.pathname.startsWith(`${allowed.pathname}/`)
@@ -122,16 +132,16 @@ function isTrustedCitationUrl(
   return false;
 }
 
-function splitOverlongTitle(rawTitle: string): { shortTitle: string; overflow: string } | null {
+function splitOverlongTitle(rawTitle: string, isRoot = false): { shortTitle: string; overflow: string } | null {
   const title = rawTitle.trim();
   const isCjk = CJK_RE.test(title);
-  const maxLen = isCjk ? 38 : 64;
+  const maxLen = isRoot ? (isCjk ? 32 : 56) : (isCjk ? 30 : 54);
   if (title.length <= maxLen) return null;
 
   // Prefer natural delimiters (: ： - — ( （ , ， ; ；)
-  const sepMatch = title.match(/^(.{4,36}?)\s*[:：—–-]\s+(.+)$/u)
-    ?? title.match(/^(.{4,34}?)[：:]\s*(.+)$/u)
-    ?? title.match(/^(.{4,36}?)[，,;；]\s*(.+)$/u);
+  const sepMatch = title.match(/^(.{4,30}?)\s*[:：—–-]\s+(.+)$/u)
+    ?? title.match(/^(.{4,28}?)[：:]\s*(.+)$/u)
+    ?? title.match(/^(.{4,30}?)[，,;；]\s*(.+)$/u);
 
   if (sepMatch && sepMatch[1].trim().length >= 3 && sepMatch[2].trim().length >= 3) {
     return {
@@ -139,6 +149,9 @@ function splitOverlongTitle(rawTitle: string): { shortTitle: string; overflow: s
       overflow: sepMatch[2].trim(),
     };
   }
+
+  // For root topics, only split on clean punctuation; don't hard-chop a non-delimited root title mid-phrase.
+  if (isRoot) return null;
 
   // Fallback split at a safe word boundary for Latin or character boundary for CJK
   let cut = maxLen;
@@ -150,6 +163,20 @@ function splitOverlongTitle(rawTitle: string): { shortTitle: string; overflow: s
   const tail = title.slice(cut).trim();
   if (!head || !tail) return null;
   return { shortTitle: head, overflow: tail };
+}
+
+function normalizeSiblingTitleKey(title: string): string {
+  return title
+    .trim()
+    .toLowerCase()
+    .replace(/[\s\-_·•—–:：,，.。()（）[\]【】]+/gu, "");
+}
+
+function isEchoSubtitle(title: string, subtitle: string): boolean {
+  const normTitle = normalizeSiblingTitleKey(title);
+  const normSub = normalizeSiblingTitleKey(subtitle);
+  if (!normTitle || !normSub) return false;
+  return normTitle === normSub;
 }
 
 function isGenericBoilerplate(title: string): boolean {
@@ -272,6 +299,7 @@ export function evaluateAndRepairGeneratedMap(
   let repairedCount = 0;
   let strippedCitationCount = 0;
   let boilerplateCount = 0;
+  let duplicateSiblingGroups = 0;
   let totalNodes = 0;
   let hasAnyTask = false;
   let richNodeCount = 0;
@@ -286,6 +314,9 @@ export function evaluateAndRepairGeneratedMap(
   const titleLengths: number[] = [];
   const allTextFragments: string[] = [];
   const allTitles: string[] = [];
+  const validNodeChildCounts = new Map<string, number>();
+  const topBranchNodeCounts: number[] = [];
+  const topBranchMaxDepths: number[] = [];
 
   // 1. Root title check: never leave raw long conversational question verbatim
   if (clone.root?.title) {
@@ -315,15 +346,22 @@ export function evaluateAndRepairGeneratedMap(
     }
   }
 
-  // 2. Walk every node for title length repair, boilerplate detection, citation verification, and text collection
-  const walk = (node: DeepPartial<AiTopicNode> | undefined, path: string, depth: number) => {
+  // 2. Walk every node for title length repair, boilerplate & MECE duplicate detection,
+  // citation/image verification, decoration path indexing, and text collection
+  const walk = (node: DeepPartial<AiTopicNode> | undefined, path: string, depth: number, branchIdx = -1) => {
     if (!node || typeof node !== "object") return;
     totalNodes += 1;
     if (depth > maxDepth) maxDepth = depth;
+    if (branchIdx >= 0) {
+      topBranchNodeCounts[branchIdx] = (topBranchNodeCounts[branchIdx] ?? 0) + 1;
+      if (depth > (topBranchMaxDepths[branchIdx] ?? 0)) {
+        topBranchMaxDepths[branchIdx] = depth;
+      }
+    }
 
     if (typeof node.title === "string" && node.title.trim()) {
       const cleanTitle = node.title.trim();
-      const split = depth > 0 ? splitOverlongTitle(cleanTitle) : null;
+      const split = splitOverlongTitle(cleanTitle, depth === 0);
       if (split) {
         node.title = split.shortTitle;
         if (!node.subtitle && split.overflow.length <= AI_LIMITS.MAX_SUBTITLE_CHARS) {
@@ -332,6 +370,9 @@ export function evaluateAndRepairGeneratedMap(
           node.note = node.note
             ? `${split.overflow}\n\n${node.note}`.slice(0, AI_LIMITS.MAX_NOTE_CHARS)
             : split.overflow;
+        }
+        if (depth === 0 && (!clone.title || clone.title.trim() === cleanTitle)) {
+          clone.title = split.shortTitle;
         }
         repairedCount += 1;
         issues.push({
@@ -347,6 +388,19 @@ export function evaluateAndRepairGeneratedMap(
       titleLengths.push(finalTitle.length);
       allTitles.push(finalTitle);
       allTextFragments.push(finalTitle);
+
+      // Strip verbatim title-echoing subtitles so cards don't repeat the same text twice
+      if (typeof node.subtitle === "string" && node.subtitle.trim() && isEchoSubtitle(finalTitle, node.subtitle)) {
+        delete node.subtitle;
+        repairedCount += 1;
+        issues.push({
+          code: "TITLE_ECHO_SUBTITLE_STRIPPED",
+          severity: "info",
+          message: `Removed redundant subtitle echoing title at ${path}.`,
+          repaired: true,
+          path,
+        });
+      }
 
       if (depth > 0 && isGenericBoilerplate(finalTitle)) {
         boilerplateCount += 1;
@@ -370,7 +424,8 @@ export function evaluateAndRepairGeneratedMap(
       }
     }
     if (node.task) hasAnyTask = true;
-    const hasNote = typeof node.note === "string" && node.note.trim().length > 0;
+    const nodeNoteText = typeof node.note === "string" ? node.note.trim() : "";
+    const hasNote = nodeNoteText.length >= 24;
     const hasProps = Array.isArray(node.properties) && node.properties.length > 0;
     const hasCallout = typeof node.callout === "string" && node.callout.trim().length > 0;
     const hasMarkers = Array.isArray(node.markers) && node.markers.length > 0;
@@ -385,13 +440,12 @@ export function evaluateAndRepairGeneratedMap(
     if (depth >= 1) {
       const nodeTitleText = typeof node.title === "string" ? node.title.trim() : "";
       const nodeSubtitleText = typeof node.subtitle === "string" ? node.subtitle.trim() : "";
-      const nodeNoteText = typeof node.note === "string" ? node.note.trim() : "";
       const hasConcreteDetail =
         hasProps ||
         hasCallout ||
         Boolean(node.task) ||
         nodeNoteText.length >= 40 ||
-        nodeSubtitleText.length >= 12 ||
+        nodeSubtitleText.length >= 14 ||
         CONCRETE_SIGNAL_RE.test(nodeTitleText) ||
         CONCRETE_SIGNAL_RE.test(nodeSubtitleText);
       if (hasConcreteDetail) concreteNodeCount += 1;
@@ -503,9 +557,32 @@ export function evaluateAndRepairGeneratedMap(
     const validChildren = Array.isArray(node.children)
       ? node.children.filter((c): c is DeepPartial<AiTopicNode> => Boolean(c && typeof c === "object"))
       : [];
+    validNodeChildCounts.set(path, validChildren.length);
+    if (validChildren.length > 1) {
+      // MECE discipline: flag duplicate sibling titles under the same parent
+      const seenSiblingKeys = new Set<string>();
+      const flaggedKeys = new Set<string>();
+      for (let i = 0; i < validChildren.length; i++) {
+        const t = typeof validChildren[i].title === "string" ? validChildren[i].title!.trim() : "";
+        const key = normalizeSiblingTitleKey(t);
+        if (!key) continue;
+        if (seenSiblingKeys.has(key) && !flaggedKeys.has(key)) {
+          flaggedKeys.add(key);
+          duplicateSiblingGroups += 1;
+          issues.push({
+            code: "DUPLICATE_SIBLING_TITLE",
+            severity: "warning",
+            message: `Duplicate sibling title "${t}" under ${path} violates MECE discipline.`,
+            repaired: false,
+            path: `${path}-${i}`,
+          });
+        }
+        seenSiblingKeys.add(key);
+      }
+    }
     if (validChildren.length > 0) {
       for (let i = 0; i < validChildren.length; i++) {
-        walk(validChildren[i], `${path}-${i}`, depth + 1);
+        walk(validChildren[i], `${path}-${i}`, depth + 1, depth === 0 ? i : branchIdx);
       }
     } else if (depth >= 1) {
       leafDepths.push(depth);
@@ -513,7 +590,92 @@ export function evaluateAndRepairGeneratedMap(
   };
 
   if (clone.root) {
-    walk(clone.root, "0", 0);
+    walk(clone.root, "0", 0, -1);
+  }
+
+  // 3. Validate & repair top-level decorations (prune dangling/out-of-bounds/duplicate paths)
+  if (Array.isArray(clone.summaries) && clone.summaries.length > 0) {
+    const cleanedSummaries: typeof clone.summaries = [];
+    const seenSums = new Set<string>();
+    for (const raw of clone.summaries) {
+      const parentPath = typeof raw?.parentPath === "string" ? raw.parentPath.trim() : "";
+      const childCount = validNodeChildCounts.get(parentPath) ?? 0;
+      if (!parentPath || childCount === 0 || !raw?.title?.trim()) {
+        repairedCount += 1;
+        issues.push({
+          code: "INVALID_DECORATION_PRUNED",
+          severity: "info",
+          message: `Pruned invalid summary referencing "${parentPath || "(missing)"}".`,
+          repaired: true,
+        });
+        continue;
+      }
+      const maxIdx = childCount - 1;
+      const startIndex = Math.max(0, Math.min(maxIdx, typeof raw.startIndex === "number" ? Math.floor(raw.startIndex) : 0));
+      const endIndex = Math.max(startIndex, Math.min(maxIdx, typeof raw.endIndex === "number" ? Math.floor(raw.endIndex) : maxIdx));
+      const key = `${parentPath}:${startIndex}:${endIndex}`;
+      if (seenSums.has(key)) {
+        repairedCount += 1;
+        continue;
+      }
+      seenSums.add(key);
+      if (raw.startIndex !== startIndex || raw.endIndex !== endIndex) {
+        repairedCount += 1;
+      }
+      cleanedSummaries.push({ ...raw, parentPath, startIndex, endIndex });
+    }
+    clone.summaries = cleanedSummaries;
+  }
+
+  if (Array.isArray(clone.boundaries) && clone.boundaries.length > 0) {
+    const cleanedBoundaries: typeof clone.boundaries = [];
+    const seenTargets = new Set<string>();
+    for (const raw of clone.boundaries) {
+      const targetPath = typeof raw?.targetPath === "string" ? raw.targetPath.trim() : "";
+      if (!targetPath || !validNodeChildCounts.has(targetPath) || seenTargets.has(targetPath)) {
+        repairedCount += 1;
+        issues.push({
+          code: "INVALID_DECORATION_PRUNED",
+          severity: "info",
+          message: `Pruned invalid/duplicate boundary targeting "${targetPath || "(missing)"}".`,
+          repaired: true,
+        });
+        continue;
+      }
+      seenTargets.add(targetPath);
+      cleanedBoundaries.push({ ...raw, targetPath });
+    }
+    clone.boundaries = cleanedBoundaries;
+  }
+
+  if (Array.isArray(clone.relationships) && clone.relationships.length > 0) {
+    const cleanedRels: typeof clone.relationships = [];
+    const seenPairs = new Set<string>();
+    for (const raw of clone.relationships) {
+      const fromPath = typeof raw?.fromPath === "string" ? raw.fromPath.trim() : "";
+      const toPath = typeof raw?.toPath === "string" ? raw.toPath.trim() : "";
+      const pairKey = `${fromPath}->${toPath}`;
+      if (
+        !fromPath ||
+        !toPath ||
+        fromPath === toPath ||
+        !validNodeChildCounts.has(fromPath) ||
+        !validNodeChildCounts.has(toPath) ||
+        seenPairs.has(pairKey)
+      ) {
+        repairedCount += 1;
+        issues.push({
+          code: "INVALID_DECORATION_PRUNED",
+          severity: "info",
+          message: `Pruned invalid/duplicate relationship "${fromPath || "?"} -> ${toPath || "?"}".`,
+          repaired: true,
+        });
+        continue;
+      }
+      seenPairs.add(pairKey);
+      cleanedRels.push({ ...raw, fromPath, toPath });
+    }
+    clone.relationships = cleanedRels;
   }
 
   const branchCount = Array.isArray(clone.root?.children)
@@ -604,6 +766,82 @@ export function evaluateAndRepairGeneratedMap(
     }
   }
 
+  const nonRootNodes = Math.max(1, totalNodes - 1);
+  const richNodeRatio = Math.round((richNodeCount / nonRootNodes) * 100) / 100;
+  const concreteNodeRatio = Math.round((concreteNodeCount / nonRootNodes) * 100) / 100;
+  const avgLeafDepth =
+    leafDepths.length === 0
+      ? 0
+      : Math.round((leafDepths.reduce((sum, d) => sum + d, 0) / leafDepths.length) * 100) / 100;
+
+  // Check branch structural balance & archetype semantics
+  let unbalancedBranches = false;
+  if (intentSpec?.granularity !== "executive" && topBranchNodeCounts.length >= 3 && totalNodes >= 8) {
+    const stubCount = topBranchMaxDepths.filter((d) => d <= 1).length;
+    const maxBranchNodes = Math.max(...topBranchNodeCounts);
+    const minBranchNodes = Math.min(...topBranchNodeCounts);
+    if (
+      (stubCount >= Math.ceil(topBranchNodeCounts.length * 0.4) && maxBranchNodes >= 4) ||
+      (minBranchNodes >= 1 && maxBranchNodes >= minBranchNodes * 5 && maxBranchNodes >= 8)
+    ) {
+      unbalancedBranches = true;
+      issues.push({
+        code: "UNBALANCED_BRANCHES",
+        severity: "warning",
+        message: `Top-level branches are heavily unbalanced (subtree sizes: ${topBranchNodeCounts.join("/")}).`,
+        repaired: false,
+      });
+    }
+  }
+
+  const effectiveStructure = clone.recommendedStructure ?? intentSpec?.recommendedStructure;
+  if (
+    totalNodes >= 6 &&
+    propertiesCount < 2 &&
+    (intentSpec?.goalArchetype === "decision_compare" ||
+      effectiveStructure === "treeTable" ||
+      effectiveStructure === "matrix")
+  ) {
+    issues.push({
+      code: "MISSING_STRUCTURED_PROPERTIES",
+      severity: "info",
+      message: "Comparison/table/matrix map has fewer than 2 structured property sets; add comparable key/value properties.",
+      repaired: false,
+    });
+  }
+
+  if (
+    intentSpec?.groundingPolicy === "user_sources_only" &&
+    allowedSourceIds.size > 0 &&
+    citationsCount === 0
+  ) {
+    issues.push({
+      code: "MISSING_SOURCE_CITATIONS",
+      severity: "warning",
+      message: "Source synthesis map emitted zero grounded citations despite supplied source passages.",
+      repaired: false,
+    });
+  }
+
+  const isShallow = intentSpec?.granularity !== "executive" && totalNodes >= 6 && maxDepth < 2;
+  if (isShallow) {
+    issues.push({
+      code: "SHALLOW_DEPTH",
+      severity: "info",
+      message: `Generated map is flat (maxDepth=${maxDepth}, totalNodes=${totalNodes}); consider expanding major branches into deeper subtopics.`,
+      repaired: false,
+    });
+  }
+  const isLowConcreteness = intentSpec?.granularity !== "executive" && totalNodes >= 8 && concreteNodeRatio < 0.25;
+  if (isLowConcreteness) {
+    issues.push({
+      code: "LOW_CONCRETENESS",
+      severity: "info",
+      message: `Only ${Math.round(concreteNodeRatio * 100)}% of nodes carry concrete details (metrics, properties, notes, callouts, or substantive subtitles).`,
+      repaired: false,
+    });
+  }
+
   // Compute median title length
   titleLengths.sort((a, b) => a - b);
   const medianTitleLength =
@@ -613,41 +851,27 @@ export function evaluateAndRepairGeneratedMap(
         ? titleLengths[Math.floor(titleLengths.length / 2)]
         : Math.round((titleLengths[titleLengths.length / 2 - 1] + titleLengths[titleLengths.length / 2]) / 2);
 
+  // Language-aware median conciseness ceiling (aligned with evals/ai-intent/scorer.mjs)
+  const sampleIsCjk = CJK_RE.test(allTitles.join(" "));
+  const medianCeiling = sampleIsCjk ? 24 : 34;
+
   // Compute quality score (0..100)
   let score = 100;
   score -= boilerplateCount * 8;
+  score -= duplicateSiblingGroups * 6;
   score -= missingConstraints.length * 10;
   score -= strippedCitationCount * 4;
   if (totalNodes < 4) score -= 20;
-  if (medianTitleLength > 36) score -= 8;
+  if (medianTitleLength > medianCeiling) score -= 8;
+  if (unbalancedBranches) score -= 6;
+  if (isShallow) score -= 10;
+  if (isLowConcreteness) score -= 8;
+  if (intentSpec?.groundingPolicy === "user_sources_only" && allowedSourceIds.size > 0 && citationsCount === 0) {
+    score -= 8;
+  }
   score = Math.max(0, Math.min(100, score));
 
   const passed = score >= 70 && missingConstraints.length <= 1;
-
-  const nonRootNodes = Math.max(1, totalNodes - 1);
-  const richNodeRatio = Math.round((richNodeCount / nonRootNodes) * 100) / 100;
-  const concreteNodeRatio = Math.round((concreteNodeCount / nonRootNodes) * 100) / 100;
-  const avgLeafDepth =
-    leafDepths.length === 0
-      ? 0
-      : Math.round((leafDepths.reduce((sum, d) => sum + d, 0) / leafDepths.length) * 100) / 100;
-
-  if (intentSpec?.granularity !== "executive" && totalNodes >= 6 && maxDepth < 2) {
-    issues.push({
-      code: "SHALLOW_DEPTH",
-      severity: "info",
-      message: `Generated map is flat (maxDepth=${maxDepth}, totalNodes=${totalNodes}); consider expanding major branches into deeper subtopics.`,
-      repaired: false,
-    });
-  }
-  if (intentSpec?.granularity !== "executive" && totalNodes >= 8 && concreteNodeRatio < 0.25) {
-    issues.push({
-      code: "LOW_CONCRETENESS",
-      severity: "info",
-      message: `Only ${Math.round(concreteNodeRatio * 100)}% of nodes carry concrete details (metrics, properties, notes, callouts, or substantive subtitles).`,
-      repaired: false,
-    });
-  }
 
   const diversityScore = Math.min(
     100,

@@ -802,5 +802,52 @@ describe("Worker Wave 2: Stage 1 Intent Router, Tier A/B/C routing, Tavily decou
     expect(Object.keys(depth2Props!)).toEqual(
       expect.arrayContaining(["title", "subtitle", "properties", "note", "children"]),
     );
+
+    // Task priority uses integer enum [1..4] (matching MindmapTaskSchema) and decorations are explicitly typed
+    const taskUnion = depth1Item.properties!.task as unknown as {
+      oneOf?: Array<{
+        type?: string;
+        properties?: { priority?: { type?: string; enum?: number[] }; startDate?: { type?: string } };
+        required?: string[];
+      }>;
+    };
+    const taskObjSchema = taskUnion.oneOf?.find((branch) => branch.type === "object");
+    expect(taskObjSchema?.properties?.priority).toEqual({ type: "integer", enum: [1, 2, 3, 4] });
+    expect(taskObjSchema?.properties?.startDate).toEqual({ type: "string" });
+    expect(taskObjSchema?.required).toEqual(["status"]);
+    expect(GENERATE_MAP_JSON_SCHEMA.properties.summaries.items.required).toEqual(["parentPath", "title"]);
+    expect(GENERATE_MAP_JSON_SCHEMA.properties.boundaries.items.required).toEqual(["targetPath"]);
+    expect(GENERATE_MAP_JSON_SCHEMA.properties.relationships.items.required).toEqual(["fromPath", "toPath"]);
+
+    // Non-chat node actions (expand/critique/tasks) receive Canvas context in buildUserPrompt
+    const expandPrompt = buildUserPrompt(
+      {
+        tier: "pro",
+        intent: "expand",
+        prompt: "Expand risk mitigations",
+        targetTopicId: "branch-1",
+        locale: "en",
+        context: {
+          sheetId: "s1",
+          activeTopicId: "branch-1",
+          outline: { id: "root", title: "Q3 Launch", children: [{ id: "branch-1", title: "Risks" }] },
+        },
+      },
+      [],
+    );
+    expect(expandPrompt).toContain("Canvas context");
+    expect(expandPrompt).toContain("branch-1");
+
+    // Offline prompts without searchResults omit Grounded evidence & SEARCH_POLICY bloat from systemPrompt
+    const offlineSys = buildSystemPrompt({
+      tier: "pro",
+      intent: "generate_map",
+      prompt: "Personal weekly gym routine",
+      targetTopicId: "root",
+      locale: "en",
+      searchResults: [],
+    });
+    expect(offlineSys).toContain("Omit `citations` when no external search results");
+    expect(standardSys).toContain("Grounded evidence & provenance");
   });
 });
