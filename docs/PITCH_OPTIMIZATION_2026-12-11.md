@@ -277,6 +277,51 @@ Both mobile probes measured zero notes/control overlap (previously 18px), zero
 overview focus escapes in 36 samples (previously five), and no underlying slide
 change from ArrowRight. These are local diagnostic results, not field Web Vitals.
 
+### Step 4 — merged; production confirmation follow-up
+
+[PR #260](https://github.com/Xiejiayun/loomind/pull/260) was squash-merged as
+`f7dd56ed53f7c33280a80db835584b8a21c12654` after
+[CI](https://github.com/Xiejiayun/loomind/actions/runs/48832152198) passed all checks,
+including the installed SDK consumer. Both attempts of
+[production run 48833091013](https://github.com/Xiejiayun/loomind/actions/runs/48833091013)
+passed recovery, main/SHA, upload and domain/API smoke, but failed the final active
+version confirmation. Both reported no D1 migrations to apply. Uploaded version
+IDs were `47c3f83f-5c40-4fac-af4e-c2ff0e46f5c9` and
+`fb3a5477-e400-4800-9391-fff86707ebd8`. Neither failed workflow is reported as a
+fully verified deployment.
+
+The production browser reloaded the new Pitch controls and verified Present,
+notes pause/reset/close, modal overview focus restoration and navigation isolation,
+then returned to the same page in Studio. The original map was not edited.
+That confirms the served UI path, not the Worker traffic allocation.
+
+Wrangler 4.164.0 emits the array shape expected by the guard, which reads it only
+once less than a second after deployment. Delayed visibility is a plausible cause,
+but the original raw observation was not retained, so it remains unproven.
+An independent follow-up records the expected uploaded version, checks its exact
+100% allocation and commit tag with bounded read-only observations, and retains
+sanitized failure diagnostics. Preserve every existing release and recovery gate
+before proceeding with step 5.
+
+### Step 4b — deployment verification acceptance
+
+The follow-up captures exactly one successful Wrangler `Current Version ID`,
+preserves the post-deploy phase before parsing, and requires that exact new version
+at 100% with a `workers/tag` equal to the full approved SHA. Only the previously
+recorded 100% version or an empty list may be re-read, at most seven times with
+five-second intervals. Unexpected versions, split traffic, malformed responses,
+read failures and mismatched tags fail immediately. The workflow retains only
+allowlisted target/last-observation JSON artifacts for seven days; recovery,
+main/SHA, D1 and production smoke controls remain intact.
+
+Local lint, typecheck, build, 1,107 unit tests and all 53 required script tests
+passed. Thirteen new verifier tests and one scope test cover the exact-version
+contract, bounded waiting, malformed/unsafe inputs, capture CLI failure and
+restricted artifacts. The existing temporary-Git-repository script tests needed
+process-local `core.autocrlf=false` on Windows to match Linux CI; no global config,
+assertion or production check was changed. Actual Cloudflare confirmation remains
+pending the protected workflow after merge.
+
 ### Step 5 — dense slide readability and delivery layout (pending)
 
 Actual screenshots of a schema-valid mixed-content fixture exposed content being
