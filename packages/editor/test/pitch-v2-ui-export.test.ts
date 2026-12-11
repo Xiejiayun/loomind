@@ -71,6 +71,7 @@ import {
 import { PitchChart } from "../src/pitch/PitchChart.js";
 import { exportPitchToPptx, exportPitchV2ToPptx } from "../src/pitch/pptx-export.js";
 import { SlideRenderer } from "../src/pitch/SlideRenderer.js";
+import { SlideThumbnail } from "../src/pitch/SlideStage.js";
 
 function buildRichTestDoc(): MindmapDocument {
   const root = createTopic("root", "Q3 架构演进与决策汇报", {
@@ -924,5 +925,44 @@ describe("Pitch v2 resolution, archetype switching, rendering, and native PPTX e
     expect(visualArchive["ppt/slides/_rels/slide2.xml.rels"]).toContain("../media/");
     expect(visualArchive["ppt/slides/slide1.xml"]).toContain("<p:pic>");
     expect(visualArchive["ppt/slides/slide2.xml"]).toContain("<p:pic>");
+  });
+
+  it("renders SlideThumbnail responsively without overflowing narrow containers or scrollbars", () => {
+    const doc = buildRichTestDoc();
+    const deck = resolveActivePitchDeck(doc, { locale: "zh" });
+    const theme = getPresentationTheme(deck.theme.themeId);
+
+    // Responsive mode (no hardcoded width): fills container via w-full + 16:9 aspect-ratio
+    // and keeps the scaled 1600x900 canvas out of normal layout flow (absolute left-0 top-0).
+    const responsiveHtml = renderToStaticMarkup(
+      React.createElement(SlideThumbnail, {
+        doc,
+        sheetId: "sheet-main",
+        slide: deck.slides[0],
+        theme,
+        slideIndex: 0,
+        totalSlides: deck.slides.length,
+        locale: "zh",
+      }),
+    );
+    expect(responsiveHtml).toContain("w-full max-w-full overflow-hidden");
+    expect(responsiveHtml).toContain("aspect-ratio:1600 / 900");
+    expect(responsiveHtml).toContain("absolute left-0 top-0");
+
+    // Explicit width mode still honors exact requested pixel dimensions
+    const fixedHtml = renderToStaticMarkup(
+      React.createElement(SlideThumbnail, {
+        doc,
+        sheetId: "sheet-main",
+        slide: deck.slides[0],
+        theme,
+        slideIndex: 0,
+        totalSlides: deck.slides.length,
+        locale: "zh",
+        width: 160,
+      }),
+    );
+    expect(fixedHtml).toContain("width:160px;height:90px");
+    expect(fixedHtml).toContain("transform:scale(0.1)");
   });
 });

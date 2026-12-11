@@ -311,7 +311,7 @@ const SortableThumbItem: React.FC<SortableThumbItemProps> = ({
     <div
       ref={setNodeRef}
       style={style}
-      className={`group relative rounded-xl border p-2 transition ${
+      className={`group relative min-w-0 overflow-hidden rounded-xl border p-2 transition ${
         selected
           ? "border-indigo-500 bg-indigo-500/10 ring-1 ring-indigo-500/40"
           : isDark
@@ -399,7 +399,7 @@ const SortableThumbItem: React.FC<SortableThumbItemProps> = ({
       <button
         type="button"
         onClick={onSelect}
-        className="block w-full text-left outline-none"
+        className="block w-full min-w-0 overflow-hidden text-left outline-none"
       >
         <SlideThumbnail
           doc={doc}
@@ -409,7 +409,6 @@ const SortableThumbItem: React.FC<SortableThumbItemProps> = ({
           slideIndex={index}
           totalSlides={total}
           locale={locale}
-          width={184}
         />
       </button>
     </div>
@@ -1566,7 +1565,6 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
                         slideIndex={safePresentIdx + 1}
                         totalSlides={presentableSlides.length}
                         locale={locale}
-                        width={268}
                       />
                       <div className="mt-1.5 truncate text-[11px] font-semibold text-slate-200">
                         {String(safePresentIdx + 2).padStart(2, "0")} · {nextPresentSlide.headline}
@@ -1661,7 +1659,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
                     setSlideIdx(idx);
                     setOverviewGridOpen(false);
                   }}
-                  className={`flex flex-col items-center rounded-xl border p-2.5 text-left transition ${
+                  className={`flex min-w-0 flex-col items-center overflow-hidden rounded-xl border p-2.5 text-left transition ${
                     idx === safePresentIdx
                       ? "border-indigo-400 bg-indigo-500/15 ring-2 ring-indigo-400/50"
                       : "border-white/10 bg-white/[0.04] hover:border-white/30"
@@ -1675,7 +1673,6 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
                     slideIndex={idx}
                     totalSlides={presentableSlides.length}
                     locale={locale}
-                    width={240}
                   />
                   <div className="mt-2 w-full truncate text-[11px] font-semibold">
                     <span className="mr-1.5 font-mono text-indigo-300">{String(idx + 1).padStart(2, "0")}</span>
@@ -2371,7 +2368,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
                 )}
               </div>
 
-              <div className="flex-1 space-y-2 overflow-y-auto p-2.5">
+              <div className="flex-1 space-y-2 overflow-y-auto overflow-x-hidden p-2.5">
                 <DndContext
                   sensors={sensors}
                   collisionDetection={closestCenter}
@@ -2520,7 +2517,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
                     {slides.map((sl, idx) => (
                       <div
                         key={sl.slideId}
-                        className={`group flex flex-col rounded-xl border p-2.5 transition ${
+                        className={`group flex min-w-0 flex-col overflow-hidden rounded-xl border p-2.5 transition ${
                           idx === safeSlideIdx
                             ? "border-indigo-500 bg-indigo-500/10 ring-1 ring-indigo-500/40"
                             : isDark
@@ -2534,7 +2531,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
                             setSlideIdx(idx);
                             setOverviewGridOpen(false);
                           }}
-                          className="flex flex-col items-center text-left outline-none"
+                          className="flex w-full min-w-0 flex-col items-center text-left outline-none"
                         >
                           <SlideThumbnail
                             doc={doc}
@@ -2544,7 +2541,6 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
                             slideIndex={idx}
                             totalSlides={slides.length}
                             locale={locale}
-                            width={224}
                           />
                           <div className="mt-2 flex w-full items-center justify-between gap-2 text-[11px]">
                             <span className="truncate font-semibold">
