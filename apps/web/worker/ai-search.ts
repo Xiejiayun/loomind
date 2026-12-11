@@ -125,6 +125,7 @@ const LOW_QUALITY_IMAGE_SEGMENT_RE = /\/(?:favicons?|avatars?|sprites?|emojis?|b
 const IMAGE_DEDUPE_VARIANT_PARAMS = new Set([
   "w", "width", "h", "height", "size", "s", "q", "quality",
   "dpr", "fit", "crop", "auto", "fm", "format", "resize", "scale", "zoom",
+  "utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content",
 ]);
 const GROK_MODEL_RE = /\bgrok\b/i;
 
@@ -333,9 +334,10 @@ export function normalizeImageDedupeKey(rawUrl: string): string {
     parsed.hash = "";
     parsed.hostname = parsed.hostname.toLowerCase();
     // Collapse Wikimedia Commons thumbnail URLs (`/thumb/a/ab/File.jpg/800px-File.jpg`)
-    // onto the canonical original asset path (`/a/ab/File.jpg`) so different preview widths
-    // of the same artwork/photograph are deduplicated cleanly.
-    if (parsed.hostname === "upload.wikimedia.org") {
+    // across both `upload.wikimedia.org` and `thumb.wikimedia.org` onto the canonical original
+    // asset path so different preview widths or mirror hosts of the same file deduplicate cleanly.
+    if (parsed.hostname === "upload.wikimedia.org" || parsed.hostname === "thumb.wikimedia.org") {
+      parsed.hostname = "upload.wikimedia.org";
       const thumbMatch = parsed.pathname.match(/^(\/wikipedia\/[^/]+)\/thumb\/([^/]+\/[^/]+\/[^/]+)\/[^/]+$/);
       if (thumbMatch) {
         parsed.pathname = `${thumbMatch[1]}/${thumbMatch[2]}`;

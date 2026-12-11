@@ -4,6 +4,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { getPlatformProxy, type PlatformProxy } from "wrangler";
 import { handleAi } from "../worker/ai.js";
 import { AI_STREAM_LIMITS } from "../worker/ai-lifecycle.js";
+import { clearProviderCapabilityCache } from "../worker/ai-providers.js";
 import { RequestMetrics } from "../worker/metrics.js";
 import { readSseFrames } from "../worker/sse.js";
 import { captureMetrics } from "./fixtures/metrics.js";
@@ -18,7 +19,7 @@ beforeAll(async () => {
   for (const sql of migration.split(";").map((part) => part.trim()).filter(Boolean)) await platform.env.DB.prepare(sql).run();
 });
 afterAll(async () => { await platform?.dispose(); });
-beforeEach(async () => { await platform.env.DB.prepare("DELETE FROM ai_usage_daily").run(); });
+beforeEach(async () => { clearProviderCapabilityCache(); await platform.env.DB.prepare("DELETE FROM ai_usage_daily").run(); });
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe("required Pro web search through the Worker", () => {
@@ -705,6 +706,213 @@ describe("required Pro web search through the Worker", () => {
       title: "无需额外配图",
       detail: "语义匹配未返回有效结果，规则匹配也未命中",
     });
+  });
+
+  it("caches unavailable dedicated router for matcher calls and accepts large (>64 KiB) primary matcher responses", async () => {
+    const starryUrl = "https://cdn.britannica.com/78/43678-050-F4DC8D93/Starry-Night-canvas-Vincent-van-Gogh-New-1889.jpg";
+    const env = {
+      ...requiredEnv(),
+      PRO_ROUTER_MODEL: "gemini-4-neon",
+      PRO_ROUTER_BASE_URL: "https://router-auth-fail.test/v1",
+      PRO_ROUTER_API_KEY: "bad-key",
+      PRO_CRITIC_BASE_URL: "https://grok-large-matcher.test/v1",
+      PRO_CRITIC_API_KEY: "grok-key",
+      PRO_CRITIC_MODEL: "grok-4.7",
+    };
+    const vanGoghMap = {
+      title: "梵高代表作导读",
+      recommendedStructure: "mindmap",
+      root: {
+        title: "梵高代表作导读",
+        children: [{ title: "圣雷米时期", children: [{ title: "《星月夜》" }] }],
+      },
+      summary: "梵高代表作导读。",
+    };
+
+    let routerIntentAttempts = 0;
+    let routerMatcherAttempts = 0;
+    let primaryChatMatcherAttempts = 0;
+    const realFetch = globalThis.fetch;
+    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (url === "https://grok-large-matcher.test/v1/responses") {
+        return new Promise<Response>((resolve) => {
+          setTimeout(() => {
+            resolve(Response.json({
+              status: "completed",
+              output: [{
+                type: "web_search_call",
+                status: "completed",
+                action: {
+                  type: "search",
+                  sources: [{
+                    url: "https://www.britannica.com/topic/The-Starry-Night",
+                    title: "The Starry Night",
+                    image_url: starryUrl,
+                  }],
+                },
+              }],
+            }));
+          }, 10);
+        });
+      }
+      if (url === "https://router-auth-fail.test/v1/chat/completions") {
+        const body = JSON.parse(String(init?.body)) as { messages: Array<{ content: string }> };
+        if (body.messages[0]?.content.includes("Intent Router")) {
+          routerIntentAttempts += 1;
+          return Promise.resolve(new Response("Unauthorized", { status: 401 }));
+        }
+        routerMatcherAttempts += 1;
+        return Promise.resolve(new Response("Unauthorized", { status: 401 }));
+      }
+      if (url === "https://required-search.test/v1/chat/completions") {
+        primaryChatMatcherAttempts += 1;
+        // Simulate a large (>64 KiB) primary response envelope (e.g. verbose reasoning/metadata)
+        // that previously failed readAiText(..., 64 * 1024).
+        return Promise.resolve(Response.json({
+          metadata: "x".repeat(72 * 1024),
+          choices: [{
+            message: {
+              content: JSON.stringify({
+                assignments: [{ path: "0-0-0", imageIndex: 0, alt: "《星月夜》" }],
+              }),
+            },
+          }],
+        }));
+      }
+      if (url === endpoint) {
+        const body = JSON.parse(String(init?.body)) as { tool_choice?: string };
+        if (body.tool_choice === "required") {
+          return Promise.resolve(Response.json({
+            status: "completed",
+            output: [{ type: "web_search_call", status: "completed", action: { type: "search" } }],
+          }));
+        }
+        return Promise.resolve(Response.json({ output_text: JSON.stringify(vanGoghMap) }));
+      }
+      if (url.startsWith("https:")) throw new Error(`Unexpected upstream: ${url}`);
+      return realFetch(input, init);
+    });
+
+    // First turn: intent router returns 401 -> cached as routerUnavailable + matcherUnavailable;
+    // image matcher immediately skips the broken router and succeeds with a >64 KiB primary response.
+    const events1 = await stream(env, {
+      intent: "generate_map",
+      prompt: "梵高作品",
+      locale: "zh",
+      skipClarify: true,
+    });
+    const lastRoot1 = (events1.filter((e) => e.event === "map_patch").at(-1)!.data.partial as {
+      root: { children: Array<{ children: Array<{ image?: { url?: string } }> }> };
+    }).root;
+    expect(lastRoot1.children[0].children[0].image?.url).toBe(starryUrl);
+    expect(routerIntentAttempts).toBe(1);
+    expect(routerMatcherAttempts).toBe(0);
+    expect(primaryChatMatcherAttempts).toBe(1);
+
+    // Second turn: skips the cached failing router in BOTH Stage 1 routing and Stage 3.5 image matching
+    const events2 = await stream(env, {
+      intent: "generate_map",
+      prompt: "梵高作品",
+      locale: "zh",
+      skipClarify: true,
+    });
+    const lastRoot2 = (events2.filter((e) => e.event === "map_patch").at(-1)!.data.partial as {
+      root: { children: Array<{ children: Array<{ image?: { url?: string } }> }> };
+    }).root;
+    expect(lastRoot2.children[0].children[0].image?.url).toBe(starryUrl);
+    expect(routerIntentAttempts).toBe(1);
+    expect(routerMatcherAttempts).toBe(0);
+    expect(primaryChatMatcherAttempts).toBe(2);
+  });
+
+  it("cleanly closes the media-enrich step without failing the turn when image matching hits overall timeout", async () => {
+    const starryUrl = "https://cdn.britannica.com/78/43678-050-F4DC8D93/Starry-Night-canvas-Vincent-van-Gogh-New-1889.jpg";
+    const env = {
+      ...requiredEnv(),
+      PRO_CRITIC_BASE_URL: "https://grok-timeout-enrich.test/v1",
+      PRO_CRITIC_API_KEY: "grok-key",
+      PRO_CRITIC_MODEL: "grok-4.7",
+    };
+    const vanGoghMap = {
+      title: "梵高代表作导读",
+      recommendedStructure: "mindmap",
+      root: {
+        title: "梵高代表作导读",
+        children: [{ title: "圣雷米时期", children: [{ title: "《星月夜》" }] }],
+      },
+      summary: "梵高代表作导读。",
+    };
+
+    let markMatcherStarted!: () => void;
+    const matcherStarted = new Promise<void>((resolve) => { markMatcherStarted = resolve; });
+    const realFetch = globalThis.fetch;
+    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (url === "https://grok-timeout-enrich.test/v1/responses") {
+        return Promise.resolve(Response.json({
+          status: "completed",
+          output: [{
+            type: "web_search_call",
+            status: "completed",
+            action: {
+              type: "search",
+              sources: [{
+                url: "https://www.britannica.com/topic/The-Starry-Night",
+                title: "The Starry Night",
+                image_url: starryUrl,
+              }],
+            },
+          }],
+        }));
+      }
+      if (url === "https://required-search.test/v1/chat/completions") {
+        markMatcherStarted();
+        // Simulate matcher call hanging until the overall generation deadline fires
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => reject(init.signal?.reason ?? new Error("aborted")), { once: true });
+        });
+      }
+      if (url === endpoint) {
+        const body = JSON.parse(String(init?.body)) as { tool_choice?: string };
+        if (body.tool_choice === "required") {
+          return Promise.resolve(Response.json({
+            status: "completed",
+            output: [{ type: "web_search_call", status: "completed", action: { type: "search" } }],
+          }));
+        }
+        return Promise.resolve(Response.json({ output_text: JSON.stringify(vanGoghMap) }));
+      }
+      if (url.startsWith("https:")) throw new Error(`Unexpected upstream: ${url}`);
+      return realFetch(input, init);
+    });
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+    // Keep AbortSignal.timeout's matcher timeout from firing before the overall totalMs deadline
+    vi.spyOn(AbortSignal, "timeout").mockImplementation(() => new AbortController().signal);
+    try {
+      const streamPromise = stream(env, {
+        intent: "generate_map",
+        prompt: "梵高作品",
+        locale: "zh",
+        skipClarify: true,
+      });
+      await matcherStarted;
+      await vi.advanceTimersByTimeAsync(AI_STREAM_LIMITS.totalMs + 100);
+      vi.useRealTimers();
+      const events = await streamPromise;
+      const enrichDone = events.find(
+        (e) => e.event === "step" && e.data.id === "media-enrich" && e.data.status === "done",
+      );
+      expect(enrichDone?.data).toMatchObject({
+        title: "无需额外配图",
+        detail: "配图超时已跳过",
+      });
+      expect(events.some((e) => e.event === "error")).toBe(false);
+      expect(events.at(-1)?.event).toBe("done");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("completes map generation cleanly even when background Grok image search fails in progressive mode", async () => {

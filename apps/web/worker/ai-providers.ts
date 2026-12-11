@@ -143,7 +143,7 @@ export interface ProviderMeta {
 }
 
 export interface StreamEmit {
-  (event: string, data: unknown): void;
+  (event: string, data: unknown, preSerializedData?: string): void;
 }
 
 const DEFAULT_PRO_MODEL = "gpt-6.2-sol";
@@ -155,6 +155,8 @@ interface ProviderCapabilityEntry {
   endpoint?: "responses" | "chat";
   supportsSchema?: boolean;
   chatUnsupported?: boolean;
+  routerUnavailable?: boolean;
+  matcherUnavailable?: boolean;
   expiresAt: number;
 }
 
@@ -164,7 +166,7 @@ export function clearProviderCapabilityCache(): void {
   providerCapabilityCache.clear();
 }
 
-function getCachedCapability(key: string): ProviderCapabilityEntry | null {
+export function getCachedProviderCapability(key: string): ProviderCapabilityEntry | null {
   const entry = providerCapabilityCache.get(key);
   if (!entry) return null;
   if (Date.now() >= entry.expiresAt) {
@@ -174,11 +176,17 @@ function getCachedCapability(key: string): ProviderCapabilityEntry | null {
   return entry;
 }
 
-function setCachedCapability(
+export function setCachedProviderCapability(
   key: string,
-  patch: { endpoint?: "responses" | "chat"; supportsSchema?: boolean; chatUnsupported?: boolean },
+  patch: {
+    endpoint?: "responses" | "chat";
+    supportsSchema?: boolean;
+    chatUnsupported?: boolean;
+    routerUnavailable?: boolean;
+    matcherUnavailable?: boolean;
+  },
 ): void {
-  const existing = getCachedCapability(key);
+  const existing = getCachedProviderCapability(key);
   if (providerCapabilityCache.size >= CAPABILITY_CACHE_MAX_ENTRIES && !existing) {
     const oldest = providerCapabilityCache.keys().next().value;
     if (oldest !== undefined) providerCapabilityCache.delete(oldest);
@@ -187,6 +195,8 @@ function setCachedCapability(
     endpoint: patch.endpoint ?? existing?.endpoint,
     supportsSchema: patch.supportsSchema ?? existing?.supportsSchema,
     chatUnsupported: patch.chatUnsupported ?? existing?.chatUnsupported,
+    routerUnavailable: patch.routerUnavailable ?? existing?.routerUnavailable,
+    matcherUnavailable: patch.matcherUnavailable ?? existing?.matcherUnavailable,
     expiresAt: Date.now() + CAPABILITY_CACHE_TTL_MS,
   });
 }
@@ -436,6 +446,8 @@ export interface AuxiliaryModelEndpoint {
   apiKey: string;
   model: string;
   mode?: "auto" | "responses" | "chat";
+  /** When true, auth/404/timeout failures are cached to avoid repeated stalls on an unhealthy router. */
+  cacheUnavailable?: boolean;
 }
 
 export interface AuxiliaryJsonCallOptions {
@@ -444,6 +456,7 @@ export interface AuxiliaryJsonCallOptions {
   temperature?: number;
   maxTokens?: number;
   timeoutMs?: number;
+  maxResponseBytes?: number;
 }
 
 /**
@@ -458,14 +471,20 @@ export async function callAuxiliaryJsonModel(
   signal: AbortSignal,
 ): Promise<string | null> {
   const timeoutMs = options.timeoutMs ?? 10_000;
+  const maxResponseBytes = options.maxResponseBytes ?? 256 * 1024;
+  const mode = endpoint.mode ?? "auto";
+  const capabilityKey = `${endpoint.baseUrl}::${endpoint.model}`;
+  const cachedCap = getCachedProviderCapability(capabilityKey);
+
+  if (endpoint.cacheUnavailable && (cachedCap?.routerUnavailable || cachedCap?.matcherUnavailable)) {
+    return null;
+  }
+
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]);
   const headers = {
     "Content-Type": "application/json",
     Authorization: `Bearer ${endpoint.apiKey}`,
   };
-  const mode = endpoint.mode ?? "auto";
-  const capabilityKey = `${endpoint.baseUrl}::${endpoint.model}`;
-  const cachedCap = getCachedCapability(capabilityKey);
   const preferResponses = mode === "responses" || Boolean(cachedCap?.chatUnsupported);
 
   const callChat = () =>
@@ -519,16 +538,24 @@ export async function callAuxiliaryJsonModel(
         i + 1 < attempts.length &&
         (response.status === 400 || response.status === 404 || response.status === 405 || response.status === 422);
       if (kind === "chat" && shouldTryNext) {
-        setCachedCapability(capabilityKey, { chatUnsupported: true });
+        setCachedProviderCapability(capabilityKey, { chatUnsupported: true });
       }
-      if (!shouldTryNext) return null;
+      if (!shouldTryNext) {
+        if (endpoint.cacheUnavailable && (response.status === 401 || response.status === 403 || response.status === 404)) {
+          setCachedProviderCapability(capabilityKey, { routerUnavailable: true, matcherUnavailable: true });
+        }
+        return null;
+      }
     }
     if (!response || !response.ok) return null;
 
-    const rawText = await readAiText(response, deadline, 64 * 1024);
+    const rawText = await readAiText(response, deadline, maxResponseBytes);
     return readMatcherJsonContent(rawText);
   } catch {
     if (signal.aborted) throw signal.reason;
+    if (endpoint.cacheUnavailable && deadline.aborted) {
+      setCachedProviderCapability(capabilityKey, { routerUnavailable: true, matcherUnavailable: true });
+    }
     return null;
   }
 }
@@ -1688,6 +1715,28 @@ interface SemanticMatcherOutcome {
   model: string;
 }
 
+const IMAGE_MATCHER_ROUTER_TIMEOUT_MS = 6_000;
+const IMAGE_MATCHER_PRIMARY_TIMEOUT_MS = 18_000;
+const IMAGE_MATCHER_RESPONSE_MAX_BYTES = 256 * 1024;
+const IMAGE_MATCHER_MAX_CANDIDATES = 48;
+const IMAGE_MATCHER_MAX_IMAGES = 24;
+
+function selectCandidatesForSemanticMatcher(
+  candidates: readonly MapImageCandidateNode[],
+): MapImageCandidateNode[] {
+  if (candidates.length <= IMAGE_MATCHER_MAX_CANDIDATES) return [...candidates];
+  // Prioritize specific leaf/entity nodes and nodes carrying grounded citations over
+  // abstract intermediate containers so large maps stay fast and compact for semantic matching.
+  const prioritized = [...candidates].sort((a, b) => {
+    const aCit = (a.citationUrls?.length ?? 0) > 0 ? 1 : 0;
+    const bCit = (b.citationUrls?.length ?? 0) > 0 ? 1 : 0;
+    const aLeaf = a.isLeaf ? 1 : 0;
+    const bLeaf = b.isLeaf ? 1 : 0;
+    return bLeaf - aLeaf || bCit - aCit || b.depth - a.depth;
+  });
+  return prioritized.slice(0, IMAGE_MATCHER_MAX_CANDIDATES);
+}
+
 async function callImageMatcherEndpoint(
   env: Env,
   endpoint: ImageMatcherEndpoint,
@@ -1697,10 +1746,13 @@ async function callImageMatcherEndpoint(
   images: readonly SearchImageResult[],
   signal: AbortSignal,
 ): Promise<SemanticMatcherOutcome | null> {
-  const timeoutMs = endpoint.isDedicatedRouter ? 10_000 : 15_000;
+  const timeoutMs = endpoint.isDedicatedRouter
+    ? IMAGE_MATCHER_ROUTER_TIMEOUT_MS
+    : IMAGE_MATCHER_PRIMARY_TIMEOUT_MS;
   const mode = endpoint.isPrimary
     ? ((env.PRO_LLM_API_MODE?.trim().toLowerCase() || "auto") as "auto" | "responses" | "chat")
     : "auto";
+  const capabilityKey = `${endpoint.baseUrl}::${endpoint.model}`;
 
   try {
     const content = await callAuxiliaryJsonModel(
@@ -1709,6 +1761,7 @@ async function callImageMatcherEndpoint(
         apiKey: endpoint.apiKey,
         model: endpoint.model,
         mode,
+        cacheUnavailable: endpoint.isDedicatedRouter,
       },
       {
         systemPrompt,
@@ -1716,11 +1769,17 @@ async function callImageMatcherEndpoint(
         temperature: 0.0,
         maxTokens: 1536,
         timeoutMs,
+        maxResponseBytes: IMAGE_MATCHER_RESPONSE_MAX_BYTES,
       },
       signal,
     );
     const parsed = content ? (parsePartialJsonLoose(content) as { assignments?: unknown } | null) : null;
-    if (!parsed || !Array.isArray(parsed.assignments)) return null;
+    if (!parsed || !Array.isArray(parsed.assignments)) {
+      if (endpoint.isDedicatedRouter && content !== null) {
+        setCachedProviderCapability(capabilityKey, { matcherUnavailable: true });
+      }
+      return null;
+    }
 
     const validPaths = new Set(candidates.map((c) => c.path));
     const assignments = new Map<string, SearchImageResult>();
@@ -1767,12 +1826,15 @@ async function resolveImageAssignmentsWithFastModel(
   const endpoints = buildImageMatcherEndpoints(env);
   if (endpoints.length === 0) return null;
 
+  const selectedCandidates = selectCandidatesForSemanticMatcher(candidates);
+  const selectedImages = images.slice(0, IMAGE_MATCHER_MAX_IMAGES);
+
   const systemPrompt = [
     "You are an accuracy-first image-to-node matcher for Loomind mind maps.",
     "Match each verified search image to the exact mind-map node whose specific subject it directly depicts.",
     "RULES:",
     "1. SPECIFICITY FIRST: Always prefer specific leaf/entity nodes (e.g., an individual artwork, place, product, person, species, or diagram node) over abstract category branches or the central root.",
-    "2. CROSS-LANGUAGE & SOURCE-URL MATCHING: Match accurately across languages (e.g., an English title/filename like 'The Starry Night' or 'Sunflowers' matches Chinese node '《星月夜》' or '《向日葵》', 'The Potato Eaters' matches '《吃土豆的人》', 'Cafe Terrace at Night' matches '《夜晚的咖啡馆露台》', 'Almond Blossom' matches '《盛开的杏花》', 'Irises' matches '《鸢尾花》', 'Wheatfield with Crows' matches '《麦田群鸦》', 'Bedroom in Arles' matches '《阿尔勒的卧室》'). Inspect `title`, `subtitle`, `citationUrls` on nodes together with `title`, `imageUrlHint`, `sourceUrl`, and `sourceUrlHint` on images — if an image's `sourceUrl` matches a node's `citationUrls`, that is strong evidence they refer to the same subject.",
+    "2. CROSS-LANGUAGE & SOURCE-URL MATCHING: Match accurately across languages (e.g., an English title/filename like 'The Starry Night' or 'Sunflowers' matches Chinese node '《星月夜》' or '《向日葵》', 'The Potato Eaters' matches '《吃土豆的人》', 'Cafe Terrace at Night' matches '《夜晚的咖啡馆露台》', 'Almond Blossom' matches '《盛开的杏花》', 'Irises' matches '《鸢尾花》', 'Wheatfield with Crows' matches '《麦田群鸦》', 'Bedroom in Arles' matches '《阿尔勒的卧室》'). Inspect `title`, `subtitle`, `citationUrls` on nodes together with `title`, `imageUrlHint`, and `sourceUrl` on images — if an image's `sourceUrl` matches a node's `citationUrls`, that is strong evidence they refer to the same subject.",
     "3. NO FORCED ROOT OR CATEGORY IMAGES: Do NOT attach an image of one specific sub-item (like a single painting or single place) to the root node or to an unrelated category branch (e.g., NEVER put Starry Night on '人物与室内' or Sunflowers on '入门路线与对照看法'). Only attach an image to the root ('0') if the image genuinely represents the overall topic itself (such as a portrait of the artist or an overview diagram), AND only attach to a category branch if no specific child node matches better and the image truly illustrates that category.",
     "4. NO DUPLICATE SUBJECTS: Each image may be used at most once, each node gets at most one image, and NEVER attach two images depicting the same subject/artwork to different nodes.",
     "5. ACCURACY WITHOUT OVER-REFUSAL: Whenever an image clearly depicts a specific node (including well-known cross-language equivalents or shared museum/reference URLs), include that assignment. Only leave an image unassigned when it genuinely does not match any node.",
@@ -1780,7 +1842,7 @@ async function resolveImageAssignmentsWithFastModel(
   ].join("\n");
 
   const userPayload = JSON.stringify({
-    nodes: candidates.map((c) => {
+    nodes: selectedCandidates.map((c) => {
       const citations = getCandidateCitationUrls(c);
       return {
         path: c.path,
@@ -1788,16 +1850,15 @@ async function resolveImageAssignmentsWithFastModel(
         role: c.depth === 0 ? "root" : c.isLeaf ? "leaf" : "category",
         ...(c.parentTitle ? { parent: c.parentTitle } : {}),
         title: c.title,
-        ...(c.subtitle ? { subtitle: c.subtitle } : {}),
-        ...(citations.length > 0 ? { citationUrls: citations.slice(0, 3) } : {}),
+        ...(c.subtitle ? { subtitle: c.subtitle.slice(0, 80) } : {}),
+        ...(citations.length > 0 ? { citationUrls: citations.slice(0, 2) } : {}),
       };
     }),
-    images: images.map((img, idx) => ({
+    images: selectedImages.map((img, idx) => ({
       imageIndex: idx,
-      title: img.title ?? "",
-      imageUrlHint: decodeUrlForMatch(img.imageUrl).slice(0, 140),
-      ...(img.sourceUrl ? { sourceUrl: normalizeUrlForImageMatch(img.sourceUrl) ?? img.sourceUrl } : {}),
-      ...(img.sourceUrl ? { sourceUrlHint: decodeUrlForMatch(img.sourceUrl).slice(0, 140) } : {}),
+      title: (img.title ?? "").slice(0, 100),
+      imageUrlHint: decodeUrlForMatch(img.imageUrl).slice(0, 100),
+      ...(img.sourceUrl ? { sourceUrl: (normalizeUrlForImageMatch(img.sourceUrl) ?? img.sourceUrl).slice(0, 120) } : {}),
       domain: img.domain,
     })),
   });
@@ -1809,8 +1870,8 @@ async function resolveImageAssignmentsWithFastModel(
       endpoint,
       systemPrompt,
       userPayload,
-      candidates,
-      images,
+      selectedCandidates,
+      selectedImages,
       signal,
     );
     signal.throwIfAborted();
@@ -1908,8 +1969,7 @@ async function applyProgressiveMediaEnrichment(
     return { enrichedMap: primaryMap, attachedCount: 0, images: [] };
   }
 
-  const cloned = structuredClone(primaryMap);
-  const root = cloned.root as Record<string, unknown> | undefined;
+  const root = primaryMap.root as Record<string, unknown> | undefined;
   if (!root || typeof root !== "object") {
     return { enrichedMap: primaryMap, attachedCount: 0, images: mediaImages };
   }
@@ -1983,36 +2043,44 @@ async function applyProgressiveMediaEnrichment(
     tryAddAssignment(path, img, "heuristic");
   }
 
-  let attachedCount = 0;
-  for (const [path, img] of assignments.entries()) {
-    const target = byPath.get(path);
-    if (!target || target.node.image) continue;
-    target.node.image = {
-      url: img.imageUrl,
-      ...(img.sourceUrl ? { sourceUrl: img.sourceUrl } : {}),
-      alt: (img.title || target.title).slice(0, 120),
-      pos: "top",
-    };
-    attachedCount += 1;
-  }
+  if (assignments.size > 0) {
+    const cloned = structuredClone(primaryMap);
+    const clonedRoot = cloned.root as Record<string, unknown> | undefined;
+    const clonedByPath = clonedRoot && typeof clonedRoot === "object"
+      ? new Map<string, MapImageCandidateNode>(collectMapNodesForImages(clonedRoot).map((c) => [c.path, c]))
+      : new Map<string, MapImageCandidateNode>();
 
-  if (attachedCount > 0) {
-    const matchDetail =
-      semanticCount > 0 && heuristicCount > 0
-        ? (isEn ? `semantic:${semanticCount} · fallback:${heuristicCount}` : `语义匹配 ${semanticCount} · 规则补充 ${heuristicCount}`)
-        : semanticCount > 0
-          ? (isEn ? `semantic (${modelOutcome?.model ?? "model"})` : `语义匹配（${modelOutcome?.model ?? "模型"}）`)
-          : (isEn ? "matched via source URL / title" : "通过来源链接或标题匹配");
-    emit("step", {
-      ...enrichStep,
-      status: "done",
-      count: attachedCount,
-      detail: matchDetail,
-      title: isEn
-        ? `Added ${attachedCount} ${attachedCount === 1 ? "image" : "images"} to map`
-        : `已为导图添加 ${attachedCount} 张图片`,
-    });
-    return { enrichedMap: cloned, attachedCount, images: mediaImages };
+    let attachedCount = 0;
+    for (const [path, img] of assignments.entries()) {
+      const target = clonedByPath.get(path);
+      if (!target || target.node.image) continue;
+      target.node.image = {
+        url: img.imageUrl,
+        ...(img.sourceUrl ? { sourceUrl: img.sourceUrl } : {}),
+        alt: (img.title || target.title).slice(0, 120),
+        pos: "top",
+      };
+      attachedCount += 1;
+    }
+
+    if (attachedCount > 0) {
+      const matchDetail =
+        semanticCount > 0 && heuristicCount > 0
+          ? (isEn ? `semantic:${semanticCount} · fallback:${heuristicCount}` : `语义匹配 ${semanticCount} · 规则补充 ${heuristicCount}`)
+          : semanticCount > 0
+            ? (isEn ? `semantic (${modelOutcome?.model ?? "model"})` : `语义匹配（${modelOutcome?.model ?? "模型"}）`)
+            : (isEn ? "matched via source URL / title" : "通过来源链接或标题匹配");
+      emit("step", {
+        ...enrichStep,
+        status: "done",
+        count: attachedCount,
+        detail: matchDetail,
+        title: isEn
+          ? `Added ${attachedCount} ${attachedCount === 1 ? "image" : "images"} to map`
+          : `已为导图添加 ${attachedCount} 张图片`,
+      });
+      return { enrichedMap: cloned, attachedCount, images: mediaImages };
+    }
   }
 
   const emptyDetail = !env
@@ -2106,7 +2174,7 @@ async function consumeTextTokenStream(
             lastPatchJson = serialized;
             lastPatchAt = now;
             emittedPatches += 1;
-            emit("map_patch", { partial: alignedPartial });
+            emit("map_patch", { partial: alignedPartial }, `{"partial":${serialized}}`);
           }
         }
       }
@@ -2188,16 +2256,23 @@ async function consumeTextTokenStream(
     if (preMediaSerialized !== lastPatchJson) {
       lastPatchJson = preMediaSerialized;
       emittedPatches += 1;
-      emit("map_patch", { partial: councilPayload });
+      emit("map_patch", { partial: councilPayload }, `{"partial":${preMediaSerialized}}`);
     }
 
     if (req.pendingMediaSearch || (req.searchImages && req.searchImages.length > 0)) {
+      let mediaEnrichStarted = false;
+      const emitEnrichStep: StreamEmit = (event, data, preSerialized) => {
+        if (event === "step" && data && typeof data === "object" && (data as { id?: unknown }).id === "media-enrich") {
+          mediaEnrichStarted = true;
+        }
+        emit(event, data, preSerialized);
+      };
       try {
         const { enrichedMap, attachedCount } = await applyProgressiveMediaEnrichment(
           env,
           req,
           councilPayload,
-          emit,
+          emitEnrichStep,
           lifetime.signal,
         );
         if (attachedCount > 0) {
@@ -2206,23 +2281,39 @@ async function consumeTextTokenStream(
           if (enrichedSerialized !== lastPatchJson) {
             lastPatchJson = enrichedSerialized;
             emittedPatches += 1;
-            emit("map_patch", { partial: enrichedMap });
+            emit("map_patch", { partial: enrichedMap }, `{"partial":${enrichedSerialized}}`);
           }
         }
       } catch {
         // Cancel background search cleanly on timeout/abort, and keep the already-emitted primary map
         // intact unless the user explicitly cancelled the turn.
         req.cancelPendingMediaSearch?.();
-        if (lifetime.signal.aborted && !((lifetime.signal.reason) instanceof AiGenerationError)) {
+        const isTimeoutAbort =
+          lifetime.signal.aborted &&
+          lifetime.signal.reason instanceof AiGenerationError &&
+          lifetime.signal.reason.code === "UPSTREAM_TIMEOUT";
+        if (lifetime.signal.aborted && !isTimeoutAbort) {
           throw lifetime.signal.reason;
         }
         const isEn = Boolean(req.locale && !isChineseLocale(req.locale));
-        emit("step", {
-          id: "media-search",
-          phase: "search",
-          status: "done",
-          title: isEn ? "No matching images found" : "暂未找到合适图片",
-        });
+        if (mediaEnrichStarted) {
+          emit("step", {
+            id: "media-enrich",
+            phase: "execute",
+            status: "done",
+            detail: isEn
+              ? (isTimeoutAbort ? "skipped due to timeout" : "skipped after matcher error")
+              : (isTimeoutAbort ? "配图超时已跳过" : "配图异常已跳过"),
+            title: isEn ? "No additional images needed" : "无需额外配图",
+          });
+        } else {
+          emit("step", {
+            id: "media-search",
+            phase: "search",
+            status: "done",
+            title: isEn ? "No matching images found" : "暂未找到合适图片",
+          });
+        }
       }
     }
 
@@ -2513,7 +2604,7 @@ async function runProAiWithLifetime(
     }), signal, (late) => cancelAiBody(late.body, signal.reason));
 
   const capabilityKey = `${baseUrl}::${model}`;
-  const cachedCap = getCachedCapability(capabilityKey);
+  const cachedCap = getCachedProviderCapability(capabilityKey);
 
   const attempts: Array<{ responses: boolean; withSchema: boolean }> = [];
   const allowResponses = mode !== "chat" && !(mode === "auto" && cachedCap?.endpoint === "chat");
@@ -2545,7 +2636,7 @@ async function runProAiWithLifetime(
       if (mode === "auto") patch.endpoint = endpoint;
       if (useStructuredConstraint) patch.supportsSchema = attempt.withSchema;
       if (patch.endpoint !== undefined || patch.supportsSchema !== undefined) {
-        setCachedCapability(capabilityKey, patch);
+        setCachedProviderCapability(capabilityKey, patch);
       }
       break;
     }
