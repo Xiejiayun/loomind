@@ -467,7 +467,7 @@ deck. Its four-card overview was visually inspected; no source content was edite
 All 1,997 local evidence files were copied and SHA-256 verified before the old
 worktree was removed. Step 6 starts from the deployed merge SHA above.
 
-### Step 6 — chart readability and numeric fidelity (in progress)
+### Step 6 — chart readability and numeric fidelity (validated; release pending)
 
 Follow step 5 with a separate PR from its successfully deployed main. Long units
 currently repeat on every axis tick and can hide the numeric value. Multiple
@@ -519,10 +519,74 @@ its trimmed display. Chart status wrapping also respects word boundaries when
 a word fits, keeping the grapheme fallback for long unspaced text. These are
 native-display fixes, not changes to stored chart values.
 
+Further native checks found signed scientific labels touching category names and
+long fixed-decimal ticks crowding one another. Scientific precision now follows
+the source coefficient, capped at five fractional digits; native label budgets
+use the actual padded text and reserve category spacing. Crowded direct labels
+remain available in full Notes, and tick spacing uses integer multiples of the
+same major unit without changing the domain. The spacing calculation divides
+before multiplying so supported finite values near `1e307` do not overflow an
+intermediate width calculation.
+
+Final review also caught a regression before release: source lookups by repeated
+block IDs caused a second native chart to reuse the first chart's labels, series
+and values. Repeated slide IDs could similarly select a hidden page's data.
+Native export now pairs layouts with source slides before filtering hidden pages
+and pairs retained blocks by original position. Actual old/new exports and two
+regressions demonstrate the failure and fix. The broader existing duplicate-ID
+geometry and editing paths remain part of step 7; this correction prevents the
+new chart delivery path from introducing data substitutions.
+
 The native C00 chart fixture additionally reproduces a general visual-media
 caption overrun with only 128 characters: its second caption line crosses the
 lower card boundary. This remains an explicit step-8 slide-wide typography fix;
 chart-internal bounds do not establish that surrounding captions fit.
+
+### Step 6 — delivery validation
+
+The final product source was rebased onto deployed main `6d67fbdf` (the independent
+AI chat streaming change) without conflicts. Candidate 7's immutable web build
+has index SHA-256 `954d57757f0e5eab1169aab559bde75edc8ef383dc7e9cfe344f8e5dcb8df0dc`.
+Candidate 5 had already passed the complete 140-state Chromium/WebKit desktop and
+narrow-viewport matrix plus six repeated-ID Notes transitions. The final affected
+scope reran five complete browser workflows, covering 62 chart states, both themes,
+scientific/finite-large values and dense Studio/Present access. Exact SVG mappings,
+complete Notes, native chart caches, embedded XLSX cells, saved backups and page-error
+checks passed. The three original fixture files remained unchanged.
+
+Five actual UI downloads produced 58 native PowerPoint PNGs and 50 numeric charts.
+Native assertions checked original series/category/value associations, every
+nonempty value label, unchanged numeric domains, spaced major ticks, and label
+bounds/collisions. All 98 nonempty labels passed. The 32 empty native doughnut-point
+labels were deliberately disabled in favor of the adjacent value list. Crowded
+Cartesian direct labels use Notes; all raw values remain in the native workbook.
+Source and read-only copy hashes remained unchanged; only the
+synthetic presentations were closed and the test Office process exited. The C00
+dense chart now relies on Notes for its 12 direct values while preserving all marks.
+
+There is a local diagnostic limitation: candidate 6's traced invocation stalled in
+Playwright context teardown after its test body completed. Its original failure
+trace and logs remain retained. Blank-page, download and smaller actual-app probes
+passed with tracing, so the cause is unresolved. The final five workflows passed
+with the CLI `--trace off` override; screenshots and all content assertions remained
+enabled. The tracked configuration still retains failure traces, and CI diagnostic
+uploads were not changed. Reproduce the chart suite after building with
+`pnpm exec playwright test --config=playwright.pitch-charts.config.ts`.
+
+Final local gates passed in sequence on this source: `pnpm lint`, `pnpm typecheck`,
+all 1,199 unit tests in 111 files, `pnpm build`, and `pnpm run test:packages`.
+The installed tarball consumer verified Node entry points, AI streaming, editor
+CSS, a React edit callback and Chinese PDF export. The final rebuilt web index
+matched the immutable browser/native build hash above.
+
+The unchanged fixed 30-slide performance/interaction probe passed all three cases
+in a quiet task window, with its normal trace configuration. First opening was
+177.3 ms; five warm openings had a 46.2 ms median and 43.4–50.1 ms range. The endpoint
+still mounted two slide renderers and 1,190 DOM elements. Mobile Notes/control
+overlap, overview focus escapes and page errors were zero in the checked paths.
+These are local second-animation-frame paint proxies with mocked fonts, not field
+Web Vitals or a statistically established speedup. The paired cold comparison
+remains part of step 9's integrated acceptance.
 
 ### Step 6b — chart source association (pending)
 
