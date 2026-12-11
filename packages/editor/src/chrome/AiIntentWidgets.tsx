@@ -79,31 +79,46 @@ export const IntentSpecCapsule: React.FC<{
         <div className="mt-2 space-y-1.5 border-t border-[var(--lm-border-subtle)] pt-1.5">
           {assumptions.slice(0, 3).map((item) => {
             const label = item.label || item.key;
+            const formatAssumptionValue = (raw: string) => {
+              if (item.key === "structure") {
+                return t.structures[raw as keyof typeof t.structures] ?? raw;
+              }
+              if (item.key === "goalArchetype") {
+                return t.aiChat.archetypes[raw] ?? raw;
+              }
+              if (item.key === "granularity") {
+                return t.aiChat.granularities[raw] ?? raw;
+              }
+              return raw;
+            };
             return (
               <div key={item.key} className="flex flex-wrap items-center gap-1 text-[10.5px]">
                 <span className="text-[var(--lm-text-secondary)]">{label}:</span>
                 <span className="rounded bg-[var(--lm-bg-elevated)] px-1.5 py-0.5 font-medium text-[var(--lm-text-primary)]">
-                  {item.value}
+                  {formatAssumptionValue(item.value)}
                 </span>
                 {onPivotAssumption &&
-                  item.alternatives?.slice(0, 3).map((alt) => (
-                    <button
-                      key={alt}
-                      type="button"
-                      disabled={disabled}
-                      title={t.aiChat.intentAssumptionHint}
-                      onClick={() =>
-                        onPivotAssumption(
-                          buildAssumptionPivotPrompt(spec, label, alt, locale, sourceLanguageHint),
-                          buildAssumptionPivotSteer(item.key, alt),
-                          `${label}: ${alt}`,
-                        )
-                      }
-                      className="rounded-full border border-dashed border-[var(--lm-border-strong)] px-1.5 py-0.5 text-[10px] text-[var(--lm-text-secondary)] transition hover:border-[var(--lm-iris-border)] hover:bg-[var(--lm-iris-soft)] hover:text-[var(--lm-text-primary)] disabled:opacity-45"
-                    >
-                      {alt}
-                    </button>
-                  ))}
+                  item.alternatives?.slice(0, 3).map((alt) => {
+                    const displayAlt = formatAssumptionValue(alt);
+                    return (
+                      <button
+                        key={alt}
+                        type="button"
+                        disabled={disabled}
+                        title={t.aiChat.intentAssumptionHint}
+                        onClick={() =>
+                          onPivotAssumption(
+                            buildAssumptionPivotPrompt(spec, label, displayAlt, locale, sourceLanguageHint),
+                            buildAssumptionPivotSteer(item.key, alt),
+                            `${label}: ${displayAlt}`,
+                          )
+                        }
+                        className="rounded-full border border-dashed border-[var(--lm-border-strong)] px-1.5 py-0.5 text-[10px] text-[var(--lm-text-secondary)] transition hover:border-[var(--lm-iris-border)] hover:bg-[var(--lm-iris-soft)] hover:text-[var(--lm-text-primary)] disabled:opacity-45"
+                      >
+                        {displayAlt}
+                      </button>
+                    );
+                  })}
               </div>
             );
           })}

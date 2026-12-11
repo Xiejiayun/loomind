@@ -72,7 +72,7 @@ export const overrides: DeepPartial<EditorMessages> = {
     topicActions: "Actions sur le thème",
     closeAria: "Fermer le panneau IA",
     emptyTitle: "Construisez votre carte en discutant",
-    reviewModeLabel: "Revue Diff",
+    reviewModeLabel: "Réviser les modifications",
     pending: "En attente…",
     errorFallback: "Échec de la génération. Veuillez réessayer.",
     locateNode: "Localiser",

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AiExecutionStep } from "@loomind/ai";
-import { collectSearchImages, collectSearchSources } from "../src/chrome/ai-search-sources.js";
+import { collectSearchImages, collectSearchSources, filterVisibleExecutionSteps } from "../src/chrome/ai-search-sources.js";
+import { getEditorMessages } from "../src/i18n.js";
 
 describe("collectSearchSources", () => {
   it("extracts deduplicated, safe search references with fallback domains, imageUrl and sourceType", () => {
@@ -161,5 +162,54 @@ describe("collectSearchImages", () => {
   it("returns an empty array when no search steps contain images", () => {
     expect(collectSearchImages(undefined)).toEqual([]);
     expect(collectSearchImages([{ id: "plan", phase: "plan", title: "Plan", status: "done" }])).toEqual([]);
+  });
+});
+
+describe("AI Chat user-facing simplification", () => {
+  it("hides internal pipeline steps when user-facing search or branch steps exist", () => {
+    const steps: AiExecutionStep[] = [
+      { id: "analyze", phase: "analyze", title: "Understood your goal", status: "done" },
+      { id: "web-search", phase: "search", title: "Found 3 sources", status: "done" },
+      { id: "media-search", phase: "search", title: "Found 2 images", status: "done" },
+      { id: "plan", phase: "plan", title: "Execution plan ready", status: "done" },
+      { id: "layout", phase: "execute", title: "Using Mind Map layout", status: "done" },
+      { id: "branch-b1", phase: "execute", title: 'Built branch "Overview"', status: "done" },
+      { id: "verify", phase: "verify", title: "Map updated", status: "done" },
+    ];
+
+    expect(filterVisibleExecutionSteps(steps).map((s) => s.id)).toEqual([
+      "web-search",
+      "media-search",
+      "branch-b1",
+    ]);
+
+    const onlyInternal: AiExecutionStep[] = [
+      { id: "analyze", phase: "analyze", title: "Understood your goal", status: "done" },
+      { id: "plan", phase: "plan", title: "Formulating execution plan", status: "running" },
+    ];
+    expect(filterVisibleExecutionSteps(onlyInternal).map((s) => s.id)).toEqual(["analyze", "plan"]);
+  });
+
+  it("does not expose model/provider names or internal jargon in zh/en AI Chat copy", () => {
+    const forbidden = /\b(?:Grok|GPT|Gemini|OpenAI|Spatial Diff|Red Team)\b|多模型|第二模型|反方挑战者|强制搜图/i;
+    for (const locale of ["zh", "en"] as const) {
+      const chat = getEditorMessages(locale).aiChat;
+      const strings = [
+        chat.searchHint,
+        chat.requiredSearchHint,
+        chat.requiredWebSearchOnlyHint,
+        chat.deepResearchLabel,
+        chat.deepResearchTitle,
+        chat.councilModeLabel,
+        chat.councilModeTitle,
+        chat.reviewModeLabel,
+        chat.reviewModeTitle,
+        chat.redTeamBtn,
+        chat.quickActions.critique.label,
+      ];
+      for (const text of strings) {
+        expect(text).not.toMatch(forbidden);
+      }
+    }
   });
 });

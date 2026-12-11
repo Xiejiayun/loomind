@@ -72,7 +72,7 @@ export const overrides: DeepPartial<EditorMessages> = {
     topicActions: "Действия с узлом",
     closeAria: "Закрыть панель ИИ",
     emptyTitle: "Создавайте карту в диалоге",
-    reviewModeLabel: "Ревью Diff",
+    reviewModeLabel: "Проверка правок",
     pending: "Ожидание результата…",
     errorFallback: "Ошибка генерации. Попробуйте снова.",
     locateNode: "Найти узел",

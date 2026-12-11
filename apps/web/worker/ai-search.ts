@@ -1385,12 +1385,10 @@ export async function searchWithProGateway(
   const progressiveMedia = runGrokParallel && !mandatoryImageSearch;
 
   const runningTitle = progressiveMedia
-    ? (isEn ? "Searching web sources…" : "正在联网检索权威来源…")
+    ? (isEn ? "Searching the web…" : "正在联网搜索…")
     : grokEnabled
-      ? (includeXSearch
-        ? (isEn ? "Searching web, images & live X posts…" : "正在并行联网检索、搜图并获取 X 实时动态…")
-        : (isEn ? "Searching web sources & images…" : "正在并行联网检索并搜图…"))
-      : (isEn ? "Searching web sources…" : "正在联网检索…");
+      ? (isEn ? "Searching the web and images…" : "正在联网搜索并查找图片…")
+      : (isEn ? "Searching the web…" : "正在联网搜索…");
   emit("step", { ...step, status: "running", title: runningTitle, detail: plan.query });
 
   const group = new AbortController();
@@ -1497,9 +1495,7 @@ export async function searchWithProGateway(
     if (progressiveMedia) {
       // Launch Grok media/image search in parallel right away, decoupled from primary web search
       // so mind-map generation streams as soon as primary sources arrive.
-      const mediaRunningTitle = includeXSearch
-        ? (isEn ? "Searching images & live X posts in parallel…" : "正在后台并行搜图并检索 X 实时动态…")
-        : (isEn ? "Searching verified images in parallel…" : "正在后台并行搜图…");
+      const mediaRunningTitle = isEn ? "Searching for images…" : "正在搜索相关图片…";
       emit("step", { ...mediaStep, status: "running", title: mediaRunningTitle, detail: plan.query });
 
       let mediaSettled = false;
@@ -1520,13 +1516,11 @@ export async function searchWithProGateway(
         mediaResolved = outcome;
         if (!signal.aborted && !group.signal.aborted) {
           const mediaSources = buildMediaStepSources(grokRes.sources, grokRes.images, seenPrimaryUrls);
-          const xCount = mediaSources.filter((s) => s.sourceType === "social").length;
           const imgCount = grokRes.images.length;
           const parts: string[] = [];
-          if (imgCount > 0) parts.push(isEn ? `${imgCount} images` : `${imgCount} 张图片`);
-          if (xCount > 0) parts.push(isEn ? `${xCount} X posts` : `${xCount} 条 X 动态`);
+          if (imgCount > 0) parts.push(isEn ? `${imgCount} ${imgCount === 1 ? "image" : "images"}` : `${imgCount} 张图片`);
           if (parts.length === 0 && mediaSources.length > 0) {
-            parts.push(isEn ? `${mediaSources.length} sources` : `${mediaSources.length} 个来源`);
+            parts.push(isEn ? `${mediaSources.length} ${mediaSources.length === 1 ? "source" : "sources"}` : `${mediaSources.length} 个来源`);
           }
           try {
             emit("step", {
@@ -1534,8 +1528,8 @@ export async function searchWithProGateway(
               status: "done",
               ...(mediaSources.length > 0 ? { count: mediaSources.length } : {}),
               title: parts.length > 0
-                ? (isEn ? `Media search completed · ${parts.join(" · ")}` : `配图检索完成 · ${parts.join(" · ")}`)
-                : (isEn ? "Media search completed · no matching images" : "配图检索完成 · 暂无匹配图片"),
+                ? (isEn ? `Found ${parts.join(" · ")}` : `已找到 ${parts.join(" · ")}`)
+                : (isEn ? "No matching images found" : "未找到匹配图片"),
               ...(mediaSources.length > 0 ? { sources: toStepSources(mediaSources) } : {}),
               ...(grokRes.images.length > 0 ? { images: toStepImages(grokRes.images) } : {}),
             });
@@ -1556,9 +1550,7 @@ export async function searchWithProGateway(
         };
         mediaResolved = outcome;
         if (!signal.aborted && !group.signal.aborted) {
-          const title = code === "UPSTREAM_TIMEOUT"
-            ? (isEn ? "Image search timed out · skipped imagery" : "搜图超时，已跳过配图并保留主导图")
-            : (isEn ? "Image search unavailable · skipped imagery" : "搜图暂不可用，已跳过配图并保留主导图");
+          const title = isEn ? "No matching images found" : "暂未找到合适图片";
           try {
             emit("step", { ...mediaStep, status: "done", title });
           } catch {
@@ -1632,8 +1624,8 @@ export async function searchWithProGateway(
           status: "done",
           count: primaryResult.sources.length,
           title: isEn
-            ? `Web search completed · ${primaryResult.sources.length} sources`
-            : `联网检索完成 · ${primaryResult.sources.length} 个来源`,
+            ? `Found ${primaryResult.sources.length} ${primaryResult.sources.length === 1 ? "source" : "sources"}`
+            : `已找到 ${primaryResult.sources.length} 个参考来源`,
           sources: toStepSources(mergedRaw),
           ...(mergedImages.length > 0 ? { images: toStepImages(mergedImages) } : {}),
         });
@@ -1657,8 +1649,8 @@ export async function searchWithProGateway(
         status: "done",
         count: primaryResult.sources.length,
         title: isEn
-          ? `Web search completed · ${primaryResult.sources.length} sources (generating map while images load…)`
-          : `联网检索完成 · ${primaryResult.sources.length} 个来源（先出骨干导图，配图随后补齐）`,
+          ? `Found ${primaryResult.sources.length} ${primaryResult.sources.length === 1 ? "source" : "sources"}`
+          : `已找到 ${primaryResult.sources.length} 个参考来源`,
         sources: toStepSources(primaryResult.sources),
         ...(primaryResult.images.length > 0 ? { images: toStepImages(primaryResult.images) } : {}),
       });
@@ -1749,20 +1741,18 @@ export async function searchWithProGateway(
     if (runGrokParallel) providers.push("grok_web");
     if (grokResult.usedXSearch) providers.push("grok_x");
 
-    const xCount = mergedRaw.filter((s) => s.sourceType === "social").length;
     const imgCount = mergedImages.length;
     const summaryParts: string[] = [];
-    summaryParts.push(isEn ? `${mergedRaw.length} sources` : `${mergedRaw.length} 个来源`);
-    if (imgCount > 0) summaryParts.push(isEn ? `${imgCount} images` : `${imgCount} 张图片`);
-    if (xCount > 0) summaryParts.push(isEn ? `${xCount} X posts` : `${xCount} 条 X 动态`);
+    summaryParts.push(isEn ? `${mergedRaw.length} ${mergedRaw.length === 1 ? "source" : "sources"}` : `${mergedRaw.length} 个来源`);
+    if (imgCount > 0) summaryParts.push(isEn ? `${imgCount} ${imgCount === 1 ? "image" : "images"}` : `${imgCount} 张图片`);
 
     emit("step", {
       ...step,
       status: "done",
       count: mergedRaw.length,
       title: isEn
-        ? `Web search completed · ${summaryParts.join(" · ")}`
-        : `联网检索完成 · ${summaryParts.join(" · ")}`,
+        ? `Found ${summaryParts.join(" · ")}`
+        : `已找到 ${summaryParts.join(" · ")}`,
       sources: toStepSources(mergedRaw),
       ...(mergedImages.length > 0 ? { images: toStepImages(mergedImages) } : {}),
     });
@@ -1781,9 +1771,9 @@ export async function searchWithProGateway(
   } catch (error) {
     group.abort(error);
     signal.throwIfAborted();
-    emit("step", { ...step, status: "error", title: isEn ? "Web search failed" : "联网检索失败" });
+    emit("step", { ...step, status: "error", title: isEn ? "Web search failed" : "搜索失败" });
     if (progressiveMedia) {
-      emit("step", { ...mediaStep, status: "error", title: isEn ? "Media search cancelled" : "配图检索已取消" });
+      emit("step", { ...mediaStep, status: "error", title: isEn ? "Image search cancelled" : "图片搜索已取消" });
     }
     if (error instanceof RequiredWebSearchError) throw error;
     if (error instanceof SyntaxError || error instanceof AiGenerationError) throw new RequiredWebSearchError("INVALID_OUTPUT");

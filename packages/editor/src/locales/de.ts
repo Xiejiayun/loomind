@@ -72,7 +72,7 @@ export const overrides: DeepPartial<EditorMessages> = {
     topicActions: "Knotenaktionen",
     closeAria: "KI-Panel schließen",
     emptyTitle: "Entwickle deine Map im Dialog",
-    reviewModeLabel: "Diff prüfen",
+    reviewModeLabel: "Änderungen prüfen",
     pending: "Warte auf Ergebnis…",
     errorFallback: "Erzeugung fehlgeschlagen. Bitte erneut versuchen.",
     locateNode: "Knoten finden",

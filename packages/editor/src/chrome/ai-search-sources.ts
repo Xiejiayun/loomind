@@ -38,6 +38,14 @@ function readHostname(url: string): string {
   }
 }
 
+export function filterVisibleExecutionSteps(steps: AiExecutionStep[] | undefined): AiExecutionStep[] {
+  if (!steps?.length) return [];
+  const filtered = steps.filter(
+    (step) => step.id !== "analyze" && step.id !== "plan" && step.id !== "layout" && step.id !== "verify",
+  );
+  return filtered.length > 0 ? filtered : steps;
+}
+
 export function collectSearchSources(steps: AiExecutionStep[] | undefined): AiSearchSource[] {
   if (!steps?.length) return [];
   const sources: AiSearchSource[] = [];

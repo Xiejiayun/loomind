@@ -67,7 +67,7 @@ import {
   OutlineDraftCard,
   PivotSuggestionsBar,
 } from "./AiIntentWidgets.js";
-import { collectSearchImages, collectSearchSources } from "./ai-search-sources.js";
+import { collectSearchImages, collectSearchSources, filterVisibleExecutionSteps } from "./ai-search-sources.js";
 import { EditorConfirmDialog } from "./EditorConfirmDialog.js";
 import { isImeComposingEvent } from "./input-guards.js";
 
@@ -699,23 +699,25 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
 
   const renderProcessTrace = (msg: AiChatMessage) => {
     const steps = msg.steps ?? [];
-    const hasTrace = Boolean(msg.plan || steps.length > 0);
+    const hasTrace = Boolean(msg.plan?.goal || steps.length > 0);
     if (!hasTrace) return null;
 
+    const displaySteps = filterVisibleExecutionSteps(steps);
     const isRunning = Boolean(msg.pending || msg.status === "running");
     const isExpanded = expandedRuns[msg.id] ?? isRunning;
-    const doneSteps = steps.filter((s) => s.status === "done").length;
+    const doneSteps = displaySteps.filter((s) => s.status === "done").length;
     const added = msg.outcome?.stats.addedNodes ?? 0;
     const updated = msg.outcome?.stats.updatedNodes ?? 0;
     const durationMs = msg.outcome?.stats.durationMs;
 
+    const activeStep = displaySteps.find((s) => s.status === "running");
     const summaryLabel = isRunning
-      ? t.aiChat.runningSummary(doneSteps, steps.length)
+      ? (activeStep?.title || t.aiChat.runningSummary(doneSteps, displaySteps.length))
       : msg.status === "stopped"
         ? t.aiChat.stoppedSummary(doneSteps)
         : msg.status === "error"
           ? t.aiChat.errorSummary(doneSteps)
-          : t.aiChat.doneSummary(steps.length || (msg.plan?.steps.length ?? 0), added, updated, durationMs);
+          : t.aiChat.doneSummary(displaySteps.length || (msg.plan?.steps.length ?? 0), added, updated, durationMs);
 
     return (
       <div
@@ -752,32 +754,22 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
 
         {isExpanded && (
           <div className={`space-y-2.5 border-t px-2.5 py-2 ${borderCls}`}>
-            {msg.plan && (
+            {msg.plan?.goal && (
               <div className="space-y-1">
                 <div className={`text-[10.5px] font-semibold uppercase tracking-wide ${mutedTextCls}`}>
                   {t.aiChat.planHeading}
                 </div>
-                {msg.plan.goal && <p className="font-medium leading-snug">{msg.plan.goal}</p>}
-                {msg.plan.approach && (
-                  <p className={`text-[11px] leading-relaxed ${mutedTextCls}`}>{msg.plan.approach}</p>
-                )}
-                {msg.plan.steps.length > 0 && (
-                  <ol className={`list-decimal space-y-0.5 pl-4 text-[11px] ${mutedTextCls}`}>
-                    {msg.plan.steps.map((s, idx) => (
-                      <li key={idx}>{s}</li>
-                    ))}
-                  </ol>
-                )}
+                <p className="font-medium leading-snug">{msg.plan.goal}</p>
               </div>
             )}
 
-            {steps.length > 0 && (
+            {displaySteps.length > 0 && (
               <div className="space-y-1">
                 <div className={`text-[10.5px] font-semibold uppercase tracking-wide ${mutedTextCls}`}>
                   {t.aiChat.stepsHeading}
                 </div>
                 <ul className="space-y-1">
-                  {steps.map((step) => {
+                  {displaySteps.map((step) => {
                     const canFocus = Boolean(step.topicId && hasTopic(step.topicId));
                     return (
                       <li key={step.id} className="flex items-start justify-between gap-2 text-[11px]">
@@ -792,17 +784,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
                             )}
                           </span>
                           <div className="min-w-0">
-                            <span
-                              className={`mr-1.5 inline-block rounded px-1 py-px text-[9.5px] font-medium ${
-                                isDark ? "bg-white/[0.07] text-[#c4cad4]" : "bg-slate-200/80 text-[#3c4454]"
-                              }`}
-                            >
-                              {t.aiChat.phaseLabels[step.phase]}
-                            </span>
                             <span className="leading-snug">{step.title}</span>
-                            {step.detail && (
-                              <div className={`truncate text-[10.5px] ${mutedTextCls}`}>{step.detail}</div>
-                            )}
                           </div>
                         </div>
                         {canFocus && (
@@ -967,25 +949,18 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
           {sources.map((source, idx) => {
             const isOfficial = source.sourceType === "official";
             const isDocs = source.sourceType === "docs";
-            const isSocial = source.sourceType === "social";
             const badgeLabel = isOfficial
               ? t.aiChat.sourceTypeLabels.official
               : isDocs
                 ? t.aiChat.sourceTypeLabels.docs
-                : isSocial
-                  ? "X"
-                  : null;
+                : null;
             const badgeCls = isOfficial
               ? isDark
                 ? "bg-emerald-500/20 text-emerald-300 border border-emerald-400/25"
                 : "bg-emerald-50 text-emerald-700 border border-emerald-200"
-              : isSocial
-                ? isDark
-                  ? "bg-violet-500/20 text-violet-200 border border-violet-400/30"
-                  : "bg-violet-50 text-violet-700 border border-violet-200"
-                : isDark
-                  ? "bg-sky-500/20 text-sky-300 border border-sky-400/25"
-                  : "bg-sky-50 text-sky-700 border border-sky-200";
+              : isDark
+                ? "bg-sky-500/20 text-sky-300 border border-sky-400/25"
+                : "bg-sky-50 text-sky-700 border border-sky-200";
             return (
               <li key={source.url}>
                 <a
@@ -1456,7 +1431,10 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
                             )}
                             {msg.outcome.stats.layoutChanged && (
                               <span className="rounded bg-[var(--lm-bg-elevated)] px-1.5 py-0.5">
-                                {t.aiChat.statsLayout(msg.outcome.stats.layoutChanged)}
+                                {t.aiChat.statsLayout(
+                                  t.structures[msg.outcome.stats.layoutChanged as keyof typeof t.structures] ??
+                                    msg.outcome.stats.layoutChanged,
+                                )}
                               </span>
                             )}
                           </div>
@@ -1647,7 +1625,11 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
                 !aiRuntime.config.isMock &&
                 aiRuntime.config.webSearchAvailable !== false && (
                   <p className={`mb-1.5 text-[10.5px] ${mutedTextCls}`}>
-                    {aiRuntime.config.webSearchRequired ? t.aiChat.requiredSearchHint : t.aiChat.searchHint}
+                    {aiRuntime.config.webSearchRequired
+                      ? (aiRuntime.config.imageSearchAvailable
+                          ? t.aiChat.requiredSearchHint
+                          : t.aiChat.requiredWebSearchOnlyHint)
+                      : t.aiChat.searchHint}
                   </p>
                 )}
               <div className="flex items-end gap-1.5 rounded-[8px] border border-[var(--lm-border-subtle)] bg-[var(--lm-bg-canvas)] px-2.5 py-2 transition focus-within:border-[var(--lm-accent-border)]">

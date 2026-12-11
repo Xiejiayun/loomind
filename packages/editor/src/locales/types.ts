@@ -93,6 +93,7 @@ export interface EditorMessages {
     pending: string;
     searchHint: string;
     requiredSearchHint: string;
+    requiredWebSearchOnlyHint: string;
     referencesHeading: (count: number) => string;
     searchImagesHeading: (count: number) => string;
     searchImagePreviewAria: string;

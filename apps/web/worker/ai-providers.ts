@@ -772,8 +772,8 @@ async function runCouncilChallengerPass(
     ...step,
     status: "running",
     title: isEn
-      ? `Multi-Model Council (${critic.model}) stress-testing blind spots…`
-      : `多模型思辨（${critic.model}）正在反方质检与跨界补盲…`,
+      ? "Reviewing blind spots and counterpoints…"
+      : "正在补充反方视角与潜在盲点…",
   });
 
   const outlinePreview = root.children.slice(0, 8).map((branch, idx) => ({
@@ -830,7 +830,7 @@ async function runCouncilChallengerPass(
       emit("step", {
         ...step,
         status: "done",
-        title: isEn ? `Council challenger skipped (${critic.model} unavailable)` : `多模型反方补充已跳过（${critic.model} 暂不可用）`,
+        title: isEn ? "Skipped extra counterpoints" : "已跳过反方视角补充",
       });
       return primaryMap;
     }
@@ -844,7 +844,7 @@ async function runCouncilChallengerPass(
       emit("step", {
         ...step,
         status: "done",
-        title: isEn ? "Council review completed (no extra branch needed)" : "多模型思辨完成（主图已覆盖关键视角）",
+        title: isEn ? "Reviewed key angles" : "已完成视角检查",
       });
       return primaryMap;
     }
@@ -857,13 +857,13 @@ async function runCouncilChallengerPass(
       ...branchObj,
       labels: Array.isArray(branchObj.labels) && branchObj.labels.length > 0
         ? branchObj.labels.slice(0, 3)
-        : [isEn ? "Council" : "反方思辨"],
+        : [isEn ? "Counterpoints" : "反方视角"],
     });
 
     const boundaries = Array.isArray(cloned.boundaries) ? [...(cloned.boundaries as Array<Record<string, unknown>>)] : [];
     const boundaryTitle = typeof parsed?.boundaryTitle === "string" && parsed.boundaryTitle.trim()
       ? parsed.boundaryTitle.trim().slice(0, 60)
-      : (isEn ? `Challenger · ${critic.model}` : `反方思辨 · ${critic.model}`);
+      : (isEn ? "Counterpoints & Risks" : "反方视角与盲点");
     boundaries.push({
       targetPath: newBranchPath,
       shape: "cloud",
@@ -898,8 +898,8 @@ async function runCouncilChallengerPass(
       ...step,
       status: "done",
       title: isEn
-        ? `Council (${critic.model}) added contrarian branch "${String(branchObj.title).trim()}"`
-        : `多模型思辨（${critic.model}）已注入反方分支「${String(branchObj.title).trim()}」`,
+        ? `Added counterpoint branch "${String(branchObj.title).trim()}"`
+        : `已补充反方分支「${String(branchObj.title).trim()}」`,
       count: Array.isArray(branchObj.children) ? branchObj.children.length + 1 : 1,
     });
     return cloned;
@@ -908,7 +908,7 @@ async function runCouncilChallengerPass(
     emit("step", {
       ...step,
       status: "done",
-      title: isEn ? `Council challenger timed out; kept primary map` : `多模型反方补充超时，已保留主模型导图`,
+      title: isEn ? "Skipped extra counterpoints" : "已跳过反方视角补充",
     });
     return primaryMap;
   }
@@ -1144,12 +1144,13 @@ async function applyProgressiveMediaEnrichment(
   }
 
   const enrichStep = { id: "media-enrich", phase: "execute" };
+  const imageGoalCount = Math.min(media.images.length, MAX_PROGRESSIVE_IMAGES_ATTACHED);
   emit("step", {
     ...enrichStep,
     status: "running",
     title: isEn
-      ? `Attaching ${Math.min(media.images.length, MAX_PROGRESSIVE_IMAGES_ATTACHED)} verified image(s) to map nodes…`
-      : `正在为导图关键节点增量补配 ${Math.min(media.images.length, MAX_PROGRESSIVE_IMAGES_ATTACHED)} 张实景图…`,
+      ? `Adding ${imageGoalCount} ${imageGoalCount === 1 ? "image" : "images"} to map…`
+      : `正在为导图补充 ${imageGoalCount} 张图片…`,
   });
 
   const modelAssignments = env
@@ -1179,8 +1180,8 @@ async function applyProgressiveMediaEnrichment(
       status: "done",
       count: attachedCount,
       title: isEn
-        ? `Attached ${attachedCount} verified image${attachedCount === 1 ? "" : "s"} to map nodes`
-        : `已为 ${attachedCount} 个导图节点原地补齐实景配图`,
+        ? `Added ${attachedCount} ${attachedCount === 1 ? "image" : "images"} to map`
+        : `已为导图添加 ${attachedCount} 张图片`,
     });
     return { enrichedMap: cloned, attachedCount, images: media.images };
   }
@@ -1188,7 +1189,7 @@ async function applyProgressiveMediaEnrichment(
   emit("step", {
     ...enrichStep,
     status: "done",
-    title: isEn ? "No additional images needed" : "当前节点无需追加配图",
+    title: isEn ? "No additional images needed" : "无需额外配图",
   });
   return { enrichedMap: primaryMap, attachedCount: 0, images: media.images };
 }
@@ -1338,7 +1339,7 @@ async function consumeTextTokenStream(
           id: "media-search",
           phase: "search",
           status: "done",
-          title: isEn ? "Image search timed out · kept generated map" : "搜图超时，已保留已生成的完整导图",
+          title: isEn ? "No matching images found" : "暂未找到合适图片",
         });
       }
     }
@@ -1446,7 +1447,7 @@ async function consumeTextTokenStream(
           phase: "execute",
           status: "done",
           count: 1,
-          title: isEn ? "Attached verified image to target topic" : "已为目标节点增量补配实景图片",
+          title: isEn ? "Added image to topic" : "已为节点添加图片",
         });
       }
     } catch {
