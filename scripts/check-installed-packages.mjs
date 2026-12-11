@@ -68,6 +68,22 @@ try {
     await editor.fill("已验证");
     await editor.press("Enter");
     await expect(page.getByLabel("Markdown")).toContainText("已验证");
+    // Load the lazily distributed source editor through the installed SDK.
+    await page.getByRole("button", { name: "演说", exact: true }).click();
+    const fullContent = page.locator('[data-pitch-action="full-content"]');
+    await fullContent.click();
+    const sourcePanel = page.locator("[data-pitch-source-editor]");
+    await expect(sourcePanel).toHaveCSS("position", "fixed");
+    const headline = sourcePanel.locator('[data-pitch-source-path="headline"] textarea');
+    const headlineSize = await headline.evaluate(el => parseFloat(el.ownerDocument.defaultView.getComputedStyle(el).fontSize));
+    assert.ok(headlineSize >= 14, `Expected readable installed source-editor text, got ${headlineSize}px`);
+    await headline.fill("SDK 完整内容验证");
+    await sourcePanel.locator('[data-pitch-source-action="save"]').click();
+    await expect(sourcePanel).toHaveCount(0);
+    await fullContent.click();
+    await expect(headline).toHaveValue("SDK 完整内容验证");
+    await sourcePanel.locator('[data-pitch-source-action="cancel"]').click();
+    await page.keyboard.press("Escape");
     const fontRequests = [];
     page.on("request", (request) => { if (/NotoSansSC-.*\.ttf/.test(request.url())) fontRequests.push(request.url()); });
     await page.getByRole("button", { name: "导出", exact: true }).click();
@@ -91,4 +107,4 @@ try {
 } finally {
   await server.close();
 }
-console.log("Packed SDK: Node entry points, AI stream, chart source associations, editor CSS, React edit callback and Chinese PDF export passed.");
+console.log("Packed SDK: Node entry points, AI stream, chart source associations, editor CSS, React edit callback, lazy Pitch source editor and Chinese PDF export passed.");

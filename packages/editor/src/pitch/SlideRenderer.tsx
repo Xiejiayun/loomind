@@ -156,7 +156,7 @@ export interface SlideRendererProps {
   showEpistemicBadges?: boolean;
   readOnly?: boolean;
   /** Return false when persistence rejects an edit to keep its inline draft open. */
-  onPatchSlide?: (patch: Partial<PitchSlideV2>, opts?: { asset?: InlineAsset }) => boolean | void;
+  onPatchSlide?: (patch: Partial<PitchSlideV2>, opts?: { asset?: InlineAsset; manualContent?: boolean }) => boolean | void;
   onJumpToTopic?: (topicId: string) => void;
   onResearchGap?: (trigger: GapResearchTrigger) => void;
   onOpenImagePicker?: (trigger: ImagePickerTrigger) => void;
@@ -236,7 +236,6 @@ interface InlineEditableProps {
   rawValue?: string;
   editable: boolean;
   multiline?: boolean;
-  maxLength?: number;
   placeholder?: string;
   className?: string;
   style?: React.CSSProperties;
@@ -251,7 +250,6 @@ const InlineEditable: React.FC<InlineEditableProps> = ({
   rawValue,
   editable,
   multiline = false,
-  maxLength,
   placeholder,
   className,
   style,
@@ -291,7 +289,7 @@ const InlineEditable: React.FC<InlineEditableProps> = ({
     }
   }, [editing]);
 
-  if (!editable) {
+  if (!editable && !editing) {
     return (
       <span className={className} style={style}>
         {value || placeholder || ""}
@@ -300,6 +298,8 @@ const InlineEditable: React.FC<InlineEditableProps> = ({
   }
 
   const commit = () => {
+    if (!editable) return;
+    if (composingRef.current) return;
     if (committedRef.current) return;
     if (cancelledRef.current) {
       cancelledRef.current = false;
@@ -307,9 +307,7 @@ const InlineEditable: React.FC<InlineEditableProps> = ({
     }
     committedRef.current = true;
     const session = editSessionRef.current;
-    const trimmed = draft.trim();
-    const next = trimmed || session.source;
-    if (draft !== session.source && next !== session.source && session.commit(next) === false) {
+    if (draft !== session.source && session.commit(draft) === false) {
       // Rejection leaves the draft editable. Reset the guard so a corrected
       // value can be submitted again after either Enter or a failed blur.
       committedRef.current = false;
@@ -322,7 +320,8 @@ const InlineEditable: React.FC<InlineEditableProps> = ({
   if (editing) {
     const commonProps = {
       value: draft,
-      maxLength,
+      readOnly: !editable,
+      "data-pitch-inline-editor": true,
       "aria-label": ariaLabel,
       onCompositionStart: () => {
         composingRef.current = true;
@@ -718,7 +717,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
   const updateBlock = (
     sourceIndex: number,
     updater: (block: SlideBlock) => SlideBlock,
-    opts?: { asset?: InlineAsset },
+    opts?: { asset?: InlineAsset; manualContent?: boolean },
   ) => {
     if (!onPatchSlide || !slide.blocks[sourceIndex]) return false;
     return onPatchSlide(
@@ -729,6 +728,9 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
       opts,
     ) !== false;
   };
+
+  const updateManualBlock = (sourceIndex: number, updater: (block: SlideBlock) => SlideBlock) =>
+    updateBlock(sourceIndex, updater, { manualContent: true });
 
   const applyGapResultToBlock = (
     sourceIndex: number,
@@ -947,7 +949,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
 
   const denseText = (
     slot: ComputedPitchTextBox, name: string, rawValue: string, label: string,
-    onCommit: (next: string) => boolean | void, options: { parent?: PitchRect; color?: string; maxLength?: number; multiline?: boolean } = {},
+    onCommit: (next: string) => boolean | void, options: { parent?: PitchRect; color?: string; multiline?: boolean } = {},
   ) => {
     const editWidth = Math.max(280, Math.min(640, slot.rect.w));
     const editHeight = options.multiline ? 150 : Math.max(48, Math.ceil(pt(Math.max(15, slot.fontPt)) * 1.45 + 12));
@@ -955,7 +957,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
       ...place(slot.rect, options.parent), fontSize: pt(slot.fontPt), fontWeight: slot.fontWeight,
       lineHeight: `${slot.lineHeightPx}px`, color: options.color ?? hex8ToCss(theme.textPrimary),
     }}>
-      <InlineEditable value={slot.text} rawValue={rawValue} editable={editable} maxLength={options.maxLength ?? 600}
+      <InlineEditable value={slot.text} rawValue={rawValue} editable={editable}
         multiline={options.multiline} ariaLabel={label} onCommit={onCommit}
         style={{ display: "block", height: "100%", whiteSpace: "pre-wrap", overflowWrap: "anywhere", overflow: "hidden" }}
         editStyle={{ position: "absolute", zIndex: 70, left: Math.min(0, PITCH_STAGE_WIDTH_PX - slot.rect.x - editWidth - 12),
@@ -999,7 +1001,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
         {content.items.map(item => {
           const raw = source.items[item.sourceIndex];
           if (!raw) throw new Error("Pitch bullet layout points to a missing source item");
-          const patch = (fn: (value: NonNullable<typeof raw>) => NonNullable<typeof raw>) => updateBlock(layoutInfo.sourceIndex, b => b.kind === "bullets"
+          const patch = (fn: (value: NonNullable<typeof raw>) => NonNullable<typeof raw>) => updateManualBlock(layoutInfo.sourceIndex, b => b.kind === "bullets"
             ? { ...b, items: b.items.map((value, index) => index === item.sourceIndex ? fn(value) : value) } : b);
           const accent = hex8ToCss(theme.seriesColors[item.sourceIndex % theme.seriesColors.length]);
           const surface = theme.bgSurface;
@@ -1008,7 +1010,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
             className="lm-pitch-card group" style={{ ...place(item.rect), backgroundColor: hex8ToCss(surface),
               boxShadow: `inset 0 0 0 1px ${hex8ToCss(theme.borderHairline)}`, borderRadius: theme.radiusCard }}>
             {item.markerRect && <span aria-hidden="true" style={{ ...place(item.markerRect, item.rect), fontSize: pt(16), lineHeight: "32px", fontWeight: 700, color: accent }}>{s.archetype === "structured-list" || s.variant === "numbered-list" ? `${item.sourceIndex + 1}.` : "•"}</span>}
-            {denseText(item.lead, denseSlotName(layoutInfo.sourceIndex, item.sourceIndex, "lead"), raw.lead, isZh ? "编辑要点标题" : "Edit bullet lead", next => patch(value => ({ ...value, lead: next })), { parent: item.rect, maxLength: 160 })}
+            {denseText(item.lead, denseSlotName(layoutInfo.sourceIndex, item.sourceIndex, "lead"), raw.lead, isZh ? "编辑要点标题" : "Edit bullet lead", next => patch(value => ({ ...value, lead: next })), { parent: item.rect })}
             {item.badge && denseLabel(item.badge, denseSlotName(layoutInfo.sourceIndex, item.sourceIndex, "badge"), accent, item.rect)}
             {status && item.statusRect && <span style={{ ...place(item.statusRect, item.rect), color: status.color, fontSize: pt(11), lineHeight: "26px", whiteSpace: "nowrap" }}>{status.label}</span>}
             {item.detail && raw.detail && denseText(item.detail, denseSlotName(layoutInfo.sourceIndex, item.sourceIndex, "detail"), raw.detail.text, isZh ? "编辑要点详情" : "Edit bullet detail", next => patch(value => value.detail ? { ...value, detail: { ...value.detail, text: next } } : value), {
@@ -1043,7 +1045,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                 // Legal ragged rows retain a blank column slot without inventing an editable claim.
                 const raw = rawRow.cells[cell.sourceColumnIndex];
                 return <td key={cell.sourceColumnIndex} style={{ position: "relative", padding: 0, backgroundColor: hex8ToCss(surface), borderBottom: `1px solid ${hex8ToCss(theme.borderHairline)}` }}>
-                  {raw ? denseText(cell.text, denseSlotName(layoutInfo.sourceIndex, row.sourceIndex, `cell-${cell.sourceColumnIndex}`), raw.text, isZh ? "编辑单元格" : "Edit table cell", next => updateBlock(layoutInfo.sourceIndex, b => b.kind === "table" ? { ...b, rows: b.rows.map((value, index) => index === row.sourceIndex ? { ...value, cells: value.cells.map((entry, colIndex) => colIndex === cell.sourceColumnIndex ? { ...entry, text: next } : entry) } : value) } : b), {
+                  {raw ? denseText(cell.text, denseSlotName(layoutInfo.sourceIndex, row.sourceIndex, `cell-${cell.sourceColumnIndex}`), raw.text, isZh ? "编辑单元格" : "Edit table cell", next => updateManualBlock(layoutInfo.sourceIndex, b => b.kind === "table" ? { ...b, rows: b.rows.map((value, index) => index === row.sourceIndex ? { ...value, cells: value.cells.map((entry, colIndex) => colIndex === cell.sourceColumnIndex ? { ...entry, text: next } : entry) } : value) } : b), {
                     parent: cell.cellRect, multiline: true, color: raw.epistemic === "placeholder" ? denseWarningInk(theme, surface) : hex8ToCss(cell.sourceColumnIndex === 0 ? theme.textPrimary : theme.textSecondary),
                   }) : denseLabel(cell.text, denseSlotName(layoutInfo.sourceIndex, row.sourceIndex, `cell-${cell.sourceColumnIndex}`), hex8ToCss(theme.textSecondary), cell.cellRect)}
                   {raw && denseEvidence(raw, cell.evidenceRect, cell.cellRect, layoutInfo.sourceIndex, (result, b) => b.kind === "table" ? { ...b, rows: b.rows.map((value, index) => index === row.sourceIndex ? { ...value, cells: value.cells.map((entry, colIndex) => colIndex === cell.sourceColumnIndex ? applyGapResearchResultToGrounded(entry, result, slide.sourceTopicIds[0], isZh) : entry) } : value) } : b)}
@@ -1076,7 +1078,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
             [items[from], items[to]] = [items[to], items[from]];
             return { ...b, items };
           });
-          const patch = (fn: (value: NonNullable<typeof raw>) => NonNullable<typeof raw>) => updateBlock(layoutInfo.sourceIndex, b => b.kind === "cards" ? { ...b, items: b.items.map((value, index) => index === item.sourceIndex ? fn(value) : value) } : b);
+          const patch = (fn: (value: NonNullable<typeof raw>) => NonNullable<typeof raw>) => updateManualBlock(layoutInfo.sourceIndex, b => b.kind === "cards" ? { ...b, items: b.items.map((value, index) => index === item.sourceIndex ? fn(value) : value) } : b);
           const feature = !isCover && !isKpi && item.sourceIndex === 0 && (s.variant === "bento-1+2" || s.variant === "bento-1+3" || raw.span === 2);
           const surface = feature ? theme.bgAccentTint : theme.bgSurface;
           const accent = hex8ToCss(isCover ? theme.heroAccent : theme.seriesColors[item.sourceIndex % theme.seriesColors.length]);
@@ -1090,10 +1092,10 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
               style={{ ...place(item.imageRect, item.rect), backgroundColor: hex8ToCss(theme.bgSurfaceAlt), color: hex8ToCss(theme.textMuted), borderRadius: `${theme.radiusCard}px ${theme.radiusCard}px 0 0` }} />}
             {item.iconRect && raw.icon && <span aria-hidden="true" style={{ ...place(item.iconRect, item.rect), fontSize: pt(18), color: accent, overflow: "hidden" }}>{raw.icon}</span>}
             {item.badge && denseLabel(item.badge, denseSlotName(layoutInfo.sourceIndex, item.sourceIndex, "badge"), accent, item.rect)}
-            {denseText(item.title, denseSlotName(layoutInfo.sourceIndex, item.sourceIndex, "title"), raw.title, isZh ? "编辑卡片标题" : "Edit card title", next => patch(value => ({ ...value, title: next })), { parent: item.rect, maxLength: 120, color: primary })}
+            {denseText(item.title, denseSlotName(layoutInfo.sourceIndex, item.sourceIndex, "title"), raw.title, isZh ? "编辑卡片标题" : "Edit card title", next => patch(value => ({ ...value, title: next })), { parent: item.rect, color: primary })}
             {item.body && denseText(item.body, denseSlotName(layoutInfo.sourceIndex, item.sourceIndex, "body"), raw.body.text, isZh ? "编辑卡片正文" : "Edit card body", next => patch(value => ({ ...value, body: { ...value.body, text: next } })), { parent: item.rect, multiline: true, color: raw.body.epistemic === "placeholder" ? denseWarningInk(theme, surface) : hex8ToCss(theme.textSecondary) })}
             {item.metric && raw.metric && <>
-              {denseText(item.metric.value, denseSlotName(layoutInfo.sourceIndex, item.sourceIndex, "metric-value"), raw.metric.value, isZh ? "编辑指标数值" : "Edit metric value", next => patch(value => value.metric ? { ...value, metric: { ...value.metric, value: next } } : value), { parent: item.rect, maxLength: 48, color: accent })}
+              {denseText(item.metric.value, denseSlotName(layoutInfo.sourceIndex, item.sourceIndex, "metric-value"), raw.metric.value, isZh ? "编辑指标数值" : "Edit metric value", next => patch(value => value.metric ? { ...value, metric: { ...value.metric, value: next } } : value), { parent: item.rect, color: accent })}
               {item.metric.unit && denseLabel(item.metric.unit, denseSlotName(layoutInfo.sourceIndex, item.sourceIndex, "metric-unit"), hex8ToCss(theme.textSecondary), item.rect)}
               {item.metric.delta && denseLabel(item.metric.delta, denseSlotName(layoutInfo.sourceIndex, item.sourceIndex, "metric-delta"), hex8ToCss(raw.metric.delta?.trim().startsWith("-") ? theme.semanticDanger : theme.semanticOk), item.rect)}
               {item.metric.sample && denseLabel(item.metric.sample, denseSlotName(layoutInfo.sourceIndex, item.sourceIndex, "metric-sample"), hex8ToCss(theme.textMuted), item.rect)}
@@ -1188,12 +1190,11 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                   const rawBlk = slide.blocks[layoutInfo.sourceIndex];
                   return rawBlk?.kind === "callout" ? rawBlk.content.text : undefined;
                 })()}
-                maxLength={600}
                 editable={editable}
                 multiline
                 ariaLabel={isZh ? "编辑核心观点" : "Edit callout text"}
                 onCommit={(next) =>
-                  updateBlock(layoutInfo.sourceIndex, (b) =>
+                  updateManualBlock(layoutInfo.sourceIndex, (b) =>
                     b.kind === "callout" ? { ...b, content: { ...b.content, text: next } } : b,
                   )
                 }
@@ -1289,11 +1290,10 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                     <InlineEditable
                       value={item.step}
                       rawValue={rawTimelineItem?.step}
-                      maxLength={16}
                       editable={editable}
                       ariaLabel={isZh ? "编辑阶段编号" : "Edit step"}
                       onCommit={(next) =>
-                        updateBlock(layoutInfo.sourceIndex, (b) =>
+                        updateManualBlock(layoutInfo.sourceIndex, (b) =>
                           b.kind === "timeline"
                             ? {
                                 ...b,
@@ -1343,11 +1343,10 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                             value={item.timeframe ?? ""}
                             rawValue={rawTimelineItem?.timeframe}
                             placeholder={isZh ? "时间节点" : "Timeframe"}
-                            maxLength={48}
                             editable={editable}
                             ariaLabel={isZh ? "编辑时间节点" : "Edit timeframe"}
                             onCommit={(next) =>
-                              updateBlock(layoutInfo.sourceIndex, (b) =>
+                              updateManualBlock(layoutInfo.sourceIndex, (b) =>
                                 b.kind === "timeline"
                                   ? {
                                       ...b,
@@ -1403,11 +1402,10 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                       <InlineEditable
                         value={item.title}
                         rawValue={rawTimelineItem?.title}
-                        maxLength={120}
                         editable={editable}
                         ariaLabel={isZh ? "编辑里程碑标题" : "Edit milestone title"}
                         onCommit={(next) =>
-                          updateBlock(layoutInfo.sourceIndex, (b) =>
+                          updateManualBlock(layoutInfo.sourceIndex, (b) =>
                             b.kind === "timeline"
                               ? {
                                   ...b,
@@ -1429,12 +1427,11 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                       <InlineEditable
                         value={item.detail.text}
                         rawValue={rawTimelineItem?.detail.text}
-                        maxLength={600}
                         editable={editable}
                         multiline
                         ariaLabel={isZh ? "编辑里程碑详情" : "Edit milestone detail"}
                         onCommit={(next) =>
-                          updateBlock(layoutInfo.sourceIndex, (b) =>
+                          updateManualBlock(layoutInfo.sourceIndex, (b) =>
                             b.kind === "timeline"
                               ? {
                                   ...b,
@@ -1682,12 +1679,11 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
               <InlineEditable
                 value={block.verbatim}
                 rawValue={rawQuote?.verbatim}
-                maxLength={600}
                 editable={editable}
                 multiline
                 ariaLabel={isZh ? "编辑引文内容" : "Edit verbatim quote"}
                 onCommit={(next) =>
-                  updateBlock(layoutInfo.sourceIndex, (b) => (b.kind === "quote" ? { ...b, verbatim: next } : b))
+                  updateManualBlock(layoutInfo.sourceIndex, (b) => (b.kind === "quote" ? { ...b, verbatim: next } : b))
                 }
               />
               ”
@@ -1698,11 +1694,10 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                 <InlineEditable
                   value={block.attribution}
                   rawValue={rawQuote?.attribution}
-                  maxLength={160}
                   editable={editable}
                   ariaLabel={isZh ? "编辑引文出处" : "Edit quote attribution"}
                   onCommit={(next) =>
-                    updateBlock(layoutInfo.sourceIndex, (b) => (b.kind === "quote" ? { ...b, attribution: next } : b))
+                    updateManualBlock(layoutInfo.sourceIndex, (b) => (b.kind === "quote" ? { ...b, attribution: next } : b))
                   }
                 />
               </span>
@@ -2095,11 +2090,10 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                 <InlineEditable
                   value={block.yAxis[1]}
                   rawValue={rawQuadrant?.yAxis[1]}
-                  maxLength={64}
                   editable={editable}
                   ariaLabel={isZh ? "编辑纵轴高值标签" : "Edit Y-axis high label"}
                   onCommit={(next) =>
-                    updateBlock(layoutInfo.sourceIndex, (b) =>
+                    updateManualBlock(layoutInfo.sourceIndex, (b) =>
                       b.kind === "quadrant" ? { ...b, yAxis: [b.yAxis[0], next] } : b,
                     )
                   }
@@ -2110,11 +2104,10 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                 <InlineEditable
                   value={block.yAxis[0]}
                   rawValue={rawQuadrant?.yAxis[0]}
-                  maxLength={64}
                   editable={editable}
                   ariaLabel={isZh ? "编辑纵轴低值标签" : "Edit Y-axis low label"}
                   onCommit={(next) =>
-                    updateBlock(layoutInfo.sourceIndex, (b) =>
+                    updateManualBlock(layoutInfo.sourceIndex, (b) =>
                       b.kind === "quadrant" ? { ...b, yAxis: [next, b.yAxis[1]] } : b,
                     )
                   }
@@ -2144,11 +2137,10 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                 <InlineEditable
                   value={block.xAxis[0]}
                   rawValue={rawQuadrant?.xAxis[0]}
-                  maxLength={64}
                   editable={editable}
                   ariaLabel={isZh ? "编辑横轴低值标签" : "Edit X-axis low label"}
                   onCommit={(next) =>
-                    updateBlock(layoutInfo.sourceIndex, (b) =>
+                    updateManualBlock(layoutInfo.sourceIndex, (b) =>
                       b.kind === "quadrant" ? { ...b, xAxis: [next, b.xAxis[1]] } : b,
                     )
                   }
@@ -2158,11 +2150,10 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                 <InlineEditable
                   value={block.xAxis[1]}
                   rawValue={rawQuadrant?.xAxis[1]}
-                  maxLength={64}
                   editable={editable}
                   ariaLabel={isZh ? "编辑横轴高值标签" : "Edit X-axis high label"}
                   onCommit={(next) =>
-                    updateBlock(layoutInfo.sourceIndex, (b) =>
+                    updateManualBlock(layoutInfo.sourceIndex, (b) =>
                       b.kind === "quadrant" ? { ...b, xAxis: [b.xAxis[0], next] } : b,
                     )
                   }
@@ -2283,11 +2274,10 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                               <InlineEditable
                                 value={item.label}
                                 rawValue={rawItem?.label}
-                                maxLength={120}
                                 editable={editable}
                                 ariaLabel={isZh ? "编辑象限项标题" : "Edit quadrant item label"}
                                 onCommit={(next) =>
-                                  updateBlock(layoutInfo.sourceIndex, (b) =>
+                                  updateManualBlock(layoutInfo.sourceIndex, (b) =>
                                     b.kind === "quadrant"
                                       ? {
                                           ...b,
@@ -2307,7 +2297,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                                     onClick={(e) => e.stopPropagation()}
                                     onChange={(e) => {
                                       const nextPos = e.target.value as QuadrantPosition;
-                                      updateBlock(layoutInfo.sourceIndex, (b) =>
+                                      updateManualBlock(layoutInfo.sourceIndex, (b) =>
                                         b.kind === "quadrant"
                                           ? {
                                               ...b,
@@ -2382,12 +2372,11 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                               <InlineEditable
                                 value={item.rationale.text}
                                 rawValue={rawItem?.rationale.text}
-                                maxLength={600}
                                 editable={editable}
                                 multiline
                                 ariaLabel={isZh ? "编辑象限项说明" : "Edit quadrant rationale"}
                                 onCommit={(next) =>
-                                  updateBlock(layoutInfo.sourceIndex, (b) =>
+                                  updateManualBlock(layoutInfo.sourceIndex, (b) =>
                                     b.kind === "quadrant"
                                       ? {
                                           ...b,
@@ -2467,12 +2456,12 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
         {computed.headerLayout.eyebrow && denseLabel(computed.headerLayout.eyebrow, denseSlotName(s.slideId, "header", "eyebrow"), hex8ToCss(isHero || isDivider ? theme.heroAccent : theme.accentPrimary), computed.headerRect)}
         <h1 style={{ margin: 0, fontFamily: theme.fontDisplay }}>
           {denseText(computed.headerLayout.headline, denseSlotName(s.slideId, "header", "headline"), slide.headline,
-            isZh ? "编辑幻灯片主标题" : "Edit slide headline", next => onPatchSlide?.({ headline: next, userEdited: true }),
-            { parent: computed.headerRect, maxLength: 200, color: hex8ToCss(isHero || isDivider ? theme.textOnHero : theme.textPrimary) })}
+            isZh ? "编辑幻灯片主标题" : "Edit slide headline", next => onPatchSlide?.({ headline: next, userEdited: true }, { manualContent: true }),
+            { parent: computed.headerRect, color: hex8ToCss(isHero || isDivider ? theme.textOnHero : theme.textPrimary) })}
         </h1>
         {computed.headerLayout.subheadline && denseText(computed.headerLayout.subheadline, denseSlotName(s.slideId, "header", "subheadline"), slide.subheadline ?? "",
-          isZh ? "编辑副标题" : "Edit slide subtitle", next => onPatchSlide?.({ subheadline: next, userEdited: true }),
-          { parent: computed.headerRect, maxLength: 280, color: hex8ToCss(isHero || isDivider ? theme.textMutedOnHero : theme.textSecondary) })}
+          isZh ? "编辑副标题" : "Edit slide subtitle", next => onPatchSlide?.({ subheadline: next, userEdited: true }, { manualContent: true }),
+          { parent: computed.headerRect, color: hex8ToCss(isHero || isDivider ? theme.textMutedOnHero : theme.textSecondary) })}
       </header>
       {/* Content Blocks */}
       {computed.blockRects.map((info) => {
@@ -2487,8 +2476,8 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
       <footer style={{ ...place(computed.footerRect), zIndex: 1 }}>
         <div aria-hidden="true" style={{ position: "absolute", inset: "0 0 auto", height: 1, backgroundColor: hex8ToCss(isHero || isDivider ? "#FFFFFF29" : theme.borderHairline) }} />
         {s.footerTakeaway ? denseText(footerText, denseSlotName(s.slideId, "footer", "takeaway"), slide.footerTakeaway?.text ?? s.footerTakeaway.text,
-          isZh ? "编辑页脚结论" : "Edit footer takeaway", next => onPatchSlide?.({ footerTakeaway: { ...(slide.footerTakeaway ?? s.footerTakeaway!), text: next }, userEdited: true }),
-          { parent: computed.footerRect, maxLength: 600, color: hex8ToCss(isHero || isDivider ? theme.textOnHero : theme.textSecondary) })
+          isZh ? "编辑页脚结论" : "Edit footer takeaway", next => onPatchSlide?.({ footerTakeaway: { ...(slide.footerTakeaway ?? s.footerTakeaway!), text: next }, userEdited: true }, { manualContent: true }),
+          { parent: computed.footerRect, color: hex8ToCss(isHero || isDivider ? theme.textOnHero : theme.textSecondary) })
           : denseLabel(footerText, denseSlotName(s.slideId, "footer", "takeaway"), hex8ToCss(isHero || isDivider ? theme.textMutedOnHero : theme.textMuted), computed.footerRect)}
         {s.footerTakeaway && computed.footerEvidenceRect && <div data-pitch-evidence="true" style={place(computed.footerEvidenceRect, computed.footerRect)}>
           <EpistemicFootprint grounded={s.footerTakeaway} theme={theme} locale={locale} compact showBadges={showEpistemicBadges}

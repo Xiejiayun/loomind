@@ -158,10 +158,11 @@ for (const theme of ["editorial-porcelain", "midnight-tech"] as const) test(`den
     await goTo(page, 0, "dense-brief");
     if (mode === "studio") {
       await pitch.getByRole("button", { name: "Speaker Notes", exact: true }).click();
-      await expect(pitch.getByText("Overflow Detail (moved to notes)", { exact: true })).toBeVisible();
+      await expect(pitch.getByText("Presentation details", { exact: true })).toBeVisible();
       await expect(pitch).toContainText("保留原始资料及限制");
-      await expect(pitch.locator("textarea")).toHaveValue(before.sheets[0].pitchDeck!.slides[0].speakerNotes.talkingPoints.join("\n"));
-      await pitch.locator("textarea").focus(); await pitch.focus();
+      await expect(pitch.locator("textarea")).toHaveCount(0);
+      expect(await pitch.locator('[data-pitch-script="current"] [data-pitch-script-field="talkingPoints"] [data-pitch-script-value]').allTextContents())
+        .toEqual(before.sheets[0].pitchDeck!.slides[0].speakerNotes.talkingPoints);
       await pitch.getByRole("button", { name: "Speaker Notes", exact: true }).click();
       const pptx = await exportPptx(page, testInfo, `SYNTHETIC-${theme}`);
       expect(pptx.slides).toHaveLength(4);

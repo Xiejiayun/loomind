@@ -102,8 +102,9 @@ test("honors legacy slide order, hidden branches and custom titles without rewri
   await expect(stage).toContainText("Approve the reviewed delivery scope");
   await expectHiddenDraftExcluded();
   await page.getByRole("button", { name: "Speaker Notes", exact: true }).click();
-  await expect(page.getByRole("dialog", { name: "Pitch Mode", exact: true }).locator("textarea"))
-    .toHaveValue(/^Ask the team to confirm the reviewed scope\./);
+  await expect(page.locator('[data-pitch-script="current"] [data-pitch-script-field="talkingPoints"] [data-pitch-script-index="0"]'))
+    .toContainText("Ask the team to confirm the reviewed scope.");
+  await expect(page.getByRole("dialog", { name: "Pitch Mode", exact: true }).locator("textarea")).toHaveCount(0);
   await page.getByRole("button", { name: "Speaker Notes", exact: true }).click();
   await nextSlide(page);
   await expect(stage.getByText("Supporting context comes next", { exact: true })).toBeVisible();
