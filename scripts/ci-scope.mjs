@@ -35,7 +35,7 @@ const PACKAGE_CHECK_PATTERNS = [
  * Files whose changes affect Node script tests (`scripts/*.test.mjs`).
  */
 const SCRIPT_TEST_PATTERNS = [
-  /^scripts\/(?:build-ci|ci-checks|ci-scope|loomind-mcp|npm-release|test-packages|check-installed-packages)(?:\.test)?\.mjs$/,
+  /^scripts\/(?:build-ci|ci-checks|ci-scope|loomind-mcp|npm-release|test-packages|check-installed-packages|verify-production-deployment)(?:\.test)?\.mjs$/,
   /^\.github\/workflows\/(?:ci|deploy-production|npm-daily)\.yml$/,
   /^(?:package\.json|pnpm-lock\.yaml|\.nvmrc)$/,
 ];

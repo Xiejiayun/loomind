@@ -37,7 +37,9 @@
 2. **推送或合并至 `main` 就会触发 `Deploy production`**；只有获得生产发布授权后才合并。也可在 Actions 针对 `main` 手动重新运行（可选 `reason`）。不能假定仓库实际配置了环境审批人。
 3. 工作流重新运行 CI，在 `production` 环境发布（若配置了 required reviewers，先等待审批）。发布作业构建并检查 `main` 仍指向同一提交，核对配置、远端 Worker、所需 secret 名称及 D1 Time Travel 可用性。
 4. 作业把**发布前 Worker 版本 ID**和**迁移前 D1 bookmark**写入本次 Actions 的 Job summary，列出待应用的远端迁移，然后运行 `wrangler d1 migrations apply DB --remote`。Wrangler 在迁移时也会自动捕获备份；工作流随后核对远端 `mindmaps` 表存在。
-5. 迁移通过后才运行 `wrangler deploy`。部署成功后自动检查生产首页、构建的 JS 静态资源、游客会话、登录 challenge 与未授权导图访问，并记录新 Worker 版本。绿色工作流表示这些自动检查通过；真实 Google 登录和跨设备导图同步仍须按第 1 步的验收清单在生产域名人工复核。
+5. 迁移通过后才运行 `wrangler deploy`，从成功输出中记录唯一的 `Current Version ID`。部署后自动检查生产首页、构建的 JS 静态资源、游客会话、登录 challenge 与未授权导图访问，然后核对最新 deployment 只把 100% 流量分配给该新版本，且该版本的 `workers/tag` 等于本次完整提交 SHA。仅当查询仍显示发布前的单一 100% 版本或空列表时，才每隔 5 秒只读重查，最多 7 次；意外版本、分流、错误提交、格式错误或查询失败会直接使工作流失败。绿色工作流表示这些自动检查通过；真实 Google 登录和跨设备导图同步仍须按第 1 步的验收清单在生产域名人工复核。
+
+版本核验的目标和最后一次观察保存在 Actions artifact `deployment-verification-<run_id>-<attempt>`，保留七天。它只包含允许公开的账号/Worker 标识、提交 SHA、版本 ID、时间戳、流量比例和核验状态；不会上传整个恢复目录、原始 Wrangler 输出、Secret 信息或 D1 bookmark。恢复点仍按第 4 步记录在 Job summary。
 
 PR 本身不发布。引入实时协作快照时，必须在部署新 Worker 前应用 `0013_live_checkpoints.sql`。它只扩展表结构，不重写既有导图；首位编辑者按当前版本注册快照，不产生新内容版本。回退 Worker 时保留新增列和快照表，不要盲目回退 D1。旧 Worker 若保存较新版本，不匹配该版本的快照不会被新 Worker 读取。见 [编辑器恢复说明](RECOVERY_RUNBOOK.md#live-editor-recovery)。
 
@@ -48,6 +50,7 @@ PR 本身不发布。引入实时协作快照时，必须在部署新 Worker 前
 从失败的 Actions Job summary 读取发布前 Worker 版本和 D1 bookmark。先确定失败发生在远端迁移前、迁移后还是 Worker 部署后；迁移成功后即使部署失败，数据库也可能已变更，不要盲目重复发布。
 
 - **Analytics Engine 未启用（`10089: You need to enable Analytics Engine`）：**按[账号一次性配置](#cloudflare-账号一次性配置)在目标账号启用服务。该错误可能发生在 D1 迁移成功后的 Worker 部署阶段；先核对失败作业的迁移结果、发布前 Worker 版本和 D1 bookmark，再通过既有 **Deploy production** 工作流重试，保留 `main`/SHA 复核与部署后健康检查。
+- **Worker 上传成功但版本确认失败：**这不表示已经回滚。检查 Job summary 的失败阶段和版本核验记录，以及上述 artifact 中的目标版本、最后观察到的版本/流量/提交与失败原因。只有持续观察到发布前版本或空列表才可能是可见性延迟；分流、意外版本或错误提交需要先核对实际生产状态。检查本次迁移是否已应用及恢复点是否有效后，再决定通过既有工作流重试或按下述流程恢复；不要跳过版本确认，也不要仅凭首页可访问判断发布完成。
 - **仅 Worker 版本有问题，且旧版本兼容当前 D1 结构时：**在受信任的终端用目标账号的 API Token 登录，进入 `apps/web`，运行 `pnpm exec wrangler rollback <PREVIOUS_WORKER_VERSION> --name loomind`，然后复核首页、登录及导图读写。Token 通过受保护的环境变量提供，不写在命令行。
 - **迁移破坏了数据或旧 Worker 依赖已删除的表时：**先制定 Worker 与 D1 的配套恢复顺序，再由有权限的操作员确认后运行 `pnpm exec wrangler d1 time-travel restore DB --bookmark <D1_BOOKMARK>`。D1 Time Travel 恢复会原地覆盖 bookmark 之后的写入并中断进行中的查询；不要把代码回滚当成数据回滚。当前 Workers Free 计划的 Time Travel 窗口是 7 天，bookmark 必须在有效期内。
 - **恢复后：**重新检查生产域名与真实登录、导图保存/重开，并记录新的部署和数据库状态。Cloudflare Worker 回滚的传播和静态资源版本可能短暂不一致。

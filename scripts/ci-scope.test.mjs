@@ -75,6 +75,16 @@ test("examples/embedded-editor or packaging script changes trigger SDK package c
   assert.equal(deployWorkflowScope.deployRelevant, false);
 });
 
+test("standalone production verifier changes run its existing CI script-test suite", () => {
+  const scope = classifyCiScope(["scripts/verify-production-deployment.mjs"]);
+  assert.equal(scope.runCi, true);
+  assert.equal(scope.runScriptTests, true);
+  assert.equal(scope.runPackageCheck, false);
+  assert.equal(scope.deployRelevant, false);
+  const workflow = readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8");
+  assert.match(workflow, /node --test[^\n]+scripts\/ci-checks\.test\.mjs/);
+});
+
 test("evals/ai-intent changes trigger eval tests without SDK package check or deploy", () => {
   const scope = classifyCiScope(["evals/ai-intent/dataset.json", "evals/ai-intent/scorer.mjs"]);
   assert.equal(scope.runCi, true);

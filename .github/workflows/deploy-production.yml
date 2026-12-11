@@ -267,8 +267,10 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: |
-          pnpm exec wrangler deploy --tag "$GITHUB_SHA" --message "GitHub Actions run $GITHUB_RUN_ID"
+          set -euo pipefail
+          pnpm exec wrangler deploy --tag "$GITHUB_SHA" --message "GitHub Actions run $GITHUB_RUN_ID" | tee "$RUNNER_TEMP/loomind-release/deploy-output.log"
           echo "post-deploy" > "$RUNNER_TEMP/loomind-release/phase.txt"
+          node ../../scripts/verify-production-deployment.mjs capture
 
       - name: Check production domain and API
         run: |
@@ -339,34 +341,11 @@ jobs:
           console.log('Production home, asset, guest session, login challenge and private API checks passed.');
           NODE
 
-      - name: Record new Worker version
+      - name: Confirm active deployment
         working-directory: apps/web
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-        run: pnpm exec wrangler deployments list --json > "$RUNNER_TEMP/loomind-release/deployments-after.json"
-
-      - name: Confirm active deployment
-        run: |
-          node --input-type=module <<'NODE'
-          import fs from 'node:fs';
-          import path from 'node:path';
-          const directory = path.join(process.env.RUNNER_TEMP, 'loomind-release');
-          const read = (name) => JSON.parse(fs.readFileSync(path.join(directory, name), 'utf8'));
-          const latestDeployment = (items) => [...items].sort((a, b) => {
-            const ta = Date.parse(a?.created_on ?? '') || 0;
-            const tb = Date.parse(b?.created_on ?? '') || 0;
-            return ta - tb;
-          }).at(-1);
-          const before = latestDeployment(read('deployments-before.json'))?.versions?.[0]?.version_id;
-          const after = latestDeployment(read('deployments-after.json'))?.versions;
-          if (!Array.isArray(after) || after.length !== 1 || Number(after[0].percentage) !== 100 ||
-              !after[0].version_id || after[0].version_id === before) {
-            throw new Error('A new 100% Worker deployment was not confirmed');
-          }
-          fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY,
-            '- New Worker version: ' + after[0].version_id + '\n- Automated production smoke: passed\n');
-          console.log('New Worker version is active at 100%.');
-          NODE
+        run: node ../../scripts/verify-production-deployment.mjs verify
 
       - name: Record failure phase and rollback instructions
         if: failure()
@@ -387,9 +366,25 @@ jobs:
             '- Previous Worker version: `' + recovery.previousVersion + '`',
             '- D1 Time Travel bookmark (pre-migration): `' + recovery.bookmark + '`',
           ];
+          const verificationFile = path.join(directory, 'deployment-verification.json');
+          if (fs.existsSync(verificationFile)) {
+            lines.push('', '### Worker version confirmation', '```json',
+              fs.readFileSync(verificationFile, 'utf8').trim(), '```');
+          }
           if (phase !== 'pre-migration') {
             lines.push('- **WARNING**: Remote D1 migrations were already applied. Inspect migration state before retrying or rolling back (see `docs/DEPLOYMENT.md`).');
           }
           lines.push('');
           fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join('\n'));
           NODE
+
+      - name: Retain sanitized deployment verification
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: deployment-verification-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/loomind-release/deployment-target.json
+            ${{ runner.temp }}/loomind-release/deployment-verification.json
+          if-no-files-found: ignore
+          retention-days: 7
