@@ -122,3 +122,60 @@ deployment status. Local fixtures do not establish production Google login, real
 provider output quality, or native PowerPoint rendering. Record those limits
 separately from automated checks; do not describe subjective perfection as a test
 result.
+
+### Step 2 — released
+
+[PR #258](https://github.com/Xiejiayun/loomind/pull/258) was squash-merged as
+`959922de9ff5bd769f1f5573679d49d71ce39cc4`.
+[CI](https://github.com/Xiejiayun/loomind/actions/runs/48816449745) passed, including
+the installed SDK consumer. [Production deployment](https://github.com/Xiejiayun/loomind/actions/runs/48817507196)
+passed recovery, checked-main build, domain/API health and 100% Worker version
+checks (`6adfbc89-b9c8-464e-8896-7563ebc409f8`); no D1 migration was pending.
+
+The round preserves ordered content overflow, existing Director's Cut choices,
+global overview meaning, evidence warnings, chart data and metric context. Quote
+validation requires one contiguous source passage, including its original negation.
+Deck and notes limits are disclosed rather than silently losing material.
+
+Local lint, typecheck, 1,004 unit tests and build passed. The 26 relevant browser
+cases passed (13 Chromium at 320px and 13 WebKit at 390px); actual PPTX XML tests
+checked delivered evidence and notes. On the existing production Monet map, the
+overview now uses the global selection description rather than one local caveat;
+Present, next page and return to Studio retained page 2.
+
+### Step 3 — implementation and acceptance
+
+AI completion must match the approved outline exactly. Invalid, duplicate,
+out-of-range or incomplete slide events are errors; explicit Stop still preserves
+the partial draft. Resuming must retain the original source versions of saved pages.
+Byte compaction preserves the approved page count and discloses omitted detail.
+
+Versioned subtree fingerprints include child content and order, local summaries,
+global relationship context and a sheet-title fallback. Real body and diagram
+references count as dependencies even if page-level metadata omitted them. Bounded
+metadata may use a recorded ancestor, while deleted references remain detectable.
+Legacy or missing fingerprints require review; opening a deck does not migrate or
+rewrite its saved content. Resume keeps old provenance even when verification
+prunes a deleted reference or moves its content into plain speaker notes.
+
+Unresolved claims and unsupported title figures must stay visible in presentation
+and PPTX, including after layout overflow or with full notes. Shared warning
+collection drives readiness, footer labels and delivered reasons. Validation must
+include malformed/incomplete streams, a real open SSE response canceled with Stop,
+source structure and metadata changes, and actual PPTX output.
+Warning identity must distinguish different claims with identical warning text and
+must survive a new list item reusing an old overflow item's position.
+
+Local lint, typecheck, build and 1,094 tests in 102 files passed. The installed SDK
+tarball consumer passed Node exports, AI streaming, editor CSS, React editing and
+Chinese PDF export. One unmodified D1 multipart-snapshot test exceeded its existing
+5-second limit while build/typecheck ran concurrently; the subsequent full test
+run passed without changing its assertions or timeout.
+
+All 30 distinct browser cases passed across Chromium 320px and WebKit 390px. The
+first run passed 29; its WebKit live-stream fixture omitted `X-Loomind-Locale` from
+allowed CORS headers. The retained trace identified that test-server rejection.
+After correcting only the fixture header list, all four stream-integrity browser
+executions passed with unchanged assertions, including real HTTP disconnection on
+Stop and persistence/reopen of the partial draft. PPTX tests inspect actual OOXML;
+native PowerPoint rendering and real provider output quality remain separate checks.

@@ -135,7 +135,8 @@ function validateSseEventPayload(eventName: AiStreamEvent["event"], data: unknow
  *   incrementally per chunk (O(N), no per-chunk full-buffer regex).
  * - Enforces a bounded frame buffer (`MAX_SSE_BUFFER_CHARS`) so misbehaving streams
  *   cannot cause unbounded memory growth.
- * - Ignores comment lines (e.g. `: ping`) and drops malformed/non-object payloads cleanly.
+ * - Ignores comment lines (e.g. `: ping`) and drops malformed non-slide payloads.
+ *   A malformed pitch_slide is a generation failure, never an omitted page.
  */
 export async function* parseSseStream(
   stream: ReadableStream<Uint8Array>,
@@ -301,15 +302,23 @@ const KNOWN_SSE_EVENTS = new Set<AiStreamEvent["event"]>([
 ]);
 
 function parseSseEventFields(eventName: string, dataLines: string[]): AiStreamEvent | null {
-  if (!eventName || dataLines.length === 0) return null;
+  if (!eventName) return null;
   if (!KNOWN_SSE_EVENTS.has(eventName as AiStreamEvent["event"])) return null;
   const payload = dataLines.join("\n");
+  let data: unknown;
   try {
-    const data = JSON.parse(payload);
-    return validateSseEventPayload(eventName as AiStreamEvent["event"], data);
+    data = JSON.parse(payload);
   } catch {
+    if (eventName === "pitch_slide") {
+      throw new AiClientError("INVALID_OUTPUT", "AI returned a malformed presentation slide event.");
+    }
     return null;
   }
+  const parsed = validateSseEventPayload(eventName as AiStreamEvent["event"], data);
+  if (!parsed && eventName === "pitch_slide") {
+    throw new AiClientError("INVALID_OUTPUT", "AI returned a malformed presentation slide event.");
+  }
+  return parsed;
 }
 
 /**

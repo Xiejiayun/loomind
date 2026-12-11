@@ -1,6 +1,6 @@
 import {
-  collectAllTopics,
-  computeTopicHash,
+  collectPitchSlideSourceTopicIds,
+  computeDeckStaleness,
   extractPitchSignals,
   generateId,
   getLocale,
@@ -8,7 +8,6 @@ import {
   isChineseLocale,
   getPitchDeckJsonByteLength,
   PITCH_DECK_MAX_JSON_BYTES,
-  PITCH_DECK_MAX_SLIDES,
   PitchDeckV2Schema,
   PitchOutlineSchema,
   PitchQaItemSchema,
@@ -35,6 +34,7 @@ import {
 } from "../protocol.js";
 import {
   PitchGapResearchResultSchema,
+  PitchSlideEventDataSchema,
   type PitchGapResearchResult,
   type PitchSlideOp,
   type PitchWebContextEventData,
@@ -152,16 +152,6 @@ function attachTopicHashesToSlide(
   return { ...slide, sourceHashes };
 }
 
-function buildTopicHashMap(doc: MindmapDocument, sheetId?: string): Map<string, string> {
-  const sheet = resolveSheet(doc, sheetId);
-  const all = collectAllTopics(sheet);
-  const map = new Map<string, string>();
-  for (const [id, topic] of all) {
-    map.set(id, computeTopicHash(topic));
-  }
-  return map;
-}
-
 /**
  * Multi-pass UTF-8 byte budget trimmer so an AI-synthesized deck never silently
  * exceeds the persistence cap (`PITCH_DECK_MAX_JSON_BYTES`, 128 KiB) and gets
@@ -170,6 +160,24 @@ function buildTopicHashMap(doc: MindmapDocument, sheetId?: string): Map<string, 
 function enforcePitchDeckByteBudget(deck: PitchDeckV2): PitchDeckV2 {
   if (getPitchDeckJsonByteLength(deck) <= PITCH_DECK_MAX_JSON_BYTES) return deck;
   const trimmed: PitchDeckV2 = structuredClone(deck);
+  const originalFooter = trimmed.slides[0]?.footerTakeaway;
+  const notice = isChineseLocale(deck.intent?.language ?? getLocale())
+    ? "已按 128 KiB 上限精简；部分内容未纳入，请核对原始资料。"
+    : "128 KiB limit reached; some content is omitted. Review the original sources.";
+  const fitsBudget = () => {
+    const cover = trimmed.slides[0];
+    if (cover) {
+      // Reapply after every compaction pass so truncating a footer cannot hide
+      // the disclosure. Existing unresolved footer evidence remains unresolved.
+      cover.footerTakeaway = {
+        ...originalFooter,
+        text: [originalFooter?.text.slice(0, 400), notice].filter(Boolean).join("\n"),
+        epistemic: originalFooter?.epistemic ?? "synthesis",
+        sourceRefs: originalFooter?.sourceRefs ?? [],
+      };
+    }
+    return getPitchDeckJsonByteLength(trimmed) <= PITCH_DECK_MAX_JSON_BYTES;
+  };
 
   // Pass 1: Trim long overflowText and non-essential speakerNotes transition/opening hooks
   for (const slide of trimmed.slides) {
@@ -180,7 +188,7 @@ function enforcePitchDeckByteBudget(deck: PitchDeckV2): PitchDeckV2 {
       slide.speakerNotes.talkingPoints = slide.speakerNotes.talkingPoints.slice(0, 4);
     }
   }
-  if (getPitchDeckJsonByteLength(trimmed) <= PITCH_DECK_MAX_JSON_BYTES) return trimmed;
+  if (fitsBudget()) return trimmed;
 
   // Pass 2: Trim speakerNotes text aggressively & cap qaBrief
   if (trimmed.qaBrief && trimmed.qaBrief.length > 5) {
@@ -199,7 +207,7 @@ function enforcePitchDeckByteBudget(deck: PitchDeckV2): PitchDeckV2 {
       .slice(0, 4)
       .map((c) => c.slice(0, 160));
   }
-  if (getPitchDeckJsonByteLength(trimmed) <= PITCH_DECK_MAX_JSON_BYTES) return trimmed;
+  if (fitsBudget()) return trimmed;
 
   // Pass 3: Drop qaBrief and speakerNotes details while preserving on-slide content
   delete trimmed.qaBrief;
@@ -208,7 +216,7 @@ function enforcePitchDeckByteBudget(deck: PitchDeckV2): PitchDeckV2 {
     slide.speakerNotes.talkingPoints = [];
     slide.speakerNotes.caveatsAndSources = slide.speakerNotes.caveatsAndSources.slice(0, 2);
   }
-  if (getPitchDeckJsonByteLength(trimmed) <= PITCH_DECK_MAX_JSON_BYTES) return trimmed;
+  if (fitsBudget()) return trimmed;
 
   // Pass 4: Compact GroundedText body strings progressively
   for (const maxText of [240, 140, 80]) {
@@ -236,7 +244,7 @@ function enforcePitchDeckByteBudget(deck: PitchDeckV2): PitchDeckV2 {
         slide.footerTakeaway.text = slide.footerTakeaway.text.slice(0, maxText);
       }
     }
-    if (getPitchDeckJsonByteLength(trimmed) <= PITCH_DECK_MAX_JSON_BYTES) return trimmed;
+    if (fitsBudget()) return trimmed;
   }
 
   return trimmed;
@@ -244,7 +252,7 @@ function enforcePitchDeckByteBudget(deck: PitchDeckV2): PitchDeckV2 {
 
 /**
  * Smartly pre-fills a `PitchIntentConfig` from `sheet.intent` and the Stage 0
- * `PitchSignalDigest` (0ms, offline).
+ * `PitchSignalDigest` offline.
  */
 export function defaultPitchIntentForSheet(
   doc: MindmapDocument,
@@ -432,7 +440,7 @@ export async function generatePitchOutline(
 /**
  * Stage 2 + Stage 3 Client Action: Streams per-slide synthesis for an approved
  * `PitchOutline`, supports partial-deck resume (`existingSlides` / `startSlideIndex`),
- * attaches fresh `computeTopicHash` fingerprints, runs Stage 3 `verifyPitchDeck`
+ * attaches the shared source fingerprints, runs Stage 3 `verifyPitchDeck`
  * ONCE on raw slides (no double-verification corruption), and enforces the
  * `PITCH_DECK_MAX_JSON_BYTES` UTF-8 persistence cap via `getPitchDeckJsonByteLength`
  * + `PitchDeckV2Schema`.
@@ -462,29 +470,46 @@ export async function synthesizePitchDeck(
   } = opts;
   const sheet = resolveSheet(doc, sheetId);
   const locale = opts.locale ?? intent.language ?? getLocale();
+  if (!PitchOutlineSchema.safeParse(outline).success) {
+    throw new AiClientError("INVALID_REQUEST", isChineseLocale(locale)
+      ? "请先确认有效的演示大纲。" : "A valid approved presentation outline is required.");
+  }
+  const expectedTotal = outline.slides.length;
+  const startIndex = opts.startSlideIndex ?? existingSlides.length;
+  if (!Number.isInteger(startIndex) || startIndex < 0 || startIndex > expectedTotal || startIndex > existingSlides.length) {
+    throw new AiClientError("INVALID_REQUEST", isChineseLocale(locale)
+      ? "无法从指定位置继续生成：已保存的页面前缀不完整。" : "Cannot resume from this index: the saved slide prefix is incomplete.");
+  }
+  const checkAborted = () => {
+    if (signal?.aborted) throw new AiClientError("ABORTED", "Request aborted");
+  };
+  checkAborted();
   const digest = extractPitchSignals(doc, sheet.id);
   const signalDigest = serializePitchSignalDigest(digest, 16_000);
-  const topicHashMap = buildTopicHashMap(doc, sheet.id);
+  const topicHashMap = new Map(Object.entries(digest.topicHashes));
   // Precompute grounding context (rebuilt dynamically if Worker streams verified `pitch_web_context`)
   let webContext: PitchWebContextEventData | undefined;
   let groundingContext = buildPitchGroundingContext(digest, { contextNotes, sourcePassages });
 
-  const maxAllowedSlides = Math.min(PITCH_DECK_MAX_SLIDES, Math.max(outline.slides.length, existingSlides.length));
-  const clampedStart =
-    opts.startSlideIndex !== undefined
-      ? Math.max(0, Math.min(outline.slides.length, existingSlides.length, opts.startSlideIndex))
-      : Math.max(0, Math.min(outline.slides.length, existingSlides.length));
-
   // Keep raw unverified slides in `rawSlidesByIndex` so final `verifyPitchDeck` runs ONCE
   // cleanly without double-verifying already-mutated slides!
   const rawSlidesByIndex = new Map<number, PitchSlideV2>();
-  for (let i = 0; i < clampedStart && i < existingSlides.length; i++) {
-    rawSlidesByIndex.set(i, attachTopicHashesToSlide(existingSlides[i], topicHashMap));
+  const slideIds = new Set<string>();
+  for (let i = 0; i < startIndex; i++) {
+    const parsed = PitchSlideV2Schema.safeParse(existingSlides[i]);
+    if (!parsed.success || slideIds.has(parsed.data.slideId)) {
+      throw new AiClientError("INVALID_REQUEST", isChineseLocale(locale)
+        ? "无法继续生成：已保存页面无效或含重复标识。" : "Cannot resume: saved slides are invalid or have duplicate identifiers.");
+    }
+    // Resuming does not regenerate the prefix. Keep its recorded source version
+    // so edits made since the interrupted run still require review.
+    rawSlidesByIndex.set(i, parsed.data);
+    slideIds.add(parsed.data.slideId);
   }
 
   let qaBrief: PitchQaItem[] | undefined;
 
-  if (clampedStart < outline.slides.length) {
+  if (startIndex < expectedTotal) {
     for await (const ev of transport.stream(
       {
         tier: "pro",
@@ -499,9 +524,9 @@ export async function synthesizePitchDeck(
           signalDigest,
           outline,
           ...(contextNotes?.trim() ? { contextNotes: contextNotes.trim().slice(0, 4_000) } : {}),
-          ...(clampedStart > 0
+          ...(startIndex > 0
             ? {
-                startSlideIndex: clampedStart,
+                startSlideIndex: startIndex,
                 existingSlideTitles: Array.from(rawSlidesByIndex.values()).map((s) => s.headline),
               }
             : {}),
@@ -509,6 +534,7 @@ export async function synthesizePitchDeck(
       },
       signal,
     )) {
+      checkAborted();
       onEvent?.(ev);
       if (ev.event === "status") {
         onStatus?.(ev.data.stage);
@@ -523,24 +549,21 @@ export async function synthesizePitchDeck(
           verifiedImageUrls: ev.data.images.map((img) => img.imageUrl),
         });
       } else if (ev.event === "pitch_slide") {
-        const parsed = PitchSlideV2Schema.safeParse(ev.data.slide);
-        if (!parsed.success) continue;
-        const rawSlide = attachTopicHashesToSlide(parsed.data, topicHashMap);
-
-        // Bound `ev.data.index` cleanly within [0, maxAllowedSlides - 1]
-        const rawIdx =
-          typeof ev.data.index === "number" && Number.isInteger(ev.data.index) && ev.data.index >= 0
-            ? ev.data.index
-            : rawSlidesByIndex.size;
-        const targetIdx =
-          rawIdx < maxAllowedSlides
-            ? rawIdx
-            : rawSlidesByIndex.size < PITCH_DECK_MAX_SLIDES
-              ? rawSlidesByIndex.size
-              : -1;
-        if (targetIdx < 0) continue;
-
+        const parsed = PitchSlideEventDataSchema.safeParse(ev.data);
+        if (!parsed.success) {
+          throw new AiClientError("INVALID_OUTPUT", isChineseLocale(locale)
+            ? "AI 返回了无效的演示页面或页码，请重试。" : "AI returned an invalid presentation slide or index. Please retry.");
+        }
+        const { index: targetIdx, total, slide } = parsed.data;
+        if (total !== expectedTotal || targetIdx < startIndex || targetIdx >= expectedTotal ||
+            rawSlidesByIndex.has(targetIdx) || slideIds.has(slide.slideId)) {
+          throw new AiClientError("INVALID_OUTPUT", isChineseLocale(locale)
+            ? "AI 页面与已确认大纲不一致，或包含重复页面，请重试。"
+            : "AI slides do not match the approved outline or contain duplicate pages. Please retry.");
+        }
+        const rawSlide = attachTopicHashesToSlide(slide, topicHashMap);
         rawSlidesByIndex.set(targetIdx, rawSlide);
+        slideIds.add(slide.slideId);
 
         // Produce a grounded live preview without storing the mutated copy into rawSlidesByIndex
         if (onSlide) {
@@ -552,9 +575,11 @@ export async function synthesizePitchDeck(
           onSlide(
             preview.slide,
             targetIdx,
-            Math.max(outline.slides.length, Math.min(PITCH_DECK_MAX_SLIDES, ev.data.total ?? outline.slides.length)),
+            expectedTotal,
           );
         }
+      } else if (ev.event === "error") {
+        throw new AiClientError(ev.data.code, ev.data.message);
       } else if (ev.event === "pitch_qa") {
         const validQa: PitchQaItem[] = [];
         for (const item of ev.data.qaBrief ?? []) {
@@ -576,19 +601,18 @@ export async function synthesizePitchDeck(
     }
   }
 
-  const orderedSlides = Array.from(rawSlidesByIndex.entries())
-    .sort(([a], [b]) => a - b)
-    .slice(0, PITCH_DECK_MAX_SLIDES)
-    .map(([, s]) => attachTopicHashesToSlide(s, topicHashMap));
-
-  if (orderedSlides.length === 0) {
+  checkAborted();
+  const missingIndices = Array.from({ length: expectedTotal }, (_, index) => index)
+    .filter((index) => !rawSlidesByIndex.has(index));
+  if (missingIndices.length) {
     throw new AiClientError(
       "INVALID_OUTPUT",
       !isChineseLocale(locale)
-        ? "AI stream ended without generating any presentation slides."
-        : "AI 流已结束，但未生成任何演示页面。",
+        ? `AI stream ended with an incomplete presentation: received ${rawSlidesByIndex.size} of ${expectedTotal} slides. Missing slides: ${missingIndices.map((index) => index + 1).join(", ")}.`
+        : `AI 生成未完成：已收到 ${rawSlidesByIndex.size}/${expectedTotal} 页，缺少第 ${missingIndices.map((index) => index + 1).join("、")} 页。`,
     );
   }
+  const orderedSlides = Array.from({ length: expectedTotal }, (_, index) => rawSlidesByIndex.get(index)!);
 
   const now = new Date().toISOString();
   const rawDeck: PitchDeckV2 = {
@@ -626,8 +650,35 @@ export async function synthesizePitchDeck(
 
   const hashedDeck: PitchDeckV2 = {
     ...verification.deck,
-    slides: verification.deck.slides.map((s) => attachTopicHashesToSlide(s, topicHashMap)),
+    slides: verification.deck.slides.map((s, index) => index < startIndex
+      ? { ...s, sourceTopicIds: [...existingSlides[index].sourceTopicIds], sourceHashes: { ...existingSlides[index].sourceHashes } }
+      : attachTopicHashesToSlide(s, topicHashMap)),
   };
+  if (startIndex > 0) {
+    const originalPrefix = { ...rawDeck, slides: orderedSlides.slice(0, startIndex) };
+    const verifiedPrefix = { ...hashedDeck, slides: hashedDeck.slides.slice(0, startIndex) };
+    const originalStatus = computeDeckStaleness(originalPrefix, sheet);
+    const verifiedStatus = computeDeckStaleness(verifiedPrefix, sheet);
+    for (let index = 0; index < startIndex; index++) {
+      const original = orderedSlides[index];
+      const verified = hashedDeck.slides[index];
+      const before = originalStatus[original.slideId];
+      const after = verifiedStatus[verified.slideId];
+      // Verification can prune an invalid body ref or move it into plain notes.
+      // Keep a bounded dependency anchor when that would conceal old provenance.
+      const missingId = before === "deleted" && after !== "deleted"
+        ? [...collectPitchSlideSourceTopicIds(original), ...Object.keys(original.sourceHashes)]
+          .find((id) => !topicHashMap.has(id))
+        : undefined;
+      if (missingId) {
+        verified.sourceTopicIds = [...verified.sourceTopicIds.filter((id) => id !== missingId).slice(0, 39), missingId];
+      } else if (before === "updated" && after === "fresh") {
+        verified.sourceTopicIds = [...verified.sourceTopicIds.filter((id) => id !== sheet.rootTopic.id).slice(0, 39), sheet.rootTopic.id];
+        verified.sourceHashes = Object.fromEntries(Object.entries(verified.sourceHashes).slice(0, 39));
+        verified.sourceHashes[sheet.rootTopic.id] = "";
+      }
+    }
+  }
 
   // Enforce the UTF-8 persistence budget (`PITCH_DECK_MAX_JSON_BYTES`) + schema validation before returning
   const budgetedDeck = enforcePitchDeckByteBudget(hashedDeck);
@@ -689,7 +740,7 @@ export async function runPitchSlideOp(
 
   const digest = extractPitchSignals(doc, sheet.id);
   const signalDigest = serializePitchSignalDigest(digest, 16_000);
-  const topicHashMap = buildTopicHashMap(doc, sheet.id);
+  const topicHashMap = new Map(Object.entries(digest.topicHashes));
   let groundingContext = buildPitchGroundingContext(digest, { contextNotes, sourcePassages });
 
   let patchedSlide: PitchSlideV2 | null = null;

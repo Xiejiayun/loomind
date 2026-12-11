@@ -634,6 +634,20 @@ export const PitchSpeakerNotesSchema = z.object({
   estimatedSeconds: z.number().int().min(10).max(900).optional(),
 });
 
+export interface PitchGroundingWarning {
+  /** Stable surface identity; overflow warnings survive removal from the visible layout. */
+  key: string;
+  message: string;
+  /** Content identity prevents an unrelated replacement at the same position clearing a warning. */
+  claimKey?: string;
+}
+
+export const PitchGroundingWarningSchema = z.object({
+  key: z.string().min(1).max(160),
+  message: z.string().min(1).max(240),
+  claimKey: z.string().regex(/^claim:[a-f0-9]{16}$/).optional(),
+});
+
 export interface PitchSlideV2 {
   slideId: string;
   archetype: SlideArchetype;
@@ -645,6 +659,7 @@ export interface PitchSlideV2 {
   subheadline?: string;
   blocks: SlideBlock[];
   footerTakeaway?: GroundedText;
+  groundingWarnings?: PitchGroundingWarning[];
   speakerNotes: PitchSpeakerNotes;
   sourceTopicIds: string[];
   sourceHashes: Record<string, string>;
@@ -663,6 +678,7 @@ export const PitchSlideV2Schema = z.object({
   subheadline: z.string().max(280).optional(),
   blocks: z.array(SlideBlockSchema).max(4),
   footerTakeaway: GroundedTextSchema.optional(),
+  groundingWarnings: z.array(PitchGroundingWarningSchema).max(10).optional(),
   speakerNotes: PitchSpeakerNotesSchema,
   sourceTopicIds: z.array(z.string().min(1).max(80)).max(40),
   sourceHashes: z.record(z.string().max(80), z.string().max(64)),
@@ -770,6 +786,7 @@ function hasInlineImageOrSvgPayload(deck: PitchDeckV2): boolean {
   if (checkText(deck.title) || checkText(deck.subtitle) || checkText(deck.governingThought)) return true;
   for (const slide of deck.slides) {
     if (checkText(slide.headline) || checkText(slide.subheadline) || checkText(slide.eyebrow)) return true;
+    if (slide.groundingWarnings?.some((warning) => checkText(warning.message) || checkText(warning.key))) return true;
     if (checkText(slide.footerTakeaway?.text)) return true;
     if (
       checkText(slide.speakerNotes.openingHook) ||

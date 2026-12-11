@@ -7,6 +7,7 @@ import {
   isChineseLocale,
   PITCH_STAGE_HEIGHT_PX,
   PITCH_STAGE_WIDTH_PX,
+  reconcilePitchGroundingWarnings,
   renderSubtreeToSvg,
   type ComputedBlockRect,
   type GroundedText,
@@ -739,8 +740,10 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
     updater: (block: SlideBlock) => SlideBlock,
   ) => {
     if (!onPatchSlide) return;
+    const blocks = slide.blocks.map((b) => (b.id === blockId ? updater(b) : b));
     onPatchSlide({
-      blocks: slide.blocks.map((b) => (b.id === blockId ? updater(b) : b)),
+      blocks,
+      groundingWarnings: reconcilePitchGroundingWarnings(slide, { ...slide, blocks }),
       speakerNotes: {
         ...slide.speakerNotes,
         caveatsAndSources: mergeGapResearchSpeakerCaveats(
@@ -3622,7 +3625,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
           zIndex: 1,
         }}
       >
-        <div className="min-w-0 flex-1 truncate">
+        <div className="min-w-0 truncate" style={{ width: computed.footerTextRect.w, flexShrink: 1 }}>
           {s.footerTakeaway ? (
             <span
               style={{
@@ -3657,13 +3660,42 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
             <span>{doc.sheets.find((sh) => sh.id === (sheetId ?? doc.activeSheetId))?.title ?? ""}</span>
           )}
         </div>
+        {computed.footerWarningRect && (
+          <span
+            data-pitch-verification-warning="true"
+            role="note"
+            title={computed.grounding.warnings.map((warning) => warning.message).join("\n")}
+            aria-label={`${isZh ? "需核实" : "Needs verification"}: ${computed.grounding.warnings.map((warning) => warning.message).join("; ")}`}
+            style={{
+              width: computed.footerWarningRect.w,
+              height: computed.footerWarningRect.h,
+              flexShrink: 0,
+              display: "inline-flex",
+              alignItems: "center",
+              justifyContent: "center",
+              gap: 8,
+              borderRadius: 6,
+              border: "1px solid #D97706",
+              color: "#78350F",
+              backgroundColor: "#FEF3C7",
+              fontSize: pt(11),
+              fontWeight: 700,
+              whiteSpace: "nowrap",
+            }}
+          >
+            <span aria-hidden="true">!</span>
+            {isZh ? "需核实" : "Needs verification"}
+          </span>
+        )}
         <div
           style={{
             fontFamily: theme.fontMono,
             fontWeight: 700,
+            width: computed.footerCounterRect.w,
             flexShrink: 0,
             display: "flex",
             alignItems: "center",
+            justifyContent: "flex-end",
             gap: 10,
           }}
         >

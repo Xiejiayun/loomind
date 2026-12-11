@@ -33,7 +33,7 @@ import {
   type VisualMediaSlideBlock,
 } from "./schema.js";
 import {
-  computeTopicHash,
+  computePitchTopicHashes,
   extractPitchSignals,
   filterMeaningfulIntentCriteria,
   getMeaningfulIntentGoal,
@@ -148,7 +148,7 @@ function pickHashes(
   allHashes: Record<string, string>,
 ): Record<string, string> {
   const out: Record<string, string> = {};
-  for (const id of topicIds.slice(0, 24)) {
+  for (const id of topicIds.slice(0, 40)) {
     if (allHashes[id]) out[id] = allHashes[id];
   }
   return out;
@@ -1231,6 +1231,9 @@ function buildSynthesisClosingSlide(
 
   const sourceIds = Array.from(
     new Set([
+      // This page consumes sheet-wide relationships and rollups, including newly
+      // introduced blockers that are not among its previously selected rows.
+      digest.rootTopicId,
       ...digest.tasks.blockedItems.map((b) => b.topicId),
       ...digest.gaps.flatMap((g) => g.topicIds),
     ]),
@@ -1732,8 +1735,13 @@ export function scoreDeckRhythm(slides: PitchSlideV2[]): DeckRhythmScore {
  *  - Alternates variants or converts compatible consecutive duplicates (`bento-grid` <-> `structured-list`,
  *    `media-right` <-> `media-left`, `diagram-right-60` <-> `diagram-left-60`, etc.),
  *  - Inserts a `section-divider` visual breather for decks >= 8 slides if no breather exists or dense run >= 5.
+ *    Callers preserving an approved outline can disable insertion with `insertSectionDivider: false`.
  */
-export function optimizeDeckRhythm(slides: PitchSlideV2[], locale: Locale = "en"): PitchSlideV2[] {
+export function optimizeDeckRhythm(
+  slides: PitchSlideV2[],
+  locale: Locale = "en",
+  options?: { insertSectionDivider?: boolean },
+): PitchSlideV2[] {
   const isZh = isChineseLocale(locale);
   const out = slides.map((s) => ({ ...s, blocks: [...s.blocks] }));
 
@@ -1798,7 +1806,7 @@ export function optimizeDeckRhythm(slides: PitchSlideV2[], locale: Locale = "en"
   }
 
   // Insert a visual breather section-divider for decks >= 8 slides if missing or long dense run
-  if (out.length >= 8 && out.length < PITCH_DECK_MAX_SLIDES && !out.some((s) => s.archetype === "section-divider")) {
+  if (options?.insertSectionDivider !== false && out.length >= 8 && out.length < PITCH_DECK_MAX_SLIDES && !out.some((s) => s.archetype === "section-divider")) {
     const mid = Math.floor(out.length / 2);
     const anchor = out[mid] ?? out[0];
     out.splice(mid, 0, {
@@ -1821,7 +1829,7 @@ export function optimizeDeckRhythm(slides: PitchSlideV2[], locale: Locale = "en"
         estimatedSeconds: 15,
       },
       sourceTopicIds: anchor.sourceTopicIds.slice(0, 1),
-      sourceHashes: {},
+      sourceHashes: pickHashes(anchor.sourceTopicIds.slice(0, 1), anchor.sourceHashes),
     });
   }
 
@@ -1884,7 +1892,7 @@ function compileAuthoredPitchPlan(
   const digest = extractPitchSignals({ ...doc, sheets: [safeSheet], activeSheetId: safeSheet.id }, safeSheet.id);
   // Overrides are presentation copy, not edits to the underlying source. Keep
   // source freshness anchored to the real document, including repeated entries.
-  digest.topicHashes = Object.fromEntries([...topicMap].map(([id, topic]) => [id, computeTopicHash(topic)]));
+  digest.topicHashes = computePitchTopicHashes(sheet);
   const isZh = inferContentIsZh(digest, locale);
   const slides: PitchSlideV2[] = [buildHeroCoverSlide(safeSheet, digest, isZh, new Set())];
   if (entries.length === 0) {

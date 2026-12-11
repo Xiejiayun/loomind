@@ -3,6 +3,7 @@ import {
   compileSmartPitchDeck,
   computeDeckLayout,
   computeDeckStaleness,
+  computePitchTopicHashes,
   computeTopicHash,
   createDocument,
   createRichText,
@@ -136,7 +137,7 @@ describe("offline Pitch content fidelity", () => {
     expect(JSON.stringify(deck.slides[3])).not.toContain("Old B note");
     expect(JSON.stringify(deck)).not.toContain("PRIVATE");
     expect(deck.slides[1].sourceHashes.b).toBe(computeTopicHash(b));
-    expect(deck.slides[0].sourceHashes.root).toBe(computeTopicHash(sheet.rootTopic));
+    expect(deck.slides[0].sourceHashes.root).toBe(computePitchTopicHashes(sheet).root);
     expect(Object.values(computeDeckStaleness(deck, sheet)).every((status) => status === "fresh")).toBe(true);
     expect(JSON.stringify(doc)).toBe(before);
     expectValid(deck);

@@ -13,6 +13,7 @@ import {
   type TopicPropertyKind,
 } from "../model/document.js";
 import { collectAllTopics } from "../model/invariants.js";
+import { collectPitchSlideGrounding, collectPitchSlideSourceTopicIds, getPitchGroundedTextEntries, limitPitchGroundingWarnings } from "./grounding.js";
 import type { PitchDeckV2, QuadrantPosition, SlideChartSeries, SlideSourceRef } from "./schema.js";
 
 // ============================================================================
@@ -311,12 +312,12 @@ function countWordsOrChars(text: string): number {
   return cjk + latinWords;
 }
 
-/**
- * Computes a short, deterministic SHA-256 prefix (12 hex chars) capturing all
- * presentation-relevant content fields of a MindmapTopic (excluding children).
- */
-export function computeTopicHash(topic: MindmapTopic): string {
-  const payload = JSON.stringify({
+function hashPitchPayload(payload: unknown): string {
+  return `v2:${bytesToHex(sha256(utf8Encoder.encode(JSON.stringify(payload)))).slice(0, 12)}`;
+}
+
+function topicContentForHash(topic: MindmapTopic) {
+  return {
     t: richTextToPlainText(topic.title),
     sub: topic.subtitle ?? "",
     st: topic.structure ?? "",
@@ -331,11 +332,128 @@ export function computeTopicHash(topic: MindmapTopic): string {
     cit: (topic.provenance?.citations ?? []).map((c) => ({
       id: c.id,
       s: c.sourceName,
+      k: c.sourceKind,
       l: c.locator ?? "",
       q: c.quote ?? "",
+      u: c.url ?? "",
+      p: c.page,
+      paragraph: c.paragraph,
+      firstLine: c.firstLine,
+      lastLine: c.lastLine,
     })),
+  };
+}
+
+function hashTopicForest(
+  roots: MindmapTopic[],
+  contexts?: Map<string, unknown>,
+): Record<string, string> {
+  const hashes: Record<string, string> = Object.create(null);
+  const visit = (topic: MindmapTopic): string => {
+    // Hash each node once, after its children; never serialize a whole subtree.
+    const children = topic.children.map((child) => [child.id, visit(child)]);
+    const context = contexts?.get(topic.id);
+    return hashes[topic.id] = hashPitchPayload({
+      ...topicContentForHash(topic), children, ...(context === undefined ? {} : { context }),
+    });
+  };
+  for (const root of roots) visit(root);
+  return hashes;
+}
+
+/** Hashes a topic's semantic subtree, including ordered child identities. */
+export function computeTopicHash(topic: MindmapTopic): string {
+  return hashTopicForest([topic])[topic.id];
+}
+
+/**
+ * Computes all source fingerprints in O(topics + source text + metadata).
+ * Sheet-aware hashes additionally track summary scope and global interpretation;
+ * pure presentation styling and collapse/position state do not affect freshness.
+ */
+export function computePitchTopicHashes(sheet: MindmapSheet): Record<string, string> {
+  const roots = [sheet.rootTopic, ...sheet.floatingTopics, ...sheet.summaries.map((summary) => summary.topic)];
+  const pureHashes = hashTopicForest(roots);
+  const topics = collectAllTopics(sheet);
+  const contexts = new Map<string, { summaries?: string[]; coverage?: string; firstSummary?: string; scope?: unknown; sheet?: unknown }>();
+  const contextFor = (id: string) => {
+    let context = contexts.get(id);
+    if (!context) { context = {}; contexts.set(id, context); }
+    return context;
+  };
+  const rangeEvents = new Map<string, Map<number, bigint>>();
+  const summaryRanges = new Map<string, Array<{ start: number; end: number; signature: string }>>();
+  const summarySignatures = sheet.summaries.map((summary) => {
+    const scope = [summary.parentId, summary.startIndex, summary.endIndex];
+    contextFor(summary.topic.id).scope = scope;
+    const signature = hashPitchPayload([summary.id, scope, pureHashes[summary.topic.id]]);
+    const parentContext = contextFor(summary.parentId);
+    (parentContext.summaries ??= []).push(signature);
+
+    const parent = topics.get(summary.parentId);
+    if (parent) {
+      const start = Math.max(0, summary.startIndex);
+      const end = Math.min(parent.children.length, summary.endIndex + 1);
+      if (start < end) {
+        const events = rangeEvents.get(parent.id) ?? new Map<number, bigint>();
+        rangeEvents.set(parent.id, events);
+        const ranges = summaryRanges.get(parent.id) ?? [];
+        ranges.push({ start, end, signature });
+        summaryRanges.set(parent.id, ranges);
+        const fingerprint = BigInt(`0x${signature.slice(3)}`);
+        events.set(start, (events.get(start) ?? 0n) ^ fingerprint);
+        events.set(end, (events.get(end) ?? 0n) ^ fingerprint);
+      }
+    }
+    return signature;
   });
-  return bytesToHex(sha256(utf8Encoder.encode(payload))).slice(0, 12);
+  // Range events attach summary dependencies only to covered children without
+  // walking each range. XOR compactly fingerprints membership, while the first
+  // applicable summary tracks copy selection independently of unrelated ordering.
+  for (const [parentId, events] of rangeEvents) {
+    const children = topics.get(parentId)!.children;
+    let active = 0n;
+    children.forEach((child, index) => {
+      active ^= events.get(index) ?? 0n;
+      if (active !== 0n) contextFor(child.id).coverage = active.toString(16);
+    });
+    // Skip assigned children so even heavily overlapping ranges assign each
+    // child's first summary once; path compression avoids repeated range scans.
+    const next = Array.from({ length: children.length + 1 }, (_, index) => index);
+    const nextUnassigned = (index: number): number => {
+      let end = index;
+      while (next[end] !== end) end = next[end];
+      while (next[index] !== end) {
+        const following = next[index];
+        next[index] = end;
+        index = following;
+      }
+      return end;
+    };
+    for (const range of summaryRanges.get(parentId)!) {
+      for (let index = nextUnassigned(range.start); index < range.end; index = next[index]) {
+        contextFor(children[index].id).firstSummary = range.signature;
+        next[index] = nextUnassigned(index + 1);
+      }
+    }
+  }
+  const intent = sheet.intent;
+  contextFor(sheet.rootTopic.id).sheet = {
+    structure: sheet.structure,
+    fallbackTitle: richTextToPlainText(sheet.rootTopic.title).trim() ? undefined : sheet.title,
+    intent: intent ? {
+      goal: intent.goal, scenario: intent.scenario, audience: intent.audience,
+      tone: intent.tone, granularity: intent.granularity, constraints: intent.constraints,
+      criteria: intent.criteria, sourceSummary: intent.sourceSummary,
+    } : undefined,
+    summaries: summarySignatures,
+    floating: sheet.floatingTopics.map((topic) => [topic.id, pureHashes[topic.id]]),
+    relationships: sheet.relationships.map((relationship) => [
+      relationship.id, relationship.fromId, relationship.toId, relationship.semanticKind, relationship.title,
+    ]),
+    boundaries: sheet.boundaries.map((boundary) => [boundary.id, boundary.target, boundary.title]),
+  };
+  return hashTopicForest(roots, contexts);
 }
 
 /**
@@ -346,22 +464,27 @@ export function computeDeckStaleness(
   deck: PitchDeckV2,
   sheet: MindmapSheet,
 ): Record<string, "fresh" | "updated" | "deleted"> {
-  const topicMap = collectAllTopics(sheet);
-  const hashCache = new Map<string, string>();
-  const getTopicHash = (topicId: string): string | null => {
-    const cached = hashCache.get(topicId);
-    if (cached !== undefined) return cached;
-    const topic = topicMap.get(topicId);
-    if (!topic) return null;
-    const computed = computeTopicHash(topic);
-    hashCache.set(topicId, computed);
-    return computed;
+  const currentHashes = computePitchTopicHashes(sheet);
+  const parents = new Map<string, string>();
+  const indexParents = (topic: MindmapTopic, parentId?: string) => {
+    if (parentId) parents.set(topic.id, parentId);
+    for (const child of topic.children) indexParents(child, topic.id);
   };
+  indexParents(sheet.rootTopic);
+  // The contextual root fingerprint also covers the independent sheet forests.
+  for (const topic of [...sheet.floatingTopics, ...sheet.summaries.map((summary) => summary.topic)]) {
+    indexParents(topic, sheet.rootTopic.id);
+  }
 
   const result: Record<string, "fresh" | "updated" | "deleted"> = {};
   for (const slide of deck.slides) {
     const hashKeys = Object.keys(slide.sourceHashes);
-    const refIds = new Set<string>([...slide.sourceTopicIds, ...hashKeys]);
+    const usesRelationships = getPitchGroundedTextEntries(slide)
+      .some(({ grounded }) => grounded.sourceRefs.some((ref) => ref.field === "relationship"));
+    const refIds = new Set<string>([
+      ...collectPitchSlideSourceTopicIds(slide), ...hashKeys,
+      ...(usesRelationships ? [sheet.rootTopic.id] : []),
+    ]);
     if (refIds.size === 0) {
       result[slide.slideId] = "fresh";
       continue;
@@ -370,16 +493,20 @@ export function computeDeckStaleness(
     let anyDeleted = false;
     let anyUpdated = false;
     for (const topicId of refIds) {
-      if (!topicMap.has(topicId)) {
+      if (!Object.hasOwn(currentHashes, topicId)) {
         anyDeleted = true;
         break;
       }
       const recorded = slide.sourceHashes[topicId];
       if (recorded) {
-        const current = getTopicHash(topicId);
-        if (current !== recorded) {
-          anyUpdated = true;
-        }
+        // Old own-topic hashes cannot establish subtree freshness.
+        if (currentHashes[topicId] !== recorded) anyUpdated = true;
+      } else {
+        // Bounded page-level metadata may retain an ancestor instead of every
+        // referenced descendant. Its hash is checked independently in this loop.
+        let ancestor = parents.get(topicId);
+        while (ancestor && !slide.sourceHashes[ancestor]) ancestor = parents.get(ancestor);
+        if (!ancestor) anyUpdated = true;
       }
     }
 
@@ -419,66 +546,20 @@ export function inspectPitchExportReadiness(
   let placeholderCount = 0;
   let externalImageCount = 0;
 
-  const isPlaceholderText = (gt?: { epistemic: string; text: string; groundingWarning?: string }) =>
-    Boolean(
-      gt &&
-        (gt.epistemic === "placeholder" ||
-          Boolean(gt.groundingWarning) ||
-          /\[TBD\]|\[待核验\]|\[待验证\]/i.test(gt.text)),
-    );
-
   for (const slide of deck.slides) {
     if (slide.hidden) continue;
     const status = staleness[slide.slideId];
     if (status === "updated") staleUpdatedSlideIds.push(slide.slideId);
     else if (status === "deleted") staleDeletedSlideIds.push(slide.slideId);
 
-    let slidePlaceholders = 0;
+    const slidePlaceholders = collectPitchSlideGrounding(slide).count;
     let slideExternalImages = 0;
-    const check = (gt?: { epistemic: string; text: string; groundingWarning?: string }) => {
-      if (isPlaceholderText(gt)) slidePlaceholders += 1;
-    };
-
     for (const block of slide.blocks) {
-      switch (block.kind) {
-        case "cards":
-          for (const item of block.items) check(item.body);
-          break;
-        case "table":
-          for (const row of block.rows) {
-            for (const cell of row.cells) check(cell);
-          }
-          break;
-        case "timeline":
-          for (const item of block.items) check(item.detail);
-          break;
-        case "callout":
-          check(block.content);
-          break;
-        case "bullets":
-          for (const item of block.items) check(item.detail);
-          break;
-        case "subtree-diagram":
-          check(block.caption);
-          break;
-        case "quote":
-          check(block.implication);
-          break;
-        case "visual-media":
-          check(block.caption);
-          if (assets && block.resourceId) {
-            const asset = assets[block.resourceId];
-            if (asset && !asset.dataBase64 && asset.externalUrl) {
-              slideExternalImages += 1;
-            }
-          }
-          break;
-        case "quadrant":
-          for (const item of block.items) check(item.rationale);
-          break;
+      if (block.kind === "visual-media" && assets && block.resourceId) {
+        const asset = assets[block.resourceId];
+        if (asset && !asset.dataBase64 && asset.externalUrl) slideExternalImages += 1;
       }
     }
-    check(slide.footerTakeaway);
 
     if (slidePlaceholders > 0) {
       placeholderCount += slidePlaceholders;
@@ -540,6 +621,10 @@ export function guardStalePitchSlidesForDelivery(
 
       return {
         ...slide,
+        groundingWarnings: limitPitchGroundingWarnings([
+          { key: "source:stale", message: caveat },
+          ...(slide.groundingWarnings ?? []).filter((warning) => warning.key !== "source:stale"),
+        ]),
         headlineEpistemic: slide.headlineEpistemic === "source" ? "synthesis" : slide.headlineEpistemic,
         blocks: slide.blocks.map((block) => {
           switch (block.kind) {
@@ -1232,7 +1317,7 @@ export function extractPitchSignals(doc: MindmapDocument, sheetId?: string): Pit
   const allTopics = new Map<string, MindmapTopic>();
   const titleById = new Map<string, string>();
 
-  const topicHashes: Record<string, string> = {};
+  const topicHashes = computePitchTopicHashes(sheet);
   const topicBriefs: PitchTopicBrief[] = [];
   const callouts: PitchCalloutSignal[] = [];
   const labels: Record<string, number> = {};
@@ -1321,8 +1406,7 @@ export function extractPitchSignals(doc: MindmapDocument, sheetId?: string): Pit
 
     const title = richTextToPlainText(topic.title).trim() || topic.id;
     titleById.set(topic.id, title);
-    const hash = computeTopicHash(topic);
-    topicHashes[topic.id] = hash;
+    const hash = topicHashes[topic.id];
 
     const noteRaw = topic.note?.text.trim() ?? "";
     const noteClean = noteRaw ? stripPitchMarkdownNoise(noteRaw) : "";
@@ -1548,10 +1632,9 @@ export function extractPitchSignals(doc: MindmapDocument, sheetId?: string): Pit
 
   inspectTopic(sheet.rootTopic, null, sheet.rootTopic.id, 0);
 
-  // Index floating & summary subtrees for relationship/summary lookup + hash floating topics
+  // Index floating & summary subtrees for relationship/summary lookup.
   for (const ft of sheet.floatingTopics) {
     indexExtraSubtree(ft);
-    topicHashes[ft.id] = computeTopicHash(ft);
   }
   for (const sum of sheet.summaries) {
     indexExtraSubtree(sum.topic);
@@ -1665,7 +1748,7 @@ export function extractPitchSignals(doc: MindmapDocument, sheetId?: string): Pit
       relationshipCount: relCount,
       summaryTexts: branchSummaries,
       boundaryTitles: branchBoundaries,
-      contentHash: topicHashes[branch.id] ?? computeTopicHash(branch),
+      contentHash: topicHashes[branch.id],
     };
   });
 

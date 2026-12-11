@@ -12,6 +12,7 @@ import type {
   TimelineSlideBlock,
 } from "./schema.js";
 import { getPresentationTheme, type PresentationThemeSpec } from "./themes.js";
+import { collectPitchSlideGrounding, getPitchGroundedTextEntries, getPitchTextSurfaceEntries, limitPitchGroundingWarnings, type PitchSlideGroundingSummary } from "./grounding.js";
 
 // ============================================================================
 // Canonical 16:9 Presentation Layout Solver (13.333 × 7.5 in / 1600 × 900 px)
@@ -71,6 +72,10 @@ export interface ComputedSlideLayout {
   headerRect: PitchRect;
   bodyRect: PitchRect;
   footerRect: PitchRect;
+  footerTextRect: PitchRect;
+  footerCounterRect: PitchRect;
+  footerWarningRect?: PitchRect;
+  grounding: PitchSlideGroundingSummary;
   blockRects: ComputedBlockRect[];
   densityTier: LayoutDensityTier;
   typography: ComputedSlideTypography;
@@ -203,6 +208,7 @@ function cloneSlide(slide: PitchSlideV2): PitchSlideV2 {
     ...slide,
     blocks: slide.blocks.map(cloneBlock),
     footerTakeaway: slide.footerTakeaway ? cloneGrounded(slide.footerTakeaway) : undefined,
+    groundingWarnings: slide.groundingWarnings?.map((warning) => ({ ...warning })),
     speakerNotes: {
       ...slide.speakerNotes,
       talkingPoints: [...slide.speakerNotes.talkingPoints],
@@ -679,7 +685,23 @@ export function computeSlideLayout(
 ): ComputedSlideLayout {
   const activeTheme = theme ?? getPresentationTheme();
   const activeMeasurer = measurer ?? new HeadlessTextMeasurer();
+  const grounding = collectPitchSlideGrounding(slide);
   const { normalized, overflowMovedToNotes, itemPressure } = enforceDensityCaps(slide, activeMeasurer);
+  const originalKeys = new Set(getPitchGroundedTextEntries(slide).map((entry) => entry.key));
+  const retainedKeys = new Set(getPitchGroundedTextEntries(normalized).map((entry) => entry.key));
+  const originalSurfaces = new Map(getPitchTextSurfaceEntries(slide).map((entry) => [entry.key, entry.text]));
+  const retainedSurfaces = new Map(getPitchTextSurfaceEntries(normalized).map((entry) => [entry.key, entry.text]));
+  const removedWarnings = grounding.warnings.filter((warning) =>
+    (originalKeys.has(warning.key) && !retainedKeys.has(warning.key)) ||
+    (warning.key.startsWith("surface:") && originalSurfaces.has(warning.key) && originalSurfaces.get(warning.key) !== retainedSurfaces.get(warning.key)),
+  );
+  if (removedWarnings.length) {
+    const removedKeys = new Set(removedWarnings.map((warning) => warning.key));
+    normalized.groundingWarnings = limitPitchGroundingWarnings([
+      ...(normalized.groundingWarnings ?? []).filter((warning) => !removedKeys.has(warning.key)),
+      ...removedWarnings.map((warning) => ({ ...warning, key: `overflow:${warning.key}` })),
+    ]);
+  }
 
   // Determine density tier & typography (strictly enforcing >= 15pt body, >= 11pt caption)
   let densityTier: LayoutDensityTier = "balanced";
@@ -717,6 +739,11 @@ export function computeSlideLayout(
     contentW,
     footerH,
   );
+  const footerCounterRect = makeRect(footerRect.x + footerRect.w - 184, footerRect.y, 184, footerH);
+  const footerWarningRect = grounding.hasWarnings
+    ? makeRect(footerCounterRect.x - 280, footerRect.y + 6, 264, 32)
+    : undefined;
+  const footerTextRect = makeRect(footerRect.x, footerRect.y, (footerWarningRect?.x ?? footerCounterRect.x) - footerRect.x - 16, footerH);
 
   const hasHeroVisual =
     normalized.archetype === "hero-cover" &&
@@ -961,6 +988,10 @@ export function computeSlideLayout(
     headerRect,
     bodyRect,
     footerRect,
+    footerTextRect,
+    footerCounterRect,
+    footerWarningRect,
+    grounding,
     blockRects,
     densityTier,
     typography,
