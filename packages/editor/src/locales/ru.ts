@@ -376,7 +376,7 @@ export const pitchOverrides: EditorMessages["pitch"] = {
   closePanel: "Закрыть",
   exportReadinessTitle: "Проверка перед экспортом",
   exportReadinessPlaceholderItem: (count, slides) =>
-    `Остались неподтверждённые заглушки ([TBD] / непроверенные числа): ${count} шт. на ${slides} слайде(ах).`,
+    `На ${slides} слайде(ах) требуется проверить ${count} элемент(ов) содержимого.`,
   exportReadinessStaleItem: (updated, deleted) =>
     `Слайды со ссылками на изменённые или удалённые узлы: ${updated + deleted} (обновлено ${updated} · удалено ${deleted}). При экспорте статус источника будет понижен.`,
   exportReadinessNote: "Сначала проверьте слайды в редакторе или экспортируйте черновик в .pptx как есть.",

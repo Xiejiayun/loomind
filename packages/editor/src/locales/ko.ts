@@ -421,7 +421,7 @@ export const pitchOverrides: EditorMessages["pitch"] = {
   closePanel: "닫기",
   exportReadinessTitle: "내보내기 전 검증 확인",
   exportReadinessPlaceholderItem: (count, slides) =>
-    `${slides}개 슬라이드에 미검증 자리표시자([TBD] / 미확인 수치) ${count}건이 남아 있습니다.`,
+    `${slides}개 슬라이드의 콘텐츠 ${count}건을 확인해야 합니다.`,
   exportReadinessStaleItem: (updated, deleted) =>
     `${updated + deleted}개 슬라이드가 변경 또는 삭제된 마인드맵 노드를 참조합니다 (업데이트 ${updated} · 삭제 ${deleted}). 재검증되지 않은 주장은 내보내기 시 확정 사실에서 하향 표시됩니다.`,
   exportReadinessNote: "슬라이드 편집에서 먼저 검토하거나 현재 초안 그대로 .pptx로 내보낼 수 있습니다.",

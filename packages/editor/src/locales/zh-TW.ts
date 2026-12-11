@@ -484,7 +484,7 @@ export const pitchOverrides: EditorMessages["pitch"] = {
   closePanel: "關閉",
   exportReadinessTitle: "匯出前核驗提醒",
   exportReadinessPlaceholderItem: (count, slides) =>
-    `有 ${count} 處待核驗佔位項（[TBD] / 未證實數字），分佈在 ${slides} 頁投影片中。`,
+    `有 ${count} 處內容待核實，分佈在 ${slides} 頁投影片中。`,
   exportReadinessStaleItem: (updated, deleted) =>
     `有 ${updated + deleted} 頁引用了已變更或已刪除的心智圖節點（更新 ${updated} 頁 · 刪除 ${deleted} 頁），匯出時將自動降級為非原證結論並附註提醒。`,
   exportReadinessNote: "你可以先返回工坊核對補充，或確認仍以目前版本繼續匯出 .pptx。",

@@ -683,7 +683,7 @@ const zh: EditorMessages = {
     closePanel: "关闭",
     exportReadinessTitle: "导出前核验提醒",
     exportReadinessPlaceholderItem: (count: number, slides: number) =>
-      `有 ${count} 处待核验占位项（[TBD] / 未证实数字），分布在 ${slides} 页幻灯片中。`,
+      `有 ${count} 处内容待核实，分布在 ${slides} 页幻灯片中。`,
     exportReadinessStaleItem: (updated: number, deleted: number) =>
       `有 ${updated + deleted} 页引用了已变更或已删除的导图节点（更新 ${updated} 页 · 删除 ${deleted} 页），导出时将自动降级为非原证结论并附注提醒。`,
     exportReadinessNote: "你可以先返回工坊核对补充，或确认仍以当前版本继续导出 .pptx。",
@@ -1467,7 +1467,7 @@ const en: EditorMessages = {
     closePanel: "Close",
     exportReadinessTitle: "Pre-Export Verification Check",
     exportReadinessPlaceholderItem: (count: number, slides: number) =>
-      `${count} unverified placeholder(s) ([TBD] / unconfirmed figures) remain across ${slides} slide(s).`,
+      `${count} content item(s) need verification across ${slides} slide(s).`,
     exportReadinessStaleItem: (updated: number, deleted: number) =>
       `${updated + deleted} slide(s) reference mindmap topics that changed or were deleted (${updated} updated · ${deleted} deleted). Un-reverified claims will be downgraded from source-confirmed on export.`,
     exportReadinessNote: "Review them in Slide Studio first, or export the current draft to .pptx anyway.",

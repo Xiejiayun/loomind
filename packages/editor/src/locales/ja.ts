@@ -485,7 +485,7 @@ export const pitchOverrides: EditorMessages["pitch"] = {
   closePanel: "閉じる",
   exportReadinessTitle: "エクスポート前の確認",
   exportReadinessPlaceholderItem: (count, slides) =>
-    `${slides} 枚のスライドに未確認のプレースホルダー（[TBD] / 未検証の数値）が ${count} 件残っています。`,
+    `${slides} 枚のスライドに確認が必要な内容が ${count} 件あります。`,
   exportReadinessStaleItem: (updated, deleted) =>
     `${updated + deleted} 枚のスライドが更新・削除されたマップノードを参照しています（更新 ${updated} · 削除 ${deleted}）。未再確認の主張はエクスポート時に確定事実からダウングレードされます。`,
   exportReadinessNote: "編集画面で先に確認するか、このまま .pptx としてエクスポートできます。",

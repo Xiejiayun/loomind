@@ -6,8 +6,11 @@ import { createDocument } from "@loomind/core/model";
 import { getLocale, isSupportedLocale } from "@loomind/core/i18n";
 import { LoroSyncAdapter } from "@loomind/core/loro";
 import { AI_CONTENT_POLICY } from "@loomind/core/ai-content-policy";
-import { exportToXMind, importFromMarkdown, importFromXMind, serializeToSvg } from "@loomind/core";
-import { parseSseStream } from "@loomind/ai";
+import {
+  collectPitchSlideGrounding, compileSmartPitchDeck, createSheet, createTopic, exportToXMind,
+  extractPitchSignals, importFromMarkdown, importFromXMind, serializeToSvg,
+} from "@loomind/core";
+import { parseSseStream, verifyPitchSlide } from "@loomind/ai";
 import { DomTextMeasurer } from "@loomind/editor/dom-measurer";
 import { MAX_DISPLAY_WIDTH } from "@loomind/editor/image-utils";
 import { preview } from "vite";
@@ -22,6 +25,27 @@ const stream = new Response('event: message_delta\ndata: {"delta":"hello"}\n\n')
 const events = [];
 for await (const event of parseSseStream(stream)) events.push(event);
 assert.deepEqual(events, [{ event: "message_delta", data: { delta: "hello" } }]);
+
+// Exercise the compiled core/AI boundary from the actual installed tarballs.
+const chartDoc = createDocument([createSheet("sensors", "Sensor measurements", createTopic("root", "Sensor measurements", {
+  children: [createTopic("comparison", "Sensor comparison", { children: [120, 240].map((value, index) =>
+    createTopic(`sensor-${index}`, `Sensor ${index + 1}`, {
+      properties: [{ key: "Latency", value: `${value}ms`, kind: "number" }],
+    })),
+  })],
+}))]);
+const isChart = block => block.kind === "visual-media" && block.mediaKind === "chart";
+const chartSlide = compileSmartPitchDeck(chartDoc, { locale: "en" }).slides.find(slide => slide.blocks.some(isChart));
+assert.ok(chartSlide, "The installed compiler must emit a chart for comparable sensor measurements");
+const chartDigest = extractPitchSignals(chartDoc, "sensors");
+assert.deepEqual(verifyPitchSlide(chartSlide, chartDigest).slide.blocks, chartSlide.blocks);
+const swappedChart = structuredClone(chartSlide);
+swappedChart.blocks.find(isChart).series[0].values.reverse();
+const quarantinedChart = verifyPitchSlide(swappedChart, chartDigest);
+assert.ok(quarantinedChart.issues.some(issue => issue.code === "chart_gate_repaired"));
+assert.ok(!quarantinedChart.slide.blocks.some(isChart));
+assert.ok(collectPitchSlideGrounding(quarantinedChart.slide).warnings.some(warning =>
+  warning.message.includes("Chart source association is unverified.")));
 
 const { chromium, expect } = createRequire(import.meta.url)(process.argv[2]);
 const server = await preview({ preview: { host: "127.0.0.1", port: 0 } });
@@ -67,4 +91,4 @@ try {
 } finally {
   await server.close();
 }
-console.log("Packed SDK: Node entry points, AI stream, editor CSS, React edit callback and Chinese PDF export passed.");
+console.log("Packed SDK: Node entry points, AI stream, chart source associations, editor CSS, React edit callback and Chinese PDF export passed.");

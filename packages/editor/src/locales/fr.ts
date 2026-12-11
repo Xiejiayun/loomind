@@ -376,7 +376,7 @@ export const pitchOverrides: EditorMessages["pitch"] = {
   closePanel: "Fermer",
   exportReadinessTitle: "Vérification avant export",
   exportReadinessPlaceholderItem: (count, slides) =>
-    `${count} élément(s) à vérifier ([TBD] / chiffres non confirmés) restent sur ${slides} diapositive(s).`,
+    `${count} élément(s) de contenu nécessitent une vérification sur ${slides} diapositive(s).`,
   exportReadinessStaleItem: (updated, deleted) =>
     `${updated + deleted} diapositive(s) citent des nœuds modifiés ou supprimés (${updated} mis à jour · ${deleted} supprimés). Elles seront rétrogradées à l'export.`,
   exportReadinessNote: "Vérifiez-les d'abord dans le Studio ou exportez tout de même le brouillon en .pptx.",
