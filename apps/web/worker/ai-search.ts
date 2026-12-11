@@ -5,7 +5,6 @@ import { readSseFrames } from "./sse.js";
 
 const MAX_SOURCES = 8;
 const DEEP_MAX_SOURCES = 10;
-const MAX_IMAGE_RESULTS = 6;
 const MAX_X_SOURCES = 4;
 const MAX_DESCRIPTION_CHARS = 2_000;
 const MAX_RESEARCH_BRIEF_CHARS = 3_600;
@@ -118,6 +117,13 @@ const DIRECT_IMAGE_HOSTS = new Set([
 ]);
 const IMAGE_FORMAT_QUERY_RE = /[?&](?:fm|format)=(?:jpe?g|png|webp|gif)\b/i;
 const IMAGE_CDN_SUBDOMAIN_RE = /^(?:images|img|cdn)\./i;
+const LOW_QUALITY_IMAGE_PATH_RE = /(?:^|\/)(?:favicon(?:\.[^/?#]*)?|apple-touch-icon[^/?#]*|android-chrome[^/?#]*|mstile[^/?#]*|sprite(?:s|sheet)?[^/?#]*|blank|spacer|pixel|tracking|beacon|1x1)(?:\.[a-z0-9]+)?$/i;
+const LOW_QUALITY_IMAGE_EXT_RE = /\.(?:ico|svg|cur)(?:[?#]|$)/i;
+const LOW_QUALITY_IMAGE_SEGMENT_RE = /\/(?:favicons?|avatars?|sprites?|emojis?|badges?|icons?)\//i;
+const IMAGE_DEDUPE_VARIANT_PARAMS = new Set([
+  "w", "width", "h", "height", "size", "s", "q", "quality",
+  "dpr", "fit", "crop", "auto", "fm", "format", "resize", "scale", "zoom",
+]);
 const GROK_MODEL_RE = /\bgrok\b/i;
 
 export type SearchSourceType = "official" | "docs" | "community" | "social" | "web";
@@ -284,9 +290,46 @@ export function isPublicWebUrl(rawUrl: string): boolean {
 }
 
 export function isPublicHttpsImageUrl(rawUrl: string): boolean {
-  if (!rawUrl || rawUrl.length > 512 || !isPublicWebUrl(rawUrl)) return false;
+  if (!rawUrl || !isPublicWebUrl(rawUrl)) return false;
   const parsed = new URL(rawUrl);
   return parsed.protocol === "https:";
+}
+
+export function isLowQualityImageUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    const pathname = parsed.pathname.toLowerCase();
+    if (LOW_QUALITY_IMAGE_EXT_RE.test(pathname)) return true;
+    if (LOW_QUALITY_IMAGE_PATH_RE.test(pathname)) return true;
+    if (LOW_QUALITY_IMAGE_SEGMENT_RE.test(pathname)) return true;
+    // Filter explicit tiny thumbnails/icons (e.g. ?w=32 or ?size=48)
+    for (const key of ["w", "width", "h", "height", "size", "s"]) {
+      const val = parsed.searchParams.get(key);
+      if (val && /^\d{1,3}$/.test(val)) {
+        const px = Number(val);
+        if (px > 0 && px < 100) return true;
+      }
+    }
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+export function normalizeImageDedupeKey(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    parsed.hash = "";
+    parsed.hostname = parsed.hostname.toLowerCase();
+    const kept = [...parsed.searchParams.entries()]
+      .filter(([key]) => !IMAGE_DEDUPE_VARIANT_PARAMS.has(key.toLowerCase()))
+      .sort(([a], [b]) => a.localeCompare(b));
+    parsed.search = "";
+    for (const [k, v] of kept) parsed.searchParams.append(k, v);
+    return parsed.href;
+  } catch {
+    return rawUrl.trim();
+  }
 }
 
 export function extractPromptDomains(text: string): string[] {
@@ -580,7 +623,7 @@ export function normalizeSearchSources(
 
   for (let i = 0; i < items.length; i++) {
     const item = items[i];
-    if (!item || typeof item !== "object" || !("url" in item) || typeof item.url !== "string" || item.url.length > 1024) continue;
+    if (!item || typeof item !== "object" || !("url" in item) || typeof item.url !== "string") continue;
     const url = URL.canParse(item.url) ? new URL(item.url) : null;
     if (!url || !["https:", "http:"].includes(url.protocol) || url.username || url.password) continue;
     if (!isPublicWebUrl(url.href)) continue;
@@ -948,7 +991,7 @@ function getGatewaySearchResult(
   const researchBrief = buildResearchBrief(briefParts);
   return {
     sources,
-    images: images.slice(0, MAX_IMAGE_RESULTS),
+    images,
     ...(researchBrief ? { researchBrief } : {}),
   };
 }
@@ -960,10 +1003,11 @@ function extractImagesFromRecord(
   fallbackTitle?: string,
 ) {
   const pushImage = (rawImgUrl: unknown, rawSourceUrl?: unknown, rawTitle?: unknown) => {
-    if (out.length >= MAX_IMAGE_RESULTS) return;
     const imgUrl = readUrlString(rawImgUrl);
-    if (!imgUrl || !isPublicHttpsImageUrl(imgUrl) || seen.has(imgUrl)) return;
-    seen.add(imgUrl);
+    if (!imgUrl || !isPublicHttpsImageUrl(imgUrl) || isLowQualityImageUrl(imgUrl)) return;
+    const dedupeKey = normalizeImageDedupeKey(imgUrl);
+    if (seen.has(dedupeKey)) return;
+    seen.add(dedupeKey);
     const rawSource = readUrlString(rawSourceUrl);
     const sourceUrl = rawSource ? canonicalizeWebUrl(rawSource) ?? undefined : undefined;
     const title =
@@ -1165,15 +1209,17 @@ export function parseGrokMediaSearchResponse(
       if (webCalls.length > 0 && text.includes("https://")) {
         const mdImages = text.matchAll(/!\[([^\]]{0,120})\]\((https:\/\/[^\s)]+)\)/g);
         for (const match of mdImages) {
-          if (images.length >= MAX_IMAGE_RESULTS) break;
           const imgUrl = match[2].trim();
-          if (isPublicHttpsImageUrl(imgUrl) && !seenImages.has(imgUrl)) {
-            seenImages.add(imgUrl);
-            images.push({
-              imageUrl: imgUrl,
-              ...(match[1].trim() ? { title: match[1].trim() } : {}),
-              domain: normalizeHost(new URL(imgUrl).hostname),
-            });
+          if (isPublicHttpsImageUrl(imgUrl) && !isLowQualityImageUrl(imgUrl)) {
+            const dedupeKey = normalizeImageDedupeKey(imgUrl);
+            if (!seenImages.has(dedupeKey)) {
+              seenImages.add(dedupeKey);
+              images.push({
+                imageUrl: imgUrl,
+                ...(match[1].trim() ? { title: match[1].trim() } : {}),
+                domain: normalizeHost(new URL(imgUrl).hostname),
+              });
+            }
           }
         }
         for (const candidate of extractBalancedJsonObjects(text)) {
@@ -1216,7 +1262,7 @@ export function parseGrokMediaSearchResponse(
   const researchBrief = buildResearchBrief(briefParts, true);
   return {
     sources: normalized,
-    images: images.slice(0, MAX_IMAGE_RESULTS),
+    images,
     usedXSearch: xCalls.length > 0 || normalized.some((s) => s.sourceType === "social"),
     ...(researchBrief ? { researchBrief } : {}),
   };
@@ -1338,8 +1384,8 @@ export async function searchMediaWithGrok(
     ...(includeX ? [{ type: "x_search" }] : []),
   ];
   const instructions = includeX
-    ? "Run web_search with image search enabled to find high-resolution, direct HTTPS image URLs and their source pages for this topic, AND run x_search to capture notable real-time X posts and community reactions. Return concise factual notes with cited source URLs and a JSON object {\"images\":[{\"image_url\":\"https://...\",\"source_url\":\"https://...\",\"title\":\"...\"}]} listing only verified direct image URLs returned by the tool."
-    : "Run web_search with image search enabled to find up to 4 high-resolution, direct HTTPS image URLs and their source pages that visually illustrate this topic. Return a concise JSON object {\"images\":[{\"image_url\":\"https://...\",\"source_url\":\"https://...\",\"title\":\"...\"}]} listing only verified direct image URLs returned by the tool.";
+    ? "Run web_search with image search enabled to find high-resolution, direct HTTPS image URLs and their source pages that visually illustrate the key entities, concepts, diagrams, or scenes of this topic (exclude favicons, icons, logos, or sprites), AND run x_search to capture notable real-time X posts and community reactions. Return concise factual notes with cited source URLs and a JSON object {\"images\":[{\"image_url\":\"https://...\",\"source_url\":\"https://...\",\"title\":\"...\"}]} listing all verified direct image URLs returned by the tool."
+    : "Run web_search with image search enabled to find high-resolution, direct HTTPS image URLs and their source pages that visually illustrate the key entities, concepts, diagrams, or scenes of this topic (exclude favicons, icons, logos, or sprites). Return a concise JSON object {\"images\":[{\"image_url\":\"https://...\",\"source_url\":\"https://...\",\"title\":\"...\"}]} listing all verified direct image URLs returned by the tool.";
 
   const data = await fetchSearchResponse(endpoint, { tools, instructions, input: plan.query }, signal, "web_search");
   return parseGrokMediaSearchResponse(data, plan, {
@@ -1574,8 +1620,9 @@ export async function searchWithProGateway(
         const seenImgs = new Set<string>();
 
         for (const img of [...primaryResult.images, ...mediaResolved.images]) {
-          if (mergedImages.length >= MAX_IMAGE_RESULTS || seenImgs.has(img.imageUrl)) continue;
-          seenImgs.add(img.imageUrl);
+          const dedupeKey = normalizeImageDedupeKey(img.imageUrl);
+          if (seenImgs.has(dedupeKey)) continue;
+          seenImgs.add(dedupeKey);
           mergedImages.push(img);
         }
         const imgBySource = new Map<string, string>();
@@ -1697,8 +1744,9 @@ export async function searchWithProGateway(
     const seenImgs = new Set<string>();
 
     for (const img of [...primaryResult.images, ...grokResult.images]) {
-      if (mergedImages.length >= MAX_IMAGE_RESULTS || seenImgs.has(img.imageUrl)) continue;
-      seenImgs.add(img.imageUrl);
+      const dedupeKey = normalizeImageDedupeKey(img.imageUrl);
+      if (seenImgs.has(dedupeKey)) continue;
+      seenImgs.add(dedupeKey);
       mergedImages.push(img);
     }
 

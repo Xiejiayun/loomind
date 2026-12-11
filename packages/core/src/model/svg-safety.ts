@@ -17,7 +17,7 @@ export function sanitizeSafeHref(raw?: string | null): string | null {
 export function isSafeExternalAssetUrl(raw?: string | null): boolean {
   if (!raw) return false;
   const trimmed = raw.trim();
-  if (!trimmed || trimmed.length > 512) return false;
+  if (!trimmed) return false;
   if (trimmed.startsWith("/api/mindmaps/")) {
     if (trimmed.includes("\\") || trimmed.includes("?") || trimmed.includes("#")) return false;
     const segments = trimmed.split("/");

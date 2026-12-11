@@ -891,7 +891,7 @@ export function extractSourcePassages(
 
   const sourceName = (options?.sourceName?.trim() || "Pasted Source").slice(0, 120);
   const sourceKind = options?.sourceKind ?? "text";
-  const url = options?.url && /^https?:\/\//i.test(options.url.trim()) ? options.url.trim().slice(0, 512) : undefined;
+  const url = options?.url && /^https?:\/\//i.test(options.url.trim()) ? options.url.trim() : undefined;
   const maxPassages = Math.max(1, Math.min(24, options?.maxPassages ?? 24));
   const maxQuoteChars = Math.max(120, Math.min(800, options?.maxQuoteChars ?? 600));
   const minPassageChars = Math.max(1, options?.minPassageChars ?? 24);

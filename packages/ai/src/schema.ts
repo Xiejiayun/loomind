@@ -83,8 +83,8 @@ export interface AiStreamRelationship {
 const AiTopicTaskSchema = z.union([MindmapTaskStatusSchema, MindmapTaskSchema]);
 
 export const AiTopicImageSchema = z.object({
-  url: z.string().max(512).refine((val) => isSafeExternalAssetUrl(val), "Invalid image URL"),
-  sourceUrl: z.string().max(1024).optional(),
+  url: z.string().refine((val) => isSafeExternalAssetUrl(val), "Invalid image URL"),
+  sourceUrl: z.string().optional(),
   alt: z.string().max(160).optional(),
   pos: z.enum(["top", "left", "right"]).optional(),
 });

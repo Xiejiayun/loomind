@@ -429,7 +429,7 @@ function parseStreamBody(obj: Record<string, unknown>): WorkerAiRequest {
           const sourceKind: "pdf" | "web" | "text" =
             item.sourceKind === "pdf" ? "pdf" : item.sourceKind === "web" ? "web" : "text";
           const locator = typeof item.locator === "string" ? item.locator.trim().slice(0, 80) : undefined;
-          const url = typeof item.url === "string" && /^https?:\/\//i.test(item.url.trim()) ? item.url.trim().slice(0, 512) : undefined;
+          const url = typeof item.url === "string" && /^https?:\/\//i.test(item.url.trim()) ? item.url.trim() : undefined;
           const id = typeof item.id === "string" && item.id.trim() ? item.id.trim().slice(0, 64) : `src-${idx + 1}`;
           return { id, sourceName, sourceKind, quote, ...(locator ? { locator } : {}), ...(url ? { url } : {}) };
         })

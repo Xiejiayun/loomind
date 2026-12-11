@@ -863,7 +863,7 @@ function sanitizeTopicImageInput(raw: unknown): AiTopicImage | undefined {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
   const obj = raw as Record<string, unknown>;
   const rawUrl = typeof obj.url === "string" ? obj.url.trim() : "";
-  if (!rawUrl || rawUrl.length > 512 || !/^https:\/\//i.test(rawUrl) || !isSafeExternalAssetUrl(rawUrl)) {
+  if (!rawUrl || !/^https:\/\//i.test(rawUrl) || !isSafeExternalAssetUrl(rawUrl)) {
     return undefined;
   }
   const sourceUrl = typeof obj.sourceUrl === "string" && obj.sourceUrl.trim()

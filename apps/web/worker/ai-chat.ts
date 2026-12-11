@@ -9,12 +9,11 @@ import {
   PivotSuggestionSchema,
 } from "../../../packages/ai/src/intent.js";
 
-const MAX_CHAT_BODY = 192 * 1024;
+const MAX_CHAT_BODY = 256 * 1024;
 const MAX_MESSAGES_PER_MAP = 100;
 const MAX_BATCH_MESSAGES = 40;
-const MAX_MSG_PAYLOAD_BYTES = 24 * 1024;
+const MAX_MSG_PAYLOAD_BYTES = 64 * 1024;
 const MAX_STORED_SEARCH_SOURCES = 20;
-const MAX_STORED_SEARCH_IMAGES = 12;
 const MSG_ID_RE = /^[A-Za-z0-9._:-]{1,80}$/;
 
 function sanitizeStoredSearchImages(raw: unknown): Array<{
@@ -27,7 +26,6 @@ function sanitizeStoredSearchImages(raw: unknown): Array<{
   const out: Array<{ imageUrl: string; sourceUrl?: string; title?: string; domain: string }> = [];
   const seen = new Set<string>();
   for (const item of raw) {
-    if (out.length >= MAX_STORED_SEARCH_IMAGES) break;
     if (!item || typeof item !== "object" || Array.isArray(item)) continue;
     const obj = item as Record<string, unknown>;
     const imageUrl = typeof obj.imageUrl === "string" ? obj.imageUrl.trim() : "";
