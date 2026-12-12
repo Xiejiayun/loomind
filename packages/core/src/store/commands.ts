@@ -13,6 +13,7 @@ import type {
   PitchStoryline,
   RichTextDoc,
   SheetIntentProfile,
+  SheetSourceTask,
   TopicProperty,
   TopicProvenance,
   TopicShape,
@@ -103,6 +104,7 @@ export type MindmapCommand =
       spacing?: MindmapSheet["spacing"];
     }
   | { type: "sheet/setIntent"; sheetId: string; intent?: SheetIntentProfile | null }
+  | { type: "sheet/setSourceTask"; sheetId: string; sourceTask: SheetSourceTask | null }
   | { type: "sheet/setPitchPlan"; sheetId: string; pitchPlan?: PitchStoryline | null }
   | { type: "sheet/setPitchDeck"; sheetId: string; pitchDeck?: PitchDeckV2 | null; assets?: Record<string, InlineAsset>; expectedDeck?: PitchDeckV2 | null; sourceSlideIndices?: readonly (number | null)[] }
   | { type: "sheet/updatePitchSlide"; sheetId: string; slideId: string; slideIndex?: number; expectedDeck?: PitchDeckV2; patch: Partial<PitchSlideV2>; updatedAt?: string; asset?: InlineAsset }

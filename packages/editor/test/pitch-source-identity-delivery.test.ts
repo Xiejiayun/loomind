@@ -45,6 +45,27 @@ function unzip(bytes: Uint8Array): Map<string, string> {
 }
 
 describe("raw source identity through renderer and native export", () => {
+  it("labels source excerpts and exports all complete originals beyond the authored notes limit", async () => {
+    const doc = document();
+    const source = slide([{ kind: "quote", id: "q", citationId: "p1", attribution: "Pilot", verbatim: "Original source passage.", isExcerpt: true }], {
+      archetype: "evidence-quote",
+      sourceCitations: Array.from({ length: 4 }, (_, i) => ({ id: `p${i + 1}`, sourceName: `Pilot ${i + 1}`, sourceKind: "text" as const, locator: `L${i + 1}`, quote: `${"Original source passage. ".repeat(30)}UNIQUE_FULL_END_${i}` })),
+    });
+    const deck = resolveActivePitchDeck(doc, { locale: "en" }); deck.slides = [source];
+    expect(PitchDeckV2Schema.safeParse(deck).success).toBe(true);
+    const html = renderToStaticMarkup(React.createElement(SlideRenderer, { doc, slide: source, theme,
+      slideIndex: 0, totalSlides: 1, locale: "en", mode: "studio" }));
+    expect(html).toContain("Source excerpt");
+    const archive = unzip(await exportPitchV2ToPptx(doc, deck, "sources.pptx", { locale: "en", themeId: theme.id, outputMode: "uint8array" }) as Uint8Array);
+    const notes = archive.get("ppt/notesSlides/notesSlide1.xml")!;
+    expect(archive.get("ppt/slides/slide1.xml")).toContain("Source excerpt");
+    for (const citation of source.sourceCitations!) {
+      expect(notes).toContain(citation.quote);
+      expect(notes).toContain(citation.sourceName);
+      expect(notes).toContain(citation.locator);
+    }
+    expect(source.speakerNotes.overflowText).toBeUndefined();
+  });
   it("keeps repeated block/card IDs paired with their own text, images and native geometry", async () => {
     const doc = document(), source = slide([cards("A", true), cards("B")]);
     const deck = resolveActivePitchDeck(doc, { locale: "en" }); deck.slides = [source];

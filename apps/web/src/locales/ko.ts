@@ -1,6 +1,30 @@
 import type { WebMessages } from "./types.js";
 
 export const ko: WebMessages = {
+  sources: {
+    storageError: "자료의 로컬 스냅샷을 저장하지 못했습니다. 브라우저 저장 공간을 확인한 후 다시 시도하세요.",
+    cleanupError: "로컬 자료를 삭제하지 못했습니다. 다시 시도하거나 기기를 공유하기 전에 이 사이트의 브라우저 데이터를 삭제하세요.",
+    title: "의사결정 자료",
+    add: "이름이 있는 자료 추가",
+    remove: "자료 제거",
+    name: "자료 이름",
+    text: "원문 붙여넣기",
+    privacy: "자료는 이 기기에서 준비됩니다. 선택한 발췌문만 Loomind와 모델 서비스로 전송됩니다. 선택하지 않은 내용은 근거로 사용되지 않습니다.",
+    only: "선택한 자료만 사용",
+    withWeb: "자료 + 웹 조사",
+    balance: "처음 24개 문단 균등 선택",
+    emptyCoverage: "이 자료는 포함되지 않았습니다. 발췌문을 선택하거나 제거하세요.",
+    question: "어떤 결정을 내리려 하나요?",
+    submit: "의사결정 초안 만들기",
+    invalid: "질문, 각 자료의 이름과 원문을 입력하고 발췌문을 선택하세요.",
+    tooLarge: "자료 한도를 초과했습니다. 선택한 발췌문을 줄이세요.",
+    preview: "원문 확인 및 선택",
+    dialogTitle: "의사결정 자료 설정",
+    saveTask: "자료 작업 저장",
+    dialogDescription: "저장 후 AI 채팅에서 계속할 수 있습니다. 현재 맵을 자동으로 생성하거나 교체하지 않습니다.",
+    coverage: (selected, total) => `${selected} / ${total}`,
+    budget: (selected) => `${selected} / 24`,
+  },
   common: {
     loadingApp: "Loomind 불러오는 중…",
     enteringWorkspace: "워크스페이스로 이동 중…",

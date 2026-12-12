@@ -1,0 +1,59 @@
+import { useState } from "react";
+import { useI18n } from "../i18n.js";
+import { createNamedSource, MAX_NAMED_SOURCES, MAX_SOURCE_CHARS, selectBalancedPassages, sourcePassages, updateNamedSourceText, type NamedSourceDraft } from "./preflight.js";
+
+export function NamedSourcePanel({ drafts, onChange, mode, onModeChange, disabled = false }: {
+  drafts: NamedSourceDraft[]; onChange: (drafts: NamedSourceDraft[]) => void;
+  mode: "sources_only" | "sources_plus_web"; onModeChange: (mode: "sources_only" | "sources_plus_web") => void;
+  disabled?: boolean;
+}) {
+  const { t } = useI18n();
+  const [expanded, setExpanded] = useState<string | null>(null);
+  const count = drafts.reduce((total, draft) => total + draft.selected.length, 0);
+  const update = (id: string, patch: Partial<NamedSourceDraft>) => onChange(drafts.map((draft) => draft.sourceId === id ? { ...draft, ...patch } : draft));
+  return <fieldset className="lm-source-panel" disabled={disabled}>
+    <legend>{t.sources.title}</legend>
+    {drafts.length > 0 && <>
+      <p className="lm-source-help">{t.sources.privacy}</p>
+      <label className="lm-source-mode"><span>{t.sources.title}</span><select value={mode}
+        onChange={(event) => onModeChange(event.target.value as typeof mode)}>
+        <option value="sources_only">{t.sources.only}</option>
+        <option value="sources_plus_web">{t.sources.withWeb}</option>
+      </select></label>
+    </>}
+    {drafts.map((draft) => {
+      const passages = sourcePassages(draft);
+      return <section className="lm-source-card" key={draft.sourceId}>
+        <div className="lm-source-card-heading">
+          <label><span className="lm-sr-only">{t.sources.name}</span>
+            <input aria-label={t.sources.name} maxLength={120} value={draft.name} placeholder={t.sources.name}
+              onChange={(event) => update(draft.sourceId, { name: event.target.value })}/></label>
+          <button type="button" className="lm-text-button" onClick={() => onChange(drafts.filter((item) => item.sourceId !== draft.sourceId))}>{t.sources.remove}</button>
+        </div>
+        <textarea aria-label={t.sources.text} value={draft.text} placeholder={t.sources.text}
+          onChange={(event) => onChange(updateNamedSourceText(drafts, draft.sourceId, event.target.value))}/>
+        {draft.text.length > MAX_SOURCE_CHARS && <p role="alert" className="lm-source-warning">{t.sources.tooLarge}</p>}
+        <div className="lm-source-card-heading">
+          <span role="status">{t.sources.coverage(draft.selected.length, passages.length)}</span>
+          <button type="button" className="lm-text-button" aria-expanded={expanded === draft.sourceId}
+            onClick={() => setExpanded(expanded === draft.sourceId ? null : draft.sourceId)}>{t.sources.preview}</button>
+        </div>
+        {passages.length > 0 && draft.selected.length === 0 && <p className="lm-source-warning">{t.sources.emptyCoverage}</p>}
+        {expanded === draft.sourceId && <div className="lm-source-passages">
+          {passages.map((passage, index) => <label key={passage.id}>
+            <input type="checkbox" checked={draft.selected.includes(index)}
+              onChange={(event) => update(draft.sourceId, { selected: event.target.checked ? [...draft.selected, index] : draft.selected.filter((i) => i !== index) })}/>
+            <span><strong>{passage.locator}</strong><span>{passage.quote}</span></span>
+          </label>)}
+        </div>}
+      </section>;
+    })}
+    <div className="lm-source-card-heading">
+      <button type="button" className="lm-text-button" disabled={drafts.length >= MAX_NAMED_SOURCES}
+        onClick={() => onChange([...drafts, createNamedSource()])}>{t.sources.add}</button>
+      {drafts.length > 0 && <><button type="button" className="lm-text-button"
+        onClick={() => onChange(selectBalancedPassages(drafts))}>{t.sources.balance}</button>
+      <span role="status" className={count > 24 ? "lm-source-warning" : ""}>{t.sources.budget(count)}</span></>}
+    </div>
+  </fieldset>;
+}

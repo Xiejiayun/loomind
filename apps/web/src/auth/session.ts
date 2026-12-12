@@ -23,10 +23,41 @@ export async function authRequest<T>(route: string, method: "POST" | "GET" = "PO
 export function useSession() {
   const [session, setSession] = useState<Session>();
   const [sessionError, setSessionError] = useState("");
+  const [sourceCleanupError, setSourceCleanupError] = useState("");
+  const previousOwner = useRef<string | null>(null);
+  const pendingSourceCleanup = useRef(new Set<string>());
+  const cleaningSources = useRef(false);
   const version = useRef(0);
   const channel = useRef<BroadcastChannel | null>(null);
 
+  const retrySourceCleanup = useCallback(async () => {
+    if (cleaningSources.current || !pendingSourceCleanup.current.size) return;
+    cleaningSources.current = true;
+    try {
+      const { clearOwnerSourceTasks } = await import("../sources/storage.js");
+      for (const owner of pendingSourceCleanup.current) {
+        await clearOwnerSourceTasks(owner);
+        pendingSourceCleanup.current.delete(owner);
+      }
+      setSourceCleanupError("");
+    } catch {
+      setSourceCleanupError(getWebMessages().sources.cleanupError);
+    } finally { cleaningSources.current = false; }
+  }, []);
+
+  useEffect(() => {
+    const owner = session?.user?.id ?? null;
+    if (previousOwner.current && previousOwner.current !== owner) {
+      pendingSourceCleanup.current.add(previousOwner.current);
+      // Session invalidation succeeds independently of optional browser storage.
+      // Both logout controls and refreshed sessions use this same cleanup path.
+      void retrySourceCleanup();
+    }
+    previousOwner.current = owner;
+  }, [session, retrySourceCleanup]);
+
   const refresh = useCallback(async () => {
+    void retrySourceCleanup();
     const requestVersion = ++version.current;
     try {
       const next = await authRequest<Session>("session", "GET");
@@ -36,7 +67,7 @@ export function useSession() {
       setSessionError(getWebMessages().login.sessionCheckError);
       setSession((previous) => previous && (!previous.expiresAt || previous.expiresAt > Date.now()) ? previous : { user: null, expiresAt: null });
     }
-  }, []);
+  }, [retrySourceCleanup]);
 
   useEffect(() => {
     let lastFocusRefreshAt = 0;
@@ -74,5 +105,5 @@ export function useSession() {
     setSession(next);
     channel.current?.postMessage("changed");
   }, []);
-  return { session, changeSession, sessionError, refresh };
+  return { session, changeSession, sessionError: sourceCleanupError || sessionError, refresh };
 }

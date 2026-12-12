@@ -313,8 +313,35 @@ export function clearLocalAiChatCache(owner: string, mapId: string): void {
   }
 }
 
+/** Local evidence selections and bearer continuations never enter shared chat storage. */
+export function projectAiChatForCloud(messages: AiChatMessage[]): AiChatMessage[] {
+  return normalizeForPersist(messages).map(({ requestSourcePassages: _sources, proposals: _proposals, clarification, outlineDraft, ...message }) => {
+    const { sourceTask: _clarifyTask, ...safeClarification } = clarification ?? {};
+    const { sourceTask: _outlineTask, ...safeOutline } = outlineDraft ?? {};
+    return {
+      ...message,
+      ...(clarification ? { clarification: safeClarification as typeof clarification } : {}),
+      ...(outlineDraft ? { outlineDraft: safeOutline as typeof outlineDraft } : {}),
+    };
+  });
+}
+
+/** Proposal review state is device-local; a shared chat projection must not erase it. */
+function restoreLocalReviewMetadata(remote: AiChatMessage[], local: AiChatMessage[]): AiChatMessage[] {
+  const byId = new Map(local.map((message) => [message.id, message]));
+  return remote.map((message) => {
+    const saved = byId.get(message.id);
+    if (!saved || saved.role !== message.role || saved.sourceTaskId !== message.sourceTaskId ||
+        saved.requestPrompt !== message.requestPrompt || saved.requestAction !== message.requestAction) return message;
+    return { ...message,
+      ...(saved.proposals ? { proposals: saved.proposals } : {}),
+      ...(saved.requestSourcePassages ? { requestSourcePassages: saved.requestSourcePassages } : {}),
+    };
+  });
+}
+
 async function postMessagesToCloud(owner: string, mapId: string, messages: AiChatMessage[]): Promise<boolean> {
-  const clean = normalizeForPersist(messages);
+  const clean = projectAiChatForCloud(messages);
   if (clean.length === 0) return true;
   try {
     // Send in batches of 40 (matching worker MAX_BATCH_MESSAGES)
@@ -393,7 +420,7 @@ export function createMapAiChatPersistence(
           if (!res.ok) return local.length > 0 ? local : null;
           const data = (await res.json()) as { messages?: AiChatMessage[] };
           if (epoch !== currentEpoch()) return null;
-          const remote = normalizeForPersist(Array.isArray(data.messages) ? data.messages : []);
+          const remote = restoreLocalReviewMetadata(normalizeForPersist(Array.isArray(data.messages) ? data.messages : []), local);
           syncedPayloads.clear();
           recordSynced(remote);
 

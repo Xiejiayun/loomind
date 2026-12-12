@@ -72,6 +72,7 @@ export function buildMultiTurnChatHistory(
       const resultSummary = [baseResult, proposalSummary].filter(Boolean).join(" | ").slice(0, 260);
       return {
         role: m.role,
+        ...(m.sourceTaskId ? { sourceTaskId: m.sourceTaskId } : {}),
         content: (m.contextLabel ? `@${m.contextLabel}: ${m.content}` : m.content).slice(0, 800),
         ...(m.plan?.goal ? { planSummary: m.plan.goal.slice(0, 200) } : {}),
         ...(resultSummary ? { resultSummary } : {}),

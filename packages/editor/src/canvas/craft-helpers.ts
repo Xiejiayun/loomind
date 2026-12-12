@@ -82,7 +82,9 @@ export function computeSpatialDiffPlacement(
   const itemCount =
     proposal.kind === "add" && proposal.previewItems?.length ? proposal.previewItems.length : 1;
   const cardWidth = proposal.kind === "add" ? 236 : 264;
-  const cardHeight = proposal.kind === "add" ? 44 : 108;
+  const hasCitations = Boolean(proposal.citationChanges?.added.length || proposal.citationChanges?.removed.length);
+  const blocked = proposal.status === "stale" || proposal.status === "conflict";
+  const cardHeight = proposal.kind === "add" ? (hasCitations ? 68 : 44) : 108 + (hasCitations ? 26 : 0) + (blocked ? 64 : 0);
   const gapY = 10;
   const totalHeight = itemCount * cardHeight + Math.max(0, itemCount - 1) * gapY;
   const offset = 52;

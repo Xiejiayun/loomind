@@ -1,6 +1,16 @@
 import type { CommandRejection, MindmapStructure, TopicShape } from "@loomind/core";
 
 export interface EditorMessages {
+  decisionBrief: {
+    title: string; description: string; changed: string; refresh: string; preview: string;
+    coverage: (cited: number, required: number, current: number, reviewed: number) => string;
+    gaps: (stale: number, unbound: number, missing: number) => string;
+    coverageHelp: string; previous: string; next: string; pitchWarning: string; export: string; privateNote: string;
+  };
+  sourceTask: {
+    title: string; only: string; withWeb: string; restore: string; storageError: string;
+    resume: string; active: string; sources: string; missing: string; configure: string; loading: string;
+  };
   closeDialog: string;
   cancel: string;
   structures: Record<MindmapStructure, string>;
@@ -639,6 +649,8 @@ export interface EditorMessages {
   markerGroups: Record<string, string>;
   stickers: Record<string, string>;
   spatialDiff: {
+    staleBadge: string; conflictBadge: string; changedNotice: string; recoveryNotice: string;
+    addedCitations: string; removedCitations: string; reviewEvidence: string;
     layerAria: string;
     barAria: string;
     pendingCount: (n: number) => string;
@@ -653,6 +665,8 @@ export interface EditorMessages {
     rejectedBadge: string;
   };
   evidence: {
+    stateNone: string; stateUnbound: string; stateBound: string; stateReviewed: string;
+    stateStale: string; stateMissing: string; stateHelp: string; reviewAction: string; reviewConfirm: string; requiredLabel: string;
     drawerAria: string;
     eyebrow: string;
     openBadgeTitle: string;

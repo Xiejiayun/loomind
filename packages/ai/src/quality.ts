@@ -1,4 +1,6 @@
 import { summarizePromptTopic } from "@loomind/core/ai-content-policy";
+import { resolveTaskCitationsInValue } from "./source-task.js";
+import type { AiSourcePassageInput } from "./protocol.js";
 import { AI_LIMITS } from "./protocol.js";
 import type { MindmapIntentSpec } from "./intent.js";
 import type { AiMindmapStream, AiTopicNode, DeepPartial } from "./schema.js";
@@ -264,8 +266,9 @@ export function evaluateAndRepairGeneratedMap(
   groundingUrls?: readonly string[],
   sourcePassageIds?: readonly string[],
   groundingImageUrls?: readonly string[],
+  sourcePassages?: readonly AiSourcePassageInput[],
 ): QualityRepairResult {
-  const clone: DeepPartial<AiMindmapStream> = partial ? structuredClone(partial) : {};
+  const clone: DeepPartial<AiMindmapStream> = sourcePassages ? resolveTaskCitationsInValue(partial ?? {}, sourcePassages, groundingUrls) : partial ? structuredClone(partial) : {};
   const issues: QualityIssue[] = [];
 
   const allowedUrls = new Map<string, ParsedAllowedUrl>();
@@ -282,7 +285,7 @@ export function evaluateAndRepairGeneratedMap(
   }
   const allowedSourceIds = new Set<string>((sourcePassageIds ?? []).map((id) => id.trim()).filter(Boolean));
 
-  let repairedCount = 0;
+  let repairedCount = sourcePassages && JSON.stringify(clone) !== JSON.stringify(partial ?? {}) ? 1 : 0;
   let strippedCitationCount = 0;
   let boilerplateCount = 0;
   let duplicateSiblingGroups = 0;

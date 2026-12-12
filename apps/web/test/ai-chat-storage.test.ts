@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { IDBFactory } from "fake-indexeddb";
 import type { AiChatMessage } from "@mindmap/editor";
+import { createDocument, createSheet, createTopic } from "@mindmap/core";
+import { buildAiProposals } from "../../../packages/ai/src/proposals.js";
 import {
   clearLocalAiChatCache,
   createMapAiChatPersistence,
@@ -23,6 +25,28 @@ function createMemoryLocalStorage() {
 }
 
 describe("AI chat IndexedDB storage + legacy migration", () => {
+  it("keeps local proposal review state after cloud hydration without uploading its private patch", async () => {
+    vi.stubGlobal("indexedDB", new IDBFactory());
+    const sheet = createSheet("sheet", "Decision", createTopic("root", "Option A"));
+    const proposal = buildAiProposals(createDocument([sheet]), sheet.id, [{ kind: "setTitle", targetTopicId: "root", title: "Private proposed revision" }])[0];
+    proposal.status = "rejected";
+    const message: AiChatMessage = { id: "local-review", role: "assistant", content: "Review this proposal", sourceTaskId: "task-a", requestPrompt: "Revise it", requestAction: "chat", proposals: [proposal] };
+    const { proposals: _local, ...remote } = message;
+    let uploaded = "";
+    vi.stubGlobal("fetch", vi.fn(async (_url: string, init?: RequestInit) => {
+      if (init?.method === "POST") { uploaded = String(init.body); return Response.json({ saved: 1 }); }
+      return Response.json({ messages: [remote] });
+    }));
+    await createMapAiChatPersistence("reviewer", "map").saveMessages([message]);
+    expect(uploaded).not.toContain("Private proposed revision");
+    resetAiChatStorageForTests();
+    const restored = await createMapAiChatPersistence("reviewer", "map").loadRemote!();
+    expect(restored?.[0].proposals?.[0].status).toBe("rejected");
+    expect(restored?.[0].proposals?.[0].precondition).toEqual(proposal.precondition);
+    expect((await readLocalAiChatCacheAsync("reviewer", "map"))[0].proposals).toEqual([proposal]);
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ messages: [{ ...remote, sourceTaskId: "other-task" }] })));
+    expect((await createMapAiChatPersistence("reviewer", "map").loadRemote!())?.[0].proposals).toBeUndefined();
+  });
   beforeEach(() => {
     resetAiChatStorageForTests();
   });

@@ -544,6 +544,7 @@ function sanitizePitchDeckForPublic(
   if (visibleSlides.length === 0) return undefined;
 
   const slides = visibleSlides.map((slide) => {
+    const { sourceCitations, ...slideContent } = slide;
     const blocks: SlideBlock[] = [];
     for (const blk of slide.blocks) {
       const sanitized = sanitizeSlideBlockForPublic(blk, hideNotes, referencedAssets);
@@ -560,10 +561,11 @@ function sanitizePitchDeckForPublic(
           caveatsAndSources: [...slide.speakerNotes.caveatsAndSources],
         };
     return {
-      ...slide,
+      ...slideContent,
       blocks,
       ...(footerTakeaway ? { footerTakeaway } : {}),
       speakerNotes,
+      ...(!hideNotes && sourceCitations ? { sourceCitations: sourceCitations.map((citation) => ({ ...citation })) } : {}),
       sourceTopicIds: [...slide.sourceTopicIds],
       sourceHashes: { ...slide.sourceHashes },
     };

@@ -1,4 +1,5 @@
 import type {
+  EvidenceBinding,
   InlineAsset,
   MindmapBoundary,
   MindmapCallout,
@@ -31,6 +32,8 @@ import {
   type PitchDeckV2,
 } from "../pitch/schema.js";
 import { decodeBase64Utf8, isSafeExternalAssetUrl, isSafeSvgContent, sanitizeSafeHref } from "./svg-safety.js";
+import { EvidenceBindingSchema } from "./evidence-schema.js";
+import { SheetSourceTaskSchema } from "./source-task-schema.js";
 
 const STRUCTURES = new Set([
   "mindmap",
@@ -482,6 +485,24 @@ function parseProvenance(v: unknown): Result<TopicProvenance> {
   let matched = 1;
   let stripped = false;
   let citationsOut: TopicCitation[] | undefined;
+  let bindingOut: EvidenceBinding | undefined;
+
+  if (Object.hasOwn(v, "evidenceRequired")) {
+    matched += 1;
+    if (v.evidenceRequired !== undefined && typeof v.evidenceRequired !== "boolean") return INVALID;
+  }
+
+  if (Object.hasOwn(v, "evidenceBinding")) {
+    matched += 1;
+    if (v.evidenceBinding !== undefined) {
+      const parsed = EvidenceBindingSchema.safeParse(v.evidenceBinding);
+      if (!parsed.success) return INVALID;
+      bindingOut = parsed.data;
+      // The bounded optional extension uses the same parser as the public schema,
+      // including unknown-field stripping. Older documents keep the fast path.
+      stripped = true;
+    }
+  }
 
   if (Object.hasOwn(v, "citations")) {
     matched += 1;
@@ -505,6 +526,8 @@ function parseProvenance(v: unknown): Result<TopicProvenance> {
   if (stripped || Object.keys(v).length !== matched) {
     const out: TopicProvenance = { origin: v.origin as TopicProvenance["origin"] };
     if (citationsOut !== undefined) out.citations = citationsOut;
+    if (bindingOut !== undefined) out.evidenceBinding = bindingOut;
+    if (v.evidenceRequired !== undefined) out.evidenceRequired = v.evidenceRequired as boolean;
     return out;
   }
   return v as unknown as TopicProvenance;
@@ -1390,6 +1413,17 @@ function parseSheet(v: unknown): Result<MindmapSheet> {
     }
   }
 
+  let sourceTaskOut: MindmapSheet["sourceTask"];
+  if (Object.hasOwn(v, "sourceTask")) {
+    matched += 1;
+    if (v.sourceTask !== undefined) {
+      const marker = SheetSourceTaskSchema.safeParse(v.sourceTask);
+      if (!marker.success) return INVALID;
+      sourceTaskOut = marker.data;
+      stripped = true;
+    }
+  }
+
   let pitchPlanOut: PitchStoryline | undefined;
   if (Object.hasOwn(v, "pitchPlan")) {
     matched += 1;
@@ -1428,6 +1462,7 @@ function parseSheet(v: unknown): Result<MindmapSheet> {
     if (v.branchOrder !== undefined) out.branchOrder = v.branchOrder as "clockwise";
     if (themeOut !== undefined) out.theme = themeOut;
     if (intentOut !== undefined) out.intent = intentOut;
+    if (sourceTaskOut !== undefined) out.sourceTask = sourceTaskOut;
     if (pitchPlanOut !== undefined) out.pitchPlan = pitchPlanOut;
     if (pitchDeckOut !== undefined) out.pitchDeck = pitchDeckOut;
     return out;

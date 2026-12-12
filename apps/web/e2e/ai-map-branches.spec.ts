@@ -172,7 +172,8 @@ test("reopening a generated map with its old creation draft shows the saved bran
   const firstSave = Promise.withResolvers<void>();
   await page.route("**/api/ai/stream", async (route) => {
     await firstSave.promise;
-    const partial = { root: { title: rootTitle, children: branches } };
+    // This regression checks bilateral mind-map edges, independently of prompt layout inference.
+    const partial = { recommendedStructure: "mindmap", root: { title: rootTitle, children: branches } };
     await route.fulfill({ contentType: "text/event-stream", body: `event: map_patch\ndata: ${JSON.stringify({ partial })}\n\nevent: done\ndata: {"summary":"Fixture complete","appliedCount":1}\n\n` });
   });
   await page.goto(`${cloud.origin}/app`);

@@ -1,6 +1,30 @@
 import type { WebMessages } from "./types.js";
 
 export const zhTW: WebMessages = {
+  sources: {
+    storageError: "本機資料快照儲存失敗，請檢查瀏覽器儲存空間後重試。",
+    cleanupError: "本機資料快取清理失敗。請重試；共用此裝置前請清除此網站的瀏覽器資料。",
+    title: "決策資料",
+    add: "新增命名資料",
+    remove: "移除資料",
+    name: "資料名稱",
+    text: "貼上原文",
+    privacy: "原文在本機整理；僅勾選片段會傳送至 Loomind 與模型服務。未選內容不會作為依據。",
+    only: "僅依據所選資料",
+    withWeb: "資料 + 聯網補證",
+    balance: "均衡選擇前 24 段",
+    emptyCoverage: "這份資料未被納入，請選擇片段或移除。",
+    question: "這次要決定什麼？",
+    submit: "整理為決策草稿",
+    invalid: "請填寫問題、每份資料的名稱和原文，並選擇要用的片段。",
+    tooLarge: "已選資料超過預算，請減少片段或縮小問題範圍。",
+    preview: "預覽並選擇原句",
+    dialogTitle: "設定決策資料",
+    saveTask: "儲存資料任務",
+    dialogDescription: "儲存後可從 AI 對話繼續，不會自動產生或取代目前導圖。",
+    coverage: (selected, total) => `${selected} / ${total}`,
+    budget: (selected) => `${selected} / 24`,
+  },
   common: {
     loadingApp: "正在載入 Loomind…",
     enteringWorkspace: "正在進入工作區…",

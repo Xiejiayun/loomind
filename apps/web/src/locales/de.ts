@@ -1,6 +1,30 @@
 import type { WebMessages } from "./types.js";
 
 export const de: WebMessages = {
+  sources: {
+    storageError: "Der lokale Quellenstand konnte nicht gespeichert werden. Prüfen Sie den Browserspeicher und versuchen Sie es erneut.",
+    cleanupError: "Lokale Quellen konnten nicht entfernt werden. Versuchen Sie es erneut oder löschen Sie die Browserdaten dieser Website, bevor Sie dieses Gerät weitergeben.",
+    title: "Entscheidungsquellen",
+    add: "Benannte Quelle hinzufügen",
+    remove: "Quelle entfernen",
+    name: "Quellenname",
+    text: "Originaltext einfügen",
+    privacy: "Quellen werden lokal vorbereitet. Nur ausgewählte Auszüge werden an Loomind und den Modelldienst gesendet. Nicht ausgewählte Inhalte werden nicht als Belege verwendet.",
+    only: "Nur ausgewählte Quellen",
+    withWeb: "Quellen + Webrecherche",
+    balance: "Erste 24 Abschnitte gleichmäßig auswählen",
+    emptyCoverage: "Diese Quelle ist nicht berücksichtigt. Wählen Sie Abschnitte aus oder entfernen Sie sie.",
+    question: "Welche Entscheidung steht an?",
+    submit: "Entscheidungsentwurf erstellen",
+    invalid: "Geben Sie eine Frage, Quellennamen und Originaltexte ein und wählen Sie Auszüge aus.",
+    tooLarge: "Das Quellenbudget wurde überschritten. Wählen Sie weniger Abschnitte aus.",
+    preview: "Originalauszüge auswählen",
+    dialogTitle: "Entscheidungsquellen festlegen",
+    saveTask: "Quellenaufgabe speichern",
+    dialogDescription: "Speichern Sie die Quellen und fahren Sie im KI-Chat fort. Die aktuelle Map wird nicht automatisch ersetzt.",
+    coverage: (selected, total) => `${selected} / ${total}`,
+    budget: (selected) => `${selected} / 24`,
+  },
   common: {
     loadingApp: "Loomind wird geladen…",
     enteringWorkspace: "Arbeitsbereich wird geöffnet…",

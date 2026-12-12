@@ -69,6 +69,8 @@ export interface ExportPitchPptxOptions {
   proxyUrlBuilder?: (externalUrl: string) => string;
   /** Optional callback receiving image embedding & fallback delivery diagnostics after export completes. */
   onDeliveryReport?: (report: PptxImageDeliveryReport) => void;
+  /** Export-only appendix, added after layout; never enters persisted deck notes. */
+  sourceSnapshot?: { fingerprint: string; generatedAt: string; memo: string };
 }
 
 function hex6(hex8: string): string {
@@ -722,7 +724,20 @@ export async function exportPitchV2ToPptx(
       : undefined;
     const chartDataNotes = getSlideChartData(sourceSlide, locale).map((section, index) =>
       `${getEditorMessages(locale).pitch.chart.data} ${index + 1}\n${section.description}`);
-    const fullNotes = [baseNotesText, verificationNotes, ...imageAttributionNotes, ...chartDataNotes].filter(Boolean).join("\n\n");
+    const snapshotNotes = opts?.sourceSnapshot ? [
+      `Loomind snapshot ${opts.sourceSnapshot.fingerprint}\n${opts.sourceSnapshot.generatedAt}`,
+      // Use visible ordinal: a hidden cover must not hide the complete evidence.
+      slideIdx === 0 ? opts.sourceSnapshot.memo : undefined,
+    ].filter(Boolean).join("\n\n") : undefined;
+    // Export-only notes retain full originals independently of the authored 2400-char overflow field.
+    const sourceCitationNotes = (sourceSlide.sourceCitations ?? []).map((citation) => [
+      `${isZh ? "完整来源原文" : "Complete original source"} [${citation.id}] ${citation.sourceName}`,
+      citation.locator, citation.url, citation.quote,
+    ].filter(Boolean).join("\n"));
+    const excerptNotice = sourceSlide.blocks.some((block) => block.kind === "quote" && block.isExcerpt)
+      ? isZh ? "页上引文为原文节选；完整原文见以下来源记录。" : "On-slide quotes are source excerpts. Complete originals follow in the source records."
+      : undefined;
+    const fullNotes = [baseNotesText, verificationNotes, ...imageAttributionNotes, ...chartDataNotes, excerptNotice, ...sourceCitationNotes, snapshotNotes].filter(Boolean).join("\n\n");
     if (fullNotes) {
       slide.addNotes(fullNotes);
     }
@@ -1326,7 +1341,7 @@ async function renderBlockToPptx(args: RenderBlockArgs): Promise<void> {
         fit: "shrink",
       });
 
-      const attr = `— ${block.attribution}${block.locator ? ` (${block.locator})` : ""}`;
+      const attr = `— ${block.attribution}${block.locator ? ` (${block.locator})` : ""}${block.isExcerpt ? isZh ? " · 原文节选" : " · Source excerpt" : ""}`;
       slide.addText(attr, {
         x: rect.xIn + 0.35,
         y: rect.yIn + rect.hIn * 0.66,

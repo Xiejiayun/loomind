@@ -59,6 +59,8 @@ import type {
 } from "./pitch/protocol.js";
 import type { PitchOutline } from "@loomind/core";
 
+import type { AiSourceTaskInput, AiSourceTaskContinuation, AiSourceTaskReceipt } from "./source-task.js";
+
 export type AiTier = "free" | "pro";
 
 export type AiIntent =
@@ -79,6 +81,10 @@ export type AiIntent =
   | "pitch_research_gap";
 
 export type AiErrorCode =
+  | "SOURCE_BUDGET_EXCEEDED"
+  | "SOURCE_TASK_RESTORE_REQUIRED"
+  | "SOURCE_MODE_CONFLICT"
+  | "SOURCE_TASK_INVALID"
   | "AUTH_REQUIRED"
   | "RATE_LIMITED"
   | "PRO_NOT_CONFIGURED"
@@ -265,6 +271,7 @@ export interface AiExecutionOutcome {
 }
 
 export interface AiChatHistoryTurn {
+  sourceTaskId?: string;
   role: "user" | "assistant";
   content: string;
   planSummary?: string;
@@ -299,6 +306,8 @@ export interface AiStreamRequest {
   context?: AiContextSnapshot;
   history?: AiChatHistoryTurn[];
   sourcePassages?: AiSourcePassageInput[];
+  sourceTask?: AiSourceTaskInput;
+  sourceTaskContinuation?: AiSourceTaskContinuation;
   userIntentHints?: UserIntentHints;
   confirmedIntentSpec?: MindmapIntentSpec;
   clarificationAnswers?: Record<string, string>;
@@ -490,6 +499,7 @@ export const AiSafeCommandSchema = z.discriminatedUnion("kind", [
 export type AiSafeCommand = z.infer<typeof AiSafeCommandSchema>;
 
 export interface AiStreamMeta {
+  sourceTask?: AiSourceTaskReceipt;
   requestId: string;
   tier: AiTier;
   providerLabel: string;
@@ -504,12 +514,14 @@ export interface AiStreamMeta {
 }
 
 export interface AiClarifyEventData {
+  sourceTask?: AiSourceTaskReceipt;
   spec: MindmapIntentSpec;
   questions: ClarifyingQuestion[];
   quotaCharged?: boolean;
 }
 
 export interface AiOutlineDraftEventData {
+  sourceTask?: AiSourceTaskReceipt;
   spec: MindmapIntentSpec;
   outline: OutlineDraft;
   quotaCharged?: boolean;

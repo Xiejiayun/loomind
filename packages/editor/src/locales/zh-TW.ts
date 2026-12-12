@@ -302,7 +302,7 @@ export const overrides: DeepPartial<EditorMessages> = {
   evidence: {
     openBadgeTitle: "檢視節點來源與原文證據",
     markVerified: "標記為人工核驗",
-    origins: { source: "原文事實", ai: "AI 歸納", human: "人類核驗" },
+    origins: { source: "基於資料", ai: "AI 歸納", human: "人工編輯" },
   },
   fidelity: {
     heading: "匯出保真說明",

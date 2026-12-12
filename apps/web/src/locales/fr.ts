@@ -1,6 +1,30 @@
 import type { WebMessages } from "./types.js";
 
 export const fr: WebMessages = {
+  sources: {
+    storageError: "Impossible d’enregistrer la copie locale des sources. Vérifiez le stockage du navigateur et réessayez.",
+    cleanupError: "Les sources locales n’ont pas pu être supprimées. Réessayez ou effacez les données de ce site avant de partager cet appareil.",
+    title: "Sources de la décision",
+    add: "Ajouter une source nommée",
+    remove: "Retirer la source",
+    name: "Nom de la source",
+    text: "Coller le texte original",
+    privacy: "Les sources sont préparées sur cet appareil. Seuls les extraits sélectionnés sont envoyés à Loomind et au service du modèle. Le contenu non sélectionné ne sert pas de preuve.",
+    only: "Sources sélectionnées uniquement",
+    withWeb: "Sources + recherche web",
+    balance: "Répartir les 24 premiers extraits",
+    emptyCoverage: "Cette source n’est pas incluse. Sélectionnez des extraits ou retirez-la.",
+    question: "Quelle décision faut-il prendre ?",
+    submit: "Créer un brouillon de décision",
+    invalid: "Saisissez une question, le nom et le texte de chaque source, puis sélectionnez des extraits.",
+    tooLarge: "La limite des sources est dépassée. Réduisez les extraits sélectionnés.",
+    preview: "Voir et sélectionner les citations",
+    dialogTitle: "Définir les sources de la décision",
+    saveTask: "Enregistrer la tâche avec sources",
+    dialogDescription: "Enregistrez les sources, puis continuez dans le chat IA. La carte actuelle n’est pas remplacée automatiquement.",
+    coverage: (selected, total) => `${selected} / ${total}`,
+    budget: (selected) => `${selected} / 24`,
+  },
   common: {
     loadingApp: "Chargement de Loomind…",
     enteringWorkspace: "Accès à l'espace de travail…",

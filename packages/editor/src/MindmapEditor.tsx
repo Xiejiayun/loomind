@@ -2,6 +2,10 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import type { StoreApi } from "zustand";
 import {
   createMindmapStore,
+  createDeliverableSnapshot,
+  collectAllTopics,
+  createTopicEvidenceBinding,
+  getTopicEvidenceState,
   findTopicLocation,
   generateId,
   getPalette,
@@ -9,25 +13,28 @@ import {
   LayoutEngine,
   setLocale,
   type Locale,
+  type DeliverableSnapshot,
   type MindmapDocument,
   type MindmapStoreState,
   type MindmapTopic,
   type PeerPresence,
   type SyncAdapter,
-  type TopicOrigin,
 } from "@loomind/core";
 import {
   applyAiProposalItem,
   applyAiProposalsBatch,
+  refreshAiProposalStatuses,
+  type ApplyAiProposalsReport,
   type AiProposalItem,
   type NodeAiActionKind,
 } from "@loomind/ai";
 import { DomTextMeasurer } from "./canvas/DomMeasurer.js";
 import { createLayoutPreparer } from "./canvas/prepared-layout.js";
 import { computeCenterCameraForBox } from "./canvas/viewport-camera.js";
-import type { AiChatMessage, AiChatPersistence, EditorAiRuntime, InitialAiPayload } from "./ai-runtime.js";
+import type { AiChatMessage, AiChatPersistence, AiSourceTaskPersistence, AiSourceTaskSession, EditorAiRuntime, InitialAiPayload } from "./ai-runtime.js";
 import { HybridCanvas } from "./canvas/HybridCanvas.js";
 import { Minimap } from "./canvas/Minimap.js";
+import { downloadBlob } from "./canvas/export-raster.js";
 import { collectMapPitchContext, filterProposalSelectedChildren } from "./chrome/ai-intent-helpers.js";
 import { AiChatPanel, type QueuedAiRequest } from "./chrome/AiChatPanel.js";
 import { CanvasDock } from "./chrome/CanvasDock.js";
@@ -56,6 +63,10 @@ const LazyCommandK = createRetryableLazy(
 const LazyExportModal = createRetryableLazy(
   () => import("./chrome/ExportModal.js").then(({ ExportModal }) => ExportModal),
   { displayName: "LazyExportModal" },
+);
+const LazyDecisionBriefModal = createRetryableLazy(
+  () => import("./chrome/DecisionBriefModal.js").then(({ DecisionBriefModal }) => DecisionBriefModal),
+  { displayName: "LazyDecisionBriefModal" },
 );
 const LazyImportModal = createRetryableLazy(
   () => import("./chrome/ImportModal.js").then(({ ImportModal }) => ImportModal),
@@ -93,6 +104,14 @@ export function shouldHandleEditorScopedShortcut(editorRoot: HTMLElement | null)
 
 export type { LeftPanelMode };
 
+function applyProposalOutcomes(items: AiProposalItem[], report: ApplyAiProposalsReport): AiProposalItem[] {
+  const outcomes = new Map(report.outcomes.map((outcome) => [outcome.id, outcome]));
+  return items.map((item) => {
+    const outcome = outcomes.get(item.id);
+    return outcome ? { ...item, status: outcome.status, reviewReason: outcome.reason, acceptedState: outcome.appliedState } : item;
+  });
+}
+
 export interface MindmapEditorProps {
   initialDoc?: MindmapDocument;
   adapter?: SyncAdapter;
@@ -106,12 +125,15 @@ export interface MindmapEditorProps {
   onLeftPanelChange?: (panel: LeftPanelMode) => void;
   initialAiPrompt?: string;
   initialAiPayload?: InitialAiPayload;
+  onInitialAiRequestConsumed?: () => void;
   aiSeedTitle?: string;
   initialRightPanel?: "none" | "ai" | "format";
   readOnly?: boolean;
   locale?: Locale;
   aiRuntime?: EditorAiRuntime;
   chatPersistence?: AiChatPersistence;
+  sourceTaskPersistence?: AiSourceTaskPersistence;
+  onRequestSourceTask?: () => Promise<AiSourceTaskSession | null>;
   onAiMessagesChange?: (messages: AiChatMessage[]) => void;
   remotePeers?: PeerPresence[];
   onSelectionChange?: (topicIds: string[]) => void;
@@ -129,11 +151,14 @@ const MindmapEditorInner: React.FC<
     | "onLeftPanelChange"
     | "initialAiPrompt"
     | "initialAiPayload"
+    | "onInitialAiRequestConsumed"
     | "aiSeedTitle"
     | "initialRightPanel"
     | "readOnly"
     | "aiRuntime"
     | "chatPersistence"
+    | "sourceTaskPersistence"
+    | "onRequestSourceTask"
     | "onAiMessagesChange"
     | "remotePeers"
     | "initialFocusTopicId"
@@ -147,11 +172,14 @@ const MindmapEditorInner: React.FC<
   onLeftPanelChange,
   initialAiPrompt,
   initialAiPayload,
+  onInitialAiRequestConsumed,
   aiSeedTitle,
   initialRightPanel,
   readOnly = false,
   aiRuntime,
   chatPersistence,
+  sourceTaskPersistence,
+  onRequestSourceTask,
   onAiMessagesChange,
   remotePeers,
   initialFocusTopicId,
@@ -159,6 +187,38 @@ const MindmapEditorInner: React.FC<
 }) => {
   const storeApi = useMindmapStoreApi();
   const doc = useMindmapStore((s) => s.doc);
+  const [sourceSession, setSourceSession] = useState<AiSourceTaskSession | null>(() => initialAiPayload?.sourceTask && initialAiPayload.sourcePassages
+    ? { task: initialAiPayload.sourceTask, sourcePassages: initialAiPayload.sourcePassages, prompt: initialAiPayload.prompt } : null);
+  const [sourceLoading, setSourceLoading] = useState(Boolean(sourceTaskPersistence));
+  const [sourceError, setSourceError] = useState(false);
+  useEffect(() => {
+    if (!sourceTaskPersistence) return;
+    let active = true;
+    setSourceLoading(true);
+    void sourceTaskPersistence.load().then((session) => {
+      if (active) { setSourceSession(session); setSourceError(false); }
+    }).catch(() => { if (active) setSourceError(true); }).finally(() => { if (active) setSourceLoading(false); });
+    return () => { active = false; };
+  }, [sourceTaskPersistence]);
+  const changeSourceSession = useCallback((session: AiSourceTaskSession, replaceScope = false) => {
+    const state = storeApi.getState();
+    const currentDocument = state.adapter.getDocument();
+    const sheet = currentDocument.sheets.find((candidate) => candidate.id === currentDocument.activeSheetId);
+    if (!replaceScope && sheet?.sourceTask && (sheet.sourceTask.taskId !== session.task.taskId ||
+        sheet.sourceTask.selectionHash !== session.task.selectionHash || sheet.sourceTask.mode !== session.task.mode)) {
+      setSourceError(true);
+      return;
+    }
+    if (sheet && (sheet.sourceTask?.taskId !== session.task.taskId || sheet.sourceTask.selectionHash !== session.task.selectionHash || sheet.sourceTask.mode !== session.task.mode)) {
+      const rejected = state.adapter.applyCommand({ type: "sheet/setSourceTask", sheetId: sheet.id, sourceTask: {
+        version: 1, taskId: session.task.taskId, selectionHash: session.task.selectionHash, mode: session.task.mode,
+      } });
+      if (rejected) { setSourceError(true); return; }
+    }
+    setSourceSession(session);
+    setSourceError(false);
+    if (sourceTaskPersistence) void sourceTaskPersistence.save(session).catch(() => setSourceError(true));
+  }, [sourceTaskPersistence, storeApi]);
   const dispatch = useMindmapStore((s) => s.dispatch);
   const drillRootId = useMindmapStore((s) => s.drillRootId);
   const viewMode = useMindmapStore((s) => s.viewMode);
@@ -288,6 +348,7 @@ const MindmapEditorInner: React.FC<
 
   const [cmdkOpen, setCmdkOpen] = useState(false);
   const [fileAction, setFileAction] = useState<"import" | "export" | null>(null);
+  const [deliverySnapshot, setDeliverySnapshot] = useState<DeliverableSnapshot | null>(null);
   const [findOpen, setFindOpen] = useState(false);
   const [showReplace, setShowReplace] = useState(false);
   const [findQuery, setFindQuery] = useState("");
@@ -298,6 +359,7 @@ const MindmapEditorInner: React.FC<
     null,
   );
   const [pendingProposals, setPendingProposals] = useState<AiProposalItem[]>([]);
+  const [proposalRecovery, setProposalRecovery] = useState<ApplyAiProposalsReport["recoverySnapshots"]>([]);
   const pendingProposalsRef = useRef(pendingProposals);
   pendingProposalsRef.current = pendingProposals;
   const [aiMessages, setAiMessages] = useState<AiChatMessage[]>(() => chatPersistence?.loadCached?.() ?? []);
@@ -334,14 +396,25 @@ const MindmapEditorInner: React.FC<
   const [evidenceTopicId, setEvidenceTopicId] = useState<string | null>(null);
   const adapter = useMindmapStore((s) => s.adapter);
   const evidenceTopic = evidenceTopicId ? findTopicLocation(activeSheet, evidenceTopicId)?.topic ?? null : null;
+  const evidenceState = useMemo(() => evidenceTopic ? getTopicEvidenceState(activeSheet, evidenceTopic.id) : undefined, [activeSheet, evidenceTopic]);
+  const sourceTaskRestoreRequired = useMemo(() => {
+    const marker = activeSheet.sourceTask;
+    if (marker) return !sourceSession || marker.taskId !== sourceSession.task.taskId ||
+      marker.selectionHash !== sourceSession.task.selectionHash || marker.mode !== sourceSession.task.mode;
+    return !sourceSession && (aiMessages.some((message) => message.sourceTaskId) ||
+      [...collectAllTopics(activeSheet).values()].some((topic) => Boolean(topic.provenance?.evidenceBinding?.sources?.length)));
+  }, [activeSheet, aiMessages, sourceSession]);
 
   const handleAddProposals = useCallback((items: AiProposalItem[]) => {
     setPendingProposals((prev) => {
-      const next = [...prev.filter((p) => p.status === "pending"), ...items];
+      const known = new Set(prev.map((item) => item.id));
+      const incoming = items.filter((item) => !known.has(item.id));
+      if (!incoming.length) return prev;
+      const next = [...prev, ...refreshAiProposalStatuses(adapter.getDocument(), incoming)];
       pendingProposalsRef.current = next;
       return next;
     });
-  }, []);
+  }, [adapter]);
 
   const handleAcceptProposal = useCallback((proposalId: string, selectedIndices?: number[]) => {
     const current = pendingProposalsRef.current;
@@ -351,16 +424,17 @@ const MindmapEditorInner: React.FC<
       ? filterProposalSelectedChildren(target, new Set(selectedIndices))
       : target;
     if (!filtered) return;
-    const next = current.map((p) => (p.id === proposalId ? { ...p, status: "accepted" as const } : p));
+    const report = applyAiProposalItem(adapter, filtered);
+    if (report.recoverySnapshots.length) setProposalRecovery((previous) => [...previous, ...report.recoverySnapshots]);
+    const next = applyProposalOutcomes(current, report);
     pendingProposalsRef.current = next;
-    applyAiProposalItem(adapter, filtered);
     setPendingProposals(next);
   }, [adapter]);
 
   const handleRejectProposal = useCallback((proposalId: string) => {
     setPendingProposals((prev) => {
       const next = prev.map((p) =>
-        p.id === proposalId && p.status === "pending" ? { ...p, status: "rejected" as const } : p,
+        p.id === proposalId && p.status !== "accepted" ? { ...p, status: "rejected" as const } : p,
       );
       pendingProposalsRef.current = next;
       return next;
@@ -371,29 +445,53 @@ const MindmapEditorInner: React.FC<
     const current = pendingProposalsRef.current;
     const pending = current.filter((p) => p.status === "pending");
     if (pending.length === 0) return;
-    const next = current.map((p) => (p.status === "pending" ? { ...p, status: "accepted" as const } : p));
+    const report = applyAiProposalsBatch(adapter, pending);
+    if (report.recoverySnapshots.length) setProposalRecovery((previous) => [...previous, ...report.recoverySnapshots]);
+    const next = applyProposalOutcomes(current, report);
     pendingProposalsRef.current = next;
-    applyAiProposalsBatch(adapter, pending);
     setPendingProposals(next);
   }, [adapter]);
 
   const handleRejectAllProposals = useCallback(() => {
     setPendingProposals((prev) => {
-      const next = prev.map((p) => (p.status === "pending" ? { ...p, status: "rejected" as const } : p));
+      const next = prev.map((p) => (p.status !== "accepted" ? { ...p, status: "rejected" as const } : p));
       pendingProposalsRef.current = next;
       return next;
     });
   }, []);
 
-  const handleMarkEvidenceOrigin = useCallback((topicId: string, origin: TopicOrigin) => {
-    const existing = findTopicLocation(activeSheet, topicId)?.topic.provenance;
+  useEffect(() => {
+    setPendingProposals((previous) => {
+      const next = refreshAiProposalStatuses(doc, previous);
+      if (next.every((item, index) => item === previous[index])) return previous;
+      pendingProposalsRef.current = next;
+      return next;
+    });
+  }, [doc]);
+
+  const handleReviewEvidence = useCallback((topicId: string) => {
+    if (readOnly) return;
+    const seen = createTopicEvidenceBinding(activeSheet, topicId, { kind: "reviewed", reviewedAt: new Date().toISOString() });
+    const currentSheet = adapter.getDocument().sheets.find((sheet) => sheet.id === activeSheet.id);
+    if (!seen || !currentSheet) return;
+    const current = createTopicEvidenceBinding(currentSheet, topicId, { kind: "reviewed" });
+    if (!current || current.contentHash !== seen.contentHash || current.citationsHash !== seen.citationsHash || current.contextHash !== seen.contextHash) return;
+    const existing = findTopicLocation(currentSheet, topicId)?.topic.provenance;
     dispatch({
       type: "topic/setProvenance",
       sheetId: activeSheet.id,
       topicId,
-      provenance: { origin, ...(existing?.citations ? { citations: existing.citations } : {}) },
+      provenance: { origin: existing?.origin ?? "human", ...existing, evidenceBinding: seen },
     });
-  }, [activeSheet, dispatch]);
+  }, [activeSheet, adapter, dispatch, readOnly]);
+
+  const handleSetEvidenceRequired = useCallback((topicId: string, required: boolean) => {
+    if (readOnly) return;
+    const currentSheet = adapter.getDocument().sheets.find((sheet) => sheet.id === activeSheet.id);
+    const existing = currentSheet && findTopicLocation(currentSheet, topicId)?.topic.provenance;
+    dispatch({ type: "topic/setProvenance", sheetId: activeSheet.id, topicId,
+      provenance: { origin: existing?.origin ?? "human", ...existing, evidenceRequired: required } });
+  }, [activeSheet.id, adapter, dispatch, readOnly]);
 
   const searchMatches = useMemo(
     () => (findOpen && findQuery ? findTopicsInSheet(activeSheet, findQuery, { caseSensitive: findCaseSensitive }) : []),
@@ -679,6 +777,7 @@ const MindmapEditorInner: React.FC<
         onToggleFormat={toggleFormatPanel}
         onOpenImport={readOnly ? undefined : () => setFileAction("import")}
         onOpenExport={() => setFileAction("export")}
+        onOpenDecisionBrief={() => setDeliverySnapshot(createDeliverableSnapshot(adapter.getDocument(), { mapId: sourceSession?.task.mapId }))}
       />
 
       <div className="relative flex min-h-0 flex-1 overflow-hidden">
@@ -706,6 +805,17 @@ const MindmapEditorInner: React.FC<
                     seedTitle={activeSheet.rootTopic.id === initialRootId.current ? aiSeedTitle : undefined}
                     aiRuntime={aiRuntime}
                     chatPersistence={chatPersistence}
+                    sourceSession={sourceSession}
+                    sourceLoading={sourceLoading}
+                    sourceError={sourceError}
+                    sourceTaskRestoreRequired={sourceTaskRestoreRequired}
+                    onSourceSessionChange={changeSourceSession}
+                    onConfigureSources={onRequestSourceTask ? () => {
+                      void onRequestSourceTask().then((session) => {
+                        if (!session) return;
+                        changeSourceSession(session, true);
+                      }).catch(() => setSourceError(true));
+                    } : undefined}
                     readOnly={readOnly}
                     mobileSheetHeight={mobileAiSheetHeight}
                     onToggleMobileSheetHeight={() =>
@@ -713,7 +823,12 @@ const MindmapEditorInner: React.FC<
                     }
                     onAiStreamingChange={setAiStreaming}
                     onFocusTopic={focusTopicOnCanvas}
-                    onConsumeQueuedRequest={() => setQueuedAiRequest(undefined)}
+                    onConsumeQueuedRequest={() => {
+                      if (queuedAiRequest?.type === "prompt" && (queuedAiRequest.payload === initialAiPayload || queuedAiRequest.prompt === initialAiPrompt)) {
+                        onInitialAiRequestConsumed?.();
+                      }
+                      setQueuedAiRequest(undefined);
+                    }}
                     onMessagesChange={handleAiMessagesChange}
                     pendingProposals={pendingProposals}
                     onAddProposals={handleAddProposals}
@@ -862,6 +977,9 @@ const MindmapEditorInner: React.FC<
           <LazyExportModal isDark={isDark} layout={exportLayout} onClose={() => setFileAction(null)} />
         </EditorErrorBoundary>
       )}
+      {deliverySnapshot && <EditorErrorBoundary label={t.decisionBrief.title} overlay onClose={() => setDeliverySnapshot(null)}>
+        <LazyDecisionBriefModal initialSnapshot={deliverySnapshot} isDark={isDark} onClose={() => setDeliverySnapshot(null)}/>
+      </EditorErrorBoundary>}
       {cmdkOpen && (
         <EditorErrorBoundary
           label={t.cmdk.ariaLabel}
@@ -896,6 +1014,9 @@ const MindmapEditorInner: React.FC<
             aiRuntime={aiRuntime}
             sourcePassages={pitchSourceContext.sourcePassages}
             researchContextNotes={pitchSourceContext.researchContextNotes}
+            sourceSession={sourceSession}
+            onSourceSessionChange={changeSourceSession}
+            sourceTaskRestoreRequired={sourceLoading || sourceError || sourceTaskRestoreRequired}
             onJumpToTopic={(topicId) => {
               selectTopics([topicId]);
               requestAnimationFrame(() => focusTopicOnCanvas(topicId));
@@ -907,9 +1028,15 @@ const MindmapEditorInner: React.FC<
         topic={evidenceTopic}
         isDark={isDark}
         readOnly={readOnly}
-        onMarkOrigin={handleMarkEvidenceOrigin}
+        evidenceState={evidenceState}
+        onReviewEvidence={handleReviewEvidence}
+        onSetEvidenceRequired={handleSetEvidenceRequired}
         onClose={() => setEvidenceTopicId(null)}
       />
+      {proposalRecovery.length > 0 && <div role="alert" className="absolute bottom-12 left-4 right-4 z-50 rounded-lg border border-amber-500 bg-[var(--lm-bg-surface)] p-3 text-xs">
+        <p>{t.spatialDiff.recoveryNotice}</p>
+        <button type="button" className="mt-2 underline" onClick={() => downloadBlob(new Blob([JSON.stringify({ version: 1, recoveredAt: new Date().toISOString(), snapshots: proposalRecovery })], { type: "application/json" }), "loomind-proposal-recovery.json")}>{t.exportModal.backupLabel}</button>
+      </div>}
       {lastRejection && (
         <div
           role="status"
@@ -940,12 +1067,15 @@ export const MindmapEditor: React.FC<MindmapEditorProps> = ({
   onLeftPanelChange,
   initialAiPrompt,
   initialAiPayload,
+  onInitialAiRequestConsumed,
   aiSeedTitle,
   initialRightPanel,
   readOnly = false,
   locale,
   aiRuntime,
   chatPersistence,
+  sourceTaskPersistence,
+  onRequestSourceTask,
   onAiMessagesChange,
   remotePeers,
   onSelectionChange,
@@ -1013,11 +1143,14 @@ export const MindmapEditor: React.FC<MindmapEditorProps> = ({
         onLeftPanelChange={onLeftPanelChange}
         initialAiPrompt={initialAiPrompt}
         initialAiPayload={initialAiPayload}
+        onInitialAiRequestConsumed={onInitialAiRequestConsumed}
         aiSeedTitle={aiSeedTitle ?? initialAiPayload?.prompt ?? initialAiPrompt}
         initialRightPanel={initialRightPanel}
         readOnly={readOnly}
         aiRuntime={aiRuntime}
         chatPersistence={chatPersistence}
+        sourceTaskPersistence={sourceTaskPersistence}
+        onRequestSourceTask={onRequestSourceTask}
         onAiMessagesChange={onAiMessagesChange}
         remotePeers={remotePeers}
         initialFocusTopicId={initialFocusTopicId}

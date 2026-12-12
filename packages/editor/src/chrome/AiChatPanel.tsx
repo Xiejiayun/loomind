@@ -42,6 +42,8 @@ import {
   type AiProposalItem,
   type AiSearchImage,
   type AiSourcePassageInput,
+  type AiSourceTaskInput,
+  type AiSourceTaskContinuation,
   type AiSteerInput,
   type AiStreamEvent,
   type MindmapIntentSpec,
@@ -50,7 +52,8 @@ import {
   type PivotSuggestion,
   type UserIntentHints,
 } from "@loomind/ai";
-import type { AiChatMessage, AiChatPersistence, EditorAiRuntime, InitialAiPayload } from "../ai-runtime.js";
+import type { AiChatMessage, AiChatPersistence, AiSourceTaskSession, EditorAiRuntime, InitialAiPayload } from "../ai-runtime.js";
+import { ProposalReviewDetails } from "./ProposalReviewDetails.js";
 import { useMindmapStore, useMindmapStoreApi } from "../context.js";
 import { useEditorI18n } from "../i18n.js";
 import {
@@ -87,6 +90,9 @@ export type QueuedAiRequest =
   | { type: "focus"; topicId?: string };
 
 interface ExecutePromptExtras {
+  sourceTask?: AiSourceTaskInput;
+  sourceTaskId?: string;
+  sourceTaskContinuation?: AiSourceTaskContinuation;
   userIntentHints?: UserIntentHints;
   sourcePassages?: AiSourcePassageInput[];
   confirmedIntentSpec?: MindmapIntentSpec;
@@ -106,6 +112,12 @@ interface AiChatPanelProps {
   queuedRequest?: QueuedAiRequest;
   aiRuntime?: EditorAiRuntime;
   chatPersistence?: AiChatPersistence;
+  sourceSession?: AiSourceTaskSession | null;
+  sourceLoading?: boolean;
+  sourceError?: boolean;
+  sourceTaskRestoreRequired?: boolean;
+  onSourceSessionChange?: (session: AiSourceTaskSession) => void;
+  onConfigureSources?: () => void;
   readOnly?: boolean;
   embedded?: boolean;
   mobileSheetHeight?: "half" | "full";
@@ -138,6 +150,12 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
   queuedRequest,
   aiRuntime,
   chatPersistence,
+  sourceSession,
+  sourceLoading = false,
+  sourceError = false,
+  sourceTaskRestoreRequired = false,
+  onSourceSessionChange,
+  onConfigureSources,
   readOnly = false,
   embedded = false,
   mobileSheetHeight,
@@ -163,9 +181,14 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
   const { locale, t } = useEditorI18n();
 
   const [messages, setMessages] = useState<AiChatMessage[]>(() => chatPersistence?.loadCached?.() ?? []);
+  const [historyLoading, setHistoryLoading] = useState(Boolean(chatPersistence?.loadRemote));
   const [expandedRuns, setExpandedRuns] = useState<Record<string, boolean>>({});
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
+  const [sourceRequestError, setSourceRequestError] = useState(false);
+  const sourceSessionRef = useRef(sourceSession);
+  sourceSessionRef.current = sourceSession;
+  useEffect(() => { setSourceRequestError(false); }, [sourceSession?.task.taskId]);
   const [ignoreSelection, setIgnoreSelection] = useState(false);
   const [regenerateConfirmOpen, setRegenerateConfirmOpen] = useState(false);
   const [pivotsDismissedForMsgId, setPivotsDismissedForMsgId] = useState<string | null>(null);
@@ -222,6 +245,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
   const abortRef = useRef<AbortController | null>(null);
   const mountedRef = useRef(true);
   const messagesRef = useRef<AiChatMessage[]>(messages);
+  const consumedQueuedRequest = useRef<QueuedAiRequest | undefined>(undefined);
   // Stream completion may arrive before React renders the preceding events.
   // Keep the terminal/persisted snapshot current independently of rendering.
   const updateMessages = useCallback((update: AiChatMessage[] | ((previous: AiChatMessage[]) => AiChatMessage[])) => {
@@ -230,6 +254,11 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
     setMessages(next);
   }, []);
 
+  const persistSnapshot = useCallback((nextMessages: AiChatMessage[]) => {
+    if (!chatPersistence || readOnly) return;
+    void chatPersistence.saveMessages(nextMessages);
+  }, [chatPersistence, readOnly]);
+
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -237,6 +266,12 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
       abortRef.current?.abort();
     };
   }, []);
+
+  useEffect(() => {
+    if (sourceTaskRestoreRequired) abortRef.current?.abort();
+  }, [sourceTaskRestoreRequired]);
+
+  useEffect(() => () => { abortRef.current?.abort(); }, [sourceSession?.task.taskId, sourceSession?.task.selectionHash, sourceSession?.task.mode]);
 
   // Load persisted messages (local cache immediately, then remote cloud sync)
   useEffect(() => {
@@ -250,6 +285,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
       });
     }
     if (chatPersistence.loadRemote) {
+      setHistoryLoading(true);
       void chatPersistence.loadRemote().then((remote) => {
         if (!active || !remote) return;
         updateMessages((prev) => {
@@ -261,7 +297,8 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
           }
           return remote;
         });
-      });
+      }).catch(() => { /* Keep the local thread on a remote read failure. */ })
+        .finally(() => { if (active) setHistoryLoading(false); });
     }
     return () => { active = false; };
   }, [chatPersistence, updateMessages]);
@@ -270,20 +307,25 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
     onMessagesChange?.(messages);
   }, [messages, onMessagesChange]);
 
+  useEffect(() => {
+    const restored = messages.flatMap((message) => message.pending ? [] : message.proposals ?? []);
+    if (restored.length) onAddProposals?.(restored);
+  }, [messages, onAddProposals]);
+
   // Keep message-embedded proposal statuses in sync when the user accepts/rejects Spatial Diff proposals
   useEffect(() => {
     if (!pendingProposals || pendingProposals.length === 0) return;
-    const statusById = new Map(pendingProposals.map((p) => [p.id, p.status]));
+    const statusById = new Map(pendingProposals.map((p) => [p.id, p]));
     updateMessages((prev) => {
       let changed = false;
       const next = prev.map((m) => {
         if (!m.proposals?.length) return m;
         let msgChanged = false;
         const nextProps = m.proposals.map((prop) => {
-          const liveStatus = statusById.get(prop.id);
-          if (liveStatus && liveStatus !== prop.status) {
+          const live = statusById.get(prop.id);
+          if (live && (live.status !== prop.status || live.reviewReason !== prop.reviewReason || live.acceptedState !== prop.acceptedState)) {
             msgChanged = true;
-            return { ...prop, status: liveStatus };
+            return live;
           }
           return prop;
         });
@@ -291,9 +333,10 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
         changed = true;
         return { ...m, proposals: nextProps };
       });
+      if (changed) persistSnapshot(next);
       return changed ? next : prev;
     });
-  }, [pendingProposals, updateMessages]);
+  }, [pendingProposals, updateMessages, persistSnapshot]);
 
   const sheet = useMemo(
     () => doc.sheets.find((s) => s.id === doc.activeSheetId) ?? doc.sheets[0],
@@ -312,7 +355,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
     !sheet.rootTopic.title.content.some((paragraph) => paragraph.content?.some((node) => node.marks?.length)) &&
     !messages.some((message) => message.mutation?.targetTopicId === sheet.rootTopic.id);
 
-  const reviewMode = shouldAutoEnableSpatialDiff({
+  const reviewMode = explicitReviewMode === null && sourceSession && !isGenerationSeed && onAddProposals ? true : shouldAutoEnableSpatialDiff({
     intent: isGenerationSeed ? "generate_map" : "chat",
     explicitReviewMode,
     topicCount: totalTopicCount,
@@ -371,11 +414,6 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
     }
   };
 
-  const persistSnapshot = (nextMessages: AiChatMessage[]) => {
-    if (!chatPersistence || readOnly) return;
-    void chatPersistence.saveMessages(nextMessages);
-  };
-
   const imagePersistenceStep = (result: AiImagePersistenceResult, alreadySaved = 0): AiExecutionStep => ({
     id: "media-persist", phase: "execute", status: result.failed ? "error" : "done",
     title: t.aiChat.imageSaved(alreadySaved + result.saved, result.failed),
@@ -415,8 +453,18 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
     explicitAction?: NodeAiActionKind | "generate_map",
     extras?: ExecutePromptExtras,
   ) => {
+    const activeSource = extras?.sourceTask && extras.sourcePassages
+      ? { task: extras.sourceTask, sourcePassages: extras.sourcePassages, prompt: rawText?.trim() ?? "" }
+      : sourceSessionRef.current;
+    const priorTaskId = extras?.sourceTaskId ?? [...messagesRef.current].reverse().find((message) => message.sourceTaskId)?.sourceTaskId;
+    if (sourceLoading || historyLoading || sourceError || sourceTaskRestoreRequired || (priorTaskId && !activeSource) ||
+        (extras?.sourceTaskId && activeSource?.task.taskId !== extras.sourceTaskId)) {
+      setSourceRequestError(true);
+      return;
+    }
+    setSourceRequestError(false);
     const rawTrimmed = rawText?.trim() ?? "";
-    const sliced = extras?.sourcePassages
+    const sliced = activeSource ? { prompt: rawTrimmed, sourcePassages: activeSource.sourcePassages } : extras?.sourcePassages
       ? { prompt: rawTrimmed, sourcePassages: extras.sourcePassages }
       : buildChatSourcePassages(rawTrimmed);
     const question = sliced.prompt;
@@ -444,7 +492,10 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
     const nowIso = new Date().toISOString();
     const userMsgId = `u-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     const assistantMsgId = `a-${Date.now() + 1}-${Math.random().toString(36).slice(2, 6)}`;
-    const history = buildMultiTurnChatHistory(messagesRef.current, pendingProposals);
+    const scopedMessages = activeSource
+      ? messagesRef.current.filter((message) => message.sourceTaskId === activeSource.task.taskId)
+      : messagesRef.current;
+    const history = buildMultiTurnChatHistory(scopedMessages, activeSource ? undefined : pendingProposals);
     const effectiveSourcePassages =
       sliced.sourcePassages && sliced.sourcePassages.length > 0
         ? sliced.sourcePassages
@@ -457,6 +508,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
       role: "user",
       content: text,
       contextLabel,
+      ...(activeSource ? { sourceTaskId: activeSource.task.taskId } : {}),
       createdAt: nowIso,
     };
     const pendingAssistant: AiChatMessage = {
@@ -468,6 +520,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
       steps: [],
       requestPrompt: rawTrimmed || question || text,
       requestAction: intent,
+      ...(activeSource ? { sourceTaskId: activeSource.task.taskId } : {}),
       ...(targetId ? { requestTargetTopicId: targetId } : {}),
       ...(sliced.sourcePassages && sliced.sourcePassages.length > 0
         ? { requestSourcePassages: sliced.sourcePassages }
@@ -494,7 +547,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
     });
     controller.signal.addEventListener("abort", deltaBuffer.dispose, { once: true });
 
-    const effectiveReviewMode = shouldAutoEnableSpatialDiff({
+    const effectiveReviewMode = explicitReviewMode === null && activeSource && intent !== "generate_map" && onAddProposals ? true : shouldAutoEnableSpatialDiff({
       intent,
       explicitReviewMode,
       topicCount: startingNodes,
@@ -502,6 +555,15 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
     });
 
     const onEvent = (ev: AiStreamEvent) => {
+      if ((ev.event === "meta" || ev.event === "clarify" || ev.event === "outline_draft") && ev.data.sourceTask && activeSource) {
+        const receipt = ev.data.sourceTask;
+        if (receipt.taskId === activeSource.task.taskId && receipt.selectionHash === activeSource.task.selectionHash &&
+            (!sourceSessionRef.current || sourceSessionRef.current.task.taskId === activeSource.task.taskId)) {
+          const next = { ...activeSource, task: { ...activeSource.task, continuationToken: receipt.continuationToken } };
+          sourceSessionRef.current = next;
+          onSourceSessionChange?.(next);
+        }
+      }
       if (ev.event === "meta" && aiRuntime?.onMeta) {
         aiRuntime.onMeta(ev.data);
       } else if (ev.event === "intent_spec") {
@@ -549,7 +611,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
 
     try {
       const effectiveResearchMode =
-        extras?.userIntentHints?.researchMode ??
+        activeSource?.task.mode === "sources_only" ? undefined : extras?.userIntentHints?.researchMode ??
         (intent === "deepDive" || deepResearchMode ? "deep" : undefined);
       const effectiveCouncilMode =
         extras?.userIntentHints?.councilMode ??
@@ -567,6 +629,10 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
         selectedTopicIds: targetId ? (extras?.forceTargetTopicId ? [targetId] : selectedTopicIds) : [],
         history,
         sourcePassages: effectiveSourcePassages,
+        ...(activeSource ? {
+          sourceTask: activeSource.task,
+          sourceTaskContinuation: activeSource.task.continuationToken ? (extras?.sourceTaskContinuation ?? "edit") : undefined,
+        } : {}),
         userIntentHints: extras?.userIntentHints,
         confirmedIntentSpec: extras?.confirmedIntentSpec,
         clarificationAnswers: extras?.clarificationAnswers,
@@ -712,24 +778,27 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
   };
 
   useEffect(() => {
-    if (!open || readOnly || !queuedRequest) return;
+    if (!open || readOnly || !queuedRequest || sourceLoading || historyLoading) return;
+    if (consumedQueuedRequest.current === queuedRequest) return;
     if (queuedRequest.type === "focus") {
       if (queuedRequest.topicId) selectTopics([queuedRequest.topicId]);
       setIgnoreSelection(false);
       inputRef.current?.focus();
     } else {
       if (busy) return;
+      consumedQueuedRequest.current = queuedRequest;
       if (queuedRequest.topicId) selectTopics([queuedRequest.topicId]);
       void executePrompt(queuedRequest.prompt, queuedRequest.explicitAction, {
         userIntentHints: queuedRequest.payload?.userIntentHints,
         sourcePassages: queuedRequest.payload?.sourcePassages,
+        sourceTask: queuedRequest.payload?.sourceTask,
         skipClarify: queuedRequest.payload?.skipClarify,
         forceTargetTopicId: queuedRequest.topicId,
       });
     }
     onConsumeQueuedRequest?.();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, readOnly, busy, queuedRequest]);
+  }, [open, readOnly, busy, queuedRequest, sourceLoading, historyLoading]);
 
   if (!open) return null;
 
@@ -778,6 +847,8 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
     const explicit = suggestion.action === "chat" ? undefined : action;
     const reusablePassages = resolveReusableSourcePassages(sourceMsg, messagesRef.current);
     void executePrompt(suggestion.prompt, explicit, {
+      sourceTaskId: sourceMsg?.sourceTaskId,
+      sourceTaskContinuation: "edit",
       displayText: suggestion.label,
       skipClarify: true,
       ...(sourceSpec && action === "generate_map" ? { confirmedIntentSpec: sourceSpec } : {}),
@@ -1298,6 +1369,8 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
                             ? (prompt, steer, displayText) => {
                                 const reusablePassages = resolveReusableSourcePassages(msg, messagesRef.current);
                                 void executePrompt(prompt, "generate_map", {
+                                  sourceTaskId: msg.sourceTaskId,
+                                  sourceTaskContinuation: "edit",
                                   skipClarify: true,
                                   confirmedIntentSpec: msg.intentSpec,
                                   ...(reusablePassages ? { sourcePassages: reusablePassages } : {}),
@@ -1325,6 +1398,8 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
                           const reusablePassages = resolveReusableSourcePassages(msg, messagesRef.current);
                           void executePrompt(origPrompt, "generate_map", {
                             confirmedIntentSpec: msg.clarification!.spec,
+                            sourceTaskId: msg.sourceTaskId,
+                            sourceTaskContinuation: "clarify",
                             clarificationAnswers: answers,
                             ...(reusablePassages ? { sourcePassages: reusablePassages } : {}),
                             skipClarify: true,
@@ -1336,6 +1411,8 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
                           const reusablePassages = resolveReusableSourcePassages(msg, messagesRef.current);
                           void executePrompt(origPrompt, "generate_map", {
                             confirmedIntentSpec: msg.clarification!.spec,
+                            sourceTaskId: msg.sourceTaskId,
+                            sourceTaskContinuation: "clarify",
                             ...(reusablePassages ? { sourcePassages: reusablePassages } : {}),
                             skipClarify: true,
                             displayText: t.aiChat.clarifySkip,
@@ -1355,6 +1432,8 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
                           const reusablePassages = resolveReusableSourcePassages(msg, messagesRef.current);
                           void executePrompt(origPrompt, "generate_map", {
                             confirmedIntentSpec: msg.outlineDraft!.spec,
+                            sourceTaskId: msg.sourceTaskId,
+                            sourceTaskContinuation: "outline",
                             approvedOutline: approved,
                             ...(reusablePassages ? { sourcePassages: reusablePassages } : {}),
                             skipClarify: true,
@@ -1394,7 +1473,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
                             return (
                               <li
                                 key={prop.id}
-                                className="flex items-center justify-between gap-2 rounded-lg border border-[var(--lm-border-subtle)] bg-[var(--lm-bg-canvas)]/90 px-2 py-1.5"
+                                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--lm-border-subtle)] bg-[var(--lm-bg-canvas)]/90 px-2 py-1.5"
                               >
                                 <button
                                   type="button"
@@ -1408,6 +1487,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
                                     </div>
                                   )}
                                 </button>
+                                <div className="order-last w-full"><ProposalReviewDetails proposal={live ?? prop} /></div>
                                 {status === "pending" && !readOnly ? (
                                   <div className="flex shrink-0 items-center gap-1">
                                     <button
@@ -1429,8 +1509,11 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
                                   </div>
                                 ) : (
                                   <span className={`shrink-0 text-[10.5px] font-medium ${status === "accepted" ? "text-emerald-500" : mutedTextCls}`}>
-                                    {status === "accepted" ? t.spatialDiff.acceptedBadge : t.spatialDiff.rejectedBadge}
+                                    {status === "accepted" ? t.spatialDiff.acceptedBadge : status === "stale" ? t.spatialDiff.staleBadge : status === "conflict" ? t.spatialDiff.conflictBadge : t.spatialDiff.rejectedBadge}
                                   </span>
+                                )}
+                                {(status === "stale" || status === "conflict") && !readOnly && (
+                                  <button type="button" onClick={() => onRejectProposal?.(prop.id)} className="text-[10.5px] underline">{t.spatialDiff.rejectOne}</button>
                                 )}
                               </li>
                             );
@@ -1459,6 +1542,8 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
                               onClick={() => {
                                 const reusablePassages = resolveReusableSourcePassages(msg, messagesRef.current);
                                 const retryExtras: ExecutePromptExtras = {
+                                  sourceTaskId: msg.sourceTaskId,
+                                  sourceTaskContinuation: "retry",
                                   ...(reusablePassages ? { sourcePassages: reusablePassages } : {}),
                                   ...(msg.requestTargetTopicId && hasTopic(msg.requestTargetTopicId)
                                     ? { forceTargetTopicId: msg.requestTargetTopicId }
@@ -1484,7 +1569,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
                             >
                               <Pencil className="h-3 w-3" /> {t.aiChat.editPromptBtn}
                             </button>
-                            {!aiRuntime?.config?.webSearchRequired &&
+                            {!msg.sourceTaskId && !sourceSession && !aiRuntime?.config?.webSearchRequired &&
                               (msg.errorCode === "UPSTREAM_TIMEOUT" ||
                                 msg.errorCode === "UPSTREAM_ERROR" ||
                                 msg.errorCode === "NETWORK_ERROR") && (
@@ -1540,7 +1625,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
                                   ? `Continue completing the remaining branches and details for "${msg.requestPrompt || richTextToPlainText(sheet.rootTopic.title)}".`
                                   : `基于当前画布已完成的内容，继续补全「${msg.requestPrompt || richTextToPlainText(sheet.rootTopic.title)}」尚未展开的分支与细节。`,
                                 undefined,
-                                reusablePassages ? { sourcePassages: reusablePassages } : undefined,
+                                { sourceTaskId: msg.sourceTaskId, sourceTaskContinuation: "retry", ...(reusablePassages ? { sourcePassages: reusablePassages } : {}) },
                               );
                             }}
                             className="inline-flex items-center gap-1 rounded-full bg-[var(--lm-button)] px-2.5 py-1 font-medium text-[var(--lm-button-text)] transition hover:bg-[var(--lm-button-hover)] disabled:opacity-45"
@@ -1656,6 +1741,24 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
       {/* Composer Footer (hidden in readOnly viewer mode) */}
       {!readOnly && (
         <div className={`shrink-0 border-t p-2.5 ${borderCls}`}>
+          {(sourceLoading || sourceError || sourceRequestError || sourceTaskRestoreRequired || (messages.some((message) => message.sourceTaskId) && !sourceSession)) && (
+            <p role="alert" className="mb-2 text-[11px] text-amber-600">{sourceLoading ? t.sourceTask.loading : sourceError ? t.sourceTask.storageError : t.sourceTask.restore}</p>
+          )}
+          {sourceSession && (
+            <details className="mb-2 rounded-lg border border-[var(--lm-border-subtle)] p-2 text-[11px]" data-source-task={sourceSession.task.taskId}>
+              <summary>{t.sourceTask.active} · {sourceSession.task.mode === "sources_only" ? t.sourceTask.only : t.sourceTask.withWeb} · {sourceSession.sourcePassages.length}/24</summary>
+              <div className="mt-2 max-h-48 space-y-2 overflow-auto">
+                {sourceSession.task.sources.map((source) => <div key={source.sourceId}>
+                  <p className="font-semibold">{source.displayName} · {source.selectedPassageIds.length}/{source.availablePassageCount}</p>
+                  {sourceSession.sourcePassages.filter((passage) => source.selectedPassageIds.includes(passage.id)).map((passage) => <blockquote key={passage.id} className="mt-1 whitespace-pre-wrap border-l-2 pl-2">{passage.locator} · {passage.quote}</blockquote>)}
+                </div>)}
+              </div>
+              {!messages.some((message) => message.sourceTaskId === sourceSession.task.taskId) && (
+                <button type="button" disabled={busy || sourceLoading || sourceError || historyLoading} className="mt-2 underline" onClick={() => void executePrompt(sourceSession.prompt, isGenerationSeed ? "generate_map" : undefined)}>{t.sourceTask.resume}</button>
+              )}
+            </details>
+          )}
+          {onConfigureSources && <button type="button" className="mb-2 text-[11px] underline" disabled={busy || sourceLoading} onClick={onConfigureSources}>{t.sourceTask.configure}</button>}
           {trialExhausted && aiRuntime?.onUpgradeToPro ? (
             <div className="rounded-[8px] border border-[var(--lm-border-subtle)] bg-[var(--lm-bg-surface)] p-3 text-[var(--lm-text-primary)]">
               <p className="text-[12.5px] font-semibold">{t.aiChat.trialExhaustedTitle}</p>
@@ -1727,7 +1830,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
               )}
 
               {/* Long-text source passage auto-detection pill */}
-              {pastedPreview.sourcePassages && pastedPreview.sourcePassages.length > 0 && (
+              {!sourceSession && pastedPreview.sourcePassages && pastedPreview.sourcePassages.length > 0 && (
                 <div className="mb-1.5 flex items-center gap-1.5 rounded-lg border border-sky-500/30 bg-sky-500/[0.08] px-2.5 py-1 text-[10.5px] text-sky-700 dark:text-sky-300">
                   <FileText className="h-3 w-3 shrink-0" />
                   <span>{t.aiChat.pastedSourceHint(pastedPreview.sourcePassages.length)}</span>
@@ -1737,7 +1840,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
               {/* Mode toggles: Deep Research & Multi-Model Council */}
               {aiRuntime?.tier === "pro" && aiRuntime.config?.available && (
                 <div className="mb-1.5 flex flex-wrap items-center gap-1.5">
-                  {aiRuntime.config.webSearchAvailable !== false && (
+                  {sourceSession?.task.mode !== "sources_only" && aiRuntime.config.webSearchAvailable !== false && (
                     <button
                       type="button"
                       aria-pressed={deepResearchMode}
@@ -1773,7 +1876,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
               )}
 
               {/* Input Box */}
-              {aiRuntime?.tier === "pro" &&
+              {sourceSession?.task.mode !== "sources_only" && aiRuntime?.tier === "pro" &&
                 aiRuntime.config?.available &&
                 !aiRuntime.config.isMock &&
                 aiRuntime.config.webSearchAvailable !== false && (
@@ -1830,7 +1933,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
                 ) : (
                   <button
                     type="button"
-                    disabled={!input.trim()}
+                    disabled={!input.trim() || historyLoading || sourceLoading || sourceError || sourceTaskRestoreRequired || (!sourceSession && messages.some((message) => message.sourceTaskId))}
                     onClick={() => void executePrompt(input)}
                     aria-label={t.aiChat.sendAria}
                     className="inline-grid h-6 w-6 shrink-0 place-items-center rounded-[5px] bg-[var(--lm-button)] text-[var(--lm-button-text)] transition hover:bg-[var(--lm-button-hover)] disabled:opacity-35 max-md:h-9 max-md:w-9 max-md:rounded-[7px]"

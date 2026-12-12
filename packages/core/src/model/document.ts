@@ -144,9 +144,32 @@ export interface TopicCitation {
   lastLine?: number;
 }
 
+/** Identity of a selected source passage, never an assertion that it proves a claim. */
+export interface EvidenceSourceRef {
+  citationId: string;
+  sourceId: string;
+  versionId: string;
+  passageId: string;
+}
+
+/** A content comparison checkpoint; imported/client-written bindings are not attestations. */
+export interface EvidenceBinding {
+  version: 1;
+  contentHash: string;
+  citationsHash: string;
+  contextHash: string;
+  kind: "generated" | "reviewed";
+  sources?: EvidenceSourceRef[];
+  /** Local review time, not an authenticated reviewer identity or verification certificate. */
+  reviewedAt?: string;
+}
+
 export interface TopicProvenance {
   origin: TopicOrigin;
   citations?: TopicCitation[];
+  evidenceBinding?: EvidenceBinding;
+  /** Explicit claim-selection for evidence coverage, independent of review/freshness. */
+  evidenceRequired?: boolean;
 }
 
 export interface MindmapTopic {
@@ -237,6 +260,14 @@ export interface PitchStoryline {
   slides: PitchStorySlideConfig[];
 }
 
+/** Restore marker only: original passages and continuation credentials stay local. */
+export interface SheetSourceTask {
+  version: 1;
+  taskId: string;
+  selectionHash: string;
+  mode: "sources_only" | "sources_plus_web";
+}
+
 export interface MindmapSheet {
   id: string;
   title: string;
@@ -246,6 +277,7 @@ export interface MindmapSheet {
   branchOrder?: "clockwise";
   theme?: Partial<MindmapThemeConfig>;
   intent?: SheetIntentProfile;
+  sourceTask?: SheetSourceTask;
   pitchPlan?: PitchStoryline;
   pitchDeck?: PitchDeckV2;
   rootTopic: MindmapTopic;

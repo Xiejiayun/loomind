@@ -1,3 +1,5 @@
+import { SourceTaskError, validateSourceTaskInput, validateSourceTaskRequestBudget, type AiSourceTaskInput, type AiSourceTaskContinuation } from "../../../packages/ai/src/source-task.js";
+import { authorizeSourceTask, isolateSourceTaskRequest } from "./ai-source-task.js";
 import { isChineseLocale, normalizeLocale } from "@mindmap/core/i18n";
 import { HttpError, json, readJson, requireOrigin, securityHeaders } from "./http.js";
 import {
@@ -425,7 +427,17 @@ function parseStreamBody(obj: Record<string, unknown>): WorkerAiRequest {
     ...(Array.isArray(rawContext.relationships) ? { relationships: rawContext.relationships.slice(0, 12) } : {}),
   } : undefined;
 
-  const sourcePassages = Array.isArray(obj.sourcePassages)
+  const sourceTask = obj.sourceTask as AiSourceTaskInput | undefined;
+  const sourceTaskContinuation = obj.sourceTaskContinuation as AiSourceTaskContinuation | undefined;
+  if (sourceTaskContinuation !== undefined && !["clarify", "outline", "retry", "edit", "pitch"].includes(sourceTaskContinuation)) {
+    throw new SourceTaskError("SOURCE_TASK_INVALID", "Invalid source task continuation.");
+  }
+  if (sourceTaskContinuation && !sourceTask) throw new SourceTaskError("SOURCE_TASK_RESTORE_REQUIRED", "Restore the selected source task before continuing.");
+  if (sourceTask !== undefined) {
+    validateSourceTaskRequestBudget(obj);
+    validateSourceTaskInput(sourceTask, obj.sourcePassages);
+  }
+  const sourcePassages = sourceTask ? obj.sourcePassages as WorkerAiRequest["sourcePassages"] : Array.isArray(obj.sourcePassages)
     ? obj.sourcePassages
         .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object" && !Array.isArray(item)))
         .slice(0, 24)
@@ -487,6 +499,7 @@ function parseStreamBody(obj: Record<string, unknown>): WorkerAiRequest {
           return {
             role,
             content,
+            ...(typeof h.sourceTaskId === "string" && h.sourceTaskId.length <= 64 ? { sourceTaskId: h.sourceTaskId } : {}),
             ...(planSummary ? { planSummary } : {}),
             ...(resultSummary ? { resultSummary } : {}),
             ...(topicIds.length ? { topicIds } : {}),
@@ -516,6 +529,8 @@ function parseStreamBody(obj: Record<string, unknown>): WorkerAiRequest {
     context,
     ...(history?.length ? { history } : {}),
     ...(sourcePassages?.length ? { sourcePassages } : {}),
+    ...(sourceTask ? { sourceTask } : {}),
+    ...(sourceTaskContinuation ? { sourceTaskContinuation } : {}),
     ...(parsedHints?.success ? { userIntentHints: parsedHints.data } : {}),
     ...(parsedConfirmedSpec?.success ? { confirmedIntentSpec: parsedConfirmedSpec.data } : {}),
     ...(clarificationAnswers ? { clarificationAnswers } : {}),
@@ -597,7 +612,16 @@ export async function handleAi(
   if (obj.tier !== "pro") {
     return json({ code: "INVALID_TIER", error: INVALID_TIER_ERROR }, 400);
   }
-  const req = parseStreamBody(obj);
+  let req: WorkerAiRequest;
+  let sourceTaskReceipt;
+  try {
+    req = parseStreamBody(obj);
+    sourceTaskReceipt = await authorizeSourceTask(req, env, subject);
+    req = isolateSourceTaskRequest(req);
+  } catch (error) {
+    if (error instanceof SourceTaskError) return json({ code: error.code, error: error.message }, error.code === "SOURCE_BUDGET_EXCEEDED" ? 413 : 400);
+    throw error;
+  }
 
   const status = buildConfigStatus(env);
   if (!status.available) {
@@ -804,7 +828,7 @@ export async function handleAi(
 
       generation = (async () => {
         try {
-          emit("meta", meta);
+          emit("meta", { ...meta, ...(sourceTaskReceipt ? { sourceTask: sourceTaskReceipt } : {}) });
           emit("status", { stage: "connecting" });
 
           const routed = req.intent === "generate_map" ? await routeGenerateMapIntent(env, req, signal) : undefined;
@@ -823,6 +847,7 @@ export async function handleAi(
                 spec: routed.spec,
                 questions: routed.clarifyingQuestions,
                 quotaCharged: false,
+                ...(sourceTaskReceipt ? { sourceTask: sourceTaskReceipt } : {}),
               });
               const isNonZh = Boolean(req.locale && !isChineseLocale(req.locale));
               const promptMsg = isNonZh
@@ -840,6 +865,7 @@ export async function handleAi(
                 spec: routed.spec,
                 outline: routed.outlineDraft,
                 quotaCharged: false,
+                ...(sourceTaskReceipt ? { sourceTask: sourceTaskReceipt } : {}),
               });
               const isNonZh = Boolean(req.locale && !isChineseLocale(req.locale));
               const promptMsg = routed.outlineDraft.summary || (isNonZh
@@ -854,7 +880,7 @@ export async function handleAi(
           }
 
           const effectiveResearchMode = req.researchMode ?? req.userIntentHints?.researchMode;
-          const effectiveGroundingPolicy =
+          const effectiveGroundingPolicy = req.sourceTask ? (req.sourceTask.mode === "sources_only" ? "user_sources_only" : "web_verify") :
             intentSpec?.groundingPolicy ??
             req.confirmedIntentSpec?.groundingPolicy ??
             req.userIntentHints?.groundingPolicy;
@@ -867,7 +893,7 @@ export async function handleAi(
           // Honor Sources Only when user materials are attached (or non-gap Pitch is in map_only / with_sources mode)
           // unless Deep Research was explicitly requested. Legacy `researchMode: "off"` without user sources still
           // runs mandatory web search when `webSearchRequired` is true.
-          const skipWebSearchForUserSources =
+          const skipWebSearchForUserSources = req.sourceTask ? req.sourceTask.mode === "sources_only" :
             !isPitchGapResearch &&
             effectiveResearchMode !== "deep" &&
             ((hasUserSourcePassages && effectiveGroundingPolicy === "user_sources_only") || isPitchSourcesOnly);
@@ -876,7 +902,7 @@ export async function handleAi(
           // both `generate_map` and `chat` / `deepDive` get cross-map continuity at zero added latency.
           const knowledgeQuery = (intentSpec?.topic || chatRouted?.searchQuery || req.prompt).trim().slice(0, 100);
           const shouldLookupKnowledge =
-            !status.isMock &&
+            !req.sourceTask && !status.isMock &&
             Boolean(env.DB) &&
             Boolean(knowledgeQuery) &&
             (req.intent === "generate_map" || req.intent === "chat" || req.intent === "deepDive");

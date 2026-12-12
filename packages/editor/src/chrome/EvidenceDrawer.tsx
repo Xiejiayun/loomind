@@ -1,6 +1,6 @@
-import React, { useEffect, useRef } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { BookOpen, CheckCircle2, ExternalLink, FileText, Globe, Search, Sparkles, UserCheck, X } from "lucide-react";
-import { richTextToPlainText, type MindmapTopic, type TopicOrigin } from "@loomind/core";
+import { isTopicEvidenceRequired, richTextToPlainText, type MindmapTopic, type TopicOrigin, type TopicEvidenceState } from "@loomind/core";
 import { sanitizeSafeHref } from "../canvas/contrast.js";
 import { useEditorI18n } from "../i18n.js";
 
@@ -8,7 +8,11 @@ export interface EvidenceDrawerProps {
   topic: MindmapTopic | null;
   isDark: boolean;
   readOnly: boolean;
+  /** @deprecated Origin is authorship, not evidence review. */
   onMarkOrigin?: (topicId: string, origin: TopicOrigin) => void;
+  evidenceState?: TopicEvidenceState;
+  onReviewEvidence?: (topicId: string) => void;
+  onSetEvidenceRequired?: (topicId: string, required: boolean) => void;
   onClose: () => void;
 }
 
@@ -16,13 +20,18 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
   topic,
   isDark,
   readOnly,
-  onMarkOrigin,
+  evidenceState,
+  onReviewEvidence,
+  onSetEvidenceRequired,
   onClose,
 }) => {
   const { t } = useEditorI18n();
   const closeBtnRef = useRef<HTMLButtonElement>(null);
   const returnFocusRef = useRef<HTMLElement | null>(null);
-  const open = Boolean(topic && topic.provenance);
+  const [confirmingReview, setConfirmingReview] = useState(false);
+  const open = Boolean(topic);
+
+  useEffect(() => { setConfirmingReview(false); }, [topic, evidenceState]);
 
   useEffect(() => {
     if (!open) return;
@@ -35,9 +44,20 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
     };
   }, [open, topic?.id]);
 
-  if (!topic || !topic.provenance) return null;
+  if (!topic) return null;
 
-  const { origin, citations = [] } = topic.provenance;
+  const { origin = "human", citations = [] } = topic.provenance ?? {};
+  // SDK hosts that have not wired sheet-aware comparison must never advertise
+  // a persisted binding as current merely because it exists.
+  const state = evidenceState?.status ?? (citations.length ? "unbound" : "none");
+  const stateLabels = {
+    none: t.evidence.stateNone,
+    unbound: t.evidence.stateUnbound,
+    bound: t.evidence.stateBound,
+    reviewed: t.evidence.stateReviewed,
+    stale: t.evidence.stateStale,
+    missing: t.evidence.stateMissing,
+  };
   const title = richTextToPlainText(topic.title) || t.a11y.untitledTopic;
 
   const originBadgeStyle =
@@ -89,8 +109,24 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
       </div>
 
       <div className="flex-1 space-y-3 overflow-y-auto p-4 text-xs">
+        <div className="space-y-2 rounded-xl border border-[var(--lm-border-subtle)] p-3">
+          <p role="status" className={`font-semibold ${state === "stale" || state === "unbound" ? "text-amber-600 dark:text-amber-300" : ""}`}>
+            {stateLabels[state]}
+          </p>
+          <p className="text-[11px] leading-relaxed text-[var(--lm-text-secondary)]">{t.evidence.stateHelp}</p>
+          {!readOnly && onSetEvidenceRequired && (
+            <label className="flex items-start gap-2">
+              <input
+                type="checkbox"
+                checked={isTopicEvidenceRequired(topic)}
+                onChange={(event) => onSetEvidenceRequired(topic.id, event.target.checked)}
+              />
+              <span>{t.evidence.requiredLabel}</span>
+            </label>
+          )}
+        </div>
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${originBadgeStyle}`}>
+          {topic.provenance && <span className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${originBadgeStyle}`}>
             {origin === "source" ? (
               <BookOpen className="h-3 w-3" />
             ) : origin === "ai" ? (
@@ -99,18 +135,32 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
               <UserCheck className="h-3 w-3" />
             )}
             {t.evidence.origins[origin]}
-          </span>
-          {!readOnly && origin !== "human" && onMarkOrigin && (
+          </span>}
+          {!readOnly && citations.length > 0 && onReviewEvidence && (
             <button
               type="button"
-              onClick={() => onMarkOrigin(topic.id, "human")}
+              onClick={() => setConfirmingReview((value) => !value)}
+              aria-expanded={confirmingReview}
               className="inline-flex items-center gap-1 rounded-full border border-[var(--lm-border-subtle)] px-2.5 py-0.5 text-[11px] text-[var(--lm-text-secondary)] transition hover:border-[var(--lm-accent-border)] hover:text-[var(--lm-text-primary)]"
             >
               <CheckCircle2 className="h-3 w-3 text-emerald-500" />
-              {t.evidence.markVerified}
+              {t.evidence.reviewAction}
             </button>
           )}
         </div>
+
+        {confirmingReview && !readOnly && onReviewEvidence && (
+          <div className="space-y-2 rounded-xl border border-[var(--lm-border-subtle)] p-3">
+            <p className="text-[11.5px] leading-relaxed">{t.evidence.reviewConfirm}</p>
+            <button
+              type="button"
+              onClick={() => { onReviewEvidence(topic.id); setConfirmingReview(false); }}
+              className="rounded-lg border border-[var(--lm-accent-border)] px-3 py-1.5 font-medium text-[var(--lm-accent-text)]"
+            >
+              {t.evidence.reviewAction}
+            </button>
+          </div>
+        )}
 
         {citations.length === 0 ? (
           <p className="rounded-xl border border-dashed border-[var(--lm-border-subtle)] p-3 text-[var(--lm-text-secondary)]">

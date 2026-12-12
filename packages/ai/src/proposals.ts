@@ -1,11 +1,19 @@
 import {
   findTopicLocation,
+  createTopicEvidenceBinding,
+  getTopicEvidenceHashes,
   getLocale,
   isChineseLocale,
+  LocalImmerSyncAdapter,
   richTextToPlainText,
   type Locale,
   type MindmapDocument,
+  type MindmapCommand,
+  type MindmapSheet,
+  type ApplyCommandOptions,
+  type EvidenceSourceRef,
   type MindmapTaskStatus,
+  type SheetSourceTask,
   type SyncAdapter,
   type TopicCitation,
   type TopicOrigin,
@@ -20,6 +28,31 @@ import {
 import { applyAiCommandsDetailed, type ApplyAiCommandsReport } from "./actions.js";
 
 export type AiProposalKind = "add" | "modify" | "restyle" | "arrange";
+
+export type AiProposalStatus = "pending" | "accepted" | "rejected" | "stale" | "conflict";
+export type AiProposalIssue = "missing_precondition" | "target_missing" | "context_changed" |
+  "fields_changed" | "dependency_changed" | "preflight_failed" | "apply_failed" | "changed_after_apply";
+
+export interface AiProposalPrecondition {
+  version: 1;
+  /** Canonical values, not an authorization token or a whole-document version. */
+  parentPath: string;
+  fields: string;
+}
+
+export interface AiProposalOutcome {
+  id: string;
+  status: "accepted" | "stale" | "conflict";
+  reason?: AiProposalIssue;
+  appliedState?: AiProposalPrecondition;
+}
+
+export interface ApplyAiProposalsReport extends ApplyAiCommandsReport {
+  outcomes: AiProposalOutcome[];
+  recoveryRequired: boolean;
+  /** Retained for explicit inspection/export after a host adapter fails; never automatically restored. */
+  recoverySnapshots: Array<{ proposalIds: string[]; before: MindmapDocument; proposed: MindmapDocument }>;
+}
 
 export interface AiProposalPreviewChild {
   title: string;
@@ -42,7 +75,125 @@ export interface AiProposalItem {
   afterText?: string;
   previewItems?: AiProposalPreviewChild[];
   op: AiSafeCommand;
-  status: "pending" | "accepted" | "rejected";
+  status: AiProposalStatus;
+  precondition?: AiProposalPrecondition;
+  reviewReason?: AiProposalIssue;
+  acceptedState?: AiProposalPrecondition;
+  /** Source-task identity at generation time; never contains task credentials or passages. */
+  sourceTask?: SheetSourceTask;
+  citationChanges?: { added: TopicCitation[]; removed: TopicCitation[] };
+  /** Supplied only by the canonical source-task resolver, not by model output. */
+  evidenceSources?: EvidenceSourceRef[];
+}
+
+function canonical(value: unknown): string {
+  return JSON.stringify(value, (_key, item: unknown) => {
+    if (item && typeof item === "object" && !Array.isArray(item)) {
+      return Object.fromEntries(Object.entries(item).sort(([a], [b]) => a.localeCompare(b)));
+    }
+    return item;
+  }) ?? "null";
+}
+
+function proposalSnapshot(doc: MindmapDocument, sheetId: string, op: AiSafeCommand): AiProposalPrecondition | null {
+  const sheet = doc.sheets.find((candidate) => candidate.id === sheetId);
+  if (!sheet) return null;
+  const topicId = op.kind === "setStyle" ? sheet.rootTopic.id : op.targetTopicId;
+  const loc = findTopicLocation(sheet, topicId);
+  if (!loc) return null;
+  const path: unknown[] = [];
+  let parent = loc.parent;
+  while (parent) {
+    path.push({ id: parent.id, title: richTextToPlainText(parent.title), subtitle: parent.subtitle });
+    parent = findTopicLocation(sheet, parent.id)?.parent ?? null;
+  }
+  // Floating and summary roots have no parent; retain their container identity too.
+  const rootKind = loc.isSummaryRoot ? "summary" : loc.isFloatingRoot ? "floating" : "tree";
+  const topic = loc.topic;
+  let fields: unknown;
+  switch (op.kind) {
+    case "setTitle": fields = { title: topic.title }; break;
+    case "setNote": fields = { title: topic.title, note: topic.note }; break;
+    case "setImage": fields = { title: topic.title, image: topic.image }; break;
+    case "setProperties": fields = { title: topic.title, properties: topic.properties }; break;
+    case "setProvenance": {
+      const hashes = getTopicEvidenceHashes(sheet, topicId);
+      fields = { semanticContent: hashes?.contentHash, semanticContext: hashes?.contextHash, provenance: topic.provenance };
+      break;
+    }
+    case "addChildren": fields = { title: topic.title, children: topic.children.map((child) => child.id) }; break;
+    case "setSummary": fields = {
+      title: topic.title, children: topic.children.map((child) => ({ id: child.id, title: child.title })),
+      summaries: sheet.summaries.filter((summary) => summary.parentId === topicId),
+    }; break;
+    case "setBoundary": fields = { title: topic.title, boundaries: relevantBoundaries(sheet, topicId) }; break;
+    case "setBranchStructure": fields = { structure: topic.structure }; break;
+    case "arrangeRootBranches": fields = {
+      structure: sheet.structure, direction: sheet.direction,
+      children: topic.children.map((child) => ({ id: child.id, direction: child.direction, manualOffset: child.manualOffset })),
+      summaries: sheet.summaries.filter((summary) => summary.parentId === topicId),
+      boundaries: relevantBoundaries(sheet, topicId),
+    }; break;
+    case "setStyle": fields = {
+      ...(op.structure ? { structure: sheet.structure, direction: sheet.direction } : {}),
+      ...(op.paletteId ? { paletteId: doc.theme.paletteId } : {}),
+      ...(op.skeletonId ? { skeletonId: doc.theme.skeletonId } : {}),
+    }; break;
+  }
+  return { version: 1, parentPath: canonical({ rootKind, path }), fields: canonical(fields) };
+}
+
+function relevantBoundaries(sheet: MindmapSheet, topicId: string) {
+  return sheet.boundaries.filter((boundary) => boundary.target.kind === "subtree"
+    ? boundary.target.topicId === topicId : boundary.target.parentId === topicId);
+}
+
+function proposalSourceTaskIssue(doc: MindmapDocument, item: AiProposalItem): AiProposalIssue | undefined {
+  const current = doc.sheets.find((sheet) => sheet.id === item.sheetId)?.sourceTask;
+  if (!item.sourceTask) return current ? "missing_precondition" : undefined;
+  if (!current || item.sourceTask.version !== current.version || item.sourceTask.taskId !== current.taskId ||
+    item.sourceTask.selectionHash !== current.selectionHash || item.sourceTask.mode !== current.mode) return "context_changed";
+  return undefined;
+}
+
+/** Compares task identity, touched fields and parent context. Unrelated edits remain reviewable. */
+export function inspectAiProposal(doc: MindmapDocument, item: AiProposalItem): {
+  status: "pending" | "stale" | "conflict"; reason?: AiProposalIssue;
+} {
+  if (!item.precondition || item.precondition.version !== 1) return { status: "stale", reason: "missing_precondition" };
+  const current = proposalSnapshot(doc, item.sheetId, item.op);
+  if (!current) return { status: "conflict", reason: "target_missing" };
+  const sourceTaskIssue = proposalSourceTaskIssue(doc, item);
+  if (sourceTaskIssue) return { status: "stale", reason: sourceTaskIssue };
+  if (current.parentPath !== item.precondition.parentPath) return { status: "stale", reason: "context_changed" };
+  if (current.fields !== item.precondition.fields) return { status: "stale", reason: "fields_changed" };
+  return { status: "pending" };
+}
+
+export function refreshAiProposalStatuses(doc: MindmapDocument, items: readonly AiProposalItem[]): AiProposalItem[] {
+  return items.map((item) => {
+    if (item.status === "rejected") return item;
+    if (item.status === "accepted") {
+      // Accepted history must stay blocked after a task switch, including if that task
+      // is later restored. Turning it pending again would replay additions.
+      if (!proposalSourceTaskIssue(doc, item) && (!item.acceptedState ||
+        canonical(proposalSnapshot(doc, item.sheetId, item.op)) === canonical(item.acceptedState))) return item;
+      return { ...item, status: "conflict", reviewReason: "changed_after_apply" };
+    }
+    // A failed host application must stay blocked until explicitly rejected/regenerated.
+    if (item.reviewReason === "apply_failed" || item.reviewReason === "changed_after_apply") return item;
+    const result = inspectAiProposal(doc, item);
+    return result.status === item.status && result.reason === item.reviewReason ? item : {
+      ...item, status: result.status, reviewReason: result.reason,
+    };
+  });
+}
+
+function citationDiff(before: TopicCitation[], after: TopicCitation[]) {
+  const previous = new Set(before.map(canonical));
+  const next = new Set(after.map(canonical));
+  return { added: after.filter((citation) => !previous.has(canonical(citation))),
+    removed: before.filter((citation) => !next.has(canonical(citation))) };
 }
 
 /**
@@ -55,6 +206,7 @@ export function buildAiProposals(
   ops: AiSafeCommand[],
   locale: Locale = getLocale(),
   batchPrefix = `prop-${Date.now().toString(36)}`,
+  evidenceSources?: readonly EvidenceSourceRef[],
 ): AiProposalItem[] {
   const isEn = !isChineseLocale(locale);
   const sheet = doc.sheets.find((s) => s.id === sheetId);
@@ -288,7 +440,28 @@ export function buildAiProposals(
     }
   }
 
-  return proposals;
+  return proposals.map((item) => {
+    const precondition = proposalSnapshot(doc, sheetId, item.op) ?? undefined;
+    const before = findTopicLocation(sheet, item.targetTopicId)?.topic.provenance?.citations ?? [];
+    let citationChanges: AiProposalItem["citationChanges"];
+    if (item.op.kind === "setProvenance") citationChanges = citationDiff(before, item.op.citations ?? []);
+    if (item.op.kind === "addChildren") {
+      const added: TopicCitation[] = [];
+      const visit = (children: typeof item.op.items) => {
+        for (const child of children) {
+          added.push(...(child.citations ?? []));
+          if (child.children) visit(child.children);
+        }
+      };
+      visit(item.op.items);
+      citationChanges = { added, removed: [] };
+    }
+    return { ...item, precondition,
+      ...(sheet.sourceTask ? { sourceTask: { version: sheet.sourceTask.version, taskId: sheet.sourceTask.taskId,
+        selectionHash: sheet.sourceTask.selectionHash, mode: sheet.sourceTask.mode } } : {}),
+      ...(citationChanges ? { citationChanges } : {}),
+      ...(evidenceSources ? { evidenceSources: [...evidenceSources] } : {}) };
+  });
 }
 
 export function applyAiProposalItem(
@@ -296,8 +469,61 @@ export function applyAiProposalItem(
   item: AiProposalItem,
   coalesceKey = `proposal:${item.id}`,
   locale: Locale = getLocale(),
-): ApplyAiCommandsReport {
-  return applyAiCommandsDetailed(adapter, item.sheetId, [item.op], coalesceKey, locale);
+): ApplyAiProposalsReport {
+  return applyAiProposalsBatch(adapter, [item], coalesceKey, locale);
+}
+
+/** Record the exact reducer commands (including generated IDs) in an isolated adapter first. */
+class ProposalPlanAdapter extends LocalImmerSyncAdapter {
+  readonly commands: MindmapCommand[] = [];
+  override applyCommand(command: MindmapCommand, options?: ApplyCommandOptions) {
+    const rejected = super.applyCommand(command, options);
+    if (rejected) throw new Error(rejected.code);
+    this.commands.push(command);
+    return undefined;
+  }
+}
+
+function emptyProposalReport(): ApplyAiProposalsReport {
+  return { appliedCount: 0, addedNodes: 0, updatedNodes: 0, steps: [], highlights: [],
+    outcomes: [], recoveryRequired: false, recoverySnapshots: [] };
+}
+
+function mergeReport(target: ApplyAiProposalsReport, report: ApplyAiCommandsReport) {
+  target.appliedCount += report.appliedCount;
+  target.addedNodes += report.addedNodes;
+  target.updatedNodes += report.updatedNodes;
+  target.steps.push(...report.steps);
+  target.highlights.push(...report.highlights);
+  if (report.editNotice) target.editNotice = report.editNotice;
+  if (report.layoutChanged) target.layoutChanged = report.layoutChanged;
+  if (report.paletteChanged) target.paletteChanged = report.paletteChanged;
+}
+
+function bindCanonicalProposalEvidence(planned: ProposalPlanAdapter, group: AiProposalItem[]) {
+  const refs = group.flatMap((item) => item.evidenceSources ?? []);
+  if (!refs.length) return;
+  const targets = new Map<string, { sheetId: string; topicId: string }>();
+  const visit = (commands: readonly MindmapCommand[]) => {
+    for (const command of commands) {
+      if (command.type === "batch") visit(command.commands);
+      else if (command.type === "topic/setProvenance") targets.set(canonical([command.sheetId, command.topicId]), command);
+    }
+  };
+  visit(planned.commands);
+  for (const { sheetId, topicId } of targets.values()) {
+    const sheet = planned.getDocument().sheets.find((candidate) => candidate.id === sheetId);
+    const provenance = sheet && findTopicLocation(sheet, topicId)?.topic.provenance;
+    if (!sheet || !provenance?.citations?.length) continue;
+    const sources = provenance.citations.flatMap((citation) => {
+      const source = refs.find((ref) => ref.citationId === citation.id);
+      return source ? [source] : [];
+    });
+    if (sources.length !== provenance.citations.length) continue;
+    const binding = createTopicEvidenceBinding(sheet, topicId, { kind: "generated", sources });
+    if (binding) planned.applyCommand({ type: "topic/setProvenance", sheetId, topicId,
+      provenance: { ...provenance, evidenceBinding: binding } });
+  }
 }
 
 export function applyAiProposalsBatch(
@@ -305,17 +531,88 @@ export function applyAiProposalsBatch(
   items: AiProposalItem[],
   coalesceKey = `proposal-batch:${Date.now().toString(36)}`,
   locale: Locale = getLocale(),
-): ApplyAiCommandsReport {
-  const pending = items.filter((item) => item.status === "pending");
-  if (pending.length === 0) {
-    return { appliedCount: 0, addedNodes: 0, updatedNodes: 0, steps: [], highlights: [] };
+): ApplyAiProposalsReport {
+  const report = emptyProposalReport();
+  const groups = new Map<string, AiProposalItem[]>();
+  for (const item of items) {
+    if (item.status === "accepted" || item.status === "rejected") continue;
+    const key = canonical([item.sheetId, item.targetTopicId]);
+    const group = groups.get(key) ?? [];
+    group.push(item);
+    groups.set(key, group);
   }
-  const sheetId = pending[0].sheetId;
-  return applyAiCommandsDetailed(
-    adapter,
-    sheetId,
-    pending.map((item) => item.op),
-    coalesceKey,
-    locale,
-  );
+
+  for (const group of groups.values()) {
+    const before = adapter.getDocument();
+    const checks = group.map((item) => item.reviewReason === "apply_failed" || item.reviewReason === "changed_after_apply"
+      ? { status: "conflict" as const, reason: item.reviewReason } : inspectAiProposal(before, item));
+    if (checks.some((check) => check.status !== "pending")) {
+      // Content and evidence changes to the same target are a dependency group.
+      // An independent target can still be accepted by Accept All.
+      group.forEach((item, index) => {
+        const check = checks[index];
+        report.outcomes.push({ id: item.id,
+          status: check.status === "pending" ? "stale" : check.status,
+          reason: check.reason ?? "dependency_changed" });
+      });
+      continue;
+    }
+
+    const planned = new ProposalPlanAdapter(before);
+    const groupReport = emptyProposalReport();
+    try {
+      for (const item of group) {
+        if (sanitizeAiSafeCommands([item.op]).length !== 1) throw new Error("Invalid proposal operation");
+        mergeReport(groupReport, applyAiCommandsDetailed(planned, item.sheetId, [item.op], coalesceKey, locale));
+      }
+      // Bind only canonical evidence writes after all dependent text edits. Ordinary
+      // title/note updates retain an old binding and correctly become stale.
+      bindCanonicalProposalEvidence(planned, group);
+    } catch {
+      report.outcomes.push(...group.map((item) => ({ id: item.id, status: "conflict" as const, reason: "preflight_failed" as const })));
+      continue;
+    }
+
+    // Re-check immediately before the single reducer batch. runTransaction groups undo
+    // history but does NOT roll back, so it must not be used as an atomicity guarantee.
+    if (group.some((item) => inspectAiProposal(adapter.getDocument(), item).status !== "pending")) {
+      report.outcomes.push(...group.map((item) => ({ id: item.id, status: "stale" as const, reason: "dependency_changed" as const })));
+      continue;
+    }
+    let failure: AiProposalIssue | undefined;
+    try {
+      const rejected = planned.commands.length > 0 ? adapter.applyCommand(
+        { type: "batch", commands: planned.commands, label: coalesceKey },
+        { coalesceKey, coalesceWindowMs: null },
+      ) : undefined;
+      if (rejected) failure = "apply_failed";
+    } catch {
+      failure = "apply_failed";
+    }
+    const after = adapter.getDocument();
+    if (!failure && group.some((item) => proposalSourceTaskIssue(after, item) || canonical(proposalSnapshot(after, item.sheetId, item.op)) !==
+      canonical(proposalSnapshot(planned.getDocument(), item.sheetId, item.op)))) {
+      failure = "changed_after_apply";
+    }
+    if (failure) {
+      report.outcomes.push(...group.map((item) => ({ id: item.id, status: "conflict" as const, reason: failure })));
+      if (after !== before) {
+        report.recoveryRequired = true;
+        report.recoverySnapshots.push({ proposalIds: group.map((item) => item.id), before, proposed: planned.getDocument() });
+      }
+      // Retain the actual canvas, including concurrent edits. Restoring a whole-document
+      // snapshot here would erase those edits; the host offers inspection and explicit undo.
+      continue;
+    }
+    mergeReport(report, groupReport);
+    report.outcomes.push(...group.map((item) => ({ id: item.id, status: "accepted" as const,
+      appliedState: proposalSnapshot(after, item.sheetId, item.op) ?? undefined })));
+  }
+  if (report.outcomes.some((outcome) => outcome.status !== "accepted")) {
+    report.editNotice = isChineseLocale(locale)
+      ? report.recoveryRequired ? "应用未完成。请检查画布与保留的提案，必要时使用撤销；未自动恢复旧图。" : "部分提案的内容或上下文已变化，请检查后重新生成。"
+      : report.recoveryRequired ? "The update did not finish. Inspect the canvas and retained proposals; use Undo if needed. No old snapshot was restored."
+        : "Some proposals could not be applied. Review the current content and regenerate them.";
+  }
+  return report;
 }

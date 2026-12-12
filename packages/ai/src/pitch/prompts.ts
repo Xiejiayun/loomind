@@ -45,6 +45,7 @@ export interface BuildPitchOutlinePromptOptions {
   intent: PitchIntentConfig;
   contextNotes?: string;
   sourcePassages?: AiSourcePassageInput[];
+  strictSourceTask?: boolean;
   webSources?: PitchWebSourceInput[];
   researchBrief?: string;
   searchImages?: PitchSearchImageInput[];
@@ -57,6 +58,7 @@ export interface BuildPitchSynthesizePromptOptions {
   intent: PitchIntentConfig;
   contextNotes?: string;
   sourcePassages?: AiSourcePassageInput[];
+  strictSourceTask?: boolean;
   webSources?: PitchWebSourceInput[];
   researchBrief?: string;
   searchImages?: PitchSearchImageInput[];
@@ -74,6 +76,7 @@ export interface BuildPitchSlideOpPromptOptions {
   existingSlideTitles?: string[];
   contextNotes?: string;
   sourcePassages?: AiSourcePassageInput[];
+  strictSourceTask?: boolean;
   webSources?: PitchWebSourceInput[];
   researchBrief?: string;
   searchImages?: PitchSearchImageInput[];
@@ -181,9 +184,9 @@ function resolveLanguageRule(intent: PitchIntentConfig, locale?: Locale): string
   return `OUTPUT LANGUAGE: Write ALL user-facing presentation text (titles, headlines, bullets, cards, table cells, quadrant labels, speaker notes, Q&A) in clear, executive ${meta.englishName} (${meta.nativeName}). Keep all JSON keys, archetype names, scqaStage values, block kinds, and epistemic enums in exact English.`;
 }
 
-function formatSourcePassages(passages?: AiSourcePassageInput[]): string | null {
+function formatSourcePassages(passages?: AiSourcePassageInput[], strictSourceTask = false): string | null {
   if (!passages || passages.length === 0) return null;
-  const compact = passages.slice(0, 16).map((p) => ({
+  const compact = strictSourceTask ? passages : passages.slice(0, 16).map((p) => ({
     id: p.id,
     sourceName: p.sourceName,
     sourceKind: p.sourceKind,
@@ -279,7 +282,7 @@ export function buildPitchOutlinePrompts(opts: BuildPitchOutlinePromptOptions): 
   if (contextNotes?.trim()) {
     userParts.push(`<context_notes>\n${contextNotes.trim().slice(0, 4_000)}\n</context_notes>`);
   }
-  const formattedPassages = formatSourcePassages(sourcePassages);
+  const formattedPassages = formatSourcePassages(sourcePassages, opts.strictSourceTask);
   if (formattedPassages) userParts.push(formattedPassages);
   userParts.push(...formatWebEnrichmentBlocks(webSources, researchBrief, searchImages));
   userParts.push(
@@ -344,7 +347,7 @@ export function buildPitchSynthesizePrompts(opts: BuildPitchSynthesizePromptOpti
   if (contextNotes?.trim()) {
     userParts.push(`<context_notes>\n${contextNotes.trim().slice(0, 4_000)}\n</context_notes>`);
   }
-  const formattedPassages = formatSourcePassages(sourcePassages);
+  const formattedPassages = formatSourcePassages(sourcePassages, opts.strictSourceTask);
   if (formattedPassages) userParts.push(formattedPassages);
   userParts.push(...formatWebEnrichmentBlocks(webSources, researchBrief, searchImages));
   userParts.push(
@@ -409,7 +412,7 @@ export function buildPitchSlideOpPrompts(opts: BuildPitchSlideOpPromptOptions): 
   if (contextNotes?.trim()) {
     userParts.push(`<context_notes>\n${contextNotes.trim().slice(0, 4_000)}\n</context_notes>`);
   }
-  const formattedPassages = formatSourcePassages(sourcePassages);
+  const formattedPassages = formatSourcePassages(sourcePassages, opts.strictSourceTask);
   if (formattedPassages) userParts.push(formattedPassages);
   userParts.push(...formatWebEnrichmentBlocks(webSources, researchBrief, searchImages));
   userParts.push("Return the updated slide JSON object now.");

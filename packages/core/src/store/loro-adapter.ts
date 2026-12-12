@@ -13,6 +13,7 @@ import {
   type SheetIntentProfile,
 } from "../model/document.js";
 import { canonicalJson } from "../model/schema.js";
+import { SheetSourceTaskSchema } from "../model/source-task-schema.js";
 import type { PitchDeckV2, PitchSlideV2 } from "../pitch/schema.js";
 import type { MindmapCommand } from "./commands.js";
 import { applyMindmapCommand, findTopicLocation, type CommandRejection } from "./reducer.js";
@@ -35,6 +36,7 @@ interface SheetMeta {
   branchOrder?: MindmapSheet["branchOrder"];
   theme?: Partial<MindmapThemeConfig>;
   intent?: SheetIntentProfile;
+  sourceTask?: MindmapSheet["sourceTask"];
   pitchPlan?: PitchStoryline;
   pitchDeck?: PitchDeckV2;
   rootTopicId: string;
@@ -80,6 +82,7 @@ function sheetMetadataChanged(prev: MindmapDocument, next: MindmapDocument): boo
       a.branchOrder !== b.branchOrder ||
       a.theme !== b.theme ||
       a.intent !== b.intent ||
+      a.sourceTask !== b.sourceTask ||
       a.pitchPlan !== b.pitchPlan ||
       a.pitchDeck !== b.pitchDeck ||
       a.rootTopic.id !== b.rootTopic.id ||
@@ -413,6 +416,7 @@ export class LoroSyncAdapter implements SyncAdapter {
           branchOrder: s.branchOrder,
           theme: s.theme,
           intent: s.intent,
+          sourceTask: s.sourceTask,
           pitchPlan: s.pitchPlan,
           pitchDeck: s.pitchDeck,
           rootTopicId: s.rootTopic.id,
@@ -714,6 +718,7 @@ export class LoroSyncAdapter implements SyncAdapter {
       if (!prev || prev.branchOrder !== s.branchOrder) setOptJson(`${prefix}:branchOrder`, s.branchOrder);
       if (!prev || prev.theme !== s.theme) setOptJson(`${prefix}:theme`, s.theme);
       if (!prev || prev.intent !== s.intent) setOptJson(`${prefix}:intent`, s.intent);
+      if (!prev || prev.sourceTask !== s.sourceTask) setOptJson(`${prefix}:sourceTask`, s.sourceTask);
       if (!prev || prev.pitchPlan !== s.pitchPlan) setOptJson(`${prefix}:pitchPlan`, s.pitchPlan);
       if (!prev || prev.pitchDeck !== s.pitchDeck) {
         this.writePitchDeck(s.id, s.pitchDeck, prev?.pitchDeck ?? this.cachedDoc.sheets.find((sheet) => sheet.id === s.id)?.pitchDeck, command);
@@ -1118,6 +1123,7 @@ export class LoroSyncAdapter implements SyncAdapter {
       const rawBranchOrder = sheetMeta.get(`${prefix}:branchOrder`);
       const rawTheme = sheetMeta.get(`${prefix}:theme`);
       const rawIntent = sheetMeta.get(`${prefix}:intent`);
+      const rawSourceTask = sheetMeta.get(`${prefix}:sourceTask`);
       const rawPitchPlan = sheetMeta.get(`${prefix}:pitchPlan`);
       const rawPitchDeckMeta = sheetMeta.get(`${prefix}:pitchDeckMeta`);
       const rawPitchDeckLegacy = sheetMeta.get(`${prefix}:pitchDeck`);
@@ -1141,6 +1147,10 @@ export class LoroSyncAdapter implements SyncAdapter {
       }
       if (typeof rawIntent === "string") {
         sheet.intent = JSON.parse(rawIntent) as SheetIntentProfile;
+      }
+      if (rawSourceTask !== undefined) {
+        if (typeof rawSourceTask !== "string") throw new Error("Invalid source task restore marker encoding.");
+        sheet.sourceTask = SheetSourceTaskSchema.parse(JSON.parse(rawSourceTask));
       }
       if (typeof rawPitchPlan === "string") {
         sheet.pitchPlan = JSON.parse(rawPitchPlan) as MindmapSheet["pitchPlan"];
@@ -1242,6 +1252,7 @@ export class LoroSyncAdapter implements SyncAdapter {
           branchOrder: sm.branchOrder,
           theme: sm.theme,
           ...(sm.intent ? { intent: sm.intent } : {}),
+          ...(sm.sourceTask !== undefined ? { sourceTask: SheetSourceTaskSchema.parse(sm.sourceTask) } : {}),
           ...(sm.pitchPlan ? { pitchPlan: sm.pitchPlan } : {}),
           ...(sm.pitchDeck ? { pitchDeck: sm.pitchDeck } : {}),
           rootTopic,

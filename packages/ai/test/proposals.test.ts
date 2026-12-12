@@ -55,6 +55,7 @@ describe("Phase 1 AI: Spatial Diff proposals & Red Team critique", () => {
       targetTopicId: "b1",
       reviewMode: true,
       locale: "en",
+      sourcePassages: [{ id: "c1", sourceName: "Blueprint", sourceKind: "text", locator: "L1-L10", quote: "Use MCP distribution." }],
     });
 
     // Document must NOT be mutated while in reviewMode
@@ -68,9 +69,12 @@ describe("Phase 1 AI: Spatial Diff proposals & Red Team critique", () => {
     expect(richTextToPlainText(adapter.getDocument().sheets[0].rootTopic.children[0].title)).toBe("Growth Engine");
     expect(adapter.getDocument().sheets[0].rootTopic.children[0].children).toHaveLength(0);
 
-    // Accept remaining via batch and verify provenance attached
+    // Renaming changes the context of the old addition. Regenerate against the
+    // accepted title rather than silently rebasing the old suggestion.
     const remaining = [{ ...result.proposals![1], status: "pending" as const }];
-    applyAiProposalsBatch(adapter, remaining, "batch-test");
+    expect(applyAiProposalsBatch(adapter, remaining, "batch-test").outcomes[0].status).toBe("stale");
+    const refreshed = buildAiProposals(adapter.getDocument(), "s1", remaining.map((item) => item.op));
+    applyAiProposalsBatch(adapter, refreshed, "batch-test");
     const addedChild = adapter.getDocument().sheets[0].rootTopic.children[0].children[0];
     expect(richTextToPlainText(addedChild.title)).toBe("MCP Distribution");
     expect(addedChild.provenance?.origin).toBe("ai");

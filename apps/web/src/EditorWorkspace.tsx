@@ -14,6 +14,7 @@ import {
   MindmapEditor,
   resolveInitialLeftPanel,
   type InitialAiPayload,
+  type AiSourceTaskSession,
   type LeftPanelMode,
 } from "@mindmap/editor";
 import { useWebAiRuntime } from "./ai.js";
@@ -24,6 +25,8 @@ import { lazyWithChunkRecovery } from "./chunk-recovery.js";
 import { ReadOnlyMap } from "./ReadOnlyMap.js";
 import { NodeReview } from "./NodeReview.js";
 import { createMapAiChatPersistence } from "./drafts/ai-chat.js";
+import { createSourceTaskPersistence } from "./sources/storage.js";
+import { SourceTaskDialog } from "./sources/SourceTaskDialog.js";
 import { LiveDraft } from "./drafts/live-draft.js";
 import { mapTitle, OWNER_HEADER, type MindmapSummary } from "./drafts/shared.js";
 import { DEFAULT_STORAGE, DraftWorkspace, type SyncState } from "./drafts/workspace.js";
@@ -145,6 +148,7 @@ function EditableEditor({ map, owner, session, changeSession, theme, initialLeft
   const { t } = useI18n();
   const proAiRuntime = useWebAiRuntime("pro", undefined, owner);
   const [initial, setInitial] = useState<{ adapter: SyncAdapter; key: number }>();
+  const [workspaceReady, setWorkspaceReady] = useState(false);
   const [loroReady, setLoroReady] = useState<{ ctor: typeof LoroSyncAdapter | null; loaded: boolean }>(
     () => cachedLoroState ?? { ctor: null, loaded: false },
   );
@@ -153,6 +157,19 @@ function EditableEditor({ map, owner, session, changeSession, theme, initialLeft
   const [localError, setLocalError] = useState("");
   const [dismissedErrorKey, setDismissedErrorKey] = useState("");
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [sourceDialogOpen, setSourceDialogOpen] = useState(false);
+  const sourceDialogResolver = useRef<((session: AiSourceTaskSession | null) => void) | null>(null);
+  const requestSourceTask = useCallback(() => new Promise<AiSourceTaskSession | null>((resolve) => {
+    sourceDialogResolver.current?.(null);
+    sourceDialogResolver.current = resolve;
+    setSourceDialogOpen(true);
+  }), []);
+  const finishSourceDialog = (sourceSession: AiSourceTaskSession | null) => {
+    sourceDialogResolver.current?.(sourceSession);
+    sourceDialogResolver.current = null;
+    setSourceDialogOpen(false);
+  };
+  useEffect(() => () => { sourceDialogResolver.current?.(null); sourceDialogResolver.current = null; }, []);
   const [backlinks, setBacklinks] = useState<Array<{ sourceMapId: string; sourceMapTitle: string; sourceTopicId: string; sourceTitle: string }>>([]);
   const [backlinksOpen, setBacklinksOpen] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
@@ -209,6 +226,12 @@ function EditableEditor({ map, owner, session, changeSession, theme, initialLeft
     initialAiPayload ?? (initialAiPrompt ? { prompt: initialAiPrompt } : undefined),
   );
   const promptOnce = useRef(payloadOnce.current?.prompt ?? initialAiPrompt);
+  const consumedInitialRequest = useRef(false);
+  const consumeInitialRequest = useCallback(() => {
+    consumedInitialRequest.current = true;
+    payloadOnce.current = undefined;
+    promptOnce.current = undefined;
+  }, []);
   const [leftPanel, setLeftPanel] = useState<LeftPanelMode>(() =>
     resolveInitialLeftPanel({
       readOnly: false,
@@ -227,6 +250,7 @@ function EditableEditor({ map, owner, session, changeSession, theme, initialLeft
     () => createMapAiChatPersistence(owner, map.id, false),
     [owner, map.id],
   );
+  const sourceTaskPersistence = useMemo(() => createSourceTaskPersistence(owner, map.id), [owner, map.id]);
 
   useEffect(() => {
     if (sync.status === "synced") {
@@ -267,6 +291,7 @@ function EditableEditor({ map, owner, session, changeSession, theme, initialLeft
   }, [loroReady.loaded]);
 
   useEffect(() => {
+    if (consumedInitialRequest.current) return;
     if (initialAiPayload) {
       payloadOnce.current = initialAiPayload;
     }
@@ -280,6 +305,8 @@ function EditableEditor({ map, owner, session, changeSession, theme, initialLeft
   const displayName = session.user?.email.split("@")[0] || "Collaborator";
   useEffect(() => {
     if (!loroReady.loaded) return;
+    setWorkspaceReady(false);
+    let active = true;
     const preloaded = preloadedStateRef.current?.key === stateKey ? preloadedStateRef.current.promise : null;
     if (preloadedStateRef.current?.key === stateKey) preloadedStateRef.current.promise = null;
     let consumedPreload = false;
@@ -325,12 +352,22 @@ function EditableEditor({ map, owner, session, changeSession, theme, initialLeft
       workspace.current = null;
     };
     if (cleanupRef) cleanupRef.current = stopActive;
-    void current.start();
+    // The first cloud checkpoint can replace the provisional local adapter.
+    // Wait for that handoff before mounting an editor with an automatic AI request.
+    void current.start().then(() => {
+      if (active) setWorkspaceReady(true);
+    }).catch((reason) => {
+      if (active) {
+        setLocalError(errorText(reason, getWebMessages().sync.localReadError));
+        setWorkspaceReady(true);
+      }
+    });
     const flush = () => void current.flush();
     const syncOnline = () => void current.sync();
     window.addEventListener("pagehide", flush);
     window.addEventListener("online", syncOnline);
     return () => {
+      active = false;
       if (cleanupRef && cleanupRef.current === stopActive) cleanupRef.current = null;
       stopActive();
       window.removeEventListener("pagehide", flush);
@@ -367,7 +404,9 @@ function EditableEditor({ map, owner, session, changeSession, theme, initialLeft
     }
   }, []);
 
-  if (!initial || !editorAdapter) return <div className="lm-loading">{t.common.openingMap}</div>;
+  if (!initial || !editorAdapter || (!consumedInitialRequest.current && payloadOnce.current && !workspaceReady)) {
+    return <div className="lm-loading">{t.common.openingMap}</div>;
+  }
 
   const activeError = localError || listError;
   const showErrorAlert = Boolean(activeError && activeError !== dismissedErrorKey);
@@ -408,11 +447,14 @@ function EditableEditor({ map, owner, session, changeSession, theme, initialLeft
       onLeftPanelChange={setLeftPanel}
       initialAiPrompt={promptOnce.current}
       initialAiPayload={payloadOnce.current}
+      onInitialAiRequestConsumed={consumeInitialRequest}
       initialFocusTopicId={initialFocusTopicId}
       onNavigateCrossMapHref={(targetMapId, targetTopicId) => navigate(`/app/mindmaps/${targetMapId}?topic=${encodeURIComponent(targetTopicId)}`)}
       aiSeedTitle={promptOnce.current ? aiSeedTitle(promptOnce.current) : undefined}
       aiRuntime={proAiRuntime}
       chatPersistence={chatPersistence}
+      sourceTaskPersistence={sourceTaskPersistence}
+      onRequestSourceTask={requestSourceTask}
       accountControl={<div className="lm-editor-navigation">
         <button type="button" className="lm-icon-button-sm lm-editor-sidebar-toggle" title={t.workspace.toggleSidebarTitle} aria-label={t.workspace.toggleSidebarAria} aria-controls="lm-workspace-sidebar" onClick={onToggleSidebar}>
           <PanelLeft size={15}/>
@@ -522,6 +564,10 @@ function EditableEditor({ map, owner, session, changeSession, theme, initialLeft
         />
       </div>}
     />
+    {sourceDialogOpen && <SourceTaskDialog mapId={map.id} onSubmit={async (sourceSession) => {
+      await sourceTaskPersistence.save(sourceSession);
+      finishSourceDialog(sourceSession);
+    }} onClose={() => finishSourceDialog(null)}/>}
     {historyOpen && (
       <Suspense fallback={null}>
         <VersionHistoryDialog

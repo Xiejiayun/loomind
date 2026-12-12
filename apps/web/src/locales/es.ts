@@ -1,6 +1,30 @@
 import type { WebMessages } from "./types.js";
 
 export const es: WebMessages = {
+  sources: {
+    storageError: "No se pudo guardar la copia local de las fuentes. Revisa el almacenamiento del navegador e inténtalo de nuevo.",
+    cleanupError: "No se pudieron eliminar las fuentes locales. Reinténtalo o borra los datos de este sitio antes de compartir el dispositivo.",
+    title: "Fuentes para la decisión",
+    add: "Añadir fuente con nombre",
+    remove: "Quitar fuente",
+    name: "Nombre de la fuente",
+    text: "Pegar texto original",
+    privacy: "Las fuentes se preparan en este dispositivo. Solo los fragmentos seleccionados se envían a Loomind y al servicio del modelo. El contenido no seleccionado no se usa como evidencia.",
+    only: "Solo fuentes seleccionadas",
+    withWeb: "Fuentes + búsqueda web",
+    balance: "Distribuir los primeros 24 fragmentos",
+    emptyCoverage: "Esta fuente no está incluida. Selecciona fragmentos o elimínala.",
+    question: "¿Qué decisión quieres tomar?",
+    submit: "Crear borrador de decisión",
+    invalid: "Introduce una pregunta, los nombres y textos de las fuentes, y selecciona fragmentos.",
+    tooLarge: "Se ha superado el límite. Reduce los fragmentos seleccionados.",
+    preview: "Ver y seleccionar citas",
+    dialogTitle: "Configurar fuentes de la decisión",
+    saveTask: "Guardar tarea con fuentes",
+    dialogDescription: "Guarda las fuentes y continúa en el chat de IA. El mapa actual no se genera ni se reemplaza automáticamente.",
+    coverage: (selected, total) => `${selected} / ${total}`,
+    budget: (selected) => `${selected} / 24`,
+  },
   common: {
     loadingApp: "Cargando Loomind…",
     enteringWorkspace: "Entrando al espacio de trabajo…",

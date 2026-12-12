@@ -303,7 +303,7 @@ export const overrides: DeepPartial<EditorMessages> = {
   evidence: {
     openBadgeTitle: "出典と引用を確認",
     markVerified: "検証済みにする",
-    origins: { source: "原文ファクト", ai: "AI 要約", human: "人間検証済み" },
+    origins: { source: "資料に基づく", ai: "AI 要約", human: "人による編集" },
   },
   fidelity: {
     heading: "エクスポート忠実度",

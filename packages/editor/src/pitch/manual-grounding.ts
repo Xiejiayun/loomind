@@ -87,6 +87,8 @@ export function prepareManualPitchPatch(
   // Ordinary manual editing is not authority to replace provenance or archives.
   candidate.sourceTopicIds = previous.sourceTopicIds;
   candidate.sourceHashes = previous.sourceHashes;
+  if (previous.sourceCitations) candidate.sourceCitations = previous.sourceCitations;
+  else delete candidate.sourceCitations;
   if (previous.groundingWarnings !== undefined) candidate.groundingWarnings = previous.groundingWarnings;
   else delete candidate.groundingWarnings;
   candidate.headlineEpistemic = previous.headlineEpistemic;

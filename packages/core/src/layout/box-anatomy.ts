@@ -36,7 +36,7 @@ export function formatProvenanceBadge(
               ? "SRC"
               : provenance.origin === "ai"
                 ? "AI"
-                : "OK";
+                : "HUMAN";
   const extraCount = citeCount > 1 ? citeCount - 1 : 0;
   const fullText = extraCount > 0 ? `${label} +${extraCount}` : label;
   return { label, extraCount, fullText };

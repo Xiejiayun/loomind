@@ -1,6 +1,8 @@
+import { isolateSourceTaskContext, resolveTaskCitationsInValue, sourceTaskEvidenceRefs, validateSourceTaskInput, type AiSourceTaskInput, type AiSourceTaskContinuation } from "./source-task.js";
 import type { LanguageModelV1 } from "ai";
 import {
   createRichText,
+  createTopicEvidenceBinding,
   createTopic,
   findTopicLocation,
   generateId,
@@ -94,6 +96,9 @@ export interface StreamGenerateOptions extends AiStreamCallbacks {
   locale?: Locale;
   history?: AiChatHistoryTurn[];
   sourcePassages?: AiSourcePassageInput[];
+  /** Requires a transport backed by server-side scope authorization and signed continuation receipts. */
+  sourceTask?: AiSourceTaskInput;
+  sourceTaskContinuation?: AiSourceTaskContinuation;
   userIntentHints?: UserIntentHints;
   confirmedIntentSpec?: MindmapIntentSpec;
   clarificationAnswers?: Record<string, string>;
@@ -113,6 +118,9 @@ export interface NodeAiActionOptions extends AiStreamCallbacks {
   selectedTopicIds?: string[];
   history?: AiChatHistoryTurn[];
   sourcePassages?: AiSourcePassageInput[];
+  /** Requires a transport backed by server-side scope authorization and signed continuation receipts. */
+  sourceTask?: AiSourceTaskInput;
+  sourceTaskContinuation?: AiSourceTaskContinuation;
   researchMode?: AiResearchMode;
   councilMode?: boolean;
 }
@@ -565,7 +573,7 @@ export function applyAiCommandsDetailed(
               asset: itemImage.asset,
             });
           }
-          if (item.origin || item.citations?.length) {
+          if (sheet.sourceTask || item.origin || item.citations?.length) {
             batchCommands.push({
               type: "topic/setProvenance",
               sheetId,
@@ -573,6 +581,9 @@ export function applyAiCommandsDetailed(
               provenance: {
                 origin: item.origin ?? "ai",
                 ...(item.citations?.length ? { citations: item.citations } : {}),
+                // This path is shared by direct commands and accepted proposals.
+                // Missing citations must count as gaps for newly added source claims.
+                ...(sheet.sourceTask ? { evidenceRequired: true } : {}),
               },
             });
           }
@@ -630,6 +641,7 @@ export function applyAiCommandsDetailed(
               endIndex: loc.topic.children.length - 1,
               brace: "curly",
               topic: createTopic(generateId("sumt", deletedSet), cleanTitle, {
+                ...(sheet.sourceTask ? { provenance: { origin: "ai", evidenceRequired: true } } : {}),
                 ...(op.note?.trim()
                   ? { note: { format: "markdown", text: op.note.trim().slice(0, 2000) } }
                   : {}),
@@ -918,6 +930,8 @@ export async function executeRemoteAiStream(opts: {
   selectedTopicIds?: string[];
   history?: AiChatHistoryTurn[];
   sourcePassages?: AiSourcePassageInput[];
+  sourceTask?: AiSourceTaskInput;
+  sourceTaskContinuation?: AiSourceTaskContinuation;
   userIntentHints?: UserIntentHints;
   confirmedIntentSpec?: MindmapIntentSpec;
   clarificationAnswers?: Record<string, string>;
@@ -942,6 +956,8 @@ export async function executeRemoteAiStream(opts: {
     selectedTopicIds,
     history,
     sourcePassages,
+    sourceTask,
+    sourceTaskContinuation,
     userIntentHints,
     confirmedIntentSpec,
     clarificationAnswers,
@@ -970,6 +986,7 @@ export async function executeRemoteAiStream(opts: {
         : `演示文稿意图「${intent}」请使用专用的 Pitch 动作（generatePitchOutline / synthesizePitchDeck / runPitchSlideOp）。`,
     );
   }
+  if (sourceTask) validateSourceTaskInput(sourceTask, sourcePassages);
   const startedAt = Date.now();
   const doc = adapter.getDocument();
   const sheet = doc.sheets.find((s) => s.id === sheetId);
@@ -980,6 +997,21 @@ export async function executeRemoteAiStream(opts: {
       appliedCount: 0,
     };
   }
+  if (sourceTask) {
+    if (sheet.sourceTask && (sheet.sourceTask.taskId !== sourceTask.taskId ||
+        sheet.sourceTask.selectionHash !== sourceTask.selectionHash || sheet.sourceTask.mode !== sourceTask.mode)) {
+      throw new AiClientError("SOURCE_TASK_RESTORE_REQUIRED", "The source task changed. Restore the current selection before continuing.");
+    }
+    if (!sheet.sourceTask) adapter.applyCommand({ type: "sheet/setSourceTask", sheetId,
+      sourceTask: { version: 1, taskId: sourceTask.taskId, selectionHash: sourceTask.selectionHash, mode: sourceTask.mode } });
+  }
+  const ensureCurrentSourceTask = () => {
+    if (!sourceTask) return;
+    const marker = adapter.getDocument().sheets.find((s) => s.id === sheetId)?.sourceTask;
+    if (marker?.taskId !== sourceTask.taskId || marker.selectionHash !== sourceTask.selectionHash || marker.mode !== sourceTask.mode) {
+      throw new AiClientError("SOURCE_TASK_RESTORE_REQUIRED", "The source task changed while generating. Restore the current selection before continuing.");
+    }
+  };
 
   const rootId = sheet.rootTopic.id;
   const prefix = `ai-${crypto.randomUUID()}`;
@@ -1039,7 +1071,7 @@ export async function executeRemoteAiStream(opts: {
   const groundingUrls = new Set<string>();
   const groundingImageUrls = new Set<string>();
   for (const p of sourcePassages ?? []) {
-    if (p.url) groundingUrls.add(p.url);
+    if (p.url && !sourceTask) groundingUrls.add(p.url);
   }
   const sourcePassageIds = (sourcePassages ?? []).map((p) => p.id);
   const pendingProposals: AiProposalItem[] = [];
@@ -1055,16 +1087,18 @@ export async function executeRemoteAiStream(opts: {
   };
 
   try {
-    for await (const ev of transport.stream(
+    for await (const rawEvent of transport.stream(
       {
         tier,
         intent,
         prompt: prompt.trim().slice(0, AI_LIMITS.MAX_PROMPT_CHARS),
         locale,
         targetTopicId: targetTopicId ?? rootId,
-        context,
-        ...(history && history.length > 0 ? { history: history.slice(-10) } : {}),
-        ...(sourcePassages && sourcePassages.length > 0 ? { sourcePassages: sourcePassages.slice(0, 24) } : {}),
+        context: sourceTask ? intent === "generate_map" ? undefined : isolateSourceTaskContext(context, targetTopicId ?? rootId) : context,
+        ...(history && history.length > 0 ? { history: (sourceTask ? history.filter((turn) => turn.sourceTaskId === sourceTask.taskId) : history).slice(-10) } : {}),
+        ...(sourcePassages && sourcePassages.length > 0 ? { sourcePassages: sourceTask ? sourcePassages : sourcePassages.slice(0, 24) } : {}),
+        ...(sourceTask ? { sourceTask } : {}),
+        ...(sourceTaskContinuation ? { sourceTaskContinuation } : {}),
         ...(userIntentHints ? { userIntentHints } : {}),
         ...(confirmedIntentSpec ? { confirmedIntentSpec } : {}),
         ...(clarificationAnswers ? { clarificationAnswers } : {}),
@@ -1076,7 +1110,11 @@ export async function executeRemoteAiStream(opts: {
       },
       signal,
     )) {
+      ensureCurrentSourceTask();
+      const ev = sourceTask && (rawEvent.event === "map_patch" || rawEvent.event === "commands")
+        ? resolveTaskCitationsInValue(rawEvent, sourcePassages ?? [], Array.from(groundingUrls)) : rawEvent;
       onEvent?.(ev);
+      ensureCurrentSourceTask();
       if (
         !stepsMap.has("plan") &&
         ev.event !== "meta" &&
@@ -1146,7 +1184,7 @@ export async function executeRemoteAiStream(opts: {
         }
       } else if (ev.event === "step") {
         stepsMap.set(ev.data.id, ev.data);
-        if (ev.data.phase === "search") {
+        if (ev.data.phase === "search" && sourceTask?.mode !== "sources_only") {
           if (Array.isArray(ev.data.sources)) {
             for (const src of ev.data.sources) {
               if (src.url) groundingUrls.add(src.url);
@@ -1257,6 +1295,18 @@ export async function executeRemoteAiStream(opts: {
         }
         if (sanitized.root) {
           const rec = reconcileStreamingTree(adapter, sheetId, rootId, sanitized.root, prefix, txCmdOpts);
+          if (sourceTask) {
+            // Interrupted previews also retain a truthful coverage denominator.
+            const currentRoot = adapter.getDocument().sheets.find((s) => s.id === sheetId)?.rootTopic;
+            const requireEvidence = (topic: NonNullable<typeof currentRoot>) => {
+              if (topic.id !== rootId && topic.provenance?.evidenceRequired === undefined) {
+                adapter.applyCommand({ type: "topic/setProvenance", sheetId, topicId: topic.id,
+                  provenance: { origin: "ai", ...topic.provenance, evidenceRequired: true } }, txCmdOpts);
+              }
+              topic.children.forEach(requireEvidence);
+            };
+            if (currentRoot) requireEvidence(currentRoot);
+          }
           lastPathToTopicId = rec.pathToTopicId;
           addedNodes += rec.addedNodes;
           updatedNodes += rec.updatedNodes;
@@ -1293,7 +1343,7 @@ export async function executeRemoteAiStream(opts: {
           });
         }
         if (reviewMode && intent !== "generate_map") {
-          const items = buildAiProposals(adapter.getDocument(), sheetId, ev.data.ops, locale, prefix);
+          const items = buildAiProposals(adapter.getDocument(), sheetId, ev.data.ops, locale, `${prefix}-${pendingProposals.length}`, sourceTask ? sourceTaskEvidenceRefs(sourceTask, sourcePassages ?? []) : undefined);
           if (items.length > 0) {
             proposedEdits = true;
             pendingProposals.push(...items);
@@ -1329,6 +1379,7 @@ export async function executeRemoteAiStream(opts: {
       }
     }
 
+    ensureCurrentSourceTask();
     // Post-stream finalize for generate_map: quality repair, decorations, and sheet intent persistence
     if (intent === "generate_map" && rootReset && lastSanitizedMap) {
       const evaluated = evaluateAndRepairGeneratedMap(
@@ -1337,6 +1388,7 @@ export async function executeRemoteAiStream(opts: {
         Array.from(groundingUrls),
         sourcePassageIds,
         Array.from(groundingImageUrls),
+        sourceTask ? sourcePassages : undefined,
       );
       qualityReport = evaluated.report;
 
@@ -1400,6 +1452,28 @@ export async function executeRemoteAiStream(opts: {
           { type: "sheet/setIntent", sheetId, intent: intentSpecToSheetProfile(intentSpec) },
           txCmdOpts,
         );
+      }
+    }
+    if (sourceTask && intent === "generate_map" && rootReset) {
+      const generatedSheet = adapter.getDocument().sheets.find((s) => s.id === sheetId);
+      if (generatedSheet) {
+        const visit = (topic: typeof generatedSheet.rootTopic) => {
+          const citations = topic.provenance?.citations ?? [];
+          const evidenceBinding = citations.length
+            ? createTopicEvidenceBinding(generatedSheet, topic.id, { kind: "generated", sources: sourceTaskEvidenceRefs(sourceTask, citations) }) : null;
+          // A source task counts uncited claims too. Users may exclude headings
+          // explicitly; counting only cited nodes would produce false 100% coverage.
+          const evidenceRequired = topic.id !== generatedSheet.rootTopic.id || citations.length > 0;
+          if (evidenceRequired) {
+            adapter.applyCommand({ type: "topic/setProvenance", sheetId, topicId: topic.id,
+              provenance: { origin: "ai", ...topic.provenance, evidenceRequired: topic.provenance?.evidenceRequired ?? true,
+                ...(evidenceBinding ? { evidenceBinding } : {}) } }, txCmdOpts);
+          }
+          topic.children.forEach(visit);
+        };
+        visit(generatedSheet.rootTopic);
+        // Generated summaries are separate topic roots, outside the main tree.
+        generatedSheet.summaries.forEach((summary) => visit(summary.topic));
       }
     }
     if (appliedCount > 0 && opts.finalizeAppliedImages) {
@@ -1500,6 +1574,8 @@ export async function streamGenerateMindmap(opts: StreamGenerateOptions): Promis
     signal,
     history,
     sourcePassages,
+    sourceTask,
+    sourceTaskContinuation,
     userIntentHints,
     confirmedIntentSpec,
     clarificationAnswers,
@@ -1521,6 +1597,11 @@ export async function streamGenerateMindmap(opts: StreamGenerateOptions): Promis
   if (!prompt.trim() && !(sourcePassages && sourcePassages.length > 0)) {
     throw new AiClientError("INVALID_REQUEST", isEn ? "Enter a question or topic." : "请输入问题或主题。");
   }
+  if ((sourceTask || sourceTaskContinuation) && !transport) {
+    throw new AiClientError("SOURCE_TASK_INVALID", isEn
+      ? "Source tasks require a server transport that authorizes their scope and signs continuation receipts."
+      : "资料任务需要由服务端验证范围并签发续跑凭据的 transport。");
+  }
   if (transport) {
     return executeRemoteAiStream({
       adapter,
@@ -1532,6 +1613,8 @@ export async function streamGenerateMindmap(opts: StreamGenerateOptions): Promis
       locale,
       history,
       sourcePassages,
+      sourceTask,
+      sourceTaskContinuation,
       userIntentHints,
       confirmedIntentSpec,
       clarificationAnswers,
@@ -1620,7 +1703,7 @@ export async function streamGenerateMindmap(opts: StreamGenerateOptions): Promis
     try {
       for await (const partial of partialObjectStream) {
         if (signal?.aborted) break;
-        const sanitized = sanitizeAiMindmapPartial(partial as DeepPartial<AiMindmapStream>);
+        const sanitized = sanitizeAiMindmapPartial(sourceTask ? resolveTaskCitationsInValue(partial as DeepPartial<AiMindmapStream>, sourcePassages ?? [], groundingUrls) : partial as DeepPartial<AiMindmapStream>);
         if (requestedStructure) sanitized.recommendedStructure = requestedStructure;
         if (!sanitized.root?.title) continue;
         lastSanitized = sanitized;
@@ -1686,6 +1769,8 @@ export async function streamGenerateMindmap(opts: StreamGenerateOptions): Promis
         confirmedIntentSpec,
         groundingUrls,
         sourcePassageIds,
+        undefined,
+        sourceTask ? sourcePassages : undefined,
       );
       if (evaluated.report.repairedCount > 0 && evaluated.repaired.root) {
         const recRepair = reconcileStreamingTree(adapter, sheetId, rootId, evaluated.repaired.root, prefix, {
@@ -1854,6 +1939,11 @@ export async function runNodeAiActionDetailed(
   locale: Locale = getLocale(),
   opts?: NodeAiActionOptions,
 ): Promise<AiExecutionResult> {
+  if ((opts?.sourceTask || opts?.sourceTaskContinuation) && !opts.transport) {
+    throw new AiClientError("SOURCE_TASK_INVALID", !isChineseLocale(locale)
+      ? "Source tasks require a server transport that authorizes their scope and signs continuation receipts."
+      : "资料任务需要由服务端验证范围并签发续跑凭据的 transport。");
+  }
   if (opts?.transport) {
     return executeRemoteAiStream({
       adapter,
@@ -1867,6 +1957,8 @@ export async function runNodeAiActionDetailed(
       selectedTopicIds: opts.selectedTopicIds,
       history: opts.history,
       sourcePassages: opts.sourcePassages,
+      sourceTask: opts.sourceTask,
+      sourceTaskContinuation: opts.sourceTaskContinuation,
       researchMode: opts.researchMode ?? (action === "deepDive" ? "deep" : undefined),
       councilMode: opts.councilMode,
       signal: opts.signal,
