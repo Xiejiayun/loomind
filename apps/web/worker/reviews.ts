@@ -1,17 +1,26 @@
 import { collectAllTopics, IdSchema, richTextToPlainText } from "@mindmap/core/model";
 import { REVIEW_BODY_LIMIT, type ReviewMessage, type ReviewThread } from "../src/drafts/reviews.js";
 import { MAP_ID, OWNER_HEADER } from "../src/drafts/shared.js";
+import { recordActivity } from "./activity.js";
 import { unpackDocumentSheets } from "./document-storage.js";
 import { HttpError, json, readJson, requireOrigin } from "./http.js";
 import { database, mapPermissionSql, mindmapPermission, visibleMindmap } from "./permissions.js";
 
-const columns = `id, sheet_id AS sheetId, topic_id AS topicId, topic_title AS topicTitle, body, author,
-  mentions_json AS mentionsJson, created_at AS createdAt, resolved_at AS resolvedAt, resolved_by AS resolvedBy`;
+const threadColumnsModern = `t.id, t.sheet_id AS sheetId, t.topic_id AS topicId, t.topic_title AS topicTitle, t.body, t.author,
+  t.mentions_json AS mentionsJson, t.created_at AS createdAt, t.edited_at AS editedAt,
+  t.resolved_at AS resolvedAt, t.resolved_by AS resolvedBy,
+  (SELECT COUNT(*) FROM mindmap_review_replies r WHERE r.thread_id = t.id) AS replyCount`;
+
+const threadColumnsLegacy = `t.id, t.sheet_id AS sheetId, t.topic_id AS topicId, t.topic_title AS topicTitle, t.body, t.author,
+  t.mentions_json AS mentionsJson, t.created_at AS createdAt, NULL AS editedAt,
+  t.resolved_at AS resolvedAt, t.resolved_by AS resolvedBy,
+  (SELECT COUNT(*) FROM mindmap_review_replies r WHERE r.thread_id = t.id) AS replyCount`;
+
 const mayRead = "EXISTS (SELECT 1 FROM permit WHERE access IS NOT NULL)";
 const mayPost = "EXISTS (SELECT 1 FROM permit WHERE access IN ('owner','editor') OR (access = 'viewer' AND viewersCanComment = 1))";
 const pageSize = 40;
 
-function extractMentions(text: string): string[] {
+export function extractMentions(text: string): string[] {
   const matches = text.match(/@[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g) ?? [];
   return Array.from(new Set(matches.map((m) => m.slice(1).toLowerCase()))).slice(0, 10);
 }
@@ -21,8 +30,19 @@ function numericId(raw: string) {
   return Number(raw);
 }
 
+function parseNonNegativeInt(raw: string | null): number | null {
+  if (raw === null) return null;
+  if (!/^\d{1,15}$/.test(raw) || !Number.isSafeInteger(Number(raw))) throw new HttpError(400, "讨论编号无效。");
+  return Number(raw);
+}
+
 function pageOf<T extends { id: number }>(rows: T[]) {
   return { items: rows.slice(0, pageSize), nextCursor: rows.length > pageSize ? rows[pageSize - 1].id : null };
+}
+
+function isMissingColumnError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return /no such column|has no column named/i.test(msg);
 }
 
 async function reviewInput(request: Request) {
@@ -37,53 +57,185 @@ function messageBody(input: Record<string, unknown>) {
   return body;
 }
 
-export async function handleNodeReviews(request: Request, env: Env, subject: string | undefined, email: unknown, mapId: string, rawId?: string) {
+function decorateMessage<T extends ReviewMessage>(
+  row: T & { mentionsJson?: string | null },
+  normalizedEmail: string,
+  access: string,
+): T {
+  const { mentionsJson, ...rest } = row;
+  let mentions: string[] | undefined;
+  if (mentionsJson) {
+    try {
+      const parsed = JSON.parse(mentionsJson) as unknown;
+      if (Array.isArray(parsed)) mentions = parsed.filter((x): x is string => typeof x === "string");
+    } catch {
+      mentions = undefined;
+    }
+  }
+  const isAuthor = row.author.trim().toLowerCase() === normalizedEmail;
+  return {
+    ...rest,
+    ...(mentions ? { mentions } : {}),
+    canEdit: isAuthor,
+    canDelete: isAuthor || access === "owner",
+  } as unknown as T;
+}
+
+export async function handleNodeReviews(
+  request: Request,
+  env: Env,
+  subject: string | undefined,
+  email: unknown,
+  mapId: string,
+  rawId?: string,
+  rawSubResource?: string,
+  rawReplyId?: string,
+) {
   if (!subject || typeof email !== "string" || !email) throw new HttpError(401, "请先登录后查看评论。");
   if (request.headers.get(OWNER_HEADER) !== subject) throw new HttpError(403, "账号已切换，请刷新页面后重试。");
   if (!MAP_ID.test(mapId)) throw new HttpError(400, "导图 ID 无效。");
+  const normalizedEmail = email.trim().toLowerCase();
   const { method } = request;
-  if (!["GET", "POST", "PATCH"].includes(method)) return json({ error: "请求方法不支持。" }, 405, [], { Allow: "GET, POST, PATCH" });
+  if (!["GET", "POST", "PATCH", "DELETE"].includes(method)) {
+    return json({ error: "请求方法不支持。" }, 405, [], { Allow: "GET, POST, PATCH, DELETE" });
+  }
   if (method !== "GET") requireOrigin(request, env);
-  const threadId = rawId === undefined || rawId === "read" ? null : numericId(rawId);
+
   const db = database(env);
   const guarded = (sql: string, ...args: (string | number | null)[]) =>
     db.prepare(`WITH permit AS (${mapPermissionSql}) ${sql}`).bind(subject, mapId, ...args);
   const missing = () => new HttpError(404, "讨论不存在或已移除。");
 
-  // Single-batch GET list: combines permission lookup, paginated threads, openCount, and unreadCount in 1 D1 round-trip.
+  // Sub-route: /api/mindmaps/:id/comments/:threadId/replies/:replyId (PATCH edit / DELETE remove)
+  if (rawSubResource !== undefined) {
+    if (rawSubResource !== "replies" || !rawId || !rawReplyId) {
+      return json({ error: "接口不存在。" }, 404);
+    }
+    if (method !== "PATCH" && method !== "DELETE") {
+      return json({ error: "请求方法不支持。" }, 405, [], { Allow: "PATCH, DELETE" });
+    }
+    const threadId = numericId(rawId);
+    const replyId = numericId(rawReplyId);
+    const permit = await mindmapPermission(db, subject, mapId);
+    if (!permit?.access) throw new HttpError(404, "导图不存在或无权访问。");
+
+    const existing = await db.prepare(`
+      SELECT r.id, r.author, t.resolved_at AS resolvedAt
+      FROM mindmap_review_replies r
+      JOIN mindmap_review_threads t ON t.id = r.thread_id
+      WHERE r.id = ? AND r.thread_id = ? AND t.mindmap_id = ?
+    `).bind(replyId, threadId, mapId).first<{ id: number; author: string; resolvedAt: string | null }>();
+    if (!existing) throw missing();
+
+    const isAuthor = existing.author.trim().toLowerCase() === normalizedEmail;
+    if (method === "DELETE") {
+      if (!isAuthor && permit.access !== "owner") {
+        throw new HttpError(403, "只能删除自己的评论，或由导图所有者删除。");
+      }
+      const [deleted] = await db.batch([
+        db.prepare("DELETE FROM mindmap_review_replies WHERE id = ? AND thread_id = ?").bind(replyId, threadId),
+        db.prepare("DELETE FROM mindmap_review_mentions WHERE source_type = 'reply' AND source_id = ? AND mindmap_id = ?").bind(replyId, mapId),
+      ]);
+      if (!deleted.meta.changes) throw missing();
+      return json({ deleted: true, id: replyId });
+    }
+
+    // PATCH reply body (author only)
+    if (!isAuthor) throw new HttpError(403, "只能编辑自己发表的评论。");
+    const input = await reviewInput(request);
+    const body = messageBody(input);
+    const mentions = extractMentions(body);
+    const mentionsJson = mentions.length > 0 ? JSON.stringify(mentions) : null;
+    const editedAt = new Date().toISOString();
+
+    const runEditReply = (modern: boolean) => db.batch([
+      db.prepare(
+        modern
+          ? "UPDATE mindmap_review_replies SET body = ?, mentions_json = ?, edited_at = ? WHERE id = ? AND thread_id = ?"
+          : "UPDATE mindmap_review_replies SET body = ?, mentions_json = ? WHERE id = ? AND thread_id = ?",
+      ).bind(...(modern ? [body, mentionsJson, editedAt, replyId, threadId] : [body, mentionsJson, replyId, threadId])),
+      db.prepare("DELETE FROM mindmap_review_mentions WHERE source_type = 'reply' AND source_id = ? AND mindmap_id = ?")
+        .bind(replyId, mapId),
+      ...mentions.map((mentioned) =>
+        db.prepare(`
+          INSERT OR IGNORE INTO mindmap_review_mentions (mentioned_email, source_type, source_id, mindmap_id, thread_id)
+          VALUES (?, 'reply', ?, ?, ?)
+        `).bind(mentioned, replyId, mapId, threadId),
+      ),
+    ]);
+    try {
+      await runEditReply(true);
+    } catch (err) {
+      if (!isMissingColumnError(err)) throw err;
+      await runEditReply(false);
+    }
+    return json({ id: replyId, body, editedAt, mentions });
+  }
+
+  const threadId = rawId === undefined || rawId === "read" ? null : numericId(rawId);
+
+  // Single-batch GET list: combines permission lookup, paginated threads, openCount, unreadCount, and latestReviewId in 1 D1 round-trip.
   if (method === "GET" && threadId === null) {
     const url = new URL(request.url);
     const rawCursor = url.searchParams.get("cursor");
+    const rawSinceId = url.searchParams.get("sinceId");
     const statusFilter = url.searchParams.get("status");
     const cursor = rawCursor === null ? Number.MAX_SAFE_INTEGER : numericId(rawCursor);
+    const sinceId = parseNonNegativeInt(rawSinceId);
     const statusClause =
       statusFilter === "open"
-        ? "AND resolved_at IS NULL"
+        ? "AND t.resolved_at IS NULL"
         : statusFilter === "resolved"
-          ? "AND resolved_at IS NOT NULL"
+          ? "AND t.resolved_at IS NOT NULL"
           : "";
-    const [permitRes, rowsRes, openRes, unreadRes] = await db.batch([
-      db.prepare(mapPermissionSql).bind(subject, mapId),
-      db.prepare(`SELECT ${columns} FROM mindmap_review_threads WHERE mindmap_id = ? AND id < ? ${statusClause} ORDER BY id DESC LIMIT ?`)
-        .bind(mapId, cursor, pageSize + 1),
-      db.prepare("SELECT COUNT(*) AS count FROM mindmap_review_threads WHERE mindmap_id = ? AND resolved_at IS NULL").bind(mapId),
-      db.prepare(`
-        SELECT COUNT(*) AS count FROM mindmap_review_threads t
-        WHERE t.mindmap_id = ? AND t.author != ?
-          AND t.created_at > COALESCE((SELECT last_read_at FROM mindmap_review_reads WHERE mindmap_id = ? AND user_sub = ?), '')
-      `).bind(mapId, email, mapId, subject),
-    ]);
+    const sinceClause = sinceId !== null ? "AND t.id > ?" : "";
+
+    const runListBatch = (modern: boolean) => {
+      const cols = modern ? threadColumnsModern : threadColumnsLegacy;
+      const listArgs: (string | number)[] = sinceId !== null
+        ? [mapId, cursor, sinceId, pageSize + 1]
+        : [mapId, cursor, pageSize + 1];
+      return db.batch([
+        db.prepare(mapPermissionSql).bind(subject, mapId),
+        db.prepare(`SELECT ${cols} FROM mindmap_review_threads t WHERE t.mindmap_id = ? AND t.id < ? ${sinceClause} ${statusClause} ORDER BY t.id DESC LIMIT ?`)
+          .bind(...listArgs),
+        db.prepare("SELECT COUNT(*) AS count FROM mindmap_review_threads WHERE mindmap_id = ? AND resolved_at IS NULL").bind(mapId),
+        db.prepare(`
+          WITH last_read AS (
+            SELECT COALESCE((SELECT last_read_at FROM mindmap_review_reads WHERE mindmap_id = ? AND user_sub = ?), '') AS ts
+          )
+          SELECT
+            (SELECT COUNT(*) FROM mindmap_review_threads t, last_read lr
+              WHERE t.mindmap_id = ? AND lower(t.author) != ? AND t.created_at > lr.ts) +
+            (SELECT COUNT(*) FROM mindmap_review_replies r
+              JOIN mindmap_review_threads t ON t.id = r.thread_id, last_read lr
+              WHERE t.mindmap_id = ? AND lower(r.author) != ? AND r.created_at > lr.ts) AS count
+        `).bind(mapId, subject, mapId, normalizedEmail, mapId, normalizedEmail),
+        db.prepare(`
+          SELECT
+            MAX(COALESCE((SELECT MAX(id) FROM mindmap_review_threads WHERE mindmap_id = ?), 0),
+                COALESCE((SELECT MAX(r.id) FROM mindmap_review_replies r JOIN mindmap_review_threads t ON t.id = r.thread_id WHERE t.mindmap_id = ?), 0)) AS latestReviewId
+        `).bind(mapId, mapId),
+      ]);
+    };
+
+    let listResults: D1Result[];
+    try {
+      listResults = await runListBatch(true);
+    } catch (err) {
+      if (!isMissingColumnError(err)) throw err;
+      listResults = await runListBatch(false);
+    }
+    const [permitRes, rowsRes, openRes, unreadRes, latestRes] = listResults;
     const permit = permitRes.results[0] as { access: string | null; viewersCanComment: number } | undefined;
     if (!permit?.access) throw new HttpError(404, "导图不存在或无权访问。");
     const rights = { access: permit.access, viewersCanComment: Boolean(permit.viewersCanComment) };
     const results = rowsRes.results as Array<ReviewThread & { mentionsJson?: string | null }>;
     const openCount = Number((openRes.results[0] as { count?: number } | undefined)?.count ?? 0);
     const unreadCount = Number((unreadRes.results[0] as { count?: number } | undefined)?.count ?? 0);
-    const { items, nextCursor } = pageOf(results.map(({ mentionsJson, ...rest }) => ({
-      ...rest,
-      ...(mentionsJson ? { mentions: JSON.parse(mentionsJson) as string[] } : {}),
-    })));
-    return json({ ...rights, threads: items, nextCursor, openCount, unreadCount });
+    const latestReviewId = Number((latestRes.results[0] as { latestReviewId?: number } | undefined)?.latestReviewId ?? 0);
+    const { items, nextCursor } = pageOf(results.map((row) => decorateMessage(row, normalizedEmail, permit.access!)));
+    return json({ ...rights, threads: items, nextCursor, openCount, unreadCount, latestReviewId });
   }
 
   const permit = await mindmapPermission(db, subject, mapId);
@@ -103,24 +255,53 @@ export async function handleNodeReviews(request: Request, env: Env, subject: str
     const url = new URL(request.url);
     const rawCursor = url.searchParams.get("cursor");
     const cursor = rawCursor === null ? Number.MAX_SAFE_INTEGER : numericId(rawCursor);
-    const [threadRes, repliesRes] = await db.batch([
-      guarded(`SELECT ${columns} FROM mindmap_review_threads WHERE mindmap_id = ?2 AND id = ?3 AND ${mayRead}`, threadId!),
-      guarded(`SELECT id, author, body, mentions_json AS mentionsJson, created_at AS createdAt FROM mindmap_review_replies WHERE thread_id = ?3 AND id < ?4 AND ${mayRead} ORDER BY id DESC LIMIT ?5`,
-        threadId!, cursor, pageSize + 1),
-    ]);
+
+    const runDetailBatch = (modern: boolean) => {
+      const cols = modern ? threadColumnsModern : threadColumnsLegacy;
+      const replyCols = modern
+        ? "id, author, body, mentions_json AS mentionsJson, created_at AS createdAt, edited_at AS editedAt"
+        : "id, author, body, mentions_json AS mentionsJson, created_at AS createdAt, NULL AS editedAt";
+      return db.batch([
+        guarded(`SELECT ${cols} FROM mindmap_review_threads t WHERE t.mindmap_id = ?2 AND t.id = ?3 AND ${mayRead}`, threadId!),
+        guarded(`SELECT ${replyCols} FROM mindmap_review_replies WHERE thread_id = ?3 AND id < ?4 AND ${mayRead} ORDER BY id DESC LIMIT ?5`,
+          threadId!, cursor, pageSize + 1),
+      ]);
+    };
+
+    let detailResults: D1Result[];
+    try {
+      detailResults = await runDetailBatch(true);
+    } catch (err) {
+      if (!isMissingColumnError(err)) throw err;
+      detailResults = await runDetailBatch(false);
+    }
+    const [threadRes, repliesRes] = detailResults;
     const rawThread = threadRes.results[0] as (ReviewThread & { mentionsJson?: string | null }) | undefined;
     if (!rawThread) throw missing();
-    const { mentionsJson: threadMentionsJson, ...threadRest } = rawThread;
-    const thread: ReviewThread = {
-      ...threadRest,
-      ...(threadMentionsJson ? { mentions: JSON.parse(threadMentionsJson) as string[] } : {}),
-    };
+    const thread = decorateMessage(rawThread, normalizedEmail, permit.access);
     const rawReplies = repliesRes.results as Array<ReviewMessage & { mentionsJson?: string | null }>;
-    const { items, nextCursor } = pageOf(rawReplies.map(({ mentionsJson, ...rest }) => ({
-      ...rest,
-      ...(mentionsJson ? { mentions: JSON.parse(mentionsJson) as string[] } : {}),
-    })));
+    const { items, nextCursor } = pageOf(rawReplies.map((row) => decorateMessage(row, normalizedEmail, permit.access!)));
     return json({ ...rights, thread, replies: items, nextCursor });
+  }
+
+  if (method === "DELETE") {
+    if (threadId === null) return json({ error: "请求方法不支持。" }, 405, [], { Allow: "GET, POST, PATCH" });
+    const existing = await db.prepare(
+      "SELECT id, author, topic_title AS topicTitle FROM mindmap_review_threads WHERE mindmap_id = ? AND id = ?",
+    ).bind(mapId, threadId).first<{ id: number; author: string; topicTitle: string }>();
+    if (!existing) throw missing();
+    const isAuthor = existing.author.trim().toLowerCase() === normalizedEmail;
+    if (!isAuthor && permit.access !== "owner") {
+      throw new HttpError(403, "只能删除自己的评论，或由导图所有者删除。");
+    }
+    // Atomically delete mentions (for both thread and its replies), replies, and thread.
+    const results = await db.batch([
+      db.prepare("DELETE FROM mindmap_review_mentions WHERE thread_id = ? AND mindmap_id = ?").bind(threadId, mapId),
+      db.prepare("DELETE FROM mindmap_review_replies WHERE thread_id = ?").bind(threadId),
+      db.prepare("DELETE FROM mindmap_review_threads WHERE id = ? AND mindmap_id = ?").bind(threadId, mapId),
+    ]);
+    if (!results[2].meta.changes) throw missing();
+    return json({ deleted: true, id: threadId });
   }
 
   if (method === "PATCH" && threadId === null) {
@@ -132,17 +313,71 @@ export async function handleNodeReviews(request: Request, env: Env, subject: str
     if (!changed) throw missing();
     return json({ viewersCanComment });
   }
+
   if (method === "PATCH") {
+    const input = await reviewInput(request);
+    const hasResolved = "resolved" in input;
+    const hasBody = "body" in input;
+    if (!hasResolved && !hasBody) throw new HttpError(400, "讨论状态无效。");
+
+    if (hasBody) {
+      const existing = await db.prepare(
+        "SELECT id, author FROM mindmap_review_threads WHERE mindmap_id = ? AND id = ?",
+      ).bind(mapId, threadId!).first<{ id: number; author: string }>();
+      if (!existing) throw missing();
+      if (existing.author.trim().toLowerCase() !== normalizedEmail) {
+        throw new HttpError(403, "只能编辑自己发表的评论。");
+      }
+      const body = messageBody(input);
+      const mentions = extractMentions(body);
+      const mentionsJson = mentions.length > 0 ? JSON.stringify(mentions) : null;
+      const editedAt = new Date().toISOString();
+
+      const runEditThread = (modern: boolean) => db.batch([
+        db.prepare(
+          modern
+            ? "UPDATE mindmap_review_threads SET body = ?, mentions_json = ?, edited_at = ? WHERE mindmap_id = ? AND id = ?"
+            : "UPDATE mindmap_review_threads SET body = ?, mentions_json = ? WHERE mindmap_id = ? AND id = ?",
+        ).bind(...(modern ? [body, mentionsJson, editedAt, mapId, threadId!] : [body, mentionsJson, mapId, threadId!])),
+        db.prepare("DELETE FROM mindmap_review_mentions WHERE source_type = 'thread' AND source_id = ? AND mindmap_id = ?")
+          .bind(threadId!, mapId),
+        ...mentions.map((mentioned) =>
+          db.prepare(`
+            INSERT OR IGNORE INTO mindmap_review_mentions (mentioned_email, source_type, source_id, mindmap_id, thread_id)
+            VALUES (?, 'thread', ?, ?, ?)
+          `).bind(mentioned, threadId!, mapId, threadId!),
+        ),
+      ]);
+      try {
+        await runEditThread(true);
+      } catch (err) {
+        if (!isMissingColumnError(err)) throw err;
+        await runEditThread(false);
+      }
+      if (!hasResolved) {
+        return json({ id: threadId!, body, editedAt, mentions });
+      }
+    }
+
     if (permit.access === "viewer") throw new HttpError(403, "只有编辑者和所有者可以处理讨论。");
-    const { resolved } = await reviewInput(request);
+    const { resolved } = input;
     if (typeof resolved !== "boolean") throw new HttpError(400, "讨论状态无效。");
     const updated = await guarded(`UPDATE mindmap_review_threads SET
       resolved_at = CASE WHEN ?3 THEN COALESCE(resolved_at, strftime('%Y-%m-%dT%H:%M:%fZ','now')) ELSE NULL END,
       resolved_by = CASE WHEN ?3 THEN COALESCE(resolved_by, ?4) ELSE NULL END
-      WHERE mindmap_id = ?2 AND id = ?5 AND EXISTS (SELECT 1 FROM permit WHERE access IN ('owner','editor')) RETURNING id`,
-      Number(resolved), email, threadId).first();
+      WHERE mindmap_id = ?2 AND id = ?5 AND EXISTS (SELECT 1 FROM permit WHERE access IN ('owner','editor')) RETURNING id, topic_title AS topicTitle`,
+      Number(resolved), email, threadId!).first<{ id: number; topicTitle: string }>();
     if (!updated) throw missing();
-    return json(updated);
+    await recordActivity(db, {
+      workspaceId: permit.workspaceId,
+      mindmapId: mapId,
+      actorSub: subject,
+      actorEmail: normalizedEmail,
+      action: resolved ? "comment_resolved" : "comment_reopened",
+      targetName: updated.topicTitle,
+      detail: { threadId: updated.id },
+    });
+    return json({ id: updated.id });
   }
 
   if (permit.access === "viewer" && !permit.viewersCanComment) throw new HttpError(403, "所有者尚未允许查看者发表评论。");
@@ -150,7 +385,9 @@ export async function handleNodeReviews(request: Request, env: Env, subject: str
   const body = messageBody(input);
   const mentions = extractMentions(body);
   const mentionsJson = mentions.length > 0 ? JSON.stringify(mentions) : null;
+
   if (threadId !== null) {
+    // Atomically insert reply + all @mentions in a single D1 batch using the inserted row's id via subquery or sequential guarded batch.
     const reply = await guarded(`INSERT INTO mindmap_review_replies(thread_id, body, author, mentions_json)
       SELECT id, ?3, ?4, ?5 FROM mindmap_review_threads WHERE mindmap_id = ?2 AND id = ?6 AND resolved_at IS NULL AND ${mayPost} RETURNING id`,
       body, email, mentionsJson, threadId).first<{ id: number }>();
@@ -164,10 +401,11 @@ export async function handleNodeReviews(request: Request, env: Env, subject: str
           INSERT OR IGNORE INTO mindmap_review_mentions (mentioned_email, source_type, source_id, mindmap_id, thread_id)
           VALUES (?, 'reply', ?, ?, ?)
         `).bind(mentioned, reply.id, mapId, threadId),
-      )).catch(() => {});
+      ));
     }
     return json(reply, 201);
   }
+
   const sheetId = IdSchema.safeParse(input.sheetId);
   const topicId = IdSchema.safeParse(input.topicId);
   if (!sheetId.success || !topicId.success) throw new HttpError(400, "节点或工作表编号无效。");
@@ -206,7 +444,7 @@ export async function handleNodeReviews(request: Request, env: Env, subject: str
         INSERT OR IGNORE INTO mindmap_review_mentions (mentioned_email, source_type, source_id, mindmap_id, thread_id)
         VALUES (?, 'thread', ?, ?, ?)
       `).bind(mentioned, created.id, mapId, created.id),
-    )).catch(() => {});
+    ));
   }
   return json(created, 201);
 }

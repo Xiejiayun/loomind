@@ -2,7 +2,7 @@ import { getLocale } from "@mindmap/core/i18n";
 import type { MindmapDocument, PeerPresence } from "@mindmap/core";
 import type { LoroSyncAdapter } from "@mindmap/core/loro";
 import { captureDbBookmark, dbBookmarkHeaders } from "../db-bookmark.js";
-import { DRAFT_LIMIT, OWNER_HEADER, ROOM_HEADER } from "./shared.js";
+import { DRAFT_LIMIT, OWNER_HEADER, ROOM_HEADER, type MapAccess } from "./shared.js";
 import { bytesToBase64 } from "../base64.js";
 import { sourceEvidenceProjection } from "./document-features.js";
 export { bytesToBase64 } from "../base64.js";
@@ -57,12 +57,45 @@ export function base64ToBytes(b64: string): Uint8Array {
   return out;
 }
 
+export interface PeerViewport {
+  x: number;
+  y: number;
+  scale: number;
+  sheetId?: string;
+}
+
+export interface CollabPeer extends PeerPresence {
+  email?: string;
+  viewport?: PeerViewport;
+  presenting?: boolean;
+}
+
+export interface CollabSyncMeta {
+  myRole: MapAccess;
+  reviewRevision: number;
+  latestReviewId: number;
+  openReviewCount: number;
+  unreadReviewCount: number;
+  latestDocRevision: number;
+  viewersCanComment: boolean;
+}
+
+export interface CollabAccessChangeEvent {
+  kind: "role_changed" | "revoked";
+  previousRole?: MapAccess;
+  nextRole: MapAccess | null;
+  status?: number;
+}
+
 interface BroadcastPacket {
   kind: "update" | "presence";
   peerId: string;
   name: string;
+  email?: string;
   color: string;
   selectedTopicIds?: string[];
+  viewport?: PeerViewport;
+  presenting?: boolean;
   updateB64?: string;
 }
 
@@ -70,20 +103,30 @@ export interface CollabGetResponse {
   revision?: number;
   latestSeq: number;
   updates: Array<{ seq: number; peerId: string; actor: string; updateB64: string }>;
-  peers: PeerPresence[];
+  peers: CollabPeer[];
+  meta?: CollabSyncMeta;
 }
 
 export function fetchRoomUpdates(owner: string, mapId: string, room: string, cursor: number) {
   return fetch(`/api/mindmaps/${mapId}/collab?since=${cursor}`, {
-    credentials: "same-origin", cache: "no-store", headers: { [OWNER_HEADER]: owner, [ROOM_HEADER]: room, "X-Loomind-Locale": getLocale(), ...dbBookmarkHeaders() },
+    credentials: "same-origin",
+    cache: "no-store",
+    headers: { [OWNER_HEADER]: owner, [ROOM_HEADER]: room, "X-Loomind-Locale": getLocale(), ...dbBookmarkHeaders() },
     signal: AbortSignal.timeout(8_000),
   });
 }
 
 const MAX_COALESCED_DELTA_BYTES = 256 * 1024;
+const ACTIVE_PEER_BURST_POLL_MS = 850;
+const ACTIVE_PEER_STEADY_POLL_MS = 2_000;
+const ACTIVE_PEER_WARM_WINDOW_MS = 10_000;
+const ACTIVE_PEER_IDLE_WINDOW_MS = 45_000;
+const SHARED_ACTIVE_POLL_MS = 5_000;
+const SHARED_IDLE_POLL_MS = 10_000;
 const IDLE_BACKOFF_MS = 60_000;
 const SOLO_ACTIVE_POLL_MS = 30_000;
 const SOLO_IDLE_POLL_MS = 60_000;
+const VIEWPORT_THROTTLE_MS = 350;
 
 interface QueuedDelta {
   /** Stable checkpoint watermark; coalescing must not replace its identity. */
@@ -91,6 +134,17 @@ interface QueuedDelta {
   fromVersion: ReturnType<LoroSyncAdapter["getVersion"]>;
   bytes: Uint8Array;
   attempted: boolean;
+}
+
+function sameViewport(a: PeerViewport | null, b: PeerViewport | null): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    Math.abs(a.x - b.x) < 1 &&
+    Math.abs(a.y - b.y) < 1 &&
+    Math.abs(a.scale - b.scale) < 0.005 &&
+    (a.sheetId ?? "") === (b.sheetId ?? "")
+  );
 }
 
 export class CollabSession {
@@ -104,7 +158,11 @@ export class CollabSession {
   private pendingPushTimer: ReturnType<typeof setTimeout> | null = null;
   private pollTimer: ReturnType<typeof setTimeout> | null = null;
   private localSelection: string[] = [];
-  private peerMap = new Map<string, PeerPresence>();
+  private localViewport: PeerViewport | null = null;
+  private localPresenting = false;
+  private lastViewportSentAt = 0;
+  private aiBurstActive = false;
+  private peerMap = new Map<string, CollabPeer>();
   private unsubAdapter: (() => void) | null = null;
   private lastSentVersion: ReturnType<LoroSyncAdapter["getVersion"]>;
   private pendingDeltaBytes: QueuedDelta[] = [];
@@ -114,9 +172,14 @@ export class CollabSession {
   private pushHalted = false;
   private retryBackoffMs = 2_000;
   private lastActivityAt = Date.now();
+  private lastPeerMutationAt = 0;
   private approxDocBytes = -1;
   private lastAssetsChars = -1;
   private soloPrivate: boolean;
+  private effectiveReadOnly: boolean;
+  private lastSyncMeta: CollabSyncMeta | null = null;
+  private syncMetaListeners = new Set<(meta: CollabSyncMeta) => void>();
+  private accessListeners = new Set<(event: CollabAccessChangeEvent) => void>();
 
   constructor(
     private readonly owner: string,
@@ -133,6 +196,7 @@ export class CollabSession {
     confirmedDocument?: MindmapDocument,
   ) {
     this.soloPrivate = soloPrivate;
+    this.effectiveReadOnly = readOnly;
     this.color = hashColor(`${displayName}:${this.peerId}`);
     this.lastSentVersion = adapter.getVersion();
     // Never infer a saved baseline from the live adapter: it may be a recovered
@@ -145,20 +209,94 @@ export class CollabSession {
     return this.soloPrivate && this.getRemotePeers().length === 0;
   }
 
+  getLastSyncMeta(): CollabSyncMeta | null {
+    return this.lastSyncMeta;
+  }
+
+  onSyncMeta(listener: (meta: CollabSyncMeta) => void): () => void {
+    this.syncMetaListeners.add(listener);
+    if (this.lastSyncMeta) listener(this.lastSyncMeta);
+    return () => {
+      this.syncMetaListeners.delete(listener);
+    };
+  }
+
+  onAccessChanged(listener: (event: CollabAccessChangeEvent) => void): () => void {
+    this.accessListeners.add(listener);
+    return () => {
+      this.accessListeners.delete(listener);
+    };
+  }
+
   setSoloPrivate(solo: boolean): void {
     if (this.soloPrivate === solo) return;
     const wasThrottled = this.isSoloThrottled();
     this.soloPrivate = solo;
     if (this.closed) return;
     if (wasThrottled && !this.isSoloThrottled()) {
-      // Map was shared or moved into a workspace: wake up immediately.
-      void this.postUpdate(null);
+      // Map was shared or moved into a workspace: wake up immediately and flush any buffered deltas.
+      if (this.pendingDeltaBytes.length > 0 && this.heldSinceSequence === undefined && !this.aiBurstActive) {
+        this.schedulePush(0);
+      } else {
+        void this.postUpdate(null);
+      }
       void this.pollNow();
     } else if (this.pollTimer !== null) {
       globalThis.clearTimeout(this.pollTimer);
       this.pollTimer = null;
       this.scheduleNextPoll();
     }
+  }
+
+  setAiBurstActive(active: boolean): void {
+    if (this.aiBurstActive === active) return;
+    this.aiBurstActive = active;
+    if (this.closed) return;
+    if (active) {
+      // Pause scheduled micro-pushes while AI streams rapid topic updates; flush cleanly on settle.
+      if (this.pendingPushTimer !== null) {
+        globalThis.clearTimeout(this.pendingPushTimer);
+        this.pendingPushTimer = null;
+      }
+      return;
+    }
+    this.lastActivityAt = Date.now();
+    if (!this.isSoloThrottled() && this.heldSinceSequence === undefined && this.pendingDeltaBytes.length > 0) {
+      this.schedulePush(150);
+    }
+  }
+
+  setLocalViewport(viewport: PeerViewport | null): void {
+    if (this.closed) return;
+    const sanitized: PeerViewport | null = viewport &&
+      Number.isFinite(viewport.x) &&
+      Number.isFinite(viewport.y) &&
+      Number.isFinite(viewport.scale) &&
+      viewport.scale > 0
+      ? {
+          x: Math.round(viewport.x * 10) / 10,
+          y: Math.round(viewport.y * 10) / 10,
+          scale: Math.round(viewport.scale * 1000) / 1000,
+          ...(viewport.sheetId ? { sheetId: viewport.sheetId.slice(0, 64) } : {}),
+        }
+      : null;
+    if (sameViewport(this.localViewport, sanitized)) return;
+    this.localViewport = sanitized;
+    this.broadcastPresence();
+    // Skip server presence POST while solo throttled unless presenting.
+    if (this.isSoloThrottled() && !this.localPresenting) return;
+    const elapsed = Date.now() - this.lastViewportSentAt;
+    const delay = elapsed >= VIEWPORT_THROTTLE_MS ? 120 : VIEWPORT_THROTTLE_MS - elapsed;
+    this.schedulePush(delay);
+  }
+
+  setPresenting(presenting: boolean): void {
+    if (this.localPresenting === presenting) return;
+    this.localPresenting = presenting;
+    if (this.closed) return;
+    this.broadcastPresence();
+    if (this.isSoloThrottled() && !presenting) return;
+    this.schedulePush(50);
   }
 
   private checkExceedsDraftLimit(doc: MindmapDocument, deltaBytes: number): boolean {
@@ -177,6 +315,18 @@ export class CollabSession {
     return false;
   }
 
+  private broadcastPresence(): void {
+    this.broadcast({
+      kind: "presence",
+      peerId: this.peerId,
+      name: this.displayName,
+      color: this.color,
+      selectedTopicIds: this.localSelection,
+      ...(this.localViewport ? { viewport: this.localViewport } : {}),
+      ...(this.localPresenting ? { presenting: true } : {}),
+    });
+  }
+
   start(unsentSince?: ReturnType<LoroSyncAdapter["getVersion"]>): void {
     if (this.closed) return;
 
@@ -184,7 +334,7 @@ export class CollabSession {
     const publish = () => {
       if (this.closed) return;
       if (this.applyingRemote) return;
-      if (this.readOnly) return;
+      if (this.effectiveReadOnly) return;
       const fromVersion = this.lastSentVersion;
       const delta = this.adapter.exportUpdates(fromVersion);
       if (delta.byteLength === 0) return;
@@ -210,8 +360,15 @@ export class CollabSession {
         name: this.displayName,
         color: this.color,
         selectedTopicIds: this.localSelection,
+        ...(this.localViewport ? { viewport: this.localViewport } : {}),
+        ...(this.localPresenting ? { presenting: true } : {}),
         updateB64,
       });
+      // Eliminate solo private D1 write storm: when solo private with 0 remote peers, do NOT spam
+      // POST /collab on every 250ms local/AI edit (same-browser tabs already synced via BroadcastChannel
+      // above, and cloud durability is handled by snapshot PUT). Buffered deltas flush immediately if
+      // a collaborator joins or sharing is enabled.
+      if (this.isSoloThrottled() || this.aiBurstActive) return;
       this.schedulePush();
     };
     this.unsubAdapter = this.adapter.subscribe(publish);
@@ -224,22 +381,34 @@ export class CollabSession {
           const msg = event.data;
           if (!msg || msg.peerId === this.peerId) return;
           if (msg.kind === "update" && msg.updateB64) {
+            this.lastPeerMutationAt = Date.now();
             if (!this.applyRemoteBase64(msg.updateB64)) this.refresh();
           }
-          if (msg.selectedTopicIds) {
+          if (msg.selectedTopicIds || msg.viewport || msg.presenting !== undefined) {
             const hadPeers = this.getRemotePeers().length > 0;
+            const prev = this.peerMap.get(msg.peerId);
             this.peerMap.set(msg.peerId, {
               peerId: msg.peerId,
               name: msg.name,
+              ...(msg.email ? { email: msg.email } : prev?.email ? { email: prev.email } : {}),
               color: msg.color,
-              selectedTopicIds: msg.selectedTopicIds,
+              selectedTopicIds: msg.selectedTopicIds ?? prev?.selectedTopicIds ?? [],
+              ...(msg.viewport ? { viewport: msg.viewport } : prev?.viewport ? { viewport: prev.viewport } : {}),
+              ...(msg.presenting !== undefined
+                ? (msg.presenting ? { presenting: true } : {})
+                : prev?.presenting ? { presenting: true } : {}),
               updatedAt: Date.now(),
             });
             this.emitPeers();
-            if (!hadPeers && this.soloPrivate && this.pollTimer !== null) {
-              globalThis.clearTimeout(this.pollTimer);
-              this.pollTimer = null;
-              this.scheduleNextPoll();
+            if (!hadPeers && this.soloPrivate) {
+              if (this.pollTimer !== null) {
+                globalThis.clearTimeout(this.pollTimer);
+                this.pollTimer = null;
+                this.scheduleNextPoll();
+              }
+              if (this.pendingDeltaBytes.length > 0 && this.heldSinceSequence === undefined && !this.aiBurstActive) {
+                this.schedulePush(100);
+              }
             }
           }
         };
@@ -272,15 +441,10 @@ export class CollabSession {
     const nextKey = topicIds.join(",");
     if (prevKey === nextKey) return;
     this.localSelection = topicIds.slice(0, 12);
-    this.broadcast({
-      kind: "presence",
-      peerId: this.peerId,
-      name: this.displayName,
-      color: this.color,
-      selectedTopicIds: this.localSelection,
-    });
+    this.broadcastPresence();
     // Skip server presence-only POST on single-user private maps; local BroadcastChannel still syncs same-browser tabs instantly.
-    if (this.isSoloThrottled() && this.pendingDeltaBytes.length === 0) return;
+    if (this.isSoloThrottled()) return;
+    if (this.aiBurstActive) return;
     this.schedulePush(400);
   }
 
@@ -301,6 +465,8 @@ export class CollabSession {
     }
     this.channel?.close();
     this.channel = null;
+    this.syncMetaListeners.clear();
+    this.accessListeners.clear();
   }
 
   private handleVisibility = () => {
@@ -352,15 +518,21 @@ export class CollabSession {
 
   private async flushPending(): Promise<void> {
     if (this.closed || this.pushing || this.pushHalted || this.heldSinceSequence !== undefined) return;
+    if (this.aiBurstActive) return;
     this.pushing = true;
     let shouldRetry = false;
     try {
       do {
-        if (this.heldSinceSequence !== undefined) break;
-        if (this.pendingDeltaBytes.length === 0) {
-          if (!this.isSoloThrottled()) {
+        if (this.heldSinceSequence !== undefined || this.aiBurstActive) break;
+        if (this.isSoloThrottled()) {
+          // Stay silent on D1 while solo private with no remote peers (unless actively presenting).
+          if (this.localPresenting) {
             await this.postUpdate(null);
           }
+          break;
+        }
+        if (this.pendingDeltaBytes.length === 0) {
+          await this.postUpdate(null);
           break;
         }
         // Coalesce consecutive unattempted small edits into a single frame before their first send,
@@ -402,10 +574,24 @@ export class CollabSession {
           shouldRetry = true;
           break;
         }
-      } while (!this.closed && !this.pushHalted && this.heldSinceSequence === undefined && this.pendingDeltaBytes.length);
+      } while (
+        !this.closed &&
+        !this.pushHalted &&
+        !this.aiBurstActive &&
+        !this.isSoloThrottled() &&
+        this.heldSinceSequence === undefined &&
+        this.pendingDeltaBytes.length
+      );
     } finally {
       this.pushing = false;
-      if (!this.closed && !this.pushHalted && this.heldSinceSequence === undefined && this.pendingDeltaBytes.length) {
+      if (
+        !this.closed &&
+        !this.pushHalted &&
+        !this.aiBurstActive &&
+        !this.isSoloThrottled() &&
+        this.heldSinceSequence === undefined &&
+        this.pendingDeltaBytes.length
+      ) {
         const delay = shouldRetry ? this.retryBackoffMs : 250;
         if (shouldRetry) this.retryBackoffMs = Math.min(this.retryBackoffMs * 2, 30_000);
         this.schedulePush(delay);
@@ -437,8 +623,16 @@ export class CollabSession {
     if (this.heldSinceSequence !== undefined && this.heldSinceSequence <= watermark) {
       // Broadcast the actual committed snapshot atomically. Replaying individual
       // held deltas could expose metadata that was added and then undone.
-      this.broadcast({ kind: "update", peerId: this.peerId, name: this.displayName,
-        color: this.color, selectedTopicIds: this.localSelection, updateB64: snapshot });
+      this.broadcast({
+        kind: "update",
+        peerId: this.peerId,
+        name: this.displayName,
+        color: this.color,
+        selectedTopicIds: this.localSelection,
+        ...(this.localViewport ? { viewport: this.localViewport } : {}),
+        ...(this.localPresenting ? { presenting: true } : {}),
+        updateB64: snapshot,
+      });
       this.heldSinceSequence = this.nextDeltaSequence > watermark ? watermark + 1 : undefined;
     }
     this.pendingDeltaBytes = this.pendingDeltaBytes.filter((frame) => frame.sequence > watermark);
@@ -446,12 +640,56 @@ export class CollabSession {
       this.pushHalted = false;
       this.retryBackoffMs = 2_000;
     }
-    if (this.pendingDeltaBytes.length) this.schedulePush();
+    if (this.pendingDeltaBytes.length && !this.isSoloThrottled() && !this.aiBurstActive) this.schedulePush();
+  }
+
+  private emitSyncMeta(meta: CollabSyncMeta): void {
+    const prev = this.lastSyncMeta;
+    this.lastSyncMeta = meta;
+    if (prev && prev.myRole !== meta.myRole) {
+      if (meta.myRole === "viewer") {
+        this.effectiveReadOnly = true;
+        this.pushHalted = true;
+      } else if (!this.readOnly) {
+        this.effectiveReadOnly = false;
+        this.pushHalted = false;
+      }
+      this.emitAccessChange({
+        kind: "role_changed",
+        previousRole: prev.myRole,
+        nextRole: meta.myRole,
+      });
+    } else if (!prev && meta.myRole === "viewer" && !this.readOnly) {
+      this.effectiveReadOnly = true;
+      this.pushHalted = true;
+      this.emitAccessChange({
+        kind: "role_changed",
+        previousRole: "editor",
+        nextRole: "viewer",
+      });
+    }
+    const changed =
+      !prev ||
+      prev.myRole !== meta.myRole ||
+      prev.reviewRevision !== meta.reviewRevision ||
+      prev.latestReviewId !== meta.latestReviewId ||
+      prev.openReviewCount !== meta.openReviewCount ||
+      prev.unreadReviewCount !== meta.unreadReviewCount ||
+      prev.latestDocRevision !== meta.latestDocRevision ||
+      prev.viewersCanComment !== meta.viewersCanComment;
+    if (changed) {
+      for (const listener of this.syncMetaListeners) listener(meta);
+    }
+  }
+
+  private emitAccessChange(event: CollabAccessChangeEvent): void {
+    for (const listener of this.accessListeners) listener(event);
   }
 
   private async postUpdate(updateB64: string | null): Promise<"ok" | "retry" | "drop_frame" | "fatal"> {
     if (this.closed) return "fatal";
     try {
+      this.lastViewportSentAt = Date.now();
       const res = await fetch(`/api/mindmaps/${this.mapId}/collab`, {
         method: "POST",
         credentials: "same-origin",
@@ -467,7 +705,9 @@ export class CollabSession {
           name: this.displayName,
           color: this.color,
           selectedTopicIds: this.localSelection,
-          ...(updateB64 && !this.readOnly ? { updateB64 } : {}),
+          ...(this.localViewport ? { viewport: this.localViewport } : {}),
+          ...(this.localPresenting ? { presenting: true } : {}),
+          ...(updateB64 && !this.effectiveReadOnly ? { updateB64 } : {}),
         }),
         signal: AbortSignal.timeout(8_000),
       });
@@ -478,14 +718,48 @@ export class CollabSession {
           return res.status === 409 ? "retry" : "drop_frame";
         }
         if (res.status === 401 || res.status === 403 || res.status === 404) {
-          if (!this.closed) this.refresh();
+          if (!this.closed) {
+            if (res.status === 403 && updateB64) {
+              this.effectiveReadOnly = true;
+              this.emitAccessChange({
+                kind: "role_changed",
+                previousRole: this.lastSyncMeta?.myRole,
+                nextRole: "viewer",
+                status: 403,
+              });
+            } else {
+              this.emitAccessChange({
+                kind: "revoked",
+                previousRole: this.lastSyncMeta?.myRole,
+                nextRole: null,
+                status: res.status,
+              });
+            }
+            this.refresh();
+          }
           return "fatal";
         }
         return "retry";
       }
-      const data = (await res.json()) as { seq?: number; peers?: PeerPresence[] };
+      const data = (await res.json()) as {
+        seq?: number;
+        peers?: CollabPeer[];
+        meta?: Partial<CollabSyncMeta>;
+      };
       if (Array.isArray(data.peers)) {
         this.mergeServerPeers(data.peers);
+      }
+      if (data.meta?.myRole) {
+        const merged: CollabSyncMeta = {
+          myRole: data.meta.myRole,
+          reviewRevision: data.meta.reviewRevision ?? this.lastSyncMeta?.reviewRevision ?? 0,
+          latestReviewId: data.meta.latestReviewId ?? this.lastSyncMeta?.latestReviewId ?? 0,
+          openReviewCount: data.meta.openReviewCount ?? this.lastSyncMeta?.openReviewCount ?? 0,
+          unreadReviewCount: data.meta.unreadReviewCount ?? this.lastSyncMeta?.unreadReviewCount ?? 0,
+          latestDocRevision: data.meta.latestDocRevision ?? this.lastSyncMeta?.latestDocRevision ?? this.revision,
+          viewersCanComment: data.meta.viewersCanComment ?? this.lastSyncMeta?.viewersCanComment ?? false,
+        };
+        this.emitSyncMeta(merged);
       }
       return !updateB64 || (typeof data.seq === "number" && data.seq > 0) ? "ok" : "retry";
     } catch {
@@ -513,12 +787,22 @@ export class CollabSession {
         const data = (await res.json()) as CollabGetResponse;
         if (this.closed) return;
         let incomplete = false;
+        let appliedRemoteUpdate = false;
         if (Array.isArray(data.updates)) {
           for (const item of data.updates) {
             if (item.seq <= this.cursor) continue;
-            if (item.peerId !== this.peerId && !this.applyRemoteBase64(item.updateB64)) incomplete = true;
+            if (item.peerId !== this.peerId) {
+              if (!this.applyRemoteBase64(item.updateB64)) incomplete = true;
+              else appliedRemoteUpdate = true;
+            }
             if (!incomplete) this.cursor = item.seq;
           }
+        }
+        if (appliedRemoteUpdate) {
+          this.lastPeerMutationAt = Date.now();
+        }
+        if (data.meta) {
+          this.emitSyncMeta(data.meta);
         }
         if (incomplete || (data.revision ?? 0) > this.revision) this.refresh();
         if (Array.isArray(data.peers)) {
@@ -527,6 +811,12 @@ export class CollabSession {
       } else if ((res.status === 409 || res.status === 403 || res.status === 404) && !this.closed) {
         if (res.status === 403 || res.status === 404) {
           this.pushHalted = true;
+          this.emitAccessChange({
+            kind: "revoked",
+            previousRole: this.lastSyncMeta?.myRole,
+            nextRole: null,
+            status: res.status,
+          });
         }
         this.refresh();
       }
@@ -539,20 +829,35 @@ export class CollabSession {
 
   private scheduleNextPoll(): void {
     if (this.closed) return;
-    const hasOthers = this.getRemotePeers().length > 0;
-    const isIdle = Date.now() - this.lastActivityAt > IDLE_BACKOFF_MS;
-    const interval = hasOthers
-      ? 2_000
-      : this.soloPrivate
-        ? (isIdle ? SOLO_IDLE_POLL_MS : SOLO_ACTIVE_POLL_MS)
-        : (isIdle ? 10_000 : 5_000);
+    const now = Date.now();
+    const remotePeers = this.getRemotePeers();
+    const hasOthers = remotePeers.length > 0;
+    const someonePresenting = this.localPresenting || remotePeers.some((peer) => Boolean(peer.presenting));
+    const lastInteractionAt = Math.max(this.lastActivityAt, this.lastPeerMutationAt);
+    const quietMs = now - lastInteractionAt;
+
+    let interval: number;
+    if (hasOthers) {
+      if (someonePresenting || quietMs < ACTIVE_PEER_WARM_WINDOW_MS) {
+        interval = ACTIVE_PEER_BURST_POLL_MS;
+      } else if (quietMs < ACTIVE_PEER_IDLE_WINDOW_MS) {
+        interval = ACTIVE_PEER_STEADY_POLL_MS;
+      } else {
+        interval = SHARED_ACTIVE_POLL_MS;
+      }
+    } else if (this.soloPrivate) {
+      interval = quietMs > IDLE_BACKOFF_MS ? SOLO_IDLE_POLL_MS : SOLO_ACTIVE_POLL_MS;
+    } else {
+      interval = quietMs > IDLE_BACKOFF_MS ? SHARED_IDLE_POLL_MS : SHARED_ACTIVE_POLL_MS;
+    }
+
     this.pollTimer = globalThis.setTimeout(() => {
       this.pollTimer = null;
       void this.pollNow();
     }, interval);
   }
 
-  private mergeServerPeers(serverPeers: PeerPresence[]): void {
+  private mergeServerPeers(serverPeers: CollabPeer[]): void {
     const hadPeers = this.getRemotePeers().length > 0;
     const now = Date.now();
     // Prune stale local broadcast peers (> 20s)
@@ -567,17 +872,19 @@ export class CollabSession {
     this.emitPeers();
     if (!hadPeers && nowHasPeers && this.soloPrivate) {
       // Match BroadcastChannel discovery: replace an already-scheduled solo
-      // poll so an HTTP-discovered collaborator's edits arrive promptly.
+      // poll so an HTTP-discovered collaborator's edits arrive promptly, and flush any buffered local deltas.
       if (this.pollTimer !== null) {
         globalThis.clearTimeout(this.pollTimer);
         this.pollTimer = null;
         this.scheduleNextPoll();
       }
-      this.schedulePush(100);
+      if (this.heldSinceSequence === undefined && !this.aiBurstActive) {
+        this.schedulePush(100);
+      }
     }
   }
 
-  private getRemotePeers(): PeerPresence[] {
+  private getRemotePeers(): CollabPeer[] {
     const now = Date.now();
     return Array.from(this.peerMap.values()).filter(
       (p) => p.peerId !== this.peerId && now - p.updatedAt <= 25_000,
