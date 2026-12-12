@@ -25,8 +25,11 @@ export const fishboneStructurePlugin: StructureLayoutPlugin = {
       const labelSize = ctx.edgeLabelSizes.get(grand.id);
       if (!labelSize) return est.height;
       const gm = ctx.measurements.get(grand.id)!;
-      const probeNode = ctx.makeLayoutNode(grand, 0, 0, "left");
-      const anchorOffset = gm.height - (probeNode.underlineMode ? 1 : gm.contentHeight / 2);
+      const gDepth = ctx.stats.get(grand.id)?.depth ?? 2;
+      const gToken = gDepth === 0 ? ctx.skeleton.depth0 : gDepth === 1 ? ctx.skeleton.depth1 : ctx.skeleton.depth2Plus;
+      const gShape = grand.shape && grand.shape !== "auto" ? grand.shape : gToken.shape;
+      const gUnderline = gShape === "underline" || (grand.shape === undefined && gToken.underlineMode);
+      const anchorOffset = gm.height - (gUnderline ? 1 : gm.contentHeight / 2);
       const slotH = est.height;
       const anchorInSlot = -est.y + anchorOffset;
       const labelTop = anchorInSlot - labelSize.height / 2;
@@ -158,8 +161,11 @@ export const fishboneStructurePlugin: StructureLayoutPlugin = {
           for (const { topic: grand, est, m: gm } of grandSizes) {
             const grandLabel = ctx.edgeLabels.get(grand.id);
             const grandLabelSize = ctx.edgeLabelSizes.get(grand.id);
-            const probeNode = ctx.makeLayoutNode(grand, 0, 0, "left");
-            const anchorOffset = gm.height - (probeNode.underlineMode ? 1 : gm.contentHeight / 2);
+            const gDepth = ctx.stats.get(grand.id)?.depth ?? 2;
+            const gToken = gDepth === 0 ? ctx.skeleton.depth0 : gDepth === 1 ? ctx.skeleton.depth1 : ctx.skeleton.depth2Plus;
+            const gShape = grand.shape && grand.shape !== "auto" ? grand.shape : gToken.shape;
+            const gUnderline = gShape === "underline" || (grand.shape === undefined && gToken.underlineMode);
+            const anchorOffset = gm.height - (gUnderline ? 1 : gm.contentHeight / 2);
             const anchorInSlot = -est.y + anchorOffset;
             const extraTop = grandLabelSize ? Math.max(0, grandLabelSize.height / 2 - anchorInSlot + 4) : 0;
             const extraBottom = grandLabelSize

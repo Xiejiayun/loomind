@@ -104,6 +104,7 @@ export interface LayoutEdge {
 export interface LayoutBoundary {
   id: string;
   svgPath: string;
+  bounds?: LayoutBox;
   badgeBox?: LayoutBox;
   title?: string;
   fillColor: string;
@@ -114,6 +115,7 @@ export interface LayoutBoundary {
 export interface LayoutSummary {
   id: string;
   bracePath: string;
+  bounds?: LayoutBox;
   color: string;
   topicId: string;
 }

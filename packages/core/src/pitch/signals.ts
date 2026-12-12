@@ -348,12 +348,38 @@ function topicContentForHash(topic: MindmapTopic) {
 function hashTopicForest(
   roots: MindmapTopic[],
   contexts?: Map<string, unknown>,
+  pureHashes?: Record<string, string>,
+  topicHashCache?: WeakMap<MindmapTopic, string>,
 ): Record<string, string> {
   const hashes: Record<string, string> = Object.create(null);
+
+  if (!contexts && topicHashCache) {
+    const visitCached = (topic: MindmapTopic): string => {
+      const cached = topicHashCache.get(topic);
+      if (cached !== undefined) {
+        const kids = topic.children;
+        for (let i = 0; i < kids.length; i++) visitCached(kids[i]);
+        return hashes[topic.id] = cached;
+      }
+      const children = topic.children.map((child) => [child.id, visitCached(child)]);
+      const hash = hashPitchPayload({
+        ...topicContentForHash(topic), children,
+      });
+      topicHashCache.set(topic, hash);
+      return hashes[topic.id] = hash;
+    };
+    for (const root of roots) visitCached(root);
+    return hashes;
+  }
+
   const visit = (topic: MindmapTopic): string => {
     // Hash each node once, after its children; never serialize a whole subtree.
     const children = topic.children.map((child) => [child.id, visit(child)]);
     const context = contexts?.get(topic.id);
+    if (context === undefined && pureHashes && topic.children.every((c) => hashes[c.id] === pureHashes[c.id]) && Object.hasOwn(pureHashes, topic.id)) {
+      // Only reuse pure hash when caller opted into cached incremental path (topicHashCache provided)
+      if (topicHashCache) return hashes[topic.id] = pureHashes[topic.id];
+    }
     return hashes[topic.id] = hashPitchPayload({
       ...topicContentForHash(topic), children, ...(context === undefined ? {} : { context }),
     });
@@ -367,14 +393,37 @@ export function computeTopicHash(topic: MindmapTopic): string {
   return hashTopicForest([topic])[topic.id];
 }
 
+export interface PitchTopicHashCache {
+  /** WeakMap of pure topic subtree hashes for immutable MindmapTopic references (e.g. editor store snapshots). */
+  pureTopics: WeakMap<MindmapTopic, string>;
+  /** WeakMap of contextual sheet hashes for immutable MindmapSheet references. */
+  sheets: WeakMap<MindmapSheet, Record<string, string>>;
+}
+
+export function createPitchTopicHashCache(): PitchTopicHashCache {
+  return {
+    pureTopics: new WeakMap(),
+    sheets: new WeakMap(),
+  };
+}
+
 /**
  * Computes all source fingerprints in O(topics + source text + metadata).
  * Sheet-aware hashes additionally track summary scope and global interpretation;
  * pure presentation styling and collapse/position state do not affect freshness.
+ * Pass an optional `cache` (from `createPitchTopicHashCache()`) when inputs are immutable
+ * store snapshots so unchanged subtrees and sheets are reused in O(1) without rehashing.
  */
-export function computePitchTopicHashes(sheet: MindmapSheet): Record<string, string> {
+export function computePitchTopicHashes(
+  sheet: MindmapSheet,
+  cache?: PitchTopicHashCache,
+): Record<string, string> {
+  if (cache) {
+    const cachedSheet = cache.sheets.get(sheet);
+    if (cachedSheet) return cachedSheet;
+  }
   const roots = [sheet.rootTopic, ...sheet.floatingTopics, ...sheet.summaries.map((summary) => summary.topic)];
-  const pureHashes = hashTopicForest(roots);
+  const pureHashes = hashTopicForest(roots, undefined, undefined, cache?.pureTopics);
   const topics = collectAllTopics(sheet);
   const contexts = new Map<string, { summaries?: string[]; coverage?: string; firstSummary?: string; scope?: unknown; sheet?: unknown }>();
   const contextFor = (id: string) => {
@@ -454,7 +503,9 @@ export function computePitchTopicHashes(sheet: MindmapSheet): Record<string, str
     ]),
     boundaries: sheet.boundaries.map((boundary) => [boundary.id, boundary.target, boundary.title]),
   };
-  return hashTopicForest(roots, contexts);
+  const result = hashTopicForest(roots, contexts, pureHashes, cache?.pureTopics);
+  if (cache) cache.sheets.set(sheet, result);
+  return result;
 }
 
 export type PitchSlideStaleness = "fresh" | "updated" | "deleted";
@@ -466,8 +517,9 @@ export type PitchSlideStaleness = "fresh" | "updated" | "deleted";
 export function computeDeckSlideStaleness(
   deck: PitchDeckV2,
   sheet: MindmapSheet,
+  hashCache?: PitchTopicHashCache,
 ): PitchSlideStaleness[] {
-  const currentHashes = computePitchTopicHashes(sheet);
+  const currentHashes = computePitchTopicHashes(sheet, hashCache);
   const parents = new Map<string, string>();
   const indexParents = (topic: MindmapTopic, parentId?: string) => {
     if (parentId) parents.set(topic.id, parentId);

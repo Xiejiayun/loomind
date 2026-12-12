@@ -139,6 +139,7 @@ function topicMeasureHash(topic: MindmapTopic, token: DepthStyleToken, hasTaskSu
 interface LayoutOptions {
   drillRootId?: string | null;
   appearance?: "dark" | "light";
+  dirtyTopicIds?: ReadonlySet<string>;
 }
 
 interface MeasureCacheEntry {
@@ -188,10 +189,27 @@ function isPlainMeasureTopic(topic: MindmapTopic): boolean {
 
 const zeroOffset = { dx: 0, dy: 0 };
 
+interface CachedPlaceSnapshot {
+  sheet: MindmapSheet;
+  activeRoot: MindmapTopic;
+  skeleton: ReturnType<typeof getSkeleton>;
+  palette: ReturnType<typeof getThemePalette>;
+  theme: MindmapThemeConfig;
+  spacingScale: number;
+  drillRootId: string | null | undefined;
+  appearance: "dark" | "light" | undefined;
+  measurements: Map<string, NodeMeasurement>;
+  stats: Map<string, TopicStats>;
+  offsets: Map<string, { dx: number; dy: number }>;
+  topicById: Map<string, MindmapTopic>;
+  result: MindmapLayoutResult;
+}
+
 export class LayoutEngine {
   private measureCache = new Map<string, MeasureCacheEntry>();
   private edgeLabelCache = new Map<string, MeasuredEdgeLabel>();
   private seedCache = new Map<string, number>();
+  private lastPlaceSnapshot: CachedPlaceSnapshot | null = null;
   private measurer: TextMeasurer;
 
   constructor(measurer?: TextMeasurer) {
@@ -202,6 +220,7 @@ export class LayoutEngine {
     this.measurer = measurer;
     this.measureCache.clear();
     this.edgeLabelCache.clear();
+    this.lastPlaceSnapshot = null;
   }
 
   private getTopicSeed(id: string): number {
@@ -214,12 +233,289 @@ export class LayoutEngine {
   }
 
   compute(doc: MindmapDocument, sheetId?: string, opts?: LayoutOptions): MindmapLayoutResult {
+    const fast = this.tryIncrementalPlace(doc, sheetId, opts);
+    if (fast) return fast;
     return this.place(this.measureSheet(doc, sheetId, opts));
   }
 
   prepare(doc: MindmapDocument, sheetId?: string, opts?: LayoutOptions) {
+    const fast = this.tryIncrementalPlace(doc, sheetId, opts);
+    if (fast) {
+      let fallbackMeasured: ReturnType<LayoutEngine["measureSheet"]> | null = null;
+      return (dragOffset?: BranchDragOffset) => {
+        if (!dragOffset) return fast;
+        if (!fallbackMeasured) fallbackMeasured = this.measureSheet(doc, sheetId, opts);
+        return this.place(fallbackMeasured, dragOffset);
+      };
+    }
     const measured = this.measureSheet(doc, sheetId, opts);
     return (dragOffset?: BranchDragOffset) => this.place(measured, dragOffset);
+  }
+
+  // O(depth + |dirtyTopicIds|) zero-full-scan fast path when dirtyTopicIds are provided and
+  // every changed topic sits on an immutable structural-sharing path with unchanged geometry/topology.
+  private tryIncrementalPlace(
+    doc: MindmapDocument,
+    sheetId?: string,
+    opts?: LayoutOptions,
+  ): MindmapLayoutResult | null {
+    const dirtyIds = opts?.dirtyTopicIds;
+    const prevSnap = this.lastPlaceSnapshot;
+    if (!dirtyIds || dirtyIds.size === 0 || dirtyIds.size > 32 || !prevSnap || hasCustomStructurePlugins()) {
+      return null;
+    }
+    const sheet =
+      doc.sheets.find((s) => s.id === (sheetId ?? doc.activeSheetId)) ?? doc.sheets[0];
+    if (!sheet) return null;
+    const mergedTheme: MindmapThemeConfig = { ...doc.theme, ...sheet.theme };
+    if (
+      prevSnap.sheet.id !== sheet.id ||
+      prevSnap.sheet.structure !== sheet.structure ||
+      sheet.structure === "treeTable" ||
+      Boolean(prevSnap.result.tableCells?.length) ||
+      Boolean(prevSnap.result.tableHeaders?.length) ||
+      prevSnap.sheet.direction !== sheet.direction ||
+      prevSnap.sheet.spacing !== sheet.spacing ||
+      prevSnap.sheet.branchOrder !== sheet.branchOrder ||
+      prevSnap.drillRootId !== opts?.drillRootId ||
+      prevSnap.appearance !== opts?.appearance ||
+      prevSnap.sheet.boundaries !== sheet.boundaries ||
+      prevSnap.sheet.summaries !== sheet.summaries ||
+      prevSnap.sheet.relationships !== sheet.relationships ||
+      prevSnap.sheet.floatingTopics !== sheet.floatingTopics ||
+      prevSnap.theme.skeletonId !== mergedTheme.skeletonId ||
+      prevSnap.theme.paletteId !== mergedTheme.paletteId ||
+      prevSnap.theme.handdrawn !== mergedTheme.handdrawn ||
+      prevSnap.theme.rainbowBranches !== mergedTheme.rainbowBranches ||
+      prevSnap.theme.topicStyles !== mergedTheme.topicStyles ||
+      prevSnap.theme.canvasColor !== mergedTheme.canvasColor ||
+      prevSnap.theme.branchColors !== mergedTheme.branchColors
+    ) {
+      return null;
+    }
+
+    const activeRoot = opts?.drillRootId
+      ? findTopicLocation(sheet, opts.drillRootId)?.topic ?? sheet.rootTopic
+      : sheet.rootTopic;
+    if (activeRoot.id !== prevSnap.activeRoot.id) return null;
+    if (activeRoot === prevSnap.activeRoot) return prevSnap.result;
+
+    // Diff ONLY subtrees whose object reference changed from prevSnap.activeRoot!
+    // Unchanged branches are skipped in O(1) via strict `next === prev` reference equality.
+    const changedTopics = new Map<string, MindmapTopic>();
+    const changedAncestors = new Set<string>();
+    const walkDiff = (prev: MindmapTopic, next: MindmapTopic): boolean => {
+      if (prev === next) return true;
+      if (
+        prev.id !== next.id ||
+        prev.children.length !== next.children.length ||
+        Boolean(prev.collapsed) !== Boolean(next.collapsed) ||
+        prev.structure !== next.structure ||
+        next.structure === "treeTable" ||
+        prev.direction !== next.direction ||
+        prev.edgeLabel !== next.edgeLabel ||
+        (prev.manualOffset?.dx ?? 0) !== (next.manualOffset?.dx ?? 0) ||
+        (prev.manualOffset?.dy ?? 0) !== (next.manualOffset?.dy ?? 0) ||
+        prev.task?.status !== next.task?.status ||
+        Boolean(prev.task) !== Boolean(next.task)
+      ) {
+        return false;
+      }
+      if (dirtyIds.has(next.id)) {
+        changedTopics.set(next.id, next);
+      } else if (prev.children === next.children) {
+        // An unmarked topic had its own fields mutated -> bail to full layout for 100% safety.
+        return false;
+      } else {
+        // Ancestor along structural-sharing path: verify only `children` reference changed.
+        if (
+          prev.title !== next.title ||
+          prev.subtitle !== next.subtitle ||
+          prev.shape !== next.shape ||
+          prev.style !== next.style ||
+          prev.customWidth !== next.customWidth ||
+          prev.note !== next.note ||
+          prev.href !== next.href ||
+          prev.markers !== next.markers ||
+          prev.stickerId !== next.stickerId ||
+          prev.labels !== next.labels ||
+          prev.properties !== next.properties ||
+          prev.callout !== next.callout ||
+          prev.equation !== next.equation ||
+          prev.image !== next.image ||
+          prev.provenance !== next.provenance
+        ) {
+          return false;
+        }
+        changedAncestors.add(next.id);
+      }
+      if (!next.collapsed && prev.children !== next.children) {
+        for (let i = 0; i < next.children.length; i++) {
+          if (!walkDiff(prev.children[i], next.children[i])) return false;
+        }
+      }
+      return true;
+    };
+
+    if (!walkDiff(prevSnap.activeRoot, activeRoot) || changedTopics.size === 0) {
+      return null;
+    }
+
+    const { skeleton, palette, theme, stats, measurements } = prevSnap;
+    const tokenForDepth = (depth: number): DepthStyleToken =>
+      depth === 0 ? skeleton.depth0 : depth === 1 ? skeleton.depth1 : skeleton.depth2Plus;
+    const branchCount = palette.branches.length;
+    const rainbow = theme.rainbowBranches;
+    const hasTopicStyles = Boolean(theme.topicStyles);
+    const neonGlow = palette.neonGlow;
+
+    const updatedNodes = new Map<string, LayoutNode>();
+    for (const [id, source] of changedTopics) {
+      // If a topic inherits or propagates line styles to children, fall back to full layout so descendants update.
+      const prevTopic = prevSnap.topicById.get(id);
+      const prevNode = prevSnap.result.nodes.get(id);
+      const st = stats.get(id);
+      const prevM = measurements.get(id);
+      if (!prevTopic || !prevNode || !st || !prevM) return null;
+      if (
+        source.children.length > 0 &&
+        (prevTopic.style?.lineWidth !== source.style?.lineWidth ||
+          prevTopic.style?.lineKind !== source.style?.lineKind ||
+          prevTopic.style?.lineColor !== source.style?.lineColor)
+      ) {
+        return null;
+      }
+      if (theme.topicStyles) {
+        // Defer themed role-preset merging to full layout for exact parity.
+        return null;
+      }
+      const token = tokenForDepth(st.depth);
+      const nextM = measureTopicBox(source, token, this.measurer, st.taskSummary !== undefined);
+      if (
+        nextM.width !== prevM.width ||
+        nextM.height !== prevM.height ||
+        nextM.contentWidth !== prevM.contentWidth ||
+        nextM.contentHeight !== prevM.contentHeight ||
+        nextM.calloutWidth !== prevM.calloutWidth ||
+        nextM.calloutHeight !== prevM.calloutHeight
+      ) {
+        return null;
+      }
+      const branchColor = source.style?.lineColor ?? (rainbow
+        ? palette.branches[st.branchIndex % branchCount]
+        : palette.branches[0]);
+      const accentColor = st.depth === 0 ? palette.rootStroke : branchColor;
+      const shape: Exclude<TopicShape, "auto"> =
+        source.shape && source.shape !== "auto" ? source.shape : token.shape;
+      const explicitNonUnderline = Boolean(
+        source.shape && source.shape !== "auto" && source.shape !== "underline",
+      );
+      const underlineMode = shape === "underline" || (source.shape === undefined && token.underlineMode);
+      if (
+        underlineMode !== prevNode.underlineMode ||
+        accentColor !== prevNode.accentColor ||
+        source.style?.lineKind !== prevNode.lineKind ||
+        source.style?.lineWidth !== prevNode.lineWidth
+      ) {
+        return null;
+      }
+      const defaultFill =
+        st.depth === 0
+          ? palette.rootFill
+          : underlineMode
+            ? "#00000000"
+            : token.softFillAlpha > 0
+              ? mixHexWithAlpha(branchColor, token.softFillAlpha)
+              : explicitNonUnderline
+                ? mixHexWithAlpha(branchColor, palette.isDark ? 0.22 : 0.12)
+                : palette.cardBg;
+      const defaultStrokeWidth =
+        explicitNonUnderline && token.strokeWidth === 0
+          ? shape === "capsule" || shape === "diamond" || shape === "hexagon" || shape === "cloud"
+            ? 1.6
+            : 1.2
+          : explicitNonUnderline && token.underlineMode
+            ? 1.5
+            : token.strokeWidth;
+      const defaultStroke =
+        st.depth === 0
+          ? palette.rootStroke
+          : underlineMode
+            ? branchColor
+            : defaultStrokeWidth > 0
+              ? branchColor
+              : palette.cardBorder;
+      const shapeCornerRadius =
+        source.shape && source.shape !== "auto"
+          ? shape === "rounded"
+            ? 6
+            : shape === "capsule"
+              ? 18
+              : shape === "pill"
+                ? 9999
+                : 0
+          : token.cornerRadius;
+      const pattern = source.style?.fillPattern;
+      const effectiveFill = pattern === "none" ? "#00000000" : source.style?.fillColor ?? (pattern ? branchColor : defaultFill);
+      const effectiveBg = underlineMode
+        ? palette.canvasBg
+        : compositeHexOverBg(effectiveFill, palette.canvasBg);
+      const isDarkBg = isDarkFill(effectiveBg);
+      const defaultText = isDarkBg
+        ? "#FFFFFFFF"
+        : palette.isDark
+          ? "#0F172AFF"
+          : palette.textPrimary;
+
+      const nextNode: LayoutNode = {
+        ...prevNode,
+        fillColor: effectiveFill,
+        strokeColor: source.style?.strokeColor ?? defaultStroke,
+        strokeWidth: source.style?.strokeWidth ?? (neonGlow && st.depth === 0 ? 2 : defaultStrokeWidth),
+        textColor: source.style?.textColor ?? defaultText,
+        fontSize: source.style?.fontSize ?? token.fontSize,
+        fontWeight: source.style?.fontWeight ?? token.fontWeight,
+        fontFamily: source.style?.fontFamily,
+        fillPattern: pattern,
+        flatStyle: Boolean(hasTopicStyles || pattern),
+        cornerRadius: source.style?.cornerRadius ?? shapeCornerRadius,
+        shape,
+        isDarkBg,
+      };
+      if (source.style?.strokeDash) nextNode.strokeDash = source.style.strokeDash;
+      else delete nextNode.strokeDash;
+      updatedNodes.set(id, nextNode);
+    }
+
+    const nextNodes = new Map(prevSnap.result.nodes);
+    const nextTopicById = new Map(prevSnap.topicById);
+    for (const [id, node] of updatedNodes) {
+      nextNodes.set(id, node);
+      nextTopicById.set(id, changedTopics.get(id)!);
+    }
+    // Keep changed ancestor references fresh in topicById so subsequent diffs stay exact.
+    if (changedAncestors.size > 0) {
+      const updateAncestors = (t: MindmapTopic) => {
+        if (changedAncestors.has(t.id)) {
+          nextTopicById.set(t.id, t);
+          for (let i = 0; i < t.children.length; i++) updateAncestors(t.children[i]);
+        }
+      };
+      updateAncestors(activeRoot);
+    }
+
+    const nextResult: MindmapLayoutResult = {
+      ...prevSnap.result,
+      nodes: nextNodes,
+    };
+    this.lastPlaceSnapshot = {
+      ...prevSnap,
+      sheet,
+      activeRoot,
+      topicById: nextTopicById,
+      result: nextResult,
+    };
+    return nextResult;
   }
 
   private measureSheet(doc: MindmapDocument, sheetId?: string, opts?: LayoutOptions) {
@@ -397,6 +693,239 @@ export class LayoutEngine {
 
   private place(measured: ReturnType<LayoutEngine["measureSheet"]>, dragOffset?: BranchDragOffset): MindmapLayoutResult {
     const { sheet, theme, skeleton, palette, spacingScale, activeRoot, stats, topicById, measurements, edgeLabels, edgeLabelSizes, styledTopics, tokenForDepth, opts } = measured;
+
+    // Fast incremental dirty-topic path: when the caller supplies a small non-empty `dirtyTopicIds`
+    // set (e.g. from MindmapStore/LoroSyncAdapter) and every dirty topic kept identical dimensions,
+    // topology, offsets, and structure on built-in layouts, refresh only the affected LayoutNodes
+    // without rerunning full-tree flextree or rebuilding dual RBush indexes!
+    const dirtyIds = opts?.dirtyTopicIds;
+    const prevSnap = this.lastPlaceSnapshot;
+    if (
+      !dragOffset &&
+      dirtyIds &&
+      dirtyIds.size > 0 &&
+      dirtyIds.size <= 32 &&
+      prevSnap &&
+      !hasCustomStructurePlugins() &&
+      prevSnap.sheet.id === sheet.id &&
+      prevSnap.sheet.structure === sheet.structure &&
+      sheet.structure !== "treeTable" &&
+      !prevSnap.result.tableCells?.length &&
+      !prevSnap.result.tableHeaders?.length &&
+      prevSnap.sheet.direction === sheet.direction &&
+      prevSnap.sheet.spacing === sheet.spacing &&
+      prevSnap.sheet.branchOrder === sheet.branchOrder &&
+      prevSnap.activeRoot.id === activeRoot.id &&
+      prevSnap.drillRootId === opts?.drillRootId &&
+      prevSnap.appearance === opts?.appearance &&
+      prevSnap.spacingScale === spacingScale &&
+      prevSnap.skeleton === skeleton &&
+      prevSnap.palette === palette &&
+      prevSnap.theme.skeletonId === theme.skeletonId &&
+      prevSnap.theme.paletteId === theme.paletteId &&
+      prevSnap.theme.handdrawn === theme.handdrawn &&
+      prevSnap.theme.rainbowBranches === theme.rainbowBranches &&
+      prevSnap.theme.topicStyles === theme.topicStyles &&
+      prevSnap.sheet.boundaries === sheet.boundaries &&
+      prevSnap.sheet.summaries === sheet.summaries &&
+      prevSnap.sheet.relationships === sheet.relationships &&
+      prevSnap.sheet.floatingTopics.length === sheet.floatingTopics.length &&
+      prevSnap.measurements.size === measurements.size &&
+      prevSnap.offsets.size === measured.offsets.size &&
+      edgeLabels.size === 0
+    ) {
+      let canPatchInPlace = true;
+      for (const id of dirtyIds) {
+        const prevM = prevSnap.measurements.get(id);
+        const nextM = measurements.get(id);
+        const prevSt = prevSnap.stats.get(id);
+        const nextSt = stats.get(id);
+        const prevNode = prevSnap.result.nodes.get(id);
+        const topic = topicById.get(id);
+        if (
+          !prevM ||
+          !nextM ||
+          !prevSt ||
+          !nextSt ||
+          !prevNode ||
+          !topic ||
+          prevM.width !== nextM.width ||
+          prevM.height !== nextM.height ||
+          prevM.contentWidth !== nextM.contentWidth ||
+          prevM.contentHeight !== nextM.contentHeight ||
+          prevM.calloutWidth !== nextM.calloutWidth ||
+          prevM.calloutHeight !== nextM.calloutHeight ||
+          prevSt.depth !== nextSt.depth ||
+          prevSt.branchIndex !== nextSt.branchIndex ||
+          prevSt.hiddenCount !== nextSt.hiddenCount ||
+          (prevSnap.offsets.get(id)?.dx ?? 0) !== (measured.offsets.get(id)?.dx ?? 0) ||
+          (prevSnap.offsets.get(id)?.dy ?? 0) !== (measured.offsets.get(id)?.dy ?? 0)
+        ) {
+          canPatchInPlace = false;
+          break;
+        }
+      }
+      if (canPatchInPlace) {
+        // Also ensure no topic outside dirtyIds changed dimensions or structure/children.
+        for (const [id, nextM] of measurements) {
+          const prevM = prevSnap.measurements.get(id);
+          const prevTopic = prevSnap.topicById.get(id);
+          const nextTopic = topicById.get(id);
+          if (
+            !prevM ||
+            !prevTopic ||
+            !nextTopic ||
+            prevM.width !== nextM.width ||
+            prevM.height !== nextM.height ||
+            prevTopic.children.length !== nextTopic.children.length ||
+            prevTopic.structure !== nextTopic.structure ||
+            nextTopic.structure === "treeTable" ||
+            prevTopic.direction !== nextTopic.direction
+          ) {
+            canPatchInPlace = false;
+            break;
+          }
+          if (prevTopic !== nextTopic && !dirtyIds.has(id) && prevTopic.children === nextTopic.children) {
+            // Unmarked mutated topic -> bail to full placement for 100% accuracy
+            canPatchInPlace = false;
+            break;
+          }
+        }
+      }
+      if (canPatchInPlace) {
+        // Also verify taskSummary didn't change on any ancestor of a dirty topic (e.g. toggling a leaf task),
+        // and ensure no dirty topic changed edge-affecting properties.
+        const affectedIds = new Set<string>(dirtyIds);
+        for (const [id, nextSt] of stats) {
+          const prevSt = prevSnap.stats.get(id);
+          if (
+            prevSt &&
+            (prevSt.taskSummary?.done !== nextSt.taskSummary?.done ||
+              prevSt.taskSummary?.total !== nextSt.taskSummary?.total)
+          ) {
+            affectedIds.add(id);
+          }
+        }
+        const nextNodes = new Map(prevSnap.result.nodes);
+        const branchCount = palette.branches.length;
+        const rainbow = theme.rainbowBranches;
+        const hasTopicStyles = Boolean(theme.topicStyles);
+        const hasStyledTopics = styledTopics.size > 0;
+        const neonGlow = palette.neonGlow;
+        let invalidatedEdgeOrColor = false;
+        for (const id of affectedIds) {
+          const prevNode = prevSnap.result.nodes.get(id)!;
+          const source = topicById.get(id)!;
+          const topic = hasStyledTopics ? (styledTopics.get(id) ?? source) : source;
+          const st = stats.get(id)!;
+          const token = tokenForDepth(st.depth);
+          const branchColor = topic.style?.lineColor ?? (rainbow
+            ? palette.branches[st.branchIndex % branchCount]
+            : palette.branches[0]);
+          const accentColor = st.depth === 0 ? palette.rootStroke : branchColor;
+          const shape: Exclude<TopicShape, "auto"> =
+            topic.shape && topic.shape !== "auto" ? topic.shape : token.shape;
+          const explicitNonUnderline = Boolean(
+            topic.shape && topic.shape !== "auto" && topic.shape !== "underline",
+          );
+          const underlineMode = shape === "underline" || (topic.shape === undefined && token.underlineMode);
+          if (
+            underlineMode !== prevNode.underlineMode ||
+            accentColor !== prevNode.accentColor ||
+            topic.style?.lineKind !== prevNode.lineKind ||
+            topic.style?.lineWidth !== prevNode.lineWidth
+          ) {
+            invalidatedEdgeOrColor = true;
+            break;
+          }
+          const defaultFill =
+            st.depth === 0
+              ? palette.rootFill
+              : underlineMode
+                ? "#00000000"
+                : token.softFillAlpha > 0
+                  ? mixHexWithAlpha(branchColor, token.softFillAlpha)
+                  : explicitNonUnderline
+                    ? mixHexWithAlpha(branchColor, palette.isDark ? 0.22 : 0.12)
+                    : palette.cardBg;
+          const defaultStrokeWidth =
+            explicitNonUnderline && token.strokeWidth === 0
+              ? shape === "capsule" || shape === "diamond" || shape === "hexagon" || shape === "cloud"
+                ? 1.6
+                : 1.2
+              : explicitNonUnderline && token.underlineMode
+                ? 1.5
+                : token.strokeWidth;
+          const defaultStroke =
+            st.depth === 0
+              ? palette.rootStroke
+              : underlineMode
+                ? branchColor
+                : defaultStrokeWidth > 0
+                  ? branchColor
+                  : palette.cardBorder;
+          const shapeCornerRadius =
+            topic.shape && topic.shape !== "auto"
+              ? shape === "rounded"
+                ? 6
+                : shape === "capsule"
+                  ? 18
+                  : shape === "pill"
+                    ? 9999
+                    : 0
+              : token.cornerRadius;
+          const pattern = topic.style?.fillPattern;
+          const effectiveFill = pattern === "none" ? "#00000000" : topic.style?.fillColor ?? (pattern ? branchColor : defaultFill);
+          const effectiveBg = underlineMode
+            ? palette.canvasBg
+            : compositeHexOverBg(effectiveFill, palette.canvasBg);
+          const isDarkBg = isDarkFill(effectiveBg);
+          const defaultText = isDarkBg
+            ? "#FFFFFFFF"
+            : palette.isDark
+              ? "#0F172AFF"
+              : palette.textPrimary;
+          const nextNode: LayoutNode = {
+            ...prevNode,
+            fillColor: effectiveFill,
+            strokeColor: topic.style?.strokeColor ?? defaultStroke,
+            strokeWidth: topic.style?.strokeWidth ?? (neonGlow && st.depth === 0 ? 2 : defaultStrokeWidth),
+            textColor: topic.style?.textColor ?? defaultText,
+            fontSize: topic.style?.fontSize ?? token.fontSize,
+            fontWeight: topic.style?.fontWeight ?? token.fontWeight,
+            fontFamily: topic.style?.fontFamily,
+            fillPattern: pattern,
+            flatStyle: Boolean(hasTopicStyles || pattern),
+            cornerRadius: topic.style?.cornerRadius ?? shapeCornerRadius,
+            shape,
+            isDarkBg,
+            taskSummary: st.taskSummary,
+            hiddenCount: st.hiddenCount,
+          };
+          if (topic.style?.strokeDash) nextNode.strokeDash = topic.style.strokeDash;
+          else delete nextNode.strokeDash;
+          nextNodes.set(id, nextNode);
+        }
+        if (!invalidatedEdgeOrColor) {
+          const nextResult: MindmapLayoutResult = {
+            ...prevSnap.result,
+            nodes: nextNodes,
+          };
+          this.lastPlaceSnapshot = {
+            ...prevSnap,
+            sheet,
+            activeRoot,
+            measurements,
+            stats,
+            offsets: measured.offsets,
+            topicById,
+            result: nextResult,
+          };
+          return nextResult;
+        }
+      }
+    }
+
     const offsets = dragOffset ? new Map(measured.offsets) : measured.offsets;
     if (dragOffset) {
       const branch = topicById.get(dragOffset.topicId);
@@ -654,8 +1183,153 @@ export class LayoutEngine {
       };
     };
 
+    const makeDryRunLayoutNode = (
+      source: MindmapTopic,
+      x: number,
+      y: number,
+      side: LayoutNode["side"],
+    ): LayoutNode => {
+      const topic = hasStyledTopics ? (styledTopics.get(source.id) ?? source) : source;
+      const st = stats.get(topic.id)!;
+      const m = measurements.get(topic.id)!;
+      const token = tokenForDepth(st.depth);
+      const shape: Exclude<TopicShape, "auto"> =
+        topic.shape && topic.shape !== "auto" ? topic.shape : token.shape;
+      const underlineMode = shape === "underline" || (topic.shape === undefined && token.underlineMode);
+      const hasCallout = m.calloutHeight > 0;
+      const box: LayoutBox = { x, y, width: m.width, height: m.height };
+      const contentOffsetX = hasCallout ? Math.round((m.width - m.contentWidth) * 0.5) : 0;
+      const contentBox: LayoutBox = hasCallout
+        ? { x: x + contentOffsetX, y: y + m.calloutHeight + CALLOUT_GAP, width: m.contentWidth, height: m.contentHeight }
+        : box;
+      const calloutBox: LayoutBox | undefined = hasCallout
+        ? {
+            x: x + Math.round((m.width - m.calloutWidth) * 0.5),
+            y,
+            width: m.calloutWidth,
+            height: m.calloutHeight,
+          }
+        : undefined;
+      return {
+        id: topic.id,
+        depth: st.depth,
+        branchIndex: st.branchIndex,
+        side,
+        box,
+        contentBox,
+        accentColor: preset0.accentColor,
+        fillColor: preset0.fillColor,
+        strokeColor: preset0.strokeColor,
+        strokeWidth: token.strokeWidth,
+        textColor: preset0.textColor,
+        fontSize: token.fontSize,
+        fontWeight: token.fontWeight,
+        flatStyle: hasTopicStyles,
+        paddingX: token.paddingX,
+        paddingY: token.paddingY,
+        cornerRadius: token.cornerRadius,
+        shape,
+        underlineMode,
+        isDarkBg: preset0.isDarkBg,
+        neonGlow,
+        handdrawnSeed: 0,
+        taskSummary: st.taskSummary,
+        hiddenCount: st.hiddenCount,
+        calloutBox,
+      };
+    };
+
     const hasOffsets = offsets.size > 0;
     const subtreeMetricCache = new Map<string, LayoutBox>();
+    const pureIndentedCache = new Map<string, boolean>();
+    const isPureIndentedSubtree = (topic: MindmapTopic, inheritedStructure: MindmapStructure): boolean => {
+      const resolved = topic.structure ?? inheritedStructure;
+      if (resolved !== "indented") return false;
+      const cached = pureIndentedCache.get(topic.id);
+      if (cached !== undefined) return cached;
+      let ok = true;
+      if (!topic.collapsed) {
+        for (let i = 0; i < topic.children.length; i++) {
+          if (!isPureIndentedSubtree(topic.children[i], "indented")) {
+            ok = false;
+            break;
+          }
+        }
+      }
+      pureIndentedCache.set(topic.id, ok);
+      return ok;
+    };
+
+    // O(subtree) analytic bounding-box measurement for pure indented subtrees (used by timeline & matrix
+    // without allocating scratch node maps or running full plugin dry-run placement).
+    const measurePureIndentedSubtree = (topic: MindmapTopic): LayoutBox => {
+      const gapY = 10 * spacingScale;
+      const calc = (parent: MindmapTopic, originX: number, originY: number): LayoutBox => {
+        const pm = measurements.get(parent.id)!;
+        let maxRight = originX + pm.width;
+        let maxBottom = originY + pm.height;
+        if (parent.collapsed || parent.children.length === 0) {
+          return { x: originX, y: originY, width: pm.width, height: pm.height };
+        }
+        let maxChildLabelW = 0;
+        if (edgeLabelSizes.size > 0) {
+          for (let i = 0; i < parent.children.length; i++) {
+            const ls = edgeLabelSizes.get(parent.children[i].id);
+            if (ls && ls.width > maxChildLabelW) maxChildLabelW = ls.width;
+          }
+        }
+        const indentX = maxChildLabelW > 0 ? Math.max(28, 14 + maxChildLabelW + 24) : 28;
+        const parentContentOffsetX = pm.calloutHeight > 0 ? Math.round((pm.width - pm.contentWidth) * 0.5) : 0;
+        const trunkX = originX + parentContentOffsetX + 14;
+        let cursorY = originY + pm.height + gapY;
+        let prevLabelBottom = originY + pm.height;
+        for (let i = 0; i < parent.children.length; i++) {
+          const child = parent.children[i];
+          const childM = measurements.get(child.id)!;
+          const childLabelSize = edgeLabelSizes.get(child.id);
+          const contentOffsetY = childM.calloutHeight > 0 ? childM.calloutHeight + CALLOUT_GAP : 0;
+          const childDepth = stats.get(child.id)?.depth ?? 2;
+          const childToken = tokenForDepth(childDepth);
+          const childShape = child.shape && child.shape !== "auto" ? child.shape : childToken.shape;
+          const childUnderline = childShape === "underline" || (child.shape === undefined && childToken.underlineMode);
+          if (childLabelSize) {
+            const targetOffsetInSlot =
+              contentOffsetY + (childUnderline ? childM.contentHeight - 1 : childM.contentHeight / 2);
+            const minTargetY = prevLabelBottom + childLabelSize.height / 2 + 6;
+            const neededCursorY = minTargetY - targetOffsetInSlot;
+            if (cursorY < neededCursorY) cursorY = neededCursorY;
+          }
+          const childContentOffsetX = childM.calloutHeight > 0 ? Math.round((childM.width - childM.contentWidth) * 0.5) : 0;
+          const minChildXForTrunk = trunkX + Math.max(14, indentX - 14) - childContentOffsetX;
+          const childX = Math.max(originX + indentX, minChildXForTrunk);
+          const childY = cursorY;
+          const subBox = calc(child, childX, childY);
+          const subRight = subBox.x + subBox.width;
+          const subBottom = subBox.y + subBox.height;
+          if (subRight > maxRight) maxRight = subRight;
+          if (subBottom > maxBottom) maxBottom = subBottom;
+          if (childLabelSize) {
+            const childContentX = childX + childContentOffsetX;
+            const childContentY = childY + contentOffsetY;
+            const targetY = childUnderline
+              ? Math.round((childContentY + childM.contentHeight - 1) * 10) / 10
+              : childContentY + childM.contentHeight / 2;
+            const stubLeft = Math.min(trunkX, childContentX);
+            const stubRight = Math.max(trunkX, childContentX);
+            const labelRight = (stubLeft + stubRight) / 2 + childLabelSize.width / 2;
+            const labelBottom = targetY + childLabelSize.height / 2;
+            if (labelRight > maxRight) maxRight = labelRight;
+            if (labelBottom > maxBottom) maxBottom = labelBottom;
+            prevLabelBottom = Math.max(subBottom, labelBottom);
+          } else {
+            prevLabelBottom = subBottom;
+          }
+          cursorY = Math.max(subBottom, prevLabelBottom) + gapY;
+        }
+        return { x: originX, y: originY, width: maxRight - originX, height: maxBottom - originY };
+      };
+      return calc(topic, 0, 0);
+    };
 
     // A structure lays out its descendants relative to its already-positioned root. Apply only
     // the remaining offset, before the structure reads node anchors to draw its connectors.
@@ -697,7 +1371,8 @@ export class LayoutEngine {
           }
         },
         makeLayoutNode(topic, x, y, side) {
-          if (dryRun || !hasOffsets) return makeLayoutNode(topic, x, y, side);
+          if (dryRun) return makeDryRunLayoutNode(topic, x, y, side);
+          if (!hasOffsets) return makeLayoutNode(topic, x, y, side);
           const offset = offsets.get(topic.id) ?? zeroOffset;
           return makeLayoutNode(topic, x + (offset.dx - frame.dx), y + (offset.dy - frame.dy), side);
         },
@@ -710,6 +1385,15 @@ export class LayoutEngine {
           const cacheKey = `${topic.id}:${side}:${structure}`;
           const cached = subtreeMetricCache.get(cacheKey);
           if (cached) return cached;
+          if (
+            structure === "indented" &&
+            !hasCustomStructurePlugins() &&
+            isPureIndentedSubtree(topic, structure)
+          ) {
+            const box = measurePureIndentedSubtree(topic);
+            subtreeMetricCache.set(cacheKey, box);
+            return box;
+          }
           const scratchNodes = new Map<string, LayoutNode>();
           const scratchCtx = createContext(zeroOffset, scratchNodes, [], [], [], true);
           const box = scratchCtx.placeSubtree(topic, 0, 0, side, structure);
@@ -817,11 +1501,13 @@ export class LayoutEngine {
             isTop ? "top" : "bottom",
             s.topic.structure ?? "org",
           );
-          totalBounds = unionBox(totalBounds, { x: subBox.x, y: braceY - 8, width: subBox.width, height: 16 });
+          const braceBounds: LayoutBox = { x: subBox.x, y: braceY - 8, width: subBox.width, height: 16 };
+          totalBounds = unionBox(totalBounds, braceBounds);
           totalBounds = unionBox(totalBounds, placedSumBox);
           summaries.push({
             id: s.id,
             bracePath,
+            bounds: braceBounds,
             color: firstNode?.accentColor ?? palette.branches[0],
             topicId: s.topic.id,
           });
@@ -863,11 +1549,13 @@ export class LayoutEngine {
           isLeft ? "left" : "right",
           s.topic.structure ?? "logic",
         );
-        totalBounds = unionBox(totalBounds, { x: braceX - 8, y: subBox.y, width: 16, height: subBox.height });
+        const braceBounds: LayoutBox = { x: braceX - 8, y: subBox.y, width: 16, height: subBox.height };
+        totalBounds = unionBox(totalBounds, braceBounds);
         totalBounds = unionBox(totalBounds, placedSumBox);
         summaries.push({
           id: s.id,
           bracePath,
+          bounds: braceBounds,
           color: firstNode?.accentColor ?? palette.branches[0],
           topicId: s.topic.id,
         });
@@ -914,6 +1602,7 @@ export class LayoutEngine {
         boundaries.push({
           id: b.id,
           svgPath: buildBoundaryPath(padded, b.shape),
+          bounds: badgeBox ? unionBox(padded, badgeBox) : padded,
           badgeBox,
           title: b.title,
           fillColor,
@@ -1060,7 +1749,7 @@ export class LayoutEngine {
       if (rb) totalBounds = unionBox(totalBounds, rb);
     }
 
-    return {
+    const result: MindmapLayoutResult = {
       sheetId: sheet.id,
       bounds: totalBounds,
       nodes,
@@ -1073,6 +1762,26 @@ export class LayoutEngine {
       spatialIndex,
       edgeSpatialIndex,
     };
+
+    if (!dragOffset) {
+      this.lastPlaceSnapshot = {
+        sheet,
+        activeRoot,
+        skeleton,
+        palette,
+        theme,
+        spacingScale,
+        drillRootId: opts?.drillRootId,
+        appearance: opts?.appearance,
+        measurements,
+        stats,
+        offsets: measured.offsets,
+        topicById,
+        result,
+      };
+    }
+
+    return result;
   }
 }
 

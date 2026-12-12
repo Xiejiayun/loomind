@@ -274,8 +274,14 @@
 /* Do NOT promote .mindmap-world with will-change: transform: on high-DPR mobile GPUs,
    scaling a single giant composited layer containing SVG + DOM exceeds max texture size
    and causes text/tiles to vanish or corrupt adjacent UI layers. */
-.is-interacting .mindmap-node-motion {
+.is-interacting .mindmap-node-motion,
+.is-streaming .mindmap-node-motion,
+.mindmap-drag-ghost {
   transition: none !important;
+}
+
+.mindmap-drag-ghost {
+  opacity: 0.88;
 }
 
 .is-interacting [data-topic-quick-pill],
