@@ -27,7 +27,8 @@ import { LiveDraft } from "../src/drafts/live-draft.js";
 import { LIVE_HEADER, OWNER_HEADER } from "../src/drafts/shared.js";
 import { HttpError, readJson } from "../worker/http.js";
 import { handleDraft, handleRevisions } from "../worker/drafts.js";
-import { prepareContentBlob } from "../worker/content-storage.js";
+import { prepareContentBlob, readContentBlobBytesBatch, upsertContentBlobStatement } from "../worker/content-storage.js";
+import { createRequestDbScope } from "../worker/db-session.js";
 import { packDocument, unpackDocument, writeDocumentStorage } from "../worker/document-storage.js";
 import { queryKnowledgeForSubject, syncKnowledgeIndex } from "../worker/knowledge.js";
 
@@ -644,5 +645,238 @@ describe("Worker storage optimizations (real local D1 + R2 + KV)", () => {
     console.info(
       `[storage-perf] knowledge: sync500=${syncMs.toFixed(1)}ms, mixed("AI Architecture")=${mixedMs.toFixed(1)}ms (${1} SQL), pureShort("AI")=${shortMs.toFixed(1)}ms (${executedSql.length} SQL)`,
     );
+  });
+
+  it("caches PRAGMA table_info(mindmap_revisions) across per-request createRequestDbScope sessions via raw DB key", async () => {
+    let pragmaCount = 0;
+    const rawDb = env.DB;
+    const wrapSession = (target: D1Database | D1DatabaseSession): D1DatabaseSession =>
+      new Proxy(target as D1DatabaseSession, {
+        get(obj, prop, receiver) {
+          if (prop === "prepare") {
+            return (sql: string) => {
+              if (/PRAGMA\s+table_info\(mindmap_revisions\)/i.test(sql)) {
+                pragmaCount += 1;
+              }
+              return obj.prepare(sql);
+            };
+          }
+          const value = Reflect.get(obj, prop, receiver);
+          return typeof value === "function" ? value.bind(obj) : value;
+        },
+      });
+
+    // Fresh tracked raw D1 binding exposing `withSession` so `createRequestDbScope` creates
+    // distinct D1DatabaseSession proxies per HTTP request just like production Workers.
+    const trackedRawDb = new Proxy(rawDb, {
+      get(obj, prop, receiver) {
+        if (prop === "withSession") {
+          return (_constraint?: string) => wrapSession(obj);
+        }
+        if (prop === "prepare") {
+          return (sql: string) => {
+            if (/PRAGMA\s+table_info\(mindmap_revisions\)/i.test(sql)) {
+              pragmaCount += 1;
+            }
+            return obj.prepare(sql);
+          };
+        }
+        const value = Reflect.get(obj, prop, receiver);
+        return typeof value === "function" ? value.bind(obj) : value;
+      },
+    });
+
+    const baseEnv: Env = { ...env, DB: trackedRawDb, CONTENT_BUCKET: undefined, PUBLIC_LINKS_KV: undefined };
+    const owner = "pragma-cache-owner";
+    const email = "pragma@example.test";
+    const mapId = crypto.randomUUID();
+    const doc1 = buildRichDocument("Pragma Cache v1", 2);
+    const doc2 = buildRichDocument("Pragma Cache v2", 2);
+
+    const putReq1 = new Request(`${origin}/api/mindmaps/${mapId}`, {
+      method: "PUT",
+      headers: { Origin: origin, "Content-Type": "application/json", "If-Match": '"0"', [OWNER_HEADER]: owner },
+      body: JSON.stringify(doc1),
+    });
+    const scope1 = createRequestDbScope(putReq1, baseEnv);
+    expect((await handleDraft(putReq1, scope1.env, owner, mapId, undefined, undefined, email)).status).toBe(200);
+
+    const putReq2 = new Request(`${origin}/api/mindmaps/${mapId}`, {
+      method: "PUT",
+      headers: { Origin: origin, "Content-Type": "application/json", "If-Match": '"1"', [OWNER_HEADER]: owner },
+      body: JSON.stringify(doc2),
+    });
+    const scope2 = createRequestDbScope(putReq2, baseEnv);
+    expect((await handleDraft(putReq2, scope2.env, owner, mapId, undefined, undefined, email)).status).toBe(200);
+
+    const revReq = new Request(`${origin}/api/mindmaps/${mapId}/revisions`, {
+      method: "GET",
+      headers: { [OWNER_HEADER]: owner },
+    });
+    const scope3 = createRequestDbScope(revReq, baseEnv);
+    const revRes = await handleRevisions(revReq, scope3.env, owner, mapId);
+    expect(revRes.status).toBe(200);
+
+    // Distinct per-request sessions were created, yet PRAGMA table_info ran ONLY once total!
+    expect(scope1.getSession()).not.toBeNull();
+    expect(scope2.getSession()).not.toBeNull();
+    expect(scope1.getSession()).not.toBe(scope2.getSession());
+    expect(pragmaCount).toBe(1);
+  });
+
+  it("chunks >100-parameter queries in readContentBlobBytesBatch and resolveSubjectEmailMap without exceeding D1 bind limit", async () => {
+    const d1OnlyEnv: Env = { ...env, CONTENT_BUCKET: undefined, PUBLIC_LINKS_KV: undefined };
+
+    // 1. Insert 105 unique content blobs (> D1's 100 SQL variable limit) and hydrate all in one batch call.
+    const blobCount = 105;
+    const expected = new Map<string, string>();
+    const prepared = await Promise.all(
+      Array.from({ length: blobCount }, async (_, idx) => {
+        const text = `chunk-blob-payload-${idx}-${"x".repeat(32)}`;
+        const blob = await prepareContentBlob(d1OnlyEnv, text, { skipCompress: true });
+        expect(blob).not.toBeNull();
+        expected.set(blob!.sha256, text);
+        return blob!;
+      }),
+    );
+    for (let i = 0; i < prepared.length; i += 25) {
+      await d1OnlyEnv.DB.batch(prepared.slice(i, i + 25).map((b) => upsertContentBlobStatement(d1OnlyEnv.DB, b)));
+    }
+    const fetched = await readContentBlobBytesBatch(d1OnlyEnv, d1OnlyEnv.DB, Array.from(expected.keys()));
+    expect(fetched.size).toBe(blobCount);
+    const decoder = new TextDecoder();
+    for (const [sha, text] of expected) {
+      expect(decoder.decode(fetched.get(sha)!)).toBe(text);
+    }
+    // Clean up unreferenced test blobs so subsequent tests sharing the local D1 instance start clean.
+    for (let i = 0; i < prepared.length; i += 25) {
+      await d1OnlyEnv.DB.batch(
+        prepared.slice(i, i + 25).map((b) => d1OnlyEnv.DB.prepare("DELETE FROM content_blobs WHERE sha256 = ?").bind(b.sha256)),
+      );
+    }
+
+    // 2. Seed a map with 55 distinct saved_by subjects (2 + 2*55 = 112 params unchunked -> would fail D1's 100-param ceiling).
+    const owner = "chunk-rev-owner";
+    const mapId = crypto.randomUUID();
+    const docJson = JSON.stringify(buildRichDocument("Many Contributors", 1));
+    await d1OnlyEnv.DB.prepare(
+      "INSERT INTO mindmaps (id, owner, title, revision, document) VALUES (?, ?, 'Many Contributors', 55, ?)",
+    ).bind(mapId, owner, docJson).run();
+
+    const memberStmts: D1PreparedStatement[] = [];
+    const revStmts: D1PreparedStatement[] = [];
+    for (let i = 1; i <= 55; i += 1) {
+      const sub = `contrib-sub-${i}`;
+      const mail = `contrib-${i}@example.test`;
+      memberStmts.push(
+        d1OnlyEnv.DB.prepare("INSERT INTO mindmap_members (mindmap_id, subject, email, role) VALUES (?, ?, ?, 'editor')")
+          .bind(mapId, sub, mail),
+      );
+      revStmts.push(
+        d1OnlyEnv.DB.prepare(
+          "INSERT INTO mindmap_revisions (mindmap_id, revision, title, document, saved_by, is_milestone) VALUES (?, ?, ?, ?, ?, 1)",
+        ).bind(mapId, i, `Rev ${i}`, docJson, sub),
+      );
+    }
+    for (let i = 0; i < memberStmts.length; i += 25) {
+      await d1OnlyEnv.DB.batch(memberStmts.slice(i, i + 25));
+      await d1OnlyEnv.DB.batch(revStmts.slice(i, i + 25));
+    }
+
+    const revRes = await handleRevisions(
+      new Request(`${origin}/api/mindmaps/${mapId}/revisions`, { headers: { [OWNER_HEADER]: owner } }),
+      d1OnlyEnv,
+      owner,
+      mapId,
+    );
+    expect(revRes.status).toBe(200);
+    const revRows = await revRes.json() as Array<{ revision: number; savedBy: string; savedByEmail: string | null }>;
+    expect(revRows).toHaveLength(55);
+    for (const row of revRows) {
+      expect(row.savedByEmail).toBe(`contrib-${row.revision}@example.test`);
+    }
+  });
+
+  it("reclaims removed externalized asset refs and orphan blobs once revisions referencing the image are evicted", async () => {
+    const d1OnlyEnv: Env = { ...env, CONTENT_BUCKET: undefined, PUBLIC_LINKS_KV: undefined };
+    const owner = "asset-prune-owner";
+    const mapId = crypto.randomUUID();
+    const withImage = buildRichDocument("Prune Asset Map", 2);
+    const imgBytes = new Uint8Array(32 * 1024);
+    imgBytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+    for (let i = 8; i < imgBytes.length; i += 1) imgBytes[i] = (i * 53 + 7) & 0xff;
+    const imgB64 = Buffer.from(imgBytes).toString("base64");
+    withImage.assets = {
+      "temp-img": {
+        resourceId: "temp-img",
+        mimeType: "image/png",
+        sha256: "b".repeat(64),
+        dataBase64: imgB64,
+        width: 400,
+        height: 300,
+      },
+    };
+    withImage.sheets[0].rootTopic.image = { resourceId: "temp-img", width: 200, height: 150, pos: "top" };
+
+    // Revision 1 contains the externalized PNG asset.
+    const r1 = await handleDraft(new Request(`${origin}/api/mindmaps/${mapId}`, {
+      method: "PUT",
+      headers: { Origin: origin, "Content-Type": "application/json", "If-Match": '"0"', [OWNER_HEADER]: owner },
+      body: JSON.stringify(withImage),
+    }), d1OnlyEnv, owner, mapId);
+    expect(r1.status).toBe(200);
+
+    const headAssetRef = await d1OnlyEnv.DB.prepare(
+      "SELECT sha256 FROM content_blob_refs WHERE resource_id = ? AND ref_kind = 'mindmap' AND ref_key LIKE 'asset:%'",
+    ).bind(mapId).first<{ sha256: string }>();
+    expect(headAssetRef?.sha256).toMatch(/^[0-9a-f]{64}$/);
+    const assetSha = headAssetRef!.sha256;
+
+    // Revision 2 removes the image: HEAD asset ref is removed immediately, while rev 1 still pins it!
+    const withoutImage = buildRichDocument("Prune Asset Map No Img", 2);
+    const r2 = await handleDraft(new Request(`${origin}/api/mindmaps/${mapId}`, {
+      method: "PUT",
+      headers: { Origin: origin, "Content-Type": "application/json", "If-Match": '"1"', [OWNER_HEADER]: owner },
+      body: JSON.stringify(withoutImage),
+    }), d1OnlyEnv, owner, mapId);
+    expect(r2.status).toBe(200);
+
+    const remainingHeadAssetRefs = await d1OnlyEnv.DB.prepare(
+      "SELECT COUNT(*) AS c FROM content_blob_refs WHERE resource_id = ? AND ref_kind = 'mindmap' AND ref_key LIKE 'asset:%'",
+    ).bind(mapId).first<number>("c");
+    expect(remainingHeadAssetRefs).toBe(0);
+
+    // Revision 1 is still readable with its original image intact.
+    const rev1Res = await handleRevisions(
+      new Request(`${origin}/api/mindmaps/${mapId}/revisions/1`, { headers: { [OWNER_HEADER]: owner } }),
+      d1OnlyEnv,
+      owner,
+      mapId,
+      "1",
+    );
+    expect(rev1Res.status).toBe(200);
+    expect(((await rev1Res.json()) as { document: MindmapDocument }).document.assets["temp-img"].dataBase64).toBe(imgB64);
+
+    // Advance 20 more revisions (rev 2 -> rev 22) so rev 1 falls outside the 20-revision window.
+    for (let rev = 2; rev < 22; rev += 1) {
+      const next = buildRichDocument(`No Img Rev ${rev + 1}`, 2);
+      const res = await handleDraft(new Request(`${origin}/api/mindmaps/${mapId}`, {
+        method: "PUT",
+        headers: { Origin: origin, "Content-Type": "application/json", "If-Match": `"${rev}"`, [OWNER_HEADER]: owner },
+        body: JSON.stringify(next),
+      }), d1OnlyEnv, owner, mapId);
+      expect(res.status).toBe(200);
+    }
+
+    // Both the asset ref AND the orphan asset blob in content_blobs have been completely reclaimed!
+    const remainingAssetRefs = await d1OnlyEnv.DB.prepare(
+      "SELECT COUNT(*) AS c FROM content_blob_refs WHERE resource_id = ? AND sha256 = ?",
+    ).bind(mapId, assetSha).first<number>("c");
+    expect(remainingAssetRefs).toBe(0);
+
+    const remainingAssetBlob = await d1OnlyEnv.DB.prepare(
+      "SELECT COUNT(*) AS c FROM content_blobs WHERE sha256 = ?",
+    ).bind(assetSha).first<number>("c");
+    expect(remainingAssetBlob).toBe(0);
   });
 });

@@ -352,12 +352,22 @@ export function writeDocumentStorage(
   revision: number,
   packed: PackedDocument,
 ): D1PreparedStatement[] {
-  const assetStatements: D1PreparedStatement[] = [];
+  // Replace HEAD asset refs cleanly (removing refs for deleted images) and pin per-revision
+  // asset refs (`${revision}:asset:${sha}`) so `pruneBlocks` automatically reclaims removed
+  // image blobs once every revision referencing them falls outside the retention window.
+  const assetStatements: D1PreparedStatement[] = [
+    db.prepare(`
+      DELETE FROM content_blob_refs
+      WHERE resource_id = ? AND ref_kind = 'mindmap' AND ref_key LIKE 'asset:%'
+        AND EXISTS (SELECT 1 FROM mindmaps WHERE id = ? AND save_token = ?)
+    `).bind(id, id, token),
+  ];
   if (packed.assetBlobs && packed.assetBlobs.length > 0) {
     for (const assetBlob of packed.assetBlobs) {
       assetStatements.push(
         upsertMindmapContentBlobStatement(db, id, token, assetBlob, "save_token"),
         upsertMindmapBlobRefStatement(db, id, token, "mindmap", `asset:${assetBlob.sha256}`, assetBlob.sha256, "save_token"),
+        upsertMindmapBlobRefStatement(db, id, token, "revision", `${revision}:asset:${assetBlob.sha256}`, assetBlob.sha256, "save_token"),
       );
     }
   }

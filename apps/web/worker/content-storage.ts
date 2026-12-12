@@ -290,6 +290,8 @@ export async function readContentBlobBytes(env: Env, db: DbClient, sha256: strin
   return row.encoding === "gzip" ? gunzipBytes(storedBytes) : storedBytes;
 }
 
+const CONTENT_BLOB_BATCH_LIMIT = 80;
+
 export async function readContentBlobBytesBatch(
   env: Env,
   db: DbClient,
@@ -302,20 +304,36 @@ export async function readContentBlobBytesBatch(
     out.set(unique[0], await readContentBlobBytes(env, db, unique[0]));
     return out;
   }
-  const placeholders = unique.map(() => "?").join(", ");
-  const { results } = await db.prepare(`
-    SELECT sha256, encoding, storage_backend AS storageBackend, r2_key AS r2Key, payload
-    FROM content_blobs
-    WHERE sha256 IN (${placeholders})
-  `).bind(...unique).all<{
+
+  type BlobRow = {
     sha256: string;
     encoding: "raw" | "gzip";
     storageBackend: "d1" | "r2";
     r2Key: string | null;
     payload: unknown;
-  }>();
+  };
+  const chunks: string[][] = [];
+  for (let i = 0; i < unique.length; i += CONTENT_BLOB_BATCH_LIMIT) {
+    chunks.push(unique.slice(i, i + CONTENT_BLOB_BATCH_LIMIT));
+  }
+  const chunkRows = await Promise.all(
+    chunks.map(async (chunk) => {
+      const placeholders = chunk.map(() => "?").join(", ");
+      const { results } = await db.prepare(`
+        SELECT sha256, encoding, storage_backend AS storageBackend, r2_key AS r2Key, payload
+        FROM content_blobs
+        WHERE sha256 IN (${placeholders})
+      `).bind(...chunk).all<BlobRow>();
+      return results;
+    }),
+  );
 
-  const rowBySha = new Map(results.map((r) => [r.sha256, r]));
+  const rowBySha = new Map<string, BlobRow>();
+  for (const results of chunkRows) {
+    for (const row of results) {
+      rowBySha.set(row.sha256, row);
+    }
+  }
   await Promise.all(unique.map(async (sha256) => {
     const row = rowBySha.get(sha256);
     if (!row) {

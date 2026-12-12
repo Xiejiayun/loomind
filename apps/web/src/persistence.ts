@@ -26,11 +26,13 @@ export interface LocalMapMetaRecord {
 const documentDigestCache = new WeakMap<MindmapDocument, string>();
 
 /**
- * Memoizes `documentDigest` by object identity so hot persistence / flush / sync paths
- * avoid recomputing SHA-256 over unchanged immutable `MindmapDocument` snapshots.
- * Frozen documents can always reuse cached digests; for safety against rare in-place
- * test mutations on unfrozen objects, only cache when we can observe structural identity
- * or when called on immutable store snapshots (Immer / Loro documents are immutable).
+ * Memoizes `documentDigest` by `MindmapDocument` object identity so hot persistence / flush / sync
+ * paths avoid recomputing SHA-256 over unchanged snapshots.
+ *
+ * Callers MUST pass immutable `MindmapDocument` snapshots (as produced by the Immer store,
+ * `LoroSyncAdapter.getDocument()`, and IndexedDB structured-clone reads) and never mutate a
+ * document object in place after calling `cachedDocumentDigest`, `sameDocumentFast`, or
+ * `fingerprintDocument`.
  */
 export function cachedDocumentDigest(doc: MindmapDocument): string {
   const cached = documentDigestCache.get(doc);

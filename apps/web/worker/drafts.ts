@@ -38,9 +38,10 @@ export interface StoredRevisionSummary {
 }
 
 const revisionsEmailColumnCache = new WeakMap<object, boolean>();
+const SUBJECT_EMAIL_QUERY_BATCH = 40;
 
-async function hasRevisionSavedByEmailColumn(db: ReturnType<typeof database>): Promise<boolean> {
-  const cacheKey = db as unknown as object;
+async function hasRevisionSavedByEmailColumn(env: Env, db: ReturnType<typeof database>): Promise<boolean> {
+  const cacheKey = (getRawDatabase(env) ?? db) as unknown as object;
   const cached = revisionsEmailColumnCache.get(cacheKey);
   if (cached !== undefined) return cached;
   try {
@@ -62,16 +63,27 @@ async function resolveSubjectEmailMap(
   const unique = Array.from(new Set(subjects.filter(Boolean)));
   if (unique.length === 0) return map;
   try {
-    const placeholders = unique.map(() => "?").join(", ");
-    const { results } = await db.prepare(`
-      SELECT subject, email FROM mindmap_members WHERE mindmap_id = ? AND email IS NOT NULL AND subject IN (${placeholders})
-      UNION
-      SELECT wm.subject, wm.email FROM workspace_members wm
-      JOIN mindmaps m ON m.workspace_id = wm.workspace_id
-      WHERE m.id = ? AND wm.email IS NOT NULL AND wm.subject IN (${placeholders})
-    `).bind(mapId, ...unique, mapId, ...unique).all<{ subject: string; email: string }>();
-    for (const row of results) {
-      if (row.subject && row.email) map.set(row.subject, row.email);
+    const chunks: string[][] = [];
+    for (let i = 0; i < unique.length; i += SUBJECT_EMAIL_QUERY_BATCH) {
+      chunks.push(unique.slice(i, i + SUBJECT_EMAIL_QUERY_BATCH));
+    }
+    const chunkResults = await Promise.all(
+      chunks.map(async (chunk) => {
+        const placeholders = chunk.map(() => "?").join(", ");
+        const { results } = await db.prepare(`
+          SELECT subject, email FROM mindmap_members WHERE mindmap_id = ? AND email IS NOT NULL AND subject IN (${placeholders})
+          UNION
+          SELECT wm.subject, wm.email FROM workspace_members wm
+          JOIN mindmaps m ON m.workspace_id = wm.workspace_id
+          WHERE m.id = ? AND wm.email IS NOT NULL AND wm.subject IN (${placeholders})
+        `).bind(mapId, ...chunk, mapId, ...chunk).all<{ subject: string; email: string }>();
+        return results;
+      }),
+    );
+    for (const results of chunkResults) {
+      for (const row of results) {
+        if (row.subject && row.email) map.set(row.subject, row.email);
+      }
     }
   } catch {
     // Best-effort fallback lookup; never break revision history reads.
@@ -248,9 +260,10 @@ export async function handleDraft(
   }
 
   await assertCompatibleDocumentWrite(request, env, db, subject, id, revision, parsedDoc.sheets);
-  const [preparedCheckpoint, packed] = await Promise.all([
+  const [preparedCheckpoint, packed, writeSavedByEmail] = await Promise.all([
     prepareCheckpoint(env, checkpoint),
     packDocument(env, document, title, parsedDoc),
+    actorEmail ? hasRevisionSavedByEmailColumn(env, db) : Promise.resolve(false),
   ]);
   const { stored, indexTitle, bytes } = packed;
   const liveRoom = preparedCheckpoint?.room ?? null;
@@ -259,7 +272,6 @@ export async function handleDraft(
   metrics?.document(bytes);
   const nextRevision = revision + 1;
   const hasPublicLinkCheck = Boolean(env.PUBLIC_LINKS_KV) && revision > 0;
-  const writeSavedByEmail = Boolean(actorEmail) && await hasRevisionSavedByEmailColumn(db);
   let save: D1PreparedStatement;
   if (revision === 0 && requestedWorkspace !== null) {
     save = db.prepare(`
@@ -467,7 +479,7 @@ export async function handleRestore(request: Request, env: Env, subject: string 
     row.workspaceId
       ? workspaceRole(db, subject, row.workspaceId).then((role) => (role === "owner" || role === "editor" ? row.workspaceId : null))
       : Promise.resolve(null),
-    actorEmail ? hasRevisionSavedByEmailColumn(db) : Promise.resolve(false),
+    actorEmail ? hasRevisionSavedByEmailColumn(env, db) : Promise.resolve(false),
   ]);
   const token = crypto.randomUUID();
   const revInsert = writeSavedByEmail
@@ -532,7 +544,7 @@ export async function handleRevisions(
 
   const db = database(env);
   if (revParam && !/^[1-9]\d{0,14}$/.test(revParam)) throw new HttpError(400, "版本号无效。");
-  const hasEmailCol = await hasRevisionSavedByEmailColumn(db);
+  const hasEmailCol = await hasRevisionSavedByEmailColumn(env, db);
   const { results } = await db.prepare(`
     WITH visible AS (
       SELECT m.id, m.revision, m.title, m.owner AS savedBy, m.updated_at AS createdAt ${revParam ? ", m.document" : ""}
