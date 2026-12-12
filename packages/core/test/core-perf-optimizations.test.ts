@@ -227,6 +227,78 @@ describe("Core performance optimizations & regression guards (1,001 & 3,001 topi
     expect(incMs).toBeLessThan(15);
   });
 
+  it("clears strokeDash accurately on incremental dirtyTopicIds updates and updates treeTable cells/headers", () => {
+    // 1. Setting and clearing strokeDash with dirtyTopicIds must match fresh full layout exactly
+    const baseDoc = buildTreeDoc(20, 4);
+    const engine = new LayoutEngine();
+    engine.compute(baseDoc, "sheet");
+
+    const dashed = applyMindmapCommand(baseDoc, {
+      type: "topic/setStyle",
+      sheetId: "sheet",
+      topicIds: ["leaf-5-2"],
+      style: { strokeDash: "dashed", fillColor: "#FEF3C7FF" },
+    });
+    const layoutDashed = engine.compute(dashed.nextDoc, "sheet", { dirtyTopicIds: dashed.dirtyTopicIds });
+    expect(layoutDashed.nodes.get("leaf-5-2")?.strokeDash).toBe("dashed");
+
+    const cleared = applyMindmapCommand(dashed.nextDoc, {
+      type: "topic/setStyle",
+      sheetId: "sheet",
+      topicIds: ["leaf-5-2"],
+      clear: true,
+    });
+    const layoutCleared = engine.compute(cleared.nextDoc, "sheet", { dirtyTopicIds: cleared.dirtyTopicIds });
+    const fullCleared = new LayoutEngine().compute(cleared.nextDoc, "sheet");
+    expect(layoutCleared.nodes.get("leaf-5-2")?.strokeDash).toBeUndefined();
+    expect("strokeDash" in layoutCleared.nodes.get("leaf-5-2")!).toBe(false);
+    expect(layoutCleared.nodes.get("leaf-5-2")).toEqual(fullCleared.nodes.get("leaf-5-2"));
+
+    // 2. Editing properties on a treeTable sheet with dirtyTopicIds must refresh tableCells & tableHeaders
+    const tableRoot = createTopic("root", "Roadmap", {
+      children: [
+        createTopic("t1", "Task 1", {
+          properties: [{ key: "Owner", value: "Alice" }],
+        }),
+        createTopic("t2", "Task 2", {
+          properties: [{ key: "Owner", value: "Bob" }],
+        }),
+      ],
+    });
+    const tableDoc = createDocument([createSheet("sheet-tt", "Table", tableRoot, { structure: "treeTable" })]);
+    const ttEngine = new LayoutEngine();
+    const ttInitial = ttEngine.compute(tableDoc, "sheet-tt");
+    expect(ttInitial.tableCells?.some((c) => c.topicId === "t1" && c.value === "Alice")).toBe(true);
+
+    const ttEdited = applyMindmapCommand(tableDoc, {
+      type: "topic/setProperties",
+      sheetId: "sheet-tt",
+      topicId: "t1",
+      properties: [
+        { key: "Owner", value: "Carol" },
+        { key: "Status", value: "Done" },
+      ],
+    });
+    const ttUpdated = ttEngine.compute(ttEdited.nextDoc, "sheet-tt", { dirtyTopicIds: ttEdited.dirtyTopicIds });
+    expect(ttUpdated.tableHeaders?.some((h) => h.propertyKey === "Status")).toBe(true);
+    expect(ttUpdated.tableCells?.some((c) => c.topicId === "t1" && c.value === "Carol")).toBe(true);
+    expect(ttUpdated.tableCells?.some((c) => c.topicId === "t1" && c.value === "Done")).toBe(true);
+    expect(ttUpdated.tableCells?.some((c) => c.topicId === "t1" && c.value === "Alice")).toBe(false);
+
+    // 3. Same-length property edit on treeTable (same topic box dimensions) must still refresh tableCells!
+    const ttSameSizeEdit = applyMindmapCommand(ttEdited.nextDoc, {
+      type: "topic/setProperties",
+      sheetId: "sheet-tt",
+      topicId: "t2",
+      properties: [{ key: "Owner", value: "Dan" }],
+    });
+    const ttAfterSameSize = ttEngine.compute(ttSameSizeEdit.nextDoc, "sheet-tt", {
+      dirtyTopicIds: ttSameSizeEdit.dirtyTopicIds,
+    });
+    expect(ttAfterSameSize.tableCells?.some((c) => c.topicId === "t2" && c.value === "Dan")).toBe(true);
+    expect(ttAfterSameSize.tableCells?.some((c) => c.topicId === "t2" && c.value === "Bob")).toBe(false);
+  });
+
   it("memoizes Pitch topic hashing & staleness checks across single-leaf edits", () => {
     const doc = buildTreeDoc(100, 9); // 1,001 topics
     const deck = compileSmartPitchDeck(doc, { sheetId: "sheet", locale: "en" });

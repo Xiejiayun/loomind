@@ -271,6 +271,9 @@ export class LayoutEngine {
     if (
       prevSnap.sheet.id !== sheet.id ||
       prevSnap.sheet.structure !== sheet.structure ||
+      sheet.structure === "treeTable" ||
+      Boolean(prevSnap.result.tableCells?.length) ||
+      Boolean(prevSnap.result.tableHeaders?.length) ||
       prevSnap.sheet.direction !== sheet.direction ||
       prevSnap.sheet.spacing !== sheet.spacing ||
       prevSnap.sheet.branchOrder !== sheet.branchOrder ||
@@ -308,6 +311,7 @@ export class LayoutEngine {
         prev.children.length !== next.children.length ||
         Boolean(prev.collapsed) !== Boolean(next.collapsed) ||
         prev.structure !== next.structure ||
+        next.structure === "treeTable" ||
         prev.direction !== next.direction ||
         prev.edgeLabel !== next.edgeLabel ||
         (prev.manualOffset?.dx ?? 0) !== (next.manualOffset?.dx ?? 0) ||
@@ -463,12 +467,11 @@ export class LayoutEngine {
           ? "#0F172AFF"
           : palette.textPrimary;
 
-      updatedNodes.set(id, {
+      const nextNode: LayoutNode = {
         ...prevNode,
         fillColor: effectiveFill,
         strokeColor: source.style?.strokeColor ?? defaultStroke,
         strokeWidth: source.style?.strokeWidth ?? (neonGlow && st.depth === 0 ? 2 : defaultStrokeWidth),
-        ...(source.style?.strokeDash ? { strokeDash: source.style.strokeDash } : {}),
         textColor: source.style?.textColor ?? defaultText,
         fontSize: source.style?.fontSize ?? token.fontSize,
         fontWeight: source.style?.fontWeight ?? token.fontWeight,
@@ -478,7 +481,10 @@ export class LayoutEngine {
         cornerRadius: source.style?.cornerRadius ?? shapeCornerRadius,
         shape,
         isDarkBg,
-      });
+      };
+      if (source.style?.strokeDash) nextNode.strokeDash = source.style.strokeDash;
+      else delete nextNode.strokeDash;
+      updatedNodes.set(id, nextNode);
     }
 
     const nextNodes = new Map(prevSnap.result.nodes);
@@ -703,6 +709,9 @@ export class LayoutEngine {
       !hasCustomStructurePlugins() &&
       prevSnap.sheet.id === sheet.id &&
       prevSnap.sheet.structure === sheet.structure &&
+      sheet.structure !== "treeTable" &&
+      !prevSnap.result.tableCells?.length &&
+      !prevSnap.result.tableHeaders?.length &&
       prevSnap.sheet.direction === sheet.direction &&
       prevSnap.sheet.spacing === sheet.spacing &&
       prevSnap.sheet.branchOrder === sheet.branchOrder &&
@@ -770,6 +779,7 @@ export class LayoutEngine {
             prevM.height !== nextM.height ||
             prevTopic.children.length !== nextTopic.children.length ||
             prevTopic.structure !== nextTopic.structure ||
+            nextTopic.structure === "treeTable" ||
             prevTopic.direction !== nextTopic.direction
           ) {
             canPatchInPlace = false;
@@ -875,12 +885,11 @@ export class LayoutEngine {
             : palette.isDark
               ? "#0F172AFF"
               : palette.textPrimary;
-          nextNodes.set(id, {
+          const nextNode: LayoutNode = {
             ...prevNode,
             fillColor: effectiveFill,
             strokeColor: topic.style?.strokeColor ?? defaultStroke,
             strokeWidth: topic.style?.strokeWidth ?? (neonGlow && st.depth === 0 ? 2 : defaultStrokeWidth),
-            ...(topic.style?.strokeDash ? { strokeDash: topic.style.strokeDash } : {}),
             textColor: topic.style?.textColor ?? defaultText,
             fontSize: topic.style?.fontSize ?? token.fontSize,
             fontWeight: topic.style?.fontWeight ?? token.fontWeight,
@@ -892,7 +901,10 @@ export class LayoutEngine {
             isDarkBg,
             taskSummary: st.taskSummary,
             hiddenCount: st.hiddenCount,
-          });
+          };
+          if (topic.style?.strokeDash) nextNode.strokeDash = topic.style.strokeDash;
+          else delete nextNode.strokeDash;
+          nextNodes.set(id, nextNode);
         }
         if (!invalidatedEdgeOrColor) {
           const nextResult: MindmapLayoutResult = {
