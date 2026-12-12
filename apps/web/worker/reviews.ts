@@ -320,7 +320,20 @@ export async function handleNodeReviews(
     const hasBody = "body" in input;
     if (!hasResolved && !hasBody) throw new HttpError(400, "讨论状态无效。");
 
+    // Validate ALL requested operations and permissions BEFORE executing any D1 write so
+    // rejected 400/403/404 requests are strictly atomic with zero partial mutations.
+    let resolvedValue: boolean | undefined;
+    if (hasResolved) {
+      if (permit.access === "viewer") throw new HttpError(403, "只有编辑者和所有者可以处理讨论。");
+      if (typeof input.resolved !== "boolean") throw new HttpError(400, "讨论状态无效。");
+      resolvedValue = input.resolved;
+    }
+
+    let bodyValue: string | undefined;
+    let bodyMentions: string[] = [];
+    let bodyMentionsJson: string | null = null;
     if (hasBody) {
+      bodyValue = messageBody(input);
       const existing = await db.prepare(
         "SELECT id, author FROM mindmap_review_threads WHERE mindmap_id = ? AND id = ?",
       ).bind(mapId, threadId!).first<{ id: number; author: string }>();
@@ -328,20 +341,22 @@ export async function handleNodeReviews(
       if (existing.author.trim().toLowerCase() !== normalizedEmail) {
         throw new HttpError(403, "只能编辑自己发表的评论。");
       }
-      const body = messageBody(input);
-      const mentions = extractMentions(body);
-      const mentionsJson = mentions.length > 0 ? JSON.stringify(mentions) : null;
-      const editedAt = new Date().toISOString();
+      bodyMentions = extractMentions(bodyValue);
+      bodyMentionsJson = bodyMentions.length > 0 ? JSON.stringify(bodyMentions) : null;
+    }
 
+    const editedAt = hasBody ? new Date().toISOString() : undefined;
+
+    if (hasBody && !hasResolved) {
       const runEditThread = (modern: boolean) => db.batch([
         db.prepare(
           modern
             ? "UPDATE mindmap_review_threads SET body = ?, mentions_json = ?, edited_at = ? WHERE mindmap_id = ? AND id = ?"
             : "UPDATE mindmap_review_threads SET body = ?, mentions_json = ? WHERE mindmap_id = ? AND id = ?",
-        ).bind(...(modern ? [body, mentionsJson, editedAt, mapId, threadId!] : [body, mentionsJson, mapId, threadId!])),
+        ).bind(...(modern ? [bodyValue!, bodyMentionsJson, editedAt!, mapId, threadId!] : [bodyValue!, bodyMentionsJson, mapId, threadId!])),
         db.prepare("DELETE FROM mindmap_review_mentions WHERE source_type = 'thread' AND source_id = ? AND mindmap_id = ?")
           .bind(threadId!, mapId),
-        ...mentions.map((mentioned) =>
+        ...bodyMentions.map((mentioned) =>
           db.prepare(`
             INSERT OR IGNORE INTO mindmap_review_mentions (mentioned_email, source_type, source_id, mindmap_id, thread_id)
             VALUES (?, 'thread', ?, ?, ?)
@@ -354,26 +369,65 @@ export async function handleNodeReviews(
         if (!isMissingColumnError(err)) throw err;
         await runEditThread(false);
       }
-      if (!hasResolved) {
-        return json({ id: threadId!, body, editedAt, mentions });
-      }
+      return json({ id: threadId!, body: bodyValue!, editedAt: editedAt!, mentions: bodyMentions });
     }
 
-    if (permit.access === "viewer") throw new HttpError(403, "只有编辑者和所有者可以处理讨论。");
-    const { resolved } = input;
-    if (typeof resolved !== "boolean") throw new HttpError(400, "讨论状态无效。");
+    if (hasBody && hasResolved) {
+      // Execute body edit + mention sync + resolve state atomically in one D1 batch.
+      const runCombined = (modern: boolean) => db.batch([
+        guarded(`UPDATE mindmap_review_threads SET
+          body = ?3,
+          mentions_json = ?4,
+          ${modern ? "edited_at = ?5," : ""}
+          resolved_at = CASE WHEN ?${modern ? 6 : 5} THEN COALESCE(resolved_at, strftime('%Y-%m-%dT%H:%M:%fZ','now')) ELSE NULL END,
+          resolved_by = CASE WHEN ?${modern ? 6 : 5} THEN COALESCE(resolved_by, ?${modern ? 7 : 6}) ELSE NULL END
+          WHERE mindmap_id = ?2 AND id = ?${modern ? 8 : 7} AND EXISTS (SELECT 1 FROM permit WHERE access IN ('owner','editor'))
+          RETURNING id, topic_title AS topicTitle`,
+          ...(modern
+            ? [bodyValue!, bodyMentionsJson, editedAt!, Number(resolvedValue!), email, threadId!]
+            : [bodyValue!, bodyMentionsJson, Number(resolvedValue!), email, threadId!])),
+        db.prepare("DELETE FROM mindmap_review_mentions WHERE source_type = 'thread' AND source_id = ? AND mindmap_id = ?")
+          .bind(threadId!, mapId),
+        ...bodyMentions.map((mentioned) =>
+          db.prepare(`
+            INSERT OR IGNORE INTO mindmap_review_mentions (mentioned_email, source_type, source_id, mindmap_id, thread_id)
+            VALUES (?, 'thread', ?, ?, ?)
+          `).bind(mentioned, threadId!, mapId, threadId!),
+        ),
+      ]);
+      let combinedRes: D1Result[];
+      try {
+        combinedRes = await runCombined(true);
+      } catch (err) {
+        if (!isMissingColumnError(err)) throw err;
+        combinedRes = await runCombined(false);
+      }
+      const updated = combinedRes[0].results[0] as { id: number; topicTitle: string } | undefined;
+      if (!updated) throw missing();
+      await recordActivity(db, {
+        workspaceId: permit.workspaceId,
+        mindmapId: mapId,
+        actorSub: subject,
+        actorEmail: normalizedEmail,
+        action: resolvedValue ? "comment_resolved" : "comment_reopened",
+        targetName: updated.topicTitle,
+        detail: { threadId: updated.id },
+      });
+      return json({ id: updated.id, body: bodyValue!, editedAt: editedAt!, mentions: bodyMentions });
+    }
+
     const updated = await guarded(`UPDATE mindmap_review_threads SET
       resolved_at = CASE WHEN ?3 THEN COALESCE(resolved_at, strftime('%Y-%m-%dT%H:%M:%fZ','now')) ELSE NULL END,
       resolved_by = CASE WHEN ?3 THEN COALESCE(resolved_by, ?4) ELSE NULL END
       WHERE mindmap_id = ?2 AND id = ?5 AND EXISTS (SELECT 1 FROM permit WHERE access IN ('owner','editor')) RETURNING id, topic_title AS topicTitle`,
-      Number(resolved), email, threadId!).first<{ id: number; topicTitle: string }>();
+      Number(resolvedValue!), email, threadId!).first<{ id: number; topicTitle: string }>();
     if (!updated) throw missing();
     await recordActivity(db, {
       workspaceId: permit.workspaceId,
       mindmapId: mapId,
       actorSub: subject,
       actorEmail: normalizedEmail,
-      action: resolved ? "comment_resolved" : "comment_reopened",
+      action: resolvedValue ? "comment_resolved" : "comment_reopened",
       targetName: updated.topicTitle,
       detail: { threadId: updated.id },
     });

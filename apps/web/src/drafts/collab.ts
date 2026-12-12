@@ -350,6 +350,27 @@ export class CollabSession {
       this.lastSentVersion = this.adapter.getVersion();
       this.lastActivityAt = Date.now();
       this.pendingDeltaBytes.push({ sequence, fromVersion, bytes: delta, attempted: false });
+      // Prevent unbounded memory growth during long offline or solo-private sessions by coalescing
+      // unattempted buffered deltas once the queue grows past 32 frames (never coalescing across held frames).
+      if (
+        this.heldSinceSequence === undefined &&
+        this.pendingDeltaBytes.length > 32 &&
+        !this.pendingDeltaBytes[0].attempted
+      ) {
+        const allUnattempted = this.pendingDeltaBytes.every((e) => !e.attempted);
+        if (allUnattempted) {
+          const head = this.pendingDeltaBytes[0];
+          const merged = this.adapter.exportUpdates(head.fromVersion);
+          if (merged.byteLength <= MAX_COALESCED_DELTA_BYTES) {
+            this.pendingDeltaBytes.splice(0, this.pendingDeltaBytes.length, {
+              sequence: this.pendingDeltaBytes.at(-1)!.sequence,
+              fromVersion: head.fromVersion,
+              bytes: merged,
+              attempted: false,
+            });
+          }
+        }
+      }
       // Latch the hold across undo, later edits, remote merges and failed saves.
       // Only a successful checkpoint ACK can publish its captured final state.
       if (this.heldSinceSequence !== undefined) return;

@@ -489,6 +489,33 @@ describe("Production Team Collaboration Worker APIs (D1 end-to-end)", () => {
       body: "Hijacked",
     }, { [OWNER_HEADER]: bob })).status).toBe(403);
 
+    // Atomic validation regression: viewer with viewersCanComment who owns a thread sending { body, resolved: true }
+    // or owner sending { body, resolved: "invalid" } must NOT partially persist the body mutation!
+    expect((await api(`mindmaps/${mapId}/comments`, "PATCH", aliceCookie, { viewersCanComment: true }, { [OWNER_HEADER]: alice })).status).toBe(200);
+    const carolThread = await (await api(`mindmaps/${mapId}/comments`, "POST", carolCookie, {
+      sheetId,
+      topicId: rootId,
+      body: "Carol original body",
+    }, { [OWNER_HEADER]: carol })).json() as { id: number };
+    expect((await api(`mindmaps/${mapId}/comments/${carolThread.id}`, "PATCH", carolCookie, {
+      body: "Should NOT persist on 403",
+      resolved: true,
+    }, { [OWNER_HEADER]: carol })).status).toBe(403);
+    expect((await api(`mindmaps/${mapId}/comments/${created.id}`, "PATCH", aliceCookie, {
+      body: "Should NOT persist on 400",
+      resolved: "not-a-boolean",
+    }, { [OWNER_HEADER]: alice })).status).toBe(400);
+    const carolDetail = await (await api(`mindmaps/${mapId}/comments/${carolThread.id}`, "GET", carolCookie, undefined, { [OWNER_HEADER]: carol })).json() as {
+      thread: { body: string };
+    };
+    expect(carolDetail.thread.body).toBe("Carol original body");
+    const aliceDetail = await (await api(`mindmaps/${mapId}/comments/${created.id}`, "GET", aliceCookie, undefined, { [OWNER_HEADER]: alice })).json() as {
+      thread: { body: string };
+    };
+    expect(aliceDetail.thread.body).toBe("Initial check @bob@rev.test");
+    // Clean up Carol's extra thread before checking notification counts below
+    expect((await api(`mindmaps/${mapId}/comments/${carolThread.id}`, "DELETE", carolCookie, undefined, { [OWNER_HEADER]: carol })).status).toBe(200);
+
     // Alice edits her thread to mention Carol instead of Bob -> mentions table updated atomically!
     const edited = await api(`mindmaps/${mapId}/comments/${created.id}`, "PATCH", aliceCookie, {
       body: "Updated check @carol@rev.test",
