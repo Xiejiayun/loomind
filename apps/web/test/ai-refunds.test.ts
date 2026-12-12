@@ -5,6 +5,7 @@ import { getPlatformProxy, type PlatformProxy } from "wrangler";
 import { handleAi } from "../worker/ai.js";
 import { AI_STREAM_LIMITS } from "../worker/ai-lifecycle.js";
 import { clearProviderCapabilityCache } from "../worker/ai-providers.js";
+import { clearSearchCache } from "../worker/ai-search.js";
 import { RequestMetrics } from "../worker/metrics.js";
 import { readSseFrames } from "../worker/sse.js";
 import { captureMetrics } from "./fixtures/metrics.js";
@@ -19,7 +20,7 @@ beforeAll(async () => {
   for (const sql of migration.split(";").map((part) => part.trim()).filter(Boolean)) await platform.env.DB.prepare(sql).run();
 });
 afterAll(async () => { await platform?.dispose(); });
-beforeEach(async () => { clearProviderCapabilityCache(); await platform.env.DB.prepare("DELETE FROM ai_usage_daily").run(); });
+beforeEach(async () => { clearProviderCapabilityCache(); clearSearchCache(); await platform.env.DB.prepare("DELETE FROM ai_usage_daily").run(); });
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe("required Pro web search through the Worker", () => {
@@ -51,7 +52,7 @@ describe("required Pro web search through the Worker", () => {
   async function stream(env: Env, body: Record<string, unknown> = {}) {
     const request = new Request(`${origin}/api/ai/stream`, {
       method: "POST", headers: { Origin: origin, "Content-Type": "application/json" },
-      body: JSON.stringify({ tier: "pro", intent: "chat", prompt: "Explain HTTP", locale: "en", researchMode: "off", ...body }),
+      body: JSON.stringify({ tier: "pro", intent: "chat", prompt: "Explain HTTP", locale: "en", ...body }),
     });
     const response = await handleAi(request, env, subject, "/api/ai/stream");
     expect(response.status).toBe(200);
@@ -62,7 +63,7 @@ describe("required Pro web search through the Worker", () => {
     return events;
   }
 
-  it("advertises mandatory search and passes its verified sources to generation even for an old client's off setting", async () => {
+  it("advertises mandatory search for factual queries and honors explicit researchMode off without user discrimination", async () => {
     const env = requiredEnv();
     const config = await handleAi(new Request(`${origin}/api/ai/config?tier=pro`), env, subject, "/api/ai/config");
     expect(config.status).toBe(200);
@@ -87,6 +88,13 @@ describe("required Pro web search through the Worker", () => {
     expect(events.at(-1)?.event).toBe("done");
     expect(await env.DB.prepare("SELECT request_count FROM ai_usage_daily WHERE bucket_key = ?")
       .bind(`sub:${subject}`).first<number>("request_count")).toBe(1);
+
+    // Explicit `researchMode: "off"` skips public web search cleanly
+    gateway.mockClear();
+    const offEvents = await stream(env, { researchMode: "off" });
+    expect(gateway).toHaveBeenCalledTimes(1);
+    expect(gateway.mock.calls[0][0].tool_choice).toBeUndefined();
+    expect(offEvents.at(-1)?.event).toBe("done");
   });
 
   it.each([
@@ -1178,11 +1186,11 @@ it("bounds repeated map previews and refunds when their combined output exceeds 
   const output = response.text();
   const encoder = new TextEncoder();
   let modelBytes = 0;
-  for (let index = 0; index < 50 && cancel.mock.calls.length === 0; index++) {
+  for (let index = 0; index < 80 && cancel.mock.calls.length === 0; index++) {
     const delta = (index === 0 ? '{"root":{"title":"Map","note":"' : "") + "x".repeat(40 * 1024);
     modelBytes += encoder.encode(delta).byteLength;
     controller.enqueue(encoder.encode(`event: response.output_text.delta\ndata: ${JSON.stringify({ type: "response.output_text.delta", delta })}\n\n`));
-    await vi.advanceTimersByTimeAsync(185);
+    await vi.advanceTimersByTimeAsync(460);
   }
   vi.useRealTimers();
   const text = await output;

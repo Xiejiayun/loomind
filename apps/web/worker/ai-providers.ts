@@ -20,7 +20,7 @@ import {
   consumePitchTokenStream,
   runMockPitchStream,
 } from "./ai-pitch.js";
-import { mergeSearchImages, normalizeImageDedupeKey, type MediaSearchOutcome, type SearchImageResult, type SearchSource } from "./ai-search.js";
+import { isImageSearchRequired, mergeSearchImages, normalizeImageDedupeKey, type MediaSearchOutcome, type SearchImageResult, type SearchSource } from "./ai-search.js";
 import { resolveImageEvidence } from "./ai-image-evidence.js";
 import { readSseFrames } from "./sse.js";
 import {
@@ -153,6 +153,12 @@ export interface ProviderMeta {
 
 export interface StreamEmit {
   (event: string, data: unknown, preSerializedData?: string): void;
+}
+
+export interface AiStageTelemetry {
+  imageMatcherLlmUsed?: boolean;
+  imageMatcherSkipped?: boolean;
+  imageDeterministicMatched?: number;
 }
 
 const DEFAULT_PRO_MODEL = "gpt-6.2-sol";
@@ -727,6 +733,152 @@ function formatSearchImages(images: SearchImageResult[]): string {
   return `Verified search images (use ONLY these exact imageUrl values if attaching node images): ${JSON.stringify(payload)}`;
 }
 
+function pruneOutlineNodeToBudget(
+  node: Record<string, unknown>,
+  maxDepth: number,
+  maxChildren: number,
+  maxNoteChars: number,
+  dropNonEssentialFields: boolean,
+  depth = 0,
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  if (typeof node.id === "string") out.id = node.id;
+  if (typeof node.title === "string") out.title = node.title.slice(0, 140);
+  if (typeof node.side === "string") out.side = node.side;
+  if (typeof node.subtreeSize === "number") out.subtreeSize = node.subtreeSize;
+  if (typeof node.structure === "string") out.structure = node.structure;
+  if (!dropNonEssentialFields) {
+    if (typeof node.subtitle === "string") out.subtitle = node.subtitle.slice(0, 120);
+    if (typeof node.task === "string") out.task = node.task;
+    if (Array.isArray(node.labels) && node.labels.length > 0) out.labels = node.labels.slice(0, 4);
+    if (typeof node.note === "string" && maxNoteChars > 0) {
+      out.note = node.note.length > maxNoteChars ? `${node.note.slice(0, maxNoteChars - 1)}…` : node.note;
+    }
+    if (Array.isArray(node.properties) && node.properties.length > 0) out.properties = node.properties.slice(0, 4);
+    if (Array.isArray(node.citations) && node.citations.length > 0) out.citations = node.citations.slice(0, 2);
+  }
+  if (Array.isArray(node.children) && node.children.length > 0) {
+    if (depth >= maxDepth) {
+      out.truncatedChildren = node.children.length;
+    } else {
+      const kept: Record<string, unknown>[] = [];
+      const limit = depth === 0 ? Math.max(maxChildren, 16) : maxChildren;
+      for (const child of node.children) {
+        if (!child || typeof child !== "object" || Array.isArray(child)) continue;
+        if (kept.length >= limit) break;
+        kept.push(
+          pruneOutlineNodeToBudget(
+            child as Record<string, unknown>,
+            maxDepth,
+            maxChildren,
+            maxNoteChars,
+            dropNonEssentialFields,
+            depth + 1,
+          ),
+        );
+      }
+      if (kept.length > 0) out.children = kept;
+      if (node.children.length > kept.length) {
+        out.truncatedChildren = node.children.length - kept.length;
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Structurally prunes an outline object so serialized JSON strictly fits `maxChars`
+ * without ever emitting malformed half-JSON via naive `.slice()`.
+ */
+export function pruneOutlineToCharBudget(outline: unknown, maxChars = 16_000): { json: string; truncated: boolean } {
+  const full = JSON.stringify(outline);
+  if (full.length <= maxChars) return { json: full, truncated: false };
+  if (!outline || typeof outline !== "object" || Array.isArray(outline)) {
+    return { json: JSON.stringify({ truncated: true }), truncated: true };
+  }
+  const rootObj = outline as Record<string, unknown>;
+  const tiers: Array<[number, number, number, boolean]> = [
+    [4, 16, 120, false],
+    [3, 12, 48, false],
+    [3, 8, 0, true],
+    [2, 6, 0, true],
+    [1, 12, 0, true],
+    [1, 6, 0, true],
+    [0, 0, 0, true],
+  ];
+  for (const [maxDepth, maxChildren, maxNoteChars, dropExtra] of tiers) {
+    const pruned = pruneOutlineNodeToBudget(rootObj, maxDepth, maxChildren, maxNoteChars, dropExtra);
+    pruned.truncated = true;
+    const candidate = JSON.stringify(pruned);
+    if (candidate.length <= maxChars) return { json: candidate, truncated: true };
+  }
+  const fallback = {
+    ...(typeof rootObj.id === "string" ? { id: rootObj.id.slice(0, 64) } : {}),
+    ...(typeof rootObj.title === "string" ? { title: rootObj.title.slice(0, 120) } : {}),
+    truncated: true,
+  };
+  return { json: JSON.stringify(fallback), truncated: true };
+}
+
+/**
+ * Structurally prunes an arbitrary JSON payload (such as `approvedOutline` or persisted `context.intent`)
+ * to strictly fit `maxChars` while always remaining valid JSON.
+ */
+export function pruneStructuredJsonToBudget(value: unknown, maxChars: number): string {
+  const full = JSON.stringify(value);
+  if (full.length <= maxChars) return full;
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return JSON.stringify({ truncated: true });
+  }
+  const obj = value as Record<string, unknown>;
+  // Handle OutlineDraft (`branches` array) structurally first
+  if (Array.isArray(obj.branches)) {
+    const base: Record<string, unknown> = {
+      ...(typeof obj.title === "string" ? { title: obj.title.slice(0, 140) } : {}),
+      ...(typeof obj.structure === "string" ? { structure: obj.structure } : {}),
+      ...(typeof obj.granularity === "string" ? { granularity: obj.granularity } : {}),
+      ...(typeof obj.summary === "string" ? { summary: obj.summary.slice(0, 200) } : {}),
+      branches: [] as unknown[],
+      truncated: true,
+    };
+    const branches: unknown[] = [];
+    for (const br of obj.branches) {
+      if (!br || typeof br !== "object" || Array.isArray(br)) continue;
+      const b = br as Record<string, unknown>;
+      const compactBranch: Record<string, unknown> = {
+        ...(typeof b.id === "string" ? { id: b.id.slice(0, 64) } : {}),
+        ...(typeof b.title === "string" ? { title: b.title.slice(0, 120) } : {}),
+        ...(typeof b.note === "string" ? { note: b.note.slice(0, 120) } : {}),
+        ...(Array.isArray(b.subtopics)
+          ? { subtopics: b.subtopics.filter((s): s is string => typeof s === "string").slice(0, 6).map((s) => s.slice(0, 80)) }
+          : {}),
+      };
+      const next = JSON.stringify({ ...base, branches: [...branches, compactBranch] });
+      if (next.length > maxChars) break;
+      branches.push(compactBranch);
+    }
+    const result = JSON.stringify({ ...base, branches });
+    if (result.length <= maxChars) return result;
+  }
+  // Generic object structural pruning: keep top-level fields up to budget, trimming long strings/arrays
+  const compact: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(obj)) {
+    let prunedVal: unknown = v;
+    if (typeof v === "string" && v.length > 240) {
+      prunedVal = `${v.slice(0, 239)}…`;
+    } else if (Array.isArray(v)) {
+      prunedVal = v.slice(0, 6);
+    }
+    const next = JSON.stringify({ ...compact, [k]: prunedVal, truncated: true });
+    if (next.length <= maxChars) {
+      compact[k] = prunedVal;
+    }
+  }
+  compact.truncated = true;
+  const serialized = JSON.stringify(compact);
+  return serialized.length <= maxChars ? serialized : JSON.stringify({ truncated: true });
+}
+
 export function buildUserPrompt(req: GroundedAiRequest | WorkerAiRequest, searchResults?: SearchSource[]): string {
   const parts = [`Intent: ${req.intent}`];
   const intentSpec = "intentSpec" in req ? req.intentSpec : undefined;
@@ -746,7 +898,7 @@ export function buildUserPrompt(req: GroundedAiRequest | WorkerAiRequest, search
     parts.push(`Resolved intent specification: ${JSON.stringify(compactIntent)}`);
   }
   if (req.approvedOutline && req.intent === "generate_map") {
-    parts.push(`User-approved outline skeleton (follow these main branches and expand them richly): ${JSON.stringify(req.approvedOutline).slice(0, 4_000)}`);
+    parts.push(`User-approved outline skeleton (follow these main branches and expand them richly): ${pruneStructuredJsonToBudget(req.approvedOutline, 4_000)}`);
   }
   if (req.clarificationAnswers && Object.keys(req.clarificationAnswers).length > 0) {
     parts.push(`User clarification choices: ${JSON.stringify(req.clarificationAnswers)}`);
@@ -764,20 +916,12 @@ export function buildUserPrompt(req: GroundedAiRequest | WorkerAiRequest, search
     parts.push(`Recent conversation history:\n${historyLines.join("\n")}`);
   }
   if (req.context?.intent) {
-    parts.push(`Persisted sheet intent profile: ${JSON.stringify(req.context.intent).slice(0, 1_600)}`);
+    parts.push(`Persisted sheet intent profile: ${pruneStructuredJsonToBudget(req.context.intent, 1_600)}`);
   }
   if (req.context?.outline) {
-    const serialized = JSON.stringify(req.context.outline);
-    const boundedOutline = serialized.length <= 16_000
-      ? serialized
-      : JSON.stringify({
-          ...(typeof (req.context.outline as { id?: unknown }).id === "string" ? { id: (req.context.outline as { id: string }).id } : {}),
-          ...(typeof (req.context.outline as { title?: unknown }).title === "string" ? { title: (req.context.outline as { title: string }).title } : {}),
-          partialJson: serialized.slice(0, 15_600),
-          truncated: true,
-        });
+    const { json: boundedOutline, truncated: outlineTruncated } = pruneOutlineToCharBudget(req.context.outline, 16_000);
     parts.push(`${req.sourceTask ? "Edit context (target text/structure, NOT evidence)" : "Current mind map outline JSON"}: ${boundedOutline}`);
-    if (req.context.truncated || serialized.length > 16_000) parts.push("The outline is partial; omitted topics are not deleted.");
+    if (req.context.truncated || outlineTruncated) parts.push("The outline is partial; omitted topics are not deleted.");
     if (req.intent !== "generate_map") {
       const { structure, direction, branchOrder, paletteId, activeTopicId, selectedTopicIds, summaries, boundaries, relationships } = req.context;
       parts.push(`Canvas context: ${JSON.stringify({
@@ -1255,6 +1399,8 @@ async function runChatCouncilPass(
   }
 }
 
+const GENERATE_MAP_MEDIA_GRACE_MS = 4_500;
+const SHORTCUT_MEDIA_GRACE_MS = 3_500;
 const CHAT_MEDIA_GRACE_MS = 5_000;
 const IMAGE_MATCH_STOPWORDS = new Set([
   "http", "https", "www", "com", "org", "net", "gov", "edu", "jpg", "jpeg", "png", "webp", "gif",
@@ -1656,6 +1802,176 @@ export function matchImagesToMapNodesHeuristically(
   return assignments;
 }
 
+const GENERIC_IMAGE_MATCH_MODIFIERS = new Set([
+  "painting", "paintings", "portrait", "portraits", "art", "artwork", "artworks", "work", "works",
+  "artist", "painter", "style", "series", "collection", "museum", "gallery", "photo", "picture",
+  "overview", "history", "guide", "famous", "classic", "masterpiece", "study", "sketch", "canvas",
+  "画作", "肖像", "自画像", "人物", "风景", "系列", "名画", "美术馆", "博物馆", "历史", "简介", "风格",
+]);
+
+function stripQuotedBrackets(text: string): string {
+  return text
+    .replace(/[《》「」『』""''"']/g, " ")
+    .replace(/[\s\-_:：·•,，.。()（）[\]【】]+/g, " ")
+    .trim()
+    .toLowerCase();
+}
+
+/**
+ * High-confidence <1ms $0 deterministic image matcher used inside `applyProgressiveMediaEnrichment`
+ * BEFORE falling back to the secondary LLM matcher.
+ *
+ * Strictly guarded to eliminate false positives:
+ * - Only targets specific non-root leaf nodes (`depth > 0 && isLeaf`).
+ * - Rejects weak creator-only or generic modifier overlaps (e.g. `"Claude Monet portrait"` vs `"Claude Monet paintings"`).
+ * - Requires either an exact/near-exact normalized phrase match or >=2 strong distinctive non-generic tokens
+ *   covering a dominant fraction of the node's own distinctive tokens (with a clear margin over the runner-up node).
+ */
+export function matchHighConfidenceImagesDeterministically(
+  candidates: readonly MapImageCandidateNode[],
+  images: readonly SearchImageResult[],
+): Map<string, SearchImageResult> {
+  const assignments = new Map<string, SearchImageResult>();
+  if (candidates.length === 0 || images.length === 0) return assignments;
+
+  const leafCandidates = candidates.filter((c) => c.depth > 0 && (c.isLeaf ?? c.depth >= 2));
+  if (leafCandidates.length === 0) return assignments;
+
+  const rootCandidate = candidates.find((c) => c.depth === 0);
+  const rootTokens = rootCandidate ? tokenizeForImageMatch(rootCandidate.title) : new Set<string>();
+  const tokenDocFreq = new Map<string, number>();
+  const nodeTokensByPath = new Map<string, Set<string>>();
+  const nodeDistinctiveByPath = new Map<string, Set<string>>();
+  const nodeNormalizedTitle = new Map<string, string>();
+
+  for (const cand of candidates) {
+    const tTokens = tokenizeForImageMatch(cand.title);
+    nodeTokensByPath.set(cand.path, tTokens);
+    nodeNormalizedTitle.set(cand.path, stripQuotedBrackets(cand.title));
+    for (const tok of tTokens) {
+      tokenDocFreq.set(tok, (tokenDocFreq.get(tok) ?? 0) + 1);
+    }
+  }
+
+  const totalNodes = Math.max(1, candidates.length);
+  for (const cand of leafCandidates) {
+    const tTokens = nodeTokensByPath.get(cand.path)!;
+    const distinctive = new Set<string>();
+    for (const tok of tTokens) {
+      const df = tokenDocFreq.get(tok) ?? 1;
+      const isBroad = rootTokens.has(tok) && df > Math.max(1, totalNodes * 0.25);
+      if (!isBroad && !GENERIC_IMAGE_MATCH_MODIFIERS.has(tok)) {
+        distinctive.add(tok);
+      }
+    }
+    nodeDistinctiveByPath.set(cand.path, distinctive);
+  }
+
+  const scoredPairs: Array<{
+    path: string;
+    image: SearchImageResult;
+    subjectKey: string;
+    score: number;
+  }> = [];
+
+  for (const img of images) {
+    const imgTitleNorm = stripQuotedBrackets(img.title ?? "");
+    const imgTitleTokens = tokenizeForImageMatch(img.title ?? "");
+    const imgUrlTokens = tokenizeForImageMatch(`${decodeUrlForMatch(img.imageUrl)} ${decodeUrlForMatch(img.sourceUrl)}`);
+    const imgAllTokens = new Set<string>([...imgTitleTokens, ...imgUrlTokens]);
+    const imgDistinctive = new Set<string>(
+      [...imgTitleTokens].filter((tok) => !GENERIC_IMAGE_MATCH_MODIFIERS.has(tok)),
+    );
+    if (imgAllTokens.size === 0) continue;
+
+    // Score each leaf node for this image and require a clear high-confidence winner
+    const perImageScores: Array<{ path: string; score: number }> = [];
+    for (const cand of leafCandidates) {
+      const candNorm = nodeNormalizedTitle.get(cand.path) ?? "";
+      const candDistinctive = nodeDistinctiveByPath.get(cand.path)!;
+      if (candDistinctive.size === 0) continue;
+
+      // Reject explicit contradictory generic modifiers (e.g., node asks for "paintings" while image says "portrait")
+      const candTokens = nodeTokensByPath.get(cand.path)!;
+      const candHasModifier = [...candTokens].filter((t) => GENERIC_IMAGE_MATCH_MODIFIERS.has(t));
+      const imgHasModifier = [...imgTitleTokens].filter((t) => GENERIC_IMAGE_MATCH_MODIFIERS.has(t));
+      if (
+        candHasModifier.length > 0 &&
+        imgHasModifier.length > 0 &&
+        !candHasModifier.some((m) => imgTitleTokens.has(m))
+      ) {
+        continue;
+      }
+
+      // Check exact distinctive phrase match (works cleanly for both CJK titles like "星月夜" / "向日葵"
+      // and multi-word English entity titles like "Perseverance Rover" or "Starry Night")
+      const candCorePhrase = candNorm
+        .split(/\s+/)
+        .filter((w) => w.length >= 2 && !GENERIC_IMAGE_MATCH_MODIFIERS.has(w))
+        .join(" ");
+      const hasExactPhrase =
+        Boolean(candCorePhrase) &&
+        candCorePhrase.length >= 3 &&
+        Boolean(imgTitleNorm) &&
+        imgTitleNorm.includes(candCorePhrase);
+
+      let matchedDistinctive = 0;
+      let matchedInTitle = 0;
+      let idfSum = 0;
+      for (const tok of candDistinctive) {
+        if (!imgAllTokens.has(tok)) continue;
+        matchedDistinctive += 1;
+        if (imgTitleTokens.has(tok)) matchedInTitle += 1;
+        const df = tokenDocFreq.get(tok) ?? 1;
+        idfSum += (1 / Math.sqrt(df)) * (tok.length >= 4 ? 1.35 : 1.0);
+      }
+
+      const nodeCoverage = matchedDistinctive / candDistinctive.size;
+      const imgCoverage = imgDistinctive.size > 0 ? matchedInTitle / imgDistinctive.size : 0;
+
+      // High-confidence gate:
+      // 1) Exact phrase containment of a multi-char distinctive subject (excluding modifier conflict above), OR
+      // 2) Full/near-full coverage of distinctive node tokens (>=2 distinctive tokens matched, >=0.65 node coverage,
+      //    and at least 1 matched directly in the image title or URL with >=0.5 image title overlap).
+      const qualifies =
+        (hasExactPhrase && matchedDistinctive >= 1 && (candCorePhrase.length >= 4 || matchedInTitle >= 1) && (imgHasModifier.length === 0 || candHasModifier.length > 0 || nodeCoverage >= 0.8)) ||
+        (matchedDistinctive >= 2 && nodeCoverage >= 0.65 && matchedInTitle >= 1 && (imgDistinctive.size === 0 || imgCoverage >= 0.5));
+      if (!qualifies) continue;
+
+      const score = (hasExactPhrase ? 16 : 0) + idfSum * 8 + nodeCoverage * 6 + imgCoverage * 4;
+      perImageScores.push({ path: cand.path, score });
+    }
+
+    if (perImageScores.length === 0) continue;
+    perImageScores.sort((a, b) => b.score - a.score);
+    const best = perImageScores[0];
+    const second = perImageScores[1];
+    // Require uniqueness / clear winning margin over runner-up leaf so ambiguous matches go to the LLM matcher
+    if (second && best.score - second.score < 3.5) continue;
+
+    scoredPairs.push({
+      path: best.path,
+      image: img,
+      subjectKey: normalizeImageSubjectKey(img),
+      score: best.score,
+    });
+  }
+
+  scoredPairs.sort((a, b) => b.score - a.score);
+  const usedPaths = new Set<string>();
+  const usedUrls = new Set<string>();
+  const usedSubjects = new Set<string>();
+  for (const pair of scoredPairs) {
+    const dedupeUrl = normalizeImageDedupeKey(pair.image.imageUrl);
+    if (usedPaths.has(pair.path) || usedUrls.has(dedupeUrl) || usedSubjects.has(pair.subjectKey)) continue;
+    assignments.set(pair.path, pair.image);
+    usedPaths.add(pair.path);
+    usedUrls.add(dedupeUrl);
+    usedSubjects.add(pair.subjectKey);
+  }
+  return assignments;
+}
+
 interface ImageMatcherEndpoint {
   baseUrl: string;
   apiKey: string;
@@ -1956,16 +2272,22 @@ export async function applyProgressiveMediaEnrichment(
   emit: StreamEmit,
   signal: AbortSignal,
   onProgress?: (map: Record<string, unknown>) => void,
-): Promise<{ enrichedMap: Record<string, unknown>; attachedCount: number; images: SearchImageResult[] }> {
+  onStage?: (telemetry: AiStageTelemetry) => void,
+): Promise<{
+  enrichedMap: Record<string, unknown>;
+  attachedCount: number;
+  images: SearchImageResult[];
+  usedSemanticMatcher: boolean;
+}> {
   signal.throwIfAborted();
   if (req.intent !== "generate_map") {
-    return { enrichedMap: primaryMap, attachedCount: 0, images: [] };
+    return { enrichedMap: primaryMap, attachedCount: 0, images: [], usedSemanticMatcher: false };
   }
   let mediaImages = mergeSearchImages(req.searchImages ?? []);
   let evidenceSources = req.searchResults ?? [];
   const root = primaryMap.root as Record<string, unknown> | undefined;
   if (!root || typeof root !== "object" || (mediaImages.length === 0 && !req.pendingMediaSearch)) {
-    return { enrichedMap: primaryMap, attachedCount: 0, images: mediaImages };
+    return { enrichedMap: primaryMap, attachedCount: 0, images: mediaImages, usedSemanticMatcher: false };
   }
 
   const isEn = Boolean(req.locale && !isChineseLocale(req.locale));
@@ -1983,6 +2305,7 @@ export async function applyProgressiveMediaEnrichment(
   let attachedCount = 0;
   let semanticCount = 0;
   let evidenceCount = 0;
+  let usedSemanticMatcher = false;
   let modelOutcome: SemanticMatcherOutcome | null = null;
   let interruption: "timeout" | "error" | undefined;
   const remainingImages = () => mediaImages.filter((img) => !usedUrls.has(normalizeImageDedupeKey(img.imageUrl)) && !reservedUrls.has(normalizeImageDedupeKey(img.imageUrl)) && !usedSubjects.has(normalizeImageSubjectKey(img)));
@@ -2042,22 +2365,43 @@ export async function applyProgressiveMediaEnrichment(
     if (remainingImages().length > 0 && remainingNodes().length > 0) {
       attach(await resolveImageEvidence(allCandidates, remainingImages(), evidenceSources, signal, [], (confirmed) => attach(confirmed, "evidence")), "evidence");
     }
+    // <1ms $0 high-confidence deterministic phrase/multi-token match for remaining leaf nodes
+    // BEFORE invoking the secondary LLM matcher (strictly guarded against weak/generic overlaps).
+    if (remainingImages().length > 0 && remainingNodes().length > 0) {
+      const deterministicMatches = matchHighConfidenceImagesDeterministically(remainingNodes(), remainingImages());
+      if (deterministicMatches.size > 0) {
+        attach(deterministicMatches, "evidence");
+      }
+    }
   };
 
   try {
     await applyEvidence();
     if (req.pendingMediaSearch) {
-      const media = await abortable(req.pendingMediaSearch, signal);
-      signal.throwIfAborted();
-      mediaImages = mergeSearchImages(mediaImages, media.images);
-      // Keep original-language title aliases for evidence even when the display's
-      // deduped source already has a localized title. The resolver counts distinct
-      // canonical pages, so aliases cannot corroborate their own creator.
-      evidenceSources = [...evidenceSources, ...media.sources];
-      await applyEvidence();
+      // Bound post-skeleton tail blocking on slow Grok responses unless PRO_IMAGE_SEARCH_REQUIRED=true.
+      const mustWaitFullDeadline = Boolean(env && isImageSearchRequired(env));
+      const mediaWaitSignal = mustWaitFullDeadline
+        ? signal
+        : AbortSignal.any([signal, AbortSignal.timeout(GENERATE_MAP_MEDIA_GRACE_MS)]);
+      try {
+        const media = await abortable(req.pendingMediaSearch, mediaWaitSignal);
+        signal.throwIfAborted();
+        mediaImages = mergeSearchImages(mediaImages, media.images);
+        // Keep original-language title aliases for evidence even when the display's
+        // deduped source already has a localized title. The resolver counts distinct
+        // canonical pages, so aliases cannot corroborate their own creator.
+        evidenceSources = [...evidenceSources, ...media.sources];
+        await applyEvidence();
+      } catch (mediaErr) {
+        if (signal.aborted) throw mediaErr;
+        req.cancelPendingMediaSearch?.();
+        // Grace window elapsed: keep already-published evidence matches cleanly without stalling the UI.
+        interruption = "timeout";
+      }
     }
     signal.throwIfAborted();
-    if (env && remainingImages().length > 0 && remainingNodes().length > 0) {
+    if (env && !interruption && remainingImages().length > 0 && remainingNodes().length > 0) {
+      usedSemanticMatcher = true;
       modelOutcome = await resolveImageAssignmentsWithFastModel(env, remainingNodes(), remainingImages(), signal);
       signal.throwIfAborted();
       if (modelOutcome) attach(modelOutcome.assignments, "semantic");
@@ -2071,6 +2415,12 @@ export async function applyProgressiveMediaEnrichment(
     interruption = timedOut ? "timeout" : "error";
   }
 
+  onStage?.({
+    imageMatcherLlmUsed: usedSemanticMatcher,
+    imageMatcherSkipped: !usedSemanticMatcher && mediaImages.length > 0,
+    imageDeterministicMatched: evidenceCount,
+  });
+
   const detail = interruption
     ? (isEn ? `${interruption === "timeout" ? "matching timed out" : "matching failed"}; preserved ${evidenceCount} evidence matches` : `${interruption === "timeout" ? "配图超时" : "配图异常"}；已保留 ${evidenceCount} 张证据匹配图片`)
     : attachedCount > 0
@@ -2081,7 +2431,108 @@ export async function applyProgressiveMediaEnrichment(
           ? (isEn ? "semantic matcher unavailable; fallback found 0 matches" : "语义匹配未返回有效结果，规则匹配也未命中")
           : (isEn ? `semantic matcher (${modelOutcome.model}) returned 0 matches` : `语义匹配（${modelOutcome.model}）判定无精确对应节点`);
   emit("step", { ...enrichStep, status: "done", count: counts().assigned, title: countTitle(), detail });
-  return { enrichedMap: attachedCount > 0 ? enrichedMap : primaryMap, attachedCount, images: mediaImages };
+  return { enrichedMap: attachedCount > 0 ? enrichedMap : primaryMap, attachedCount, images: mediaImages, usedSemanticMatcher };
+}
+
+/**
+ * Stateful O(S) incremental JSON prefix tracker for streaming LLM responses.
+ * Scans each incoming token delta exactly once (instead of rescanning the entire prefix from index 0
+ * on every throttle tick) and produces a closed JSON string snapshot on demand.
+ */
+class IncrementalJsonStreamScanner {
+  private raw = "";
+  private jsonStart = -1;
+  private scannedUntil = 0;
+  private inString = false;
+  private escape = false;
+  private readonly stack: string[] = [];
+  private fenced = false;
+
+  append(delta: string): void {
+    this.raw += delta;
+    if (this.jsonStart === -1) {
+      if (this.raw.includes("```")) {
+        this.fenced = true;
+        return;
+      }
+      const start = this.raw.indexOf("{");
+      if (start === -1) return;
+      this.jsonStart = start;
+      this.scannedUntil = start;
+    }
+    if (this.fenced) return;
+    const text = this.raw;
+    for (let i = this.scannedUntil; i < text.length; i++) {
+      const ch = text[i];
+      if (this.escape) {
+        this.escape = false;
+        continue;
+      }
+      if (ch === "\\" && this.inString) {
+        this.escape = true;
+        continue;
+      }
+      if (ch === '"') {
+        this.inString = !this.inString;
+        continue;
+      }
+      if (!this.inString) {
+        if (ch === "{") this.stack.push("}");
+        else if (ch === "[") this.stack.push("]");
+        else if ((ch === "}" || ch === "]") && this.stack[this.stack.length - 1] === ch) this.stack.pop();
+      }
+    }
+    this.scannedUntil = text.length;
+  }
+
+  getAccumulated(): string {
+    return this.raw;
+  }
+
+  getLength(): number {
+    return this.raw.length;
+  }
+
+  isBalanced(): boolean {
+    return !this.fenced && this.jsonStart !== -1 && !this.inString && !this.escape && this.stack.length === 0;
+  }
+
+  parseStreamingPreview(): Record<string, unknown> | null {
+    if (this.fenced) {
+      const parsed = parsePartialJsonLoose(this.raw, true);
+      return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+        ? (parsed as Record<string, unknown>)
+        : null;
+    }
+    if (this.jsonStart === -1) return null;
+    let repaired = this.jsonStart === 0 ? this.raw : this.raw.slice(this.jsonStart);
+    if (this.escape) repaired = repaired.slice(0, -1);
+    if (this.inString) repaired += '"';
+    repaired = repaired
+      .replace(/,\s*$/, "")
+      .replace(/:\s*$/, ": null");
+    if (this.stack.length > 0 && this.stack[this.stack.length - 1] === "}") {
+      repaired = repaired.replace(/,\s*"[^"]*"\s*$/, "");
+    }
+    for (let i = this.stack.length - 1; i >= 0; i--) {
+      repaired = repaired.replace(/,\s*$/, "");
+      repaired += this.stack[i];
+    }
+    try {
+      const parsed: unknown = JSON.parse(repaired);
+      return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+        ? (parsed as Record<string, unknown>)
+        : null;
+    } catch {
+      return null;
+    }
+  }
+}
+
+function resolveAdaptiveMapPatchThrottleMs(accumulatedChars: number): number {
+  if (accumulatedChars < 12_000) return MAP_PATCH_THROTTLE_MS;
+  if (accumulatedChars < 24_000) return 320;
+  return 450;
 }
 
 async function consumeTextTokenStream(
@@ -2090,8 +2541,9 @@ async function consumeTextTokenStream(
   emit: StreamEmit,
   lifetime: AiGenerationLifetime,
   env?: Env,
+  onStage?: (telemetry: AiStageTelemetry) => void,
 ): Promise<void> {
-  let accumulated = "";
+  const scanner = new IncrementalJsonStreamScanner();
   const checkTextBudget = createTextBudget();
   let lastPatchAt = 0;
   let lastPatchJson = "";
@@ -2111,7 +2563,7 @@ async function consumeTextTokenStream(
     if (!delta) continue;
     const textBytes = checkTextBudget(delta);
     lifetime.onText(delta, textBytes);
-    accumulated += delta;
+    scanner.append(delta);
 
     // For non-map intents, stop incremental JSON re-parsing once both plan and message have finished streaming.
     if (!isGenerateMap && planComplete && messageComplete) continue;
@@ -2119,8 +2571,8 @@ async function consumeTextTokenStream(
     const now = Date.now();
     const wantPlan = !planComplete && now - lastPlanAt >= 120;
     const wantMessage = !isGenerateMap && !messageComplete && now - lastMessageAt >= 90;
-    // Throttled at 180ms and only emitted when serialized partial actually changes (cuts O(N^2) SSE amplification ~3x)
-    const wantPatch = isGenerateMap && now - lastPatchAt >= MAP_PATCH_THROTTLE_MS;
+    const patchIntervalMs = resolveAdaptiveMapPatchThrottleMs(scanner.getLength());
+    const wantPatch = isGenerateMap && now - lastPatchAt >= patchIntervalMs;
     if (wantPlan || wantMessage || wantPatch) {
       // Throttle attempts, including missing/unchanged fields and incomplete JSON.
       // Otherwise an omitted optional plan keeps re-parsing the full prefix on every token.
@@ -2128,20 +2580,27 @@ async function consumeTextTokenStream(
       if (wantPlan) lastPlanAt = now;
       if (wantMessage) lastMessageAt = now;
       if (wantPatch) lastPatchAt = now;
-      const partial = parsePartialJsonLoose(accumulated, true) as Record<string, unknown> | null;
+      const partial = scanner.parseStreamingPreview();
       if (partial && typeof partial === "object") {
+        const passedPlanSection =
+          partial.root !== undefined ||
+          partial.ops !== undefined ||
+          partial.message !== undefined ||
+          partial.title !== undefined;
         if (partial.plan && wantPlan) {
           const cleanPlan = sanitizeWorkerPlan(partial.plan);
           if (cleanPlan) {
             const planStr = JSON.stringify(cleanPlan);
             if (planStr !== lastPlanJson) {
               lastPlanJson = planStr;
-              emit("plan", cleanPlan);
+              emit("plan", cleanPlan, planStr);
             }
           }
-          if (partial.root !== undefined || partial.ops !== undefined || partial.message !== undefined || partial.title !== undefined) {
-            planComplete = true;
-          }
+        }
+        // Mark `planComplete` whenever streaming has moved past the optional `plan` key
+        // (even if `plan` was omitted), preventing wasted 120ms full-prefix reparses.
+        if (!planComplete && passedPlanSection) {
+          planComplete = true;
         }
         if (wantMessage && typeof partial.message === "string") {
           const candidateMsg = partial.message;
@@ -2173,7 +2632,21 @@ async function consumeTextTokenStream(
   }
 
   lifetime.signal.throwIfAborted();
-  let finalObj = parsePartialJsonLoose(accumulated) as Record<string, unknown> | null;
+  const accumulated = scanner.getAccumulated();
+  let finalObj: Record<string, unknown> | null = null;
+  if (scanner.isBalanced()) {
+    try {
+      const parsed: unknown = JSON.parse(accumulated);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        finalObj = parsed as Record<string, unknown>;
+      }
+    } catch {
+      // Fallback to loose parser below
+    }
+  }
+  if (!finalObj) {
+    finalObj = parsePartialJsonLoose(accumulated) as Record<string, unknown> | null;
+  }
   if (!finalObj || typeof finalObj !== "object") {
     // Graceful Q&A fallback: if a `chat` turn returned clean non-JSON prose (no `{}` wrapper),
     // deliver it as a conversational answer with `ops: []` instead of discarding valid prose.
@@ -2191,8 +2664,11 @@ async function consumeTextTokenStream(
   }
 
   const finalPlan = sanitizeWorkerPlan(finalObj.plan);
-  if (finalPlan && JSON.stringify(finalPlan) !== lastPlanJson) {
-    emit("plan", finalPlan);
+  if (finalPlan) {
+    const finalPlanStr = JSON.stringify(finalPlan);
+    if (finalPlanStr !== lastPlanJson) {
+      emit("plan", finalPlan, finalPlanStr);
+    }
   }
   const modelSummary = typeof finalObj.summary === "string" ? finalObj.summary.trim() : "";
 
@@ -2249,7 +2725,7 @@ async function consumeTextTokenStream(
     if (preMediaSerialized !== lastPatchJson) {
       lastPatchJson = preMediaSerialized;
       emittedPatches += 1;
-      emit("map_patch", { partial: councilPayload }, `{"partial":${preMediaSerialized}}`);
+      emit("map_patch", { partial: councilPayload, qualityRepaired: true }, `{"partial":${preMediaSerialized},"qualityRepaired":true}`);
     }
 
     if (req.pendingMediaSearch || (req.searchImages && req.searchImages.length > 0)) {
@@ -2273,9 +2749,10 @@ async function consumeTextTokenStream(
             if (serialized !== lastPatchJson) {
               lastPatchJson = serialized;
               emittedPatches += 1;
-              emit("map_patch", { partial: progressMap }, `{"partial":${serialized}}`);
+              emit("map_patch", { partial: progressMap, qualityRepaired: true }, `{"partial":${serialized},"qualityRepaired":true}`);
             }
           },
+          onStage,
         );
         if (attachedCount > 0) {
           finalPayload = enrichedMap;
@@ -2283,7 +2760,7 @@ async function consumeTextTokenStream(
           if (enrichedSerialized !== lastPatchJson) {
             lastPatchJson = enrichedSerialized;
             emittedPatches += 1;
-            emit("map_patch", { partial: enrichedMap }, `{"partial":${enrichedSerialized}}`);
+            emit("map_patch", { partial: enrichedMap, qualityRepaired: true }, `{"partial":${enrichedSerialized},"qualityRepaired":true}`);
           }
         }
       } catch {
@@ -2336,7 +2813,7 @@ async function consumeTextTokenStream(
     const finalRootTitle = ((finalPayload as { root?: { title?: string } }).root?.title || rootTitle).trim();
     const summary = modelSummary || finalRootTitle;
     emit("message_delta", { delta: summary });
-    emit("done", { summary, appliedCount: Math.max(1, emittedPatches) });
+    emit("done", { summary, appliedCount: Math.max(1, emittedPatches), qualityRepaired: true });
     return;
   }
 
@@ -2448,8 +2925,9 @@ async function consumeTextTokenStream(
       req.cancelPendingMediaSearch?.();
     }
   } else if (req.pendingMediaSearch && req.intent !== "chat" && req.targetTopicId) {
+    const shortcutGraceSignal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(SHORTCUT_MEDIA_GRACE_MS)]);
     try {
-      const media = await abortable(req.pendingMediaSearch, lifetime.signal);
+      const media = await abortable(req.pendingMediaSearch, shortcutGraceSignal);
       lifetime.signal.throwIfAborted();
       const targetTitle = findTopicTitleById(req.context?.outline, req.targetTopicId);
       // Only auto-attach an image on non-chat shortcuts when it actually matches the target node's subject.
@@ -2483,6 +2961,7 @@ async function consumeTextTokenStream(
       }
     } catch {
       if (lifetime.signal.aborted) throw lifetime.signal.reason;
+      req.cancelPendingMediaSearch?.();
       // Progressive media enrichment is best-effort; never fail a completed turn.
     }
   } else if (req.cancelPendingMediaSearch) {
@@ -2514,10 +2993,11 @@ export async function runProOpenAiStream(
   emit: StreamEmit,
   signal: AbortSignal,
   observeText?: (text: string, bytes: number) => void,
+  onStage?: (telemetry: AiStageTelemetry) => void,
 ): Promise<void> {
   return withinAiDeadline(signal, req.locale, (lifetime) => runProAiWithLifetime(env, req, emit, {
     ...lifetime, onText: (text, bytes) => { lifetime.onText(text, bytes); observeText?.(text, bytes); },
-  }));
+  }, onStage));
 }
 
 async function runProAiWithLifetime(
@@ -2525,6 +3005,7 @@ async function runProAiWithLifetime(
   req: GroundedAiRequest,
   emit: StreamEmit,
   lifetime: AiGenerationLifetime,
+  onStage?: (telemetry: AiStageTelemetry) => void,
 ): Promise<void> {
   const { signal } = lifetime;
   const endpoint = resolveModelEndpointForIntent(env, req.intent, {
@@ -2693,7 +3174,7 @@ async function runProAiWithLifetime(
     if (isPitch) {
       await consumePitchTokenStream(tokens, req, emit, lifetime, req.searchResults, req.searchImages, req.researchBrief);
     } else {
-      await consumeTextTokenStream(tokens, req, emit, lifetime, env);
+      await consumeTextTokenStream(tokens, req, emit, lifetime, env, onStage);
     }
     return;
   }
@@ -2724,7 +3205,7 @@ async function runProAiWithLifetime(
   if (isPitch) {
     await consumePitchTokenStream(singleChunk(), req, emit, lifetime, req.searchResults, req.searchImages, req.researchBrief);
   } else {
-    await consumeTextTokenStream(singleChunk(), req, emit, lifetime, env);
+    await consumeTextTokenStream(singleChunk(), req, emit, lifetime, env, onStage);
   }
 }
 

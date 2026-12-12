@@ -18,6 +18,7 @@ import {
   type WorkerAiIntent,
   type WorkerAiRequest,
 } from "../worker/ai-providers.js";
+import { clearSearchCache } from "../worker/ai-search.js";
 import { RequestMetrics } from "../worker/metrics.js";
 import { captureMetrics } from "./fixtures/metrics.js";
 
@@ -36,7 +37,7 @@ beforeAll(async () => {
   }
 });
 afterAll(async () => { await platform?.dispose(); });
-beforeEach(async () => { await platform.env.DB.prepare("DELETE FROM ai_usage_daily").run(); });
+beforeEach(async () => { clearSearchCache(); await platform.env.DB.prepare("DELETE FROM ai_usage_daily").run(); });
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe("Worker Wave 2: Stage 1 Intent Router, Tier A/B/C routing, Tavily decoupling, 6 node prompts & schema fallback", () => {
@@ -1305,8 +1306,9 @@ describe("Worker Wave 2: Stage 1 Intent Router, Tier A/B/C routing, Tavily decou
     expect(events3.some((e) => e.event === "done")).toBe(true);
   });
 
-  it("skips unnecessary Grok media search on pure chat edits while preserving mandatory web search and workspace knowledge continuity", async () => {
+  it("skips unnecessary web and Grok media search on pure chat edits while preserving mandatory web search on factual research_qa turns", async () => {
     clearProviderCapabilityCache();
+    clearSearchCache();
     const jobs: Promise<unknown>[] = [];
     const fetchedBodies: Array<{ url: string; model?: string; tools?: Array<{ type?: string }> }> = [];
 
@@ -1402,8 +1404,40 @@ describe("Worker Wave 2: Stage 1 Intent Router, Tier A/B/C routing, Tavily decou
     expect(text).toContain("event: meta");
     expect(text).toContain('"multiModelCouncilAvailable":false');
     expect(text).toContain("已将左右分支重新平衡");
-    // Mandatory primary web search still ran, while Grok media search (`grok-4.7`) was NOT wasted on a pure layout edit
-    expect(fetchedBodies.some((b) => Array.isArray(b.tools) && b.tools.some((t) => t.type === "web_search" || t.type === "web_search_preview"))).toBe(true);
+    // Pure layout edit skips BOTH wasteful public web search AND Grok media search
+    expect(fetchedBodies.some((b) => Array.isArray(b.tools) && b.tools.some((t) => t.type === "web_search" || t.type === "web_search_preview"))).toBe(false);
+    expect(fetchedBodies.some((b) => b.model === "grok-4.7")).toBe(false);
+
+    // Factual research_qa chat turn STILL runs mandatory primary web search (without wasting Grok image search)
+    fetchedBodies.length = 0;
+    const researchReq = new Request(`${origin}/api/ai/stream`, {
+      method: "POST",
+      headers: { Origin: origin, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        tier: "pro",
+        intent: "chat",
+        prompt: "查一下 Cloudflare Workers 最新价格和免费额度",
+        targetTopicId: "root",
+        locale: "zh",
+        context: {
+          sheetId: "s1",
+          activeTopicId: "root",
+          outline: { id: "root", title: "Cloudflare Workers", children: [{ id: "c1", title: "KV" }] },
+        },
+      }),
+    });
+    const researchRes = await handleAi(
+      researchReq,
+      env,
+      "chat-skip-media-user",
+      "/api/ai/stream",
+      { waitUntil: (p) => { jobs.push(p); } },
+    );
+    const researchText = await researchRes.text();
+    await Promise.all(jobs);
+    expect(researchRes.status).toBe(200);
+    expect(researchText).toContain("event: done");
+    expect(fetchedBodies.some((b) => Array.isArray(b.tools) && b.tools.some((t) => t.type === "web_search_preview"))).toBe(true);
     expect(fetchedBodies.some((b) => b.model === "grok-4.7")).toBe(false);
   });
 });

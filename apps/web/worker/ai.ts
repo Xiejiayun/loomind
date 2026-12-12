@@ -4,6 +4,7 @@ import { isChineseLocale, normalizeLocale } from "@mindmap/core/i18n";
 import { HttpError, json, readJson, requireOrigin, securityHeaders } from "./http.js";
 import {
   hasGrokMediaSearchConfig,
+  isImageSearchRequired,
   searchWithProGateway,
 } from "./ai-search.js";
 import { buildDegradedPitchGapResult } from "./ai-pitch.js";
@@ -323,6 +324,154 @@ async function refundQuota(
   } catch {
     // Best-effort refund
   }
+}
+
+const FACTUAL_WEB_CUE_RE = /(?:最新|查一下|搜索|联网|调研|官网|官方|价格|定价|收费|门票|时间|版本|基准|对比|数据|政策|攻略|规范|标准|案例|\b(?:latest|search|lookup|look\s+up|research|official|pricing|price|benchmark|metrics?|stats?|spec(?:s|ification)?|docs?|documentation|changelog|version|compare|comparison|202[5-9])\b)/i;
+const VISUAL_SUBJECT_CUE_RE = /(?:图|图片|配图|照片|实拍|画作|作品|建筑|景点|博物馆|艺术|设计|地形|风景|人物|物种|汽车|产品|海报|架构图|示意图|\b(?:image|images|photo|photos|picture|pictures|visual|visuals|artwork|paintings?|museum|gallery|landmark|architecture|travel|city|species|diagram|illustration|monet|van\s+gogh|nasa|mars|artemis|webb)\b)/i;
+const STRUCTURAL_NO_WEB_INTENTS = new Set<WorkerAiIntent>(["restyle", "summarize", "cluster"]);
+
+export interface WebSearchDecision {
+  shouldSearch: boolean;
+  includeMediaSearch: boolean;
+  includeXSearch: boolean;
+  reason:
+    | "search_disabled"
+    | "sources_only"
+    | "research_off"
+    | "structural_intent"
+    | "pure_map_edit"
+    | "pitch_non_web"
+    | "required_factual";
+}
+
+/**
+ * Intent-aware public web & Grok media search gate.
+ * Applies uniformly across all signed-in users (zero user discrimination): skips wasteful
+ * public web/image searches on pure canvas/structural/editorial operations, `sources_only`,
+ * and explicit `researchMode: "off"`, while preserving mandatory fresh web search (and full
+ * `PRO_WEB_SEARCH_REQUIRED` verification & refunds) for open-world factual generation,
+ * research Q&A, deepDive, critique, diverge, pitch gap research, and factual expansions.
+ */
+export function resolveWebSearchDecision(
+  req: WorkerAiRequest,
+  options: {
+    webSearchRequired: boolean;
+    effectiveResearchMode?: "auto" | "deep" | "off";
+    effectiveGroundingPolicy?: "none" | "user_sources_only" | "web_verify";
+    chatRouted?: { chatMode: string; needsMediaSearch: boolean };
+    mandatoryImageSearch?: boolean;
+  },
+): WebSearchDecision {
+  if (!options.webSearchRequired) {
+    return { shouldSearch: false, includeMediaSearch: false, includeXSearch: false, reason: "search_disabled" };
+  }
+
+  const isPitchGapResearch = req.intent === "pitch_research_gap";
+  const isDeep = req.intent === "deepDive" || options.effectiveResearchMode === "deep";
+  const hasUserSourcePassages = Boolean(req.sourcePassages && req.sourcePassages.length > 0);
+  const mandatoryImageSearch = Boolean(options.mandatoryImageSearch);
+
+  // 1. Source-isolated tasks strictly obey `sources_only` vs `sources_plus_web`
+  if (req.sourceTask) {
+    if (req.sourceTask.mode === "sources_only") {
+      return { shouldSearch: false, includeMediaSearch: false, includeXSearch: false, reason: "sources_only" };
+    }
+    return {
+      shouldSearch: true,
+      includeMediaSearch: mandatoryImageSearch || req.intent === "generate_map",
+      includeXSearch: isDeep || req.intent === "critique" || req.intent === "diverge",
+      reason: "required_factual",
+    };
+  }
+
+  // 2. Pitch gap research always requires fresh web search (text-only; no Grok image search)
+  if (isPitchGapResearch) {
+    return {
+      shouldSearch: true,
+      includeMediaSearch: mandatoryImageSearch,
+      includeXSearch: isDeep,
+      reason: "required_factual",
+    };
+  }
+
+  // 3. Explicit `researchMode: "off"` skips public web search (unless deep was requested)
+  if (options.effectiveResearchMode === "off") {
+    return { shouldSearch: false, includeMediaSearch: false, includeXSearch: false, reason: "research_off" };
+  }
+
+  // 4. User-attached sources in `user_sources_only` mode skip public web search unless Deep Research is requested
+  if (!isDeep && hasUserSourcePassages && options.effectiveGroundingPolicy === "user_sources_only") {
+    return { shouldSearch: false, includeMediaSearch: false, includeXSearch: false, reason: "sources_only" };
+  }
+
+  // 5. Pitch outline / synthesize / slide_op only search public web when `opt_in_web` or Deep Research
+  if (isPitchAiIntent(req.intent)) {
+    const optInWeb = req.pitchPayload?.intent.groundingMode === "opt_in_web";
+    if (!optInWeb && !isDeep) {
+      return { shouldSearch: false, includeMediaSearch: false, includeXSearch: false, reason: "pitch_non_web" };
+    }
+    const wantsPitchImages =
+      mandatoryImageSearch ||
+      ((req.intent === "pitch_synthesize" || req.intent === "pitch_slide_op") && optInWeb);
+    return {
+      shouldSearch: true,
+      includeMediaSearch: wantsPitchImages,
+      includeXSearch: isDeep,
+      reason: "required_factual",
+    };
+  }
+
+  // 6. Pure structural/editorial canvas operations never need public web search (unless user forces `deep`)
+  if (!isDeep && STRUCTURAL_NO_WEB_INTENTS.has(req.intent)) {
+    return { shouldSearch: false, includeMediaSearch: false, includeXSearch: false, reason: "structural_intent" };
+  }
+
+  // 7. `tasks` and `elaborateNote` operate on existing canvas context unless prompt explicitly asks for web/factual verification or `deep`
+  if (!isDeep && (req.intent === "tasks" || req.intent === "elaborateNote")) {
+    const needsFactualLookup = FACTUAL_WEB_CUE_RE.test(req.prompt) || options.effectiveGroundingPolicy === "web_verify";
+    if (!needsFactualLookup) {
+      return { shouldSearch: false, includeMediaSearch: false, includeXSearch: false, reason: "structural_intent" };
+    }
+    return {
+      shouldSearch: true,
+      includeMediaSearch: mandatoryImageSearch,
+      includeXSearch: false,
+      reason: "required_factual",
+    };
+  }
+
+  // 8. Pure canvas `map_edit` chat turns skip both web search and Grok image search (unless `deep`)
+  if (!isDeep && req.intent === "chat" && options.chatRouted?.chatMode === "map_edit") {
+    return { shouldSearch: false, includeMediaSearch: false, includeXSearch: false, reason: "pure_map_edit" };
+  }
+
+  // 9. Factual / open-world intents run verified web search; gate Grok image search strictly to visually relevant intents
+  const includeXSearch = Boolean(
+    isDeep ||
+    req.intent === "critique" ||
+    req.intent === "diverge" ||
+    options.chatRouted?.chatMode === "critique" ||
+    options.chatRouted?.chatMode === "diverge",
+  );
+  let includeMediaSearch = mandatoryImageSearch;
+  if (!includeMediaSearch) {
+    if (req.intent === "generate_map") {
+      includeMediaSearch = true;
+    } else if (req.intent === "chat") {
+      includeMediaSearch = Boolean(options.chatRouted?.needsMediaSearch);
+    } else if (req.intent === "deepDive" || req.intent === "expand") {
+      includeMediaSearch = isDeep || VISUAL_SUBJECT_CUE_RE.test(req.prompt);
+    } else {
+      includeMediaSearch = false;
+    }
+  }
+
+  return {
+    shouldSearch: true,
+    includeMediaSearch,
+    includeXSearch,
+    reason: "required_factual",
+  };
 }
 
 function buildConfigStatus(env: Env) {
@@ -831,8 +980,12 @@ export async function handleAi(
           emit("meta", { ...meta, ...(sourceTaskReceipt ? { sourceTask: sourceTaskReceipt } : {}) });
           emit("status", { stage: "connecting" });
 
+          const routerStartedAt = performance.now();
           const routed = req.intent === "generate_map" ? await routeGenerateMapIntent(env, req, signal) : undefined;
           const chatRouted = req.intent === "chat" && !status.isMock ? await routeChatIntent(env, req, signal) : undefined;
+          const routerMs = routed || chatRouted ? Math.round(performance.now() - routerStartedAt) : -1;
+          const routerModelUsed = Boolean(routed?.routerUsedModel || chatRouted?.routerUsedModel);
+          measurement?.stage({ routerMs, routerModelUsed });
           const intentSpec = routed?.spec;
           if (routed) {
             measurement?.intent({
@@ -884,19 +1037,15 @@ export async function handleAi(
             intentSpec?.groundingPolicy ??
             req.confirmedIntentSpec?.groundingPolicy ??
             req.userIntentHints?.groundingPolicy;
-          const hasUserSourcePassages = Boolean(req.sourcePassages && req.sourcePassages.length > 0);
-          const isPitchSourcesOnly =
-            isPitchAiIntent(req.intent) &&
-            req.intent !== "pitch_research_gap" &&
-            req.pitchPayload?.intent.groundingMode !== "opt_in_web" &&
-            effectiveResearchMode !== "deep";
-          // Honor Sources Only when user materials are attached (or non-gap Pitch is in map_only / with_sources mode)
-          // unless Deep Research was explicitly requested. Legacy `researchMode: "off"` without user sources still
-          // runs mandatory web search when `webSearchRequired` is true.
-          const skipWebSearchForUserSources = req.sourceTask ? req.sourceTask.mode === "sources_only" :
-            !isPitchGapResearch &&
-            effectiveResearchMode !== "deep" &&
-            ((hasUserSourcePassages && effectiveGroundingPolicy === "user_sources_only") || isPitchSourcesOnly);
+          const searchDecision = resolveWebSearchDecision(req, {
+            webSearchRequired: status.webSearchRequired,
+            effectiveResearchMode,
+            effectiveGroundingPolicy,
+            chatRouted,
+            mandatoryImageSearch: isImageSearchRequired(env),
+          });
+          const skipWebSearchForUserSources =
+            searchDecision.reason === "sources_only" || searchDecision.reason === "pitch_non_web";
 
           // Launch personal cross-map workspace knowledge lookup in parallel with web search so
           // both `generate_map` and `chat` / `deepDive` get cross-map continuity at zero added latency.
@@ -932,15 +1081,12 @@ export async function handleAi(
             searchQuery: intentSpec?.searchQuery ?? chatRouted?.searchQuery,
             searchAngles: intentSpec?.searchAngles ?? chatRouted?.searchAngles,
             researchMode: effectiveResearchMode,
-            ...(chatRouted
-              ? {
-                  includeMediaSearch: chatRouted.needsMediaSearch,
-                  includeXSearch: chatRouted.chatMode === "critique" || chatRouted.chatMode === "diverge",
-                }
-              : {}),
+            includeMediaSearch: searchDecision.includeMediaSearch,
+            includeXSearch: searchDecision.includeXSearch,
             ctx,
           };
-          const searchPromise = status.webSearchRequired && !skipWebSearchForUserSources
+          const searchStartedAt = performance.now();
+          const searchPromise = searchDecision.shouldSearch
             ? searchWithProGateway(env, req, emit, signal, {
                 ...searchOptions,
                 searchQuery: intentSpec?.searchQuery ?? intentSpec?.topic ?? chatRouted?.searchQuery,
@@ -948,6 +1094,22 @@ export async function handleAi(
             : Promise.resolve(undefined);
 
           const [requiredSearch, relatedKnowledge] = await Promise.all([searchPromise, knowledgePromise]);
+          const searchMs = searchDecision.shouldSearch ? Math.round(performance.now() - searchStartedAt) : -1;
+          measurement?.stage({
+            searchMs,
+            webSearchUsed: Boolean(requiredSearch?.usedWebSearch),
+            webCacheHit: Boolean(requiredSearch?.webCacheHit),
+            mediaSearchUsed: Boolean(requiredSearch?.usedImageSearch || requiredSearch?.pendingMediaSearch),
+            mediaCacheHit: Boolean(requiredSearch?.mediaCacheHit),
+          });
+          if (requiredSearch?.pendingMediaSearch) {
+            void requiredSearch.pendingMediaSearch.then((mediaOutcome) => {
+              measurement?.stage({
+                imageSearchMs: mediaOutcome.durationMs ?? -1,
+                mediaCacheHit: Boolean(mediaOutcome.cacheHit),
+              });
+            }).catch(() => {});
+          }
           if (requiredSearch) {
             measurement?.intent({ groundingUsed: "web_search" });
           } else if (skipWebSearchForUserSources && !status.isMock) {
@@ -1059,6 +1221,7 @@ export async function handleAi(
                   emit,
                   signal,
                   observeText,
+                  (stage) => measurement?.stage(stage),
                 );
               } finally {
                 requiredSearch?.cancelPendingMediaSearch?.();

@@ -685,6 +685,38 @@ export function buildDeterministicIntentSpec(req: WorkerAiRequest): IntentRouter
   };
 }
 
+export function shouldSkipGenerateMapRouterModel(
+  req: WorkerAiRequest,
+  baseline: IntentRouterResult,
+): boolean {
+  if (
+    req.confirmedIntentSpec ||
+    req.approvedOutline ||
+    req.clarificationAnswers ||
+    req.steer
+  ) {
+    return true;
+  }
+  // Tier B (clarify) and Tier C (outline_draft) exit immediately without running generation
+  // or web search, so calling an external LLM router only adds latency and cost.
+  if (baseline.routeTier === "B" || baseline.routeTier === "C") {
+    return true;
+  }
+  // Source-isolated tasks have an explicit contract (sources_only / sources_plus_web); no router needed.
+  if (req.sourceTask) {
+    return true;
+  }
+  // When user explicitly turned research off and provided explicit structure/archetype hints, deterministic spec is exact.
+  const explicitResearchMode = req.researchMode ?? req.userIntentHints?.researchMode;
+  if (
+    explicitResearchMode === "off" &&
+    Boolean(req.userIntentHints?.goalArchetype || req.userIntentHints?.structure)
+  ) {
+    return true;
+  }
+  return false;
+}
+
 /**
  * Optional Stage 1 LLM-assisted intent refinement (only invoked when `env.PRO_ROUTER_MODEL`
  * is explicitly configured so existing single-LLM-call workflows and tests retain zero extra latency
@@ -697,7 +729,7 @@ export async function routeGenerateMapIntent(
 ): Promise<IntentRouterResult> {
   const baseline = buildDeterministicIntentSpec(req);
 
-  // Skip LLM router call when already confirmed, in mock mode, or when no dedicated PRO_ROUTER_MODEL is configured
+  // Skip LLM router call when deterministic routing is already conclusive or no PRO_ROUTER_MODEL is configured
   const dedicatedRouterModel = env.PRO_ROUTER_MODEL?.trim();
   const routerBaseUrl = (env.PRO_ROUTER_BASE_URL?.trim() || env.PRO_LLM_BASE_URL?.trim() || "").replace(/\/+$/, "");
   const routerApiKey = env.PRO_ROUTER_API_KEY?.trim() || env.PRO_LLM_API_KEY?.trim() || "";
@@ -705,10 +737,7 @@ export async function routeGenerateMapIntent(
     !dedicatedRouterModel ||
     !routerBaseUrl ||
     !routerApiKey ||
-    req.confirmedIntentSpec ||
-    req.approvedOutline ||
-    req.clarificationAnswers ||
-    req.steer
+    shouldSkipGenerateMapRouterModel(req, baseline)
   ) {
     return baseline;
   }
@@ -954,6 +983,38 @@ export function buildDeterministicChatRoute(req: WorkerAiRequest): ChatRouteResu
   };
 }
 
+const CHAT_REFERENTIAL_RE = /(?:这个|当前|该节点|这个分支|刚才|上面|这里|它|它们|这几个|那个|\b(?:this|that|here|current|above|it|them|these|those)\b)/i;
+
+export function shouldSkipChatRouterModel(
+  req: WorkerAiRequest,
+  baseline: ChatRouteResult,
+): boolean {
+  const prompt = req.prompt.trim();
+  if (!prompt) return true;
+  if (req.sourceTask) return true;
+  const deep = req.researchMode === "deep" || req.userIntentHints?.researchMode === "deep";
+  if (deep) return false;
+  // Unambiguous pure structural/layout edits (no research or media cues) never benefit from an extra LLM router turn.
+  if (
+    baseline.chatMode === "map_edit" &&
+    CHAT_PURE_EDIT_RE.test(prompt) &&
+    !CHAT_RESEARCH_RE.test(prompt) &&
+    !CHAT_MEDIA_REQUEST_RE.test(prompt) &&
+    !CHAT_QA_RE.test(prompt)
+  ) {
+    return true;
+  }
+  // Explicit non-referential media/critique/diverge commands already have exact deterministic routing.
+  if (
+    (baseline.chatMode === "media_request" || baseline.chatMode === "critique" || baseline.chatMode === "diverge") &&
+    !CHAT_REFERENTIAL_RE.test(prompt) &&
+    prompt.length >= 6
+  ) {
+    return true;
+  }
+  return false;
+}
+
 /**
  * Optional Stage 1 fast router for `chat` turns when `PRO_ROUTER_MODEL` is configured.
  * Classifies sub-intent, refines contextual search queries using the selected node & history,
@@ -968,7 +1029,12 @@ export async function routeChatIntent(
   const dedicatedRouterModel = env.PRO_ROUTER_MODEL?.trim();
   const routerBaseUrl = (env.PRO_ROUTER_BASE_URL?.trim() || env.PRO_LLM_BASE_URL?.trim() || "").replace(/\/+$/, "");
   const routerApiKey = env.PRO_ROUTER_API_KEY?.trim() || env.PRO_LLM_API_KEY?.trim() || "";
-  if (!dedicatedRouterModel || !routerBaseUrl || !routerApiKey || !req.prompt.trim()) {
+  if (
+    !dedicatedRouterModel ||
+    !routerBaseUrl ||
+    !routerApiKey ||
+    shouldSkipChatRouterModel(req, baseline)
+  ) {
     return baseline;
   }
 
