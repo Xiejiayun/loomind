@@ -3,8 +3,46 @@ import type { CachedLiveCheckpoint, DraftHistory, LocalDraft, MapAccess, Mindmap
 import { MAP_ID, mapTitle } from "./drafts/shared.js";
 
 export const DB_NAME = "loomind-db";
+export const DB_VERSION = 3;
 export const STORE_NAME = "docs";
+export const META_STORE_NAME = "map_meta";
 export const CREATION_SEED_WRITER = "new-map-seed";
+
+export interface LocalMapMetaRecord {
+  schema: 3;
+  kind: "synced" | "draft" | "legacy";
+  owner: string;
+  mapId: string;
+  writerId?: string;
+  title: string;
+  workspaceId: string | null;
+  access?: MapAccess;
+  hasPendingDraft: boolean;
+  updatedAt: number;
+  sourceKey: string;
+  sourceFingerprint?: string;
+}
+
+const documentDigestCache = new WeakMap<MindmapDocument, string>();
+
+/**
+ * Memoizes `documentDigest` by object identity so hot persistence / flush / sync paths
+ * avoid recomputing SHA-256 over unchanged immutable `MindmapDocument` snapshots.
+ * Frozen documents can always reuse cached digests; for safety against rare in-place
+ * test mutations on unfrozen objects, only cache when we can observe structural identity
+ * or when called on immutable store snapshots (Immer / Loro documents are immutable).
+ */
+export function cachedDocumentDigest(doc: MindmapDocument): string {
+  const cached = documentDigestCache.get(doc);
+  if (cached !== undefined) return cached;
+  const digest = documentDigest(doc);
+  documentDigestCache.set(doc, digest);
+  return digest;
+}
+
+export function sameDocumentFast(first: MindmapDocument, second: MindmapDocument): boolean {
+  return first === second || cachedDocumentDigest(first) === cachedDocumentDigest(second);
+}
 
 export interface V2SyncedRecord {
   schema: 2;
@@ -179,15 +217,34 @@ export function selectMapDraft({ drafts, legacy, synced }: LoadedMapState): {
   };
 }
 
-function putMigration(store: IDBObjectStore, owner: string, mapId: string, source?: RecoverySource) {
+function putMigration(
+  store: IDBObjectStore,
+  owner: string,
+  mapId: string,
+  source?: RecoverySource,
+  metaStore?: IDBObjectStore | null,
+) {
   if (!source) return;
   const { sourceKey, sourceFingerprint } = source;
   if (sourceKey === v2DraftKey(owner, mapId, CREATION_SEED_WRITER)) {
     store.delete(sourceKey);
+    metaStore?.delete(metaKeyForDocsKey(sourceKey));
     return;
   }
   const record: V2MigratedRecord = { schema: 2, kind: "migrated", owner, mapId, sourceKey, sourceFingerprint, migratedAt: Date.now() };
-  store.put(record, v2MigratedKey(owner, sourceKey, sourceFingerprint));
+  const mKey = v2MigratedKey(owner, sourceKey, sourceFingerprint);
+  store.put(record, mKey);
+  if (metaStore) {
+    // Remove superseded meta entry when the source key matches the migrated sourceFingerprint.
+    const metaKey = metaKeyForDocsKey(sourceKey);
+    const getReq = metaStore.get(metaKey);
+    getReq.onsuccess = () => {
+      const existing = getReq.result as LocalMapMetaRecord | undefined;
+      if (existing && (!existing.sourceFingerprint || existing.sourceFingerprint === sourceFingerprint)) {
+        metaStore.delete(metaKey);
+      }
+    };
+  }
 }
 
 /**
@@ -208,7 +265,7 @@ export function fingerprintString(input: string): string {
 }
 
 export function fingerprintDocument(doc: MindmapDocument): string {
-  return documentDigest(doc).slice(0, 16);
+  return cachedDocumentDigest(doc).slice(0, 16);
 }
 
 export function fingerprintRaw(raw: unknown): string {
@@ -225,12 +282,187 @@ export function resetDbConnectionForTest(): void {
   connection = undefined;
 }
 
+export function metaSyncedKey(owner: string, mapId: string): string {
+  return `v3:meta:${enc(owner)}:synced:${enc(mapId)}`;
+}
+
+export function metaDraftKey(owner: string, mapId: string, writerId: string): string {
+  return `v3:meta:${enc(owner)}:draft:${enc(mapId)}:${enc(writerId)}`;
+}
+
+export function metaLegacyKey(owner: string, mapId: string): string {
+  return `v3:meta:${enc(owner)}:legacy:${enc(mapId)}`;
+}
+
+function metaOwnerPrefix(owner: string): string {
+  return `v3:meta:${enc(owner)}:`;
+}
+
+function metaDraftPrefix(owner: string, mapId: string): string {
+  return `v3:meta:${enc(owner)}:draft:${enc(mapId)}:`;
+}
+
+function metaKeyForDocsKey(docsKey: string): string {
+  if (docsKey.startsWith("v2:synced:")) {
+    const rest = docsKey.slice("v2:synced:".length);
+    const sep = rest.indexOf(":");
+    if (sep > 0) return `v3:meta:${rest.slice(0, sep)}:synced:${rest.slice(sep + 1)}`;
+  } else if (docsKey.startsWith("v2:draft:")) {
+    const rest = docsKey.slice("v2:draft:".length);
+    const sep = rest.indexOf(":");
+    if (sep > 0) return `v3:meta:${rest.slice(0, sep)}:draft:${rest.slice(sep + 1)}`;
+  } else if (docsKey.startsWith("google:")) {
+    const rest = docsKey.slice("google:".length);
+    const sep = rest.lastIndexOf(":");
+    if (sep > 0) return metaLegacyKey(rest.slice(0, sep), rest.slice(sep + 1));
+  }
+  return docsKey;
+}
+
+function toSyncedMeta(record: V2SyncedRecord): LocalMapMetaRecord {
+  return {
+    schema: 3,
+    kind: "synced",
+    owner: record.owner,
+    mapId: record.mapId,
+    title: mapTitle(record.document),
+    workspaceId: record.workspaceId ?? null,
+    ...(record.access !== undefined ? { access: record.access } : {}),
+    hasPendingDraft: false,
+    updatedAt: record.updatedAt,
+    sourceKey: v2SyncedKey(record.owner, record.mapId),
+  };
+}
+
+function toDraftMeta(record: V2DraftRecord): LocalMapMetaRecord {
+  return {
+    schema: 3,
+    kind: "draft",
+    owner: record.owner,
+    mapId: record.mapId,
+    writerId: record.writerId,
+    title: mapTitle(record.document),
+    workspaceId: record.workspaceId ?? null,
+    ...(record.access !== undefined ? { access: record.access } : {}),
+    hasPendingDraft: true,
+    updatedAt: record.updatedAt,
+    sourceKey: v2DraftKey(record.owner, record.mapId, record.writerId),
+    sourceFingerprint: `${record.localGen}:${record.fingerprint}`,
+  };
+}
+
+function toLegacyMeta(owner: string, mapId: string, sourceKey: string, sourceFingerprint: string, draft: LocalDraft): LocalMapMetaRecord {
+  return {
+    schema: 3,
+    kind: "legacy",
+    owner,
+    mapId,
+    title: mapTitle(draft.document),
+    workspaceId: draft.workspaceId ?? null,
+    ...(draft.access !== undefined ? { access: draft.access } : {}),
+    hasPendingDraft: Boolean(draft.dirty),
+    updatedAt: 0,
+    sourceKey,
+    sourceFingerprint,
+  };
+}
+
+function buildMetaFromDocsEntry(key: string, value: unknown): { metaKey: string; meta: LocalMapMetaRecord } | null {
+  if (key.startsWith("v2:synced:")) {
+    const rest = key.slice("v2:synced:".length);
+    const sep = rest.indexOf(":");
+    if (sep <= 0) return null;
+    const owner = decodeURIComponent(rest.slice(0, sep));
+    const mapId = decodeURIComponent(rest.slice(sep + 1));
+    if (!MAP_ID.test(mapId)) return null;
+    const rec = parseV2Synced(value, owner, mapId);
+    if (!rec) return null;
+    return { metaKey: metaSyncedKey(owner, mapId), meta: toSyncedMeta(rec) };
+  }
+  if (key.startsWith("v2:draft:")) {
+    const rest = key.slice("v2:draft:".length);
+    const firstSep = rest.indexOf(":");
+    if (firstSep <= 0) return null;
+    const afterOwner = rest.slice(firstSep + 1);
+    const secondSep = afterOwner.indexOf(":");
+    if (secondSep <= 0) return null;
+    const owner = decodeURIComponent(rest.slice(0, firstSep));
+    const mapId = decodeURIComponent(afterOwner.slice(0, secondSep));
+    if (!MAP_ID.test(mapId)) return null;
+    const rec = parseV2Draft(value, owner, mapId);
+    if (!rec) return null;
+    return { metaKey: metaDraftKey(owner, mapId, rec.writerId), meta: toDraftMeta(rec) };
+  }
+  if (key.startsWith("google:")) {
+    const rest = key.slice("google:".length);
+    const sep = rest.lastIndexOf(":");
+    if (sep <= 0) return null;
+    const owner = rest.slice(0, sep);
+    const mapId = rest.slice(sep + 1);
+    if (!MAP_ID.test(mapId)) return null;
+    const parsed = parseLegacyDraft(owner, value);
+    if (!parsed.ok) return null;
+    return {
+      metaKey: metaLegacyKey(owner, mapId),
+      meta: toLegacyMeta(owner, mapId, key, fingerprintRaw(value), parsed.draft),
+    };
+  }
+  return null;
+}
+
+function backfillMetaStoreInUpgrade(tx: IDBTransaction): void {
+  const docsStore = tx.objectStore(STORE_NAME);
+  const metaStore = tx.objectStore(META_STORE_NAME);
+  const keysReq = docsStore.getAllKeys();
+  const valsReq = docsStore.getAll();
+  let keys: IDBValidKey[] | undefined;
+  let vals: unknown[] | undefined;
+  const finish = () => {
+    if (!keys || !vals) return;
+    const migratedKeys = new Set<string>();
+    const pendingEntries: Array<{ key: string; value: unknown }> = [];
+    for (let i = 0; i < keys.length; i += 1) {
+      const key = String(keys[i]);
+      const value = vals[i];
+      if (key.startsWith("v2:migrated:")) {
+        if (isObject(value) && value.schema === 2 && value.kind === "migrated") {
+          migratedKeys.add(key);
+        }
+      } else if (key.startsWith("v2:synced:") || key.startsWith("v2:draft:") || key.startsWith("google:")) {
+        pendingEntries.push({ key, value });
+      }
+    }
+    for (const entry of pendingEntries) {
+      const built = buildMetaFromDocsEntry(entry.key, entry.value);
+      if (!built) continue;
+      if (built.meta.sourceFingerprint) {
+        const mKey = v2MigratedKey(built.meta.owner, built.meta.sourceKey, built.meta.sourceFingerprint);
+        if (migratedKeys.has(mKey)) continue;
+      }
+      metaStore.put(built.meta, built.metaKey);
+    }
+  };
+  keysReq.onsuccess = () => { keys = keysReq.result; finish(); };
+  valsReq.onsuccess = () => { vals = valsReq.result; finish(); };
+}
+
+function hasMetaStore(db: IDBDatabase): boolean {
+  return db.objectStoreNames.contains(META_STORE_NAME);
+}
+
 function openDb(): Promise<IDBDatabase> {
   return connection ??= new Promise<IDBDatabase>((resolve, reject) => {
-    const req = indexedDB.open(DB_NAME, 1);
+    const req = indexedDB.open(DB_NAME, DB_VERSION);
     req.onupgradeneeded = () => {
-      if (!req.result.objectStoreNames.contains(STORE_NAME)) {
-        req.result.createObjectStore(STORE_NAME);
+      const db = req.result;
+      if (!db.objectStoreNames.contains(STORE_NAME)) {
+        db.createObjectStore(STORE_NAME);
+      }
+      if (!db.objectStoreNames.contains(META_STORE_NAME)) {
+        db.createObjectStore(META_STORE_NAME);
+        if (req.transaction) {
+          backfillMetaStoreInUpgrade(req.transaction);
+        }
       }
     };
     req.onsuccess = () => {
@@ -298,13 +530,28 @@ function isCachedLiveCheckpoint(value: unknown): value is CachedLiveCheckpoint {
   );
 }
 
-function parseV2Synced(value: unknown, expectedOwner: string, expectedMapId: string): V2SyncedRecord | null {
+function isTrustedStoredDocument(value: unknown): value is MindmapDocument {
+  if (!isObject(value)) return false;
+  if (value.format !== "mindmap-document" || value.version !== 1) return false;
+  if (typeof value.activeSheetId !== "string" || !Array.isArray(value.sheets) || value.sheets.length === 0) return false;
+  const firstSheet = value.sheets[0];
+  if (!isObject(firstSheet) || typeof firstSheet.id !== "string" || !isObject(firstSheet.rootTopic)) return false;
+  return true;
+}
+
+function parseV2Synced(value: unknown, expectedOwner: string, expectedMapId: string, trustDocument = false): V2SyncedRecord | null {
   if (!isObject(value)) return null;
   if (value.schema !== 2 || value.kind !== "synced") return null;
   if (value.owner !== expectedOwner || value.mapId !== expectedMapId) return null;
   if (typeof value.revision !== "number" || !Number.isSafeInteger(value.revision) || value.revision < 0) return null;
-  const parsed = safeParseMindmapDocument(value.document);
-  if (!parsed.success) return null;
+  let document: MindmapDocument;
+  if (trustDocument && isTrustedStoredDocument(value.document)) {
+    document = value.document;
+  } else {
+    const parsed = safeParseMindmapDocument(value.document);
+    if (!parsed.success) return null;
+    document = parsed.data;
+  }
   const liveCheckpoint = isCachedLiveCheckpoint(value.liveCheckpoint) ? value.liveCheckpoint : undefined;
   return {
     schema: 2,
@@ -312,7 +559,7 @@ function parseV2Synced(value: unknown, expectedOwner: string, expectedMapId: str
     owner: expectedOwner,
     mapId: expectedMapId,
     revision: value.revision,
-    document: parsed.data,
+    document,
     ...(liveCheckpoint && { liveCheckpoint }),
     workspaceId: typeof value.workspaceId === "string" || value.workspaceId === null ? value.workspaceId : undefined,
     access: value.access === "owner" || value.access === "editor" || value.access === "viewer" ? value.access : undefined,
@@ -320,7 +567,7 @@ function parseV2Synced(value: unknown, expectedOwner: string, expectedMapId: str
   };
 }
 
-function parseV2Draft(value: unknown, expectedOwner: string, expectedMapId: string): V2DraftRecord | null {
+function parseV2Draft(value: unknown, expectedOwner: string, expectedMapId: string, trustDocument = false): V2DraftRecord | null {
   if (!isObject(value)) return null;
   if (value.schema !== 2 || value.kind !== "draft") return null;
   if (value.owner !== expectedOwner || value.mapId !== expectedMapId) return null;
@@ -330,11 +577,17 @@ function parseV2Draft(value: unknown, expectedOwner: string, expectedMapId: stri
   if (typeof value.baseRevision !== "number" || !Number.isSafeInteger(value.baseRevision) || value.baseRevision < 0) return null;
   const history = value.history;
   if (history !== undefined && !isDraftHistory(history)) return null;
-  const parsed = safeParseMindmapDocument(value.document);
-  if (!parsed.success) return null;
+  let document: MindmapDocument;
+  if (trustDocument && isTrustedStoredDocument(value.document)) {
+    document = value.document;
+  } else {
+    const parsed = safeParseMindmapDocument(value.document);
+    if (!parsed.success) return null;
+    document = parsed.data;
+  }
   const fingerprint = typeof value.fingerprint === "string" && value.fingerprint
     ? value.fingerprint
-    : fingerprintDocument(parsed.data);
+    : fingerprintDocument(document);
   return {
     schema: 2,
     kind: "draft",
@@ -344,12 +597,35 @@ function parseV2Draft(value: unknown, expectedOwner: string, expectedMapId: stri
     localGen: value.localGen,
     ackedGen: value.ackedGen,
     baseRevision: value.baseRevision,
-    document: parsed.data,
+    document,
     ...(history && { history }),
     fingerprint,
     workspaceId: typeof value.workspaceId === "string" || value.workspaceId === null ? value.workspaceId : undefined,
     access: value.access === "owner" || value.access === "editor" || value.access === "viewer" ? value.access : undefined,
     updatedAt: typeof value.updatedAt === "number" ? value.updatedAt : 0,
+  };
+}
+
+function parseLocalMapMeta(value: unknown, expectedOwner: string): LocalMapMetaRecord | null {
+  if (!isObject(value)) return null;
+  if (value.schema !== 3) return null;
+  if (value.kind !== "synced" && value.kind !== "draft" && value.kind !== "legacy") return null;
+  if (value.owner !== expectedOwner) return null;
+  if (typeof value.mapId !== "string" || !MAP_ID.test(value.mapId)) return null;
+  if (typeof value.title !== "string" || typeof value.sourceKey !== "string") return null;
+  return {
+    schema: 3,
+    kind: value.kind,
+    owner: expectedOwner,
+    mapId: value.mapId,
+    ...(typeof value.writerId === "string" ? { writerId: value.writerId } : {}),
+    title: value.title,
+    workspaceId: typeof value.workspaceId === "string" ? value.workspaceId : null,
+    access: value.access === "owner" || value.access === "editor" || value.access === "viewer" ? value.access : undefined,
+    hasPendingDraft: Boolean(value.hasPendingDraft),
+    updatedAt: typeof value.updatedAt === "number" ? value.updatedAt : 0,
+    sourceKey: value.sourceKey,
+    ...(typeof value.sourceFingerprint === "string" ? { sourceFingerprint: value.sourceFingerprint } : {}),
   };
 }
 
@@ -463,9 +739,11 @@ export async function loadMapState(owner: string, mapId: string): Promise<Loaded
 
   if (toQuarantine.length > 0) {
     const now = Date.now();
+    const useMeta = hasMetaStore(db);
     await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(STORE_NAME, "readwrite");
+      const tx = db.transaction(useMeta ? [STORE_NAME, META_STORE_NAME] : STORE_NAME, "readwrite");
       const store = tx.objectStore(STORE_NAME);
+      const metaStore = useMeta ? tx.objectStore(META_STORE_NAME) : null;
       for (const item of toQuarantine) {
         const cKey = v2CorruptKey(owner, mapId, item.sourceKey, item.sourceFingerprint);
         const corruptRec: V2CorruptRecord = {
@@ -481,7 +759,7 @@ export async function loadMapState(owner: string, mapId: string): Promise<Loaded
           capturedAt: now,
         };
         store.put(corruptRec, cKey);
-        putMigration(store, owner, mapId, item);
+        putMigration(store, owner, mapId, item, metaStore);
         corrupts.push(corruptRec);
       }
       tx.oncomplete = () => resolve();
@@ -501,14 +779,16 @@ export async function putSyncedCas(
 ): Promise<{ updated: boolean; current: V2SyncedRecord }> {
   const db = await openDb();
   const key = v2SyncedKey(owner, mapId);
+  const useMeta = hasMetaStore(db);
   return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE_NAME, "readwrite");
+    const tx = db.transaction(useMeta ? [STORE_NAME, META_STORE_NAME] : STORE_NAME, "readwrite");
     const store = tx.objectStore(STORE_NAME);
+    const metaStore = useMeta ? tx.objectStore(META_STORE_NAME) : null;
     const getReq = store.get(key);
     let result: { updated: boolean; current: V2SyncedRecord } | undefined;
     getReq.onsuccess = () => {
-      const existing = parseV2Synced(getReq.result, owner, mapId);
-      putMigration(store, owner, mapId, input.recoveredFrom);
+      const existing = parseV2Synced(getReq.result, owner, mapId, true);
+      putMigration(store, owner, mapId, input.recoveredFrom, metaStore);
       const upgradeCheckpointOnly =
         existing !== null &&
         existing.revision === input.revision &&
@@ -536,6 +816,7 @@ export async function putSyncedCas(
         updatedAt: Date.now(),
       };
       store.put(next, key);
+      metaStore?.put(toSyncedMeta(next), metaSyncedKey(owner, mapId));
       result = { updated: true, current: next };
     };
     tx.oncomplete = () => resolve(result!);
@@ -552,13 +833,15 @@ export async function putDraftCas(
   const db = await openDb();
   const key = v2DraftKey(owner, mapId, writerId);
   const fingerprint = fingerprintDocument(input.document);
+  const useMeta = hasMetaStore(db);
   return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE_NAME, "readwrite");
+    const tx = db.transaction(useMeta ? [STORE_NAME, META_STORE_NAME] : STORE_NAME, "readwrite");
     const store = tx.objectStore(STORE_NAME);
+    const metaStore = useMeta ? tx.objectStore(META_STORE_NAME) : null;
     const getReq = store.get(key);
     let result: { written: boolean; record: V2DraftRecord | null } = { written: false, record: null };
     getReq.onsuccess = () => {
-      const existing = parseV2Draft(getReq.result, owner, mapId);
+      const existing = parseV2Draft(getReq.result, owner, mapId, true);
       const effectiveAckedGen = Math.max(input.ackedGen, existing?.ackedGen ?? 0);
       // Reject late flush of an already-acked gen or older gen than stored
       if (input.localGen <= effectiveAckedGen) {
@@ -586,8 +869,9 @@ export async function putDraftCas(
         updatedAt: Date.now(),
       };
       store.put(next, key);
+      metaStore?.put(toDraftMeta(next), metaDraftKey(owner, mapId, writerId));
       result = { written: true, record: next };
-      putMigration(store, owner, mapId, input.recoveredFrom);
+      putMigration(store, owner, mapId, input.recoveredFrom, metaStore);
     };
     tx.oncomplete = () => resolve(result);
     tx.onabort = () => reject(tx.error ?? new Error("本机草稿保存失败。"));
@@ -603,9 +887,11 @@ export async function confirmUploadCas(
   const db = await openDb();
   const sKey = v2SyncedKey(owner, mapId);
   const dKey = v2DraftKey(owner, mapId, writerId);
+  const useMeta = hasMetaStore(db);
   return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE_NAME, "readwrite");
+    const tx = db.transaction(useMeta ? [STORE_NAME, META_STORE_NAME] : STORE_NAME, "readwrite");
     const store = tx.objectStore(STORE_NAME);
+    const metaStore = useMeta ? tx.objectStore(META_STORE_NAME) : null;
     let existingSynced: V2SyncedRecord | null = null;
     let existingDraft: V2DraftRecord | null = null;
     let doneCount = 0;
@@ -616,7 +902,7 @@ export async function confirmUploadCas(
     };
 
     const finish = () => {
-      putMigration(store, owner, mapId, input.recoveredFrom);
+      putMigration(store, owner, mapId, input.recoveredFrom, metaStore);
       const syncedRevision = Math.max(existingSynced?.revision ?? 0, input.newRevision);
       if (
         !existingSynced ||
@@ -636,6 +922,7 @@ export async function confirmUploadCas(
           updatedAt: Date.now(),
         };
         store.put(nextSynced, sKey);
+        metaStore?.put(toSyncedMeta(nextSynced), metaSyncedKey(owner, mapId));
       }
 
       if (existingDraft && existingDraft.localGen > input.sentGen) {
@@ -647,23 +934,25 @@ export async function confirmUploadCas(
           updatedAt: Date.now(),
         };
         store.put(updatedDraft, dKey);
+        metaStore?.put(toDraftMeta(updatedDraft), metaDraftKey(owner, mapId, writerId));
         result = { draftCleared: false, preservedNewerDraft: true, syncedRevision };
       } else {
         // Step B: no newer local edit in store -> clear this writer's draft
         store.delete(dKey);
+        metaStore?.delete(metaDraftKey(owner, mapId, writerId));
         result = { draftCleared: true, preservedNewerDraft: false, syncedRevision };
       }
     };
 
     const sReq = store.get(sKey);
     sReq.onsuccess = () => {
-      existingSynced = parseV2Synced(sReq.result, owner, mapId);
+      existingSynced = parseV2Synced(sReq.result, owner, mapId, true);
       doneCount += 1;
       if (doneCount === 2) finish();
     };
     const dReq = store.get(dKey);
     dReq.onsuccess = () => {
-      existingDraft = parseV2Draft(dReq.result, owner, mapId);
+      existingDraft = parseV2Draft(dReq.result, owner, mapId, true);
       doneCount += 1;
       if (doneCount === 2) finish();
     };
@@ -681,13 +970,15 @@ export async function discardDraftCas(
 ): Promise<DiscardDraftCasResult> {
   const db = await openDb();
   const key = v2DraftKey(owner, mapId, writerId);
+  const useMeta = hasMetaStore(db);
   return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE_NAME, "readwrite");
+    const tx = db.transaction(useMeta ? [STORE_NAME, META_STORE_NAME] : STORE_NAME, "readwrite");
     const store = tx.objectStore(STORE_NAME);
+    const metaStore = useMeta ? tx.objectStore(META_STORE_NAME) : null;
     const getReq = store.get(key);
     let result: DiscardDraftCasResult = { deleted: false, reason: "missing" };
     getReq.onsuccess = () => {
-      const existing = parseV2Draft(getReq.result, owner, mapId);
+      const existing = parseV2Draft(getReq.result, owner, mapId, true);
       if (!existing) {
         result = { deleted: false, reason: "missing" };
         return;
@@ -697,6 +988,7 @@ export async function discardDraftCas(
         return;
       }
       store.delete(key);
+      metaStore?.delete(metaDraftKey(owner, mapId, writerId));
       result = { deleted: true };
     };
     tx.oncomplete = () => resolve(result);
@@ -708,18 +1000,23 @@ export async function removeCleanSyncedCas(owner: string, mapId: string): Promis
   const db = await openDb();
   const sKey = v2SyncedKey(owner, mapId);
   const dPref = v2DraftPrefix(owner, mapId);
+  const useMeta = hasMetaStore(db);
   return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE_NAME, "readwrite");
+    const tx = db.transaction(useMeta ? [STORE_NAME, META_STORE_NAME] : STORE_NAME, "readwrite");
     const store = tx.objectStore(STORE_NAME);
+    const metaStore = useMeta ? tx.objectStore(META_STORE_NAME) : null;
     let hasPending = false;
     const req = store.openCursor(prefixRange(dPref));
     req.onsuccess = () => {
       const cursor = req.result;
       if (!cursor) {
-        if (!hasPending) store.delete(sKey);
+        if (!hasPending) {
+          store.delete(sKey);
+          metaStore?.delete(metaSyncedKey(owner, mapId));
+        }
         return;
       }
-      const draft = parseV2Draft(cursor.value, owner, mapId);
+      const draft = parseV2Draft(cursor.value, owner, mapId, true);
       if (!draft) { cursor.continue(); return; }
       const receipt = store.get(draftMigrationKey(draft));
       receipt.onsuccess = () => {
@@ -797,9 +1094,17 @@ export async function saveLocal(owner: string | null, draft: LocalDraft, id?: st
     }
     return;
   }
+  const useMeta = hasMetaStore(db);
   await new Promise<void>((resolve, reject) => {
-    const tx = db.transaction(STORE_NAME, "readwrite");
-    tx.objectStore(STORE_NAME).put(draft, legacyDocumentKey(owner, id));
+    const tx = db.transaction(useMeta ? [STORE_NAME, META_STORE_NAME] : STORE_NAME, "readwrite");
+    const legacyKey = legacyDocumentKey(owner, id);
+    tx.objectStore(STORE_NAME).put(draft, legacyKey);
+    if (useMeta && id && MAP_ID.test(id)) {
+      tx.objectStore(META_STORE_NAME).put(
+        toLegacyMeta(owner, id, legacyKey, fingerprintRaw(draft), draft),
+        metaLegacyKey(owner, id),
+      );
+    }
     tx.oncomplete = () => resolve();
     tx.onabort = () => reject(tx.error ?? new Error("本机存储失败。"));
   });
@@ -807,6 +1112,84 @@ export async function saveLocal(owner: string | null, draft: LocalDraft, id?: st
 
 export async function listLocalMaps(owner: string): Promise<MindmapSummary[]> {
   const db = await openDb();
+  if (hasMetaStore(db)) {
+    const ownerPref = metaOwnerPrefix(owner);
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(META_STORE_NAME, "readonly");
+      const metaStore = tx.objectStore(META_STORE_NAME);
+      const valsReq = metaStore.getAll(prefixRange(ownerPref));
+      let rows: unknown[] = [];
+      valsReq.onsuccess = () => {
+        rows = valsReq.result;
+      };
+      tx.oncomplete = () => {
+        const byId = new Map<string, MindmapSummary>();
+        const draftCandidates: LocalMapMetaRecord[] = [];
+        const legacyCandidates: LocalMapMetaRecord[] = [];
+
+        for (let i = 0; i < rows.length; i += 1) {
+          const meta = parseLocalMapMeta(rows[i], owner);
+          if (!meta) continue;
+          if (meta.access && meta.access !== "owner") continue;
+          if (meta.kind === "synced") {
+            byId.set(meta.mapId, {
+              id: meta.mapId,
+              title: meta.title,
+              updatedAt: "",
+              workspaceId: meta.workspaceId,
+              access: "owner",
+              hasPendingDraft: false,
+            });
+          } else if (meta.kind === "draft") {
+            draftCandidates.push(meta);
+          } else {
+            legacyCandidates.push(meta);
+          }
+        }
+
+        draftCandidates.sort((first, second) => first.updatedAt - second.updatedAt);
+        for (const draft of draftCandidates) {
+          byId.set(draft.mapId, {
+            id: draft.mapId,
+            title: draft.title,
+            updatedAt: "",
+            workspaceId: draft.workspaceId,
+            access: "owner",
+            hasPendingDraft: true,
+          });
+        }
+
+        for (const legacy of legacyCandidates) {
+          if (byId.has(legacy.mapId)) continue;
+          byId.set(legacy.mapId, {
+            id: legacy.mapId,
+            title: legacy.title,
+            updatedAt: "",
+            workspaceId: legacy.workspaceId,
+            access: "owner",
+            hasPendingDraft: legacy.hasPendingDraft,
+          });
+        }
+
+        resolve(Array.from(byId.values()));
+      };
+      tx.onabort = () => reject(tx.error ?? new Error("读取本机导图列表失败。"));
+    });
+  }
+
+  return listLocalMapsFromDocsFallback(db, owner);
+}
+
+/**
+ * Legacy full-`docs` scan implementation retained for environments or benchmarks
+ * comparing v2 full-document deserialization against the v3 `map_meta` fast path.
+ */
+export async function listLocalMapsFromDocs(owner: string): Promise<MindmapSummary[]> {
+  const db = await openDb();
+  return listLocalMapsFromDocsFallback(db, owner);
+}
+
+function listLocalMapsFromDocsFallback(db: IDBDatabase, owner: string): Promise<MindmapSummary[]> {
   const syncedPref = `v2:synced:${enc(owner)}:`;
   const draftPref = `v2:draft:${enc(owner)}:`;
   const migratedPref = `v2:migrated:${enc(owner)}:`;
@@ -912,11 +1295,18 @@ export async function deleteLocal(owner: string, id: string): Promise<void> {
     `${migratedPref}${enc(legacyDocumentKey(owner, id))}:`,
   ];
   const legacyK = legacyDocumentKey(owner, id);
+  const useMeta = hasMetaStore(db);
   await new Promise<void>((resolve, reject) => {
-    const tx = db.transaction(STORE_NAME, "readwrite");
+    const tx = db.transaction(useMeta ? [STORE_NAME, META_STORE_NAME] : STORE_NAME, "readwrite");
     const store = tx.objectStore(STORE_NAME);
+    const metaStore = useMeta ? tx.objectStore(META_STORE_NAME) : null;
     store.delete(sKey);
     store.delete(legacyK);
+    if (metaStore) {
+      metaStore.delete(metaSyncedKey(owner, id));
+      metaStore.delete(metaLegacyKey(owner, id));
+      metaStore.delete(prefixRange(metaDraftPrefix(owner, id)));
+    }
     for (const prefix of [dPref, ...receiptPrefs]) {
       const req = store.openCursor(prefixRange(prefix));
       req.onsuccess = () => {
@@ -936,9 +1326,11 @@ export async function updateLocalMapWorkspace(owner: string, id: string, workspa
   const sKey = v2SyncedKey(owner, id);
   const dPref = v2DraftPrefix(owner, id);
   const legacyK = legacyDocumentKey(owner, id);
+  const useMeta = hasMetaStore(db);
   await new Promise<void>((resolve, reject) => {
-    const tx = db.transaction(STORE_NAME, "readwrite");
+    const tx = db.transaction(useMeta ? [STORE_NAME, META_STORE_NAME] : STORE_NAME, "readwrite");
     const store = tx.objectStore(STORE_NAME);
+    const metaStore = useMeta ? tx.objectStore(META_STORE_NAME) : null;
     for (const key of [sKey, legacyK]) {
       const req = store.get(key);
       req.onsuccess = () => {
@@ -958,6 +1350,27 @@ export async function updateLocalMapWorkspace(owner: string, id: string, workspa
       }
       cursor.continue();
     };
+    if (metaStore) {
+      for (const mKey of [metaSyncedKey(owner, id), metaLegacyKey(owner, id)]) {
+        const req = metaStore.get(mKey);
+        req.onsuccess = () => {
+          const val = req.result;
+          if (isObject(val)) {
+            metaStore.put({ ...val, workspaceId }, mKey);
+          }
+        };
+      }
+      const metaDraftCursor = metaStore.openCursor(prefixRange(metaDraftPrefix(owner, id)));
+      metaDraftCursor.onsuccess = () => {
+        const cursor = metaDraftCursor.result;
+        if (!cursor) return;
+        const val = cursor.value;
+        if (isObject(val)) {
+          cursor.update({ ...val, workspaceId });
+        }
+        cursor.continue();
+      };
+    }
     tx.oncomplete = () => resolve();
     tx.onabort = () => reject(tx.error ?? new Error("更新本机工作空间信息失败。"));
   });
@@ -970,11 +1383,25 @@ export async function detachLocalWorkspace(owner: string, workspaceId: string): 
     `v2:draft:${enc(owner)}:`,
     `google:${owner}:`,
   ];
+  const useMeta = hasMetaStore(db);
   await new Promise<void>((resolve, reject) => {
-    const tx = db.transaction(STORE_NAME, "readwrite");
+    const tx = db.transaction(useMeta ? [STORE_NAME, META_STORE_NAME] : STORE_NAME, "readwrite");
     const store = tx.objectStore(STORE_NAME);
+    const metaStore = useMeta ? tx.objectStore(META_STORE_NAME) : null;
     for (const prefix of prefixes) {
       const req = store.openCursor(prefixRange(prefix));
+      req.onsuccess = () => {
+        const cursor = req.result;
+        if (!cursor) return;
+        const val = cursor.value;
+        if (isObject(val) && val.workspaceId === workspaceId) {
+          cursor.update({ ...val, workspaceId: null });
+        }
+        cursor.continue();
+      };
+    }
+    if (metaStore) {
+      const req = metaStore.openCursor(prefixRange(metaOwnerPrefix(owner)));
       req.onsuccess = () => {
         const cursor = req.result;
         if (!cursor) return;

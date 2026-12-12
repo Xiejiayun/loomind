@@ -71,10 +71,23 @@ export async function syncKnowledgeIndex(
   let insertedCount = 0;
   let updatedCount = 0;
 
-  for (const entry of entries) {
+  const HASH_BATCH_SIZE = 64;
+  const rowHashes: string[] = new Array(entries.length);
+  for (let i = 0; i < entries.length; i += HASH_BATCH_SIZE) {
+    const slice = entries.slice(i, i + HASH_BATCH_SIZE);
+    const batchHashes = await Promise.all(
+      slice.map((entry) => sha256HexString(`${entry.title}\0${entry.body}`)),
+    );
+    for (let j = 0; j < batchHashes.length; j += 1) {
+      rowHashes[i + j] = batchHashes[j];
+    }
+  }
+
+  for (let i = 0; i < entries.length; i += 1) {
+    const entry = entries[i];
     const key = `${entry.sheetId}\0${entry.topicId}`;
     seenKeys.add(key);
-    const rowHash = await sha256HexString(`${entry.title}\0${entry.body}`);
+    const rowHash = rowHashes[i];
     const hashedEntry = { sheetId: entry.sheetId, topicId: entry.topicId, title: entry.title, body: entry.body, hash: rowHash };
     const prev = existingByKey.get(key);
     if (!prev) {
@@ -106,8 +119,8 @@ export async function syncKnowledgeIndex(
     );
   }
 
-  // Upsert new and modified topics together in 25-row multi-row statements (25 * 6 = 150 params/stmt).
-  const ENTRY_CHUNK = 25;
+  // Upsert new and modified topics together in 16-row multi-row statements (16 * 6 = 96 params/stmt, safely <= D1's 100 bind-param limit).
+  const ENTRY_CHUNK = 16;
   for (let i = 0; i < toUpsert.length; i += ENTRY_CHUNK) {
     const slice = toUpsert.slice(i, i + ENTRY_CHUNK);
     const placeholders = slice.map(() => "(?, ?, ?, ?, ?, ?)").join(", ");
@@ -128,7 +141,7 @@ export async function syncKnowledgeIndex(
     );
   }
 
-  // Replace cross-map links (bounded to 200 per map).
+  // Replace cross-map links (bounded to 200 per map; 14 * 7 = 98 params/stmt <= D1's 100 bind-param limit).
   stmts.push(db.prepare("DELETE FROM mindmap_cross_links WHERE source_map_id = ?").bind(mapId));
   const LINK_CHUNK = 14;
   for (let i = 0; i < links.length; i += LINK_CHUNK) {
@@ -170,7 +183,11 @@ export async function clearKnowledgeIndex(db: DbClient, mapId: string): Promise<
   await db.prepare("DELETE FROM mindmap_topic_embeddings WHERE mindmap_id = ?").bind(mapId).run().catch(() => {});
 }
 
-function buildTrigramFtsQuery(raw: string): { ftsQuery: string | null; hasShortToken: boolean } {
+function buildTrigramFtsQuery(raw: string): {
+  ftsQuery: string | null;
+  hasShortToken: boolean;
+  shortTokens: string[];
+} {
   const tokens = raw
     .trim()
     .split(/\s+/)
@@ -178,31 +195,41 @@ function buildTrigramFtsQuery(raw: string): { ftsQuery: string | null; hasShortT
     .filter((token) => token.length > 0)
     .slice(0, 6);
   const longTokens = tokens.filter((token) => [...token].length >= 3);
-  const hasShortToken = tokens.some((token) => [...token].length < 3);
-  if (longTokens.length === 0) return { ftsQuery: null, hasShortToken: tokens.length > 0 };
+  const shortTokens = tokens.filter((token) => [...token].length < 3);
+  const hasShortToken = shortTokens.length > 0;
+  if (longTokens.length === 0) return { ftsQuery: null, hasShortToken, shortTokens };
   return {
     ftsQuery: longTokens.map((token) => `"${token}"`).join(" AND "),
     hasShortToken,
+    shortTokens,
   };
 }
 
-async function listAccessibleMapIds(db: DbClient, subject: string): Promise<string[]> {
+/** Max recent accessible maps scanned in a single bounded LIKE fallback query (eliminates up to 7 serial 80-map LIKE scans). */
+const SHORT_TOKEN_MAX_RECENT_MAPS = 60;
+
+async function listRecentAccessibleMapIds(db: DbClient, subject: string, limit = SHORT_TOKEN_MAX_RECENT_MAPS): Promise<string[]> {
   const { results } = await db.prepare(`
-    SELECT id FROM mindmaps WHERE owner = ?1 AND deleted_at IS NULL
-    UNION
-    SELECT m.id FROM mindmaps m
-    JOIN workspaces w ON w.id = m.workspace_id
-    WHERE w.owner = ?1 AND m.deleted_at IS NULL
-    UNION
-    SELECT m.id FROM workspace_members wm
-    JOIN mindmaps m ON m.workspace_id = wm.workspace_id
-    WHERE wm.subject = ?1 AND m.deleted_at IS NULL
-    UNION
-    SELECT mm.mindmap_id AS id FROM mindmap_members mm
-    JOIN mindmaps m ON m.id = mm.mindmap_id
-    WHERE mm.subject = ?1 AND m.deleted_at IS NULL
-    LIMIT 500
-  `).bind(subject).all<{ id: string }>();
+    WITH candidate_ids AS (
+      SELECT id FROM mindmaps WHERE owner = ?1 AND deleted_at IS NULL
+      UNION
+      SELECT m.id FROM mindmaps m
+      JOIN workspaces w ON w.id = m.workspace_id
+      WHERE w.owner = ?1 AND m.deleted_at IS NULL
+      UNION
+      SELECT m.id FROM workspace_members wm
+      JOIN mindmaps m ON m.workspace_id = wm.workspace_id
+      WHERE wm.subject = ?1 AND m.deleted_at IS NULL
+      UNION
+      SELECT mm.mindmap_id AS id FROM mindmap_members mm
+      JOIN mindmaps m ON m.id = mm.mindmap_id
+      WHERE mm.subject = ?1 AND m.deleted_at IS NULL
+    )
+    SELECT m.id FROM candidate_ids c
+    JOIN mindmaps m ON m.id = c.id
+    ORDER BY m.updated_at DESC, m.id
+    LIMIT ?2
+  `).bind(subject, limit).all<{ id: string }>();
   return results.map((r) => r.id);
 }
 
@@ -227,7 +254,7 @@ export async function queryKnowledgeForSubject(
   const safeLimit = Math.max(1, Math.min(50, Math.floor(limit)));
   const fetchCap = Math.min(50, safeLimit * 2);
   const likePattern = `%${q.replace(/[%_\\]/g, "\\$&")}%`;
-  const { ftsQuery, hasShortToken } = buildTrigramFtsQuery(q);
+  const { ftsQuery, shortTokens } = buildTrigramFtsQuery(q);
 
   const keywordHits: KnowledgeSearchHit[] = [];
   const keywordKeys = new Set<string>();
@@ -253,39 +280,51 @@ export async function queryKnowledgeForSubject(
           keywordHits.push({ ...row, matchKind: "keyword" });
         }
       }
+      if (shortTokens.length > 0 && keywordHits.length > 1) {
+        // Re-rank FTS5 results in memory to prioritize topics that also contain the short tokens
+        // (e.g. "AI", "Go", "Q3", or 2-char CJK words) with zero extra SQL queries.
+        const shortLower = shortTokens.map((t) => t.toLowerCase());
+        const qLower = q.toLowerCase();
+        const shortBoost = (hit: KnowledgeSearchHit) => {
+          const hay = `${hit.title} ${hit.snippet}`.toLowerCase();
+          let matched = 0;
+          for (const token of shortLower) {
+            if (hay.includes(token)) matched += 1;
+          }
+          return matched * 20 + scoreKeywordRelevance(hit, qLower);
+        };
+        keywordHits.sort((a, b) => shortBoost(b) - shortBoost(a) || b.updatedAt.localeCompare(a.updatedAt));
+      }
     } catch {
       // Fall through cleanly to user-scoped LIKE below if FTS5 syntax fails.
       ftsFailed = true;
     }
   }
 
-  // Run LIKE fallback when query has a <3-char token, FTS5 threw, or FTS returned fewer hits than requested.
-  if ((!ftsQuery || hasShortToken || ftsFailed) && keywordHits.length < safeLimit) {
-    const accessibleIds = await listAccessibleMapIds(db, subject);
+  // Only run a single strictly bounded LIKE fallback when Trigram FTS5 could not run at all
+  // (pure short-token query with no >=3-codepoint tokens, or FTS5 syntax failure).
+  // Never trigger multi-batch LIKE full-table scans when a valid FTS5 query already executed!
+  if (!ftsQuery || ftsFailed) {
+    const accessibleIds = await listRecentAccessibleMapIds(db, subject, SHORT_TOKEN_MAX_RECENT_MAPS);
     if (accessibleIds.length > 0) {
+      const placeholders = accessibleIds.map(() => "?").join(", ");
+      const likeRes = await db.prepare(`
+        SELECT idx.mindmap_id AS mapId, m.title AS mapTitle, idx.sheet_id AS sheetId, idx.topic_id AS topicId,
+          idx.title AS title, substr(idx.body, 1, 220) AS snippet, m.updated_at AS updatedAt
+        FROM mindmap_topic_index idx
+        JOIN mindmaps m ON m.id = idx.mindmap_id
+        WHERE idx.mindmap_id IN (${placeholders})
+          AND m.deleted_at IS NULL
+          AND (idx.title LIKE ? ESCAPE '\\' OR idx.body LIKE ? ESCAPE '\\')
+        ORDER BY m.updated_at DESC
+        LIMIT ?
+      `).bind(...accessibleIds, likePattern, likePattern, fetchCap).all<KnowledgeSearchHit>();
       const likeCandidates: KnowledgeSearchHit[] = [];
-      const ID_BATCH = 80;
-      for (let i = 0; i < accessibleIds.length && likeCandidates.length < fetchCap; i += ID_BATCH) {
-        const slice = accessibleIds.slice(i, i + ID_BATCH);
-        const remaining = fetchCap - likeCandidates.length;
-        const placeholders = slice.map(() => "?").join(", ");
-        const likeRes = await db.prepare(`
-          SELECT idx.mindmap_id AS mapId, m.title AS mapTitle, idx.sheet_id AS sheetId, idx.topic_id AS topicId,
-            idx.title AS title, substr(idx.body, 1, 220) AS snippet, m.updated_at AS updatedAt
-          FROM mindmap_topic_index idx
-          JOIN mindmaps m ON m.id = idx.mindmap_id
-          WHERE idx.mindmap_id IN (${placeholders})
-            AND m.deleted_at IS NULL
-            AND (idx.title LIKE ? ESCAPE '\\' OR idx.body LIKE ? ESCAPE '\\')
-          ORDER BY m.updated_at DESC
-          LIMIT ?
-        `).bind(...slice, likePattern, likePattern, remaining).all<KnowledgeSearchHit>();
-        for (const row of likeRes.results) {
-          const key = `${row.mapId}:${row.sheetId}:${row.topicId}`;
-          if (!keywordKeys.has(key)) {
-            keywordKeys.add(key);
-            likeCandidates.push({ ...row, matchKind: "keyword" });
-          }
+      for (const row of likeRes.results) {
+        const key = `${row.mapId}:${row.sheetId}:${row.topicId}`;
+        if (!keywordKeys.has(key)) {
+          keywordKeys.add(key);
+          likeCandidates.push({ ...row, matchKind: "keyword" });
         }
       }
       // Relevance-sort LIKE hits (exact title > title prefix > title substring > body substring, then recency).

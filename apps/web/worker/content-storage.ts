@@ -96,25 +96,33 @@ export function uint8ArrayToBase64(bytes: Uint8Array): string {
  * Without R2, returns a compressed BLOB for the standard RowID `content_blobs` table when it
  * fits under `MAX_D1_BLOB_BYTES`, or `null` so the caller can fall back to chunked storage.
  */
-export async function prepareContentBlob(env: Env, rawInput: string | Uint8Array): Promise<PreparedBlob | null> {
+export async function prepareContentBlob(
+  env: Env,
+  rawInput: string | Uint8Array,
+  options: { skipR2Head?: boolean; skipCompress?: boolean } = {},
+): Promise<PreparedBlob | null> {
   const raw = typeof rawInput === "string" ? encoder.encode(rawInput) : rawInput;
-  const sha256 = await sha256HexBytes(raw);
+  const shouldCompress = !options.skipCompress && raw.byteLength >= MIN_COMPRESS_BYTES;
+  const [sha256, compressed] = await Promise.all([
+    sha256HexBytes(raw),
+    shouldCompress ? gzipBytes(raw) : Promise.resolve<Uint8Array | null>(null),
+  ]);
   let storedBytes = raw;
   let encoding: "raw" | "gzip" = "raw";
-  if (raw.byteLength >= MIN_COMPRESS_BYTES) {
-    const compressed = await gzipBytes(raw);
-    if (compressed.byteLength < raw.byteLength) {
-      storedBytes = compressed;
-      encoding = "gzip";
-    }
+  if (compressed && compressed.byteLength < raw.byteLength) {
+    storedBytes = compressed;
+    encoding = "gzip";
   }
 
   const pointer = `${BLOB_POINTER_PREFIX}${sha256}`;
   const bucket = env.CONTENT_BUCKET;
   if (bucket) {
     const key = blobR2Key(sha256);
-    // Content-addressed key is immutable: skip redundant PUT if already stored in R2.
-    const existing = await bucket.head(key).catch(() => null);
+    // Content-addressed R2 puts are idempotent: skip the extra `bucket.head()` RTT on freshly
+    // hashed puts (eliminates 1 R2 Class B op + network RTT per write while preventing any
+    // head/delete race). Callers can pass `skipR2Head: false` when explicitly deduplicating.
+    const skipHead = options.skipR2Head ?? true;
+    const existing = skipHead ? null : await bucket.head(key).catch(() => null);
     if (!existing) {
       await bucket.put(key, storedBytes, {
         httpMetadata: {
@@ -280,6 +288,60 @@ export async function readContentBlobBytes(env: Env, db: DbClient, sha256: strin
     throw new HttpError(503, "云端导图数据不完整，请保留本机副本并重试。");
   }
   return row.encoding === "gzip" ? gunzipBytes(storedBytes) : storedBytes;
+}
+
+export async function readContentBlobBytesBatch(
+  env: Env,
+  db: DbClient,
+  sha256s: readonly string[],
+): Promise<Map<string, Uint8Array>> {
+  const unique = Array.from(new Set(sha256s.filter((s) => SHA256_HEX_RE.test(s))));
+  const out = new Map<string, Uint8Array>();
+  if (unique.length === 0) return out;
+  if (unique.length === 1) {
+    out.set(unique[0], await readContentBlobBytes(env, db, unique[0]));
+    return out;
+  }
+  const placeholders = unique.map(() => "?").join(", ");
+  const { results } = await db.prepare(`
+    SELECT sha256, encoding, storage_backend AS storageBackend, r2_key AS r2Key, payload
+    FROM content_blobs
+    WHERE sha256 IN (${placeholders})
+  `).bind(...unique).all<{
+    sha256: string;
+    encoding: "raw" | "gzip";
+    storageBackend: "d1" | "r2";
+    r2Key: string | null;
+    payload: unknown;
+  }>();
+
+  const rowBySha = new Map(results.map((r) => [r.sha256, r]));
+  await Promise.all(unique.map(async (sha256) => {
+    const row = rowBySha.get(sha256);
+    if (!row) {
+      throw new HttpError(503, "云端导图数据不完整，请保留本机副本并重试。");
+    }
+    let storedBytes: Uint8Array | null = null;
+    if (row.storageBackend === "r2" || (row.r2Key && env.CONTENT_BUCKET)) {
+      const key = row.r2Key ?? blobR2Key(sha256);
+      if (env.CONTENT_BUCKET) {
+        const obj = await env.CONTENT_BUCKET.get(key);
+        if (obj) {
+          storedBytes = new Uint8Array(await obj.arrayBuffer());
+        }
+      }
+      if (!storedBytes) {
+        storedBytes = toUint8Array(row.payload);
+      }
+    } else {
+      storedBytes = toUint8Array(row.payload);
+    }
+    if (!storedBytes) {
+      throw new HttpError(503, "云端导图数据不完整，请保留本机副本并重试。");
+    }
+    out.set(sha256, row.encoding === "gzip" ? await gunzipBytes(storedBytes) : storedBytes);
+  }));
+  return out;
 }
 
 export async function readContentBlobText(env: Env, db: DbClient, sha256: string): Promise<string> {
