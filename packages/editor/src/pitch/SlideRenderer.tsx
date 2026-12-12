@@ -957,9 +957,9 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
       ...place(slot.rect, options.parent), fontSize: pt(slot.fontPt), fontWeight: slot.fontWeight,
       lineHeight: `${slot.lineHeightPx}px`, color: options.color ?? hex8ToCss(theme.textPrimary),
     }}>
-      <InlineEditable value={slot.text} rawValue={rawValue} editable={editable}
+      <InlineEditable value={slot.lines.join("\n")} rawValue={rawValue} editable={editable}
         multiline={options.multiline} ariaLabel={label} onCommit={onCommit}
-        style={{ display: "block", height: "100%", whiteSpace: "pre-wrap", overflowWrap: "anywhere", overflow: "hidden" }}
+        style={{ display: "block", height: "100%", whiteSpace: "pre", overflowWrap: "normal", overflow: "hidden" }}
         editStyle={{ position: "absolute", zIndex: 70, left: Math.min(0, PITCH_STAGE_WIDTH_PX - slot.rect.x - editWidth - 12),
           top: Math.min(0, PITCH_STAGE_HEIGHT_PX - slot.rect.y - editHeight - 12), width: editWidth, height: editHeight,
           overflow: "auto", resize: "none", backgroundColor: hex8ToCss(theme.bgSurface), color: hex8ToCss(theme.textPrimary),
@@ -971,11 +971,11 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
   const denseLabel = (slot: ComputedPitchTextBox, name: string, color: string, parent?: PitchRect) =>
     <div key={name} data-pitch-slot={name} data-pitch-excerpted={slot.excerpted || undefined} style={{ ...place(slot.rect, parent),
       fontSize: pt(slot.fontPt), fontWeight: slot.fontWeight, lineHeight: `${slot.lineHeightPx}px`, color,
-      whiteSpace: "pre-wrap", overflowWrap: "anywhere", overflow: "hidden",
-    }}>{slot.text}</div>;
+      whiteSpace: "pre", overflowWrap: "normal", overflow: "hidden",
+    }}>{slot.lines.join("\n")}</div>;
 
   const denseEvidence = (grounded: GroundedText, r: PitchRect | undefined, parent: PitchRect | undefined, sourceIndex: number,
-    apply: (result: PitchGapResearchResult, block: SlideBlock) => SlideBlock) => r && <div data-pitch-evidence="true" style={place(r, parent)}>
+    apply: (result: PitchGapResearchResult, block: SlideBlock) => SlideBlock, name?: string) => r && <div data-pitch-evidence="true" data-pitch-slot={name} style={place(r, parent)}>
     <EpistemicFootprint grounded={grounded} theme={theme} locale={locale} compact showBadges={showEpistemicBadges}
       citationIndexMap={citationIndexMap} mode={mode} onJumpToTopic={onJumpToTopic}
       onResearch={editable && onResearchGap ? () => onResearchGap({ blockId: slide.blocks[sourceIndex].id,
@@ -1981,30 +1981,26 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
           );
         }
 
+        const mediaLayout = layoutInfo.mediaLayout;
+        if (!mediaLayout) throw new Error("Pitch media layout is missing its shared geometry");
         return (
           <div
             key={layoutInfo.sourceIndex}
+            data-pitch-media-card={layoutInfo.sourceIndex}
+            data-pitch-slot={denseSlotName(layoutInfo.sourceIndex, "media", "card")}
             style={{
-              position: "absolute",
-              left: rect.x,
-              top: rect.y,
-              width: rect.w,
-              height: rect.h,
+              ...place(rect),
               backgroundColor: hex8ToCss(theme.bgSurface),
-              border: `1.5px solid ${hex8ToCss(theme.borderHairline)}`,
+              boxShadow: `inset 0 0 0 1.5px ${hex8ToCss(theme.borderHairline)}${cardShadow === "none" ? "" : `, ${cardShadow}`}`,
               borderRadius: theme.radiusCard,
-              padding: "20px 24px",
-              display: "flex",
-              flexDirection: "column",
-              alignItems: "center",
-              justifyContent: "center",
-              boxShadow: cardShadow,
               overflow: "hidden",
             }}
           >
-            <div className="flex min-h-0 w-full flex-1 items-center justify-center">
+            <div data-pitch-media-slot={layoutInfo.sourceIndex} className="flex min-h-0 items-center justify-center"
+              style={place(mediaLayout.mediaRect, rect)}>
               {block.mediaKind === "equation" && block.latex ? (
-                <div style={{ transform: "scale(1.8)" }}>
+                // EquationView's map-node top margin would offset this centered Pitch slot.
+                <div className="[&>div]:mt-0" style={{ transform: "scale(1.8)", color: hex8ToCss(theme.textPrimary) }}>
                   <EquationView latex={block.latex} />
                 </div>
               ) : block.mediaKind === "chart" ? (
@@ -2024,12 +2020,17 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                 </div>
               )}
             </div>
-            {block.caption && (
-              <div style={{ marginTop: 10, fontSize: pt(typo.captionPt), color: hex8ToCss(theme.textMuted) }}>
-                {block.caption.text}
-                {block.sampleNote && block.mediaKind !== "chart" ? ` · ${block.sampleNote}` : ""}
-              </div>
-            )}
+            {mediaLayout.caption && denseLabel(mediaLayout.caption,
+              denseSlotName(layoutInfo.sourceIndex, "media", "caption"), hex8ToCss(theme.textMuted), rect)}
+            {mediaLayout.sampleNote && denseLabel(mediaLayout.sampleNote,
+              denseSlotName(layoutInfo.sourceIndex, "media", "sample-note"), hex8ToCss(theme.textMuted), rect)}
+            {block.caption && denseEvidence(block.caption, mediaLayout.evidenceRect, rect, layoutInfo.sourceIndex,
+              (result, current) => current.kind === "visual-media" && current.caption
+                ? { ...current, caption: applyGapResearchResultToGrounded(current.caption, result, slide.sourceTopicIds[0], isZh) }
+                : current, denseSlotName(layoutInfo.sourceIndex, "media", "caption-evidence"))}
+            {layoutInfo.excerptCueRect && <div data-pitch-excerpt-cue="true" style={{ ...place(layoutInfo.excerptCueRect, rect),
+              fontSize: pt(11), lineHeight: "26px", color: hex8ToCss(theme.textMuted), overflow: "hidden", whiteSpace: "nowrap",
+            }}>{computed.notesTruncated ? pm.excerptLimitedCue : pm.excerptCue}</div>}
           </div>
         );
       }

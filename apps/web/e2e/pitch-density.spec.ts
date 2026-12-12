@@ -3,6 +3,7 @@ import { expect, test, type Page, type TestInfo } from "@playwright/test";
 import { strFromU8, unzipSync } from "fflate";
 import type { MindmapDocument, PitchSlideV2, PresentationThemeId } from "@mindmap/core";
 import { confirmImport, openBlankEditor, openFileDialog } from "./fixtures.js";
+import { readAndCheckSlots } from "./pitch-text-helpers.js";
 
 // Explicit synthetic layout fixture, shared with the immutable before/after review.
 async function fixture(themeId: PresentationThemeId = "editorial-porcelain") {
@@ -53,58 +54,6 @@ async function goTo(page: Page, index: number, slideId: string) {
   await page.keyboard.press("Home");
   for (let count = 0; count < index; count += 1) await page.keyboard.press("ArrowRight");
   await expect(page.locator(".mindmap-pitch-slide [data-pitch-slide-id]")).toHaveAttribute("data-pitch-slide-id", slideId);
-}
-
-async function readAndCheckSlots(page: Page) {
-  const stage = page.locator(".mindmap-pitch-slide [data-pitch-slide-id]");
-  await expect(stage.locator("[data-pitch-slot]").first()).toBeVisible();
-  const measured = await stage.evaluate((root) => {
-    const stageRect = root.getBoundingClientRect();
-    const scale = stageRect.width / 1600;
-    const box = (value: DOMRect) => ({ x: value.x, y: value.y, width: value.width, height: value.height, right: value.right, bottom: value.bottom });
-    return [...root.querySelectorAll<HTMLElement>("[data-pitch-slot]")].map((slot) => {
-      const rect = slot.getBoundingClientRect();
-      const name = slot.dataset.pitchSlot!;
-      const fragments = [];
-      const walker = document.createTreeWalker(slot, NodeFilter.SHOW_TEXT);
-      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-        // pre-wrap preserves hanging spaces whose ranges extend past the line
-        // without painting ink. Measure every non-whitespace run instead.
-        for (const match of (node.textContent ?? "").matchAll(/\S+/gu)) {
-          const range = document.createRange();
-          range.setStart(node, match.index); range.setEnd(node, match.index + match[0].length);
-          fragments.push(...[...range.getClientRects()].filter(value => value.width && value.height).map(box));
-        }
-      }
-      const item = slot.closest(".lm-pitch-card");
-      const reserves = [...(item?.querySelectorAll("[data-pitch-evidence], [data-pitch-control], [data-pitch-image-slot]") ?? [])]
-        .map(element => box(element.getBoundingClientRect()));
-      return { name, text: slot.textContent ?? "", excerpted: slot.hasAttribute("data-pitch-excerpted"),
-        fontPx: Number.parseFloat(getComputedStyle(slot).fontSize), rect: box(rect), stage: box(stageRect), fragments,
-        canonical: { x: (rect.x - stageRect.x) / scale, y: (rect.y - stageRect.y) / scale, width: rect.width / scale, height: rect.height / scale },
-        overlapsReserve: fragments.some(fragment => reserves.some(reserve =>
-          Math.min(fragment.right, reserve.right) - Math.max(fragment.x, reserve.x) > .75 &&
-          Math.min(fragment.bottom, reserve.bottom) - Math.max(fragment.y, reserve.y) > .75)),
-      };
-    });
-  });
-  for (const slot of measured) {
-    expect(slot.fragments.length, `${slot.name} has actual text ranges`).toBeGreaterThan(0);
-    const floor = /:(lead|detail|title|body|cell-\d+|metric-value)$/.test(slot.name) ? 25 : 11 * 120 / 72;
-    expect(slot.fontPx, `${slot.name} canonical font floor`).toBeGreaterThanOrEqual(floor - .1);
-    expect(slot.overlapsReserve, `${slot.name} does not paint under evidence, controls or image`).toBe(false);
-    for (const fragment of slot.fragments) {
-      expect(fragment.x, `${slot.name}: left`).toBeGreaterThanOrEqual(slot.rect.x - .75);
-      expect(fragment.y, `${slot.name}: top`).toBeGreaterThanOrEqual(slot.rect.y - .75);
-      expect(fragment.right, `${slot.name}: right`).toBeLessThanOrEqual(slot.rect.right + .75);
-      expect(fragment.bottom, `${slot.name}: bottom`).toBeLessThanOrEqual(slot.rect.bottom + .75);
-      expect(fragment.x).toBeGreaterThanOrEqual(slot.stage.x - .75);
-      expect(fragment.right).toBeLessThanOrEqual(slot.stage.right + .75);
-      expect(fragment.y).toBeGreaterThanOrEqual(slot.stage.y - .75);
-      expect(fragment.bottom).toBeLessThanOrEqual(slot.stage.bottom + .75);
-    }
-  }
-  return measured;
 }
 
 async function exportPptx(page: Page, testInfo: TestInfo, name: string) {

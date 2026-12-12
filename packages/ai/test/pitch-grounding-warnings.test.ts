@@ -141,6 +141,7 @@ describe("persistent verification warnings", () => {
   it("keeps the original long headline and flags its excerpt even when notes are full", () => {
     const source = slide({ headline: `${"Detailed delivery context ".repeat(5)}has achieved 999%.` });
     source.speakerNotes.overflowText = "Known background. ".repeat(140).slice(0, 2400);
+    const original = structuredClone(source);
     const flagged = verifyPitchSlide(source, digest).slide;
     expect(flagged.headline).toBe(source.headline);
     expect(flagged.speakerNotes.overflowText).toBe(source.speakerNotes.overflowText);
@@ -149,11 +150,24 @@ describe("persistent verification warnings", () => {
     expect(reverified.headline).toBe(source.headline);
     expect(reverified.groundingWarnings).toContainEqual({ key: "surface:headline", message: "Verify headline figure(s): 999%" });
     expect(collectPitchSlideGrounding(reverified).hasWarnings).toBe(true);
+    const beforeLayout = structuredClone(reverified);
     const display = computeSlideLayout(reverified);
-    expect(display.normalizedSlide.headline).not.toContain("999%");
-    expect(display.normalizedSlide.groundingWarnings).toContainEqual({ key: "overflow:surface:headline", message: "Verify headline figure(s): 999%" });
+    // Header delivery is fitted once into its shared box; the compatibility
+    // slide retains the original header and its warning identity.
+    expect(display.normalizedSlide.headline).toBe(source.headline);
+    expect(display.headerLayout.headline.excerpted).toBe(true);
+    expect(display.headerLayout.headline.text).not.toContain("999%");
+    expect(display.headerLayout.headline.lines.join("\n")).not.toContain("999%");
+    expect(source.headline.startsWith(display.headerLayout.headline.text.slice(0, -1))).toBe(true);
+    expect(display.normalizedSlide.groundingWarnings).toContainEqual({ key: "surface:headline", message: "Verify headline figure(s): 999%" });
     expect(display.grounding.hasWarnings).toBe(true);
+    expect(display.grounding.warnings).toContainEqual({ key: "surface:headline", message: "Verify headline figure(s): 999%" });
     expect(display.footerWarningRect).toBeDefined();
+    expect(display.notesTruncated).toBe(true);
+    expect(display.normalizedSlide.speakerNotes.overflowText!.length).toBeLessThanOrEqual(2400);
+    expect(display.normalizedSlide.speakerNotes.overflowText).toContain("Some detail exceeds the notes limit");
+    expect(reverified).toEqual(beforeLayout);
+    expect(source).toEqual(original);
     expect(PitchSlideV2Schema.safeParse(reverified).success).toBe(true);
   });
 

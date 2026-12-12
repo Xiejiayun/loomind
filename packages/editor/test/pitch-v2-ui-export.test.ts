@@ -47,6 +47,16 @@ function unzipPptx(bytes: Uint8Array): Record<string, string> {
   }
   return out;
 }
+
+/** Preserve explicit paragraphs and author blank lines when checking native line plans. */
+function nativeTextLines(xml: string): string[] {
+  const entities: Record<string, string> = {
+    "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": '"', "&apos;": "'",
+  };
+  const decode = (text: string) => text.replace(/&(?:amp|lt|gt|quot|apos);/g, entity => entities[entity]!);
+  return [...xml.matchAll(/<a:p>(.*?)<\/a:p>/gs)].map(paragraph =>
+    [...paragraph[1].matchAll(/<a:t>(.*?)<\/a:t>/gs)].map(run => decode(run[1])).join(""));
+}
 import {
   createDocument,
   createSheet,
@@ -211,7 +221,8 @@ describe("Pitch v2 resolution, archetype switching, rendering, and native PPTX e
       expect(target).toContain(`<a:ext cx="${Math.round(slot.rect.wIn * 914400)}" cy="${Math.round(slot.rect.hIn * 914400)}"`);
       expect(target).toContain(`sz="${slot.fontPt * 100}"`);
       expect(target).toContain(`<a:spcPts val="${Math.round(slot.lineHeightPx * 72 / 120 * 100)}"`);
-      expect(target).toContain(slot.text);
+      expect(nativeTextLines(target)).toEqual(slot.lines);
+      expect(target).toContain('wrap="none"');
       expect(target).not.toContain("normAutofit");
     };
     for (const [index, layout] of layouts.entries()) {
@@ -272,16 +283,139 @@ describe("Pitch v2 resolution, archetype switching, rendering, and native PPTX e
       const slot = card.body!;
       expect(slot.maxLines).toBeGreaterThan(1);
       expect(slot.text).toMatch(/^W[WM]+…$/u);
-      expect(html).toContain(slot.text);
+      expect(html).toContain(slot.lines.join("\n"));
       const body = shapes.find(shape => shape.includes(`name="pitch:0:${card.sourceIndex}:body"`))!;
-      expect([...body.matchAll(/<a:t>(.*?)<\/a:t>/gs)].map(match => match[1]).join("")).toBe(slot.text);
+      expect(nativeTextLines(body)).toEqual(slot.lines);
+      expect(body).toContain('wrap="none"');
       expect(body).toContain(`<a:off x="${Math.round(slot.rect.xIn * 914400)}" y="${Math.round(slot.rect.yIn * 914400)}"`);
       expect(body).toContain(`<a:ext cx="${Math.round(slot.rect.wIn * 914400)}" cy="${Math.round(slot.rect.hIn * 914400)}"`);
       expect(body).toContain(`sz="${slot.fontPt * 100}"`);
       expect(body).toContain(`<a:spcPts val="${Math.round(slot.lineHeightPx * 60)}"`);
-      expect(body).toContain('rIns="25400"'); // 2pt: native W/M + ellipsis needs four contained lines.
+      expect(body).toContain('rIns="25400"'); // Keep the 2pt reserve used by the shared line plan.
       for (const edge of ["lIns", "tIns", "bIns"]) expect(body).toContain(`${edge}="0"`);
       expect(body).not.toContain("normAutofit");
+    }
+    expect(JSON.stringify(deck)).toBe(original);
+  });
+
+  it("uses shared chart captions and equation sample notes without changing their raw source", async () => {
+    const doc = buildRichTestDoc();
+    const deck = resolveActivePitchDeck(doc, { locale: "en" });
+    const caption = "This chart is a controlled layout fixture. Confirm actual definitions, collection period and missing values before presentation.";
+    const sampleNote = "Synthetic sample only: preserve the original measurement conditions.";
+    const chart: PitchSlideV2 = { slideId: "shared-media", archetype: "split-insight-visual", headline: "Synthetic media evidence",
+      headlineEpistemic: "synthesis", blocks: [{ kind: "visual-media", id: "repeated-media-id", mediaKind: "chart", chartType: "bar",
+        categories: ["Alpha", "Beta"], series: [{ name: "Synthetic", values: [3, 7] }],
+        caption: { text: caption, epistemic: "synthesis", sourceRefs: [] } }],
+      speakerNotes: { talkingPoints: [], caveatsAndSources: [] }, sourceTopicIds: [], sourceHashes: {} };
+    const equation: PitchSlideV2 = { ...structuredClone(chart), blocks: [{ kind: "visual-media", id: "repeated-media-id",
+      mediaKind: "equation", latex: "E = mc^2", caption: { text: "A synthetic equation caption with its independent sample note.", epistemic: "synthesis", sourceRefs: [] }, sampleNote }] };
+    const maximum: PitchSlideV2 = structuredClone(chart);
+    const maximumBlock = maximum.blocks[0];
+    if (maximumBlock.kind !== "visual-media") throw new Error("Expected chart");
+    maximumBlock.caption!.text = "Long synthetic caption; retain the complete source and its qualifications. ".repeat(10).slice(0, 600);
+    deck.slides = [chart, equation, maximum];
+    PitchDeckV2Schema.parse(deck);
+    const sourceBefore = JSON.stringify(deck);
+    const theme = getPresentationTheme("editorial-porcelain");
+    const archive = unzipPptx(await exportPitchV2ToPptx(doc, deck, "shared-media.pptx", {
+      locale: "en", themeId: theme.id, outputMode: "uint8array",
+    }) as Uint8Array);
+    for (const [index, raw] of deck.slides.entries()) {
+      const layout = computeSlideLayout(raw, theme);
+      const block = layout.blockRects[0]; const media = block.mediaLayout!;
+      const xml = archive[`ppt/slides/slide${index + 1}.xml`];
+      const shapes = xml.match(/<p:sp>.*?<\/p:sp>/gs)!;
+      const html = renderToStaticMarkup(React.createElement(SlideRenderer, { doc, slide: raw, theme,
+        slideIndex: index, totalSlides: deck.slides.length, locale: "en", mode: "present" }));
+      expect(html).toContain('data-pitch-media-card="0"');
+      expect(html).toContain('data-pitch-media-slot="0"');
+      const card = shapes.find(shape => shape.includes('name="pitch:0:media:card"'))!;
+      expect(card).toContain(`<a:ext cx="${Math.round(block.rect.wIn * 914400)}" cy="${Math.round(block.rect.hIn * 914400)}"`);
+      for (const [field, slot] of [["caption", media.caption], ["sample-note", media.sampleNote]] as const) {
+        if (!slot) continue;
+        const name = denseSlotName(0, "media", field);
+        const shape = shapes.find(value => value.includes(`name="${name}"`))!;
+        expect(shape, name).toBeDefined();
+        expect(nativeTextLines(shape)).toEqual(slot.lines);
+        expect(shape).toContain('wrap="none"');
+        expect(shape).not.toContain("normAutofit");
+        expect(shape).toContain(`<a:off x="${Math.round(slot.rect.xIn * 914400)}" y="${Math.round(slot.rect.yIn * 914400)}"`);
+        expect(shape).toContain(`<a:ext cx="${Math.round(slot.rect.wIn * 914400)}" cy="${Math.round(slot.rect.hIn * 914400)}"`);
+        expect(shape).toContain(`sz="${slot.fontPt * 100}"`);
+        expect(html).toContain(`data-pitch-slot="${name}"`);
+        expect(html).toContain(slot.lines.join("\n"));
+        expect(slot.rect.y).toBeGreaterThanOrEqual(media.mediaRect.y + media.mediaRect.h);
+        expect(slot.rect.y + slot.rect.h).toBeLessThanOrEqual(block.rect.y + block.rect.h);
+      }
+      if (index === 0) {
+        expect(media.caption!.excerpted).toBe(false);
+        expect(media.caption!.text).toBe(caption);
+      } else if (index === 1) expect(media.sampleNote!.text).toBe(sampleNote);
+      else {
+        expect(media.caption!.excerpted).toBe(true);
+        expect(html).toContain('data-pitch-excerpt-cue="true"');
+        expect(xml).toContain(layout.notesTruncated ? "Excerpt · notes limit reached" : "Excerpt · see notes");
+        expect(archive[`ppt/notesSlides/notesSlide${index + 1}.xml`]).toContain(maximumBlock.caption!.text);
+      }
+    }
+    expect(JSON.stringify(deck)).toBe(sourceBefore);
+  });
+
+  it("keeps short hero equations inside their media region with readable caption evidence", async () => {
+    const doc = buildRichTestDoc();
+    const deck = resolveActivePitchDeck(doc, { locale: "en" });
+    const source: PitchSlideV2 = { slideId: "short-hero-equation", archetype: "hero-cover", headline: "Synthetic equation",
+      headlineEpistemic: "synthesis", blocks: [{ kind: "visual-media", id: "equation", mediaKind: "equation", latex: "E = mc^2",
+        caption: { text: "A short equation caption.", epistemic: "source", sourceRefs: [] } }],
+      speakerNotes: { talkingPoints: [], caveatsAndSources: [] }, sourceTopicIds: [], sourceHashes: {} };
+    const cited = structuredClone(source); cited.slideId += "-cited";
+    const long = structuredClone(source); long.slideId += "-long";
+    if (cited.blocks[0].kind !== "visual-media" || long.blocks[0].kind !== "visual-media") throw new Error("Expected media");
+    cited.blocks[0].caption!.sourceRefs = [{ topicId: "root", field: "note" }];
+    long.blocks[0].caption!.text = "Retain the original equation assumptions and source. ".repeat(10);
+    long.blocks[0].caption!.sourceRefs = [{ topicId: "root", field: "note" }];
+    deck.slides = [source, cited, long];
+    PitchDeckV2Schema.parse(deck);
+    const original = JSON.stringify(deck);
+    const bounds = (shape: string) => {
+      const off = shape.match(/<a:off x="(\d+)" y="(\d+)"/)!;
+      const ext = shape.match(/<a:ext cx="(\d+)" cy="(\d+)"/)!;
+      return { x: Number(off[1]) / 12700, y: Number(off[2]) / 12700,
+        w: Number(ext[1]) / 12700, h: Number(ext[2]) / 12700 };
+    };
+    const rgb = (hex: string) => [0, 2, 4].map(offset => parseInt(hex.slice(offset, offset + 2), 16));
+    const luminance = (channels: number[]) => channels.map(value => value / 255)
+      .map(value => value <= .04045 ? value / 12.92 : ((value + .055) / 1.055) ** 2.4)
+      .reduce((sum, value, index) => sum + value * [.2126, .7152, .0722][index], 0);
+    for (const theme of PITCH_THEME_LIST) {
+      const archive = unzipPptx(await exportPitchV2ToPptx(doc, deck, "short-hero-equation.pptx", {
+        locale: "en", themeId: theme.id, outputMode: "uint8array",
+      }) as Uint8Array);
+      for (const [index, raw] of deck.slides.entries()) {
+        const layout = computeSlideLayout(raw, theme);
+        const media = layout.blockRects[0].mediaLayout!;
+        const shapes = archive[`ppt/slides/slide${index + 1}.xml`].match(/<p:sp>.*?<\/p:sp>/gs)!;
+        const equationIndex = shapes.findIndex(shape => nativeTextLines(shape).join("") === "E = mc^2");
+        expect(equationIndex).toBeGreaterThan(0);
+        for (const shape of [shapes[equationIndex - 1], shapes[equationIndex]]) {
+          const box = bounds(shape), region = media.mediaRect;
+          expect(box.x).toBeGreaterThanOrEqual(region.xIn * 72 - .01);
+          expect(box.y).toBeGreaterThanOrEqual(region.yIn * 72 - .01);
+          expect(box.x + box.w).toBeLessThanOrEqual((region.xIn + region.wIn) * 72 + .01);
+          expect(box.y + box.h).toBeLessThanOrEqual((region.yIn + region.hIn) * 72 + .01);
+          expect(box.y + box.h).toBeLessThanOrEqual(media.caption!.rect.yIn * 72);
+        }
+        const background = luminance(rgb(theme.bgHero.slice(1, 7)).map(channel => channel * .92 + 255 * .08));
+        for (const name of ["pitch:0:media:caption-evidence", "pitch:0:block:excerpt"]) {
+          if (name.endsWith("caption-evidence") ? index === 0 : index !== 2) continue;
+          const shape = shapes.find(value => value.includes(`name="${name}"`));
+          expect(shape, name).toBeDefined();
+          const color = shape!.match(/<a:rPr[^>]*>.*?<a:srgbClr val="([0-9A-Fa-f]{6})"/s)![1];
+          const foreground = luminance(rgb(color));
+          expect((Math.max(foreground, background) + .05) / (Math.min(foreground, background) + .05), `${theme.id} ${name} contrast`).toBeGreaterThanOrEqual(4.5);
+        }
+      }
     }
     expect(JSON.stringify(deck)).toBe(original);
   });
@@ -311,7 +445,7 @@ describe("Pitch v2 resolution, archetype switching, rendering, and native PPTX e
     expect([...xml.matchAll(/<a:gridCol w="(\d+)"/g)].map(match => Number(match[1]))).toEqual(table.columns.map(column => Math.round(column.rect.wIn * 914400)));
     const cells = [...xml.matchAll(/<a:tc>.*?<\/a:tc>/gs)].map(match => match[0]);
     const slot = table.rows[0].cells[0].text;
-    expect(cells[3]).toContain(slot.text);
+    expect(nativeTextLines(cells[3])).toEqual(slot.lines);
     expect(cells[3]).toContain(`sz="${slot.fontPt * 100}"`);
     expect(cells[3]).toContain(`<a:spcPts val="${Math.round(slot.lineHeightPx * 60)}"`);
     expect(cells[3]).toContain('marL="106680"'); // 14px / 120in * 914400
@@ -350,7 +484,11 @@ describe("Pitch v2 resolution, archetype switching, rendering, and native PPTX e
       slideIndex: 0, totalSlides: 1, locale: "en", mode: "studio", onPatchSlide }));
     const cells = [...html.matchAll(/<td[^>]*>.*?<\/td>/gs)].map(match => match[0]);
     expect(cells).toHaveLength(6);
-    expect(cells[0]).toContain("Only source provided");
+    const table = computeSlideLayout(source, getPresentationTheme("editorial-porcelain")).blockRects[0].contentLayout;
+    if (table?.kind !== "table") throw new Error("Expected table");
+    const sourceCell = table.rows[0].cells[0].text;
+    expect(sourceCell.text).toBe("Only source provided");
+    expect(cells[0]).toContain(sourceCell.lines.join("\n"));
     expect(cells[0]).toContain('aria-label="Edit table cell"');
     for (const [index, cell] of cells.slice(1, 3).entries()) {
       expect(cell).toContain(`data-pitch-slot="pitch:0:0:cell-${index + 1}"`);
@@ -365,7 +503,7 @@ describe("Pitch v2 resolution, archetype switching, rendering, and native PPTX e
     expect(xml.match(/<a:gridCol /g)).toHaveLength(3);
     for (const row of rows) expect(row.match(/<a:tc>/g)).toHaveLength(3);
     const firstRow = [...rows[1].matchAll(/<a:tc>.*?<\/a:tc>/gs)].map(match => match[0]);
-    expect(firstRow[0]).toContain("Only source provided");
+    expect(nativeTextLines(firstRow[0])).toEqual(sourceCell.lines);
     expect(firstRow[1].match(/<a:t>[^<]+<\/a:t>/g)).toBeNull();
     expect(firstRow[2].match(/<a:t>[^<]+<\/a:t>/g)).toBeNull();
     expect(onPatchSlide).not.toHaveBeenCalled();
@@ -968,10 +1106,14 @@ describe("Pitch v2 resolution, archetype switching, rendering, and native PPTX e
     expect(pptxBytes).toBeInstanceOf(Uint8Array);
     const archive = unzipPptx(pptxBytes as Uint8Array);
 
-    // Native OOXML chart file must exist inside zip
-    const chartXml = archive["ppt/charts/chart1.xml"];
-    expect(chartXml).toBeDefined();
-    // Dark theme `midnight-tech` uses CBD5E1 (textSecondary) / F8FAFC (textPrimary) — NOT black 000000!
+    // PptxGenJS numbers charts across all exports in the process. Verify every
+    // chart in this archive rather than assuming this is the first export.
+    const charts = Object.entries(archive).filter(([name]) => /^ppt\/charts\/chart\d+\.xml$/.test(name));
+    expect(charts).toHaveLength(chartTypes.length);
+    const horizontalCharts = charts.filter(([, xml]) => xml.includes('barDir val="bar"'));
+    expect(horizontalCharts).toHaveLength(1);
+    const chartXml = horizontalCharts[0][1];
+    // Keep the existing horizontal-chart axis and label contrast assertions.
     expect(chartXml).toContain("CBD5E1");
     expect(chartXml).toContain("F8FAFC");
     expect(chartXml).not.toContain('val="000000"');

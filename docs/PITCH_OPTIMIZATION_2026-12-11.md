@@ -952,6 +952,178 @@ drift, and the owned preview/HTTP fixture processes have exited.
 These changes address access to complete content and footer reachability; the
 shared fitting, caption and native line defects listed above remain in Step 8b.
 
+PR [#267](https://github.com/Xiejiayun/loomind/pull/267) passed all checks,
+including installed SDK verification, and merged as
+`ee3820658c3e5b5474730b3b2661239805803bb4`. Production run
+[48905996925](https://github.com/Xiejiayun/loomind/actions/runs/48905996925)
+passed reusable CI, recovery capture, schema, HTTP/API and exact version checks.
+No migrations were pending. Worker `0c273f65-5541-4ec7-9a72-67677d495d51`
+received sole 100% traffic with the full merge SHA on the first observation.
+A fresh production Monet reload passed Pitch entry, read-only Present source,
+all four original cards and the authored script fields, 14px body text, no false
+change notice, close focus, continued running time, paused-time preservation and
+return to Studio on the same raw page. No document edits or AI submissions were
+made. All 11,752 evidence files (1,274,678,723 bytes), including frozen web and core
+builds, were copied and SHA-256 verified before cleanup of the merged worktree.
+
+#### Step 8b — shared text lines and media captions: implementation and validation
+
+This step starts from deployed Step 8a, `ee3820658c3e5b5474730b3b2661239805803bb4`.
+Headers are now fitted once from their original text, and a single-line card
+title returns its unused second line to the body. Browser and PPTX share explicit
+grapheme-safe display lines, preventing native wrapping from adding an
+ellipsis-only last line. Chart and captioned-equation annotations use shared
+media, caption, sample-note and evidence rectangles. The original C00 caption
+fits in three lines at 12pt, retaining its original chart data.
+
+Semantic text and display lines remain separate. NFC affects measurement only;
+inline editing still receives full raw values. IDs, references, source hashes and
+raw block positions, including repeated IDs, are preserved. Excerpts retain raw
+blocks in notes within the existing 2,400-character capacity and truncation
+notice; the complete source reader/editor and backup remain available. Font
+floors, the native 2pt right reserve and immutable historical fixtures remain.
+
+The first candidate passed full lint, typecheck, build, 1,509 unit tests in 124
+files and the installed SDK consumer. Actual Office inspection confirms the
+original C00 caption fits in three lines at 12pt and the W/M fixture matches the
+shared lines without a standalone ellipsis. That fixture still fails the strict
+table geometry check: independently rounded row positions and heights accumulate
+a 0.6pt offset by the last row. Frozen old and candidate table XML have identical
+grid geometry, establishing an existing defect. Final table rows and columns use
+contiguous rounded pixel/inch edges. Actual Office inspection measured 0.024011pt
+last-row error and exact expected lines in all 16 cells, with the original 0.5pt
+acceptance tolerance unchanged.
+
+The first browser batch passed 19 of 22 cases. The maximum subtree fixture exposed
+an incorrect parity assumption in the new test: Present and PPTX deliberately add
+the existing stale-source warning, which reduces footer width. Preserve the raw
+fixture and check the exact guarded delivery layout. One WebKit matrix exhausted
+its 120-second budget. Its 182 keyboard operations took 4.94 seconds in total;
+the 105.9-second first-to-last navigation span does not measure keyboard cost.
+Sequential navigation alone did not resolve the timeout. The trace contains
+9,187 static Playwright assertion steps, so measured numeric/text checks now use
+synchronous Node assertions with every condition, font floor and 0.75px tolerance
+preserved. That change alone did not resolve the timeout. The trace then localized
+the growing delay to repeatedly writing the accumulated measurements: after the
+JSON passed roughly 1 MiB, the write interval rose from 5–21ms to 2.15–9.56s.
+Each page now saves its full measurements before assertions and the final run
+writes the aggregate once. UI locator waits, screenshots and the 120-second
+timeout remain unchanged. This is test instrumentation work, not evidence of
+product performance improvement.
+Earlier logs, traces, screenshots and unguarded expectation files remain retained.
+
+A release review reproduced a short-media boundary: the native equation's old
+minimum frame height extended into the shared caption region. Its frame/text
+are now bounded and centered. Media allocation yields space to a fitting short
+caption and evidence; native hero evidence/cues use contrasting annotation ink.
+Actual browser glyph checks also exposed a light-card color error and an inherited
+map-node top margin. Both are fixed. Captioned equations choose 12–20px vertical
+padding with a 48px media budget preference; the long evidence/cue hero has 49px
+media. This short-hero adjustment preserves the already shared ordinary-equation
+and C00 geometry. This is not a
+guarantee that every legal formula fits every card.
+
+Candidate 5 passed full lint, typecheck, build, 1,523 tests in 124 files and the
+actual SDK tarball consumer installed outside the workspace. Its web index SHA256
+is `439ab52d56a1940c2c0ac2abc5abead63365737a3376476c704119b6a4892d4e`.
+Text browser acceptance covers 24 distinct cases across frozen runs: 16 unaffected
+Candidate 1 cases and eight affected Candidate 5 cases, with 36 inherited and
+128 final Studio/Present observations. This is not one clean 24-case execution.
+The final short-hero subset includes actual KaTeX glyph bounds, contrast, full
+source tails and backup equality in Chromium and WebKit.
+
+The final legacy run passed all 35 eligible cases: 12 density, 21 chart and two
+mobile complete-reader cases; 23 existing chart-scope skips remain unchanged.
+An initial density run failed its compositor guard during a possible entrance
+animation window. A diagnostic did not reproduce the failing opacity and is not
+acceptance evidence. The measurement helper now waits for existing font/animation
+settling before applying every original assertion. Scoped lint and web-test
+typecheck passed; product bytes, thresholds and timeouts did not change. The
+formal rerun had no failures or retries. Its receipt rechecks 553 source files,
+132 web build files and 112 compiled core files with no drift; all browser and
+preview processes have exited.
+
+Completed Office acceptance covers both themes' short-hero, W/M and original C00
+fixtures: six decks/14 pages, strict geometry and all 14 individually reviewed
+PNGs passed. Source/copy hashes remained unchanged and owned processes exited
+normally. Hero equation/annotation contrast passed; a separate inherited
+layout/master check found no intersections with 30 targets.
+
+Four additional normal/maximum matrices (52 pages) completed actual Office
+inspection without a new shared-layout failure, unresolved item or API/COM error.
+The broader strict reports retain 158 failed assertions on older native surfaces;
+they have not been waived. Editorial failures match the deployed 8a text/style/
+geometry. Midnight comparisons retain its font-dependent line differences and do
+not claim an old Midnight Office rendering. Independent inspection of all 52 PNGs
+found 30 without a visible issue, 16 with existing layout/readability issues,
+four with the known literal-LaTeX delivery gap and two with the KPI priority
+issue below. These matrices are not a blanket visual pass.
+
+Six additional fixed decks (seven pages) passed strict checks for long captions,
+card title space, distinguishing suffixes, grapheme/author-line preservation and
+raw headers. Actual Office inspection exposed a Georgia/NFD diacritic-placement
+problem in the two raw-header fixtures; a separate actual 8a PPTX rendering
+reproduces the same problem. It remains a native glyph-compatibility follow-up.
+Four additional theme/suffix decks are recorded as not run.
+
+The focused four-page native chart check passed bar, column, line and doughnut
+data, axes, series and the intentional empty-label policy. The two themes' final
+chart export geometry is identical, so it used the complete Editorial export.
+This dense fixture has zero nonempty and 16 intentionally empty data labels; it
+does not establish nonempty label bounds. Supplementary native checks and final
+CI/release status are recorded separately with the PR.
+
+The completed text/matrix/density-chart native aggregate covers 17 decks/77 pages,
+1,115 text ranges and 1,596 lines, including 588 shared slots, 138 table cells and
+10 equation regions. All shared contracts passed. Thirteen decks passed the full
+strict check; the four matrices retain their 158 failures. All source/copy hashes
+remained unchanged, every owned process exited normally and no lock remained.
+The separate one-page 8a NFD diagnostic is not counted as candidate acceptance.
+
+#### Step 8c — remaining reproduced layout and entry issues (pending)
+
+Frozen old browser evidence confirms that a hero image plus multiple metadata
+blocks can assign the same region to both blocks, hiding earlier text behind the
+later opaque card. The maximum legal quote fixture also clips the quotation at
+both vertical card edges. An equation with a sample note but no caption is valid
+source data and remains visible in the complete-source panel, yet its note is
+omitted from the stage and native export. Preserve the fixed fixtures and verify
+shared delivery geometry and original-source retention when addressing these.
+
+Actual Office matrix review also reproduces an image caption whose second line
+crosses its card's bottom edge and vertical High/Low impact labels split into
+short fragments. Editorial normal/max comparisons confirm unchanged 8a text,
+styles and geometry, including the image's parent card. The normal matrix's
+strict report additionally flags inherited timeline, quadrant and decorative
+quote text-shape bounds. The maximum matrix also shows a timeline title overlapping
+its description, a subtree caption crossing the footer and clipping at the canvas
+edge, and a callout's third line crossing its card bottom. Their Editorial text,
+styles and geometry also match 8a. Preserve those failures and distinguish visible
+clipping from shape-bound overruns when fixing their allocation; passing the new
+shared text slots does not establish that these older native surfaces are correct.
+
+Maximum-content KPI cards also expose an information-priority gap: their short
+primary values are omitted because the allocated metric height is 35px while the
+minimum line needs 37px, even as secondary prose remains visible. This is an
+existing disclosed omission, not source loss: values, units and sample context
+remain in notes and the complete source, with an excerpt/capacity cue. Reserve
+room for the complete primary metric before secondary text; do not shorten a
+number into a misleading prefix or reduce the font floor.
+
+Actual Office review of the short equation fixtures also confirms that PPTX still
+displays editable raw LaTeX (`E = mc^2`), whereas the browser renders its superscript
+with KaTeX. The shared-media checks establish intact source and bounded glyphs,
+not matching mathematical typesetting. Add a separate equation-delivery step that
+renders the mathematics faithfully while retaining the original LaTeX for editing
+and provenance; include a fraction or multiline expression before choosing the
+export representation.
+
+The existing-map/no-cache startup window still needs a successful delayed real
+checkpoint reproduction; the earlier missing-checkpoint mock is not evidence of
+that healthy hydration race. Separately, localized readiness controls coexist
+with Chinese/English-only footer and native warning labels. Localize UI labels
+without rewriting persisted verification reasons or their identities.
+
 ### Step 9 — integrated production acceptance (pending)
 
 Repeat the critical Pitch entry, edit, presentation and export paths on the final

@@ -644,11 +644,11 @@ export async function exportPitchV2ToPptx(
       const color = field === "eyebrow" ? isDramatic ? heroAccentHex : accentPrimaryHex
         : field === "headline" ? isDramatic ? textOnHeroHex : textPrimaryHex
           : isDramatic ? textMutedOnHeroHex : textSecondaryHex;
-      slide.addText(slot.text, {
+      slide.addText(slot.lines.join("\n"), {
         x: slot.rect.xIn, y: slot.rect.yIn, w: slot.rect.wIn, h: slot.rect.hIn,
         objectName: denseSlotName(s.slideId, "header", field), fontSize: slot.fontPt, bold: slot.fontWeight >= 600,
         lineSpacing: slot.lineHeightPx * 72 / 120, paraSpaceAfter: 0,
-        fontFace: pickFontFace(slot.text, theme, field === "headline", locale), color, valign: "top", margin: 0,
+        fontFace: pickFontFace(slot.text, theme, field === "headline", locale), color, valign: "top", margin: 0, wrap: false,
       });
     }
     if (!isDramatic && theme.headerRuleStyle === "hairline-bottom") {
@@ -729,7 +729,7 @@ export async function exportPitchV2ToPptx(
 
     // Footer takeaway + slide counter
     const footerText = slLayout.footerTakeaway ?? fitPitchFooterText(activeSheet.title, slLayout);
-    slide.addText(footerText.text, {
+    slide.addText(footerText.lines.join("\n"), {
       x: footerText.rect.xIn, y: footerText.rect.yIn, w: footerText.rect.wIn, h: footerText.rect.hIn,
       objectName: denseSlotName(s.slideId, "footer", "takeaway"),
       fontSize: footerText.fontPt, lineSpacing: footerText.lineHeightPx * 72 / 120, paraSpaceAfter: 0,
@@ -847,14 +847,13 @@ async function renderDenseBlockToPptx(args: RenderBlockArgs): Promise<void> {
   const pm = getEditorMessages(locale).pitch;
   const box = (rect: PitchRect) => ({ x: rect.xIn, y: rect.yIn, w: rect.wIn, h: rect.hIn });
   const text = (slot: ComputedPitchTextBox, sourceId: number | string, field: string, color: string) => {
-    slide.addText(slot.text, {
+    slide.addText(slot.lines.join("\n"), {
       ...box(slot.rect), objectName: denseSlotName(layoutInfo.sourceIndex, sourceId, field),
       fontSize: slot.fontPt, bold: slot.fontWeight >= 600, fontFace: pickFontFace(slot.text, theme, false, locale),
       lineSpacing: slot.lineHeightPx * 72 / 120, paraSpaceAfter: 0, color,
-      // Office can let an unbroken run plus ellipsis paint beyond a zero-inset
-      // box. Native boundary checks require this 2pt right-edge reserve to wrap
-      // inside the shared shape; keep its text, font, and outer geometry intact.
-      margin: [0, slot.maxLines > 1 ? 2 : 0, 0, 0], valign: "top", breakLine: false,
+      // The shared line plan already reserves this native right edge. Disable
+      // Office reflow so an excerpt cannot acquire an ellipsis-only extra line.
+      margin: [0, slot.maxLines > 1 ? 2 : 0, 0, 0], valign: "top", breakLine: false, wrap: false,
     });
   };
   const label = (value: string, rect: PitchRect, sourceId: number | string, field: string, color: string, fontPt = 11) => {
@@ -895,7 +894,9 @@ async function renderDenseBlockToPptx(args: RenderBlockArgs): Promise<void> {
     }
   } else if (content.kind === "table" && source.kind === "table") {
     const cell = (slot: ComputedPitchTextBox, rect: PitchRect, fill: string, color: string) => ({
-      text: [{ text: slot.text, options: { lineSpacing: slot.lineHeightPx * 72 / 120, paraSpaceAfter: 0 } }],
+      // Native table cells keep PptxGenJS's body properties. Explicit shared
+      // paragraphs and their reserved widths must also pass Office line checks.
+      text: [{ text: slot.lines.join("\n"), options: { lineSpacing: slot.lineHeightPx * 72 / 120, paraSpaceAfter: 0 } }],
       options: {
         bold: slot.fontWeight >= 600, fontSize: slot.fontPt, fontFace: pickFontFace(slot.text, theme, false, locale),
         color, fill: { color: denseSurfaceHex(theme, fill) }, valign: "top",
@@ -1356,7 +1357,10 @@ async function renderBlockToPptx(args: RenderBlockArgs): Promise<void> {
 
     case "visual-media": {
       const isHeroMedia = slideData.archetype === "hero-cover";
+      const mediaLayout = layoutInfo.mediaLayout;
+      if (block.mediaKind !== "image" && !mediaLayout) throw new Error("Pitch media layout is missing its shared geometry");
       slide.addShape(pptx.ShapeType.roundRect, {
+        objectName: denseSlotName(layoutInfo.sourceIndex, "media", "card"),
         x: rect.xIn,
         y: rect.yIn,
         w: rect.wIn,
@@ -1368,10 +1372,10 @@ async function renderBlockToPptx(args: RenderBlockArgs): Promise<void> {
           : { color: colors.borderHairHex, width: 1 },
       });
 
-      const innerX = rect.xIn + (isHeroMedia ? 0.1 : 0.18);
-      const innerY = rect.yIn + (isHeroMedia ? 0.1 : 0.18);
-      const innerW = Math.max(0.5, rect.wIn - (isHeroMedia ? 0.2 : 0.36));
-      const innerH = Math.max(0.5, rect.hIn - (block.caption ? (isHeroMedia ? 0.44 : 0.64) : isHeroMedia ? 0.2 : 0.36));
+      const innerX = mediaLayout?.mediaRect.xIn ?? rect.xIn + (isHeroMedia ? 0.1 : 0.18);
+      const innerY = mediaLayout?.mediaRect.yIn ?? rect.yIn + (isHeroMedia ? 0.1 : 0.18);
+      const innerW = mediaLayout?.mediaRect.wIn ?? Math.max(0.5, rect.wIn - (isHeroMedia ? 0.2 : 0.36));
+      const innerH = mediaLayout?.mediaRect.hIn ?? Math.max(0.5, rect.hIn - (block.caption ? (isHeroMedia ? 0.44 : 0.64) : isHeroMedia ? 0.2 : 0.36));
 
       if (block.mediaKind === "image" && (block.resourceId || block.imageUrl)) {
         const asset = block.resourceId ? doc.assets[block.resourceId] : undefined;
@@ -1561,20 +1565,26 @@ async function renderBlockToPptx(args: RenderBlockArgs): Promise<void> {
           }
         }
       } else if (block.mediaKind === "equation" && block.latex) {
+        // A shared media region can be shorter than the former minimum frame.
+        // Center the preferred sizes within that region so annotations stay clear.
+        const frameH = Math.min(innerH, Math.max(0.8, innerH * 0.56));
+        const equationH = Math.min(frameH, Math.max(0.6, innerH * 0.48));
         slide.addShape(pptx.ShapeType.roundRect, {
+          objectName: denseSlotName(layoutInfo.sourceIndex, "media", "equation-frame"),
           x: innerX + 0.15,
-          y: innerY + innerH * 0.22,
+          y: innerY + (innerH - frameH) / 2,
           w: Math.max(0.5, innerW - 0.3),
-          h: Math.max(0.8, innerH * 0.56),
+          h: frameH,
           rectRadius: 0.08,
           fill: { color: colors.surfaceAltHex },
           line: { color: colors.accentPrimaryHex, width: 1.2 },
         });
         slide.addText(block.latex, {
+          objectName: denseSlotName(layoutInfo.sourceIndex, "media", "equation"),
           x: innerX + 0.25,
-          y: innerY + innerH * 0.26,
+          y: innerY + (innerH - equationH) / 2,
           w: Math.max(0.5, innerW - 0.5),
-          h: Math.max(0.6, innerH * 0.48),
+          h: equationH,
           fontSize: 20,
           bold: true,
           align: "center",
@@ -1585,7 +1595,36 @@ async function renderBlockToPptx(args: RenderBlockArgs): Promise<void> {
         });
       }
 
-      if (block.caption) {
+      if (mediaLayout) {
+        const annotationColor = isHeroMedia ? colors.textMutedOnHeroHex : colors.textMutedHex;
+        const mediaText = (slot: ComputedPitchTextBox, field: string) => slide.addText(slot.lines.join("\n"), {
+          x: slot.rect.xIn, y: slot.rect.yIn, w: slot.rect.wIn, h: slot.rect.hIn,
+          objectName: denseSlotName(layoutInfo.sourceIndex, "media", field),
+          fontSize: slot.fontPt, bold: slot.fontWeight >= 600, fontFace: pickFontFace(slot.text, theme, false, locale),
+          lineSpacing: slot.lineHeightPx * 72 / 120, paraSpaceAfter: 0,
+          color: annotationColor,
+          margin: [0, slot.maxLines > 1 ? 2 : 0, 0, 0], valign: "top", wrap: false,
+        });
+        if (mediaLayout.caption) mediaText(mediaLayout.caption, "caption");
+        if (mediaLayout.sampleNote) mediaText(mediaLayout.sampleNote, "sample-note");
+        if (mediaLayout.evidenceRect && block.caption?.sourceRefs[0]) {
+          const marker = `[${pitchCitationNumbers(slideData).get(block.caption.sourceRefs[0].topicId)}]`;
+          const evidence = mediaLayout.evidenceRect;
+          slide.addText(marker, { x: evidence.xIn, y: evidence.yIn, w: evidence.wIn, h: evidence.hIn,
+            objectName: denseSlotName(layoutInfo.sourceIndex, "media", "caption-evidence"),
+            fontSize: 11, fontFace: theme.pptxFontBodyEn, color: annotationColor,
+            lineSpacing: evidence.h * 72 / 120, paraSpaceAfter: 0, margin: 0, valign: "top", wrap: false });
+          imageAttributionNotes.push(`${marker} ${block.caption.text}\n${block.caption.sourceRefs.map(ref => `${ref.topicId}${ref.locator ? ` — ${ref.locator}` : ""}`).join("\n")}`);
+        }
+        if (layoutInfo.excerptCueRect) {
+          const cue = layoutInfo.excerptCueRect; const pm = getEditorMessages(locale).pitch;
+          const text = args.notesTruncated ? pm.excerptLimitedCue : pm.excerptCue;
+          slide.addText(text, { x: cue.xIn, y: cue.yIn, w: cue.wIn, h: cue.hIn,
+            objectName: denseSlotName(layoutInfo.sourceIndex, "block", "excerpt"), fontSize: 11,
+            fontFace: pickFontFace(text, theme, false, locale), color: annotationColor,
+            lineSpacing: cue.h * 72 / 120, paraSpaceAfter: 0, margin: 0, valign: "top", wrap: false });
+        }
+      } else if (block.caption) {
         slide.addText(block.caption.text, {
           x: innerX,
           y: rect.yIn + rect.hIn - 0.34,
