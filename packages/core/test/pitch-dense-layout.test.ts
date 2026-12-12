@@ -48,6 +48,9 @@ function checkGeometry(source: PitchSlideV2) {
   const measurer = new HeadlessTextMeasurer();
   for (const box of textBoxes(content)) {
     inside(box.rect, layout.rect);
+    expect(box.lines).toBeInstanceOf(Array);
+    expect(box.lines.length).toBeLessThanOrEqual(box.maxLines);
+    expect(box.lines.length * box.lineHeightPx).toBeLessThanOrEqual(box.rect.h);
     expect(box.fontPt).toBeGreaterThanOrEqual(11);
     if (box.text) {
       expect(box.maxLines).toBeGreaterThan(0);
@@ -138,6 +141,7 @@ describe("shared dense Pitch content layout", () => {
     expect(metric?.value.text).toBe("WM".repeat(12));
     for (const box of [metric!.value, metric!.unit!]) {
       expect(box.excerpted).toBe(false);
+      expect(box.lines.length * box.lineHeightPx).toBeLessThanOrEqual(box.rect.h);
       expect(renderedReferenceLines(box)).toBeLessThanOrEqual(box.maxLines);
     }
   });
@@ -213,6 +217,61 @@ describe("shared dense Pitch content layout", () => {
       expect(last.text.rect.x + last.text.rect.w).toBeLessThan(row.controlsRect!.x);
     }
     inside(content.headerRect, layout.rect);
+  });
+
+  it("partitions table rows without pixel or native-inch cumulative drift", () => {
+    for (const skin of ["editorial-porcelain", "executive-slate", "midnight-tech"] as const) for (const rowCount of [3, 5, 7]) {
+      const source = slide({ kind: "table", id: "row-grid", columns: ["Source", "Evidence"],
+        rows: Array.from({ length: rowCount }, (_, index) => ({ cells: [grounded(`Owner ${index}`), grounded("WM".repeat(90))] })) }, "comparison-matrix");
+      const original = structuredClone(source);
+      const result = computeSlideLayout(source, getPresentationTheme(skin));
+      const block = result.blockRects[0];
+      const content = block.contentLayout;
+      if (content?.kind !== "table") throw new Error("Expected table");
+      let nextY = content.headerRect.y + content.headerRect.h;
+      let nextYIn = content.headerRect.yIn + content.headerRect.hIn;
+      for (const row of content.rows) {
+        // A native table positions each row by summing prior heights; HTML uses its absolute top.
+        expect(row.rect.y, `${skin}/${rowCount}/row ${row.sourceIndex}`).toBe(nextY);
+        expect(row.rect.yIn).toBeCloseTo(nextYIn, 9);
+        nextY += row.rect.h;
+        nextYIn += row.rect.hIn;
+        for (const cell of row.cells) {
+          expect(cell.cellRect.y).toBe(row.rect.y);
+          expect(cell.cellRect.h).toBe(row.rect.h);
+          expect(cell.cellRect.yIn).toBe(row.rect.yIn);
+          expect(cell.cellRect.hIn).toBe(row.rect.hIn);
+        }
+      }
+      expect(nextY).toBe(block.excerptCueRect ? block.excerptCueRect.y - 6 : block.rect.y + block.rect.h);
+      expect(source).toEqual(original);
+    }
+  });
+
+  it("partitions table columns into the complete shared width in pixels and native inches", () => {
+    for (const skin of ["editorial-porcelain", "executive-slate", "midnight-tech"] as const) for (const columnCount of [2, 3, 4]) {
+      const source = slide({ kind: "table", id: "column-grid", columns: Array.from({ length: columnCount }, (_, index) => `Column ${index}`),
+        rows: [{ cells: Array.from({ length: columnCount }, (_, index) => grounded(`Original cell ${index}`)) }] }, "comparison-matrix");
+      const original = structuredClone(source);
+      const content = computeSlideLayout(source, getPresentationTheme(skin)).blockRects[0].contentLayout;
+      if (content?.kind !== "table") throw new Error("Expected table");
+      let nextX = content.headerRect.x;
+      let nextXIn = content.headerRect.xIn;
+      for (const column of content.columns) {
+        expect(column.rect.x, `${skin}/${columnCount}/column ${column.sourceIndex}`).toBe(nextX);
+        expect(column.rect.xIn).toBeCloseTo(nextXIn, 9);
+        nextX += column.rect.w;
+        nextXIn += column.rect.wIn;
+        const cell = content.rows[0].cells[column.sourceIndex].cellRect;
+        expect(cell.x).toBe(column.rect.x);
+        expect(cell.w).toBe(column.rect.w);
+        expect(cell.xIn).toBe(column.rect.xIn);
+        expect(cell.wIn).toBe(column.rect.wIn);
+      }
+      expect(nextX).toBe(content.headerRect.x + content.headerRect.w);
+      expect(nextXIn).toBeCloseTo(content.headerRect.xIn + content.headerRect.wIn, 9);
+      expect(source).toEqual(original);
+    }
   });
 
   it("fits card headings, badges and prose without changing raw values or card identities", () => {

@@ -99,7 +99,15 @@ describe("raw source identity through renderer and native export", () => {
     const before = structuredClone(source);
     const html = renderToStaticMarkup(React.createElement(SlideRenderer, { doc, slide: source, theme,
       slideIndex: 0, totalSlides: 1, locale: "en", mode: "present" }));
-    for (const text of ["Visible-one", "Distinct callout", "Third block quotation."]) expect(html).toContain(text);
+    const visibleCards = computeSlideLayout(source, theme).blockRects[0].contentLayout;
+    if (visibleCards?.kind !== "cards") throw new Error("Expected card layout");
+    for (const [index, name] of ["one", "two"].entries()) {
+      const title = visibleCards.items[index].title;
+      expect(title.text).toBe(`Visible-${name}`);
+      const rendered = html.match(new RegExp(`data-pitch-slot="pitch:0:${index}:title"[^>]*><span[^>]*>([\\s\\S]*?)</span>`));
+      expect(rendered?.[1]).toBe(title.lines.join("\n"));
+    }
+    for (const text of ["Distinct callout", "Third block quotation."]) expect(html).toContain(text);
     const deck = resolveActivePitchDeck(doc, { locale: "en" }); deck.slides = [source];
     const archive = unzip(await exportPitchV2ToPptx(doc, deck, "overflow.pptx", { locale: "en", themeId: theme.id, outputMode: "uint8array" }) as Uint8Array);
     const notes = archive.get("ppt/notesSlides/notesSlide1.xml")!;

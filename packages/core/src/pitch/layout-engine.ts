@@ -1,4 +1,4 @@
-import { HeadlessTextMeasurer, wrapTextLines, type TextMeasurer } from "../layout/measurer.js";
+import { HeadlessTextMeasurer, type TextMeasurer } from "../layout/measurer.js";
 import type {
   BulletsSlideBlock,
   CalloutSlideBlock,
@@ -10,6 +10,7 @@ import type {
   SlideBlock,
   TableSlideBlock,
   TimelineSlideBlock,
+  VisualMediaSlideBlock,
 } from "./schema.js";
 import { getPresentationTheme, type PresentationThemeSpec } from "./themes.js";
 import { collectPitchSlideGrounding, getPitchGroundedTextEntries, getPitchTextSurfaceEntries, limitPitchGroundingWarnings, type PitchSlideGroundingSummary } from "./grounding.js";
@@ -57,17 +58,29 @@ export interface ComputedBlockRect {
   itemRects?: PitchRect[];
   /** Display-only content; source indexes always address the original slide. */
   contentLayout?: ComputedDenseContent;
+  /** Shared chart/equation media and annotation regions; image framing is separate. */
+  mediaLayout?: ComputedPitchMediaLayout;
   excerptCueRect?: PitchRect;
 }
 
 export interface ComputedPitchTextBox {
   rect: PitchRect;
   text: string;
+  /** Display-only wrapping. `text` retains author newlines and semantic excerpt text. */
+  lines: string[];
   fontPt: number;
   fontWeight: number;
   lineHeightPx: number;
   maxLines: number;
   excerpted: boolean;
+}
+
+export interface ComputedPitchMediaLayout {
+  mediaRect: PitchRect;
+  caption?: ComputedPitchTextBox;
+  /** Equation-only annotation; charts own their sample note inside the chart. */
+  sampleNote?: ComputedPitchTextBox;
+  evidenceRect?: PitchRect;
 }
 
 export interface ComputedBulletItem {
@@ -464,20 +477,19 @@ function measureTextLineCount(
 function enforceDensityCaps(
   slide: PitchSlideV2,
   measurer: TextMeasurer,
-): { normalized: PitchSlideV2; overflowMovedToNotes: boolean; itemPressure: number;
+): { normalized: PitchSlideV2; overflowMovedToNotes: boolean; headerPressure: boolean; itemPressure: number;
   headerOverflow: string[]; blockOverflow: Map<number, string[]> } {
   const normalized = cloneSlide(slide);
   const overflowChunks: string[] = [];
   const blockOverflow = new Map<number, string[]>();
 
-  // Headline cap (2 lines max at 32pt on 1456px width)
+  // Retain the existing typography pressure without discarding header source
+  // before the final two-line geometry is known.
   const headlineLines = measureTextLineCount(measurer, normalized.headline, 32, 700, 1456);
-  if (headlineLines > 2 || normalized.headline.length > 110) {
-    normalized.headline = trimWithOverflow(normalized.headline, 86, 40, "Headline", overflowChunks);
-  }
-  if (normalized.subheadline) {
-    normalized.subheadline = trimWithOverflow(normalized.subheadline, 130, 60, "Subtitle", overflowChunks);
-  }
+  const headlineLimit = isMostlyCjk(normalized.headline.trim()) ? 40 : 86;
+  const subtitleLimit = isMostlyCjk(normalized.subheadline?.trim() ?? "") ? 60 : 130;
+  const headerPressure = ((headlineLines > 2 || normalized.headline.length > 110) && normalized.headline.trim().length > headlineLimit) ||
+    (normalized.subheadline?.trim().length ?? 0) > subtitleLimit;
 
   let totalItems = 0;
 
@@ -608,6 +620,7 @@ function enforceDensityCaps(
 
   return {
     normalized,
+    headerPressure,
     overflowMovedToNotes: overflowChunks.length > 0 || [...blockOverflow.values()].some(chunks => chunks.length > 0),
     itemPressure: totalItems,
     headerOverflow: overflowChunks,
@@ -798,54 +811,133 @@ const pitchGraphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" }
 const hasEvidence = (text?: GroundedText) => Boolean(text &&
   (text.sourceRefs.length || text.epistemic !== "source" || text.groundingWarning));
 
-function pitchTextLineCount(text: string, width: number, fontPt: number, fontWeight: number, measurer: TextMeasurer): number {
+function pitchTextWidth(value: string, fontPt: number, fontWeight: number, measurer: TextMeasurer): number {
+  if (!value) return 0;
   const fontSize = fontPt * PITCH_PX_PER_INCH / 72;
-  const maxWidth = Math.max(40, width * 0.9);
-  const measured = measurer.measurePlainText(text, { fontSize, fontWeight, maxWidth }).lines.length;
   // The generic map measurer uses an average 0.58em for Latin characters. That
   // underestimates runs such as W/M (about 1em in Inter/YaHei/Segoe UI), even with
   // horizontal tolerance. Keep a conservative glyph-width floor for delivery
   // fonts without changing mind-map sizing or depending on browser-only APIs.
-  const guarded = wrapTextLines(text, maxWidth, value => {
-    let em = 0;
-    for (const char of value) {
-      if (char === "\r" || char === "\u200C" || char === "\u200D" || /\p{Mark}/u.test(char)) continue;
-      if (char === "\t") em += 8 * 0.36;
-      else if (char === " ") em += 0.36;
-      else if (/[MWmw@%&]/u.test(char)) em += 1.12;
-      else if (/[A-Z]/u.test(char)) em += 0.84;
-      else if (/[a-z0-9]/u.test(char)) em += 0.65;
-      else if (/[\u0021-\u007E]/u.test(char)) em += 0.6;
-      else em += 1.1; // CJK/full-width glyphs, ellipsis and fallback symbols.
-    }
-    return em * fontSize * (fontWeight >= 600 ? 1.05 : 1);
-  }).length;
-  return Math.max(measured, guarded);
+  let em = 0;
+  for (const char of value) {
+    if (char === "\u200C" || char === "\u200D" || /\p{Mark}/u.test(char)) continue;
+    if (char === "\t") em += 8 * 0.36;
+    else if (char === " ") em += 0.36;
+    else if (/[MWmw@%&]/u.test(char)) em += 1.12;
+    else if (/[A-Z]/u.test(char)) em += 0.84;
+    else if (/[a-z0-9]/u.test(char)) em += 0.65;
+    else if (/[\u0021-\u007E]/u.test(char)) em += 0.6;
+    else em += 1.1; // CJK/full-width glyphs, ellipsis and fallback symbols.
+  }
+  // Canonically equivalent combining sequences occupy the same painted glyphs;
+  // normalize only this measurement input, never the source or delivered text.
+  const measured = measurer.measurePlainText(value.normalize("NFC"), { fontSize, fontWeight, maxWidth: Number.POSITIVE_INFINITY }).width;
+  return Math.max(measured, em * fontSize * (fontWeight >= 600 ? 1.05 : 1));
 }
 
-function fittedText(text: string, rect: PitchRect, fontPt: number, fontWeight: number,
-  measurer: TextMeasurer, lineLimit = Number.POSITIVE_INFINITY): ComputedPitchTextBox {
+/** Tokenize only at grapheme boundaries, including long URLs and joined emoji. */
+function pitchTextTokens(text: string): string[] {
+  const tokens: string[] = [];
+  let current = "";
+  let space = false;
+  for (const { segment } of pitchGraphemes.segment(text)) {
+    const nextSpace = /^\s+$/u.test(segment);
+    const wide = /^[\u3000-\u303F\u3040-\u30FF\u3400-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF\uFF00-\uFFEF]/u.test(segment);
+    if (current && (nextSpace !== space || wide)) { tokens.push(current); current = ""; }
+    current += segment;
+    space = nextSpace;
+    if (wide || segment === "/" || segment === "-") { tokens.push(current); current = ""; }
+  }
+  if (current) tokens.push(current);
+  return tokens;
+}
+
+interface PitchTextLinePlan {
+  lines: string[];
+  widthFits: boolean;
+}
+
+function wrapPitchText(text: string, width: number, measure: (value: string) => number): PitchTextLinePlan {
+  const lines: string[] = [];
+  if (!text) return { lines, widthFits: true };
+  for (const paragraph of text.split(/\r\n|[\r\n\u2028\u2029]/u)) {
+    const wrapped: string[] = [];
+    let current = "";
+    for (const token of pitchTextTokens(paragraph)) {
+      if (measure(current + token) <= width) { current += token; continue; }
+      if (current) { wrapped.push(current.trimEnd()); current = ""; }
+      if (/^\s+$/u.test(token)) continue;
+      if (measure(token) <= width) { current = token; continue; }
+      for (const { segment } of pitchGraphemes.segment(token)) {
+        if (current && measure(current + segment) > width) { wrapped.push(current); current = ""; }
+        current += segment;
+      }
+    }
+    if (current || !wrapped.length) wrapped.push(current);
+    lines.push(...wrapped);
+  }
+  return { lines, widthFits: lines.every(line => measure(line) <= width) };
+}
+
+function pitchTextWidthBudget(width: number, multiline: boolean): number {
+  // Keep the native 2pt right inset in addition to the delivery-font guard.
+  return Math.max(1, (width - (multiline ? 2 * PITCH_PX_PER_INCH / 72 : 0)) * 0.9);
+}
+
+function pitchTextLineCount(text: string, width: number, fontPt: number, fontWeight: number, measurer: TextMeasurer): number {
+  const plan = wrapPitchText(text, pitchTextWidthBudget(width, true), value => pitchTextWidth(value, fontPt, fontWeight, measurer));
+  return plan.widthFits ? plan.lines.length : Number.POSITIVE_INFINITY;
+}
+
+function fitPitchText(text: string, width: number, maxLines: number, fontPt: number, fontWeight: number, measurer: TextMeasurer) {
   const clean = text.trim();
-  const lineHeightPx = denseLineHeight(fontPt);
-  const maxLines = Math.max(0, Math.min(lineLimit, Math.floor(rect.h / lineHeightPx)));
-  const fits = (value: string) => !value || (maxLines > 0 &&
-    pitchTextLineCount(value, rect.w, fontPt, fontWeight, measurer) <= maxLines);
+  const widths = new Map<string, number>();
+  const measure = (value: string) => {
+    let result = widths.get(value);
+    if (result === undefined) { result = pitchTextWidth(value, fontPt, fontWeight, measurer); widths.set(value, result); }
+    return result;
+  };
+  const wrap = (value: string) => wrapPitchText(value, pitchTextWidthBudget(width, maxLines > 1), measure);
+  const fits = (plan: PitchTextLinePlan) => plan.widthFits && plan.lines.length <= maxLines;
   let visible = clean;
-  if (!fits(clean)) {
+  let plan = wrap(visible);
+  if (!fits(plan)) {
     const graphemes = [...pitchGraphemes.segment(clean)].map(part => part.segment);
     let low = 0;
     let high = graphemes.length;
     while (low < high) {
       const mid = Math.ceil((low + high) / 2);
-      if (fits(graphemes.slice(0, mid).join("").trimEnd() + "…")) low = mid;
+      if (fits(wrap(graphemes.slice(0, mid).join("").trimEnd() + "…"))) low = mid;
       else high = mid - 1;
     }
     let prefix = graphemes.slice(0, low).join("").trimEnd();
     const boundary = Math.max(prefix.lastIndexOf(" "), prefix.lastIndexOf("。"), prefix.lastIndexOf("; "));
     if (boundary >= prefix.length * 0.65) prefix = prefix.slice(0, boundary).trimEnd();
-    visible = maxLines > 0 && fits("…") ? `${prefix}…` : "";
+    const kept = [...pitchGraphemes.segment(prefix)].map(part => part.segment);
+    visible = "";
+    plan = wrap(visible);
+    while (kept.length) {
+      const candidate = kept.join("").trimEnd() + "…";
+      const candidatePlan = wrap(candidate);
+      // Fitting the total box is insufficient: never deliver an ellipsis-only
+      // final line after either an authored newline or a soft wrap.
+      if (fits(candidatePlan) && candidatePlan.lines.at(-1)?.trim() !== "…") {
+        visible = candidate;
+        plan = candidatePlan;
+        break;
+      }
+      kept.pop();
+    }
   }
-  return { rect, text: visible, fontPt, fontWeight, lineHeightPx, maxLines, excerpted: visible !== clean };
+  return { text: visible, lines: plan.lines, excerpted: visible !== clean };
+}
+
+function fittedText(text: string, rect: PitchRect, fontPt: number, fontWeight: number,
+  measurer: TextMeasurer, lineLimit = Number.POSITIVE_INFINITY): ComputedPitchTextBox {
+  const lineHeightPx = denseLineHeight(fontPt);
+  const maxLines = Math.max(0, Math.min(lineLimit, Math.floor(rect.h / lineHeightPx)));
+  const fitted = fitPitchText(text, rect.w, maxLines, fontPt, fontWeight, measurer);
+  return { rect, text: fitted.text, lines: fitted.lines, fontPt, fontWeight, lineHeightPx, maxLines, excerpted: fitted.excerpted };
 }
 
 function textRect(x: number, y: number, w: number, h: number): PitchRect {
@@ -925,16 +1017,25 @@ function layoutDenseBullets(source: BulletsSlideBlock, candidate: BulletsSlideBl
   return { kind: "bullets", items, omittedSourceIndices: source.items.map((_, index) => index).slice(count) };
 }
 
+function makeTableRect(left: number, top: number, right: number, bottom: number): PitchRect {
+  const x = Math.round(left), y = Math.round(top);
+  const endX = Math.round(right), endY = Math.round(bottom);
+  const rect = makeRect(x, y, endX - x, endY - y);
+  // Native tables accumulate cell sizes; HTML positions each cell absolutely.
+  // Derive both units from shared edges so neither pixel nor inch rounding accumulates.
+  return { ...rect, wIn: round3(pxToIn(endX) - rect.xIn), hIn: round3(pxToInY(endY) - rect.yIn) };
+}
+
 function layoutDenseTable(source: TableSlideBlock, candidate: TableSlideBlock,
   rect: PitchRect, typography: ComputedSlideTypography, measurer: TextMeasurer): ComputedDenseContent {
   const columnCount = Math.min(candidate.columns.length, Math.max(2, Math.floor(rect.w / 140)));
   const headerH = Math.min(rect.h, denseLineHeight(DENSE_CAPTION_PT) * 2 + 16);
-  const headerRect = makeRect(rect.x, rect.y, rect.w, headerH);
+  const headerRect = makeTableRect(rect.x, rect.y, rect.x + rect.w, rect.y + headerH);
   const widths = candidate.columns.slice(0, columnCount).map((_, index) => columnCount >= 3
     ? rect.w * (index === 0 ? 0.26 : 0.74 / (columnCount - 1)) : rect.w / columnCount);
   let columnX = rect.x;
   const columns = widths.map((width, sourceIndex): ComputedTableColumn => {
-    const r = makeRect(columnX, rect.y, width, headerH);
+    const r = makeTableRect(columnX, rect.y, columnX + width, rect.y + headerH);
     columnX += width;
     return { sourceIndex, rect: r, header: fittedText(source.columns[sourceIndex],
       textRect(r.x + 14, r.y + 8, r.w - 28, r.h - 16), DENSE_CAPTION_PT, 700, measurer, 2) };
@@ -946,11 +1047,12 @@ function layoutDenseTable(source: TableSlideBlock, candidate: TableSlideBlock,
   while (count > 0 && source.rows.slice(0, count).some((_, index) => required(index) > bodyH / count)) count--;
   const rowH = count ? bodyH / count : 0;
   const rows = source.rows.slice(0, count).map((row, sourceIndex): ComputedTableRow => {
-    const rowRect = makeRect(rect.x, rect.y + headerH + sourceIndex * rowH, rect.w, rowH);
+    const rowRect = makeTableRect(rect.x, rect.y + headerH + sourceIndex * rowH,
+      rect.x + rect.w, rect.y + headerH + (sourceIndex + 1) * rowH);
     const controlsRect = makeRect(rowRect.x + rowRect.w - 30, rowRect.y + 4, 26, 26);
     return { sourceIndex, rect: rowRect, controlsRect, cells: columns.map((column, sourceColumnIndex) => {
       const cell = row.cells[sourceColumnIndex];
-      const cellRect = makeRect(column.rect.x, rowRect.y, column.rect.w, rowRect.h);
+      const cellRect = makeTableRect(column.rect.x, rowRect.y, column.rect.x + column.rect.w, rowRect.y + rowRect.h);
       const width = cellRect.w - 28 - (sourceColumnIndex === columnCount - 1 ? 30 : 0);
       const evidenceRect = hasEvidence(cell)
         ? makeRect(cellRect.x + 14, cellRect.y + cellRect.h - 8 - DENSE_CHROME_H, width, DENSE_CHROME_H) : undefined;
@@ -1018,8 +1120,7 @@ function layoutDenseCards(source: CardsSlideBlock, candidate: CardsSlideBlock, r
         const unit = item.metric.unit ? fittedText(item.metric.unit,
           textRect(x + valueWidth + 6, y, width - valueWidth - 6, height), DENSE_CAPTION_PT, 600, measurer) : undefined;
         if (value.excerpted || unit?.excerpted) continue;
-        const requiredHeight = (box: ComputedPitchTextBox) => box.lineHeightPx * Math.max(1,
-          pitchTextLineCount(box.text, box.rect.w, box.fontPt, box.fontWeight, measurer));
+        const requiredHeight = (box: ComputedPitchTextBox) => box.lineHeightPx * Math.max(1, box.lines.length);
         const needed = Math.max(requiredHeight(value), unit ? requiredHeight(unit) : 0);
         metric = { value: { ...value, rect: makeRect(value.rect.x, value.rect.y, value.rect.w, needed), maxLines: Math.floor(needed / value.lineHeightPx) },
           ...(unit ? { unit: { ...unit, rect: makeRect(unit.rect.x, unit.rect.y, unit.rect.w, needed), maxLines: Math.floor(needed / unit.lineHeightPx) } } : {}) };
@@ -1036,7 +1137,12 @@ function layoutDenseCards(source: CardsSlideBlock, candidate: CardsSlideBlock, r
     }
     const titleH = cover ? bottom - y : Math.min(titleLine * 2, Math.max(titleLine, bottom - y - bodyLine - 6));
     const title = fittedText(item.title, textRect(x, y, width, titleH), titlePt, 700, measurer, 2);
-    y += titleH + 6;
+    if (!cover) {
+      const needed = Math.max(1, title.lines.length) * title.lineHeightPx;
+      title.rect = makeRect(title.rect.x, title.rect.y, title.rect.w, needed);
+      title.maxLines = Math.floor(needed / title.lineHeightPx);
+    }
+    y += title.rect.h + 6;
     const body = cover ? undefined : fittedText(item.body.text, textRect(x, y, width, bottom - y), typography.bodyPt, 400, measurer);
     return { sourceIndex, cardId: item.id, rect: r, imageRect, badge, title, body, metric, evidenceRect, controlsRect };
   });
@@ -1096,6 +1202,63 @@ function applyDenseLayout(source: SlideBlock, candidate: SlideBlock, layout: Com
   return denseOverflow(source, candidate, content);
 }
 
+function layoutMedia(source: VisualMediaSlideBlock, rect: PitchRect,
+  typography: ComputedSlideTypography, measurer: TextMeasurer): ComputedPitchMediaLayout {
+  if (!source.caption) return { mediaRect: makeRect(rect.x + 24, rect.y + 20, rect.w - 48, rect.h - 40) };
+  const fontPt = typography.captionPt;
+  const lineHeight = denseLineHeight(fontPt);
+  const captionHasEvidence = hasEvidence(source.caption);
+  const sampleText = source.mediaKind === "equation" ? source.sampleNote : undefined;
+  const minimumAnnotationHeight = lineHeight * (sampleText ? 2 : 1) + 10 +
+    (captionHasEvidence ? DENSE_CHROME_H + 4 : 0) + (sampleText ? 4 : 0);
+  const mediaFloor = source.mediaKind === "equation" ? 48 : 32;
+  // Superscripts need vertical room even beside a one-line caption. Reclaim
+  // card padding before reducing annotations; ordinary media keeps 20px.
+  const paddingY = source.mediaKind === "equation"
+    ? Math.max(12, Math.min(20, Math.floor((rect.h - minimumAnnotationHeight - mediaFloor) / 2))) : 20;
+  const inner = makeRect(rect.x + 24, rect.y + paddingY, rect.w - 48, rect.h - paddingY * 2);
+  const evidenceRect = captionHasEvidence
+    ? makeRect(inner.x, inner.y + inner.h - DENSE_CHROME_H, inner.w, DENSE_CHROME_H) : undefined;
+  // Keep a useful media region before allocating bounded annotation lines.
+  // The actual line counts then return unused caption space to the media.
+  // A half-height preference must not remove a caption that otherwise fits.
+  // Keep the media floor when both annotations genuinely cannot fit.
+  const mediaMinimum = Math.max(mediaFloor, Math.min(160, Math.floor(inner.h / 2),
+    inner.h - minimumAnnotationHeight));
+  const textBudget = Math.max(0, Math.floor((inner.h - mediaMinimum - 10 -
+    (evidenceRect ? DENSE_CHROME_H + 4 : 0) - (sampleText ? 4 : 0)) / lineHeight));
+  const captionLimit = Math.min(3, Math.max(0, textBudget - (sampleText ? 1 : 0)));
+  const caption = fittedText(source.caption.text, textRect(inner.x, inner.y, inner.w, captionLimit * lineHeight),
+    fontPt, 400, measurer, captionLimit);
+  const sampleLimit = Math.min(2, Math.max(0, textBudget - caption.lines.length));
+  const sampleNote = sampleText ? fittedText(sampleText, textRect(inner.x, inner.y, inner.w, sampleLimit * lineHeight),
+    fontPt, 400, measurer, sampleLimit) : undefined;
+  let bottom = evidenceRect ? evidenceRect.y - 4 : inner.y + inner.h;
+  const position = (box: ComputedPitchTextBox) => {
+    const height = Math.max(1, box.lines.length * box.lineHeightPx);
+    box.rect = makeRect(inner.x, bottom - height, inner.w, height);
+    box.maxLines = box.lines.length;
+    bottom = box.rect.y;
+  };
+  if (sampleNote) { position(sampleNote); bottom -= 4; }
+  position(caption);
+  return { mediaRect: makeRect(inner.x, inner.y, inner.w, bottom - 10 - inner.y), caption, sampleNote, evidenceRect };
+}
+
+function applyMediaLayout(source: SlideBlock, layout: ComputedBlockRect,
+  typography: ComputedSlideTypography, measurer: TextMeasurer): string[] | undefined {
+  if (source.kind !== "visual-media" || source.mediaKind === "image") return undefined;
+  let media = layoutMedia(source, layout.rect, typography, measurer);
+  const chunks: string[] = [];
+  if (media.caption?.excerpted || media.sampleNote?.excerpted) {
+    layout.excerptCueRect = makeRect(layout.rect.x, layout.rect.y + layout.rect.h - DENSE_CUE_H, layout.rect.w, DENSE_CUE_H);
+    media = layoutMedia(source, makeRect(layout.rect.x, layout.rect.y, layout.rect.w, layout.rect.h - DENSE_CUE_H - 6), typography, measurer);
+    appendBlockOverflow(source, chunks);
+  }
+  layout.mediaLayout = media;
+  return chunks;
+}
+
 /**
  * Computes exact deterministic 16:9 presentation coordinates (`13.333 × 7.5 in`
  * and `1600 × 900` virtual px) for a single PitchSlideV2.
@@ -1108,7 +1271,7 @@ export function computeSlideLayout(
   const activeTheme = theme ?? getPresentationTheme();
   const activeMeasurer = measurer ?? new HeadlessTextMeasurer();
   const grounding = collectPitchSlideGrounding(slide);
-  const { normalized, overflowMovedToNotes, itemPressure, headerOverflow, blockOverflow } = enforceDensityCaps(slide, activeMeasurer);
+  const { normalized, overflowMovedToNotes, headerPressure, itemPressure, headerOverflow, blockOverflow } = enforceDensityCaps(slide, activeMeasurer);
   const originalKeys = new Set(getPitchGroundedTextEntries(slide).map((entry) => entry.key));
   const retainedKeys = new Set(getPitchGroundedTextEntries(normalized).map((entry) => entry.key));
   const originalSurfaces = new Map(getPitchTextSurfaceEntries(slide).map((entry) => [entry.key, entry.text]));
@@ -1129,7 +1292,7 @@ export function computeSlideLayout(
   let densityTier: LayoutDensityTier = "balanced";
   if (normalized.archetype === "hero-cover" || normalized.archetype === "section-divider") {
     densityTier = "spacious";
-  } else if (itemPressure >= 6 || overflowMovedToNotes || normalized.blocks.length >= 3) {
+  } else if (itemPressure >= 6 || overflowMovedToNotes || headerPressure || normalized.blocks.length >= 3) {
     densityTier = "compact";
   } else if (itemPressure <= 3 && normalized.blocks.length <= 1) {
     densityTier = "spacious";
@@ -1408,7 +1571,8 @@ export function computeSlideLayout(
     const candidate = normalized.blocks[layout.sourceIndex];
     if (!source || !candidate || source.id !== layout.blockId || candidate.id !== layout.blockId ||
       source.kind !== layout.kind || candidate.kind !== layout.kind) continue;
-    const chunks = applyDenseLayout(source, candidate, layout, normalized, typography, activeMeasurer);
+    const chunks = applyDenseLayout(source, candidate, layout, normalized, typography, activeMeasurer) ??
+      applyMediaLayout(source, layout, typography, activeMeasurer);
     if (chunks) blockOverflow.set(layout.sourceIndex, chunks);
   }
   const overflowChunks = [...headerOverflow, ...footerOverflow, ...slide.blocks.flatMap((_, index) => blockOverflow.get(index) ?? [])];
