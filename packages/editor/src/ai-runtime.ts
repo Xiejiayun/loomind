@@ -8,6 +8,7 @@ import type {
   AiOutlineDraftEventData,
   AiProposalItem,
   AiSourcePassageInput,
+  AiSourceTaskInput,
   AiStreamMeta,
   AiTier,
   AiTransport,
@@ -20,7 +21,41 @@ export interface InitialAiPayload {
   prompt: string;
   userIntentHints?: UserIntentHints;
   sourcePassages?: AiSourcePassageInput[];
+  sourceTask?: AiSourceTaskInput;
   skipClarify?: boolean;
+}
+
+/** Host-local selected evidence. Never persist its continuation token in shared chat. */
+export interface AiSourceTaskSession {
+  task: AiSourceTaskInput;
+  sourcePassages: AiSourcePassageInput[];
+  prompt: string;
+}
+
+export interface AiSourceTaskPersistence {
+  load: () => Promise<AiSourceTaskSession | null>;
+  save: (session: AiSourceTaskSession) => Promise<void>;
+  clear: () => Promise<void>;
+}
+
+/** Optional host instrumentation. No content, source names, URLs or credentials belong here. */
+export interface DecisionTaskEvent {
+  version: 1;
+  eventId: string;
+  taskId: string;
+  type: "sources_preflighted" | "task_started" | "outline_confirmed" | "generation_completed" | "generation_failed"
+    | "evidence_opened" | "evidence_reviewed" | "proposal_accepted" | "proposal_partially_accepted"
+    | "proposal_rejected" | "proposal_stale" | "deliverable_completed";
+  occurredAt: string;
+  sourceCount?: number;
+  passageCount?: number;
+  sourceTypes?: Array<"text" | "pdf" | "web">;
+  sourceMode?: "sources_only" | "sources_plus_web";
+  durationMs?: number;
+  outcome?: "completed" | "cancelled" | "failed";
+  failure?: "cancelled" | "source_unavailable" | "budget" | "provider" | "other";
+  format?: "memo" | "pitch" | "backup";
+  proposalCount?: number;
 }
 
 export interface AiChatMessage {
@@ -41,6 +76,7 @@ export interface AiChatMessage {
   requestAction?: string;
   requestTargetTopicId?: string;
   requestSourcePassages?: AiSourcePassageInput[];
+  sourceTaskId?: string;
   errorCode?: AiErrorCode;
   partialNodeCount?: number;
   mutation?: {
@@ -91,6 +127,8 @@ export {
   type AiSearchSource,
   type AiSearchSourceKind,
   type AiSourcePassageInput,
+  type AiSourceTaskInput,
+  type AiSourceTaskContinuation,
   type AiSteerInput,
   type AiStreamMeta,
   type AiTier,

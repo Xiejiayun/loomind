@@ -29,6 +29,11 @@ export {
   type AiSearchSource,
   type AiSearchSourceKind,
   type AiSourcePassageInput,
+  type AiSourceTaskInput,
+  type AiSourceTaskContinuation,
+  type AiSourceTaskSession,
+  type AiSourceTaskPersistence,
+  type DecisionTaskEvent,
   type AiSteerInput,
   type AiStreamMeta,
   type AiTier,
@@ -41,6 +46,7 @@ export {
   type UserIntentHints,
 } from "./ai-runtime.js";
 export { useMindmapStore, useMindmapStoreApi, MindmapStoreContext } from "./context.js";
+export { type AiProposalRecoveryRecord, type AiProposalRecoveryPersistence } from "./proposal-recovery.js";
 export { DomTextMeasurer } from "./canvas/DomMeasurer.js";
 export { HybridCanvas } from "./canvas/HybridCanvas.js";
 export { SvgLayer } from "./canvas/SvgLayer.js";

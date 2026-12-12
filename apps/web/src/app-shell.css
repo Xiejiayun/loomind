@@ -4255,3 +4255,20 @@
   border-radius: 50%;
   border: 1px solid rgba(255, 255, 255, .18);
 }
+
+.lm-source-panel { margin: 0 16px 16px; padding: 12px; border: 1px solid var(--lm-border-subtle); border-radius: 12px; min-width: 0; }
+.lm-source-panel legend { padding: 0 6px; font-size: 12px; font-weight: 600; }
+.lm-source-help { font-size: 12px; color: var(--lm-text-secondary); line-height: 1.6; margin-bottom: 10px; }
+.lm-source-mode { display: flex; align-items: center; gap: 12px; font-size: 12px; margin-bottom: 10px; }
+.lm-source-mode select { flex: 1; min-width: 0; background: var(--lm-bg-surface); color: inherit; padding: 6px; border: 1px solid var(--lm-border-subtle); border-radius: 6px; }
+.lm-source-card { border-top: 1px solid var(--lm-border-subtle); padding: 10px 0; }
+.lm-source-card-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; }
+.lm-source-card-heading label { flex: 1; min-width: 100px; }
+.lm-source-card-heading input { width: 100%; padding: 7px; border: 1px solid var(--lm-border-subtle); border-radius: 6px; background: transparent; color: inherit; }
+.lm-composer .lm-source-card textarea { min-height: 84px; max-height: 220px; padding: 10px 0; font-size: 13px; }
+.lm-source-panel .lm-text-button { margin-top: 0; min-height: 32px; }
+.lm-source-passages { max-height: 280px; overflow-y: auto; margin-top: 10px; }
+.lm-source-passages label { display: flex; align-items: flex-start; gap: 8px; padding: 8px; border-top: 1px solid var(--lm-border-subtle); font-size: 12px; }
+.lm-source-passages label > span > span { display: block; white-space: pre-wrap; overflow-wrap: anywhere; }
+.lm-source-warning { color: #b45309; font-size: 12px; }
+@media (width < 48rem) { .lm-source-panel { margin: 0 8px 8px; } .lm-source-panel button { min-height: 44px; } }

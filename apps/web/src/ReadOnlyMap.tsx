@@ -1,9 +1,10 @@
 import "./editor-styles.css";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { LocalImmerSyncAdapter, type MindmapDocument, type SyncAdapter } from "@mindmap/core";
-import { MindmapEditor, type AiChatPersistence, type LeftPanelMode } from "@mindmap/editor";
+import { MindmapEditor, type AiChatPersistence, type DecisionTaskEvent, type LeftPanelMode } from "@mindmap/editor";
 import { CloudError, readViewSnapshot, type ViewAccess } from "./drafts/cloud.js";
 import { mapTitle } from "./drafts/shared.js";
+import { createSavedDocumentRevisionTracker } from "./sources/saved-document-revision.js";
 import { useI18n } from "./i18n.js";
 import { AppLink } from "./navigation.js";
 import { Brand, type UiTheme } from "./ui.js";
@@ -25,14 +26,16 @@ function readOnlySource(doc: MindmapDocument) {
   } };
 }
 
-export function ReadOnlyMap({ id, access, theme, navigation, leftPanel, onLeftPanelChange, chatPersistence, listError, children }: {
+export function ReadOnlyMap({ id, access, theme, navigation, leftPanel, onLeftPanelChange, chatPersistence, onDecisionTaskEvent, listError, children }: {
   id: string; access: ViewAccess; theme: UiTheme; navigation?: (title: string) => ReactNode;
   leftPanel?: LeftPanelMode; onLeftPanelChange?: (panel: LeftPanelMode) => void;
   chatPersistence?: AiChatPersistence; listError?: string; children?: ReactNode;
+  onDecisionTaskEvent?: (event: DecisionTaskEvent) => void;
 }) {
   const { t } = useI18n();
   const owner = "owner" in access ? access.owner : undefined;
   const token = "token" in access ? access.token : undefined;
+  const savedDocumentRevision = useMemo(() => createSavedDocumentRevisionTracker(owner ?? token ?? "", id), [id, owner, token]);
   const [sharePassword, setSharePassword] = useState("");
   const [passwordDraft, setPasswordDraft] = useState("");
   const [passwordAttempt, setPasswordAttempt] = useState(0);
@@ -62,6 +65,8 @@ export function ReadOnlyMap({ id, access, theme, navigation, leftPanel, onLeftPa
         );
         if (ended) return;
         if (next) {
+          // Public links return a redacted projection, not the complete saved document.
+          if (owner !== undefined) savedDocumentRevision.confirm(next.document, next.revision);
           if (live) live.refresh(next.document);
           else live = readOnlySource(next.document);
           revision = next.revision;
@@ -73,11 +78,13 @@ export function ReadOnlyMap({ id, access, theme, navigation, leftPanel, onLeftPa
         if (ended) return;
         if (reason instanceof CloudError && reason.status === 401 && !owner) {
           ended = true;
+          savedDocumentRevision.clear();
           setView(null);
           setPasswordError(Boolean(sharePassword));
           setStatus("password");
         } else if (reason instanceof CloudError && [401, 403, 404].includes(reason.status)) {
           ended = true;
+          savedDocumentRevision.clear();
           setView(null);
           setStatus("unavailable");
         } else setStatus("retrying");
@@ -91,12 +98,13 @@ export function ReadOnlyMap({ id, access, theme, navigation, leftPanel, onLeftPa
     window.addEventListener("online", refresh);
     return () => {
       ended = true;
+      savedDocumentRevision.clear();
       controller.abort();
       window.clearTimeout(timer);
       document.removeEventListener("visibilitychange", refresh);
       window.removeEventListener("online", refresh);
     };
-  }, [id, owner, token, sharePassword, passwordAttempt]);
+  }, [id, owner, token, sharePassword, passwordAttempt, savedDocumentRevision]);
 
   if (status === "password") {
     return (
@@ -141,6 +149,9 @@ export function ReadOnlyMap({ id, access, theme, navigation, leftPanel, onLeftPa
       </div>
     )}
     <MindmapEditor adapter={view.adapter} chromeTheme={theme} readOnly leftPanel={leftPanel} onLeftPanelChange={onLeftPanelChange} chatPersistence={chatPersistence}
+      mapId={id} onDecisionTaskEvent={onDecisionTaskEvent}
+      getSavedDocumentRevision={savedDocumentRevision.getRevision}
+      initialDecisionBriefOpen={Boolean(owner && view.adapter.getDocument().sheets.find((sheet) => sheet.id === view.adapter.getDocument().activeSheetId)?.sourceTask)}
       accountControl={<div className="lm-editor-navigation">{navigation ? navigation(view.title) : <><Brand to="/" compact/><span className="lm-editor-map-title" title={view.title}>{view.title}</span></>}
         <span className="lm-editor-viewer-label" title={t.editorWorkspace.readonlyBanner}>{t.common.readOnly}</span></div>}/>
     {children}

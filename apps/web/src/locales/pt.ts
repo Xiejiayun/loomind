@@ -1,6 +1,30 @@
 import type { WebMessages } from "./types.js";
 
 export const pt: WebMessages = {
+  sources: {
+    storageError: "Não foi possível salvar a cópia local das fontes. Verifique o armazenamento do navegador e tente novamente.",
+    cleanupError: "Não foi possível remover as fontes locais. Tente novamente ou limpe os dados deste site antes de compartilhar o dispositivo.",
+    title: "Fontes para a decisão",
+    add: "Adicionar fonte com nome",
+    remove: "Remover fonte",
+    name: "Nome da fonte",
+    text: "Colar texto original",
+    privacy: "As fontes são preparadas neste dispositivo. Apenas os trechos selecionados são enviados ao Loomind e ao serviço do modelo. O conteúdo não selecionado não é usado como evidência.",
+    only: "Somente fontes selecionadas",
+    withWeb: "Fontes + pesquisa na web",
+    balance: "Distribuir os primeiros 24 trechos",
+    emptyCoverage: "Esta fonte não está incluída. Selecione trechos ou remova-a.",
+    question: "Que decisão precisa tomar?",
+    submit: "Criar rascunho de decisão",
+    invalid: "Insira uma pergunta, os nomes e textos das fontes e selecione trechos.",
+    tooLarge: "O limite das fontes foi excedido. Reduza os trechos selecionados.",
+    preview: "Ver e selecionar citações",
+    dialogTitle: "Definir fontes da decisão",
+    saveTask: "Salvar tarefa com fontes",
+    dialogDescription: "Salve as fontes e continue no chat de IA. O mapa atual não será gerado ou substituído automaticamente.",
+    coverage: (selected, total) => `${selected} / ${total}`,
+    budget: (selected) => `${selected} / 24`,
+  },
   common: {
     loadingApp: "Carregando Loomind…",
     enteringWorkspace: "Entrando no espaço de trabalho…",

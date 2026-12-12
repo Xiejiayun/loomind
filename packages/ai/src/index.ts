@@ -7,3 +7,4 @@ export * from "./stream-patcher.js";
 export * from "./actions.js";
 export * from "./proposals.js";
 export * from "./pitch/index.js";
+export * from "./source-task.js";

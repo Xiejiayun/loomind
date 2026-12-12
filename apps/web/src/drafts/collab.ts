@@ -4,6 +4,7 @@ import type { LoroSyncAdapter } from "@mindmap/core/loro";
 import { captureDbBookmark, dbBookmarkHeaders } from "../db-bookmark.js";
 import { DRAFT_LIMIT, OWNER_HEADER, ROOM_HEADER } from "./shared.js";
 import { bytesToBase64 } from "../base64.js";
+import { sourceEvidenceProjection } from "./document-features.js";
 export { bytesToBase64 } from "../base64.js";
 
 function exactDocumentBytes(doc: MindmapDocument): number {
@@ -85,6 +86,8 @@ const SOLO_ACTIVE_POLL_MS = 30_000;
 const SOLO_IDLE_POLL_MS = 60_000;
 
 interface QueuedDelta {
+  /** Stable checkpoint watermark; coalescing must not replace its identity. */
+  sequence: number;
   fromVersion: ReturnType<LoroSyncAdapter["getVersion"]>;
   bytes: Uint8Array;
   attempted: boolean;
@@ -105,6 +108,9 @@ export class CollabSession {
   private unsubAdapter: (() => void) | null = null;
   private lastSentVersion: ReturnType<LoroSyncAdapter["getVersion"]>;
   private pendingDeltaBytes: QueuedDelta[] = [];
+  private nextDeltaSequence = 0;
+  private heldSinceSequence: number | undefined;
+  private confirmedEvidence: string | null;
   private pushHalted = false;
   private retryBackoffMs = 2_000;
   private lastActivityAt = Date.now();
@@ -124,10 +130,15 @@ export class CollabSession {
     public revision: number,
     private readonly refresh: () => void,
     soloPrivate = false,
+    confirmedDocument?: MindmapDocument,
   ) {
     this.soloPrivate = soloPrivate;
     this.color = hashColor(`${displayName}:${this.peerId}`);
     this.lastSentVersion = adapter.getVersion();
+    // Never infer a saved baseline from the live adapter: it may be a recovered
+    // dirty draft or have changed while its first checkpoint was in flight.
+    this.confirmedEvidence = confirmedDocument ? sourceEvidenceProjection(confirmedDocument.sheets) : null;
+    if (sourceEvidenceProjection(adapter.getDocument().sheets) !== this.confirmedEvidence) this.heldSinceSequence = 0;
   }
 
   private isSoloThrottled(): boolean {
@@ -171,18 +182,27 @@ export class CollabSession {
 
     // 1. Subscribe to local Loro adapter mutations and broadcast binary deltas
     const publish = () => {
+      if (this.closed) return;
       if (this.applyingRemote) return;
       if (this.readOnly) return;
       const fromVersion = this.lastSentVersion;
       const delta = this.adapter.exportUpdates(fromVersion);
       if (delta.byteLength === 0) return;
-      if (this.checkExceedsDraftLimit(this.adapter.getDocument(), delta.byteLength)) {
+      const doc = this.adapter.getDocument();
+      const sequence = ++this.nextDeltaSequence;
+      if (sourceEvidenceProjection(doc.sheets) !== this.confirmedEvidence) {
+        this.heldSinceSequence ??= sequence;
+      }
+      if (this.checkExceedsDraftLimit(doc, delta.byteLength)) {
         this.lastSentVersion = this.adapter.getVersion();
         return;
       }
       this.lastSentVersion = this.adapter.getVersion();
-
       this.lastActivityAt = Date.now();
+      this.pendingDeltaBytes.push({ sequence, fromVersion, bytes: delta, attempted: false });
+      // Latch the hold across undo, later edits, remote merges and failed saves.
+      // Only a successful checkpoint ACK can publish its captured final state.
+      if (this.heldSinceSequence !== undefined) return;
       const updateB64 = bytesToBase64(delta);
       this.broadcast({
         kind: "update",
@@ -192,7 +212,6 @@ export class CollabSession {
         selectedTopicIds: this.localSelection,
         updateB64,
       });
-      this.pendingDeltaBytes.push({ fromVersion, bytes: delta, attempted: false });
       this.schedulePush();
     };
     this.unsubAdapter = this.adapter.subscribe(publish);
@@ -324,7 +343,7 @@ export class CollabSession {
   }
 
   private schedulePush(delayMs = 250): void {
-    if (this.closed || this.pushHalted || this.pendingPushTimer !== null) return;
+    if (this.closed || this.pushHalted || this.heldSinceSequence !== undefined || this.pendingPushTimer !== null) return;
     this.pendingPushTimer = globalThis.setTimeout(() => {
       this.pendingPushTimer = null;
       void this.flushPending();
@@ -332,11 +351,12 @@ export class CollabSession {
   }
 
   private async flushPending(): Promise<void> {
-    if (this.closed || this.pushing || this.pushHalted) return;
+    if (this.closed || this.pushing || this.pushHalted || this.heldSinceSequence !== undefined) return;
     this.pushing = true;
     let shouldRetry = false;
     try {
       do {
+        if (this.heldSinceSequence !== undefined) break;
         if (this.pendingDeltaBytes.length === 0) {
           if (!this.isSoloThrottled()) {
             await this.postUpdate(null);
@@ -357,6 +377,7 @@ export class CollabSession {
             const merged = this.adapter.exportUpdates(head.fromVersion);
             if (merged.byteLength <= MAX_COALESCED_DELTA_BYTES) {
               this.pendingDeltaBytes.splice(0, this.pendingDeltaBytes.length, {
+                sequence: this.pendingDeltaBytes.at(-1)!.sequence,
                 fromVersion: head.fromVersion,
                 bytes: merged,
                 attempted: false,
@@ -381,10 +402,10 @@ export class CollabSession {
           shouldRetry = true;
           break;
         }
-      } while (!this.closed && !this.pushHalted && this.pendingDeltaBytes.length);
+      } while (!this.closed && !this.pushHalted && this.heldSinceSequence === undefined && this.pendingDeltaBytes.length);
     } finally {
       this.pushing = false;
-      if (!this.closed && !this.pushHalted && this.pendingDeltaBytes.length) {
+      if (!this.closed && !this.pushHalted && this.heldSinceSequence === undefined && this.pendingDeltaBytes.length) {
         const delay = shouldRetry ? this.retryBackoffMs : 250;
         if (shouldRetry) this.retryBackoffMs = Math.min(this.retryBackoffMs * 2, 30_000);
         this.schedulePush(delay);
@@ -392,16 +413,40 @@ export class CollabSession {
     }
   }
 
-  queueWatermark(): QueuedDelta | undefined { return this.pendingDeltaBytes.at(-1); }
+  queueWatermark(): number { return this.nextDeltaSequence; }
 
-  saved(revision: number, watermark: QueuedDelta | undefined) {
+  /** Observing a committed remote document must never release our queued edits. */
+  observeSavedDocument(revision: number, document: MindmapDocument): void {
+    if (revision < this.revision) return;
     this.revision = Math.max(revision, this.revision);
-    const index = watermark ? this.pendingDeltaBytes.indexOf(watermark) : -1;
-    if (index >= 0) this.pendingDeltaBytes.splice(0, index + 1);
+    this.confirmedEvidence = sourceEvidenceProjection(document.sheets);
+  }
+
+  saved(revision: number, watermark: number, document: MindmapDocument, snapshot: string) {
+    if (this.closed) return;
+    if (revision < this.revision) {
+      // A newer committed projection may already have removed this metadata.
+      // Keep local frames for a fresh checkpoint instead of broadcasting an
+      // obsolete ACK or treating it as confirmation of the newer live state.
+      if (sourceEvidenceProjection(this.adapter.getDocument().sheets) !== this.confirmedEvidence) {
+        this.heldSinceSequence ??= this.pendingDeltaBytes[0]?.sequence ?? this.nextDeltaSequence;
+      }
+      return;
+    }
+    this.observeSavedDocument(revision, document);
+    if (this.heldSinceSequence !== undefined && this.heldSinceSequence <= watermark) {
+      // Broadcast the actual committed snapshot atomically. Replaying individual
+      // held deltas could expose metadata that was added and then undone.
+      this.broadcast({ kind: "update", peerId: this.peerId, name: this.displayName,
+        color: this.color, selectedTopicIds: this.localSelection, updateB64: snapshot });
+      this.heldSinceSequence = this.nextDeltaSequence > watermark ? watermark + 1 : undefined;
+    }
+    this.pendingDeltaBytes = this.pendingDeltaBytes.filter((frame) => frame.sequence > watermark);
     if (this.pushHalted && this.pendingDeltaBytes.length === 0) {
       this.pushHalted = false;
       this.retryBackoffMs = 2_000;
     }
+    if (this.pendingDeltaBytes.length) this.schedulePush();
   }
 
   private async postUpdate(updateB64: string | null): Promise<"ok" | "retry" | "drop_frame" | "fatal"> {
@@ -521,7 +566,13 @@ export class CollabSession {
     const nowHasPeers = this.getRemotePeers().length > 0;
     this.emitPeers();
     if (!hadPeers && nowHasPeers && this.soloPrivate) {
-      // A peer appeared on a previously solo map: announce our presence immediately.
+      // Match BroadcastChannel discovery: replace an already-scheduled solo
+      // poll so an HTTP-discovered collaborator's edits arrive promptly.
+      if (this.pollTimer !== null) {
+        globalThis.clearTimeout(this.pollTimer);
+        this.pollTimer = null;
+        this.scheduleNextPoll();
+      }
       this.schedulePush(100);
     }
   }

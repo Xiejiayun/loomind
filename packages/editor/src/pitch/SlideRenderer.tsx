@@ -1716,6 +1716,9 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                   {block.locator}
                 </span>
               )}
+              {block.isExcerpt && <span style={{ fontSize: pt(12), color: hex8ToCss(theme.textSecondary) }}>
+                {isZh ? "原文节选" : "Source excerpt"}
+              </span>}
             </div>
             {block.implication && s.archetype !== "evidence-quote" && (
               <div

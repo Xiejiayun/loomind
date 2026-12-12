@@ -7,6 +7,18 @@ export function useWebLocale(): Locale {
 }
 
 const zh: WebMessages = {
+  sources: {
+    dialogTitle: "设置决策资料", saveTask: "保存资料任务", dialogDescription: "保存后可从 AI 对话继续，不会自动生成或替换当前图。",
+    title: "决策资料", add: "添加命名资料", remove: "移除资料", name: "资料名称", text: "粘贴原文",
+    privacy: "原文在本机整理；仅勾选片段会发送至 Loomind 与模型服务。未选内容不会作为依据。",
+    only: "仅依据所选资料", withWeb: "资料 + 联网补证", balance: "均衡选择前 24 段",
+    coverage: (selected, total) => `已选 ${selected} / ${total} 段`, budget: (selected) => `合计 ${selected} / 24 段`,
+    emptyCoverage: "这份资料未被纳入，请选择片段或移除。", question: "这次要决定什么？",
+    submit: "整理为决策草稿", invalid: "请填写问题、每份资料的名称和原文，并选择要用的片段。",
+    tooLarge: "已选资料超过预算，请减少片段或缩小问题范围。", preview: "预览并选择原句",
+    storageError: "本地资料快照保存失败，请检查浏览器存储后重试。",
+    cleanupError: "本地资料缓存清理失败。请重试；共用此设备前请清除此网站的浏览器数据。",
+  },
   common: {
     loadingApp: "正在加载 Loomind…",
     enteringWorkspace: "正在进入工作区…",
@@ -622,6 +634,18 @@ const zh: WebMessages = {
 };
 
 const en: WebMessages = {
+  sources: {
+    dialogTitle: "Set decision sources", saveTask: "Save source task", dialogDescription: "Save these sources, then continue in AI chat. This does not generate or replace the current map.",
+    title: "Decision sources", add: "Add named source", remove: "Remove source", name: "Source name", text: "Paste original text",
+    privacy: "Sources are prepared on this device. Only selected passages are sent to Loomind and its model provider; omitted text is not evidence.",
+    only: "Selected sources only", withWeb: "Sources + web research", balance: "Balance the first 24 passages",
+    coverage: (selected, total) => `${selected} / ${total} passages selected`, budget: (selected) => `${selected} / 24 passages total`,
+    emptyCoverage: "This source is not covered. Select passages or remove it.", question: "What decision are you making?",
+    submit: "Create decision draft", invalid: "Add a question, a name and original text for each source, and select the passages to use.",
+    tooLarge: "Selected evidence exceeds the budget. Choose fewer passages or narrow the question.", preview: "Preview and select quotations",
+    storageError: "The local source snapshot could not be saved. Check browser storage and retry.",
+    cleanupError: "Local source material could not be removed. Retry, or clear this site's browser data before sharing this device.",
+  },
   common: {
     loadingApp: "Loading Loomind…",
     enteringWorkspace: "Entering workspace…",

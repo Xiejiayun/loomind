@@ -13,6 +13,7 @@ import {
   type TopicPropertyKind,
 } from "../model/document.js";
 import { collectAllTopics } from "../model/invariants.js";
+import { getSheetEvidenceStates, isTopicEvidenceRequired } from "../model/evidence.js";
 import { collectPitchSlideGrounding, collectPitchSlideSourceTopicIds, getPitchGroundedTextEntries, limitPitchGroundingWarnings } from "./grounding.js";
 import type { PitchDeckV2, QuadrantPosition, SlideChartSeries, SlideSourceRef } from "./schema.js";
 
@@ -540,9 +541,37 @@ export interface PitchExportReadinessSummary {
   placeholderSlideIds: string[];
   staleUpdatedSlideIds: string[];
   staleDeletedSlideIds: string[];
+  evidenceReviewSlideIds: string[];
   externalImageCount: number;
   externalImageSlideIds: string[];
   hasWarnings: boolean;
+}
+
+function computeDeckEvidenceReviewNeeds(deck: PitchDeckV2, sheet: MindmapSheet): boolean[] {
+  const topics = collectAllTopics(sheet);
+  const evidence = getSheetEvidenceStates(sheet);
+  const needsReview = (id: string): boolean => {
+    const topic = topics.get(id);
+    if (!topic) return true;
+    // Opting out of the coverage denominator does not make an existing stale
+    // citation fresh. Legacy uncited topics retain their existing behavior.
+    if (!isTopicEvidenceRequired(topic) && !topic.provenance?.citations?.length && !topic.provenance?.evidenceBinding) return false;
+    const status = evidence.get(id)?.status;
+    return status !== "bound" && status !== "reviewed";
+  };
+  return deck.slides.map((slide) => {
+    const ids = new Set([...collectPitchSlideSourceTopicIds(slide), ...Object.keys(slide.sourceHashes)]);
+    for (const block of slide.blocks) {
+      if (block.kind !== "subtree-diagram") continue;
+      const visit = (topic: MindmapTopic, depth: number) => {
+        ids.add(topic.id);
+        if (depth < block.maxDepth) for (const child of topic.children) visit(child, depth + 1);
+      };
+      const root = topics.get(block.rootTopicId);
+      if (root) visit(root, 0);
+    }
+    return [...ids].some(needsReview);
+  });
 }
 
 /**
@@ -556,9 +585,11 @@ export function inspectPitchExportReadiness(
   assets?: Record<string, InlineAsset>,
 ): PitchExportReadinessSummary {
   const staleness = sheet ? computeDeckSlideStaleness(deck, sheet) : [];
+  const evidenceNeedsReview = sheet ? computeDeckEvidenceReviewNeeds(deck, sheet) : [];
   const placeholderSlideIds: string[] = [];
   const staleUpdatedSlideIds: string[] = [];
   const staleDeletedSlideIds: string[] = [];
+  const evidenceReviewSlideIds: string[] = [];
   const externalImageSlideIds: string[] = [];
   let placeholderCount = 0;
   let externalImageCount = 0;
@@ -568,6 +599,7 @@ export function inspectPitchExportReadiness(
     const status = staleness[index];
     if (status === "updated") staleUpdatedSlideIds.push(slide.slideId);
     else if (status === "deleted") staleDeletedSlideIds.push(slide.slideId);
+    if (evidenceNeedsReview[index]) evidenceReviewSlideIds.push(slide.slideId);
 
     const slidePlaceholders = collectPitchSlideGrounding(slide).count;
     let slideExternalImages = 0;
@@ -593,10 +625,12 @@ export function inspectPitchExportReadiness(
     placeholderSlideIds,
     staleUpdatedSlideIds,
     staleDeletedSlideIds,
+    evidenceReviewSlideIds,
     externalImageCount,
     externalImageSlideIds,
     hasWarnings:
       placeholderCount > 0 ||
+      evidenceReviewSlideIds.length > 0 ||
       staleUpdatedSlideIds.length > 0 ||
       staleDeletedSlideIds.length > 0,
   };
@@ -614,7 +648,8 @@ export function guardStalePitchSlidesForDelivery(
   sheet: MindmapSheet,
 ): PitchDeckV2 {
   const staleness = computeDeckSlideStaleness(deck, sheet);
-  const hasAnyStale = staleness.some((status) => status !== "fresh");
+  const evidenceNeedsReview = computeDeckEvidenceReviewNeeds(deck, sheet);
+  const hasAnyStale = staleness.some((status) => status !== "fresh") || evidenceNeedsReview.some(Boolean);
   if (!hasAnyStale) return deck;
 
   const downgradeGrounded = <T extends { epistemic: "source" | "synthesis" | "placeholder" }>(gt: T): T =>
@@ -624,11 +659,14 @@ export function guardStalePitchSlidesForDelivery(
     ...deck,
     slides: deck.slides.map((slide, index) => {
       const st = staleness[index];
-      if (st !== "updated" && st !== "deleted") return slide;
+      if (st !== "updated" && st !== "deleted" && !evidenceNeedsReview[index]) return slide;
+      const warningKey = st === "fresh" ? "evidence:review-required" : "source:stale";
       const caveat =
         st === "deleted"
           ? "Source topic removed since slide generation — re-verify claims before presenting as confirmed fact."
-          : "Source topic updated since slide generation — re-verify claims before presenting as confirmed fact.";
+          : st === "updated"
+            ? "Source topic updated since slide generation — re-verify claims before presenting as confirmed fact."
+            : "Source evidence is missing, unbound or changed. Recompiling slides does not review citations; check the current claims and original quotations.";
       const nextCaveats = slide.speakerNotes.caveatsAndSources.includes(caveat)
         ? slide.speakerNotes.caveatsAndSources
         : [...slide.speakerNotes.caveatsAndSources, caveat].slice(0, 10);
@@ -636,8 +674,8 @@ export function guardStalePitchSlidesForDelivery(
       return {
         ...slide,
         groundingWarnings: limitPitchGroundingWarnings([
-          { key: "source:stale", message: caveat },
-          ...(slide.groundingWarnings ?? []).filter((warning) => warning.key !== "source:stale"),
+          { key: warningKey, message: caveat },
+          ...(slide.groundingWarnings ?? []).filter((warning) => warning.key !== warningKey),
         ]),
         headlineEpistemic: slide.headlineEpistemic === "source" ? "synthesis" : slide.headlineEpistemic,
         blocks: slide.blocks.map((block) => {

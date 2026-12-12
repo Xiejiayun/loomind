@@ -1,6 +1,30 @@
 import type { WebMessages } from "./types.js";
 
 export const ja: WebMessages = {
+  sources: {
+    storageError: "資料のローカルスナップショットを保存できませんでした。ブラウザーのストレージを確認して、もう一度お試しください。",
+    cleanupError: "ローカル資料を削除できませんでした。再試行するか、この端末を共有する前にこのサイトのブラウザデータを消去してください。",
+    title: "意思決定の資料",
+    add: "名前付き資料を追加",
+    remove: "資料を削除",
+    name: "資料名",
+    text: "原文を貼り付け",
+    privacy: "資料はこの端末で整理されます。選択した抜粋のみ Loomind とモデルサービスに送信され、未選択の内容は根拠に使用されません。",
+    only: "選択した資料のみ",
+    withWeb: "資料 + ウェブ調査",
+    balance: "先頭24段落を均等に選択",
+    emptyCoverage: "この資料は含まれていません。抜粋を選択するか削除してください。",
+    question: "何を決めたいですか？",
+    submit: "意思決定の下書きを作成",
+    invalid: "質問、各資料の名前と原文を入力し、抜粋を選択してください。",
+    tooLarge: "資料の上限を超えています。選択する抜粋を減らしてください。",
+    preview: "原文を確認して選択",
+    dialogTitle: "意思決定の資料を設定",
+    saveTask: "資料タスクを保存",
+    dialogDescription: "保存後、AIチャットで続行できます。現在のマップは自動生成・置換されません。",
+    coverage: (selected, total) => `${selected} / ${total}`,
+    budget: (selected) => `${selected} / 24`,
+  },
   common: {
     loadingApp: "Loomind を読み込み中…",
     enteringWorkspace: "ワークスペースへ移動中…",

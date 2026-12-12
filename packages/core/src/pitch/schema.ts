@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { SUPPORTED_LOCALES, type Locale } from "../i18n.js";
-import type { MindmapStructure, MindmapTaskStatus } from "../model/document.js";
+import type { MindmapStructure, MindmapTaskStatus, TopicCitation } from "../model/document.js";
+import { TopicCitationSchema } from "../model/citation-schema.js";
 import { isSafeExternalAssetUrl } from "../model/svg-safety.js";
 
 // ============================================================================
@@ -446,6 +447,8 @@ export interface QuoteSlideBlock {
   attribution: string;
   citationId?: string;
   locator?: string;
+  /** The visible quote is a contiguous excerpt; the slide retains the full source record. */
+  isExcerpt?: boolean;
   implication?: GroundedText;
 }
 
@@ -456,6 +459,7 @@ export const QuoteSlideBlockSchema = z.object({
   attribution: z.string().min(1).max(160),
   citationId: z.string().max(80).optional(),
   locator: z.string().max(120).optional(),
+  isExcerpt: z.boolean().optional(),
   implication: GroundedTextSchema.optional(),
 });
 
@@ -663,6 +667,8 @@ export interface PitchSlideV2 {
   speakerNotes: PitchSpeakerNotes;
   sourceTopicIds: string[];
   sourceHashes: Record<string, string>;
+  /** Canonical original passages; redacted with private notes in public views. */
+  sourceCitations?: TopicCitation[];
   userEdited?: boolean;
   hidden?: boolean;
 }
@@ -682,6 +688,7 @@ export const PitchSlideV2Schema = z.object({
   speakerNotes: PitchSpeakerNotesSchema,
   sourceTopicIds: z.array(z.string().min(1).max(80)).max(40),
   sourceHashes: z.record(z.string().max(80), z.string().max(64)),
+  sourceCitations: z.array(TopicCitationSchema).max(12).optional(),
   userEdited: z.boolean().optional(),
   hidden: z.boolean().optional(),
 });

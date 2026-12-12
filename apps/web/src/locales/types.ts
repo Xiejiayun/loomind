@@ -1,4 +1,12 @@
 export interface WebMessages {
+  sources: {
+    dialogTitle: string; saveTask: string; dialogDescription: string;
+    title: string; add: string; remove: string; name: string; text: string;
+    privacy: string; only: string; withWeb: string; balance: string;
+    coverage: (selected: number, total: number) => string;
+    budget: (selected: number) => string; emptyCoverage: string; question: string;
+    submit: string; invalid: string; tooLarge: string; preview: string; storageError: string; cleanupError: string;
+  };
   common: {
     loadingApp: string;
     enteringWorkspace: string;

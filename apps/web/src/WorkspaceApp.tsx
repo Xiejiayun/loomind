@@ -22,7 +22,10 @@ import {
   X,
 } from "lucide-react";
 import type { MindmapDocument } from "@mindmap/core/model";
-import type { InitialAiPayload } from "@mindmap/editor";
+import type { DecisionTaskEvent, InitialAiPayload } from "@mindmap/editor";
+import { createDecisionPilotJournal, type DecisionPilotJournal } from "./sources/pilot-journal.js";
+import { PilotJournalPanel } from "./sources/PilotJournalPanel.js";
+import { sourcePreflightEvent } from "./sources/task-events.js";
 import { authRequest } from "./auth/session.js";
 import type { Session } from "./auth/shared.js";
 import {
@@ -41,7 +44,7 @@ import {
   type WorkspaceSummary,
 } from "./api.js";
 import { clearLocalAiChatCache, seedLocalAiChatCache } from "./drafts/ai-chat.js";
-import { deleteCloud, listCloud } from "./drafts/cloud.js";
+import { deleteCloud, listCloud, readCloud, writeCloud } from "./drafts/cloud.js";
 import { mapTitle, MAP_ID, type MindmapSummary } from "./drafts/shared.js";
 import { ConfirmDialog } from "./ConfirmDialog.js";
 import { lazyWithChunkRecovery } from "./chunk-recovery.js";
@@ -59,7 +62,11 @@ import {
   DEFAULT_HOME_INTENT_CHIPS,
   type OutlineSubmissionMode,
 } from "./home-composer.js";
-import { createLocalMap, deleteLocal, detachLocalWorkspace, listLocalMaps, loadLocal, saveLocal, updateLocalMapWorkspace } from "./persistence.js";
+import { confirmUploadCas, CREATION_SEED_WRITER, createLocalMap, deleteLocal, detachLocalWorkspace, listLocalMaps, loadLocal, saveLocal, updateLocalMapWorkspace } from "./persistence.js";
+import { sameDocument } from "@mindmap/core";
+import { NamedSourcePanel } from "./sources/NamedSourcePanel.js";
+import { buildSourceTaskSession, type NamedSourceDraft } from "./sources/preflight.js";
+import { createSourceTaskPersistence } from "./sources/storage.js";
 import type { ShareTarget } from "./ShareDialog.js";
 import { Brand, LanguageToggle, ThemeToggle, type UiTheme } from "./ui.js";
 
@@ -113,8 +120,15 @@ function errorText(reason: unknown, fallback: string) {
 const sortMaps = sortMapsByUpdatedAt;
 
 export function WorkspaceApp({ route, session, changeSession, theme, toggleTheme }: Props) {
-  const { t, toggleLocale } = useI18n();
+  const { t, locale, toggleLocale } = useI18n();
   const owner = session.user!.id;
+  const pilotJournal = useMemo(() => createDecisionPilotJournal(owner), [owner]);
+  const [pilotError, setPilotError] = useState("");
+  const onDecisionTaskEvent = useCallback((event: DecisionTaskEvent) => {
+    void pilotJournal.record(event).catch(() => {
+      setPilotError(locale.startsWith("zh") ? "本机任务日志记录失败；导图操作已继续。请检查浏览器存储。" : "Local task logging failed; map actions continued. Check browser storage.");
+    });
+  }, [pilotJournal, locale]);
   const [maps, setMaps] = useState<MindmapSummary[]>([]);
   const [workspaces, setWorkspaces] = useState<WorkspaceSummary[]>([]);
   const [inboxInvites, setInboxInvites] = useState<InboxInvite[]>([]);
@@ -153,6 +167,7 @@ export function WorkspaceApp({ route, session, changeSession, theme, toggleTheme
   const editorCleanupRef = useRef<(() => void) | null>(null);
   const importFileInputRef = useRef<HTMLInputElement>(null);
   const importTargetSpaceRef = useRef<string | null>(null);
+  const pendingSourceSeedRef = useRef<{ key: string; mapId: string; document: MindmapDocument } | null>(null);
 
   const editorMatch = /^\/app\/mindmaps\/([^/]+)$/.exec(route.pathname);
   const mapId = editorMatch?.[1] ?? null;
@@ -356,7 +371,42 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
   }, [mapId]);
 
   async function createMap(document: MindmapDocument, workspaceId: string | null, aiInput?: string | InitialAiPayload) {
-    const id = await createLocalMap(owner, document, workspaceId);
+    const sourcePayload = typeof aiInput === "object" && aiInput.sourceTask ? aiInput : undefined;
+    const seedKey = sourcePayload ? JSON.stringify([owner, sourcePayload.sourceTask!.selectionHash, sourcePayload.sourceTask!.mode, sourcePayload.prompt, workspaceId]) : "";
+    const pendingSeed = sourcePayload && pendingSourceSeedRef.current?.key === seedKey ? pendingSourceSeedRef.current : null;
+    if (pendingSeed) document = pendingSeed.document;
+    else if (sourcePayload) {
+      const task = sourcePayload.sourceTask!;
+      // The cloud seed precedes AI/collaboration, giving old writers a protected
+      // marker baseline. Retries reuse this exact document and task identity.
+      document = { ...document, sheets: document.sheets.map((sheet) => sheet.id === document.activeSheetId
+        ? { ...sheet, sourceTask: { version: 1, taskId: task.taskId, selectionHash: task.selectionHash, mode: task.mode } } : sheet) };
+    }
+    const id = pendingSeed?.mapId ?? await createLocalMap(owner, document, workspaceId);
+    if (sourcePayload) {
+      pendingSourceSeedRef.current = { key: seedKey, mapId: id, document };
+      const task = { ...sourcePayload.sourceTask!, mapId: id,
+        taskId: document.sheets.find((sheet) => sheet.id === document.activeSheetId)?.sourceTask?.taskId ?? sourcePayload.sourceTask!.taskId };
+      onDecisionTaskEvent(sourcePreflightEvent({ task, sourcePassages: sourcePayload.sourcePassages!, prompt: sourcePayload.prompt }));
+      await createSourceTaskPersistence(owner, id).save({ task, sourcePassages: sourcePayload.sourcePassages!, prompt: sourcePayload.prompt });
+      let revision: number;
+      let recoveredNewerDocument = false;
+      try { revision = await writeCloud(owner, id, 0, document, workspaceId); }
+      catch (reason) {
+        // A lost save acknowledgement must not create another map or replace a newer map.
+        const cloud = await readCloud(owner, id).catch(() => null);
+        if (!cloud?.document || cloud.revision < 1) throw reason;
+        if (!sameDocument(cloud.document, document)) {
+          document = cloud.document;
+          recoveredNewerDocument = true;
+        }
+        revision = cloud.revision;
+      }
+      const acknowledged = await confirmUploadCas(owner, id, CREATION_SEED_WRITER, { sentGen: 1, newRevision: revision, document, workspaceId, access: "owner" });
+      // Another tab may already have edited this seed. Open it for explicit continuation.
+      aiInput = recoveredNewerDocument || acknowledged.preservedNewerDraft || acknowledged.syncedRevision > revision ? undefined : { ...sourcePayload, sourceTask: task };
+      pendingSourceSeedRef.current = null;
+    }
     openCreatedMap(id, mapTitle(document), workspaceId, aiInput);
   }
 
@@ -688,6 +738,9 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
               onDelete={activeMap.access === "owner" ? () => requestDeleteMap(activeMap) : undefined}
               cleanupRef={editorCleanupRef}
               listError={listError}
+              pilotJournal={pilotJournal}
+              pilotError={pilotError}
+              onDecisionTaskEvent={onDecisionTaskEvent}
             />
           </Suspense>
         ) : !cloudHydrated && MAP_ID.test(mapId) ? (
@@ -748,6 +801,8 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
           ) : route.pathname === "/app" ? (
             <HomeComposerView
               owner={owner}
+              pilotJournal={pilotJournal}
+              pilotError={pilotError}
               theme={theme}
               activeWorkspaceId={activeWorkspaceId}
               viewAllPath={homeViewAllPath}
@@ -903,8 +958,10 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
   </div>;
 }
 
-function HomeComposerView({ owner, theme, activeWorkspaceId, viewAllPath, workspaces, recentMaps, importingFile, onCreate, onImportFile, onOpenTemplates, onDeleteMap }: {
+function HomeComposerView({ owner, pilotJournal, pilotError, theme, activeWorkspaceId, viewAllPath, workspaces, recentMaps, importingFile, onCreate, onImportFile, onOpenTemplates, onDeleteMap }: {
   owner: string;
+  pilotJournal: DecisionPilotJournal;
+  pilotError: string;
   theme: UiTheme;
   activeWorkspaceId: string | null;
   viewAllPath: string;
@@ -919,6 +976,8 @@ function HomeComposerView({ owner, theme, activeWorkspaceId, viewAllPath, worksp
   const { locale, t } = useI18n();
   const writable = useMemo(() => workspaces.filter((space) => space.role !== "viewer"), [workspaces]);
   const [text, setText] = useState("");
+  const [sourceDrafts, setSourceDrafts] = useState<NamedSourceDraft[]>([]);
+  const [sourceMode, setSourceMode] = useState<"sources_only" | "sources_plus_web">("sources_only");
   const [workspaceId, setWorkspaceId] = useState<string | null>(() =>
     writable.some((space) => space.id === activeWorkspaceId) ? activeWorkspaceId : null,
   );
@@ -945,7 +1004,7 @@ function HomeComposerView({ owner, theme, activeWorkspaceId, viewAllPath, worksp
 
   const useDirectOutline = Boolean(parsedOutline && outlineMode === "outline");
 
-  const submitLabel = isBlank
+  const submitLabel = sourceDrafts.length > 0 ? t.sources.submit : isBlank
     ? t.common.createBlankMap
     : parsedOutline
       ? (useDirectOutline ? t.home.createFromOutline : t.home.createWithAiRefine)
@@ -957,6 +1016,13 @@ function HomeComposerView({ owner, theme, activeWorkspaceId, viewAllPath, worksp
     setBusy(true);
     setError("");
     try {
+      if (sourceDrafts.length > 0) {
+        const session = await buildSourceTaskSession(sourceDrafts, text, crypto.randomUUID(), sourceMode);
+        const payload: InitialAiPayload = { prompt: session.prompt, sourceTask: session.task, sourcePassages: session.sourcePassages,
+          userIntentHints: { goalArchetype: "decision_compare", inputKind: "source_doc", groundingPolicy: sourceMode === "sources_only" ? "user_sources_only" : "web_verify" } };
+        await onCreate(documentFromTopic(aiSeedTitle(session.prompt), DEFAULT_TEMPLATE_ID), workspaceId, payload);
+        return;
+      }
       const currentAnalysis = deferredText === text ? analysis : analyzeHomeInput(text, DEFAULT_HOME_INTENT_CHIPS, locale);
       if (currentAnalysis.isBlank) {
         await onCreate(documentFromTopic(t.common.untitledMap, DEFAULT_TEMPLATE_ID), workspaceId);
@@ -976,7 +1042,9 @@ function HomeComposerView({ owner, theme, activeWorkspaceId, viewAllPath, worksp
       const doc = documentFromTopic(seedTitle, DEFAULT_TEMPLATE_ID);
       await onCreate(doc, workspaceId, payload);
     } catch (reason) {
-      setError(errorText(reason, t.home.createError));
+      const detail = errorText(reason, t.home.createError);
+      setError(detail === "SOURCE_STORAGE_UNAVAILABLE" ? t.sources.storageError
+        : detail.startsWith("SOURCE_") ? (detail.includes("BUDGET") ? t.sources.tooLarge : t.sources.invalid) : detail);
     } finally {
       setBusy(false);
     }
@@ -1008,10 +1076,13 @@ function HomeComposerView({ owner, theme, activeWorkspaceId, viewAllPath, worksp
                 e.currentTarget.form?.requestSubmit();
               }
             }}
-            placeholder={t.home.promptPlaceholder}
+            placeholder={sourceDrafts.length ? t.sources.question : t.home.promptPlaceholder}
           />
 
-          {parsedOutline && (
+          <NamedSourcePanel drafts={sourceDrafts} onChange={setSourceDrafts} mode={sourceMode} onModeChange={setSourceMode} disabled={busy}/>
+          <PilotJournalPanel journal={pilotJournal} locale={locale} externalError={pilotError}/>
+
+          {parsedOutline && sourceDrafts.length === 0 && (
             <>
               <div className="lm-composer-outline-pill">
                 <div className="lm-composer-outline-meta">

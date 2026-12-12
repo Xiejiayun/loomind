@@ -83,7 +83,7 @@ export class LiveDraft {
     }
     const saved = this.loaded;
     if (saved?.draft.document && sameDocument(saved.draft.document, doc)) {
-      this.bind(saved.adapter, saved.draft.checkpoint!, saved.draft.revision);
+      this.bind(saved.adapter, saved.draft.checkpoint!, saved.draft.revision, undefined, saved.draft.document);
       return;
     }
     if (syncedCheckpoint && syncedRevision && syncedRevision > 0) {
@@ -97,7 +97,7 @@ export class LiveDraft {
             snapshot: syncedCheckpoint.snapshot,
             doc,
           };
-          this.bind(adapter, { room: syncedCheckpoint.room, cursor: syncedCheckpoint.cursor, snapshot: "" }, syncedRevision);
+          this.bind(adapter, { room: syncedCheckpoint.room, cursor: syncedCheckpoint.cursor, snapshot: "" }, syncedRevision, undefined, doc);
           return;
         }
       } catch {
@@ -107,7 +107,7 @@ export class LiveDraft {
     this.bind(new this.ctor(doc));
   };
 
-  private bind(adapter: LoroSyncAdapter, checkpoint?: LiveCheckpoint, revision = 0, room = checkpoint?.room ?? crypto.randomUUID()) {
+  private bind(adapter: LoroSyncAdapter, checkpoint?: LiveCheckpoint, revision = 0, room = checkpoint?.room ?? crypto.randomUUID(), confirmedDocument?: MindmapDocument) {
     if (this.closed) return;
     this.session?.close();
     this.session = undefined;
@@ -116,14 +116,16 @@ export class LiveDraft {
     this.snapshot = undefined;
     this.unsubscribe = adapter.subscribe((doc) => this.handlers.change(doc, this.mergingCheckpoint || (this.session?.isApplyingRemote() ?? false)));
     this.handlers.open(adapter);
-    if (checkpoint) this.connect(revision, checkpoint.cursor);
+    if (checkpoint) this.connect(revision, checkpoint.cursor, undefined, confirmedDocument);
   }
 
-  private connect(revision: number, cursor: number, unsentSince?: ReturnType<LoroSyncAdapter["getVersion"]>) {
+  private connect(revision: number, cursor: number, unsentSince?: ReturnType<LoroSyncAdapter["getVersion"]>, confirmedDocument?: MindmapDocument) {
     if (!this.active || this.closed) return;
-    this.session = new CollabSession(this.owner, this.id, this.name, this.active.adapter, false, this.handlers.peers,
-      this.active.room, cursor, revision, this.handlers.refresh, this.soloPrivate);
-    this.session.start(unsentSince);
+    const session = new CollabSession(this.owner, this.id, this.name, this.active.adapter, false, this.handlers.peers,
+      this.active.room, cursor, revision, this.handlers.refresh, this.soloPrivate, confirmedDocument);
+    this.session = session;
+    session.start(unsentSince);
+    return session;
   }
 
   close() { this.closed = true; this.unsubscribe?.(); this.session?.close(); this.snapshot = undefined; }
@@ -176,7 +178,7 @@ export class LiveDraft {
     if (this.closed || !remote.document || !remote.checkpoint || this.loaded?.draft !== remote || !this.active) return false;
     if (this.session?.room === remote.checkpoint.room) {
       if (!this.session.applyRemoteBytes(base64ToBytes(remote.checkpoint.snapshot))) throw invalidCheckpoint();
-      this.session.revision = Math.max(this.session.revision, remote.revision);
+      this.session.observeSavedDocument(remote.revision, remote.document);
       this.session.cursor = Math.max(this.session.cursor, remote.checkpoint.cursor);
       return true;
     }
@@ -185,16 +187,16 @@ export class LiveDraft {
       try {
         if (!this.active.adapter.importUpdates(base64ToBytes(remote.checkpoint.snapshot))) throw invalidCheckpoint();
       } finally { this.mergingCheckpoint = false; }
-      this.connect(remote.revision, remote.checkpoint.cursor, this.loaded.adapter.getVersion());
+      this.connect(remote.revision, remote.checkpoint.cursor, this.loaded.adapter.getVersion(), remote.document);
       return true;
     }
     if (!sameDocument(this.active.adapter.getDocument(), remote.document)) return false;
-    this.bind(this.loaded.adapter, remote.checkpoint, remote.revision);
+    this.bind(this.loaded.adapter, remote.checkpoint, remote.revision, undefined, remote.document);
     return true;
   };
 
   keepLocal = async (remote: CloudDraft, local: MindmapDocument, overwrite = true) => {
-    if (this.closed || !remote.checkpoint || this.loaded?.draft !== remote) return;
+    if (this.closed || !remote.document || !remote.checkpoint || this.loaded?.draft !== remote) return;
     if (this.session?.room === remote.checkpoint.room && this.active && sameDocument(this.active.adapter.getDocument(), local)) {
       const compared = this.active.adapter.getVersion().compare(this.loaded.adapter.getVersion());
       if (compared === 0 || compared === 1) return;
@@ -202,7 +204,7 @@ export class LiveDraft {
     const previous = this.active?.adapter.getDocument();
     const { adapter, cursor } = await restoreJsonDraft(this.ctor, remote.checkpoint, remote.revision, local, this.owner, this.id, overwrite);
     if (this.closed || this.loaded?.draft !== remote || previous !== this.active?.adapter.getDocument()) throw new CloudError(409, getWebMessages().sync.conflictDetail);
-    this.bind(adapter, { ...remote.checkpoint, cursor }, remote.revision);
+    this.bind(adapter, { ...remote.checkpoint, cursor }, remote.revision, undefined, remote.document);
   };
 
   write = async (owner: string, id: string, revision: number, doc: MindmapDocument, workspaceId?: string | null) => {
@@ -214,18 +216,42 @@ export class LiveDraft {
     const checkpoint = makeCheckpoint(cached.bytes, active.room, this.session?.cursor ?? 0, cached.b64);
     cached.b64 ??= checkpoint.snapshot;
     const version = active.adapter.getVersion();
-    const watermark = this.session?.queueWatermark();
+    const savingSession = this.session;
+    const watermark = savingSession?.queueWatermark() ?? 0;
     const result = await writeCloud(owner, id, revision, doc, workspaceId, checkpoint);
     if (!this.closed && this.active === active) {
-      this.syncedKnown = {
-        revision: result,
-        room: active.room,
-        cursor: checkpoint.cursor,
-        snapshot: cached.bytes,
-        doc,
-      };
-      if (this.session) this.session.saved(result, watermark);
-      else this.connect(result, checkpoint.cursor, version);
+      if (!this.syncedKnown || this.syncedKnown.revision <= result) {
+        this.syncedKnown = {
+          revision: result,
+          room: active.room,
+          cursor: checkpoint.cursor,
+          snapshot: cached.bytes,
+          doc,
+        };
+      }
+      const known = this.syncedKnown;
+      if (known.revision > result) {
+        // A read may finish while this PUT's response is in flight. Its newer
+        // committed state wins even when the caller has not merged it yet.
+        if (known.room !== active.room) throw new CloudError(409, getWebMessages().sync.conflictDetail);
+        this.session?.observeSavedDocument(known.revision, known.doc);
+      }
+      if (savingSession && this.session === savingSession) {
+        savingSession.saved(result, watermark, doc, checkpoint.snapshot);
+      } else if (this.session && this.session.revision > result) {
+        // A remote merge created this newer session while the first save was
+        // pending. Keep its queue and reject the obsolete ACK in place.
+        this.session.saved(result, 0, doc, checkpoint.snapshot);
+      } else {
+        // A first save can finish after more local edits, or after a remote
+        // read. Use the newest confirmed JSON as baseline, while capturing
+        // unsent edits from this PUT's version, never from the live adapter.
+        const cursor = Math.max(checkpoint.cursor, known.cursor, this.session?.cursor ?? 0);
+        this.session?.close();
+        this.session = undefined;
+        const session = this.connect(known.revision, cursor, version, known.doc);
+        session?.saved(result, 0, doc, checkpoint.snapshot);
+      }
     }
     return result;
   };

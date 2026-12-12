@@ -1,6 +1,20 @@
 import type { DeepPartial, EditorMessages } from "./types.js";
 
 export const overrides: DeepPartial<EditorMessages> = {
+  proposalRecovery: {
+    title: "Wiederherstellungskopien für Vorschläge",
+    description: "Vor der Übernahme werden der vorherige und der vorgeschlagene Inhalt nur in diesem Browser gespeichert. Pro Karte sind 5 Kopien mit insgesamt 16 MiB möglich. Laden Sie ältere Kopien herunter und löschen Sie sie, wenn der Speicher voll ist. Abmelden oder Löschen der Browserdaten entfernt die Kopien. Keine automatische Wiederherstellung oder Verdrängung.",
+    saving: "Kopie wird gespeichert…",
+    loading: "Kopien werden geladen…",
+    empty: "Noch keine Wiederherstellungskopien.",
+    download: "Kopie herunterladen",
+    remove: "Kopie löschen",
+    retry: "Kopien neu laden",
+    unavailable: "Die Wiederherstellungskopie konnte nicht gespeichert oder gelesen werden. Kein Vorschlag wurde übernommen. Prüfen Sie den Browserspeicher und versuchen Sie es erneut.",
+    capacity: "Die Grenze von 5 Kopien oder 16 MiB ist erreicht. Kein Vorschlag wurde übernommen. Laden Sie ältere Kopien herunter und löschen Sie sie. Ist eine einzelne Kopie zu groß, übernehmen Sie weniger Änderungen auf einmal.",
+    failedApply: "Die Änderungen wurden nicht abgeschlossen. Prüfen Sie die Karte, laden Sie die vorherige und vorgeschlagene Fassung herunter und nutzen Sie bei Bedarf Rückgängig. Kopien bleiben nach dem Neuladen erhalten; die Karte wird nie automatisch überschrieben.",
+  },
+  evidence: { sourceIdentity: "Quellidentität und Version" },
   rejections: { STALE_PITCH_EDIT: "Die Folie wurde während der Bearbeitung geändert. Ihre Änderung wurde nicht gespeichert. Prüfen Sie den aktuellen Inhalt und versuchen Sie es erneut." },
   closeDialog: "Dialog schließen",
   cancel: "Abbrechen",

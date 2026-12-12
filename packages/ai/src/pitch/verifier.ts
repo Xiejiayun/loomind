@@ -76,6 +76,8 @@ export interface PitchGroundingContext {
 }
 
 export interface VerifyPitchOptions {
+  /** Source tasks may use map structure as edit context, never as independent evidence. */
+  restrictToSelectedSources?: boolean;
   contextNotes?: string;
   sourcePassages?: AiSourcePassageInput[];
   /** Optional web sources returned by Pro gateway search for opt-in web grounding */
@@ -543,7 +545,7 @@ export function verifyNumericGrounding(
  */
 export function buildPitchGroundingContext(
   digest: PitchSignalDigest,
-  opts?: Pick<VerifyPitchOptions, "contextNotes" | "sourcePassages" | "webSources" | "researchBrief" | "verifiedImageUrls">,
+  opts?: Pick<VerifyPitchOptions, "contextNotes" | "sourcePassages" | "webSources" | "researchBrief" | "verifiedImageUrls" | "restrictToSelectedSources">,
 ): PitchGroundingContext {
   const validTopicIds = new Set<string>(Object.keys(digest.topicHashes));
   validTopicIds.add(digest.rootTopicId);
@@ -778,6 +780,20 @@ export function buildPitchGroundingContext(
     if (Number.isFinite(parsed)) allowedPlainNumbers.add(parsed);
   }
 
+  if (opts?.restrictToSelectedSources) {
+    const selected = opts.sourcePassages ?? [];
+    const selectedCorpus = [...selected.map((p) => p.quote), ...(opts.webSources ?? []).map((s) => s.description ?? ""), opts.researchBrief ?? ""].join("\n");
+    const numbers = new Set<number>();
+    for (const match of selectedCorpus.replace(/,/g, "").matchAll(/(?<![0-9.])-?\d+(?:\.\d+)?(?![0-9])/g)) numbers.add(Number(match[0]));
+    return {
+      validTopicIds, validCitationIds: new Set(selected.map((p) => p.id)), validAssetResourceIds,
+      ...(verifiedImageUrls ? { verifiedImageUrls } : {}),
+      allowedCorpus: selectedCorpus, rollupNumbers: new Set(), allowedPlainNumbers: numbers,
+      rootTopicId: digest.rootTopicId, topicCorpusById: new Map(),
+      citationCorpusById: new Map(selected.map((p) => [p.id, p.quote])),
+      quotePassages: selected.map((p) => p.quote), quotePassagesByCitationId: new Map(selected.map((p) => [p.id, [p.quote]])),
+    };
+  }
   return {
     validTopicIds,
     validCitationIds,

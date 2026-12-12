@@ -50,6 +50,7 @@ export interface AiTopicNode {
   image?: AiTopicImage;
   origin?: TopicOrigin;
   citations?: TopicCitation[];
+  passageIds?: string[];
   children?: AiTopicNode[];
 }
 
@@ -104,6 +105,7 @@ export const AiTopicSchema: z.ZodType<AiTopicNode> = z.lazy(() =>
     image: AiTopicImageSchema.optional(),
     origin: TopicOriginSchema.optional(),
     citations: z.array(TopicCitationSchema).max(12).optional(),
+    passageIds: z.array(z.string().min(1).max(64)).max(12).optional(),
     children: z.array(AiTopicSchema).max(12).optional(),
   }),
 );

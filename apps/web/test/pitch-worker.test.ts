@@ -184,6 +184,7 @@ function parseSseEvents(raw: string): Array<{ event: string; data: unknown }> {
 describe("Pitch v2 Worker security, streaming & quota fairness", () => {
   it("publicDocument(doc, true) strips BOTH pitchPlan.customNote and pitchDeck private fields without mutating input", () => {
     const original = makeDocWithPrivatePitchData();
+    original.sheets[0].pitchDeck!.slides[0].sourceCitations = [{ id: "private-source", sourceName: "Private report", sourceKind: "text", quote: "SECRET_CANONICAL_ORIGINAL beyond the on-slide excerpt", locator: "L1" }];
     const originalSnapshot = JSON.stringify(original);
 
     const redacted = publicDocument(original, true);
@@ -209,6 +210,8 @@ describe("Pitch v2 Worker security, streaming & quota fairness", () => {
     expect(redactedJson).not.toContain("SECRET_SPEAKER_HOOK");
     expect(redactedJson).not.toContain("SECRET_TALKING_POINT_1");
     expect(redactedJson).not.toContain("SECRET_OVERFLOW_TEXT");
+    expect(redactedJson).not.toContain("SECRET_CANONICAL_ORIGINAL");
+    expect(redacted.sheets[0].pitchDeck?.slides[0]).not.toHaveProperty("sourceCitations");
     expect(redactedJson).not.toContain("SECRET_QA_QUESTION");
     expect(redactedJson).not.toContain("INTERNAL_CARD_PROMPT");
     expect(redactedJson).not.toContain("INTERNAL_CARD_WARNING");
@@ -224,6 +227,7 @@ describe("Pitch v2 Worker security, streaming & quota fairness", () => {
     expect(fullPublic.sheets[0].pitchPlan?.slides[0].customNote).toBe("SECRET_PITCH_PLAN_CUSTOM_NOTE");
     expect(fullPublic.sheets[0].pitchDeck?.qaBrief).toHaveLength(1);
     expect(fullPublic.sheets[0].pitchDeck?.slides[0].speakerNotes.openingHook).toContain("SECRET_SPEAKER_HOOK");
+    expect(fullPublic.sheets[0].pitchDeck?.slides[0].sourceCitations).toEqual(original.sheets[0].pitchDeck!.slides[0].sourceCitations);
   });
 
   it("streams pitch_outline (0 daily credit) and pitch_synthesize (per-slide SSE, 1 credit) in mock mode without Tavily", async () => {

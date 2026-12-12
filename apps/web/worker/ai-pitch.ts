@@ -1,3 +1,4 @@
+import { resolveTaskCitationsInValue } from "../../../packages/ai/src/source-task.js";
 import {
   GroundedTextSchema,
   isChineseLocale,
@@ -93,6 +94,7 @@ export function buildPitchPromptsForWorker(
       intent: payload.intent,
       contextNotes: payload.contextNotes,
       sourcePassages: req.sourcePassages,
+      strictSourceTask: Boolean(req.sourceTask),
       webSources: mappedWebSources,
       researchBrief: activeBrief,
       searchImages: mappedSearchImages,
@@ -106,6 +108,7 @@ export function buildPitchPromptsForWorker(
       intent: payload.intent,
       contextNotes: payload.contextNotes,
       sourcePassages: req.sourcePassages,
+      strictSourceTask: Boolean(req.sourceTask),
       webSources: mappedWebSources,
       researchBrief: activeBrief,
       searchImages: mappedSearchImages,
@@ -124,6 +127,7 @@ export function buildPitchPromptsForWorker(
       existingSlideTitles: payload.existingSlideTitles,
       contextNotes: payload.contextNotes,
       sourcePassages: req.sourcePassages,
+      strictSourceTask: Boolean(req.sourceTask),
       webSources: mappedWebSources,
       researchBrief: activeBrief,
       searchImages: mappedSearchImages,
@@ -304,6 +308,7 @@ export function normalizeRawPitchSlide(
       obj.sourceHashes && typeof obj.sourceHashes === "object" && !Array.isArray(obj.sourceHashes)
         ? obj.sourceHashes
         : {},
+    ...(Array.isArray(obj.sourceCitations) ? { sourceCitations: obj.sourceCitations } : {}),
   };
 
   const parsed = PitchSlideV2Schema.safeParse(candidate);
@@ -717,7 +722,7 @@ export async function consumePitchTokenStream(
       if (seenIndices.has(idx)) return;
       const outlineSlide = outline.slides[idx];
       const normalized = normalizeRawPitchSlide(
-        rawSlide,
+        req.sourceTask ? resolveTaskCitationsInValue(rawSlide, req.sourcePassages ?? []) : rawSlide,
         outlineSlide?.slideId ?? `slide-${idx + 1}`,
         outlineSlide?.archetype ?? "structured-list",
       );
@@ -733,7 +738,7 @@ export async function consumePitchTokenStream(
       if (emittedQa || !Array.isArray(rawQa)) return;
       const valid: PitchQaItem[] = [];
       for (const item of rawQa.slice(0, 12)) {
-        const parsed = PitchQaItemSchema.safeParse(item);
+        const parsed = PitchQaItemSchema.safeParse(req.sourceTask ? resolveTaskCitationsInValue(item, req.sourcePassages ?? []) : item);
         if (parsed.success) valid.push(parsed.data);
       }
       if (valid.length > 0) {
@@ -957,7 +962,7 @@ export async function consumePitchTokenStream(
   const targetSlide = payload.slide!;
   const rawSlide = parsedObj.slide ?? parsedObj;
   const normalized = normalizeRawPitchSlide(
-    rawSlide,
+    req.sourceTask ? resolveTaskCitationsInValue(rawSlide, req.sourcePassages ?? []) : rawSlide,
     targetSlide.slideId,
     payload.targetArchetype ?? targetSlide.archetype,
   );

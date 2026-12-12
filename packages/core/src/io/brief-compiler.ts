@@ -1,23 +1,102 @@
+import { sha256 } from "@noble/hashes/sha2.js";
+import { bytesToHex } from "@noble/hashes/utils.js";
 import { getLocale, isChineseLocale, type Locale } from "../i18n.js";
 import {
   richTextToPlainText,
+  type EvidenceSourceRef,
   type MindmapDocument,
+  type MindmapSheet,
   type MindmapTask,
   type MindmapTopic,
   type TopicCitation,
 } from "../model/document.js";
+import { getSheetEvidenceStates, isTopicEvidenceRequired, type TopicEvidenceState } from "../model/evidence.js";
 import { collectAllTopics } from "../model/invariants.js";
 
 export type BriefDeliverableKind = "prd" | "decision-memo" | "meeting-minutes";
 
-function collectCitations(topic: MindmapTopic, out: Map<string, TopicCitation>): void {
-  if (topic.provenance?.citations) {
-    for (const c of topic.provenance.citations) {
-      const key = `${c.sourceName}:${c.locator ?? ""}:${c.url ?? ""}`;
-      if (!out.has(key)) out.set(key, c);
-    }
-  }
-  for (const child of topic.children) collectCitations(child, out);
+export interface BriefEvidenceClaim extends TopicEvidenceState {
+  topicId: string;
+  title: string;
+  citationCount: number;
+}
+
+export interface BriefEvidenceReport {
+  coverage: {
+    required: number;
+    cited: number;
+    current: number;
+    reviewed: number;
+    stale: number;
+    unbound: number;
+    /** Required claims with no citations, including removed stale citations. */
+    missing: number;
+  };
+  claims: BriefEvidenceClaim[];
+}
+
+/** Coverage describes declared evidence requirements, never factual accuracy. */
+export function getBriefEvidenceReport(sheet: MindmapSheet): BriefEvidenceReport {
+  const states = getSheetEvidenceStates(sheet);
+  const claims = [...collectAllTopics(sheet).values()].filter(isTopicEvidenceRequired).map((topic) => ({
+    topicId: topic.id,
+    title: richTextToPlainText(topic.title).trim() || topic.id,
+    citationCount: topic.provenance?.citations?.length ?? 0,
+    ...states.get(topic.id)!,
+  }));
+  return {
+    coverage: {
+      required: claims.length,
+      cited: claims.filter((claim) => claim.citationCount > 0).length,
+      current: claims.filter((claim) => claim.status === "bound" || claim.status === "reviewed").length,
+      reviewed: claims.filter((claim) => claim.status === "reviewed").length,
+      stale: claims.filter((claim) => claim.status === "stale").length,
+      unbound: claims.filter((claim) => claim.status === "unbound").length,
+      missing: claims.filter((claim) => claim.citationCount === 0).length,
+    },
+    claims,
+  };
+}
+
+export interface BriefCompileOptions {
+  generatedAt?: string;
+  fingerprint?: string;
+  mapId?: string;
+  cloudRevision?: number;
+}
+
+interface BriefReference {
+  id: string;
+  citation: TopicCitation;
+  source?: EvidenceSourceRef;
+}
+
+function referenceFor(topic: MindmapTopic, citation: TopicCitation): BriefReference {
+  const source = topic.provenance?.evidenceBinding?.sources?.find((item) => item.citationId === citation.id);
+  // Names and page numbers are not identities. Include all captured fields so
+  // even a legacy duplicate ID with different quotations remains distinguishable.
+  const identity = JSON.stringify([
+    source ? [source.sourceId, source.versionId, source.passageId] : null,
+    citation.id, citation.sourceName, citation.sourceKind, citation.locator ?? null,
+    citation.quote ?? null, citation.url ?? null, citation.page ?? null,
+    citation.paragraph ?? null, citation.firstLine ?? null, citation.lastLine ?? null,
+  ]);
+  return { id: `evidence-${bytesToHex(sha256(new TextEncoder().encode(identity)))}`, citation, ...(source ? { source } : {}) };
+}
+
+function citationMarks(topic: MindmapTopic): string {
+  const ids = new Set((topic.provenance?.citations ?? []).map((citation) => referenceFor(topic, citation).id));
+  return [...ids].map((id) => `[^${id}]`).join("");
+}
+
+function evidenceLabel(state: TopicEvidenceState["status"], isEn: boolean): string {
+  return (isEn ? {
+    none: "No citations", unbound: "Older citations: review needed", bound: "Cited, not human reviewed",
+    reviewed: "Current version reviewed", stale: "Changed since evidence checkpoint", missing: "Claim unavailable",
+  } : {
+    none: "无引用", unbound: "旧引用，待核对", bound: "有引用，未人工核对",
+    reviewed: "已核对当前版本", stale: "内容已变化，待重新核对", missing: "判断已不可用",
+  })[state];
 }
 
 function escapeMdCell(value: string): string {
@@ -30,6 +109,7 @@ function formatTaskMeta(task: MindmapTask): string {
   else if (task.status === "blocked") parts.push("blocked");
   if (task.priority !== undefined) parts.push(`P${task.priority}`);
   if (task.owner) parts.push(`@${task.owner}`);
+  if (task.startDate) parts.push(`start ${task.startDate}`);
   if (task.dueDate) parts.push(`due ${task.dueDate}`);
   if (task.progress !== undefined) parts.push(`${task.progress}%`);
   return parts.length > 0 ? ` (${parts.join(" · ")})` : "";
@@ -49,9 +129,7 @@ function renderTopicTree(topic: MindmapTopic, depth: number, lines: string[]): v
   const taskMeta = topic.task ? formatTaskMeta(topic.task) : "";
   const edgePrefix = topic.edgeLabel ? `[${topic.edgeLabel}] ` : "";
   const badges = topic.labels?.length ? ` \`[${topic.labels.join(" · ")}]\`` : "";
-  const citeMark = topic.provenance?.citations?.length
-    ? ` *(Ref: ${topic.provenance.citations.map((c) => c.locator ? `${c.sourceName} ${c.locator}` : c.sourceName).join("; ")})*`
-    : "";
+  const citeMark = citationMarks(topic);
 
   if (depth === 1) {
     lines.push(`\n## ${edgePrefix}${title}${taskMeta}${badges}${citeMark}\n`);
@@ -70,22 +148,8 @@ function renderTopicTree(topic: MindmapTopic, depth: number, lines: string[]): v
   }
 }
 
-function collectTasks(topic: MindmapTopic, out: Array<{ title: string; task: MindmapTask }>): void {
-  if (topic.task) {
-    out.push({ title: richTextToPlainText(topic.title).trim(), task: topic.task });
-  }
-  for (const child of topic.children) collectTasks(child, out);
-}
-
-function collectTopicsWithProperties(topic: MindmapTopic, out: MindmapTopic[]): void {
-  if (topic.properties && topic.properties.length > 0) {
-    out.push(topic);
-  }
-  for (const child of topic.children) collectTopicsWithProperties(child, out);
-}
-
 /**
- * Compiles a live MindmapDocument into a structured Markdown deliverable
+ * Compiles the supplied MindmapDocument into a structured Markdown deliverable
  * (PRD, Decision Memo, or Meeting Minutes) while preserving intent profile,
  * full multi-line notes, structured properties tables, summaries, relationships,
  * tasks, and source citations.
@@ -95,13 +159,15 @@ export function compileMindmapToBrief(
   kind: BriefDeliverableKind,
   locale: Locale = getLocale(),
   sheetId?: string,
+  options: BriefCompileOptions = {},
 ): string {
   const isEn = !isChineseLocale(locale);
   const sheet = doc.sheets.find((s) => s.id === (sheetId ?? doc.activeSheetId)) ?? doc.sheets[0];
   const root = sheet.rootTopic;
   const rootTitle = richTextToPlainText(root.title).trim() || sheet.title;
-  const date = new Date().toISOString().slice(0, 10);
+  const date = (options.generatedAt ?? new Date().toISOString()).slice(0, 10);
   const topicMap = collectAllTopics(sheet);
+  const evidence = getBriefEvidenceReport(sheet);
 
   const lines: string[] = [];
   if (kind === "prd") {
@@ -118,6 +184,14 @@ export function compileMindmapToBrief(
     lines.push(`# ${isEn ? "Meeting Minutes" : "会议纪要"}: ${rootTitle}`);
     lines.push(`\n- **${isEn ? "Date" : "日期"}**: ${date}`);
     if (root.subtitle) lines.push(`- **${isEn ? "Agenda" : "议题概览"}**: ${root.subtitle}`);
+  }
+
+  if (options.fingerprint) {
+    lines.push(`- **${isEn ? "Frozen source" : "冻结来源"}**: ${sheet.id}`);
+    lines.push(`- **${isEn ? "Generated at" : "生成时间"}**: ${options.generatedAt ?? date}`);
+    lines.push(`- **SHA-256**: ${options.fingerprint}`);
+    if (options.mapId) lines.push(`- **${isEn ? "Map" : "地图"}**: ${options.mapId}`);
+    if (options.cloudRevision !== undefined) lines.push(`- **${isEn ? "Saved revision" : "已保存版本"}**: ${options.cloudRevision}`);
   }
 
   if (sheet.intent) {
@@ -143,6 +217,46 @@ export function compileMindmapToBrief(
     lines.push(`\n${root.note.text.trim()}`);
   }
 
+  if (kind === "decision-memo") {
+    lines.push(`\n## ${isEn ? "Decision" : "决策"}\n`);
+    lines.push(`${rootTitle}${citationMarks(root)}`);
+    lines.push(`\n## ${isEn ? "Options" : "备选项"}\n`);
+    // Surface explicitly named options, not a model-inferred recommendation.
+    const options = [...topicMap.values()].filter((topic) => /^(?:option\b|alternative\b|方案|备选)/i.test(richTextToPlainText(topic.title).trim()));
+    if (options.length) for (const topic of options) lines.push(`- ${richTextToPlainText(topic.title)}${citationMarks(topic)}`);
+    else lines.push(isEn ? "No options explicitly labelled in the source map." : "源图尚未明确标注备选项。");
+    lines.push(`\n## ${isEn ? "Disagreements" : "分歧"}\n`);
+    const contradictions = sheet.relationships.filter((relationship) => relationship.semanticKind === "contradicts");
+    if (contradictions.length) for (const relationship of contradictions) {
+      const from = topicMap.get(relationship.fromId);
+      const to = topicMap.get(relationship.toId);
+      lines.push(`- ${from ? richTextToPlainText(from.title) : relationship.fromId} ↔ ${to ? richTextToPlainText(to.title) : relationship.toId}${relationship.title ? `: ${relationship.title}` : ""}`);
+    }
+    else lines.push(isEn ? "No contradiction explicitly recorded in the source map." : "源图尚未记录明确的矛盾关系。");
+    lines.push(`\n## ${isEn ? "Open Questions" : "未决问题"}\n`);
+    const questions = [...topicMap.values()].filter((topic) => /^(?:open question\b|question\b|unknown\b|assumption\b|未决|问题|待确认|假设)/i.test(richTextToPlainText(topic.title).trim()));
+    if (questions.length) for (const topic of questions) lines.push(`- ${richTextToPlainText(topic.title)}${citationMarks(topic)}`);
+    else lines.push(isEn ? "No open questions explicitly labelled; evidence gaps below still need review." : "源图尚未明确标注未决问题；下方证据缺口仍需核对。");
+  }
+
+  if (kind === "decision-memo" || evidence.coverage.required > 0) {
+    lines.push(`\n## ${isEn ? "Evidence & Review Gaps" : "依据与待核对缺口"}\n`);
+    const coverage = evidence.coverage;
+    lines.push(coverage.required === 0
+      ? (isEn ? "No claims marked as requiring evidence. Coverage is not calculated." : "尚未标记需要依据的判断，不计算覆盖率。")
+      : isEn
+        ? `Required claims: ${coverage.required}; cited: ${coverage.cited}/${coverage.required}; unchanged checkpoints: ${coverage.current}/${coverage.required}; human reviewed: ${coverage.reviewed}/${coverage.required}.`
+        : `需要依据的判断：${coverage.required}；有引用：${coverage.cited}/${coverage.required}；绑定未变化：${coverage.current}/${coverage.required}；已人工核对：${coverage.reviewed}/${coverage.required}。`);
+    lines.push(isEn
+      ? "These counts describe the selected claims and captured content, not whether citations prove a claim. A checkpoint does not certify truth."
+      : "统计针对被标记为需要依据的判断及其捕获内容，不代表引文必然支持结论，也不是真实性认证。");
+    for (const claim of evidence.claims) {
+      const topic = topicMap.get(claim.topicId)!;
+      const reasons = claim.reasons.length ? ` (${claim.reasons.join(", ")})` : "";
+      lines.push(`- **${claim.title}**: ${evidenceLabel(claim.status, isEn)}${reasons}${citationMarks(topic)}`);
+    }
+  }
+
   for (const branch of root.children) {
     renderTopicTree(branch, 1, lines);
   }
@@ -156,9 +270,7 @@ export function compileMindmapToBrief(
   }
 
   // Structured Properties Comparison Table
-  const topicsWithProps: MindmapTopic[] = [];
-  collectTopicsWithProperties(root, topicsWithProps);
-  for (const f of sheet.floatingTopics) collectTopicsWithProperties(f, topicsWithProps);
+  const topicsWithProps = [...topicMap.values()].filter((topic) => topic.properties?.length);
   if (topicsWithProps.length > 0) {
     const propKeys: string[] = [];
     const seen = new Set<string>();
@@ -196,10 +308,9 @@ export function compileMindmapToBrief(
         : [];
       const sumTitle = richTextToPlainText(sum.topic.title).trim() || sum.id;
       const scope = covered.length > 0 ? ` *(${covered.join(" + ")})*` : "";
-      lines.push(`- **${sumTitle}**${scope}`);
-      if (sum.topic.note?.text.trim()) {
-        renderMultilineNote(sum.topic.note.text, "  ", lines);
-      }
+      lines.push(`- **${sumTitle}**${scope}${citationMarks(sum.topic)}`);
+      if (sum.topic.note?.text.trim()) renderMultilineNote(sum.topic.note.text, "  ", lines);
+      for (const child of sum.topic.children) renderTopicTree(child, 3, lines);
     }
   }
 
@@ -218,30 +329,38 @@ export function compileMindmapToBrief(
     }
   }
 
-  const tasks: Array<{ title: string; task: MindmapTask }> = [];
-  collectTasks(root, tasks);
-  for (const f of sheet.floatingTopics) collectTasks(f, tasks);
-  if (tasks.length > 0) {
-    lines.push(`\n## ${isEn ? "Action Items & Tasks" : "行动项与待办任务"}\n`);
+  const tasks = [...topicMap.values()].filter((topic) => topic.task).map((topic) => ({ title: richTextToPlainText(topic.title).trim(), task: topic.task! }));
+  if (tasks.length > 0 || kind === "decision-memo") {
+    const heading = kind === "decision-memo" ? (isEn ? "Next Steps" : "下一步") : (isEn ? "Action Items & Tasks" : "行动项与待办任务");
+    lines.push(`\n## ${heading}\n`);
     for (const entry of tasks) {
       const checked = entry.task.status === "done" ? "x" : " ";
       lines.push(`- [${checked}] ${entry.title}${formatTaskMeta(entry.task)}`);
     }
+    if (!tasks.length) lines.push(isEn ? "No action items recorded in the source map." : "源图尚未记录行动项。");
   }
 
-  const citations = new Map<string, TopicCitation>();
-  collectCitations(root, citations);
-  for (const f of sheet.floatingTopics) collectCitations(f, citations);
-  for (const s of sheet.summaries) collectCitations(s.topic, citations);
+  const citations = new Map<string, BriefReference>();
+  for (const topic of topicMap.values()) for (const citation of topic.provenance?.citations ?? []) {
+    const reference = referenceFor(topic, citation);
+    citations.set(reference.id, reference);
+  }
   if (citations.size > 0) {
     lines.push(`\n## ${isEn ? "References & Evidence" : "参考来源与证据附录"}\n`);
-    let idx = 0;
-    for (const c of citations.values()) {
-      idx += 1;
-      const loc = c.locator ? ` (${c.locator})` : "";
+    for (const { id, citation: c, source } of citations.values()) {
+      const locator = c.locator ?? [c.page !== undefined ? `p.${c.page}` : "", c.paragraph !== undefined ? `§${c.paragraph}` : "", c.firstLine !== undefined ? `L${c.firstLine}${c.lastLine !== undefined ? `–${c.lastLine}` : ""}` : ""].filter(Boolean).join(" · ");
+      const loc = locator ? ` (${locator})` : "";
       const link = c.url ? ` — ${c.url}` : "";
-      lines.push(`${idx}. **${c.sourceName}**${loc}${link}`);
-      if (c.quote) lines.push(`   > ${c.quote.replace(/\s+/g, " ").slice(0, 240)}`);
+      lines.push(`[^${id}]: **${c.sourceName}**${loc}${link}`);
+      lines.push(`    ${isEn ? "Citation ID" : "引文 ID"}: ${c.id}; ${isEn ? "Kind" : "类型"}: ${c.sourceKind}`);
+      if (source) lines.push(`    ${isEn ? "Source / version / passage" : "来源 / 版本 / 片段"}: ${source.sourceId} / ${source.versionId} / ${source.passageId}`);
+      const positions = [c.page !== undefined ? `page=${c.page}` : "", c.paragraph !== undefined ? `paragraph=${c.paragraph}` : "", c.firstLine !== undefined ? `firstLine=${c.firstLine}` : "", c.lastLine !== undefined ? `lastLine=${c.lastLine}` : ""].filter(Boolean);
+      if (positions.length) lines.push(`    ${positions.join("; ")}`);
+      if (c.quote) {
+        lines.push("");
+        for (const quoteLine of c.quote.split(/\r?\n/)) lines.push(`    > ${quoteLine}`);
+      }
+      lines.push("");
     }
   }
 

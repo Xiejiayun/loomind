@@ -2,7 +2,9 @@ import React from "react";
 import * as Popover from "@radix-ui/react-popover";
 import {
   Download,
+  FileCheck2,
   GitBranch,
+  History,
   ListTree,
   Maximize2,
   MoreHorizontal,
@@ -26,6 +28,9 @@ interface TopToolbarProps {
   onToggleFormat?: () => void;
   onOpenImport?: () => void;
   onOpenExport?: () => void;
+  onOpenDecisionBrief?: () => void;
+  onOpenProposalRecovery?: () => void;
+  proposalRecoveryCount?: number;
 }
 
 export const TopToolbar: React.FC<TopToolbarProps> = ({
@@ -38,6 +43,9 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
   onToggleFormat,
   onOpenImport,
   onOpenExport,
+  onOpenDecisionBrief,
+  onOpenProposalRecovery,
+  proposalRecoveryCount = 0,
 }) => {
   const viewMode = useMindmapStore((s) => s.viewMode);
   const setViewMode = useMindmapStore((s) => s.setViewMode);
@@ -51,6 +59,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
   const undo = useMindmapStore((s) => s.undo);
   const redo = useMindmapStore((s) => s.redo);
   const { t } = useEditorI18n();
+  const proposalRecoveryLabel = `${t.proposalRecovery.title} (${proposalRecoveryCount})`;
 
   const focusCls =
     "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--lm-accent-border)] focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--lm-bg-app)]";
@@ -91,7 +100,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
       {/* Left: Host Context + Panel Toggles */}
       <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto max-md:contents xl:gap-2">
         {accountControl && (
-          <div className="col-span-full flex min-w-0 shrink items-center max-md:border-b max-md:border-[var(--lm-border-subtle)]">
+          <div className="col-span-full flex min-w-0 shrink-0 items-center max-md:border-b max-md:border-[var(--lm-border-subtle)]">
             {accountControl}
           </div>
         )}
@@ -210,6 +219,10 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
           </button>
         )}
 
+        {onOpenDecisionBrief && <button type="button" onClick={onOpenDecisionBrief} aria-label={t.decisionBrief.title} title={t.decisionBrief.title}
+          className={`flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 py-1.5 text-xs font-medium ${activePillCls} ${focusCls}`}>
+          <FileCheck2 className="h-3.5 w-3.5 shrink-0"/><span className="hidden 2xl:inline">{t.decisionBrief.title}</span>
+        </button>}
         {onOpenExport && (
           <button
             type="button"
@@ -222,6 +235,12 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
             <span className="hidden xl:inline">{t.toolbar.export}</span>
           </button>
         )}
+
+        {onOpenProposalRecovery && <button type="button" onClick={onOpenProposalRecovery}
+          aria-label={proposalRecoveryLabel} title={proposalRecoveryLabel}
+          className={`hidden shrink-0 items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-medium xl:inline-flex ${ghostBtnCls} ${focusCls}`}>
+          <History className="h-3.5 w-3.5 shrink-0"/><span>{proposalRecoveryCount}</span>
+        </button>}
 
         {!readOnly && viewMode === "canvas" && (
           <>
@@ -265,6 +284,11 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
               <div className="px-2.5 pb-1 pt-1 text-[10px] font-medium uppercase tracking-wider text-[var(--lm-text-muted)]">
                 {t.toolbar.viewSection}
               </div>
+              {onOpenProposalRecovery && <Popover.Close asChild>
+                <button type="button" onClick={onOpenProposalRecovery} aria-label={proposalRecoveryLabel} className={menuItemCls}>
+                  <History className="h-3.5 w-3.5 shrink-0"/><span>{proposalRecoveryLabel}</span>
+                </button>
+              </Popover.Close>}
               {!readOnly && onToggleOutlineSidebar && viewMode === "canvas" && (
                 <Popover.Close asChild>
                   <button

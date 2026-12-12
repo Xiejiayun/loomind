@@ -389,6 +389,60 @@ describe("Web & Worker quick-wins", () => {
     session.close();
   });
 
+  it.each([false, true])("shortens a solo poll after HTTP discovers a peer without releasing held edits (held=%s)", async (holdEvidence) => {
+    vi.useFakeTimers();
+    const initial = getTemplate("blank-organic").create();
+    const adapter = new LoroSyncAdapter(initial);
+    const peer = LoroSyncAdapter.fromSnapshot(adapter.exportSnapshot());
+    const peerVersion = peer.getVersion();
+    const sheetId = initial.sheets[0].id, topicId = initial.sheets[0].rootTopic.id;
+    peer.applyCommand({ type: "topic/setNote", sheetId, topicId, text: "Remote decision" });
+    const remoteUpdate = Buffer.from(peer.exportUpdates(peerVersion)).toString("base64");
+    const packets: Array<{ kind: string }> = [];
+    vi.stubGlobal("BroadcastChannel", class {
+      onmessage = null;
+      postMessage(packet: { kind: string }) { packets.push(packet); }
+      close() {}
+    });
+    let acknowledge!: (response: Response) => void;
+    const ack = new Promise<Response>((resolve) => { acknowledge = resolve; });
+    let reads = 0, deltas = 0;
+    const remotePeer = () => ({ peerId: "reviewer", name: "Reviewer", color: "#3B82F6FF", selectedTopicIds: [], updatedAt: Date.now() });
+    vi.stubGlobal("fetch", vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === "POST") {
+        const body = JSON.parse(String(init.body)) as { updateB64?: string };
+        if (body.updateB64) { deltas += 1; return ack; }
+        return Response.json({ seq: 0, peers: [remotePeer()] });
+      }
+      reads += 1;
+      return Response.json({ revision: 1, latestSeq: reads === 1 ? 0 : 2,
+        updates: reads === 2 ? [{ seq: 2, peerId: "reviewer", actor: "reviewer", updateB64: remoteUpdate }] : [],
+        peers: reads === 1 ? [] : [remotePeer()] });
+    }));
+    const session = new CollabSession("solo-owner", crypto.randomUUID(), "Solo", adapter, false, vi.fn(), crypto.randomUUID(), 0, 1, vi.fn(), true, initial);
+    try {
+      session.start();
+      await vi.advanceTimersByTimeAsync(100);
+      adapter.applyCommand({ type: "topic/setTitle", sheetId, topicId, title: createRichText("Local evidence") });
+      await vi.advanceTimersByTimeAsync(250);
+      expect(deltas).toBe(1);
+      if (holdEvidence) adapter.applyCommand({ type: "sheet/setSourceTask", sheetId,
+        sourceTask: { version: 1, taskId: "held-task", selectionHash: "a".repeat(64), mode: "sources_only" } });
+      acknowledge(Response.json({ seq: 1, peers: [remotePeer()] }));
+      await vi.advanceTimersByTimeAsync(1_999);
+      expect(reads).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(reads).toBe(2); // HTTP peer discovery must replace the initial 30-second solo timer.
+      expect(adapter.getDocument().sheets[0].rootTopic.note?.text).toBe("Remote decision");
+      expect(session.cursor).toBe(2);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(reads).toBe(3); // Repeated peer responses must not create parallel polling loops.
+      expect(deltas).toBe(1);
+      expect(packets.filter((packet) => packet.kind === "update")).toHaveLength(1);
+      if (holdEvidence) expect(adapter.getDocument().sheets[0].sourceTask?.taskId).toBe("held-task");
+    } finally { session.close(); }
+  });
+
   it("caches client AiConfigResponse per (owner, tier) across map switches", async () => {
     const fetchMock = vi.fn(async () =>
       Response.json({

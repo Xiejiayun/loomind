@@ -69,8 +69,8 @@ test("public and invited viewers follow saved edits; revoking the public link ke
     await expect(guest.getByTitle("New sheet")).toHaveCount(0);
     await expect(guest.getByTitle("Drag to resize width")).toHaveCount(0);
     await guestTopic.click({ button: "right" });
-    await expect(guest.getByRole("button", { name: "Copy (Ctrl+C)", exact: true })).toBeVisible();
-    await expect(guest.getByRole("button", { name: "Convert to Floating Topic" })).toHaveCount(0);
+    await expect(guest.getByRole("menuitem", { name: "Copy (Ctrl+C)", exact: true })).toBeVisible();
+    await expect(guest.getByRole("menuitem", { name: "Convert to Floating Topic" })).toHaveCount(0);
     const guestSheets = guest.locator("footer");
     await guestSheets.getByText("Sheet 2", { exact: true }).click();
     await expect(topic(guest, "Sheet 2")).toBeInViewport();

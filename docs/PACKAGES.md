@@ -85,6 +85,32 @@ npm run dev
 
 ## 可选：连接自己的 AI 服务
 
+### 可追溯资料任务与决策简报
+
+普通 AI 接入保持兼容。需要固定资料范围时，宿主可为 `InitialAiPayload` 提供 `sourceTask` 和 `sourcePassages`，并为 `MindmapEditor` 提供稳定的 `sourceTaskPersistence`（`load/save/clear`）及 `onRequestSourceTask(): Promise<AiSourceTaskSession | null>`。后者负责显示宿主自己的选材界面；保存新任务不会自动替换当前图。按账户和导图隔离本地快照，存储失败必须抛错；切换导图仍以导图 ID 作为 React `key`。
+
+需要跨刷新恢复 AI 采纳现场时，另传稳定的 `proposalRecoveryPersistence: AiProposalRecoveryPersistence`（`load/save/remove`）。编辑器先准备精确命令与 `AiProposalRecoveryRecord`，等待 `save` 完成后重新检查前置条件，再应用同一批命令；保存抛错会阻止采纳。宿主负责持久性、容量、账号/导图隔离和退出清理。Web 宿主强制接入，独立 SDK 宿主省略时仍保持原行为。详见[恢复副本合同](PROPOSAL_RECOVERY.md)。
+
+`mapId` 为冻结简报提供明确的地图身份；`initialDecisionBriefOpen` 可让私有只读审阅者打开即看到简报，不能代替宿主权限检查。可选的同步回调 `getSavedDocumentRevision(document): number | undefined` 在打开或刷新快照时查询已有云版本：仅在整份传入文档与已确认保存的内容一致时返回正安全整数，否则返回 `undefined`；回调不应触发保存或修改文档。未保存编辑不能沿用最新云版本。版本号随冻结 Memo 和 PPTX 完整 Memo 备注导出，之后保存不会改写已冻结快照。
+
+可选的 `onDecisionTaskEvent(event: DecisionTaskEvent)` 只提供任务阶段、随机事件/任务 ID、时间和允许的计数，不带原文与凭据；宿主必须自行实现同意、校验、存储和错误提示。事件回调异常不阻断编辑。`deliverable_completed` 表示生成字节并发起下载，不证明文件保存或被评审者使用。Web 的默认关闭本机实现及指标限制见[试点日志合同](../apps/web/src/sources/README.md)。
+
+资料任务要求提供连接受信任服务端的 `AiTransport`，由服务端执行权限、选材和续跑凭据校验。仅提供 `model` 或 `demo` 的路径不支持该合同，会显式拒绝带 `sourceTask` 的请求。
+
+`@loomind/ai` 导出 `validateSourceTaskInput`、`computeSourceSelectionHash` 与 `SOURCE_TASK_LIMITS`。资料输入最多 24 个已选片段，每段 800 字符，名称 120、定位 80、ID 64；序列化来源区最多 24,000 字符，完整请求最多 128 KiB。超限须重新选材，不能静默切片或丢掉尾部。`sources_only` 禁用联网补证；`sources_plus_web` 才允许联网。任务摘要只是变更检测，服务端仍须验证账户对 `mapId` 的编辑权，并签发、校验绑定用户、导图、范围和摘要的续跑凭据。
+
+`meta`、`clarify`、`outline_draft` 可返回 `sourceTask` receipt。编辑器把凭据保存到宿主的本地快照，后续请求携带 `sourceTaskContinuation`。共享聊天仅保留 `sourceTaskId`，不要上传原始选材快照或凭据。工作表的 `sourceTask` 标记只保存任务 ID、模式与摘要；它用于新客户端恢复检查，不代替服务端授权。缺失或不匹配的本地资料会阻止继续生成，用户需要恢复资料或明确创建新任务。
+
+`TopicProvenance.origin` 表示内容来源。证据核对使用独立的 `evidenceBinding`；可用 `createTopicEvidenceBinding`、`getTopicEvidenceState` 与 `getSheetEvidenceStates` 计算当前状态。修改语义、引文或相关上下文后，旧绑定成为 `stale`。`evidenceRequired` 决定覆盖分母；这不是事实准确率。批量采纳 AI 提案后必须检查 `ApplyAiProposalsReport.outcomes`，不能因为调用返回就把所有提案标为成功；`recoverySnapshots` 用于保留无法自动回滚的冲突现场。
+
+编辑器的“交付决策简报”在进入时调用 `createDeliverableSnapshot`，Memo、Pitch 和备份都读取同一份冻结文档。无 UI 的宿主也可使用 `compileDeliverableSnapshotToBrief` 和 `isDeliverableSnapshotCurrent`。已知云端版本只有确认包含当前文档时才可填写 `cloudRevision`；本地冻结和文件下载均不表示云端保存或公开发布。完整引文会进入 Memo 与 PPTX 备注，分享文件前应确认资料许可。
+
+`PitchSlideV2.sourceCitations` 保存最多 12 条完整规范引文；可见 quote 块的 600 字符限制不改变该原文。`isExcerpt` 为真时应显示节选标记，并提供完整原句查看入口。宿主的公开投影在隐藏私有备注时也须移除 `sourceCitations`。
+
+自动初始请求应在宿主的适配器初始化与首次同步稳定后传入；`onInitialAiRequestConsumed` 可清除宿主持有的请求，避免编辑器重挂载时重播。它表示请求已开始消费，不表示生成或保存成功。
+
+### 配置传输
+
 ```tsx
 import { createHttpAiTransport, MindmapEditor } from "@loomind/editor";
 

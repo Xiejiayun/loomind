@@ -233,7 +233,9 @@ export function ShareDialog({ target, onClose, onMemberCountChange }: {
     } finally { setBusy(false); }
   }
 
-  return <dialog ref={dialog} className="lm-modal" aria-labelledby="lm-share-title" onClose={onClose}>
+  return <dialog ref={dialog} className="lm-modal" aria-labelledby="lm-share-title" onClose={(event) => {
+    if (event.target === event.currentTarget) onClose();
+  }}>
     {target && <div className="lm-modal-inner">
       <div className="lm-modal-heading"><div><span className="lm-eyebrow">{t.shareDialog.eyebrow}</span><h2 id="lm-share-title">{target.type === "workspace" ? t.shareDialog.shareWorkspace : t.shareDialog.shareMap}</h2></div>
         <button type="button" className="lm-icon-button-sm" aria-label={t.common.close} onClick={() => dialog.current?.close()}><X size={15}/></button></div>

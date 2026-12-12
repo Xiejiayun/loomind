@@ -4,7 +4,7 @@
 
 ## GitHub 仓库管理员一次性配置
 
-1. 在 **Settings → Environments** 创建 `production`，设置 required reviewers，并将 deployment branches 限制为 `main`。审批人应检查 CI、人工验收记录和待部署的完整提交 SHA；不要开启绕过审批的发布路径。
+1. 在 **Settings → Environments** 创建 `production`，并将 deployment branches 限制为 `main`。可配置 required reviewers；配置后，审批人应检查 CI、人工验收记录和待部署的完整提交 SHA。未配置时，按下文[发布授权与执行](#发布授权与执行)记录本次人工作业审批；不要绕过已配置的审批或分支保护。
 2. 在 **Settings → Secrets and variables → Actions → Variables** 设置以下仓库变量。变量是目标标识，不是密钥：
 
    | 变量 | 值 |
@@ -23,7 +23,7 @@
    - **生产部署触发边界**：仅当合入 `main` 的变更影响 Web 前端、Worker、D1 迁移、`packages/*/src`、根依赖/配置时才自动触发 `Deploy production`；仅修改文档、测试（`apps/web/test/**`、`apps/web/e2e/**`、`packages/*/test/**`）、`evals/**`、`examples/**`、`scripts/**`、`.github/**` 或测试/Lint 配置时不自动触发生产部署（手动 `workflow_dispatch` 始终可用）。
    - **生产门禁复用与构建**：`Deploy production` 调用复用 CI 执行全量 Lint、类型检查、单元测试与 Web 构建，跳过已在 PR CI 与 `npm-daily` 中校验的 SDK Tarball 容器验证；进入 `deploy` 作业后在受审批提交上独立构建 `apps/web/dist`（避免审批等待超过 artifact 保留期）并保留全部发布前配置/远端 Secret/D1 Time Travel/`main` SHA 复核与部署后健康检查。浏览器 E2E 已移出 CI 和生产发布门禁；可在 Actions 按需运行 [E2E (manual)](../.github/workflows/e2e-manual.yml)，或在本地构建后运行 `pnpm test:mobile`。手动 E2E 失败诊断保留七天。
 
-如果 GitHub 仓库计划不支持环境 required reviewers，先建立等效的人工作业审批控制再启用生产发布。仅创建一个名为 `production` 的环境不会自动产生审批门槛。
+如果未配置环境 required reviewers，或 GitHub 仓库计划不支持该能力，使用下文的人工作业审批记录作为等效控制。仅创建一个名为 `production` 的环境不会自动产生审批门槛。
 
 ## Cloudflare 账号一次性配置
 
@@ -31,10 +31,18 @@
 
 启用后即使显示 **Create Dataset**，也不需要手动创建 `loomind_metrics`。成功部署已配置绑定的 Worker 后，[首次写入会自动创建数据集](https://developers.cloudflare.com/analytics/analytics-engine/get-started/)。本地绑定的 `remote: false`、部署 dry-run 和 CI 通过均不能证明目标账号已启用服务或生产写入已成功；生产数据核验遵循[观测说明](OBSERVABILITY.md#operations-and-validation-limits)。
 
+## 发布授权与执行
+
+在本流程的生产发布上下文中，用户明确要求“部署”“发布”“上线”本次变更，或确认已经提出的部署，即构成所指范围的生产发布授权。无需再次询问同一授权；检查通过后，应持续完成合并、GitHub Actions 发布和生产健康核验。普通的实现、修复或 PR 请求不自动授权生产发布。
+
+若 `production` 未配置 required reviewers，在发布记录中关联用户的明确授权、对应变更范围和最终待部署的完整提交 SHA，即可满足该次发布的人工作业审批，无需另行索取同一批准。已配置 required reviewers 时，仍须完成该环境要求的审批；用户授权不允许取消或绕过它。
+
+用户授权不替代 CI、分支保护、`main`/SHA 复核、恢复点、实际配置的环境审批或发布后检查。遇到 required reviewers、权限或其他真实阻塞时，说明具体所需审批或操作；不得绕过保护，也不要将已经取得的发布意图重新作为确认问题。
+
 ## 发布顺序
 
 1. 在合并前完成 PR 审查、CI 和人工验收，并记录验收 SHA。至少检查首页、登录、工作区创建和切换导图、保存重开、退出；同步变更还需验证独立账号并发编辑、断网重连后两份修改都保留、全新浏览器能打开最终版本。自动浏览器 E2E 可按需单独运行，不再阻塞 CI 或发布。
-2. **推送或合并至 `main` 就会触发 `Deploy production`**；只有获得生产发布授权后才合并。也可在 Actions 针对 `main` 手动重新运行（可选 `reason`）。不能假定仓库实际配置了环境审批人。
+2. 已取得上述生产发布授权且检查通过后，继续合并，无需重复确认。符合上文生产触发范围的变更推送或合并至 `main` 后会触发 `Deploy production`；未自动触发或需要重试时，在 Actions 针对 `main` 手动运行（可选 `reason`）。不能假定仓库实际配置了环境审批人。
 3. 工作流重新运行 CI，在 `production` 环境发布（若配置了 required reviewers，先等待审批）。发布作业构建并检查 `main` 仍指向同一提交，核对配置、远端 Worker、所需 secret 名称及 D1 Time Travel 可用性。
 4. 作业把**发布前 Worker 版本 ID**和**迁移前 D1 bookmark**写入本次 Actions 的 Job summary，列出待应用的远端迁移，然后运行 `wrangler d1 migrations apply DB --remote`。Wrangler 在迁移时也会自动捕获备份；工作流随后核对远端 `mindmaps` 表存在。
 5. 迁移通过后才运行 `wrangler deploy`，从成功输出中记录唯一的 `Current Version ID`。部署后自动检查生产首页、构建的 JS 静态资源、游客会话、登录 challenge 与未授权导图访问，然后核对最新 deployment 只把 100% 流量分配给该新版本，且该版本的 `workers/tag` 等于本次完整提交 SHA。仅当查询仍显示发布前的单一 100% 版本或空列表时，才每隔 5 秒只读重查，最多 7 次；意外版本、分流、错误提交、格式错误或查询失败会直接使工作流失败。绿色工作流表示这些自动检查通过；真实 Google 登录和跨设备导图同步仍须按第 1 步的验收清单在生产域名人工复核。

@@ -3,6 +3,12 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
 import type { InlineAsset, MindmapDocument, MindmapTopic } from "./document.js";
 import { PitchDeckV2Schema } from "../pitch/schema.js";
+import { TopicCitationSchema } from "./citation-schema.js";
+export { TopicCitationSchema } from "./citation-schema.js";
+import { EvidenceBindingSchema } from "./evidence-schema.js";
+import { SheetSourceTaskSchema } from "./source-task-schema.js";
+export { SheetSourceTaskSchema } from "./source-task-schema.js";
+export { EvidenceBindingSchema, EvidenceSourceRefSchema } from "./evidence-schema.js";
 import { decodeBase64Utf8, isSafeExternalAssetUrl, isSafeSvgContent, sanitizeSafeHref } from "./svg-safety.js";
 
 const IdRegex = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/;
@@ -154,25 +160,11 @@ export const SheetIntentProfileSchema = z.object({
   updatedAt: z.string().max(64).optional(),
 });
 
-export const TopicCitationSchema = z.object({
-  id: z.string().min(1).max(80),
-  sourceName: z.string().min(1).max(200),
-  sourceKind: z.enum(["pdf", "web", "text", "search"]),
-  locator: z.string().max(120).optional(),
-  quote: z.string().max(2000).optional(),
-  url: z
-    .string()
-    .refine((val) => sanitizeSafeHref(val) !== null, "Citation URL must use http, https, or mailto")
-    .optional(),
-  page: z.number().int().positive().max(100_000).optional(),
-  paragraph: z.number().int().positive().max(1_000_000).optional(),
-  firstLine: z.number().int().positive().max(10_000_000).optional(),
-  lastLine: z.number().int().positive().max(10_000_000).optional(),
-});
-
 export const TopicProvenanceSchema = z.object({
   origin: TopicOriginSchema,
   citations: z.array(TopicCitationSchema).max(12).optional(),
+  evidenceBinding: EvidenceBindingSchema.optional(),
+  evidenceRequired: z.boolean().optional(),
 });
 
 export const MindmapTopicSchema: z.ZodType<MindmapTopic> = z.lazy(() =>
@@ -327,6 +319,7 @@ export const MindmapSheetSchema = z.object({
   branchOrder: z.literal("clockwise").optional(),
   theme: MindmapThemeConfigSchema.partial().optional(),
   intent: SheetIntentProfileSchema.optional(),
+  sourceTask: SheetSourceTaskSchema.optional(),
   pitchPlan: PitchStorylineSchema.optional(),
   pitchDeck: PitchDeckV2Schema.optional(),
   rootTopic: MindmapTopicSchema,

@@ -4,6 +4,7 @@ import type { LayoutBox, MindmapLayoutResult } from "@loomind/core";
 import type { AiProposalItem } from "@loomind/ai";
 import { useEditorI18n } from "../i18n.js";
 import { computeSpatialDiffPlacement } from "./craft-helpers.js";
+import { ProposalReviewDetails } from "../chrome/ProposalReviewDetails.js";
 
 export interface SpatialDiffLayerProps {
   layout: MindmapLayoutResult;
@@ -28,14 +29,17 @@ export const SpatialDiffLayer: React.FC<SpatialDiffLayerProps> = ({
   const { t } = useEditorI18n();
   const [deselectedMap, setDeselectedMap] = useState<Record<string, number[]>>({});
   const pending = useMemo(
-    () => proposals.filter((item) => item.status === "pending"),
+    () => proposals.filter((item) => item.status === "pending" || item.status === "stale" || item.status === "conflict"),
     [proposals],
   );
 
   const placements = useMemo(() => {
     const occupied: LayoutBox[] = [];
     return pending.map((proposal) => {
-      const placement = computeSpatialDiffPlacement(layout, proposal, occupied);
+      const fallbackId = layout.nodes.keys().next().value as string | undefined;
+      const visualProposal = proposal.status === "pending" ? proposal : { ...proposal, kind: "modify" as const };
+      const placement = computeSpatialDiffPlacement(layout, visualProposal, occupied) ??
+        (fallbackId ? computeSpatialDiffPlacement(layout, { ...proposal, targetTopicId: fallbackId, kind: "modify" }, occupied) : null);
       if (placement) {
         occupied.push({
           x: placement.cardX,
@@ -68,7 +72,7 @@ export const SpatialDiffLayer: React.FC<SpatialDiffLayerProps> = ({
       {placements.map(({ proposal, placement }) => {
         if (!placement) return null;
 
-        if (proposal.kind === "add" && proposal.previewItems && proposal.previewItems.length > 0) {
+        if (proposal.status === "pending" && proposal.kind === "add" && proposal.previewItems && proposal.previewItems.length > 0) {
           const items = proposal.previewItems;
           const deselected = new Set(deselectedMap[proposal.id] ?? []);
           const selectedIndices = items
@@ -194,6 +198,7 @@ export const SpatialDiffLayer: React.FC<SpatialDiffLayerProps> = ({
                     <div className="flex items-center gap-1.5 text-xs font-medium">
                       <input
                         type="checkbox"
+                        aria-label={item.title}
                         checked={checked}
                         onChange={() => toggleItem(proposal.id, itemIdx)}
                         onClick={(e) => e.stopPropagation()}
@@ -204,6 +209,9 @@ export const SpatialDiffLayer: React.FC<SpatialDiffLayerProps> = ({
                     {item.subtitle && (
                       <div className="truncate pl-5 text-[10px] opacity-75">{item.subtitle}</div>
                     )}
+                    {item.citations?.length ? <div className="pl-5">
+                      <ProposalReviewDetails proposal={{ ...proposal, citationChanges: { added: item.citations, removed: [] } }} floating />
+                    </div> : null}
                     {item.labels && item.labels.length > 0 && (
                       <div className="mt-0.5 flex flex-wrap gap-1 pl-5">
                         {item.labels.slice(0, 3).map((label) => (
@@ -257,11 +265,13 @@ export const SpatialDiffLayer: React.FC<SpatialDiffLayerProps> = ({
                 {proposal.afterText || proposal.detail}
               </div>
             )}
+            <ProposalReviewDetails proposal={proposal} floating />
             <div className="mt-2 flex items-center gap-1.5">
               <button
                 type="button"
+                disabled={proposal.status !== "pending"}
                 onClick={() => onAccept(proposal.id)}
-                className="inline-flex items-center gap-1 rounded-full bg-emerald-600 px-2.5 py-0.5 text-[10.5px] font-semibold text-white transition hover:bg-emerald-500"
+                className="inline-flex items-center gap-1 rounded-full bg-emerald-600 px-2.5 py-0.5 text-[10.5px] font-semibold text-white transition hover:bg-emerald-500 disabled:opacity-40"
               >
                 <Check className="h-3 w-3" /> {t.spatialDiff.accept}
               </button>
@@ -308,7 +318,9 @@ export const SpatialDiffBar: React.FC<SpatialDiffBarProps> = ({
 }) => {
   const { t } = useEditorI18n();
   const [lastLocatedIndex, setLastLocatedIndex] = useState<number | null>(null);
-  const pending = proposals.filter((p) => p.status === "pending");
+  const pending = proposals.filter((p) => p.status === "pending" || p.status === "stale" || p.status === "conflict");
+  const availableCount = pending.filter((p) => p.status === "pending").length;
+  const blockedCount = pending.length - availableCount;
   if (pending.length === 0) return null;
 
   const displayIndex =
@@ -335,7 +347,8 @@ export const SpatialDiffBar: React.FC<SpatialDiffBarProps> = ({
     >
       <span className="inline-flex items-center gap-1.5 whitespace-nowrap font-semibold">
         <GitCompare className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
-        <span>{t.spatialDiff.pendingCount(pending.length)}</span>
+        <span>{t.spatialDiff.pendingCount(availableCount)}</span>
+        {blockedCount > 0 && <span role="status" className="text-amber-600">{t.spatialDiff.staleBadge}: {blockedCount}</span>}
       </span>
       <button
         type="button"
@@ -351,8 +364,9 @@ export const SpatialDiffBar: React.FC<SpatialDiffBarProps> = ({
       </button>
       <button
         type="button"
+        disabled={availableCount === 0}
         onClick={onAcceptAll}
-        className="inline-flex items-center gap-1 whitespace-nowrap rounded-full bg-emerald-600 px-3 py-1 text-[11px] font-semibold text-white transition hover:bg-emerald-500"
+        className="inline-flex items-center gap-1 whitespace-nowrap rounded-full bg-emerald-600 px-3 py-1 text-[11px] font-semibold text-white transition hover:bg-emerald-500 disabled:opacity-40"
       >
         <CheckCheck className="h-3.5 w-3.5" /> {t.spatialDiff.acceptAll}
       </button>

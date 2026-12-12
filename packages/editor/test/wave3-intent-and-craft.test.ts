@@ -54,6 +54,17 @@ const SAMPLE_SPEC: MindmapIntentSpec = {
 };
 
 describe("Wave 3 AI intent helpers & widgets", () => {
+  it("retains the source task identity so the Worker can scope continuation history", () => {
+    const history = buildMultiTurnChatHistory([
+      { id: "source-u", role: "user", content: "Compare selected sources", sourceTaskId: "task-1" },
+      { id: "source-a", role: "assistant", content: "A differs from B", sourceTaskId: "task-1", status: "done" },
+      { id: "ordinary", role: "user", content: "An unrelated question" },
+    ]);
+    expect(history.filter((turn) => turn.sourceTaskId === "task-1").map((turn) => turn.content)).toEqual([
+      "Compare selected sources", "A differs from B",
+    ]);
+    expect(history[2]).not.toHaveProperty("sourceTaskId");
+  });
   it("guards AI undo strictly to the latest unedited AI mutation", () => {
     const msgs: AiChatMessage[] = [
       {

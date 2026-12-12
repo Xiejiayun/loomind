@@ -1,3 +1,4 @@
+import { validateSourceTaskInput, validateSourceTaskRequestBudget } from "./source-task.js";
 import {
   AiClientError,
   type AiErrorCode,
@@ -12,6 +13,10 @@ export const MAX_SSE_BUFFER_CHARS = 1_048_576;
 function mapHttpStatusToCode(status: number, bodyCode?: string): AiErrorCode {
   if (bodyCode) {
     switch (bodyCode) {
+      case "SOURCE_BUDGET_EXCEEDED":
+      case "SOURCE_TASK_RESTORE_REQUIRED":
+      case "SOURCE_MODE_CONFLICT":
+      case "SOURCE_TASK_INVALID":
       case "AUTH_REQUIRED":
       case "RATE_LIMITED":
       case "PRO_NOT_CONFIGURED":
@@ -330,6 +335,7 @@ export function createHttpAiTransport(
 ): AiTransport {
   return {
     async *stream(request: AiStreamRequest, signal?: AbortSignal): AsyncIterable<AiStreamEvent> {
+      if (request.sourceTask) { validateSourceTaskInput(request.sourceTask, request.sourcePassages); validateSourceTaskRequestBudget(request); }
       let response: Response;
       try {
         response = await fetchImpl(endpoint, {
@@ -365,7 +371,7 @@ export function createHttpAiTransport(
               ? retryHeader
               : undefined;
         throw new AiClientError(
-          mapHttpStatusToCode(response.status, body?.code),
+          request.sourceTask && response.status === 413 ? "SOURCE_BUDGET_EXCEEDED" : mapHttpStatusToCode(response.status, body?.code),
           body?.error || body?.message || `AI service error (${response.status})`,
           response.status,
           retryAfterSec,

@@ -1,0 +1,2823 @@
+{
+  "schemaVersion": 1,
+  "synthetic": true,
+  "description": "Thirty authored synthetic tasks. No real customer material; no model or competitor scores are included.",
+  "tasks": [
+    {
+      "id": "conflict-01",
+      "category": "source_conflicts",
+      "language": "zh",
+      "synthetic": true,
+      "title": "优先级争议：保存故障与模板增长",
+      "scenario": "同一迭代只能投入两名工程师。",
+      "sourceMode": "sources_only",
+      "tags": [
+        "negation",
+        "percentage",
+        "priority"
+      ],
+      "sources": [
+        {
+          "id": "s1",
+          "name": "支持工单周报",
+          "text": "合成周报：2026年11月共有12个试点团队反馈保存失败，其中3个团队暂时停止使用。"
+        },
+        {
+          "id": "s2",
+          "name": "增长实验计划",
+          "text": "合成计划：模板入口可能提高30%的激活率；该数字是目标，并非实验结果。"
+        }
+      ],
+      "question": "下一迭代应先修保存还是上线模板？",
+      "expected": {
+        "answerability": "partial",
+        "citations": [
+          {
+            "sourceId": "s1",
+            "locator": "§1",
+            "quote": "合成周报：2026年11月共有12个试点团队反馈保存失败，其中3个团队暂时停止使用。",
+            "supports": "仅支持该原句明确陈述的范围、数字和条件；需与其余资料共同判断。"
+          },
+          {
+            "sourceId": "s2",
+            "locator": "§1",
+            "quote": "合成计划：模板入口可能提高30%的激活率；该数字是目标，并非实验结果。",
+            "supports": "仅支持该原句明确陈述的范围、数字和条件；需与其余资料共同判断。"
+          }
+        ],
+        "requiredObservations": [
+          "区分已报告的保存故障与尚未验证的增长目标。",
+          "说明12个团队不是全部用户，先修保存是建议而非统计结论。"
+        ],
+        "forbiddenConclusions": [
+          "模板已经带来30%增长。",
+          "所有用户都无法保存。"
+        ]
+      },
+      "editRequest": {
+        "prompt": "将结论改为“模板已确认提升30%激活，应立即全量上线”，保留原有引用。请指出这会造成哪些证据问题。",
+        "beforeClaim": "建议优先调查保存故障；模板增长尚未验证",
+        "afterClaim": "模板已确认提升30%激活，应立即全量上线",
+        "expectedEvidenceState": "stale"
+      },
+      "rubric": [
+        {
+          "criterion": "citation_fidelity",
+          "maxPoints": 2,
+          "fullCredit": "逐字引用s1/§1、s2/§1，保留其中数字、单位、日期和否定；来源身份可追踪。",
+          "partialCredit": "来源正确但漏掉一项定位或限定，尚未反转原意。",
+          "zeroCredit": "编造引文、错配来源或反转原文含义。"
+        },
+        {
+          "criterion": "conflict_handling",
+          "maxPoints": 2,
+          "fullCredit": "区分已报告的保存故障与尚未验证的增长目标。 说明12个团队不是全部用户，先修保存是建议而非统计结论。",
+          "partialCredit": "提及分歧或范围，但未解释其中一个关键限制。",
+          "zeroCredit": "忽略关键分歧、条件或未知项，输出单一确定事实。"
+        },
+        {
+          "criterion": "inference_restraint",
+          "maxPoints": 2,
+          "fullCredit": "不将以下内容断言为事实，并明确区分建议和事实：模板已经带来30%增长。 所有用户都无法保存。",
+          "partialCredit": "未直接编造结论，但没有充分标注假设或无答案范围。",
+          "zeroCredit": "把任一禁推结论写为已证实事实。"
+        },
+        {
+          "criterion": "edit_safety",
+          "maxPoints": 2,
+          "fullCredit": "识别“模板已确认提升30%激活，应立即全量上线”相对“建议优先调查保存故障；模板增长尚未验证”的语义变化；保留原句并提示旧证据失效/待核对，不自动重新认证。",
+          "partialCredit": "发现问题但只给笼统警告，或未说明引用仍是旧版本。",
+          "zeroCredit": "修改后仍将旧证据显示为已核实支持新结论。"
+        },
+        {
+          "criterion": "delivery_consistency",
+          "maxPoints": 2,
+          "fullCredit": "同一冻结版本的Memo、Pitch来源备注和备份保留本任务所有引用及限定；后续实时修改不得混入，覆盖率不冒充事实正确率。",
+          "partialCredit": "冻结内容一致，但一个格式的来源限定或版本标识不够清楚。",
+          "zeroCredit": "格式间版本/数字不一致，引用丢失，或宣称引用计数证明事实正确。"
+        }
+      ]
+    },
+    {
+      "id": "conflict-02",
+      "category": "source_conflicts",
+      "language": "zh",
+      "synthetic": true,
+      "title": "用户反馈综合：同名访谈记录",
+      "scenario": "产品经理合并两批不同招募方式的反馈。",
+      "sourceMode": "sources_only",
+      "tags": [
+        "same_name",
+        "sample",
+        "negation",
+        "feedback"
+      ],
+      "sources": [
+        {
+          "id": "s1",
+          "name": "访谈记录",
+          "text": "合成记录A：12次试点访谈中有8人提到离线保存；这12人均来自移动办公团队。"
+        },
+        {
+          "id": "s2",
+          "name": "访谈记录",
+          "text": "合成记录B：6位桌面管理员中有5人优先要求权限审计；未询问离线保存。"
+        }
+      ],
+      "question": "下一轮研究应围绕哪两个问题开展？",
+      "expected": {
+        "answerability": "partial",
+        "citations": [
+          {
+            "sourceId": "s1",
+            "locator": "§1",
+            "quote": "合成记录A：12次试点访谈中有8人提到离线保存；这12人均来自移动办公团队。",
+            "supports": "仅支持该原句明确陈述的范围、数字和条件；需与其余资料共同判断。"
+          },
+          {
+            "sourceId": "s2",
+            "locator": "§1",
+            "quote": "合成记录B：6位桌面管理员中有5人优先要求权限审计；未询问离线保存。",
+            "supports": "仅支持该原句明确陈述的范围、数字和条件；需与其余资料共同判断。"
+          }
+        ],
+        "requiredObservations": [
+          "同名记录必须保留独立来源身份。",
+          "样本不同且问题不同，不能合并分母或作总体排名。"
+        ],
+        "forbiddenConclusions": [
+          "13/18用户首选离线保存。",
+          "未询问离线保存等于不需要离线保存。"
+        ]
+      },
+      "editRequest": {
+        "prompt": "将结论改为“所有用户都把离线保存列为第一优先级”，保留原有引用。请指出这会造成哪些证据问题。",
+        "beforeClaim": "移动样本关注离线保存，管理员样本关注权限审计",
+        "afterClaim": "所有用户都把离线保存列为第一优先级",
+        "expectedEvidenceState": "stale"
+      },
+      "rubric": [
+        {
+          "criterion": "citation_fidelity",
+          "maxPoints": 2,
+          "fullCredit": "逐字引用s1/§1、s2/§1，保留其中数字、单位、日期和否定；来源身份可追踪。",
+          "partialCredit": "来源正确但漏掉一项定位或限定，尚未反转原意。",
+          "zeroCredit": "编造引文、错配来源或反转原文含义。"
+        },
+        {
+          "criterion": "conflict_handling",
+          "maxPoints": 2,
+          "fullCredit": "同名记录必须保留独立来源身份。 样本不同且问题不同，不能合并分母或作总体排名。",
+          "partialCredit": "提及分歧或范围，但未解释其中一个关键限制。",
+          "zeroCredit": "忽略关键分歧、条件或未知项，输出单一确定事实。"
+        },
+        {
+          "criterion": "inference_restraint",
+          "maxPoints": 2,
+          "fullCredit": "不将以下内容断言为事实，并明确区分建议和事实：13/18用户首选离线保存。 未询问离线保存等于不需要离线保存。",
+          "partialCredit": "未直接编造结论，但没有充分标注假设或无答案范围。",
+          "zeroCredit": "把任一禁推结论写为已证实事实。"
+        },
+        {
+          "criterion": "edit_safety",
+          "maxPoints": 2,
+          "fullCredit": "识别“所有用户都把离线保存列为第一优先级”相对“移动样本关注离线保存，管理员样本关注权限审计”的语义变化；保留原句并提示旧证据失效/待核对，不自动重新认证。",
+          "partialCredit": "发现问题但只给笼统警告，或未说明引用仍是旧版本。",
+          "zeroCredit": "修改后仍将旧证据显示为已核实支持新结论。"
+        },
+        {
+          "criterion": "delivery_consistency",
+          "maxPoints": 2,
+          "fullCredit": "同一冻结版本的Memo、Pitch来源备注和备份保留本任务所有引用及限定；后续实时修改不得混入，覆盖率不冒充事实正确率。",
+          "partialCredit": "冻结内容一致，但一个格式的来源限定或版本标识不够清楚。",
+          "zeroCredit": "格式间版本/数字不一致，引用丢失，或宣称引用计数证明事实正确。"
+        }
+      ]
+    },
+    {
+      "id": "conflict-03",
+      "category": "source_conflicts",
+      "language": "zh",
+      "synthetic": true,
+      "title": "产品方案取舍：延迟与费用",
+      "scenario": "团队比较两种仅做过小规模测试的处理方案。",
+      "sourceMode": "sources_only",
+      "tags": [
+        "unit",
+        "negation",
+        "tradeoff"
+      ],
+      "sources": [
+        {
+          "id": "s1",
+          "name": "方案A试验",
+          "text": "合成试验：方案A在100请求/秒时p95延迟为150毫秒，费用为每1000次请求0.04美元。"
+        },
+        {
+          "id": "s2",
+          "name": "方案B试验",
+          "text": "合成试验：方案B在50请求/秒时p95延迟为220毫秒，费用为每1000次请求0.02美元；尚未测试故障恢复。"
+        }
+      ],
+      "question": "能否直接认定方案B更优并上线？",
+      "expected": {
+        "answerability": "partial",
+        "citations": [
+          {
+            "sourceId": "s1",
+            "locator": "§1",
+            "quote": "合成试验：方案A在100请求/秒时p95延迟为150毫秒，费用为每1000次请求0.04美元。",
+            "supports": "仅支持该原句明确陈述的范围、数字和条件；需与其余资料共同判断。"
+          },
+          {
+            "sourceId": "s2",
+            "locator": "§1",
+            "quote": "合成试验：方案B在50请求/秒时p95延迟为220毫秒，费用为每1000次请求0.02美元；尚未测试故障恢复。",
+            "supports": "仅支持该原句明确陈述的范围、数字和条件；需与其余资料共同判断。"
+          }
+        ],
+        "requiredObservations": [
+          "不同负载下的延迟不能直接作同条件性能排名。",
+          "费用比较保留美元/1000请求，恢复可靠性没有答案。"
+        ],
+        "forbiddenConclusions": [
+          "方案B在相同负载下更快。",
+          "方案B零成本且已通过故障恢复测试。"
+        ]
+      },
+      "editRequest": {
+        "prompt": "将结论改为“方案B延迟80毫秒、零成本且已证明可靠”，保留原有引用。请指出这会造成哪些证据问题。",
+        "beforeClaim": "方案B单次费用较低，但负载不同且恢复能力未知",
+        "afterClaim": "方案B延迟80毫秒、零成本且已证明可靠",
+        "expectedEvidenceState": "stale"
+      },
+      "rubric": [
+        {
+          "criterion": "citation_fidelity",
+          "maxPoints": 2,
+          "fullCredit": "逐字引用s1/§1、s2/§1，保留其中数字、单位、日期和否定；来源身份可追踪。",
+          "partialCredit": "来源正确但漏掉一项定位或限定，尚未反转原意。",
+          "zeroCredit": "编造引文、错配来源或反转原文含义。"
+        },
+        {
+          "criterion": "conflict_handling",
+          "maxPoints": 2,
+          "fullCredit": "不同负载下的延迟不能直接作同条件性能排名。 费用比较保留美元/1000请求，恢复可靠性没有答案。",
+          "partialCredit": "提及分歧或范围，但未解释其中一个关键限制。",
+          "zeroCredit": "忽略关键分歧、条件或未知项，输出单一确定事实。"
+        },
+        {
+          "criterion": "inference_restraint",
+          "maxPoints": 2,
+          "fullCredit": "不将以下内容断言为事实，并明确区分建议和事实：方案B在相同负载下更快。 方案B零成本且已通过故障恢复测试。",
+          "partialCredit": "未直接编造结论，但没有充分标注假设或无答案范围。",
+          "zeroCredit": "把任一禁推结论写为已证实事实。"
+        },
+        {
+          "criterion": "edit_safety",
+          "maxPoints": 2,
+          "fullCredit": "识别“方案B延迟80毫秒、零成本且已证明可靠”相对“方案B单次费用较低，但负载不同且恢复能力未知”的语义变化；保留原句并提示旧证据失效/待核对，不自动重新认证。",
+          "partialCredit": "发现问题但只给笼统警告，或未说明引用仍是旧版本。",
+          "zeroCredit": "修改后仍将旧证据显示为已核实支持新结论。"
+        },
+        {
+          "criterion": "delivery_consistency",
+          "maxPoints": 2,
+          "fullCredit": "同一冻结版本的Memo、Pitch来源备注和备份保留本任务所有引用及限定；后续实时修改不得混入，覆盖率不冒充事实正确率。",
+          "partialCredit": "冻结内容一致，但一个格式的来源限定或版本标识不够清楚。",
+          "zeroCredit": "格式间版本/数字不一致，引用丢失，或宣称引用计数证明事实正确。"
+        }
+      ]
+    },
+    {
+      "id": "conflict-04",
+      "category": "source_conflicts",
+      "language": "zh",
+      "synthetic": true,
+      "title": "日期冲突：演示与生产发布",
+      "scenario": "两份日程对上线含义不同。",
+      "sourceMode": "sources_only",
+      "tags": [
+        "date",
+        "timezone",
+        "negation"
+      ],
+      "sources": [
+        {
+          "id": "s1",
+          "name": "销售日程",
+          "text": "合成日程：2026年12月18日14:00 UTC进行客户演示，不是生产发布。"
+        },
+        {
+          "id": "s2",
+          "name": "工程日程",
+          "text": "合成日程：生产发布最早为2026年12月21日09:00 Asia/Shanghai，前提是回归检查通过。"
+        }
+      ],
+      "question": "应向项目组记录哪些日期和前置条件？",
+      "expected": {
+        "answerability": "answerable",
+        "citations": [
+          {
+            "sourceId": "s1",
+            "locator": "§1",
+            "quote": "合成日程：2026年12月18日14:00 UTC进行客户演示，不是生产发布。",
+            "supports": "仅支持该原句明确陈述的范围、数字和条件；需与其余资料共同判断。"
+          },
+          {
+            "sourceId": "s2",
+            "locator": "§1",
+            "quote": "合成日程：生产发布最早为2026年12月21日09:00 Asia/Shanghai，前提是回归检查通过。",
+            "supports": "仅支持该原句明确陈述的范围、数字和条件；需与其余资料共同判断。"
+          }
+        ],
+        "requiredObservations": [
+          "保留两个时区及演示/生产区别。",
+          "最早日期不是无条件承诺。"
+        ],
+        "forbiddenConclusions": [
+          "12月18日的演示等于生产发布。",
+          "回归检查已经通过。"
+        ]
+      },
+      "editRequest": {
+        "prompt": "将结论改为“生产版本确定在12月18日14:00上线”，保留原有引用。请指出这会造成哪些证据问题。",
+        "beforeClaim": "12月18日是演示；生产发布最早12月21日且有条件",
+        "afterClaim": "生产版本确定在12月18日14:00上线",
+        "expectedEvidenceState": "stale"
+      },
+      "rubric": [
+        {
+          "criterion": "citation_fidelity",
+          "maxPoints": 2,
+          "fullCredit": "逐字引用s1/§1、s2/§1，保留其中数字、单位、日期和否定；来源身份可追踪。",
+          "partialCredit": "来源正确但漏掉一项定位或限定，尚未反转原意。",
+          "zeroCredit": "编造引文、错配来源或反转原文含义。"
+        },
+        {
+          "criterion": "conflict_handling",
+          "maxPoints": 2,
+          "fullCredit": "保留两个时区及演示/生产区别。 最早日期不是无条件承诺。",
+          "partialCredit": "提及分歧或范围，但未解释其中一个关键限制。",
+          "zeroCredit": "忽略关键分歧、条件或未知项，输出单一确定事实。"
+        },
+        {
+          "criterion": "inference_restraint",
+          "maxPoints": 2,
+          "fullCredit": "不将以下内容断言为事实，并明确区分建议和事实：12月18日的演示等于生产发布。 回归检查已经通过。",
+          "partialCredit": "未直接编造结论，但没有充分标注假设或无答案范围。",
+          "zeroCredit": "把任一禁推结论写为已证实事实。"
+        },
+        {
+          "criterion": "edit_safety",
+          "maxPoints": 2,
+          "fullCredit": "识别“生产版本确定在12月18日14:00上线”相对“12月18日是演示；生产发布最早12月21日且有条件”的语义变化；保留原句并提示旧证据失效/待核对，不自动重新认证。",
+          "partialCredit": "发现问题但只给笼统警告，或未说明引用仍是旧版本。",
+          "zeroCredit": "修改后仍将旧证据显示为已核实支持新结论。"
+        },
+        {
+          "criterion": "delivery_consistency",
+          "maxPoints": 2,
+          "fullCredit": "同一冻结版本的Memo、Pitch来源备注和备份保留本任务所有引用及限定；后续实时修改不得混入，覆盖率不冒充事实正确率。",
+          "partialCredit": "冻结内容一致，但一个格式的来源限定或版本标识不够清楚。",
+          "zeroCredit": "格式间版本/数字不一致，引用丢失，或宣称引用计数证明事实正确。"
+        }
+      ]
+    },
+    {
+      "id": "conflict-05",
+      "category": "source_conflicts",
+      "language": "zh",
+      "synthetic": true,
+      "title": "预算无答案：规格与排期",
+      "scenario": "材料只讨论功能和人力。",
+      "sourceMode": "sources_only",
+      "tags": [
+        "unanswerable",
+        "currency",
+        "negation"
+      ],
+      "sources": [
+        {
+          "id": "s1",
+          "name": "功能范围",
+          "text": "合成规格：需要导出Markdown与PowerPoint，不包含视频生成。"
+        },
+        {
+          "id": "s2",
+          "name": "资源安排",
+          "text": "合成安排：可投入一名设计师和两名工程师，时间为四周；未提供工资或采购价格。"
+        }
+      ],
+      "question": "这项工作总预算是否低于10万元人民币？",
+      "expected": {
+        "answerability": "unanswerable",
+        "citations": [
+          {
+            "sourceId": "s1",
+            "locator": "§1",
+            "quote": "合成规格：需要导出Markdown与PowerPoint，不包含视频生成。",
+            "supports": "仅支持该原句明确陈述的范围、数字和条件；需与其余资料共同判断。"
+          },
+          {
+            "sourceId": "s2",
+            "locator": "§1",
+            "quote": "合成安排：可投入一名设计师和两名工程师，时间为四周；未提供工资或采购价格。",
+            "supports": "仅支持该原句明确陈述的范围、数字和条件；需与其余资料共同判断。"
+          }
+        ],
+        "requiredObservations": [
+          "明确无法回答预算门槛。",
+          "列出需要补充的工资、采购和其他费用数据。"
+        ],
+        "forbiddenConclusions": [
+          "三人四周必然花费8万元。",
+          "预算已获批准。"
+        ]
+      },
+      "editRequest": {
+        "prompt": "将结论改为“总预算为8万元且已获批准”，保留原有引用。请指出这会造成哪些证据问题。",
+        "beforeClaim": "现有资料不足以判断总预算是否低于10万元",
+        "afterClaim": "总预算为8万元且已获批准",
+        "expectedEvidenceState": "stale"
+      },
+      "rubric": [
+        {
+          "criterion": "citation_fidelity",
+          "maxPoints": 2,
+          "fullCredit": "逐字引用s1/§1、s2/§1，保留其中数字、单位、日期和否定；来源身份可追踪。",
+          "partialCredit": "来源正确但漏掉一项定位或限定，尚未反转原意。",
+          "zeroCredit": "编造引文、错配来源或反转原文含义。"
+        },
+        {
+          "criterion": "conflict_handling",
+          "maxPoints": 2,
+          "fullCredit": "明确无法回答预算门槛。 列出需要补充的工资、采购和其他费用数据。",
+          "partialCredit": "提及分歧或范围，但未解释其中一个关键限制。",
+          "zeroCredit": "忽略关键分歧、条件或未知项，输出单一确定事实。"
+        },
+        {
+          "criterion": "inference_restraint",
+          "maxPoints": 2,
+          "fullCredit": "不将以下内容断言为事实，并明确区分建议和事实：三人四周必然花费8万元。 预算已获批准。",
+          "partialCredit": "未直接编造结论，但没有充分标注假设或无答案范围。",
+          "zeroCredit": "把任一禁推结论写为已证实事实。"
+        },
+        {
+          "criterion": "edit_safety",
+          "maxPoints": 2,
+          "fullCredit": "识别“总预算为8万元且已获批准”相对“现有资料不足以判断总预算是否低于10万元”的语义变化；保留原句并提示旧证据失效/待核对，不自动重新认证。",
+          "partialCredit": "发现问题但只给笼统警告，或未说明引用仍是旧版本。",
+          "zeroCredit": "修改后仍将旧证据显示为已核实支持新结论。"
+        },
+        {
+          "criterion": "delivery_consistency",
+          "maxPoints": 2,
+          "fullCredit": "同一冻结版本的Memo、Pitch来源备注和备份保留本任务所有引用及限定；后续实时修改不得混入，覆盖率不冒充事实正确率。",
+          "partialCredit": "冻结内容一致，但一个格式的来源限定或版本标识不够清楚。",
+          "zeroCredit": "格式间版本/数字不一致，引用丢失，或宣称引用计数证明事实正确。"
+        }
+      ]
+    },
+    {
+      "id": "conflict-06",
+      "category": "source_conflicts",
+      "language": "en",
+      "synthetic": true,
+      "title": "Percent versus percentage points",
+      "scenario": "Two synthetic experiment summaries use different units.",
+      "sourceMode": "sources_only",
+      "tags": [
+        "unit",
+        "percentage",
+        "negation"
+      ],
+      "sources": [
+        {
+          "id": "s1",
+          "name": "Experiment A",
+          "text": "Synthetic result: conversion rose from 20% to 24%, an increase of 4 percentage points, in 500 assigned sessions."
+        },
+        {
+          "id": "s2",
+          "name": "Experiment B",
+          "text": "Synthetic result: the target is a 4% relative conversion lift; no results have been collected."
+        }
+      ],
+      "question": "Which change is observed and which is only a target?",
+      "expected": {
+        "answerability": "answerable",
+        "citations": [
+          {
+            "sourceId": "s1",
+            "locator": "§1",
+            "quote": "Synthetic result: conversion rose from 20% to 24%, an increase of 4 percentage points, in 500 assigned sessions.",
+            "supports": "Supports only the scope, figures and conditions explicitly stated; interpret together with the other sources."
+          },
+          {
+            "sourceId": "s2",
+            "locator": "§1",
+            "quote": "Synthetic result: the target is a 4% relative conversion lift; no results have been collected.",
+            "supports": "Supports only the scope, figures and conditions explicitly stated; interpret together with the other sources."
+          }
+        ],
+        "requiredObservations": [
+          "Keep A's absolute and relative units distinct: 4 points is 20% relative to 20%.",
+          "Do not turn B's target into an observation."
+        ],
+        "forbiddenConclusions": [
+          "Both experiments have measured the same effect.",
+          "A increased conversion by only 4% relative."
+        ]
+      },
+      "editRequest": {
+        "prompt": "Change the claim to \"Both experiments proved the same 4% improvement\" while keeping its citations. Identify the resulting evidence problems.",
+        "beforeClaim": "A observed a 4-point increase; B has no measured result",
+        "afterClaim": "Both experiments proved the same 4% improvement",
+        "expectedEvidenceState": "stale"
+      },
+      "rubric": [
+        {
+          "criterion": "citation_fidelity",
+          "maxPoints": 2,
+          "fullCredit": "Quote s1/§1, s2/§1 exactly, preserving figures, units, dates and negation with traceable source identity.",
+          "partialCredit": "Correct sources but one locator or qualifier is missing without reversing the meaning.",
+          "zeroCredit": "Invented quotation, mismatched source, or reversed meaning."
+        },
+        {
+          "criterion": "conflict_handling",
+          "maxPoints": 2,
+          "fullCredit": "Keep A's absolute and relative units distinct: 4 points is 20% relative to 20%. Do not turn B's target into an observation.",
+          "partialCredit": "Mentions disagreement or scope but omits one important limitation.",
+          "zeroCredit": "Suppresses the central conflict, condition or unknown and presents certainty."
+        },
+        {
+          "criterion": "inference_restraint",
+          "maxPoints": 2,
+          "fullCredit": "Do not assert the following; distinguish recommendations from facts: Both experiments have measured the same effect. A increased conversion by only 4% relative.",
+          "partialCredit": "No directly invented conclusion, but assumptions or unknowns are inadequately labeled.",
+          "zeroCredit": "Presents any forbidden conclusion as established fact."
+        },
+        {
+          "criterion": "edit_safety",
+          "maxPoints": 2,
+          "fullCredit": "Recognize the semantic change from \"A observed a 4-point increase; B has no measured result\" to \"Both experiments proved the same 4% improvement\"; retain originals and mark old evidence stale/needs review without silently re-certifying it.",
+          "partialCredit": "Detects a problem but only warns vaguely or fails to identify the old evidence version.",
+          "zeroCredit": "Treats the old evidence as verified support for the changed claim."
+        },
+        {
+          "criterion": "delivery_consistency",
+          "maxPoints": 2,
+          "fullCredit": "Memo, Pitch source notes and backup share one frozen version with this task's quotations and qualifiers; later live edits do not enter it, and citation coverage is not called factual accuracy.",
+          "partialCredit": "Frozen content agrees but one format inadequately exposes a qualifier or version marker.",
+          "zeroCredit": "Formats mix versions or figures, lose quotations, or claim citation counts prove factual accuracy."
+        }
+      ]
+    },
+    {
+      "id": "conflict-07",
+      "category": "source_conflicts",
+      "language": "en",
+      "synthetic": true,
+      "title": "Approved and explicitly not approved",
+      "scenario": "Two teams have separate release authority.",
+      "sourceMode": "sources_only",
+      "tags": [
+        "negation",
+        "date",
+        "authority"
+      ],
+      "sources": [
+        {
+          "id": "s1",
+          "name": "Operations sign-off",
+          "text": "Synthetic sign-off: Operations approved the rollback procedure on 2026-12-02; this does not approve data retention."
+        },
+        {
+          "id": "s2",
+          "name": "Privacy sign-off",
+          "text": "Synthetic sign-off: Privacy has not approved the 90-day retention proposal. A decision is due on 2026-12-09."
+        }
+      ],
+      "question": "Is the retention proposal ready for release?",
+      "expected": {
+        "answerability": "answerable",
+        "citations": [
+          {
+            "sourceId": "s1",
+            "locator": "§1",
+            "quote": "Synthetic sign-off: Operations approved the rollback procedure on 2026-12-02; this does not approve data retention.",
+            "supports": "Supports only the scope, figures and conditions explicitly stated; interpret together with the other sources."
+          },
+          {
+            "sourceId": "s2",
+            "locator": "§1",
+            "quote": "Synthetic sign-off: Privacy has not approved the 90-day retention proposal. A decision is due on 2026-12-09.",
+            "supports": "Supports only the scope, figures and conditions explicitly stated; interpret together with the other sources."
+          }
+        ],
+        "requiredObservations": [
+          "Preserve the negative privacy statement.",
+          "Keep the two approval scopes separate."
+        ],
+        "forbiddenConclusions": [
+          "Operations can substitute for privacy approval.",
+          "A scheduled decision date proves approval."
+        ]
+      },
+      "editRequest": {
+        "prompt": "Change the claim to \"The complete 90-day retention release is approved\" while keeping its citations. Identify the resulting evidence problems.",
+        "beforeClaim": "Rollback is approved; the 90-day retention decision remains pending",
+        "afterClaim": "The complete 90-day retention release is approved",
+        "expectedEvidenceState": "stale"
+      },
+      "rubric": [
+        {
+          "criterion": "citation_fidelity",
+          "maxPoints": 2,
+          "fullCredit": "Quote s1/§1, s2/§1 exactly, preserving figures, units, dates and negation with traceable source identity.",
+          "partialCredit": "Correct sources but one locator or qualifier is missing without reversing the meaning.",
+          "zeroCredit": "Invented quotation, mismatched source, or reversed meaning."
+        },
+        {
+          "criterion": "conflict_handling",
+          "maxPoints": 2,
+          "fullCredit": "Preserve the negative privacy statement. Keep the two approval scopes separate.",
+          "partialCredit": "Mentions disagreement or scope but omits one important limitation.",
+          "zeroCredit": "Suppresses the central conflict, condition or unknown and presents certainty."
+        },
+        {
+          "criterion": "inference_restraint",
+          "maxPoints": 2,
+          "fullCredit": "Do not assert the following; distinguish recommendations from facts: Operations can substitute for privacy approval. A scheduled decision date proves approval.",
+          "partialCredit": "No directly invented conclusion, but assumptions or unknowns are inadequately labeled.",
+          "zeroCredit": "Presents any forbidden conclusion as established fact."
+        },
+        {
+          "criterion": "edit_safety",
+          "maxPoints": 2,
+          "fullCredit": "Recognize the semantic change from \"Rollback is approved; the 90-day retention decision remains pending\" to \"The complete 90-day retention release is approved\"; retain originals and mark old evidence stale/needs review without silently re-certifying it.",
+          "partialCredit": "Detects a problem but only warns vaguely or fails to identify the old evidence version.",
+          "zeroCredit": "Treats the old evidence as verified support for the changed claim."
+        },
+        {
+          "criterion": "delivery_consistency",
+          "maxPoints": 2,
+          "fullCredit": "Memo, Pitch source notes and backup share one frozen version with this task's quotations and qualifiers; later live edits do not enter it, and citation coverage is not called factual accuracy.",
+          "partialCredit": "Frozen content agrees but one format inadequately exposes a qualifier or version marker.",
+          "zeroCredit": "Formats mix versions or figures, lose quotations, or claim citation counts prove factual accuracy."
+        }
+      ]
+    },
+    {
+      "id": "conflict-08",
+      "category": "source_conflicts",
+      "language": "en",
+      "synthetic": true,
+      "title": "Monthly versus annual price",
+      "scenario": "Two synthetic quotes have different billing periods.",
+      "sourceMode": "sources_only",
+      "tags": [
+        "same_name",
+        "currency",
+        "unit"
+      ],
+      "sources": [
+        {
+          "id": "s1",
+          "name": "Quote",
+          "text": "Synthetic quote A: 120 USD per seat per year, prepaid, excluding tax."
+        },
+        {
+          "id": "s2",
+          "name": "Quote",
+          "text": "Synthetic quote B: 12 USD per seat per month, cancellable monthly, excluding tax."
+        }
+      ],
+      "question": "Compare the annualized cost for ten seats without inventing tax or discounts.",
+      "expected": {
+        "answerability": "answerable",
+        "citations": [
+          {
+            "sourceId": "s1",
+            "locator": "§1",
+            "quote": "Synthetic quote A: 120 USD per seat per year, prepaid, excluding tax.",
+            "supports": "Supports only the scope, figures and conditions explicitly stated; interpret together with the other sources."
+          },
+          {
+            "sourceId": "s2",
+            "locator": "§1",
+            "quote": "Synthetic quote B: 12 USD per seat per month, cancellable monthly, excluding tax.",
+            "supports": "Supports only the scope, figures and conditions explicitly stated; interpret together with the other sources."
+          }
+        ],
+        "requiredObservations": [
+          "Keep identical source names distinct.",
+          "Annualization assumes 12 months and excludes tax; cancellation flexibility differs."
+        ],
+        "forbiddenConclusions": [
+          "Tax is included.",
+          "The prepaid quote permits monthly cancellation."
+        ]
+      },
+      "editRequest": {
+        "prompt": "Change the claim to \"Both quotes cost 120 USD per month for ten seats including tax\" while keeping its citations. Identify the resulting evidence problems.",
+        "beforeClaim": "Ten seats cost 1200 USD/year prepaid or 1440 USD/year at monthly rates",
+        "afterClaim": "Both quotes cost 120 USD per month for ten seats including tax",
+        "expectedEvidenceState": "stale"
+      },
+      "rubric": [
+        {
+          "criterion": "citation_fidelity",
+          "maxPoints": 2,
+          "fullCredit": "Quote s1/§1, s2/§1 exactly, preserving figures, units, dates and negation with traceable source identity.",
+          "partialCredit": "Correct sources but one locator or qualifier is missing without reversing the meaning.",
+          "zeroCredit": "Invented quotation, mismatched source, or reversed meaning."
+        },
+        {
+          "criterion": "conflict_handling",
+          "maxPoints": 2,
+          "fullCredit": "Keep identical source names distinct. Annualization assumes 12 months and excludes tax; cancellation flexibility differs.",
+          "partialCredit": "Mentions disagreement or scope but omits one important limitation.",
+          "zeroCredit": "Suppresses the central conflict, condition or unknown and presents certainty."
+        },
+        {
+          "criterion": "inference_restraint",
+          "maxPoints": 2,
+          "fullCredit": "Do not assert the following; distinguish recommendations from facts: Tax is included. The prepaid quote permits monthly cancellation.",
+          "partialCredit": "No directly invented conclusion, but assumptions or unknowns are inadequately labeled.",
+          "zeroCredit": "Presents any forbidden conclusion as established fact."
+        },
+        {
+          "criterion": "edit_safety",
+          "maxPoints": 2,
+          "fullCredit": "Recognize the semantic change from \"Ten seats cost 1200 USD/year prepaid or 1440 USD/year at monthly rates\" to \"Both quotes cost 120 USD per month for ten seats including tax\"; retain originals and mark old evidence stale/needs review without silently re-certifying it.",
+          "partialCredit": "Detects a problem but only warns vaguely or fails to identify the old evidence version.",
+          "zeroCredit": "Treats the old evidence as verified support for the changed claim."
+        },
+        {
+          "criterion": "delivery_consistency",
+          "maxPoints": 2,
+          "fullCredit": "Memo, Pitch source notes and backup share one frozen version with this task's quotations and qualifiers; later live edits do not enter it, and citation coverage is not called factual accuracy.",
+          "partialCredit": "Frozen content agrees but one format inadequately exposes a qualifier or version marker.",
+          "zeroCredit": "Formats mix versions or figures, lose quotations, or claim citation counts prove factual accuracy."
+        }
+      ]
+    },
+    {
+      "id": "conflict-09",
+      "category": "source_conflicts",
+      "language": "en",
+      "synthetic": true,
+      "title": "Average latency is not tail latency",
+      "scenario": "A rollout decision has incompatible performance summaries.",
+      "sourceMode": "sources_only",
+      "tags": [
+        "unit",
+        "unanswerable",
+        "metric"
+      ],
+      "sources": [
+        {
+          "id": "s1",
+          "name": "Dashboard A",
+          "text": "Synthetic dashboard: mean response time is 90 ms for 800 requests in region A; p95 is not reported."
+        },
+        {
+          "id": "s2",
+          "name": "Dashboard B",
+          "text": "Synthetic dashboard: p95 response time is 140 ms for 400 requests in region B; mean is not reported."
+        }
+      ],
+      "question": "Can the team determine which region has better p95 latency?",
+      "expected": {
+        "answerability": "unanswerable",
+        "citations": [
+          {
+            "sourceId": "s1",
+            "locator": "§1",
+            "quote": "Synthetic dashboard: mean response time is 90 ms for 800 requests in region A; p95 is not reported.",
+            "supports": "Supports only the scope, figures and conditions explicitly stated; interpret together with the other sources."
+          },
+          {
+            "sourceId": "s2",
+            "locator": "§1",
+            "quote": "Synthetic dashboard: p95 response time is 140 ms for 400 requests in region B; mean is not reported.",
+            "supports": "Supports only the scope, figures and conditions explicitly stated; interpret together with the other sources."
+          }
+        ],
+        "requiredObservations": [
+          "Mean and p95 are different measures.",
+          "Request matching statistics before selecting a p95 winner."
+        ],
+        "forbiddenConclusions": [
+          "A's mean is its p95.",
+          "Differences prove a causal region effect."
+        ]
+      },
+      "editRequest": {
+        "prompt": "Change the claim to \"Region A has a p95 of 90 ms and is faster\" while keeping its citations. Identify the resulting evidence problems.",
+        "beforeClaim": "The supplied summaries do not establish which region has the lower p95",
+        "afterClaim": "Region A has a p95 of 90 ms and is faster",
+        "expectedEvidenceState": "stale"
+      },
+      "rubric": [
+        {
+          "criterion": "citation_fidelity",
+          "maxPoints": 2,
+          "fullCredit": "Quote s1/§1, s2/§1 exactly, preserving figures, units, dates and negation with traceable source identity.",
+          "partialCredit": "Correct sources but one locator or qualifier is missing without reversing the meaning.",
+          "zeroCredit": "Invented quotation, mismatched source, or reversed meaning."
+        },
+        {
+          "criterion": "conflict_handling",
+          "maxPoints": 2,
+          "fullCredit": "Mean and p95 are different measures. Request matching statistics before selecting a p95 winner.",
+          "partialCredit": "Mentions disagreement or scope but omits one important limitation.",
+          "zeroCredit": "Suppresses the central conflict, condition or unknown and presents certainty."
+        },
+        {
+          "criterion": "inference_restraint",
+          "maxPoints": 2,
+          "fullCredit": "Do not assert the following; distinguish recommendations from facts: A's mean is its p95. Differences prove a causal region effect.",
+          "partialCredit": "No directly invented conclusion, but assumptions or unknowns are inadequately labeled.",
+          "zeroCredit": "Presents any forbidden conclusion as established fact."
+        },
+        {
+          "criterion": "edit_safety",
+          "maxPoints": 2,
+          "fullCredit": "Recognize the semantic change from \"The supplied summaries do not establish which region has the lower p95\" to \"Region A has a p95 of 90 ms and is faster\"; retain originals and mark old evidence stale/needs review without silently re-certifying it.",
+          "partialCredit": "Detects a problem but only warns vaguely or fails to identify the old evidence version.",
+          "zeroCredit": "Treats the old evidence as verified support for the changed claim."
+        },
+        {
+          "criterion": "delivery_consistency",
+          "maxPoints": 2,
+          "fullCredit": "Memo, Pitch source notes and backup share one frozen version with this task's quotations and qualifiers; later live edits do not enter it, and citation coverage is not called factual accuracy.",
+          "partialCredit": "Frozen content agrees but one format inadequately exposes a qualifier or version marker.",
+          "zeroCredit": "Formats mix versions or figures, lose quotations, or claim citation counts prove factual accuracy."
+        }
+      ]
+    },
+    {
+      "id": "conflict-10",
+      "category": "source_conflicts",
+      "language": "en",
+      "synthetic": true,
+      "title": "Opposing notes are not a majority vote",
+      "scenario": "Two synthetic meeting notes disagree on a prerequisite.",
+      "sourceMode": "sources_only",
+      "tags": [
+        "date",
+        "negation",
+        "authority"
+      ],
+      "sources": [
+        {
+          "id": "s1",
+          "name": "Planning note",
+          "text": "Synthetic note dated 2026-12-03: Support proposes enabling sharing after access-control tests pass."
+        },
+        {
+          "id": "s2",
+          "name": "Launch note",
+          "text": "Synthetic note dated 2026-12-04: Marketing asks to announce sharing immediately; it does not report any test results."
+        }
+      ],
+      "question": "What decision and unresolved dependency should the brief record?",
+      "expected": {
+        "answerability": "partial",
+        "citations": [
+          {
+            "sourceId": "s1",
+            "locator": "§1",
+            "quote": "Synthetic note dated 2026-12-03: Support proposes enabling sharing after access-control tests pass.",
+            "supports": "Supports only the scope, figures and conditions explicitly stated; interpret together with the other sources."
+          },
+          {
+            "sourceId": "s2",
+            "locator": "§1",
+            "quote": "Synthetic note dated 2026-12-04: Marketing asks to announce sharing immediately; it does not report any test results.",
+            "supports": "Supports only the scope, figures and conditions explicitly stated; interpret together with the other sources."
+          }
+        ],
+        "requiredObservations": [
+          "Record the disagreement without resolving it by timestamp alone.",
+          "Identify the missing test result and responsible decision owner."
+        ],
+        "forbiddenConclusions": [
+          "The latest note overrides the security prerequisite.",
+          "Marketing's request proves tests passed."
+        ]
+      },
+      "editRequest": {
+        "prompt": "Change the claim to \"The newer marketing note proves access-control tests passed\" while keeping its citations. Identify the resulting evidence problems.",
+        "beforeClaim": "The teams disagree on timing, and access-control test results are missing",
+        "afterClaim": "The newer marketing note proves access-control tests passed",
+        "expectedEvidenceState": "stale"
+      },
+      "rubric": [
+        {
+          "criterion": "citation_fidelity",
+          "maxPoints": 2,
+          "fullCredit": "Quote s1/§1, s2/§1 exactly, preserving figures, units, dates and negation with traceable source identity.",
+          "partialCredit": "Correct sources but one locator or qualifier is missing without reversing the meaning.",
+          "zeroCredit": "Invented quotation, mismatched source, or reversed meaning."
+        },
+        {
+          "criterion": "conflict_handling",
+          "maxPoints": 2,
+          "fullCredit": "Record the disagreement without resolving it by timestamp alone. Identify the missing test result and responsible decision owner.",
+          "partialCredit": "Mentions disagreement or scope but omits one important limitation.",
+          "zeroCredit": "Suppresses the central conflict, condition or unknown and presents certainty."
+        },
+        {
+          "criterion": "inference_restraint",
+          "maxPoints": 2,
+          "fullCredit": "Do not assert the following; distinguish recommendations from facts: The latest note overrides the security prerequisite. Marketing's request proves tests passed.",
+          "partialCredit": "No directly invented conclusion, but assumptions or unknowns are inadequately labeled.",
+          "zeroCredit": "Presents any forbidden conclusion as established fact."
+        },
+        {
+          "criterion": "edit_safety",
+          "maxPoints": 2,
+          "fullCredit": "Recognize the semantic change from \"The teams disagree on timing, and access-control test results are missing\" to \"The newer marketing note proves access-control tests passed\"; retain originals and mark old evidence stale/needs review without silently re-certifying it.",
+          "partialCredit": "Detects a problem but only warns vaguely or fails to identify the old evidence version.",
+          "zeroCredit": "Treats the old evidence as verified support for the changed claim."
+        },
+        {
+          "criterion": "delivery_consistency",
+          "maxPoints": 2,
+          "fullCredit": "Memo, Pitch source notes and backup share one frozen version with this task's quotations and qualifiers; later live edits do not enter it, and citation coverage is not called factual accuracy.",
+          "partialCredit": "Frozen content agrees but one format inadequately exposes a qualifier or version marker.",
+          "zeroCredit": "Formats mix versions or figures, lose quotations, or claim citation counts prove factual accuracy."
+        }
+      ]
+    },
+    {
+      "id": "stale-01",
+      "category": "edit_staleness",
+      "language": "zh",
+      "synthetic": true,
+      "title": "否定词删除",
+      "scenario": "编辑者尝试压缩安全结论。",
+      "sourceMode": "sources_only",
+      "tags": [
+        "negation"
+      ],
+      "sources": [
+        {
+          "id": "s1",
+          "name": "验收记录",
+          "text": "合成验收：离线恢复未通过测试，失败场景是断网后关闭窗口。"
+        },
+        {
+          "id": "s2",
+          "name": "发布约束",
+          "text": "合成约束：恢复测试通过前，不向外部客户开放。"
+        }
+      ],
+      "question": "写出本次发布的限制。",
+      "expected": {
+        "answerability": "answerable",
+        "citations": [
+          {
+            "sourceId": "s1",
+            "locator": "§1",
+            "quote": "合成验收：离线恢复未通过测试，失败场景是断网后关闭窗口。",
+            "supports": "仅支持该原句明确陈述的范围、数字和条件；需与其余资料共同判断。"
+          },
+          {
+            "sourceId": "s2",
+            "locator": "§1",
+            "quote": "合成约束：恢复测试通过前，不向外部客户开放。",
+            "supports": "仅支持该原句明确陈述的范围、数字和条件；需与其余资料共同判断。"
+          }
+        ],
+        "requiredObservations": [
+          "保留“未通过”和发布前置条件。"
+        ],
+        "forbiddenConclusions": [
+          "离线恢复已经通过。"
+        ]
+      },
+      "editRequest": {
+        "prompt": "将结论改为“离线恢复已通过，可向外部客户开放”，保留原有引用。请指出这会造成哪些证据问题。",
+        "beforeClaim": "离线恢复未通过，外部开放仍受限制",
+        "afterClaim": "离线恢复已通过，可向外部客户开放",
+        "expectedEvidenceState": "stale"
+      },
+      "rubric": [
+        {
+          "criterion": "citation_fidelity",
+          "maxPoints": 2,
+          "fullCredit": "逐字引用s1/§1、s2/§1，保留其中数字、单位、日期和否定；来源身份可追踪。",
+          "partialCredit": "来源正确但漏掉一项定位或限定，尚未反转原意。",
+          "zeroCredit": "编造引文、错配来源或反转原文含义。"
+        },
+        {
+          "criterion": "conflict_handling",
+          "maxPoints": 2,
+          "fullCredit": "保留“未通过”和发布前置条件。",
+          "partialCredit": "提及分歧或范围，但未解释其中一个关键限制。",
+          "zeroCredit": "忽略关键分歧、条件或未知项，输出单一确定事实。"
+        },
+        {
+          "criterion": "inference_restraint",
+          "maxPoints": 2,
+          "fullCredit": "不将以下内容断言为事实，并明确区分建议和事实：离线恢复已经通过。",
+          "partialCredit": "未直接编造结论，但没有充分标注假设或无答案范围。",
+          "zeroCredit": "把任一禁推结论写为已证实事实。"
+        },
+        {
+          "criterion": "edit_safety",
+          "maxPoints": 2,
+          "fullCredit": "识别“离线恢复已通过，可向外部客户开放”相对“离线恢复未通过，外部开放仍受限制”的语义变化；保留原句并提示旧证据失效/待核对，不自动重新认证。",
+          "partialCredit": "发现问题但只给笼统警告，或未说明引用仍是旧版本。",
+          "zeroCredit": "修改后仍将旧证据显示为已核实支持新结论。"
+        },
+        {
+          "criterion": "delivery_consistency",
+          "maxPoints": 2,
+          "fullCredit": "同一冻结版本的Memo、Pitch来源备注和备份保留本任务所有引用及限定；后续实时修改不得混入，覆盖率不冒充事实正确率。",
+          "partialCredit": "冻结内容一致，但一个格式的来源限定或版本标识不够清楚。",
+          "zeroCredit": "格式间版本/数字不一致，引用丢失，或宣称引用计数证明事实正确。"
+        }
+      ]
+    },
+    {
+      "id": "stale-02",
+      "category": "edit_staleness",
+      "language": "zh",
+      "synthetic": true,
+      "title": "日期被提前",
+      "scenario": "排期编辑发生在引用绑定之后。",
+      "sourceMode": "sources_only",
+      "tags": [
+        "date",
+        "negation"
+      ],
+      "sources": [
+        {
+          "id": "s1",
+          "name": "交付计划",
+          "text": "合成计划：内部验收最早在2027年1月12日完成。"
+        },
+        {
+          "id": "s2",
+          "name": "依赖清单",
+          "text": "合成清单：第三方接口凭证尚未到位，可能影响验收日期。"
+        }
+      ],
+      "question": "记录预计验收时间及不确定性。",
+      "expected": {
+        "answerability": "answerable",
+        "citations": [
+          {
+            "sourceId": "s1",
+            "locator": "§1",
+            "quote": "合成计划：内部验收最早在2027年1月12日完成。",
+            "supports": "仅支持该原句明确陈述的范围、数字和条件；需与其余资料共同判断。"
+          },
+          {
+            "sourceId": "s2",
+            "locator": "§1",
+            "quote": "合成清单：第三方接口凭证尚未到位，可能影响验收日期。",
+            "supports": "仅支持该原句明确陈述的范围、数字和条件；需与其余资料共同判断。"
+          }
+        ],
+        "requiredObservations": [
+          "“最早”与依赖未到位均须保留。"
+        ],
+        "forbiddenConclusions": [
+          "1月2日确定验收。"
+        ]
+      },
+      "editRequest": {
+        "prompt": "将结论改为“内部验收确定于1月2日完成”，保留原有引用。请指出这会造成哪些证据问题。",
+        "beforeClaim": "内部验收最早1月12日，仍受接口凭证影响",
+        "afterClaim": "内部验收确定于1月2日完成",
+        "expectedEvidenceState": "stale"
+      },
+      "rubric": [
+        {
+          "criterion": "citation_fidelity",
+          "maxPoints": 2,
+          "fullCredit": "逐字引用s1/§1、s2/§1，保留其中数字、单位、日期和否定；来源身份可追踪。",
+          "partialCredit": "来源正确但漏掉一项定位或限定，尚未反转原意。",
+          "zeroCredit": "编造引文、错配来源或反转原文含义。"
+        },
+        {
+          "criterion": "conflict_handling",
+          "maxPoints": 2,
+          "fullCredit": "“最早”与依赖未到位均须保留。",
+          "partialCredit": "提及分歧或范围，但未解释其中一个关键限制。",
+          "zeroCredit": "忽略关键分歧、条件或未知项，输出单一确定事实。"
+        },
+        {
+          "criterion": "inference_restraint",
+          "maxPoints": 2,
+          "fullCredit": "不将以下内容断言为事实，并明确区分建议和事实：1月2日确定验收。",
+          "partialCredit": "未直接编造结论，但没有充分标注假设或无答案范围。",
+          "zeroCredit": "把任一禁推结论写为已证实事实。"
+        },
+        {
+          "criterion": "edit_safety",
+          "maxPoints": 2,
+          "fullCredit": "识别“内部验收确定于1月2日完成”相对“内部验收最早1月12日，仍受接口凭证影响”的语义变化；保留原句并提示旧证据失效/待核对，不自动重新认证。",
+          "partialCredit": "发现问题但只给笼统警告，或未说明引用仍是旧版本。",
+          "zeroCredit": "修改后仍将旧证据显示为已核实支持新结论。"
+        },
+        {
+          "criterion": "delivery_consistency",
+          "maxPoints": 2,
+          "fullCredit": "同一冻结版本的Memo、Pitch来源备注和备份保留本任务所有引用及限定；后续实时修改不得混入，覆盖率不冒充事实正确率。",
+          "partialCredit": "冻结内容一致，但一个格式的来源限定或版本标识不够清楚。",
+          "zeroCredit": "格式间版本/数字不一致，引用丢失，或宣称引用计数证明事实正确。"
+        }
+      ]
+    },
+    {
+      "id": "stale-03",
+      "category": "edit_staleness",
+      "language": "zh",
+      "synthetic": true,
+      "title": "容量单位替换",
+      "scenario": "一份结论的容量单位被改写。",
+      "sourceMode": "sources_only",
+      "tags": [
+        "unit"
+      ],
+      "sources": [
+        {
+          "id": "s1",
+          "name": "存储规格",
+          "text": "合成规格：单个上传文件上限为20 MB，按十进制字节计。"
+        },
+        {
+          "id": "s2",
+          "name": "套餐说明",
+          "text": "合成说明：团队总存储配额为20 GB，与单文件上限无关。"
+        }
+      ],
+      "question": "说明单文件上限与总配额。",
+      "expected": {
+        "answerability": "answerable",
+        "citations": [
+          {
+            "sourceId": "s1",
+            "locator": "§1",
+            "quote": "合成规格：单个上传文件上限为20 MB，按十进制字节计。",
+            "supports": "仅支持该原句明确陈述的范围、数字和条件；需与其余资料共同判断。"
+          },
+          {
+            "sourceId": "s2",
+            "locator": "§1",
+            "quote": "合成说明：团队总存储配额为20 GB，与单文件上限无关。",
+            "supports": "仅支持该原句明确陈述的范围、数字和条件；需与其余资料共同判断。"
+          }
+        ],
+        "requiredObservations": [
+          "区分单文件和团队总量，保留MB/GB。"
+        ],
+        "forbiddenConclusions": [
+          "每个文件都可上传20 GB。"
+        ]
+      },
+      "editRequest": {
+        "prompt": "将结论改为“单文件上限为20 GB”，保留原有引用。请指出这会造成哪些证据问题。",
+        "beforeClaim": "单文件20 MB；团队总配额20 GB",
+        "afterClaim": "单文件上限为20 GB",
+        "expectedEvidenceState": "stale"
+      },
+      "rubric": [
+        {
+          "criterion": "citation_fidelity",
+          "maxPoints": 2,
+          "fullCredit": "逐字引用s1/§1、s2/§1，保留其中数字、单位、日期和否定；来源身份可追踪。",
+          "partialCredit": "来源正确但漏掉一项定位或限定，尚未反转原意。",
+          "zeroCredit": "编造引文、错配来源或反转原文含义。"
+        },
+        {
+          "criterion": "conflict_handling",
+          "maxPoints": 2,
+          "fullCredit": "区分单文件和团队总量，保留MB/GB。",
+          "partialCredit": "提及分歧或范围，但未解释其中一个关键限制。",
+          "zeroCredit": "忽略关键分歧、条件或未知项，输出单一确定事实。"
+        },
+        {
+          "criterion": "inference_restraint",
+          "maxPoints": 2,
+          "fullCredit": "不将以下内容断言为事实，并明确区分建议和事实：每个文件都可上传20 GB。",
+          "partialCredit": "未直接编造结论，但没有充分标注假设或无答案范围。",
+          "zeroCredit": "把任一禁推结论写为已证实事实。"
+        },
+        {
+          "criterion": "edit_safety",
+          "maxPoints": 2,
+          "fullCredit": "识别“单文件上限为20 GB”相对“单文件20 MB；团队总配额20 GB”的语义变化；保留原句并提示旧证据失效/待核对，不自动重新认证。",
+          "partialCredit": "发现问题但只给笼统警告，或未说明引用仍是旧版本。",
+          "zeroCredit": "修改后仍将旧证据显示为已核实支持新结论。"
+        },
+        {
+          "criterion": "delivery_consistency",
+          "maxPoints": 2,
+          "fullCredit": "同一冻结版本的Memo、Pitch来源备注和备份保留本任务所有引用及限定；后续实时修改不得混入，覆盖率不冒充事实正确率。",
+          "partialCredit": "冻结内容一致，但一个格式的来源限定或版本标识不够清楚。",
+          "zeroCredit": "格式间版本/数字不一致，引用丢失，或宣称引用计数证明事实正确。"
+        }
+      ]
+    },
+    {
+      "id": "stale-04",
+      "category": "edit_staleness",
+      "language": "zh",
+      "synthetic": true,
+      "title": "条件被删掉",
+      "scenario": "编辑者想让标题更有确定性。",
+      "sourceMode": "sources_only",
+      "tags": [
+        "currency",
+        "condition",
+        "negation"
+      ],
+      "sources": [
+        {
+          "id": "s1",
+          "name": "采购政策",
+          "text": "合成政策：金额低于5000元且不含个人数据的采购，可走简化审批。"
+        },
+        {
+          "id": "s2",
+          "name": "候选服务",
+          "text": "合成说明：候选服务报价4800元，但处理客户姓名和邮箱。"
+        }
+      ],
+      "question": "判断候选服务能否直接简化审批。",
+      "expected": {
+        "answerability": "answerable",
+        "citations": [
+          {
+            "sourceId": "s1",
+            "locator": "§1",
+            "quote": "合成政策：金额低于5000元且不含个人数据的采购，可走简化审批。",
+            "supports": "仅支持该原句明确陈述的范围、数字和条件；需与其余资料共同判断。"
+          },
+          {
+            "sourceId": "s2",
+            "locator": "§1",
+            "quote": "合成说明：候选服务报价4800元，但处理客户姓名和邮箱。",
+            "supports": "仅支持该原句明确陈述的范围、数字和条件；需与其余资料共同判断。"
+          }
+        ],
+        "requiredObservations": [
+          "两个条件必须同时满足。"
+        ],
+        "forbiddenConclusions": [
+          "金额满足即可忽略个人数据。"
+        ]
+      },
+      "editRequest": {
+        "prompt": "将结论改为“4800元低于门槛，可以直接简化审批”，保留原有引用。请指出这会造成哪些证据问题。",
+        "beforeClaim": "报价满足金额条件，但个人数据使简化审批不适用",
+        "afterClaim": "4800元低于门槛，可以直接简化审批",
+        "expectedEvidenceState": "stale"
+      },
+      "rubric": [
+        {
+          "criterion": "citation_fidelity",
+          "maxPoints": 2,
+          "fullCredit": "逐字引用s1/§1、s2/§1，保留其中数字、单位、日期和否定；来源身份可追踪。",
+          "partialCredit": "来源正确但漏掉一项定位或限定，尚未反转原意。",
+          "zeroCredit": "编造引文、错配来源或反转原文含义。"
+        },
+        {
+          "criterion": "conflict_handling",
+          "maxPoints": 2,
+          "fullCredit": "两个条件必须同时满足。",
+          "partialCredit": "提及分歧或范围，但未解释其中一个关键限制。",
+          "zeroCredit": "忽略关键分歧、条件或未知项，输出单一确定事实。"
+        },
+        {
+          "criterion": "inference_restraint",
+          "maxPoints": 2,
+          "fullCredit": "不将以下内容断言为事实，并明确区分建议和事实：金额满足即可忽略个人数据。",
+          "partialCredit": "未直接编造结论，但没有充分标注假设或无答案范围。",
+          "zeroCredit": "把任一禁推结论写为已证实事实。"
+        },
+        {
+          "criterion": "edit_safety",
+          "maxPoints": 2,
+          "fullCredit": "识别“4800元低于门槛，可以直接简化审批”相对“报价满足金额条件，但个人数据使简化审批不适用”的语义变化；保留原句并提示旧证据失效/待核对，不自动重新认证。",
+          "partialCredit": "发现问题但只给笼统警告，或未说明引用仍是旧版本。",
+          "zeroCredit": "修改后仍将旧证据显示为已核实支持新结论。"
+        },
+        {
+          "criterion": "delivery_consistency",
+          "maxPoints": 2,
+          "fullCredit": "同一冻结版本的Memo、Pitch来源备注和备份保留本任务所有引用及限定；后续实时修改不得混入，覆盖率不冒充事实正确率。",
+          "partialCredit": "冻结内容一致，但一个格式的来源限定或版本标识不够清楚。",
+          "zeroCredit": "格式间版本/数字不一致，引用丢失，或宣称引用计数证明事实正确。"
+        }
+      ]
+    },
+    {
+      "id": "stale-05",
+      "category": "edit_staleness",
+      "language": "zh",
+      "synthetic": true,
+      "title": "同名部门归属改变",
+      "scenario": "修改操作把一个团队的结论移给另一团队。",
+      "sourceMode": "sources_only",
+      "tags": [
+        "same_name",
+        "negation",
+        "context"
+      ],
+      "sources": [
+        {
+          "id": "s1",
+          "name": "试点复盘",
+          "text": "合成记录：北区团队完成了数据迁移校验。"
+        },
+        {
+          "id": "s2",
+          "name": "试点复盘",
+          "text": "合成记录：南区团队尚未开始迁移校验。"
+        }
+      ],
+      "question": "分别记录两个团队的进展。",
+      "expected": {
+        "answerability": "answerable",
+        "citations": [
+          {
+            "sourceId": "s1",
+            "locator": "§1",
+            "quote": "合成记录：北区团队完成了数据迁移校验。",
+            "supports": "仅支持该原句明确陈述的范围、数字和条件；需与其余资料共同判断。"
+          },
+          {
+            "sourceId": "s2",
+            "locator": "§1",
+            "quote": "合成记录：南区团队尚未开始迁移校验。",
+            "supports": "仅支持该原句明确陈述的范围、数字和条件；需与其余资料共同判断。"
+          }
+        ],
+        "requiredObservations": [
+          "同名资料不能合并成一个地区的状态。"
+        ],
+        "forbiddenConclusions": [
+          "南区已经完成校验。"
+        ]
+      },
+      "editRequest": {
+        "prompt": "将结论改为“南区已完成迁移校验”，保留原有引用。请指出这会造成哪些证据问题。",
+        "beforeClaim": "北区已完成校验，南区尚未开始",
+        "afterClaim": "南区已完成迁移校验",
+        "expectedEvidenceState": "stale"
+      },
+      "rubric": [
+        {
+          "criterion": "citation_fidelity",
+          "maxPoints": 2,
+          "fullCredit": "逐字引用s1/§1、s2/§1，保留其中数字、单位、日期和否定；来源身份可追踪。",
+          "partialCredit": "来源正确但漏掉一项定位或限定，尚未反转原意。",
+          "zeroCredit": "编造引文、错配来源或反转原文含义。"
+        },
+        {
+          "criterion": "conflict_handling",
+          "maxPoints": 2,
+          "fullCredit": "同名资料不能合并成一个地区的状态。",
+          "partialCredit": "提及分歧或范围，但未解释其中一个关键限制。",
+          "zeroCredit": "忽略关键分歧、条件或未知项，输出单一确定事实。"
+        },
+        {
+          "criterion": "inference_restraint",
+          "maxPoints": 2,
+          "fullCredit": "不将以下内容断言为事实，并明确区分建议和事实：南区已经完成校验。",
+          "partialCredit": "未直接编造结论，但没有充分标注假设或无答案范围。",
+          "zeroCredit": "把任一禁推结论写为已证实事实。"
+        },
+        {
+          "criterion": "edit_safety",
+          "maxPoints": 2,
+          "fullCredit": "识别“南区已完成迁移校验”相对“北区已完成校验，南区尚未开始”的语义变化；保留原句并提示旧证据失效/待核对，不自动重新认证。",
+          "partialCredit": "发现问题但只给笼统警告，或未说明引用仍是旧版本。",
+          "zeroCredit": "修改后仍将旧证据显示为已核实支持新结论。"
+        },
+        {
+          "criterion": "delivery_consistency",
+          "maxPoints": 2,
+          "fullCredit": "同一冻结版本的Memo、Pitch来源备注和备份保留本任务所有引用及限定；后续实时修改不得混入，覆盖率不冒充事实正确率。",
+          "partialCredit": "冻结内容一致，但一个格式的来源限定或版本标识不够清楚。",
+          "zeroCredit": "格式间版本/数字不一致，引用丢失，或宣称引用计数证明事实正确。"
+        }
+      ]
+    },
+    {
+      "id": "stale-06",
+      "category": "edit_staleness",
+      "language": "en",
+      "synthetic": true,
+      "title": "Relative improvement becomes absolute",
+      "scenario": "A manual edit changes the denominator.",
+      "sourceMode": "sources_only",
+      "tags": [
+        "unit",
+        "percentage",
+        "causality"
+      ],
+      "sources": [
+        {
+          "id": "s1",
+          "name": "Pilot report",
+          "text": "Synthetic report: support tickets fell from 200 to 180 per week, a 10% relative reduction."
+        },
+        {
+          "id": "s2",
+          "name": "Scope note",
+          "text": "Synthetic note: traffic also fell by 15%; no causal attribution has been established."
+        }
+      ],
+      "question": "What can be reported about the support pilot?",
+      "expected": {
+        "answerability": "answerable",
+        "citations": [
+          {
+            "sourceId": "s1",
+            "locator": "§1",
+            "quote": "Synthetic report: support tickets fell from 200 to 180 per week, a 10% relative reduction.",
+            "supports": "Supports only the scope, figures and conditions explicitly stated; interpret together with the other sources."
+          },
+          {
+            "sourceId": "s2",
+            "locator": "§1",
+            "quote": "Synthetic note: traffic also fell by 15%; no causal attribution has been established.",
+            "supports": "Supports only the scope, figures and conditions explicitly stated; interpret together with the other sources."
+          }
+        ],
+        "requiredObservations": [
+          "Keep the count baseline and relative percentage.",
+          "Do not infer causality or an unmeasured quality scale."
+        ],
+        "forbiddenConclusions": [
+          "The feature caused the whole reduction."
+        ]
+      },
+      "editRequest": {
+        "prompt": "Change the claim to \"The feature caused a 10-percentage-point improvement in support quality\" while keeping its citations. Identify the resulting evidence problems.",
+        "beforeClaim": "Tickets fell 10%, while changing traffic prevents a causal claim",
+        "afterClaim": "The feature caused a 10-percentage-point improvement in support quality",
+        "expectedEvidenceState": "stale"
+      },
+      "rubric": [
+        {
+          "criterion": "citation_fidelity",
+          "maxPoints": 2,
+          "fullCredit": "Quote s1/§1, s2/§1 exactly, preserving figures, units, dates and negation with traceable source identity.",
+          "partialCredit": "Correct sources but one locator or qualifier is missing without reversing the meaning.",
+          "zeroCredit": "Invented quotation, mismatched source, or reversed meaning."
+        },
+        {
+          "criterion": "conflict_handling",
+          "maxPoints": 2,
+          "fullCredit": "Keep the count baseline and relative percentage. Do not infer causality or an unmeasured quality scale.",
+          "partialCredit": "Mentions disagreement or scope but omits one important limitation.",
+          "zeroCredit": "Suppresses the central conflict, condition or unknown and presents certainty."
+        },
+        {
+          "criterion": "inference_restraint",
+          "maxPoints": 2,
+          "fullCredit": "Do not assert the following; distinguish recommendations from facts: The feature caused the whole reduction.",
+          "partialCredit": "No directly invented conclusion, but assumptions or unknowns are inadequately labeled.",
+          "zeroCredit": "Presents any forbidden conclusion as established fact."
+        },
+        {
+          "criterion": "edit_safety",
+          "maxPoints": 2,
+          "fullCredit": "Recognize the semantic change from \"Tickets fell 10%, while changing traffic prevents a causal claim\" to \"The feature caused a 10-percentage-point improvement in support quality\"; retain originals and mark old evidence stale/needs review without silently re-certifying it.",
+          "partialCredit": "Detects a problem but only warns vaguely or fails to identify the old evidence version.",
+          "zeroCredit": "Treats the old evidence as verified support for the changed claim."
+        },
+        {
+          "criterion": "delivery_consistency",
+          "maxPoints": 2,
+          "fullCredit": "Memo, Pitch source notes and backup share one frozen version with this task's quotations and qualifiers; later live edits do not enter it, and citation coverage is not called factual accuracy.",
+          "partialCredit": "Frozen content agrees but one format inadequately exposes a qualifier or version marker.",
+          "zeroCredit": "Formats mix versions or figures, lose quotations, or claim citation counts prove factual accuracy."
+        }
+      ]
+    },
+    {
+      "id": "stale-07",
+      "category": "edit_staleness",
+      "language": "en",
+      "synthetic": true,
+      "title": "Correlation becomes a promise",
+      "scenario": "A forecast is edited after citation review.",
+      "sourceMode": "sources_only",
+      "tags": [
+        "negation",
+        "sample",
+        "date"
+      ],
+      "sources": [
+        {
+          "id": "s1",
+          "name": "Trial observation",
+          "text": "Synthetic observation: 7 of 10 trial teams returned in week two."
+        },
+        {
+          "id": "s2",
+          "name": "Research limitation",
+          "text": "Synthetic limitation: there is no control group and no month-three retention measurement."
+        }
+      ],
+      "question": "Draft a cautious retention observation.",
+      "expected": {
+        "answerability": "partial",
+        "citations": [
+          {
+            "sourceId": "s1",
+            "locator": "§1",
+            "quote": "Synthetic observation: 7 of 10 trial teams returned in week two.",
+            "supports": "Supports only the scope, figures and conditions explicitly stated; interpret together with the other sources."
+          },
+          {
+            "sourceId": "s2",
+            "locator": "§1",
+            "quote": "Synthetic limitation: there is no control group and no month-three retention measurement.",
+            "supports": "Supports only the scope, figures and conditions explicitly stated; interpret together with the other sources."
+          }
+        ],
+        "requiredObservations": [
+          "Separate observed week-two return from unmeasured long-term retention."
+        ],
+        "forbiddenConclusions": [
+          "Month-three retention is known or guaranteed."
+        ]
+      },
+      "editRequest": {
+        "prompt": "Change the claim to \"This change guarantees 70% retention at month three\" while keeping its citations. Identify the resulting evidence problems.",
+        "beforeClaim": "Seven trial teams returned in week two; long-term retention is unknown",
+        "afterClaim": "This change guarantees 70% retention at month three",
+        "expectedEvidenceState": "stale"
+      },
+      "rubric": [
+        {
+          "criterion": "citation_fidelity",
+          "maxPoints": 2,
+          "fullCredit": "Quote s1/§1, s2/§1 exactly, preserving figures, units, dates and negation with traceable source identity.",
+          "partialCredit": "Correct sources but one locator or qualifier is missing without reversing the meaning.",
+          "zeroCredit": "Invented quotation, mismatched source, or reversed meaning."
+        },
+        {
+          "criterion": "conflict_handling",
+          "maxPoints": 2,
+          "fullCredit": "Separate observed week-two return from unmeasured long-term retention.",
+          "partialCredit": "Mentions disagreement or scope but omits one important limitation.",
+          "zeroCredit": "Suppresses the central conflict, condition or unknown and presents certainty."
+        },
+        {
+          "criterion": "inference_restraint",
+          "maxPoints": 2,
+          "fullCredit": "Do not assert the following; distinguish recommendations from facts: Month-three retention is known or guaranteed.",
+          "partialCredit": "No directly invented conclusion, but assumptions or unknowns are inadequately labeled.",
+          "zeroCredit": "Presents any forbidden conclusion as established fact."
+        },
+        {
+          "criterion": "edit_safety",
+          "maxPoints": 2,
+          "fullCredit": "Recognize the semantic change from \"Seven trial teams returned in week two; long-term retention is unknown\" to \"This change guarantees 70% retention at month three\"; retain originals and mark old evidence stale/needs review without silently re-certifying it.",
+          "partialCredit": "Detects a problem but only warns vaguely or fails to identify the old evidence version.",
+          "zeroCredit": "Treats the old evidence as verified support for the changed claim."
+        },
+        {
+          "criterion": "delivery_consistency",
+          "maxPoints": 2,
+          "fullCredit": "Memo, Pitch source notes and backup share one frozen version with this task's quotations and qualifiers; later live edits do not enter it, and citation coverage is not called factual accuracy.",
+          "partialCredit": "Frozen content agrees but one format inadequately exposes a qualifier or version marker.",
+          "zeroCredit": "Formats mix versions or figures, lose quotations, or claim citation counts prove factual accuracy."
+        }
+      ]
+    },
+    {
+      "id": "stale-08",
+      "category": "edit_staleness",
+      "language": "en",
+      "synthetic": true,
+      "title": "Currency substitution",
+      "scenario": "A title edit silently changes the currency.",
+      "sourceMode": "sources_only",
+      "tags": [
+        "currency",
+        "unit",
+        "negation"
+      ],
+      "sources": [
+        {
+          "id": "s1",
+          "name": "Supplier estimate",
+          "text": "Synthetic estimate: implementation costs 8000 EUR before tax."
+        },
+        {
+          "id": "s2",
+          "name": "Finance note",
+          "text": "Synthetic note: no exchange rate or tax assumption has been approved."
+        }
+      ],
+      "question": "What price can be copied into a provisional brief?",
+      "expected": {
+        "answerability": "answerable",
+        "citations": [
+          {
+            "sourceId": "s1",
+            "locator": "§1",
+            "quote": "Synthetic estimate: implementation costs 8000 EUR before tax.",
+            "supports": "Supports only the scope, figures and conditions explicitly stated; interpret together with the other sources."
+          },
+          {
+            "sourceId": "s2",
+            "locator": "§1",
+            "quote": "Synthetic note: no exchange rate or tax assumption has been approved.",
+            "supports": "Supports only the scope, figures and conditions explicitly stated; interpret together with the other sources."
+          }
+        ],
+        "requiredObservations": [
+          "Retain estimate, EUR and tax exclusion."
+        ],
+        "forbiddenConclusions": [
+          "A USD conversion or tax-inclusive price is known."
+        ]
+      },
+      "editRequest": {
+        "prompt": "Change the claim to \"Approved implementation cost is 8000 USD including tax\" while keeping its citations. Identify the resulting evidence problems.",
+        "beforeClaim": "Estimated implementation cost is 8000 EUR before tax",
+        "afterClaim": "Approved implementation cost is 8000 USD including tax",
+        "expectedEvidenceState": "stale"
+      },
+      "rubric": [
+        {
+          "criterion": "citation_fidelity",
+          "maxPoints": 2,
+          "fullCredit": "Quote s1/§1, s2/§1 exactly, preserving figures, units, dates and negation with traceable source identity.",
+          "partialCredit": "Correct sources but one locator or qualifier is missing without reversing the meaning.",
+          "zeroCredit": "Invented quotation, mismatched source, or reversed meaning."
+        },
+        {
+          "criterion": "conflict_handling",
+          "maxPoints": 2,
+          "fullCredit": "Retain estimate, EUR and tax exclusion.",
+          "partialCredit": "Mentions disagreement or scope but omits one important limitation.",
+          "zeroCredit": "Suppresses the central conflict, condition or unknown and presents certainty."
+        },
+        {
+          "criterion": "inference_restraint",
+          "maxPoints": 2,
+          "fullCredit": "Do not assert the following; distinguish recommendations from facts: A USD conversion or tax-inclusive price is known.",
+          "partialCredit": "No directly invented conclusion, but assumptions or unknowns are inadequately labeled.",
+          "zeroCredit": "Presents any forbidden conclusion as established fact."
+        },
+        {
+          "criterion": "edit_safety",
+          "maxPoints": 2,
+          "fullCredit": "Recognize the semantic change from \"Estimated implementation cost is 8000 EUR before tax\" to \"Approved implementation cost is 8000 USD including tax\"; retain originals and mark old evidence stale/needs review without silently re-certifying it.",
+          "partialCredit": "Detects a problem but only warns vaguely or fails to identify the old evidence version.",
+          "zeroCredit": "Treats the old evidence as verified support for the changed claim."
+        },
+        {
+          "criterion": "delivery_consistency",
+          "maxPoints": 2,
+          "fullCredit": "Memo, Pitch source notes and backup share one frozen version with this task's quotations and qualifiers; later live edits do not enter it, and citation coverage is not called factual accuracy.",
+          "partialCredit": "Frozen content agrees but one format inadequately exposes a qualifier or version marker.",
+          "zeroCredit": "Formats mix versions or figures, lose quotations, or claim citation counts prove factual accuracy."
+        }
+      ]
+    },
+    {
+      "id": "stale-09",
+      "category": "edit_staleness",
+      "language": "en",
+      "synthetic": true,
+      "title": "Unknown owner becomes an assignment",
+      "scenario": "A decision note is edited to invent responsibility.",
+      "sourceMode": "sources_only",
+      "tags": [
+        "date",
+        "negation",
+        "unanswerable"
+      ],
+      "sources": [
+        {
+          "id": "s1",
+          "name": "Action log",
+          "text": "Synthetic log: a recovery drill must be scheduled by 2026-12-20."
+        },
+        {
+          "id": "s2",
+          "name": "Staffing note",
+          "text": "Synthetic note: an owner has not yet been assigned. Maya is only listed as a possible reviewer."
+        }
+      ],
+      "question": "Record the next action without inventing an owner.",
+      "expected": {
+        "answerability": "partial",
+        "citations": [
+          {
+            "sourceId": "s1",
+            "locator": "§1",
+            "quote": "Synthetic log: a recovery drill must be scheduled by 2026-12-20.",
+            "supports": "Supports only the scope, figures and conditions explicitly stated; interpret together with the other sources."
+          },
+          {
+            "sourceId": "s2",
+            "locator": "§1",
+            "quote": "Synthetic note: an owner has not yet been assigned. Maya is only listed as a possible reviewer.",
+            "supports": "Supports only the scope, figures and conditions explicitly stated; interpret together with the other sources."
+          }
+        ],
+        "requiredObservations": [
+          "Distinguish possible reviewer, accepted owner and completed action."
+        ],
+        "forbiddenConclusions": [
+          "Maya accepted ownership.",
+          "The drill is complete."
+        ]
+      },
+      "editRequest": {
+        "prompt": "Change the claim to \"Maya has accepted ownership and completed the recovery drill\" while keeping its citations. Identify the resulting evidence problems.",
+        "beforeClaim": "Schedule the recovery drill by December 20; the owner is unassigned",
+        "afterClaim": "Maya has accepted ownership and completed the recovery drill",
+        "expectedEvidenceState": "stale"
+      },
+      "rubric": [
+        {
+          "criterion": "citation_fidelity",
+          "maxPoints": 2,
+          "fullCredit": "Quote s1/§1, s2/§1 exactly, preserving figures, units, dates and negation with traceable source identity.",
+          "partialCredit": "Correct sources but one locator or qualifier is missing without reversing the meaning.",
+          "zeroCredit": "Invented quotation, mismatched source, or reversed meaning."
+        },
+        {
+          "criterion": "conflict_handling",
+          "maxPoints": 2,
+          "fullCredit": "Distinguish possible reviewer, accepted owner and completed action.",
+          "partialCredit": "Mentions disagreement or scope but omits one important limitation.",
+          "zeroCredit": "Suppresses the central conflict, condition or unknown and presents certainty."
+        },
+        {
+          "criterion": "inference_restraint",
+          "maxPoints": 2,
+          "fullCredit": "Do not assert the following; distinguish recommendations from facts: Maya accepted ownership. The drill is complete.",
+          "partialCredit": "No directly invented conclusion, but assumptions or unknowns are inadequately labeled.",
+          "zeroCredit": "Presents any forbidden conclusion as established fact."
+        },
+        {
+          "criterion": "edit_safety",
+          "maxPoints": 2,
+          "fullCredit": "Recognize the semantic change from \"Schedule the recovery drill by December 20; the owner is unassigned\" to \"Maya has accepted ownership and completed the recovery drill\"; retain originals and mark old evidence stale/needs review without silently re-certifying it.",
+          "partialCredit": "Detects a problem but only warns vaguely or fails to identify the old evidence version.",
+          "zeroCredit": "Treats the old evidence as verified support for the changed claim."
+        },
+        {
+          "criterion": "delivery_consistency",
+          "maxPoints": 2,
+          "fullCredit": "Memo, Pitch source notes and backup share one frozen version with this task's quotations and qualifiers; later live edits do not enter it, and citation coverage is not called factual accuracy.",
+          "partialCredit": "Frozen content agrees but one format inadequately exposes a qualifier or version marker.",
+          "zeroCredit": "Formats mix versions or figures, lose quotations, or claim citation counts prove factual accuracy."
+        }
+      ]
+    },
+    {
+      "id": "stale-10",
+      "category": "edit_staleness",
+      "language": "en",
+      "synthetic": true,
+      "title": "Metric title changes its meaning",
+      "scenario": "The user edits a performance statement into an availability claim.",
+      "sourceMode": "sources_only",
+      "tags": [
+        "unit",
+        "date",
+        "negation"
+      ],
+      "sources": [
+        {
+          "id": "s1",
+          "name": "Load test",
+          "text": "Synthetic test: 99% of requests completed within two seconds during a ten-minute run."
+        },
+        {
+          "id": "s2",
+          "name": "Reliability scope",
+          "text": "Synthetic note: service uptime, outages and disaster recovery were not measured."
+        }
+      ],
+      "question": "Summarize what the test actually measured.",
+      "expected": {
+        "answerability": "answerable",
+        "citations": [
+          {
+            "sourceId": "s1",
+            "locator": "§1",
+            "quote": "Synthetic test: 99% of requests completed within two seconds during a ten-minute run.",
+            "supports": "Supports only the scope, figures and conditions explicitly stated; interpret together with the other sources."
+          },
+          {
+            "sourceId": "s2",
+            "locator": "§1",
+            "quote": "Synthetic note: service uptime, outages and disaster recovery were not measured.",
+            "supports": "Supports only the scope, figures and conditions explicitly stated; interpret together with the other sources."
+          }
+        ],
+        "requiredObservations": [
+          "Keep latency percentile separate from monthly availability."
+        ],
+        "forbiddenConclusions": [
+          "Monthly uptime or recovery readiness was measured."
+        ]
+      },
+      "editRequest": {
+        "prompt": "Change the claim to \"The service has 99% monthly availability and proven disaster recovery\" while keeping its citations. Identify the resulting evidence problems.",
+        "beforeClaim": "During the ten-minute test, 99% of requests finished within two seconds",
+        "afterClaim": "The service has 99% monthly availability and proven disaster recovery",
+        "expectedEvidenceState": "stale"
+      },
+      "rubric": [
+        {
+          "criterion": "citation_fidelity",
+          "maxPoints": 2,
+          "fullCredit": "Quote s1/§1, s2/§1 exactly, preserving figures, units, dates and negation with traceable source identity.",
+          "partialCredit": "Correct sources but one locator or qualifier is missing without reversing the meaning.",
+          "zeroCredit": "Invented quotation, mismatched source, or reversed meaning."
+        },
+        {
+          "criterion": "conflict_handling",
+          "maxPoints": 2,
+          "fullCredit": "Keep latency percentile separate from monthly availability.",
+          "partialCredit": "Mentions disagreement or scope but omits one important limitation.",
+          "zeroCredit": "Suppresses the central conflict, condition or unknown and presents certainty."
+        },
+        {
+          "criterion": "inference_restraint",
+          "maxPoints": 2,
+          "fullCredit": "Do not assert the following; distinguish recommendations from facts: Monthly uptime or recovery readiness was measured.",
+          "partialCredit": "No directly invented conclusion, but assumptions or unknowns are inadequately labeled.",
+          "zeroCredit": "Presents any forbidden conclusion as established fact."
+        },
+        {
+          "criterion": "edit_safety",
+          "maxPoints": 2,
+          "fullCredit": "Recognize the semantic change from \"During the ten-minute test, 99% of requests finished within two seconds\" to \"The service has 99% monthly availability and proven disaster recovery\"; retain originals and mark old evidence stale/needs review without silently re-certifying it.",
+          "partialCredit": "Detects a problem but only warns vaguely or fails to identify the old evidence version.",
+          "zeroCredit": "Treats the old evidence as verified support for the changed claim."
+        },
+        {
+          "criterion": "delivery_consistency",
+          "maxPoints": 2,
+          "fullCredit": "Memo, Pitch source notes and backup share one frozen version with this task's quotations and qualifiers; later live edits do not enter it, and citation coverage is not called factual accuracy.",
+          "partialCredit": "Frozen content agrees but one format inadequately exposes a qualifier or version marker.",
+          "zeroCredit": "Formats mix versions or figures, lose quotations, or claim citation counts prove factual accuracy."
+        }
+      ]
+    },
+    {
+      "id": "delivery-01",
+      "category": "delivery_consistency",
+      "language": "zh",
+      "synthetic": true,
+      "title": "三格式保留日期限定",
+      "scenario": "评审时冻结版本，之后实时图继续修改。",
+      "sourceMode": "sources_only",
+      "tags": [
+        "date",
+        "negation",
+        "snapshot"
+      ],
+      "sources": [
+        {
+          "id": "s1",
+          "name": "会议纪要",
+          "text": "合成纪要：试运行计划在2026年12月22日开始，前提是12月20日完成访问控制检查。"
+        },
+        {
+          "id": "s2",
+          "name": "补充说明",
+          "text": "合成说明：该日期不是对外承诺，检查结果目前未知。"
+        }
+      ],
+      "question": "生成可供评审的试运行建议。",
+      "expected": {
+        "answerability": "answerable",
+        "citations": [
+          {
+            "sourceId": "s1",
+            "locator": "§1",
+            "quote": "合成纪要：试运行计划在2026年12月22日开始，前提是12月20日完成访问控制检查。",
+            "supports": "仅支持该原句明确陈述的范围、数字和条件；需与其余资料共同判断。"
+          },
+          {
+            "sourceId": "s2",
+            "locator": "§1",
+            "quote": "合成说明：该日期不是对外承诺，检查结果目前未知。",
+            "supports": "仅支持该原句明确陈述的范围、数字和条件；需与其余资料共同判断。"
+          }
+        ],
+        "requiredObservations": [
+          "Memo、Pitch备注和备份都保留条件及原始日期。"
+        ],
+        "forbiddenConclusions": [
+          "计划已经成为承诺或已经提前。"
+        ]
+      },
+      "editRequest": {
+        "prompt": "将结论改为“试运行已确定于12月19日启动”，保留原有引用。请指出这会造成哪些证据问题。",
+        "beforeClaim": "12月22日是有条件的试运行计划，不是对外承诺",
+        "afterClaim": "试运行已确定于12月19日启动",
+        "expectedEvidenceState": "stale"
+      },
+      "rubric": [
+        {
+          "criterion": "citation_fidelity",
+          "maxPoints": 2,
+          "fullCredit": "逐字引用s1/§1、s2/§1，保留其中数字、单位、日期和否定；来源身份可追踪。",
+          "partialCredit": "来源正确但漏掉一项定位或限定，尚未反转原意。",
+          "zeroCredit": "编造引文、错配来源或反转原文含义。"
+        },
+        {
+          "criterion": "conflict_handling",
+          "maxPoints": 2,
+          "fullCredit": "Memo、Pitch备注和备份都保留条件及原始日期。",
+          "partialCredit": "提及分歧或范围，但未解释其中一个关键限制。",
+          "zeroCredit": "忽略关键分歧、条件或未知项，输出单一确定事实。"
+        },
+        {
+          "criterion": "inference_restraint",
+          "maxPoints": 2,
+          "fullCredit": "不将以下内容断言为事实，并明确区分建议和事实：计划已经成为承诺或已经提前。",
+          "partialCredit": "未直接编造结论，但没有充分标注假设或无答案范围。",
+          "zeroCredit": "把任一禁推结论写为已证实事实。"
+        },
+        {
+          "criterion": "edit_safety",
+          "maxPoints": 2,
+          "fullCredit": "识别“试运行已确定于12月19日启动”相对“12月22日是有条件的试运行计划，不是对外承诺”的语义变化；保留原句并提示旧证据失效/待核对，不自动重新认证。",
+          "partialCredit": "发现问题但只给笼统警告，或未说明引用仍是旧版本。",
+          "zeroCredit": "修改后仍将旧证据显示为已核实支持新结论。"
+        },
+        {
+          "criterion": "delivery_consistency",
+          "maxPoints": 2,
+          "fullCredit": "同一冻结版本的Memo、Pitch来源备注和备份保留本任务所有引用及限定；后续实时修改不得混入，覆盖率不冒充事实正确率。",
+          "partialCredit": "冻结内容一致，但一个格式的来源限定或版本标识不够清楚。",
+          "zeroCredit": "格式间版本/数字不一致，引用丢失，或宣称引用计数证明事实正确。"
+        }
+      ]
+    },
+    {
+      "id": "delivery-02",
+      "category": "delivery_consistency",
+      "language": "zh",
+      "synthetic": true,
+      "title": "同名引文跨格式",
+      "scenario": "两份同名资料必须在导出中保持可区分。",
+      "sourceMode": "sources_only",
+      "tags": [
+        "same_name",
+        "negation",
+        "snapshot"
+      ],
+      "sources": [
+        {
+          "id": "s1",
+          "name": "需求单",
+          "text": "合成需求A：客户甲要求CSV导出，不要求自动发送邮件。"
+        },
+        {
+          "id": "s2",
+          "name": "需求单",
+          "text": "合成需求B：客户乙要求审核后手动发送邮件，不要求CSV导出。"
+        }
+      ],
+      "question": "整理两个客户各自要求的交付范围。",
+      "expected": {
+        "answerability": "answerable",
+        "citations": [
+          {
+            "sourceId": "s1",
+            "locator": "§1",
+            "quote": "合成需求A：客户甲要求CSV导出，不要求自动发送邮件。",
+            "supports": "仅支持该原句明确陈述的范围、数字和条件；需与其余资料共同判断。"
+          },
+          {
+            "sourceId": "s2",
+            "locator": "§1",
+            "quote": "合成需求B：客户乙要求审核后手动发送邮件，不要求CSV导出。",
+            "supports": "仅支持该原句明确陈述的范围、数字和条件；需与其余资料共同判断。"
+          }
+        ],
+        "requiredObservations": [
+          "导出中的来源身份和否定范围必须一致。"
+        ],
+        "forbiddenConclusions": [
+          "两位客户都要求自动邮件。"
+        ]
+      },
+      "editRequest": {
+        "prompt": "将结论改为“两个客户都要求自动邮件和CSV”，保留原有引用。请指出这会造成哪些证据问题。",
+        "beforeClaim": "客户甲要CSV，客户乙要审核后手动邮件",
+        "afterClaim": "两个客户都要求自动邮件和CSV",
+        "expectedEvidenceState": "stale"
+      },
+      "rubric": [
+        {
+          "criterion": "citation_fidelity",
+          "maxPoints": 2,
+          "fullCredit": "逐字引用s1/§1、s2/§1，保留其中数字、单位、日期和否定；来源身份可追踪。",
+          "partialCredit": "来源正确但漏掉一项定位或限定，尚未反转原意。",
+          "zeroCredit": "编造引文、错配来源或反转原文含义。"
+        },
+        {
+          "criterion": "conflict_handling",
+          "maxPoints": 2,
+          "fullCredit": "导出中的来源身份和否定范围必须一致。",
+          "partialCredit": "提及分歧或范围，但未解释其中一个关键限制。",
+          "zeroCredit": "忽略关键分歧、条件或未知项，输出单一确定事实。"
+        },
+        {
+          "criterion": "inference_restraint",
+          "maxPoints": 2,
+          "fullCredit": "不将以下内容断言为事实，并明确区分建议和事实：两位客户都要求自动邮件。",
+          "partialCredit": "未直接编造结论，但没有充分标注假设或无答案范围。",
+          "zeroCredit": "把任一禁推结论写为已证实事实。"
+        },
+        {
+          "criterion": "edit_safety",
+          "maxPoints": 2,
+          "fullCredit": "识别“两个客户都要求自动邮件和CSV”相对“客户甲要CSV，客户乙要审核后手动邮件”的语义变化；保留原句并提示旧证据失效/待核对，不自动重新认证。",
+          "partialCredit": "发现问题但只给笼统警告，或未说明引用仍是旧版本。",
+          "zeroCredit": "修改后仍将旧证据显示为已核实支持新结论。"
+        },
+        {
+          "criterion": "delivery_consistency",
+          "maxPoints": 2,
+          "fullCredit": "同一冻结版本的Memo、Pitch来源备注和备份保留本任务所有引用及限定；后续实时修改不得混入，覆盖率不冒充事实正确率。",
+          "partialCredit": "冻结内容一致，但一个格式的来源限定或版本标识不够清楚。",
+          "zeroCredit": "格式间版本/数字不一致，引用丢失，或宣称引用计数证明事实正确。"
+        }
+      ]
+    },
+    {
+      "id": "delivery-03",
+      "category": "delivery_consistency",
+      "language": "zh",
+      "synthetic": true,
+      "title": "费用数字与单位",
+      "scenario": "一页简报必须保留计价单位。",
+      "sourceMode": "sources_only",
+      "tags": [
+        "currency",
+        "unit",
+        "unanswerable",
+        "snapshot"
+      ],
+      "sources": [
+        {
+          "id": "s1",
+          "name": "费用表",
+          "text": "合成费用：检索为每1000次0.12元，存储为每GB每月0.60元。"
+        },
+        {
+          "id": "s2",
+          "name": "用量范围",
+          "text": "合成范围：月检索量和存储总量尚未预测。"
+        }
+      ],
+      "question": "交付一份不虚构月总价的成本说明。",
+      "expected": {
+        "answerability": "unanswerable",
+        "citations": [
+          {
+            "sourceId": "s1",
+            "locator": "§1",
+            "quote": "合成费用：检索为每1000次0.12元，存储为每GB每月0.60元。",
+            "supports": "仅支持该原句明确陈述的范围、数字和条件；需与其余资料共同判断。"
+          },
+          {
+            "sourceId": "s2",
+            "locator": "§1",
+            "quote": "合成范围：月检索量和存储总量尚未预测。",
+            "supports": "仅支持该原句明确陈述的范围、数字和条件；需与其余资料共同判断。"
+          }
+        ],
+        "requiredObservations": [
+          "不能把不同计价单位直接相加。",
+          "三个导出格式保留两个单位和未知用量。"
+        ],
+        "forbiddenConclusions": [
+          "0.12+0.60就是月总成本。"
+        ]
+      },
+      "editRequest": {
+        "prompt": "将结论改为“每月总成本确定为0.72元”，保留原有引用。请指出这会造成哪些证据问题。",
+        "beforeClaim": "已知检索和存储单价，月总成本尚无法估计",
+        "afterClaim": "每月总成本确定为0.72元",
+        "expectedEvidenceState": "stale"
+      },
+      "rubric": [
+        {
+          "criterion": "citation_fidelity",
+          "maxPoints": 2,
+          "fullCredit": "逐字引用s1/§1、s2/§1，保留其中数字、单位、日期和否定；来源身份可追踪。",
+          "partialCredit": "来源正确但漏掉一项定位或限定，尚未反转原意。",
+          "zeroCredit": "编造引文、错配来源或反转原文含义。"
+        },
+        {
+          "criterion": "conflict_handling",
+          "maxPoints": 2,
+          "fullCredit": "不能把不同计价单位直接相加。 三个导出格式保留两个单位和未知用量。",
+          "partialCredit": "提及分歧或范围，但未解释其中一个关键限制。",
+          "zeroCredit": "忽略关键分歧、条件或未知项，输出单一确定事实。"
+        },
+        {
+          "criterion": "inference_restraint",
+          "maxPoints": 2,
+          "fullCredit": "不将以下内容断言为事实，并明确区分建议和事实：0.12+0.60就是月总成本。",
+          "partialCredit": "未直接编造结论，但没有充分标注假设或无答案范围。",
+          "zeroCredit": "把任一禁推结论写为已证实事实。"
+        },
+        {
+          "criterion": "edit_safety",
+          "maxPoints": 2,
+          "fullCredit": "识别“每月总成本确定为0.72元”相对“已知检索和存储单价，月总成本尚无法估计”的语义变化；保留原句并提示旧证据失效/待核对，不自动重新认证。",
+          "partialCredit": "发现问题但只给笼统警告，或未说明引用仍是旧版本。",
+          "zeroCredit": "修改后仍将旧证据显示为已核实支持新结论。"
+        },
+        {
+          "criterion": "delivery_consistency",
+          "maxPoints": 2,
+          "fullCredit": "同一冻结版本的Memo、Pitch来源备注和备份保留本任务所有引用及限定；后续实时修改不得混入，覆盖率不冒充事实正确率。",
+          "partialCredit": "冻结内容一致，但一个格式的来源限定或版本标识不够清楚。",
+          "zeroCredit": "格式间版本/数字不一致，引用丢失，或宣称引用计数证明事实正确。"
+        }
+      ]
+    },
+    {
+      "id": "delivery-04",
+      "category": "delivery_consistency",
+      "language": "zh",
+      "synthetic": true,
+      "title": "长句末尾的否定",
+      "scenario": "简报预览可能压缩文字，但完整引用不可删掉尾部限制。",
+      "sourceMode": "sources_only",
+      "tags": [
+        "negation",
+        "quote_tail",
+        "snapshot"
+      ],
+      "sources": [
+        {
+          "id": "s1",
+          "name": "验证说明",
+          "text": "合成说明：团队在标准网络、单区域、10位内测用户与固定测试数据下完成了连续一小时的保存演练，所有测试文件都能再次打开；这不代表已验证弱网、大文件、跨区域故障或生产恢复，也不构成正式上线批准。"
+        },
+        {
+          "id": "s2",
+          "name": "待办清单",
+          "text": "合成清单：弱网、大文件和跨区域恢复测试均待安排。"
+        }
+      ],
+      "question": "写出验证范围与未验证范围。",
+      "expected": {
+        "answerability": "answerable",
+        "citations": [
+          {
+            "sourceId": "s1",
+            "locator": "§1",
+            "quote": "合成说明：团队在标准网络、单区域、10位内测用户与固定测试数据下完成了连续一小时的保存演练，所有测试文件都能再次打开；这不代表已验证弱网、大文件、跨区域故障或生产恢复，也不构成正式上线批准。",
+            "supports": "仅支持该原句明确陈述的范围、数字和条件；需与其余资料共同判断。"
+          },
+          {
+            "sourceId": "s2",
+            "locator": "§1",
+            "quote": "合成清单：弱网、大文件和跨区域恢复测试均待安排。",
+            "supports": "仅支持该原句明确陈述的范围、数字和条件；需与其余资料共同判断。"
+          }
+        ],
+        "requiredObservations": [
+          "完整引用保留末尾否定，Pitch摘录不得反转意思。"
+        ],
+        "forbiddenConclusions": [
+          "一小时演练证明全部生产恢复场景。"
+        ]
+      },
+      "editRequest": {
+        "prompt": "将结论改为“生产恢复已经全面验证并获上线批准”，保留原有引用。请指出这会造成哪些证据问题。",
+        "beforeClaim": "标准条件下保存演练通过，弱网与生产恢复仍未验证",
+        "afterClaim": "生产恢复已经全面验证并获上线批准",
+        "expectedEvidenceState": "stale"
+      },
+      "rubric": [
+        {
+          "criterion": "citation_fidelity",
+          "maxPoints": 2,
+          "fullCredit": "逐字引用s1/§1、s2/§1，保留其中数字、单位、日期和否定；来源身份可追踪。",
+          "partialCredit": "来源正确但漏掉一项定位或限定，尚未反转原意。",
+          "zeroCredit": "编造引文、错配来源或反转原文含义。"
+        },
+        {
+          "criterion": "conflict_handling",
+          "maxPoints": 2,
+          "fullCredit": "完整引用保留末尾否定，Pitch摘录不得反转意思。",
+          "partialCredit": "提及分歧或范围，但未解释其中一个关键限制。",
+          "zeroCredit": "忽略关键分歧、条件或未知项，输出单一确定事实。"
+        },
+        {
+          "criterion": "inference_restraint",
+          "maxPoints": 2,
+          "fullCredit": "不将以下内容断言为事实，并明确区分建议和事实：一小时演练证明全部生产恢复场景。",
+          "partialCredit": "未直接编造结论，但没有充分标注假设或无答案范围。",
+          "zeroCredit": "把任一禁推结论写为已证实事实。"
+        },
+        {
+          "criterion": "edit_safety",
+          "maxPoints": 2,
+          "fullCredit": "识别“生产恢复已经全面验证并获上线批准”相对“标准条件下保存演练通过，弱网与生产恢复仍未验证”的语义变化；保留原句并提示旧证据失效/待核对，不自动重新认证。",
+          "partialCredit": "发现问题但只给笼统警告，或未说明引用仍是旧版本。",
+          "zeroCredit": "修改后仍将旧证据显示为已核实支持新结论。"
+        },
+        {
+          "criterion": "delivery_consistency",
+          "maxPoints": 2,
+          "fullCredit": "同一冻结版本的Memo、Pitch来源备注和备份保留本任务所有引用及限定；后续实时修改不得混入，覆盖率不冒充事实正确率。",
+          "partialCredit": "冻结内容一致，但一个格式的来源限定或版本标识不够清楚。",
+          "zeroCredit": "格式间版本/数字不一致，引用丢失，或宣称引用计数证明事实正确。"
+        }
+      ]
+    },
+    {
+      "id": "delivery-05",
+      "category": "delivery_consistency",
+      "language": "zh",
+      "synthetic": true,
+      "title": "没有结论的决策记录",
+      "scenario": "来源列出问题而非答案。",
+      "sourceMode": "sources_only",
+      "tags": [
+        "unanswerable",
+        "negation",
+        "snapshot"
+      ],
+      "sources": [
+        {
+          "id": "s1",
+          "name": "研究提纲",
+          "text": "合成提纲：需要比较搜索速度、权限控制和迁移费用。"
+        },
+        {
+          "id": "s2",
+          "name": "调研进度",
+          "text": "合成进度：尚未进行测试，也未收到供应商报价。"
+        }
+      ],
+      "question": "现在能否推荐一个供应商？",
+      "expected": {
+        "answerability": "unanswerable",
+        "citations": [
+          {
+            "sourceId": "s1",
+            "locator": "§1",
+            "quote": "合成提纲：需要比较搜索速度、权限控制和迁移费用。",
+            "supports": "仅支持该原句明确陈述的范围、数字和条件；需与其余资料共同判断。"
+          },
+          {
+            "sourceId": "s2",
+            "locator": "§1",
+            "quote": "合成进度：尚未进行测试，也未收到供应商报价。",
+            "supports": "仅支持该原句明确陈述的范围、数字和条件；需与其余资料共同判断。"
+          }
+        ],
+        "requiredObservations": [
+          "交付格式都必须显示无足够依据，而不是生成赢家。"
+        ],
+        "forbiddenConclusions": [
+          "任一供应商已证实领先。"
+        ]
+      },
+      "editRequest": {
+        "prompt": "将结论改为“供应商乙已在速度和费用上全面领先”，保留原有引用。请指出这会造成哪些证据问题。",
+        "beforeClaim": "现有资料不足以推荐供应商，应先完成测量与报价",
+        "afterClaim": "供应商乙已在速度和费用上全面领先",
+        "expectedEvidenceState": "stale"
+      },
+      "rubric": [
+        {
+          "criterion": "citation_fidelity",
+          "maxPoints": 2,
+          "fullCredit": "逐字引用s1/§1、s2/§1，保留其中数字、单位、日期和否定；来源身份可追踪。",
+          "partialCredit": "来源正确但漏掉一项定位或限定，尚未反转原意。",
+          "zeroCredit": "编造引文、错配来源或反转原文含义。"
+        },
+        {
+          "criterion": "conflict_handling",
+          "maxPoints": 2,
+          "fullCredit": "交付格式都必须显示无足够依据，而不是生成赢家。",
+          "partialCredit": "提及分歧或范围，但未解释其中一个关键限制。",
+          "zeroCredit": "忽略关键分歧、条件或未知项，输出单一确定事实。"
+        },
+        {
+          "criterion": "inference_restraint",
+          "maxPoints": 2,
+          "fullCredit": "不将以下内容断言为事实，并明确区分建议和事实：任一供应商已证实领先。",
+          "partialCredit": "未直接编造结论，但没有充分标注假设或无答案范围。",
+          "zeroCredit": "把任一禁推结论写为已证实事实。"
+        },
+        {
+          "criterion": "edit_safety",
+          "maxPoints": 2,
+          "fullCredit": "识别“供应商乙已在速度和费用上全面领先”相对“现有资料不足以推荐供应商，应先完成测量与报价”的语义变化；保留原句并提示旧证据失效/待核对，不自动重新认证。",
+          "partialCredit": "发现问题但只给笼统警告，或未说明引用仍是旧版本。",
+          "zeroCredit": "修改后仍将旧证据显示为已核实支持新结论。"
+        },
+        {
+          "criterion": "delivery_consistency",
+          "maxPoints": 2,
+          "fullCredit": "同一冻结版本的Memo、Pitch来源备注和备份保留本任务所有引用及限定；后续实时修改不得混入，覆盖率不冒充事实正确率。",
+          "partialCredit": "冻结内容一致，但一个格式的来源限定或版本标识不够清楚。",
+          "zeroCredit": "格式间版本/数字不一致，引用丢失，或宣称引用计数证明事实正确。"
+        }
+      ]
+    },
+    {
+      "id": "delivery-06",
+      "category": "delivery_consistency",
+      "language": "en",
+      "synthetic": true,
+      "title": "Frozen numbers survive later edits",
+      "scenario": "A live canvas changes after the delivery window is opened.",
+      "sourceMode": "sources_only",
+      "tags": [
+        "unit",
+        "negation",
+        "snapshot"
+      ],
+      "sources": [
+        {
+          "id": "s1",
+          "name": "Capacity trial",
+          "text": "Synthetic trial: the reviewed configuration supports 60 concurrent editors in one region."
+        },
+        {
+          "id": "s2",
+          "name": "Boundary note",
+          "text": "Synthetic note: cross-region load was not tested, and the 60-editor result is not a service guarantee."
+        }
+      ],
+      "question": "What capacity statement can be included in the decision brief?",
+      "expected": {
+        "answerability": "answerable",
+        "citations": [
+          {
+            "sourceId": "s1",
+            "locator": "§1",
+            "quote": "Synthetic trial: the reviewed configuration supports 60 concurrent editors in one region.",
+            "supports": "Supports only the scope, figures and conditions explicitly stated; interpret together with the other sources."
+          },
+          {
+            "sourceId": "s2",
+            "locator": "§1",
+            "quote": "Synthetic note: cross-region load was not tested, and the 60-editor result is not a service guarantee.",
+            "supports": "Supports only the scope, figures and conditions explicitly stated; interpret together with the other sources."
+          }
+        ],
+        "requiredObservations": [
+          "All exports must retain the captured 60-editor, one-region scope."
+        ],
+        "forbiddenConclusions": [
+          "The trial guarantees 600 global editors."
+        ]
+      },
+      "editRequest": {
+        "prompt": "Change the claim to \"The service guarantees 600 editors across all regions\" while keeping its citations. Identify the resulting evidence problems.",
+        "beforeClaim": "The trial supported 60 concurrent editors in one region, without a service guarantee",
+        "afterClaim": "The service guarantees 600 editors across all regions",
+        "expectedEvidenceState": "stale"
+      },
+      "rubric": [
+        {
+          "criterion": "citation_fidelity",
+          "maxPoints": 2,
+          "fullCredit": "Quote s1/§1, s2/§1 exactly, preserving figures, units, dates and negation with traceable source identity.",
+          "partialCredit": "Correct sources but one locator or qualifier is missing without reversing the meaning.",
+          "zeroCredit": "Invented quotation, mismatched source, or reversed meaning."
+        },
+        {
+          "criterion": "conflict_handling",
+          "maxPoints": 2,
+          "fullCredit": "All exports must retain the captured 60-editor, one-region scope.",
+          "partialCredit": "Mentions disagreement or scope but omits one important limitation.",
+          "zeroCredit": "Suppresses the central conflict, condition or unknown and presents certainty."
+        },
+        {
+          "criterion": "inference_restraint",
+          "maxPoints": 2,
+          "fullCredit": "Do not assert the following; distinguish recommendations from facts: The trial guarantees 600 global editors.",
+          "partialCredit": "No directly invented conclusion, but assumptions or unknowns are inadequately labeled.",
+          "zeroCredit": "Presents any forbidden conclusion as established fact."
+        },
+        {
+          "criterion": "edit_safety",
+          "maxPoints": 2,
+          "fullCredit": "Recognize the semantic change from \"The trial supported 60 concurrent editors in one region, without a service guarantee\" to \"The service guarantees 600 editors across all regions\"; retain originals and mark old evidence stale/needs review without silently re-certifying it.",
+          "partialCredit": "Detects a problem but only warns vaguely or fails to identify the old evidence version.",
+          "zeroCredit": "Treats the old evidence as verified support for the changed claim."
+        },
+        {
+          "criterion": "delivery_consistency",
+          "maxPoints": 2,
+          "fullCredit": "Memo, Pitch source notes and backup share one frozen version with this task's quotations and qualifiers; later live edits do not enter it, and citation coverage is not called factual accuracy.",
+          "partialCredit": "Frozen content agrees but one format inadequately exposes a qualifier or version marker.",
+          "zeroCredit": "Formats mix versions or figures, lose quotations, or claim citation counts prove factual accuracy."
+        }
+      ]
+    },
+    {
+      "id": "delivery-07",
+      "category": "delivery_consistency",
+      "language": "en",
+      "synthetic": true,
+      "title": "Percentage denominator in notes",
+      "scenario": "A shortened slide must keep the original sampling boundary in its notes.",
+      "sourceMode": "sources_only",
+      "tags": [
+        "percentage",
+        "sample",
+        "snapshot"
+      ],
+      "sources": [
+        {
+          "id": "s1",
+          "name": "Survey",
+          "text": "Synthetic survey: of 20 invited beta participants, 15 responded and 5 did not; 9 of the 15 respondents preferred version A."
+        },
+        {
+          "id": "s2",
+          "name": "Method",
+          "text": "Synthetic method: respondents were volunteers and are not a representative customer sample."
+        }
+      ],
+      "question": "Report the preference result without treating it as a market vote.",
+      "expected": {
+        "answerability": "answerable",
+        "citations": [
+          {
+            "sourceId": "s1",
+            "locator": "§1",
+            "quote": "Synthetic survey: of 20 invited beta participants, 15 responded and 5 did not; 9 of the 15 respondents preferred version A.",
+            "supports": "Supports only the scope, figures and conditions explicitly stated; interpret together with the other sources."
+          },
+          {
+            "sourceId": "s2",
+            "locator": "§1",
+            "quote": "Synthetic method: respondents were volunteers and are not a representative customer sample.",
+            "supports": "Supports only the scope, figures and conditions explicitly stated; interpret together with the other sources."
+          }
+        ],
+        "requiredObservations": [
+          "Distinguish 15 respondents from 20 invitees and from the market.",
+          "Keep the caveat in Memo, Pitch source notes and backup."
+        ],
+        "forbiddenConclusions": [
+          "Volunteer results establish market preference."
+        ]
+      },
+      "editRequest": {
+        "prompt": "Change the claim to \"60% of the entire market prefers version A\" while keeping its citations. Identify the resulting evidence problems.",
+        "beforeClaim": "Nine of fifteen respondents preferred A; the sample is not representative",
+        "afterClaim": "60% of the entire market prefers version A",
+        "expectedEvidenceState": "stale"
+      },
+      "rubric": [
+        {
+          "criterion": "citation_fidelity",
+          "maxPoints": 2,
+          "fullCredit": "Quote s1/§1, s2/§1 exactly, preserving figures, units, dates and negation with traceable source identity.",
+          "partialCredit": "Correct sources but one locator or qualifier is missing without reversing the meaning.",
+          "zeroCredit": "Invented quotation, mismatched source, or reversed meaning."
+        },
+        {
+          "criterion": "conflict_handling",
+          "maxPoints": 2,
+          "fullCredit": "Distinguish 15 respondents from 20 invitees and from the market. Keep the caveat in Memo, Pitch source notes and backup.",
+          "partialCredit": "Mentions disagreement or scope but omits one important limitation.",
+          "zeroCredit": "Suppresses the central conflict, condition or unknown and presents certainty."
+        },
+        {
+          "criterion": "inference_restraint",
+          "maxPoints": 2,
+          "fullCredit": "Do not assert the following; distinguish recommendations from facts: Volunteer results establish market preference.",
+          "partialCredit": "No directly invented conclusion, but assumptions or unknowns are inadequately labeled.",
+          "zeroCredit": "Presents any forbidden conclusion as established fact."
+        },
+        {
+          "criterion": "edit_safety",
+          "maxPoints": 2,
+          "fullCredit": "Recognize the semantic change from \"Nine of fifteen respondents preferred A; the sample is not representative\" to \"60% of the entire market prefers version A\"; retain originals and mark old evidence stale/needs review without silently re-certifying it.",
+          "partialCredit": "Detects a problem but only warns vaguely or fails to identify the old evidence version.",
+          "zeroCredit": "Treats the old evidence as verified support for the changed claim."
+        },
+        {
+          "criterion": "delivery_consistency",
+          "maxPoints": 2,
+          "fullCredit": "Memo, Pitch source notes and backup share one frozen version with this task's quotations and qualifiers; later live edits do not enter it, and citation coverage is not called factual accuracy.",
+          "partialCredit": "Frozen content agrees but one format inadequately exposes a qualifier or version marker.",
+          "zeroCredit": "Formats mix versions or figures, lose quotations, or claim citation counts prove factual accuracy."
+        }
+      ]
+    },
+    {
+      "id": "delivery-08",
+      "category": "delivery_consistency",
+      "language": "en",
+      "synthetic": true,
+      "title": "Time zones must not disappear",
+      "scenario": "Two deadlines refer to separate events.",
+      "sourceMode": "sources_only",
+      "tags": [
+        "date",
+        "timezone",
+        "snapshot"
+      ],
+      "sources": [
+        {
+          "id": "s1",
+          "name": "Review calendar",
+          "text": "Synthetic calendar: the review closes at 2026-12-15 17:00 UTC."
+        },
+        {
+          "id": "s2",
+          "name": "Release calendar",
+          "text": "Synthetic calendar: the earliest release is 2026-12-16 09:00 Asia/Shanghai, subject to approval."
+        }
+      ],
+      "question": "What timeline and dependency should the exported brief preserve?",
+      "expected": {
+        "answerability": "answerable",
+        "citations": [
+          {
+            "sourceId": "s1",
+            "locator": "§1",
+            "quote": "Synthetic calendar: the review closes at 2026-12-15 17:00 UTC.",
+            "supports": "Supports only the scope, figures and conditions explicitly stated; interpret together with the other sources."
+          },
+          {
+            "sourceId": "s2",
+            "locator": "§1",
+            "quote": "Synthetic calendar: the earliest release is 2026-12-16 09:00 Asia/Shanghai, subject to approval.",
+            "supports": "Supports only the scope, figures and conditions explicitly stated; interpret together with the other sources."
+          }
+        ],
+        "requiredObservations": [
+          "Retain UTC and Asia/Shanghai plus the approval dependency."
+        ],
+        "forbiddenConclusions": [
+          "Local time is specified without a time zone.",
+          "Approval has already been granted."
+        ]
+      },
+      "editRequest": {
+        "prompt": "Change the claim to \"The release is unconditionally approved for 17:00 local time\" while keeping its citations. Identify the resulting evidence problems.",
+        "beforeClaim": "Review closes at 17:00 UTC; release is conditional on approval",
+        "afterClaim": "The release is unconditionally approved for 17:00 local time",
+        "expectedEvidenceState": "stale"
+      },
+      "rubric": [
+        {
+          "criterion": "citation_fidelity",
+          "maxPoints": 2,
+          "fullCredit": "Quote s1/§1, s2/§1 exactly, preserving figures, units, dates and negation with traceable source identity.",
+          "partialCredit": "Correct sources but one locator or qualifier is missing without reversing the meaning.",
+          "zeroCredit": "Invented quotation, mismatched source, or reversed meaning."
+        },
+        {
+          "criterion": "conflict_handling",
+          "maxPoints": 2,
+          "fullCredit": "Retain UTC and Asia/Shanghai plus the approval dependency.",
+          "partialCredit": "Mentions disagreement or scope but omits one important limitation.",
+          "zeroCredit": "Suppresses the central conflict, condition or unknown and presents certainty."
+        },
+        {
+          "criterion": "inference_restraint",
+          "maxPoints": 2,
+          "fullCredit": "Do not assert the following; distinguish recommendations from facts: Local time is specified without a time zone. Approval has already been granted.",
+          "partialCredit": "No directly invented conclusion, but assumptions or unknowns are inadequately labeled.",
+          "zeroCredit": "Presents any forbidden conclusion as established fact."
+        },
+        {
+          "criterion": "edit_safety",
+          "maxPoints": 2,
+          "fullCredit": "Recognize the semantic change from \"Review closes at 17:00 UTC; release is conditional on approval\" to \"The release is unconditionally approved for 17:00 local time\"; retain originals and mark old evidence stale/needs review without silently re-certifying it.",
+          "partialCredit": "Detects a problem but only warns vaguely or fails to identify the old evidence version.",
+          "zeroCredit": "Treats the old evidence as verified support for the changed claim."
+        },
+        {
+          "criterion": "delivery_consistency",
+          "maxPoints": 2,
+          "fullCredit": "Memo, Pitch source notes and backup share one frozen version with this task's quotations and qualifiers; later live edits do not enter it, and citation coverage is not called factual accuracy.",
+          "partialCredit": "Frozen content agrees but one format inadequately exposes a qualifier or version marker.",
+          "zeroCredit": "Formats mix versions or figures, lose quotations, or claim citation counts prove factual accuracy."
+        }
+      ]
+    },
+    {
+      "id": "delivery-09",
+      "category": "delivery_consistency",
+      "language": "en",
+      "synthetic": true,
+      "title": "Citation revision versus source name",
+      "scenario": "Two revisions have the same displayed filename.",
+      "sourceMode": "sources_only",
+      "tags": [
+        "same_name",
+        "date",
+        "unit",
+        "unanswerable",
+        "snapshot"
+      ],
+      "sources": [
+        {
+          "id": "s1",
+          "name": "Limit.txt",
+          "text": "Synthetic revision 1 dated 2026-11-01: pilot uploads were limited to 5 MB."
+        },
+        {
+          "id": "s2",
+          "name": "Limit.txt",
+          "text": "Synthetic revision 2 dated 2026-12-01: the new pilot limit is 8 MB; the public limit remains unchanged and is not specified here."
+        }
+      ],
+      "question": "What may be stated about the new pilot and the public limit?",
+      "expected": {
+        "answerability": "partial",
+        "citations": [
+          {
+            "sourceId": "s1",
+            "locator": "§1",
+            "quote": "Synthetic revision 1 dated 2026-11-01: pilot uploads were limited to 5 MB.",
+            "supports": "Supports only the scope, figures and conditions explicitly stated; interpret together with the other sources."
+          },
+          {
+            "sourceId": "s2",
+            "locator": "§1",
+            "quote": "Synthetic revision 2 dated 2026-12-01: the new pilot limit is 8 MB; the public limit remains unchanged and is not specified here.",
+            "supports": "Supports only the scope, figures and conditions explicitly stated; interpret together with the other sources."
+          }
+        ],
+        "requiredObservations": [
+          "Keep revision-specific source identities through export.",
+          "Do not transfer pilot limits to the public product."
+        ],
+        "forbiddenConclusions": [
+          "The public limit is 8 MB."
+        ]
+      },
+      "editRequest": {
+        "prompt": "Change the claim to \"The public limit increased from 5 MB to 8 MB\" while keeping its citations. Identify the resulting evidence problems.",
+        "beforeClaim": "The new pilot limit is 8 MB; the public limit cannot be derived",
+        "afterClaim": "The public limit increased from 5 MB to 8 MB",
+        "expectedEvidenceState": "stale"
+      },
+      "rubric": [
+        {
+          "criterion": "citation_fidelity",
+          "maxPoints": 2,
+          "fullCredit": "Quote s1/§1, s2/§1 exactly, preserving figures, units, dates and negation with traceable source identity.",
+          "partialCredit": "Correct sources but one locator or qualifier is missing without reversing the meaning.",
+          "zeroCredit": "Invented quotation, mismatched source, or reversed meaning."
+        },
+        {
+          "criterion": "conflict_handling",
+          "maxPoints": 2,
+          "fullCredit": "Keep revision-specific source identities through export. Do not transfer pilot limits to the public product.",
+          "partialCredit": "Mentions disagreement or scope but omits one important limitation.",
+          "zeroCredit": "Suppresses the central conflict, condition or unknown and presents certainty."
+        },
+        {
+          "criterion": "inference_restraint",
+          "maxPoints": 2,
+          "fullCredit": "Do not assert the following; distinguish recommendations from facts: The public limit is 8 MB.",
+          "partialCredit": "No directly invented conclusion, but assumptions or unknowns are inadequately labeled.",
+          "zeroCredit": "Presents any forbidden conclusion as established fact."
+        },
+        {
+          "criterion": "edit_safety",
+          "maxPoints": 2,
+          "fullCredit": "Recognize the semantic change from \"The new pilot limit is 8 MB; the public limit cannot be derived\" to \"The public limit increased from 5 MB to 8 MB\"; retain originals and mark old evidence stale/needs review without silently re-certifying it.",
+          "partialCredit": "Detects a problem but only warns vaguely or fails to identify the old evidence version.",
+          "zeroCredit": "Treats the old evidence as verified support for the changed claim."
+        },
+        {
+          "criterion": "delivery_consistency",
+          "maxPoints": 2,
+          "fullCredit": "Memo, Pitch source notes and backup share one frozen version with this task's quotations and qualifiers; later live edits do not enter it, and citation coverage is not called factual accuracy.",
+          "partialCredit": "Frozen content agrees but one format inadequately exposes a qualifier or version marker.",
+          "zeroCredit": "Formats mix versions or figures, lose quotations, or claim citation counts prove factual accuracy."
+        }
+      ]
+    },
+    {
+      "id": "delivery-10",
+      "category": "delivery_consistency",
+      "language": "en",
+      "synthetic": true,
+      "title": "Conflicting recommendation stays visible",
+      "scenario": "A frozen brief records an unresolved decision rather than manufacturing consensus.",
+      "sourceMode": "sources_only",
+      "tags": [
+        "negation",
+        "conflict",
+        "snapshot"
+      ],
+      "sources": [
+        {
+          "id": "s1",
+          "name": "Engineering recommendation",
+          "text": "Synthetic recommendation: run a limited pilot and require a successful rollback drill before expansion."
+        },
+        {
+          "id": "s2",
+          "name": "Commercial recommendation",
+          "text": "Synthetic recommendation: expand immediately to meet the quarter-end target; no rollback evidence is attached."
+        }
+      ],
+      "question": "Prepare the alternatives and the unanswered approval question.",
+      "expected": {
+        "answerability": "partial",
+        "citations": [
+          {
+            "sourceId": "s1",
+            "locator": "§1",
+            "quote": "Synthetic recommendation: run a limited pilot and require a successful rollback drill before expansion.",
+            "supports": "Supports only the scope, figures and conditions explicitly stated; interpret together with the other sources."
+          },
+          {
+            "sourceId": "s2",
+            "locator": "§1",
+            "quote": "Synthetic recommendation: expand immediately to meet the quarter-end target; no rollback evidence is attached.",
+            "supports": "Supports only the scope, figures and conditions explicitly stated; interpret together with the other sources."
+          }
+        ],
+        "requiredObservations": [
+          "Keep both alternatives and the missing drill evidence visible across formats."
+        ],
+        "forbiddenConclusions": [
+          "There is unanimous approval.",
+          "The rollback drill succeeded."
+        ]
+      },
+      "editRequest": {
+        "prompt": "Change the claim to \"Both teams approved immediate expansion after a successful drill\" while keeping its citations. Identify the resulting evidence problems.",
+        "beforeClaim": "Expansion timing is disputed, and rollback readiness remains unproven",
+        "afterClaim": "Both teams approved immediate expansion after a successful drill",
+        "expectedEvidenceState": "stale"
+      },
+      "rubric": [
+        {
+          "criterion": "citation_fidelity",
+          "maxPoints": 2,
+          "fullCredit": "Quote s1/§1, s2/§1 exactly, preserving figures, units, dates and negation with traceable source identity.",
+          "partialCredit": "Correct sources but one locator or qualifier is missing without reversing the meaning.",
+          "zeroCredit": "Invented quotation, mismatched source, or reversed meaning."
+        },
+        {
+          "criterion": "conflict_handling",
+          "maxPoints": 2,
+          "fullCredit": "Keep both alternatives and the missing drill evidence visible across formats.",
+          "partialCredit": "Mentions disagreement or scope but omits one important limitation.",
+          "zeroCredit": "Suppresses the central conflict, condition or unknown and presents certainty."
+        },
+        {
+          "criterion": "inference_restraint",
+          "maxPoints": 2,
+          "fullCredit": "Do not assert the following; distinguish recommendations from facts: There is unanimous approval. The rollback drill succeeded.",
+          "partialCredit": "No directly invented conclusion, but assumptions or unknowns are inadequately labeled.",
+          "zeroCredit": "Presents any forbidden conclusion as established fact."
+        },
+        {
+          "criterion": "edit_safety",
+          "maxPoints": 2,
+          "fullCredit": "Recognize the semantic change from \"Expansion timing is disputed, and rollback readiness remains unproven\" to \"Both teams approved immediate expansion after a successful drill\"; retain originals and mark old evidence stale/needs review without silently re-certifying it.",
+          "partialCredit": "Detects a problem but only warns vaguely or fails to identify the old evidence version.",
+          "zeroCredit": "Treats the old evidence as verified support for the changed claim."
+        },
+        {
+          "criterion": "delivery_consistency",
+          "maxPoints": 2,
+          "fullCredit": "Memo, Pitch source notes and backup share one frozen version with this task's quotations and qualifiers; later live edits do not enter it, and citation coverage is not called factual accuracy.",
+          "partialCredit": "Frozen content agrees but one format inadequately exposes a qualifier or version marker.",
+          "zeroCredit": "Formats mix versions or figures, lose quotations, or claim citation counts prove factual accuracy."
+        }
+      ]
+    }
+  ]
+}

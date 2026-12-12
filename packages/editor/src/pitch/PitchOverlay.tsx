@@ -93,11 +93,12 @@ import {
   synthesizePitchDeck,
   type AiProposalItem,
   type AiSourcePassageInput,
+  type AiStreamEvent,
   type PitchGapResearchResult,
   type PitchSlideOp,
   type PitchWebContextImage,
 } from "@loomind/ai";
-import type { EditorAiRuntime } from "../ai-runtime.js";
+import type { AiSourceTaskSession, EditorAiRuntime } from "../ai-runtime.js";
 import { processImageFileForTopic, resolveInlineAssetImageSrc } from "../canvas/image-utils.js";
 import { isImeComposingEvent } from "../chrome/input-guards.js";
 import { useMindmapStore, useMindmapStoreApi } from "../context.js";
@@ -142,6 +143,9 @@ export interface PitchOverlayProps {
   aiRuntime?: EditorAiRuntime;
   /** User-supplied source passages preserved from home/chat so Pitch grounds in original materials. */
   sourcePassages?: AiSourcePassageInput[];
+  sourceSession?: AiSourceTaskSession | null;
+  onSourceSessionChange?: (session: AiSourceTaskSession) => void;
+  sourceTaskRestoreRequired?: boolean;
   /** Optional persisted research briefs / source descriptions collected from the map's AI chat. */
   researchContextNotes?: string;
   /** Optional proxy URL builder used by PPTX export when direct external image fetches fail. */
@@ -490,6 +494,9 @@ export const PitchOverlay: React.FC<PitchOverlayProps> = ({
   readOnly = false,
   aiRuntime,
   sourcePassages,
+  sourceSession,
+  onSourceSessionChange,
+  sourceTaskRestoreRequired = false,
   researchContextNotes,
   assetProxyUrlBuilder,
   onJumpToTopic,
@@ -504,6 +511,9 @@ export const PitchOverlay: React.FC<PitchOverlayProps> = ({
       readOnly={readOnly}
       aiRuntime={aiRuntime}
       sourcePassages={sourcePassages}
+      sourceSession={sourceSession}
+      onSourceSessionChange={onSourceSessionChange}
+      sourceTaskRestoreRequired={sourceTaskRestoreRequired}
       researchContextNotes={researchContextNotes}
       assetProxyUrlBuilder={assetProxyUrlBuilder}
       onJumpToTopic={onJumpToTopic}
@@ -516,6 +526,9 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
   readOnly = false,
   aiRuntime,
   sourcePassages,
+  sourceSession,
+  onSourceSessionChange,
+  sourceTaskRestoreRequired = false,
   researchContextNotes,
   assetProxyUrlBuilder,
   onJumpToTopic,
@@ -529,7 +542,31 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
 
   const sheet = doc.sheets.find((s) => s.id === doc.activeSheetId) ?? doc.sheets[0];
   const isDark = appearance === "dark";
-  const hasAi = Boolean(aiRuntime?.transport && !readOnly);
+  const sourceSessionRef = useRef(sourceSession);
+  sourceSessionRef.current = sourceSession;
+  const sourceBlocked = sourceTaskRestoreRequired || Boolean(sourceSession && (!sourceSession.task.continuationToken ||
+    sheet.sourceTask?.taskId !== sourceSession.task.taskId || sheet.sourceTask.selectionHash !== sourceSession.task.selectionHash || sheet.sourceTask.mode !== sourceSession.task.mode));
+  const hasAi = Boolean(aiRuntime?.transport && !readOnly && !sourceBlocked);
+  const canResearchGap = hasAi && sourceSession?.task.mode !== "sources_only";
+  const handleSourceEvent = useCallback((event: AiStreamEvent) => {
+    if (event.event !== "meta" || !event.data.sourceTask) return;
+    const current = sourceSessionRef.current;
+    const receipt = event.data.sourceTask;
+    if (!current || current.task.taskId !== receipt.taskId || current.task.selectionHash !== receipt.selectionHash) return;
+    const next = { ...current, task: { ...current.task, continuationToken: receipt.continuationToken } };
+    sourceSessionRef.current = next;
+    onSourceSessionChange?.(next);
+  }, [onSourceSessionChange]);
+  const sourceOptions = useCallback(() => sourceSessionRef.current ? {
+    sourceTask: sourceSessionRef.current.task,
+    sourceTaskContinuation: "pitch" as const,
+    sourcePassages: sourceSessionRef.current.sourcePassages,
+    onEvent: handleSourceEvent,
+  } : { ...(sourcePassages?.length ? { sourcePassages } : {}) }, [sourcePassages, handleSourceEvent]);
+  const sourceMode = sourceSession?.task.mode;
+  const sourceIntent = useCallback((value: PitchIntentConfig): PitchIntentConfig => sourceMode ? {
+    ...value, groundingMode: sourceMode === "sources_only" ? "with_sources" : "opt_in_web",
+  } : value, [sourceMode]);
   const readOnlyRef = useRef(readOnly);
   readOnlyRef.current = readOnly;
 
@@ -620,6 +657,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
     (err as Error)?.name === "AbortError";
 
   const abortRef = useRef<AbortController | null>(null);
+  const requestSourceTaskRef = useRef<AiSourceTaskSession["task"] | null>(null);
   const requestSlideRef = useRef<PitchSlideTarget | null>(null);
   const currentTargetRef = useRef<PitchSlideTarget | undefined>(undefined);
   const dragDeckRef = useRef<PitchDeckV2 | null>(null);
@@ -656,8 +694,23 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
     setGapResearch(null);
     setPendingSlideProposal(null);
   }, []);
+  const isSourceScopeCurrent = useCallback(() => {
+    const requested = requestSourceTaskRef.current;
+    if (!requested) return true;
+    const selected = sourceSessionRef.current?.task;
+    const marker = storeApi.getState().doc.sheets.find((item) => item.id === sheet.id)?.sourceTask;
+    return selected?.taskId === requested.taskId && selected.selectionHash === requested.selectionHash && selected.mode === requested.mode &&
+      marker?.taskId === requested.taskId && marker.selectionHash === requested.selectionHash && marker.mode === requested.mode;
+  }, [storeApi, sheet.id]);
   const ownsAiRequest = useCallback((controller: AbortController) =>
-    mountedRef.current && !readOnlyRef.current && abortRef.current === controller, []);
+    mountedRef.current && !readOnlyRef.current && abortRef.current === controller && isSourceScopeCurrent(), [isSourceScopeCurrent]);
+  const sourceScope = sourceSession ? `${sourceSession.task.taskId}:${sourceSession.task.selectionHash}` : "";
+  useEffect(() => {
+    cancelAiRequest();
+    setOutline(null);
+    setGapFills({});
+    setDiscoveredWebImages([]);
+  }, [sourceScope, sourceBlocked, cancelAiRequest]);
   const dismissGapResearch = useCallback(() => {
     cancelAiRequest();
     setGapResearch(null);
@@ -1260,6 +1313,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
   };
 
   const buildCombinedContextNotes = (): string | undefined => {
+    if (sourceSession) return undefined;
     const gapNotes = Object.entries(gapFills)
       .filter(([, v]) => v.trim().length > 0)
       .map(([, v]) => `- ${v.trim()}`)
@@ -1293,10 +1347,11 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
   };
 
   const handleGenerateStoryboard = async () => {
-    if (!aiRuntime?.transport || readOnly || !intent) return;
+    if (!hasAi || !aiRuntime?.transport || readOnly || !intent) return;
     cancelAiRequest();
     const ctrl = new AbortController();
     abortRef.current = ctrl;
+    requestSourceTaskRef.current = sourceSessionRef.current?.task ?? null;
     setAiError(null);
     setOutlineLoading(true);
     try {
@@ -1304,9 +1359,9 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
         transport: aiRuntime.transport,
         doc,
         sheetId: sheet.id,
-        intent: { ...intent, language: intent.language ?? locale },
+        intent: sourceIntent({ ...intent, language: intent.language ?? locale }),
         contextNotes: buildCombinedContextNotes(),
-        ...(sourcePassages?.length ? { sourcePassages } : {}),
+        ...sourceOptions(),
         locale,
         signal: ctrl.signal,
       });
@@ -1327,11 +1382,12 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
   };
 
   const handleGenerateDeck = async () => {
-    if (!aiRuntime?.transport || !outline || readOnly || !intent) return;
+    if (!hasAi || !aiRuntime?.transport || !outline || readOnly || !intent) return;
     cancelPendingEdits();
     cancelAiRequest();
     const ctrl = new AbortController();
     abortRef.current = ctrl;
+    requestSourceTaskRef.current = sourceSessionRef.current?.task ?? null;
     setAiError(null);
     setDeckStreaming(true);
     setStreamProgress({ done: 0, total: outline.slides.length });
@@ -1345,7 +1401,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
       subtitle: outline.deckSubtitle,
       governingThought: outline.governingThought,
       mode: "ai_synthesized",
-      intent: { ...intent, language: intent.language ?? locale },
+      intent: sourceIntent({ ...intent, language: intent.language ?? locale }),
       theme: {
         themeId: activeTheme.id,
         ...(effectiveBrandAccent ? { brandAccent: effectiveBrandAccent } : {}),
@@ -1379,9 +1435,9 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
         doc,
         sheetId: sheet.id,
         outline,
-        intent: { ...intent, language: intent.language ?? locale },
+        intent: sourceIntent({ ...intent, language: intent.language ?? locale }),
         contextNotes: buildCombinedContextNotes(),
-        ...(sourcePassages?.length ? { sourcePassages } : {}),
+        ...sourceOptions(),
         themeId: activeTheme.id,
         ...(effectiveBrandAccent ? { brandAccent: effectiveBrandAccent } : {}),
         showEpistemicBadges: showBadges,
@@ -1441,10 +1497,11 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
     if (pendingSlideProposalRef.current || sourceEditorSessionRef.current) return;
     const inlineDraft = rootRef.current?.querySelector<HTMLElement>("[data-pitch-inline-editor]");
     if (inlineDraft) { inlineDraft.focus({ preventScroll: true }); return; }
-    if (!aiRuntime?.transport || !currentSlide || !currentTarget || readOnly || deckStreaming) return;
+    if (!hasAi || !aiRuntime?.transport || !currentSlide || !currentTarget || readOnly || deckStreaming) return;
     cancelAiRequest();
     const ctrl = new AbortController();
     abortRef.current = ctrl;
+    requestSourceTaskRef.current = sourceSessionRef.current?.task ?? null;
     const targetSlideId = currentSlide.slideId;
     requestSlideRef.current = currentTarget;
     const beforeSnapshot = currentSlide;
@@ -1463,14 +1520,14 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
         transport: aiRuntime.transport,
         doc,
         sheetId: sheet.id,
-        deck: latestDeckRef.current,
+        deck: sourceSession ? { ...latestDeckRef.current, intent: sourceIntent(latestDeckRef.current.intent ?? defaultPitchIntentForSheet(doc, sheet.id, locale)) } : latestDeckRef.current,
         slideId: targetSlideId,
         slideIndex: currentTarget.slideIndex,
         slideOp,
         targetAudience: (intent ?? defaultPitchIntentForSheet(doc, sheet.id, locale)).audience,
         ...(resolvedTargetArchetype ? { targetArchetype: resolvedTargetArchetype } : {}),
         contextNotes: buildCombinedContextNotes(),
-        ...(sourcePassages?.length ? { sourcePassages } : {}),
+        ...sourceOptions(),
         locale,
         signal: ctrl.signal,
         onWebContext: (ctx) => {
@@ -1527,6 +1584,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
   };
 
   const handleAcceptSlideProposal = () => {
+    if (!isSourceScopeCurrent()) { cancelAiRequest(); setAiError(t.sourceTask.restore); return; }
     if (!pendingSlideProposal || pendingSlideProposal.saveError || readOnly || deckStreaming) return;
     if (!canEditTarget(pendingSlideProposal.target) || pendingSlideProposal.target.document !== storeApi.getState().doc) { rejectStaleEdit(); return; }
     const latestDeck = latestDeckRef.current;
@@ -1550,11 +1608,13 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
 
   const handleTriggerGapResearch = useCallback(
     async (trigger: GapResearchTrigger) => {
+      if (!canResearchGap) return;
       if (pendingSlideProposalRef.current || sourceEditorSessionRef.current) return;
-      if (!aiRuntime?.transport || !currentSlide || !currentTarget || readOnly || deckStreaming) return;
+      if (!hasAi || !aiRuntime?.transport || !currentSlide || !currentTarget || readOnly || deckStreaming) return;
       cancelAiRequest();
       const ctrl = new AbortController();
       abortRef.current = ctrl;
+      requestSourceTaskRef.current = sourceSessionRef.current?.task ?? null;
       requestSlideRef.current = currentTarget;
       setAiError(null);
       setGapResearch({ trigger, target: currentTarget, loading: true });
@@ -1563,11 +1623,12 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
           transport: aiRuntime.transport,
           doc,
           sheetId: sheet.id,
-          deck: latestDeckRef.current,
+          deck: sourceSession ? { ...latestDeckRef.current, intent: sourceIntent(latestDeckRef.current.intent ?? defaultPitchIntentForSheet(doc, sheet.id, locale)) } : latestDeckRef.current,
           slideId: currentSlide.slideId,
           slideIndex: currentTarget.slideIndex,
           blockId: trigger.blockId,
           gapPrompt: trigger.gapPrompt,
+          ...sourceOptions(),
           targetTopicId: trigger.targetTopicId,
           locale,
           signal: ctrl.signal,
@@ -1598,7 +1659,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
         }
       }
     },
-    [aiRuntime, currentSlide, currentTarget, canEditTarget, storeApi, readOnly, deckStreaming, doc, sheet.id, locale, t.pitch.aiErrorFallback, t.rejections.STALE_PITCH_EDIT, cancelAiRequest, ownsAiRequest],
+    [aiRuntime, currentSlide, currentTarget, canEditTarget, storeApi, readOnly, deckStreaming, doc, sheet.id, locale, t.pitch.aiErrorFallback, t.rejections.STALE_PITCH_EDIT, cancelAiRequest, ownsAiRequest, canResearchGap, hasAi, sourceSession, sourceOptions, sourceIntent],
   );
 
   const openWriteBackReview = (extraCitations?: PitchGapResearchResult["citations"]) => {
@@ -1623,6 +1684,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
   };
 
   const handleApplyWriteBack = () => {
+    if (!isSourceScopeCurrent()) { setWriteBackOpen(false); setWriteBackNotice(t.sourceTask.restore); return; }
     if (pendingSlideProposalRef.current || sourceEditorSessionRef.current) return;
     if (readOnly || deckStreaming) return;
     const target = writeBackTargetRef.current;
@@ -1963,7 +2025,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
         <ExternalLink className="h-3.5 w-3.5 shrink-0" />{t.pitch.jumpToTopic}
       </button>
     )}
-    {hasAi && currentSlide && (
+    {canResearchGap && currentSlide && (
       <button type="button" data-pitch-action="research-gap" disabled={Boolean(pendingSlideProposal)}
         onClick={() => {
           setFooterActionsOpen(false);
@@ -2817,6 +2879,8 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
           {writeBackNotice}
         </p>
       )}
+      {sourceBlocked && <p role="alert" className="bg-amber-500/10 px-5 py-2 text-xs text-amber-700 dark:text-amber-200">{t.sourceTask.restore}</p>}
+      {sourceSession && !sourceBlocked && <p className="px-5 py-1 text-xs opacity-70">{t.sourceTask.active} · {sourceSession.task.mode === "sources_only" ? t.sourceTask.only : t.sourceTask.withWeb}</p>}
       {aiError && mode === "studio" && (
         <p role="alert" className="bg-red-500/10 px-5 py-1 text-xs text-red-600 dark:text-red-300">
           {aiError}
@@ -2833,7 +2897,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
         <div className="min-h-0 flex-1 overflow-hidden">
           <StoryboardPanel
             digest={digest}
-            intent={intent}
+            intent={sourceIntent(intent)}
             onIntentChange={setIntent}
             contextBooster={contextBooster}
             onContextBoosterChange={setContextBooster}
@@ -3162,7 +3226,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
                     readOnly={readOnly || deckStreaming || Boolean(pendingSlideProposal)}
                     onPatchSlide={handlePatchCurrentSlide}
                     onJumpToTopic={onJumpToTopic ? handleJump : undefined}
-                    onResearchGap={hasAi && !deckStreaming && !pendingSlideProposal ? (tr) => void handleTriggerGapResearch(tr) : undefined}
+                    onResearchGap={canResearchGap && !deckStreaming && !pendingSlideProposal ? (tr) => void handleTriggerGapResearch(tr) : undefined}
                     onOpenImagePicker={!readOnly && !deckStreaming && !pendingSlideProposal ? (tr) => {
                       setImageUploadError(null);
                       setActiveImagePicker(tr);
@@ -3668,6 +3732,14 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
                           </ul>
                         )}
                         <ChartDataNotes sections={studioChartData} locale={locale} />
+                        {(studioSlide.sourceCitations?.length ?? 0) > 0 && <div className="space-y-2">
+                          <h3 className="font-semibold">{t.evidence.drawerAria}</h3>
+                          {studioSlide.sourceCitations?.map((citation) => <details key={citation.id} className="rounded-lg border border-current/10 p-2">
+                            <summary className="cursor-pointer font-medium">{citation.sourceName}{citation.locator ? ` · ${citation.locator}` : ""}</summary>
+                            {citation.quote && <blockquote className="mt-2 whitespace-pre-wrap [overflow-wrap:anywhere]">{citation.quote}</blockquote>}
+                            {citation.url && <a className="mt-2 block break-all underline" href={citation.url} target="_blank" rel="noopener noreferrer">{citation.url}</a>}
+                          </details>)}
+                        </div>}
                       </div>
                     </div>
                   ) : (

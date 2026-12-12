@@ -14,6 +14,29 @@ export function useEditorLocale(): Locale {
 }
 
 const zh: EditorMessages = {
+  proposalRecovery: {
+    title: "提案恢复副本", description: "每次采纳前保存修改前后内容，仅保存在此浏览器。每张图最多 5 份、共 16 MiB；满额时请先下载并删除旧副本。退出账号或清除浏览器数据会移除副本；不会自动恢复或淘汰。",
+    saving: "正在保存恢复副本…", loading: "正在读取恢复副本…", empty: "暂无恢复副本。", download: "下载副本", remove: "删除副本", retry: "重新读取",
+    unavailable: "恢复副本无法保存或读取，提案尚未采纳。请检查浏览器存储并重试。",
+    capacity: "恢复副本已达 5 份或 16 MiB 上限，提案尚未采纳。请下载并删除旧副本后重试；单份超过上限时请减少本次采纳内容。",
+    failedApply: "修改未完整应用。请检查当前内容，可下载修改前后副本并按需撤销。刷新后副本仍可读取；不会自动覆盖当前图。",
+  },
+  decisionBrief: {
+    title: "交付决策简报", description: "Memo、Pitch 和备份使用打开此窗口时的同一份内容。",
+    changed: "当前导图已有变化。仍可导出这里冻结的版本，或重新生成以纳入最新内容。", refresh: "从最新内容重新生成", preview: "交付预览",
+    coverage: (cited, required, current, reviewed) => `需依据 ${required} 项 · 有引用 ${cited} 项 · 当前绑定 ${current} 项 · 已核对 ${reviewed} 项`,
+    gaps: (stale, unbound, missing) => `待重新核对 ${stale} 项 · 旧引用待核对 ${unbound} 项 · 缺引用 ${missing} 项`,
+    coverageHelp: "分母为标记需依据的判断。资料生成默认将非根节点纳入，可在证据抽屉调整标题项；这些数量不代表事实准确率。",
+    previous: "上一页", next: "下一页", pitchWarning: "Pitch 含待核对依据或占位内容。我已查看预览，允许按现状导出并保留警告。", export: "导出冻结简报",
+    privateNote: "文件包含完整引文，请按资料权限分享。原始未选资料和本机续跑凭据不包含在备份中；导出不会发布链接。",
+  },
+  sourceTask: {
+    configure: "新建或替换资料任务", loading: "正在恢复本地选定资料…",
+    title: "当前资料任务", only: "仅依据所选资料", withWeb: "资料 + 联网补证",
+    restore: "无法恢复本次选定资料。请在原设备恢复资料或重新选择；不会转为联网生成。",
+    storageError: "本地资料快照保存失败，请检查浏览器存储后重试。", resume: "用这些资料继续",
+    active: "修改会沿用这次资料范围；引用仍需人工核对。", sources: "资料与原句", missing: "所需资料不在当前设备",
+  },
   closeDialog: "关闭窗口",
   cancel: "取消",
   structures: {
@@ -941,6 +964,9 @@ const zh: EditorMessages = {
     clock: "效率",
   } as Record<string, string>,
   spatialDiff: {
+    staleBadge: "内容已更新", conflictBadge: "需要处理冲突", changedNotice: "目标内容已经改变。请检查当前内容并重新生成建议。",
+    recoveryNotice: "修改未完整应用。请检查当前内容和历史，确认恢复后再继续。",
+    addedCitations: "新增引用", removedCitations: "移除引用", reviewEvidence: "核对引用变化",
     layerAria: "AI 空间提案预览层",
     barAria: "AI 提案审阅控制栏",
     pendingCount: (n: number) => `${n} 项修改待审阅`,
@@ -955,15 +981,19 @@ const zh: EditorMessages = {
     rejectedBadge: "已拒绝",
   },
   evidence: {
+    sourceIdentity: "来源身份与版本",
+    stateNone: "无引用", stateUnbound: "旧引用，待核对", stateBound: "有引用，未人工核对", stateReviewed: "已核对当前版本",
+    stateStale: "内容或依据变化，待复核", stateMissing: "节点不存在", stateHelp: "引用和内容绑定只说明版本对应，不证明来源真实或结论正确。",
+    reviewAction: "核对当前结论与原句", reviewConfirm: "我已核对当前版本的结论与引用", requiredLabel: "这项判断需要事实依据",
     drawerAria: "节点证据溯源抽屉",
     eyebrow: "EVIDENCE & PROVENANCE",
     openBadgeTitle: "查看节点来源与原文证据",
     markVerified: "标记为人工核验",
     noCitations: "该节点已标记来源属性，但尚未附加具体原文片段。",
     origins: {
-      source: "原文事实",
+      source: "基于资料",
       ai: "AI 归纳",
-      human: "人类核验",
+      human: "人工编辑",
     },
   },
   fidelity: {
@@ -976,6 +1006,29 @@ const zh: EditorMessages = {
 };
 
 const en: EditorMessages = {
+  proposalRecovery: {
+    title: "Proposal recovery copies", description: "Before and proposed content is saved before each acceptance, only in this browser. Each map allows 5 copies and 16 MiB total. Download and delete older copies when full. Signing out or clearing browser data removes them. Copies are never automatically restored or evicted.",
+    saving: "Saving recovery copy…", loading: "Loading recovery copies…", empty: "No recovery copies yet.", download: "Download copy", remove: "Delete copy", retry: "Reload copies",
+    unavailable: "The recovery copy could not be saved or read. No proposal was accepted. Check browser storage and retry.",
+    capacity: "Recovery storage reached 5 copies or 16 MiB. No proposal was accepted. Download and delete older copies, then retry. If one copy exceeds the limit, accept fewer changes at once.",
+    failedApply: "The changes did not finish. Inspect the canvas, download the before and proposed copies, and use Undo if needed. Copies survive reload; the current map is never automatically overwritten.",
+  },
+  decisionBrief: {
+    title: "Deliver decision brief", description: "Memo, Pitch and backup use the same content captured when this window opened.",
+    changed: "The map has changed. You can export this frozen version or regenerate from the latest content.", refresh: "Regenerate from latest content", preview: "Delivery preview",
+    coverage: (cited, required, current, reviewed) => `${required} claims need evidence · ${cited} cited · ${current} current bindings · ${reviewed} reviewed`,
+    gaps: (stale, unbound, missing) => `${stale} changed · ${unbound} older citations to review · ${missing} missing citations`,
+    coverageHelp: "The denominator is claims marked as requiring evidence. Source tasks include non-root topics by default; adjust headings in the evidence drawer. These counts do not measure factual accuracy.",
+    previous: "Previous slide", next: "Next slide", pitchWarning: "Pitch contains evidence needing review or placeholders. I reviewed the preview and want to export with these warnings.", export: "Export frozen brief",
+    privateNote: "Files contain full quotations: share according to source permissions. Unselected materials and local continuation credentials are not in the backup. Export does not publish a link.",
+  },
+  sourceTask: {
+    configure: "Start or replace a source task", loading: "Restoring selected sources…",
+    title: "Current source task", only: "Selected sources only", withWeb: "Sources + web research",
+    restore: "The selected originals could not be restored. Restore them on the original device or select sources again. Web research will not be substituted.",
+    storageError: "The local source snapshot could not be saved. Check browser storage and retry.", resume: "Continue with these sources",
+    active: "Edits use this source scope. Citations still require human judgment.", sources: "Sources and quotations", missing: "Required sources are not on this device",
+  },
   closeDialog: "Close dialog",
   cancel: "Cancel",
   structures: {
@@ -1905,6 +1958,9 @@ const en: EditorMessages = {
     clock: "Efficiency",
   },
   spatialDiff: {
+    staleBadge: "Content changed", conflictBadge: "Review conflict", changedNotice: "The target has changed. Inspect the current content and generate a new suggestion.",
+    recoveryNotice: "The changes were not fully applied. Inspect the current content and history before continuing.",
+    addedCitations: "Added citations", removedCitations: "Removed citations", reviewEvidence: "Review citation changes",
     layerAria: "AI spatial proposal preview layer",
     barAria: "AI proposal review bar",
     pendingCount: (n: number) => `${n} pending ${n === 1 ? "change" : "changes"}`,
@@ -1919,15 +1975,19 @@ const en: EditorMessages = {
     rejectedBadge: "Rejected",
   },
   evidence: {
+    sourceIdentity: "Source identity and version",
+    stateNone: "No citations", stateUnbound: "Older citations: review needed", stateBound: "Cited, not human reviewed", stateReviewed: "Current version reviewed",
+    stateStale: "Content or evidence changed: review needed", stateMissing: "Topic no longer exists", stateHelp: "A citation binding records matching versions. It does not certify the source or conclusion as true.",
+    reviewAction: "Review this claim and its quotations", reviewConfirm: "I have checked the current claim against its citations", requiredLabel: "This claim needs factual evidence",
     drawerAria: "Topic evidence and provenance drawer",
     eyebrow: "EVIDENCE & PROVENANCE",
     openBadgeTitle: "Inspect source provenance & citations",
     markVerified: "Mark human-verified",
     noCitations: "Origin is recorded on this topic, with no specific quoted citations attached yet.",
     origins: {
-      source: "Source fact",
+      source: "Source-derived",
       ai: "AI synthesis",
-      human: "Human verified",
+      human: "Human-authored",
     },
   },
   fidelity: {

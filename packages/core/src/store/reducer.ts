@@ -20,6 +20,8 @@ import {
 import { MAX_EQUATION_LATEX_LENGTH } from "../model/invariants.js";
 import { decodeBase64Utf8, isSafeExternalAssetUrl, isSafeSvgContent, sanitizeSafeHref } from "../model/svg-safety.js";
 import { PitchDeckV2Schema } from "../pitch/schema.js";
+import { EvidenceBindingSchema } from "../model/evidence-schema.js";
+import { SheetSourceTaskSchema } from "../model/source-task-schema.js";
 import type { MindmapCommand } from "./commands.js";
 
 let patchesEnabled = false;
@@ -1065,7 +1067,7 @@ function tryApplyFastCommand(
 
   // Only handle single-topic sheet commands on this fast path.
   // Pitch saves must report a removed target, not return a successful no-op.
-  if (cmd.type === "sheet/setPitchDeck" || cmd.type === "sheet/updatePitchSlide") return null;
+  if (cmd.type === "sheet/setPitchDeck" || cmd.type === "sheet/updatePitchSlide" || cmd.type === "sheet/setSourceTask") return null;
   if (!("sheetId" in cmd) || typeof cmd.sheetId !== "string") return null;
   const sheetIdx = doc.sheets.findIndex((s) => s.id === cmd.sheetId);
   if (sheetIdx === -1) return emptyReduce(doc);
@@ -1383,6 +1385,12 @@ function tryApplyFastCommand(
     case "topic/setProvenance": {
       const found = findTopicPathFast(sheet, cmd.topicId);
       if (!found) return emptyReduce(doc);
+      const requestedBinding = cmd.provenance ? cmd.provenance.evidenceBinding ?? found.loc.topic.provenance?.evidenceBinding : undefined;
+      const binding = requestedBinding === undefined ? undefined : EvidenceBindingSchema.safeParse(requestedBinding);
+      if (binding && !binding.success) return emptyReduce(doc, { code: "INVALID_COMMAND", message: "Invalid evidence binding." });
+      if (cmd.provenance?.evidenceRequired !== undefined && typeof cmd.provenance.evidenceRequired !== "boolean") {
+        return emptyReduce(doc, { code: "INVALID_COMMAND", message: "Invalid evidence requirement." });
+      }
       let nextTopic: MindmapTopic;
       if (!cmd.provenance) {
         nextTopic = omitField(found.loc.topic, "provenance");
@@ -1412,6 +1420,9 @@ function tryApplyFastCommand(
           provenance: {
             origin: cmd.provenance.origin,
             ...(sanitizedCitations && sanitizedCitations.length > 0 ? { citations: sanitizedCitations } : {}),
+            ...(binding?.success ? { evidenceBinding: binding.data } : {}),
+            ...((cmd.provenance.evidenceRequired ?? found.loc.topic.provenance?.evidenceRequired) !== undefined
+              ? { evidenceRequired: cmd.provenance.evidenceRequired ?? found.loc.topic.provenance?.evidenceRequired } : {}),
           },
         };
       }
@@ -1623,6 +1634,7 @@ function applyMindmapCommandInternal(
       if (cmd.type === "sheet/setPitchDeck" || cmd.type === "sheet/updatePitchSlide") {
         rejected = { code: "STALE_PITCH_EDIT", message: "The presentation sheet no longer exists." };
       }
+      if (cmd.type === "sheet/setSourceTask") rejected = { code: "INVALID_COMMAND", message: "The source task sheet no longer exists." };
       return;
     }
 
@@ -1651,6 +1663,18 @@ function applyMindmapCommandInternal(
           delete sheet.intent;
         } else {
           sheet.intent = cleaned;
+        }
+        break;
+      }
+      case "sheet/setSourceTask": {
+        if (cmd.sourceTask === null) delete sheet.sourceTask;
+        else {
+          const parsed = SheetSourceTaskSchema.safeParse(cmd.sourceTask);
+          if (!parsed.success) {
+            rejected = { code: "INVALID_COMMAND", message: "Invalid source task restore marker." };
+            break;
+          }
+          sheet.sourceTask = parsed.data;
         }
         break;
       }
@@ -2401,6 +2425,16 @@ function applyMindmapCommandInternal(
       case "topic/setProvenance": {
         const loc = findTopicLocation(sheet, cmd.topicId);
         if (loc) {
+          const requestedBinding = cmd.provenance ? cmd.provenance.evidenceBinding ?? loc.topic.provenance?.evidenceBinding : undefined;
+          const binding = requestedBinding === undefined ? undefined : EvidenceBindingSchema.safeParse(requestedBinding);
+          if (binding && !binding.success) {
+            rejected = { code: "INVALID_COMMAND", message: "Invalid evidence binding." };
+            break;
+          }
+          if (cmd.provenance?.evidenceRequired !== undefined && typeof cmd.provenance.evidenceRequired !== "boolean") {
+            rejected = { code: "INVALID_COMMAND", message: "Invalid evidence requirement." };
+            break;
+          }
           if (!cmd.provenance) {
             delete loc.topic.provenance;
           } else {
@@ -2427,6 +2461,9 @@ function applyMindmapCommandInternal(
             loc.topic.provenance = {
               origin: cmd.provenance.origin,
               ...(sanitizedCitations && sanitizedCitations.length > 0 ? { citations: sanitizedCitations } : {}),
+              ...(binding?.success ? { evidenceBinding: binding.data } : {}),
+              ...((cmd.provenance.evidenceRequired ?? loc.topic.provenance?.evidenceRequired) !== undefined
+                ? { evidenceRequired: cmd.provenance.evidenceRequired ?? loc.topic.provenance?.evidenceRequired } : {}),
             };
           }
           dirtyTopicIds.add(cmd.topicId);

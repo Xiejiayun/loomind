@@ -167,6 +167,10 @@ function sanitizeIncomingMessage(raw: unknown, actor: string): {
     actor: typeof obj.actor === "string" && obj.actor.trim() ? obj.actor.trim().slice(0, 80) : actor,
   };
 
+  if (typeof obj.sourceTaskId === "string" && /^[A-Za-z0-9._:-]{1,64}$/.test(obj.sourceTaskId)) {
+    clean.sourceTaskId = obj.sourceTaskId;
+  }
+
   if (typeof obj.contextLabel === "string" && obj.contextLabel.trim()) {
     clean.contextLabel = obj.contextLabel.trim().slice(0, 160);
   }
@@ -335,7 +339,7 @@ function sanitizeIncomingMessage(raw: unknown, actor: string): {
   if (typeof obj.requestTargetTopicId === "string" && obj.requestTargetTopicId.trim()) {
     clean.requestTargetTopicId = obj.requestTargetTopicId.trim().slice(0, 120);
   }
-  if (Array.isArray(obj.requestSourcePassages)) {
+  if (!clean.sourceTaskId && Array.isArray(obj.requestSourcePassages)) {
     const passages = sanitizeStoredSourcePassages(obj.requestSourcePassages);
     if (passages.length > 0) {
       clean.requestSourcePassages = passages;

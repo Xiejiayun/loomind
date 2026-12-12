@@ -51,6 +51,15 @@ function peers() {
 }
 
 describe("Loro Pitch page instance identity", () => {
+  it("retains complete canonical source citations and excerpt labels through Loro and actual XMind backups", () => {
+    const source = slide("Original evidence");
+    source.sourceCitations = [{ id: "p1", sourceName: "Pilot", sourceKind: "text", locator: "L1", quote: "Original evidence. ".repeat(42) }];
+    source.blocks = [{ kind: "quote", id: "q", citationId: "p1", attribution: "Pilot", verbatim: "Original evidence.", isExcerpt: true }];
+    const original = document([source]);
+    const restored = reload(new LoroSyncAdapter(original, 1n)).getDocument();
+    expect(restored.sheets[0].pitchDeck!.slides[0]).toEqual(source);
+    expect(importFromXMind(exportToXMind(restored)).sheets[0].pitchDeck!.slides[0]).toEqual(source);
+  });
   it("persists every duplicate page from construction and replaceDocument, including actual backup formats", () => {
     const expected = document();
     const adapter = new LoroSyncAdapter(expected, 1n);
