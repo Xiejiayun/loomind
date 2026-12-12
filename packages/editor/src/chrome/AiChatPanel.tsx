@@ -849,9 +849,13 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
         setDocVersion(docVersionRef.current);
       }
       onAiStreamingChange?.({ active: false, mode: null });
-      // Release aiMutating flag after React finishes committing the final doc state
+      // Release aiMutating flag after React finishes committing the final doc state,
+      // and sync React's docVersion with docVersionRef so Undo matches latestMutationMeta.docVersion.
       requestAnimationFrame(() => {
         aiMutatingRef.current = false;
+        if (mountedRef.current) {
+          setDocVersion(docVersionRef.current);
+        }
       });
     }
   };
