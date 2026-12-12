@@ -1,5 +1,5 @@
 import { chromium, expect, webkit, type Page } from "@playwright/test";
-import { cloudBrowser, test } from "./cloud-worker.js";
+import { cloudBrowser, parseRequestJson, test } from "./cloud-worker.js";
 
 test.use({ ...cloudBrowser, isMobile: false, hasTouch: false, viewport: { width: 1280, height: 800 } });
 
@@ -20,8 +20,8 @@ test("public and invited viewers follow saved edits; revoking the public link ke
   const firstSheet = writer.locator("footer").getByText("Review brief", { exact: true });
   const twoSheets = writer.waitForResponse((response) => {
     if (response.request().method() !== "PUT" || !/\/api\/mindmaps\/[^/]+$/.test(response.url())) return false;
-    const doc = response.request().postDataJSON();
-    return doc.sheets?.length === 2 && doc.activeSheetId === doc.sheets[0].id;
+    const doc = parseRequestJson(response.request()) as { sheets?: Array<{ id: string }>; activeSheetId?: string } | null;
+    return doc?.sheets?.length === 2 && doc.activeSheetId === doc.sheets[0].id;
   });
   await firstSheet.click();
   expect((await twoSheets).status()).toBe(200);

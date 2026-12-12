@@ -1122,17 +1122,17 @@ const MindmapEditorInner: React.FC<
                   onNavigateCrossMapHref={onNavigateCrossMapHref}
                   onOpenContextMenu={handleOpenContextMenu}
                   onOpenAi={handleOpenAiDefault}
-                  {...({
-                    onViewportChange: handleHybridViewportChange,
-                    externalCameraTarget: externalCameraTarget
+                  onViewportChange={handleHybridViewportChange}
+                  externalCameraTarget={
+                    externalCameraTarget
                       ? {
                           x: externalCameraTarget.x,
                           y: externalCameraTarget.y,
                           scale: externalCameraTarget.scale,
                           nonce: externalCameraTarget.nonce,
                         }
-                      : null,
-                  } as Record<string, unknown>)}
+                      : null
+                  }
                 />
               </EditorErrorBoundary>
               <FindReplaceBar

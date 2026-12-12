@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { chromium, expect, webkit, type Page } from "@playwright/test";
-import { cloudBrowser, test } from "./cloud-worker.js";
+import { cloudBrowser, parseRequestJson, test } from "./cloud-worker.js";
 
 test.use({ ...cloudBrowser, isMobile: false, hasTouch: false, viewport: { width: 1280, height: 800 } });
 
@@ -55,7 +55,7 @@ test("an invited editor pulls the exact large image delta from D1 and can reopen
     type Poll = { updates: Array<{ seq: number; updateB64: string }> };
     const [delta, saved, pulled] = await Promise.all([
       author.waitForResponse((response) => response.url() === `${mapApi}/collab` && response.request().method() === "POST" && (response.request().postDataJSON().updateB64?.length ?? 0) > 192 * 1024),
-      author.waitForResponse((response) => response.url() === mapApi && response.request().method() === "PUT" && Object.keys(response.request().postDataJSON().assets).length > 0),
+      author.waitForResponse((response) => response.url() === mapApi && response.request().method() === "PUT" && Object.keys((parseRequestJson(response.request()) as { assets?: Record<string, unknown> } | null)?.assets ?? {}).length > 0),
       peer.waitForResponse(async (response) => response.request().method() === "GET" && response.url().startsWith(`${mapApi}/collab?`) && response.ok() &&
         (await response.json() as Poll).updates.some((row) => row.updateB64.length > 192 * 1024)),
       author.locator('input[type="file"][accept*="image/png"]').setInputFiles(file),
@@ -71,7 +71,7 @@ test("an invited editor pulls the exact large image delta from D1 and can reopen
     const image = topic(fresh).locator('img[src^="data:image/"]');
     await expect(image).toBeVisible();
     const source = await image.getAttribute("src");
-    const asset = Object.values(saved.request().postDataJSON().assets)[0] as { sha256: string };
+    const asset = Object.values((parseRequestJson(saved.request()) as { assets?: Record<string, { sha256: string }> }).assets ?? {})[0];
     expect(checksum(source!.split(",")[1])).toBe(asset.sha256);
   } finally { await otherBrowser.close(); }
 });

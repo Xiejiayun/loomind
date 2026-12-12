@@ -132,15 +132,10 @@ async function handle(request: Request, env: Env, metrics: RequestMetrics, ctx?:
     const rest = path.slice("/api/mindmaps/".length);
     const segments = rest.split("/");
     if (segments.length === 1) {
-      return (handleDraft as (
-        request: Request, env: Env, subject: string | undefined, id?: string,
-        metrics?: RequestMetrics, ctx?: Pick<ExecutionContext, "waitUntil">, actorEmail?: string,
-      ) => Promise<Response>)(request, env, session?.sub, segments[0], metrics, ctx, sessionEmail);
+      return handleDraft(request, env, session?.sub, segments[0], metrics, ctx, sessionEmail);
     }
     if (segments[1] === "restore" && segments.length === 2) {
-      return (handleRestore as (
-        request: Request, env: Env, subject: string | undefined, id: string, actorEmail?: string,
-      ) => Promise<Response>)(request, env, session?.sub, segments[0], sessionEmail);
+      return handleRestore(request, env, session?.sub, segments[0], sessionEmail);
     }
     if (segments[1] === "duplicate" && segments.length === 2) {
       return handleDuplicateMindmap(request, env, session?.sub, sessionEmail, segments[0]);
@@ -157,9 +152,7 @@ async function handle(request: Request, env: Env, metrics: RequestMetrics, ctx?:
       return handleNodeReviews(request, env, session?.sub, session?.email, segments[0], segments[2], segments[3], segments[4]);
     }
     if (segments[1] === "revisions" && segments.length === 4 && segments[3] === "milestone") {
-      return (handleMilestone as (
-        request: Request, env: Env, subject: string | undefined, id: string, revParam: string, actorEmail?: string,
-      ) => Promise<Response>)(request, env, session?.sub, segments[0], segments[2], sessionEmail);
+      return handleMilestone(request, env, session?.sub, segments[0], segments[2], sessionEmail);
     }
     if (segments[1] === "revisions" && (segments.length === 2 || segments.length === 3)) {
       return handleRevisions(request, env, session?.sub, segments[0], segments[2]);

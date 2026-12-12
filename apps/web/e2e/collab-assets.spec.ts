@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { chromium, expect, webkit, type Page } from "@playwright/test";
-import { cloudBrowser, test } from "./cloud-worker.js";
+import { cloudBrowser, parseRequestJson, test } from "./cloud-worker.js";
 
 const desktop = { ...cloudBrowser, isMobile: false, hasTouch: false, viewport: { width: 1280, height: 800 } };
 test.use(desktop);
@@ -43,12 +43,12 @@ test("three different photos use individual collaboration frames and reopen inta
     const photo = await noisePng(writer, index + 1);
     const [frame, save] = await Promise.all([
       writer.waitForResponse((response) => response.url() === `${api}/collab` && response.request().method() === "POST" && (response.request().postDataJSON().updateB64?.length ?? 0) > 32 * 1024),
-      writer.waitForResponse((response) => response.url() === api && response.request().method() === "PUT" && Object.keys(response.request().postDataJSON().assets ?? {}).length === index + 1),
+      writer.waitForResponse((response) => response.url() === api && response.request().method() === "PUT" && Object.keys((parseRequestJson(response.request()) as { assets?: Record<string, unknown> } | null)?.assets ?? {}).length === index + 1),
       writer.locator('input[type="file"][accept*="image/png"]').setInputFiles(photo),
     ]);
     frames.push(frame.request().postDataJSON().updateB64.length);
     expect([frame.status(), save.status()]).toEqual([200, 200]);
-    const assets = save.request().postDataJSON().assets;
+    const assets = (parseRequestJson(save.request()) as { assets?: Record<string, unknown> }).assets;
     bytes = Buffer.byteLength(JSON.stringify(assets));
     const source = await topic(writer, title).locator('img[src^="data:image/"]').getAttribute("src");
     checksums.push(createHash("sha256").update(Buffer.from(source!.split(",")[1], "base64")).digest("hex"));

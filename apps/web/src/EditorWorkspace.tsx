@@ -24,11 +24,11 @@ import type { Session } from "./auth/shared.js";
 import type { InboxInvite } from "./api.js";
 import {
   type CollabAccessChangeEvent,
+  type CollabPeer,
+  type CollabSession,
   type CollabSyncMeta,
-  type ExtendedCollabSession,
-  type ExtendedPeerPresence,
   type PeerViewport,
-} from "./collab-api.js";
+} from "./drafts/collab.js";
 import { captureDbBookmark, dbBookmarkHeaders } from "./db-bookmark.js";
 import { lazyWithChunkRecovery } from "./chunk-recovery.js";
 import { NotificationInbox } from "./NotificationInbox.js";
@@ -95,6 +95,7 @@ interface EditorWorkspaceProps {
   onToggleSidebar: () => void;
   onRename: (id: string, title: string) => void;
   onRecoveredMap: (id: string, title: string) => void;
+  onCloudSynced?: (id: string) => void;
   onShare: () => void;
   onDuplicate?: () => Promise<void>;
   onDelete?: () => void;
@@ -153,6 +154,7 @@ function EditableEditor({
   onToggleSidebar,
   onRename,
   onRecoveredMap,
+  onCloudSynced,
   onShare,
   onDuplicate,
   onDelete,
@@ -173,7 +175,7 @@ function EditableEditor({
   const [loroReady, setLoroReady] = useState<{ ctor: typeof LoroSyncAdapter | null; loaded: boolean }>(
     () => cachedLoroState ?? { ctor: null, loaded: false },
   );
-  const [remotePeers, setRemotePeers] = useState<ExtendedPeerPresence[]>([]);
+  const [remotePeers, setRemotePeers] = useState<CollabPeer[]>([]);
   const [sync, setSync] = useState<SyncState>(() => ({
     label: t.sync.connectingLabel,
     detail: t.sync.connectingDetail,
@@ -213,7 +215,7 @@ function EditableEditor({
   const focusNonceRef = useRef(0);
   const lastFollowedViewportKeyRef = useRef("");
   const lastSentViewportRef = useRef<PeerViewport | null>(null);
-  const activeCollabSessionRef = useRef<ExtendedCollabSession | null>(null);
+  const activeCollabSessionRef = useRef<CollabSession | null>(null);
   const sessionUnsubsRef = useRef<Array<() => void>>([]);
   const mapAccessRef = useRef<MapAccess>(map.access);
   mapAccessRef.current = map.access;
@@ -338,13 +340,19 @@ function EditableEditor({
   const proposalRecoveryPersistence = useMemo(() => createProposalRecoveryPersistence(owner, map.id), [owner, map.id]);
   const savedDocumentRevision = useMemo(() => createSavedDocumentRevisionTracker(owner, map.id), [owner, map.id]);
 
+  const localOnlyRef = useRef(Boolean(map.localOnly));
+  localOnlyRef.current = Boolean(map.localOnly);
+  const onCloudSyncedRef = useRef(onCloudSynced);
+  onCloudSyncedRef.current = onCloudSynced;
+
   useEffect(() => {
     if (sync.status === "synced") {
       void chatPersistence.flushPending?.();
+      if (localOnlyRef.current) onCloudSyncedRef.current?.(map.id);
     }
-  }, [sync.status, chatPersistence]);
+  }, [sync.status, chatPersistence, map.id]);
 
-  const attachCollabSession = useCallback((nextSession: ExtendedCollabSession | null | undefined) => {
+  const attachCollabSession = useCallback((nextSession: CollabSession | null | undefined) => {
     const resolved = nextSession ?? null;
     if (activeCollabSessionRef.current === resolved) return;
     for (const unsub of sessionUnsubsRef.current) unsub();
@@ -352,41 +360,37 @@ function EditableEditor({
     activeCollabSessionRef.current = resolved;
     if (!resolved) return;
 
-    const initialMeta = resolved.getLastSyncMeta?.();
+    const initialMeta = resolved.getLastSyncMeta();
     if (initialMeta) setSyncMeta(initialMeta);
 
-    if (typeof resolved.onSyncMeta === "function") {
-      const unsubMeta = resolved.onSyncMeta((meta: CollabSyncMeta) => {
-        setSyncMeta(meta);
-        if (meta.myRole === "viewer" && mapAccessRef.current !== "viewer") {
-          setPermissionChange({ kind: "downgraded", nextRole: "viewer" });
-          setForcedReadOnly(true);
-          setPresenting(false);
-          liveRef.current?.session?.close();
-        }
-      });
-      sessionUnsubsRef.current.push(unsubMeta);
-    }
+    const unsubMeta = resolved.onSyncMeta((meta: CollabSyncMeta) => {
+      setSyncMeta(meta);
+      if (meta.myRole === "viewer" && mapAccessRef.current !== "viewer") {
+        setPermissionChange({ kind: "downgraded", nextRole: "viewer" });
+        setForcedReadOnly(true);
+        setPresenting(false);
+        liveRef.current?.session?.close();
+      }
+    });
+    sessionUnsubsRef.current.push(unsubMeta);
 
-    if (typeof resolved.onAccessChanged === "function") {
-      const unsubAccess = resolved.onAccessChanged((event: CollabAccessChangeEvent) => {
-        if (event.kind === "revoked" || event.nextRole === null) {
-          setPermissionChange({ kind: "revoked", nextRole: null });
-          setForcedReadOnly(true);
-          setPresenting(false);
-          liveRef.current?.session?.close();
-        } else if (event.nextRole === "viewer" && mapAccessRef.current !== "viewer") {
-          setPermissionChange({ kind: "downgraded", nextRole: "viewer" });
-          setForcedReadOnly(true);
-          setPresenting(false);
-          liveRef.current?.session?.close();
-        }
-      });
-      sessionUnsubsRef.current.push(unsubAccess);
-    }
+    const unsubAccess = resolved.onAccessChanged((event: CollabAccessChangeEvent) => {
+      if (event.kind === "revoked" || event.nextRole === null) {
+        setPermissionChange({ kind: "revoked", nextRole: null });
+        setForcedReadOnly(true);
+        setPresenting(false);
+        liveRef.current?.session?.close();
+      } else if (event.nextRole === "viewer" && mapAccessRef.current !== "viewer") {
+        setPermissionChange({ kind: "downgraded", nextRole: "viewer" });
+        setForcedReadOnly(true);
+        setPresenting(false);
+        liveRef.current?.session?.close();
+      }
+    });
+    sessionUnsubsRef.current.push(unsubAccess);
 
     if (lastSentViewportRef.current) {
-      resolved.setLocalViewport?.(lastSentViewportRef.current);
+      resolved.setLocalViewport(lastSentViewportRef.current);
     }
   }, []);
 
@@ -468,15 +472,15 @@ function EditableEditor({
     const open = (adapter: SyncAdapter) => {
       setInitial((old) => ({ adapter, key: (old?.key ?? 0) + 1 }));
       queueMicrotask(() => {
-        if (active) attachCollabSession(liveRef.current?.session as ExtendedCollabSession | undefined);
+        if (active) attachCollabSession(liveRef.current?.session);
       });
     };
     const handlers = {
       open,
       peers: (peers: PeerPresence[]) => {
         if (!active) return;
-        setRemotePeers(peers as ExtendedPeerPresence[]);
-        attachCollabSession(liveRef.current?.session as ExtendedCollabSession | undefined);
+        setRemotePeers(peers as CollabPeer[]);
+        attachCollabSession(liveRef.current?.session);
       },
       refresh: () => current.refreshLive(),
       change: (doc: MindmapDocument, remote: boolean) => {
@@ -484,13 +488,16 @@ function EditableEditor({
         else current.edit(doc);
         onRename(map.id, mapTitle(doc));
       },
-      sessionChanged: (nextSession: ExtendedCollabSession | undefined) => {
+      sessionChanged: (nextSession: CollabSession | undefined) => {
         if (active) attachCollabSession(nextSession);
       },
     };
     const live: LiveDraft | null = loroReady.ctor
       ? new LiveDraft(loroReady.ctor, owner, map.id, displayName, handlers, soloPrivateRef.current)
       : null;
+    if (live && localOnlyRef.current) {
+      live.markNewLocalSeed(true);
+    }
     const trackedCloud = savedDocumentRevision.trackStorage({
       readCloud: live?.read ?? DEFAULT_STORAGE.readCloud,
       writeCloud:
@@ -538,7 +545,7 @@ function EditableEditor({
       .start()
       .then(() => {
         if (active) {
-          attachCollabSession(live?.session as ExtendedCollabSession | undefined);
+          attachCollabSession(live?.session);
           setWorkspaceReady(true);
         }
       })
@@ -598,8 +605,7 @@ function EditableEditor({
   const handleViewportChange = useCallback(
     (viewport: { x: number; y: number; scale: number; sheetId: string }) => {
       lastSentViewportRef.current = viewport;
-      const extSession = liveRef.current?.session as ExtendedCollabSession | undefined;
-      extSession?.setLocalViewport?.(viewport);
+      liveRef.current?.session?.setLocalViewport(viewport);
       if (followingPeerId && !applyingFollowViewportRef.current) {
         // Local user manually moved the camera; cancel follow mode automatically.
         setFollowingPeerId(null);
@@ -609,11 +615,10 @@ function EditableEditor({
   );
 
   const handleAiStreamingActiveChange = useCallback((active: boolean) => {
-    const extSession = liveRef.current?.session as ExtendedCollabSession | undefined;
-    extSession?.setAiBurstActive?.(active);
+    liveRef.current?.session?.setAiBurstActive(active);
   }, []);
 
-  const jumpToPeer = useCallback((peer: ExtendedPeerPresence) => {
+  const jumpToPeer = useCallback((peer: CollabPeer) => {
     if (peer.viewport && Number.isFinite(peer.viewport.x) && Number.isFinite(peer.viewport.y) && peer.viewport.scale > 0) {
       applyingFollowViewportRef.current = true;
       followNonceRef.current += 1;
@@ -668,10 +673,10 @@ function EditableEditor({
     setPresenting((prev) => {
       const next = !prev;
       if (next) setFollowingPeerId(null);
-      const extSession = liveRef.current?.session as ExtendedCollabSession | undefined;
-      extSession?.setPresenting?.(next);
+      const session = liveRef.current?.session;
+      session?.setPresenting(next);
       if (next && lastSentViewportRef.current) {
-        extSession?.setLocalViewport?.(lastSentViewportRef.current);
+        session?.setLocalViewport(lastSentViewportRef.current);
       }
       return next;
     });
@@ -679,8 +684,7 @@ function EditableEditor({
 
   useEffect(() => {
     return () => {
-      const extSession = liveRef.current?.session as ExtendedCollabSession | undefined;
-      extSession?.setPresenting?.(false);
+      liveRef.current?.session?.setPresenting(false);
     };
   }, []);
 

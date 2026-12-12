@@ -52,7 +52,7 @@ test("two editors see live presence, presenter spotlight, follow mode, real-time
     await expect(peer.getByText(/collab-owner is presenting/i)).toBeVisible({ timeout: 15_000 });
     await peer.getByRole("button", { name: "Follow", exact: true }).click();
     await expect(peer.getByText(/Following collab-owner/i)).toBeVisible();
-    await owner.getByRole("button", { name: "Stop presenting" }).click();
+    await owner.getByRole("button", { name: "Stop presenting" }).first().click();
     await peer.getByRole("button", { name: "Stop following" }).click();
 
     // 2. Real-time Node Comments with @mention autocomplete & live update WITHOUT manual refresh
@@ -120,7 +120,7 @@ test("workspace ownership transfer, map duplication, activity feed, and version 
   const createSpace = owner.getByRole("dialog", { name: "New Workspace" });
   await createSpace.getByLabel("Workspace name").fill("Strategy Team");
   await createSpace.getByRole("button", { name: "Create Workspace" }).click();
-  await expect(owner.getByRole("heading", { name: /Strategy Team/ })).toBeVisible({ timeout: 15_000 });
+  await expect(owner.getByRole("heading", { level: 1, name: /Strategy Team/ })).toBeVisible({ timeout: 15_000 });
   const workspaceUrl = owner.url();
 
   // Create a map inside the workspace
@@ -137,7 +137,7 @@ test("workspace ownership transfer, map duplication, activity feed, and version 
   // Version History shows human-readable author email
   await owner.getByRole("button", { name: "History", exact: true }).click();
   const history = owner.getByRole("dialog", { name: /Version History/i });
-  await expect(history.getByText(/ws-owner@example\.test/)).toBeVisible({ timeout: 15_000 });
+  await expect(history.getByText(/ws-owner@example\.test/).first()).toBeVisible({ timeout: 15_000 });
   await history.getByRole("button", { name: "Close" }).click();
 
   // Duplicate map from workspace library into Personal space
@@ -166,7 +166,7 @@ test("workspace ownership transfer, map duplication, activity feed, and version 
     const nextOwner = await cloud.openPage(nextCtx, "next-owner");
     await nextOwner.goto(`${cloud.origin}/app/shared`);
     await nextOwner.locator(".lm-inbox-card").getByRole("button", { name: "Accept" }).click();
-    await expect(nextOwner.getByRole("heading", { name: /Strategy Team/ })).toBeVisible({ timeout: 15_000 });
+    await expect(nextOwner.getByRole("heading", { level: 1, name: /Strategy Team/ })).toBeVisible({ timeout: 15_000 });
 
     await owner.getByRole("button", { name: "Share", exact: true }).click();
     await expect(shareSpace.getByText("next-owner@example.test")).toBeVisible({ timeout: 15_000 });
@@ -176,7 +176,7 @@ test("workspace ownership transfer, map duplication, activity feed, and version 
     await expect(confirmTransfer).toBeHidden({ timeout: 15_000 });
 
     // Previous owner is now a joined editor (Share & Delete workspace buttons replaced by Leave workspace)
-    await expect(owner.getByRole("button", { name: "Leave workspace" })).toBeVisible({ timeout: 15_000 });
+    await expect(owner.getByRole("button", { name: "Leave workspace", exact: true })).toBeVisible({ timeout: 15_000 });
     await nextOwner.reload();
     await expect(nextOwner.getByRole("button", { name: "Share", exact: true })).toBeVisible({ timeout: 15_000 });
   } finally {

@@ -21,6 +21,7 @@ import { invalidatePublicLinkKv, syncPublicLinkKv } from "./public-links.js";
 import { knownRevision, snapshotResponse } from "./snapshot-response.js";
 import type { RequestMetrics } from "./metrics.js";
 import { assertCompatibleDocumentWrite } from "./document-compatibility.js";
+import { recordActivity } from "./activity.js";
 
 const workspaceHeader = "X-Loomind-Workspace";
 const MAX_REVISIONS_PER_MAP = 20;
@@ -455,12 +456,20 @@ export async function handleRestore(request: Request, env: Env, subject: string 
       UPDATE mindmaps
       SET deleted_at = NULL, deleted_by = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
       WHERE id = ? AND owner = ? AND deleted_at IS NOT NULL
-      RETURNING public_view_grant AS publicViewGrant
-    `).bind(id, subject).first<{ publicViewGrant: string | null }>();
+      RETURNING title, workspace_id AS workspaceId, public_view_grant AS publicViewGrant
+    `).bind(id, subject).first<{ title: string; workspaceId: string | null; publicViewGrant: string | null }>();
     if (!restored) throw new HttpError(404, "回收站中未找到该导图或无权恢复。");
-    if (restored.publicViewGrant) {
-      await syncPublicLinkKv(env, db, id);
-    }
+    await Promise.all([
+      ...(restored.publicViewGrant ? [syncPublicLinkKv(env, db, id)] : []),
+      recordActivity(db, {
+        workspaceId: restored.workspaceId,
+        mindmapId: id,
+        actorSub: subject,
+        actorEmail: actorEmail?.trim().toLowerCase() ?? null,
+        action: "map_restored",
+        targetName: restored.title,
+      }),
+    ]);
     return json({ restored: true, id, asCopy: false });
   }
 
@@ -493,7 +502,18 @@ export async function handleRestore(request: Request, env: Env, subject: string 
     ...writeDocumentStorage(db, newId, token, 1, packed),
     revInsert,
   ]);
-  await syncKnowledgeIndex(db, newId, doc).catch(() => {});
+  await Promise.all([
+    syncKnowledgeIndex(db, newId, doc).catch(() => {}),
+    recordActivity(db, {
+      workspaceId: targetWorkspace,
+      mindmapId: newId,
+      actorSub: subject,
+      actorEmail: actorEmail?.trim().toLowerCase() ?? null,
+      action: "map_restored",
+      targetName: packed.indexTitle,
+      detail: { asCopy: true, sourceMapId: id },
+    }),
+  ]);
   return json({ restored: true, id: newId, title: packed.indexTitle, workspaceId: targetWorkspace, asCopy: true }, 201);
 }
 
@@ -503,7 +523,7 @@ export async function handleMilestone(
   subject: string | undefined,
   id: string,
   revParam: string,
-  _actorEmail?: string,
+  actorEmail?: string,
 ) {
   if (request.method !== "POST") return json({ error: "请求方法不支持。" }, 405, [], { Allow: "POST" });
   if (!subject) throw new HttpError(401, "登录已过期，请重新登录后同步。");
@@ -527,6 +547,19 @@ export async function handleMilestone(
     )
   `).bind(rawName || null, isMilestone, id, revision, subject, subject, subject, subject).run();
   if (!res.meta.changes) throw new HttpError(404, "导图或历史版本不可用，或无权标记里程碑。");
+  if (isMilestone) {
+    const mapMeta = await db.prepare("SELECT title, workspace_id AS workspaceId FROM mindmaps WHERE id = ?")
+      .bind(id).first<{ title: string; workspaceId: string | null }>().catch(() => null);
+    await recordActivity(db, {
+      workspaceId: mapMeta?.workspaceId ?? null,
+      mindmapId: id,
+      actorSub: subject,
+      actorEmail: actorEmail?.trim().toLowerCase() ?? null,
+      action: "milestone_created",
+      targetName: rawName,
+      detail: { revision, mapTitle: mapMeta?.title ?? null },
+    });
+  }
   return json({ revision, milestoneName: rawName || null, isMilestone: Boolean(isMilestone) });
 }
 

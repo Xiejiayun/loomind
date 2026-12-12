@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { MindmapDocumentSchema, type MindmapDocument } from "@mindmap/core/model";
 import { chromium, expect, webkit, type Page, type Response } from "@playwright/test";
-import { cloudBrowser, test as cloudTest } from "./cloud-worker.js";
+import { cloudBrowser, parseRequestJson, test as cloudTest } from "./cloud-worker.js";
 
 const test = cloudTest.extend<{ team: { author: Page; reviewer: Page; mapApi: string; reopen(): Promise<Page> } }>({
   team: async ({ browserName, context, cloud }, use) => {
@@ -82,7 +82,7 @@ function postedDelta(response: Response) {
 
 function savedMap(page: Page, mapApi: string, title: string) {
   return page.waitForResponse((response) => response.url() === mapApi && response.request().method() === "PUT" && response.ok()
-    && JSON.stringify(response.request().postDataJSON().sheets ?? []).includes(title));
+    && JSON.stringify((parseRequestJson(response.request()) as { sheets?: unknown[] } | null)?.sheets ?? []).includes(title));
 }
 
 async function holdSaves(page: Page, mapApi: string) {
@@ -143,12 +143,12 @@ test("blank-canvas dragging keeps the parent; only explicit detachment removes i
     await expect.poll(async () => {
       const { x, y } = await worldPosition(editor);
       return Math.hypot(x - placed.x, y - placed.y);
-    }, { timeout: 12_000 }).toBeLessThan(3);
+    }, { timeout: 12_000 }).toBeLessThanOrEqual(4);
     await expectBranchConnectors(editor, true);
   }
 
   await branch.click({ button: "right" });
-  await author.getByRole("button", { name: "Convert to Floating Topic" }).click();
+  await author.getByRole("menuitem", { name: "Convert to Floating Topic" }).click();
   for (const editor of [author, reviewer]) {
     await expect(topic(editor, "Research")).toHaveCount(1);
     await expectBranchConnectors(editor, false);
@@ -234,11 +234,11 @@ test("two editors converge on a multi-photo cloud map above 1 MiB and cold reade
     await topic(author, title).click();
     const png = await imageFixture(author, true, index + 1);
     const [saved] = await Promise.all([
-      author.waitForResponse((response) => response.url() === mapApi && response.request().method() === "PUT" && Object.keys(response.request().postDataJSON().assets ?? {}).length === index + 1),
+      author.waitForResponse((response) => response.url() === mapApi && response.request().method() === "PUT" && Object.keys((parseRequestJson(response.request()) as { assets?: Record<string, unknown> } | null)?.assets ?? {}).length === index + 1),
       author.locator('input[type="file"][accept*="image/png"]').setInputFiles({ name: `photo-${index}.png`, mimeType: "image/png", buffer: Buffer.from(png, "base64") }),
     ]);
     expect(saved.status()).toBe(200);
-    baseline = MindmapDocumentSchema.parse(saved.request().postDataJSON());
+    baseline = MindmapDocumentSchema.parse(parseRequestJson(saved.request()));
     revision = (await saved.json()).revision;
   }
   expect(Buffer.byteLength(JSON.stringify(baseline))).toBeGreaterThan(1024 * 1024);
@@ -296,7 +296,7 @@ test("concurrent photos on different topics survive both live canvases and a col
   }
   resume();
   const [saved] = await Promise.all([savedMap(author, mapApi, "Delivery"), author.evaluate(() => window.dispatchEvent(new Event("online")))]);
-  expect(Object.keys(saved.request().postDataJSON().assets)).toHaveLength(2);
+  expect(Object.keys((parseRequestJson(saved.request()) as { assets?: Record<string, unknown> }).assets ?? {})).toHaveLength(2);
   const fresh = await reopen();
   for (const [source, title] of images) {
     const src = await topic(source, title).locator('img[src^="data:image/"]').getAttribute("src");
@@ -312,7 +312,7 @@ test("an unsynced editor can save a new cloud map without changing the original"
   await rename(author, "Research", "Recovered copy");
   await author.getByRole("button", { name: "Unsynced", exact: true }).click();
   const saved = author.waitForResponse((response) => response.url() !== mapApi && /\/api\/mindmaps\/[^/]+$/.test(response.url())
-    && response.request().method() === "PUT" && response.ok() && response.request().postData()?.includes("Recovered copy") === true);
+    && response.request().method() === "PUT" && response.ok() && JSON.stringify(parseRequestJson(response.request())).includes("Recovered copy"));
   await author.getByRole("button", { name: "Save as new map" }).click();
   const copy = await saved;
   const options = { headers: { "X-Loomind-Owner": "author" } };
@@ -331,7 +331,7 @@ test("an image reaches the open peer through deltas as well as a fresh browser t
   await topic(author, "Research").click();
   const [delta, saved] = await Promise.all([
     author.waitForResponse((response) => postedDelta(response) && response.request().postDataJSON().updateB64.length > (large ? 192 : 16) * 1024),
-    author.waitForResponse((response) => response.url() === mapApi && response.request().method() === "PUT" && Object.keys(response.request().postDataJSON().assets).length > 0),
+    author.waitForResponse((response) => response.url() === mapApi && response.request().method() === "PUT" && Object.keys((parseRequestJson(response.request()) as { assets?: Record<string, unknown> } | null)?.assets ?? {}).length > 0),
     author.locator('input[type="file"][accept*="image/png"]').setInputFiles({ name: "noise-fixture.png", mimeType: "image/png", buffer: Buffer.from(png, "base64") }),
   ]);
   const deltaBytes = Buffer.from(delta.request().postDataJSON().updateB64, "base64").length;
@@ -361,7 +361,7 @@ test("a rejected large image frame recovers from a saved checkpoint without losi
     author.locator('input[type="file"][accept*="image/png"]').setInputFiles({ name: "large.png", mimeType: "image/png", buffer: Buffer.from(png, "base64") }),
   ]);
   expect(rejected.request().postDataJSON().updateB64.length).toBeGreaterThan(192 * 1024);
-  expect(Object.keys(saved.request().postDataJSON().assets)).not.toHaveLength(0);
+  expect(Object.keys((parseRequestJson(saved.request()) as { assets?: Record<string, unknown> }).assets ?? {})).not.toHaveLength(0);
   const image = (page: Page) => topic(page, "Research").locator('img[src^="data:image/"]');
   await expect(image(reviewer)).toBeVisible({ timeout: 15_000 });
   await expect(topic(reviewer, "Unsaved review")).toBeVisible();

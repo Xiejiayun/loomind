@@ -86,10 +86,11 @@ function PublicLinkControls({ id }: { id: string }) {
   </section>;
 }
 
-export function ShareDialog({ target, onClose, onMemberCountChange, onOwnershipTransferred }: {
+export function ShareDialog({ target, onClose, onMemberCountChange, onShareActivity, onOwnershipTransferred }: {
   target: ShareTarget | null;
   onClose: () => void;
   onMemberCountChange?: (target: ShareTarget, count: number) => void;
+  onShareActivity?: (target: ShareTarget, hasActiveShare: boolean) => void;
   onOwnershipTransferred?: (workspaceId: string, newOwnerEmail: string | null) => void;
 }) {
   const { locale, t } = useI18n();
@@ -116,6 +117,8 @@ export function ShareDialog({ target, onClose, onMemberCountChange, onOwnershipT
   const targetName = target?.name;
   const onMemberCountChangeRef = useRef(onMemberCountChange);
   onMemberCountChangeRef.current = onMemberCountChange;
+  const onShareActivityRef = useRef(onShareActivity);
+  onShareActivityRef.current = onShareActivity;
 
   useEffect(() => {
     const node = dialog.current;
@@ -143,7 +146,9 @@ export function ShareDialog({ target, onClose, onMemberCountChange, onOwnershipT
           setMembers(nextMembers);
           setDirectInvites(nextDirect);
           if (targetName !== undefined) {
-            onMemberCountChangeRef.current?.({ type: targetType, id: targetId, name: targetName }, nextMembers.length);
+            const targetObj = { type: targetType, id: targetId, name: targetName };
+            onMemberCountChangeRef.current?.(targetObj, nextMembers.length);
+            onShareActivityRef.current?.(targetObj, nextMembers.length > 0 || nextLinks.length > 0 || nextDirect.length > 0);
           }
         }
       })
@@ -164,6 +169,7 @@ export function ShareDialog({ target, onClose, onMemberCountChange, onOwnershipT
     try {
       const invite = await createDirectShare(target.type, target.id, email, role);
       setDirectInvites((current) => [invite, ...current.filter((item) => item.id !== invite.id)]);
+      onShareActivityRef.current?.(target, true);
       setInviteEmail("");
       setDirectNotice(t.shareDialog.directSent(invite.email));
     } catch (reason) {
@@ -193,6 +199,7 @@ export function ShareDialog({ target, onClose, onMemberCountChange, onOwnershipT
       const link = await createShare(target.type, target.id, role);
       setCreated(link);
       setLinks((current) => [link, ...current]);
+      onShareActivityRef.current?.(target, true);
     } catch (reason) { setError(reason instanceof Error ? reason.message : t.shareDialog.createError); }
     finally { setBusy(false); }
   }

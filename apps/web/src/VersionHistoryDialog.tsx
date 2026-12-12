@@ -14,9 +14,6 @@ import { getWebMessages, useI18n } from "./i18n.js";
 import { MapThumbnail } from "./MapThumbnail.js";
 import type { UiTheme } from "./ui.js";
 
-type RevisionSummaryWithEmail = MindmapRevisionSummary & { savedByEmail?: string | null };
-type RevisionSnapshotWithEmail = MindmapRevisionSnapshot & { savedByEmail?: string | null };
-
 function countDocumentTopics(doc: MindmapDocument): number {
   return doc.sheets.reduce((sum, s) => sum + collectAllTopics(s).size, 0);
 }
@@ -44,9 +41,9 @@ export function VersionHistoryDialog({
 }) {
   const { locale, t } = useI18n();
   const dialog = useRef<HTMLDialogElement>(null);
-  const [revisions, setRevisions] = useState<RevisionSummaryWithEmail[]>([]);
+  const [revisions, setRevisions] = useState<MindmapRevisionSummary[]>([]);
   const [selectedRev, setSelectedRev] = useState<number | null>(null);
-  const [snapshot, setSnapshot] = useState<RevisionSnapshotWithEmail | null>(null);
+  const [snapshot, setSnapshot] = useState<MindmapRevisionSnapshot | null>(null);
   const [loadingList, setLoadingList] = useState(false);
   const [loadingSnap, setLoadingSnap] = useState(false);
   const [showDiff, setShowDiff] = useState(false);

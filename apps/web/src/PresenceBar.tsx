@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { Eye, EyeOff, Presentation, Radio, Users, X } from "lucide-react";
 import { collectAllTopics, hex8ToCss, richTextToPlainText, type MindmapDocument } from "@mindmap/core";
 import type { ExtendedPeerPresence } from "./collab-api.js";
@@ -75,6 +76,55 @@ export function PresenceBar({
     if (!firstId) return null;
     return topicTitles.get(firstId) ?? null;
   };
+
+  const floatingBanners = (
+    <>
+      {followedPeer && (
+        <div className="lm-collab-floating-pill is-following" role="status" aria-live="polite">
+          <span
+            className="lm-collab-pill-dot"
+            style={{ backgroundColor: hex8ToCss(followedPeer.color) }}
+            aria-hidden="true"
+          />
+          <span>{t.editorWorkspace.followingPeer(followedPeer.name)}</span>
+          <button
+            type="button"
+            className="lm-collab-pill-action"
+            onClick={() => onToggleFollowPeer(null)}
+          >
+            {t.editorWorkspace.stopFollowing}
+          </button>
+        </div>
+      )}
+
+      {!followedPeer && presenting && (
+        <div className="lm-collab-floating-pill is-presenting" role="status" aria-live="polite">
+          <Radio size={13} aria-hidden="true" />
+          <span>{t.editorWorkspace.presentingSelfBanner}</span>
+          <button type="button" className="lm-collab-pill-action" onClick={onTogglePresenting}>
+            {t.editorWorkspace.presentStop}
+          </button>
+        </div>
+      )}
+
+      {!followedPeer && !presenting && activePresenter && (
+        <div className="lm-collab-floating-pill is-presenter-invite" role="status" aria-live="polite">
+          <Presentation size={13} aria-hidden="true" />
+          <span>{t.editorWorkspace.presenterActiveBanner(activePresenter.name)}</span>
+          <button
+            type="button"
+            className="lm-collab-pill-action is-primary"
+            onClick={() => {
+              onToggleFollowPeer(activePresenter.peerId);
+              onJumpToPeer(activePresenter);
+            }}
+          >
+            {t.editorWorkspace.followPresenterBtn}
+          </button>
+        </div>
+      )}
+    </>
+  );
 
   return (
     <div ref={wrapRef} className="lm-presence-wrap">
@@ -211,50 +261,9 @@ export function PresenceBar({
         </div>
       )}
 
-      {followedPeer && (
-        <div className="lm-collab-floating-pill is-following" role="status" aria-live="polite">
-          <span
-            className="lm-collab-pill-dot"
-            style={{ backgroundColor: hex8ToCss(followedPeer.color) }}
-            aria-hidden="true"
-          />
-          <span>{t.editorWorkspace.followingPeer(followedPeer.name)}</span>
-          <button
-            type="button"
-            className="lm-collab-pill-action"
-            onClick={() => onToggleFollowPeer(null)}
-          >
-            {t.editorWorkspace.stopFollowing}
-          </button>
-        </div>
-      )}
-
-      {!followedPeer && presenting && (
-        <div className="lm-collab-floating-pill is-presenting" role="status" aria-live="polite">
-          <Radio size={13} aria-hidden="true" />
-          <span>{t.editorWorkspace.presentingSelfBanner}</span>
-          <button type="button" className="lm-collab-pill-action" onClick={onTogglePresenting}>
-            {t.editorWorkspace.presentStop}
-          </button>
-        </div>
-      )}
-
-      {!followedPeer && !presenting && activePresenter && (
-        <div className="lm-collab-floating-pill is-presenter-invite" role="status" aria-live="polite">
-          <Presentation size={13} aria-hidden="true" />
-          <span>{t.editorWorkspace.presenterActiveBanner(activePresenter.name)}</span>
-          <button
-            type="button"
-            className="lm-collab-pill-action is-primary"
-            onClick={() => {
-              onToggleFollowPeer(activePresenter.peerId);
-              onJumpToPeer(activePresenter);
-            }}
-          >
-            {t.editorWorkspace.followPresenterBtn}
-          </button>
-        </div>
-      )}
+      {typeof document !== "undefined"
+        ? createPortal(floatingBanners, wrapRef.current?.closest(".lm-theme") ?? document.body)
+        : floatingBanners}
     </div>
   );
 }

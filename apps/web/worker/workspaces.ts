@@ -183,7 +183,7 @@ export async function handleDuplicateMindmap(
   const copyTitle = requestedTitle || `${sourceTitle} (Copy)`.slice(0, 120);
 
   const doc = await unpackDocument(env, db, mapId, source.document);
-  const packed = await packDocument(env, JSON.stringify(doc), copyTitle);
+  const packed = await packDocument(env, JSON.stringify(doc), copyTitle, doc);
   const newId = crypto.randomUUID();
   const saveToken = crypto.randomUUID();
   const normalizedEmail = email?.trim().toLowerCase() ?? null;

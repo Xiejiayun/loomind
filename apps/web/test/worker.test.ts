@@ -8,6 +8,7 @@ import { createRichText, getTemplate } from "@mindmap/core";
 import { LoroSyncAdapter } from "@mindmap/core/loro";
 import worker from "../worker/auth.js";
 import { clearProviderCapabilityCache, summarizePromptTopic } from "../worker/ai-providers.js";
+import { clearSearchCache } from "../worker/ai-search.js";
 import { extractSheetsArrayJson } from "../worker/document-storage.js";
 import { DRAFT_LIMIT, LIVE_HEADER, OWNER_HEADER, type LiveCheckpoint } from "../src/drafts/shared.js";
 import { captureMetrics } from "./fixtures/metrics.js";
@@ -662,6 +663,7 @@ describe("Pro AI API (authenticated LLM + gateway search)", () => {
   }
   beforeEach(async () => {
     clearProviderCapabilityCache();
+    clearSearchCache();
     proModel.mockReset();
     await env.DB.prepare("DELETE FROM ai_usage_daily").run();
   });

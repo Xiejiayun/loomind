@@ -1,12 +1,12 @@
 import { expect, type Page } from "@playwright/test";
 import { getTemplate, richTextToPlainText } from "@mindmap/core";
 import { MindmapDocumentSchema } from "@mindmap/core/model";
-import { cloudBrowser, test } from "./cloud-worker.js";
+import { cloudBrowser, parseRequestJson, test } from "./cloud-worker.js";
 
 test.use(cloudBrowser);
 
 async function saveNewMap(page: Page, create: () => Promise<void>) {
-  const saved = page.waitForResponse((response) => response.request().method() === "PUT" && /\/api\/mindmaps\/[^/]+$/.test(response.url()) && Array.isArray(response.request().postDataJSON().sheets));
+  const saved = page.waitForResponse((response) => response.request().method() === "PUT" && /\/api\/mindmaps\/[^/]+$/.test(response.url()) && Array.isArray((parseRequestJson(response.request()) as { sheets?: unknown[] } | null)?.sheets));
   await create();
   const response = await saved;
   expect(response.status()).toBe(200);

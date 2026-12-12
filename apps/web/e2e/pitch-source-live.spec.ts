@@ -1,5 +1,5 @@
 import { chromium, expect, webkit } from "@playwright/test";
-import { cloudBrowser, test } from "./cloud-worker.js";
+import { cloudBrowser, parseRequestJson, test } from "./cloud-worker.js";
 import { confirmImport, openFileDialog } from "./fixtures.js";
 import { chartBackup } from "./pitch-chart-helpers.js";
 import { readBinarySynced, verifySyncedBinaryPersistence } from "./pitch-persistence-helpers.js";
@@ -23,7 +23,7 @@ test("real paired clients retain a stale complete-content draft after remote edi
   await author.getByRole("button", { name: "Create blank map", exact: true }).click(); expect((await created).status()).toBe(200);
   const importing = await openFileDialog(author, "Import"); const doc = sourceEditorFixture();
   const imported = author.waitForResponse(response => response.request().method() === "PUT" && /\/api\/mindmaps\/[^/]+$/.test(response.url())
-    && JSON.stringify(response.request().postDataJSON()).includes(doc.sheets[0].pitchDeck!.deckId));
+    && JSON.stringify(parseRequestJson(response.request())).includes(doc.sheets[0].pitchDeck!.deckId));
   await importing.locator("input[type=file]").setInputFiles({ name: "SYNTHETIC-shared-pitch.loomind.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(doc)) });
   await confirmImport(importing); await expect(importing).toBeHidden(); expect((await imported).status()).toBe(200);
   const before = await chartBackup(author, testInfo, "live-shared-before");

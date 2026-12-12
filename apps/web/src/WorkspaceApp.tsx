@@ -424,7 +424,7 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
       aiInput = recoveredNewerDocument || acknowledged.preservedNewerDraft || acknowledged.syncedRevision > revision ? undefined : { ...sourcePayload, sourceTask: task };
       pendingSourceSeedRef.current = null;
     }
-    openCreatedMap(id, mapTitle(document), workspaceId, aiInput);
+    openCreatedMap(id, mapTitle(document), workspaceId, aiInput, sourcePayload ? undefined : { localOnly: true });
   }
 
   const triggerFileImport = useCallback((workspaceId: string | null) => {
@@ -459,12 +459,21 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
     }
   }
 
-  function openCreatedMap(id: string, title: string, workspaceId: string | null, aiInput?: string | InitialAiPayload) {
+  function openCreatedMap(
+    id: string,
+    title: string,
+    workspaceId: string | null,
+    aiInput?: string | InitialAiPayload,
+    options?: { localOnly?: boolean },
+  ) {
     const payload: InitialAiPayload | undefined =
       typeof aiInput === "string"
         ? (aiInput.trim() ? { prompt: aiInput } : undefined)
         : aiInput;
-    setMaps((current) => [{ id, title, updatedAt: new Date().toISOString(), workspaceId, access: "owner" }, ...current]);
+    setMaps((current) => [
+      { id, title, updatedAt: new Date().toISOString(), workspaceId, access: "owner", ...(options?.localOnly ? { localOnly: true } : {}) },
+      ...current,
+    ]);
     setActiveWorkspaceId(workspaceId);
     setPendingAiPayload(payload);
     setAutoOpenAiMapId(id);
@@ -510,6 +519,14 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
     const copy = await duplicateMindmap(owner, map.id, { workspaceId });
     openCreatedMap(copy.id, copy.title, copy.workspaceId);
   }
+
+  const markMapCloudSynced = useCallback((syncedId: string) => {
+    setMaps((current) =>
+      current.some((item) => item.id === syncedId && item.localOnly)
+        ? current.map((item) => (item.id === syncedId ? { ...item, localOnly: false } : item))
+        : current,
+    );
+  }, []);
 
   const handleMapAccessChanged = useCallback((targetMapId: string, nextAccess: MindmapSummary["access"] | null) => {
     if (nextAccess === null) {
@@ -781,6 +798,7 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
               onToggleSidebar={toggleSidebar}
               onRename={rename}
               onRecoveredMap={(id, title) => openCreatedMap(id, title, null)}
+              onCloudSynced={markMapCloudSynced}
               onShare={() => setShareTarget({ type: "mindmap", id: activeMap.id, name: activeMap.title })}
               onDuplicate={!activeMap.localOnly ? () => duplicateMap(activeMap, activeMap.workspaceId) : undefined}
               onDelete={activeMap.access === "owner" ? () => requestDeleteMap(activeMap) : undefined}
@@ -893,8 +911,17 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
           onMemberCountChange={(target, count) => {
             if (target.type === "workspace") {
               setWorkspaces((current) => current.map((space) => space.id === target.id ? { ...space, memberCount: count } : space));
-            } else {
-              setMaps((current) => current.map((item) => item.id === target.id ? { ...item, shared: count > 0 || Boolean(item.workspaceId) } : item));
+            } else if (count > 0) {
+              setMaps((current) => current.map((item) => item.id === target.id ? { ...item, shared: true } : item));
+            }
+          }}
+          onShareActivity={(target, hasActiveShare) => {
+            if (target.type === "mindmap") {
+              setMaps((current) =>
+                current.map((item) =>
+                  item.id === target.id ? { ...item, shared: hasActiveShare || Boolean(item.workspaceId) } : item,
+                ),
+              );
             }
           }}
           onOwnershipTransferred={handleWorkspaceOwnershipTransferred}

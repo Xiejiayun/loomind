@@ -1,6 +1,14 @@
+import { gunzipSync } from "node:zlib";
 import { randomBytes } from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { test as base, type BrowserContext, type Page } from "@playwright/test";
+import { test as base, type BrowserContext, type Page, type Request as PwRequest } from "@playwright/test";
+
+export function parseRequestJson(request: PwRequest): unknown {
+  const buf = request.postDataBuffer();
+  if (!buf) return null;
+  const raw = buf.length >= 2 && buf[0] === 0x1f && buf[1] === 0x8b ? gunzipSync(buf) : buf;
+  return JSON.parse(raw.toString("utf8"));
+}
 import { SignJWT } from "jose";
 import { createTestHarness } from "wrangler";
 

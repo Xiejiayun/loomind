@@ -1,5 +1,6 @@
 import React, { useId, useMemo, useRef } from "react";
 import {
+  buildBezierSvgPath,
   EDGE_LABEL_FONT_SIZE,
   EDGE_LABEL_FONT_WEIGHT,
   EDGE_LABEL_LINE_HEIGHT,
@@ -270,12 +271,17 @@ export const SvgLayer: React.FC<SvgLayerProps> = React.memo(
       return layout.tableCells.filter((c) => c.value && boxIntersectsRect(c.box, vMinX, vMinY, vMaxX, vMaxY));
     }, [layout.tableCells, cullRect]);
 
-    const { staticEdges, ghostEdges } = useMemo(() => {
+    const { staticEdges, ghostEdges, stretchedEdge } = useMemo(() => {
       if (!dragGhostOffset || !draggedSubtreeIds || draggedSubtreeIds.size === 0) {
-        return { staticEdges: visibleEdges, ghostEdges: null as LayoutEdge[] | null };
+        return {
+          staticEdges: visibleEdges,
+          ghostEdges: null as LayoutEdge[] | null,
+          stretchedEdge: null as LayoutEdge | null,
+        };
       }
       const stat: LayoutEdge[] = [];
       const ghost: LayoutEdge[] = [];
+      let incoming: LayoutEdge | null = null;
       for (let i = 0; i < visibleEdges.length; i++) {
         const edge = visibleEdges[i];
         const fromIn = draggedSubtreeIds.has(edge.fromId);
@@ -284,11 +290,38 @@ export const SvgLayer: React.FC<SvgLayerProps> = React.memo(
           ghost.push(edge);
         } else if (!toIn) {
           stat.push(edge);
+        } else if (!incoming) {
+          // Stretch the parent -> dragged-root connector live using O(1) endpoint math
+          // (zero LayoutEngine.place() calls during pointermove).
+          const fromNode = layout.nodes.get(edge.fromId);
+          const toNode = layout.nodes.get(edge.toId);
+          if (fromNode && toNode) {
+            const pBox = fromNode.contentBox;
+            const cBox = {
+              x: toNode.contentBox.x + dragGhostOffset.dx,
+              y: toNode.contentBox.y + dragGhostOffset.dy,
+              width: toNode.contentBox.width,
+              height: toNode.contentBox.height,
+            };
+            const pCx = pBox.x + pBox.width / 2;
+            const pCy = pBox.y + pBox.height / 2;
+            const cCx = cBox.x + cBox.width / 2;
+            const cCy = cBox.y + cBox.height / 2;
+            const horizontal = Math.abs(cCx - pCx) >= Math.abs(cCy - pCy) * 0.65;
+            const x0 = horizontal ? (cCx >= pCx ? pBox.x + pBox.width : pBox.x) : pCx;
+            const y0 = horizontal ? pCy : cCy >= pCy ? pBox.y + pBox.height : pBox.y;
+            const x3 = horizontal ? (cCx >= pCx ? cBox.x : cBox.x + cBox.width) : cCx;
+            const y3 = horizontal ? cCy : cCy >= pCy ? cBox.y : cBox.y + cBox.height;
+            incoming = {
+              ...edge,
+              fillPath: undefined,
+              svgPath: buildBezierSvgPath(x0, y0, x3, y3, horizontal),
+            };
+          }
         }
-        // Incoming parent->draggedRoot edge is omitted during ghost drag while the node floats smoothly
       }
-      return { staticEdges: stat, ghostEdges: ghost };
-    }, [visibleEdges, dragGhostOffset, draggedSubtreeIds]);
+      return { staticEdges: stat, ghostEdges: ghost, stretchedEdge: incoming };
+    }, [visibleEdges, dragGhostOffset, draggedSubtreeIds, layout.nodes]);
 
     const edgeLabelBgHex = canvasBgColor ?? (isDarkCanvas ? "#0F172AFF" : "#FFFFFFFF");
     const edgeLabelBgCss = hex8ToCss(edgeLabelBgHex);
@@ -476,28 +509,41 @@ export const SvgLayer: React.FC<SvgLayerProps> = React.memo(
               />
             ),
           )}
+          {stretchedEdge && (
+            <path
+              key={stretchedEdge.id}
+              d={stretchedEdge.svgPath}
+              fill="none"
+              stroke={hex8ToCss(stretchedEdge.color)}
+              strokeWidth={stretchedEdge.strokeWidth}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          )}
           {ghostEdges && ghostEdges.length > 0 && dragGhostOffset && (
-            <g
-              data-layer="drag-ghost-edges"
-              transform={`translate(${dragGhostOffset.dx} ${dragGhostOffset.dy})`}
-              opacity={0.78}
-            >
-              {ghostEdges.map((edge) =>
-                edge.fillPath ? (
-                  <path key={edge.id} d={edge.fillPath} fill={hex8ToCss(edge.color)} />
-                ) : (
-                  <path
-                    key={edge.id}
-                    d={edge.svgPath}
-                    fill="none"
-                    stroke={hex8ToCss(edge.color)}
-                    strokeWidth={edge.strokeWidth}
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  />
-                ),
-              )}
-            </g>
+            ghostEdges.map((edge) =>
+              edge.fillPath ? (
+                <path
+                  key={edge.id}
+                  d={edge.fillPath}
+                  fill={hex8ToCss(edge.color)}
+                  transform={`translate(${dragGhostOffset.dx} ${dragGhostOffset.dy})`}
+                  opacity={0.78}
+                />
+              ) : (
+                <path
+                  key={edge.id}
+                  d={edge.svgPath}
+                  fill="none"
+                  stroke={hex8ToCss(edge.color)}
+                  strokeWidth={edge.strokeWidth}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  transform={`translate(${dragGhostOffset.dx} ${dragGhostOffset.dy})`}
+                  opacity={0.78}
+                />
+              ),
+            )
           )}
           {labeledVisibleEdges.map((edge) => {
             const labelLines = edge.labelLines && edge.labelLines.length > 0 ? edge.labelLines : [edge.label!];

@@ -127,6 +127,8 @@ const IDLE_BACKOFF_MS = 60_000;
 const SOLO_ACTIVE_POLL_MS = 30_000;
 const SOLO_IDLE_POLL_MS = 60_000;
 const VIEWPORT_THROTTLE_MS = 350;
+const PRESENCE_HEARTBEAT_MS = 12_000;
+const PRESENCE_TTL_CLIENT_MS = 25_000;
 
 interface QueuedDelta {
   /** Stable checkpoint watermark; coalescing must not replace its identity. */
@@ -161,6 +163,7 @@ export class CollabSession {
   private localViewport: PeerViewport | null = null;
   private localPresenting = false;
   private lastViewportSentAt = 0;
+  private lastPresenceSentAt = 0;
   private aiBurstActive = false;
   private peerMap = new Map<string, CollabPeer>();
   private unsubAdapter: (() => void) | null = null;
@@ -710,7 +713,9 @@ export class CollabSession {
   private async postUpdate(updateB64: string | null): Promise<"ok" | "retry" | "drop_frame" | "fatal"> {
     if (this.closed) return "fatal";
     try {
-      this.lastViewportSentAt = Date.now();
+      const now = Date.now();
+      this.lastViewportSentAt = now;
+      this.lastPresenceSentAt = now;
       const res = await fetch(`/api/mindmaps/${this.mapId}/collab`, {
         method: "POST",
         credentials: "same-origin",
@@ -829,6 +834,17 @@ export class CollabSession {
         if (Array.isArray(data.peers)) {
           this.mergeServerPeers(data.peers);
         }
+        // Keep presence fresh on the server while peers are online or presenting,
+        // otherwise mindmap_presence expires after 20s when a user stops moving.
+        const remotePeers = this.getRemotePeers();
+        if (
+          !this.closed &&
+          !this.isSoloThrottled() &&
+          (remotePeers.length > 0 || this.localPresenting) &&
+          Date.now() - this.lastPresenceSentAt >= PRESENCE_HEARTBEAT_MS
+        ) {
+          this.schedulePush(50);
+        }
       } else if ((res.status === 409 || res.status === 403 || res.status === 404) && !this.closed) {
         if (res.status === 403 || res.status === 404) {
           this.pushHalted = true;
@@ -908,7 +924,7 @@ export class CollabSession {
   private getRemotePeers(): CollabPeer[] {
     const now = Date.now();
     return Array.from(this.peerMap.values()).filter(
-      (p) => p.peerId !== this.peerId && now - p.updatedAt <= 25_000,
+      (p) => p.peerId !== this.peerId && now - p.updatedAt <= PRESENCE_TTL_CLIENT_MS,
     );
   }
 
