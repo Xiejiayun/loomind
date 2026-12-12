@@ -142,6 +142,25 @@ function collectCollapsibleTopics(root: MindmapTopic): { topics: Array<{ id: str
   return { topics, anyExpanded };
 }
 
+export function buildExpandCollapseAllBatch(
+  sheetId: string,
+  root: MindmapTopic,
+): Extract<import("@loomind/core").MindmapCommand, { type: "batch" }> | null {
+  const { topics, anyExpanded } = collectCollapsibleTopics(root);
+  const targetCollapsed = anyExpanded;
+  const toUpdate = topics.filter((item) => item.collapsed !== targetCollapsed);
+  if (toUpdate.length === 0) return null;
+  return {
+    type: "batch",
+    commands: toUpdate.map((item) => ({
+      type: "topic/toggleCollapse" as const,
+      sheetId,
+      topicId: item.id,
+      collapsed: targetCollapsed,
+    })),
+  };
+}
+
 export const OutlinerView: React.FC<OutlinerViewProps> = ({
   isDark = false,
   variant = "full",
@@ -374,16 +393,8 @@ export const OutlinerView: React.FC<OutlinerViewProps> = ({
   );
 
   const handleToggleExpandAll = () => {
-    const targetCollapsed = anyExpanded;
-    const toUpdate = collapsibleTopics.filter((item) => item.collapsed !== targetCollapsed);
-    if (toUpdate.length === 0) return;
-    const coalesceKey = `outline-toggle-all:${Date.now()}`;
-    for (const item of toUpdate) {
-      dispatch(
-        { type: "topic/toggleCollapse", sheetId: sheet.id, topicId: item.id, collapsed: targetCollapsed },
-        { coalesceKey },
-      );
-    }
+    const batch = buildExpandCollapseAllBatch(sheet.id, sheet.rootTopic);
+    if (batch) dispatch(batch);
   };
 
   const handleDragEnd = (event: DragEndEvent) => {

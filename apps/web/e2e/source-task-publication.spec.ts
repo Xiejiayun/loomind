@@ -2,7 +2,7 @@ import { expect } from "@playwright/test";
 import { sameDocument, type MindmapDocument } from "@mindmap/core/model";
 import { LoroSyncAdapter } from "@mindmap/core/loro";
 import { LIVE_HEADER } from "../src/drafts/shared.js";
-import { cloudBrowser, test } from "./cloud-worker.js";
+import { cloudBrowser, parseRequestJson, test } from "./cloud-worker.js";
 
 test.use({ ...cloudBrowser, isMobile: false, hasTouch: false, viewport: { width: 1400, height: 1000 } });
 
@@ -58,7 +58,7 @@ test("an existing map publishes its first source metadata only after a cloud che
   let deniedSaves = 0;
   await page.route(api, (route) => {
     const request = route.request();
-    if (request.method() === "PUT" && request.postDataJSON().sheets?.some((sheet: { sourceTask?: unknown }) => sheet.sourceTask) && denySaves) {
+    if (request.method() === "PUT" && (parseRequestJson(request) as { sheets?: Array<{ sourceTask?: unknown }> } | null)?.sheets?.some((sheet) => sheet.sourceTask) && denySaves) {
       deniedSaves += 1;
       return route.fulfill({ status: 503, json: { error: "The source checkpoint cannot be saved yet." } });
     }

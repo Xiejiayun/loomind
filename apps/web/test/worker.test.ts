@@ -8,6 +8,7 @@ import { createRichText, getTemplate } from "@mindmap/core";
 import { LoroSyncAdapter } from "@mindmap/core/loro";
 import worker from "../worker/auth.js";
 import { clearProviderCapabilityCache, summarizePromptTopic } from "../worker/ai-providers.js";
+import { clearSearchCache } from "../worker/ai-search.js";
 import { extractSheetsArrayJson } from "../worker/document-storage.js";
 import { DRAFT_LIMIT, LIVE_HEADER, OWNER_HEADER, type LiveCheckpoint } from "../src/drafts/shared.js";
 import { captureMetrics } from "./fixtures/metrics.js";
@@ -181,6 +182,10 @@ beforeAll(async () => {
   }
   const maintenanceIndexesMigration = await readFile(new URL("../migrations/0028_maintenance_indexes.sql", import.meta.url), "utf8");
   for (const statement of splitSql(maintenanceIndexesMigration)) {
+    await platform.env.DB.prepare(statement).run();
+  }
+  const teamCollabMigration = await readFile(new URL("../migrations/0030_team_collab_activity_and_author_email.sql", import.meta.url), "utf8");
+  for (const statement of splitSql(teamCollabMigration)) {
     await platform.env.DB.prepare(statement).run();
   }
   expect(await platform.env.DB.prepare("SELECT COUNT(*) AS count FROM ai_usage_daily WHERE bucket_key LIKE 'voice:%'").first<number>("count")).toBe(0);
@@ -658,6 +663,7 @@ describe("Pro AI API (authenticated LLM + gateway search)", () => {
   }
   beforeEach(async () => {
     clearProviderCapabilityCache();
+    clearSearchCache();
     proModel.mockReset();
     await env.DB.prepare("DELETE FROM ai_usage_daily").run();
   });
@@ -1224,14 +1230,27 @@ describe("Loro CRDT realtime collab API (updates & peer presence)", () => {
         INSERT INTO mindmap_crdt_updates (mindmap_id, peer_id, actor, update_b64) SELECT ?, 'fixture', 'retention-owner', ? FROM items`)
         .bind(count, mapId, "A".repeat(size)).run();
       const oldest = await db.prepare("SELECT MIN(seq) AS first FROM mindmap_crdt_updates WHERE mindmap_id = ?").bind(mapId).first<number>("first");
-      const push = await request(`mindmaps/${mapId}/collab`, "POST", owner, { peerId: "author", updateB64: nextFrame }, headers);
-      expect(push.status).toBe(200);
-      const { seq } = await push.json() as { seq: number };
-      const retained = await db.prepare("SELECT COUNT(*) AS count, MIN(seq) AS first, MAX(seq) AS latest FROM mindmap_crdt_updates WHERE mindmap_id = ?").bind(mapId).first();
-      expect(retained).toEqual({ count, first: oldest! + 1, latest: seq });
+      let seq = 0;
+      let pushedCount = 0;
+      // Pruning runs on every 10th frame (seq % 10 === 0) or for large frames (>128 KiB), so push until a prune boundary triggers.
+      for (let attempt = 0; attempt < 10; attempt += 1) {
+        const push = await request(`mindmaps/${mapId}/collab`, "POST", owner, { peerId: "author", updateB64: nextFrame }, headers);
+        expect(push.status).toBe(200);
+        seq = (await push.json() as { seq: number }).seq;
+        pushedCount += 1;
+        if (seq % 10 === 0 || nextFrame.length > 128 * 1024) break;
+      }
+      const retained = await db.prepare("SELECT COUNT(*) AS count, MIN(seq) AS first, MAX(seq) AS latest, SUM(COALESCE(byte_size, octet_length(update_b64))) AS bytes FROM mindmap_crdt_updates WHERE mindmap_id = ?").bind(mapId).first<{ count: number; first: number; latest: number; bytes: number }>();
+      // For byte-bound pruning, dropping 1 x 1.5 MiB frame creates headroom for all small pushed frames;
+      // for count-bound pruning (200), exactly `pushedCount` oldest frames are dropped.
+      const expectedPruned = size > 1024 ? 1 : pushedCount;
+      expect(retained).toMatchObject({ count: count + pushedCount - expectedPruned, first: oldest! + expectedPruned, latest: seq });
+      expect(retained!.bytes).toBeLessThanOrEqual(200 * 192 * 1024);
       previousMaps.push(mapId);
     }
-    expect(await platform.env.DB.prepare("SELECT COUNT(*) AS count FROM mindmap_crdt_updates WHERE mindmap_id = ?").bind(previousMaps[0]).first<number>("count")).toBe(25);
+    const firstMapRetained = await platform.env.DB.prepare("SELECT COUNT(*) AS count FROM mindmap_crdt_updates WHERE mindmap_id = ?").bind(previousMaps[0]).first<number>("count");
+    expect(firstMapRetained).toBeGreaterThanOrEqual(25);
+    expect(firstMapRetained).toBeLessThanOrEqual(34);
   });
 
   it("pages large valid deltas without skipping their causal predecessor and rejects frames above the row budget", async () => {

@@ -314,8 +314,8 @@ export function layoutHorizontalFlextree(
   // children can overlap that corridor in the depth axis (y) and tuck vertically into the fan
   // space between the parent and its outer children (since flextree only tracks the parent's own
   // height `xSize` across the corridor span, not the vertical envelope of the outgoing edge labels).
-  // Detect any sibling pair whose bounding envelopes collide with a labeled corridor and shift
-  // the later sibling subtree down cleanly.
+  // Use monotonic y-sorted sweep intervals to detect corridor collisions in O((U + L) log(U + L))
+  // instead of O(N^2) pairwise scanning across all descendants.
   if (!skipEdges && edgeLabelSizes.size > 0 && treeRoot.meta.subtreeHasLabeledCorridor) {
     interface SubtreeSpan {
       yStart: number;
@@ -369,6 +369,81 @@ export function layoutHorizontalFlextree(
         for (let i = 0; i < flex.children.length; i++) shiftSubtreeX(flex.children[i], dx);
       }
     };
+    // Build a compact bottom-envelope (maximum xMax per disjoint y-interval) from a list of spans
+    // in O(K log K), then query a sorted list of lower spans in O(U + L) linear sweep time!
+    interface YEnvelopeSeg {
+      yStart: number;
+      yEnd: number;
+      maxX: number;
+    }
+    const buildBottomEnvelope = (spans: SubtreeSpan[]): YEnvelopeSeg[] => {
+      if (spans.length === 0) return [];
+      const coords = new Array<number>(spans.length * 2);
+      for (let i = 0; i < spans.length; i++) {
+        coords[i * 2] = spans[i].yStart;
+        coords[i * 2 + 1] = spans[i].yEnd;
+      }
+      coords.sort((a, b) => a - b);
+      // Deduplicate coordinates
+      let uniqLen = 0;
+      for (let i = 0; i < coords.length; i++) {
+        if (uniqLen === 0 || coords[i] !== coords[uniqLen - 1]) {
+          coords[uniqLen++] = coords[i];
+        }
+      }
+      if (uniqLen < 2) return [];
+      const bucketCount = uniqLen - 1;
+      const bucketMax = new Float64Array(bucketCount);
+      bucketMax.fill(-Infinity);
+      // Binary search helper for coordinate index
+      const findIdx = (val: number): number => {
+        let lo = 0;
+        let hi = uniqLen - 1;
+        while (lo < hi) {
+          const mid = (lo + hi) >>> 1;
+          if (coords[mid] < val) lo = mid + 1;
+          else hi = mid;
+        }
+        return lo;
+      };
+      // For each span, update covered elementary intervals (typically 1-4 intervals per span)
+      for (let i = 0; i < spans.length; i++) {
+        const s = spans[i];
+        const from = findIdx(s.yStart);
+        const to = findIdx(s.yEnd);
+        for (let b = from; b < to; b++) {
+          if (s.xMax > bucketMax[b]) bucketMax[b] = s.xMax;
+        }
+      }
+      const segs: YEnvelopeSeg[] = [];
+      for (let b = 0; b < bucketCount; b++) {
+        const mx = bucketMax[b];
+        if (mx === -Infinity) continue;
+        const prev = segs.length > 0 ? segs[segs.length - 1] : undefined;
+        if (prev && prev.yEnd === coords[b] && prev.maxX === mx) {
+          prev.yEnd = coords[b + 1];
+        } else {
+          segs.push({ yStart: coords[b], yEnd: coords[b + 1], maxX: mx });
+        }
+      }
+      return segs;
+    };
+    const computeOverlapAgainstEnvelope = (env: YEnvelopeSeg[], lowerSorted: SubtreeSpan[]): number => {
+      if (env.length === 0 || lowerSorted.length === 0) return 0;
+      let needed = 0;
+      let ei = 0;
+      for (let li = 0; li < lowerSorted.length; li++) {
+        const l = lowerSorted[li];
+        while (ei < env.length && env[ei].yEnd <= l.yStart) ei += 1;
+        let k = ei;
+        while (k < env.length && env[k].yStart < l.yEnd) {
+          const overlap = env[k].maxX - l.xMin + 8;
+          if (overlap > needed) needed = overlap;
+          k += 1;
+        }
+      }
+      return needed;
+    };
     const separateCorridorSiblings = (flex: FastFlexNode<MindmapTopic, HorizontalFlexMeta>) => {
       if (!flex.meta.subtreeHasLabeledCorridor) return;
       const kids = flex.children;
@@ -376,32 +451,54 @@ export function layoutHorizontalFlextree(
       for (let i = 0; i < kids.length; i++) separateCorridorSiblings(kids[i]);
       if (kids.length < 2) return;
 
-      const prevNodes: SubtreeSpan[] = [];
-      const prevCorridors: SubtreeSpan[] = [];
-      collectSpans(kids[0], prevNodes, prevCorridors);
+      // Only collect full node/corridor spans for sibling groups that actually contain a corridor.
+      let anyCorridorSibling = false;
+      for (let i = 0; i < kids.length; i++) {
+        if (kids[i].meta.subtreeHasLabeledCorridor) {
+          anyCorridorSibling = true;
+          break;
+        }
+      }
+      if (!anyCorridorSibling) return;
+
+      // Maintain compact bottom envelopes instead of unbounded arrays so checking N siblings is O(N log N)
+      // instead of O(N^2) cumulative growth.
+      const prevNodeSpans: SubtreeSpan[] = [];
+      const prevCorridorSpans: SubtreeSpan[] = [];
+      collectSpans(kids[0], prevNodeSpans, prevCorridorSpans);
+      let prevNodeEnv = buildBottomEnvelope(prevNodeSpans);
+      let prevCorridorEnv = buildBottomEnvelope(prevCorridorSpans);
+
+      const mergeEnvelopeWithSpans = (base: YEnvelopeSeg[], added: SubtreeSpan[]): YEnvelopeSeg[] => {
+        if (added.length === 0) return base;
+        if (base.length === 0) return buildBottomEnvelope(added);
+        const combined = new Array<SubtreeSpan>(base.length + added.length);
+        for (let i = 0; i < base.length; i++) {
+          combined[i] = { yStart: base[i].yStart, yEnd: base[i].yEnd, xMin: 0, xMax: base[i].maxX };
+        }
+        for (let i = 0; i < added.length; i++) combined[base.length + i] = added[i];
+        return buildBottomEnvelope(combined);
+      };
 
       let totalShift = 0;
       for (let i = 1; i < kids.length; i++) {
         const curNodes: SubtreeSpan[] = [];
         const curCorridors: SubtreeSpan[] = [];
         collectSpans(kids[i], curNodes, curCorridors);
+        if (curNodes.length > 1) curNodes.sort((a, b) => a.yStart - b.yStart);
+        if (curCorridors.length > 1) curCorridors.sort((a, b) => a.yStart - b.yStart);
 
         let needed = 0;
-        const checkPair = (upperList: SubtreeSpan[], lowerList: SubtreeSpan[]) => {
-          for (let a = 0; a < upperList.length; a++) {
-            const u = upperList[a];
-            for (let b = 0; b < lowerList.length; b++) {
-              const l = lowerList[b];
-              if (u.yStart < l.yEnd && u.yEnd > l.yStart) {
-                const overlap = u.xMax - l.xMin + 8;
-                if (overlap > needed) needed = overlap;
-              }
-            }
-          }
-        };
-        checkPair(prevCorridors, curNodes);
-        checkPair(prevNodes, curCorridors);
-        checkPair(prevCorridors, curCorridors);
+        if (prevCorridorEnv.length > 0) {
+          const n1 = computeOverlapAgainstEnvelope(prevCorridorEnv, curNodes);
+          if (n1 > needed) needed = n1;
+          const n3 = computeOverlapAgainstEnvelope(prevCorridorEnv, curCorridors);
+          if (n3 > needed) needed = n3;
+        }
+        if (curCorridors.length > 0 && prevNodeEnv.length > 0) {
+          const n2 = computeOverlapAgainstEnvelope(prevNodeEnv, curCorridors);
+          if (n2 > needed) needed = n2;
+        }
 
         if (needed > 0) {
           shiftSubtreeX(kids[i], needed);
@@ -415,8 +512,8 @@ export function layoutHorizontalFlextree(
             curCorridors[k].xMax += needed;
           }
         }
-        for (let k = 0; k < curNodes.length; k++) prevNodes.push(curNodes[k]);
-        for (let k = 0; k < curCorridors.length; k++) prevCorridors.push(curCorridors[k]);
+        prevNodeEnv = mergeEnvelopeWithSpans(prevNodeEnv, curNodes);
+        prevCorridorEnv = mergeEnvelopeWithSpans(prevCorridorEnv, curCorridors);
       }
 
       // Re-center parent vertically over its adjusted children span
@@ -789,11 +886,51 @@ export function layoutHorizontalFlextree(
   }
 
   if (curveLabelGroups && curveLabelGroups.size > 0) {
-    // Materialize array once so EVERY labeled parent group iterates all placed nodes
-    // (previously Map.prototype.values() exhausted its single-use iterator on the 1st group!).
-    const allNodes = Array.from(nodesMap.values());
+    // Sort node boxes once by x-start (with prefix max-right) so each labeled group
+    // locates intersecting corridor nodes in O(log N + K) instead of O(G * N).
+    const nodeBoxes = new Array<LayoutBox>(nodesMap.size);
+    let idx = 0;
+    for (const node of nodesMap.values()) nodeBoxes[idx++] = node.box;
+    nodeBoxes.sort((a, b) => a.x - b.x);
+    const prefixMaxRight = new Float64Array(nodeBoxes.length);
+    let runningRight = -Infinity;
+    for (let i = 0; i < nodeBoxes.length; i++) {
+      const right = nodeBoxes[i].x + nodeBoxes[i].width;
+      if (right > runningRight) runningRight = right;
+      prefixMaxRight[i] = runningRight;
+    }
+    const queryNodesInXBand = (minX: number, maxX: number): LayoutBox[] => {
+      if (nodeBoxes.length === 0) return [];
+      // Find first index whose x >= maxX (upper bound exclusive)
+      let lo = 0;
+      let hi = nodeBoxes.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (nodeBoxes[mid].x < maxX) lo = mid + 1;
+        else hi = mid;
+      }
+      const upperIdx = lo;
+      const result: LayoutBox[] = [];
+      for (let i = upperIdx - 1; i >= 0; i--) {
+        if (prefixMaxRight[i] <= minX) break;
+        const nb = nodeBoxes[i];
+        if (nb.x + nb.width > minX) result.push(nb);
+      }
+      return result;
+    };
     for (const group of curveLabelGroups.values()) {
-      resolveHorizontalSiblingLabelCollisions(group, allNodes, EDGE_LABEL_SIBLING_GAP_Y);
+      let bandMinX = Infinity;
+      let bandMaxX = -Infinity;
+      for (let i = 0; i < group.length; i++) {
+        const box = group[i].edge.labelBox;
+        if (!box) continue;
+        if (box.x < bandMinX) bandMinX = box.x;
+        if (box.x + box.width > bandMaxX) bandMaxX = box.x + box.width;
+      }
+      const candidates = Number.isFinite(bandMinX)
+        ? queryNodesInXBand(bandMinX - 2, bandMaxX + 2)
+        : [];
+      resolveHorizontalSiblingLabelCollisions(group, candidates, EDGE_LABEL_SIBLING_GAP_Y);
     }
   }
 

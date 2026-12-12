@@ -94,7 +94,7 @@ export function resolveHorizontalSiblingLabelCollisions(
     minCenterX: number;
     maxCenterX: number;
   }>,
-  allNodes: Iterable<LayoutNode>,
+  allNodes: Iterable<LayoutNode | LayoutBox>,
   minGapY = EDGE_LABEL_SIBLING_GAP_Y,
 ): void {
   if (items.length === 0) return;
@@ -118,7 +118,7 @@ export function resolveHorizontalSiblingLabelCollisions(
   const corridorNodes: LayoutBox[] = [];
   if (Number.isFinite(bandMinX)) {
     for (const n of allNodes) {
-      const nb = n.box;
+      const nb = "box" in n ? n.box : n;
       if (nb.x + nb.width + 2 > bandMinX && nb.x - 2 < bandMaxX) {
         corridorNodes.push(nb);
       }

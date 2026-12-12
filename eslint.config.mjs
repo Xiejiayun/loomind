@@ -10,6 +10,7 @@ export default tseslint.config(
       "**/.tmp/**",
       "**/.temp/**",
       "**/.worktrees/**",
+      "**/.wrangler/**",
       "**/node_modules/**",
       "apps/web/worker/env.d.ts",
       "docs/**/*",

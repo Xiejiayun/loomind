@@ -2,7 +2,7 @@ import { getLocale } from "@mindmap/core/i18n";
 import { captureDbBookmark, dbBookmarkHeaders } from "./db-bookmark.js";
 import { getWebMessages } from "./i18n.js";
 import { OWNER_HEADER } from "./drafts/shared.js";
-import type { MindmapSummary } from "./drafts/shared.js";
+import type { MapAccess, MindmapSummary } from "./drafts/shared.js";
 import type { ReviewDetail, ReviewList } from "./drafts/reviews.js";
 import type { WorkspaceSummary } from "./workspace-groups.js";
 
@@ -18,6 +18,52 @@ export interface CreatedShare extends ShareSummary { token: string }
 export interface DirectShareSummary { id: string; type: "workspace" | "mindmap"; resourceId: string; email: string; role: "editor" | "viewer"; createdAt: string; expiresAt: string }
 export interface InboxInvite { id: string; type: "workspace" | "mindmap"; resourceId: string; name: string; role: "editor" | "viewer"; inviterEmail: string; createdAt: string; expiresAt: string }
 export interface ShareMember { subject: string; email: string | null; role: "editor" | "viewer" }
+export interface DirectoryMember {
+  subject: string;
+  email: string | null;
+  role: MapAccess;
+  isOwner: boolean;
+  source?: "owner" | "mindmap" | "workspace";
+}
+export type NotificationItemKind = "mention" | "review" | "invite";
+export interface NotificationItem {
+  id: string;
+  kind: NotificationItemKind;
+  mapId?: string;
+  mapTitle?: string;
+  workspaceId?: string;
+  workspaceName?: string;
+  resourceType?: "workspace" | "mindmap";
+  resourceId?: string;
+  inviteId?: string;
+  inviteRole?: "editor" | "viewer";
+  threadId?: number;
+  sheetId?: string;
+  topicId?: string;
+  topicTitle?: string;
+  author: string;
+  excerpt: string;
+  createdAt: string;
+  read: boolean;
+}
+export interface NotificationInboxResponse {
+  items: NotificationItem[];
+  unreadCount: number;
+  unreadMentions: number;
+  unreadReviews: number;
+  pendingInvites: number;
+}
+export interface ActivityItem {
+  id: string;
+  workspaceId: string | null;
+  mindmapId: string | null;
+  actorSub: string;
+  actorEmail: string | null;
+  action: string;
+  targetName: string | null;
+  detail: Record<string, unknown> | null;
+  createdAt: string;
+}
 export interface InvitePreview { type: "workspace" | "mindmap"; id: string; name: string; role: "editor" | "viewer"; expiresAt: string }
 
 export class ApiError extends Error {
@@ -43,8 +89,8 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return body as T;
 }
 
-function send<T>(path: string, value: unknown, method = "POST") {
-  return request<T>(path, { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(value) });
+function send<T>(path: string, value: unknown, method = "POST", headers?: Record<string, string>) {
+  return request<T>(path, { method, headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify(value) });
 }
 
 export const bootstrapWorkspace = (owner: string) =>
@@ -72,6 +118,44 @@ export const deleteWorkspace = (workspaceId: string, options?: { trashOwnedMaps?
   );
 export const leaveWorkspace = (workspaceId: string) => send<{ left: boolean }>(`/api/workspaces/${encodeURIComponent(workspaceId)}/leave`, {});
 export const moveMindmap = (workspaceId: string, mindmapId: string) => send<{ workspaceId: string | null }>(`/api/workspaces/${encodeURIComponent(workspaceId)}/mindmaps`, { mindmapId });
+export const transferWorkspaceOwnership = (workspaceId: string, newOwnerSubject: string) =>
+  send<{ transferred: boolean; workspaceId: string; newOwnerSubject: string; newOwnerEmail: string | null }>(
+    `/api/workspaces/${encodeURIComponent(workspaceId)}/transfer-ownership`,
+    { newOwnerSubject },
+  );
+export const duplicateMindmap = (
+  owner: string,
+  mapId: string,
+  options?: { workspaceId?: string | null; title?: string },
+) =>
+  send<{ id: string; title: string; workspaceId: string | null; revision: number }>(
+    `/api/mindmaps/${encodeURIComponent(mapId)}/duplicate`,
+    options ?? {},
+    "POST",
+    { [OWNER_HEADER]: owner },
+  );
+export const listMindmapMembers = (mapId: string) =>
+  request<DirectoryMember[]>(`/api/mindmaps/${encodeURIComponent(mapId)}/members`);
+export const listWorkspaceMembers = (workspaceId: string) =>
+  request<DirectoryMember[]>(`/api/workspaces/${encodeURIComponent(workspaceId)}/members`);
+export const listWorkspaceActivity = (workspaceId: string, limit?: number) =>
+  request<ActivityItem[]>(
+    `/api/workspaces/${encodeURIComponent(workspaceId)}/activity${limit ? `?limit=${limit}` : ""}`,
+  );
+export const listMindmapActivity = (mapId: string, limit?: number) =>
+  request<ActivityItem[]>(
+    `/api/mindmaps/${encodeURIComponent(mapId)}/activity${limit ? `?limit=${limit}` : ""}`,
+  );
+export const listNotifications = (options?: { limit?: number; unreadOnly?: boolean }) => {
+  const params = new URLSearchParams();
+  if (options?.limit) params.set("limit", String(options.limit));
+  if (options?.unreadOnly) params.set("unreadOnly", "1");
+  const q = params.toString();
+  return request<NotificationInboxResponse>(q ? `/api/notifications?${q}` : "/api/notifications");
+};
+export const markNotificationsRead = (options?: { mapId?: string; all?: boolean }) =>
+  send<{ read: boolean; updatedMaps: number }>("/api/notifications/read", options ?? { all: true });
+
 export const createShare = (type: "workspace" | "mindmap", resourceId: string, role: "viewer" | "editor") =>
   send<CreatedShare>("/api/shares", { type, resourceId, role });
 export const listShares = (type: "workspace" | "mindmap", resourceId: string) =>
@@ -112,18 +196,30 @@ export function nodeReviewApi(owner: string, mapId: string) {
     method, headers: { ...headers, "Content-Type": "application/json" }, body: JSON.stringify(value),
   });
   return {
-    list: (cursor?: number, status?: "all" | "open" | "resolved") => {
+    list: (cursor?: number, status?: "all" | "open" | "resolved", sinceId?: number) => {
       const params = new URLSearchParams();
       if (cursor) params.set("cursor", String(cursor));
       if (status && status !== "all") params.set("status", status);
+      if (sinceId !== undefined && sinceId >= 0) params.set("sinceId", String(sinceId));
       const q = params.toString();
       return request<ReviewList>(q ? `${path}?${q}` : path, { headers });
     },
     markRead: () => write<{ read: boolean }>(`${path}/read`, "POST", {}),
     detail: (id: number, cursor?: number) => request<ReviewDetail>(`${path}/${id}${page(cursor)}`, { headers }),
     create: (sheetId: string, topicId: string, body: string) => write<{ id: number }>(path, "POST", { sheetId, topicId, body }),
-    reply: (id: number, body: string) => write(`${path}/${id}`, "POST", { body }),
-    resolve: (id: number, resolved: boolean) => write(`${path}/${id}`, "PATCH", { resolved }),
-    policy: (viewersCanComment: boolean) => write(path, "PATCH", { viewersCanComment }),
+    reply: (id: number, body: string) => write<{ id: number }>(`${path}/${id}`, "POST", { body }),
+    resolve: (id: number, resolved: boolean) => write<{ id: number }>(`${path}/${id}`, "PATCH", { resolved }),
+    editThread: (id: number, body: string) =>
+      write<{ id: number; body: string; editedAt: string; mentions: string[] }>(`${path}/${id}`, "PATCH", { body }),
+    deleteThread: (id: number) => request<{ deleted: boolean; id: number }>(`${path}/${id}`, { method: "DELETE", headers }),
+    editReply: (threadId: number, replyId: number, body: string) =>
+      write<{ id: number; body: string; editedAt: string; mentions: string[] }>(
+        `${path}/${threadId}/replies/${replyId}`,
+        "PATCH",
+        { body },
+      ),
+    deleteReply: (threadId: number, replyId: number) =>
+      request<{ deleted: boolean; id: number }>(`${path}/${threadId}/replies/${replyId}`, { method: "DELETE", headers }),
+    policy: (viewersCanComment: boolean) => write<{ viewersCanComment: boolean }>(path, "PATCH", { viewersCanComment }),
   };
 }

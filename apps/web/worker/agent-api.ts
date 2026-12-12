@@ -21,6 +21,7 @@ import {
 } from "@mindmap/core";
 import { MAP_ID, mapTitle } from "../src/drafts/shared.js";
 import { REVIEW_BODY_LIMIT } from "../src/drafts/reviews.js";
+import { recordActivity } from "./activity.js";
 import { authenticateApiToken } from "./api-tokens.js";
 import { replaceCheckpoint } from "./checkpoints.js";
 import { pruneOrphanContentBlobs, upsertContentBlobStatement } from "./content-storage.js";
@@ -31,6 +32,20 @@ import { accessibleMindmapsListSql, database, mapAccessSql, mindmapPermission, v
 import { syncPublicLinkKv } from "./public-links.js";
 
 const MAX_REVISIONS_PER_MAP = 20;
+const ACTIVE_EDITOR_PRESENCE_TTL_MS = 20_000;
+
+function isMissingColumnError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return /no such column|has no column named/i.test(msg);
+}
+
+function parseIfMatchRevision(header: string | null): number | null {
+  if (!header) return null;
+  const trimmed = header.trim();
+  const match = /^"?([1-9]\d{0,14})"?$/.exec(trimmed);
+  if (!match) throw new HttpError(412, "If-Match 版本号格式无效。");
+  return Number(match[1]);
+}
 
 const VALID_STRUCTURES = new Set<MindmapStructure>([
   "mindmap", "logic", "org", "brace", "indented", "timeline", "fishbone", "treeTable", "matrix",
@@ -304,14 +319,33 @@ export async function handleAgentApi(
       const saveToken = crypto.randomUUID();
       const packed = await packDocument(env, JSON.stringify(doc), title);
 
-      await db.batch([
+      const agentEmail = email ? `${email} (Agent)` : "Loomind Agent";
+      const runCreate = (withEmailCol: boolean) => db.batch([
         db.prepare("INSERT INTO mindmaps (id, owner, title, revision, document, save_token, checkpoint_token, content_bytes) VALUES (?, ?, ?, 1, ?, ?, ?, ?)")
           .bind(id, subject, packed.indexTitle, packed.stored, saveToken, saveToken, packed.bytes),
         ...writeDocumentStorage(db, id, saveToken, 1, packed),
-        db.prepare("INSERT INTO mindmap_revisions (mindmap_id, revision, title, document, saved_by) VALUES (?, 1, ?, ?, ?)")
-          .bind(id, packed.indexTitle, packed.stored, subject),
+        withEmailCol
+          ? db.prepare("INSERT INTO mindmap_revisions (mindmap_id, revision, title, document, saved_by, saved_by_email) VALUES (?, 1, ?, ?, ?, ?)")
+              .bind(id, packed.indexTitle, packed.stored, subject, agentEmail)
+          : db.prepare("INSERT INTO mindmap_revisions (mindmap_id, revision, title, document, saved_by) VALUES (?, 1, ?, ?, ?)")
+              .bind(id, packed.indexTitle, packed.stored, subject),
       ]);
-      await syncKnowledgeIndex(db, id, doc).catch(() => {});
+      try {
+        await runCreate(true);
+      } catch (err) {
+        if (!isMissingColumnError(err)) throw err;
+        await runCreate(false);
+      }
+      await Promise.all([
+        syncKnowledgeIndex(db, id, doc).catch(() => {}),
+        recordActivity(db, {
+          mindmapId: id,
+          actorSub: subject,
+          actorEmail: agentEmail,
+          action: "agent_map_created",
+          targetName: packed.indexTitle,
+        }),
+      ]);
       return json({
         id,
         title: packed.indexTitle,
@@ -340,6 +374,7 @@ export async function handleAgentApi(
   // POST /api/v1/maps/:id/commands
   if (segments.length === 2 && segments[1] === "commands" && request.method === "POST") {
     requireWrite();
+    const expectedRevision = parseIfMatchRevision(request.headers.get("If-Match"));
     const permit = await mindmapPermission(db, subject, mapId);
     if (!permit || (permit.access !== "owner" && permit.access !== "editor")) {
       throw new HttpError(403, "没有编辑该导图的权限。");
@@ -349,9 +384,52 @@ export async function handleAgentApi(
       throw new HttpError(400, "请提供 ops 命令数组。");
     }
     const rawOps = (body as { ops: unknown[] }).ops.slice(0, 40);
+    const force = (body as { force?: unknown }).force === true;
 
     const row = await visibleMindmap(db, subject, mapId);
     if (!row) throw new HttpError(404, "导图不存在。");
+
+    // Optional If-Match optimistic concurrency precondition for external Agents.
+    if (expectedRevision !== null && expectedRevision !== row.revision) {
+      return json(
+        {
+          error: "版本不匹配，云端导图已更新，请重新读取后重试。",
+          code: "revision_mismatch",
+          expectedRevision,
+          currentRevision: row.revision,
+        },
+        412,
+      );
+    }
+
+    // Check for active live editors in the room so external non-CRDT Agent writes never silently clobber active human sessions.
+    if (!force) {
+      const cutoff = Date.now() - ACTIVE_EDITOR_PRESENCE_TTL_MS;
+      const activePeers = await db.prepare(`
+        SELECT p.peer_id AS peerId, p.display_name AS name, p.actor, p.updated_at AS updatedAt
+        FROM mindmap_presence p
+        LEFT JOIN mindmaps m ON m.id = p.mindmap_id
+        LEFT JOIN workspaces w ON w.id = m.workspace_id
+        LEFT JOIN workspace_members wm ON wm.workspace_id = m.workspace_id AND wm.subject = p.actor
+        LEFT JOIN mindmap_members mm ON mm.mindmap_id = p.mindmap_id AND mm.subject = p.actor
+        WHERE p.mindmap_id = ? AND p.updated_at >= ?
+          AND (m.owner = p.actor OR w.owner = p.actor OR wm.role = 'editor' OR mm.role = 'editor')
+        ORDER BY p.updated_at DESC
+        LIMIT 10
+      `).bind(mapId, cutoff).all<{ peerId: string; name: string; actor: string; updatedAt: number }>();
+      if (activePeers.results.length > 0) {
+        return json(
+          {
+            error: "当前有活跃协作者正在编辑该导图，为避免覆盖实时协作会话，请稍后重试或携带 force: true。",
+            code: "active_live_editors",
+            currentRevision: row.revision,
+            activeEditors: activePeers.results.map((p) => ({ peerId: p.peerId, name: p.name, updatedAt: p.updatedAt })),
+          },
+          409,
+        );
+      }
+    }
+
     const currentDoc = await unpackDocument(env, db, mapId, row.document);
     const adapter = new LocalImmerSyncAdapter(currentDoc);
     const report = applyAgentOps(adapter, currentDoc.activeSheetId, rawOps);
@@ -364,7 +442,9 @@ export async function handleAgentApi(
     const packed = await packDocument(env, JSON.stringify(nextDoc), nextTitle);
     const saveToken = crypto.randomUUID();
     const nextRevision = row.revision + 1;
-    const [updated] = await db.batch([
+    const agentEmail = email ? `${email} (Agent)` : "Loomind Agent";
+
+    const runAgentWrite = (withEmailCol: boolean) => db.batch([
       db.prepare(`
         UPDATE mindmaps AS m
         SET document = ?, title = ?, save_token = ?, checkpoint_token = ?, content_bytes = ?,
@@ -381,12 +461,26 @@ export async function handleAgentApi(
         WHERE mindmap_id = ? AND room IS NOT NULL
           AND EXISTS (SELECT 1 FROM mindmaps WHERE id = ? AND save_token = ?)
       `).bind(mapId, mapId, saveToken),
-      db.prepare(`
-        INSERT INTO mindmap_revisions (mindmap_id, revision, title, document, saved_by)
-        SELECT id, revision, title, document, ? FROM mindmaps WHERE id = ? AND save_token = ?
-      `).bind(subject, mapId, saveToken),
+      withEmailCol
+        ? db.prepare(`
+            INSERT INTO mindmap_revisions (mindmap_id, revision, title, document, saved_by, saved_by_email)
+            SELECT id, revision, title, document, ?, ? FROM mindmaps WHERE id = ? AND save_token = ?
+          `).bind(subject, agentEmail, mapId, saveToken)
+        : db.prepare(`
+            INSERT INTO mindmap_revisions (mindmap_id, revision, title, document, saved_by)
+            SELECT id, revision, title, document, ? FROM mindmaps WHERE id = ? AND save_token = ?
+          `).bind(subject, mapId, saveToken),
       ...(nextRevision > MAX_REVISIONS_PER_MAP ? pruneRevisionsStatements(db, mapId, saveToken, MAX_REVISIONS_PER_MAP) : []),
     ]);
+
+    let updatedResults: D1Result[];
+    try {
+      updatedResults = await runAgentWrite(true);
+    } catch (err) {
+      if (!isMissingColumnError(err)) throw err;
+      updatedResults = await runAgentWrite(false);
+    }
+    const [updated] = updatedResults;
     if (!updated.meta.changes) {
       if (packed.blob?.storageBackend === "r2") {
         await db.batch([upsertContentBlobStatement(db, packed.blob)]).catch(() => {});
@@ -396,6 +490,15 @@ export async function handleAgentApi(
     await Promise.all([
       syncKnowledgeIndex(db, mapId, nextDoc).catch(() => {}),
       syncPublicLinkKv(env, db, mapId),
+      recordActivity(db, {
+        workspaceId: permit.workspaceId,
+        mindmapId: mapId,
+        actorSub: subject,
+        actorEmail: agentEmail,
+        action: "agent_commands_applied",
+        targetName: packed.indexTitle,
+        detail: { revision: nextRevision, appliedCount: report.appliedCount, addedNodes: report.addedNodes, updatedNodes: report.updatedNodes },
+      }),
       ...(nextRevision > MAX_REVISIONS_PER_MAP ? [pruneOrphanContentBlobs(env, db, { minAgeMs: 0, limit: 16, includeR2: false }).catch(() => {})] : []),
     ]);
     return json({

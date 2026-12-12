@@ -26,8 +26,8 @@ function collectedEvents() {
   return { events, emit };
 }
 function expectCompleted(events: ReturnType<typeof collectedEvents>["events"]) {
-  expect(events).toContainEqual({ event: "map_patch", data: { partial: output } });
-  expect(events).toContainEqual({ event: "done", data: { summary: "完成", appliedCount: 1 } });
+  expect(events).toContainEqual({ event: "map_patch", data: expect.objectContaining({ partial: output }) });
+  expect(events).toContainEqual({ event: "done", data: expect.objectContaining({ summary: "完成", appliedCount: 1 }) });
 }
 
 afterEach(() => vi.unstubAllGlobals());

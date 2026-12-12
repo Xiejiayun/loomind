@@ -3,7 +3,7 @@ import type { MindmapDocument } from "@mindmap/core/model";
 import type { AiStreamRequest } from "../../../packages/ai/src/protocol.js";
 import type { MindmapIntentSpec } from "../../../packages/ai/src/intent.js";
 import { LIVE_HEADER } from "../src/drafts/shared.js";
-import { cloudBrowser, test } from "./cloud-worker.js";
+import { cloudBrowser, parseRequestJson, test } from "./cloud-worker.js";
 
 test.use({ ...cloudBrowser, isMobile: false, hasTouch: false, viewport: { width: 1400, height: 1000 } });
 
@@ -51,7 +51,7 @@ test("source seed retry preserves map, task and document after a lost save ackno
     if (request.method() !== "PUT") return route.fallback();
     const headers = request.headers();
     if (headers[LIVE_HEADER.toLowerCase()] === "seed") checkpointSeedFeatures.push(headers["x-loomind-document-features"]);
-    const document = request.postDataJSON() as MindmapDocument;
+    const document = parseRequestJson(request) as MindmapDocument;
     if (headers["if-match"] !== '"0"' || document.format !== "mindmap-document") return route.fallback();
     writes.push({ url: request.url(), document, features: headers["x-loomind-document-features"] });
     mapId = path.split("/").at(-1);

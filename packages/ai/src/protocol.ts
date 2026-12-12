@@ -539,7 +539,7 @@ export type AiStreamEvent =
   | { event: "outline_draft"; data: AiOutlineDraftEventData }
   | { event: "plan"; data: AiExecutionPlan }
   | { event: "step"; data: AiExecutionStep }
-  | { event: "map_patch"; data: { partial: DeepPartial<AiMindmapStream> } }
+  | { event: "map_patch"; data: { partial: DeepPartial<AiMindmapStream>; qualityRepaired?: boolean } }
   | { event: "commands"; data: { ops: AiSafeCommand[] } }
   | { event: "message_delta"; data: { delta: string } }
   | { event: "pivot_suggestions"; data: AiPivotSuggestionsEventData }
@@ -558,6 +558,7 @@ export type AiStreamEvent =
         stats?: AiExecutionStats;
         highlights?: AiExecutionHighlight[];
         awaitingInput?: "clarify" | "outline_draft";
+        qualityRepaired?: boolean;
       };
     };
 

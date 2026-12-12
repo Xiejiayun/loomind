@@ -127,6 +127,7 @@ function validateSseEventPayload(eventName: AiStreamEvent["event"], data: unknow
           ...(data.awaitingInput === "clarify" || data.awaitingInput === "outline_draft"
             ? { awaitingInput: data.awaitingInput }
             : {}),
+          ...(data.qualityRepaired === true ? { qualityRepaired: true } : {}),
         },
       } as AiStreamEvent;
     default:

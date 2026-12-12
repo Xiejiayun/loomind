@@ -1,8 +1,12 @@
 import { MAP_ID, OWNER_HEADER, type MindmapSummary } from "../src/drafts/shared.js";
 import { PERSONAL, SHARED, type WorkspaceSummary } from "../src/workspace-groups.js";
+import { recordActivity } from "./activity.js";
 import type { DbClient } from "./db-session.js";
+import { packDocument, unpackDocument, writeDocumentStorage } from "./document-storage.js";
 import { HttpError, json, readJson, requireOrigin } from "./http.js";
-import { accessibleMindmapsListSql, database, workspaceRole, type Access } from "./permissions.js";
+import { syncKnowledgeIndex } from "./knowledge.js";
+import { resolveEmailForSubject } from "./notifications.js";
+import { accessibleMindmapsListSql, database, mindmapPermission, visibleMindmap, workspaceRole, type Access } from "./permissions.js";
 import { invalidatePublicLinkKv } from "./public-links.js";
 import { workspaceTemplates } from "./workspace-templates.js";
 
@@ -24,7 +28,13 @@ const PENDING_INBOX_INVITES_SQL = `
   SELECT i.id, i.type, i.resource_id AS resourceId, i.role, i.inviter_email AS inviterEmail,
     i.created_at AS createdAt, i.expires_at AS expiresAt, COALESCE(w.name, m.title) AS name
   FROM direct_invites i
-  LEFT JOIN workspaces w ON i.type = 'workspace' AND w.id = i.resource_id AND w.owner = i.inviter_subject
+  LEFT JOIN workspaces w ON i.type = 'workspace' AND w.id = i.resource_id AND (
+    w.owner = i.inviter_subject OR (
+      i.role = 'viewer' AND EXISTS (
+        SELECT 1 FROM workspace_members wm WHERE wm.workspace_id = w.id AND wm.subject = i.inviter_subject AND wm.role = 'editor'
+      )
+    )
+  )
   LEFT JOIN mindmaps m ON i.type = 'mindmap' AND m.id = i.resource_id AND m.owner = i.inviter_subject AND m.deleted_at IS NULL
   WHERE i.invitee_email = ? AND i.status = 'pending' AND i.expires_at > ?
     AND ((i.type = 'workspace' AND w.id IS NOT NULL) OR (i.type = 'mindmap' AND m.id IS NOT NULL))
@@ -46,6 +56,11 @@ async function readWorkspaceName(request: Request): Promise<string> {
 async function visibleWorkspaces(db: DbClient, subject: string) {
   const rows = await db.prepare(VISIBLE_WORKSPACES_SQL).bind(subject, subject, subject, subject).all<WorkspaceSummary>();
   return rows.results;
+}
+
+function isMissingColumnError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return /no such column|has no column named/i.test(msg);
 }
 
 type RawBootstrapMap = Omit<MindmapSummary, "shared"> & { workspaceId: string | null; access: Access; shared?: number | boolean };
@@ -110,11 +125,123 @@ export async function handleWorkspaceBootstrap(
   return json({ maps, workspaces, order, inboxInvites });
 }
 
-export async function handleWorkspace(request: Request, env: Env, subject: string | undefined, path: string): Promise<Response> {
+/**
+ * Duplicate / Copy an accessible mindmap into Personal or a target Workspace
+ * (`POST /api/mindmaps/:id/duplicate`). Safely copies content-addressed blobs or legacy blocks
+ * and immediately indexes the duplicated map.
+ */
+export async function handleDuplicateMindmap(
+  request: Request,
+  env: Env,
+  subject: string | undefined,
+  email: string | undefined,
+  mapId: string,
+): Promise<Response> {
+  if (request.method !== "POST") return json({ error: "请求方法不支持。" }, 405, [], { Allow: "POST" });
+  if (!subject) throw new HttpError(401, "登录已过期，请重新登录后同步。");
+  if (request.headers.get(OWNER_HEADER) !== subject) throw new HttpError(403, "账号已切换，请刷新页面后重试。");
+  requireOrigin(request, env);
+  if (!MAP_ID.test(mapId)) throw new HttpError(400, "导图 ID 无效。");
+
+  const db = database(env);
+  let body: Record<string, unknown> = {};
+  if (request.headers.get("content-type")?.includes("application/json")) {
+    const parsed = await readJson(request, 2048, "请求过大。");
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      body = parsed as Record<string, unknown>;
+    }
+  }
+
+  let targetWorkspaceId: string | null | undefined;
+  if ("workspaceId" in body) {
+    if (body.workspaceId === null || body.workspaceId === "" || body.workspaceId === PERSONAL) {
+      targetWorkspaceId = null;
+    } else if (typeof body.workspaceId === "string" && MAP_ID.test(body.workspaceId)) {
+      targetWorkspaceId = body.workspaceId;
+    } else {
+      throw new HttpError(400, "工作空间 ID 无效。");
+    }
+  }
+
+  const permit = await mindmapPermission(db, subject, mapId);
+  if (!permit?.access) throw new HttpError(404, "导图不存在或无权访问。");
+
+  const resolvedWorkspaceId = targetWorkspaceId !== undefined ? targetWorkspaceId : permit.workspaceId;
+  if (resolvedWorkspaceId !== null) {
+    const wsRole = await workspaceRole(db, subject, resolvedWorkspaceId);
+    if (wsRole !== "owner" && wsRole !== "editor") {
+      throw new HttpError(403, "没有向该工作空间添加导图的权限。");
+    }
+  }
+
+  const source = await visibleMindmap(db, subject, mapId);
+  if (!source) throw new HttpError(404, "导图不存在或无权访问。");
+  const titleRow = await db.prepare("SELECT title FROM mindmaps WHERE id = ? AND deleted_at IS NULL")
+    .bind(mapId).first<{ title: string }>();
+  const sourceTitle = titleRow?.title ?? "Untitled";
+  const requestedTitle = typeof body.title === "string" && body.title.trim() ? body.title.trim().slice(0, 120) : "";
+  const copyTitle = requestedTitle || `${sourceTitle} (Copy)`.slice(0, 120);
+
+  const doc = await unpackDocument(env, db, mapId, source.document);
+  const packed = await packDocument(env, JSON.stringify(doc), copyTitle, doc);
+  const newId = crypto.randomUUID();
+  const saveToken = crypto.randomUUID();
+  const normalizedEmail = email?.trim().toLowerCase() ?? null;
+
+  const writeCopy = (withEmailCol: boolean) => db.batch([
+    db.prepare(`
+      INSERT INTO mindmaps (id, owner, title, revision, document, save_token, checkpoint_token, workspace_id, content_bytes)
+      VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?)
+    `).bind(newId, subject, packed.indexTitle, packed.stored, saveToken, saveToken, resolvedWorkspaceId, packed.bytes),
+    ...writeDocumentStorage(db, newId, saveToken, 1, packed),
+    withEmailCol
+      ? db.prepare(`
+          INSERT INTO mindmap_revisions (mindmap_id, revision, title, document, saved_by, saved_by_email)
+          VALUES (?, 1, ?, ?, ?, ?)
+        `).bind(newId, packed.indexTitle, packed.stored, subject, normalizedEmail)
+      : db.prepare(`
+          INSERT INTO mindmap_revisions (mindmap_id, revision, title, document, saved_by)
+          VALUES (?, 1, ?, ?, ?)
+        `).bind(newId, packed.indexTitle, packed.stored, subject),
+  ]);
+
+  try {
+    await writeCopy(true);
+  } catch (err) {
+    if (!isMissingColumnError(err)) throw err;
+    await writeCopy(false);
+  }
+
+  await Promise.all([
+    syncKnowledgeIndex(db, newId, doc).catch(() => {}),
+    recordActivity(db, {
+      workspaceId: resolvedWorkspaceId,
+      mindmapId: newId,
+      actorSub: subject,
+      actorEmail: normalizedEmail,
+      action: "map_copied",
+      targetName: packed.indexTitle,
+      detail: { sourceMapId: mapId, sourceTitle, targetWorkspaceId: resolvedWorkspaceId },
+    }),
+  ]);
+
+  return json({ id: newId, title: packed.indexTitle, workspaceId: resolvedWorkspaceId, revision: 1 }, 201);
+}
+
+export async function handleWorkspace(
+  request: Request,
+  env: Env,
+  subject: string | undefined,
+  path: string,
+  email?: string,
+): Promise<Response> {
   if (!subject) throw new HttpError(401, "请先登录后访问工作空间。");
   const db = database(env);
+  const normalizedEmail = email?.trim().toLowerCase() ?? null;
   const templateRoute = /^\/api\/workspaces\/([^/]+)\/templates(?:\/([^/]+)(?:\/(copies))?)?$/.exec(path);
-  if (templateRoute) return workspaceTemplates(request, env, db, subject, templateRoute[1], templateRoute[2], templateRoute[3]);
+  if (templateRoute) {
+    return workspaceTemplates(request, env, db, subject, templateRoute[1], templateRoute[2], templateRoute[3], normalizedEmail ?? undefined);
+  }
   if (path === "/api/workspaces/order") {
     if (request.headers.get(OWNER_HEADER) !== subject) throw new HttpError(403, "账号已切换，请刷新页面后重试。");
     if (request.method === "GET") {
@@ -180,7 +307,82 @@ export async function handleWorkspace(request: Request, env: Env, subject: strin
       await db.prepare("INSERT INTO workspaces (id, owner, name, created_at) VALUES (?, ?, ?, ?)")
         .bind(id, subject, name, createdAt).run();
     }
+    await recordActivity(db, {
+      workspaceId: id,
+      actorSub: subject,
+      actorEmail: normalizedEmail,
+      action: "workspace_created",
+      targetName: name,
+    });
     return json(payload, 201);
+  }
+
+  const transferMatch = /^\/api\/workspaces\/([^/]+)\/transfer-ownership$/.exec(path);
+  if (transferMatch) {
+    if (request.method !== "POST") return json({ error: "请求方法不支持。" }, 405, [], { Allow: "POST" });
+    requireOrigin(request, env);
+    const workspaceId = transferMatch[1];
+    if (!MAP_ID.test(workspaceId)) throw new HttpError(400, "工作空间 ID 无效。");
+    const input = await readJson(request, 2048, "请求过大。");
+    const rawNewOwner = input && typeof input === "object" && !Array.isArray(input) && "newOwnerSubject" in input
+      ? input.newOwnerSubject
+      : null;
+    const newOwnerSubject = typeof rawNewOwner === "string" ? rawNewOwner.trim() : "";
+    if (!newOwnerSubject || newOwnerSubject.length > 255) throw new HttpError(400, "成员标识无效。");
+    if (newOwnerSubject === subject) throw new HttpError(400, "不能将工作空间所有权转让给自己。");
+
+    const [wsRow, targetMember] = await Promise.all([
+      db.prepare("SELECT id, owner, name FROM workspaces WHERE id = ?").bind(workspaceId)
+        .first<{ id: string; owner: string; name: string }>(),
+      db.prepare("SELECT subject, email, role FROM workspace_members WHERE workspace_id = ? AND subject = ?")
+        .bind(workspaceId, newOwnerSubject)
+        .first<{ subject: string; email: string | null; role: "editor" | "viewer" }>(),
+    ]);
+    if (!wsRow || wsRow.owner !== subject) throw new HttpError(403, "只有工作空间所有者可以转让所有权。");
+    if (!targetMember) throw new HttpError(404, "目标账号不是该工作空间成员。");
+
+    const prevOwnerEmail = normalizedEmail ?? (await resolveEmailForSubject(db, subject, subject, normalizedEmail ?? undefined));
+    // Atomically transfer ownership in a single D1 batch:
+    // 1. Update workspaces.owner (CAS guarded on current owner)
+    // 2. Remove new owner from workspace_members
+    // 3. Add previous owner as 'editor' in workspace_members so they retain continuity
+    // 4. Re-attribute active workspace invites to the new owner so pending links/invites remain valid
+    const [updated] = await db.batch([
+      db.prepare("UPDATE workspaces SET owner = ? WHERE id = ? AND owner = ?").bind(newOwnerSubject, workspaceId, subject),
+      db.prepare("DELETE FROM workspace_members WHERE workspace_id = ? AND subject = ? AND EXISTS (SELECT 1 FROM workspaces WHERE id = ? AND owner = ?)")
+        .bind(workspaceId, newOwnerSubject, workspaceId, newOwnerSubject),
+      db.prepare(`
+        INSERT INTO workspace_members (workspace_id, subject, role, email)
+        SELECT ?, ?, 'editor', ? WHERE EXISTS (SELECT 1 FROM workspaces WHERE id = ? AND owner = ?)
+        ON CONFLICT(workspace_id, subject) DO UPDATE SET role = 'editor', email = COALESCE(excluded.email, workspace_members.email)
+      `).bind(workspaceId, subject, prevOwnerEmail, workspaceId, newOwnerSubject),
+      db.prepare("UPDATE share_invites SET created_by = ? WHERE type = 'workspace' AND resource_id = ? AND created_by = ? AND revoked_at IS NULL")
+        .bind(newOwnerSubject, workspaceId, subject),
+      db.prepare("UPDATE direct_invites SET inviter_subject = ? WHERE type = 'workspace' AND resource_id = ? AND inviter_subject = ? AND status = 'pending'")
+        .bind(newOwnerSubject, workspaceId, subject),
+    ]);
+    if (!updated.meta.changes) throw new HttpError(409, "工作空间所有权已变更，请刷新后重试。");
+
+    const newOwnerEmail = targetMember.email?.trim().toLowerCase() ?? null;
+    await recordActivity(db, {
+      workspaceId,
+      actorSub: subject,
+      actorEmail: prevOwnerEmail,
+      action: "ownership_transferred",
+      targetName: wsRow.name,
+      detail: {
+        previousOwnerSubject: subject,
+        previousOwnerEmail: prevOwnerEmail,
+        newOwnerSubject,
+        newOwnerEmail,
+      },
+    });
+    return json({
+      transferred: true,
+      workspaceId,
+      newOwnerSubject,
+      newOwnerEmail,
+    });
   }
 
   const singleSpace = /^\/api\/workspaces\/([^/]+)$/.exec(path);
@@ -196,6 +398,13 @@ export async function handleWorkspace(request: Request, env: Env, subject: strin
       const result = await db.prepare("UPDATE workspaces SET name = ? WHERE id = ? AND owner = ?")
         .bind(name, workspaceId, subject).run();
       if (!result.meta.changes) throw new HttpError(404, "工作空间不存在或无权修改。");
+      await recordActivity(db, {
+        workspaceId,
+        actorSub: subject,
+        actorEmail: normalizedEmail,
+        action: "workspace_renamed",
+        targetName: name,
+      });
       return json({ id: workspaceId, name });
     }
     const trashOwnedMaps = new URL(request.url).searchParams.get("trashOwnedMaps") === "true";
@@ -214,8 +423,8 @@ export async function handleWorkspace(request: Request, env: Env, subject: strin
       ) AND EXISTS (SELECT 1 FROM workspaces WHERE id = ? AND owner = ?)`).bind(workspaceId, workspaceId, subject),
       db.prepare(`UPDATE mindmaps SET workspace_id = NULL WHERE workspace_id = ?
         AND EXISTS (SELECT 1 FROM workspaces WHERE id = ? AND owner = ?)`).bind(workspaceId, workspaceId, subject),
-      db.prepare("DELETE FROM share_invites WHERE type = 'workspace' AND resource_id = ? AND created_by = ?").bind(workspaceId, subject),
-      db.prepare("DELETE FROM direct_invites WHERE type = 'workspace' AND resource_id = ? AND inviter_subject = ?").bind(workspaceId, subject),
+      db.prepare("DELETE FROM share_invites WHERE type = 'workspace' AND resource_id = ? AND EXISTS (SELECT 1 FROM workspaces WHERE id = ? AND owner = ?)").bind(workspaceId, workspaceId, subject),
+      db.prepare("DELETE FROM direct_invites WHERE type = 'workspace' AND resource_id = ? AND EXISTS (SELECT 1 FROM workspaces WHERE id = ? AND owner = ?)").bind(workspaceId, workspaceId, subject),
       db.prepare("DELETE FROM workspaces WHERE id = ? AND owner = ?").bind(workspaceId, subject),
     ];
     const results = await db.batch(batch);
@@ -243,6 +452,13 @@ export async function handleWorkspace(request: Request, env: Env, subject: strin
       )`).bind(subject, workspaceId),
     ]);
     if (!left.meta.changes) throw new HttpError(404, "未加入该工作空间或你是所有者。");
+    await recordActivity(db, {
+      workspaceId,
+      actorSub: subject,
+      actorEmail: normalizedEmail,
+      action: "member_left",
+      targetName: normalizedEmail ?? subject,
+    });
     return json({ left: true });
   }
 
@@ -255,6 +471,8 @@ export async function handleWorkspace(request: Request, env: Env, subject: strin
   const mindmapId = input && typeof input === "object" && !Array.isArray(input) && "mindmapId" in input ? input.mindmapId : null;
   if (typeof mindmapId !== "string" || !MAP_ID.test(mindmapId)) throw new HttpError(400, "导图 ID 无效。");
   if (workspaceId === PERSONAL) {
+    const prev = await db.prepare("SELECT title, workspace_id AS workspaceId FROM mindmaps WHERE id = ? AND owner = ? AND deleted_at IS NULL")
+      .bind(mindmapId, subject).first<{ title: string; workspaceId: string | null }>();
     const [moved] = await db.batch([
       db.prepare(`UPDATE mindmaps SET workspace_id = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
         WHERE id = ? AND owner = ? AND deleted_at IS NULL`).bind(mindmapId, subject),
@@ -263,11 +481,22 @@ export async function handleWorkspace(request: Request, env: Env, subject: strin
         AND EXISTS (SELECT 1 FROM mindmaps WHERE id = ? AND owner = ? AND deleted_at IS NULL)`).bind(mindmapId, subject, mindmapId, mindmapId, subject),
     ]);
     if (!moved.meta.changes) throw new HttpError(404, "导图不存在或无权移动。");
+    await recordActivity(db, {
+      workspaceId: prev?.workspaceId ?? null,
+      mindmapId,
+      actorSub: subject,
+      actorEmail: normalizedEmail,
+      action: "map_moved",
+      targetName: prev?.title ?? mindmapId,
+      detail: { toWorkspaceId: null },
+    });
     return json({ id: mindmapId, workspaceId: null });
   }
   if (!MAP_ID.test(workspaceId)) throw new HttpError(400, "工作空间 ID 无效。");
   const role = await workspaceRole(db, subject, workspaceId);
   if (role !== "owner" && role !== "editor") throw new HttpError(403, "没有向该工作空间添加导图的权限。");
+  const prevMap = await db.prepare("SELECT title FROM mindmaps WHERE id = ? AND owner = ? AND deleted_at IS NULL")
+    .bind(mindmapId, subject).first<{ title: string }>();
   const result = await db.prepare(`
     UPDATE mindmaps SET workspace_id = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
     WHERE id = ? AND owner = ? AND deleted_at IS NULL AND EXISTS (
@@ -277,5 +506,14 @@ export async function handleWorkspace(request: Request, env: Env, subject: strin
     )
   `).bind(workspaceId, mindmapId, subject, subject, workspaceId, subject).run();
   if (!result.meta.changes) throw new HttpError(404, "导图不存在或无权移动。");
+  await recordActivity(db, {
+    workspaceId,
+    mindmapId,
+    actorSub: subject,
+    actorEmail: normalizedEmail,
+    action: "map_moved",
+    targetName: prevMap?.title ?? mindmapId,
+    detail: { toWorkspaceId: workspaceId },
+  });
   return json({ id: mindmapId, workspaceId });
 }

@@ -1,10 +1,13 @@
-import type { MindmapDocument, MindmapSheet } from "@mindmap/core/model";
+import type { InlineAsset, MindmapDocument, MindmapSheet } from "@mindmap/core/model";
 import { DRAFT_LIMIT, DRAFT_SIZE_ERROR } from "../src/drafts/shared.js";
 import {
+  base64ToUint8Array,
   deleteMindmapBlobRefStatement,
   parseBlobPointer,
   prepareContentBlob,
+  readContentBlobBytesBatch,
   readContentBlobText,
+  uint8ArrayToBase64,
   upsertMindmapBlobRefStatement,
   upsertMindmapContentBlobStatement,
   type PreparedBlob,
@@ -14,14 +17,109 @@ import { HttpError } from "./http.js";
 
 const INLINE_BYTES = 1024 * 1024;
 const BLOCK_CHARS = 256 * 1024;
+/** Threshold (in base64 chars, ~4 KiB) above which inline binary assets are externalized into content-addressed blobs to prevent 20x revision storage amplification. */
+const ASSET_EXTERNALIZE_MIN_CHARS = 4 * 1024;
+const ASSET_BLOB_PREFIX = "asset-blob:";
+const ASSET_SHA_RE = /^[0-9a-f]{64}$/;
+const ALREADY_COMPRESSED_MIMES = new Set(["image/png", "image/jpeg", "image/webp", "image/avif", "image/gif"]);
 const encoder = new TextEncoder();
 
 export interface PackedDocument {
   stored: string;
   blob: PreparedBlob | null;
+  assetBlobs?: PreparedBlob[];
   blocks: Map<string, string>;
   indexTitle: string;
   bytes: number;
+}
+
+export interface PackDocumentOptions {
+  /** Externalize large inline binary assets into deduplicated content-addressed blobs. */
+  deduplicateAssets?: boolean;
+}
+
+function isAssetBlobPointer(value: unknown): value is string {
+  return typeof value === "string" && value.startsWith(ASSET_BLOB_PREFIX) && ASSET_SHA_RE.test(value.slice(ASSET_BLOB_PREFIX.length));
+}
+
+function parseAssetBlobPointer(value: unknown): string | null {
+  return isAssetBlobPointer(value) ? value.slice(ASSET_BLOB_PREFIX.length) : null;
+}
+
+async function externalizeLargeAssets(
+  env: Env,
+  doc: MindmapDocument,
+): Promise<{ text: string; assetBlobs: PreparedBlob[] } | null> {
+  const assets = doc.assets;
+  if (!assets || typeof assets !== "object") return null;
+  const entries = Object.entries(assets);
+  // Externalize incompressible binary raster assets (PNG/JPEG/WebP/AVIF/GIF) above 4 KiB into
+  // independent content-addressed blobs so editing text across 20 revisions never duplicates
+  // incompressible image bytes (text/SVG already compresses >20x inside the document gzip blob).
+  const largeEntries = entries.filter(
+    ([, asset]) =>
+      asset &&
+      ALREADY_COMPRESSED_MIMES.has(asset.mimeType) &&
+      typeof asset.dataBase64 === "string" &&
+      asset.dataBase64.length >= ASSET_EXTERNALIZE_MIN_CHARS &&
+      !isAssetBlobPointer(asset.dataBase64),
+  );
+  if (largeEntries.length === 0) return null;
+
+  const preparedResults = await Promise.all(
+    largeEntries.map(async ([assetId, asset]) => {
+      try {
+        const rawBytes = base64ToUint8Array(asset.dataBase64);
+        const blob = await prepareContentBlob(env, rawBytes, { skipCompress: true });
+        return blob ? { assetId, blob } : null;
+      } catch {
+        return null;
+      }
+    }),
+  );
+
+  const succeeded = preparedResults.filter((item): item is { assetId: string; blob: PreparedBlob } => item !== null);
+  if (succeeded.length === 0) return null;
+
+  const nextAssets: Record<string, InlineAsset> = { ...assets };
+  const uniqueBlobs = new Map<string, PreparedBlob>();
+  for (const { assetId, blob } of succeeded) {
+    nextAssets[assetId] = {
+      ...assets[assetId],
+      dataBase64: `${ASSET_BLOB_PREFIX}${blob.sha256}`,
+    };
+    uniqueBlobs.set(blob.sha256, blob);
+  }
+  const externalizedDoc: MindmapDocument = { ...doc, assets: nextAssets };
+  return {
+    text: JSON.stringify(externalizedDoc),
+    assetBlobs: Array.from(uniqueBlobs.values()),
+  };
+}
+
+async function hydrateExternalizedAssets(env: Env, db: DbClient, doc: MindmapDocument): Promise<MindmapDocument> {
+  const assets = doc.assets;
+  if (!assets || typeof assets !== "object") return doc;
+  const refs: Array<{ assetId: string; sha256: string }> = [];
+  for (const [assetId, asset] of Object.entries(assets)) {
+    const sha256 = parseAssetBlobPointer(asset?.dataBase64);
+    if (sha256) refs.push({ assetId, sha256 });
+  }
+  if (refs.length === 0) return doc;
+
+  const bytesBySha = await readContentBlobBytesBatch(env, db, refs.map((r) => r.sha256));
+  const nextAssets: Record<string, InlineAsset> = { ...assets };
+  for (const { assetId, sha256 } of refs) {
+    const bytes = bytesBySha.get(sha256);
+    if (!bytes) {
+      throw new HttpError(503, "云端导图数据不完整，请保留本机副本并重试。");
+    }
+    nextAssets[assetId] = {
+      ...assets[assetId],
+      dataBase64: uint8ArrayToBase64(bytes),
+    };
+  }
+  return { ...doc, assets: nextAssets };
 }
 
 /**
@@ -29,47 +127,92 @@ export interface PackedDocument {
  * Stores a 69-byte `"blob:<sha256>"` pointer in `mindmaps.document` backed by R2 (when bound)
  * or the RowID `content_blobs` table, falling back to legacy `mindmap_document_blocks` only for
  * incompressible payloads exceeding `MAX_D1_BLOB_BYTES` when R2 is not bound.
+ * When `parsedDoc` is provided and `options.deduplicateAssets` is enabled (default true when
+ * `env.CONTENT_BUCKET` is not bound, or explicitly enabled), large inline binary assets are
+ * deduplicated into independent content-addressed blobs so text edits across 20 revisions never
+ * duplicate image bytes while preserving R2-only public-link edge reads.
  */
-export async function packDocument(env: Env, text: string, title: string): Promise<PackedDocument> {
+export async function packDocument(
+  env: Env,
+  text: string,
+  title: string,
+  parsedDoc?: MindmapDocument,
+  options: PackDocumentOptions = {},
+): Promise<PackedDocument> {
   const blocks = new Map<string, string>();
   const bytes = encoder.encode(text).byteLength;
   if (bytes > DRAFT_LIMIT) throw new HttpError(413, DRAFT_SIZE_ERROR);
   const titleBytes = encoder.encode(title).byteLength;
   const indexTitle = titleBytes <= INLINE_BYTES ? title : title.slice(0, 512).replace(/[\uD800-\uDBFF]$/, "");
 
-  const blob = await prepareContentBlob(env, text);
-  if (blob) {
-    return { stored: blob.pointer, blob, blocks, indexTitle, bytes };
+  const shouldDeduplicateAssets = options.deduplicateAssets ?? !env.CONTENT_BUCKET;
+  let payloadText = text;
+  let assetBlobs: PreparedBlob[] = [];
+  if (shouldDeduplicateAssets && parsedDoc && parsedDoc.assets && Object.keys(parsedDoc.assets).length > 0) {
+    const externalized = await externalizeLargeAssets(env, parsedDoc);
+    if (externalized) {
+      payloadText = externalized.text;
+      assetBlobs = externalized.assetBlobs;
+    }
   }
 
-  const digests: string[] = [];
+  const blob = await prepareContentBlob(env, payloadText);
+  if (blob) {
+    return {
+      stored: blob.pointer,
+      blob,
+      ...(assetBlobs.length > 0 ? { assetBlobs } : {}),
+      blocks,
+      indexTitle,
+      bytes,
+    };
+  }
+
+  // Fallback to chunked blocks (always store full raw text if document blob exceeded D1 cap).
+  const chunkSource = payloadText;
+  const chunks: string[] = [];
   // Split from the end: editing a title near the start need not rewrite the trailing image data.
-  for (let end = text.length; end > 0;) {
+  for (let end = chunkSource.length; end > 0;) {
     let start = Math.max(0, end - BLOCK_CHARS);
-    if (start && text.charCodeAt(start) >= 0xdc00 && text.charCodeAt(start) <= 0xdfff) start--;
-    const content = text.slice(start, end);
-    const hash = await crypto.subtle.digest("SHA-256", encoder.encode(content));
-    const digest = Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, "0")).join("");
-    digests.push(digest);
-    blocks.set(digest, content);
+    if (start && chunkSource.charCodeAt(start) >= 0xdc00 && chunkSource.charCodeAt(start) <= 0xdfff) start--;
+    chunks.push(chunkSource.slice(start, end));
     end = start;
   }
-  return { stored: JSON.stringify(digests.reverse()), blob: null, blocks, indexTitle, bytes };
+  const digests = await Promise.all(
+    chunks.map(async (content) => {
+      const hash = await crypto.subtle.digest("SHA-256", encoder.encode(content));
+      const digest = Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, "0")).join("");
+      blocks.set(digest, content);
+      return digest;
+    }),
+  );
+  return {
+    stored: JSON.stringify(digests.reverse()),
+    blob: null,
+    ...(assetBlobs.length > 0 ? { assetBlobs } : {}),
+    blocks,
+    indexTitle,
+    bytes,
+  };
 }
 
 export async function unpackDocument(env: Env, db: DbClient, id: string, stored: string): Promise<MindmapDocument> {
   const sha = parseBlobPointer(stored);
+  let doc: MindmapDocument;
   if (sha) {
-    return JSON.parse(await readContentBlobText(env, db, sha)) as MindmapDocument;
+    doc = JSON.parse(await readContentBlobText(env, db, sha)) as MindmapDocument;
+  } else if (!stored.startsWith("[")) {
+    doc = JSON.parse(stored) as MindmapDocument;
+  } else {
+    const { results } = await db.prepare(`
+      SELECT block.content FROM json_each(?) AS part
+      LEFT JOIN mindmap_document_blocks AS block ON block.mindmap_id = ? AND block.digest = part.value
+      ORDER BY part.key
+    `).bind(stored, id).all<{ content: string | null }>();
+    if (!results.length || results.some((part) => part.content === null)) throw new HttpError(503, "云端导图数据不完整，请保留本机副本并重试。");
+    doc = JSON.parse(results.map((part) => part.content).join("")) as MindmapDocument;
   }
-  if (!stored.startsWith("[")) return JSON.parse(stored);
-  const { results } = await db.prepare(`
-    SELECT block.content FROM json_each(?) AS part
-    LEFT JOIN mindmap_document_blocks AS block ON block.mindmap_id = ? AND block.digest = part.value
-    ORDER BY part.key
-  `).bind(stored, id).all<{ content: string | null }>();
-  if (!results.length || results.some((part) => part.content === null)) throw new HttpError(503, "云端导图数据不完整，请保留本机副本并重试。");
-  return JSON.parse(results.map((part) => part.content).join(""));
+  return hydrateExternalizedAssets(env, db, doc);
 }
 
 /**
@@ -209,16 +352,37 @@ export function writeDocumentStorage(
   revision: number,
   packed: PackedDocument,
 ): D1PreparedStatement[] {
+  // Replace HEAD asset refs cleanly (removing refs for deleted images) and pin per-revision
+  // asset refs (`${revision}:asset:${sha}`) so `pruneBlocks` automatically reclaims removed
+  // image blobs once every revision referencing them falls outside the retention window.
+  const assetStatements: D1PreparedStatement[] = [
+    db.prepare(`
+      DELETE FROM content_blob_refs
+      WHERE resource_id = ? AND ref_kind = 'mindmap' AND ref_key LIKE 'asset:%'
+        AND EXISTS (SELECT 1 FROM mindmaps WHERE id = ? AND save_token = ?)
+    `).bind(id, id, token),
+  ];
+  if (packed.assetBlobs && packed.assetBlobs.length > 0) {
+    for (const assetBlob of packed.assetBlobs) {
+      assetStatements.push(
+        upsertMindmapContentBlobStatement(db, id, token, assetBlob, "save_token"),
+        upsertMindmapBlobRefStatement(db, id, token, "mindmap", `asset:${assetBlob.sha256}`, assetBlob.sha256, "save_token"),
+        upsertMindmapBlobRefStatement(db, id, token, "revision", `${revision}:asset:${assetBlob.sha256}`, assetBlob.sha256, "save_token"),
+      );
+    }
+  }
   if (packed.blob) {
     return [
       upsertMindmapContentBlobStatement(db, id, token, packed.blob, "save_token"),
       upsertMindmapBlobRefStatement(db, id, token, "mindmap", "head", packed.blob.sha256, "save_token"),
       upsertMindmapBlobRefStatement(db, id, token, "revision", String(revision), packed.blob.sha256, "save_token"),
+      ...assetStatements,
     ];
   }
   return [
     deleteMindmapBlobRefStatement(db, id, token, "mindmap", "head", "save_token"),
     ...writeBlocks(db, id, token, packed.blocks),
+    ...assetStatements,
   ];
 }
 

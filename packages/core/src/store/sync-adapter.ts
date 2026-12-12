@@ -6,6 +6,7 @@ import { applyMindmapCommand, type CommandRejection } from "./reducer.js";
 export interface PeerPresence {
   peerId: string;
   name: string;
+  email?: string;
   color: string;
   selectedTopicIds: string[];
   cursor?: { x: number; y: number };

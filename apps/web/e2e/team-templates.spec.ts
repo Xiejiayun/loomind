@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { expect, type Page } from "@playwright/test";
 import { createDocument, createSheet, createTopic, richTextToPlainText, type MindmapDocument } from "@mindmap/core/model";
-import { cloudBrowser, test } from "./cloud-worker.js";
+import { cloudBrowser, parseRequestJson, test } from "./cloud-worker.js";
 
 const desktop = { ...cloudBrowser, isMobile: false, hasTouch: false, viewport: { width: 1280, height: 800 } };
 test.use(desktop);
@@ -61,7 +61,7 @@ test("an editor publishes a large map as a team template; independently editable
     await canvas.getByText("Original evidence", { exact: true }).dblclick(); const text = owner.locator(".ProseMirror[contenteditable=true]");
     await expect(text).toBeFocused(); await text.press("ControlOrMeta+a"); await text.press("Backspace"); await expect(text).toHaveText("");
     await owner.keyboard.insertText("Revised observation"); await expect(text).toHaveText("Revised observation");
-    const saving = owner.waitForResponse((response) => response.url() === `${api}/mindmaps/${first}` && response.request().method() === "PUT" && JSON.stringify(response.request().postDataJSON().sheets ?? []).includes('"text":"Revised observation"'));
+    const saving = owner.waitForResponse((response) => response.url() === `${api}/mindmaps/${first}` && response.request().method() === "PUT" && JSON.stringify((parseRequestJson(response.request()) as { sheets?: unknown[] } | null)?.sheets ?? []).includes('"text":"Revised observation"'));
     await canvas.getByText("Field inspection", { exact: true }).click(); expect((await saving).status()).toBe(200);
     const verify = async (page: Page, id: string, subject: string, expected: string) => {
       const response = await page.request.get(`${api}/mindmaps/${id}`, { headers: { "X-Loomind-Owner": subject } }); expect(response.status()).toBe(200);

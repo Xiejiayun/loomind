@@ -8,6 +8,7 @@ import {
   type MindmapRevisionSnapshot,
   type MindmapRevisionSummary,
 } from "./drafts/cloud.js";
+import { resolveAuthorLabel } from "./collab-ui-helpers.js";
 import { ConfirmDialog, PromptDialog } from "./ConfirmDialog.js";
 import { getWebMessages, useI18n } from "./i18n.js";
 import { MapThumbnail } from "./MapThumbnail.js";
@@ -214,7 +215,9 @@ export function VersionHistoryDialog({
                       {idx === 0 && <span className="lm-history-current">{t.historyDialog.latestBadge}</span>}
                     </div>
                     <span className="lm-history-item-title">{item.title}</span>
-                    <small>{fmtTime(item.createdAt)}</small>
+                    <small className="lm-history-item-author">
+                      {resolveAuthorLabel(item, t.historyDialog.savedByUnknown)} · {fmtTime(item.createdAt)}
+                    </small>
                   </button>
                 ))
               )}
@@ -236,7 +239,15 @@ export function VersionHistoryDialog({
                     <span>
                       {t.historyDialog.stats(snapshot.document.sheets.length, countDocumentTopics(snapshot.document))}
                     </span>
-                    <small>{fmtTime(snapshot.createdAt)}</small>
+                    <small>
+                      {t.historyDialog.savedBy(
+                        resolveAuthorLabel(
+                          revisions.find((r) => r.revision === snapshot.revision) ?? snapshot,
+                          t.historyDialog.savedByUnknown,
+                        ),
+                      )}{" "}
+                      · {fmtTime(snapshot.createdAt)}
+                    </small>
                   </div>
                   <div className="lm-history-actions">
                     <button type="button" className="lm-secondary-button" onClick={handleDownload}>

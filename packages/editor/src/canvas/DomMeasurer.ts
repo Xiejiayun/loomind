@@ -45,7 +45,7 @@ export class DomTextMeasurer implements TextMeasurer {
   private resolvedFromDom = false;
   private lastFont = "";
   private cache = new Map<string, MeasuredText>();
-  private static readonly MAX_CACHE = 8192;
+  private static readonly MAX_CACHE = 16_384;
 
   constructor(fontFamily?: string, rootElement?: Element | null) {
     this.explicitFontFamily = Boolean(fontFamily);

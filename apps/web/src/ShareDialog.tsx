@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { Check, Copy, Link2, Mail, X } from "lucide-react";
+import { Check, Copy, Crown, Link2, Mail, X } from "lucide-react";
 import { getIntlLocale } from "@mindmap/core";
 import {
   createDirectShare,
@@ -17,6 +17,7 @@ import {
   type ShareMember,
   type ShareSummary,
 } from "./api.js";
+import { transferWorkspaceOwnership } from "./collab-api.js";
 import { ConfirmDialog } from "./ConfirmDialog.js";
 import { getWebMessages, useI18n } from "./i18n.js";
 
@@ -85,10 +86,12 @@ function PublicLinkControls({ id }: { id: string }) {
   </section>;
 }
 
-export function ShareDialog({ target, onClose, onMemberCountChange }: {
+export function ShareDialog({ target, onClose, onMemberCountChange, onShareActivity, onOwnershipTransferred }: {
   target: ShareTarget | null;
   onClose: () => void;
   onMemberCountChange?: (target: ShareTarget, count: number) => void;
+  onShareActivity?: (target: ShareTarget, hasActiveShare: boolean) => void;
+  onOwnershipTransferred?: (workspaceId: string, newOwnerEmail: string | null) => void;
 }) {
   const { locale, t } = useI18n();
   const dialog = useRef<HTMLDialogElement>(null);
@@ -105,6 +108,7 @@ export function ShareDialog({ target, onClose, onMemberCountChange }: {
     | { kind: "revoke-direct"; invite: DirectShareSummary }
     | { kind: "revoke-link"; linkId: string }
     | { kind: "remove-member"; member: ShareMember }
+    | { kind: "transfer-owner"; member: ShareMember }
     | null
   >(null);
 
@@ -113,6 +117,8 @@ export function ShareDialog({ target, onClose, onMemberCountChange }: {
   const targetName = target?.name;
   const onMemberCountChangeRef = useRef(onMemberCountChange);
   onMemberCountChangeRef.current = onMemberCountChange;
+  const onShareActivityRef = useRef(onShareActivity);
+  onShareActivityRef.current = onShareActivity;
 
   useEffect(() => {
     const node = dialog.current;
@@ -140,7 +146,9 @@ export function ShareDialog({ target, onClose, onMemberCountChange }: {
           setMembers(nextMembers);
           setDirectInvites(nextDirect);
           if (targetName !== undefined) {
-            onMemberCountChangeRef.current?.({ type: targetType, id: targetId, name: targetName }, nextMembers.length);
+            const targetObj = { type: targetType, id: targetId, name: targetName };
+            onMemberCountChangeRef.current?.(targetObj, nextMembers.length);
+            onShareActivityRef.current?.(targetObj, nextMembers.length > 0 || nextLinks.length > 0 || nextDirect.length > 0);
           }
         }
       })
@@ -161,6 +169,7 @@ export function ShareDialog({ target, onClose, onMemberCountChange }: {
     try {
       const invite = await createDirectShare(target.type, target.id, email, role);
       setDirectInvites((current) => [invite, ...current.filter((item) => item.id !== invite.id)]);
+      onShareActivityRef.current?.(target, true);
       setInviteEmail("");
       setDirectNotice(t.shareDialog.directSent(invite.email));
     } catch (reason) {
@@ -190,6 +199,7 @@ export function ShareDialog({ target, onClose, onMemberCountChange }: {
       const link = await createShare(target.type, target.id, role);
       setCreated(link);
       setLinks((current) => [link, ...current]);
+      onShareActivityRef.current?.(target, true);
     } catch (reason) { setError(reason instanceof Error ? reason.message : t.shareDialog.createError); }
     finally { setBusy(false); }
   }
@@ -229,6 +239,23 @@ export function ShareDialog({ target, onClose, onMemberCountChange }: {
       onMemberCountChangeRef.current?.(target, next.length);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : t.shareDialog.memberRemoveError);
+      throw reason;
+    } finally { setBusy(false); }
+  }
+
+  async function performTransferOwnership(member: ShareMember) {
+    if (!target || target.type !== "workspace") return;
+    setBusy(true);
+    setError("");
+    setDirectNotice("");
+    try {
+      const result = await transferWorkspaceOwnership(target.id, member.subject);
+      const label = result.newOwnerEmail || member.email || member.subject;
+      setDirectNotice(t.shareDialog.transferOwnerSuccess(label));
+      onOwnershipTransferred?.(target.id, result.newOwnerEmail ?? member.email ?? null);
+      dialog.current?.close();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : t.shareDialog.transferOwnerError);
       throw reason;
     } finally { setBusy(false); }
   }
@@ -286,6 +313,17 @@ export function ShareDialog({ target, onClose, onMemberCountChange }: {
                 <option value="editor">{t.common.canEdit}</option>
                 <option value="viewer">{t.common.canView}</option>
               </select>
+              {target.type === "workspace" && (
+                <button
+                  type="button"
+                  className="lm-share-transfer-btn"
+                  disabled={busy}
+                  title={t.shareDialog.transferOwnerBtn}
+                  onClick={() => setConfirmAction({ kind: "transfer-owner", member })}
+                >
+                  <Crown size={11} aria-hidden="true" /> {t.shareDialog.transferOwnerBtn}
+                </button>
+              )}
               <button type="button" disabled={busy} onClick={() => setConfirmAction({ kind: "remove-member", member })}>{t.shareDialog.removeMember}</button>
             </div>
           </div>;
@@ -305,21 +343,32 @@ export function ShareDialog({ target, onClose, onMemberCountChange }: {
           ? t.shareDialog.revokeDirectTitle
           : confirmAction?.kind === "remove-member"
             ? t.shareDialog.removeMemberTitle
-            : t.shareDialog.revokeLinkTitle
+            : confirmAction?.kind === "transfer-owner"
+              ? t.shareDialog.transferOwnerTitle
+              : t.shareDialog.revokeLinkTitle
       }
       description={
         confirmAction?.kind === "revoke-direct"
           ? t.shareDialog.revokeDirectConfirm(confirmAction.invite.email)
           : confirmAction?.kind === "remove-member"
             ? t.shareDialog.removeMemberConfirm(confirmAction.member.email || confirmAction.member.subject)
-            : t.shareDialog.revokeConfirm
+            : confirmAction?.kind === "transfer-owner"
+              ? t.shareDialog.transferOwnerConfirm(confirmAction.member.email || confirmAction.member.subject)
+              : t.shareDialog.revokeConfirm
       }
-      confirmLabel={confirmAction?.kind === "remove-member" ? t.shareDialog.removeMember : t.shareDialog.revoke}
+      confirmLabel={
+        confirmAction?.kind === "remove-member"
+          ? t.shareDialog.removeMember
+          : confirmAction?.kind === "transfer-owner"
+            ? t.shareDialog.transferOwnerBtn
+            : t.shareDialog.revoke
+      }
       busyLabel={t.shareDialog.processing}
       onConfirm={async () => {
         if (!confirmAction) return;
         if (confirmAction.kind === "revoke-direct") await performRevokeDirect(confirmAction.invite);
         else if (confirmAction.kind === "remove-member") await performRemoveMember(confirmAction.member);
+        else if (confirmAction.kind === "transfer-owner") await performTransferOwnership(confirmAction.member);
         else await performRevoke(confirmAction.linkId);
       }}
       onClose={() => setConfirmAction(null)}

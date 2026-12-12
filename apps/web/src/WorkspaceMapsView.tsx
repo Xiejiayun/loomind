@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { BookCopy, Check, FilePlus2, GitBranch, LogOut, Mail, MoveRight, Pencil, Search, Share2, Trash2, Users, X } from "lucide-react";
+import { Activity, BookCopy, Check, Copy, FilePlus2, GitBranch, LogOut, Mail, MoveRight, Pencil, Search, Share2, Trash2, Users, X } from "lucide-react";
 import { getIntlLocale, getLocale, type Locale } from "@mindmap/core";
 import { saveTeamTemplate, type InboxInvite, type WorkspaceSummary } from "./api.js";
 import type { MindmapSummary } from "./drafts/shared.js";
@@ -59,7 +59,7 @@ export function formatRelativeTime(value: string, locale: Locale = getLocale()) 
   return new Intl.DateTimeFormat(getIntlLocale(locale), { month: "short", day: "numeric" }).format(date);
 }
 
-export function WorkspaceMapsView({ owner, theme, group, workspaces, pendingInvites = [], onAcceptInvite, onDeclineInvite, onShare, onRenameSpace, onShareSpace, onMove, onDelete, onTemplateCopy, onDeleteSpace, onLeaveSpace }: {
+export function WorkspaceMapsView({ owner, theme, group, workspaces, pendingInvites = [], onAcceptInvite, onDeclineInvite, onShare, onRenameSpace, onShareSpace, onOpenActivity, onDuplicate, onMove, onDelete, onTemplateCopy, onDeleteSpace, onLeaveSpace }: {
   owner: string;
   theme: UiTheme;
   group: WorkspaceGroup;
@@ -70,6 +70,8 @@ export function WorkspaceMapsView({ owner, theme, group, workspaces, pendingInvi
   onShare: (map: MindmapSummary) => void;
   onRenameSpace?: (space: WorkspaceSummary) => void;
   onShareSpace?: (space: WorkspaceSummary) => void;
+  onOpenActivity?: (space: WorkspaceSummary) => void;
+  onDuplicate?: (map: MindmapSummary, workspaceId: string | null) => Promise<void>;
   onMove: (map: MindmapSummary, workspaceId: string) => Promise<void>;
   onDelete: (map: MindmapSummary) => void;
   onTemplateCopy: OpenTemplateCopy;
@@ -136,6 +138,15 @@ export function WorkspaceMapsView({ owner, theme, group, workspaces, pendingInvi
         )}
       </div>
       <div className="lm-library-header-actions">
+        {space && onOpenActivity && (
+          <button
+            type="button"
+            className="lm-secondary-button"
+            onClick={() => onOpenActivity(space)}
+          >
+            <Activity size={14}/> {t.mapList.activityBtn}
+          </button>
+        )}
         {space && space.role === "owner" && onRenameSpace && (
           <button
             type="button"
@@ -260,8 +271,13 @@ export function WorkspaceMapsView({ owner, theme, group, workspaces, pendingInvi
             ...(map.workspaceId ? [{ id: PERSONAL, name: t.common.myMaps }] : []),
             ...workspaces.filter((target) => target.role !== "viewer" && target.id !== map.workspaceId),
           ];
+          const copyTargets = [
+            { id: PERSONAL, name: t.common.myMaps },
+            ...workspaces.filter((target) => target.role !== "viewer"),
+          ];
           const canSaveTemplate = Boolean(space && !map.localOnly && space.role !== "viewer" && map.access !== "viewer");
-          const hasActions = canSaveTemplate || map.access === "owner";
+          const canDuplicate = Boolean(onDuplicate && !map.localOnly);
+          const hasActions = canSaveTemplate || canDuplicate || map.access === "owner";
           return (
             <div key={map.id} className="lm-recent-card lm-library-card" role="listitem">
               <LazyMapThumbnail owner={owner} map={map} appearance={theme} />
@@ -281,6 +297,29 @@ export function WorkspaceMapsView({ owner, theme, group, workspaces, pendingInvi
                     >
                       <BookCopy size={14} />
                     </button>
+                  )}
+                  {canDuplicate && onDuplicate && (
+                    <label className="lm-move-select" title={t.mapList.duplicateTitle}>
+                      <Copy size={14} />
+                      <select
+                        title={t.mapList.duplicateTitle}
+                        aria-label={t.mapList.duplicateAria(map.title)}
+                        value=""
+                        disabled={busyId === map.id}
+                        onChange={(event) => {
+                          const targetVal = event.target.value;
+                          if (!targetVal) return;
+                          const targetSpaceId = targetVal === PERSONAL ? null : targetVal;
+                          void perform(map, async () => {
+                            await onDuplicate(map, targetSpaceId);
+                            setNotice(t.mapList.duplicateSuccess(map.title));
+                          });
+                        }}
+                      >
+                        <option value="">{t.mapList.duplicatePlaceholder}</option>
+                        {copyTargets.map((target) => <option key={target.id} value={target.id}>{target.name}</option>)}
+                      </select>
+                    </label>
                   )}
                   {map.access === "owner" && (
                     <>

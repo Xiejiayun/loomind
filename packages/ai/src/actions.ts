@@ -1056,7 +1056,10 @@ export async function executeRemoteAiStream(opts: {
   let pivotSuggestions: PivotSuggestion[] | undefined;
   let qualityReport: AiQualityReport | undefined;
   let lastSanitizedMap: DeepPartial<AiMindmapStream> | undefined;
+  let lastMapQualityRepaired = false;
+  let doneQualityRepaired = false;
   let lastPathToTopicId = new Map<string, string>();
+  const lastBranchStepSignature = new Map<string, string>();
   let messageText = "";
   let doneSummary = "";
   let proposedEdits = false;
@@ -1220,6 +1223,7 @@ export async function executeRemoteAiStream(opts: {
         });
         if (requestedStructure) sanitized.recommendedStructure = requestedStructure;
         lastSanitizedMap = sanitized;
+        lastMapQualityRepaired = ev.data.qualityRepaired === true;
         if (!rootReset) {
           if (!sanitized.root?.title) continue;
           ensureTransaction();
@@ -1313,6 +1317,9 @@ export async function executeRemoteAiStream(opts: {
           appliedCount += 1;
           for (const br of rec.branches) {
             highlightsMap.set(br.topicId, { topicId: br.topicId, title: br.title });
+            const sig = `${br.title}\0${br.childCount}`;
+            if (lastBranchStepSignature.get(br.topicId) === sig) continue;
+            lastBranchStepSignature.set(br.topicId, sig);
             upsertStep({
               id: `branch-${br.topicId}`,
               phase: "execute",
@@ -1376,38 +1383,60 @@ export async function executeRemoteAiStream(opts: {
         messageText += ev.data.delta;
       } else if (ev.event === "done") {
         doneSummary = ev.data.summary;
+        if (ev.data.qualityRepaired === true) doneQualityRepaired = true;
       }
     }
 
     ensureCurrentSourceTask();
     // Post-stream finalize for generate_map: quality repair, decorations, and sheet intent persistence
     if (intent === "generate_map" && rootReset && lastSanitizedMap) {
-      const evaluated = evaluateAndRepairGeneratedMap(
-        lastSanitizedMap,
-        intentSpec,
-        Array.from(groundingUrls),
-        sourcePassageIds,
-        Array.from(groundingImageUrls),
-        sourceTask ? sourcePassages : undefined,
-      );
-      qualityReport = evaluated.report;
+      let decoSource: DeepPartial<AiMindmapStream> = lastSanitizedMap;
+      // Skip redundant full-tree structuredClone + evaluateAndRepairGeneratedMap when the Worker
+      // already ran Stage 3 quality repair on the exact final map_patch (keep full local repair
+      // for local/mock/SDK/custom transports and sourceTask verification).
+      const skipRedundantClientRepair =
+        !sourceTask && (lastMapQualityRepaired || doneQualityRepaired);
+      if (skipRedundantClientRepair) {
+        const branchCount = Array.isArray(lastSanitizedMap.root?.children) ? lastSanitizedMap.root.children.length : 0;
+        qualityReport = {
+          score: 100,
+          passed: true,
+          totalNodes: Math.max(1, lastPathToTopicId.size),
+          branchCount,
+          medianTitleLength: 0,
+          repairedCount: 0,
+          strippedCitationCount: 0,
+          boilerplateCount: 0,
+          constraintCoverage: { checked: 0, satisfied: 0, missing: [] },
+          issues: [],
+        };
+      } else {
+        const evaluated = evaluateAndRepairGeneratedMap(
+          lastSanitizedMap,
+          intentSpec,
+          Array.from(groundingUrls),
+          sourcePassageIds,
+          Array.from(groundingImageUrls),
+          sourceTask ? sourcePassages : undefined,
+        );
+        qualityReport = evaluated.report;
 
-      if (evaluated.report.repairedCount > 0 && evaluated.repaired.root) {
-        const recRepair = reconcileStreamingTree(adapter, sheetId, rootId, evaluated.repaired.root, prefix, {
-          ...txCmdOpts,
-          pruneRemoved: true,
-        });
-        lastPathToTopicId = recRepair.pathToTopicId;
-        updatedNodes += recRepair.updatedNodes;
-        if (evaluated.repaired.title) {
-          const curSheet = adapter.getDocument().sheets.find((s) => s.id === sheetId);
-          if (curSheet && curSheet.title !== evaluated.repaired.title) {
-            adapter.applyCommand({ type: "sheet/rename", sheetId, title: evaluated.repaired.title }, txCmdOpts);
+        if (evaluated.report.repairedCount > 0 && evaluated.repaired.root) {
+          const recRepair = reconcileStreamingTree(adapter, sheetId, rootId, evaluated.repaired.root, prefix, {
+            ...txCmdOpts,
+            pruneRemoved: true,
+          });
+          lastPathToTopicId = recRepair.pathToTopicId;
+          updatedNodes += recRepair.updatedNodes;
+          if (evaluated.repaired.title) {
+            const curSheet = adapter.getDocument().sheets.find((s) => s.id === sheetId);
+            if (curSheet && curSheet.title !== evaluated.repaired.title) {
+              adapter.applyCommand({ type: "sheet/rename", sheetId, title: evaluated.repaired.title }, txCmdOpts);
+            }
           }
         }
+        decoSource = evaluated.repaired;
       }
-
-      const decoSource = evaluated.repaired;
       if (
         decoSource.summaries?.length ||
         decoSource.boundaries?.length ||

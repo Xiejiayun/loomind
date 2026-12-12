@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { expect, type Page } from "@playwright/test";
 import { createDocument, createSheet, createTopic } from "@mindmap/core/model";
 import { strFromU8, unzipSync } from "fflate";
-import { cloudBrowser, test } from "./cloud-worker.js";
+import { cloudBrowser, parseRequestJson, test } from "./cloud-worker.js";
 
 const desktop = { ...cloudBrowser, isMobile: false, hasTouch: false, viewport: { width: 1280, height: 800 } };
 test.use(desktop);
@@ -48,7 +48,7 @@ test("existing source notes survive editing, sharing and an actual PowerPoint ex
   await expect(field).toHaveText("");
   await author.keyboard.insertText("Pilot window");
   await expect(field).toHaveText("Pilot window");
-  const changed = author.waitForResponse((response) => response.url() === api && response.request().method() === "PUT" && JSON.stringify(response.request().postDataJSON().sheets ?? []).includes('"text":"Pilot window"'));
+  const changed = author.waitForResponse((response) => response.url() === api && response.request().method() === "PUT" && JSON.stringify((parseRequestJson(response.request()) as { sheets?: unknown[] } | null)?.sheets ?? []).includes('"text":"Pilot window"'));
   await field.press("Enter");
   expect((await changed).status()).toBe(200);
 

@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { chromium, expect, webkit, type Page } from "@playwright/test";
 import { createDocument, createSheet, createTopic, MindmapDocumentSchema, type MindmapDocument } from "@mindmap/core/model";
-import { cloudBrowser, test } from "./cloud-worker.js";
+import { cloudBrowser, parseRequestJson, test } from "./cloud-worker.js";
 
 const mib = 1024 * 1024;
 const desktop = { ...cloudBrowser, isMobile: false, hasTouch: false, viewport: { width: 1440, height: 1000 } };
@@ -61,11 +61,11 @@ test("existing source-linked maps keep photos, private reviews and revocable pub
   await expect(topic(author, titles[0])).toBeVisible();
   let documentBytes = 0;
   for (const [index, title] of titles.entries()) {
-    const saved = author.waitForResponse((response) => response.url() === api && response.request().method() === "PUT" && Object.keys(response.request().postDataJSON().assets ?? {}).length === index + 1);
+    const saved = author.waitForResponse((response) => response.url() === api && response.request().method() === "PUT" && Object.keys((parseRequestJson(response.request()) as { assets?: Record<string, unknown> } | null)?.assets ?? {}).length === index + 1);
     await uploadPhoto(author, title, 123 + index);
     const response = await saved;
     expect(response.status()).toBe(200);
-    documentBytes = Buffer.byteLength(JSON.stringify(MindmapDocumentSchema.parse(response.request().postDataJSON())));
+    documentBytes = Buffer.byteLength(JSON.stringify(MindmapDocumentSchema.parse(parseRequestJson(response.request()))));
     if (documentBytes > mib) break;
   }
   expect(documentBytes).toBeGreaterThan(mib);
@@ -156,11 +156,11 @@ test("large maps retain every uploaded photo across browsers and in a downloaded
   for (const [index, title] of titles.entries()) {
     const count = index + 1;
     const saving = writer.waitForResponse((response) => response.url() === api && response.request().method() === "PUT" &&
-      Object.keys(response.request().postDataJSON().assets ?? {}).length === count);
+      Object.keys((parseRequestJson(response.request()) as { assets?: Record<string, unknown> } | null)?.assets ?? {}).length === count);
     const [saved] = await Promise.all([saving, uploadPhoto(writer, title, count)]);
     expect(saved.status()).toBe(200);
     latestRevision = (await saved.json()).revision;
-    const document = MindmapDocumentSchema.parse(saved.request().postDataJSON());
+    const document = MindmapDocumentSchema.parse(parseRequestJson(saved.request()));
     digests.set(title, await imageDigest(writer, title));
     if (earlier) break;
     if (Buffer.byteLength(JSON.stringify(document)) > 2 * mib) earlier = { revision: latestRevision, document };

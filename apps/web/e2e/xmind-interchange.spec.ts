@@ -4,7 +4,7 @@ import { chromium, expect, webkit, type Locator, type Page } from "@playwright/t
 import { strToU8, zipSync } from "fflate";
 import { createDocument, createSheet, createTopic, type MindmapDocument } from "@mindmap/core/model";
 import { nativeSheet } from "../../../packages/core/test/fixtures/xmind-appearance.js";
-import { cloudBrowser, test } from "./cloud-worker.js";
+import { cloudBrowser, parseRequestJson, test } from "./cloud-worker.js";
 import { confirmImport, openFileDialog } from "./fixtures.js";
 
 const desktop = { ...cloudBrowser, isMobile: false, hasTouch: false, viewport: { width: 1280, height: 800 } };
@@ -58,7 +58,7 @@ test.describe("XMind workspace import", () => {
     await expect(canvas.getByRole("treeitem")).toContainText("未命名导图");
     await page.getByRole("button", { name: "导入", exact: true }).click();
     const importing = page.getByRole("dialog", { name: "导入导图" });
-    const saved = page.waitForResponse((response) => response.request().method() === "PUT" && /\/api\/mindmaps\/[^/]+$/.test(response.url()) && JSON.stringify(response.request().postDataJSON().sheets ?? []).includes("Partner workbook"));
+    const saved = page.waitForResponse((response) => response.request().method() === "PUT" && /\/api\/mindmaps\/[^/]+$/.test(response.url()) && JSON.stringify((parseRequestJson(response.request()) as { sheets?: unknown[] } | null)?.sheets ?? []).includes("Partner workbook"));
     await importing.locator("input[type=file]").setInputFiles(workbookFixture);
     await confirmImport(importing, "zh");
     await expect(importing).toBeHidden();
@@ -76,7 +76,7 @@ test("renders native sheet styles and clockwise branches after import, save and 
   await expect(synced).toBeVisible();
   const dialog = await openFileDialog(page, "Import");
   const sheets = [nativeSheet("typeset", false), nativeSheet("handwriting", true)];
-  const saved = page.waitForResponse((response) => response.url() === api && response.request().method() === "PUT" && response.request().postDataJSON().sheets?.[0]?.id === "typeset");
+  const saved = page.waitForResponse((response) => response.url() === api && response.request().method() === "PUT" && (parseRequestJson(response.request()) as { sheets?: Array<{ id?: string }> } | null)?.sheets?.[0]?.id === "typeset");
   await dialog.locator("input[type=file]").setInputFiles({ name: "styles.xmind", mimeType: "application/zip",
     buffer: Buffer.from(zipSync({ "content.json": strToU8(JSON.stringify(sheets)) })) });
   await confirmImport(dialog);
@@ -123,7 +123,7 @@ test("AI chat applies an agreed left/right arrangement to an imported XMind work
   const workbook = [{ id: "imported", title: "Workbook", rootTopic: { id: "central", title: "Central Topic",
     structureClass: "org.xmind.ui.map.unbalanced", extensions: [{ provider: "org.xmind.ui.map.unbalanced", content: [{ name: "right-number", content: "8" }] }],
     children: { attached: branches } } }];
-  const imported = page.waitForResponse(response => response.url() === api && response.request().method() === "PUT" && response.request().postDataJSON().sheets?.[0]?.id === "imported");
+  const imported = page.waitForResponse(response => response.url() === api && response.request().method() === "PUT" && (parseRequestJson(response.request()) as { sheets?: Array<{ id?: string }> } | null)?.sheets?.[0]?.id === "imported");
   await dialog.locator("input[type=file]").setInputFiles({ name: "branches.xmind", mimeType: "application/zip",
     buffer: Buffer.from(zipSync({ "content.json": strToU8(JSON.stringify(workbook)) })) });
   await confirmImport(dialog);
@@ -148,7 +148,7 @@ test("AI chat applies an agreed left/right arrangement to an imported XMind work
   await chat.getByRole("button", { name: "Send" }).click();
   await expect(chat.getByText(proposal, { exact: true })).toBeVisible();
   const request = page.waitForRequest("**/api/ai/stream");
-  const saved = page.waitForResponse(response => response.url() === api && response.request().method() === "PUT" && response.request().postDataJSON().sheets?.[0]?.rootTopic.children[0]?.id === "b2");
+  const saved = page.waitForResponse(response => response.url() === api && response.request().method() === "PUT" && (parseRequestJson(response.request()) as { sheets?: Array<{ rootTopic?: { children?: Array<{ id?: string }> } }> } | null)?.sheets?.[0]?.rootTopic?.children?.[0]?.id === "b2");
   await chat.getByRole("textbox").fill("你帮我调整一下");
   await chat.getByRole("button", { name: "Send" }).click();
   const body = (await request).postDataJSON();
@@ -191,7 +191,7 @@ test("transfers both sheets, editable rich titles, equation source and identical
     const { api, headers } = await openSavedMap(reader, cloud.origin, "reviewer", createDocument());
     await expect(reader.getByRole("button", { name: "Synced", exact: true })).toBeVisible();
     const importing = await openFileDialog(reader, "Import");
-    const persisted = reader.waitForResponse((response) => response.url() === api && response.request().method() === "PUT" && response.request().postDataJSON().assets?.photo);
+    const persisted = reader.waitForResponse((response) => response.url() === api && response.request().method() === "PUT" && Boolean((parseRequestJson(response.request()) as { assets?: { photo?: unknown } } | null)?.assets?.photo));
     await importing.locator("input[type=file]").setInputFiles(path);
     await confirmImport(importing);
     await expect(importing).toBeHidden();
