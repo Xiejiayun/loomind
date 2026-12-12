@@ -22,6 +22,7 @@ export interface PitchSourceEditorProps {
   fallbackFocusTo?: HTMLElement | null;
   initialSection?: "slide" | "notes";
   disabledReason?: string;
+  viewNotice?: string;
   isDark: boolean;
 }
 
@@ -31,7 +32,7 @@ type NoteList = "talkingPoints" | "caveatsAndSources";
 
 export default function PitchSourceEditor({
   target, initialMode, readLiveDocument, onCommit, onClose, returnFocusTo, fallbackFocusTo,
-  initialSection = "slide", disabledReason, isDark,
+  initialSection = "slide", disabledReason, viewNotice, isDark,
 }: PitchSourceEditorProps) {
   const { t } = useEditorI18n();
   const messages = t.pitch.sourceEditor;
@@ -224,7 +225,7 @@ export default function PitchSourceEditor({
     <Dialog.Root open onOpenChange={(open) => { if (!open) requestClose(); }}>
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-[90] bg-black/50" />
-        <Dialog.Content ref={panelRef} data-pitch-source-editor="" data-mode={editable ? "edit" : "view"} data-editor-theme={isDark ? "dark" : "light"}
+        <Dialog.Content ref={panelRef} aria-modal="true" data-pitch-source-editor="" data-mode={editable ? "edit" : "view"} data-editor-theme={isDark ? "dark" : "light"}
           className={`lm-editor-theme fixed inset-y-0 right-0 z-[91] flex h-[100dvh] w-full max-w-2xl flex-col overflow-hidden shadow-2xl outline-none ${isDark ? "bg-[#101420] text-slate-100" : "bg-white text-slate-900"}`}
           onOpenAutoFocus={(event) => {
             event.preventDefault();
@@ -253,9 +254,10 @@ export default function PitchSourceEditor({
               <button type="button" className={buttonClass} aria-label={t.closeDialog} onClick={requestClose}><X className="h-4 w-4" /></button>
             </div>
             <Dialog.Description className="mt-2 text-xs opacity-70">{editable ? messages.description : messages.viewDescription}</Dialog.Description>
+            {!editable && viewNotice && <p role="status" className="mt-3 rounded-lg border border-amber-500/40 bg-amber-500/10 p-2 text-sm">{viewNotice}</p>}
           </div>
           <form className="flex min-h-0 flex-1 flex-col" onSubmit={(event) => { event.preventDefault(); save(); }}>
-            <div className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain px-4 py-4 sm:px-6">
+            <div className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain px-4 py-4 text-sm sm:px-6">
               {groups.map((group) => {
                 const open = expanded.has(group.key);
                 const bodyId = `${sessionId}-${group.key}`;

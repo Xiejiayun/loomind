@@ -1,4 +1,4 @@
-import type { MindmapDocument, PitchDeckV2, PitchSlideV2 } from "@loomind/core";
+import { canonicalJson, type MindmapDocument, type PitchDeckV2, type PitchSlideV2 } from "@loomind/core";
 
 /** An immutable source snapshot, local to an open edit; never written to a deck. */
 export interface PitchSlideTarget {
@@ -28,6 +28,19 @@ export function isPitchSlideTargetCurrent(target: PitchSlideTarget | undefined, 
   // Whole-deck replacements invalidate an open operation even if IDs are reused.
   return sheet.pitchDeck === target.persistedDeck && sheet.pitchDeck.deckId === target.deckId &&
     sheet.pitchDeck.slides[target.slideIndex] === target.slide;
+}
+
+/** Reading-only comparison; equivalent snapshots must never authorize a stale edit. */
+export function isPitchSlideViewCurrent(
+  target: PitchSlideTarget | undefined, document: MindmapDocument, sheetId: string, resolvedDeck: PitchDeckV2,
+): boolean {
+  if (!target || sheetId !== target.sheetId || document.activeSheetId !== target.document.activeSheetId ||
+    !document.sheets.some(sheet => sheet.id === sheetId) || resolvedDeck.deckId !== target.deckId ||
+    !Number.isInteger(target.slideIndex) || target.slideIndex < 0) return false;
+  // The caller supplies the current raw resolved deck, including an unsaved compiled preview.
+  // Keep the ordinal: duplicate IDs cannot identify which page the reader opened.
+  const slide = resolvedDeck.slides[target.slideIndex];
+  return Boolean(slide && (slide === target.slide || canonicalJson(slide) === canonicalJson(target.slide)));
 }
 
 /** Retain only unambiguous source identities when a caller replaces a deck. */

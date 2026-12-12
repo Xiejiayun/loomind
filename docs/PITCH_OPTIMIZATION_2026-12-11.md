@@ -743,7 +743,7 @@ slide selection, Studio/Present Notes, overview focus return and return-to-Studi
 on the existing Monet deck. The 6,532 local evidence files (859,747,083 bytes) were
 copied and SHA-256 verified before cleanup of the merged worktree.
 
-### Step 7b — complete source editing and whole-slide review (validated; release pending)
+### Step 7b — complete source editing and whole-slide review (released)
 
 Visible excerpts opened their full original text, but entirely omitted rows,
 cards and blocks had no direct editing entry point. This round adds an on-demand
@@ -837,9 +837,22 @@ then passed on both engines. Assertions and timeouts were not weakened.
 The hosted app remounts a separate viewer when access changes; this is not
 evidence that an unsaved panel survives a live membership downgrade in that host.
 Controlled SSE does not establish real-provider content quality. The final
-view-state fix will receive installed-package validation again in PR CI.
+view-state fix passed installed-package validation again in PR CI.
 
-### Step 8 — readable content and mobile access (pending)
+PR [#266](https://github.com/Xiejiayun/loomind/pull/266) passed all PR checks and
+merged as `281041527d947ce36b7c272b78e36d5dccb1e009`. Production run
+[48895141537](https://github.com/Xiejiayun/loomind/actions/runs/48895141537) passed
+reusable CI, recovery capture, schema and HTTP/API checks, and exact version
+confirmation. No migrations were pending. Worker
+`2728323e-9c37-4311-8986-904fc5dff3dc` received all traffic with the full merge SHA
+on the first observation. A fresh production reload passed Pitch entry, complete
+source/card reading, all six authored script fields, cancelling both panels,
+overview focus return, Present Notes and return to the same raw Studio page on
+the existing Monet deck. No document edits or AI submissions were made. The
+7,308 evidence files (980,994,637 bytes), including the frozen 7b bundle, were
+copied and SHA-256 verified before cleanup of the merged worktree.
+
+### Step 8 — readable content and mobile access (in progress)
 
 The conservative fitting contract removes clipping, but the dense synthetic cards
 and comparison rows can display repeated short prefixes while leaving unused
@@ -873,6 +886,71 @@ The original density fixture deliberately repeats card bodies and several table
 columns. It remains a geometry fixture, not evidence that differing statements
 were lost. Add a separate common-prefix/distinct-suffix fixture when measuring
 useful text allocation; do not invent summaries or alter the original evidence.
+
+#### Step 8a — mobile actions and complete Present reading
+
+Present now opens the same lazy complete-source surface in read-only mode. It
+captures the current raw slide position before delivery fitting, retains that
+snapshot while open and reports a change to that raw slide or its source. Identical
+refreshed snapshots and changes to other pages do not report a changed page;
+the stricter edit/save identity guard remains unchanged. Closing
+returns focus to its trigger without changing the slide, presentation mode or
+timer state. Source body text uses the normal 14px reading size, including
+content omitted from the scaled stage. The Present entry never offers Save.
+
+Studio keeps Notes and Q&A directly available on narrow screens and places Jump
+to topic and Research gap in a modal More actions popover beside the navigation
+row. Footer actions have 44px minimum targets. The popover owns its keyboard scope
+and returns focus to visible Notes if resizing has hidden its mobile trigger.
+The reader, its lazy loading dialog and the modal action popover explicitly
+declare modal semantics. During an AI proposal, mobile hides redundant top
+controls to preserve comparison reading height while keeping Exit available.
+Desktop retains its direct secondary actions.
+
+Full lint, typecheck, build, 1,493 unit tests in 123 files, and 53 CI/release
+script tests passed. An earlier full unit run hit one unchanged Worker history
+test timeout while build/typecheck ran concurrently; the isolated full rerun
+passed without changing the test or timeout. Actual SDK tarballs were installed
+outside the workspace, built and checked in Chromium, including the Present
+reader, read-only controls and focus return.
+
+Browser acceptance covers 26 distinct Chromium/WebKit cases across frozen
+candidates: 19 unaffected inherited cases and seven affected final-build cases,
+not one clean 26-case execution. It covers English, German and Chinese at
+320x640, 390x844 and desktop sizes, complete raw values, hidden pages and repeated
+IDs, selection/wrapping, keyboard scope, focus, timer state, proposal reading,
+and source/whole-document and persisted binary equality in the owner journey.
+Localized viewers additionally observe current-map writes; that observation is
+not a substitute for persisted-data equality. Footers measure 104px with fully
+visible 44px targets. Source text is at least 14 CSS px. The actual mobile script
+comparison area measures 281px at 320px and 525px at 390px.
+
+The final viewer fixtures use a real local HTTP service for 200/304 conditional
+polling. Revision 2 replaces the snapshot with equivalent content, revision 3
+changes another page, and revision 4 changes the current raw page. Only the last
+change produces a notice; the open panel retains its exact original values and
+reopening reads the new values. The test correlates each fresh conditional
+response with its server request number, ETag and wire status 304 because WebKit
+reports the revalidated response as 200. It does not substitute a 200 response
+for a 304. Browser fixtures and AI responses remain controlled and synthetic.
+
+Earlier failed logs, screenshots and traces are retained. Harness corrections
+include genuine owner Loro checkpoints, actual app theme/sidebar readiness,
+viewport-fixed clipping geometry, unchanged timer assertions awaiting React
+paint, current raw-ordinal DnD announcements, and waiting for the real 240ms stage
+entrance animation before measuring focus stability. The original size, scroll,
+source-preservation and timeout requirements remain intact.
+
+The final build index SHA-256 is
+`715816cf0588790d9b50113c2dc191c73cc4b9cee35e40922c6ed93c8db3ca91`.
+Browser evidence distinguishes inherited candidates from final reader reruns;
+the 549 source inputs and 132 built files are bound to the final test freeze.
+All 48 accepted screenshots were individually reviewed (28 inherited footer and
+proposal images, 20 final reader images). Final source/build inventories have no
+drift, and the owned preview/HTTP fixture processes have exited.
+
+These changes address access to complete content and footer reachability; the
+shared fitting, caption and native line defects listed above remain in Step 8b.
 
 ### Step 9 — integrated production acceptance (pending)
 

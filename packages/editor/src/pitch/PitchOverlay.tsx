@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
+import * as Popover from "@radix-ui/react-popover";
 import {
   DndContext,
   KeyboardSensor,
@@ -41,6 +42,7 @@ import {
   Loader2,
   Maximize2,
   MessageSquareText,
+  MoreHorizontal,
   Palette,
   PanelLeftClose,
   PanelLeftOpen,
@@ -115,7 +117,7 @@ import { SlideStage, SlideThumbnail } from "./SlideStage.js";
 import { StoryboardPanel } from "./StoryboardPanel.js";
 import { ChartDataNotes } from "./ChartDataNotes.js";
 import { getSlideChartData } from "./chart-presentation.js";
-import { capturePitchSlideTarget, getPitchSourceSlideIndices, isPitchSlideTargetCurrent, type PitchSlideTarget } from "./source-target.js";
+import { capturePitchSlideTarget, getPitchSourceSlideIndices, isPitchSlideTargetCurrent, isPitchSlideViewCurrent, type PitchSlideTarget } from "./source-target.js";
 import { SpeakerScriptPreview, SpeakerScriptView } from "./SpeakerScriptPreview.js";
 import { PitchProposalChanges } from "./PitchProposalChanges.js";
 import { prepareManualPitchPatch, retainManualSourceReview } from "./manual-grounding.js";
@@ -539,6 +541,9 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
   );
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerTab, setDrawerTab] = useState<"notes" | "qa">("notes");
+  const [footerActionsOpen, setFooterActionsOpen] = useState(false);
+  const footerMoreTriggerRef = useRef<HTMLButtonElement>(null);
+  const footerNotesTriggerRef = useRef<HTMLButtonElement>(null);
   const [presentNotesOpen, setPresentNotesOpen] = useState(false);
   const [overviewGridOpen, setOverviewGridOpen] = useState(false);
   const [presentBlackout, setPresentBlackout] = useState(false);
@@ -570,6 +575,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
   const pendingSlideProposalRef = useRef(pendingSlideProposal);
   pendingSlideProposalRef.current = pendingSlideProposal;
   const fullContentTriggerRef = useRef<HTMLButtonElement>(null);
+  const presentContentTriggerRef = useRef<HTMLButtonElement>(null);
   const aiRefineTriggerRef = useRef<HTMLButtonElement>(null);
   const scriptComparisonRef = useRef<HTMLDivElement>(null);
   const lastSaveErrorRef = useRef<string | null>(null);
@@ -718,6 +724,11 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
   const safePresentIdx = Math.max(0, Math.min(presentIdx, Math.max(0, presentableSlides.length - 1)));
   const activePresentSlide = presentableSlides[safePresentIdx];
   const nextPresentSlide = presentableSlides[safePresentIdx + 1];
+  const presentSourceIndex = presentableEntries[safePresentIdx]?.sourceIndex;
+  // Capture the rendered raw page, before delivery guards create a projection.
+  const presentSourceTarget = useMemo(() => presentSourceIndex === undefined ? undefined
+    : capturePitchSlideTarget(doc, sheet.id, resolvedDeck, presentSourceIndex),
+  [doc, sheet.id, resolvedDeck, presentSourceIndex]);
 
   const closeOverview = useCallback(() => {
     setOverviewGridOpen(false);
@@ -969,6 +980,15 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
     if (!target || target.slideIndex !== safeSlideIdx || !isPitchSlideTargetCurrent(target, liveDoc)) { rejectStaleEdit(); return; }
     setAiError(null);
     setSourceEditorSession({ target, initialMode: readOnly ? "view" : "edit", initialSection, returnFocusTo: trigger });
+  };
+
+  const openPresentSourceReader = (trigger: HTMLElement) => {
+    if (mode !== "present" || deckStreaming || sourceEditorSessionRef.current) return;
+    const target = presentSourceTarget;
+    if (!target || target.slideIndex !== presentSourceIndex || target.slide !== activePresentSlide ||
+      !isPitchSlideTargetCurrent(target, storeApi.getState().doc)) { rejectStaleEdit(); return; }
+    setAiError(null);
+    setSourceEditorSession({ target, initialMode: "view", initialSection: "slide", returnFocusTo: trigger });
   };
 
   const handleSelectTheme = (themeId: PresentationThemeId) => {
@@ -1638,6 +1658,8 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
       if (e.defaultPrevented || isImeComposingEvent(e)) return;
       // The nested source editor owns its complete focus and keyboard scope.
       if (sourceEditorSessionRef.current) return;
+      // The modal actions popover owns Escape, Tab and navigation while open.
+      if (footerActionsOpen) return;
 
       // Radix owns the modal overview's Tab/Escape handling. Do not let the
       // parent presentation consume navigation keys while that dialog is open.
@@ -1786,6 +1808,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
     archetypeMenuOpen,
     aiMenuOpen,
     addMenuOpen,
+    footerActionsOpen,
     overviewGridOpen,
     closeOverview,
     presentNotesOpen,
@@ -1888,6 +1911,87 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
   const presentChartData = useMemo(() => mode === "present" && presentNotesOpen && presentSlide
     ? getSlideChartData(presentSlide, locale) : [], [mode, presentNotesOpen, presentSlide, locale]);
 
+  // Keep the opened raw snapshot stable, but report background changes while reading it.
+  const sourceViewCurrent = useMemo(() => {
+    if (sourceEditorSession?.initialMode !== "view") return true;
+    return isPitchSlideViewCurrent(sourceEditorSession.target, doc, sheet.id, resolvedDeck);
+  }, [sourceEditorSession, doc, sheet.id, resolvedDeck]);
+  const sourceViewNotice = sourceEditorSession?.initialMode === "view"
+    ? !sourceViewCurrent ? t.pitch.sourceEditor.viewStaleNotice
+      : staleness[sourceEditorSession.target.slideIndex] && staleness[sourceEditorSession.target.slideIndex] !== "fresh" ? t.pitch.staleBannerText : undefined
+    : undefined;
+  const sourceEditorPanel = sourceEditorSession && <React.Suspense fallback={
+    <Dialog.Root open onOpenChange={open => { if (!open) setSourceEditorSession(null); }}>
+      <Dialog.Portal>
+        <Dialog.Overlay className="fixed inset-0 z-[100] bg-black/50" />
+        <Dialog.Content aria-modal="true" data-editor-theme={mode === "present" || isDark ? "dark" : "light"}
+          className={`lm-editor-theme fixed right-0 top-0 z-[101] flex h-dvh w-full max-w-2xl flex-col gap-4 p-6 ${mode === "present" || isDark ? "bg-slate-950 text-white" : "bg-white text-slate-900"}`}
+          onCloseAutoFocus={event => {
+            event.preventDefault();
+            const destination = sourceEditorSession.returnFocusTo?.isConnected ? sourceEditorSession.returnFocusTo
+              : mode === "present" ? presentContentTriggerRef.current : fullContentTriggerRef.current;
+            destination?.focus({ preventScroll: true });
+          }}>
+          <Dialog.Title>{sourceEditorSession.initialMode === "view" ? t.pitch.sourceEditor.viewOpen : t.pitch.sourceEditor.open}</Dialog.Title>
+          <Dialog.Description>{sourceEditorSession.initialMode === "view" ? t.pitch.sourceEditor.viewDescription : t.pitch.sourceEditor.description}</Dialog.Description>
+          <Loader2 className="h-5 w-5 animate-spin" aria-hidden="true" />
+          <Dialog.Close asChild><button type="button" className="min-h-11 self-start rounded-lg border px-3 py-2">{t.pitch.closePanel}</button></Dialog.Close>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
+  }>
+    <PitchSourceEditor target={sourceEditorSession.target} initialMode={sourceEditorSession.initialMode}
+      initialSection={sourceEditorSession.initialSection} readLiveDocument={readLiveDocument}
+      returnFocusTo={sourceEditorSession.returnFocusTo}
+      fallbackFocusTo={mode === "present" ? presentContentTriggerRef.current : fullContentTriggerRef.current}
+      disabledReason={(readOnly && sourceEditorSession.initialMode === "edit") || deckStreaming || slideOpLoading ? t.pitch.sourceEditor.readOnly
+        : pendingSlideProposal ? t.pitch.scriptPreview.editLocked : undefined}
+      viewNotice={sourceViewNotice}
+      isDark={mode === "present" || isDark} onClose={() => setSourceEditorSession(null)}
+      onCommit={(patch, target, verificationNotice) => sourceEditorSession.initialMode === "view"
+        ? { ok: false, message: t.pitch.sourceEditor.readOnly }
+        : handlePatchCurrentSlide(patch, { target, sourceEditor: true, verificationNotice })
+          ? { ok: true } : { ok: false, message: lastSaveErrorRef.current ?? t.pitch.sourceEditor.saveRejected }} />
+  </React.Suspense>;
+
+  const hasFooterSecondaryActions = Boolean((onJumpToTopic && currentSlide?.sourceTopicIds[0]) || (hasAi && currentSlide));
+  const renderFooterSecondaryActions = (inPopover: boolean) => <>
+    {onJumpToTopic && currentSlide && currentSlide.sourceTopicIds[0] && (
+      <button type="button" data-pitch-action="jump-topic"
+        onClick={() => { setFooterActionsOpen(false); handleJump(currentSlide.sourceTopicIds[0]); }}
+        className={`inline-flex min-h-11 min-w-11 items-center gap-2 border border-current/15 px-3 py-2 text-xs font-medium hover:bg-black/5 focus-visible:outline-2 focus-visible:outline-indigo-500 dark:hover:bg-white/10 ${inPopover ? "w-full rounded-lg text-left" : "rounded-full"}`}>
+        <ExternalLink className="h-3.5 w-3.5 shrink-0" />{t.pitch.jumpToTopic}
+      </button>
+    )}
+    {hasAi && currentSlide && (
+      <button type="button" data-pitch-action="research-gap" disabled={Boolean(pendingSlideProposal)}
+        onClick={() => {
+          setFooterActionsOpen(false);
+          const researchedSlide = currentSlide;
+          void handleTriggerGapResearch({
+            blockId: currentSlide.blocks[0]?.id ?? currentSlide.slideId,
+            gapPrompt: currentSlide.speakerNotes.caveatsAndSources[0] || `${currentSlide.headline} ${currentSlide.subheadline ?? ""}`.trim(),
+            targetTopicId: currentSlide.sourceTopicIds[0],
+            applyToSlide: (result) => {
+              const verified = result.epistemic === "source" && result.citations.length > 0;
+              const prefix = verified ? "" : isChineseLocale(locale) ? "[综合推理] " : "[Synthesis] ";
+              const withCandidate = [
+                ...researchedSlide.speakerNotes.caveatsAndSources,
+                `${prefix}${result.candidateText}`.slice(0, 280),
+              ].slice(0, 10);
+              const updatedCaveats = mergeGapResearchSpeakerCaveats(withCandidate, result, isChineseLocale(locale));
+              return handlePatchCurrentSlide({
+                speakerNotes: { ...researchedSlide.speakerNotes, caveatsAndSources: updatedCaveats },
+              }, { target: currentTarget });
+            },
+          });
+        }}
+        className={`inline-flex min-h-11 min-w-11 items-center gap-2 border border-indigo-400/35 px-3 py-2 text-xs font-medium text-indigo-500 hover:bg-indigo-500/10 focus-visible:outline-2 focus-visible:outline-indigo-500 disabled:opacity-45 ${inPopover ? "w-full rounded-lg text-left" : "rounded-full"}`}>
+        <Globe className="h-3.5 w-3.5 shrink-0" />{t.pitch.researchGapBtn}
+      </button>
+    )}
+  </>;
+
   // --------------------------------------------------------------------------
   // PRESENT MODE: Ultra-clean fullscreen 16:9 playback with Presenter Console,
   // Slide Overview Grid (G), Elapsed Timer, and Blackout Curtain (B)
@@ -1897,6 +2001,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
       <div
         ref={rootRef}
         data-editor-theme="dark"
+        data-pitch-mode="present"
         role="dialog"
         aria-modal="true"
         aria-label={t.toolbar.pitchTitle}
@@ -1909,6 +2014,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
             style={{ width: `${progressPct}%` }}
           />
         </div>
+        {aiError && <p role="alert" className="shrink-0 bg-red-500/15 px-4 py-2 text-sm text-red-200">{aiError}</p>}
 
         <div className="relative flex min-h-0 flex-1 items-center justify-center p-2 sm:p-4">
           <div className="flex h-full min-h-0 w-full min-w-0 flex-1 items-center justify-center">
@@ -2147,7 +2253,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
               </div>
             </section>
           )}
-          <div className="flex w-full max-w-xl flex-col items-center gap-1 rounded-2xl border border-white/15 bg-black/75 p-1 text-xs text-white shadow-xl sm:w-auto sm:max-w-none sm:flex-row sm:rounded-full sm:px-2">
+          <div className="flex w-full max-w-xl flex-col items-center gap-1 rounded-2xl border border-white/15 bg-black/75 p-1 text-xs text-white shadow-xl sm:w-auto sm:max-w-full sm:flex-row sm:flex-wrap sm:justify-center sm:rounded-full sm:px-2">
             <div className="flex min-w-0 items-center justify-center gap-1">
               <button type="button" disabled={safePresentIdx === 0} aria-label={t.pitch.prevSlide} onClick={() => setPresentIdx((i) => Math.max(0, i - 1))} className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-full hover:bg-white/15 focus-visible:outline-2 focus-visible:outline-indigo-300 disabled:opacity-30">
                 <ChevronLeft className="h-4 w-4" />
@@ -2166,13 +2272,19 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
                 <FileText className="h-3.5 w-3.5" />{t.pitch.notesBtn}
               </button>
             </div>
-            <div className="flex items-center justify-center gap-1">
+            <div className="flex min-w-0 flex-wrap items-center justify-center gap-1">
+              <button ref={presentContentTriggerRef} type="button" data-pitch-action="present-full-content"
+                aria-haspopup="dialog" disabled={deckStreaming} onClick={event => openPresentSourceReader(event.currentTarget)}
+                className="inline-flex min-h-11 min-w-11 items-center justify-center gap-1 rounded-full px-3 hover:bg-white/15 focus-visible:outline-2 focus-visible:outline-indigo-300 disabled:opacity-45">
+                <FileText className="h-3.5 w-3.5 shrink-0" />{t.pitch.sourceEditor.viewOpen}
+              </button>
               <button type="button" onClick={() => setPresentBlackout((v) => !v)} title={`${t.pitch.blackoutBtn} (B)`} aria-pressed={presentBlackout} className="hidden min-h-11 items-center rounded-full px-2 hover:bg-white/15 focus-visible:outline-2 focus-visible:outline-indigo-300 sm:inline-flex">{t.pitch.blackoutBtn}</button>
               <button type="button" onClick={leavePresentation} className="min-h-11 rounded-full px-3 hover:bg-white/15 focus-visible:outline-2 focus-visible:outline-indigo-300">{t.pitch.backToStudio}</button>
               <button type="button" onClick={() => setPitchMode(false)} aria-label={t.pitch.exitTitle} title={t.pitch.exitTitle} className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-full hover:bg-white/15 focus-visible:outline-2 focus-visible:outline-indigo-300"><X className="h-4 w-4" /></button>
             </div>
           </div>
         </div>
+        {sourceEditorPanel}
       </div>
     );
   }
@@ -2184,6 +2296,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
     <div
       ref={rootRef}
       data-editor-theme={isDark ? "dark" : "light"}
+      data-pitch-mode={mode}
       role="dialog"
       aria-modal="true"
       aria-label={t.toolbar.pitchTitle}
@@ -2206,7 +2319,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
             </button>
           )}
           <span className="font-bold tracking-tight">{t.pitch.studioTitle}</span>
-          <div className={`flex items-center rounded-full border p-0.5 ${isDark ? "border-white/10 bg-white/5" : "border-slate-200 bg-slate-100"}`}>
+          <div className={`${pendingSlideProposal ? "hidden sm:flex" : "flex"} items-center rounded-full border p-0.5 ${isDark ? "border-white/10 bg-white/5" : "border-slate-200 bg-slate-100"}`}>
             <button
               type="button"
               onClick={enterSetup}
@@ -2267,7 +2380,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
         </div>
 
         {/* Center/Right Studio Tools */}
-        <div ref={menusRef} className="flex flex-wrap items-center gap-1.5">
+        <div ref={menusRef} className={`${pendingSlideProposal ? "hidden sm:flex" : "flex"} flex-wrap items-center gap-1.5`}>
           {mode === "studio" && currentSlide && (
             <>
               <button
@@ -2603,6 +2716,10 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
             <X className="h-4 w-4" />
           </button>
         </div>
+        {pendingSlideProposal && <button type="button" onClick={() => setPitchMode(false)} aria-label={t.pitch.exitTitle}
+          className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-full hover:bg-black/10 focus-visible:outline-2 focus-visible:outline-indigo-500 sm:hidden dark:hover:bg-white/10">
+          <X className="h-4 w-4" />
+        </button>}
       </div>
 
       {/* Export / AI Status Strip */}
@@ -3413,20 +3530,24 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
 
             {/* Bottom Collapsible Speaker Notes / Anticipated Q&A / Jump to Topic Drawer */}
             <div
+              data-pitch-footer=""
               className={`shrink-0 border-t ${
                 isDark ? "border-white/10 bg-[#0f131d]" : "border-slate-200 bg-white"
               }`}
             >
-              <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-1.5 text-xs">
-                <div className="flex items-center gap-2">
+              <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 px-3 py-1.5 text-xs sm:px-4">
+                <div className="flex w-full min-w-0 flex-none flex-wrap items-center gap-1 sm:w-auto sm:flex-1 sm:gap-2">
                   <button
+                    ref={footerNotesTriggerRef}
                     type="button"
+                    data-pitch-action="notes"
+                    aria-expanded={drawerOpen && drawerTab === "notes"}
                     onClick={() => {
                       setProposalView("slide");
                       setDrawerOpen((open) => pendingSlideProposal && proposalView === "script" ? true : drawerTab === "notes" ? !open : true);
                       setDrawerTab("notes");
                     }}
-                    className="inline-flex items-center gap-1 font-semibold hover:text-indigo-500"
+                    className="inline-flex min-h-11 min-w-11 items-center gap-1 rounded-full px-2 font-semibold hover:text-indigo-500 focus-visible:outline-2 focus-visible:outline-indigo-500"
                   >
                     {drawerOpen ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronUp className="h-3.5 w-3.5" />}
                     <FileText className="h-3.5 w-3.5" />
@@ -3434,12 +3555,14 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
                   </button>
                   <button
                     type="button"
+                    data-pitch-action="qa"
+                    aria-expanded={drawerOpen && drawerTab === "qa"}
                     onClick={() => {
                       setProposalView("slide");
                       setDrawerTab("qa");
                       setDrawerOpen(true);
                     }}
-                    className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                    className={`inline-flex min-h-11 min-w-11 items-center gap-1 rounded-full px-2 py-1.5 text-xs font-medium focus-visible:outline-2 focus-visible:outline-indigo-500 ${
                       drawerOpen && drawerTab === "qa"
                         ? "bg-indigo-500/15 text-indigo-500"
                         : "opacity-70 hover:opacity-100"
@@ -3448,94 +3571,64 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
                     <MessageSquareText className="h-3 w-3" />
                     {t.pitch.qaTab} ({resolvedDeck.qaBrief?.length ?? 0})
                   </button>
-                  {onJumpToTopic && currentSlide && currentSlide.sourceTopicIds[0] && (
-                    <button
-                      type="button"
-                      onClick={() => handleJump(currentSlide.sourceTopicIds[0])}
-                      className="inline-flex items-center gap-1 rounded-full border border-current/15 px-2.5 py-0.5 text-[11px] font-medium hover:bg-black/5 dark:hover:bg-white/10"
-                    >
-                      <ExternalLink className="h-3 w-3" />
-                      {t.pitch.jumpToTopic}
-                    </button>
-                  )}
-                  {hasAi && currentSlide && (
-                    <button
-                      type="button"
-                      disabled={Boolean(pendingSlideProposal)}
-                      onClick={() => {
-                        const researchedSlide = currentSlide;
-                        void handleTriggerGapResearch({
-                          blockId: currentSlide.blocks[0]?.id ?? currentSlide.slideId,
-                          gapPrompt:
-                            currentSlide.speakerNotes.caveatsAndSources[0] ||
-                            `${currentSlide.headline} ${currentSlide.subheadline ?? ""}`.trim(),
-                          targetTopicId: currentSlide.sourceTopicIds[0],
-                          applyToSlide: (result) => {
-                            const verified = result.epistemic === "source" && result.citations.length > 0;
-                            const prefix = verified
-                              ? ""
-                              : isChineseLocale(locale)
-                                ? "[综合推理] "
-                                : "[Synthesis] ";
-                            const withCandidate = [
-                              ...researchedSlide.speakerNotes.caveatsAndSources,
-                              `${prefix}${result.candidateText}`.slice(0, 280),
-                            ].slice(0, 10);
-                            const updatedCaveats = mergeGapResearchSpeakerCaveats(
-                              withCandidate,
-                              result,
-                              isChineseLocale(locale),
-                            );
-                            return handlePatchCurrentSlide(
-                              {
-                                speakerNotes: {
-                                  ...researchedSlide.speakerNotes,
-                                  caveatsAndSources: updatedCaveats,
-                                },
-                              },
-                              { target: currentTarget },
-                            );
-                          },
-                        });
-                      }}
-                      className="inline-flex items-center gap-1 rounded-full border border-indigo-400/35 px-2.5 py-0.5 text-[11px] font-medium text-indigo-500 hover:bg-indigo-500/10"
-                    >
-                      <Globe className="h-3 w-3" />
-                      {t.pitch.researchGapBtn}
-                    </button>
-                  )}
+                  <div className="hidden min-w-0 flex-wrap items-center gap-2 sm:flex">{renderFooterSecondaryActions(false)}</div>
                 </div>
 
-                {/* Prev / Next + Present shortcut */}
-                <div className="flex items-center gap-1.5">
+                {/* More actions + Prev / Next + Present shortcut */}
+                <div className="flex w-full shrink-0 items-center justify-end gap-1 sm:ml-auto sm:w-auto">
+                  {hasFooterSecondaryActions && <Popover.Root open={footerActionsOpen} onOpenChange={setFooterActionsOpen} modal>
+                    <Popover.Trigger asChild>
+                      <button ref={footerMoreTriggerRef} type="button" data-pitch-action="more" aria-label={t.toolbar.more} title={t.toolbar.more}
+                        className="mr-auto inline-flex min-h-11 min-w-11 items-center justify-center rounded-full border border-current/15 hover:bg-black/5 focus-visible:outline-2 focus-visible:outline-indigo-500 sm:hidden dark:hover:bg-white/10">
+                        <MoreHorizontal className="h-4 w-4" />
+                      </button>
+                    </Popover.Trigger>
+                    <Popover.Portal>
+                      <Popover.Content aria-modal="true" data-pitch-footer-actions="" data-editor-theme={isDark ? "dark" : "light"}
+                        aria-label={t.toolbar.more} side="top" align="start" sideOffset={8} collisionPadding={12}
+                        onCloseAutoFocus={event => {
+                          // Resizing across sm hides the mobile trigger while its popover can remain open.
+                          const trigger = footerMoreTriggerRef.current;
+                          if (trigger && trigger.offsetParent !== null) return;
+                          event.preventDefault();
+                          (footerNotesTriggerRef.current ?? rootRef.current)?.focus({ preventScroll: true });
+                        }}
+                        className={`lm-editor-theme z-[95] w-max max-w-[calc(100vw-1.5rem)] space-y-2 rounded-xl border p-2 shadow-xl outline-none ${barBg}`}>
+                        {renderFooterSecondaryActions(true)}
+                      </Popover.Content>
+                    </Popover.Portal>
+                  </Popover.Root>}
                   <button
                     type="button"
+                    data-pitch-action="previous"
                     disabled={safeSlideIdx === 0}
                     aria-label={t.pitch.prevSlide}
                     onClick={() => setSlideIdx((i) => Math.max(0, i - 1))}
-                    className="rounded-full p-1 hover:bg-black/10 disabled:opacity-30 dark:hover:bg-white/10"
+                    className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-full hover:bg-black/10 focus-visible:outline-2 focus-visible:outline-indigo-500 disabled:opacity-30 dark:hover:bg-white/10"
                   >
                     <ChevronLeft className="h-4 w-4" />
                   </button>
-                  <span className="font-mono text-[11px] opacity-75">
+                  <span className="whitespace-nowrap font-mono text-[11px] opacity-75">
                     {safeSlideIdx + 1} / {slides.length}
                   </span>
                   <button
                     type="button"
+                    data-pitch-action="next"
                     disabled={safeSlideIdx >= slides.length - 1}
                     aria-label={t.pitch.nextSlide}
                     onClick={() => setSlideIdx((i) => Math.min(slides.length - 1, i + 1))}
-                    className="rounded-full p-1 hover:bg-black/10 disabled:opacity-30 dark:hover:bg-white/10"
+                    className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-full hover:bg-black/10 focus-visible:outline-2 focus-visible:outline-indigo-500 disabled:opacity-30 dark:hover:bg-white/10"
                   >
                     <ChevronRight className="h-4 w-4" />
                   </button>
                   <button
                     type="button"
+                    data-pitch-action="present"
                     onClick={enterPresentation}
                     disabled={deckStreaming || presentableSlides.length === 0}
                     aria-label={t.pitch.modePresent}
                     title={t.pitch.modePresent}
-                    className="ml-1 rounded-full p-1 opacity-75 hover:bg-black/10 hover:opacity-100 dark:hover:bg-white/10"
+                    className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-full opacity-75 hover:bg-black/10 hover:opacity-100 focus-visible:outline-2 focus-visible:outline-indigo-500 dark:hover:bg-white/10"
                   >
                     <Maximize2 className="h-3.5 w-3.5" />
                   </button>
@@ -3612,28 +3705,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
           </div>
         </div>
       )}
-      {sourceEditorSession && <React.Suspense fallback={
-        <Dialog.Root open onOpenChange={open => { if (!open) setSourceEditorSession(null); }}>
-          <Dialog.Portal>
-            <Dialog.Overlay className="fixed inset-0 z-[100] bg-black/50" />
-            <Dialog.Content className="lm-editor-theme fixed right-0 top-0 z-[101] flex h-dvh w-full max-w-2xl flex-col gap-4 bg-white p-6 text-slate-900 dark:bg-slate-950 dark:text-white">
-              <Dialog.Title>{sourceEditorSession.initialMode === "view" ? t.pitch.sourceEditor.viewOpen : t.pitch.sourceEditor.open}</Dialog.Title>
-              <Dialog.Description>{t.pitch.sourceEditor.description}</Dialog.Description>
-              <Loader2 className="h-5 w-5 animate-spin" aria-hidden="true" />
-              <Dialog.Close asChild><button type="button" className="self-start rounded-lg border px-3 py-2">{t.pitch.closePanel}</button></Dialog.Close>
-            </Dialog.Content>
-          </Dialog.Portal>
-        </Dialog.Root>
-      }>
-        <PitchSourceEditor target={sourceEditorSession.target} initialMode={sourceEditorSession.initialMode}
-          initialSection={sourceEditorSession.initialSection} readLiveDocument={readLiveDocument}
-          returnFocusTo={sourceEditorSession.returnFocusTo} fallbackFocusTo={fullContentTriggerRef.current}
-          disabledReason={(readOnly && sourceEditorSession.initialMode === "edit") || deckStreaming || slideOpLoading ? t.pitch.sourceEditor.readOnly
-            : pendingSlideProposal ? t.pitch.scriptPreview.editLocked : undefined}
-          isDark={isDark} onClose={() => setSourceEditorSession(null)}
-          onCommit={(patch, target, verificationNotice) => handlePatchCurrentSlide(patch, { target, sourceEditor: true, verificationNotice })
-            ? { ok: true } : { ok: false, message: lastSaveErrorRef.current ?? t.pitch.sourceEditor.saveRejected }} />
-      </React.Suspense>}
+      {sourceEditorPanel}
     </div>
   );
 };

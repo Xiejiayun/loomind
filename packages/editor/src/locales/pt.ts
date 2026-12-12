@@ -439,6 +439,7 @@ export const pitchOverrides: EditorMessages["pitch"] = {
     "viewTitle": (n: number) => "Conteúdo completo do slide {n}".replace("{n}", String(n)),
     "description": "Inclui conteúdo original não exibido no slide. As alterações são aplicadas ao salvar.",
     "viewDescription": "Veja todo o conteúdo original, inclusive o que não aparece no slide.",
+    "viewStaleNotice": "O conteúdo mudou depois que o painel foi aberto. Você está vendo a versão anterior. Feche e abra o painel novamente para ver o conteúdo atual.",
     "slideSection": "Texto do slide",
     "sourceSection": "Layout e fontes",
     "blockSection": (n: number, kind: string) => "Bloco {n} · {kind}".replace("{n}", String(n)).replace("{kind}", kind),

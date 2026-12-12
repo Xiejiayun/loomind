@@ -304,8 +304,9 @@ test("all 30 thumbnails remain labeled and reorderable while offscreen renderers
   await page.keyboard.press("Space");
   await expect(handles.last()).toHaveAttribute("aria-pressed", "true");
   await page.keyboard.press("ArrowUp");
+  // Drag identity follows raw source ordinals, including decks with repeated saved IDs.
   await expect(rail.getByRole("status"))
-    .toHaveText(`Draggable item ${slideId(29)} was moved over droppable area ${slideId(28)}.`);
+    .toHaveText("Draggable item slide:29 was moved over droppable area slide:28.");
   await page.keyboard.press("Space");
   await expect(navigation.nth(28)).toHaveAccessibleName(slideLabel(28, 29));
   await expect(navigation.nth(29)).toHaveAccessibleName(slideLabel(29, 28));
@@ -351,10 +352,22 @@ async function expectControlAncestorsUnscrolled(control: Locator) {
   }
 }
 
-test("focusing lower-right inline image and text controls cannot scroll the scaled stage", async ({ page }) => {
+test("focusing lower-right inline image and text controls cannot scroll the scaled stage", async ({ page }, testInfo) => {
   const pitch = await openResponsivePitch(page);
+  // The 240ms entrance transform is legitimate motion. Capture the focus
+  // baseline after that actual animation finishes, without disabling motion.
+  const entryAnimations = await stage(page).evaluate(async element => {
+    const animations = element.getAnimations();
+    const rect = element.getBoundingClientRect();
+    const initial = animations.map(animation => ({ name: animation instanceof CSSAnimation ? animation.animationName : null,
+      playState: animation.playState, currentTime: String(animation.currentTime),
+      endTime: animation.effect?.getComputedTiming().endTime }));
+    await Promise.all(animations.map(animation => animation.finished));
+    return { initial, rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height } };
+  });
   await afterLayout(page);
   const before = await stagePosition(page);
+  await testInfo.attach("stage-focus-baseline", { body: JSON.stringify({ entryAnimations, before }, null, 2), contentType: "application/json" });
   for (const offset of before.scrollOffsets) expect(offset).toEqual({ left: 0, top: 0 });
   // Native keyboard focus on a control near the canonical stage's lower-right
   // corner used to scroll overflow-hidden ancestors to its unscaled position.

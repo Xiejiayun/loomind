@@ -439,6 +439,7 @@ export const pitchOverrides: EditorMessages["pitch"] = {
     "viewTitle": (n: number) => "Vollständiger Inhalt von Folie {n}".replace("{n}", String(n)),
     "description": "Enthält auch nicht sichtbare Originalinhalte. Änderungen werden erst beim Speichern übernommen.",
     "viewDescription": "Zeigt alle Originalinhalte, auch die auf der Folie nicht sichtbaren Teile.",
+    "viewStaleNotice": "Der Inhalt wurde nach dem Öffnen geändert. Sie sehen die frühere Version. Schließen und öffnen Sie das Fenster erneut, um den aktuellen Inhalt zu sehen.",
     "slideSection": "Folientext",
     "sourceSection": "Layout und Quellen",
     "blockSection": (n: number, kind: string) => "Block {n} · {kind}".replace("{n}", String(n)).replace("{kind}", kind),

@@ -439,6 +439,7 @@ export const pitchOverrides: EditorMessages["pitch"] = {
     "viewTitle": (n: number) => "Полное содержимое слайда {n}".replace("{n}", String(n)),
     "description": "Включает исходное содержимое, не показанное на слайде. Изменения применяются при сохранении.",
     "viewDescription": "Просмотр полного исходного содержимого, включая не показанные на слайде материалы.",
+    "viewStaleNotice": "Содержимое изменилось после открытия панели. Вы видите предыдущую версию. Закройте и снова откройте панель, чтобы увидеть актуальное содержимое.",
     "slideSection": "Текст слайда",
     "sourceSection": "Макет и источники",
     "blockSection": (n: number, kind: string) => "Блок {n} · {kind}".replace("{n}", String(n)).replace("{kind}", kind),

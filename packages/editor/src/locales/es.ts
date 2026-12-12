@@ -439,6 +439,7 @@ export const pitchOverrides: EditorMessages["pitch"] = {
     "viewTitle": (n: number) => "Contenido completo de la diapositiva {n}".replace("{n}", String(n)),
     "description": "Incluye contenido original no visible en la diapositiva. Los cambios se aplican al guardar.",
     "viewDescription": "Consulta todo el contenido original, incluido el que no aparece en la diapositiva.",
+    "viewStaleNotice": "El contenido cambió después de abrir el panel. Estás viendo la versión anterior. Cierra y vuelve a abrir el panel para ver el contenido actual.",
     "slideSection": "Texto de la diapositiva",
     "sourceSection": "Diseño y fuentes",
     "blockSection": (n: number, kind: string) => "Bloque {n} · {kind}".replace("{n}", String(n)).replace("{kind}", kind),

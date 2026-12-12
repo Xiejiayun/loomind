@@ -547,6 +547,7 @@ export const pitchOverrides: EditorMessages["pitch"] = {
     "viewTitle": (n: number) => "第 {n} 頁完整內容".replace("{n}", String(n)),
     "description": "包含版面上未顯示的原始內容。儲存後才會套用修改。",
     "viewDescription": "此處可檢視版面上未顯示的完整原始內容。",
+    "viewStaleNotice": "開啟面板後內容已發生變化。目前顯示的是開啟時的版本，請關閉後重新開啟以檢視最新內容。",
     "slideSection": "頁面文字",
     "sourceSection": "版面與來源詳情",
     "blockSection": (n: number, kind: string) => "內容區塊 {n} · {kind}".replace("{n}", String(n)).replace("{kind}", kind),

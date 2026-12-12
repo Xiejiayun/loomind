@@ -610,7 +610,7 @@ export interface EditorMessages {
     sourceEditor: {
       open: string; viewOpen: string; openNotes: string; viewNotes: string;
       title: (slide: number) => string; viewTitle: (slide: number) => string;
-      description: string; viewDescription: string;
+      description: string; viewDescription: string; viewStaleNotice: string;
       slideSection: string; sourceSection: string;
       blockSection: (index: number, kind: string) => string;
       save: string; keepEditing: string; discard: string; discardPrompt: string;
