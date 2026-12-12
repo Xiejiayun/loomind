@@ -83,6 +83,16 @@ try {
     await fullContent.click();
     await expect(headline).toHaveValue("SDK 完整内容验证");
     await sourcePanel.locator('[data-pitch-source-action="cancel"]').click();
+    await page.getByRole("button", { name: "全屏演示", exact: true }).filter({ hasText: "全屏演示" }).click();
+    const presentReader = page.locator('[data-pitch-action="present-full-content"]');
+    await presentReader.click();
+    await expect(sourcePanel).toHaveAttribute("data-mode", "view");
+    await expect(sourcePanel.locator('[data-pitch-source-path="headline"] [data-pitch-script-value]')).toHaveText("SDK 完整内容验证");
+    await expect(sourcePanel.locator('input, textarea, [contenteditable=true], [data-pitch-source-action="save"]')).toHaveCount(0);
+    await sourcePanel.locator('[data-pitch-source-action="cancel"]').click();
+    await expect(presentReader).toBeFocused();
+    await expect(page.locator('[data-pitch-mode="present"]')).toBeVisible();
+    await page.getByRole("button", { name: "返回工坊", exact: true }).click();
     await page.keyboard.press("Escape");
     const fontRequests = [];
     page.on("request", (request) => { if (/NotoSansSC-.*\.ttf/.test(request.url())) fontRequests.push(request.url()); });
@@ -107,4 +117,4 @@ try {
 } finally {
   await server.close();
 }
-console.log("Packed SDK: Node entry points, AI stream, chart source associations, editor CSS, React edit callback, lazy Pitch source editor and Chinese PDF export passed.");
+console.log("Packed SDK: Node entry points, AI stream, chart source associations, editor CSS, React edit callback, lazy Pitch source editor, presentation reader and Chinese PDF export passed.");

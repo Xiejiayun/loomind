@@ -548,6 +548,7 @@ export const pitchOverrides: EditorMessages["pitch"] = {
     "viewTitle": (n: number) => "スライド {n} の全内容".replace("{n}", String(n)),
     "description": "スライドに表示されない元の内容も含みます。保存すると変更が適用されます。",
     "viewDescription": "スライドに表示されない部分を含む元の内容を確認できます。",
+    "viewStaleNotice": "パネルを開いた後に内容が変更されました。現在は以前の版を表示しています。最新の内容を見るには、パネルを閉じて開き直してください。",
     "slideSection": "スライドの文章",
     "sourceSection": "レイアウトと出典",
     "blockSection": (n: number, kind: string) => "ブロック {n} · {kind}".replace("{n}", String(n)).replace("{kind}", kind),
