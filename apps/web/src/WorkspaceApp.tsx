@@ -46,9 +46,12 @@ import {
 import { clearLocalAiChatCache, seedLocalAiChatCache } from "./drafts/ai-chat.js";
 import { deleteCloud, listCloud, readCloud, writeCloud } from "./drafts/cloud.js";
 import { mapTitle, MAP_ID, type MindmapSummary } from "./drafts/shared.js";
+import { ActivityFeedDialog, type ActivityFeedTarget } from "./ActivityFeedDialog.js";
+import { duplicateMindmap } from "./collab-api.js";
 import { ConfirmDialog } from "./ConfirmDialog.js";
 import { lazyWithChunkRecovery } from "./chunk-recovery.js";
 import { getWebMessages, useI18n } from "./i18n.js";
+import { NotificationInbox } from "./NotificationInbox.js";
 import { formatRelativeTime, WorkspaceMapsView } from "./WorkspaceMapsView.js";
 import { WorkspaceTree } from "./WorkspaceTree.js";
 import { buildWorkspaceGroups, mapGroupId, PERSONAL, recentVisibleMaps, resolveHomeViewAllPath, SHARED, sortMapsByUpdatedAt, spaceFromPath, spacePath } from "./workspace-groups.js";
@@ -147,6 +150,7 @@ export function WorkspaceApp({ route, session, changeSession, theme, toggleTheme
   const [autoOpenAiMapId, setAutoOpenAiMapId] = useState<string | null>(null);
   const [collapseAiNonce, setCollapseAiNonce] = useState(0);
   const [shareTarget, setShareTarget] = useState<ShareTarget | null>(null);
+  const [activityTarget, setActivityTarget] = useState<ActivityFeedTarget | null>(null);
   const [confirmAction, setConfirmAction] = useState<
     | { kind: "delete-map"; map: MindmapSummary }
     | { kind: "delete-space"; space: WorkspaceSummary; ownedMapCount: number; trashOwnedMaps: boolean }
@@ -171,6 +175,19 @@ export function WorkspaceApp({ route, session, changeSession, theme, toggleTheme
 
   const editorMatch = /^\/app\/mindmaps\/([^/]+)$/.exec(route.pathname);
   const mapId = editorMatch?.[1] ?? null;
+  const searchParams = useMemo(() => new URLSearchParams(route.search), [route.search]);
+  const initialFocusTopicId = searchParams.get("topic") ?? undefined;
+  const rawReviewParam = searchParams.get("review");
+  const initialReviewThreadId =
+    rawReviewParam && /^[1-9]\d*$/.test(rawReviewParam) ? Number(rawReviewParam) : null;
+  const consumeReviewThread = useCallback(() => {
+    if (!mapId) return;
+    const params = new URLSearchParams(window.location.search);
+    if (!params.has("review")) return;
+    params.delete("review");
+    const q = params.toString();
+    history.replaceState(null, "", `/app/mindmaps/${mapId}${q ? `?${q}` : ""}`);
+  }, [mapId]);
 
 const COMPACT_SHELL_QUERY = "(width < 48rem)";
 
@@ -489,6 +506,27 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
     setMaps((current) => current.map((item) => item.id === map.id ? { ...item, workspaceId: nextSpaceId } : item));
   }
 
+  async function duplicateMap(map: MindmapSummary, workspaceId: string | null) {
+    const copy = await duplicateMindmap(owner, map.id, { workspaceId });
+    openCreatedMap(copy.id, copy.title, copy.workspaceId);
+  }
+
+  const handleMapAccessChanged = useCallback((targetMapId: string, nextAccess: MindmapSummary["access"] | null) => {
+    if (nextAccess === null) {
+      setMaps((current) => current.filter((item) => item.id !== targetMapId));
+      return;
+    }
+    setMaps((current) =>
+      current.map((item) => (item.id === targetMapId ? { ...item, access: nextAccess } : item)),
+    );
+  }, []);
+
+  const handleWorkspaceOwnershipTransferred = useCallback((workspaceId: string) => {
+    setWorkspaces((current) =>
+      current.map((space) => (space.id === workspaceId ? { ...space, role: "editor" } : space)),
+    );
+  }, []);
+
   async function deleteSpace(space: WorkspaceSummary, trashOwnedMaps = false) {
     await deleteWorkspace(space.id, { trashOwnedMaps });
     const ownedInSpace = maps.filter((item) => item.workspaceId === space.id && item.access === "owner");
@@ -646,6 +684,13 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
         <AppLink href="/app" className={`lm-nav-item ${route.pathname === "/app" ? "is-active" : ""}`} onClick={() => setMobileOpen(false)}>
           <SquarePen size={14}/><span>{t.workspace.navHome}</span><kbd>N</kbd>
         </AppLink>
+        <NotificationInbox
+          variant="sidebar"
+          pendingInvites={inboxInvites}
+          onAcceptInvite={acceptDirectInvite}
+          onDeclineInvite={declineDirectInvite}
+          onAfterNavigate={() => setMobileOpen(false)}
+        />
         <AppLink
           href="/app/trash"
           className={`lm-nav-item ${route.pathname === "/app/trash" ? "is-active" : ""}`}
@@ -729,13 +774,20 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
               collapseAiNonce={collapseAiNonce}
               initialAiPrompt={pendingAiPayload?.prompt}
               initialAiPayload={pendingAiPayload}
-              initialFocusTopicId={new URLSearchParams(route.search).get("topic") ?? undefined}
+              initialFocusTopicId={initialFocusTopicId}
+              initialReviewThreadId={initialReviewThreadId}
+              onConsumeReviewThread={consumeReviewThread}
               onConsumeAiPrompt={consumeAiPrompt}
               onToggleSidebar={toggleSidebar}
               onRename={rename}
               onRecoveredMap={(id, title) => openCreatedMap(id, title, null)}
               onShare={() => setShareTarget({ type: "mindmap", id: activeMap.id, name: activeMap.title })}
+              onDuplicate={!activeMap.localOnly ? () => duplicateMap(activeMap, activeMap.workspaceId) : undefined}
               onDelete={activeMap.access === "owner" ? () => requestDeleteMap(activeMap) : undefined}
+              onAccessChanged={handleMapAccessChanged}
+              pendingInvites={inboxInvites}
+              onAcceptInvite={acceptDirectInvite}
+              onDeclineInvite={declineDirectInvite}
               cleanupRef={editorCleanupRef}
               listError={listError}
               pilotJournal={pilotJournal}
@@ -780,6 +832,8 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
               onShare={(map) => setShareTarget({ type: "mindmap", id: map.id, name: map.title })}
               onRenameSpace={requestRenameSpace}
               onShareSpace={(space) => setShareTarget({ type: "workspace", id: space.id, name: space.name })}
+              onOpenActivity={(space) => setActivityTarget({ type: "workspace", id: space.id, name: space.name })}
+              onDuplicate={duplicateMap}
               onMove={moveMap} onDelete={requestDeleteMap} onTemplateCopy={openCreatedMap}
               onDeleteSpace={requestDeleteSpace} onLeaveSpace={requestLeaveSpace}/>
           ) : route.pathname === "/app/trash" ? (
@@ -843,9 +897,11 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
               setMaps((current) => current.map((item) => item.id === target.id ? { ...item, shared: count > 0 || Boolean(item.workspaceId) } : item));
             }
           }}
+          onOwnershipTransferred={handleWorkspaceOwnershipTransferred}
         />
       </Suspense>
     )}
+    <ActivityFeedDialog target={activityTarget} onClose={() => setActivityTarget(null)} />
     {mcpDialogOpen && (
       <Suspense fallback={null}>
         <McpConnectDialog open={mcpDialogOpen} onClose={() => setMcpDialogOpen(false)}/>

@@ -26,10 +26,10 @@ function readOnlySource(doc: MindmapDocument) {
   } };
 }
 
-export function ReadOnlyMap({ id, access, theme, navigation, leftPanel, onLeftPanelChange, chatPersistence, onDecisionTaskEvent, listError, children }: {
+export function ReadOnlyMap({ id, access, theme, navigation, leftPanel, onLeftPanelChange, chatPersistence, initialFocusTopicId, onDecisionTaskEvent, listError, children }: {
   id: string; access: ViewAccess; theme: UiTheme; navigation?: (title: string) => ReactNode;
   leftPanel?: LeftPanelMode; onLeftPanelChange?: (panel: LeftPanelMode) => void;
-  chatPersistence?: AiChatPersistence; listError?: string; children?: ReactNode;
+  chatPersistence?: AiChatPersistence; initialFocusTopicId?: string; listError?: string; children?: ReactNode;
   onDecisionTaskEvent?: (event: DecisionTaskEvent) => void;
 }) {
   const { t } = useI18n();
@@ -149,7 +149,7 @@ export function ReadOnlyMap({ id, access, theme, navigation, leftPanel, onLeftPa
       </div>
     )}
     <MindmapEditor adapter={view.adapter} chromeTheme={theme} readOnly leftPanel={leftPanel} onLeftPanelChange={onLeftPanelChange} chatPersistence={chatPersistence}
-      mapId={id} onDecisionTaskEvent={onDecisionTaskEvent}
+      mapId={id} initialFocusTopicId={initialFocusTopicId} onDecisionTaskEvent={onDecisionTaskEvent}
       getSavedDocumentRevision={savedDocumentRevision.getRevision}
       initialDecisionBriefOpen={Boolean(owner && view.adapter.getDocument().sheets.find((sheet) => sheet.id === view.adapter.getDocument().activeSheetId)?.sourceTask)}
       accountControl={<div className="lm-editor-navigation">{navigation ? navigation(view.title) : <><Brand to="/" compact/><span className="lm-editor-map-title" title={view.title}>{view.title}</span></>}

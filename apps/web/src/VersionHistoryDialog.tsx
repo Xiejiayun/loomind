@@ -8,10 +8,14 @@ import {
   type MindmapRevisionSnapshot,
   type MindmapRevisionSummary,
 } from "./drafts/cloud.js";
+import { resolveAuthorLabel } from "./collab-ui-helpers.js";
 import { ConfirmDialog, PromptDialog } from "./ConfirmDialog.js";
 import { getWebMessages, useI18n } from "./i18n.js";
 import { MapThumbnail } from "./MapThumbnail.js";
 import type { UiTheme } from "./ui.js";
+
+type RevisionSummaryWithEmail = MindmapRevisionSummary & { savedByEmail?: string | null };
+type RevisionSnapshotWithEmail = MindmapRevisionSnapshot & { savedByEmail?: string | null };
 
 function countDocumentTopics(doc: MindmapDocument): number {
   return doc.sheets.reduce((sum, s) => sum + collectAllTopics(s).size, 0);
@@ -40,9 +44,9 @@ export function VersionHistoryDialog({
 }) {
   const { locale, t } = useI18n();
   const dialog = useRef<HTMLDialogElement>(null);
-  const [revisions, setRevisions] = useState<MindmapRevisionSummary[]>([]);
+  const [revisions, setRevisions] = useState<RevisionSummaryWithEmail[]>([]);
   const [selectedRev, setSelectedRev] = useState<number | null>(null);
-  const [snapshot, setSnapshot] = useState<MindmapRevisionSnapshot | null>(null);
+  const [snapshot, setSnapshot] = useState<RevisionSnapshotWithEmail | null>(null);
   const [loadingList, setLoadingList] = useState(false);
   const [loadingSnap, setLoadingSnap] = useState(false);
   const [showDiff, setShowDiff] = useState(false);
@@ -214,7 +218,9 @@ export function VersionHistoryDialog({
                       {idx === 0 && <span className="lm-history-current">{t.historyDialog.latestBadge}</span>}
                     </div>
                     <span className="lm-history-item-title">{item.title}</span>
-                    <small>{fmtTime(item.createdAt)}</small>
+                    <small className="lm-history-item-author">
+                      {resolveAuthorLabel(item, t.historyDialog.savedByUnknown)} · {fmtTime(item.createdAt)}
+                    </small>
                   </button>
                 ))
               )}
@@ -236,7 +242,15 @@ export function VersionHistoryDialog({
                     <span>
                       {t.historyDialog.stats(snapshot.document.sheets.length, countDocumentTopics(snapshot.document))}
                     </span>
-                    <small>{fmtTime(snapshot.createdAt)}</small>
+                    <small>
+                      {t.historyDialog.savedBy(
+                        resolveAuthorLabel(
+                          revisions.find((r) => r.revision === snapshot.revision) ?? snapshot,
+                          t.historyDialog.savedByUnknown,
+                        ),
+                      )}{" "}
+                      · {fmtTime(snapshot.createdAt)}
+                    </small>
                   </div>
                   <div className="lm-history-actions">
                     <button type="button" className="lm-secondary-button" onClick={handleDownload}>

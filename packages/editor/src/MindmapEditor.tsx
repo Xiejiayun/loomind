@@ -143,6 +143,10 @@ export interface MindmapEditorProps {
   onAiMessagesChange?: (messages: AiChatMessage[]) => void;
   remotePeers?: PeerPresence[];
   onSelectionChange?: (topicIds: string[]) => void;
+  onViewportChange?: (viewport: { x: number; y: number; scale: number; sheetId: string }) => void;
+  externalCameraTarget?: { x: number; y: number; scale: number; sheetId?: string; nonce: number } | null;
+  focusTopicRequest?: { topicId: string; sheetId?: string; nonce: number } | null;
+  onAiStreamingActiveChange?: (active: boolean) => void;
   initialFocusTopicId?: string;
   onNavigateCrossMapHref?: (mapId: string, topicId: string) => void;
 }
@@ -172,6 +176,10 @@ const MindmapEditorInner: React.FC<
     | "onRequestSourceTask"
     | "onAiMessagesChange"
     | "remotePeers"
+    | "onViewportChange"
+    | "externalCameraTarget"
+    | "focusTopicRequest"
+    | "onAiStreamingActiveChange"
     | "initialFocusTopicId"
     | "onNavigateCrossMapHref"
   >
@@ -198,6 +206,10 @@ const MindmapEditorInner: React.FC<
   onRequestSourceTask,
   onAiMessagesChange,
   remotePeers,
+  onViewportChange,
+  externalCameraTarget,
+  focusTopicRequest,
+  onAiStreamingActiveChange,
   initialFocusTopicId,
   onNavigateCrossMapHref,
 }) => {
@@ -300,6 +312,9 @@ const MindmapEditorInner: React.FC<
     active: false,
     mode: null,
   });
+  useEffect(() => {
+    onAiStreamingActiveChange?.(aiStreaming.active);
+  }, [aiStreaming.active, onAiStreamingActiveChange]);
   const [mobileAiSheetHeight, setMobileAiSheetHeight] = useState<"half" | "full">("half");
   const [connectSourceId, setConnectSourceId] = useState<string | null>(null);
   const [richEditorModal, setRichEditorModal] = useState<TopicInlineEditorModalState | null>(null);
@@ -766,6 +781,72 @@ const MindmapEditorInner: React.FC<
 
   const appliedInitialFocusRef = useRef<string | undefined>(undefined);
   const selectTopics = useMindmapStore((s) => s.selectTopics);
+  const activeSheetIdRef = useRef(doc.activeSheetId);
+  activeSheetIdRef.current = doc.activeSheetId;
+
+  const handleHybridViewportChange = useCallback(
+    (viewport: { x: number; y: number; scale: number }) => {
+      onViewportChange?.({ ...viewport, sheetId: activeSheetIdRef.current });
+    },
+    [onViewportChange],
+  );
+
+  // Also emit viewport changes when camera in store commits (backwards-compatible fallback
+  // when HybridCanvas hasn't wired onViewportChange yet, and ensures sheet switches broadcast too).
+  const onViewportChangeRef = useRef(onViewportChange);
+  onViewportChangeRef.current = onViewportChange;
+  useEffect(() => {
+    if (!onViewportChangeRef.current) return;
+    let prevCam = storeApi.getState().camera;
+    let prevSheet = storeApi.getState().doc.activeSheetId;
+    return storeApi.subscribe((state) => {
+      const cam = state.camera;
+      const sheetId = state.doc.activeSheetId;
+      if (cam !== prevCam || sheetId !== prevSheet) {
+        prevCam = cam;
+        prevSheet = sheetId;
+        onViewportChangeRef.current?.({ x: cam.x, y: cam.y, scale: cam.scale, sheetId });
+      }
+    });
+  }, [storeApi]);
+
+  const appliedExternalCameraNonceRef = useRef<number>(-1);
+  useEffect(() => {
+    if (!externalCameraTarget || externalCameraTarget.nonce === appliedExternalCameraNonceRef.current) return;
+    appliedExternalCameraNonceRef.current = externalCameraTarget.nonce;
+    if (
+      externalCameraTarget.sheetId &&
+      externalCameraTarget.sheetId !== doc.activeSheetId &&
+      doc.sheets.some((s) => s.id === externalCameraTarget.sheetId)
+    ) {
+      dispatch({ type: "sheet/switch", sheetId: externalCameraTarget.sheetId });
+    }
+    if (
+      Number.isFinite(externalCameraTarget.x) &&
+      Number.isFinite(externalCameraTarget.y) &&
+      Number.isFinite(externalCameraTarget.scale) &&
+      externalCameraTarget.scale > 0
+    ) {
+      setCamera({ x: externalCameraTarget.x, y: externalCameraTarget.y, scale: externalCameraTarget.scale });
+    }
+  }, [externalCameraTarget, doc.activeSheetId, doc.sheets, dispatch, setCamera]);
+
+  const appliedFocusNonceRef = useRef<number>(-1);
+  useEffect(() => {
+    if (!focusTopicRequest || focusTopicRequest.nonce === appliedFocusNonceRef.current) return;
+    const targetSheet = focusTopicRequest.sheetId
+      ? doc.sheets.find((s) => s.id === focusTopicRequest.sheetId && Boolean(findTopicLocation(s, focusTopicRequest.topicId)))
+      : doc.sheets.find((s) => Boolean(findTopicLocation(s, focusTopicRequest.topicId)));
+    if (!targetSheet) return;
+    appliedFocusNonceRef.current = focusTopicRequest.nonce;
+    if (targetSheet.id !== doc.activeSheetId) {
+      dispatch({ type: "sheet/switch", sheetId: targetSheet.id });
+    }
+    if (viewMode !== "canvas") setViewMode("canvas");
+    selectTopics([focusTopicRequest.topicId]);
+    requestAnimationFrame(() => focusTopicOnCanvas(focusTopicRequest.topicId));
+  }, [focusTopicRequest, doc.sheets, doc.activeSheetId, viewMode, setViewMode, dispatch, selectTopics, focusTopicOnCanvas]);
+
   useEffect(() => {
     if (!initialFocusTopicId || appliedInitialFocusRef.current === initialFocusTopicId) return;
     const targetSheet = doc.sheets.find((s) => Boolean(findTopicLocation(s, initialFocusTopicId)));
@@ -987,6 +1068,17 @@ const MindmapEditorInner: React.FC<
                   onNavigateCrossMapHref={onNavigateCrossMapHref}
                   onOpenContextMenu={handleOpenContextMenu}
                   onOpenAi={handleOpenAiDefault}
+                  {...({
+                    onViewportChange: handleHybridViewportChange,
+                    externalCameraTarget: externalCameraTarget
+                      ? {
+                          x: externalCameraTarget.x,
+                          y: externalCameraTarget.y,
+                          scale: externalCameraTarget.scale,
+                          nonce: externalCameraTarget.nonce,
+                        }
+                      : null,
+                  } as Record<string, unknown>)}
                 />
               </EditorErrorBoundary>
               <FindReplaceBar
@@ -1192,6 +1284,10 @@ export const MindmapEditor: React.FC<MindmapEditorProps> = ({
   onAiMessagesChange,
   remotePeers,
   onSelectionChange,
+  onViewportChange,
+  externalCameraTarget,
+  focusTopicRequest,
+  onAiStreamingActiveChange,
   initialFocusTopicId,
   onNavigateCrossMapHref,
 }) => {
@@ -1271,6 +1367,10 @@ export const MindmapEditor: React.FC<MindmapEditorProps> = ({
         onRequestSourceTask={onRequestSourceTask}
         onAiMessagesChange={onAiMessagesChange}
         remotePeers={remotePeers}
+        onViewportChange={onViewportChange}
+        externalCameraTarget={externalCameraTarget}
+        focusTopicRequest={focusTopicRequest}
+        onAiStreamingActiveChange={onAiStreamingActiveChange}
         initialFocusTopicId={initialFocusTopicId}
         onNavigateCrossMapHref={onNavigateCrossMapHref}
       />

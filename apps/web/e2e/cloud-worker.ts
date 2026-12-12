@@ -20,6 +20,7 @@ interface CloudServer {
 
 // Ordered child-before-parent so foreign keys without ON DELETE CASCADE stay valid.
 const CLOUD_TABLES = [
+  "workspace_activity",
   "ai_search_cache",
   "mindmap_topic_embeddings",
   "idempotency_keys",
@@ -70,7 +71,14 @@ async function assertAllTablesCovered(db: D1Database) {
 }
 
 async function resetCloudDatabase(db: D1Database) {
-  await db.batch(CLOUD_TABLES.map((table) => db.prepare(`DELETE FROM "${table}"`)));
+  const { results } = await db
+    .prepare(`SELECT name FROM sqlite_master WHERE type = 'table'`)
+    .all<{ name: string }>();
+  const existing = new Set(results.map((row) => row.name));
+  const toClear = CLOUD_TABLES.filter((table) => existing.has(table));
+  if (toClear.length > 0) {
+    await db.batch(toClear.map((table) => db.prepare(`DELETE FROM "${table}"`)));
+  }
 }
 
 export function cloudPages(url: URL, secret: string): Pick<CloudWorker, "origin" | "openPage"> {
