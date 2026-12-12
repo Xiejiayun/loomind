@@ -59,6 +59,7 @@ import {
 import {
   compileSmartPitchDeck,
   computeDeckSlideStaleness,
+  createPitchTopicHashCache,
   computeSlideLayout,
   extractPitchSignals,
   generateId,
@@ -758,10 +759,24 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
     [previewThemeId, resolvedDeck.theme.themeId, effectiveBrandAccent, appearance],
   );
 
-  const staleness = useMemo(
-    () => computeDeckSlideStaleness(resolvedDeck, sheet),
-    [resolvedDeck, sheet],
-  );
+  const pitchHashCacheRef = useRef<ReturnType<typeof createPitchTopicHashCache> | null>(null);
+  if (!pitchHashCacheRef.current) {
+    pitchHashCacheRef.current = createPitchTopicHashCache();
+  }
+  const stalenessCacheRef = useRef<{
+    deck: PitchDeckV2;
+    sheet: typeof sheet;
+    value: ReturnType<typeof computeDeckSlideStaleness>;
+  } | null>(null);
+  const staleness = useMemo(() => {
+    const prev = stalenessCacheRef.current;
+    if (prev && prev.deck === resolvedDeck && prev.sheet === sheet) {
+      return prev.value;
+    }
+    const next = computeDeckSlideStaleness(resolvedDeck, sheet, pitchHashCacheRef.current ?? undefined);
+    stalenessCacheRef.current = { deck: resolvedDeck, sheet, value: next };
+    return next;
+  }, [resolvedDeck, sheet]);
 
   const rhythmScore = useMemo(() => scoreDeckRhythm(resolvedDeck.slides), [resolvedDeck.slides]);
   const byteUsage = useMemo(() => getPitchDeckByteUsage(resolvedDeck), [resolvedDeck]);

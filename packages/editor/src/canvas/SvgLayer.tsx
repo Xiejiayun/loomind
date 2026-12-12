@@ -48,11 +48,10 @@ function boxIntersectsRect(
   return box.x + box.width >= minX && box.x <= maxX && box.y + box.height >= minY && box.y <= maxY;
 }
 
-export function selectVisibleEdges(
-  layout: MindmapLayoutResult,
+function computeViewportWorldRect(
   camera?: CameraState,
   viewportSize?: { width: number; height: number },
-): LayoutEdge[] {
+): { minX: number; minY: number; maxX: number; maxY: number } | null {
   if (
     !camera ||
     !viewportSize ||
@@ -63,14 +62,28 @@ export function selectVisibleEdges(
     viewportSize.width <= 0 ||
     viewportSize.height <= 0
   ) {
-    return layout.edges;
+    return null;
   }
   const safeScale = Math.max(0.15, camera.scale);
-  const buffer = 600 / safeScale;
-  const viewMinX = -camera.x / safeScale - buffer;
-  const viewMinY = -camera.y / safeScale - buffer;
-  const viewMaxX = (viewportSize.width - camera.x) / safeScale + buffer;
-  const viewMaxY = (viewportSize.height - camera.y) / safeScale + buffer;
+  const buffer = Math.min(2400, 600 / safeScale);
+  return {
+    minX: -camera.x / safeScale - buffer,
+    minY: -camera.y / safeScale - buffer,
+    maxX: (viewportSize.width - camera.x) / safeScale + buffer,
+    maxY: (viewportSize.height - camera.y) / safeScale + buffer,
+  };
+}
+
+export function selectVisibleEdges(
+  layout: MindmapLayoutResult,
+  camera?: CameraState,
+  viewportSize?: { width: number; height: number },
+): LayoutEdge[] {
+  const rect = computeViewportWorldRect(camera, viewportSize);
+  if (!rect) {
+    return layout.edges;
+  }
+  const { minX: viewMinX, minY: viewMinY, maxX: viewMaxX, maxY: viewMaxY } = rect;
 
   if (layout.edgeSpatialIndex) {
     return layout.edgeSpatialIndex
@@ -123,6 +136,8 @@ interface SvgLayerProps {
   canvasBgColor?: string;
   selectedRelationshipId: string | null;
   selectedBoundaryId: string | null;
+  draggedSubtreeIds?: ReadonlySet<string>;
+  dragGhostOffset?: { dx: number; dy: number } | null;
   onSelectRelationship: (id: string) => void;
   onSelectBoundary: (id: string) => void;
   onStartDragControl?: (
@@ -141,6 +156,8 @@ export const SvgLayer: React.FC<SvgLayerProps> = React.memo(
     canvasBgColor,
     selectedRelationshipId,
     selectedBoundaryId,
+    draggedSubtreeIds,
+    dragGhostOffset,
     onSelectRelationship,
     onSelectBoundary,
     onStartDragControl,
@@ -192,7 +209,7 @@ export const SvgLayer: React.FC<SvgLayerProps> = React.memo(
         ) {
           return prev.edges;
         }
-        const buffer = 600 / safeScale;
+        const buffer = Math.min(2400, 600 / safeScale);
         const edges = selectVisibleEdges(layout, camera, viewportSize);
         edgeCullRef.current = {
           layout,
@@ -208,6 +225,71 @@ export const SvgLayer: React.FC<SvgLayerProps> = React.memo(
       return selectVisibleEdges(layout, camera, viewportSize);
     }, [layout, camera, viewportSize]);
 
+    const cullRect = useMemo(() => computeViewportWorldRect(camera, viewportSize), [camera, viewportSize]);
+
+    const visibleBoundaries = useMemo(() => {
+      if (!cullRect || layout.boundaries.length === 0) return layout.boundaries;
+      const { minX: vMinX, minY: vMinY, maxX: vMaxX, maxY: vMaxY } = cullRect;
+      return layout.boundaries.filter((b) => {
+        if (b.id === selectedBoundaryId) return true;
+        if (b.bounds) return boxIntersectsRect(b.bounds, vMinX, vMinY, vMaxX, vMaxY);
+        if (b.badgeBox && boxIntersectsRect(b.badgeBox, vMinX, vMinY, vMaxX, vMaxY)) return true;
+        return !b.bounds;
+      });
+    }, [layout.boundaries, cullRect, selectedBoundaryId]);
+
+    const visibleSummaries = useMemo(() => {
+      if (!cullRect || layout.summaries.length === 0) return layout.summaries;
+      const { minX: vMinX, minY: vMinY, maxX: vMaxX, maxY: vMaxY } = cullRect;
+      return layout.summaries.filter((s) => !s.bounds || boxIntersectsRect(s.bounds, vMinX, vMinY, vMaxX, vMaxY));
+    }, [layout.summaries, cullRect]);
+
+    const visibleRelationships = useMemo(() => {
+      if (!cullRect || layout.relationships.length === 0) return layout.relationships;
+      const { minX: vMinX, minY: vMinY, maxX: vMaxX, maxY: vMaxY } = cullRect;
+      return layout.relationships.filter((rel) => {
+        if (rel.id === selectedRelationshipId) return true;
+        if (rel.bounds) return boxIntersectsRect(rel.bounds, vMinX, vMinY, vMaxX, vMaxY);
+        const rMinX = Math.min(rel.p0.x, rel.c1.x, rel.c2.x, rel.p3.x);
+        const rMinY = Math.min(rel.p0.y, rel.c1.y, rel.c2.y, rel.p3.y);
+        const rMaxX = Math.max(rel.p0.x, rel.c1.x, rel.c2.x, rel.p3.x);
+        const rMaxY = Math.max(rel.p0.y, rel.c1.y, rel.c2.y, rel.p3.y);
+        return rMaxX >= vMinX && rMinX <= vMaxX && rMaxY >= vMinY && rMinY <= vMaxY;
+      });
+    }, [layout.relationships, cullRect, selectedRelationshipId]);
+
+    const visibleTableHeaders = useMemo(() => {
+      if (!cullRect || !layout.tableHeaders?.length) return layout.tableHeaders;
+      const { minX: vMinX, minY: vMinY, maxX: vMaxX, maxY: vMaxY } = cullRect;
+      return layout.tableHeaders.filter((h) => boxIntersectsRect(h.box, vMinX, vMinY, vMaxX, vMaxY));
+    }, [layout.tableHeaders, cullRect]);
+
+    const visibleTableCells = useMemo(() => {
+      if (!cullRect || !layout.tableCells?.length) return layout.tableCells;
+      const { minX: vMinX, minY: vMinY, maxX: vMaxX, maxY: vMaxY } = cullRect;
+      return layout.tableCells.filter((c) => c.value && boxIntersectsRect(c.box, vMinX, vMinY, vMaxX, vMaxY));
+    }, [layout.tableCells, cullRect]);
+
+    const { staticEdges, ghostEdges } = useMemo(() => {
+      if (!dragGhostOffset || !draggedSubtreeIds || draggedSubtreeIds.size === 0) {
+        return { staticEdges: visibleEdges, ghostEdges: null as LayoutEdge[] | null };
+      }
+      const stat: LayoutEdge[] = [];
+      const ghost: LayoutEdge[] = [];
+      for (let i = 0; i < visibleEdges.length; i++) {
+        const edge = visibleEdges[i];
+        const fromIn = draggedSubtreeIds.has(edge.fromId);
+        const toIn = draggedSubtreeIds.has(edge.toId);
+        if (fromIn && toIn) {
+          ghost.push(edge);
+        } else if (!toIn) {
+          stat.push(edge);
+        }
+        // Incoming parent->draggedRoot edge is omitted during ghost drag while the node floats smoothly
+      }
+      return { staticEdges: stat, ghostEdges: ghost };
+    }, [visibleEdges, dragGhostOffset, draggedSubtreeIds]);
+
     const edgeLabelBgHex = canvasBgColor ?? (isDarkCanvas ? "#0F172AFF" : "#FFFFFFFF");
     const edgeLabelBgCss = hex8ToCss(edgeLabelBgHex);
     const edgeLabelTextCss = pickReadableTextColor(edgeLabelBgHex, { dark: "#0F172A", light: "#F8FAFC" });
@@ -215,38 +297,38 @@ export const SvgLayer: React.FC<SvgLayerProps> = React.memo(
     const relLabelTextCss = isDarkCanvas ? "#E2E8F0" : "#0F172A";
     const tableHeaderTextCss = pickReadableTextColor(edgeLabelBgHex, { dark: "#0F172A", light: "#F8FAFC" });
     const tableCellTextCss = pickReadableTextColor(edgeLabelBgHex, { dark: "#1E293B", light: "#E2E8F0" });
-    const hasTableOverlay = Boolean(layout.tableHeaders?.length || layout.tableCells?.length);
+    const hasTableOverlay = Boolean(visibleTableHeaders?.length || visibleTableCells?.length);
 
     const { relColors, relColorIndex } = useMemo(() => {
       const colors: string[] = [];
       const index = new Map<string, number>();
-      for (let i = 0; i < layout.relationships.length; i++) {
-        const css = hex8ToCss(layout.relationships[i].color);
+      for (let i = 0; i < visibleRelationships.length; i++) {
+        const css = hex8ToCss(visibleRelationships[i].color);
         if (!index.has(css)) {
           index.set(css, colors.length);
           colors.push(css);
         }
       }
       return { relColors: colors, relColorIndex: index };
-    }, [layout.relationships]);
+    }, [visibleRelationships]);
     const markerIdForColor = (css: string) => `${markerPrefix}-rel-arrow-${relColorIndex.get(css) ?? 0}`;
 
     const labeledVisibleEdges = useMemo(() => {
       const result: LayoutEdge[] = [];
-      for (let i = 0; i < visibleEdges.length; i++) {
-        const edge = visibleEdges[i];
+      for (let i = 0; i < staticEdges.length; i++) {
+        const edge = staticEdges[i];
         if (edge.label && (edge.labelBox || edge.labelPos)) {
           result.push(edge);
         }
       }
       return result;
-    }, [visibleEdges]);
+    }, [staticEdges]);
 
     const blockedRelLabelIds = useMemo(() => {
       const blocked = new Set<string>();
-      if (!layout.spatialIndex || layout.relationships.length === 0) return blocked;
-      for (let i = 0; i < layout.relationships.length; i++) {
-        const rel = layout.relationships[i];
+      if (!layout.spatialIndex || visibleRelationships.length === 0) return blocked;
+      for (let i = 0; i < visibleRelationships.length; i++) {
+        const rel = visibleRelationships[i];
         const badgeText = rel.semanticKind ? SEMANTIC_KIND_LABEL[rel.semanticKind] : undefined;
         const labelText =
           rel.title && badgeText
@@ -272,7 +354,7 @@ export const SvgLayer: React.FC<SvgLayerProps> = React.memo(
         if (hits.length > 0) blocked.add(rel.id);
       }
       return blocked;
-    }, [layout.relationships, layout.spatialIndex]);
+    }, [visibleRelationships, layout.spatialIndex]);
 
     return (
       <svg
@@ -300,7 +382,7 @@ export const SvgLayer: React.FC<SvgLayerProps> = React.memo(
               <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill={css} />
             </marker>
           ))}
-          {layout.tableHeaders?.map((h, idx) => (
+          {visibleTableHeaders?.map((h, idx) => (
             <clipPath key={h.id} id={`${markerPrefix}-tth-${idx}`}>
               <rect
                 x={h.box.x + 8}
@@ -310,7 +392,7 @@ export const SvgLayer: React.FC<SvgLayerProps> = React.memo(
               />
             </clipPath>
           ))}
-          {layout.tableCells?.map((c, idx) => (
+          {visibleTableCells?.map((c, idx) => (
             <clipPath key={c.id} id={`${markerPrefix}-ttc-${idx}`}>
               <rect
                 x={c.box.x + 8}
@@ -324,7 +406,7 @@ export const SvgLayer: React.FC<SvgLayerProps> = React.memo(
 
         {/* Boundaries */}
         <g>
-          {layout.boundaries.map((b) => {
+          {visibleBoundaries.map((b) => {
             const isSel = selectedBoundaryId === b.id;
             return (
               <g
@@ -379,7 +461,7 @@ export const SvgLayer: React.FC<SvgLayerProps> = React.memo(
               : undefined
           }
         >
-          {visibleEdges.map((edge) =>
+          {staticEdges.map((edge) =>
             edge.fillPath ? (
               <path key={edge.id} d={edge.fillPath} fill={hex8ToCss(edge.color)} />
             ) : (
@@ -393,6 +475,29 @@ export const SvgLayer: React.FC<SvgLayerProps> = React.memo(
                 strokeLinejoin="round"
               />
             ),
+          )}
+          {ghostEdges && ghostEdges.length > 0 && dragGhostOffset && (
+            <g
+              data-layer="drag-ghost-edges"
+              transform={`translate(${dragGhostOffset.dx} ${dragGhostOffset.dy})`}
+              opacity={0.78}
+            >
+              {ghostEdges.map((edge) =>
+                edge.fillPath ? (
+                  <path key={edge.id} d={edge.fillPath} fill={hex8ToCss(edge.color)} />
+                ) : (
+                  <path
+                    key={edge.id}
+                    d={edge.svgPath}
+                    fill="none"
+                    stroke={hex8ToCss(edge.color)}
+                    strokeWidth={edge.strokeWidth}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                ),
+              )}
+            </g>
           )}
           {labeledVisibleEdges.map((edge) => {
             const labelLines = edge.labelLines && edge.labelLines.length > 0 ? edge.labelLines : [edge.label!];
@@ -469,7 +574,7 @@ export const SvgLayer: React.FC<SvgLayerProps> = React.memo(
         {/* Tree-Table Column Headers & Aligned Property Cells */}
         {hasTableOverlay && (
           <g data-layer="tree-table">
-            {layout.tableHeaders?.map((h, idx) => (
+            {visibleTableHeaders?.map((h, idx) => (
               <g key={h.id} data-table-header={h.id} clipPath={`url(#${markerPrefix}-tth-${idx})`}>
                 <title>{h.label}</title>
                 <text
@@ -484,7 +589,7 @@ export const SvgLayer: React.FC<SvgLayerProps> = React.memo(
                 </text>
               </g>
             ))}
-            {layout.tableCells?.map((c, idx) =>
+            {visibleTableCells?.map((c, idx) =>
               c.value ? (
                 <g key={c.id} data-table-cell={c.id} clipPath={`url(#${markerPrefix}-ttc-${idx})`}>
                   <title>{`${c.propertyKey}: ${c.value}`}</title>
@@ -506,7 +611,7 @@ export const SvgLayer: React.FC<SvgLayerProps> = React.memo(
 
         {/* Summary Braces */}
         <g>
-          {layout.summaries.map((s) => (
+          {visibleSummaries.map((s) => (
             <path
               key={s.id}
               d={s.bracePath}
@@ -520,7 +625,7 @@ export const SvgLayer: React.FC<SvgLayerProps> = React.memo(
 
         {/* Relationships */}
         <g data-layer="relationships">
-          {layout.relationships.map((rel) => {
+          {visibleRelationships.map((rel) => {
             const isSel = selectedRelationshipId === rel.id;
             const dashArray =
               rel.dash === "dashed" ? "6 4" : rel.dash === "dotted" ? "2 4" : undefined;

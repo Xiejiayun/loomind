@@ -84,6 +84,53 @@ interface TopicPath {
 }
 
 const sheetPathIndexCache = new WeakMap<MindmapSheet, Map<string, TopicPath>>();
+const draftSheetTopicIndexCache = new WeakMap<MindmapSheet, Map<string, TopicLocation>>();
+
+function buildDraftSheetTopicIndex(sheet: MindmapSheet): Map<string, TopicLocation> {
+  const index = new Map<string, TopicLocation>();
+  const walk = (
+    topic: MindmapTopic,
+    parent: MindmapTopic | null,
+    container: MindmapTopic[],
+    idx: number,
+    isFloatingRoot = false,
+    isSummaryRoot = false,
+  ) => {
+    index.set(topic.id, { topic, parent, container, index: idx, isFloatingRoot, isSummaryRoot });
+    const kids = topic.children;
+    for (let i = 0; i < kids.length; i++) {
+      walk(kids[i], topic, kids, i);
+    }
+  };
+  walk(sheet.rootTopic, null, [sheet.rootTopic], 0);
+  for (let i = 0; i < sheet.floatingTopics.length; i++) {
+    walk(sheet.floatingTopics[i], null, sheet.floatingTopics, i, true);
+  }
+  for (let i = 0; i < sheet.summaries.length; i++) {
+    walk(sheet.summaries[i].topic, null, [sheet.summaries[i].topic], 0, false, true);
+  }
+  return index;
+}
+
+function invalidateDraftSheetIndex(sheet: MindmapSheet): void {
+  draftSheetTopicIndexCache.delete(sheet);
+}
+
+function findTopicLocationOnDraft(sheet: MindmapSheet, topicId: string): TopicLocation | null {
+  let index = draftSheetTopicIndexCache.get(sheet);
+  if (!index) {
+    index = buildDraftSheetTopicIndex(sheet);
+    draftSheetTopicIndexCache.set(sheet, index);
+  }
+  const hit = index.get(topicId);
+  if (hit && hit.topic.id === topicId && hit.container[hit.index] === hit.topic) {
+    return hit;
+  }
+  // Draft structure was mutated since indexing; rebuild once so lookups stay 100% accurate.
+  index = buildDraftSheetTopicIndex(sheet);
+  draftSheetTopicIndexCache.set(sheet, index);
+  return index.get(topicId) ?? null;
+}
 
 function buildSheetPathIndex(sheet: MindmapSheet): Map<string, TopicPath> {
   const index = new Map<string, TopicPath>();
@@ -183,40 +230,11 @@ function findTopicPathFast(
   return null;
 }
 
-function findTopicInTree(
-  root: MindmapTopic,
-  targetId: string,
-  parent: MindmapTopic | null,
-  container: MindmapTopic[],
-  index: number,
-  isFloatingRoot = false,
-  isSummaryRoot = false,
-): TopicLocation | null {
-  if (root.id === targetId) {
-    return { topic: root, parent, container, index, isFloatingRoot, isSummaryRoot };
-  }
-  for (let i = 0; i < root.children.length; i++) {
-    const found = findTopicInTree(root.children[i], targetId, root, root.children, i);
-    if (found) return found;
-  }
-  return null;
-}
-
 export function findTopicLocation(sheet: MindmapSheet, topicId: string): TopicLocation | null {
   if (!isDraft(sheet)) {
     return findTopicPathFast(sheet, topicId)?.loc ?? null;
   }
-  const rootRes = findTopicInTree(sheet.rootTopic, topicId, null, [sheet.rootTopic], 0);
-  if (rootRes) return rootRes;
-  for (let i = 0; i < sheet.floatingTopics.length; i++) {
-    const res = findTopicInTree(sheet.floatingTopics[i], topicId, null, sheet.floatingTopics, i, true);
-    if (res) return res;
-  }
-  for (let i = 0; i < sheet.summaries.length; i++) {
-    const res = findTopicInTree(sheet.summaries[i].topic, topicId, null, [sheet.summaries[i].topic], 0, false, true);
-    if (res) return res;
-  }
-  return null;
+  return findTopicLocationOnDraft(sheet, topicId);
 }
 
 function isDescendant(root: MindmapTopic, targetId: string): boolean {
@@ -1159,25 +1177,194 @@ function tryApplyFastCommand(
       return finishSingleTopicEdit(found, nextTopic, ["structure"], cmd.topicId);
     }
     case "topic/setStyle": {
-      if (cmd.topicIds.length !== 1) return null;
-      const id = cmd.topicIds[0];
-      const found = findTopicPathFast(sheet, id);
-      if (!found) return emptyReduce(doc);
-      const oldTopic = found.loc.topic;
-      let nextTopic: MindmapTopic;
-      if (cmd.clear) {
-        nextTopic = omitField(omitField(oldTopic, "shape"), "style");
-      } else {
-        nextTopic = { ...oldTopic };
-        if (cmd.shape !== undefined) nextTopic.shape = cmd.shape;
-        if (cmd.style) {
-          const normalized = normalizeStyle(cmd.style);
-          if (normalized) {
-            nextTopic.style = { ...oldTopic.style, ...normalized };
+      if (cmd.topicIds.length === 0) return emptyReduce(doc);
+      if (cmd.topicIds.length === 1) {
+        const id = cmd.topicIds[0];
+        const found = findTopicPathFast(sheet, id);
+        if (!found) return emptyReduce(doc);
+        const oldTopic = found.loc.topic;
+        let nextTopic: MindmapTopic;
+        if (cmd.clear) {
+          nextTopic = omitField(omitField(oldTopic, "shape"), "style");
+        } else {
+          nextTopic = { ...oldTopic };
+          if (cmd.shape !== undefined) nextTopic.shape = cmd.shape;
+          if (cmd.style) {
+            const normalized = normalizeStyle(cmd.style);
+            if (normalized) {
+              nextTopic.style = { ...oldTopic.style, ...normalized };
+            }
           }
         }
+        return finishSingleTopicEdit(found, nextTopic, ["shape", "style"], id);
       }
-      return finishSingleTopicEdit(found, nextTopic, ["shape", "style"], id);
+
+      // Single-pass zero-Immer structural-sharing fast path for bulk multi-topic styling (e.g., 3k nodes).
+      const targetIds = new Set<string>(cmd.topicIds);
+      const normalized = !cmd.clear && cmd.style ? normalizeStyle(cmd.style) : undefined;
+      if (!cmd.clear && cmd.shape === undefined && !normalized) {
+        return emptyReduce(doc);
+      }
+      const patches: Patch[] = [];
+      const inversePatches: Patch[] = [];
+      const dirtyTopicIds = new Set<string>();
+      const pathStack: (string | number)[] = ["sheets", sheetIdx];
+
+      const applyStyleToTopic = (oldTopic: MindmapTopic): MindmapTopic => {
+        let nextShape = oldTopic.shape;
+        let hasNextShape = Object.hasOwn(oldTopic, "shape");
+        let nextStyle = oldTopic.style;
+        let hasNextStyle = Object.hasOwn(oldTopic, "style");
+
+        if (cmd.clear) {
+          hasNextShape = false;
+          nextShape = undefined;
+          hasNextStyle = false;
+          nextStyle = undefined;
+        } else {
+          if (cmd.shape !== undefined) {
+            hasNextShape = true;
+            nextShape = cmd.shape;
+          }
+          if (normalized) {
+            hasNextStyle = true;
+            nextStyle = { ...oldTopic.style, ...normalized };
+          }
+        }
+
+        const hadOldShape = Object.hasOwn(oldTopic, "shape");
+        const hadOldStyle = Object.hasOwn(oldTopic, "style");
+        const shapeChanged = hadOldShape !== hasNextShape || oldTopic.shape !== nextShape;
+        const styleChanged = hadOldStyle !== hasNextStyle || oldTopic.style !== nextStyle;
+        if (!shapeChanged && !styleChanged) return oldTopic;
+
+        const nextTopic: MindmapTopic = { ...oldTopic };
+        if (shapeChanged) {
+          const shapePath = [...pathStack, "shape"];
+          if (!hadOldShape && hasNextShape) {
+            nextTopic.shape = nextShape;
+            patches.push({ op: "add", path: shapePath, value: nextShape });
+            inversePatches.push({ op: "remove", path: shapePath });
+          } else if (hadOldShape && !hasNextShape) {
+            delete nextTopic.shape;
+            patches.push({ op: "remove", path: shapePath });
+            inversePatches.push({ op: "add", path: shapePath, value: oldTopic.shape });
+          } else {
+            nextTopic.shape = nextShape;
+            patches.push({ op: "replace", path: shapePath, value: nextShape });
+            inversePatches.push({ op: "replace", path: shapePath, value: oldTopic.shape });
+          }
+        }
+        if (styleChanged) {
+          const stylePath = [...pathStack, "style"];
+          if (!hadOldStyle && hasNextStyle) {
+            nextTopic.style = nextStyle;
+            patches.push({ op: "add", path: stylePath, value: nextStyle });
+            inversePatches.push({ op: "remove", path: stylePath });
+          } else if (hadOldStyle && !hasNextStyle) {
+            delete nextTopic.style;
+            patches.push({ op: "remove", path: stylePath });
+            inversePatches.push({ op: "add", path: stylePath, value: oldTopic.style });
+          } else {
+            nextTopic.style = nextStyle;
+            patches.push({ op: "replace", path: stylePath, value: nextStyle });
+            inversePatches.push({ op: "replace", path: stylePath, value: oldTopic.style });
+          }
+        }
+        dirtyTopicIds.add(oldTopic.id);
+        return nextTopic;
+      };
+
+      const walkTree = (topic: MindmapTopic): MindmapTopic => {
+        let updated = targetIds.has(topic.id) ? applyStyleToTopic(topic) : topic;
+        const kids = updated.children;
+        if (kids.length > 0) {
+          let nextKids = kids;
+          let kidsChanged = false;
+          pathStack.push("children");
+          for (let i = 0; i < kids.length; i++) {
+            pathStack.push(i);
+            const prevChild = kids[i];
+            const nextChild = walkTree(prevChild);
+            pathStack.pop();
+            if (nextChild !== prevChild) {
+              if (!kidsChanged) {
+                nextKids = kids.slice();
+                kidsChanged = true;
+              }
+              nextKids[i] = nextChild;
+            }
+          }
+          pathStack.pop();
+          if (kidsChanged) {
+            updated = updated === topic ? { ...topic, children: nextKids } : { ...updated, children: nextKids };
+          }
+        }
+        return updated;
+      };
+
+      pathStack.push("rootTopic");
+      const nextRoot = walkTree(sheet.rootTopic);
+      pathStack.pop();
+
+      let nextFloating = sheet.floatingTopics;
+      if (sheet.floatingTopics.length > 0) {
+        let floatingChanged = false;
+        pathStack.push("floatingTopics");
+        for (let i = 0; i < sheet.floatingTopics.length; i++) {
+          pathStack.push(i);
+          const prevF = sheet.floatingTopics[i];
+          const nextF = walkTree(prevF);
+          pathStack.pop();
+          if (nextF !== prevF) {
+            if (!floatingChanged) {
+              nextFloating = sheet.floatingTopics.slice();
+              floatingChanged = true;
+            }
+            nextFloating[i] = nextF;
+          }
+        }
+        pathStack.pop();
+      }
+
+      let nextSummaries = sheet.summaries;
+      if (sheet.summaries.length > 0) {
+        let summariesChanged = false;
+        pathStack.push("summaries");
+        for (let i = 0; i < sheet.summaries.length; i++) {
+          pathStack.push(i, "topic");
+          const prevSum = sheet.summaries[i];
+          const nextSumTopic = walkTree(prevSum.topic);
+          pathStack.pop();
+          pathStack.pop();
+          if (nextSumTopic !== prevSum.topic) {
+            if (!summariesChanged) {
+              nextSummaries = sheet.summaries.slice();
+              summariesChanged = true;
+            }
+            nextSummaries[i] = { ...prevSum, topic: nextSumTopic };
+          }
+        }
+        pathStack.pop();
+      }
+
+      if (patches.length === 0) return emptyReduce(doc);
+      const nextSheet: MindmapSheet = {
+        ...sheet,
+        rootTopic: nextRoot,
+        floatingTopics: nextFloating,
+        summaries: nextSummaries,
+      };
+      const existingIndex = sheetPathIndexCache.get(sheet);
+      if (existingIndex) sheetPathIndexCache.set(nextSheet, existingIndex);
+      const nextSheets = doc.sheets.slice();
+      nextSheets[sheetIdx] = nextSheet;
+      const nextDoc: MindmapDocument = { ...doc, sheets: nextSheets };
+      if (!workingEntityIds) {
+        const prevIds = docEntityIdsCache.get(doc);
+        if (prevIds) docEntityIdsCache.set(nextDoc, prevIds);
+      }
+      return { nextDoc, patches, inversePatches, dirtyTopicIds };
     }
     case "topic/moveBy": {
       if (
@@ -1966,6 +2153,77 @@ function applyMindmapCommandInternal(
       }
       case "topic/delete": {
         const removed = new Set<string>();
+        const targetIds = new Set<string>();
+        for (let i = 0; i < cmd.topicIds.length; i++) {
+          const id = cmd.topicIds[i];
+          if (id !== sheet.rootTopic.id) targetIds.add(id);
+        }
+        if (targetIds.size === 0) break;
+
+        if (targetIds.size > 1) {
+          // Single-pass deletion over the draft tree avoids O(K * N) rescans during bulk deletes.
+          const pruneChildren = (parent: MindmapTopic) => {
+            const kids = parent.children;
+            let write = 0;
+            for (let read = 0; read < kids.length; read++) {
+              const child = kids[read];
+              if (targetIds.has(child.id)) {
+                collectSubtreeIds(child, removed);
+                dirtyTopicIds.add(parent.id);
+                for (const s of sheet.summaries) {
+                  if (s.parentId === parent.id) {
+                    if (write < s.startIndex) {
+                      s.startIndex -= 1;
+                      s.endIndex -= 1;
+                    } else if (write <= s.endIndex) {
+                      s.endIndex -= 1;
+                    }
+                  }
+                }
+                for (const b of sheet.boundaries) {
+                  if (b.target.kind === "range" && b.target.parentId === parent.id) {
+                    if (write < b.target.startIndex) {
+                      b.target.startIndex -= 1;
+                      b.target.endIndex -= 1;
+                    } else if (write <= b.target.endIndex) {
+                      b.target.endIndex -= 1;
+                    }
+                  }
+                }
+                continue;
+              }
+              if (write !== read) kids[write] = child;
+              write += 1;
+              pruneChildren(child);
+            }
+            if (write !== kids.length) kids.length = write;
+          };
+          pruneChildren(sheet.rootTopic);
+          for (let i = sheet.floatingTopics.length - 1; i >= 0; i--) {
+            const ft = sheet.floatingTopics[i];
+            if (targetIds.has(ft.id)) {
+              collectSubtreeIds(ft, removed);
+              sheet.floatingTopics.splice(i, 1);
+            } else {
+              pruneChildren(ft);
+            }
+          }
+          for (let i = sheet.summaries.length - 1; i >= 0; i--) {
+            const sum = sheet.summaries[i];
+            if (targetIds.has(sum.topic.id)) {
+              removed.add(sum.id);
+              collectSubtreeIds(sum.topic, removed);
+              sheet.summaries.splice(i, 1);
+            } else {
+              pruneChildren(sum.topic);
+            }
+          }
+          invalidateDraftSheetIndex(sheet);
+          cascadeCleanup(draft, sheet, removed);
+          gcUnreferencedAssets(draft);
+          break;
+        }
+
         for (const id of cmd.topicIds) {
           if (id === sheet.rootTopic.id) continue;
           const loc = findTopicLocation(sheet, id);
@@ -2005,6 +2263,7 @@ function applyMindmapCommandInternal(
             }
           }
         }
+        invalidateDraftSheetIndex(sheet);
         cascadeCleanup(draft, sheet, removed);
         gcUnreferencedAssets(draft);
         break;
@@ -2186,19 +2445,20 @@ function applyMindmapCommandInternal(
         break;
       }
       case "topic/setStyle": {
-        for (const id of cmd.topicIds) {
-          const loc = findTopicLocation(sheet, id);
+        const normalized = !cmd.clear && cmd.style ? normalizeStyle(cmd.style) : undefined;
+        const draftIndex = buildDraftSheetTopicIndex(sheet);
+        draftSheetTopicIndexCache.set(sheet, draftIndex);
+        for (let i = 0; i < cmd.topicIds.length; i++) {
+          const id = cmd.topicIds[i];
+          const loc = draftIndex.get(id);
           if (!loc) continue;
           if (cmd.clear) {
             delete loc.topic.shape;
             delete loc.topic.style;
           } else {
             if (cmd.shape !== undefined) loc.topic.shape = cmd.shape;
-            if (cmd.style) {
-              const normalized = normalizeStyle(cmd.style);
-              if (normalized) {
-                loc.topic.style = { ...loc.topic.style, ...normalized };
-              }
+            if (normalized) {
+              loc.topic.style = { ...loc.topic.style, ...normalized };
             }
           }
           dirtyTopicIds.add(id);

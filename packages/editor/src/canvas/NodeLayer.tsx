@@ -1,11 +1,12 @@
 import React, { useMemo, useRef } from "react";
-import type {
-  CameraState,
-  InlineAsset,
-  MindmapLayoutResult,
-  MindmapTopic,
-  PeerPresence,
-  RichTextDoc,
+import {
+  hex8ToCss,
+  type CameraState,
+  type InlineAsset,
+  type MindmapLayoutResult,
+  type MindmapTopic,
+  type PeerPresence,
+  type RichTextDoc,
 } from "@loomind/core";
 import { TopicCard } from "./TopicCard.js";
 
@@ -23,6 +24,8 @@ interface NodeLayerProps {
   searchMatchedIds?: ReadonlySet<string>;
   activeSearchMatchId?: string | null;
   draggedTopicId?: string;
+  draggedSubtreeIds?: ReadonlySet<string>;
+  dragGhostOffset?: { dx: number; dy: number } | null;
   widthPreview?: { topicId: string; width: number } | null;
   editingTopicId: string | null;
   initialEditChar?: string;
@@ -56,6 +59,8 @@ export const NodeLayer: React.FC<NodeLayerProps> = React.memo(
     searchMatchedIds,
     activeSearchMatchId,
     draggedTopicId,
+    draggedSubtreeIds,
+    dragGhostOffset,
     widthPreview,
     editingTopicId,
     initialEditChar,
@@ -116,7 +121,7 @@ export const NodeLayer: React.FC<NodeLayerProps> = React.memo(
         return prev.ids;
       }
 
-      const buffer = 600 / safeScale;
+      const buffer = Math.min(2400, 600 / safeScale);
       const minX = vMinX - buffer;
       const minY = vMinY - buffer;
       const maxX = vMaxX + buffer;
@@ -132,6 +137,7 @@ export const NodeLayer: React.FC<NodeLayerProps> = React.memo(
     }, [layout, camera, viewportSize, editingTopicId]);
 
     const lodLow = Number.isFinite(camera.scale) && camera.scale < 0.22;
+    const ultraZoomedOut = Number.isFinite(camera.scale) && camera.scale < 0.16 && visibleTopicIds.length > 400;
 
     const peerByTopicId = useMemo(() => {
       if (!remotePeers || remotePeers.length === 0) return null;
@@ -159,14 +165,67 @@ export const NodeLayer: React.FC<NodeLayerProps> = React.memo(
           const isEditing = editingTopicId === id;
           const isSelected = selectedIds.has(id);
           const previewW = widthPreview?.topicId === id ? widthPreview.width : undefined;
+          const isGhostDragged = Boolean(dragGhostOffset && draggedSubtreeIds?.has(id));
+          const tx = isGhostDragged ? layoutNode.box.x + dragGhostOffset!.dx : layoutNode.box.x;
+          const ty = isGhostDragged ? layoutNode.box.y + dragGhostOffset!.dy : layoutNode.box.y;
+
+          // Ultra-zoomed-out overview LOD for huge maps (>400 visible topics at <16% zoom):
+          // mount a minimal 1-element color chip for unselected, non-root, non-matched nodes to avoid 30k-90k DOM nodes.
+          const isSearchHit = activeSearchMatchId === id || Boolean(searchMatchedIds?.has(id));
+          if (
+            ultraZoomedOut &&
+            !isSelected &&
+            !isEditing &&
+            !isSearchHit &&
+            !isGhostDragged &&
+            layoutNode.depth > 1 &&
+            !peerByTopicId?.has(id)
+          ) {
+            const chipX = tx + (layoutNode.contentBox.x - layoutNode.box.x);
+            const chipY = ty + (layoutNode.contentBox.y - layoutNode.box.y);
+            return (
+              <div
+                key={id}
+                data-topic-id={id}
+                data-lod-chip="true"
+                className="mindmap-node-motion pointer-events-auto absolute cursor-pointer rounded"
+                style={{
+                  transform: `translate(${chipX}px, ${chipY}px)`,
+                  width: layoutNode.contentBox.width,
+                  height: layoutNode.contentBox.height,
+                  backgroundColor:
+                    layoutNode.underlineMode || layoutNode.fillColor.endsWith("00")
+                      ? "transparent"
+                      : hex8ToCss(layoutNode.fillColor),
+                  borderBottom: layoutNode.underlineMode
+                    ? `2px solid ${hex8ToCss(layoutNode.accentColor)}`
+                    : undefined,
+                  border: !layoutNode.underlineMode
+                    ? `1px solid ${hex8ToCss(layoutNode.strokeColor)}`
+                    : undefined,
+                  borderRadius: layoutNode.underlineMode ? 0 : layoutNode.cornerRadius,
+                  zIndex: 10,
+                }}
+                onClick={(e) => onSelectTopic(id, e)}
+                onDoubleClick={readOnly ? undefined : (e) => {
+                  e.stopPropagation();
+                  onStartEdit(id);
+                }}
+                onPointerDown={readOnly ? undefined : (e) => {
+                  if (e.button === 0) onStartDrag(id, e);
+                }}
+                onContextMenu={(e) => onContextMenu(id, e)}
+              />
+            );
+          }
 
           return (
             <div
               key={id}
-              className="mindmap-node-motion pointer-events-auto absolute"
+              className={`mindmap-node-motion pointer-events-auto absolute${isGhostDragged ? " mindmap-drag-ghost" : ""}`}
               style={{
-                transform: `translate(${layoutNode.box.x}px, ${layoutNode.box.y}px)`,
-                zIndex: isEditing ? 40 : draggedTopicId === id || previewW ? 35 : isSelected ? 20 : 10,
+                transform: `translate(${tx}px, ${ty}px)`,
+                zIndex: isEditing ? 40 : isGhostDragged || draggedTopicId === id || previewW ? 35 : isSelected ? 20 : 10,
               }}
             >
               <TopicCard

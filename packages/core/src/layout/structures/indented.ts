@@ -35,7 +35,27 @@ export const indentedStructurePlugin: StructureLayoutPlugin = {
     for (let i = 0; i < parent.children.length; i++) {
       const child = parent.children[i];
       const childStructure = child.structure ?? "indented";
-      const metrics = ctx.measureSubtree(child, "right", childStructure);
+      const isPureIndentedChild =
+        childStructure === "indented" &&
+        !child.collapsed &&
+        child.children.length > 0 &&
+        (() => {
+          const check = (t: MindmapTopic): boolean => {
+            if (t.structure && t.structure !== "indented") return false;
+            if (!t.collapsed) {
+              for (let k = 0; k < t.children.length; k++) {
+                if (!check(t.children[k])) return false;
+              }
+            }
+            return true;
+          };
+          return check(child);
+        })();
+      // Pure indented subtrees always have metrics.x >= 0 and metrics.y >= 0 because children
+      // expand strictly down & right — skip the 2x dry-run measureSubtree pass!
+      const metrics = isPureIndentedChild
+        ? { x: 0, y: 0, width: 0, height: 0 }
+        : ctx.measureSubtree(child, "right", childStructure);
       const childLabel = ctx.edgeLabels.get(child.id);
       const childLabelSize = ctx.edgeLabelSizes.get(child.id);
       const childM = ctx.measurements.get(child.id)!;

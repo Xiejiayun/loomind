@@ -65,7 +65,14 @@ interface MarqueeState {
   curY: number;
 }
 
-interface HybridCanvasProps {
+export interface ExternalCameraTarget {
+  x: number;
+  y: number;
+  scale: number;
+  nonce: number;
+}
+
+export interface HybridCanvasProps {
   appearance?: "dark" | "light";
   editorRootRef: React.RefObject<HTMLDivElement | null>;
   viewportRef?: React.RefObject<HTMLDivElement | null>;
@@ -91,6 +98,8 @@ interface HybridCanvasProps {
   onNavigateCrossMapHref?: (mapId: string, topicId: string) => void;
   onOpenContextMenu?: (topicId: string, pos: { x: number; y: number }) => void;
   onOpenAi?: () => void;
+  onViewportChange?: (viewport: { x: number; y: number; scale: number }) => void;
+  externalCameraTarget?: ExternalCameraTarget | null;
 }
 
 export function acceptsCanvasInput(editor: HTMLElement | null): boolean {
@@ -132,6 +141,8 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
   onNavigateCrossMapHref,
   onOpenContextMenu,
   onOpenAi,
+  onViewportChange,
+  externalCameraTarget,
 }) => {
   const localRef = useRef<HTMLDivElement>(null);
   const containerRef = viewportRef ?? localRef;
@@ -143,7 +154,9 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
   const cancelDragRef = useRef<(() => void) | null>(null);
   const cancelPointerOpRef = useRef<(() => void) | null>(null);
   const [relControlPreview, setRelControlPreview] = useState<RelationshipControlPreview | null>(null);
-  const renderLayout = useMemo(() => dragState ? getDragLayout(dragState) : layout, [dragState, getDragLayout, layout]);
+  // Zero-layout Drag Ghost Transform: keep `layout` reference stable during pointer drag so
+  // LayoutEngine.place() runs only on drop and SvgLayer/NodeLayer cull caches stay 100% intact.
+  const renderLayout = layout;
   const svgLayout = useMemo(
     () => applyRelationshipControlPreview(renderLayout, relControlPreview),
     [renderLayout, relControlPreview],
@@ -153,7 +166,13 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
   const centeredSheetRef = useRef<string | null>(null);
   const userMovedCameraRef = useRef(false);
   const pinchingRef = useRef(false);
+  const pointerInteractingRef = useRef(false);
   const wheelTimerRef = useRef<number | undefined>(undefined);
+  const appliedExternalNonceRef = useRef<number | null>(null);
+  const onViewportChangeRef = useRef(onViewportChange);
+  onViewportChangeRef.current = onViewportChange;
+  // Keep getDragLayout referenced for API compatibility (zero per-frame calls during ghost drag)
+  void getDragLayout;
 
   useEffect(() => () => {
     window.clearTimeout(wheelTimerRef.current);
@@ -169,9 +188,19 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
   cameraRef.current = camera;
   const setCamera = useMindmapStore((s) => s.setCamera);
 
+  const isStreamingActive = Boolean(aiStreaming?.active);
+  const isStreamingRef = useRef(isStreamingActive);
+  isStreamingRef.current = isStreamingActive;
+
   const setInteractingDom = useCallback((active: boolean) => {
-    containerRef.current?.classList.toggle("is-interacting", active);
+    pointerInteractingRef.current = active;
+    containerRef.current?.classList.toggle("is-interacting", active || isStreamingRef.current);
   }, [containerRef]);
+
+  useEffect(() => {
+    containerRef.current?.classList.toggle("is-interacting", pointerInteractingRef.current || isStreamingActive);
+    containerRef.current?.classList.toggle("is-streaming", isStreamingActive);
+  }, [containerRef, isStreamingActive]);
 
   const applyTransformDom = useCallback((c: { x: number; y: number; scale: number }) => {
     const safe = sanitizeCamera(c, cameraRef.current);
@@ -183,6 +212,44 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
       worldRef.current.style.transform = `translate(${tx}px, ${ty}px) scale(${sc})`;
     }
   }, []);
+
+  // Notify collaboration listeners whenever the committed store camera changes.
+  // Skip the echo tick right after applying an externalCameraTarget to prevent follow-mode ping-pong loops.
+  const suppressViewportBroadcastRef = useRef(false);
+  useEffect(() => {
+    if (!cameraReady) return;
+    if (suppressViewportBroadcastRef.current) {
+      suppressViewportBroadcastRef.current = false;
+      return;
+    }
+    onViewportChangeRef.current?.({ x: camera.x, y: camera.y, scale: camera.scale });
+  }, [cameraReady, camera.x, camera.y, camera.scale]);
+
+  // Apply external camera targets (e.g., multiplayer Follow Mode / Presenter Spotlight) when nonce changes.
+  useEffect(() => {
+    if (!externalCameraTarget) return;
+    if (appliedExternalNonceRef.current === externalCameraTarget.nonce) return;
+    appliedExternalNonceRef.current = externalCameraTarget.nonce;
+    const next = sanitizeCamera(
+      {
+        x: externalCameraTarget.x,
+        y: externalCameraTarget.y,
+        scale: externalCameraTarget.scale,
+      },
+      cameraRef.current,
+    );
+    const changed =
+      next.x !== cameraRef.current.x ||
+      next.y !== cameraRef.current.y ||
+      next.scale !== cameraRef.current.scale;
+    userMovedCameraRef.current = true;
+    cameraRef.current = next;
+    applyTransformDom(next);
+    if (changed) {
+      suppressViewportBroadcastRef.current = true;
+      setCamera(next);
+    }
+  }, [externalCameraTarget, applyTransformDom, setCamera]);
   const selectedTopicIds = useMindmapStore((s) => s.selectedTopicIds);
   const selectedRelationshipId = useMindmapStore((s) => s.selectedRelationshipId);
   const selectedBoundaryId = useMindmapStore((s) => s.selectedBoundaryId);
@@ -1344,6 +1411,26 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
     });
   };
 
+  const draggedSubtreeIds = useMemo(() => {
+    if (!dragState) return undefined;
+    const startTopic = topicMap.get(dragState.topicId);
+    if (!startTopic) return undefined;
+    const ids = new Set<string>();
+    const walk = (t: MindmapTopic) => {
+      ids.add(t.id);
+      if (!t.collapsed) {
+        for (let i = 0; i < t.children.length; i++) walk(t.children[i]);
+      }
+    };
+    walk(startTopic);
+    return ids;
+  }, [dragState, topicMap]);
+
+  const dragGhostOffset = useMemo(
+    () => (dragState ? { dx: dragState.dx, dy: dragState.dy } : null),
+    [dragState],
+  );
+
   const dropTargetBox: LayoutBox | null =
     dragState?.dropTargetId
       ? layout.nodes.get(dragState.dropTargetId)?.contentBox ?? null
@@ -1494,7 +1581,7 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
       role="application"
       aria-roledescription={t.a11y.canvasRoleDesc}
       aria-label={t.a11y.canvasLabel(sheet.title, topicMap.size)}
-      className="mindmap-canvas-viewport relative h-full w-full flex-1 overflow-clip touch-none overscroll-none"
+      className={`mindmap-canvas-viewport relative h-full w-full flex-1 overflow-clip touch-none overscroll-none${isStreamingActive ? " is-interacting is-streaming" : ""}`}
       style={{
         contain: "layout paint",
         isolation: "isolate",
@@ -1529,6 +1616,8 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
           canvasBgColor={palette.canvasBg}
           selectedRelationshipId={selectedRelationshipId}
           selectedBoundaryId={selectedBoundaryId}
+          draggedSubtreeIds={draggedSubtreeIds}
+          dragGhostOffset={dragGhostOffset}
           onSelectRelationship={selectRelationship}
           onSelectBoundary={selectBoundary}
           onStartDragControl={readOnly ? undefined : handleStartDragControl}
@@ -1548,6 +1637,8 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
           searchMatchedIds={searchMatchedIds}
           activeSearchMatchId={activeSearchMatchId}
           draggedTopicId={dragState?.topicId}
+          draggedSubtreeIds={draggedSubtreeIds}
+          dragGhostOffset={dragGhostOffset}
           widthPreview={widthPreview}
           editingTopicId={editingTopicId}
           initialEditChar={initialEditChar}

@@ -51,6 +51,16 @@ const MinimapContent: React.FC<MinimapProps> = ({ layout, appearance, viewportRe
   const { t } = useEditorI18n();
   const [viewportSize, setViewportSize] = useState<{ width: number; height: number } | null>(null);
   const scrubbingPointerIdRef = useRef<number | null>(null);
+  const dragRafRef = useRef<number>(0);
+  const pendingDragRef = useRef<{ svg: SVGSVGElement; clientX: number; clientY: number } | null>(null);
+
+  useEffect(() => () => {
+    if (dragRafRef.current) {
+      cancelAnimationFrame(dragRafRef.current);
+      dragRafRef.current = 0;
+    }
+    pendingDragRef.current = null;
+  }, []);
 
   useEffect(() => {
     const el = viewportRef?.current;
@@ -188,12 +198,31 @@ const MinimapContent: React.FC<MinimapProps> = ({ layout, appearance, viewportRe
   const handlePointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
     if (scrubbingPointerIdRef.current !== e.pointerId) return;
     e.stopPropagation();
-    centerCameraAtClientPoint(e.currentTarget, e.clientX, e.clientY);
+    pendingDragRef.current = { svg: e.currentTarget, clientX: e.clientX, clientY: e.clientY };
+    if (!dragRafRef.current) {
+      dragRafRef.current = requestAnimationFrame(() => {
+        dragRafRef.current = 0;
+        const pending = pendingDragRef.current;
+        pendingDragRef.current = null;
+        if (pending && scrubbingPointerIdRef.current !== null) {
+          centerCameraAtClientPoint(pending.svg, pending.clientX, pending.clientY);
+        }
+      });
+    }
   };
 
   const handlePointerEnd = (e: React.PointerEvent<SVGSVGElement>) => {
     if (scrubbingPointerIdRef.current !== e.pointerId) return;
     scrubbingPointerIdRef.current = null;
+    if (dragRafRef.current) {
+      cancelAnimationFrame(dragRafRef.current);
+      dragRafRef.current = 0;
+    }
+    if (pendingDragRef.current) {
+      const pending = pendingDragRef.current;
+      pendingDragRef.current = null;
+      centerCameraAtClientPoint(pending.svg, pending.clientX, pending.clientY);
+    }
     if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
       e.currentTarget.releasePointerCapture?.(e.pointerId);
     }

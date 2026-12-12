@@ -48,7 +48,7 @@ export {
 export { useMindmapStore, useMindmapStoreApi, MindmapStoreContext } from "./context.js";
 export { type AiProposalRecoveryRecord, type AiProposalRecoveryPersistence } from "./proposal-recovery.js";
 export { DomTextMeasurer } from "./canvas/DomMeasurer.js";
-export { HybridCanvas } from "./canvas/HybridCanvas.js";
+export { HybridCanvas, type HybridCanvasProps, type ExternalCameraTarget } from "./canvas/HybridCanvas.js";
 export { SvgLayer } from "./canvas/SvgLayer.js";
 export { NodeLayer } from "./canvas/NodeLayer.js";
 export { TopicCard } from "./canvas/TopicCard.js";

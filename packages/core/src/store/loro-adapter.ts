@@ -1,4 +1,13 @@
-import { LoroDoc, UndoManager, type LoroTree, type LoroTreeNode, type TreeID, type VersionVector } from "loro-crdt";
+import {
+  LoroDoc,
+  UndoManager,
+  type LoroEventBatch,
+  type LoroTree,
+  type LoroTreeNode,
+  type TreeDiffItem,
+  type TreeID,
+  type VersionVector,
+} from "loro-crdt";
 import {
   DEFAULT_THEME_CONFIG,
   type InlineAsset,
@@ -103,6 +112,9 @@ export class LoroSyncAdapter implements SyncAdapter {
   private undoManager: UndoManager;
   private cachedDoc: MindmapDocument;
   private topicIdToTreeId = new Map<string, TreeID>();
+  private treeIdToTopicId = new Map<TreeID, string>();
+  private topicByTreeId = new Map<TreeID, MindmapTopic>();
+  private parentTreeIdByTreeId = new Map<TreeID, TreeID | undefined>();
   private parsedAssetCache = new Map<string, { encoded: string; asset: InlineAsset }>();
   private pitchSlideStorageKeys = new Map<string, string[]>();
   private pitchSlideKeySequence = 0;
@@ -165,11 +177,26 @@ export class LoroSyncAdapter implements SyncAdapter {
   }
 
   importUpdates(bytes: Uint8Array): boolean {
-    const result = this.loro.import(bytes);
+    const canReconcileIncrementally =
+      this.cachedDoc.sheets.length > 0 &&
+      this.topicByTreeId.size > 0 &&
+      !this.isLegacySheets();
+    if (!canReconcileIncrementally) {
+      const result = this.loro.import(bytes);
+      if (result.success.size) {
+        this.resetCoalesce();
+        this.cachedDoc = this.readDocumentFromLoro(true);
+        this.notify(new Set());
+      }
+      return !result.pending?.size;
+    }
+    const batches = this.captureLoroEvents(() => this.loro.import(bytes));
+    const result = batches.result;
     if (result.success.size) {
       this.resetCoalesce();
-      this.cachedDoc = this.readDocumentFromLoro(true);
-      this.notify(new Set());
+      const reconciled = this.reconcileDocumentFromCapturedEvents(batches.events);
+      this.cachedDoc = reconciled.doc;
+      this.notify(reconciled.dirtyTopicIds);
     }
     return !result.pending?.size;
   }
@@ -253,13 +280,28 @@ export class LoroSyncAdapter implements SyncAdapter {
 
   applyCommand(cmd: MindmapCommand, options?: ApplyCommandOptions): CommandRejection | undefined {
     const prevDoc = this.cachedDoc;
-    const { nextDoc, patches, dirtyTopicIds, rejected } = applyMindmapCommand(prevDoc, cmd);
-    if (rejected) return rejected;
-    if (patches.length === 0) return undefined;
+    let nextDoc: MindmapDocument;
+    let dirtyTopicIds: Set<string>;
 
-    // Fast O(1) path for single attached tree-topic own-field mutations (no metadata/tree walk).
-    const fastSynced = this.trySyncSingleTreeTopicPatches(cmd, patches);
-    if (!fastSynced) this.syncCommandToLoro(cmd, prevDoc, nextDoc);
+    if (cmd.type === "batch") {
+      // Execute batch sub-commands once in a single pass, syncing each applied step to Loro
+      // without double-running applyMindmapCommand per sub-command.
+      const batchResult = this.applyBatchToLoro(cmd, prevDoc);
+      if (batchResult.rejected) return batchResult.rejected;
+      if (!batchResult.changed) return undefined;
+      nextDoc = batchResult.nextDoc;
+      dirtyTopicIds = batchResult.dirtyTopicIds;
+    } else {
+      const { nextDoc: reducedDoc, patches, dirtyTopicIds: reducedDirty, rejected } = applyMindmapCommand(prevDoc, cmd);
+      if (rejected) return rejected;
+      if (patches.length === 0) return undefined;
+
+      // Fast O(1) path for single attached tree-topic own-field mutations (no metadata/tree walk).
+      const fastSynced = this.trySyncSingleTreeTopicPatches(cmd, patches, reducedDoc);
+      if (!fastSynced) this.syncCommandToLoro(cmd, prevDoc, reducedDoc);
+      nextDoc = reducedDoc;
+      dirtyTopicIds = reducedDirty;
+    }
 
     const now = Date.now();
     const coalesceKey = options?.coalesceKey;
@@ -296,17 +338,23 @@ export class LoroSyncAdapter implements SyncAdapter {
   undo(): void {
     if (!this.undoManager.canUndo()) return;
     this.resetCoalesce();
-    this.undoManager.undo();
-    this.cachedDoc = this.readDocumentFromLoro(true);
-    this.notify(new Set());
+    const { events } = this.captureLoroEvents(() => {
+      this.undoManager.undo();
+    });
+    const reconciled = this.reconcileDocumentFromCapturedEvents(events);
+    this.cachedDoc = reconciled.doc;
+    this.notify(reconciled.dirtyTopicIds);
   }
 
   redo(): void {
     if (!this.undoManager.canRedo()) return;
     this.resetCoalesce();
-    this.undoManager.redo();
-    this.cachedDoc = this.readDocumentFromLoro(true);
-    this.notify(new Set());
+    const { events } = this.captureLoroEvents(() => {
+      this.undoManager.redo();
+    });
+    const reconciled = this.reconcileDocumentFromCapturedEvents(events);
+    this.cachedDoc = reconciled.doc;
+    this.notify(reconciled.dirtyTopicIds);
   }
 
   canUndo(): boolean {
@@ -730,9 +778,37 @@ export class LoroSyncAdapter implements SyncAdapter {
     }
   }
 
+  private recordTreeTopicIndex(
+    treeId: TreeID,
+    topic: MindmapTopic,
+    parentTreeId: TreeID | undefined,
+  ): void {
+    const prevTopicId = this.treeIdToTopicId.get(treeId);
+    if (prevTopicId && prevTopicId !== topic.id && this.topicIdToTreeId.get(prevTopicId) === treeId) {
+      this.topicIdToTreeId.delete(prevTopicId);
+    }
+    this.topicIdToTreeId.set(topic.id, treeId);
+    this.treeIdToTopicId.set(treeId, topic.id);
+    this.topicByTreeId.set(treeId, topic);
+    this.parentTreeIdByTreeId.set(treeId, parentTreeId);
+  }
+
+  private removeTreeIdFromIndex(treeId: TreeID): void {
+    const topicId = this.treeIdToTopicId.get(treeId);
+    if (topicId && this.topicIdToTreeId.get(topicId) === treeId) {
+      this.topicIdToTreeId.delete(topicId);
+    }
+    this.treeIdToTopicId.delete(treeId);
+    this.topicByTreeId.delete(treeId);
+    this.parentTreeIdByTreeId.delete(treeId);
+  }
+
   private removeTreeSubtreeFromIndex(node: LoroTreeNode): void {
     const topicId = node.data.get("topicId");
-    if (typeof topicId === "string") this.topicIdToTreeId.delete(topicId);
+    if (typeof topicId === "string" && this.topicIdToTreeId.get(topicId) === node.id) {
+      this.topicIdToTreeId.delete(topicId);
+    }
+    this.removeTreeIdFromIndex(node.id);
     for (const child of node.children() ?? []) this.removeTreeSubtreeFromIndex(child);
   }
 
@@ -741,7 +817,7 @@ export class LoroSyncAdapter implements SyncAdapter {
     if (!tid) return;
     const node = this.tree.getNodeByID(tid);
     if (node) this.removeTreeSubtreeFromIndex(node);
-    else this.topicIdToTreeId.delete(topicId);
+    else this.removeTreeIdFromIndex(tid);
     this.tree.delete(tid);
   }
 
@@ -818,6 +894,7 @@ export class LoroSyncAdapter implements SyncAdapter {
   private trySyncSingleTreeTopicPatches(
     cmd: MindmapCommand,
     patches: ReadonlyArray<{ op: string; path: (string | number)[]; value?: unknown }>,
+    nextDoc?: MindmapDocument,
   ): boolean {
     let topicId: string | undefined;
     if ("topicId" in cmd && typeof cmd.topicId === "string") {
@@ -845,6 +922,26 @@ export class LoroSyncAdapter implements SyncAdapter {
     const node = treeId && this.tree.getNodeByID(treeId);
     if (!node) return false;
 
+    const syncCachedReferences = () => {
+      if (!nextDoc) return;
+      // Update topicByTreeId along the path from sheet.rootTopic down to the mutated topic in O(depth).
+      const sheetIdx = first.path[1];
+      if (typeof sheetIdx !== "number") return;
+      const sheet = nextDoc.sheets[sheetIdx];
+      if (!sheet) return;
+      let curTopic: MindmapTopic | undefined = sheet.rootTopic;
+      let curTreeId = this.topicIdToTreeId.get(curTopic.id);
+      if (curTreeId) this.topicByTreeId.set(curTreeId, curTopic);
+      for (let pIdx = 3; pIdx < baseLen; pIdx += 2) {
+        const childIdx = first.path[pIdx + 1];
+        if (first.path[pIdx] !== "children" || typeof childIdx !== "number") break;
+        curTopic = curTopic.children[childIdx];
+        if (!curTopic) break;
+        curTreeId = this.topicIdToTreeId.get(curTopic.id);
+        if (curTreeId) this.topicByTreeId.set(curTreeId, curTopic);
+      }
+    };
+
     if (!this.isLegacySheets() && node.data.get(`${FIELD_PREFIX}id`) !== undefined) {
       for (let i = 0; i < patches.length; i++) {
         const patch = patches[i];
@@ -856,6 +953,7 @@ export class LoroSyncAdapter implements SyncAdapter {
           if (node.data.get(fk) !== encoded) node.data.set(fk, encoded);
         }
       }
+      syncCachedReferences();
       return true;
     }
 
@@ -870,6 +968,7 @@ export class LoroSyncAdapter implements SyncAdapter {
     }
     const updated = JSON.stringify(topic);
     if (updated !== payload) node.data.set("payload", updated);
+    syncCachedReferences();
     return true;
   }
 
@@ -879,12 +978,15 @@ export class LoroSyncAdapter implements SyncAdapter {
       this.tree.delete(root.id);
     }
     this.topicIdToTreeId.clear();
+    this.treeIdToTopicId.clear();
+    this.topicByTreeId.clear();
+    this.parentTreeIdByTreeId.clear();
     const legacy = this.isLegacySheets();
 
     const insertSubtree = (sheetId: string, topic: MindmapTopic, parentTreeId?: TreeID) => {
       const node = this.tree.createNode(parentTreeId);
       this.initFreshNodeFields(node, sheetId, topic, legacy);
-      this.topicIdToTreeId.set(topic.id, node.id);
+      this.recordTreeTopicIndex(node.id, topic, parentTreeId);
       const kids = topic.children;
       for (let i = 0; i < kids.length; i++) {
         insertSubtree(sheetId, kids[i], node.id);
@@ -897,21 +999,70 @@ export class LoroSyncAdapter implements SyncAdapter {
     this.writeMetaToLoro(doc);
   }
 
+  private applyBatchToLoro(
+    cmd: Extract<MindmapCommand, { type: "batch" }>,
+    prevDoc: MindmapDocument,
+  ): { nextDoc: MindmapDocument; dirtyTopicIds: Set<string>; changed: boolean; rejected?: CommandRejection } {
+    interface AppliedStep {
+      sub: MindmapCommand;
+      prev: MindmapDocument;
+      next: MindmapDocument;
+      patches: ReadonlyArray<{ op: string; path: (string | number)[]; value?: unknown }>;
+    }
+    const steps: AppliedStep[] = [];
+    const dirtyTopicIds = new Set<string>();
+    const MAX_BATCH_DEPTH = 8;
+
+    let curDoc = prevDoc;
+    const collectSteps = (
+      batchCmd: Extract<MindmapCommand, { type: "batch" }>,
+      depth: number,
+    ): CommandRejection | undefined => {
+      if (batchCmd.commands.length === 0 || depth > MAX_BATCH_DEPTH) return undefined;
+      for (let i = 0; i < batchCmd.commands.length; i++) {
+        const sub = batchCmd.commands[i];
+        if (sub.type === "batch") {
+          const rej = collectSteps(sub, depth + 1);
+          if (rej) return rej;
+          continue;
+        }
+        const res = applyMindmapCommand(curDoc, sub);
+        if (res.rejected) return res.rejected;
+        if (res.patches.length > 0) {
+          steps.push({ sub, prev: curDoc, next: res.nextDoc, patches: res.patches });
+          curDoc = res.nextDoc;
+          for (const id of res.dirtyTopicIds) dirtyTopicIds.add(id);
+        }
+      }
+      return undefined;
+    };
+
+    // Execute every sub-command exactly once first so a rejected sub-command aborts cleanly
+    // before mutating any Loro CRDT container.
+    const rejected = collectSteps(cmd, 0);
+    if (rejected) {
+      return { nextDoc: prevDoc, dirtyTopicIds: new Set(), changed: false, rejected };
+    }
+    if (steps.length === 0) {
+      return { nextDoc: prevDoc, dirtyTopicIds, changed: false };
+    }
+
+    for (let i = 0; i < steps.length; i++) {
+      const step = steps[i];
+      const fast = this.trySyncSingleTreeTopicPatches(step.sub, step.patches, step.next);
+      if (!fast) this.syncCommandToLoro(step.sub, step.prev, step.next);
+    }
+
+    return { nextDoc: curDoc, dirtyTopicIds, changed: true };
+  }
+
   /**
    * Maps MindmapCommand mutations onto LoroTree operations (createNode, move, delete)
    * so concurrent edits & reparents merge conflict-free via Loro's Movable Tree CRDT.
    */
   private syncCommandToLoro(cmd: MindmapCommand, prevDoc: MindmapDocument, nextDoc: MindmapDocument): void {
     if (cmd.type === "batch") {
-      let cur = prevDoc;
-      for (let i = 0; i < cmd.commands.length; i++) {
-        const sub = cmd.commands[i];
-        const res = applyMindmapCommand(cur, sub);
-        if (res.rejected || res.patches.length === 0) continue;
-        const fast = this.trySyncSingleTreeTopicPatches(sub, res.patches);
-        if (!fast) this.syncCommandToLoro(sub, cur, res.nextDoc);
-        cur = res.nextDoc;
-      }
+      this.applyBatchToLoro(cmd, prevDoc);
       return;
     }
 
@@ -919,7 +1070,7 @@ export class LoroSyncAdapter implements SyncAdapter {
 
     if (cmd.type === "doc/replaceSheetRoot") {
       this.reconcileTree(nextDoc);
-      this.rebuildIndexFromTree();
+      this.rebuildIndexFromTree(nextDoc);
       return;
     }
 
@@ -933,6 +1084,7 @@ export class LoroSyncAdapter implements SyncAdapter {
         (cmd.type === "topic/reparent" && !this.topicIdToTreeId.has(cmd.newParentId))) {
       // Floating and summary subtrees are already stored in sheet metadata, not in the attached tree.
       this.deleteTreeSubtree(cmd.topicId);
+      this.refreshChangedTopicsInIndex(prevDoc, nextDoc);
       return;
     }
 
@@ -944,6 +1096,7 @@ export class LoroSyncAdapter implements SyncAdapter {
         const dstLoc = nextSheet ? findTopicLocation(nextSheet, cmd.newParentId) : null;
         const resolvedIndex = dstLoc ? dstLoc.topic.children.findIndex((c) => c.id === cmd.topicId) : -1;
         this.tree.move(srcTreeId, dstTreeId, resolvedIndex >= 0 ? resolvedIndex : undefined);
+        this.parentTreeIdByTreeId.set(srcTreeId, dstTreeId);
         // Also sync payload changes below: the moved branch snaps to layout and the new parent opens.
       }
     }
@@ -952,7 +1105,19 @@ export class LoroSyncAdapter implements SyncAdapter {
       for (const id of cmd.topicIds) {
         this.deleteTreeSubtree(id);
       }
+      this.refreshChangedTopicsInIndex(prevDoc, nextDoc);
       return;
+    }
+
+    if (cmd.type === "topic/indent" || cmd.type === "topic/outdent") {
+      const nextSheet = nextDoc.sheets.find((s) => s.id === cmd.sheetId);
+      const nextLoc = nextSheet ? findTopicLocation(nextSheet, cmd.topicId) : null;
+      const srcTreeId = this.topicIdToTreeId.get(cmd.topicId);
+      const dstTreeId = nextLoc?.parent ? this.topicIdToTreeId.get(nextLoc.parent.id) : undefined;
+      if (srcTreeId && dstTreeId && nextLoc) {
+        this.tree.move(srcTreeId, dstTreeId, nextLoc.index);
+        this.parentTreeIdByTreeId.set(srcTreeId, dstTreeId);
+      }
     }
 
     // Reconcile only changed sheet subtrees incrementally against LoroTree using Immer structural sharing.
@@ -976,7 +1141,7 @@ export class LoroSyncAdapter implements SyncAdapter {
         if (!tid) {
           const created = this.tree.createNode(parentTreeId, index);
           this.initFreshNodeFields(created, sheet.id, topic, legacy);
-          this.topicIdToTreeId.set(topic.id, created.id);
+          this.recordTreeTopicIndex(created.id, topic, parentTreeId);
           tid = created.id;
           topic.children.forEach((c, idx) => syncTopic(c, undefined, tid, idx));
           return;
@@ -987,6 +1152,7 @@ export class LoroSyncAdapter implements SyncAdapter {
           if (parentTreeId && (curParentId !== parentTreeId || (reorderSiblings && existing.index() !== index))) {
             this.tree.move(tid, parentTreeId, index);
           }
+          this.recordTreeTopicIndex(tid, topic, parentTreeId);
           if (prevTopic === topic) return;
           if (!prevTopic || !sameOwnFields(prevTopic, topic)) {
             this.syncNodeFields(existing, sheet.id, topic, prevTopic);
@@ -1003,25 +1169,68 @@ export class LoroSyncAdapter implements SyncAdapter {
     }
   }
 
-  private rebuildIndexFromTree(): void {
-    this.topicIdToTreeId.clear();
-    for (const node of this.tree.getNodes()) {
-      const topicId = node.data.get("topicId");
-      if (typeof topicId === "string") {
-        this.topicIdToTreeId.set(topicId, node.id);
+  private refreshChangedTopicsInIndex(prevDoc: MindmapDocument, nextDoc: MindmapDocument): void {
+    const prevSheetsById = new Map(prevDoc.sheets.map((s) => [s.id, s]));
+    const walk = (topic: MindmapTopic, prevTopic: MindmapTopic | undefined, parentTreeId: TreeID | undefined) => {
+      if (topic === prevTopic) return;
+      const tid = this.topicIdToTreeId.get(topic.id);
+      if (tid) {
+        this.topicByTreeId.set(tid, topic);
+        this.parentTreeIdByTreeId.set(tid, parentTreeId);
       }
+      if (prevTopic && topic.children === prevTopic.children) return;
+      const prevById = prevTopic ? new Map(prevTopic.children.map((c) => [c.id, c])) : undefined;
+      for (let i = 0; i < topic.children.length; i++) {
+        walk(topic.children[i], prevById?.get(topic.children[i].id), tid);
+      }
+    };
+    for (const sheet of nextDoc.sheets) {
+      walk(sheet.rootTopic, prevSheetsById.get(sheet.id)?.rootTopic, undefined);
     }
   }
 
-  private readNodeTopic(node: LoroTreeNode, rebuildIndex = false): MindmapTopic {
-    const rawChildren = node.children();
-    const children: MindmapTopic[] = rawChildren
-      ? rawChildren.map((child) => this.readNodeTopic(child, rebuildIndex))
-      : [];
-    const dataObj = node.data.toJSON() as Record<string, unknown>;
-    if (rebuildIndex && typeof dataObj.topicId === "string") {
-      this.topicIdToTreeId.set(dataObj.topicId, node.id);
+  private rebuildIndexFromTree(doc?: MindmapDocument): void {
+    this.topicIdToTreeId.clear();
+    this.treeIdToTopicId.clear();
+    this.topicByTreeId.clear();
+    this.parentTreeIdByTreeId.clear();
+    const topicsById = new Map<string, MindmapTopic>();
+    if (doc) {
+      const indexTopic = (topic: MindmapTopic) => {
+        topicsById.set(topic.id, topic);
+        for (let i = 0; i < topic.children.length; i++) indexTopic(topic.children[i]);
+      };
+      for (const sheet of doc.sheets) indexTopic(sheet.rootTopic);
     }
+    const walkNode = (node: LoroTreeNode, parentTreeId: TreeID | undefined) => {
+      const topicId = node.data.get("topicId");
+      if (typeof topicId === "string") {
+        this.topicIdToTreeId.set(topicId, node.id);
+        this.treeIdToTopicId.set(node.id, topicId);
+        this.parentTreeIdByTreeId.set(node.id, parentTreeId);
+        const topic = topicsById.get(topicId);
+        if (topic) this.topicByTreeId.set(node.id, topic);
+      }
+      for (const child of node.children() ?? []) walkNode(child, node.id);
+    };
+    for (const root of this.tree.roots()) walkNode(root, undefined);
+  }
+
+  private captureLoroEvents<T>(fn: () => T): { result: T; events: LoroEventBatch[] } {
+    const events: LoroEventBatch[] = [];
+    const unsubscribe = this.loro.subscribe((batch) => {
+      events.push(batch);
+    });
+    try {
+      const result = fn();
+      return { result, events };
+    } finally {
+      unsubscribe();
+    }
+  }
+
+  private readOwnNodeFields(node: LoroTreeNode): Omit<MindmapTopic, "children"> {
+    const dataObj = node.data.toJSON() as Record<string, unknown>;
     if (dataObj[`${FIELD_PREFIX}id`] !== undefined) {
       const base: Record<string, unknown> = {};
       const keys = Object.keys(dataObj);
@@ -1036,16 +1245,470 @@ export class LoroSyncAdapter implements SyncAdapter {
       }
       if (!base.id) base.id = String(dataObj.topicId ?? node.id);
       if (!base.title) base.title = { type: "doc", content: [{ type: "paragraph" }] };
-      return { ...(base as Omit<MindmapTopic, "children">), children };
+      return base as Omit<MindmapTopic, "children">;
     }
     const rawPayload = dataObj.payload;
-    const base: Omit<MindmapTopic, "children"> = rawPayload
-      ? JSON.parse(String(rawPayload))
-      : { id: String(dataObj.topicId ?? node.id), title: { type: "doc", content: [{ type: "paragraph" }] } };
-    return { ...base, children };
+    if (rawPayload) return JSON.parse(String(rawPayload)) as Omit<MindmapTopic, "children">;
+    return { id: String(dataObj.topicId ?? node.id), title: { type: "doc", content: [{ type: "paragraph" }] } };
   }
 
-  private readV2Sheets(rootsByTopicId: Map<string, LoroTreeNode>, rebuildIndex = false): MindmapSheet[] {
+  private applyNodeDataDiffToTopic(
+    prevTopic: MindmapTopic,
+    node: LoroTreeNode,
+    updated: Record<string, unknown>,
+  ): MindmapTopic {
+    if ("payload" in updated) {
+      return { ...this.readOwnNodeFields(node), children: prevTopic.children };
+    }
+    const nextTopic: Record<string, unknown> = { ...prevTopic };
+    let changed = false;
+    const keys = Object.keys(updated);
+    for (let i = 0; i < keys.length; i++) {
+      const key = keys[i];
+      if (!key.startsWith(FIELD_PREFIX)) continue;
+      const field = key.slice(FIELD_PREFIX.length);
+      if (field === "children") continue;
+      const rawVal = updated[key];
+      if (rawVal === undefined) {
+        if (Object.hasOwn(nextTopic, field)) {
+          delete nextTopic[field];
+          changed = true;
+        }
+      } else if (typeof rawVal === "string") {
+        nextTopic[field] = JSON.parse(rawVal);
+        changed = true;
+      }
+    }
+    if (!changed) return prevTopic;
+    return nextTopic as unknown as MindmapTopic;
+  }
+
+  private reconcileDocumentFromCapturedEvents(
+    batches: LoroEventBatch[],
+  ): { doc: MindmapDocument; dirtyTopicIds: Set<string> } {
+    if (
+      batches.length === 0 ||
+      this.cachedDoc.sheets.length === 0 ||
+      this.topicByTreeId.size === 0 ||
+      this.isLegacySheets()
+    ) {
+      return { doc: this.readDocumentFromLoro(true), dirtyTopicIds: new Set() };
+    }
+
+    const touchedMetaContainers = new Set<string>();
+    const nodeDataUpdates = new Map<TreeID, Record<string, unknown>>();
+    const treeOps: TreeDiffItem[] = [];
+    let needsFullRebuild = false;
+
+    for (let b = 0; b < batches.length; b++) {
+      const evs = batches[b].events;
+      for (let e = 0; e < evs.length; e++) {
+        const ev = evs[e];
+        const rootName = ev.path[0];
+        if (rootName === "topics") {
+          if (ev.diff.type === "tree") {
+            const list = ev.diff.diff;
+            for (let j = 0; j < list.length; j++) treeOps.push(list[j]);
+          } else if (ev.diff.type === "map" && ev.path.length === 2 && typeof ev.path[1] === "string") {
+            const tid = ev.path[1] as TreeID;
+            let merged = nodeDataUpdates.get(tid);
+            if (!merged) {
+              merged = {};
+              nodeDataUpdates.set(tid, merged);
+            }
+            Object.assign(merged, ev.diff.updated);
+          } else {
+            needsFullRebuild = true;
+          }
+        } else if (typeof rootName === "string") {
+          touchedMetaContainers.add(rootName);
+        } else {
+          needsFullRebuild = true;
+        }
+      }
+    }
+
+    if (needsFullRebuild || (touchedMetaContainers.size === 0 && nodeDataUpdates.size === 0 && treeOps.length === 0)) {
+      return { doc: this.readDocumentFromLoro(true), dirtyTopicIds: new Set() };
+    }
+
+    // If sheet structure metadata changed (sheet add/remove/rename/floating/summary/boundary/rel/pitch),
+    // fall back only for sheet metadata while still reusing unchanged topic subtrees!
+    const sheetMetaChanged =
+      touchedMetaContainers.has("sheetMeta") ||
+      touchedMetaContainers.has("sheetEntities") ||
+      touchedMetaContainers.has("meta");
+
+    const dirtyTopicIds = new Set<string>();
+    const affectedParents = new Set<TreeID>();
+    const createdTreeIds = new Set<TreeID>();
+    const movedTreeIds = new Set<TreeID>();
+    const deletedTreeIds = new Set<TreeID>();
+    let rootLevelTreeChanged = false;
+
+    for (let i = 0; i < treeOps.length; i++) {
+      const op = treeOps[i];
+      if (op.action === "create") {
+        createdTreeIds.add(op.target);
+        if (op.parent) affectedParents.add(op.parent);
+        else rootLevelTreeChanged = true;
+      } else if (op.action === "move") {
+        movedTreeIds.add(op.target);
+        if (op.parent) affectedParents.add(op.parent);
+        else rootLevelTreeChanged = true;
+        if (op.oldParent) affectedParents.add(op.oldParent);
+        else rootLevelTreeChanged = true;
+      } else if (op.action === "delete") {
+        deletedTreeIds.add(op.target);
+        if (op.oldParent) affectedParents.add(op.oldParent);
+        else rootLevelTreeChanged = true;
+      }
+    }
+
+    if (rootLevelTreeChanged) {
+      return { doc: this.readDocumentFromLoro(true), dirtyTopicIds: new Set() };
+    }
+
+    // Guard: if too many nodes changed (e.g. wholesale sheet replacement), full read is cleaner & faster.
+    if (createdTreeIds.size + movedTreeIds.size + deletedTreeIds.size + nodeDataUpdates.size > 512) {
+      return { doc: this.readDocumentFromLoro(true), dirtyTopicIds: new Set() };
+    }
+
+    // Remove deleted subtrees from our auxiliary maps first.
+    const pruneCachedSubtree = (tid: TreeID) => {
+      const cached = this.topicByTreeId.get(tid);
+      const topicId = this.treeIdToTopicId.get(tid);
+      if (topicId) dirtyTopicIds.add(topicId);
+      if (cached) {
+        for (let i = 0; i < cached.children.length; i++) {
+          const childTid = this.topicIdToTreeId.get(cached.children[i].id);
+          if (childTid) pruneCachedSubtree(childTid);
+        }
+      }
+      this.removeTreeIdFromIndex(tid);
+    };
+    for (const delTid of deletedTreeIds) {
+      if (!this.tree.isNodeDeleted(delTid)) continue;
+      pruneCachedSubtree(delTid);
+    }
+
+    // Track every node whose own fields or children list changed, and bubble up to its sheet root.
+    const dirtyTreeIds = new Set<TreeID>();
+    const markPathToRoot = (startTid: TreeID): boolean => {
+      let cur: TreeID | undefined = startTid;
+      const visited = new Set<TreeID>();
+      while (cur) {
+        if (visited.has(cur)) return false;
+        visited.add(cur);
+        if (dirtyTreeIds.has(cur)) return true;
+        dirtyTreeIds.add(cur);
+        const node = this.tree.getNodeByID(cur);
+        if (!node || this.tree.isNodeDeleted(cur)) {
+          // Deleted node's parent may still be known via cached parentTreeIdByTreeId.
+          cur = this.parentTreeIdByTreeId.get(cur);
+          continue;
+        }
+        const parentNode = node.parent();
+        cur = parentNode?.id;
+      }
+      return true;
+    };
+
+    // Track nodes whose own data fields were updated directly.
+    const nextTopicByTreeId = new Map<TreeID, MindmapTopic>();
+    // Update or read newly created/data-modified leaf nodes and mark ancestor paths dirty.
+    for (const [tid, updated] of nodeDataUpdates) {
+      if (this.tree.isNodeDeleted(tid)) continue;
+      const node = this.tree.getNodeByID(tid);
+      if (!node) continue;
+      if (createdTreeIds.has(tid) || !this.topicByTreeId.has(tid)) {
+        if (!markPathToRoot(tid)) {
+          return { doc: this.readDocumentFromLoro(true), dirtyTopicIds: new Set() };
+        }
+        const topicId = node.data.get("topicId");
+        if (typeof topicId === "string") dirtyTopicIds.add(topicId);
+        continue;
+      }
+      const prevTopic = this.topicByTreeId.get(tid)!;
+      // Check if topicId itself changed (rare, fallback to full read).
+      if ("topicId" in updated && updated.topicId !== prevTopic.id) {
+        return { doc: this.readDocumentFromLoro(true), dirtyTopicIds: new Set() };
+      }
+      const nextTopic = this.applyNodeDataDiffToTopic(prevTopic, node, updated);
+      if (nextTopic !== prevTopic) {
+        nextTopicByTreeId.set(tid, nextTopic);
+        dirtyTopicIds.add(nextTopic.id);
+        if (!markPathToRoot(tid)) {
+          return { doc: this.readDocumentFromLoro(true), dirtyTopicIds: new Set() };
+        }
+      }
+    }
+
+    for (const tid of createdTreeIds) {
+      if (this.tree.isNodeDeleted(tid)) continue;
+      if (!markPathToRoot(tid)) {
+        return { doc: this.readDocumentFromLoro(true), dirtyTopicIds: new Set() };
+      }
+    }
+    for (const tid of movedTreeIds) {
+      if (this.tree.isNodeDeleted(tid)) continue;
+      const topicId = this.treeIdToTopicId.get(tid);
+      if (topicId) dirtyTopicIds.add(topicId);
+      if (!markPathToRoot(tid)) {
+        return { doc: this.readDocumentFromLoro(true), dirtyTopicIds: new Set() };
+      }
+    }
+    for (const parentTid of affectedParents) {
+      if (this.tree.isNodeDeleted(parentTid)) continue;
+      const topicId = this.treeIdToTopicId.get(parentTid);
+      if (topicId) dirtyTopicIds.add(topicId);
+      if (!markPathToRoot(parentTid)) {
+        return { doc: this.readDocumentFromLoro(true), dirtyTopicIds: new Set() };
+      }
+    }
+
+    // Reconstruct ONLY dirty ancestor chains, preserving exact object identity for every clean subtree!
+    const rebuildDirtyNode = (tid: TreeID, parentTreeId: TreeID | undefined): MindmapTopic | null => {
+      const node = this.tree.getNodeByID(tid);
+      if (!node || this.tree.isNodeDeleted(tid)) return null;
+
+      // Freshly created or previously unindexed node: read its subtree once.
+      if (createdTreeIds.has(tid) || !this.topicByTreeId.has(tid)) {
+        const fresh = this.readNodeTopic(node, true, parentTreeId);
+        dirtyTopicIds.add(fresh.id);
+        return fresh;
+      }
+
+      const base = nextTopicByTreeId.get(tid) ?? this.topicByTreeId.get(tid)!;
+      if (!dirtyTreeIds.has(tid)) {
+        // Unchanged subtree: retain exact object reference!
+        this.parentTreeIdByTreeId.set(tid, parentTreeId);
+        return base;
+      }
+
+      const childrenStructureChanged = affectedParents.has(tid);
+      let nextChildren: MindmapTopic[];
+      if (childrenStructureChanged) {
+        const rawChildren = node.children() ?? [];
+        nextChildren = new Array<MindmapTopic>(rawChildren.length);
+        for (let i = 0; i < rawChildren.length; i++) {
+          const childNode = rawChildren[i];
+          const childTid = childNode.id;
+          const rebuiltChild =
+            dirtyTreeIds.has(childTid) ||
+            createdTreeIds.has(childTid) ||
+            nextTopicByTreeId.has(childTid) ||
+            !this.topicByTreeId.has(childTid)
+              ? rebuildDirtyNode(childTid, tid)
+              : this.topicByTreeId.get(childTid)!;
+          if (!rebuiltChild) return null;
+          this.parentTreeIdByTreeId.set(childTid, tid);
+          nextChildren[i] = rebuiltChild;
+        }
+      } else {
+        // Children list order & membership did NOT change — only walk children that are on a dirty path.
+        let anyChildChanged = false;
+        const prevChildren = base.children;
+        nextChildren = prevChildren;
+        for (let i = 0; i < prevChildren.length; i++) {
+          const prevChild = prevChildren[i];
+          const childTid = this.topicIdToTreeId.get(prevChild.id);
+          if (!childTid || !dirtyTreeIds.has(childTid)) continue;
+          const rebuiltChild = rebuildDirtyNode(childTid, tid);
+          if (!rebuiltChild) return null;
+          if (rebuiltChild !== prevChild) {
+            if (!anyChildChanged) {
+              nextChildren = prevChildren.slice();
+              anyChildChanged = true;
+            }
+            nextChildren[i] = rebuiltChild;
+          }
+        }
+      }
+
+      const updatedTopic: MindmapTopic =
+        nextChildren === base.children ? base : { ...base, children: nextChildren };
+      this.recordTreeTopicIndex(tid, updatedTopic, parentTreeId);
+      return updatedTopic;
+    };
+
+    const prevDoc = this.cachedDoc;
+    let nextSheets = prevDoc.sheets;
+    if (sheetMetaChanged) {
+      // Rebuild sheet metadata while reusing every unchanged rootTopic (and clean subtrees inside dirty roots).
+      const rootsByTopicId = new Map<string, LoroTreeNode>();
+      for (const root of this.tree.roots()) {
+        const tid = root.data.get("topicId");
+        if (typeof tid === "string") rootsByTopicId.set(tid, root);
+      }
+      const prevSheetsById = new Map(prevDoc.sheets.map((s) => [s.id, s]));
+      const rebuiltRoots = new Map<string, MindmapTopic>();
+      for (const sheet of prevDoc.sheets) {
+        const rootTid = this.topicIdToTreeId.get(sheet.rootTopic.id);
+        if (rootTid && !this.tree.isNodeDeleted(rootTid)) {
+          const rebuilt = dirtyTreeIds.has(rootTid)
+            ? rebuildDirtyNode(rootTid, undefined)
+            : sheet.rootTopic;
+          if (!rebuilt) {
+            return { doc: this.readDocumentFromLoro(true), dirtyTopicIds: new Set() };
+          }
+          rebuiltRoots.set(sheet.rootTopic.id, rebuilt);
+        }
+      }
+      nextSheets = this.readV2Sheets(rootsByTopicId, true, rebuiltRoots, prevSheetsById);
+      if (nextSheets.length === 0) nextSheets = prevDoc.sheets;
+    } else if (dirtyTreeIds.size > 0) {
+      let anySheetChanged = false;
+      for (let i = 0; i < prevDoc.sheets.length; i++) {
+        const prevSheet = prevDoc.sheets[i];
+        const rootTid = this.topicIdToTreeId.get(prevSheet.rootTopic.id);
+        if (!rootTid || !dirtyTreeIds.has(rootTid)) continue;
+        const nextRoot = rebuildDirtyNode(rootTid, undefined);
+        if (!nextRoot) {
+          return { doc: this.readDocumentFromLoro(true), dirtyTopicIds: new Set() };
+        }
+        if (nextRoot !== prevSheet.rootTopic) {
+          if (!anySheetChanged) {
+            nextSheets = prevDoc.sheets.slice();
+            anySheetChanged = true;
+          }
+          nextSheets[i] = { ...prevSheet, rootTopic: nextRoot };
+        }
+      }
+    }
+
+    const meta = this.loro.getMap("meta");
+    const activeSheetId = touchedMetaContainers.has("meta")
+      ? String(meta.get("activeSheetId") ?? prevDoc.activeSheetId)
+      : prevDoc.activeSheetId;
+    const validActiveSheetId =
+      nextSheets.length === 0
+        ? activeSheetId
+        : nextSheets.some((s) => s.id === activeSheetId)
+          ? activeSheetId
+          : nextSheets[0].id;
+
+    let theme = prevDoc.theme;
+    if (touchedMetaContainers.has("theme") || (touchedMetaContainers.has("meta") && typeof meta.get("theme") === "string")) {
+      const legacyTheme = meta.get("theme");
+      if (typeof legacyTheme === "string") {
+        theme = JSON.parse(legacyTheme);
+      } else {
+        const themeObj: Record<string, unknown> = { ...DEFAULT_THEME_CONFIG };
+        for (const [k, v] of this.loro.getMap("theme").entries()) {
+          if (typeof v === "string") themeObj[k] = JSON.parse(v);
+        }
+        theme = themeObj as unknown as MindmapThemeConfig;
+      }
+    }
+
+    let assets = prevDoc.assets;
+    if (touchedMetaContainers.has("assetsById") || (touchedMetaContainers.has("meta") && typeof meta.get("assets") === "string")) {
+      const legacyAssets = meta.get("assets");
+      if (typeof legacyAssets === "string") {
+        assets = JSON.parse(legacyAssets);
+      } else {
+        assets = {};
+        const activeIds = new Set<string>();
+        for (const [id, raw] of this.loro.getMap("assetsById").entries()) {
+          const encoded = String(raw);
+          activeIds.add(id);
+          const cached = this.parsedAssetCache.get(id);
+          if (cached && cached.encoded === encoded) {
+            assets[id] = cached.asset;
+          } else {
+            const asset = JSON.parse(encoded) as InlineAsset;
+            this.parsedAssetCache.set(id, { encoded, asset });
+            assets[id] = asset;
+          }
+        }
+        for (const id of this.parsedAssetCache.keys()) {
+          if (!activeIds.has(id)) this.parsedAssetCache.delete(id);
+        }
+      }
+    }
+
+    let deletedIds = prevDoc.deletedIds;
+    if (
+      touchedMetaContainers.has("deletedIdsById") ||
+      (touchedMetaContainers.has("meta") && typeof meta.get("deletedIds") === "string")
+    ) {
+      const deletedOrder = new Map<string, number>();
+      const rawLegacyDeleted = meta.get("deletedIds");
+      if (typeof rawLegacyDeleted === "string") {
+        const parsed = JSON.parse(rawLegacyDeleted) as string[];
+        for (let i = 0; i < parsed.length; i++) {
+          if (!deletedOrder.has(parsed[i])) deletedOrder.set(parsed[i], i);
+        }
+      }
+      for (const [id, rawOrder] of this.loro.getMap("deletedIdsById").entries()) {
+        if (!deletedOrder.has(id)) {
+          deletedOrder.set(id, typeof rawOrder === "number" ? rawOrder : Number.MAX_SAFE_INTEGER);
+        }
+      }
+      deletedIds = Array.from(deletedOrder.entries())
+        .sort((a, b) => (a[1] !== b[1] ? a[1] - b[1] : a[0].localeCompare(b[0])))
+        .map(([id]) => id);
+    }
+
+    const nextDoc: MindmapDocument = {
+      format: "mindmap-document",
+      version: 1,
+      activeSheetId: validActiveSheetId,
+      theme,
+      sheets: nextSheets,
+      assets,
+      deletedIds,
+    };
+
+    return { doc: nextDoc, dirtyTopicIds };
+  }
+
+  private readNodeTopic(
+    node: LoroTreeNode,
+    rebuildIndex = false,
+    parentTreeId?: TreeID,
+  ): MindmapTopic {
+    const rawChildren = node.children();
+    const children: MindmapTopic[] = rawChildren
+      ? rawChildren.map((child) => this.readNodeTopic(child, rebuildIndex, node.id))
+      : [];
+    const dataObj = node.data.toJSON() as Record<string, unknown>;
+    let topic: MindmapTopic;
+    if (dataObj[`${FIELD_PREFIX}id`] !== undefined) {
+      const base: Record<string, unknown> = {};
+      const keys = Object.keys(dataObj);
+      for (let i = 0; i < keys.length; i++) {
+        const k = keys[i];
+        if (k.startsWith(FIELD_PREFIX)) {
+          const v = dataObj[k];
+          if (typeof v === "string") {
+            base[k.slice(FIELD_PREFIX.length)] = JSON.parse(v);
+          }
+        }
+      }
+      if (!base.id) base.id = String(dataObj.topicId ?? node.id);
+      if (!base.title) base.title = { type: "doc", content: [{ type: "paragraph" }] };
+      topic = { ...(base as Omit<MindmapTopic, "children">), children };
+    } else {
+      const rawPayload = dataObj.payload;
+      const base: Omit<MindmapTopic, "children"> = rawPayload
+        ? JSON.parse(String(rawPayload))
+        : { id: String(dataObj.topicId ?? node.id), title: { type: "doc", content: [{ type: "paragraph" }] } };
+      topic = { ...base, children };
+    }
+    if (rebuildIndex) {
+      this.recordTreeTopicIndex(node.id, topic, parentTreeId);
+    }
+    return topic;
+  }
+
+  private readV2Sheets(
+    rootsByTopicId: Map<string, LoroTreeNode>,
+    rebuildIndex = false,
+    reusedRoots?: Map<string, MindmapTopic>,
+    prevSheetsById?: Map<string, MindmapSheet>,
+  ): MindmapSheet[] {
     const meta = this.loro.getMap("meta");
     const sheetMeta = this.loro.getMap("sheetMeta");
     const sheetEntities = this.loro.getMap("sheetEntities");
@@ -1115,11 +1778,15 @@ export class LoroSyncAdapter implements SyncAdapter {
       const prefix = encodeURIComponent(id);
       const rootTopicId = String(sheetMeta.get(`${prefix}:rootTopicId`) ?? "");
       const rootTreeNode = rootsByTopicId.get(rootTopicId);
-      const rootTopic = rootTreeNode
-        ? this.readNodeTopic(rootTreeNode, rebuildIndex)
-        : this.cachedDoc.sheets.find((s) => s.id === id)?.rootTopic ??
-          this.cachedDoc.sheets[0]?.rootTopic ??
-          fallbackRootTopic(rootTopicId || `${id}-root`);
+      const reusedRoot = reusedRoots?.get(rootTopicId);
+      const rootTopic = reusedRoot
+        ? reusedRoot
+        : rootTreeNode
+          ? this.readNodeTopic(rootTreeNode, rebuildIndex, undefined)
+          : prevSheetsById?.get(id)?.rootTopic ??
+            this.cachedDoc.sheets.find((s) => s.id === id)?.rootTopic ??
+            this.cachedDoc.sheets[0]?.rootTopic ??
+            fallbackRootTopic(rootTopicId || `${id}-root`);
       const rawBranchOrder = sheetMeta.get(`${prefix}:branchOrder`);
       const rawTheme = sheetMeta.get(`${prefix}:theme`);
       const rawIntent = sheetMeta.get(`${prefix}:intent`);
@@ -1169,7 +1836,12 @@ export class LoroSyncAdapter implements SyncAdapter {
   }
 
   private readDocumentFromLoro(rebuildIndex = false): MindmapDocument {
-    if (rebuildIndex) this.topicIdToTreeId.clear();
+    if (rebuildIndex) {
+      this.topicIdToTreeId.clear();
+      this.treeIdToTopicId.clear();
+      this.topicByTreeId.clear();
+      this.parentTreeIdByTreeId.clear();
+    }
     this.pitchSlideStorageKeys.clear();
     const meta = this.loro.getMap("meta");
     const activeSheetId = String(meta.get("activeSheetId") ?? this.cachedDoc.activeSheetId);
@@ -1270,13 +1942,17 @@ export class LoroSyncAdapter implements SyncAdapter {
     }
 
     if (rebuildIndex && visitedRoots && visitedRoots.size < rootsByTopicId.size) {
-      const indexSubtree = (node: LoroTreeNode) => {
+      const indexSubtree = (node: LoroTreeNode, parentTreeId?: TreeID) => {
         const tid = node.data.get("topicId");
-        if (typeof tid === "string") this.topicIdToTreeId.set(tid, node.id);
-        for (const child of node.children() ?? []) indexSubtree(child);
+        if (typeof tid === "string") {
+          this.topicIdToTreeId.set(tid, node.id);
+          this.treeIdToTopicId.set(node.id, tid);
+          this.parentTreeIdByTreeId.set(node.id, parentTreeId);
+        }
+        for (const child of node.children() ?? []) indexSubtree(child, node.id);
       };
       for (const [tid, root] of rootsByTopicId) {
-        if (!visitedRoots.has(tid)) indexSubtree(root);
+        if (!visitedRoots.has(tid)) indexSubtree(root, undefined);
       }
     }
 
