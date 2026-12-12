@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { gunzipSync } from "node:zlib";
 import { getTemplate } from "@mindmap/core";
 import { LoroSyncAdapter } from "@mindmap/core/loro";
 import { LiveDraft } from "../src/drafts/live-draft.js";
@@ -27,7 +28,11 @@ describe("live draft recovery", () => {
     first.snapshot.fill(0);
     expect(live.captureHistory(doc)!.snapshot).toEqual(expected);
     const request = vi.fn(async (_url: unknown, init: RequestInit) => {
-      const body = JSON.parse(init.body as string);
+      const headers = new Headers(init.headers);
+      const rawText = headers.get("Content-Encoding") === "gzip"
+        ? gunzipSync(init.body as Uint8Array).toString("utf8")
+        : String(init.body);
+      const body = JSON.parse(rawText);
       expect(Buffer.from(body.checkpoint.snapshot, "base64")).toEqual(Buffer.from(expected));
       return Response.json({ revision: 1, room: body.checkpoint.room });
     });

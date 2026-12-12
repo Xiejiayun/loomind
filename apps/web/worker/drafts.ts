@@ -31,9 +31,64 @@ export interface StoredRevisionSummary {
   revision: number;
   title: string;
   savedBy: string;
+  savedByEmail?: string | null;
   createdAt: string;
   milestoneName?: string | null;
   isMilestone?: boolean;
+}
+
+const revisionsEmailColumnCache = new WeakMap<object, boolean>();
+const SUBJECT_EMAIL_QUERY_BATCH = 40;
+
+async function hasRevisionSavedByEmailColumn(env: Env, db: ReturnType<typeof database>): Promise<boolean> {
+  const cacheKey = (getRawDatabase(env) ?? db) as unknown as object;
+  const cached = revisionsEmailColumnCache.get(cacheKey);
+  if (cached !== undefined) return cached;
+  try {
+    const { results } = await db.prepare("PRAGMA table_info(mindmap_revisions)").all<{ name: string }>();
+    const hasCol = results.some((col) => col.name === "saved_by_email");
+    revisionsEmailColumnCache.set(cacheKey, hasCol);
+    return hasCol;
+  } catch {
+    return false;
+  }
+}
+
+async function resolveSubjectEmailMap(
+  db: ReturnType<typeof database>,
+  mapId: string,
+  subjects: readonly string[],
+): Promise<Map<string, string>> {
+  const map = new Map<string, string>();
+  const unique = Array.from(new Set(subjects.filter(Boolean)));
+  if (unique.length === 0) return map;
+  try {
+    const chunks: string[][] = [];
+    for (let i = 0; i < unique.length; i += SUBJECT_EMAIL_QUERY_BATCH) {
+      chunks.push(unique.slice(i, i + SUBJECT_EMAIL_QUERY_BATCH));
+    }
+    const chunkResults = await Promise.all(
+      chunks.map(async (chunk) => {
+        const placeholders = chunk.map(() => "?").join(", ");
+        const { results } = await db.prepare(`
+          SELECT subject, email FROM mindmap_members WHERE mindmap_id = ? AND email IS NOT NULL AND subject IN (${placeholders})
+          UNION
+          SELECT wm.subject, wm.email FROM workspace_members wm
+          JOIN mindmaps m ON m.workspace_id = wm.workspace_id
+          WHERE m.id = ? AND wm.email IS NOT NULL AND wm.subject IN (${placeholders})
+        `).bind(mapId, ...chunk, mapId, ...chunk).all<{ subject: string; email: string }>();
+        return results;
+      }),
+    );
+    for (const results of chunkResults) {
+      for (const row of results) {
+        if (row.subject && row.email) map.set(row.subject, row.email);
+      }
+    }
+  } catch {
+    // Best-effort fallback lookup; never break revision history reads.
+  }
+  return map;
 }
 
 export interface TrashedMindmapSummary {
@@ -52,6 +107,7 @@ export async function handleDraft(
   id?: string,
   metrics?: RequestMetrics,
   ctx?: Pick<ExecutionContext, "waitUntil">,
+  actorEmail?: string,
 ) {
   const allowed = id ? "GET, PUT, DELETE" : "GET";
   if (!allowed.split(", ").includes(request.method)) return json({ error: "请求方法不支持。" }, 405, [], { Allow: allowed });
@@ -94,11 +150,12 @@ export async function handleDraft(
         liveCheckpointSha: string | null;
       } | undefined;
       if (row) metrics?.version(row.revision);
-      return json(row ? {
-        revision: row.revision,
-        document: await unpackDocument(env, db, id, row.document),
-        checkpoint: await resolveCheckpoint(env, db, row, parts.results as { room: string; cursor: number; payload: string }[]),
-      } : { revision: 0, document: null });
+      if (!row) return json({ revision: 0, document: null });
+      const [document, checkpoint] = await Promise.all([
+        unpackDocument(env, db, id, row.document),
+        resolveCheckpoint(env, db, row, parts.results as { room: string; cursor: number; payload: string }[]),
+      ]);
+      return json({ revision: row.revision, document, checkpoint });
     }
     const known = knownRevision(request);
     const row = await visibleMindmap(db, subject, id, known);
@@ -203,14 +260,18 @@ export async function handleDraft(
   }
 
   await assertCompatibleDocumentWrite(request, env, db, subject, id, revision, parsedDoc.sheets);
-  const preparedCheckpoint = await prepareCheckpoint(env, checkpoint);
-  const packed = await packDocument(env, document, title);
+  const [preparedCheckpoint, packed, writeSavedByEmail] = await Promise.all([
+    prepareCheckpoint(env, checkpoint),
+    packDocument(env, document, title, parsedDoc),
+    actorEmail ? hasRevisionSavedByEmailColumn(env, db) : Promise.resolve(false),
+  ]);
   const { stored, indexTitle, bytes } = packed;
   const liveRoom = preparedCheckpoint?.room ?? null;
   const liveCursor = preparedCheckpoint?.cursor ?? null;
   const liveCheckpointSha = preparedCheckpoint?.mode === "blob" ? preparedCheckpoint.blob.sha256 : null;
   metrics?.document(bytes);
   const nextRevision = revision + 1;
+  const hasPublicLinkCheck = Boolean(env.PUBLIC_LINKS_KV) && revision > 0;
   let save: D1PreparedStatement;
   if (revision === 0 && requestedWorkspace !== null) {
     save = db.prepare(`
@@ -260,13 +321,17 @@ export async function handleDraft(
       checkpoint?.room ?? null, checkpoint?.cursor ?? 0, checkpoint?.cursor ?? 0,
     );
   }
+  const revisionInsertStmt = writeSavedByEmail
+    ? db.prepare(`INSERT INTO mindmap_revisions (mindmap_id, revision, title, document, saved_by, saved_by_email)
+        SELECT id, revision, title, document, ?, ? FROM mindmaps WHERE id = ? AND save_token = ?`).bind(subject, actorEmail!, id, token)
+    : db.prepare(`INSERT INTO mindmap_revisions (mindmap_id, revision, title, document, saved_by)
+        SELECT id, revision, title, document, ? FROM mindmaps WHERE id = ? AND save_token = ?`).bind(subject, id, token);
   // Only the successful compare-and-swap sets this token; a stale writer changes nothing in the batch.
-  const [result] = await db.batch([
+  const batchStatements: D1PreparedStatement[] = [
     save,
     ...writeDocumentStorage(db, id, token, nextRevision, packed),
     ...replaceCheckpoint(db, id, token, preparedCheckpoint),
-    db.prepare(`INSERT INTO mindmap_revisions (mindmap_id, revision, title, document, saved_by)
-      SELECT id, revision, title, document, ? FROM mindmaps WHERE id = ? AND save_token = ?`).bind(subject, id, token),
+    revisionInsertStmt,
     // Retire CRDT updates belonging to superseded rooms so old rooms never leak storage.
     ...(revision > 0 ? [
       db.prepare(`
@@ -276,11 +341,17 @@ export async function handleDraft(
       `).bind(id, liveRoom, liveRoom, id, token),
     ] : []),
     ...(nextRevision > MAX_REVISIONS_PER_MAP ? pruneRevisionsStatements(db, id, token, MAX_REVISIONS_PER_MAP) : []),
-  ]);
+    ...(hasPublicLinkCheck
+      ? [db.prepare("SELECT 1 AS hasLink FROM mindmaps WHERE id = ? AND save_token = ? AND public_view_grant IS NOT NULL").bind(id, token)]
+      : []),
+  ];
+  const batchResults = await db.batch(batchStatements);
+  const result = batchResults[0];
   if (!result.meta.changes) {
     // Register any freshly uploaded R2 blobs into `content_blobs` (0 refs) so scheduled GC can sweep them after the grace period.
     const orphanBlobs = [
       ...(packed.blob?.storageBackend === "r2" ? [packed.blob] : []),
+      ...(packed.assetBlobs?.filter((b) => b.storageBackend === "r2") ?? []),
       ...(preparedCheckpoint?.mode === "blob" && preparedCheckpoint.blob.storageBackend === "r2" ? [preparedCheckpoint.blob] : []),
     ];
     if (orphanBlobs.length > 0) {
@@ -294,17 +365,18 @@ export async function handleDraft(
     }
     throw new HttpError(409, "另一处已修改云端草稿，未覆盖任何云端内容。");
   }
+  const shouldSyncPublicLinkKv = hasPublicLinkCheck && (batchResults[batchResults.length - 1]?.results?.length ?? 0) > 0;
   const backgroundTasks = (targetDb: typeof db) => Promise.all([
     syncKnowledgeIndex(targetDb, id, parsedDoc).catch(() => {}),
     ...(nextRevision > MAX_REVISIONS_PER_MAP ? [pruneOrphanContentBlobs(env, targetDb, { minAgeMs: 0, limit: 16, includeR2: false }).catch(() => {})] : []),
   ]);
   if (ctx) {
-    await syncPublicLinkKv(env, db, id);
+    if (shouldSyncPublicLinkKv) await syncPublicLinkKv(env, db, id);
     const rawDb = getRawDatabase(env) ?? db;
     ctx.waitUntil(backgroundTasks(rawDb).catch(() => {}));
   } else {
     await Promise.all([
-      syncPublicLinkKv(env, db, id),
+      ...(shouldSyncPublicLinkKv ? [syncPublicLinkKv(env, db, id)] : []),
       backgroundTasks(db),
     ]);
   }
@@ -362,7 +434,7 @@ export async function handleTrash(request: Request, env: Env, subject: string | 
   return json(results);
 }
 
-export async function handleRestore(request: Request, env: Env, subject: string | undefined, id: string) {
+export async function handleRestore(request: Request, env: Env, subject: string | undefined, id: string, actorEmail?: string) {
   if (request.method !== "POST") return json({ error: "请求方法不支持。" }, 405, [], { Allow: "POST" });
   if (!subject) throw new HttpError(401, "登录已过期，请重新登录后同步。");
   if (request.headers.get(OWNER_HEADER) !== subject) throw new HttpError(403, "账号已切换，请刷新页面后重试。");
@@ -379,13 +451,16 @@ export async function handleRestore(request: Request, env: Env, subject: string 
   }
 
   if (!asCopy) {
-    const res = await db.prepare(`
+    const restored = await db.prepare(`
       UPDATE mindmaps
       SET deleted_at = NULL, deleted_by = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
       WHERE id = ? AND owner = ? AND deleted_at IS NOT NULL
-    `).bind(id, subject).run();
-    if (!res.meta.changes) throw new HttpError(404, "回收站中未找到该导图或无权恢复。");
-    await syncPublicLinkKv(env, db, id);
+      RETURNING public_view_grant AS publicViewGrant
+    `).bind(id, subject).first<{ publicViewGrant: string | null }>();
+    if (!restored) throw new HttpError(404, "回收站中未找到该导图或无权恢复。");
+    if (restored.publicViewGrant) {
+      await syncPublicLinkKv(env, db, id);
+    }
     return json({ restored: true, id, asCopy: false });
   }
 
@@ -399,19 +474,24 @@ export async function handleRestore(request: Request, env: Env, subject: string 
   const doc = await unpackDocument(env, db, id, row.document);
   const newId = crypto.randomUUID();
   const copyTitle = `${row.title} (Copy)`.slice(0, 120);
-  const packed = await packDocument(env, JSON.stringify(doc), copyTitle);
+  const [packed, targetWorkspace, writeSavedByEmail] = await Promise.all([
+    packDocument(env, JSON.stringify(doc), copyTitle, doc),
+    row.workspaceId
+      ? workspaceRole(db, subject, row.workspaceId).then((role) => (role === "owner" || role === "editor" ? row.workspaceId : null))
+      : Promise.resolve(null),
+    actorEmail ? hasRevisionSavedByEmailColumn(env, db) : Promise.resolve(false),
+  ]);
   const token = crypto.randomUUID();
-  let targetWorkspace: string | null = null;
-  if (row.workspaceId) {
-    const role = await workspaceRole(db, subject, row.workspaceId);
-    if (role === "owner" || role === "editor") targetWorkspace = row.workspaceId;
-  }
+  const revInsert = writeSavedByEmail
+    ? db.prepare(`INSERT INTO mindmap_revisions (mindmap_id, revision, title, document, saved_by, saved_by_email)
+        VALUES (?, 1, ?, ?, ?, ?)`).bind(newId, packed.indexTitle, packed.stored, subject, actorEmail!)
+    : db.prepare(`INSERT INTO mindmap_revisions (mindmap_id, revision, title, document, saved_by)
+        VALUES (?, 1, ?, ?, ?)`).bind(newId, packed.indexTitle, packed.stored, subject);
   await db.batch([
     db.prepare(`INSERT INTO mindmaps (id, owner, title, revision, document, save_token, checkpoint_token, workspace_id, content_bytes)
       VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?)`).bind(newId, subject, packed.indexTitle, packed.stored, token, token, targetWorkspace, packed.bytes),
     ...writeDocumentStorage(db, newId, token, 1, packed),
-    db.prepare(`INSERT INTO mindmap_revisions (mindmap_id, revision, title, document, saved_by)
-      VALUES (?, 1, ?, ?, ?)`).bind(newId, packed.indexTitle, packed.stored, subject),
+    revInsert,
   ]);
   await syncKnowledgeIndex(db, newId, doc).catch(() => {});
   return json({ restored: true, id: newId, title: packed.indexTitle, workspaceId: targetWorkspace, asCopy: true }, 201);
@@ -423,6 +503,7 @@ export async function handleMilestone(
   subject: string | undefined,
   id: string,
   revParam: string,
+  _actorEmail?: string,
 ) {
   if (request.method !== "POST") return json({ error: "请求方法不支持。" }, 405, [], { Allow: "POST" });
   if (!subject) throw new HttpError(401, "登录已过期，请重新登录后同步。");
@@ -463,16 +544,17 @@ export async function handleRevisions(
 
   const db = database(env);
   if (revParam && !/^[1-9]\d{0,14}$/.test(revParam)) throw new HttpError(400, "版本号无效。");
+  const hasEmailCol = await hasRevisionSavedByEmailColumn(env, db);
   const { results } = await db.prepare(`
     WITH visible AS (
       SELECT m.id, m.revision, m.title, m.owner AS savedBy, m.updated_at AS createdAt ${revParam ? ", m.document" : ""}
       FROM mindmaps m WHERE m.id = ? AND ${mapAccessSql()}
     ), versions AS (
-      SELECT r.revision, r.title, r.saved_by AS savedBy, r.created_at AS createdAt,
+      SELECT r.revision, r.title, r.saved_by AS savedBy, ${hasEmailCol ? "r.saved_by_email" : "NULL"} AS savedByEmail, r.created_at AS createdAt,
         r.milestone_name AS milestoneName, r.is_milestone AS isMilestone ${revParam ? ", r.document" : ""}
       FROM mindmap_revisions r JOIN visible m ON m.id = r.mindmap_id
       UNION ALL
-      SELECT m.revision, m.title, m.savedBy, m.createdAt,
+      SELECT m.revision, m.title, m.savedBy, NULL AS savedByEmail, m.createdAt,
         NULL AS milestoneName, 0 AS isMilestone ${revParam ? ", m.document" : ""}
       FROM visible m WHERE NOT EXISTS (SELECT 1 FROM mindmap_revisions r WHERE r.mindmap_id = m.id AND r.revision = m.revision)
     )
@@ -480,8 +562,13 @@ export async function handleRevisions(
   `).bind(id, subject, subject, subject, subject, ...(revParam ? [Number(revParam), 1] : [MAX_REVISIONS_PER_MAP + 50]))
     .all<StoredRevisionSummary & { isMilestone: number | boolean; document: string }>();
   if (!results.length) throw new HttpError(404, "导图或历史版本不可用。");
+  const missingEmailSubjects = results.filter((row) => !row.savedByEmail).map((row) => row.savedBy);
+  const fallbackEmails = missingEmailSubjects.length > 0
+    ? await resolveSubjectEmailMap(db, id, missingEmailSubjects)
+    : new Map<string, string>();
   const normalized = results.map((row) => ({
     ...row,
+    savedByEmail: row.savedByEmail ?? fallbackEmails.get(row.savedBy) ?? null,
     milestoneName: row.milestoneName ?? null,
     isMilestone: Boolean(row.isMilestone),
   }));

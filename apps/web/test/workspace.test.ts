@@ -16,6 +16,9 @@ import {
   listLocalMaps,
   loadLocal,
   loadMapState,
+  META_STORE_NAME,
+  metaDraftKey,
+  metaSyncedKey,
   putDraftCas,
   putSyncedCas,
   removeCleanSyncedCas,
@@ -178,7 +181,7 @@ async function clearDb() {
 
 async function rawGetAll(): Promise<Array<{ key: string; value: unknown }>> {
   const db = await new Promise<IDBDatabase>((resolve, reject) => {
-    const req = indexedDB.open(DB_NAME, 1);
+    const req = indexedDB.open(DB_NAME);
     req.onupgradeneeded = () => {
       if (!req.result.objectStoreNames.contains(STORE_NAME)) req.result.createObjectStore(STORE_NAME);
     };
@@ -204,7 +207,7 @@ async function rawGetAll(): Promise<Array<{ key: string; value: unknown }>> {
 
 async function rawPut(key: string, value: unknown): Promise<void> {
   const db = await new Promise<IDBDatabase>((resolve, reject) => {
-    const req = indexedDB.open(DB_NAME, 1);
+    const req = indexedDB.open(DB_NAME);
     req.onupgradeneeded = () => {
       if (!req.result.objectStoreNames.contains(STORE_NAME)) req.result.createObjectStore(STORE_NAME);
     };
@@ -309,32 +312,38 @@ describe("T1 v2 draft isolation, CAS, causal watermark, remote-unavailable, and 
     expect((await loadMapState(owner, mapId)).drafts.map((draft) => draft.writerId).sort()).toEqual(["resumed", writer].sort());
   });
 
-  it("limits map listing to the owner's record prefixes without visiting other owners or quarantines", async () => {
+  it("limits map listing to the owner's metadata prefix without visiting docs, other owners, or quarantines", async () => {
     const owner = "listing:词%", mapId = crypto.randomUUID();
     await putSyncedCas(owner, mapId, { revision: 1, document: documentWith("saved") });
     await putDraftCas(owner, mapId, "writer", { localGen: 1, ackedGen: 0, baseRevision: 1, document: documentWith("pending") });
     await rawPut(v2CorruptKey(owner, mapId, "source", "fingerprint"), {});
     for (let i = 0; i < 100; i++) {
       const id = crypto.randomUUID();
-      await rawPut(v2SyncedKey("other", id), {});
+      await putSyncedCas("other", id, { revision: 1, document: documentWith(`other-${i}`) });
       await rawPut(legacyDocumentKey("other", id), {});
     }
-    const visited: string[] = [];
-    const origGetAllKeys = IDBObjectStore.prototype.getAllKeys;
-    const spy = vi.spyOn(IDBObjectStore.prototype, "getAllKeys").mockImplementation(function(
+    const storesRead: string[] = [];
+    const visitedMetaKeys: string[] = [];
+    const origGetAll = IDBObjectStore.prototype.getAll;
+    const spy = vi.spyOn(IDBObjectStore.prototype, "getAll").mockImplementation(function(
       this: IDBObjectStore,
       query?: IDBValidKey | IDBKeyRange | null,
       count?: number,
     ) {
-      const req = origGetAllKeys.call(this, query, count);
+      storesRead.push(this.name);
+      const req = origGetAll.call(this, query, count);
       req.addEventListener("success", () => {
-        for (const k of req.result) visited.push(String(k));
+        for (const item of req.result as Array<{ kind?: string; owner?: string; mapId?: string; writerId?: string }>) {
+          if (item?.kind === "synced" && item.owner && item.mapId) visitedMetaKeys.push(metaSyncedKey(item.owner, item.mapId));
+          else if (item?.kind === "draft" && item.owner && item.mapId && item.writerId) visitedMetaKeys.push(metaDraftKey(item.owner, item.mapId, item.writerId));
+        }
       });
       return req;
     });
     try {
       expect(await listLocalMaps(owner)).toMatchObject([{ id: mapId, title: "pending", hasPendingDraft: true }]);
-      expect(visited.sort()).toEqual([v2SyncedKey(owner, mapId), v2DraftKey(owner, mapId, "writer")].sort());
+      expect(storesRead).toEqual([META_STORE_NAME]);
+      expect(visitedMetaKeys.sort()).toEqual([metaSyncedKey(owner, mapId), metaDraftKey(owner, mapId, "writer")].sort());
     } finally { spy.mockRestore(); }
   });
 
@@ -899,7 +908,7 @@ describe("T1 v2 draft isolation, CAS, causal watermark, remote-unavailable, and 
     // 1. Simulate main@7fc979c legacy listLocalMaps reader directly against mixed DB
     const legacyListed = await (async () => {
       const db = await new Promise<IDBDatabase>((resolve, reject) => {
-        const req = indexedDB.open(DB_NAME, 1);
+        const req = indexedDB.open(DB_NAME);
         req.onsuccess = () => resolve(req.result);
         req.onerror = () => reject(req.error);
       });
