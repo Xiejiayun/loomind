@@ -2,6 +2,7 @@ import { createRemoteJWKSet, errors, jwtVerify, SignJWT } from "jose";
 import { LOGIN_ACTION, type AuthUser, type LoginChallenge, type Session } from "../src/auth/shared.js";
 import { handleAi } from "./ai.js";
 import { handleAiChat } from "./ai-chat.js";
+import { handleMindmapActivity, handleWorkspaceActivity } from "./activity.js";
 import { handleAssetProxy } from "./asset-proxy.js";
 import { handleAgentApi } from "./agent-api.js";
 import { handleApiTokens } from "./api-tokens.js";
@@ -11,11 +12,12 @@ import { handleDraft, handleMilestone, handleRestore, handleRevisions, handleTra
 import { HttpError, json, readJson, requireOrigin, signingKey } from "./http.js";
 import { handleBacklinks, handleKnowledgeSearch } from "./knowledge.js";
 import { runMaintenance } from "./maintenance.js";
+import { handleMindmapDirectory, handleNotifications, handleWorkspaceDirectory } from "./notifications.js";
 import { handleAccountEntitlements } from "./plans.js";
 import { managePublicLink, readPublicMap } from "./public-links.js";
 import { handleNodeReviews } from "./reviews.js";
 import { handleInboxInvite, handleInvite, handleShare } from "./sharing.js";
-import { handleWorkspace, handleWorkspaceBootstrap } from "./workspaces.js";
+import { handleDuplicateMindmap, handleWorkspace, handleWorkspaceBootstrap } from "./workspaces.js";
 import { RequestMetrics } from "./metrics.js";
 import { localizeErrorResponse, localizeWorkerError, resolveRequestLocale } from "./error-i18n.js";
 
@@ -118,27 +120,52 @@ async function handle(request: Request, env: Env, metrics: RequestMetrics, ctx?:
     const session = await readCookie(request, env, sessionCookie);
     return handleWorkspaceBootstrap(request, env, session?.sub, typeof session?.email === "string" ? session.email : undefined);
   }
+  if (path === "/api/notifications" || path === "/api/notifications/read") {
+    const session = await readCookie(request, env, sessionCookie);
+    return handleNotifications(request, env, session?.sub, typeof session?.email === "string" ? session.email : undefined, path);
+  }
   if (path === "/api/mindmaps" || path.startsWith("/api/mindmaps/")) {
     const session = await readCookie(request, env, sessionCookie);
+    const sessionEmail = typeof session?.email === "string" ? session.email : undefined;
     if (path === "/api/mindmaps") return handleDraft(request, env, session?.sub, undefined, metrics, ctx);
     if (path === "/api/mindmaps/trash") return handleTrash(request, env, session?.sub);
     const rest = path.slice("/api/mindmaps/".length);
     const segments = rest.split("/");
-    if (segments.length === 1) return handleDraft(request, env, session?.sub, segments[0], metrics, ctx);
-    if (segments[1] === "restore" && segments.length === 2) return handleRestore(request, env, session?.sub, segments[0]);
+    if (segments.length === 1) {
+      return (handleDraft as (
+        request: Request, env: Env, subject: string | undefined, id?: string,
+        metrics?: RequestMetrics, ctx?: Pick<ExecutionContext, "waitUntil">, actorEmail?: string,
+      ) => Promise<Response>)(request, env, session?.sub, segments[0], metrics, ctx, sessionEmail);
+    }
+    if (segments[1] === "restore" && segments.length === 2) {
+      return (handleRestore as (
+        request: Request, env: Env, subject: string | undefined, id: string, actorEmail?: string,
+      ) => Promise<Response>)(request, env, session?.sub, segments[0], sessionEmail);
+    }
+    if (segments[1] === "duplicate" && segments.length === 2) {
+      return handleDuplicateMindmap(request, env, session?.sub, sessionEmail, segments[0]);
+    }
+    if (segments[1] === "members" && segments.length === 2) {
+      return handleMindmapDirectory(request, env, session?.sub, sessionEmail, segments[0]);
+    }
+    if (segments[1] === "activity" && segments.length === 2) {
+      return handleMindmapActivity(request, env, session?.sub, segments[0]);
+    }
     if (segments[1] === "backlinks" && segments.length === 2) return handleBacklinks(request, env, session?.sub, segments[0]);
     if (segments[1] === "public-link" && segments.length === 2) return managePublicLink(request, env, session?.sub, segments[0]);
-    if (segments[1] === "comments" && (segments.length === 2 || segments.length === 3)) {
-      return handleNodeReviews(request, env, session?.sub, session?.email, segments[0], segments[2]);
+    if (segments[1] === "comments" && (segments.length === 2 || segments.length === 3 || segments.length === 5)) {
+      return handleNodeReviews(request, env, session?.sub, session?.email, segments[0], segments[2], segments[3], segments[4]);
     }
     if (segments[1] === "revisions" && segments.length === 4 && segments[3] === "milestone") {
-      return handleMilestone(request, env, session?.sub, segments[0], segments[2]);
+      return (handleMilestone as (
+        request: Request, env: Env, subject: string | undefined, id: string, revParam: string, actorEmail?: string,
+      ) => Promise<Response>)(request, env, session?.sub, segments[0], segments[2], sessionEmail);
     }
     if (segments[1] === "revisions" && (segments.length === 2 || segments.length === 3)) {
       return handleRevisions(request, env, session?.sub, segments[0], segments[2]);
     }
     if (segments[1] === "collab" && segments.length === 2) {
-      return handleCollab(request, env, session?.sub, segments[0]);
+      return handleCollab(request, env, session?.sub, segments[0], sessionEmail);
     }
     if (segments[1] === "ai-chat" && segments.length === 2) {
       return handleAiChat(request, env, session?.sub, segments[0]);
@@ -147,7 +174,12 @@ async function handle(request: Request, env: Env, metrics: RequestMetrics, ctx?:
   }
   if (path === "/api/workspaces" || path.startsWith("/api/workspaces/")) {
     const session = await readCookie(request, env, sessionCookie);
-    return handleWorkspace(request, env, session?.sub, path);
+    const sessionEmail = typeof session?.email === "string" ? session.email : undefined;
+    const membersMatch = /^\/api\/workspaces\/([^/]+)\/members$/.exec(path);
+    if (membersMatch) return handleWorkspaceDirectory(request, env, session?.sub, sessionEmail, membersMatch[1]);
+    const activityMatch = /^\/api\/workspaces\/([^/]+)\/activity$/.exec(path);
+    if (activityMatch) return handleWorkspaceActivity(request, env, session?.sub, activityMatch[1]);
+    return handleWorkspace(request, env, session?.sub, path, sessionEmail);
   }
   if (path === "/api/shares" || path.startsWith("/api/shares/")) {
     const session = await readCookie(request, env, sessionCookie);

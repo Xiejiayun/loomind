@@ -388,6 +388,12 @@ export async function managePublicLink(request: Request, env: Env, subject: stri
     if (body && "pinnedRevision" in body) {
       if (body.pinnedRevision === null) pinnedRevision = null;
       else if (typeof body.pinnedRevision === "number" && Number.isInteger(body.pinnedRevision) && body.pinnedRevision > 0) {
+        const revExists = await db.prepare(
+          "SELECT 1 AS ok FROM mindmap_revisions WHERE mindmap_id = ? AND revision = ? LIMIT 1",
+        ).bind(id, body.pinnedRevision).first<{ ok: number }>();
+        if (!revExists) {
+          throw new HttpError(404, "指定的历史版本不存在，无法固定。");
+        }
         pinnedRevision = body.pinnedRevision;
       } else {
         throw new HttpError(400, "固定版本号无效。");

@@ -1,4 +1,5 @@
 import { MAP_ID } from "../src/drafts/shared.js";
+import { recordActivity } from "./activity.js";
 import { deleteResourceBlobRefsStatement, pruneOrphanContentBlobs } from "./content-storage.js";
 import type { DbClient } from "./db-session.js";
 import { unpackDocument } from "./document-storage.js";
@@ -11,7 +12,21 @@ const access = (write: boolean) => `EXISTS (SELECT 1 FROM workspaces w WHERE w.i
   SELECT 1 FROM workspace_members wm WHERE wm.workspace_id = w.id AND wm.subject = ?2 ${write ? "AND wm.role = 'editor'" : ""}
 )))`;
 
-export async function workspaceTemplates(request: Request, env: Env, db: DbClient, subject: string, workspace: string, template?: string, copies?: string) {
+function isMissingColumnError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return /no such column|has no column named/i.test(msg);
+}
+
+export async function workspaceTemplates(
+  request: Request,
+  env: Env,
+  db: DbClient,
+  subject: string,
+  workspace: string,
+  template?: string,
+  copies?: string,
+  actorEmail?: string,
+) {
   if (!MAP_ID.test(workspace) || (template && !MAP_ID.test(template))) throw new HttpError(404, "模板不存在。");
   const methods = !template ? ["GET", "POST"] : copies ? ["POST"] : ["DELETE"];
   if (!methods.includes(request.method)) return json({ error: "请求方法不支持。" }, 405, [], { Allow: methods.join(", ") });
@@ -26,12 +41,23 @@ export async function workspaceTemplates(request: Request, env: Env, db: DbClien
   if (role === "viewer") throw new HttpError(403, "只有该工作空间的编辑者可以管理模板或创建副本。");
   if (request.method === "DELETE") {
     const [result] = await db.batch([
-      db.prepare(`DELETE FROM workspace_templates WHERE workspace_id = ?1 AND id = ?3 AND ${access(true)}`)
+      db.prepare(`DELETE FROM workspace_templates WHERE workspace_id = ?1 AND id = ?3 AND ${access(true)} RETURNING title`)
         .bind(workspace, subject, template!),
       deleteResourceBlobRefsStatement(db, template!),
     ]);
     if (!result.meta.changes) throw new HttpError(404, "模板不存在。");
-    await pruneOrphanContentBlobs(env, db, { minAgeMs: 0, limit: 16, includeR2: false }).catch(() => {});
+    const removedTitle = (result.results[0] as { title?: string } | undefined)?.title ?? template!;
+    await Promise.all([
+      pruneOrphanContentBlobs(env, db, { minAgeMs: 0, limit: 16, includeR2: false }).catch(() => {}),
+      recordActivity(db, {
+        workspaceId: workspace,
+        actorSub: subject,
+        actorEmail: actorEmail ?? null,
+        action: "template_deleted",
+        targetName: removedTitle,
+        detail: { templateId: template },
+      }),
+    ]);
     return json({ deleted: true });
   }
 
@@ -41,11 +67,12 @@ export async function workspaceTemplates(request: Request, env: Env, db: DbClien
     const source = input && typeof input === "object" && "mindmapId" in input ? input.mindmapId : null;
     if (typeof source !== "string" || !MAP_ID.test(source)) throw new HttpError(400, "无效的来源导图。");
     // Only allow active (non-trashed) mindmaps to be published as team templates; zero-copy blob refs when content-addressed.
-    const [saved] = await db.batch([
+    const [saved] = await db.batch<{ title: string }>([
       db.prepare(`INSERT INTO workspace_templates (id, workspace_id, title, document)
         SELECT ?4, m.workspace_id, m.title, m.document FROM mindmaps m
         WHERE m.workspace_id = ?1 AND m.id = ?3 AND m.deleted_at IS NULL AND ${access(true)}
-        AND (SELECT count(*) FROM workspace_templates WHERE workspace_id = ?1) < ?5`).bind(workspace, subject, source, id, capacity),
+        AND (SELECT count(*) FROM workspace_templates WHERE workspace_id = ?1) < ?5
+        RETURNING title`).bind(workspace, subject, source, id, capacity),
       db.prepare(`INSERT INTO content_blob_refs (resource_id, ref_kind, ref_key, sha256)
         SELECT t.id, 'template', 'head', substr(t.document, 6)
         FROM workspace_templates t
@@ -62,11 +89,21 @@ export async function workspaceTemplates(request: Request, env: Env, db: DbClien
       if (count === capacity) throw new HttpError(409, "工作空间已保存 50 个模板，请先删除旧模板。");
       throw new HttpError(404, "未找到该工作空间内已保存的导图。");
     }
+    await recordActivity(db, {
+      workspaceId: workspace,
+      mindmapId: source,
+      actorSub: subject,
+      actorEmail: actorEmail ?? null,
+      action: "template_published",
+      targetName: saved.results[0]?.title ?? id,
+      detail: { templateId: id, sourceMapId: source },
+    });
     return json({ id }, 201);
   }
 
   const token = crypto.randomUUID();
-  const [created] = await db.batch<{ title: string; document: string }>([
+  const normalizedEmail = actorEmail?.trim().toLowerCase() ?? null;
+  const runCopy = (withEmailCol: boolean) => db.batch<{ title: string; document: string }>([
     db.prepare(`INSERT INTO mindmaps (id, owner, title, revision, document, workspace_id, save_token)
       SELECT ?4, ?2, title, 1, document, workspace_id, ?5 FROM workspace_templates WHERE workspace_id = ?1 AND id = ?3 AND ${access(true)}
       RETURNING substr(title, 1, 120) AS title, document`).bind(workspace, subject, template, id, token),
@@ -83,9 +120,21 @@ export async function workspaceTemplates(request: Request, env: Env, db: DbClien
         json_each(CASE WHEN substr(m.document, 1, 1) = '[' THEN m.document ELSE '[]' END) AS part
       LEFT JOIN workspace_template_blocks block ON block.template_id = ? AND block.digest = part.value
       WHERE m.id = ? AND m.save_token = ?`).bind(template, id, token),
-    db.prepare(`INSERT INTO mindmap_revisions (mindmap_id, revision, title, document, saved_by)
-      SELECT id, revision, title, document, owner FROM mindmaps WHERE id = ? AND save_token = ?`).bind(id, token),
+    withEmailCol
+      ? db.prepare(`INSERT INTO mindmap_revisions (mindmap_id, revision, title, document, saved_by, saved_by_email)
+          SELECT id, revision, title, document, owner, ? FROM mindmaps WHERE id = ? AND save_token = ?`).bind(normalizedEmail, id, token)
+      : db.prepare(`INSERT INTO mindmap_revisions (mindmap_id, revision, title, document, saved_by)
+          SELECT id, revision, title, document, owner FROM mindmaps WHERE id = ? AND save_token = ?`).bind(id, token),
   ]);
+
+  let copyResults: D1Result<{ title: string; document: string }>[];
+  try {
+    copyResults = await runCopy(true);
+  } catch (err) {
+    if (!isMissingColumnError(err)) throw err;
+    copyResults = await runCopy(false);
+  }
+  const [created] = copyResults;
   if (!created.results.length) throw new HttpError(404, "模板不存在或无权创建副本。");
   // Index copied mindmap immediately so cross-map search finds template-based maps before first edit.
   try {
@@ -94,6 +143,14 @@ export async function workspaceTemplates(request: Request, env: Env, db: DbClien
   } catch {
     // Best-effort; Cron maintenance reconciles any missed index.
   }
+  await recordActivity(db, {
+    workspaceId: workspace,
+    mindmapId: id,
+    actorSub: subject,
+    actorEmail: normalizedEmail,
+    action: "map_created_from_template",
+    targetName: created.results[0].title,
+    detail: { templateId: template },
+  });
   return json({ id, title: created.results[0].title, workspaceId: workspace }, 201);
 }
-
