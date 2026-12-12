@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { X } from "lucide-react";
 import type { AiSourceTaskSession } from "@mindmap/editor";
 import { useI18n } from "../i18n.js";
@@ -6,10 +6,11 @@ import { NamedSourcePanel } from "./NamedSourcePanel.js";
 import { buildSourceTaskSession, createNamedSource, type NamedSourceDraft } from "./preflight.js";
 
 /** Editing sources only prepares a session. The host persists it and decides when to generate. */
-export function SourceTaskDialog({ mapId, onSubmit, onClose }: {
+export function SourceTaskDialog({ mapId, onSubmit, onClose, children }: {
   mapId: string;
   onSubmit: (session: AiSourceTaskSession) => void | Promise<void>;
   onClose: () => void;
+  children?: ReactNode;
 }) {
   const { t } = useI18n();
   const dialog = useRef<HTMLDialogElement>(null);
@@ -72,6 +73,7 @@ export function SourceTaskDialog({ mapId, onSubmit, onClose }: {
       <textarea id={questionId} value={prompt} maxLength={2_000} disabled={busy}
         onChange={(event) => setPrompt(event.target.value)} placeholder={t.sources.question} required/>
       <NamedSourcePanel drafts={drafts} onChange={setDrafts} mode={mode} onModeChange={setMode} disabled={busy}/>
+      {children}
       {error && <p className="lm-form-error" role="alert">{error}</p>}
       <div className="lm-modal-actions">
         <button type="button" className="lm-secondary-button" disabled={busy} onClick={close}>{t.common.cancel}</button>

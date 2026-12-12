@@ -1,6 +1,19 @@
 import type { DeepPartial, EditorMessages } from "./types.js";
 
 export const overrides: DeepPartial<EditorMessages> = {
+  proposalRecovery: {
+    title: "提案の復元用コピー",
+    description: "採用前の内容と提案内容を、このブラウザーだけに保存します。マップごとに最大 5 件、合計 16 MiB です。上限に達したら古いコピーをダウンロードして削除してください。ログアウトやブラウザーデータの消去で削除されます。自動復元・自動削除は行いません。",
+    saving: "復元用コピーを保存中…",
+    loading: "復元用コピーを読み込み中…",
+    empty: "復元用コピーはありません。",
+    download: "コピーをダウンロード",
+    remove: "コピーを削除",
+    retry: "再読み込み",
+    unavailable: "復元用コピーを保存または読み込めません。提案は採用されていません。ブラウザーのストレージを確認して再試行してください。",
+    capacity: "5 件または 16 MiB の上限に達しました。提案は採用されていません。古いコピーをダウンロードして削除してください。1 件が大きすぎる場合は、一度に採用する変更を減らしてください。",
+    failedApply: "変更は完了しませんでした。キャンバスを確認し、変更前と提案のコピーをダウンロードして、必要なら操作を元に戻してください。再読み込み後もコピーは残り、マップを自動で上書きしません。",
+  },
   rejections: { STALE_PITCH_EDIT: "編集中にスライドが変更されました。変更は保存されていません。最新の内容を確認してから再試行してください。" },
   closeDialog: "ダイアログを閉じる",
   cancel: "キャンセル",
@@ -301,6 +314,7 @@ export const overrides: DeepPartial<EditorMessages> = {
     rejectedBadge: "却下済み",
   },
   evidence: {
+    sourceIdentity: "ソースの識別情報とバージョン",
     openBadgeTitle: "出典と引用を確認",
     markVerified: "検証済みにする",
     origins: { source: "資料に基づく", ai: "AI 要約", human: "人による編集" },

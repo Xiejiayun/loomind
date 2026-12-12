@@ -7,9 +7,11 @@ import { SlideStage } from "../pitch/SlideStage.js";
 import { useExportAction } from "../use-export-action.js";
 import { createDecisionBriefDelivery } from "./decision-brief.js";
 import { FileDialog } from "./FileDialog.js";
+import { emitDecisionTaskEvent, type DecisionTaskEventSink } from "../decision-task-events.js";
 
-export function DecisionBriefModal({ initialSnapshot, isDark, onClose }: {
+export function DecisionBriefModal({ initialSnapshot, isDark, onClose, onDecisionTaskEvent }: {
   initialSnapshot: DeliverableSnapshot; isDark: boolean; onClose: () => void;
+  onDecisionTaskEvent?: DecisionTaskEventSink;
 }) {
   const liveDocument = useMindmapStore((state) => state.doc);
   const { locale, t } = useEditorI18n();
@@ -28,6 +30,12 @@ export function DecisionBriefModal({ initialSnapshot, isDark, onClose }: {
   const coverage = snapshot.evidence.coverage;
   const baseName = `${sheet.title.replace(/[\\/:*?"<>|]/g, "_") || "decision"}-${snapshot.fingerprint.slice(0, 10)}`;
   const buttonClass = "rounded-lg border border-[var(--lm-border-strong)] px-3 py-2 text-xs hover:bg-[var(--lm-bg-hover)] disabled:opacity-40";
+  const exportDelivery = (format: "memo" | "pitch" | "backup", action: () => void | Promise<void>) => runExport(async () => {
+    const started = performance.now();
+    await action();
+    if (sheet.sourceTask) emitDecisionTaskEvent(onDecisionTaskEvent, { type: "deliverable_completed",
+      taskId: sheet.sourceTask.taskId, format, outcome: "completed", durationMs: Math.round(performance.now() - started) });
+  });
   const refresh = () => {
     if (!sourceSheetExists) return;
     setSnapshot(createDeliverableSnapshot(liveDocument, {
@@ -65,13 +73,21 @@ export function DecisionBriefModal({ initialSnapshot, isDark, onClose }: {
         <input type="checkbox" checked={pptxConfirmed} onChange={(event) => setPptxConfirmed(event.target.checked)} />
         <span>{t.decisionBrief.pitchWarning}</span>
       </label>}
+      <div className="space-y-1 text-[11px] text-[var(--lm-text-secondary)]" aria-label={t.pitch.exportReadinessTitle}>
+        {readiness.placeholderCount > 0 && <p>{t.pitch.exportReadinessPlaceholderItem(readiness.placeholderCount, readiness.placeholderSlideIds.length)}</p>}
+        {(readiness.staleUpdatedSlideIds.length > 0 || readiness.staleDeletedSlideIds.length > 0) &&
+          <p>{t.pitch.exportReadinessStaleItem(readiness.staleUpdatedSlideIds.length, readiness.staleDeletedSlideIds.length)}</p>}
+        <p>{locale.startsWith("zh")
+          ? `待复核证据涉及 ${readiness.evidenceReviewSlideIds.length} 页；外链图片 ${readiness.externalImageCount} 张。数字与日期需人工核对；溢出文字和完整引文请检查备注。导出布局可能变化，请在演示软件中检查分页、字体和图片。`
+          : `${readiness.evidenceReviewSlideIds.length} slide(s) need evidence review; ${readiness.externalImageCount} external image(s). Check numbers and dates manually, and inspect notes for overflow and full quotations. Export layout can vary: check pagination, fonts and images in your presentation app.`}</p>
+      </div>
       <fieldset disabled={status === "exporting"} className="flex flex-wrap gap-2" aria-label={t.decisionBrief.export}>
-        <button type="button" className={buttonClass} onClick={() => void runExport(() => downloadBlob(new Blob([delivery.memo], { type: "text/markdown;charset=utf-8" }), `${baseName}-Memo.md`))}>Memo (.md)</button>
-        <button type="button" className={buttonClass} disabled={(readiness.hasWarnings && !pptxConfirmed) || !slides.length} onClick={() => void runExport(async () => {
+        <button type="button" className={buttonClass} onClick={() => void exportDelivery("memo", () => downloadBlob(new Blob([delivery.memo], { type: "text/markdown;charset=utf-8" }), `${baseName}-Memo.md`))}>Memo (.md)</button>
+        <button type="button" className={buttonClass} disabled={(readiness.hasWarnings && !pptxConfirmed) || !slides.length} onClick={() => void exportDelivery("pitch", async () => {
           const { exportPitchV2ToPptx } = await import("../pitch/pptx-export.js");
           await exportPitchV2ToPptx(snapshot.document, delivery.deck, `${baseName}-Pitch.pptx`, { sheetId: snapshot.sheetId, locale, appearance: isDark ? "dark" : "light", sourceSnapshot: delivery.sourceSnapshot });
         })}>Pitch (.pptx)</button>
-        <button type="button" className={buttonClass} onClick={() => void runExport(() => downloadBlob(new Blob([JSON.stringify(snapshot.document)], { type: "application/json" }), `${baseName}.loomind.json`))}>{t.exportModal.backupLabel}</button>
+        <button type="button" className={buttonClass} onClick={() => void exportDelivery("backup", () => downloadBlob(new Blob([JSON.stringify(snapshot.document)], { type: "application/json" }), `${baseName}.loomind.json`))}>{t.exportModal.backupLabel}</button>
       </fieldset>
       <p className="text-[11px] text-[var(--lm-text-secondary)]">{t.decisionBrief.privateNote}</p>
       {status === "exporting" && <p role="status" className="text-xs">{t.exportModal.exporting}</p>}

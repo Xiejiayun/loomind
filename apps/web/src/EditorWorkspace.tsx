@@ -14,6 +14,7 @@ import {
   MindmapEditor,
   resolveInitialLeftPanel,
   type InitialAiPayload,
+  type DecisionTaskEvent,
   type AiSourceTaskSession,
   type LeftPanelMode,
 } from "@mindmap/editor";
@@ -25,6 +26,11 @@ import { lazyWithChunkRecovery } from "./chunk-recovery.js";
 import { ReadOnlyMap } from "./ReadOnlyMap.js";
 import { NodeReview } from "./NodeReview.js";
 import { createMapAiChatPersistence } from "./drafts/ai-chat.js";
+import { createProposalRecoveryPersistence } from "./sources/proposal-recovery.js";
+import { sourcePreflightEvent } from "./sources/task-events.js";
+import { PilotJournalPanel } from "./sources/PilotJournalPanel.js";
+import { PilotJournalControl } from "./sources/PilotJournalControl.js";
+import type { DecisionPilotJournal } from "./sources/pilot-journal.js";
 import { createSourceTaskPersistence } from "./sources/storage.js";
 import { SourceTaskDialog } from "./sources/SourceTaskDialog.js";
 import { LiveDraft } from "./drafts/live-draft.js";
@@ -80,7 +86,7 @@ function errorText(reason: unknown, fallback: string) {
   return reason instanceof Error ? reason.message : fallback;
 }
 
-export function EditorWorkspace({ map, owner, session, changeSession, theme, initialLeftPanel, collapseAiNonce = 0, initialAiPrompt, initialAiPayload, initialFocusTopicId, onConsumeAiPrompt, onToggleSidebar, onRename, onRecoveredMap, onShare, onDelete, cleanupRef, listError }: {
+export function EditorWorkspace({ map, owner, session, changeSession, theme, initialLeftPanel, collapseAiNonce = 0, initialAiPrompt, initialAiPayload, initialFocusTopicId, onConsumeAiPrompt, onToggleSidebar, onRename, onRecoveredMap, onShare, onDelete, cleanupRef, listError, pilotJournal, pilotError, onDecisionTaskEvent }: {
   map: MindmapSummary;
   owner: string;
   session: Session;
@@ -99,9 +105,12 @@ export function EditorWorkspace({ map, owner, session, changeSession, theme, ini
   onDelete?: () => void;
   cleanupRef?: MutableRefObject<(() => void) | null>;
   listError: string;
+  pilotJournal: DecisionPilotJournal;
+  pilotError: string;
+  onDecisionTaskEvent: (event: DecisionTaskEvent) => void;
 }) {
   if (map.access === "viewer") {
-    return <ViewerEditor map={map} owner={owner} theme={theme} collapseAiNonce={collapseAiNonce} onToggleSidebar={onToggleSidebar} listError={listError}/>;
+    return <ViewerEditor map={map} owner={owner} theme={theme} collapseAiNonce={collapseAiNonce} onToggleSidebar={onToggleSidebar} listError={listError} pilotJournal={pilotJournal} pilotError={pilotError} onDecisionTaskEvent={onDecisionTaskEvent}/>;
   }
   return <EditableEditor
     map={map}
@@ -122,10 +131,13 @@ export function EditorWorkspace({ map, owner, session, changeSession, theme, ini
     onDelete={onDelete}
     cleanupRef={cleanupRef}
     listError={listError}
+    pilotJournal={pilotJournal}
+    pilotError={pilotError}
+    onDecisionTaskEvent={onDecisionTaskEvent}
   />;
 }
 
-function EditableEditor({ map, owner, session, changeSession, theme, initialLeftPanel, collapseAiNonce = 0, initialAiPrompt, initialAiPayload, initialFocusTopicId, onConsumeAiPrompt, onToggleSidebar, onRename, onRecoveredMap, onShare, onDelete, cleanupRef, listError }: {
+function EditableEditor({ map, owner, session, changeSession, theme, initialLeftPanel, collapseAiNonce = 0, initialAiPrompt, initialAiPayload, initialFocusTopicId, onConsumeAiPrompt, onToggleSidebar, onRename, onRecoveredMap, onShare, onDelete, cleanupRef, listError, pilotJournal, pilotError, onDecisionTaskEvent }: {
   map: MindmapSummary;
   owner: string;
   session: Session;
@@ -144,8 +156,11 @@ function EditableEditor({ map, owner, session, changeSession, theme, initialLeft
   onDelete?: () => void;
   cleanupRef?: MutableRefObject<(() => void) | null>;
   listError: string;
+  pilotJournal: DecisionPilotJournal;
+  pilotError: string;
+  onDecisionTaskEvent: (event: DecisionTaskEvent) => void;
 }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const proAiRuntime = useWebAiRuntime("pro", undefined, owner);
   const [initial, setInitial] = useState<{ adapter: SyncAdapter; key: number }>();
   const [workspaceReady, setWorkspaceReady] = useState(false);
@@ -251,6 +266,7 @@ function EditableEditor({ map, owner, session, changeSession, theme, initialLeft
     [owner, map.id],
   );
   const sourceTaskPersistence = useMemo(() => createSourceTaskPersistence(owner, map.id), [owner, map.id]);
+  const proposalRecoveryPersistence = useMemo(() => createProposalRecoveryPersistence(owner, map.id), [owner, map.id]);
 
   useEffect(() => {
     if (sync.status === "synced") {
@@ -408,7 +424,7 @@ function EditableEditor({ map, owner, session, changeSession, theme, initialLeft
     return <div className="lm-loading">{t.common.openingMap}</div>;
   }
 
-  const activeError = localError || listError;
+  const activeError = localError || listError || pilotError;
   const showErrorAlert = Boolean(activeError && activeError !== dismissedErrorKey);
 
   return <div className="lm-editor-host">
@@ -437,6 +453,9 @@ function EditableEditor({ map, owner, session, changeSession, theme, initialLeft
     <MindmapEditor
       key={initial.key}
       adapter={editorAdapter}
+      mapId={map.id}
+      proposalRecoveryPersistence={proposalRecoveryPersistence}
+      onDecisionTaskEvent={onDecisionTaskEvent}
       onDocumentChange={loroReady.ctor ? undefined : edit}
       remotePeers={remotePeers}
       onSelectionChange={handleSelectionChange}
@@ -565,9 +584,12 @@ function EditableEditor({ map, owner, session, changeSession, theme, initialLeft
       </div>}
     />
     {sourceDialogOpen && <SourceTaskDialog mapId={map.id} onSubmit={async (sourceSession) => {
+      onDecisionTaskEvent(sourcePreflightEvent(sourceSession));
       await sourceTaskPersistence.save(sourceSession);
       finishSourceDialog(sourceSession);
-    }} onClose={() => finishSourceDialog(null)}/>}
+    }} onClose={() => finishSourceDialog(null)}>
+      <PilotJournalPanel journal={pilotJournal} locale={locale} externalError={pilotError}/>
+    </SourceTaskDialog>}
     {historyOpen && (
       <Suspense fallback={null}>
         <VersionHistoryDialog
@@ -585,13 +607,16 @@ function EditableEditor({ map, owner, session, changeSession, theme, initialLeft
   </div>;
 }
 
-function ViewerEditor({ map, owner, theme, collapseAiNonce = 0, onToggleSidebar, listError }: {
+function ViewerEditor({ map, owner, theme, collapseAiNonce = 0, onToggleSidebar, listError, pilotJournal, pilotError, onDecisionTaskEvent }: {
   map: MindmapSummary;
   owner: string;
   theme: UiTheme;
   collapseAiNonce?: number;
   onToggleSidebar: () => void;
   listError: string;
+  pilotJournal: DecisionPilotJournal;
+  pilotError: string;
+  onDecisionTaskEvent: (event: DecisionTaskEvent) => void;
 }) {
   const { t } = useI18n();
   const [historyTitle, setHistoryTitle] = useState<string | null>(null);
@@ -606,13 +631,14 @@ function ViewerEditor({ map, owner, theme, collapseAiNonce = 0, onToggleSidebar,
     () => createMapAiChatPersistence(owner, map.id, true),
     [owner, map.id],
   );
-  return <ReadOnlyMap id={map.id} access={{ owner }} theme={theme} leftPanel={leftPanel} onLeftPanelChange={setLeftPanel} chatPersistence={chatPersistence} listError={listError}
+  return <ReadOnlyMap id={map.id} access={{ owner }} theme={theme} leftPanel={leftPanel} onLeftPanelChange={setLeftPanel} chatPersistence={chatPersistence} onDecisionTaskEvent={onDecisionTaskEvent} listError={listError || pilotError}
     navigation={(title) => <>
         <button type="button" className="lm-icon-button-sm lm-editor-sidebar-toggle" title={t.workspace.toggleSidebarTitle} aria-label={t.workspace.toggleSidebarAria} aria-controls="lm-workspace-sidebar" onClick={onToggleSidebar}>
           <PanelLeft size={15}/>
         </button>
         <span className="lm-editor-map-title" title={title}>{title}</span>
         <NodeReview key={`${owner}:${map.id}`} owner={owner} mapId={map.id}/>
+        <PilotJournalControl journal={pilotJournal} error={pilotError}/>
         <button type="button" className="lm-editor-nav-btn" onClick={() => setHistoryTitle(title)} title={t.editorWorkspace.historyBtn}>
           <History size={13}/> <span className="max-xl:sr-only">{t.editorWorkspace.historyBtn}</span>
         </button>

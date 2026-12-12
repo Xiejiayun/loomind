@@ -38,6 +38,26 @@ export interface AiSourceTaskPersistence {
   clear: () => Promise<void>;
 }
 
+/** Optional host instrumentation. No content, source names, URLs or credentials belong here. */
+export interface DecisionTaskEvent {
+  version: 1;
+  eventId: string;
+  taskId: string;
+  type: "sources_preflighted" | "task_started" | "outline_confirmed" | "generation_completed" | "generation_failed"
+    | "evidence_opened" | "evidence_reviewed" | "proposal_accepted" | "proposal_partially_accepted"
+    | "proposal_rejected" | "proposal_stale" | "deliverable_completed";
+  occurredAt: string;
+  sourceCount?: number;
+  passageCount?: number;
+  sourceTypes?: Array<"text" | "pdf" | "web">;
+  sourceMode?: "sources_only" | "sources_plus_web";
+  durationMs?: number;
+  outcome?: "completed" | "cancelled" | "failed";
+  failure?: "cancelled" | "source_unavailable" | "budget" | "provider" | "other";
+  format?: "memo" | "pitch" | "backup";
+  proposalCount?: number;
+}
+
 export interface AiChatMessage {
   id: string;
   role: "user" | "assistant";

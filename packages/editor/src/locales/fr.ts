@@ -1,6 +1,20 @@
 import type { DeepPartial, EditorMessages } from "./types.js";
 
 export const overrides: DeepPartial<EditorMessages> = {
+  proposalRecovery: {
+    title: "Copies de récupération des propositions",
+    description: "Le contenu initial et proposé est enregistré avant chaque acceptation, uniquement dans ce navigateur. Chaque carte peut conserver 5 copies, pour un total de 16 MiB. Téléchargez puis supprimez les anciennes copies si la limite est atteinte. La déconnexion ou la suppression des données du navigateur les efface. Aucune restauration ou suppression automatique.",
+    saving: "Enregistrement de la copie…",
+    loading: "Chargement des copies…",
+    empty: "Aucune copie de récupération.",
+    download: "Télécharger la copie",
+    remove: "Supprimer la copie",
+    retry: "Recharger les copies",
+    unavailable: "Impossible d’enregistrer ou de lire la copie de récupération. Aucune proposition n’a été acceptée. Vérifiez le stockage du navigateur et réessayez.",
+    capacity: "La limite de 5 copies ou de 16 MiB est atteinte. Aucune proposition n’a été acceptée. Téléchargez puis supprimez les anciennes copies. Si une copie est trop volumineuse, acceptez moins de modifications à la fois.",
+    failedApply: "Les modifications sont incomplètes. Vérifiez la carte, téléchargez les versions initiale et proposée et utilisez Annuler si nécessaire. Les copies persistent après rechargement ; la carte n’est jamais remplacée automatiquement.",
+  },
+  evidence: { sourceIdentity: "Identité et version de la source" },
   rejections: { STALE_PITCH_EDIT: "La diapositive a changé pendant la modification. Votre modification n’a pas été enregistrée. Vérifiez le contenu actuel et réessayez." },
   closeDialog: "Fermer la fenêtre",
   cancel: "Annuler",

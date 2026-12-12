@@ -170,6 +170,7 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
           <div className="space-y-2.5">
             {citations.map((citation) => {
               const safeUrl = sanitizeSafeHref(citation.url);
+              const source = topic.provenance?.evidenceBinding?.sources?.find((ref) => ref.citationId === citation.id);
               const locator =
                 citation.locator ||
                 (citation.page
@@ -205,6 +206,10 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
                       {citation.quote}
                     </blockquote>
                   )}
+                  {source && <details className="mt-2 text-[10px] text-[var(--lm-text-secondary)]">
+                    <summary className="cursor-pointer">{t.evidence.sourceIdentity}</summary>
+                    <dl className="mt-1 break-all font-mono"><dt>sourceId</dt><dd>{source.sourceId}</dd><dt>versionId</dt><dd>{source.versionId}</dd></dl>
+                  </details>}
                   {safeUrl && (
                     <a
                       href={safeUrl}

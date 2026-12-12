@@ -14,6 +14,13 @@ export function useEditorLocale(): Locale {
 }
 
 const zh: EditorMessages = {
+  proposalRecovery: {
+    title: "提案恢复副本", description: "每次采纳前保存修改前后内容，仅保存在此浏览器。每张图最多 5 份、共 16 MiB；满额时请先下载并删除旧副本。退出账号或清除浏览器数据会移除副本；不会自动恢复或淘汰。",
+    saving: "正在保存恢复副本…", loading: "正在读取恢复副本…", empty: "暂无恢复副本。", download: "下载副本", remove: "删除副本", retry: "重新读取",
+    unavailable: "恢复副本无法保存或读取，提案尚未采纳。请检查浏览器存储并重试。",
+    capacity: "恢复副本已达 5 份或 16 MiB 上限，提案尚未采纳。请下载并删除旧副本后重试；单份超过上限时请减少本次采纳内容。",
+    failedApply: "修改未完整应用。请检查当前内容，可下载修改前后副本并按需撤销。刷新后副本仍可读取；不会自动覆盖当前图。",
+  },
   decisionBrief: {
     title: "交付决策简报", description: "Memo、Pitch 和备份使用打开此窗口时的同一份内容。",
     changed: "当前导图已有变化。仍可导出这里冻结的版本，或重新生成以纳入最新内容。", refresh: "从最新内容重新生成", preview: "交付预览",
@@ -974,6 +981,7 @@ const zh: EditorMessages = {
     rejectedBadge: "已拒绝",
   },
   evidence: {
+    sourceIdentity: "来源身份与版本",
     stateNone: "无引用", stateUnbound: "旧引用，待核对", stateBound: "有引用，未人工核对", stateReviewed: "已核对当前版本",
     stateStale: "内容或依据变化，待复核", stateMissing: "节点不存在", stateHelp: "引用和内容绑定只说明版本对应，不证明来源真实或结论正确。",
     reviewAction: "核对当前结论与原句", reviewConfirm: "我已核对当前版本的结论与引用", requiredLabel: "这项判断需要事实依据",
@@ -998,6 +1006,13 @@ const zh: EditorMessages = {
 };
 
 const en: EditorMessages = {
+  proposalRecovery: {
+    title: "Proposal recovery copies", description: "Before and proposed content is saved before each acceptance, only in this browser. Each map allows 5 copies and 16 MiB total. Download and delete older copies when full. Signing out or clearing browser data removes them. Copies are never automatically restored or evicted.",
+    saving: "Saving recovery copy…", loading: "Loading recovery copies…", empty: "No recovery copies yet.", download: "Download copy", remove: "Delete copy", retry: "Reload copies",
+    unavailable: "The recovery copy could not be saved or read. No proposal was accepted. Check browser storage and retry.",
+    capacity: "Recovery storage reached 5 copies or 16 MiB. No proposal was accepted. Download and delete older copies, then retry. If one copy exceeds the limit, accept fewer changes at once.",
+    failedApply: "The changes did not finish. Inspect the canvas, download the before and proposed copies, and use Undo if needed. Copies survive reload; the current map is never automatically overwritten.",
+  },
   decisionBrief: {
     title: "Deliver decision brief", description: "Memo, Pitch and backup use the same content captured when this window opened.",
     changed: "The map has changed. You can export this frozen version or regenerate from the latest content.", refresh: "Regenerate from latest content", preview: "Delivery preview",
@@ -1960,6 +1975,7 @@ const en: EditorMessages = {
     rejectedBadge: "Rejected",
   },
   evidence: {
+    sourceIdentity: "Source identity and version",
     stateNone: "No citations", stateUnbound: "Older citations: review needed", stateBound: "Cited, not human reviewed", stateReviewed: "Current version reviewed",
     stateStale: "Content or evidence changed: review needed", stateMissing: "Topic no longer exists", stateHelp: "A citation binding records matching versions. It does not certify the source or conclusion as true.",
     reviewAction: "Review this claim and its quotations", reviewConfirm: "I have checked the current claim against its citations", requiredLabel: "This claim needs factual evidence",

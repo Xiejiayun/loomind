@@ -1,6 +1,19 @@
 import type { DeepPartial, EditorMessages } from "./types.js";
 
 export const overrides: DeepPartial<EditorMessages> = {
+  proposalRecovery: {
+    title: "提案復原副本",
+    description: "每次採納前儲存修改前後內容，僅保存在此瀏覽器。每張圖最多 5 份、共 16 MiB；額滿時請先下載並刪除舊副本。登出或清除瀏覽器資料會移除副本；不會自動復原或淘汰。",
+    saving: "正在儲存復原副本…",
+    loading: "正在讀取復原副本…",
+    empty: "尚無復原副本。",
+    download: "下載副本",
+    remove: "刪除副本",
+    retry: "重新讀取",
+    unavailable: "無法儲存或讀取復原副本，提案尚未採納。請檢查瀏覽器儲存空間並重試。",
+    capacity: "復原副本已達 5 份或 16 MiB 上限，提案尚未採納。請下載並刪除舊副本後重試；單份過大時請減少本次採納內容。",
+    failedApply: "修改未完整套用。請檢查畫布、下載修改前後副本並視需要復原操作。重新整理後仍可讀取副本；不會自動覆蓋目前的圖。",
+  },
   rejections: { STALE_PITCH_EDIT: "頁面已發生變化，此次變更未儲存。請檢查最新內容後重試。" },
   closeDialog: "關閉視窗",
   cancel: "取消",
@@ -300,6 +313,7 @@ export const overrides: DeepPartial<EditorMessages> = {
     rejectedBadge: "已拒絕",
   },
   evidence: {
+    sourceIdentity: "來源身分與版本",
     openBadgeTitle: "檢視節點來源與原文證據",
     markVerified: "標記為人工核驗",
     origins: { source: "基於資料", ai: "AI 歸納", human: "人工編輯" },

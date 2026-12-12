@@ -1,6 +1,20 @@
 import type { DeepPartial, EditorMessages } from "./types.js";
 
 export const overrides: DeepPartial<EditorMessages> = {
+  proposalRecovery: {
+    title: "Cópias de recuperação de propostas",
+    description: "O conteúdo anterior e o proposto são salvos antes de cada aceitação, somente neste navegador. Cada mapa permite 5 cópias e 16 MiB no total. Baixe e exclua cópias antigas ao atingir o limite. Sair da conta ou limpar os dados do navegador remove as cópias. Não há restauração ou remoção automática.",
+    saving: "Salvando cópia de recuperação…",
+    loading: "Carregando cópias de recuperação…",
+    empty: "Ainda não há cópias de recuperação.",
+    download: "Baixar cópia",
+    remove: "Excluir cópia",
+    retry: "Recarregar cópias",
+    unavailable: "Não foi possível salvar ou ler a cópia de recuperação. Nenhuma proposta foi aceita. Verifique o armazenamento do navegador e tente novamente.",
+    capacity: "O limite de 5 cópias ou 16 MiB foi atingido. Nenhuma proposta foi aceita. Baixe e exclua cópias antigas. Se uma cópia for grande demais, aceite menos alterações por vez.",
+    failedApply: "As alterações não foram concluídas. Confira o mapa, baixe as versões anterior e proposta e use Desfazer se necessário. As cópias permanecem após recarregar; o mapa nunca é sobrescrito automaticamente.",
+  },
+  evidence: { sourceIdentity: "Identidade e versão da fonte" },
   rejections: { STALE_PITCH_EDIT: "O slide mudou durante a edição. A alteração não foi salva. Revise o conteúdo atual e tente novamente." },
   closeDialog: "Fechar diálogo",
   cancel: "Cancelar",

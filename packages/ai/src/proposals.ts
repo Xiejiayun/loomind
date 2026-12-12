@@ -526,15 +526,32 @@ function bindCanonicalProposalEvidence(planned: ProposalPlanAdapter, group: AiPr
   }
 }
 
-export function applyAiProposalsBatch(
-  adapter: SyncAdapter,
+export interface PreparedAiProposalsBatch {
+  coalesceKey: string;
+  locale: Locale;
+  groups: Array<{
+    items: AiProposalItem[];
+    blocked: AiProposalOutcome[];
+    commands: MindmapCommand[];
+    before: MindmapDocument;
+    proposed: MindmapDocument;
+    report: ApplyAiCommandsReport;
+  }>;
+  /** Exact, detached documents to persist before calling applyPreparedAiProposalsBatch. */
+  recoverySnapshots: ApplyAiProposalsReport["recoverySnapshots"];
+}
+
+/** Prepare once so generated topic IDs in durable recovery match the commands actually applied. */
+export function prepareAiProposalsBatch(
+  document: MindmapDocument,
   items: AiProposalItem[],
   coalesceKey = `proposal-batch:${Date.now().toString(36)}`,
   locale: Locale = getLocale(),
-): ApplyAiProposalsReport {
-  const report = emptyProposalReport();
+): PreparedAiProposalsBatch {
+  const prepared: PreparedAiProposalsBatch = { coalesceKey, locale, groups: [], recoverySnapshots: [] };
+  let documentBeforeGroup = structuredClone(document);
   const groups = new Map<string, AiProposalItem[]>();
-  for (const item of items) {
+  for (const item of structuredClone(items)) {
     if (item.status === "accepted" || item.status === "rejected") continue;
     const key = canonical([item.sheetId, item.targetTopicId]);
     const group = groups.get(key) ?? [];
@@ -543,7 +560,11 @@ export function applyAiProposalsBatch(
   }
 
   for (const group of groups.values()) {
-    const before = adapter.getDocument();
+    const before = documentBeforeGroup;
+    const preparedGroup: PreparedAiProposalsBatch["groups"][number] = {
+      items: group, blocked: [], commands: [], before, proposed: before, report: emptyProposalReport(),
+    };
+    prepared.groups.push(preparedGroup);
     const checks = group.map((item) => item.reviewReason === "apply_failed" || item.reviewReason === "changed_after_apply"
       ? { status: "conflict" as const, reason: item.reviewReason } : inspectAiProposal(before, item));
     if (checks.some((check) => check.status !== "pending")) {
@@ -551,7 +572,7 @@ export function applyAiProposalsBatch(
       // An independent target can still be accepted by Accept All.
       group.forEach((item, index) => {
         const check = checks[index];
-        report.outcomes.push({ id: item.id,
+        preparedGroup.blocked.push({ id: item.id,
           status: check.status === "pending" ? "stale" : check.status,
           reason: check.reason ?? "dependency_changed" });
       });
@@ -569,10 +590,27 @@ export function applyAiProposalsBatch(
       // title/note updates retain an old binding and correctly become stale.
       bindCanonicalProposalEvidence(planned, group);
     } catch {
-      report.outcomes.push(...group.map((item) => ({ id: item.id, status: "conflict" as const, reason: "preflight_failed" as const })));
+      preparedGroup.blocked.push(...group.map((item) => ({ id: item.id, status: "conflict" as const, reason: "preflight_failed" as const })));
       continue;
     }
+    preparedGroup.commands = planned.commands;
+    preparedGroup.report = groupReport;
+    preparedGroup.proposed = documentBeforeGroup = planned.getDocument();
+    if (planned.commands.length) prepared.recoverySnapshots.push({
+      proposalIds: group.map((item) => item.id), before, proposed: planned.getDocument(),
+    });
+  }
+  return prepared;
+}
 
+/** Recheck the live document after any persistence await; never restore a whole old document. */
+export function applyPreparedAiProposalsBatch(adapter: SyncAdapter, prepared: PreparedAiProposalsBatch): ApplyAiProposalsReport {
+  const report = emptyProposalReport();
+  const { coalesceKey, locale } = prepared;
+  for (const plan of prepared.groups) {
+    const group = plan.items;
+    if (plan.blocked.length) { report.outcomes.push(...plan.blocked); continue; }
+    const before = adapter.getDocument();
     // Re-check immediately before the single reducer batch. runTransaction groups undo
     // history but does NOT roll back, so it must not be used as an atomicity guarantee.
     if (group.some((item) => inspectAiProposal(adapter.getDocument(), item).status !== "pending")) {
@@ -581,8 +619,8 @@ export function applyAiProposalsBatch(
     }
     let failure: AiProposalIssue | undefined;
     try {
-      const rejected = planned.commands.length > 0 ? adapter.applyCommand(
-        { type: "batch", commands: planned.commands, label: coalesceKey },
+      const rejected = plan.commands.length > 0 ? adapter.applyCommand(
+        { type: "batch", commands: plan.commands, label: coalesceKey },
         { coalesceKey, coalesceWindowMs: null },
       ) : undefined;
       if (rejected) failure = "apply_failed";
@@ -591,20 +629,20 @@ export function applyAiProposalsBatch(
     }
     const after = adapter.getDocument();
     if (!failure && group.some((item) => proposalSourceTaskIssue(after, item) || canonical(proposalSnapshot(after, item.sheetId, item.op)) !==
-      canonical(proposalSnapshot(planned.getDocument(), item.sheetId, item.op)))) {
+      canonical(proposalSnapshot(plan.proposed, item.sheetId, item.op)))) {
       failure = "changed_after_apply";
     }
     if (failure) {
       report.outcomes.push(...group.map((item) => ({ id: item.id, status: "conflict" as const, reason: failure })));
       if (after !== before) {
         report.recoveryRequired = true;
-        report.recoverySnapshots.push({ proposalIds: group.map((item) => item.id), before, proposed: planned.getDocument() });
+        report.recoverySnapshots.push({ proposalIds: group.map((item) => item.id), before, proposed: plan.proposed });
       }
       // Retain the actual canvas, including concurrent edits. Restoring a whole-document
       // snapshot here would erase those edits; the host offers inspection and explicit undo.
       continue;
     }
-    mergeReport(report, groupReport);
+    mergeReport(report, plan.report);
     report.outcomes.push(...group.map((item) => ({ id: item.id, status: "accepted" as const,
       appliedState: proposalSnapshot(after, item.sheetId, item.op) ?? undefined })));
   }
@@ -615,4 +653,13 @@ export function applyAiProposalsBatch(
         : "Some proposals could not be applied. Review the current content and regenerate them.";
   }
   return report;
+}
+
+export function applyAiProposalsBatch(
+  adapter: SyncAdapter,
+  items: AiProposalItem[],
+  coalesceKey = `proposal-batch:${Date.now().toString(36)}`,
+  locale: Locale = getLocale(),
+): ApplyAiProposalsReport {
+  return applyPreparedAiProposalsBatch(adapter, prepareAiProposalsBatch(adapter.getDocument(), items, coalesceKey, locale));
 }

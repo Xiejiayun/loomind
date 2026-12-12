@@ -4,6 +4,7 @@ import {
   Download,
   FileCheck2,
   GitBranch,
+  History,
   ListTree,
   Maximize2,
   MoreHorizontal,
@@ -28,6 +29,8 @@ interface TopToolbarProps {
   onOpenImport?: () => void;
   onOpenExport?: () => void;
   onOpenDecisionBrief?: () => void;
+  onOpenProposalRecovery?: () => void;
+  proposalRecoveryCount?: number;
 }
 
 export const TopToolbar: React.FC<TopToolbarProps> = ({
@@ -41,6 +44,8 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
   onOpenImport,
   onOpenExport,
   onOpenDecisionBrief,
+  onOpenProposalRecovery,
+  proposalRecoveryCount = 0,
 }) => {
   const viewMode = useMindmapStore((s) => s.viewMode);
   const setViewMode = useMindmapStore((s) => s.setViewMode);
@@ -54,6 +59,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
   const undo = useMindmapStore((s) => s.undo);
   const redo = useMindmapStore((s) => s.redo);
   const { t } = useEditorI18n();
+  const proposalRecoveryLabel = `${t.proposalRecovery.title} (${proposalRecoveryCount})`;
 
   const focusCls =
     "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--lm-accent-border)] focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--lm-bg-app)]";
@@ -230,6 +236,12 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
           </button>
         )}
 
+        {onOpenProposalRecovery && <button type="button" onClick={onOpenProposalRecovery}
+          aria-label={proposalRecoveryLabel} title={proposalRecoveryLabel}
+          className={`hidden shrink-0 items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-medium xl:inline-flex ${ghostBtnCls} ${focusCls}`}>
+          <History className="h-3.5 w-3.5 shrink-0"/><span>{proposalRecoveryCount}</span>
+        </button>}
+
         {!readOnly && viewMode === "canvas" && (
           <>
             <div className={dividerCls} aria-hidden="true" />
@@ -272,6 +284,11 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
               <div className="px-2.5 pb-1 pt-1 text-[10px] font-medium uppercase tracking-wider text-[var(--lm-text-muted)]">
                 {t.toolbar.viewSection}
               </div>
+              {onOpenProposalRecovery && <Popover.Close asChild>
+                <button type="button" onClick={onOpenProposalRecovery} aria-label={proposalRecoveryLabel} className={menuItemCls}>
+                  <History className="h-3.5 w-3.5 shrink-0"/><span>{proposalRecoveryLabel}</span>
+                </button>
+              </Popover.Close>}
               {!readOnly && onToggleOutlineSidebar && viewMode === "canvas" && (
                 <Popover.Close asChild>
                   <button

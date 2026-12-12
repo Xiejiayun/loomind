@@ -1,6 +1,10 @@
 import type { CommandRejection, MindmapStructure, TopicShape } from "@loomind/core";
 
 export interface EditorMessages {
+  proposalRecovery: {
+    title: string; description: string; saving: string; loading: string; empty: string;
+    download: string; remove: string; retry: string; unavailable: string; capacity: string; failedApply: string;
+  };
   decisionBrief: {
     title: string; description: string; changed: string; refresh: string; preview: string;
     coverage: (cited: number, required: number, current: number, reviewed: number) => string;
@@ -665,6 +669,7 @@ export interface EditorMessages {
     rejectedBadge: string;
   };
   evidence: {
+    sourceIdentity: string;
     stateNone: string; stateUnbound: string; stateBound: string; stateReviewed: string;
     stateStale: string; stateMissing: string; stateHelp: string; reviewAction: string; reviewConfirm: string; requiredLabel: string;
     drawerAria: string;

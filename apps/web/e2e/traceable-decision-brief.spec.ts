@@ -88,8 +88,15 @@ async function mockSourceAi(page: Page, clarify = true) {
   return { requests, failures };
 }
 
-async function prepareSources(page: Page, origin: string) {
+async function prepareSources(page: Page, origin: string, optIntoPilot = false) {
   await page.goto(`${origin}/app`);
+  if (optIntoPilot) {
+    const consent = page.getByRole("checkbox", { name: "Record pilot events on this device", exact: true });
+    await consent.click();
+    // The checked state is committed only after the opt-in write succeeds.
+    await expect(consent).toBeChecked();
+    await expect(consent).toBeEnabled();
+  }
   await page.getByRole("button", { name: "Add named source", exact: true }).click();
   await page.getByRole("textbox", { name: "Source name", exact: true }).fill("Pilot notes");
   await page.getByRole("textbox", { name: "Paste original text", exact: true }).fill(`${firstQuote}\n\n${omittedQuote}`);
@@ -142,7 +149,7 @@ test("selected originals survive clarification, proposal review, stale edits and
   const owner = "decision-author";
   const page = await cloud.openPage(context, owner);
   const { requests, failures } = await mockSourceAi(page);
-  await prepareSources(page, cloud.origin);
+  await prepareSources(page, cloud.origin, true);
   await expect(chat(page).getByText("Who will review the pilot decision?", { exact: true })).toBeVisible();
   expect(requests).toHaveLength(1);
   expect(failures).toEqual([]);
@@ -213,9 +220,41 @@ test("selected originals survive clarification, proposal review, stale edits and
   await expect(chat(page).getByText(thirdQuote, { exact: true })).toBeVisible();
   expect(requests).toHaveLength(3);
   expect(failures).toEqual([]);
+  await page.evaluate(() => {
+    const original = indexedDB.open;
+    (window as Window & { restoreRecoveryStore?: () => void }).restoreRecoveryStore = () => { indexedDB.open = original; };
+    indexedDB.open = function (name, version) {
+      if (name === "loomind-proposal-recovery-v1") throw new DOMException("Fixture: recovery storage unavailable", "SecurityError");
+      return original.call(indexedDB, name, version);
+    };
+  });
+  await review.getByRole("button", { name: "Accept all", exact: true }).click();
+  const recoveries = page.getByRole("dialog", { name: "Proposal recovery copies", exact: true });
+  await expect(recoveries.getByRole("alert")).toContainText("No proposal was accepted");
+  await expect(topic(page, proposedClaim)).toHaveCount(0);
+  await page.evaluate(() => {
+    const state = window as Window & { restoreRecoveryStore?: () => void };
+    state.restoreRecoveryStore!();
+    delete state.restoreRecoveryStore;
+  });
+  await recoveries.getByRole("button", { name: "Reload copies", exact: true }).click();
+  await expect(recoveries.getByRole("alert")).toHaveCount(0);
+  await recoveries.getByRole("button", { name: "Close dialog", exact: true }).click();
   await review.getByRole("button", { name: "Accept all", exact: true }).click();
   await expect(topic(page, proposedClaim)).toBeVisible();
-  await expect.poll(async () => getTopicEvidenceState((await readDocument()).sheets[0], claim.id).status).toBe("bound");
+  await expect.poll(async () => {
+    const sheet = (await readDocument()).sheets[0];
+    return { title: richTextToPlainText(collectAllTopics(sheet).get(claim.id)!.title), status: getTopicEvidenceState(sheet, claim.id).status };
+  }).toEqual({ title: proposedClaim, status: "bound" });
+  await page.reload();
+  await expect(topic(page, proposedClaim)).toBeVisible();
+  await page.getByRole("button", { name: "Proposal recovery copies (1)", exact: true }).click();
+  const recovery = JSON.parse((await download(page, recoveries.getByRole("button", { name: "Download copy", exact: true }), testInfo)).toString("utf8")) as {
+    snapshots: Array<{ before: MindmapDocument; proposed: MindmapDocument }>;
+  };
+  expect(JSON.stringify(recovery.snapshots[0].before)).toContain(initialClaim);
+  expect(JSON.stringify(recovery.snapshots[0].proposed)).toContain(proposedClaim);
+  await recoveries.getByRole("button", { name: "Close dialog", exact: true }).click();
 
   await editTitle(page, proposedClaim, editedClaim);
   await topic(page, editedClaim).getByRole("button", { name: "Inspect source provenance & citations" }).click();
@@ -274,6 +313,117 @@ test("selected originals survive clarification, proposal review, stale edits and
     expect(backupBytes.toString("utf8")).not.toContain(omittedQuote);
     expect(requests).toHaveLength(3);
     expect(failures).toEqual([]);
+  } finally { await otherContext.close(); }
+  await page.getByRole("dialog", { name: "Deliver decision brief", exact: true }).getByRole("button", { name: "Close dialog", exact: true }).click();
+  await page.getByRole("link", { name: "Loomind Home", exact: true }).click();
+  const log = JSON.parse((await download(page, page.getByRole("button", { name: "Export pilot log", exact: true }), testInfo)).toString("utf8")) as {
+    events: Array<{ type: string; format?: string }>; usageCost: null;
+  };
+  expect(log.usageCost).toBeNull();
+  expect(log.events.map((event) => event.type)).toEqual(expect.arrayContaining([
+    "sources_preflighted", "task_started", "generation_completed", "evidence_opened", "proposal_accepted", "deliverable_completed",
+  ]));
+  expect(log.events.filter((event) => event.type === "deliverable_completed").map((event) => event.format)).toEqual(["memo", "pitch", "backup"]);
+  for (const secret of [owner, question, firstQuote, rootTitle, "Pilot notes", receiptToken, omittedQuote]) expect(JSON.stringify(log)).not.toContain(secret);
+  await page.getByRole("button", { name: "Disable and delete pilot log", exact: true }).click();
+  await expect(page.getByRole("checkbox", { name: "Record pilot events on this device", exact: true })).not.toBeChecked();
+});
+
+test("an invited private reviewer reads original evidence and exports a frozen brief using keyboard navigation", async ({ cloud, context, browser }, testInfo) => {
+  test.setTimeout(120_000);
+  const writer = await cloud.openPage(context, "private-brief-author");
+  const { requests } = await mockSourceAi(writer, false);
+  await prepareSources(writer, cloud.origin);
+  await expect(topic(writer, initialClaim)).toBeVisible();
+  await expect.poll(async () => {
+    const response = await writer.request.get(`${cloud.origin}/api/mindmaps/${requests[0].sourceTask!.mapId}`, { headers: { "X-Loomind-Owner": "private-brief-author" } });
+    return JSON.stringify((await response.json()).document);
+  }).toContain(initialClaim);
+  await writer.getByRole("button", { name: "Share", exact: true }).click();
+  const sharing = writer.getByRole("dialog", { name: "Share Mind Map", exact: true });
+  await sharing.getByRole("button", { name: /^Can view/i }).click();
+  await sharing.getByRole("button", { name: "Create Invite Link", exact: true }).click();
+  const invitation = await sharing.locator("#lm-share-url").inputValue();
+  const viewerContext = await browser.newContext({ ...desktop, viewport: { width: 390, height: 844 } });
+  try {
+    const viewer = await cloud.openPage(viewerContext, "private-brief-reviewer");
+    const writes: string[] = [];
+    viewer.on("request", (request) => {
+      if (request.method() === "POST" && new URL(request.url()).pathname === "/api/ai/stream") writes.push(request.url());
+    });
+    await viewer.goto(invitation);
+    await viewer.getByRole("button", { name: "Accept invite", exact: true }).click();
+    const brief = viewer.getByRole("dialog", { name: "Deliver decision brief", exact: true });
+    await expect(brief).toBeVisible();
+    await expect(brief.locator("pre")).toContainText(firstQuote);
+    const preview = await brief.locator("pre").innerText();
+    const memo = (await download(viewer, brief.getByRole("button", { name: "Memo (.md)", exact: true }), testInfo)).toString("utf8");
+    expect(memo).toBe(preview);
+    await brief.getByRole("checkbox").check();
+    const pptx = unzipSync(await download(viewer, brief.getByRole("button", { name: "Pitch (.pptx)", exact: true }), testInfo));
+    const notes = Object.entries(pptx).filter(([name]) => /^ppt\/notesSlides\/notesSlide\d+\.xml$/.test(name))
+      .map(([, bytes]) => strFromU8(bytes)).join("\n");
+    expect(notes).toContain(firstQuote);
+    expect(notes).not.toContain(fakeQuote);
+    await brief.screenshot({ path: testInfo.outputPath("private-viewer-390.png") });
+    await viewer.keyboard.press("Escape");
+    await expect(brief).toBeHidden();
+    const evidenceButton = topic(viewer, initialClaim).getByRole("button", { name: "Inspect source provenance & citations" });
+    await evidenceButton.focus();
+    await viewer.keyboard.press("Enter");
+    const drawer = viewer.getByRole("dialog", { name: "Topic evidence and provenance drawer", exact: true });
+    await expect(drawer.getByText(firstQuote, { exact: true })).toBeVisible();
+    await expect(drawer.getByRole("checkbox")).toHaveCount(0);
+    await viewer.keyboard.press("Escape");
+    await expect(drawer).toBeHidden();
+    await expect(evidenceButton).toBeFocused();
+    const deliver = viewer.getByRole("button", { name: "Deliver decision brief", exact: true });
+    await deliver.focus();
+    await viewer.keyboard.press("Enter");
+    await expect(brief).toBeVisible();
+    await viewer.keyboard.press("Escape");
+    await expect(deliver).toBeFocused();
+    await expect(viewer.locator(".ProseMirror[contenteditable=true]")).toHaveCount(0);
+    await expect(viewer.getByRole("button", { name: "Format", exact: true })).toHaveCount(0);
+    expect(writes).toEqual([]);
+  } finally { await viewerContext.close(); }
+});
+
+test("a concurrent manual edit prevents accepting an older source proposal", async ({ cloud, context, browser }) => {
+  test.setTimeout(100_000);
+  const owner = "decision-concurrent";
+  const page = await cloud.openPage(context, owner);
+  const { requests } = await mockSourceAi(page, false);
+  await prepareSources(page, cloud.origin);
+  await expect(topic(page, initialClaim)).toBeVisible();
+  const id = requests[0].sourceTask!.mapId;
+  await expect.poll(async () => {
+    const response = await page.request.get(`${cloud.origin}/api/mindmaps/${id}`, { headers: { "X-Loomind-Owner": owner } });
+    return JSON.stringify((await response.json()).document);
+  }).toContain(initialClaim);
+  await chat(page).getByRole("textbox").fill("Revise the approval and attach the checklist owner.");
+  await chat(page).getByRole("button", { name: "Send", exact: true }).click();
+  const review = page.getByRole("region", { name: "AI proposal review bar", exact: true });
+  await expect(review.getByText("2 pending changes", { exact: true })).toBeVisible();
+  const otherContext = await browser.newContext(desktop);
+  const manualTitle = "Keep the pilot paused pending security review";
+  try {
+    const other = await cloud.openPage(otherContext, owner);
+    await other.goto(`${cloud.origin}/app/mindmaps/${id}`);
+    await expect(topic(other, initialClaim)).toBeVisible();
+    await editTitle(other, initialClaim, manualTitle);
+    await expect(topic(page, manualTitle)).toBeVisible({ timeout: 35_000 });
+    await expect(review.getByRole("status")).toHaveText("Content changed: 2");
+    await expect(review.getByRole("button", { name: "Accept all", exact: true })).toBeDisabled();
+    await expect(topic(page, proposedClaim)).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Proposal recovery copies (0)", exact: true })).toBeVisible();
+    await review.getByRole("button", { name: "Reject all", exact: true }).click();
+    await expect(review).toBeHidden();
+    const response = await page.request.get(`${cloud.origin}/api/mindmaps/${id}`, { headers: { "X-Loomind-Owner": owner } });
+    const saved = (await response.json()).document as MindmapDocument;
+    const claim = [...collectAllTopics(saved.sheets[0]).values()].find((node) => richTextToPlainText(node.title) === manualTitle)!;
+    expect(claim.provenance!.citations![0].quote).toBe(firstQuote);
+    expect(getTopicEvidenceState(saved.sheets[0], claim.id).status).toBe("stale");
   } finally { await otherContext.close(); }
 });
 

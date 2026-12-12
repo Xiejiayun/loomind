@@ -5,6 +5,8 @@ import { getWebMessages } from "../i18n.js";
 import { DRAFT_LIMIT, LIVE_HEADER, LIVE_KNOWN_HEADER, MAP_ID, OWNER_HEADER, type CloudDraft, type LiveCheckpoint, type MindmapSummary } from "./shared.js";
 
 const DOCUMENT_TIMEOUT_MS = 60_000;
+// Compatibility declaration, not authorization. Editor access and revision are still checked.
+const DOCUMENT_FEATURE_HEADERS = { "X-Loomind-Document-Features": "source-evidence-v1" };
 
 export class CloudError extends Error {
   constructor(readonly status: number, message: string) { super(message); }
@@ -89,7 +91,7 @@ function parseCloudDraft(data: unknown): CloudDraft {
 }
 
 export async function seedCloud(owner: string, id: string, revision: number, checkpoint: LiveCheckpoint) {
-  const data = await request(owner, id, { method: "PUT", headers: { "Content-Type": "application/json", "If-Match": `"${revision}"`, [LIVE_HEADER]: "seed" }, body: JSON.stringify({ checkpoint }) });
+  const data = await request(owner, id, { method: "PUT", headers: { "Content-Type": "application/json", "If-Match": `"${revision}"`, [LIVE_HEADER]: "seed", ...DOCUMENT_FEATURE_HEADERS }, body: JSON.stringify({ checkpoint }) });
   const record = asRecord(data);
   if (record?.revision !== revision || record.room !== checkpoint.room) throw new CloudError(502, getWebMessages().errors.cloudNoAck);
 }
@@ -122,7 +124,7 @@ export async function writeCloud(owner: string, id: string, revision: number, do
   if (body.length * 3 > DRAFT_LIMIT && new Blob([body]).size > DRAFT_LIMIT) {
     throw new CloudError(413, getWebMessages().errors.draftSizeLimit);
   }
-  const headers: Record<string, string> = { "Content-Type": "application/json", "If-Match": `"${revision}"` };
+  const headers: Record<string, string> = { "Content-Type": "application/json", "If-Match": `"${revision}"`, ...DOCUMENT_FEATURE_HEADERS };
   if (checkpoint) headers[LIVE_HEADER] = "1";
   if (revision === 0 && workspaceId) headers["X-Loomind-Workspace"] = workspaceId;
   const payload = checkpoint

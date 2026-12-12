@@ -51,6 +51,18 @@ describe("evidence drawer review semantics", () => {
     expect(html).not.toContain('type="checkbox"');
   });
 
+  it("shows the canonical source identity and version in read-only citation details", () => {
+    const { topic, sheet } = fixture();
+    topic.provenance!.evidenceBinding = createTopicEvidenceBinding(sheet, topic.id, { kind: "generated",
+      sources: [{ citationId: "p1", passageId: "p1", sourceId: "source-interview", versionId: "version-original" }],
+    })!;
+    const html = render({ topic, readOnly: true });
+    expect(html).toContain("source-interview");
+    expect(html).toContain("version-original");
+    expect(html).toContain(messages.sourceIdentity);
+    expect(html).not.toContain(messages.reviewAction);
+  });
+
   it("lets an uncited claim enter the evidence-required denominator", () => {
     const html = render({ topic: createTopic("uncited", "An unsupported assumption") });
     expect(html).toContain(messages.stateNone);

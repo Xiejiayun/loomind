@@ -53,6 +53,7 @@ import {
   type UserIntentHints,
 } from "@loomind/ai";
 import type { AiChatMessage, AiChatPersistence, AiSourceTaskSession, EditorAiRuntime, InitialAiPayload } from "../ai-runtime.js";
+import { emitCompletedDecisionGeneration, emitDecisionTaskEvent, type DecisionTaskEventSink } from "../decision-task-events.js";
 import { ProposalReviewDetails } from "./ProposalReviewDetails.js";
 import { useMindmapStore, useMindmapStoreApi } from "../context.js";
 import { useEditorI18n } from "../i18n.js";
@@ -105,6 +106,7 @@ interface ExecutePromptExtras {
 }
 
 interface AiChatPanelProps {
+  onDecisionTaskEvent?: DecisionTaskEventSink;
   open: boolean;
   isDark: boolean;
   layout: MindmapLayoutResult;
@@ -143,6 +145,7 @@ function upsertStepList(list: AiExecutionStep[] | undefined, next: AiExecutionSt
 }
 
 export const AiChatPanel: React.FC<AiChatPanelProps> = ({
+  onDecisionTaskEvent,
   open,
   isDark,
   layout,
@@ -495,6 +498,15 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
     const scopedMessages = activeSource
       ? messagesRef.current.filter((message) => message.sourceTaskId === activeSource.task.taskId)
       : messagesRef.current;
+    const attemptStartedAt = performance.now();
+    if (activeSource && scopedMessages.length === 0) {
+      emitDecisionTaskEvent(onDecisionTaskEvent, { type: "task_started", taskId: activeSource.task.taskId,
+        sourceCount: activeSource.task.sources.length, passageCount: activeSource.sourcePassages.length,
+        sourceMode: activeSource.task.mode });
+    }
+    if (activeSource && extras?.approvedOutline) {
+      emitDecisionTaskEvent(onDecisionTaskEvent, { type: "outline_confirmed", taskId: activeSource.task.taskId });
+    }
     const history = buildMultiTurnChatHistory(scopedMessages, activeSource ? undefined : pendingProposals);
     const effectiveSourcePassages =
       sliced.sourcePassages && sliced.sourcePassages.length > 0
@@ -659,6 +671,8 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
 
       // The SDK result contains every delta; a queued preview must not overwrite it.
       deltaBuffer.dispose();
+      if (activeSource) emitCompletedDecisionGeneration(onDecisionTaskEvent, activeSource.task.taskId,
+        result, Math.round(performance.now() - attemptStartedAt));
       if (result.proposals && result.proposals.length > 0) {
         onAddProposals?.(result.proposals);
       }
@@ -702,6 +716,14 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
       persistSnapshot(nextMessages);
     } catch (err) {
       deltaBuffer.dispose();
+      if (activeSource) {
+        const code = err instanceof AiClientError ? err.code : undefined;
+        const cancelled = code === "ABORTED" || controller.signal.aborted;
+        emitDecisionTaskEvent(onDecisionTaskEvent, { type: "generation_failed", taskId: activeSource.task.taskId,
+          durationMs: Math.round(performance.now() - attemptStartedAt), outcome: cancelled ? "cancelled" : "failed",
+          failure: cancelled ? "cancelled" : code === "SOURCE_BUDGET_EXCEEDED" ? "budget"
+            : code?.startsWith("SOURCE_") ? "source_unavailable" : code?.startsWith("UPSTREAM_") ? "provider" : "other" });
+      }
       if (!mountedRef.current) return;
       if (err instanceof AiClientError && err.code === "ABORTED") {
         const curSheet = storeApi.getState().doc.sheets.find((s) => s.id === sheet.id) ?? sheet;

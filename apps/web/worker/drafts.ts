@@ -20,6 +20,7 @@ import {
 import { invalidatePublicLinkKv, syncPublicLinkKv } from "./public-links.js";
 import { knownRevision, snapshotResponse } from "./snapshot-response.js";
 import type { RequestMetrics } from "./metrics.js";
+import { assertCompatibleDocumentWrite } from "./document-compatibility.js";
 
 const workspaceHeader = "X-Loomind-Workspace";
 const MAX_REVISIONS_PER_MAP = 20;
@@ -155,8 +156,10 @@ export async function handleDraft(
   const checkpoint = live ? parseCheckpoint((input as { checkpoint?: unknown } | null)?.checkpoint) : undefined;
   const token = crypto.randomUUID();
   if ((revision === 0 || live === "seed") && checkpoint && checkpoint.cursor !== 0) throw new HttpError(422, "初始协作快照的游标必须为零。");
-  const preparedCheckpoint = await prepareCheckpoint(env, checkpoint);
-  if (live === "seed" && preparedCheckpoint) {
+  if (live === "seed" && checkpoint) {
+    await assertCompatibleDocumentWrite(request, env, db, subject, id, revision);
+    const preparedCheckpoint = await prepareCheckpoint(env, checkpoint);
+    if (!preparedCheckpoint) throw new HttpError(422, "协作快照格式无效。");
     const liveSha = preparedCheckpoint.mode === "blob" ? preparedCheckpoint.blob.sha256 : null;
     const [claimed] = await db.batch([
       db.prepare(`
@@ -199,6 +202,8 @@ export async function handleDraft(
     throw error;
   }
 
+  await assertCompatibleDocumentWrite(request, env, db, subject, id, revision, parsedDoc.sheets);
+  const preparedCheckpoint = await prepareCheckpoint(env, checkpoint);
   const packed = await packDocument(env, document, title);
   const { stored, indexTitle, bytes } = packed;
   const liveRoom = preparedCheckpoint?.room ?? null;

@@ -1,6 +1,20 @@
 import type { DeepPartial, EditorMessages } from "./types.js";
 
 export const overrides: DeepPartial<EditorMessages> = {
+  proposalRecovery: {
+    title: "제안 복구 사본",
+    description: "수락 전 내용과 제안 내용을 이 브라우저에만 저장합니다. 지도당 최대 5개, 총 16 MiB입니다. 한도에 도달하면 이전 사본을 다운로드한 뒤 삭제하세요. 로그아웃하거나 브라우저 데이터를 지우면 사본이 삭제됩니다. 자동 복원이나 자동 삭제는 하지 않습니다.",
+    saving: "복구 사본 저장 중…",
+    loading: "복구 사본 불러오는 중…",
+    empty: "복구 사본이 없습니다.",
+    download: "사본 다운로드",
+    remove: "사본 삭제",
+    retry: "다시 불러오기",
+    unavailable: "복구 사본을 저장하거나 읽을 수 없어 제안을 수락하지 않았습니다. 브라우저 저장소를 확인한 후 다시 시도하세요.",
+    capacity: "5개 또는 16 MiB 한도에 도달해 제안을 수락하지 않았습니다. 이전 사본을 다운로드하고 삭제하세요. 사본 하나가 너무 크면 한 번에 수락하는 변경을 줄이세요.",
+    failedApply: "변경이 완료되지 않았습니다. 캔버스를 확인하고 변경 전 및 제안 사본을 다운로드한 후 필요하면 실행을 취소하세요. 새로고침 후에도 사본은 유지되며 현재 지도를 자동으로 덮어쓰지 않습니다.",
+  },
+  evidence: { sourceIdentity: "출처 식별 정보 및 버전" },
   rejections: { STALE_PITCH_EDIT: "편집 중에 슬라이드가 변경되었습니다. 변경 내용이 저장되지 않았습니다. 최신 내용을 확인한 후 다시 시도하세요." },
   closeDialog: "대화상자 닫기",
   cancel: "취소",
