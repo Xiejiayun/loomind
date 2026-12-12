@@ -428,4 +428,61 @@ describe("Audit hardening: quality, stream-patcher, SSE, partial JSON, commands,
     expect(rootChildren[0].children[0].children).toHaveLength(1);
     expect(richTextToPlainText(rootChildren[0].children[0].children[0].title)).toBe("Nested Level 2");
   });
+
+  it("skips redundant client Stage 3 repair when Worker signals qualityRepaired and deduplicates unchanged branch steps across frames", async () => {
+    const doc = createDocument([createSheet("s1", "Map", createTopic("root", "Map"))]);
+    const adapter = new LocalImmerSyncAdapter(doc);
+    const stepEvents: Array<{ id: string; title: string; count?: number }> = [];
+    const transport = createHttpAiTransport("/api/ai/stream", async () =>
+      sseResponse([
+        `event: map_patch\ndata: ${JSON.stringify({
+          partial: {
+            title: "Cloud Architecture",
+            root: {
+              title: "Cloud Architecture",
+              children: [
+                { title: "Compute", children: [{ title: "Workers" }] },
+              ],
+            },
+          },
+        })}\n\n`,
+        `event: map_patch\ndata: ${JSON.stringify({
+          partial: {
+            title: "Cloud Architecture",
+            root: {
+              title: "Cloud Architecture",
+              children: [
+                { title: "Compute", children: [{ title: "Workers" }] },
+                { title: "Storage", children: [{ title: "D1" }] },
+              ],
+            },
+          },
+          qualityRepaired: true,
+        })}\n\n`,
+        `event: done\ndata: ${JSON.stringify({ summary: "Cloud Architecture", appliedCount: 2, qualityRepaired: true })}\n\n`,
+      ]),
+    );
+
+    const execRes = await executeRemoteAiStream({
+      adapter,
+      sheetId: "s1",
+      intent: "generate_map",
+      prompt: "Cloud Architecture",
+      locale: "en",
+      transport,
+      tier: "pro",
+      onEvent: (ev) => {
+        if (ev.event === "step" && ev.data.id.startsWith("branch-")) {
+          stepEvents.push({ id: ev.data.id, title: ev.data.title, count: ev.data.count });
+        }
+      },
+    });
+
+    expect(execRes.qualityReport).toMatchObject({ score: 100, passed: true, repairedCount: 0 });
+    // "Compute" branch appeared unchanged in frame 1 & frame 2 -> emitted only ONCE instead of twice!
+    const computeSteps = stepEvents.filter((s) => s.title.includes("Compute"));
+    const storageSteps = stepEvents.filter((s) => s.title.includes("Storage"));
+    expect(computeSteps).toHaveLength(1);
+    expect(storageSteps).toHaveLength(1);
+  });
 });

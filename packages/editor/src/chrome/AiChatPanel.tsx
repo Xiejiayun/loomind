@@ -218,16 +218,17 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
     if (prevDocRef.current === doc) return;
     prevDocRef.current = doc;
     docVersionRef.current += 1;
+    // Skip redundant React re-renders of the entire chat panel on every streaming doc patch;
+    // docVersion is synced once when the AI turn finishes.
+    if (aiMutatingRef.current) return;
     const nextVer = docVersionRef.current;
     setDocVersion(nextVer);
-    if (!aiMutatingRef.current) {
-      // Manual edit detected: dismiss latest pivot chips
-      const latestPivotMsg = [...messagesRef.current]
-        .reverse()
-        .find((m) => m.role === "assistant" && (m.pivotSuggestions?.length ?? 0) > 0);
-      if (latestPivotMsg) {
-        setPivotsDismissedForMsgId(latestPivotMsg.id);
-      }
+    // Manual edit detected: dismiss latest pivot chips
+    const latestPivotMsg = [...messagesRef.current]
+      .reverse()
+      .find((m) => m.role === "assistant" && (m.pivotSuggestions?.length ?? 0) > 0);
+    if (latestPivotMsg) {
+      setPivotsDismissedForMsgId(latestPivotMsg.id);
     }
   }, [doc]);
 
@@ -386,11 +387,27 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
     setIgnoreSelection(false);
   }, [selectedTopicKey]);
 
+  const scrollRafRef = useRef<number | null>(null);
   useEffect(() => {
-    if (listRef.current) {
-      listRef.current.scrollTop = listRef.current.scrollHeight;
-    }
+    if (!listRef.current) return;
+    if (scrollRafRef.current !== null) return;
+    const schedule = typeof requestAnimationFrame === "function"
+      ? requestAnimationFrame
+      : (cb: FrameRequestCallback) => setTimeout(() => cb(0), 0) as unknown as number;
+    scrollRafRef.current = schedule(() => {
+      scrollRafRef.current = null;
+      if (listRef.current) {
+        listRef.current.scrollTop = listRef.current.scrollHeight;
+      }
+    });
   }, [messages]);
+
+  useEffect(() => () => {
+    if (scrollRafRef.current !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(scrollRafRef.current);
+      scrollRafRef.current = null;
+    }
+  }, []);
 
   useEffect(() => {
     if (open && !readOnly) {
@@ -557,7 +574,46 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
         prev.map((m) => (m.id === assistantMsgId ? { ...m, content: text } : m)),
       );
     });
+    const pendingStepsQueue: AiExecutionStep[] = [];
+    let stepFlushRaf: number | null = null;
+    const flushPendingSteps = () => {
+      if (stepFlushRaf !== null) {
+        if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(stepFlushRaf);
+        stepFlushRaf = null;
+      }
+      if (pendingStepsQueue.length === 0) return;
+      const batch = pendingStepsQueue.splice(0, pendingStepsQueue.length);
+      if (!mountedRef.current || controller.signal.aborted) return;
+      updateMessages((prev) =>
+        prev.map((m) => {
+          if (m.id !== assistantMsgId) return m;
+          let steps = m.steps;
+          for (const st of batch) steps = upsertStepList(steps, st);
+          return { ...m, steps };
+        }),
+      );
+    };
+    const disposeStepBuffer = () => {
+      if (stepFlushRaf !== null) {
+        if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(stepFlushRaf);
+        stepFlushRaf = null;
+      }
+      pendingStepsQueue.length = 0;
+    };
+    const scheduleStepUpdate = (step: AiExecutionStep) => {
+      pendingStepsQueue.push(step);
+      if (stepFlushRaf !== null) return;
+      if (typeof requestAnimationFrame === "function") {
+        stepFlushRaf = requestAnimationFrame(() => {
+          stepFlushRaf = null;
+          flushPendingSteps();
+        });
+      } else {
+        flushPendingSteps();
+      }
+    };
     controller.signal.addEventListener("abort", deltaBuffer.dispose, { once: true });
+    controller.signal.addEventListener("abort", disposeStepBuffer, { once: true });
 
     const effectiveReviewMode = explicitReviewMode === null && activeSource && intent !== "generate_map" && onAddProposals ? true : shouldAutoEnableSpatialDiff({
       intent,
@@ -609,11 +665,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
           prev.map((m) => (m.id === assistantMsgId ? { ...m, plan: ev.data } : m)),
         );
       } else if (ev.event === "step") {
-        updateMessages((prev) =>
-          prev.map((m) =>
-            m.id === assistantMsgId ? { ...m, steps: upsertStepList(m.steps, ev.data) } : m,
-          ),
-        );
+        scheduleStepUpdate(ev.data);
       } else if (ev.event === "message_delta" && ev.data.delta) {
         deltaBuffer.append(ev.data.delta);
       } else if (ev.event === "map_patch") {
@@ -670,6 +722,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
       });
 
       // The SDK result contains every delta; a queued preview must not overwrite it.
+      flushPendingSteps();
       deltaBuffer.dispose();
       if (activeSource) emitCompletedDecisionGeneration(onDecisionTaskEvent, activeSource.task.taskId,
         result, Math.round(performance.now() - attemptStartedAt));
@@ -715,6 +768,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
       updateMessages(nextMessages);
       persistSnapshot(nextMessages);
     } catch (err) {
+      flushPendingSteps();
       deltaBuffer.dispose();
       if (activeSource) {
         const code = err instanceof AiClientError ? err.code : undefined;
@@ -785,11 +839,14 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
         persistSnapshot(nextMessages);
       }
     } finally {
+      disposeStepBuffer();
       deltaBuffer.dispose();
       controller.signal.removeEventListener("abort", deltaBuffer.dispose);
+      controller.signal.removeEventListener("abort", disposeStepBuffer);
       if (abortRef.current === controller) abortRef.current = null;
       if (mountedRef.current) {
         setBusy(false);
+        setDocVersion(docVersionRef.current);
       }
       onAiStreamingChange?.({ active: false, mode: null });
       // Release aiMutating flag after React finishes committing the final doc state

@@ -5,6 +5,30 @@ interface SseFrame {
   data: string;
 }
 
+/** Zero-allocation exact UTF-8 byte counter matching TextEncoder semantics (including surrogate pairs). */
+export function utf8ByteLength(text: string): number {
+  let bytes = 0;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code <= 0x7f) {
+      bytes += 1;
+    } else if (code <= 0x7ff) {
+      bytes += 2;
+    } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+      const next = text.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        i += 1;
+      } else {
+        bytes += 3;
+      }
+    } else {
+      bytes += 3;
+    }
+  }
+  return bytes;
+}
+
 /** Reads SSE lines independently of network chunk and UTF-8 character boundaries. */
 export async function* readSseFrames(
   body: ReadableStream<Uint8Array>,
@@ -12,7 +36,6 @@ export async function* readSseFrames(
   limits: { responseBytes: number; frameBytes: number } = AI_STREAM_LIMITS,
 ): AsyncGenerator<SseFrame> {
   const decoder = new TextDecoder();
-  const encoder = new TextEncoder();
   let line = "";
   let frameBytes = 0;
   let skipLf = false;
@@ -20,7 +43,8 @@ export async function* readSseFrames(
   let data: string[] = [];
 
   function appendLine(part: string) {
-    frameBytes += encoder.encode(part).byteLength;
+    if (!part) return;
+    frameBytes += utf8ByteLength(part);
     if (frameBytes > limits.frameBytes) throw outputLimitError();
     line += part;
   }

@@ -1,6 +1,6 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { WorkerAiRequest } from "../worker/ai-providers.js";
-import { searchWithProGateway } from "../worker/ai-search.js";
+import { clearSearchCache, searchWithProGateway } from "../worker/ai-search.js";
 
 const env = {
   PRO_LLM_BASE_URL: "https://gateway.example/v1/",
@@ -30,7 +30,12 @@ function useFakeSearchClock() {
   });
 }
 
+beforeEach(() => {
+  clearSearchCache();
+});
+
 afterEach(() => {
+  clearSearchCache();
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -57,7 +62,13 @@ describe("mandatory Pro gateway search", () => {
     vi.stubGlobal("fetch", fetch);
     const emit = vi.fn();
     const result = await searchWithProGateway(env, request, emit, signal, { researchMode: "off" });
-    await searchWithProGateway(env, request, emit, signal, { researchMode: "off" });
+    // Second identical standard call hits the in-isolate TTL cache at $0 cost (no extra upstream fetch)
+    const cachedResult = await searchWithProGateway(env, request, emit, signal, { researchMode: "off" });
+    expect(cachedResult.webCacheHit).toBe(true);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    // Explicit bypassCache forces a fresh upstream search
+    const freshResult = await searchWithProGateway(env, request, emit, signal, { researchMode: "off", bypassCache: true });
+    expect(freshResult.webCacheHit).toBe(false);
     expect(fetch).toHaveBeenCalledTimes(2);
     const [url, init] = fetch.mock.calls[0];
     expect(url).toBe("https://gateway.example/v1/responses");

@@ -9,10 +9,15 @@ const MAX_X_SOURCES = 4;
 const MAX_DESCRIPTION_CHARS = 2_000;
 const MAX_STEP_DESCRIPTION_CHARS = 400;
 const MAX_STEP_BRIEF_CHARS = 2_000;
-const MAX_RESEARCH_BRIEF_CHARS = 3_600;
+const STANDARD_MAX_RESEARCH_BRIEF_CHARS = 1_800;
+const DEEP_MAX_RESEARCH_BRIEF_CHARS = 3_600;
 const GPT_SEARCH_TIMEOUT_MS = 60_000;
 const GROK_SEARCH_TIMEOUT_MS = 120_000;
 const SEARCH_RESPONSE_BYTES = 384 * 1024;
+const SEARCH_CACHE_TTL_MS = 20 * 60 * 1000;
+const SEARCH_CACHE_TTL_SEC = 20 * 60;
+const SEARCH_CACHE_MAX_ENTRIES = 128;
+const SEARCH_CACHE_VERSION = "v1";
 const SEARCH_TERMINAL_EVENTS = new Set(["response.completed", "response.failed", "response.incomplete", "error"]);
 const X_SEARCH_TOOLS = new Set(["x_search", "x_keyword_search", "x_semantic_search"]);
 
@@ -64,6 +69,40 @@ const AUTHORITATIVE_DOCS_HOSTS = new Set([
   "platform.openai.com",
   "docs.anthropic.com",
   "arxiv.org",
+  "nature.com",
+  "science.org",
+  "ieee.org",
+  "acm.org",
+  "britannica.com",
+  "wikipedia.org",
+  "en.wikipedia.org",
+  "zh.wikipedia.org",
+  "nasa.gov",
+  "science.nasa.gov",
+  "moma.org",
+  "metmuseum.org",
+  "nga.gov",
+  "nationalgallery.org.uk",
+  "vangoghmuseum.nl",
+  "louvre.fr",
+  "dpm.org.cn",
+  "britishmuseum.org",
+  "musee-orangerie.fr",
+  "artic.edu",
+]);
+
+const LOW_SIGNAL_SEO_HOSTS = new Set([
+  "pinterest.com",
+  "pinterest.co.uk",
+  "slideshare.net",
+  "scribd.com",
+  "chegg.com",
+  "coursehero.com",
+  "baidu.com",
+  "baijiahao.baidu.com",
+  "sohu.com",
+  "163.com",
+  "360doc.com",
 ]);
 
 const COMMUNITY_HOSTS = new Set([
@@ -119,9 +158,11 @@ const DIRECT_IMAGE_HOSTS = new Set([
 ]);
 const IMAGE_FORMAT_QUERY_RE = /[?&](?:fm|format)=(?:jpe?g|png|webp|gif)\b/i;
 const IMAGE_CDN_SUBDOMAIN_RE = /^(?:images|img|cdn)\./i;
-const LOW_QUALITY_IMAGE_PATH_RE = /(?:^|\/)(?:favicon(?:\.[^/?#]*)?|apple-touch-icon[^/?#]*|android-chrome[^/?#]*|mstile[^/?#]*|sprite(?:s|sheet)?[^/?#]*|blank|spacer|pixel|tracking|beacon|1x1)(?:\.[a-z0-9]+)?$/i;
+const LOW_QUALITY_IMAGE_PATH_RE = /(?:^|\/)(?:favicon(?:\.[^/?#]*)?|apple-touch-icon[^/?#]*|android-chrome[^/?#]*|mstile[^/?#]*|sprite(?:s|sheet)?[^/?#]*|blank|spacer|pixel|tracking|beacon|1x1|logo[-_.]?(?:dark|light|white|black|small|header|footer)?|watermark|placeholder|no[-_]?image|default[-_]?avatar)(?:\.[a-z0-9]+)?$/i;
 const LOW_QUALITY_IMAGE_EXT_RE = /\.(?:ico|svg|cur)(?:[?#]|$)/i;
-const LOW_QUALITY_IMAGE_SEGMENT_RE = /\/(?:favicons?|avatars?|sprites?|emojis?|badges?|icons?)\//i;
+const LOW_QUALITY_IMAGE_SEGMENT_RE = /\/(?:favicons?|avatars?|sprites?|emojis?|badges?|icons?|banners?|ads?|advert(?:s|ising)?|trackers?)\//i;
+const LOW_QUALITY_IMAGE_HOST_RE = /^(?:pixel|track|tracking|metrics|analytics|ads|adservice|doubleclick)\./i;
+const LOW_QUALITY_IMAGE_DIM_PATH_RE = /(?:^|[/_-])(\d{1,4})x(\d{1,4})(?:[/_.-]|$)/i;
 const IMAGE_DEDUPE_VARIANT_PARAMS = new Set([
   "w", "width", "h", "height", "size", "s", "q", "quality",
   "dpr", "fit", "crop", "auto", "fm", "format", "resize", "scale", "zoom",
@@ -310,17 +351,34 @@ export function isPublicHttpsImageUrl(rawUrl: string): boolean {
 export function isLowQualityImageUrl(rawUrl: string): boolean {
   try {
     const parsed = new URL(rawUrl);
+    const hostname = parsed.hostname.toLowerCase();
     const pathname = parsed.pathname.toLowerCase();
+    if (LOW_QUALITY_IMAGE_HOST_RE.test(hostname)) return true;
     if (LOW_QUALITY_IMAGE_EXT_RE.test(pathname)) return true;
     if (LOW_QUALITY_IMAGE_PATH_RE.test(pathname)) return true;
     if (LOW_QUALITY_IMAGE_SEGMENT_RE.test(pathname)) return true;
-    // Filter explicit tiny thumbnails/icons (e.g. ?w=32 or ?size=48)
+    // Filter explicit tiny thumbnails/icons or extreme aspect-ratio banners (e.g. ?w=32 or ?w=1200&h=80)
+    let explicitWidth: number | undefined;
+    let explicitHeight: number | undefined;
     for (const key of ["w", "width", "h", "height", "size", "s"]) {
       const val = parsed.searchParams.get(key);
-      if (val && /^\d{1,3}$/.test(val)) {
+      if (val && /^\d{1,4}$/.test(val)) {
         const px = Number(val);
         if (px > 0 && px < 100) return true;
+        if (key === "w" || key === "width") explicitWidth = px;
+        if (key === "h" || key === "height") explicitHeight = px;
       }
+    }
+    if (explicitWidth && explicitHeight) {
+      const ratio = Math.max(explicitWidth, explicitHeight) / Math.min(explicitWidth, explicitHeight);
+      if (ratio > 5) return true;
+    }
+    const dimMatch = LOW_QUALITY_IMAGE_DIM_PATH_RE.exec(pathname);
+    if (dimMatch) {
+      const w = Number(dimMatch[1]);
+      const h = Number(dimMatch[2]);
+      if ((w > 0 && w < 100) || (h > 0 && h < 100)) return true;
+      if (w >= 100 && h >= 100 && Math.max(w, h) / Math.min(w, h) > 5) return true;
     }
     return false;
   } catch {
@@ -606,8 +664,10 @@ function scoreCandidate(
   rawScore: number | undefined,
   index: number,
   total: number,
+  entityTokens?: readonly string[],
 ): number {
   const hostname = normalizeHost(parsedUrl.hostname);
+  const { rootDomain } = parseRootDomain(hostname);
   const relevance = typeof rawScore === "number" && Number.isFinite(rawScore)
     ? Math.max(0, Math.min(1, rawScore))
     : Math.max(0, 1 - index / Math.max(total, 1)) * 0.6;
@@ -627,6 +687,21 @@ function scoreCandidate(
     authority += 0.06;
   } else if (source.sourceType === "community") {
     authority -= 0.18;
+  }
+
+  if (LOW_SIGNAL_SEO_HOSTS.has(hostname) || LOW_SIGNAL_SEO_HOSTS.has(rootDomain)) {
+    authority -= 0.24;
+  }
+
+  if (entityTokens && entityTokens.length > 0 && source.title) {
+    const titleLower = source.title.toLowerCase();
+    let entityHits = 0;
+    for (const token of entityTokens) {
+      if (token.length >= 2 && titleLower.includes(token)) entityHits += 1;
+    }
+    if (entityHits > 0) {
+      authority += Math.min(0.12, entityHits * 0.04);
+    }
   }
 
   if (source.description && source.description.length >= 160) {
@@ -697,7 +772,7 @@ export function normalizeSearchSources(
     };
     candidates.push({
       source,
-      score: scoreCandidate(source, url, rawScore, i, items.length),
+      score: scoreCandidate(source, url, rawScore, i, items.length, context.entityTokens),
       index: i,
       host: domain,
     });
@@ -768,7 +843,11 @@ function readUrlCitation(annotation: Record<string, unknown>, partText: string) 
   };
 }
 
-function buildResearchBrief(parts: string[], stripImageJson = false): string | undefined {
+function buildResearchBrief(
+  parts: string[],
+  stripImageJson = false,
+  maxChars: number = DEEP_MAX_RESEARCH_BRIEF_CHARS,
+): string | undefined {
   const cleanedParts: string[] = [];
   for (const raw of parts) {
     let text = raw.trim();
@@ -795,8 +874,8 @@ function buildResearchBrief(parts: string[], stripImageJson = false): string | u
   }
   const combined = cleanedParts.join("\n\n").trim();
   if (!combined) return undefined;
-  return combined.length > MAX_RESEARCH_BRIEF_CHARS
-    ? `${combined.slice(0, MAX_RESEARCH_BRIEF_CHARS - 1).trimEnd()}…`
+  return combined.length > maxChars
+    ? `${combined.slice(0, maxChars - 1).trimEnd()}…`
     : combined;
 }
 
@@ -841,6 +920,8 @@ export interface SearchBeforeGenerationOptions {
   searchQuery?: string;
   searchAngles?: readonly string[];
   researchMode?: "auto" | "deep" | "off";
+  /** When true, bypasses the search/media TTL cache and forces a fresh upstream query. */
+  bypassCache?: boolean;
   /** When false (and `PRO_IMAGE_SEARCH_REQUIRED !== "true"`), skips launching parallel Grok media search on pure text chat turns. */
   includeMediaSearch?: boolean;
   /** Forces Grok `x_search` when a chat turn explicitly asks for critique / contrarian perspectives. */
@@ -853,6 +934,8 @@ export interface MediaSearchOutcome {
   images: SearchImageResult[];
   usedXSearch: boolean;
   usedImageSearch: boolean;
+  cacheHit?: boolean;
+  durationMs?: number;
   failedReason?: string;
 }
 
@@ -864,6 +947,8 @@ export interface SearchBeforeGenerationResult {
   usedWebSearch: boolean;
   usedImageSearch?: boolean;
   usedXSearch?: boolean;
+  webCacheHit?: boolean;
+  mediaCacheHit?: boolean;
   degraded: boolean;
   degradeReason?: string;
   providers?: SearchProvider[];
@@ -1134,7 +1219,11 @@ function getGatewaySearchResult(
     maxSources: deep ? DEEP_MAX_SOURCES : MAX_SOURCES,
     singleDomainTarget: plan.promptDomains.length === 1,
   }).map((source) => ({ ...source, provider }));
-  const researchBrief = buildResearchBrief(briefParts);
+  const researchBrief = buildResearchBrief(
+    briefParts,
+    false,
+    deep ? DEEP_MAX_RESEARCH_BRIEF_CHARS : STANDARD_MAX_RESEARCH_BRIEF_CHARS,
+  );
   return {
     sources,
     images,
@@ -1411,7 +1500,7 @@ export function parseGrokMediaSearchResponse(
     preserveDiversity: Boolean(options.includeXSearch),
   });
 
-  const researchBrief = buildResearchBrief(briefParts, true);
+  const researchBrief = buildResearchBrief(briefParts, true, STANDARD_MAX_RESEARCH_BRIEF_CHARS);
   return {
     sources: normalized,
     images,
@@ -1514,6 +1603,137 @@ async function fetchSearchResponse(
   }
 }
 
+interface CachedWebSearchPayload {
+  sources: SearchSource[];
+  images: SearchImageResult[];
+  provider: SearchProvider;
+  researchBrief?: string;
+  angleCoverage?: SearchAngleCoverage[];
+}
+
+interface CachedMediaSearchPayload {
+  sources: SearchSource[];
+  images: SearchImageResult[];
+  usedXSearch: boolean;
+  researchBrief?: string;
+}
+
+interface LocalSearchCacheEntry<T> {
+  value: T;
+  expiresAt: number;
+}
+
+const localWebSearchCache = new Map<string, LocalSearchCacheEntry<CachedWebSearchPayload>>();
+const localMediaSearchCache = new Map<string, LocalSearchCacheEntry<CachedMediaSearchPayload>>();
+
+export function clearSearchCache(): void {
+  localWebSearchCache.clear();
+  localMediaSearchCache.clear();
+}
+
+export function normalizeSearchCacheQuery(query: string): string {
+  return cleanSearchQuery(query)
+    .toLowerCase()
+    .replace(/[\u2018\u2019\u201c\u201d"'`.,!?;:()[\]{}，。！？；：（）【】《》「」]/gu, " ")
+    .replace(/\s+/gu, " ")
+    .trim();
+}
+
+function buildSearchCacheKey(kind: "web" | "media", parts: readonly string[]): string {
+  const raw = `${SEARCH_CACHE_VERSION}|${kind}|${parts.join("|")}`;
+  // Synchronous FNV-1a 64-bit pair (two independent 32-bit lanes) so cache lookups never
+  // introduce an async microtask before launching upstream fetches or fake-timer deadlines.
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw.charCodeAt(i);
+    h1 ^= ch;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= ch + (i & 0xff);
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  const hex = `${(h1 >>> 0).toString(16).padStart(8, "0")}${(h2 >>> 0).toString(16).padStart(8, "0")}`;
+  return `${kind}:${hex}:${raw.length}`;
+}
+
+function getEdgeCache(): Cache | null {
+  try {
+    const cacheStorage = (globalThis as { caches?: { default?: Cache } }).caches;
+    return cacheStorage?.default ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function readLocalCache<T>(map: Map<string, LocalSearchCacheEntry<T>>, key: string): T | null {
+  const entry = map.get(key);
+  if (!entry) return null;
+  if (Date.now() >= entry.expiresAt) {
+    map.delete(key);
+    return null;
+  }
+  // Refresh LRU recency
+  map.delete(key);
+  map.set(key, entry);
+  return structuredClone(entry.value);
+}
+
+function writeLocalCache<T>(map: Map<string, LocalSearchCacheEntry<T>>, key: string, value: T): void {
+  if (map.has(key)) {
+    map.delete(key);
+  } else if (map.size >= SEARCH_CACHE_MAX_ENTRIES) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+  }
+  map.set(key, { value: structuredClone(value), expiresAt: Date.now() + SEARCH_CACHE_TTL_MS });
+}
+
+async function readSearchCache<T>(
+  map: Map<string, LocalSearchCacheEntry<T>>,
+  key: string,
+): Promise<T | null> {
+  const local = readLocalCache(map, key);
+  if (local) return local;
+
+  const edge = getEdgeCache();
+  if (!edge) return null;
+  try {
+    const cacheReq = new Request(`https://search-cache.loomind.internal/${encodeURIComponent(key)}`);
+    const hit = await edge.match(cacheReq);
+    if (!hit) return null;
+    const parsed = (await hit.json()) as T;
+    writeLocalCache(map, key, parsed);
+    return structuredClone(parsed);
+  } catch {
+    return null;
+  }
+}
+
+function writeSearchCache<T>(
+  map: Map<string, LocalSearchCacheEntry<T>>,
+  key: string,
+  value: T,
+  ctx?: Pick<ExecutionContext, "waitUntil">,
+): void {
+  writeLocalCache(map, key, value);
+  const edge = getEdgeCache();
+  if (!edge) return;
+  try {
+    const cacheReq = new Request(`https://search-cache.loomind.internal/${encodeURIComponent(key)}`);
+    const cacheRes = new Response(JSON.stringify(value), {
+      headers: {
+        "Content-Type": "application/json",
+        "Cache-Control": `public, max-age=${SEARCH_CACHE_TTL_SEC}`,
+      },
+    });
+    const putPromise = edge.put(cacheReq, cacheRes).catch(() => {});
+    if (ctx?.waitUntil) ctx.waitUntil(putPromise);
+    else void putPromise;
+  } catch {
+    // Edge cache write is best-effort
+  }
+}
+
 /**
  * Executes mandatory Grok image search (`web_search` with `enable_image_search: true`)
  * and optional live X search (`x_search` in deep research / critique / diverge turns).
@@ -1522,15 +1742,37 @@ export async function searchMediaWithGrok(
   env: Env,
   plan: SearchPlan,
   signal: AbortSignal,
-  options: { includeXSearch?: boolean; mandatory?: boolean } = {},
-): Promise<{ sources: SearchSource[]; images: SearchImageResult[]; usedXSearch: boolean; researchBrief?: string }> {
+  options: {
+    includeXSearch?: boolean;
+    mandatory?: boolean;
+    bypassCache?: boolean;
+    ctx?: Pick<ExecutionContext, "waitUntil">;
+  } = {},
+): Promise<{ sources: SearchSource[]; images: SearchImageResult[]; usedXSearch: boolean; researchBrief?: string; cacheHit?: boolean }> {
   const endpoint = resolveGrokMediaSearchEndpoint(env);
   if (!endpoint) {
     if (options.mandatory) throw new RequiredWebSearchError("UPSTREAM_ERROR");
-    return { sources: [], images: [], usedXSearch: false };
+    return { sources: [], images: [], usedXSearch: false, cacheHit: false };
   }
 
   const includeX = Boolean(options.includeXSearch);
+  const canUseCache = !options.bypassCache && !includeX;
+  const cacheKey = canUseCache
+    ? buildSearchCacheKey("media", [
+        endpoint.baseUrl,
+        endpoint.model,
+        normalizeSearchCacheQuery(plan.query),
+      ])
+    : null;
+  if (cacheKey) {
+    const localHit = readLocalCache(localMediaSearchCache, cacheKey);
+    if (localHit) return { ...localHit, cacheHit: true };
+    if (getEdgeCache()) {
+      const edgeHit = await readSearchCache(localMediaSearchCache, cacheKey);
+      if (edgeHit) return { ...edgeHit, cacheHit: true };
+    }
+  }
+
   const tools: Array<Record<string, unknown>> = [
     { type: "web_search", enable_image_search: true },
     ...(includeX ? [{ type: "x_search" }] : []),
@@ -1540,10 +1782,14 @@ export async function searchMediaWithGrok(
     : "Run web_search with image search enabled to find distinct, high-resolution, direct HTTPS image URLs and their source pages covering as many distinct concrete items, entities, artworks, places, diagrams, or examples of this topic as possible (avoid returning multiple crops or copies of the same subject; exclude favicons, icons, logos, or sprites). Return a concise JSON object {\"images\":[{\"image_url\":\"https://...\",\"source_url\":\"https://...\",\"title\":\"<exact subject name shown in the image>\"}]} listing all verified direct image URLs returned by the tool.";
 
   const data = await fetchSearchResponse(endpoint, { tools, instructions, input: plan.query }, signal, "web_search");
-  return parseGrokMediaSearchResponse(data, plan, {
+  const parsed = parseGrokMediaSearchResponse(data, plan, {
     requireImageSearch: Boolean(options.mandatory),
     includeXSearch: includeX,
   });
+  if (cacheKey && (parsed.images.length > 0 || parsed.sources.length > 0)) {
+    writeSearchCache(localMediaSearchCache, cacheKey, parsed, options.ctx);
+  }
+  return { ...parsed, cacheHit: false };
 }
 
 /**
@@ -1562,7 +1808,7 @@ export async function searchWithProGateway(
   req: WorkerAiRequest,
   emit: StreamEmit,
   signal: AbortSignal,
-  options?: Pick<SearchBeforeGenerationOptions, "searchQuery" | "searchAngles" | "researchMode" | "includeMediaSearch" | "includeXSearch">,
+  options?: Pick<SearchBeforeGenerationOptions, "searchQuery" | "searchAngles" | "researchMode" | "bypassCache" | "includeMediaSearch" | "includeXSearch" | "ctx">,
 ): Promise<SearchBeforeGenerationResult> {
   signal.throwIfAborted();
   const isEn = Boolean(req.locale && !isChineseLocale(req.locale));
@@ -1570,6 +1816,7 @@ export async function searchWithProGateway(
   const mediaStep = { id: "media-search", phase: "search" };
   const plan = getGatewaySearchPlan(req, options?.searchQuery);
   const deep = req.intent === "deepDive" || (options?.researchMode ?? req.researchMode ?? req.userIntentHints?.researchMode) === "deep";
+  const bypassCache = Boolean(options?.bypassCache || deep);
   const includeXSearch = Boolean(options?.includeXSearch || deep || req.intent === "critique" || req.intent === "diverge");
   const grokEnabled = hasGrokMediaSearchConfig(env);
   const mandatoryImageSearch = isImageSearchRequired(env);
@@ -1588,7 +1835,7 @@ export async function searchWithProGateway(
 
   const runningTitle = progressiveMedia
     ? (isEn ? "Searching the web…" : "正在联网搜索…")
-    : grokEnabled
+    : grokEnabled && wantsMediaSearch
       ? (isEn ? "Searching the web and images…" : "正在联网搜索并查找图片…")
       : (isEn ? "Searching the web…" : "正在联网搜索…");
   emit("step", { ...step, status: "running", title: runningTitle, detail: plan.query });
@@ -1695,13 +1942,37 @@ export async function searchWithProGateway(
       provider: SearchProvider;
       researchBrief?: string;
       angleCoverage?: SearchAngleCoverage[];
+      cacheHit: boolean;
     }> => {
+      const canUseWebCache = !bypassCache && activeAngles.length === 1;
+      const webCacheKey = canUseWebCache
+        ? buildSearchCacheKey("web", [
+            primaryEndpoint.baseUrl,
+            primaryEndpoint.model,
+            primaryEndpoint.toolMode,
+            isEn ? "en" : "zh",
+            normalizeSearchCacheQuery(activeAngles[0].query),
+          ])
+        : null;
+      if (webCacheKey) {
+        const localHit = readLocalCache(localWebSearchCache, webCacheKey);
+        if (localHit) return { ...localHit, cacheHit: true };
+        if (getEdgeCache()) {
+          const edgeHit = await readSearchCache(localWebSearchCache, webCacheKey);
+          if (edgeHit) return { ...edgeHit, cacheHit: true };
+        }
+      }
+
       const toolDef = primaryUsesGrok
         ? { type: "web_search", enable_image_search: true }
         : { type: "web_search_preview" };
       const baseInstructions = primaryUsesGrok
-        ? "Begin by running a keyword search with the web search tool (with image search enabled) for the supplied topic, even when you already know the URL. Identify authoritative sources with their exact URLs and write a dense, structured factual brief capturing concrete specifics: named entities/places/tools, exact rules/schedules/booking windows/versions, prices/metrics/benchmarks/limits, practical execution sequences, and common pitfalls or trade-offs. Also include a JSON object {\"images\":[{\"image_url\":\"https://...\",\"source_url\":\"https://...\",\"title\":\"<exact subject name shown in the image>\"}]} listing verified direct HTTPS image URLs covering distinct concrete subjects/entities (never duplicate the same subject)."
-        : "Begin by running a keyword search with the web search tool for the supplied topic, even when you already know the URL. Use the search results to identify authoritative sources, cite their exact URLs, and synthesize a dense factual brief covering concrete specifics: named entities/places/tools, exact rules/schedules/versions/prerequisites, verified numbers/prices/benchmarks/quotas, step-by-step operational details, and common pitfalls or trade-offs.";
+        ? (deep
+            ? "Begin by running a keyword search with the web search tool (with image search enabled) for the supplied topic, even when you already know the URL. Identify authoritative sources with their exact URLs and write a dense, structured factual brief capturing concrete specifics: named entities/places/tools, exact rules/schedules/booking windows/versions, prices/metrics/benchmarks/limits, practical execution sequences, and common pitfalls or trade-offs. Also include a JSON object {\"images\":[{\"image_url\":\"https://...\",\"source_url\":\"https://...\",\"title\":\"<exact subject name shown in the image>\"}]} listing verified direct HTTPS image URLs covering distinct concrete subjects/entities (never duplicate the same subject)."
+            : "Begin by running a keyword search with the web search tool (with image search enabled) for the supplied topic. Return concise structured bullet evidence (<= 350 words) with exact cited URLs covering key entities, specs/rules/dates, verified numbers/prices, and pitfalls, plus a JSON object {\"images\":[{\"image_url\":\"https://...\",\"source_url\":\"https://...\",\"title\":\"<exact subject name shown in the image>\"}]} listing verified direct HTTPS image URLs for distinct concrete subjects.")
+        : (deep
+            ? "Begin by running a keyword search with the web search tool for the supplied topic, even when you already know the URL. Use the search results to identify authoritative sources, cite their exact URLs, and synthesize a dense factual brief covering concrete specifics: named entities/places/tools, exact rules/schedules/versions/prerequisites, verified numbers/prices/benchmarks/quotas, step-by-step operational details, and common pitfalls or trade-offs."
+            : "Begin by running a keyword search with the web search tool for the supplied topic. Identify authoritative sources with exact cited URLs and output concise structured bullet points (<= 350 words, no essay filler) capturing only verifiable facts: named entities/places/tools, key rules/dates/versions, exact metrics/prices/limits, and critical pitfalls.");
 
       const executeSingleAngle = async (angleItem: PlannedAngleQuery) => {
         const angleInstructions =
@@ -1735,7 +2006,7 @@ export async function searchWithProGateway(
 
       if (activeAngles.length <= 1) {
         const single = await executeSingleAngle(activeAngles[0]);
-        return {
+        const packaged: CachedWebSearchPayload = {
           ...single,
           angleCoverage: [
             {
@@ -1746,6 +2017,10 @@ export async function searchWithProGateway(
             },
           ],
         };
+        if (webCacheKey && (packaged.sources.length > 0 || packaged.images.length > 0 || Boolean(packaged.researchBrief))) {
+          writeSearchCache(localWebSearchCache, webCacheKey, packaged, options?.ctx);
+        }
+        return { ...packaged, cacheHit: false };
       }
 
       // Multi-angle deep search: execute each planned angle independently in parallel so we
@@ -1804,13 +2079,14 @@ export async function searchWithProGateway(
         preserveDiversity: true,
       }).map((source) => ({ ...source, provider: primaryOutcome.value.provider }));
 
-      const researchBrief = buildResearchBrief(briefSections);
+      const researchBrief = buildResearchBrief(briefSections, false, DEEP_MAX_RESEARCH_BRIEF_CHARS);
       return {
         sources: combinedSources,
         images: allAngleImages,
         provider: primaryOutcome.value.provider,
         ...(researchBrief ? { researchBrief } : {}),
         angleCoverage,
+        cacheHit: false,
       };
     };
 
@@ -1823,16 +2099,21 @@ export async function searchWithProGateway(
       let mediaSettled = false;
       let mediaResolved: MediaSearchOutcome | undefined;
       const seenPrimaryUrls = new Set<string>();
+      const mediaStartedAt = performance.now();
 
       const mediaPromise: Promise<MediaSearchOutcome> = searchMediaWithGrok(env, plan, searchSignal, {
         includeXSearch,
         mandatory: false,
+        bypassCache,
+        ctx: options?.ctx,
       }).then((grokRes): MediaSearchOutcome => {
         const outcome: MediaSearchOutcome = {
           sources: grokRes.sources,
           images: grokRes.images,
           usedXSearch: grokRes.usedXSearch,
           usedImageSearch: true,
+          cacheHit: Boolean(grokRes.cacheHit),
+          durationMs: Math.round(performance.now() - mediaStartedAt),
         };
         mediaSettled = true;
         mediaResolved = outcome;
@@ -1961,6 +2242,8 @@ export async function searchWithProGateway(
           usedWebSearch: true,
           usedImageSearch: primaryUsesGrok || mediaResolved.usedImageSearch,
           usedXSearch: mediaResolved.usedXSearch,
+          webCacheHit: primaryResult.cacheHit,
+          mediaCacheHit: Boolean(mediaResolved.cacheHit),
           degraded: false,
           providers,
         };
@@ -1995,6 +2278,8 @@ export async function searchWithProGateway(
         usedWebSearch: true,
         usedImageSearch: primaryUsesGrok,
         usedXSearch: false,
+        webCacheHit: primaryResult.cacheHit,
+        mediaCacheHit: false,
         degraded: false,
         providers: [primaryResult.provider],
         pendingMediaSearch: mediaPromise,
@@ -2012,12 +2297,15 @@ export async function searchWithProGateway(
         ? searchMediaWithGrok(env, plan, searchSignal, {
             includeXSearch,
             mandatory: mandatoryImageSearch,
+            bypassCache,
+            ctx: options?.ctx,
           })
         : Promise.resolve({
             sources: [] as SearchSource[],
             images: [] as SearchImageResult[],
             usedXSearch: false,
             researchBrief: undefined as string | undefined,
+            cacheHit: false,
           }),
     ]);
 
@@ -2095,6 +2383,8 @@ export async function searchWithProGateway(
       usedWebSearch: true,
       usedImageSearch: primaryUsesGrok || runGrokParallel,
       usedXSearch: grokResult.usedXSearch,
+      webCacheHit: primaryResult.cacheHit,
+      mediaCacheHit: Boolean(grokResult.cacheHit),
       degraded: false,
       providers,
     };

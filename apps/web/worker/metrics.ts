@@ -55,6 +55,30 @@ export interface AiMetricIntentDims {
   groundingUsed?: "none" | "web_search" | "degraded" | "user_sources";
 }
 
+/**
+ * Zero-PII per-stage timings and cost-driver telemetry for `ai_generation` events.
+ * Appended after `doubles[0..6]` so existing Analytics Engine columns remain unchanged:
+ * - double7: routerMs (-1 when skipped/inapplicable)
+ * - double8: searchMs (-1 when skipped/inapplicable)
+ * - double9: imageSearchMs (-1 when skipped/inapplicable)
+ * - double10: cacheHitMask (bit 0 = web search cache hit, bit 1 = media search cache hit)
+ * - double11: costDriverMask (bit 0 = router LLM used, bit 1 = web search used, bit 2 = media search used,
+ *             bit 3 = semantic image matcher LLM used, bit 4 = semantic image matcher skipped via deterministic match)
+ */
+export interface AiMetricStageDims {
+  routerMs?: number;
+  searchMs?: number;
+  imageSearchMs?: number;
+  webCacheHit?: boolean;
+  mediaCacheHit?: boolean;
+  routerModelUsed?: boolean;
+  webSearchUsed?: boolean;
+  mediaSearchUsed?: boolean;
+  imageMatcherLlmUsed?: boolean;
+  imageMatcherSkipped?: boolean;
+  imageDeterministicMatched?: number;
+}
+
 const VALID_AI_INTENTS = new Set([
   "generate_map", "expand", "deepDive", "diverge", "tasks", "summarize", "cluster", "elaborateNote",
   "restyle", "critique", "chat", "pitch_outline", "pitch_synthesize", "pitch_slide_op", "pitch_research_gap",
@@ -97,6 +121,7 @@ export class RequestMetrics {
     provider = "",
     sampleInterval = APP_SAMPLE_INTERVAL,
     intentDims?: AiMetricIntentDims,
+    stageDims?: AiMetricStageDims,
   ) {
     const include = sampleInterval === 1 || this.sampled;
     if (!include || !this.dataset) return;
@@ -112,10 +137,24 @@ export class RequestMetrics {
           blobs.push(archetype, routeTier, grounding, intent);
         }
       }
+      const doubles = [duration, status, this.documentBytes ?? -1, this.revision ?? -1, firstTextMs, outputBytes, sampleInterval];
+      if (event === "ai_generation" && stageDims) {
+        const routerMs = stageDims.routerMs !== undefined ? (safeNumber(Math.round(stageDims.routerMs)) ?? -1) : -1;
+        const searchMs = stageDims.searchMs !== undefined ? (safeNumber(Math.round(stageDims.searchMs)) ?? -1) : -1;
+        const imageSearchMs = stageDims.imageSearchMs !== undefined ? (safeNumber(Math.round(stageDims.imageSearchMs)) ?? -1) : -1;
+        const cacheHitMask = (stageDims.webCacheHit ? 1 : 0) | (stageDims.mediaCacheHit ? 2 : 0);
+        const costDriverMask =
+          (stageDims.routerModelUsed ? 1 : 0) |
+          (stageDims.webSearchUsed ? 2 : 0) |
+          (stageDims.mediaSearchUsed ? 4 : 0) |
+          (stageDims.imageMatcherLlmUsed ? 8 : 0) |
+          (stageDims.imageMatcherSkipped ? 16 : 0);
+        doubles.push(routerMs, searchMs, imageSearchMs, cacheHitMask, costDriverMask);
+      }
       this.dataset.writeDataPoint({
         indexes: [`${event}:${this.route}:${outcome}`],
         blobs,
-        doubles: [duration, status, this.documentBytes ?? -1, this.revision ?? -1, firstTextMs, outputBytes, sampleInterval],
+        doubles,
       });
     } catch {
       // Metrics are best effort. Do not fail the request or log the raw binding error.
@@ -141,6 +180,7 @@ export class RequestMetrics {
     const started = performance.now();
     let firstTextMs: number | undefined, finished = false;
     let dims: AiMetricIntentDims | undefined;
+    let stages: AiMetricStageDims | undefined;
     return {
       text: (text: string) => {
         if (firstTextMs === undefined && text.trim()) firstTextMs = Math.round(performance.now() - started);
@@ -148,12 +188,15 @@ export class RequestMetrics {
       intent: (next: AiMetricIntentDims) => {
         dims = { ...dims, ...next };
       },
+      stage: (next: AiMetricStageDims) => {
+        stages = { ...stages, ...next };
+      },
       finish: (outcome: AiMetricOutcome, outputBytes: number) => {
         if (finished) return;
         finished = true;
         const sampleInterval = outcome === "completed" ? APP_SAMPLE_INTERVAL : 1;
         this.write("ai_generation", outcome, Math.round(performance.now() - started), -1,
-          firstTextMs ?? -1, safeNumber(outputBytes) ?? -1, tier, provider, sampleInterval, dims);
+          firstTextMs ?? -1, safeNumber(outputBytes) ?? -1, tier, provider, sampleInterval, dims, stages);
       },
     };
   }

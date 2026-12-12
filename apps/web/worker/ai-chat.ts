@@ -2,6 +2,7 @@ import { MAP_ID, OWNER_HEADER } from "../src/drafts/shared.js";
 import { isPublicHttpsImageUrl, isPublicWebUrl, normalizeSearchSources } from "./ai-search.js";
 import { HttpError, json, readJson, requireOrigin } from "./http.js";
 import { canViewMindmap, database, mapAccessSql, mindmapPermission } from "./permissions.js";
+import { utf8ByteLength } from "./sse.js";
 import {
   ClarifyingQuestionSchema,
   MindmapIntentSpecSchema,
@@ -347,36 +348,105 @@ function sanitizeIncomingMessage(raw: unknown, actor: string): {
   }
 
   let payload = JSON.stringify(clean);
-  if (payload.length > MAX_MSG_PAYLOAD_BYTES) {
-    // Gracefully trim large optional research/passage payloads before dropping the message
+  const fitsBudget = (raw: string) => utf8ByteLength(raw) <= MAX_MSG_PAYLOAD_BYTES;
+
+  if (!fitsBudget(payload)) {
+    // Stage 1: trim verbose research briefs & source descriptions while preserving core URLs/titles
     if (Array.isArray(clean.steps)) {
       for (const st of clean.steps as Array<Record<string, unknown>>) {
-        if (typeof st.researchBrief === "string" && st.researchBrief.length > 800) {
-          st.researchBrief = st.researchBrief.slice(0, 800);
+        if (typeof st.researchBrief === "string" && st.researchBrief.length > 600) {
+          st.researchBrief = st.researchBrief.slice(0, 600);
         }
         if (Array.isArray(st.sources)) {
           for (const src of st.sources as Array<Record<string, unknown>>) {
-            if (typeof src.description === "string" && src.description.length > 160) {
-              src.description = src.description.slice(0, 160);
+            if (typeof src.description === "string" && src.description.length > 140) {
+              src.description = src.description.slice(0, 140);
             }
           }
         }
       }
     }
     payload = JSON.stringify(clean);
-    if (payload.length > MAX_MSG_PAYLOAD_BYTES && Array.isArray(clean.requestSourcePassages)) {
+
+    // Stage 2: compact requestSourcePassages quotes, then drop if still over budget
+    if (!fitsBudget(payload) && Array.isArray(clean.requestSourcePassages)) {
       clean.requestSourcePassages = (clean.requestSourcePassages as Array<Record<string, unknown>>).map((p) => ({
         ...p,
-        quote: typeof p.quote === "string" ? p.quote.slice(0, 320) : "",
+        quote: typeof p.quote === "string" ? p.quote.slice(0, 240) : "",
       }));
       payload = JSON.stringify(clean);
     }
-    if (payload.length > MAX_MSG_PAYLOAD_BYTES) {
+    if (!fitsBudget(payload) && clean.requestSourcePassages) {
       delete clean.requestSourcePassages;
       payload = JSON.stringify(clean);
     }
+
+    // Stage 3: trim extra image previews & verbose step descriptions while keeping citations intact
+    if (!fitsBudget(payload) && Array.isArray(clean.steps)) {
+      for (const st of clean.steps as Array<Record<string, unknown>>) {
+        delete st.researchBrief;
+        if (Array.isArray(st.images) && st.images.length > 6) {
+          st.images = st.images.slice(0, 6);
+        }
+        if (Array.isArray(st.sources)) {
+          for (const src of st.sources as Array<Record<string, unknown>>) {
+            delete src.description;
+            delete src.descriptionKind;
+          }
+        }
+      }
+      payload = JSON.stringify(clean);
+    }
+
+    // Stage 4: drop low-priority UI metadata (pivotSuggestions, outlineDraft, intentSpec, plan, requestPrompt, proposals)
+    if (!fitsBudget(payload)) {
+      delete clean.pivotSuggestions;
+      delete clean.outlineDraft;
+      delete clean.clarification;
+      delete clean.intentSpec;
+      delete clean.plan;
+      delete clean.requestPrompt;
+      delete clean.proposals;
+      payload = JSON.stringify(clean);
+    }
+
+    // Stage 5: drop image previews & non-search steps, retaining search citation URLs + core turn content
+    if (!fitsBudget(payload) && Array.isArray(clean.steps)) {
+      const searchSteps = (clean.steps as Array<Record<string, unknown>>)
+        .filter((st) => st.phase === "search" || Array.isArray(st.sources))
+        .map((st) => {
+          const compact: Record<string, unknown> = {
+            id: st.id,
+            phase: st.phase,
+            title: st.title,
+            status: st.status,
+          };
+          if (Array.isArray(st.sources)) {
+            compact.sources = (st.sources as Array<Record<string, unknown>>).slice(0, 12).map((src) => ({
+              title: src.title,
+              url: src.url,
+              ...(src.domain ? { domain: src.domain } : {}),
+              ...(src.sourceType ? { sourceType: src.sourceType } : {}),
+            }));
+          }
+          return compact;
+        });
+      clean.steps = searchSteps;
+      payload = JSON.stringify(clean);
+    }
+
+    // Stage 6: last resort — truncate oversized content safely to guarantee the turn is persisted with citations
+    if (!fitsBudget(payload) && typeof clean.content === "string" && clean.content.length > 4_000) {
+      clean.content = `${clean.content.slice(0, 3_999)}…`;
+      payload = JSON.stringify(clean);
+    }
+    if (!fitsBudget(payload)) {
+      delete clean.steps;
+      delete clean.outcome;
+      payload = JSON.stringify(clean);
+    }
   }
-  if (payload.length > MAX_MSG_PAYLOAD_BYTES) return null;
+  if (!fitsBudget(payload)) return null;
   return { id, role, payload, createdAt };
 }
 
