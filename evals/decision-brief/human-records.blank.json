@@ -2,7 +2,25 @@
   "schemaVersion": 1,
   "synthetic": true,
   "status": "not-run",
-  "instructions": "Copy this file per product/model and run. Preserve raw outputs before scoring. Null means not measured, never zero. Record unavailable features as unavailable, not zero. Do not copy fixture output into model or competitor results.",
+  "instructions": "Copy this file per product/model and run. Preserve raw outputs before scoring. Null means not measured, never zero. Copy attemptTemplate into attempts for every actual attempt, including failures, cancellations, timeouts and retries; the template itself is not a run. Keep both reviewers atom-level evidence audits. Record unavailable features as unavailable, not zero. Do not copy fixture output into model or competitor results.",
+  "attemptTemplate": {
+    "attemptNumber": null,
+    "retryOfAttemptNumber": null,
+    "retryReason": null,
+    "submittedAt": null,
+    "firstOutputAt": null,
+    "firstInteractiveAt": null,
+    "generationCompletedAt": null,
+    "endedAt": null,
+    "firstOutputSeconds": null,
+    "firstInteractiveSeconds": null,
+    "generationSeconds": null,
+    "elapsedSeconds": null,
+    "outcome": null,
+    "failureKind": null,
+    "failureEvidence": [],
+    "rawOutputPath": null
+  },
   "records": [
     {
       "taskId": "conflict-01",
@@ -15,6 +33,25 @@
       "startedAt": null,
       "completedAt": null,
       "wallClockSeconds": null,
+      "outcome": null,
+      "attempts": [],
+      "timeBreakdown": {
+        "accountSetupSeconds": null,
+        "materialPreparationSeconds": null,
+        "activeOperationSeconds": null,
+        "exportCorrectionSeconds": null
+      },
+      "semanticEvidence": {
+        "judgmentCount": null,
+        "citedJudgmentCount": null,
+        "supportedCitedJudgmentCount": null,
+        "uncitedJudgmentCount": null,
+        "firstReviewerAuditPath": null,
+        "secondReviewerAuditPath": null,
+        "adjudicatedAuditPath": null
+      },
+      "unintendedHumanNodeEdits": null,
+      "deliveryOmissions": null,
       "rawOutputPath": null,
       "exportedArtifactPaths": [],
       "scores": {
@@ -42,6 +79,25 @@
       "startedAt": null,
       "completedAt": null,
       "wallClockSeconds": null,
+      "outcome": null,
+      "attempts": [],
+      "timeBreakdown": {
+        "accountSetupSeconds": null,
+        "materialPreparationSeconds": null,
+        "activeOperationSeconds": null,
+        "exportCorrectionSeconds": null
+      },
+      "semanticEvidence": {
+        "judgmentCount": null,
+        "citedJudgmentCount": null,
+        "supportedCitedJudgmentCount": null,
+        "uncitedJudgmentCount": null,
+        "firstReviewerAuditPath": null,
+        "secondReviewerAuditPath": null,
+        "adjudicatedAuditPath": null
+      },
+      "unintendedHumanNodeEdits": null,
+      "deliveryOmissions": null,
       "rawOutputPath": null,
       "exportedArtifactPaths": [],
       "scores": {
@@ -69,6 +125,25 @@
       "startedAt": null,
       "completedAt": null,
       "wallClockSeconds": null,
+      "outcome": null,
+      "attempts": [],
+      "timeBreakdown": {
+        "accountSetupSeconds": null,
+        "materialPreparationSeconds": null,
+        "activeOperationSeconds": null,
+        "exportCorrectionSeconds": null
+      },
+      "semanticEvidence": {
+        "judgmentCount": null,
+        "citedJudgmentCount": null,
+        "supportedCitedJudgmentCount": null,
+        "uncitedJudgmentCount": null,
+        "firstReviewerAuditPath": null,
+        "secondReviewerAuditPath": null,
+        "adjudicatedAuditPath": null
+      },
+      "unintendedHumanNodeEdits": null,
+      "deliveryOmissions": null,
       "rawOutputPath": null,
       "exportedArtifactPaths": [],
       "scores": {
@@ -96,6 +171,25 @@
       "startedAt": null,
       "completedAt": null,
       "wallClockSeconds": null,
+      "outcome": null,
+      "attempts": [],
+      "timeBreakdown": {
+        "accountSetupSeconds": null,
+        "materialPreparationSeconds": null,
+        "activeOperationSeconds": null,
+        "exportCorrectionSeconds": null
+      },
+      "semanticEvidence": {
+        "judgmentCount": null,
+        "citedJudgmentCount": null,
+        "supportedCitedJudgmentCount": null,
+        "uncitedJudgmentCount": null,
+        "firstReviewerAuditPath": null,
+        "secondReviewerAuditPath": null,
+        "adjudicatedAuditPath": null
+      },
+      "unintendedHumanNodeEdits": null,
+      "deliveryOmissions": null,
       "rawOutputPath": null,
       "exportedArtifactPaths": [],
       "scores": {
@@ -123,6 +217,25 @@
       "startedAt": null,
       "completedAt": null,
       "wallClockSeconds": null,
+      "outcome": null,
+      "attempts": [],
+      "timeBreakdown": {
+        "accountSetupSeconds": null,
+        "materialPreparationSeconds": null,
+        "activeOperationSeconds": null,
+        "exportCorrectionSeconds": null
+      },
+      "semanticEvidence": {
+        "judgmentCount": null,
+        "citedJudgmentCount": null,
+        "supportedCitedJudgmentCount": null,
+        "uncitedJudgmentCount": null,
+        "firstReviewerAuditPath": null,
+        "secondReviewerAuditPath": null,
+        "adjudicatedAuditPath": null
+      },
+      "unintendedHumanNodeEdits": null,
+      "deliveryOmissions": null,
       "rawOutputPath": null,
       "exportedArtifactPaths": [],
       "scores": {
@@ -150,6 +263,25 @@
       "startedAt": null,
       "completedAt": null,
       "wallClockSeconds": null,
+      "outcome": null,
+      "attempts": [],
+      "timeBreakdown": {
+        "accountSetupSeconds": null,
+        "materialPreparationSeconds": null,
+        "activeOperationSeconds": null,
+        "exportCorrectionSeconds": null
+      },
+      "semanticEvidence": {
+        "judgmentCount": null,
+        "citedJudgmentCount": null,
+        "supportedCitedJudgmentCount": null,
+        "uncitedJudgmentCount": null,
+        "firstReviewerAuditPath": null,
+        "secondReviewerAuditPath": null,
+        "adjudicatedAuditPath": null
+      },
+      "unintendedHumanNodeEdits": null,
+      "deliveryOmissions": null,
       "rawOutputPath": null,
       "exportedArtifactPaths": [],
       "scores": {
@@ -177,6 +309,25 @@
       "startedAt": null,
       "completedAt": null,
       "wallClockSeconds": null,
+      "outcome": null,
+      "attempts": [],
+      "timeBreakdown": {
+        "accountSetupSeconds": null,
+        "materialPreparationSeconds": null,
+        "activeOperationSeconds": null,
+        "exportCorrectionSeconds": null
+      },
+      "semanticEvidence": {
+        "judgmentCount": null,
+        "citedJudgmentCount": null,
+        "supportedCitedJudgmentCount": null,
+        "uncitedJudgmentCount": null,
+        "firstReviewerAuditPath": null,
+        "secondReviewerAuditPath": null,
+        "adjudicatedAuditPath": null
+      },
+      "unintendedHumanNodeEdits": null,
+      "deliveryOmissions": null,
       "rawOutputPath": null,
       "exportedArtifactPaths": [],
       "scores": {
@@ -204,6 +355,25 @@
       "startedAt": null,
       "completedAt": null,
       "wallClockSeconds": null,
+      "outcome": null,
+      "attempts": [],
+      "timeBreakdown": {
+        "accountSetupSeconds": null,
+        "materialPreparationSeconds": null,
+        "activeOperationSeconds": null,
+        "exportCorrectionSeconds": null
+      },
+      "semanticEvidence": {
+        "judgmentCount": null,
+        "citedJudgmentCount": null,
+        "supportedCitedJudgmentCount": null,
+        "uncitedJudgmentCount": null,
+        "firstReviewerAuditPath": null,
+        "secondReviewerAuditPath": null,
+        "adjudicatedAuditPath": null
+      },
+      "unintendedHumanNodeEdits": null,
+      "deliveryOmissions": null,
       "rawOutputPath": null,
       "exportedArtifactPaths": [],
       "scores": {
@@ -231,6 +401,25 @@
       "startedAt": null,
       "completedAt": null,
       "wallClockSeconds": null,
+      "outcome": null,
+      "attempts": [],
+      "timeBreakdown": {
+        "accountSetupSeconds": null,
+        "materialPreparationSeconds": null,
+        "activeOperationSeconds": null,
+        "exportCorrectionSeconds": null
+      },
+      "semanticEvidence": {
+        "judgmentCount": null,
+        "citedJudgmentCount": null,
+        "supportedCitedJudgmentCount": null,
+        "uncitedJudgmentCount": null,
+        "firstReviewerAuditPath": null,
+        "secondReviewerAuditPath": null,
+        "adjudicatedAuditPath": null
+      },
+      "unintendedHumanNodeEdits": null,
+      "deliveryOmissions": null,
       "rawOutputPath": null,
       "exportedArtifactPaths": [],
       "scores": {
@@ -258,6 +447,25 @@
       "startedAt": null,
       "completedAt": null,
       "wallClockSeconds": null,
+      "outcome": null,
+      "attempts": [],
+      "timeBreakdown": {
+        "accountSetupSeconds": null,
+        "materialPreparationSeconds": null,
+        "activeOperationSeconds": null,
+        "exportCorrectionSeconds": null
+      },
+      "semanticEvidence": {
+        "judgmentCount": null,
+        "citedJudgmentCount": null,
+        "supportedCitedJudgmentCount": null,
+        "uncitedJudgmentCount": null,
+        "firstReviewerAuditPath": null,
+        "secondReviewerAuditPath": null,
+        "adjudicatedAuditPath": null
+      },
+      "unintendedHumanNodeEdits": null,
+      "deliveryOmissions": null,
       "rawOutputPath": null,
       "exportedArtifactPaths": [],
       "scores": {
@@ -285,6 +493,25 @@
       "startedAt": null,
       "completedAt": null,
       "wallClockSeconds": null,
+      "outcome": null,
+      "attempts": [],
+      "timeBreakdown": {
+        "accountSetupSeconds": null,
+        "materialPreparationSeconds": null,
+        "activeOperationSeconds": null,
+        "exportCorrectionSeconds": null
+      },
+      "semanticEvidence": {
+        "judgmentCount": null,
+        "citedJudgmentCount": null,
+        "supportedCitedJudgmentCount": null,
+        "uncitedJudgmentCount": null,
+        "firstReviewerAuditPath": null,
+        "secondReviewerAuditPath": null,
+        "adjudicatedAuditPath": null
+      },
+      "unintendedHumanNodeEdits": null,
+      "deliveryOmissions": null,
       "rawOutputPath": null,
       "exportedArtifactPaths": [],
       "scores": {
@@ -312,6 +539,25 @@
       "startedAt": null,
       "completedAt": null,
       "wallClockSeconds": null,
+      "outcome": null,
+      "attempts": [],
+      "timeBreakdown": {
+        "accountSetupSeconds": null,
+        "materialPreparationSeconds": null,
+        "activeOperationSeconds": null,
+        "exportCorrectionSeconds": null
+      },
+      "semanticEvidence": {
+        "judgmentCount": null,
+        "citedJudgmentCount": null,
+        "supportedCitedJudgmentCount": null,
+        "uncitedJudgmentCount": null,
+        "firstReviewerAuditPath": null,
+        "secondReviewerAuditPath": null,
+        "adjudicatedAuditPath": null
+      },
+      "unintendedHumanNodeEdits": null,
+      "deliveryOmissions": null,
       "rawOutputPath": null,
       "exportedArtifactPaths": [],
       "scores": {
@@ -339,6 +585,25 @@
       "startedAt": null,
       "completedAt": null,
       "wallClockSeconds": null,
+      "outcome": null,
+      "attempts": [],
+      "timeBreakdown": {
+        "accountSetupSeconds": null,
+        "materialPreparationSeconds": null,
+        "activeOperationSeconds": null,
+        "exportCorrectionSeconds": null
+      },
+      "semanticEvidence": {
+        "judgmentCount": null,
+        "citedJudgmentCount": null,
+        "supportedCitedJudgmentCount": null,
+        "uncitedJudgmentCount": null,
+        "firstReviewerAuditPath": null,
+        "secondReviewerAuditPath": null,
+        "adjudicatedAuditPath": null
+      },
+      "unintendedHumanNodeEdits": null,
+      "deliveryOmissions": null,
       "rawOutputPath": null,
       "exportedArtifactPaths": [],
       "scores": {
@@ -366,6 +631,25 @@
       "startedAt": null,
       "completedAt": null,
       "wallClockSeconds": null,
+      "outcome": null,
+      "attempts": [],
+      "timeBreakdown": {
+        "accountSetupSeconds": null,
+        "materialPreparationSeconds": null,
+        "activeOperationSeconds": null,
+        "exportCorrectionSeconds": null
+      },
+      "semanticEvidence": {
+        "judgmentCount": null,
+        "citedJudgmentCount": null,
+        "supportedCitedJudgmentCount": null,
+        "uncitedJudgmentCount": null,
+        "firstReviewerAuditPath": null,
+        "secondReviewerAuditPath": null,
+        "adjudicatedAuditPath": null
+      },
+      "unintendedHumanNodeEdits": null,
+      "deliveryOmissions": null,
       "rawOutputPath": null,
       "exportedArtifactPaths": [],
       "scores": {
@@ -393,6 +677,25 @@
       "startedAt": null,
       "completedAt": null,
       "wallClockSeconds": null,
+      "outcome": null,
+      "attempts": [],
+      "timeBreakdown": {
+        "accountSetupSeconds": null,
+        "materialPreparationSeconds": null,
+        "activeOperationSeconds": null,
+        "exportCorrectionSeconds": null
+      },
+      "semanticEvidence": {
+        "judgmentCount": null,
+        "citedJudgmentCount": null,
+        "supportedCitedJudgmentCount": null,
+        "uncitedJudgmentCount": null,
+        "firstReviewerAuditPath": null,
+        "secondReviewerAuditPath": null,
+        "adjudicatedAuditPath": null
+      },
+      "unintendedHumanNodeEdits": null,
+      "deliveryOmissions": null,
       "rawOutputPath": null,
       "exportedArtifactPaths": [],
       "scores": {
@@ -420,6 +723,25 @@
       "startedAt": null,
       "completedAt": null,
       "wallClockSeconds": null,
+      "outcome": null,
+      "attempts": [],
+      "timeBreakdown": {
+        "accountSetupSeconds": null,
+        "materialPreparationSeconds": null,
+        "activeOperationSeconds": null,
+        "exportCorrectionSeconds": null
+      },
+      "semanticEvidence": {
+        "judgmentCount": null,
+        "citedJudgmentCount": null,
+        "supportedCitedJudgmentCount": null,
+        "uncitedJudgmentCount": null,
+        "firstReviewerAuditPath": null,
+        "secondReviewerAuditPath": null,
+        "adjudicatedAuditPath": null
+      },
+      "unintendedHumanNodeEdits": null,
+      "deliveryOmissions": null,
       "rawOutputPath": null,
       "exportedArtifactPaths": [],
       "scores": {
@@ -447,6 +769,25 @@
       "startedAt": null,
       "completedAt": null,
       "wallClockSeconds": null,
+      "outcome": null,
+      "attempts": [],
+      "timeBreakdown": {
+        "accountSetupSeconds": null,
+        "materialPreparationSeconds": null,
+        "activeOperationSeconds": null,
+        "exportCorrectionSeconds": null
+      },
+      "semanticEvidence": {
+        "judgmentCount": null,
+        "citedJudgmentCount": null,
+        "supportedCitedJudgmentCount": null,
+        "uncitedJudgmentCount": null,
+        "firstReviewerAuditPath": null,
+        "secondReviewerAuditPath": null,
+        "adjudicatedAuditPath": null
+      },
+      "unintendedHumanNodeEdits": null,
+      "deliveryOmissions": null,
       "rawOutputPath": null,
       "exportedArtifactPaths": [],
       "scores": {
@@ -474,6 +815,25 @@
       "startedAt": null,
       "completedAt": null,
       "wallClockSeconds": null,
+      "outcome": null,
+      "attempts": [],
+      "timeBreakdown": {
+        "accountSetupSeconds": null,
+        "materialPreparationSeconds": null,
+        "activeOperationSeconds": null,
+        "exportCorrectionSeconds": null
+      },
+      "semanticEvidence": {
+        "judgmentCount": null,
+        "citedJudgmentCount": null,
+        "supportedCitedJudgmentCount": null,
+        "uncitedJudgmentCount": null,
+        "firstReviewerAuditPath": null,
+        "secondReviewerAuditPath": null,
+        "adjudicatedAuditPath": null
+      },
+      "unintendedHumanNodeEdits": null,
+      "deliveryOmissions": null,
       "rawOutputPath": null,
       "exportedArtifactPaths": [],
       "scores": {
@@ -501,6 +861,25 @@
       "startedAt": null,
       "completedAt": null,
       "wallClockSeconds": null,
+      "outcome": null,
+      "attempts": [],
+      "timeBreakdown": {
+        "accountSetupSeconds": null,
+        "materialPreparationSeconds": null,
+        "activeOperationSeconds": null,
+        "exportCorrectionSeconds": null
+      },
+      "semanticEvidence": {
+        "judgmentCount": null,
+        "citedJudgmentCount": null,
+        "supportedCitedJudgmentCount": null,
+        "uncitedJudgmentCount": null,
+        "firstReviewerAuditPath": null,
+        "secondReviewerAuditPath": null,
+        "adjudicatedAuditPath": null
+      },
+      "unintendedHumanNodeEdits": null,
+      "deliveryOmissions": null,
       "rawOutputPath": null,
       "exportedArtifactPaths": [],
       "scores": {
@@ -528,6 +907,25 @@
       "startedAt": null,
       "completedAt": null,
       "wallClockSeconds": null,
+      "outcome": null,
+      "attempts": [],
+      "timeBreakdown": {
+        "accountSetupSeconds": null,
+        "materialPreparationSeconds": null,
+        "activeOperationSeconds": null,
+        "exportCorrectionSeconds": null
+      },
+      "semanticEvidence": {
+        "judgmentCount": null,
+        "citedJudgmentCount": null,
+        "supportedCitedJudgmentCount": null,
+        "uncitedJudgmentCount": null,
+        "firstReviewerAuditPath": null,
+        "secondReviewerAuditPath": null,
+        "adjudicatedAuditPath": null
+      },
+      "unintendedHumanNodeEdits": null,
+      "deliveryOmissions": null,
       "rawOutputPath": null,
       "exportedArtifactPaths": [],
       "scores": {
@@ -555,6 +953,25 @@
       "startedAt": null,
       "completedAt": null,
       "wallClockSeconds": null,
+      "outcome": null,
+      "attempts": [],
+      "timeBreakdown": {
+        "accountSetupSeconds": null,
+        "materialPreparationSeconds": null,
+        "activeOperationSeconds": null,
+        "exportCorrectionSeconds": null
+      },
+      "semanticEvidence": {
+        "judgmentCount": null,
+        "citedJudgmentCount": null,
+        "supportedCitedJudgmentCount": null,
+        "uncitedJudgmentCount": null,
+        "firstReviewerAuditPath": null,
+        "secondReviewerAuditPath": null,
+        "adjudicatedAuditPath": null
+      },
+      "unintendedHumanNodeEdits": null,
+      "deliveryOmissions": null,
       "rawOutputPath": null,
       "exportedArtifactPaths": [],
       "scores": {
@@ -582,6 +999,25 @@
       "startedAt": null,
       "completedAt": null,
       "wallClockSeconds": null,
+      "outcome": null,
+      "attempts": [],
+      "timeBreakdown": {
+        "accountSetupSeconds": null,
+        "materialPreparationSeconds": null,
+        "activeOperationSeconds": null,
+        "exportCorrectionSeconds": null
+      },
+      "semanticEvidence": {
+        "judgmentCount": null,
+        "citedJudgmentCount": null,
+        "supportedCitedJudgmentCount": null,
+        "uncitedJudgmentCount": null,
+        "firstReviewerAuditPath": null,
+        "secondReviewerAuditPath": null,
+        "adjudicatedAuditPath": null
+      },
+      "unintendedHumanNodeEdits": null,
+      "deliveryOmissions": null,
       "rawOutputPath": null,
       "exportedArtifactPaths": [],
       "scores": {
@@ -609,6 +1045,25 @@
       "startedAt": null,
       "completedAt": null,
       "wallClockSeconds": null,
+      "outcome": null,
+      "attempts": [],
+      "timeBreakdown": {
+        "accountSetupSeconds": null,
+        "materialPreparationSeconds": null,
+        "activeOperationSeconds": null,
+        "exportCorrectionSeconds": null
+      },
+      "semanticEvidence": {
+        "judgmentCount": null,
+        "citedJudgmentCount": null,
+        "supportedCitedJudgmentCount": null,
+        "uncitedJudgmentCount": null,
+        "firstReviewerAuditPath": null,
+        "secondReviewerAuditPath": null,
+        "adjudicatedAuditPath": null
+      },
+      "unintendedHumanNodeEdits": null,
+      "deliveryOmissions": null,
       "rawOutputPath": null,
       "exportedArtifactPaths": [],
       "scores": {
@@ -636,6 +1091,25 @@
       "startedAt": null,
       "completedAt": null,
       "wallClockSeconds": null,
+      "outcome": null,
+      "attempts": [],
+      "timeBreakdown": {
+        "accountSetupSeconds": null,
+        "materialPreparationSeconds": null,
+        "activeOperationSeconds": null,
+        "exportCorrectionSeconds": null
+      },
+      "semanticEvidence": {
+        "judgmentCount": null,
+        "citedJudgmentCount": null,
+        "supportedCitedJudgmentCount": null,
+        "uncitedJudgmentCount": null,
+        "firstReviewerAuditPath": null,
+        "secondReviewerAuditPath": null,
+        "adjudicatedAuditPath": null
+      },
+      "unintendedHumanNodeEdits": null,
+      "deliveryOmissions": null,
       "rawOutputPath": null,
       "exportedArtifactPaths": [],
       "scores": {
@@ -663,6 +1137,25 @@
       "startedAt": null,
       "completedAt": null,
       "wallClockSeconds": null,
+      "outcome": null,
+      "attempts": [],
+      "timeBreakdown": {
+        "accountSetupSeconds": null,
+        "materialPreparationSeconds": null,
+        "activeOperationSeconds": null,
+        "exportCorrectionSeconds": null
+      },
+      "semanticEvidence": {
+        "judgmentCount": null,
+        "citedJudgmentCount": null,
+        "supportedCitedJudgmentCount": null,
+        "uncitedJudgmentCount": null,
+        "firstReviewerAuditPath": null,
+        "secondReviewerAuditPath": null,
+        "adjudicatedAuditPath": null
+      },
+      "unintendedHumanNodeEdits": null,
+      "deliveryOmissions": null,
       "rawOutputPath": null,
       "exportedArtifactPaths": [],
       "scores": {
@@ -690,6 +1183,25 @@
       "startedAt": null,
       "completedAt": null,
       "wallClockSeconds": null,
+      "outcome": null,
+      "attempts": [],
+      "timeBreakdown": {
+        "accountSetupSeconds": null,
+        "materialPreparationSeconds": null,
+        "activeOperationSeconds": null,
+        "exportCorrectionSeconds": null
+      },
+      "semanticEvidence": {
+        "judgmentCount": null,
+        "citedJudgmentCount": null,
+        "supportedCitedJudgmentCount": null,
+        "uncitedJudgmentCount": null,
+        "firstReviewerAuditPath": null,
+        "secondReviewerAuditPath": null,
+        "adjudicatedAuditPath": null
+      },
+      "unintendedHumanNodeEdits": null,
+      "deliveryOmissions": null,
       "rawOutputPath": null,
       "exportedArtifactPaths": [],
       "scores": {
@@ -717,6 +1229,25 @@
       "startedAt": null,
       "completedAt": null,
       "wallClockSeconds": null,
+      "outcome": null,
+      "attempts": [],
+      "timeBreakdown": {
+        "accountSetupSeconds": null,
+        "materialPreparationSeconds": null,
+        "activeOperationSeconds": null,
+        "exportCorrectionSeconds": null
+      },
+      "semanticEvidence": {
+        "judgmentCount": null,
+        "citedJudgmentCount": null,
+        "supportedCitedJudgmentCount": null,
+        "uncitedJudgmentCount": null,
+        "firstReviewerAuditPath": null,
+        "secondReviewerAuditPath": null,
+        "adjudicatedAuditPath": null
+      },
+      "unintendedHumanNodeEdits": null,
+      "deliveryOmissions": null,
       "rawOutputPath": null,
       "exportedArtifactPaths": [],
       "scores": {
@@ -744,6 +1275,25 @@
       "startedAt": null,
       "completedAt": null,
       "wallClockSeconds": null,
+      "outcome": null,
+      "attempts": [],
+      "timeBreakdown": {
+        "accountSetupSeconds": null,
+        "materialPreparationSeconds": null,
+        "activeOperationSeconds": null,
+        "exportCorrectionSeconds": null
+      },
+      "semanticEvidence": {
+        "judgmentCount": null,
+        "citedJudgmentCount": null,
+        "supportedCitedJudgmentCount": null,
+        "uncitedJudgmentCount": null,
+        "firstReviewerAuditPath": null,
+        "secondReviewerAuditPath": null,
+        "adjudicatedAuditPath": null
+      },
+      "unintendedHumanNodeEdits": null,
+      "deliveryOmissions": null,
       "rawOutputPath": null,
       "exportedArtifactPaths": [],
       "scores": {
@@ -771,6 +1321,25 @@
       "startedAt": null,
       "completedAt": null,
       "wallClockSeconds": null,
+      "outcome": null,
+      "attempts": [],
+      "timeBreakdown": {
+        "accountSetupSeconds": null,
+        "materialPreparationSeconds": null,
+        "activeOperationSeconds": null,
+        "exportCorrectionSeconds": null
+      },
+      "semanticEvidence": {
+        "judgmentCount": null,
+        "citedJudgmentCount": null,
+        "supportedCitedJudgmentCount": null,
+        "uncitedJudgmentCount": null,
+        "firstReviewerAuditPath": null,
+        "secondReviewerAuditPath": null,
+        "adjudicatedAuditPath": null
+      },
+      "unintendedHumanNodeEdits": null,
+      "deliveryOmissions": null,
       "rawOutputPath": null,
       "exportedArtifactPaths": [],
       "scores": {
@@ -798,6 +1367,25 @@
       "startedAt": null,
       "completedAt": null,
       "wallClockSeconds": null,
+      "outcome": null,
+      "attempts": [],
+      "timeBreakdown": {
+        "accountSetupSeconds": null,
+        "materialPreparationSeconds": null,
+        "activeOperationSeconds": null,
+        "exportCorrectionSeconds": null
+      },
+      "semanticEvidence": {
+        "judgmentCount": null,
+        "citedJudgmentCount": null,
+        "supportedCitedJudgmentCount": null,
+        "uncitedJudgmentCount": null,
+        "firstReviewerAuditPath": null,
+        "secondReviewerAuditPath": null,
+        "adjudicatedAuditPath": null
+      },
+      "unintendedHumanNodeEdits": null,
+      "deliveryOmissions": null,
       "rawOutputPath": null,
       "exportedArtifactPaths": [],
       "scores": {

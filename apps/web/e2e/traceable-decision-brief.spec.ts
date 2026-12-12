@@ -352,10 +352,14 @@ test("an invited private reviewer reads original evidence and exports a frozen b
       if (request.method() === "POST" && new URL(request.url()).pathname === "/api/ai/stream") writes.push(request.url());
     });
     await viewer.goto(invitation);
+    const viewerSnapshot = viewer.waitForResponse((response) => response.request().method() === "GET"
+      && response.url() === `${cloud.origin}/api/mindmaps/${requests[0].sourceTask!.mapId}` && response.status() === 200);
     await viewer.getByRole("button", { name: "Accept invite", exact: true }).click();
+    const viewerRevision = ((await (await viewerSnapshot).json()) as { revision: number }).revision;
     const brief = viewer.getByRole("dialog", { name: "Deliver decision brief", exact: true });
     await expect(brief).toBeVisible();
     await expect(brief.locator("pre")).toContainText(firstQuote);
+    await expect(brief.locator("pre")).toContainText(`**Saved revision**: ${viewerRevision}`);
     const preview = await brief.locator("pre").innerText();
     const memo = (await download(viewer, brief.getByRole("button", { name: "Memo (.md)", exact: true }), testInfo)).toString("utf8");
     expect(memo).toBe(preview);
@@ -445,6 +449,12 @@ test("a missing local source snapshot blocks continuation instead of substitutin
   const remoteChat = JSON.stringify(await (await page.request.get(`${api}/ai-chat`, { headers: { "X-Loomind-Owner": owner } })).json());
   expect(remoteChat).not.toContain("requestSourcePassages");
   expect(remoteChat).not.toContain(receiptToken);
+  // Chat persistence can finish before the generated map checkpoint. This case
+  // reopens saved content without its local sources, so establish that baseline.
+  await expect.poll(async () => {
+    const response = await page.request.get(api, { headers: { "X-Loomind-Owner": owner } });
+    return JSON.stringify((await response.json()).document);
+  }).toContain(initialClaim);
 
   const freshContext = await browser.newContext(desktop);
   try {

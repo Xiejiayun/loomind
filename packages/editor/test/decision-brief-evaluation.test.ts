@@ -40,12 +40,27 @@ describe("decision brief synthetic corpus contract", () => {
   it("keeps human scores, model output and competitor measurements unfilled", () => {
     const records = JSON.parse(readFileSync(new URL("../../../evals/decision-brief/human-records.blank.json", import.meta.url), "utf8"));
     expect(records.status).toBe("not-run");
+    expect(records.attemptTemplate).toEqual({
+      attemptNumber: null, retryOfAttemptNumber: null, retryReason: null,
+      submittedAt: null, firstOutputAt: null, firstInteractiveAt: null, generationCompletedAt: null, endedAt: null,
+      firstOutputSeconds: null, firstInteractiveSeconds: null, generationSeconds: null, elapsedSeconds: null,
+      outcome: null, failureKind: null, failureEvidence: [], rawOutputPath: null,
+    });
     expect(records.records.map((record: { taskId: string }) => record.taskId)).toEqual(dataset.tasks.map((task) => task.id));
     for (const record of records.records) {
       expect(record.rawOutputPath).toBeNull();
       expect(record.scores).toEqual({ citation_fidelity: null, conflict_handling: null, inference_restraint: null, edit_safety: null, delivery_consistency: null });
       expect(record.wallClockSeconds).toBeNull();
       expect(record.completedAt).toBeNull();
+      expect(record.outcome).toBeNull();
+      expect(record.attempts).toEqual([]);
+      expect(record.timeBreakdown).toEqual({ accountSetupSeconds: null, materialPreparationSeconds: null, activeOperationSeconds: null, exportCorrectionSeconds: null });
+      expect(record.semanticEvidence).toEqual({
+        judgmentCount: null, citedJudgmentCount: null, supportedCitedJudgmentCount: null, uncitedJudgmentCount: null,
+        firstReviewerAuditPath: null, secondReviewerAuditPath: null, adjudicatedAuditPath: null,
+      });
+      expect(record.unintendedHumanNodeEdits).toBeNull();
+      expect(record.deliveryOmissions).toBeNull();
     }
   });
 });

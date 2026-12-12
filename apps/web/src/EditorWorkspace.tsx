@@ -27,6 +27,7 @@ import { ReadOnlyMap } from "./ReadOnlyMap.js";
 import { NodeReview } from "./NodeReview.js";
 import { createMapAiChatPersistence } from "./drafts/ai-chat.js";
 import { createProposalRecoveryPersistence } from "./sources/proposal-recovery.js";
+import { createSavedDocumentRevisionTracker } from "./sources/saved-document-revision.js";
 import { sourcePreflightEvent } from "./sources/task-events.js";
 import { PilotJournalPanel } from "./sources/PilotJournalPanel.js";
 import { PilotJournalControl } from "./sources/PilotJournalControl.js";
@@ -267,6 +268,7 @@ function EditableEditor({ map, owner, session, changeSession, theme, initialLeft
   );
   const sourceTaskPersistence = useMemo(() => createSourceTaskPersistence(owner, map.id), [owner, map.id]);
   const proposalRecoveryPersistence = useMemo(() => createProposalRecoveryPersistence(owner, map.id), [owner, map.id]);
+  const savedDocumentRevision = useMemo(() => createSavedDocumentRevisionTracker(owner, map.id), [owner, map.id]);
 
   useEffect(() => {
     if (sync.status === "synced") {
@@ -340,14 +342,17 @@ function EditableEditor({ map, owner, session, changeSession, theme, initialLeft
         onRename(map.id, mapTitle(doc));
       },
     }, soloPrivateRef.current) : null;
+    const trackedCloud = savedDocumentRevision.trackStorage({
+      readCloud: live?.read ?? DEFAULT_STORAGE.readCloud,
+      writeCloud: live?.write ?? (async () => { throw new Error(getWebMessages().editorWorkspace.liveUnavailable); }),
+    });
     const current: DraftWorkspace = new DraftWorkspace(owner, map.id,
       live?.show ?? ((doc) => open(new LocalImmerSyncAdapter(doc))), setSync, setLocalError,
       live
         ? {
             ...DEFAULT_STORAGE,
             loadMapState: loadMapStateOnce,
-            readCloud: live.read,
-            writeCloud: live.write,
+            ...trackedCloud,
             mergeLive: live.merge,
             keepLiveLocal: live.keepLocal,
             captureHistory: live.captureHistory,
@@ -356,12 +361,13 @@ function EditableEditor({ map, owner, session, changeSession, theme, initialLeft
         : {
             ...DEFAULT_STORAGE,
             loadMapState: loadMapStateOnce,
-            writeCloud: async () => { throw new Error(getWebMessages().editorWorkspace.liveUnavailable); },
+            ...trackedCloud,
           },
       workspaceIdRef.current, map.access);
     liveRef.current = live;
     workspace.current = current;
     const stopActive = () => {
+      savedDocumentRevision.clear();
       live?.close();
       liveRef.current = null;
       current.close();
@@ -389,7 +395,7 @@ function EditableEditor({ map, owner, session, changeSession, theme, initialLeft
       window.removeEventListener("pagehide", flush);
       window.removeEventListener("online", syncOnline);
     };
-  }, [owner, map.id, map.access, displayName, loroReady, onRename, stateKey, cleanupRef]);
+  }, [owner, map.id, map.access, displayName, loroReady, onRename, stateKey, cleanupRef, savedDocumentRevision]);
 
   const edit = useCallback((document: MindmapDocument) => {
     workspace.current?.edit(document);
@@ -454,6 +460,7 @@ function EditableEditor({ map, owner, session, changeSession, theme, initialLeft
       key={initial.key}
       adapter={editorAdapter}
       mapId={map.id}
+      getSavedDocumentRevision={savedDocumentRevision.getRevision}
       proposalRecoveryPersistence={proposalRecoveryPersistence}
       onDecisionTaskEvent={onDecisionTaskEvent}
       onDocumentChange={loroReady.ctor ? undefined : edit}

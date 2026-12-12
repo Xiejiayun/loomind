@@ -8,6 +8,7 @@ import {
   type MindmapDocument, type PitchSlideV2,
 } from "@loomind/core";
 import { createDecisionBriefDelivery } from "../src/chrome/decision-brief.js";
+import { captureDecisionBriefSnapshot } from "../src/chrome/decision-brief-snapshot.js";
 import { DecisionBriefModal } from "../src/chrome/DecisionBriefModal.js";
 import { MindmapStoreContext } from "../src/context.js";
 import { getEditorMessages } from "../src/i18n.js";
@@ -50,6 +51,16 @@ function readPptxXml(bytes: Uint8Array): Record<string, string> {
 }
 
 describe("decision brief same-snapshot delivery", () => {
+  it("asks the host about the exact captured document and keeps the optional revision frozen", () => {
+    const { doc } = fixture();
+    const resolver = vi.fn((candidate: MindmapDocument) => candidate === doc ? 7 : undefined);
+    const snapshot = captureDecisionBriefSnapshot(doc, { mapId: "map" }, resolver);
+    expect(resolver).toHaveBeenCalledExactlyOnceWith(doc);
+    expect(snapshot.cloudRevision).toBe(7);
+    expect(createDecisionBriefDelivery(snapshot, "en", "light").memo).toContain("**Saved revision**: 7");
+    expect(captureDecisionBriefSnapshot(doc, {}).cloudRevision).toBeUndefined();
+  });
+
   it("keeps Memo, Pitch and export-only notes on the frozen content after live edits", () => {
     const { doc, topic } = fixture();
     const snapshot = createDeliverableSnapshot(doc, { generatedAt: "2026-12-12T00:00:00Z" });
@@ -73,7 +84,7 @@ describe("decision brief same-snapshot delivery", () => {
       speakerNotes: { talkingPoints: ["Original authored note."], caveatsAndSources: [] }, sourceTopicIds: ["claim"], sourceHashes: { claim: hashes.claim },
     });
     sheet.pitchDeck = { version: 2, deckId: "deck", title: "Decision", mode: "offline_smart", theme: { themeId: "executive-slate" }, generatedAt: "2026-12-12T00:00:00Z", slides: [slide("hidden", true), slide("first"), slide("second")] };
-    const snapshot = createDeliverableSnapshot(doc);
+    const snapshot = captureDecisionBriefSnapshot(doc, {}, () => 7);
     const delivery = createDecisionBriefDelivery(snapshot, "en", "light");
     expect(delivery.memo.length).toBeGreaterThan(2400);
     expect(PitchDeckV2Schema.safeParse(delivery.deck).success).toBe(true);
@@ -87,6 +98,7 @@ describe("decision brief same-snapshot delivery", () => {
     expect(first).toContain("The cost is 42 CNY, not 420 CNY.");
     expect(first).toContain("Original authored note.");
     expect(first).toContain(snapshot.fingerprint);
+    expect(first).toContain("**Saved revision**: 7");
     expect(second).toContain(snapshot.fingerprint);
     expect(second).not.toContain("TAIL_QUOTE_WITH_NEGATION_AND_42_CNY");
     expect(xml["ppt/notesSlides/notesSlide3.xml"]).toBeUndefined();

@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import type { StoreApi } from "zustand";
 import {
   createMindmapStore,
-  createDeliverableSnapshot,
   collectAllTopics,
   createTopicEvidenceBinding,
   getTopicEvidenceState,
@@ -40,6 +39,7 @@ import { AiChatPanel, type QueuedAiRequest } from "./chrome/AiChatPanel.js";
 import { CanvasDock } from "./chrome/CanvasDock.js";
 import { ContextMenu } from "./chrome/ContextMenu.js";
 import { EvidenceDrawer } from "./chrome/EvidenceDrawer.js";
+import { captureDecisionBriefSnapshot, type SavedDocumentRevisionResolver } from "./chrome/decision-brief-snapshot.js";
 import { resolveEditorGlobalShortcut } from "./chrome/editor-shortcuts.js";
 import { findTopicsInSheet } from "./chrome/find-replace.js";
 import { FindReplaceBar } from "./chrome/FindReplaceBar.js";
@@ -115,6 +115,8 @@ function applyProposalOutcomes(items: AiProposalItem[], report: ApplyAiProposals
 export interface MindmapEditorProps {
   mapId?: string;
   initialDecisionBriefOpen?: boolean;
+  /** Return a revision only when it is known to contain this exact document; never save here. */
+  getSavedDocumentRevision?: SavedDocumentRevisionResolver;
   onDecisionTaskEvent?: (event: DecisionTaskEvent) => void;
   proposalRecoveryPersistence?: AiProposalRecoveryPersistence;
   initialDoc?: MindmapDocument;
@@ -150,6 +152,7 @@ const MindmapEditorInner: React.FC<
     MindmapEditorProps,
     | "mapId"
     | "initialDecisionBriefOpen"
+    | "getSavedDocumentRevision"
     | "onDecisionTaskEvent"
     | "proposalRecoveryPersistence"
     | "accountControl"
@@ -175,6 +178,7 @@ const MindmapEditorInner: React.FC<
 > = ({
   mapId,
   initialDecisionBriefOpen,
+  getSavedDocumentRevision,
   onDecisionTaskEvent,
   proposalRecoveryPersistence,
   accountControl,
@@ -361,7 +365,7 @@ const MindmapEditorInner: React.FC<
   const [cmdkOpen, setCmdkOpen] = useState(false);
   const [fileAction, setFileAction] = useState<"import" | "export" | null>(null);
   const [deliverySnapshot, setDeliverySnapshot] = useState<DeliverableSnapshot | null>(() => initialDecisionBriefOpen
-    ? createDeliverableSnapshot(doc, { mapId }) : null);
+    ? captureDecisionBriefSnapshot(doc, { mapId }, getSavedDocumentRevision) : null);
   const [findOpen, setFindOpen] = useState(false);
   const [showReplace, setShowReplace] = useState(false);
   const [findQuery, setFindQuery] = useState("");
@@ -863,7 +867,7 @@ const MindmapEditorInner: React.FC<
         onToggleFormat={toggleFormatPanel}
         onOpenImport={readOnly ? undefined : () => setFileAction("import")}
         onOpenExport={() => setFileAction("export")}
-        onOpenDecisionBrief={() => setDeliverySnapshot(createDeliverableSnapshot(adapter.getDocument(), { mapId: mapId ?? sourceSession?.task.mapId }))}
+        onOpenDecisionBrief={() => setDeliverySnapshot(captureDecisionBriefSnapshot(adapter.getDocument(), { mapId: mapId ?? sourceSession?.task.mapId }, getSavedDocumentRevision))}
         onOpenProposalRecovery={!readOnly && (proposalRecoveryPersistence || proposalRecovery.length > 0) ? () => setRecoveryOpen(true) : undefined}
         proposalRecoveryCount={proposalRecovery.length}
       />
@@ -1073,7 +1077,7 @@ const MindmapEditorInner: React.FC<
         </EditorErrorBoundary>
       )}
       {deliverySnapshot && <EditorErrorBoundary label={t.decisionBrief.title} overlay onClose={() => setDeliverySnapshot(null)}>
-        <LazyDecisionBriefModal initialSnapshot={deliverySnapshot} isDark={isDark} onDecisionTaskEvent={onDecisionTaskEvent} onClose={() => setDeliverySnapshot(null)}/>
+        <LazyDecisionBriefModal initialSnapshot={deliverySnapshot} getSavedDocumentRevision={getSavedDocumentRevision} isDark={isDark} onDecisionTaskEvent={onDecisionTaskEvent} onClose={() => setDeliverySnapshot(null)}/>
       </EditorErrorBoundary>}
       {cmdkOpen && (
         <EditorErrorBoundary
@@ -1161,6 +1165,7 @@ const MindmapEditorInner: React.FC<
 export const MindmapEditor: React.FC<MindmapEditorProps> = ({
   mapId,
   initialDecisionBriefOpen,
+  getSavedDocumentRevision,
   onDecisionTaskEvent,
   proposalRecoveryPersistence,
   initialDoc,
@@ -1246,6 +1251,7 @@ export const MindmapEditor: React.FC<MindmapEditorProps> = ({
       <MindmapEditorInner
         mapId={mapId}
         initialDecisionBriefOpen={initialDecisionBriefOpen}
+        getSavedDocumentRevision={getSavedDocumentRevision}
         onDecisionTaskEvent={onDecisionTaskEvent}
         proposalRecoveryPersistence={proposalRecoveryPersistence}
         accountControl={accountControl}

@@ -1,16 +1,18 @@
 import { useMemo, useState } from "react";
-import { createDeliverableSnapshot, getPresentationTheme, inspectPitchExportReadiness, isDeliverableSnapshotCurrent, type DeliverableSnapshot } from "@loomind/core";
+import { getPresentationTheme, inspectPitchExportReadiness, isDeliverableSnapshotCurrent, type DeliverableSnapshot } from "@loomind/core";
 import { downloadBlob } from "../canvas/export-raster.js";
 import { useMindmapStore } from "../context.js";
 import { useEditorI18n } from "../i18n.js";
 import { SlideStage } from "../pitch/SlideStage.js";
 import { useExportAction } from "../use-export-action.js";
 import { createDecisionBriefDelivery } from "./decision-brief.js";
+import { captureDecisionBriefSnapshot, type SavedDocumentRevisionResolver } from "./decision-brief-snapshot.js";
 import { FileDialog } from "./FileDialog.js";
 import { emitDecisionTaskEvent, type DecisionTaskEventSink } from "../decision-task-events.js";
 
-export function DecisionBriefModal({ initialSnapshot, isDark, onClose, onDecisionTaskEvent }: {
+export function DecisionBriefModal({ initialSnapshot, getSavedDocumentRevision, isDark, onClose, onDecisionTaskEvent }: {
   initialSnapshot: DeliverableSnapshot; isDark: boolean; onClose: () => void;
+  getSavedDocumentRevision?: SavedDocumentRevisionResolver;
   onDecisionTaskEvent?: DecisionTaskEventSink;
 }) {
   const liveDocument = useMindmapStore((state) => state.doc);
@@ -38,10 +40,10 @@ export function DecisionBriefModal({ initialSnapshot, isDark, onClose, onDecisio
   });
   const refresh = () => {
     if (!sourceSheetExists) return;
-    setSnapshot(createDeliverableSnapshot(liveDocument, {
+    setSnapshot(captureDecisionBriefSnapshot(liveDocument, {
       sheetId: snapshot.sheetId,
       mapId: snapshot.mapId,
-    }));
+    }, getSavedDocumentRevision));
     setSlideIndex(0);
     setPptxConfirmed(false);
   };

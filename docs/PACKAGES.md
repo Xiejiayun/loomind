@@ -91,7 +91,9 @@ npm run dev
 
 需要跨刷新恢复 AI 采纳现场时，另传稳定的 `proposalRecoveryPersistence: AiProposalRecoveryPersistence`（`load/save/remove`）。编辑器先准备精确命令与 `AiProposalRecoveryRecord`，等待 `save` 完成后重新检查前置条件，再应用同一批命令；保存抛错会阻止采纳。宿主负责持久性、容量、账号/导图隔离和退出清理。Web 宿主强制接入，独立 SDK 宿主省略时仍保持原行为。详见[恢复副本合同](PROPOSAL_RECOVERY.md)。
 
-`mapId` 为冻结简报提供明确的地图身份；`initialDecisionBriefOpen` 可让私有只读审阅者打开即看到简报，不能代替宿主权限检查。可选的 `onDecisionTaskEvent(event: DecisionTaskEvent)` 只提供任务阶段、随机事件/任务 ID、时间和允许的计数，不带原文与凭据；宿主必须自行实现同意、校验、存储和错误提示。事件回调异常不阻断编辑。`deliverable_completed` 表示生成字节并发起下载，不证明文件保存或被评审者使用。Web 的默认关闭本机实现及指标限制见[试点日志合同](../apps/web/src/sources/README.md)。
+`mapId` 为冻结简报提供明确的地图身份；`initialDecisionBriefOpen` 可让私有只读审阅者打开即看到简报，不能代替宿主权限检查。可选的同步回调 `getSavedDocumentRevision(document): number | undefined` 在打开或刷新快照时查询已有云版本：仅在整份传入文档与已确认保存的内容一致时返回正安全整数，否则返回 `undefined`；回调不应触发保存或修改文档。未保存编辑不能沿用最新云版本。版本号随冻结 Memo 和 PPTX 完整 Memo 备注导出，之后保存不会改写已冻结快照。
+
+可选的 `onDecisionTaskEvent(event: DecisionTaskEvent)` 只提供任务阶段、随机事件/任务 ID、时间和允许的计数，不带原文与凭据；宿主必须自行实现同意、校验、存储和错误提示。事件回调异常不阻断编辑。`deliverable_completed` 表示生成字节并发起下载，不证明文件保存或被评审者使用。Web 的默认关闭本机实现及指标限制见[试点日志合同](../apps/web/src/sources/README.md)。
 
 资料任务要求提供连接受信任服务端的 `AiTransport`，由服务端执行权限、选材和续跑凭据校验。仅提供 `model` 或 `demo` 的路径不支持该合同，会显式拒绝带 `sourceTask` 的请求。
 

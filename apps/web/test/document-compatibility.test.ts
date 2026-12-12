@@ -128,6 +128,53 @@ describe("saved source/evidence compatibility boundary (real local D1)", () => {
     expect(await read(id)).toEqual({ revision: 2, document: doc, checkpoint: seed });
   });
 
+  it("keeps ordinary writes valid before the first feature checkpoint and rejects old projections after it commits", async () => {
+    const id = crypto.randomUUID(), ordinary = fixture(true);
+    const marker = ordinary.sheets[0].sourceTask!;
+    delete ordinary.sheets[0].sourceTask;
+    const legacy = new LoroSyncAdapter(ordinary), initial = checkpoint(legacy);
+    expect((await put(id, 0, { ...ordinary, checkpoint: initial }, { live: "1" })).status).toBe(200);
+    const capable = LoroSyncAdapter.fromSnapshot(legacy.exportSnapshot());
+
+    // The feature change has not reached the old peer. Its ordinary edits remain writable.
+    legacy.applyCommand({ type: "topic/setTitle", sheetId: "sheet", topicId: "claim", title: createRichText("Ordinary old edit before conversion") });
+    expect((await put(id, 1, { ...legacy.getDocument(), checkpoint: checkpoint(legacy, initial.room) }, { live: "1" })).status).toBe(200);
+    capable.importUpdates(legacy.exportUpdates(capable.getVersion()));
+    capable.applyCommand({ type: "sheet/setSourceTask", sheetId: "sheet", sourceTask: marker });
+    const prepared = capable.getDocument(), committed = checkpoint(capable, initial.room);
+    expect((await put(id, 2, { ...prepared, checkpoint: committed }, { live: "1", capable: true })).status).toBe(200);
+
+    // Only the acknowledged snapshot may now reach the old peer. The 4198904 Loro
+    // projection omits this marker while retaining it in the binary checkpoint.
+    legacy.importUpdates(capable.exportUpdates(legacy.getVersion()));
+    legacy.applyCommand({ type: "topic/setNote", sheetId: "sheet", topicId: "claim", text: "Old edit after conversion" });
+    const oldProjection = structuredClone(legacy.getDocument());
+    delete oldProjection.sheets[0].sourceTask;
+    const oldCheckpoint = checkpoint(legacy, initial.room);
+    expect(LoroSyncAdapter.fromSnapshot(Buffer.from(oldCheckpoint.snapshot, "base64")).getDocument().sheets[0].sourceTask).toEqual(marker);
+    expect((await put(id, 2, { ...oldProjection, checkpoint: oldCheckpoint }, { live: "1" })).status).toBe(409);
+    expect((await put(id, 3, { ...oldProjection, checkpoint: oldCheckpoint }, { live: "1" })).status).toBe(426);
+    expect(await read(id)).toEqual({ revision: 3, document: prepared, checkpoint: committed });
+    expect(LoroSyncAdapter.fromSnapshot(Buffer.from(committed.snapshot, "base64")).getDocument()).toEqual(prepared);
+  });
+
+  it("preserves an ordinary old edit that wins CAS before the prepared first feature checkpoint", async () => {
+    const id = crypto.randomUUID(), ordinary = fixture(true);
+    const marker = ordinary.sheets[0].sourceTask!;
+    delete ordinary.sheets[0].sourceTask;
+    const legacy = new LoroSyncAdapter(ordinary), initial = checkpoint(legacy);
+    expect((await put(id, 0, { ...ordinary, checkpoint: initial }, { live: "1" })).status).toBe(200);
+    const capable = LoroSyncAdapter.fromSnapshot(legacy.exportSnapshot());
+    capable.applyCommand({ type: "sheet/setSourceTask", sheetId: "sheet", sourceTask: marker });
+    const prepared = capable.getDocument();
+    legacy.applyCommand({ type: "topic/setNote", sheetId: "sheet", topicId: "claim", text: "Ordinary edit wins before feature save" });
+    const saved = legacy.getDocument(), savedCheckpoint = checkpoint(legacy, initial.room);
+    expect((await put(id, 1, { ...saved, checkpoint: savedCheckpoint }, { live: "1" })).status).toBe(200);
+    expect((await put(id, 1, { ...prepared, checkpoint: checkpoint(capable, initial.room) }, { live: "1", capable: true })).status).toBe(409);
+    expect(await read(id)).toEqual({ revision: 2, document: saved, checkpoint: savedCheckpoint });
+    expect(capable.getDocument().sheets[0].sourceTask).toEqual(marker);
+  });
+
   it("allows legacy writes preserving metadata despite unrelated edits, object ordering, and topic order", async () => {
     const id = crypto.randomUUID(), doc = fixture();
     expect((await put(id, 0, doc)).status).toBe(200);
