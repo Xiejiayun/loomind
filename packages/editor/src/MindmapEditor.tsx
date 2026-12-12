@@ -784,17 +784,40 @@ const MindmapEditorInner: React.FC<
   const activeSheetIdRef = useRef(doc.activeSheetId);
   activeSheetIdRef.current = doc.activeSheetId;
 
+  const onViewportChangeRef = useRef(onViewportChange);
+  onViewportChangeRef.current = onViewportChange;
+  const suppressNextCameraBroadcastRef = useRef(false);
+  const lastEmittedViewportRef = useRef<{ x: number; y: number; scale: number; sheetId: string } | null>(null);
+
+  const emitViewportIfChanged = useCallback((viewport: { x: number; y: number; scale: number; sheetId: string }) => {
+    const prev = lastEmittedViewportRef.current;
+    if (
+      prev &&
+      prev.sheetId === viewport.sheetId &&
+      Math.abs(prev.x - viewport.x) < 0.001 &&
+      Math.abs(prev.y - viewport.y) < 0.001 &&
+      Math.abs(prev.scale - viewport.scale) < 0.0001
+    ) {
+      return;
+    }
+    lastEmittedViewportRef.current = viewport;
+    onViewportChangeRef.current?.(viewport);
+  }, []);
+
   const handleHybridViewportChange = useCallback(
     (viewport: { x: number; y: number; scale: number }) => {
-      onViewportChange?.({ ...viewport, sheetId: activeSheetIdRef.current });
+      if (suppressNextCameraBroadcastRef.current) {
+        suppressNextCameraBroadcastRef.current = false;
+        lastEmittedViewportRef.current = { ...viewport, sheetId: activeSheetIdRef.current };
+        return;
+      }
+      emitViewportIfChanged({ ...viewport, sheetId: activeSheetIdRef.current });
     },
-    [onViewportChange],
+    [emitViewportIfChanged],
   );
 
   // Also emit viewport changes when camera in store commits (backwards-compatible fallback
   // when HybridCanvas hasn't wired onViewportChange yet, and ensures sheet switches broadcast too).
-  const onViewportChangeRef = useRef(onViewportChange);
-  onViewportChangeRef.current = onViewportChange;
   useEffect(() => {
     if (!onViewportChangeRef.current) return;
     let prevCam = storeApi.getState().camera;
@@ -805,21 +828,27 @@ const MindmapEditorInner: React.FC<
       if (cam !== prevCam || sheetId !== prevSheet) {
         prevCam = cam;
         prevSheet = sheetId;
-        onViewportChangeRef.current?.({ x: cam.x, y: cam.y, scale: cam.scale, sheetId });
+        const next = { x: cam.x, y: cam.y, scale: cam.scale, sheetId };
+        if (suppressNextCameraBroadcastRef.current) {
+          lastEmittedViewportRef.current = next;
+          return;
+        }
+        emitViewportIfChanged(next);
       }
     });
-  }, [storeApi]);
+  }, [storeApi, emitViewportIfChanged]);
 
   const appliedExternalCameraNonceRef = useRef<number>(-1);
   useEffect(() => {
     if (!externalCameraTarget || externalCameraTarget.nonce === appliedExternalCameraNonceRef.current) return;
     appliedExternalCameraNonceRef.current = externalCameraTarget.nonce;
-    if (
-      externalCameraTarget.sheetId &&
-      externalCameraTarget.sheetId !== doc.activeSheetId &&
-      doc.sheets.some((s) => s.id === externalCameraTarget.sheetId)
-    ) {
-      dispatch({ type: "sheet/switch", sheetId: externalCameraTarget.sheetId });
+    suppressNextCameraBroadcastRef.current = true;
+    const nextSheetId =
+      externalCameraTarget.sheetId && doc.sheets.some((s) => s.id === externalCameraTarget.sheetId)
+        ? externalCameraTarget.sheetId
+        : doc.activeSheetId;
+    if (nextSheetId !== doc.activeSheetId) {
+      dispatch({ type: "sheet/switch", sheetId: nextSheetId });
     }
     if (
       Number.isFinite(externalCameraTarget.x) &&
@@ -827,8 +856,21 @@ const MindmapEditorInner: React.FC<
       Number.isFinite(externalCameraTarget.scale) &&
       externalCameraTarget.scale > 0
     ) {
+      lastEmittedViewportRef.current = {
+        x: externalCameraTarget.x,
+        y: externalCameraTarget.y,
+        scale: externalCameraTarget.scale,
+        sheetId: nextSheetId,
+      };
       setCamera({ x: externalCameraTarget.x, y: externalCameraTarget.y, scale: externalCameraTarget.scale });
     }
+    const rafId = requestAnimationFrame(() => {
+      suppressNextCameraBroadcastRef.current = false;
+    });
+    return () => {
+      cancelAnimationFrame(rafId);
+      suppressNextCameraBroadcastRef.current = false;
+    };
   }, [externalCameraTarget, doc.activeSheetId, doc.sheets, dispatch, setCamera]);
 
   const appliedFocusNonceRef = useRef<number>(-1);
@@ -839,12 +881,24 @@ const MindmapEditorInner: React.FC<
       : doc.sheets.find((s) => Boolean(findTopicLocation(s, focusTopicRequest.topicId)));
     if (!targetSheet) return;
     appliedFocusNonceRef.current = focusTopicRequest.nonce;
+    suppressNextCameraBroadcastRef.current = true;
     if (targetSheet.id !== doc.activeSheetId) {
       dispatch({ type: "sheet/switch", sheetId: targetSheet.id });
     }
     if (viewMode !== "canvas") setViewMode("canvas");
     selectTopics([focusTopicRequest.topicId]);
-    requestAnimationFrame(() => focusTopicOnCanvas(focusTopicRequest.topicId));
+    let releaseRaf = 0;
+    const focusRaf = requestAnimationFrame(() => {
+      focusTopicOnCanvas(focusTopicRequest.topicId);
+      releaseRaf = requestAnimationFrame(() => {
+        suppressNextCameraBroadcastRef.current = false;
+      });
+    });
+    return () => {
+      cancelAnimationFrame(focusRaf);
+      if (releaseRaf) cancelAnimationFrame(releaseRaf);
+      suppressNextCameraBroadcastRef.current = false;
+    };
   }, [focusTopicRequest, doc.sheets, doc.activeSheetId, viewMode, setViewMode, dispatch, selectTopics, focusTopicOnCanvas]);
 
   useEffect(() => {
