@@ -63,6 +63,7 @@ export interface EditorMessages {
     linkTabTopic: string;
     linkUrlPlaceholder: string;
     linkLabelPlaceholder: string;
+    linkYouTubeDetected: (timeLabel?: string) => string;
     linkTopicSearch: string;
     linkSave: string;
     linkClear: string;
@@ -234,6 +235,8 @@ export interface EditorMessages {
     replaceConfirm: string;
     confirmImport: string;
     preservedLabel: string;
+    officeSummary: (format: string, units: number, passages: number, kb: number) => string;
+    officeSizeWarning: (mb: string) => string;
     importError: (msg: string) => string;
   };
   exportModal: {
@@ -693,6 +696,18 @@ export interface EditorMessages {
     degraded: string;
     omitted: string;
     full: string;
+  };
+  videoPreview: {
+    dialogAria: string;
+    controlsAria: string;
+    playBtn: string;
+    jumpToSource: string;
+    openInYouTube: string;
+    expandSize: string;
+    compactSize: string;
+    collapsePlayer: string;
+    expandPlayer: string;
+    viewportTooSmall: string;
   };
 }
 

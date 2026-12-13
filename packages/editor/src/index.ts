@@ -3,6 +3,7 @@ export {
   type MindmapEditorProps,
   type LeftPanelMode,
 } from "./MindmapEditor.js";
+export { VideoPreviewPlayer, type VideoPreviewPlayerProps, type VideoPreviewTarget } from "./chrome/VideoPreviewPlayer.js";
 export { EditorErrorBoundary, type EditorErrorBoundaryProps } from "./EditorErrorBoundary.js";
 export {
   createRetryableLazy,

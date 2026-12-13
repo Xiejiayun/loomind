@@ -845,6 +845,7 @@ function EditableEditor({
         chatPersistence={chatPersistence}
         sourceTaskPersistence={sourceTaskPersistence}
         onRequestSourceTask={requestSourceTask}
+        enableVideoPreview
         accountControl={
           <div className="lm-editor-navigation">
             <button

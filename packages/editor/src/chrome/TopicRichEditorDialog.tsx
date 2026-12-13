@@ -4,6 +4,7 @@ import * as Tabs from "@radix-ui/react-tabs";
 import { FileText, Link2, Sigma, Trash2, X } from "lucide-react";
 import {
   collectAllTopics,
+  parseYouTubeUrl,
   richTextToPlainText,
   type MindmapSheet,
   type MindmapTopic,
@@ -353,6 +354,19 @@ export const TopicRichEditorDialog: React.FC<{
                     {urlError}
                   </p>
                 )}
+                {(() => {
+                  const detectedYt = parseYouTubeUrl(urlValue);
+                  if (!detectedYt) return null;
+                  return (
+                    <p
+                      role="status"
+                      data-youtube-detected="true"
+                      className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300"
+                    >
+                      {t.dock.linkYouTubeDetected(detectedYt.formattedTime)}
+                    </p>
+                  );
+                })()}
                 <input
                   type="text"
                   value={labelValue}

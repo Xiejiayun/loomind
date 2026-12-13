@@ -39,6 +39,7 @@ import { AiChatPanel, type QueuedAiRequest } from "./chrome/AiChatPanel.js";
 import { CanvasDock } from "./chrome/CanvasDock.js";
 import { ContextMenu } from "./chrome/ContextMenu.js";
 import { EvidenceDrawer } from "./chrome/EvidenceDrawer.js";
+import { VideoPreviewPlayer, type VideoPreviewTarget } from "./chrome/VideoPreviewPlayer.js";
 import { captureDecisionBriefSnapshot, type SavedDocumentRevisionResolver } from "./chrome/decision-brief-snapshot.js";
 import { resolveEditorGlobalShortcut } from "./chrome/editor-shortcuts.js";
 import { findTopicsInSheet } from "./chrome/find-replace.js";
@@ -149,6 +150,8 @@ export interface MindmapEditorProps {
   onAiStreamingActiveChange?: (active: boolean) => void;
   initialFocusTopicId?: string;
   onNavigateCrossMapHref?: (mapId: string, topicId: string) => void;
+  /** Opt-in floating YouTube video preview player (default false for external SDK hosts). */
+  enableVideoPreview?: boolean;
 }
 
 const MindmapEditorInner: React.FC<
@@ -182,6 +185,7 @@ const MindmapEditorInner: React.FC<
     | "onAiStreamingActiveChange"
     | "initialFocusTopicId"
     | "onNavigateCrossMapHref"
+    | "enableVideoPreview"
   >
 > = ({
   mapId,
@@ -212,6 +216,7 @@ const MindmapEditorInner: React.FC<
   onAiStreamingActiveChange,
   initialFocusTopicId,
   onNavigateCrossMapHref,
+  enableVideoPreview = false,
 }) => {
   const storeApi = useMindmapStoreApi();
   const doc = useMindmapStore((s) => s.doc);
@@ -318,6 +323,24 @@ const MindmapEditorInner: React.FC<
   const [mobileAiSheetHeight, setMobileAiSheetHeight] = useState<"half" | "full">("half");
   const [connectSourceId, setConnectSourceId] = useState<string | null>(null);
   const [richEditorModal, setRichEditorModal] = useState<TopicInlineEditorModalState | null>(null);
+  const [videoPreview, setVideoPreview] = useState<VideoPreviewTarget | null>(null);
+  const videoOpenerRef = useRef<HTMLElement | null>(null);
+  const videoNonceRef = useRef(0);
+  const handlePlayVideo = useCallback(
+    (video: { videoId: string; startSeconds: number; title?: string; topicId?: string }, opener?: HTMLElement | null) => {
+      if (!enableVideoPreview) return;
+      videoOpenerRef.current = opener ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
+      videoNonceRef.current += 1;
+      setVideoPreview({
+        videoId: video.videoId,
+        startSeconds: video.startSeconds,
+        title: video.title,
+        topicId: video.topicId,
+        nonce: videoNonceRef.current,
+      });
+    },
+    [enableVideoPreview],
+  );
   const canOpenAiPanel = !readOnly || Boolean(chatPersistence);
 
   // Sync read-only guards & mobile format panel collapse
@@ -1117,6 +1140,7 @@ const MindmapEditorInner: React.FC<
                   onCancelConnectRelationship={handleCancelConnectRelationship}
                   onFocusTopic={focusTopicOnCanvas}
                   onOpenEvidence={handleOpenEvidence}
+                  onPlayVideo={enableVideoPreview ? handlePlayVideo : undefined}
                   onOpenNote={readOnly ? undefined : handleOpenNoteModal}
                   onRunTopicAiAction={readOnly ? undefined : handleRunTopicAiAction}
                   onNavigateCrossMapHref={onNavigateCrossMapHref}
@@ -1276,8 +1300,22 @@ const MindmapEditorInner: React.FC<
         evidenceState={evidenceState}
         onReviewEvidence={handleReviewEvidence}
         onSetEvidenceRequired={handleSetEvidenceRequired}
+        onPlayVideo={enableVideoPreview ? handlePlayVideo : undefined}
         onClose={() => setEvidenceTopicId(null)}
       />
+      {enableVideoPreview && (
+        <VideoPreviewPlayer
+          target={videoPreview}
+          isDark={isDark}
+          containerRef={editorRootRef}
+          returnFocusRef={videoOpenerRef}
+          onJumpToTopic={(topicId) => {
+            selectTopics([topicId]);
+            requestAnimationFrame(() => focusTopicOnCanvas(topicId));
+          }}
+          onClose={() => setVideoPreview(null)}
+        />
+      )}
       {recoveryOpen && <ProposalRecoveryDialog records={proposalRecovery} error={recoveryError} busy={proposalBusy} loading={recoveryLoading} isDark={isDark}
         onClose={() => setRecoveryOpen(false)} onReload={() => { void reloadProposalRecovery(); }}
         onRemove={(id) => {
@@ -1344,6 +1382,7 @@ export const MindmapEditor: React.FC<MindmapEditorProps> = ({
   onAiStreamingActiveChange,
   initialFocusTopicId,
   onNavigateCrossMapHref,
+  enableVideoPreview = false,
 }) => {
   useEffect(() => {
     if (locale) setLocale(locale);
@@ -1427,6 +1466,7 @@ export const MindmapEditor: React.FC<MindmapEditorProps> = ({
         onAiStreamingActiveChange={onAiStreamingActiveChange}
         initialFocusTopicId={initialFocusTopicId}
         onNavigateCrossMapHref={onNavigateCrossMapHref}
+        enableVideoPreview={enableVideoPreview}
       />
     </MindmapStoreContext.Provider>
   );

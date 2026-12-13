@@ -325,6 +325,18 @@ export const overrides: DeepPartial<EditorMessages> = {
     omitted: "不包含",
     full: "完整保留",
   },
+  videoPreview: {
+    dialogAria: "YouTube 影片回看視窗",
+    controlsAria: "影片視窗控制列",
+    playBtn: "在編輯器內回看",
+    jumpToSource: "定位到來源節點",
+    openInYouTube: "在 YouTube 開啟",
+    expandSize: "放大播放區域",
+    compactSize: "恢復精簡尺寸",
+    collapsePlayer: "收合並停止播放",
+    expandPlayer: "展開並重新載入",
+    viewportTooSmall: "目前視窗不足以容納最小 200×200 播放器，請改在 YouTube 開啟原時間點。",
+  },
 };
 
 export const pitchOverrides: EditorMessages["pitch"] = {

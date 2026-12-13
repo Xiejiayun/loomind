@@ -93,6 +93,7 @@ export interface HybridCanvasProps {
   onCancelConnectRelationship?: () => void;
   onFocusTopic?: (topicId: string) => void;
   onOpenEvidence?: (topicId: string) => void;
+  onPlayVideo?: (video: { videoId: string; startSeconds: number; title?: string; topicId?: string }, opener?: HTMLElement | null) => void;
   onOpenNote?: (topicId: string) => void;
   onRunTopicAiAction?: (topicId: string, action: NodeAiActionKind) => void;
   onNavigateCrossMapHref?: (mapId: string, topicId: string) => void;
@@ -136,6 +137,7 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
   onCancelConnectRelationship,
   onFocusTopic,
   onOpenEvidence,
+  onPlayVideo,
   onOpenNote,
   onRunTopicAiAction,
   onNavigateCrossMapHref,
@@ -1649,6 +1651,7 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
           onToggleCollapse={handleToggleCollapse}
           onToggleTask={handleToggleTask}
           onNavigateHref={handleNavigateHref}
+          onPlayVideo={onPlayVideo}
           onOpenEvidence={onOpenEvidence}
           onOpenNote={onOpenNote}
           onUpdateCallout={handleUpdateCallout}

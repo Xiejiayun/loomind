@@ -104,6 +104,8 @@ const zh: EditorMessages = {
     linkTabTopic: "本图节点",
     linkUrlPlaceholder: "https://example.com",
     linkLabelPlaceholder: "显示名称（可选）",
+    linkYouTubeDetected: (timeLabel?: string) =>
+      timeLabel ? `已识别 YouTube 视频链接 · 起始时间 ${timeLabel}` : "已识别 YouTube 视频链接",
     linkTopicSearch: "搜索当前导图中的主题…",
     linkSave: "保存链接",
     linkClear: "清除链接",
@@ -299,6 +301,10 @@ const zh: EditorMessages = {
     replaceConfirm: "导入将替换当前导图的全部画布。要保留当前内容，请先导出 Loomind 备份。继续导入？",
     confirmImport: "确认替换并导入",
     preservedLabel: "完整保留：",
+    officeSummary: (format: string, units: number, passages: number, kb: number) =>
+      `已解析 ${format.toUpperCase()} · ${units} 个章节/页/表 · ${passages} 条文本片段 · 预计导图大小 ${kb} KB`,
+    officeSizeWarning: (mb: string) =>
+      `生成的导图 JSON 约 ${mb} MB，超过云同步 4 MB 上限；请先拆分文档或只保留必要章节后再同步。`,
     importError: (msg: string) => `导入失败：${msg}`,
   },
   exportModal: {
@@ -1007,6 +1013,18 @@ const zh: EditorMessages = {
     omitted: "不包含",
     full: "完整保留",
   },
+  videoPreview: {
+    dialogAria: "YouTube 视频回看小窗",
+    controlsAria: "视频小窗控制栏",
+    playBtn: "在编辑器内回看",
+    jumpToSource: "定位到来源节点",
+    openInYouTube: "在 YouTube 打开",
+    expandSize: "放大播放区域",
+    compactSize: "恢复紧凑尺寸",
+    collapsePlayer: "折叠并停止播放",
+    expandPlayer: "展开并重新加载",
+    viewportTooSmall: "当前视口不足以容纳最小 200×200 播放器，请在 YouTube 中打开原时间点。",
+  },
 };
 
 const en: EditorMessages = {
@@ -1100,6 +1118,8 @@ const en: EditorMessages = {
     linkTabTopic: "Topic in Map",
     linkUrlPlaceholder: "https://example.com",
     linkLabelPlaceholder: "Display label (optional)",
+    linkYouTubeDetected: (timeLabel?: string) =>
+      timeLabel ? `YouTube video detected · starts at ${timeLabel}` : "YouTube video link detected",
     linkTopicSearch: "Search topics in this map…",
     linkSave: "Save link",
     linkClear: "Remove link",
@@ -1296,6 +1316,10 @@ const en: EditorMessages = {
     replaceConfirm: "Importing replaces all sheets in this map. Export a Loomind backup first if you want to keep them. Continue?",
     confirmImport: "Confirm & Import",
     preservedLabel: "Preserved: ",
+    officeSummary: (format: string, units: number, passages: number, kb: number) =>
+      `Parsed ${format.toUpperCase()} · ${units} section/slide/sheet unit(s) · ${passages} passages · ~${kb} KB JSON`,
+    officeSizeWarning: (mb: string) =>
+      `Generated mind map JSON is ~${mb} MB, exceeding the 4 MB cloud sync cap. Split the file or trim sections before syncing.`,
     importError: (msg: string) => `Import failed: ${msg}`,
   },
   exportModal: {
@@ -2004,6 +2028,18 @@ const en: EditorMessages = {
     degraded: "Approximated",
     omitted: "Omitted",
     full: "Full fidelity",
+  },
+  videoPreview: {
+    dialogAria: "YouTube video preview player",
+    controlsAria: "Video preview controls",
+    playBtn: "Preview clip",
+    jumpToSource: "Jump to source topic",
+    openInYouTube: "Open in YouTube",
+    expandSize: "Expand player",
+    compactSize: "Compact player",
+    collapsePlayer: "Collapse & stop playback",
+    expandPlayer: "Expand & reload",
+    viewportTooSmall: "Viewport is too small for the minimum 200×200 player. Open this timestamp in YouTube instead.",
   },
 };
 

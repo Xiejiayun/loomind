@@ -6,7 +6,11 @@ import {
   importFromOpml,
   importFromXMind,
   importLoomindBackup,
+  MAX_OFFICE_ZIP_BYTES,
+  parseOfficeSource,
   type MindmapDocument,
+  type OfficeFormat,
+  type OfficeParseResult,
   type XMindDiagnosticsReport,
 } from "@loomind/core";
 import { useMindmapStore } from "../context.js";
@@ -15,6 +19,13 @@ import { FileDialog } from "./FileDialog.js";
 
 const MAX_XMIND_FILE_BYTES = 32 * 1024 * 1024;
 const MAX_TEXT_IMPORT_BYTES = 16 * 1024 * 1024;
+const CLOUD_JSON_BUDGET_BYTES = 4 * 1024 * 1024;
+const OFFICE_EXTS: Record<string, OfficeFormat> = {
+  ".docx": "docx",
+  ".pptx": "pptx",
+  ".xlsx": "xlsx",
+};
+const LEGACY_OFFICE_EXTS = new Set([".doc", ".ppt", ".xls"]);
 const readMarkdown = async (file: File) => importFromMarkdown(await file.text());
 const readOpml = async (file: File) => importFromOpml(await file.text());
 const readers: Record<string, (file: File) => Promise<MindmapDocument>> = {
@@ -30,25 +41,44 @@ export function ImportModal({ isDark = false, onClose }: { isDark?: boolean; onC
   const [reading, setReading] = useState(false);
   const [error, setError] = useState("");
   const [pendingDoc, setPendingDoc] = useState<{ doc: MindmapDocument; name: string } | null>(null);
+  const [officePreview, setOfficePreview] = useState<{ result: OfficeParseResult; name: string } | null>(null);
   const [xmindReport, setXmindReport] = useState<{ report: XMindDiagnosticsReport; doc: MindmapDocument; name: string } | null>(null);
 
   async function importFile(input: HTMLInputElement) {
     const file = input.files?.[0];
     if (!file || reading) return;
     input.value = "";
-    const ext = file.name.slice(file.name.lastIndexOf(".")).toLowerCase();
+    const dotIdx = file.name.lastIndexOf(".");
+    const ext = dotIdx >= 0 ? file.name.slice(dotIdx).toLowerCase() : "";
+    if (LEGACY_OFFICE_EXTS.has(ext)) {
+      setError(
+        messages.importError(
+          `Legacy binary format (${ext}) is not supported directly. Save as modern .${ext.slice(1)}x in Office/LibreOffice first.`,
+        ),
+      );
+      return;
+    }
+    const officeFmt = OFFICE_EXTS[ext];
     const read = readers[ext];
-    if (!read) { setError(messages.unsupported); return; }
-    const limit = ext === ".xmind" ? MAX_XMIND_FILE_BYTES : MAX_TEXT_IMPORT_BYTES;
+    if (!read && !officeFmt) { setError(messages.unsupported); return; }
+    const limit = ext === ".xmind" ? MAX_XMIND_FILE_BYTES : officeFmt ? MAX_OFFICE_ZIP_BYTES : MAX_TEXT_IMPORT_BYTES;
     if (file.size > limit) {
       setError(messages.fileTooLarge(Math.round(limit / (1024 * 1024))));
       return;
     }
     setError("");
     setPendingDoc(null);
+    setOfficePreview(null);
     setXmindReport(null);
     setReading(true);
     try {
+      if (officeFmt) {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        const result = parseOfficeSource(bytes, officeFmt, { fileName: file.name });
+        if (fileRef.current !== input) return;
+        setOfficePreview({ result, name: file.name });
+        return;
+      }
       if (ext === ".xmind") {
         const bytes = new Uint8Array(await file.arrayBuffer());
         const report = analyzeXMindImport(bytes, locale);
@@ -66,7 +96,7 @@ export function ImportModal({ isDark = false, onClose }: { isDark?: boolean; onC
   }
 
   return <FileDialog title={messages.title} description={messages.desc} isDark={isDark} onClose={onClose}>
-    <input hidden ref={fileRef} type="file" accept={Object.keys(readers).join(",")} onChange={(event) => void importFile(event.currentTarget)} />
+    <input hidden ref={fileRef} type="file" accept={[...Object.keys(readers), ...Object.keys(OFFICE_EXTS)].join(",")} onChange={(event) => void importFile(event.currentTarget)} />
     <button type="button" disabled={reading} onClick={() => fileRef.current?.click()} className="flex min-h-11 w-full items-center justify-center gap-2 rounded-lg border border-[var(--lm-border-strong)] bg-[var(--lm-bg-elevated)] px-3 py-2 text-sm font-semibold text-[var(--lm-text-primary)] transition hover:border-[var(--lm-accent-border)] hover:bg-[var(--lm-bg-hover)] disabled:opacity-50">
       <FileUp className="h-4 w-4" /> {reading ? messages.reading : messages.chooseFile}
     </button>
@@ -88,6 +118,58 @@ export function ImportModal({ isDark = false, onClose }: { isDark?: boolean; onC
             type="button"
             onClick={() => {
               replaceDocument(pendingDoc.doc);
+              onClose();
+            }}
+            className="rounded-lg bg-[var(--lm-button)] px-3 py-1.5 text-xs font-semibold text-[var(--lm-button-text)] hover:bg-[var(--lm-button-hover)]"
+          >
+            {messages.confirmImport}
+          </button>
+        </div>
+      </div>
+    )}
+    {officePreview && (
+      <div className="mt-3 space-y-2 rounded-xl border border-[var(--lm-border-strong)] bg-[var(--lm-bg-elevated)] p-3 text-xs">
+        <div className="flex items-center justify-between gap-2 font-semibold text-[var(--lm-text-primary)]">
+          <span className="truncate">{officePreview.name}</span>
+          <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[10px] uppercase text-emerald-600 dark:text-emerald-300">
+            {officePreview.result.format}
+          </span>
+        </div>
+        <p className="text-[11px] text-[var(--lm-text-secondary)]">
+          {messages.officeSummary(
+            officePreview.result.format,
+            officePreview.result.unitCount,
+            officePreview.result.passages.length,
+            Math.max(1, Math.round(officePreview.result.documentJsonBytes / 1024)),
+          )}
+        </p>
+        {officePreview.result.documentJsonBytes > CLOUD_JSON_BUDGET_BYTES && (
+          <p role="alert" className="text-[11px] font-medium text-amber-600 dark:text-amber-300">
+            {messages.officeSizeWarning((officePreview.result.documentJsonBytes / (1024 * 1024)).toFixed(2))}
+          </p>
+        )}
+        {officePreview.result.warnings.length > 0 && (
+          <ul className="space-y-1 text-[11px] text-amber-600 dark:text-amber-300">
+            {officePreview.result.warnings.map((w, idx) => (
+              <li key={idx}>• {w}</li>
+            ))}
+          </ul>
+        )}
+        <p className="text-[11px] leading-relaxed text-[var(--lm-text-secondary)]">
+          {messages.replaceConfirm}
+        </p>
+        <div className="flex items-center justify-end gap-2 pt-1">
+          <button
+            type="button"
+            onClick={() => setOfficePreview(null)}
+            className="rounded-lg border border-[var(--lm-border-subtle)] px-3 py-1.5 text-xs text-[var(--lm-text-secondary)] hover:bg-[var(--lm-bg-hover)]"
+          >
+            {cancel}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              replaceDocument(officePreview.result.document);
               onClose();
             }}
             className="rounded-lg bg-[var(--lm-button)] px-3 py-1.5 text-xs font-semibold text-[var(--lm-button-text)] hover:bg-[var(--lm-button-hover)]"
