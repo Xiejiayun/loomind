@@ -1,6 +1,16 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useI18n } from "../i18n.js";
-import { createNamedSource, MAX_NAMED_SOURCES, MAX_SOURCE_CHARS, selectBalancedPassages, sourcePassages, updateNamedSourceText, type NamedSourceDraft } from "./preflight.js";
+import {
+  createNamedSource,
+  MAX_NAMED_SOURCES,
+  MAX_SOURCE_CHARS,
+  parseNamedSourceFile,
+  selectBalancedPassages,
+  sourcePassages,
+  updateNamedSourceText,
+  updateNamedSourceVideoUrl,
+  type NamedSourceDraft,
+} from "./preflight.js";
 
 export function NamedSourcePanel({ drafts, onChange, mode, onModeChange, disabled = false }: {
   drafts: NamedSourceDraft[]; onChange: (drafts: NamedSourceDraft[]) => void;
@@ -9,8 +19,25 @@ export function NamedSourcePanel({ drafts, onChange, mode, onModeChange, disable
 }) {
   const { t } = useI18n();
   const [expanded, setExpanded] = useState<string | null>(null);
+  const [uploadError, setUploadError] = useState("");
+  const fileRef = useRef<HTMLInputElement>(null);
   const count = drafts.reduce((total, draft) => total + draft.selected.length, 0);
   const update = (id: string, patch: Partial<NamedSourceDraft>) => onChange(drafts.map((draft) => draft.sourceId === id ? { ...draft, ...patch } : draft));
+
+  async function handleFileUpload(input: HTMLInputElement) {
+    const file = input.files?.[0];
+    input.value = "";
+    if (!file || drafts.length >= MAX_NAMED_SOURCES) return;
+    setUploadError("");
+    try {
+      const created = await parseNamedSourceFile(file, drafts);
+      onChange([...drafts, created]);
+      setExpanded(created.sourceId);
+    } catch (reason) {
+      setUploadError(reason instanceof Error ? reason.message : String(reason));
+    }
+  }
+
   return <fieldset className="lm-source-panel" disabled={disabled}>
     <legend>{t.sources.title}</legend>
     {drafts.length > 0 && <>
@@ -23,6 +50,7 @@ export function NamedSourcePanel({ drafts, onChange, mode, onModeChange, disable
     </>}
     {drafts.map((draft) => {
       const passages = sourcePassages(draft);
+      const isOffice = draft.sourceFormat === "docx" || draft.sourceFormat === "pptx" || draft.sourceFormat === "xlsx";
       return <section className="lm-source-card" key={draft.sourceId}>
         <div className="lm-source-card-heading">
           <label><span className="lm-sr-only">{t.sources.name}</span>
@@ -30,9 +58,25 @@ export function NamedSourcePanel({ drafts, onChange, mode, onModeChange, disable
               onChange={(event) => update(draft.sourceId, { name: event.target.value })}/></label>
           <button type="button" className="lm-text-button" onClick={() => onChange(drafts.filter((item) => item.sourceId !== draft.sourceId))}>{t.sources.remove}</button>
         </div>
+        {!isOffice && (
+          <label className="lm-source-video-url">
+            <span className="lm-sr-only">{t.sources.videoUrlLabel}</span>
+            <input
+              type="url"
+              aria-label={t.sources.videoUrlLabel}
+              value={draft.videoUrl ?? ""}
+              placeholder={t.sources.videoUrlPlaceholder}
+              onChange={(event) => onChange(updateNamedSourceVideoUrl(drafts, draft.sourceId, event.target.value))}
+            />
+          </label>
+        )}
         <textarea aria-label={t.sources.text} value={draft.text} placeholder={t.sources.text}
+          readOnly={isOffice}
           onChange={(event) => onChange(updateNamedSourceText(drafts, draft.sourceId, event.target.value))}/>
-        {draft.text.length > MAX_SOURCE_CHARS && <p role="alert" className="lm-source-warning">{t.sources.tooLarge}</p>}
+        {!isOffice && draft.text.length > MAX_SOURCE_CHARS && <p role="alert" className="lm-source-warning">{t.sources.tooLarge}</p>}
+        {draft.warnings?.map((warning, idx) => (
+          <p key={idx} role="status" className="lm-source-warning">{warning}</p>
+        ))}
         <div className="lm-source-card-heading">
           <span role="status">{t.sources.coverage(draft.selected.length, passages.length)}</span>
           <button type="button" className="lm-text-button" aria-expanded={expanded === draft.sourceId}
@@ -48,9 +92,25 @@ export function NamedSourcePanel({ drafts, onChange, mode, onModeChange, disable
         </div>}
       </section>;
     })}
+    {uploadError && <p role="alert" className="lm-source-warning">{uploadError}</p>}
     <div className="lm-source-card-heading">
       <button type="button" className="lm-text-button" disabled={drafts.length >= MAX_NAMED_SOURCES}
         onClick={() => onChange([...drafts, createNamedSource()])}>{t.sources.add}</button>
+      <input
+        hidden
+        ref={fileRef}
+        type="file"
+        accept=".docx,.pptx,.xlsx,.srt,.vtt,.txt,.md"
+        onChange={(event) => void handleFileUpload(event.currentTarget)}
+      />
+      <button
+        type="button"
+        className="lm-text-button"
+        disabled={drafts.length >= MAX_NAMED_SOURCES}
+        onClick={() => fileRef.current?.click()}
+      >
+        {t.sources.uploadFile}
+      </button>
       {drafts.length > 0 && <><button type="button" className="lm-text-button"
         onClick={() => onChange(selectBalancedPassages(drafts))}>{t.sources.balance}</button>
       <span role="status" className={count > 24 ? "lm-source-warning" : ""}>{t.sources.budget(count)}</span></>}

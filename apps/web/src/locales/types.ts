@@ -5,6 +5,7 @@ export interface WebMessages {
     privacy: string; only: string; withWeb: string; balance: string;
     coverage: (selected: number, total: number) => string;
     budget: (selected: number) => string; emptyCoverage: string; question: string;
+    uploadFile: string; videoUrlPlaceholder: string; videoUrlLabel: string;
     submit: string; invalid: string; tooLarge: string; preview: string; storageError: string; cleanupError: string;
   };
   common: {

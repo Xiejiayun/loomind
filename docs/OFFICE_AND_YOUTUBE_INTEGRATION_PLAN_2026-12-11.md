@@ -1,7 +1,8 @@
 # Office 文档与 YouTube 视频集成技术与产品方案
 
 - **日期**：2026-12-11
-- **审阅基线**：`main @ 3ee188e`。本文描述待实现的产品与接口契约。
+- **实施状态（2026-12-13）**：已完成浏览器端 OOXML（`.docx` / `.pptx` / `.xlsx`）有界解析器与结构直导（`packages/core/src/io/office.ts`）、HTTPS YouTube 链接与 SRT/VTT/时间戳字幕解析器（`packages/core/src/io/youtube.ts`）、编辑器悬浮 YouTube 视频预览播放器（`packages/editor/src/chrome/VideoPreviewPlayer.tsx`，SDK 默认关闭、Web 编辑器与只读页按需开启）、`_headers` `frame-src` 放行与多来源面板接入（`apps/web/src/sources/NamedSourcePanel.tsx` / `preflight.ts` / `file-import.ts` / `ImportModal.tsx`）。真实 Chromium/WebKit 外部可嵌入视频播放与实机网络 Referer 观测仍按 §6.3 作为手动浏览器验证项单独记录。
+- **审阅基线**：`main @ 3ee188e`。本文描述产品与接口契约。
 - **范围**：`@loomind/core` 解析 Office 并保存兼容引用，`@loomind/ai` 选择与核对证据，`@loomind/editor` 负责证据展示和视频回看，`apps/web` 承接资料选择、生成请求和云同步。[产品战略](LOOMIND_PRODUCT_VISION_AND_STRATEGY.md)
 
 ## 1. 第一版要回答的问题

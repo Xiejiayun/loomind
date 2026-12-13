@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
-import { BookOpen, CheckCircle2, ExternalLink, FileText, Globe, Search, Sparkles, UserCheck, X } from "lucide-react";
-import { isTopicEvidenceRequired, richTextToPlainText, type MindmapTopic, type TopicOrigin, type TopicEvidenceState } from "@loomind/core";
+import { BookOpen, CheckCircle2, ExternalLink, FileText, Globe, Play, Search, Sparkles, UserCheck, X } from "lucide-react";
+import { isTopicEvidenceRequired, parseYouTubeUrl, richTextToPlainText, type MindmapTopic, type TopicOrigin, type TopicEvidenceState } from "@loomind/core";
 import { sanitizeSafeHref } from "../canvas/contrast.js";
 import { useEditorI18n } from "../i18n.js";
 
@@ -13,6 +13,7 @@ export interface EvidenceDrawerProps {
   evidenceState?: TopicEvidenceState;
   onReviewEvidence?: (topicId: string) => void;
   onSetEvidenceRequired?: (topicId: string, required: boolean) => void;
+  onPlayVideo?: (video: { videoId: string; startSeconds: number; title?: string; topicId?: string }, opener?: HTMLElement | null) => void;
   onClose: () => void;
 }
 
@@ -23,6 +24,7 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
   evidenceState,
   onReviewEvidence,
   onSetEvidenceRequired,
+  onPlayVideo,
   onClose,
 }) => {
   const { t } = useEditorI18n();
@@ -210,17 +212,42 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
                     <summary className="cursor-pointer">{t.evidence.sourceIdentity}</summary>
                     <dl className="mt-1 break-all font-mono"><dt>sourceId</dt><dd>{source.sourceId}</dd><dt>versionId</dt><dd>{source.versionId}</dd></dl>
                   </details>}
-                  {safeUrl && (
-                    <a
-                      href={safeUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="mt-2 inline-flex max-w-full items-center gap-1 truncate text-[11px] font-medium text-[var(--lm-accent-text)] hover:underline"
-                    >
-                      <ExternalLink className="h-3 w-3 shrink-0" />
-                      <span className="truncate">{safeUrl}</span>
-                    </a>
-                  )}
+                  {safeUrl && (() => {
+                    const yt = parseYouTubeUrl(safeUrl);
+                    return (
+                      <div className="mt-2 flex flex-wrap items-center gap-2">
+                        {yt && onPlayVideo && (
+                          <button
+                            type="button"
+                            onClick={(e) =>
+                              onPlayVideo(
+                                {
+                                  videoId: yt.videoId,
+                                  startSeconds: yt.startSeconds,
+                                  title: citation.sourceName,
+                                  topicId: topic.id,
+                                },
+                                e.currentTarget,
+                              )
+                            }
+                            className="inline-flex items-center gap-1 rounded-md border border-[var(--lm-accent-border)] bg-[var(--lm-bg-hover)] px-2 py-0.5 text-[11px] font-medium text-[var(--lm-accent-text)] transition hover:brightness-110"
+                          >
+                            <Play className="h-3 w-3 shrink-0" />
+                            <span>{t.videoPreview.playBtn}</span>
+                          </button>
+                        )}
+                        <a
+                          href={yt ? yt.watchUrl : safeUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex max-w-full items-center gap-1 truncate text-[11px] font-medium text-[var(--lm-accent-text)] hover:underline"
+                        >
+                          <ExternalLink className="h-3 w-3 shrink-0" />
+                          <span className="truncate">{yt ? yt.watchUrl : safeUrl}</span>
+                        </a>
+                      </div>
+                    );
+                  })()}
                 </div>
               );
             })}

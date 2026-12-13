@@ -326,6 +326,18 @@ export const overrides: DeepPartial<EditorMessages> = {
     omitted: "対象外",
     full: "完全保持",
   },
+  videoPreview: {
+    dialogAria: "YouTube 動画プレビュー",
+    controlsAria: "動画プレビュー操作バー",
+    playBtn: "エディタ内で再生",
+    jumpToSource: "出典トピックへ移動",
+    openInYouTube: "YouTube で開く",
+    expandSize: "プレーヤーを拡大",
+    compactSize: "コンパクト表示",
+    collapsePlayer: "折りたたんで停止",
+    expandPlayer: "展開して再読み込み",
+    viewportTooSmall: "最小 200×200 プレーヤーを表示できません。YouTube で元のタイムスタンプを開いてください。",
+  },
 };
 
 export const pitchOverrides: EditorMessages["pitch"] = {

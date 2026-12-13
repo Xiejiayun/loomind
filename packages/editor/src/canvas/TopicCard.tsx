@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Check, ExternalLink, FileText, Minus, X } from "lucide-react";
+import { Check, ExternalLink, FileText, Minus, Play, X } from "lucide-react";
 import {
   buildTopicShapePath,
   formatProvenanceBadge,
@@ -7,6 +7,7 @@ import {
   isDarkFill,
   isSingleLineTitle,
   mixHexWithAlpha,
+  parseYouTubeUrl,
   PROVENANCE_BADGE_MAX_WIDTH,
   richTextToPlainText,
   type InlineAsset,
@@ -159,6 +160,7 @@ export interface TopicCardProps {
   onToggleCollapse: (topicId: string) => void;
   onToggleTask: (topicId: string) => void;
   onNavigateHref?: (href: NonNullable<MindmapTopic["href"]>) => void;
+  onPlayVideo?: (video: { videoId: string; startSeconds: number; title?: string; topicId?: string }, opener?: HTMLElement | null) => void;
   onOpenEvidence?: (topicId: string) => void;
   onOpenNote?: (topicId: string) => void;
   onUpdateCallout?: (topicId: string, text: string | null) => void;
@@ -188,6 +190,7 @@ export const TopicCard: React.FC<TopicCardProps> = React.memo(
     onToggleCollapse,
     onToggleTask,
     onNavigateHref,
+    onPlayVideo,
     onOpenEvidence,
     onOpenNote,
     onUpdateCallout,
@@ -621,6 +624,28 @@ export const TopicCard: React.FC<TopicCardProps> = React.memo(
               if (topic.href.kind === "url") {
                 const safeUrl = sanitizeSafeHref(topic.href.target);
                 if (!safeUrl) return null;
+                const yt = onPlayVideo ? parseYouTubeUrl(safeUrl) : null;
+                if (yt && onPlayVideo) {
+                  const label = topic.href.label ?? (richTextToPlainText(topic.title) || yt.watchUrl);
+                  return (
+                    <button
+                      type="button"
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onPlayVideo(
+                          { videoId: yt.videoId, startSeconds: yt.startSeconds, title: label, topicId: topic.id },
+                          e.currentTarget,
+                        );
+                      }}
+                      className="shrink-0 opacity-80 hover:opacity-100"
+                      title={t.videoPreview.playBtn}
+                      aria-label={t.videoPreview.playBtn}
+                    >
+                      <Play className="h-3.5 w-3.5" />
+                    </button>
+                  );
+                }
                 return (
                   <a
                     href={safeUrl}
@@ -899,6 +924,7 @@ export const TopicCard: React.FC<TopicCardProps> = React.memo(
       prev.onToggleCollapse !== next.onToggleCollapse ||
       prev.onToggleTask !== next.onToggleTask ||
       prev.onNavigateHref !== next.onNavigateHref ||
+      prev.onPlayVideo !== next.onPlayVideo ||
       prev.onOpenEvidence !== next.onOpenEvidence ||
       prev.onOpenNote !== next.onOpenNote ||
       prev.onUpdateCallout !== next.onUpdateCallout ||

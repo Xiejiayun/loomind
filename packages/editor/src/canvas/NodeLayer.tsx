@@ -36,6 +36,7 @@ interface NodeLayerProps {
   onToggleCollapse: (topicId: string) => void;
   onToggleTask: (topicId: string) => void;
   onNavigateHref?: (href: NonNullable<MindmapTopic["href"]>) => void;
+  onPlayVideo?: (video: { videoId: string; startSeconds: number; title?: string; topicId?: string }, opener?: HTMLElement | null) => void;
   onOpenEvidence?: (topicId: string) => void;
   onOpenNote?: (topicId: string) => void;
   onUpdateCallout: (topicId: string, text: string | null) => void;
@@ -71,6 +72,7 @@ export const NodeLayer: React.FC<NodeLayerProps> = React.memo(
     onToggleCollapse,
     onToggleTask,
     onNavigateHref,
+    onPlayVideo,
     onOpenEvidence,
     onOpenNote,
     onUpdateCallout,
@@ -250,6 +252,7 @@ export const NodeLayer: React.FC<NodeLayerProps> = React.memo(
                 onToggleCollapse={onToggleCollapse}
                 onToggleTask={onToggleTask}
                 onNavigateHref={onNavigateHref}
+                onPlayVideo={onPlayVideo}
                 onOpenEvidence={onOpenEvidence}
                 onOpenNote={onOpenNote}
                 onUpdateCallout={onUpdateCallout}

@@ -217,6 +217,18 @@ export const overrides: DeepPartial<EditorMessages> = {
     rejectedBadge: "Отклонено",
   },
   fidelity: { heading: "Точность экспорта", degraded: "Приблизительно", omitted: "Не включено", full: "Полная" },
+  videoPreview: {
+    dialogAria: "Предпросмотр видео YouTube",
+    controlsAria: "Управление предпросмотром видео",
+    playBtn: "Смотреть фрагмент",
+    jumpToSource: "Перейти к исходной теме",
+    openInYouTube: "Открыть на YouTube",
+    expandSize: "Увеличить плеер",
+    compactSize: "Компактный размер",
+    collapsePlayer: "Свернуть и остановить",
+    expandPlayer: "Развернуть и перезагрузить",
+    viewportTooSmall: "Область слишком мала для плеера 200×200. Откройте этот таймкод на YouTube.",
+  },
 };
 
 export const pitchOverrides: EditorMessages["pitch"] = {

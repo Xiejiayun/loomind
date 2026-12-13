@@ -262,6 +262,18 @@ export const overrides: DeepPartial<EditorMessages> = {
     rejectedBadge: "거절됨",
   },
   fidelity: { heading: "내보내기 충실도", degraded: "근사 변환", omitted: "미포함", full: "완전 보존" },
+  videoPreview: {
+    dialogAria: "YouTube 동영상 미리보기",
+    controlsAria: "동영상 미리보기 제어",
+    playBtn: "클립 미리보기",
+    jumpToSource: "출처 토픽으로 이동",
+    openInYouTube: "YouTube에서 열기",
+    expandSize: "플레이어 확대",
+    compactSize: "기본 크기",
+    collapsePlayer: "접고 재생 중지",
+    expandPlayer: "펼치고 다시 로드",
+    viewportTooSmall: "최소 200×200 플레이어를 표시하기에 화면이 너무 작습니다. YouTube에서 열어 주세요.",
+  },
 };
 
 export const pitchOverrides: EditorMessages["pitch"] = {

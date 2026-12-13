@@ -217,6 +217,18 @@ export const overrides: DeepPartial<EditorMessages> = {
     rejectedBadge: "Rejeitado",
   },
   fidelity: { heading: "Fidelidade de exportação", degraded: "Aproximado", omitted: "Omitido", full: "Completa" },
+  videoPreview: {
+    dialogAria: "Pré-visualização de vídeo do YouTube",
+    controlsAria: "Controles da pré-visualização de vídeo",
+    playBtn: "Ver trecho",
+    jumpToSource: "Ir para o tópico de origem",
+    openInYouTube: "Abrir no YouTube",
+    expandSize: "Ampliar player",
+    compactSize: "Tamanho compacto",
+    collapsePlayer: "Recolher e parar reprodução",
+    expandPlayer: "Expandir e recarregar",
+    viewportTooSmall: "A área é pequena demais para o player mínimo de 200×200. Abra o trecho no YouTube.",
+  },
 };
 
 export const pitchOverrides: EditorMessages["pitch"] = {

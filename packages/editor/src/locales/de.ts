@@ -217,6 +217,18 @@ export const overrides: DeepPartial<EditorMessages> = {
     rejectedBadge: "Abgelehnt",
   },
   fidelity: { heading: "Exporttreue", degraded: "Angenähert", omitted: "Ausgelassen", full: "Vollständig" },
+  videoPreview: {
+    dialogAria: "YouTube-Videovorschau",
+    controlsAria: "Steuerung der Videovorschau",
+    playBtn: "Clip ansehen",
+    jumpToSource: "Zum Quellknoten springen",
+    openInYouTube: "In YouTube öffnen",
+    expandSize: "Player vergrößern",
+    compactSize: "Kompakte Größe",
+    collapsePlayer: "Einklappen & Wiedergabe stoppen",
+    expandPlayer: "Ausklappen & neu laden",
+    viewportTooSmall: "Der Bereich ist zu klein für den 200×200-Mindestplayer. Öffne den Zeitstempel in YouTube.",
+  },
 };
 
 export const pitchOverrides: EditorMessages["pitch"] = {

@@ -173,7 +173,7 @@ export function ReadOnlyMap({ id, access, theme, navigation, leftPanel, onLeftPa
         <div className="lm-editor-error" role="status">{status === "retrying" ? t.editorWorkspace.retrying : (copyError || listError)}</div>
       </div>
     )}
-    <MindmapEditor adapter={view.adapter} chromeTheme={theme} readOnly leftPanel={leftPanel} onLeftPanelChange={onLeftPanelChange} chatPersistence={chatPersistence}
+    <MindmapEditor adapter={view.adapter} chromeTheme={theme} readOnly enableVideoPreview leftPanel={leftPanel} onLeftPanelChange={onLeftPanelChange} chatPersistence={chatPersistence}
       mapId={id} initialFocusTopicId={initialFocusTopicId} onDecisionTaskEvent={onDecisionTaskEvent}
       getSavedDocumentRevision={savedDocumentRevision.getRevision}
       initialDecisionBriefOpen={Boolean(owner && view.adapter.getDocument().sheets.find((sheet) => sheet.id === view.adapter.getDocument().activeSheetId)?.sourceTask)}
