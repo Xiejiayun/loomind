@@ -25,6 +25,7 @@ import {
   isValidSkeleton,
   isValidStructure,
   sanitizeAiMindmapPartial,
+  sanitizeAiMindmapPartialWithStats,
   sanitizeAiPlan,
   sanitizeAiSafeCommands,
   serializeAiContext,
@@ -40,6 +41,7 @@ import {
   type AiResearchMode,
   type AiSafeChildItem,
   type AiSafeCommand,
+  type AiSanitizeTruncationReport,
   type AiSourcePassageInput,
   type AiSteerInput,
   type AiStreamEvent,
@@ -1056,8 +1058,13 @@ export async function executeRemoteAiStream(opts: {
   let pivotSuggestions: PivotSuggestion[] | undefined;
   let qualityReport: AiQualityReport | undefined;
   let lastSanitizedMap: DeepPartial<AiMindmapStream> | undefined;
+  let lastTruncation: AiSanitizeTruncationReport | undefined;
   let lastMapQualityRepaired = false;
   let doneQualityRepaired = false;
+  let doneQualityPassed: boolean | undefined;
+  let doneQualityScore: number | undefined;
+  let doneMissingConstraints: string[] | undefined;
+  let doneTruncatedNodes: number | undefined;
   let lastPathToTopicId = new Map<string, string>();
   const lastBranchStepSignature = new Map<string, string>();
   let messageText = "";
@@ -1214,7 +1221,7 @@ export async function executeRemoteAiStream(opts: {
             status: "done",
           });
         }
-        const sanitized = sanitizeAiMindmapPartial(ev.data.partial);
+        const { sanitized, truncation } = sanitizeAiMindmapPartialWithStats(ev.data.partial);
         const requestedStructure = resolveRequestedStructure({
           ...opts,
           // A goal clarification can update a confirmed layout. A provider's
@@ -1223,6 +1230,7 @@ export async function executeRemoteAiStream(opts: {
         });
         if (requestedStructure) sanitized.recommendedStructure = requestedStructure;
         lastSanitizedMap = sanitized;
+        lastTruncation = truncation;
         lastMapQualityRepaired = ev.data.qualityRepaired === true;
         if (!rootReset) {
           if (!sanitized.root?.title) continue;
@@ -1384,6 +1392,12 @@ export async function executeRemoteAiStream(opts: {
       } else if (ev.event === "done") {
         doneSummary = ev.data.summary;
         if (ev.data.qualityRepaired === true) doneQualityRepaired = true;
+        if (typeof ev.data.qualityPassed === "boolean") doneQualityPassed = ev.data.qualityPassed;
+        if (typeof ev.data.qualityScore === "number" && Number.isFinite(ev.data.qualityScore)) doneQualityScore = ev.data.qualityScore;
+        if (Array.isArray(ev.data.missingConstraints)) doneMissingConstraints = ev.data.missingConstraints;
+        if (typeof ev.data.truncatedNodes === "number" && Number.isFinite(ev.data.truncatedNodes) && ev.data.truncatedNodes > 0) {
+          doneTruncatedNodes = ev.data.truncatedNodes;
+        }
       }
     }
 
@@ -1398,17 +1412,40 @@ export async function executeRemoteAiStream(opts: {
         !sourceTask && (lastMapQualityRepaired || doneQualityRepaired);
       if (skipRedundantClientRepair) {
         const branchCount = Array.isArray(lastSanitizedMap.root?.children) ? lastSanitizedMap.root.children.length : 0;
+        const missing = doneMissingConstraints ? [...doneMissingConstraints] : [];
+        const issues: AiQualityReport["issues"] = missing.map((item) => ({
+          severity: "error",
+          code: "UNSATISFIED_CONSTRAINT",
+          message: `Missing required constraint: ${item}`,
+          repaired: false,
+        }));
+        const effectiveTruncatedNodes = Math.max(doneTruncatedNodes ?? 0, lastTruncation?.droppedNodes ?? 0);
+        if (effectiveTruncatedNodes > 0) {
+          issues.push({
+            severity: "warning",
+            code: "NODE_LIMIT_TRUNCATED",
+            message: `Truncated ${effectiveTruncatedNodes} overflow node(s) to fit the ${AI_LIMITS.MAX_NODES}-node safety limit`,
+            repaired: false,
+          });
+        }
+        const effectivePassed = doneQualityPassed !== undefined ? doneQualityPassed : missing.length === 0;
+        const effectiveScore =
+          doneQualityScore !== undefined
+            ? doneQualityScore
+            : effectivePassed
+              ? 100
+              : Math.max(0, 100 - missing.length * 15);
         qualityReport = {
-          score: 100,
-          passed: true,
+          score: effectiveScore,
+          passed: effectivePassed,
           totalNodes: Math.max(1, lastPathToTopicId.size),
           branchCount,
           medianTitleLength: 0,
           repairedCount: 0,
           strippedCitationCount: 0,
           boilerplateCount: 0,
-          constraintCoverage: { checked: 0, satisfied: 0, missing: [] },
-          issues: [],
+          constraintCoverage: { checked: missing.length, satisfied: 0, missing },
+          issues,
         };
       } else {
         const evaluated = evaluateAndRepairGeneratedMap(
@@ -1419,6 +1456,15 @@ export async function executeRemoteAiStream(opts: {
           Array.from(groundingImageUrls),
           sourceTask ? sourcePassages : undefined,
         );
+        const effectiveTruncatedNodes = Math.max(doneTruncatedNodes ?? 0, lastTruncation?.droppedNodes ?? 0);
+        if (effectiveTruncatedNodes > 0) {
+          evaluated.report.issues.push({
+            severity: "warning",
+            code: "NODE_LIMIT_TRUNCATED",
+            message: `Truncated ${effectiveTruncatedNodes} overflow node(s) to fit the ${AI_LIMITS.MAX_NODES}-node safety limit`,
+            repaired: false,
+          });
+        }
         qualityReport = evaluated.report;
 
         if (evaluated.report.repairedCount > 0 && evaluated.repaired.root) {
@@ -1535,13 +1581,32 @@ export async function executeRemoteAiStream(opts: {
   };
   const highlights = Array.from(highlightsMap.values()).slice(0, 6);
 
-  // User-facing completion summary step (keeps quality telemetry internal)
+  // User-facing completion summary step (surfaces explicit truncation & unmet constraint warnings)
   if (!clarification && !outlineDraft) {
-    const verifyDetail = pendingProposals.length > 0
+    const truncatedCount = Math.max(doneTruncatedNodes ?? 0, lastTruncation?.droppedNodes ?? 0);
+    const missingConstraints = qualityReport?.constraintCoverage.missing ?? doneMissingConstraints ?? [];
+    const warnings: string[] = [];
+    if (truncatedCount > 0) {
+      warnings.push(
+        isEn
+          ? `trimmed ${truncatedCount} overflow ${truncatedCount === 1 ? "node" : "nodes"} (preserved main branches)`
+          : `已按广度优先保留主分支并裁剪 ${truncatedCount} 个超出上限的子节点`,
+      );
+    }
+    if (qualityReport && !qualityReport.passed && missingConstraints.length > 0) {
+      const preview = missingConstraints.slice(0, 3).join(", ");
+      warnings.push(
+        isEn
+          ? `unmet constraints: ${preview}`
+          : `未完全满足约束：${preview}`,
+      );
+    }
+    const baseDetail = pendingProposals.length > 0
       ? (isEn ? "Accept or reject each branch directly on canvas" : "可在画布上逐分支采纳或拒绝")
       : isEn
         ? `+${addedNodes} added${updatedNodes > 0 ? ` · ${updatedNodes} updated` : ""}`
         : `新增 ${addedNodes} 个节点${updatedNodes > 0 ? ` · 更新 ${updatedNodes} 处` : ""}`;
+    const verifyDetail = warnings.length > 0 ? `${baseDetail} · ${warnings.join(" · ")}` : baseDetail;
 
     upsertStep({
       id: "verify",

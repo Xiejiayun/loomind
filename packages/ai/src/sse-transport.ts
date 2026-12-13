@@ -128,6 +128,14 @@ function validateSseEventPayload(eventName: AiStreamEvent["event"], data: unknow
             ? { awaitingInput: data.awaitingInput }
             : {}),
           ...(data.qualityRepaired === true ? { qualityRepaired: true } : {}),
+          ...(typeof data.qualityPassed === "boolean" ? { qualityPassed: data.qualityPassed } : {}),
+          ...(typeof data.qualityScore === "number" && Number.isFinite(data.qualityScore) ? { qualityScore: data.qualityScore } : {}),
+          ...(Array.isArray(data.missingConstraints)
+            ? { missingConstraints: data.missingConstraints.filter((item): item is string => typeof item === "string") }
+            : {}),
+          ...(typeof data.truncatedNodes === "number" && Number.isFinite(data.truncatedNodes) && data.truncatedNodes > 0
+            ? { truncatedNodes: data.truncatedNodes }
+            : {}),
         },
       } as AiStreamEvent;
     default:

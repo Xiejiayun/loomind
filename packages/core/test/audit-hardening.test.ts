@@ -362,4 +362,44 @@ describe("Core audit hardening regressions", () => {
     immerAdapter.undo();
     expect(immerAdapter.getDocument().sheets[0].rootTopic.children).toHaveLength(0);
   });
+
+  it("distinguishes inline embedded images from external-URL-only images in PNG/SVG/PDF fidelity reports", () => {
+    const doc = createDocument([
+      createSheet("s1", "Images", createTopic("r", "Root", {
+        children: [
+          createTopic("t-inline", "Inline", { image: { resourceId: "img-inline", width: 100, height: 80, pos: "top" } }),
+          createTopic("t-ext", "External", { image: { resourceId: "img-ext", width: 100, height: 80, pos: "top" } }),
+        ],
+      })),
+    ]);
+    doc.assets["img-inline"] = {
+      resourceId: "img-inline",
+      mimeType: "image/png",
+      width: 100,
+      height: 80,
+      sha256: "a".repeat(64),
+      dataBase64: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+    };
+    doc.assets["img-ext"] = {
+      resourceId: "img-ext",
+      mimeType: "image/png",
+      width: 100,
+      height: 80,
+      sha256: "b".repeat(64),
+      dataBase64: "",
+      externalUrl: "https://cdn.example.com/photo.png",
+    };
+
+    for (const fmt of ["png", "svg", "pdf"] as const) {
+      const report = getExportFidelityReport(doc, fmt, "en");
+      expect(report.lossless).toBe(false);
+      expect(report.items).toContainEqual(expect.objectContaining({ feature: "Inline images", level: "full", count: 1 }));
+      expect(report.items).toContainEqual(expect.objectContaining({ feature: "External-URL images", level: "degraded", count: 1 }));
+    }
+
+    // Inline-only document remains lossless for PNG/SVG/PDF
+    const inlineOnly = structuredClone(doc);
+    delete inlineOnly.sheets[0].rootTopic.children[1].image;
+    expect(getExportFidelityReport(inlineOnly, "png", "en").lossless).toBe(true);
+  });
 });

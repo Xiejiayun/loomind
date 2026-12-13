@@ -10,6 +10,7 @@ import {
   runNodeAiAction,
   runNodeAiActionDetailed,
   sanitizeAiMindmapPartial,
+  sanitizeAiMindmapPartialWithStats,
   sanitizeAiPlan,
   serializeAiContext,
   streamGenerateMindmap,
@@ -458,5 +459,76 @@ describe("@loomind/ai streaming & actions", () => {
       goal: "Valid goal",
       steps: ["Step 1", "Step 2"],
     });
+  });
+
+  it("uses breadth-first budget allocation to preserve all main branches and reports dropped overflow nodes", () => {
+    // 12 main branches x 12 children each = 1 + 12 + 144 = 157 nodes (exceeds AI_LIMITS.MAX_NODES = 120)
+    const bigTree = {
+      title: "Large Architecture",
+      root: {
+        title: "Large Architecture",
+        children: Array.from({ length: 12 }, (_, b) => ({
+          title: `Main Branch ${b + 1}`,
+          children: Array.from({ length: 12 }, (_, c) => ({
+            title: `Branch ${b + 1} Leaf ${c + 1}`,
+          })),
+        })),
+      },
+    };
+
+    const { sanitized, truncation } = sanitizeAiMindmapPartialWithStats(bigTree);
+    // All 12 top-level branches MUST survive instead of trailing branches silently vanishing
+    expect(sanitized.root?.children).toHaveLength(12);
+    expect(sanitized.root?.children?.[11]?.title).toBe("Main Branch 12");
+    expect(truncation.truncated).toBe(true);
+    expect(truncation.droppedMainBranches).toBe(0);
+    expect(truncation.totalNodesKept).toBe(120);
+    expect(truncation.droppedNodes).toBe(37);
+  });
+
+  it("preserves server qualityPassed=false, qualityScore, missingConstraints, and truncatedNodes instead of fabricating score 100", async () => {
+    const doc = createDocument();
+    const adapter = new LocalImmerSyncAdapter(doc);
+    const sheetId = doc.activeSheetId;
+    const transport = createHttpAiTransport("/api/ai/stream", async () =>
+      sseResponse([
+        `event: map_patch\ndata: ${JSON.stringify({
+          partial: {
+            title: "Cloud Plan",
+            root: { title: "Cloud Plan", children: [{ title: "Compute" }, { title: "Storage" }] },
+          },
+          qualityRepaired: true,
+        })}\n\n`,
+        `event: done\ndata: ${JSON.stringify({
+          summary: "Generated Cloud Plan",
+          appliedCount: 1,
+          qualityRepaired: true,
+          qualityPassed: false,
+          qualityScore: 68,
+          missingConstraints: ["mustInclude:Disaster Recovery", "exclude:Blockchain"],
+          truncatedNodes: 9,
+        })}\n\n`,
+      ]),
+    );
+
+    const res = await streamGenerateMindmap({
+      adapter,
+      sheetId,
+      prompt: "Cloud Plan",
+      transport,
+      tier: "pro",
+      locale: "en",
+    });
+
+    expect(res.qualityReport?.passed).toBe(false);
+    expect(res.qualityReport?.score).toBe(68);
+    expect(res.qualityReport?.constraintCoverage.missing).toEqual([
+      "mustInclude:Disaster Recovery",
+      "exclude:Blockchain",
+    ]);
+    expect(res.qualityReport?.issues.some((i) => i.code === "NODE_LIMIT_TRUNCATED")).toBe(true);
+    const verifyStep = res.steps?.find((s) => s.id === "verify");
+    expect(verifyStep?.detail).toContain("trimmed 9 overflow nodes");
+    expect(verifyStep?.detail).toContain("mustInclude:Disaster Recovery");
   });
 });
