@@ -33,6 +33,7 @@ describe("YouTube VideoPreviewPlayer & opt-in editor integration", () => {
         target,
         isDark: false,
         containerRef,
+        avoidRightDrawer: true,
         onJumpToTopic: () => {},
         onClose: () => {},
       }),
@@ -43,6 +44,8 @@ describe("YouTube VideoPreviewPlayer & opt-in editor integration", () => {
     expect(activeHtml).toContain("12:34");
     expect(activeHtml).toContain("Jump to source topic");
     expect(activeHtml).toContain("Collapse &amp; stop playback");
+    expect(activeHtml).toContain('data-avoid-right-drawer="true"');
+    expect(activeHtml).toContain("right:364px");
   });
 
   it("shows preview clip button in EvidenceDrawer only when onPlayVideo is provided (SDK default remains external link)", () => {

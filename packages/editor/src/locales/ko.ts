@@ -159,10 +159,21 @@ export const overrides: DeepPartial<EditorMessages> = {
   },
   importModal: {
     title: "맵 가져오기",
+    desc: "XMind (.xmind), Office (.docx / .pptx / .xlsx), Loomind 백업 (.json), Markdown 또는 OPML 파일을 선택하세요. 확인 시 현재 시트가 모두 교체됩니다.",
     chooseFile: "파일 선택",
     reading: "파일 읽는 중…",
+    unsupported: "지원하지 않는 형식입니다. .xmind, .docx, .pptx, .xlsx, .json, .md, .opml 파일을 선택하세요.",
+    legacyOfficeUnsupported: (ext, modernExt) =>
+      `구형 바이너리 형식(${ext})은 직접 지원하지 않습니다. Office 또는 LibreOffice에서 ${modernExt}로 다시 저장해 주세요.`,
     confirmImport: "교체 및 가져오기",
     preservedLabel: "보존 항목: ",
+    officeSummary: (format, units, passages, kb) =>
+      `${format.toUpperCase()} 분석 완료 · ${units}개 섹션/슬라이드/시트 · ${passages}개 발췌 · 약 ${kb} KB JSON`,
+    officeSizeWarning: (mb) =>
+      `생성된 맵 JSON이 약 ${mb} MB로 클라우드 동기화 한도(4 MB)를 초과합니다. 파일을 분할하거나 일부 시트만 선택하세요.`,
+    officeStructureLabel: "대상 레이아웃",
+    officeSheetsLabel: "가져올 시트",
+    officeHeaderRowLabel: "헤더 행 번호",
   },
   exportModal: {
     title: "맵 내보내기",

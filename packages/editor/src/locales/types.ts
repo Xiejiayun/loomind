@@ -231,12 +231,16 @@ export interface EditorMessages {
     chooseFile: string;
     reading: string;
     unsupported: string;
+    legacyOfficeUnsupported: (ext: string, modernExt: string) => string;
     fileTooLarge: (mb: number) => string;
     replaceConfirm: string;
     confirmImport: string;
     preservedLabel: string;
     officeSummary: (format: string, units: number, passages: number, kb: number) => string;
     officeSizeWarning: (mb: string) => string;
+    officeStructureLabel: string;
+    officeSheetsLabel: string;
+    officeHeaderRowLabel: string;
     importError: (msg: string) => string;
   };
   exportModal: {

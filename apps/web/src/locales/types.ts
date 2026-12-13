@@ -6,6 +6,9 @@ export interface WebMessages {
     coverage: (selected: number, total: number) => string;
     budget: (selected: number) => string; emptyCoverage: string; question: string;
     uploadFile: string; videoUrlPlaceholder: string; videoUrlLabel: string;
+    videoUrlNeedsTranscript: string;
+    unsupportedSourceFile: string;
+    legacyOfficeUnsupported: (ext: string, modernExt: string) => string;
     submit: string; invalid: string; tooLarge: string; preview: string; storageError: string; cleanupError: string;
   };
   common: {
@@ -202,6 +205,9 @@ export interface WebMessages {
     outlineModeAiRefine: string;
     longNotesDetected: (chars: number, passages: number) => string;
     urlDetected: (url: string) => string;
+    youtubeDetectedHint: string;
+    youtubeWatchLink: string;
+    youtubeAttachTranscriptBtn: string;
     hidePreview: string;
     showPreview: string;
     spaceTitle: string;
@@ -221,6 +227,8 @@ export interface WebMessages {
     importFile: string;
     importingFile: string;
     importUnsupported: string;
+    importLegacyOffice: (ext: string, modernExt: string) => string;
+    importJsonTooLarge: (mb: string) => string;
     importTooLarge: (mb: number) => string;
     importFailed: (detail: string) => string;
     templates: string;
@@ -375,6 +383,7 @@ export interface WebMessages {
     protectedUnlock: string;
     protectedWrongPassword: string;
     publicDisclosureBadge: (policy: "legacy" | "none" | "metadata" | "excerpts") => string;
+    publicPinnedBadge: (revision: number) => string;
     publicCopyBtn: string;
     publicCopyingBtn: string;
     publicCopySignInHint: string;
@@ -447,6 +456,18 @@ export interface WebMessages {
     publicPreviewBtn: string;
     publicPreviewLoading: string;
     publicPreviewSummary: (topics: number, notes: number, citations: number, quotes: number, stripped: number) => string;
+    publicPreviewTopicsHeading: (count: number) => string;
+    publicPreviewCitationsHeading: (count: number) => string;
+    publicPreviewNoCitations: string;
+    publicPasswordLabel: string;
+    publicPasswordPlaceholder: string;
+    publicPasswordProtectedHint: string;
+    publicPasswordClear: string;
+    publicExpiresLabel: string;
+    publicExpiresNever: string;
+    publicPinnedRevisionLabel: string;
+    publicPinnedLatest: string;
+    publicPinnedOption: (revision: number, label: string) => string;
     publicSaveControls: string;
     publicLegacyHint: string;
     desc: (name: string) => string;

@@ -218,4 +218,77 @@ describe("Office OOXML parsers (.docx / .pptx / .xlsx)", () => {
     const ole2Header = new Uint8Array([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
     expect(() => parseDocxSource(ole2Header)).toThrow(/Encrypted Office file or legacy binary/i);
   });
+
+  it("preserves nested DOCX tables inside their enclosing cell instead of flattening rows", () => {
+    const nestedDocx = makeZip({
+      "word/document.xml": `<?xml version="1.0"?>
+        <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+          <w:body>
+            <w:p><w:pPr><w:outlineLvl w:val="0"/></w:pPr><w:r><w:t>Vendor Matrix</w:t></w:r></w:p>
+            <w:tbl>
+              <w:tr><w:tc><w:p><w:r><w:t>Vendor</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Details</w:t></w:r></w:p></w:tc></w:tr>
+              <w:tr>
+                <w:tc><w:p><w:r><w:t>Cloudflare</w:t></w:r></w:p></w:tc>
+                <w:tc>
+                  <w:p><w:r><w:t>Edge runtime</w:t></w:r></w:p>
+                  <w:tbl>
+                    <w:tr><w:tc><w:p><w:r><w:t>SLA</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>99.99%</w:t></w:r></w:p></w:tc></w:tr>
+                  </w:tbl>
+                </w:tc>
+              </w:tr>
+            </w:tbl>
+          </w:body>
+        </w:document>`,
+    });
+
+    const parsed = parseDocxSource(nestedDocx);
+    const tablePassages = parsed.passages.filter((p) => p.locator.includes("Table 1"));
+    expect(tablePassages).toHaveLength(1);
+    expect(tablePassages[0].quote).toContain("Vendor: Cloudflare");
+    expect(tablePassages[0].quote).toContain("Edge runtime");
+    expect(tablePassages[0].quote).toContain("[SLA · 99.99%]");
+  });
+
+  it("supports XLSX selectedSheets filtering, sheetNames reporting, and custom headerRow selection", () => {
+    const multiSheetXlsx = makeZip({
+      "xl/workbook.xml": `<?xml version="1.0"?>
+        <workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+          <sheets>
+            <sheet name="Summary" sheetId="1" r:id="rId1"/>
+            <sheet name="Metrics" sheetId="2" r:id="rId2"/>
+          </sheets>
+        </workbook>`,
+      "xl/_rels/workbook.xml.rels": `<?xml version="1.0"?>
+        <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+          <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+          <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/>
+        </Relationships>`,
+      "xl/worksheets/sheet1.xml": `<?xml version="1.0"?>
+        <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>
+          <row r="1"><c r="A1" t="inlineStr"><is><t>Item</t></is></c></row>
+          <row r="2"><c r="A2" t="inlineStr"><is><t>Overview Row</t></is></c></row>
+        </sheetData></worksheet>`,
+      "xl/worksheets/sheet2.xml": `<?xml version="1.0"?>
+        <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>
+          <row r="1"><c r="A1" t="inlineStr"><is><t>Quarterly Banner</t></is></c></row>
+          <row r="2"><c r="A2" t="inlineStr"><is><t>Metric</t></is></c><c r="B2" t="inlineStr"><is><t>Target</t></is></c></row>
+          <row r="3"><c r="A3" t="inlineStr"><is><t>Latency</t></is></c><c r="B3" t="inlineStr"><is><t>50ms</t></is></c></row>
+        </sheetData></worksheet>`,
+    });
+
+    const filtered = parseXlsxSource(multiSheetXlsx, {
+      selectedSheets: ["Metrics"],
+      headerRow: 2,
+      structure: "matrix",
+    });
+    expect(filtered.sheetNames).toEqual(["Summary", "Metrics"]);
+    expect(filtered.unitCount).toBe(1);
+    expect(filtered.document.sheets).toHaveLength(1);
+    expect(filtered.document.sheets[0].title).toBe("Metrics");
+    expect(filtered.document.sheets[0].structure).toBe("matrix");
+    expect(filtered.document.sheets[0].rootTopic.children).toHaveLength(1);
+    expect(filtered.document.sheets[0].rootTopic.children[0].properties).toEqual([
+      { key: "Target", value: "50ms", kind: "text" },
+    ]);
+  });
 });

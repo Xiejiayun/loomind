@@ -168,14 +168,23 @@ export const overrides: DeepPartial<EditorMessages> = {
   },
   importModal: {
     title: "マップをインポート",
-    desc: "XMind (.xmind)、Loomind バックアップ (.json)、Markdown または OPML ファイルを選択します。確定すると現在のシートが置換されます。",
+    desc: "XMind (.xmind)、Office (.docx / .pptx / .xlsx)、Loomind バックアップ (.json)、Markdown または OPML ファイルを選択します。確定すると現在のシートが置換されます。",
     chooseFile: "ファイルを選択",
     reading: "ファイルを読み込み中…",
-    unsupported: "この形式はインポートできません。XMind、Loomind バックアップ、Markdown または OPML を選択してください。",
+    unsupported: "この形式はインポートできません。.xmind、.docx、.pptx、.xlsx、.json、.md、.opml を選択してください。",
+    legacyOfficeUnsupported: (ext, modernExt) =>
+      `旧バイナリ形式（${ext}）は直接対応していません。先に Office / LibreOffice で ${modernExt} に変換して保存してください。`,
     fileTooLarge: (mb) => `ファイルが大きすぎます（上限 ${mb} MiB）。`,
     replaceConfirm: "インポートすると現在の全シートが置き換わります。必要なら先にバックアップを保存してください。続行しますか？",
     confirmImport: "置換してインポート",
     preservedLabel: "保持項目：",
+    officeSummary: (format, units, passages, kb) =>
+      `${format.toUpperCase()} を解析 · ${units} セクション/スライド/シート · ${passages} 件の抜粋 · 約 ${kb} KB JSON`,
+    officeSizeWarning: (mb) =>
+      `生成されるマップ JSON は約 ${mb} MB で、クラウド同期上限（4 MB）を超えています。分割またはシートを絞ってから同期してください。`,
+    officeStructureLabel: "変換後のレイアウト",
+    officeSheetsLabel: "インポートするシート",
+    officeHeaderRowLabel: "見出し行番号",
     importError: (msg) => `インポート失敗：${msg}`,
   },
   exportModal: {

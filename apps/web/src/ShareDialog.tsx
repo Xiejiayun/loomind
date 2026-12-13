@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Check, Copy, Crown, Link2, Mail, X } from "lucide-react";
-import { getIntlLocale } from "@mindmap/core";
+import { getIntlLocale, richTextToPlainText, type MindmapDocument, type MindmapTopic } from "@mindmap/core";
 import {
   createDirectShare,
   createShare,
@@ -17,9 +17,11 @@ import {
   type DirectShareSummary,
   type PublicCitationDisclosure,
   type PublicDisclosurePreviewSummary,
+  type PublicLinkUpdatePayload,
   type ShareMember,
   type ShareSummary,
 } from "./api.js";
+import { listRevisions, type MindmapRevisionSummary } from "./drafts/cloud.js";
 import { transferWorkspaceOwnership } from "./collab-api.js";
 import { ConfirmDialog } from "./ConfirmDialog.js";
 import { getWebMessages, useI18n } from "./i18n.js";
@@ -40,8 +42,50 @@ function LinkField({ id, label, copyLabel, url }: { id: string; label: string; c
   </div>;
 }
 
-function PublicLinkControls({ id }: { id: string }) {
-  const { t } = useI18n();
+function toLocalDatetimeInput(iso: string | null): string {
+  if (!iso) return "";
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+function fromLocalDatetimeInput(value: string): string | null {
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  const parsed = new Date(trimmed);
+  return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString();
+}
+
+function extractPreviewSamples(doc: MindmapDocument | undefined): {
+  topics: string[];
+  citations: Array<{ sourceName: string; locator?: string; quote?: string }>;
+} {
+  if (!doc) return { topics: [], citations: [] };
+  const topics: string[] = [];
+  const citations: Array<{ sourceName: string; locator?: string; quote?: string }> = [];
+  const walk = (node: MindmapTopic) => {
+    if (topics.length < 12) {
+      const title = richTextToPlainText(node.title).trim();
+      if (title) topics.push(title);
+    }
+    for (const c of node.provenance?.citations ?? []) {
+      if (citations.length < 12) {
+        citations.push({ sourceName: c.sourceName, locator: c.locator, quote: c.quote });
+      }
+    }
+    for (const child of node.children) walk(child);
+  };
+  for (const sheet of doc.sheets) {
+    walk(sheet.rootTopic);
+    for (const f of sheet.floatingTopics) walk(f);
+    for (const s of sheet.summaries) walk(s.topic);
+  }
+  return { topics, citations };
+}
+
+function PublicLinkControls({ id, owner }: { id: string; owner?: string }) {
+  const { locale, t } = useI18n();
   const [token, setToken] = useState<string | null>();
   const [citations, setCitations] = useState<PublicCitationDisclosure>("none");
   const [savedCitations, setSavedCitations] = useState<PublicCitationDisclosure>("legacy");
@@ -49,7 +93,15 @@ function PublicLinkControls({ id }: { id: string }) {
   const [allowCopy, setAllowCopy] = useState(false);
   const [savedHideNotes, setSavedHideNotes] = useState(false);
   const [savedAllowCopy, setSavedAllowCopy] = useState(false);
-  const [preview, setPreview] = useState<PublicDisclosurePreviewSummary | null>(null);
+  const [hasPassword, setHasPassword] = useState(false);
+  const [passwordDraft, setPasswordDraft] = useState("");
+  const [clearPassword, setClearPassword] = useState(false);
+  const [expiresAtInput, setExpiresAtInput] = useState("");
+  const [savedExpiresAtInput, setSavedExpiresAtInput] = useState("");
+  const [pinnedRevision, setPinnedRevision] = useState<number | null>(null);
+  const [savedPinnedRevision, setSavedPinnedRevision] = useState<number | null>(null);
+  const [revisions, setRevisions] = useState<MindmapRevisionSummary[]>([]);
+  const [preview, setPreview] = useState<{ summary: PublicDisclosurePreviewSummary; document?: MindmapDocument } | null>(null);
   const [previewBusy, setPreviewBusy] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -60,6 +112,8 @@ function PublicLinkControls({ id }: { id: string }) {
     let active = true;
     setError("");
     setPreview(null);
+    setPasswordDraft("");
+    setClearPassword(false);
     void publicLink(id, "GET").then((value) => {
       if (!active) return;
       setToken(value.token);
@@ -70,6 +124,12 @@ function PublicLinkControls({ id }: { id: string }) {
         setSavedHideNotes(value.controls.hideNotes);
         setAllowCopy(value.controls.allowCopy);
         setSavedAllowCopy(value.controls.allowCopy);
+        setHasPassword(value.controls.hasPassword);
+        const expInput = toLocalDatetimeInput(value.controls.expiresAt);
+        setExpiresAtInput(expInput);
+        setSavedExpiresAtInput(expInput);
+        setPinnedRevision(value.controls.pinnedRevision);
+        setSavedPinnedRevision(value.controls.pinnedRevision);
       } else {
         setCitations("none");
         setSavedCitations("none");
@@ -77,12 +137,42 @@ function PublicLinkControls({ id }: { id: string }) {
         setSavedHideNotes(false);
         setAllowCopy(false);
         setSavedAllowCopy(false);
+        setHasPassword(false);
+        setExpiresAtInput("");
+        setSavedExpiresAtInput("");
+        setPinnedRevision(null);
+        setSavedPinnedRevision(null);
       }
     }).catch((reason) => {
       if (active) setError(reason instanceof Error ? reason.message : t.shareDialog.listError);
     });
+    if (owner) {
+      void listRevisions(owner, id).then((items) => {
+        if (active) setRevisions(items);
+      }).catch(() => {
+        if (active) setRevisions([]);
+      });
+    } else {
+      setRevisions([]);
+    }
     return () => { active = false; };
-  }, [id, attempt, t.shareDialog.listError]);
+  }, [id, owner, attempt, t.shareDialog.listError]);
+
+  function buildUpdatePayload(): PublicLinkUpdatePayload {
+    const payload: PublicLinkUpdatePayload = {
+      citations,
+      hideNotes,
+      allowCopy,
+      pinnedRevision,
+      expiresAt: fromLocalDatetimeInput(expiresAtInput),
+    };
+    if (clearPassword) {
+      payload.clearPassword = true;
+    } else if (passwordDraft.length > 0) {
+      payload.password = passwordDraft;
+    }
+    return payload;
+  }
 
   async function performChange(method: "PUT" | "DELETE") {
     if (busy) return;
@@ -90,9 +180,11 @@ function PublicLinkControls({ id }: { id: string }) {
     setError("");
     try {
       const next = method === "PUT"
-        ? await publicLink(id, "PUT", { citations, hideNotes, allowCopy })
+        ? await publicLink(id, "PUT", buildUpdatePayload())
         : await publicLink(id, "DELETE");
       setToken(next.token);
+      setPasswordDraft("");
+      setClearPassword(false);
       if (next.token && next.controls) {
         setCitations(next.controls.citations);
         setSavedCitations(next.controls.citations);
@@ -100,6 +192,12 @@ function PublicLinkControls({ id }: { id: string }) {
         setSavedHideNotes(next.controls.hideNotes);
         setAllowCopy(next.controls.allowCopy);
         setSavedAllowCopy(next.controls.allowCopy);
+        setHasPassword(next.controls.hasPassword);
+        const expInput = toLocalDatetimeInput(next.controls.expiresAt);
+        setExpiresAtInput(expInput);
+        setSavedExpiresAtInput(expInput);
+        setPinnedRevision(next.controls.pinnedRevision);
+        setSavedPinnedRevision(next.controls.pinnedRevision);
       } else if (method === "DELETE") {
         setCitations("none");
         setSavedCitations("none");
@@ -107,6 +205,11 @@ function PublicLinkControls({ id }: { id: string }) {
         setSavedHideNotes(false);
         setAllowCopy(false);
         setSavedAllowCopy(false);
+        setHasPassword(false);
+        setExpiresAtInput("");
+        setSavedExpiresAtInput("");
+        setPinnedRevision(null);
+        setSavedPinnedRevision(null);
         setPreview(null);
       }
     } catch (reason) {
@@ -122,8 +225,8 @@ function PublicLinkControls({ id }: { id: string }) {
     setPreviewBusy(true);
     setError("");
     try {
-      const res = await previewPublicLink(id, { citations, hideNotes, allowCopy });
-      setPreview(res.summary);
+      const res = await previewPublicLink(id, { citations, hideNotes, allowCopy, pinnedRevision });
+      setPreview(res);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : t.shareDialog.listError);
     } finally {
@@ -141,12 +244,21 @@ function PublicLinkControls({ id }: { id: string }) {
   }
 
   const controlsDirty = Boolean(
-    token && (citations !== savedCitations || hideNotes !== savedHideNotes || allowCopy !== savedAllowCopy),
+    token && (
+      citations !== savedCitations ||
+      hideNotes !== savedHideNotes ||
+      allowCopy !== savedAllowCopy ||
+      expiresAtInput !== savedExpiresAtInput ||
+      pinnedRevision !== savedPinnedRevision ||
+      clearPassword ||
+      passwordDraft.length > 0
+    ),
   );
   const strippedTotal = preview
-    ? preview.strippedNotes + preview.strippedCitations + preview.strippedQuotes +
-      preview.strippedCrossMapLinks + preview.strippedTaskOwners + preview.strippedSourceTasks
+    ? preview.summary.strippedNotes + preview.summary.strippedCitations + preview.summary.strippedQuotes +
+      preview.summary.strippedCrossMapLinks + preview.summary.strippedTaskOwners + preview.summary.strippedSourceTasks
     : 0;
+  const previewSamples = preview ? extractPreviewSamples(preview.document) : null;
 
   return <section className="lm-public-link" aria-labelledby="lm-public-link-title">
     <h3 id="lm-public-link-title">{t.shareDialog.publicTitle}</h3><p className="lm-modal-description">{t.shareDialog.publicDesc}</p>
@@ -197,16 +309,111 @@ function PublicLinkControls({ id }: { id: string }) {
         />
         <span>{t.shareDialog.publicAllowCopy}</span>
       </label>
+      <div className="lm-public-advanced-grid">
+        {revisions.length > 0 && (
+          <label className="lm-public-policy-field" htmlFor="lm-public-pinned-revision">
+            <span>{t.shareDialog.publicPinnedRevisionLabel}</span>
+            <select
+              id="lm-public-pinned-revision"
+              value={pinnedRevision === null ? "" : String(pinnedRevision)}
+              disabled={busy || token === undefined}
+              onChange={(e) => {
+                const raw = e.target.value;
+                setPinnedRevision(raw ? Number.parseInt(raw, 10) : null);
+                setPreview(null);
+              }}
+            >
+              <option value="">{t.shareDialog.publicPinnedLatest}</option>
+              {revisions.map((rev) => {
+                const dateLabel = new Date(rev.createdAt).toLocaleDateString(getIntlLocale(locale));
+                const suffix = rev.milestoneName ? `${rev.milestoneName} (${dateLabel})` : dateLabel;
+                return (
+                  <option key={rev.revision} value={String(rev.revision)}>
+                    {t.shareDialog.publicPinnedOption(rev.revision, suffix)}
+                  </option>
+                );
+              })}
+            </select>
+          </label>
+        )}
+        <label className="lm-public-policy-field" htmlFor="lm-public-expires">
+          <span>{t.shareDialog.publicExpiresLabel}</span>
+          <input
+            id="lm-public-expires"
+            type="datetime-local"
+            value={expiresAtInput}
+            disabled={busy || token === undefined}
+            aria-label={t.shareDialog.publicExpiresLabel}
+            onChange={(e) => setExpiresAtInput(e.target.value)}
+          />
+        </label>
+        <label className="lm-public-policy-field" htmlFor="lm-public-password">
+          <span>{t.shareDialog.publicPasswordLabel}</span>
+          <input
+            id="lm-public-password"
+            type="password"
+            autoComplete="new-password"
+            value={passwordDraft}
+            disabled={busy || token === undefined || clearPassword}
+            placeholder={t.shareDialog.publicPasswordPlaceholder}
+            onChange={(e) => setPasswordDraft(e.target.value)}
+          />
+        </label>
+        {hasPassword && (
+          <>
+            <p className="lm-public-password-hint">{t.shareDialog.publicPasswordProtectedHint}</p>
+            <label className="lm-public-checkbox">
+              <input
+                type="checkbox"
+                checked={clearPassword}
+                disabled={busy || token === undefined}
+                onChange={(e) => {
+                  setClearPassword(e.target.checked);
+                  if (e.target.checked) setPasswordDraft("");
+                }}
+              />
+              <span>{t.shareDialog.publicPasswordClear}</span>
+            </label>
+          </>
+        )}
+      </div>
       {preview && (
-        <p className="lm-public-preview-summary" role="status">
-          {t.shareDialog.publicPreviewSummary(
-            preview.topicCount,
-            preview.noteCount,
-            preview.citationCount,
-            preview.quoteCount,
-            strippedTotal,
+        <div className="lm-public-preview-box" role="status">
+          <p className="lm-public-preview-summary">
+            {t.shareDialog.publicPreviewSummary(
+              preview.summary.topicCount,
+              preview.summary.noteCount,
+              preview.summary.citationCount,
+              preview.summary.quoteCount,
+              strippedTotal,
+            )}
+          </p>
+          {previewSamples && previewSamples.topics.length > 0 && (
+            <div className="lm-public-preview-section">
+              <strong>{t.shareDialog.publicPreviewTopicsHeading(preview.summary.topicCount)}</strong>
+              <ul className="lm-public-preview-list">
+                {previewSamples.topics.map((topicTitle, idx) => (
+                  <li key={`${idx}-${topicTitle}`}>{topicTitle}</li>
+                ))}
+              </ul>
+            </div>
           )}
-        </p>
+          <div className="lm-public-preview-section">
+            <strong>{t.shareDialog.publicPreviewCitationsHeading(preview.summary.citationCount)}</strong>
+            {previewSamples && previewSamples.citations.length > 0 ? (
+              <ul className="lm-public-preview-list">
+                {previewSamples.citations.map((cit, idx) => (
+                  <li key={`${idx}-${cit.sourceName}`}>
+                    <span>{cit.sourceName}{cit.locator ? ` · ${cit.locator}` : ""}</span>
+                    {cit.quote && <span className="lm-public-preview-quote">“{cit.quote.slice(0, 140)}{cit.quote.length > 140 ? "…" : ""}”</span>}
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <span>{t.shareDialog.publicPreviewNoCitations}</span>
+            )}
+          </div>
+        </div>
       )}
     </div>
     {token && <LinkField key={token} id="lm-public-url" label={t.shareDialog.publicUrl} copyLabel={t.shareDialog.copyPublic} url={`${location.origin}/view/${id}#${token}`}/>}
@@ -239,8 +446,9 @@ function PublicLinkControls({ id }: { id: string }) {
   </section>;
 }
 
-export function ShareDialog({ target, onClose, onMemberCountChange, onShareActivity, onOwnershipTransferred }: {
+export function ShareDialog({ target, owner, onClose, onMemberCountChange, onShareActivity, onOwnershipTransferred }: {
   target: ShareTarget | null;
+  owner?: string;
   onClose: () => void;
   onMemberCountChange?: (target: ShareTarget, count: number) => void;
   onShareActivity?: (target: ShareTarget, hasActiveShare: boolean) => void;
@@ -419,7 +627,7 @@ export function ShareDialog({ target, onClose, onMemberCountChange, onShareActiv
     {target && <div className="lm-modal-inner">
       <div className="lm-modal-heading"><div><span className="lm-eyebrow">{t.shareDialog.eyebrow}</span><h2 id="lm-share-title">{target.type === "workspace" ? t.shareDialog.shareWorkspace : t.shareDialog.shareMap}</h2></div>
         <button type="button" className="lm-icon-button-sm" aria-label={t.common.close} onClick={() => dialog.current?.close()}><X size={15}/></button></div>
-      {target.type === "mindmap" && <PublicLinkControls key={target.id} id={target.id}/>}
+      {target.type === "mindmap" && <PublicLinkControls key={target.id} id={target.id} owner={owner}/>}
       <p className="lm-modal-description">{t.shareDialog.desc(target.name)}</p>
       <div className="lm-share-roles" role="group" aria-label={t.shareDialog.roleAria}>
         <button type="button" aria-pressed={role === "editor"} onClick={() => setRole("editor")}><strong>{t.common.canEdit}</strong><span>{t.shareDialog.editorDesc}</span></button>

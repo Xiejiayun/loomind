@@ -133,10 +133,21 @@ export const overrides: DeepPartial<EditorMessages> = {
   },
   importModal: {
     title: "Importer une carte",
+    desc: "Choisissez un fichier XMind (.xmind), Office (.docx / .pptx / .xlsx), une sauvegarde Loomind (.json) ou un plan Markdown/OPML. Toutes les feuilles actuelles seront remplacées.",
     chooseFile: "Choisir un fichier",
     reading: "Lecture…",
+    unsupported: "Format non pris en charge. Choisissez .xmind, .docx, .pptx, .xlsx, .json, .md ou .opml.",
+    legacyOfficeUnsupported: (ext, modernExt) =>
+      `Le format binaire ancien (${ext}) n'est pas pris en charge. Enregistrez-le d'abord en ${modernExt} dans Office ou LibreOffice.`,
     confirmImport: "Confirmer et importer",
     preservedLabel: "Conservé : ",
+    officeSummary: (format, units, passages, kb) =>
+      `${format.toUpperCase()} analysé · ${units} section(s)/diapositive(s)/feuille(s) · ${passages} extraits · ~${kb} Ko JSON`,
+    officeSizeWarning: (mb) =>
+      `Le JSON généré (~${mb} Mo) dépasse la limite cloud de 4 Mo. Divisez le fichier ou limitez les feuilles avant de synchroniser.`,
+    officeStructureLabel: "Structure cible",
+    officeSheetsLabel: "Feuilles à importer",
+    officeHeaderRowLabel: "Ligne d'en-tête",
   },
   exportModal: {
     title: "Exporter la carte",

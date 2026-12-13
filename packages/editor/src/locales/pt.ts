@@ -133,10 +133,21 @@ export const overrides: DeepPartial<EditorMessages> = {
   },
   importModal: {
     title: "Importar mapa",
+    desc: "Escolha um arquivo XMind (.xmind), Office (.docx / .pptx / .xlsx), backup Loomind (.json) ou esboço Markdown/OPML. Confirmar substituirá todas as abas atuais.",
     chooseFile: "Escolher arquivo",
     reading: "Lendo arquivo…",
+    unsupported: "Formato não suportado. Escolha .xmind, .docx, .pptx, .xlsx, .json, .md ou .opml.",
+    legacyOfficeUnsupported: (ext, modernExt) =>
+      `O formato binário legado (${ext}) não é suportado diretamente. Salve primeiro como ${modernExt} no Office ou LibreOffice.`,
     confirmImport: "Confirmar e importar",
     preservedLabel: "Preservado: ",
+    officeSummary: (format, units, passages, kb) =>
+      `${format.toUpperCase()} analisado · ${units} seção/slide/planilha(s) · ${passages} trechos · ~${kb} KB JSON`,
+    officeSizeWarning: (mb) =>
+      `O JSON gerado (~${mb} MB) excede o limite de 4 MB na nuvem. Divida o arquivo ou selecione menos planilhas.`,
+    officeStructureLabel: "Estrutura de destino",
+    officeSheetsLabel: "Planilhas para importar",
+    officeHeaderRowLabel: "Linha de cabeçalho",
   },
   exportModal: {
     title: "Exportar mapa",

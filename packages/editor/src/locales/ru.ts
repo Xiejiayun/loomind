@@ -133,10 +133,21 @@ export const overrides: DeepPartial<EditorMessages> = {
   },
   importModal: {
     title: "Импорт карты",
+    desc: "Выберите файл XMind (.xmind), Office (.docx / .pptx / .xlsx), резервную копию Loomind (.json) или структуру Markdown/OPML. Подтверждение заменит все листы.",
     chooseFile: "Выбрать файл",
     reading: "Чтение файла…",
+    unsupported: "Формат не поддерживается. Выберите .xmind, .docx, .pptx, .xlsx, .json, .md или .opml.",
+    legacyOfficeUnsupported: (ext, modernExt) =>
+      `Устаревший бинарный формат (${ext}) не поддерживается. Сначала сохраните файл как ${modernExt} в Office или LibreOffice.`,
     confirmImport: "Подтвердить и импортировать",
     preservedLabel: "Сохранено: ",
+    officeSummary: (format, units, passages, kb) =>
+      `${format.toUpperCase()} разобран · ${units} раздел(ов)/слайдов/листов · ${passages} фрагментов · ~${kb} КБ JSON`,
+    officeSizeWarning: (mb) =>
+      `Размер JSON (~${mb} МБ) превышает облачный лимит 4 МБ. Разбейте файл или выберите меньше листов.`,
+    officeStructureLabel: "Целевая структура",
+    officeSheetsLabel: "Листы для импорта",
+    officeHeaderRowLabel: "Строка заголовков",
   },
   exportModal: {
     title: "Экспорт карты",

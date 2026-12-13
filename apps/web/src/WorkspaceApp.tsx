@@ -68,7 +68,14 @@ import {
 import { confirmUploadCas, CREATION_SEED_WRITER, createLocalMap, deleteLocal, detachLocalWorkspace, listLocalMaps, loadLocal, saveLocal, updateLocalMapWorkspace } from "./persistence.js";
 import { sameDocument } from "@mindmap/core";
 import { NamedSourcePanel } from "./sources/NamedSourcePanel.js";
-import { buildSourceTaskSession, type NamedSourceDraft } from "./sources/preflight.js";
+import {
+  buildSourceTaskSession,
+  createNamedSource,
+  MAX_NAMED_SOURCES,
+  updateNamedSourceVideoUrl,
+  type NamedSourceDraft,
+} from "./sources/preflight.js";
+import { SUPPORTED_IMPORT_EXTENSIONS } from "./file-import.js";
 import { createSourceTaskPersistence } from "./sources/storage.js";
 import type { ShareTarget } from "./ShareDialog.js";
 import { Brand, LanguageToggle, ThemeToggle, type UiTheme } from "./ui.js";
@@ -900,13 +907,14 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
       ref={importFileInputRef}
       type="file"
       hidden
-      accept=".xmind,.md,.markdown,.opml,.xml,.json"
+      accept={SUPPORTED_IMPORT_EXTENSIONS.join(",")}
       onChange={(event) => void handleImportedFileChange(event)}
     />
     {shareTarget && (
       <Suspense fallback={null}>
         <ShareDialog
           target={shareTarget}
+          owner={owner}
           onClose={() => setShareTarget(null)}
           onMemberCountChange={(target, count) => {
             if (target.type === "workspace") {
@@ -1209,7 +1217,41 @@ function HomeComposerView({ owner, pilotJournal, pilotError, theme, activeWorksp
             </div>
           )}
 
-          {!parsedOutline && !analysis.isLongGroundingSource && analysis.detectedUrl && (
+          {!parsedOutline && !analysis.isLongGroundingSource && analysis.detectedYouTube && (
+            <div className="lm-composer-context-pill lm-composer-youtube-pill" role="status">
+              <Globe size={13} aria-hidden="true" />
+              <span>{t.home.youtubeDetectedHint}</span>
+              <a
+                href={analysis.detectedYouTube.watchUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="lm-text-button"
+              >
+                {t.home.youtubeWatchLink}
+              </a>
+              {sourceDrafts.length < MAX_NAMED_SOURCES && (
+                <button
+                  type="button"
+                  className="lm-text-button"
+                  onClick={() => {
+                    const ytUrl = analysis.detectedYouTube!.watchUrl;
+                    const created = createNamedSource();
+                    const withName: NamedSourceDraft = {
+                      ...created,
+                      name: `YouTube (${analysis.detectedYouTube!.videoId})`,
+                    };
+                    setSourceDrafts((prev) =>
+                      updateNamedSourceVideoUrl([...prev, withName], withName.sourceId, ytUrl),
+                    );
+                  }}
+                >
+                  {t.home.youtubeAttachTranscriptBtn}
+                </button>
+              )}
+            </div>
+          )}
+
+          {!parsedOutline && !analysis.isLongGroundingSource && !analysis.detectedYouTube && analysis.detectedUrl && (
             <div className="lm-composer-context-pill" role="status">
               <Globe size={13} aria-hidden="true" />
               <span className="lm-truncate">{t.home.urlDetected(analysis.detectedUrl)}</span>
