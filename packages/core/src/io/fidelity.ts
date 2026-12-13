@@ -30,6 +30,11 @@ export function getExportFidelityReport(
   const counts = {
     sheets: doc.sheets.length,
     images: topics.filter((t) => Boolean(t.image && doc.assets[t.image.resourceId])).length,
+    embeddedImages: topics.filter((t) => Boolean(t.image && doc.assets[t.image.resourceId]?.dataBase64)).length,
+    externalOnlyImages: topics.filter((t) => {
+      const asset = t.image ? doc.assets[t.image.resourceId] : undefined;
+      return Boolean(asset && !asset.dataBase64 && asset.externalUrl);
+    }).length,
     equations: topics.filter((t) => Boolean(t.equation?.latex)).length,
     notes: topics.filter((t) => Boolean(t.note?.text.trim())).length,
     labels: topics.filter((t) => Boolean(t.labels?.length)).length,
@@ -65,11 +70,29 @@ export function getExportFidelityReport(
 
   if (format === "pdf" || format === "svg" || format === "png") {
     add(
-      isEn ? "Inline images" : "节点图片",
+      isEn ? "Inline images" : "内嵌节点图片",
       "full",
-      counts.images,
+      counts.embeddedImages,
       isEn ? "Embedded directly in the exported output." : "已直接嵌入导出产物中。",
     );
+    if (counts.externalOnlyImages > 0) {
+      add(
+        isEn ? "External-URL images" : "远程外链图片",
+        "degraded",
+        counts.externalOnlyImages,
+        format === "png"
+          ? isEn
+            ? "Fetched & composited on best-effort basis during PNG export; hosts blocking CORS/proxy are skipped."
+            : "PNG 导出时会尝试实时拉取并合成外链图片；若目标站点拒绝跨域或代理访问则会跳过。"
+          : format === "svg"
+            ? isEn
+              ? "Referenced by remote HTTPS URL in SVG (not embedded offline); offline viewing depends on remote availability."
+              : "SVG 中保留远程 HTTPS 引用（非离线嵌入），离线查看依赖原图可访问性。"
+            : isEn
+              ? "Remote image embedding in PDF depends on network/CORS access at export time."
+              : "PDF 导出嵌入远程图片依赖导出时的网络与跨域可达性。",
+      );
+    }
     add(
       isEn ? "Math equations" : "数学公式",
       "degraded",

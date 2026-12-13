@@ -242,6 +242,61 @@ test("runLiveSample sends Worker-compatible sourcePassages (.quote) + Origin hea
   assert.ok(outcome.mapScore, "map_patch.partial must populate mapScore");
   assert.equal(outcome.mapScore.passed, true, JSON.stringify(outcome.mapScore));
   assert.equal(outcome.mapScore.checks.citationUrlsOk, true);
+  assert.equal(outcome.streamStatus.ok, true);
+  assert.equal(outcome.intentScore.passed, true);
+});
+
+test("runLiveSample marks live sample failed when SSE emits event:error or omits done/map_patch on Tier A", async () => {
+  const sample = dataset.find((s) => s.id === "adv-zh-01");
+  assert.ok(sample);
+
+  const errorFetch = async () => {
+    const sse = [
+      `event: intent_spec\ndata: ${JSON.stringify({
+        spec: {
+          inputKind: sample.expected.inputKind,
+          goalArchetype: sample.expected.goalArchetype,
+          recommendedStructure: "brace",
+          groundingPolicy: sample.expected.groundingPolicy,
+        },
+      })}\n\n`,
+      `event: error\ndata: ${JSON.stringify({ code: "UPSTREAM_ERROR", message: "Upstream model failed" })}\n\n`,
+    ].join("");
+    return new Response(sse, { status: 200, headers: { "content-type": "text/event-stream" } });
+  };
+
+  const errOutcome = await runLiveSample(
+    sample,
+    { EVAL_API_URL: "https://loomind.example/api/ai/stream" },
+    errorFetch,
+  );
+  assert.equal(errOutcome.streamStatus.ok, false);
+  assert.equal(errOutcome.streamStatus.sseErrors.length, 1);
+  assert.equal(errOutcome.intentScore.checks.streamOk, false);
+  assert.equal(errOutcome.intentScore.passed, false);
+
+  const noMapFetch = async () => {
+    const sse = [
+      `event: intent_spec\ndata: ${JSON.stringify({
+        spec: {
+          inputKind: sample.expected.inputKind,
+          goalArchetype: sample.expected.goalArchetype,
+          recommendedStructure: "brace",
+          groundingPolicy: sample.expected.groundingPolicy,
+        },
+      })}\n\n`,
+      `event: done\ndata: ${JSON.stringify({ summary: "Empty", appliedCount: 0 })}\n\n`,
+    ].join("");
+    return new Response(sse, { status: 200, headers: { "content-type": "text/event-stream" } });
+  };
+
+  const noMapOutcome = await runLiveSample(
+    sample,
+    { EVAL_API_URL: "https://loomind.example/api/ai/stream" },
+    noMapFetch,
+  );
+  assert.equal(noMapOutcome.streamStatus.ok, false);
+  assert.equal(noMapOutcome.intentScore.passed, false);
 });
 
 test("built @loomind/ai dist verifies multilingual language matching, negative exclude constraints, and evaluateAndRepairGeneratedMap", async () => {

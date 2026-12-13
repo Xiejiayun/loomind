@@ -559,6 +559,10 @@ export type AiStreamEvent =
         highlights?: AiExecutionHighlight[];
         awaitingInput?: "clarify" | "outline_draft";
         qualityRepaired?: boolean;
+        qualityPassed?: boolean;
+        qualityScore?: number;
+        missingConstraints?: string[];
+        truncatedNodes?: number;
       };
     };
 
@@ -1296,14 +1300,31 @@ export function sanitizeAiSafeCommands(
   return out;
 }
 
+export interface AiSanitizeTruncationReport {
+  truncated: boolean;
+  droppedNodes: number;
+  droppedMainBranches: number;
+  totalNodesKept: number;
+}
+
 /**
  * Sanitizes a streaming partial mindmap payload against Loomind's node count,
  * depth, field length, and enum invariants before applying to the canvas.
+ *
+ * Uses breadth-first allocation so all top-level main branches are always preserved
+ * before deeper leaf subtrees consume the node budget (preventing silent loss of
+ * trailing main branches when an early branch is unusually deep).
  */
-export function sanitizeAiMindmapPartial(
+export function sanitizeAiMindmapPartialWithStats(
   raw: DeepPartial<AiMindmapStream> | undefined,
-): DeepPartial<AiMindmapStream> {
-  if (!raw || typeof raw !== "object") return {};
+): { sanitized: DeepPartial<AiMindmapStream>; truncation: AiSanitizeTruncationReport } {
+  const emptyTruncation: AiSanitizeTruncationReport = {
+    truncated: false,
+    droppedNodes: 0,
+    droppedMainBranches: 0,
+    totalNodesKept: 0,
+  };
+  if (!raw || typeof raw !== "object") return { sanitized: {}, truncation: emptyTruncation };
 
   const out: DeepPartial<AiMindmapStream> = {};
   if (typeof raw.title === "string" && raw.title.trim()) {
@@ -1319,13 +1340,7 @@ export function sanitizeAiMindmapPartial(
     out.recommendedSkeleton = raw.recommendedSkeleton;
   }
 
-  let totalNodes = 0;
-
-  const walk = (node: DeepPartial<AiTopicNode> | undefined, depth: number): DeepPartial<AiTopicNode> | undefined => {
-    if (!node || typeof node !== "object") return undefined;
-    if (totalNodes >= AI_LIMITS.MAX_NODES || depth > AI_LIMITS.MAX_DEPTH) return undefined;
-    totalNodes += 1;
-
+  const sanitizeFields = (node: DeepPartial<AiTopicNode>, depth: number): DeepPartial<AiTopicNode> => {
     const clean: DeepPartial<AiTopicNode> = {};
     if (typeof node.title === "string") {
       const trimmed = node.title.trim().slice(0, AI_LIMITS.MAX_TITLE_CHARS);
@@ -1383,22 +1398,69 @@ export function sanitizeAiMindmapPartial(
     if (cleanCitations) {
       clean.citations = cleanCitations;
     }
-    if (Array.isArray(node.children) && depth < AI_LIMITS.MAX_DEPTH) {
-      const children: Array<DeepPartial<AiTopicNode> | undefined> = [];
-      for (const child of node.children.slice(0, AI_LIMITS.MAX_CHILDREN_PER_NODE)) {
-        if (totalNodes >= AI_LIMITS.MAX_NODES) break;
-        const next = walk(child, depth + 1);
-        if (next && (next.title || next.children?.length)) {
-          children.push(next);
-        }
-      }
-      if (children.length > 0) clean.children = children;
-    }
     return clean;
   };
 
-  if (raw.root) {
-    out.root = walk(raw.root, 0);
+  const countSubtreeRaw = (node: DeepPartial<AiTopicNode> | undefined): number => {
+    if (!node || typeof node !== "object") return 0;
+    let count = 1;
+    if (Array.isArray(node.children)) {
+      for (const ch of node.children) count += countSubtreeRaw(ch);
+    }
+    return count;
+  };
+
+  let totalNodes = 0;
+  let droppedNodes = 0;
+  let droppedMainBranches = 0;
+
+  if (raw.root && typeof raw.root === "object") {
+    const cleanRoot = sanitizeFields(raw.root, 0);
+    totalNodes = 1;
+    out.root = cleanRoot;
+
+    interface QueueEntry {
+      rawNode: DeepPartial<AiTopicNode>;
+      cleanNode: DeepPartial<AiTopicNode>;
+      depth: number;
+    }
+    const queue: QueueEntry[] = [{ rawNode: raw.root, cleanNode: cleanRoot, depth: 0 }];
+    let cursor = 0;
+
+    while (cursor < queue.length) {
+      const { rawNode, cleanNode, depth } = queue[cursor++];
+      if (!Array.isArray(rawNode.children) || rawNode.children.length === 0) continue;
+
+      if (depth >= AI_LIMITS.MAX_DEPTH) {
+        for (const ch of rawNode.children) droppedNodes += countSubtreeRaw(ch);
+        continue;
+      }
+
+      const validRawChildren = rawNode.children.filter(
+        (ch): ch is DeepPartial<AiTopicNode> =>
+          Boolean(ch && typeof ch === "object" && ((typeof ch.title === "string" && ch.title.trim()) || (Array.isArray(ch.children) && ch.children.length > 0))),
+      );
+      const keptChildren: DeepPartial<AiTopicNode>[] = [];
+
+      for (let idx = 0; idx < validRawChildren.length; idx += 1) {
+        const rawChild = validRawChildren[idx];
+        if (idx >= AI_LIMITS.MAX_CHILDREN_PER_NODE || totalNodes >= AI_LIMITS.MAX_NODES) {
+          droppedNodes += countSubtreeRaw(rawChild);
+          if (depth === 0) droppedMainBranches += 1;
+          continue;
+        }
+        const cleanChild = sanitizeFields(rawChild, depth + 1);
+        if (!cleanChild.title && (!Array.isArray(rawChild.children) || rawChild.children.length === 0)) {
+          continue;
+        }
+        totalNodes += 1;
+        keptChildren.push(cleanChild);
+        queue.push({ rawNode: rawChild, cleanNode: cleanChild, depth: depth + 1 });
+      }
+      if (keptChildren.length > 0) {
+        cleanNode.children = keptChildren;
+      }
+    }
   }
 
   if (Array.isArray(raw.summaries)) {
@@ -1474,7 +1536,21 @@ export function sanitizeAiMindmapPartial(
     if (relationships.length > 0) out.relationships = relationships;
   }
 
-  return out;
+  return {
+    sanitized: out,
+    truncation: {
+      truncated: droppedNodes > 0,
+      droppedNodes,
+      droppedMainBranches,
+      totalNodesKept: totalNodes,
+    },
+  };
+}
+
+export function sanitizeAiMindmapPartial(
+  raw: DeepPartial<AiMindmapStream> | undefined,
+): DeepPartial<AiMindmapStream> {
+  return sanitizeAiMindmapPartialWithStats(raw).sanitized;
 }
 
 /**

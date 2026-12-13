@@ -12,7 +12,7 @@ import {
 } from "../../../packages/ai/src/intent.js";
 import { AI_MAP_LAYOUT_GUIDANCE } from "../../../packages/ai/src/layout-guidance.js";
 import { evaluateAndRepairGeneratedMap } from "../../../packages/ai/src/quality.js";
-import { sanitizeAiSafeCommands } from "../../../packages/ai/src/protocol.js";
+import { sanitizeAiMindmapPartialWithStats, sanitizeAiSafeCommands } from "../../../packages/ai/src/protocol.js";
 import { isPitchAiIntent, type PitchStreamPayload } from "../../../packages/ai/src/pitch/protocol.js";
 import type { AiMindmapStream, DeepPartial } from "../../../packages/ai/src/schema.js";
 import {
@@ -1033,6 +1033,69 @@ function extractBalancedJsonObjects(text: string): string[] {
     }
   }
   return candidates;
+}
+
+/**
+ * Strictly parses a complete JSON object for final delivery.
+ * Accepts raw JSON or a markdown-fenced complete JSON object, and falls back to the
+ * last complete balanced `{...}` block when surrounded by prose — NEVER repairs
+ * unclosed quotes, missing braces, or truncated streams into a false `done` result.
+ */
+export function parseStrictFinalJson(rawText: string): Record<string, unknown> | null {
+  let text = rawText.trim();
+  if (!text) return null;
+
+  const tryParseObject = (candidate: string): Record<string, unknown> | null => {
+    try {
+      const parsed: unknown = JSON.parse(candidate);
+      return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+        ? (parsed as Record<string, unknown>)
+        : null;
+    } catch {
+      return null;
+    }
+  };
+
+  if (text.startsWith("{")) {
+    const direct = tryParseObject(text);
+    if (direct) return direct;
+  }
+
+  const fenceStart = text.indexOf("```");
+  if (fenceStart !== -1) {
+    const afterFence = text.slice(fenceStart + 3);
+    const newline = afterFence.indexOf("\n");
+    const fencedBody = newline !== -1 ? afterFence.slice(newline + 1) : afterFence;
+    const fenceEnd = fencedBody.indexOf("```");
+    if (fenceEnd !== -1) {
+      const inner = fencedBody.slice(0, fenceEnd).trim();
+      const fencedObj = tryParseObject(inner);
+      if (fencedObj) return fencedObj;
+      if (inner.includes("{")) text = inner;
+    } else {
+      // Unclosed markdown code fence indicates a truncated stream — require balanced JSON below.
+      const inner = fencedBody.trim();
+      if (inner.includes("{")) text = inner;
+    }
+  }
+
+  // Only accept fully balanced `{...}` blocks (reject truncated trailing fragments after the last balanced block
+  // if the outer payload began with `{` and never closed).
+  const firstObjStart = text.indexOf("{");
+  if (firstObjStart === -1) return null;
+  const fromFirst = text.slice(firstObjStart);
+  const balanced = extractBalancedJsonObjects(fromFirst);
+  if (balanced.length === 0) return null;
+
+  // If the first balanced object does NOT cover the first `{` to the end of non-whitespace JSON,
+  // make sure there is no unclosed root `{` being masked by a smaller nested `{...}`.
+  // Since `extractBalancedJsonObjects` only captures depth 0 -> 0 objects starting at the outermost `{`,
+  // any truncated outer object will have `balanced.length === 0`!
+  for (let i = balanced.length - 1; i >= 0; i--) {
+    const obj = tryParseObject(balanced[i]);
+    if (obj) return obj;
+  }
+  return null;
 }
 
 export function parsePartialJsonLoose(rawText: string, streaming = false): unknown | null {
@@ -2641,11 +2704,11 @@ async function consumeTextTokenStream(
         finalObj = parsed as Record<string, unknown>;
       }
     } catch {
-      // Fallback to loose parser below
+      // Fallback to strict balanced/fenced JSON parser below
     }
   }
   if (!finalObj) {
-    finalObj = parsePartialJsonLoose(accumulated) as Record<string, unknown> | null;
+    finalObj = parseStrictFinalJson(accumulated);
   }
   if (!finalObj || typeof finalObj !== "object") {
     // Graceful Q&A fallback: if a `chat` turn returned clean non-JSON prose (no `{}` wrapper),
@@ -2659,7 +2722,7 @@ async function consumeTextTokenStream(
     ) {
       finalObj = { message: cleanProse, summary: cleanProse.slice(0, 120), ops: [] };
     } else {
-      throw new AiGenerationError("INVALID_OUTPUT", req.locale === "en" ? "Model returned invalid structured JSON." : "模型未返回有效的导图 JSON 结构。");
+      throw new AiGenerationError("INVALID_OUTPUT", req.locale === "en" ? "Model returned invalid or incomplete structured JSON." : "模型未返回有效的导图 JSON 结构。");
     }
   }
 
@@ -2703,6 +2766,7 @@ async function consumeTextTokenStream(
       : alignedPayload;
     // Re-run Stage 3 quality guardrails when the Council challenger appended a new branch
     // so challenger titles, citations, decorations, and constraints are verified too.
+    let finalQualityReport = report;
     const councilPayload =
       councilRaw !== alignedPayload
         ? (() => {
@@ -2714,6 +2778,7 @@ async function consumeTextTokenStream(
               groundingImageUrls,
               req.sourceTask ? req.sourcePassages : undefined,
             );
+            finalQualityReport = councilCheck.report;
             return (councilCheck.report.repairedCount > 0 ? councilCheck.repaired : councilRaw) as Record<string, unknown>;
           })()
         : councilRaw;
@@ -2812,8 +2877,45 @@ async function consumeTextTokenStream(
 
     const finalRootTitle = ((finalPayload as { root?: { title?: string } }).root?.title || rootTitle).trim();
     const summary = modelSummary || finalRootTitle;
+    const { truncation } = sanitizeAiMindmapPartialWithStats(finalPayload as DeepPartial<AiMindmapStream>);
+    const missingConstraints = finalQualityReport.constraintCoverage.missing;
+    if (!finalQualityReport.passed || truncation.droppedNodes > 0) {
+      const isEn = Boolean(req.locale && !isChineseLocale(req.locale));
+      const detailParts: string[] = [];
+      if (!finalQualityReport.passed && missingConstraints.length > 0) {
+        detailParts.push(
+          isEn
+            ? `Unmet constraints: ${missingConstraints.slice(0, 3).join(", ")}`
+            : `未完全满足约束：${missingConstraints.slice(0, 3).join("、")}`,
+        );
+      }
+      if (truncation.droppedNodes > 0) {
+        detailParts.push(
+          isEn
+            ? `Trimmed ${truncation.droppedNodes} overflow node(s) while preserving top-level branches`
+            : `保留全部主分支并裁剪了 ${truncation.droppedNodes} 个超出上限的子节点`,
+        );
+      }
+      if (detailParts.length > 0) {
+        emit("step", {
+          id: "quality-guard",
+          phase: "verify",
+          status: "done",
+          title: isEn ? "Quality check notes" : "质量校验提示",
+          detail: detailParts.join(" · "),
+        });
+      }
+    }
     emit("message_delta", { delta: summary });
-    emit("done", { summary, appliedCount: Math.max(1, emittedPatches), qualityRepaired: true });
+    emit("done", {
+      summary,
+      appliedCount: Math.max(1, emittedPatches),
+      qualityRepaired: true,
+      qualityPassed: finalQualityReport.passed,
+      qualityScore: finalQualityReport.score,
+      ...(missingConstraints.length > 0 ? { missingConstraints } : {}),
+      ...(truncation.droppedNodes > 0 ? { truncatedNodes: truncation.droppedNodes } : {}),
+    });
     return;
   }
 
@@ -3157,18 +3259,48 @@ async function runProAiWithLifetime(
     throw new Error("Pro LLM request failed");
   }
 
+  const isEn = Boolean(req.locale && !isChineseLocale(req.locale));
+  const upstreamFailedError = (reason: string) =>
+    new AiGenerationError(
+      "UPSTREAM_ERROR",
+      isEn ? `Model stream did not complete (${reason}).` : `模型输出未正常完成（${reason}），请重试。`,
+    );
+
   const contentType = upstream.headers.get("Content-Type") || "";
   if (upstream.body && contentType.includes("text/event-stream")) {
     const tokens = iterateSseTextDeltas(upstream.body, (eventName, payload) => {
       if (!payload || typeof payload !== "object") return null;
       const obj = payload as Record<string, unknown>;
       if (useResponses) {
+        const evType = typeof obj.type === "string" ? obj.type : eventName;
+        if (evType === "response.failed" || evType === "error" || eventName === "error") {
+          const errObj =
+            (obj.response as { error?: { message?: string; code?: string } } | undefined)?.error ??
+            (obj.error as { message?: string; code?: string } | undefined);
+          const reason = errObj?.message || errObj?.code || evType;
+          throw upstreamFailedError(String(reason).slice(0, 120));
+        }
+        if (evType === "response.incomplete") {
+          const reason =
+            (obj.response as { incomplete_details?: { reason?: string } } | undefined)?.incomplete_details?.reason ??
+            (obj.incomplete_details as { reason?: string } | undefined)?.reason ??
+            "incomplete";
+          throw upstreamFailedError(String(reason).slice(0, 120));
+        }
         if (eventName === "response.output_text.delta" || obj.type === "response.output_text.delta") {
           return typeof obj.delta === "string" ? obj.delta : null;
         }
         return null;
       }
-      const choices = obj.choices as Array<{ delta?: { content?: string } }> | undefined;
+      if (obj.error && typeof obj.error === "object") {
+        const errObj = obj.error as { message?: string; code?: string };
+        throw upstreamFailedError(String(errObj.message || errObj.code || "upstream_error").slice(0, 120));
+      }
+      const choices = obj.choices as Array<{ delta?: { content?: string }; finish_reason?: string | null }> | undefined;
+      const finishReason = choices?.[0]?.finish_reason;
+      if (finishReason === "length" || finishReason === "content_filter") {
+        throw upstreamFailedError(`finish_reason=${finishReason}`);
+      }
       return typeof choices?.[0]?.delta?.content === "string" ? choices[0].delta.content : null;
     }, signal);
     if (isPitch) {
@@ -3186,6 +3318,17 @@ async function runProAiWithLifetime(
   catch { throw new AiGenerationError("INVALID_OUTPUT", "Model returned an invalid JSON response."); }
   let fullText = "";
   if (data) {
+    if (data.error && typeof data.error === "object") {
+      const errObj = data.error as { message?: string; code?: string };
+      throw upstreamFailedError(String(errObj.message || errObj.code || "upstream_error").slice(0, 120));
+    }
+    if (data.status === "failed" || data.status === "incomplete") {
+      const reason =
+        (data.incomplete_details as { reason?: string } | undefined)?.reason ??
+        (data.error as { message?: string } | undefined)?.message ??
+        String(data.status);
+      throw upstreamFailedError(String(reason).slice(0, 120));
+    }
     if (typeof data.output_text === "string") {
       fullText = data.output_text;
     } else if (Array.isArray(data.output)) {
@@ -3195,7 +3338,11 @@ async function runProAiWithLifetime(
         }
       }
     } else if (Array.isArray(data.choices)) {
-      const msg = (data.choices[0] as { message?: { content?: string } })?.message?.content;
+      const firstChoice = data.choices[0] as { message?: { content?: string }; finish_reason?: string | null } | undefined;
+      if (firstChoice?.finish_reason === "length" || firstChoice?.finish_reason === "content_filter") {
+        throw upstreamFailedError(`finish_reason=${firstChoice.finish_reason}`);
+      }
+      const msg = firstChoice?.message?.content;
       if (typeof msg === "string") fullText = msg;
     }
   }

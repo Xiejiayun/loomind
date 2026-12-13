@@ -26,7 +26,9 @@ export interface QualityIssue {
     | "FABRICATED_CITATION_STRIPPED"
     | "UNVERIFIED_IMAGE_STRIPPED"
     | "SHALLOW_DEPTH"
-    | "LOW_CONCRETENESS";
+    | "LOW_CONCRETENESS"
+    | "UNSATISFIED_CONSTRAINT"
+    | "NODE_LIMIT_TRUNCATED";
   severity: QualityIssueSeverity;
   message: string;
   repaired: boolean;

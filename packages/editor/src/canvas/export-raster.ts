@@ -2,6 +2,7 @@ import {
   serializeToSvg,
   type MindmapDocument,
   type MindmapLayoutResult,
+  type SvgExternalImagePlacement,
 } from "@loomind/core";
 import { preparePdfFonts } from "./pdf-fonts.js";
 
@@ -9,8 +10,55 @@ import { preparePdfFonts } from "./pdf-fonts.js";
 // Browser/device limits can be lower; encoding failures still remain retryable.
 const MAX_PNG_PIXELS = 16_777_216;
 const MAX_PNG_DIMENSION = 16_384;
+const EXTERNAL_IMAGE_FETCH_TIMEOUT_MS = 6_000;
 export class PngExportLimitError extends Error {
   constructor() { super("PNG dimensions exceed the bitmap budget"); }
+}
+
+export interface PngExportOptions {
+  scale?: 1 | 2 | 3;
+  transparentBg?: boolean;
+  filename?: string;
+  /** Optional same-origin proxy URL builder for CORS-blocked external HTTPS images (e.g. `/api/assets/proxy?url=...`). */
+  assetProxyUrlBuilder?: (externalUrl: string) => string;
+}
+
+async function loadExternalImageForCanvas(
+  src: string,
+  proxyUrlBuilder?: (externalUrl: string) => string,
+): Promise<HTMLImageElement | null> {
+  const candidates: string[] = [src];
+  if (proxyUrlBuilder && /^https:\/\//i.test(src)) {
+    const proxied = proxyUrlBuilder(src);
+    if (proxied && proxied !== src) candidates.push(proxied);
+  }
+  for (const url of candidates) {
+    try {
+      const resp = await fetch(url, {
+        mode: "cors",
+        credentials: url.startsWith("/") ? "same-origin" : "omit",
+        signal: AbortSignal.timeout(EXTERNAL_IMAGE_FETCH_TIMEOUT_MS),
+      });
+      if (!resp.ok) continue;
+      const blob = await resp.blob();
+      if (!blob.size || (blob.type && !blob.type.startsWith("image/"))) continue;
+      const objUrl = URL.createObjectURL(blob);
+      try {
+        const loaded = await new Promise<HTMLImageElement>((resolve, reject) => {
+          const el = new Image();
+          el.onload = () => resolve(el);
+          el.onerror = () => reject(new Error("decode failed"));
+          el.src = objUrl;
+        });
+        return loaded;
+      } finally {
+        URL.revokeObjectURL(objUrl);
+      }
+    } catch {
+      // Try next candidate (proxy fallback) or skip cleanly
+    }
+  }
+  return null;
 }
 
 export function downloadBlob(blob: Blob, filename: string): void {
@@ -38,14 +86,18 @@ export function exportToSvgFile(
 export async function exportToPngFile(
   doc: MindmapDocument,
   layout: MindmapLayoutResult,
-  opts?: { scale?: 1 | 2 | 3; transparentBg?: boolean; filename?: string },
+  opts?: PngExportOptions,
 ): Promise<void> {
   const scale = opts?.scale ?? 2;
+  const externalPlacements: SvgExternalImagePlacement[] = [];
   const svgStr = serializeToSvg(doc, {
     layout,
     transparentBg: opts?.transparentBg,
     embedImages: true,
     externalImages: "omit",
+    onExternalImage: (placement) => {
+      externalPlacements.push(placement);
+    },
   });
   const parser = new DOMParser();
   const svgEl = parser.parseFromString(svgStr, "image/svg+xml").documentElement;
@@ -59,6 +111,12 @@ export async function exportToPngFile(
     || pixelWidth > MAX_PNG_DIMENSION || pixelHeight > MAX_PNG_DIMENSION || pixelWidth * pixelHeight > MAX_PNG_PIXELS) {
     throw new PngExportLimitError();
   }
+
+  const defaultProxyBuilder =
+    opts?.assetProxyUrlBuilder ??
+    (typeof window !== "undefined" && /^https?:$/i.test(window.location.protocol)
+      ? (externalUrl: string) => `/api/assets/proxy?url=${encodeURIComponent(externalUrl)}`
+      : undefined);
 
   const img = new Image();
   const canvas = document.createElement("canvas");
@@ -78,6 +136,21 @@ export async function exportToPngFile(
     if (!ctx) throw new Error("Could not create a canvas for PNG export");
     ctx.scale(scale, scale);
     ctx.drawImage(img, 0, 0, width, height);
+
+    if (externalPlacements.length > 0) {
+      const uniqueSrcs = Array.from(new Set(externalPlacements.map((p) => p.src)));
+      const loadedEntries = await Promise.all(
+        uniqueSrcs.map(async (src) => [src, await loadExternalImageForCanvas(src, defaultProxyBuilder)] as const),
+      );
+      const imageBySrc = new Map<string, HTMLImageElement | null>(loadedEntries);
+      for (const placement of externalPlacements) {
+        const externalImg = imageBySrc.get(placement.src);
+        if (!externalImg) continue;
+        const drawX = placement.x - placement.viewBox.x;
+        const drawY = placement.y - placement.viewBox.y;
+        ctx.drawImage(externalImg, drawX, drawY, placement.width, placement.height);
+      }
+    }
 
     const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
     if (!blob) throw new Error("Could not encode the PNG image");

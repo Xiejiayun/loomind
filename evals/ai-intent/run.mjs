@@ -221,6 +221,9 @@ export async function runLiveSample(sample, env, fetchImpl = fetch) {
   let intentSpec = null;
   let observedTier = "A";
   let lastMapPatch = null;
+  let sawDone = false;
+  let donePayload = null;
+  const sseErrors = [];
   const allowedUrls = [];
 
   for (const block of rawSse.split(/\r?\n\r?\n/)) {
@@ -236,6 +239,16 @@ export async function runLiveSample(sample, env, fetchImpl = fetch) {
       payload = JSON.parse(dataLines.join("\n"));
     } catch {
       continue;
+    }
+    if (eventName === "error") {
+      sseErrors.push({
+        code: typeof payload?.code === "string" ? payload.code : "UNKNOWN",
+        message: typeof payload?.message === "string" ? payload.message : "Stream error",
+      });
+    }
+    if (eventName === "done") {
+      sawDone = true;
+      donePayload = payload;
     }
     if (eventName === "intent_spec" && payload?.spec) intentSpec = payload.spec;
     if (eventName === "clarify") {
@@ -272,7 +285,21 @@ export async function runLiveSample(sample, env, fetchImpl = fetch) {
     passages: passages ?? [],
   };
 
-  const intentScore = scoreIntentPrediction(sample, prediction);
+  const baseIntentScore = scoreIntentPrediction(sample, prediction);
+  const expectsGeneratedMap =
+    sample.category !== "multi_turn_edit" && sample.expected?.expectedTier === "A";
+  const streamOk =
+    sseErrors.length === 0 &&
+    sawDone &&
+    (!expectsGeneratedMap || Boolean(lastMapPatch));
+  const intentScore = {
+    ...baseIntentScore,
+    checks: {
+      ...baseIntentScore.checks,
+      streamOk,
+    },
+    passed: baseIntentScore.passed && streamOk,
+  };
   const mapScore = lastMapPatch
     ? scoreGeneratedMindmap(sample, lastMapPatch, { allowedUrls })
     : null;
@@ -315,7 +342,17 @@ export async function runLiveSample(sample, env, fetchImpl = fetch) {
     }
   }
 
-  return { intentScore, mapScore, judgeResult };
+  return {
+    intentScore,
+    mapScore,
+    judgeResult,
+    streamStatus: {
+      ok: streamOk,
+      sawDone,
+      sseErrors,
+      ...(donePayload?.qualityPassed !== undefined ? { qualityPassed: donePayload.qualityPassed } : {}),
+    },
+  };
 }
 
 export function formatMarkdownReport(report) {
@@ -404,6 +441,7 @@ export async function runEval(argv = process.argv.slice(2), env = process.env) {
       const outcome = await runLiveSample(sample, env);
       results.push({
         ...outcome.intentScore,
+        streamStatus: outcome.streamStatus,
         ...(outcome.mapScore ? { mapScore: outcome.mapScore } : {}),
         ...(outcome.judgeResult ? { judgeResult: outcome.judgeResult } : {}),
       });
@@ -454,14 +492,18 @@ if (isMain) {
   runEval()
     .then(({ report, formatted, opts }) => {
       process.stdout.write(formatted);
+      const liveStreamFailures = report.mode === "live"
+        ? report.results.filter((r) => r.streamStatus && !r.streamStatus.ok).length
+        : 0;
       if (
         opts.strict &&
-        (report.summary.archetypeAccuracyPct < 90 ||
+        (liveStreamFailures > 0 ||
+          report.summary.archetypeAccuracyPct < 90 ||
           report.summary.structureAccuracyPct < 90 ||
           report.summary.tierAccuracyPct < 90)
       ) {
         process.stderr.write(
-          `\nStrict eval threshold failed: archetype=${report.summary.archetypeAccuracyPct}%, structure=${report.summary.structureAccuracyPct}%, tier=${report.summary.tierAccuracyPct}%\n`,
+          `\nStrict eval threshold failed: archetype=${report.summary.archetypeAccuracyPct}%, structure=${report.summary.structureAccuracyPct}%, tier=${report.summary.tierAccuracyPct}%${liveStreamFailures > 0 ? `, liveStreamFailures=${liveStreamFailures}` : ""}\n`,
         );
         process.exit(1);
       }

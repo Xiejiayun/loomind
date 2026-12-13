@@ -98,17 +98,59 @@ describe("PNG failure cleanup", () => {
     });
   });
 
-  it("omits external-only image elements when serializing SVG for PNG export", async () => {
+  it("omits external-only image elements when serializing SVG for PNG export and composites external images with proxy fallback", async () => {
     vi.useFakeTimers();
     serializeToSvgMock.mockClear();
-    canvas.toBlob.mockImplementation((callback: BlobCallback) => callback(new Blob(["PNG"], { type: "image/png" })));
-    await exportToPngFile(doc, layout, { scale: 1, transparentBg: true });
-    expect(serializeToSvgMock).toHaveBeenCalledWith(doc, {
-      layout,
-      transparentBg: true,
-      embedImages: true,
-      externalImages: "omit",
+    serializeToSvgMock.mockImplementationOnce((_doc: unknown, opts?: unknown) => {
+      const o = opts as { onExternalImage?: (p: { topicId: string; resourceId: string; src: string; x: number; y: number; width: number; height: number; viewBox: { x: number; y: number; width: number; height: number } }) => void } | undefined;
+      o?.onExternalImage?.({
+        topicId: "t1",
+        resourceId: "ext-1",
+        src: "https://blocked.example.org/pic.png",
+        x: 30,
+        y: 25,
+        width: 40,
+        height: 20,
+        viewBox: { x: 10, y: 5, width: 120, height: 80 },
+      });
+      return '<svg width="120" height="80" />';
     });
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url === "https://blocked.example.org/pic.png") {
+        throw new TypeError("CORS blocked");
+      }
+      if (url.startsWith("/api/assets/proxy?url=")) {
+        return new Response(new Blob(["PNG"], { type: "image/png" }), { status: 200, headers: { "Content-Type": "image/png" } });
+      }
+      return new Response(null, { status: 404 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    canvas.toBlob.mockImplementation((callback: BlobCallback) => callback(new Blob(["PNG"], { type: "image/png" })));
+
+    await exportToPngFile(doc, layout, {
+      scale: 1,
+      transparentBg: true,
+      assetProxyUrlBuilder: (u) => `/api/assets/proxy?url=${encodeURIComponent(u)}`,
+    });
+
+    expect(serializeToSvgMock).toHaveBeenCalledWith(
+      doc,
+      expect.objectContaining({
+        layout,
+        transparentBg: true,
+        embedImages: true,
+        externalImages: "omit",
+        onExternalImage: expect.any(Function),
+      }),
+    );
+    expect(fetchMock).toHaveBeenCalledWith("https://blocked.example.org/pic.png", expect.objectContaining({ mode: "cors" }));
+    expect(fetchMock).toHaveBeenCalledWith(
+      `/api/assets/proxy?url=${encodeURIComponent("https://blocked.example.org/pic.png")}`,
+      expect.objectContaining({ credentials: "same-origin" }),
+    );
+    // Base SVG draw + external image composite draw at (30-10=20, 25-5=20, 40, 20)
+    expect(context.drawImage).toHaveBeenCalledTimes(2);
+    expect(context.drawImage).toHaveBeenNthCalledWith(2, expect.anything(), 20, 20, 40, 20);
     vi.runAllTimers();
   });
 });
