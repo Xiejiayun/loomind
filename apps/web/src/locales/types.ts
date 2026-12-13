@@ -373,6 +373,11 @@ export interface WebMessages {
     protectedPlaceholder: string;
     protectedUnlock: string;
     protectedWrongPassword: string;
+    publicDisclosureBadge: (policy: "legacy" | "none" | "metadata" | "excerpts") => string;
+    publicCopyBtn: string;
+    publicCopyingBtn: string;
+    publicCopySignInHint: string;
+    publicCopyError: string;
   };
   review: {
     title: string;
@@ -431,6 +436,18 @@ export interface WebMessages {
     processing: string;
     publicUrl: string;
     copyPublic: string;
+    publicPolicyLabel: string;
+    publicPolicyNone: string;
+    publicPolicyMetadata: string;
+    publicPolicyExcerpts: string;
+    publicPolicyLegacy: string;
+    publicHideNotes: string;
+    publicAllowCopy: string;
+    publicPreviewBtn: string;
+    publicPreviewLoading: string;
+    publicPreviewSummary: (topics: number, notes: number, citations: number, quotes: number, stripped: number) => string;
+    publicSaveControls: string;
+    publicLegacyHint: string;
     desc: (name: string) => string;
     roleAria: string;
     editorDesc: string;

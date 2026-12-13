@@ -444,6 +444,15 @@ export const ru: WebMessages = {
     protectedPlaceholder: "Пароль доступа…",
     protectedUnlock: "Открыть",
     protectedWrongPassword: "Неверный пароль. Попробуйте ещё раз.",
+    publicDisclosureBadge: (policy: "legacy" | "none" | "metadata" | "excerpts") =>
+      policy === "none" ? "Только структура · Цитаты скрыты"
+        : policy === "metadata" ? "Метаданные источников · Фрагменты скрыты"
+          : policy === "excerpts" ? "Цитаты и фрагменты раскрыты"
+            : "Устаревшая ссылка только для чтения",
+    publicCopyBtn: "Скопировать как мою задачу",
+    publicCopyingBtn: "Копирование…",
+    publicCopySignInHint: "Войдите, чтобы скопировать раскрытый материал в рабочее пространство",
+    publicCopyError: "Не удалось скопировать публичный бриф. Попробуйте ещё раз.",
   },
   review: {
     title: "Комментарии",
@@ -502,6 +511,19 @@ export const ru: WebMessages = {
     processing: "Обработка…",
     publicUrl: "Публичный адрес",
     copyPublic: "Копировать ссылку",
+    publicPolicyLabel: "Раскрытие цитат",
+    publicPolicyNone: "Без цитат (рекомендуется)",
+    publicPolicyMetadata: "Только метаданные источников (без фрагментов)",
+    publicPolicyExcerpts: "Цитаты с фрагментами",
+    publicPolicyLegacy: "Прежнее поведение ссылки",
+    publicHideNotes: "Скрыть заметки тем и заметки докладчика",
+    publicAllowCopy: "Разрешить вошедшим читателям копировать раскрытый вид",
+    publicPreviewBtn: "Предпросмотр раскрытия",
+    publicPreviewLoading: "Расчёт предпросмотра…",
+    publicPreviewSummary: (topics: number, notes: number, citations: number, quotes: number, stripped: number) =>
+      `Анонимные читатели получат ${topics} тем, ${notes} заметок, ${citations} цитат (${quotes} фрагментов); на сервере удалено ${stripped} приватных элементов.`,
+    publicSaveControls: "Сохранить настройки",
+    publicLegacyHint: "Эта устаревшая ссылка сохраняет прежний объём. Переключитесь на явную политику или отзовите ссылку.",
     desc: (name) => `Создайте ссылку-приглашение для «${name}». Действует 7 дней, можно отозвать в любой момент.`,
     roleAria: "Права приглашения",
     editorDesc: "Просмотр и редактирование",

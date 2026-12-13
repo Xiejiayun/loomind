@@ -2877,6 +2877,22 @@
 .lm-modal-inner { padding: 24px; }
 .lm-public-link { padding: 14px 0; border-bottom: 1px solid var(--lm-border-subtle); }
 .lm-public-link h3 { margin: 0; font-size: 14px; }
+.lm-public-disclosure-controls { display: grid; gap: 8px; margin: 10px 0 12px; }
+.lm-public-policy-field { display: grid; gap: 4px; font-size: 12px; color: var(--lm-text-secondary); }
+.lm-public-policy-field select {
+  height: 32px; padding: 0 8px; border: 1px solid var(--lm-border-subtle); border-radius: var(--lm-radius-md);
+  background: var(--lm-bg-canvas); color: var(--lm-text-primary); font-size: 12.5px;
+}
+.lm-public-checkbox { display: flex; align-items: flex-start; gap: 8px; font-size: 12.5px; color: var(--lm-text-primary); cursor: pointer; }
+.lm-public-checkbox input { margin-top: 2px; flex: none; }
+.lm-public-preview-summary {
+  margin: 2px 0 0; padding: 8px 10px; border-radius: var(--lm-radius-md);
+  border: 1px solid var(--lm-border-subtle); background: var(--lm-bg-canvas);
+  color: var(--lm-text-secondary); font-size: 12px; line-height: 1.5;
+}
+.lm-public-link-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.lm-public-disclosure-pill { opacity: .88; }
+.lm-public-copy-btn { height: 28px; padding: 0 10px; font-size: 12px; }
 .lm-public-map { height: 100dvh; }
 .lm-review-dialog { width: min(520px, calc(100vw - 28px)); overflow-y: auto; overflow-wrap: anywhere; }
 .lm-review-dialog h3 { margin: 18px 0 8px; font-size: 15px; }

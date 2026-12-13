@@ -1,11 +1,23 @@
-import type { MindmapDocument, MindmapSheet } from "@mindmap/core/model";
+import type {
+  InlineAsset,
+  MindmapBoundary,
+  MindmapDocument,
+  MindmapRelationship,
+  MindmapSheet,
+  MindmapSummary,
+  MindmapTopic,
+  TopicCitation,
+} from "@mindmap/core/model";
+import { createTopicEvidenceBinding, isTopicEvidenceRequired, richTextToPlainText } from "@mindmap/core/model";
 import type { GroundedText, PitchDeckV2, SlideBlock } from "@mindmap/core";
 import { errors, jwtVerify, SignJWT } from "jose";
-import { MAP_ID } from "../src/drafts/shared.js";
+import { MAP_ID, mapTitle } from "../src/drafts/shared.js";
+import { recordActivity } from "./activity.js";
 import { blobR2Key, gunzipBytes, parseBlobPointer } from "./content-storage.js";
 import type { DbClient } from "./db-session.js";
-import { unpackDocument } from "./document-storage.js";
+import { packDocument, unpackDocument, writeDocumentStorage } from "./document-storage.js";
 import { HttpError, json, readJson, requireOrigin, securityHeaders, signingKey } from "./http.js";
+import { syncKnowledgeIndex } from "./knowledge.js";
 import { database } from "./permissions.js";
 
 const audience = "loomind:public-view:v1";
@@ -17,6 +29,35 @@ const PUBLIC_PW_FAIL_IP_LIMIT = 5;
 const PUBLIC_PW_FAIL_MAP_LIMIT = 20;
 const unavailable = () => new HttpError(404, "分享链接未启用或已撤销。");
 
+export type PublicCitationDisclosure = "legacy" | "none" | "metadata" | "excerpts";
+export type ExplicitCitationDisclosure = Exclude<PublicCitationDisclosure, "legacy">;
+
+export interface PublicDocumentOptions {
+  hideNotes?: boolean;
+  citations?: PublicCitationDisclosure;
+}
+
+export interface PublicDisclosurePreview {
+  citations: PublicCitationDisclosure;
+  hideNotes: boolean;
+  allowCopy: boolean;
+  pinnedRevision: number | null;
+  revision: number;
+  sheetCount: number;
+  topicCount: number;
+  noteCount: number;
+  citationCount: number;
+  quoteCount: number;
+  assetCount: number;
+  slideCount: number;
+  strippedNotes: number;
+  strippedCitations: number;
+  strippedQuotes: number;
+  strippedCrossMapLinks: number;
+  strippedTaskOwners: number;
+  strippedSourceTasks: number;
+}
+
 interface PublicLinkKvEntry {
   grantId: string;
   revision: number;
@@ -24,8 +65,33 @@ interface PublicLinkKvEntry {
   passwordHash: string | null;
   hideNotes: boolean;
   pinnedRevision: number | null;
+  citations?: ExplicitCitationDisclosure | null;
+  allowCopy?: boolean;
   contentSha: string | null;
   encoding?: "raw" | "gzip";
+}
+
+function isMissingColumnError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return /no such column|has no column named/i.test(msg);
+}
+
+function parseStoredCitationDisclosure(value: unknown): PublicCitationDisclosure {
+  if (value === "none" || value === "metadata" || value === "excerpts") return value;
+  return "legacy";
+}
+
+function isExplicitCitationDisclosure(value: unknown): value is ExplicitCitationDisclosure {
+  return value === "none" || value === "metadata" || value === "excerpts";
+}
+
+function isCrossMapHrefUrl(target: string): boolean {
+  const trimmed = target.trim().toLowerCase();
+  return (
+    trimmed.startsWith("loomind://") ||
+    trimmed.startsWith("/app/mindmaps/") ||
+    /^https?:\/\/[^/]+\/app\/mindmaps\//i.test(trimmed)
+  );
 }
 
 function bytesToHex(bytes: Uint8Array): string {
@@ -234,6 +300,19 @@ export async function invalidatePublicLinkKv(
   }
 }
 
+interface SyncKvRow {
+  revision: number;
+  document: string;
+  grantId: string;
+  expiresAt: string | null;
+  passwordHash: string | null;
+  hideNotes: number;
+  pinnedRevision: number | null;
+  citations: string | null;
+  allowCopy: number;
+  pinnedDocument: string | null;
+}
+
 export async function syncPublicLinkKv(
   env: Env,
   db: DbClient,
@@ -241,24 +320,31 @@ export async function syncPublicLinkKv(
   options: { strict?: boolean } = {},
 ): Promise<void> {
   if (!env.PUBLIC_LINKS_KV) return;
-  const row = await db.prepare(`
-    SELECT m.revision, m.document, m.public_view_grant AS grantId, m.public_expires_at AS expiresAt,
-      m.public_password_hash AS passwordHash, m.public_hide_notes AS hideNotes,
-      m.public_pinned_revision AS pinnedRevision,
-      r.document AS pinnedDocument
-    FROM mindmaps m
-    LEFT JOIN mindmap_revisions r ON r.mindmap_id = m.id AND r.revision = m.public_pinned_revision
-    WHERE m.id = ? AND m.deleted_at IS NULL AND m.public_view_grant IS NOT NULL
-  `).bind(id).first<{
-    revision: number;
-    document: string;
-    grantId: string;
-    expiresAt: string | null;
-    passwordHash: string | null;
-    hideNotes: number;
-    pinnedRevision: number | null;
-    pinnedDocument: string | null;
-  }>();
+  let row: SyncKvRow | null;
+  try {
+    row = await db.prepare(`
+      SELECT m.revision, m.document, m.public_view_grant AS grantId, m.public_expires_at AS expiresAt,
+        m.public_password_hash AS passwordHash, m.public_hide_notes AS hideNotes,
+        m.public_pinned_revision AS pinnedRevision,
+        m.public_citation_disclosure AS citations, m.public_allow_copy AS allowCopy,
+        r.document AS pinnedDocument
+      FROM mindmaps m
+      LEFT JOIN mindmap_revisions r ON r.mindmap_id = m.id AND r.revision = m.public_pinned_revision
+      WHERE m.id = ? AND m.deleted_at IS NULL AND m.public_view_grant IS NOT NULL
+    `).bind(id).first<SyncKvRow>();
+  } catch (err) {
+    if (!isMissingColumnError(err)) throw err;
+    const legacyRow = await db.prepare(`
+      SELECT m.revision, m.document, m.public_view_grant AS grantId, m.public_expires_at AS expiresAt,
+        m.public_password_hash AS passwordHash, m.public_hide_notes AS hideNotes,
+        m.public_pinned_revision AS pinnedRevision,
+        r.document AS pinnedDocument
+      FROM mindmaps m
+      LEFT JOIN mindmap_revisions r ON r.mindmap_id = m.id AND r.revision = m.public_pinned_revision
+      WHERE m.id = ? AND m.deleted_at IS NULL AND m.public_view_grant IS NOT NULL
+    `).bind(id).first<Omit<SyncKvRow, "citations" | "allowCopy">>();
+    row = legacyRow ? { ...legacyRow, citations: null, allowCopy: 0 } : null;
+  }
   if (!row) {
     await invalidatePublicLinkKv(env, id, options);
     return;
@@ -273,6 +359,7 @@ export async function syncPublicLinkKv(
       encoding = blobMeta.encoding;
     }
   }
+  const explicitCitations = isExplicitCitationDisclosure(row.citations) ? row.citations : null;
   const entry: PublicLinkKvEntry = {
     grantId: row.grantId,
     revision: row.revision,
@@ -280,6 +367,8 @@ export async function syncPublicLinkKv(
     passwordHash: row.passwordHash,
     hideNotes: Boolean(row.hideNotes),
     pinnedRevision: row.pinnedRevision,
+    ...(explicitCitations ? { citations: explicitCitations } : {}),
+    ...(row.allowCopy ? { allowCopy: true } : {}),
     contentSha: encoding ? contentSha : null,
     ...(encoding ? { encoding } : {}),
   };
@@ -311,6 +400,16 @@ function edgeCache(): Cache | null {
   }
 }
 
+interface ManagePublicLinkRow {
+  grantId: string | null;
+  expiresAt: string | null;
+  hasPassword: number;
+  hideNotes: number;
+  pinnedRevision: number | null;
+  citations: string | null;
+  allowCopy: number;
+}
+
 export async function managePublicLink(request: Request, env: Env, subject: string | undefined, id: string) {
   if (!subject) throw new HttpError(401, "请先登录后管理分享。");
   if (!MAP_ID.test(id)) throw new HttpError(400, "导图 ID 无效。");
@@ -318,47 +417,85 @@ export async function managePublicLink(request: Request, env: Env, subject: stri
   if (request.method !== "GET") requireOrigin(request, env);
   const db = database(env);
 
-  let row: {
-    grantId: string | null;
-    expiresAt: string | null;
-    hasPassword: number;
-    hideNotes: number;
-    pinnedRevision: number | null;
-  } | null;
+  let row: ManagePublicLinkRow | null;
 
   if (request.method === "GET") {
-    row = await db.prepare(`
-      SELECT public_view_grant AS grantId, public_expires_at AS expiresAt,
-        CASE WHEN public_password_hash IS NOT NULL THEN 1 ELSE 0 END AS hasPassword,
-        public_hide_notes AS hideNotes, public_pinned_revision AS pinnedRevision
-      FROM mindmaps WHERE id = ? AND owner = ? AND deleted_at IS NULL
-    `).bind(id, subject).first();
+    try {
+      row = await db.prepare(`
+        SELECT public_view_grant AS grantId, public_expires_at AS expiresAt,
+          CASE WHEN public_password_hash IS NOT NULL THEN 1 ELSE 0 END AS hasPassword,
+          public_hide_notes AS hideNotes, public_pinned_revision AS pinnedRevision,
+          public_citation_disclosure AS citations, public_allow_copy AS allowCopy
+        FROM mindmaps WHERE id = ? AND owner = ? AND deleted_at IS NULL
+      `).bind(id, subject).first<ManagePublicLinkRow>();
+    } catch (err) {
+      if (!isMissingColumnError(err)) throw err;
+      const legacy = await db.prepare(`
+        SELECT public_view_grant AS grantId, public_expires_at AS expiresAt,
+          CASE WHEN public_password_hash IS NOT NULL THEN 1 ELSE 0 END AS hasPassword,
+          public_hide_notes AS hideNotes, public_pinned_revision AS pinnedRevision
+        FROM mindmaps WHERE id = ? AND owner = ? AND deleted_at IS NULL
+      `).bind(id, subject).first<Omit<ManagePublicLinkRow, "citations" | "allowCopy">>();
+      row = legacy ? { ...legacy, citations: null, allowCopy: 0 } : null;
+    }
   } else if (request.method === "DELETE") {
-    row = await db.prepare(`
-      UPDATE mindmaps
-      SET public_view_grant = NULL, public_expires_at = NULL, public_password_hash = NULL,
-        public_hide_notes = 0, public_pinned_revision = NULL
-      WHERE id = ? AND owner = ? AND deleted_at IS NULL
-      RETURNING public_view_grant AS grantId, public_expires_at AS expiresAt, 0 AS hasPassword,
-        public_hide_notes AS hideNotes, public_pinned_revision AS pinnedRevision
-    `).bind(id, subject).first();
+    try {
+      row = await db.prepare(`
+        UPDATE mindmaps
+        SET public_view_grant = NULL, public_expires_at = NULL, public_password_hash = NULL,
+          public_hide_notes = 0, public_pinned_revision = NULL,
+          public_citation_disclosure = NULL, public_allow_copy = 0
+        WHERE id = ? AND owner = ? AND deleted_at IS NULL
+        RETURNING public_view_grant AS grantId, public_expires_at AS expiresAt, 0 AS hasPassword,
+          public_hide_notes AS hideNotes, public_pinned_revision AS pinnedRevision,
+          public_citation_disclosure AS citations, public_allow_copy AS allowCopy
+      `).bind(id, subject).first<ManagePublicLinkRow>();
+    } catch (err) {
+      if (!isMissingColumnError(err)) throw err;
+      const legacy = await db.prepare(`
+        UPDATE mindmaps
+        SET public_view_grant = NULL, public_expires_at = NULL, public_password_hash = NULL,
+          public_hide_notes = 0, public_pinned_revision = NULL
+        WHERE id = ? AND owner = ? AND deleted_at IS NULL
+        RETURNING public_view_grant AS grantId, public_expires_at AS expiresAt, 0 AS hasPassword,
+          public_hide_notes AS hideNotes, public_pinned_revision AS pinnedRevision
+      `).bind(id, subject).first<Omit<ManagePublicLinkRow, "citations" | "allowCopy">>();
+      row = legacy ? { ...legacy, citations: null, allowCopy: 0 } : null;
+    }
   } else {
-    // PUT: enable link and optionally configure expiry, password, hideNotes, or pinnedRevision
+    // PUT: enable link and optionally configure expiry, password, hideNotes, pinnedRevision, citations, allowCopy
     let body: Record<string, unknown> | null = null;
     if (request.headers.get("content-type")?.includes("application/json")) {
       const parsed = await readJson(request, 8192, "分享设置过大。").catch(() => null);
       if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) body = parsed as Record<string, unknown>;
     }
-    const existing = await db.prepare(`
-      SELECT public_expires_at AS expiresAt, public_password_hash AS passwordHash,
-        public_hide_notes AS hideNotes, public_pinned_revision AS pinnedRevision
-      FROM mindmaps WHERE id = ? AND owner = ? AND deleted_at IS NULL
-    `).bind(id, subject).first<{
+    interface ExistingPublicLinkRow {
       expiresAt: string | null;
       passwordHash: string | null;
       hideNotes: number;
       pinnedRevision: number | null;
-    }>();
+      citations: string | null;
+      allowCopy: number;
+    }
+    let existing: ExistingPublicLinkRow | null;
+    let hasDisclosureCols = true;
+    try {
+      existing = await db.prepare(`
+        SELECT public_expires_at AS expiresAt, public_password_hash AS passwordHash,
+          public_hide_notes AS hideNotes, public_pinned_revision AS pinnedRevision,
+          public_citation_disclosure AS citations, public_allow_copy AS allowCopy
+        FROM mindmaps WHERE id = ? AND owner = ? AND deleted_at IS NULL
+      `).bind(id, subject).first<ExistingPublicLinkRow>();
+    } catch (err) {
+      if (!isMissingColumnError(err)) throw err;
+      hasDisclosureCols = false;
+      const legacy = await db.prepare(`
+        SELECT public_expires_at AS expiresAt, public_password_hash AS passwordHash,
+          public_hide_notes AS hideNotes, public_pinned_revision AS pinnedRevision
+        FROM mindmaps WHERE id = ? AND owner = ? AND deleted_at IS NULL
+      `).bind(id, subject).first<Omit<ExistingPublicLinkRow, "citations" | "allowCopy">>();
+      existing = legacy ? { ...legacy, citations: null, allowCopy: 0 } : null;
+    }
     if (!existing) throw new HttpError(404, "导图不存在或无权分享。");
 
     let expiresAt = existing.expiresAt;
@@ -400,15 +537,52 @@ export async function managePublicLink(request: Request, env: Env, subject: stri
       }
     }
 
-    row = await db.prepare(`
-      UPDATE mindmaps
-      SET public_view_grant = COALESCE(public_view_grant, ?),
-        public_expires_at = ?, public_password_hash = ?, public_hide_notes = ?, public_pinned_revision = ?
-      WHERE id = ? AND owner = ? AND deleted_at IS NULL
-      RETURNING public_view_grant AS grantId, public_expires_at AS expiresAt,
-        CASE WHEN public_password_hash IS NOT NULL THEN 1 ELSE 0 END AS hasPassword,
-        public_hide_notes AS hideNotes, public_pinned_revision AS pinnedRevision
-    `).bind(crypto.randomUUID(), expiresAt, passwordHash, hideNotes, pinnedRevision, id, subject).first();
+    let citations: string | null = existing.citations;
+    if (body && "citations" in body) {
+      if (body.citations === null || body.citations === "legacy") {
+        citations = null;
+      } else if (isExplicitCitationDisclosure(body.citations)) {
+        citations = body.citations;
+      } else {
+        throw new HttpError(400, "公开引文披露策略无效。");
+      }
+    }
+
+    let allowCopy = existing.allowCopy;
+    if (body && "allowCopy" in body) {
+      if (typeof body.allowCopy !== "boolean") {
+        throw new HttpError(400, "复制权限设置无效。");
+      }
+      allowCopy = body.allowCopy ? 1 : 0;
+    }
+
+    if (hasDisclosureCols) {
+      row = await db.prepare(`
+        UPDATE mindmaps
+        SET public_view_grant = COALESCE(public_view_grant, ?),
+          public_expires_at = ?, public_password_hash = ?, public_hide_notes = ?, public_pinned_revision = ?,
+          public_citation_disclosure = ?, public_allow_copy = ?
+        WHERE id = ? AND owner = ? AND deleted_at IS NULL
+        RETURNING public_view_grant AS grantId, public_expires_at AS expiresAt,
+          CASE WHEN public_password_hash IS NOT NULL THEN 1 ELSE 0 END AS hasPassword,
+          public_hide_notes AS hideNotes, public_pinned_revision AS pinnedRevision,
+          public_citation_disclosure AS citations, public_allow_copy AS allowCopy
+      `).bind(crypto.randomUUID(), expiresAt, passwordHash, hideNotes, pinnedRevision, citations, allowCopy, id, subject).first<ManagePublicLinkRow>();
+    } else {
+      if (citations !== null || allowCopy !== 0) {
+        throw new HttpError(503, "服务暂不可用，请稍后重试。");
+      }
+      const legacy = await db.prepare(`
+        UPDATE mindmaps
+        SET public_view_grant = COALESCE(public_view_grant, ?),
+          public_expires_at = ?, public_password_hash = ?, public_hide_notes = ?, public_pinned_revision = ?
+        WHERE id = ? AND owner = ? AND deleted_at IS NULL
+        RETURNING public_view_grant AS grantId, public_expires_at AS expiresAt,
+          CASE WHEN public_password_hash IS NOT NULL THEN 1 ELSE 0 END AS hasPassword,
+          public_hide_notes AS hideNotes, public_pinned_revision AS pinnedRevision
+      `).bind(crypto.randomUUID(), expiresAt, passwordHash, hideNotes, pinnedRevision, id, subject).first<Omit<ManagePublicLinkRow, "citations" | "allowCopy">>();
+      row = legacy ? { ...legacy, citations: null, allowCopy: 0 } : null;
+    }
   }
 
   if (!row) throw new HttpError(404, "导图不存在或无权分享。");
@@ -420,7 +594,15 @@ export async function managePublicLink(request: Request, env: Env, subject: stri
   const token = row.grantId ? await new SignJWT({}).setProtectedHeader({ alg: "HS256" })
     .setIssuer(env.AUTH_ORIGIN).setAudience(audience).setSubject(id).setJti(row.grantId).sign(signingKey(env)) : null;
 
-  const hasCustomControls = Boolean(row.expiresAt || row.hasPassword || row.hideNotes || row.pinnedRevision !== null);
+  const citationDisclosure = parseStoredCitationDisclosure(row.citations);
+  const hasCustomControls = Boolean(
+    row.expiresAt ||
+    row.hasPassword ||
+    row.hideNotes ||
+    row.pinnedRevision !== null ||
+    citationDisclosure !== "legacy" ||
+    row.allowCopy,
+  );
   const wantControls = new URL(request.url).searchParams.get("controls") === "1" || hasCustomControls;
   return json(
     wantControls
@@ -431,14 +613,103 @@ export async function managePublicLink(request: Request, env: Env, subject: stri
             hasPassword: Boolean(row.hasPassword),
             hideNotes: Boolean(row.hideNotes),
             pinnedRevision: row.pinnedRevision,
+            citations: citationDisclosure,
+            allowCopy: Boolean(row.allowCopy),
           },
         }
       : { token },
   );
 }
 
-function sanitizeGroundedForPublic(gt: GroundedText, hideNotes: boolean): GroundedText {
-  const sourceRefs = gt.sourceRefs.map((ref) => ({ ...ref }));
+/**
+ * Owner-only server-side disclosure preview (`POST /api/mindmaps/:id/public-link/preview`)
+ * showing exactly what anonymous readers will receive under a proposed policy before saving.
+ */
+export async function previewPublicDisclosure(
+  request: Request,
+  env: Env,
+  subject: string | undefined,
+  id: string,
+): Promise<Response> {
+  if (!subject) throw new HttpError(401, "请先登录后管理分享。");
+  if (!MAP_ID.test(id)) throw new HttpError(400, "导图 ID 无效。");
+  if (request.method !== "POST") return json({ error: "请求方法不支持。" }, 405, [], { Allow: "POST" });
+  requireOrigin(request, env);
+
+  let body: Record<string, unknown> = {};
+  if (request.headers.get("content-type")?.includes("application/json")) {
+    const parsed = await readJson(request, 8192, "分享设置过大。").catch(() => null);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      body = parsed as Record<string, unknown>;
+    }
+  }
+
+  let citations: PublicCitationDisclosure = "none";
+  if ("citations" in body) {
+    if (body.citations === null || body.citations === "legacy") citations = "legacy";
+    else if (isExplicitCitationDisclosure(body.citations)) citations = body.citations;
+    else throw new HttpError(400, "公开引文披露策略无效。");
+  }
+  const hideNotes = typeof body.hideNotes === "boolean" ? body.hideNotes : false;
+  const allowCopy = typeof body.allowCopy === "boolean" ? body.allowCopy : false;
+  let pinnedRevision: number | null = null;
+  if ("pinnedRevision" in body && body.pinnedRevision !== null) {
+    if (typeof body.pinnedRevision === "number" && Number.isInteger(body.pinnedRevision) && body.pinnedRevision > 0) {
+      pinnedRevision = body.pinnedRevision;
+    } else {
+      throw new HttpError(400, "固定版本号无效。");
+    }
+  }
+
+  const db = database(env);
+  const mapRow = await db.prepare(`
+    SELECT m.revision, m.document, r.document AS pinnedDocument
+    FROM mindmaps m
+    LEFT JOIN mindmap_revisions r ON r.mindmap_id = m.id AND r.revision = ?
+    WHERE m.id = ? AND m.owner = ? AND m.deleted_at IS NULL
+  `).bind(pinnedRevision ?? -1, id, subject).first<{
+    revision: number;
+    document: string;
+    pinnedDocument: string | null;
+  }>();
+  if (!mapRow) throw new HttpError(404, "导图不存在或无权分享。");
+  if (pinnedRevision !== null && !mapRow.pinnedDocument) {
+    throw new HttpError(404, "指定的历史版本不存在，无法固定。");
+  }
+
+  const rawDoc = await unpackDocument(env, db, id, pinnedRevision !== null ? mapRow.pinnedDocument! : mapRow.document);
+  const projected = publicDocument(rawDoc, { hideNotes, citations });
+  const summary = summarizePublicDisclosure(rawDoc, projected, {
+    citations,
+    hideNotes,
+    allowCopy,
+    pinnedRevision,
+    revision: pinnedRevision ?? mapRow.revision,
+  });
+  return json({ summary, document: projected });
+}
+
+function projectCitation(citation: TopicCitation, disclosure: PublicCitationDisclosure): TopicCitation | null {
+  if (disclosure === "none") return null;
+  if (disclosure === "metadata") {
+    const { quote: _removedQuote, ...meta } = citation;
+    return { ...meta };
+  }
+  return { ...citation };
+}
+
+function sanitizeGroundedForPublic(
+  gt: GroundedText,
+  hideNotes: boolean,
+  disclosure: PublicCitationDisclosure,
+): GroundedText {
+  const sourceRefs = gt.sourceRefs.map((ref) => {
+    if (disclosure === "none") {
+      const { citationId: _cid, locator: _loc, ...topicRef } = ref;
+      return { ...topicRef };
+    }
+    return { ...ref };
+  });
   if (!hideNotes) {
     return { ...gt, sourceRefs };
   }
@@ -449,20 +720,30 @@ function sanitizeGroundedForPublic(gt: GroundedText, hideNotes: boolean): Ground
 function sanitizeSlideBlockForPublic(
   block: SlideBlock,
   hideNotes: boolean,
+  disclosure: PublicCitationDisclosure,
   referencedAssets: Set<string>,
 ): SlideBlock | null {
+  const explicitPolicy = disclosure !== "legacy";
   switch (block.kind) {
     case "callout":
       if (hideNotes && block.tone === "gap") return null;
-      return { ...block, content: sanitizeGroundedForPublic(block.content, hideNotes) };
+      return { ...block, content: sanitizeGroundedForPublic(block.content, hideNotes, disclosure) };
     case "cards":
       return {
         ...block,
-        items: block.items.map((item) => ({
-          ...item,
-          body: sanitizeGroundedForPublic(item.body, hideNotes),
-          ...(item.metric ? { metric: { ...item.metric } } : {}),
-        })),
+        items: block.items.map((item) => {
+          if (item.imageResourceId) referencedAssets.add(item.imageResourceId);
+          const next = {
+            ...item,
+            body: sanitizeGroundedForPublic(item.body, hideNotes, disclosure),
+            ...(item.metric ? { metric: { ...item.metric } } : {}),
+          };
+          if (disclosure === "none") {
+            delete next.imageSourceUrl;
+            delete next.imageAlt;
+          }
+          return next;
+        }),
       };
     case "table":
       return {
@@ -470,46 +751,59 @@ function sanitizeSlideBlockForPublic(
         columns: [...block.columns],
         rows: block.rows.map((row) => ({
           ...row,
-          cells: row.cells.map((cell) => sanitizeGroundedForPublic(cell, hideNotes)),
+          cells: row.cells.map((cell) => sanitizeGroundedForPublic(cell, hideNotes, disclosure)),
         })),
       };
     case "timeline":
       return {
         ...block,
-        items: block.items.map((item) => ({
-          ...item,
-          detail: sanitizeGroundedForPublic(item.detail, hideNotes),
-        })),
+        items: block.items.map((item) => {
+          const { owner, ...restItem } = item;
+          return {
+            ...restItem,
+            ...(!explicitPolicy && owner !== undefined ? { owner } : {}),
+            detail: sanitizeGroundedForPublic(item.detail, hideNotes, disclosure),
+          };
+        }),
       };
     case "bullets":
       return {
         ...block,
         items: block.items.map((item) => ({
           ...item,
-          ...(item.detail ? { detail: sanitizeGroundedForPublic(item.detail, hideNotes) } : {}),
+          ...(item.detail ? { detail: sanitizeGroundedForPublic(item.detail, hideNotes, disclosure) } : {}),
         })),
       };
     case "subtree-diagram":
       return {
         ...block,
         ...(block.highlightTopicIds ? { highlightTopicIds: [...block.highlightTopicIds] } : {}),
-        ...(block.caption ? { caption: sanitizeGroundedForPublic(block.caption, hideNotes) } : {}),
+        ...(block.caption ? { caption: sanitizeGroundedForPublic(block.caption, hideNotes, disclosure) } : {}),
       };
     case "quote":
-      return {
-        ...block,
-        ...(block.implication ? { implication: sanitizeGroundedForPublic(block.implication, hideNotes) } : {}),
-      };
-    case "visual-media":
-      if (block.mediaKind === "image" && block.resourceId) {
-        referencedAssets.add(block.resourceId);
+      // Under explicit `none` or `metadata` disclosure, verbatim private excerpts are not disclosed.
+      if (disclosure === "none" || disclosure === "metadata") {
+        return null;
       }
       return {
         ...block,
+        ...(block.implication ? { implication: sanitizeGroundedForPublic(block.implication, hideNotes, disclosure) } : {}),
+      };
+    case "visual-media": {
+      if (block.mediaKind === "image" && block.resourceId) {
+        referencedAssets.add(block.resourceId);
+      }
+      const next = {
+        ...block,
         ...(block.categories ? { categories: [...block.categories] } : {}),
         ...(block.series ? { series: block.series.map((s) => ({ name: s.name, values: [...s.values] })) } : {}),
-        ...(block.caption ? { caption: sanitizeGroundedForPublic(block.caption, hideNotes) } : {}),
+        ...(block.caption ? { caption: sanitizeGroundedForPublic(block.caption, hideNotes, disclosure) } : {}),
       };
+      if (disclosure === "none") {
+        delete next.imageSourceUrl;
+      }
+      return next;
+    }
     case "quadrant":
       return {
         ...block,
@@ -520,7 +814,7 @@ function sanitizeSlideBlockForPublic(
           : {}),
         items: block.items.map((item) => ({
           ...item,
-          rationale: sanitizeGroundedForPublic(item.rationale, hideNotes),
+          rationale: sanitizeGroundedForPublic(item.rationale, hideNotes, disclosure),
         })),
       };
   }
@@ -544,6 +838,7 @@ function sanitizePitchPlanForPublic(
 function sanitizePitchDeckForPublic(
   deck: PitchDeckV2,
   hideNotes: boolean,
+  disclosure: PublicCitationDisclosure,
   referencedAssets: Set<string>,
 ): PitchDeckV2 | undefined {
   const visibleSlides = deck.slides.filter((slide) => !slide.hidden);
@@ -553,25 +848,34 @@ function sanitizePitchDeckForPublic(
     const { sourceCitations, ...slideContent } = slide;
     const blocks: SlideBlock[] = [];
     for (const blk of slide.blocks) {
-      const sanitized = sanitizeSlideBlockForPublic(blk, hideNotes, referencedAssets);
+      const sanitized = sanitizeSlideBlockForPublic(blk, hideNotes, disclosure, referencedAssets);
       if (sanitized) blocks.push(sanitized);
     }
     const footerTakeaway = slide.footerTakeaway
-      ? sanitizeGroundedForPublic(slide.footerTakeaway, hideNotes)
+      ? sanitizeGroundedForPublic(slide.footerTakeaway, hideNotes, disclosure)
       : undefined;
     const speakerNotes = hideNotes
       ? { talkingPoints: [], caveatsAndSources: [] }
       : {
           ...slide.speakerNotes,
           talkingPoints: [...slide.speakerNotes.talkingPoints],
-          caveatsAndSources: [...slide.speakerNotes.caveatsAndSources],
+          caveatsAndSources: disclosure === "none" ? [] : [...slide.speakerNotes.caveatsAndSources],
         };
+
+    let projectedCitations: TopicCitation[] | undefined;
+    if (!hideNotes && sourceCitations && sourceCitations.length > 0) {
+      const filtered = sourceCitations
+        .map((citation) => projectCitation(citation, disclosure))
+        .filter((item): item is TopicCitation => item !== null);
+      if (filtered.length > 0) projectedCitations = filtered;
+    }
+
     return {
       ...slideContent,
       blocks,
       ...(footerTakeaway ? { footerTakeaway } : {}),
       speakerNotes,
-      ...(!hideNotes && sourceCitations ? { sourceCitations: sourceCitations.map((citation) => ({ ...citation })) } : {}),
+      ...(projectedCitations ? { sourceCitations: projectedCitations } : {}),
       sourceTopicIds: [...slide.sourceTopicIds],
       sourceHashes: { ...slide.sourceHashes },
     };
@@ -597,7 +901,7 @@ function sanitizePitchDeckForPublic(
       ? {
           qaBrief: qaBrief.map((item) => ({
             ...item,
-            suggestedAnswer: sanitizeGroundedForPublic(item.suggestedAnswer, false),
+            suggestedAnswer: sanitizeGroundedForPublic(item.suggestedAnswer, false, disclosure),
             relatedSlideIds: item.relatedSlideIds.filter((sid) => visibleIds.has(sid)),
           })),
         }
@@ -605,32 +909,539 @@ function sanitizePitchDeckForPublic(
   };
 }
 
-export function publicDocument(doc: MindmapDocument, hideNotes = false): MindmapDocument {
-  const referenced = new Set<string>();
-  const stripTopic = (topic: MindmapDocument["sheets"][number]["rootTopic"]): MindmapDocument["sheets"][number]["rootTopic"] => {
-    if (topic.image) referenced.add(topic.image.resourceId);
-    const nextChildren = topic.children.map(stripTopic);
+function sanitizeRichTextLinksForPublic(title: MindmapTopic["title"], stripCrossMap: boolean): MindmapTopic["title"] {
+  if (!stripCrossMap) return title;
+  return {
+    ...title,
+    content: title.content.map((para) => {
+      if (!para.content) return { ...para };
+      return {
+        ...para,
+        content: para.content.map((node) => {
+          if (!node.marks?.length) return { ...node };
+          const nextMarks = node.marks.filter((mark) => {
+            if (mark.type !== "link" || !mark.attrs?.href) return true;
+            return !isCrossMapHrefUrl(mark.attrs.href);
+          });
+          if (nextMarks.length === 0) {
+            const { marks: _removed, ...restNode } = node;
+            return restNode;
+          }
+          return { ...node, marks: nextMarks };
+        }),
+      };
+    }),
+  };
+}
+
+function projectTopicForPublic(
+  topic: MindmapTopic,
+  hideNotes: boolean,
+  disclosure: PublicCitationDisclosure,
+  referenced: Set<string>,
+): MindmapTopic {
+  const explicitPolicy = disclosure !== "legacy";
+  if (topic.image) referenced.add(topic.image.resourceId);
+  const nextChildren = topic.children.map((child) => projectTopicForPublic(child, hideNotes, disclosure, referenced));
+
+  if (!explicitPolicy) {
     if (!hideNotes) return { ...topic, children: nextChildren };
     const { note: _removed, ...rest } = topic;
     return { ...rest, children: nextChildren };
+  }
+
+  // Explicit disclosure policy: server-side allowlist projection across sensitive fields.
+  const {
+    note: _rawNote,
+    href: rawHref,
+    task: rawTask,
+    provenance: rawProvenance,
+    callout: rawCallout,
+    ...baseTopic
+  } = topic;
+
+  let nextHref = rawHref;
+  if (rawHref) {
+    if (rawHref.kind === "mapTopic") {
+      nextHref = undefined;
+    } else if (rawHref.kind === "url" && isCrossMapHrefUrl(rawHref.target)) {
+      nextHref = undefined;
+    }
+  }
+
+  let nextTask = rawTask;
+  if (rawTask) {
+    const { owner: _removedOwner, ...publicTask } = rawTask;
+    nextTask = publicTask;
+  }
+
+  let nextProvenance: MindmapTopic["provenance"];
+  if (rawProvenance) {
+    const projectedCitations = (rawProvenance.citations ?? [])
+      .map((c) => projectCitation(c, disclosure))
+      .filter((c): c is TopicCitation => c !== null);
+    const { evidenceBinding: _strippedBinding, citations: _oldCitations, ...restProv } = rawProvenance;
+    nextProvenance = {
+      ...restProv,
+      ...(projectedCitations.length > 0 ? { citations: projectedCitations } : {}),
+    };
+  }
+
+  const nextCallout = rawCallout
+    ? {
+        ...rawCallout,
+        title: sanitizeRichTextLinksForPublic(rawCallout.title, true),
+      }
+    : undefined;
+
+  return {
+    ...baseTopic,
+    title: sanitizeRichTextLinksForPublic(topic.title, true),
+    ...(!hideNotes && topic.note ? { note: { ...topic.note } } : {}),
+    ...(nextHref ? { href: { ...nextHref } } : {}),
+    ...(nextTask ? { task: nextTask } : {}),
+    ...(nextCallout ? { callout: nextCallout } : {}),
+    ...(nextProvenance ? { provenance: nextProvenance } : {}),
+    children: nextChildren,
   };
+}
+
+function projectAssetForPublic(asset: InlineAsset, disclosure: PublicCitationDisclosure): InlineAsset {
+  if (disclosure === "legacy") return { ...asset };
+  if (disclosure === "none") {
+    const { sourceUrl: _removedSource, alt: _removedAlt, ...rest } = asset;
+    return { ...rest };
+  }
+  return { ...asset };
+}
+
+export function publicDocument(
+  doc: MindmapDocument,
+  options: boolean | PublicDocumentOptions = false,
+): MindmapDocument {
+  const hideNotes = typeof options === "boolean" ? options : Boolean(options.hideNotes);
+  const disclosure: PublicCitationDisclosure = typeof options === "boolean" ? "legacy" : (options.citations ?? "legacy");
+  const explicitPolicy = disclosure !== "legacy";
+  const referenced = new Set<string>();
+
   const sheets = doc.sheets.map((sheet) => {
-    const { pitchPlan, pitchDeck, ...restSheet } = sheet;
-    const sanitizedDeck = pitchDeck ? sanitizePitchDeckForPublic(pitchDeck, hideNotes, referenced) : undefined;
+    const { pitchPlan, pitchDeck, sourceTask, intent, ...restSheet } = sheet;
+    const sanitizedDeck = pitchDeck
+      ? sanitizePitchDeckForPublic(pitchDeck, hideNotes, disclosure, referenced)
+      : undefined;
+    let nextIntent = intent;
+    if (explicitPolicy && intent) {
+      const { sourceSummary: _removedSummary, audience: _removedAudience, ...publicIntent } = intent;
+      nextIntent = hideNotes ? undefined : publicIntent;
+    }
     return {
       ...restSheet,
-      rootTopic: stripTopic(sheet.rootTopic),
-      floatingTopics: sheet.floatingTopics.map(stripTopic),
-      summaries: sheet.summaries.map((s) => ({ ...s, topic: stripTopic(s.topic) })),
+      ...(!explicitPolicy && sourceTask ? { sourceTask } : {}),
+      ...(nextIntent ? { intent: { ...nextIntent } } : {}),
+      rootTopic: projectTopicForPublic(sheet.rootTopic, hideNotes, disclosure, referenced),
+      floatingTopics: sheet.floatingTopics.map((topic) => projectTopicForPublic(topic, hideNotes, disclosure, referenced)),
+      summaries: sheet.summaries.map((s) => ({
+        ...s,
+        topic: projectTopicForPublic(s.topic, hideNotes, disclosure, referenced),
+      })),
       ...(pitchPlan ? { pitchPlan: sanitizePitchPlanForPublic(pitchPlan, hideNotes) } : {}),
       ...(sanitizedDeck ? { pitchDeck: sanitizedDeck } : {}),
     };
   });
-  return { ...doc, sheets, deletedIds: [], assets: Object.fromEntries(Object.entries(doc.assets).filter(([id]) => referenced.has(id))) };
+
+  const projectedAssets = Object.fromEntries(
+    Object.entries(doc.assets)
+      .filter(([assetId]) => referenced.has(assetId))
+      .map(([assetId, asset]) => [assetId, projectAssetForPublic(asset, disclosure)]),
+  );
+
+  return {
+    ...doc,
+    sheets,
+    deletedIds: [],
+    assets: projectedAssets,
+  };
 }
 
-export async function readPublicMap(request: Request, env: Env, id: string, ctx?: ExecutionContext) {
-  if (request.method !== "GET") return json({ error: "该分享仅供查看。" }, 405, [], { Allow: "GET" });
+function collectDocumentCounts(doc: MindmapDocument) {
+  let topicCount = 0;
+  let noteCount = 0;
+  let citationCount = 0;
+  let quoteCount = 0;
+  let crossMapLinks = 0;
+  let taskOwners = 0;
+  let sourceTasks = 0;
+  let slideCount = 0;
+
+  const walk = (topic: MindmapTopic) => {
+    topicCount += 1;
+    if (topic.note?.text.trim()) noteCount += 1;
+    if (topic.task?.owner?.trim()) taskOwners += 1;
+    if (topic.href && (topic.href.kind === "mapTopic" || (topic.href.kind === "url" && isCrossMapHrefUrl(topic.href.target)))) {
+      crossMapLinks += 1;
+    }
+    for (const c of topic.provenance?.citations ?? []) {
+      citationCount += 1;
+      if (c.quote?.trim()) quoteCount += 1;
+    }
+    for (const child of topic.children) walk(child);
+  };
+
+  for (const sheet of doc.sheets) {
+    if (sheet.sourceTask) sourceTasks += 1;
+    walk(sheet.rootTopic);
+    for (const f of sheet.floatingTopics) walk(f);
+    for (const s of sheet.summaries) walk(s.topic);
+    if (sheet.pitchDeck) {
+      for (const slide of sheet.pitchDeck.slides) {
+        if (slide.hidden) continue;
+        slideCount += 1;
+        for (const c of slide.sourceCitations ?? []) {
+          citationCount += 1;
+          if (c.quote?.trim()) quoteCount += 1;
+        }
+        for (const blk of slide.blocks) {
+          if (blk.kind === "quote" && blk.verbatim.trim()) quoteCount += 1;
+        }
+      }
+    }
+  }
+
+  return {
+    sheetCount: doc.sheets.length,
+    topicCount,
+    noteCount,
+    citationCount,
+    quoteCount,
+    assetCount: Object.keys(doc.assets).length,
+    slideCount,
+    crossMapLinks,
+    taskOwners,
+    sourceTasks,
+  };
+}
+
+export function summarizePublicDisclosure(
+  sourceDoc: MindmapDocument,
+  projectedDoc: MindmapDocument,
+  meta: {
+    citations: PublicCitationDisclosure;
+    hideNotes: boolean;
+    allowCopy: boolean;
+    pinnedRevision: number | null;
+    revision: number;
+  },
+): PublicDisclosurePreview {
+  const before = collectDocumentCounts(sourceDoc);
+  const after = collectDocumentCounts(projectedDoc);
+  return {
+    ...meta,
+    sheetCount: after.sheetCount,
+    topicCount: after.topicCount,
+    noteCount: after.noteCount,
+    citationCount: after.citationCount,
+    quoteCount: after.quoteCount,
+    assetCount: after.assetCount,
+    slideCount: after.slideCount,
+    strippedNotes: Math.max(0, before.noteCount - after.noteCount),
+    strippedCitations: Math.max(0, before.citationCount - after.citationCount),
+    strippedQuotes: Math.max(0, before.quoteCount - after.quoteCount),
+    strippedCrossMapLinks: Math.max(0, before.crossMapLinks - after.crossMapLinks),
+    strippedTaskOwners: Math.max(0, before.taskOwners - after.taskOwners),
+    strippedSourceTasks: Math.max(0, before.sourceTasks - after.sourceTasks),
+  };
+}
+
+/**
+ * Deeply remaps all sheet, topic, callout, boundary, summary, relationship, and pitch IDs
+ * in a projected public document so copying creates a completely isolated mindmap with
+ * revalidated (non-reviewed) evidence bindings and zero inherited private task/review metadata.
+ */
+export function remapCopiedPublicDocument(projectedDoc: MindmapDocument): MindmapDocument {
+  const sheetIdMap = new Map<string, string>();
+  const topicIdMap = new Map<string, string>();
+  const makeId = (prefix: string) => `${prefix}_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
+
+  const collectTopicIds = (topic: MindmapTopic) => {
+    topicIdMap.set(topic.id, makeId("tp"));
+    for (const child of topic.children) collectTopicIds(child);
+  };
+
+  for (const sheet of projectedDoc.sheets) {
+    sheetIdMap.set(sheet.id, makeId("sh"));
+    collectTopicIds(sheet.rootTopic);
+    for (const floating of sheet.floatingTopics) collectTopicIds(floating);
+    for (const summary of sheet.summaries) collectTopicIds(summary.topic);
+  }
+
+  const mapTopicId = (id: string) => topicIdMap.get(id) ?? id;
+  const mapSheetId = (id: string) => sheetIdMap.get(id) ?? id;
+
+  const remapTopic = (topic: MindmapTopic): MindmapTopic => {
+    let nextHref = topic.href;
+    if (topic.href) {
+      if (topic.href.kind === "topic") {
+        nextHref = { ...topic.href, target: mapTopicId(topic.href.target) };
+      } else if (topic.href.kind === "sheet") {
+        nextHref = { ...topic.href, target: mapSheetId(topic.href.target) };
+      } else if (topic.href.kind === "mapTopic") {
+        nextHref = undefined;
+      }
+    }
+
+    const nextCallout = topic.callout ? { ...topic.callout, id: makeId("co") } : undefined;
+    const nextProvenance = topic.provenance
+      ? {
+          origin: topic.provenance.origin,
+          ...(topic.provenance.citations?.length
+            ? { citations: topic.provenance.citations.map((c) => ({ ...c })) }
+            : {}),
+          ...(topic.provenance.evidenceRequired !== undefined
+            ? { evidenceRequired: topic.provenance.evidenceRequired }
+            : {}),
+        }
+      : undefined;
+
+    return {
+      ...topic,
+      id: mapTopicId(topic.id),
+      ...(nextHref ? { href: nextHref } : { href: undefined }),
+      ...(nextCallout ? { callout: nextCallout } : {}),
+      ...(nextProvenance ? { provenance: nextProvenance } : {}),
+      children: topic.children.map(remapTopic),
+    };
+  };
+
+  const remapGrounded = (gt: GroundedText): GroundedText => ({
+    ...gt,
+    sourceRefs: gt.sourceRefs.map((ref) => ({
+      ...ref,
+      topicId: mapTopicId(ref.topicId),
+    })),
+  });
+
+  const remapBlock = (block: SlideBlock): SlideBlock => {
+    const id = makeId("blk");
+    switch (block.kind) {
+      case "callout":
+        return { ...block, id, content: remapGrounded(block.content) };
+      case "cards":
+        return {
+          ...block,
+          id,
+          items: block.items.map((item) => ({ ...item, id: makeId("card"), body: remapGrounded(item.body) })),
+        };
+      case "table":
+        return {
+          ...block,
+          id,
+          columns: [...block.columns],
+          rows: block.rows.map((row) => ({ ...row, cells: row.cells.map(remapGrounded) })),
+        };
+      case "timeline":
+        return {
+          ...block,
+          id,
+          items: block.items.map((item) => ({ ...item, detail: remapGrounded(item.detail) })),
+        };
+      case "bullets":
+        return {
+          ...block,
+          id,
+          items: block.items.map((item) => ({
+            ...item,
+            ...(item.detail ? { detail: remapGrounded(item.detail) } : {}),
+          })),
+        };
+      case "subtree-diagram":
+        return {
+          ...block,
+          id,
+          rootTopicId: mapTopicId(block.rootTopicId),
+          ...(block.highlightTopicIds ? { highlightTopicIds: block.highlightTopicIds.map(mapTopicId) } : {}),
+          ...(block.caption ? { caption: remapGrounded(block.caption) } : {}),
+        };
+      case "quote":
+        return {
+          ...block,
+          id,
+          ...(block.implication ? { implication: remapGrounded(block.implication) } : {}),
+        };
+      case "visual-media":
+        return {
+          ...block,
+          id,
+          ...(block.caption ? { caption: remapGrounded(block.caption) } : {}),
+        };
+      case "quadrant":
+        return {
+          ...block,
+          id,
+          items: block.items.map((item) => ({
+            ...item,
+            id: makeId("qi"),
+            rationale: remapGrounded(item.rationale),
+          })),
+        };
+    }
+  };
+
+  const remapPitchDeck = (deck: PitchDeckV2): PitchDeckV2 => {
+    const slideIdMap = new Map<string, string>();
+    for (const slide of deck.slides) slideIdMap.set(slide.slideId, makeId("sl"));
+    return {
+      ...deck,
+      slides: deck.slides.map((slide) => {
+        const nextHashes: Record<string, string> = {};
+        for (const [oldTid, hash] of Object.entries(slide.sourceHashes)) {
+          nextHashes[mapTopicId(oldTid)] = hash;
+        }
+        return {
+          ...slide,
+          slideId: slideIdMap.get(slide.slideId) ?? slide.slideId,
+          blocks: slide.blocks.map(remapBlock),
+          ...(slide.footerTakeaway ? { footerTakeaway: remapGrounded(slide.footerTakeaway) } : {}),
+          sourceTopicIds: slide.sourceTopicIds.map(mapTopicId),
+          sourceHashes: nextHashes,
+        };
+      }),
+      ...(deck.qaBrief
+        ? {
+            qaBrief: deck.qaBrief.map((item) => ({
+              ...item,
+              id: makeId("qa"),
+              suggestedAnswer: remapGrounded(item.suggestedAnswer),
+              relatedSlideIds: item.relatedSlideIds.map((sid) => slideIdMap.get(sid) ?? sid),
+            })),
+          }
+        : {}),
+    };
+  };
+
+  const rebindCopiedSheetEvidence = (sheet: MindmapSheet): MindmapSheet => {
+    const attach = (topic: MindmapTopic): MindmapTopic => {
+      const nextChildren = topic.children.map(attach);
+      if (!topic.provenance?.citations?.length) {
+        return { ...topic, children: nextChildren };
+      }
+      const binding = createTopicEvidenceBinding(sheet, topic.id, { kind: "generated" });
+      return {
+        ...topic,
+        provenance: {
+          ...topic.provenance,
+          ...(binding ? { evidenceBinding: binding } : {}),
+          ...(isTopicEvidenceRequired(topic) ? { evidenceRequired: true } : {}),
+        },
+        children: nextChildren,
+      };
+    };
+    return {
+      ...sheet,
+      rootTopic: attach(sheet.rootTopic),
+      floatingTopics: sheet.floatingTopics.map(attach),
+      summaries: sheet.summaries.map((s) => ({ ...s, topic: attach(s.topic) })),
+    };
+  };
+
+  const remappedSheets: MindmapSheet[] = projectedDoc.sheets.map((sheet) => {
+    const { sourceTask: _strippedSourceTask, ...restSheet } = sheet;
+    const remappedBoundaries: MindmapBoundary[] = sheet.boundaries.map((b) => ({
+      ...b,
+      id: makeId("bd"),
+      target:
+        b.target.kind === "subtree"
+          ? { kind: "subtree", topicId: mapTopicId(b.target.topicId) }
+          : { ...b.target, parentId: mapTopicId(b.target.parentId) },
+    }));
+    const remappedSummaries: MindmapSummary[] = sheet.summaries.map((s) => ({
+      ...s,
+      id: makeId("sm"),
+      parentId: mapTopicId(s.parentId),
+      topic: remapTopic(s.topic),
+    }));
+    const remappedRelationships: MindmapRelationship[] = sheet.relationships.map((r) => ({
+      ...r,
+      id: makeId("rel"),
+      fromId: mapTopicId(r.fromId),
+      toId: mapTopicId(r.toId),
+    }));
+
+    const baseSheet: MindmapSheet = {
+      ...restSheet,
+      id: mapSheetId(sheet.id),
+      rootTopic: remapTopic(sheet.rootTopic),
+      floatingTopics: sheet.floatingTopics.map(remapTopic),
+      boundaries: remappedBoundaries,
+      summaries: remappedSummaries,
+      relationships: remappedRelationships,
+      ...(sheet.pitchPlan
+        ? {
+            pitchPlan: {
+              slides: sheet.pitchPlan.slides.map((s) => ({
+                ...s,
+                id: makeId("ps"),
+                topicId: mapTopicId(s.topicId),
+              })),
+            },
+          }
+        : {}),
+      ...(sheet.pitchDeck ? { pitchDeck: remapPitchDeck(sheet.pitchDeck) } : {}),
+    };
+    return rebindCopiedSheetEvidence(baseSheet);
+  });
+
+  return {
+    ...projectedDoc,
+    activeSheetId: mapSheetId(projectedDoc.activeSheetId),
+    sheets: remappedSheets,
+    deletedIds: [],
+  };
+}
+
+interface AuthoritativePublicLinkRow {
+  revision: number;
+  document: string;
+  expiresAt: string | null;
+  passwordHash: string | null;
+  hideNotes: number;
+  pinnedRevision: number | null;
+  citations: string | null;
+  allowCopy: number;
+  pinnedDocument: string | null;
+}
+
+async function queryAuthoritativePublicLink(
+  db: DbClient,
+  id: string,
+  grant: string,
+): Promise<AuthoritativePublicLinkRow | null> {
+  try {
+    return await db.prepare(`
+      SELECT m.revision, m.document, m.public_expires_at AS expiresAt,
+        m.public_password_hash AS passwordHash, m.public_hide_notes AS hideNotes,
+        m.public_pinned_revision AS pinnedRevision,
+        m.public_citation_disclosure AS citations, m.public_allow_copy AS allowCopy,
+        r.document AS pinnedDocument
+      FROM mindmaps m
+      LEFT JOIN mindmap_revisions r ON r.mindmap_id = m.id AND r.revision = m.public_pinned_revision
+      WHERE m.id = ? AND m.public_view_grant = ? AND m.deleted_at IS NULL
+    `).bind(id, grant).first<AuthoritativePublicLinkRow>();
+  } catch (err) {
+    if (!isMissingColumnError(err)) throw err;
+    const legacy = await db.prepare(`
+      SELECT m.revision, m.document, m.public_expires_at AS expiresAt,
+        m.public_password_hash AS passwordHash, m.public_hide_notes AS hideNotes,
+        m.public_pinned_revision AS pinnedRevision,
+        r.document AS pinnedDocument
+      FROM mindmaps m
+      LEFT JOIN mindmap_revisions r ON r.mindmap_id = m.id AND r.revision = m.public_pinned_revision
+      WHERE m.id = ? AND m.public_view_grant = ? AND m.deleted_at IS NULL
+    `).bind(id, grant).first<Omit<AuthoritativePublicLinkRow, "citations" | "allowCopy">>();
+    return legacy ? { ...legacy, citations: null, allowCopy: 0 } : null;
+  }
+}
+
+async function verifyPublicBearerToken(request: Request, env: Env, id: string): Promise<string> {
   const authorization = request.headers.get("Authorization") ?? "";
   if (!MAP_ID.test(id) || !authorization.startsWith("Bearer ") || authorization.length > 1024) throw unavailable();
   let grant: string | undefined;
@@ -644,10 +1455,18 @@ export async function readPublicMap(request: Request, env: Env, id: string, ctx?
     throw reason;
   }
   if (!grant || !MAP_ID.test(grant)) throw unavailable();
+  return grant;
+}
+
+export async function readPublicMap(request: Request, env: Env, id: string, ctx?: ExecutionContext) {
+  if (request.method !== "GET") return json({ error: "该分享仅供查看。" }, 405, [], { Allow: "GET" });
+  const grant = await verifyPublicBearerToken(request, env, id);
   const ifNoneMatch = request.headers.get("If-None-Match")?.trim() ?? "";
 
-  // Fast edge path: when PUBLIC_LINKS_KV is bound, validate grant/expiry/password at the edge
-  // without hitting D1, and serve directly from Edge Cache or R2 when the compressed blob lives in R2.
+  // Fast edge path: when PUBLIC_LINKS_KV is bound, inspect KV metadata first.
+  // Legacy links keep the zero-D1 KV+R2 fast path; explicit disclosure policies (none/metadata/excerpts)
+  // verify authoritative grant/policy in D1 before serving cached content so revocation is enforced
+  // immediately without relying solely on KV edge propagation.
   let kvEntry: PublicLinkKvEntry | null = null;
   if (env.PUBLIC_LINKS_KV) {
     const rawKv = await env.PUBLIC_LINKS_KV.get(publicLinkKvKey(id)).catch(() => null);
@@ -662,6 +1481,8 @@ export async function readPublicMap(request: Request, env: Env, id: string, ctx?
 
   let effectiveRevision: number;
   let hideNotes: boolean;
+  let citations: PublicCitationDisclosure;
+  let allowCopy: boolean;
   let passwordProtected: boolean;
   let pinnedRevision: number | null;
   let storedDoc: string | undefined;
@@ -693,7 +1514,9 @@ export async function readPublicMap(request: Request, env: Env, id: string, ctx?
     return null;
   };
 
-  if (kvEntry) {
+  const kvIsExplicitPolicy = Boolean(kvEntry && (isExplicitCitationDisclosure(kvEntry.citations) || kvEntry.allowCopy));
+
+  if (kvEntry && !kvIsExplicitPolicy) {
     if (kvEntry.grantId !== grant) throw unavailable();
     if (kvEntry.expiresAt && Date.parse(kvEntry.expiresAt) <= Date.now()) {
       throw new HttpError(404, "分享链接已过期。");
@@ -704,30 +1527,15 @@ export async function readPublicMap(request: Request, env: Env, id: string, ctx?
     }
     effectiveRevision = kvEntry.pinnedRevision ?? kvEntry.revision;
     hideNotes = kvEntry.hideNotes;
+    citations = "legacy";
+    allowCopy = false;
     passwordProtected = Boolean(kvEntry.passwordHash);
     pinnedRevision = kvEntry.pinnedRevision;
     kvR2Sha = kvEntry.contentSha;
     kvR2Encoding = kvEntry.encoding ?? "gzip";
   } else {
     db = database(env);
-    // Single D1 query fetches metadata + document (plus pinned revision if configured), eliminating 2nd round-trip.
-    const metaRow = await db.prepare(`
-      SELECT m.revision, m.document, m.public_expires_at AS expiresAt,
-        m.public_password_hash AS passwordHash, m.public_hide_notes AS hideNotes,
-        m.public_pinned_revision AS pinnedRevision,
-        r.document AS pinnedDocument
-      FROM mindmaps m
-      LEFT JOIN mindmap_revisions r ON r.mindmap_id = m.id AND r.revision = m.public_pinned_revision
-      WHERE m.id = ? AND m.public_view_grant = ? AND m.deleted_at IS NULL
-    `).bind(id, grant).first<{
-      revision: number;
-      document: string;
-      expiresAt: string | null;
-      passwordHash: string | null;
-      hideNotes: number;
-      pinnedRevision: number | null;
-      pinnedDocument: string | null;
-    }>();
+    const metaRow = await queryAuthoritativePublicLink(db, id, grant);
     if (!metaRow) throw unavailable();
     if (metaRow.expiresAt && Date.parse(metaRow.expiresAt) <= Date.now()) {
       throw new HttpError(404, "分享链接已过期。");
@@ -738,6 +1546,8 @@ export async function readPublicMap(request: Request, env: Env, id: string, ctx?
     }
     effectiveRevision = metaRow.pinnedRevision ?? metaRow.revision;
     hideNotes = Boolean(metaRow.hideNotes);
+    citations = parseStoredCitationDisclosure(metaRow.citations);
+    allowCopy = Boolean(metaRow.allowCopy);
     passwordProtected = Boolean(metaRow.passwordHash);
     pinnedRevision = metaRow.pinnedRevision;
     // Never silently fall back to the live unpublished draft when a pinned revision was explicitly requested.
@@ -749,17 +1559,20 @@ export async function readPublicMap(request: Request, env: Env, id: string, ctx?
     }
   }
 
-  // Include `hideNotes` and a grant prefix in ETag & Edge Cache key so toggling note redaction
-  // or rotating the grant never serves stale cached/304 responses.
+  // Include disclosure policy, copy permission, note redaction, and grant prefix in ETag & Edge Cache key
+  // so changing any control or rotating the grant never serves stale cached/304 responses.
   const grantTag = grant.slice(0, 8);
   const viewTag = hideNotes ? "hn" : "all";
-  const etag = `"${effectiveRevision}-${viewTag}-${grantTag}"`;
+  const disclosureTag = citations === "legacy" && !allowCopy
+    ? ""
+    : `-c_${citations}-${allowCopy ? "cp1" : "cp0"}`;
+  const etag = `"${effectiveRevision}-${viewTag}-${grantTag}${disclosureTag}"`;
   const responseHeaders = securityHeaders({ ETag: etag, "Cache-Control": "no-store" });
   if (ifNoneMatch === etag) return new Response(null, { status: 304, headers: responseHeaders });
 
-  // Edge cache for all non-password-protected public maps (`effectiveRevision`, `viewTag`, and `grantTag` are in the cache key).
+  // Edge cache for non-password-protected public maps keyed by revision + full disclosure identity + grant.
   const cache = !passwordProtected ? edgeCache() : null;
-  const cacheKeyUrl = `https://edge-cache.loomind.internal/public-map/${id}/rev-${effectiveRevision}-${viewTag}-${grantTag}`;
+  const cacheKeyUrl = `https://edge-cache.loomind.internal/public-map/${id}/rev-${effectiveRevision}-${viewTag}-${grantTag}${disclosureTag}`;
   if (cache) {
     const cacheKey = new Request(cacheKeyUrl);
     const hit = await cache.match(cacheKey).catch(() => undefined);
@@ -801,8 +1614,25 @@ export async function readPublicMap(request: Request, env: Env, id: string, ctx?
     rawDoc = await unpackDocument(env, db, id, storedDoc);
   }
 
-  const doc = publicDocument(rawDoc, hideNotes);
-  const payload = JSON.stringify({ revision: effectiveRevision, document: doc });
+  const doc = publicDocument(rawDoc, { hideNotes, citations });
+  const includePublicMeta = citations !== "legacy" || allowCopy;
+  const payload = JSON.stringify(
+    includePublicMeta
+      ? {
+          revision: effectiveRevision,
+          document: doc,
+          publicMeta: {
+            citations,
+            hideNotes,
+            allowCopy,
+            pinnedRevision,
+          },
+        }
+      : {
+          revision: effectiveRevision,
+          document: doc,
+        },
+  );
   if (cache) {
     const cacheKey = new Request(cacheKeyUrl);
     const cacheWrite = cache.put(
@@ -822,4 +1652,123 @@ export async function readPublicMap(request: Request, env: Env, id: string, ctx?
   const headers = new Headers(responseHeaders);
   headers.set("Content-Type", "application/json");
   return new Response(payload, { status: 200, headers });
+}
+
+/**
+ * Controlled "Copy as my task" (`POST /api/public-maps/:id/copy`).
+ * Requires a signed-in user, valid public grant (and share password when configured),
+ * and authoritative D1 check that `public_allow_copy = 1`.
+ * Only the server-projected public view is copied, with fresh IDs and revalidated bindings.
+ */
+export async function copyPublicMap(
+  request: Request,
+  env: Env,
+  subject: string | undefined,
+  email: string | undefined,
+  id: string,
+): Promise<Response> {
+  if (request.method !== "POST") return json({ error: "请求方法不支持。" }, 405, [], { Allow: "POST" });
+  if (!subject) throw new HttpError(401, "请先登录后再复制到我的工作区。");
+  requireOrigin(request, env);
+  const grant = await verifyPublicBearerToken(request, env, id);
+
+  const db = database(env);
+  const metaRow = await queryAuthoritativePublicLink(db, id, grant);
+  if (!metaRow) throw unavailable();
+  if (metaRow.expiresAt && Date.parse(metaRow.expiresAt) <= Date.now()) {
+    throw new HttpError(404, "分享链接已过期。");
+  }
+  if (!metaRow.allowCopy) {
+    throw new HttpError(403, "所有者未允许复制此公开简报。");
+  }
+  if (metaRow.passwordHash) {
+    const supplied = request.headers.get("X-Loomind-Share-Password") ?? "";
+    if (!supplied) {
+      return json({ error: "该分享需要访问密码。", passwordRequired: true }, 401);
+    }
+    const ipHash = await ipBucketHash(request);
+    const rate = await checkPublicPasswordRateLimit(env, db, id, ipHash);
+    if (rate.blocked) {
+      const retryAfterSec = rate.retryAfterSec ?? 30;
+      return json(
+        { error: "密码尝试次数过多，请稍后再试。", passwordRequired: true, retryAfterSec },
+        429,
+        [],
+        { "Retry-After": String(retryAfterSec) },
+      );
+    }
+    const valid = await verifySharePassword(supplied, metaRow.passwordHash);
+    if (!valid) {
+      await recordPublicPasswordFailure(env, db, id, ipHash);
+      return json({ error: "该分享需要访问密码。", passwordRequired: true }, 401);
+    }
+  }
+
+  let storedDoc: string;
+  if (metaRow.pinnedRevision !== null) {
+    if (!metaRow.pinnedDocument) throw unavailable();
+    storedDoc = metaRow.pinnedDocument;
+  } else {
+    storedDoc = metaRow.document;
+  }
+
+  const rawDoc = await unpackDocument(env, db, id, storedDoc);
+  const citations = parseStoredCitationDisclosure(metaRow.citations);
+  const hideNotes = Boolean(metaRow.hideNotes);
+  const projected = publicDocument(rawDoc, { hideNotes, citations });
+  const copiedDoc = remapCopiedPublicDocument(projected);
+
+  let requestedTitle = "";
+  if (request.headers.get("content-type")?.includes("application/json")) {
+    const body = await readJson(request, 2048, "请求过大。").catch(() => null);
+    if (body && typeof body === "object" && !Array.isArray(body) && typeof (body as Record<string, unknown>).title === "string") {
+      requestedTitle = ((body as Record<string, unknown>).title as string).trim().slice(0, 120);
+    }
+  }
+  const baseTitle = mapTitle(copiedDoc) || richTextToPlainText(copiedDoc.sheets[0]?.rootTopic.title) || "Untitled";
+  const copyTitle = requestedTitle || `${baseTitle} (Copy)`.slice(0, 120);
+
+  const packed = await packDocument(env, JSON.stringify(copiedDoc), copyTitle, copiedDoc);
+  const newId = crypto.randomUUID();
+  const saveToken = crypto.randomUUID();
+  const normalizedEmail = email?.trim().toLowerCase() ?? null;
+
+  const writeCopy = (withEmailCol: boolean) => db.batch([
+    db.prepare(`
+      INSERT INTO mindmaps (id, owner, title, revision, document, save_token, checkpoint_token, workspace_id, content_bytes)
+      VALUES (?, ?, ?, 1, ?, ?, ?, NULL, ?)
+    `).bind(newId, subject, packed.indexTitle, packed.stored, saveToken, saveToken, packed.bytes),
+    ...writeDocumentStorage(db, newId, saveToken, 1, packed),
+    withEmailCol
+      ? db.prepare(`
+          INSERT INTO mindmap_revisions (mindmap_id, revision, title, document, saved_by, saved_by_email)
+          VALUES (?, 1, ?, ?, ?, ?)
+        `).bind(newId, packed.indexTitle, packed.stored, subject, normalizedEmail)
+      : db.prepare(`
+          INSERT INTO mindmap_revisions (mindmap_id, revision, title, document, saved_by)
+          VALUES (?, 1, ?, ?, ?)
+        `).bind(newId, packed.indexTitle, packed.stored, subject),
+  ]);
+
+  try {
+    await writeCopy(true);
+  } catch (err) {
+    if (!isMissingColumnError(err)) throw err;
+    await writeCopy(false);
+  }
+
+  await Promise.all([
+    syncKnowledgeIndex(db, newId, copiedDoc).catch(() => {}),
+    recordActivity(db, {
+      workspaceId: null,
+      mindmapId: newId,
+      actorSub: subject,
+      actorEmail: normalizedEmail,
+      action: "map_copied",
+      targetName: packed.indexTitle,
+      detail: { copiedFromPublic: true, citationDisclosure: citations },
+    }),
+  ]);
+
+  return json({ id: newId, title: packed.indexTitle, revision: 1 }, 201);
 }

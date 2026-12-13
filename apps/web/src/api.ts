@@ -173,8 +173,85 @@ export const updateShareMemberRole = (type: "workspace" | "mindmap", resourceId:
   send<{ subject: string; role: "viewer" | "editor" }>("/api/shares/members", { type, resourceId, subject, role }, "PATCH");
 export const removeShareMember = (type: "workspace" | "mindmap", resourceId: string, subject: string) =>
   send<{ removed: boolean }>("/api/shares/members", { type, resourceId, subject }, "DELETE");
-export const publicLink = (id: string, method: "GET" | "PUT" | "DELETE") =>
-  request<{ token: string | null }>(`/api/mindmaps/${encodeURIComponent(id)}/public-link`, { method });
+export type PublicCitationDisclosure = "legacy" | "none" | "metadata" | "excerpts";
+export interface PublicLinkControlsConfig {
+  expiresAt: string | null;
+  hasPassword: boolean;
+  hideNotes: boolean;
+  pinnedRevision: number | null;
+  citations: PublicCitationDisclosure;
+  allowCopy: boolean;
+}
+export interface PublicLinkState {
+  token: string | null;
+  controls?: PublicLinkControlsConfig;
+}
+export interface PublicLinkUpdatePayload {
+  expiresAt?: string | null;
+  password?: string | null;
+  clearPassword?: boolean;
+  hideNotes?: boolean;
+  pinnedRevision?: number | null;
+  citations?: PublicCitationDisclosure;
+  allowCopy?: boolean;
+}
+export interface PublicDisclosurePreviewSummary {
+  citations: PublicCitationDisclosure;
+  hideNotes: boolean;
+  allowCopy: boolean;
+  pinnedRevision: number | null;
+  revision: number;
+  sheetCount: number;
+  topicCount: number;
+  noteCount: number;
+  citationCount: number;
+  quoteCount: number;
+  assetCount: number;
+  slideCount: number;
+  strippedNotes: number;
+  strippedCitations: number;
+  strippedQuotes: number;
+  strippedCrossMapLinks: number;
+  strippedTaskOwners: number;
+  strippedSourceTasks: number;
+}
+
+export const publicLink = (
+  id: string,
+  method: "GET" | "PUT" | "DELETE",
+  controls?: PublicLinkUpdatePayload,
+) => {
+  const path = `/api/mindmaps/${encodeURIComponent(id)}/public-link${method === "GET" ? "?controls=1" : ""}`;
+  if (method === "PUT" && controls) {
+    return send<PublicLinkState>(path, controls, "PUT");
+  }
+  return request<PublicLinkState>(path, { method });
+};
+
+export const previewPublicLink = (
+  id: string,
+  options: { citations?: PublicCitationDisclosure; hideNotes?: boolean; allowCopy?: boolean; pinnedRevision?: number | null },
+) =>
+  send<{ summary: PublicDisclosurePreviewSummary }>(
+    `/api/mindmaps/${encodeURIComponent(id)}/public-link/preview`,
+    options,
+    "POST",
+  );
+
+export const copyPublicMap = (
+  id: string,
+  token: string,
+  options?: { password?: string; title?: string },
+) =>
+  request<{ id: string; title: string; revision: number }>(`/api/public-maps/${encodeURIComponent(id)}/copy`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json",
+      ...(options?.password ? { "X-Loomind-Share-Password": options.password } : {}),
+    },
+    body: JSON.stringify(options?.title ? { title: options.title } : {}),
+  });
 export const previewInvite = (token: string) =>
   request<InvitePreview>("/api/invites/preview", { headers: { Authorization: `Bearer ${token}` } });
 export const acceptInvite = (token: string) =>

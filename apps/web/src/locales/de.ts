@@ -444,6 +444,15 @@ export const de: WebMessages = {
     protectedPlaceholder: "Zugangspasswort…",
     protectedUnlock: "Entsperren",
     protectedWrongPassword: "Falsches Passwort. Bitte erneut versuchen.",
+    publicDisclosureBadge: (policy: "legacy" | "none" | "metadata" | "excerpts") =>
+      policy === "none" ? "Nur Struktur · Zitate ausgeblendet"
+        : policy === "metadata" ? "Quellen-Metadaten · Auszüge ausgeblendet"
+          : policy === "excerpts" ? "Zitate & Auszüge freigegeben"
+            : "Älterer Lese-Link",
+    publicCopyBtn: "Als meine Aufgabe kopieren",
+    publicCopyingBtn: "Wird kopiert…",
+    publicCopySignInHint: "Anmelden, um die freigegebene Ansicht zu kopieren",
+    publicCopyError: "Kopieren fehlgeschlagen. Bitte erneut versuchen.",
   },
   review: {
     title: "Knotenkommentare",
@@ -502,6 +511,19 @@ export const de: WebMessages = {
     processing: "Wird verarbeitet…",
     publicUrl: "Öffentliche Adresse",
     copyPublic: "Lese-Link kopieren",
+    publicPolicyLabel: "Zitat-Freigabe",
+    publicPolicyNone: "Keine Zitate (empfohlen)",
+    publicPolicyMetadata: "Nur Quellen-Metadaten (ohne Auszüge)",
+    publicPolicyExcerpts: "Zitate mit Auszügen",
+    publicPolicyLegacy: "Bisheriges Link-Verhalten",
+    publicHideNotes: "Themen- und Sprechernotizen ausblenden",
+    publicAllowCopy: "Angemeldeten Lesern das Kopieren der freigegebenen Ansicht erlauben",
+    publicPreviewBtn: "Freigabe-Vorschau",
+    publicPreviewLoading: "Vorschau wird berechnet…",
+    publicPreviewSummary: (topics: number, notes: number, citations: number, quotes: number, stripped: number) =>
+      `Anonyme Leser erhalten ${topics} Themen, ${notes} Notizen, ${citations} Zitate (${quotes} Auszüge); ${stripped} private Einträge wurden serverseitig entfernt.`,
+    publicSaveControls: "Freigabe speichern",
+    publicLegacyHint: "Dies ist ein älterer Link mit unverändertem Umfang. Du kannst jederzeit auf eine explizite Richtlinie wechseln oder widerrufen.",
     desc: (name) => `Erstelle einen Einladungslink für „${name}“. Gültig für 7 Tage und jederzeit widerrufbar.`,
     roleAria: "Einladungsberechtigung",
     editorDesc: "Ansehen und bearbeiten",

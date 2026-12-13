@@ -444,6 +444,15 @@ export const es: WebMessages = {
     protectedPlaceholder: "Contraseña de acceso…",
     protectedUnlock: "Desbloquear",
     protectedWrongPassword: "Contraseña incorrecta. Inténtalo de nuevo.",
+    publicDisclosureBadge: (policy: "legacy" | "none" | "metadata" | "excerpts") =>
+      policy === "none" ? "Solo estructura · Citas ocultas"
+        : policy === "metadata" ? "Metadatos de fuentes · Extractos ocultos"
+          : policy === "excerpts" ? "Citas y extractos visibles"
+            : "Enlace heredado de solo lectura",
+    publicCopyBtn: "Copiar como mi tarea",
+    publicCopyingBtn: "Copiando…",
+    publicCopySignInHint: "Inicia sesión para copiar el contenido publicado en tu espacio",
+    publicCopyError: "No se pudo copiar el documento público. Inténtalo de nuevo.",
   },
   review: {
     title: "Comentarios de nodo",
@@ -502,6 +511,19 @@ export const es: WebMessages = {
     processing: "Procesando…",
     publicUrl: "URL pública de lectura",
     copyPublic: "Copiar enlace público",
+    publicPolicyLabel: "Divulgación de citas",
+    publicPolicyNone: "Sin citas (recomendado)",
+    publicPolicyMetadata: "Solo metadatos de fuentes (ocultar extractos)",
+    publicPolicyExcerpts: "Citas con extractos",
+    publicPolicyLegacy: "Comportamiento de enlace heredado",
+    publicHideNotes: "Ocultar notas de nodos y del presentador",
+    publicAllowCopy: "Permitir a lectores con sesión copiar la vista publicada",
+    publicPreviewBtn: "Previsualizar alcance",
+    publicPreviewLoading: "Calculando vista previa…",
+    publicPreviewSummary: (topics: number, notes: number, citations: number, quotes: number, stripped: number) =>
+      `Los lectores anónimos recibirán ${topics} temas, ${notes} notas, ${citations} citas (${quotes} extractos); el servidor eliminó ${stripped} elementos privados.`,
+    publicSaveControls: "Guardar configuración",
+    publicLegacyHint: "Este enlace heredado conserva su alcance original. Puedes cambiar a una política explícita o revocarlo.",
     desc: (name) => `Crea un enlace de invitación para «${name}». Expira en 7 días y puede revocarse en cualquier momento.`,
     roleAria: "Permiso de invitación",
     editorDesc: "Ver y editar contenido",

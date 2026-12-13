@@ -444,6 +444,15 @@ export const ko: WebMessages = {
     protectedPlaceholder: "접근 비밀번호…",
     protectedUnlock: "잠금 해제",
     protectedWrongPassword: "비밀번호가 올바르지 않습니다. 다시 시도해 주세요.",
+    publicDisclosureBadge: (policy: "legacy" | "none" | "metadata" | "excerpts") =>
+      policy === "none" ? "구조만 공개 · 인용 숨김"
+        : policy === "metadata" ? "출처 메타데이터만 · 발췌 숨김"
+          : policy === "excerpts" ? "인용 및 발췌 공개"
+            : "기존 읽기 전용 링크",
+    publicCopyBtn: "내 작업으로 복사",
+    publicCopyingBtn: "복사 중…",
+    publicCopySignInHint: "로그인하여 공개된 내용을 내 워크스페이스로 복사하세요",
+    publicCopyError: "공개 브리프 복사에 실패했습니다. 다시 시도해 주세요.",
   },
   review: {
     title: "노드 댓글",
@@ -502,6 +511,19 @@ export const ko: WebMessages = {
     processing: "처리 중…",
     publicUrl: "공개 보기 주소",
     copyPublic: "읽기 전용 링크 복사",
+    publicPolicyLabel: "인용 공개 범위",
+    publicPolicyNone: "인용 비공개 (권장)",
+    publicPolicyMetadata: "출처 메타데이터만 공개 (발췌 숨김)",
+    publicPolicyExcerpts: "인용 및 원문 발췌 공개",
+    publicPolicyLegacy: "기존 링크 동작 유지",
+    publicHideNotes: "토픽 메모 및 발표자 노트 숨기기",
+    publicAllowCopy: "로그인한 독자에게 공개된 내용 복사 허용",
+    publicPreviewBtn: "공개 범위 미리보기",
+    publicPreviewLoading: "미리보기 계산 중…",
+    publicPreviewSummary: (topics: number, notes: number, citations: number, quotes: number, stripped: number) =>
+      `익명 독자에게 토픽 ${topics}개, 메모 ${notes}개, 인용 ${citations}개(발췌 ${quotes}개)가 전달되며 서버에서 비공개 항목 ${stripped}개가 제거됩니다.`,
+    publicSaveControls: "공개 설정 저장",
+    publicLegacyHint: "기존 링크는 원래 범위를 유지합니다. 명시적 공개 정책으로 전환하거나 언제든 해지할 수 있습니다.",
     desc: (name) => `"${name}"의 초대 링크를 만듭니다. 초대받은 사람은 로그인 후 참여할 수 있으며 링크는 7일간 유효합니다.`,
     roleAria: "초대 권한",
     editorDesc: "내용 보기 및 편집 가능",
