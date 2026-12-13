@@ -56,6 +56,9 @@ export function NamedSourcePanel({ drafts, onChange, mode, onModeChange, disable
           <label><span className="lm-sr-only">{t.sources.name}</span>
             <input aria-label={t.sources.name} maxLength={120} value={draft.name} placeholder={t.sources.name}
               onChange={(event) => update(draft.sourceId, { name: event.target.value })}/></label>
+          {draft.sourceFormat && draft.sourceFormat !== "text" && (
+            <span className="lm-source-format-badge">{draft.sourceFormat.toUpperCase()}</span>
+          )}
           <button type="button" className="lm-text-button" onClick={() => onChange(drafts.filter((item) => item.sourceId !== draft.sourceId))}>{t.sources.remove}</button>
         </div>
         {!isOffice && (

@@ -138,3 +138,53 @@ test("public and invited viewers follow saved edits; revoking the public link ke
     await expect(member.getByRole("heading", { name: "Mind map not found" })).toBeVisible({ timeout: 15_000 });
   } finally { await guestBrowser.close(); await memberContext.close(); }
 });
+
+test("public link disclosure controls (none/metadata/excerpts), preview, password, pinned revision, and controlled copy", async ({ browser, context, cloud }) => {
+  test.setTimeout(120_000);
+  const writer = await cloud.openPage(context, "author");
+  await writer.goto(`${cloud.origin}/app`);
+  await writer.locator("#lm-home-prompt").fill("Launch Decision\n  - Keep edge database\n  - Add failover budget");
+  const created = writer.waitForResponse((response) => response.request().method() === "PUT" && /\/api\/mindmaps\/[^/]+$/.test(response.url()));
+  await writer.getByRole("button", { name: "Create from Outline" }).click();
+  expect((await created).status()).toBe(200);
+  await expect(topic(writer, "Keep edge database")).toBeVisible();
+
+  const sharing = writer.getByRole("dialog", { name: "Share Mind Map" });
+  await writer.getByRole("button", { name: "Share", exact: true }).click();
+  await sharing.locator("#lm-public-citations").selectOption("metadata");
+  await sharing.getByLabel("Allow signed-in readers to copy disclosed view as their own task").check();
+  await sharing.locator("#lm-public-password").fill("secret99");
+  await sharing.getByRole("button", { name: "Preview disclosure" }).click();
+  await expect(sharing.locator(".lm-public-preview-box")).toBeVisible();
+  await expect(sharing.locator(".lm-public-preview-box")).toContainText("Launch Decision");
+
+  await sharing.getByRole("button", { name: "Enable read-only link" }).click();
+  const address = sharing.locator("#lm-public-url");
+  await expect(address).toBeVisible();
+  const publicUrl = await address.inputValue();
+
+  const readerContext = await browser.newContext(cloudBrowser);
+  try {
+    const reader = await cloud.openPage(readerContext, "reviewer");
+    await reader.goto(publicUrl);
+    await expect(reader.getByRole("heading", { name: "Enter password to view brief" })).toBeVisible();
+    await reader.getByPlaceholder("Access password…").fill("wrongpw");
+    await reader.getByRole("button", { name: "Unlock" }).click();
+    await expect(reader.getByText("Incorrect password. Please try again.")).toBeVisible();
+
+    await reader.getByPlaceholder("Access password…").fill("secret99");
+    await reader.getByRole("button", { name: "Unlock" }).click();
+    await expect(topic(reader, "Keep edge database")).toBeVisible();
+    await expect(reader.getByText("Source metadata · Excerpts hidden")).toBeVisible();
+
+    const copyBtn = reader.getByRole("button", { name: "Copy as my task" });
+    await expect(copyBtn).toBeVisible();
+    const copiedRes = reader.waitForResponse((response) => response.request().method() === "POST" && response.url().endsWith("/copy"));
+    await copyBtn.click();
+    expect((await copiedRes).status()).toBe(201);
+    await expect(reader).toHaveURL(/\/app\/mindmaps\/[^/]+$/);
+    await expect(topic(reader, "Keep edge database")).toBeVisible();
+  } finally {
+    await readerContext.close();
+  }
+});

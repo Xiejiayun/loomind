@@ -1,4 +1,10 @@
-import { isChineseLocale, type Locale, type MindmapStructure } from "@mindmap/core";
+import {
+  isChineseLocale,
+  parseYouTubeUrl,
+  type Locale,
+  type MindmapStructure,
+  type ParsedYouTubeUrl,
+} from "@mindmap/core";
 import type { AiSourcePassageInput, InitialAiPayload, UserIntentHints } from "@mindmap/editor";
 import {
   classifyInputKind,
@@ -41,6 +47,7 @@ export interface HomeComposerAnalysis {
   isLongGroundingSource: boolean;
   estimatedPassages: number;
   detectedUrl: string | null;
+  detectedYouTube: ParsedYouTubeUrl | null;
   quickHints: QuickIntentInference | null;
   showPredictionBadge: boolean;
 }
@@ -79,6 +86,7 @@ export function analyzeHomeInput(
       isLongGroundingSource: false,
       estimatedPassages: 0,
       detectedUrl: null,
+      detectedYouTube: null,
       quickHints: null,
       showPredictionBadge: false,
     };
@@ -113,6 +121,7 @@ export function analyzeHomeInput(
 
   const urlMatch = URL_EXTRACT_RE.exec(trimmed);
   const detectedUrl = classification.inputKind === "url_reference" && urlMatch ? urlMatch[0] : null;
+  const detectedYouTube = urlMatch ? parseYouTubeUrl(urlMatch[0]) : null;
 
   const explicitHints = buildUserIntentHints(chips);
   const quickHints = inferQuickIntentHints(trimmed, {
@@ -135,6 +144,7 @@ export function analyzeHomeInput(
     isLongGroundingSource,
     estimatedPassages,
     detectedUrl,
+    detectedYouTube,
     quickHints,
     showPredictionBadge: charCount > 8 && !parsedOutline,
   };

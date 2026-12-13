@@ -119,5 +119,17 @@ describe("home composer input routing & intent prediction", () => {
     const analysis = analyzeHomeInput("https://developers.cloudflare.com/d1/", DEFAULT_HOME_INTENT_CHIPS, "en");
     expect(analysis.inputKind).toBe("url_reference");
     expect(analysis.detectedUrl).toBe("https://developers.cloudflare.com/d1/");
+    expect(analysis.detectedYouTube).toBeNull();
+  });
+
+  it("detects standalone YouTube URLs and extracts normalized watch URL + start timestamp", () => {
+    const analysis = analyzeHomeInput("https://youtu.be/dQw4w9WgXcQ?t=1m30s", DEFAULT_HOME_INTENT_CHIPS, "zh");
+    expect(analysis.detectedYouTube).toEqual({
+      videoId: "dQw4w9WgXcQ",
+      startSeconds: 90,
+      formattedTime: "1:30",
+      watchUrl: "https://youtu.be/dQw4w9WgXcQ?t=90",
+      embedUrl: "https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ?start=90",
+    });
   });
 });

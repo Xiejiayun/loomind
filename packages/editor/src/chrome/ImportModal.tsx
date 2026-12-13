@@ -10,6 +10,7 @@ import {
   parseOfficeSource,
   type MindmapDocument,
   type OfficeFormat,
+  type OfficeParseOptions,
   type OfficeParseResult,
   type XMindDiagnosticsReport,
 } from "@loomind/core";
@@ -41,8 +42,50 @@ export function ImportModal({ isDark = false, onClose }: { isDark?: boolean; onC
   const [reading, setReading] = useState(false);
   const [error, setError] = useState("");
   const [pendingDoc, setPendingDoc] = useState<{ doc: MindmapDocument; name: string } | null>(null);
-  const [officePreview, setOfficePreview] = useState<{ result: OfficeParseResult; name: string } | null>(null);
+  const [officePreview, setOfficePreview] = useState<{
+    bytes: Uint8Array;
+    format: OfficeFormat;
+    result: OfficeParseResult;
+    name: string;
+    structure: NonNullable<OfficeParseOptions["structure"]>;
+    selectedSheets: string[];
+    headerRow: number;
+  } | null>(null);
   const [xmindReport, setXmindReport] = useState<{ report: XMindDiagnosticsReport; doc: MindmapDocument; name: string } | null>(null);
+
+  const defaultStructureFor = (fmt: OfficeFormat): NonNullable<OfficeParseOptions["structure"]> =>
+    fmt === "docx" ? "mindmap" : fmt === "pptx" ? "logic" : "treeTable";
+
+  const structureOptionsFor = (fmt: OfficeFormat): Array<{ value: NonNullable<OfficeParseOptions["structure"]>; label: string }> => {
+    if (fmt === "docx") return [{ value: "mindmap", label: "Mind Map" }, { value: "logic", label: "Logic Chart" }];
+    if (fmt === "pptx") return [{ value: "logic", label: "Logic Chart" }, { value: "timeline", label: "Timeline" }];
+    return [{ value: "treeTable", label: "Tree Table" }, { value: "matrix", label: "Matrix" }];
+  };
+
+  function reparseOffice(
+    next: {
+      bytes: Uint8Array;
+      format: OfficeFormat;
+      name: string;
+      structure: NonNullable<OfficeParseOptions["structure"]>;
+      selectedSheets: string[];
+      headerRow: number;
+    },
+  ) {
+    try {
+      const result = parseOfficeSource(next.bytes, next.format, {
+        fileName: next.name,
+        structure: next.structure,
+        ...(next.format === "xlsx"
+          ? { selectedSheets: next.selectedSheets, headerRow: next.headerRow }
+          : {}),
+      });
+      setError("");
+      setOfficePreview({ ...next, result });
+    } catch (reason) {
+      setError(messages.importError(reason instanceof Error ? reason.message : String(reason)));
+    }
+  }
 
   async function importFile(input: HTMLInputElement) {
     const file = input.files?.[0];
@@ -51,11 +94,7 @@ export function ImportModal({ isDark = false, onClose }: { isDark?: boolean; onC
     const dotIdx = file.name.lastIndexOf(".");
     const ext = dotIdx >= 0 ? file.name.slice(dotIdx).toLowerCase() : "";
     if (LEGACY_OFFICE_EXTS.has(ext)) {
-      setError(
-        messages.importError(
-          `Legacy binary format (${ext}) is not supported directly. Save as modern .${ext.slice(1)}x in Office/LibreOffice first.`,
-        ),
-      );
+      setError(messages.legacyOfficeUnsupported(ext, `.${ext.slice(1)}x`));
       return;
     }
     const officeFmt = OFFICE_EXTS[ext];
@@ -74,9 +113,18 @@ export function ImportModal({ isDark = false, onClose }: { isDark?: boolean; onC
     try {
       if (officeFmt) {
         const bytes = new Uint8Array(await file.arrayBuffer());
-        const result = parseOfficeSource(bytes, officeFmt, { fileName: file.name });
+        const structure = defaultStructureFor(officeFmt);
+        const result = parseOfficeSource(bytes, officeFmt, { fileName: file.name, structure });
         if (fileRef.current !== input) return;
-        setOfficePreview({ result, name: file.name });
+        setOfficePreview({
+          bytes,
+          format: officeFmt,
+          result,
+          name: file.name,
+          structure,
+          selectedSheets: result.sheetNames ? [...result.sheetNames] : [],
+          headerRow: 1,
+        });
         return;
       }
       if (ext === ".xmind") {
@@ -143,6 +191,72 @@ export function ImportModal({ isDark = false, onClose }: { isDark?: boolean; onC
             Math.max(1, Math.round(officePreview.result.documentJsonBytes / 1024)),
           )}
         </p>
+        <div className="space-y-2 rounded-lg border border-[var(--lm-border-subtle)] bg-[var(--lm-bg-surface)] p-2.5">
+          <label className="flex items-center justify-between gap-2 text-[11px]">
+            <span className="text-[var(--lm-text-secondary)]">{messages.officeStructureLabel}</span>
+            <select
+              aria-label={messages.officeStructureLabel}
+              value={officePreview.structure}
+              onChange={(e) => {
+                const nextStructure = e.target.value as NonNullable<OfficeParseOptions["structure"]>;
+                reparseOffice({ ...officePreview, structure: nextStructure });
+              }}
+              className="rounded border border-[var(--lm-border-subtle)] bg-[var(--lm-bg-elevated)] px-2 py-1 text-[11px] text-[var(--lm-text-primary)]"
+            >
+              {structureOptionsFor(officePreview.format).map((opt) => (
+                <option key={opt.value} value={opt.value}>{opt.label}</option>
+              ))}
+            </select>
+          </label>
+          {officePreview.format === "xlsx" && (
+            <>
+              <label className="flex items-center justify-between gap-2 text-[11px]">
+                <span className="text-[var(--lm-text-secondary)]">{messages.officeHeaderRowLabel}</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={50}
+                  aria-label={messages.officeHeaderRowLabel}
+                  value={officePreview.headerRow}
+                  onChange={(e) => {
+                    const parsedRow = Math.max(1, Math.min(50, Number.parseInt(e.target.value || "1", 10) || 1));
+                    reparseOffice({ ...officePreview, headerRow: parsedRow });
+                  }}
+                  className="w-20 rounded border border-[var(--lm-border-subtle)] bg-[var(--lm-bg-elevated)] px-2 py-1 text-right text-[11px] text-[var(--lm-text-primary)]"
+                />
+              </label>
+              {officePreview.result.sheetNames && officePreview.result.sheetNames.length > 1 && (
+                <div className="space-y-1">
+                  <div className="text-[11px] text-[var(--lm-text-secondary)]">{messages.officeSheetsLabel}</div>
+                  <div className="flex max-h-24 flex-wrap gap-1.5 overflow-y-auto">
+                    {officePreview.result.sheetNames.map((sheetName) => {
+                      const checked = officePreview.selectedSheets.includes(sheetName);
+                      return (
+                        <label
+                          key={sheetName}
+                          className="inline-flex cursor-pointer items-center gap-1 rounded border border-[var(--lm-border-subtle)] px-2 py-0.5 text-[11px]"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={(e) => {
+                              const nextSheets = e.target.checked
+                                ? [...officePreview.selectedSheets, sheetName]
+                                : officePreview.selectedSheets.filter((s) => s !== sheetName);
+                              if (nextSheets.length === 0) return;
+                              reparseOffice({ ...officePreview, selectedSheets: nextSheets });
+                            }}
+                          />
+                          <span className="max-w-[140px] truncate">{sheetName}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </>
+          )}
+        </div>
         {officePreview.result.documentJsonBytes > CLOUD_JSON_BUDGET_BYTES && (
           <p role="alert" className="text-[11px] font-medium text-amber-600 dark:text-amber-300">
             {messages.officeSizeWarning((officePreview.result.documentJsonBytes / (1024 * 1024)).toFixed(2))}

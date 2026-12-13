@@ -1308,6 +1308,7 @@ const MindmapEditorInner: React.FC<
           target={videoPreview}
           isDark={isDark}
           containerRef={editorRootRef}
+          avoidRightDrawer={Boolean(evidenceTopic)}
           returnFocusRef={videoOpenerRef}
           onJumpToTopic={(topicId) => {
             selectTopics([topicId]);

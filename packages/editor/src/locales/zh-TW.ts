@@ -168,14 +168,23 @@ export const overrides: DeepPartial<EditorMessages> = {
   },
   importModal: {
     title: "匯入心智圖",
-    desc: "選擇新版 XMind 工作簿（.xmind）、Loomind 備份（.json）、Markdown 或 OPML 大綱。確認匯入後，檔案內容將取代目前心智圖的全部畫布。",
+    desc: "選擇新版 XMind 工作簿（.xmind）、Office 檔案（.docx / .pptx / .xlsx）、Loomind 備份（.json）、Markdown 或 OPML 大綱。確認匯入後，檔案內容將取代目前心智圖的全部畫布。",
     chooseFile: "選擇檔案",
     reading: "正在讀取檔案…",
-    unsupported: "無法匯入此格式。請選擇 XMind、Loomind 備份、Markdown 或 OPML 檔案。",
+    unsupported: "無法匯入此格式。請選擇 .xmind、.docx、.pptx、.xlsx、.json、.md 或 .opml 檔案。",
+    legacyOfficeUnsupported: (ext, modernExt) =>
+      `暫不支援舊版二進位格式（${ext}），請先在 Office 或 LibreOffice 中另存為 ${modernExt} 後再匯入。`,
     fileTooLarge: (mb) => `檔案過大，超出 ${mb} MiB 匯入上限。`,
     replaceConfirm: "匯入將取代目前心智圖的全部畫布。要保留目前內容，請先匯出 Loomind 備份。繼續匯入？",
     confirmImport: "確認取代並匯入",
     preservedLabel: "完整保留：",
+    officeSummary: (format, units, passages, kb) =>
+      `已解析 ${format.toUpperCase()} · ${units} 個章節/頁/表 · ${passages} 條文本片段 · 預計心智圖大小 ${kb} KB`,
+    officeSizeWarning: (mb) =>
+      `產生的心智圖 JSON 約 ${mb} MB，超過雲端同步 4 MB 上限；請先拆分檔案或只保留必要章節後再同步。`,
+    officeStructureLabel: "目標佈局結構",
+    officeSheetsLabel: "匯入工作表",
+    officeHeaderRowLabel: "表頭列號",
     importError: (msg) => `匯入失敗：${msg}`,
   },
   exportModal: {

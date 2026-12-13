@@ -58,10 +58,21 @@ export interface OfficeParseResult {
   unitCount: number;
   passages: OfficeCandidatePassage[];
   warnings: string[];
+  /** For `.xlsx` workbooks: names of all discovered worksheets in workbook order. */
+  sheetNames?: string[];
   /** Structural MindmapDocument produced directly from the file hierarchy (validated). */
   document: MindmapDocument;
   /** UTF-8 byte size of the serialized structural MindmapDocument JSON. */
   documentJsonBytes: number;
+}
+
+export interface OfficeParseOptions {
+  fileName?: string;
+  structure?: "mindmap" | "logic" | "timeline" | "treeTable" | "matrix";
+  /** For `.xlsx`: optional subset of sheet names to import (defaults to all sheets). */
+  selectedSheets?: string[];
+  /** For `.xlsx`: 1-based row index to treat as column headers (defaults to first non-empty row). */
+  headerRow?: number;
 }
 
 // OLE2 Compound File Binary magic header (`D0 CF 11 E0 A1 B1 1A E1`) used by legacy `.doc/.ppt/.xls`
@@ -451,21 +462,76 @@ function extractDocxBodyBlocks(bodyXml: string): Array<{ kind: "p" | "tbl"; xml:
   return blocks;
 }
 
+function extractDirectXmlChildren(xml: string, tagName: string): string[] {
+  const results: string[] = [];
+  const escaped = tagName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const tagRe = new RegExp(`<(\\/?)${escaped}(?=\\s|>|\\/)[^>]*>`, "gi");
+  let depth = 0;
+  let start = -1;
+  let m: RegExpExecArray | null;
+  while ((m = tagRe.exec(xml)) !== null) {
+    const closing = m[1] === "/";
+    const selfClosing = m[0].endsWith("/>");
+    if (!closing) {
+      if (depth === 0) {
+        if (selfClosing) {
+          results.push(m[0]);
+          continue;
+        }
+        start = m.index;
+      }
+      if (!selfClosing) depth += 1;
+    } else if (depth > 0) {
+      depth -= 1;
+      if (depth === 0 && start >= 0) {
+        results.push(xml.slice(start, m.index + m[0].length));
+        start = -1;
+      }
+    }
+  }
+  return results;
+}
+
+function stripInnerXmlElement(xml: string, tagName: string): string {
+  const innerMatches = extractDirectXmlChildren(xml, tagName);
+  if (innerMatches.length === 0) return xml;
+  let out = xml;
+  for (const nested of innerMatches) {
+    out = out.replace(nested, " ");
+  }
+  return out;
+}
+
 function extractDocxTableRows(tblXml: string): string[][] {
   const rows: string[][] = [];
-  const trRe = /<w:tr\b[^>]*>([\s\S]*?)<\/w:tr>/gi;
-  let trMatch: RegExpExecArray | null;
-  while ((trMatch = trRe.exec(tblXml)) !== null) {
+  // Strip outer <w:tbl ...> and </w:tbl> so we only walk direct rows of this table,
+  // preserving nested tables cleanly inside their enclosing cell rather than flattening them.
+  const openEnd = tblXml.indexOf(">");
+  const closeStart = tblXml.lastIndexOf("</w:tbl>");
+  const innerTbl = openEnd >= 0 && closeStart > openEnd ? tblXml.slice(openEnd + 1, closeStart) : tblXml;
+
+  for (const trXml of extractDirectXmlChildren(innerTbl, "w:tr")) {
+    const trOpenEnd = trXml.indexOf(">");
+    const trCloseStart = trXml.lastIndexOf("</w:tr>");
+    const innerTr = trOpenEnd >= 0 && trCloseStart > trOpenEnd ? trXml.slice(trOpenEnd + 1, trCloseStart) : trXml;
     const cells: string[] = [];
-    const tcRe = /<w:tc\b[^>]*>([\s\S]*?)<\/w:tc>/gi;
-    let tcMatch: RegExpExecArray | null;
-    while ((tcMatch = tcRe.exec(trMatch[1] ?? "")) !== null) {
+    for (const tcXml of extractDirectXmlChildren(innerTr, "w:tc")) {
+      const tcOpenEnd = tcXml.indexOf(">");
+      const tcCloseStart = tcXml.lastIndexOf("</w:tc>");
+      const innerTc = tcOpenEnd >= 0 && tcCloseStart > tcOpenEnd ? tcXml.slice(tcOpenEnd + 1, tcCloseStart) : tcXml;
+      const nestedTables = extractDirectXmlChildren(innerTc, "w:tbl");
+      const directTc = stripInnerXmlElement(innerTc, "w:tbl");
       const paras: string[] = [];
-      const pRe = /<w:p\b[^>]*>([\s\S]*?)<\/w:p>/gi;
-      let pMatch: RegExpExecArray | null;
-      while ((pMatch = pRe.exec(tcMatch[1] ?? "")) !== null) {
-        const text = extractWordParagraphText(pMatch[1] ?? "");
+      for (const pXml of extractDirectXmlChildren(directTc, "w:p")) {
+        const text = extractWordParagraphText(pXml);
         if (text) paras.push(text);
+      }
+      for (const nestedTbl of nestedTables) {
+        const nestedRows = extractDocxTableRows(nestedTbl);
+        for (const nr of nestedRows) {
+          const line = nr.filter(Boolean).join(" · ");
+          if (line) paras.push(`[${line}]`);
+        }
       }
       cells.push(paras.join(" / "));
     }
@@ -1044,7 +1110,12 @@ function parseXlsxWorksheetRows(
 
 export function parseXlsxSource(
   zipBytes: Uint8Array,
-  options: { fileName?: string; structure?: "treeTable" | "matrix" } = {},
+  options: {
+    fileName?: string;
+    structure?: "treeTable" | "matrix";
+    selectedSheets?: string[];
+    headerRow?: number;
+  } = {},
 ): OfficeParseResult {
   const parts = unzipOfficeXmlParts(zipBytes, "xlsx");
   const workbookXml = parts["xl/workbook.xml"];
@@ -1084,23 +1155,38 @@ export function parseXlsxSource(
   const mindmapSheets: MindmapSheet[] = [];
   const sheetStructure: MindmapStructure = options.structure ?? "treeTable";
 
-  if (sheetEntries.length > MAX_SHEETS_PER_DOCUMENT) {
+  const allSheetNames = sheetEntries.map((entry) => entry.name);
+  const selectedSet =
+    options.selectedSheets && options.selectedSheets.length > 0
+      ? new Set(options.selectedSheets)
+      : null;
+  const activeEntries = selectedSet
+    ? sheetEntries.filter((entry) => selectedSet.has(entry.name))
+    : sheetEntries;
+  const effectiveEntries = activeEntries.length > 0 ? activeEntries : sheetEntries;
+
+  if (effectiveEntries.length > MAX_SHEETS_PER_DOCUMENT) {
     warnings.push(
-      `Workbook contains ${sheetEntries.length} sheets; direct map import includes the first ${MAX_SHEETS_PER_DOCUMENT} sheets.`,
+      `Workbook contains ${effectiveEntries.length} sheets; direct map import includes the first ${MAX_SHEETS_PER_DOCUMENT} sheets.`,
     );
   }
 
   let totalTopics = 0;
-  for (let sIdx = 0; sIdx < sheetEntries.length; sIdx += 1) {
-    const entry = sheetEntries[sIdx];
+  for (let sIdx = 0; sIdx < effectiveEntries.length; sIdx += 1) {
+    const entry = effectiveEntries[sIdx];
     const rows = parseXlsxWorksheetRows(parts[entry.path], sharedStrings, styles, date1904, warnings, entry.name);
     if (rows.length === 0) {
       warnings.push(`Sheet "${entry.name}" is empty.`);
       continue;
     }
 
-    const headerRow = rows[0];
-    const dataRows = rows.length > 1 ? rows.slice(1) : rows;
+    const requestedHeaderIdx =
+      options.headerRow !== undefined && Number.isInteger(options.headerRow) && options.headerRow >= 1
+        ? rows.findIndex((row) => row.rowNumber >= options.headerRow!)
+        : 0;
+    const headerIndex = requestedHeaderIdx >= 0 ? requestedHeaderIdx : 0;
+    const headerRow = rows[headerIndex];
+    const dataRows = rows.length > headerIndex + 1 ? rows.slice(headerIndex + 1) : rows;
     const headerCols = [...headerRow.cells.keys()].sort((a, b) => a - b);
     const headersByCol = new Map<number, string>();
     for (const colIdx of headerCols) {
@@ -1187,9 +1273,10 @@ export function parseXlsxSource(
   return {
     format: "xlsx",
     title: workbookTitle,
-    unitCount: sheetEntries.length,
+    unitCount: effectiveEntries.length,
     passages,
     warnings,
+    sheetNames: allSheetNames,
     document,
     documentJsonBytes: bytes,
   };
@@ -1197,7 +1284,12 @@ export function parseXlsxSource(
 
 export function importFromXlsx(
   zipBytes: Uint8Array,
-  options: { fileName?: string; structure?: "treeTable" | "matrix" } = {},
+  options: {
+    fileName?: string;
+    structure?: "treeTable" | "matrix";
+    selectedSheets?: string[];
+    headerRow?: number;
+  } = {},
 ): MindmapDocument {
   return parseXlsxSource(zipBytes, options).document;
 }
@@ -1205,9 +1297,21 @@ export function importFromXlsx(
 export function parseOfficeSource(
   zipBytes: Uint8Array,
   format: OfficeFormat,
-  options: { fileName?: string } = {},
+  options: OfficeParseOptions = {},
 ): OfficeParseResult {
-  if (format === "docx") return parseDocxSource(zipBytes, options);
-  if (format === "pptx") return parsePptxSource(zipBytes, options);
-  return parseXlsxSource(zipBytes, options);
+  if (format === "docx") {
+    const structure = options.structure === "logic" ? "logic" : "mindmap";
+    return parseDocxSource(zipBytes, { fileName: options.fileName, structure });
+  }
+  if (format === "pptx") {
+    const structure = options.structure === "timeline" ? "timeline" : "logic";
+    return parsePptxSource(zipBytes, { fileName: options.fileName, structure });
+  }
+  const structure = options.structure === "matrix" ? "matrix" : "treeTable";
+  return parseXlsxSource(zipBytes, {
+    fileName: options.fileName,
+    structure,
+    selectedSheets: options.selectedSheets,
+    headerRow: options.headerRow,
+  });
 }

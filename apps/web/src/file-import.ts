@@ -7,6 +7,7 @@ import {
   parseOfficeSource,
   type MindmapDocument,
   type OfficeFormat,
+  type OfficeParseOptions,
 } from "@mindmap/core";
 import { DRAFT_LIMIT } from "./drafts/shared.js";
 import { getWebMessages } from "./i18n.js";
@@ -33,17 +34,16 @@ export const SUPPORTED_IMPORT_EXTENSIONS = [
   ".json",
 ] as const;
 
-export async function importMindmapFile(file: File): Promise<MindmapDocument> {
+export async function importMindmapFile(
+  file: File,
+  officeOptions?: Omit<OfficeParseOptions, "fileName">,
+): Promise<MindmapDocument> {
   const messages = getWebMessages().home;
   const dotIdx = file.name.lastIndexOf(".");
   const ext = dotIdx >= 0 ? file.name.slice(dotIdx).toLowerCase() : "";
 
   if (LEGACY_OFFICE_EXTS.has(ext)) {
-    throw new Error(
-      messages.importFailed(
-        `Legacy binary format (${ext}) is not supported directly. Save as modern .${ext.slice(1)}x first.`,
-      ),
-    );
+    throw new Error(messages.importLegacyOffice(ext, `.${ext.slice(1)}x`));
   }
 
   const officeFmt = OFFICE_EXTS[ext];
@@ -58,10 +58,13 @@ export async function importMindmapFile(file: File): Promise<MindmapDocument> {
 
   try {
     if (officeFmt) {
-      const parsed = parseOfficeSource(new Uint8Array(await file.arrayBuffer()), officeFmt, { fileName: file.name });
+      const parsed = parseOfficeSource(new Uint8Array(await file.arrayBuffer()), officeFmt, {
+        ...officeOptions,
+        fileName: file.name,
+      });
       if (parsed.documentJsonBytes > DRAFT_LIMIT) {
         const mb = (parsed.documentJsonBytes / (1024 * 1024)).toFixed(2);
-        throw new Error(`Imported mind map JSON (${mb} MiB) exceeds the 4 MiB cloud sync limit. Split the document or select fewer sections.`);
+        throw new Error(messages.importJsonTooLarge(mb));
       }
       return parsed.document;
     }

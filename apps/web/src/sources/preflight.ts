@@ -6,6 +6,7 @@ import {
 } from "@mindmap/core";
 import type { AiSourcePassageInput, AiSourceTaskSession } from "@mindmap/editor";
 import { computeSourceSelectionHash, validateSourceTaskInput } from "../../../../packages/ai/src/source-task.js";
+import { getWebMessages } from "../i18n.js";
 
 export interface NamedSourceParsedPassage {
   locator: string;
@@ -133,7 +134,7 @@ export function updateNamedSourceVideoUrl(
     const parsed = parseTranscriptPassages(draft.text, { videoUrl: trimmed || undefined });
     const warnings = [...parsed.warnings];
     if (trimmed && parseYouTubeUrl(trimmed) && !draft.text.trim()) {
-      warnings.push("YouTube link recognized. Paste a transcript, SRT, or VTT to extract timestamped evidence.");
+      warnings.push(getWebMessages().sources.videoUrlNeedsTranscript);
     }
     const availableCount = parsed.passages.length;
     const selected = defaultSelectedIndices(drafts, sourceId, availableCount);
@@ -158,7 +159,7 @@ export async function parseNamedSourceFile(file: File, existingDrafts: NamedSour
   const displayName = file.name.trim().slice(0, 120) || "Uploaded Source";
 
   if (ext === ".doc" || ext === ".ppt" || ext === ".xls") {
-    throw new Error(`Legacy binary Office format (${ext}) is not supported directly. Convert to .${ext.slice(1)}x first.`);
+    throw new Error(getWebMessages().sources.legacyOfficeUnsupported(ext, `.${ext.slice(1)}x`));
   }
 
   if (ext === ".docx" || ext === ".pptx" || ext === ".xlsx") {
@@ -197,7 +198,7 @@ export async function parseNamedSourceFile(file: File, existingDrafts: NamedSour
     };
   }
 
-  throw new Error("Unsupported source file type. Choose .docx, .pptx, .xlsx, .srt, .vtt, .txt, or .md.");
+  throw new Error(getWebMessages().sources.unsupportedSourceFile);
 }
 
 /** Round-robin is explicit coverage, not a relevance or completeness claim. */

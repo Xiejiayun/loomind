@@ -16,6 +16,8 @@ export interface VideoPreviewPlayerProps {
   target: VideoPreviewTarget | null;
   isDark: boolean;
   containerRef: React.RefObject<HTMLDivElement | null>;
+  /** When the right-side EvidenceDrawer is open, shift left to avoid overlapping its content. */
+  avoidRightDrawer?: boolean;
   onJumpToTopic?: (topicId: string) => void;
   onClose: () => void;
   returnFocusRef?: React.RefObject<HTMLElement | null>;
@@ -31,6 +33,7 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
   target,
   isDark,
   containerRef,
+  avoidRightDrawer = false,
   onJumpToTopic,
   onClose,
   returnFocusRef,
@@ -40,6 +43,8 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
   const [collapsed, setCollapsed] = useState(false);
   const [offset, setOffset] = useState({ x: 0, y: 0 });
   const [containerTooSmall, setContainerTooSmall] = useState(false);
+  const [containerWidth, setContainerWidth] = useState(0);
+  const sectionRef = useRef<HTMLElement>(null);
   const dragRef = useRef<{ pointerId: number; startX: number; startY: number; origX: number; origY: number } | null>(null);
   const closeBtnRef = useRef<HTMLButtonElement>(null);
 
@@ -49,7 +54,8 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
     setCollapsed(false);
   }, [target]);
 
-  // Verify container can host at least 200x200 playback region per YouTube minimum functionality rules.
+  // Verify container can host at least 200x200 playback region per YouTube minimum functionality rules,
+  // and track container width so we only shift clear of EvidenceDrawer when horizontal room exists.
   useEffect(() => {
     const el = containerRef.current;
     if (!el || typeof window === "undefined") {
@@ -63,6 +69,7 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
         setContainerTooSmall(false);
         return;
       }
+      setContainerWidth(rect.width);
       setContainerTooSmall(rect.width < MIN_PLAYER_DIM + 24 || rect.height < MIN_PLAYER_DIM + 60);
     };
     measure();
@@ -82,6 +89,26 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
   const timeBadge = formatVideoTimestamp(target.startSeconds);
   const width = expanded ? EXPANDED_W : COMPACT_W;
   const height = expanded ? EXPANDED_H : COMPACT_H;
+  const rightInset = avoidRightDrawer && (containerWidth === 0 || containerWidth >= 780) ? 364 : 16;
+
+  const clampDragOffset = (rawX: number, rawY: number) => {
+    const containerEl = containerRef.current;
+    const panelEl = sectionRef.current;
+    if (!containerEl || !panelEl) return { x: rawX, y: rawY };
+    const cRect = containerEl.getBoundingClientRect();
+    const pRect = panelEl.getBoundingClientRect();
+    if (cRect.width === 0 || cRect.height === 0) return { x: rawX, y: rawY };
+    const baseRight = cRect.width - rightInset;
+    const baseBottom = cRect.height - 56;
+    const minX = 12 - (baseRight - pRect.width);
+    const maxX = rightInset - 12;
+    const minY = 12 - (baseBottom - pRect.height);
+    const maxY = 44;
+    return {
+      x: Math.min(Math.max(rawX, Math.min(minX, maxX)), Math.max(minX, maxX)),
+      y: Math.min(Math.max(rawY, Math.min(minY, maxY)), Math.max(minY, maxY)),
+    };
+  };
 
   const handleClose = () => {
     onClose();
@@ -114,10 +141,12 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
   const handleDragMove = (e: React.PointerEvent<HTMLDivElement>) => {
     const drag = dragRef.current;
     if (!drag || drag.pointerId !== e.pointerId) return;
-    setOffset({
-      x: drag.origX + (e.clientX - drag.startX),
-      y: drag.origY + (e.clientY - drag.startY),
-    });
+    setOffset(
+      clampDragOffset(
+        drag.origX + (e.clientX - drag.startX),
+        drag.origY + (e.clientY - drag.startY),
+      ),
+    );
   };
 
   const handleDragEnd = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -131,14 +160,17 @@ export const VideoPreviewPlayer: React.FC<VideoPreviewPlayerProps> = ({
 
   return (
     <section
+      ref={sectionRef}
       role="dialog"
       aria-label={t.videoPreview.dialogAria}
       data-video-preview-player="true"
+      data-avoid-right-drawer={avoidRightDrawer ? "true" : "false"}
       style={{
+        right: `${rightInset}px`,
         width: collapsed ? 280 : `min(${width}px, calc(100% - 24px))`,
         transform: `translate(${offset.x}px, ${offset.y}px)`,
       }}
-      className={`absolute bottom-14 right-4 z-50 overflow-hidden rounded-2xl border shadow-2xl backdrop-blur-xl ${
+      className={`absolute bottom-14 z-50 overflow-hidden rounded-2xl border shadow-2xl backdrop-blur-xl ${
         isDark
           ? "border-white/[0.14] bg-[#14171f]/95 text-slate-100"
           : "border-slate-900/[0.12] bg-white/95 text-slate-900"

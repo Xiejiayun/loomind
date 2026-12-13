@@ -157,6 +157,11 @@ export function ReadOnlyMap({ id, access, theme, navigation, leftPanel, onLeftPa
       navigate(`/app/mindmaps/${copied.id}`);
     } catch (reason) {
       if (reason instanceof ApiError && reason.status === 401) {
+        if (reason.passwordRequired) {
+          setPasswordError(Boolean(sharePassword));
+          setStatus("password");
+          return;
+        }
         const returnTo = `${window.location.pathname}${window.location.search}${window.location.hash}`;
         navigate(`/login?next=${encodeURIComponent(returnTo)}`);
         return;
@@ -182,6 +187,11 @@ export function ReadOnlyMap({ id, access, theme, navigation, leftPanel, onLeftPa
         {view.publicMeta && (
           <span className="lm-editor-viewer-label lm-public-disclosure-pill">
             {t.editorWorkspace.publicDisclosureBadge(view.publicMeta.citations)}
+          </span>
+        )}
+        {view.publicMeta?.pinnedRevision !== null && view.publicMeta?.pinnedRevision !== undefined && (
+          <span className="lm-editor-viewer-label lm-public-disclosure-pill">
+            {t.editorWorkspace.publicPinnedBadge(view.publicMeta.pinnedRevision)}
           </span>
         )}
         {!owner && token && view.publicMeta?.allowCopy && (

@@ -4,6 +4,8 @@ import { getWebMessages } from "./i18n.js";
 import { OWNER_HEADER } from "./drafts/shared.js";
 import type { MapAccess, MindmapSummary } from "./drafts/shared.js";
 import type { ReviewDetail, ReviewList } from "./drafts/reviews.js";
+import type { MindmapDocument } from "@mindmap/core/model";
+
 import type { WorkspaceSummary } from "./workspace-groups.js";
 
 export type { WorkspaceSummary } from "./workspace-groups.js";
@@ -67,7 +69,11 @@ export interface ActivityItem {
 export interface InvitePreview { type: "workspace" | "mindmap"; id: string; name: string; role: "editor" | "viewer"; expiresAt: string }
 
 export class ApiError extends Error {
-  constructor(readonly status: number, message: string) { super(message); }
+  readonly passwordRequired?: boolean;
+  constructor(readonly status: number, message: string, options?: { passwordRequired?: boolean }) {
+    super(message);
+    this.passwordRequired = options?.passwordRequired;
+  }
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -85,7 +91,13 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     throw new ApiError(0, getWebMessages().errors.apiConnect);
   }
   const body = await response.json().catch(() => { throw new ApiError(502, getWebMessages().errors.apiParse); });
-  if (!response.ok) throw new ApiError(response.status, typeof body?.error === "string" ? body.error : getWebMessages().errors.apiFailed);
+  if (!response.ok) {
+    throw new ApiError(
+      response.status,
+      typeof body?.error === "string" ? body.error : getWebMessages().errors.apiFailed,
+      { passwordRequired: Boolean(body?.passwordRequired) },
+    );
+  }
   return body as T;
 }
 
@@ -232,7 +244,7 @@ export const previewPublicLink = (
   id: string,
   options: { citations?: PublicCitationDisclosure; hideNotes?: boolean; allowCopy?: boolean; pinnedRevision?: number | null },
 ) =>
-  send<{ summary: PublicDisclosurePreviewSummary }>(
+  send<{ summary: PublicDisclosurePreviewSummary; document?: MindmapDocument }>(
     `/api/mindmaps/${encodeURIComponent(id)}/public-link/preview`,
     options,
     "POST",

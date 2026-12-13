@@ -293,10 +293,12 @@ const zh: EditorMessages = {
   },
   importModal: {
     title: "导入导图",
-    desc: "选择新版 XMind 工作簿（.xmind）、Loomind 备份（.json）、Markdown 或 OPML 大纲。确认导入后，文件内容将替换当前导图的全部画布。",
+    desc: "选择新版 XMind 工作簿（.xmind）、Office 文档（.docx / .pptx / .xlsx）、Loomind 备份（.json）、Markdown 或 OPML 大纲。确认导入后，文件内容将替换当前导图的全部画布。",
     chooseFile: "选择文件",
     reading: "正在读取文件…",
-    unsupported: "无法导入此格式。请选择 XMind、Loomind 备份、Markdown 或 OPML 文件。",
+    unsupported: "无法导入此格式。请选择 .xmind、.docx、.pptx、.xlsx、.json、.md 或 .opml 文件。",
+    legacyOfficeUnsupported: (ext: string, modernExt: string) =>
+      `暂不支持旧版二进制格式（${ext}），请先在 Office 或 LibreOffice 中另存为 ${modernExt} 后再导入。`,
     fileTooLarge: (mb: number) => `文件过大，超出 ${mb} MiB 导入上限。`,
     replaceConfirm: "导入将替换当前导图的全部画布。要保留当前内容，请先导出 Loomind 备份。继续导入？",
     confirmImport: "确认替换并导入",
@@ -305,6 +307,9 @@ const zh: EditorMessages = {
       `已解析 ${format.toUpperCase()} · ${units} 个章节/页/表 · ${passages} 条文本片段 · 预计导图大小 ${kb} KB`,
     officeSizeWarning: (mb: string) =>
       `生成的导图 JSON 约 ${mb} MB，超过云同步 4 MB 上限；请先拆分文档或只保留必要章节后再同步。`,
+    officeStructureLabel: "目标布局结构",
+    officeSheetsLabel: "导入工作表",
+    officeHeaderRowLabel: "表头行号",
     importError: (msg: string) => `导入失败：${msg}`,
   },
   exportModal: {
@@ -1308,10 +1313,12 @@ const en: EditorMessages = {
   },
   importModal: {
     title: "Import map",
-    desc: "Choose a modern XMind workbook (.xmind), a Loomind backup (.json), or a Markdown or OPML outline. Confirming replaces all sheets in this map.",
+    desc: "Choose a modern XMind workbook (.xmind), Office file (.docx, .pptx, .xlsx), Loomind backup (.json), or Markdown/OPML outline. Confirming replaces all sheets in this map.",
     chooseFile: "Choose file",
     reading: "Reading file…",
-    unsupported: "This format cannot be imported. Choose an XMind workbook, Loomind backup, Markdown or OPML file.",
+    unsupported: "This format cannot be imported. Choose .xmind, .docx, .pptx, .xlsx, .json, .md, or .opml.",
+    legacyOfficeUnsupported: (ext: string, modernExt: string) =>
+      `Legacy binary format (${ext}) is not supported directly. Save as ${modernExt} in Office or LibreOffice first.`,
     fileTooLarge: (mb: number) => `File is too large. Maximum import size is ${mb} MiB.`,
     replaceConfirm: "Importing replaces all sheets in this map. Export a Loomind backup first if you want to keep them. Continue?",
     confirmImport: "Confirm & Import",
@@ -1320,6 +1327,9 @@ const en: EditorMessages = {
       `Parsed ${format.toUpperCase()} · ${units} section/slide/sheet unit(s) · ${passages} passages · ~${kb} KB JSON`,
     officeSizeWarning: (mb: string) =>
       `Generated mind map JSON is ~${mb} MB, exceeding the 4 MB cloud sync cap. Split the file or trim sections before syncing.`,
+    officeStructureLabel: "Target structure",
+    officeSheetsLabel: "Sheets to import",
+    officeHeaderRowLabel: "Header row",
     importError: (msg: string) => `Import failed: ${msg}`,
   },
   exportModal: {
