@@ -14,7 +14,7 @@ import { handleBacklinks, handleKnowledgeSearch } from "./knowledge.js";
 import { runMaintenance } from "./maintenance.js";
 import { handleMindmapDirectory, handleNotifications, handleWorkspaceDirectory } from "./notifications.js";
 import { handleAccountEntitlements } from "./plans.js";
-import { managePublicLink, readPublicMap } from "./public-links.js";
+import { copyPublicMap, managePublicLink, previewPublicDisclosure, readPublicMap } from "./public-links.js";
 import { handleNodeReviews } from "./reviews.js";
 import { handleInboxInvite, handleInvite, handleShare } from "./sharing.js";
 import { handleDuplicateMindmap, handleWorkspace, handleWorkspaceBootstrap } from "./workspaces.js";
@@ -102,7 +102,19 @@ async function handle(request: Request, env: Env, metrics: RequestMetrics, ctx?:
   const url = new URL(request.url);
   const path = url.pathname;
   if (path.startsWith("/api/v1/")) return handleAgentApi(request, env, path, ctx);
-  if (path.startsWith("/api/public-maps/")) return readPublicMap(request, env, path.slice("/api/public-maps/".length), ctx);
+  if (path.startsWith("/api/public-maps/")) {
+    const rest = path.slice("/api/public-maps/".length);
+    const segments = rest.split("/");
+    if (segments.length === 2 && segments[1] === "copy") {
+      const session = await readCookie(request, env, sessionCookie);
+      const sessionEmail = typeof session?.email === "string" ? session.email : undefined;
+      return copyPublicMap(request, env, session?.sub, sessionEmail, segments[0]);
+    }
+    if (segments.length === 1) {
+      return readPublicMap(request, env, segments[0], ctx);
+    }
+    return json({ error: "接口不存在。" }, 404);
+  }
   if (path === "/api/tokens" || path.startsWith("/api/tokens/")) {
     const session = await readCookie(request, env, sessionCookie);
     const id = path === "/api/tokens" ? undefined : path.slice("/api/tokens/".length);
@@ -148,6 +160,9 @@ async function handle(request: Request, env: Env, metrics: RequestMetrics, ctx?:
     }
     if (segments[1] === "backlinks" && segments.length === 2) return handleBacklinks(request, env, session?.sub, segments[0]);
     if (segments[1] === "public-link" && segments.length === 2) return managePublicLink(request, env, session?.sub, segments[0]);
+    if (segments[1] === "public-link" && segments[2] === "preview" && segments.length === 3) {
+      return previewPublicDisclosure(request, env, session?.sub, segments[0]);
+    }
     if (segments[1] === "comments" && (segments.length === 2 || segments.length === 3 || segments.length === 5)) {
       return handleNodeReviews(request, env, session?.sub, session?.email, segments[0], segments[2], segments[3], segments[4]);
     }

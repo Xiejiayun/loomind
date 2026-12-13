@@ -22,7 +22,9 @@ const dynamicRoutes: Array<[RegExp, string]> = [
   [/^\/api\/mindmaps\/[^/]+\/comments\/[^/]+$/, "/api/mindmaps/:id/comments/:id"],
   [/^\/api\/mindmaps\/[^/]+\/revisions\/[^/]+$/, "/api/mindmaps/:id/revisions/:revision"],
   [/^\/api\/mindmaps\/[^/]+\/revisions\/[^/]+\/milestone$/, "/api/mindmaps/:id/revisions/:revision/milestone"],
+  [/^\/api\/mindmaps\/[^/]+\/public-link\/preview$/, "/api/mindmaps/:id/public-link/preview"],
   [/^\/api\/public-maps\/[^/]+$/, "/api/public-maps/:id"],
+  [/^\/api\/public-maps\/[^/]+\/copy$/, "/api/public-maps/:id/copy"],
   [/^\/api\/workspaces\/[^/]+$/, "/api/workspaces/:id"],
   [/^\/api\/workspaces\/[^/]+\/leave$/, "/api/workspaces/:id/leave"],
   [/^\/api\/workspaces\/[^/]+\/mindmaps$/, "/api/workspaces/:id/mindmaps"],
@@ -164,7 +166,7 @@ export class RequestMetrics {
   respond(response: Response): Response {
     const result = new Response(response.body, response);
     result.headers.set("X-Request-Id", this.requestId);
-    const etag = /^"([1-9]\d{0,14})(?:-[A-Za-z0-9-]+)?"$/.exec(response.headers.get("ETag") ?? "");
+    const etag = /^"([1-9]\d{0,14})(?:-[A-Za-z0-9_-]+)?"$/.exec(response.headers.get("ETag") ?? "");
     if (etag) this.version(Number(etag[1]));
     if (!this.finished) {
       this.finished = true;

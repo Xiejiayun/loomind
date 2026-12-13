@@ -444,6 +444,15 @@ export const ja: WebMessages = {
     protectedPlaceholder: "アクセスパスワード…",
     protectedUnlock: "ロック解除",
     protectedWrongPassword: "パスワードが正しくありません。再試行してください。",
+    publicDisclosureBadge: (policy: "legacy" | "none" | "metadata" | "excerpts") =>
+      policy === "none" ? "構造のみ公開 · 引用非表示"
+        : policy === "metadata" ? "出典メタデータのみ · 原文非表示"
+          : policy === "excerpts" ? "引用と抜粋を公開"
+            : "旧仕様の閲覧リンク",
+    publicCopyBtn: "自分のタスクとしてコピー",
+    publicCopyingBtn: "コピー中…",
+    publicCopySignInHint: "ログインすると公開範囲の内容を自分のワークスペースへコピーできます",
+    publicCopyError: "公開ブリーフのコピーに失敗しました。再試行してください。",
   },
   review: {
     title: "ノードコメント",
@@ -502,6 +511,19 @@ export const ja: WebMessages = {
     processing: "処理中…",
     publicUrl: "公開閲覧 URL",
     copyPublic: "閲覧リンクをコピー",
+    publicPolicyLabel: "引用の公開範囲",
+    publicPolicyNone: "引用を公開しない（推奨）",
+    publicPolicyMetadata: "出典メタデータのみ公開（原文抜粋を隠す）",
+    publicPolicyExcerpts: "引用と原文抜粋を公開",
+    publicPolicyLegacy: "旧仕様の動作を維持",
+    publicHideNotes: "トピックメモと発表者ノートを隠す",
+    publicAllowCopy: "ログイン読者に公開内容のコピーを許可",
+    publicPreviewBtn: "公開範囲をプレビュー",
+    publicPreviewLoading: "プレビューを計算中…",
+    publicPreviewSummary: (topics: number, notes: number, citations: number, quotes: number, stripped: number) =>
+      `匿名読者には ${topics} 件のトピック、${notes} 件のメモ、${citations} 件の引用（抜粋 ${quotes} 件）が配信され、サーバー側で ${stripped} 件の非公開項目が除外されます。`,
+    publicSaveControls: "公開設定を保存",
+    publicLegacyHint: "旧仕様のリンクです。明示的な公開ポリシーへ切り替えるか、いつでも無効化できます。",
     desc: (name) => `「${name}」の招待リンクを作成します。招待されたユーザーはログイン後に参加でき、リンクは 7 日間有効です。`,
     roleAria: "招待権限",
     editorDesc: "内容の閲覧と編集が可能",

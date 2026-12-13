@@ -444,6 +444,15 @@ export const fr: WebMessages = {
     protectedPlaceholder: "Mot de passe d'accès…",
     protectedUnlock: "Déverrouiller",
     protectedWrongPassword: "Mot de passe incorrect. Veuillez réessayer.",
+    publicDisclosureBadge: (policy: "legacy" | "none" | "metadata" | "excerpts") =>
+      policy === "none" ? "Structure uniquement · Citations masquées"
+        : policy === "metadata" ? "Métadonnées des sources · Extraits masqués"
+          : policy === "excerpts" ? "Citations et extraits publiés"
+            : "Ancien lien en lecture seule",
+    publicCopyBtn: "Copier comme ma tâche",
+    publicCopyingBtn: "Copie en cours…",
+    publicCopySignInHint: "Connectez-vous pour copier cette vue publiée dans votre espace",
+    publicCopyError: "Impossible de copier le brief public. Réessayez.",
   },
   review: {
     title: "Commentaires",
@@ -502,6 +511,19 @@ export const fr: WebMessages = {
     processing: "Traitement…",
     publicUrl: "Lien de consultation public",
     copyPublic: "Copier le lien public",
+    publicPolicyLabel: "Divulgation des citations",
+    publicPolicyNone: "Aucune citation (recommandé)",
+    publicPolicyMetadata: "Métadonnées uniquement (masquer les extraits)",
+    publicPolicyExcerpts: "Citations avec extraits",
+    publicPolicyLegacy: "Comportement d'ancien lien",
+    publicHideNotes: "Masquer les notes des sujets et du présentateur",
+    publicAllowCopy: "Autoriser les lecteurs connectés à copier la vue publiée",
+    publicPreviewBtn: "Aperçu de divulgation",
+    publicPreviewLoading: "Calcul de l'aperçu…",
+    publicPreviewSummary: (topics: number, notes: number, citations: number, quotes: number, stripped: number) =>
+      `Les lecteurs anonymes recevront ${topics} sujets, ${notes} notes, ${citations} citations (${quotes} extraits) ; ${stripped} éléments privés retirés côté serveur.`,
+    publicSaveControls: "Enregistrer les réglages",
+    publicLegacyHint: "Cet ancien lien conserve sa portée initiale. Basculez vers une politique explicite ou révoquez-le à tout moment.",
     desc: (name) => `Créez un lien d'invitation pour « ${name} ». Valide 7 jours et révocable à tout moment.`,
     roleAria: "Autorisation d'invitation",
     editorDesc: "Consulter et modifier",

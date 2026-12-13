@@ -7,6 +7,7 @@ import {
   listDirectShares,
   listShareMembers,
   listShares,
+  previewPublicLink,
   publicLink,
   removeShareMember,
   revokeDirectShare,
@@ -14,6 +15,8 @@ import {
   updateShareMemberRole,
   type CreatedShare,
   type DirectShareSummary,
+  type PublicCitationDisclosure,
+  type PublicDisclosurePreviewSummary,
   type ShareMember,
   type ShareSummary,
 } from "./api.js";
@@ -40,26 +43,94 @@ function LinkField({ id, label, copyLabel, url }: { id: string; label: string; c
 function PublicLinkControls({ id }: { id: string }) {
   const { t } = useI18n();
   const [token, setToken] = useState<string | null>();
+  const [citations, setCitations] = useState<PublicCitationDisclosure>("none");
+  const [savedCitations, setSavedCitations] = useState<PublicCitationDisclosure>("legacy");
+  const [hideNotes, setHideNotes] = useState(false);
+  const [allowCopy, setAllowCopy] = useState(false);
+  const [savedHideNotes, setSavedHideNotes] = useState(false);
+  const [savedAllowCopy, setSavedAllowCopy] = useState(false);
+  const [preview, setPreview] = useState<PublicDisclosurePreviewSummary | null>(null);
+  const [previewBusy, setPreviewBusy] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [confirmDisable, setConfirmDisable] = useState(false);
+
   useEffect(() => {
     let active = true;
     setError("");
-    void publicLink(id, "GET").then((value) => { if (active) setToken(value.token); }).catch((reason) => {
+    setPreview(null);
+    void publicLink(id, "GET").then((value) => {
+      if (!active) return;
+      setToken(value.token);
+      if (value.token && value.controls) {
+        setCitations(value.controls.citations);
+        setSavedCitations(value.controls.citations);
+        setHideNotes(value.controls.hideNotes);
+        setSavedHideNotes(value.controls.hideNotes);
+        setAllowCopy(value.controls.allowCopy);
+        setSavedAllowCopy(value.controls.allowCopy);
+      } else {
+        setCitations("none");
+        setSavedCitations("none");
+        setHideNotes(false);
+        setSavedHideNotes(false);
+        setAllowCopy(false);
+        setSavedAllowCopy(false);
+      }
+    }).catch((reason) => {
       if (active) setError(reason instanceof Error ? reason.message : t.shareDialog.listError);
     });
     return () => { active = false; };
   }, [id, attempt, t.shareDialog.listError]);
+
   async function performChange(method: "PUT" | "DELETE") {
     if (busy) return;
     setBusy(true);
     setError("");
-    try { setToken((await publicLink(id, method)).token); }
-    catch (reason) { setToken(undefined); setError(reason instanceof Error ? reason.message : t.shareDialog.listError); }
-    finally { setBusy(false); }
+    try {
+      const next = method === "PUT"
+        ? await publicLink(id, "PUT", { citations, hideNotes, allowCopy })
+        : await publicLink(id, "DELETE");
+      setToken(next.token);
+      if (next.token && next.controls) {
+        setCitations(next.controls.citations);
+        setSavedCitations(next.controls.citations);
+        setHideNotes(next.controls.hideNotes);
+        setSavedHideNotes(next.controls.hideNotes);
+        setAllowCopy(next.controls.allowCopy);
+        setSavedAllowCopy(next.controls.allowCopy);
+      } else if (method === "DELETE") {
+        setCitations("none");
+        setSavedCitations("none");
+        setHideNotes(false);
+        setSavedHideNotes(false);
+        setAllowCopy(false);
+        setSavedAllowCopy(false);
+        setPreview(null);
+      }
+    } catch (reason) {
+      if (method === "DELETE") setToken(undefined);
+      setError(reason instanceof Error ? reason.message : t.shareDialog.listError);
+    } finally {
+      setBusy(false);
+    }
   }
+
+  async function loadPreview() {
+    if (previewBusy || busy) return;
+    setPreviewBusy(true);
+    setError("");
+    try {
+      const res = await previewPublicLink(id, { citations, hideNotes, allowCopy });
+      setPreview(res.summary);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : t.shareDialog.listError);
+    } finally {
+      setPreviewBusy(false);
+    }
+  }
+
   function handleToggle() {
     if (busy || token === undefined) return;
     if (token) {
@@ -68,11 +139,93 @@ function PublicLinkControls({ id }: { id: string }) {
     }
     void performChange("PUT");
   }
+
+  const controlsDirty = Boolean(
+    token && (citations !== savedCitations || hideNotes !== savedHideNotes || allowCopy !== savedAllowCopy),
+  );
+  const strippedTotal = preview
+    ? preview.strippedNotes + preview.strippedCitations + preview.strippedQuotes +
+      preview.strippedCrossMapLinks + preview.strippedTaskOwners + preview.strippedSourceTasks
+    : 0;
+
   return <section className="lm-public-link" aria-labelledby="lm-public-link-title">
     <h3 id="lm-public-link-title">{t.shareDialog.publicTitle}</h3><p className="lm-modal-description">{t.shareDialog.publicDesc}</p>
+    {token && savedCitations === "legacy" && (
+      <p className="lm-share-notice" role="status">{t.shareDialog.publicLegacyHint}</p>
+    )}
+    <div className="lm-public-disclosure-controls">
+      <label className="lm-public-policy-field" htmlFor="lm-public-citations">
+        <span>{t.shareDialog.publicPolicyLabel}</span>
+        <select
+          id="lm-public-citations"
+          value={citations}
+          disabled={busy || token === undefined}
+          onChange={(e) => {
+            setCitations(e.target.value as PublicCitationDisclosure);
+            setPreview(null);
+          }}
+        >
+          {savedCitations === "legacy" && token && (
+            <option value="legacy">{t.shareDialog.publicPolicyLegacy}</option>
+          )}
+          <option value="none">{t.shareDialog.publicPolicyNone}</option>
+          <option value="metadata">{t.shareDialog.publicPolicyMetadata}</option>
+          <option value="excerpts">{t.shareDialog.publicPolicyExcerpts}</option>
+        </select>
+      </label>
+      <label className="lm-public-checkbox">
+        <input
+          type="checkbox"
+          checked={hideNotes}
+          disabled={busy || token === undefined}
+          onChange={(e) => {
+            setHideNotes(e.target.checked);
+            setPreview(null);
+          }}
+        />
+        <span>{t.shareDialog.publicHideNotes}</span>
+      </label>
+      <label className="lm-public-checkbox">
+        <input
+          type="checkbox"
+          checked={allowCopy}
+          disabled={busy || token === undefined}
+          onChange={(e) => {
+            setAllowCopy(e.target.checked);
+            setPreview(null);
+          }}
+        />
+        <span>{t.shareDialog.publicAllowCopy}</span>
+      </label>
+      {preview && (
+        <p className="lm-public-preview-summary" role="status">
+          {t.shareDialog.publicPreviewSummary(
+            preview.topicCount,
+            preview.noteCount,
+            preview.citationCount,
+            preview.quoteCount,
+            strippedTotal,
+          )}
+        </p>
+      )}
+    </div>
     {token && <LinkField key={token} id="lm-public-url" label={t.shareDialog.publicUrl} copyLabel={t.shareDialog.copyPublic} url={`${location.origin}/view/${id}#${token}`}/>}
     {error ? <><p className="lm-form-error" role="alert">{error}</p><button type="button" className="lm-secondary-button" onClick={() => setAttempt((value) => value + 1)}>{t.common.retry}</button></>
-      : <button type="button" className="lm-secondary-button" disabled={busy || token === undefined} onClick={handleToggle}>{token ? t.shareDialog.disablePublic : t.shareDialog.enablePublic}</button>}
+      : (
+        <div className="lm-public-link-actions">
+          <button type="button" className="lm-secondary-button" disabled={busy || previewBusy || token === undefined} onClick={() => void loadPreview()}>
+            {previewBusy ? t.shareDialog.publicPreviewLoading : t.shareDialog.publicPreviewBtn}
+          </button>
+          {controlsDirty && (
+            <button type="button" className="lm-primary-button" disabled={busy} onClick={() => void performChange("PUT")}>
+              {t.shareDialog.publicSaveControls}
+            </button>
+          )}
+          <button type="button" className="lm-secondary-button" disabled={busy || token === undefined} onClick={handleToggle}>
+            {token ? t.shareDialog.disablePublic : t.shareDialog.enablePublic}
+          </button>
+        </div>
+      )}
     <ConfirmDialog
       open={confirmDisable}
       eyebrow="PUBLIC LINK"

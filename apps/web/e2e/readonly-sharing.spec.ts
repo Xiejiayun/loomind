@@ -85,7 +85,7 @@ test("public and invited viewers follow saved edits; revoking the public link ke
     await test.step("Check that the visible reader issues conditional reads", async () => {
       await expect.poll(() => guest.evaluate(() => document.visibilityState)).toBe("visible");
       const request = await guest.waitForRequest((request) => request.url().endsWith(`/api/public-maps/${mapId}`) && Boolean(request.headers()["if-none-match"]), { timeout: 20_000 });
-      expect(await request.headerValue("If-None-Match")).toMatch(/^"\d+"$/);
+      expect(await request.headerValue("If-None-Match")).toMatch(/^"\d+(?:-[A-Za-z0-9_-]+)?"$/);
     });
 
     await topic(writer, "First proposal").dblclick();

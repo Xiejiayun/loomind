@@ -141,7 +141,37 @@ export async function seedCloud(owner: string, id: string, revision: number, che
 
 export type ViewAccess = { owner: string } | { token: string; password?: string };
 
-export async function readViewSnapshot(id: string, access: ViewAccess, revision: number, signal: AbortSignal) {
+export interface PublicViewMeta {
+  citations: "legacy" | "none" | "metadata" | "excerpts";
+  hideNotes: boolean;
+  allowCopy: boolean;
+  pinnedRevision: number | null;
+}
+
+function parsePublicViewMeta(raw: unknown): PublicViewMeta | undefined {
+  const rec = asRecord(raw);
+  if (!rec) return undefined;
+  const citations = rec.citations === "none" || rec.citations === "metadata" || rec.citations === "excerpts" || rec.citations === "legacy"
+    ? rec.citations
+    : "legacy";
+  const pinnedRevision = typeof rec.pinnedRevision === "number" && Number.isInteger(rec.pinnedRevision) && rec.pinnedRevision > 0
+    ? rec.pinnedRevision
+    : null;
+  return {
+    citations,
+    hideNotes: Boolean(rec.hideNotes),
+    allowCopy: Boolean(rec.allowCopy),
+    pinnedRevision,
+  };
+}
+
+export async function readViewSnapshot(
+  id: string,
+  access: ViewAccess,
+  revision: number,
+  signal: AbortSignal,
+  etag?: string,
+) {
   const member = "owner" in access;
   if (!MAP_ID.test(id) || (!member && !access.token)) throw new CloudError(404, getWebMessages().editorWorkspace.mapUnavailable);
   const headers = new Headers({
@@ -149,17 +179,25 @@ export async function readViewSnapshot(id: string, access: ViewAccess, revision:
     ...(member ? { [OWNER_HEADER]: access.owner, ...dbBookmarkHeaders() } : { Authorization: `Bearer ${access.token}` }),
     ...(!member && access.password ? { "X-Loomind-Share-Password": access.password } : {}),
   });
-  if (revision) headers.set("If-None-Match", `"${revision}"`);
+  if (revision) headers.set("If-None-Match", etag ?? `"${revision}"`);
   const response = await fetch(`/api/${member ? "mindmaps" : "public-maps"}/${id}`, {
     headers, credentials: member ? "same-origin" : "omit", cache: "no-store", referrerPolicy: "no-referrer",
     signal: AbortSignal.any([signal, AbortSignal.timeout(DOCUMENT_TIMEOUT_MS)]),
   });
   if (member) captureDbBookmark(response);
-  if (response.status === 304 && revision) return null;
+  if (response.status === 304 && (etag || revision)) return null;
   if (!response.ok) throw new CloudError(response.status, getWebMessages().editorWorkspace.readSharedError);
-  const snapshot = parseCloudDraft(await response.json());
+  const rawBody: unknown = await response.json();
+  const snapshot = parseCloudDraft(rawBody);
   if (!snapshot.document) throw new CloudError(404, getWebMessages().editorWorkspace.mapUnavailable);
-  return { revision: snapshot.revision, document: snapshot.document };
+  const bodyRec = asRecord(rawBody);
+  const publicMeta = !member ? parsePublicViewMeta(bodyRec?.publicMeta) : undefined;
+  return {
+    revision: snapshot.revision,
+    document: snapshot.document,
+    etag: response.headers.get("ETag") ?? undefined,
+    publicMeta,
+  };
 }
 
 export async function writeCloud(owner: string, id: string, revision: number, document: MindmapDocument, workspaceId?: string | null, checkpoint?: LiveCheckpoint): Promise<number> {

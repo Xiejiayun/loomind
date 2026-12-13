@@ -32,6 +32,8 @@ describe("explicit Analytics Engine metrics", () => {
     ["/api/shares/direct", "/api/shares/direct"],
     ["/api/shares/direct/invite-id", "/api/shares/direct/:id"],
     ["/api/public-maps/private-id", "/api/public-maps/:id"],
+    ["/api/public-maps/private-id/copy", "/api/public-maps/:id/copy"],
+    ["/api/mindmaps/private-id/public-link/preview", "/api/mindmaps/:id/public-link/preview"],
     ["/api/workspaces/private-id", "/api/workspaces/:id"],
     ["/api/workspaces/private-id/leave", "/api/workspaces/:id/leave"],
     ["/api/workspaces/private-id/templates/template-id/copies", "/api/workspaces/:id/templates/:id/copies"],

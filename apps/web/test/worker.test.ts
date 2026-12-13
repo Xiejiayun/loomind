@@ -188,6 +188,10 @@ beforeAll(async () => {
   for (const statement of splitSql(teamCollabMigration)) {
     await platform.env.DB.prepare(statement).run();
   }
+  const publicDisclosureMigration = await readFile(new URL("../migrations/0031_public_disclosure_and_copy.sql", import.meta.url), "utf8");
+  for (const statement of splitSql(publicDisclosureMigration)) {
+    await platform.env.DB.prepare(statement).run();
+  }
   expect(await platform.env.DB.prepare("SELECT COUNT(*) AS count FROM ai_usage_daily WHERE bucket_key LIKE 'voice:%'").first<number>("count")).toBe(0);
   expect(await platform.env.DB.prepare("SELECT request_count FROM ai_usage_daily WHERE bucket_key = 'sub:keep-me' AND day_utc = '2026-12-01'").first<number>("request_count")).toBe(2);
   expect(await platform.env.DB.prepare("SELECT request_count FROM ai_usage_daily WHERE bucket_key = 'search:tavily' AND day_utc = '2026-12-01'").first<number>("request_count")).toBe(4);

@@ -444,6 +444,15 @@ export const pt: WebMessages = {
     protectedPlaceholder: "Senha de acesso…",
     protectedUnlock: "Desbloquear",
     protectedWrongPassword: "Senha incorreta. Tente novamente.",
+    publicDisclosureBadge: (policy: "legacy" | "none" | "metadata" | "excerpts") =>
+      policy === "none" ? "Somente estrutura · Citações ocultas"
+        : policy === "metadata" ? "Metadados de fontes · Trechos ocultos"
+          : policy === "excerpts" ? "Citações e trechos divulgados"
+            : "Link legado somente leitura",
+    publicCopyBtn: "Copiar como minha tarefa",
+    publicCopyingBtn: "Copiando…",
+    publicCopySignInHint: "Entre para copiar a visualização divulgada para seu espaço",
+    publicCopyError: "Falha ao copiar o brief público. Tente novamente.",
   },
   review: {
     title: "Comentários",
@@ -502,6 +511,19 @@ export const pt: WebMessages = {
     processing: "Processando…",
     publicUrl: "Endereço público de visualização",
     copyPublic: "Copiar link público",
+    publicPolicyLabel: "Divulgação de citações",
+    publicPolicyNone: "Sem citações (recomendado)",
+    publicPolicyMetadata: "Apenas metadados de fontes (ocultar trechos)",
+    publicPolicyExcerpts: "Citações com trechos",
+    publicPolicyLegacy: "Comportamento de link legado",
+    publicHideNotes: "Ocultar notas de tópicos e do apresentador",
+    publicAllowCopy: "Permitir que leitores autenticados copiem a visualização divulgada",
+    publicPreviewBtn: "Pré-visualizar divulgação",
+    publicPreviewLoading: "Calculando pré-visualização…",
+    publicPreviewSummary: (topics: number, notes: number, citations: number, quotes: number, stripped: number) =>
+      `Leitores anônimos receberão ${topics} tópicos, ${notes} notas, ${citations} citações (${quotes} trechos); ${stripped} itens privados removidos no servidor.`,
+    publicSaveControls: "Salvar configurações",
+    publicLegacyHint: "Este é um link legado mantendo o escopo original. Altere para uma política explícita ou revogue quando quiser.",
     desc: (name) => `Crie um link de convite para "${name}". Válido por 7 dias e revogável a qualquer momento.`,
     roleAria: "Permissão do convite",
     editorDesc: "Ver e editar conteúdo",

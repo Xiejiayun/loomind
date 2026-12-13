@@ -444,6 +444,15 @@ export const zhTW: WebMessages = {
     protectedPlaceholder: "存取密碼…",
     protectedUnlock: "解鎖",
     protectedWrongPassword: "存取密碼不正確，請重試。",
+    publicDisclosureBadge: (policy: "legacy" | "none" | "metadata" | "excerpts") =>
+      policy === "none" ? "僅公開結構 · 隱藏引文"
+        : policy === "metadata" ? "公開來源中繼資料 · 隱藏原句"
+          : policy === "excerpts" ? "公開引文節選"
+            : "舊版唯讀連結",
+    publicCopyBtn: "複製為我的任務",
+    publicCopyingBtn: "正在複製…",
+    publicCopySignInHint: "登入後將此公開簡報的已揭露內容複製到我的工作區",
+    publicCopyError: "複製公開簡報失敗，請重試。",
   },
   review: {
     title: "節點評論",
@@ -502,6 +511,19 @@ export const zhTW: WebMessages = {
     processing: "正在處理…",
     publicUrl: "公開檢視網址",
     copyPublic: "複製唯讀連結",
+    publicPolicyLabel: "引文揭露範圍",
+    publicPolicyNone: "不揭露引文（建議）",
+    publicPolicyMetadata: "僅揭露來源與定位（隱藏原句）",
+    publicPolicyExcerpts: "揭露引文與原句節選",
+    publicPolicyLegacy: "舊版行為（保持相容）",
+    publicHideNotes: "隱藏節點備註與講者備註",
+    publicAllowCopy: "允許登入讀者「複製為我的任務」（僅複製已揭露內容）",
+    publicPreviewBtn: "預覽揭露範圍",
+    publicPreviewLoading: "正在計算預覽…",
+    publicPreviewSummary: (topics: number, notes: number, citations: number, quotes: number, stripped: number) =>
+      `匿名讀者將看到 ${topics} 個主題、${notes} 條備註、${citations} 條引文（含 ${quotes} 條原句）；伺服器端已移除 ${stripped} 項私有欄位。`,
+    publicSaveControls: "儲存揭露設定",
+    publicLegacyHint: "目前為舊版連結，保持原揭露行為；你可主動切換為明確揭露策略或撤銷。",
     desc: (name) => `為「${name}」建立邀請連結。受邀者登入後即可加入；連結 7 天有效，隨時可撤銷。`,
     roleAria: "邀請權限",
     editorDesc: "檢視並修改內容",

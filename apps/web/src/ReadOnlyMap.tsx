@@ -2,11 +2,12 @@ import "./editor-styles.css";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { LocalImmerSyncAdapter, type MindmapDocument, type SyncAdapter } from "@mindmap/core";
 import { MindmapEditor, type AiChatPersistence, type DecisionTaskEvent, type LeftPanelMode } from "@mindmap/editor";
-import { CloudError, readViewSnapshot, type ViewAccess } from "./drafts/cloud.js";
+import { ApiError, copyPublicMap } from "./api.js";
+import { CloudError, readViewSnapshot, type PublicViewMeta, type ViewAccess } from "./drafts/cloud.js";
 import { mapTitle } from "./drafts/shared.js";
 import { createSavedDocumentRevisionTracker } from "./sources/saved-document-revision.js";
 import { useI18n } from "./i18n.js";
-import { AppLink } from "./navigation.js";
+import { AppLink, navigate } from "./navigation.js";
 import { Brand, type UiTheme } from "./ui.js";
 
 function readOnlySource(doc: MindmapDocument) {
@@ -40,11 +41,14 @@ export function ReadOnlyMap({ id, access, theme, navigation, leftPanel, onLeftPa
   const [passwordDraft, setPasswordDraft] = useState("");
   const [passwordAttempt, setPasswordAttempt] = useState(0);
   const [passwordError, setPasswordError] = useState(false);
-  const [view, setView] = useState<{ adapter: SyncAdapter; title: string } | null>(null);
+  const [view, setView] = useState<{ adapter: SyncAdapter; title: string; publicMeta?: PublicViewMeta } | null>(null);
   const [status, setStatus] = useState<"loading" | "ready" | "retrying" | "unavailable" | "password">("loading");
+  const [copyBusy, setCopyBusy] = useState(false);
+  const [copyError, setCopyError] = useState("");
   useEffect(() => {
     const controller = new AbortController();
     let revision = 0;
+    let etag: string | undefined;
     let live: ReturnType<typeof readOnlySource> | undefined;
     let timer: number | undefined;
     let pending = false;
@@ -62,6 +66,7 @@ export function ReadOnlyMap({ id, access, theme, navigation, leftPanel, onLeftPa
           owner !== undefined ? { owner } : { token: token ?? "", ...(sharePassword ? { password: sharePassword } : {}) },
           revision,
           controller.signal,
+          etag,
         );
         if (ended) return;
         if (next) {
@@ -70,7 +75,8 @@ export function ReadOnlyMap({ id, access, theme, navigation, leftPanel, onLeftPa
           if (live) live.refresh(next.document);
           else live = readOnlySource(next.document);
           revision = next.revision;
-          setView({ adapter: live.adapter, title: mapTitle(next.document) });
+          etag = next.etag;
+          setView({ adapter: live.adapter, title: mapTitle(next.document), publicMeta: next.publicMeta });
         }
         setPasswordError(false);
         setStatus("ready");
@@ -142,10 +148,29 @@ export function ReadOnlyMap({ id, access, theme, navigation, leftPanel, onLeftPa
   if (status === "unavailable") return <div className="lm-not-found"><h1>{t.editorWorkspace.cannotOpenShared}</h1>
     <p role="alert">{t.editorWorkspace.mapUnavailable}</p><AppLink href={owner ? "/app" : "/"} className="lm-primary-button">{owner ? t.notFound.backToWorkspace : t.login.backHome}</AppLink></div>;
   if (!view) return <div className="lm-loading" role="status">{status === "retrying" ? t.editorWorkspace.retrying : t.editorWorkspace.loadingShared}</div>;
+  async function handleCopyAsMyTask() {
+    if (!token || copyBusy) return;
+    setCopyBusy(true);
+    setCopyError("");
+    try {
+      const copied = await copyPublicMap(id, token, sharePassword ? { password: sharePassword } : undefined);
+      navigate(`/app/mindmaps/${copied.id}`);
+    } catch (reason) {
+      if (reason instanceof ApiError && reason.status === 401) {
+        const returnTo = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+        navigate(`/login?next=${encodeURIComponent(returnTo)}`);
+        return;
+      }
+      setCopyError(reason instanceof Error ? reason.message : t.editorWorkspace.publicCopyError);
+    } finally {
+      setCopyBusy(false);
+    }
+  }
+
   return <div className="lm-editor-host lm-viewer-editor">
-    {(status === "retrying" || listError) && (
+    {(status === "retrying" || listError || copyError) && (
       <div className="lm-editor-alerts">
-        <div className="lm-editor-error" role="status">{status === "retrying" ? t.editorWorkspace.retrying : listError}</div>
+        <div className="lm-editor-error" role="status">{status === "retrying" ? t.editorWorkspace.retrying : (copyError || listError)}</div>
       </div>
     )}
     <MindmapEditor adapter={view.adapter} chromeTheme={theme} readOnly leftPanel={leftPanel} onLeftPanelChange={onLeftPanelChange} chatPersistence={chatPersistence}
@@ -153,7 +178,24 @@ export function ReadOnlyMap({ id, access, theme, navigation, leftPanel, onLeftPa
       getSavedDocumentRevision={savedDocumentRevision.getRevision}
       initialDecisionBriefOpen={Boolean(owner && view.adapter.getDocument().sheets.find((sheet) => sheet.id === view.adapter.getDocument().activeSheetId)?.sourceTask)}
       accountControl={<div className="lm-editor-navigation">{navigation ? navigation(view.title) : <><Brand to="/" compact/><span className="lm-editor-map-title" title={view.title}>{view.title}</span></>}
-        <span className="lm-editor-viewer-label" title={t.editorWorkspace.readonlyBanner}>{t.common.readOnly}</span></div>}/>
+        <span className="lm-editor-viewer-label" title={t.editorWorkspace.readonlyBanner}>{t.common.readOnly}</span>
+        {view.publicMeta && (
+          <span className="lm-editor-viewer-label lm-public-disclosure-pill">
+            {t.editorWorkspace.publicDisclosureBadge(view.publicMeta.citations)}
+          </span>
+        )}
+        {!owner && token && view.publicMeta?.allowCopy && (
+          <button
+            type="button"
+            className="lm-primary-button lm-public-copy-btn"
+            disabled={copyBusy}
+            title={t.editorWorkspace.publicCopySignInHint}
+            onClick={() => void handleCopyAsMyTask()}
+          >
+            {copyBusy ? t.editorWorkspace.publicCopyingBtn : t.editorWorkspace.publicCopyBtn}
+          </button>
+        )}
+      </div>}/>
     {children}
   </div>;
 }

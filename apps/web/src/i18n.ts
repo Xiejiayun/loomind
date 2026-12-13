@@ -431,6 +431,15 @@ const zh: WebMessages = {
     protectedPlaceholder: "访问密码…",
     protectedUnlock: "解锁",
     protectedWrongPassword: "访问密码不正确，请重试。",
+    publicDisclosureBadge: (policy: "legacy" | "none" | "metadata" | "excerpts") =>
+      policy === "none" ? "仅公开结构 · 隐藏引文"
+        : policy === "metadata" ? "公开来源元数据 · 隐藏原句"
+          : policy === "excerpts" ? "公开引文节选"
+            : "旧版只读链接",
+    publicCopyBtn: "复制为我的任务",
+    publicCopyingBtn: "正在复制…",
+    publicCopySignInHint: "登录后将此公开简报的已披露内容复制到我的工作区",
+    publicCopyError: "复制公开简报失败，请重试。",
   },
   review: {
     title: "节点评论", hint: "只有导图成员能看到评论和发言者的账号邮箱。公开链接、导出文件和版本历史均不包含评论。",
@@ -470,6 +479,19 @@ const zh: WebMessages = {
     processing: "正在处理…",
     publicUrl: "公开查看地址",
     copyPublic: "复制只读链接",
+    publicPolicyLabel: "引文披露范围",
+    publicPolicyNone: "不披露引文（推荐）",
+    publicPolicyMetadata: "仅披露来源与定位（隐藏原句）",
+    publicPolicyExcerpts: "披露引文与原句节选",
+    publicPolicyLegacy: "旧版行为（保持兼容）",
+    publicHideNotes: "隐藏节点备注与演讲者备注",
+    publicAllowCopy: "允许登录读者“复制为我的任务”（仅复制已披露内容）",
+    publicPreviewBtn: "预览披露范围",
+    publicPreviewLoading: "正在计算预览…",
+    publicPreviewSummary: (topics: number, notes: number, citations: number, quotes: number, stripped: number) =>
+      `匿名读者将看到 ${topics} 个主题、${notes} 条备注、${citations} 条引文（含 ${quotes} 条原句）；服务端已移除 ${stripped} 项私有字段。`,
+    publicSaveControls: "保存披露设置",
+    publicLegacyHint: "当前为旧版链接，保持原披露行为；你可以主动切换到明确披露策略或撤销。",
     desc: (name: string) => `为「${name}」创建邀请链接。受邀者登录后即可加入；链接 7 天有效，随时可撤销。`,
     roleAria: "邀请权限",
     editorDesc: "查看并修改内容",
@@ -1142,6 +1164,15 @@ const en: WebMessages = {
     protectedPlaceholder: "Access password…",
     protectedUnlock: "Unlock",
     protectedWrongPassword: "Incorrect password. Please try again.",
+    publicDisclosureBadge: (policy: "legacy" | "none" | "metadata" | "excerpts") =>
+      policy === "none" ? "Structure only · Citations hidden"
+        : policy === "metadata" ? "Source metadata · Excerpts hidden"
+          : policy === "excerpts" ? "Citations & excerpts disclosed"
+            : "Legacy read-only link",
+    publicCopyBtn: "Copy as my task",
+    publicCopyingBtn: "Copying…",
+    publicCopySignInHint: "Sign in to copy the disclosed brief into your workspace",
+    publicCopyError: "Failed to copy public brief. Please try again.",
   },
   review: {
     title: "Node comments", hint: "Only map members see comments and authors’ account emails. Public links, exported files and map history do not include comments.",
@@ -1181,6 +1212,19 @@ const en: WebMessages = {
     processing: "Processing…",
     publicUrl: "Public viewing address",
     copyPublic: "Copy read-only link",
+    publicPolicyLabel: "Citation disclosure",
+    publicPolicyNone: "No citations (recommended)",
+    publicPolicyMetadata: "Source metadata only (hide excerpts)",
+    publicPolicyExcerpts: "Citations with excerpts",
+    publicPolicyLegacy: "Legacy link behavior",
+    publicHideNotes: "Hide topic notes & speaker notes",
+    publicAllowCopy: "Allow signed-in readers to copy disclosed view as their own task",
+    publicPreviewBtn: "Preview disclosure",
+    publicPreviewLoading: "Calculating preview…",
+    publicPreviewSummary: (topics: number, notes: number, citations: number, quotes: number, stripped: number) =>
+      `Anonymous readers will receive ${topics} topics, ${notes} notes, ${citations} citations (${quotes} excerpts); ${stripped} private items stripped server-side.`,
+    publicSaveControls: "Save disclosure settings",
+    publicLegacyHint: "This is a legacy link keeping its original scope. Switch to an explicit disclosure policy or revoke anytime.",
     desc: (name: string) =>
       `Create an invite link for "${name}". Recipients can join after signing in; links expire in 7 days and can be revoked anytime.`,
     roleAria: "Invite permission",
