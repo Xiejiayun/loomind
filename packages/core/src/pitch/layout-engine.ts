@@ -48,6 +48,55 @@ export interface PitchRect {
   hIn: number;
 }
 
+export interface ComputedQuoteLayout {
+  markRect: PitchRect;
+  verbatim: ComputedPitchTextBox;
+  attribution: ComputedPitchTextBox;
+  implication?: ComputedPitchTextBox;
+  evidenceRect?: PitchRect;
+}
+
+export interface ComputedCalloutLayout {
+  label: ComputedPitchTextBox;
+  content: ComputedPitchTextBox;
+  evidenceRect?: PitchRect;
+}
+
+export interface ComputedTimelineItem {
+  sourceIndex: number;
+  rect: PitchRect;
+  stepRect: PitchRect;
+  meta?: ComputedPitchTextBox;
+  title: ComputedPitchTextBox;
+  detail: ComputedPitchTextBox;
+  owner?: ComputedPitchTextBox;
+  evidenceRect?: PitchRect;
+}
+
+export interface ComputedSubtreeLayout {
+  diagramRect: PitchRect;
+  caption?: ComputedPitchTextBox;
+}
+
+export interface ComputedQuadrantLayout {
+  cells: PitchRect[];
+  yAxisHigh: ComputedPitchTextBox;
+  yAxisLow: ComputedPitchTextBox;
+  xAxisLeft: ComputedPitchTextBox;
+  xAxisRight: ComputedPitchTextBox;
+  quadrantItems: Array<{
+    pos: "q1" | "q2" | "q3" | "q4";
+    heading: ComputedPitchTextBox;
+    bodyRect: PitchRect;
+    items: Array<{
+      sourceIndex: number;
+      label: ComputedPitchTextBox;
+      rationale?: ComputedPitchTextBox;
+    }>;
+    omittedSourceIndices: number[];
+  }>;
+}
+
 export interface ComputedBlockRect {
   blockId: string;
   /** Original slide.blocks position; IDs need not be unique. */
@@ -58,8 +107,18 @@ export interface ComputedBlockRect {
   itemRects?: PitchRect[];
   /** Display-only content; source indexes always address the original slide. */
   contentLayout?: ComputedDenseContent;
-  /** Shared chart/equation media and annotation regions; image framing is separate. */
+  /** Shared chart/equation/image media and annotation regions. */
   mediaLayout?: ComputedPitchMediaLayout;
+  /** Shared quote block slot geometry. */
+  quoteLayout?: ComputedQuoteLayout;
+  /** Shared callout block slot geometry. */
+  calloutLayout?: ComputedCalloutLayout;
+  /** Shared timeline milestone card geometry. */
+  timelineLayout?: ComputedTimelineItem[];
+  /** Shared subtree diagram and caption geometry. */
+  subtreeLayout?: ComputedSubtreeLayout;
+  /** Shared quadrant axis and cell geometry. */
+  quadrantLayout?: ComputedQuadrantLayout;
   excerptCueRect?: PitchRect;
 }
 
@@ -1111,11 +1170,15 @@ function layoutDenseCards(source: CardsSlideBlock, candidate: CardsSlideBlock, r
     }
     let metric: ComputedCardItem["metric"];
     if (item.metric && !cover) {
-      const available = bottom - y - titleLine - bodyLine - 12;
+      // Reserve primary metric room before secondary prose so short KPI values
+      // are never omitted while body text still has lines; keep title + floor >= 15pt.
+      const kpiReserveBody = kpi ? 0 : bodyLine + 6;
+      const available = Math.max(0, bottom - y - titleLine - kpiReserveBody - 6);
       const valueWidth = item.metric.unit ? width * 0.62 : width;
       for (let fontPt = kpi ? 34 : 23; fontPt >= 15; fontPt--) {
-        const height = Math.min(available, denseLineHeight(fontPt) * 2);
-        if (height < denseLineHeight(fontPt)) continue;
+        const lineH = denseLineHeight(fontPt);
+        const height = Math.min(available, lineH * 2);
+        if (height < lineH) continue;
         const value = fittedText(item.metric.value, textRect(x, y, valueWidth, height), fontPt, 800, measurer, 2);
         const unit = item.metric.unit ? fittedText(item.metric.unit,
           textRect(x + valueWidth + 6, y, width - valueWidth - 6, height), DENSE_CAPTION_PT, 600, measurer) : undefined;
@@ -1134,16 +1197,32 @@ function layoutDenseCards(source: CardsSlideBlock, candidate: CardsSlideBlock, r
         }
         break;
       }
+      // If value+unit could not fit together at 15pt, still preserve the complete
+      // primary value without truncating numbers (unit overflows honestly to notes).
+      if (!metric && item.metric.unit) {
+        const lineH = denseLineHeight(15);
+        const height = Math.min(available, lineH * 2);
+        if (height >= lineH) {
+          const value = fittedText(item.metric.value, textRect(x, y, width, height), 15, 800, measurer, 2);
+          if (!value.excerpted) {
+            const needed = value.lineHeightPx * Math.max(1, value.lines.length);
+            metric = {
+              value: { ...value, rect: makeRect(value.rect.x, value.rect.y, value.rect.w, needed), maxLines: Math.floor(needed / value.lineHeightPx) },
+            };
+            y += needed + 6;
+          }
+        }
+      }
     }
-    const titleH = cover ? bottom - y : Math.min(titleLine * 2, Math.max(titleLine, bottom - y - bodyLine - 6));
-    const title = fittedText(item.title, textRect(x, y, width, titleH), titlePt, 700, measurer, 2);
+    const titleH = cover ? bottom - y : Math.min(titleLine * 2, Math.max(titleLine, bottom - y - (bottom - y >= titleLine + bodyLine + 6 ? bodyLine + 6 : 0)));
+    const title = fittedText(item.title, textRect(x, y, width, Math.max(titleLine, titleH)), titlePt, 700, measurer, 2);
     if (!cover) {
       const needed = Math.max(1, title.lines.length) * title.lineHeightPx;
       title.rect = makeRect(title.rect.x, title.rect.y, title.rect.w, needed);
       title.maxLines = Math.floor(needed / title.lineHeightPx);
     }
     y += title.rect.h + 6;
-    const body = cover ? undefined : fittedText(item.body.text, textRect(x, y, width, bottom - y), typography.bodyPt, 400, measurer);
+    const body = cover || bottom - y < bodyLine ? undefined : fittedText(item.body.text, textRect(x, y, width, bottom - y), typography.bodyPt, 400, measurer);
     return { sourceIndex, cardId: item.id, rect: r, imageRect, badge, title, body, metric, evidenceRect, controlsRect };
   });
   return { kind: "cards", items, omittedSourceIndices: source.items.map((_, index) => index).slice(count) };
@@ -1203,20 +1282,26 @@ function applyDenseLayout(source: SlideBlock, candidate: SlideBlock, layout: Com
 }
 
 function layoutMedia(source: VisualMediaSlideBlock, rect: PitchRect,
-  typography: ComputedSlideTypography, measurer: TextMeasurer): ComputedPitchMediaLayout {
-  if (!source.caption) return { mediaRect: makeRect(rect.x + 24, rect.y + 20, rect.w - 48, rect.h - 40) };
+  typography: ComputedSlideTypography, measurer: TextMeasurer, isHeroCover = false): ComputedPitchMediaLayout {
+  const sampleText = source.mediaKind === "equation" ? source.sampleNote : undefined;
+  const hasCaption = Boolean(source.caption);
+  const padX = source.mediaKind === "image" ? (isHeroCover ? 12 : 20) : 24;
+  const defaultPadY = source.mediaKind === "image" ? (isHeroCover ? 12 : 16) : 20;
+  if (!hasCaption && !sampleText) {
+    return { mediaRect: makeRect(rect.x + padX, rect.y + defaultPadY, rect.w - padX * 2, rect.h - defaultPadY * 2) };
+  }
   const fontPt = typography.captionPt;
   const lineHeight = denseLineHeight(fontPt);
-  const captionHasEvidence = hasEvidence(source.caption);
-  const sampleText = source.mediaKind === "equation" ? source.sampleNote : undefined;
-  const minimumAnnotationHeight = lineHeight * (sampleText ? 2 : 1) + 10 +
-    (captionHasEvidence ? DENSE_CHROME_H + 4 : 0) + (sampleText ? 4 : 0);
+  const captionHasEvidence = hasCaption && hasEvidence(source.caption);
+  const annotationCount = (hasCaption ? 1 : 0) + (sampleText ? 1 : 0);
+  const minimumAnnotationHeight = lineHeight * annotationCount + 10 +
+    (captionHasEvidence ? DENSE_CHROME_H + 4 : 0) + (hasCaption && sampleText ? 4 : 0);
   const mediaFloor = source.mediaKind === "equation" ? 48 : 32;
   // Superscripts need vertical room even beside a one-line caption. Reclaim
-  // card padding before reducing annotations; ordinary media keeps 20px.
+  // card padding before reducing annotations; ordinary media keeps defaultPadY.
   const paddingY = source.mediaKind === "equation"
-    ? Math.max(12, Math.min(20, Math.floor((rect.h - minimumAnnotationHeight - mediaFloor) / 2))) : 20;
-  const inner = makeRect(rect.x + 24, rect.y + paddingY, rect.w - 48, rect.h - paddingY * 2);
+    ? Math.max(12, Math.min(20, Math.floor((rect.h - minimumAnnotationHeight - mediaFloor) / 2))) : defaultPadY;
+  const inner = makeRect(rect.x + padX, rect.y + paddingY, rect.w - padX * 2, rect.h - paddingY * 2);
   const evidenceRect = captionHasEvidence
     ? makeRect(inner.x, inner.y + inner.h - DENSE_CHROME_H, inner.w, DENSE_CHROME_H) : undefined;
   // Keep a useful media region before allocating bounded annotation lines.
@@ -1226,11 +1311,11 @@ function layoutMedia(source: VisualMediaSlideBlock, rect: PitchRect,
   const mediaMinimum = Math.max(mediaFloor, Math.min(160, Math.floor(inner.h / 2),
     inner.h - minimumAnnotationHeight));
   const textBudget = Math.max(0, Math.floor((inner.h - mediaMinimum - 10 -
-    (evidenceRect ? DENSE_CHROME_H + 4 : 0) - (sampleText ? 4 : 0)) / lineHeight));
-  const captionLimit = Math.min(3, Math.max(0, textBudget - (sampleText ? 1 : 0)));
-  const caption = fittedText(source.caption.text, textRect(inner.x, inner.y, inner.w, captionLimit * lineHeight),
-    fontPt, 400, measurer, captionLimit);
-  const sampleLimit = Math.min(2, Math.max(0, textBudget - caption.lines.length));
+    (evidenceRect ? DENSE_CHROME_H + 4 : 0) - (hasCaption && sampleText ? 4 : 0)) / lineHeight));
+  const captionLimit = hasCaption ? Math.min(3, Math.max(0, textBudget - (sampleText ? 1 : 0))) : 0;
+  const caption = hasCaption && source.caption ? fittedText(source.caption.text, textRect(inner.x, inner.y, inner.w, captionLimit * lineHeight),
+    fontPt, 400, measurer, captionLimit) : undefined;
+  const sampleLimit = sampleText ? Math.min(2, Math.max(0, textBudget - (caption?.lines.length ?? 0))) : 0;
   const sampleNote = sampleText ? fittedText(sampleText, textRect(inner.x, inner.y, inner.w, sampleLimit * lineHeight),
     fontPt, 400, measurer, sampleLimit) : undefined;
   let bottom = evidenceRect ? evidenceRect.y - 4 : inner.y + inner.h;
@@ -1240,23 +1325,304 @@ function layoutMedia(source: VisualMediaSlideBlock, rect: PitchRect,
     box.maxLines = box.lines.length;
     bottom = box.rect.y;
   };
-  if (sampleNote) { position(sampleNote); bottom -= 4; }
-  position(caption);
-  return { mediaRect: makeRect(inner.x, inner.y, inner.w, bottom - 10 - inner.y), caption, sampleNote, evidenceRect };
+  if (sampleNote) { position(sampleNote); if (caption) bottom -= 4; }
+  if (caption) position(caption);
+  return { mediaRect: makeRect(inner.x, inner.y, inner.w, Math.max(mediaFloor, bottom - 10 - inner.y)), caption, sampleNote, evidenceRect };
 }
 
 function applyMediaLayout(source: SlideBlock, layout: ComputedBlockRect,
-  typography: ComputedSlideTypography, measurer: TextMeasurer): string[] | undefined {
-  if (source.kind !== "visual-media" || source.mediaKind === "image") return undefined;
-  let media = layoutMedia(source, layout.rect, typography, measurer);
+  slide: PitchSlideV2, typography: ComputedSlideTypography, measurer: TextMeasurer): string[] | undefined {
+  if (source.kind !== "visual-media") return undefined;
+  const isHeroCover = slide.archetype === "hero-cover";
+  // Hero cover images render caption inside a bottom dark scrim over the artwork,
+  // while non-hero images, charts, and equations allocate shared annotation slots.
+  if (source.mediaKind === "image" && !source.caption) return undefined;
+  let media = layoutMedia(source, layout.rect, typography, measurer, isHeroCover);
   const chunks: string[] = [];
   if (media.caption?.excerpted || media.sampleNote?.excerpted) {
     layout.excerptCueRect = makeRect(layout.rect.x, layout.rect.y + layout.rect.h - DENSE_CUE_H, layout.rect.w, DENSE_CUE_H);
-    media = layoutMedia(source, makeRect(layout.rect.x, layout.rect.y, layout.rect.w, layout.rect.h - DENSE_CUE_H - 6), typography, measurer);
+    media = layoutMedia(source, makeRect(layout.rect.x, layout.rect.y, layout.rect.w, layout.rect.h - DENSE_CUE_H - 6), typography, measurer, isHeroCover);
     appendBlockOverflow(source, chunks);
   }
   layout.mediaLayout = media;
   return chunks;
+}
+
+function layoutQuoteBlock(source: Extract<SlideBlock, { kind: "quote" }>, rect: PitchRect,
+  slide: PitchSlideV2, typography: ComputedSlideTypography, measurer: TextMeasurer): ComputedQuoteLayout {
+  const padX = 36;
+  const padY = 24;
+  const x = rect.x + padX;
+  const w = Math.max(80, rect.w - padX * 2);
+  const markRect = makeRect(x, rect.y + padY, 56, 44);
+  const quoteTop = markRect.y + markRect.h + 6;
+  const showImplication = Boolean(source.implication && slide.archetype !== "evidence-quote");
+  const hasImplEvidence = showImplication && hasEvidence(source.implication);
+  const evidenceRect = hasImplEvidence
+    ? makeRect(x, rect.y + rect.h - padY - DENSE_CHROME_H, w, DENSE_CHROME_H)
+    : undefined;
+  let bottom = evidenceRect ? evidenceRect.y - 6 : rect.y + rect.h - padY;
+
+  let implication: ComputedPitchTextBox | undefined;
+  if (showImplication && source.implication) {
+    const implLine = denseLineHeight(typography.bodyPt);
+    const maxImplH = Math.min(implLine * 2, Math.max(implLine, Math.floor((rect.h - padY * 2) * 0.24)));
+    const implBox = fittedText(source.implication.text, textRect(x, bottom - maxImplH, w, maxImplH), typography.bodyPt, 400, measurer, 2);
+    const actualH = Math.max(implLine, implBox.lines.length * implBox.lineHeightPx);
+    implBox.rect = makeRect(x, bottom - actualH, w, actualH);
+    implBox.maxLines = Math.max(1, implBox.lines.length);
+    implication = implBox;
+    bottom = implBox.rect.y - 12;
+  }
+
+  const attrPt = Math.max(13, typography.captionPt + 2);
+  const attrLine = denseLineHeight(attrPt);
+  const attrRaw = `— ${source.attribution}${source.locator ? ` (${source.locator})` : ""}`;
+  const attrBox = fittedText(attrRaw, textRect(x, bottom - attrLine * 2, w, attrLine * 2), attrPt, 700, measurer, 2);
+  const attrH = Math.max(attrLine, attrBox.lines.length * attrBox.lineHeightPx);
+  attrBox.rect = makeRect(x, bottom - attrH, w, attrH);
+  attrBox.maxLines = Math.max(1, attrBox.lines.length);
+  bottom = attrBox.rect.y - 12;
+
+  const quoteAvailH = Math.max(denseLineHeight(PITCH_MIN_BODY_FONT_PT), bottom - quoteTop);
+  const quotedText = `“${source.verbatim}”`;
+  // Pick the largest comfortable display size (22 -> 15pt) that fits without clipping;
+  // if maximum legal quote still exceeds the box at 15pt, honestly excerpt with notes cue.
+  let verbatim: ComputedPitchTextBox = fittedText(quotedText, textRect(x, quoteTop, w, quoteAvailH), PITCH_MIN_BODY_FONT_PT, 400, measurer);
+  for (const candidatePt of [22, 20, 18, 16, PITCH_MIN_BODY_FONT_PT]) {
+    const attempt = fittedText(quotedText, textRect(x, quoteTop, w, quoteAvailH), candidatePt, 400, measurer);
+    if (!attempt.excerpted) {
+      verbatim = attempt;
+      break;
+    }
+    if (candidatePt === PITCH_MIN_BODY_FONT_PT) {
+      verbatim = attempt;
+    }
+  }
+  const actualQuoteH = Math.min(quoteAvailH, Math.max(verbatim.lineHeightPx, verbatim.lines.length * verbatim.lineHeightPx));
+  verbatim.rect = makeRect(x, quoteTop, w, actualQuoteH);
+  verbatim.maxLines = Math.max(1, Math.floor(actualQuoteH / verbatim.lineHeightPx));
+  return { markRect, verbatim, attribution: attrBox, implication, evidenceRect };
+}
+
+function layoutCalloutBlock(source: CalloutSlideBlock, rect: PitchRect,
+  typography: ComputedSlideTypography, measurer: TextMeasurer): ComputedCalloutLayout {
+  const padX = 28;
+  const padY = 16;
+  const x = rect.x + padX;
+  const w = Math.max(80, rect.w - padX * 2);
+  const labelLine = denseLineHeight(typography.captionPt);
+  const label = fittedText(source.label.toUpperCase(), textRect(x, rect.y + padY, w, labelLine), typography.captionPt, 700, measurer, 1);
+  const evidenceRect = hasEvidence(source.content)
+    ? makeRect(x, rect.y + rect.h - padY - DENSE_CHROME_H, w, DENSE_CHROME_H)
+    : undefined;
+  const contentTop = label.rect.y + label.rect.h + 6;
+  const contentBottom = evidenceRect ? evidenceRect.y - 4 : rect.y + rect.h - padY;
+  const availH = Math.max(denseLineHeight(PITCH_MIN_BODY_FONT_PT), contentBottom - contentTop);
+  let content = fittedText(source.content.text, textRect(x, contentTop, w, availH), PITCH_MIN_BODY_FONT_PT, 600, measurer);
+  for (const candidatePt of [Math.max(16, typography.bodyPt + 1), typography.bodyPt, PITCH_MIN_BODY_FONT_PT]) {
+    const attempt = fittedText(source.content.text, textRect(x, contentTop, w, availH), candidatePt, 600, measurer);
+    if (!attempt.excerpted) {
+      content = attempt;
+      break;
+    }
+    if (candidatePt === PITCH_MIN_BODY_FONT_PT) content = attempt;
+  }
+  return { label, content, evidenceRect };
+}
+
+function layoutTimelineBlock(source: TimelineSlideBlock, candidate: TimelineSlideBlock, rect: PitchRect,
+  typography: ComputedSlideTypography, measurer: TextMeasurer): ComputedTimelineItem[] {
+  const count = candidate.items.length;
+  const cardRects = layoutTimelineItems(rect, count);
+  const lineY = rect.y + 24;
+  return source.items.slice(0, count).map((item, sourceIndex) => {
+    const r = cardRects[sourceIndex] ?? rect;
+    const stepRect = makeRect(r.x + r.w / 2 - 22, lineY - 20, 44, 44);
+    const padX = 16;
+    const padY = 16;
+    const x = r.x + padX;
+    const w = Math.max(60, r.w - padX * 2);
+    let y = r.y + padY;
+    const metaText = [item.timeframe, item.status].filter(Boolean).join(" · ");
+    let meta: ComputedPitchTextBox | undefined;
+    if (metaText) {
+      meta = fittedText(metaText, textRect(x, y, w, DENSE_CHROME_H), DENSE_CAPTION_PT, 700, measurer, 1);
+      y += DENSE_CHROME_H + 6;
+    }
+    const evidenceRect = hasEvidence(item.detail)
+      ? makeRect(x, r.y + r.h - padY - DENSE_CHROME_H, w, DENSE_CHROME_H)
+      : undefined;
+    let bottom = evidenceRect ? evidenceRect.y - 4 : r.y + r.h - padY;
+    let owner: ComputedPitchTextBox | undefined;
+    if (item.owner) {
+      const ownerH = DENSE_CHROME_H;
+      owner = fittedText(`@${item.owner}`, textRect(x, bottom - ownerH, w, ownerH), DENSE_CAPTION_PT, 600, measurer, 1);
+      bottom = owner.rect.y - 4;
+    }
+    const titlePt = Math.max(15, typography.cardTitlePt - 1);
+    const titleLine = denseLineHeight(titlePt);
+    const detailPt = Math.max(PITCH_MIN_BODY_FONT_PT, typography.bodyPt - 1);
+    const detailLine = denseLineHeight(detailPt);
+    const titleMaxH = Math.min(titleLine * 2, Math.max(titleLine, bottom - y - detailLine - 6));
+    const title = fittedText(item.title, textRect(x, y, w, titleMaxH), titlePt, 700, measurer, 2);
+    const actualTitleH = Math.max(titleLine, title.lines.length * title.lineHeightPx);
+    title.rect = makeRect(x, y, w, actualTitleH);
+    title.maxLines = Math.max(1, title.lines.length);
+    y += actualTitleH + 6;
+    const detail = fittedText(item.detail.text, textRect(x, y, w, Math.max(detailLine, bottom - y)), detailPt, 400, measurer);
+    return { sourceIndex, rect: r, stepRect, meta, title, detail, owner, evidenceRect };
+  });
+}
+
+function layoutSubtreeBlock(source: Extract<SlideBlock, { kind: "subtree-diagram" }>, rect: PitchRect,
+  typography: ComputedSlideTypography, measurer: TextMeasurer): ComputedSubtreeLayout {
+  const padX = 20;
+  const padY = 18;
+  const innerW = Math.max(80, rect.w - padX * 2);
+  if (!source.caption) {
+    return { diagramRect: makeRect(rect.x + padX, rect.y + padY, innerW, Math.max(60, rect.h - padY * 2)) };
+  }
+  const lineH = denseLineHeight(typography.captionPt);
+  const maxCapH = Math.min(lineH * 2, Math.max(lineH, Math.floor((rect.h - padY * 2) * 0.25)));
+  const cap = fittedText(source.caption.text, textRect(rect.x + padX, rect.y + rect.h - padY - maxCapH, innerW, maxCapH), typography.captionPt, 400, measurer, 2);
+  const capH = Math.max(lineH, cap.lines.length * cap.lineHeightPx);
+  cap.rect = makeRect(rect.x + padX, rect.y + rect.h - padY - capH, innerW, capH);
+  cap.maxLines = Math.max(1, cap.lines.length);
+  const diagramH = Math.max(60, cap.rect.y - 12 - (rect.y + padY));
+  return { diagramRect: makeRect(rect.x + padX, rect.y + padY, innerW, diagramH), caption: cap };
+}
+
+function layoutQuadrantBlock(source: QuadrantSlideBlock, rect: PitchRect,
+  typography: ComputedSlideTypography, measurer: TextMeasurer): ComputedQuadrantLayout {
+  // Reserve axis gutters wide enough for two-word vertical labels on a single line
+  // without fragmenting ("High Impact", "Low Impact") across narrow columns.
+  const yAxisGutter = 216;
+  const xAxisGutter = 44;
+  const gap = 16;
+  const plotX = rect.x + yAxisGutter;
+  const plotY = rect.y;
+  const plotW = Math.max(200, rect.w - yAxisGutter);
+  const plotH = Math.max(160, rect.h - xAxisGutter);
+  const cellW = (plotW - gap) / 2;
+  const cellH = (plotH - gap) / 2;
+  const cells = [
+    makeRect(plotX + cellW + gap, plotY, cellW, cellH), // q1 top-right
+    makeRect(plotX, plotY, cellW, cellH), // q2 top-left
+    makeRect(plotX, plotY + cellH + gap, cellW, cellH), // q3 bottom-left
+    makeRect(plotX + cellW + gap, plotY + cellH + gap, cellW, cellH), // q4 bottom-right
+  ];
+  const axisPt = DENSE_CAPTION_PT;
+  const axisLine = denseLineHeight(axisPt);
+  const yLabelW = Math.max(208, yAxisGutter - 8);
+  const yAxisHigh = fittedText(`↑ ${source.yAxis[1]}`, textRect(rect.x, plotY, yLabelW, axisLine * 2), axisPt, 700, measurer, 2);
+  const yAxisLow = fittedText(`↓ ${source.yAxis[0]}`, textRect(rect.x, plotY + plotH - axisLine * 2, yLabelW, axisLine * 2), axisPt, 700, measurer, 2);
+  const xHalfW = Math.max(80, Math.floor(plotW / 2) - 8);
+  const xAxisLeft = fittedText(`← ${source.xAxis[0]}`, textRect(plotX, plotY + plotH + 8, xHalfW, axisLine), axisPt, 700, measurer, 1);
+  const xAxisRight = fittedText(`${source.xAxis[1]} →`, textRect(plotX + plotW - xHalfW, plotY + plotH + 8, xHalfW, axisLine), axisPt, 700, measurer, 1);
+
+  const quadrantOrder = ["q1", "q2", "q3", "q4"] as const;
+  const defaultLabels: [string, string, string, string] = ["Quick Wins", "Strategic Bets", "Monitor", "Fill-Ins"];
+  const labels = source.quadrantLabels ?? defaultLabels;
+  const itemPt = Math.max(11, typography.captionPt);
+  const itemLine = denseLineHeight(itemPt);
+  const quadrantItems = quadrantOrder.map((pos, qIdx) => {
+    const cell = cells[qIdx];
+    const padX = 16;
+    const padY = 12;
+    const innerW = Math.max(60, cell.w - padX * 2);
+    const heading = fittedText(`${labels[qIdx]} (${pos.toUpperCase()})`, textRect(cell.x + padX, cell.y + padY, innerW, DENSE_CHROME_H), DENSE_CAPTION_PT, 700, measurer, 1);
+    const bodyTop = heading.rect.y + heading.rect.h + 6;
+    const bodyRect = makeRect(cell.x + padX, bodyTop, innerW, Math.max(itemLine, cell.y + cell.h - padY - bodyTop));
+    const qSourceItems = source.items.map((item, sourceIndex) => ({ item, sourceIndex })).filter(({ item }) => item.quadrant === pos);
+    const fittedItems: ComputedQuadrantLayout["quadrantItems"][number]["items"] = [];
+    const omittedSourceIndices: number[] = [];
+    let curY = bodyRect.y;
+    for (const { item, sourceIndex } of qSourceItems) {
+      const remaining = bodyRect.y + bodyRect.h - curY;
+      if (remaining < itemLine) {
+        omittedSourceIndices.push(sourceIndex);
+        continue;
+      }
+      const badgePrefix = item.badge ? `[${item.badge}] ` : "";
+      const labelBox = fittedText(`• ${badgePrefix}${item.label}`, textRect(bodyRect.x, curY, innerW, itemLine), itemPt, 700, measurer, 1);
+      curY += itemLine + 2;
+      let rationaleBox: ComputedPitchTextBox | undefined;
+      if (item.rationale.text && bodyRect.y + bodyRect.h - curY >= itemLine) {
+        const ratH = Math.min(itemLine * 2, bodyRect.y + bodyRect.h - curY);
+        rationaleBox = fittedText(item.rationale.text, textRect(bodyRect.x + 12, curY, Math.max(40, innerW - 12), ratH), itemPt, 400, measurer, 2);
+        const usedH = Math.max(itemLine, rationaleBox.lines.length * rationaleBox.lineHeightPx);
+        rationaleBox.rect = makeRect(bodyRect.x + 12, curY, Math.max(40, innerW - 12), usedH);
+        rationaleBox.maxLines = Math.max(1, rationaleBox.lines.length);
+        curY += usedH + 4;
+      }
+      fittedItems.push({ sourceIndex, label: labelBox, rationale: rationaleBox });
+    }
+    return { pos, heading, bodyRect, items: fittedItems, omittedSourceIndices };
+  });
+
+  return { cells, yAxisHigh, yAxisLow, xAxisLeft, xAxisRight, quadrantItems };
+}
+
+function applyStructuredBlockLayout(source: SlideBlock, candidate: SlideBlock, layout: ComputedBlockRect,
+  slide: PitchSlideV2, typography: ComputedSlideTypography, measurer: TextMeasurer): string[] | undefined {
+  const chunks: string[] = [];
+  if (source.kind === "quote") {
+    let ql = layoutQuoteBlock(source, layout.rect, slide, typography, measurer);
+    if (ql.verbatim.excerpted || ql.attribution.excerpted || ql.implication?.excerpted) {
+      layout.excerptCueRect = makeRect(layout.rect.x, layout.rect.y + layout.rect.h - DENSE_CUE_H, layout.rect.w, DENSE_CUE_H);
+      ql = layoutQuoteBlock(source, makeRect(layout.rect.x, layout.rect.y, layout.rect.w, layout.rect.h - DENSE_CUE_H - 6), slide, typography, measurer);
+      appendBlockOverflow(source, chunks);
+    }
+    layout.quoteLayout = ql;
+    return chunks;
+  }
+  if (source.kind === "callout") {
+    let cl = layoutCalloutBlock(source, layout.rect, typography, measurer);
+    if (cl.label.excerpted || cl.content.excerpted) {
+      layout.excerptCueRect = makeRect(layout.rect.x, layout.rect.y + layout.rect.h - DENSE_CUE_H, layout.rect.w, DENSE_CUE_H);
+      cl = layoutCalloutBlock(source, makeRect(layout.rect.x, layout.rect.y, layout.rect.w, layout.rect.h - DENSE_CUE_H - 6), typography, measurer);
+      appendBlockOverflow(source, chunks);
+    }
+    layout.calloutLayout = cl;
+    return chunks;
+  }
+  if (source.kind === "timeline" && candidate.kind === "timeline") {
+    let tl = layoutTimelineBlock(source, candidate, layout.rect, typography, measurer);
+    const hasOverflow = source.items.length > tl.length || tl.some((item) => item.title.excerpted || item.detail.excerpted || item.meta?.excerpted || item.owner?.excerpted);
+    if (hasOverflow) {
+      layout.excerptCueRect = makeRect(layout.rect.x, layout.rect.y + layout.rect.h - DENSE_CUE_H, layout.rect.w, DENSE_CUE_H);
+      tl = layoutTimelineBlock(source, candidate, makeRect(layout.rect.x, layout.rect.y, layout.rect.w, layout.rect.h - DENSE_CUE_H - 6), typography, measurer);
+      appendBlockOverflow(source, chunks);
+    }
+    layout.timelineLayout = tl;
+    layout.itemRects = tl.map((item) => item.rect);
+    return chunks;
+  }
+  if (source.kind === "subtree-diagram") {
+    let sl = layoutSubtreeBlock(source, layout.rect, typography, measurer);
+    if (sl.caption?.excerpted) {
+      layout.excerptCueRect = makeRect(layout.rect.x, layout.rect.y + layout.rect.h - DENSE_CUE_H, layout.rect.w, DENSE_CUE_H);
+      sl = layoutSubtreeBlock(source, makeRect(layout.rect.x, layout.rect.y, layout.rect.w, layout.rect.h - DENSE_CUE_H - 6), typography, measurer);
+      appendBlockOverflow(source, chunks);
+    }
+    layout.subtreeLayout = sl;
+    return chunks;
+  }
+  if (source.kind === "quadrant") {
+    let ql = layoutQuadrantBlock(source, layout.rect, typography, measurer);
+    const hasOverflow = ql.yAxisHigh.excerpted || ql.yAxisLow.excerpted || ql.xAxisLeft.excerpted || ql.xAxisRight.excerpted ||
+      ql.quadrantItems.some((q) => q.omittedSourceIndices.length > 0 || q.heading.excerpted || q.items.some((it) => it.label.excerpted || it.rationale?.excerpted));
+    if (hasOverflow) {
+      layout.excerptCueRect = makeRect(layout.rect.x, layout.rect.y + layout.rect.h - DENSE_CUE_H, layout.rect.w, DENSE_CUE_H);
+      ql = layoutQuadrantBlock(source, makeRect(layout.rect.x, layout.rect.y, layout.rect.w, layout.rect.h - DENSE_CUE_H - 6), typography, measurer);
+      appendBlockOverflow(source, chunks);
+    }
+    layout.quadrantLayout = ql;
+    layout.itemRects = ql.cells;
+    return chunks;
+  }
+  return undefined;
 }
 
 /**
@@ -1386,13 +1752,37 @@ export function computeSlideLayout(
     const visualX = marginX + Math.round(contentW * 0.58);
     const visualW = contentW - Math.round(contentW * 0.58);
     const visualRect = makeRect(visualX, 92, visualW, 492);
+    const visualIndices: number[] = [];
+    const metaIndices: number[] = [];
+    blocks.forEach((blk, idx) => {
+      if (blk.kind === "visual-media") visualIndices.push(idx);
+      else metaIndices.push(idx);
+    });
+    const gap = 18;
+    const visualRectMap = new Map<number, PitchRect>();
+    if (visualIndices.length === 1) {
+      visualRectMap.set(visualIndices[0], visualRect);
+    } else if (visualIndices.length > 1) {
+      const eachH = (visualRect.h - gap * (visualIndices.length - 1)) / visualIndices.length;
+      visualIndices.forEach((idx, slot) => {
+        visualRectMap.set(idx, makeRect(visualRect.x, visualRect.y + slot * (eachH + gap), visualRect.w, eachH));
+      });
+    }
+    const metaRectMap = new Map<number, PitchRect>();
+    if (metaIndices.length === 1) {
+      metaRectMap.set(metaIndices[0], bodyRect);
+    } else if (metaIndices.length > 1) {
+      const eachW = (bodyRect.w - gap * (metaIndices.length - 1)) / metaIndices.length;
+      metaIndices.forEach((idx, slot) => {
+        metaRectMap.set(idx, makeRect(bodyRect.x + slot * (eachW + gap), bodyRect.y, eachW, bodyRect.h));
+      });
+    }
     for (const [sourceIndex, blk] of blocks.entries()) {
-      if (blk.kind === "visual-media") {
-        blockRects.push({ blockId: blk.id, sourceIndex, kind: blk.kind, rect: visualRect });
-      } else {
-        const itemRects = layoutBlockItems(blk, bodyRect, normalized.variant, normalized.archetype);
-        blockRects.push({ blockId: blk.id, sourceIndex, kind: blk.kind, rect: bodyRect, itemRects });
-      }
+      const rect = blk.kind === "visual-media"
+        ? (visualRectMap.get(sourceIndex) ?? visualRect)
+        : (metaRectMap.get(sourceIndex) ?? bodyRect);
+      const itemRects = blk.kind === "visual-media" ? undefined : layoutBlockItems(blk, rect, normalized.variant, normalized.archetype);
+      blockRects.push({ blockId: blk.id, sourceIndex, kind: blk.kind, rect, itemRects });
     }
   } else if (blocks.length === 1) {
     const blk = blocks[0];
@@ -1572,7 +1962,8 @@ export function computeSlideLayout(
     if (!source || !candidate || source.id !== layout.blockId || candidate.id !== layout.blockId ||
       source.kind !== layout.kind || candidate.kind !== layout.kind) continue;
     const chunks = applyDenseLayout(source, candidate, layout, normalized, typography, activeMeasurer) ??
-      applyMediaLayout(source, layout, typography, activeMeasurer);
+      applyMediaLayout(source, layout, normalized, typography, activeMeasurer) ??
+      applyStructuredBlockLayout(source, candidate, layout, normalized, typography, activeMeasurer);
     if (chunks) blockOverflow.set(layout.sourceIndex, chunks);
   }
   const overflowChunks = [...headerOverflow, ...footerOverflow, ...slide.blocks.flatMap((_, index) => blockOverflow.get(index) ?? [])];

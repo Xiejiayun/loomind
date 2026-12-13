@@ -375,6 +375,10 @@ export const pitchOverrides: EditorMessages["pitch"] = {
   overflowLabel: "版面溢位詳情（已保留至備註）",
   excerptCue: "內容節選 · 詳見備註",
   excerptLimitedCue: "內容節選 · 備註已達上限",
+  needsVerification: "需核實",
+  sourceExcerpt: "原文節選",
+  completeOriginalSource: "完整來源原文",
+  sourceExcerptNotesHint: "投影片引文為原文節選；完整原文見以下來源記錄。",
   imageUnavailable: "圖片暫不可用",
   chart: {
     data: "圖表資料",

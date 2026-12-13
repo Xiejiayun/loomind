@@ -949,7 +949,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
 
   const denseText = (
     slot: ComputedPitchTextBox, name: string, rawValue: string, label: string,
-    onCommit: (next: string) => boolean | void, options: { parent?: PitchRect; color?: string; multiline?: boolean } = {},
+    onCommit: (next: string) => boolean | void, options: { parent?: PitchRect; color?: string; multiline?: boolean; wrapSpaces?: boolean } = {},
   ) => {
     const editWidth = Math.max(280, Math.min(640, slot.rect.w));
     const editHeight = options.multiline ? 150 : Math.max(48, Math.ceil(pt(Math.max(15, slot.fontPt)) * 1.45 + 12));
@@ -957,9 +957,9 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
       ...place(slot.rect, options.parent), fontSize: pt(slot.fontPt), fontWeight: slot.fontWeight,
       lineHeight: `${slot.lineHeightPx}px`, color: options.color ?? hex8ToCss(theme.textPrimary),
     }}>
-      <InlineEditable value={slot.lines.join("\n")} rawValue={rawValue} editable={editable}
+      <InlineEditable value={options.wrapSpaces ? slot.text : slot.lines.join("\n")} rawValue={rawValue} editable={editable}
         multiline={options.multiline} ariaLabel={label} onCommit={onCommit}
-        style={{ display: "block", height: "100%", whiteSpace: "pre", overflowWrap: "normal", overflow: "hidden" }}
+        style={{ display: "block", height: "100%", whiteSpace: options.wrapSpaces ? "pre-wrap" : "pre", overflowWrap: options.wrapSpaces ? "break-word" : "normal", overflow: "hidden" }}
         editStyle={{ position: "absolute", zIndex: 70, left: Math.min(0, PITCH_STAGE_WIDTH_PX - slot.rect.x - editWidth - 12),
           top: Math.min(0, PITCH_STAGE_HEIGHT_PX - slot.rect.y - editHeight - 12), width: editWidth, height: editHeight,
           overflow: "auto", resize: "none", backgroundColor: hex8ToCss(theme.bgSurface), color: hex8ToCss(theme.textPrimary),
@@ -1632,6 +1632,129 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
       case "quote": {
         const rawQuoteBlock = slide.blocks[layoutInfo.sourceIndex];
         const rawQuote = rawQuoteBlock?.kind === "quote" ? rawQuoteBlock : undefined;
+        const ql = layoutInfo.quoteLayout;
+        if (ql) {
+          return (
+            <div
+              key={layoutInfo.sourceIndex}
+              data-pitch-slot={denseSlotName(layoutInfo.sourceIndex, "quote", "card")}
+              style={{
+                ...place(rect),
+                backgroundColor: hex8ToCss(theme.bgSurface),
+                border: `1.5px solid ${hex8ToCss(theme.borderHairline)}`,
+                borderLeft: `7px solid ${hex8ToCss(theme.accentPrimary)}`,
+                borderRadius: theme.radiusCard,
+                boxShadow: cardShadow,
+                overflow: "hidden",
+              }}
+            >
+              <div
+                aria-hidden="true"
+                style={{
+                  ...place(ql.markRect, rect),
+                  fontFamily: theme.fontDisplay,
+                  fontSize: pt(32),
+                  lineHeight: 0.9,
+                  color: hex8ToCss(theme.accentPrimary),
+                  opacity: 0.35,
+                }}
+              >
+                “
+              </div>
+              <div style={{ fontFamily: theme.fontDisplay, fontStyle: "italic" }}>
+                {denseText(
+                  ql.verbatim,
+                  denseSlotName(layoutInfo.sourceIndex, "quote", "verbatim"),
+                  rawQuote?.verbatim ?? block.verbatim,
+                  isZh ? "编辑引文内容" : "Edit verbatim quote",
+                  (next) =>
+                    updateManualBlock(layoutInfo.sourceIndex, (b) =>
+                      b.kind === "quote" ? { ...b, verbatim: next.replace(/^[“"]|[”"]$/g, "") } : b,
+                    ),
+                  {
+                    parent: rect,
+                    color: hex8ToCss(theme.textPrimary),
+                    multiline: true,
+                    wrapSpaces: true,
+                  },
+                )}
+              </div>
+              <div
+                data-pitch-slot={denseSlotName(layoutInfo.sourceIndex, "quote", "attribution")}
+                style={{
+                  ...place(ql.attribution.rect, rect),
+                  display: "flex",
+                  flexWrap: "wrap",
+                  alignItems: "center",
+                  gap: 8,
+                  overflow: "hidden",
+                }}
+              >
+                <span style={{ fontSize: pt(ql.attribution.fontPt), fontWeight: 700, lineHeight: `${ql.attribution.lineHeightPx}px`, color: hex8ToCss(theme.accentPrimary) }}>
+                  —{" "}
+                  <InlineEditable
+                    value={block.attribution}
+                    rawValue={rawQuote?.attribution}
+                    editable={editable}
+                    ariaLabel={isZh ? "编辑引文出处" : "Edit quote attribution"}
+                    onCommit={(next) =>
+                      updateManualBlock(layoutInfo.sourceIndex, (b) => (b.kind === "quote" ? { ...b, attribution: next } : b))
+                    }
+                  />
+                </span>
+                {block.locator && (
+                  <span
+                    style={{
+                      fontSize: pt(11),
+                      fontFamily: theme.fontMono,
+                      fontWeight: 700,
+                      color: hex8ToCss(theme.accentPrimary),
+                      backgroundColor: hex8ToCss(theme.bgAccentTint),
+                      padding: "2px 10px",
+                      borderRadius: 999,
+                    }}
+                  >
+                    {block.locator}
+                  </span>
+                )}
+                {block.isExcerpt && (
+                  <span style={{ fontSize: pt(11), color: hex8ToCss(theme.textSecondary) }}>
+                    {pm.sourceExcerpt}
+                  </span>
+                )}
+              </div>
+              {ql.implication && block.implication && (
+                denseLabel(ql.implication, denseSlotName(layoutInfo.sourceIndex, "quote", "implication"), hex8ToCss(theme.textSecondary), rect)
+              )}
+              {block.implication && ql.evidenceRect && denseEvidence(
+                block.implication,
+                ql.evidenceRect,
+                rect,
+                layoutInfo.sourceIndex,
+                (result, current) =>
+                  current.kind === "quote" && current.implication
+                    ? { ...current, implication: applyGapResearchResultToGrounded(current.implication, result, slide.sourceTopicIds[0], isZh) }
+                    : current,
+                denseSlotName(layoutInfo.sourceIndex, "quote", "evidence"),
+              )}
+              {layoutInfo.excerptCueRect && (
+                <div
+                  data-pitch-excerpt-cue="true"
+                  style={{
+                    ...place(layoutInfo.excerptCueRect, rect),
+                    fontSize: pt(11),
+                    lineHeight: "26px",
+                    color: hex8ToCss(theme.textMuted),
+                    overflow: "hidden",
+                    whiteSpace: "nowrap",
+                  }}
+                >
+                  {computed.notesTruncated ? pm.excerptLimitedCue : pm.excerptCue}
+                </div>
+              )}
+            </div>
+          );
+        }
         return (
           <div
             key={layoutInfo.sourceIndex}
@@ -1717,7 +1840,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                 </span>
               )}
               {block.isExcerpt && <span style={{ fontSize: pt(12), color: hex8ToCss(theme.textSecondary) }}>
-                {isZh ? "原文节选" : "Source excerpt"}
+                {pm.sourceExcerpt}
               </span>}
             </div>
             {block.implication && s.archetype !== "evidence-quote" && (
@@ -2490,10 +2613,10 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
         {computed.footerWarningRect && (
           <span data-pitch-verification-warning="true" role="note"
             title={computed.grounding.warnings.map(warning => warning.message).join("\n")}
-            aria-label={`${isZh ? "需核实" : "Needs verification"}: ${computed.grounding.warnings.map(warning => warning.message).join("; ")}`}
+            aria-label={`${pm.needsVerification}: ${computed.grounding.warnings.map(warning => warning.message).join("; ")}`}
             style={{ ...place(computed.footerWarningRect, computed.footerRect), display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 8,
               borderRadius: 6, border: "1px solid #D97706", color: "#78350F", backgroundColor: "#FEF3C7", fontSize: pt(11), fontWeight: 700, whiteSpace: "nowrap" }}>
-            <span aria-hidden="true">!</span>{isZh ? "需核实" : "Needs verification"}
+            <span aria-hidden="true">!</span>{pm.needsVerification}
           </span>
         )}
         <span aria-hidden="true" style={{ position: "absolute", left: computed.footerCounterRect.x - computed.footerRect.x,

@@ -32,6 +32,7 @@ import {
 import { getEditorMessages } from "../i18n.js";
 import { resolveActivePitchDeck, type PitchSlide } from "./compiler.js";
 import { denseSlotName, denseSurfaceHex, denseWarningInk, pitchCitationNumbers } from "./dense-content.js";
+import { formatLatexForNativePptx } from "./equation-native.js";
 import { chartShowsValues, chartStatusText, chartTextWidth, describeChartForDelivery, fitChartLabel, fitChartName, getSlideChartData, wrapChartText } from "./chart-presentation.js";
 
 // ============================================================================
@@ -718,12 +719,13 @@ export async function exportPitchV2ToPptx(
     if (footerCitation && s.footerTakeaway) imageAttributionNotes.push(`[${footerCitation}] ${s.footerTakeaway.text}\n${s.footerTakeaway.sourceRefs.map(ref => `${ref.topicId}${ref.locator ? ` — ${ref.locator}` : ""}`).join("\n")}`);
 
     // Speaker notes combining hook, talking points, overflowText, transition, caveats/sources, and image attributions
+    const pm = getEditorMessages(locale).pitch;
     const baseNotesText = buildSpeakerNotesText(s);
     const verificationNotes = slLayout.grounding.hasWarnings
-      ? `${isZh ? "需核实" : "Needs verification"}:\n${slLayout.grounding.warnings.map((warning) => `• ${warning.message}`).join("\n")}`
+      ? `${pm.needsVerification}:\n${slLayout.grounding.warnings.map((warning) => `• ${warning.message}`).join("\n")}`
       : undefined;
     const chartDataNotes = getSlideChartData(sourceSlide, locale).map((section, index) =>
-      `${getEditorMessages(locale).pitch.chart.data} ${index + 1}\n${section.description}`);
+      `${pm.chart.data} ${index + 1}\n${section.description}`);
     const snapshotNotes = opts?.sourceSnapshot ? [
       `Loomind snapshot ${opts.sourceSnapshot.fingerprint}\n${opts.sourceSnapshot.generatedAt}`,
       // Use visible ordinal: a hidden cover must not hide the complete evidence.
@@ -731,11 +733,11 @@ export async function exportPitchV2ToPptx(
     ].filter(Boolean).join("\n\n") : undefined;
     // Export-only notes retain full originals independently of the authored 2400-char overflow field.
     const sourceCitationNotes = (sourceSlide.sourceCitations ?? []).map((citation) => [
-      `${isZh ? "完整来源原文" : "Complete original source"} [${citation.id}] ${citation.sourceName}`,
+      `${pm.completeOriginalSource} [${citation.id}] ${citation.sourceName}`,
       citation.locator, citation.url, citation.quote,
     ].filter(Boolean).join("\n"));
     const excerptNotice = sourceSlide.blocks.some((block) => block.kind === "quote" && block.isExcerpt)
-      ? isZh ? "页上引文为原文节选；完整原文见以下来源记录。" : "On-slide quotes are source excerpts. Complete originals follow in the source records."
+      ? pm.sourceExcerptNotesHint
       : undefined;
     const fullNotes = [baseNotesText, verificationNotes, ...imageAttributionNotes, ...chartDataNotes, excerptNotice, ...sourceCitationNotes, snapshotNotes].filter(Boolean).join("\n\n");
     if (fullNotes) {
@@ -770,9 +772,9 @@ export async function exportPitchV2ToPptx(
 
     if (slLayout.footerWarningRect) {
       const rect = slLayout.footerWarningRect;
-      slide.addText(`!  ${isZh ? "需核实" : "Needs verification"}`, {
+      slide.addText(`!  ${pm.needsVerification}`, {
         x: rect.xIn, y: rect.yIn, w: rect.wIn, h: rect.hIn,
-        fontSize: 11, bold: true, fontFace: pickFontFace(isZh ? "需核实" : "Needs verification", theme, false, locale),
+        fontSize: 11, bold: true, fontFace: pickFontFace(pm.needsVerification, theme, false, locale),
         color: "78350F", fill: { color: "FEF3C7" }, line: { color: "D97706", width: 0.75 },
         align: "center", valign: "middle", margin: 0,
       });
@@ -1056,6 +1058,54 @@ async function renderBlockToPptx(args: RenderBlockArgs): Promise<void> {
         line: { color: toneHex, width: 0 },
       });
 
+      const cl = layoutInfo.calloutLayout;
+      if (cl) {
+        slide.addText(cl.label.lines.join("\n"), {
+          x: cl.label.rect.xIn,
+          y: cl.label.rect.yIn,
+          w: cl.label.rect.wIn,
+          h: cl.label.rect.hIn,
+          objectName: denseSlotName(layoutInfo.sourceIndex, "callout", "label"),
+          fontSize: cl.label.fontPt,
+          bold: true,
+          lineSpacing: cl.label.lineHeightPx * 72 / 120,
+          paraSpaceAfter: 0,
+          fontFace: pickFontFace(cl.label.text, theme, false, locale),
+          color: toneHex,
+          valign: "top",
+          margin: 0,
+          wrap: false,
+        });
+        slide.addText(cl.content.lines.join("\n"), {
+          x: cl.content.rect.xIn,
+          y: cl.content.rect.yIn,
+          w: cl.content.rect.wIn,
+          h: cl.content.rect.hIn,
+          objectName: denseSlotName(layoutInfo.sourceIndex, "callout", "content"),
+          fontSize: cl.content.fontPt,
+          bold: true,
+          lineSpacing: cl.content.lineHeightPx * 72 / 120,
+          paraSpaceAfter: 0,
+          fontFace: pickFontFace(cl.content.text, theme, false, locale),
+          color: colors.textPrimaryHex,
+          valign: "top",
+          margin: [0, cl.content.maxLines > 1 ? 2 : 0, 0, 0],
+          wrap: false,
+        });
+        if (layoutInfo.excerptCueRect) {
+          const cue = layoutInfo.excerptCueRect;
+          const pm = getEditorMessages(locale).pitch;
+          const cueText = args.notesTruncated ? pm.excerptLimitedCue : pm.excerptCue;
+          slide.addText(cueText, {
+            x: cue.xIn, y: cue.yIn, w: cue.wIn, h: cue.hIn,
+            objectName: denseSlotName(layoutInfo.sourceIndex, "block", "excerpt"),
+            fontSize: 11, fontFace: pickFontFace(cueText, theme, false, locale),
+            color: colors.textMutedHex, lineSpacing: cue.h * 72 / 120, paraSpaceAfter: 0, margin: 0, valign: "top", wrap: false,
+          });
+        }
+        return;
+      }
+
       slide.addText(block.label.toUpperCase(), {
         x: rect.xIn + 0.24,
         y: rect.yIn + 0.14,
@@ -1086,7 +1136,8 @@ async function renderBlockToPptx(args: RenderBlockArgs): Promise<void> {
     }
 
     case "timeline": {
-      const rects = itemRects ?? [];
+      const tlItems = layoutInfo.timelineLayout;
+      const rects = tlItems ? tlItems.map((it) => it.rect) : (itemRects ?? []);
       const trackY = rect.yIn + 0.22;
 
       if (rects.length > 1) {
@@ -1102,7 +1153,8 @@ async function renderBlockToPptx(args: RenderBlockArgs): Promise<void> {
       }
 
       block.items.forEach((item, idx) => {
-        const r = rects[idx] ?? rect;
+        const tl = tlItems?.[idx];
+        const r = tl?.rect ?? rects[idx] ?? rect;
         const nodeHex = hex6(theme.seriesColors[idx % theme.seriesColors.length]);
 
         // Numbered milestone circle
@@ -1146,6 +1198,47 @@ async function renderBlockToPptx(args: RenderBlockArgs): Promise<void> {
           fill: { color: nodeHex },
           line: { color: nodeHex, width: 0 },
         });
+
+        if (tl) {
+          if (tl.meta) {
+            const localizedMeta = [item.timeframe, item.status ? formatTaskStatusLabel(item.status, locale) : undefined].filter(Boolean).join(" ");
+            slide.addText(localizedMeta || tl.meta.lines.join("\n"), {
+              x: tl.meta.rect.xIn, y: tl.meta.rect.yIn, w: tl.meta.rect.wIn, h: tl.meta.rect.hIn,
+              objectName: denseSlotName(layoutInfo.sourceIndex, idx, "meta"),
+              fontSize: tl.meta.fontPt, bold: true,
+              lineSpacing: tl.meta.lineHeightPx * 72 / 120, paraSpaceAfter: 0,
+              fontFace: pickFontFace(localizedMeta || tl.meta.text, theme, false, locale),
+              color: nodeHex, valign: "top", margin: 0, wrap: false,
+            });
+          }
+          slide.addText(tl.title.lines.join("\n"), {
+            x: tl.title.rect.xIn, y: tl.title.rect.yIn, w: tl.title.rect.wIn, h: tl.title.rect.hIn,
+            objectName: denseSlotName(layoutInfo.sourceIndex, idx, "title"),
+            fontSize: tl.title.fontPt, bold: true,
+            lineSpacing: tl.title.lineHeightPx * 72 / 120, paraSpaceAfter: 0,
+            fontFace: pickFontFace(tl.title.text, theme, false, locale),
+            color: colors.textPrimaryHex, valign: "top", margin: [0, tl.title.maxLines > 1 ? 2 : 0, 0, 0], wrap: false,
+          });
+          slide.addText(tl.detail.lines.join("\n"), {
+            x: tl.detail.rect.xIn, y: tl.detail.rect.yIn, w: tl.detail.rect.wIn, h: tl.detail.rect.hIn,
+            objectName: denseSlotName(layoutInfo.sourceIndex, idx, "detail"),
+            fontSize: tl.detail.fontPt,
+            lineSpacing: tl.detail.lineHeightPx * 72 / 120, paraSpaceAfter: 0,
+            fontFace: pickFontFace(tl.detail.text, theme, false, locale),
+            color: colors.textSecondaryHex, valign: "top", margin: [0, tl.detail.maxLines > 1 ? 2 : 0, 0, 0], wrap: false,
+          });
+          if (tl.owner) {
+            slide.addText(tl.owner.lines.join("\n"), {
+              x: tl.owner.rect.xIn, y: tl.owner.rect.yIn, w: tl.owner.rect.wIn, h: tl.owner.rect.hIn,
+              objectName: denseSlotName(layoutInfo.sourceIndex, idx, "owner"),
+              fontSize: tl.owner.fontPt, bold: true,
+              lineSpacing: tl.owner.lineHeightPx * 72 / 120, paraSpaceAfter: 0,
+              fontFace: pickFontFace(tl.owner.text, theme, false, locale),
+              color: colors.textMutedHex, valign: "top", margin: 0, wrap: false,
+            });
+          }
+          return;
+        }
 
         const padX = 0.14;
         const innerW = Math.max(0.4, r.wIn - padX * 2);
@@ -1217,6 +1310,17 @@ async function renderBlockToPptx(args: RenderBlockArgs): Promise<void> {
           });
         }
       });
+      if (layoutInfo.excerptCueRect) {
+        const cue = layoutInfo.excerptCueRect;
+        const pm = getEditorMessages(locale).pitch;
+        const cueText = args.notesTruncated ? pm.excerptLimitedCue : pm.excerptCue;
+        slide.addText(cueText, {
+          x: cue.xIn, y: cue.yIn, w: cue.wIn, h: cue.hIn,
+          objectName: denseSlotName(layoutInfo.sourceIndex, "block", "excerpt"),
+          fontSize: 11, fontFace: pickFontFace(cueText, theme, false, locale),
+          color: colors.textMutedHex, lineSpacing: cue.h * 72 / 120, paraSpaceAfter: 0, margin: 0, valign: "top", wrap: false,
+        });
+      }
       return;
     }
 
@@ -1231,11 +1335,12 @@ async function renderBlockToPptx(args: RenderBlockArgs): Promise<void> {
         line: { color: colors.borderHairHex, width: 1 },
       });
 
-      const innerX = rect.xIn + 0.14;
-      const innerY = rect.yIn + 0.14;
-      const innerW = Math.max(0.5, rect.wIn - 0.28);
+      const subLayout = layoutInfo.subtreeLayout;
+      const innerX = subLayout ? subLayout.diagramRect.xIn : rect.xIn + 0.14;
+      const innerY = subLayout ? subLayout.diagramRect.yIn : rect.yIn + 0.14;
+      const innerW = subLayout ? subLayout.diagramRect.wIn : Math.max(0.5, rect.wIn - 0.28);
       const captionH = block.caption ? 0.34 : 0;
-      const innerH = Math.max(0.5, rect.hIn - 0.28 - captionH);
+      const innerH = subLayout ? subLayout.diagramRect.hIn : Math.max(0.5, rect.hIn - 0.28 - captionH);
 
       let svgStr = "";
       try {
@@ -1279,7 +1384,24 @@ async function renderBlockToPptx(args: RenderBlockArgs): Promise<void> {
         });
       }
 
-      if (block.caption) {
+      if (subLayout?.caption) {
+        const cap = subLayout.caption;
+        slide.addText(cap.lines.join("\n"), {
+          x: cap.rect.xIn,
+          y: cap.rect.yIn,
+          w: cap.rect.wIn,
+          h: cap.rect.hIn,
+          objectName: denseSlotName(layoutInfo.sourceIndex, "subtree", "caption"),
+          fontSize: cap.fontPt,
+          lineSpacing: cap.lineHeightPx * 72 / 120,
+          paraSpaceAfter: 0,
+          fontFace: pickFontFace(cap.text, theme, false, locale),
+          color: colors.textMutedHex,
+          valign: "top",
+          margin: [0, cap.maxLines > 1 ? 2 : 0, 0, 0],
+          wrap: false,
+        });
+      } else if (block.caption) {
         slide.addText(block.caption.text, {
           x: innerX,
           y: rect.yIn + rect.hIn - 0.32,
@@ -1292,10 +1414,22 @@ async function renderBlockToPptx(args: RenderBlockArgs): Promise<void> {
           margin: 0,
         });
       }
+      if (layoutInfo.excerptCueRect) {
+        const cue = layoutInfo.excerptCueRect;
+        const pm = getEditorMessages(locale).pitch;
+        const cueText = args.notesTruncated ? pm.excerptLimitedCue : pm.excerptCue;
+        slide.addText(cueText, {
+          x: cue.xIn, y: cue.yIn, w: cue.wIn, h: cue.hIn,
+          objectName: denseSlotName(layoutInfo.sourceIndex, "block", "excerpt"),
+          fontSize: 11, fontFace: pickFontFace(cueText, theme, false, locale),
+          color: colors.textMutedHex, lineSpacing: cue.h * 72 / 120, paraSpaceAfter: 0, margin: 0, valign: "top", wrap: false,
+        });
+      }
       return;
     }
 
     case "quote": {
+      const pm = getEditorMessages(locale).pitch;
       slide.addShape(pptx.ShapeType.roundRect, {
         x: rect.xIn,
         y: rect.yIn,
@@ -1314,7 +1448,85 @@ async function renderBlockToPptx(args: RenderBlockArgs): Promise<void> {
         line: { color: colors.accentPrimaryHex, width: 0 },
       });
 
-      // Large editorial quotation mark accent
+      const ql = layoutInfo.quoteLayout;
+      if (ql) {
+        slide.addText("“", {
+          x: ql.markRect.xIn,
+          y: ql.markRect.yIn,
+          w: ql.markRect.wIn,
+          h: ql.markRect.hIn,
+          fontSize: 32,
+          bold: true,
+          fontFace: theme.pptxFontDisplayEn,
+          color: colors.accentPrimaryHex,
+          valign: "top",
+          margin: 0,
+        });
+        slide.addText(ql.verbatim.text, {
+          x: ql.verbatim.rect.xIn,
+          y: ql.verbatim.rect.yIn,
+          w: ql.verbatim.rect.wIn,
+          h: ql.verbatim.rect.hIn,
+          objectName: denseSlotName(layoutInfo.sourceIndex, "quote", "verbatim"),
+          fontSize: ql.verbatim.fontPt,
+          italic: true,
+          lineSpacing: ql.verbatim.lineHeightPx * 72 / 120,
+          paraSpaceAfter: 0,
+          fontFace: pickFontFace(ql.verbatim.text, theme, true, locale),
+          color: colors.textPrimaryHex,
+          valign: "top",
+          margin: [0, ql.verbatim.maxLines > 1 ? 2 : 0, 0, 0],
+        });
+        const attrLines = block.isExcerpt
+          ? ql.attribution.lines.map((line, i, arr) => i === arr.length - 1 ? `${line} · ${pm.sourceExcerpt}` : line)
+          : ql.attribution.lines;
+        slide.addText(attrLines.join("\n"), {
+          x: ql.attribution.rect.xIn,
+          y: ql.attribution.rect.yIn,
+          w: ql.attribution.rect.wIn,
+          h: ql.attribution.rect.hIn,
+          objectName: denseSlotName(layoutInfo.sourceIndex, "quote", "attribution"),
+          fontSize: ql.attribution.fontPt,
+          bold: true,
+          lineSpacing: ql.attribution.lineHeightPx * 72 / 120,
+          paraSpaceAfter: 0,
+          fontFace: pickFontFace(attrLines.join(" "), theme, false, locale),
+          color: colors.accentPrimaryHex,
+          valign: "top",
+          margin: 0,
+          wrap: false,
+        });
+        if (ql.implication) {
+          slide.addText(ql.implication.lines.join("\n"), {
+            x: ql.implication.rect.xIn,
+            y: ql.implication.rect.yIn,
+            w: ql.implication.rect.wIn,
+            h: ql.implication.rect.hIn,
+            objectName: denseSlotName(layoutInfo.sourceIndex, "quote", "implication"),
+            fontSize: ql.implication.fontPt,
+            lineSpacing: ql.implication.lineHeightPx * 72 / 120,
+            paraSpaceAfter: 0,
+            fontFace: pickFontFace(ql.implication.text, theme, false, locale),
+            color: colors.textSecondaryHex,
+            valign: "top",
+            margin: [0, ql.implication.maxLines > 1 ? 2 : 0, 0, 0],
+            wrap: false,
+          });
+        }
+        if (layoutInfo.excerptCueRect) {
+          const cue = layoutInfo.excerptCueRect;
+          const cueText = args.notesTruncated ? pm.excerptLimitedCue : pm.excerptCue;
+          slide.addText(cueText, {
+            x: cue.xIn, y: cue.yIn, w: cue.wIn, h: cue.hIn,
+            objectName: denseSlotName(layoutInfo.sourceIndex, "block", "excerpt"),
+            fontSize: 11, fontFace: pickFontFace(cueText, theme, false, locale),
+            color: colors.textMutedHex, lineSpacing: cue.h * 72 / 120, paraSpaceAfter: 0, margin: 0, valign: "top", wrap: false,
+          });
+        }
+        return;
+      }
+
+      // Fallback when quoteLayout is absent
       slide.addText("“", {
         x: rect.xIn + 0.28,
         y: rect.yIn + 0.1,
@@ -1341,7 +1553,7 @@ async function renderBlockToPptx(args: RenderBlockArgs): Promise<void> {
         fit: "shrink",
       });
 
-      const attr = `— ${block.attribution}${block.locator ? ` (${block.locator})` : ""}${block.isExcerpt ? isZh ? " · 原文节选" : " · Source excerpt" : ""}`;
+      const attr = `— ${block.attribution}${block.locator ? ` (${block.locator})` : ""}${block.isExcerpt ? ` · ${pm.sourceExcerpt}` : ""}`;
       slide.addText(attr, {
         x: rect.xIn + 0.35,
         y: rect.yIn + rect.hIn * 0.66,
@@ -1582,8 +1794,9 @@ async function renderBlockToPptx(args: RenderBlockArgs): Promise<void> {
       } else if (block.mediaKind === "equation" && block.latex) {
         // A shared media region can be shorter than the former minimum frame.
         // Center the preferred sizes within that region so annotations stay clear.
-        const frameH = Math.min(innerH, Math.max(0.8, innerH * 0.56));
-        const equationH = Math.min(frameH, Math.max(0.6, innerH * 0.48));
+        const formatted = formatLatexForNativePptx(block.latex);
+        const frameH = Math.min(innerH, Math.max(0.8, innerH * (formatted.displayLines.length > 1 ? 0.78 : 0.56)));
+        const equationH = Math.min(frameH, Math.max(0.6, frameH - 0.16));
         slide.addShape(pptx.ShapeType.roundRect, {
           objectName: denseSlotName(layoutInfo.sourceIndex, "media", "equation-frame"),
           x: innerX + 0.15,
@@ -1594,13 +1807,25 @@ async function renderBlockToPptx(args: RenderBlockArgs): Promise<void> {
           fill: { color: colors.surfaceAltHex },
           line: { color: colors.accentPrimaryHex, width: 1.2 },
         });
-        slide.addText(block.latex, {
+        const fontSize = formatted.displayLines.length > 2 ? 15 : formatted.displayLines.length === 2 ? 17 : 20;
+        const textRuns = formatted.runs.map((run) => ({
+          text: run.text,
+          options: {
+            fontSize,
+            bold: true,
+            fontFace: "Cambria Math",
+            color: colors.textPrimaryHex,
+            ...(run.superscript ? { superscript: true } : {}),
+            ...(run.subscript ? { subscript: true } : {}),
+          },
+        }));
+        slide.addText(textRuns, {
           objectName: denseSlotName(layoutInfo.sourceIndex, "media", "equation"),
           x: innerX + 0.25,
           y: innerY + (innerH - equationH) / 2,
           w: Math.max(0.5, innerW - 0.5),
           h: equationH,
-          fontSize: 20,
+          fontSize,
           bold: true,
           align: "center",
           valign: "middle",
@@ -1608,6 +1833,8 @@ async function renderBlockToPptx(args: RenderBlockArgs): Promise<void> {
           color: colors.textPrimaryHex,
           fit: "shrink",
         });
+        // Preserve exact original LaTeX in speaker notes for editing & provenance.
+        imageAttributionNotes.push(`Equation (LaTeX): ${formatted.sourceLatex}`);
       }
 
       if (mediaLayout) {
@@ -1656,9 +1883,10 @@ async function renderBlockToPptx(args: RenderBlockArgs): Promise<void> {
     }
 
     case "quadrant": {
-      const cells = itemRects && itemRects.length === 4 ? itemRects : [];
+      const ql = layoutInfo.quadrantLayout;
+      const cells = ql ? ql.cells : (itemRects && itemRects.length === 4 ? itemRects : []);
       const fallbackCells = (() => {
-        const yGutterIn = 0.48;
+        const yGutterIn = 0.8;
         const xGutterIn = 0.36;
         const gapIn = 0.14;
         const px = rect.xIn + yGutterIn;
@@ -1676,10 +1904,8 @@ async function renderBlockToPptx(args: RenderBlockArgs): Promise<void> {
       })();
       const resolvedCells = cells.length === 4 ? cells : fallbackCells;
       const quadrantOrder = ["q1", "q2", "q3", "q4"] as const;
-      const defaultLabels: [string, string, string, string] = isZh
-        ? ["高优先 / 速赢", "战略重点", "观察评估", "常规优化"]
-        : ["Quick Wins", "Strategic Bets", "Monitor", "Fill-Ins"];
-      const quadLabels = block.quadrantLabels ?? defaultLabels;
+      const pm = getEditorMessages(locale).pitch;
+      const quadLabels = block.quadrantLabels ?? pm.quadrantDefaultLabels;
 
       // Y-axis line + X-axis line for crisp 2x2 plot axes
       const plotLeftIn = resolvedCells[1].xIn;
@@ -1703,62 +1929,78 @@ async function renderBlockToPptx(args: RenderBlockArgs): Promise<void> {
         line: { color: colors.borderStrongHex, width: 1.5 },
       });
 
-      // Y-axis top (high) & bottom (low) labels
-      const yAxisW = Math.max(0.36, resolvedCells[1].xIn - rect.xIn - 0.08);
-      slide.addText(`↑ ${block.yAxis[1]}`, {
-        x: rect.xIn,
-        y: resolvedCells[1].yIn,
-        w: yAxisW,
-        h: safeTextHeight(0.36, block.yAxis[1], locale),
-        fontSize: Math.max(10, typo.captionPt - 1),
-        bold: true,
-        fontFace: pickFontFace(block.yAxis[1], theme, false, locale),
-        color: colors.textMutedHex,
-        align: "center",
-        valign: "top",
-        margin: 0,
-      });
-      slide.addText(`↓ ${block.yAxis[0]}`, {
-        x: rect.xIn,
-        y: resolvedCells[2].yIn + resolvedCells[2].hIn - 0.38,
-        w: yAxisW,
-        h: safeTextHeight(0.36, block.yAxis[0], locale),
-        fontSize: Math.max(10, typo.captionPt - 1),
-        bold: true,
-        fontFace: pickFontFace(block.yAxis[0], theme, false, locale),
-        color: colors.textMutedHex,
-        align: "center",
-        valign: "bottom",
-        margin: 0,
-      });
+      if (ql) {
+        const axisText = (slot: ComputedPitchTextBox, field: string, align: "left" | "right" | "center") => {
+          slide.addText(slot.lines.join("\n"), {
+            x: slot.rect.xIn, y: slot.rect.yIn, w: slot.rect.wIn, h: slot.rect.hIn,
+            objectName: denseSlotName(layoutInfo.sourceIndex, "quadrant", field),
+            fontSize: slot.fontPt, bold: true,
+            lineSpacing: slot.lineHeightPx * 72 / 120, paraSpaceAfter: 0,
+            fontFace: pickFontFace(slot.text, theme, false, locale),
+            color: colors.textMutedHex, align, valign: "top", margin: 0, wrap: false,
+          });
+        };
+        axisText(ql.yAxisHigh, "y-high", "left");
+        axisText(ql.yAxisLow, "y-low", "left");
+        axisText(ql.xAxisLeft, "x-left", "left");
+        axisText(ql.xAxisRight, "x-right", "right");
+      } else {
+        // Fallback Y-axis top (high) & bottom (low) labels
+        const yAxisW = Math.max(0.68, resolvedCells[1].xIn - rect.xIn - 0.08);
+        slide.addText(`↑ ${block.yAxis[1]}`, {
+          x: rect.xIn,
+          y: resolvedCells[1].yIn,
+          w: yAxisW,
+          h: safeTextHeight(0.36, block.yAxis[1], locale),
+          fontSize: Math.max(10, typo.captionPt - 1),
+          bold: true,
+          fontFace: pickFontFace(block.yAxis[1], theme, false, locale),
+          color: colors.textMutedHex,
+          align: "left",
+          valign: "top",
+          margin: 0,
+        });
+        slide.addText(`↓ ${block.yAxis[0]}`, {
+          x: rect.xIn,
+          y: resolvedCells[2].yIn + resolvedCells[2].hIn - 0.38,
+          w: yAxisW,
+          h: safeTextHeight(0.36, block.yAxis[0], locale),
+          fontSize: Math.max(10, typo.captionPt - 1),
+          bold: true,
+          fontFace: pickFontFace(block.yAxis[0], theme, false, locale),
+          color: colors.textMutedHex,
+          align: "left",
+          valign: "bottom",
+          margin: 0,
+        });
 
-      // X-axis left (low) & right (high) labels
-      slide.addText(`← ${block.xAxis[0]}`, {
-        x: plotLeftIn,
-        y: plotBottomIn + 0.06,
-        w: plotWidthIn / 2,
-        h: safeTextHeight(0.28, block.xAxis[0], locale),
-        fontSize: Math.max(10, typo.captionPt - 1),
-        bold: true,
-        fontFace: pickFontFace(block.xAxis[0], theme, false, locale),
-        color: colors.textMutedHex,
-        align: "left",
-        valign: "middle",
-        margin: 0,
-      });
-      slide.addText(`${block.xAxis[1]} →`, {
-        x: plotLeftIn + plotWidthIn / 2,
-        y: plotBottomIn + 0.06,
-        w: plotWidthIn / 2,
-        h: safeTextHeight(0.28, block.xAxis[1], locale),
-        fontSize: Math.max(10, typo.captionPt - 1),
-        bold: true,
-        fontFace: pickFontFace(block.xAxis[1], theme, false, locale),
-        color: colors.textMutedHex,
-        align: "right",
-        valign: "middle",
-        margin: 0,
-      });
+        slide.addText(`← ${block.xAxis[0]}`, {
+          x: plotLeftIn,
+          y: plotBottomIn + 0.06,
+          w: plotWidthIn / 2,
+          h: safeTextHeight(0.28, block.xAxis[0], locale),
+          fontSize: Math.max(10, typo.captionPt - 1),
+          bold: true,
+          fontFace: pickFontFace(block.xAxis[0], theme, false, locale),
+          color: colors.textMutedHex,
+          align: "left",
+          valign: "middle",
+          margin: 0,
+        });
+        slide.addText(`${block.xAxis[1]} →`, {
+          x: plotLeftIn + plotWidthIn / 2,
+          y: plotBottomIn + 0.06,
+          w: plotWidthIn / 2,
+          h: safeTextHeight(0.28, block.xAxis[1], locale),
+          fontSize: Math.max(10, typo.captionPt - 1),
+          bold: true,
+          fontFace: pickFontFace(block.xAxis[1], theme, false, locale),
+          color: colors.textMutedHex,
+          align: "right",
+          valign: "middle",
+          margin: 0,
+        });
+      }
 
       // Render each of the 4 quadrant cells
       quadrantOrder.forEach((pos, qIdx) => {
@@ -1783,42 +2025,92 @@ async function renderBlockToPptx(args: RenderBlockArgs): Promise<void> {
           line: { transparency: 100 },
         });
 
+        const qEntry = ql?.quadrantItems[qIdx];
         const headingText = `${quadLabels[qIdx]} (${pos.toUpperCase()})`;
-        slide.addText(headingText, {
-          x: cell.xIn + 0.14,
-          y: cell.yIn + 0.1,
-          w: Math.max(0.4, cell.wIn - 0.28),
-          h: safeTextHeight(0.26, headingText, locale),
-          fontSize: Math.max(11, typo.captionPt),
-          bold: true,
-          fontFace: pickFontFace(headingText, theme, true, locale),
-          color: qAccentHex,
-          valign: "top",
-          margin: 0,
-        });
-
-        const qItems = block.items.filter((it) => it.quadrant === pos);
-        if (qItems.length > 0) {
-          const lines = qItems.map((it) => {
-            const badgePrefix = it.badge ? `[${it.badge}] ` : "";
-            const detail = it.rationale.text ? ` — ${it.rationale.text}` : "";
-            return `• ${badgePrefix}${it.label}${detail}`;
-          });
-          const bodyStr = lines.join("\n");
-          slide.addText(bodyStr, {
-            x: cell.xIn + 0.14,
-            y: cell.yIn + 0.4,
-            w: Math.max(0.4, cell.wIn - 0.28),
-            h: Math.max(0.4, cell.hIn - 0.5),
-            fontSize: Math.max(12, typo.bodyPt - 2),
-            fontFace: pickFontFace(bodyStr, theme, false, locale),
-            color: colors.textPrimaryHex,
+        if (qEntry) {
+          slide.addText(headingText, {
+            x: qEntry.heading.rect.xIn,
+            y: qEntry.heading.rect.yIn,
+            w: qEntry.heading.rect.wIn,
+            h: qEntry.heading.rect.hIn,
+            objectName: denseSlotName(layoutInfo.sourceIndex, pos, "heading"),
+            fontSize: qEntry.heading.fontPt,
+            bold: true,
+            lineSpacing: qEntry.heading.lineHeightPx * 72 / 120,
+            paraSpaceAfter: 0,
+            fontFace: pickFontFace(headingText, theme, true, locale),
+            color: qAccentHex,
             valign: "top",
-            breakLine: true,
+            margin: 0,
+            wrap: false,
+          });
+          for (const fitItem of qEntry.items) {
+            slide.addText(fitItem.label.lines.join("\n"), {
+              x: fitItem.label.rect.xIn, y: fitItem.label.rect.yIn, w: fitItem.label.rect.wIn, h: fitItem.label.rect.hIn,
+              objectName: denseSlotName(layoutInfo.sourceIndex, fitItem.sourceIndex, "label"),
+              fontSize: fitItem.label.fontPt, bold: true,
+              lineSpacing: fitItem.label.lineHeightPx * 72 / 120, paraSpaceAfter: 0,
+              fontFace: pickFontFace(fitItem.label.text, theme, false, locale),
+              color: colors.textPrimaryHex, valign: "top", margin: 0, wrap: false,
+            });
+            if (fitItem.rationale) {
+              slide.addText(fitItem.rationale.lines.join("\n"), {
+                x: fitItem.rationale.rect.xIn, y: fitItem.rationale.rect.yIn, w: fitItem.rationale.rect.wIn, h: fitItem.rationale.rect.hIn,
+                objectName: denseSlotName(layoutInfo.sourceIndex, fitItem.sourceIndex, "rationale"),
+                fontSize: fitItem.rationale.fontPt,
+                lineSpacing: fitItem.rationale.lineHeightPx * 72 / 120, paraSpaceAfter: 0,
+                fontFace: pickFontFace(fitItem.rationale.text, theme, false, locale),
+                color: colors.textSecondaryHex, valign: "top", margin: [0, fitItem.rationale.maxLines > 1 ? 2 : 0, 0, 0], wrap: false,
+              });
+            }
+          }
+        } else {
+          slide.addText(headingText, {
+            x: cell.xIn + 0.14,
+            y: cell.yIn + 0.1,
+            w: Math.max(0.4, cell.wIn - 0.28),
+            h: safeTextHeight(0.26, headingText, locale),
+            fontSize: Math.max(11, typo.captionPt),
+            bold: true,
+            fontFace: pickFontFace(headingText, theme, true, locale),
+            color: qAccentHex,
+            valign: "top",
             margin: 0,
           });
+
+          const qItems = block.items.filter((it) => it.quadrant === pos);
+          if (qItems.length > 0) {
+            const lines = qItems.map((it) => {
+              const badgePrefix = it.badge ? `[${it.badge}] ` : "";
+              const detail = it.rationale.text ? ` — ${it.rationale.text}` : "";
+              return `• ${badgePrefix}${it.label}${detail}`;
+            });
+            const bodyStr = lines.join("\n");
+            slide.addText(bodyStr, {
+              x: cell.xIn + 0.14,
+              y: cell.yIn + 0.4,
+              w: Math.max(0.4, cell.wIn - 0.28),
+              h: Math.max(0.4, cell.hIn - 0.5),
+              fontSize: Math.max(12, typo.bodyPt - 2),
+              fontFace: pickFontFace(bodyStr, theme, false, locale),
+              color: colors.textPrimaryHex,
+              valign: "top",
+              breakLine: true,
+              margin: 0,
+            });
+          }
         }
       });
+      if (layoutInfo.excerptCueRect) {
+        const cue = layoutInfo.excerptCueRect;
+        const cueText = args.notesTruncated ? pm.excerptLimitedCue : pm.excerptCue;
+        slide.addText(cueText, {
+          x: cue.xIn, y: cue.yIn, w: cue.wIn, h: cue.hIn,
+          objectName: denseSlotName(layoutInfo.sourceIndex, "block", "excerpt"),
+          fontSize: 11, fontFace: pickFontFace(cueText, theme, false, locale),
+          color: colors.textMutedHex, lineSpacing: cue.h * 72 / 120, paraSpaceAfter: 0, margin: 0, valign: "top", wrap: false,
+        });
+      }
       break;
     }
   }

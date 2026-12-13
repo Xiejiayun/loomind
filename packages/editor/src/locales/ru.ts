@@ -267,6 +267,10 @@ export const pitchOverrides: EditorMessages["pitch"] = {
   overflowLabel: "Дополнительные детали (перенесены в заметки)",
   excerptCue: "Отрывок · см. заметки",
   excerptLimitedCue: "Отрывок · достигнут предел заметок",
+  needsVerification: "Требуется проверка",
+  sourceExcerpt: "Фрагмент источника",
+  completeOriginalSource: "Полный текст источника",
+  sourceExcerptNotesHint: "Цитаты на слайде являются фрагментами. Полный текст приведён в записях источников.",
   imageUnavailable: "Изображение недоступно",
   chart: {
     data: "Данные диаграммы",

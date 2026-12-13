@@ -267,6 +267,10 @@ export const pitchOverrides: EditorMessages["pitch"] = {
   overflowLabel: "Detalhes extras (movidos para notas)",
   excerptCue: "Trecho · consulte as notas",
   excerptLimitedCue: "Trecho · limite de notas atingido",
+  needsVerification: "Requer verificação",
+  sourceExcerpt: "Trecho original",
+  completeOriginalSource: "Fonte original completa",
+  sourceExcerptNotesHint: "As citações no slide são trechos originais. Os textos completos constam nos registros de fontes.",
   imageUnavailable: "Imagem indisponível",
   chart: {
     data: "Dados do gráfico",
