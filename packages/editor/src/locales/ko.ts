@@ -312,6 +312,10 @@ export const pitchOverrides: EditorMessages["pitch"] = {
   overflowLabel: "초과 세부 내용 (노트로 이동됨)",
   excerptCue: "발췌 · 자세한 내용은 노트 참조",
   excerptLimitedCue: "발췌 · 노트 한도에 도달함",
+  needsVerification: "확인 필요",
+  sourceExcerpt: "원문 발췌",
+  completeOriginalSource: "원본 출처 전문",
+  sourceExcerptNotesHint: "슬라이드의 인용문은 원문 발췌입니다. 전체 원문은 아래 출처 기록에 있습니다.",
   imageUnavailable: "이미지를 표시할 수 없음",
   chart: {
     data: "차트 데이터",

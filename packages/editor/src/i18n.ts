@@ -583,6 +583,10 @@ const zh: EditorMessages = {
     overflowLabel: "版面溢出详情（已保留至备注）",
     excerptCue: "内容节选 · 详见备注",
     excerptLimitedCue: "内容节选 · 备注已达上限",
+    needsVerification: "需核实",
+    sourceExcerpt: "原文节选",
+    completeOriginalSource: "完整来源原文",
+    sourceExcerptNotesHint: "页上引文为原文节选；完整原文见以下来源记录。",
     imageUnavailable: "图片暂不可用",
     chart: {
       data: "图表数据",
@@ -1577,6 +1581,10 @@ const en: EditorMessages = {
     overflowLabel: "Overflow Detail (moved to notes)",
     excerptCue: "Excerpt · see notes",
     excerptLimitedCue: "Excerpt · notes limit reached",
+    needsVerification: "Needs verification",
+    sourceExcerpt: "Source excerpt",
+    completeOriginalSource: "Complete original source",
+    sourceExcerptNotesHint: "On-slide quotes are source excerpts. Complete originals follow in the source records.",
     imageUnavailable: "Image unavailable",
     chart: {
       data: "Chart data",

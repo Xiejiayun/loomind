@@ -267,6 +267,10 @@ export const pitchOverrides: EditorMessages["pitch"] = {
   overflowLabel: "Zusätzliche Details (in Notizen verschoben)",
   excerptCue: "Auszug · siehe Notizen",
   excerptLimitedCue: "Auszug · Notizenlimit erreicht",
+  needsVerification: "Prüfung erforderlich",
+  sourceExcerpt: "Quellenauszug",
+  completeOriginalSource: "Vollständige Originalquelle",
+  sourceExcerptNotesHint: "Zitate auf der Folie sind Quellenauszüge. Die vollständigen Originale stehen in den Quellenangaben.",
   imageUnavailable: "Bild nicht verfügbar",
   chart: {
     data: "Diagrammdaten",

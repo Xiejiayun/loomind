@@ -484,6 +484,10 @@ export interface EditorMessages {
     overflowLabel: string;
     excerptCue: string;
     excerptLimitedCue: string;
+    needsVerification: string;
+    sourceExcerpt: string;
+    completeOriginalSource: string;
+    sourceExcerptNotesHint: string;
     imageUnavailable: string;
     chart: {
       kind: string;

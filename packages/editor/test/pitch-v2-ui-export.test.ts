@@ -396,8 +396,12 @@ describe("Pitch v2 resolution, archetype switching, rendering, and native PPTX e
         const layout = computeSlideLayout(raw, theme);
         const media = layout.blockRects[0].mediaLayout!;
         const shapes = archive[`ppt/slides/slide${index + 1}.xml`].match(/<p:sp>.*?<\/p:sp>/gs)!;
-        const equationIndex = shapes.findIndex(shape => nativeTextLines(shape).join("") === "E = mc^2");
+        const equationIndex = shapes.findIndex(shape => shape.includes('name="pitch:0:media:equation"'));
         expect(equationIndex).toBeGreaterThan(0);
+        // Native equation renders formatted math (`E = mc²`) rather than raw `^2` LaTeX,
+        // while retaining the exact source LaTeX in speaker notes for editing & provenance.
+        expect(nativeTextLines(shapes[equationIndex]).join("")).toBe("E = mc²");
+        expect(archive[`ppt/notesSlides/notesSlide${index + 1}.xml`]).toContain("E = mc^2");
         for (const shape of [shapes[equationIndex - 1], shapes[equationIndex]]) {
           const box = bounds(shape), region = media.mediaRect;
           expect(box.x).toBeGreaterThanOrEqual(region.xIn * 72 - .01);

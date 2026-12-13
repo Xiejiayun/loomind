@@ -376,6 +376,10 @@ export const pitchOverrides: EditorMessages["pitch"] = {
   overflowLabel: "収まりきらない詳細（ノートへ移動済み）",
   excerptCue: "抜粋 · 詳細はノートを参照",
   excerptLimitedCue: "抜粋 · ノートの上限に達しました",
+  needsVerification: "要確認",
+  sourceExcerpt: "原文抜粋",
+  completeOriginalSource: "元の出典全文",
+  sourceExcerptNotesHint: "スライド上の引用は原文抜粋です。全文は以下の出典記録を参照してください。",
   imageUnavailable: "画像を表示できません",
   chart: {
     data: "グラフのデータ",

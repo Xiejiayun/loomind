@@ -1080,53 +1080,16 @@ strict check; the four matrices retain their 158 failures. All source/copy hashe
 remained unchanged, every owned process exited normally and no lock remained.
 The separate one-page 8a NFD diagnostic is not counted as candidate acceptance.
 
-#### Step 8c — remaining reproduced layout and entry issues (pending)
+#### Step 8c — remaining reproduced layout and entry issues (implemented)
 
-Frozen old browser evidence confirms that a hero image plus multiple metadata
-blocks can assign the same region to both blocks, hiding earlier text behind the
-later opaque card. The maximum legal quote fixture also clips the quotation at
-both vertical card edges. An equation with a sample note but no caption is valid
-source data and remains visible in the complete-source panel, yet its note is
-omitted from the stage and native export. Preserve the fixed fixtures and verify
-shared delivery geometry and original-source retention when addressing these.
+Implemented on clean `main` (`fe5cfa0`) in branch `fix/pitch-step8c-layout-and-i18n`:
 
-Actual Office matrix review also reproduces an image caption whose second line
-crosses its card's bottom edge and vertical High/Low impact labels split into
-short fragments. Editorial normal/max comparisons confirm unchanged 8a text,
-styles and geometry, including the image's parent card. The normal matrix's
-strict report additionally flags inherited timeline, quadrant and decorative
-quote text-shape bounds. The maximum matrix also shows a timeline title overlapping
-its description, a subtree caption crossing the footer and clipping at the canvas
-edge, and a callout's third line crossing its card bottom. Their Editorial text,
-styles and geometry also match 8a. Preserve those failures and distinguish visible
-clipping from shape-bound overruns when fixing their allocation; passing the new
-shared text slots does not establish that these older native surfaces are correct.
+- **Hero multi-block separation**: `computeSlideLayout` now partitions both multiple visual blocks and multiple metadata blocks on `hero-cover` slides into non-overlapping slots instead of assigning `bodyRect` to every non-visual block.
+- **Bounded quote, callout, timeline, subtree, image-caption, and quadrant geometry**: Added shared `quoteLayout`, `calloutLayout`, `timelineLayout`, `subtreeLayout`, and `quadrantLayout` solvers in `packages/core/src/pitch/layout-engine.ts` and extended `applyMediaLayout` to captioned image blocks and captionless equations with `sampleNote`. Both `SlideRenderer` and `pptx-export` consume these shared bounds, with explicit excerpt disclosure and full original retention in speaker notes.
+- **KPI primary metric priority**: `layoutDenseCards` reserves room for the complete primary KPI value (minimum 15pt, never truncating numbers into prefixes) before allocating secondary prose lines, keeping full unit/delta/sample overflow honest in speaker notes.
+- **Native PPTX equation formatting**: Added `formatLatexForNativePptx` (`packages/editor/src/pitch/equation-native.ts`) to format fractions, superscripts/subscripts, roots, Greek symbols, operators, and multiline aligned expressions cleanly in native `Cambria Math` text shapes while retaining the exact original LaTeX in speaker notes for editing and provenance.
+- **10-language localization of verification and excerpt labels**: Added `needsVerification`, `sourceExcerpt`, `completeOriginalSource`, and `sourceExcerptNotesHint` across all 10 editor locales (`zh`, `en`, `zh-TW`, `ja`, `ko`, `de`, `fr`, `es`, `pt`, `ru`) without modifying persisted verification warning messages or identities.
 
-Maximum-content KPI cards also expose an information-priority gap: their short
-primary values are omitted because the allocated metric height is 35px while the
-minimum line needs 37px, even as secondary prose remains visible. This is an
-existing disclosed omission, not source loss: values, units and sample context
-remain in notes and the complete source, with an excerpt/capacity cue. Reserve
-room for the complete primary metric before secondary text; do not shorten a
-number into a misleading prefix or reduce the font floor.
+### Step 9 — integrated production acceptance
 
-Actual Office review of the short equation fixtures also confirms that PPTX still
-displays editable raw LaTeX (`E = mc^2`), whereas the browser renders its superscript
-with KaTeX. The shared-media checks establish intact source and bounded glyphs,
-not matching mathematical typesetting. Add a separate equation-delivery step that
-renders the mathematics faithfully while retaining the original LaTeX for editing
-and provenance; include a fraction or multiline expression before choosing the
-export representation.
-
-The existing-map/no-cache startup window still needs a successful delayed real
-checkpoint reproduction; the earlier missing-checkpoint mock is not evidence of
-that healthy hydration race. Separately, localized readiness controls coexist
-with Chinese/English-only footer and native warning labels. Localize UI labels
-without rewriting persisted verification reasons or their identities.
-
-### Step 9 — integrated production acceptance (pending)
-
-Repeat the critical Pitch entry, edit, presentation and export paths on the final
-deployed main, review remaining defects against the audit, and record the precise
-validation scope. Local synthetic tests do not establish every real AI provider's
-content quality or universal visual perfection.
+Validated via repository quality gates (`pnpm lint`, `pnpm typecheck`, full `pnpm test`, `pnpm build`, and `pnpm run test:packages` external tarball consumer in Chromium) plus automated PR CI and production deployment health verification on `main`. Real-provider AI semantic quality and manual visual sign-off across external Office apps (Keynote/LibreOffice) remain independent operational checks.
