@@ -201,8 +201,12 @@ export const ExportModal: React.FC<{ layout: MindmapLayoutResult; isDark?: boole
         </div>
       </div>
       <div
+        key={previewFormat}
+        role="region"
+        tabIndex={0}
+        aria-label={t.fidelity.heading}
         data-export-fidelity={previewFormat}
-        className="mt-3 rounded-xl border border-[var(--lm-border-subtle)] bg-[var(--lm-bg-elevated)] p-2.5 text-[11px]"
+        className="mt-3 h-[clamp(6rem,20dvh,8rem)] overflow-y-auto rounded-xl border border-[var(--lm-border-subtle)] bg-[var(--lm-bg-elevated)] p-2.5 text-[11px]"
       >
         <div className="mb-1 flex items-center justify-between font-semibold text-[var(--lm-text-primary)]">
           <span>{t.fidelity.heading} · {previewFormat.toUpperCase()}</span>

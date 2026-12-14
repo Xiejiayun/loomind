@@ -22,6 +22,7 @@ export function SourceTaskDialog({ mapId, onSubmit, onClose, children }: {
   const [drafts, setDrafts] = useState<NamedSourceDraft[]>(() => [createNamedSource()]);
   const [mode, setMode] = useState<"sources_only" | "sources_plus_web">("sources_only");
   const [busy, setBusy] = useState(false);
+  const [pendingFiles, setPendingFiles] = useState(0);
   const [error, setError] = useState("");
 
   useEffect(() => {
@@ -39,7 +40,7 @@ export function SourceTaskDialog({ mapId, onSubmit, onClose, children }: {
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (submitting.current) return;
+    if (submitting.current || pendingFiles > 0) return;
     submitting.current = true;
     setBusy(true);
     setError("");
@@ -72,12 +73,12 @@ export function SourceTaskDialog({ mapId, onSubmit, onClose, children }: {
       <label htmlFor={questionId}>{t.sources.question}</label>
       <textarea id={questionId} value={prompt} maxLength={2_000} disabled={busy}
         onChange={(event) => setPrompt(event.target.value)} placeholder={t.sources.question} required/>
-      <NamedSourcePanel drafts={drafts} onChange={setDrafts} mode={mode} onModeChange={setMode} disabled={busy}/>
+      <NamedSourcePanel drafts={drafts} onChange={setDrafts} onPendingChange={setPendingFiles} mode={mode} onModeChange={setMode} disabled={busy}/>
       {children}
       {error && <p className="lm-form-error" role="alert">{error}</p>}
       <div className="lm-modal-actions">
         <button type="button" className="lm-secondary-button" disabled={busy} onClick={close}>{t.common.cancel}</button>
-        <button type="submit" className="lm-primary-button" disabled={busy}>{t.sources.saveTask}</button>
+        <button type="submit" className="lm-primary-button" disabled={busy || pendingFiles > 0}>{t.sources.saveTask}</button>
       </div>
     </form>
   </dialog>;

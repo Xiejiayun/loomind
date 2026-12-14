@@ -1,4 +1,5 @@
 import {
+  MAX_OFFICE_ZIP_BYTES,
   parseOfficeSource,
   parseTranscriptPassages,
   parseYouTubeUrl,
@@ -164,6 +165,7 @@ export async function parseNamedSourceFile(file: File, existingDrafts: NamedSour
 
   if (ext === ".docx" || ext === ".pptx" || ext === ".xlsx") {
     const fmt = ext.slice(1) as OfficeFormat;
+    if (file.size > MAX_OFFICE_ZIP_BYTES) throw new Error(getWebMessages().sources.tooLarge);
     const bytes = new Uint8Array(await file.arrayBuffer());
     const parsed = parseOfficeSource(bytes, fmt, { fileName: file.name });
     const extractedPassages: NamedSourceParsedPassage[] = parsed.passages.map((p) => ({
@@ -185,7 +187,9 @@ export async function parseNamedSourceFile(file: File, existingDrafts: NamedSour
   }
 
   if (ext === ".srt" || ext === ".vtt" || ext === ".txt" || ext === ".md") {
-    const rawText = (await file.text()).slice(0, MAX_SOURCE_CHARS);
+    if (file.size > MAX_SOURCE_CHARS * 3 + 3) throw new Error(getWebMessages().sources.tooLarge);
+    const rawText = (await file.text()).replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
+    if (rawText.length > MAX_SOURCE_CHARS) throw new Error(getWebMessages().sources.tooLarge);
     const parsed = parseTranscriptPassages(rawText);
     return {
       sourceId,
@@ -199,6 +203,12 @@ export async function parseNamedSourceFile(file: File, existingDrafts: NamedSour
   }
 
   throw new Error(getWebMessages().sources.unsupportedSourceFile);
+}
+
+export function appendNamedSourceFile(drafts: NamedSourceDraft[], file: NamedSourceDraft): NamedSourceDraft[] {
+  if (drafts.length >= MAX_NAMED_SOURCES || drafts.some((item) => item.sourceId === file.sourceId)) return drafts;
+  const selected = defaultSelectedIndices(drafts, file.sourceId, sourcePassages(file).length);
+  return [...drafts, { ...file, selected }];
 }
 
 /** Round-robin is explicit coverage, not a relevance or completeness claim. */

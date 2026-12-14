@@ -1021,17 +1021,17 @@ function parseXlsxWorksheetRows(
   const rows: ParsedWorksheetRow[] = [];
   let missingFormulaCacheCount = 0;
 
-  const rowRe = /<row\b([^>]*)>([\s\S]*?)<\/row>/gi;
+  const rowRe = /<row\b([^>]*?)(?:\/>|>([\s\S]*?)<\/row>)/gi;
   let rm: RegExpExecArray | null;
   let fallbackRowNum = 0;
   while ((rm = rowRe.exec(sheetXml)) !== null) {
-    fallbackRowNum += 1;
-    const rowNumber = Number(readXmlAttr(rm[1] ?? "", "r") ?? fallbackRowNum);
+    const rowNumber = Number(readXmlAttr(rm[1] ?? "", "r") ?? fallbackRowNum + 1);
+    fallbackRowNum = rowNumber;
     const cells = new Map<number, { ref: string; display: string; kind: TopicProperty["kind"] }>();
     let minCol = Number.POSITIVE_INFINITY;
     let maxCol = -1;
 
-    const cellRe = /<c\b([^>]*)(?:\/>|>([\s\S]*?)<\/c>)/gi;
+    const cellRe = /<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/gi;
     let cm: RegExpExecArray | null;
     let fallbackCol = 0;
     while ((cm = cellRe.exec(rm[2] ?? "")) !== null) {
@@ -1051,6 +1051,7 @@ function parseXlsxWorksheetRows(
       let display = "";
       let kind: TopicProperty["kind"] = "text";
 
+      if (!rawV && cellType !== "inlineStr" && !hasFormula) continue;
       if (cellType === "s") {
         const sIdx = Number(rawV);
         display = Number.isInteger(sIdx) && sharedStrings[sIdx] !== undefined ? sharedStrings[sIdx] : "";
@@ -1156,14 +1157,10 @@ export function parseXlsxSource(
   const sheetStructure: MindmapStructure = options.structure ?? "treeTable";
 
   const allSheetNames = sheetEntries.map((entry) => entry.name);
-  const selectedSet =
-    options.selectedSheets && options.selectedSheets.length > 0
-      ? new Set(options.selectedSheets)
-      : null;
-  const activeEntries = selectedSet
-    ? sheetEntries.filter((entry) => selectedSet.has(entry.name))
-    : sheetEntries;
-  const effectiveEntries = activeEntries.length > 0 ? activeEntries : sheetEntries;
+  const selectedSet = options.selectedSheets ? new Set(options.selectedSheets) : null;
+  const effectiveEntries = selectedSet ? sheetEntries.filter((entry) => selectedSet.has(entry.name)) : sheetEntries;
+  if (effectiveEntries.length === 0) warnings.push("No readable worksheets match the selection.");
+  else if (selectedSet && effectiveEntries.length !== selectedSet.size) warnings.push("Some selected worksheets were not found.");
 
   if (effectiveEntries.length > MAX_SHEETS_PER_DOCUMENT) {
     warnings.push(
@@ -1180,26 +1177,31 @@ export function parseXlsxSource(
       continue;
     }
 
-    const requestedHeaderIdx =
-      options.headerRow !== undefined && Number.isInteger(options.headerRow) && options.headerRow >= 1
-        ? rows.findIndex((row) => row.rowNumber >= options.headerRow!)
-        : 0;
-    const headerIndex = requestedHeaderIdx >= 0 ? requestedHeaderIdx : 0;
-    const headerRow = rows[headerIndex];
-    const dataRows = rows.length > headerIndex + 1 ? rows.slice(headerIndex + 1) : rows;
-    const headerCols = [...headerRow.cells.keys()].sort((a, b) => a - b);
-    const headersByCol = new Map<number, string>();
-    for (const colIdx of headerCols) {
-      headersByCol.set(colIdx, headerRow.cells.get(colIdx)!.display.slice(0, 40));
+    const headerIndex = options.headerRow === undefined
+      ? (rows.length === 1 ? -1 : 0)
+      : rows.findIndex((row) => row.rowNumber === options.headerRow);
+    if (options.headerRow !== undefined && (headerIndex < 0 || headerIndex === rows.length - 1)) {
+      warnings.push(`Sheet "${entry.name}": header row ${options.headerRow} is empty, missing, or has no data below it. No rows imported.`);
+      continue;
     }
-
+    const headers = rows[headerIndex]?.cells;
+    const dataRows = rows.slice(headerIndex + 1);
     const cappedRowCount = Math.min(dataRows.length, MAX_XLSX_DIRECT_ROWS);
-    if (dataRows.length > MAX_XLSX_DIRECT_ROWS) {
+    const includeSheet = mindmapSheets.length < MAX_SHEETS_PER_DOCUMENT;
+    if (includeSheet && dataRows.length > cappedRowCount) {
       warnings.push(
-        `Sheet "${entry.name}" has ${dataRows.length} data rows; direct map preview covers rows 1–${MAX_XLSX_DIRECT_ROWS}. Select specific ranges or split into multiple maps if needed.`,
+        `Sheet "${entry.name}" has ${dataRows.length} data rows; direct map covers rows 1–${cappedRowCount} (worksheet rows ${dataRows[0].rowNumber}–${dataRows[cappedRowCount - 1].rowNumber}). Remaining rows are available only as candidate passages.`,
       );
     }
 
+    let omittedCells = 0;
+    let firstOmitted = "";
+    let truncatedFields = 0;
+    const directField = (text: string, limit: number) => {
+      if (text.length <= limit) return text;
+      truncatedFields += 1;
+      return text.slice(0, limit).replace(/[\uD800-\uDBFF]$/, "");
+    };
     const root = createTopic(generateId("xlsx-root"), entry.name.slice(0, 160));
     totalTopics += 1;
 
@@ -1215,7 +1217,7 @@ export function parseXlsxSource(
       // Build candidate passage for every row (bounded quote & locator)
       const pairs = cols.map((colIdx) => {
         const cell = row.cells.get(colIdx)!;
-        const header = rows.length > 1 ? headersByCol.get(colIdx) : undefined;
+        const header = headers?.get(colIdx)?.display;
         return header ? `${header}: ${cell.display}` : cell.display;
       });
       for (const chunk of splitQuoteWithinBudget(pairs.join(" | "))) {
@@ -1229,18 +1231,21 @@ export function parseXlsxSource(
       }
 
       // Direct structural sheet node (up to MAX_XLSX_DIRECT_ROWS per sheet and MAX_SHEETS_PER_DOCUMENT)
-      if (mindmapSheets.length < MAX_SHEETS_PER_DOCUMENT && rIdx < cappedRowCount && totalTopics < MAX_DOCUMENT_TOPICS) {
+      if (includeSheet && rIdx < cappedRowCount && totalTopics < MAX_DOCUMENT_TOPICS) {
         const firstCol = cols[0];
         const titleCell = row.cells.get(firstCol)!;
-        const rowTopic = createTopic(generateId("xlsx-r"), titleCell.display.slice(0, 160));
+        const rowTopic = createTopic(generateId("xlsx-r"), directField(titleCell.display, 160));
+        if (cols.length > 9) {
+          omittedCells += cols.length - 9;
+          firstOmitted ||= row.cells.get(cols[9])!.ref;
+        }
         const properties: TopicProperty[] = [];
-        for (const colIdx of cols.slice(1)) {
-          if (properties.length >= 8) break;
+        for (const colIdx of cols.slice(1, 9)) {
           const cell = row.cells.get(colIdx)!;
-          const key = (headersByCol.get(colIdx) || indexToExcelColLetters(colIdx)).slice(0, 40);
+          const key = directField(headers?.get(colIdx)?.display || indexToExcelColLetters(colIdx), 40);
           properties.push({
             key,
-            value: cell.display.slice(0, 120),
+            value: directField(cell.display, 120),
             ...(cell.kind ? { kind: cell.kind } : {}),
           });
         }
@@ -1250,7 +1255,13 @@ export function parseXlsxSource(
       }
     }
 
-    if (mindmapSheets.length < MAX_SHEETS_PER_DOCUMENT) {
+    if (omittedCells) {
+      warnings.push(`Sheet "${entry.name}": ${omittedCells} nonempty cell(s) starting at ${firstOmitted} omitted from the map (one title and 8 properties per row). Values are available in candidate passages.`);
+    }
+    if (truncatedFields) {
+      warnings.push(`Sheet "${entry.name}": ${truncatedFields} map field(s) truncated (title 160, key 40, value 120 characters). Full values are available in candidate passages.`);
+    }
+    if (includeSheet) {
       mindmapSheets.push(
         createSheet(generateId("xlsx-sh"), entry.name.slice(0, 120), root, {
           structure: sheetStructure,

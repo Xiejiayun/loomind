@@ -1,6 +1,7 @@
 import { getLocale, isChineseLocale, type Locale } from "../i18n.js";
 import type { MindmapDocument } from "../model/document.js";
 import { collectAllTopics } from "../model/invariants.js";
+import { sanitizeSafeHref } from "../model/svg-safety.js";
 
 export type ExportFormat = "json" | "xmind" | "pdf" | "png" | "svg" | "pptx" | "markdown" | "opml";
 export type FidelityLevel = "full" | "degraded" | "omitted";
@@ -25,7 +26,8 @@ export function getExportFidelityReport(
 ): ExportFidelityReport {
   const isEn = !isChineseLocale(locale);
   const sheet = doc.sheets.find((s) => s.id === doc.activeSheetId) ?? doc.sheets[0];
-  const topics = Array.from(collectAllTopics(sheet).values());
+  const sheets = format === "json" || format === "xmind" ? doc.sheets : [sheet];
+  const topics = sheets.flatMap((item) => Array.from(collectAllTopics(item).values()));
 
   const counts = {
     sheets: doc.sheets.length,
@@ -37,12 +39,11 @@ export function getExportFidelityReport(
     }).length,
     equations: topics.filter((t) => Boolean(t.equation?.latex)).length,
     notes: topics.filter((t) => Boolean(t.note?.text.trim())).length,
-    labels: topics.filter((t) => Boolean(t.labels?.length)).length,
     provenance: topics.filter((t) => Boolean(t.provenance?.citations?.length)).length,
-    floating: sheet.floatingTopics.length,
-    relationships: sheet.relationships.length,
-    summaries: sheet.summaries.length,
-    boundaries: sheet.boundaries.length,
+    floating: sheets.reduce((total, item) => total + item.floatingTopics.length, 0),
+    relationships: sheets.reduce((total, item) => total + item.relationships.length, 0),
+    summaries: sheets.reduce((total, item) => total + item.summaries.length, 0),
+    boundaries: sheets.reduce((total, item) => total + item.boundaries.length, 0),
     manualOffsets: topics.filter((t) => Boolean(t.manualOffset)).length,
   };
 
@@ -56,8 +57,8 @@ export function getExportFidelityReport(
           level: "full",
           count: topics.length,
           note: isEn
-            ? "Preserves all sheets, images, equations, styles, notes, and source citations losslessly."
-            : "无损保留全部画布、图片、公式、样式、备注与来源溯源信息。",
+            ? "Keeps all sheets and their data. Linked images remain links, not offline copies."
+            : "完整保存所有画布及其数据。外链图片仍是链接，不包含离线副本。",
         },
       ],
     };
@@ -115,11 +116,17 @@ export function getExportFidelityReport(
     }
   } else if (format === "xmind") {
     add(
-      isEn ? "Images, notes, summaries & relationships" : "图片、备注、概要与关系线",
+      isEn ? "Notes, summaries & relationships" : "备注、概要与关系线",
       "full",
-      counts.images + counts.notes + counts.summaries + counts.relationships,
-      isEn ? "Mapped to modern XMind JSON workbook format." : "映射为现代 XMind JSON 工作簿格式。",
+      counts.notes + counts.summaries + counts.relationships,
+      isEn ? "Mapped to the XMind workbook across all sheets." : "所有画布均写入 XMind 工作簿。",
     );
+    add(isEn ? "Inline images" : "内嵌节点图片", "full", counts.embeddedImages,
+      isEn ? "The workbook includes the image bytes." : "工作簿包含原始图片数据。");
+    add(isEn ? "External-URL images" : "远程外链图片", "omitted", counts.images - counts.embeddedImages,
+      isEn ? "XMind requires embedded image data. Linked images are not included." : "XMind 仅写入内嵌图片，缺少本地数据的外链图片不会导出。");
+    add(isEn ? "Source tasks" : "资料任务", "omitted", sheets.filter((item) => item.sourceTask).length,
+      isEn ? "Use a JSON backup to keep source task settings." : "如需保留资料任务设置，请使用 JSON 备份。");
     add(
       isEn ? "Manual node offsets & source citations" : "手动节点偏移与证据溯源",
       "degraded",
@@ -174,17 +181,38 @@ export function getExportFidelityReport(
       );
     }
   } else if (format === "markdown" || format === "opml") {
+    const markdown = format === "markdown";
+    const outline = Array.from(collectAllTopics({ ...sheet, floatingTopics: [], summaries: [] }).values());
+    const headings = new Set([sheet.rootTopic, ...sheet.rootTopic.children]);
+    const tasks = outline.filter((topic) => topic.task);
+    const headingTasks = markdown ? tasks.filter((topic) => headings.has(topic)).length : 0;
+    const partialTasks = markdown ? tasks.filter((topic) => !headings.has(topic) &&
+      Object.entries(topic.task!).some(([key, value]) => key !== "status" && value !== undefined)).length : 0;
+    add(isEn ? "Outline topics" : "大纲主题", "full", outline.length,
+      isEn ? "Includes the root and its attached descendants." : "包含中心主题和所有相连的下级主题。");
+    add(isEn ? "Notes" : "备注", "full", outline.filter((topic) => topic.note?.text).length,
+      isEn ? "Includes the outline topics’ note text." : "保留大纲主题的备注正文。");
+    add(isEn ? "Tasks" : "任务", "full", tasks.length - headingTasks - partialTasks,
+      markdown ? isEn ? "List items retain task status." : "列表项保留任务状态。"
+        : isEn ? "OPML includes task status and details at every outline level." : "OPML 保留各级大纲主题的任务状态和详情。");
+    add(isEn ? "Heading tasks" : "标题任务", "omitted", headingTasks,
+      isEn ? "Markdown headings do not include root or first-level tasks." : "Markdown 标题不包含中心主题和一级分支的任务。");
+    add(isEn ? "Task details" : "任务详情", "degraded", partialTasks,
+      isEn ? "Only status is kept, not assignees, dates, priority or progress." : "仅保留状态，不保留负责人、日期、优先级或进度。");
+    add(isEn ? "Floating and summary topics" : "自由主题与概要主题", "omitted", topics.length - outline.length,
+      isEn ? "These topics and their descendants are outside the outline." : "这些主题及其子树不在导出的大纲中。");
+    add(isEn ? "Source citations" : "来源引用", "omitted", topics.reduce((total, topic) => total + (topic.provenance?.citations?.length ?? 0), 0),
+      isEn ? "Use JSON to keep the source and quotation for each claim." : "需要保留引用来源和原文时，请使用 JSON。");
+    add(isEn ? "Topic annotations" : "主题附加信息", "omitted", outline.filter((topic) =>
+      topic.properties?.length || topic.callout || topic.edgeLabel || topic.markers?.length || topic.stickerId ||
+      (markdown && (topic.subtitle || topic.labels?.length)) ||
+      (topic.href && (markdown || topic.href.kind !== "url" || !sanitizeSafeHref(topic.href.target) || topic.href.label)),
+    ).length, isEn ? "These topics have annotations or links the format cannot store." : "这些主题含有格式无法保留的附加信息或链接。");
     add(
-      isEn ? "Hierarchy, tasks & notes" : "层级结构、任务与备注",
-      "full",
-      topics.length,
-      isEn ? "Preserves structured outline, tasks, and notes." : "保留完整层级大纲、任务状态与备注。",
-    );
-    add(
-      isEn ? "Visual layout, images & boundaries" : "视觉布局、图片与外框",
+      isEn ? "Layout, images, equations & connections" : "布局、图片、公式与连线",
       "omitted",
-      counts.images + counts.boundaries + counts.relationships,
-      isEn ? "Plain-text outline format omits visual layout coordinates and binary images." : "纯文本大纲格式不含画布坐标、样式与二进制图片。",
+      counts.images + counts.equations + counts.boundaries + counts.relationships + counts.manualOffsets,
+      isEn ? "Text outlines omit these visual elements." : "纯文本大纲不包含这些视觉元素。",
     );
     if (counts.sheets > 1) {
       add(

@@ -197,6 +197,9 @@ export function WorkspaceApp({ route, session, changeSession, theme, toggleTheme
   const [templateDialogOpen, setTemplateDialogOpen] = useState(false);
   const [templateTargetSpaceId, setTemplateTargetSpaceId] = useState<string | null>(null);
   const [importingFile, setImportingFile] = useState(false);
+  const [pendingImport, setPendingImport] = useState<{
+    name: string; document: MindmapDocument; warnings: string[]; workspaceId: string | null;
+  } | null>(null);
   const [cmdkOpen, setCmdkOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -502,18 +505,24 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
     setImportingFile(true);
     setActionError("");
     try {
-      const { importMindmapFile } = await import("./file-import.js");
-      const doc = await importMindmapFile(file);
-      const targetSpaceId = importTargetSpaceRef.current;
-      const validSpaceId = workspaces.some((space) => space.id === targetSpaceId && space.role !== "viewer")
-        ? targetSpaceId
-        : null;
-      await createMap(doc, validSpaceId);
+      const workspaceId = importTargetSpaceRef.current;
+      const { importMindmapFileWithWarnings } = await import("./file-import.js");
+      const result = await importMindmapFileWithWarnings(file);
+      if (importFileInputRef.current !== input) return;
+      if (result.warnings.length) setPendingImport({ ...result, name: file.name, workspaceId });
+      else await finishFileImport(result.document, workspaceId);
     } catch (reason) {
       setActionError(errorText(reason, t.home.createError));
     } finally {
       setImportingFile(false);
     }
+  }
+
+  async function finishFileImport(document: MindmapDocument, workspaceId: string | null) {
+    if (workspaceId && !workspaces.some((space) => space.id === workspaceId && space.role !== "viewer")) {
+      throw new Error(t.home.createError);
+    }
+    await createMap(document, workspaceId);
   }
 
   function openCreatedMap(
@@ -1053,6 +1062,17 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
       onClose={() => setRenameSpaceTarget(null)}
       onRename={renameSpace}
     />
+    {pendingImport && <ConfirmDialog
+      open
+      tone="primary"
+      eyebrow={t.home.importFile}
+      title={pendingImport.name}
+      description={pendingImport.warnings.join(" ")}
+      confirmLabel={t.home.importFile}
+      busyLabel={t.home.importingFile}
+      onConfirm={() => finishFileImport(pendingImport.document, pendingImport.workspaceId)}
+      onClose={() => setPendingImport(null)}
+    />}
     <ConfirmDialog
       open={confirmAction !== null}
       eyebrow={
@@ -1152,6 +1172,7 @@ function HomeComposerView({ owner, theme, activeWorkspaceId, viewAllPath, worksp
   const [text, setText] = useState("");
   const [sourcesOpen, setSourcesOpen] = useState(false);
   const [sourceDrafts, setSourceDrafts] = useState<NamedSourceDraft[]>([]);
+  const [pendingFiles, setPendingFiles] = useState(0);
   const [sourceMode, setSourceMode] = useState<"sources_only" | "sources_plus_web">("sources_only");
   const [workspaceId, setWorkspaceId] = useState<string | null>(() =>
     writable.some((space) => space.id === activeWorkspaceId) ? activeWorkspaceId : null,
@@ -1187,7 +1208,7 @@ function HomeComposerView({ owner, theme, activeWorkspaceId, viewAllPath, worksp
 
   async function handleSubmit(event: FormEvent) {
     event.preventDefault();
-    if (busy) return;
+    if (busy || pendingFiles > 0) return;
     setBusy(true);
     setError("");
     try {
@@ -1255,7 +1276,7 @@ function HomeComposerView({ owner, theme, activeWorkspaceId, viewAllPath, worksp
           />
 
           {sourcesOpen && (
-            <NamedSourcePanel drafts={sourceDrafts} onChange={setSourceDrafts} mode={sourceMode} onModeChange={setSourceMode} disabled={busy}/>
+            <NamedSourcePanel drafts={sourceDrafts} onChange={setSourceDrafts} onPendingChange={setPendingFiles} mode={sourceMode} onModeChange={setSourceMode} disabled={busy}/>
           )}
 
           {parsedOutline && sourceDrafts.length === 0 && (
@@ -1314,7 +1335,7 @@ function HomeComposerView({ owner, theme, activeWorkspaceId, viewAllPath, worksp
               >
                 {t.home.youtubeWatchLink}
               </a>
-              {sourceDrafts.length < MAX_NAMED_SOURCES && (
+              {sourceDrafts.length + pendingFiles < MAX_NAMED_SOURCES && (
                 <button
                   type="button"
                   className="lm-text-button"
@@ -1325,7 +1346,7 @@ function HomeComposerView({ owner, theme, activeWorkspaceId, viewAllPath, worksp
                       ...created,
                       name: `YouTube (${analysis.detectedYouTube!.videoId})`,
                     };
-                    setSourceDrafts((prev) =>
+                    setSourceDrafts((prev) => prev.length >= MAX_NAMED_SOURCES ? prev :
                       updateNamedSourceVideoUrl([...prev, withName], withName.sourceId, ytUrl),
                     );
                     setSourcesOpen(true);
@@ -1387,7 +1408,7 @@ function HomeComposerView({ owner, theme, activeWorkspaceId, viewAllPath, worksp
 
             <div className="lm-composer-submit-group">
               <span className="lm-composer-shortcut" aria-hidden="true">{t.home.shortcutHint}</span>
-              <button type="submit" className="lm-primary-button lm-composer-submit" disabled={busy}>
+              <button type="submit" className="lm-primary-button lm-composer-submit" disabled={busy || pendingFiles > 0}>
                 {isBlank ? <FilePlus2 size={14}/> : useDirectOutline ? <ArrowRight size={14}/> : <Sparkles size={13}/>}
                 {busy ? t.home.creating : submitLabel}
               </button>
