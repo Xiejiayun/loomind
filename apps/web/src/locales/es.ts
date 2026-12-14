@@ -266,6 +266,9 @@ export const es: WebMessages = {
     logoutFailed: "No se pudo cerrar sesión. Inténtalo de nuevo.",
     readLocalError: "No se pudieron cargar los mapas locales.",
     readCloudError: "No se pudieron cargar los mapas en la nube.",
+    loadMoreMaps: "Cargar más mapas",
+    refreshMaps: "Actualizar lista",
+    partialList: "Solo se muestran y filtran los mapas cargados.",
     readSpacesError: "No se pudieron cargar los espacios de trabajo.",
   },
   home: {
@@ -673,6 +676,9 @@ export const es: WebMessages = {
     emptyTrashConfirm: (count) => `¿Eliminar permanentemente los ${count} mapas de la papelera? No se puede deshacer.`,
     loadError: "No se pudo cargar la papelera.",
     actionError: "Error en la operación. Inténtalo de nuevo.",
+    loadBeforeEmpty: "Carga todos los mapas antes de vaciar la papelera.",
+    purgeChanged: "La papelera ha cambiado. Se omitieron los mapas que no coincidían. Revisa la lista actualizada.",
+    localCleanupError: "Se eliminaron los mapas de la nube, pero no se pudieron borrar algunas copias locales.",
   },
   deleteDialog: {
     mapEyebrow: "DELETE / MIND MAP",

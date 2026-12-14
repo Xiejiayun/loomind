@@ -260,6 +260,9 @@ const zh: WebMessages = {
     logoutFailed: "退出失败，请重试。",
     readLocalError: "无法读取本机导图。",
     readCloudError: "无法读取云端导图。",
+    loadMoreMaps: "加载更多导图",
+    refreshMaps: "刷新列表",
+    partialList: "当前只显示和筛选已加载的导图。",
     readSpacesError: "无法读取工作区。",
   },
   home: {
@@ -643,6 +646,9 @@ const zh: WebMessages = {
     emptyTrashConfirm: (count: number) => `确定彻底清空回收站中的全部 ${count} 张导图吗？此操作不可撤销。`,
     loadError: "无法加载回收站列表。",
     actionError: "操作失败，请重试。",
+    loadBeforeEmpty: "请先加载全部导图，再清空回收站。",
+    purgeChanged: "回收站已变化。已跳过不匹配的记录，请核对最新列表。",
+    localCleanupError: "云端删除已生效，但未能清除部分本地副本。",
   },
   deleteDialog: {
     mapEyebrow: "DELETE / MIND MAP",
@@ -1018,6 +1024,9 @@ const en: WebMessages = {
     logoutFailed: "Sign out failed. Please try again.",
     readLocalError: "Unable to load local maps.",
     readCloudError: "Unable to load cloud maps.",
+    loadMoreMaps: "Load more maps",
+    refreshMaps: "Refresh list",
+    partialList: "Only loaded maps are shown and filtered.",
     readSpacesError: "Unable to load workspaces.",
   },
   home: {
@@ -1404,6 +1413,9 @@ const en: WebMessages = {
     emptyTrashConfirm: (count: number) => `Permanently delete all ${count} ${count === 1 ? "mind map" : "mind maps"} in Trash? This cannot be undone.`,
     loadError: "Unable to load trash.",
     actionError: "Action failed. Please try again.",
+    loadBeforeEmpty: "Load all maps before emptying Trash.",
+    purgeChanged: "Trash changed. Unmatched maps were skipped. Check the updated list.",
+    localCleanupError: "Cloud deletion succeeded, but some local copies could not be removed.",
   },
   deleteDialog: {
     mapEyebrow: "DELETE / MIND MAP",

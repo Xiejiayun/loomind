@@ -266,6 +266,9 @@ export const ru: WebMessages = {
     logoutFailed: "Не удалось выйти.",
     readLocalError: "Не удалось загрузить локальные карты.",
     readCloudError: "Не удалось загрузить облачные карты.",
+    loadMoreMaps: "Загрузить ещё карты",
+    refreshMaps: "Обновить список",
+    partialList: "Показаны и фильтруются только загруженные карты.",
     readSpacesError: "Не удалось загрузить пространства.",
   },
   home: {
@@ -673,6 +676,9 @@ export const ru: WebMessages = {
     emptyTrashConfirm: (count) => `Навсегда удалить все карты (${count}) из корзины? Действие необратимо.`,
     loadError: "Не удалось загрузить корзину.",
     actionError: "Операция не выполнена.",
+    loadBeforeEmpty: "Загрузите все карты перед очисткой корзины.",
+    purgeChanged: "Содержимое корзины изменилось. Несовпадающие карты пропущены. Проверьте обновлённый список.",
+    localCleanupError: "Карты удалены из облака, но некоторые локальные копии удалить не удалось.",
   },
   deleteDialog: {
     mapEyebrow: "DELETE / MIND MAP",

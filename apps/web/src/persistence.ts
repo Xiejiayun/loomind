@@ -1,6 +1,7 @@
 import { collectAllTopics, documentDigest, safeParseMindmapDocument, sameDocument, type MindmapDocument, type MindmapTopic } from "@mindmap/core";
 import type { CachedLiveCheckpoint, DraftHistory, LocalDraft, MapAccess, MindmapSummary } from "./drafts/shared.js";
 import { MAP_ID, mapTitle } from "./drafts/shared.js";
+import { deleteIndexedKeys } from "./drafts/delete-indexed-keys.js";
 
 export const DB_NAME = "loomind-db";
 export const DB_VERSION = 3;
@@ -1309,37 +1310,32 @@ function listLocalMapsFromDocsFallback(db: IDBDatabase, owner: string): Promise<
   });
 }
 
-export async function deleteLocal(owner: string, id: string): Promise<void> {
+export function deleteLocal(owner: string, id: string): Promise<void> {
+  return deleteLocalMaps(owner, [id]);
+}
+
+export async function deleteLocalMaps(owner: string, ids: readonly string[]): Promise<void> {
+  if (!ids.length) return;
   const db = await openDb();
-  const sKey = v2SyncedKey(owner, id);
-  const dPref = v2DraftPrefix(owner, id);
-  const migratedPref = `v2:migrated:${enc(owner)}:`;
-  const receiptPrefs = [
-    `${migratedPref}${enc(dPref)}`,
-    `${migratedPref}${enc(sKey)}:`,
-    `${migratedPref}${enc(legacyDocumentKey(owner, id))}:`,
-  ];
-  const legacyK = legacyDocumentKey(owner, id);
   const useMeta = hasMetaStore(db);
   await new Promise<void>((resolve, reject) => {
     const tx = db.transaction(useMeta ? [STORE_NAME, META_STORE_NAME] : STORE_NAME, "readwrite");
     const store = tx.objectStore(STORE_NAME);
     const metaStore = useMeta ? tx.objectStore(META_STORE_NAME) : null;
-    store.delete(sKey);
-    store.delete(legacyK);
+    const synced = ids.map((id) => v2SyncedKey(owner, id));
+    const legacy = ids.map((id) => legacyDocumentKey(owner, id));
+    const drafts = ids.map((id) => v2DraftPrefix(owner, id));
+    const migrated = `v2:migrated:${enc(owner)}:`;
+    deleteIndexedKeys(store, synced);
+    deleteIndexedKeys(store, legacy);
+    deleteIndexedKeys(store, drafts, "prefix");
+    deleteIndexedKeys(store, drafts.map((key) => migrated + enc(key)), "prefix");
+    deleteIndexedKeys(store, synced.map((key) => migrated + enc(key) + ":"), "prefix");
+    deleteIndexedKeys(store, legacy.map((key) => migrated + enc(key) + ":"), "prefix");
     if (metaStore) {
-      metaStore.delete(metaSyncedKey(owner, id));
-      metaStore.delete(metaLegacyKey(owner, id));
-      metaStore.delete(prefixRange(metaDraftPrefix(owner, id)));
-    }
-    for (const prefix of [dPref, ...receiptPrefs]) {
-      const req = store.openCursor(prefixRange(prefix));
-      req.onsuccess = () => {
-        const cursor = req.result;
-        if (!cursor) return;
-        cursor.delete();
-        cursor.continue();
-      };
+      deleteIndexedKeys(metaStore, ids.map((id) => metaSyncedKey(owner, id)));
+      deleteIndexedKeys(metaStore, ids.map((id) => metaLegacyKey(owner, id)));
+      deleteIndexedKeys(metaStore, ids.map((id) => metaDraftPrefix(owner, id)), "prefix");
     }
     tx.oncomplete = () => resolve();
     tx.onabort = () => reject(tx.error ?? new Error("本机导图删除失败。"));

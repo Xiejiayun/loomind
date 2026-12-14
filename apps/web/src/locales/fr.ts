@@ -266,6 +266,9 @@ export const fr: WebMessages = {
     logoutFailed: "Échec de la déconnexion.",
     readLocalError: "Impossible de charger les cartes locales.",
     readCloudError: "Impossible de charger les cartes cloud.",
+    loadMoreMaps: "Charger plus de cartes",
+    refreshMaps: "Actualiser la liste",
+    partialList: "Seules les cartes chargées sont affichées et filtrées.",
     readSpacesError: "Impossible de charger les espaces.",
   },
   home: {
@@ -673,6 +676,9 @@ export const fr: WebMessages = {
     emptyTrashConfirm: (count) => `Supprimer définitivement les ${count} cartes de la corbeille ? Action irréversible.`,
     loadError: "Impossible de charger la corbeille.",
     actionError: "L'opération a échoué.",
+    loadBeforeEmpty: "Chargez toutes les cartes avant de vider la corbeille.",
+    purgeChanged: "La corbeille a changé. Les cartes qui ne correspondent plus ont été ignorées. Vérifiez la liste actualisée.",
+    localCleanupError: "La suppression dans le cloud a réussi, mais certaines copies locales n’ont pas pu être supprimées.",
   },
   deleteDialog: {
     mapEyebrow: "DELETE / MIND MAP",

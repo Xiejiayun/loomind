@@ -59,10 +59,11 @@ export function formatRelativeTime(value: string, locale: Locale = getLocale()) 
   return new Intl.DateTimeFormat(getIntlLocale(locale), { month: "short", day: "numeric" }).format(date);
 }
 
-export function WorkspaceMapsView({ owner, theme, group, workspaces, pendingInvites = [], onAcceptInvite, onDeclineInvite, onShare, onRenameSpace, onShareSpace, onOpenActivity, onDuplicate, onMove, onDelete, onTemplateCopy, onDeleteSpace, onLeaveSpace }: {
+export function WorkspaceMapsView({ owner, theme, group, workspaces, paging, pendingInvites = [], onAcceptInvite, onDeclineInvite, onShare, onRenameSpace, onShareSpace, onOpenActivity, onDuplicate, onMove, onDelete, onTemplateCopy, onDeleteSpace, onLeaveSpace }: {
   owner: string;
   theme: UiTheme;
   group: WorkspaceGroup;
+  paging: { busy: boolean; refresh: () => void; more?: () => void };
   workspaces: WorkspaceSummary[];
   pendingInvites?: InboxInvite[];
   onAcceptInvite?: (invite: InboxInvite) => Promise<void>;
@@ -129,7 +130,7 @@ export function WorkspaceMapsView({ owner, theme, group, workspaces, pendingInvi
   return <div className="lm-content-wide lm-library-page">
     <div className="lm-library-header">
       <div className="lm-library-heading">
-        <h1>{group.name}<span className="lm-library-count">{visible.length}</span></h1>
+        <h1>{group.name}{!group.partial && <span className="lm-library-count">{visible.length}</span>}</h1>
         {spaceStatusBadge && (
           <span className={`lm-space-status-pill${spaceShared ? " is-shared" : ""}`}>
             {spaceShared && <Users size={12} aria-hidden="true"/>}
@@ -213,8 +214,13 @@ export function WorkspaceMapsView({ owner, theme, group, workspaces, pendingInvi
           </button>
         </div>
       </div>
+      <div className="lm-library-pager" aria-busy={paging.busy}>
+        <button type="button" className="lm-secondary-button" disabled={paging.busy} onClick={paging.refresh}>{t.workspace.refreshMaps}</button>
+        {paging.more && <button type="button" className="lm-secondary-button" disabled={paging.busy} onClick={paging.more}>{t.workspace.loadMoreMaps}</button>}
+      </div>
     </div>
 
+    {group.partial && <p className="lm-library-page-note" role="status">{t.workspace.partialList}</p>}
     {error && <p className="lm-form-error" role="alert">{error}</p>}
 
     {notice && <p role="status">{notice}</p>}
@@ -378,7 +384,7 @@ export function WorkspaceMapsView({ owner, theme, group, workspaces, pendingInvi
         })}
       </div>
     )}
-    {!visible.length && !visibleInvites.length && (
+    {!group.partial && !visible.length && !visibleInvites.length && (
       <div className="lm-library-empty">
         <span className="lm-empty-icon"><GitBranch size={18}/></span>
         <h2>{needle ? t.mapList.emptyFilteredTitle : group.id === SHARED ? t.mapList.emptySharedTitle : t.mapList.emptyTitle}</h2>

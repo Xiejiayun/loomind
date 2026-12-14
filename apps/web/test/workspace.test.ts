@@ -8,6 +8,7 @@ import {
   createLocalMap,
   DB_NAME,
   deleteLocal,
+  deleteLocalMaps,
   detachLocalWorkspace,
   discardCorruptRecord,
   discardDraftCas,
@@ -376,6 +377,41 @@ describe("T1 v2 draft isolation, CAS, causal watermark, remote-unavailable, and 
     } finally { spy.mockRestore(); }
     expect((await rawGetAll()).map(({ key }) => key).sort()).toEqual([corrupt,
       v2DraftKey(owner, otherId, "writer"), v2MigratedKey(owner, v2DraftKey(owner, otherId, "writer"), "1:fp")].sort());
+  });
+
+  it("cleans a confirmed batch in one transaction without deleting other owners or unconfirmed local drafts", async () => {
+    const ids = [crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID()];
+    for (const id of ids) await putDraftCas("alice", id, "writer", {
+      localGen: 1, ackedGen: 0, baseRevision: 0, document: documentWith(id), workspaceId: null, access: "owner",
+    });
+    await putSyncedCas("bob", ids[0], { revision: 2, document: documentWith("Bob"), workspaceId: null, access: "owner" });
+    const transactions = vi.spyOn(IDBDatabase.prototype, "transaction");
+    try {
+      await deleteLocalMaps("alice", ids.slice(0, 2));
+      expect(transactions).toHaveBeenCalledTimes(1);
+    } finally { transactions.mockRestore(); }
+    expect((await listLocalMaps("alice")).map((item) => item.id)).toEqual([ids[2]]);
+    expect((await listLocalMaps("bob")).map((item) => item.id)).toEqual([ids[0]]);
+    expect((await loadMapState("alice", ids[1])).drafts).toEqual([]);
+  });
+
+  it("skips absent keys when purging a large cloud batch, preserving unrelated receipts and recovery copies", async () => {
+    const owner = "batch:词%";
+    const ids = Array.from({ length: 201 }, (_, index) => `00000000-0000-4000-8000-${String(index).padStart(12, "0")}`);
+    const source = v2DraftKey(owner, ids[0], "writer:1");
+    const recovered = v2CorruptKey(owner, ids[0], source, "fp");
+    const skipped = v2DraftKey(owner, ids[100], "writer:1");
+    const retained = [skipped, v2MigratedKey(owner, skipped, "1:fp"), recovered, v2SyncedKey("other", ids[0])];
+    const removed = [source, v2DraftKey(owner, ids[0], "writer:2"), v2MigratedKey(owner, source, "1:fp"),
+      v2SyncedKey(owner, ids[200]), legacyDocumentKey(owner, ids[200]), v2MigratedKey(owner, legacyDocumentKey(owner, ids[200]), "2:fp")];
+    for (const key of [...retained, ...removed]) await rawPut(key, {});
+    await listLocalMaps(owner);
+    const deletes = vi.spyOn(IDBObjectStore.prototype, "delete");
+    try {
+      await deleteLocalMaps(owner, ids.filter((id) => id !== ids[100]).reverse());
+      expect(deletes.mock.calls.length).toBeLessThanOrEqual(removed.length * 2);
+    } finally { deletes.mockRestore(); }
+    expect((await rawGetAll()).map(({ key }) => key).sort()).toEqual(retained.sort());
   });
 
   it("detaches only matching local workspace records for the specified owner", async () => {

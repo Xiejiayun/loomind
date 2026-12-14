@@ -266,6 +266,9 @@ export const zhTW: WebMessages = {
     logoutFailed: "登出失敗，請重試。",
     readLocalError: "無法讀取本機心智圖。",
     readCloudError: "無法讀取雲端心智圖。",
+    loadMoreMaps: "載入更多心智圖",
+    refreshMaps: "重新整理清單",
+    partialList: "目前僅顯示及篩選已載入的心智圖。",
     readSpacesError: "無法讀取工作區。",
   },
   home: {
@@ -673,6 +676,9 @@ export const zhTW: WebMessages = {
     emptyTrashConfirm: (count) => `確定徹底清空回收桶中的全部 ${count} 張心智圖嗎？此操作不可復原。`,
     loadError: "無法載入回收桶列表。",
     actionError: "操作失敗，請重試。",
+    loadBeforeEmpty: "請先載入所有心智圖，再清空回收桶。",
+    purgeChanged: "回收桶內容已變更。已略過不符的項目，請確認最新清單。",
+    localCleanupError: "雲端刪除已生效，但無法清除部分本機副本。",
   },
   deleteDialog: {
     mapEyebrow: "DELETE / MIND MAP",

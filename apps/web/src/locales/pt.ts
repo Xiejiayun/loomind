@@ -266,6 +266,9 @@ export const pt: WebMessages = {
     logoutFailed: "Não foi possível sair. Tente novamente.",
     readLocalError: "Não foi possível carregar mapas locais.",
     readCloudError: "Não foi possível carregar mapas na nuvem.",
+    loadMoreMaps: "Carregar mais mapas",
+    refreshMaps: "Atualizar lista",
+    partialList: "Somente os mapas carregados são exibidos e filtrados.",
     readSpacesError: "Não foi possível carregar os espaços.",
   },
   home: {
@@ -673,6 +676,9 @@ export const pt: WebMessages = {
     emptyTrashConfirm: (count) => `Excluir permanentemente todos os ${count} mapas da lixeira? Isso não pode ser desfeito.`,
     loadError: "Não foi possível carregar a lixeira.",
     actionError: "Falha na operação.",
+    loadBeforeEmpty: "Carregue todos os mapas antes de esvaziar a lixeira.",
+    purgeChanged: "A lixeira mudou. Os mapas que não coincidem foram ignorados. Confira a lista atualizada.",
+    localCleanupError: "Os mapas foram excluídos da nuvem, mas algumas cópias locais não puderam ser removidas.",
   },
   deleteDialog: {
     mapEyebrow: "DELETE / MIND MAP",

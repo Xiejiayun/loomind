@@ -72,7 +72,7 @@ export function mapAccessSql(write = false) {
  * across `idx_mindmaps_owner_active`, `idx_mindmaps_workspace_active`, and `mindmap_members_subject`
  * instead of an unindexable 3-way OR scan.
  */
-export const accessibleMindmapsListSql = `
+const accessibleMindmapsSql = (after: boolean) => `
   WITH candidate_ids AS (
     SELECT id FROM mindmaps WHERE owner = ?1 AND deleted_at IS NULL
     UNION
@@ -100,9 +100,13 @@ export const accessibleMindmapsListSql = `
   LEFT JOIN workspaces w ON w.id = m.workspace_id
   LEFT JOIN workspace_members wm ON wm.workspace_id = m.workspace_id AND wm.subject = ?1
   LEFT JOIN mindmap_members mm ON mm.mindmap_id = m.id AND mm.subject = ?1
+  ${after ? "WHERE m.updated_at < ?3 OR (m.updated_at = ?3 AND m.id > ?4)" : ""}
   ORDER BY m.updated_at DESC, m.id
   LIMIT ?2
 `;
+
+export const accessibleMindmapsListSql = accessibleMindmapsSql(false);
+export const nextAccessibleMindmapsListSql = accessibleMindmapsSql(true);
 
 /**
  * Resolves the active live collaboration room bound to `m.revision`:

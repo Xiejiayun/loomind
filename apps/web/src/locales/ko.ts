@@ -266,6 +266,9 @@ export const ko: WebMessages = {
     logoutFailed: "로그아웃에 실패했습니다. 다시 시도해 주세요.",
     readLocalError: "로컬 맵을 불러올 수 없습니다.",
     readCloudError: "클라우드 맵을 불러올 수 없습니다.",
+    loadMoreMaps: "맵 더 불러오기",
+    refreshMaps: "목록 새로 고침",
+    partialList: "불러온 맵만 표시하고 필터링합니다.",
     readSpacesError: "워크스페이스를 불러올 수 없습니다.",
   },
   home: {
@@ -673,6 +676,9 @@ export const ko: WebMessages = {
     emptyTrashConfirm: (count) => `휴지통의 맵 ${count}개를 모두 영구 삭제할까요? 되돌릴 수 없습니다.`,
     loadError: "휴지통을 불러올 수 없습니다.",
     actionError: "작업에 실패했습니다. 다시 시도해 주세요.",
+    loadBeforeEmpty: "휴지통을 비우기 전에 모든 맵을 불러오세요.",
+    purgeChanged: "휴지통 내용이 변경되었습니다. 일치하지 않는 맵은 건너뛰었습니다. 새 목록을 확인하세요.",
+    localCleanupError: "클라우드에서는 삭제했지만 일부 로컬 사본을 삭제하지 못했습니다.",
   },
   deleteDialog: {
     mapEyebrow: "DELETE / MIND MAP",

@@ -2,7 +2,7 @@ import { getLocale } from "@mindmap/core/i18n";
 import { safeParseMindmapDocument, type MindmapDocument } from "@mindmap/core/model";
 import { captureDbBookmark, dbBookmarkHeaders } from "../db-bookmark.js";
 import { getWebMessages } from "../i18n.js";
-import { DRAFT_LIMIT, LIVE_HEADER, LIVE_KNOWN_HEADER, MAP_ID, OWNER_HEADER, type CloudDraft, type LiveCheckpoint, type MindmapSummary } from "./shared.js";
+import { DRAFT_LIMIT, LIVE_HEADER, LIVE_KNOWN_HEADER, MAP_ID, NEXT_MAPS_HEADER, OWNER_HEADER, TRASH_PAGE_SIZE, type CloudDraft, type LiveCheckpoint, type MindmapSummary, type TrashedMapSummary, type TrashSelection } from "./shared.js";
 
 const DOCUMENT_TIMEOUT_MS = 60_000;
 export const GZIP_UPLOAD_THRESHOLD_BYTES = 4 * 1024;
@@ -46,29 +46,45 @@ function asRecord(value: unknown): Record<string, unknown> | null {
   return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : null;
 }
 
-async function request(owner: string, id?: string, init?: RequestInit): Promise<unknown> {
+async function requestMaps(owner: string, path: string, init?: RequestInit, timeout = 12_000) {
   const err = getWebMessages().errors;
-  if (id && !MAP_ID.test(id)) throw new CloudError(400, err.invalidMapId);
-  const response = await fetch(`/api/mindmaps${id ? `/${id}` : ""}`, {
+  const response = await fetch(`/api/mindmaps${path}`, {
     ...init, headers: { [OWNER_HEADER]: owner, "X-Loomind-Locale": getLocale(), ...dbBookmarkHeaders(), ...init?.headers }, credentials: "same-origin", cache: "no-store",
-    signal: AbortSignal.timeout(id && (!init?.method || init.method === "PUT") ? DOCUMENT_TIMEOUT_MS : 12_000),
+    signal: AbortSignal.timeout(timeout),
   }).catch(() => { throw new CloudError(0, err.cloudConnect); });
   captureDbBookmark(response);
   const data: unknown = await response.json().catch(() => { throw new CloudError(503, err.cloudUnavailable); });
   const record = asRecord(data);
   if (!response.ok) throw new CloudError(response.status, typeof record?.error === "string" ? record.error : err.cloudSyncFailed);
+  return { data, response };
+}
+
+async function request(owner: string, id: string, init?: RequestInit): Promise<unknown> {
+  if (!MAP_ID.test(id)) throw new CloudError(400, getWebMessages().errors.invalidMapId);
+  const { data } = await requestMaps(owner, `/${id}`, init, !init?.method || init.method === "PUT" ? DOCUMENT_TIMEOUT_MS : 12_000);
   return data;
 }
 
-export async function listCloud(owner: string): Promise<MindmapSummary[]> {
-  const data = await request(owner);
-  if (!Array.isArray(data) || !data.every((item) => item && MAP_ID.test(item.id) && typeof item.title === "string" && typeof item.updatedAt === "string" &&
-      (item.revision === undefined || (typeof item.revision === "number" && Number.isSafeInteger(item.revision) && item.revision >= 1)) &&
+async function listPage(owner: string, path: "" | "/trash", cursor?: string) {
+  const query = cursor ? `?cursor=${encodeURIComponent(cursor)}` : "";
+  const { data, response } = await requestMaps(owner, path + query);
+  const nextCursor = response.headers.get(NEXT_MAPS_HEADER) ?? undefined;
+  if (!Array.isArray(data) || (nextCursor !== undefined && (!nextCursor || nextCursor === cursor || !data.length)) ||
+      !data.every((item) => item && typeof item.id === "string" && MAP_ID.test(item.id) && typeof item.title === "string" && typeof item.updatedAt === "string" &&
       (item.workspaceId === null || (typeof item.workspaceId === "string" && MAP_ID.test(item.workspaceId))) &&
-      ["owner", "editor", "viewer"].includes(item.access))) {
+      ((path === "" && item.revision === undefined) || (Number.isSafeInteger(item.revision) && item.revision >= 1)) &&
+      (path === "" ? ["owner", "editor", "viewer"].includes(item.access) : typeof item.deletedAt === "string" && Number.isFinite(Date.parse(item.deletedAt))))) {
     throw new CloudError(502, getWebMessages().errors.cloudListInvalid);
   }
-  return data as MindmapSummary[];
+  return { items: data, nextCursor };
+}
+
+export function listCloudPage(owner: string, cursor?: string): Promise<{ items: MindmapSummary[]; nextCursor?: string }> {
+  return listPage(owner, "", cursor);
+}
+
+export function listTrashPage(owner: string, cursor?: string): Promise<{ items: TrashedMapSummary[]; nextCursor?: string }> {
+  return listPage(owner, "/trash", cursor);
 }
 
 export async function readCloud(
@@ -243,46 +259,21 @@ export async function deleteCloud(owner: string, id: string, permanent = false):
   if (!response.ok) throw new CloudError(response.status, typeof rec?.error === "string" ? rec.error : err.cloudSyncFailed);
 }
 
-export interface TrashedMapSummary {
-  id: string;
-  title: string;
-  revision: number;
-  updatedAt: string;
-  deletedAt: string;
-  workspaceId: string | null;
-}
-
-export async function listTrash(owner: string): Promise<TrashedMapSummary[]> {
-  const err = getWebMessages().errors;
-  const response = await fetch("/api/mindmaps/trash", {
-    headers: { [OWNER_HEADER]: owner, "X-Loomind-Locale": getLocale(), ...dbBookmarkHeaders() },
-    credentials: "same-origin",
-    cache: "no-store",
-    signal: AbortSignal.timeout(12_000),
-  }).catch(() => { throw new CloudError(0, err.cloudConnect); });
-  captureDbBookmark(response);
-  const data: unknown = await response.json().catch(() => { throw new CloudError(503, err.cloudUnavailable); });
-  if (!response.ok) {
-    const rec = asRecord(data);
-    throw new CloudError(response.status, typeof rec?.error === "string" ? rec.error : err.cloudSyncFailed);
+export async function purgeTrash(owner: string, selections: TrashSelection[]): Promise<string[]> {
+  const items = selections.map(({ id, revision, deletedAt }) => ({ id, revision, deletedAt }));
+  const requested = new Set(items.map((item) => item.id));
+  if (!items.length || items.length > TRASH_PAGE_SIZE || items.length !== requested.size) {
+    throw new CloudError(400, getWebMessages().errors.cloudListInvalid);
   }
-  return Array.isArray(data) ? (data as TrashedMapSummary[]) : [];
-}
-
-export async function emptyTrash(owner: string): Promise<{ deleted: number }> {
-  const err = getWebMessages().errors;
-  const response = await fetch("/api/mindmaps/trash", {
-    method: "DELETE",
-    headers: { [OWNER_HEADER]: owner, "X-Loomind-Locale": getLocale(), ...dbBookmarkHeaders() },
-    credentials: "same-origin",
-    cache: "no-store",
-    signal: AbortSignal.timeout(15_000),
-  }).catch(() => { throw new CloudError(0, err.cloudConnect); });
-  captureDbBookmark(response);
-  const data: unknown = await response.json().catch(() => { throw new CloudError(503, err.cloudUnavailable); });
-  const rec = asRecord(data);
-  if (!response.ok) throw new CloudError(response.status, typeof rec?.error === "string" ? rec.error : err.cloudSyncFailed);
-  return { deleted: typeof rec?.deleted === "number" ? rec.deleted : 0 };
+  const { data } = await requestMaps(owner, "/trash", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ items }),
+  }, 15_000);
+  const result = asRecord(data);
+  const ids = result?.ids;
+  if (!Array.isArray(ids) || result?.deleted !== ids.length || !ids.every((id) => requested.delete(id))) {
+    throw new CloudError(502, getWebMessages().errors.cloudListInvalid);
+  }
+  return ids;
 }
 
 export async function restoreCloud(

@@ -5,6 +5,7 @@ import type { DbClient } from "./db-session.js";
 import { packDocument, unpackDocument, writeDocumentStorage } from "./document-storage.js";
 import { HttpError, json, readJson, requireOrigin } from "./http.js";
 import { syncKnowledgeIndex } from "./knowledge.js";
+import { MAP_PAGE_SIZE, mapPage } from "./map-pages.js";
 import { resolveEmailForSubject } from "./notifications.js";
 import { accessibleMindmapSummarySql, accessibleMindmapsListSql, database, mindmapPermission, visibleMindmap, workspaceRole, type Access } from "./permissions.js";
 import { invalidatePublicLinkKv } from "./public-links.js";
@@ -12,7 +13,6 @@ import { workspaceTemplates } from "./workspace-templates.js";
 
 const IDEMPOTENCY_TTL_MS = 24 * 60 * 60 * 1000;
 const IDEMPOTENCY_KEY_RE = /^[A-Za-z0-9._:-]{1,128}$/;
-const MAX_BOOTSTRAP_MAPS = 500;
 
 const VISIBLE_WORKSPACES_SQL = `
   SELECT w.id, w.name, w.created_at AS createdAt,
@@ -98,14 +98,14 @@ export async function handleWorkspaceBootstrap(
   const normalizedEmail = email?.trim().toLowerCase() ?? "";
 
   const statements: D1PreparedStatement[] = [
-    db.prepare(accessibleMindmapsListSql).bind(subject, MAX_BOOTSTRAP_MAPS),
+    db.prepare(accessibleMindmapsListSql).bind(subject, MAP_PAGE_SIZE + 1),
     db.prepare(VISIBLE_WORKSPACES_SQL).bind(subject, subject, subject, subject),
     db.prepare("SELECT space_order FROM workspace_sidebar_orders WHERE subject = ?").bind(subject),
     ...(normalizedEmail ? [db.prepare(PENDING_INBOX_INVITES_SQL).bind(normalizedEmail, Date.now())] : []),
   ];
   const results = await db.batch(statements);
 
-  const rawMaps = (results[0].results as RawBootstrapMap[]) ?? [];
+  const { items: rawMaps, nextCursor: nextMapsCursor } = mapPage(results[0].results as RawBootstrapMap[], "updatedAt", MAP_PAGE_SIZE);
   const maps: MindmapSummary[] = rawMaps.map((row) => ({
     id: row.id,
     title: row.title,
@@ -132,7 +132,7 @@ export async function handleWorkspaceBootstrap(
     expiresAt: new Date(row.expiresAt).toISOString(),
   }));
 
-  return json({ maps, workspaces, order, inboxInvites });
+  return json({ maps, nextMapsCursor, workspaces, order, inboxInvites });
 }
 
 /**

@@ -40,12 +40,17 @@ test("deletes mind maps from home recent cards, sidebar, editor toolbar, and pur
     if (url.pathname === "/api/mindmaps/trash" && method === "GET") {
       return route.fulfill({ json: [...maps.values()].filter((m) => Boolean(m.deletedAt)) });
     }
-    if (url.pathname === "/api/mindmaps/trash" && method === "DELETE") {
-      let deleted = 0;
-      for (const [id, m] of maps) {
-        if (m.deletedAt) { maps.delete(id); deleted += 1; }
+    if (url.pathname === "/api/mindmaps/trash" && method === "POST") {
+      const { items } = req.postDataJSON() as { items: { id: string; revision: number; deletedAt: string }[] };
+      const ids: string[] = [];
+      for (const item of items) {
+        const map = maps.get(item.id);
+        if (map?.deletedAt && map.deletedAt === item.deletedAt && map.revision === item.revision) {
+          maps.delete(item.id);
+          ids.push(item.id);
+        }
       }
-      return route.fulfill({ json: { deleted } });
+      return route.fulfill({ json: { deleted: ids.length, ids } });
     }
 
     const backlinksMatch = /^\/api\/mindmaps\/([^/]+)\/backlinks$/.exec(url.pathname);
