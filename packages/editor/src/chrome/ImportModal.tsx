@@ -49,7 +49,7 @@ export function ImportModal({ isDark = false, onClose }: { isDark?: boolean; onC
     name: string;
     structure: NonNullable<OfficeParseOptions["structure"]>;
     selectedSheets: string[];
-    headerRow: number;
+    headerRow: number | undefined;
   } | null>(null);
   const [xmindReport, setXmindReport] = useState<{ report: XMindDiagnosticsReport; doc: MindmapDocument; name: string } | null>(null);
 
@@ -69,7 +69,7 @@ export function ImportModal({ isDark = false, onClose }: { isDark?: boolean; onC
       name: string;
       structure: NonNullable<OfficeParseOptions["structure"]>;
       selectedSheets: string[];
-      headerRow: number;
+      headerRow: number | undefined;
     },
   ) {
     try {
@@ -123,7 +123,7 @@ export function ImportModal({ isDark = false, onClose }: { isDark?: boolean; onC
           name: file.name,
           structure,
           selectedSheets: result.sheetNames ? [...result.sheetNames] : [],
-          headerRow: 1,
+          headerRow: undefined,
         });
         return;
       }
@@ -215,12 +215,12 @@ export function ImportModal({ isDark = false, onClose }: { isDark?: boolean; onC
                 <input
                   type="number"
                   min={1}
-                  max={50}
                   aria-label={messages.officeHeaderRowLabel}
-                  value={officePreview.headerRow}
-                  onChange={(e) => {
-                    const parsedRow = Math.max(1, Math.min(50, Number.parseInt(e.target.value || "1", 10) || 1));
-                    reparseOffice({ ...officePreview, headerRow: parsedRow });
+                  placeholder={locale.startsWith("zh") ? "自动" : "Auto"}
+                  value={officePreview.headerRow ?? ""}
+                  onChange={(event) => {
+                    const headerRow = event.target.value === "" ? undefined : Number(event.target.value);
+                    reparseOffice({ ...officePreview, headerRow });
                   }}
                   className="w-20 rounded border border-[var(--lm-border-subtle)] bg-[var(--lm-bg-elevated)] px-2 py-1 text-right text-[11px] text-[var(--lm-text-primary)]"
                 />
@@ -282,6 +282,8 @@ export function ImportModal({ isDark = false, onClose }: { isDark?: boolean; onC
           </button>
           <button
             type="button"
+            disabled={Boolean(error) || officePreview.result.documentJsonBytes > CLOUD_JSON_BUDGET_BYTES ||
+              (officePreview.format === "xlsx" && officePreview.result.passages.length === 0)}
             onClick={() => {
               replaceDocument(officePreview.result.document);
               onClose();

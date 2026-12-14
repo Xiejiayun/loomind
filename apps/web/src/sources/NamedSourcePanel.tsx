@@ -1,6 +1,7 @@
-import { useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { useI18n } from "../i18n.js";
 import {
+  appendNamedSourceFile,
   createNamedSource,
   MAX_NAMED_SOURCES,
   MAX_SOURCE_CHARS,
@@ -12,8 +13,9 @@ import {
   type NamedSourceDraft,
 } from "./preflight.js";
 
-export function NamedSourcePanel({ drafts, onChange, mode, onModeChange, disabled = false }: {
-  drafts: NamedSourceDraft[]; onChange: (drafts: NamedSourceDraft[]) => void;
+export function NamedSourcePanel({ drafts, onChange, onPendingChange, mode, onModeChange, disabled = false }: {
+  drafts: NamedSourceDraft[]; onChange: Dispatch<SetStateAction<NamedSourceDraft[]>>;
+  onPendingChange: (count: number) => void;
   mode: "sources_only" | "sources_plus_web"; onModeChange: (mode: "sources_only" | "sources_plus_web") => void;
   disabled?: boolean;
 }) {
@@ -21,20 +23,30 @@ export function NamedSourcePanel({ drafts, onChange, mode, onModeChange, disable
   const [expanded, setExpanded] = useState<string | null>(null);
   const [uploadError, setUploadError] = useState("");
   const fileRef = useRef<HTMLInputElement>(null);
+  const [pending, setPending] = useState(0);
+  const full = drafts.length + pending >= MAX_NAMED_SOURCES;
+  useLayoutEffect(() => {
+    onPendingChange(pending);
+    return () => onPendingChange(0);
+  }, [pending, onPendingChange]);
   const count = drafts.reduce((total, draft) => total + draft.selected.length, 0);
-  const update = (id: string, patch: Partial<NamedSourceDraft>) => onChange(drafts.map((draft) => draft.sourceId === id ? { ...draft, ...patch } : draft));
+  const update = (id: string, patch: Partial<NamedSourceDraft>) => onChange((items) => items.map((item) => item.sourceId === id ? { ...item, ...patch } : item));
 
   async function handleFileUpload(input: HTMLInputElement) {
     const file = input.files?.[0];
     input.value = "";
-    if (!file || drafts.length >= MAX_NAMED_SOURCES) return;
+    if (!file || full || disabled) return;
     setUploadError("");
+    setPending((count) => count + 1);
     try {
-      const created = await parseNamedSourceFile(file, drafts);
-      onChange([...drafts, created]);
+      const created = await parseNamedSourceFile(file, []);
+      if (!input.isConnected) return;
+      onChange((items) => appendNamedSourceFile(items, created));
       setExpanded(created.sourceId);
     } catch (reason) {
-      setUploadError(reason instanceof Error ? reason.message : String(reason));
+      if (input.isConnected) setUploadError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      if (input.isConnected) setPending((count) => count - 1);
     }
   }
 
@@ -59,7 +71,7 @@ export function NamedSourcePanel({ drafts, onChange, mode, onModeChange, disable
           {draft.sourceFormat && draft.sourceFormat !== "text" && (
             <span className="lm-source-format-badge">{draft.sourceFormat.toUpperCase()}</span>
           )}
-          <button type="button" className="lm-text-button" onClick={() => onChange(drafts.filter((item) => item.sourceId !== draft.sourceId))}>{t.sources.remove}</button>
+          <button type="button" className="lm-text-button" onClick={() => onChange((items) => items.filter((item) => item.sourceId !== draft.sourceId))}>{t.sources.remove}</button>
         </div>
         {!isOffice && (
           <label className="lm-source-video-url">
@@ -69,13 +81,19 @@ export function NamedSourcePanel({ drafts, onChange, mode, onModeChange, disable
               aria-label={t.sources.videoUrlLabel}
               value={draft.videoUrl ?? ""}
               placeholder={t.sources.videoUrlPlaceholder}
-              onChange={(event) => onChange(updateNamedSourceVideoUrl(drafts, draft.sourceId, event.target.value))}
+              onChange={(event) => {
+                const value = event.target.value;
+                onChange((items) => updateNamedSourceVideoUrl(items, draft.sourceId, value));
+              }}
             />
           </label>
         )}
         <textarea aria-label={t.sources.text} value={draft.text} placeholder={t.sources.text}
           readOnly={isOffice}
-          onChange={(event) => onChange(updateNamedSourceText(drafts, draft.sourceId, event.target.value))}/>
+          onChange={(event) => {
+            const value = event.target.value;
+            onChange((items) => updateNamedSourceText(items, draft.sourceId, value));
+          }}/>
         {!isOffice && draft.text.length > MAX_SOURCE_CHARS && <p role="alert" className="lm-source-warning">{t.sources.tooLarge}</p>}
         {draft.warnings?.map((warning, idx) => (
           <p key={idx} role="status" className="lm-source-warning">{warning}</p>
@@ -97,8 +115,11 @@ export function NamedSourcePanel({ drafts, onChange, mode, onModeChange, disable
     })}
     {uploadError && <p role="alert" className="lm-source-warning">{uploadError}</p>}
     <div className="lm-source-card-heading">
-      <button type="button" className="lm-text-button" disabled={drafts.length >= MAX_NAMED_SOURCES}
-        onClick={() => onChange([...drafts, createNamedSource()])}>{t.sources.add}</button>
+      <button type="button" className="lm-text-button" disabled={full}
+        onClick={() => {
+          const created = createNamedSource();
+          onChange((items) => items.length < MAX_NAMED_SOURCES ? [...items, created] : items);
+        }}>{t.sources.add}</button>
       <input
         hidden
         ref={fileRef}
@@ -109,13 +130,13 @@ export function NamedSourcePanel({ drafts, onChange, mode, onModeChange, disable
       <button
         type="button"
         className="lm-text-button"
-        disabled={drafts.length >= MAX_NAMED_SOURCES}
+        disabled={full}
         onClick={() => fileRef.current?.click()}
       >
         {t.sources.uploadFile}
       </button>
       {drafts.length > 0 && <><button type="button" className="lm-text-button"
-        onClick={() => onChange(selectBalancedPassages(drafts))}>{t.sources.balance}</button>
+        onClick={() => onChange(selectBalancedPassages)}>{t.sources.balance}</button>
       <span role="status" className={count > 24 ? "lm-source-warning" : ""}>{t.sources.budget(count)}</span></>}
     </div>
   </fieldset>;

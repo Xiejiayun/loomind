@@ -38,6 +38,13 @@ export async function importMindmapFile(
   file: File,
   officeOptions?: Omit<OfficeParseOptions, "fileName">,
 ): Promise<MindmapDocument> {
+  return (await importMindmapFileWithWarnings(file, officeOptions)).document;
+}
+
+export async function importMindmapFileWithWarnings(
+  file: File,
+  officeOptions?: Omit<OfficeParseOptions, "fileName">,
+): Promise<{ document: MindmapDocument; warnings: string[] }> {
   const messages = getWebMessages().home;
   const dotIdx = file.name.lastIndexOf(".");
   const ext = dotIdx >= 0 ? file.name.slice(dotIdx).toLowerCase() : "";
@@ -66,18 +73,14 @@ export async function importMindmapFile(
         const mb = (parsed.documentJsonBytes / (1024 * 1024)).toFixed(2);
         throw new Error(messages.importJsonTooLarge(mb));
       }
-      return parsed.document;
+      if (officeFmt === "xlsx" && !parsed.passages.length) throw new Error(parsed.warnings.join(" "));
+      return { document: parsed.document, warnings: parsed.warnings };
     }
     if (ext === ".xmind") {
-      return importFromXMind(new Uint8Array(await file.arrayBuffer()));
+      return { document: importFromXMind(new Uint8Array(await file.arrayBuffer())), warnings: [] };
     }
-    if (ext === ".json") {
-      return importLoomindBackup(await file.text());
-    }
-    if (ext === ".md" || ext === ".markdown") {
-      return importFromMarkdown(await file.text());
-    }
-    return importFromOpml(await file.text());
+    const parse = ext === ".json" ? importLoomindBackup : ext === ".opml" || ext === ".xml" ? importFromOpml : importFromMarkdown;
+    return { document: parse(await file.text()), warnings: [] };
   } catch (reason) {
     const detail = reason instanceof Error ? reason.message : String(reason);
     throw new Error(messages.importFailed(detail), { cause: reason });
