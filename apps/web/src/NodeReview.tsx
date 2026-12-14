@@ -163,6 +163,8 @@ function ReviewDialog({
   const [threadId, setThreadId] = useState<number | null>(initialThreadId);
   const [statusFilter, setStatusFilter] = useState<"all" | "open" | "resolved">("all");
   const [version, setVersion] = useState(0);
+  const [loadedRevision, setLoadedRevision] = useState<number | null>(null);
+  const notifyRead = useRef(onMarkedRead);
   const [view, setView] = useState<ExtendedReviewList | ExtendedReviewDetail | null>(null);
   const [body, setBody] = useState("");
   const [busy, setBusy] = useState(false);
@@ -191,11 +193,24 @@ function ReviewDialog({
   useEffect(() => {
     const node = dialog.current;
     if (node && !node.open) node.showModal();
-    void api
-      .markRead()
-      .then(() => onMarkedRead())
-      .catch(() => {});
-  }, [api, onMarkedRead]);
+  }, []);
+
+  useEffect(() => {
+    notifyRead.current = onMarkedRead;
+  }, [onMarkedRead]);
+
+  useEffect(() => {
+    if (loadedRevision !== liveReviewRevision) return;
+    let active = true;
+    void api.markRead().then(() => {
+      if (active) notifyRead.current();
+    }).catch((reason) => {
+      if (!active) return;
+      setLoadedRevision(null);
+      setError(statusOf(reason));
+    });
+    return () => { active = false; };
+  }, [api, loadedRevision, liveReviewRevision]);
 
   // Fetch collaborator directory for @mention autocomplete
   useEffect(() => {
@@ -212,25 +227,13 @@ function ReviewDialog({
     };
   }, [mapId]);
 
-  // Silent live auto-refresh whenever CollabSession's reviewRevision increments
-  const lastLiveRevisionRef = useRef(liveReviewRevision);
-  useEffect(() => {
-    if (liveReviewRevision !== lastLiveRevisionRef.current) {
-      lastLiveRevisionRef.current = liveReviewRevision;
-      setVersion((previous) => previous + 1);
-      void api
-        .markRead()
-        .then(() => onMarkedRead())
-        .catch(() => {});
-    }
-  }, [liveReviewRevision, api, onMarkedRead]);
-
   useEffect(() => {
     let active = true;
     void (threadId === null ? api.list(undefined, statusFilter) : api.detail(threadId))
       .then((result) => {
         if (active) {
           setView(result);
+          setLoadedRevision(liveReviewRevision);
           setError(null);
         }
       })
@@ -240,7 +243,7 @@ function ReviewDialog({
     return () => {
       active = false;
     };
-  }, [api, threadId, statusFilter, version]);
+  }, [api, threadId, statusFilter, version, liveReviewRevision]);
 
   const mentionCandidates = useMemo(
     () => (mentionQuery ? filterMentionCandidates(members, mentionQuery.query, 6) : []),
