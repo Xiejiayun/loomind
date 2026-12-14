@@ -627,6 +627,19 @@ export interface WebMessages {
     deleting: string;
     leaving: string;
   };
+  accountSettings: {
+    title: string;
+    language: string;
+    appearance: string;
+    system: string;
+    light: string;
+    dark: string;
+    journal: string;
+    deviceOnly: string;
+    journalOn: string;
+    journalOff: string;
+    journalUnknown: string;
+  };
   account: {
     googleLogin: string;
     title: string;

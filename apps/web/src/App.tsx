@@ -1,4 +1,4 @@
-import { Component, Suspense, useEffect, useState, type ReactNode } from "react";
+import { Component, Suspense, useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import { ArrowDown, ArrowRight, Boxes, GitBranch, Sparkles } from "lucide-react";
 import { useSession } from "./auth/session.js";
 import type { Session } from "./auth/shared.js";
@@ -8,7 +8,7 @@ import { attemptChunkReload, isStaleChunkError, lazyWithChunkRecovery } from "./
 import { MAP_ID } from "./drafts/shared.js";
 import { getWebMessages, useI18n } from "./i18n.js";
 import { AppLink, navigate, useRoute } from "./navigation.js";
-import { Brand, LanguageToggle, LoomindMark, ThemeToggle, type UiTheme } from "./ui.js";
+import { Brand, LanguageToggle, LoomindMark, ThemeToggle, type ThemePreference, type UiTheme } from "./ui.js";
 import { PERSONAL, spacePath } from "./workspace-groups.js";
 
 const themeKey = "loomind-ui-theme";
@@ -77,16 +77,30 @@ class AppErrorBoundary extends Component<{ children: ReactNode }, { hasError: bo
   }
 }
 
+const systemThemeQuery = "(prefers-color-scheme: dark)";
+
+function subscribeSystemTheme(notify: () => void) {
+  const media = window.matchMedia(systemThemeQuery);
+  media.addEventListener("change", notify);
+  return () => media.removeEventListener("change", notify);
+}
+
 function useTheme() {
-  const [theme, setTheme] = useState<UiTheme>(() => {
-    try { return localStorage.getItem(themeKey) === "light" ? "light" : "dark"; }
-    catch { return "dark"; }
+  const [preference, setPreference] = useState<ThemePreference>(() => {
+    try {
+      const saved = localStorage.getItem(themeKey);
+      return saved === "system" || saved === "light" ? saved : "dark";
+    } catch { return "dark"; }
+  });
+  const theme = useSyncExternalStore(subscribeSystemTheme, (): UiTheme => {
+    if (preference !== "system") return preference;
+    return window.matchMedia(systemThemeQuery).matches ? "dark" : "light";
   });
   useEffect(() => {
     document.documentElement.dataset.uiTheme = theme;
-    try { localStorage.setItem(themeKey, theme); } catch { /* The preference is optional. */ }
-  }, [theme]);
-  return { theme, toggle: () => setTheme((current) => current === "dark" ? "light" : "dark") };
+    try { localStorage.setItem(themeKey, preference); } catch { /* The preference is optional. */ }
+  }, [theme, preference]);
+  return { theme, preference, setPreference, toggle: () => setPreference(theme === "dark" ? "light" : "dark") };
 }
 
 function safeNext(search: string) {
@@ -108,7 +122,8 @@ function loginNextTarget(search: string, hash: string) {
 
 export function App() {
   const route = useRoute();
-  const { theme, toggle } = useTheme();
+  const appearance = useTheme();
+  const { theme } = appearance;
   const { t, locale } = useI18n();
 
   useEffect(() => {
@@ -124,10 +139,10 @@ export function App() {
       <PublicViewer key={route.pathname + route.hash} id={route.pathname.slice(6)} access={{ token: route.hash.slice(1) }} theme={theme}/>
     </Suspense>
   </div></AppErrorBoundary>;
-  return <AppErrorBoundary><SessionRoutes route={route} theme={theme} toggle={toggle}/></AppErrorBoundary>;
+  return <AppErrorBoundary><SessionRoutes route={route} {...appearance}/></AppErrorBoundary>;
 }
 
-function SessionRoutes({ route, theme, toggle }: { route: ReturnType<typeof useRoute>; theme: UiTheme; toggle: () => void }) {
+function SessionRoutes({ route, theme, toggle, preference, setPreference }: { route: ReturnType<typeof useRoute> } & ReturnType<typeof useTheme>) {
   const { session, changeSession, sessionError, refresh } = useSession();
   const { t } = useI18n();
   const isLegacyTry = route.pathname === "/try" || route.pathname === "/try/";
@@ -164,7 +179,8 @@ function SessionRoutes({ route, theme, toggle }: { route: ReturnType<typeof useR
     }
     if (route.pathname.startsWith("/app")) return <div className="lm-theme" data-theme={theme}>
       {notice}<Suspense fallback={<div className="lm-loading">{t.common.openingWorkspace}</div>}>
-        <WorkspaceApp key={session.user.id} route={route} session={session} changeSession={changeSession} theme={theme} toggleTheme={toggle}/>
+        <WorkspaceApp key={session.user.id} route={route} session={session} changeSession={changeSession}
+          theme={theme} toggleTheme={toggle} themePreference={preference} onThemeChange={setPreference}/>
       </Suspense>
     </div>;
     return <div className="lm-theme" data-theme={theme}><NotFound to="/app" /></div>;

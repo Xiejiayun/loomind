@@ -3,7 +3,7 @@ import { once } from "node:events";
 import { createServer } from "node:http";
 import { computePitchTopicHashes, createTopic, PitchDeckV2Schema, type MindmapDocument, type PitchSlideV2 } from "@mindmap/core";
 import { LoroSyncAdapter } from "@mindmap/core/loro";
-import { useLocalFixtures } from "./fixtures.js";
+import { openAccountSettings, openRecentMapFromSettings, useLocalFixtures } from "./fixtures.js";
 import { sourceEditorFixture, valueAt } from "./pitch-source-editor-fixtures.js";
 import { expandSourceSections, expectRawScript, sourceField, sourcePanel } from "./pitch-source-editor-helpers.js";
 
@@ -107,14 +107,13 @@ export async function openLocalizedReadingPitch(page: Page, locale: ReadingLocal
   if (page.viewportSize()!.width < 600) await page.getByRole("button", { name: "Open sidebar", exact: true }).click();
   await expect(sidebar).toBeVisible();
   const theme = doc.sheets[0].pitchDeck!.theme.themeId === "midnight-tech" ? "dark" : "light";
-  const themeSwitch = sidebar.getByRole("button", { name: theme === "dark" ? "Switch to dark mode" : "Switch to light mode", exact: true });
-  if (await themeSwitch.isVisible()) await themeSwitch.click();
+  const settings = await openAccountSettings(page);
+  await settings.getByRole("combobox", { name: "Appearance" }).selectOption(theme);
   await expect(page.locator("html")).toHaveAttribute("data-ui-theme", theme);
   if (locale !== "en") {
-    await sidebar.getByRole("button", { name: "Switch language", exact: true }).click();
-    await page.getByRole("menuitemradio", { name: locale === "de" ? /Deutsch/ : /简体中文/ }).click();
+    await settings.getByRole("combobox", { name: "Language" }).selectOption(locale);
   }
-  await page.goto(`/app/mindmaps/${id}`); await expect(page.getByRole("application")).toBeVisible();
+  await openRecentMapFromSettings(page, id);
   // An editable host first mounts its starter map while the real cloud snapshot loads.
   await expect(page.getByRole("application").locator(`[role="treeitem"][data-topic-id="${doc.sheets[0].rootTopic.id}"]`)).toBeVisible();
   const labels = mobileLabels[locale];

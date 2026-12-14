@@ -1,6 +1,6 @@
 import { expect, test, type Locator } from "@playwright/test";
 import { documentFromTopic } from "../src/outline.js";
-import { openBlankEditor, useLocalFixtures } from "./fixtures.js";
+import { openAccountSettings, openBlankEditor, useLocalFixtures, useWorkspaceFixtures } from "./fixtures.js";
 
 async function expectTouchTarget(button: Locator) {
   await expect(button).toBeInViewport({ ratio: 1 });
@@ -559,11 +559,13 @@ test("workspace shell never triggers an outer page scrollbar when sidebar and ma
 });
 
 test("desktop editor shows only one sidebar toggle icon whether expanded or collapsed", async ({ page }) => {
+  const phoneViewport = page.viewportSize()!;
   await page.setViewportSize({ width: 1280, height: 800 });
-  await useLocalFixtures(page, true);
   const id = "b20d682c-988a-48e2-8278-01796ed4faab";
   const title = "Desktop sidebar toggle check";
-  await page.route("**/api/mindmaps", (route) => route.fulfill({ json: [{ id, title, access: "owner", workspaceId: null, updatedAt: "2026-01-01T00:00:00Z" }] }));
+  await useWorkspaceFixtures(page, {
+    maps: [{ id, title, access: "owner", workspaceId: null, updatedAt: "2026-01-01T00:00:00Z" }],
+  });
   await page.route(`**/api/mindmaps/${id}`, (route) => route.fulfill({ json: { revision: 1, document: documentFromTopic(title) } }));
   await page.goto(`/app/mindmaps/${id}`);
   await expect(page.getByRole("application")).toBeVisible();
@@ -575,15 +577,33 @@ test("desktop editor shows only one sidebar toggle icon whether expanded or coll
   await expect(editorToggle).toBeHidden();
   await expect(page.getByRole("button", { name: "Toggle sidebar" })).toHaveCount(1);
 
+  const settings = await openAccountSettings(page);
+  await expect(settings).toBeVisible();
   await sidebarToggle.click();
+  await expect(settings).toBeHidden();
   await expect(editorToggle).toBeVisible();
   await expect(sidebarToggle).toBeHidden();
   await expect(page.getByRole("button", { name: "Toggle sidebar" })).toHaveCount(1);
 
   await editorToggle.click();
   await expect(sidebarToggle).toBeVisible();
+  await expect(settings).toBeHidden();
   await expect(editorToggle).toBeHidden();
   await expect(page.getByRole("button", { name: "Toggle sidebar" })).toHaveCount(1);
+
+  await openAccountSettings(page);
+  await page.setViewportSize(phoneViewport);
+  await editorToggle.tap();
+  const account = page.locator("#lm-workspace-sidebar").getByRole("button", { name: /Account settings$/ });
+  await expectTouchTarget(account);
+  await expect(account).toHaveAttribute("aria-expanded", "false");
+  await account.tap();
+  await expect(settings).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(settings).toBeHidden();
+  await expect(account).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(editorToggle).toBeFocused();
 });
 
 test("compact toolbar keeps touch targets inside viewport and exposes overflow view actions", async ({ page }) => {

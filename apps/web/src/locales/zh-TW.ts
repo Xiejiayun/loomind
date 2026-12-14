@@ -259,7 +259,7 @@ export const zhTW: WebMessages = {
     navHome: "新增",
     navShared: "共享心智圖",
     navSearch: "搜尋",
-    navMcp: "MCP / 代理程式",
+    navMcp: "MCP / 代理程式整合",
     navPlanUsage: "方案與用量",
     navNotifications: "通知",
     logoutTitle: "登出",
@@ -704,6 +704,12 @@ export const zhTW: WebMessages = {
     permanentTitle: "徹底刪除心智圖",
     deleting: "正在刪除…",
     leaving: "正在退出…",
+  },
+  accountSettings: {
+    title: "帳號設定", language: "語言", appearance: "外觀",
+    system: "跟隨系統", light: "淺色", dark: "深色",
+    journal: "本機工作記錄", deviceOnly: "僅限此裝置",
+    journalOn: "已開啟", journalOff: "已關閉", journalUnknown: "狀態不明",
   },
   account: {
     googleLogin: "Google 登入",

@@ -705,6 +705,12 @@ export const ru: WebMessages = {
     deleting: "Удаление…",
     leaving: "Выход…",
   },
+  accountSettings: {
+    title: "Настройки аккаунта", language: "Язык", appearance: "Оформление",
+    system: "Системное", light: "Светлое", dark: "Тёмное",
+    journal: "Журнал задач", deviceOnly: "Только на этом устройстве",
+    journalOn: "Вкл.", journalOff: "Выкл.", journalUnknown: "Неизвестно",
+  },
   account: {
     googleLogin: "Войти через Google",
     title: "Аккаунт и синхронизация",

@@ -144,7 +144,7 @@ export function McpConnectDialog({ open, onClose }: { open: boolean; onClose: ()
   }
 
   return (
-    <dialog ref={dialog} className="lm-modal" aria-labelledby="lm-mcp-title" onClose={onClose} style={{ maxWidth: 580 }}>
+    <dialog ref={dialog} className="lm-modal lm-account-detail" aria-labelledby="lm-mcp-title" onClose={onClose} style={{ maxWidth: 580 }}>
       {open && (
         <div className="lm-modal-inner">
           <div className="lm-modal-heading">
@@ -163,13 +163,13 @@ export function McpConnectDialog({ open, onClose }: { open: boolean; onClose: ()
           {error && <p className="lm-form-error" role="alert">{error}</p>}
           {copyError && <p className="lm-form-error" role="status">{copyError}</p>}
 
-          <form onSubmit={(e) => void createToken(e)} style={{ display: "flex", gap: 8, marginBottom: 12 }}>
+          <form className="lm-mcp-form" onSubmit={(event) => void createToken(event)}>
             <input
               value={name}
               onChange={(e) => setName(e.target.value)}
               maxLength={64}
               placeholder={m.namePlaceholder}
-              style={{ flex: 1 }}
+              aria-label={m.namePlaceholder}
             />
             <select value={scope} onChange={(e) => setScope(e.target.value as "maps:write" | "maps:read")} aria-label="Scope">
               <option value="maps:write">{m.scopeWrite}</option>

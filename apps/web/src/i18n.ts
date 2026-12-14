@@ -253,7 +253,7 @@ const zh: WebMessages = {
     navHome: "新建",
     navShared: "共享导图",
     navSearch: "搜索",
-    navMcp: "MCP / Agent",
+    navMcp: "MCP / Agent 集成",
     navPlanUsage: "方案与用量",
     navNotifications: "通知",
     logoutTitle: "退出登录",
@@ -674,6 +674,12 @@ const zh: WebMessages = {
     permanentTitle: "彻底删除导图",
     deleting: "正在删除…",
     leaving: "正在退出…",
+  },
+  accountSettings: {
+    title: "账号设置", language: "语言", appearance: "外观",
+    system: "跟随系统", light: "亮色", dark: "深色",
+    journal: "本机任务日志", deviceOnly: "仅此设备",
+    journalOn: "已开启", journalOff: "已关闭", journalUnknown: "状态未知",
   },
   account: {
     googleLogin: "Google 登录",
@@ -1449,6 +1455,12 @@ const en: WebMessages = {
     permanentTitle: "Delete Permanently",
     deleting: "Deleting…",
     leaving: "Leaving…",
+  },
+  accountSettings: {
+    title: "Account settings", language: "Language", appearance: "Appearance",
+    system: "System", light: "Light", dark: "Dark",
+    journal: "Local task journal", deviceOnly: "This device only",
+    journalOn: "On", journalOff: "Off", journalUnknown: "Unknown",
   },
   account: {
     googleLogin: "Sign in with Google",
