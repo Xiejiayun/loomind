@@ -266,6 +266,9 @@ export const ja: WebMessages = {
     logoutFailed: "ログアウトに失敗しました。再試行してください。",
     readLocalError: "ローカルマップを読み込めませんでした。",
     readCloudError: "クラウドマップを読み込めませんでした。",
+    loadMoreMaps: "マップをさらに読み込む",
+    refreshMaps: "一覧を更新",
+    partialList: "読み込み済みのマップだけが表示・絞り込みの対象です。",
     readSpacesError: "ワークスペースを読み込めませんでした。",
   },
   home: {
@@ -673,6 +676,9 @@ export const ja: WebMessages = {
     emptyTrashConfirm: (count) => `ゴミ箱内の全 ${count} 件のマップを完全に削除しますか？この操作は取り消せません。`,
     loadError: "ゴミ箱を読み込めませんでした。",
     actionError: "操作に失敗しました。再試行してください。",
+    loadBeforeEmpty: "ゴミ箱を空にする前に、すべてのマップを読み込んでください。",
+    purgeChanged: "ゴミ箱の内容が変わりました。一致しないマップは削除していません。最新の一覧を確認してください。",
+    localCleanupError: "クラウドから削除しましたが、一部のローカルコピーを削除できませんでした。",
   },
   deleteDialog: {
     mapEyebrow: "DELETE / MIND MAP",

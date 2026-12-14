@@ -193,6 +193,9 @@ export interface WebMessages {
     logoutFailed: string;
     readLocalError: string;
     readCloudError: string;
+    loadMoreMaps: string;
+    refreshMaps: string;
+    partialList: string;
     readSpacesError: string;
   };
   home: {
@@ -595,6 +598,9 @@ export interface WebMessages {
     emptyTrashConfirm: (count: number) => string;
     loadError: string;
     actionError: string;
+    loadBeforeEmpty: string;
+    purgeChanged: string;
+    localCleanupError: string;
   };
   deleteDialog: {
     mapEyebrow: string;

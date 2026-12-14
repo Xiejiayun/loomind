@@ -1,13 +1,15 @@
 import { safeParseMindmapDocument, validateDocumentInvariants } from "@mindmap/core/model";
-import { DRAFT_LIMIT, DRAFT_SIZE_ERROR, LIVE_HEADER, LIVE_KNOWN_HEADER, MAP_ID, MAX_CHECKPOINT_B64, OWNER_HEADER, mapTitle, type CloudDraft, type MindmapSummary } from "../src/drafts/shared.js";
+import { DRAFT_LIMIT, DRAFT_SIZE_ERROR, LIVE_HEADER, LIVE_KNOWN_HEADER, MAP_ID, MAX_CHECKPOINT_B64, OWNER_HEADER, TRASH_PAGE_SIZE, mapTitle, type CloudDraft, type MindmapSummary, type TrashedMapSummary, type TrashSelection } from "../src/drafts/shared.js";
 import { checkpointQuery, parseCheckpoint, prepareCheckpoint, replaceCheckpoint, resolveCheckpoint } from "./checkpoints.js";
 import { pruneOrphanContentBlobs, upsertContentBlobStatement } from "./content-storage.js";
 import { getRawDatabase } from "./db-session.js";
 import { HttpError, json, readJson, requireOrigin, securityHeaders } from "./http.js";
 import { packDocument, pruneRevisionsStatements, unpackDocument, writeDocumentStorage } from "./document-storage.js";
 import { syncKnowledgeIndex } from "./knowledge.js";
+import { MAP_PAGE_SIZE, mapCursor, mapListResponse, mapPage } from "./map-pages.js";
 import {
   accessibleMindmapsListSql,
+  nextAccessibleMindmapsListSql,
   activeLiveRoomSql,
   database,
   mapAccessSql,
@@ -25,7 +27,6 @@ import { recordActivity } from "./activity.js";
 
 const workspaceHeader = "X-Loomind-Workspace";
 const MAX_REVISIONS_PER_MAP = 20;
-const MAX_LISTED_MAPS = 500;
 type ListedMindmap = Omit<MindmapSummary, "shared"> & { workspaceId: string | null; access: Access; shared?: number | boolean };
 
 export interface StoredRevisionSummary {
@@ -92,15 +93,6 @@ async function resolveSubjectEmailMap(
   return map;
 }
 
-export interface TrashedMindmapSummary {
-  id: string;
-  title: string;
-  revision: number;
-  updatedAt: string;
-  deletedAt: string;
-  workspaceId: string | null;
-}
-
 export async function handleDraft(
   request: Request,
   env: Env,
@@ -120,8 +112,11 @@ export async function handleDraft(
   if (id && !MAP_ID.test(id)) throw new HttpError(400, "导图 ID 无效。");
 
   if (!id) {
-    const rows = await db.prepare(accessibleMindmapsListSql).bind(subject, MAX_LISTED_MAPS).all<ListedMindmap>();
-    return json(rows.results.map((row) => ({ ...row, shared: Boolean(row.shared) })));
+    const cursor = mapCursor(request, "updatedAt");
+    const sql = cursor.length ? nextAccessibleMindmapsListSql : accessibleMindmapsListSql;
+    const rows = await db.prepare(sql).bind(subject, MAP_PAGE_SIZE + 1, ...cursor).all<ListedMindmap>();
+    const page = mapPage(rows.results, "updatedAt", MAP_PAGE_SIZE);
+    return mapListResponse(page.items.map((row) => ({ ...row, shared: Boolean(row.shared) })), page.nextCursor);
   }
 
   if (request.method === "GET") {
@@ -176,24 +171,8 @@ export async function handleDraft(
       await invalidatePublicLinkKv(env, id);
       return json({ deleted: true, trashed: true });
     }
-    const results = await db.batch([
-      db.prepare("DELETE FROM mindmap_ai_messages WHERE mindmap_id = ? AND EXISTS (SELECT 1 FROM mindmaps WHERE id = ? AND owner = ?)").bind(id, id, subject),
-      db.prepare("DELETE FROM mindmap_crdt_updates WHERE mindmap_id = ? AND EXISTS (SELECT 1 FROM mindmaps WHERE id = ? AND owner = ?)").bind(id, id, subject),
-      db.prepare("DELETE FROM mindmap_presence WHERE mindmap_id = ? AND EXISTS (SELECT 1 FROM mindmaps WHERE id = ? AND owner = ?)").bind(id, id, subject),
-      db.prepare("DELETE FROM mindmap_revisions WHERE mindmap_id = ? AND EXISTS (SELECT 1 FROM mindmaps WHERE id = ? AND owner = ?)").bind(id, id, subject),
-      db.prepare("DELETE FROM share_invites WHERE type = 'mindmap' AND resource_id = ? AND created_by = ?").bind(id, subject),
-      db.prepare("DELETE FROM direct_invites WHERE type = 'mindmap' AND resource_id = ? AND inviter_subject = ?").bind(id, subject),
-      db.prepare("DELETE FROM mindmap_topic_index WHERE mindmap_id = ? AND EXISTS (SELECT 1 FROM mindmaps WHERE id = ? AND owner = ?)").bind(id, id, subject),
-      db.prepare("DELETE FROM mindmap_cross_links WHERE (source_map_id = ? OR target_map_id = ?) AND EXISTS (SELECT 1 FROM mindmaps WHERE id = ? AND owner = ?)").bind(id, id, id, subject),
-      db.prepare("DELETE FROM content_blob_refs WHERE resource_id = ? AND EXISTS (SELECT 1 FROM mindmaps WHERE id = ? AND owner = ?)").bind(id, id, subject),
-      db.prepare("DELETE FROM mindmaps WHERE id = ? AND owner = ?").bind(id, subject),
-    ]);
-    if (!results[results.length - 1].meta.changes) throw new HttpError(404, "导图不存在或无权删除。");
-    await Promise.all([
-      invalidatePublicLinkKv(env, id),
-      db.prepare("DELETE FROM mindmap_topic_embeddings WHERE mindmap_id = ?").bind(id).run().catch(() => {}),
-      pruneOrphanContentBlobs(env, db, { minAgeMs: 0, limit: 32, includeR2: false }).catch(() => {}),
-    ]);
+    const ids = await purgeOwnedMaps(env, db, subject, id);
+    if (!ids.length) throw new HttpError(404, "导图不存在或无权删除。");
     return json({ deleted: true });
   }
 
@@ -393,46 +372,86 @@ export async function handleDraft(
   );
 }
 
+async function purgeOwnedMaps(
+  env: Env, db: ReturnType<typeof database>, subject: string, selection: string | TrashSelection[],
+): Promise<string[]> {
+  const selected = typeof selection === "string" ? selection : JSON.stringify(selection);
+  const target = typeof selection === "string"
+    ? "SELECT id FROM mindmaps WHERE owner = ?1 AND id = ?2"
+    : `SELECT m.id FROM json_each(?2) pick JOIN mindmaps m ON m.id = json_extract(pick.value, '$.id')
+        WHERE m.owner = ?1 AND m.deleted_at = json_extract(pick.value, '$.deletedAt') AND m.revision = json_extract(pick.value, '$.revision')`;
+  const purge = (sql: string) => db.prepare(`${sql} IN (${target})`).bind(subject, selected);
+  const results = await db.batch([
+    purge("DELETE FROM mindmap_ai_messages WHERE mindmap_id"),
+    purge("DELETE FROM mindmap_crdt_updates WHERE mindmap_id"),
+    purge("DELETE FROM mindmap_presence WHERE mindmap_id"),
+    purge("DELETE FROM mindmap_revisions WHERE mindmap_id"),
+    purge("DELETE FROM share_invites WHERE type = 'mindmap' AND resource_id"),
+    purge("DELETE FROM direct_invites WHERE type = 'mindmap' AND resource_id"),
+    purge("DELETE FROM mindmap_topic_index WHERE mindmap_id"),
+    purge("DELETE FROM mindmap_topic_embeddings WHERE mindmap_id"),
+    purge("DELETE FROM mindmap_cross_links WHERE source_map_id"),
+    purge("DELETE FROM mindmap_cross_links WHERE target_map_id"),
+    purge("DELETE FROM content_blob_refs WHERE ref_kind IN ('mindmap', 'revision', 'checkpoint') AND resource_id"),
+    db.prepare(`DELETE FROM mindmaps WHERE id IN (${target}) RETURNING id`).bind(subject, selected),
+  ]);
+  const ids = (results[results.length - 1].results as Array<{ id: string }>).map((row) => row.id);
+  if (ids.length) {
+    await Promise.all([
+      ...ids.map((id) => invalidatePublicLinkKv(env, id)),
+      pruneOrphanContentBlobs(env, db, { minAgeMs: 0, limit: typeof selection === "string" ? 32 : 64, includeR2: false }).catch(() => console.warn(JSON.stringify({ event: "map_blob_gc_pending" }))),
+    ]);
+  }
+  return ids;
+}
+
+async function trashSelection(request: Request, db: ReturnType<typeof database>, subject: string): Promise<TrashSelection[]> {
+  if (request.method === "DELETE") {
+    const { results } = await db.prepare(`SELECT id, revision, deleted_at AS deletedAt FROM mindmaps
+      WHERE owner = ? AND deleted_at IS NOT NULL LIMIT ?`).bind(subject, TRASH_PAGE_SIZE + 1).all<TrashSelection>();
+    if (results.length > TRASH_PAGE_SIZE) throw new HttpError(409, "回收站还有未加载的导图，请刷新并确认完整列表。");
+    return results;
+  }
+  const body = await readJson(request, 48 * 1024, "选择的导图过多，请分批操作。");
+  const picks = body && typeof body === "object" && "items" in body ? body.items : null;
+  if (!Array.isArray(picks) || !picks.length || picks.length > TRASH_PAGE_SIZE) throw new HttpError(400, "请选择要永久删除的导图。");
+  const seen = new Set<string>();
+  return picks.map((pick) => {
+    const { id, revision, deletedAt } = pick ?? {};
+    if (typeof id !== "string" || !MAP_ID.test(id) || seen.has(id) || !Number.isSafeInteger(revision) || revision < 0
+      || typeof deletedAt !== "string" || deletedAt.length > 40 || !Number.isFinite(Date.parse(deletedAt))) {
+      throw new HttpError(400, "回收站记录无效，请刷新后重试。");
+    }
+    seen.add(id);
+    return { id, revision, deletedAt };
+  });
+}
+
 export async function handleTrash(request: Request, env: Env, subject: string | undefined) {
-  if (request.method !== "GET" && request.method !== "DELETE") {
-    return json({ error: "请求方法不支持。" }, 405, [], { Allow: "GET, DELETE" });
+  if (request.method !== "GET" && request.method !== "DELETE" && request.method !== "POST") {
+    return json({ error: "请求方法不支持。" }, 405, [], { Allow: "GET, POST, DELETE" });
   }
   if (!subject) throw new HttpError(401, "登录已过期，请重新登录后同步。");
   if (request.headers.get(OWNER_HEADER) !== subject) throw new HttpError(403, "账号已切换，请刷新页面后重试。");
   const db = database(env);
-  if (request.method === "DELETE") {
+  if (request.method !== "GET") {
     requireOrigin(request, env);
-    // Deleting mindmap_topic_index fires the External Content FTS5 AFTER DELETE trigger (O(K_map), never full-scan).
-    const results = await db.batch([
-      db.prepare("DELETE FROM mindmap_ai_messages WHERE mindmap_id IN (SELECT id FROM mindmaps WHERE owner = ? AND deleted_at IS NOT NULL)").bind(subject),
-      db.prepare("DELETE FROM mindmap_crdt_updates WHERE mindmap_id IN (SELECT id FROM mindmaps WHERE owner = ? AND deleted_at IS NOT NULL)").bind(subject),
-      db.prepare("DELETE FROM mindmap_presence WHERE mindmap_id IN (SELECT id FROM mindmaps WHERE owner = ? AND deleted_at IS NOT NULL)").bind(subject),
-      db.prepare("DELETE FROM mindmap_revisions WHERE mindmap_id IN (SELECT id FROM mindmaps WHERE owner = ? AND deleted_at IS NOT NULL)").bind(subject),
-      db.prepare("DELETE FROM share_invites WHERE type = 'mindmap' AND created_by = ? AND resource_id IN (SELECT id FROM mindmaps WHERE owner = ? AND deleted_at IS NOT NULL)").bind(subject, subject),
-      db.prepare("DELETE FROM direct_invites WHERE type = 'mindmap' AND inviter_subject = ? AND resource_id IN (SELECT id FROM mindmaps WHERE owner = ? AND deleted_at IS NOT NULL)").bind(subject, subject),
-      db.prepare("DELETE FROM mindmap_topic_index WHERE mindmap_id IN (SELECT id FROM mindmaps WHERE owner = ? AND deleted_at IS NOT NULL)").bind(subject),
-      db.prepare("DELETE FROM mindmap_cross_links WHERE source_map_id IN (SELECT id FROM mindmaps WHERE owner = ? AND deleted_at IS NOT NULL) OR target_map_id IN (SELECT id FROM mindmaps WHERE owner = ? AND deleted_at IS NOT NULL)").bind(subject, subject),
-      db.prepare("DELETE FROM content_blob_refs WHERE resource_id IN (SELECT id FROM mindmaps WHERE owner = ? AND deleted_at IS NOT NULL)").bind(subject),
-      db.prepare("DELETE FROM mindmaps WHERE owner = ? AND deleted_at IS NOT NULL RETURNING id").bind(subject),
-    ]);
-    const deletedRows = (results[results.length - 1].results as Array<{ id: string }>) ?? [];
-    if (deletedRows.length > 0) {
-      await Promise.all([
-        ...deletedRows.map((row) => invalidatePublicLinkKv(env, row.id)),
-        ...deletedRows.map((row) => db.prepare("DELETE FROM mindmap_topic_embeddings WHERE mindmap_id = ?").bind(row.id).run().catch(() => {})),
-        pruneOrphanContentBlobs(env, db, { minAgeMs: 0, limit: 64, includeR2: false }).catch(() => {}),
-      ]);
-    }
-    return json({ deleted: deletedRows.length });
+    const items = await trashSelection(request, db, subject);
+    if (!items.length) return json({ deleted: 0 });
+    const ids = await purgeOwnedMaps(env, db, subject, items);
+    return json({ deleted: ids.length, ...(request.method === "POST" && { ids }) });
   }
+  const cursor = mapCursor(request, "deletedAt");
   const { results } = await db.prepare(`
     SELECT id, title, revision, updated_at AS updatedAt, deleted_at AS deletedAt, workspace_id AS workspaceId
     FROM mindmaps
-    WHERE owner = ? AND deleted_at IS NOT NULL
+    WHERE owner = ?1 AND deleted_at IS NOT NULL
+      ${cursor.length ? "AND (deleted_at < ?3 OR (deleted_at = ?3 AND id > ?4))" : ""}
     ORDER BY deleted_at DESC, id
-    LIMIT 200
-  `).bind(subject).all<TrashedMindmapSummary>();
-  return json(results);
+    LIMIT ?2
+  `).bind(subject, TRASH_PAGE_SIZE + 1, ...cursor).all<TrashedMapSummary>();
+  const page = mapPage(results, "deletedAt", TRASH_PAGE_SIZE);
+  return mapListResponse(page.items, page.nextCursor);
 }
 
 export async function handleRestore(request: Request, env: Env, subject: string | undefined, id: string, actorEmail?: string) {

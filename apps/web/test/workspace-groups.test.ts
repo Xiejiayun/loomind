@@ -3,6 +3,7 @@ import type { MindmapSummary } from "../src/drafts/shared.js";
 import {
   buildWorkspaceGroups,
   isSharedWorkspace,
+  mergeMapPage,
   PERSONAL,
   recentVisibleMaps,
   resolveHomeViewAllPath,
@@ -28,6 +29,37 @@ const map = (
 ): MindmapSummary => ({ id: crypto.randomUUID(), title, access, workspaceId, updatedAt });
 
 describe("workspace navigation", () => {
+  it("merges once by id and never resurrects a deleted entry or overwrites an edit made during a request", () => {
+    const first = map("First", "owner"), second = map("Second", "owner"), third = map("Third", "editor");
+    const edited = { ...second, title: "Local edit" };
+    const prior = [first, second];
+    const merged = mergeMapPage([edited], prior, [first, second, third, third], true);
+    expect(merged).toEqual([edited, third]);
+    const newer = { ...third, revision: 4 };
+    expect(mergeMapPage([newer], [newer], [{ ...third, revision: 3 }], true)).toEqual([newer]);
+  });
+
+  it("restarts paging without losing pending drafts or granting cached access to a missing cloud map", () => {
+    const local = { ...map("New", "owner"), localOnly: true };
+    const pending = { ...map("Unsent", "editor"), hasPendingDraft: true };
+    const old = map("No longer shared", "viewer");
+    const current = [local, pending, old];
+    const reset = mergeMapPage(current, current, [], false);
+    expect(reset).toEqual([local, { ...pending, cached: true }]);
+    const match = { ...pending, access: "viewer" as const, revision: 4 };
+    expect(mergeMapPage(reset, reset, [match], true)).toEqual([local, match]);
+  });
+
+  it("keeps unrepresented groups discoverable until the final page", () => {
+    const saved = space("Saved", "owner");
+    const groups = buildWorkspaceGroups([saved], [map("One", "owner")], [], "My maps", "Shared", { partial: true });
+    expect(groups.showShared).toBe(true);
+    expect(groups.library.map((group) => group.id)).toEqual([PERSONAL, SHARED]);
+    expect(groups.shared.partial).toBe(true);
+    expect(groups.workspaces[0].partial).toBe(true);
+    expect(buildWorkspaceGroups([saved], [], [], "My maps", "Shared").showShared).toBe(false);
+  });
+
   it("keeps owned and joined workspaces flat while routing only direct shares to Shared maps", () => {
     const own = space("Work", "owner", 0), joined = space("Team", "editor", 2), external = crypto.randomUUID();
     const maps = [map("Mine", "owner"), map("From a friend", "viewer"), map("External", "editor", external),

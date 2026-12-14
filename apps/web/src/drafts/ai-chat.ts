@@ -2,6 +2,7 @@ import { getLocale } from "@mindmap/core/i18n";
 import type { AiChatMessage, AiChatPersistence } from "@mindmap/editor";
 import { captureDbBookmark, dbBookmarkHeaders } from "../db-bookmark.js";
 import { OWNER_HEADER } from "./shared.js";
+import { deleteIndexedKeys } from "./delete-indexed-keys.js";
 
 export const AI_CHAT_IDB_NAME = "loomind-ai-chat-v1";
 export const AI_CHAT_IDB_STORE = "threads";
@@ -156,13 +157,13 @@ async function idbPutRecord(record: StoredAiChatRecord): Promise<boolean> {
   });
 }
 
-async function idbDeleteRecord(key: string): Promise<boolean> {
+async function idbDeleteRecords(keys: string[]): Promise<boolean> {
   const db = await openChatDb();
   if (!db) return false;
   return new Promise<boolean>((resolve) => {
     try {
       const tx = db.transaction(AI_CHAT_IDB_STORE, "readwrite");
-      tx.objectStore(AI_CHAT_IDB_STORE).delete(key);
+      deleteIndexedKeys(tx.objectStore(AI_CHAT_IDB_STORE), keys);
       tx.oncomplete = () => resolve(true);
       tx.onerror = () => resolve(false);
       tx.onabort = () => resolve(false);
@@ -304,13 +305,18 @@ export function seedLocalAiChatCache(owner: string, mapId: string, messages: AiC
 }
 
 export function clearLocalAiChatCache(owner: string, mapId: string): void {
-  const key = cacheKey(owner, mapId);
-  opEpochs.set(key, (opEpochs.get(key) ?? 0) + 1);
-  memoryCache.delete(key);
-  clearLegacyLocalStorage(owner, mapId);
-  if (getIndexedDbFactory()) {
-    void idbDeleteRecord(key);
-  }
+  void clearLocalAiChatCaches(owner, [mapId]);
+}
+
+export async function clearLocalAiChatCaches(owner: string, mapIds: readonly string[]): Promise<boolean> {
+  const keys = mapIds.map((mapId) => {
+    const key = cacheKey(owner, mapId);
+    opEpochs.set(key, (opEpochs.get(key) ?? 0) + 1);
+    memoryCache.delete(key);
+    clearLegacyLocalStorage(owner, mapId);
+    return key;
+  });
+  return !keys.length || !getIndexedDbFactory() || idbDeleteRecords(keys);
 }
 
 /** Local evidence selections and bearer continuations never enter shared chat storage. */
@@ -478,7 +484,7 @@ export function createMapAiChatPersistence(
       clearLegacyLocalStorage(owner, mapId);
       return enqueueMapOp(key, async () => {
         if (nextEpoch !== currentEpoch()) return;
-        await idbDeleteRecord(key);
+        await idbDeleteRecords([key]);
         try {
           const res = await fetch(`/api/mindmaps/${mapId}/ai-chat`, {
             method: "DELETE",

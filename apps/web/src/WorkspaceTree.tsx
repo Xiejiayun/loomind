@@ -150,7 +150,7 @@ function WorkspaceBranch({ group, current, open, mapId, pendingInviteCount = 0, 
           {workspace?.role === "viewer" ? <Eye size={11} aria-hidden="true"/> : <Users size={11} aria-hidden="true"/>}
         </span>}
         {pendingInviteCount > 0 && <span className="lm-invite-badge" title={t.mapList.inboxBanner(pendingInviteCount)}>{pendingInviteCount}</span>}
-        {count > 0 && <span className="lm-space-count">{count}</span>}
+        {count > 0 && !group.partial && <span className="lm-space-count">{count}</span>}
         {current && <span className="lm-space-active-dot" aria-hidden="true"/>}
       </button>
       {((workspace?.role === "owner" && (onRenameSpace || onShare || onDeleteSpace)) || (workspace && workspace.role !== "owner" && onLeaveSpace)) && (
@@ -189,9 +189,9 @@ function WorkspaceBranch({ group, current, open, mapId, pendingInviteCount = 0, 
             aria-label={t.mapList.deleteAria(map.title)} onClick={() => onDeleteMap(map)}><Trash2 size={12}/></button>
         )}
       </div>)}
-      {!count && <div className="lm-space-maps-empty">{t.workspace.emptySpaceMaps}</div>}
+      {!count && !group.partial && <div className="lm-space-maps-empty">{t.workspace.emptySpaceMaps}</div>}
       <AppLink className="lm-space-map-more" href={spacePath(id)} onClick={onNavigate}>
-        {maps.length > MAP_LIMIT ? t.workspace.viewAllInSpace(maps.length) : t.workspace.openSpaceList}
+        {!group.partial && maps.length > MAP_LIMIT ? t.workspace.viewAllInSpace(maps.length) : t.workspace.openSpaceList}
       </AppLink>
     </div>}
   </div>;

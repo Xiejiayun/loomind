@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { IDBFactory } from "fake-indexeddb";
+import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import type { AiChatMessage } from "@mindmap/editor";
 import { createDocument, createSheet, createTopic } from "@mindmap/core";
 import { buildAiProposals } from "../../../packages/ai/src/proposals.js";
 import {
   clearLocalAiChatCache,
+  clearLocalAiChatCaches,
   createMapAiChatPersistence,
   readLocalAiChatCache,
   readLocalAiChatCacheAsync,
@@ -169,6 +170,20 @@ describe("AI chat IndexedDB storage + legacy migration", () => {
     expect(posted).toHaveLength(1);
 
     clearLocalAiChatCache(owner, mapId);
+  });
+
+  it("removes only confirmed conversations from the selected account in a bulk purge", async () => {
+    vi.stubGlobal("indexedDB", new IDBFactory());
+    vi.stubGlobal("IDBKeyRange", IDBKeyRange);
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ saved: 1 })));
+    for (const [owner, id] of [["alice", "confirmed"], ["alice", "second"], ["alice", "restored"], ["bob", "confirmed"]]) {
+      await createMapAiChatPersistence(owner, id).saveMessages([{ id, role: "user", content: "Offline draft" }]);
+    }
+    expect(await clearLocalAiChatCaches("alice", ["confirmed", "second"])).toBe(true);
+    resetAiChatStorageForTests();
+    for (const id of ["confirmed", "second"]) expect(await readLocalAiChatCacheAsync("alice", id)).toEqual([]);
+    expect(await readLocalAiChatCacheAsync("alice", "restored")).toHaveLength(1);
+    expect(await readLocalAiChatCacheAsync("bob", "confirmed")).toHaveLength(1);
   });
 
   it("falls back gracefully to localStorage when indexedDB is unavailable", async () => {

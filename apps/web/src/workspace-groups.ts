@@ -9,6 +9,7 @@ export interface WorkspaceGroup {
   name: string;
   workspace?: WorkspaceSummary;
   maps: MindmapSummary[];
+  partial?: boolean;
 }
 
 export function isSharedWorkspace(space: WorkspaceSummary) {
@@ -44,10 +45,32 @@ export interface BuildWorkspaceGroupsOptions {
   pendingInviteCount?: number;
   pageId?: string | null;
   showShared?: boolean;
+  partial?: boolean;
 }
 
 export function sortMapsByUpdatedAt(items: readonly MindmapSummary[]) {
   return [...items].sort((a, b) => (b.updatedAt || "").localeCompare(a.updatedAt || ""));
+}
+
+export type WorkspaceEntry = MindmapSummary & { cached?: boolean };
+
+export function mergeMapPage(
+  current: readonly WorkspaceEntry[], atRequest: readonly WorkspaceEntry[], page: readonly MindmapSummary[], append: boolean,
+) {
+  const before = new Map(atRequest.map((item) => [item.id, item]));
+  const latest = new Map(current.map((item) => [item.id, item]));
+  const merged = new Map<string, WorkspaceEntry>();
+  for (const item of current) {
+    if (append || before.get(item.id) !== item || item.localOnly) merged.set(item.id, item);
+    else if (item.hasPendingDraft) merged.set(item.id, { ...item, cached: true });
+  }
+  for (const remote of page) {
+    const item = latest.get(remote.id);
+    if (before.get(remote.id) !== item) continue;
+    if (item?.localOnly || (append && item && !item.cached && (item.revision ?? 0) > (remote.revision ?? 0))) continue;
+    merged.set(remote.id, item?.hasPendingDraft ? { ...remote, hasPendingDraft: true } : remote);
+  }
+  return sortMapsByUpdatedAt(Array.from(merged.values()));
 }
 
 export function recentVisibleMaps(maps: readonly MindmapSummary[], limit = 6) {
@@ -84,8 +107,9 @@ export function buildWorkspaceGroups(
     [SHARED, shared],
     ...spaceGroups.map((group): [string, WorkspaceGroup] => [group.id, group]),
   ]);
+  if (options?.partial) for (const group of byId.values()) group.partial = true;
   for (const map of maps) byId.get(mapGroupId(map, byId))!.maps.push(map);
-  const showShared = options?.showShared ?? shouldShowSharedGroup(shared.maps.length, options?.pendingInviteCount ?? 0, options?.pageId);
+  const showShared = options?.showShared ?? (options?.partial || shouldShowSharedGroup(shared.maps.length, options?.pendingInviteCount ?? 0, options?.pageId));
   return {
     library: showShared ? [personal, shared] : [personal],
     workspaces: orderedGroups(spaceGroups, order),

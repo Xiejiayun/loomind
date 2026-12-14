@@ -266,6 +266,9 @@ export const de: WebMessages = {
     logoutFailed: "Abmelden fehlgeschlagen.",
     readLocalError: "Lokale Maps konnten nicht geladen werden.",
     readCloudError: "Cloud-Maps konnten nicht geladen werden.",
+    loadMoreMaps: "Mehr Maps laden",
+    refreshMaps: "Liste aktualisieren",
+    partialList: "Nur geladene Maps werden angezeigt und gefiltert.",
     readSpacesError: "Arbeitsbereiche konnten nicht geladen werden.",
   },
   home: {
@@ -673,6 +676,9 @@ export const de: WebMessages = {
     emptyTrashConfirm: (count) => `Alle ${count} Maps im Papierkorb endgültig löschen? Dies kann nicht rückgängig gemacht werden.`,
     loadError: "Papierkorb konnte nicht geladen werden.",
     actionError: "Aktion fehlgeschlagen.",
+    loadBeforeEmpty: "Lade alle Maps, bevor du den Papierkorb leerst.",
+    purgeChanged: "Der Papierkorb hat sich geändert. Abweichende Einträge wurden übersprungen. Prüfe die aktualisierte Liste.",
+    localCleanupError: "Die Löschung in der Cloud war erfolgreich. Einige lokale Kopien konnten nicht entfernt werden.",
   },
   deleteDialog: {
     mapEyebrow: "DELETE / MIND MAP",

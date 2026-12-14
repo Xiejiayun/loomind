@@ -48,7 +48,7 @@ import {
   type WorkspaceSummary,
 } from "./api.js";
 import { clearLocalAiChatCache, seedLocalAiChatCache } from "./drafts/ai-chat.js";
-import { deleteCloud, listCloud, readCloud, writeCloud } from "./drafts/cloud.js";
+import { deleteCloud, listCloudPage, readCloud, writeCloud } from "./drafts/cloud.js";
 import { mapTitle, MAP_ID, type MindmapSummary } from "./drafts/shared.js";
 import { ActivityFeedDialog, type ActivityFeedTarget } from "./ActivityFeedDialog.js";
 import { duplicateMindmap } from "./collab-api.js";
@@ -58,7 +58,7 @@ import { getWebMessages, useI18n } from "./i18n.js";
 import { NotificationInbox } from "./NotificationInbox.js";
 import { formatRelativeTime, WorkspaceMapsView } from "./WorkspaceMapsView.js";
 import { WorkspaceTree } from "./WorkspaceTree.js";
-import { buildWorkspaceGroups, mapGroupId, PERSONAL, recentVisibleMaps, resolveHomeViewAllPath, SHARED, sortMapsByUpdatedAt, spaceFromPath, spacePath } from "./workspace-groups.js";
+import { buildWorkspaceGroups, mapGroupId, mergeMapPage, PERSONAL, recentVisibleMaps, resolveHomeViewAllPath, SHARED, sortMapsByUpdatedAt, spaceFromPath, spacePath, type WorkspaceEntry } from "./workspace-groups.js";
 import { RecentMapThumbnail } from "./RecentMapThumbnail.js";
 import { AppLink, navigate } from "./navigation.js";
 import { aiSeedTitle, documentFromOutline, documentFromTopic } from "./outline.js";
@@ -134,8 +134,6 @@ function errorText(reason: unknown, fallback: string) {
 
 const sortMaps = sortMapsByUpdatedAt;
 
-type WorkspaceEntry = MindmapSummary & { cached?: boolean };
-
 async function resolveRouteMap(owner: string, id: string, cached?: WorkspaceEntry): Promise<MindmapSummary> {
   if (cached?.hasPendingDraft) {
     const state = await loadMapState(owner, id);
@@ -170,6 +168,10 @@ export function WorkspaceApp({ route, session, changeSession, theme, toggleTheme
   const [inboxInvites, setInboxInvites] = useState<InboxInvite[]>([]);
   const [loading, setLoading] = useState(true);
   const [cloudHydrated, setCloudHydrated] = useState(false);
+  const [cloudPage, setCloudPage] = useState<{ nextCursor?: string } | null>(null);
+  const [pageBusy, setPageBusy] = useState(false);
+  const pageRequest = useRef<{ cursor?: string } | null>(null);
+  const partial = !cloudPage || Boolean(cloudPage.nextCursor);
   const [listError, setListError] = useState("");
   const [actionError, setActionError] = useState("");
   const [activeWorkspaceId, setActiveWorkspaceId] = useState<string | null>(() => {
@@ -302,17 +304,11 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
     void Promise.all([localPromise, cloudPromise]).then(async ([local, bootstrap]) => {
       if (!active || !local) return;
       if (bootstrap) {
-        const remoteIds = new Set(bootstrap.maps.map((cloud) => cloud.id));
+        setCloudPage({ nextCursor: bootstrap.nextMapsCursor });
         setMaps((current) => {
-          const localById = new Map<string, WorkspaceEntry>();
-          for (const item of local) localById.set(item.id, item);
-          for (const item of current) {
-            if (!remoteIds.has(item.id)) localById.set(item.id, item);
-          }
-          const extra = Array.from(localById.values()).filter((item) =>
-            !remoteIds.has(item.id) && (!item.cached || item.hasPendingDraft),
-          );
-          return sortMaps([...bootstrap.maps, ...extra]);
+          const hydrated = new Map(local.map((item) => [item.id, item]));
+          for (const item of current) hydrated.set(item.id, item);
+          return mergeMapPage(Array.from(hydrated.values()), local, bootstrap.maps, false);
         });
         setWorkspaces(bootstrap.workspaces);
         setInboxInvites(bootstrap.inboxInvites);
@@ -392,15 +388,43 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
     return () => window.removeEventListener("keydown", shortcut);
   }, [mapId, toggleSidebar]);
 
+  const cancelPaging = useCallback(() => {
+    pageRequest.current = null;
+    setPageBusy(false);
+  }, []);
+  useEffect(() => {
+    cancelPaging();
+    return () => { pageRequest.current = null; };
+  }, [cancelPaging, route.pathname]);
+
+  async function loadMapsPage(cursor?: string) {
+    if (cursor && (pageRequest.current || cursor !== cloudPage?.nextCursor)) return;
+    const request = { cursor };
+    pageRequest.current = request;
+    setPageBusy(true);
+    try {
+      const page = await listCloudPage(owner, cursor);
+      if (pageRequest.current !== request) return;
+      setMaps((current) => mergeMapPage(current, maps, page.items, Boolean(cursor)));
+      setCloudPage({ nextCursor: page.nextCursor });
+      setListError("");
+    } catch (reason) {
+      if (pageRequest.current === request) setListError(errorText(reason, t.workspace.readCloudError));
+    } finally {
+      if (pageRequest.current === request) cancelPaging();
+    }
+  }
+
   const sortedMaps = useMemo(() => sortMaps(maps), [maps]);
   const pageId = spaceFromPath(route.pathname);
   const groups = useMemo(
     () =>
       buildWorkspaceGroups(workspaces, sortedMaps, workspaceOrder ?? [], t.common.myMaps, t.workspace.navShared, {
         pendingInviteCount: inboxInvites.length,
+        partial,
         pageId,
       }),
-    [workspaces, sortedMaps, workspaceOrder, t.common.myMaps, t.workspace.navShared, inboxInvites.length, pageId],
+    [workspaces, sortedMaps, workspaceOrder, t.common.myMaps, t.workspace.navShared, inboxInvites.length, pageId, partial],
   );
   const pageGroup = pageId ? groups.byId.get(pageId) : undefined;
   const entry = mapId && MAP_ID.test(mapId) ? maps.find((item) => item.id === mapId) : undefined;
@@ -613,6 +637,7 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
 
   async function deleteSpace(space: WorkspaceSummary, trashOwnedMaps = false) {
     await deleteWorkspace(space.id, { trashOwnedMaps });
+    cancelPaging();
     const ownedInSpace = maps.filter((item) => item.workspaceId === space.id && item.access === "owner");
     const closingActiveMap = Boolean(
       activeMap &&
@@ -643,6 +668,7 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
 
   async function leaveSpace(space: WorkspaceSummary) {
     await leaveWorkspace(space.id);
+    cancelPaging();
     const losingActiveMap = Boolean(activeMap && activeMap.workspaceId === space.id && activeMap.access !== "owner");
     if (losingActiveMap) editorCleanupRef.current?.();
     setWorkspaces((current) => current.filter((item) => item.id !== space.id));
@@ -657,16 +683,7 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
   async function acceptDirectInvite(invite: InboxInvite) {
     const result = await acceptInboxInvite(invite.id);
     setInboxInvites((current) => current.filter((item) => item.id !== invite.id));
-    const [remote, spaces] = await Promise.all([
-      listCloud(owner).catch(() => null),
-      listWorkspaces().catch(() => null),
-    ]);
-    if (remote) {
-      setMaps((current) => {
-        const localOnly = current.filter((item) => item.localOnly && !remote.some((cloud) => cloud.id === item.id));
-        return sortMaps([...remote, ...localOnly]);
-      });
-    }
+    const [, spaces] = await Promise.all([loadMapsPage(), listWorkspaces().catch(() => null)]);
     if (spaces) setWorkspaces(spaces);
     navigate(result.type === "mindmap" ? `/app/mindmaps/${result.id}` : spacePath(result.id));
   }
@@ -702,9 +719,9 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
 
   const requestDeleteSpace = useCallback((space: WorkspaceSummary) => {
     setMobileOpen(false);
-    const ownedMapCount = maps.filter((item) => item.workspaceId === space.id && item.access === "owner").length;
+    const ownedMapCount = partial ? 0 : maps.filter((item) => item.workspaceId === space.id && item.access === "owner").length;
     setConfirmAction({ kind: "delete-space", space, ownedMapCount, trashOwnedMaps: false });
-  }, [maps]);
+  }, [maps, partial]);
 
   const requestLeaveSpace = useCallback((space: WorkspaceSummary) => {
     setMobileOpen(false);
@@ -931,6 +948,8 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
 
           {pageGroup ? (
             <WorkspaceMapsView key={pageGroup.id} owner={owner} theme={theme} group={pageGroup} workspaces={workspaces}
+              paging={{ busy: pageBusy || !cloudHydrated, refresh: () => void loadMapsPage(),
+                more: cloudPage?.nextCursor ? () => void loadMapsPage(cloudPage.nextCursor) : undefined }}
               pendingInvites={inboxInvites} onAcceptInvite={acceptDirectInvite} onDeclineInvite={declineDirectInvite}
               onShare={(map) => setShareTarget({ type: "mindmap", id: map.id, name: map.title })}
               onRenameSpace={requestRenameSpace}
@@ -944,15 +963,7 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
               <TrashMapsView
                 owner={owner}
                 workspaces={workspaces}
-                onRestored={async () => {
-                  const remote = await listCloud(owner).catch(() => null);
-                  if (remote) {
-                    setMaps((current) => {
-                      const localOnly = current.filter((item) => item.localOnly && !remote.some((cloud) => cloud.id === item.id));
-                      return sortMaps([...remote, ...localOnly]);
-                    });
-                  }
-                }}
+                onRestored={() => loadMapsPage()}
               />
             </Suspense>
           ) : route.pathname === "/app" ? (

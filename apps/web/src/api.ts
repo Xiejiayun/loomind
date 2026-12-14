@@ -11,6 +11,7 @@ import type { WorkspaceSummary } from "./workspace-groups.js";
 export type { WorkspaceSummary } from "./workspace-groups.js";
 export interface WorkspaceBootstrapResponse {
   maps: MindmapSummary[];
+  nextMapsCursor?: string;
   workspaces: WorkspaceSummary[];
   order: string[];
   inboxInvites: InboxInvite[];

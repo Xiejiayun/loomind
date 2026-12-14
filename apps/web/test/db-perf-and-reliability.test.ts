@@ -559,3 +559,111 @@ describe("EXPLAIN QUERY PLAN regressions & all reliability/security fixes", () =
     expect(await suspendedAi.json()).toMatchObject({ code: "PLAN_SUSPENDED" });
   }, 20_000);
 });
+
+describe("keyset map and trash pages", () => {
+  it("continues the bootstrap page across ties and rechecks current access on every request", async () => {
+    const owner = "pages-owner", cookie = await login(owner);
+    const headers = { [OWNER_HEADER]: owner };
+    const identifier = (number: number) => number.toString(16).padStart(32, "0");
+    await env.DB.batch([
+      env.DB.prepare(`WITH RECURSIVE seq(num) AS (VALUES (1) UNION ALL SELECT num + 1 FROM seq WHERE num < 502)
+        INSERT INTO mindmaps (id, owner, title, revision, document, updated_at)
+        SELECT printf('%032x', num), CASE WHEN num = 502 THEN 'shared-pages' ELSE ? END, 'Tied', 1, '{}', '2026-12-01T01:00:00.000Z' FROM seq`).bind(owner),
+      env.DB.prepare("INSERT INTO mindmap_members (mindmap_id, subject, role) VALUES (?, ?, 'viewer')").bind(identifier(502), owner),
+    ]);
+    const bootstrap = await (await req("workspace/bootstrap", "GET", cookie, undefined, headers)).json() as { maps: { id: string }[]; nextMapsCursor: string };
+    const list = await req("mindmaps", "GET", cookie, undefined, headers);
+    expect(await list.json()).toEqual(bootstrap.maps);
+    expect(bootstrap.maps).toHaveLength(500);
+    expect(bootstrap.maps.at(-1)?.id).toBe(identifier(500));
+    expect(bootstrap.nextMapsCursor).toBeTruthy();
+    expect(list.headers.get("X-Loomind-Next-Cursor")).toBe(bootstrap.nextMapsCursor);
+    const more = () => req(`mindmaps?cursor=${encodeURIComponent(bootstrap.nextMapsCursor)}`, "GET", cookie, undefined, headers);
+    await env.DB.batch([
+      env.DB.prepare("DELETE FROM mindmaps WHERE id = ?").bind(identifier(500)),
+      env.DB.prepare("INSERT INTO mindmaps (id, owner, title, revision, document, updated_at) VALUES (?, ?, 'New', 1, '{}', '2026-12-02')").bind(crypto.randomUUID(), owner),
+    ]);
+    const last = await more();
+    expect(await last.json()).toMatchObject([{ id: identifier(501), access: "owner" }, { id: identifier(502), access: "viewer" }]);
+    expect(last.headers.get("X-Loomind-Next-Cursor")).toBeNull();
+    await env.DB.prepare("DELETE FROM mindmap_members WHERE mindmap_id = ?").bind(identifier(502)).run();
+    expect(await (await more()).json()).toMatchObject([{ id: identifier(501) }]);
+    expect((await req("mindmaps?cursor=invalid", "GET", cookie, undefined, headers)).status).toBe(400);
+    expect((await req(`mindmaps/trash?cursor=${encodeURIComponent(bootstrap.nextMapsCursor)}`, "GET", cookie, undefined, headers)).status).toBe(400);
+  });
+
+  it("keeps unrelated template content on the legacy single-map delete path", async () => {
+    const owner = "single-owner", id = crypto.randomUUID(), cookie = await login(owner);
+    const digest = "f".repeat(64);
+    await env.DB.batch([
+      env.DB.prepare("INSERT INTO mindmaps (id, owner, title, revision, document) VALUES (?, ?, 'Single', 4, '{}')").bind(id, owner),
+      env.DB.prepare("INSERT INTO content_blobs (sha256, byte_size, raw_bytes) VALUES (?, 0, 0)").bind(digest),
+      env.DB.prepare(`INSERT INTO content_blob_refs (resource_id, ref_kind, ref_key, sha256)
+        VALUES (?1, 'template', 'head', ?2), (?1, 'mindmap', 'head', ?2)`).bind(id, digest),
+      env.DB.prepare(`INSERT INTO mindmap_topic_embeddings (mindmap_id, sheet_id, topic_id, content_hash, model, dims, vector_json)
+        VALUES (?, 'sheet', 'root', 'hash', 'test', 1, '[0]')`).bind(id),
+    ]);
+    expect((await req(`mindmaps/${id}`, "DELETE", cookie, undefined, { [OWNER_HEADER]: owner })).status).toBe(200);
+    expect((await env.DB.prepare("SELECT ref_kind FROM content_blob_refs WHERE resource_id = ?").bind(id).all()).results).toEqual([{ ref_kind: "template" }]);
+    expect(await env.DB.prepare("SELECT 1 FROM mindmap_topic_embeddings WHERE mindmap_id = ?").bind(id).first()).toBeNull();
+  });
+
+  it("never purges unloaded, restored, re-trashed or other owners' maps", async () => {
+    const owner = "trash-pages-owner", cookie = await login(owner);
+    const headers = { [OWNER_HEADER]: owner };
+    const date = "2026-12-10T01:00:00.000Z";
+    const otherId = crypto.randomUUID();
+    await env.DB.batch([
+      env.DB.prepare(`WITH RECURSIVE seq(num) AS (VALUES (1) UNION ALL SELECT num + 1 FROM seq WHERE num < 201)
+        INSERT INTO mindmaps (id, owner, title, revision, document, deleted_at)
+        SELECT lower(hex(randomblob(16))), ?, 'Tied', 4, '{}', ? FROM seq`).bind(owner, date),
+      env.DB.prepare("INSERT INTO mindmaps (id, owner, title, revision, document, deleted_at) VALUES (?, 'other-page-owner', 'Other', 4, '{}', ?)").bind(otherId, date),
+    ]);
+    const first = await req("mindmaps/trash", "GET", cookie, undefined, headers);
+    const rows = await first.json() as {id: string; deletedAt: string; revision: number}[];
+    expect(rows).toHaveLength(200);
+    const cursor = first.headers.get("X-Loomind-Next-Cursor");
+    expect(cursor).toBeTruthy();
+    const last = await req(`mindmaps/trash?cursor=${encodeURIComponent(cursor!)}`, "GET", cookie, undefined, headers);
+    const tail = await last.json() as { id: string }[];
+    expect(tail).toHaveLength(1);
+    expect(new Set([...rows, ...tail].map((row) => row.id)).size).toBe(201);
+    expect(last.headers.get("X-Loomind-Next-Cursor")).toBeNull();
+    expect((await req("mindmaps/trash", "DELETE", cookie, undefined, headers)).status).toBe(409);
+    const purge = (items: unknown) => req("mindmaps/trash", "POST", cookie, { items }, headers);
+    expect((await purge([])).status).toBe(400);
+    expect((await purge([{ id: rows[0].id }])).status).toBe(400);
+    expect((await purge([...rows, rows[0]])).status).toBe(400);
+    expect((await purge([rows[0], rows[0]])).status).toBe(400);
+    expect((await req("mindmaps/trash", "POST", cookie, { items: [rows[0]] }, { ...headers, Origin: "https://other.test" })).status).toBe(403);
+    await env.DB.batch([
+      env.DB.prepare(`INSERT INTO mindmap_revisions (mindmap_id, revision, title, document, saved_by)
+        SELECT id, revision, title, document, owner FROM mindmaps WHERE owner = ?`).bind(owner),
+      env.DB.prepare(`INSERT INTO mindmap_topic_embeddings (mindmap_id, sheet_id, topic_id, content_hash, model, dims, vector_json)
+        SELECT id, 'sheet', 'root', 'hash', 'test', 1, '[0]' FROM mindmaps WHERE owner = ?`).bind(owner),
+      env.DB.prepare("INSERT INTO content_blobs (sha256, byte_size, raw_bytes) VALUES (?, 0, 0)").bind("e".repeat(64)),
+      env.DB.prepare(`INSERT INTO content_blob_refs (resource_id, ref_kind, ref_key, sha256)
+        SELECT id, 'mindmap', 'head', ? FROM mindmaps WHERE owner = ?`).bind("e".repeat(64), owner),
+      env.DB.prepare(`INSERT INTO content_blob_refs (resource_id, ref_kind, ref_key, sha256) VALUES (?, 'template', 'head', ?)`).bind(rows[3].id, "e".repeat(64)),
+      env.DB.prepare("UPDATE mindmaps SET deleted_at = NULL WHERE id = ?").bind(rows[0].id),
+      env.DB.prepare("UPDATE mindmaps SET deleted_at = '2026-12-11' WHERE id = ?").bind(rows[1].id),
+      env.DB.prepare("UPDATE mindmaps SET revision = 5 WHERE id = ?").bind(rows[2].id),
+    ]);
+    const response = await purge([...rows.slice(0, 4), { id: otherId, deletedAt: date, revision: 4 }]);
+    expect(await response.json()).toEqual({ deleted: 1, ids: [rows[3].id] });
+    const remaining = await env.DB.prepare("SELECT id FROM mindmaps WHERE owner IN (?, 'other-page-owner')").bind(owner).all<{ id: string }>();
+    expect(remaining.results).toHaveLength(201);
+    expect(remaining.results.map((row) => row.id)).toEqual(expect.arrayContaining([otherId, tail[0].id, rows[0].id, rows[1].id, rows[2].id]));
+    const children = (id: string) => env.DB.prepare(`SELECT
+      (SELECT count(*) FROM mindmap_revisions WHERE mindmap_id = ?1) AS revisions,
+      (SELECT count(*) FROM mindmap_topic_embeddings WHERE mindmap_id = ?1) AS embeddings,
+      (SELECT ref_kind FROM content_blob_refs WHERE resource_id = ?1) AS ref`).bind(id).first();
+    for (const row of rows.slice(0, 3)) expect(await children(row.id)).toEqual({ revisions: 1, embeddings: 1, ref: "mindmap" });
+    expect(await children(rows[3].id)).toEqual({ revisions: 0, embeddings: 0, ref: "template" });
+    const restored = { id: rows[0].id, revision: 4, deletedAt: date };
+    const current = await (await req("mindmaps/trash", "GET", cookie, undefined, headers)).json() as typeof rows;
+    expect(current).toHaveLength(199);
+    expect(await (await purge([...current, restored])).json()).toMatchObject({ deleted: 199 });
+    expect(await children(restored.id)).toEqual({ revisions: 1, embeddings: 1, ref: "mindmap" });
+  });
+});
