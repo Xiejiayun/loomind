@@ -1047,14 +1047,15 @@ export function extractSourcePassages(
       let sliceEnd = Math.min(block.text.length, offset + maxQuoteChars);
       if (sliceEnd < block.text.length) {
         const boundary = Math.max(
-          block.text.lastIndexOf("。", sliceEnd),
-          block.text.lastIndexOf(". ", sliceEnd),
-          block.text.lastIndexOf("\n", sliceEnd),
+          block.text.lastIndexOf("。", sliceEnd - 1),
+          block.text.lastIndexOf(". ", sliceEnd - 1),
+          block.text.lastIndexOf("\n", sliceEnd - 1),
         );
         if (boundary > offset + maxQuoteChars * 0.45) {
           sliceEnd = boundary + 1;
         }
       }
+      if (sliceEnd < block.text.length && /[\uD800-\uDBFF]/.test(block.text[sliceEnd - 1])) sliceEnd--;
       const piece = block.text.slice(offset, sliceEnd).trim();
       if (piece) {
         chunked.push({ startLine: block.startLine, endLine: block.endLine, text: piece });

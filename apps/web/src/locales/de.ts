@@ -277,6 +277,7 @@ export const de: WebMessages = {
     outlineModePreserve: "Struktur beibehalten",
     outlineModeAiRefine: "Mit KI verfeinern & ordnen",
     longNotesDetected: (chars, passages) => `Quellnotizen erkannt (${chars.toLocaleString()} Zeichen) · ${passages} belegte Abschnitte`,
+    sampledNotes: (passages, used, total) => `Nur ${passages} Auszüge als Belege (${used}/${total} Zeichen ohne Leerraum). Text kürzen oder Auszüge auswählen.`,
     urlDetected: (url) => `Referenz-URL erkannt: ${url}`,
     youtubeDetectedHint: "YouTube-URL erkannt. Das Einfügen der URL lädt keine Untertitel automatisch — füge ein Transkript oder eine .srt / .vtt-Datei hinzu.",
     youtubeWatchLink: "Auf YouTube ansehen",

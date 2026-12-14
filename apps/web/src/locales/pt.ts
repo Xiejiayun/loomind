@@ -277,6 +277,7 @@ export const pt: WebMessages = {
     outlineModePreserve: "Manter estrutura",
     outlineModeAiRefine: "Refinar e reorganizar com IA",
     longNotesDetected: (chars, passages) => `Notas extensas detectadas (${chars.toLocaleString()} caracteres) · ${passages} trechos citáveis`,
+    sampledNotes: (passages, used, total) => `Amostra de ${passages} trechos (${used}/${total} caracteres sem espaços). Encurte o texto ou selecione trechos.`,
     urlDetected: (url) => `URL de referência detectada: ${url}`,
     youtubeDetectedHint: "URL do YouTube detectada. Colar o link não captura legendas automaticamente — adicione uma transcrição ou envie .srt / .vtt.",
     youtubeWatchLink: "Assistir no YouTube",

@@ -44,7 +44,7 @@ test.beforeEach(async ({ page }) => {
 
 async function savedStructure(page: Page, title: string) {
   return page.evaluate((mapTitle) => new Promise<string | null>((resolve, reject) => {
-    const open = indexedDB.open("loomind-db", 1);
+    const open = indexedDB.open("loomind-db");
     open.onerror = () => reject(open.error);
     open.onsuccess = () => {
       const db = open.result;

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { normalizeUrlKeyForCitationCheck } from "./citation-url.js";
 import {
   findTopicLocation,
   isSafeExternalAssetUrl,
@@ -59,7 +60,7 @@ import type {
 } from "./pitch/protocol.js";
 import type { PitchOutline } from "@loomind/core";
 
-import type { AiSourceTaskInput, AiSourceTaskContinuation, AiSourceTaskReceipt } from "./source-task.js";
+import { resolveTaskCitationsInValue, type AiSourceTaskInput, type AiSourceTaskContinuation, type AiSourceTaskReceipt } from "./source-task.js";
 
 export type AiTier = "free" | "pro";
 
@@ -561,10 +562,22 @@ export type AiStreamEvent =
         qualityRepaired?: boolean;
         qualityPassed?: boolean;
         qualityScore?: number;
+        qualitySummary?: AiQualitySummary;
         missingConstraints?: string[];
         truncatedNodes?: number;
       };
     };
+
+const summaryCount = z.number().int().nonnegative().safe();
+export const AiQualitySummarySchema = z.object({
+  medianTitleLength: summaryCount,
+  repairedCount: summaryCount,
+  strippedCitationCount: summaryCount,
+  boilerplateCount: summaryCount,
+  checked: summaryCount,
+  satisfied: summaryCount,
+}).refine((data) => data.satisfied <= data.checked && data.strippedCitationCount <= data.repairedCount);
+export type AiQualitySummary = z.infer<typeof AiQualitySummarySchema>;
 
 export interface AiTransport {
   stream(request: AiStreamRequest, signal?: AbortSignal): AsyncIterable<AiStreamEvent>;
@@ -1032,20 +1045,9 @@ function sanitizePropertiesInput(raw: unknown): TopicProperty[] | undefined {
 export interface SanitizeAiSafeCommandsOptions {
   allowedCitationUrls?: readonly string[];
   allowedSourcePassageIds?: readonly string[];
+  sourcePassages?: readonly AiSourcePassageInput[];
   allowedImageUrls?: readonly string[];
   enforceGrounding?: boolean;
-}
-
-function normalizeUrlKeyForCitationCheck(rawUrl: string): string | null {
-  try {
-    const parsed = new URL(rawUrl.trim());
-    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
-    parsed.hash = "";
-    const pathname = parsed.pathname.replace(/\/+$/, "") || "/";
-    return `${parsed.origin.toLowerCase()}${pathname.toLowerCase()}${parsed.search}`;
-  } catch {
-    return null;
-  }
 }
 
 function normalizeImageKeyForCheck(rawUrl: string): string {
@@ -1062,7 +1064,9 @@ function filterGroundedCitations(
   if (!enforceGrounding) return citations;
   const kept: TopicCitation[] = [];
   for (const cite of citations) {
-    if (cite.sourceKind === "web" || cite.sourceKind === "search") {
+    if (allowedSourceIds.has(cite.id) && !cite.url) {
+      kept.push(cite);
+    } else if (cite.sourceKind === "web" || cite.sourceKind === "search") {
       const normalized = cite.url ? normalizeUrlKeyForCitationCheck(cite.url) : null;
       if (normalized && allowedUrls.has(normalized)) {
         kept.push(cite);
@@ -1178,14 +1182,21 @@ export function sanitizeAiSafeCommands(
     if (norm) allowedUrls.add(norm);
   }
   const allowedSourceIds = new Set<string>(
-    (options.allowedSourcePassageIds ?? []).map((id) => id.trim()).filter(Boolean),
+    (options.sourcePassages?.map((item) => item.id) ?? options.allowedSourcePassageIds ?? []).map((id) => id.trim()).filter(Boolean),
   );
+  for (const item of options.sourcePassages ?? []) {
+    const url = item.url && normalizeUrlKeyForCitationCheck(item.url);
+    if (url) allowedUrls.add(url);
+  }
   const allowedImages = new Set<string>(
     (options.allowedImageUrls ?? []).map((url) => normalizeImageKeyForCheck(url)).filter(Boolean),
   );
 
   const out: AiSafeCommand[] = [];
-  for (const rawOp of rawOps.slice(0, 24)) {
+  const bounded = rawOps.slice(0, 24);
+  const ops = options.sourcePassages
+    ? resolveTaskCitationsInValue(bounded, options.sourcePassages, options.allowedCitationUrls) : bounded;
+  for (const rawOp of ops) {
     if (!rawOp || typeof rawOp !== "object" || Array.isArray(rawOp)) continue;
     const obj = rawOp as Record<string, unknown>;
     const kind = typeof obj.kind === "string" ? obj.kind.trim() : "";

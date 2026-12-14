@@ -168,7 +168,7 @@ describe("source scope and canonical output through generation", () => {
     expect(buildUserPrompt(isolated)).toContain(passages[0].quote);
   });
 
-  it("retains full canonical long Pitch sources before every streamed slide is exposed", async () => {
+  it.each([true, false])("retains canonical long Pitch sources before every slide is exposed (task=%s)", async (strict) => {
     const original = { ...passages[0], quote: "The pilot supports additional evidence gathering. ".repeat(15) };
     const slide = { slideId: "slide", archetype: "evidence-quote", headline: "Pilot", headlineEpistemic: "synthesis",
       blocks: [{ kind: "quote", id: "q", citationId: "p1", verbatim: "FORGED_QUOTE", attribution: "FORGED_NAME", locator: "FORGED_LOCATOR" }],
@@ -179,11 +179,11 @@ describe("source scope and canonical output through generation", () => {
     const emit = vi.fn();
     await runProOpenAiStream(env, { ...req({ intent: "pitch_synthesize", sourcePassages: [original], pitchPayload: { stage: "synthesize", intent, signalDigest: "EDIT CONTEXT ONLY", outline: {
       deckTitle: "Pilot", governingThought: "Review evidence", intent, slides: [{ slideId: "slide", order: 0, scqaStage: "evidence", archetype: "evidence-quote", headline: "Pilot", objective: "Review original", sourceTopicIds: ["target"] }],
-    } } }), searchResults: [] }, emit, new AbortController().signal);
+    } } }), ...(!strict ? { sourceTask: undefined } : {}), searchResults: [] }, emit, new AbortController().signal);
     const outputs = emit.mock.calls.filter(([event]) => event === "pitch_slide");
     expect(outputs).toHaveLength(1);
     expect(JSON.stringify(outputs)).not.toContain("FORGED");
-    expect(outputs[0][1].slide.sourceCitations).toEqual([original]);
+    expect(outputs[0][1].slide.sourceCitations).toEqual([{ ...original, quote: strict ? original.quote : original.quote.trim() }]);
     expect(outputs[0][1].slide.blocks[0]).toMatchObject({ isExcerpt: true, attribution: "Pilot", locator: "L1" });
   });
 });

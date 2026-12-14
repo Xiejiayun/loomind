@@ -87,6 +87,10 @@ npm run dev
 
 ### 可追溯资料任务与决策简报
 
+普通生成、编辑和 Pitch 请求可用 `prepareSourcePassages` 预览实际的 `sourcePassages`。它规范化前 24 个候选，重复 ID 会报错；若序列化后超过 24,000 字符则在首尾之间均匀取样。直连 `model` 时，显式提供的片段也会进入模型输入。需要保证每个已选片段都进入请求时，请使用下述严格资料任务。
+
+自定义 `AiTransport` 应传入当前请求的原文，并在引用里返回相应 ID。导图预览、提交与提案会从本次片段恢复出处；未提供原文的私有引文会被移除。联网链接需要先通过搜索步骤的 `sources` 发出，链接本身不证明逐字引文。`done.qualitySummary` 可携带实测的修复、裁剪引用、标题长度及约束覆盖计数。若旧端只声明已修复却没有有效摘要，`qualityReport.partial` 为 `true`：兼容字段中的零值或推断分数不能当成实测值。
+
 普通 AI 接入保持兼容。需要固定资料范围时，宿主可为 `InitialAiPayload` 提供 `sourceTask` 和 `sourcePassages`，并为 `MindmapEditor` 提供稳定的 `sourceTaskPersistence`（`load/save/clear`）及 `onRequestSourceTask(): Promise<AiSourceTaskSession | null>`。后者负责显示宿主自己的选材界面；保存新任务不会自动替换当前图。按账户和导图隔离本地快照，存储失败必须抛错；切换导图仍以导图 ID 作为 React `key`。
 
 需要跨刷新恢复 AI 采纳现场时，另传稳定的 `proposalRecoveryPersistence: AiProposalRecoveryPersistence`（`load/save/remove`）。编辑器先准备精确命令与 `AiProposalRecoveryRecord`，等待 `save` 完成后重新检查前置条件，再应用同一批命令；保存抛错会阻止采纳。宿主负责持久性、容量、账号/导图隔离和退出清理。Web 宿主强制接入，独立 SDK 宿主省略时仍保持原行为。详见[恢复副本合同](PROPOSAL_RECOVERY.md)。

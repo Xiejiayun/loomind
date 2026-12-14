@@ -899,6 +899,14 @@ describe("@loomind/ai Pitch v2 protocol, prompts, Stage 3 verifier & actions", (
     expect(result.usedWebSearch).toBe(true);
     expect(result.citations).toHaveLength(1);
     expect(result.citations[0].url).toBe("https://example.org/benchmark");
+    expect(result.citations[0]).not.toHaveProperty("quote");
+    expect(result.citations[0]).not.toHaveProperty("locator");
+    await expect(researchPitchGap({
+      doc, deck, sheetId: "sheet-1", slideId: "slide-2", gapPrompt: mockGap.gapPrompt,
+      transport: { async *stream() {
+        yield { event: "pitch_gap_result", data: { ...mockGap, citations: [null] } } as unknown as AiStreamEvent;
+      } },
+    })).rejects.toMatchObject({ code: "INVALID_OUTPUT" });
     expect(statuses).toEqual(["thinking"]);
     expect(capturedBody).toMatchObject({
       intent: "pitch_research_gap",

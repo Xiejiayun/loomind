@@ -277,6 +277,7 @@ export const zhTW: WebMessages = {
     outlineModePreserve: "保留原文結構",
     outlineModeAiRefine: "讓 AI 提煉重組",
     longNotesDetected: (chars, passages) => `已識別為長文/紀要（${chars.toLocaleString()} 字）· 將切分為 ${passages} 段原文依據並啟用溯源抽屜`,
+    sampledNotes: (passages, used, total) => `僅抽取 ${passages} 段作為依據，涵蓋 ${used}/${total} 個非空白字元。可縮短原文或自選片段。`,
     urlDetected: (url) => `已識別參考連結：${url}`,
     youtubeDetectedHint: "已識別 YouTube 影片連結；僅貼上 URL 不會自動擷取第三方字幕，建議補充字幕或上傳 .srt / .vtt。",
     youtubeWatchLink: "在 YouTube 觀看",

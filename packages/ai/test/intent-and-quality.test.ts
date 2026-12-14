@@ -126,6 +126,14 @@ describe("@loomind/ai Wave 2: intent spec, passage extraction, rich streaming, u
     expect(mapEdit.expectedTier).toBe("A");
   });
 
+  it("keeps the next punctuation mark and surrogate pair when a passage ends at 600 characters", () => {
+    for (const report of ["甲".repeat(600) + "。后续结论", "乙".repeat(599) + "📑后续结论"]) {
+      const passages = extractSourcePassages(report);
+      expect(passages.map(({ quote }) => quote).join("")).toBe(report);
+      expect(passages.every(({ quote }) => quote.length <= 600 && !/[\uD800-\uDBFF]$/.test(quote))).toBe(true);
+    }
+  });
+
   it("splits long text into line-located sourcePassages bounded at 24 passages", () => {
     const lines = Array.from({ length: 60 }, (_, idx) =>
       idx % 5 === 0

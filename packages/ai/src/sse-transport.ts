@@ -1,6 +1,7 @@
 import { validateSourceTaskInput, validateSourceTaskRequestBudget } from "./source-task.js";
 import {
   AiClientError,
+  AiQualitySummarySchema,
   type AiErrorCode,
   type AiStreamEvent,
   type AiStreamRequest,
@@ -116,7 +117,8 @@ function validateSseEventPayload(eventName: AiStreamEvent["event"], data: unknow
         data: { code, message, ...(retryAfterSec !== undefined ? { retryAfterSec } : {}) },
       };
     }
-    case "done":
+    case "done": {
+      const summary = AiQualitySummarySchema.safeParse(data.qualitySummary);
       return {
         event: "done",
         data: {
@@ -130,6 +132,7 @@ function validateSseEventPayload(eventName: AiStreamEvent["event"], data: unknow
           ...(data.qualityRepaired === true ? { qualityRepaired: true } : {}),
           ...(typeof data.qualityPassed === "boolean" ? { qualityPassed: data.qualityPassed } : {}),
           ...(typeof data.qualityScore === "number" && Number.isFinite(data.qualityScore) ? { qualityScore: data.qualityScore } : {}),
+          ...(summary.success ? { qualitySummary: summary.data } : {}),
           ...(Array.isArray(data.missingConstraints)
             ? { missingConstraints: data.missingConstraints.filter((item): item is string => typeof item === "string") }
             : {}),
@@ -138,6 +141,7 @@ function validateSseEventPayload(eventName: AiStreamEvent["event"], data: unknow
             : {}),
         },
       } as AiStreamEvent;
+    }
     default:
       return null;
   }

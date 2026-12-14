@@ -273,6 +273,7 @@ const zh: WebMessages = {
     outlineModeAiRefine: "让 AI 提炼重组",
     longNotesDetected: (chars: number, passages: number) =>
       `已识别为长文/纪要（${chars.toLocaleString()} 字）· 将切分为 ${passages} 段原文依据并启用溯源抽屉`,
+    sampledNotes: (passages, used, total) => `仅抽取 ${passages} 段作为依据，覆盖 ${used}/${total} 个非空白字符。可缩短原文或自选片段。`,
     urlDetected: (url: string) => `已识别参考链接：${url}`,
     youtubeDetectedHint: "已识别 YouTube 视频链接；仅粘贴 URL 不会自动抓取第三方字幕，建议补充字幕或上传 .srt / .vtt。",
     youtubeWatchLink: "在 YouTube 观看",
@@ -1030,6 +1031,7 @@ const en: WebMessages = {
     outlineModeAiRefine: "Let AI refine & reorganize",
     longNotesDetected: (chars: number, passages: number) =>
       `Source notes detected (${chars.toLocaleString()} chars) · Grounding with ${passages} source ${passages === 1 ? "passage" : "passages"}`,
+    sampledNotes: (passages, used, total) => `Only ${passages} passages sampled as evidence (${used}/${total} non-space characters). Shorten the text or choose passages.`,
     urlDetected: (url: string) => `Reference URL detected: ${url}`,
     youtubeDetectedHint: "YouTube URL detected. Pasting a URL does not auto-scrape captions — add a transcript or upload .srt / .vtt for timestamped citations.",
     youtubeWatchLink: "Watch on YouTube",

@@ -277,6 +277,7 @@ export const es: WebMessages = {
     outlineModePreserve: "Conservar estructura",
     outlineModeAiRefine: "Refinar y reorganizar con IA",
     longNotesDetected: (chars, passages) => `Notas extensas detectadas (${chars.toLocaleString()} caracteres) · ${passages} fragmentos citables`,
+    sampledNotes: (passages, used, total) => `Muestra de ${passages} fragmentos (${used}/${total} caracteres sin espacios). Acorta el texto o elige fragmentos.`,
     urlDetected: (url) => `URL de referencia detectada: ${url}`,
     youtubeDetectedHint: "URL de YouTube detectada. Pegar el enlace no extrae subtítulos automáticamente; añade una transcripción o sube .srt / .vtt.",
     youtubeWatchLink: "Ver en YouTube",

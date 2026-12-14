@@ -158,7 +158,8 @@ describe("canonical source citations", () => {
     }))]));
     const result = await executeRemoteAiStream({
       adapter, sheetId: "sheet", tier: "pro", intent: "chat", prompt: "Add the next decision claims", reviewMode,
-      ...(sourceScoped ? { sourceTask: task, sourcePassages: passages } : {}),
+      sourcePassages: passages,
+      ...(sourceScoped ? { sourceTask: task } : {}),
       transport: { async *stream() {
         yield { event: "commands", data: { ops: [
           { kind: "addChildren", targetTopicId: "root", items: [

@@ -76,6 +76,7 @@ import {
   buildSourceTaskSession,
   createNamedSource,
   MAX_NAMED_SOURCES,
+  updateNamedSourceText,
   updateNamedSourceVideoUrl,
   type NamedSourceDraft,
 } from "./sources/preflight.js";
@@ -1232,7 +1233,7 @@ function HomeComposerView({ owner, theme, activeWorkspaceId, viewAllPath, worksp
         await onCreate(doc, workspaceId);
         return;
       }
-      const { seedTitle, payload } = buildHomeAiSubmission(text, DEFAULT_HOME_INTENT_CHIPS, locale, {
+      const { seedTitle, payload } = buildHomeAiSubmission(currentAnalysis, DEFAULT_HOME_INTENT_CHIPS, locale, {
         fromOutlineRefine: Boolean(currentAnalysis.parsedOutline && outlineMode === "ai_refine"),
       });
       const doc = documentFromTopic(seedTitle, DEFAULT_TEMPLATE_ID);
@@ -1316,10 +1317,23 @@ function HomeComposerView({ owner, theme, activeWorkspaceId, viewAllPath, worksp
             </>
           )}
 
-          {!parsedOutline && analysis.isLongGroundingSource && (
+          {!useDirectOutline && !sourceDrafts.length && analysis.isLongGroundingSource && !analysis.exceedsLimit && deferredText === text && (
             <div className="lm-composer-context-pill" role="status">
               <FileText size={13} aria-hidden="true" />
-              <span>{t.home.longNotesDetected(analysis.charCount, Math.max(1, analysis.estimatedPassages))}</span>
+              {analysis.evidenceChars < analysis.nonblankChars ? (
+                <span>
+                  {t.home.sampledNotes(analysis.sourcePassages.length, analysis.evidenceChars, analysis.nonblankChars)}{" "}
+                  <button type="button" className="lm-text-button" disabled={busy || pendingFiles > 0}
+                    onClick={() => {
+                      const draft = { ...createNamedSource(), name: analysis.sourcePassages[0]?.sourceName ?? "" };
+                      setSourceDrafts(updateNamedSourceText([draft], draft.sourceId, text));
+                      setText("");
+                      setSourcesOpen(true);
+                    }}>
+                    {t.sources.add}
+                  </button>
+                </span>
+              ) : <span>{t.home.longNotesDetected(analysis.charCount, analysis.sourcePassages.length)}</span>}
             </div>
           )}
 

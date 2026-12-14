@@ -1,4 +1,4 @@
-import { resolveTaskCitationsInValue } from "../../../packages/ai/src/source-task.js";
+import { prepareSourcePassages, resolveTaskCitationsInValue } from "../../../packages/ai/src/source-task.js";
 import {
   GroundedTextSchema,
   isChineseLocale,
@@ -661,6 +661,10 @@ export async function consumePitchTokenStream(
   const payload = req.pitchPayload!;
   const isEn = isNonChinesePitchLocale(req, payload.intent);
   const checkTextBudget = createTextBudget();
+  const sourcePassages = req.sourceTask ? req.sourcePassages ?? [] : prepareSourcePassages(req.sourcePassages);
+  const resolveEvidence = (value: unknown) => resolveTaskCitationsInValue(
+    value, sourcePassages, [], undefined, req.sourceTask ? "selected" : "pitch-with-map",
+  );
   emit("status", { stage: "streaming" });
 
   // Build strict allowlist of verified external image URLs returned by Worker media search
@@ -722,7 +726,7 @@ export async function consumePitchTokenStream(
       if (seenIndices.has(idx)) return;
       const outlineSlide = outline.slides[idx];
       const normalized = normalizeRawPitchSlide(
-        req.sourceTask ? resolveTaskCitationsInValue(rawSlide, req.sourcePassages ?? []) : rawSlide,
+        resolveEvidence(rawSlide),
         outlineSlide?.slideId ?? `slide-${idx + 1}`,
         outlineSlide?.archetype ?? "structured-list",
       );
@@ -738,7 +742,7 @@ export async function consumePitchTokenStream(
       if (emittedQa || !Array.isArray(rawQa)) return;
       const valid: PitchQaItem[] = [];
       for (const item of rawQa.slice(0, 12)) {
-        const parsed = PitchQaItemSchema.safeParse(req.sourceTask ? resolveTaskCitationsInValue(item, req.sourcePassages ?? []) : item);
+        const parsed = PitchQaItemSchema.safeParse(resolveEvidence(item));
         if (parsed.success) valid.push(parsed.data);
       }
       if (valid.length > 0) {
@@ -898,17 +902,9 @@ export async function consumePitchTokenStream(
         const src = allowedByUrl.get(rawUrl)!;
         verifiedCitations.push({
           id: typeof c.id === "string" && c.id.trim() ? c.id.trim().slice(0, 64) : `web-${verifiedCitations.length + 1}`,
-          sourceName: (typeof c.sourceName === "string" && c.sourceName.trim() ? c.sourceName.trim() : src.title).slice(0, 120),
+          sourceName: (src.title || src.domain).slice(0, 120),
           sourceKind: "search",
           url: rawUrl,
-          ...(typeof c.locator === "string" && c.locator.trim()
-            ? { locator: c.locator.trim().slice(0, 80) }
-            : { locator: src.domain.slice(0, 80) }),
-          ...(typeof c.quote === "string" && c.quote.trim()
-            ? { quote: c.quote.trim().slice(0, 280) }
-            : src.description
-              ? { quote: src.description.slice(0, 280) }
-              : {}),
         });
       }
     }
@@ -962,7 +958,7 @@ export async function consumePitchTokenStream(
   const targetSlide = payload.slide!;
   const rawSlide = parsedObj.slide ?? parsedObj;
   const normalized = normalizeRawPitchSlide(
-    req.sourceTask ? resolveTaskCitationsInValue(rawSlide, req.sourcePassages ?? []) : rawSlide,
+    resolveEvidence(rawSlide),
     targetSlide.slideId,
     payload.targetArchetype ?? targetSlide.archetype,
   );
@@ -976,7 +972,7 @@ export async function consumePitchTokenStream(
   const qaAdditions: PitchQaItem[] = [];
   if (Array.isArray(parsedObj.qaAdditions)) {
     for (const item of parsedObj.qaAdditions.slice(0, 6)) {
-      const parsedQa = PitchQaItemSchema.safeParse(item);
+      const parsedQa = PitchQaItemSchema.safeParse(resolveEvidence(item));
       if (parsedQa.success) qaAdditions.push(parsedQa.data);
     }
   }

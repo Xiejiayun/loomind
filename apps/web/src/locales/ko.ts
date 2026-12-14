@@ -277,6 +277,7 @@ export const ko: WebMessages = {
     outlineModePreserve: "원본 구조 유지",
     outlineModeAiRefine: "AI로 정리 및 재구성",
     longNotesDetected: (chars, passages) => `긴 문서 감지됨 (${chars.toLocaleString()}자) · 근거 단락 ${passages}개로 분할`,
+    sampledNotes: (passages, used, total) => `근거로 ${passages}개 구절만 추출합니다(공백 제외 ${used}/${total}자). 원문을 줄이거나 구절을 선택하세요.`,
     urlDetected: (url) => `참고 URL 감지됨: ${url}`,
     youtubeDetectedHint: "YouTube 동영상 링크가 감지되었습니다. URL만으로는 자막을 자동 수집하지 않으므로 자막을 붙여넣거나 .srt / .vtt를 첨부하세요.",
     youtubeWatchLink: "YouTube에서 보기",

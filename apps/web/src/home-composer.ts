@@ -15,6 +15,7 @@ import {
   type IntentInputKind,
   type QuickIntentInference,
 } from "../../../packages/ai/src/intent.js";
+import { prepareSourcePassages } from "../../../packages/ai/src/source-task.js";
 import { aiSeedTitle, outlineNodeCount, parseOutline, type OutlineNode } from "./outline.js";
 
 export const MAX_COMPOSER_CHARS = 24_000;
@@ -46,6 +47,9 @@ export interface HomeComposerAnalysis {
   outlineBranches: number;
   isLongGroundingSource: boolean;
   estimatedPassages: number;
+  sourcePassages: AiSourcePassageInput[];
+  nonblankChars: number;
+  evidenceChars: number;
   detectedUrl: string | null;
   detectedYouTube: ParsedYouTubeUrl | null;
   quickHints: QuickIntentInference | null;
@@ -85,6 +89,9 @@ export function analyzeHomeInput(
       outlineBranches: 0,
       isLongGroundingSource: false,
       estimatedPassages: 0,
+      sourcePassages: [],
+      nonblankChars: 0,
+      evidenceChars: 0,
       detectedUrl: null,
       detectedYouTube: null,
       quickHints: null,
@@ -115,9 +122,13 @@ export function analyzeHomeInput(
     classification.inputKind === "raw_notes" ||
     charCount > MAX_DIRECT_PROMPT_CHARS;
 
-  const estimatedPassages = isLongGroundingSource
-    ? extractSourcePassages(trimmed, { maxPassages: 24 }).length
-    : 0;
+  const sourcePassages = isLongGroundingSource
+    ? prepareSourcePassages(extractSourcePassages(trimmed, {
+        sourceName: isChineseLocale(locale) ? "首页粘贴资料" : "Pasted Notes",
+        sourceKind: "text",
+      }))
+    : [];
+  const countChars = (text: string) => Array.from(text.replace(/\s/g, "")).length;
 
   const urlMatch = URL_EXTRACT_RE.exec(trimmed);
   const detectedUrl = classification.inputKind === "url_reference" && urlMatch ? urlMatch[0] : null;
@@ -142,7 +153,10 @@ export function analyzeHomeInput(
     outlineNodes,
     outlineBranches,
     isLongGroundingSource,
-    estimatedPassages,
+    estimatedPassages: sourcePassages.length,
+    sourcePassages,
+    nonblankChars: countChars(trimmed),
+    evidenceChars: sourcePassages.reduce((total, passage) => total + countChars(passage.quote), 0),
     detectedUrl,
     detectedYouTube,
     quickHints,
@@ -175,7 +189,7 @@ function buildCompactGroundedPrompt(
 }
 
 export function buildHomeAiSubmission(
-  rawText: string,
+  input: string | HomeComposerAnalysis,
   chips: HomeIntentChipSelection,
   locale: Locale,
   options?: { fromOutlineRefine?: boolean },
@@ -183,21 +197,9 @@ export function buildHomeAiSubmission(
   seedTitle: string;
   payload: InitialAiPayload;
 } {
-  const analysis = analyzeHomeInput(rawText, chips, locale);
-  const trimmed = analysis.trimmed;
+  const analysis = typeof input === "string" ? analyzeHomeInput(input, chips, locale) : input;
+  const { trimmed, sourcePassages } = analysis;
   const userIntentHints = buildUserIntentHints(chips);
-
-  const shouldExtractPassages =
-    analysis.isLongGroundingSource ||
-    trimmed.length > MAX_DIRECT_PROMPT_CHARS;
-
-  const sourcePassages: AiSourcePassageInput[] | undefined = shouldExtractPassages
-    ? extractSourcePassages(trimmed, {
-        sourceName: isChineseLocale(locale) ? "首页粘贴资料" : "Pasted Notes",
-        sourceKind: "text",
-        maxPassages: 24,
-      })
-    : undefined;
 
   let prompt: string;
   if (options?.fromOutlineRefine) {
@@ -208,7 +210,7 @@ export function buildHomeAiSubmission(
     prompt = combined.length <= MAX_DIRECT_PROMPT_CHARS
       ? combined
       : buildCompactGroundedPrompt(trimmed, analysis.quickHints, locale);
-  } else if (sourcePassages && sourcePassages.length > 0) {
+  } else if (sourcePassages.length > 0) {
     prompt = buildCompactGroundedPrompt(trimmed, analysis.quickHints, locale);
   } else {
     prompt = trimmed.slice(0, MAX_DIRECT_PROMPT_CHARS);
@@ -229,7 +231,7 @@ export function buildHomeAiSubmission(
   const payload: InitialAiPayload = {
     prompt,
     ...(mergedHints && Object.keys(mergedHints).length > 0 ? { userIntentHints: mergedHints } : {}),
-    ...(sourcePassages && sourcePassages.length > 0 ? { sourcePassages } : {}),
+    ...(sourcePassages.length ? { sourcePassages } : {}),
   };
 
   return { seedTitle, payload };

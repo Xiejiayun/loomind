@@ -277,6 +277,7 @@ export const ru: WebMessages = {
     outlineModePreserve: "Сохранить структуру",
     outlineModeAiRefine: "Улучшить с помощью ИИ",
     longNotesDetected: (chars, passages) => `Распознан длинный текст (${chars.toLocaleString()} симв.) · ${passages} цитируемых фрагментов`,
+    sampledNotes: (passages, used, total) => `Выборка: ${passages} фрагм., ${used} из ${total} символов без пробелов. Сократите текст или выберите фрагменты.`,
     urlDetected: (url) => `Распознана ссылка: ${url}`,
     youtubeDetectedHint: "Распознана ссылка YouTube. Вставка URL не загружает субтитры автоматически — добавьте расшифровку или файл .srt / .vtt.",
     youtubeWatchLink: "Смотреть на YouTube",
