@@ -10,7 +10,7 @@ The binding has `remote: false` for local development. Local validation must not
 
 ## Sampling and correlation
 
-Each request makes one independent random decision with inclusion probability 0.1. That same decision governs its API and AI records (`app_sample_interval = 10`). HTTP 5xx `server_error` API records are always written with `app_sample_interval = 1` so rare server failures are never dropped by sampling; SQL queries should weight counts by `sum(_sample_interval * double7)`. Authentication/validation failures can have an API record without an AI record. New invite preview/accept calls send credentials via URL fragments (`/invite#<token>`) and `Authorization: Bearer` headers (`/api/invites/preview`, `/api/invites/accept`) instead of URL paths; legacy `/api/invites/:token` remains supported temporarily for previously issued links.
+Each request makes one random decision with inclusion probability 0.1. That decision governs its normal API and completed AI records (application interval `10`). HTTP 5xx API responses and **every non-completed AI outcome** bypass application sampling (interval `1`), even when the matching record of the other event type is not retained. An API 200 and a timed-out AI stream can therefore have different weights. Authentication/validation failures can have an API record without an AI record. New invite preview/accept calls send credentials via URL fragments (`/invite#<token>`) and `Authorization: Bearer` headers (`/api/invites/preview`, `/api/invites/accept`) instead of URL paths; legacy `/api/invites/:token` remains supported temporarily for previously issued links.
 
 Analytics Engine can additionally sample at ingestion and query time; its `_sample_interval` describes that sampling, not the application's 10% decision. Correct counts and aggregates must account for both. The sampling index is `event:route:outcome`, using fixed values of at most 96 UTF-8 bytes. It groups comparable outcomes rather than assigning a unique index to every request.
 
@@ -18,7 +18,7 @@ The server generates a fresh request UUID, returns it as `X-Request-Id`, and use
 
 ## Schema version 1
 
-Analytics Engine supplies `timestamp` and `_sample_interval`. The following positions are part of the application contract. Do not reorder or repurpose them under the same schema version. Unused string dimensions are empty strings. Missing, invalid or inapplicable numeric measurements are `-1`, never a fabricated zero. Exclude the sentinel before aggregating optional measurements.
+Analytics Engine supplies `timestamp` and `_sample_interval`. Column numbers are one-based; do not reorder or repurpose them. Unused string dimensions are empty. Missing, invalid or inapplicable numeric **measurements in a written block** use `-1`. Exclude this sentinel before aggregating. Older events and events that end before a stage is recorded can omit whole optional blocks. Require `blob13 = 'stages_v2'` before interpreting stage values: a missing block is not a measured zero. Core columns and their queries remain compatible.
 
 | Column | Meaning |
 | --- | --- |
@@ -34,13 +34,24 @@ Analytics Engine supplies `timestamp` and `_sample_interval`. The following posi
 | `blob9` *(optional, `ai_generation` only)* | Zero-PII enumerated intent archetype (`decision_compare`, `execution_plan`, `root_cause`, `system_breakdown`, `knowledge_study`, `brainstorm_strategy`, `meeting_sop`, `org_hierarchy`, `source_synthesis`) or empty string |
 | `blob10` *(optional, `ai_generation` only)* | Zero-PII intent route tier: `A`, `B`, or `C` (or empty string for non-`generate_map` intents) |
 | `blob11` *(optional, `ai_generation` only)* | Zero-PII grounding outcome: `none`, `web_search`, `degraded`, or `user_sources` |
+| `blob12` | Allowlisted AI intent (for example `generate_map`, `chat`, `deepDive`, `pitch_synthesize`); empty for unrecognized or missing intents |
+| `blob13` | `stages_v2` when the new AI stage block is present. Unmarked historical records may have only some stage columns, and their search time may include the parallel knowledge wait |
 | `double1` | Duration in milliseconds, with the event-specific boundaries below |
 | `double2` | HTTP response status for API records; `-1` for AI records |
 | `double3` | Validated document JSON UTF-8 bytes, when packing a save reached that stage; otherwise `-1` |
 | `double4` | Known returned revision from a successful save, live read, or numeric response ETag; otherwise `-1` |
 | `double5` | AI first substantive model-text time in milliseconds; `-1` if none arrived or for API records |
 | `double6` | Accepted decoded model-text UTF-8 bytes for AI records; `-1` for API records |
-| `double7` | Application sample interval, currently `10` |
+| `double7` | Application interval: `1` for API 5xx or AI non-completion, `10` otherwise. Use the stored value, not an interval inferred from status |
+| `double8` | AI intent routing time in ms; `-1` if no route measured |
+| `double9` | Gateway search time in ms until it settles, excluding extra wait for the parallel workspace lookup |
+| `double10` | Background media search time in ms if reported before the AI outcome |
+| `double11` | Cache hits, additive bit mask: `1` web, `2` media |
+| `double12` | Reported cost drivers, additive bit mask: `1` router model, `2` web search, `4` media search (including pending), `8` image matcher model, `16` deterministic match skipped the model |
+| `double13` | Optional workspace knowledge lookup wait in ms until results, error, cancellation or the 350 ms wait budget; not the underlying database execution time |
+| `double14` | Pro provider call in ms, including processing and any media work awaited inside it; not recorded for mock or routing-only turns |
+
+Stage timings overlap; never sum them to infer total latency. A clear bit means no positive signal was recorded, not that a provider was never contacted or billed. Mask `0` and a measured `0` ms are valid. Late media cannot rewrite a finished event.
 
 The schema does not expose token usage. Zero AI output bytes means no decoded text was accepted before termination, not that an upstream generated or billed zero tokens. An oversized chunk rejected by the input/text budget is excluded from accepted bytes. SSE framing, heartbeats, error bodies and repeated map previews are excluded. Split surrogate pairs are counted as the UTF-8 bytes of joined model text. Mock mode counts its emitted message deltas rather than a provider JSON response; compare mock and real providers separately.
 
@@ -53,7 +64,7 @@ Use the [SQL API](https://developers.cloudflare.com/analytics/analytics-engine/s
 API request estimates by route and outcome over the last day:
 
 ```sql
-SELECT blob3 AS route, blob5 AS outcome,
+SELECT blob3 AS route, blob5 AS outcome, double7 AS app_interval,
        count() AS retained_sample_rows,
        sum(_sample_interval) AS engine_weighted_points,
        sum(_sample_interval * double7) AS estimated_requests,
@@ -62,28 +73,40 @@ SELECT blob3 AS route, blob5 AS outcome,
        quantileExactWeighted(0.95)(double1, _sample_interval) AS p95_response_ms
 FROM loomind_metrics
 WHERE timestamp >= NOW() - INTERVAL '1' DAY
-  AND blob1 = '1' AND blob2 = 'api_request' AND double7 = 10
-GROUP BY route, outcome
+  AND blob1 = '1' AND blob2 = 'api_request' AND double7 IN (1, 10)
+GROUP BY route, outcome, double7
 ORDER BY estimated_requests DESC
 ```
 
-`sum(_sample_interval)` estimates points submitted after application sampling. Multiplying each row's weight by `double7` estimates the original requests. For this uniformly sampled version, the factor of 10 cancels from means, rates and weighted quantiles, so `_sample_interval` alone is the correct relative weight for p95. Never multiply a latency percentile by 10. If the application sample rate changes, keep queries separated by `double7` or use the combined per-row weight in every aggregate, including quantiles; do not mix rates with the query above.
+`sum(_sample_interval)` estimates points submitted after application sampling. Multiply each row's weight by `double7` to estimate the original requests. Within a group of constant application interval, that factor cancels from a weighted percentile. For a combined mean or failure rate across intervals, divide the sums of the weighted numerator and denominator, never an average of the group means or rates. Do not multiply, average or add p95 values.
 
 AI first-text latency, excluding generations with no accepted text:
 
 ```sql
-SELECT blob7 AS tier, blob8 AS provider,
+SELECT blob7 AS tier, blob8 AS provider, blob5 AS outcome, double7 AS app_interval,
        count() AS retained_sample_rows,
        sum(_sample_interval * double7) AS estimated_generations_with_text,
        quantileExactWeighted(0.95)(double5, _sample_interval) AS p95_first_text_ms
 FROM loomind_metrics
 WHERE timestamp >= NOW() - INTERVAL '1' DAY
   AND blob1 = '1' AND blob2 = 'ai_generation'
-  AND double5 >= 0 AND double7 = 10
-GROUP BY tier, provider
+  AND double5 >= 0 AND double7 IN (1, 10)
+GROUP BY tier, provider, outcome, double7
 ```
 
-Inspect AI outcomes with a separate query grouped by `blob5`, including rows where `double5 = -1`. Otherwise a fast percentile can hide timeouts that never produced text. Always show retained sample counts alongside estimates; sparse subgroups cannot support reliable tail-latency or failure-rate conclusions.
+For the outcome denominator, include generations that never produced accepted text. The two estimates below deliberately have different populations:
+
+```sql
+SELECT blob5 AS outcome, count() AS retained_sample_rows,
+       sum(_sample_interval * double7) AS estimated_generations,
+       sumIf(_sample_interval * double7, double5 >= 0) AS estimated_with_text
+FROM loomind_metrics
+WHERE timestamp >= NOW() - INTERVAL '1' DAY
+  AND blob1 = '1' AND blob2 = 'ai_generation' AND double7 IN (1, 10)
+GROUP BY outcome
+```
+
+For a stage-specific latency distribution use the first-text query with `blob13 = 'stages_v2'` and replace **both** references to `double5` with the same timing column, e.g. `double9` for search. Always show retained sample counts alongside estimates. Sparse subgroups cannot support reliable tail-latency or failure-rate conclusions.
 
 ## Operations and validation limits
 

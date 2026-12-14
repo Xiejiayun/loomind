@@ -150,6 +150,19 @@ describe("explicit Analytics Engine metrics", () => {
     expect(JSON.stringify(captured.points)).not.toContain("private model output");
   });
 
+  it("distinguishes measured zero, skipped and absent stages without shifting v1 columns", () => {
+    const captured = captureMetrics();
+    const metrics = new RequestMetrics(new Request("https://loomind.test/api/ai/stream"), captured.dataset);
+    const measured = metrics.startAi("pro", "pro");
+    measured.stage({ routerMs: 0, searchMs: NaN, mediaCacheHit: true, routerModelUsed: true, imageMatcherLlmUsed: true });
+    measured.finish("timeout", 0);
+    metrics.startAi("pro", "pro").finish("cancelled", 0);
+    expect(captured.points[0].blobs?.slice(8)).toEqual(["", "", "", "", "stages_v2"]);
+    expect(captured.points[0].doubles?.slice(6)).toEqual([1, 0, -1, -1, 2, 9, -1, -1]);
+    expect(captured.points[1].doubles).toHaveLength(7);
+    expect(captured.points[1].blobs).toHaveLength(8);
+  });
+
   it("uses explicit sentinels for unavailable fields instead of reporting zero", () => {
     const captured = captureMetrics();
     const metrics = new RequestMetrics(new Request("https://loomind.test/api/ai/stream"), captured.dataset);

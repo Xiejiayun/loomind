@@ -4,6 +4,9 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { getPlatformProxy, type PlatformProxy } from "wrangler";
 import { handleAi, resolveWebSearchDecision } from "../worker/ai.js";
 import { handleAiChat } from "../worker/ai-chat.js";
+import * as knowledge from "../worker/knowledge.js";
+import * as webSearch from "../worker/ai-search.js";
+import * as provider from "../worker/ai-providers.js";
 import { routeChatIntent, routeGenerateMapIntent } from "../worker/ai-intent-router.js";
 import {
   applyProgressiveMediaEnrichment,
@@ -52,9 +55,9 @@ beforeEach(async () => {
 
 afterEach(() => {
   clearSearchCache();
+  vi.restoreAllMocks();
   vi.useRealTimers();
   vi.unstubAllGlobals();
-  vi.restoreAllMocks();
 });
 
 describe("intent-aware web search, media gating, and cost optimization", () => {
@@ -481,7 +484,100 @@ describe("intent-aware web search, media gating, and cost optimization", () => {
     expect(captured.points).toHaveLength(1);
     const doubles = captured.points[0].doubles!;
     // doubles[0..6] unchanged, doubles[7..11] = [routerMs, searchMs, imageSearchMs, cacheHitMask, costDriverMask]
-    expect(doubles.slice(7)).toEqual([12, 4, 3, 3, 22]);
+    expect(doubles.slice(7)).toEqual([12, 4, 3, 3, 22, -1, -1]);
+    expect(captured.points[0].blobs?.slice(8)).toEqual(["knowledge_study", "A", "web_search", "generate_map", "stages_v2"]);
+  });
+
+  async function runTimedDeepDive() {
+    const request = new Request(`${origin}/api/ai/stream`, {
+      method: "POST", headers: { Origin: origin, "Content-Type": "application/json" },
+      body: JSON.stringify({ tier: "pro", intent: "deepDive", prompt: "Explain the roadmap", targetTopicId: "root", locale: "en",
+        context: { sheetId: "s1", activeTopicId: "root", outline: { id: "root", title: "Roadmap", children: [] } } }),
+    });
+    const captured = captureMetrics();
+    const metrics = new RequestMetrics(request, captured.dataset);
+    const response = await handleAi(request, {
+      ...platform.env, AUTH_ORIGIN: origin, PRO_WEB_SEARCH_REQUIRED: "true", PRO_LLM_BASE_URL: "https://stages.test/v1", PRO_LLM_API_KEY: "fixture",
+    } as Env, "timing-user", "/api/ai/stream", undefined, metrics);
+    return { response, captured };
+  }
+
+  it("times fast web search independently of a slower parallel knowledge lookup", async () => {
+    let now = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    const lookup = vi.spyOn(knowledge, "queryKnowledgeForSubject").mockImplementation(() => new Promise((resolve) => {
+      setImmediate(() => { now = 300; resolve([]); });
+    }));
+    const search = vi.spyOn(webSearch, "searchWithProGateway").mockImplementation(async () => {
+      now = 12;
+      return { sources: [], images: [], usedWebSearch: true, webCacheHit: true, degraded: false };
+    });
+    vi.spyOn(provider, "runProOpenAiStream").mockImplementation(async (_env, _req, emit, _signal, onText) => {
+      now = 307;
+      onText?.("ok", 2);
+      now = 320;
+      emit("done", { summary: "ok", appliedCount: 0 });
+    });
+    const { response, captured } = await runTimedDeepDive();
+    expect(await response.text()).toContain("event: done");
+    expect(lookup).toHaveBeenCalledTimes(1);
+    expect(search).toHaveBeenCalledTimes(1);
+    expect(captured.records()).toMatchObject([{ outcome: "completed", duration_ms: 320, first_text_ms: 307, app_sample_interval: 10 }]);
+    expect(captured.points[0].doubles?.[8]).toBe(12);
+    expect(captured.points[0].doubles?.slice(7)).toEqual([-1, 12, -1, 1, 2, 300, 20]);
+    expect(captured.points[0].blobs?.slice(11)).toEqual(["deepDive", "stages_v2"]);
+  });
+
+  it.each(["timeout", "cancel", "search-error"])("stops waiting for optional knowledge on %s", async (scenario) => {
+    let now = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const timeouts = vi.spyOn(globalThis, "setTimeout");
+    const cleared = vi.spyOn(globalThis, "clearTimeout");
+    vi.spyOn(knowledge, "queryKnowledgeForSubject").mockImplementation(() => {
+      return new Promise(() => {});
+    });
+    vi.spyOn(webSearch, "searchWithProGateway").mockImplementation(async () => {
+      now = 17;
+      if (scenario === "search-error") throw new Error("search failed");
+      return { sources: [], images: [], usedWebSearch: true, degraded: false };
+    });
+    const generate = vi.spyOn(provider, "runProOpenAiStream").mockImplementation(async (_env, _req, emit) => {
+      now += 5;
+      emit("done", { summary: "ok", appliedCount: 0 });
+    });
+    const { response, captured } = await runTimedDeepDive();
+    if (scenario === "cancel") {
+      now = 44;
+      await response.body!.cancel();
+    } else {
+      if (scenario === "timeout") {
+        await vi.advanceTimersByTimeAsync(349);
+        expect(generate).not.toHaveBeenCalled();
+        now = 350;
+        await vi.advanceTimersByTimeAsync(1);
+      }
+      const events = (await response.text()).match(/event: (?:done|error)/g);
+      expect(events).toEqual([scenario === "timeout" ? "event: done" : "event: error"]);
+    }
+    expect(generate).toHaveBeenCalledTimes(scenario === "timeout" ? 1 : 0);
+    expect(captured.records()).toMatchObject([{
+      outcome: scenario === "timeout" ? "completed" : scenario === "cancel" ? "cancelled" : "upstream_error",
+      app_sample_interval: scenario === "timeout" ? 10 : 1,
+    }]);
+    expect(captured.points[0].doubles?.[8]).toBe(17);
+    expect(captured.points[0].doubles?.slice(12)).toEqual(scenario === "timeout" ? [350, 5] : [now, -1]);
+    const budget = timeouts.mock.calls.findIndex(([, milliseconds]) => milliseconds === 350);
+    expect(budget).toBeGreaterThanOrEqual(0);
+    expect(cleared).toHaveBeenCalledWith(timeouts.mock.results[budget].value);
+    expect(timeouts.mock.calls.filter(([, milliseconds]) => milliseconds === 350)).toHaveLength(1);
+    timeouts.mockRestore();
+    cleared.mockRestore();
+    vi.useRealTimers();
+    const charged = await platform.env.DB.prepare("SELECT request_count FROM ai_usage_daily WHERE bucket_key = 'sub:timing-user'").first("request_count");
+    expect(charged).toBe(scenario === "timeout" ? 1 : 0);
   });
 
   it("skips web search end-to-end through handleAi for structural restyle action with uniform access", async () => {

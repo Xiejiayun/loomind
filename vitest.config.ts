@@ -4,5 +4,6 @@ export default defineConfig({
   test: {
     include: ["packages/*/test/**/*.test.ts", "packages/*/src/**/*.test.ts", "apps/*/test/**/*.test.ts"],
     environment: "node",
+    maxWorkers: process.platform === "win32" ? 2 : undefined,
   },
 });

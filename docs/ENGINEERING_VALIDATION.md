@@ -11,6 +11,10 @@
 
 根目录是私有开发工作区；此处的 Node 约定不是浏览器 SDK 的运行时要求。P10 准备提交相对其基线没有升级应用依赖，原应用依赖锁文档逐字不变。声明 `packageManager` 后，pnpm 12 原生生成了 167 行独立 YAML 文档，锁定 pnpm 12.21.0 及各平台 `@pnpm/exe` 的版本与 integrity；保留这段 `packageManagerDependencies` 元数据，使首次运行不再补写管理器锁。
 
+## Windows 本地单测并发
+
+Windows 默认的 `pnpm test` 同时运行至多两个测试文件工作进程，避免按全部逻辑处理器并发启动本地 D1/Worker 夹具与大图编解码。非 Windows 平台和独立基准配置不变。多个工作树可以分别启动开发服务，但同一台机器上的全量单测仍应错开。单测超时预算、查询数量与性能断言均保留；用 `pnpm test --no-file-parallelism` 做诊断对照，不把单独重跑当作默认门禁结果。
+
 ## CI 重复工作的证据
 
 已完成的 [CI run 46407128523](https://github.com/Xiejiayun/loomind/actions/runs/46407128523)，源提交 `9e52de17dcd0a98503e7c98a3204cbf63c256dca`（PR #122），Verify 总计 **12m12s**：
