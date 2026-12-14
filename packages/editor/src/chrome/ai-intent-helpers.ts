@@ -402,14 +402,19 @@ export function collectMapPitchContext(
 ): MapPitchSourceContext {
   const passages: AiSourcePassageInput[] = [];
   const seenPassageKeys = new Set<string>();
+  const passageIds = new Set<string>();
+  let nextId = 1;
   const addPassage = (p: AiSourcePassageInput) => {
     if (passages.length >= 24) return;
     const quote = p.quote?.trim();
     if (!quote) return;
-    const key = `${p.sourceName}::${p.locator ?? ""}::${quote.slice(0, 80)}`;
+    const key = JSON.stringify([p.sourceKind, p.sourceName, p.url, p.locator, quote]);
     if (seenPassageKeys.has(key)) return;
     seenPassageKeys.add(key);
-    passages.push({ ...p, quote });
+    let id = p.id;
+    while (passageIds.has(id)) id = `pitch-${nextId++}`;
+    passageIds.add(id);
+    passages.push({ ...p, id, quote });
   };
 
   for (let i = messages.length - 1; i >= 0; i--) {

@@ -6,7 +6,7 @@ const landingTitle = "Weave scattered thoughts into quiet clarity.";
 
 async function countLocalDraftMaps(page: Page) {
   return page.evaluate(() => new Promise<number>((resolve, reject) => {
-    const open = indexedDB.open("loomind-db", 1);
+    const open = indexedDB.open("loomind-db");
     open.onerror = () => reject(open.error);
     open.onupgradeneeded = () => {
       if (!open.result.objectStoreNames.contains("docs")) open.result.createObjectStore("docs");

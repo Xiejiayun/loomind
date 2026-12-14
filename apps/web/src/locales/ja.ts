@@ -277,6 +277,7 @@ export const ja: WebMessages = {
     outlineModePreserve: "元の階層を維持",
     outlineModeAiRefine: "AI で整理・再構成",
     longNotesDetected: (chars, passages) => `長文メモを検出（${chars.toLocaleString()} 文字）· ${passages} 件の根拠セグメントへ分割`,
+    sampledNotes: (passages, used, total) => `根拠として ${passages} 件のみ抽出（空白を除く ${used}/${total} 文字）。原文を短くするか、箇所を選択してください。`,
     urlDetected: (url) => `参照 URL を検出：${url}`,
     youtubeDetectedHint: "YouTube 動画 URL を認識しました。URL の貼り付けでは字幕を自動取得しないため、字幕を追加するか .srt / .vtt を読み込んでください。",
     youtubeWatchLink: "YouTube で視聴",

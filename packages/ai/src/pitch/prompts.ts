@@ -11,6 +11,7 @@ import {
   type SlideArchetype,
 } from "@loomind/core";
 import type { AiSourcePassageInput } from "../protocol.js";
+import { prepareSourcePassages } from "../source-task.js";
 import type { PitchSlideOp } from "./protocol.js";
 
 // ============================================================================
@@ -186,13 +187,7 @@ function resolveLanguageRule(intent: PitchIntentConfig, locale?: Locale): string
 
 function formatSourcePassages(passages?: AiSourcePassageInput[], strictSourceTask = false): string | null {
   if (!passages || passages.length === 0) return null;
-  const compact = strictSourceTask ? passages : passages.slice(0, 16).map((p) => ({
-    id: p.id,
-    sourceName: p.sourceName,
-    sourceKind: p.sourceKind,
-    ...(p.locator ? { locator: p.locator } : {}),
-    quote: p.quote.slice(0, 600),
-  }));
+  const compact = strictSourceTask ? passages : prepareSourcePassages(passages);
   return `<source_passages>\n${JSON.stringify(compact)}\n</source_passages>`;
 }
 

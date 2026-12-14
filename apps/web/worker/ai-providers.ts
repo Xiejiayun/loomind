@@ -34,7 +34,7 @@ import {
   type AiGenerationLifetime,
 } from "./ai-lifecycle.js";
 
-import { resolveTaskCitationsInValue, type AiSourceTaskInput, type AiSourceTaskContinuation, type AiSourceTaskReceipt } from "../../../packages/ai/src/source-task.js";
+import { prepareSourcePassages, resolveTaskCitationsInValue, type AiSourceTaskInput, type AiSourceTaskContinuation, type AiSourceTaskReceipt } from "../../../packages/ai/src/source-task.js";
 
 export type WorkerAiTier = "pro";
 export type WorkerAiIntent =
@@ -938,14 +938,7 @@ export function buildUserPrompt(req: GroundedAiRequest | WorkerAiRequest, search
     }
   }
   if (req.sourcePassages && req.sourcePassages.length > 0) {
-    const packedPassages: typeof req.sourcePassages = req.sourceTask ? [...req.sourcePassages] : [];
-    let passageChars = 2;
-    for (const passage of req.sourceTask ? [] : req.sourcePassages) {
-      const encoded = JSON.stringify(passage);
-      if (passageChars + encoded.length + 1 > 24_000) break;
-      packedPassages.push(passage);
-      passageChars += encoded.length + 1;
-    }
+    const packedPassages = req.sourceTask ? req.sourcePassages : prepareSourcePassages(req.sourcePassages);
     if (packedPassages.length > 0) {
       const citationInstruction = req.sourceTask
         ? "cite private sources by exact passageIds only; names, locators, quotes and URLs are filled by the application"
@@ -2618,6 +2611,8 @@ async function consumeTextTokenStream(
   let messageComplete = false;
   let emittedPatches = 0;
   const isGenerateMap = req.intent === "generate_map";
+  const sourcePassages = req.sourceTask ? req.sourcePassages ?? [] : prepareSourcePassages(req.sourcePassages);
+  const groundingUrls = req.searchResults.map((source) => source.url);
 
   emit("status", { stage: "streaming" });
 
@@ -2682,7 +2677,7 @@ async function consumeTextTokenStream(
         }
         if (wantPatch && partial.root) {
           const aligned = alignStructureWithIntent(partial, req);
-          const alignedPartial = req.sourceTask ? resolveTaskCitationsInValue(aligned, req.sourcePassages ?? [], (req.searchResults ?? []).map((s) => s.url)) : aligned;
+          const alignedPartial = resolveTaskCitationsInValue(aligned, sourcePassages, groundingUrls);
           const serialized = JSON.stringify(alignedPartial);
           if (serialized !== lastPatchJson) {
             lastPatchJson = serialized;
@@ -2742,24 +2737,20 @@ async function consumeTextTokenStream(
     }
 
     // Stage 3 deterministic quality guardrail & local auto-repair before final map_patch
-    const groundingUrls = [
-      ...(req.searchResults ?? []).map((s) => s.url),
-      ...(req.sourcePassages ?? []).map((p) => p.url).filter((u): u is string => Boolean(u)),
-    ];
     const groundingImageUrls = [
       ...(req.searchImages ?? []).map((img) => img.imageUrl),
       ...(req.searchResults ?? []).map((s) => s.imageUrl).filter((u): u is string => Boolean(u)),
     ];
-    const sourcePassageIds = (req.sourcePassages ?? []).map((p) => p.id);
+    const sourcePassageIds = sourcePassages.map((item) => item.id);
     const { repaired, report } = evaluateAndRepairGeneratedMap(
       finalObj as DeepPartial<AiMindmapStream>,
       req.intentSpec,
       groundingUrls,
       sourcePassageIds,
       groundingImageUrls,
-      req.sourceTask ? req.sourcePassages : undefined,
+      sourcePassages,
     );
-    const basePayload = (report.repairedCount > 0 ? repaired : finalObj) as Record<string, unknown>;
+    const basePayload = repaired as Record<string, unknown>;
     const alignedPayload = alignStructureWithIntent(basePayload, req);
     const councilRaw = env
       ? await runCouncilChallengerPass(env, req, alignedPayload, emit, lifetime.signal)
@@ -2776,10 +2767,14 @@ async function consumeTextTokenStream(
               groundingUrls,
               sourcePassageIds,
               groundingImageUrls,
-              req.sourceTask ? req.sourcePassages : undefined,
+              sourcePassages,
             );
-            finalQualityReport = councilCheck.report;
-            return (councilCheck.report.repairedCount > 0 ? councilCheck.repaired : councilRaw) as Record<string, unknown>;
+            finalQualityReport = {
+              ...councilCheck.report,
+              repairedCount: report.repairedCount + councilCheck.report.repairedCount,
+              strippedCitationCount: report.strippedCitationCount + councilCheck.report.strippedCitationCount,
+            };
+            return councilCheck.repaired as Record<string, unknown>;
           })()
         : councilRaw;
 
@@ -2913,6 +2908,14 @@ async function consumeTextTokenStream(
       qualityRepaired: true,
       qualityPassed: finalQualityReport.passed,
       qualityScore: finalQualityReport.score,
+      qualitySummary: {
+        medianTitleLength: finalQualityReport.medianTitleLength,
+        repairedCount: finalQualityReport.repairedCount,
+        strippedCitationCount: finalQualityReport.strippedCitationCount,
+        boilerplateCount: finalQualityReport.boilerplateCount,
+        checked: finalQualityReport.constraintCoverage.checked,
+        satisfied: finalQualityReport.constraintCoverage.satisfied,
+      },
       ...(missingConstraints.length > 0 ? { missingConstraints } : {}),
       ...(truncation.droppedNodes > 0 ? { truncatedNodes: truncation.droppedNodes } : {}),
     });
@@ -2925,11 +2928,6 @@ async function consumeTextTokenStream(
     throw new AiGenerationError("INVALID_OUTPUT", isNonZh ? "Expected edits or an answer about the current map." : "预期返回对当前导图的修改或回答。");
   }
   const rawOps = Array.isArray(finalObj.ops) ? finalObj.ops : [];
-  const allowedCitationUrls = [
-    ...(req.searchResults ?? []).map((s) => s.url),
-    ...(req.sourcePassages ?? []).map((p) => p.url).filter((u): u is string => Boolean(u)),
-  ];
-  const allowedSourcePassageIds = (req.sourcePassages ?? []).map((p) => p.id);
   const allowedImageUrls = [
     ...(req.searchImages ?? []).map((img) => img.imageUrl),
     ...(req.searchResults ?? [])
@@ -2937,9 +2935,9 @@ async function consumeTextTokenStream(
       .filter((u): u is string => Boolean(u)),
   ];
   const sanitizeOps = (candidateOps: unknown[]) =>
-    sanitizeAiSafeCommands(req.sourceTask ? resolveTaskCitationsInValue(candidateOps, req.sourcePassages ?? [], (req.searchResults ?? []).map((s) => s.url)) : candidateOps, {
-      allowedCitationUrls,
-      allowedSourcePassageIds,
+    sanitizeAiSafeCommands(candidateOps, {
+      allowedCitationUrls: groundingUrls,
+      sourcePassages,
       allowedImageUrls,
       enforceGrounding: true,
     });

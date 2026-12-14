@@ -1157,6 +1157,8 @@ describe("Pitch v2 Worker security, streaming & quota fairness", () => {
     expect(liveGap.epistemic).toBe("source");
     expect(liveGap.citations).toHaveLength(1);
     expect(liveGap.citations[0].url).toBe("https://official-saas.example.org/japan-2025");
+    expect(liveGap.citations[0]).not.toHaveProperty("quote");
+    expect(liveGap.citations[0]).not.toHaveProperty("locator");
 
     // Exhaust remaining 5 calls (total 6/day), then 7th MUST return 429 RATE_LIMITED with Retry-After
     for (let i = 0; i < 5; i++) {

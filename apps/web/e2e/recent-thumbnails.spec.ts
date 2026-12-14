@@ -137,7 +137,7 @@ test("Recent shows the editor's conflicting local branches until the user choose
   const local = structuredClone(saved);
   local.sheets[0].rootTopic.children.push(createTopic("local-child", "Local branch"));
   await page.evaluate(({ owner, id, local }) => new Promise<void>((resolve, reject) => {
-    const open = indexedDB.open("loomind-db", 1);
+    const open = indexedDB.open("loomind-db");
     open.onsuccess = () => {
       const db = open.result, tx = db.transaction("docs", "readwrite");
       tx.objectStore("docs").put({ schema: 2, kind: "draft", owner, mapId: id, writerId: "previous", localGen: 1,
@@ -175,7 +175,7 @@ test("Recent shows pending local work and an honest placeholder for unavailable 
   await expect(page.locator("#lm-home-prompt")).toBeVisible();
   const saved = createDocument([createSheet("sheet", "Saved map", createTopic("root", "Initial title", { children: [createTopic("branch", "Saved branch")] }))]);
   await page.evaluate(({ pendingId, pending, savedId, saved }) => new Promise<void>((resolve, reject) => {
-    const open = indexedDB.open("loomind-db", 1);
+    const open = indexedDB.open("loomind-db");
     open.onsuccess = () => {
       const db = open.result, tx = db.transaction("docs", "readwrite");
       const store = tx.objectStore("docs");
@@ -190,8 +190,11 @@ test("Recent shows pending local work and an honest placeholder for unavailable 
     };
     open.onerror = () => reject(open.error);
   }), { pendingId, pending, savedId, saved });
-  await page.route("**/api/mindmaps", (route) => route.fulfill({ json: [pendingId, savedId, unavailableId].map((id) =>
-    ({ id, title: "Map", workspaceId: null, access: "owner", updatedAt: "2026-01-01" })) }));
+  const maps = [pendingId, savedId, unavailableId].map((id) =>
+    ({ id, title: "Map", workspaceId: null, access: "owner", revision: id === savedId ? 2 : 1, updatedAt: "2026-01-01" }));
+  await page.route("**/api/workspace/bootstrap", (route) => route.fulfill({
+    json: { maps, workspaces: [], order: [], inboxInvites: [] },
+  }));
   let release!: () => void;
   const waiting = new Promise<void>((resolve) => { release = resolve; });
   await page.route(`**/api/mindmaps/${unavailableId}`, async (route) => {
@@ -199,7 +202,9 @@ test("Recent shows pending local work and an honest placeholder for unavailable 
     await route.fulfill({ status: 503, json: { error: "Offline fixture" } });
   });
   await page.reload();
-  const unavailable = page.locator(".lm-recent-card").filter({ has: page.locator(`a[href$="${unavailableId}"]`) });
+  const unavailable = page.locator(".lm-recent-card").filter({ has: page.locator(`a[href$="${unavailableId}"]`) }).locator(".lm-recent-thumb");
+  await unavailable.scrollIntoViewIfNeeded();
+  await expect(unavailable).toBeVisible();
   try {
     await expect(unavailable).toContainText("Loading preview");
     await expect(unavailable.locator("img,svg")).toHaveCount(0);

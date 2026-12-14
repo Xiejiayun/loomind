@@ -90,6 +90,29 @@ describe("home composer input routing & intent prediction", () => {
     expect(req.payload.prompt).toBe("Draw a launch plan");
   });
 
+  it("shows the exact available evidence before sampling long notes, keeping the start and conclusion", () => {
+    const raw = Array.from({ length: 38 }, (_, index) => `第${index + 1}月 | ${"分组数据".repeat(144)} | ${index === 37 ? "年末总结" : "预算"}`).join("\r\n\r\n");
+    const analysis = analyzeHomeInput(raw, DEFAULT_HOME_INTENT_CHIPS, "zh");
+    const { payload } = buildHomeAiSubmission(analysis, DEFAULT_HOME_INTENT_CHIPS, "zh");
+    expect(payload.sourcePassages).toEqual(analysis.sourcePassages);
+    expect(analysis.sourcePassages).toHaveLength(24);
+    expect(analysis.sourcePassages[0].quote).toContain("第1月");
+    expect(analysis.sourcePassages.at(-1)?.quote).toContain("年末总结");
+    expect(analysis.sourcePassages.some((passage) => /第(19|20)月/.test(passage.quote))).toBe(true);
+    expect(analysis.evidenceChars).toBe(analysis.sourcePassages.reduce((sum, passage) => sum + passage.quote.replace(/\s/g, "").length, 0));
+    expect(analysis.nonblankChars).toBe(raw.replace(/\s/g, "").length);
+    expect(analysis.evidenceChars).toBeLessThan(analysis.nonblankChars);
+  });
+
+  it("does not count whitespace normalization as loss or split a surrogate pair at the quote limit", () => {
+    const raw = (`${"甲".repeat(599)}🙂。${"乙".repeat(90)}` + " \r\n \r\n").repeat(4).trim();
+    const analysis = analyzeHomeInput(raw, DEFAULT_HOME_INTENT_CHIPS, "zh");
+    const quotes = analysis.sourcePassages.map((item) => item.quote);
+    expect(quotes.every((quote) => quote.length <= 600 && !/[\uD800-\uDBFF]$|^[\uDC00-\uDFFF]/.test(quote))).toBe(true);
+    expect(quotes.join("").replace(/\s/g, "")).toBe(raw.replace(/\s/g, ""));
+    expect(analysis.evidenceChars).toBe(analysis.nonblankChars);
+  });
+
   it("flags inputs exceeding 24,000 characters", () => {
     const oversized = "a".repeat(MAX_COMPOSER_CHARS + 1);
     const analysis = analyzeHomeInput(oversized, DEFAULT_HOME_INTENT_CHIPS, "en");

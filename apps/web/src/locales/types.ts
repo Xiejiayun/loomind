@@ -204,6 +204,7 @@ export interface WebMessages {
     outlineModePreserve: string;
     outlineModeAiRefine: string;
     longNotesDetected: (chars: number, passages: number) => string;
+    sampledNotes: (passages: number, used: number, total: number) => string;
     urlDetected: (url: string) => string;
     youtubeDetectedHint: string;
     youtubeWatchLink: string;

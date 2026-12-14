@@ -1,4 +1,4 @@
-import { isolateSourceTaskContext, isolateSourceTaskSlide, resolveTaskCitationsInValue, validateSourceTaskInput, type AiSourceTaskInput, type AiSourceTaskContinuation } from "../source-task.js";
+import { isolateSourceTaskContext, isolateSourceTaskSlide, prepareSourcePassages, resolveTaskCitationsInValue, validateSourceTaskInput, type AiSourceTaskInput, type AiSourceTaskContinuation } from "../source-task.js";
 import {
   collectPitchSlideSourceTopicIds,
   computeDeckStaleness,
@@ -163,7 +163,10 @@ function createSourceTaskEventResolver(transport: AiTransport, task?: AiSourceTa
   if (task && !transport) throw new AiClientError("SOURCE_TASK_INVALID", "Source tasks require a server transport that authorizes their scope and signs continuation receipts.");
   const searchUrls = new Set<string>();
   return (event: AiStreamEvent): AiStreamEvent => {
-    if (!task) return event;
+    if (!task) {
+      if (event.event !== "pitch_slide" && event.event !== "pitch_slide_patch" && event.event !== "pitch_qa") return event;
+      return resolveTaskCitationsInValue(event, passages, [], undefined, "pitch-with-map");
+    }
     if (task.mode === "sources_plus_web") {
       if (event.event === "pitch_web_context" || (event.event === "step" && event.data.phase === "search")) {
         for (const source of event.data.sources ?? []) searchUrls.add(source.url);
@@ -461,7 +464,6 @@ export async function generatePitchOutline(
     sheetId,
     intent,
     contextNotes,
-    sourcePassages,
     sourceTask,
     sourceTaskContinuation,
     signal,
@@ -472,7 +474,8 @@ export async function generatePitchOutline(
   const sheet = resolveSheet(doc, sheetId);
   const locale = opts.locale ?? intent.language ?? getLocale();
   if (opts.sourceTask) validateSourceTaskInput(opts.sourceTask, opts.sourcePassages);
-  const resolveEvent = createSourceTaskEventResolver(transport, opts.sourceTask, opts.sourcePassages);
+  const sourcePassages = sourceTask ? opts.sourcePassages : prepareSourcePassages(opts.sourcePassages);
+  const resolveEvent = createSourceTaskEventResolver(transport, sourceTask, sourcePassages);
   const digest = extractPitchSignals(doc, sheet.id);
   const taskContext = opts.sourceTask ? isolateSourceTaskContext(serializeAiContext(doc, sheet.id, sheet.rootTopic.id, []), sheet.rootTopic.id) : undefined;
   const signalDigest = opts.sourceTask ? `EDIT CONTEXT ONLY (not evidence): ${JSON.stringify(taskContext?.outline ?? {})}` : serializePitchSignalDigest(digest, 16_000);
@@ -486,7 +489,7 @@ export async function generatePitchOutline(
       prompt: "",
       locale,
       targetTopicId: sheet.rootTopic.id,
-      ...(sourcePassages?.length ? { sourcePassages: sourceTask ? sourcePassages : sourcePassages.slice(0, 24) } : {}),
+      ...(sourcePassages?.length ? { sourcePassages } : {}),
       ...(sourceTask ? { sourceTask, context: taskContext } : {}),
       ...(sourceTaskContinuation ? { sourceTaskContinuation } : {}),
       pitchPayload: {
@@ -547,7 +550,6 @@ export async function synthesizePitchDeck(
     outline,
     intent,
     contextNotes,
-    sourcePassages,
     sourceTask,
     sourceTaskContinuation,
     themeId = "editorial-porcelain",
@@ -579,7 +581,8 @@ export async function synthesizePitchDeck(
   };
   checkAborted();
   if (opts.sourceTask) validateSourceTaskInput(opts.sourceTask, opts.sourcePassages);
-  const resolveEvent = createSourceTaskEventResolver(transport, opts.sourceTask, opts.sourcePassages);
+  const sourcePassages = sourceTask ? opts.sourcePassages : prepareSourcePassages(opts.sourcePassages);
+  const resolveEvent = createSourceTaskEventResolver(transport, sourceTask, sourcePassages);
   const digest = extractPitchSignals(doc, sheet.id);
   const taskContext = opts.sourceTask ? isolateSourceTaskContext(serializeAiContext(doc, sheet.id, sheet.rootTopic.id, []), sheet.rootTopic.id) : undefined;
   const signalDigest = opts.sourceTask ? `EDIT CONTEXT ONLY (not evidence): ${JSON.stringify(taskContext?.outline ?? {})}` : serializePitchSignalDigest(digest, 16_000);
@@ -616,7 +619,7 @@ export async function synthesizePitchDeck(
         prompt: "",
         locale,
         targetTopicId: sheet.rootTopic.id,
-        ...(sourcePassages?.length ? { sourcePassages: sourceTask ? sourcePassages : sourcePassages.slice(0, 24) } : {}),
+        ...(sourcePassages?.length ? { sourcePassages } : {}),
         ...(sourceTask ? { sourceTask, context: taskContext } : {}),
         ...(sourceTaskContinuation ? { sourceTaskContinuation } : {}),
         pitchPayload: {
@@ -813,7 +816,6 @@ export async function runPitchSlideOp(
     targetAudience,
     targetArchetype,
     contextNotes,
-    sourcePassages,
     sourceTask,
     sourceTaskContinuation,
     signal,
@@ -835,7 +837,8 @@ export async function runPitchSlideOp(
   }
 
   if (opts.sourceTask) validateSourceTaskInput(opts.sourceTask, opts.sourcePassages);
-  const resolveEvent = createSourceTaskEventResolver(transport, opts.sourceTask, opts.sourcePassages);
+  const sourcePassages = sourceTask ? opts.sourcePassages : prepareSourcePassages(opts.sourcePassages);
+  const resolveEvent = createSourceTaskEventResolver(transport, sourceTask, sourcePassages);
   const digest = extractPitchSignals(doc, sheet.id);
   const taskContext = opts.sourceTask ? isolateSourceTaskContext(serializeAiContext(doc, sheet.id, sheet.rootTopic.id, []), sheet.rootTopic.id) : undefined;
   const signalDigest = opts.sourceTask ? `EDIT CONTEXT ONLY (not evidence): ${JSON.stringify(taskContext?.outline ?? {})}` : serializePitchSignalDigest(digest, 16_000);
@@ -854,7 +857,7 @@ export async function runPitchSlideOp(
       prompt: "",
       locale,
       targetTopicId: sheet.rootTopic.id,
-      ...(sourcePassages?.length ? { sourcePassages: sourceTask ? sourcePassages : sourcePassages.slice(0, 24) } : {}),
+      ...(sourcePassages?.length ? { sourcePassages } : {}),
       ...(sourceTask ? { sourceTask, context: taskContext } : {}),
       ...(sourceTaskContinuation ? { sourceTaskContinuation } : {}),
       pitchPayload: {
@@ -1011,10 +1014,7 @@ export async function researchPitchGap(
     signal,
   )) {
     const ev = resolveEvent(rawEvent);
-    onEvent?.(ev);
-    if (ev.event === "status") {
-      onStatus?.(ev.data.stage);
-    } else if (ev.event === "pitch_gap_result") {
+    if (ev.event === "pitch_gap_result") {
       const parsed = PitchGapResearchResultSchema.safeParse(ev.data);
       if (!parsed.success) {
         throw new AiClientError(
@@ -1022,7 +1022,13 @@ export async function researchPitchGap(
           !isChineseLocale(locale) ? "AI returned an invalid gap research result." : "AI 返回的缺口检索结果格式无效。",
         );
       }
-      result = parsed.data;
+      const citations = opts.sourceTask ? parsed.data.citations : parsed.data.citations.flatMap(({ id, sourceName, sourceKind, url }) =>
+        (sourceKind === "search" || sourceKind === "web") && url ? [{ id, sourceName, sourceKind, url }] : []);
+      result = { ...parsed.data, citations, epistemic: citations.length ? parsed.data.epistemic : "synthesis" };
+      onEvent?.({ ...ev, data: result });
+    } else {
+      onEvent?.(ev);
+      if (ev.event === "status") onStatus?.(ev.data.stage);
     }
   }
 

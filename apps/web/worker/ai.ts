@@ -1,4 +1,4 @@
-import { SourceTaskError, validateSourceTaskInput, validateSourceTaskRequestBudget, type AiSourceTaskInput, type AiSourceTaskContinuation } from "../../../packages/ai/src/source-task.js";
+import { prepareSourcePassages, SourceTaskError, validateSourceTaskInput, validateSourceTaskRequestBudget, type AiSourceTaskInput, type AiSourceTaskContinuation } from "../../../packages/ai/src/source-task.js";
 import { authorizeSourceTask, isolateSourceTaskRequest } from "./ai-source-task.js";
 import { isChineseLocale, normalizeLocale } from "@mindmap/core/i18n";
 import { HttpError, json, readJson, requireOrigin, securityHeaders } from "./http.js";
@@ -586,22 +586,8 @@ function parseStreamBody(obj: Record<string, unknown>): WorkerAiRequest {
     validateSourceTaskRequestBudget(obj);
     validateSourceTaskInput(sourceTask, obj.sourcePassages);
   }
-  const sourcePassages = sourceTask ? obj.sourcePassages as WorkerAiRequest["sourcePassages"] : Array.isArray(obj.sourcePassages)
-    ? obj.sourcePassages
-        .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object" && !Array.isArray(item)))
-        .slice(0, 24)
-        .map((item, idx) => {
-          const sourceName = typeof item.sourceName === "string" ? item.sourceName.trim().slice(0, 120) : "";
-          const quote = typeof item.quote === "string" ? item.quote.trim().slice(0, 800) : "";
-          const sourceKind: "pdf" | "web" | "text" =
-            item.sourceKind === "pdf" ? "pdf" : item.sourceKind === "web" ? "web" : "text";
-          const locator = typeof item.locator === "string" ? item.locator.trim().slice(0, 80) : undefined;
-          const url = typeof item.url === "string" && /^https?:\/\//i.test(item.url.trim()) ? item.url.trim() : undefined;
-          const id = typeof item.id === "string" && item.id.trim() ? item.id.trim().slice(0, 64) : `src-${idx + 1}`;
-          return { id, sourceName, sourceKind, quote, ...(locator ? { locator } : {}), ...(url ? { url } : {}) };
-        })
-        .filter((item) => item.sourceName.length > 0 && item.quote.length > 0)
-    : undefined;
+  const sourcePassages = sourceTask ? obj.sourcePassages as WorkerAiRequest["sourcePassages"]
+    : Array.isArray(obj.sourcePassages) ? prepareSourcePassages(obj.sourcePassages) : undefined;
 
   const isPitchIntent = isPitchAiIntent(intent);
   let pitchPayload: PitchStreamPayload | undefined;

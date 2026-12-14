@@ -1565,6 +1565,12 @@ describe("Pitch v2 resolution, archetype switching, rendering, and native PPTX e
 
     const pitchCtx = collectMapPitchContext(msgs);
     expect(pitchCtx.sourcePassages).toEqual(initial.sourcePassages);
+    const first = initial.sourcePassages![0];
+    const reused = { ...first, quote: "A different interview", sourceName: "Older report" };
+    const combined = collectMapPitchContext(msgs, [reused, first]).sourcePassages!;
+    expect(new Set(combined.map((passage) => passage.id)).size).toBe(combined.length);
+    expect(combined.filter((passage) => passage.quote === first.quote)).toHaveLength(1);
+    expect(combined.find((passage) => passage.sourceName === reused.sourceName)?.quote).toBe(reused.quote);
     expect(pitchCtx.researchContextNotes).toContain("External market benchmark confirms 35% drop-off baseline.");
     expect(pitchCtx.researchContextNotes).toContain("Baseline study description.");
 

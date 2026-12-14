@@ -38,6 +38,30 @@ describe("strict source tasks in Pitch", () => {
     for (const prompt of prompts) for (const passage of selected) expect(prompt.user).toContain(passage.quote);
   });
 
+  it("uses the same actual pool for ordinary prompts, transport, preview and accepted slides", async () => {
+    const inputs = Array.from({ length: 24 }, (_, index) => ({ ...passages[0], id: `pilot-${index}`,
+      quote: `${longQuote}${index}`, url: `https://example.test/${index}/${"a".repeat(900)}` }));
+    const options = { digest: "Decision", intent, sourcePassages: inputs };
+    const prompts = [buildPitchOutlinePrompts(options), buildPitchSynthesizePrompts({ ...options, outline }),
+      buildPitchSlideOpPrompts({ ...options, slide: forgedSlide, slideOp: "sharpen_takeaway" })];
+    const sent = JSON.parse(prompts[0].user.split("<source_passages>\n")[1].split("\n</source_passages>")[0]) as AiSourcePassageInput[];
+    expect(JSON.stringify(sent).length).toBeLessThanOrEqual(24_000);
+    expect(sent.at(-1)).toEqual(inputs.at(-1));
+    for (const prompt of prompts) expect(prompt.user).toContain(JSON.stringify(sent));
+    const events: AiStreamEvent[] = [];
+    const deck = await synthesizePitchDeck({ doc, sheetId: "sheet", outline, intent, sourcePassages: inputs,
+      onEvent: (event) => events.push(event), transport: { async *stream(request) {
+        expect(request.sourcePassages).toEqual(sent);
+        const slide = { ...forgedSlide, blocks: [{ ...forgedSlide.blocks[0], citationId: "pilot-23" }],
+          sourceCitations: [{ ...inputs[0], quote: "FORGED" }] };
+        yield { event: "pitch_slide", data: { slide, index: 0, total: 1 } } as AiStreamEvent;
+      } },
+    });
+    expect(JSON.stringify(events)).not.toMatch(/FORGED|FABRICATED/);
+    expect(deck.slides[0].sourceCitations).toEqual([inputs.at(-1)]);
+    expect(deck.slides[0].blocks[0]).toMatchObject({ kind: "quote", attribution: "Pilot", isExcerpt: true });
+  });
+
   it("uses selected originals as numeric evidence and rejects figures present only in old map notes", () => {
     const digest = extractPitchSignals(doc);
     const ctx = buildPitchGroundingContext(digest, { sourcePassages: passages, contextNotes: "91% coverage", restrictToSelectedSources: true });

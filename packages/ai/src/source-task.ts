@@ -1,4 +1,5 @@
 import { TopicCitationSchema, type TopicCitation } from "@loomind/core";
+import { normalizeUrlKeyForCitationCheck } from "./citation-url.js";
 import type { AiContextSnapshot, AiSourcePassageInput } from "./protocol.js";
 
 export type AiSourceMode = "sources_only" | "sources_plus_web";
@@ -43,6 +44,34 @@ function bounded(value: unknown, max: number, label: string): asserts value is s
   if (typeof value !== "string" || !value.trim()) invalid(`Missing ${label}.`);
   if (value.length > max) throw new SourceTaskError("SOURCE_BUDGET_EXCEEDED", `${label} exceeds ${max} characters.`);
 }
+export function prepareSourcePassages(input: readonly unknown[] = []): AiSourcePassageInput[] {
+  const clip = (value: unknown, limit: number) => typeof value === "string"
+    ? value.trim().slice(0, limit).replace(/[\uD800-\uDBFF]$/, "") : "";
+  const ids = new Set<string>();
+  const passages: AiSourcePassageInput[] = [];
+  for (const item of input.filter(record).slice(0, SOURCE_TASK_LIMITS.passages)) {
+    const sourceName = clip(item.sourceName, SOURCE_TASK_LIMITS.sourceNameChars);
+    const quote = clip(item.quote, SOURCE_TASK_LIMITS.quoteChars);
+    if (!sourceName || !quote) continue;
+    const id = clip(item.id, SOURCE_TASK_LIMITS.idChars) || `src-${passages.length + 1}`;
+    if (ids.has(id)) invalid("Duplicate passage ID.");
+    ids.add(id);
+    const sourceKind = item.sourceKind === "pdf" || item.sourceKind === "web" ? item.sourceKind : "text";
+    const locator = clip(item.locator, SOURCE_TASK_LIMITS.locatorChars);
+    const url = typeof item.url === "string" && /^https?:\/\//i.test(item.url.trim()) && item.url.trim().length <= SOURCE_TASK_LIMITS.urlChars
+      ? item.url.trim() : undefined;
+    passages.push({ id, sourceName, sourceKind, quote, ...(locator ? { locator } : {}), ...(url ? { url } : {}) });
+  }
+  const lengths = passages.map((item) => JSON.stringify(item).length + 1);
+  for (let count = passages.length; count > 0; count--) {
+    const indices = Array.from({ length: count }, (_, index) => Math.round(index * (passages.length - 1) / Math.max(1, count - 1)));
+    if (indices.reduce((sum, index) => sum + lengths[index], 1) <= SOURCE_TASK_LIMITS.promptChars) {
+      return indices.map((index) => passages[index]);
+    }
+  }
+  return [];
+}
+
 function quoteExcerpt(quote: string): string {
   if (quote.length <= 600) return quote;
   let end = 600;
@@ -130,46 +159,66 @@ export function validateSourceTaskRequestBudget(request: unknown): void {
 }
 
 /** Private citations are identities, never model-authored quotations or locators. */
-export function resolveTaskCitations(candidates: unknown, passages: readonly AiSourcePassageInput[], allowedSearchUrls: readonly string[] = []): TopicCitation[] {
+export function resolveTaskCitations(
+  candidates: unknown, passages: readonly AiSourcePassageInput[], allowedSearchUrls: readonly string[] = [],
+  stats?: { stripped: number; restored: number },
+): TopicCitation[] {
   if (!Array.isArray(candidates)) return [];
   const byId = new Map(passages.map((p) => [p.id, p]));
-  const urls = new Set(allowedSearchUrls);
+  const urls = new Set(allowedSearchUrls.map(normalizeUrlKeyForCitationCheck).filter((key) => key !== null));
   const seen = new Set<string>();
   const result: TopicCitation[] = [];
   for (const candidate of candidates) {
     const id = typeof candidate === "string" ? candidate : record(candidate) && typeof candidate.id === "string" ? candidate.id : undefined;
     const canonical = id ? byId.get(id) : undefined;
-    const value = canonical ? { ...canonical } : record(candidate) && (candidate.sourceKind === "search" || candidate.sourceKind === "web") &&
-      typeof candidate.url === "string" && urls.has(candidate.url) ? candidate : undefined;
+    const link = !canonical && record(candidate) && (candidate.sourceKind === "search" || candidate.sourceKind === "web") &&
+      typeof candidate.url === "string" ? normalizeUrlKeyForCitationCheck(candidate.url) : null;
+    const value = canonical ?? (link && urls.has(link) && record(candidate)
+      ? { id, sourceKind: candidate.sourceKind, sourceName: candidate.sourceName, url: candidate.url } : undefined);
     const parsed = TopicCitationSchema.safeParse(value);
-    if (!parsed.success || seen.has(parsed.data.id)) continue;
+    if (!parsed.success || seen.has(parsed.data.id) || result.length >= 12) {
+      if (stats) stats.stripped++;
+      continue;
+    }
+    if (stats && record(candidate) && (Object.keys(candidate).length !== Object.keys(parsed.data).length ||
+      Object.entries(parsed.data).some(([key, field]) => candidate[key] !== field))) stats.restored++;
     seen.add(parsed.data.id);
     result.push(parsed.data);
-    if (result.length === 12) break;
   }
   return result;
 }
 
 /** Applies the same resolver before every preview/final/command boundary. */
-export function resolveTaskCitationsInValue<T>(value: T, passages: readonly AiSourcePassageInput[], allowedSearchUrls: readonly string[] = []): T {
+export function resolveTaskCitationsInValue<T>(
+  value: T, passages: readonly AiSourcePassageInput[], allowedSearchUrls: readonly string[] = [],
+  stats?: { stripped: number; restored: number },
+  scope: "selected" | "pitch-with-map" = "selected",
+): T {
   const byId = new Map(passages.map((p) => [p.id, p]));
   const walk = (item: unknown, depth: number): unknown => {
     if (depth > 32) return undefined;
     if (Array.isArray(item)) return item.map((child) => walk(child, depth + 1)).filter((child) => child !== undefined);
     if (!record(item)) return item;
-    if (item.kind === "quote" && !byId.has(String(item.citationId))) return undefined;
+    if (scope === "selected" && item.kind === "quote" && !byId.has(String(item.citationId))) return undefined;
     const copy: Record<string, unknown> = {};
     for (const [key, val] of Object.entries(item)) {
       if (key !== "citations" && key !== "passageIds" && key !== "sourceCitations") copy[key] = walk(val, depth + 1);
     }
     if (Array.isArray(item.citations) || Array.isArray(item.passageIds)) {
-      copy.citations = resolveTaskCitations([...(Array.isArray(item.passageIds) ? item.passageIds : []), ...(Array.isArray(item.citations) ? item.citations : [])], passages, allowedSearchUrls);
-      if (item.origin === "source" && !(copy.citations as unknown[]).length) copy.origin = "ai";
-    } else if (item.origin === "source") copy.origin = "ai";
+      const ids = Array.isArray(item.passageIds) ? item.passageIds : [];
+      const citations = Array.isArray(item.citations) ? item.citations : [];
+      const resolved = resolveTaskCitations([...ids, ...citations], passages, allowedSearchUrls, stats);
+      if (!resolved.length && item.kind === "setProvenance" && item.origin === "source") return undefined;
+      copy.citations = resolved;
+      if (!resolved.length && (item.origin === "source" || item.origin === undefined)) copy.origin = "ai";
+    } else if (item.origin === "source") {
+      if (item.kind === "setProvenance") return undefined;
+      copy.origin = "ai";
+    }
     if (typeof item.citationId === "string") {
       const p = byId.get(item.citationId);
-      if (!p) { delete copy.citationId; delete copy.locator; }
-      else {
+      if (!p && scope === "selected") { delete copy.citationId; delete copy.locator; }
+      if (p) {
         if (p.locator) copy.locator = p.locator; else delete copy.locator;
         if (item.kind === "quote") {
           copy.verbatim = quoteExcerpt(p.quote); copy.attribution = p.sourceName;
@@ -177,7 +226,7 @@ export function resolveTaskCitationsInValue<T>(value: T, passages: readonly AiSo
         }
       }
     }
-    if (item.epistemic === "source" && Array.isArray(copy.sourceRefs) &&
+    if (scope === "selected" && item.epistemic === "source" && Array.isArray(copy.sourceRefs) &&
         !copy.sourceRefs.some((ref) => record(ref) && typeof ref.citationId === "string" && byId.has(ref.citationId))) copy.epistemic = "synthesis";
     if (typeof item.slideId === "string" && Array.isArray(copy.blocks)) {
       const citationIds = new Set<string>();

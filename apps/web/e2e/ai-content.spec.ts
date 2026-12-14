@@ -48,6 +48,44 @@ for (const code of ["UPSTREAM_TIMEOUT", "INVALID_OUTPUT"]) {
   });
 }
 
+const pastedReport = Array.from({ length: 38 }, (_, index) => `Month ${index + 1}: ${"sales ".repeat(94)}${index === 37 ? "Final conclusion" : "review"}`).join("\n\n");
+
+test("shows actual sample coverage before sending the exact quoted passages", async ({ page }) => {
+  const compactLength = (value: string) => value.replace(/\s/g, "").length;
+  await page.route("**/api/ai/stream", (route) => route.fulfill({ contentType: "text/event-stream", body: [
+    'event: map_patch\ndata: {"partial":{"root":{"title":"Sales review"}}}\n\n',
+    'event: done\ndata: {"summary":"Ready","appliedCount":1}\n\n',
+  ].join("") }));
+  await page.goto("/app");
+  await page.locator("#lm-home-prompt").fill(pastedReport);
+  const hint = page.getByRole("status").filter({ hasText: "Only 24 passages sampled" });
+  await expect(hint).toBeVisible();
+  const displayed = await hint.innerText();
+  const request = page.waitForRequest("**/api/ai/stream");
+  await page.getByRole("button", { name: "Start", exact: true }).click();
+  const { sourcePassages } = (await request).postDataJSON() as { sourcePassages: { quote: string }[] };
+  expect(sourcePassages).toHaveLength(24);
+  expect(sourcePassages[0].quote).toContain("Month 1:");
+  expect(sourcePassages.at(-1)?.quote).toContain("Final conclusion");
+  const used = sourcePassages.reduce((sum, passage) => sum + compactLength(passage.quote), 0);
+  expect(displayed).toContain(`${used}/${compactLength(pastedReport)}`);
+  await expect(page.getByRole("treeitem", { name: /^Sales review,/ })).toBeVisible();
+});
+
+test("can move the complete pasted report into manual selection without sending it", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 760 });
+  let sent = 0;
+  page.on("request", (request) => { if (request.url().endsWith("/api/ai/stream")) sent++; });
+  await page.goto("/app");
+  await page.locator("#lm-home-prompt").fill(pastedReport);
+  await page.getByRole("status").filter({ hasText: "Only 24 passages sampled" }).getByRole("button", { name: "Add named source" }).click();
+  await expect(page.locator("#lm-home-prompt")).toHaveValue("");
+  await expect(page.getByRole("textbox", { name: "Paste original text" })).toHaveValue(pastedReport);
+  await page.getByRole("button", { name: "Preview and select quotations" }).click();
+  await expect(page.getByText(/Final conclusion/).last()).toBeVisible();
+  expect(sent).toBe(0);
+});
+
 test("edits the selected topic in AI Chat with or without a written instruction", async ({ page }) => {
   const question = "请用法语画出水的三态";
   const title = "États de l’eau";

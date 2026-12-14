@@ -24,7 +24,7 @@ async function checkCanvas(page: Page) {
 
 async function seedOldWriterDraft(page: Page, mapId: string) {
   return page.evaluate((id) => new Promise<number>((resolve, reject) => {
-    const open = indexedDB.open("loomind-db", 1);
+    const open = indexedDB.open("loomind-db");
     open.onerror = () => reject(open.error);
     open.onsuccess = () => {
       const db = open.result, tx = db.transaction("docs", "readwrite");
@@ -104,7 +104,13 @@ for (const [mode, description] of Object.entries(cases)) test(description, async
   const original = createDocument([createSheet("sheet", "Architecture", createTopic("root", rootTitle, {
     children: recover ? [] : titles.map((title, index) => createTopic(`old-${index}`, title)),
   }))]);
-  expect((await page.request.put(api, { data: original, headers: { ...headers, "If-Match": '"0"' } })).status()).toBe(200);
+  const createHeaders: Record<string, string> = { ...headers, "If-Match": '"0"' };
+  if (recover) {
+    const workspace = await page.request.post(`${cloud.origin}/api/workspaces`, { headers, data: { name: "Collaboration replay" } });
+    expect(workspace.status()).toBe(201);
+    createHeaders["X-Loomind-Workspace"] = (await workspace.json()).id;
+  }
+  expect((await page.request.put(api, { data: original, headers: createHeaders })).status()).toBe(200);
   await page.route("**/api/ai/stream", (route) => {
     expect(route.request().postDataJSON().intent).toBe("generate_map");
     const events = [branches.slice(0, 2), branches, branches].map((children) =>
@@ -194,7 +200,7 @@ test("reopening a generated map with its old creation draft shows the saved bran
   expect(saved.revision).toBeGreaterThan(1);
 
   await page.evaluate(({ owner, id, seed }) => new Promise<void>((resolve, reject) => {
-    const open = indexedDB.open("loomind-db", 1);
+    const open = indexedDB.open("loomind-db");
     open.onerror = () => reject(open.error);
     open.onsuccess = () => {
       const db = open.result, tx = db.transaction("docs", "readwrite");

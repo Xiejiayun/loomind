@@ -1,5 +1,6 @@
 import { summarizePromptTopic } from "@loomind/core/ai-content-policy";
 import { resolveTaskCitationsInValue } from "./source-task.js";
+import { normalizeUrlKeyForCitationCheck } from "./citation-url.js";
 import type { AiSourcePassageInput } from "./protocol.js";
 import { AI_LIMITS } from "./protocol.js";
 import type { MindmapIntentSpec } from "./intent.js";
@@ -24,6 +25,7 @@ export interface QualityIssue {
     | "TITLE_ECHO_SUBTITLE_STRIPPED"
     | "LANGUAGE_MISMATCH"
     | "FABRICATED_CITATION_STRIPPED"
+    | "CITATION_RESTORED"
     | "UNVERIFIED_IMAGE_STRIPPED"
     | "SHALLOW_DEPTH"
     | "LOW_CONCRETENESS"
@@ -51,6 +53,7 @@ export interface AiDiversityMetrics {
 }
 
 export interface AiQualityReport {
+  partial?: boolean;
   score: number;
   passed: boolean;
   totalNodes: number;
@@ -89,38 +92,6 @@ const HANGUL_RE = /[\uac00-\ud7af\u1100-\u11ff]/u;
 const CYRILLIC_RE = /[\u0400-\u04ff]/u;
 const LATIN_WORD_RE = /[\p{Script=Latin}]{3,}/gu;
 const CONCRETE_SIGNAL_RE = /(?:[¥$€£]\s?\d|\d+(?:\.\d+)?\s?(?:%|ms|s|min|mins|hr|hrs|km|cm|mm|GB|MB|KB|TB|USD|CNY|RMB|EUR|元|块|万|亿|小时|分钟|秒|公里|米|号线|站|折|倍)|(?<!第)\d+(?:\.\d+)?\s?(?:天|周|个月|年)|\b\d+(?:\.\d+)?\s?(?:days?|weeks?|months?|hours?|minutes?)\b|\b\d{1,2}:\d{2}\b|[<>≤≥]\s?\d+|\bv\d+(?:\.\d+)+|\b(?:19|20)\d{2}(?:年|[-/.]\d{1,2})?)/i;
-
-interface ParsedAllowedUrl {
-  origin: string;
-  pathname: string;
-  href: string;
-}
-
-function parseUrlForCheck(rawUrl: string): ParsedAllowedUrl | null {
-  try {
-    const parsed = new URL(rawUrl.trim());
-    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
-    parsed.hash = "";
-    const pathname = parsed.pathname.replace(/\/+$/, "") || "/";
-    const normalizedHref = `${parsed.origin.toLowerCase()}${pathname.toLowerCase()}${parsed.search}`;
-    return {
-      origin: parsed.origin.toLowerCase(),
-      pathname: pathname.toLowerCase(),
-      href: normalizedHref,
-    };
-  } catch {
-    return null;
-  }
-}
-
-function isTrustedCitationUrl(
-  candidate: ParsedAllowedUrl,
-  allowedUrls: ReadonlyMap<string, ParsedAllowedUrl>,
-): boolean {
-  // Require exact normalized URL match (same origin, path, and query; ignoring trailing slash & #fragment).
-  // Do NOT allow arbitrary sibling/subpath URLs or whole-domain wildcards.
-  return allowedUrls.has(candidate.href);
-}
 
 function splitOverlongTitle(rawTitle: string, isRoot = false): { shortTitle: string; overflow: string } | null {
   const title = rawTitle.trim();
@@ -269,26 +240,38 @@ export function evaluateAndRepairGeneratedMap(
   sourcePassageIds?: readonly string[],
   groundingImageUrls?: readonly string[],
   sourcePassages?: readonly AiSourcePassageInput[],
+  priorResolution?: { stripped: number; restored: number },
 ): QualityRepairResult {
-  const clone: DeepPartial<AiMindmapStream> = sourcePassages ? resolveTaskCitationsInValue(partial ?? {}, sourcePassages, groundingUrls) : partial ? structuredClone(partial) : {};
+  const resolution = { stripped: priorResolution?.stripped ?? 0, restored: priorResolution?.restored ?? 0 };
+  const clone: DeepPartial<AiMindmapStream> = sourcePassages
+    ? resolveTaskCitationsInValue(partial ?? {}, sourcePassages, groundingUrls, resolution)
+    : partial ? structuredClone(partial) : {};
   const issues: QualityIssue[] = [];
+  if (resolution.stripped) {
+    issues.push({ code: "FABRICATED_CITATION_STRIPPED", severity: "warning", repaired: true,
+      message: `Removed ${resolution.stripped} unknown, duplicate or out-of-budget citation(s).` });
+  }
 
-  const allowedUrls = new Map<string, ParsedAllowedUrl>();
-  for (const rawUrl of groundingUrls ?? []) {
-    const parsed = parseUrlForCheck(rawUrl);
-    if (parsed) {
-      allowedUrls.set(parsed.href, parsed);
-    }
+  if (resolution.restored) {
+    issues.push({ code: "CITATION_RESTORED", severity: "info", repaired: true,
+      message: `Restored ${resolution.restored} citation(s) from selected source passages or verified links.` });
+  }
+  const allowedUrls = new Set<string>();
+  for (const rawUrl of [...(groundingUrls ?? []), ...(sourcePassages?.map((item) => item.url) ?? [])]) {
+    if (!rawUrl) continue;
+    const key = normalizeUrlKeyForCitationCheck(rawUrl);
+    if (key) allowedUrls.add(key);
   }
   const allowedImageUrls = new Set<string>();
   for (const rawImg of groundingImageUrls ?? []) {
-    const parsed = parseUrlForCheck(rawImg);
-    if (parsed) allowedImageUrls.add(parsed.href);
+    const key = normalizeUrlKeyForCitationCheck(rawImg);
+    if (key) allowedImageUrls.add(key);
   }
-  const allowedSourceIds = new Set<string>((sourcePassageIds ?? []).map((id) => id.trim()).filter(Boolean));
+  const sourceIds = sourcePassages?.map((item) => item.id) ?? sourcePassageIds ?? [];
+  const allowedSourceIds = new Set<string>(sourceIds.map((id) => id.trim()).filter(Boolean));
 
-  let repairedCount = sourcePassages && JSON.stringify(clone) !== JSON.stringify(partial ?? {}) ? 1 : 0;
-  let strippedCitationCount = 0;
+  let repairedCount = resolution.stripped + resolution.restored;
+  let strippedCitationCount = resolution.stripped;
   let boilerplateCount = 0;
   let duplicateSiblingGroups = 0;
   let totalNodes = 0;
@@ -452,11 +435,11 @@ export function evaluateAndRepairGeneratedMap(
     // 5b. Image authenticity guardrail — only keep verified image URLs returned by image search
     if (node.image && typeof node.image === "object") {
       const imgUrl = typeof node.image.url === "string" ? node.image.url.trim() : "";
-      const parsedImg = imgUrl ? parseUrlForCheck(imgUrl) : null;
+      const parsedImg = imgUrl ? normalizeUrlKeyForCitationCheck(imgUrl) : null;
       const imageTrusted =
         parsedImg !== null &&
         /^https:\/\//i.test(imgUrl) &&
-        allowedImageUrls.has(parsedImg.href);
+        allowedImageUrls.has(parsedImg);
       if (!imageTrusted) {
         delete node.image;
         repairedCount += 1;
@@ -479,8 +462,8 @@ export function evaluateAndRepairGeneratedMap(
         const citId = typeof cit.id === "string" ? cit.id.trim() : "";
 
         if (url) {
-          const parsedUrl = parseUrlForCheck(url);
-          const urlTrusted = parsedUrl !== null && isTrustedCitationUrl(parsedUrl, allowedUrls);
+          const parsedUrl = normalizeUrlKeyForCitationCheck(url);
+          const urlTrusted = parsedUrl !== null && allowedUrls.has(parsedUrl);
           if (!urlTrusted) {
             strippedCitationCount += 1;
             repairedCount += 1;
