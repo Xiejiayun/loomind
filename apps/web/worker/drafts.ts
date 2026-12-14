@@ -1,7 +1,7 @@
 import { safeParseMindmapDocument, validateDocumentInvariants } from "@mindmap/core/model";
 import { DRAFT_LIMIT, DRAFT_SIZE_ERROR, LIVE_HEADER, LIVE_KNOWN_HEADER, MAP_ID, MAX_CHECKPOINT_B64, OWNER_HEADER, TRASH_PAGE_SIZE, mapTitle, type CloudDraft, type MindmapSummary, type TrashedMapSummary, type TrashSelection } from "../src/drafts/shared.js";
 import { checkpointQuery, parseCheckpoint, prepareCheckpoint, replaceCheckpoint, resolveCheckpoint } from "./checkpoints.js";
-import { pruneOrphanContentBlobs, upsertContentBlobStatement } from "./content-storage.js";
+import { pruneOrphanContentBlobs } from "./content-storage.js";
 import { getRawDatabase } from "./db-session.js";
 import { HttpError, json, readJson, requireOrigin, securityHeaders } from "./http.js";
 import { packDocument, pruneRevisionsStatements, unpackDocument, writeDocumentStorage } from "./document-storage.js";
@@ -212,9 +212,6 @@ export async function handleDraft(
       ...replaceCheckpoint(db, id, token, preparedCheckpoint),
     ]);
     if (!claimed.meta.changes) {
-      if (preparedCheckpoint.mode === "blob" && preparedCheckpoint.blob.storageBackend === "r2") {
-        await db.batch([upsertContentBlobStatement(db, preparedCheckpoint.blob)]).catch(() => {});
-      }
       if (revision !== 0) {
         const permit = await mindmapPermission(db, subject, id);
         if (permit && permit.access !== "owner" && permit.access !== "editor") {
@@ -328,15 +325,6 @@ export async function handleDraft(
   const batchResults = await db.batch(batchStatements);
   const result = batchResults[0];
   if (!result.meta.changes) {
-    // Register any freshly uploaded R2 blobs into `content_blobs` (0 refs) so scheduled GC can sweep them after the grace period.
-    const orphanBlobs = [
-      ...(packed.blob?.storageBackend === "r2" ? [packed.blob] : []),
-      ...(packed.assetBlobs?.filter((b) => b.storageBackend === "r2") ?? []),
-      ...(preparedCheckpoint?.mode === "blob" && preparedCheckpoint.blob.storageBackend === "r2" ? [preparedCheckpoint.blob] : []),
-    ];
-    if (orphanBlobs.length > 0) {
-      await db.batch(orphanBlobs.map((b) => upsertContentBlobStatement(db, b))).catch(() => {});
-    }
     if (revision !== 0) {
       const permit = await mindmapPermission(db, subject, id);
       if (permit && permit.access !== "owner" && permit.access !== "editor") {

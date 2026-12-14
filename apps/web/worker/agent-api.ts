@@ -24,7 +24,7 @@ import { REVIEW_BODY_LIMIT } from "../src/drafts/reviews.js";
 import { recordActivity } from "./activity.js";
 import { authenticateApiToken } from "./api-tokens.js";
 import { replaceCheckpoint } from "./checkpoints.js";
-import { pruneOrphanContentBlobs, upsertContentBlobStatement } from "./content-storage.js";
+import { pruneOrphanContentBlobs } from "./content-storage.js";
 import { packDocument, pruneRevisionsStatements, unpackDocument, writeDocumentStorage } from "./document-storage.js";
 import { HttpError, json, readJson } from "./http.js";
 import { queryKnowledgeForSubject, syncKnowledgeIndex } from "./knowledge.js";
@@ -482,9 +482,6 @@ export async function handleAgentApi(
     }
     const [updated] = updatedResults;
     if (!updated.meta.changes) {
-      if (packed.blob?.storageBackend === "r2") {
-        await db.batch([upsertContentBlobStatement(db, packed.blob)]).catch(() => {});
-      }
       throw new HttpError(409, "导图在写入期间被其他端修改，请重试。");
     }
     await Promise.all([

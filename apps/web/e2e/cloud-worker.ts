@@ -35,6 +35,7 @@ const CLOUD_TABLES = [
   "mindmap_review_mentions",
   "content_blob_refs",
   "content_blobs",
+  "content_r2_cleanup",
   "mindmap_review_reads",
   "mindmap_cross_links",
   "mindmap_topic_index",
