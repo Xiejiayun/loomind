@@ -1,7 +1,7 @@
 import {
-  blobR2Key,
   prepareContentBlob,
   pruneOrphanContentBlobs,
+  stageR2Object,
   toUint8Array,
   upsertMindmapBlobRefStatement,
   upsertMindmapContentBlobStatement,
@@ -28,6 +28,7 @@ export interface MaintenanceReport {
   prunedSearchCache: number;
   deletedOrphanD1Blobs: number;
   deletedOrphanR2Blobs: number;
+  failedR2Deletes: number;
   offloadedD1BlobsToR2: number;
   migratedLegacyMaps: number;
   reconciledKnowledgeMaps: number;
@@ -65,6 +66,7 @@ export async function runMaintenance(
     prunedSearchCache: 0,
     deletedOrphanD1Blobs: 0,
     deletedOrphanR2Blobs: 0,
+    failedR2Deletes: 0,
     offloadedD1BlobsToR2: 0,
     migratedLegacyMaps: 0,
     reconciledKnowledgeMaps: 0,
@@ -138,45 +140,33 @@ export async function runMaintenance(
     // Tolerate fixtures running pre-0029 schema.
   }
 
-  // 3. Sweep unreferenced content blobs from both D1 and R2 (5-minute grace window protects concurrent writers).
   const orphans = await pruneOrphanContentBlobs(env, db, { minAgeMs: 5 * 60 * 1000, limit: 200 });
   report.deletedOrphanD1Blobs = orphans.deletedD1;
   report.deletedOrphanR2Blobs = orphans.deletedR2;
+  report.failedR2Deletes = orphans.failedR2;
 
   // 4. When R2 (CONTENT_BUCKET) is bound, automatically offload existing D1-stored compressed blobs into R2
   //    to continuously reclaim D1 storage capacity with zero downtime.
   if (env.CONTENT_BUCKET) {
     const d1Blobs = await db.prepare(`
-      SELECT sha256, encoding, raw_bytes AS rawBytes, payload
+      SELECT sha256, encoding, raw_bytes AS rawBytes, created_at_ms AS createdAt, payload
       FROM content_blobs
       WHERE storage_backend = 'd1' AND payload IS NOT NULL
       ORDER BY created_at_ms ASC
       LIMIT 50
-    `).all<{ sha256: string; encoding: "raw" | "gzip"; rawBytes: number; payload: unknown }>();
+    `).all<{ sha256: string; encoding: "raw" | "gzip"; rawBytes: number; createdAt: number; payload: unknown }>();
 
     for (const row of d1Blobs.results) {
       const bytes = toUint8Array(row.payload);
       if (!bytes) continue;
-      const key = blobR2Key(row.sha256);
-      const existing = await env.CONTENT_BUCKET.head(key).catch(() => null);
-      if (!existing) {
-        await env.CONTENT_BUCKET.put(key, bytes, {
-          httpMetadata: {
-            contentType: "application/octet-stream",
-            cacheControl: "public, max-age=31536000, immutable",
-          },
-          customMetadata: {
-            encoding: row.encoding,
-            rawBytes: String(row.rawBytes),
-          },
-        });
-      }
+      const key = await stageR2Object(db, env.CONTENT_BUCKET, row.sha256, bytes, row.encoding, row.rawBytes);
       const updated = await db.prepare(`
-        UPDATE content_blobs
-        SET storage_backend = 'r2', r2_key = ?, payload = NULL
-        WHERE sha256 = ? AND storage_backend = 'd1'
-      `).bind(key, row.sha256).run();
-      report.offloadedD1BlobsToR2 += Number(updated.meta.changes ?? 0);
+        UPDATE content_blobs SET storage_backend = 'r2', r2_key = ?, payload = NULL
+        WHERE sha256 = ? AND storage_backend = 'd1' AND created_at_ms = ? AND encoding = ?
+          AND byte_size = ? AND raw_bytes = ? AND payload IS NOT NULL
+        RETURNING sha256
+      `).bind(key, row.sha256, row.createdAt, row.encoding, bytes.byteLength, row.rawBytes).first();
+      if (updated) report.offloadedD1BlobsToR2 += 1;
     }
   }
 

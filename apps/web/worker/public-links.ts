@@ -68,6 +68,7 @@ interface PublicLinkKvEntry {
   citations?: ExplicitCitationDisclosure | null;
   allowCopy?: boolean;
   contentSha: string | null;
+  contentKey?: string;
   encoding?: "raw" | "gzip";
 }
 
@@ -352,11 +353,13 @@ export async function syncPublicLinkKv(
   const activeDoc = row.pinnedRevision ? row.pinnedDocument : row.document;
   const contentSha = activeDoc ? parseBlobPointer(activeDoc) : null;
   let encoding: "raw" | "gzip" | undefined;
+  let contentKey: string | undefined;
   if (contentSha) {
-    const blobMeta = await db.prepare("SELECT encoding, storage_backend AS storageBackend FROM content_blobs WHERE sha256 = ?")
-      .bind(contentSha).first<{ encoding: "raw" | "gzip"; storageBackend: "d1" | "r2" }>();
+    const blobMeta = await db.prepare("SELECT encoding, storage_backend AS storageBackend, r2_key AS r2Key FROM content_blobs WHERE sha256 = ?")
+      .bind(contentSha).first<{ encoding: "raw" | "gzip"; storageBackend: "d1" | "r2"; r2Key: string | null }>();
     if (blobMeta?.storageBackend === "r2") {
       encoding = blobMeta.encoding;
+      contentKey = blobMeta.r2Key ?? blobR2Key(contentSha);
     }
   }
   const explicitCitations = isExplicitCitationDisclosure(row.citations) ? row.citations : null;
@@ -370,7 +373,7 @@ export async function syncPublicLinkKv(
     ...(explicitCitations ? { citations: explicitCitations } : {}),
     ...(row.allowCopy ? { allowCopy: true } : {}),
     contentSha: encoding ? contentSha : null,
-    ...(encoding ? { encoding } : {}),
+    ...(encoding ? { encoding, contentKey } : {}),
   };
   const key = publicLinkKvKey(id);
   const serialized = JSON.stringify(entry);
@@ -1486,7 +1489,7 @@ export async function readPublicMap(request: Request, env: Env, id: string, ctx?
   let passwordProtected: boolean;
   let pinnedRevision: number | null;
   let storedDoc: string | undefined;
-  let kvR2Sha: string | null = null;
+  let kvR2Key: string | null = null;
   let kvR2Encoding: "raw" | "gzip" = "gzip";
   let db: DbClient | null = null;
 
@@ -1531,7 +1534,7 @@ export async function readPublicMap(request: Request, env: Env, id: string, ctx?
     allowCopy = false;
     passwordProtected = Boolean(kvEntry.passwordHash);
     pinnedRevision = kvEntry.pinnedRevision;
-    kvR2Sha = kvEntry.contentSha;
+    kvR2Key = kvEntry.contentSha ? kvEntry.contentKey ?? blobR2Key(kvEntry.contentSha) : null;
     kvR2Encoding = kvEntry.encoding ?? "gzip";
   } else {
     db = database(env);
@@ -1584,8 +1587,8 @@ export async function readPublicMap(request: Request, env: Env, id: string, ctx?
   }
 
   let rawDoc: MindmapDocument;
-  if (kvR2Sha && env.CONTENT_BUCKET) {
-    const obj = await env.CONTENT_BUCKET.get(blobR2Key(kvR2Sha));
+  if (kvR2Key && env.CONTENT_BUCKET) {
+    const obj = await env.CONTENT_BUCKET.get(kvR2Key);
     if (obj) {
       const bytes = new Uint8Array(await obj.arrayBuffer());
       const decoded = kvR2Encoding === "gzip" ? await gunzipBytes(bytes) : bytes;

@@ -53,6 +53,12 @@ PR 本身不发布。引入实时协作快照时，必须在部署新 Worker 前
 
 工作区、检索和评论版本修复依赖增量迁移 `0032_index_and_review_revisions.sql`，须在部署新版 Worker 前成功应用。迁移为 `mindmaps` 增加索引进度、尝试时间、评论变更序号及配套索引和触发器，不重写导图正文、历史或原搜索结果。既有图从待核对状态开始，保存时或定时维护时逐步校验；每轮维护最多处理 20 张，失败的图轮到队尾重试。`knowledge_reconciliation_incomplete` 只记录本轮失败数、修复数、剩余数和最早待核对图的更新时间；后者不是失败开始时间。积压长期不降时检查维护日志和存储可读性，不要清空索引或删除原图。回退至前版 Worker 时保留新增结构；旧版保存会推进正文版本，新版再次启用后可以识别落后索引。
 
+`0033_r2_object_cleanup.sql` 是增量迁移：新增 `content_r2_cleanup`、索引和触发器，不扫描或改写旧正文。**当前生产配置没有 `CONTENT_BUCKET`，此次迁移不会启用 R2 或迁移生产对象。** 仅使用 D1 的环境可以先迁移后发布，回退 Worker 时保留新增结构。若其他环境已经启用 R2，先暂停旧版写入与定时维护并等在途作业退出，核对数据库恢复点、桶的备份和保留窗口，再迁移、部署并验证后恢复写入。不要让按 SHA 直接覆盖或删除对象的旧 Worker 与新版本混跑；有新代对象时优先向前修复，不能直接移除桶绑定或回滚到旧协议。
+
+- 逻辑指针仍为 `blob:<sha256>`。新版用独立物理键上传，发布时在 D1 事务内消费登记；旧 SHA 键和旧 KV 记录仍可读。删除或换代时原子登记旧键，外部删除成功且 D1 确认后才计入 `deletedOrphanR2Blobs`。这是确认的任务数，不是已释放字节或此前存在的对象数。
+- 未发布或中断的上传、未确认的清理租约一小时后可被后续维护认领。定时维护每轮最多处理 200 个到期键；桶删除失败记录 `content_r2_cleanup_pending` 和 `failedR2Deletes`，不丢弃任务。未绑定桶时不清理 R2 元数据或队列。可只读查询 `SELECT phase, COUNT(*), MIN(due_ms) FROM content_r2_cleanup GROUP BY phase;`，若过期任务持续累积，核查定时执行、桶绑定和操作失败，不要清表或按摘要手动删对象。
+- 启用 R2 前需在隔离环境演练：旧图和新图跨会话重开，验证图片、历史、模板、共享内容和公开快照；模拟并发保存、清理失败重试及 D1 回退后按代次恢复对象。**D1 Time Travel 不恢复桶内对象**，须单独保留与 D1 恢复窗口匹配的对象副本和映射，恢复时暂停写入和清理，在对账完成后才恢复维护。
+
 > **本地脚本边界说明**：`apps/web/package.json` 的 `deploy` 脚本已禁用直接本地 `wrangler deploy`，仅用于消除误操作入口，**不等于撤销已持有者的 Cloudflare 访问权限**。常规发布必须通过 GitHub Actions 的 `Deploy production` 工作流执行；经批准的应急回滚与数据恢复仍按下方「失败与回退」流程在受信任终端操作。
 
 ## 失败与回退
@@ -79,11 +85,11 @@ PR 本身不发布。引入实时协作快照时，必须在部署新 Worker 前
 
 存储与性能重构迁移 `0027_storage_perf_and_reliability.sql` 新增内容寻址压缩存储表 `content_blobs` / `content_blob_refs`、外置内容 Trigram FTS5 触发器索引、覆盖/部分索引、关系化评论 `@提及` 表 `mindmap_review_mentions` 与幂等键表 `idempotency_keys`，并保留对既有内联 JSON 与分块导图的完全只读兼容。Worker 同时配置了每日 `03:00 UTC` Cron Trigger（自动清理超 30 天回收站、过期邀请、撤销密钥、超 90 天历史配额、孤儿块，并补齐漏索引导图）。
 
-### 可选边缘加速绑定（零代码改动即可即时生效）
+### 可选边缘加速绑定
 
 Worker 已通过可选环境绑定预留以下生产加速通道，未绑定时自动以 D1 压缩存储安全运行；按以下步骤启用（注意：`wrangler deploy` 以 `apps/web/wrangler.jsonc` 为准同步绑定，请勿仅在 Dashboard 手工添加绑定）：
 
-1. **R2 压缩对象存储与每日异地逻辑灾备（`CONTENT_BUCKET`）**：
+1. **R2 对象存储与每日元数据导出（`CONTENT_BUCKET`，先满足上述 `0033` 恢复条件）**：
    - 在 Cloudflare Dashboard → **R2 Object Storage** 创建桶（建议命名 `loomind-content`）；
    - 在 `apps/web/wrangler.jsonc` 中添加绑定并合并发布：
      ```jsonc
@@ -91,7 +97,8 @@ Worker 已通过可选环境绑定预留以下生产加速通道，未绑定时�
        { "binding": "CONTENT_BUCKET", "bucket_name": "loomind-content" }
      ]
      ```
-   - 发布生效后，所有新保存的导图、历史版本、协作 Checkpoint 与团队模板将自动 gzip 压缩存入 R2（D1 仅保留 69 字节指针），每日 Cron 还将自动把既有 D1 压缩块渐进搬迁至 R2 并在 `backups/daily/YYYY-MM-DD/metadata.ndjson.gz` 写入压缩逻辑元数据备份。
+   - 绑定后，内容块会按实际编码（原始或 gzip）存入 R2，D1 保留指针、对象键、编码和引用关系。每日维护最多将 50 个 D1 内容块迁入 R2，并尝试写入 `backups/daily/YYYY-MM-DD/metadata.ndjson.gz`。
+   - 这份文件只导出 7 张表的部分列，每表最多 100 页、每页 500 行，可能包含内容指针而不含对象、映射或引用。核对结束记录 `loomind-logical-backup-end` 和 `truncatedTables`；触及上限时按可能不完整处理。即使没有截断，也不能视为独立可恢复的整库备份或异地灾备。
 2. **D1 全球读副本（Read Replication）**：
    - Worker 与前端已全链路接入 D1 Sessions API（`X-Loomind-DB-Bookmark` 因果书签）。在 Cloudflare Dashboard → **D1 → `loomind` → Settings** 开启 **Read Replication** 即可立即生效（数据库级开关，不受 `wrangler deploy` 影响）。
 3. **Workers KV 公开链接边缘鉴权（`PUBLIC_LINKS_KV`，可选）**：

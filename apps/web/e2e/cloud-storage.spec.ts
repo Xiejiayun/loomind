@@ -112,8 +112,12 @@ test("existing source-linked maps keep photos, private reviews and revocable pub
     const snapshot = await loaded;
     expect(snapshot.status()).toBe(200);
     const tag = (await snapshot.allHeaders()).etag;
-    expect(tag).toMatch(/^"\d+"$/);
     const published = await snapshot.text();
+    const { revision, publicMeta } = JSON.parse(published);
+    expect(Number.isSafeInteger(revision)).toBe(true);
+    expect(revision).toBeGreaterThan(0);
+    expect(publicMeta).toMatchObject({ citations: "none", hideNotes: false, allowCopy: false });
+    expect(tag).toMatch(new RegExp(`^"${revision}-all-[a-f0-9]{8}-c_none-cp0"$`));
     expect(published).not.toContain(privateText);
     expect(published).not.toContain("field-reviewer@example.test");
     expect(await imageDigest(guest, titles[0])).toBe(digest);

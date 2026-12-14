@@ -35,6 +35,31 @@ export function blobR2Key(sha256: string): string {
   return `blobs/${sha256.slice(0, 2)}/${sha256}`;
 }
 
+const OBJECT_LEASE_MS = 60 * 60 * 1000;
+
+export async function stageR2Object(
+  db: DbClient, bucket: R2Bucket, sha256: string, bytes: Uint8Array, encoding: "raw" | "gzip", rawBytes: number,
+): Promise<string> {
+  const key = `${blobR2Key(sha256)}/${crypto.randomUUID()}`;
+  await db.prepare(`
+    INSERT INTO content_r2_cleanup (r2_key, sha256, phase, due_ms) VALUES (?, ?, 'uploading', ?)
+  `).bind(key, sha256, Date.now() + OBJECT_LEASE_MS).run();
+  const uploaded = await bucket.put(key, bytes, {
+    httpMetadata: { contentType: "application/octet-stream", cacheControl: "public, max-age=31536000, immutable" },
+    customMetadata: { encoding, rawBytes: String(rawBytes) },
+  });
+  if (!uploaded) throw new HttpError(503, "云端存储写入失败，请保留本机副本并重试。");
+  const phase = await db.prepare(`
+    INSERT INTO content_r2_cleanup (r2_key, sha256, phase, due_ms) VALUES (?, ?, 'deleting', 0)
+    ON CONFLICT(r2_key) DO UPDATE SET
+      phase = CASE WHEN phase = 'uploading' THEN 'ready' ELSE 'deleting' END,
+      due_ms = CASE WHEN phase = 'uploading' THEN ? ELSE 0 END, claim = NULL
+    RETURNING phase
+  `).bind(key, sha256, Date.now() + OBJECT_LEASE_MS).first<string>("phase");
+  if (phase !== "ready") throw new HttpError(503, "云端存储写入已过期，请保留本机副本并重试。");
+  return key;
+}
+
 export async function sha256HexBytes(bytes: Uint8Array): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", bytes as BufferSource);
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
@@ -99,7 +124,7 @@ export function uint8ArrayToBase64(bytes: Uint8Array): string {
 export async function prepareContentBlob(
   env: Env,
   rawInput: string | Uint8Array,
-  options: { skipR2Head?: boolean; skipCompress?: boolean } = {},
+  options: { skipCompress?: boolean } = {},
 ): Promise<PreparedBlob | null> {
   const raw = typeof rawInput === "string" ? encoder.encode(rawInput) : rawInput;
   const shouldCompress = !options.skipCompress && raw.byteLength >= MIN_COMPRESS_BYTES;
@@ -117,24 +142,18 @@ export async function prepareContentBlob(
   const pointer = `${BLOB_POINTER_PREFIX}${sha256}`;
   const bucket = env.CONTENT_BUCKET;
   if (bucket) {
-    const key = blobR2Key(sha256);
-    // Content-addressed R2 puts are idempotent: skip the extra `bucket.head()` RTT on freshly
-    // hashed puts (eliminates 1 R2 Class B op + network RTT per write while preventing any
-    // head/delete race). Callers can pass `skipR2Head: false` when explicitly deduplicating.
-    const skipHead = options.skipR2Head ?? true;
-    const existing = skipHead ? null : await bucket.head(key).catch(() => null);
-    if (!existing) {
-      await bucket.put(key, storedBytes, {
-        httpMetadata: {
-          contentType: "application/octet-stream",
-          cacheControl: "public, max-age=31536000, immutable",
-        },
-        customMetadata: {
-          encoding,
-          rawBytes: String(raw.byteLength),
-        },
-      });
+    const current = await env.DB.prepare(`
+      SELECT encoding, byte_size AS byteSize, r2_key AS r2Key FROM content_blobs b
+      WHERE b.sha256 = ? AND b.storage_backend = 'r2'
+        AND EXISTS (SELECT 1 FROM content_blob_refs ref WHERE ref.sha256 = b.sha256)
+    `).bind(sha256).first<Pick<PreparedBlob, "encoding" | "byteSize" | "r2Key">>();
+    if (current) {
+      return {
+        sha256, pointer, storageBackend: "r2", rawBytes: raw.byteLength, d1Payload: null,
+        encoding: current.encoding, byteSize: current.byteSize, r2Key: current.r2Key ?? blobR2Key(sha256),
+      };
     }
+    const key = await stageR2Object(env.DB, bucket, sha256, storedBytes, encoding, raw.byteLength);
     return {
       sha256,
       pointer,
@@ -163,17 +182,19 @@ export async function prepareContentBlob(
   };
 }
 
+const publishContentBlob = `
+  ON CONFLICT(sha256) DO UPDATE SET
+    encoding = excluded.encoding, storage_backend = excluded.storage_backend,
+    byte_size = excluded.byte_size, raw_bytes = excluded.raw_bytes,
+    r2_key = excluded.r2_key, payload = excluded.payload
+  WHERE content_blobs.storage_backend = 'd1' AND (excluded.storage_backend = 'r2' OR content_blobs.payload IS NULL)
+`;
+
 export function upsertContentBlobStatement(db: DbClient, blob: PreparedBlob): D1PreparedStatement {
   return db.prepare(`
     INSERT INTO content_blobs (sha256, encoding, storage_backend, byte_size, raw_bytes, r2_key, payload)
     VALUES (?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT(sha256) DO UPDATE SET
-      encoding = excluded.encoding,
-      storage_backend = CASE WHEN excluded.storage_backend = 'r2' THEN 'r2' ELSE content_blobs.storage_backend END,
-      byte_size = excluded.byte_size,
-      raw_bytes = excluded.raw_bytes,
-      r2_key = COALESCE(excluded.r2_key, content_blobs.r2_key),
-      payload = CASE WHEN excluded.storage_backend = 'r2' THEN NULL ELSE COALESCE(content_blobs.payload, excluded.payload) END
+    ${publishContentBlob}
   `).bind(
     blob.sha256,
     blob.encoding,
@@ -199,13 +220,7 @@ export function upsertMindmapContentBlobStatement(
   return db.prepare(`
     INSERT INTO content_blobs (sha256, encoding, storage_backend, byte_size, raw_bytes, r2_key, payload)
     SELECT ?, ?, ?, ?, ?, ?, ? FROM mindmaps WHERE id = ? AND ${tokenColumn} = ?
-    ON CONFLICT(sha256) DO UPDATE SET
-      encoding = excluded.encoding,
-      storage_backend = CASE WHEN excluded.storage_backend = 'r2' THEN 'r2' ELSE content_blobs.storage_backend END,
-      byte_size = excluded.byte_size,
-      raw_bytes = excluded.raw_bytes,
-      r2_key = COALESCE(excluded.r2_key, content_blobs.r2_key),
-      payload = CASE WHEN excluded.storage_backend = 'r2' THEN NULL ELSE COALESCE(content_blobs.payload, excluded.payload) END
+    ${publishContentBlob}
   `).bind(
     blob.sha256,
     blob.encoding,
@@ -385,60 +400,49 @@ export function deleteMindmapBlobRefStatement(
   `).bind(mapId, refKind, refKey, mapId, token);
 }
 
-/**
- * Deletes orphan `content_blobs` older than `minAgeMs` in bounded batches.
- * R2-backed blobs are NEVER swept with `minAgeMs === 0` unless explicitly requested by
- * scheduled maintenance (with a grace window), preventing a TOCTOU race where a concurrent
- * writer skips `bucket.put` on `bucket.head` right before an inline R2 delete runs.
- */
 export async function pruneOrphanContentBlobs(
   env: Env,
   db: DbClient,
   options: { minAgeMs?: number; limit?: number; includeR2?: boolean } = {},
-): Promise<{ deletedD1: number; deletedR2: number }> {
-  const includeR2 = options.includeR2 ?? true;
-  const effectiveMinAgeMs = options.minAgeMs ?? 5 * 60 * 1000;
-  const cutoff = Date.now() - effectiveMinAgeMs;
+): Promise<{ deletedD1: number; deletedR2: number; failedR2: number }> {
+  const bucket = options.includeR2 === false ? undefined : env.CONTENT_BUCKET;
+  const cutoff = Date.now() - (options.minAgeMs ?? 5 * 60 * 1000);
   const limit = Math.max(1, Math.min(500, options.limit ?? 200));
-  const backendClause = includeR2 ? "" : "AND b.storage_backend = 'd1' AND b.r2_key IS NULL";
-  const { results } = await db.prepare(`
-    SELECT b.sha256, b.storage_backend AS storageBackend, b.r2_key AS r2Key
-    FROM content_blobs b
-    WHERE b.created_at_ms <= ?
-      ${backendClause}
-      AND NOT EXISTS (SELECT 1 FROM content_blob_refs r WHERE r.sha256 = b.sha256)
-    LIMIT ?
-  `).bind(cutoff, limit).all<{ sha256: string; storageBackend: "d1" | "r2"; r2Key: string | null }>();
+  const removed = await db.prepare(`
+    DELETE FROM content_blobs WHERE sha256 IN (
+      SELECT b.sha256 FROM content_blobs b
+      WHERE b.created_at_ms <= ?
+        ${bucket ? "" : "AND b.storage_backend = 'd1' AND b.r2_key IS NULL"}
+        AND NOT EXISTS (SELECT 1 FROM content_blob_refs ref WHERE ref.sha256 = b.sha256)
+      LIMIT ?
+    ) RETURNING storage_backend AS backend, r2_key AS r2Key
+  `).bind(cutoff, limit).all<{ backend: string; r2Key: string | null }>();
+  const deletedD1 = removed.results.filter((row) => row.backend === "d1" && !row.r2Key).length;
+  if (!bucket) return { deletedD1, deletedR2: 0, failedR2: 0 };
 
-  if (results.length === 0) return { deletedD1: 0, deletedR2: 0 };
-
-  let deletedD1 = 0;
-  let deletedR2 = 0;
-
-  // Delete from D1 first only when still unreferenced to avoid racing a concurrent writer reusing the same sha256.
-  const stmts = results.map((row) =>
-    db.prepare(`
-      DELETE FROM content_blobs
-      WHERE sha256 = ? AND NOT EXISTS (SELECT 1 FROM content_blob_refs r WHERE r.sha256 = ?)
-    `).bind(row.sha256, row.sha256),
-  );
-  const res = await db.batch(stmts);
-  const actuallyDeletedR2Keys: string[] = [];
-  for (let i = 0; i < results.length; i += 1) {
-    if (Number(res[i].meta.changes ?? 0) > 0) {
-      const row = results[i];
-      if (row.storageBackend === "r2" || row.r2Key) {
-        actuallyDeletedR2Keys.push(row.r2Key ?? blobR2Key(row.sha256));
-        deletedR2 += 1;
-      } else {
-        deletedD1 += 1;
-      }
-    }
+  const claim = crypto.randomUUID();
+  const now = Date.now();
+  const pending = await db.prepare(`
+    UPDATE content_r2_cleanup SET phase = 'deleting', claim = ?, due_ms = ?
+    WHERE r2_key IN (
+      SELECT job.r2_key FROM content_r2_cleanup job WHERE job.due_ms <= ?
+        AND NOT EXISTS (
+          SELECT 1 FROM content_blobs b WHERE b.sha256 = job.sha256 AND b.storage_backend = 'r2'
+            AND COALESCE(b.r2_key, 'blobs/' || substr(b.sha256, 1, 2) || '/' || b.sha256) = job.r2_key
+        )
+      ORDER BY job.due_ms, job.r2_key LIMIT ?
+    ) RETURNING r2_key AS objectKey
+  `).bind(claim, now + OBJECT_LEASE_MS, now, limit).all<{ objectKey: string }>();
+  const keys = pending.results.map((row) => row.objectKey);
+  if (!keys.length) return { deletedD1, deletedR2: 0, failedR2: 0 };
+  try {
+    await bucket.delete(keys);
+  } catch {
+    await db.prepare("UPDATE content_r2_cleanup SET claim = NULL, due_ms = ? WHERE claim = ?").bind(Date.now(), claim).run();
+    console.warn(JSON.stringify({ event: "content_r2_cleanup_pending", failed: keys.length }));
+    return { deletedD1, deletedR2: 0, failedR2: keys.length };
   }
-
-  if (includeR2 && env.CONTENT_BUCKET && actuallyDeletedR2Keys.length > 0) {
-    await env.CONTENT_BUCKET.delete(actuallyDeletedR2Keys).catch(() => {});
-  }
-  return { deletedD1, deletedR2 };
+  const ack = await db.prepare("DELETE FROM content_r2_cleanup WHERE claim = ?").bind(claim).run();
+  return { deletedD1, deletedR2: ack.meta.changes, failedR2: 0 };
 }
 
