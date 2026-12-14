@@ -67,6 +67,7 @@ test("source seed retry preserves map, task and document after a lost save ackno
   });
 
   await page.goto(`${cloud.origin}/app`);
+  await page.getByRole("button", { name: "Decision sources", exact: true }).click();
   await page.getByRole("button", { name: "Add named source", exact: true }).click();
   await page.getByRole("textbox", { name: "Source name", exact: true }).fill("Launch notes");
   await page.getByRole("textbox", { name: "Paste original text", exact: true }).fill("Security approval is required before Friday.");

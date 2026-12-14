@@ -4186,6 +4186,12 @@
 }
 .lm-composer-action-btn {
   cursor: pointer;
+  white-space: nowrap;
+}
+.lm-composer-action-btn.is-active {
+  border-color: var(--lm-iris-border);
+  background: var(--lm-iris-soft);
+  color: var(--lm-text-primary);
 }
 .lm-composer-action-btn:disabled {
   opacity: .5;

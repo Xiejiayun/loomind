@@ -91,12 +91,16 @@ async function mockSourceAi(page: Page, clarify = true) {
 async function prepareSources(page: Page, origin: string, optIntoPilot = false) {
   await page.goto(`${origin}/app`);
   if (optIntoPilot) {
-    const consent = page.getByRole("checkbox", { name: "Record pilot events on this device", exact: true });
+    await page.getByRole("button", { name: "Local task journal", exact: true }).click();
+    const journalDialog = page.getByRole("dialog", { name: "Local task journal", exact: true });
+    const consent = journalDialog.getByRole("checkbox", { name: "Record pilot events on this device", exact: true });
     await consent.click();
     // The checked state is committed only after the opt-in write succeeds.
     await expect(consent).toBeChecked();
     await expect(consent).toBeEnabled();
+    await journalDialog.getByRole("button", { name: "Close", exact: true }).click();
   }
+  await page.getByRole("button", { name: "Decision sources", exact: true }).click();
   await page.getByRole("button", { name: "Add named source", exact: true }).click();
   await page.getByRole("textbox", { name: "Source name", exact: true }).fill("Pilot notes");
   await page.getByRole("textbox", { name: "Paste original text", exact: true }).fill(`${firstQuote}\n\n${omittedQuote}`);
@@ -316,7 +320,9 @@ test("selected originals survive clarification, proposal review, stale edits and
   } finally { await otherContext.close(); }
   await page.getByRole("dialog", { name: "Deliver decision brief", exact: true }).getByRole("button", { name: "Close dialog", exact: true }).click();
   await page.getByRole("link", { name: "Loomind Home", exact: true }).click();
-  const log = JSON.parse((await download(page, page.getByRole("button", { name: "Export pilot log", exact: true }), testInfo)).toString("utf8")) as {
+  await page.getByRole("button", { name: "Local task journal", exact: true }).click();
+  const journalDialog = page.getByRole("dialog", { name: "Local task journal", exact: true });
+  const log = JSON.parse((await download(page, journalDialog.getByRole("button", { name: "Export pilot log", exact: true }), testInfo)).toString("utf8")) as {
     events: Array<{ type: string; format?: string }>; usageCost: null;
   };
   expect(log.usageCost).toBeNull();
@@ -325,8 +331,9 @@ test("selected originals survive clarification, proposal review, stale edits and
   ]));
   expect(log.events.filter((event) => event.type === "deliverable_completed").map((event) => event.format)).toEqual(["memo", "pitch", "backup"]);
   for (const secret of [owner, question, firstQuote, rootTitle, "Pilot notes", receiptToken, omittedQuote]) expect(JSON.stringify(log)).not.toContain(secret);
-  await page.getByRole("button", { name: "Disable and delete pilot log", exact: true }).click();
-  await expect(page.getByRole("checkbox", { name: "Record pilot events on this device", exact: true })).not.toBeChecked();
+  await journalDialog.getByRole("button", { name: "Disable and delete pilot log", exact: true }).click();
+  await expect(journalDialog.getByRole("checkbox", { name: "Record pilot events on this device", exact: true })).not.toBeChecked();
+  await journalDialog.getByRole("button", { name: "Close", exact: true }).click();
 });
 
 test("an invited private reviewer reads original evidence and exports a frozen brief using keyboard navigation", async ({ cloud, context, browser }, testInfo) => {
