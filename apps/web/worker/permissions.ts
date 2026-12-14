@@ -72,7 +72,7 @@ export function mapAccessSql(write = false) {
  * across `idx_mindmaps_owner_active`, `idx_mindmaps_workspace_active`, and `mindmap_members_subject`
  * instead of an unindexable 3-way OR scan.
  */
-const accessibleMindmapsSql = (after: boolean) => `
+export const accessibleMindmapIdsSql = `
   WITH candidate_ids AS (
     SELECT id FROM mindmaps WHERE owner = ?1 AND deleted_at IS NULL
     UNION
@@ -88,6 +88,10 @@ const accessibleMindmapsSql = (after: boolean) => `
     JOIN mindmaps m ON m.id = mm.mindmap_id
     WHERE mm.subject = ?1 AND m.deleted_at IS NULL
   )
+`;
+
+const accessibleMindmapsSql = (after: boolean) => `
+  ${accessibleMindmapIdsSql}
   SELECT m.id, m.title, m.revision, m.updated_at AS updatedAt, m.workspace_id AS workspaceId,
     CASE
       WHEN m.owner = ?1 THEN 'owner'

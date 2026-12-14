@@ -249,6 +249,13 @@ export interface WebMessages {
     groupMaps: string;
     groupActions: string;
     knowledgeMatches: (count: number) => string;
+    lookupFailed: string;
+    lookingUp: string;
+    recentScope: (maps: number, topics: number) => string;
+    indexScope: (matches: number, topics: number) => string;
+    moreResults: string;
+    indexedOnly: string;
+    refineSearch: string;
     newMap: string;
     importFile: string;
     browseTemplates: string;
@@ -356,6 +363,7 @@ export interface WebMessages {
     historyBtn: string;
     backlinksBtn: string;
     backlinksHeading: (count: number) => string;
+    backlinksScope: (links: number) => string;
     onlinePeers: (count: number) => string;
     followPeer: (name: string) => string;
     followingPeer: (name: string) => string;

@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { FileSearch, FileUp, GitBranch, Languages, Layers, LayoutGrid, Plus, Search, Share2, Sparkles, Users } from "lucide-react";
-import { getIntlLocale, getLocale, setLocale } from "@mindmap/core/i18n";
-import { captureDbBookmark, dbBookmarkHeaders } from "./db-bookmark.js";
-import { OWNER_HEADER, type MindmapSummary } from "./drafts/shared.js";
+import { getIntlLocale, setLocale } from "@mindmap/core/i18n";
+import type { MindmapSummary } from "./drafts/shared.js";
+import { KnowledgePager, useKnowledgePages } from "./KnowledgePager.js";
 import { useI18n } from "./i18n.js";
 import { navigate } from "./navigation.js";
 import { PERSONAL, SHARED, type WorkspaceSummary } from "./workspace-groups.js";
@@ -13,7 +13,6 @@ import {
   commandOptionDomId,
   commandTargetPath,
   stepCommandIndex,
-  type KnowledgeHit,
   type WorkspaceCommandGroup,
   type WorkspaceCommandItem,
 } from "./workspace-commandk.js";
@@ -35,42 +34,16 @@ export function WorkspaceCommandK({ open, owner, maps, workspaces, showShared = 
   const intlLocale = getIntlLocale(locale);
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
-  const [knowledgeHits, setKnowledgeHits] = useState<KnowledgeHit[]>([]);
+  const trimmed = query.trim();
+  const searching = open && owner && trimmed.length >= 2;
+  const knowledge = useKnowledgePages("results", owner,
+    searching ? `/api/knowledge/search?q=${encodeURIComponent(trimmed)}&limit=8` : undefined);
+  const knowledgeHits = knowledge.entries;
   const boxRef = useRef<HTMLDivElement>(null);
   const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const returnFocusRef = useRef<HTMLElement | null>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
-
-  useEffect(() => {
-    const trimmed = query.trim();
-    if (!open || !owner || trimmed.length < 2) {
-      setKnowledgeHits([]);
-      return;
-    }
-    const controller = new AbortController();
-    const timer = window.setTimeout(() => {
-      void fetch(`/api/knowledge/search?q=${encodeURIComponent(trimmed)}&limit=8`, {
-        credentials: "same-origin",
-        cache: "no-store",
-        headers: { [OWNER_HEADER]: owner, "X-Loomind-Locale": getLocale(), ...dbBookmarkHeaders() },
-        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]),
-      })
-        .then((res) => {
-          captureDbBookmark(res);
-          return res.ok ? res.json() : null;
-        })
-        .then((data: { results?: KnowledgeHit[] } | null) => {
-          if (data && Array.isArray(data.results)) setKnowledgeHits(data.results);
-          else setKnowledgeHits([]);
-        })
-        .catch(() => {});
-    }, 180);
-    return () => {
-      window.clearTimeout(timer);
-      controller.abort();
-    };
-  }, [open, owner, query]);
 
   const items = useMemo(
     () =>
@@ -107,7 +80,6 @@ export function WorkspaceCommandK({ open, owner, maps, workspaces, showShared = 
     if (!open) {
       setQuery("");
       setActiveIndex(0);
-      setKnowledgeHits([]);
       return;
     }
     returnFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -273,6 +245,7 @@ export function WorkspaceCommandK({ open, owner, maps, workspaces, showShared = 
           );
         })}
       </div>
+      {searching && <KnowledgePager page={knowledge} search />}
     </div>
   </div>;
 }

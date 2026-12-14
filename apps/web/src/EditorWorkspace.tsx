@@ -2,7 +2,6 @@ import "./editor-styles.css";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
 import { Activity, Copy, Download, History, Link2, MoreHorizontal, PanelLeft, Save, Share2, ShieldAlert, Trash2, X } from "lucide-react";
 import {
-  getLocale,
   LocalImmerSyncAdapter,
   type MindmapDocument,
   type PeerPresence,
@@ -29,7 +28,7 @@ import {
   type CollabSyncMeta,
   type PeerViewport,
 } from "./drafts/collab.js";
-import { captureDbBookmark, dbBookmarkHeaders } from "./db-bookmark.js";
+import { knowledgeKey, KnowledgePager, useKnowledgePages } from "./KnowledgePager.js";
 import { lazyWithChunkRecovery } from "./chunk-recovery.js";
 import { NotificationInbox } from "./NotificationInbox.js";
 import { PresenceBar } from "./PresenceBar.js";
@@ -45,7 +44,7 @@ import type { DecisionPilotJournal } from "./sources/pilot-journal.js";
 import { createSourceTaskPersistence } from "./sources/storage.js";
 import { SourceTaskDialog } from "./sources/SourceTaskDialog.js";
 import { LiveDraft } from "./drafts/live-draft.js";
-import { mapTitle, OWNER_HEADER, type MapAccess, type MindmapSummary } from "./drafts/shared.js";
+import { mapTitle, type MapAccess, type MindmapSummary } from "./drafts/shared.js";
 import { DEFAULT_STORAGE, DraftWorkspace, type SyncState } from "./drafts/workspace.js";
 import { getWebMessages, useI18n } from "./i18n.js";
 import { aiSeedTitle } from "./outline.js";
@@ -242,9 +241,8 @@ function EditableEditor({
     sourceDialogResolver.current = null;
   }, []);
 
-  const [backlinks, setBacklinks] = useState<
-    Array<{ sourceMapId: string; sourceMapTitle: string; sourceTopicId: string; sourceTitle: string }>
-  >([]);
+  const links = useKnowledgePages("backlinks", owner, map.localOnly ? undefined : `/api/mindmaps/${map.id}/backlinks`);
+  const backlinks = links.entries;
   const [backlinksOpen, setBacklinksOpen] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const backlinksWrapRef = useRef<HTMLDivElement>(null);
@@ -275,40 +273,6 @@ function EditableEditor({
       document.removeEventListener("keydown", onKeyDown);
     };
   }, [backlinksOpen, moreMenuOpen]);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    let active = true;
-    void fetch(`/api/mindmaps/${map.id}/backlinks`, {
-      credentials: "same-origin",
-      cache: "no-store",
-      headers: { [OWNER_HEADER]: owner, "X-Loomind-Locale": getLocale(), ...dbBookmarkHeaders() },
-      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]),
-    })
-      .then((res) => {
-        captureDbBookmark(res);
-        return res.ok ? res.json() : null;
-      })
-      .then(
-        (
-          data: {
-            backlinks?: Array<{
-              sourceMapId: string;
-              sourceMapTitle: string;
-              sourceTopicId: string;
-              sourceTitle: string;
-            }>;
-          } | null,
-        ) => {
-          if (active && Array.isArray(data?.backlinks)) setBacklinks(data.backlinks);
-        },
-      )
-      .catch(() => {});
-    return () => {
-      active = false;
-      controller.abort();
-    };
-  }, [map.id, owner]);
 
   const liveRef = useRef<LiveDraft | null>(null);
   const payloadOnce = useRef<InitialAiPayload | undefined>(
@@ -874,7 +838,7 @@ function EditableEditor({
               }}
               onTogglePresenting={togglePresenting}
             />
-            {backlinks.length > 0 && (
+            {(backlinks.length > 0 || links.failed || backlinksOpen) && (
               <div ref={backlinksWrapRef} className="lm-editor-popover-anchor">
                 <button
                   type="button"
@@ -887,15 +851,15 @@ function EditableEditor({
                   aria-label={t.editorWorkspace.backlinksBtn}
                   aria-expanded={backlinksOpen}
                 >
-                  <Link2 size={13} /> <span>{backlinks.length}</span>
+                  <Link2 size={13} /> <span>{links.failed && !backlinks.length ? "!" : backlinks.length}{links.hasMore && "+"}</span>
                 </button>
                 {backlinksOpen && (
-                  <div className="lm-editor-popover" role="region" aria-label={t.editorWorkspace.backlinksBtn}>
-                    <div className="lm-editor-popover-head">{t.editorWorkspace.backlinksHeading(backlinks.length)}</div>
+                  <div className="lm-editor-popover lm-backlinks-panel" role="region" aria-label={t.editorWorkspace.backlinksBtn}>
+                    <div className="lm-editor-popover-head">{t.editorWorkspace.backlinksHeading(backlinks.length)}{links.hasMore && "+"}</div>
                     <div className="lm-editor-popover-list">
                       {backlinks.map((item) => (
                         <button
-                          key={`${item.sourceMapId}:${item.sourceTopicId}`}
+                          key={knowledgeKey(item)}
                           type="button"
                           className="lm-editor-popover-item"
                           onClick={() => {
@@ -910,6 +874,7 @@ function EditableEditor({
                         </button>
                       ))}
                     </div>
+                    <KnowledgePager page={links} />
                   </div>
                 )}
               </div>
