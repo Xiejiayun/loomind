@@ -57,20 +57,12 @@ export interface AiMetricIntentDims {
   groundingUsed?: "none" | "web_search" | "degraded" | "user_sources";
 }
 
-/**
- * Zero-PII per-stage timings and cost-driver telemetry for `ai_generation` events.
- * Appended after `doubles[0..6]` so existing Analytics Engine columns remain unchanged:
- * - double7: routerMs (-1 when skipped/inapplicable)
- * - double8: searchMs (-1 when skipped/inapplicable)
- * - double9: imageSearchMs (-1 when skipped/inapplicable)
- * - double10: cacheHitMask (bit 0 = web search cache hit, bit 1 = media search cache hit)
- * - double11: costDriverMask (bit 0 = router LLM used, bit 1 = web search used, bit 2 = media search used,
- *             bit 3 = semantic image matcher LLM used, bit 4 = semantic image matcher skipped via deterministic match)
- */
 export interface AiMetricStageDims {
   routerMs?: number;
   searchMs?: number;
   imageSearchMs?: number;
+  knowledgeMs?: number;
+  providerMs?: number;
   webCacheHit?: boolean;
   mediaCacheHit?: boolean;
   routerModelUsed?: boolean;
@@ -130,20 +122,19 @@ export class RequestMetrics {
     try {
       // The sampling index groups events, never individual requests or users.
       const blobs = ["1", event, this.route, this.method, outcome, this.requestId, tier, provider];
-      if (event === "ai_generation" && intentDims) {
-        const archetype = intentDims.intentArchetype && VALID_ARCHETYPES.has(intentDims.intentArchetype) ? intentDims.intentArchetype : "";
-        const routeTier = intentDims.routeTier && VALID_ROUTE_TIERS.has(intentDims.routeTier) ? intentDims.routeTier : "";
-        const grounding = intentDims.groundingUsed && VALID_GROUNDING.has(intentDims.groundingUsed) ? intentDims.groundingUsed : "";
-        const intent = intentDims.intent && VALID_AI_INTENTS.has(intentDims.intent) ? intentDims.intent : "";
-        if (archetype || routeTier || grounding || intent) {
-          blobs.push(archetype, routeTier, grounding, intent);
-        }
+      if (event === "ai_generation" && (intentDims || stageDims)) {
+        const { intentArchetype, routeTier, groundingUsed, intent } = intentDims ?? {};
+        blobs.push(
+          intentArchetype && VALID_ARCHETYPES.has(intentArchetype) ? intentArchetype : "",
+          routeTier && VALID_ROUTE_TIERS.has(routeTier) ? routeTier : "",
+          groundingUsed && VALID_GROUNDING.has(groundingUsed) ? groundingUsed : "",
+          intent && VALID_AI_INTENTS.has(intent) ? intent : "",
+        );
+        if (stageDims) blobs.push("stages_v2");
       }
       const doubles = [duration, status, this.documentBytes ?? -1, this.revision ?? -1, firstTextMs, outputBytes, sampleInterval];
       if (event === "ai_generation" && stageDims) {
-        const routerMs = stageDims.routerMs !== undefined ? (safeNumber(Math.round(stageDims.routerMs)) ?? -1) : -1;
-        const searchMs = stageDims.searchMs !== undefined ? (safeNumber(Math.round(stageDims.searchMs)) ?? -1) : -1;
-        const imageSearchMs = stageDims.imageSearchMs !== undefined ? (safeNumber(Math.round(stageDims.imageSearchMs)) ?? -1) : -1;
+        const durationMs = (value?: number) => value === undefined ? -1 : safeNumber(Math.round(value)) ?? -1;
         const cacheHitMask = (stageDims.webCacheHit ? 1 : 0) | (stageDims.mediaCacheHit ? 2 : 0);
         const costDriverMask =
           (stageDims.routerModelUsed ? 1 : 0) |
@@ -151,7 +142,8 @@ export class RequestMetrics {
           (stageDims.mediaSearchUsed ? 4 : 0) |
           (stageDims.imageMatcherLlmUsed ? 8 : 0) |
           (stageDims.imageMatcherSkipped ? 16 : 0);
-        doubles.push(routerMs, searchMs, imageSearchMs, cacheHitMask, costDriverMask);
+        doubles.push(durationMs(stageDims.routerMs), durationMs(stageDims.searchMs), durationMs(stageDims.imageSearchMs),
+          cacheHitMask, costDriverMask, durationMs(stageDims.knowledgeMs), durationMs(stageDims.providerMs));
       }
       this.dataset.writeDataPoint({
         indexes: [`${event}:${this.route}:${outcome}`],

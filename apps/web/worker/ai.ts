@@ -8,7 +8,7 @@ import {
   searchWithProGateway,
 } from "./ai-search.js";
 import { buildDegradedPitchGapResult } from "./ai-pitch.js";
-import { AI_STREAM_LIMITS, AiGenerationError, RequiredWebSearchError, outputLimitError } from "./ai-lifecycle.js";
+import { AI_STREAM_LIMITS, AiGenerationError, RequiredWebSearchError, abortable, outputLimitError } from "./ai-lifecycle.js";
 import { routeChatIntent, routeGenerateMapIntent } from "./ai-intent-router.js";
 import { queryKnowledgeForSubject } from "./knowledge.js";
 import type { AiMetricOutcome, RequestMetrics } from "./metrics.js";
@@ -678,6 +678,18 @@ function parseStreamBody(obj: Record<string, unknown>): WorkerAiRequest {
   };
 }
 
+async function optionalWithinBudget<Result>(work: Promise<Result>, signal: AbortSignal, milliseconds: number) {
+  const budget = new AbortController();
+  const timer = setTimeout(() => budget.abort(), milliseconds);
+  try {
+    return await abortable(work, AbortSignal.any([signal, budget.signal]));
+  } catch {
+    return undefined;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function handleAi(
   request: Request,
   env: Env,
@@ -1033,32 +1045,18 @@ export async function handleAi(
           const skipWebSearchForUserSources =
             searchDecision.reason === "sources_only" || searchDecision.reason === "pitch_non_web";
 
-          // Launch personal cross-map workspace knowledge lookup in parallel with web search so
-          // both `generate_map` and `chat` / `deepDive` get cross-map continuity at zero added latency.
           const knowledgeQuery = (intentSpec?.topic || chatRouted?.searchQuery || req.prompt).trim().slice(0, 100);
           const shouldLookupKnowledge =
             !req.sourceTask && !status.isMock &&
             Boolean(env.DB) &&
             Boolean(knowledgeQuery) &&
             (req.intent === "generate_map" || req.intent === "chat" || req.intent === "deepDive");
+          const stopKnowledge = new AbortController();
+          const knowledgeStartedAt = performance.now();
           const knowledgePromise: Promise<RelatedKnowledgeSnippet[]> = shouldLookupKnowledge
-            ? Promise.race([
-                queryKnowledgeForSubject(env.DB, subject, knowledgeQuery, 3)
-                  .then((hits) =>
-                    hits.map((h) => ({
-                      mapId: h.mapId,
-                      mapTitle: h.mapTitle,
-                      topicId: h.topicId,
-                      title: h.title,
-                      snippet: h.snippet,
-                    })),
-                  )
-                  .catch(() => [] as RelatedKnowledgeSnippet[]),
-                new Promise<RelatedKnowledgeSnippet[]>((resolve) => {
-                  const timer = setTimeout(() => resolve([]), 350);
-                  signal.addEventListener("abort", () => { clearTimeout(timer); resolve([]); }, { once: true });
-                }),
-              ])
+            ? optionalWithinBudget(queryKnowledgeForSubject(env.DB, subject, knowledgeQuery, 3), AbortSignal.any([signal, stopKnowledge.signal]), 350)
+                .then((hits) => (hits ?? []).map(({ mapId, mapTitle, topicId, title, snippet }) => ({ mapId, mapTitle, topicId, title, snippet })))
+                .finally(() => measurement?.stage({ knowledgeMs: performance.now() - knowledgeStartedAt }))
             : Promise.resolve([]);
 
           const searchOptions = {
@@ -1076,13 +1074,12 @@ export async function handleAi(
             ? searchWithProGateway(env, req, emit, signal, {
                 ...searchOptions,
                 searchQuery: intentSpec?.searchQuery ?? intentSpec?.topic ?? chatRouted?.searchQuery,
-              })
+              }).finally(() => measurement?.stage({ searchMs: performance.now() - searchStartedAt }))
             : Promise.resolve(undefined);
 
-          const [requiredSearch, relatedKnowledge] = await Promise.all([searchPromise, knowledgePromise]);
-          const searchMs = searchDecision.shouldSearch ? Math.round(performance.now() - searchStartedAt) : -1;
+          const [requiredSearch, relatedKnowledge] = await Promise.all([searchPromise, knowledgePromise])
+            .finally(() => stopKnowledge.abort());
           measurement?.stage({
-            searchMs,
             webSearchUsed: Boolean(requiredSearch?.usedWebSearch),
             webCacheHit: Boolean(requiredSearch?.webCacheHit),
             mediaSearchUsed: Boolean(requiredSearch?.usedImageSearch || requiredSearch?.pendingMediaSearch),
@@ -1149,13 +1146,7 @@ export async function handleAi(
                   // Wait briefly (up to 6s) for parallel Grok image search so Pitch synthesis receives verified imagery
                   // without blocking indefinitely when image search is slow.
                   const mediaGraceMs = 6_000;
-                  const mediaOutcome = await Promise.race([
-                    requiredSearch.pendingMediaSearch.catch(() => null),
-                    new Promise<null>((resolve) => {
-                      const timer = setTimeout(() => resolve(null), mediaGraceMs);
-                      signal.addEventListener("abort", () => { clearTimeout(timer); resolve(null); }, { once: true });
-                    }),
-                  ]);
+                  const mediaOutcome = await optionalWithinBudget(requiredSearch.pendingMediaSearch, signal, mediaGraceMs);
                   if (mediaOutcome) {
                     if (mediaOutcome.images.length > 0) {
                       const seenImg = new Set(mergedSearchImages.map((img) => img.imageUrl));
@@ -1180,6 +1171,7 @@ export async function handleAi(
                 }
               }
 
+              const providerStartedAt = performance.now();
               try {
                 await runProOpenAiStream(
                   env,
@@ -1210,6 +1202,7 @@ export async function handleAi(
                   (stage) => measurement?.stage(stage),
                 );
               } finally {
+                measurement?.stage({ providerMs: performance.now() - providerStartedAt });
                 requiredSearch?.cancelPendingMediaSearch?.();
               }
             }
