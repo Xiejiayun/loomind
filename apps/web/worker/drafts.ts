@@ -368,7 +368,7 @@ export async function handleDraft(
   }
   const shouldSyncPublicLinkKv = hasPublicLinkCheck && (batchResults[batchResults.length - 1]?.results?.length ?? 0) > 0;
   const backgroundTasks = (targetDb: typeof db) => Promise.all([
-    syncKnowledgeIndex(targetDb, id, parsedDoc).catch(() => {}),
+    syncKnowledgeIndex(targetDb, id, parsedDoc, { revision: nextRevision, saveToken: token }).catch(() => console.warn(JSON.stringify({ event: "knowledge_index_pending" }))),
     ...(nextRevision > MAX_REVISIONS_PER_MAP ? [pruneOrphanContentBlobs(env, targetDb, { minAgeMs: 0, limit: 16, includeR2: false }).catch(() => {})] : []),
   ]);
   if (ctx) {
@@ -503,7 +503,7 @@ export async function handleRestore(request: Request, env: Env, subject: string 
     revInsert,
   ]);
   await Promise.all([
-    syncKnowledgeIndex(db, newId, doc).catch(() => {}),
+    syncKnowledgeIndex(db, newId, doc, { revision: 1, saveToken: token }).catch(() => console.warn(JSON.stringify({ event: "knowledge_index_pending" }))),
     recordActivity(db, {
       workspaceId: targetWorkspace,
       mindmapId: newId,

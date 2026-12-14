@@ -1,4 +1,4 @@
-import { readdir, readFile } from "node:fs/promises";
+import { applyMigrations } from "./fixtures/migrations.js";
 import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { getPlatformProxy, type PlatformProxy } from "wrangler";
@@ -35,14 +35,7 @@ beforeAll(async () => {
     persist: false,
     remoteBindings: false,
   });
-  const migrationsDir = new URL("../migrations/", import.meta.url);
-  const files = (await readdir(migrationsDir)).filter((name) => name.endsWith(".sql")).sort();
-  for (const name of files) {
-    const sqlText = await readFile(new URL(name, migrationsDir), "utf8");
-    for (const stmt of sqlText.split(";").map((s) => s.trim()).filter(Boolean)) {
-      await platform.env.DB.prepare(stmt).run().catch(() => {});
-    }
-  }
+  await applyMigrations(platform.env.DB);
 });
 
 afterAll(async () => {

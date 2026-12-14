@@ -32,10 +32,12 @@ import { authRequest } from "./auth/session.js";
 import type { Session } from "./auth/shared.js";
 import {
   acceptInboxInvite,
+  ApiError,
   bootstrapWorkspace,
   createWorkspace,
   declineInboxInvite,
   deleteWorkspace,
+  getMindmapSummary,
   leaveWorkspace,
   listInboxInvites,
   listWorkspaces,
@@ -67,7 +69,7 @@ import {
   DEFAULT_HOME_INTENT_CHIPS,
   type OutlineSubmissionMode,
 } from "./home-composer.js";
-import { confirmUploadCas, CREATION_SEED_WRITER, createLocalMap, deleteLocal, detachLocalWorkspace, listLocalMaps, loadLocal, saveLocal, updateLocalMapWorkspace } from "./persistence.js";
+import { confirmUploadCas, CREATION_SEED_WRITER, createLocalMap, deleteLocal, detachLocalWorkspace, listLocalMaps, loadLocal, loadMapState, LocalUpgradeBlockedError, selectMapDraft, updateLocalMapWorkspace } from "./persistence.js";
 import { sameDocument } from "@mindmap/core";
 import { NamedSourcePanel } from "./sources/NamedSourcePanel.js";
 import {
@@ -131,6 +133,24 @@ function errorText(reason: unknown, fallback: string) {
 
 const sortMaps = sortMapsByUpdatedAt;
 
+type WorkspaceEntry = MindmapSummary & { cached?: boolean };
+
+async function resolveRouteMap(owner: string, id: string, cached?: WorkspaceEntry): Promise<MindmapSummary> {
+  if (cached?.hasPendingDraft) {
+    const state = await loadMapState(owner, id);
+    const draft = selectMapDraft(state)?.draft;
+    if (!state.synced && draft?.dirty && draft.revision === 0 && state.drafts.every((item) => item.baseRevision === 0)) {
+      return { ...cached, localOnly: true };
+    }
+  }
+  try {
+    return await getMindmapSummary(owner, id);
+  } catch (error) {
+    if (cached && error instanceof ApiError && error.status === 0 && !navigator.onLine) return cached;
+    throw error;
+  }
+}
+
 export function WorkspaceApp({ route, session, changeSession, theme, toggleTheme }: Props) {
   const { t, locale, toggleLocale } = useI18n();
   const owner = session.user!.id;
@@ -141,7 +161,10 @@ export function WorkspaceApp({ route, session, changeSession, theme, toggleTheme
       setPilotError(locale.startsWith("zh") ? "本机任务日志记录失败；导图操作已继续。请检查浏览器存储。" : "Local task logging failed; map actions continued. Check browser storage.");
     });
   }, [pilotJournal, locale]);
-  const [maps, setMaps] = useState<MindmapSummary[]>([]);
+  const [maps, setMaps] = useState<WorkspaceEntry[]>([]);
+  const [localFailure, setLocalFailure] = useState<"blocked" | "unavailable" | null>(null);
+  const [lookupFailure, setLookupFailure] = useState<{ id: string; missing: boolean } | null>(null);
+  const [lookupAttempt, setLookupAttempt] = useState(0);
   const [workspaces, setWorkspaces] = useState<WorkspaceSummary[]>([]);
   const [inboxInvites, setInboxInvites] = useState<InboxInvite[]>([]);
   const [loading, setLoading] = useState(true);
@@ -239,22 +262,21 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
     const failures: string[] = [];
     const messages = getWebMessages().workspace;
 
-    const loadLocalSide = async (): Promise<MindmapSummary[]> => {
+    const loadLocalSide = async (): Promise<WorkspaceEntry[]> => {
       let local = await listLocalMaps(owner);
       if (!local.length) {
         const legacy = await loadLocal(owner);
         if (legacy) {
-          const id = crypto.randomUUID();
-          await saveLocal(owner, { ...legacy, workspaceId: null, access: "owner" }, id);
-          local = [{ id, title: mapTitle(legacy.document), updatedAt: "", workspaceId: null, access: "owner" }];
+          const id = await createLocalMap(owner, legacy.document, null);
+          local = [{ id, title: mapTitle(legacy.document), updatedAt: "", workspaceId: null, access: "owner", hasPendingDraft: true }];
         }
       }
-      return local;
+      return local.map((item) => ({ ...item, cached: true }));
     };
 
     const localPromise = loadLocalSide().catch((reason) => {
-      failures.push(errorText(reason, messages.readLocalError));
-      return [] as MindmapSummary[];
+      if (active) setLocalFailure(reason instanceof LocalUpgradeBlockedError ? "blocked" : "unavailable");
+      return null;
     });
 
     const cloudPromise = bootstrapWorkspace(owner).catch((reason) => {
@@ -262,9 +284,8 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
       return null;
     });
 
-    // Stage 1: render workspace shell & direct local `/app/mindmaps/:id` immediately from IndexedDB.
     void localPromise.then((local) => {
-      if (!active) return;
+      if (!active || !local) return;
       setMaps((current) => {
         if (current.length > 0) return current;
         return sortMaps(local);
@@ -275,19 +296,19 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
 
     // Stage 2: hydrate cloud bootstrap (maps, workspaces, order, inbox invites) in 1 request.
     void Promise.all([localPromise, cloudPromise]).then(async ([local, bootstrap]) => {
-      if (!active) return;
+      if (!active || !local) return;
       if (bootstrap) {
         const remoteIds = new Set(bootstrap.maps.map((cloud) => cloud.id));
         setMaps((current) => {
-          const localById = new Map<string, MindmapSummary>();
+          const localById = new Map<string, WorkspaceEntry>();
           for (const item of local) localById.set(item.id, item);
           for (const item of current) {
             if (!remoteIds.has(item.id)) localById.set(item.id, item);
           }
-          const localOnly = Array.from(localById.values())
-            .filter((item) => !remoteIds.has(item.id))
-            .map((item) => ({ ...item, localOnly: true }));
-          return sortMaps([...bootstrap.maps, ...localOnly]);
+          const extra = Array.from(localById.values()).filter((item) =>
+            !remoteIds.has(item.id) && (!item.cached || item.hasPendingDraft),
+          );
+          return sortMaps([...bootstrap.maps, ...extra]);
         });
         setWorkspaces(bootstrap.workspaces);
         setInboxInvites(bootstrap.inboxInvites);
@@ -378,7 +399,25 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
     [workspaces, sortedMaps, workspaceOrder, t.common.myMaps, t.workspace.navShared, inboxInvites.length, pageId],
   );
   const pageGroup = pageId ? groups.byId.get(pageId) : undefined;
-  const activeMap = mapId && MAP_ID.test(mapId) ? maps.find((item) => item.id === mapId) : undefined;
+  const entry = mapId && MAP_ID.test(mapId) ? maps.find((item) => item.id === mapId) : undefined;
+  const activeMap = entry?.cached ? undefined : entry;
+  useEffect(() => {
+    setLookupFailure(null);
+    if (!mapId || !MAP_ID.test(mapId) || activeMap || !cloudHydrated || localFailure) return;
+    let current = true;
+    void resolveRouteMap(owner, mapId, entry).then((summary) => {
+      if (!current) return;
+      setMaps((items) => sortMaps([{ ...summary, cached: false }, ...items.filter((item) => item.id !== mapId)]));
+    }).catch((error) => {
+      if (!current) return;
+      if (!(error instanceof ApiError)) {
+        setLocalFailure(error instanceof LocalUpgradeBlockedError ? "blocked" : "unavailable");
+        return;
+      }
+      setLookupFailure({ id: mapId, missing: error.status === 404 });
+    });
+    return () => { current = false; };
+  }, [owner, mapId, entry, activeMap, cloudHydrated, localFailure, lookupAttempt]);
   const browsedGroup = activeMap ? groups.byId.get(mapGroupId(activeMap, groups.byId)) : pageGroup;
   const selected = browsedGroup ?? (!pageId && !mapId ? groups.byId.get(activeWorkspaceId ?? PERSONAL) : undefined);
   const recent = useMemo(() => recentVisibleMaps(sortedMaps, 6), [sortedMaps]);
@@ -701,6 +740,16 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
     } catch (reason) { setActionError(errorText(reason, t.workspace.logoutFailed)); }
   }
 
+  if (localFailure) return (
+    <main className="lm-not-found">
+      <p role="alert">{localFailure === "unavailable" ? t.workspace.readLocalError : locale.startsWith("zh")
+        ? "本机导图存储升级被阻塞。请关闭其他 Loomind 标签页后重试。未同步的草稿仍保留在本机。"
+        : "Local storage upgrade is blocked. Close other Loomind tabs and retry. Unsynced drafts remain on this device."}</p>
+      <button type="button" className="lm-primary-button" onClick={() => window.location.reload()}>{t.common.retry}</button>
+      <button type="button" className="lm-secondary-button" onClick={() => void logout()}>{t.workspace.logoutTitle}</button>
+      {actionError && <p role="alert">{actionError}</p>}
+    </main>
+  );
   if (loading) return <div className="lm-loading">{t.common.openingWorkspace}</div>;
 
   return <div className={`lm-app-shell ${sidebarCollapsed ? "is-sidebar-collapsed" : ""}`}>
@@ -834,8 +883,13 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
               onDecisionTaskEvent={onDecisionTaskEvent}
             />
           </Suspense>
-        ) : !cloudHydrated && MAP_ID.test(mapId) ? (
+        ) : MAP_ID.test(mapId) && (!cloudHydrated || lookupFailure?.id !== mapId) ? (
           <div className="lm-loading">{t.common.openingMap}</div>
+        ) : lookupFailure?.id === mapId && !lookupFailure.missing ? (
+          <div className="lm-not-found">
+            <p role="alert">{t.workspace.readCloudError}</p>
+            <button type="button" className="lm-primary-button" onClick={() => setLookupAttempt((attempt) => attempt + 1)}>{t.common.retry}</button>
+          </div>
         ) : (
           <div className="lm-not-found">
             <span className="lm-eyebrow">{t.notFound.eyebrow}</span>

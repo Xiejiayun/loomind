@@ -17,7 +17,7 @@ import { handleAccountEntitlements } from "./plans.js";
 import { copyPublicMap, managePublicLink, previewPublicDisclosure, readPublicMap } from "./public-links.js";
 import { handleNodeReviews } from "./reviews.js";
 import { handleInboxInvite, handleInvite, handleShare } from "./sharing.js";
-import { handleDuplicateMindmap, handleWorkspace, handleWorkspaceBootstrap } from "./workspaces.js";
+import { handleDuplicateMindmap, handleMindmapSummary, handleWorkspace, handleWorkspaceBootstrap } from "./workspaces.js";
 import { RequestMetrics } from "./metrics.js";
 import { localizeErrorResponse, localizeWorkerError, resolveRequestLocale } from "./error-i18n.js";
 
@@ -146,6 +146,7 @@ async function handle(request: Request, env: Env, metrics: RequestMetrics, ctx?:
     if (segments.length === 1) {
       return handleDraft(request, env, session?.sub, segments[0], metrics, ctx, sessionEmail);
     }
+    if (segments[1] === "summary" && segments.length === 2) return handleMindmapSummary(request, env, session?.sub, segments[0]);
     if (segments[1] === "restore" && segments.length === 2) {
       return handleRestore(request, env, session?.sub, segments[0], sessionEmail);
     }
@@ -278,7 +279,12 @@ export default {
     }
   },
   async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
-    ctx.waitUntil(runMaintenance(env).catch((err) => {
+    ctx.waitUntil(runMaintenance(env).then((report) => {
+      if (report.pendingKnowledgeMaps || report.failedKnowledgeMaps) console.warn(JSON.stringify({
+        event: "knowledge_reconciliation_incomplete", failed: report.failedKnowledgeMaps, repaired: report.reconciledKnowledgeMaps,
+        pending: report.pendingKnowledgeMaps, oldestPendingUpdate: report.oldestPendingUpdate,
+      }));
+    }).catch((err) => {
       console.error(JSON.stringify({ event: "scheduled_maintenance_error", message: err instanceof Error ? err.message : "unknown" }));
     }));
   },

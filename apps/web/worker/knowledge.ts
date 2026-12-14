@@ -34,18 +34,26 @@ export async function syncKnowledgeIndex(
   db: DbClient,
   mapId: string,
   doc: MindmapDocument,
-  options: { force?: boolean } = {},
+  options: { revision: number; saveToken: string | null; force?: boolean },
 ): Promise<{ skipped: boolean; inserted: number; updated: number; deleted: number }> {
   const entries = extractTopicSearchEntries(doc, 500);
   const links = extractCrossMapLinks(doc).slice(0, 200);
   const indexHash = await sha256HexString(JSON.stringify({ entries, links }));
 
-  if (!options.force) {
-    const current = await db.prepare("SELECT text_index_hash AS hash FROM mindmaps WHERE id = ?")
-      .bind(mapId).first<{ hash: string | null }>();
-    if (current?.hash === indexHash) {
-      return { skipped: true, inserted: 0, updated: 0, deleted: 0 };
-    }
+  const guard = "id = ?1 AND revision = ?2 AND save_token IS ?3 AND deleted_at IS NULL";
+  const params = [mapId, options.revision, options.saveToken];
+  const skipped = { skipped: true, inserted: 0, updated: 0, deleted: 0 };
+  const publish = () => db.prepare(`
+    UPDATE mindmaps SET text_index_hash = ?4, text_index_revision = revision, text_index_attempted_at = 0
+    WHERE ${guard} RETURNING id
+  `).bind(...params, indexHash);
+  const current = await db.prepare(`
+    SELECT text_index_hash AS hash, text_index_revision AS indexedRevision FROM mindmaps WHERE ${guard}
+  `).bind(...params).first<{ hash: string | null; indexedRevision: number }>();
+  if (!current) return skipped;
+  if (!options.force && current.indexedRevision > 0 && current.hash === indexHash) {
+    if (current.indexedRevision !== options.revision) await publish().run();
+    return skipped;
   }
 
   const existingRes = await db.prepare(`
@@ -107,67 +115,43 @@ export async function syncKnowledgeIndex(
   }
 
   const stmts: D1PreparedStatement[] = [];
-
-  // Delete removed topics in batches by primary key `id` (triggers clean exact FTS5 rowids in O(ΔK)).
-  const ID_CHUNK = 80;
-  for (let i = 0; i < toDeleteIds.length; i += ID_CHUNK) {
-    const slice = toDeleteIds.slice(i, i + ID_CHUNK);
-    const placeholders = slice.map(() => "?").join(", ");
-    stmts.push(
-      db.prepare(`DELETE FROM mindmap_topic_index WHERE mindmap_id = ? AND id IN (${placeholders})`)
-        .bind(mapId, ...slice),
-    );
+  const live = `EXISTS (SELECT 1 FROM mindmaps WHERE ${guard})`;
+  if (toDeleteIds.length) {
+    stmts.push(db.prepare(`
+      DELETE FROM mindmap_topic_index WHERE mindmap_id = ?1 AND ${live}
+        AND id IN (SELECT value FROM json_each(?4))
+    `).bind(...params, JSON.stringify(toDeleteIds)));
   }
 
-  // Upsert new and modified topics together in 16-row multi-row statements (16 * 6 = 96 params/stmt, safely <= D1's 100 bind-param limit).
-  const ENTRY_CHUNK = 16;
-  for (let i = 0; i < toUpsert.length; i += ENTRY_CHUNK) {
-    const slice = toUpsert.slice(i, i + ENTRY_CHUNK);
-    const placeholders = slice.map(() => "(?, ?, ?, ?, ?, ?)").join(", ");
-    const params: string[] = [];
-    for (const entry of slice) {
-      params.push(mapId, entry.sheetId, entry.topicId, entry.title, entry.body, entry.hash);
-    }
-    stmts.push(
-      db.prepare(`
-        INSERT INTO mindmap_topic_index (mindmap_id, sheet_id, topic_id, title, body, content_hash)
-        VALUES ${placeholders}
-        ON CONFLICT(mindmap_id, sheet_id, topic_id) DO UPDATE SET
-          title = excluded.title,
-          body = excluded.body,
-          content_hash = excluded.content_hash,
-          updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-      `).bind(...params),
-    );
+  const chunkSize = 40;
+  for (let offset = 0; offset < toUpsert.length; offset += chunkSize) {
+    const chunk = toUpsert.slice(offset, offset + chunkSize);
+    stmts.push(db.prepare(`
+      INSERT INTO mindmap_topic_index (mindmap_id, sheet_id, topic_id, title, body, content_hash)
+      SELECT ?1, json_extract(value, '$.sheetId'), json_extract(value, '$.topicId'),
+        json_extract(value, '$.title'), json_extract(value, '$.body'), json_extract(value, '$.hash')
+      FROM json_each(?4) WHERE ${live}
+      ON CONFLICT(mindmap_id, sheet_id, topic_id) DO UPDATE SET
+        title = excluded.title, body = excluded.body, content_hash = excluded.content_hash,
+        updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+    `).bind(...params, JSON.stringify(chunk)));
   }
 
-  // Replace cross-map links (bounded to 200 per map; 14 * 7 = 98 params/stmt <= D1's 100 bind-param limit).
-  stmts.push(db.prepare("DELETE FROM mindmap_cross_links WHERE source_map_id = ?").bind(mapId));
-  const LINK_CHUNK = 14;
-  for (let i = 0; i < links.length; i += LINK_CHUNK) {
-    const slice = links.slice(i, i + LINK_CHUNK);
-    const placeholders = slice.map(() => "(?, ?, ?, ?, ?, ?, ?)").join(", ");
-    const params: (string | null)[] = [];
-    for (const link of slice) {
-      params.push(mapId, link.sourceSheetId, link.sourceTopicId, link.sourceTitle, link.targetMapId, link.targetTopicId, link.label ?? null);
-    }
-    stmts.push(
-      db.prepare(`
-        INSERT OR REPLACE INTO mindmap_cross_links
-          (source_map_id, source_sheet_id, source_topic_id, source_title, target_map_id, target_topic_id, label)
-        VALUES ${placeholders}
-      `).bind(...params),
-    );
+  stmts.push(db.prepare(`DELETE FROM mindmap_cross_links WHERE source_map_id = ?1 AND ${live}`).bind(...params));
+  for (let offset = 0; offset < links.length; offset += chunkSize) {
+    const chunk = links.slice(offset, offset + chunkSize);
+    stmts.push(db.prepare(`
+      INSERT OR REPLACE INTO mindmap_cross_links
+        (source_map_id, source_sheet_id, source_topic_id, source_title, target_map_id, target_topic_id, label)
+      SELECT ?1, json_extract(value, '$.sourceSheetId'), json_extract(value, '$.sourceTopicId'),
+        json_extract(value, '$.sourceTitle'), json_extract(value, '$.targetMapId'),
+        json_extract(value, '$.targetTopicId'), json_extract(value, '$.label')
+      FROM json_each(?4) WHERE ${live}
+    `).bind(...params, JSON.stringify(chunk)));
   }
 
-  stmts.push(db.prepare("UPDATE mindmaps SET text_index_hash = ? WHERE id = ?").bind(indexHash, mapId));
-
-  // Execute in chunks of <= 40 statements to remain safely below D1 Free's 50-statement per-invocation budget.
-  const BATCH_LIMIT = 40;
-  for (let i = 0; i < stmts.length; i += BATCH_LIMIT) {
-    await db.batch(stmts.slice(i, i + BATCH_LIMIT));
-  }
-
+  const results = await db.batch([...stmts, publish()]);
+  if (!results.at(-1)?.results.length) return skipped;
   return { skipped: false, inserted: insertedCount, updated: updatedCount, deleted: toDeleteIds.length };
 }
 

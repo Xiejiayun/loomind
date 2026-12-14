@@ -1,6 +1,6 @@
 import "fake-indexeddb/auto";
 import { gunzipSync, gzipSync } from "node:zlib";
-import { readdir, readFile } from "node:fs/promises";
+import { applyMigrations } from "./fixtures/migrations.js";
 import { fileURLToPath } from "node:url";
 import { performance } from "node:perf_hooks";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -31,6 +31,7 @@ import { prepareContentBlob, readContentBlobBytesBatch, upsertContentBlobStateme
 import { createRequestDbScope } from "../worker/db-session.js";
 import { packDocument, unpackDocument, writeDocumentStorage } from "../worker/document-storage.js";
 import { queryKnowledgeForSubject, syncKnowledgeIndex } from "../worker/knowledge.js";
+import { runMaintenance } from "../worker/maintenance.js";
 
 function buildRichDocument(title: string, branchCount = 40): MindmapDocument {
   const children = Array.from({ length: branchCount }, (_, idx) =>
@@ -66,6 +67,42 @@ describe("IDB v3 map_meta startup speedup, migration, and WeakMap digest cache",
   afterEach(() => {
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
+  });
+
+  it("surfaces a blocked upgrade, recovers after the other tab closes and keeps the unuploaded document", async () => {
+    const owner = "upgrade-owner";
+    const mapId = crypto.randomUUID();
+    const previous = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open(DB_NAME, 2);
+      request.onupgradeneeded = () => request.result.createObjectStore(STORE_NAME);
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    const tx = previous.transaction(STORE_NAME, "readwrite");
+    tx.objectStore(STORE_NAME).put({ document: buildRichDocument("Not uploaded"), revision: 0, dirty: true }, `google:${owner}:${mapId}`);
+    await new Promise<void>((resolve, reject) => {
+      tx.oncomplete = () => resolve();
+      tx.onabort = () => reject(tx.error);
+    });
+    try {
+      await expect(Promise.all([listLocalMaps(owner), listLocalMaps(owner)])).rejects.toMatchObject({ name: "LocalUpgradeBlockedError" });
+    } finally {
+      previous.close();
+    }
+    const unchanged = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open(DB_NAME, 2);
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    try {
+      expect(unchanged.objectStoreNames.contains(META_STORE_NAME)).toBe(false);
+      expect(unchanged.objectStoreNames.contains(STORE_NAME)).toBe(true);
+    } finally {
+      unchanged.close();
+    }
+    expect(await listLocalMaps(owner)).toMatchObject([{ id: mapId, title: "Not uploaded", hasPendingDraft: true }]);
+    expect(await listLocalMaps("another-owner")).toEqual([]);
+    expect((await loadMapState(owner, mapId)).legacy?.draft.dirty).toBe(true);
   });
 
   it("migrates legacy v1/v2 docs store cleanly to v3 map_meta on first open without losing drafts, corrupt records, or migration markers", async () => {
@@ -399,30 +436,6 @@ describe("Gzip PUT compression, gzip bomb protection, and LiveDraft rev:0 skip",
   });
 });
 
-function splitSqlStatements(sql: string): string[] {
-  const statements: string[] = [];
-  let current = "";
-  let inTrigger = false;
-  for (const rawLine of sql.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line || line.startsWith("--")) continue;
-    current = current ? `${current}\n${rawLine}` : rawLine;
-    if (/^CREATE\s+TRIGGER\b/i.test(current.trim())) inTrigger = true;
-    if (inTrigger) {
-      if (/\bEND\s*;\s*$/i.test(line)) {
-        statements.push(current.trim().replace(/;$/, ""));
-        current = "";
-        inTrigger = false;
-      }
-    } else if (line.endsWith(";")) {
-      statements.push(current.trim().replace(/;$/, ""));
-      current = "";
-    }
-  }
-  if (current.trim()) statements.push(current.trim().replace(/;$/, ""));
-  return statements;
-}
-
 describe("Worker storage optimizations (real local D1 + R2 + KV)", () => {
   const origin = "https://storage-perf.test";
   let platform: PlatformProxy<Env>;
@@ -434,14 +447,7 @@ describe("Worker storage optimizations (real local D1 + R2 + KV)", () => {
       persist: false,
       remoteBindings: false,
     });
-    const migrationsDir = new URL("../migrations/", import.meta.url);
-    const files = (await readdir(migrationsDir)).filter((f) => f.endsWith(".sql")).sort();
-    for (const file of files) {
-      const sql = await readFile(new URL(file, migrationsDir), "utf8");
-      for (const stmt of splitSqlStatements(sql)) {
-        await platform.env.DB.prepare(stmt).run();
-      }
-    }
+    await applyMigrations(platform.env.DB);
     env = {
       ...platform.env,
       AUTH_ORIGIN: origin,
@@ -577,6 +583,104 @@ describe("Worker storage optimizations (real local D1 + R2 + KV)", () => {
     expect(unpacked.assets["img-1"].dataBase64).toBe(imageB64);
   });
 
+  it("rejects an older index batch after a new save, including same-revision token reuse and backlinks", async () => {
+    const owner = "index-race";
+    const mapId = crypto.randomUUID();
+    const oldTarget = crypto.randomUUID();
+    const target = crypto.randomUUID();
+    const oldDoc = buildRichDocument("Earlier Alpha", 168);
+    const newDoc = buildRichDocument("Current Beta", 1);
+    oldDoc.sheets[0].rootTopic.href = { kind: "mapTopic", mapId: oldTarget, target: "topic" };
+    newDoc.sheets[0].rootTopic.href = { kind: "mapTopic", mapId: target, target: "topic" };
+    const save = (doc: MindmapDocument, revision: number) => handleDraft(new Request(`${origin}/api/mindmaps/${mapId}`, {
+      method: "PUT", headers: { Origin: origin, [OWNER_HEADER]: owner, "Content-Type": "application/json", "If-Match": JSON.stringify(String(revision)) },
+      body: JSON.stringify(doc),
+    }), env, owner, mapId);
+    expect((await save(oldDoc, 0)).status).toBe(200);
+    const saveToken = await env.DB.prepare("SELECT save_token FROM mindmaps WHERE id = ?").bind(mapId).first<string>("save_token");
+    expect(saveToken).toBeTruthy();
+    await env.DB.prepare("DELETE FROM mindmap_topic_index WHERE mindmap_id = ?").bind(mapId).run();
+    let advanced = false;
+    const delayed = new Proxy(env.DB, {
+      get(database, key) {
+        if (key === "batch") return async (statements: D1PreparedStatement[]) => {
+          if (!advanced) {
+            advanced = true;
+            expect((await save(newDoc, 1)).status).toBe(200);
+          }
+          return database.batch(statements);
+        };
+        return key === "prepare" ? database.prepare.bind(database) : Reflect.get(database, key);
+      },
+    });
+    const stale = { revision: 1, saveToken, force: true };
+    await syncKnowledgeIndex(delayed, mapId, oldDoc, stale);
+    expect(advanced).toBe(true);
+    expect(await queryKnowledgeForSubject(env.DB, owner, "Current Beta", 1)).toHaveLength(1);
+    expect(await queryKnowledgeForSubject(env.DB, owner, "Earlier Alpha", 1)).toHaveLength(0);
+    await syncKnowledgeIndex(env.DB, mapId, oldDoc, { ...stale, revision: 2 });
+    expect((await env.DB.prepare("SELECT target_map_id FROM mindmap_cross_links WHERE source_map_id = ?").bind(mapId).all()).results)
+      .toEqual([{ target_map_id: target }]);
+    expect(await env.DB.prepare("SELECT text_index_revision FROM mindmaps WHERE id = ?").bind(mapId).first("text_index_revision")).toBe(2);
+    expect((await save(oldDoc, 2)).status).toBe(200);
+    expect((await save(oldDoc, 3)).status).toBe(200);
+    await syncKnowledgeIndex(env.DB, mapId, newDoc, { ...stale, revision: 4 });
+    expect(await queryKnowledgeForSubject(env.DB, owner, "Earlier Alpha", 1)).toHaveLength(1);
+    expect(await queryKnowledgeForSubject(env.DB, owner, "Current Beta", 1)).toHaveLength(0);
+    expect(await env.DB.prepare("SELECT target_map_id FROM mindmap_cross_links WHERE source_map_id = ?").bind(mapId).first("target_map_id")).toBe(oldTarget);
+    expect(await env.DB.prepare("SELECT text_index_revision FROM mindmaps WHERE id = ?").bind(mapId).first("text_index_revision")).toBe(4);
+  });
+
+  it("retries a failed index publication even with a non-null old hash and rolls back partial rows", async () => {
+    const owner = "index-retry";
+    const mapId = crypto.randomUUID();
+    const doc = buildRichDocument("Recoverable Atlas", 40);
+    const local = { ...env, CONTENT_BUCKET: undefined, PUBLIC_LINKS_KV: undefined };
+    await env.DB.prepare("INSERT INTO mindmaps (id, owner, title, revision, document, text_index_hash) VALUES (?, ?, 'Atlas', 2, ?, 'old')")
+      .bind(mapId, owner, JSON.stringify(doc)).run();
+    await env.DB.prepare(`CREATE TRIGGER fail_index BEFORE INSERT ON mindmap_topic_index WHEN NEW.topic_id = 'topic-30'
+      BEGIN SELECT RAISE(ABORT, 'fixture index failure'); END`).run();
+    try {
+      expect((await runMaintenance(local)).failedKnowledgeMaps).toBeGreaterThan(0);
+      expect(await env.DB.prepare("SELECT count(*) AS total FROM mindmap_topic_index WHERE mindmap_id = ?").bind(mapId).first("total")).toBe(0);
+    } finally {
+      await env.DB.prepare("DROP TRIGGER fail_index").run();
+    }
+    await runMaintenance(local);
+    expect(await queryKnowledgeForSubject(env.DB, owner, "Recoverable Atlas", 1)).toHaveLength(1);
+  });
+
+  it("upgrades 0031 and rotates past a full batch of broken legacy maps without losing old hashes", async () => {
+    const previous = await getPlatformProxy<Env>({
+      configPath: fileURLToPath(new URL("./fixtures/wrangler.jsonc", import.meta.url)), persist: false, remoteBindings: false,
+    });
+    try {
+      const database = previous.env.DB;
+      await applyMigrations(database, 1, 31);
+      const owner = "legacy-index";
+      const valid = crypto.randomUUID();
+      const insert = database.prepare(`INSERT INTO mindmaps (id, owner, title, revision, document, text_index_hash, updated_at)
+        VALUES (?, ?, 'Original', 3, ?, 'legacy', ?)`);
+      await database.batch([
+        ...Array.from({ length: 20 }, () => insert.bind(crypto.randomUUID(), owner, "blob:" + "1".repeat(64), "2026-01-01T00:00:00Z")),
+        insert.bind(valid, owner, JSON.stringify(buildRichDocument("Waiting Atlas", 1)), "2026-01-02T00:00:00Z"),
+      ]);
+      await applyMigrations(database, 32);
+      const read = () => database.prepare(`SELECT revision, text_index_hash, text_index_revision, review_revision
+        FROM mindmaps WHERE id = ?`).bind(valid).first();
+      expect(await read()).toEqual({ revision: 3, text_index_hash: "legacy", text_index_revision: 0, review_revision: 0 });
+      const first = await runMaintenance(previous.env);
+      expect(first).toMatchObject({ failedKnowledgeMaps: 20, reconciledKnowledgeMaps: 0, pendingKnowledgeMaps: 21, oldestPendingUpdate: "2026-01-01T00:00:00Z" });
+      const second = await runMaintenance(previous.env);
+      expect(second).toMatchObject({ pendingKnowledgeMaps: 20, reconciledKnowledgeMaps: 1 });
+      expect(await read()).toMatchObject({ revision: 3, text_index_revision: 3 });
+      expect(await queryKnowledgeForSubject(database, owner, "Waiting Atlas", 1)).toHaveLength(1);
+      expect((await runMaintenance(previous.env)).reconciledKnowledgeMaps).toBe(0);
+    } finally {
+      await previous.dispose();
+    }
+  }, 30_000);
+
   it("parallelizes syncKnowledgeIndex hashing and eliminates short-token multi-batch LIKE query storms", async () => {
     const owner = "kb-perf-owner";
     const mapId = crypto.randomUUID();
@@ -585,7 +689,7 @@ describe("Worker storage optimizations (real local D1 + R2 + KV)", () => {
       .bind(mapId, owner).run();
 
     const syncStart = performance.now();
-    const syncRes = await syncKnowledgeIndex(env.DB, mapId, bigDoc);
+    const syncRes = await syncKnowledgeIndex(env.DB, mapId, bigDoc, { revision: 1, saveToken: null });
     const syncMs = performance.now() - syncStart;
     expect(syncRes.skipped).toBe(false);
     expect(syncRes.inserted).toBe(500);

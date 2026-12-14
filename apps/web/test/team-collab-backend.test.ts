@@ -1,4 +1,4 @@
-import { readdir, readFile } from "node:fs/promises";
+import { applyMigrations } from "./fixtures/migrations.js";
 import { fileURLToPath } from "node:url";
 import { SignJWT } from "jose";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -13,30 +13,6 @@ const origin = "https://team-collab.test";
 const sessionSecret = "test-only-team-collab-session-secret-32-bytes";
 let platform: PlatformProxy<Env>;
 let env: Env;
-
-function splitSql(sql: string): string[] {
-  const out: string[] = [];
-  let current = "";
-  let inTrigger = false;
-  for (const rawLine of sql.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line || line.startsWith("--")) continue;
-    current = current ? `${current}\n${rawLine}` : rawLine;
-    if (/^CREATE\s+TRIGGER\b/i.test(current.trim())) inTrigger = true;
-    if (inTrigger) {
-      if (/\bEND\s*;\s*$/i.test(line)) {
-        out.push(current.trim().replace(/;$/, ""));
-        current = "";
-        inTrigger = false;
-      }
-    } else if (line.endsWith(";")) {
-      out.push(current.trim().replace(/;$/, ""));
-      current = "";
-    }
-  }
-  if (current.trim()) out.push(current.trim().replace(/;$/, ""));
-  return out;
-}
 
 async function signCookie(sub: string, email = `${sub}@example.test`): Promise<string> {
   const now = Math.floor(Date.now() / 1000);
@@ -90,14 +66,7 @@ beforeAll(async () => {
     persist: false,
     remoteBindings: false,
   });
-  const migrationsDir = fileURLToPath(new URL("../migrations/", import.meta.url));
-  const files = (await readdir(migrationsDir)).filter((name) => name.endsWith(".sql")).sort();
-  for (const name of files) {
-    const sql = await readFile(new URL(`../migrations/${name}`, import.meta.url), "utf8");
-    for (const stmt of splitSql(sql)) {
-      await platform.env.DB.prepare(stmt).run();
-    }
-  }
+  await applyMigrations(platform.env.DB);
   env = {
     ...platform.env,
     AUTH_ORIGIN: origin,
@@ -437,6 +406,50 @@ describe("Production Team Collaboration Worker APIs (D1 end-to-end)", () => {
       updateB64: "AAAA",
     }, { [OWNER_HEADER]: bob });
     expect(blockedEdit.status).toBe(403);
+  });
+
+  it("signals swapped resolutions even when counts and the latest edit did not change", async () => {
+    const owner = "resolution-swap";
+    const cookie = await signCookie(owner);
+    const headers = { [OWNER_HEADER]: owner };
+    const { mapId, sheetId, rootId } = await createMap(owner, cookie, "Review revision");
+    const other = await createMap(owner, cookie, "Separate map");
+    const revision = (id: string) => env.DB.prepare("SELECT review_revision FROM mindmaps WHERE id = ?").bind(id).first("review_revision");
+    const otherBefore = await revision(other.mapId);
+    const path = `mindmaps/${mapId}`;
+    const poll = async () => (await (await api(path + "/collab", "GET", cookie, undefined, headers)).json() as { meta: CollabSyncMeta }).meta;
+    const create = async (body: string) => (await (await api(path + "/comments", "POST", cookie, { sheetId, topicId: rootId, body }, headers)).json() as { id: number }).id;
+    const resolve = async (id: number, resolved: boolean) => {
+      expect((await api(`${path}/comments/${id}`, "PATCH", cookie, { resolved }, headers)).status).toBe(200);
+    };
+    const first = await create("one");
+    const second = await create("two");
+    await resolve(first, true);
+    const before = await poll();
+    await resolve(first, false);
+    await resolve(second, true);
+    const after = await poll();
+    expect(after).toEqual({ ...before, reviewRevision: expect.any(Number) });
+    expect(after.reviewRevision).toBeGreaterThan(before.reviewRevision);
+    expect(await poll()).toEqual(after);
+    await env.DB.prepare("INSERT INTO mindmap_review_replies (thread_id, body, author) VALUES (?, 'body', 'test')").bind(first).run();
+    const reply = await poll();
+    await env.DB.prepare("UPDATE mindmap_review_replies SET body = 'edited' WHERE thread_id = ?").bind(first).run();
+    const edited = await poll();
+    expect(edited.reviewRevision).toBeGreaterThan(reply.reviewRevision);
+    await env.DB.prepare("DELETE FROM mindmap_review_replies WHERE thread_id = ?").bind(first).run();
+    const removed = await poll();
+    expect(removed.reviewRevision).toBeGreaterThan(edited.reviewRevision);
+    expect((await api(path + "/comments/read", "POST", cookie, undefined, headers)).status).toBe(200);
+    expect((await poll()).reviewRevision).toBe(removed.reviewRevision);
+    await expect(env.DB.batch([
+      env.DB.prepare("DELETE FROM mindmap_review_threads WHERE id = ?").bind(first),
+      env.DB.prepare("UPDATE mindmaps SET revision = 0 WHERE id = ?").bind(mapId),
+    ])).rejects.toThrow(/constraint/i);
+    expect(await revision(mapId)).toBe(removed.reviewRevision);
+    await env.DB.prepare("DELETE FROM mindmap_review_threads WHERE id = ?").bind(first).run();
+    expect((await poll()).reviewRevision).toBeGreaterThan(removed.reviewRevision);
+    expect(await revision(other.mapId)).toBe(otherBefore);
   });
 
   it("supports comment edit/delete lifecycle with atomic mention updates and /api/notifications inbox + mark read", async () => {

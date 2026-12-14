@@ -6,7 +6,7 @@ import { packDocument, unpackDocument, writeDocumentStorage } from "./document-s
 import { HttpError, json, readJson, requireOrigin } from "./http.js";
 import { syncKnowledgeIndex } from "./knowledge.js";
 import { resolveEmailForSubject } from "./notifications.js";
-import { accessibleMindmapsListSql, database, mindmapPermission, visibleMindmap, workspaceRole, type Access } from "./permissions.js";
+import { accessibleMindmapSummarySql, accessibleMindmapsListSql, database, mindmapPermission, visibleMindmap, workspaceRole, type Access } from "./permissions.js";
 import { invalidatePublicLinkKv } from "./public-links.js";
 import { workspaceTemplates } from "./workspace-templates.js";
 
@@ -74,6 +74,16 @@ type RawInboxInvite = {
   expiresAt: number;
   name: string;
 };
+
+export async function handleMindmapSummary(request: Request, env: Env, subject: string | undefined, id: string) {
+  if (request.method !== "GET") return json({ error: "请求方法不支持。" }, 405, [], { Allow: "GET" });
+  if (!subject) throw new HttpError(401, "登录已过期，请重新登录后同步。");
+  if (request.headers.get(OWNER_HEADER) !== subject) throw new HttpError(403, "账号已切换，请刷新页面后重试。");
+  if (!MAP_ID.test(id)) throw new HttpError(400, "导图 ID 无效。");
+  const row = await database(env).prepare(accessibleMindmapSummarySql).bind(subject, id).first<RawBootstrapMap>();
+  if (!row) throw new HttpError(404, "导图不存在或无权访问。");
+  return json({ ...row, shared: Boolean(row.shared) });
+}
 
 export async function handleWorkspaceBootstrap(
   request: Request,
@@ -213,7 +223,7 @@ export async function handleDuplicateMindmap(
   }
 
   await Promise.all([
-    syncKnowledgeIndex(db, newId, doc).catch(() => {}),
+    syncKnowledgeIndex(db, newId, doc, { revision: 1, saveToken }).catch(() => console.warn(JSON.stringify({ event: "knowledge_index_pending" }))),
     recordActivity(db, {
       workspaceId: resolvedWorkspaceId,
       mindmapId: newId,

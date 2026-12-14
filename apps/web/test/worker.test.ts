@@ -1,4 +1,5 @@
 import { readFile } from "node:fs/promises";
+import { applyMigrations } from "./fixtures/migrations.js";
 import { randomBytes } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -59,139 +60,12 @@ beforeAll(async () => {
   const legacyDocument = getTemplate("blank-organic").create();
   await platform.env.DB.prepare("INSERT INTO account_drafts (owner, revision, document) VALUES (?, ?, ?)")
     .bind("legacy", 3, JSON.stringify(legacyDocument)).run();
-  const mindmapsMigration = await readFile(new URL("../migrations/0002_mindmaps.sql", import.meta.url), "utf8");
-  for (const statement of mindmapsMigration.split(";").map((part) => part.trim()).filter(Boolean)) {
-    await platform.env.DB.prepare(statement).run();
-  }
-  const cleanupMigration = await readFile(new URL("../migrations/0003_remove_account_drafts.sql", import.meta.url), "utf8");
-  await platform.env.DB.prepare(cleanupMigration).run();
-  const collaborationMigration = await readFile(new URL("../migrations/0004_collaboration.sql", import.meta.url), "utf8");
-  for (const statement of collaborationMigration.split(";").map((part) => part.trim()).filter(Boolean)) {
-    await platform.env.DB.prepare(statement).run();
-  }
-  const aiUsageMigration = await readFile(new URL("../migrations/0005_ai_usage.sql", import.meta.url), "utf8");
-  for (const statement of aiUsageMigration.split(";").map((part) => part.trim()).filter(Boolean)) {
-    await platform.env.DB.prepare(statement).run();
-  }
-  const revisionsMigration = await readFile(new URL("../migrations/0006_mindmap_revisions.sql", import.meta.url), "utf8");
-  for (const statement of revisionsMigration.split(";").map((part) => part.trim()).filter(Boolean)) {
-    await platform.env.DB.prepare(statement).run();
-  }
-  const collabMigration = await readFile(new URL("../migrations/0007_mindmap_collab.sql", import.meta.url), "utf8");
-  for (const statement of collabMigration.split(";").map((part) => part.trim()).filter(Boolean)) {
-    await platform.env.DB.prepare(statement).run();
-  }
-  const aiChatMigration = await readFile(new URL("../migrations/0008_ai_chat.sql", import.meta.url), "utf8");
-  for (const statement of aiChatMigration.split(";").map((part) => part.trim()).filter(Boolean)) {
-    await platform.env.DB.prepare(statement).run();
-  }
-  const sidebarMigration = await readFile(new URL("../migrations/0009_workspace_sidebar_orders.sql", import.meta.url), "utf8");
-  await platform.env.DB.prepare(sidebarMigration).run();
+  await applyMigrations(platform.env.DB, 2, 9);
   const legacyOrder = JSON.stringify(["shared", "personal"]);
   await platform.env.DB.prepare("INSERT INTO workspace_sidebar_orders (subject, space_order) VALUES (?, ?)").bind("legacy", legacyOrder).run();
-  const blocksMigration = await readFile(new URL("../migrations/0010_mindmap_document_blocks.sql", import.meta.url), "utf8");
-  for (const statement of blocksMigration.split(";").map((part) => part.trim()).filter(Boolean)) {
-    await platform.env.DB.prepare(statement).run();
-  }
-  await platform.env.DB.prepare(await readFile(new URL("../migrations/0011_public_view_links.sql", import.meta.url), "utf8")).run();
-  const reviewsMigration = await readFile(new URL("../migrations/0012_node_reviews.sql", import.meta.url), "utf8");
-  for (const statement of reviewsMigration.split(";").map((part) => part.trim()).filter(Boolean)) {
-    await platform.env.DB.prepare(statement).run();
-  }
-  const checkpoints = await readFile(new URL("../migrations/0013_live_checkpoints.sql", import.meta.url), "utf8");
-  for (const statement of checkpoints.split(";").map((part) => part.trim()).filter(Boolean)) await platform.env.DB.prepare(statement).run();
-  const templatesMigration = await readFile(new URL("../migrations/0014_workspace_templates.sql", import.meta.url), "utf8");
-  for (const statement of templatesMigration.split(";").map((part) => part.trim()).filter(Boolean)) {
-    await platform.env.DB.prepare(statement).run();
-  }
-  const memberEmailsMigration = await readFile(new URL("../migrations/0015_member_emails.sql", import.meta.url), "utf8");
-  for (const statement of memberEmailsMigration.split(";").map((part) => part.trim()).filter(Boolean)) {
-    await platform.env.DB.prepare(statement).run();
-  }
-  const collabRoomIndex = await readFile(new URL("../migrations/0016_collab_room_index.sql", import.meta.url), "utf8");
-  for (const statement of collabRoomIndex.split(";").map((part) => part.trim()).filter(Boolean)) {
-    await platform.env.DB.prepare(statement).run();
-  }
-  const directInvitesMigration = await readFile(new URL("../migrations/0017_direct_invites.sql", import.meta.url), "utf8");
-  for (const statement of directInvitesMigration.split(";").map((part) => part.trim()).filter(Boolean)) {
-    await platform.env.DB.prepare(statement).run();
-  }
-  const indexesMigration = await readFile(new URL("../migrations/0018_indexes_and_constraints.sql", import.meta.url), "utf8");
-  for (const statement of indexesMigration.split(";").map((part) => part.trim()).filter(Boolean)) {
-    await platform.env.DB.prepare(statement).run();
-  }
-  const trashMilestonesMigration = await readFile(new URL("../migrations/0019_trash_and_milestones.sql", import.meta.url), "utf8");
-  for (const statement of trashMilestonesMigration.split(";").map((part) => part.trim()).filter(Boolean)) {
-    await platform.env.DB.prepare(statement).run();
-  }
-  const apiTokensMigration = await readFile(new URL("../migrations/0020_api_tokens.sql", import.meta.url), "utf8");
-  for (const statement of apiTokensMigration.split(";").map((part) => part.trim()).filter(Boolean)) {
-    await platform.env.DB.prepare(statement).run();
-  }
-  const knowledgeMigration = await readFile(new URL("../migrations/0021_knowledge_index_and_links.sql", import.meta.url), "utf8");
-  for (const statement of knowledgeMigration.split(";").map((part) => part.trim()).filter(Boolean)) {
-    await platform.env.DB.prepare(statement).run();
-  }
-  const mediaMigration = await readFile(new URL("../migrations/0022_media_assets.sql", import.meta.url), "utf8");
-  for (const statement of mediaMigration.split(";").map((part) => part.trim()).filter(Boolean)) {
-    await platform.env.DB.prepare(statement).run();
-  }
-  const publicControlsMigration = await readFile(new URL("../migrations/0023_public_link_controls.sql", import.meta.url), "utf8");
-  for (const statement of publicControlsMigration.split(";").map((part) => part.trim()).filter(Boolean)) {
-    await platform.env.DB.prepare(statement).run();
-  }
-  const presenceReviewsMigration = await readFile(new URL("../migrations/0024_review_notifications_and_presence.sql", import.meta.url), "utf8");
-  for (const statement of presenceReviewsMigration.split(";").map((part) => part.trim()).filter(Boolean)) {
-    await platform.env.DB.prepare(statement).run();
-  }
-  const plansMigration = await readFile(new URL("../migrations/0025_account_plans.sql", import.meta.url), "utf8");
-  for (const statement of plansMigration.split(";").map((part) => part.trim()).filter(Boolean)) {
-    await platform.env.DB.prepare(statement).run();
-  }
+  await applyMigrations(platform.env.DB, 10, 25);
   await platform.env.DB.prepare("INSERT INTO ai_usage_daily (bucket_key, day_utc, tier, request_count) VALUES ('voice:user:legacy', '2026-12-01', 'free', 3), ('voice:app', '2026-12-01', 'free', 3), ('sub:keep-me', '2026-12-01', 'pro', 2), ('search:tavily', '2026-12-01', 'pro', 4)").run();
-  const cleanupMediaVoiceMigration = await readFile(new URL("../migrations/0026_cleanup_media_and_voice.sql", import.meta.url), "utf8");
-  for (const statement of cleanupMediaVoiceMigration.split(";").map((part) => part.trim()).filter(Boolean)) {
-    await platform.env.DB.prepare(statement).run();
-  }
-  const storagePerfMigration = await readFile(new URL("../migrations/0027_storage_perf_and_reliability.sql", import.meta.url), "utf8");
-  const splitSql = (sql: string): string[] => {
-    const out: string[] = [];
-    let current = "";
-    let inTrigger = false;
-    for (const rawLine of sql.split(/\r?\n/)) {
-      const line = rawLine.trim();
-      if (!line || line.startsWith("--")) continue;
-      current = current ? `${current}\n${rawLine}` : rawLine;
-      if (/^CREATE\s+TRIGGER\b/i.test(current.trim())) inTrigger = true;
-      if (inTrigger) {
-        if (/\bEND\s*;\s*$/i.test(line)) {
-          out.push(current.trim().replace(/;$/, ""));
-          current = "";
-          inTrigger = false;
-        }
-      } else if (line.endsWith(";")) {
-        out.push(current.trim().replace(/;$/, ""));
-        current = "";
-      }
-    }
-    if (current.trim()) out.push(current.trim().replace(/;$/, ""));
-    return out;
-  };
-  for (const statement of splitSql(storagePerfMigration)) {
-    await platform.env.DB.prepare(statement).run();
-  }
-  const maintenanceIndexesMigration = await readFile(new URL("../migrations/0028_maintenance_indexes.sql", import.meta.url), "utf8");
-  for (const statement of splitSql(maintenanceIndexesMigration)) {
-    await platform.env.DB.prepare(statement).run();
-  }
-  const teamCollabMigration = await readFile(new URL("../migrations/0030_team_collab_activity_and_author_email.sql", import.meta.url), "utf8");
-  for (const statement of splitSql(teamCollabMigration)) {
-    await platform.env.DB.prepare(statement).run();
-  }
-  const publicDisclosureMigration = await readFile(new URL("../migrations/0031_public_disclosure_and_copy.sql", import.meta.url), "utf8");
-  for (const statement of splitSql(publicDisclosureMigration)) {
-    await platform.env.DB.prepare(statement).run();
-  }
+  await applyMigrations(platform.env.DB, 26);
   expect(await platform.env.DB.prepare("SELECT COUNT(*) AS count FROM ai_usage_daily WHERE bucket_key LIKE 'voice:%'").first<number>("count")).toBe(0);
   expect(await platform.env.DB.prepare("SELECT request_count FROM ai_usage_daily WHERE bucket_key = 'sub:keep-me' AND day_utc = '2026-12-01'").first<number>("request_count")).toBe(2);
   expect(await platform.env.DB.prepare("SELECT request_count FROM ai_usage_daily WHERE bucket_key = 'search:tavily' AND day_utc = '2026-12-01'").first<number>("request_count")).toBe(4);

@@ -31,6 +31,9 @@ export interface MaintenanceReport {
   offloadedD1BlobsToR2: number;
   migratedLegacyMaps: number;
   reconciledKnowledgeMaps: number;
+  failedKnowledgeMaps: number;
+  pendingKnowledgeMaps: number;
+  oldestPendingUpdate: string | null;
   backupKey: string | null;
 }
 
@@ -65,6 +68,9 @@ export async function runMaintenance(
     offloadedD1BlobsToR2: 0,
     migratedLegacyMaps: 0,
     reconciledKnowledgeMaps: 0,
+    failedKnowledgeMaps: 0,
+    pendingKnowledgeMaps: 0,
+    oldestPendingUpdate: null,
     backupKey: null,
   };
 
@@ -210,23 +216,38 @@ export async function runMaintenance(
     }
   }
 
-  // 6. Reconcile active maps missing a knowledge index hash (legacy maps or previously interrupted syncs).
   const unindexed = await db.prepare(`
-    SELECT id, document
+    SELECT id, revision, save_token AS saveToken, document
     FROM mindmaps
-    WHERE deleted_at IS NULL AND text_index_hash IS NULL
-    ORDER BY updated_at DESC
+    WHERE deleted_at IS NULL AND (text_index_revision <> revision OR text_index_hash IS NULL)
+    ORDER BY text_index_attempted_at, updated_at, id
     LIMIT 20
-  `).all<{ id: string; document: string }>();
+  `).all<{ id: string; revision: number; saveToken: string | null; document: string }>();
 
   for (const row of unindexed.results) {
     try {
       const doc = await unpackDocument(env, db, row.id, row.document);
-      await syncKnowledgeIndex(db, row.id, doc, { force: true });
-      report.reconciledKnowledgeMaps += 1;
+      const result = await syncKnowledgeIndex(db, row.id, doc, {
+        revision: row.revision, saveToken: row.saveToken, force: true,
+      });
+      if (!result.skipped) report.reconciledKnowledgeMaps += 1;
     } catch {
-      // Best-effort reconciliation.
+      await db.prepare(`
+        UPDATE mindmaps SET text_index_attempted_at = ?
+        WHERE id = ? AND revision = ? AND save_token IS ? AND deleted_at IS NULL
+          AND (text_index_revision <> revision OR text_index_hash IS NULL)
+      `).bind(nowMs, row.id, row.revision, row.saveToken).run();
+      report.failedKnowledgeMaps += 1;
     }
+  }
+
+  const backlog = await db.prepare(`
+    SELECT COUNT(*) AS pending, MIN(updated_at) AS oldest FROM mindmaps
+    WHERE deleted_at IS NULL AND (text_index_revision <> revision OR text_index_hash IS NULL)
+  `).first<{ pending: number; oldest: string | null }>();
+  if (backlog) {
+    report.pendingKnowledgeMaps = backlog.pending;
+    report.oldestPendingUpdate = backlog.oldest;
   }
 
   // 7. Write a daily compressed logical metadata backup to R2 using paginated streaming gzip
