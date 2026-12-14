@@ -1,5 +1,5 @@
 import { createRemoteJWKSet, errors, jwtVerify, SignJWT } from "jose";
-import { LOGIN_ACTION, type AuthUser, type LoginChallenge, type Session } from "../src/auth/shared.js";
+import { LOGIN_ACTION, SESSION_TTL_SECONDS as sessionTtl, type AuthUser, type LoginChallenge, type Session } from "../src/auth/shared.js";
 import { handleAi } from "./ai.js";
 import { handleAiChat } from "./ai-chat.js";
 import { handleMindmapActivity, handleWorkspaceActivity } from "./activity.js";
@@ -25,8 +25,6 @@ const googleKeys = createRemoteJWKSet(new URL("https://www.googleapis.com/oauth2
 const challengeCookie = "__Host-loomind-login";
 const sessionCookie = "__Host-loomind-session";
 const challengeTtl = 10 * 60;
-export const SESSION_TTL_SECONDS = 7 * 24 * 60 * 60;
-const sessionTtl = SESSION_TTL_SECONDS;
 const guest: Session = { user: null, expiresAt: null };
 
 function cookie(name: string, value = "", maxAge = 0) {

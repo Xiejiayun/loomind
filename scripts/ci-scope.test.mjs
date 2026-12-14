@@ -6,6 +6,60 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { classifyCiScope, getPullRequestChangedFiles, isDeployRelevantPath, isDocsOnlyPath } from "./ci-scope.mjs";
 
+test("MCP runs after its built dependencies without requiring packaging for a script-only PR", () => {
+  for (const file of ["scripts/loomind-mcp.mjs", "scripts/loomind-mcp.test.mjs", "scripts/ci-scope.mjs"]) {
+    const scope = classifyCiScope([file]);
+    assert.equal(scope.runMcpTests, true, file);
+    assert.equal(scope.runBuildSdk, false, file);
+    assert.equal(scope.runPackageCheck, false, file);
+  }
+  for (const file of ["packages/core/src/index.ts", "packages/ai/src/mcp/server.ts", "packages/ai/package.json", "scripts/build-ci.mjs", ".github/workflows/ci.yml", "pnpm-lock.yaml"]) {
+    const scope = classifyCiScope([file]);
+    assert.equal(scope.runMcpTests, true, file);
+    assert.equal(scope.runBuildSdk, true, file);
+  }
+  for (const file of ["README.md", "apps/web/src/App.tsx", "evals/ai-intent/eval.test.mjs"]) {
+    assert.equal(classifyCiScope([file]).runMcpTests, false, file);
+  }
+  assert.equal(classifyCiScope([]).runMcpTests, true);
+  assert.equal(classifyCiScope([], { eventName: "workflow_call", skipPackageCheck: true }).runMcpTests, true);
+
+  const workflow = readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8");
+  const mcpCommand = "node --test scripts/loomind-mcp.test.mjs";
+  assert.equal(workflow.split("scripts/loomind-mcp.test.mjs").length, 2);
+  for (const command of ["pnpm run build:ci", "pnpm --filter @loomind/core build && pnpm --filter @loomind/ai build"]) {
+    assert.ok(workflow.indexOf(command) >= 0 && workflow.indexOf(command) < workflow.indexOf(mcpCommand));
+  }
+  assert.match(workflow, /run_eval_tests == 'true' \|\| steps\.scope\.outputs\.run_mcp_tests == 'true'\).*run_build_sdk != 'true'/);
+  assert.match(workflow, /run_mcp_tests == 'true'\s+run: node --test scripts\/loomind-mcp\.test\.mjs/);
+});
+
+test("local tool and config changes run port tests without forcing package builds", () => {
+  for (const file of ["scripts/local-ports.mjs", "scripts/local-ports.test.mjs", "apps/web/scripts/local-worker.mjs", "apps/web/vite.config.ts", "apps/web/package.json", "playwright.config.ts", "playwright.pitch-charts.config.ts"]) {
+    const scope = classifyCiScope([file]);
+    assert.equal(scope.runScriptTests, true, file);
+    assert.equal(scope.runBuildSdk, false, file);
+  }
+  const workflow = readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8");
+  assert.match(workflow, /node --test[^\n]+scripts\/local-ports\.test\.mjs/);
+});
+
+test("manual E2E verifies both desktop chart projects alongside the mobile shards", () => {
+  const file = ".github/workflows/e2e-manual.yml";
+  const scope = classifyCiScope([file]);
+  assert.equal(scope.runScriptTests, true);
+  assert.equal(scope.runBuildSdk, false);
+  assert.equal(scope.deployRelevant, false);
+  const workflow = readFileSync(new URL(`../${file}`, import.meta.url), "utf8");
+  assert.deepEqual(Array.from(workflow.matchAll(/- shard: (\d+)/g), ([, shard]) => Number(shard)), [1, 2, 3, 4, 5, 6, 7, 8]);
+  assert.deepEqual(Array.from(workflow.matchAll(/- desktop: (\S+)/g), ([, project]) => project), ["chromium-desktop", "webkit-desktop"]);
+  assert.match(workflow, /if: matrix\.shard\s+run: pnpm exec playwright test --shard=\$\{\{ matrix\.shard \}\}\/8/);
+  assert.match(workflow, /if: matrix\.desktop\s+run: pnpm exec playwright test --config playwright\.pitch-charts\.config\.ts --project=\$\{\{ matrix\.desktop \}\}/);
+  assert.ok(workflow.includes("browser-failure-shard-${{ matrix.shard || matrix.desktop }}-"));
+  assert.match(workflow, /needs: \[build, e2e\]/);
+  assert.match(workflow, /name: browser-failure-\$\{\{ github\.run_id \}\}[\s\S]*retention-days: 7/);
+});
+
 test("docs-only changes skip CI and are not deploy-relevant", () => {
   const scope = classifyCiScope(["README.md", "docs/DEPLOYMENT.md", "AGENTS.md", ".gitignore"]);
   assert.equal(scope.runCi, false);
@@ -207,6 +261,7 @@ test("getPullRequestChangedFiles does not treat single-parent HEAD as a merge co
   context.after(() => rmSync(repo, { recursive: true, force: true }));
   const git = (args) => execFileSync("git", args, { cwd: repo, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
   git(["init", "-q"]);
+  git(["config", "--local", "core.autocrlf", "false"]);
   git(["config", "user.name", "Test"]);
   git(["config", "user.email", "test@example.com"]);
   writeFileSync(join(repo, "code.ts"), "export const a = 1;\n");

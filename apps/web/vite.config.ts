@@ -3,6 +3,9 @@ import { dirname, join } from "node:path";
 import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
+import { resolveLocalPorts } from "../../scripts/local-ports.mjs";
+
+const { webPort, workerOrigin } = resolveLocalPorts();
 
 function resolveLoroWebPaths(): { webEntry: string; wasmUrlImport: string } {
   const requireFromWeb = createRequire(import.meta.url);
@@ -77,8 +80,8 @@ export default defineConfig({
     },
   },
   server: {
-    port: Number(process.env.LOOMIND_DEV_PORT ?? 5173),
+    port: webPort,
     strictPort: true,
-    proxy: { "/api": "http://127.0.0.1:8787" },
+    proxy: { "/api": workerOrigin },
   },
 });

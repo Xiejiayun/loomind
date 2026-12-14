@@ -52,13 +52,7 @@ test("createSerializedLineHandler executes pipelined async requests strictly in 
 test("createLocalDirBackend rejects path traversal/dot mapIds, increments revisions, and writes atomically", async (context) => {
   const dir = mkdtempSync(join(tmpdir(), "loomind-mcp-unit-"));
   context.after(() => rmSync(dir, { recursive: true, force: true }));
-  let deps;
-  try {
-    deps = await loadMcpDependencies();
-  } catch {
-    context.skip("Skipping dist-dependent MCP test because packages/core & packages/ai dist are not built yet");
-    return;
-  }
+  const deps = await loadMcpDependencies();
   const backend = createLocalDirBackend(dir, deps);
 
   for (const badId of ["", ".", "..", "../secret", "foo/bar", "foo:bar", ".hidden"]) {
@@ -92,12 +86,7 @@ test("createLocalDirBackend rejects path traversal/dot mapIds, increments revisi
 });
 
 test("scripts/loomind-mcp.mjs starts cleanly over stdio JSON-RPC", async (context) => {
-  try {
-    await loadMcpDependencies();
-  } catch {
-    context.skip("Skipping dist-dependent MCP CLI test because packages/core & packages/ai dist are not built yet");
-    return;
-  }
+  await loadMcpDependencies();
   const dir = mkdtempSync(join(tmpdir(), "loomind-mcp-cli-"));
   context.after(() => rmSync(dir, { recursive: true, force: true }));
 

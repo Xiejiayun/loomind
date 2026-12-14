@@ -1,6 +1,7 @@
 import { defineConfig } from "@playwright/test";
+import { resolveLocalPorts } from "./scripts/local-ports.mjs";
 
-const baseURL = "http://127.0.0.1:4197";
+const { previewOrigin: baseURL, previewPort } = resolveLocalPorts();
 
 export default defineConfig({
   testDir: "./apps/web/e2e",
@@ -14,9 +15,9 @@ export default defineConfig({
     { name: "webkit-390", use: { browserName: "webkit", viewport: { width: 390, height: 844 } } },
   ],
   webServer: {
-    command: "node node_modules/vite/bin/vite.js preview --host 127.0.0.1 --port 4197 --strictPort",
+    command: `node node_modules/vite/bin/vite.js preview --host 127.0.0.1 --port ${previewPort} --strictPort`,
     cwd: "./apps/web",
     url: baseURL,
-    reuseExistingServer: !process.env.CI,
+    reuseExistingServer: false,
   },
 });

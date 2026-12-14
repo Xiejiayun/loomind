@@ -23,6 +23,7 @@ jobs:
       run_build_sdk: ${{ steps.scope.outputs.run_build_sdk }}
       run_package_check: ${{ steps.scope.outputs.run_package_check }}
       run_script_tests: ${{ steps.scope.outputs.run_script_tests }}
+      run_mcp_tests: ${{ steps.scope.outputs.run_mcp_tests }}
       run_eval_tests: ${{ steps.scope.outputs.run_eval_tests }}
     steps:
       - name: Check out source
@@ -62,7 +63,7 @@ jobs:
 
       - name: Run CI & release script tests
         if: steps.scope.outputs.run_ci == 'true' && steps.scope.outputs.run_script_tests == 'true'
-        run: node --test scripts/build-ci.test.mjs scripts/npm-release.test.mjs scripts/ci-checks.test.mjs scripts/ci-scope.test.mjs scripts/loomind-mcp.test.mjs
+        run: node --test scripts/build-ci.test.mjs scripts/npm-release.test.mjs scripts/ci-checks.test.mjs scripts/ci-scope.test.mjs scripts/local-ports.test.mjs
 
       - name: Build & pack SDKs + web assets
         if: steps.scope.outputs.run_ci == 'true' && steps.scope.outputs.run_build_sdk == 'true'
@@ -72,9 +73,13 @@ jobs:
         if: steps.scope.outputs.run_ci == 'true' && steps.scope.outputs.run_build_sdk != 'true'
         run: pnpm --filter @mindmap/web run build:assets
 
-      - name: Build core and AI packages for offline intent evals
-        if: steps.scope.outputs.run_ci == 'true' && steps.scope.outputs.run_eval_tests == 'true' && steps.scope.outputs.run_build_sdk != 'true'
+      - name: Build core and AI packages for MCP or offline intent evals
+        if: steps.scope.outputs.run_ci == 'true' && (steps.scope.outputs.run_eval_tests == 'true' || steps.scope.outputs.run_mcp_tests == 'true') && steps.scope.outputs.run_build_sdk != 'true'
         run: pnpm --filter @loomind/core build && pnpm --filter @loomind/ai build
+
+      - name: Run MCP tests against built packages
+        if: steps.scope.outputs.run_ci == 'true' && steps.scope.outputs.run_mcp_tests == 'true'
+        run: node --test scripts/loomind-mcp.test.mjs
 
       - name: Run offline AI intent eval tests
         if: steps.scope.outputs.run_ci == 'true' && steps.scope.outputs.run_eval_tests == 'true'
