@@ -9,10 +9,12 @@ import {
   Gauge,
   Globe,
   LayoutGrid,
+  ListChecks,
   LogOut,
   Mail,
   Menu,
   PanelLeft,
+  Paperclip,
   Plus,
   Search,
   Sparkles,
@@ -23,7 +25,7 @@ import {
 } from "lucide-react";
 import type { MindmapDocument } from "@mindmap/core/model";
 import type { DecisionTaskEvent, InitialAiPayload } from "@mindmap/editor";
-import { createDecisionPilotJournal, type DecisionPilotJournal } from "./sources/pilot-journal.js";
+import { createDecisionPilotJournal } from "./sources/pilot-journal.js";
 import { PilotJournalPanel } from "./sources/PilotJournalPanel.js";
 import { sourcePreflightEvent } from "./sources/task-events.js";
 import { authRequest } from "./auth/session.js";
@@ -166,6 +168,7 @@ export function WorkspaceApp({ route, session, changeSession, theme, toggleTheme
   >(null);
   const [mcpDialogOpen, setMcpDialogOpen] = useState(false);
   const [planDialogOpen, setPlanDialogOpen] = useState(false);
+  const [pilotDialogOpen, setPilotDialogOpen] = useState(false);
   const [workspaceDialogOpen, setWorkspaceDialogOpen] = useState(false);
   const [renameSpaceTarget, setRenameSpaceTarget] = useState<WorkspaceSummary | null>(null);
   const [templateDialogOpen, setTemplateDialogOpen] = useState(false);
@@ -179,6 +182,14 @@ export function WorkspaceApp({ route, session, changeSession, theme, toggleTheme
   const importFileInputRef = useRef<HTMLInputElement>(null);
   const importTargetSpaceRef = useRef<string | null>(null);
   const pendingSourceSeedRef = useRef<{ key: string; mapId: string; document: MindmapDocument } | null>(null);
+
+  const pilotJournalLabel = locale.startsWith("zh") ? "本机任务日志" : "Local task journal";
+  const pilotDialogRef = useRef<HTMLDialogElement>(null);
+  const pilotOpenerRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    const node = pilotDialogRef.current;
+    if (pilotDialogOpen && node && !node.open) node.showModal();
+  }, [pilotDialogOpen]);
 
   const editorMatch = /^\/app\/mindmaps\/([^/]+)$/.exec(route.pathname);
   const mapId = editorMatch?.[1] ?? null;
@@ -729,6 +740,9 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
         <button type="button" className="lm-nav-item" onClick={() => { setMobileOpen(false); setPlanDialogOpen(true); }}>
           <Gauge size={14}/><span>{t.workspace.navPlanUsage}</span>
         </button>
+        <button ref={pilotOpenerRef} type="button" className="lm-nav-item" onClick={() => { setMobileOpen(false); setPilotDialogOpen(true); }}>
+          <ListChecks size={14}/><span>{pilotJournalLabel}</span>
+        </button>
       </nav>
 
       <div className="lm-sidebar-scroll">
@@ -880,8 +894,6 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
           ) : route.pathname === "/app" ? (
             <HomeComposerView
               owner={owner}
-              pilotJournal={pilotJournal}
-              pilotError={pilotError}
               theme={theme}
               activeWorkspaceId={activeWorkspaceId}
               viewAllPath={homeViewAllPath}
@@ -946,6 +958,25 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
       <Suspense fallback={null}>
         <PlanUsageDialog open={planDialogOpen} onClose={() => setPlanDialogOpen(false)}/>
       </Suspense>
+    )}
+    {pilotDialogOpen && (
+      <dialog
+        ref={pilotDialogRef}
+        className="lm-modal"
+        aria-label={pilotJournalLabel}
+        onClose={() => {
+          setPilotDialogOpen(false);
+          pilotOpenerRef.current?.focus();
+        }}
+      >
+        <div className="lm-modal-inner">
+          <div className="lm-modal-heading">
+            <h2>{pilotJournalLabel}</h2>
+            <button type="button" className="lm-secondary-button" onClick={() => pilotDialogRef.current?.close()}>{t.common.close}</button>
+          </div>
+          <PilotJournalPanel journal={pilotJournal} locale={locale} externalError={pilotError}/>
+        </div>
+      </dialog>
     )}
     {templateDialogOpen && (
       <Suspense fallback={null}>
@@ -1049,10 +1080,8 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
   </div>;
 }
 
-function HomeComposerView({ owner, pilotJournal, pilotError, theme, activeWorkspaceId, viewAllPath, workspaces, recentMaps, importingFile, onCreate, onImportFile, onOpenTemplates, onDeleteMap }: {
+function HomeComposerView({ owner, theme, activeWorkspaceId, viewAllPath, workspaces, recentMaps, importingFile, onCreate, onImportFile, onOpenTemplates, onDeleteMap }: {
   owner: string;
-  pilotJournal: DecisionPilotJournal;
-  pilotError: string;
   theme: UiTheme;
   activeWorkspaceId: string | null;
   viewAllPath: string;
@@ -1067,6 +1096,7 @@ function HomeComposerView({ owner, pilotJournal, pilotError, theme, activeWorksp
   const { locale, t } = useI18n();
   const writable = useMemo(() => workspaces.filter((space) => space.role !== "viewer"), [workspaces]);
   const [text, setText] = useState("");
+  const [sourcesOpen, setSourcesOpen] = useState(false);
   const [sourceDrafts, setSourceDrafts] = useState<NamedSourceDraft[]>([]);
   const [sourceMode, setSourceMode] = useState<"sources_only" | "sources_plus_web">("sources_only");
   const [workspaceId, setWorkspaceId] = useState<string | null>(() =>
@@ -1170,8 +1200,9 @@ function HomeComposerView({ owner, pilotJournal, pilotError, theme, activeWorksp
             placeholder={sourceDrafts.length ? t.sources.question : t.home.promptPlaceholder}
           />
 
-          <NamedSourcePanel drafts={sourceDrafts} onChange={setSourceDrafts} mode={sourceMode} onModeChange={setSourceMode} disabled={busy}/>
-          <PilotJournalPanel journal={pilotJournal} locale={locale} externalError={pilotError}/>
+          {sourcesOpen && (
+            <NamedSourcePanel drafts={sourceDrafts} onChange={setSourceDrafts} mode={sourceMode} onModeChange={setSourceMode} disabled={busy}/>
+          )}
 
           {parsedOutline && sourceDrafts.length === 0 && (
             <>
@@ -1243,6 +1274,7 @@ function HomeComposerView({ owner, pilotJournal, pilotError, theme, activeWorksp
                     setSourceDrafts((prev) =>
                       updateNamedSourceVideoUrl([...prev, withName], withName.sourceId, ytUrl),
                     );
+                    setSourcesOpen(true);
                   }}
                 >
                   {t.home.youtubeAttachTranscriptBtn}
@@ -1269,6 +1301,16 @@ function HomeComposerView({ owner, pilotJournal, pilotError, theme, activeWorksp
                   </select>
                 </label>
               )}
+              <button
+                type="button"
+                className={`lm-chip-select lm-composer-action-btn ${sourcesOpen || sourceDrafts.length > 0 ? "is-active" : ""}`}
+                disabled={busy}
+                aria-expanded={sourcesOpen}
+                onClick={() => setSourcesOpen((open) => !open)}
+              >
+                <Paperclip size={12} aria-hidden="true"/>
+                <span>{sourceDrafts.length > 0 ? `${t.sources.title} (${sourceDrafts.length})` : t.sources.title}</span>
+              </button>
               <button
                 type="button"
                 className="lm-chip-select lm-composer-action-btn"
