@@ -21,6 +21,21 @@
 
 ---
 
+## Local Agent & Human Review · 本地决策审阅
+
+Let a local MCP agent create drafts and propose changes. Compare the current and proposed maps, inspect sources, accept individual operations, recover a previous version and export a consistent decision pack. No Loomind account, hosted model or Worker is needed. **Existing maps are review-first by default**; legacy direct edits now require explicit direct mode and `baseVersion`.
+
+```sh
+pnpm install --frozen-lockfile
+node apps/web/scripts/build-local-agent.mjs
+node dist/loomind-agent/loomind-mcp.mjs config --dir .loomind-maps
+node dist/loomind-agent/loomind-mcp.mjs review --dir .loomind-maps
+```
+
+`config` prints a ready-to-copy stdio entry; it doesn't modify your client. Run `review` yourself in a separate terminal. **Keep its private URL out of the chat.** MCP Apps hosts can show an interactive read-only map inline; other clients get text and a temporary local preview. Only the private page has decision controls.
+
+[本地 Agent 接入与审阅指南 · Setup, example prompts, permissions and migration](docs/LOCAL_AGENT_REVIEW.md)
+
 ## Features
 
 ### 9 Professional Structures, Mixed Layouts & 14 Templates
