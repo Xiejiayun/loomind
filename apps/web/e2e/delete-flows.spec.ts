@@ -23,8 +23,10 @@ test("deletes mind maps from home recent cards, sidebar, editor toolbar, and pur
     [spaceMapId, documentFromTopic("Editor Map")],
   ]);
 
-  await page.route("**/api/workspaces", (route) => route.fulfill({
-    json: [{ id: spaceId, name: "Product Space", role: "owner", memberCount: 0, createdAt: "2026-12-01T00:00:00.000Z" }],
+  const workspaces = [{ id: spaceId, name: "Product Space", role: "owner", memberCount: 0, createdAt: "2026-12-01T00:00:00.000Z" }];
+  await page.route("**/api/workspaces", (route) => route.fulfill({ json: workspaces }));
+  await page.route("**/api/workspace/bootstrap", (route) => route.fulfill({
+    json: { maps: [...maps.values()].filter((map) => !map.deletedAt), workspaces, order: [spaceId], inboxInvites: [] },
   }));
 
   await page.route("**/api/mindmaps**", async (route) => {
@@ -140,17 +142,24 @@ test("deletes owned workspaces (with optional trashOwnedMaps) and leaves joined 
   const deleteRequests: Array<{ id: string; trashOwnedMaps: boolean }> = [];
   const leaveRequests: string[] = [];
 
+  const workspaces = [
+    { id: ownedKeepId, name: "Keep Maps Space", role: "owner", memberCount: 0, createdAt: "2026-12-03T00:00:00.000Z" },
+    { id: ownedTrashId, name: "Trash Maps Space", role: "owner", memberCount: 0, createdAt: "2026-12-02T00:00:00.000Z" },
+    { id: joinedId, name: "Joined Space", role: "editor", memberCount: 3, createdAt: "2026-12-01T00:00:00.000Z" },
+  ];
+  const maps = [
+    { id: mapInKeep, title: "Kept Map", workspaceId: ownedKeepId, access: "owner", updatedAt: "2026-12-06T12:00:00.000Z" },
+    { id: mapInTrash, title: "Trashed With Space", workspaceId: ownedTrashId, access: "owner", updatedAt: "2026-12-06T11:00:00.000Z" },
+    { id: mapInJoined, title: "Team Map", workspaceId: joinedId, access: "editor", updatedAt: "2026-12-06T10:00:00.000Z" },
+  ];
+  await page.route("**/api/workspace/bootstrap", (route) => route.fulfill({
+    json: { maps, workspaces, order: workspaces.map((space) => space.id), inboxInvites: [] },
+  }));
   await page.route("**/api/workspaces**", (route) => {
     const req = route.request();
     const url = new URL(req.url());
     if (url.pathname === "/api/workspaces" && req.method() === "GET") {
-      return route.fulfill({
-        json: [
-          { id: ownedKeepId, name: "Keep Maps Space", role: "owner", memberCount: 0, createdAt: "2026-12-03T00:00:00.000Z" },
-          { id: ownedTrashId, name: "Trash Maps Space", role: "owner", memberCount: 0, createdAt: "2026-12-02T00:00:00.000Z" },
-          { id: joinedId, name: "Joined Space", role: "editor", memberCount: 3, createdAt: "2026-12-01T00:00:00.000Z" },
-        ],
-      });
+      return route.fulfill({ json: workspaces });
     }
     const delMatch = /^\/api\/workspaces\/([^/]+)$/.exec(url.pathname);
     if (delMatch && req.method() === "DELETE") {
@@ -166,13 +175,7 @@ test("deletes owned workspaces (with optional trashOwnedMaps) and leaves joined 
     return route.fallback();
   });
 
-  await page.route("**/api/mindmaps", (route) => route.fulfill({
-    json: [
-      { id: mapInKeep, title: "Kept Map", workspaceId: ownedKeepId, access: "owner", updatedAt: "2026-12-06T12:00:00.000Z" },
-      { id: mapInTrash, title: "Trashed With Space", workspaceId: ownedTrashId, access: "owner", updatedAt: "2026-12-06T11:00:00.000Z" },
-      { id: mapInJoined, title: "Team Map", workspaceId: joinedId, access: "editor", updatedAt: "2026-12-06T10:00:00.000Z" },
-    ],
-  }));
+  await page.route("**/api/mindmaps", (route) => route.fulfill({ json: maps }));
 
   await page.goto("/app");
   const sidebar = page.locator("#lm-workspace-sidebar");

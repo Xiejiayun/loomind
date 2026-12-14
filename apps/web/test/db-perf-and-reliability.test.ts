@@ -245,6 +245,76 @@ describe("R2 compressed content-addressed storage, KV public links & D1 Read Rep
     })).status).toBe(404);
   });
 
+  it.each([false, true])("does not purge a map restored after the scan (trashed again: %s)", async (trashAgain) => {
+    const owner = "purge-race-" + Number(trashAgain);
+    const cookie = await login(owner);
+    const headers = { [OWNER_HEADER]: owner };
+    const mapId = crypto.randomUUID();
+    const route = `mindmaps/${mapId}`;
+    const local = { ...env, CONTENT_BUCKET: undefined, PUBLIC_LINKS_KV: undefined };
+    const doc = getTemplate("blank-organic").create();
+    doc.sheets[0].rootTopic.title = createRichText(owner);
+    expect((await req(route, "PUT", cookie, doc, { ...headers, "If-Match": '"0"' }, local)).status).toBe(200);
+    await env.DB.batch([
+      env.DB.prepare("UPDATE mindmaps SET deleted_at = '2020-01-01' WHERE id = ?").bind(mapId),
+      env.DB.prepare("INSERT INTO mindmap_topic_embeddings VALUES (?, 'sheet', 'topic', 'hash', 'test', 1, '[1]', '2020')").bind(mapId),
+      env.DB.prepare("INSERT INTO mindmap_cross_links (source_map_id, source_sheet_id, source_topic_id, source_title, target_map_id, target_topic_id) VALUES (?, 'sheet', 'topic', 'title', ?, 'topic')").bind(mapId, mapId),
+    ]);
+    let restored = false;
+    const db = new Proxy(env.DB, {
+      get(target, key) {
+        if (key === "batch") return async (statements: D1PreparedStatement[]) => {
+          if (!restored) {
+            restored = true;
+            expect((await req(route + "/restore", "POST", cookie, {}, headers, local)).status).toBe(200);
+            if (trashAgain) expect((await req(route + "?trash=true", "DELETE", cookie, undefined, headers, local)).status).toBe(200);
+          }
+          return target.batch(statements);
+        };
+        return key === "prepare" ? target.prepare.bind(target) : Reflect.get(target, key);
+      },
+    });
+    const report = await runMaintenance({ ...local, DB: db });
+    expect(restored).toBe(true);
+    expect(report.purgedTrashMaps).toBe(0);
+    if (trashAgain) expect((await req(route + "/restore", "POST", cookie, {}, headers, local)).status).toBe(200);
+    await pruneOrphanContentBlobs(local, env.DB, { minAgeMs: 0 });
+    expect(await env.DB.prepare(`SELECT
+      (SELECT count(*) FROM mindmap_revisions WHERE mindmap_id = ?1) AS revisions,
+      (SELECT count(*) FROM content_blob_refs WHERE resource_id = ?1) AS refs,
+      (SELECT count(*) FROM mindmap_topic_embeddings WHERE mindmap_id = ?1) AS embeddings,
+      (SELECT count(*) FROM mindmap_cross_links WHERE target_map_id = ?1) AS links`).bind(mapId).first())
+      .toEqual({ revisions: 1, refs: 2, embeddings: 1, links: 1 });
+    expect(await (await req(route, "GET", cookie, undefined, headers, local)).json()).toMatchObject({ revision: 1, document: doc });
+  });
+
+  it("rolls back failed purges, claims an expired map once and leaves same-id template references alone", async () => {
+    const owner = "purge-rollback";
+    const cookie = await login(owner);
+    const mapId = crypto.randomUUID();
+    const local = { ...env, CONTENT_BUCKET: undefined, PUBLIC_LINKS_KV: undefined };
+    expect((await req(`mindmaps/${mapId}`, "PUT", cookie, getTemplate("blank-organic").create(), {
+      [OWNER_HEADER]: owner, "If-Match": '"0"',
+    }, local)).status).toBe(200);
+    await env.DB.batch([
+      env.DB.prepare("UPDATE mindmaps SET deleted_at = '2020-01-01' WHERE id = ?").bind(mapId),
+      env.DB.prepare(`INSERT INTO content_blob_refs (resource_id, ref_kind, ref_key, sha256)
+        SELECT resource_id, 'template', 'head', sha256 FROM content_blob_refs WHERE resource_id = ? AND ref_kind = 'mindmap'`).bind(mapId),
+    ]);
+    await env.DB.prepare("CREATE TRIGGER fail_purge BEFORE DELETE ON mindmaps BEGIN SELECT RAISE(ABORT, 'fixture purge failure'); END").run();
+    try {
+      await expect(runMaintenance(local)).rejects.toThrow(/fixture purge failure/);
+      expect(await env.DB.prepare("SELECT count(*) AS total FROM content_blob_refs WHERE resource_id = ?").bind(mapId).first("total")).toBe(3);
+      expect(await env.DB.prepare("SELECT count(*) AS total FROM mindmap_revisions WHERE mindmap_id = ?").bind(mapId).first("total")).toBe(1);
+    } finally {
+      await env.DB.prepare("DROP TRIGGER fail_purge").run();
+    }
+    const reports = await Promise.all([runMaintenance(local), runMaintenance(local)]);
+    expect(reports.map((report) => report.purgedTrashMaps).sort()).toEqual([0, 1]);
+    expect((await env.DB.prepare("SELECT ref_kind FROM content_blob_refs WHERE resource_id = ?").bind(mapId).all()).results)
+      .toEqual([{ ref_kind: "template" }]);
+  });
+
   it("runs scheduled maintenance: D1->R2 offloading, legacy migration, FTS reconciliation, daily R2 backup, and TTL GC", async () => {
     const owner = "maint-owner";
     const cookie = await login(owner);

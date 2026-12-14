@@ -70,28 +70,33 @@ export async function runMaintenance(
 
   // 1. Purge expired soft-deleted Trash mindmaps (> 30 days) in bounded batches.
   const expiredTrash = await db.prepare(`
-    SELECT id FROM mindmaps
+    SELECT id, deleted_at, revision FROM mindmaps
     WHERE deleted_at IS NOT NULL AND deleted_at < ?
     ORDER BY deleted_at ASC
     LIMIT 50
-  `).bind(trashCutoffIso).all<{ id: string }>();
+  `).bind(trashCutoffIso).all<{ id: string; deleted_at: string; revision: number }>();
 
+  const expired = "id = ?1 AND deleted_at = ?2 AND revision = ?3 AND deleted_at < ?4";
   for (const row of expiredTrash.results) {
+    const params = [row.id, row.deleted_at, row.revision, trashCutoffIso];
+    const guarded = (sql: string) => db.prepare(`${sql} AND EXISTS (SELECT 1 FROM mindmaps WHERE ${expired})`).bind(...params);
     const res = await db.batch([
-      db.prepare("DELETE FROM mindmap_ai_messages WHERE mindmap_id = ?").bind(row.id),
-      db.prepare("DELETE FROM mindmap_crdt_updates WHERE mindmap_id = ?").bind(row.id),
-      db.prepare("DELETE FROM mindmap_presence WHERE mindmap_id = ?").bind(row.id),
-      db.prepare("DELETE FROM mindmap_revisions WHERE mindmap_id = ?").bind(row.id),
-      db.prepare("DELETE FROM share_invites WHERE type = 'mindmap' AND resource_id = ?").bind(row.id),
-      db.prepare("DELETE FROM direct_invites WHERE type = 'mindmap' AND resource_id = ?").bind(row.id),
-      db.prepare("DELETE FROM mindmap_topic_index WHERE mindmap_id = ?").bind(row.id),
-      db.prepare("DELETE FROM mindmap_cross_links WHERE source_map_id = ? OR target_map_id = ?").bind(row.id, row.id),
-      db.prepare("DELETE FROM content_blob_refs WHERE resource_id = ?").bind(row.id),
-      db.prepare("DELETE FROM mindmaps WHERE id = ? AND deleted_at IS NOT NULL AND deleted_at < ? RETURNING id").bind(row.id, trashCutoffIso),
+      guarded("DELETE FROM mindmap_ai_messages WHERE mindmap_id = ?1"),
+      guarded("DELETE FROM mindmap_crdt_updates WHERE mindmap_id = ?1"),
+      guarded("DELETE FROM mindmap_presence WHERE mindmap_id = ?1"),
+      guarded("DELETE FROM mindmap_revisions WHERE mindmap_id = ?1"),
+      guarded("DELETE FROM share_invites WHERE type = 'mindmap' AND resource_id = ?1"),
+      guarded("DELETE FROM direct_invites WHERE type = 'mindmap' AND resource_id = ?1"),
+      guarded("DELETE FROM mindmap_topic_index WHERE mindmap_id = ?1"),
+      guarded("DELETE FROM mindmap_topic_embeddings WHERE mindmap_id = ?1"),
+      guarded("DELETE FROM mindmap_cross_links WHERE (source_map_id = ?1 OR target_map_id = ?1)"),
+      guarded("DELETE FROM content_blob_refs WHERE resource_id = ?1 AND ref_kind IN ('mindmap', 'revision', 'checkpoint')"),
+      db.prepare(`DELETE FROM mindmaps WHERE ${expired} RETURNING id`).bind(...params),
     ]);
-    report.purgedTrashMaps += res[res.length - 1].results.length;
-    await db.prepare("DELETE FROM mindmap_topic_embeddings WHERE mindmap_id = ?").bind(row.id).run().catch(() => {});
-    await invalidatePublicLinkKv(env, row.id);
+    if (res[res.length - 1].results.length) {
+      report.purgedTrashMaps += 1;
+      await invalidatePublicLinkKv(env, row.id);
+    }
   }
 
   // 2. GC expired invites, revoked tokens, >90d historical quota rows, >1d per-minute rate-limit rows,
