@@ -5,7 +5,8 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { getPlatformProxy, type PlatformProxy } from "wrangler";
 import { createRichText, getTemplate } from "@mindmap/core";
 import { LoroSyncAdapter } from "@mindmap/core/loro";
-import worker, { SESSION_TTL_SECONDS } from "../worker/auth.js";
+import worker from "../worker/auth.js";
+import { SESSION_TTL_SECONDS } from "../src/auth/shared.js";
 import { clearProviderCapabilityCache, runProOpenAiStream } from "../worker/ai-providers.js";
 import { OWNER_HEADER } from "../src/drafts/shared.js";
 import { CollabSession } from "../src/drafts/collab.js";
@@ -86,6 +87,11 @@ afterEach(() => {
 });
 
 describe("Web & Worker quick-wins", () => {
+  it("does not expose scalar configuration as workerd entrypoints", async () => {
+    const entry = await import("../worker/auth.js");
+    expect(Object.entries(entry).filter(([, value]) => typeof value !== "function" && typeof value !== "object")).toEqual([]);
+  });
+
   it("serves /api/workspace/bootstrap in one call with maps (incl. shared flag), workspaces, order, and inboxInvites", async () => {
     const owner = "boot-owner";
     const collaborator = "boot-collab";

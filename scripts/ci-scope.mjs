@@ -35,8 +35,11 @@ const PACKAGE_CHECK_PATTERNS = [
  * Files whose changes affect Node script tests (`scripts/*.test.mjs`).
  */
 const SCRIPT_TEST_PATTERNS = [
+  /^scripts\/local-ports(?:\.test)?\.(?:mjs|d\.mts)$/,
+  /^apps\/web\/(?:scripts\/local-worker\.mjs|package\.json|vite\.config\.ts)$/,
+  /^playwright(?:\.pitch-charts)?\.config\.ts$/,
   /^scripts\/(?:build-ci|ci-checks|ci-scope|loomind-mcp|npm-release|test-packages|check-installed-packages|verify-production-deployment)(?:\.test)?\.mjs$/,
-  /^\.github\/workflows\/(?:ci|deploy-production|npm-daily)\.yml$/,
+  /^\.github\/workflows\/(?:ci|deploy-production|e2e-manual|npm-daily)\.yml$/,
   /^(?:package\.json|pnpm-lock\.yaml|\.nvmrc)$/,
 ];
 
@@ -105,6 +108,7 @@ export function classifyCiScope(changedFiles, options = {}) {
       runBuildSdk: !skipPackageCheck,
       runPackageCheck: !skipPackageCheck,
       runScriptTests: true,
+      runMcpTests: true,
       runEvalTests: false,
       deployRelevant: true,
       reason: skipPackageCheck
@@ -120,6 +124,7 @@ export function classifyCiScope(changedFiles, options = {}) {
       runBuildSdk: !skipPackageCheck,
       runPackageCheck: !skipPackageCheck,
       runScriptTests: true,
+      runMcpTests: true,
       runEvalTests: true,
       deployRelevant: true,
       reason: "Unable to determine changed files; falling back to full CI",
@@ -132,13 +137,16 @@ export function classifyCiScope(changedFiles, options = {}) {
       runBuildSdk: false,
       runPackageCheck: false,
       runScriptTests: false,
+      runMcpTests: false,
       runEvalTests: false,
       deployRelevant: false,
       reason: "Docs/metadata-only change; skipping heavy CI verification",
     };
   }
 
-  const needsPackageCheck = !skipPackageCheck && files.some((file) => matchesAny(file, PACKAGE_CHECK_PATTERNS));
+  const affectsSdk = files.some((file) => matchesAny(file, PACKAGE_CHECK_PATTERNS));
+  const needsPackageCheck = !skipPackageCheck && affectsSdk;
+  const needsMcpTests = affectsSdk || files.some((file) => /^scripts\/(?:loomind-mcp|ci-scope)(?:\.test)?\.mjs$/.test(file));
   const needsScriptTests = files.some((file) => matchesAny(file, SCRIPT_TEST_PATTERNS));
   const needsEvalTests = files.some((file) => matchesAny(file, EVAL_TEST_PATTERNS));
   const deployRelevant = files.some(isDeployRelevantPath);
@@ -146,6 +154,7 @@ export function classifyCiScope(changedFiles, options = {}) {
   const labels = ["lint/typecheck/test/web-build"];
   if (needsPackageCheck) labels.push("sdk-package-check");
   if (needsScriptTests) labels.push("script-tests");
+  if (needsMcpTests) labels.push("mcp-tests");
   if (needsEvalTests) labels.push("eval-tests");
 
   return {
@@ -153,6 +162,7 @@ export function classifyCiScope(changedFiles, options = {}) {
     runBuildSdk: needsPackageCheck,
     runPackageCheck: needsPackageCheck,
     runScriptTests: needsScriptTests,
+    runMcpTests: needsMcpTests,
     runEvalTests: needsEvalTests,
     deployRelevant,
     reason: `Scoped PR CI (${labels.join(", ")})`,
@@ -198,6 +208,7 @@ function writeGithubOutput(filePath, scope) {
     `run_build_sdk=${scope.runBuildSdk}`,
     `run_package_check=${scope.runPackageCheck}`,
     `run_script_tests=${scope.runScriptTests}`,
+    `run_mcp_tests=${scope.runMcpTests}`,
     `run_eval_tests=${scope.runEvalTests}`,
     `deploy_relevant=${scope.deployRelevant}`,
   ];
