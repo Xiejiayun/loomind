@@ -68,6 +68,11 @@ describe("web multi-language i18n", () => {
       expect(m.planDialog.title.length, `${locale}.planDialog.title`).toBeGreaterThan(0);
       expect(m.cmdk.switchToLang("日本語"), `${locale}.cmdk.switchToLang`).toContain("日本語");
       expect(m.cmdk.knowledgeMatches(3), `${locale}.cmdk.knowledgeMatches`).toContain("3");
+      expect(m.cmdk.recentScope(61, 501)).toContain("61");
+      expect(m.cmdk.recentScope(61, 501)).toContain("501");
+      expect(m.cmdk.indexScope(51, 501)).toContain("51");
+      expect(m.cmdk.indexScope(51, 501)).toContain("501");
+      expect(m.editorWorkspace.backlinksScope(201)).toContain("201");
 
       seenHeroLines.add(`${m.landing.heroTitleLine1}${m.landing.heroTitleLine2}`);
     }
