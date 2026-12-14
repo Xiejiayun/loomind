@@ -63,7 +63,7 @@ export function PlanUsageDialog({ open, onClose }: { open: boolean; onClose: () 
   const aiPct = data ? Math.min(100, Math.round((data.usage.aiUsedToday / Math.max(1, data.usage.aiDailyLimit)) * 100)) : 0;
 
   return (
-    <dialog ref={dialog} className="lm-modal" aria-labelledby="lm-plan-title" onClose={onClose} style={{ maxWidth: 620 }}>
+    <dialog ref={dialog} className="lm-modal lm-account-detail" aria-labelledby="lm-plan-title" onClose={onClose} style={{ maxWidth: 620 }}>
       {open && (
         <div className="lm-modal-inner">
           <div className="lm-modal-heading">
@@ -111,7 +111,7 @@ export function PlanUsageDialog({ open, onClose }: { open: boolean; onClose: () 
 
               <div style={{ padding: 12, borderRadius: 12, border: "1px solid var(--lm-border-subtle)", fontSize: 12 }}>
                 <div style={{ fontWeight: 600, marginBottom: 8 }}>{p.enabledCapabilities}</div>
-                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6 }}>
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(150px, 100%), 1fr))", gap: 6 }}>
                   {[
                     [p.capExports, data.features.watermarkFreeExports],
                     [p.capSpatialDiff, data.features.spatialDiffReview],

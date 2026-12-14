@@ -5,6 +5,7 @@ import { useI18n } from "./i18n.js";
 import { AppLink } from "./navigation.js";
 
 export type UiTheme = "dark" | "light";
+export type ThemePreference = UiTheme | "system";
 
 export function LoomindMark({ size = 24 }: { size?: number }) {
   return (
@@ -64,31 +65,25 @@ export function Brand({ to = "/app", compact = false, onClick }: { to?: string; 
   );
 }
 
-export function ThemeToggle({ theme, toggle, compact = false }: { theme: UiTheme; toggle: () => void; compact?: boolean }) {
+export function ThemeToggle({ theme, toggle }: { theme: UiTheme; toggle: () => void }) {
   const { t } = useI18n();
   const dark = theme === "dark";
   const label = dark ? t.common.switchToLight : t.common.switchToDark;
   return (
     <button
       type="button"
-      className={compact ? "lm-icon-button-sm" : "lm-icon-button"}
+      className="lm-icon-button"
       onClick={toggle}
       aria-label={label}
       title={label}
       aria-pressed={dark}
     >
-      {dark ? <Sun size={compact ? 14 : 15} /> : <Moon size={compact ? 14 : 15} />}
+      {dark ? <Sun size={15} /> : <Moon size={15} />}
     </button>
   );
 }
 
-export function LanguageToggle({
-  compact = false,
-  placement = "bottom",
-}: {
-  compact?: boolean;
-  placement?: "bottom" | "top";
-}) {
+export function LanguageToggle() {
   const { locale, t, setLocale } = useI18n();
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -129,7 +124,7 @@ export function LanguageToggle({
       <button
         ref={triggerRef}
         type="button"
-        className={compact ? "lm-icon-button-sm lm-lang-toggle" : "lm-icon-button lm-lang-toggle"}
+        className="lm-icon-button lm-lang-toggle"
         onClick={() => setOpen((prev) => !prev)}
         aria-label={t.common.switchLangAria}
         title={`${t.common.languageMenuTitle} · ${currentMeta.nativeName}`}
@@ -137,15 +132,11 @@ export function LanguageToggle({
         aria-expanded={open}
         aria-controls={open ? menuId : undefined}
       >
-        {compact ? (
-          <span className="lm-lang-short">{currentMeta.shortLabel}</span>
-        ) : (
-          <span className="lm-lang-trigger-inner">
-            <Languages size={13} aria-hidden="true" />
-            <span>{currentMeta.shortLabel}</span>
-            <ChevronDown size={11} className="lm-lang-caret" aria-hidden="true" />
-          </span>
-        )}
+        <span className="lm-lang-trigger-inner">
+          <Languages size={13} aria-hidden="true" />
+          <span>{currentMeta.shortLabel}</span>
+          <ChevronDown size={11} className="lm-lang-caret" aria-hidden="true" />
+        </span>
       </button>
 
       {open && (
@@ -153,7 +144,7 @@ export function LanguageToggle({
           id={menuId}
           role="menu"
           aria-label={t.common.languageMenuTitle}
-          className={`lm-lang-menu ${placement === "top" ? "is-top" : "is-bottom"}${compact ? " is-compact" : ""}`}
+          className="lm-lang-menu"
         >
           {LOCALE_LIST.map((item) => {
             const active = item.code === locale;

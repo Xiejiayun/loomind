@@ -6,11 +6,8 @@ import {
   FileText,
   FileUp,
   FolderOpen,
-  Gauge,
   Globe,
   LayoutGrid,
-  ListChecks,
-  LogOut,
   Mail,
   Menu,
   PanelLeft,
@@ -19,14 +16,13 @@ import {
   Search,
   Sparkles,
   SquarePen,
-  Terminal,
   Trash2,
   X,
 } from "lucide-react";
 import type { MindmapDocument } from "@mindmap/core/model";
 import type { DecisionTaskEvent, InitialAiPayload } from "@mindmap/editor";
 import { createDecisionPilotJournal } from "./sources/pilot-journal.js";
-import { PilotJournalPanel } from "./sources/PilotJournalPanel.js";
+import { PilotJournalDialog } from "./sources/PilotJournalControl.js";
 import { sourcePreflightEvent } from "./sources/task-events.js";
 import { authRequest } from "./auth/session.js";
 import type { Session } from "./auth/shared.js";
@@ -56,6 +52,7 @@ import { ConfirmDialog } from "./ConfirmDialog.js";
 import { lazyWithChunkRecovery } from "./chunk-recovery.js";
 import { getWebMessages, useI18n } from "./i18n.js";
 import { NotificationInbox } from "./NotificationInbox.js";
+import { WorkspaceAccountMenu, type AccountDialog } from "./WorkspaceAccountMenu.js";
 import { formatRelativeTime, WorkspaceMapsView } from "./WorkspaceMapsView.js";
 import { WorkspaceTree } from "./WorkspaceTree.js";
 import { buildWorkspaceGroups, mapGroupId, mergeMapPage, PERSONAL, recentVisibleMaps, resolveHomeViewAllPath, SHARED, sortMapsByUpdatedAt, spaceFromPath, spacePath, type WorkspaceEntry } from "./workspace-groups.js";
@@ -83,7 +80,7 @@ import {
 import { SUPPORTED_IMPORT_EXTENSIONS } from "./file-import.js";
 import { createSourceTaskPersistence } from "./sources/storage.js";
 import type { ShareTarget } from "./ShareDialog.js";
-import { Brand, LanguageToggle, ThemeToggle, type UiTheme } from "./ui.js";
+import { Brand, type ThemePreference, type UiTheme } from "./ui.js";
 
 const ShareDialog = lazyWithChunkRecovery(() => import("./ShareDialog.js").then(({ ShareDialog }) => ({ default: ShareDialog })));
 const McpConnectDialog = lazyWithChunkRecovery(() => import("./McpConnectDialog.js").then(({ McpConnectDialog }) => ({ default: McpConnectDialog })));
@@ -119,6 +116,7 @@ function importStagedTryOnce(owner: string): Promise<{ id: string; doc: MindmapD
 const loadEditorWorkspace = () => import("./EditorWorkspace.js");
 const EditorWorkspace = lazyWithChunkRecovery(() => loadEditorWorkspace().then(({ EditorWorkspace }) => ({ default: EditorWorkspace })));
 const DEFAULT_TEMPLATE_ID = "blank-organic";
+const COMPACT_SHELL_QUERY = "(width < 48rem)";
 
 interface Props {
   route: { pathname: string; search: string };
@@ -126,6 +124,8 @@ interface Props {
   changeSession: (session: Session) => void;
   theme: UiTheme;
   toggleTheme: () => void;
+  themePreference: ThemePreference;
+  onThemeChange: (preference: ThemePreference) => void;
 }
 
 function errorText(reason: unknown, fallback: string) {
@@ -150,7 +150,7 @@ async function resolveRouteMap(owner: string, id: string, cached?: WorkspaceEntr
   }
 }
 
-export function WorkspaceApp({ route, session, changeSession, theme, toggleTheme }: Props) {
+export function WorkspaceApp({ route, session, changeSession, theme, toggleTheme, themePreference, onThemeChange }: Props) {
   const { t, locale, toggleLocale } = useI18n();
   const owner = session.user!.id;
   const pilotJournal = useMemo(() => createDecisionPilotJournal(owner), [owner]);
@@ -192,9 +192,8 @@ export function WorkspaceApp({ route, session, changeSession, theme, toggleTheme
     | { kind: "leave-space"; space: WorkspaceSummary }
     | null
   >(null);
-  const [mcpDialogOpen, setMcpDialogOpen] = useState(false);
-  const [planDialogOpen, setPlanDialogOpen] = useState(false);
-  const [pilotDialogOpen, setPilotDialogOpen] = useState(false);
+  const [accountOpen, setAccountOpen] = useState(false);
+  const [accountDialog, setAccountDialog] = useState<AccountDialog | null>(null);
   const [workspaceDialogOpen, setWorkspaceDialogOpen] = useState(false);
   const [renameSpaceTarget, setRenameSpaceTarget] = useState<WorkspaceSummary | null>(null);
   const [templateDialogOpen, setTemplateDialogOpen] = useState(false);
@@ -212,14 +211,6 @@ export function WorkspaceApp({ route, session, changeSession, theme, toggleTheme
   const importTargetSpaceRef = useRef<string | null>(null);
   const pendingSourceSeedRef = useRef<{ key: string; mapId: string; document: MindmapDocument } | null>(null);
 
-  const pilotJournalLabel = locale.startsWith("zh") ? "本机任务日志" : "Local task journal";
-  const pilotDialogRef = useRef<HTMLDialogElement>(null);
-  const pilotOpenerRef = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    const node = pilotDialogRef.current;
-    if (pilotDialogOpen && node && !node.open) node.showModal();
-  }, [pilotDialogOpen]);
-
   const editorMatch = /^\/app\/mindmaps\/([^/]+)$/.exec(route.pathname);
   const mapId = editorMatch?.[1] ?? null;
   const searchParams = useMemo(() => new URLSearchParams(route.search), [route.search]);
@@ -236,11 +227,18 @@ export function WorkspaceApp({ route, session, changeSession, theme, toggleTheme
     history.replaceState(null, "", `/app/mindmaps/${mapId}${q ? `?${q}` : ""}`);
   }, [mapId]);
 
-const COMPACT_SHELL_QUERY = "(width < 48rem)";
-
   const toggleSidebar = useCallback(() => {
     if (window.matchMedia(COMPACT_SHELL_QUERY).matches) setMobileOpen((open) => !open);
     else setSidebarCollapsed((collapsed) => !collapsed);
+  }, []);
+
+  useEffect(() => { setAccountOpen(false); }, [route.pathname, sidebarCollapsed, mobileOpen]);
+
+  useEffect(() => {
+    const mobile = window.matchMedia(COMPACT_SHELL_QUERY);
+    const closeOverlays = () => { setMobileOpen(false); setAccountOpen(false); };
+    mobile.addEventListener("change", closeOverlays);
+    return () => mobile.removeEventListener("change", closeOverlays);
   }, []);
 
   useEffect(() => {
@@ -249,12 +247,9 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
     const drawer = drawerClose.current?.closest("aside");
     drawerClose.current?.focus();
     const mobile = window.matchMedia(COMPACT_SHELL_QUERY);
-    const closeOnDesktop = () => { if (!mobile.matches) setMobileOpen(false); };
-    mobile.addEventListener("change", closeOnDesktop);
     return () => {
-      mobile.removeEventListener("change", closeOnDesktop);
       const focused = document.activeElement;
-      if (mobile.matches && opener?.isConnected && (focused === document.body || drawer?.contains(focused))) {
+      if (mobile.matches && (focused === document.body || drawer?.contains(focused)) && opener?.getClientRects().length) {
         opener.focus({ preventScroll: true });
       }
     };
@@ -447,7 +442,7 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
     return () => { current = false; };
   }, [owner, mapId, entry, activeMap, cloudHydrated, localFailure, lookupAttempt]);
   const browsedGroup = activeMap ? groups.byId.get(mapGroupId(activeMap, groups.byId)) : pageGroup;
-  const selected = browsedGroup ?? (!pageId && !mapId ? groups.byId.get(activeWorkspaceId ?? PERSONAL) : undefined);
+  const selected = browsedGroup ?? (route.pathname === "/app" ? groups.byId.get(activeWorkspaceId ?? PERSONAL) : undefined);
   const recent = useMemo(() => recentVisibleMaps(sortedMaps, 6), [sortedMaps]);
   const homeViewAllPath = useMemo(() => resolveHomeViewAllPath(groups), [groups]);
 
@@ -760,11 +755,9 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
   const consumeAiPrompt = useCallback(() => setPendingAiPayload(undefined), []);
 
   async function logout() {
-    try {
-      const next = await authRequest<Session>("logout");
-      changeSession(next);
-      navigate("/", true);
-    } catch (reason) { setActionError(errorText(reason, t.workspace.logoutFailed)); }
+    const next = await authRequest<Session>("logout");
+    changeSession(next);
+    navigate("/", true);
   }
 
   if (localFailure) return (
@@ -773,7 +766,7 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
         ? "本机导图存储升级被阻塞。请关闭其他 Loomind 标签页后重试。未同步的草稿仍保留在本机。"
         : "Local storage upgrade is blocked. Close other Loomind tabs and retry. Unsynced drafts remain on this device."}</p>
       <button type="button" className="lm-primary-button" onClick={() => window.location.reload()}>{t.common.retry}</button>
-      <button type="button" className="lm-secondary-button" onClick={() => void logout()}>{t.workspace.logoutTitle}</button>
+      <button type="button" className="lm-secondary-button" onClick={() => void logout().catch((reason) => setActionError(errorText(reason, t.workspace.logoutFailed)))}>{t.workspace.logoutTitle}</button>
       {actionError && <p role="alert">{actionError}</p>}
     </main>
   );
@@ -802,23 +795,6 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
           onDeclineInvite={declineDirectInvite}
           onAfterNavigate={() => setMobileOpen(false)}
         />
-        <AppLink
-          href="/app/trash"
-          className={`lm-nav-item ${route.pathname === "/app/trash" ? "is-active" : ""}`}
-          aria-current={route.pathname === "/app/trash" ? "page" : undefined}
-          onClick={() => setMobileOpen(false)}
-        >
-          <Trash2 size={14}/><span>{t.trash.navLabel}</span>
-        </AppLink>
-        <button type="button" className="lm-nav-item" onClick={() => { setMobileOpen(false); setMcpDialogOpen(true); }}>
-          <Terminal size={14}/><span>{t.workspace.navMcp}</span>
-        </button>
-        <button type="button" className="lm-nav-item" onClick={() => { setMobileOpen(false); setPlanDialogOpen(true); }}>
-          <Gauge size={14}/><span>{t.workspace.navPlanUsage}</span>
-        </button>
-        <button ref={pilotOpenerRef} type="button" className="lm-nav-item" onClick={() => { setMobileOpen(false); setPilotDialogOpen(true); }}>
-          <ListChecks size={14}/><span>{pilotJournalLabel}</span>
-        </button>
       </nav>
 
       <div className="lm-sidebar-scroll">
@@ -827,6 +803,10 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
             <span>{t.workspace.libraryEyebrow}</span>
           </div>
           <WorkspaceTree groups={groups.library} selectedId={selected?.id} mapId={mapId} pendingInviteCount={inboxInvites.length} onNavigate={() => setMobileOpen(false)} onOpenMap={handleSidebarOpenMap} onDeleteMap={requestDeleteMap}/>
+          <AppLink href="/app/trash" className="lm-nav-item lm-sidebar-trash" onClick={() => setMobileOpen(false)}
+            aria-current={route.pathname === "/app/trash" ? "page" : undefined}>
+            <Trash2 size={13} className="lm-space-icon" aria-hidden="true"/><span>{t.trash.navLabel}</span>
+          </AppLink>
         </section>
 
         <section className="lm-sidebar-section" aria-label={t.workspace.selectSpaceAria}>
@@ -853,22 +833,9 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
         </section>
       </div>
 
-      <div className="lm-sidebar-bottom">
-        <div className="lm-sidebar-account-btn" title={session.user!.email}>
-          <span className="lm-account-avatar">{session.user!.email.slice(0, 1).toUpperCase()}</span>
-          <div>
-            <strong>{session.user!.email.split("@")[0]}</strong>
-            <small>{session.user!.email}</small>
-          </div>
-        </div>
-        <div className="lm-sidebar-bottom-actions">
-          <LanguageToggle compact placement="top"/>
-          <ThemeToggle theme={theme} toggle={toggleTheme} compact/>
-          <button type="button" className="lm-icon-button-sm" title={t.workspace.logoutTitle} aria-label={t.workspace.logoutTitle} onClick={() => void logout()}>
-            <LogOut size={14}/>
-          </button>
-        </div>
-      </div>
+      <WorkspaceAccountMenu email={session.user!.email} open={accountOpen} onOpenChange={setAccountOpen}
+        themePreference={themePreference} onThemeChange={onThemeChange} journal={pilotJournal} onLogout={logout}
+        onDialog={(dialog) => { setMobileOpen(false); setAccountDialog(dialog); }}/>
     </aside>
 
     {mobileOpen && <button type="button" tabIndex={-1} className="lm-sidebar-scrim" aria-label={t.workspace.closeSidebarAria} onClick={() => setMobileOpen(false)}/>}
@@ -1024,34 +991,18 @@ const COMPACT_SHELL_QUERY = "(width < 48rem)";
       </Suspense>
     )}
     <ActivityFeedDialog target={activityTarget} onClose={() => setActivityTarget(null)} />
-    {mcpDialogOpen && (
+    {accountDialog === "mcp" && (
       <Suspense fallback={null}>
-        <McpConnectDialog open={mcpDialogOpen} onClose={() => setMcpDialogOpen(false)}/>
+        <McpConnectDialog open onClose={() => setAccountDialog(null)}/>
       </Suspense>
     )}
-    {planDialogOpen && (
+    {accountDialog === "plan" && (
       <Suspense fallback={null}>
-        <PlanUsageDialog open={planDialogOpen} onClose={() => setPlanDialogOpen(false)}/>
+        <PlanUsageDialog open onClose={() => setAccountDialog(null)}/>
       </Suspense>
     )}
-    {pilotDialogOpen && (
-      <dialog
-        ref={pilotDialogRef}
-        className="lm-modal"
-        aria-label={pilotJournalLabel}
-        onClose={() => {
-          setPilotDialogOpen(false);
-          pilotOpenerRef.current?.focus();
-        }}
-      >
-        <div className="lm-modal-inner">
-          <div className="lm-modal-heading">
-            <h2>{pilotJournalLabel}</h2>
-            <button type="button" className="lm-secondary-button" onClick={() => pilotDialogRef.current?.close()}>{t.common.close}</button>
-          </div>
-          <PilotJournalPanel journal={pilotJournal} locale={locale} externalError={pilotError}/>
-        </div>
-      </dialog>
+    {accountDialog === "journal" && (
+      <PilotJournalDialog journal={pilotJournal} error={pilotError} onClose={() => setAccountDialog(null)}/>
     )}
     {templateDialogOpen && (
       <Suspense fallback={null}>

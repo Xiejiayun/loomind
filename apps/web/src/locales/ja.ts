@@ -705,6 +705,12 @@ export const ja: WebMessages = {
     deleting: "削除中…",
     leaving: "退出中…",
   },
+  accountSettings: {
+    title: "アカウント設定", language: "言語", appearance: "外観",
+    system: "システム設定", light: "ライト", dark: "ダーク",
+    journal: "ローカルタスクログ", deviceOnly: "この端末のみ",
+    journalOn: "オン", journalOff: "オフ", journalUnknown: "不明",
+  },
   account: {
     googleLogin: "Google でログイン",
     title: "アカウントと同期",

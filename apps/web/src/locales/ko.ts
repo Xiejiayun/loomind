@@ -705,6 +705,12 @@ export const ko: WebMessages = {
     deleting: "삭제 중…",
     leaving: "나가는 중…",
   },
+  accountSettings: {
+    title: "계정 설정", language: "언어", appearance: "화면 모드",
+    system: "시스템 설정", light: "라이트", dark: "다크",
+    journal: "로컬 작업 로그", deviceOnly: "이 기기에만 저장",
+    journalOn: "켜짐", journalOff: "꺼짐", journalUnknown: "알 수 없음",
+  },
   account: {
     googleLogin: "Google 로그인",
     title: "계정 및 동기화",

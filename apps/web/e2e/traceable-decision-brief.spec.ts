@@ -5,6 +5,7 @@ import { strFromU8, unzipSync } from "fflate";
 import type { AiSourcePassageInput, AiStreamRequest } from "../../../packages/ai/src/protocol.js";
 import type { MindmapIntentSpec } from "../../../packages/ai/src/intent.js";
 import { cloudBrowser, test } from "./cloud-worker.js";
+import { openAccountSettings } from "./fixtures.js";
 
 const desktop = { ...cloudBrowser, isMobile: false, hasTouch: false, viewport: { width: 1600, height: 1100 } };
 test.use(desktop);
@@ -91,7 +92,8 @@ async function mockSourceAi(page: Page, clarify = true) {
 async function prepareSources(page: Page, origin: string, optIntoPilot = false) {
   await page.goto(`${origin}/app`);
   if (optIntoPilot) {
-    await page.getByRole("button", { name: "Local task journal", exact: true }).click();
+    const settings = await openAccountSettings(page);
+    await settings.getByRole("button", { name: "Local task journal", exact: true }).click();
     const journalDialog = page.getByRole("dialog", { name: "Local task journal", exact: true });
     const consent = journalDialog.getByRole("checkbox", { name: "Record pilot events on this device", exact: true });
     await consent.click();
@@ -320,7 +322,8 @@ test("selected originals survive clarification, proposal review, stale edits and
   } finally { await otherContext.close(); }
   await page.getByRole("dialog", { name: "Deliver decision brief", exact: true }).getByRole("button", { name: "Close dialog", exact: true }).click();
   await page.getByRole("link", { name: "Loomind Home", exact: true }).click();
-  await page.getByRole("button", { name: "Local task journal", exact: true }).click();
+  const settings = await openAccountSettings(page);
+  await settings.getByRole("button", { name: "Local task journal", exact: true }).click();
   const journalDialog = page.getByRole("dialog", { name: "Local task journal", exact: true });
   const log = JSON.parse((await download(page, journalDialog.getByRole("button", { name: "Export pilot log", exact: true }), testInfo)).toString("utf8")) as {
     events: Array<{ type: string; format?: string }>; usageCost: null;
@@ -527,7 +530,7 @@ for (const entry of ["editor", "home with unavailable storage"] as const) test(`
   const logout = page.waitForResponse((response) => response.url() === `${cloud.origin}/api/auth/logout` && response.request().method() === "POST");
   const signOut = entry === "editor"
     ? page.getByRole("dialog", { name: "Account & Sync", exact: true }).getByRole("button", { name: "Sign out", exact: true })
-    : page.getByRole("button", { name: "Sign out", exact: true });
+    : (await openAccountSettings(page)).getByRole("button", { name: "Sign out", exact: true });
   await signOut.click();
   const signedOut = await logout;
   expect(signedOut.ok()).toBe(true);

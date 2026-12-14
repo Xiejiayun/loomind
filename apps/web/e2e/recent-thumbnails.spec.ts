@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { createDocument, createSheet, createTopic } from "@mindmap/core/model";
 import { expect, type Locator } from "@playwright/test";
 import { cloudBrowser, test } from "./cloud-worker.js";
-import { useLocalFixtures } from "./fixtures.js";
+import { openAccountSettings, useLocalFixtures, useWorkspaceFixtures } from "./fixtures.js";
 
 test.use(cloudBrowser);
 
@@ -49,10 +49,12 @@ test("Recent revalidates a root-only cache and draws the same active-sheet branc
   expect(preview.labels).not.toContain("Original seed");
   expect(preview.labels).not.toContain("故障诊断详解");
   await expect(card.locator("img")).toHaveCSS("background-color", "rgb(14, 16, 21)");
-  await page.getByRole("button", { name: "Switch to light mode" }).click();
+  const appearance = (await openAccountSettings(page)).getByRole("combobox", { name: "Appearance" });
+  await appearance.selectOption("light");
   await expect(card.locator("img")).not.toHaveCSS("background-color", "rgb(14, 16, 21)");
   expect((await artwork(card)).paths).not.toEqual(preview.paths);
-  await page.getByRole("button", { name: "Switch to dark mode" }).click();
+  await appearance.selectOption("dark");
+  await page.keyboard.press("Escape");
   let snapshotFetchesOnReload = 0;
   const onRequest = (req: { url: () => string; method: () => string }) => {
     if (req.url() === api && req.method() === "GET") snapshotFetchesOnReload += 1;
@@ -216,7 +218,6 @@ test("Recent shows pending local work and an honest placeholder for unavailable 
 });
 
 test("Recent reuses rendered revisions and releases URLs, while shared caches still require authorization", async ({ page }) => {
-  await useLocalFixtures(page, true);
   await page.setViewportSize({ width: 1440, height: 900 });
   const id = randomUUID(), workspaceId = randomUUID();
   await page.addInitScript((workspaceId) => {
@@ -234,12 +235,11 @@ test("Recent reuses rendered revisions and releases URLs, while shared caches st
   let revision = 1, allowed = true, snapshotReads = 0;
   let waitForPermission = Promise.resolve();
   let doc = createDocument([createSheet("sheet", "Shared", createTopic("root", "First revision"))]);
-  await page.route("**/api/workspaces", (route) => route.fulfill({ json: [
-    { id: workspaceId, name: "Shared project", role: "editor", createdAt: "2026-01-01" },
-  ] }));
-  await page.route("**/api/mindmaps", (route) => route.fulfill({ json: [
-    { id, title: "Shared", workspaceId, access: "editor", updatedAt: "2026-01-01" },
-  ] }));
+  await useWorkspaceFixtures(page, {
+    workspaces: [{ id: workspaceId, name: "Shared project", role: "editor", createdAt: "2026-01-01" }],
+    maps: [{ id, title: "Shared", workspaceId, access: "editor", updatedAt: "2026-01-01" }],
+    order: [workspaceId],
+  });
   await page.route(`**/api/mindmaps/${id}`, async (route) => {
     snapshotReads++;
     await waitForPermission;
@@ -275,10 +275,12 @@ test("Recent reuses rendered revisions and releases URLs, while shared caches st
   await expect.poll(async () => (await artwork(card)).labels).toEqual(["First revision"]);
   expect(snapshotReads).toBe(3);
   expect(await sameBlob(first, (await source(card))!)).toBe(true);
-  await page.getByRole("button", { name: "Switch to light mode" }).click();
+  const appearance = (await openAccountSettings(page)).getByRole("combobox", { name: "Appearance" });
+  await appearance.selectOption("light");
   await expect(card.locator("img")).not.toHaveCSS("background-color", "rgb(14, 16, 21)");
   expect(await sameBlob(first, (await source(card))!)).toBe(false);
-  await page.getByRole("button", { name: "Switch to dark mode" }).click();
+  await appearance.selectOption("dark");
+  await page.keyboard.press("Escape");
   await expect.poll(() => source(card).then((url) => sameBlob(first, url!))).toBe(true);
 
   revision = 2;
@@ -314,18 +316,20 @@ test("Recent reuses rendered revisions and releases URLs, while shared caches st
 });
 
 test("View all renders the Recent card grid format while keeping card navigation and map actions", async ({ page }) => {
-  await useLocalFixtures(page, true);
   await page.setViewportSize({ width: 1280, height: 800 });
   const id = randomUUID();
   const doc = createDocument([createSheet("sheet", "Roadmap", createTopic("root", "Q4 Roadmap", {
     children: [createTopic("branch", "Card grid")],
   }))]);
-  await page.route("**/api/mindmaps", (route) => route.fulfill({ json: [
-    { id, title: "Q4 Roadmap", workspaceId: null, access: "owner", updatedAt: "2026-01-01T00:00:00Z" },
-  ] }));
+  await useWorkspaceFixtures(page, {
+    maps: [{ id, title: "Q4 Roadmap", workspaceId: null, access: "owner", updatedAt: "2026-01-01T00:00:00Z" }],
+  });
   await page.route(`**/api/mindmaps/${id}`, (route) => route.fulfill({ json: { revision: 1, document: doc } }));
   await page.goto("/app/personal");
 
+  const library = page.getByRole("region", { name: "Mind map library" });
+  await expect(library.locator(".lm-space-row.is-selected")).toContainText("Personal");
+  await expect(library.getByRole("link", { name: "Trash" })).not.toHaveAttribute("aria-current", "page");
   const grid = page.locator(".lm-recent-grid.lm-library-grid");
   await expect(grid).toBeVisible();
   const card = grid.locator(".lm-recent-card.lm-library-card");

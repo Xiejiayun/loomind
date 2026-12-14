@@ -705,6 +705,12 @@ export const pt: WebMessages = {
     deleting: "Excluindo…",
     leaving: "Saindo…",
   },
+  accountSettings: {
+    title: "Configurações da conta", language: "Idioma", appearance: "Aparência",
+    system: "Sistema", light: "Claro", dark: "Escuro",
+    journal: "Registro de tarefas", deviceOnly: "Somente neste dispositivo",
+    journalOn: "Ativado", journalOff: "Desativado", journalUnknown: "Desconhecido",
+  },
   account: {
     googleLogin: "Entrar com Google",
     title: "Conta e sincronização",

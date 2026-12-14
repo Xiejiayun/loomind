@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { useLocalFixtures } from "./fixtures.js";
+import { openAccountSettings, openRecentMapFromSettings, useLocalFixtures } from "./fixtures.js";
 import { chartBackup } from "./pitch-chart-helpers.js";
 import { readBinaryDraft, verifyBinaryPersistence } from "./pitch-persistence-helpers.js";
 import { assertNoPitchPageErrors, watchPitchPageErrors } from "./pitch-page-errors.js";
@@ -123,9 +123,9 @@ test("initial viewers can read every raw tail and script field without editing a
     return route.fulfill({ json: { revision: 1, document: doc } });
   });
   await page.goto("/app"); await page.getByRole("button", { name: "Open sidebar", exact: true }).click();
-  await page.locator("#lm-workspace-sidebar").getByRole("button", { name: "Switch language", exact: true }).click();
-  await page.getByRole("menuitemradio", { name: browserName === "webkit" ? /简体中文/ : /Deutsch/ }).click();
-  await page.goto(`/app/mindmaps/${id}`); await expect(page.getByRole("application")).toBeVisible();
+  const settings = await openAccountSettings(page);
+  await settings.getByRole("combobox", { name: "Language" }).selectOption(browserName === "webkit" ? "zh" : "de");
+  await openRecentMapFromSettings(page, id);
   await page.getByRole("button", { name: /^(更多操作|Mehr Aktionen)$/ }).last().click();
   await page.getByRole("button", { name: /^(演说|Pitch)$/ }).click();
   for (let slideIndex = 0; slideIndex < 3; slideIndex++) {

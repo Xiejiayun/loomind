@@ -51,6 +51,9 @@ describe("web multi-language i18n", () => {
       expect(m.login.continueWithGoogle.length, `${locale}.login.continueWithGoogle`).toBeGreaterThan(0);
       expect(m.errorBoundary.title.length, `${locale}.errorBoundary.title`).toBeGreaterThan(0);
       expect(m.workspace.navMcp.length, `${locale}.workspace.navMcp`).toBeGreaterThan(0);
+      for (const [key, label] of Object.entries(m.accountSettings)) {
+        expect(label.trim().length, `${locale}.accountSettings.${key}`).toBeGreaterThan(0);
+      }
       expect(m.workspace.renameSpace.length, `${locale}.workspace.renameSpace`).toBeGreaterThan(0);
       expect(m.workspace.renameSpaceAria("Product"), `${locale}.workspace.renameSpaceAria`).toContain("Product");
       expect(m.mapList.renameSpace.length, `${locale}.mapList.renameSpace`).toBeGreaterThan(0);

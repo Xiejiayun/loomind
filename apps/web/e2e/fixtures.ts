@@ -1,4 +1,20 @@
 import { expect, type Locator, type Page } from "@playwright/test";
+import type { MindmapSummary } from "../src/drafts/shared.js";
+import type { WorkspaceSummary } from "../src/workspace-groups.js";
+
+export async function openAccountSettings(page: Page) {
+  const sidebar = page.locator("#lm-workspace-sidebar");
+  await sidebar.getByRole("button", { name: /Account settings$/ }).click();
+  return sidebar.getByRole("region", { name: "Account settings", exact: true });
+}
+
+export async function openRecentMapFromSettings(page: Page, id: string) {
+  await page.keyboard.press("Escape");
+  const closeDrawer = page.locator("#lm-workspace-sidebar .lm-mobile-close");
+  if (await closeDrawer.isVisible()) await closeDrawer.click();
+  await page.locator(`.lm-recent-card a[href="/app/mindmaps/${id}"]`).click();
+  await expect(page.getByRole("application")).toBeVisible();
+}
 
 export async function openFileDialog(page: Page, action: "Import" | "Export") {
   await page.getByRole("button", { name: action, exact: true }).click();
@@ -30,6 +46,17 @@ export async function useLocalFixtures(page: Page, signedIn = false) {
     }
     return route.fulfill({ status: 503, json: { error: "Offline fixture: cloud services are unavailable" } });
   });
+}
+
+export async function useWorkspaceFixtures(page: Page, workspace: {
+  maps?: MindmapSummary[];
+  workspaces?: WorkspaceSummary[];
+  order?: string[];
+} = {}) {
+  await useLocalFixtures(page, true);
+  await page.route("**/api/workspace/bootstrap", route => route.fulfill({
+    json: { maps: [], workspaces: [], order: [], inboxInvites: [], ...workspace },
+  }));
 }
 
 export async function openBlankEditor(page: Page) {

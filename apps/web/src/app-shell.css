@@ -114,14 +114,13 @@
 }
 .lm-icon-button-sm:hover { background: var(--lm-bg-elevated); color: var(--lm-text-primary); }
 .lm-lang-toggle { width: auto; min-width: 32px; padding: 0 11px; }
-.lm-icon-button-sm.lm-lang-toggle { padding: 0 7px; }
 .lm-lang-menu-wrap { position: relative; display: inline-flex; align-items: center; }
-.lm-lang-short { font-size: 11px; font-weight: 600; letter-spacing: .01em; white-space: nowrap; }
 .lm-lang-trigger-inner { display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; font-weight: 500; white-space: nowrap; }
 .lm-lang-caret { opacity: .65; transition: transform .16s var(--lm-ease); }
 .lm-lang-menu-wrap.is-open .lm-lang-caret { transform: rotate(180deg); }
 .lm-lang-menu {
   position: absolute;
+  top: calc(100% + 7px);
   right: 0;
   z-index: 80;
   min-width: 204px;
@@ -137,8 +136,6 @@
   display: grid;
   gap: 2px;
 }
-.lm-lang-menu.is-bottom { top: calc(100% + 7px); }
-.lm-lang-menu.is-top { bottom: calc(100% + 7px); left: 0; right: auto; }
 .lm-lang-option {
   display: flex;
   align-items: center;
@@ -1542,9 +1539,10 @@
    UNIFIED LINEAR APP SHELL (Workspace + Persistent Editor)
    ========================================================= */
 .lm-app-shell {
+  --lm-sidebar-width: 248px;
   position: relative;
   display: grid;
-  grid-template-columns: 248px minmax(0, 1fr);
+  grid-template-columns: var(--lm-sidebar-width) minmax(0, 1fr);
   width: 100%;
   height: 100dvh;
   overflow: hidden;
@@ -1586,12 +1584,12 @@
 }
 
 .lm-account-avatar {
-  display: inline-grid; place-items: center; width: 24px; height: 24px; flex: none;
+  display: inline-grid; place-items: center; width: 30px; height: 30px; flex: none;
   border-radius: 9999px;
   background: linear-gradient(135deg, var(--lm-iris-soft), var(--lm-bg-elevated));
   border: 1px solid var(--lm-iris-border);
   color: var(--lm-text-primary);
-  font-size: 11px; font-weight: 650;
+  font-size: 12px; font-weight: 650;
 }
 
 .lm-sidebar-nav {
@@ -1997,39 +1995,83 @@
   text-transform: uppercase;
 }
 .lm-sidebar-section-title a:hover { color: var(--lm-text-primary); }
+.lm-sidebar-section .lm-sidebar-trash {
+  height: 33px;
+  margin-top: 3px;
+  padding-left: 28px;
+  gap: 8px;
+  font-size: 12.5px;
+}
+.lm-sidebar-trash:not([aria-current]):not(:hover) { color: var(--lm-text-secondary); }
 
 .lm-sidebar-bottom {
-  margin-top: auto;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 10px;
-  border-top: 1px solid var(--lm-border-subtle);
-}
-.lm-sidebar-bottom-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
   flex: none;
+  margin-top: auto;
+  padding: 8px;
+  border-top: 1px solid var(--lm-border-subtle);
 }
 .lm-sidebar-account-btn {
   display: flex;
   align-items: center;
-  gap: 9px;
-  min-width: 0;
-  flex: 1;
-  height: 36px;
-  padding: 0 8px;
+  gap: 10px;
+  width: 100%;
+  min-height: 50px;
+  padding: 7px 10px;
   border: 0;
-  border-radius: var(--lm-radius-sm);
+  border-radius: var(--lm-radius-md);
   background: transparent;
   color: var(--lm-text-primary);
   text-align: left;
 }
 .lm-sidebar-account-btn:hover { background: var(--lm-bg-elevated); }
-.lm-sidebar-account-btn > div { min-width: 0; flex: 1; }
-.lm-sidebar-account-btn strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-weight: 550; }
-.lm-sidebar-account-btn small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--lm-text-muted); font-size: 10.5px; }
+.lm-sidebar-account-btn > svg { color: var(--lm-text-secondary); }
+.lm-sidebar-account-btn[aria-expanded="true"] {
+  background: var(--lm-iris-soft);
+  box-shadow: inset 0 0 0 1px var(--lm-iris-border);
+}
+.lm-sidebar-account-btn[aria-expanded="true"] > svg { color: var(--lm-iris-strong); }
+.lm-account-identity { min-width: 0; flex: 1; line-height: 1.4; overflow-wrap: anywhere; }
+.lm-account-identity strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; font-weight: 600; }
+.lm-account-identity small, .lm-settings-row small { display: block; margin-top: 2px; font-size: 11.5px; color: var(--lm-text-secondary); }
+.lm-account-settings {
+  position: absolute;
+  z-index: 1;
+  left: calc(var(--lm-sidebar-width) + 8px);
+  bottom: 8px;
+  width: 280px;
+  max-height: calc(100dvh - 16px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--lm-border-subtle);
+  border-radius: var(--lm-radius-lg);
+  background: var(--lm-bg-surface);
+  box-shadow: var(--lm-shadow-md);
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+.lm-settings-heading { display: flex; align-items: center; gap: 8px; padding: 12px 10px 12px 16px; }
+.lm-settings-heading h2 { margin: 0; font-size: 14px; font-weight: 600; }
+.lm-settings-group { padding: 6px; border-top: 1px solid var(--lm-border-subtle); }
+.lm-settings-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 38px;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: var(--lm-radius-sm);
+  background: transparent;
+  color: var(--lm-text-primary);
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.lm-settings-row:hover { background: var(--lm-bg-elevated); }
+.lm-settings-row > svg { flex: none; color: var(--lm-text-secondary); }
+.lm-settings-row > span:first-of-type { flex: 1; }
+.lm-settings-value { max-width: 45%; color: var(--lm-text-secondary); font-size: 12px; text-align: right; }
+.lm-settings-group .lm-form-error { margin: 4px 10px; overflow-wrap: anywhere; }
 .lm-sidebar-scrim { display: none; }
 
 /* Frameless Main Column */
@@ -2645,7 +2687,7 @@
   background: var(--lm-status-danger-soft); color: var(--lm-status-danger);
 }
 .lm-move-select { position: relative; overflow: hidden; }
-.lm-move-select select {
+.lm-move-select select, .lm-settings-row select {
   position: absolute;
   inset: 0;
   width: 100%;
@@ -2654,7 +2696,7 @@
   opacity: 0;
   cursor: pointer;
 }
-.lm-move-select:has(select:focus-visible) {
+.lm-move-select:has(select:focus-visible), .lm-settings-row:has(select:focus-visible) {
   outline: 2px solid var(--lm-accent);
   outline-offset: 2px;
 }
@@ -2937,12 +2979,15 @@
 .lm-modal-heading h2 { margin: 4px 0 0; font-family: var(--lm-font-display); font-size: 24px; font-weight: 500; letter-spacing: -.01em; line-height: 1.2; }
 .lm-modal-description { margin: 12px 0 16px; color: var(--lm-text-secondary); font-size: 12.5px; line-height: 1.6; }
 .lm-modal-inner > label { display: block; margin: 14px 0 6px; color: var(--lm-text-secondary); font-size: 12px; }
-.lm-modal-inner > input {
+.lm-modal-inner > input, .lm-mcp-form input, .lm-mcp-form select {
   width: 100%; height: 34px; padding: 0 10px;
   border: 1px solid var(--lm-border-subtle); border-radius: var(--lm-radius-md);
   background: var(--lm-bg-canvas); color: var(--lm-text-primary); font-size: 12.5px;
 }
 .lm-modal-inner > input:focus { border-color: var(--lm-accent-border); outline: none; }
+.lm-mcp-form { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.lm-mcp-form input { flex: 1 1 148px; min-width: 0; }
+.lm-mcp-form select { width: auto; max-width: 100%; }
 .lm-modal-inner > label.lm-confirm-checkbox {
   display: flex;
   align-items: flex-start;
@@ -3250,8 +3295,21 @@
   .lm-sidebar.is-open { visibility: visible; transform: translateX(0); }
   .lm-nav-item, .lm-space-item, .lm-space-empty-cta { min-height: 44px; }
   .lm-nav-item kbd { display: none; }
-  .lm-sidebar-bottom-actions { gap: 2px; }
-  .lm-sidebar-bottom-actions .lm-icon-button-sm { min-width: 36px; min-height: 40px; }
+  .lm-sidebar-bottom { position: relative; }
+  .lm-account-settings {
+    inset: auto 8px 100%;
+    width: auto;
+    max-height: calc(100dvh - 100% - 8px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+  }
+  .lm-settings-heading .lm-icon-button-sm, .lm-account-detail .lm-modal-heading .lm-icon-button-sm { width: 44px; height: 44px; }
+  .lm-settings-row { min-height: 44px; }
+  .lm-settings-row select { font-size: 16px; }
+  .lm-account-detail .lm-modal-inner { padding: 16px; }
+  .lm-account-detail .lm-modal-heading { gap: 8px; align-items: center; }
+  .lm-account-detail .lm-modal-heading h2 { font-size: 20px; overflow-wrap: anywhere; hyphens: auto; }
+  .lm-account-detail .lm-secondary-button, .lm-mcp-form > * { min-height: 44px; }
+  .lm-mcp-form { flex-direction: column; }
+  .lm-mcp-form input, .lm-mcp-form select { flex: none; font-size: 16px; }
   .lm-sidebar-section-action { width: 44px; height: 44px; }
   .lm-space-map-item, .lm-space-map-more { min-height: 40px; }
   .lm-space-row-actions,
