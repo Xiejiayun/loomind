@@ -7,9 +7,11 @@ import { test } from "node:test";
 import { classifyCiScope, getPullRequestChangedFiles, isDeployRelevantPath, isDocsOnlyPath } from "./ci-scope.mjs";
 
 test("MCP runs after its built dependencies without requiring packaging for a script-only PR", () => {
-  for (const file of ["scripts/loomind-mcp.mjs", "scripts/loomind-mcp.test.mjs", "scripts/ci-scope.mjs"]) {
+  for (const file of ["scripts/loomind-mcp.mjs", "scripts/loomind-mcp.test.mjs", "scripts/ci-scope.mjs", "scripts/loomind-agent/desk.mjs",
+    "apps/web/scripts/build-local-agent.mjs", "apps/web/scripts/local-agent-entry.mjs"]) {
     const scope = classifyCiScope([file]);
     assert.equal(scope.runMcpTests, true, file);
+    assert.equal(scope.deployRelevant, false, file);
     assert.equal(scope.runBuildSdk, false, file);
     assert.equal(scope.runPackageCheck, false, file);
   }

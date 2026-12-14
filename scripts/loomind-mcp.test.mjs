@@ -5,6 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { createLocalDirBackend, createSerializedLineHandler, loadMcpDependencies, processJsonRpcLine } from "./loomind-mcp.mjs";
+import "./loomind-agent/decisions.test.mjs";
+import "./loomind-agent/portable.test.mjs";
 
 test("processJsonRpcLine preserves request id on internal errors and uses -32700 only for parse errors", async () => {
   const fakeServer = {
@@ -51,9 +53,12 @@ test("createSerializedLineHandler executes pipelined async requests strictly in 
 
 test("createLocalDirBackend rejects path traversal/dot mapIds, increments revisions, and writes atomically", async (context) => {
   const dir = mkdtempSync(join(tmpdir(), "loomind-mcp-unit-"));
-  context.after(() => rmSync(dir, { recursive: true, force: true }));
   const deps = await loadMcpDependencies();
-  const backend = createLocalDirBackend(dir, deps);
+  const backend = createLocalDirBackend(dir, deps, "direct");
+  context.after(() => {
+    backend.store.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
 
   for (const badId of ["", ".", "..", "../secret", "foo/bar", "foo:bar", ".hidden"]) {
     await assert.rejects(backend.readMap(badId), /Invalid mapId/);
@@ -73,16 +78,17 @@ test("createLocalDirBackend rejects path traversal/dot mapIds, increments revisi
 
   const r2 = await backend.applyCommands(created.id, [
     { kind: "addChildren", targetTopicId: rootId, items: [{ title: "Child 1" }] },
-  ]);
+  ], read1.version);
   const r3 = await backend.applyCommands(created.id, [
     { kind: "addChildren", targetTopicId: rootId, items: [{ title: "Child 2" }] },
-  ]);
+  ], r2.version);
   assert.equal(r2.revision, 2);
   assert.equal(r3.revision, 3);
 
   // No leftover .tmp files remain after atomic rename
-  const files = readdirSync(dir);
-  assert.deepEqual(files, [`${created.id}.loomind.json`]);
+  assert.deepEqual(readdirSync(dir).sort(), [".loomind", `${created.id}.loomind.json`]);
+  assert.deepEqual(readdirSync(join(dir, ".loomind")), ["reviews.sqlite"]);
+  await assert.rejects(backend.applyCommands(created.id, [{ kind: "setTitle", targetTopicId: rootId, title: "Stale" }], r2.version), /Version conflict/);
 });
 
 test("scripts/loomind-mcp.mjs starts cleanly over stdio JSON-RPC", async (context) => {
@@ -97,7 +103,7 @@ test("scripts/loomind-mcp.mjs starts cleanly over stdio JSON-RPC", async (contex
 
   const result = spawnSync(process.execPath, ["scripts/loomind-mcp.mjs"], {
     input,
-    env: { ...process.env, LOOMIND_LOCAL_DIR: dir },
+    env: { ...process.env, LOOMIND_LOCAL_DIR: dir, LOOMIND_API_URL: "", LOOMIND_API_TOKEN: "", LOOMIND_MCP_MODE: "review" },
     encoding: "utf8",
     timeout: 15_000,
   });

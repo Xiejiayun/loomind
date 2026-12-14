@@ -20,3 +20,5 @@ pnpm-debug.log*
 .temp
 .tmp
 .worktrees/
+.loomind-maps/
+.loomind/

@@ -146,7 +146,11 @@ export function classifyCiScope(changedFiles, options = {}) {
 
   const affectsSdk = files.some((file) => matchesAny(file, PACKAGE_CHECK_PATTERNS));
   const needsPackageCheck = !skipPackageCheck && affectsSdk;
-  const needsMcpTests = affectsSdk || files.some((file) => /^scripts\/(?:loomind-mcp|ci-scope)(?:\.test)?\.mjs$/.test(file));
+  const needsMcpTests = affectsSdk || files.some((file) => matchesAny(file, [
+    /^scripts\/(?:loomind-mcp|ci-scope)(?:\.test)?\.mjs$/,
+    /^scripts\/loomind-agent\//,
+    /^apps\/web\/scripts\/(?:build-local-agent|local-agent-entry)\.mjs$/,
+  ]));
   const needsScriptTests = files.some((file) => matchesAny(file, SCRIPT_TEST_PATTERNS));
   const needsEvalTests = files.some((file) => matchesAny(file, EVAL_TEST_PATTERNS));
   const deployRelevant = files.some(isDeployRelevantPath);
