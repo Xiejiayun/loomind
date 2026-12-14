@@ -1,4 +1,4 @@
-import { readdir, readFile } from "node:fs/promises";
+import { applyMigrations } from "./fixtures/migrations.js";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
@@ -21,30 +21,6 @@ const publicKey = { ...await exportJWK(tokenKey.publicKey), alg: "RS256", kid: "
 
 let platform: PlatformProxy<Env>;
 let env: Env;
-
-function splitSqlStatements(sql: string): string[] {
-  const statements: string[] = [];
-  let current = "";
-  let inTrigger = false;
-  for (const rawLine of sql.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line || line.startsWith("--")) continue;
-    current = current ? `${current}\n${rawLine}` : rawLine;
-    if (/^CREATE\s+TRIGGER\b/i.test(current.trim())) inTrigger = true;
-    if (inTrigger) {
-      if (/\bEND\s*;\s*$/i.test(line)) {
-        statements.push(current.trim().replace(/;$/, ""));
-        current = "";
-        inTrigger = false;
-      }
-    } else if (line.endsWith(";")) {
-      statements.push(current.trim().replace(/;$/, ""));
-      current = "";
-    }
-  }
-  if (current.trim()) statements.push(current.trim().replace(/;$/, ""));
-  return statements;
-}
 
 async function req(path: string, method = "GET", cookie = "", body?: unknown, headers?: Record<string, string>, customEnv = env) {
   return worker.fetch(new Request(`${origin}/api/${path}`, {
@@ -80,14 +56,7 @@ beforeAll(async () => {
     persist: false,
     remoteBindings: false,
   });
-  const migrationsDir = new URL("../migrations/", import.meta.url);
-  const files = (await readdir(migrationsDir)).filter((f) => f.endsWith(".sql")).sort();
-  for (const file of files) {
-    const sql = await readFile(new URL(file, migrationsDir), "utf8");
-    for (const stmt of splitSqlStatements(sql)) {
-      await platform.env.DB.prepare(stmt).run();
-    }
-  }
+  await applyMigrations(platform.env.DB);
   env = {
     ...platform.env,
     AUTH_ORIGIN: origin,
@@ -446,6 +415,8 @@ describe("EXPLAIN QUERY PLAN regressions & all reliability/security fixes", () =
 
     const unindexedPlan = await planOf("SELECT id FROM mindmaps WHERE deleted_at IS NULL AND text_index_hash IS NULL ORDER BY updated_at DESC LIMIT 50");
     expect(unindexedPlan).toContain("idx_mindmaps_unindexed_active");
+    const pendingPlan = await planOf("SELECT id FROM mindmaps WHERE deleted_at IS NULL AND (text_index_revision <> revision OR text_index_hash IS NULL) ORDER BY text_index_attempted_at, updated_at, id LIMIT 20");
+    expect(pendingPlan).toContain("idx_mindmaps_pending_index");
 
     const legacyDocPlan = await planOf("SELECT id FROM mindmaps WHERE deleted_at IS NULL AND substr(document, 1, 5) != 'blob:' ORDER BY updated_at DESC LIMIT 50");
     expect(legacyDocPlan).toContain("idx_mindmaps_legacy_doc_active");
@@ -475,7 +446,8 @@ describe("EXPLAIN QUERY PLAN regressions & all reliability/security fixes", () =
     expect((await req(`mindmaps/${mapId}`, "PUT", cookie, doc, { ...headers, "If-Match": '"0"', "X-Loomind-Workspace": ws.id })).status).toBe(200);
 
     // Syncing knowledge index again with unchanged text short-circuits (0 writes).
-    const secondSync = await syncKnowledgeIndex(env.DB, mapId, doc);
+    const saveToken = await env.DB.prepare("SELECT save_token FROM mindmaps WHERE id = ?").bind(mapId).first<string>("save_token");
+    const secondSync = await syncKnowledgeIndex(env.DB, mapId, doc, { revision: 1, saveToken });
     expect(secondSync.skipped).toBe(true);
 
     // Pin public link to revision 1, then push 23 more non-milestone revisions -> rev 1 MUST NOT be evicted!

@@ -1758,7 +1758,7 @@ export async function copyPublicMap(
   }
 
   await Promise.all([
-    syncKnowledgeIndex(db, newId, copiedDoc).catch(() => {}),
+    syncKnowledgeIndex(db, newId, copiedDoc, { revision: 1, saveToken }).catch(() => console.warn(JSON.stringify({ event: "knowledge_index_pending" }))),
     recordActivity(db, {
       workspaceId: null,
       mindmapId: newId,

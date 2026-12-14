@@ -32,6 +32,22 @@ export const mapPermissionSql = `
     LEFT JOIN mindmap_members mm ON mm.mindmap_id = m.id AND mm.subject = ?1
     WHERE m.id = ?2 AND m.deleted_at IS NULL`;
 
+const sharedMapFlagSql = `
+    CASE
+      WHEN m.workspace_id IS NOT NULL OR m.owner != ?1
+        OR EXISTS (SELECT 1 FROM mindmap_members mm2 WHERE mm2.mindmap_id = m.id)
+      THEN 1
+      ELSE 0
+    END AS shared`;
+
+export const accessibleMindmapSummarySql = `
+  WITH permission AS (${mapPermissionSql})
+  SELECT m.id, m.title, m.revision, m.updated_at AS updatedAt, m.workspace_id AS workspaceId,
+    permission.access, ${sharedMapFlagSql}
+  FROM mindmaps m JOIN permission ON permission.access IS NOT NULL
+  WHERE m.id = ?2
+`;
+
 export async function mindmapPermission(db: DbClient, subject: string, id: string) {
   return db.prepare(mapPermissionSql).bind(subject, id)
     .first<{ owner: string; workspaceId: string | null; access: Access | null; viewersCanComment: number }>();
@@ -78,12 +94,7 @@ export const accessibleMindmapsListSql = `
       WHEN w.owner = ?1 OR wm.role = 'editor' OR mm.role = 'editor' THEN 'editor'
       ELSE 'viewer'
     END AS access,
-    CASE
-      WHEN m.workspace_id IS NOT NULL OR m.owner != ?1
-        OR EXISTS (SELECT 1 FROM mindmap_members mm2 WHERE mm2.mindmap_id = m.id)
-      THEN 1
-      ELSE 0
-    END AS shared
+    ${sharedMapFlagSql}
   FROM candidate_ids c
   JOIN mindmaps m ON m.id = c.id
   LEFT JOIN workspaces w ON w.id = m.workspace_id

@@ -51,6 +51,8 @@
 
 PR 本身不发布。引入实时协作快照时，必须在部署新 Worker 前应用 `0013_live_checkpoints.sql`。它只扩展表结构，不重写既有导图；首位编辑者按当前版本注册快照，不产生新内容版本。回退 Worker 时保留新增列和快照表，不要盲目回退 D1。旧 Worker 若保存较新版本，不匹配该版本的快照不会被新 Worker 读取。见 [编辑器恢复说明](RECOVERY_RUNBOOK.md#live-editor-recovery)。
 
+工作区、检索和评论版本修复依赖增量迁移 `0032_index_and_review_revisions.sql`，须在部署新版 Worker 前成功应用。迁移为 `mindmaps` 增加索引进度、尝试时间、评论变更序号及配套索引和触发器，不重写导图正文、历史或原搜索结果。既有图从待核对状态开始，保存时或定时维护时逐步校验；每轮维护最多处理 20 张，失败的图轮到队尾重试。`knowledge_reconciliation_incomplete` 只记录本轮失败数、修复数、剩余数和最早待核对图的更新时间；后者不是失败开始时间。积压长期不降时检查维护日志和存储可读性，不要清空索引或删除原图。回退至前版 Worker 时保留新增结构；旧版保存会推进正文版本，新版再次启用后可以识别落后索引。
+
 > **本地脚本边界说明**：`apps/web/package.json` 的 `deploy` 脚本已禁用直接本地 `wrangler deploy`，仅用于消除误操作入口，**不等于撤销已持有者的 Cloudflare 访问权限**。常规发布必须通过 GitHub Actions 的 `Deploy production` 工作流执行；经批准的应急回滚与数据恢复仍按下方「失败与回退」流程在受信任终端操作。
 
 ## 失败与回退

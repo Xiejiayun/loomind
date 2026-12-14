@@ -105,6 +105,8 @@ function send<T>(path: string, value: unknown, method = "POST", headers?: Record
   return request<T>(path, { method, headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify(value) });
 }
 
+export const getMindmapSummary = (owner: string, id: string) =>
+  request<MindmapSummary>(`/api/mindmaps/${encodeURIComponent(id)}/summary`, { headers: { [OWNER_HEADER]: owner } });
 export const bootstrapWorkspace = (owner: string) =>
   request<WorkspaceBootstrapResponse>("/api/workspace/bootstrap", { headers: { [OWNER_HEADER]: owner } });
 export const listWorkspaces = () => request<WorkspaceSummary[]>("/api/workspaces");

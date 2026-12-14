@@ -364,6 +364,7 @@ describe("T1 v2 draft isolation, CAS, causal watermark, remote-unavailable, and 
     const corrupt = v2CorruptKey(owner, mapId, source, "fp");
     for (const key of [v2SyncedKey(owner, mapId), legacyDocumentKey(owner, mapId), source, receipt, corrupt,
       v2DraftKey(owner, otherId, "writer"), v2MigratedKey(owner, v2DraftKey(owner, otherId, "writer"), "1:fp")]) await rawPut(key, {});
+    await listLocalMaps(owner);
     const visited: string[] = [];
     const advance = IDBCursor.prototype.continue;
     const spy = vi.spyOn(IDBCursor.prototype, "continue").mockImplementation(function(this: IDBCursor, key?: IDBValidKey) {

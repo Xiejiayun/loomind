@@ -16,7 +16,7 @@ const dynamicRoutes: Array<[RegExp, string]> = [
   [/^\/api\/v1\/maps\/[^/]+\/reviews$/, "/api/v1/maps/:id/reviews"],
   [/^\/api\/v1\/maps\/[^/]+\/reviews\/[^/]+\/reply$/, "/api/v1/maps/:id/reviews/:threadId/reply"],
   [/^\/api\/mindmaps\/[^/]+$/, "/api/mindmaps/:id"],
-  ...["public-link", "comments", "revisions", "collab", "ai-chat", "restore", "backlinks"].map((part): [RegExp, string] =>
+  ...["public-link", "comments", "revisions", "collab", "ai-chat", "restore", "backlinks", "summary"].map((part): [RegExp, string] =>
     [new RegExp(`^/api/mindmaps/[^/]+/${part}$`), `/api/mindmaps/:id/${part}`]),
   [/^\/api\/mindmaps\/[^/]+\/comments\/read$/, "/api/mindmaps/:id/comments/read"],
   [/^\/api\/mindmaps\/[^/]+\/comments\/[^/]+$/, "/api/mindmaps/:id/comments/:id"],

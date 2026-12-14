@@ -1,4 +1,4 @@
-import { readdir, readFile } from "node:fs/promises";
+import { applyMigrations } from "./fixtures/migrations.js";
 import { fileURLToPath } from "node:url";
 import { SignJWT } from "jose";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -15,30 +15,6 @@ const origin = "https://quickwins.test";
 const sessionSecret = "test-only-quick-wins-session-secret-32-bytes";
 let platform: PlatformProxy<Env>;
 let env: Env;
-
-function splitSql(sql: string): string[] {
-  const out: string[] = [];
-  let current = "";
-  let inTrigger = false;
-  for (const rawLine of sql.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line || line.startsWith("--")) continue;
-    current = current ? `${current}\n${rawLine}` : rawLine;
-    if (/^CREATE\s+TRIGGER\b/i.test(current.trim())) inTrigger = true;
-    if (inTrigger) {
-      if (/\bEND\s*;\s*$/i.test(line)) {
-        out.push(current.trim().replace(/;$/, ""));
-        current = "";
-        inTrigger = false;
-      }
-    } else if (line.endsWith(";")) {
-      out.push(current.trim().replace(/;$/, ""));
-      current = "";
-    }
-  }
-  if (current.trim()) out.push(current.trim().replace(/;$/, ""));
-  return out;
-}
 
 async function signSessionCookie(sub: string, email: string, expSecondsFromNow: number): Promise<string> {
   const now = Math.floor(Date.now() / 1000);
@@ -79,14 +55,7 @@ beforeAll(async () => {
     persist: false,
     remoteBindings: false,
   });
-  const migrationsDir = fileURLToPath(new URL("../migrations/", import.meta.url));
-  const files = (await readdir(migrationsDir)).filter((name) => name.endsWith(".sql")).sort();
-  for (const name of files) {
-    const sql = await readFile(new URL(`../migrations/${name}`, import.meta.url), "utf8");
-    for (const stmt of splitSql(sql)) {
-      await platform.env.DB.prepare(stmt).run();
-    }
-  }
+  await applyMigrations(platform.env.DB);
   env = {
     ...platform.env,
     AUTH_ORIGIN: origin,
@@ -181,6 +150,40 @@ describe("Web & Worker quick-wins", () => {
     expect(collabBoot.status).toBe(200);
     const collabData = await collabBoot.json() as { inboxInvites: Array<{ resourceId: string; role: string }> };
     expect(collabData.inboxInvites).toMatchObject([{ resourceId: privateMapId, role: "editor" }]);
+  });
+
+  it("resolves the 501st map independently of bootstrap with its current membership and no document payload", async () => {
+    const owner = "summary-owner";
+    const viewer = "summary-viewer";
+    const ownerCookie = await signSessionCookie(owner, "owner@summary.test", SESSION_TTL_SECONDS);
+    const viewerCookie = await signSessionCookie(viewer, "member@summary.test", SESSION_TTL_SECONDS);
+    const mapId = crypto.randomUUID();
+    const get = (path: string, subject = owner, cookie = ownerCookie) => worker.fetch(new Request(origin + path, {
+      headers: { Cookie: cookie, [OWNER_HEADER]: subject },
+    }), env);
+    const path = `/api/mindmaps/${mapId}/summary`;
+    await env.DB.batch([
+      env.DB.prepare(`WITH RECURSIVE seq(num) AS (VALUES (1) UNION ALL SELECT num + 1 FROM seq WHERE num < 500)
+        INSERT INTO mindmaps (id, owner, title, revision, document)
+        SELECT lower(hex(randomblob(16))), ?, 'Recent', 1, '{}' FROM seq`).bind(owner),
+      env.DB.prepare(`INSERT INTO mindmaps (id, owner, title, revision, document, updated_at)
+        VALUES (?, ?, 'Out of page', 7, '{}', '2020-01-01')`).bind(mapId, owner),
+    ]);
+    const page = await (await get("/api/workspace/bootstrap")).json() as { maps: Array<{ id: string }> };
+    expect(page.maps).toHaveLength(500);
+    expect(page.maps.some((map) => map.id === mapId)).toBe(false);
+    expect(await (await get(path)).json()).toEqual({
+      id: mapId, title: "Out of page", updatedAt: "2020-01-01", revision: 7, workspaceId: null, access: "owner", shared: false,
+    });
+    expect((await get(path, viewer)).status).toBe(403);
+    expect((await get(path, viewer, viewerCookie)).status).toBe(404);
+    await env.DB.prepare("INSERT INTO mindmap_members (mindmap_id, subject, role) VALUES (?, ?, 'viewer')").bind(mapId, viewer).run();
+    expect(await (await get(path, viewer, viewerCookie)).json()).toMatchObject({ id: mapId, access: "viewer", shared: true });
+    expect(await (await get(path)).json()).toMatchObject({ access: "owner", shared: true });
+    await env.DB.prepare("DELETE FROM mindmap_members WHERE mindmap_id = ?").bind(mapId).run();
+    expect((await get(path, viewer, viewerCookie)).status).toBe(404);
+    await env.DB.prepare("UPDATE mindmaps SET deleted_at = '2024-01-02' WHERE id = ?").bind(mapId).run();
+    expect((await get(path)).status).toBe(404);
   });
 
   it("silently renews sliding session cookie in GET /api/auth/session when remaining TTL < 50%", async () => {

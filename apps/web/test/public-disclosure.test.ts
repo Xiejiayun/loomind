@@ -1,4 +1,4 @@
-import { readdir, readFile } from "node:fs/promises";
+import { applyMigrations } from "./fixtures/migrations.js";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
@@ -22,30 +22,6 @@ const publicKey = { ...await exportJWK(tokenKey.publicKey), alg: "RS256", kid: "
 
 let platform: PlatformProxy<Env>;
 let env: Env;
-
-function splitSqlStatements(sql: string): string[] {
-  const statements: string[] = [];
-  let current = "";
-  let inTrigger = false;
-  for (const rawLine of sql.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line || line.startsWith("--")) continue;
-    current = current ? `${current}\n${rawLine}` : rawLine;
-    if (/^CREATE\s+TRIGGER\b/i.test(current.trim())) inTrigger = true;
-    if (inTrigger) {
-      if (/\bEND\s*;\s*$/i.test(line)) {
-        statements.push(current.trim().replace(/;$/, ""));
-        current = "";
-        inTrigger = false;
-      }
-    } else if (line.endsWith(";")) {
-      statements.push(current.trim().replace(/;$/, ""));
-      current = "";
-    }
-  }
-  if (current.trim()) statements.push(current.trim().replace(/;$/, ""));
-  return statements;
-}
 
 async function req(
   path: string,
@@ -276,14 +252,7 @@ beforeAll(async () => {
     persist: false,
     remoteBindings: false,
   });
-  const migrationsDir = new URL("../migrations/", import.meta.url);
-  const files = (await readdir(migrationsDir)).filter((f) => f.endsWith(".sql")).sort();
-  for (const file of files) {
-    const sql = await readFile(new URL(file, migrationsDir), "utf8");
-    for (const stmt of splitSqlStatements(sql)) {
-      await platform.env.DB.prepare(stmt).run();
-    }
-  }
+  await applyMigrations(platform.env.DB);
   env = {
     ...platform.env,
     AUTH_ORIGIN: origin,

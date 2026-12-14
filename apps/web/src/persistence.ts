@@ -415,64 +415,87 @@ function buildMetaFromDocsEntry(key: string, value: unknown): { metaKey: string;
 function backfillMetaStoreInUpgrade(tx: IDBTransaction): void {
   const docsStore = tx.objectStore(STORE_NAME);
   const metaStore = tx.objectStore(META_STORE_NAME);
-  const keysReq = docsStore.getAllKeys();
-  const valsReq = docsStore.getAll();
-  let keys: IDBValidKey[] | undefined;
-  let vals: unknown[] | undefined;
-  const finish = () => {
-    if (!keys || !vals) return;
-    const migratedKeys = new Set<string>();
-    const pendingEntries: Array<{ key: string; value: unknown }> = [];
-    for (let i = 0; i < keys.length; i += 1) {
-      const key = String(keys[i]);
-      const value = vals[i];
-      if (key.startsWith("v2:migrated:")) {
-        if (isObject(value) && value.schema === 2 && value.kind === "migrated") {
-          migratedKeys.add(key);
+  const migratedKeys = new Set<string>();
+  const markers = docsStore.openCursor(prefixRange("v2:migrated:"));
+  markers.onsuccess = () => {
+    const marker = markers.result;
+    if (marker) {
+      const value: unknown = marker.value;
+      if (isObject(value) && value.schema === 2 && value.kind === "migrated") migratedKeys.add(String(marker.key));
+      marker.continue();
+      return;
+    }
+    const documents = docsStore.openCursor();
+    documents.onsuccess = () => {
+      const cursor = documents.result;
+      if (!cursor) return;
+      const built = buildMetaFromDocsEntry(String(cursor.key), cursor.value);
+      if (built) {
+        const { meta, metaKey } = built;
+        if (!meta.sourceFingerprint || !migratedKeys.has(v2MigratedKey(meta.owner, meta.sourceKey, meta.sourceFingerprint))) {
+          metaStore.put(meta, metaKey);
         }
-      } else if (key.startsWith("v2:synced:") || key.startsWith("v2:draft:") || key.startsWith("google:")) {
-        pendingEntries.push({ key, value });
       }
-    }
-    for (const entry of pendingEntries) {
-      const built = buildMetaFromDocsEntry(entry.key, entry.value);
-      if (!built) continue;
-      if (built.meta.sourceFingerprint) {
-        const mKey = v2MigratedKey(built.meta.owner, built.meta.sourceKey, built.meta.sourceFingerprint);
-        if (migratedKeys.has(mKey)) continue;
-      }
-      metaStore.put(built.meta, built.metaKey);
-    }
+      cursor.continue();
+    };
   };
-  keysReq.onsuccess = () => { keys = keysReq.result; finish(); };
-  valsReq.onsuccess = () => { vals = valsReq.result; finish(); };
 }
 
 function hasMetaStore(db: IDBDatabase): boolean {
   return db.objectStoreNames.contains(META_STORE_NAME);
 }
 
+export class LocalUpgradeBlockedError extends Error {
+  override name = "LocalUpgradeBlockedError";
+}
+
 function openDb(): Promise<IDBDatabase> {
-  return connection ??= new Promise<IDBDatabase>((resolve, reject) => {
+  if (connection) return connection;
+  const opening = new Promise<IDBDatabase>((resolve, reject) => {
     const req = indexedDB.open(DB_NAME, DB_VERSION);
+    let abandoned = false;
+    const blocked = () => {
+      clearTimeout(timeout);
+      abandoned = true;
+      reject(new LocalUpgradeBlockedError("Close other Loomind tabs and retry opening local storage."));
+    };
+    const timeout = setTimeout(blocked, 5_000);
+    req.onblocked = blocked;
     req.onupgradeneeded = () => {
-      const db = req.result;
-      if (!db.objectStoreNames.contains(STORE_NAME)) {
-        db.createObjectStore(STORE_NAME);
+      clearTimeout(timeout);
+      if (abandoned) {
+        req.transaction?.abort();
+        return;
       }
+      const db = req.result;
+      if (!db.objectStoreNames.contains(STORE_NAME)) db.createObjectStore(STORE_NAME);
       if (!db.objectStoreNames.contains(META_STORE_NAME)) {
         db.createObjectStore(META_STORE_NAME);
-        if (req.transaction) {
-          backfillMetaStoreInUpgrade(req.transaction);
-        }
+        if (req.transaction) backfillMetaStoreInUpgrade(req.transaction);
       }
     };
     req.onsuccess = () => {
-      req.result.onversionchange = () => { req.result.close(); connection = undefined; };
+      clearTimeout(timeout);
+      if (abandoned) {
+        req.result.close();
+        return;
+      }
+      req.result.onversionchange = () => {
+        req.result.close();
+        if (connection === opening) connection = undefined;
+      };
       resolve(req.result);
     };
-    req.onerror = () => reject(req.error);
-  }).catch((error) => { connection = undefined; throw error; });
+    req.onerror = () => {
+      clearTimeout(timeout);
+      reject(req.error);
+    };
+  }).catch((error) => {
+    if (connection === opening) connection = undefined;
+    throw error;
+  });
+  connection = opening;
+  return opening;
 }
 
 function prefixRange(prefix: string): IDBKeyRange {

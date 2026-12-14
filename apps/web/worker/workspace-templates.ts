@@ -139,9 +139,9 @@ export async function workspaceTemplates(
   // Index copied mindmap immediately so cross-map search finds template-based maps before first edit.
   try {
     const doc = await unpackDocument(env, db, id, created.results[0].document);
-    await syncKnowledgeIndex(db, id, doc);
+    await syncKnowledgeIndex(db, id, doc, { revision: 1, saveToken: token });
   } catch {
-    // Best-effort; Cron maintenance reconciles any missed index.
+    console.warn(JSON.stringify({ event: "knowledge_index_pending" }));
   }
   await recordActivity(db, {
     workspaceId: workspace,

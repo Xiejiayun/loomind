@@ -337,7 +337,7 @@ export async function handleAgentApi(
         await runCreate(false);
       }
       await Promise.all([
-        syncKnowledgeIndex(db, id, doc).catch(() => {}),
+        syncKnowledgeIndex(db, id, doc, { revision: 1, saveToken }).catch(() => console.warn(JSON.stringify({ event: "knowledge_index_pending" }))),
         recordActivity(db, {
           mindmapId: id,
           actorSub: subject,
@@ -488,7 +488,7 @@ export async function handleAgentApi(
       throw new HttpError(409, "导图在写入期间被其他端修改，请重试。");
     }
     await Promise.all([
-      syncKnowledgeIndex(db, mapId, nextDoc).catch(() => {}),
+      syncKnowledgeIndex(db, mapId, nextDoc, { revision: nextRevision, saveToken }).catch(() => console.warn(JSON.stringify({ event: "knowledge_index_pending" }))),
       syncPublicLinkKv(env, db, mapId),
       recordActivity(db, {
         workspaceId: permit.workspaceId,

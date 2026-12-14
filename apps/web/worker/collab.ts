@@ -65,13 +65,9 @@ type RawPeerRow = {
 type RawReviewMetaRow = {
   latestThreadId: number | null;
   latestReplyId: number | null;
-  threadCount: number | null;
-  replyCount: number | null;
   openCount: number | null;
-  resolvedCount: number | null;
   unreadThreadCount: number | null;
   unreadReplyCount: number | null;
-  latestEditMarker: string | null;
 };
 
 function parsePeerRow(row: RawPeerRow): CollabPeerRecord {
@@ -117,34 +113,19 @@ function parsePeerRow(row: RawPeerRow): CollabPeerRecord {
   };
 }
 
-function hashMarkerToInt(marker: string): number {
-  let h = 2166136261;
-  for (let i = 0; i < marker.length; i += 1) {
-    h ^= marker.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  return (h >>> 0) % 100_000;
-}
-
 function buildSyncMeta(
   myRole: Access,
   latestDocRevision: number,
   viewersCanComment: number,
+  reviewRevision: number,
   reviewRow: RawReviewMetaRow | undefined,
 ): CollabSyncMeta {
   const latestThreadId = Number(reviewRow?.latestThreadId ?? 0);
   const latestReplyId = Number(reviewRow?.latestReplyId ?? 0);
-  const threadCount = Number(reviewRow?.threadCount ?? 0);
-  const replyCount = Number(reviewRow?.replyCount ?? 0);
   const openCount = Number(reviewRow?.openCount ?? 0);
-  const resolvedCount = Number(reviewRow?.resolvedCount ?? 0);
   const unreadThreadCount = Number(reviewRow?.unreadThreadCount ?? 0);
   const unreadReplyCount = Number(reviewRow?.unreadReplyCount ?? 0);
   const latestReviewId = Math.max(latestThreadId, latestReplyId);
-  const editHash = reviewRow?.latestEditMarker ? hashMarkerToInt(reviewRow.latestEditMarker) : 0;
-  // Deterministic non-negative integer that changes whenever any thread/reply is created, edited, resolved/reopened, or deleted.
-  const reviewRevision =
-    (latestThreadId * 31 + latestReplyId * 17 + threadCount * 7 + replyCount * 5 + resolvedCount * 13 + editHash) >>> 0;
   return {
     myRole,
     reviewRevision,
@@ -175,10 +156,7 @@ function reviewMetaQuery(
   mapId: string,
   subject: string,
   normalizedEmail: string,
-  includeEditedAt: boolean,
 ) {
-  const threadEditExpr = includeEditedAt ? "COALESCE(MAX(t.edited_at), '')" : "''";
-  const replyEditExpr = includeEditedAt ? "COALESCE(MAX(r.edited_at), '')" : "''";
   return db.prepare(`
     WITH last_read AS (
       SELECT COALESCE((SELECT last_read_at FROM mindmap_review_reads WHERE mindmap_id = ?1 AND user_sub = ?2), '') AS ts
@@ -186,20 +164,15 @@ function reviewMetaQuery(
     t_agg AS (
       SELECT
         COALESCE(MAX(t.id), 0) AS latestThreadId,
-        COUNT(*) AS threadCount,
         COALESCE(SUM(CASE WHEN t.resolved_at IS NULL THEN 1 ELSE 0 END), 0) AS openCount,
-        COALESCE(SUM(CASE WHEN t.resolved_at IS NOT NULL THEN 1 ELSE 0 END), 0) AS resolvedCount,
-        COALESCE(SUM(CASE WHEN lower(t.author) != ?3 AND t.created_at > (SELECT ts FROM last_read) THEN 1 ELSE 0 END), 0) AS unreadThreadCount,
-        ${threadEditExpr} AS maxThreadEdit
+        COALESCE(SUM(CASE WHEN lower(t.author) != ?3 AND t.created_at > (SELECT ts FROM last_read) THEN 1 ELSE 0 END), 0) AS unreadThreadCount
       FROM mindmap_review_threads t
       WHERE t.mindmap_id = ?1
     ),
     r_agg AS (
       SELECT
         COALESCE(MAX(r.id), 0) AS latestReplyId,
-        COUNT(*) AS replyCount,
-        COALESCE(SUM(CASE WHEN lower(r.author) != ?3 AND r.created_at > (SELECT ts FROM last_read) THEN 1 ELSE 0 END), 0) AS unreadReplyCount,
-        ${replyEditExpr} AS maxReplyEdit
+        COALESCE(SUM(CASE WHEN lower(r.author) != ?3 AND r.created_at > (SELECT ts FROM last_read) THEN 1 ELSE 0 END), 0) AS unreadReplyCount
       FROM mindmap_review_replies r
       JOIN mindmap_review_threads t ON t.id = r.thread_id
       WHERE t.mindmap_id = ?1
@@ -207,13 +180,9 @@ function reviewMetaQuery(
     SELECT
       t_agg.latestThreadId,
       r_agg.latestReplyId,
-      t_agg.threadCount,
-      r_agg.replyCount,
       t_agg.openCount,
-      t_agg.resolvedCount,
       t_agg.unreadThreadCount,
-      r_agg.unreadReplyCount,
-      (t_agg.maxThreadEdit || '|' || r_agg.maxReplyEdit) AS latestEditMarker
+      r_agg.unreadReplyCount
     FROM t_agg, r_agg
   `).bind(mapId, subject, normalizedEmail);
 }
@@ -271,7 +240,7 @@ export async function handleCollab(
     // updates, peers, and lightweight review metadata are discarded unless headRes authorizes access.
     const runGetBatch = (modernSchema: boolean) => db.batch([
       db.prepare(`
-        SELECT m.revision, m.viewers_can_comment AS viewersCanComment, (${activeLiveRoomSql}) AS room,
+        SELECT m.revision, m.review_revision AS reviewRevision, m.viewers_can_comment AS viewersCanComment, (${activeLiveRoomSql}) AS room,
           CASE
             WHEN m.owner = ?1 THEN 'owner'
             WHEN w.owner = ?1 OR wm.role = 'editor' OR mm.role = 'editor' THEN 'editor'
@@ -298,7 +267,7 @@ export async function handleCollab(
         ORDER BY entry.seq
       `).bind(id, room, since, MAX_UPDATE_B64_LEN),
       activePeersQuery(db, id, nowMs, modernSchema),
-      reviewMetaQuery(db, id, subject, normalizedEmail, modernSchema),
+      reviewMetaQuery(db, id, subject, normalizedEmail),
     ]);
 
     let batchResults: D1Result[];
@@ -312,6 +281,7 @@ export async function handleCollab(
 
     const head = headRes.results[0] as {
       revision: number;
+      reviewRevision: number;
       viewersCanComment: number;
       room: string | null;
       access: Access | null;
@@ -326,6 +296,7 @@ export async function handleCollab(
       head.access,
       head.revision,
       head.viewersCanComment,
+      head.reviewRevision,
       reviewRes.results[0] as RawReviewMetaRow | undefined,
     );
     return json({ latestSeq, updates, peers, meta, ...(room && { revision: head.revision }) });
