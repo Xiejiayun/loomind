@@ -1,4 +1,6 @@
+import { randomUUID } from "node:crypto";
 import { expect, type Page } from "@playwright/test";
+import { createDocument, createSheet, createTopic } from "@mindmap/core/model";
 import { cloudBrowser, test } from "./cloud-worker.js";
 
 test.use({ ...cloudBrowser, isMobile: false, hasTouch: false, viewport: { width: 1280, height: 800 } });
@@ -6,6 +8,64 @@ test.use({ ...cloudBrowser, isMobile: false, hasTouch: false, viewport: { width:
 function topic(page: Page, title: string) {
   return page.getByRole("treeitem").filter({ has: page.getByText(title, { exact: true }) });
 }
+
+test("marks reviews read once per opening or live revision, not on every render", async ({ context, cloud }) => {
+  const owner = "review-reader";
+  const page = await cloud.openPage(context, owner);
+  const mapId = randomUUID();
+  const api = `${cloud.origin}/api/mindmaps/${mapId}`;
+  const headers = { Origin: cloud.origin, "X-Loomind-Owner": owner };
+  const document = createDocument([createSheet("sheet", "Agenda", createTopic("root", "Agenda"))]);
+  const seeded = await context.request.put(api, { headers: { ...headers, "If-Match": '"0"' }, data: document });
+  expect(seeded.status()).toBe(200);
+  const firstPoll = page.waitForResponse((response) => response.request().method() === "GET" && response.url().startsWith(`${api}/collab?`));
+  await page.goto(`${cloud.origin}/app/mindmaps/${mapId}`);
+  expect((await firstPoll).status()).toBe(200);
+  const dialog = page.getByRole("dialog", { name: "Node comments" });
+  const trigger = page.getByRole("button", { name: "Node comments" });
+  const readUrl = `${api}/comments/read`;
+  let writes = 0;
+  page.on("request", (request) => {
+    if (request.url() === readUrl && request.method() === "POST") writes++;
+  });
+  async function expectRead(action: () => Promise<unknown>, count: number) {
+    const read = page.waitForResponse(readUrl);
+    await action();
+    expect(await (await read).json()).toEqual({ read: true });
+    await expect(dialog.getByRole("checkbox", { name: "Allow viewers to comment" })).toBeVisible();
+    const refreshed = page.waitForResponse((response) => response.request().method() === "GET" && response.url().split("?")[0] === `${api}/comments`);
+    await dialog.getByRole("button", { name: "Refresh discussions" }).click();
+    expect((await refreshed).status()).toBe(200);
+    await expect(dialog.getByRole("checkbox", { name: "Allow viewers to comment" })).toBeVisible();
+    expect(writes).toBe(count);
+  }
+  await expectRead(() => trigger.click(), 1);
+  const posted = await context.request.post(`${api}/comments`, {
+    headers, data: { sheetId: "sheet", topicId: "root", body: "Fresh review" },
+  });
+  expect(posted.status()).toBe(201);
+  await expectRead(() => page.evaluate(() => window.document.dispatchEvent(new Event("visibilitychange"))), 2);
+  await expect(dialog.getByText("Fresh review", { exact: true })).toBeVisible();
+  await dialog.getByRole("button", { name: "Close" }).click();
+  await expect(dialog).toBeHidden();
+  await expectRead(() => trigger.click(), 3);
+  await dialog.getByRole("button", { name: "Close" }).click();
+  await expect(dialog).toBeHidden();
+  await page.route(`${api}/comments`, (route) => route.fulfill({ status: 503, json: { error: "fixture: offline" } }), { times: 1 });
+  await trigger.click();
+  await expect(dialog.getByRole("alert")).toBeVisible();
+  expect(writes).toBe(3);
+  await expectRead(() => dialog.getByRole("button", { name: "Refresh discussions" }).click(), 4);
+  await dialog.getByRole("button", { name: "Close" }).click();
+  await expect(dialog).toBeHidden();
+  await page.route(readUrl, (route) => route.fulfill({ status: 503, json: { error: "fixture: read acknowledgement failed" } }), { times: 1 });
+  await trigger.click();
+  await expect(dialog.getByRole("alert")).toBeVisible();
+  await expect(dialog.getByText("Fresh review", { exact: true })).toBeVisible();
+  expect(writes).toBe(5);
+  await expectRead(() => dialog.getByRole("button", { name: "Refresh discussions" }).click(), 6);
+  await expect(dialog.getByRole("alert")).toHaveCount(0);
+});
 
 test("member node reviews survive renames and deletion without granting map edits or exposing discussions to outsiders", async ({ browser, context, cloud }) => {
   test.setTimeout(120_000);
