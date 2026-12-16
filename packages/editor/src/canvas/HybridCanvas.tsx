@@ -4,13 +4,13 @@ import { useGesture } from "@use-gesture/react";
 import { ArrowLeft, BoxSelect, Eraser, Link2, Palette, Sparkles, SquareDashedBottom, X } from "lucide-react";
 import {
   collectAllTopics,
-  createRichText,
   createTopic,
   findTopicLocation,
   generateId,
   getThemePalette,
   hex8ToCss,
   richTextToPlainText,
+  updateRichTextPlainText,
   type BranchDragOffset,
   type LayoutBox,
   type MindmapLayoutResult,
@@ -33,7 +33,7 @@ import {
 } from "./clipboard.js";
 import { computePanToRevealNode, findNextTopicByArrow, type ArrowDirection } from "./navigation.js";
 import { positionDrop, resolveDropTarget, type DropTargetResolution } from "./drop-target.js";
-import { processImageFileForTopic } from "./image-utils.js";
+import { findExistingInlineAssetBySha256, processImageFileForTopic } from "./image-utils.js";
 import { NodeLayer } from "./NodeLayer.js";
 import { applyRelationshipControlPreview, type RelationshipControlPreview } from "./relationship-preview.js";
 import { SpatialDiffBar, SpatialDiffLayer } from "./SpatialDiffLayer.js";
@@ -200,16 +200,23 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = React.memo(({
 
   useEffect(() => {
     if (readOnly || typeof window === "undefined") return;
-    if (typeof queueMicrotask === "function") {
-      let cancelled = false;
-      queueMicrotask(() => {
-        if (!cancelled) ensureTopicEditorPreloaded();
-      });
+    if (typeof window.requestIdleCallback === "function") {
+      const idleId = window.requestIdleCallback(
+        () => {
+          ensureTopicEditorPreloaded();
+        },
+        { timeout: 1500 },
+      );
       return () => {
-        cancelled = true;
+        window.cancelIdleCallback?.(idleId);
       };
     }
-    ensureTopicEditorPreloaded();
+    const timer = window.setTimeout(() => {
+      ensureTopicEditorPreloaded();
+    }, 180);
+    return () => {
+      window.clearTimeout(timer);
+    };
   }, [readOnly, ensureTopicEditorPreloaded]);
 
   const doc = useMindmapStore((s) => s.doc);
@@ -1027,20 +1034,25 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = React.memo(({
             });
             return;
           }
-          const resourceId = generateId("img", deletedSet);
+          const existingAsset = findExistingInlineAssetBySha256(doc.assets, res.sha256, res.mimeType);
+          const resourceId = existingAsset ? existingAsset.resourceId : generateId("img", deletedSet);
           dispatch({
             type: "topic/setImage",
             sheetId: sheet.id,
             topicId: targetId,
             image: { resourceId, width: res.displayWidth, height: res.displayHeight, pos: "top" },
-            asset: {
-              resourceId,
-              mimeType: res.mimeType,
-              width: res.assetWidth,
-              height: res.assetHeight,
-              sha256: res.sha256,
-              dataBase64: res.dataBase64,
-            },
+            ...(existingAsset
+              ? {}
+              : {
+                  asset: {
+                    resourceId,
+                    mimeType: res.mimeType,
+                    width: res.assetWidth,
+                    height: res.assetHeight,
+                    sha256: res.sha256,
+                    dataBase64: res.dataBase64,
+                  },
+                }),
           });
         });
         return;
@@ -1472,10 +1484,11 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = React.memo(({
   const handleStartEditTopic = useCallback(
     (id: string) => {
       if (readOnly) return;
+      ensureTopicEditorPreloaded();
       setInitialEditChar(undefined);
       setEditingTopicId(id);
     },
-    [readOnly, setEditingTopicId],
+    [readOnly, ensureTopicEditorPreloaded, setEditingTopicId],
   );
 
   const handleCancelEdit = useCallback(() => {
@@ -1560,11 +1573,17 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = React.memo(({
       if (text === null || text.trim().length === 0) {
         dispatch({ type: "topic/setCallout", sheetId: curSheet.id, topicId, callout: null });
       } else {
+        const trimmed = text.trim();
+        if (existing && richTextToPlainText(existing.title) === trimmed) return;
         dispatch({
           type: "topic/setCallout",
           sheetId: curSheet.id,
           topicId,
-          callout: { id: existing?.id ?? generateId("co", curDeleted), title: createRichText(text.trim()) },
+          callout: {
+            id: existing?.id ?? generateId("co", curDeleted),
+            title: updateRichTextPlainText(existing?.title, trimmed),
+            ...(existing?.style ? { style: existing.style } : {}),
+          },
         });
       }
     },

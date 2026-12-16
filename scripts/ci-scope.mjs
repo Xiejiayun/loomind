@@ -12,6 +12,7 @@ const root = fileURLToPath(new URL("../", import.meta.url));
  */
 const DOCS_ONLY_PATTERNS = [
   /\.md$/i,
+  /^LICENSE$/,
   /^docs\/(?!recovery\/.*\.(?:[cm]?js|ts)$)/i,
   /^\.gitignore$/,
   /^apps\/web\/\.gitignore$/,

@@ -38,6 +38,7 @@ export interface SyncAdapter {
 interface HistoryEntry {
   patches: Patch[];
   inversePatches: Patch[];
+  dirtyTopicIds: Set<string>;
   coalesceKey?: string;
   label?: string;
   timestamp: number;
@@ -78,6 +79,7 @@ export class LocalImmerSyncAdapter implements SyncAdapter {
       this.txEntry = {
         patches: [],
         inversePatches: [],
+        dirtyTopicIds: new Set<string>(),
         label,
         timestamp: Date.now(),
       };
@@ -131,6 +133,7 @@ export class LocalImmerSyncAdapter implements SyncAdapter {
 
     if (this.txDepth > 0 && this.txEntry) {
       for (let i = 0; i < patches.length; i++) this.txEntry.patches.push(patches[i]);
+      for (const tid of dirtyTopicIds) this.txEntry.dirtyTopicIds.add(tid);
       if (inversePatches.length > 0) {
         this.txInverseGroups.push(inversePatches);
       }
@@ -157,11 +160,13 @@ export class LocalImmerSyncAdapter implements SyncAdapter {
     ) {
       top.patches = [...top.patches, ...patches];
       top.inversePatches = [...inversePatches, ...top.inversePatches];
+      for (const tid of dirtyTopicIds) top.dirtyTopicIds.add(tid);
       top.timestamp = now;
     } else {
       this.undoStack.push({
         patches,
         inversePatches,
+        dirtyTopicIds: new Set(dirtyTopicIds),
         coalesceKey: options?.coalesceKey,
         timestamp: now,
       });
@@ -187,7 +192,7 @@ export class LocalImmerSyncAdapter implements SyncAdapter {
     if (!entry) return;
     this.doc = applyPatches(this.doc, entry.inversePatches);
     this.redoStack.push(entry);
-    this.notify(new Set());
+    this.notify(entry.dirtyTopicIds);
   }
 
   redo(): void {
@@ -198,7 +203,7 @@ export class LocalImmerSyncAdapter implements SyncAdapter {
     if (!entry) return;
     this.doc = applyPatches(this.doc, entry.patches);
     this.undoStack.push(entry);
-    this.notify(new Set());
+    this.notify(entry.dirtyTopicIds);
   }
 
   canUndo(): boolean {

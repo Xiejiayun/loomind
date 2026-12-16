@@ -8,6 +8,13 @@ type PlaceLayout = ReturnType<LayoutEngine["prepare"]>;
 function equalValue(a: unknown, b: unknown): boolean {
   if (a === b) return true;
   if (!a || !b || typeof a !== "object" || typeof b !== "object") return false;
+  if (a instanceof Set || b instanceof Set) {
+    if (!(a instanceof Set) || !(b instanceof Set) || a.size !== b.size) return false;
+    for (const item of a) {
+      if (!b.has(item)) return false;
+    }
+    return true;
+  }
   if (Array.isArray(a) || Array.isArray(b)) {
     return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((item, i) => equalValue(item, b[i]));
   }
@@ -36,6 +43,7 @@ const SKIP_TOPIC = new Set(["children", "note", "href"]);
 const SKIP_SHEET = new Set(["title", "rootTopic", "floatingTopics", "summaries", "pitchDeck", "pitchPlan", "intent", "intentProfile"]);
 const SKIP_SUMMARY = new Set(["topic"]);
 const SKIP_DOC = new Set(["sheets", "assets", "deletedIds"]);
+const SKIP_OPTIONS_DIRTY = new Set(["dirtyTopicIds"]);
 const SKIP_NOTE_TEXT = new Set(["text"]);
 const SKIP_HREF_TARGET = new Set(["target"]);
 
@@ -112,12 +120,23 @@ export function createLayoutPreparer(engine: LayoutEngine) {
     const palette = getThemePalette(theme, options?.appearance);
     // Public palette/skeleton definitions can change in place without changing their IDs;
     // compare against frozen structural snapshots instead of allocating JSON.stringify strings.
+    const sameNonDirtyOptions =
+      previous?.options === options ||
+      equalFields(previous?.options ?? {}, options ?? {}, SKIP_OPTIONS_DIRTY);
+    const hasIncrementalDirtyHint = Boolean(
+      previous &&
+      previous.doc !== doc &&
+      options?.dirtyTopicIds &&
+      options.dirtyTopicIds.size > 0 &&
+      options.dirtyTopicIds.size <= 32,
+    );
     const reuse = previous && builtInStructures
-      && equalValue(previous.options, options)
+      && sameNonDirtyOptions
       && equalValue(previous.skeletonSnap, skeleton)
       && equalValue(previous.paletteSnap, palette)
       && (previous.doc === doc || (
-        equalFields(previous.doc, doc, SKIP_DOC)
+        !hasIncrementalDirtyHint
+        && equalFields(previous.doc, doc, SKIP_DOC)
         && sameSheet(activeSheet(previous.doc), sheet)
       ));
     const place = reuse ? previous!.place : engine.prepare(doc, doc.activeSheetId, options);

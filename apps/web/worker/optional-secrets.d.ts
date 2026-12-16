@@ -36,4 +36,6 @@ interface Env {
   CONTENT_BUCKET?: R2Bucket;
   /** Optional Cloudflare KV namespace for zero-D1 public link authorization and instant revocation at the edge. */
   PUBLIC_LINKS_KV?: KVNamespace;
+  /** Optional daily AI request limit override for signed-in Free tier accounts without a paid entitlement row (defaults to `AI_PRO_DAILY_LIMIT`). */
+  AI_FREE_DAILY_LIMIT?: string;
 }

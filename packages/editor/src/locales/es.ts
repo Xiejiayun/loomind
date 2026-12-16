@@ -240,6 +240,13 @@ export const overrides: DeepPartial<EditorMessages> = {
     expandPlayer: "Expandir y recargar",
     viewportTooSmall: "El área es demasiado pequeña para el reproductor mínimo de 200×200. Ábrelo en YouTube.",
   },
+  errorBoundary: {
+    defaultLabel: "Algo salió mal al mostrar este panel.",
+    chunkLoadHint: "Puede haber una versión más reciente disponible o la red interrumpió la carga de este módulo. Recarga la página o vuelve a intentarlo.",
+    reloadPage: "Recargar página",
+    retry: "Reintentar",
+    close: "Cerrar",
+  },
 };
 
 export const pitchOverrides: EditorMessages["pitch"] = {

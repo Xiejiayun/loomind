@@ -2,6 +2,7 @@
   "name": "@loomind/ai",
   "description": "Loomind's AI streaming protocol, transports and mind map editing actions.",
   "version": "0.1.0",
+  "license": "SEE LICENSE IN LICENSE",
   "repository": { "type": "git", "url": "git+https://github.com/Xiejiayun/loomind.git", "directory": "packages/ai" },
   "type": "module",
   "sideEffects": false,
@@ -14,7 +15,7 @@
     "./pitch": "./src/pitch/index.ts",
     "./mcp": "./src/mcp/server.ts"
   },
-  "files": ["dist"],
+  "files": ["dist", "LICENSE"],
   "publishConfig": {
     "main": "./dist/index.js",
     "types": "./dist/index.d.ts",

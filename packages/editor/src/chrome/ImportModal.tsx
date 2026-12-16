@@ -36,7 +36,7 @@ const readers: Record<string, (file: File) => Promise<MindmapDocument>> = {
 };
 
 export function ImportModal({ isDark = false, onClose }: { isDark?: boolean; onClose: () => void }) {
-  const { locale, t: { cancel, importModal: messages } } = useEditorI18n();
+  const { locale, t: { cancel, structures, importModal: messages } } = useEditorI18n();
   const replaceDocument = useMindmapStore((state) => state.replaceDocument);
   const fileRef = useRef<HTMLInputElement>(null);
   const [reading, setReading] = useState(false);
@@ -57,9 +57,22 @@ export function ImportModal({ isDark = false, onClose }: { isDark?: boolean; onC
     fmt === "docx" ? "mindmap" : fmt === "pptx" ? "logic" : "treeTable";
 
   const structureOptionsFor = (fmt: OfficeFormat): Array<{ value: NonNullable<OfficeParseOptions["structure"]>; label: string }> => {
-    if (fmt === "docx") return [{ value: "mindmap", label: "Mind Map" }, { value: "logic", label: "Logic Chart" }];
-    if (fmt === "pptx") return [{ value: "logic", label: "Logic Chart" }, { value: "timeline", label: "Timeline" }];
-    return [{ value: "treeTable", label: "Tree Table" }, { value: "matrix", label: "Matrix" }];
+    if (fmt === "docx") {
+      return [
+        { value: "mindmap", label: structures.mindmap },
+        { value: "logic", label: structures.logic },
+      ];
+    }
+    if (fmt === "pptx") {
+      return [
+        { value: "logic", label: structures.logic },
+        { value: "timeline", label: structures.timeline },
+      ];
+    }
+    return [
+      { value: "treeTable", label: structures.treeTable },
+      { value: "matrix", label: structures.matrix },
+    ];
   };
 
   function reparseOffice(

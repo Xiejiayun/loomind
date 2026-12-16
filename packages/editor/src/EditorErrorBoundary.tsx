@@ -1,4 +1,5 @@
 import React from "react";
+import { getEditorMessages } from "./i18n.js";
 import { isDynamicImportError } from "./lazy-component.js";
 
 export interface EditorErrorBoundaryProps {
@@ -48,18 +49,17 @@ export class EditorErrorBoundary extends React.Component<
       return this.props.fallback(error, this.handleReset);
     }
     const isChunkError = isDynamicImportError(error);
+    const copy = getEditorMessages().errorBoundary;
     const containerClass = this.props.overlay
       ? "fixed inset-0 z-50 flex flex-col items-center justify-center gap-3 bg-[var(--lm-bg-canvas)]/95 p-6 text-center text-xs text-[var(--lm-text-secondary)] backdrop-blur-sm"
       : "flex h-full w-full flex-col items-center justify-center gap-3 p-6 text-center text-xs text-[var(--lm-text-secondary)]";
     return (
       <div role="alert" className={containerClass}>
         <p className="font-semibold text-[var(--lm-text-primary)]">
-          {this.props.label ?? "Something went wrong while rendering this panel."}
+          {this.props.label ?? copy.defaultLabel}
         </p>
         <p className="max-w-md break-words opacity-75">
-          {isChunkError
-            ? "A newer version of the app may be available, or the network interrupted loading this module. Reload the page or retry."
-            : error.message}
+          {isChunkError ? copy.chunkLoadHint : error.message}
         </p>
         <div className="flex flex-wrap items-center justify-center gap-2">
           {isChunkError && (
@@ -68,7 +68,7 @@ export class EditorErrorBoundary extends React.Component<
               onClick={this.handleReload}
               className="rounded-lg bg-[var(--lm-button)] px-3 py-1.5 font-medium text-[var(--lm-button-text)] hover:bg-[var(--lm-button-hover)]"
             >
-              Reload page
+              {copy.reloadPage}
             </button>
           )}
           <button
@@ -76,7 +76,7 @@ export class EditorErrorBoundary extends React.Component<
             onClick={this.handleReset}
             className="rounded-lg border border-[var(--lm-border-strong)] bg-[var(--lm-bg-surface)] px-3 py-1.5 font-medium text-[var(--lm-text-primary)] hover:bg-[var(--lm-bg-hover)]"
           >
-            Retry
+            {copy.retry}
           </button>
           {this.props.onClose && (
             <button
@@ -87,7 +87,7 @@ export class EditorErrorBoundary extends React.Component<
               }}
               className="rounded-lg border border-[var(--lm-border-subtle)] px-3 py-1.5 font-medium text-[var(--lm-text-secondary)] hover:bg-[var(--lm-bg-hover)] hover:text-[var(--lm-text-primary)]"
             >
-              Close
+              {copy.close}
             </button>
           )}
         </div>

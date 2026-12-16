@@ -713,6 +713,13 @@ export interface EditorMessages {
     expandPlayer: string;
     viewportTooSmall: string;
   };
+  errorBoundary: {
+    defaultLabel: string;
+    chunkLoadHint: string;
+    reloadPage: string;
+    retry: string;
+    close: string;
+  };
 }
 
 export type DeepPartial<T> = {

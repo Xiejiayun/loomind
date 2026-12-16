@@ -240,6 +240,13 @@ export const overrides: DeepPartial<EditorMessages> = {
     expandPlayer: "Развернуть и перезагрузить",
     viewportTooSmall: "Область слишком мала для плеера 200×200. Откройте этот таймкод на YouTube.",
   },
+  errorBoundary: {
+    defaultLabel: "Не удалось отобразить эту панель.",
+    chunkLoadHint: "Возможно, доступна новая версия приложения или сеть прервала загрузку модуля. Перезагрузите страницу или повторите попытку.",
+    reloadPage: "Перезагрузить страницу",
+    retry: "Повторить",
+    close: "Закрыть",
+  },
 };
 
 export const pitchOverrides: EditorMessages["pitch"] = {

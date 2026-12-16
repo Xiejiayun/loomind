@@ -1,0 +1,38 @@
+Loomind Commercial Software License
+Copyright (c) 2026 Loomind. All rights reserved.
+
+This software, including the Loomind web application, backend Workers, AI orchestration,
+and the `@loomind/core`, `@loomind/ai`, and `@loomind/editor` SDK packages (collectively,
+the "Software"), is proprietary commercial software owned by Loomind and its licensors.
+
+1. Proprietary Rights & Reservation
+   All rights, title, and interest in and to the Software (including source code, object
+   code, schemas, prompts, visual assets, and documentation) remain the exclusive property
+   of Loomind. Except as expressly granted in writing by Loomind, no license or right is
+   granted under any copyright, trademark, trade secret, or other intellectual property right.
+
+2. Permitted Evaluation & Integration
+   Published `@loomind/*` npm packages may be installed for internal evaluation, local
+   development, and authorized integration with Loomind services, subject to compliance
+   with this License.
+
+3. Restrictions
+   Without a valid commercial license agreement executed with Loomind, you may NOT:
+   (a) offer, host, resell, sublicense, or distribute the Software (in whole or in part)
+       as a competing hosted service, SaaS product, mind-mapping platform, or SDK;
+   (b) remove, alter, or obscure any copyright, trademark, attribution, or license notices;
+   (c) use the Software to train or distill competing foundation or domain models on
+       Loomind's proprietary schemas, templates, or orchestration outputs.
+
+4. Third-Party Open Source Notices
+   Bundled third-party components (such as SIL Open Font License fonts in
+   `packages/editor/src/fonts/OFL.txt` and open-source npm dependencies) remain governed
+   by their respective open-source licenses.
+
+5. Disclaimer of Warranty & Limitation of Liability
+   EXCEPT AS EXPRESSLY AGREED IN A WRITTEN COMMERCIAL AGREEMENT, THE SOFTWARE IS PROVIDED
+   "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING WARRANTIES OF
+   MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE, AND NON-INFRINGEMENT.
+
+For commercial licensing inquiries, enterprise embedding, or OEM agreements, contact the
+Loomind team via https://github.com/Xiejiayun/loomind.

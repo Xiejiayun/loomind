@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { createDocument, createRichText, createSheet, createTopic, getSkeleton, getStructurePlugin, getThemePalette, LayoutEngine, registerStructurePlugin, type MindmapDocument } from "@loomind/core";
+import { applyMindmapCommand, createDocument, createRichText, createSheet, createTopic, getSkeleton, getStructurePlugin, getThemePalette, LayoutEngine, registerStructurePlugin, type MindmapDocument } from "@loomind/core";
 import { LoroSyncAdapter } from "@loomind/core/loro";
 import { createLayoutPreparer } from "../src/canvas/prepared-layout.js";
 
@@ -181,5 +181,35 @@ describe("editor prepared geometry", () => {
       palette.rootFill = rootFill;
       skeleton.depth0.paddingX = paddingX;
     }
+  });
+
+  it("forwards non-empty dirtyTopicIds sets through createLayoutPreparer to hit LayoutEngine's O(depth) incremental fast path", () => {
+    const doc = fixture(1200);
+    const engine = new LayoutEngine();
+    const prepare = createLayoutPreparer(engine);
+
+    const p0 = prepare(doc, { appearance: "light", dirtyTopicIds: new Set() });
+    const l0 = p0();
+
+    // Non-geometry visual style edit on a single leaf with structural sharing
+    const res1 = applyMindmapCommand(doc, {
+      type: "topic/setStyle",
+      sheetId: "sheet",
+      topicIds: ["leaf-500"],
+      style: { fillColor: "#DBEAFEFF" },
+    });
+    expect(res1.dirtyTopicIds.has("leaf-500")).toBe(true);
+
+    const p1 = prepare(res1.nextDoc, { appearance: "light", dirtyTopicIds: res1.dirtyTopicIds });
+    expect(p1).not.toBe(p0);
+    const l1 = p1();
+    // Incremental fast path reuses the exact edges array reference while updating leaf-500's fillColor!
+    expect(l1.edges).toBe(l0.edges);
+    expect(l1.nodes.get("leaf-500")?.fillColor).toBe("#DBEAFEFF");
+
+    // Metadata-only edit (note text change when badge already exists) still reuses p1 if dirtyTopicIds is empty (e.g. remote replace)
+    const noteClone = structuredClone(res1.nextDoc);
+    noteClone.sheets[0].rootTopic.note!.text = "Updated note text only";
+    expect(prepare(noteClone, { appearance: "light", dirtyTopicIds: new Set() })).toBe(p1);
   });
 });

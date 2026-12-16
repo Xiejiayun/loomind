@@ -1,9 +1,11 @@
 import type { MindmapDocument } from "../model/document.js";
 import { collectAllTopics, validateDocumentInvariants } from "../model/invariants.js";
-import { MindmapDocumentSchema } from "../model/schema.js";
+import { safeParseMindmapDocument } from "../model/schema.js";
 
 export function importLoomindBackup(text: string): MindmapDocument {
-  const document = MindmapDocumentSchema.parse(JSON.parse(text));
+  const parsed = safeParseMindmapDocument(JSON.parse(text));
+  if (!parsed.success) throw new Error(parsed.error.message);
+  const document = parsed.data;
   const [violation] = validateDocumentInvariants(document);
   if (violation) throw new Error(violation.message);
   for (const sheet of document.sheets) {
