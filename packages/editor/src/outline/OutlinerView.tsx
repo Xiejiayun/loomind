@@ -582,7 +582,7 @@ export const OutlinerView: React.FC<OutlinerViewProps> = ({
   );
 
   const handleKeyActionRow = useCallback(
-    (topicId: string, isRoot: boolean, action: "indent" | "outdent" | "up" | "down" | "sibling") => {
+    (topicId: string, isRoot: boolean, action: "indent" | "outdent" | "up" | "down" | "sibling" | "delete") => {
       const s = actionStateRef.current;
       if (s.readOnly) return;
       if (action === "indent") {
@@ -593,6 +593,26 @@ export const OutlinerView: React.FC<OutlinerViewProps> = ({
         dispatch({ type: "topic/reorder", sheetId: s.sheetId, topicId, delta: -1 });
       } else if (action === "down") {
         dispatch({ type: "topic/reorder", sheetId: s.sheetId, topicId, delta: 1 });
+      } else if (action === "delete") {
+        if (topicId === s.rootTopicId) return;
+        const curRows = rowsRef.current;
+        const idx = curRows.findIndex((r) => r.topic.id === topicId);
+        const fallbackRow = idx > 0 ? curRows[idx - 1] : curRows[idx + 1];
+        const fallbackId = fallbackRow?.topic.id ?? s.rootTopicId;
+        setEditingId(null);
+        dispatch({ type: "topic/delete", sheetId: s.sheetId, topicIds: [topicId] });
+        selectTopics([fallbackId]);
+        s.onSelectTopic?.(fallbackId);
+        if (typeof requestAnimationFrame === "function") {
+          requestAnimationFrame(() => {
+            const root = scrollContainerRef.current ?? document;
+            const escaped =
+              typeof CSS !== "undefined" && "escape" in CSS && typeof CSS.escape === "function"
+                ? CSS.escape(fallbackId)
+                : fallbackId.replace(/["\\]/g, "\\$&");
+            root.querySelector<HTMLElement>(`[data-outline-topic-id="${escaped}"]`)?.focus();
+          });
+        }
       } else if (action === "sibling") {
         const newId = generateId("t", s.deletedSet);
         if (isRoot) {
@@ -877,7 +897,7 @@ interface OutlineItemProps {
   onToggleNote: (topicId: string) => void;
   onSaveNote: (topicId: string, text: string) => void;
   onAddChild: (topicId: string) => void;
-  onKeyAction: (topicId: string, isRoot: boolean, action: "indent" | "outdent" | "up" | "down" | "sibling") => void;
+  onKeyAction: (topicId: string, isRoot: boolean, action: "indent" | "outdent" | "up" | "down" | "sibling" | "delete") => void;
   onNavigateFocus: (topicId: string, delta: -1 | 1) => void;
   addSubtopicTitle: string;
   toggleNoteTitle: string;
@@ -1015,6 +1035,9 @@ const OutlineItem: React.FC<OutlineItemProps> = React.memo(({
           } else if (e.key === "Enter") {
             e.preventDefault();
             onKeyAction(topicId, isNonSiblingRoot, "sibling");
+          } else if ((e.key === "Delete" || e.key === "Backspace") && !isRoot && !row.isSummaryRoot) {
+            e.preventDefault();
+            onKeyAction(topicId, isNonSiblingRoot, "delete");
           }
         }}
         tabIndex={0}
@@ -1173,6 +1196,12 @@ const OutlineItem: React.FC<OutlineItemProps> = React.memo(({
                   if (editSettledRef.current) return;
                   editSettledRef.current = true;
                   onCommitEdit(topicId, plainTitle);
+                } else if (e.key === "Backspace" && draftText === "" && !isRoot && !row.isSummaryRoot && row.topic.children.length === 0) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  if (editSettledRef.current) return;
+                  editSettledRef.current = true;
+                  onKeyAction(topicId, isNonSiblingRoot, "delete");
                 } else if (e.key === "Escape") {
                   e.preventDefault();
                   e.stopPropagation();

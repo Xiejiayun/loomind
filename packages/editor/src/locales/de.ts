@@ -77,6 +77,9 @@ export const overrides: DeepPartial<EditorMessages> = {
     linkClear: "Link entfernen",
     noteSave: "Notiz speichern",
     noteClear: "Notiz entfernen",
+    noteTabWrite: "Schreiben",
+    noteTabPreview: "Vorschau",
+    notePreviewEmpty: "Noch kein Inhalt für die Vorschau…",
     equationSave: "Formel speichern",
     equationClear: "Formel entfernen",
     connectCancel: "Abbrechen (Esc)",
@@ -140,6 +143,7 @@ export const overrides: DeepPartial<EditorMessages> = {
     legacyOfficeUnsupported: (ext, modernExt) =>
       `Altes Binärformat (${ext}) wird nicht direkt unterstützt. Bitte zuerst in Office/LibreOffice als ${modernExt} speichern.`,
     confirmImport: "Bestätigen & Importieren",
+    appendSheetsBtn: (count) => `Als Blatt hinzufügen (${count})`,
     preservedLabel: "Erhalten: ",
     officeSummary: (format, units, passages, kb) =>
       `${format.toUpperCase()} analysiert · ${units} Abschnitt(e)/Folie(n)/Blatt · ${passages} Auszüge · ~${kb} KB JSON`,

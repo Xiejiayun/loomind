@@ -232,13 +232,18 @@ async function recentMaps(db: DbClient, subject: string, cursor: string[]) {
   return results;
 }
 
-function scoreKeywordRelevance(hit: KnowledgeSearchHit, queryLower: string): number {
+function scoreKeywordRelevance(hit: KnowledgeSearchHit, queryLower: string, shortTokensLower?: readonly string[]): number {
   const titleLower = hit.title.toLowerCase();
   if (titleLower === queryLower) return 100;
   if (titleLower.startsWith(queryLower)) return 75;
   if (titleLower.includes(queryLower)) return 50;
   const snippetLower = hit.snippet.toLowerCase();
   if (snippetLower.includes(queryLower)) return 25;
+  if (shortTokensLower && shortTokensLower.length > 1) {
+    const titleTokenHits = shortTokensLower.filter((tok) => titleLower.includes(tok)).length;
+    if (titleTokenHits === shortTokensLower.length) return 45;
+    if (titleTokenHits > 0) return 20 + titleTokenHits * 5;
+  }
   return 10;
 }
 
@@ -299,17 +304,33 @@ async function knowledgePage(db: DbClient, subject: string, rawQuery: string, li
   const window = await recentMaps(db, subject, cursor);
   const ids = window.slice(0, SHORT_TOKEN_MAX_RECENT_MAPS).map((map) => map.id);
   const withinMap = cursor.length === 5;
-  const pattern = `%${query.replace(/[%_\\]/g, "\\$&")}%`;
+  const escapeLike = (s: string) => `%${s.replace(/[%_\\]/g, "\\$&")}%`;
+  const multiShortTokens =
+    !ftsQuery && shortTokens.length > 1 ? [...new Set(shortTokens)].slice(0, 6) : null;
+  const likeWhereSql = multiShortTokens
+    ? multiShortTokens
+        .map(() => "(idx.title LIKE ? ESCAPE '\\' OR idx.body LIKE ? ESCAPE '\\')")
+        .join(" AND ")
+    : "(idx.title LIKE ? ESCAPE '\\' OR idx.body LIKE ? ESCAPE '\\')";
+  const likeBindParams = multiShortTokens
+    ? multiShortTokens.flatMap((tok) => {
+        const p = escapeLike(tok);
+        return [p, p];
+      })
+    : (() => {
+        const p = escapeLike(query);
+        return [p, p];
+      })();
   const hits = ids.length ? (await db.prepare(`
     SELECT idx.mindmap_id AS mapId, m.title AS mapTitle, idx.sheet_id AS sheetId, idx.topic_id AS topicId,
       idx.title AS title, substr(idx.body, 1, 220) AS snippet, m.updated_at AS updatedAt
     FROM mindmap_topic_index idx JOIN mindmaps m ON m.id = idx.mindmap_id
     WHERE idx.mindmap_id IN (${ids.map(() => "?").join(", ")}) AND ${mapAccessSql()}
       ${withinMap ? "AND (m.id <> ? OR (idx.sheet_id, idx.topic_id) > (?, ?))" : ""}
-      AND (idx.title LIKE ? ESCAPE '\\' OR idx.body LIKE ? ESCAPE '\\')
+      AND ${likeWhereSql}
     ORDER BY m.updated_at DESC, m.id, idx.sheet_id, idx.topic_id
     LIMIT ?
-  `).bind(...ids, subject, subject, subject, subject, ...(withinMap ? cursor.slice(2) : []), pattern, pattern,
+  `).bind(...ids, subject, subject, subject, subject, ...(withinMap ? cursor.slice(2) : []), ...likeBindParams,
     paged ? size + 1 : candidateLimit).all<KnowledgeSearchHit>()).results : [];
   const lastHit = hits[size - 1];
   const lastMap = window[SHORT_TOKEN_MAX_RECENT_MAPS - 1];
@@ -317,8 +338,9 @@ async function knowledgePage(db: DbClient, subject: string, rawQuery: string, li
   const nextCursor = hits.length > size
     ? JSON.stringify([scope, mode, lastHit.updatedAt, lastHit.mapId, lastHit.sheetId, lastHit.topicId])
     : window.length > SHORT_TOKEN_MAX_RECENT_MAPS ? JSON.stringify([scope, mode, lastMap.updatedAt, lastMap.id]) : undefined;
+  const shortLower = multiShortTokens ? multiShortTokens.map((t) => t.toLowerCase()) : undefined;
   const ranked = paged ? hits.slice(0, size) : hits;
-  ranked.sort((left, right) => scoreKeywordRelevance(right, queryLower) - scoreKeywordRelevance(left, queryLower)
+  ranked.sort((left, right) => scoreKeywordRelevance(right, queryLower, shortLower) - scoreKeywordRelevance(left, queryLower, shortLower)
     || right.updatedAt.localeCompare(left.updatedAt));
   return {
     results: ranked.slice(0, size).map((hit) => ({ ...hit, matchKind: "keyword" as const })), nextCursor,

@@ -86,6 +86,9 @@ export const overrides: DeepPartial<EditorMessages> = {
     linkSave: "링크 저장",
     linkClear: "링크 삭제",
     noteDialogTitle: "Markdown 메모 편집",
+    noteTabWrite: "편집",
+    noteTabPreview: "미리보기",
+    notePreviewEmpty: "미리볼 내용이 없습니다. 편집 탭에서 Markdown을 입력하세요…",
     noteSave: "메모 저장",
     noteClear: "메모 삭제",
     equationDialogTitle: "수식 편집 (LaTeX)",
@@ -166,6 +169,7 @@ export const overrides: DeepPartial<EditorMessages> = {
     legacyOfficeUnsupported: (ext, modernExt) =>
       `구형 바이너리 형식(${ext})은 직접 지원하지 않습니다. Office 또는 LibreOffice에서 ${modernExt}로 다시 저장해 주세요.`,
     confirmImport: "교체 및 가져오기",
+    appendSheetsBtn: (count) => `새 시트로 추가 (${count})`,
     preservedLabel: "보존 항목: ",
     officeSummary: (format, units, passages, kb) =>
       `${format.toUpperCase()} 분석 완료 · ${units}개 섹션/슬라이드/시트 · ${passages}개 발췌 · 약 ${kb} KB JSON`,

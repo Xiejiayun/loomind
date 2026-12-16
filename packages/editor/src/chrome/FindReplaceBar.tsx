@@ -51,11 +51,13 @@ export const FindReplaceBar: React.FC<FindReplaceBarProps> = ({
   const selectTopics = useMindmapStore((s) => s.selectTopics);
   const { t } = useEditorI18n();
   const findInputRef = useRef<HTMLInputElement>(null);
+  const revealSessionKeyRef = useRef(`find-reveal:${Date.now()}`);
 
   const sheet = doc.sheets.find((s) => s.id === doc.activeSheetId) ?? doc.sheets[0];
 
   useEffect(() => {
     if (open) {
+      revealSessionKeyRef.current = `find-reveal:${Date.now()}`;
       requestAnimationFrame(() => {
         findInputRef.current?.focus();
         findInputRef.current?.select();
@@ -68,10 +70,19 @@ export const FindReplaceBar: React.FC<FindReplaceBarProps> = ({
   const revealMatch = (match: TopicSearchMatch) => {
     const ancestors = findAncestorTopicIds(sheet, match.topicId);
     const topicMap = collectAllTopics(sheet);
-    for (const ancId of ancestors) {
-      if (topicMap.get(ancId)?.collapsed) {
-        dispatch({ type: "topic/toggleCollapse", sheetId: sheet.id, topicId: ancId, collapsed: false });
-      }
+    const expandCommands = ancestors
+      .filter((ancId) => Boolean(topicMap.get(ancId)?.collapsed))
+      .map((ancId) => ({
+        type: "topic/toggleCollapse" as const,
+        sheetId: sheet.id,
+        topicId: ancId,
+        collapsed: false,
+      }));
+    if (expandCommands.length > 0) {
+      dispatch(
+        { type: "batch", sheetId: sheet.id, commands: expandCommands },
+        { coalesceKey: revealSessionKeyRef.current, coalesceWindowMs: null },
+      );
     }
     selectTopics([match.topicId]);
     requestAnimationFrame(() => onFocusTopic(match.topicId));
@@ -91,8 +102,9 @@ export const FindReplaceBar: React.FC<FindReplaceBarProps> = ({
     const topic = collectAllTopics(sheet).get(match.topicId);
     if (!topic) return;
     const { commands } = buildReplaceCommandsForTopic(sheet.id, topic, query, replacement, { caseSensitive });
-    for (const cmd of commands) {
-      dispatch(cmd, { coalesceKey: `replace:${topic.id}:${Date.now()}` });
+    const replaceKey = `replace:${topic.id}:${Date.now()}`;
+    if (commands.length > 0) {
+      dispatch({ type: "batch", sheetId: sheet.id, commands }, { coalesceKey: replaceKey });
     }
     if (matches.length > 1) {
       const next = matches[(safeIdx + 1) % matches.length];

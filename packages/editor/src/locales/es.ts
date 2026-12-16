@@ -79,6 +79,9 @@ export const overrides: DeepPartial<EditorMessages> = {
     noteClear: "Quitar nota",
     equationSave: "Guardar ecuación",
     equationClear: "Quitar ecuación",
+    noteTabWrite: "Escribir",
+    noteTabPreview: "Vista previa",
+    notePreviewEmpty: "Nada que previsualizar aún…",
     connectCancel: "Cancelar (Esc)",
   },
   aiChat: {
@@ -140,6 +143,7 @@ export const overrides: DeepPartial<EditorMessages> = {
     legacyOfficeUnsupported: (ext, modernExt) =>
       `El formato binario antiguo (${ext}) no se admite directamente. Guárdalo primero como ${modernExt} en Office o LibreOffice.`,
     confirmImport: "Confirmar e importar",
+    appendSheetsBtn: (count) => `Añadir como hoja${count === 1 ? "" : "s"} (${count})`,
     preservedLabel: "Conservado: ",
     officeSummary: (format, units, passages, kb) =>
       `${format.toUpperCase()} analizado · ${units} sección/diapositiva/hoja(s) · ${passages} fragmentos · ~${kb} KB JSON`,

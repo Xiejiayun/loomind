@@ -23,6 +23,7 @@ interface StoredAiChatRecord {
 const memoryCache = new Map<string, StoredAiChatRecord>();
 const opQueues = new Map<string, Promise<unknown>>();
 const opEpochs = new Map<string, number>();
+const ownerEpochs = new Map<string, number>();
 const freshlyCreatedMapKeys = new Set<string>();
 let cachedDbPromise: Promise<IDBDatabase | null> | null = null;
 let cachedIdbFactory: IDBFactory | undefined;
@@ -261,6 +262,7 @@ export function resetAiChatStorageForTests(): void {
   memoryCache.clear();
   opQueues.clear();
   opEpochs.clear();
+  ownerEpochs.clear();
   freshlyCreatedMapKeys.clear();
   cachedDbPromise = null;
   cachedIdbFactory = undefined;
@@ -327,6 +329,69 @@ export async function clearLocalAiChatCaches(owner: string, mapIds: readonly str
   return !keys.length || !getIndexedDbFactory() || idbDeleteRecords(keys);
 }
 
+/**
+ * Purges synced local AI chat caches (including private `requestSourcePassages` and `proposals`)
+ * for an owner at sign-out while preserving unsynced (`pending: true`) offline turns.
+ */
+export async function clearOwnerSyncedAiChatCaches(owner: string): Promise<void> {
+  if (!owner) return;
+  ownerEpochs.set(owner, (ownerEpochs.get(owner) ?? 0) + 1);
+  const prefix = `${STORAGE_PREFIX}:${owner}:`;
+
+  for (const [key, record] of [...memoryCache.entries()]) {
+    if (key.startsWith(prefix) && !record.pending) {
+      opEpochs.set(key, (opEpochs.get(key) ?? 0) + 1);
+      freshlyCreatedMapKeys.delete(key);
+      memoryCache.delete(key);
+    }
+  }
+
+  try {
+    if (typeof localStorage !== "undefined" && typeof localStorage.length === "number") {
+      const toRemove: string[] = [];
+      for (let i = 0; i < localStorage.length; i += 1) {
+        const k = localStorage.key(i);
+        if (!k || !k.startsWith(prefix) || k.endsWith(PENDING_SUFFIX)) continue;
+        if (localStorage.getItem(`${k}${PENDING_SUFFIX}`) !== "1") {
+          toRemove.push(k);
+        }
+      }
+      for (const k of toRemove) {
+        localStorage.removeItem(k);
+      }
+    }
+  } catch {
+    // Ignore storage enumeration errors
+  }
+
+  if (!getIndexedDbFactory()) return;
+  const db = await openChatDb();
+  if (!db) return;
+
+  await new Promise<void>((resolve, reject) => {
+    try {
+      const tx = db.transaction(AI_CHAT_IDB_STORE, "readwrite");
+      const store = tx.objectStore(AI_CHAT_IDB_STORE);
+      const range = IDBKeyRange.bound(prefix, `${prefix}\uffff`);
+      const req = store.openCursor(range);
+      req.onsuccess = () => {
+        const cursor = req.result;
+        if (!cursor) return;
+        const val = cursor.value as StoredAiChatRecord | undefined;
+        if (!val?.pending) {
+          cursor.delete();
+        }
+        cursor.continue();
+      };
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(new Error("AI_CHAT_CLEANUP_FAILED"));
+      tx.onabort = () => reject(new Error("AI_CHAT_CLEANUP_FAILED"));
+    } catch {
+      reject(new Error("AI_CHAT_CLEANUP_FAILED"));
+    }
+  });
+}
+
 /** Local evidence selections and bearer continuations never enter shared chat storage. */
 export function projectAiChatForCloud(messages: AiChatMessage[]): AiChatMessage[] {
   return normalizeForPersist(messages).map(({ requestSourcePassages: _sources, proposals: _proposals, clarification, outlineDraft, ...message }) => {
@@ -389,7 +454,7 @@ export function createMapAiChatPersistence(
 ): AiChatPersistence {
   const key = cacheKey(owner, mapId);
   const syncedPayloads = new Map<string, string>();
-  const currentEpoch = () => opEpochs.get(key) ?? 0;
+  const currentEpoch = () => `${ownerEpochs.get(owner) ?? 0}:${opEpochs.get(key) ?? 0}`;
 
   const recordSynced = (messages: AiChatMessage[]) => {
     for (const msg of messages) {
@@ -493,8 +558,8 @@ export function createMapAiChatPersistence(
 
     clearMessages() {
       if (readOnly) return Promise.resolve();
-      const nextEpoch = currentEpoch() + 1;
-      opEpochs.set(key, nextEpoch);
+      opEpochs.set(key, (opEpochs.get(key) ?? 0) + 1);
+      const nextEpoch = currentEpoch();
       freshlyCreatedMapKeys.delete(key);
       syncedPayloads.clear();
       memoryCache.delete(key);

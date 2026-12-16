@@ -84,7 +84,11 @@ describe("PNG failure cleanup", () => {
     dimensions = { width: "4096", height: "4096" };
     await expect(exportToPngFile(doc, layout, { scale: 2 })).rejects.toBeInstanceOf(PngExportLimitError);
     await expect(exportToPngFile(doc, layout, { scale: 1 })).resolves.toBeUndefined();
-    expect(click).toHaveBeenCalledTimes(1);
+    await expect(exportToPngFile(doc, layout, { scale: 3, allowScaleFallback: true })).resolves.toEqual({
+      appliedScale: 1,
+      autoScaled: true,
+    });
+    expect(click).toHaveBeenCalledTimes(2);
     vi.runAllTimers();
   });
 

@@ -86,6 +86,9 @@ export const overrides: DeepPartial<EditorMessages> = {
     linkClear: "リンクを削除",
     noteDialogTitle: "Markdown メモを編集",
     noteDialogPlaceholder: "Markdown 対応。背景や根拠を記録…",
+    noteTabWrite: "編集",
+    noteTabPreview: "プレビュー",
+    notePreviewEmpty: "プレビューする内容がありません。「編集」タブで入力してください…",
     noteSave: "メモを保存",
     noteClear: "メモを削除",
     equationDialogTitle: "数式を編集 (LaTeX)",
@@ -175,8 +178,9 @@ export const overrides: DeepPartial<EditorMessages> = {
     legacyOfficeUnsupported: (ext, modernExt) =>
       `旧バイナリ形式（${ext}）は直接対応していません。先に Office / LibreOffice で ${modernExt} に変換して保存してください。`,
     fileTooLarge: (mb) => `ファイルが大きすぎます（上限 ${mb} MiB）。`,
-    replaceConfirm: "インポートすると現在の全シートが置き換わります。必要なら先にバックアップを保存してください。続行しますか？",
+    replaceConfirm: "新しいシートとして追加するか、現在の全シートを置換できます（置換前にバックアップを保存できます）。",
     confirmImport: "置換してインポート",
+    appendSheetsBtn: (count) => `新しいシートとして追加 (${count})`,
     preservedLabel: "保持項目：",
     officeSummary: (format, units, passages, kb) =>
       `${format.toUpperCase()} を解析 · ${units} セクション/スライド/シート · ${passages} 件の抜粋 · 約 ${kb} KB JSON`,

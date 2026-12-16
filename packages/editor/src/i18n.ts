@@ -111,6 +111,9 @@ const zh: EditorMessages = {
     linkClear: "清除链接",
     noteDialogTitle: "编辑节点 Markdown 备注",
     noteDialogPlaceholder: "支持 Markdown，记录背景、依据或细节…",
+    noteTabWrite: "编辑",
+    noteTabPreview: "预览",
+    notePreviewEmpty: "暂无备注内容，切回「编辑」输入 Markdown…",
     noteSave: "保存备注",
     noteClear: "清除备注",
     equationDialogTitle: "编辑数学公式 (LaTeX)",
@@ -300,8 +303,9 @@ const zh: EditorMessages = {
     legacyOfficeUnsupported: (ext: string, modernExt: string) =>
       `暂不支持旧版二进制格式（${ext}），请先在 Office 或 LibreOffice 中另存为 ${modernExt} 后再导入。`,
     fileTooLarge: (mb: number) => `文件过大，超出 ${mb} MiB 导入上限。`,
-    replaceConfirm: "导入将替换当前导图的全部画布。要保留当前内容，请先导出 Loomind 备份。继续导入？",
+    replaceConfirm: "导入可作为新画布页追加，或替换当前导图的全部画布（替换前可先导出 Loomind 备份）。",
     confirmImport: "确认替换并导入",
+    appendSheetsBtn: (count: number) => `追加为新画布 (${count})`,
     preservedLabel: "完整保留：",
     officeSummary: (format: string, units: number, passages: number, kb: number) =>
       `已解析 ${format.toUpperCase()} · ${units} 个章节/页/表 · ${passages} 条文本片段 · 预计导图大小 ${kb} KB`,
@@ -320,6 +324,8 @@ const zh: EditorMessages = {
     exportHeading: "选择导出格式",
     exporting: "正在生成文件…",
     downloadStarted: "文件已生成，下载已开始。",
+    pngAutoScaledNotice: (actualScale: string, requestedScale: number) =>
+      `导图尺寸较大，已自动从 ${requestedScale}× 降档至 ${actualScale}× 安全像素预算并开始下载。`,
     exportError: "导出失败，请重试或选择其他格式。",
     imageTooLarge: "此倍率下的图片过大，请尝试 PNG 1×、SVG 或 PDF。",
     png1xLabel: "标准图片 (1×)",
@@ -1137,6 +1143,9 @@ const en: EditorMessages = {
     linkClear: "Remove link",
     noteDialogTitle: "Edit Markdown Note",
     noteDialogPlaceholder: "Supports Markdown for background, rationale, or details…",
+    noteTabWrite: "Write",
+    noteTabPreview: "Preview",
+    notePreviewEmpty: "Nothing to preview yet. Switch to Write to add Markdown…",
     noteSave: "Save note",
     noteClear: "Remove note",
     equationDialogTitle: "Edit Equation (LaTeX)",
@@ -1327,8 +1336,9 @@ const en: EditorMessages = {
     legacyOfficeUnsupported: (ext: string, modernExt: string) =>
       `Legacy binary format (${ext}) is not supported directly. Save as ${modernExt} in Office or LibreOffice first.`,
     fileTooLarge: (mb: number) => `File is too large. Maximum import size is ${mb} MiB.`,
-    replaceConfirm: "Importing replaces all sheets in this map. Export a Loomind backup first if you want to keep them. Continue?",
+    replaceConfirm: "You can append imported sheets to this map or replace all existing sheets (export a Loomind backup first if replacing).",
     confirmImport: "Confirm & Import",
+    appendSheetsBtn: (count: number) => `Append as Sheet${count === 1 ? "" : "s"} (${count})`,
     preservedLabel: "Preserved: ",
     officeSummary: (format: string, units: number, passages: number, kb: number) =>
       `Parsed ${format.toUpperCase()} · ${units} section/slide/sheet unit(s) · ${passages} passages · ~${kb} KB JSON`,
@@ -1347,6 +1357,8 @@ const en: EditorMessages = {
     exportHeading: "Choose an export format",
     exporting: "Preparing your file…",
     downloadStarted: "Your file is ready. The download has started.",
+    pngAutoScaledNotice: (actualScale: string, requestedScale: number) =>
+      `Large canvas auto-scaled from ${requestedScale}× to ${actualScale}× to fit bitmap limits. Download started.`,
     exportError: "Export failed. Please try again or choose another format.",
     imageTooLarge: "The image is too large at this scale. Try PNG 1×, SVG, or PDF.",
     png1xLabel: "Standard Image (1×)",

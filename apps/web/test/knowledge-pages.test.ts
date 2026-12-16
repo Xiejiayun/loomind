@@ -167,4 +167,21 @@ describe("bounded knowledge discovery", () => {
     await expect(backlinks(owner, target, "invalid")).rejects.toMatchObject({ status: 400 });
     await expect(backlinks(owner, id, first.nextCursor)).rejects.toMatchObject({ status: 400 });
   });
+
+  it("matches non-adjacent multi-short-token CJK & acronym queries in bounded SQL", async () => {
+    const owner = "multi-short";
+    const id = mapId(108);
+    await db.batch([
+      addMap(id, owner),
+      addTopic(id, "exact-both", "2026 Q3 预算与定价策略"),
+      addTopic(id, "partial-one", "2026 Q3 预算草案"),
+      addTopic(id, "acronym-both", "AI 驱动的 OKR 复盘框架"),
+    ]);
+
+    const cjkHits = await queryKnowledgeForSubject(db, owner, "预算 定价", 8);
+    expect(cjkHits.map((h) => h.topicId)).toEqual(["exact-both"]);
+
+    const acronymHits = await queryKnowledgeForSubject(db, owner, "AI OKR", 8);
+    expect(acronymHits.map((h) => h.topicId)).toEqual(["acronym-both"]);
+  });
 });

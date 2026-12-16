@@ -10,7 +10,7 @@ import { getWebMessages } from "../i18n.js";
 export interface NamedSourceParsedPassage {
   locator: string;
   quote: string;
-  sourceKind: "text" | "web";
+  sourceKind: "text" | "web" | "pdf";
   url?: string;
 }
 
@@ -22,12 +22,12 @@ export interface NamedSourceDraft {
   selected: number[];
   /** Optional YouTube watch URL paired with a pasted/uploaded transcript. */
   videoUrl?: string;
-  /** Pre-extracted structured passages from Office (.docx/.pptx/.xlsx) or timestamped transcripts. */
+  /** Pre-extracted structured passages from Office (.docx/.pptx/.xlsx), PDF (.pdf), or timestamped transcripts. */
   extractedPassages?: NamedSourceParsedPassage[];
-  /** Non-fatal parser warnings (e.g., missing formula caches, image-only slides, invalid YouTube URL). */
+  /** Non-fatal parser warnings (e.g., missing formula caches, image-only slides, invalid YouTube URL, truncated PDF pages). */
   warnings?: string[];
   /** Origin badge for preflight display. */
-  sourceFormat?: "text" | OfficeFormat | "transcript";
+  sourceFormat?: "text" | OfficeFormat | "pdf" | "transcript";
 }
 
 export const MAX_SOURCE_CHARS = 100_000;
@@ -149,7 +149,43 @@ export function updateNamedSourceVideoUrl(
   });
 }
 
-/** Parses an uploaded `.docx`, `.pptx`, `.xlsx`, `.srt`, or `.vtt` file into a NamedSourceDraft. */
+const EN_STOPWORDS = new Set([
+  "a", "an", "and", "are", "as", "at", "be", "by", "do", "does", "for", "from", "how",
+  "in", "into", "is", "it", "its", "of", "on", "or", "should", "that", "the", "their",
+  "these", "this", "to", "was", "we", "what", "when", "where", "which", "who", "why", "with",
+]);
+
+function extractRelevanceTerms(text: string): string[] {
+  const lower = text.toLowerCase();
+  const terms: string[] = [];
+
+  for (const match of lower.matchAll(/[\p{Script=Latin}\p{Script=Cyrillic}0-9]+(?:[-_.][\p{Script=Latin}\p{Script=Cyrillic}0-9]+)*/gu)) {
+    const raw = match[0].replace(/^[-_.]+|[-_.]+$/g, "");
+    if (!raw || (raw.length < 2 && !/\d/.test(raw)) || EN_STOPWORDS.has(raw)) continue;
+    terms.push(raw);
+    if (raw.length >= 5) {
+      const stem = raw.replace(/(?:ing|tion|ions|ments|ment|ness|ities|ity|ed|es|s)$/, "");
+      if (stem.length >= 3 && stem !== raw && !EN_STOPWORDS.has(stem)) {
+        terms.push(stem);
+      }
+    }
+  }
+
+  for (const match of lower.matchAll(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]+/gu)) {
+    const chars = Array.from(match[0]);
+    if (chars.length === 1) {
+      terms.push(chars[0]);
+    } else {
+      for (let i = 0; i < chars.length - 1; i += 1) {
+        terms.push(chars[i] + chars[i + 1]);
+      }
+    }
+  }
+
+  return terms;
+}
+
+/** Parses an uploaded `.pdf`, `.docx`, `.pptx`, `.xlsx`, `.srt`, `.vtt`, `.txt`, or `.md` file into a NamedSourceDraft. */
 export async function parseNamedSourceFile(file: File, existingDrafts: NamedSourceDraft[]): Promise<NamedSourceDraft> {
   const dotIdx = file.name.lastIndexOf(".");
   const ext = dotIdx >= 0 ? file.name.slice(dotIdx).toLowerCase() : "";
@@ -159,6 +195,29 @@ export async function parseNamedSourceFile(file: File, existingDrafts: NamedSour
 
   if (ext === ".doc" || ext === ".ppt" || ext === ".xls") {
     throw new Error(getWebMessages().sources.legacyOfficeUnsupported(ext, `.${ext.slice(1)}x`));
+  }
+
+  if (ext === ".pdf") {
+    const { MAX_PDF_SOURCE_BYTES, parsePdfSourceBytes } = await import("./pdf-source.js");
+    if (file.size > MAX_PDF_SOURCE_BYTES) throw new Error(getWebMessages().sources.tooLarge);
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const parsed = await parsePdfSourceBytes(bytes, { fileName: file.name });
+    const extractedPassages: NamedSourceParsedPassage[] = parsed.passages.map((p) => ({
+      locator: p.locator,
+      quote: p.quote,
+      sourceKind: "pdf",
+    }));
+    const textPreview = extractedPassages.map((p) => `[${p.locator}] ${p.quote}`).join("\n\n").slice(0, MAX_SOURCE_CHARS);
+    return {
+      sourceId,
+      versionId,
+      name: displayName,
+      text: textPreview || parsed.title,
+      selected: defaultSelectedIndices(existingDrafts, sourceId, extractedPassages.length),
+      extractedPassages,
+      warnings: parsed.warnings.length > 0 ? parsed.warnings : undefined,
+      sourceFormat: "pdf",
+    };
   }
 
   if (ext === ".docx" || ext === ".pptx" || ext === ".xlsx") {
@@ -204,9 +263,22 @@ export async function parseNamedSourceFile(file: File, existingDrafts: NamedSour
   throw new Error(getWebMessages().sources.unsupportedSourceFile);
 }
 
-export function appendNamedSourceFile(drafts: NamedSourceDraft[], file: NamedSourceDraft): NamedSourceDraft[] {
+export function appendNamedSourceFile(
+  drafts: NamedSourceDraft[],
+  file: NamedSourceDraft,
+  query?: string,
+): NamedSourceDraft[] {
   if (drafts.length >= MAX_NAMED_SOURCES || drafts.some((item) => item.sourceId === file.sourceId)) return drafts;
-  const selected = defaultSelectedIndices(drafts, file.sourceId, sourcePassages(file).length);
+  const passages = sourcePassages(file);
+  const remaining = Math.max(
+    0,
+    24 - drafts.reduce((sum, draft) => sum + new Set(draft.selected).size, 0),
+  );
+  if (query?.trim() && passages.length > remaining && remaining > 0) {
+    const rankedSingle = selectRelevantPassages([{ ...file, selected: [] }], query, remaining);
+    return [...drafts, rankedSingle[0]];
+  }
+  const selected = defaultSelectedIndices(drafts, file.sourceId, passages.length);
   return [...drafts, { ...file, selected }];
 }
 
@@ -221,6 +293,138 @@ export function selectBalancedPassages(drafts: NamedSourceDraft[]): NamedSourceD
     }
   }
   return drafts.map((draft, index) => ({ ...draft, selected: selected[index] }));
+}
+
+/**
+ * Deterministic BM25 + CJK 2-gram / Latin stem relevance selector across all sources.
+ * Preserves per-source diversity (at least 1 passage per non-empty source) and enforces both
+ * the 24-passage count cap and the 24,000-character serialized prompt budget.
+ */
+export function selectRelevantPassages(
+  drafts: NamedSourceDraft[],
+  query: string,
+  maxPassages = 24,
+  maxPromptChars = 24_000,
+): NamedSourceDraft[] {
+  if (drafts.length === 0) return drafts;
+  const budget = Math.max(1, Math.min(24, Math.floor(maxPassages)));
+  const uniqueQueryTerms = [...new Set(extractRelevanceTerms(query))];
+  if (uniqueQueryTerms.length === 0) {
+    return selectBalancedPassages(drafts);
+  }
+
+  interface CandidatePassage {
+    sourceIdx: number;
+    passageIdx: number;
+    serializedBytes: number;
+    score: number;
+  }
+
+  const allSourcePassages = drafts.map((draft) => sourcePassages(draft));
+  const candidates: CandidatePassage[] = [];
+  const docFreq = new Map<string, number>();
+  const termCountsList: Array<Map<string, number>> = [];
+  const docLengths: number[] = [];
+
+  for (let sIdx = 0; sIdx < allSourcePassages.length; sIdx += 1) {
+    const list = allSourcePassages[sIdx];
+    for (let pIdx = 0; pIdx < list.length; pIdx += 1) {
+      const passage = list[pIdx];
+      const text = `${passage.locator ?? ""} ${passage.quote}`;
+      const terms = extractRelevanceTerms(text);
+      const tf = new Map<string, number>();
+      for (const term of terms) {
+        tf.set(term, (tf.get(term) ?? 0) + 1);
+      }
+      for (const qTerm of uniqueQueryTerms) {
+        if (tf.has(qTerm)) {
+          docFreq.set(qTerm, (docFreq.get(qTerm) ?? 0) + 1);
+        }
+      }
+      termCountsList.push(tf);
+      docLengths.push(Math.max(1, terms.length));
+      candidates.push({
+        sourceIdx: sIdx,
+        passageIdx: pIdx,
+        serializedBytes: JSON.stringify(passage).length + 1,
+        score: 0,
+      });
+    }
+  }
+
+  if (candidates.length === 0) {
+    return drafts.map((draft) => ({ ...draft, selected: [] }));
+  }
+
+  const totalDocs = candidates.length;
+  const avgDocLen = docLengths.reduce((sum, len) => sum + len, 0) / totalDocs;
+  const k1 = 1.2;
+  const b = 0.75;
+  const normalizedPhrase = query.trim().toLowerCase();
+
+  for (let i = 0; i < candidates.length; i += 1) {
+    const tfMap = termCountsList[i];
+    const dl = docLengths[i];
+    let score = 0;
+    for (const qTerm of uniqueQueryTerms) {
+      const tf = tfMap.get(qTerm) ?? 0;
+      if (tf === 0) continue;
+      const df = docFreq.get(qTerm) ?? 0;
+      const idf = Math.log(1 + (totalDocs - df + 0.5) / (df + 0.5));
+      const denom = tf + k1 * (1 - b + b * (dl / avgDocLen));
+      score += idf * ((tf * (k1 + 1)) / denom);
+    }
+    if (normalizedPhrase.length >= 3) {
+      const p = allSourcePassages[candidates[i].sourceIdx][candidates[i].passageIdx];
+      if (`${p.locator ?? ""} ${p.quote}`.toLowerCase().includes(normalizedPhrase)) {
+        score += 2.5;
+      }
+    }
+    candidates[i].score = score;
+  }
+
+  const hasAnyRelevantHit = candidates.some((c) => c.score > 0);
+  if (!hasAnyRelevantHit) {
+    return selectBalancedPassages(drafts);
+  }
+
+  const bySource = drafts.map((_, sIdx) =>
+    candidates
+      .filter((c) => c.sourceIdx === sIdx)
+      .sort((a, b) => b.score - a.score || a.passageIdx - b.passageIdx),
+  );
+
+  const chosenBySource = drafts.map(() => new Set<number>());
+  let chosenCount = 0;
+  let usedChars = 2;
+
+  const tryPick = (cand: CandidatePassage): boolean => {
+    if (chosenCount >= budget) return false;
+    if (chosenBySource[cand.sourceIdx].has(cand.passageIdx)) return false;
+    if (usedChars + cand.serializedBytes > maxPromptChars) return false;
+    chosenBySource[cand.sourceIdx].add(cand.passageIdx);
+    chosenCount += 1;
+    usedChars += cand.serializedBytes;
+    return true;
+  };
+
+  for (let sIdx = 0; sIdx < bySource.length && chosenCount < budget; sIdx += 1) {
+    const top = bySource[sIdx][0];
+    if (top) tryPick(top);
+  }
+
+  const globalSorted = [...candidates].sort(
+    (a, b) => b.score - a.score || a.passageIdx - b.passageIdx || a.sourceIdx - b.sourceIdx,
+  );
+  for (const cand of globalSorted) {
+    if (chosenCount >= budget) break;
+    tryPick(cand);
+  }
+
+  return drafts.map((draft, sIdx) => ({
+    ...draft,
+    selected: [...chosenBySource[sIdx]].sort((a, b) => a - b),
+  }));
 }
 
 export async function buildSourceTaskSession(

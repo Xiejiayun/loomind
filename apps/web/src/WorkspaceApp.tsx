@@ -1250,7 +1250,7 @@ function HomeComposerView({ owner, theme, activeWorkspaceId, viewAllPath, worksp
 
           {sourcesOpen && (
             <Suspense fallback={null}>
-              <NamedSourcePanel drafts={sourceDrafts} onChange={setSourceDrafts} onPendingChange={setPendingFiles} mode={sourceMode} onModeChange={setSourceMode} disabled={busy}/>
+              <NamedSourcePanel drafts={sourceDrafts} onChange={setSourceDrafts} onPendingChange={setPendingFiles} mode={sourceMode} onModeChange={setSourceMode} query={text} disabled={busy}/>
             </Suspense>
           )}
 

@@ -86,6 +86,9 @@ export const overrides: DeepPartial<EditorMessages> = {
     linkClear: "清除連結",
     noteDialogTitle: "編輯節點 Markdown 備註",
     noteDialogPlaceholder: "支援 Markdown，記錄背景、依據或細節…",
+    noteTabWrite: "編輯",
+    noteTabPreview: "預覽",
+    notePreviewEmpty: "暫無備註內容，切回「編輯」輸入 Markdown…",
     noteSave: "儲存備註",
     noteClear: "清除備註",
     equationDialogTitle: "編輯數學公式 (LaTeX)",
@@ -175,8 +178,9 @@ export const overrides: DeepPartial<EditorMessages> = {
     legacyOfficeUnsupported: (ext, modernExt) =>
       `暫不支援舊版二進位格式（${ext}），請先在 Office 或 LibreOffice 中另存為 ${modernExt} 後再匯入。`,
     fileTooLarge: (mb) => `檔案過大，超出 ${mb} MiB 匯入上限。`,
-    replaceConfirm: "匯入將取代目前心智圖的全部畫布。要保留目前內容，請先匯出 Loomind 備份。繼續匯入？",
+    replaceConfirm: "可將匯入內容追加為新畫布頁，或取代目前心智圖的全部畫布（取代前可先匯出 Loomind 備份）。",
     confirmImport: "確認取代並匯入",
+    appendSheetsBtn: (count) => `追加為新畫布 (${count})`,
     preservedLabel: "完整保留：",
     officeSummary: (format, units, passages, kb) =>
       `已解析 ${format.toUpperCase()} · ${units} 個章節/頁/表 · ${passages} 條文本片段 · 預計心智圖大小 ${kb} KB`,
@@ -195,6 +199,8 @@ export const overrides: DeepPartial<EditorMessages> = {
     exportHeading: "選擇匯出格式",
     exporting: "正在產生檔案…",
     downloadStarted: "檔案已產生，下載已開始。",
+    pngAutoScaledNotice: (actualScale, requestedScale) =>
+      `畫布尺寸較大，已自動由 ${requestedScale}× 降檔至 ${actualScale}× 安全像素預算並開始下載。`,
     exportError: "匯出失敗，請重試或選擇其他格式。",
     pdfLabel: "真向量 PDF",
     pdfExporting: "正在匯出 PDF…",

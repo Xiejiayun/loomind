@@ -7,16 +7,18 @@ import {
   MAX_SOURCE_CHARS,
   parseNamedSourceFile,
   selectBalancedPassages,
+  selectRelevantPassages,
   sourcePassages,
   updateNamedSourceText,
   updateNamedSourceVideoUrl,
   type NamedSourceDraft,
 } from "./preflight.js";
 
-export function NamedSourcePanel({ drafts, onChange, onPendingChange, mode, onModeChange, disabled = false }: {
+export function NamedSourcePanel({ drafts, onChange, onPendingChange, mode, onModeChange, query = "", disabled = false }: {
   drafts: NamedSourceDraft[]; onChange: Dispatch<SetStateAction<NamedSourceDraft[]>>;
   onPendingChange: (count: number) => void;
   mode: "sources_only" | "sources_plus_web"; onModeChange: (mode: "sources_only" | "sources_plus_web") => void;
+  query?: string;
   disabled?: boolean;
 }) {
   const { t } = useI18n();
@@ -41,7 +43,7 @@ export function NamedSourcePanel({ drafts, onChange, onPendingChange, mode, onMo
     try {
       const created = await parseNamedSourceFile(file, []);
       if (!input.isConnected) return;
-      onChange((items) => appendNamedSourceFile(items, created));
+      onChange((items) => appendNamedSourceFile(items, created, query));
       setExpanded(created.sourceId);
     } catch (reason) {
       if (input.isConnected) setUploadError(reason instanceof Error ? reason.message : String(reason));
@@ -62,7 +64,11 @@ export function NamedSourcePanel({ drafts, onChange, onPendingChange, mode, onMo
     </>}
     {drafts.map((draft) => {
       const passages = sourcePassages(draft);
-      const isOffice = draft.sourceFormat === "docx" || draft.sourceFormat === "pptx" || draft.sourceFormat === "xlsx";
+      const isBinaryDoc =
+        draft.sourceFormat === "pdf" ||
+        draft.sourceFormat === "docx" ||
+        draft.sourceFormat === "pptx" ||
+        draft.sourceFormat === "xlsx";
       return <section className="lm-source-card" key={draft.sourceId}>
         <div className="lm-source-card-heading">
           <label><span className="lm-sr-only">{t.sources.name}</span>
@@ -73,7 +79,7 @@ export function NamedSourcePanel({ drafts, onChange, onPendingChange, mode, onMo
           )}
           <button type="button" className="lm-text-button" onClick={() => onChange((items) => items.filter((item) => item.sourceId !== draft.sourceId))}>{t.sources.remove}</button>
         </div>
-        {!isOffice && (
+        {!isBinaryDoc && (
           <label className="lm-source-video-url">
             <span className="lm-sr-only">{t.sources.videoUrlLabel}</span>
             <input
@@ -89,12 +95,12 @@ export function NamedSourcePanel({ drafts, onChange, onPendingChange, mode, onMo
           </label>
         )}
         <textarea aria-label={t.sources.text} value={draft.text} placeholder={t.sources.text}
-          readOnly={isOffice}
+          readOnly={isBinaryDoc}
           onChange={(event) => {
             const value = event.target.value;
             onChange((items) => updateNamedSourceText(items, draft.sourceId, value));
           }}/>
-        {!isOffice && draft.text.length > MAX_SOURCE_CHARS && <p role="alert" className="lm-source-warning">{t.sources.tooLarge}</p>}
+        {!isBinaryDoc && draft.text.length > MAX_SOURCE_CHARS && <p role="alert" className="lm-source-warning">{t.sources.tooLarge}</p>}
         {draft.warnings?.map((warning, idx) => (
           <p key={idx} role="status" className="lm-source-warning">{warning}</p>
         ))}
@@ -124,7 +130,7 @@ export function NamedSourcePanel({ drafts, onChange, onPendingChange, mode, onMo
         hidden
         ref={fileRef}
         type="file"
-        accept=".docx,.pptx,.xlsx,.srt,.vtt,.txt,.md"
+        accept=".pdf,.docx,.pptx,.xlsx,.srt,.vtt,.txt,.md"
         onChange={(event) => void handleFileUpload(event.currentTarget)}
       />
       <button
@@ -135,9 +141,20 @@ export function NamedSourcePanel({ drafts, onChange, onPendingChange, mode, onMo
       >
         {t.sources.uploadFile}
       </button>
-      {drafts.length > 0 && <><button type="button" className="lm-text-button"
-        onClick={() => onChange(selectBalancedPassages)}>{t.sources.balance}</button>
-      <span role="status" className={count > 24 ? "lm-source-warning" : ""}>{t.sources.budget(count)}</span></>}
+      {drafts.length > 0 && <>
+        {query.trim().length > 0 && (
+          <button
+            type="button"
+            className="lm-text-button"
+            onClick={() => onChange((items) => selectRelevantPassages(items, query))}
+          >
+            {t.sources.smartSelect}
+          </button>
+        )}
+        <button type="button" className="lm-text-button"
+          onClick={() => onChange(selectBalancedPassages)}>{t.sources.balance}</button>
+        <span role="status" className={count > 24 ? "lm-source-warning" : ""}>{t.sources.budget(count)}</span>
+      </>}
     </div>
   </fieldset>;
 }
