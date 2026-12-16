@@ -116,6 +116,7 @@ export class LoroSyncAdapter implements SyncAdapter {
   private topicByTreeId = new Map<TreeID, MindmapTopic>();
   private parentTreeIdByTreeId = new Map<TreeID, TreeID | undefined>();
   private parsedAssetCache = new Map<string, { encoded: string; asset: InlineAsset }>();
+  private parsedSheetEntityCache = new Map<string, { encoded: string; entity: unknown }>();
   private pitchSlideStorageKeys = new Map<string, string[]>();
   private pitchSlideKeySequence = 0;
   private listeners = new Set<(doc: MindmapDocument, dirtyTopicIds: ReadonlySet<string>) => void>();
@@ -1753,8 +1754,10 @@ export class LoroSyncAdapter implements SyncAdapter {
     finalSheetIds.push(...extraIds);
 
     const entityBuckets = new Map<string, Map<string, unknown>>();
+    const activeEntityKeys = new Set<string>();
     for (const [key, raw] of sheetEntities.entries()) {
       if (typeof raw !== "string") continue;
+      activeEntityKeys.add(key);
       const firstColon = key.indexOf(":");
       const secondColon = firstColon > 0 ? key.indexOf(":", firstColon + 1) : -1;
       if (secondColon <= firstColon) continue;
@@ -1765,7 +1768,17 @@ export class LoroSyncAdapter implements SyncAdapter {
         bucket = new Map();
         entityBuckets.set(bucketKey, bucket);
       }
-      bucket.set(itemId, JSON.parse(raw));
+      const cachedEntity = this.parsedSheetEntityCache.get(key);
+      if (cachedEntity && cachedEntity.encoded === raw) {
+        bucket.set(itemId, cachedEntity.entity);
+      } else {
+        const parsedEntity = JSON.parse(raw) as unknown;
+        this.parsedSheetEntityCache.set(key, { encoded: raw, entity: parsedEntity });
+        bucket.set(itemId, parsedEntity);
+      }
+    }
+    for (const key of this.parsedSheetEntityCache.keys()) {
+      if (!activeEntityKeys.has(key)) this.parsedSheetEntityCache.delete(key);
     }
 
     const readCollection = <T>(sheetPrefix: string, kind: EntityKind): T[] => {

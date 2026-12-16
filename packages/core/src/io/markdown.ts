@@ -8,7 +8,7 @@ import {
   type MindmapTopic,
 } from "../model/document.js";
 import { MAX_DOCUMENT_TOPICS, MAX_TOPIC_DEPTH, validateDocumentInvariants } from "../model/invariants.js";
-import { MindmapDocumentSchema } from "../model/schema.js";
+import { safeParseMindmapDocument } from "../model/schema.js";
 
 export function exportToMarkdown(doc: MindmapDocument, sheetId?: string): string {
   const sheet =
@@ -164,7 +164,7 @@ export function importFromMarkdown(markdown: string): MindmapDocument {
   }
 
   const doc = createDocument([createSheet("sheet-md", richTextToPlainText(root.title), root)]);
-  const parsed = MindmapDocumentSchema.safeParse(doc);
+  const parsed = safeParseMindmapDocument(doc);
   if (!parsed.success) {
     throw new Error(`Imported Markdown failed schema validation: ${parsed.error.message}`);
   }

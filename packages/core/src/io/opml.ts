@@ -10,7 +10,7 @@ import {
   type MindmapTopic,
 } from "../model/document.js";
 import { MAX_DOCUMENT_TOPICS, MAX_TOPIC_DEPTH, validateDocumentInvariants } from "../model/invariants.js";
-import { MindmapDocumentSchema } from "../model/schema.js";
+import { safeParseMindmapDocument } from "../model/schema.js";
 import { sanitizeSafeHref } from "../model/svg-safety.js";
 
 const DEFAULT_MULTI_ROOT_TITLE = "OPML 导入";
@@ -229,7 +229,7 @@ export function importFromOpml(xml: string): MindmapDocument {
   }
 
   const doc = createDocument([createSheet("sheet-opml", richTextToPlainText(finalRoot.title), finalRoot)]);
-  const parsed = MindmapDocumentSchema.safeParse(doc);
+  const parsed = safeParseMindmapDocument(doc);
   if (!parsed.success) {
     throw new Error(`Imported OPML failed schema validation: ${parsed.error.message}`);
   }

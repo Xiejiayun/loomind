@@ -32,7 +32,7 @@ import {
   MAX_TOPIC_DEPTH,
   validateDocumentInvariants,
 } from "../model/invariants.js";
-import { MindmapDocumentSchema } from "../model/schema.js";
+import { safeParseMindmapDocument } from "../model/schema.js";
 
 export const MAX_OFFICE_ZIP_BYTES = 24 * 1024 * 1024;
 export const MAX_OFFICE_ENTRIES = 512;
@@ -344,9 +344,9 @@ function splitQuoteWithinBudget(text: string, maxChars = MAX_OFFICE_PASSAGE_QUOT
 
 function finalizeDocument(sheets: MindmapSheet[]): { document: MindmapDocument; bytes: number } {
   const doc = createDocument(sheets);
-  const parsed = MindmapDocumentSchema.safeParse(doc);
+  const parsed = safeParseMindmapDocument(doc);
   if (!parsed.success) {
-    throw new Error(`Imported Office document failed schema validation: ${parsed.error.issues[0]?.message ?? "invalid structure"}`);
+    throw new Error(`Imported Office document failed schema validation: ${parsed.error.message}`);
   }
   const invariantErrors = validateDocumentInvariants(parsed.data);
   if (invariantErrors.length > 0) {

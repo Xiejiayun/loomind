@@ -20,7 +20,7 @@ import {
   findTopicLocation,
   generateId,
 } from "@loomind/core";
-import { processImageFileForTopic } from "../canvas/image-utils.js";
+import { findExistingInlineAssetBySha256, processImageFileForTopic } from "../canvas/image-utils.js";
 import { useMindmapStore } from "../context.js";
 import { useEditorI18n } from "../i18n.js";
 
@@ -155,20 +155,25 @@ export const CanvasDock: React.FC<CanvasDockProps> = React.memo(({
         });
         return;
       }
-      const resourceId = generateId("img", deletedSet);
+      const existingAsset = findExistingInlineAssetBySha256(doc.assets, res.sha256, res.mimeType);
+      const resourceId = existingAsset ? existingAsset.resourceId : generateId("img", deletedSet);
       dispatch({
         type: "topic/setImage",
         sheetId: sheet.id,
         topicId: primaryId,
         image: { resourceId, width: res.displayWidth, height: res.displayHeight, pos: "top" },
-        asset: {
-          resourceId,
-          mimeType: res.mimeType,
-          width: res.assetWidth,
-          height: res.assetHeight,
-          sha256: res.sha256,
-          dataBase64: res.dataBase64,
-        },
+        ...(existingAsset
+          ? {}
+          : {
+              asset: {
+                resourceId,
+                mimeType: res.mimeType,
+                width: res.assetWidth,
+                height: res.assetHeight,
+                sha256: res.sha256,
+                dataBase64: res.dataBase64,
+              },
+            }),
       });
     });
   };

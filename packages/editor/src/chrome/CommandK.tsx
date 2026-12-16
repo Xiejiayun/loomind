@@ -40,6 +40,8 @@ export function shouldHandleCommandKShortcut(editorRoot: HTMLElement | null): bo
   return allEditors.length <= 1;
 }
 
+const MAX_RENDERED_COMMAND_TOPICS = 80;
+
 const STRUCTURE_IDS: MindmapStructure[] = [
   "mindmap",
   "logic",
@@ -114,7 +116,47 @@ const CommandKDialog: React.FC<CommandKProps> = ({
     () => doc.sheets.find((s) => s.id === doc.activeSheetId) ?? doc.sheets[0],
     [doc],
   );
-  const topics = useMemo(() => Array.from(collectAllTopics(sheet).values()), [sheet]);
+  const indexedTopics = useMemo(
+    () =>
+      Array.from(collectAllTopics(sheet).values()).map((topic) => {
+        const text = richTextToPlainText(topic.title);
+        const extra = [topic.subtitle, topic.note?.text, ...(topic.labels ?? [])]
+          .filter(Boolean)
+          .join(" ");
+        const searchValue = extra ? `${text} ${extra}` : text;
+        return {
+          id: topic.id,
+          text,
+          firstLabel: topic.labels?.[0],
+          searchValue,
+          searchLower: searchValue.toLowerCase(),
+        };
+      }),
+    [sheet],
+  );
+  const visibleTopics = useMemo(() => {
+    const query = search.trim().toLowerCase();
+    if (!query) {
+      return indexedTopics.slice(0, MAX_RENDERED_COMMAND_TOPICS);
+    }
+    const tokens = query.split(/\s+/).filter(Boolean);
+    const matches: typeof indexedTopics = [];
+    for (let i = 0; i < indexedTopics.length; i++) {
+      const item = indexedTopics[i];
+      let matched = true;
+      for (let tIdx = 0; tIdx < tokens.length; tIdx++) {
+        if (!item.searchLower.includes(tokens[tIdx])) {
+          matched = false;
+          break;
+        }
+      }
+      if (matched) {
+        matches.push(item);
+        if (matches.length >= MAX_RENDERED_COMMAND_TOPICS) break;
+      }
+    }
+    return matches;
+  }, [indexedTopics, search]);
   void open;
 
   const jumpToTopic = (topicId: string) => {
@@ -209,29 +251,25 @@ const CommandKDialog: React.FC<CommandKProps> = ({
             )}
 
             <Command.Group heading={t.cmdk.groupTopics} className={headingCls}>
-              {topics.map((t) => {
-                const text = richTextToPlainText(t.title);
-                const extra = [t.subtitle, t.note?.text, ...(t.labels ?? [])].filter(Boolean).join(" ");
-                return (
-                  <Command.Item
-                    key={t.id}
-                    value={`${text} ${extra}`}
-                    onSelect={() => jumpToTopic(t.id)}
-                    className={`${itemCls} justify-between`}
-                  >
-                    <span className="truncate font-medium">{text}</span>
-                    {t.labels && t.labels.length > 0 && (
-                      <span
-                        className={`ml-2 rounded px-1.5 py-0.5 text-[10px] ${
-                          isDark ? "bg-white/[0.07] text-[#9ca3b0]" : "bg-slate-100 text-[#525b6b]"
-                        }`}
-                      >
-                        {t.labels[0]}
-                      </span>
-                    )}
-                  </Command.Item>
-                );
-              })}
+              {visibleTopics.map((item) => (
+                <Command.Item
+                  key={item.id}
+                  value={`${item.searchValue} ${item.id}`}
+                  onSelect={() => jumpToTopic(item.id)}
+                  className={`${itemCls} justify-between`}
+                >
+                  <span className="truncate font-medium">{item.text}</span>
+                  {item.firstLabel && (
+                    <span
+                      className={`ml-2 rounded px-1.5 py-0.5 text-[10px] ${
+                        isDark ? "bg-white/[0.07] text-[#9ca3b0]" : "bg-slate-100 text-[#525b6b]"
+                      }`}
+                    >
+                      {item.firstLabel}
+                    </span>
+                  )}
+                </Command.Item>
+              ))}
             </Command.Group>
 
             <Command.Group heading={t.cmdk.groupActions} className={headingCls}>

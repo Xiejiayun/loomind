@@ -24,7 +24,11 @@ function workspace(context, versions = ["0.1.0", "0.1.0", "0.1.0"]) {
   for (const [index, id] of packageIds.entries()) {
     const dir = join(root, "packages", id);
     mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, "package.json"), JSON.stringify({ name: `@loomind/${id}`, version: versions[index] }));
+    writeFileSync(join(dir, "package.json"), JSON.stringify({
+      name: `@loomind/${id}`,
+      version: versions[index],
+      license: "SEE LICENSE IN LICENSE",
+    }));
   }
   return root;
 }

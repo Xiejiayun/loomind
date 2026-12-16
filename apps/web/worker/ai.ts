@@ -77,17 +77,26 @@ function getQuotaLimit(env: Env): number {
   return parsePositiveInt(env.AI_PRO_DAILY_LIMIT, 100);
 }
 
+function getFreeQuotaLimit(env: Env, proDefaultLimit: number): number {
+  if (env.AI_FREE_DAILY_LIMIT !== undefined && env.AI_FREE_DAILY_LIMIT.trim() !== "") {
+    return parsePositiveInt(env.AI_FREE_DAILY_LIMIT, proDefaultLimit);
+  }
+  return proDefaultLimit;
+}
+
 function parseQuotaFromEntitlement(
-  row: { status: string; aiDailyLimit: number } | undefined,
-  defaultLimit: number,
+  row: { planTier?: string; status: string; aiDailyLimit: number } | undefined,
+  proDefaultLimit: number,
+  freeDefaultLimit: number,
 ): { limit: number; blocked: boolean } {
-  if (!row) return { limit: defaultLimit, blocked: false };
+  if (!row) return { limit: freeDefaultLimit, blocked: false };
   if (row.status === "canceled" || row.status === "past_due") {
     return { limit: 0, blocked: true };
   }
+  const fallback = row.planTier === "pro" || row.planTier === "team" ? proDefaultLimit : freeDefaultLimit;
   const configured = Number(row.aiDailyLimit);
   return {
-    limit: Number.isInteger(configured) && configured >= 0 ? configured : defaultLimit,
+    limit: Number.isInteger(configured) && configured >= 0 ? configured : fallback,
     blocked: configured <= 0,
   };
 }
@@ -102,34 +111,35 @@ async function readQuotaAndUsageBatched(
   bucketKey: string,
   dayKey: string,
 ): Promise<{ limit: number; blocked: boolean; used: number; usageError?: boolean }> {
-  const defaultLimit = getQuotaLimit(env);
-  if (!env.DB) return { limit: defaultLimit, blocked: false, used: 0 };
+  const proDefaultLimit = getQuotaLimit(env);
+  const freeDefaultLimit = getFreeQuotaLimit(env, proDefaultLimit);
+  if (!env.DB) return { limit: freeDefaultLimit, blocked: false, used: 0 };
   try {
     const [entitlementRes, usageRes] = await env.DB.batch([
       env.DB.prepare(
-        "SELECT status, ai_daily_limit AS aiDailyLimit FROM account_entitlements WHERE user_sub = ?",
+        "SELECT plan_tier AS planTier, status, ai_daily_limit AS aiDailyLimit FROM account_entitlements WHERE user_sub = ?",
       ).bind(subject),
       env.DB.prepare(
         "SELECT request_count AS count FROM ai_usage_daily WHERE bucket_key = ? AND day_utc = ? AND tier = 'pro'",
       ).bind(bucketKey, dayKey),
     ]);
-    const entitlementRow = (entitlementRes.results as Array<{ status: string; aiDailyLimit: number }> | undefined)?.[0];
+    const entitlementRow = (entitlementRes.results as Array<{ planTier?: string; status: string; aiDailyLimit: number }> | undefined)?.[0];
     const usageRow = (usageRes.results as Array<{ count: number }> | undefined)?.[0];
-    const { limit, blocked } = parseQuotaFromEntitlement(entitlementRow, defaultLimit);
+    const { limit, blocked } = parseQuotaFromEntitlement(entitlementRow, proDefaultLimit, freeDefaultLimit);
     return { limit, blocked, used: Number(usageRow?.count ?? 0) };
   } catch (err) {
     if (!isMissingSchemaError(err)) {
-      return { limit: defaultLimit, blocked: false, used: 0, usageError: true };
+      return { limit: freeDefaultLimit, blocked: false, used: 0, usageError: true };
     }
     // Gracefully tolerate isolated test fixtures that only apply 0005_ai_usage.sql (no account_entitlements table).
     try {
       const used = await readUsage(env, bucketKey, dayKey);
-      return { limit: defaultLimit, blocked: false, used };
+      return { limit: freeDefaultLimit, blocked: false, used };
     } catch (innerErr) {
       if (!isMissingSchemaError(innerErr)) {
-        return { limit: defaultLimit, blocked: false, used: 0, usageError: true };
+        return { limit: freeDefaultLimit, blocked: false, used: 0, usageError: true };
       }
-      return { limit: defaultLimit, blocked: false, used: 0 };
+      return { limit: freeDefaultLimit, blocked: false, used: 0 };
     }
   }
 }
@@ -149,12 +159,13 @@ async function resolveAndConsumeQuotaBatched(
   bucketKey: string,
   dayKey: string,
 ): Promise<BatchedConsumeResult> {
-  const defaultLimit = getQuotaLimit(env);
-  if (!env.DB) return { allowed: true, limit: defaultLimit, remaining: Math.max(0, defaultLimit - 1) };
+  const proDefaultLimit = getQuotaLimit(env);
+  const freeDefaultLimit = getFreeQuotaLimit(env, proDefaultLimit);
+  if (!env.DB) return { allowed: true, limit: freeDefaultLimit, remaining: Math.max(0, freeDefaultLimit - 1) };
   try {
     const [entitlementRes, , updateRes] = await env.DB.batch([
       env.DB.prepare(
-        "SELECT status, ai_daily_limit AS aiDailyLimit FROM account_entitlements WHERE user_sub = ?",
+        "SELECT plan_tier AS planTier, status, ai_daily_limit AS aiDailyLimit FROM account_entitlements WHERE user_sub = ?",
       ).bind(subject),
       env.DB.prepare(
         `INSERT INTO ai_usage_daily (bucket_key, day_utc, tier, request_count)
@@ -168,10 +179,10 @@ async function resolveAndConsumeQuotaBatched(
            AND COALESCE((SELECT status FROM account_entitlements WHERE user_sub = ?), 'active') NOT IN ('canceled', 'past_due')
            AND request_count < COALESCE((SELECT ai_daily_limit FROM account_entitlements WHERE user_sub = ?), ?)
          RETURNING request_count AS count`,
-      ).bind(bucketKey, dayKey, subject, subject, defaultLimit),
+      ).bind(bucketKey, dayKey, subject, subject, freeDefaultLimit),
     ]);
-    const entitlementRow = (entitlementRes.results as Array<{ status: string; aiDailyLimit: number }> | undefined)?.[0];
-    const { limit, blocked } = parseQuotaFromEntitlement(entitlementRow, defaultLimit);
+    const entitlementRow = (entitlementRes.results as Array<{ planTier?: string; status: string; aiDailyLimit: number }> | undefined)?.[0];
+    const { limit, blocked } = parseQuotaFromEntitlement(entitlementRow, proDefaultLimit, freeDefaultLimit);
     if (blocked) {
       return { allowed: false, blocked: true, limit: 0, remaining: 0 };
     }
@@ -183,14 +194,14 @@ async function resolveAndConsumeQuotaBatched(
     return { allowed: true, limit, remaining: Math.max(0, limit - nextCount) };
   } catch (err) {
     if (!isMissingSchemaError(err)) {
-      return { allowed: false, blocked: false, limit: defaultLimit, remaining: 0, dbError: true };
+      return { allowed: false, blocked: false, limit: freeDefaultLimit, remaining: 0, dbError: true };
     }
     // Fallback for isolated fixtures that lack `account_entitlements`.
-    const quota = await consumeQuotaAtomic(env, bucketKey, dayKey, defaultLimit);
+    const quota = await consumeQuotaAtomic(env, bucketKey, dayKey, freeDefaultLimit);
     if (!quota.allowed) {
-      return { allowed: false, blocked: false, limit: defaultLimit, remaining: 0, dbError: quota.dbError };
+      return { allowed: false, blocked: false, limit: freeDefaultLimit, remaining: 0, dbError: quota.dbError };
     }
-    return { allowed: true, limit: defaultLimit, remaining: quota.remaining };
+    return { allowed: true, limit: freeDefaultLimit, remaining: quota.remaining };
   }
 }
 
@@ -465,9 +476,19 @@ export function resolveWebSearchDecision(
     };
   }
 
-  // 8. Pure canvas `map_edit` chat turns skip both web search and Grok image search (unless `deep`)
-  if (!isDeep && req.intent === "chat" && options.chatRouted?.chatMode === "map_edit") {
-    return { shouldSearch: false, includeMediaSearch: false, includeXSearch: false, reason: "pure_map_edit" };
+  // 8. Pure canvas `map_edit` or referential map-local `qa` chat turns skip both web search and Grok image search (unless `deep`)
+  if (!isDeep && req.intent === "chat") {
+    if (options.chatRouted?.chatMode === "map_edit") {
+      return { shouldSearch: false, includeMediaSearch: false, includeXSearch: false, reason: "pure_map_edit" };
+    }
+    if (
+      options.chatRouted?.chatMode === "qa" &&
+      Boolean(req.context?.outline) &&
+      !FACTUAL_WEB_CUE_RE.test(req.prompt) &&
+      /(?:这张导图|当前导图|本图|这个节点|当前节点|这个分支|总结一下|概括一下|\b(?:this\s+(?:map|mind\s*map|node|topic|branch|sheet)|current\s+(?:map|node|topic|branch)|in\s+this\s+map)\b)/i.test(req.prompt)
+    ) {
+      return { shouldSearch: false, includeMediaSearch: false, includeXSearch: false, reason: "pure_map_edit" };
+    }
   }
 
   // 9. Factual / open-world intents run verified web search; gate Grok image search strictly to visually relevant intents

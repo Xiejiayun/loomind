@@ -347,6 +347,13 @@ export const overrides: DeepPartial<EditorMessages> = {
     expandPlayer: "展開して再読み込み",
     viewportTooSmall: "最小 200×200 プレーヤーを表示できません。YouTube で元のタイムスタンプを開いてください。",
   },
+  errorBoundary: {
+    defaultLabel: "このパネルの表示中に問題が発生しました。",
+    chunkLoadHint: "新しいバージョンが公開されているか、ネットワーク中断によりモジュールの読み込みに失敗しました。ページを再読み込みするか再試行してください。",
+    reloadPage: "ページを再読み込み",
+    retry: "再試行",
+    close: "閉じる",
+  },
 };
 
 export const pitchOverrides: EditorMessages["pitch"] = {

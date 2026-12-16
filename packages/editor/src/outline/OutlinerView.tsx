@@ -30,6 +30,7 @@ import {
   generateId,
   getPalette,
   richTextToPlainText,
+  updateRichTextPlainText,
   type MindmapTopic,
 } from "@loomind/core";
 import { useMindmapStore } from "../context.js";
@@ -474,6 +475,7 @@ export const OutlinerView: React.FC<OutlinerViewProps> = ({
   );
 
   const actionStateRef = useRef({
+    sheet,
     sheetId: sheet.id,
     rootTopicId: sheet.rootTopic.id,
     readOnly,
@@ -484,6 +486,7 @@ export const OutlinerView: React.FC<OutlinerViewProps> = ({
     defaultNewTopic: t.outliner.defaultNewTopic,
   });
   actionStateRef.current = {
+    sheet,
     sheetId: sheet.id,
     rootTopicId: sheet.rootTopic.id,
     readOnly,
@@ -516,11 +519,14 @@ export const OutlinerView: React.FC<OutlinerViewProps> = ({
         return;
       }
       if (s.draftText !== originalTitle) {
+        const existingTopic = findTopicLocation(s.sheet, topicId)?.topic;
         dispatch({
           type: "topic/setTitle",
           sheetId: s.sheetId,
           topicId,
-          title: createRichText(s.draftText),
+          title: existingTopic
+            ? updateRichTextPlainText(existingTopic.title, s.draftText)
+            : createRichText(s.draftText),
         });
       }
       setEditingId(null);

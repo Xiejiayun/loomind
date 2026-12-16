@@ -7,7 +7,9 @@ import {
   createDocument,
   createSheet,
   createTopic,
+  getLocale,
   LayoutEngine,
+  setLocale,
   SUPPORTED_LOCALES,
   type CommandRejection,
   type InlineAsset,
@@ -222,23 +224,35 @@ describe("Track B editor audit hardening", () => {
     const resolvedHtml = renderToStaticMarkup(React.createElement(Retryable, { text: "Pitch Ready" }));
     expect(resolvedHtml).toContain("Pitch Ready");
 
-    // EditorErrorBoundary renders overlay + Reload page + Retry + Close buttons for dynamic import failures
-    const boundary = new EditorErrorBoundary({
-      label: "Pitch Mode",
-      overlay: true,
-      onClose: () => {},
-      children: React.createElement("div", null, "ignored"),
-    });
-    boundary.state = {
-      error: new TypeError(
-        "Failed to fetch dynamically imported module: https://loomind.jeremyxie.com/assets/PitchOverlay-DMoLG1Er.js",
-      ),
-    };
-    const fallbackHtml = renderToStaticMarkup(boundary.render() as React.ReactElement);
-    expect(fallbackHtml).toContain("Pitch Mode");
-    expect(fallbackHtml).toContain("Reload page");
-    expect(fallbackHtml).toContain("Retry");
-    expect(fallbackHtml).toContain("Close");
-    expect(fallbackHtml).toContain("fixed inset-0 z-50");
+    // EditorErrorBoundary renders localized overlay + Reload / Retry / Close buttons for dynamic import failures
+    const prevLocale = getLocale();
+    try {
+      setLocale("en");
+      const boundary = new EditorErrorBoundary({
+        label: "Pitch Mode",
+        overlay: true,
+        onClose: () => {},
+        children: React.createElement("div", null, "ignored"),
+      });
+      boundary.state = {
+        error: new TypeError(
+          "Failed to fetch dynamically imported module: https://loomind.jeremyxie.com/assets/PitchOverlay-DMoLG1Er.js",
+        ),
+      };
+      const fallbackHtml = renderToStaticMarkup(boundary.render() as React.ReactElement);
+      expect(fallbackHtml).toContain("Pitch Mode");
+      expect(fallbackHtml).toContain("Reload page");
+      expect(fallbackHtml).toContain("Retry");
+      expect(fallbackHtml).toContain("Close");
+      expect(fallbackHtml).toContain("fixed inset-0 z-50");
+
+      setLocale("zh");
+      const zhHtml = renderToStaticMarkup(boundary.render() as React.ReactElement);
+      expect(zhHtml).toContain("刷新页面");
+      expect(zhHtml).toContain("重试");
+      expect(zhHtml).toContain("关闭");
+    } finally {
+      setLocale(prevLocale);
+    }
   });
 });

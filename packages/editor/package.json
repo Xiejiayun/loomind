@@ -2,6 +2,7 @@
   "name": "@loomind/editor",
   "description": "Loomind's embeddable React mind map editor.",
   "version": "0.1.0",
+  "license": "SEE LICENSE IN LICENSE",
   "repository": { "type": "git", "url": "git+https://github.com/Xiejiayun/loomind.git", "directory": "packages/editor" },
   "type": "module",
   "sideEffects": ["*.css"],
@@ -13,7 +14,7 @@
     "./styles.css": "./src/styles.css",
     "./image-utils": "./src/canvas/image-utils.ts"
   },
-  "files": ["dist"],
+  "files": ["dist", "LICENSE"],
   "publishConfig": {
     "main": "./dist/index.js",
     "types": "./dist/index.d.ts",

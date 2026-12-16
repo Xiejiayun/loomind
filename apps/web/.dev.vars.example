@@ -9,6 +9,8 @@ PRO_LLM_API_KEY=
 PRO_LLM_MODEL=gpt-6.2-sol
 PRO_WEB_SEARCH_REQUIRED=true
 AI_PRO_DAILY_LIMIT=100
+# Optional daily AI quota for signed-in Free tier accounts without a paid entitlement row (defaults to AI_PRO_DAILY_LIMIT):
+# AI_FREE_DAILY_LIMIT=20
 AI_ALLOW_MOCK=false
 
 # 2) Optional fast Intent Router (e.g. Gemini gemini-4-neon via /chat/completions)

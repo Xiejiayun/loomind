@@ -346,6 +346,13 @@ export const overrides: DeepPartial<EditorMessages> = {
     expandPlayer: "展開並重新載入",
     viewportTooSmall: "目前視窗不足以容納最小 200×200 播放器，請改在 YouTube 開啟原時間點。",
   },
+  errorBoundary: {
+    defaultLabel: "渲染此面板時發生錯誤。",
+    chunkLoadHint: "可能有新版本已發佈，或網路中斷導致模組載入失敗。請重新整理頁面或重試。",
+    reloadPage: "重新整理頁面",
+    retry: "重試",
+    close: "關閉",
+  },
 };
 
 export const pitchOverrides: EditorMessages["pitch"] = {

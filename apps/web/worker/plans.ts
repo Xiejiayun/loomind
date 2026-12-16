@@ -28,7 +28,10 @@ export async function handleAccountEntitlements(request: Request, env: Env, subj
 
   const db = database(env);
   const dayKey = new Date().toISOString().slice(0, 10);
-  const defaultAiLimit = Number(env.AI_PRO_DAILY_LIMIT) || 100;
+  const proDefaultAiLimit = Number(env.AI_PRO_DAILY_LIMIT) || 100;
+  const parsedFreeLimit = Number(env.AI_FREE_DAILY_LIMIT);
+  const freeDefaultAiLimit =
+    Number.isInteger(parsedFreeLimit) && parsedFreeLimit > 0 ? parsedFreeLimit : proDefaultAiLimit;
 
   const [entRes, mapRes, trashRes, tokRes, aiRes] = await db.batch([
     db.prepare("SELECT plan_tier AS planTier, status, ai_daily_limit AS aiDailyLimit, mcp_enabled AS mcpEnabled FROM account_entitlements WHERE user_sub = ?").bind(subject),
@@ -47,7 +50,8 @@ export async function handleAccountEntitlements(request: Request, env: Env, subj
 
   const planTier = ent?.planTier ?? "free";
   const status = ent?.status ?? "active";
-  const aiDailyLimit = ent?.aiDailyLimit ?? defaultAiLimit;
+  const tierDefaultLimit = planTier === "pro" || planTier === "team" ? proDefaultAiLimit : freeDefaultAiLimit;
+  const aiDailyLimit = ent?.aiDailyLimit ?? tierDefaultLimit;
 
   const response: AccountEntitlementsResponse = {
     planTier,

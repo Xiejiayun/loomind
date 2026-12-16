@@ -392,16 +392,21 @@ export const SvgLayer: React.FC<SvgLayerProps> = React.memo(
     }, [visibleRelationships]);
     const markerIdForColor = (css: string) => `${markerPrefix}-rel-arrow-${relColorIndex.get(css) ?? 0}`;
 
-    const labeledVisibleEdges = useMemo(() => {
-      const result: LayoutEdge[] = [];
-      for (let i = 0; i < staticEdges.length; i++) {
-        const edge = staticEdges[i];
-        if (edge.label && (edge.labelBox || edge.labelPos)) {
-          result.push(edge);
-        }
+  const labeledVisibleEdges = useMemo(() => {
+    // At panoramic zoom-out scales (< 0.35, matching NodeLayer LOD chip threshold),
+    // edge labels shrink below ~3.5px and become unreadable visual clutter + extra SVG DOM nodes.
+    if (camera && Number.isFinite(camera.scale) && camera.scale > 0 && camera.scale < 0.35) {
+      return [];
+    }
+    const result: LayoutEdge[] = [];
+    for (let i = 0; i < staticEdges.length; i++) {
+      const edge = staticEdges[i];
+      if (edge.label && (edge.labelBox || edge.labelPos)) {
+        result.push(edge);
       }
-      return result;
-    }, [staticEdges]);
+    }
+    return result;
+  }, [staticEdges, camera]);
 
     const blockedRelLabelIds = useMemo(() => {
       const blocked = new Set<string>();

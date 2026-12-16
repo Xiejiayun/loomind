@@ -43,6 +43,7 @@ export function inspectArchives(directory, version) {
     const manifest = JSON.parse(execFileSync("tar", ["-xOzf", file, "package/package.json"], { encoding: "utf8" }));
     assert.equal(manifest.name, name);
     assert.equal(manifest.version, version);
+    assert.equal(manifest.license, "SEE LICENSE IN LICENSE");
     assert.ok(!manifest.private && !manifest.publishConfig?.registry);
     assert.equal(manifest.repository.url, repository);
     assert.equal(manifest.repository.directory, `packages/${id}`);

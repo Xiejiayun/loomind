@@ -7,7 +7,7 @@ import { handleAiChat } from "../worker/ai-chat.js";
 import * as knowledge from "../worker/knowledge.js";
 import * as webSearch from "../worker/ai-search.js";
 import * as provider from "../worker/ai-providers.js";
-import { routeChatIntent, routeGenerateMapIntent } from "../worker/ai-intent-router.js";
+import { buildDeterministicIntentSpec, routeChatIntent, routeGenerateMapIntent } from "../worker/ai-intent-router.js";
 import {
   applyProgressiveMediaEnrichment,
   clearProviderCapabilityCache,
@@ -626,5 +626,120 @@ describe("intent-aware web search, media gating, and cost optimization", () => {
     expect(bodyText).toContain("event: done");
     expect(fetchedUrls).toHaveLength(1);
     expect(fetchedUrls[0]).toBe("https://restyle.test/v1/responses");
+  });
+
+  it("keeps static >1,024-token systemPrompt prefix byte-identical across distinct requests, skips search on map-local chat Q&A, and honors AI_FREE_DAILY_LIMIT", async () => {
+    const baseSpecA = buildDeterministicIntentSpec({
+      tier: "pro",
+      intent: "generate_map",
+      prompt: "Rust async runtime internals",
+      targetTopicId: "root",
+      locale: "en",
+    }).spec;
+    const baseSpecB = buildDeterministicIntentSpec({
+      tier: "pro",
+      intent: "generate_map",
+      prompt: "京都五日赏枫行程",
+      targetTopicId: "root",
+      locale: "zh",
+    }).spec;
+    const sysA = provider.buildSystemPrompt({
+      tier: "pro",
+      intent: "generate_map",
+      prompt: "Rust async runtime internals",
+      targetTopicId: "root",
+      locale: "en",
+      intentSpec: {
+        ...baseSpecA,
+        goalArchetype: "system_breakdown",
+        recommendedStructure: "logic",
+        granularity: "deep_actionable",
+        groundingPolicy: "web_verify",
+        constraints: { ...baseSpecA.constraints, language: "English", mustInclude: ["Tokio"], exclude: ["async-std"] },
+      },
+      searchResults: [{ title: "Tokio", url: "https://tokio.rs", domain: "tokio.rs", sourceType: "official" }],
+    });
+    const sysB = provider.buildSystemPrompt({
+      tier: "pro",
+      intent: "generate_map",
+      prompt: "京都五日赏枫行程",
+      targetTopicId: "root",
+      locale: "zh",
+      intentSpec: {
+        ...baseSpecB,
+        goalArchetype: "execution_plan",
+        recommendedStructure: "timeline",
+        granularity: "executive",
+        groundingPolicy: "none",
+        constraints: { ...baseSpecB.constraints, language: "Chinese", targetBranchCount: 5 },
+      },
+      searchResults: [],
+    });
+
+    // At least the first 5,000 characters (~1,250+ tokens) of generate_map systemPrompt are byte-identical!
+    expect(sysA.slice(0, 5_000)).toBe(sysB.slice(0, 5_000));
+
+    // Co-creator static prefix (~3,600+ chars) is byte-identical across all node actions, and >4,600 chars (>1,150 tokens) across chat turns
+    const coChatA = provider.buildSystemPrompt({
+      tier: "pro",
+      intent: "chat",
+      prompt: "Summarize this branch",
+      targetTopicId: "b1",
+      locale: "en",
+      chatMode: "qa",
+    });
+    const coChatB = provider.buildSystemPrompt({
+      tier: "pro",
+      intent: "chat",
+      prompt: "帮我质疑这个方案的盲点",
+      targetTopicId: "b2",
+      locale: "zh",
+      chatMode: "critique",
+      searchResults: [{ title: "Doc", url: "https://example.com", domain: "example.com", sourceType: "docs" }],
+    });
+    const coExpand = provider.buildSystemPrompt({
+      tier: "pro",
+      intent: "expand",
+      prompt: "Expand subtopics",
+      targetTopicId: "b2",
+      locale: "zh",
+      searchResults: [{ title: "Doc", url: "https://example.com", domain: "example.com", sourceType: "docs" }],
+    });
+    expect(coChatA.slice(0, 4_600)).toBe(coChatB.slice(0, 4_600));
+    expect(coChatA.slice(0, 3_600)).toBe(coExpand.slice(0, 3_600));
+
+    // Map-local referential chat Q&A skips public web search unless factual cue or deep mode
+    const localQa = resolveWebSearchDecision(
+      {
+        tier: "pro",
+        intent: "chat",
+        prompt: "What are the main risks in this map?",
+        targetTopicId: "root",
+        locale: "en",
+        context: { sheetId: "s1", outline: { id: "root", title: "Launch", children: [] } },
+      },
+      { webSearchRequired: true, chatRouted: { chatMode: "qa", needsMediaSearch: false } },
+    );
+    expect(localQa.shouldSearch).toBe(false);
+
+    // Optional AI_FREE_DAILY_LIMIT caps signed-in Free accounts without affecting Pro entitlements
+    const freeEnv = {
+      ...platform.env,
+      AUTH_ORIGIN: origin,
+      AI_ALLOW_MOCK: "true",
+      AI_PRO_DAILY_LIMIT: "50",
+      AI_FREE_DAILY_LIMIT: "3",
+    } as unknown as Env;
+    const cfgRes = await handleAi(
+      new Request(`${origin}/api/ai/config`),
+      freeEnv,
+      "free-tier-sub",
+      "/api/ai/config",
+    );
+    expect(cfgRes.status).toBe(200);
+    expect(await cfgRes.json()).toMatchObject({
+      dailyLimit: 3,
+      remainingToday: 3,
+    });
   });
 });

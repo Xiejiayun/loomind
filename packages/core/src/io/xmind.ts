@@ -37,13 +37,13 @@ import {
 import { MAX_DOCUMENT_TOPICS, MAX_SHEETS_PER_DOCUMENT, MAX_TOPIC_DEPTH, validateDocumentInvariants } from "../model/invariants.js";
 import {
   MindmapBoundarySchema,
-  MindmapDocumentSchema,
   MindmapRelationshipSchema,
   MindmapStructureSchema,
   MindmapTaskSchema,
   MindmapThemeConfigSchema,
   MindmapTopicSchema,
   PitchStorylineSchema,
+  safeParseMindmapDocument,
   SheetIntentProfileSchema,
   TopicPropertySchema,
   TopicProvenanceSchema,
@@ -1197,7 +1197,7 @@ export function importFromXMind(zipBytes: Uint8Array): MindmapDocument {
   const doc = createDocument(sheets, documentTheme);
   if (activeSheetId) doc.activeSheetId = activeSheetId;
   doc.assets = images.assets;
-  const parsed = MindmapDocumentSchema.safeParse(doc);
+  const parsed = safeParseMindmapDocument(doc);
   if (!parsed.success) {
     throw new Error(`Imported .xmind failed schema validation: ${parsed.error.message}`);
   }

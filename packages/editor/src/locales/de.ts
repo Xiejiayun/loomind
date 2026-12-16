@@ -240,6 +240,13 @@ export const overrides: DeepPartial<EditorMessages> = {
     expandPlayer: "Ausklappen & neu laden",
     viewportTooSmall: "Der Bereich ist zu klein für den 200×200-Mindestplayer. Öffne den Zeitstempel in YouTube.",
   },
+  errorBoundary: {
+    defaultLabel: "Beim Anzeigen dieses Bereichs ist ein Fehler aufgetreten.",
+    chunkLoadHint: "Möglicherweise ist eine neuere Version verfügbar oder die Netzwerkverbindung wurde beim Laden unterbrochen. Lade die Seite neu oder versuche es erneut.",
+    reloadPage: "Seite neu laden",
+    retry: "Erneut versuchen",
+    close: "Schließen",
+  },
 };
 
 export const pitchOverrides: EditorMessages["pitch"] = {

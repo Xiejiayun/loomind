@@ -2,6 +2,7 @@
   "name": "@loomind/core",
   "description": "Loomind's headless mind map model, editing commands, layouts and file formats.",
   "version": "0.1.0",
+  "license": "SEE LICENSE IN LICENSE",
   "repository": { "type": "git", "url": "git+https://github.com/Xiejiayun/loomind.git", "directory": "packages/core" },
   "type": "module",
   "main": "./src/index.ts",
@@ -14,7 +15,7 @@
     "./model": "./src/model/index.ts",
     "./loro": "./src/store/loro-adapter.ts"
   },
-  "files": ["dist"],
+  "files": ["dist", "LICENSE"],
   "publishConfig": {
     "main": "./dist/index.js",
     "types": "./dist/index.d.ts",

@@ -269,6 +269,7 @@ const MindmapEditorInner: React.FC<
     if (sourceTaskPersistence) void sourceTaskPersistence.save(session).catch(() => setSourceError(true));
   }, [sourceTaskPersistence, storeApi]);
   const dispatch = useMindmapStore((s) => s.dispatch);
+  const dirtyTopicIds = useMindmapStore((s) => s.dirtyTopicIds);
   const drillRootId = useMindmapStore((s) => s.drillRootId);
   const viewMode = useMindmapStore((s) => s.viewMode);
   const setViewMode = useMindmapStore((s) => s.setViewMode);
@@ -695,8 +696,8 @@ const MindmapEditorInner: React.FC<
   const prepareLayout = useMemo(() => createLayoutPreparer(engineRef.current!), []);
 
   const placeLayout = useMemo(
-    () => prepareLayout(doc, { drillRootId, appearance: chromeTheme }),
-    [doc, drillRootId, chromeTheme, prepareLayout],
+    () => prepareLayout(doc, { drillRootId, appearance: chromeTheme, dirtyTopicIds }),
+    [doc, drillRootId, chromeTheme, dirtyTopicIds, prepareLayout],
   );
   const layout = useMemo(() => placeLayout(), [placeLayout]);
 

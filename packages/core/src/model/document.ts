@@ -322,6 +322,195 @@ export function createRichText(text: string): RichTextDoc {
   };
 }
 
+function sameRichTextMarks(a: RichTextMark[] | undefined, b: RichTextMark[] | undefined): boolean {
+  const lenA = a?.length ?? 0;
+  const lenB = b?.length ?? 0;
+  if (lenA === 0 && lenB === 0) return true;
+  if (lenA !== lenB || !a || !b) return false;
+  for (let i = 0; i < lenA; i++) {
+    if (a[i].type !== b[i].type) return false;
+    const attrsA = a[i].attrs;
+    const attrsB = b[i].attrs;
+    if (
+      attrsA?.color !== attrsB?.color ||
+      attrsA?.backgroundColor !== attrsB?.backgroundColor ||
+      attrsA?.href !== attrsB?.href
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function cloneMarks(marks: RichTextMark[] | undefined): RichTextMark[] | undefined {
+  if (!marks || marks.length === 0) return undefined;
+  return marks.map((m) => (m.attrs ? { type: m.type, attrs: { ...m.attrs } } : { type: m.type }));
+}
+
+function updateParagraphRuns(runs: RichTextNode[] | undefined, nextLine: string): RichTextNode[] | undefined {
+  if (nextLine.length === 0) return undefined;
+  if (!runs || runs.length === 0) return [{ type: "text", text: nextLine }];
+
+  let prevLine = "";
+  for (let i = 0; i < runs.length; i++) prevLine += runs[i].text;
+  if (prevLine === nextLine) {
+    return runs.map((r) => ({
+      type: "text",
+      text: r.text,
+      ...(r.marks?.length ? { marks: cloneMarks(r.marks) } : {}),
+    }));
+  }
+
+  // Uniform marks across all non-empty runs: apply to the entire updated line
+  const nonEmptyRuns = runs.filter((r) => r.text.length > 0);
+  if (nonEmptyRuns.length === 0) {
+    const fallbackMarks = cloneMarks(runs[0].marks);
+    return [{ type: "text", text: nextLine, ...(fallbackMarks ? { marks: fallbackMarks } : {}) }];
+  }
+  const firstMarks = nonEmptyRuns[0].marks;
+  if (nonEmptyRuns.every((r) => sameRichTextMarks(r.marks, firstMarks))) {
+    const cloned = cloneMarks(firstMarks);
+    return [{ type: "text", text: nextLine, ...(cloned ? { marks: cloned } : {}) }];
+  }
+
+  // Mixed inline marks: preserve exact marks on unchanged prefix and suffix, and inherit
+  // adjacent marks for the edited middle span so bold/italic/color/links survive plain-text edits.
+  let prefixLen = 0;
+  const maxPrefix = Math.min(prevLine.length, nextLine.length);
+  while (prefixLen < maxPrefix && prevLine.charCodeAt(prefixLen) === nextLine.charCodeAt(prefixLen)) {
+    prefixLen += 1;
+  }
+  // Avoid splitting surrogate pairs
+  if (
+    prefixLen > 0 &&
+    prevLine.charCodeAt(prefixLen - 1) >= 0xd800 &&
+    prevLine.charCodeAt(prefixLen - 1) <= 0xdbff
+  ) {
+    prefixLen -= 1;
+  }
+
+  let suffixLen = 0;
+  const maxSuffix = Math.min(prevLine.length - prefixLen, nextLine.length - prefixLen);
+  while (
+    suffixLen < maxSuffix &&
+    prevLine.charCodeAt(prevLine.length - 1 - suffixLen) ===
+      nextLine.charCodeAt(nextLine.length - 1 - suffixLen)
+  ) {
+    suffixLen += 1;
+  }
+  if (
+    suffixLen > 0 &&
+    prevLine.charCodeAt(prevLine.length - suffixLen) >= 0xdc00 &&
+    prevLine.charCodeAt(prevLine.length - suffixLen) <= 0xdfff
+  ) {
+    suffixLen -= 1;
+  }
+
+  const prevCutEnd = prevLine.length - suffixLen;
+  const inserted = nextLine.slice(prefixLen, nextLine.length - suffixLen);
+
+  // Build per-character mark references for prevLine
+  const charMarks: Array<RichTextMark[] | undefined> = new Array(prevLine.length);
+  let cursor = 0;
+  for (let i = 0; i < runs.length; i++) {
+    const r = runs[i];
+    for (let j = 0; j < r.text.length; j++) {
+      charMarks[cursor++] = r.marks;
+    }
+  }
+
+  // Choose marks for inserted text: prefer deleted span's uniform marks, else left neighbor, else right neighbor
+  let insertedMarks: RichTextMark[] | undefined;
+  if (prevCutEnd > prefixLen) {
+    const spanFirst = charMarks[prefixLen];
+    let uniformDeleted = true;
+    for (let k = prefixLen + 1; k < prevCutEnd; k++) {
+      if (!sameRichTextMarks(charMarks[k], spanFirst)) {
+        uniformDeleted = false;
+        break;
+      }
+    }
+    insertedMarks = uniformDeleted ? spanFirst : (prefixLen > 0 ? charMarks[prefixLen - 1] : spanFirst);
+  } else if (prefixLen > 0) {
+    insertedMarks = charMarks[prefixLen - 1];
+  } else if (prevCutEnd < prevLine.length) {
+    insertedMarks = charMarks[prevCutEnd];
+  }
+
+  const out: RichTextNode[] = [];
+  const pushSegment = (segmentText: string, marks: RichTextMark[] | undefined) => {
+    if (!segmentText) return;
+    const prev = out[out.length - 1];
+    if (prev && sameRichTextMarks(prev.marks, marks)) {
+      prev.text += segmentText;
+      return;
+    }
+    const cloned = cloneMarks(marks);
+    out.push({ type: "text", text: segmentText, ...(cloned ? { marks: cloned } : {}) });
+  };
+
+  for (let i = 0; i < prefixLen; i++) {
+    pushSegment(nextLine[i], charMarks[i]);
+  }
+  if (inserted.length > 0) {
+    pushSegment(inserted, insertedMarks);
+  }
+  for (let i = 0; i < suffixLen; i++) {
+    pushSegment(nextLine[nextLine.length - suffixLen + i], charMarks[prevCutEnd + i]);
+  }
+
+  return out.length > 0 ? out : [{ type: "text", text: nextLine }];
+}
+
+/**
+ * Updates the plain-text content of a `RichTextDoc` while preserving inline formatting marks
+ * (`bold`, `italic`, `strike`, `code`, `textStyle`, `highlight`, `link`).
+ * Returns `doc` by reference when `richTextToPlainText(doc) === nextText`.
+ */
+export function updateRichTextPlainText(doc: RichTextDoc | undefined, nextText: string): RichTextDoc {
+  if (!doc || !Array.isArray(doc.content) || doc.content.length === 0) {
+    return createRichText(nextText);
+  }
+  if (richTextToPlainText(doc) === nextText) {
+    return doc;
+  }
+
+  const nextLines = nextText.split("\n");
+  const prevParagraphs = doc.content;
+
+  // Check if entire document shares uniform marks across all non-empty text runs
+  const allNonEmptyRuns: RichTextNode[] = [];
+  for (let i = 0; i < prevParagraphs.length; i++) {
+    const runs = prevParagraphs[i].content;
+    if (!runs) continue;
+    for (let j = 0; j < runs.length; j++) {
+      if (runs[j].text.length > 0) allNonEmptyRuns.push(runs[j]);
+    }
+  }
+  const uniformDocMarks =
+    allNonEmptyRuns.length > 0 &&
+    allNonEmptyRuns.every((r) => sameRichTextMarks(r.marks, allNonEmptyRuns[0].marks))
+      ? allNonEmptyRuns[0].marks
+      : undefined;
+
+  return {
+    type: "doc",
+    content: nextLines.map((line, idx) => {
+      if (line.length === 0) return { type: "paragraph" };
+      const sourcePara = prevParagraphs[idx];
+      if (sourcePara) {
+        const content = updateParagraphRuns(sourcePara.content, line);
+        return content ? { type: "paragraph", content } : { type: "paragraph" };
+      }
+      const fallbackMarks = cloneMarks(uniformDocMarks);
+      return {
+        type: "paragraph",
+        content: [{ type: "text", text: line, ...(fallbackMarks ? { marks: fallbackMarks } : {}) }],
+      };
+    }),
+  };
+}
+
 export function richTextToPlainText(doc: RichTextDoc): string {
   const paragraphs = doc.content;
   const pLen = paragraphs.length;

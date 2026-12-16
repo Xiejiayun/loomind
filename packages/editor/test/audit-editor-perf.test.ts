@@ -65,7 +65,7 @@ describe("Audit editor performance, code-splitting, and accessibility fixes", ()
       "utf8",
     );
     expect(canvasSrc).toContain("if (readOnly || typeof window === \"undefined\") return;");
-    expect(canvasSrc).toContain("queueMicrotask");
+    expect(canvasSrc).toContain("requestIdleCallback");
     expect(canvasSrc).toContain("ensureTopicEditorPreloaded");
 
     const chatSrc = readFileSync(
@@ -377,5 +377,70 @@ describe("Audit editor performance, code-splitting, and accessibility fixes", ()
     expect(html).toContain('aria-expanded="true"');
     expect(html).toContain('role="checkbox"');
     expect(html).toContain('aria-checked="true"');
+  });
+
+  it("wires dirtyTopicIds in MindmapEditor, skips CJK PDF fonts for English WinAnsi punctuation, deduplicates sha256 assets, and hides zoomed-out edge labels", async () => {
+    const editorSrc = readFileSync(
+      fileURLToPath(new URL("../src/MindmapEditor.tsx", import.meta.url)),
+      "utf8",
+    );
+    expect(editorSrc).toContain("useMindmapStore((s) => s.dirtyTopicIds)");
+    expect(editorSrc).toContain("dirtyTopicIds");
+
+    const { requiresUnicodePdfFont } = await import("../src/canvas/pdf-fonts.js");
+    expect(requiresUnicodePdfFont("Loomind’s “Executive” Strategy — Phase 1… • €29™ → <= >=")).toBe(false);
+    expect(requiresUnicodePdfFont("中心主题 · 中文导图")).toBe(true);
+    expect(requiresUnicodePdfFont("日本語マインドマップ")).toBe(true);
+
+    const { findExistingInlineAssetBySha256 } = await import("../src/canvas/image-utils.js");
+    const existing = {
+      "img-first": {
+        resourceId: "img-first",
+        mimeType: "image/webp" as const,
+        width: 400,
+        height: 300,
+        sha256: "f".repeat(64),
+        dataBase64: "UklGRg==",
+      },
+    };
+    expect(findExistingInlineAssetBySha256(existing, "f".repeat(64), "image/webp")?.resourceId).toBe("img-first");
+    expect(findExistingInlineAssetBySha256(existing, "0".repeat(64), "image/webp")).toBeUndefined();
+
+    // SvgLayer hides edge labels at scale < 0.35 while keeping them at normal scale
+    const doc = createDocument([
+      createSheet(
+        "s1",
+        "Edges",
+        createTopic("root", "Root", {
+          children: [createTopic("c1", "Child", { edgeLabel: "critical path" })],
+        }),
+      ),
+    ]);
+    const layout = new LayoutEngine().compute(doc, "s1");
+    const zoomedInSvg = renderToStaticMarkup(
+      React.createElement(SvgLayer, {
+        layout,
+        camera: { x: 200, y: 150, scale: 1 },
+        viewportSize: { width: 1000, height: 700 },
+        selectedRelationshipId: null,
+        selectedBoundaryId: null,
+        onSelectRelationship: () => {},
+        onSelectBoundary: () => {},
+      }),
+    );
+    expect(zoomedInSvg).toContain("critical path");
+
+    const panoramicSvg = renderToStaticMarkup(
+      React.createElement(SvgLayer, {
+        layout,
+        camera: { x: 200, y: 150, scale: 0.25 },
+        viewportSize: { width: 1000, height: 700 },
+        selectedRelationshipId: null,
+        selectedBoundaryId: null,
+        onSelectRelationship: () => {},
+        onSelectBoundary: () => {},
+      }),
+    );
+    expect(panoramicSvg).not.toContain("critical path");
   });
 });

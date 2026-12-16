@@ -22,6 +22,7 @@ import {
   MindmapDocumentSchema,
   safeParseMindmapDocument,
   serializeToSvg,
+  updateRichTextPlainText,
   validateDocumentInvariants,
 } from "../src/index.js";
 import { LoroSyncAdapter } from "../src/store/loro-adapter.js";
@@ -660,5 +661,73 @@ describe("Core audit hardening regressions", () => {
     const freshHybrid = new LayoutEngine().compute(styledHybrid.nextDoc, "s-fish");
     expect(incHybrid.nodes.get("leaf-1")).toEqual(freshHybrid.nodes.get("leaf-1"));
     expect(incHybrid.edges).toBe(layout1.edges);
+  });
+
+  it("preserves rich-text inline marks in updateRichTextPlainText and emits dirtyTopicIds on LocalImmerSyncAdapter undo/redo", () => {
+    const uniformBold = {
+      type: "doc" as const,
+      content: [
+        {
+          type: "paragraph" as const,
+          content: [
+            {
+              type: "text" as const,
+              text: "Launch Plan",
+              marks: [{ type: "bold" as const }, { type: "textStyle" as const, attrs: { color: "#EF4444FF" } }],
+            },
+          ],
+        },
+      ],
+    };
+    // Unchanged plain text returns exact same object reference
+    expect(updateRichTextPlainText(uniformBold, "Launch Plan")).toBe(uniformBold);
+
+    // Uniformly formatted text keeps its marks across edits
+    const updatedUniform = updateRichTextPlainText(uniformBold, "Global Launch Plan");
+    expect(updatedUniform.content[0].content).toEqual([
+      {
+        type: "text",
+        text: "Global Launch Plan",
+        marks: [{ type: "bold" }, { type: "textStyle", attrs: { color: "#EF4444FF" } }],
+      },
+    ]);
+
+    // Mixed inline runs preserve unchanged prefix and suffix marks
+    const mixedRuns = {
+      type: "doc" as const,
+      content: [
+        {
+          type: "paragraph" as const,
+          content: [
+            { type: "text" as const, text: "Phase 1: ", marks: [{ type: "bold" as const }] },
+            { type: "text" as const, text: "alpha", marks: [{ type: "code" as const }] },
+            { type: "text" as const, text: " release", marks: [{ type: "italic" as const }] },
+          ],
+        },
+      ],
+    };
+    const updatedMixed = updateRichTextPlainText(mixedRuns, "Phase 1: beta release");
+    expect(updatedMixed.content[0].content).toEqual([
+      { type: "text", text: "Phase 1: ", marks: [{ type: "bold" }] },
+      { type: "text", text: "beta", marks: [{ type: "code" }] },
+      { type: "text", text: " release", marks: [{ type: "italic" }] },
+    ]);
+
+    // LocalImmerSyncAdapter undo & redo emit non-empty dirtyTopicIds
+    const doc = createDocument([
+      createSheet("s1", "Sheet", createTopic("root", "Root", { children: [createTopic("n1", "Node 1")] })),
+    ]);
+    const adapter = new LocalImmerSyncAdapter(doc);
+    const seenDirty: string[][] = [];
+    adapter.subscribe((_next, dirty) => seenDirty.push([...dirty]));
+    adapter.applyCommand({
+      type: "topic/setStyle",
+      sheetId: "s1",
+      topicIds: ["n1"],
+      style: { fillColor: "#FEF3C7FF" },
+    });
+    adapter.undo();
+    adapter.redo();
+    expect(seenDirty).toEqual([["n1"], ["n1"], ["n1"]]);
   });
 });

@@ -13,6 +13,32 @@ export function resolveInlineAssetImageSrc(
   return undefined;
 }
 
+/**
+ * Finds an existing inline asset in `assets` with the same `sha256` and `mimeType`
+ * that already carries inline `dataBase64`, so repeated pastes/uploads of the same
+ * image reuse one `resourceId` instead of duplicating base64 payloads across RAM/CRDT.
+ */
+export function findExistingInlineAssetBySha256(
+  assets: Readonly<Record<string, InlineAsset>> | undefined | null,
+  sha256: string,
+  mimeType?: InlineAsset["mimeType"],
+): InlineAsset | undefined {
+  if (!assets || !sha256) return undefined;
+  for (const key in assets) {
+    if (!Object.hasOwn(assets, key)) continue;
+    const candidate = assets[key];
+    if (
+      candidate &&
+      candidate.sha256 === sha256 &&
+      candidate.dataBase64.length > 0 &&
+      (!mimeType || candidate.mimeType === mimeType)
+    ) {
+      return candidate;
+    }
+  }
+  return undefined;
+}
+
 export const MAX_DISPLAY_WIDTH = 220;
 export const MAX_DISPLAY_HEIGHT = 140;
 export const MAX_STORED_DIMENSION = 1200;

@@ -1030,6 +1030,13 @@ const zh: EditorMessages = {
     expandPlayer: "展开并重新加载",
     viewportTooSmall: "当前视口不足以容纳最小 200×200 播放器，请在 YouTube 中打开原时间点。",
   },
+  errorBoundary: {
+    defaultLabel: "渲染该面板时出现异常。",
+    chunkLoadHint: "可能有新版本已发布，或网络中断导致模块加载失败。请刷新页面或重试。",
+    reloadPage: "刷新页面",
+    retry: "重试",
+    close: "关闭",
+  },
 };
 
 const en: EditorMessages = {
@@ -2050,6 +2057,13 @@ const en: EditorMessages = {
     collapsePlayer: "Collapse & stop playback",
     expandPlayer: "Expand & reload",
     viewportTooSmall: "Viewport is too small for the minimum 200×200 player. Open this timestamp in YouTube instead.",
+  },
+  errorBoundary: {
+    defaultLabel: "Something went wrong while rendering this panel.",
+    chunkLoadHint: "A newer version of the app may be available, or the network interrupted loading this module. Reload the page or retry.",
+    reloadPage: "Reload page",
+    retry: "Retry",
+    close: "Close",
   },
 };
 

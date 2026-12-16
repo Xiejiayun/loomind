@@ -285,6 +285,13 @@ export const overrides: DeepPartial<EditorMessages> = {
     expandPlayer: "펼치고 다시 로드",
     viewportTooSmall: "최소 200×200 플레이어를 표시하기에 화면이 너무 작습니다. YouTube에서 열어 주세요.",
   },
+  errorBoundary: {
+    defaultLabel: "이 패널을 렌더링하는 중 문제가 발생했습니다.",
+    chunkLoadHint: "새 버전의 앱이 배포되었거나 네트워크 문제로 모듈을 불러오지 못했습니다. 페이지를 새로고침하거나 다시 시도해 주세요.",
+    reloadPage: "페이지 새로고침",
+    retry: "다시 시도",
+    close: "닫기",
+  },
 };
 
 export const pitchOverrides: EditorMessages["pitch"] = {
