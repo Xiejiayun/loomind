@@ -167,6 +167,13 @@ const EN_ERRORS: Readonly<Record<string, string>> = {
   "请提供有效的提问或节点快捷操作，提示词不能超过 2000 字。": "Please provide a valid prompt or topic shortcut (max 2,000 characters).",
   "AI 请求上下文过大（上限 64 KiB）。": "AI request context is too large (limit 64 KiB).",
   "AI 请求上下文过大（上限 128 KiB）。": "AI request context is too large (limit 128 KiB).",
+  "AI 请求上下文过大（上限 256 KiB）。": "AI request context is too large (limit 256 KiB).",
+  "指定的工作表不存在。": "Specified sheet does not exist.",
+  "addChildren 单次最多支持 10 个子节点。": "addChildren supports at most 10 child items per operation.",
+  "addChildren 包含无效的子节点项。": "addChildren contains an invalid child item.",
+  "addChildren 子节点缺少有效的 title。": "addChildren child item is missing a valid title.",
+  "addChildren 嵌套子节点层级或数量超出限制。": "addChildren nested children exceed depth or count limits.",
+  "外链图片代理请求过于频繁，请稍后再试。": "Too many external image proxy requests. Please try again later.",
   "无效的演示生成请求参数（pitchPayload）。": "Invalid presentation generation payload (pitchPayload).",
   "演示生成意图与 stage 参数不匹配。": "Presentation generation intent does not match stage parameter.",
   "提示词不能超过 2000 字。": "Prompt cannot exceed 2,000 characters.",
@@ -204,6 +211,8 @@ export function localizeWorkerError(message: string, locale: WorkerLocale): stri
   if (sharePwLen) return `Share password must be between ${sharePwLen[1]} and 128 characters.`;
   const maxTokens = /^最多同时保留 (\d+) 个有效 API 密钥，请先撤销旧密钥。$/.exec(message);
   if (maxTokens) return `Up to ${maxTokens[1]} active API tokens are allowed. Revoke an older token first.`;
+  const maxOps = /^单次请求最多支持 (\d+) 条命令。$/.exec(message);
+  if (maxOps) return `At most ${maxOps[1]} commands are allowed per request.`;
   const unsupportedOp = /^不支持的 Agent 命令类型: (.+)$/.exec(message);
   if (unsupportedOp) return `Unsupported Agent command type: ${unsupportedOp[1]}`;
   return message;

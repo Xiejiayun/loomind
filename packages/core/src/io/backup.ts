@@ -22,6 +22,12 @@ export function importLoomindBackup(text: string): MindmapDocument {
             !Object.hasOwn(document.assets, block.resourceId)
           ) {
             throw new Error(`Missing image: ${block.resourceId}`);
+          } else if (block.kind === "cards") {
+            for (const item of block.items) {
+              if (item.imageResourceId && !Object.hasOwn(document.assets, item.imageResourceId)) {
+                throw new Error(`Missing image: ${item.imageResourceId}`);
+              }
+            }
           }
         }
       }

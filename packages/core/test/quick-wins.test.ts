@@ -457,6 +457,8 @@ describe("Core quick wins: layout fidelity, I/O codecs, reducer caching, diff & 
       },
     });
     expect(updatedSummary.rejected).toBeUndefined();
+    // Vanished summary topic IDs are tombstoned in deletedIds so they cannot be reused
+    expect(updatedSummary.nextDoc.deletedIds).toContain("sumt-old");
     const reuseOldSummaryTopicId = applyMindmapCommand(updatedSummary.nextDoc, {
       type: "topic/addChild",
       sheetId: "s1",
@@ -464,8 +466,8 @@ describe("Core quick wins: layout fidelity, I/O codecs, reducer caching, diff & 
       newId: "sumt-old",
       title: createRichText("Reused Old Summary Topic ID"),
     });
-    expect(reuseOldSummaryTopicId.rejected).toBeUndefined();
-    const dupNewSummaryTopicId = applyMindmapCommand(reuseOldSummaryTopicId.nextDoc, {
+    expect(reuseOldSummaryTopicId.rejected?.code).toBe("INVALID_COMMAND");
+    const dupNewSummaryTopicId = applyMindmapCommand(updatedSummary.nextDoc, {
       type: "topic/addChild",
       sheetId: "s1",
       parentId: "root",

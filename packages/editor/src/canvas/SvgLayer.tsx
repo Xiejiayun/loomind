@@ -226,7 +226,53 @@ export const SvgLayer: React.FC<SvgLayerProps> = React.memo(
       return selectVisibleEdges(layout, camera, viewportSize);
     }, [layout, camera, viewportSize]);
 
-    const cullRect = useMemo(() => computeViewportWorldRect(camera, viewportSize), [camera, viewportSize]);
+    const cullRectCacheRef = useRef<{
+      minX: number;
+      minY: number;
+      maxX: number;
+      maxY: number;
+    } | null>(null);
+
+    const cullRect = useMemo(() => {
+      if (
+        camera &&
+        viewportSize &&
+        Number.isFinite(camera.x) &&
+        Number.isFinite(camera.y) &&
+        Number.isFinite(camera.scale) &&
+        camera.scale > 0 &&
+        viewportSize.width > 0 &&
+        viewportSize.height > 0
+      ) {
+        const safeScale = Math.max(0.15, camera.scale);
+        const vMinX = -camera.x / safeScale;
+        const vMinY = -camera.y / safeScale;
+        const vMaxX = (viewportSize.width - camera.x) / safeScale;
+        const vMaxY = (viewportSize.height - camera.y) / safeScale;
+        const margin = 180 / safeScale;
+        const prev = cullRectCacheRef.current;
+        if (
+          prev &&
+          vMinX - margin >= prev.minX &&
+          vMinY - margin >= prev.minY &&
+          vMaxX + margin <= prev.maxX &&
+          vMaxY + margin <= prev.maxY
+        ) {
+          return prev;
+        }
+        const buffer = Math.min(2400, 600 / safeScale);
+        const next = {
+          minX: vMinX - buffer,
+          minY: vMinY - buffer,
+          maxX: vMaxX + buffer,
+          maxY: vMaxY + buffer,
+        };
+        cullRectCacheRef.current = next;
+        return next;
+      }
+      cullRectCacheRef.current = null;
+      return computeViewportWorldRect(camera, viewportSize);
+    }, [camera, viewportSize]);
 
     const visibleBoundaries = useMemo(() => {
       if (!cullRect || layout.boundaries.length === 0) return layout.boundaries;

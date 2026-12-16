@@ -17,6 +17,8 @@ on:
       - 'packages/*/test/**'
       - 'eslint.config.mjs'
       - 'playwright.config.ts'
+      - 'playwright.pitch-charts.config.ts'
+      - 'tsconfig.tooling.json'
       - 'vitest.config.ts'
       - 'vitest.performance.config.ts'
       - '.gitignore'

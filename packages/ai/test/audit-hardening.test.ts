@@ -485,4 +485,212 @@ describe("Audit hardening: quality, stream-patcher, SSE, partial JSON, commands,
     expect(computeSteps).toHaveLength(1);
     expect(storageSteps).toHaveLength(1);
   });
+
+  it("updates sheet.theme on setStyle when sheet.theme exists, persists intent + truncation in direct model path, and enforces full MCP contract", async () => {
+    // 1. setStyle & proposals respect sheet.theme overrides
+    const sheetWithTheme = createSheet("s-themed", "Themed", createTopic("root", "Themed"), {
+      theme: { paletteId: "aurora", skeletonId: "classic-cards" },
+    });
+    const docThemed = createDocument([sheetWithTheme]);
+    const themedAdapter = new LocalImmerSyncAdapter(docThemed);
+    const props = buildAiProposals(
+      docThemed,
+      "s-themed",
+      [{ kind: "setStyle", paletteId: "blueprint", skeletonId: "minimal-pill" }],
+      "en",
+    );
+    expect(props).toHaveLength(1);
+    const { applyAiProposalsBatch } = await import("../src/proposals.js");
+    const propRes = applyAiProposalsBatch(themedAdapter, props, "style-prop", "en");
+    expect(propRes.outcomes[0]?.status).toBe("accepted");
+    expect(themedAdapter.getDocument().sheets[0].theme?.paletteId).toBe("blueprint");
+    expect(themedAdapter.getDocument().sheets[0].theme?.skeletonId).toBe("minimal-pill");
+
+    // 2. Direct LanguageModel path in streamGenerateMindmap reports NODE_LIMIT_TRUNCATED and persists confirmedIntentSpec
+    const { MindmapIntentSpecSchema } = await import("../src/intent.js");
+    const confirmedIntentSpec = MindmapIntentSpecSchema.parse({
+      topic: "Large System",
+      goalSummary: "Map 130 nodes",
+      inputKind: "topic_seed",
+      goalArchetype: "knowledge_study",
+      recommendedStructure: "logic",
+      recommendedDirection: "leftRight",
+      granularity: "standard",
+      audienceAndTone: { tone: "analytical" },
+      groundingPolicy: "none",
+      constraints: { language: "English" },
+      ambiguity: { score: 0.1, assumptions: [] },
+    });
+    const overflowOutput = {
+      title: "Large System",
+      root: {
+        title: "Large System",
+        children: Array.from({ length: 12 }, (_, bi) => ({
+          title: `Branch ${bi + 1}`,
+          children: Array.from({ length: 12 }, (_, li) => ({ title: `Item ${bi + 1}.${li + 1}` })),
+        })),
+      },
+      summary: "Generated overflow tree.",
+    };
+    const mockModel = {
+      specificationVersion: "v1" as const,
+      provider: "fixture",
+      modelId: "fixture",
+      defaultObjectGenerationMode: "json" as const,
+      doGenerate: () => {
+        throw new Error("Expected streaming");
+      },
+      doStream: async () => ({
+        rawCall: { rawPrompt: null, rawSettings: {} },
+        stream: new ReadableStream({
+          start(controller) {
+            controller.enqueue({ type: "text-delta", textDelta: JSON.stringify(overflowOutput) });
+            controller.enqueue({ type: "finish", finishReason: "stop", usage: { promptTokens: 10, completionTokens: 50 } });
+            controller.close();
+          },
+        }),
+      }),
+    };
+    const directAdapter = new LocalImmerSyncAdapter(createDocument([createSheet("s1", "Init", createTopic("root", "Init"))]));
+    const directRes = await streamGenerateMindmap({
+      adapter: directAdapter,
+      sheetId: "s1",
+      prompt: "Build large system",
+      locale: "en",
+      model: mockModel,
+      confirmedIntentSpec,
+    });
+    expect(directRes.qualityReport?.issues.some((i) => i.code === "NODE_LIMIT_TRUNCATED")).toBe(true);
+    expect(directAdapter.getDocument().sheets[0].intent?.goal).toBe("Map 130 nodes");
+
+    // 3. MCP server: 11 command kinds, >24 ops rejection, baseRevision If-Match header, and sheetId routing
+    const multiSheetDoc = createDocument([
+      createSheet("s1", "Sheet 1", createTopic("r1", "Root 1")),
+      createSheet("s2", "Sheet 2", createTopic("r2", "Root 2")),
+    ]);
+    const memBackend = createMemoryMcpBackend([
+      { id: "m-multi", title: "Multi", revision: 3, updatedAt: new Date().toISOString(), document: multiSheetDoc, reviews: [] },
+    ]);
+    const mcpServer = new LoomindMcpServer(memBackend);
+
+    // Reject >24 ops explicitly instead of silently truncating
+    const tooManyOps = Array.from({ length: 25 }, (_, i) => ({
+      kind: "addChildren",
+      targetTopicId: "r1",
+      items: [{ title: `N${i}` }],
+    }));
+    const overLimitRes = await mcpServer.handleRequest({
+      jsonrpc: "2.0",
+      id: 10,
+      method: "tools/call",
+      params: { name: "loomind_apply_commands", arguments: { mapId: "m-multi", ops: tooManyOps } },
+    });
+    expect(overLimitRes?.error?.message).toContain("exceeds maximum of 24");
+
+    // Apply setBranchStructure & setImage targeting sheet s2 with matching baseRevision
+    const s2Apply = await mcpServer.handleRequest({
+      jsonrpc: "2.0",
+      id: 11,
+      method: "tools/call",
+      params: {
+        name: "loomind_apply_commands",
+        arguments: {
+          mapId: "m-multi",
+          sheetId: "s2",
+          baseRevision: 3,
+          ops: [
+            { kind: "setBranchStructure", targetTopicId: "r2", structure: "fishbone" },
+            { kind: "setImage", targetTopicId: "r2", image: { url: "https://cdn.example.com/pic.jpg", alt: "Pic" } },
+          ],
+        },
+      },
+    });
+    expect(s2Apply?.error).toBeUndefined();
+    const s2Read = await memBackend.readMap("m-multi", { sheetId: "s2" });
+    expect(s2Read.revision).toBe(4);
+    expect(s2Read.document.sheets[1].rootTopic.structure).toBe("fishbone");
+    expect(s2Read.document.sheets[1].rootTopic.image).toBeDefined();
+
+    // Remote backend sends If-Match header and sheetId in JSON body
+    const fetchMock = vi.fn(async (_url: string | URL | Request, _init?: RequestInit) =>
+      new Response(JSON.stringify({ revision: 5, appliedCount: 1, summary: "OK" }), { status: 200 }),
+    );
+    const remoteBackend = createRemoteMcpBackend({
+      apiUrl: "https://loomind.example",
+      apiToken: "secret",
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+    const remoteServer = new LoomindMcpServer(remoteBackend);
+    await remoteServer.handleRequest({
+      jsonrpc: "2.0",
+      id: 12,
+      method: "tools/call",
+      params: {
+        name: "loomind_apply_commands",
+        arguments: {
+          mapId: "m-multi",
+          baseRevision: 4,
+          sheetId: "s2",
+          ops: [{ kind: "setTitle", targetTopicId: "r2", title: "Updated Root 2" }],
+        },
+      },
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [calledUrl, calledInit] = fetchMock.mock.calls[0];
+    expect(String(calledUrl)).toBe("https://loomind.example/api/v1/maps/m-multi/commands");
+    expect((calledInit?.headers as Record<string, string>)["If-Match"]).toBe('"4"');
+    expect(JSON.parse(String(calledInit?.body))).toMatchObject({ sheetId: "s2" });
+
+    // 4. sourceTask provenance stamping batches into a single { type: "batch" } command instead of per-topic applyCommand
+    const { LoroSyncAdapter } = await import("@loomind/core/loro");
+    const sourceDoc = createDocument([createSheet("s-src", "Source Map", createTopic("root", "Source Map"))]);
+    const loroAdapter = new LoroSyncAdapter(sourceDoc, 1n);
+    const applySpy = vi.spyOn(loroAdapter, "applyCommand");
+    const passages = [
+      { id: "p-1", sourceName: "Doc", sourceKind: "text" as const, locator: "L1", quote: "Verified fact" },
+    ];
+    const sourceTask = {
+      version: 1 as const,
+      taskId: "t-batch",
+      mapId: "m-batch",
+      mode: "sources_only" as const,
+      selectionHash: "a".repeat(64),
+      sources: [{ sourceId: "src-1", versionId: "v1", displayName: "Doc", selectedPassageIds: ["p-1"], availablePassageCount: 1 }],
+    };
+    await executeRemoteAiStream({
+      adapter: loroAdapter,
+      sheetId: "s-src",
+      tier: "pro",
+      intent: "generate_map",
+      prompt: "Summarize",
+      sourceTask,
+      sourcePassages: passages,
+      transport: {
+        async *stream() {
+          yield {
+            event: "map_patch",
+            data: {
+              partial: {
+                root: {
+                  title: "Decision",
+                  children: Array.from({ length: 6 }, (_, idx) => ({
+                    title: `Claim ${idx + 1}`,
+                    ...(idx === 0 ? { origin: "source" as const, citations: [passages[0]] } : {}),
+                    children: [{ title: `Detail ${idx + 1}.1` }, { title: `Detail ${idx + 1}.2` }],
+                  })),
+                },
+              },
+            },
+          };
+          yield { event: "done", data: { summary: "Done", appliedCount: 1 } };
+        },
+      },
+    });
+    const standaloneProvCalls = applySpy.mock.calls.filter(([cmd]) => cmd.type === "topic/setProvenance");
+    expect(standaloneProvCalls).toHaveLength(0);
+    const liveBranches = loroAdapter.getDocument().sheets[0].rootTopic.children;
+    expect(liveBranches).toHaveLength(6);
+    expect(liveBranches.every((c) => c.provenance?.evidenceRequired === true)).toBe(true);
+    expect(liveBranches.every((c) => c.children.every((sub) => sub.provenance?.evidenceRequired === true))).toBe(true);
+  });
 });

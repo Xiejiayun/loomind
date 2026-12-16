@@ -418,7 +418,7 @@ export async function handleWorkspace(
       return json({ id: workspaceId, name });
     }
     const trashOwnedMaps = new URL(request.url).searchParams.get("trashOwnedMaps") === "true";
-    const batch: D1PreparedStatement[] = [
+    const runDeleteBatch = (includeActivity: boolean) => db.batch([
       ...(trashOwnedMaps ? [
         db.prepare(`UPDATE mindmaps SET deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), deleted_by = ?
           WHERE workspace_id = ? AND owner = ? AND deleted_at IS NULL
@@ -435,9 +435,19 @@ export async function handleWorkspace(
         AND EXISTS (SELECT 1 FROM workspaces WHERE id = ? AND owner = ?)`).bind(workspaceId, workspaceId, subject),
       db.prepare("DELETE FROM share_invites WHERE type = 'workspace' AND resource_id = ? AND EXISTS (SELECT 1 FROM workspaces WHERE id = ? AND owner = ?)").bind(workspaceId, workspaceId, subject),
       db.prepare("DELETE FROM direct_invites WHERE type = 'workspace' AND resource_id = ? AND EXISTS (SELECT 1 FROM workspaces WHERE id = ? AND owner = ?)").bind(workspaceId, workspaceId, subject),
+      ...(includeActivity ? [
+        db.prepare("DELETE FROM workspace_activity WHERE workspace_id = ? AND EXISTS (SELECT 1 FROM workspaces WHERE id = ? AND owner = ?)").bind(workspaceId, workspaceId, subject),
+      ] : []),
       db.prepare("DELETE FROM workspaces WHERE id = ? AND owner = ?").bind(workspaceId, subject),
-    ];
-    const results = await db.batch(batch);
+    ]);
+    let results: D1Result[];
+    try {
+      results = await runDeleteBatch(true);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (!/no such table:\s*workspace_activity/i.test(msg)) throw err;
+      results = await runDeleteBatch(false);
+    }
     if (!results[results.length - 1].meta.changes) throw new HttpError(404, "工作空间不存在或无权删除。");
     if (trashOwnedMaps) {
       const trashedRows = (results[0].results as Array<{ id: string }>) ?? [];

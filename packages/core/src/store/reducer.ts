@@ -370,8 +370,11 @@ function validateHref(href: NonNullable<MindmapTopic["href"]>): { normalized?: N
 }
 
 function appendDeletedIds(doc: MindmapDocument, ids: Iterable<string>): void {
+  const iter = Array.isArray(ids) ? ids : Array.from(ids);
+  if (iter.length === 0) return;
   const existing = new Set(doc.deletedIds);
-  for (const id of ids) {
+  for (let i = 0; i < iter.length; i++) {
+    const id = iter[i];
     if (!existing.has(id)) {
       doc.deletedIds.push(id);
       existing.add(id);
@@ -1993,15 +1996,39 @@ function applyMindmapCommandInternal(
       case "doc/replaceSheetRoot": {
         const oldRootIds = new Set<string>();
         collectSubtreeIds(sheet.rootTopic, oldRootIds);
-        const newRootIds = new Set<string>();
-        collectSubtreeIds(cmd.rootTopic, newRootIds);
+        const newRootIdsList: string[] = [];
+        const walkNewRoot = (t: MindmapTopic) => {
+          newRootIdsList.push(t.id);
+          if (t.callout) newRootIdsList.push(t.callout.id);
+          for (const c of t.children) walkNewRoot(c);
+        };
+        walkNewRoot(cmd.rootTopic);
+        const existing = workingEntityIds ?? getCachedDocEntityIds(doc);
+        const seen = new Set<string>();
+        for (const id of newRootIdsList) {
+          if (!isValidEntityId(id)) {
+            rejected = { code: "INVALID_COMMAND", message: `无效的节点或元素 ID："${String(id)}"` };
+            break;
+          }
+          if (seen.has(id) || (!oldRootIds.has(id) && existing.has(id))) {
+            rejected = { code: "INVALID_COMMAND", message: `ID 冲突或已删除不可复用："${id}"` };
+            break;
+          }
+          seen.add(id);
+        }
+        if (rejected) break;
         const vanishedIds = new Set<string>();
         for (const id of oldRootIds) {
-          if (!newRootIds.has(id)) vanishedIds.add(id);
+          if (!seen.has(id)) vanishedIds.add(id);
         }
-        for (const id of newRootIds) addedEntityIds.push(id);
+        for (const id of seen) {
+          if (!oldRootIds.has(id)) addedEntityIds.push(id);
+        }
+        rebuildEntityIdsCache = true;
         sheet.rootTopic = cmd.rootTopic;
-        cascadeCleanup(draft, sheet, vanishedIds);
+        if (vanishedIds.size > 0) {
+          cascadeCleanup(draft, sheet, vanishedIds);
+        }
         gcUnreferencedAssets(draft);
         dirtyTopicIds.add(cmd.rootTopic.id);
         break;
@@ -2806,13 +2833,50 @@ function applyMindmapCommandInternal(
             break;
           }
           for (const id of sumIds) addedEntityIds.push(id);
-        }
-        if (idx >= 0) {
-          // Updating an existing summary can swap its nested summary topic subtree/callout IDs.
+          sheet.summaries.push(cmd.summary);
+        } else {
+          const oldSumIds = new Set<string>();
+          collectSubtreeIds(sheet.summaries[idx].topic, oldSumIds);
+          const newSumIdsList: string[] = [];
+          const walkSum = (t: MindmapTopic) => {
+            newSumIdsList.push(t.id);
+            if (t.callout) newSumIdsList.push(t.callout.id);
+            for (const c of t.children) walkSum(c);
+          };
+          walkSum(cmd.summary.topic);
+          const seen = new Set<string>([cmd.summary.id]);
+          const brandNewIds: string[] = [];
+          for (const id of newSumIdsList) {
+            if (!isValidEntityId(id)) {
+              rejected = { code: "INVALID_COMMAND", message: `无效的节点或元素 ID："${String(id)}"` };
+              break;
+            }
+            if (seen.has(id)) {
+              rejected = { code: "INVALID_COMMAND", message: `ID 冲突或已删除不可复用："${id}"` };
+              break;
+            }
+            seen.add(id);
+            if (!oldSumIds.has(id)) brandNewIds.push(id);
+          }
+          if (rejected) break;
+          if (brandNewIds.length > 0) {
+            const idErr = validateNewIds(doc, brandNewIds, workingEntityIds);
+            if (idErr) {
+              rejected = idErr;
+              break;
+            }
+            for (const id of brandNewIds) addedEntityIds.push(id);
+          }
+          const vanishedIds = new Set<string>();
+          for (const id of oldSumIds) {
+            if (!seen.has(id)) vanishedIds.add(id);
+          }
           rebuildEntityIdsCache = true;
           sheet.summaries[idx] = cmd.summary;
-        } else {
-          sheet.summaries.push(cmd.summary);
+          if (vanishedIds.size > 0) {
+            cascadeCleanup(draft, sheet, vanishedIds);
+            gcUnreferencedAssets(draft);
+          }
         }
         dirtyTopicIds.add(cmd.summary.parentId);
         break;

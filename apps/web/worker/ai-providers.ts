@@ -860,14 +860,25 @@ export function pruneStructuredJsonToBudget(value: unknown, maxChars: number): s
     const result = JSON.stringify({ ...base, branches });
     if (result.length <= maxChars) return result;
   }
-  // Generic object structural pruning: keep top-level fields up to budget, trimming long strings/arrays
+    // Generic object structural pruning: keep top-level fields up to budget, trimming long strings/arrays
   const compact: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(obj)) {
     let prunedVal: unknown = v;
     if (typeof v === "string" && v.length > 240) {
       prunedVal = `${v.slice(0, 239)}…`;
     } else if (Array.isArray(v)) {
-      prunedVal = v.slice(0, 6);
+      prunedVal = v.slice(0, 6).map((item) => {
+        if (typeof item === "string") return item.length > 120 ? `${item.slice(0, 119)}…` : item;
+        if (item && typeof item === "object" && !Array.isArray(item)) {
+          const itemObj: Record<string, unknown> = {};
+          for (const [ik, iv] of Object.entries(item as Record<string, unknown>)) {
+            if (typeof iv === "string") itemObj[ik] = iv.length > 120 ? `${iv.slice(0, 119)}…` : iv;
+            else if (typeof iv === "number" || typeof iv === "boolean" || iv === null) itemObj[ik] = iv;
+          }
+          return itemObj;
+        }
+        return item;
+      });
     }
     const next = JSON.stringify({ ...compact, [k]: prunedVal, truncated: true });
     if (next.length <= maxChars) {
@@ -924,7 +935,7 @@ export function buildUserPrompt(req: GroundedAiRequest | WorkerAiRequest, search
     if (req.context.truncated || outlineTruncated) parts.push("The outline is partial; omitted topics are not deleted.");
     if (req.intent !== "generate_map") {
       const { structure, direction, branchOrder, paletteId, activeTopicId, selectedTopicIds, summaries, boundaries, relationships } = req.context;
-      parts.push(`Canvas context: ${JSON.stringify({
+      parts.push(`Canvas context: ${pruneStructuredJsonToBudget({
         structure,
         direction,
         branchOrder,
@@ -934,7 +945,7 @@ export function buildUserPrompt(req: GroundedAiRequest | WorkerAiRequest, search
         ...(summaries ? { summaries } : {}),
         ...(boundaries ? { boundaries } : {}),
         ...(relationships ? { relationships } : {}),
-      })}`);
+      }, 4_000)}`);
     }
   }
   if (req.sourcePassages && req.sourcePassages.length > 0) {
@@ -2490,33 +2501,102 @@ export async function applyProgressiveMediaEnrichment(
   return { enrichedMap: attachedCount > 0 ? enrichedMap : primaryMap, attachedCount, images: mediaImages, usedSemanticMatcher };
 }
 
+const MAX_SAFE_MAP_PATCH_JSON_CHARS = 900_000;
+
+function compactMapPatchPayloadToBudget(
+  payload: Record<string, unknown>,
+  maxJsonChars = MAX_SAFE_MAP_PATCH_JSON_CHARS,
+): { payload: Record<string, unknown>; serialized: string } {
+  const initial = JSON.stringify(payload);
+  if (initial.length <= maxJsonChars) {
+    return { payload, serialized: initial };
+  }
+  const trimTree = (
+    node: unknown,
+    maxNote: number,
+    maxQuote: number,
+    dropQuotes: boolean,
+  ): unknown => {
+    if (!node || typeof node !== "object" || Array.isArray(node)) return node;
+    const obj = node as Record<string, unknown>;
+    const copy: Record<string, unknown> = { ...obj };
+    if (typeof copy.note === "string" && copy.note.length > maxNote) {
+      copy.note = maxNote > 0 ? `${copy.note.slice(0, maxNote - 1)}…` : undefined;
+      if (copy.note === undefined) delete copy.note;
+    }
+    if (Array.isArray(copy.citations)) {
+      copy.citations = copy.citations.slice(0, 6).map((c) => {
+        if (!c || typeof c !== "object" || Array.isArray(c)) return c;
+        const cite = { ...(c as Record<string, unknown>) };
+        if (dropQuotes) {
+          delete cite.quote;
+        } else if (typeof cite.quote === "string" && cite.quote.length > maxQuote) {
+          cite.quote = `${cite.quote.slice(0, maxQuote - 1)}…`;
+        }
+        return cite;
+      });
+    }
+    if (Array.isArray(copy.children)) {
+      copy.children = copy.children.map((ch) => trimTree(ch, maxNote, maxQuote, dropQuotes));
+    }
+    return copy;
+  };
+  for (const [maxNote, maxQuote, dropQuotes] of [
+    [600, 240, false],
+    [200, 80, true],
+    [0, 0, true],
+  ] as const) {
+    const compacted: Record<string, unknown> = {
+      ...payload,
+      ...(payload.root ? { root: trimTree(payload.root, maxNote, maxQuote, dropQuotes) } : {}),
+    };
+    const serialized = JSON.stringify(compacted);
+    if (serialized.length <= maxJsonChars) {
+      return { payload: compacted, serialized };
+    }
+  }
+  return { payload, serialized: initial };
+}
+
 /**
  * Stateful O(S) incremental JSON prefix tracker for streaming LLM responses.
  * Scans each incoming token delta exactly once (instead of rescanning the entire prefix from index 0
- * on every throttle tick) and produces a closed JSON string snapshot on demand.
+ * on every throttle tick) and produces a closed JSON string snapshot on demand, including when
+ * upstream models wrap output in markdown ```json fences.
  */
-class IncrementalJsonStreamScanner {
+export class IncrementalJsonStreamScanner {
   private raw = "";
   private jsonStart = -1;
+  private jsonEnd = -1;
   private scannedUntil = 0;
   private inString = false;
   private escape = false;
   private readonly stack: string[] = [];
-  private fenced = false;
 
   append(delta: string): void {
     this.raw += delta;
+    if (this.jsonEnd !== -1) return;
     if (this.jsonStart === -1) {
-      if (this.raw.includes("```")) {
-        this.fenced = true;
-        return;
+      let searchFrom = 0;
+      const fenceIdx = this.raw.indexOf("```");
+      if (fenceIdx !== -1) {
+        const afterFence = fenceIdx + 3;
+        const newlineIdx = this.raw.indexOf("\n", afterFence);
+        const braceBeforeNewline = this.raw.indexOf("{", afterFence);
+        if (braceBeforeNewline !== -1 && (newlineIdx === -1 || braceBeforeNewline < newlineIdx)) {
+          searchFrom = braceBeforeNewline;
+        } else if (newlineIdx !== -1) {
+          searchFrom = newlineIdx + 1;
+        } else {
+          // Still receiving opening fence language tag (e.g. "```json") before newline or `{`
+          return;
+        }
       }
-      const start = this.raw.indexOf("{");
+      const start = this.raw.indexOf("{", searchFrom);
       if (start === -1) return;
       this.jsonStart = start;
       this.scannedUntil = start;
     }
-    if (this.fenced) return;
     const text = this.raw;
     for (let i = this.scannedUntil; i < text.length; i++) {
       const ch = text[i];
@@ -2533,9 +2613,18 @@ class IncrementalJsonStreamScanner {
         continue;
       }
       if (!this.inString) {
-        if (ch === "{") this.stack.push("}");
-        else if (ch === "[") this.stack.push("]");
-        else if ((ch === "}" || ch === "]") && this.stack[this.stack.length - 1] === ch) this.stack.pop();
+        if (ch === "{") {
+          this.stack.push("}");
+        } else if (ch === "[") {
+          this.stack.push("]");
+        } else if ((ch === "}" || ch === "]") && this.stack[this.stack.length - 1] === ch) {
+          this.stack.pop();
+          if (this.stack.length === 0) {
+            this.jsonEnd = i + 1;
+            this.scannedUntil = i + 1;
+            return;
+          }
+        }
       }
     }
     this.scannedUntil = text.length;
@@ -2545,22 +2634,33 @@ class IncrementalJsonStreamScanner {
     return this.raw;
   }
 
+  getJsonSlice(): string | null {
+    if (this.jsonStart === -1) return null;
+    return this.jsonEnd !== -1
+      ? this.raw.slice(this.jsonStart, this.jsonEnd)
+      : this.raw.slice(this.jsonStart);
+  }
+
   getLength(): number {
     return this.raw.length;
   }
 
   isBalanced(): boolean {
-    return !this.fenced && this.jsonStart !== -1 && !this.inString && !this.escape && this.stack.length === 0;
+    return this.jsonStart !== -1 && this.jsonEnd !== -1 && !this.inString && !this.escape && this.stack.length === 0;
   }
 
   parseStreamingPreview(): Record<string, unknown> | null {
-    if (this.fenced) {
-      const parsed = parsePartialJsonLoose(this.raw, true);
-      return parsed && typeof parsed === "object" && !Array.isArray(parsed)
-        ? (parsed as Record<string, unknown>)
-        : null;
-    }
     if (this.jsonStart === -1) return null;
+    if (this.jsonEnd !== -1) {
+      try {
+        const parsed: unknown = JSON.parse(this.raw.slice(this.jsonStart, this.jsonEnd));
+        return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+          ? (parsed as Record<string, unknown>)
+          : null;
+      } catch {
+        return null;
+      }
+    }
     let repaired = this.jsonStart === 0 ? this.raw : this.raw.slice(this.jsonStart);
     if (this.escape) repaired = repaired.slice(0, -1);
     if (this.inString) repaired += '"';
@@ -2679,10 +2779,28 @@ async function consumeTextTokenStream(
           const aligned = alignStructureWithIntent(partial, req);
           const alignedPartial = resolveTaskCitationsInValue(aligned, sourcePassages, groundingUrls);
           const serialized = JSON.stringify(alignedPartial);
-          if (serialized !== lastPatchJson) {
-            lastPatchJson = serialized;
-            emittedPatches += 1;
-            emit("map_patch", { partial: alignedPartial }, `{"partial":${serialized}}`);
+          if (serialized.length <= MAX_SAFE_MAP_PATCH_JSON_CHARS) {
+            if (serialized !== lastPatchJson) {
+              lastPatchJson = serialized;
+              emittedPatches += 1;
+              emit("map_patch", { partial: alignedPartial }, `{"partial":${serialized}}`);
+            }
+          } else {
+            const compacted = compactMapPatchPayloadToBudget(alignedPartial as Record<string, unknown>);
+            if (compacted.serialized.length <= MAX_SAFE_MAP_PATCH_JSON_CHARS) {
+              if (compacted.serialized !== lastPatchJson) {
+                lastPatchJson = compacted.serialized;
+                emittedPatches += 1;
+                emit("map_patch", { partial: compacted.payload }, `{"partial":${compacted.serialized}}`);
+              }
+              // Still charge cumulative preview amplification budget against raw uncompacted size
+              // so pathological repeated preview streams terminate promptly and refund quota.
+              if (emittedPatches * serialized.length > AI_STREAM_LIMITS.emittedBytes) {
+                throw new AiGenerationError("INVALID_OUTPUT", "Model response exceeded the safe output limit.");
+              }
+            } else {
+              emit("map_patch", { partial: alignedPartial }, `{"partial":${serialized}}`);
+            }
           }
         }
       }
@@ -2693,13 +2811,16 @@ async function consumeTextTokenStream(
   const accumulated = scanner.getAccumulated();
   let finalObj: Record<string, unknown> | null = null;
   if (scanner.isBalanced()) {
-    try {
-      const parsed: unknown = JSON.parse(accumulated);
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        finalObj = parsed as Record<string, unknown>;
+    const jsonSlice = scanner.getJsonSlice();
+    if (jsonSlice) {
+      try {
+        const parsed: unknown = JSON.parse(jsonSlice);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          finalObj = parsed as Record<string, unknown>;
+        }
+      } catch {
+        // Fallback to strict balanced/fenced JSON parser below
       }
-    } catch {
-      // Fallback to strict balanced/fenced JSON parser below
     }
   }
   if (!finalObj) {
@@ -2780,12 +2901,12 @@ async function consumeTextTokenStream(
 
     // Emit the complete text/structure map immediately so the user sees the full mind-map
     // skeleton & notes on canvas before waiting for any slow background image search to finish.
-    let finalPayload = councilPayload;
-    const preMediaSerialized = JSON.stringify(councilPayload);
-    if (preMediaSerialized !== lastPatchJson) {
-      lastPatchJson = preMediaSerialized;
+    const preMediaBounded = compactMapPatchPayloadToBudget(councilPayload);
+    let finalPayload = preMediaBounded.payload;
+    if (preMediaBounded.serialized !== lastPatchJson) {
+      lastPatchJson = preMediaBounded.serialized;
       emittedPatches += 1;
-      emit("map_patch", { partial: councilPayload, qualityRepaired: true }, `{"partial":${preMediaSerialized},"qualityRepaired":true}`);
+      emit("map_patch", { partial: preMediaBounded.payload, qualityRepaired: true }, `{"partial":${preMediaBounded.serialized},"qualityRepaired":true}`);
     }
 
     if (req.pendingMediaSearch || (req.searchImages && req.searchImages.length > 0)) {
@@ -2804,23 +2925,23 @@ async function consumeTextTokenStream(
           emitEnrichStep,
           lifetime.signal,
           (progressMap) => {
-            finalPayload = progressMap;
-            const serialized = JSON.stringify(progressMap);
-            if (serialized !== lastPatchJson) {
-              lastPatchJson = serialized;
+            const boundedProgress = compactMapPatchPayloadToBudget(progressMap);
+            finalPayload = boundedProgress.payload;
+            if (boundedProgress.serialized !== lastPatchJson) {
+              lastPatchJson = boundedProgress.serialized;
               emittedPatches += 1;
-              emit("map_patch", { partial: progressMap, qualityRepaired: true }, `{"partial":${serialized},"qualityRepaired":true}`);
+              emit("map_patch", { partial: boundedProgress.payload, qualityRepaired: true }, `{"partial":${boundedProgress.serialized},"qualityRepaired":true}`);
             }
           },
           onStage,
         );
         if (attachedCount > 0) {
-          finalPayload = enrichedMap;
-          const enrichedSerialized = JSON.stringify(enrichedMap);
-          if (enrichedSerialized !== lastPatchJson) {
-            lastPatchJson = enrichedSerialized;
+          const boundedEnriched = compactMapPatchPayloadToBudget(enrichedMap);
+          finalPayload = boundedEnriched.payload;
+          if (boundedEnriched.serialized !== lastPatchJson) {
+            lastPatchJson = boundedEnriched.serialized;
             emittedPatches += 1;
-            emit("map_patch", { partial: enrichedMap, qualityRepaired: true }, `{"partial":${enrichedSerialized},"qualityRepaired":true}`);
+            emit("map_patch", { partial: boundedEnriched.payload, qualityRepaired: true }, `{"partial":${boundedEnriched.serialized},"qualityRepaired":true}`);
           }
         }
       } catch {

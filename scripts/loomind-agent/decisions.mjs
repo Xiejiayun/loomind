@@ -193,7 +193,7 @@ function visual(core, document, sheetId) {
   const topics = core.collectAllTopics(sheet);
   const states = core.getSheetEvidenceStates(sheet);
   const layout = new core.LayoutEngine(new core.HeadlessTextMeasurer()).compute(document, sheetId, { appearance: "light" });
-  const svg = core.serializeToSvg(document, { sheetId, layout, transparentBg: true, externalImages: "omit" });
+  const svg = core.serializeToSvg(document, { sheetId, layout, transparentBg: true, embedImages: true, externalImages: "omit" });
   const nodes = [...topics.values()].map((topic) => ({
     id: topic.id, title: core.richTextToPlainText(topic.title), children: topic.children.map((child) => child.id),
     box: layout.nodes.get(topic.id)?.box, ...states.get(topic.id), required: core.isTopicEvidenceRequired(topic),

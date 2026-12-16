@@ -1,7 +1,7 @@
 import { MAP_ID } from "../src/drafts/shared.js";
 import type { DbClient } from "./db-session.js";
 import { HttpError, json, readJson, requireOrigin } from "./http.js";
-import { database, mapAccessSql, mindmapPermission, workspaceRole, type Access } from "./permissions.js";
+import { database, mindmapPermission, workspaceRole, type Access } from "./permissions.js";
 
 export type NotificationItemKind = "mention" | "review" | "invite";
 
@@ -127,9 +127,18 @@ export async function handleNotifications(
   const unreadOnly = new URL(request.url).searchParams.get("unreadOnly") === "1";
   const nowMs = Date.now();
 
-  const [mentionsRes, threadsRes, repliesRes, invitesRes] = await db.batch([
+  const [mentionsRes, threadsRes, repliesRes, invitesRes, unreadStatsRes] = await db.batch([
     // 1. Direct @mentions on maps this user can currently access.
     db.prepare(`
+      WITH accessible_maps AS (
+        SELECT id FROM mindmaps WHERE owner = ?1 AND deleted_at IS NULL
+        UNION
+        SELECT m.id FROM mindmaps m JOIN workspaces w ON w.id = m.workspace_id WHERE w.owner = ?1 AND m.deleted_at IS NULL
+        UNION
+        SELECT m.id FROM workspace_members wm JOIN mindmaps m ON m.workspace_id = wm.workspace_id WHERE wm.subject = ?1 AND m.deleted_at IS NULL
+        UNION
+        SELECT mm.mindmap_id AS id FROM mindmap_members mm JOIN mindmaps m ON m.id = mm.mindmap_id WHERE mm.subject = ?1 AND m.deleted_at IS NULL
+      )
       SELECT
         mn.source_type AS sourceType,
         mn.source_id AS sourceId,
@@ -147,18 +156,19 @@ export async function handleNotifications(
           ELSE 0
         END AS isRead
       FROM mindmap_review_mentions mn
+      JOIN accessible_maps a ON a.id = mn.mindmap_id
       JOIN mindmaps m ON m.id = mn.mindmap_id
       JOIN mindmap_review_threads t ON t.id = mn.thread_id AND t.mindmap_id = mn.mindmap_id
       LEFT JOIN mindmap_review_replies r ON mn.source_type = 'reply' AND r.id = mn.source_id AND r.thread_id = mn.thread_id
       LEFT JOIN mindmap_review_reads rd ON rd.mindmap_id = mn.mindmap_id AND rd.user_sub = ?1
       WHERE mn.mentioned_email = ?2
         AND m.deleted_at IS NULL
-        AND ${mapAccessSql()}
         AND (mn.source_type = 'thread' OR r.id IS NOT NULL)
         AND lower(CASE WHEN mn.source_type = 'reply' THEN r.author ELSE t.author END) != ?2
+        ${unreadOnly ? "AND COALESCE(rd.last_read_at, '') < CASE WHEN mn.source_type = 'reply' THEN r.created_at ELSE t.created_at END" : ""}
       ORDER BY createdAt DESC
-      LIMIT ?
-    `).bind(subject, normalizedEmail, subject, subject, subject, subject, limit),
+      LIMIT ?3
+    `).bind(subject, normalizedEmail, limit),
 
     // 2. Recent review threads authored by teammates on accessible maps.
     db.prepare(`
@@ -187,6 +197,7 @@ export async function handleNotifications(
       JOIN mindmaps m ON m.id = t.mindmap_id
       LEFT JOIN mindmap_review_reads rd ON rd.mindmap_id = t.mindmap_id AND rd.user_sub = ?1
       WHERE lower(t.author) != ?2
+        ${unreadOnly ? "AND COALESCE(rd.last_read_at, '') < t.created_at" : ""}
         AND NOT EXISTS (
           SELECT 1 FROM mindmap_review_mentions mn
           WHERE mn.mentioned_email = ?2 AND mn.source_type = 'thread' AND mn.source_id = t.id
@@ -224,6 +235,7 @@ export async function handleNotifications(
       JOIN mindmaps m ON m.id = t.mindmap_id
       LEFT JOIN mindmap_review_reads rd ON rd.mindmap_id = t.mindmap_id AND rd.user_sub = ?1
       WHERE lower(r.author) != ?2
+        ${unreadOnly ? "AND COALESCE(rd.last_read_at, '') < r.created_at" : ""}
         AND NOT EXISTS (
           SELECT 1 FROM mindmap_review_mentions mn
           WHERE mn.mentioned_email = ?2 AND mn.source_type = 'reply' AND mn.source_id = r.id
@@ -256,6 +268,72 @@ export async function handleNotifications(
       ORDER BY i.created_at DESC, i.id
       LIMIT 50
     `).bind(normalizedEmail, nowMs),
+
+    // 5. Accurate total unread counts across all accessible maps (unaffected by page LIMIT).
+    db.prepare(`
+      WITH accessible_maps AS (
+        SELECT id FROM mindmaps WHERE owner = ?1 AND deleted_at IS NULL
+        UNION
+        SELECT m.id FROM mindmaps m JOIN workspaces w ON w.id = m.workspace_id WHERE w.owner = ?1 AND m.deleted_at IS NULL
+        UNION
+        SELECT m.id FROM workspace_members wm JOIN mindmaps m ON m.workspace_id = wm.workspace_id WHERE wm.subject = ?1 AND m.deleted_at IS NULL
+        UNION
+        SELECT mm.mindmap_id AS id FROM mindmap_members mm JOIN mindmaps m ON m.id = mm.mindmap_id WHERE mm.subject = ?1 AND m.deleted_at IS NULL
+      )
+      SELECT
+        (
+          SELECT COUNT(*)
+          FROM mindmap_review_mentions mn
+          JOIN accessible_maps a ON a.id = mn.mindmap_id
+          JOIN mindmap_review_threads t ON t.id = mn.thread_id AND t.mindmap_id = mn.mindmap_id
+          LEFT JOIN mindmap_review_replies r ON mn.source_type = 'reply' AND r.id = mn.source_id AND r.thread_id = mn.thread_id
+          LEFT JOIN mindmap_review_reads rd ON rd.mindmap_id = mn.mindmap_id AND rd.user_sub = ?1
+          WHERE mn.mentioned_email = ?2
+            AND (mn.source_type = 'thread' OR r.id IS NOT NULL)
+            AND lower(CASE WHEN mn.source_type = 'reply' THEN r.author ELSE t.author END) != ?2
+            AND COALESCE(rd.last_read_at, '') < CASE WHEN mn.source_type = 'reply' THEN r.created_at ELSE t.created_at END
+        ) AS unreadMentions,
+        (
+          (
+            SELECT COUNT(*)
+            FROM mindmap_review_threads t
+            JOIN accessible_maps a ON a.id = t.mindmap_id
+            LEFT JOIN mindmap_review_reads rd ON rd.mindmap_id = t.mindmap_id AND rd.user_sub = ?1
+            WHERE lower(t.author) != ?2
+              AND COALESCE(rd.last_read_at, '') < t.created_at
+              AND NOT EXISTS (
+                SELECT 1 FROM mindmap_review_mentions mn
+                WHERE mn.mentioned_email = ?2 AND mn.source_type = 'thread' AND mn.source_id = t.id
+              )
+          ) + (
+            SELECT COUNT(*)
+            FROM mindmap_review_replies r
+            JOIN mindmap_review_threads t ON t.id = r.thread_id
+            JOIN accessible_maps a ON a.id = t.mindmap_id
+            LEFT JOIN mindmap_review_reads rd ON rd.mindmap_id = t.mindmap_id AND rd.user_sub = ?1
+            WHERE lower(r.author) != ?2
+              AND COALESCE(rd.last_read_at, '') < r.created_at
+              AND NOT EXISTS (
+                SELECT 1 FROM mindmap_review_mentions mn
+                WHERE mn.mentioned_email = ?2 AND mn.source_type = 'reply' AND mn.source_id = r.id
+              )
+          )
+        ) AS unreadReviews,
+        (
+          SELECT COUNT(*)
+          FROM direct_invites i
+          LEFT JOIN workspaces w ON i.type = 'workspace' AND w.id = i.resource_id AND (
+            w.owner = i.inviter_subject OR (
+              i.role = 'viewer' AND EXISTS (
+                SELECT 1 FROM workspace_members wm WHERE wm.workspace_id = w.id AND wm.subject = i.inviter_subject AND wm.role = 'editor'
+              )
+            )
+          )
+          LEFT JOIN mindmaps m ON i.type = 'mindmap' AND m.id = i.resource_id AND m.owner = i.inviter_subject AND m.deleted_at IS NULL
+          WHERE i.invitee_email = ?2 AND i.status = 'pending' AND i.expires_at > ?3
+            AND ((i.type = 'workspace' AND w.id IS NOT NULL) OR (i.type = 'mindmap' AND m.id IS NOT NULL))
+        ) AS pendingInvites
+    `).bind(subject, normalizedEmail, nowMs),
   ]);
 
   const items: NotificationItem[] = [];
@@ -378,9 +456,20 @@ export async function handleNotifications(
   }
 
   items.sort((a, b) => (a.read !== b.read ? (a.read ? 1 : -1) : b.createdAt.localeCompare(a.createdAt)));
-  const unreadMentions = items.filter((i) => i.kind === "mention" && !i.read).length;
-  const unreadReviews = items.filter((i) => i.kind === "review" && !i.read).length;
-  const pendingInvites = items.filter((i) => i.kind === "invite").length;
+  const statsRow = (unreadStatsRes?.results as Array<{
+    unreadMentions?: number;
+    unreadReviews?: number;
+    pendingInvites?: number;
+  }> | undefined)?.[0];
+  const unreadMentions = statsRow?.unreadMentions !== undefined
+    ? Number(statsRow.unreadMentions)
+    : items.filter((i) => i.kind === "mention" && !i.read).length;
+  const unreadReviews = statsRow?.unreadReviews !== undefined
+    ? Number(statsRow.unreadReviews)
+    : items.filter((i) => i.kind === "review" && !i.read).length;
+  const pendingInvites = statsRow?.pendingInvites !== undefined
+    ? Number(statsRow.pendingInvites)
+    : items.filter((i) => i.kind === "invite").length;
   const unreadCount = unreadMentions + unreadReviews + pendingInvites;
 
   return json({
@@ -465,7 +554,12 @@ export async function handleMindmapDirectory(
   ]);
 
   const bySubject = new Map<string, DirectoryMember>();
-  const ownerEmail = await resolveEmailForSubject(db, permit.owner, subject, callerEmail);
+  const wsOwner = (wsOwnerRes.results[0] as { owner?: string | null } | undefined)?.owner;
+  const hasDistinctWsOwner = Boolean(wsOwner && wsOwner !== permit.owner);
+  const [ownerEmail, wsOwnerEmail] = await Promise.all([
+    resolveEmailForSubject(db, permit.owner, subject, callerEmail),
+    hasDistinctWsOwner ? resolveEmailForSubject(db, wsOwner!, subject, callerEmail) : Promise.resolve(null),
+  ]);
   bySubject.set(permit.owner, {
     subject: permit.owner,
     email: ownerEmail,
@@ -474,9 +568,7 @@ export async function handleMindmapDirectory(
     source: "owner",
   });
 
-  const wsOwner = (wsOwnerRes.results[0] as { owner?: string | null } | undefined)?.owner;
-  if (wsOwner && !bySubject.has(wsOwner)) {
-    const wsOwnerEmail = await resolveEmailForSubject(db, wsOwner, subject, callerEmail);
+  if (hasDistinctWsOwner && wsOwner) {
     bySubject.set(wsOwner, {
       subject: wsOwner,
       email: wsOwnerEmail,

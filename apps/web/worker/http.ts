@@ -1,5 +1,9 @@
 export class HttpError extends Error {
-  constructor(readonly status: number, message: string) { super(message); }
+  readonly headers?: HeadersInit;
+  constructor(readonly status: number, message: string, options?: { headers?: HeadersInit }) {
+    super(message);
+    this.headers = options?.headers;
+  }
 }
 
 export function signingKey(env: Env) {

@@ -45,6 +45,16 @@ describe("explicit Analytics Engine metrics", () => {
     ["/api/mindmaps/trash", "/api/mindmaps/trash"],
     ["/api/workspace/bootstrap", "/api/workspace/bootstrap"],
     ["/api/mindmaps/private-id/restore", "/api/mindmaps/:id/restore"],
+    ["/api/notifications", "/api/notifications"],
+    ["/api/notifications/read", "/api/notifications/read"],
+    ["/api/assets/proxy", "/api/assets/proxy"],
+    ["/api/mindmaps/private-id/duplicate", "/api/mindmaps/:id/duplicate"],
+    ["/api/mindmaps/private-id/members", "/api/mindmaps/:id/members"],
+    ["/api/mindmaps/private-id/activity", "/api/mindmaps/:id/activity"],
+    ["/api/mindmaps/private-id/comments/42/replies/7", "/api/mindmaps/:id/comments/:threadId/replies/:replyId"],
+    ["/api/workspaces/private-id/members", "/api/workspaces/:id/members"],
+    ["/api/workspaces/private-id/activity", "/api/workspaces/:id/activity"],
+    ["/api/workspaces/private-id/transfer-ownership", "/api/workspaces/:id/transfer-ownership"],
     ["/api/unknown/credential", "unmatched"],
   ])("normalizes %s to a fixed route template", (path, expected) => expect(metricRoute(path)).toBe(expected));
 

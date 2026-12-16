@@ -6,7 +6,7 @@ import {
   SourceTaskError,
   type AiSourceTaskReceipt,
 } from "../../../packages/ai/src/source-task.js";
-import type { WorkerAiRequest } from "./ai-providers.js";
+import { pruneOutlineToCharBudget, type WorkerAiRequest } from "./ai-providers.js";
 import { signingKey, HttpError } from "./http.js";
 import { database, mindmapPermission } from "./permissions.js";
 
@@ -77,7 +77,7 @@ export function isolateSourceTaskRequest(req: WorkerAiRequest): WorkerAiRequest 
       intent: { ...req.pitchPayload.intent, groundingMode: req.sourceTask.mode === "sources_only" ? "with_sources" : "opt_in_web" },
       ...(req.pitchPayload.slide ? { slide: isolateSourceTaskSlide(req.pitchPayload.slide, req.sourcePassages ?? []) } : {}),
       contextNotes: undefined,
-      signalDigest: `EDIT CONTEXT ONLY (not evidence): ${JSON.stringify(context?.outline ?? {})}`,
+      signalDigest: `EDIT CONTEXT ONLY (not evidence): ${pruneOutlineToCharBudget(context?.outline ?? {}, 12_000).json}`,
     } } : {}),
   };
 }

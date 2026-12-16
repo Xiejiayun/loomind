@@ -46,19 +46,55 @@ function localTools(definitions, mode, apps) {
     const ops = structuredClone(definitions.find((tool) => tool.name === "loomind_apply_commands").inputSchema.properties.ops);
     ops.maxItems = batchLimit;
     const fields = ops.items.properties;
-    fields.kind.enum.push("setBranchStructure", "setImage");
+    for (const kind of ["setBranchStructure", "setImage"]) {
+      if (!fields.kind.enum.includes(kind)) fields.kind.enum.push(kind);
+    }
     fields.kind.description = "Use title for setTitle/setSummary/setBoundary, markdown for setNote, origin and the full replacement citations for setProvenance, structure for setBranchStructure.";
     fields.citations = citations;
     Object.assign(fields.properties, { minItems: 1, maxItems: 8 });
     fields.image = { type: "object", properties: { url: { ...string, pattern: "^https://" }, sourceUrl: string, alt: string, pos: { type: "string", enum: ["top", "left", "right"] } }, required: ["url"] };
     Object.assign(fields.items, { minItems: 1, maxItems: 10 });
-    const child = fields.items.items.properties;
-    Object.assign(child, { properties: fields.properties, citations: { ...citations, maxItems: 6 }, image: fields.image, structure: fields.structure,
-      task: { anyOf: [child.task, { type: "object", required: ["status"], properties: { status: child.task, priority: { type: "integer", minimum: 1, maximum: 4 },
-        owner: string, startDate: string, dueDate: string, progress: { type: "integer", minimum: 0, maximum: 100 } } }] },
-      children: { type: "array", maxItems: 8, description: "Same child fields as items, up to two nested levels of 8 children each.",
-        items: { type: "object", properties: { title: string }, required: ["title"] } },
-    });
+    const baseChild = structuredClone(fields.items.items.properties);
+    const taskStatus = baseChild.task?.enum ? baseChild.task : { type: "string", enum: ["todo", "in_progress", "done", "blocked"] };
+    const taskSchema = {
+      anyOf: [
+        taskStatus,
+        {
+          type: "object",
+          required: ["status"],
+          properties: {
+            status: taskStatus,
+            priority: { type: "integer", minimum: 1, maximum: 4 },
+            owner: string,
+            startDate: string,
+            dueDate: string,
+            progress: { type: "integer", minimum: 0, maximum: 100 },
+          },
+        },
+      ],
+    };
+    const buildChildSchema = (depth) => {
+      const childProps = {
+        ...structuredClone(baseChild),
+        title: string,
+        properties: fields.properties,
+        citations: { ...citations, maxItems: 6 },
+        image: fields.image,
+        structure: fields.structure,
+        task: taskSchema,
+      };
+      delete childProps.children;
+      if (depth < 2) {
+        childProps.children = {
+          type: "array",
+          maxItems: 8,
+          description: "Same child fields as items, up to two nested levels of 8 children each.",
+          items: buildChildSchema(depth + 1),
+        };
+      }
+      return { type: "object", properties: childProps, required: ["title"] };
+    };
+    fields.items.items = buildChildSchema(0);
     const inputSchema = { type: "object", properties: { mapId, baseVersion, sheetId: string, ops }, required: ["mapId", "baseVersion", "ops"], additionalProperties: false };
     tools.push({ name: "loomind_propose_changes", description: "Stage edits for the human review desk, one checkbox per operation. Does NOT change the document. Provide actual quotes only. Never approve for the user. Check loomind_review_status afterwards.", inputSchema, ...ui });
     if (mode === "direct") tools.push({ name: "loomind_apply_commands", description: "Explicit direct mode: write all operations immediately if the version still matches. No human review.", inputSchema });

@@ -598,6 +598,7 @@ export const AI_LIMITS = {
   MAX_EDGE_LABEL_CHARS: 60,
   MAX_CALLOUT_CHARS: 120,
   MAX_NOTE_CHARS: 8_000,
+  MAX_SAFE_COMMANDS: 24,
 } as const;
 
 export function isValidStructure(v: unknown): v is MindmapStructure {
@@ -1193,7 +1194,7 @@ export function sanitizeAiSafeCommands(
   );
 
   const out: AiSafeCommand[] = [];
-  const bounded = rawOps.slice(0, 24);
+  const bounded = rawOps.slice(0, AI_LIMITS.MAX_SAFE_COMMANDS);
   const ops = options.sourcePassages
     ? resolveTaskCitationsInValue(bounded, options.sourcePassages, options.allowedCitationUrls) : bounded;
   for (const rawOp of ops) {

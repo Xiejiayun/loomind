@@ -134,11 +134,15 @@ function proposalSnapshot(doc: MindmapDocument, sheetId: string, op: AiSafeComma
       summaries: sheet.summaries.filter((summary) => summary.parentId === topicId),
       boundaries: relevantBoundaries(sheet, topicId),
     }; break;
-    case "setStyle": fields = {
-      ...(op.structure ? { structure: sheet.structure, direction: sheet.direction } : {}),
-      ...(op.paletteId ? { paletteId: doc.theme.paletteId } : {}),
-      ...(op.skeletonId ? { skeletonId: doc.theme.skeletonId } : {}),
-    }; break;
+    case "setStyle": {
+      const effectiveTheme = { ...doc.theme, ...sheet.theme };
+      fields = {
+        ...(op.structure ? { structure: sheet.structure, direction: sheet.direction } : {}),
+        ...(op.paletteId ? { paletteId: effectiveTheme.paletteId } : {}),
+        ...(op.skeletonId ? { skeletonId: effectiveTheme.skeletonId } : {}),
+      };
+      break;
+    }
   }
   return { version: 1, parentPath: canonical({ rootKind, path }), fields: canonical(fields) };
 }

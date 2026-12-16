@@ -502,7 +502,7 @@ describe("Pitch v2 Worker security, streaming & quota fairness", () => {
     expect(events.some((e) => e.event === "done")).toBe(true);
   });
 
-  it("enforces 128 KiB body limit and validates pitchPayload stage matching", async () => {
+  it("enforces 256 KiB body limit and validates pitchPayload stage matching", async () => {
     const env = {
       ...platform.env,
       AUTH_ORIGIN: origin,
@@ -510,8 +510,8 @@ describe("Pitch v2 Worker security, streaming & quota fairness", () => {
       AI_ALLOW_MOCK: "true",
     } as unknown as Env;
 
-    // 1. Oversized body (> 128 KiB) rejected with 413
-    const huge = "x".repeat(130 * 1024);
+    // 1. Oversized body (> 256 KiB) rejected with 413
+    const huge = "x".repeat(260 * 1024);
     await expect(
       handleAi(
         new Request(`${origin}/api/ai/stream`, {

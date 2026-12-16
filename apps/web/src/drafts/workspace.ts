@@ -1,6 +1,7 @@
-import { documentDigest, getTemplate, sameDocument, type MindmapDocument } from "@mindmap/core";
+import { getTemplate, sameDocument, type MindmapDocument } from "@mindmap/core";
 import { getWebMessages } from "../i18n.js";
 import {
+  cachedDocumentDigest,
   confirmUploadCas,
   CREATION_SEED_WRITER,
   discardCorruptRecord,
@@ -132,6 +133,7 @@ export class DraftWorkspace {
   private otherDrafts: V2DraftRecord[] = [];
   private corruptRecords: V2CorruptRecord[] = [];
   private lastStatusBase?: SyncState;
+  private lastEmittedStatus?: SyncState;
   private localTimer?: ReturnType<typeof setTimeout>;
   private cloudTimer?: ReturnType<typeof setTimeout>;
   private remoteRefreshTimer?: ReturnType<typeof setTimeout>;
@@ -167,11 +169,29 @@ export class DraftWorkspace {
   private emitStatus(base: SyncState) {
     if (this.closed) return;
     this.lastStatusBase = base;
-    this.status({
+    const next: SyncState = {
       ...base,
       corruptCount: this.corruptRecords.length,
       otherDraftCount: this.otherDrafts.length,
-    });
+    };
+    const prev = this.lastEmittedStatus;
+    if (
+      prev &&
+      prev.status !== "unsynced" &&
+      prev.status !== "conflict" &&
+      prev.status !== "remote_unavailable" &&
+      prev.status === next.status &&
+      prev.label === next.label &&
+      prev.detail === next.detail &&
+      Boolean(prev.conflict) === Boolean(next.conflict) &&
+      Boolean(prev.remoteUnavailable) === Boolean(next.remoteUnavailable) &&
+      prev.corruptCount === next.corruptCount &&
+      prev.otherDraftCount === next.otherDraftCount
+    ) {
+      return;
+    }
+    this.lastEmittedStatus = next;
+    this.status(next);
   }
 
   private reemitStatus() {
@@ -397,7 +417,7 @@ export class DraftWorkspace {
   }
 
   private recordAcceptedRemote(document: MindmapDocument, knownDigest?: string) {
-    const digest = knownDigest ?? documentDigest(document);
+    const digest = knownDigest ?? cachedDocumentDigest(document);
     this.acceptedRemoteDigests.delete(digest);
     this.acceptedRemoteDigests.add(digest);
     while (this.acceptedRemoteDigests.size > 20) {
@@ -609,7 +629,7 @@ export class DraftWorkspace {
     // Older clients left the creation prompt behind. A later AI title/layout change is not proof it was saved.
     try {
       const first = await this.storage.readRevision(owner, id, 1);
-      return first.revision === 1 && documentDigest(first.document) === localDigest;
+      return first.revision === 1 && cachedDocumentDigest(first.document) === localDigest;
     } catch (error) {
       if (error instanceof CloudError && error.status === 404) return false;
       throw error;
@@ -683,13 +703,13 @@ export class DraftWorkspace {
           throw new CloudError(409, this.conflictState().detail);
         }
 
-        const remoteDigest = remote.document ? documentDigest(remote.document) : null;
+        const remoteDigest = remote.document ? cachedDocumentDigest(remote.document) : null;
         const mergedLive = !useCloud && !!this.storage.mergeLive?.(remote);
         if (mergedLive && remote.document) this.recordAcceptedRemote(remote.document, remoteDigest ?? undefined);
 
         let acceptRemote = useCloud || (!this.draft.dirty && remote.revision !== this.draft.revision);
         if (!useCloud && this.draft.dirty && remote.revision !== this.draft.revision) {
-          const localDigest = documentDigest(this.draft.document);
+          const localDigest = cachedDocumentDigest(this.draft.document);
           if (remote.document && remoteDigest === localDigest) {
             // Same content as cloud -> reconcile cleanly
             const reconcileGen = this.localGen;
@@ -729,7 +749,7 @@ export class DraftWorkspace {
           }
         }
         if (remote.document && acceptRemote) {
-          const currentDigest = documentDigest(this.draft.document);
+          const currentDigest = cachedDocumentDigest(this.draft.document);
           if (!useCloud && remoteDigest !== currentDigest && remoteDigest !== null && (mergedLive || this.acceptedRemoteDigests.has(remoteDigest))) {
             // Cloud is at an earlier CRDT state already superseded locally by newer remote CRDT deltas:
             // advance baseRevision without reverting the live canvas document.
@@ -799,8 +819,8 @@ export class DraftWorkspace {
             return;
           }
 
-          const remoteDigest = remote.document ? documentDigest(remote.document) : null;
-          const localSnapshotDigest = remote.document ? documentDigest(docSnapshot) : null;
+          const remoteDigest = remote.document ? cachedDocumentDigest(remote.document) : null;
+          const localSnapshotDigest = remote.document ? cachedDocumentDigest(docSnapshot) : null;
           if (remote.document && remoteDigest !== localSnapshotDigest && this.storage.mergeLive?.(remote)) {
             this.confirmedBaseRevision = Math.max(this.confirmedBaseRevision, remote.revision);
             this.draft = { ...this.draft, revision: this.confirmedBaseRevision, dirty: true };

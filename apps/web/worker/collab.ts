@@ -156,8 +156,12 @@ function reviewMetaQuery(
   mapId: string,
   subject: string,
   normalizedEmail: string,
+  knownReviewRevision: number | null = null,
 ) {
-  return db.prepare(`
+  const revisionGuard = knownReviewRevision !== null
+    ? "AND EXISTS (SELECT 1 FROM mindmaps WHERE id = ?1 AND review_revision != ?4)"
+    : "";
+  const stmt = db.prepare(`
     WITH last_read AS (
       SELECT COALESCE((SELECT last_read_at FROM mindmap_review_reads WHERE mindmap_id = ?1 AND user_sub = ?2), '') AS ts
     ),
@@ -167,7 +171,7 @@ function reviewMetaQuery(
         COALESCE(SUM(CASE WHEN t.resolved_at IS NULL THEN 1 ELSE 0 END), 0) AS openCount,
         COALESCE(SUM(CASE WHEN lower(t.author) != ?3 AND t.created_at > (SELECT ts FROM last_read) THEN 1 ELSE 0 END), 0) AS unreadThreadCount
       FROM mindmap_review_threads t
-      WHERE t.mindmap_id = ?1
+      WHERE t.mindmap_id = ?1 ${revisionGuard}
     ),
     r_agg AS (
       SELECT
@@ -175,7 +179,7 @@ function reviewMetaQuery(
         COALESCE(SUM(CASE WHEN lower(r.author) != ?3 AND r.created_at > (SELECT ts FROM last_read) THEN 1 ELSE 0 END), 0) AS unreadReplyCount
       FROM mindmap_review_replies r
       JOIN mindmap_review_threads t ON t.id = r.thread_id
-      WHERE t.mindmap_id = ?1
+      WHERE t.mindmap_id = ?1 ${revisionGuard}
     )
     SELECT
       t_agg.latestThreadId,
@@ -184,7 +188,10 @@ function reviewMetaQuery(
       t_agg.unreadThreadCount,
       r_agg.unreadReplyCount
     FROM t_agg, r_agg
-  `).bind(mapId, subject, normalizedEmail);
+  `);
+  return knownReviewRevision !== null
+    ? stmt.bind(mapId, subject, normalizedEmail, knownReviewRevision)
+    : stmt.bind(mapId, subject, normalizedEmail);
 }
 
 function isMissingColumnError(err: unknown): boolean {
@@ -235,12 +242,17 @@ export async function handleCollab(
     const url = new URL(request.url);
     const sinceRaw = url.searchParams.get("since") ?? "0";
     const since = /^\d{1,15}$/.test(sinceRaw) ? Number(sinceRaw) : 0;
+    const knownReviewRevRaw = url.searchParams.get("reviewRevision");
+    const knownReviewRevision =
+      knownReviewRevRaw !== null && /^\d{1,15}$/.test(knownReviewRevRaw)
+        ? Number(knownReviewRevRaw)
+        : null;
 
     // Single permission evaluation in headRes (resolves role, revision, room, viewersCanComment);
     // updates, peers, and lightweight review metadata are discarded unless headRes authorizes access.
     const runGetBatch = (modernSchema: boolean) => db.batch([
       db.prepare(`
-        SELECT m.revision, m.review_revision AS reviewRevision, m.viewers_can_comment AS viewersCanComment, (${activeLiveRoomSql}) AS room,
+        SELECT m.revision, ${modernSchema ? "m.review_revision" : "0"} AS reviewRevision, m.viewers_can_comment AS viewersCanComment, (${activeLiveRoomSql}) AS room,
           CASE
             WHEN m.owner = ?1 THEN 'owner'
             WHEN w.owner = ?1 OR wm.role = 'editor' OR mm.role = 'editor' THEN 'editor'
@@ -267,7 +279,7 @@ export async function handleCollab(
         ORDER BY entry.seq
       `).bind(id, room, since, MAX_UPDATE_B64_LEN),
       activePeersQuery(db, id, nowMs, modernSchema),
-      reviewMetaQuery(db, id, subject, normalizedEmail),
+      reviewMetaQuery(db, id, subject, normalizedEmail, modernSchema ? knownReviewRevision : null),
     ]);
 
     let batchResults: D1Result[];
@@ -328,8 +340,8 @@ export async function handleCollab(
 
   // Single head access check eliminates repeated mapAccessSql() subqueries across presence, CRDT insert, and prune statements.
   // For CRDT writes, we still keep the room/write predicate atomic on the INSERT statement to guard against concurrent room switches or revocations.
-  const headQuery = db.prepare(`
-    SELECT m.revision, m.viewers_can_comment AS viewersCanComment, (${activeLiveRoomSql}) AS room,
+  const buildHeadQuery = (modernSchema: boolean) => db.prepare(`
+    SELECT m.revision, ${modernSchema ? "m.review_revision" : "0"} AS reviewRevision, m.viewers_can_comment AS viewersCanComment, (${activeLiveRoomSql}) AS room,
       CASE
         WHEN m.owner = ?1 THEN 'owner'
         WHEN w.owner = ?1 OR wm.role = 'editor' OR mm.role = 'editor' THEN 'editor'
@@ -344,7 +356,7 @@ export async function handleCollab(
   `).bind(subject, id);
 
   const runPostBatch = (modernSchema: boolean) => {
-    const batch: D1PreparedStatement[] = [headQuery];
+    const batch: D1PreparedStatement[] = [buildHeadQuery(modernSchema)];
     if (updateB64) {
       batch.push(db.prepare(
         `INSERT INTO mindmap_crdt_updates (mindmap_id, peer_id, actor, update_b64, room, byte_size)
@@ -431,6 +443,7 @@ export async function handleCollab(
 
   const head = results[0].results[0] as {
     revision: number;
+    reviewRevision: number;
     viewersCanComment: number;
     access: Access | null;
     room: string | null;
@@ -477,6 +490,7 @@ export async function handleCollab(
     peers,
     meta: {
       myRole: head.access,
+      reviewRevision: Number(head.reviewRevision ?? 0),
       latestDocRevision: head.revision,
       viewersCanComment: Boolean(head.viewersCanComment),
     },

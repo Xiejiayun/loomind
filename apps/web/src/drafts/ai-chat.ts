@@ -23,6 +23,7 @@ interface StoredAiChatRecord {
 const memoryCache = new Map<string, StoredAiChatRecord>();
 const opQueues = new Map<string, Promise<unknown>>();
 const opEpochs = new Map<string, number>();
+const freshlyCreatedMapKeys = new Set<string>();
 let cachedDbPromise: Promise<IDBDatabase | null> | null = null;
 let cachedIdbFactory: IDBFactory | undefined;
 
@@ -260,8 +261,13 @@ export function resetAiChatStorageForTests(): void {
   memoryCache.clear();
   opQueues.clear();
   opEpochs.clear();
+  freshlyCreatedMapKeys.clear();
   cachedDbPromise = null;
   cachedIdbFactory = undefined;
+}
+
+export function markFreshLocalAiChatMap(owner: string, mapId: string): void {
+  freshlyCreatedMapKeys.add(cacheKey(owner, mapId));
 }
 
 export function readLocalAiChatCache(owner: string, mapId: string): AiChatMessage[] {
@@ -284,9 +290,10 @@ export async function readLocalAiChatCacheAsync(owner: string, mapId: string): P
 }
 
 export function seedLocalAiChatCache(owner: string, mapId: string, messages: AiChatMessage[]): void {
+  const key = cacheKey(owner, mapId);
+  freshlyCreatedMapKeys.add(key);
   const clean = normalizeForPersist(messages);
   if (clean.length === 0) return;
-  const key = cacheKey(owner, mapId);
   const record: StoredAiChatRecord = {
     key,
     messages: clean,
@@ -312,6 +319,7 @@ export async function clearLocalAiChatCaches(owner: string, mapIds: readonly str
   const keys = mapIds.map((mapId) => {
     const key = cacheKey(owner, mapId);
     opEpochs.set(key, (opEpochs.get(key) ?? 0) + 1);
+    freshlyCreatedMapKeys.delete(key);
     memoryCache.delete(key);
     clearLegacyLocalStorage(owner, mapId);
     return key;
@@ -404,6 +412,14 @@ export function createMapAiChatPersistence(
 
     loadRemote() {
       const epoch = currentEpoch();
+      const skipInitialRemoteFetch = !readOnly && freshlyCreatedMapKeys.delete(key);
+      if (skipInitialRemoteFetch) {
+        const inMemory = memoryCache.get(key);
+        if (inMemory) {
+          return Promise.resolve(inMemory.messages);
+        }
+        return Promise.resolve([]);
+      }
       return enqueueMapOp(key, async () => {
         if (epoch !== currentEpoch()) return null;
         const localRecord = await readRecordAsync(owner, mapId);
@@ -479,6 +495,7 @@ export function createMapAiChatPersistence(
       if (readOnly) return Promise.resolve();
       const nextEpoch = currentEpoch() + 1;
       opEpochs.set(key, nextEpoch);
+      freshlyCreatedMapKeys.delete(key);
       syncedPayloads.clear();
       memoryCache.delete(key);
       clearLegacyLocalStorage(owner, mapId);

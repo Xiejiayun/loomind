@@ -3,7 +3,8 @@
 const APP_SAMPLE_INTERVAL = 10;
 const fixedRoutes = new Set([
   "/api/auth/session", "/api/auth/challenge", "/api/auth/google", "/api/auth/logout",
-  "/api/ai/config", "/api/ai/stream",
+  "/api/ai/config", "/api/ai/stream", "/api/assets/proxy",
+  "/api/notifications", "/api/notifications/read",
   "/api/tokens", "/api/account/entitlements", "/api/knowledge/search",
   "/api/v1/knowledge/search", "/api/v1/maps",
   "/api/mindmaps", "/api/mindmaps/trash", "/api/workspace/bootstrap", "/api/workspaces", "/api/workspaces/order", "/api/shares", "/api/shares/members", "/api/shares/direct",
@@ -16,10 +17,11 @@ const dynamicRoutes: Array<[RegExp, string]> = [
   [/^\/api\/v1\/maps\/[^/]+\/reviews$/, "/api/v1/maps/:id/reviews"],
   [/^\/api\/v1\/maps\/[^/]+\/reviews\/[^/]+\/reply$/, "/api/v1/maps/:id/reviews/:threadId/reply"],
   [/^\/api\/mindmaps\/[^/]+$/, "/api/mindmaps/:id"],
-  ...["public-link", "comments", "revisions", "collab", "ai-chat", "restore", "backlinks", "summary"].map((part): [RegExp, string] =>
+  ...["public-link", "comments", "revisions", "collab", "ai-chat", "restore", "backlinks", "summary", "duplicate", "members", "activity"].map((part): [RegExp, string] =>
     [new RegExp(`^/api/mindmaps/[^/]+/${part}$`), `/api/mindmaps/:id/${part}`]),
   [/^\/api\/mindmaps\/[^/]+\/comments\/read$/, "/api/mindmaps/:id/comments/read"],
   [/^\/api\/mindmaps\/[^/]+\/comments\/[^/]+$/, "/api/mindmaps/:id/comments/:id"],
+  [/^\/api\/mindmaps\/[^/]+\/comments\/[^/]+\/replies\/[^/]+$/, "/api/mindmaps/:id/comments/:threadId/replies/:replyId"],
   [/^\/api\/mindmaps\/[^/]+\/revisions\/[^/]+$/, "/api/mindmaps/:id/revisions/:revision"],
   [/^\/api\/mindmaps\/[^/]+\/revisions\/[^/]+\/milestone$/, "/api/mindmaps/:id/revisions/:revision/milestone"],
   [/^\/api\/mindmaps\/[^/]+\/public-link\/preview$/, "/api/mindmaps/:id/public-link/preview"],
@@ -27,6 +29,9 @@ const dynamicRoutes: Array<[RegExp, string]> = [
   [/^\/api\/public-maps\/[^/]+\/copy$/, "/api/public-maps/:id/copy"],
   [/^\/api\/workspaces\/[^/]+$/, "/api/workspaces/:id"],
   [/^\/api\/workspaces\/[^/]+\/leave$/, "/api/workspaces/:id/leave"],
+  [/^\/api\/workspaces\/[^/]+\/members$/, "/api/workspaces/:id/members"],
+  [/^\/api\/workspaces\/[^/]+\/activity$/, "/api/workspaces/:id/activity"],
+  [/^\/api\/workspaces\/[^/]+\/transfer-ownership$/, "/api/workspaces/:id/transfer-ownership"],
   [/^\/api\/workspaces\/[^/]+\/mindmaps$/, "/api/workspaces/:id/mindmaps"],
   [/^\/api\/workspaces\/[^/]+\/templates$/, "/api/workspaces/:id/templates"],
   [/^\/api\/workspaces\/[^/]+\/templates\/[^/]+$/, "/api/workspaces/:id/templates/:id"],

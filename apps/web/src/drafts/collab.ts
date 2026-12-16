@@ -165,6 +165,7 @@ export class CollabSession {
   private lastViewportSentAt = 0;
   private lastPresenceSentAt = 0;
   private aiBurstActive = false;
+  private aiBurstDeferredPublish = false;
   private peerMap = new Map<string, CollabPeer>();
   private unsubAdapter: (() => void) | null = null;
   private lastSentVersion: ReturnType<LoroSyncAdapter["getVersion"]>;
@@ -264,6 +265,11 @@ export class CollabSession {
       return;
     }
     this.lastActivityAt = Date.now();
+    if (this.aiBurstDeferredPublish) {
+      this.aiBurstDeferredPublish = false;
+      this.publishLocalMutations(150);
+      return;
+    }
     if (!this.isSoloThrottled() && this.heldSinceSequence === undefined && this.pendingDeltaBytes.length > 0) {
       this.schedulePush(150);
     }
@@ -330,72 +336,81 @@ export class CollabSession {
     });
   }
 
+  private publishLocalMutations = (pushDelayMs = 250): void => {
+    if (this.closed) return;
+    if (this.applyingRemote) return;
+    if (this.effectiveReadOnly) return;
+    if (this.aiBurstActive) {
+      // Defer full-tree evidence projection and binary delta export while AI streams rapid waves;
+      // flushed once as a single coalesced delta when setAiBurstActive(false) settles (or before checkpoint save).
+      this.aiBurstDeferredPublish = true;
+      this.lastActivityAt = Date.now();
+      return;
+    }
+    this.aiBurstDeferredPublish = false;
+    const fromVersion = this.lastSentVersion;
+    const delta = this.adapter.exportUpdates(fromVersion);
+    if (delta.byteLength === 0) return;
+    const doc = this.adapter.getDocument();
+    const sequence = ++this.nextDeltaSequence;
+    if (sourceEvidenceProjection(doc.sheets) !== this.confirmedEvidence) {
+      this.heldSinceSequence ??= sequence;
+    }
+    if (this.checkExceedsDraftLimit(doc, delta.byteLength)) {
+      this.lastSentVersion = this.adapter.getVersion();
+      return;
+    }
+    this.lastSentVersion = this.adapter.getVersion();
+    this.lastActivityAt = Date.now();
+    this.pendingDeltaBytes.push({ sequence, fromVersion, bytes: delta, attempted: false });
+    // Prevent unbounded memory growth during long offline or solo-private sessions by coalescing
+    // unattempted buffered deltas once the queue grows past 32 frames (never coalescing across held frames).
+    if (
+      this.heldSinceSequence === undefined &&
+      this.pendingDeltaBytes.length > 32 &&
+      !this.pendingDeltaBytes[0].attempted
+    ) {
+      const allUnattempted = this.pendingDeltaBytes.every((e) => !e.attempted);
+      if (allUnattempted) {
+        const head = this.pendingDeltaBytes[0];
+        const merged = this.adapter.exportUpdates(head.fromVersion);
+        if (merged.byteLength <= MAX_COALESCED_DELTA_BYTES) {
+          this.pendingDeltaBytes.splice(0, this.pendingDeltaBytes.length, {
+            sequence: this.pendingDeltaBytes.at(-1)!.sequence,
+            fromVersion: head.fromVersion,
+            bytes: merged,
+            attempted: false,
+          });
+        }
+      }
+    }
+    // Latch the hold across undo, later edits, remote merges and failed saves.
+    // Only a successful checkpoint ACK can publish its captured final state.
+    if (this.heldSinceSequence !== undefined) return;
+    const updateB64 = bytesToBase64(delta);
+    this.broadcast({
+      kind: "update",
+      peerId: this.peerId,
+      name: this.displayName,
+      color: this.color,
+      selectedTopicIds: this.localSelection,
+      ...(this.localViewport ? { viewport: this.localViewport } : {}),
+      ...(this.localPresenting ? { presenting: true } : {}),
+      updateB64,
+    });
+    // Eliminate solo private D1 write storm: when solo private with 0 remote peers, do NOT spam
+    // POST /collab on every 250ms local/AI edit (same-browser tabs already synced via BroadcastChannel
+    // above, and cloud durability is handled by snapshot PUT). Buffered deltas flush immediately if
+    // a collaborator joins or sharing is enabled.
+    if (this.isSoloThrottled() || this.aiBurstActive) return;
+    this.schedulePush(pushDelayMs);
+  };
+
   start(unsentSince?: ReturnType<LoroSyncAdapter["getVersion"]>): void {
     if (this.closed) return;
 
     // 1. Subscribe to local Loro adapter mutations and broadcast binary deltas
-    const publish = () => {
-      if (this.closed) return;
-      if (this.applyingRemote) return;
-      if (this.effectiveReadOnly) return;
-      const fromVersion = this.lastSentVersion;
-      const delta = this.adapter.exportUpdates(fromVersion);
-      if (delta.byteLength === 0) return;
-      const doc = this.adapter.getDocument();
-      const sequence = ++this.nextDeltaSequence;
-      if (sourceEvidenceProjection(doc.sheets) !== this.confirmedEvidence) {
-        this.heldSinceSequence ??= sequence;
-      }
-      if (this.checkExceedsDraftLimit(doc, delta.byteLength)) {
-        this.lastSentVersion = this.adapter.getVersion();
-        return;
-      }
-      this.lastSentVersion = this.adapter.getVersion();
-      this.lastActivityAt = Date.now();
-      this.pendingDeltaBytes.push({ sequence, fromVersion, bytes: delta, attempted: false });
-      // Prevent unbounded memory growth during long offline or solo-private sessions by coalescing
-      // unattempted buffered deltas once the queue grows past 32 frames (never coalescing across held frames).
-      if (
-        this.heldSinceSequence === undefined &&
-        this.pendingDeltaBytes.length > 32 &&
-        !this.pendingDeltaBytes[0].attempted
-      ) {
-        const allUnattempted = this.pendingDeltaBytes.every((e) => !e.attempted);
-        if (allUnattempted) {
-          const head = this.pendingDeltaBytes[0];
-          const merged = this.adapter.exportUpdates(head.fromVersion);
-          if (merged.byteLength <= MAX_COALESCED_DELTA_BYTES) {
-            this.pendingDeltaBytes.splice(0, this.pendingDeltaBytes.length, {
-              sequence: this.pendingDeltaBytes.at(-1)!.sequence,
-              fromVersion: head.fromVersion,
-              bytes: merged,
-              attempted: false,
-            });
-          }
-        }
-      }
-      // Latch the hold across undo, later edits, remote merges and failed saves.
-      // Only a successful checkpoint ACK can publish its captured final state.
-      if (this.heldSinceSequence !== undefined) return;
-      const updateB64 = bytesToBase64(delta);
-      this.broadcast({
-        kind: "update",
-        peerId: this.peerId,
-        name: this.displayName,
-        color: this.color,
-        selectedTopicIds: this.localSelection,
-        ...(this.localViewport ? { viewport: this.localViewport } : {}),
-        ...(this.localPresenting ? { presenting: true } : {}),
-        updateB64,
-      });
-      // Eliminate solo private D1 write storm: when solo private with 0 remote peers, do NOT spam
-      // POST /collab on every 250ms local/AI edit (same-browser tabs already synced via BroadcastChannel
-      // above, and cloud durability is handled by snapshot PUT). Buffered deltas flush immediately if
-      // a collaborator joins or sharing is enabled.
-      if (this.isSoloThrottled() || this.aiBurstActive) return;
-      this.schedulePush();
-    };
-    this.unsubAdapter = this.adapter.subscribe(publish);
+    this.unsubAdapter = this.adapter.subscribe(() => this.publishLocalMutations());
 
     // 2. Instant same-browser multi-tab sync via BroadcastChannel
     if (typeof BroadcastChannel !== "undefined") {
@@ -448,7 +463,7 @@ export class CollabSession {
     }
     if (unsentSince && unsentSince.compare(this.adapter.getVersion()) !== 0) {
       this.lastSentVersion = unsentSince;
-      publish();
+      this.publishLocalMutations();
     }
 
     if (typeof document !== "undefined") {
@@ -520,6 +535,15 @@ export class CollabSession {
 
   applyRemoteBytes(bytes: Uint8Array): boolean {
     if (this.closed || !bytes.byteLength) return false;
+    if (this.aiBurstDeferredPublish) {
+      const wasActive = this.aiBurstActive;
+      this.aiBurstActive = false;
+      try {
+        this.publishLocalMutations();
+      } finally {
+        this.aiBurstActive = wasActive;
+      }
+    }
     this.applyingRemote = true;
     try {
       const applied = this.adapter.importUpdates(bytes);
@@ -623,7 +647,18 @@ export class CollabSession {
     }
   }
 
-  queueWatermark(): number { return this.nextDeltaSequence; }
+  queueWatermark(): number {
+    if (this.aiBurstDeferredPublish) {
+      const wasActive = this.aiBurstActive;
+      this.aiBurstActive = false;
+      try {
+        this.publishLocalMutations();
+      } finally {
+        this.aiBurstActive = wasActive;
+      }
+    }
+    return this.nextDeltaSequence;
+  }
 
   /** Observing a committed remote document must never release our queued edits. */
   observeSavedDocument(revision: number, document: MindmapDocument): void {

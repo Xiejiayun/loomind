@@ -149,12 +149,18 @@ test("evals/ai-intent changes trigger eval tests without SDK package check or de
   assert.equal(scope.deployRelevant, false);
 });
 
-test("packages/ai/src/intent.ts triggers both SDK package check and eval tests and deploy", () => {
+test("packages/ai/src/intent.ts and apps/web/worker/ai-intent-router.ts trigger eval tests", () => {
   const scope = classifyCiScope(["packages/ai/src/intent.ts"]);
   assert.equal(scope.runCi, true);
   assert.equal(scope.runPackageCheck, true);
   assert.equal(scope.runEvalTests, true);
   assert.equal(scope.deployRelevant, true);
+
+  const workerRouterScope = classifyCiScope(["apps/web/worker/ai-intent-router.ts"]);
+  assert.equal(workerRouterScope.runCi, true);
+  assert.equal(workerRouterScope.runPackageCheck, false);
+  assert.equal(workerRouterScope.runEvalTests, true);
+  assert.equal(workerRouterScope.deployRelevant, true);
 });
 
 test("workflow_call from deploy-production with skipPackageCheck skips SDK packaging while keeping core CI", () => {
@@ -213,6 +219,8 @@ test("deploy relevance accurately distinguishes runtime assets from tests/docs/w
     "packages/core/test/core.test.ts",
     "eslint.config.mjs",
     "playwright.config.ts",
+    "playwright.pitch-charts.config.ts",
+    "tsconfig.tooling.json",
     "vitest.config.ts",
     ".gitignore",
   ]) {
@@ -234,6 +242,8 @@ test("deploy-production.yml paths-ignore stays aligned with ci-scope deploy excl
   assert.ok(ignored.includes("evals/**"));
   assert.ok(ignored.includes("examples/**"));
   assert.ok(ignored.includes("scripts/**"));
+  assert.ok(ignored.includes("playwright.pitch-charts.config.ts"));
+  assert.ok(ignored.includes("tsconfig.tooling.json"));
 });
 
 test("ci.yml does not define top-level concurrency (reusable workflow safety)", () => {

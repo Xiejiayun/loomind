@@ -15,7 +15,7 @@ import { MAP_ID, mapTitle } from "../src/drafts/shared.js";
 import { recordActivity } from "./activity.js";
 import { blobR2Key, gunzipBytes, parseBlobPointer } from "./content-storage.js";
 import type { DbClient } from "./db-session.js";
-import { packDocument, unpackDocument, writeDocumentStorage } from "./document-storage.js";
+import { hydrateExternalizedAssets, packDocument, unpackDocument, writeDocumentStorage } from "./document-storage.js";
 import { HttpError, json, readJson, requireOrigin, securityHeaders, signingKey } from "./http.js";
 import { syncKnowledgeIndex } from "./knowledge.js";
 import { database } from "./permissions.js";
@@ -1592,7 +1592,20 @@ export async function readPublicMap(request: Request, env: Env, id: string, ctx?
     if (obj) {
       const bytes = new Uint8Array(await obj.arrayBuffer());
       const decoded = kvR2Encoding === "gzip" ? await gunzipBytes(bytes) : bytes;
-      rawDoc = JSON.parse(decoder.decode(decoded)) as MindmapDocument;
+      const parsed = JSON.parse(decoder.decode(decoded)) as MindmapDocument;
+      const hasExternalizedAssets = Boolean(
+        parsed.assets &&
+        typeof parsed.assets === "object" &&
+        Object.values(parsed.assets).some(
+          (asset) => typeof asset?.dataBase64 === "string" && asset.dataBase64.startsWith("asset-blob:"),
+        ),
+      );
+      if (hasExternalizedAssets) {
+        db = db ?? database(env);
+        rawDoc = await hydrateExternalizedAssets(env, db, parsed);
+      } else {
+        rawDoc = parsed;
+      }
     } else {
       db = db ?? database(env);
       const fallback = await db.prepare(

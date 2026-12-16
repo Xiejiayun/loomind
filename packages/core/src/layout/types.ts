@@ -217,6 +217,8 @@ export interface LayoutBuildContext {
   ) => LayoutBox;
   /** True during dry-run subtree metric probes where SVG paths, edges, and table chrome can be skipped. */
   dryRun?: boolean;
+  /** Memoized check for whether a subtree has zero non-indented structure overrides. */
+  isPureIndentedSubtree?: (topic: MindmapTopic, inheritedStructure: MindmapStructure) => boolean;
   /** Re-measures a topic excluding inline property chips (used by treeTable when properties render in columns). */
   measureTopicWithoutProperties?: (topic: MindmapTopic) => NodeMeasurement;
   includeVisualBounds: (box: LayoutBox) => void;

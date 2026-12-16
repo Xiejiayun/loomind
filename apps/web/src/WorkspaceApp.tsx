@@ -43,7 +43,7 @@ import {
   type InboxInvite,
   type WorkspaceSummary,
 } from "./api.js";
-import { clearLocalAiChatCache, seedLocalAiChatCache } from "./drafts/ai-chat.js";
+import { clearLocalAiChatCache, markFreshLocalAiChatMap, seedLocalAiChatCache } from "./drafts/ai-chat.js";
 import { deleteCloud, listCloudPage, readCloud, writeCloud } from "./drafts/cloud.js";
 import { mapTitle, MAP_ID, type MindmapSummary } from "./drafts/shared.js";
 import { ActivityFeedDialog, type ActivityFeedTarget } from "./ActivityFeedDialog.js";
@@ -68,7 +68,6 @@ import {
 } from "./home-composer.js";
 import { confirmUploadCas, CREATION_SEED_WRITER, createLocalMap, deleteLocal, detachLocalWorkspace, listLocalMaps, loadLocal, loadMapState, LocalUpgradeBlockedError, selectMapDraft, updateLocalMapWorkspace } from "./persistence.js";
 import { sameDocument } from "@mindmap/core";
-import { NamedSourcePanel } from "./sources/NamedSourcePanel.js";
 import {
   buildSourceTaskSession,
   createNamedSource,
@@ -77,10 +76,14 @@ import {
   updateNamedSourceVideoUrl,
   type NamedSourceDraft,
 } from "./sources/preflight.js";
-import { SUPPORTED_IMPORT_EXTENSIONS } from "./file-import.js";
+import { SUPPORTED_IMPORT_EXTENSIONS } from "./file-import-constants.js";
 import { createSourceTaskPersistence } from "./sources/storage.js";
 import type { ShareTarget } from "./ShareDialog.js";
 import { Brand, type ThemePreference, type UiTheme } from "./ui.js";
+
+const NamedSourcePanel = lazyWithChunkRecovery(() =>
+  import("./sources/NamedSourcePanel.js").then(({ NamedSourcePanel }) => ({ default: NamedSourcePanel })),
+);
 
 const ShareDialog = lazyWithChunkRecovery(() => import("./ShareDialog.js").then(({ ShareDialog }) => ({ default: ShareDialog })));
 const McpConnectDialog = lazyWithChunkRecovery(() => import("./McpConnectDialog.js").then(({ McpConnectDialog }) => ({ default: McpConnectDialog })));
@@ -505,6 +508,9 @@ export function WorkspaceApp({ route, session, changeSession, theme, toggleTheme
       pendingSourceSeedRef.current = null;
     }
     openCreatedMap(id, mapTitle(document), workspaceId, aiInput, sourcePayload ? undefined : { localOnly: true });
+    if (!sourcePayload) {
+      markFreshLocalAiChatMap(owner, id);
+    }
   }
 
   const triggerFileImport = useCallback((workspaceId: string | null) => {
@@ -552,10 +558,14 @@ export function WorkspaceApp({ route, session, changeSession, theme, toggleTheme
     aiInput?: string | InitialAiPayload,
     options?: { localOnly?: boolean },
   ) {
-    const payload: InitialAiPayload | undefined =
+    const basePayload: InitialAiPayload | undefined =
       typeof aiInput === "string"
         ? (aiInput.trim() ? { prompt: aiInput } : undefined)
         : aiInput;
+    const payload: InitialAiPayload | undefined =
+      basePayload && options?.localOnly && !basePayload.sourceTask
+        ? { ...basePayload, skipInitialHistoryLoad: true }
+        : basePayload;
     setMaps((current) => [
       { id, title, updatedAt: new Date().toISOString(), workspaceId, access: "owner", ...(options?.localOnly ? { localOnly: true } : {}) },
       ...current,
@@ -1239,7 +1249,9 @@ function HomeComposerView({ owner, theme, activeWorkspaceId, viewAllPath, worksp
           />
 
           {sourcesOpen && (
-            <NamedSourcePanel drafts={sourceDrafts} onChange={setSourceDrafts} onPendingChange={setPendingFiles} mode={sourceMode} onModeChange={setSourceMode} disabled={busy}/>
+            <Suspense fallback={null}>
+              <NamedSourcePanel drafts={sourceDrafts} onChange={setSourceDrafts} onPendingChange={setPendingFiles} mode={sourceMode} onModeChange={setSourceMode} disabled={busy}/>
+            </Suspense>
           )}
 
           {parsedOutline && sourceDrafts.length === 0 && (

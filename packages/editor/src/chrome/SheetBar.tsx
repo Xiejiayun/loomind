@@ -13,7 +13,7 @@ interface SheetBarProps {
   layout: MindmapLayoutResult;
 }
 
-export const SheetBar: React.FC<SheetBarProps> = ({ layout, isDark, viewportRef, readOnly }) => {
+export const SheetBar: React.FC<SheetBarProps> = React.memo(({ layout, isDark, viewportRef, readOnly }) => {
   const storeApi = useMindmapStoreApi();
   const doc = useMindmapStore((s) => s.doc);
   const viewMode = useMindmapStore((s) => s.viewMode);
@@ -249,4 +249,5 @@ export const SheetBar: React.FC<SheetBarProps> = ({ layout, isDark, viewportRef,
       )}
     </footer>
   );
-};
+});
+SheetBar.displayName = "SheetBar";

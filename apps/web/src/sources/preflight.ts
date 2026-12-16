@@ -1,6 +1,4 @@
 import {
-  MAX_OFFICE_ZIP_BYTES,
-  parseOfficeSource,
   parseTranscriptPassages,
   parseYouTubeUrl,
   type OfficeFormat,
@@ -165,6 +163,7 @@ export async function parseNamedSourceFile(file: File, existingDrafts: NamedSour
 
   if (ext === ".docx" || ext === ".pptx" || ext === ".xlsx") {
     const fmt = ext.slice(1) as OfficeFormat;
+    const { MAX_OFFICE_ZIP_BYTES, parseOfficeSource } = await import("../../../../packages/core/src/io/office.js");
     if (file.size > MAX_OFFICE_ZIP_BYTES) throw new Error(getWebMessages().sources.tooLarge);
     const bytes = new Uint8Array(await file.arrayBuffer());
     const parsed = parseOfficeSource(bytes, fmt, { fileName: file.name });

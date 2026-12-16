@@ -48,6 +48,7 @@ const SCRIPT_TEST_PATTERNS = [
  */
 const EVAL_TEST_PATTERNS = [
   /^evals\/ai-intent\//,
+  /^apps\/web\/worker\/ai-intent-router\.ts$/,
   /^packages\/ai\/src\/(?:intent|quality|schema)\.ts$/,
   /^packages\/core\/src\/ai-content-policy\.ts$/,
 ];
@@ -67,7 +68,7 @@ export const DEPLOY_IGNORED_PATTERNS = [
   /^apps\/web\/test\//,
   /^apps\/web\/scripts\//,
   /^packages\/[^/]+\/test\//,
-  /^(?:eslint\.config\.mjs|playwright\.config\.ts|vitest\.config\.ts|vitest\.performance\.config\.ts|\.gitignore|apps\/web\/\.gitignore|apps\/web\/\.dev\.vars\.example)$/,
+  /^(?:eslint\.config\.mjs|playwright\.config\.ts|playwright\.pitch-charts\.config\.ts|tsconfig\.tooling\.json|vitest\.config\.ts|vitest\.performance\.config\.ts|\.gitignore|apps\/web\/\.gitignore|apps\/web\/\.dev\.vars\.example)$/,
 ];
 
 export function normalizeChangedPath(filePath) {
