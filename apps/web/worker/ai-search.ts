@@ -14,6 +14,7 @@ const DEEP_MAX_RESEARCH_BRIEF_CHARS = 3_600;
 const GPT_SEARCH_TIMEOUT_MS = 60_000;
 const GROK_SEARCH_TIMEOUT_MS = 120_000;
 const SEARCH_RESPONSE_BYTES = 384 * 1024;
+const SEARCH_STREAM_FRAME_BYTES = 2 * 1024 * 1024;
 const SEARCH_CACHE_TTL_MS = 20 * 60 * 1000;
 const SEARCH_CACHE_TTL_SEC = 20 * 60;
 const SEARCH_CACHE_MAX_ENTRIES = 128;
@@ -314,8 +315,29 @@ function normalizeToken(value: string): string {
   return value.toLowerCase().replace(/[^a-z0-9]/g, "");
 }
 
+function isBlockedIpv4Host(host: string): boolean {
+  const parts = host.split(".");
+  if (parts.length !== 4 || !parts.every((p) => /^\d{1,3}$/.test(p))) return false;
+  const nums = parts.map(Number);
+  if (nums.some((n) => n < 0 || n > 255)) return true;
+  const [a, b, c] = nums;
+  if (a === 0 || a === 10 || a === 127) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  // Carrier-Grade NAT (100.64.0.0/10)
+  if (a === 100 && b >= 64 && b <= 127) return true;
+  // IETF Protocol Assignments (192.0.0.0/24)
+  if (a === 192 && b === 0 && c === 0) return true;
+  // Benchmarking (198.18.0.0/15)
+  if (a === 198 && (b === 18 || b === 19)) return true;
+  // Multicast & Reserved (224.0.0.0/4 – 255.255.255.255)
+  if (a >= 224) return true;
+  return false;
+}
+
 /**
- * Blocks private/loopback/link-local hosts so external citations and image URLs are SSRF-safe.
+ * Blocks private/loopback/link-local/CGNAT/reserved hosts so external citations and image URLs are SSRF-safe.
  */
 export function isPublicWebUrl(rawUrl: string): boolean {
   if (!URL.canParse(rawUrl)) return false;
@@ -330,12 +352,7 @@ export function isPublicWebUrl(rawUrl: string): boolean {
     host.endsWith(".local") ||
     host.endsWith(".internal") ||
     host.startsWith("[") ||
-    /^127\./.test(host) ||
-    /^10\./.test(host) ||
-    /^192\.168\./.test(host) ||
-    /^169\.254\./.test(host) ||
-    /^0\./.test(host) ||
-    /^172\.(?:1[6-9]|2\d|3[01])\./.test(host)
+    isBlockedIpv4Host(host)
   ) {
     return false;
   }
@@ -1510,7 +1527,7 @@ export function parseGrokMediaSearchResponse(
 }
 
 async function readCompletedSearchResponse(body: ReadableStream<Uint8Array>, signal: AbortSignal): Promise<unknown> {
-  const limits = { responseBytes: AI_STREAM_LIMITS.responseBytes, frameBytes: SEARCH_RESPONSE_BYTES };
+  const limits = { responseBytes: AI_STREAM_LIMITS.responseBytes, frameBytes: SEARCH_STREAM_FRAME_BYTES };
   for await (const frame of readSseFrames(body, signal, limits)) {
     const eventName = frame.event === "message" ? "" : frame.event;
     if (eventName && !SEARCH_TERMINAL_EVENTS.has(eventName)) continue;

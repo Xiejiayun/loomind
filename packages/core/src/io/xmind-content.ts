@@ -45,25 +45,31 @@ types.set("jpeg", "image/jpeg");
 export function imageWriter(assets: Record<string, InlineAsset>) {
   const resources: Record<string, Uint8Array> = {};
   const paths = new Map<string, string>();
-  function write(image: TopicImage) {
-    const asset = assets[image.resourceId];
-    if (!asset) throw new Error(`Missing image: ${image.resourceId}`);
+  function writeAsset(resourceId: string): { path: string; asset: InlineAsset } | null {
+    const asset = assets[resourceId];
+    if (!asset) throw new Error(`Missing image: ${resourceId}`);
     if (!asset.dataBase64) {
       // Offloaded R2/external asset without inline bytes: avoid writing a corrupt 0-byte archive resource
       return null;
     }
-    let path = paths.get(image.resourceId);
+    let path = paths.get(resourceId);
     if (!path) {
       const bytes = strToU8(atob(asset.dataBase64), true);
       if (bytes.byteLength === 0) return null;
       path = `resources/${bytesToHex(sha256(bytes))}.${extensions[asset.mimeType]}`;
-      paths.set(image.resourceId, path);
+      paths.set(resourceId, path);
       resources[path] = bytes;
     }
+    return { path, asset };
+  }
+  function write(image: TopicImage) {
+    const written = writeAsset(image.resourceId);
+    if (!written) return null;
+    const { path, asset } = written;
     return { native: { src: `xap:${path}`, width: image.width, height: image.height },
       meta: { src: `xap:${path}`, resourceId: image.resourceId, pos: image.pos, width: asset.width, height: asset.height } };
   }
-  return { write, resources };
+  return { write, writeAsset, resources };
 }
 
 function positiveDimension(value: unknown, fallback: number): number {

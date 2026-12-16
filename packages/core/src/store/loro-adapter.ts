@@ -482,8 +482,8 @@ export class LoroSyncAdapter implements SyncAdapter {
 
   private writeV2DeletedIds(nextIds: readonly string[], prevIds?: readonly string[]): void {
     const map = this.loro.getMap("deletedIdsById");
-    const nextSet = new Set(nextIds);
     if (!prevIds) {
+      const nextSet = new Set(nextIds);
       for (const id of Array.from(map.keys())) {
         if (!nextSet.has(id)) map.delete(id);
       }
@@ -493,6 +493,24 @@ export class LoroSyncAdapter implements SyncAdapter {
       }
       return;
     }
+    // Fast append-only delta path when deletedIds strictly grew by suffix (all normal delete commands).
+    let isAppendOnly = nextIds.length >= prevIds.length;
+    if (isAppendOnly) {
+      for (let i = 0; i < prevIds.length; i++) {
+        if (nextIds[i] !== prevIds[i]) {
+          isAppendOnly = false;
+          break;
+        }
+      }
+    }
+    if (isAppendOnly) {
+      for (let i = prevIds.length; i < nextIds.length; i++) {
+        const id = nextIds[i];
+        if (map.get(id) === undefined) map.set(id, i);
+      }
+      return;
+    }
+    const nextSet = new Set(nextIds);
     const prevSet = new Set(prevIds);
     for (const id of prevIds) {
       if (!nextSet.has(id) && map.get(id) !== undefined) map.delete(id);

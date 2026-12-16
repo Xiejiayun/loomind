@@ -97,7 +97,7 @@ async function externalizeLargeAssets(
   };
 }
 
-async function hydrateExternalizedAssets(env: Env, db: DbClient, doc: MindmapDocument): Promise<MindmapDocument> {
+export async function hydrateExternalizedAssets(env: Env, db: DbClient, doc: MindmapDocument): Promise<MindmapDocument> {
   const assets = doc.assets;
   if (!assets || typeof assets !== "object") return doc;
   const refs: Array<{ assetId: string; sha256: string }> = [];
@@ -145,7 +145,7 @@ export async function packDocument(
   const titleBytes = encoder.encode(title).byteLength;
   const indexTitle = titleBytes <= INLINE_BYTES ? title : title.slice(0, 512).replace(/[\uD800-\uDBFF]$/, "");
 
-  const shouldDeduplicateAssets = options.deduplicateAssets ?? !env.CONTENT_BUCKET;
+  const shouldDeduplicateAssets = options.deduplicateAssets ?? true;
   let payloadText = text;
   let assetBlobs: PreparedBlob[] = [];
   if (shouldDeduplicateAssets && parsedDoc && parsedDoc.assets && Object.keys(parsedDoc.assets).length > 0) {

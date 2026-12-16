@@ -23,6 +23,7 @@ export interface InitialAiPayload {
   sourcePassages?: AiSourcePassageInput[];
   sourceTask?: AiSourceTaskInput;
   skipClarify?: boolean;
+  skipInitialHistoryLoad?: boolean;
 }
 
 /** Host-local selected evidence. Never persist its continuation token in shared chat. */

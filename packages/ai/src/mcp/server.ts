@@ -17,7 +17,7 @@ import {
   type MindmapStructure,
 } from "@loomind/core";
 import { applyAiCommandsDetailed } from "../actions.js";
-import { AiSafeCommandSchema, serializeAiContext, type AiSafeCommand } from "../protocol.js";
+import { AI_LIMITS, AiSafeCommandSchema, serializeAiContext, type AiSafeCommand } from "../protocol.js";
 
 export interface McpJsonRpcRequest {
   jsonrpc: "2.0";
@@ -33,11 +33,31 @@ export interface McpJsonRpcResponse {
   error?: { code: number; message: string; data?: unknown };
 }
 
+export interface McpApplyCommandsOptions {
+  baseRevision?: number;
+  sheetId?: string;
+}
+
 export interface LoomindMcpBackend {
   listMaps(): Promise<Array<{ id: string; title: string; revision: number; updatedAt?: string }>>;
-  readMap(mapId: string): Promise<{ id: string; title: string; revision: number; document: MindmapDocument; outline: unknown }>;
+  readMap(
+    mapId: string,
+    options?: { sheetId?: string },
+  ): Promise<{
+    id: string;
+    title: string;
+    revision: number;
+    sheetId?: string;
+    sheets?: Array<{ id: string; title: string }>;
+    document: MindmapDocument;
+    outline: unknown;
+  }>;
   createMap(input: { title: string; outlineMarkdown?: string; structure?: MindmapStructure }): Promise<{ id: string; title: string; revision: number; url?: string }>;
-  applyCommands(mapId: string, ops: AiSafeCommand[]): Promise<{ revision: number; appliedCount: number; summary: string }>;
+  applyCommands(
+    mapId: string,
+    ops: AiSafeCommand[],
+    options?: McpApplyCommandsOptions,
+  ): Promise<{ revision: number; appliedCount: number; summary: string }>;
   readReviews(mapId: string): Promise<unknown>;
   replyReview(mapId: string, threadId: number, body: string): Promise<unknown>;
   searchKnowledge(query: string, limit?: number): Promise<unknown>;
@@ -133,10 +153,27 @@ export function createRemoteMcpBackend(opts: RemoteMcpOptions): LoomindMcpBacken
 
   return {
     listMaps: () => call("/api/v1/maps"),
-    readMap: (mapId) => call(`/api/v1/maps/${encodeURIComponent(mapId)}`),
+    readMap: (mapId, options) => {
+      const qs = options?.sheetId ? `?sheetId=${encodeURIComponent(options.sheetId)}` : "";
+      return call(`/api/v1/maps/${encodeURIComponent(mapId)}${qs}`);
+    },
     createMap: (input) => call("/api/v1/maps", { method: "POST", body: JSON.stringify(input) }),
-    applyCommands: (mapId, ops) =>
-      call(`/api/v1/maps/${encodeURIComponent(mapId)}/commands`, { method: "POST", body: JSON.stringify({ ops }) }),
+    applyCommands: (mapId, ops, options) => {
+      if (!Array.isArray(ops) || ops.length === 0 || ops.length > AI_LIMITS.MAX_SAFE_COMMANDS) {
+        throw new Error(`Expected 1–${AI_LIMITS.MAX_SAFE_COMMANDS} operations.`);
+      }
+      return call(`/api/v1/maps/${encodeURIComponent(mapId)}/commands`, {
+        method: "POST",
+        headers:
+          options?.baseRevision !== undefined
+            ? { "If-Match": `"${options.baseRevision}"` }
+            : undefined,
+        body: JSON.stringify({
+          ops,
+          ...(options?.sheetId ? { sheetId: options.sheetId } : {}),
+        }),
+      });
+    },
     readReviews: (mapId) => call(`/api/v1/maps/${encodeURIComponent(mapId)}/reviews`),
     replyReview: async (mapId, threadId, body) => {
       const safeThreadId = assertValidThreadId(threadId);
@@ -166,11 +203,16 @@ export function createMemoryMcpBackend(initialMaps: MemoryMapRecord[] = []): Loo
     async listMaps() {
       return Array.from(store.values()).map(({ id, title, revision, updatedAt }) => ({ id, title, revision, updatedAt }));
     },
-    async readMap(mapId) {
+    async readMap(mapId, options) {
       const rec = store.get(mapId);
       if (!rec) throw new Error(`Mind map "${mapId}" not found.`);
-      const outline = serializeAiContext(rec.document, rec.document.activeSheetId, null);
-      return { id: rec.id, title: rec.title, revision: rec.revision, document: rec.document, outline };
+      const targetSheetId = options?.sheetId ?? rec.document.activeSheetId;
+      if (!rec.document.sheets.some((s) => s.id === targetSheetId)) {
+        throw new Error(`Sheet "${targetSheetId}" not found in mind map "${mapId}".`);
+      }
+      const outline = serializeAiContext(rec.document, targetSheetId, null);
+      const sheets = rec.document.sheets.map(({ id, title }) => ({ id, title }));
+      return { id: rec.id, title: rec.title, revision: rec.revision, sheetId: targetSheetId, sheets, document: rec.document, outline };
     },
     async createMap(input) {
       const id = crypto.randomUUID();
@@ -191,12 +233,22 @@ export function createMemoryMcpBackend(initialMaps: MemoryMapRecord[] = []): Loo
       store.set(id, rec);
       return { id, title, revision: 1 };
     },
-    async applyCommands(mapId, ops) {
+    async applyCommands(mapId, ops, options) {
       const rec = store.get(mapId);
       if (!rec) throw new Error(`Mind map "${mapId}" not found.`);
+      if (!Array.isArray(ops) || ops.length === 0 || ops.length > AI_LIMITS.MAX_SAFE_COMMANDS) {
+        throw new Error(`Expected 1–${AI_LIMITS.MAX_SAFE_COMMANDS} operations.`);
+      }
+      if (options?.baseRevision !== undefined && options.baseRevision !== rec.revision) {
+        throw new Error(`Revision mismatch: expected ${options.baseRevision}, current ${rec.revision}.`);
+      }
+      const targetSheetId = options?.sheetId ?? rec.document.activeSheetId;
+      if (!rec.document.sheets.some((s) => s.id === targetSheetId)) {
+        throw new Error(`Sheet "${targetSheetId}" not found in mind map "${mapId}".`);
+      }
       const parsedOps = ops.map((op) => AiSafeCommandSchema.parse(op));
       const adapter = new LocalImmerSyncAdapter(rec.document);
-      const report = applyAiCommandsDetailed(adapter, rec.document.activeSheetId, parsedOps, `mcp:${Date.now()}`, "en");
+      const report = applyAiCommandsDetailed(adapter, targetSheetId, parsedOps, `mcp:${Date.now()}`, "en");
       const nextDoc = adapter.getDocument();
       MindmapDocumentSchema.parse(nextDoc);
       rec.document = nextDoc;
@@ -235,6 +287,109 @@ export function createMemoryMcpBackend(initialMaps: MemoryMapRecord[] = []): Loo
   };
 }
 
+const MCP_STRUCTURE_SCHEMA = {
+  type: "string",
+  enum: ["mindmap", "logic", "org", "brace", "indented", "timeline", "fishbone", "treeTable", "matrix"],
+} as const;
+
+const MCP_PROPERTIES_SCHEMA = {
+  type: "array",
+  minItems: 1,
+  maxItems: 8,
+  description: "Structured TopicProperty[] (setProperties / addChildren): [{ key, value, kind? }].",
+  items: {
+    type: "object",
+    properties: {
+      key: { type: "string" },
+      value: { type: "string" },
+      kind: { type: "string", enum: ["text", "number", "score", "tag", "date"] },
+    },
+    required: ["key", "value"],
+  },
+} as const;
+
+const MCP_CITATION_ITEM_SCHEMA = {
+  type: "object",
+  properties: {
+    id: { type: "string" },
+    sourceName: { type: "string" },
+    sourceKind: { type: "string", enum: ["pdf", "web", "text", "search"] },
+    locator: { type: "string" },
+    quote: { type: "string" },
+    url: { type: "string" },
+    page: { type: "integer" },
+    paragraph: { type: "integer" },
+    firstLine: { type: "integer" },
+    lastLine: { type: "integer" },
+  },
+  required: ["id", "sourceName", "sourceKind"],
+} as const;
+
+const MCP_IMAGE_SCHEMA = {
+  type: "object",
+  properties: {
+    url: { type: "string", pattern: "^https://" },
+    sourceUrl: { type: "string" },
+    alt: { type: "string" },
+    pos: { type: "string", enum: ["top", "left", "right"] },
+  },
+  required: ["url"],
+} as const;
+
+const MCP_TASK_STATUS_SCHEMA = {
+  type: "string",
+  enum: ["todo", "in_progress", "done", "blocked"],
+} as const;
+
+const MCP_TASK_SCHEMA = {
+  anyOf: [
+    MCP_TASK_STATUS_SCHEMA,
+    {
+      type: "object",
+      properties: {
+        status: MCP_TASK_STATUS_SCHEMA,
+        priority: { type: "integer", minimum: 1, maximum: 4 },
+        owner: { type: "string" },
+        startDate: { type: "string" },
+        dueDate: { type: "string" },
+        progress: { type: "integer", minimum: 0, maximum: 100 },
+      },
+      required: ["status"],
+    },
+  ],
+} as const;
+
+function buildMcpChildItemSchema(depth: number): Record<string, unknown> {
+  const properties: Record<string, unknown> = {
+    title: { type: "string" },
+    subtitle: { type: "string" },
+    structure: MCP_STRUCTURE_SCHEMA,
+    labels: { type: "array", maxItems: 3, items: { type: "string" } },
+    markers: { type: "array", maxItems: 4, items: { type: "string" } },
+    note: { type: "string" },
+    callout: { type: "string" },
+    edgeLabel: { type: "string" },
+    properties: MCP_PROPERTIES_SCHEMA,
+    task: MCP_TASK_SCHEMA,
+    image: MCP_IMAGE_SCHEMA,
+    origin: { type: "string", enum: ["source", "ai", "human"] },
+    citations: { type: "array", maxItems: 6, items: MCP_CITATION_ITEM_SCHEMA },
+  };
+  if (depth < 2) {
+    properties.children = {
+      type: "array",
+      maxItems: 8,
+      description: "Nested child items (up to 2 nested levels of 8 children each).",
+      items: buildMcpChildItemSchema(depth + 1),
+    };
+  }
+  return {
+    type: "object",
+    properties,
+    required: ["title"],
+  };
+}
+
 export const LOOMIND_MCP_TOOLS = [
   {
     name: "loomind_list_maps",
@@ -248,6 +403,7 @@ export const LOOMIND_MCP_TOOLS = [
       type: "object",
       properties: {
         mapId: { type: "string", description: "Target mind map UUID." },
+        sheetId: { type: "string", description: "Optional sheet ID (defaults to activeSheetId)." },
         includeDocument: { type: "boolean", description: "Optional: include document JSON (with inline base64 asset data stripped)." },
       },
       required: ["mapId"],
@@ -261,25 +417,25 @@ export const LOOMIND_MCP_TOOLS = [
       properties: {
         title: { type: "string", description: "Central topic and map title." },
         outlineMarkdown: { type: "string", description: "Optional Markdown bullet/heading outline to build branches." },
-        structure: {
-          type: "string",
-          enum: ["mindmap", "logic", "org", "brace", "indented", "timeline", "fishbone", "treeTable", "matrix"],
-        },
+        structure: MCP_STRUCTURE_SCHEMA,
       },
       required: ["title"],
     },
   },
   {
     name: "loomind_apply_commands",
-    description: "Apply structured incremental edits (addChildren, setTitle, setNote, setSummary, setBoundary, setProvenance, setProperties, setStyle, arrangeRootBranches) to an existing Loomind mind map.",
+    description: "Apply structured incremental edits (addChildren, setTitle, setNote, setSummary, setBoundary, setProvenance, setProperties, setStyle, arrangeRootBranches, setBranchStructure, setImage) to an existing Loomind mind map.",
     inputSchema: {
       type: "object",
       properties: {
         mapId: { type: "string", minLength: 1, description: "Target mind map UUID." },
+        baseRevision: { type: "integer", minimum: 1, description: "Optional optimistic concurrency revision (sent as If-Match header to remote API)." },
+        sheetId: { type: "string", minLength: 1, description: "Optional sheet ID (defaults to activeSheetId)." },
         ops: {
           type: "array",
           minItems: 1,
-          description: "Array of Loomind AiSafeCommand operations discriminated by `kind`.",
+          maxItems: AI_LIMITS.MAX_SAFE_COMMANDS,
+          description: "Array of Loomind AiSafeCommand operations discriminated by `kind` (max 24 ops per batch).",
           items: {
             type: "object",
             properties: {
@@ -295,6 +451,8 @@ export const LOOMIND_MCP_TOOLS = [
                   "setProperties",
                   "setStyle",
                   "arrangeRootBranches",
+                  "setBranchStructure",
+                  "setImage",
                 ],
                 description: "Operation discriminator.",
               },
@@ -302,44 +460,20 @@ export const LOOMIND_MCP_TOOLS = [
               title: { type: "string", description: "Topic, summary, or boundary title (setTitle, setSummary, setBoundary)." },
               items: {
                 type: "array",
-                description: "Child items to add (addChildren): [{ title, subtitle?, labels?, markers?, note?, callout?, edgeLabel?, properties?, task?, origin?, citations? }].",
-                items: {
-                  type: "object",
-                  properties: {
-                    title: { type: "string" },
-                    subtitle: { type: "string" },
-                    labels: { type: "array", items: { type: "string" } },
-                    markers: { type: "array", items: { type: "string" } },
-                    note: { type: "string" },
-                    callout: { type: "string" },
-                    edgeLabel: { type: "string" },
-                    task: { type: "string", enum: ["todo", "in_progress", "done", "blocked"] },
-                    origin: { type: "string", enum: ["source", "ai", "human"] },
-                  },
-                  required: ["title"],
-                },
+                minItems: 1,
+                maxItems: 10,
+                description: "Child items to add (addChildren): [{ title, subtitle?, structure?, labels?, markers?, note?, callout?, edgeLabel?, properties?, task?, image?, origin?, citations?, children? }].",
+                items: buildMcpChildItemSchema(0),
               },
               markdown: { type: "string", description: "Markdown note body (setNote)." },
               note: { type: "string", description: "Optional note (setSummary)." },
+              image: { ...MCP_IMAGE_SCHEMA, description: "External HTTPS image attachment (setImage)." },
               origin: { type: "string", enum: ["source", "ai", "human"], description: "Provenance origin (setProvenance)." },
-              citations: { type: "array", items: { type: "object" }, description: "TopicCitation[] (setProvenance)." },
-              properties: {
-                type: "array",
-                description: "Structured TopicProperty[] (setProperties): [{ key, value, kind? }].",
-                items: {
-                  type: "object",
-                  properties: {
-                    key: { type: "string" },
-                    value: { type: "string" },
-                    kind: { type: "string", enum: ["text", "number", "score", "tag", "date"] },
-                  },
-                  required: ["key", "value"],
-                },
-              },
+              citations: { type: "array", maxItems: 12, items: MCP_CITATION_ITEM_SCHEMA, description: "TopicCitation[] (setProvenance)." },
+              properties: MCP_PROPERTIES_SCHEMA,
               structure: {
-                type: "string",
-                enum: ["mindmap", "logic", "org", "brace", "indented", "timeline", "fishbone", "treeTable", "matrix"],
-                description: "Sheet layout structure (setStyle).",
+                ...MCP_STRUCTURE_SCHEMA,
+                description: "Layout structure (setStyle or setBranchStructure).",
               },
               skeletonId: {
                 type: "string",
@@ -502,25 +636,25 @@ export class LoomindMcpServer {
         return this.backend.listMaps();
       case "loomind_read_map": {
         const mapId = assertNonEmptyString(args.mapId, "mapId");
-        const data = await this.backend.readMap(mapId);
+        const sheetId = typeof args.sheetId === "string" && args.sheetId.trim() ? args.sheetId.trim() : undefined;
+        const data = await this.backend.readMap(mapId, sheetId ? { sheetId } : undefined);
         const assetCount = data.document?.assets ? Object.keys(data.document.assets).length : 0;
-        if (args.includeDocument === true && data.document) {
-          return {
-            id: data.id,
-            title: data.title,
-            revision: data.revision,
-            outline: data.outline,
-            assetCount,
-            document: stripInlineAssetsFromDocument(data.document),
-          };
-        }
-        return {
+        const baseResult = {
           id: data.id,
           title: data.title,
           revision: data.revision,
+          ...(data.sheetId ? { sheetId: data.sheetId } : {}),
+          ...(data.sheets ? { sheets: data.sheets } : {}),
           outline: data.outline,
           assetCount,
         };
+        if (args.includeDocument === true && data.document) {
+          return {
+            ...baseResult,
+            document: stripInlineAssetsFromDocument(data.document),
+          };
+        }
+        return baseResult;
       }
       case "loomind_create_map": {
         let structure: MindmapStructure | undefined;
@@ -542,6 +676,20 @@ export class LoomindMcpServer {
         if (!Array.isArray(args.ops) || args.ops.length === 0) {
           throw new Error("Invalid ops: must be a non-empty array of AiSafeCommand operations.");
         }
+        if (args.ops.length > AI_LIMITS.MAX_SAFE_COMMANDS) {
+          throw new Error(`Invalid ops: batch exceeds maximum of ${AI_LIMITS.MAX_SAFE_COMMANDS} operations.`);
+        }
+        let baseRevision: number | undefined;
+        if (args.baseRevision !== undefined) {
+          if (typeof args.baseRevision !== "number" || !Number.isSafeInteger(args.baseRevision) || args.baseRevision < 1) {
+            throw new Error(`Invalid baseRevision: expected a positive integer, got ${String(args.baseRevision)}.`);
+          }
+          baseRevision = args.baseRevision;
+        }
+        let sheetId: string | undefined;
+        if (args.sheetId !== undefined) {
+          sheetId = assertNonEmptyString(args.sheetId, "sheetId");
+        }
         const validatedOps: AiSafeCommand[] = [];
         for (let i = 0; i < args.ops.length; i += 1) {
           const parsed = AiSafeCommandSchema.safeParse(args.ops[i]);
@@ -552,7 +700,13 @@ export class LoomindMcpServer {
           }
           validatedOps.push(parsed.data);
         }
-        return this.backend.applyCommands(mapId, validatedOps);
+        const applyOpts: McpApplyCommandsOptions | undefined =
+          baseRevision !== undefined || sheetId !== undefined
+            ? { ...(baseRevision !== undefined ? { baseRevision } : {}), ...(sheetId !== undefined ? { sheetId } : {}) }
+            : undefined;
+        return applyOpts
+          ? this.backend.applyCommands(mapId, validatedOps, applyOpts)
+          : this.backend.applyCommands(mapId, validatedOps);
       }
       case "loomind_export_brief": {
         const mapId = assertNonEmptyString(args.mapId, "mapId");

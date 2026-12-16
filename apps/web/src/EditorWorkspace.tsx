@@ -32,7 +32,6 @@ import { knowledgeKey, KnowledgePager, useKnowledgePages } from "./KnowledgePage
 import { lazyWithChunkRecovery } from "./chunk-recovery.js";
 import { NotificationInbox } from "./NotificationInbox.js";
 import { PresenceBar } from "./PresenceBar.js";
-import { ReadOnlyMap } from "./ReadOnlyMap.js";
 import { NodeReview } from "./NodeReview.js";
 import { createMapAiChatPersistence } from "./drafts/ai-chat.js";
 import { createProposalRecoveryPersistence } from "./sources/proposal-recovery.js";
@@ -44,6 +43,7 @@ import type { DecisionPilotJournal } from "./sources/pilot-journal.js";
 import { createSourceTaskPersistence } from "./sources/storage.js";
 import { SourceTaskDialog } from "./sources/SourceTaskDialog.js";
 import { LiveDraft } from "./drafts/live-draft.js";
+import { shouldMountEditableEditor } from "./drafts/editor-mount-gate.js";
 import { mapTitle, type MapAccess, type MindmapSummary } from "./drafts/shared.js";
 import { DEFAULT_STORAGE, DraftWorkspace, type SyncState } from "./drafts/workspace.js";
 import { getWebMessages, useI18n } from "./i18n.js";
@@ -52,6 +52,9 @@ import { navigate } from "./navigation.js";
 import { loadMapState } from "./persistence.js";
 import type { UiTheme } from "./ui.js";
 
+const ReadOnlyMap = lazyWithChunkRecovery(() =>
+  import("./ReadOnlyMap.js").then(({ ReadOnlyMap }) => ({ default: ReadOnlyMap })),
+);
 const VersionHistoryDialog = lazyWithChunkRecovery(() =>
   import("./VersionHistoryDialog.js").then(({ VersionHistoryDialog }) => ({ default: VersionHistoryDialog })),
 );
@@ -692,7 +695,18 @@ function EditableEditor({
     }
   }, [onDuplicate, duplicating, t.mapList.duplicateError]);
 
-  if (!initial || !editorAdapter || (!consumedInitialRequest.current && payloadOnce.current && !workspaceReady)) {
+  if (
+    !initial ||
+    !editorAdapter ||
+    !shouldMountEditableEditor({
+      hasInitial: Boolean(initial),
+      hasEditorAdapter: Boolean(editorAdapter),
+      consumedInitialRequest: consumedInitialRequest.current,
+      initialPayload: payloadOnce.current,
+      workspaceReady,
+      localOnly: map.localOnly,
+    })
+  ) {
     return <div className="lm-loading">{t.common.openingMap}</div>;
   }
 
@@ -1103,8 +1117,9 @@ function ViewerEditor({
   const chatPersistence = useMemo(() => createMapAiChatPersistence(owner, map.id, true), [owner, map.id]);
 
   return (
-    <ReadOnlyMap
-      id={map.id}
+    <Suspense fallback={<div className="lm-loading">{t.editorWorkspace.loadingShared}</div>}>
+      <ReadOnlyMap
+        id={map.id}
       access={{ owner }}
       theme={theme}
       leftPanel={leftPanel}
@@ -1192,6 +1207,7 @@ function ViewerEditor({
         target={activityOpen ? { type: "mindmap", id: map.id, name: map.title } : null}
         onClose={() => setActivityOpen(false)}
       />
-    </ReadOnlyMap>
+      </ReadOnlyMap>
+    </Suspense>
   );
 }

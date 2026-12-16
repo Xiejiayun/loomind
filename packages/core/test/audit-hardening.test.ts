@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { strToU8, zipSync } from "fflate";
 import {
   applyMindmapCommand,
+  compileSmartPitchDeck,
   createDocument,
   createRichText,
   createSheet,
@@ -401,5 +402,263 @@ describe("Core audit hardening regressions", () => {
     const inlineOnly = structuredClone(doc);
     delete inlineOnly.sheets[0].rootTopic.children[1].image;
     expect(getExportFidelityReport(inlineOnly, "png", "en").lossless).toBe(true);
+  });
+
+  it("validates IDs in doc/replaceSheetRoot and summary/upsert updates, and cascades cleanup/GC on replaced summary subtrees", () => {
+    const base = createDocument([
+      createSheet(
+        "s1",
+        "Map",
+        createTopic("root", "Root", {
+          children: [createTopic("c1", "Child 1"), createTopic("c2", "Child 2")],
+        }),
+        {
+          floatingTopics: [createTopic("f1", "Floating", { floatingPos: { x: 40, y: 40 } })],
+        },
+      ),
+    ]);
+
+    // Delete c2 so "c2" enters doc.deletedIds
+    const afterDel = applyMindmapCommand(base, { type: "topic/delete", sheetId: "s1", topicIds: ["c2"] }).nextDoc;
+    expect(afterDel.deletedIds).toContain("c2");
+
+    // 1. doc/replaceSheetRoot rejects invalid ID format, internal duplicates, floating collision, and deletedIds reuse
+    expect(
+      applyMindmapCommand(afterDel, {
+        type: "doc/replaceSheetRoot",
+        sheetId: "s1",
+        rootTopic: createTopic("bad id!", "Bad"),
+      }).rejected?.code,
+    ).toBe("INVALID_COMMAND");
+
+    expect(
+      applyMindmapCommand(afterDel, {
+        type: "doc/replaceSheetRoot",
+        sheetId: "s1",
+        rootTopic: createTopic("root", "Root", {
+          children: [createTopic("dup", "A"), createTopic("dup", "B")],
+        }),
+      }).rejected?.code,
+    ).toBe("INVALID_COMMAND");
+
+    expect(
+      applyMindmapCommand(afterDel, {
+        type: "doc/replaceSheetRoot",
+        sheetId: "s1",
+        rootTopic: createTopic("root", "Root", {
+          children: [createTopic("f1", "Collides with floating")],
+        }),
+      }).rejected?.code,
+    ).toBe("INVALID_COMMAND");
+
+    expect(
+      applyMindmapCommand(afterDel, {
+        type: "doc/replaceSheetRoot",
+        sheetId: "s1",
+        rootTopic: createTopic("root", "Root", {
+          children: [createTopic("c2", "Reuses deleted tombstone")],
+        }),
+      }).rejected?.code,
+    ).toBe("INVALID_COMMAND");
+
+    // Preserving existing root/child IDs in doc/replaceSheetRoot succeeds cleanly
+    const validReplace = applyMindmapCommand(afterDel, {
+      type: "doc/replaceSheetRoot",
+      sheetId: "s1",
+      rootTopic: createTopic("root", "Updated Root", {
+        children: [createTopic("c1", "Kept Child 1"), createTopic("c3", "Fresh Child 3")],
+      }),
+    });
+    expect(validReplace.rejected).toBeUndefined();
+    expect(validateDocumentInvariants(validReplace.nextDoc)).toEqual([]);
+
+    // 2. summary/upsert update branch validates new IDs and runs cascadeCleanup + gcUnreferencedAssets
+    const pngBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    const sumAsset = {
+      resourceId: "img-sum-only",
+      mimeType: "image/png" as const,
+      width: 16,
+      height: 16,
+      sha256: "f".repeat(64),
+      dataBase64: pngBase64,
+    };
+    let cur = applyMindmapCommand(validReplace.nextDoc, {
+      type: "summary/upsert",
+      sheetId: "s1",
+      summary: {
+        id: "sum-1",
+        parentId: "root",
+        startIndex: 0,
+        endIndex: 1,
+        brace: "curly",
+        topic: createTopic("sum-t-old", "Old Summary", {
+          callout: { id: "sum-co-old", title: createRichText("Note") },
+        }),
+      },
+    }).nextDoc;
+    cur = applyMindmapCommand(cur, {
+      type: "topic/setImage",
+      sheetId: "s1",
+      topicId: "sum-t-old",
+      image: { resourceId: "img-sum-only", width: 16, height: 16, pos: "top" },
+      asset: sumAsset,
+    }).nextDoc;
+    cur = applyMindmapCommand(cur, {
+      type: "relationship/upsert",
+      sheetId: "s1",
+      relationship: { id: "rel-to-sum", fromId: "c1", toId: "sum-t-old" },
+    }).nextDoc;
+    expect(cur.assets["img-sum-only"]).toBeDefined();
+    expect(cur.sheets[0].relationships).toHaveLength(1);
+
+    // Reject summary update whose new subtree collides with an existing ID or deleted tombstone
+    expect(
+      applyMindmapCommand(cur, {
+        type: "summary/upsert",
+        sheetId: "s1",
+        summary: {
+          id: "sum-1",
+          parentId: "root",
+          startIndex: 0,
+          endIndex: 1,
+          brace: "curly",
+          topic: createTopic("c1", "Collides with c1"),
+        },
+      }).rejected?.code,
+    ).toBe("INVALID_COMMAND");
+
+    // Valid summary topic replacement tombstones vanished IDs, drops dangling relationships, and GCs orphaned assets
+    const updatedSum = applyMindmapCommand(cur, {
+      type: "summary/upsert",
+      sheetId: "s1",
+      summary: {
+        id: "sum-1",
+        parentId: "root",
+        startIndex: 0,
+        endIndex: 1,
+        brace: "bracket",
+        topic: createTopic("sum-t-new", "New Summary"),
+      },
+    });
+    expect(updatedSum.rejected).toBeUndefined();
+    expect(updatedSum.nextDoc.deletedIds).toEqual(expect.arrayContaining(["sum-t-old", "sum-co-old", "rel-to-sum"]));
+    expect(updatedSum.nextDoc.sheets[0].relationships).toHaveLength(0);
+    expect(updatedSum.nextDoc.assets["img-sum-only"]).toBeUndefined();
+    expect(validateDocumentInvariants(updatedSum.nextDoc)).toEqual([]);
+  });
+
+  it("round-trips Pitch-only inline assets through XMind, validates cards.items[].imageResourceId in backup, and renders semantic relationships + stickers in SVG", () => {
+    const pngBytes = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64");
+    const pngBase64 = pngBytes.toString("base64");
+    const doc = createDocument([
+      createSheet(
+        "s1",
+        "Pitch & SVG",
+        createTopic("root", "Architecture", {
+          stickerId: "rocket",
+          labels: ["Core", "2026"],
+          properties: [{ key: "SLA", value: "99.99%" }],
+          equation: { latex: "E = mc^2" },
+          children: [createTopic("b1", "Compute"), createTopic("b2", "Storage")],
+        }),
+        {
+          relationships: [
+            { id: "rel-sem-only", fromId: "b1", toId: "b2", semanticKind: "blocks" },
+            { id: "rel-sem-titled", fromId: "b2", toId: "b1", semanticKind: "supports", title: "cache" },
+          ],
+        },
+      ),
+    ]);
+    const compiledDeck = compileSmartPitchDeck(doc, { locale: "en" });
+    compiledDeck.slides[0].blocks.push(
+      {
+        kind: "visual-media",
+        id: "vm-hero",
+        mediaKind: "image",
+        resourceId: "pitch-hero-img",
+        caption: { text: "Hero", epistemic: "source", sourceRefs: [{ topicId: "root" }] },
+      },
+      {
+        kind: "cards",
+        id: "cards-hero",
+        items: [
+          {
+            id: "card-1",
+            title: "Card A",
+            body: { text: "Body A", epistemic: "source", sourceRefs: [{ topicId: "b1" }] },
+            imageResourceId: "pitch-card-img",
+          },
+        ],
+      },
+    );
+    doc.sheets[0].pitchDeck = compiledDeck;
+    doc.assets["pitch-hero-img"] = {
+      resourceId: "pitch-hero-img",
+      mimeType: "image/png",
+      width: 64,
+      height: 48,
+      sha256: "1".repeat(64),
+      dataBase64: pngBase64,
+    };
+    doc.assets["pitch-card-img"] = {
+      resourceId: "pitch-card-img",
+      mimeType: "image/png",
+      width: 48,
+      height: 48,
+      sha256: "2".repeat(64),
+      dataBase64: pngBase64,
+    };
+    expect(MindmapDocumentSchema.safeParse(doc).success).toBe(true);
+
+    // XMind export + import preserves Pitch-only inline assets losslessly
+    const xmindBytes = exportToXMind(doc);
+    const roundTripped = importFromXMind(xmindBytes);
+    expect(roundTripped.assets["pitch-hero-img"]?.dataBase64).toBe(pngBase64);
+    expect(roundTripped.assets["pitch-card-img"]?.dataBase64).toBe(pngBase64);
+
+    // SVG serializer renders untitled semanticKind badge, prefixed semanticKind · title badge, and sticker emoji
+    const svg = serializeToSvg(doc);
+    expect(svg).toContain(">blocks</text>");
+    expect(svg).toContain(">supports · cache</text>");
+    expect(svg).toContain('data-badge="sticker"');
+    expect(svg).toContain("🚀");
+
+    // Fishbone + hybrid subtree placement parity & incremental layout with edgeLabels
+    const hybridDoc = createDocument([
+      createSheet(
+        "s-fish",
+        "Fishbone",
+        createTopic("f-root", "Effect", {
+          children: [
+            createTopic("rib-1", "People", {
+              edgeLabel: "factor",
+              children: [
+                createTopic("sub-1", "Training", {
+                  edgeLabel: "cause",
+                  children: [createTopic("leaf-1", "Onboarding")],
+                }),
+              ],
+            }),
+            createTopic("rib-2", "Process", {
+              children: [createTopic("sub-2", "Review")],
+            }),
+          ],
+        }),
+        { structure: "fishbone" },
+      ),
+    ]);
+    const engine = new LayoutEngine();
+    const layout1 = engine.compute(hybridDoc, "s-fish");
+    expect(layout1.nodes.size).toBe(6);
+    const styledHybrid = applyMindmapCommand(hybridDoc, {
+      type: "topic/setStyle",
+      sheetId: "s-fish",
+      topicIds: ["leaf-1"],
+      style: { fillColor: "#DBEAFEFF" },
+    });
+    const incHybrid = engine.compute(styledHybrid.nextDoc, "s-fish", { dirtyTopicIds: styledHybrid.dirtyTopicIds });
+    const freshHybrid = new LayoutEngine().compute(styledHybrid.nextDoc, "s-fish");
+    expect(incHybrid.nodes.get("leaf-1")).toEqual(freshHybrid.nodes.get("leaf-1"));
+    expect(incHybrid.edges).toBe(layout1.edges);
   });
 });

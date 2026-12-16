@@ -34,8 +34,8 @@ import { acceptAiProposalsWithRecovery, type AiProposalRecoveryPersistence, type
 import { ProposalRecoveryDialog } from "./chrome/ProposalRecoveryDialog.js";
 import { HybridCanvas } from "./canvas/HybridCanvas.js";
 import { Minimap } from "./canvas/Minimap.js";
-import { collectMapPitchContext, filterProposalSelectedChildren } from "./chrome/ai-intent-helpers.js";
-import { AiChatPanel, type QueuedAiRequest } from "./chrome/AiChatPanel.js";
+import { collectMapPitchContext, filterProposalSelectedChildren, type MapPitchSourceContext } from "./chrome/ai-intent-helpers.js";
+import type { AiChatPanelProps, QueuedAiRequest } from "./chrome/AiChatPanel.js";
 import { CanvasDock } from "./chrome/CanvasDock.js";
 import { ContextMenu } from "./chrome/ContextMenu.js";
 import { EvidenceDrawer } from "./chrome/EvidenceDrawer.js";
@@ -44,11 +44,10 @@ import { captureDecisionBriefSnapshot, type SavedDocumentRevisionResolver } from
 import { resolveEditorGlobalShortcut } from "./chrome/editor-shortcuts.js";
 import { findTopicsInSheet } from "./chrome/find-replace.js";
 import { FindReplaceBar } from "./chrome/FindReplaceBar.js";
-import { FormatPanel } from "./chrome/FormatPanel.js";
 import { resolveInitialLeftPanel, type LeftPanelMode } from "./chrome/left-panel.js";
 import { SheetBar } from "./chrome/SheetBar.js";
 import { ShortcutsHelp } from "./chrome/ShortcutsHelp.js";
-import { TopicRichEditorDialog, type TopicInlineEditorModalState } from "./chrome/TopicRichEditorDialog.js";
+import type { TopicInlineEditorModalState, TopicRichEditorDialogProps } from "./chrome/TopicRichEditorDialog.js";
 import { TopToolbar } from "./chrome/TopToolbar.js";
 import { MindmapStoreContext, useMindmapStore, useMindmapStoreApi } from "./context.js";
 import { EditorErrorBoundary } from "./EditorErrorBoundary.js";
@@ -56,6 +55,23 @@ import { useEditorI18n } from "./i18n.js";
 import { createRetryableLazy } from "./lazy-component.js";
 import type { OutlinerViewProps } from "./outline/OutlinerView.js";
 import { createReadOnlyGuardAdapter } from "./readonly-adapter.js";
+
+const LazyAiChatPanel: React.FC<AiChatPanelProps> = createRetryableLazy(
+  () => import("./chrome/AiChatPanel.js").then(({ AiChatPanel }) => AiChatPanel),
+  { displayName: "LazyAiChatPanel" },
+);
+const LazyFormatPanel: React.FC<{ isDark: boolean }> = createRetryableLazy(
+  () => import("./chrome/FormatPanel.js").then(({ FormatPanel }) => FormatPanel),
+  { displayName: "LazyFormatPanel" },
+);
+const LazyTopicRichEditorDialog: React.FC<TopicRichEditorDialogProps> = createRetryableLazy(
+  () => import("./chrome/TopicRichEditorDialog.js").then(({ TopicRichEditorDialog }) => TopicRichEditorDialog),
+  { displayName: "LazyTopicRichEditorDialog" },
+);
+const EMPTY_PITCH_SOURCE_CONTEXT: MapPitchSourceContext = {
+  sourcePassages: undefined,
+  researchContextNotes: undefined,
+};
 
 const LazyCommandK = createRetryableLazy(
   () => import("./chrome/CommandK.js").then(({ CommandK }) => CommandK),
@@ -317,6 +333,14 @@ const MindmapEditorInner: React.FC<
     active: false,
     mode: null,
   });
+  const handleAiStreamingChange = useCallback(
+    (next: { active: boolean; mode: "full" | "branch" | null }) => {
+      setAiStreaming((prev) =>
+        prev.active === next.active && prev.mode === next.mode ? prev : next,
+      );
+    },
+    [],
+  );
   useEffect(() => {
     onAiStreamingActiveChange?.(aiStreaming.active);
   }, [aiStreaming.active, onAiStreamingActiveChange]);
@@ -479,21 +503,29 @@ const MindmapEditorInner: React.FC<
   }, [pitchMode, aiMessages.length, chatPersistence]);
 
   const pitchSourceContext = useMemo(
-    () => collectMapPitchContext(aiMessages, initialAiPayload?.sourcePassages),
-    [aiMessages, initialAiPayload?.sourcePassages],
+    () =>
+      pitchMode
+        ? collectMapPitchContext(aiMessages, initialAiPayload?.sourcePassages)
+        : EMPTY_PITCH_SOURCE_CONTEXT,
+    [pitchMode, aiMessages, initialAiPayload?.sourcePassages],
   );
 
   const [evidenceTopicId, setEvidenceTopicId] = useState<string | null>(null);
   const adapter = useMindmapStore((s) => s.adapter);
   const evidenceTopic = evidenceTopicId ? findTopicLocation(activeSheet, evidenceTopicId)?.topic ?? null : null;
   const evidenceState = useMemo(() => evidenceTopic ? getTopicEvidenceState(activeSheet, evidenceTopic.id) : undefined, [activeSheet, evidenceTopic]);
+  const hasEvidenceTopics = useMemo(() => {
+    for (const topic of collectAllTopics(activeSheet).values()) {
+      if (topic.provenance?.evidenceBinding?.sources?.length) return true;
+    }
+    return false;
+  }, [activeSheet]);
   const sourceTaskRestoreRequired = useMemo(() => {
     const marker = activeSheet.sourceTask;
     if (marker) return !sourceSession || marker.taskId !== sourceSession.task.taskId ||
       marker.selectionHash !== sourceSession.task.selectionHash || marker.mode !== sourceSession.task.mode;
-    return !sourceSession && (aiMessages.some((message) => message.sourceTaskId) ||
-      [...collectAllTopics(activeSheet).values()].some((topic) => Boolean(topic.provenance?.evidenceBinding?.sources?.length)));
-  }, [activeSheet, aiMessages, sourceSession]);
+    return !sourceSession && (aiMessages.some((message) => message.sourceTaskId) || hasEvidenceTopics);
+  }, [activeSheet.sourceTask, aiMessages, hasEvidenceTopics, sourceSession]);
 
   const handleAddProposals = useCallback((items: AiProposalItem[]) => {
     setPendingProposals((prev) => {
@@ -676,14 +708,14 @@ const MindmapEditorInner: React.FC<
     [fileAction, chromeTheme, activeSheet, doc, drillRootId, layout],
   );
 
-  const toggleAiPanel = () => {
+  const toggleAiPanel = useCallback(() => {
     if (!canOpenAiPanel) return;
     if (zenMode) setZenMode(false);
     if (formatCoversLeft) setFormatPanelOpen(false);
     setLeftPanel((prev) => (prev === "ai" && !formatCoversLeft && !zenMode ? "none" : "ai"));
-  };
+  }, [canOpenAiPanel, zenMode, setZenMode, formatCoversLeft, setFormatPanelOpen, setLeftPanel]);
 
-  const toggleOutlineSidebar = () => {
+  const toggleOutlineSidebar = useCallback(() => {
     if (formatCoversLeft) setFormatPanelOpen(false);
     if (viewMode === "outline") {
       setViewMode("canvas");
@@ -691,12 +723,12 @@ const MindmapEditorInner: React.FC<
       return;
     }
     setLeftPanel((prev) => (prev === "outline" && !formatCoversLeft ? "none" : "outline"));
-  };
+  }, [formatCoversLeft, setFormatPanelOpen, viewMode, setViewMode, setLeftPanel]);
 
-  const toggleFormatPanel = () => {
+  const toggleFormatPanel = useCallback(() => {
     if (readOnly || viewMode !== "canvas") return;
     setFormatPanelOpen(!formatPanelOpen);
-  };
+  }, [readOnly, viewMode, setFormatPanelOpen, formatPanelOpen]);
 
   const openAiChat = useCallback(
     (request: QueuedAiRequest = { type: "focus" }) => {
@@ -1003,10 +1035,96 @@ const MindmapEditorInner: React.FC<
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [zenMode, pitchMode, connectSourceId, contextMenu, cmdkOpen, findOpen, evidenceTopicId, formatPanelOpen, formatCoversLeft, canOpenAiPanel, readOnly, viewMode]);
 
+  const handleStartConnectRelationship = useCallback((tid: string) => {
+    setConnectSourceId(tid);
+  }, []);
+  const handleOpenEquationModal = useCallback((tid: string) => {
+    setRichEditorModal({ kind: "equation", topicId: tid });
+  }, []);
+  const handleOpenHyperlinkModal = useCallback((tid: string) => {
+    setRichEditorModal({ kind: "hyperlink", topicId: tid });
+  }, []);
+  const handleCloseRichEditorModal = useCallback(() => {
+    setRichEditorModal(null);
+  }, []);
+  const handleOpenImport = useCallback(() => {
+    setFileAction("import");
+  }, []);
+  const handleOpenExport = useCallback(() => {
+    setFileAction("export");
+  }, []);
+  const handleOpenDecisionBrief = useCallback(() => {
+    setDeliverySnapshot(
+      captureDecisionBriefSnapshot(
+        adapter.getDocument(),
+        { mapId: mapId ?? sourceSession?.task.mapId },
+        getSavedDocumentRevision,
+      ),
+    );
+  }, [adapter, mapId, sourceSession?.task.mapId, getSavedDocumentRevision]);
+  const handleOpenProposalRecovery = useCallback(() => {
+    setRecoveryOpen(true);
+  }, []);
+  const handleToggleMobileAiSheetHeight = useCallback(() => {
+    setMobileAiSheetHeight((prev) => (prev === "half" ? "full" : "half"));
+  }, []);
+  const handleCloseLeftPanel = useCallback(() => {
+    setLeftPanel("none");
+  }, [setLeftPanel]);
+  const handleConfigureSources = useMemo(
+    () =>
+      onRequestSourceTask
+        ? () => {
+            void onRequestSourceTask()
+              .then((session) => {
+                if (!session) return;
+                changeSourceSession(session, true);
+              })
+              .catch(() => setSourceError(true));
+          }
+        : undefined,
+    [onRequestSourceTask, changeSourceSession],
+  );
+  const queuedAiRequestRef = useRef(queuedAiRequest);
+  queuedAiRequestRef.current = queuedAiRequest;
+  const initialAiPayloadRef = useRef(initialAiPayload);
+  initialAiPayloadRef.current = initialAiPayload;
+  const initialAiPromptRef = useRef(initialAiPrompt);
+  initialAiPromptRef.current = initialAiPrompt;
+  const onInitialAiRequestConsumedRef = useRef(onInitialAiRequestConsumed);
+  onInitialAiRequestConsumedRef.current = onInitialAiRequestConsumed;
+  const handleConsumeQueuedRequest = useCallback(() => {
+    const req = queuedAiRequestRef.current;
+    if (
+      req?.type === "prompt" &&
+      (req.payload === initialAiPayloadRef.current || req.prompt === initialAiPromptRef.current)
+    ) {
+      onInitialAiRequestConsumedRef.current?.();
+    }
+    setQueuedAiRequest(undefined);
+  }, []);
+  const hasExtCam = externalCameraTarget != null;
+  const extCamX = externalCameraTarget?.x;
+  const extCamY = externalCameraTarget?.y;
+  const extCamScale = externalCameraTarget?.scale;
+  const extCamNonce = externalCameraTarget?.nonce;
+  const canvasExternalCameraTarget = useMemo(
+    () =>
+      hasExtCam && extCamX !== undefined && extCamY !== undefined && extCamScale !== undefined && extCamNonce !== undefined
+        ? {
+            x: extCamX,
+            y: extCamY,
+            scale: extCamScale,
+            nonce: extCamNonce,
+          }
+        : null,
+    [hasExtCam, extCamX, extCamY, extCamScale, extCamNonce],
+  );
   const showLeftSidebar = !zenMode && leftPanel !== "none" && !(leftPanel === "ai" && !canOpenAiPanel);
   const showAiPanelVisible = showLeftSidebar && leftPanel === "ai" && canOpenAiPanel && !formatCoversLeft;
   const keepAiPanelMounted = canOpenAiPanel && (showAiPanelVisible || aiStreaming.active);
   const showOutlinePanel = showLeftSidebar && leftPanel === "outline";
+  const showFormatPanel = !readOnly && viewMode === "canvas" && formatPanelOpen && !zenMode;
 
   return (
     <div
@@ -1023,10 +1141,10 @@ const MindmapEditorInner: React.FC<
         onToggleAi={canOpenAiPanel ? toggleAiPanel : undefined}
         onToggleOutlineSidebar={toggleOutlineSidebar}
         onToggleFormat={toggleFormatPanel}
-        onOpenImport={readOnly ? undefined : () => setFileAction("import")}
-        onOpenExport={() => setFileAction("export")}
-        onOpenDecisionBrief={() => setDeliverySnapshot(captureDecisionBriefSnapshot(adapter.getDocument(), { mapId: mapId ?? sourceSession?.task.mapId }, getSavedDocumentRevision))}
-        onOpenProposalRecovery={!readOnly && (proposalRecoveryPersistence || proposalRecovery.length > 0) ? () => setRecoveryOpen(true) : undefined}
+        onOpenImport={readOnly ? undefined : handleOpenImport}
+        onOpenExport={handleOpenExport}
+        onOpenDecisionBrief={handleOpenDecisionBrief}
+        onOpenProposalRecovery={!readOnly && (proposalRecoveryPersistence || proposalRecovery.length > 0) ? handleOpenProposalRecovery : undefined}
         proposalRecoveryCount={proposalRecovery.length}
       />
 
@@ -1052,7 +1170,7 @@ const MindmapEditorInner: React.FC<
             {keepAiPanelMounted && (
               <div className={showAiPanelVisible ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
                 <EditorErrorBoundary label={t.aiChat.ariaLabel}>
-                  <AiChatPanel
+                  <LazyAiChatPanel
                     open={showAiPanelVisible}
                     embedded
                     isDark={isDark}
@@ -1067,31 +1185,19 @@ const MindmapEditorInner: React.FC<
                     sourceError={sourceError}
                     sourceTaskRestoreRequired={sourceTaskRestoreRequired}
                     onSourceSessionChange={changeSourceSession}
-                    onConfigureSources={onRequestSourceTask ? () => {
-                      void onRequestSourceTask().then((session) => {
-                        if (!session) return;
-                        changeSourceSession(session, true);
-                      }).catch(() => setSourceError(true));
-                    } : undefined}
+                    onConfigureSources={handleConfigureSources}
                     readOnly={readOnly}
                     mobileSheetHeight={mobileAiSheetHeight}
-                    onToggleMobileSheetHeight={() =>
-                      setMobileAiSheetHeight((prev) => (prev === "half" ? "full" : "half"))
-                    }
-                    onAiStreamingChange={setAiStreaming}
+                    onToggleMobileSheetHeight={handleToggleMobileAiSheetHeight}
+                    onAiStreamingChange={handleAiStreamingChange}
                     onFocusTopic={focusTopicOnCanvas}
-                    onConsumeQueuedRequest={() => {
-                      if (queuedAiRequest?.type === "prompt" && (queuedAiRequest.payload === initialAiPayload || queuedAiRequest.prompt === initialAiPrompt)) {
-                        onInitialAiRequestConsumed?.();
-                      }
-                      setQueuedAiRequest(undefined);
-                    }}
+                    onConsumeQueuedRequest={handleConsumeQueuedRequest}
                     onMessagesChange={handleAiMessagesChange}
                     pendingProposals={pendingProposals}
                     onAddProposals={handleAddProposals}
                     onAcceptProposal={handleAcceptProposal}
                     onRejectProposal={handleRejectProposal}
-                    onClose={() => setLeftPanel("none")}
+                    onClose={handleCloseLeftPanel}
                   />
                 </EditorErrorBoundary>
               </div>
@@ -1103,7 +1209,7 @@ const MindmapEditorInner: React.FC<
                   isDark={isDark}
                   readOnly={readOnly}
                   onSelectTopic={focusTopicOnCanvas}
-                  onClose={() => setLeftPanel("none")}
+                  onClose={handleCloseLeftPanel}
                   onExpandFullscreen={() => {
                     setLeftPanel("none");
                     setFormatPanelOpen(false);
@@ -1147,16 +1253,7 @@ const MindmapEditorInner: React.FC<
                   onOpenContextMenu={handleOpenContextMenu}
                   onOpenAi={handleOpenAiDefault}
                   onViewportChange={handleHybridViewportChange}
-                  externalCameraTarget={
-                    externalCameraTarget
-                      ? {
-                          x: externalCameraTarget.x,
-                          y: externalCameraTarget.y,
-                          scale: externalCameraTarget.scale,
-                          nonce: externalCameraTarget.nonce,
-                        }
-                      : null
-                  }
+                  externalCameraTarget={canvasExternalCameraTarget}
                 />
               </EditorErrorBoundary>
               <FindReplaceBar
@@ -1180,10 +1277,10 @@ const MindmapEditorInner: React.FC<
               {!readOnly && (
                 <CanvasDock
                   isDark={isDark}
-                  onStartConnectRelationship={(tid) => setConnectSourceId(tid)}
-                  onOpenNoteEditor={(tid) => setRichEditorModal({ kind: "note", topicId: tid })}
-                  onOpenEquationEditor={(tid) => setRichEditorModal({ kind: "equation", topicId: tid })}
-                  onOpenHyperlinkEditor={(tid) => setRichEditorModal({ kind: "hyperlink", topicId: tid })}
+                  onStartConnectRelationship={handleStartConnectRelationship}
+                  onOpenNoteEditor={handleOpenNoteModal}
+                  onOpenEquationEditor={handleOpenEquationModal}
+                  onOpenHyperlinkEditor={handleOpenHyperlinkModal}
                 />
               )}
               <Minimap layout={layout} appearance={chromeTheme} viewportRef={viewportRef} />
@@ -1196,7 +1293,11 @@ const MindmapEditorInner: React.FC<
           )}
         </div>
 
-        {!readOnly && viewMode === "canvas" && <FormatPanel isDark={isDark} />}
+        {showFormatPanel && (
+          <EditorErrorBoundary label={t.toolbar.format}>
+            <LazyFormatPanel isDark={isDark} />
+          </EditorErrorBoundary>
+        )}
       </div>
 
       <SheetBar layout={layout} isDark={isDark} viewportRef={viewportRef} readOnly={readOnly} />
@@ -1213,20 +1314,22 @@ const MindmapEditorInner: React.FC<
         onClose={() => setContextMenu(null)}
         onOpenAiForTopic={readOnly ? undefined : (topicId) => openAiChat({ type: "focus", topicId })}
         onRunAiActionForTopic={readOnly ? undefined : handleRunTopicAiAction}
-        onEditNote={readOnly ? undefined : (topicId) => setRichEditorModal({ kind: "note", topicId })}
-        onEditHyperlink={readOnly ? undefined : (topicId) => setRichEditorModal({ kind: "hyperlink", topicId })}
-        onStartConnectRelationship={readOnly ? undefined : (topicId) => setConnectSourceId(topicId)}
+        onEditNote={readOnly ? undefined : handleOpenNoteModal}
+        onEditHyperlink={readOnly ? undefined : handleOpenHyperlinkModal}
+        onStartConnectRelationship={readOnly ? undefined : handleStartConnectRelationship}
       />
-      {!readOnly && (
-        <TopicRichEditorDialog
-          state={richEditorModal}
-          sheet={activeSheet}
-          isDark={isDark}
-          onSaveNote={handleSaveNote}
-          onSaveEquation={handleSaveEquation}
-          onSaveHref={handleSaveHref}
-          onClose={() => setRichEditorModal(null)}
-        />
+      {!readOnly && richEditorModal !== null && (
+        <EditorErrorBoundary overlay onClose={handleCloseRichEditorModal}>
+          <LazyTopicRichEditorDialog
+            state={richEditorModal}
+            sheet={activeSheet}
+            isDark={isDark}
+            onSaveNote={handleSaveNote}
+            onSaveEquation={handleSaveEquation}
+            onSaveHref={handleSaveHref}
+            onClose={handleCloseRichEditorModal}
+          />
+        </EditorErrorBoundary>
       )}
       {fileAction === "import" && !readOnly && (
         <EditorErrorBoundary

@@ -19,7 +19,7 @@ export type TopicInlineEditorModalState =
   | { kind: "equation"; topicId: string }
   | { kind: "hyperlink"; topicId: string };
 
-export const TopicRichEditorDialog: React.FC<{
+export interface TopicRichEditorDialogProps {
   state: TopicInlineEditorModalState | null;
   sheet: MindmapSheet;
   isDark: boolean;
@@ -27,7 +27,9 @@ export const TopicRichEditorDialog: React.FC<{
   onSaveEquation: (topicId: string, latex: string) => void;
   onSaveHref: (topicId: string, href: MindmapTopic["href"] | null) => void;
   onClose: () => void;
-}> = ({
+}
+
+export const TopicRichEditorDialog: React.FC<TopicRichEditorDialogProps> = ({
   state,
   sheet,
   isDark,
@@ -37,7 +39,7 @@ export const TopicRichEditorDialog: React.FC<{
   onClose,
 }) => {
   const { t } = useEditorI18n();
-  const topicMap = useMemo(() => collectAllTopics(sheet), [sheet]);
+  const topicMap = useMemo(() => (state ? collectAllTopics(sheet) : new Map<string, MindmapTopic>()), [state, sheet]);
   const topic = state ? topicMap.get(state.topicId) : undefined;
 
   const [noteText, setNoteText] = useState("");

@@ -41,8 +41,25 @@ function loroStreamingWasmPlugin(): Plugin {
   };
 }
 
+function katexWoff2OnlyPlugin(): Plugin {
+  return {
+    name: "loomind-katex-woff2-only",
+    enforce: "pre",
+    transform(code, id) {
+      const normalized = id.replace(/\\/g, "/");
+      if (!normalized.includes("/katex/") || !normalized.endsWith(".css")) return null;
+      const stripped = code.replace(
+        /,url\(fonts\/KaTeX_[^)]+\.(?:woff|ttf)\)\s*format\(["'](?:woff|truetype)["']\)/g,
+        "",
+      );
+      if (stripped === code) return null;
+      return { code: stripped, map: null };
+    },
+  };
+}
+
 export default defineConfig({
-  plugins: [loroStreamingWasmPlugin(), react(), tailwindcss()],
+  plugins: [loroStreamingWasmPlugin(), katexWoff2OnlyPlugin(), react(), tailwindcss()],
   optimizeDeps: {
     exclude: ["loro-crdt"],
     esbuildOptions: {
@@ -74,6 +91,18 @@ export default defineConfig({
           }
           if (normalized.includes("/@dnd-kit/")) {
             return "vendor-dnd";
+          }
+          if (
+            normalized.includes("/node_modules/zod/") ||
+            normalized.includes("/node_modules/immer/") ||
+            normalized.includes("/node_modules/zustand/") ||
+            normalized.includes("/node_modules/@noble/hashes/") ||
+            normalized.includes("/node_modules/rbush/") ||
+            normalized.includes("/node_modules/quickselect/") ||
+            normalized.includes("/node_modules/d3-flextree/") ||
+            normalized.includes("/node_modules/d3-hierarchy/")
+          ) {
+            return "vendor-model";
           }
         },
       },

@@ -22,17 +22,8 @@ const OFFICE_EXTS: Record<string, OfficeFormat> = {
 };
 const LEGACY_OFFICE_EXTS = new Set([".doc", ".ppt", ".xls"]);
 
-export const SUPPORTED_IMPORT_EXTENSIONS = [
-  ".xmind",
-  ".docx",
-  ".pptx",
-  ".xlsx",
-  ".md",
-  ".markdown",
-  ".opml",
-  ".xml",
-  ".json",
-] as const;
+import { SUPPORTED_IMPORT_EXTENSIONS } from "./file-import-constants.js";
+export { SUPPORTED_IMPORT_EXTENSIONS } from "./file-import-constants.js";
 
 export async function importMindmapFile(
   file: File,

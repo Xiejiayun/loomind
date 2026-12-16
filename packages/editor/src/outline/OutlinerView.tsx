@@ -45,12 +45,14 @@ export interface OutlinerViewProps {
   onClose?: () => void;
 }
 
-interface FlatOutlineRow {
+export interface FlatOutlineRow {
   topic: MindmapTopic;
   depth: number;
   parentId: string | null;
   branchColor: string | null;
   hiddenDescendantCount: number;
+  isFloatingRoot?: boolean;
+  isSummaryRoot?: boolean;
 }
 
 function countDescendants(topic: MindmapTopic): number {
@@ -61,10 +63,16 @@ function countDescendants(topic: MindmapTopic): number {
   return count;
 }
 
-function collectVisibleIds(
+export interface OutlineExtraRoots {
+  floatingTopics?: readonly MindmapTopic[];
+  summaries?: ReadonlyArray<{ parentId: string; topic: MindmapTopic }>;
+}
+
+export function collectVisibleIds(
   root: MindmapTopic,
   query: string,
   tasksOnly: boolean,
+  extra?: OutlineExtraRoots,
 ): Set<string> | null {
   const q = query.trim().toLowerCase();
   if (!q && !tasksOnly) return null;
@@ -92,16 +100,37 @@ function collectVisibleIds(
 
   walk(root);
   visible.add(root.id);
+  for (const flt of extra?.floatingTopics ?? []) {
+    walk(flt);
+  }
+  for (const sum of extra?.summaries ?? []) {
+    walk(sum.topic);
+  }
   return visible;
 }
 
-function flattenTree(
+export function flattenTree(
   root: MindmapTopic,
   branchColors: string[],
   visibleIds: Set<string> | null,
+  extra?: OutlineExtraRoots,
 ): FlatOutlineRow[] {
   const rows: FlatOutlineRow[] = [];
-  const walk = (t: MindmapTopic, depth: number, parentId: string | null, branchColor: string | null) => {
+  const summariesByParent = new Map<string, MindmapTopic[]>();
+  const renderedSummaryIds = new Set<string>();
+  for (const sum of extra?.summaries ?? []) {
+    const list = summariesByParent.get(sum.parentId);
+    if (list) list.push(sum.topic);
+    else summariesByParent.set(sum.parentId, [sum.topic]);
+  }
+
+  const walk = (
+    t: MindmapTopic,
+    depth: number,
+    parentId: string | null,
+    branchColor: string | null,
+    flags?: { isFloatingRoot?: boolean; isSummaryRoot?: boolean },
+  ) => {
     if (visibleIds && !visibleIds.has(t.id)) return;
     const forceExpand = Boolean(visibleIds);
     const collapsed = !forceExpand && Boolean(t.collapsed);
@@ -111,6 +140,8 @@ function flattenTree(
       parentId,
       branchColor,
       hiddenDescendantCount: collapsed ? countDescendants(t) : 0,
+      ...(flags?.isFloatingRoot ? { isFloatingRoot: true } : {}),
+      ...(flags?.isSummaryRoot ? { isSummaryRoot: true } : {}),
     });
     if (!collapsed) {
       for (let i = 0; i < t.children.length; i++) {
@@ -121,13 +152,38 @@ function flattenTree(
             : branchColor;
         walk(c, depth + 1, t.id, nextColor);
       }
+      const attachedSummaries = summariesByParent.get(t.id);
+      if (attachedSummaries) {
+        for (let i = 0; i < attachedSummaries.length; i++) {
+          const sumTopic = attachedSummaries[i];
+          renderedSummaryIds.add(sumTopic.id);
+          walk(sumTopic, depth + 1, t.id, branchColor, { isSummaryRoot: true });
+        }
+      }
     }
   };
   walk(root, 0, null, null);
+
+  const floating = extra?.floatingTopics ?? [];
+  for (let i = 0; i < floating.length; i++) {
+    const flt = floating[i];
+    const color = branchColors[(root.children.length + i) % Math.max(1, branchColors.length)] ?? null;
+    walk(flt, 1, null, color, { isFloatingRoot: true });
+  }
+
+  for (const sum of extra?.summaries ?? []) {
+    if (!renderedSummaryIds.has(sum.topic.id)) {
+      walk(sum.topic, 1, null, null, { isSummaryRoot: true });
+    }
+  }
+
   return rows;
 }
 
-function collectCollapsibleTopics(root: MindmapTopic): { topics: Array<{ id: string; collapsed: boolean }>; anyExpanded: boolean } {
+function collectCollapsibleTopics(
+  root: MindmapTopic,
+  extra?: OutlineExtraRoots,
+): { topics: Array<{ id: string; collapsed: boolean }>; anyExpanded: boolean } {
   const topics: Array<{ id: string; collapsed: boolean }> = [];
   let anyExpanded = false;
   const walk = (t: MindmapTopic, depth: number) => {
@@ -139,14 +195,21 @@ function collectCollapsibleTopics(root: MindmapTopic): { topics: Array<{ id: str
     for (const c of t.children) walk(c, depth + 1);
   };
   walk(root, 0);
+  for (const flt of extra?.floatingTopics ?? []) {
+    walk(flt, 1);
+  }
+  for (const sum of extra?.summaries ?? []) {
+    walk(sum.topic, 1);
+  }
   return { topics, anyExpanded };
 }
 
 export function buildExpandCollapseAllBatch(
   sheetId: string,
   root: MindmapTopic,
+  extra?: OutlineExtraRoots,
 ): Extract<import("@loomind/core").MindmapCommand, { type: "batch" }> | null {
-  const { topics, anyExpanded } = collectCollapsibleTopics(root);
+  const { topics, anyExpanded } = collectCollapsibleTopics(root, extra);
   const targetCollapsed = anyExpanded;
   const toUpdate = topics.filter((item) => item.collapsed !== targetCollapsed);
   if (toUpdate.length === 0) return null;
@@ -158,6 +221,63 @@ export function buildExpandCollapseAllBatch(
       topicId: item.id,
       collapsed: targetCollapsed,
     })),
+  };
+}
+
+const EXPANDED_NOTE_EXTRA_HEIGHT = 68;
+
+export function computeOutlineVirtualWindow(
+  rows: readonly FlatOutlineRow[],
+  scrollTop: number,
+  viewportHeight: number,
+  baseRowHeight: number,
+  overscanRows: number,
+  openNoteIds: Readonly<Record<string, boolean>>,
+  measuredHeights?: ReadonlyMap<string, number>,
+): { startIdx: number; endIdx: number; topSpacerPx: number; bottomSpacerPx: number; offsets: number[]; totalHeight: number } {
+  const n = rows.length;
+  const offsets = new Array<number>(n + 1);
+  offsets[0] = 0;
+  for (let i = 0; i < n; i++) {
+    const id = rows[i].topic.id;
+    const measured = measuredHeights?.get(id);
+    const estimated =
+      measured && measured > 0
+        ? measured
+        : baseRowHeight + (openNoteIds[id] ? EXPANDED_NOTE_EXTRA_HEIGHT : 0);
+    offsets[i + 1] = offsets[i] + estimated;
+  }
+  const totalHeight = offsets[n];
+  if (n === 0) {
+    return { startIdx: 0, endIdx: 0, topSpacerPx: 0, bottomSpacerPx: 0, offsets, totalHeight: 0 };
+  }
+
+  let lo = 0;
+  let hi = n - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (offsets[mid + 1] <= scrollTop) lo = mid + 1;
+    else hi = mid;
+  }
+  const startIdx = Math.max(0, lo - overscanRows);
+
+  const bottomTarget = scrollTop + Math.max(baseRowHeight, viewportHeight);
+  let endLo = lo;
+  let endHi = n;
+  while (endLo < endHi) {
+    const mid = (endLo + endHi) >> 1;
+    if (offsets[mid] < bottomTarget) endLo = mid + 1;
+    else endHi = mid;
+  }
+  const endIdx = Math.min(n, endLo + overscanRows);
+
+  return {
+    startIdx,
+    endIdx,
+    topSpacerPx: offsets[startIdx],
+    bottomSpacerPx: Math.max(0, totalHeight - offsets[endIdx]),
+    offsets,
+    totalHeight,
   };
 }
 
@@ -179,6 +299,24 @@ export const OutlinerView: React.FC<OutlinerViewProps> = ({
   const [searchQuery, setSearchQuery] = useState("");
   const [tasksOnly, setTasksOnly] = useState(false);
   const [openNoteIds, setOpenNoteIds] = useState<Record<string, boolean>>({});
+  const measuredHeightsRef = useRef<Map<string, number>>(new Map());
+  const [measuredVersion, setMeasuredVersion] = useState(0);
+
+  const handleMeasureRowHeight = useCallback((topicId: string, height: number | null) => {
+    const map = measuredHeightsRef.current;
+    if (height === null || height <= 0) {
+      if (map.delete(topicId)) {
+        setMeasuredVersion((v) => v + 1);
+      }
+      return;
+    }
+    const rounded = Math.round(height);
+    const prev = map.get(topicId);
+    if (prev === undefined || Math.abs(prev - rounded) >= 2) {
+      map.set(topicId, rounded);
+      setMeasuredVersion((v) => v + 1);
+    }
+  }, []);
 
   const sheet = useMemo(
     () => doc.sheets.find((s) => s.id === doc.activeSheetId) ?? doc.sheets[0],
@@ -188,17 +326,24 @@ export const OutlinerView: React.FC<OutlinerViewProps> = ({
     () => getPalette({ ...doc.theme, ...sheet.theme }.paletteId, isDark ? "dark" : "light"),
     [doc.theme, sheet.theme, isDark],
   );
+  const extraRoots = useMemo<OutlineExtraRoots>(
+    () => ({
+      floatingTopics: sheet.floatingTopics,
+      summaries: sheet.summaries,
+    }),
+    [sheet.floatingTopics, sheet.summaries],
+  );
   const visibleIds = useMemo(
-    () => collectVisibleIds(sheet.rootTopic, searchQuery, tasksOnly),
-    [sheet.rootTopic, searchQuery, tasksOnly],
+    () => collectVisibleIds(sheet.rootTopic, searchQuery, tasksOnly, extraRoots),
+    [sheet.rootTopic, searchQuery, tasksOnly, extraRoots],
   );
   const rows = useMemo(
-    () => flattenTree(sheet.rootTopic, palette.branches, visibleIds),
-    [sheet.rootTopic, palette.branches, visibleIds],
+    () => flattenTree(sheet.rootTopic, palette.branches, visibleIds, extraRoots),
+    [sheet.rootTopic, palette.branches, visibleIds, extraRoots],
   );
   const { topics: collapsibleTopics, anyExpanded } = useMemo(
-    () => collectCollapsibleTopics(sheet.rootTopic),
-    [sheet.rootTopic],
+    () => collectCollapsibleTopics(sheet.rootTopic, extraRoots),
+    [sheet.rootTopic, extraRoots],
   );
   const deletedSet = useMemo(() => new Set(doc.deletedIds), [doc.deletedIds]);
   const selectedSet = useMemo(() => new Set(selectedTopicIds), [selectedTopicIds]);
@@ -242,19 +387,91 @@ export const OutlinerView: React.FC<OutlinerViewProps> = ({
     };
   }, [virtualized, ESTIMATED_ROW_HEIGHT]);
 
-  const { visibleRows, topSpacerPx, bottomSpacerPx } = useMemo(() => {
+  const virtualMetrics = useMemo(() => {
+    void measuredVersion;
     if (!virtualized) {
-      return { visibleRows: rows, topSpacerPx: 0, bottomSpacerPx: 0 };
+      return {
+        visibleRows: rows,
+        topSpacerPx: 0,
+        bottomSpacerPx: 0,
+        offsets: null as number[] | null,
+      };
     }
-    const startIdx = Math.max(0, Math.floor(scrollWindow.top / ESTIMATED_ROW_HEIGHT) - OVERSCAN_ROWS);
-    const visibleCount = Math.ceil(scrollWindow.height / ESTIMATED_ROW_HEIGHT) + OVERSCAN_ROWS * 2;
-    const endIdx = Math.min(rows.length, startIdx + visibleCount);
+    const win = computeOutlineVirtualWindow(
+      rows,
+      scrollWindow.top,
+      scrollWindow.height,
+      ESTIMATED_ROW_HEIGHT,
+      OVERSCAN_ROWS,
+      openNoteIds,
+      measuredHeightsRef.current,
+    );
     return {
-      visibleRows: rows.slice(startIdx, endIdx),
-      topSpacerPx: startIdx * ESTIMATED_ROW_HEIGHT,
-      bottomSpacerPx: Math.max(0, (rows.length - endIdx) * ESTIMATED_ROW_HEIGHT),
+      visibleRows: rows.slice(win.startIdx, win.endIdx),
+      topSpacerPx: win.topSpacerPx,
+      bottomSpacerPx: win.bottomSpacerPx,
+      offsets: win.offsets,
     };
-  }, [virtualized, rows, scrollWindow.top, scrollWindow.height, ESTIMATED_ROW_HEIGHT]);
+  }, [virtualized, rows, scrollWindow.top, scrollWindow.height, ESTIMATED_ROW_HEIGHT, openNoteIds, measuredVersion]);
+  const { visibleRows, topSpacerPx, bottomSpacerPx } = virtualMetrics;
+
+  const rowsRef = useRef(rows);
+  rowsRef.current = rows;
+  const offsetsRef = useRef(virtualMetrics.offsets);
+  offsetsRef.current = virtualMetrics.offsets;
+
+  const handleNavigateFocusRow = useCallback(
+    (currentTopicId: string, delta: -1 | 1) => {
+      const curRows = rowsRef.current;
+      const idx = curRows.findIndex((r) => r.topic.id === currentTopicId);
+      if (idx < 0) return;
+      const nextIdx = Math.max(0, Math.min(curRows.length - 1, idx + delta));
+      if (nextIdx === idx) return;
+      const targetId = curRows[nextIdx].topic.id;
+      selectTopics([targetId]);
+      actionStateRef.current.onSelectTopic?.(targetId);
+
+      const container = scrollContainerRef.current;
+      const offsets = offsetsRef.current;
+      if (container && offsets && nextIdx < offsets.length - 1) {
+        const rowTop = offsets[nextIdx];
+        const rowBottom = offsets[nextIdx + 1];
+        const viewTop = container.scrollTop;
+        const viewHeight = container.clientHeight || 720;
+        if (rowTop < viewTop) {
+          container.scrollTop = rowTop;
+          setScrollWindow((prev) => ({ ...prev, top: rowTop }));
+        } else if (rowBottom > viewTop + viewHeight) {
+          const nextScroll = Math.max(0, rowBottom - viewHeight);
+          container.scrollTop = nextScroll;
+          setScrollWindow((prev) => ({ ...prev, top: nextScroll }));
+        }
+      }
+
+      const focusTarget = () => {
+        const root = scrollContainerRef.current ?? document;
+        const escaped = typeof CSS !== "undefined" && "escape" in CSS && typeof CSS.escape === "function"
+          ? CSS.escape(targetId)
+          : targetId.replace(/["\\]/g, "\\$&");
+        const el = root.querySelector<HTMLElement>(`[data-outline-topic-id="${escaped}"]`);
+        if (el) {
+          el.focus({ preventScroll: Boolean(offsets) });
+          if (!offsets && typeof el.scrollIntoView === "function") {
+            el.scrollIntoView({ block: "nearest" });
+          }
+          return true;
+        }
+        return false;
+      };
+
+      if (!focusTarget() && typeof requestAnimationFrame === "function") {
+        requestAnimationFrame(() => {
+          focusTarget();
+        });
+      }
+    },
+    [selectTopics],
+  );
 
   const actionStateRef = useRef({
     sheetId: sheet.id,
@@ -393,7 +610,7 @@ export const OutlinerView: React.FC<OutlinerViewProps> = ({
   );
 
   const handleToggleExpandAll = () => {
-    const batch = buildExpandCollapseAllBatch(sheet.id, sheet.rootTopic);
+    const batch = buildExpandCollapseAllBatch(sheet.id, sheet.rootTopic, extraRoots);
     if (batch) dispatch(batch);
   };
 
@@ -404,6 +621,8 @@ export const OutlinerView: React.FC<OutlinerViewProps> = ({
     const activeId = String(active.id);
     const overId = String(over.id);
     if (activeId === sheet.rootTopic.id) return;
+    const activeLoc = findTopicLocation(sheet, activeId);
+    if (!activeLoc || activeLoc.isSummaryRoot) return;
     const overLoc = findTopicLocation(sheet, overId);
     if (!overLoc) return;
 
@@ -547,10 +766,16 @@ export const OutlinerView: React.FC<OutlinerViewProps> = ({
         {rows.length === 0 ? (
           <p className={`py-8 text-center text-xs ${mutedTextCls}`}>{t.outliner.noMatches}</p>
         ) : (
-          <div className={isSidebar ? "space-y-0.5" : "space-y-1"} data-outline-virtualized={virtualized ? "true" : "false"}>
+          <div
+            role="tree"
+            aria-label={isSidebar ? t.outliner.title : t.outliner.fullTitle}
+            className={isSidebar ? "space-y-0.5" : "space-y-1"}
+            data-outline-virtualized={virtualized ? "true" : "false"}
+          >
             {topSpacerPx > 0 && <div style={{ height: topSpacerPx }} aria-hidden="true" />}
             {visibleRows.map((row) => {
               const isRoot = row.topic.id === sheet.rootTopic.id;
+              const isNonSiblingRoot = isRoot || Boolean(row.isFloatingRoot) || Boolean(row.isSummaryRoot);
               const isEditing = !readOnly && editingId === row.topic.id;
               const noteOpen = Boolean(openNoteIds[row.topic.id]);
               return (
@@ -558,6 +783,7 @@ export const OutlinerView: React.FC<OutlinerViewProps> = ({
                   key={row.topic.id}
                   row={row}
                   isRoot={isRoot}
+                  isNonSiblingRoot={isNonSiblingRoot}
                   isDark={isDark}
                   isSidebar={isSidebar}
                   indentStep={indentStep}
@@ -566,6 +792,8 @@ export const OutlinerView: React.FC<OutlinerViewProps> = ({
                   editing={isEditing}
                   draftText={isEditing ? draftText : ""}
                   noteOpen={noteOpen}
+                  virtualized={virtualized}
+                  onMeasureHeight={handleMeasureRowHeight}
                   onDraftChange={setDraftText}
                   onSelect={handleSelectRow}
                   onStartEdit={handleStartEditRow}
@@ -577,9 +805,13 @@ export const OutlinerView: React.FC<OutlinerViewProps> = ({
                   onSaveNote={handleSaveNoteRow}
                   onAddChild={handleAddChildRow}
                   onKeyAction={handleKeyActionRow}
+                  onNavigateFocus={handleNavigateFocusRow}
                   addSubtopicTitle={t.outliner.addSubtopicTitle}
                   toggleNoteTitle={t.outliner.toggleNoteTitle}
                   notePlaceholder={t.outliner.notePlaceholder}
+                  expandBranchLabel={t.topic.expandBranchTitle}
+                  collapseBranchLabel={t.topic.collapseBranchTitle}
+                  toggleTaskLabel={t.topic.toggleTaskTitle}
                 />
               );
             })}
@@ -618,6 +850,7 @@ export const OutlinerView: React.FC<OutlinerViewProps> = ({
 interface OutlineItemProps {
   row: FlatOutlineRow;
   isRoot: boolean;
+  isNonSiblingRoot: boolean;
   isDark: boolean;
   isSidebar: boolean;
   indentStep: number;
@@ -626,6 +859,8 @@ interface OutlineItemProps {
   editing: boolean;
   draftText: string;
   noteOpen: boolean;
+  virtualized: boolean;
+  onMeasureHeight: (topicId: string, height: number | null) => void;
   onDraftChange: (v: string) => void;
   onSelect: (topicId: string) => void;
   onStartEdit: (topicId: string, currentTitle: string) => void;
@@ -637,14 +872,19 @@ interface OutlineItemProps {
   onSaveNote: (topicId: string, text: string) => void;
   onAddChild: (topicId: string) => void;
   onKeyAction: (topicId: string, isRoot: boolean, action: "indent" | "outdent" | "up" | "down" | "sibling") => void;
+  onNavigateFocus: (topicId: string, delta: -1 | 1) => void;
   addSubtopicTitle: string;
   toggleNoteTitle: string;
   notePlaceholder: string;
+  expandBranchLabel: string;
+  collapseBranchLabel: string;
+  toggleTaskLabel: string;
 }
 
 const OutlineItem: React.FC<OutlineItemProps> = React.memo(({
   row,
   isRoot,
+  isNonSiblingRoot,
   isDark,
   isSidebar,
   indentStep,
@@ -653,6 +893,8 @@ const OutlineItem: React.FC<OutlineItemProps> = React.memo(({
   editing,
   draftText,
   noteOpen,
+  virtualized,
+  onMeasureHeight,
   onDraftChange,
   onSelect,
   onStartEdit,
@@ -664,21 +906,52 @@ const OutlineItem: React.FC<OutlineItemProps> = React.memo(({
   onSaveNote,
   onAddChild,
   onKeyAction,
+  onNavigateFocus,
   addSubtopicTitle,
   toggleNoteTitle,
   notePlaceholder,
+  expandBranchLabel,
+  collapseBranchLabel,
+  toggleTaskLabel,
 }) => {
   const topicId = row.topic.id;
   const plainTitle = richTextToPlainText(row.topic.title);
+  const dragDisabled = isRoot || Boolean(row.isSummaryRoot) || readOnly;
   const { attributes, listeners, setNodeRef, transform, transition } = useSortable({
     id: row.topic.id,
-    disabled: isRoot || readOnly,
+    disabled: dragDisabled,
   });
+  const wrapperRef = useRef<HTMLDivElement | null>(null);
+  const setCombinedRef = useCallback(
+    (node: HTMLDivElement | null) => {
+      wrapperRef.current = node;
+      setNodeRef(node);
+    },
+    [setNodeRef],
+  );
   const editSettledRef = useRef(false);
   const editComposingRef = useRef(false);
   const canonicalNote = row.topic.note?.text ?? "";
   const [noteDraft, setNoteDraft] = useState(canonicalNote);
   const noteFocusedRef = useRef(false);
+
+  useEffect(() => {
+    if (!virtualized || !noteOpen) {
+      onMeasureHeight(topicId, null);
+      return;
+    }
+    const el = wrapperRef.current;
+    if (!el) return;
+    const report = () => {
+      const h = el.getBoundingClientRect().height;
+      if (h > 0) onMeasureHeight(topicId, h);
+    };
+    report();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(report);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [virtualized, noteOpen, topicId, onMeasureHeight]);
 
   useEffect(() => {
     if (!noteFocusedRef.current) {
@@ -694,31 +967,48 @@ const OutlineItem: React.FC<OutlineItemProps> = React.memo(({
   }, [editing]);
 
   const hasNote = Boolean(row.topic.note?.text?.trim());
+  const hasChildren = row.topic.children.length > 0;
   const style: React.CSSProperties = {
     transform: CSS.Transform.toString(transform),
     transition,
   };
 
   return (
-    <div ref={setNodeRef} style={style}>
+    <div ref={setCombinedRef} style={style}>
       <div
+        data-outline-topic-id={topicId}
+        role="treeitem"
+        aria-level={row.depth + 1}
+        aria-selected={selected}
+        aria-expanded={hasChildren ? !row.topic.collapsed : undefined}
         style={{ paddingLeft: row.depth * indentStep + (isSidebar ? 4 : 6) }}
         onClick={() => onSelect(topicId)}
         onKeyDown={(e) => {
           if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-          if (editing || readOnly) return;
+          if (editing) return;
+          if (!e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.key === "ArrowUp") {
+            e.preventDefault();
+            onNavigateFocus(topicId, -1);
+            return;
+          }
+          if (!e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.key === "ArrowDown") {
+            e.preventDefault();
+            onNavigateFocus(topicId, 1);
+            return;
+          }
+          if (readOnly) return;
           if (e.key === "Tab") {
             e.preventDefault();
-            onKeyAction(topicId, isRoot, e.shiftKey ? "outdent" : "indent");
+            onKeyAction(topicId, isNonSiblingRoot, e.shiftKey ? "outdent" : "indent");
           } else if (e.altKey && e.key === "ArrowUp") {
             e.preventDefault();
-            onKeyAction(topicId, isRoot, "up");
+            onKeyAction(topicId, isNonSiblingRoot, "up");
           } else if (e.altKey && e.key === "ArrowDown") {
             e.preventDefault();
-            onKeyAction(topicId, isRoot, "down");
+            onKeyAction(topicId, isNonSiblingRoot, "down");
           } else if (e.key === "Enter") {
             e.preventDefault();
-            onKeyAction(topicId, isRoot, "sibling");
+            onKeyAction(topicId, isNonSiblingRoot, "sibling");
           }
         }}
         tabIndex={0}
@@ -751,7 +1041,7 @@ const OutlineItem: React.FC<OutlineItemProps> = React.memo(({
           ))}
 
         {/* Drag handle */}
-        {!isRoot && !readOnly ? (
+        {!dragDisabled ? (
           <span
             {...attributes}
             {...listeners}
@@ -766,9 +1056,11 @@ const OutlineItem: React.FC<OutlineItemProps> = React.memo(({
         )}
 
         {/* Collapse / branch dot */}
-        {row.topic.children.length > 0 ? (
+        {hasChildren ? (
           <button
             type="button"
+            aria-label={row.topic.collapsed ? expandBranchLabel : collapseBranchLabel}
+            title={row.topic.collapsed ? expandBranchLabel : collapseBranchLabel}
             onClick={(e) => {
               e.stopPropagation();
               onToggleCollapse(topicId);
@@ -814,6 +1106,10 @@ const OutlineItem: React.FC<OutlineItemProps> = React.memo(({
         {row.topic.task && (
           <button
             type="button"
+            role="checkbox"
+            aria-checked={row.topic.task.status === "done"}
+            aria-label={toggleTaskLabel}
+            title={toggleTaskLabel}
             disabled={readOnly}
             onClick={(e) => {
               e.stopPropagation();
@@ -921,6 +1217,8 @@ const OutlineItem: React.FC<OutlineItemProps> = React.memo(({
         {(hasNote || !readOnly) && (
           <button
             type="button"
+            aria-label={toggleNoteTitle}
+            aria-expanded={noteOpen}
             onClick={(e) => {
               e.stopPropagation();
               onToggleNote(topicId);
@@ -944,6 +1242,7 @@ const OutlineItem: React.FC<OutlineItemProps> = React.memo(({
         {!readOnly && (
           <button
             type="button"
+            aria-label={addSubtopicTitle}
             onClick={(e) => {
               e.stopPropagation();
               onAddChild(topicId);

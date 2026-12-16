@@ -20,6 +20,7 @@ import {
   createTopic,
   generateId,
   richTextToPlainText,
+  type InlineAsset,
   type MindmapBoundary,
   type MindmapDocument,
   type MindmapRelationship,
@@ -48,7 +49,8 @@ import {
   TopicProvenanceSchema,
   TopicStyleOverrideSchema,
 } from "../model/schema.js";
-import { PitchDeckV2Schema } from "../pitch/schema.js";
+import { isSafeExternalAssetUrl } from "../model/svg-safety.js";
+import { PitchDeckV2Schema, type SlideBlock } from "../pitch/schema.js";
 import { imageReader, imageWriter, readTitle, titleRuns, type XMindImage } from "./xmind-content.js";
 import { readSheetAppearance, readTopicAppearance, writeSheetAppearance, writeTopicAppearance, type XMindStyle, type XMindTheme } from "./xmind-appearance.js";
 
@@ -559,6 +561,42 @@ export function exportToXMind(doc: MindmapDocument): Uint8Array {
       }
     }
 
+    const pitchAssets: Record<string, { src: string; width: number; height: number; externalUrl?: string }> = {};
+    if (sheet.pitchDeck) {
+      const collectPitchResource = (resourceId: string | undefined) => {
+        if (!resourceId || Object.hasOwn(pitchAssets, resourceId)) return;
+        const asset = doc.assets[resourceId];
+        if (!asset) return;
+        const written = images.writeAsset(resourceId);
+        if (written) {
+          pitchAssets[resourceId] = {
+            src: `xap:${written.path}`,
+            width: asset.width,
+            height: asset.height,
+            ...(asset.externalUrl ? { externalUrl: asset.externalUrl } : {}),
+          };
+        } else if (asset.externalUrl) {
+          pitchAssets[resourceId] = {
+            src: "",
+            width: asset.width,
+            height: asset.height,
+            externalUrl: asset.externalUrl,
+          };
+        }
+      };
+      for (const slide of sheet.pitchDeck.slides) {
+        for (const block of slide.blocks) {
+          if (block.kind === "visual-media" && block.mediaKind === "image") {
+            collectPitchResource(block.resourceId);
+          } else if (block.kind === "cards") {
+            for (const item of block.items) {
+              collectPitchResource(item.imageResourceId);
+            }
+          }
+        }
+      }
+    }
+
     const sheetExt: Record<string, unknown> = {
       structure: sheet.structure,
       ...(sheet.id === doc.activeSheetId ? { active: true, documentTheme: doc.theme } : {}),
@@ -568,6 +606,7 @@ export function exportToXMind(doc: MindmapDocument): Uint8Array {
       ...(sheet.intent ? { intent: sheet.intent } : {}),
       ...(sheet.pitchPlan ? { pitchPlan: sheet.pitchPlan } : {}),
       ...(sheet.pitchDeck ? { pitchDeck: sheet.pitchDeck } : {}),
+      ...(Object.keys(pitchAssets).length > 0 ? { pitchAssets } : {}),
       ...(subtreeBoundaries.length > 0 ? { subtreeBoundaries } : {}),
       ...(Object.keys(rangeBoundaryMeta).length > 0 ? { rangeBoundaryMeta } : {}),
       ...(Object.keys(relationshipMeta).length > 0 ? { relationshipMeta } : {}),
@@ -1052,7 +1091,70 @@ export function importFromXMind(zipBytes: Uint8Array): MindmapDocument {
 
     const pitchDeckParsed =
       sheetExt?.pitchDeck !== undefined ? PitchDeckV2Schema.safeParse(sheetExt.pitchDeck) : null;
-    const pitchDeck = pitchDeckParsed?.success ? pitchDeckParsed.data : undefined;
+    let pitchDeck = pitchDeckParsed?.success ? pitchDeckParsed.data : undefined;
+    if (pitchDeck) {
+      const pitchAssetsMap =
+        sheetExt?.pitchAssets && typeof sheetExt.pitchAssets === "object" && !Array.isArray(sheetExt.pitchAssets)
+          ? (sheetExt.pitchAssets as Record<string, Record<string, unknown>>)
+          : undefined;
+      if (pitchAssetsMap) {
+        const resolvePitchAsset = (resourceId: string | undefined) => {
+          if (!resourceId || images.assets[resourceId]) return;
+          const entry = pitchAssetsMap[resourceId];
+          if (!entry || typeof entry !== "object") return;
+          const src = typeof entry.src === "string" ? entry.src : "";
+          const width = typeof entry.width === "number" && Number.isFinite(entry.width) && entry.width > 0 ? entry.width : 180;
+          const height = typeof entry.height === "number" && Number.isFinite(entry.height) && entry.height > 0 ? entry.height : 120;
+          if (src) {
+            images.read({ src, width, height }, { src, resourceId, width, height });
+            const createdAsset = (images.assets as Record<string, InlineAsset | undefined>)[resourceId];
+            if (typeof entry.externalUrl === "string" && isSafeExternalAssetUrl(entry.externalUrl) && createdAsset) {
+              createdAsset.externalUrl = entry.externalUrl;
+            }
+          }
+        };
+        for (const slide of pitchDeck.slides) {
+          for (const block of slide.blocks) {
+            if (block.kind === "visual-media" && block.mediaKind === "image") {
+              resolvePitchAsset(block.resourceId);
+            } else if (block.kind === "cards") {
+              for (const item of block.items) {
+                resolvePitchAsset(item.imageResourceId);
+              }
+            }
+          }
+        }
+      }
+      // Drop any unresolvable resourceId pointers (e.g. external-only images omitted from .xmind) so backup/invariants stay valid
+      pitchDeck = {
+        ...pitchDeck,
+        slides: pitchDeck.slides.map((slide) => ({
+          ...slide,
+          blocks: slide.blocks.flatMap((block): SlideBlock[] => {
+            if (block.kind === "visual-media" && block.mediaKind === "image" && block.resourceId && !images.assets[block.resourceId]) {
+              if (!block.imageUrl) return [];
+              const { resourceId: _omitted, ...rest } = block;
+              return [rest];
+            }
+            if (block.kind === "cards") {
+              return [
+                {
+                  ...block,
+                  items: block.items.map((item) => {
+                    if (item.imageResourceId && !images.assets[item.imageResourceId]) {
+                      const { imageResourceId: _omitted, ...restItem } = item;
+                      return restItem;
+                    }
+                    return item;
+                  }),
+                },
+              ];
+            }
+            return [block];
+          }),
+        })),
+      };
+    }
 
     const fromNativeClass = fromStructureClass(rs.rootTopic.structureClass);
     const validStructures = new Set<MindmapStructure>([

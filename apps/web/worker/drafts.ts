@@ -369,7 +369,7 @@ async function purgeOwnedMaps(
     : `SELECT m.id FROM json_each(?2) pick JOIN mindmaps m ON m.id = json_extract(pick.value, '$.id')
         WHERE m.owner = ?1 AND m.deleted_at = json_extract(pick.value, '$.deletedAt') AND m.revision = json_extract(pick.value, '$.revision')`;
   const purge = (sql: string) => db.prepare(`${sql} IN (${target})`).bind(subject, selected);
-  const results = await db.batch([
+  const runPurgeBatch = (includeActivity: boolean) => db.batch([
     purge("DELETE FROM mindmap_ai_messages WHERE mindmap_id"),
     purge("DELETE FROM mindmap_crdt_updates WHERE mindmap_id"),
     purge("DELETE FROM mindmap_presence WHERE mindmap_id"),
@@ -380,9 +380,18 @@ async function purgeOwnedMaps(
     purge("DELETE FROM mindmap_topic_embeddings WHERE mindmap_id"),
     purge("DELETE FROM mindmap_cross_links WHERE source_map_id"),
     purge("DELETE FROM mindmap_cross_links WHERE target_map_id"),
+    ...(includeActivity ? [purge("DELETE FROM workspace_activity WHERE mindmap_id")] : []),
     purge("DELETE FROM content_blob_refs WHERE ref_kind IN ('mindmap', 'revision', 'checkpoint') AND resource_id"),
     db.prepare(`DELETE FROM mindmaps WHERE id IN (${target}) RETURNING id`).bind(subject, selected),
   ]);
+  let results: D1Result[];
+  try {
+    results = await runPurgeBatch(true);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (!/no such table:\s*workspace_activity/i.test(msg)) throw err;
+    results = await runPurgeBatch(false);
+  }
   const ids = (results[results.length - 1].results as Array<{ id: string }>).map((row) => row.id);
   if (ids.length) {
     await Promise.all([

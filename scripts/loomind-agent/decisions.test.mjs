@@ -329,7 +329,7 @@ test("normalizes legitimate source URLs without accepting an unchanged operation
 });
 
 test("direct mode explicitly exposes all supported operations, preserves nested fields and restarts with the same version", async (context) => {
-  const { open } = await fixture(context);
+  const { open, dir, backend } = await fixture(context);
   const { tool, rpc } = open("direct");
   const map = await tool("create_map", { title: "方案", outlineMarkdown: "- 成本\n- 人力" });
   const { outline } = (await tool("read_map", { mapId: map.id })).outline;
@@ -348,7 +348,13 @@ test("direct mode explicitly exposes all supported operations, preserves nested 
   ];
   const schema = (await rpc("tools/list")).tools.find((tool) => tool.name === "loomind_apply_commands").inputSchema;
   assert.deepEqual(schema.properties.ops.items.properties.kind.enum.sort(), ops.map((op) => op.kind).sort());
-  assert.ok(schema.properties.ops.items.properties.items.items.properties.properties);
+  const topChildProps = schema.properties.ops.items.properties.items.items.properties;
+  assert.ok(topChildProps.properties);
+  const nestedL1Props = topChildProps.children.items.properties;
+  assert.ok(nestedL1Props.note && nestedL1Props.properties && nestedL1Props.task && nestedL1Props.citations && nestedL1Props.image);
+  const nestedL2Props = nestedL1Props.children.items.properties;
+  assert.ok(nestedL2Props.note && nestedL2Props.properties && nestedL2Props.task && nestedL2Props.citations && nestedL2Props.image);
+  assert.equal(nestedL2Props.children, undefined);
   let version = map.version;
   for (const op of ops) {
     const result = await tool("apply_commands", { mapId: map.id, baseVersion: version, ops: [op] });
@@ -363,4 +369,23 @@ test("direct mode explicitly exposes all supported operations, preserves nested 
   assert.equal(saved.outline.structure, "org");
   assert.equal(saved.document.sheets[0].summaries.length, 1);
   assert.ok(Object.values(saved.document.assets).every((asset) => asset.dataBase64 === ""));
+
+  // Inline base64 assets render in Decision Desk SVG while external-only URLs remain omitted from <image href>
+  const inlineMap = await tool("create_map", { title: "内嵌图片预览" });
+  const inlinePath = join(dir, `${inlineMap.id}.loomind.json`);
+  const inlineDoc = JSON.parse(readFileSync(inlinePath, "utf8"));
+  const inlineSvgBytes = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="32" height="24"><rect width="32" height="24" fill="blue"/></svg>');
+  const { createHash } = await import("node:crypto");
+  inlineDoc.assets["inline-svg"] = {
+    resourceId: "inline-svg",
+    mimeType: "image/svg+xml",
+    width: 32,
+    height: 24,
+    sha256: createHash("sha256").update(inlineSvgBytes).digest("hex"),
+    dataBase64: inlineSvgBytes.toString("base64"),
+  };
+  inlineDoc.sheets[0].rootTopic.image = { resourceId: "inline-svg", width: 32, height: 24, pos: "top" };
+  writeFileSync(inlinePath, JSON.stringify(inlineDoc));
+  const deskPreview = backend.preview(inlineMap.id);
+  assert.match(deskPreview.view.current.svg, /data:image\/svg\+xml;base64,/);
 });

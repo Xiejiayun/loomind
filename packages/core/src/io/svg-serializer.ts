@@ -17,6 +17,21 @@ import { isSafeExternalAssetUrl, sanitizeSafeHref } from "../model/svg-safety.js
 import { getThemePalette } from "../theme/palettes.js";
 import { hex8ToCss } from "../theme/tokens.js";
 
+const STICKER_EMOJI_BY_ID = new Map<string, string>([
+  ["rocket", "🚀"],
+  ["lightbulb", "💡"],
+  ["target", "🎯"],
+  ["fire", "🔥"],
+  ["trophy", "🏆"],
+  ["chart", "📈"],
+  ["brain", "🧠"],
+  ["sparkles", "✨"],
+  ["gear", "⚙️"],
+  ["shield", "🛡️"],
+  ["book", "📚"],
+  ["clock", "⏱️"],
+]);
+
 function formatLatexForVector(latex: string): string {
   const replacements: Array<[RegExp, string]> = [
     [/\\alpha(?![A-Za-z])/g, "α"], [/\\beta(?![A-Za-z])/g, "β"], [/\\gamma(?![A-Za-z])/g, "γ"], [/\\delta(?![A-Za-z])/g, "δ"],
@@ -372,8 +387,12 @@ export function serializeToSvg(doc: MindmapDocument, opts?: {
     lines.push(
       `<path d="${r.svgPath}" fill="none" stroke="${colorCss}" stroke-width="${r.strokeWidth}"${dash}${markerAttrs} />`,
     );
-    if (r.labelPos && r.title) {
-      const measuredRel = measurer.measurePlainText(r.title, {
+    const relLabelText =
+      r.semanticKind && r.title
+        ? `${r.semanticKind} · ${r.title}`
+        : r.title || r.semanticKind || "";
+    if (r.labelPos && relLabelText) {
+      const measuredRel = measurer.measurePlainText(relLabelText, {
         fontSize: 10.5,
         fontWeight: 500,
         maxWidth: 260,
@@ -385,7 +404,7 @@ export function serializeToSvg(doc: MindmapDocument, opts?: {
         `<rect x="${r.labelPos.x - pillW / 2}" y="${r.labelPos.y - 10}" width="${pillW}" height="20" rx="6" fill="${relBg}" fill-opacity="0.92" stroke="${colorCss}" stroke-opacity="0.65" stroke-width="1" />`,
       );
       lines.push(
-        `<text x="${r.labelPos.x}" y="${r.labelPos.y + 3.5}" text-anchor="middle" font-family="sans-serif" font-size="10.5" fill="${relText}">${escapeXml(r.title)}</text>`,
+        `<text x="${r.labelPos.x}" y="${r.labelPos.y + 3.5}" text-anchor="middle" font-family="sans-serif" font-size="10.5" fill="${relText}">${escapeXml(relLabelText)}</text>`,
       );
     }
   }
@@ -469,6 +488,10 @@ export function serializeToSvg(doc: MindmapDocument, opts?: {
     const showBadges = !opts?.thumbnailSize;
     const markerCount = showBadges && topic.markers?.length ? topic.markers.length : 0;
     const markersWidth = markerCount > 0 ? markerCount * 16 + 4 : 0;
+    const stickerEmoji = showBadges && topic.stickerId
+      ? (STICKER_EMOJI_BY_ID.get(topic.stickerId) ?? topic.stickerId.slice(0, 2))
+      : undefined;
+    const stickerWidth = topic.stickerId ? (showBadges ? 30 : 0) : 0;
     const hasNoteBadge = Boolean(showBadges && topic.note?.text.trim());
     const hasHrefBadge = Boolean(showBadges && topic.href);
     const hasProvenanceBadge = Boolean(showBadges && topic.provenance?.citations?.length);
@@ -480,6 +503,7 @@ export function serializeToSvg(doc: MindmapDocument, opts?: {
       (image && image.pos !== "top" ? image.width + 8 : 0) +
       taskIconWidth +
       markersWidth +
+      stickerWidth +
       trailingBadgesWidth;
     const topHeight = image?.pos === "top" ? image.height + 8 : 0;
     const maxWidth = b.width - 2 * node.paddingX;
@@ -496,7 +520,7 @@ export function serializeToSvg(doc: MindmapDocument, opts?: {
     const hasEquation = Boolean(topic.equation?.latex && !opts?.thumbnailSize);
     const labelRows: Array<Array<{ label: string; width: number }>> = [];
     if (hasLabels && topic.labels) {
-      const maxLabelLineW = Math.max(80, b.width - node.paddingX);
+      const maxLabelLineW = Math.max(80, b.width - node.paddingX * 2);
       let currentRow: Array<{ label: string; width: number }> = [];
       let currentRowW = 0;
       for (const label of topic.labels) {
@@ -516,7 +540,7 @@ export function serializeToSvg(doc: MindmapDocument, opts?: {
     const labelsHeight = labelRows.length > 0 ? labelRows.length * 16 + (labelRows.length - 1) * 4 + 4 : 0;
     const propRows: Array<Array<{ text: string; width: number }>> = [];
     if (hasProps && topic.properties) {
-      const maxPropLineW = Math.max(100, b.width - node.paddingX);
+      const maxPropLineW = Math.max(100, b.width - node.paddingX * 2);
       let currentRow: Array<{ text: string; width: number }> = [];
       let currentRowW = 0;
       for (const prop of topic.properties) {
@@ -540,11 +564,16 @@ export function serializeToSvg(doc: MindmapDocument, opts?: {
           fontSize: 10.5,
           fontWeight: 500,
           fontFamily: "serif",
-          maxWidth: Math.max(80, b.width - node.paddingX - 12),
+          maxWidth: Math.max(80, b.width - node.paddingX * 2 - 12),
         }).lines
       : [];
     const equationHeight = equationLines.length > 0 ? equationLines.length * 15 + 8 : 0;
-    const rowHeight = Math.max(title.height, image && image.pos !== "top" ? image.height : 0, hasTaskIcon ? 16 : 0);
+    const rowHeight = Math.max(
+      title.height,
+      image && image.pos !== "top" ? image.height : 0,
+      hasTaskIcon ? 16 : 0,
+      stickerWidth > 0 ? 24 : 0,
+    );
     const totalInnerHeight =
       rowHeight +
       topHeight +
@@ -562,7 +591,7 @@ export function serializeToSvg(doc: MindmapDocument, opts?: {
           ? b.x + (b.width - image.width) / 2
           : image.pos === "left"
             ? rowX
-            : rowX + taskIconWidth + markersWidth + title.width + trailingBadgesWidth + 8;
+            : rowX + taskIconWidth + markersWidth + stickerWidth + title.width + trailingBadgesWidth + 8;
       const imageY = image.pos === "top" ? top : top + (rowHeight - image.height) / 2;
       if (image.ref) {
         lines.push(`<use href="#${image.ref}" x="${imageX}" y="${imageY}" width="${image.width}" height="${image.height}" />`);
@@ -626,7 +655,14 @@ export function serializeToSvg(doc: MindmapDocument, opts?: {
       }
     }
 
-    const textStartX = rowX + leftOffset + taskIconWidth + markersWidth;
+    if (stickerWidth > 0 && stickerEmoji) {
+      const sx = rowX + leftOffset + taskIconWidth + markersWidth + 12;
+      lines.push(
+        `<text data-badge="sticker" x="${sx}" y="${rowMidY + 5.5}" text-anchor="middle" font-family="sans-serif" font-size="16" fill="${textCss}">${escapeXml(stickerEmoji)}</text>`,
+      );
+    }
+
+    const textStartX = rowX + leftOffset + taskIconWidth + markersWidth + stickerWidth;
     const textX = textStartX + (centered ? title.width / 2 : 0);
     const titleAttrs = `text-anchor="${centered ? "middle" : "start"}" font-family="${escapeXml(node.fontFamily ?? "sans-serif")}" font-weight="${node.fontWeight}" fill="${textCss}"`;
     const titleY = top + topHeight + (rowHeight - title.height) / 2;
@@ -667,7 +703,7 @@ export function serializeToSvg(doc: MindmapDocument, opts?: {
       cursorY += subtitle.height + 4;
     }
     if (equationLines.length > 0) {
-      const pillW = Math.max(60, b.width - node.paddingX);
+      const pillW = Math.max(60, b.width - node.paddingX * 2);
       const pillH = equationLines.length * 15 + 4;
       const pillX = b.x + (b.width - pillW) / 2;
       const pillY = cursorY + 3;
@@ -686,7 +722,7 @@ export function serializeToSvg(doc: MindmapDocument, opts?: {
       cursorY += equationHeight;
     }
     if (labelRows.length > 0) {
-      const baseX = b.x + node.paddingX / 2;
+      const baseX = b.x + node.paddingX;
       let ly = cursorY + 4;
       for (const row of labelRows) {
         let lx = baseX;
@@ -700,7 +736,7 @@ export function serializeToSvg(doc: MindmapDocument, opts?: {
       cursorY = ly - 4;
     }
     if (propRows.length > 0) {
-      const baseX = b.x + node.paddingX / 2;
+      const baseX = b.x + node.paddingX;
       let py = cursorY + 4;
       for (const row of propRows) {
         let px = baseX;

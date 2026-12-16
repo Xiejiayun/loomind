@@ -32,6 +32,27 @@ export const indentedStructurePlugin: StructureLayoutPlugin = {
     let prevY = trunkStartY;
     let prevLabelBottom = parentNode.box.y + parentNode.box.height;
 
+    const pureIndentedFallbackCache = ctx.isPureIndentedSubtree ? null : new WeakMap<MindmapTopic, boolean>();
+    const checkPureIndented = (t: MindmapTopic): boolean => {
+      if (ctx.isPureIndentedSubtree) {
+        return ctx.isPureIndentedSubtree(t, t.structure ?? "indented");
+      }
+      if (t.structure && t.structure !== "indented") return false;
+      const cached = pureIndentedFallbackCache!.get(t);
+      if (cached !== undefined) return cached;
+      let ok = true;
+      if (!t.collapsed) {
+        for (let k = 0; k < t.children.length; k++) {
+          if (!checkPureIndented(t.children[k])) {
+            ok = false;
+            break;
+          }
+        }
+      }
+      pureIndentedFallbackCache!.set(t, ok);
+      return ok;
+    };
+
     for (let i = 0; i < parent.children.length; i++) {
       const child = parent.children[i];
       const childStructure = child.structure ?? "indented";
@@ -39,18 +60,7 @@ export const indentedStructurePlugin: StructureLayoutPlugin = {
         childStructure === "indented" &&
         !child.collapsed &&
         child.children.length > 0 &&
-        (() => {
-          const check = (t: MindmapTopic): boolean => {
-            if (t.structure && t.structure !== "indented") return false;
-            if (!t.collapsed) {
-              for (let k = 0; k < t.children.length; k++) {
-                if (!check(t.children[k])) return false;
-              }
-            }
-            return true;
-          };
-          return check(child);
-        })();
+        checkPureIndented(child);
       // Pure indented subtrees always have metrics.x >= 0 and metrics.y >= 0 because children
       // expand strictly down & right — skip the 2x dry-run measureSubtree pass!
       const metrics = isPureIndentedChild

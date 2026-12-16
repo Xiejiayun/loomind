@@ -206,7 +206,7 @@ async function handle(request: Request, env: Env, metrics: RequestMetrics, ctx?:
   }
   if (path === "/api/assets/proxy") {
     const session = await readCookie(request, env, sessionCookie);
-    return handleAssetProxy(request, session?.sub);
+    return handleAssetProxy(request, session?.sub, env, ctx);
   }
   if (!["/api/auth/session", "/api/auth/challenge", "/api/auth/google", "/api/auth/logout"].includes(path)) {
     return json({ error: "接口不存在。" }, 404);
@@ -265,7 +265,7 @@ export default {
       return metrics.respond(attachSessionBookmark(localized, dbScope.getSession()));
     } catch (err) {
       if (err instanceof HttpError) {
-        return metrics.respond(attachSessionBookmark(json({ error: localizeWorkerError(err.message, locale) }, err.status), dbScope.getSession()));
+        return metrics.respond(attachSessionBookmark(json({ error: localizeWorkerError(err.message, locale) }, err.status, [], err.headers), dbScope.getSession()));
       }
       console.error(JSON.stringify({
         event: "unhandled_api_error",

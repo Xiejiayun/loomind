@@ -36,7 +36,14 @@ import {
   type PitchStreamPayload,
 } from "../../../packages/ai/src/pitch/protocol.js";
 
-const MAX_AI_BODY_BYTES = 128 * 1024;
+const MAX_AI_BODY_BYTES = 256 * 1024;
+/** Maximum single SSE frame characters allowed by client `parseSseStream` (`1,048,576` with safety margin). */
+const MAX_OUTGOING_SSE_FRAME_CHARS = 950_000;
+
+function isMissingSchemaError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return /no such table|no such column|has no column named/i.test(msg);
+}
 const PITCH_OUTLINE_PER_MINUTE_LIMIT = 6;
 const PITCH_OUTLINE_DAILY_LIMIT = 30;
 const PITCH_RESEARCH_GAP_DAILY_LIMIT = 6;
@@ -110,13 +117,19 @@ async function readQuotaAndUsageBatched(
     const usageRow = (usageRes.results as Array<{ count: number }> | undefined)?.[0];
     const { limit, blocked } = parseQuotaFromEntitlement(entitlementRow, defaultLimit);
     return { limit, blocked, used: Number(usageRow?.count ?? 0) };
-  } catch {
+  } catch (err) {
+    if (!isMissingSchemaError(err)) {
+      return { limit: defaultLimit, blocked: false, used: 0, usageError: true };
+    }
     // Gracefully tolerate isolated test fixtures that only apply 0005_ai_usage.sql (no account_entitlements table).
     try {
       const used = await readUsage(env, bucketKey, dayKey);
       return { limit: defaultLimit, blocked: false, used };
-    } catch {
-      return { limit: defaultLimit, blocked: false, used: 0, usageError: true };
+    } catch (innerErr) {
+      if (!isMissingSchemaError(innerErr)) {
+        return { limit: defaultLimit, blocked: false, used: 0, usageError: true };
+      }
+      return { limit: defaultLimit, blocked: false, used: 0 };
     }
   }
 }
@@ -168,7 +181,10 @@ async function resolveAndConsumeQuotaBatched(
     }
     const nextCount = Number(rows[0].count);
     return { allowed: true, limit, remaining: Math.max(0, limit - nextCount) };
-  } catch {
+  } catch (err) {
+    if (!isMissingSchemaError(err)) {
+      return { allowed: false, blocked: false, limit: defaultLimit, remaining: 0, dbError: true };
+    }
     // Fallback for isolated fixtures that lack `account_entitlements`.
     const quota = await consumeQuotaAtomic(env, bucketKey, dayKey, defaultLimit);
     if (!quota.allowed) {
@@ -328,6 +344,8 @@ async function refundQuota(
 
 const FACTUAL_WEB_CUE_RE = /(?:最新|查一下|搜索|联网|调研|官网|官方|价格|定价|收费|门票|时间|版本|基准|对比|数据|政策|攻略|规范|标准|案例|\b(?:latest|search|lookup|look\s+up|research|official|pricing|price|benchmark|metrics?|stats?|spec(?:s|ification)?|docs?|documentation|changelog|version|compare|comparison|202[5-9])\b)/i;
 const VISUAL_SUBJECT_CUE_RE = /(?:图|图片|配图|照片|实拍|画作|作品|建筑|景点|博物馆|艺术|设计|地形|风景|人物|物种|汽车|产品|海报|架构图|示意图|\b(?:image|images|photo|photos|picture|pictures|visual|visuals|artwork|paintings?|museum|gallery|landmark|architecture|travel|city|species|diagram|illustration|monet|van\s+gogh|nasa|mars|artemis|webb)\b)/i;
+const PERSONAL_NON_VISUAL_MAP_RE = /(?:^(?:我的|我方|我们团队|个人|本周|本月|自我)|日记|周报|复盘|会议纪要|周会纪要|操作流程|\bsop\b|组织架构|汇报线|人员编制|\braci\b|\b(?:my\s+|our\s+team|personal\s+|weekly\s+sync|meeting\s+notes|runbook|org\s*chart|reporting\s+lines?)\b)/i;
+const EXPLICIT_IMAGE_REQUEST_RE = /(?:配图|带图|插图|照片|实拍|画作|\b(?:with\s+images?|include\s+images?|photos?|illustrations?|paintings?)\b)/i;
 const STRUCTURAL_NO_WEB_INTENTS = new Set<WorkerAiIntent>(["restyle", "summarize", "cluster"]);
 
 export interface WebSearchDecision {
@@ -338,6 +356,7 @@ export interface WebSearchDecision {
     | "search_disabled"
     | "sources_only"
     | "research_off"
+    | "grounding_none"
     | "structural_intent"
     | "pure_map_edit"
     | "pitch_non_web"
@@ -358,6 +377,7 @@ export function resolveWebSearchDecision(
     webSearchRequired: boolean;
     effectiveResearchMode?: "auto" | "deep" | "off";
     effectiveGroundingPolicy?: "none" | "user_sources_only" | "web_verify";
+    goalArchetype?: string;
     chatRouted?: { chatMode: string; needsMediaSearch: boolean };
     mandatoryImageSearch?: boolean;
   },
@@ -402,6 +422,11 @@ export function resolveWebSearchDecision(
   // 4. User-attached sources in `user_sources_only` mode skip public web search unless Deep Research is requested
   if (!isDeep && hasUserSourcePassages && options.effectiveGroundingPolicy === "user_sources_only") {
     return { shouldSearch: false, includeMediaSearch: false, includeXSearch: false, reason: "sources_only" };
+  }
+
+  // 4b. Explicit `groundingPolicy: "none"` skips public web & media search unless Deep Research is requested
+  if (!isDeep && options.effectiveGroundingPolicy === "none") {
+    return { shouldSearch: false, includeMediaSearch: false, includeXSearch: false, reason: "grounding_none" };
   }
 
   // 5. Pitch outline / synthesize / slide_op only search public web when `opt_in_web` or Deep Research
@@ -456,7 +481,16 @@ export function resolveWebSearchDecision(
   let includeMediaSearch = mandatoryImageSearch;
   if (!includeMediaSearch) {
     if (req.intent === "generate_map") {
-      includeMediaSearch = true;
+      const archetype = options.goalArchetype ?? req.confirmedIntentSpec?.goalArchetype ?? req.userIntentHints?.goalArchetype;
+      const isInternalAdministrative =
+        archetype === "meeting_sop" ||
+        archetype === "org_hierarchy" ||
+        PERSONAL_NON_VISUAL_MAP_RE.test(req.prompt);
+      includeMediaSearch =
+        !isInternalAdministrative ||
+        isDeep ||
+        EXPLICIT_IMAGE_REQUEST_RE.test(req.prompt) ||
+        VISUAL_SUBJECT_CUE_RE.test(req.prompt);
     } else if (req.intent === "chat") {
       includeMediaSearch = Boolean(options.chatRouted?.needsMediaSearch);
     } else if (req.intent === "deepDive" || req.intent === "expand") {
@@ -751,7 +785,7 @@ export async function handleAi(
   }
 
   requireOrigin(request, env);
-  const rawBody = await readJson(request, MAX_AI_BODY_BYTES, "AI 请求上下文过大（上限 128 KiB）。");
+  const rawBody = await readJson(request, MAX_AI_BODY_BYTES, "AI 请求上下文过大（上限 256 KiB）。");
   if (!rawBody || typeof rawBody !== "object" || Array.isArray(rawBody)) {
     throw new HttpError(400, "无效的 AI 请求体。");
   }
@@ -933,6 +967,7 @@ export async function handleAi(
       };
       const safeEnqueue = (chunk: string, bounded = false) => {
         if (closed || signal.aborted) return false;
+        if (bounded && chunk.length > MAX_OUTGOING_SSE_FRAME_CHARS) throw outputLimitError();
         const bytes = encoder.encode(chunk);
         if (bounded && emittedBytes + bytes.byteLength > AI_STREAM_LIMITS.emittedBytes) throw outputLimitError();
         try {
@@ -1031,17 +1066,33 @@ export async function handleAi(
           }
 
           const effectiveResearchMode = req.researchMode ?? req.userIntentHints?.researchMode;
-          const effectiveGroundingPolicy = req.sourceTask ? (req.sourceTask.mode === "sources_only" ? "user_sources_only" : "web_verify") :
-            intentSpec?.groundingPolicy ??
+          const explicitGroundingPolicy =
             req.confirmedIntentSpec?.groundingPolicy ??
-            req.userIntentHints?.groundingPolicy;
-          const searchDecision = resolveWebSearchDecision(req, {
-            webSearchRequired: status.webSearchRequired,
-            effectiveResearchMode,
-            effectiveGroundingPolicy,
-            chatRouted,
-            mandatoryImageSearch: isImageSearchRequired(env),
-          });
+            req.userIntentHints?.groundingPolicy ??
+            (routed?.routerUsedModel ? intentSpec?.groundingPolicy : undefined) ??
+            ((intentSpec?.groundingPolicy === "none" &&
+              (intentSpec.goalArchetype === "meeting_sop" ||
+                intentSpec.goalArchetype === "org_hierarchy" ||
+                PERSONAL_NON_VISUAL_MAP_RE.test(req.prompt)))
+              ? "none"
+              : undefined);
+          const effectiveGroundingPolicy = req.sourceTask
+            ? (req.sourceTask.mode === "sources_only" ? "user_sources_only" : "web_verify")
+            : explicitGroundingPolicy ??
+              ((req.sourcePassages && req.sourcePassages.length > 0 && intentSpec?.groundingPolicy === "user_sources_only")
+                ? "user_sources_only"
+                : undefined);
+          const searchDecision = resolveWebSearchDecision(
+            req,
+            {
+              webSearchRequired: status.webSearchRequired,
+              effectiveResearchMode,
+              effectiveGroundingPolicy,
+              goalArchetype: intentSpec?.goalArchetype,
+              chatRouted,
+              mandatoryImageSearch: isImageSearchRequired(env),
+            },
+          );
           const skipWebSearchForUserSources =
             searchDecision.reason === "sources_only" || searchDecision.reason === "pitch_non_web";
 

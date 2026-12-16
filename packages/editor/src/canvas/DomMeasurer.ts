@@ -37,6 +37,25 @@ function estimateDomFallbackWidth(text: string, fontSize: number, fontWeight: nu
   return width * weightFactor;
 }
 
+function normalizeFontFamilyStack(value: string): string {
+  return value
+    .split(",")
+    .map((part) => part.trim().replace(/^["']+|["']+$/g, "").replace(/\s+/g, " ").toLowerCase())
+    .filter(Boolean)
+    .join(",");
+}
+
+function readRootDefaultFontFamily(): string | null {
+  if (typeof document === "undefined" || typeof window === "undefined") return null;
+  const docEl = document.documentElement;
+  if (!docEl || typeof window.getComputedStyle !== "function") return null;
+  const style = window.getComputedStyle(docEl);
+  const customProp = typeof style.getPropertyValue === "function"
+    ? style.getPropertyValue("--default-font-family").trim()
+    : "";
+  return customProp || null;
+}
+
 export class DomTextMeasurer implements TextMeasurer {
   private ctx: CanvasRenderingContext2D | null = null;
   private fontFamily: string;
@@ -51,7 +70,7 @@ export class DomTextMeasurer implements TextMeasurer {
     this.explicitFontFamily = Boolean(fontFamily);
     this.rootElement = rootElement ?? null;
     if (typeof document !== "undefined") {
-      this.fontFamily = fontFamily ?? DEFAULT_EDITOR_FONT_FAMILY;
+      this.fontFamily = fontFamily ?? readRootDefaultFontFamily() ?? DEFAULT_EDITOR_FONT_FAMILY;
       if (!this.explicitFontFamily) {
         this.syncFontFamilyFromDom();
       }
@@ -69,9 +88,13 @@ export class DomTextMeasurer implements TextMeasurer {
     const computed = window.getComputedStyle(fontHost).fontFamily;
     this.resolvedFromDom = true;
     if (computed && computed.length > 0 && computed !== this.fontFamily) {
+      const normalizedChanged =
+        normalizeFontFamilyStack(computed) !== normalizeFontFamilyStack(this.fontFamily);
       this.fontFamily = computed;
       this.lastFont = "";
-      this.cache.clear();
+      if (normalizedChanged) {
+        this.cache.clear();
+      }
     }
   }
 

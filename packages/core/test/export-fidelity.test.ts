@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
-  createDocument, createSheet, createTopic, exportToMarkdown, exportToOpml, exportToXMind,
+  compileSmartPitchDeck, createDocument, createSheet, createTopic, exportToMarkdown, exportToOpml, exportToXMind,
   getExportFidelityReport, importFromMarkdown, importFromOpml, importFromXMind, importLoomindBackup,
 } from "../src/index.js";
 
@@ -32,6 +32,24 @@ describe("export reports match the serialized artifact", () => {
     expect(getExportFidelityReport(doc, "svg", "en").items).toMatchObject([{ feature: "Multiple sheets", count: 1 }]);
     delete doc.sheets[1].rootTopic.children[0].image;
     expect(getExportFidelityReport(doc, "xmind", "en").lossless).toBe(true);
+
+    // importLoomindBackup rejects missing cards.items[].imageResourceId
+    const brokenBackup = structuredClone(doc);
+    const validDeck = compileSmartPitchDeck(brokenBackup, { sheetId: "first", locale: "en" });
+    validDeck.slides[0].blocks.push({
+      kind: "cards",
+      id: "cards-1",
+      items: [
+        {
+          id: "card-item-1",
+          title: "Card",
+          body: { text: "Body", epistemic: "source", sourceRefs: [{ topicId: "one" }] },
+          imageResourceId: "missing-card-asset",
+        },
+      ],
+    });
+    brokenBackup.sheets[0].pitchDeck = validDeck;
+    expect(() => importLoomindBackup(JSON.stringify(brokenBackup))).toThrow(/Missing image: missing-card-asset/);
   });
 
   it("distinguishes Markdown heading tasks, checklist status and extra task details from OPML", () => {

@@ -25,7 +25,6 @@ import {
   isValidPalette,
   isValidSkeleton,
   isValidStructure,
-  sanitizeAiMindmapPartial,
   sanitizeAiMindmapPartialWithStats,
   sanitizeAiPlan,
   sanitizeAiSafeCommands,
@@ -874,7 +873,11 @@ export function applyAiCommandsDetailed(
           changes.push(op.paletteId);
         }
         if (patch.skeletonId || patch.paletteId) {
-          styleCommands.push({ type: "theme/set", patch });
+          styleCommands.push({
+            type: "theme/set",
+            ...(sheet.theme ? { sheetId } : {}),
+            patch,
+          });
         }
         if (styleCommands.length > 0) {
           const rejected =
@@ -1305,7 +1308,11 @@ export async function executeRemoteAiStream(opts: {
             skeletonChanged = sanitized.recommendedSkeleton;
           }
           if (patch.paletteId || patch.skeletonId) {
-            adapter.applyCommand({ type: "theme/set", patch }, txCmdOpts);
+            const curSheetTheme = adapter.getDocument().sheets.find((s) => s.id === sheetId)?.theme;
+            adapter.applyCommand(
+              { type: "theme/set", ...(curSheetTheme ? { sheetId } : {}), patch },
+              txCmdOpts,
+            );
           }
         }
         if (sanitized.root) {
@@ -1313,14 +1320,22 @@ export async function executeRemoteAiStream(opts: {
           if (sourceTask) {
             // Interrupted previews also retain a truthful coverage denominator.
             const currentRoot = adapter.getDocument().sheets.find((s) => s.id === sheetId)?.rootTopic;
+            const provCommands: MindmapCommand[] = [];
             const requireEvidence = (topic: NonNullable<typeof currentRoot>) => {
               if (topic.id !== rootId && topic.provenance?.evidenceRequired === undefined) {
-                adapter.applyCommand({ type: "topic/setProvenance", sheetId, topicId: topic.id,
-                  provenance: { origin: "ai", ...topic.provenance, evidenceRequired: true } }, txCmdOpts);
+                provCommands.push({
+                  type: "topic/setProvenance",
+                  sheetId,
+                  topicId: topic.id,
+                  provenance: { origin: "ai", ...topic.provenance, evidenceRequired: true },
+                });
               }
               topic.children.forEach(requireEvidence);
             };
             if (currentRoot) requireEvidence(currentRoot);
+            if (provCommands.length > 0) {
+              adapter.applyCommand({ type: "batch", commands: provCommands }, txCmdOpts);
+            }
           }
           lastPathToTopicId = rec.pathToTopicId;
           addedNodes += rec.addedNodes;
@@ -1547,6 +1562,7 @@ export async function executeRemoteAiStream(opts: {
     if (sourceTask && intent === "generate_map" && rootReset) {
       const generatedSheet = adapter.getDocument().sheets.find((s) => s.id === sheetId);
       if (generatedSheet) {
+        const provCommands: MindmapCommand[] = [];
         const visit = (topic: typeof generatedSheet.rootTopic) => {
           const citations = topic.provenance?.citations ?? [];
           const evidenceBinding = citations.length
@@ -1555,15 +1571,26 @@ export async function executeRemoteAiStream(opts: {
           // explicitly; counting only cited nodes would produce false 100% coverage.
           const evidenceRequired = topic.id !== generatedSheet.rootTopic.id || citations.length > 0;
           if (evidenceRequired) {
-            adapter.applyCommand({ type: "topic/setProvenance", sheetId, topicId: topic.id,
-              provenance: { origin: "ai", ...topic.provenance, evidenceRequired: topic.provenance?.evidenceRequired ?? true,
-                ...(evidenceBinding ? { evidenceBinding } : {}) } }, txCmdOpts);
+            provCommands.push({
+              type: "topic/setProvenance",
+              sheetId,
+              topicId: topic.id,
+              provenance: {
+                origin: "ai",
+                ...topic.provenance,
+                evidenceRequired: topic.provenance?.evidenceRequired ?? true,
+                ...(evidenceBinding ? { evidenceBinding } : {}),
+              },
+            });
           }
           topic.children.forEach(visit);
         };
         visit(generatedSheet.rootTopic);
         // Generated summaries are separate topic roots, outside the main tree.
         generatedSheet.summaries.forEach((summary) => visit(summary.topic));
+        if (provCommands.length > 0) {
+          adapter.applyCommand({ type: "batch", commands: provCommands }, txCmdOpts);
+        }
       }
     }
     if (appliedCount > 0 && opts.finalizeAppliedImages) {
@@ -1808,6 +1835,7 @@ export async function streamGenerateMindmap(opts: StreamGenerateOptions): Promis
     let paletteApplied: string | undefined;
     let skeletonApplied: string | undefined;
     let lastSanitized: DeepPartial<AiMindmapStream> | undefined;
+    let lastTruncation: AiSanitizeTruncationReport | undefined;
     let lastPathMap = new Map<string, string>();
     let lastResolution = { stripped: 0, restored: 0 };
 
@@ -1815,10 +1843,13 @@ export async function streamGenerateMindmap(opts: StreamGenerateOptions): Promis
       for await (const partial of partialObjectStream) {
         if (signal?.aborted) break;
         const resolution = { stripped: 0, restored: 0 };
-        const sanitized = sanitizeAiMindmapPartial(resolveTaskCitationsInValue(partial as DeepPartial<AiMindmapStream>, selectedPassages, [], resolution));
+        const { sanitized, truncation } = sanitizeAiMindmapPartialWithStats(
+          resolveTaskCitationsInValue(partial as DeepPartial<AiMindmapStream>, selectedPassages, [], resolution),
+        );
         if (requestedStructure) sanitized.recommendedStructure = requestedStructure;
         if (!sanitized.root?.title) continue;
         lastSanitized = sanitized;
+        lastTruncation = truncation;
         lastResolution = resolution;
         if (!title) {
           ensureTx();
@@ -1865,7 +1896,11 @@ export async function streamGenerateMindmap(opts: StreamGenerateOptions): Promis
           skeletonApplied = sanitized.recommendedSkeleton;
         }
         if (themePatch.paletteId || themePatch.skeletonId) {
-          adapter.applyCommand({ type: "theme/set", patch: themePatch }, txCmdOpts);
+          const curSheetTheme = adapter.getDocument().sheets.find((s) => s.id === sheetId)?.theme;
+          adapter.applyCommand(
+            { type: "theme/set", ...(curSheetTheme ? { sheetId } : {}), patch: themePatch },
+            txCmdOpts,
+          );
         }
         const rec = reconcileStreamingTree(adapter, sheetId, rootId, sanitized.root, prefix, txCmdOpts);
         lastPathMap = rec.pathToTopicId;
@@ -1886,12 +1921,26 @@ export async function streamGenerateMindmap(opts: StreamGenerateOptions): Promis
         selectedPassages,
         lastResolution,
       );
+      if (lastTruncation && lastTruncation.droppedNodes > 0) {
+        evaluated.report.issues.push({
+          severity: "warning",
+          code: "NODE_LIMIT_TRUNCATED",
+          message: `Truncated ${lastTruncation.droppedNodes} overflow node(s) to fit the ${AI_LIMITS.MAX_NODES}-node safety limit`,
+          repaired: false,
+        });
+      }
       if (evaluated.report.repairedCount > 0 && evaluated.repaired.root) {
         const recRepair = reconcileStreamingTree(adapter, sheetId, rootId, evaluated.repaired.root, prefix, {
           ...txCmdOpts,
           pruneRemoved: true,
         });
         lastPathMap = recRepair.pathToTopicId;
+        if (evaluated.repaired.title) {
+          const curSheet = adapter.getDocument().sheets.find((s) => s.id === sheetId);
+          if (curSheet && curSheet.title !== evaluated.repaired.title) {
+            adapter.applyCommand({ type: "sheet/rename", sheetId, title: evaluated.repaired.title }, txCmdOpts);
+          }
+        }
       }
       const decoSource = evaluated.repaired;
       if (
@@ -1908,6 +1957,34 @@ export async function streamGenerateMindmap(opts: StreamGenerateOptions): Promis
             boundaries: decoSource.boundaries,
             relationships: decoSource.relationships,
           },
+          txCmdOpts,
+        );
+      }
+
+      if (confirmedIntentSpec) {
+        let nextIntentSpec = confirmedIntentSpec;
+        if (layoutApplied && layoutApplied !== nextIntentSpec.recommendedStructure && isValidStructure(layoutApplied)) {
+          nextIntentSpec = {
+            ...nextIntentSpec,
+            recommendedStructure: layoutApplied,
+            ambiguity: {
+              ...nextIntentSpec.ambiguity,
+              assumptions: nextIntentSpec.ambiguity.assumptions.map((item) =>
+                item.key === "structure"
+                  ? {
+                      ...item,
+                      value: layoutApplied!,
+                      alternatives: ["mindmap", "logic", "timeline", "treeTable", "matrix", "fishbone", "brace"]
+                        .filter((s) => s !== layoutApplied)
+                        .slice(0, 4),
+                    }
+                  : item,
+              ),
+            },
+          };
+        }
+        adapter.applyCommand(
+          { type: "sheet/setIntent", sheetId, intent: intentSpecToSheetProfile(nextIntentSpec) },
           txCmdOpts,
         );
       }
@@ -2323,7 +2400,10 @@ export async function runNodeAiActionDetailed(
       }
 
       adapter.applyCommand({ type: "sheet/setLayout", sheetId, structure }, { coalesceKey });
-      adapter.applyCommand({ type: "theme/set", patch: { skeletonId, paletteId } }, { coalesceKey });
+      adapter.applyCommand(
+        { type: "theme/set", ...(sheet.theme ? { sheetId } : {}), patch: { skeletonId, paletteId } },
+        { coalesceKey },
+      );
       layoutChanged = structure;
       paletteChanged = paletteId;
       updatedNodes += 1;

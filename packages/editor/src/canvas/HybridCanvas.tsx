@@ -116,7 +116,7 @@ export function acceptsCanvasInput(editor: HTMLElement | null): boolean {
   return Boolean(editor?.contains(focused) && !focused.matches("input, textarea, select") && !focused.isContentEditable);
 }
 
-export const HybridCanvas: React.FC<HybridCanvasProps> = ({
+export const HybridCanvas: React.FC<HybridCanvasProps> = React.memo(({
   layout,
   getDragLayout,
   editorRootRef,
@@ -149,7 +149,16 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
   const localRef = useRef<HTMLDivElement>(null);
   const containerRef = viewportRef ?? localRef;
   const worldRef = useRef<HTMLDivElement>(null);
-  const [viewportSize, setViewportSize] = useState({ width: 0, height: 0 });
+  const [viewportSize, setViewportSize] = useState(() => {
+    const el = viewportRef?.current;
+    if (el && el.clientWidth > 0 && el.clientHeight > 0) {
+      return { width: el.clientWidth, height: el.clientHeight };
+    }
+    if (typeof window !== "undefined" && window.innerWidth > 0 && window.innerHeight > 0) {
+      return { width: window.innerWidth, height: window.innerHeight };
+    }
+    return { width: 1280, height: 800 };
+  });
   const [cameraReady, setCameraReady] = useState(false);
   const [initialEditChar, setInitialEditChar] = useState<string | undefined>(undefined);
   const [dragState, setDragState] = useState<(BranchDragOffset & DropTargetResolution) | null>(null);
@@ -180,9 +189,28 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
     window.clearTimeout(wheelTimerRef.current);
   }, []);
 
-  useEffect(() => {
-    if (!readOnly) void preloadTopicEditor();
+  const preloadedEditorRef = useRef(false);
+  const ensureTopicEditorPreloaded = useCallback(() => {
+    if (readOnly || preloadedEditorRef.current) return;
+    preloadedEditorRef.current = true;
+    void preloadTopicEditor().catch(() => {
+      preloadedEditorRef.current = false;
+    });
   }, [readOnly]);
+
+  useEffect(() => {
+    if (readOnly || typeof window === "undefined") return;
+    if (typeof queueMicrotask === "function") {
+      let cancelled = false;
+      queueMicrotask(() => {
+        if (!cancelled) ensureTopicEditorPreloaded();
+      });
+      return () => {
+        cancelled = true;
+      };
+    }
+    ensureTopicEditorPreloaded();
+  }, [readOnly, ensureTopicEditorPreloaded]);
 
   const doc = useMindmapStore((s) => s.doc);
   const camera = useMindmapStore((s) => s.camera);
@@ -641,6 +669,7 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
 
   const handleStartDragTopic = useCallback(
     (topicId: string, e: React.PointerEvent) => {
+      ensureTopicEditorPreloaded();
       const startSheet = sceneRef.current.sheet;
       if (readOnly || pinchingRef.current || topicId === startSheet.rootTopic.id) return;
       if (e.pointerType === "touch" && !e.isPrimary) return;
@@ -730,7 +759,7 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
       window.addEventListener("pointerup", onUp);
       window.addEventListener("pointercancel", onCancel);
     },
-    [readOnly, dispatch, screenToWorld, setInteractingDom],
+    [readOnly, dispatch, screenToWorld, setInteractingDom, ensureTopicEditorPreloaded],
   );
 
   // Right-edge custom width drag (live preview without per-frame layout recompute)
@@ -1308,6 +1337,7 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
   const handleSelectTopic = useCallback(
     (topicId: string, e: React.MouseEvent) => {
       e.stopPropagation();
+      ensureTopicEditorPreloaded();
       if (connectSourceId) {
         if (topicId !== connectSourceId) {
           onCompleteConnectRelationship?.(topicId);
@@ -1327,7 +1357,7 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
         restoreTopicDomFocus(containerRef.current, topicId);
       }
     },
-    [selectTopics, connectSourceId, onCompleteConnectRelationship, editingTopicId, containerRef],
+    [selectTopics, connectSourceId, onCompleteConnectRelationship, editingTopicId, containerRef, ensureTopicEditorPreloaded],
   );
 
   const handleCommitEdit = useCallback(
@@ -1413,9 +1443,10 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
     });
   };
 
+  const draggedTopicId = dragState?.topicId;
   const draggedSubtreeIds = useMemo(() => {
-    if (!dragState) return undefined;
-    const startTopic = topicMap.get(dragState.topicId);
+    if (!draggedTopicId) return undefined;
+    const startTopic = topicMap.get(draggedTopicId);
     if (!startTopic) return undefined;
     const ids = new Set<string>();
     const walk = (t: MindmapTopic) => {
@@ -1426,7 +1457,7 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
     };
     walk(startTopic);
     return ids;
-  }, [dragState, topicMap]);
+  }, [draggedTopicId, topicMap]);
 
   const dragGhostOffset = useMemo(
     () => (dragState ? { dx: dragState.dx, dy: dragState.dy } : null),
@@ -1948,4 +1979,6 @@ export const HybridCanvas: React.FC<HybridCanvasProps> = ({
       </div>
     </div>
   );
-};
+});
+
+HybridCanvas.displayName = "HybridCanvas";

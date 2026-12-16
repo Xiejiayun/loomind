@@ -33,7 +33,7 @@ interface TopToolbarProps {
   proposalRecoveryCount?: number;
 }
 
-export const TopToolbar: React.FC<TopToolbarProps> = ({
+export const TopToolbar: React.FC<TopToolbarProps> = React.memo(({
   isDark,
   accountControl,
   leftPanel = "none",
@@ -327,4 +327,5 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
       </div>
     </header>
   );
-};
+});
+TopToolbar.displayName = "TopToolbar";

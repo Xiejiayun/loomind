@@ -1,6 +1,6 @@
 import { MAP_ID } from "../src/drafts/shared.js";
 import { recordActivity } from "./activity.js";
-import { deleteResourceBlobRefsStatement, pruneOrphanContentBlobs } from "./content-storage.js";
+import { pruneOrphanContentBlobs } from "./content-storage.js";
 import type { DbClient } from "./db-session.js";
 import { unpackDocument } from "./document-storage.js";
 import { HttpError, json, readJson, requireOrigin } from "./http.js";
@@ -43,7 +43,8 @@ export async function workspaceTemplates(
     const [result] = await db.batch([
       db.prepare(`DELETE FROM workspace_templates WHERE workspace_id = ?1 AND id = ?3 AND ${access(true)} RETURNING title`)
         .bind(workspace, subject, template!),
-      deleteResourceBlobRefsStatement(db, template!),
+      db.prepare(`DELETE FROM content_blob_refs WHERE resource_id = ?3 AND ref_kind = 'template' AND ${access(true)}`)
+        .bind(workspace, subject, template!),
     ]);
     if (!result.meta.changes) throw new HttpError(404, "模板不存在。");
     const removedTitle = (result.results[0] as { title?: string } | undefined)?.title ?? template!;
@@ -78,6 +79,12 @@ export async function workspaceTemplates(
         FROM workspace_templates t
         WHERE t.id = ? AND substr(t.document, 1, 5) = 'blob:'
         ON CONFLICT(resource_id, ref_kind, ref_key) DO UPDATE SET sha256 = excluded.sha256`).bind(id),
+      db.prepare(`INSERT INTO content_blob_refs (resource_id, ref_kind, ref_key, sha256)
+        SELECT t.id, 'template', ref.ref_key, ref.sha256
+        FROM workspace_templates t
+        JOIN content_blob_refs ref ON ref.resource_id = ? AND ref.ref_kind = 'mindmap' AND ref.ref_key LIKE 'asset:%'
+        WHERE t.id = ?
+        ON CONFLICT(resource_id, ref_kind, ref_key) DO UPDATE SET sha256 = excluded.sha256`).bind(source, id),
       db.prepare(`INSERT INTO workspace_template_blocks (template_id, digest, content)
         SELECT DISTINCT t.id, part.value, block.content FROM workspace_templates t,
           json_each(CASE WHEN substr(t.document, 1, 1) = '[' THEN t.document ELSE '[]' END) AS part
@@ -115,6 +122,18 @@ export async function workspaceTemplates(
       SELECT m.id, 'revision', '1', substr(m.document, 6)
       FROM mindmaps m WHERE m.id = ? AND m.save_token = ? AND substr(m.document, 1, 5) = 'blob:'
       ON CONFLICT(resource_id, ref_kind, ref_key) DO UPDATE SET sha256 = excluded.sha256`).bind(id, token),
+    db.prepare(`INSERT INTO content_blob_refs (resource_id, ref_kind, ref_key, sha256)
+      SELECT m.id, 'mindmap', ref.ref_key, ref.sha256
+      FROM mindmaps m
+      JOIN content_blob_refs ref ON ref.resource_id = ? AND ref.ref_kind = 'template' AND ref.ref_key LIKE 'asset:%'
+      WHERE m.id = ? AND m.save_token = ?
+      ON CONFLICT(resource_id, ref_kind, ref_key) DO UPDATE SET sha256 = excluded.sha256`).bind(template, id, token),
+    db.prepare(`INSERT INTO content_blob_refs (resource_id, ref_kind, ref_key, sha256)
+      SELECT m.id, 'revision', '1:' || ref.ref_key, ref.sha256
+      FROM mindmaps m
+      JOIN content_blob_refs ref ON ref.resource_id = ? AND ref.ref_kind = 'template' AND ref.ref_key LIKE 'asset:%'
+      WHERE m.id = ? AND m.save_token = ?
+      ON CONFLICT(resource_id, ref_kind, ref_key) DO UPDATE SET sha256 = excluded.sha256`).bind(template, id, token),
     db.prepare(`INSERT INTO mindmap_document_blocks (mindmap_id, digest, content)
       SELECT DISTINCT m.id, part.value, block.content FROM mindmaps m,
         json_each(CASE WHEN substr(m.document, 1, 1) = '[' THEN m.document ELSE '[]' END) AS part

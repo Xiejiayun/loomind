@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import * as Popover from "@radix-ui/react-popover";
 import {
@@ -227,13 +227,77 @@ function formatElapsedTime(totalSeconds: number): string {
   return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
 }
 
-function PresenterTimerControls({ seconds, running, onToggle, onReset }: {
+export interface PresentationTimerSnapshot {
   seconds: number;
   running: boolean;
-  onToggle: () => void;
-  onReset: () => void;
-}) {
+}
+
+export interface PresentationTimerStore {
+  getSnapshot: () => PresentationTimerSnapshot;
+  subscribe: (listener: () => void) => () => void;
+  toggle: () => void;
+  reset: () => void;
+  startSession: () => void;
+  stopSession: () => void;
+}
+
+export function createPresentationTimerStore(): PresentationTimerStore {
+  let snapshot: PresentationTimerSnapshot = { seconds: 0, running: true };
+  let active = false;
+  let intervalId: ReturnType<typeof setInterval> | null = null;
+  const listeners = new Set<() => void>();
+
+  const emit = () => {
+    for (const listener of listeners) listener();
+  };
+
+  const syncInterval = () => {
+    if (intervalId !== null) {
+      clearInterval(intervalId);
+      intervalId = null;
+    }
+    if (active && snapshot.running) {
+      intervalId = setInterval(() => {
+        snapshot = { ...snapshot, seconds: snapshot.seconds + 1 };
+        emit();
+      }, 1000);
+    }
+  };
+
+  return {
+    getSnapshot: () => snapshot,
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    toggle: () => {
+      snapshot = { ...snapshot, running: !snapshot.running };
+      syncInterval();
+      emit();
+    },
+    reset: () => {
+      if (snapshot.seconds === 0) return;
+      snapshot = { ...snapshot, seconds: 0 };
+      emit();
+    },
+    startSession: () => {
+      active = true;
+      snapshot = { seconds: 0, running: true };
+      syncInterval();
+      emit();
+    },
+    stopSession: () => {
+      active = false;
+      syncInterval();
+    },
+  };
+}
+
+const PresenterTimerControls: React.FC<{ timerStore: PresentationTimerStore }> = React.memo(({ timerStore }) => {
   const { t } = useEditorI18n();
+  const { seconds, running } = useSyncExternalStore(timerStore.subscribe, timerStore.getSnapshot, timerStore.getSnapshot);
   return (
     <div className="flex items-center gap-1 font-mono text-xs text-indigo-300">
       <span role="timer" aria-label={t.pitch.elapsedTime} aria-live="off" className="mr-auto inline-flex items-center gap-1.5 pr-2">
@@ -242,7 +306,7 @@ function PresenterTimerControls({ seconds, running, onToggle, onReset }: {
       </span>
       <button
         type="button"
-        onClick={onToggle}
+        onClick={timerStore.toggle}
         aria-label={running ? t.pitch.pauseTimer : t.pitch.resumeTimer}
         className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-full hover:bg-white/10 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-300"
       >
@@ -250,7 +314,7 @@ function PresenterTimerControls({ seconds, running, onToggle, onReset }: {
       </button>
       <button
         type="button"
-        onClick={onReset}
+        onClick={timerStore.reset}
         aria-label={t.pitch.resetTimer}
         className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-full hover:bg-white/10 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-300"
       >
@@ -258,7 +322,19 @@ function PresenterTimerControls({ seconds, running, onToggle, onReset }: {
       </button>
     </div>
   );
-}
+});
+PresenterTimerControls.displayName = "PresenterTimerControls";
+
+const PresentElapsedBadge: React.FC<{ timerStore: PresentationTimerStore }> = React.memo(({ timerStore }) => {
+  const { t } = useEditorI18n();
+  const { seconds } = useSyncExternalStore(timerStore.subscribe, timerStore.getSnapshot, timerStore.getSnapshot);
+  return (
+    <span role="timer" aria-label={t.pitch.elapsedTime} aria-live="off" className="hidden items-center gap-1 px-1.5 font-mono text-[11px] text-slate-300 md:inline-flex">
+      <Clock className="h-3 w-3 opacity-75" aria-hidden="true" />{formatElapsedTime(seconds)}
+    </span>
+  );
+});
+PresentElapsedBadge.displayName = "PresentElapsedBadge";
 
 interface PendingSlideProposal {
   slideId: string;
@@ -341,14 +417,15 @@ interface SortableThumbItemProps {
   readOnly: boolean;
   isDark: boolean;
   staleLabels: { updated: string; deleted: string };
-  actionLabels: { drag: string; duplicate: string; del: string; hide: string; show: string; navigate: string };
-  onSelect: () => void;
-  onDuplicate: () => void;
-  onToggleHidden: () => void;
-  onDelete: () => void;
+  actionLabels: { drag: string; duplicate: string; del: string; hide: string; show: string };
+  navigateLabel: string;
+  onSelectSlide: (index: number) => void;
+  onDuplicateSlide: (index: number) => void;
+  onToggleHiddenSlide: (index: number) => void;
+  onDeleteSlide: (index: number) => void;
 }
 
-const SortableThumbItem: React.FC<SortableThumbItemProps> = ({
+export const SortableThumbItem: React.FC<SortableThumbItemProps> = React.memo(({
   doc,
   sheetId,
   slide,
@@ -362,10 +439,11 @@ const SortableThumbItem: React.FC<SortableThumbItemProps> = ({
   isDark,
   staleLabels,
   actionLabels,
-  onSelect,
-  onDuplicate,
-  onToggleHidden,
-  onDelete,
+  navigateLabel,
+  onSelectSlide,
+  onDuplicateSlide,
+  onToggleHiddenSlide,
+  onDeleteSlide,
 }) => {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
     id: `slide:${index}`,
@@ -430,7 +508,7 @@ const SortableThumbItem: React.FC<SortableThumbItemProps> = ({
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
-                onToggleHidden();
+                onToggleHiddenSlide(index);
               }}
               aria-label={slide.hidden ? actionLabels.show : actionLabels.hide}
               title={slide.hidden ? actionLabels.show : actionLabels.hide}
@@ -442,7 +520,7 @@ const SortableThumbItem: React.FC<SortableThumbItemProps> = ({
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
-                onDuplicate();
+                onDuplicateSlide(index);
               }}
               aria-label={actionLabels.duplicate}
               title={actionLabels.duplicate}
@@ -455,7 +533,7 @@ const SortableThumbItem: React.FC<SortableThumbItemProps> = ({
                 type="button"
                 onClick={(e) => {
                   e.stopPropagation();
-                  onDelete();
+                  onDeleteSlide(index);
                 }}
                 aria-label={actionLabels.del}
                 title={actionLabels.del}
@@ -470,8 +548,8 @@ const SortableThumbItem: React.FC<SortableThumbItemProps> = ({
 
       <button
         type="button"
-        onClick={onSelect}
-        aria-label={actionLabels.navigate}
+        onClick={() => onSelectSlide(index)}
+        aria-label={navigateLabel}
         aria-current={selected ? "true" : undefined}
         className="block w-full min-w-0 overflow-hidden rounded-lg text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-500"
       >
@@ -488,7 +566,8 @@ const SortableThumbItem: React.FC<SortableThumbItemProps> = ({
       </button>
     </div>
   );
-};
+});
+SortableThumbItem.displayName = "SortableThumbItem";
 
 export const PitchOverlay: React.FC<PitchOverlayProps> = ({
   appearance,
@@ -585,8 +664,11 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
   const [presentNotesOpen, setPresentNotesOpen] = useState(false);
   const [overviewGridOpen, setOverviewGridOpen] = useState(false);
   const [presentBlackout, setPresentBlackout] = useState(false);
-  const [presentSeconds, setPresentSeconds] = useState(0);
-  const [presentTimerRunning, setPresentTimerRunning] = useState(true);
+  const presentTimerStoreRef = useRef<PresentationTimerStore | null>(null);
+  if (!presentTimerStoreRef.current) {
+    presentTimerStoreRef.current = createPresentationTimerStore();
+  }
+  const presentTimerStore = presentTimerStoreRef.current;
   const [addMenuOpen, setAddMenuOpen] = useState(false);
   const [showBadges, setShowBadges] = useState(false);
   const [themeMenuOpen, setThemeMenuOpen] = useState(false);
@@ -625,6 +707,9 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
   const [imageUploadError, setImageUploadError] = useState<string | null>(null);
   const activeImagePickerRef = useRef(activeImagePicker);
   const imagePickerTargetRef = useRef<PitchSlideTarget | undefined>(undefined);
+  const imagePickerOpenerRef = useRef<HTMLElement | null>(null);
+  const gapResearchOpenerRef = useRef<HTMLElement | null>(null);
+  const writeBackOpenerRef = useRef<HTMLElement | null>(null);
   activeImagePickerRef.current = activeImagePicker;
   const [writeBackOpen, setWriteBackOpen] = useState(false);
   const writeBackTargetRef = useRef<PitchSlideTarget | undefined>(undefined);
@@ -712,16 +797,34 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
     setGapFills({});
     setDiscoveredWebImages([]);
   }, [sourceScope, sourceBlocked, cancelAiRequest]);
-  const dismissGapResearch = useCallback(() => {
+  const dismissGapResearch = useCallback((restoreFocus = false) => {
     cancelAiRequest();
     setGapResearch(null);
+    const opener = gapResearchOpenerRef.current;
+    gapResearchOpenerRef.current = null;
+    if (restoreFocus && opener?.isConnected) {
+      requestAnimationFrame(() => opener.focus({ preventScroll: true }));
+    }
   }, [cancelAiRequest]);
-  const dismissImagePicker = useCallback(() => {
+  const dismissImagePicker = useCallback((restoreFocus = false) => {
     activeImagePickerRef.current = null;
     imagePickerTargetRef.current = undefined;
     setActiveImagePicker(null);
     setImageUploadBusy(false);
     setImageUploadError(null);
+    const opener = imagePickerOpenerRef.current;
+    imagePickerOpenerRef.current = null;
+    if (restoreFocus && opener?.isConnected) {
+      requestAnimationFrame(() => opener.focus({ preventScroll: true }));
+    }
+  }, []);
+  const dismissWriteBack = useCallback((restoreFocus = false) => {
+    setWriteBackOpen(false);
+    const opener = writeBackOpenerRef.current;
+    writeBackOpenerRef.current = null;
+    if (restoreFocus && opener?.isConnected) {
+      requestAnimationFrame(() => opener.focus({ preventScroll: true }));
+    }
   }, []);
   useEffect(() => {
     if (!readOnly) return;
@@ -779,7 +882,20 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
   }, [resolvedDeck, sheet]);
 
   const rhythmScore = useMemo(() => scoreDeckRhythm(resolvedDeck.slides), [resolvedDeck.slides]);
-  const byteUsage = useMemo(() => getPitchDeckByteUsage(resolvedDeck), [resolvedDeck]);
+  const [byteUsage, setByteUsage] = useState(() => getPitchDeckByteUsage(resolvedDeck));
+  const initialByteUsageSyncedRef = useRef(false);
+  useEffect(() => {
+    if (deckStreaming || mode === "present") return;
+    if (!initialByteUsageSyncedRef.current) {
+      initialByteUsageSyncedRef.current = true;
+      setByteUsage(getPitchDeckByteUsage(resolvedDeck));
+      return;
+    }
+    const timer = setTimeout(() => {
+      setByteUsage(getPitchDeckByteUsage(resolvedDeck));
+    }, 200);
+    return () => clearTimeout(timer);
+  }, [resolvedDeck, deckStreaming, mode]);
 
   const slides = resolvedDeck.slides;
   const presentableEntries = useMemo(() => slides.map((slide, sourceIndex) => ({ slide, sourceIndex })).filter(entry => !entry.slide.hidden), [slides]);
@@ -857,6 +973,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
     requestAnimationFrame(() => rootRef.current?.focus({ preventScroll: true }));
     return () => {
       mountedRef.current = false;
+      presentTimerStore.stopSession();
       if (brandAccentTimerRef.current) {
         clearTimeout(brandAccentTimerRef.current);
         brandAccentTimerRef.current = null;
@@ -867,26 +984,21 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
         returnFocusRef.current.focus({ preventScroll: true });
       }
     };
-  }, []);
+  }, [presentTimerStore]);
 
-  // Presentation elapsed timer
+  // Presentation elapsed timer (isolated inside presentTimerStore so 1Hz ticks do not re-render PitchOverlayContent)
   useEffect(() => {
     if (mode !== "present") {
+      presentTimerStore.stopSession();
       setPresentBlackout(false);
       setOverviewGridOpen(false);
       return;
     }
-    setPresentSeconds(0);
-    setPresentTimerRunning(true);
-  }, [mode]);
-
-  useEffect(() => {
-    if (mode !== "present" || !presentTimerRunning) return;
-    const timer = setInterval(() => {
-      setPresentSeconds((s) => s + 1);
-    }, 1000);
-    return () => clearInterval(timer);
-  }, [mode, presentTimerRunning]);
+    presentTimerStore.startSession();
+    return () => {
+      presentTimerStore.stopSession();
+    };
+  }, [mode, presentTimerStore]);
 
   // Close custom toolbar menus on outside pointerdown
   useEffect(() => {
@@ -1131,13 +1243,32 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
     });
   };
 
-  const handleToggleSlideHidden = (idx: number) => {
-    if (readOnly || deckStreaming) return;
-    const target = slides[idx];
+  const persistDeckRef = useRef(persistDeck);
+  persistDeckRef.current = persistDeck;
+  const sheetPitchDeckRef = useRef(sheet.pitchDeck);
+  sheetPitchDeckRef.current = sheet.pitchDeck;
+
+  const handleSelectSlideThumb = useCallback((idx: number) => {
+    setSlideIdx(idx);
+    if (typeof window !== "undefined" && window.innerWidth < 768) {
+      setRailOpen(false);
+    }
+  }, []);
+
+  const handleToggleSlideHidden = useCallback((idx: number) => {
+    if (readOnlyRef.current || deckStreamingRef.current) return;
+    const curDeck = latestDeckRef.current;
+    const curSlides = curDeck.slides;
+    const target = curSlides[idx];
     if (!target) return;
-    const nextSlides = slides.map((s, i) => (i === idx ? { ...s, hidden: !s.hidden, userEdited: true } : s));
-    persistDeck({ ...resolvedDeck, slides: nextSlides }, undefined, undefined, sheet.pitchDeck ? slides.map((_, index) => index) : undefined);
-  };
+    const nextSlides = curSlides.map((s, i) => (i === idx ? { ...s, hidden: !s.hidden, userEdited: true } : s));
+    persistDeckRef.current(
+      { ...curDeck, slides: nextSlides },
+      undefined,
+      undefined,
+      sheetPitchDeckRef.current ? curSlides.map((_, index) => index) : undefined,
+    );
+  }, []);
 
   const handleAddSlide = (templateId: QuickSlideTemplateId = "structured-list") => {
     setAddMenuOpen(false);
@@ -1293,22 +1424,54 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
     if (persistDeck({ ...resolvedDeck, slides: nextSlides })) setSlideIdx(insertAt);
   };
 
-  const handleDuplicateSlide = (idx: number) => {
-    if (readOnly || deckStreaming || slides.length >= 30) return;
-    const target = slides[idx];
+  const handleDuplicateSlide = useCallback((idx: number) => {
+    if (readOnlyRef.current || deckStreamingRef.current) return;
+    const curDeck = latestDeckRef.current;
+    const curSlides = curDeck.slides;
+    if (curSlides.length >= 30) return;
+    const target = curSlides[idx];
     if (!target) return;
     const copy = cloneSlideWithFreshIds(target);
-    const nextSlides = [...slides.slice(0, idx + 1), copy, ...slides.slice(idx + 1)];
-    if (persistDeck({ ...resolvedDeck, slides: nextSlides })) setSlideIdx(idx + 1);
-  };
+    const nextSlides = [...curSlides.slice(0, idx + 1), copy, ...curSlides.slice(idx + 1)];
+    if (persistDeckRef.current({ ...curDeck, slides: nextSlides })) setSlideIdx(idx + 1);
+  }, []);
 
-  const handleDeleteSlide = (idx: number) => {
-    if (readOnly || deckStreaming || slides.length <= 1) return;
-    const nextSlides = slides.filter((_, i) => i !== idx);
-    if (persistDeck({ ...resolvedDeck, slides: nextSlides })) {
+  const handleDeleteSlide = useCallback((idx: number) => {
+    if (readOnlyRef.current || deckStreamingRef.current) return;
+    const curDeck = latestDeckRef.current;
+    const curSlides = curDeck.slides;
+    if (curSlides.length <= 1) return;
+    const nextSlides = curSlides.filter((_, i) => i !== idx);
+    if (persistDeckRef.current({ ...curDeck, slides: nextSlides })) {
       setSlideIdx((prev) => Math.max(0, Math.min(idx < prev ? prev - 1 : prev, nextSlides.length - 1)));
     }
-  };
+  }, []);
+
+  const slideCount = slides.length;
+  const thumbSortableItems = useMemo(
+    () => Array.from({ length: slideCount }, (_, index) => `slide:${index}`),
+    [slideCount],
+  );
+  const thumbStaleLabels = useMemo(
+    () => ({ updated: t.pitch.staleUpdated, deleted: t.pitch.staleDeleted }),
+    [t.pitch.staleUpdated, t.pitch.staleDeleted],
+  );
+  const thumbActionLabels = useMemo(
+    () => ({
+      drag: t.pitch.dragSlide,
+      duplicate: t.pitch.duplicateSlide,
+      del: t.pitch.deleteSlide,
+      hide: t.pitch.hideSlide,
+      show: t.pitch.showSlide,
+    }),
+    [
+      t.pitch.dragSlide,
+      t.pitch.duplicateSlide,
+      t.pitch.deleteSlide,
+      t.pitch.hideSlide,
+      t.pitch.showSlide,
+    ],
+  );
 
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
@@ -1631,6 +1794,10 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
       abortRef.current = ctrl;
       requestSourceTaskRef.current = sourceSessionRef.current?.task ?? null;
       requestSlideRef.current = currentTarget;
+      gapResearchOpenerRef.current =
+        typeof document !== "undefined" && document.activeElement instanceof HTMLElement
+          ? document.activeElement
+          : null;
       setAiError(null);
       setGapResearch({ trigger, target: currentTarget, loading: true });
       try {
@@ -1691,6 +1858,10 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
     });
     const selected: Record<string, boolean> = {};
     for (const p of proposals) selected[p.id] = true;
+    writeBackOpenerRef.current =
+      typeof document !== "undefined" && document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
     setWriteBackProposals(proposals);
     writeBackTargetRef.current = currentTarget;
     setWriteBackSelected(selected);
@@ -1699,14 +1870,14 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
   };
 
   const handleApplyWriteBack = () => {
-    if (!isSourceScopeCurrent()) { setWriteBackOpen(false); setWriteBackNotice(t.sourceTask.restore); return; }
+    if (!isSourceScopeCurrent()) { dismissWriteBack(true); setWriteBackNotice(t.sourceTask.restore); return; }
     if (pendingSlideProposalRef.current || sourceEditorSessionRef.current) return;
     if (readOnly || deckStreaming) return;
     const target = writeBackTargetRef.current;
     if (!canEditTarget(target) || target.document !== storeApi.getState().doc) { rejectStaleEdit(); return; }
     const chosen = writeBackProposals.filter((p) => writeBackSelected[p.id]);
     if (chosen.length === 0) {
-      setWriteBackOpen(false);
+      dismissWriteBack(true);
       return;
     }
     const report = applyAiCommandsDetailed(
@@ -1716,7 +1887,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
       `pitch-writeback:${currentSlide?.slideId ?? sheet.id}:${Date.now()}`,
       locale,
     );
-    setWriteBackOpen(false);
+    dismissWriteBack(true);
     setWriteBackNotice(t.pitch.syncMindmapApplied(report.appliedCount));
     setTimeout(() => {
       if (mountedRef.current) setWriteBackNotice(null);
@@ -1795,11 +1966,16 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
           return;
         }
         if (gapResearch || writeBackOpen || pendingSlideProposal || activeImagePicker) {
-          dismissGapResearch();
-          dismissImagePicker();
-          setWriteBackOpen(false);
+          e.preventDefault();
+          const hadImagePicker = Boolean(activeImagePicker);
+          const hadGapResearch = Boolean(gapResearch);
+          const hadWriteBack = writeBackOpen;
+          const hadProposal = Boolean(pendingSlideProposal);
+          dismissGapResearch(hadGapResearch && !hadWriteBack);
+          dismissImagePicker(hadImagePicker);
+          if (hadWriteBack) dismissWriteBack(true);
           setPendingSlideProposal(null);
-          if (pendingSlideProposal) requestAnimationFrame(() => aiRefineTriggerRef.current?.focus({ preventScroll: true }));
+          if (hadProposal) requestAnimationFrame(() => aiRefineTriggerRef.current?.focus({ preventScroll: true }));
           return;
         }
         if (themeMenuOpen || archetypeMenuOpen || aiMenuOpen || addMenuOpen) {
@@ -1899,6 +2075,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
     exportWarning,
     dismissGapResearch,
     dismissImagePicker,
+    dismissWriteBack,
     leavePresentation,
   ]);
 
@@ -2119,7 +2296,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
                     <X className="h-4 w-4" />
                   </button>
                 </div>
-                <PresenterTimerControls seconds={presentSeconds} running={presentTimerRunning} onToggle={() => setPresentTimerRunning((v) => !v)} onReset={() => setPresentSeconds(0)} />
+                <PresenterTimerControls timerStore={presentTimerStore} />
               </div>
 
               <div className="flex-1 space-y-4 overflow-y-auto p-4">
@@ -2298,7 +2475,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
                   <X className="h-4 w-4" />
                 </button>
               </div>
-              <PresenterTimerControls seconds={presentSeconds} running={presentTimerRunning} onToggle={() => setPresentTimerRunning((v) => !v)} onReset={() => setPresentSeconds(0)} />
+              <PresenterTimerControls timerStore={presentTimerStore} />
               <div className="max-h-[25dvh] space-y-2 overflow-y-auto overscroll-contain leading-relaxed opacity-90">
                 {presentNotes!.openingHook && (
                   <p className="font-medium text-indigo-300">{presentNotes!.openingHook}</p>
@@ -2339,9 +2516,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
               <button type="button" disabled={safePresentIdx >= presentableSlides.length - 1} aria-label={t.pitch.nextSlide} onClick={() => setPresentIdx((i) => Math.min(presentableSlides.length - 1, i + 1))} className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-full hover:bg-white/15 focus-visible:outline-2 focus-visible:outline-indigo-300 disabled:opacity-30">
                 <ChevronRight className="h-4 w-4" />
               </button>
-              <span role="timer" aria-label={t.pitch.elapsedTime} aria-live="off" className="hidden items-center gap-1 px-1.5 font-mono text-[11px] text-slate-300 md:inline-flex">
-                <Clock className="h-3 w-3 opacity-75" aria-hidden="true" />{formatElapsedTime(presentSeconds)}
-              </span>
+              <PresentElapsedBadge timerStore={presentTimerStore} />
               <button ref={overviewTriggerRef} type="button" onClick={toggleOverview} aria-label={`${t.pitch.overviewGridBtn} (G)`} aria-haspopup="dialog" aria-expanded={overviewGridOpen} aria-controls={overviewId} title={`${t.pitch.overviewGridBtn} (G)`} className="inline-flex min-h-11 min-w-11 items-center justify-center gap-1 rounded-full px-2 hover:bg-white/15 focus-visible:outline-2 focus-visible:outline-indigo-300">
                 <LayoutGrid className="h-3.5 w-3.5" /><span className="hidden lg:inline">{t.pitch.overviewGridBtn}</span>
               </button>
@@ -3012,7 +3187,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
                   onDragStart={() => { dragDeckRef.current = resolvedDeck; }}
                 >
                   <SortableContext
-                    items={slides.map((_, index) => `slide:${index}`)}
+                    items={thumbSortableItems}
                     strategy={verticalListSortingStrategy}
                   >
                     {slides.map((s, idx) => (
@@ -3029,27 +3204,13 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
                         locale={locale}
                         readOnly={readOnly || deckStreaming || Boolean(pendingSlideProposal)}
                         isDark={isDark}
-                        staleLabels={{
-                          updated: t.pitch.staleUpdated,
-                          deleted: t.pitch.staleDeleted,
-                        }}
-                        actionLabels={{
-                          drag: t.pitch.dragSlide,
-                          duplicate: t.pitch.duplicateSlide,
-                          del: t.pitch.deleteSlide,
-                          hide: t.pitch.hideSlide,
-                          show: t.pitch.showSlide,
-                          navigate: t.pitch.goToSlide(idx + 1, s.headline),
-                        }}
-                        onSelect={() => {
-                          setSlideIdx(idx);
-                          if (typeof window !== "undefined" && window.innerWidth < 768) {
-                            setRailOpen(false);
-                          }
-                        }}
-                        onDuplicate={() => handleDuplicateSlide(idx)}
-                        onToggleHidden={() => handleToggleSlideHidden(idx)}
-                        onDelete={() => handleDeleteSlide(idx)}
+                        staleLabels={thumbStaleLabels}
+                        actionLabels={thumbActionLabels}
+                        navigateLabel={t.pitch.goToSlide(idx + 1, s.headline)}
+                        onSelectSlide={handleSelectSlideThumb}
+                        onDuplicateSlide={handleDuplicateSlide}
+                        onToggleHiddenSlide={handleToggleSlideHidden}
+                        onDeleteSlide={handleDeleteSlide}
                       />
                     ))}
                   </SortableContext>
@@ -3243,6 +3404,10 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
                     onJumpToTopic={onJumpToTopic ? handleJump : undefined}
                     onResearchGap={canResearchGap && !deckStreaming && !pendingSlideProposal ? (tr) => void handleTriggerGapResearch(tr) : undefined}
                     onOpenImagePicker={!readOnly && !deckStreaming && !pendingSlideProposal ? (tr) => {
+                      imagePickerOpenerRef.current =
+                        typeof document !== "undefined" && document.activeElement instanceof HTMLElement
+                          ? document.activeElement
+                          : null;
                       setImageUploadError(null);
                       setActiveImagePicker(tr);
                       activeImagePickerRef.current = tr;
@@ -3288,7 +3453,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
                       )}
                       <button
                         type="button"
-                        onClick={dismissImagePicker}
+                        onClick={() => dismissImagePicker(true)}
                         aria-label={t.pitch.closePanel}
                         className="rounded p-1 opacity-70 hover:bg-black/10 hover:opacity-100 dark:hover:bg-white/10"
                       >
@@ -3454,6 +3619,8 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
               {/* Opt-In Web Gap Research Result Popover */}
               {gapResearch && (
                 <div
+                  role="dialog"
+                  aria-label={t.pitch.gapResultHeading}
                   className={`absolute bottom-4 right-4 z-40 w-96 max-w-[92vw] rounded-2xl border p-4 text-xs shadow-2xl backdrop-blur-xl ${
                     isDark ? "border-white/15 bg-[#121725]/95 text-slate-100" : "border-slate-200 bg-white/95 text-slate-900"
                   }`}
@@ -3465,7 +3632,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
                     </span>
                     <button
                       type="button"
-                      onClick={dismissGapResearch}
+                      onClick={() => dismissGapResearch(true)}
                       aria-label={t.pitch.closePanel}
                       className="rounded p-1 opacity-70 hover:bg-black/10 hover:opacity-100 dark:hover:bg-white/10"
                     >
@@ -3539,6 +3706,8 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
               {/* Atomic Slide -> Mindmap Write-Back Review Popover */}
               {writeBackOpen && (
                 <div
+                  role="dialog"
+                  aria-label={t.pitch.syncMindmapTitle}
                   className={`absolute bottom-4 left-4 z-40 w-[420px] max-w-[92vw] rounded-2xl border p-4 text-xs shadow-2xl backdrop-blur-xl ${
                     isDark ? "border-white/15 bg-[#121725]/95 text-slate-100" : "border-slate-200 bg-white/95 text-slate-900"
                   }`}
@@ -3550,7 +3719,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
                     </span>
                     <button
                       type="button"
-                      onClick={() => setWriteBackOpen(false)}
+                      onClick={() => dismissWriteBack(true)}
                       aria-label={t.pitch.closePanel}
                       className="rounded p-1 opacity-70 hover:bg-black/10 hover:opacity-100 dark:hover:bg-white/10"
                     >
@@ -3587,7 +3756,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
                       <div className="flex justify-end gap-2 pt-1">
                         <button
                           type="button"
-                          onClick={() => setWriteBackOpen(false)}
+                          onClick={() => dismissWriteBack(true)}
                           className="rounded-full border border-current/20 px-3 py-1 font-semibold hover:bg-black/5 dark:hover:bg-white/10"
                         >
                           {t.pitch.closePanel}

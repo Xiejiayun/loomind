@@ -32,7 +32,7 @@ interface CanvasDockProps {
   onOpenHyperlinkEditor?: (topicId: string) => void;
 }
 
-export const CanvasDock: React.FC<CanvasDockProps> = ({
+export const CanvasDock: React.FC<CanvasDockProps> = React.memo(({
   isDark,
   onStartConnectRelationship,
   onOpenNoteEditor,
@@ -312,7 +312,8 @@ export const CanvasDock: React.FC<CanvasDockProps> = ({
       </Popover.Root>
     </div>
   );
-};
+});
+CanvasDock.displayName = "CanvasDock";
 
 const PopItem = React.forwardRef<
   HTMLButtonElement,

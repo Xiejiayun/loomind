@@ -1,6 +1,7 @@
 import React, { useMemo, useRef } from "react";
 import {
   hex8ToCss,
+  richTextToPlainText,
   type CameraState,
   type InlineAsset,
   type MindmapLayoutResult,
@@ -138,8 +139,15 @@ export const NodeLayer: React.FC<NodeLayerProps> = React.memo(
       return ids;
     }, [layout, camera, viewportSize, editingTopicId]);
 
-    const lodLow = Number.isFinite(camera.scale) && camera.scale < 0.22;
-    const ultraZoomedOut = Number.isFinite(camera.scale) && camera.scale < 0.16 && visibleTopicIds.length > 400;
+    const lodLow =
+      Number.isFinite(camera.scale) &&
+      (camera.scale < 0.28 || (camera.scale <= 0.4 && (visibleTopicIds.length > 180 || layout.nodes.size > 500)));
+    const ultraZoomedOut =
+      Number.isFinite(camera.scale) &&
+      ((camera.scale < 0.18 && visibleTopicIds.length > 300) ||
+        (camera.scale <= 0.36 &&
+          (visibleTopicIds.length > 500 || (layout.nodes.size >= 800 && visibleTopicIds.length > 120)) &&
+          !editingTopicId));
 
     const peerByTopicId = useMemo(() => {
       if (!remotePeers || remotePeers.length === 0) return null;
@@ -185,11 +193,18 @@ export const NodeLayer: React.FC<NodeLayerProps> = React.memo(
           ) {
             const chipX = tx + (layoutNode.contentBox.x - layoutNode.box.x);
             const chipY = ty + (layoutNode.contentBox.y - layoutNode.box.y);
+            const chipLabel = richTextToPlainText(topic.title) || sheetTitle;
             return (
               <div
                 key={id}
                 data-topic-id={id}
                 data-lod-chip="true"
+                role="treeitem"
+                tabIndex={-1}
+                aria-selected={false}
+                aria-level={layoutNode.depth + 1}
+                aria-expanded={topic.children.length > 0 ? !topic.collapsed : undefined}
+                aria-label={chipLabel}
                 className="mindmap-node-motion pointer-events-auto absolute cursor-pointer rounded"
                 style={{
                   transform: `translate(${chipX}px, ${chipY}px)`,

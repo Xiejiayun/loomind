@@ -10,7 +10,7 @@ import {
   PivotSuggestionSchema,
 } from "../../../packages/ai/src/intent.js";
 
-const MAX_CHAT_BODY = 256 * 1024;
+const MAX_CHAT_BODY = 1024 * 1024;
 const MAX_MESSAGES_PER_MAP = 100;
 const MAX_BATCH_MESSAGES = 40;
 const MAX_MSG_PAYLOAD_BYTES = 64 * 1024;
@@ -436,8 +436,8 @@ function sanitizeIncomingMessage(raw: unknown, actor: string): {
     }
 
     // Stage 6: last resort — truncate oversized content safely to guarantee the turn is persisted with citations
-    if (!fitsBudget(payload) && typeof clean.content === "string" && clean.content.length > 4_000) {
-      clean.content = `${clean.content.slice(0, 3_999)}…`;
+    if (!fitsBudget(payload) && typeof clean.content === "string" && clean.content.length > 1_200) {
+      clean.content = `${clean.content.slice(0, 1_199)}…`;
       payload = JSON.stringify(clean);
     }
     if (!fitsBudget(payload)) {

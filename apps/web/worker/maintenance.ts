@@ -1,12 +1,10 @@
+import { mapTitle } from "../src/drafts/shared.js";
 import {
-  prepareContentBlob,
   pruneOrphanContentBlobs,
   stageR2Object,
   toUint8Array,
-  upsertMindmapBlobRefStatement,
-  upsertMindmapContentBlobStatement,
 } from "./content-storage.js";
-import { unpackDocument } from "./document-storage.js";
+import { packDocument, unpackDocument, writeDocumentStorage } from "./document-storage.js";
 import { syncKnowledgeIndex } from "./knowledge.js";
 import { database } from "./permissions.js";
 import { invalidatePublicLinkKv } from "./public-links.js";
@@ -26,6 +24,7 @@ export interface MaintenanceReport {
   prunedIdempotencyKeys: number;
   prunedStalePresence: number;
   prunedSearchCache: number;
+  prunedWorkspaceActivity: number;
   deletedOrphanD1Blobs: number;
   deletedOrphanR2Blobs: number;
   failedR2Deletes: number;
@@ -64,6 +63,7 @@ export async function runMaintenance(
     prunedIdempotencyKeys: 0,
     prunedStalePresence: 0,
     prunedSearchCache: 0,
+    prunedWorkspaceActivity: 0,
     deletedOrphanD1Blobs: 0,
     deletedOrphanR2Blobs: 0,
     failedR2Deletes: 0,
@@ -88,7 +88,7 @@ export async function runMaintenance(
   for (const row of expiredTrash.results) {
     const params = [row.id, row.deleted_at, row.revision, trashCutoffIso];
     const guarded = (sql: string) => db.prepare(`${sql} AND EXISTS (SELECT 1 FROM mindmaps WHERE ${expired})`).bind(...params);
-    const res = await db.batch([
+    const runTrashPurge = (includeActivity: boolean) => db.batch([
       guarded("DELETE FROM mindmap_ai_messages WHERE mindmap_id = ?1"),
       guarded("DELETE FROM mindmap_crdt_updates WHERE mindmap_id = ?1"),
       guarded("DELETE FROM mindmap_presence WHERE mindmap_id = ?1"),
@@ -98,9 +98,18 @@ export async function runMaintenance(
       guarded("DELETE FROM mindmap_topic_index WHERE mindmap_id = ?1"),
       guarded("DELETE FROM mindmap_topic_embeddings WHERE mindmap_id = ?1"),
       guarded("DELETE FROM mindmap_cross_links WHERE (source_map_id = ?1 OR target_map_id = ?1)"),
+      ...(includeActivity ? [guarded("DELETE FROM workspace_activity WHERE mindmap_id = ?1")] : []),
       guarded("DELETE FROM content_blob_refs WHERE resource_id = ?1 AND ref_kind IN ('mindmap', 'revision', 'checkpoint')"),
       db.prepare(`DELETE FROM mindmaps WHERE ${expired} RETURNING id`).bind(...params),
     ]);
+    let res: D1Result[];
+    try {
+      res = await runTrashPurge(true);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (!/no such table:\s*workspace_activity/i.test(msg)) throw err;
+      res = await runTrashPurge(false);
+    }
     if (res[res.length - 1].results.length) {
       report.purgedTrashMaps += 1;
       await invalidatePublicLinkKv(env, row.id);
@@ -119,6 +128,7 @@ export async function runMaintenance(
     db.prepare("DELETE FROM ai_usage_daily WHERE day_utc < ?").bind(quotaDayCutoff),
     db.prepare("DELETE FROM ai_usage_daily WHERE bucket_key LIKE 'pub_pw:%' AND day_utc < ?").bind(rateLimitCutoff),
     db.prepare("DELETE FROM ai_usage_daily WHERE bucket_key LIKE 'pitch_outline:%' AND day_utc < ?").bind(rateLimitCutoff),
+    db.prepare("DELETE FROM ai_usage_daily WHERE bucket_key LIKE 'asset_proxy:%' AND day_utc < ?").bind(rateLimitCutoff),
     db.prepare("DELETE FROM idempotency_keys WHERE expires_at_ms <= ?").bind(nowMs),
     db.prepare("DELETE FROM mindmap_presence WHERE updated_at < ?").bind(presenceCutoffMs),
   ]);
@@ -128,16 +138,24 @@ export async function runMaintenance(
   report.prunedQuotaRows =
     Number(gcResults[5].meta.changes ?? 0) +
     Number(gcResults[6].meta.changes ?? 0) +
-    Number(gcResults[7].meta.changes ?? 0);
-  report.prunedIdempotencyKeys = Number(gcResults[8].meta.changes ?? 0);
-  report.prunedStalePresence = Number(gcResults[9].meta.changes ?? 0);
+    Number(gcResults[7].meta.changes ?? 0) +
+    Number(gcResults[8].meta.changes ?? 0);
+  report.prunedIdempotencyKeys = Number(gcResults[9].meta.changes ?? 0);
+  report.prunedStalePresence = Number(gcResults[10].meta.changes ?? 0);
 
-  // Best-effort GC of expired D1 web search cache rows (table added in migration 0029).
+  // Best-effort GC of expired D1 web search cache rows (0029) and >90d workspace_activity rows (0030).
   try {
     const searchCacheGc = await db.prepare("DELETE FROM ai_search_cache WHERE expires_at_ms <= ?").bind(nowMs).run();
     report.prunedSearchCache = Number(searchCacheGc.meta.changes ?? 0);
   } catch {
     // Tolerate fixtures running pre-0029 schema.
+  }
+  try {
+    const activityCutoffIso = new Date(nowMs - 90 * DAY_MS).toISOString();
+    const activityGc = await db.prepare("DELETE FROM workspace_activity WHERE created_at < ?").bind(activityCutoffIso).run();
+    report.prunedWorkspaceActivity = Number(activityGc.meta.changes ?? 0);
+  } catch {
+    // Tolerate fixtures running pre-0030 schema.
   }
 
   const orphans = await pruneOrphanContentBlobs(env, db, { minAgeMs: 5 * 60 * 1000, limit: 200 });
@@ -183,20 +201,18 @@ export async function runMaintenance(
   for (const row of legacyMaps.results) {
     try {
       const doc = await unpackDocument(env, db, row.id, row.document);
-      const rawJson = JSON.stringify(doc);
-      const blob = await prepareContentBlob(env, rawJson);
-      if (!blob) continue;
+      const packed = await packDocument(env, JSON.stringify(doc), mapTitle(doc), doc);
+      if (!packed.blob) continue;
       const token = crypto.randomUUID();
       // CAS-guard `content_blobs` and `content_blob_refs` updates via `save_token` so a concurrent user save
-      // can never have its newer `('mindmap', 'head')` ref overwritten by a stale legacy migration.
+      // can never have its newer `('mindmap', 'head')` or `asset:%` refs overwritten by a stale legacy migration.
       const [migrated] = await db.batch([
         db.prepare(`
           UPDATE mindmaps
           SET document = ?, content_bytes = COALESCE(content_bytes, ?), save_token = ?
           WHERE id = ? AND revision = ? AND substr(document, 1, 5) != 'blob:'
-        `).bind(blob.pointer, blob.rawBytes, token, row.id, row.revision),
-        upsertMindmapContentBlobStatement(db, row.id, token, blob, "save_token"),
-        upsertMindmapBlobRefStatement(db, row.id, token, "mindmap", "head", blob.sha256, "save_token"),
+        `).bind(packed.stored, packed.bytes, token, row.id, row.revision),
+        ...writeDocumentStorage(db, row.id, token, row.revision, packed),
       ]);
       if (Number(migrated.meta.changes ?? 0) > 0) {
         report.migratedLegacyMaps += 1;

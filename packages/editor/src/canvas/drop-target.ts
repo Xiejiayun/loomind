@@ -1,10 +1,9 @@
-import {
-  findTopicLocation,
-  type LayoutNode,
-  type MindmapLayoutResult,
-  type MindmapSheet,
-  type MindmapStructure,
-  type MindmapTopic,
+import type {
+  LayoutNode,
+  MindmapLayoutResult,
+  MindmapSheet,
+  MindmapStructure,
+  MindmapTopic,
 } from "@loomind/core";
 
 export type DropMode = "child" | "before" | "after" | "position";
@@ -18,30 +17,91 @@ export interface DropTargetResolution {
 
 export const positionDrop: DropTargetResolution = { dropTargetId: null, dropMode: "position", indicatorSide: "around" };
 
-function topicContainsId(topic: MindmapTopic, targetId: string): boolean {
-  if (topic.id === targetId) return true;
-  for (const child of topic.children) {
-    if (topicContainsId(child, targetId)) return true;
+interface TopicDropEntry {
+  topic: MindmapTopic;
+  parent: MindmapTopic | null;
+  effectiveStructure: MindmapStructure;
+  isFloatingRoot: boolean;
+  isSummaryRoot: boolean;
+  tin: number;
+  tout: number;
+}
+
+interface SheetDropIndex {
+  rootRef: MindmapTopic;
+  floatingRef: readonly MindmapTopic[];
+  summariesRef: MindmapSheet["summaries"];
+  structure: MindmapStructure;
+  entries: Map<string, TopicDropEntry>;
+}
+
+const sheetDropIndexCache = new WeakMap<MindmapSheet, SheetDropIndex>();
+
+export function getSheetDropIndex(sheet: MindmapSheet): SheetDropIndex {
+  const cached = sheetDropIndexCache.get(sheet);
+  if (
+    cached &&
+    cached.rootRef === sheet.rootTopic &&
+    cached.floatingRef === sheet.floatingTopics &&
+    cached.summariesRef === sheet.summaries &&
+    cached.structure === sheet.structure
+  ) {
+    return cached;
   }
-  return false;
+
+  const entries = new Map<string, TopicDropEntry>();
+  let clock = 0;
+
+  const walk = (
+    topic: MindmapTopic,
+    parent: MindmapTopic | null,
+    inheritedStructure: MindmapStructure,
+    isFloatingRoot: boolean,
+    isSummaryRoot: boolean,
+  ) => {
+    const tin = ++clock;
+    const effectiveStructure = topic.structure ?? inheritedStructure;
+    for (let i = 0; i < topic.children.length; i++) {
+      walk(topic.children[i], topic, effectiveStructure, false, false);
+    }
+    const tout = ++clock;
+    entries.set(topic.id, {
+      topic,
+      parent,
+      effectiveStructure,
+      isFloatingRoot,
+      isSummaryRoot,
+      tin,
+      tout,
+    });
+  };
+
+  walk(sheet.rootTopic, null, sheet.structure, false, false);
+  for (let i = 0; i < sheet.floatingTopics.length; i++) {
+    walk(sheet.floatingTopics[i], null, sheet.structure, true, false);
+  }
+  for (let i = 0; i < sheet.summaries.length; i++) {
+    walk(sheet.summaries[i].topic, null, sheet.structure, false, true);
+  }
+
+  const built: SheetDropIndex = {
+    rootRef: sheet.rootTopic,
+    floatingRef: sheet.floatingTopics,
+    summariesRef: sheet.summaries,
+    structure: sheet.structure,
+    entries,
+  };
+  sheetDropIndexCache.set(sheet, built);
+  return built;
 }
 
 export function isTopicSelfOrDescendant(sheet: MindmapSheet, ancestorId: string, candidateId: string): boolean {
   if (ancestorId === candidateId) return true;
-  const loc = findTopicLocation(sheet, ancestorId);
-  if (!loc) return false;
-  return topicContainsId(loc.topic, candidateId);
-}
-
-function findEffectiveStructure(sheet: MindmapSheet, topicId: string): MindmapStructure {
-  let cursor: string | null = topicId;
-  while (cursor) {
-    const loc = findTopicLocation(sheet, cursor);
-    if (!loc) break;
-    if (loc.topic.structure) return loc.topic.structure;
-    cursor = loc.parent?.id ?? null;
-  }
-  return sheet.structure;
+  const index = getSheetDropIndex(sheet);
+  const anc = index.entries.get(ancestorId);
+  const cand = index.entries.get(candidateId);
+  if (!anc || !cand) return false;
+  return cand.tin >= anc.tin && cand.tout <= anc.tout;
 }
 
 /**
@@ -53,13 +113,15 @@ export function resolveSiblingDropOrientation(
   layout: MindmapLayoutResult,
   targetId: string,
 ): { axis: "horizontal" | "vertical"; reverseHorizontal: boolean } {
-  const loc = findTopicLocation(sheet, targetId);
+  const index = getSheetDropIndex(sheet);
+  const loc = index.entries.get(targetId);
   const node = layout.nodes.get(targetId);
   if (!loc?.parent || !node) {
     return { axis: "vertical", reverseHorizontal: false };
   }
 
-  const parentStructure = findEffectiveStructure(sheet, loc.parent.id);
+  const parentEntry = index.entries.get(loc.parent.id);
+  const parentStructure = parentEntry?.effectiveStructure ?? sheet.structure;
   const isHorizontalStructure =
     parentStructure === "org" ||
     parentStructure === "timeline" ||
@@ -110,39 +172,48 @@ export function resolveDropTarget(
   draggedTopicId: string,
   worldPoint: { x: number; y: number },
 ): DropTargetResolution {
-  const hits = layout.spatialIndex
-    .search({
-      minX: worldPoint.x,
-      minY: worldPoint.y,
-      maxX: worldPoint.x,
-      maxY: worldPoint.y,
-    })
-    .filter((h) => !isTopicSelfOrDescendant(sheet, draggedTopicId, h.topicId));
+  const index = getSheetDropIndex(sheet);
+  const draggedEntry = index.entries.get(draggedTopicId);
+
+  const hits = layout.spatialIndex.search({
+    minX: worldPoint.x,
+    minY: worldPoint.y,
+    maxX: worldPoint.x,
+    maxY: worldPoint.y,
+  });
 
   if (hits.length === 0) {
     return positionDrop;
   }
 
-  // Pick hit whose contentBox center is closest to the pointer
+  // Pick hit whose contentBox center is closest to the pointer (excluding self & descendants in O(1))
   let bestTargetId: string | null = null;
   let bestDist = Infinity;
-  for (const h of hits) {
-    const n = layout.nodes.get(h.topicId);
+  for (let i = 0; i < hits.length; i++) {
+    const candidateId = hits[i].topicId;
+    if (candidateId === draggedTopicId) continue;
+    if (draggedEntry) {
+      const candEntry = index.entries.get(candidateId);
+      if (candEntry && candEntry.tin >= draggedEntry.tin && candEntry.tout <= draggedEntry.tout) {
+        continue;
+      }
+    }
+    const n = layout.nodes.get(candidateId);
     if (!n) continue;
     const box = n.contentBox;
     if (worldPoint.x < box.x || worldPoint.x > box.x + box.width || worldPoint.y < box.y || worldPoint.y > box.y + box.height) continue;
-    const cx = n.contentBox.x + n.contentBox.width / 2;
-    const cy = n.contentBox.y + n.contentBox.height / 2;
+    const cx = box.x + box.width / 2;
+    const cy = box.y + box.height / 2;
     const d = Math.hypot(worldPoint.x - cx, worldPoint.y - cy);
     if (d < bestDist) {
       bestDist = d;
-      bestTargetId = h.topicId;
+      bestTargetId = candidateId;
     }
   }
 
   if (!bestTargetId) return positionDrop;
   const targetNode = layout.nodes.get(bestTargetId);
-  const targetLoc = findTopicLocation(sheet, bestTargetId);
+  const targetLoc = index.entries.get(bestTargetId);
   if (!targetNode || !targetLoc) {
     return positionDrop;
   }

@@ -3,12 +3,112 @@ import { HttpError, json, securityHeaders } from "./http.js";
 
 const PROXY_TIMEOUT_MS = 8_000;
 const MAX_PROXY_IMAGE_BYTES = 5 * 1024 * 1024;
+const ASSET_PROXY_CACHE_TTL_SEC = 300;
+const ASSET_PROXY_PER_MINUTE_LIMIT = 60;
+const ASSET_PROXY_LOCAL_BUCKET_CAP = 512;
 const ALLOWED_PROXY_IMAGE_MIMES = new Set([
   "image/png",
   "image/jpeg",
   "image/webp",
   "image/gif",
 ]);
+
+interface SubjectWindowState {
+  windowKey: number;
+  count: number;
+}
+
+const subjectWindowBuckets = new Map<string, SubjectWindowState>();
+
+export function clearAssetProxyRateLimitForTests(): void {
+  subjectWindowBuckets.clear();
+}
+
+function getEdgeCache(): Cache | null {
+  try {
+    const cacheStorage = (globalThis as { caches?: { default?: Cache } }).caches;
+    return cacheStorage?.default ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function isMissingTableError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return /no such table/i.test(msg);
+}
+
+/**
+ * Per-subject sliding/fixed-minute rate limit for `/api/assets/proxy` to prevent
+ * outbound egress amplification. Enforces a fast in-isolate counter and, when D1 is
+ * available, an atomic cross-isolate per-minute counter in `ai_usage_daily`.
+ */
+export async function enforceSubjectWindowRateLimit(
+  subject: string,
+  env?: Env,
+  options?: { limit?: number; windowMs?: number; nowMs?: number },
+): Promise<void> {
+  const limit = Math.max(1, options?.limit ?? ASSET_PROXY_PER_MINUTE_LIMIT);
+  const windowMs = Math.max(1_000, options?.windowMs ?? 60_000);
+  const nowMs = options?.nowMs ?? Date.now();
+  const windowKey = Math.floor(nowMs / windowMs);
+  const retryAfterSec = Math.max(1, Math.ceil(((windowKey + 1) * windowMs - nowMs) / 1_000));
+
+  const existing = subjectWindowBuckets.get(subject);
+  if (existing && existing.windowKey === windowKey) {
+    if (existing.count >= limit) {
+      throw new HttpError(429, "外链图片代理请求过于频繁，请稍后再试。", {
+        headers: { "Retry-After": String(retryAfterSec) },
+      });
+    }
+    existing.count += 1;
+  } else {
+    if (!existing && subjectWindowBuckets.size >= ASSET_PROXY_LOCAL_BUCKET_CAP) {
+      for (const [k, v] of subjectWindowBuckets) {
+        if (v.windowKey < windowKey) subjectWindowBuckets.delete(k);
+        if (subjectWindowBuckets.size < ASSET_PROXY_LOCAL_BUCKET_CAP) break;
+      }
+      if (subjectWindowBuckets.size >= ASSET_PROXY_LOCAL_BUCKET_CAP) {
+        const oldest = subjectWindowBuckets.keys().next().value;
+        if (oldest !== undefined) subjectWindowBuckets.delete(oldest);
+      }
+    }
+    subjectWindowBuckets.set(subject, { windowKey, count: 1 });
+  }
+
+  if (!env?.DB) return;
+  const minuteKey = new Date(nowMs).toISOString().slice(0, 16);
+  const bucketKey = `asset_proxy:${subject}`;
+  try {
+    const [, updateRes] = await env.DB.batch([
+      env.DB.prepare(
+        `INSERT INTO ai_usage_daily (bucket_key, day_utc, tier, request_count)
+         VALUES (?, ?, 'pro', 0)
+         ON CONFLICT(bucket_key, day_utc, tier) DO NOTHING`,
+      ).bind(bucketKey, minuteKey),
+      env.DB.prepare(
+        `UPDATE ai_usage_daily
+         SET request_count = request_count + 1, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+         WHERE bucket_key = ? AND day_utc = ? AND tier = 'pro' AND request_count < ?
+         RETURNING request_count AS count`,
+      ).bind(bucketKey, minuteKey, limit),
+    ]);
+    const rows = (updateRes as { results?: Array<{ count: number }> }).results ?? [];
+    if (rows.length === 0) {
+      const local = subjectWindowBuckets.get(subject);
+      if (local && local.windowKey === windowKey) local.count = limit;
+      throw new HttpError(429, "外链图片代理请求过于频繁，请稍后再试。", {
+        headers: { "Retry-After": String(retryAfterSec) },
+      });
+    }
+  } catch (err) {
+    if (err instanceof HttpError) throw err;
+    if (!isMissingTableError(err)) {
+      // Fall back to in-isolate window enforcement on transient D1 issues rather than breaking PPTX export
+      return;
+    }
+  }
+}
 
 function inferImageMimeFromUrl(rawUrl: string): string | null {
   try {
@@ -52,6 +152,7 @@ async function readBodyWithByteLimit(response: Response, maxBytes: number): Prom
     reader.releaseLock();
   }
   if (total === 0) return null;
+  if (chunks.length === 1) return chunks[0];
   const merged = new Uint8Array(total);
   let offset = 0;
   for (const chunk of chunks) {
@@ -69,6 +170,8 @@ async function readBodyWithByteLimit(response: Response, maxBytes: number): Prom
 export async function handleAssetProxy(
   request: Request,
   subject: string | undefined,
+  env?: Env,
+  ctx?: Pick<ExecutionContext, "waitUntil">,
 ): Promise<Response> {
   if (request.method !== "GET") {
     return json({ error: "请求方法不支持。" }, 405, [], { Allow: "GET" });
@@ -84,6 +187,34 @@ export async function handleAssetProxy(
   const targetUrl = new URL(request.url).searchParams.get("url")?.trim() ?? "";
   if (!targetUrl || targetUrl.length > 2048 || !isPublicHttpsImageUrl(targetUrl)) {
     throw new HttpError(400, "无效或不受支持的外链图片地址。");
+  }
+
+  await enforceSubjectWindowRateLimit(subject, env);
+
+  const edge = getEdgeCache();
+  const cacheReq = edge
+    ? new Request(`https://edge-cache.loomind.internal/asset-proxy?url=${encodeURIComponent(targetUrl)}`)
+    : null;
+  if (edge && cacheReq) {
+    try {
+      const cached = await edge.match(cacheReq);
+      if (cached) {
+        const cachedMime = (cached.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
+        if (ALLOWED_PROXY_IMAGE_MIMES.has(cachedMime)) {
+          const cachedBytes = new Uint8Array(await cached.arrayBuffer());
+          if (cachedBytes.byteLength > 0 && cachedBytes.byteLength <= MAX_PROXY_IMAGE_BYTES) {
+            const headers = securityHeaders({
+              "Content-Type": cachedMime,
+              "Content-Length": String(cachedBytes.byteLength),
+              "Cache-Control": `private, max-age=${ASSET_PROXY_CACHE_TTL_SEC}`,
+            });
+            return new Response(cachedBytes as BodyInit, { status: 200, headers });
+          }
+        }
+      }
+    } catch {
+      // Best-effort edge cache lookup
+    }
   }
 
   let upstream: Response;
@@ -123,10 +254,28 @@ export async function handleAssetProxy(
     throw new HttpError(413, "外链图片体积超过 5 MiB 限制或内容为空。");
   }
 
+  if (edge && cacheReq) {
+    try {
+      const cacheRes = new Response(bytes as BodyInit, {
+        status: 200,
+        headers: {
+          "Content-Type": mime,
+          "Content-Length": String(bytes.byteLength),
+          "Cache-Control": `public, max-age=${ASSET_PROXY_CACHE_TTL_SEC}`,
+        },
+      });
+      const putPromise = edge.put(cacheReq, cacheRes).catch(() => {});
+      if (ctx?.waitUntil) ctx.waitUntil(putPromise);
+      else void putPromise;
+    } catch {
+      // Best-effort edge cache write
+    }
+  }
+
   const headers = securityHeaders({
     "Content-Type": mime,
     "Content-Length": String(bytes.byteLength),
-    "Cache-Control": "private, max-age=300",
+    "Cache-Control": `private, max-age=${ASSET_PROXY_CACHE_TTL_SEC}`,
   });
-  return new Response(new Uint8Array(bytes), { status: 200, headers });
+  return new Response(bytes as BodyInit, { status: 200, headers });
 }

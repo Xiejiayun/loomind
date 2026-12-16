@@ -731,8 +731,7 @@ export class LayoutEngine {
       prevSnap.sheet.relationships === sheet.relationships &&
       prevSnap.sheet.floatingTopics.length === sheet.floatingTopics.length &&
       prevSnap.measurements.size === measurements.size &&
-      prevSnap.offsets.size === measured.offsets.size &&
-      edgeLabels.size === 0
+      prevSnap.offsets.size === measured.offsets.size
     ) {
       let canPatchInPlace = true;
       for (const id of dirtyIds) {
@@ -741,6 +740,7 @@ export class LayoutEngine {
         const prevSt = prevSnap.stats.get(id);
         const nextSt = stats.get(id);
         const prevNode = prevSnap.result.nodes.get(id);
+        const prevTopic = prevSnap.topicById.get(id);
         const topic = topicById.get(id);
         if (
           !prevM ||
@@ -748,7 +748,9 @@ export class LayoutEngine {
           !prevSt ||
           !nextSt ||
           !prevNode ||
+          !prevTopic ||
           !topic ||
+          prevTopic.edgeLabel !== topic.edgeLabel ||
           prevM.width !== nextM.width ||
           prevM.height !== nextM.height ||
           prevM.contentWidth !== nextM.contentWidth ||
@@ -780,7 +782,8 @@ export class LayoutEngine {
             prevTopic.children.length !== nextTopic.children.length ||
             prevTopic.structure !== nextTopic.structure ||
             nextTopic.structure === "treeTable" ||
-            prevTopic.direction !== nextTopic.direction
+            prevTopic.direction !== nextTopic.direction ||
+            prevTopic.edgeLabel !== nextTopic.edgeLabel
           ) {
             canPatchInPlace = false;
             break;
@@ -1241,6 +1244,34 @@ export class LayoutEngine {
 
     const hasOffsets = offsets.size > 0;
     const subtreeMetricCache = new Map<string, LayoutBox>();
+    const subtreePlacementCache = new Map<
+      string,
+      {
+        box: LayoutBox;
+        nodes: Array<[string, LayoutNode]>;
+        edges: LayoutEdge[];
+        tableHeaders: LayoutTableHeader[];
+        tableCells: LayoutTableCell[];
+        displaced?: LayoutBox;
+      }
+    >();
+    const subtreeHasOffsetCache = hasOffsets ? new Map<string, boolean>() : null;
+    const subtreeHasOffsets = (topic: MindmapTopic): boolean => {
+      if (!subtreeHasOffsetCache) return false;
+      const cached = subtreeHasOffsetCache.get(topic.id);
+      if (cached !== undefined) return cached;
+      let found = offsets.has(topic.id);
+      if (!found && !topic.collapsed) {
+        for (let i = 0; i < topic.children.length; i++) {
+          if (subtreeHasOffsets(topic.children[i])) {
+            found = true;
+            break;
+          }
+        }
+      }
+      subtreeHasOffsetCache.set(topic.id, found);
+      return found;
+    };
     const pureIndentedCache = new Map<string, boolean>();
     const isPureIndentedSubtree = (topic: MindmapTopic, inheritedStructure: MindmapStructure): boolean => {
       const resolved = topic.structure ?? inheritedStructure;
@@ -1357,6 +1388,7 @@ export class LayoutEngine {
         tableCells: targetTableCells,
         measurer: this.measurer,
         dryRun,
+        isPureIndentedSubtree,
         measureTopicWithoutProperties: (source: MindmapTopic) => {
           const styled = hasStyledTopics ? (styledTopics.get(source.id) ?? source) : source;
           const st = stats.get(source.id);
@@ -1394,6 +1426,39 @@ export class LayoutEngine {
             subtreeMetricCache.set(cacheKey, box);
             return box;
           }
+          // When dryRun is false and the subtree is free of manual offsets, Hand-drawn SVG paths, and
+          // treeTable property columns, run full placement once at (0,0) and cache translated nodes/edges
+          // so the subsequent `ctx.placeSubtree` call translates in O(|subtree|) without re-running Flextree!
+          const canCacheFullPlacement =
+            !dryRun &&
+            !theme.handdrawn &&
+            structure !== "treeTable" &&
+            !hasCustomStructurePlugins() &&
+            !subtreeHasOffsets(topic);
+          if (canCacheFullPlacement) {
+            const cachedNodes = new Map<string, LayoutNode>();
+            const cachedEdges: LayoutEdge[] = [];
+            const cachedHeaders: LayoutTableHeader[] = [];
+            const cachedCells: LayoutTableCell[] = [];
+            const savedDisplaced = displacedBounds;
+            displacedBounds = undefined;
+            const fullScratchCtx = createContext(zeroOffset, cachedNodes, cachedEdges, cachedHeaders, cachedCells, false);
+            const box = fullScratchCtx.placeSubtree(topic, 0, 0, side, structure);
+            const subDisplaced = displacedBounds;
+            displacedBounds = savedDisplaced;
+            if (cachedHeaders.length === 0 && cachedCells.length === 0) {
+              subtreePlacementCache.set(cacheKey, {
+                box,
+                nodes: Array.from(cachedNodes.entries()),
+                edges: cachedEdges,
+                tableHeaders: cachedHeaders,
+                tableCells: cachedCells,
+                displaced: subDisplaced,
+              });
+            }
+            subtreeMetricCache.set(cacheKey, box);
+            return box;
+          }
           const scratchNodes = new Map<string, LayoutNode>();
           const scratchCtx = createContext(zeroOffset, scratchNodes, [], [], [], true);
           const box = scratchCtx.placeSubtree(topic, 0, 0, side, structure);
@@ -1401,6 +1466,122 @@ export class LayoutEngine {
           return box;
         },
         placeSubtree(topic, originX, originY, side, inheritedStructure) {
+          const resolvedStructure = topic.structure ?? inheritedStructure;
+          if (!dryRun && frame === zeroOffset && !subtreeHasOffsets(topic)) {
+            const cacheKey = `${topic.id}:${side}:${resolvedStructure}`;
+            const cachedPlacement = subtreePlacementCache.get(cacheKey);
+            if (cachedPlacement) {
+              subtreePlacementCache.delete(cacheKey);
+              const dx = originX;
+              const dy = originY;
+              const r1 = (n: number) => Math.round(n * 10) / 10;
+              const translateSvgPath = (path: string): string => {
+                if (dx === 0 && dy === 0) return path;
+                const tokens = path.match(/[MmLlHhVvCcQqAaZz]|[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?/g);
+                if (!tokens) return path;
+                const out: string[] = [];
+                let idx = 0;
+                let cmd = "";
+                while (idx < tokens.length) {
+                  const tok = tokens[idx];
+                  if (/^[A-Za-z]$/.test(tok)) {
+                    cmd = tok;
+                    out.push(tok);
+                    idx += 1;
+                    if (cmd === "Z" || cmd === "z") cmd = "";
+                    continue;
+                  }
+                  if (cmd === "M" || cmd === "L") {
+                    out.push(String(r1(Number(tokens[idx]) + dx)), String(r1(Number(tokens[idx + 1]) + dy)));
+                    idx += 2;
+                    if (cmd === "M") cmd = "L";
+                  } else if (cmd === "H") {
+                    out.push(String(r1(Number(tokens[idx]) + dx)));
+                    idx += 1;
+                  } else if (cmd === "V") {
+                    out.push(String(r1(Number(tokens[idx]) + dy)));
+                    idx += 1;
+                  } else if (cmd === "C") {
+                    out.push(
+                      String(r1(Number(tokens[idx]) + dx)),
+                      String(r1(Number(tokens[idx + 1]) + dy)),
+                      String(r1(Number(tokens[idx + 2]) + dx)),
+                      String(r1(Number(tokens[idx + 3]) + dy)),
+                      String(r1(Number(tokens[idx + 4]) + dx)),
+                      String(r1(Number(tokens[idx + 5]) + dy)),
+                    );
+                    idx += 6;
+                  } else if (cmd === "Q") {
+                    out.push(
+                      String(r1(Number(tokens[idx]) + dx)),
+                      String(r1(Number(tokens[idx + 1]) + dy)),
+                      String(r1(Number(tokens[idx + 2]) + dx)),
+                      String(r1(Number(tokens[idx + 3]) + dy)),
+                    );
+                    idx += 4;
+                  } else if (cmd === "A") {
+                    out.push(
+                      tokens[idx],
+                      tokens[idx + 1],
+                      tokens[idx + 2],
+                      tokens[idx + 3],
+                      tokens[idx + 4],
+                      String(r1(Number(tokens[idx + 5]) + dx)),
+                      String(r1(Number(tokens[idx + 6]) + dy)),
+                    );
+                    idx += 7;
+                  } else {
+                    // Relative commands or unexpected tokens need no translation
+                    out.push(tok);
+                    idx += 1;
+                  }
+                }
+                return out.join(" ");
+              };
+              for (let i = 0; i < cachedPlacement.nodes.length; i++) {
+                const [nid, n] = cachedPlacement.nodes[i];
+                const shiftedBox: LayoutBox = { x: n.box.x + dx, y: n.box.y + dy, width: n.box.width, height: n.box.height };
+                const shiftedContent: LayoutBox =
+                  n.contentBox === n.box
+                    ? shiftedBox
+                    : { x: n.contentBox.x + dx, y: n.contentBox.y + dy, width: n.contentBox.width, height: n.contentBox.height };
+                const shiftedCallout: LayoutBox | undefined = n.calloutBox
+                  ? { x: n.calloutBox.x + dx, y: n.calloutBox.y + dy, width: n.calloutBox.width, height: n.calloutBox.height }
+                  : undefined;
+                targetNodes.set(nid, {
+                  ...n,
+                  box: shiftedBox,
+                  contentBox: shiftedContent,
+                  ...(shiftedCallout ? { calloutBox: shiftedCallout } : {}),
+                });
+              }
+              for (let i = 0; i < cachedPlacement.edges.length; i++) {
+                const e = cachedPlacement.edges[i];
+                targetEdges.push({
+                  ...e,
+                  svgPath: translateSvgPath(e.svgPath),
+                  ...(e.fillPath ? { fillPath: translateSvgPath(e.fillPath) } : {}),
+                  ...(e.bounds ? { bounds: { x: e.bounds.x + dx, y: e.bounds.y + dy, width: e.bounds.width, height: e.bounds.height } } : {}),
+                  ...(e.labelPos ? { labelPos: { x: e.labelPos.x + dx, y: e.labelPos.y + dy } } : {}),
+                  ...(e.labelBox ? { labelBox: { x: e.labelBox.x + dx, y: e.labelBox.y + dy, width: e.labelBox.width, height: e.labelBox.height } } : {}),
+                });
+              }
+              if (cachedPlacement.displaced) {
+                context.includeVisualBounds({
+                  x: cachedPlacement.displaced.x + dx,
+                  y: cachedPlacement.displaced.y + dy,
+                  width: cachedPlacement.displaced.width,
+                  height: cachedPlacement.displaced.height,
+                });
+              }
+              return {
+                x: cachedPlacement.box.x + dx,
+                y: cachedPlacement.box.y + dy,
+                width: cachedPlacement.box.width,
+                height: cachedPlacement.box.height,
+              };
+            }
+          }
           const node = context.makeLayoutNode(topic, originX, originY, side);
           targetNodes.set(topic.id, node);
           let box = node.box;
@@ -1445,6 +1626,28 @@ export class LayoutEngine {
         totalBounds = unionBox(totalBounds, fBox);
       }
 
+      const summaryCollisionIndexRef: { current: RBush<SpatialItem> | null } = { current: null };
+      const getSummaryCollisionIndex = (): RBush<SpatialItem> => {
+        if (!summaryCollisionIndexRef.current) {
+          const idx = new RBush<SpatialItem>(16);
+          const sItems = new Array<SpatialItem>(nodes.size);
+          let si = 0;
+          for (const n of nodes.values()) {
+            const b = n.box;
+            sItems[si++] = {
+              minX: b.x,
+              minY: b.y,
+              maxX: b.x + b.width,
+              maxY: b.y + b.height,
+              topicId: n.id,
+            };
+          }
+          idx.load(sItems);
+          summaryCollisionIndexRef.current = idx;
+        }
+        return summaryCollisionIndexRef.current;
+      };
+
       for (const s of sheet.summaries) {
         const parentTopic = topicById.get(s.parentId);
         if (!parentTopic) continue;
@@ -1467,17 +1670,42 @@ export class LayoutEngine {
         };
         for (let i = 0; i < slice.length; i++) collectSliceIds(slice[i]);
 
+        const useSummaryIndex = nodes.size > 64;
+
         if (allVertical) {
           const isTop = firstNode?.side === "top";
           let braceY = isTop ? subBox.y - 16 : subBox.y + subBox.height + 16;
           // Push brace clear of any non-slice node intruding in the horizontal span
-          for (const other of nodes.values()) {
-            if (sliceIds.has(other.id)) continue;
-            if (other.box.x < subBox.x + subBox.width && other.box.x + other.box.width > subBox.x) {
-              if (isTop && other.box.y < subBox.y && other.box.y + other.box.height + 14 > braceY - 14 - sumM.height) {
-                braceY = Math.min(braceY, other.box.y - 14);
-              } else if (!isTop && other.box.y + other.box.height > subBox.y + subBox.height && other.box.y - 14 < braceY + 14 + sumM.height) {
-                braceY = Math.max(braceY, other.box.y + other.box.height + 14);
+          if (useSummaryIndex) {
+            const idx = getSummaryCollisionIndex();
+            const hits = idx
+              .search({
+                minX: subBox.x,
+                minY: isTop ? -Infinity : subBox.y + subBox.height,
+                maxX: subBox.x + subBox.width,
+                maxY: isTop ? subBox.y : Infinity,
+              })
+              .sort((a, b) => (isTop ? b.maxY - a.maxY : a.minY - b.minY));
+            for (let hi = 0; hi < hits.length; hi++) {
+              const hit = hits[hi];
+              if (sliceIds.has(hit.topicId)) continue;
+              if (hit.minX < subBox.x + subBox.width && hit.maxX > subBox.x) {
+                if (isTop && hit.minY < subBox.y && hit.maxY + 14 > braceY - 14 - sumM.height) {
+                  braceY = Math.min(braceY, hit.minY - 14);
+                } else if (!isTop && hit.maxY > subBox.y + subBox.height && hit.minY - 14 < braceY + 14 + sumM.height) {
+                  braceY = Math.max(braceY, hit.maxY + 14);
+                }
+              }
+            }
+          } else {
+            for (const other of nodes.values()) {
+              if (sliceIds.has(other.id)) continue;
+              if (other.box.x < subBox.x + subBox.width && other.box.x + other.box.width > subBox.x) {
+                if (isTop && other.box.y < subBox.y && other.box.y + other.box.height + 14 > braceY - 14 - sumM.height) {
+                  braceY = Math.min(braceY, other.box.y - 14);
+                } else if (!isTop && other.box.y + other.box.height > subBox.y + subBox.height && other.box.y - 14 < braceY + 14 + sumM.height) {
+                  braceY = Math.max(braceY, other.box.y + other.box.height + 14);
+                }
               }
             }
           }
@@ -1494,6 +1722,7 @@ export class LayoutEngine {
             : rawBracePath;
           const sumX = subBox.x + (subBox.width - sumM.width) / 2;
           const sumY = isTop ? braceY - 14 - sumM.height : braceY + 14;
+          const prevNodeIds = summaryCollisionIndexRef.current ? new Set(nodes.keys()) : null;
           const placedSumBox = ctx.placeSubtree(
             s.topic,
             sumX,
@@ -1501,6 +1730,19 @@ export class LayoutEngine {
             isTop ? "top" : "bottom",
             s.topic.structure ?? "org",
           );
+          if (summaryCollisionIndexRef.current && prevNodeIds) {
+            for (const [nid, n] of nodes) {
+              if (!prevNodeIds.has(nid)) {
+                summaryCollisionIndexRef.current.insert({
+                  minX: n.box.x,
+                  minY: n.box.y,
+                  maxX: n.box.x + n.box.width,
+                  maxY: n.box.y + n.box.height,
+                  topicId: nid,
+                });
+              }
+            }
+          }
           const braceBounds: LayoutBox = { x: subBox.x, y: braceY - 8, width: subBox.width, height: 16 };
           totalBounds = unionBox(totalBounds, braceBounds);
           totalBounds = unionBox(totalBounds, placedSumBox);
@@ -1520,13 +1762,36 @@ export class LayoutEngine {
         const sumY = subBox.y + (subBox.height - sumM.height) / 2;
         const bandTop = Math.min(subBox.y, sumY);
         const bandBottom = Math.max(subBox.y + subBox.height, sumY + sumM.height);
-        for (const other of nodes.values()) {
-          if (sliceIds.has(other.id)) continue;
-          if (other.box.y < bandBottom && other.box.y + other.box.height > bandTop) {
-            if (isLeft && other.box.x < subBox.x && other.box.x + other.box.width > braceX - 14 - sumM.width - 8) {
-              braceX = Math.min(braceX, other.box.x - 16);
-            } else if (!isLeft && other.box.x + other.box.width > subBox.x + subBox.width && other.box.x < braceX + 14 + sumM.width + 8) {
-              braceX = Math.max(braceX, other.box.x + other.box.width + 16);
+        if (useSummaryIndex) {
+          const idx = getSummaryCollisionIndex();
+          const hits = idx
+            .search({
+              minX: isLeft ? -Infinity : subBox.x + subBox.width,
+              minY: bandTop,
+              maxX: isLeft ? subBox.x : Infinity,
+              maxY: bandBottom,
+            })
+            .sort((a, b) => (isLeft ? b.maxX - a.maxX : a.minX - b.minX));
+          for (let hi = 0; hi < hits.length; hi++) {
+            const hit = hits[hi];
+            if (sliceIds.has(hit.topicId)) continue;
+            if (hit.minY < bandBottom && hit.maxY > bandTop) {
+              if (isLeft && hit.minX < subBox.x && hit.maxX > braceX - 14 - sumM.width - 8) {
+                braceX = Math.min(braceX, hit.minX - 16);
+              } else if (!isLeft && hit.maxX > subBox.x + subBox.width && hit.minX < braceX + 14 + sumM.width + 8) {
+                braceX = Math.max(braceX, hit.maxX + 16);
+              }
+            }
+          }
+        } else {
+          for (const other of nodes.values()) {
+            if (sliceIds.has(other.id)) continue;
+            if (other.box.y < bandBottom && other.box.y + other.box.height > bandTop) {
+              if (isLeft && other.box.x < subBox.x && other.box.x + other.box.width > braceX - 14 - sumM.width - 8) {
+                braceX = Math.min(braceX, other.box.x - 16);
+              } else if (!isLeft && other.box.x + other.box.width > subBox.x + subBox.width && other.box.x < braceX + 14 + sumM.width + 8) {
+                braceX = Math.max(braceX, other.box.x + other.box.width + 16);
+              }
             }
           }
         }
@@ -1542,6 +1807,7 @@ export class LayoutEngine {
           ? buildRoughSvgPath(rawBracePath, fnv1aSeed(`sum:${s.id}`))
           : rawBracePath;
         const sumX = isLeft ? braceX - 14 - sumM.width : braceX + 14;
+        const prevNodeIds = summaryCollisionIndexRef.current ? new Set(nodes.keys()) : null;
         const placedSumBox = ctx.placeSubtree(
           s.topic,
           sumX,
@@ -1549,6 +1815,19 @@ export class LayoutEngine {
           isLeft ? "left" : "right",
           s.topic.structure ?? "logic",
         );
+        if (summaryCollisionIndexRef.current && prevNodeIds) {
+          for (const [nid, n] of nodes) {
+            if (!prevNodeIds.has(nid)) {
+              summaryCollisionIndexRef.current.insert({
+                minX: n.box.x,
+                minY: n.box.y,
+                maxX: n.box.x + n.box.width,
+                maxY: n.box.y + n.box.height,
+                topicId: nid,
+              });
+            }
+          }
+        }
         const braceBounds: LayoutBox = { x: braceX - 8, y: subBox.y, width: 16, height: subBox.height };
         totalBounds = unionBox(totalBounds, braceBounds);
         totalBounds = unionBox(totalBounds, placedSumBox);
