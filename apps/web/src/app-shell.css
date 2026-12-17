@@ -3098,7 +3098,7 @@
   background: var(--lm-bg-hover); color: var(--lm-text-primary);
 }
 .lm-editor-map-title {
-  display: inline-block; min-width: 48px; max-width: clamp(80px, 14vw, 220px); overflow: hidden;
+  display: inline-block; flex: 0 1 auto; min-width: 40px; max-width: clamp(80px, 16cqi, 220px); overflow: hidden;
   padding-inline: 4px;
   color: var(--lm-text-primary); font-size: 13px; font-weight: 600;
   text-overflow: ellipsis; white-space: nowrap;
@@ -4986,14 +4986,56 @@
   max-width: 100%;
 }
 
+@container toolbar (width < 1280px) {
+  .lm-editor-navigation {
+    gap: 4px;
+  }
+  .lm-editor-navigation button.lm-editor-nav-btn {
+    padding: 0 7px;
+  }
+  .lm-editor-navigation .lm-brand-wordmark {
+    display: none;
+  }
+  .lm-collab-peers .lm-collab-avatar-btn:nth-child(n + 3) {
+    display: none;
+  }
+}
+
+@container toolbar (width < 880px) {
+  .lm-editor-navigation {
+    width: 100%;
+    gap: 2px;
+    padding-block: 4px;
+  }
+  .lm-editor-map-title {
+    flex: 1;
+    max-width: none;
+  }
+}
+
+@container toolbar (width < 480px) {
+  .lm-editor-navigation {
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .lm-editor-navigation::-webkit-scrollbar {
+    display: none;
+  }
+}
+
 @media (width < 48rem) {
   .lm-editor-navigation {
+    width: 100%;
     overflow-x: auto;
     scrollbar-width: none;
     padding-block: 2px;
   }
   .lm-editor-navigation::-webkit-scrollbar {
     display: none;
+  }
+  .lm-editor-map-title {
+    flex: 1;
+    max-width: none;
   }
   .lm-collab-floating-pill {
     top: auto;

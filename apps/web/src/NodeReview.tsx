@@ -91,7 +91,7 @@ export function NodeReview({
         onClick={() => setOpen(true)}
       >
         <MessageSquare size={13} aria-hidden="true" />
-        <span className="max-xl:sr-only">{t.review.title}</span>
+        <span className="@max-[1480px]/toolbar:sr-only">{t.review.title}</span>
         {badgeCount > 0 ? (
           <span className="lm-review-unread-badge" data-testid="review-unread-badge" aria-hidden="true">
             {badgeCount > 99 ? "99+" : badgeCount}

@@ -330,16 +330,24 @@ describe("Editor UX, Perf & SDK quick wins", () => {
     expect(sheetBarHtml).toContain('aria-label="适应画布 (Ctrl+0)"');
     expect(sheetBarHtml).toContain("[@media(hover:none)]:opacity-100");
 
-    // TopToolbar icon-only buttons have aria-labels and Exit Zen uses absolute positioning
+    // TopToolbar icon-only buttons have aria-labels, uses container queries without horizontal scrollbars, and Exit Zen uses absolute positioning
     const toolbarHtml = renderToStaticMarkup(
       React.createElement(MindmapStoreContext.Provider, {
         value: store,
-        children: React.createElement(TopToolbar, { isDark: false }),
+        children: React.createElement(TopToolbar, {
+          isDark: false,
+          accountControl: React.createElement("div", { className: "host-nav" }, "Host"),
+          onToggleAi: () => {},
+          onToggleOutlineSidebar: () => {},
+        }),
       }),
     );
     expect(toolbarHtml).toContain('aria-label="撤销 (Ctrl+Z)"');
     expect(toolbarHtml).toContain('aria-label="重做 (Ctrl+Shift+Z)"');
     expect(toolbarHtml).toContain('aria-label="禅模式"');
+    expect(toolbarHtml).toContain("@container/toolbar");
+    expect(toolbarHtml).toContain("md:@[880px]/toolbar:shrink");
+    expect(toolbarHtml).not.toContain("overflow-x-auto");
 
     const zenStore = {
       ...store,

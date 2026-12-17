@@ -1155,7 +1155,7 @@ const MindmapEditorInner: React.FC<
           {recoveryError && !recoveryOpen && <p role="alert">{recoveryError}</p>}
         </div>}
 
-      <div className="relative flex min-h-0 flex-1 overflow-hidden">
+      <div className="relative z-0 flex min-h-0 flex-1 overflow-hidden">
         {(showLeftSidebar || keepAiPanelMounted) && (
           <aside
             data-mobile-sheet={leftPanel === "ai" ? mobileAiSheetHeight : undefined}

@@ -32,7 +32,7 @@ export function PilotJournalControl({ journal, error }: JournalProps) {
   const label = t.accountSettings.journal;
   return <>
     <button ref={opener} type="button" className="lm-editor-nav-btn" title={label} aria-label={label} onClick={() => setOpen(true)}>
-      <ListChecks size={14}/><span className="max-xl:sr-only">{label}</span>
+      <ListChecks size={14}/><span className="@max-[1480px]/toolbar:sr-only">{label}</span>
     </button>
     {open && <PilotJournalDialog journal={journal} error={error} onClose={() => {
       setOpen(false);

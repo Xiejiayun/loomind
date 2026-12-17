@@ -183,7 +183,7 @@ export function PresenceBar({
           onClick={onTogglePresenting}
         >
           {presenting ? <Radio size={13} aria-hidden="true" /> : <Presentation size={13} aria-hidden="true" />}
-          <span className="max-2xl:sr-only">
+          <span className="@max-[1660px]/toolbar:sr-only">
             {presenting ? t.editorWorkspace.presentStop : t.editorWorkspace.presentStart}
           </span>
         </button>

@@ -215,7 +215,7 @@ export function SandboxApp({
             <span className="lm-editor-map-title" title={title}>
               {title}
             </span>
-            <span className="lm-editor-viewer-label" title={s.localOnlyHint}>
+            <span className="lm-editor-viewer-label @max-[1480px]/toolbar:hidden" title={s.localOnlyHint}>
               {s.badge}
             </span>
             <button
@@ -225,7 +225,7 @@ export function SandboxApp({
               title={t.home.templates}
             >
               <LayoutGrid size={13} aria-hidden="true" />
-              <span className="max-xl:sr-only">{t.home.templates}</span>
+              <span className="@max-[1660px]/toolbar:sr-only">{t.home.templates}</span>
             </button>
             <button
               type="button"
@@ -235,7 +235,7 @@ export function SandboxApp({
               title={t.home.importFile}
             >
               <FileUp size={13} aria-hidden="true" />
-              <span className="max-xl:sr-only">
+              <span className="@max-[1660px]/toolbar:sr-only">
                 {importing ? t.home.importingFile : t.home.importFile}
               </span>
             </button>
@@ -246,7 +246,7 @@ export function SandboxApp({
               title={s.resetBtn}
             >
               <RotateCcw size={13} aria-hidden="true" />
-              <span className="max-2xl:sr-only">{s.resetBtn}</span>
+              <span className="@max-[1660px]/toolbar:sr-only">{s.resetBtn}</span>
             </button>
             <LanguageToggle />
             <ThemeToggle theme={theme} toggle={toggleTheme} />
