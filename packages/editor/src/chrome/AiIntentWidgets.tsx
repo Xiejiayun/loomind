@@ -4,8 +4,6 @@ import {
   ChevronDown,
   ChevronRight,
   Compass,
-  GitBranch,
-  Layers,
   ListChecks,
   Sparkles,
   Wand2,
@@ -41,42 +39,56 @@ export const IntentSpecCapsule: React.FC<{
   const assumptions = spec.ambiguity?.assumptions ?? [];
   const hasAssumptions = assumptions.length > 0;
 
+  const headerContent = (
+    <>
+      <span className="flex min-w-0 flex-wrap items-center gap-1">
+        <Compass className="h-3 w-3 shrink-0 text-[var(--lm-iris)]/80" />
+        <span className="truncate text-[11px] font-medium text-[var(--lm-text-secondary)]">
+          {archetypeLabel}
+        </span>
+        <span className="rounded bg-[var(--lm-bg-elevated)] px-1.5 py-px text-[10px] text-[var(--lm-text-secondary)]">
+          {structureLabel}
+        </span>
+        <span className="rounded bg-[var(--lm-bg-elevated)] px-1.5 py-px text-[10px] text-[var(--lm-text-muted)]">
+          {granularityLabel}
+        </span>
+      </span>
+      {hasAssumptions && (
+        <span className="inline-flex shrink-0 items-center text-[var(--lm-text-muted)]">
+          {expanded ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
+        </span>
+      )}
+    </>
+  );
+
   return (
     <div
       data-intent-capsule="true"
-      className={`rounded-lg border px-2 py-1.5 text-[11px] ${
-        isDark
-          ? "border-[var(--lm-border-subtle)] bg-[var(--lm-bg-canvas)]/65"
-          : "border-[var(--lm-border-subtle)] bg-[var(--lm-bg-canvas)]/85"
+      className={`rounded-lg border text-[11px] transition ${
+        expanded
+          ? "border-[var(--lm-border-subtle)] bg-[var(--lm-bg-canvas)]/80"
+          : isDark
+            ? "border-white/[0.06] bg-white/[0.02]"
+            : "border-slate-900/[0.06] bg-slate-900/[0.02]"
       }`}
     >
-      <div className="flex items-center justify-between gap-1.5">
-        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-          <Compass className="h-3 w-3 shrink-0 text-[var(--lm-iris)]" />
-          <span className="truncate font-medium text-[var(--lm-text-primary)]">{archetypeLabel}</span>
-          <span className="text-[var(--lm-text-muted)]">·</span>
-          <span className="inline-flex items-center gap-0.5 text-[10.5px] text-[var(--lm-text-secondary)]">
-            <GitBranch className="h-2.5 w-2.5" /> {structureLabel}
-          </span>
-          <span className="text-[var(--lm-text-muted)]">·</span>
-          <span className="inline-flex items-center gap-0.5 text-[10.5px] text-[var(--lm-text-secondary)]">
-            <Layers className="h-2.5 w-2.5" /> {granularityLabel}
-          </span>
+      {hasAssumptions ? (
+        <button
+          type="button"
+          onClick={() => setExpanded((v) => !v)}
+          aria-expanded={expanded}
+          className="flex w-full items-center justify-between gap-1.5 rounded-lg px-2 py-1 text-left transition hover:bg-[var(--lm-bg-hover)]/60"
+        >
+          {headerContent}
+        </button>
+      ) : (
+        <div className="flex items-center justify-between gap-1.5 px-2 py-1">
+          {headerContent}
         </div>
-        {hasAssumptions && (
-          <button
-            type="button"
-            onClick={() => setExpanded((v) => !v)}
-            aria-expanded={expanded}
-            className="inline-flex shrink-0 items-center gap-0.5 rounded px-1 py-0.5 text-[10px] text-[var(--lm-text-secondary)] transition hover:bg-[var(--lm-bg-hover)] hover:text-[var(--lm-text-primary)]"
-          >
-            {expanded ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
-          </button>
-        )}
-      </div>
+      )}
 
       {expanded && hasAssumptions && (
-        <div className="mt-2 space-y-1.5 border-t border-[var(--lm-border-subtle)] pt-1.5">
+        <div className="space-y-1.5 border-t border-[var(--lm-border-subtle)] px-2 py-1.5">
           {assumptions.slice(0, 3).map((item) => {
             const label = item.label || item.key;
             const formatAssumptionValue = (raw: string) => {

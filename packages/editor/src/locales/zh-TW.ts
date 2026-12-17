@@ -130,6 +130,13 @@ export const overrides: DeepPartial<EditorMessages> = {
     stopAria: "停止產生",
     retryBtn: "重試",
     continueBtn: "接著補全",
+    optionsBtn: "選項",
+    optionsAria: "AI 產生選項",
+    modesHeading: "產生模式",
+    mapActionsHeading: "快捷操作",
+    readOnlyBadge: "唯讀",
+    showMore: (remaining) => `展開其餘 ${remaining} 項`,
+    showLess: "收合",
   },
   format: {
     closeAria: "關閉格式面板",
