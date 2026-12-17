@@ -181,6 +181,12 @@ test("localized initial viewers can open the same unscaled Present reader withou
   try {
     await page.emulateMedia({ colorScheme: locale === "de" ? "dark" : "light" });
     const writes = await openLocalizedReadingPitch(page, locale, doc, true, transport.url);
+    await page.locator('[data-pitch-action="meeting"]').tap();
+    const meeting = page.locator("[data-meeting-review]");
+    await expect(meeting).toBeVisible();
+    await expect(meeting.locator('[data-meeting-add], [data-pitch-action="apply-meeting"]')).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(meeting).toHaveCount(0);
     const pitch = mobilePitch(page);
     await pitch.getByRole("button", { name: labels.next, exact: true }).tap();
     await pitch.locator('[data-pitch-action="full-content"]').tap();

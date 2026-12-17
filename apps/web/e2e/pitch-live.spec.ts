@@ -1,6 +1,8 @@
 import { expect, test, type Page } from "@playwright/test";
-import { compileSmartPitchDeck, computePitchTopicHashes, createDocument, createSheet, createTopic, type PitchSlideV2, type TopicCitation } from "@mindmap/core";
+import { compileSmartPitchDeck, computePitchTopicHashes, createDocument, createSheet, createTopic, richTextToPlainText, type PitchSlideV2, type TopicCitation } from "@mindmap/core";
 import { confirmImport, openBlankEditor, openFileDialog } from "./fixtures.js";
+import { readBinaryDraft, verifyBinaryPersistence } from "./pitch-persistence-helpers.js";
+import { expandSourceSections, openSourceEditor, openSourcePitch, saveSource, selectRawSlide, sourceBackup, sourceInput } from "./pitch-source-editor-helpers.js";
 
 const stage = (page: Page) => page.locator(".mindmap-pitch-slide");
 const action = (page: Page, name: string) => page.locator(`[data-pitch-action="${name}"]`);
@@ -46,6 +48,7 @@ async function openLivePitch(page: Page) {
   if (!await pitch.isVisible()) await page.getByRole("button", { name: "More actions", exact: true }).last().click();
   await pitch.click();
   await expect(stage(page)).toContainText("Not for playback");
+  return deck.deckId;
 }
 
 test("explores a living map and returns to the correct non-hidden studio page", async ({ page }) => {
@@ -156,4 +159,68 @@ test("isolates speaker notes, pacing, Q&A and live objections from the audience 
   await expect.poll(() => reopened.isClosed()).toBe(true);
   await expect(action(page, "director")).toBeVisible();
   await expect(stage(page)).toContainText("Pilot results");
+});
+
+test("reviews only selected records, persists actionable decisions, and starts the next talk with changed slides", async ({ page }, testInfo) => {
+  const deckId = await openLivePitch(page);
+  await page.getByRole("button", { name: "Present", exact: true }).first().click();
+  const presenter = await openCopilot(page);
+  await presenter.getByRole("button", { name: "Evidence gap", exact: true }).click();
+  await presenter.getByRole("textbox", { name: "Objection" }).fill("Private budget concern");
+  await presenter.getByRole("button", { name: "Record", exact: true }).click();
+  await presenter.getByRole("combobox").selectOption("decision");
+  await presenter.getByRole("textbox", { name: "Decision" }).fill("Run the pilot");
+  await presenter.getByRole("button", { name: "Record", exact: true }).click();
+  await presenter.getByRole("button", { name: "Back to Studio" }).click();
+  await expect(action(page, "meeting")).toBeVisible();
+  await expect(page.locator("body")).not.toContainText(/Private budget concern|Run the pilot/);
+  await action(page, "meeting").click();
+  const review = page.locator("[data-meeting-review]");
+  const row = (kind: string) => review.locator('[data-meeting-kind="' + kind + '"]');
+  await expect(action(page, "apply-meeting")).toBeDisabled();
+  await row("decision").getByRole("checkbox").check();
+  await page.keyboard.press("Escape");
+  await expect(review).toHaveCount(0);
+  await expect.poll(async () => (await readBinaryDraft(page, deckId))?.document.sheets[0].rootTopic.children.length).toBe(3);
+  await action(page, "meeting").click();
+  await row("decision").getByRole("checkbox").check();
+  await row("gap").getByRole("checkbox").check();
+  await review.locator('[data-meeting-add="action"]').click();
+  await row("action").getByLabel("Action", { exact: true }).fill("Schedule interviews");
+  await row("action").getByLabel("Owner").fill("Morgan");
+  await row("action").getByLabel("Due date").fill("2027-01-12");
+  await action(page, "apply-meeting").click();
+  await expect(review).toHaveCount(0);
+  const saved = await sourceBackup(page, testInfo, "meeting-approved");
+  const meeting = saved.sheets[0].rootTopic.children[3];
+  expect(meeting.pitchMeeting?.pageHashes).toHaveLength(3);
+  expect(meeting.children.map(group => richTextToPlainText(group.title))).toEqual(["Decision", "Evidence gap", "Action"]);
+  expect(meeting.children[0].children[0].href).toEqual({ kind: "topic", target: "plan" });
+  expect(meeting.children[2].children[0].task).toEqual({ status: "todo", owner: "Morgan", dueDate: "2027-01-12" });
+  expect(JSON.stringify(meeting)).not.toMatch(/Private budget concern|Presenter only/);
+  await verifyBinaryPersistence(page, testInfo, "meeting-stored", saved);
+  await page.reload();
+  await expect(page.getByRole("application")).toBeVisible();
+  await openSourcePitch(page);
+  await action(page, "meeting").click();
+  await expect(review).toContainText("No new or changed visible slides or sources");
+  await review.locator("summary").click();
+  await expect(review).toContainText("Schedule interviews · Morgan · 2027-01-12");
+  await page.keyboard.press("Escape");
+  await selectRawSlide(page, 3);
+  await openSourceEditor(page);
+  await expandSourceSections(page);
+  await sourceInput(page, "headline").fill("Rollout approved");
+  await saveSource(page);
+  await action(page, "meeting").click();
+  const changed = review.locator("[data-meeting-change]");
+  await expect(changed).toHaveCount(1);
+  await expect(changed).toHaveAttribute("data-meeting-change", "3");
+  await expect(changed).toContainText("Rollout approved");
+  await action(page, "start-changes").click();
+  await expect(stage(page)).toContainText("Rollout approved");
+  await page.keyboard.press("ArrowRight");
+  await expect(stage(page)).toContainText("Pilot scope");
+  await page.keyboard.press("Escape");
+  await expect(stage(page)).toContainText("Pilot scope");
 });

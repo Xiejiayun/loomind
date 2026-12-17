@@ -13,6 +13,7 @@ import {
   type TopicPropertyKind,
 } from "../model/document.js";
 import { collectAllTopics } from "../model/invariants.js";
+import { canonicalJson } from "../model/schema.js";
 import { getSheetEvidenceStates, isTopicEvidenceRequired } from "../model/evidence.js";
 import { collectPitchSlideGrounding, collectPitchSlideSourceTopicIds, getPitchGroundedTextEntries, limitPitchGroundingWarnings } from "./grounding.js";
 import type { PitchDeckV2, QuadrantPosition, SlideChartSeries, SlideSourceRef } from "./schema.js";
@@ -506,6 +507,20 @@ export function computePitchTopicHashes(
   const result = hashTopicForest(roots, contexts, pureHashes, cache?.pureTopics);
   if (cache) cache.sheets.set(sheet, result);
   return result;
+}
+
+export function computePitchMeetingPages(sheet: MindmapSheet, slides: PitchDeckV2["slides"]) {
+  const hashes = computePitchTopicHashes(sheet);
+  return slides.flatMap((slide, sourceIndex) => {
+    if (slide.hidden) return [];
+    const sources = collectPitchSlideSourceTopicIds(slide).map(id => [id, hashes[id] ?? null]);
+    const hash = hashPitchPayload(canonicalJson({
+      id: slide.slideId, headline: slide.headline, subheadline: slide.subheadline, eyebrow: slide.eyebrow,
+      archetype: slide.archetype, variant: slide.variant, epistemic: slide.headlineEpistemic,
+      blocks: slide.blocks, takeaway: slide.footerTakeaway, sources,
+    }));
+    return [{ sourceIndex, hash }];
+  });
 }
 
 export type PitchSlideStaleness = "fresh" | "updated" | "deleted";
