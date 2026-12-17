@@ -27,6 +27,16 @@ describe("Living map", () => {
     expect(slides).toEqual(original);
   });
 
+  it("indexes shared slides once per linked branch, including links from the slide content", () => {
+    const shared = slide("root", "plan", "detail");
+    shared.footerTakeaway = { text: "Ship", epistemic: "source", sourceRefs: [{ topicId: "launch" }] };
+    const slides = [shared, { ...slide("secret"), hidden: true }, slide("launch"), shared];
+    expect(buildStoryMap(sheet, slides, "Main")).toEqual([
+      { id: "plan", title: "Plan", pages: [0, 3], topics: [{ id: "detail", title: "Next milestone", children: [] }] },
+      { id: "launch", title: "Launch", pages: [0, 2, 3], topics: [] },
+    ]);
+  });
+
   it("accepts block references and groups root, detached and unlinked slides on the main story", () => {
     const linked = slide();
     linked.footerTakeaway = { text: "Ship", epistemic: "source", sourceRefs: [{ topicId: "launch" }] };

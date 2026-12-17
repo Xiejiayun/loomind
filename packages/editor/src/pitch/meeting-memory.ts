@@ -3,6 +3,7 @@ import {
   type Locale, type MindmapCommand, type MindmapDocument, type MindmapSheet, type MindmapTopic, type PitchSlideV2,
 } from "@loomind/core";
 import type { EditorMessages } from "../locales/types.js";
+import { resolveActivePitchDeck } from "./compiler.js";
 import { recordKinds, type MeetingRecord } from "./copilot.js";
 
 type PitchWords = EditorMessages["pitch"];
@@ -12,7 +13,7 @@ export function meetingLabels(pitch: PitchWords) {
 }
 
 export function prepareMeeting(
-  doc: MindmapDocument, slides: PitchSlideV2[], records: MeetingRecord[], locale: Locale, pitch: PitchWords,
+  doc: MindmapDocument, records: MeetingRecord[], locale: Locale, pitch: PitchWords,
 ): { command: MindmapCommand } | { error: string } {
   const sheet = doc.sheets.find(entry => entry.id === doc.activeSheetId);
   if (!sheet || !records.length || records.some(item => !item.text.trim() || (item.owner?.length ?? 0) > 80)) {
@@ -42,8 +43,10 @@ export function prepareMeeting(
   });
   const root = sheet.rootTopic;
   const projected = { ...sheet, rootTopic: { ...root, children: [...root.children, meeting] } };
-  const [violation] = validateDocumentInvariants({ ...doc, sheets: doc.sheets.map(entry => entry === sheet ? projected : entry) });
+  const projectedDoc = { ...doc, sheets: doc.sheets.map(entry => entry === sheet ? projected : entry) };
+  const [violation] = validateDocumentInvariants(projectedDoc);
   if (violation) return { error: violation.message };
+  const { slides } = resolveActivePitchDeck(projectedDoc, { sheetId: sheet.id, locale });
   meeting.pitchMeeting = {
     version: 1, recordedAt: now.toISOString(), pageHashes: computePitchMeetingPages(projected, slides).map(page => page.hash),
   };

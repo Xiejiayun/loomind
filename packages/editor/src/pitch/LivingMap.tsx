@@ -10,7 +10,8 @@ interface LivingMapProps {
   title: string;
   slides: PitchSlideV2[];
   current: number;
-  onChoose: (index: number) => void;
+  currentBranch: StoryBranch | undefined;
+  onChoose: (index: number, branchId: string) => void;
 }
 
 function ReasoningTree({ topics }: { topics: StoryTopic[] }) {
@@ -26,10 +27,10 @@ function ReasoningTree({ topics }: { topics: StoryTopic[] }) {
   );
 }
 
-export function LivingMap({ branches, title, slides, current, onChoose }: LivingMapProps) {
+export function LivingMap({ branches, title, slides, current, currentBranch, onChoose }: LivingMapProps) {
   const { t: { pitch } } = useEditorI18n();
   const [selected, setSelected] = useState<string>();
-  const active = branches.find(branch => branch.id === selected) ?? branches.find(branch => branch.pages.includes(current)) ?? branches[0];
+  const active = branches.find(branch => branch.id === selected) ?? currentBranch ?? branches[0];
   return (
     <div data-pitch-map="" className="mx-auto grid w-full max-w-6xl gap-6 py-4 md:grid-cols-[minmax(0,4fr)_minmax(0,5fr)] md:items-center md:gap-12 md:py-10">
       <div className="min-w-0">
@@ -43,7 +44,7 @@ export function LivingMap({ branches, title, slides, current, onChoose }: Living
               onClick={() => setSelected(branch.id)}
               className="relative flex min-h-12 shrink-0 items-center gap-3 rounded-xl border border-white/10 bg-white/4 px-4 py-3 text-left text-sm text-slate-400 transition before:absolute before:top-1/2 before:-left-5 before:w-5 before:border-t before:border-indigo-300/30 hover:bg-white/10 focus-visible:outline-indigo-300 focus-visible:-outline-offset-2 aria-pressed:border-indigo-300/60 aria-pressed:bg-indigo-400/15 aria-pressed:text-white">
               <span className="line-clamp-2 flex-1 wrap-anywhere">{branch.title}</span>
-              {branch.pages.includes(current) && <Play className="size-3 fill-indigo-300 text-indigo-300" aria-hidden="true" />}
+              {branch === currentBranch && <Play className="size-3 fill-indigo-300 text-indigo-300" aria-hidden="true" />}
               <span className="font-mono text-xs">{branch.pages.length}</span><ChevronRight className="size-4" />
             </button>
           ))}
@@ -55,7 +56,7 @@ export function LivingMap({ branches, title, slides, current, onChoose }: Living
           {active.pages.map(index => {
             const slide = slides[index];
             return <button key={index} type="button" data-pitch-map-page={index} aria-current={index === current ? "step" : undefined}
-              aria-label={pitch.goToSlide(index + 1, slide.headline)} onClick={() => onChoose(index)}
+              aria-label={pitch.goToSlide(index + 1, slide.headline)} onClick={() => onChoose(index, active.id)}
               className="flex min-h-14 w-full items-center gap-3 rounded-xl border border-white/10 px-4 py-3 text-left hover:bg-white/10 focus-visible:-outline-offset-2 aria-current:border-indigo-300 aria-current:bg-indigo-400/15">
               <span className="font-mono text-xs text-indigo-300">{String(index + 1).padStart(2, "0")}</span>
               <span className="min-w-0 flex-1"><span className="block text-xs text-slate-400">{pitch.archetypeNames[slide.archetype]}</span>
