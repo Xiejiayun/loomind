@@ -1662,6 +1662,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
               data-pitch-slot={denseSlotName(layoutInfo.sourceIndex, "quote", "card")}
               style={{
                 ...place(rect),
+                fontSize: pt(ql.verbatim.fontPt),
                 backgroundColor: hex8ToCss(theme.bgSurface),
                 border: `1.5px solid ${hex8ToCss(theme.borderHairline)}`,
                 borderLeft: `7px solid ${hex8ToCss(theme.accentPrimary)}`,
@@ -1706,6 +1707,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                 data-pitch-slot={denseSlotName(layoutInfo.sourceIndex, "quote", "attribution")}
                 style={{
                   ...place(ql.attribution.rect, rect),
+                  fontSize: pt(ql.attribution.fontPt),
                   display: "flex",
                   flexWrap: "wrap",
                   alignItems: "center",
@@ -1713,7 +1715,7 @@ export const SlideRenderer: React.FC<SlideRendererProps> = ({
                   overflow: "hidden",
                 }}
               >
-                <span style={{ fontSize: pt(ql.attribution.fontPt), fontWeight: 700, lineHeight: `${ql.attribution.lineHeightPx}px`, color: hex8ToCss(theme.accentPrimary) }}>
+                <span style={{ fontWeight: 700, lineHeight: `${ql.attribution.lineHeightPx}px`, color: hex8ToCss(theme.accentPrimary) }}>
                   —{" "}
                   <InlineEditable
                     value={block.attribution}
