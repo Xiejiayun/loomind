@@ -47,6 +47,8 @@ export function PitchCopilot(props: CopilotProps) {
   const pace = presenterPace(slides, current, Math.max(0, seconds - (route?.shortenedSeconds ?? 0)), route?.seconds, route?.shortenedAt);
   const suggested = nextDiscussion(sheet, slides, current);
   const notes = slide.speakerNotes;
+  const weakEvidence = hasWeakEvidence(slide);
+  const cautions = new Set([...(slide.groundingWarnings ?? []).map(warning => warning.message), ...notes.caveatsAndSources]);
   const questions = props.qa.filter(item => !item.relatedSlideIds.length || item.relatedSlideIds.includes(slide.slideId));
   const labels = meetingLabels(pitch);
   const question = slide.archetype === "kpi-scorecard" || slide.blocks.some(block => block.kind === "visual-media" && block.mediaKind === "chart")
@@ -87,11 +89,10 @@ export function PitchCopilot(props: CopilotProps) {
         </button>}
       </section>
       <section className={section}>
-        {(hasWeakEvidence(slide) || notes.caveatsAndSources.length > 0) && <div className="space-y-2 text-amber-200">
+        {(weakEvidence || cautions.size > 0) && <div className="space-y-2 text-amber-200">
           <h2 className="font-semibold">{pitch.weakEvidence}</h2>
-          {hasWeakEvidence(slide) && <p>{pitch.needsVerification} · {slide.headline}</p>}
-          {slide.groundingWarnings?.map((warning, index) => <p key={index}>{warning.message}</p>)}
-          {notes.caveatsAndSources.map((caveat, index) => <p key={index}>{caveat}</p>)}
+          {weakEvidence && <p>{pitch.needsVerification} · {slide.headline}</p>}
+          {[...cautions].map(caution => <p key={caution}>{caution}</p>)}
         </div>}
         <h2 className="font-semibold text-indigo-200">{pitch.qaTab}</h2>
         {questions.map((item, index) => <div key={index} className="space-y-1 border-t border-white/10 pt-2">

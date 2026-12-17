@@ -1,5 +1,20 @@
 import { useCallback, useEffect, useState } from "react";
 
+function installPresenterStyles(target: Document) {
+  const viewport = document.querySelector('meta[name="viewport"]');
+  if (viewport) target.head.appendChild(viewport.cloneNode(true));
+  for (const sheet of document.styleSheets) {
+    if (sheet.disabled || (sheet.href && new URL(sheet.href).origin !== location.origin)) continue;
+    const style = target.createElement("style");
+    if (sheet.ownerNode instanceof HTMLElement && sheet.ownerNode.nonce) style.nonce = sheet.ownerNode.nonce;
+    style.media = sheet.media.mediaText;
+    style.textContent = Array.from(sheet.cssRules)
+      .filter(rule => rule.type !== CSSRule.IMPORT_RULE)
+      .map(rule => rule.cssText).join("\n");
+    target.head.appendChild(style);
+  }
+}
+
 export function usePresenterWindow(title: string) {
   const [presenter, setPresenter] = useState<Window | null>(null);
   const [blocked, setBlocked] = useState(false);
@@ -15,11 +30,7 @@ export function usePresenterWindow(title: string) {
     target.document.title = title;
     target.document.documentElement.lang = document.documentElement.lang;
     target.document.body.style.cssText = "margin:0;background:#090d18;color:#f8fafc";
-    for (const source of document.querySelectorAll('style,link[rel="stylesheet"]')) {
-      const clone = source.cloneNode(true) as HTMLElement;
-      if (source instanceof HTMLLinkElement) clone.setAttribute("href", source.href);
-      target.document.head.appendChild(clone);
-    }
+    installPresenterStyles(target.document);
     setPresenter(target);
   };
   const close = useCallback(() => {
