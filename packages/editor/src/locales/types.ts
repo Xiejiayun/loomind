@@ -624,6 +624,18 @@ export interface EditorMessages {
     overviewGridBtn: string;
     overviewGridTitle: string;
     presenterConsole: string;
+    director: string;
+    routeQuick: string;
+    routeReview: string;
+    routeDeep: string;
+    routeTeach: string;
+    routeExplore: string;
+    directorAi: string;
+    directorPrivacy: string;
+    routeOverBudget: string;
+    twoMinutes: string;
+    routeReveal: string;
+    teachQuestion: string;
     deepDive: string;
     noDirectCitation: string;
     noExcerpt: string;

@@ -134,6 +134,8 @@ AI 配图完成后，编辑器会下载并解码图片，将不超过 512 KiB �
 
 ## Pitch 原文与保存
 
+演示路线、教学揭示和现场缩时只存在于播放会话，不会覆盖原稿或改变 PPTX。可选的 `@loomind/ai` 操作 `directPitchPresentation` 复用 `pitch_outline`，仅发送受众、可见页标题和结构；返回的 `index` 指向输入数组（含隐藏页）的原始位置，`cue` 是待演讲者审阅的 AI 提示，不是证据。请在文稿或受众变化后丢弃旧结果。
+
 Pitch 的 `verifyPitchSlide` / `verifyPitchDeck` 保留经过语义与来源校验的可编辑原文。`computeSlideLayout` 的 `normalizedSlide`、`contentLayout` 和 `headerLayout` 是交付用的展示投影；不要把拟合摘录或派生备注写回原文。HTML 与 PPTX 应使用同一份计算结果。`ComputedBlockRect.sourceIndex` 和卡片等条目的 `sourceIndex` 对应原始数组位置；合法 ID 可以重复，不应用 ID 查找替代原始位置。
 
 `computeDeckSlideStaleness(deck, sheet)` 返回与原始 `deck.slides` 一一对应的状态数组。旧 `computeDeckStaleness` ID 映射保留兼容，重复 ID 按 `deleted > updated > fresh` 汇总。`runPitchSlideOp`、`researchPitchGap` 和 `sheet/updatePitchSlide` 可传 `slideIndex`；省略时仅接受唯一 ID。无效位置不回退到同 ID 的其他页面。

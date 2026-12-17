@@ -73,8 +73,8 @@ export function LivingMap({ branches, title, slides, current, onChoose }: Living
   );
 }
 
-export function PresentationPanel({ title, onClose, children, returnTo }: {
-  title: string; onClose: () => void; children: React.ReactNode; returnTo: React.RefObject<HTMLElement | null>;
+export function PresentationPanel({ title, onClose, children, returnTo, closeLabel }: {
+  title: string; closeLabel?: string; onClose: () => void; children: React.ReactNode; returnTo: React.RefObject<HTMLElement | null>;
 }) {
   const { t: { pitch } } = useEditorI18n();
   return <Dialog.Root open onOpenChange={open => { if (!open) onClose(); }}>
@@ -85,7 +85,7 @@ export function PresentationPanel({ title, onClose, children, returnTo }: {
         <div className="flex shrink-0 items-center justify-between gap-3 border-b border-white/10 px-4 py-3 sm:px-8">
           <Dialog.Title className="text-sm font-semibold tracking-wide text-indigo-200">{title}</Dialog.Title>
           <Dialog.Close className="inline-flex min-h-11 items-center gap-2 rounded-full border border-white/20 px-4 text-sm hover:bg-white/10">
-            <ArrowUpLeft className="size-4" />{pitch.mapReturn}
+            <ArrowUpLeft className="size-4" />{closeLabel ?? pitch.mapReturn}
           </Dialog.Close>
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto px-4 sm:px-8">{children}</div>
