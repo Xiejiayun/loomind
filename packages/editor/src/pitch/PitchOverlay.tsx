@@ -43,6 +43,7 @@ import {
   Maximize2,
   MessageSquareText,
   MoreHorizontal,
+  MonitorPlay,
   Network,
   Clapperboard,
   Search,
@@ -128,6 +129,9 @@ import { buildStoryMap } from "./presentation-map.js";
 import { DeepDive } from "./DeepDive.js";
 import { findClaimKey } from "./pitch-evidence.js";
 import { DirectorPanel } from "./DirectorPanel.js";
+import { PitchCopilot } from "./PitchCopilot.js";
+import { usePresenterWindow } from "./presenter-window.js";
+import type { MeetingRecord } from "./copilot.js";
 import { finishInTwoMinutes, revealCount, slideSeconds, type PresentationRoute } from "./presentation-route.js";
 import { getSlideChartData } from "./chart-presentation.js";
 import { capturePitchSlideTarget, getPitchSourceSlideIndices, isPitchSlideTargetCurrent, isPitchSlideViewCurrent, type PitchSlideTarget } from "./source-target.js";
@@ -665,6 +669,8 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
   const [slideIdx, setSlideIdx] = useState(0);
   const [presentIdx, setRawPresentIdx] = useState(0);
   const [directorOpen, setDirectorOpen] = useState(false);
+  const { presenter, blocked: popupBlocked, open: openPresenter, close: closePresenter } = usePresenterWindow(t.pitch.copilot);
+  const [meetingRecords, setMeetingRecords] = useState<MeetingRecord[]>([]);
   const directorTrigger = useRef<HTMLButtonElement>(null);
   const [route, setRoute] = useState<PresentationRoute | null>(null);
   const [revealed, setRevealed] = useState(0);
@@ -953,7 +959,8 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
   }, [moreSteps, revealed, revealSteps, presentableSlides.length, setPresentIdx]);
   const shortenPresentation = () => {
     const guarded = guardStalePitchSlidesForDelivery(resolvedDeck, sheet).slides;
-    setRoute(finishInTwoMinutes(guarded, presentableEntries.map(entry => entry.sourceIndex), safePresentIdx, route));
+    setRoute({ ...finishInTwoMinutes(guarded, presentableEntries.map(entry => entry.sourceIndex), safePresentIdx, route),
+      shortenedSeconds: presentTimerStore.getSnapshot().seconds });
   };
   // Capture the rendered raw page, before delivery guards create a projection.
   const presentSourceTarget = useMemo(() => presentSourceIndex === undefined ? undefined
@@ -1006,13 +1013,14 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
     setMode("present");
   };
   const leavePresentation = useCallback(() => {
+    closePresenter();
     setRoute(null);
     setFollowMap(false);
     setPresentPanel(null);
     const index = presentableEntries[safePresentIdx]?.sourceIndex;
     if (index !== undefined) setSlideIdx(index);
     setMode("studio");
-  }, [presentableEntries, safePresentIdx]);
+  }, [closePresenter, presentableEntries, safePresentIdx]);
 
   // Clear slide-scoped transient overlays when navigating to a different slide so
   // pending proposals never silently lock other slides read-only and gap closures stay fresh.
@@ -2096,7 +2104,8 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
         setPresentBlackout((v) => !v);
       } else if (e.key === "n" || e.key === "N") {
         if (mode === "present") {
-          if (presentNotesOpen) closePresentNotes();
+          if (presenter) presenter.focus();
+          else if (presentNotesOpen) closePresentNotes();
           else setPresentNotesOpen(true);
         }
         else {
@@ -2129,6 +2138,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
     slides.length,
     presentableSlides.length,
     directorOpen,
+    presenter,
     stepPresentation,
     setPresentIdx,
     setPitchMode,
@@ -2327,6 +2337,12 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
   // Slide Overview Grid (G), Elapsed Timer, and Blackout Curtain (B)
   // --------------------------------------------------------------------------
   if (mode === "present" && presentSlide) {
+    const navigatePrivately = (go: () => void) => {
+      setPresentPanel(null);
+      setOverviewGridOpen(false);
+      setPresentBlackout(false);
+      go();
+    };
     return (
       <div
         ref={rootRef}
@@ -2346,7 +2362,8 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
         </div>
         {aiError && <p role="alert" className="shrink-0 bg-red-500/15 px-4 py-2 text-sm text-red-200">{aiError}</p>}
 
-        {(teaching || route?.shortenedAt !== undefined) && <div className="flex shrink-0 items-center justify-center gap-3 px-3 py-1 text-xs text-indigo-200">
+        {popupBlocked && <p role="alert" className="bg-amber-400/15 p-2 text-center text-sm text-amber-200">{t.pitch.copilotBlocked}</p>}
+        {!presenter && (teaching || route?.shortenedAt !== undefined) && <div className="flex shrink-0 items-center justify-center gap-3 px-3 py-1 text-xs text-indigo-200">
           {teaching && moreSteps && <>
             <span>{revealed === 0 ? t.pitch.teachQuestion : t.pitch.routeTeach}</span>
             <button type="button" data-pitch-action="reveal" onClick={() => stepPresentation(1)} className="min-h-10 shrink-0 rounded-full bg-indigo-400/20 px-3 hover:bg-indigo-400/35">
@@ -2574,6 +2591,13 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
         </Dialog.Root>
 
         {/* Notes and controls share normal flow, including safe-area space. */}
+        {presenter ? <PitchCopilot target={presenter} sheet={sheet} slide={presentSlide} slides={presentableSlides}
+          current={safePresentIdx} route={route} cue={directorCue} qa={resolvedDeck.qaBrief ?? []} timer={presentTimerStore}
+          timerControls={<PresenterTimerControls timerStore={presentTimerStore} />} records={meetingRecords} update={setMeetingRecords}
+          back={() => navigatePrivately(() => stepPresentation(-1))} forward={() => navigatePrivately(() => stepPresentation(1))}
+          canBack={safePresentIdx > 0 || revealed > 0} canForward={Boolean(nextPresentSlide || moreSteps)}
+          jump={index => navigatePrivately(() => setPresentIdx(index))} shorten={shortenPresentation}
+          blackout={presentBlackout} toggleBlackout={() => setPresentBlackout(value => !value)} close={closePresenter} finish={leavePresentation} /> :
         <div className="z-40 flex shrink-0 flex-col items-center gap-2 px-2 pt-1 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
           {presentNotesOpen && (
             <section id={notesId} aria-label={t.pitch.speakerNotesTitle} className="w-full max-w-xl rounded-2xl border border-white/15 bg-[#121622] px-3 pb-3 text-xs text-slate-100 shadow-xl lg:hidden [@media(min-width:640px)_and_(max-height:500px)]:hidden">
@@ -2638,6 +2662,11 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
                 aria-label={t.pitch.twoMinutes} title={t.pitch.twoMinutes} className="inline-flex min-h-11 items-center gap-1 rounded-full px-2 font-mono text-amber-200 hover:bg-white/15">
                 <Clock className="size-3.5" />2′
               </button>}
+              <button type="button" data-pitch-action="copilot" aria-label={t.pitch.copilot} title={t.pitch.copilot}
+                onClick={() => { setPresentNotesOpen(false); openPresenter(); }}
+                className="inline-flex min-h-11 min-w-11 items-center justify-center gap-2 rounded-full px-2 text-teal-200 hover:bg-white/15">
+                <MonitorPlay className="size-4" /><span className="hidden xl:inline">{t.pitch.copilot}</span>
+              </button>
               <button ref={mapTrigger} type="button" data-pitch-action="living-map" aria-label={t.pitch.livingMap}
                 title={t.pitch.livingMap + " (M)"} aria-haspopup="dialog" onClick={() => setPresentPanel("map")}
                 className="inline-flex min-h-11 min-w-11 items-center justify-center gap-2 rounded-full px-2 text-indigo-200 hover:bg-white/15">
@@ -2658,7 +2687,7 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
               <button type="button" onClick={() => setPitchMode(false)} aria-label={t.pitch.exitTitle} title={t.pitch.exitTitle} className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-full hover:bg-white/15 focus-visible:outline-2 focus-visible:outline-indigo-300"><X className="h-4 w-4" /></button>
             </div>
           </div>
-        </div>
+        </div>}
         {sourceEditorPanel}
       </div>
     );

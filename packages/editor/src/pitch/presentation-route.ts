@@ -9,6 +9,7 @@ export interface PresentationRoute {
   cues: Map<number, string>;
   seconds?: number;
   shortenedAt?: number;
+  shortenedSeconds?: number;
 }
 
 function blockSteps(block: SlideBlock): number {
