@@ -624,6 +624,12 @@ export interface EditorMessages {
     overviewGridBtn: string;
     overviewGridTitle: string;
     presenterConsole: string;
+    livingMap: string;
+    mapStart: string;
+    mapTopics: string;
+    mapMain: string;
+    mapHint: string;
+    mapReturn: string;
     nextSlidePreview: string;
     endOfDeck: string;
     blackoutBtn: string;

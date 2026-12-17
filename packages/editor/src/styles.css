@@ -154,6 +154,22 @@
   color-scheme: light;
 }
 
+@keyframes lm-pitch-branch-reveal {
+  from { opacity: 0; transform: translateX(-16px) scale(0.98); }
+  to { opacity: 1; transform: none; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .lm-editor-theme .lm-pitch-branch-reveal {
+    transform-origin: left center;
+    animation: lm-pitch-branch-reveal 240ms ease-out both;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lm-editor-theme .mindmap-pitch-slide { animation: none; }
+}
+
 @keyframes mindmap-pitch-slide-in {
   from {
     opacity: 0;
