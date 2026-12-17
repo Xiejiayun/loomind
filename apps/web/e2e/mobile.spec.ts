@@ -624,3 +624,115 @@ test("compact toolbar keeps touch targets inside viewport and exposes overflow v
   await page.getByRole("button", { name: "Outline", exact: true }).tap();
   await expect(page.getByRole("complementary", { name: "Outline" })).toBeVisible();
 });
+
+test("desktop and narrow editor top bar never shows a horizontal scrollbar or clips controls or menus", async ({ page }) => {
+  const id = "d70c6c1e-8c1e-4b02-9a14-5c3db52a19ab";
+  const title = "西安10日游规划";
+  await useWorkspaceFixtures(page, {
+    maps: [{ id, title, access: "owner", workspaceId: null, updatedAt: "2026-01-01T00:00:00Z" }],
+  });
+  await page.route(`**/api/mindmaps/${id}`, (route) => route.fulfill({ json: { revision: 1, document: documentFromTopic(title) } }));
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto(`/app/mindmaps/${id}`);
+  await expect(page.getByRole("application")).toBeVisible();
+
+  const assertCleanTopbar = async (label: string) => {
+    const report = await page.evaluate(() => {
+      const header = document.querySelector<HTMLElement>("[data-loomind-editor-root] header");
+      if (!header) return { missing: true as const };
+      const headerRect = header.getBoundingClientRect();
+      const scrollContainers: Array<{ tag: string; cls: string; overflowX: string; scrollW: number; clientW: number }> = [];
+      for (const el of [header, ...header.querySelectorAll<HTMLElement>("*")]) {
+        const style = getComputedStyle(el);
+        if (style.display === "none") continue;
+        if (style.overflowX === "auto" || style.overflowX === "scroll") {
+          scrollContainers.push({
+            tag: el.tagName,
+            cls: el.className,
+            overflowX: style.overflowX,
+            scrollW: el.scrollWidth,
+            clientW: el.clientWidth,
+          });
+        }
+      }
+      const visibleButtons = [...header.querySelectorAll<HTMLButtonElement>("button")]
+        .map((btn) => ({
+          name: btn.getAttribute("aria-label") || btn.title || btn.textContent?.trim() || "",
+          rect: btn.getBoundingClientRect(),
+        }))
+        .filter((item) => item.rect.width > 0 && item.rect.height > 0);
+      const clippedButtons = visibleButtons.filter(
+        (item) => item.rect.left < headerRect.left - 1 || item.rect.right > headerRect.right + 1,
+      );
+      const overlaps: Array<[string, string]> = [];
+      for (let i = 0; i < visibleButtons.length; i++) {
+        for (let j = i + 1; j < visibleButtons.length; j++) {
+          const a = visibleButtons[i].rect;
+          const b = visibleButtons[j].rect;
+          const xOverlap = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+          const yOverlap = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+          if (xOverlap > 1 && yOverlap > 1) {
+            overlaps.push([visibleButtons[i].name, visibleButtons[j].name]);
+          }
+        }
+      }
+      return {
+        missing: false as const,
+        headerScrollW: header.scrollWidth,
+        headerClientW: header.clientWidth,
+        docScrollW: document.documentElement.scrollWidth,
+        docClientW: document.documentElement.clientWidth,
+        scrollContainers,
+        clippedButtons: clippedButtons.map((b) => b.name),
+        overlaps,
+      };
+    });
+    expect(report.missing, label).toBe(false);
+    if (report.missing) return;
+    expect(report.headerScrollW, `${label}: header overflow`).toBeLessThanOrEqual(report.headerClientW + 1);
+    expect(report.docScrollW, `${label}: document overflow`).toBeLessThanOrEqual(report.docClientW + 1);
+    expect(report.scrollContainers, `${label}: unexpected topbar scroll containers`).toEqual([]);
+    expect(report.clippedButtons, `${label}: clipped buttons`).toEqual([]);
+    expect(report.overlaps, `${label}: overlapping buttons`).toEqual([]);
+  };
+
+  for (const width of [768, 960, 1024, 1280, 1366, 1440, 1536, 1680, 1920]) {
+    await page.setViewportSize({ width, height: 860 });
+    await assertCleanTopbar(`sidebar-open@${width}`);
+  }
+
+  // Verify desktop 1280px (sidebar open) exposes key controls directly and does not clip header dropdowns
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await expect(page.getByRole("button", { name: "Outline", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Pitch", exact: true })).toBeVisible();
+  await expect(page.getByTitle("Zen Mode")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Format", exact: true })).toBeVisible();
+
+  const nav = page.locator(".lm-editor-navigation");
+  await nav.getByRole("button", { name: "More actions" }).click();
+  const menu = nav.locator(".lm-editor-more-menu");
+  await expect(menu).toBeVisible();
+  const menuGeometry = await page.evaluate(() => {
+    const header = document.querySelector<HTMLElement>("[data-loomind-editor-root] header")!.getBoundingClientRect();
+    const popup = document.querySelector<HTMLElement>(".lm-editor-more-menu")!.getBoundingClientRect();
+    return { headerBottom: header.bottom, popupTop: popup.top, popupBottom: popup.bottom, popupHeight: popup.height };
+  });
+  expect(menuGeometry.popupHeight).toBeGreaterThan(30);
+  expect(menuGeometry.popupBottom).toBeGreaterThan(menuGeometry.headerBottom + 20);
+  await page.keyboard.press("Escape");
+
+  // Collapsing the sidebar expands the toolbar container and stays clean across desktop widths
+  await page.locator(".lm-sidebar-collapse-btn").click();
+  for (const width of [1024, 1280, 1440, 1536]) {
+    await page.setViewportSize({ width, height: 860 });
+    await assertCleanTopbar(`sidebar-collapsed@${width}`);
+  }
+
+  // Local sandbox (/sandbox) top bar stays free of scrollbars and overlaps across desktop widths
+  await page.goto("/sandbox");
+  await expect(page.getByRole("application")).toBeVisible();
+  for (const width of [768, 960, 1024, 1280, 1440, 1536]) {
+    await page.setViewportSize({ width, height: 860 });
+    await assertCleanTopbar(`sandbox@${width}`);
+  }
+});

@@ -926,7 +926,7 @@ function EditableEditor({
               title={t.editorWorkspace.activityBtn}
               aria-label={t.editorWorkspace.activityBtn}
             >
-              <Activity size={13} /> <span className="max-2xl:sr-only">{t.editorWorkspace.activityBtn}</span>
+              <Activity size={13} /> <span className="@max-[1660px]/toolbar:sr-only">{t.editorWorkspace.activityBtn}</span>
             </button>
             <button
               type="button"
@@ -934,7 +934,7 @@ function EditableEditor({
               onClick={() => setHistoryOpen(true)}
               title={t.editorWorkspace.historyBtn}
             >
-              <History size={13} /> <span className="max-xl:sr-only">{t.editorWorkspace.historyBtn}</span>
+              <History size={13} /> <span className="@max-[1480px]/toolbar:sr-only">{t.editorWorkspace.historyBtn}</span>
             </button>
             {map.access === "owner" && !forcedReadOnly && (
               <button
@@ -943,7 +943,7 @@ function EditableEditor({
                 onClick={onShare}
                 title={t.editorWorkspace.shareBtn}
               >
-                <Share2 size={13} /> <span className="max-xl:sr-only">{t.editorWorkspace.shareBtn}</span>
+                <Share2 size={13} /> <span className="@max-[1280px]/toolbar:sr-only">{t.editorWorkspace.shareBtn}</span>
               </button>
             )}
             {canShowMoreMenu && (
@@ -1170,7 +1170,7 @@ function ViewerEditor({
             title={t.editorWorkspace.activityBtn}
             aria-label={t.editorWorkspace.activityBtn}
           >
-            <Activity size={13} /> <span className="max-2xl:sr-only">{t.editorWorkspace.activityBtn}</span>
+            <Activity size={13} /> <span className="@max-[1660px]/toolbar:sr-only">{t.editorWorkspace.activityBtn}</span>
           </button>
           {onDuplicate && !map.localOnly && (
             <button
@@ -1179,7 +1179,7 @@ function ViewerEditor({
               onClick={() => void onDuplicate()}
               title={t.editorWorkspace.duplicateBtn}
             >
-              <Copy size={13} /> <span className="max-2xl:sr-only">{t.editorWorkspace.duplicateBtn}</span>
+              <Copy size={13} /> <span className="@max-[1660px]/toolbar:sr-only">{t.editorWorkspace.duplicateBtn}</span>
             </button>
           )}
           <button
@@ -1188,7 +1188,7 @@ function ViewerEditor({
             onClick={() => setHistoryTitle(title)}
             title={t.editorWorkspace.historyBtn}
           >
-            <History size={13} /> <span className="max-xl:sr-only">{t.editorWorkspace.historyBtn}</span>
+            <History size={13} /> <span className="@max-[1480px]/toolbar:sr-only">{t.editorWorkspace.historyBtn}</span>
           </button>
         </>
       )}
