@@ -44,6 +44,7 @@ import {
   MessageSquareText,
   MoreHorizontal,
   Network,
+  Search,
   Palette,
   PanelLeftClose,
   PanelLeftOpen,
@@ -112,6 +113,7 @@ import {
   resolveActivePitchDeck,
 } from "./compiler.js";
 import {
+  InspectClaimContext,
   mergeGapResearchSpeakerCaveats,
   type GapResearchTrigger,
   type ImagePickerTrigger,
@@ -121,6 +123,8 @@ import { StoryboardPanel } from "./StoryboardPanel.js";
 import { ChartDataNotes } from "./ChartDataNotes.js";
 import { LivingMap, PresentationPanel } from "./LivingMap.js";
 import { buildStoryMap } from "./presentation-map.js";
+import { DeepDive } from "./DeepDive.js";
+import { findClaimKey } from "./pitch-evidence.js";
 import { getSlideChartData } from "./chart-presentation.js";
 import { capturePitchSlideTarget, getPitchSourceSlideIndices, isPitchSlideTargetCurrent, isPitchSlideViewCurrent, type PitchSlideTarget } from "./source-target.js";
 import { SpeakerScriptPreview, SpeakerScriptView } from "./SpeakerScriptPreview.js";
@@ -656,9 +660,10 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
   const [mode, setMode] = useState<PitchStudioMode>("studio");
   const [slideIdx, setSlideIdx] = useState(0);
   const [presentIdx, setPresentIdx] = useState(0);
-  const [presentPanel, setPresentPanel] = useState<"map" | null>(null);
+  const [presentPanel, setPresentPanel] = useState<"map" | { claim?: string } | null>(null);
   const [followMap, setFollowMap] = useState(false);
   const mapTrigger = useRef<HTMLButtonElement>(null);
+  const diveTrigger = useRef<HTMLButtonElement>(null);
   const [railOpen, setRailOpen] = useState(() =>
     typeof window === "undefined" ? true : window.innerWidth >= 768,
   );
@@ -2299,18 +2304,23 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
         </button>}
         <div className="relative flex min-h-0 flex-1 items-center justify-center p-2 sm:p-4">
           <div className="flex h-full min-h-0 w-full min-w-0 flex-1 items-center justify-center">
-            <SlideStage
-              doc={doc}
-              sheetId={sheet.id}
-              slide={presentSlide}
-              theme={activeTheme}
-              slideIndex={safePresentIdx}
-              sourceSlideIndex={presentableEntries[safePresentIdx]?.sourceIndex}
-              totalSlides={presentableSlides.length}
-              locale={locale}
-              mode="present"
-              readOnly
-            />
+            <InspectClaimContext.Provider value={(trigger, claim) => {
+              diveTrigger.current = trigger;
+              setPresentPanel({ claim: findClaimKey(presentSlide, claim) });
+            }}>
+              <SlideStage
+                doc={doc}
+                sheetId={sheet.id}
+                slide={presentSlide}
+                theme={activeTheme}
+                slideIndex={safePresentIdx}
+                sourceSlideIndex={presentableEntries[safePresentIdx]?.sourceIndex}
+                totalSlides={presentableSlides.length}
+                locale={locale}
+                mode="present"
+                readOnly
+              />
+            </InspectClaimContext.Provider>
           </div>
 
           {/* Presenter Console Side Panel (Next Slide Preview + Timer + Speaker Script) */}
@@ -2407,6 +2417,9 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
           )}
         </div>
 
+        {presentPanel && presentPanel !== "map" && <PresentationPanel title={t.pitch.deepDive} returnTo={diveTrigger} onClose={() => setPresentPanel(null)}>
+          <DeepDive sheet={sheet} slide={presentSlide} slides={presentableSlides} initialClaim={presentPanel.claim} />
+        </PresentationPanel>}
         {presentPanel === "map" && <PresentationPanel title={t.pitch.livingMap} returnTo={mapTrigger} onClose={() => setPresentPanel(null)}>
           <LivingMap title={resolvedDeck.title} branches={storyBranches} slides={presentableSlides} current={safePresentIdx}
             onChoose={index => { setPresentIdx(index); setFollowMap(true); setPresentPanel(null); }} />
@@ -2562,10 +2575,15 @@ const PitchOverlayContent: React.FC<PitchOverlayProps> = ({
                 className="inline-flex min-h-11 min-w-11 items-center justify-center gap-2 rounded-full px-2 text-indigo-200 hover:bg-white/15">
                 <Network className="size-4" /><span className="hidden xl:inline">{t.pitch.livingMap}</span>
               </button>
+              <button type="button" data-pitch-action="deep-dive" aria-label={t.pitch.deepDive} title={t.pitch.deepDive} aria-haspopup="dialog"
+                onClick={event => { diveTrigger.current = event.currentTarget; setPresentPanel({}); }}
+                className="inline-flex min-h-11 min-w-11 items-center justify-center gap-2 rounded-full px-2 text-indigo-200 hover:bg-white/15">
+                <Search className="size-4" /><span className="hidden xl:inline">{t.pitch.deepDive}</span>
+              </button>
               <button ref={presentContentTriggerRef} type="button" data-pitch-action="present-full-content"
                 aria-haspopup="dialog" disabled={deckStreaming} onClick={event => openPresentSourceReader(event.currentTarget)}
                 className="inline-flex min-h-11 min-w-11 items-center justify-center gap-1 rounded-full px-3 hover:bg-white/15 focus-visible:outline-2 focus-visible:outline-indigo-300 disabled:opacity-45">
-                <FileText className="h-3.5 w-3.5 shrink-0" />{t.pitch.sourceEditor.viewOpen}
+                <FileText className="h-3.5 w-3.5 shrink-0" /><span className="max-sm:sr-only">{t.pitch.sourceEditor.viewOpen}</span>
               </button>
               <button type="button" onClick={() => setPresentBlackout((v) => !v)} title={`${t.pitch.blackoutBtn} (B)`} aria-pressed={presentBlackout} className="hidden min-h-11 items-center rounded-full px-2 hover:bg-white/15 focus-visible:outline-2 focus-visible:outline-indigo-300 sm:inline-flex">{t.pitch.blackoutBtn}</button>
               <button type="button" onClick={leavePresentation} className="min-h-11 rounded-full px-3 hover:bg-white/15 focus-visible:outline-2 focus-visible:outline-indigo-300">{t.pitch.backToStudio}</button>

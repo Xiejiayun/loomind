@@ -1,18 +1,20 @@
 import { expect, test, type Page } from "@playwright/test";
-import { compileSmartPitchDeck, computePitchTopicHashes, createDocument, createSheet, createTopic, type PitchSlideV2 } from "@mindmap/core";
+import { compileSmartPitchDeck, computePitchTopicHashes, createDocument, createSheet, createTopic, type PitchSlideV2, type TopicCitation } from "@mindmap/core";
 import { confirmImport, openBlankEditor, openFileDialog } from "./fixtures.js";
 
 const stage = (page: Page) => page.locator(".mindmap-pitch-slide");
 const action = (page: Page, name: string) => page.locator(`[data-pitch-action="${name}"]`);
 
 async function openLivePitch(page: Page) {
+  const citation: TopicCitation = { id: "pilot-report", sourceName: "Pilot interviews", sourceKind: "pdf", locator: "p. 7", quote: "Three participants completed the task." };
   const root = createTopic("review", "Launch review", { children: [
     createTopic("private", "Private appendix"),
-    createTopic("plan", "Pilot plan", { children: [createTopic("pilot", "First cohort")] }),
+    createTopic("plan", "Pilot plan", { children: [createTopic("pilot", "First cohort", { provenance: { origin: "source", citations: [citation] } })] }),
     createTopic("outcome", "Decision"),
   ] });
   const doc = createDocument([createSheet("live", "Launch review", root)]);
   const sheet = doc.sheets[0];
+  sheet.relationships.push({ id: "challenge", fromId: "outcome", toId: "pilot", semanticKind: "contradicts" });
   const hashes = computePitchTopicHashes(sheet);
   const deck = compileSmartPitchDeck(doc, { sheetId: sheet.id, locale: "en" });
   deck.slides = ["private", "plan", "pilot", "outcome"].map((id, index): PitchSlideV2 => ({
@@ -23,6 +25,12 @@ async function openLivePitch(page: Page) {
     sourceTopicIds: [id], sourceHashes: { [id]: hashes[id] },
     speakerNotes: { talkingPoints: ["Presenter only"], caveatsAndSources: [], estimatedSeconds: 90 },
   }));
+  deck.slides[2] = {
+    ...deck.slides[2], archetype: "kpi-scorecard", variant: "kpi-row", sourceCitations: [citation],
+    blocks: [{ kind: "cards", id: "pilot-data", items: [{ id: "cohort", title: "Completed",
+      metric: { value: "3", sample: "12 interviews" }, body: { text: "Completed the task", epistemic: "source",
+        sourceRefs: [{ topicId: "pilot", field: "citation", citationId: citation.id, locator: citation.locator }] } }] }],
+  };
   sheet.pitchDeck = deck;
   await openBlankEditor(page);
   const importing = await openFileDialog(page, "Import");
@@ -56,5 +64,26 @@ test("explores a living map and returns to the correct non-hidden studio page", 
   await expect(page.locator('[data-pitch-mode="present"]')).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(action(page, "start-map")).toBeVisible();
+  await expect(stage(page)).toContainText("Pilot results");
+});
+
+test("inspects an actual metric and an uncited page without revealing presenter notes", async ({ page }) => {
+  await openLivePitch(page);
+  await page.getByRole("button", { name: "Present", exact: true }).first().click();
+  await action(page, "deep-dive").click();
+  const dive = page.locator("[data-pitch-dive]");
+  await expect(dive).toContainText("A direct citation is missing");
+  await expect(dive).toContainText("First cohort");
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("ArrowRight");
+  const value = stage(page).getByRole("button", { name: "3", exact: true });
+  await value.click();
+  await expect(dive).toContainText("12 interviews");
+  await expect(dive).toContainText("Decision");
+  await expect(dive).not.toContainText(/Private appendix|Presenter only/);
+  await dive.getByText(/Pilot interviews/).click();
+  await expect(dive.getByText("Three participants completed the task.")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(value).toBeFocused();
   await expect(stage(page)).toContainText("Pilot results");
 });
