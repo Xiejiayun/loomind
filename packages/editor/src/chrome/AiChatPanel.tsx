@@ -23,6 +23,7 @@ import {
   RefreshCw,
   RotateCcw,
   ShieldAlert,
+  SlidersHorizontal,
   Sparkles,
   Square,
   Users,
@@ -74,6 +75,14 @@ import {
   PivotSuggestionsBar,
 } from "./AiIntentWidgets.js";
 import { collectSearchImages, collectSearchSources, filterVisibleExecutionSteps } from "./ai-search-sources.js";
+import {
+  formatTopicPlaceholder,
+  isRedundantMutationSummary,
+  isRedundantUserContextLabel,
+  resolveVisibleStepDetail,
+  shouldAutoExpandRunTrace,
+  shouldShowPendingPlaceholder,
+} from "./ai-chat-presentation.js";
 import { persistAiImages, prepareAiImage, type AiImagePersistenceResult } from "./ai-image-persistence.js";
 import { EditorConfirmDialog } from "./EditorConfirmDialog.js";
 import { isImeComposingEvent } from "./input-guards.js";
@@ -236,6 +245,8 @@ const ChatMessageRow: React.FC<ChatMessageRowProps> = React.memo(({
   onDismissPivots,
 }) => {
   const { t } = useEditorI18n();
+  const [showAllImages, setShowAllImages] = useState(false);
+  const [showAllSources, setShowAllSources] = useState(false);
   const borderCls = "border-[var(--lm-border-subtle)]";
   const mutedTextCls = "text-[var(--lm-text-secondary)]";
 
@@ -254,13 +265,16 @@ const ChatMessageRow: React.FC<ChatMessageRowProps> = React.memo(({
   );
 
   if (msg.role === "user") {
+    const showUserContext = !isRedundantUserContextLabel(msg.content, msg.contextLabel);
     return (
       <div className="flex flex-col items-end">
-        <div className="max-w-[90%] rounded-2xl rounded-br-md border border-[var(--lm-iris-border)] bg-[var(--lm-iris-soft)] px-3.5 py-2 text-[12.5px] leading-relaxed text-[var(--lm-text-primary)]">
-          {msg.contextLabel && (
-            <div className={`mb-1 text-[10.5px] ${mutedTextCls}`}>@{msg.contextLabel}</div>
+        <div className="max-w-[88%] rounded-2xl rounded-br-sm border border-[var(--lm-iris-border)]/75 bg-[var(--lm-iris-soft)] px-3 py-2 text-[12.5px] leading-[1.55] text-[var(--lm-text-primary)]">
+          {showUserContext && msg.contextLabel && (
+            <div className={`mb-1 max-w-full truncate text-[10.5px] font-medium ${mutedTextCls}`}>
+              @ {msg.contextLabel}
+            </div>
           )}
-          <div className="whitespace-pre-wrap">{msg.content}</div>
+          <div className="whitespace-pre-wrap break-words">{msg.content}</div>
         </div>
       </div>
     );
@@ -275,92 +289,147 @@ const ChatMessageRow: React.FC<ChatMessageRowProps> = React.memo(({
   const updated = msg.outcome?.stats.updatedNodes ?? 0;
   const durationMs = msg.outcome?.stats.durationMs;
   const activeStep = displaySteps.find((s) => s.status === "running");
+  const visibleStepRows = (() => {
+    const seen = new Set<string>();
+    return displaySteps.map((step) => ({
+      step,
+      visibleDetail: resolveVisibleStepDetail(step, msg.requestPrompt, seen),
+    }));
+  })();
+  const hasPlanGoal = Boolean(msg.plan?.goal);
+  const canExpandTrace = Boolean(
+    hasPlanGoal ||
+      visibleStepRows.length > 1 ||
+      (visibleStepRows.length === 1 && (!isRunning || Boolean(visibleStepRows[0].visibleDetail))),
+  );
+  const showExpandedTrace = canExpandTrace && isExpandedRun;
   const summaryLabel = isRunning
-    ? (activeStep?.title || t.aiChat.runningSummary(doneSteps, displaySteps.length))
+    ? (showExpandedTrace && visibleStepRows.length > 1
+        ? t.aiChat.runningSummary(doneSteps, visibleStepRows.length)
+        : (activeStep?.title || t.aiChat.runningSummary(doneSteps, visibleStepRows.length)))
     : msg.status === "stopped"
       ? t.aiChat.stoppedSummary(doneSteps)
       : msg.status === "error"
         ? t.aiChat.errorSummary(doneSteps)
         : t.aiChat.doneSummary(displaySteps.length || (msg.plan?.steps.length ?? 0), added, updated, durationMs);
   const insertLabel = t.aiChat.searchImageInsertToNode(insertTargetTopicTitle);
+  const showPendingLoader = shouldShowPendingPlaceholder(msg, t.aiChat.pending, hasTrace);
+  const showContentBody = Boolean(msg.content && !(msg.pending && msg.content === t.aiChat.pending));
+  const displayedImages = showAllImages ? visibleSearchImages : visibleSearchImages.slice(0, 4);
+  const hiddenImageCount = Math.max(0, visibleSearchImages.length - displayedImages.length);
+  const displayedSources = showAllSources ? searchSources : searchSources.slice(0, 3);
+  const hiddenSourceCount = Math.max(0, searchSources.length - displayedSources.length);
+  const mutationSummary = msg.mutation?.summary || msg.outcome?.summary;
+  const hideDuplicateMutationSummary = isRedundantMutationSummary(msg.content, mutationSummary);
+  const visibleHighlights = msg.outcome?.highlights.filter((h) => hasTopic(h.topicId)).slice(0, 4) ?? [];
+  const canLocateMutation = Boolean(msg.mutation?.targetTopicId && hasTopic(msg.mutation.targetTopicId));
+  const hasDistinctLayoutStat = Boolean(
+    msg.outcome?.stats.layoutChanged &&
+      !(msg.intentSpec && !msg.clarification && !msg.outlineDraft && msg.intentSpec.recommendedStructure === msg.outcome.stats.layoutChanged),
+  );
+  const hasMutationFooterContent = Boolean(
+    (!hideDuplicateMutationSummary && mutationSummary) ||
+      visibleHighlights.length > 0 ||
+      canLocateMutation ||
+      canShowUndo ||
+      hasDistinctLayoutStat ||
+      (!hasTrace && ((msg.outcome?.stats.addedNodes ?? 0) > 0 || (msg.outcome?.stats.updatedNodes ?? 0) > 0)),
+  );
 
   return (
     <div className="flex flex-col items-start">
       <div className="w-full space-y-2">
-        <div className="flex items-center gap-1.5 text-[11px] font-medium">
-          <Sparkles className="h-3 w-3 opacity-70" />
+        <div className={`flex items-center gap-1.5 text-[11px] font-medium ${mutedTextCls}`}>
+          <Sparkles className="h-3 w-3 text-[var(--lm-iris)]/80" />
           <span>Loomind</span>
         </div>
 
         {hasTrace && (
           <div
-            className={`rounded-[7px] border text-[11.5px] ${
+            className={`rounded-lg border text-[11.5px] ${
               isDark
-                ? "border-white/[0.08] bg-[#101114]/90"
-                : "border-slate-900/[0.08] bg-[#f6f7f9]"
+                ? "border-white/[0.07] bg-white/[0.025]"
+                : "border-slate-900/[0.07] bg-white/75"
             }`}
           >
-            <button
-              type="button"
-              onClick={() => onToggleExpandedRun(msg.id, !isExpandedRun)}
-              aria-expanded={isExpandedRun}
-              className={`flex w-full items-center justify-between gap-2 px-2.5 py-1.5 text-left transition ${
-                isDark ? "hover:bg-white/[0.04]" : "hover:bg-slate-900/[0.03]"
-              }`}
-            >
-              <span className="flex min-w-0 items-center gap-1.5">
+            {canExpandTrace ? (
+              <button
+                type="button"
+                onClick={() => onToggleExpandedRun(msg.id, !isExpandedRun)}
+                aria-expanded={showExpandedTrace}
+                className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left transition ${
+                  isDark ? "hover:bg-white/[0.04]" : "hover:bg-slate-900/[0.03]"
+                }`}
+              >
+                <span className="flex min-w-0 items-center gap-1.5">
+                  {isRunning ? (
+                    <Loader2 className="h-3 w-3 shrink-0 animate-spin text-sky-500" />
+                  ) : msg.status === "error" || msg.status === "stopped" ? (
+                    <AlertCircle className="h-3 w-3 shrink-0 text-amber-500" />
+                  ) : (
+                    <ListChecks className="h-3 w-3 shrink-0 text-[var(--lm-status-ok)]" />
+                  )}
+                  <span className="truncate font-medium text-[var(--lm-text-primary)]">{summaryLabel}</span>
+                </span>
+                {showExpandedTrace ? (
+                  <ChevronDown className={`h-3.5 w-3.5 shrink-0 ${mutedTextCls}`} />
+                ) : (
+                  <ChevronRight className={`h-3.5 w-3.5 shrink-0 ${mutedTextCls}`} />
+                )}
+              </button>
+            ) : (
+              <div className="flex items-center gap-1.5 px-2.5 py-1.5">
                 {isRunning ? (
-                  <Loader2 className="h-3 w-3 shrink-0 animate-spin text-sky-400" />
+                  <Loader2 className="h-3 w-3 shrink-0 animate-spin text-sky-500" />
                 ) : msg.status === "error" || msg.status === "stopped" ? (
                   <AlertCircle className="h-3 w-3 shrink-0 text-amber-500" />
                 ) : (
-                  <ListChecks className="h-3 w-3 shrink-0 text-[#46a758]" />
+                  <ListChecks className="h-3 w-3 shrink-0 text-[var(--lm-status-ok)]" />
                 )}
-                <span className="truncate font-medium">{summaryLabel}</span>
-              </span>
-              {isExpandedRun ? (
-                <ChevronDown className={`h-3.5 w-3.5 shrink-0 ${mutedTextCls}`} />
-              ) : (
-                <ChevronRight className={`h-3.5 w-3.5 shrink-0 ${mutedTextCls}`} />
-              )}
-            </button>
+                <span className="truncate font-medium text-[var(--lm-text-primary)]">{summaryLabel}</span>
+              </div>
+            )}
 
-            {isExpandedRun && (
-              <div className={`space-y-2.5 border-t px-2.5 py-2 ${borderCls}`}>
-                {msg.plan?.goal && (
-                  <div className="space-y-1">
-                    <div className={`text-[10.5px] font-semibold uppercase tracking-wide ${mutedTextCls}`}>
+            {showExpandedTrace && (
+              <div className={`space-y-2 border-t px-2.5 py-2 ${borderCls}`}>
+                {hasPlanGoal && (
+                  <div className="space-y-0.5">
+                    <div className={`text-[10px] font-semibold uppercase tracking-wide ${mutedTextCls}`}>
                       {t.aiChat.planHeading}
                     </div>
-                    <p className="font-medium leading-snug">{msg.plan.goal}</p>
+                    <p className="text-[11px] font-medium leading-snug text-[var(--lm-text-primary)]">
+                      {msg.plan!.goal}
+                    </p>
                   </div>
                 )}
 
-                {displaySteps.length > 0 && (
+                {visibleStepRows.length > 0 && (
                   <div className="space-y-1">
-                    <div className={`text-[10.5px] font-semibold uppercase tracking-wide ${mutedTextCls}`}>
-                      {t.aiChat.stepsHeading}
-                    </div>
+                    {hasPlanGoal && (
+                      <div className={`text-[10px] font-semibold uppercase tracking-wide ${mutedTextCls}`}>
+                        {t.aiChat.stepsHeading}
+                      </div>
+                    )}
                     <ul className="space-y-1">
-                      {displaySteps.map((step) => {
+                      {visibleStepRows.map(({ step, visibleDetail }) => {
                         const canFocus = Boolean(step.topicId && hasTopic(step.topicId));
                         return (
                           <li key={step.id} className="flex items-start justify-between gap-2 text-[11px]">
                             <div className="flex min-w-0 items-start gap-1.5">
                               <span className="mt-0.5 shrink-0">
                                 {step.status === "running" ? (
-                                  <Loader2 className="h-3 w-3 animate-spin text-sky-400" />
+                                  <Loader2 className="h-3 w-3 animate-spin text-sky-500" />
                                 ) : step.status === "error" ? (
                                   <AlertCircle className="h-3 w-3 text-amber-500" />
                                 ) : (
-                                  <CheckCircle2 className="h-3 w-3 text-[#46a758]" />
+                                  <CheckCircle2 className="h-3 w-3 text-[var(--lm-status-ok)]" />
                                 )}
                               </span>
                               <div className="min-w-0">
-                                <span className="leading-snug">{step.title}</span>
-                                {step.detail && (
+                                <span className="leading-snug text-[var(--lm-text-primary)]">{step.title}</span>
+                                {visibleDetail && (
                                   <div className={`truncate text-[10px] leading-snug ${mutedTextCls}`}>
-                                    {step.detail}
+                                    {visibleDetail}
                                   </div>
                                 )}
                               </div>
@@ -404,9 +473,18 @@ const ChatMessageRow: React.FC<ChatMessageRowProps> = React.memo(({
           />
         )}
 
-        <div className={`whitespace-pre-wrap break-words text-[12.5px] leading-relaxed ${msg.pending && msg.content === t.aiChat.pending ? mutedTextCls : ""}`}>
-          {msg.content}
-        </div>
+        {showPendingLoader && (
+          <div className={`inline-flex items-center gap-1.5 text-[12px] ${mutedTextCls}`}>
+            <Loader2 className="h-3 w-3 animate-spin text-[var(--lm-iris)]" />
+            <span>{t.aiChat.pending}</span>
+          </div>
+        )}
+
+        {showContentBody && (
+          <div className="whitespace-pre-wrap break-words text-[12.5px] leading-[1.6] text-[var(--lm-text-primary)]">
+            {msg.content}
+          </div>
+        )}
 
         {/* Tier B: 1–2 Step Quick Clarify Card */}
         {!readOnly && !msg.pending && isLatestAssistant && msg.clarification && (
@@ -446,18 +524,29 @@ const ChatMessageRow: React.FC<ChatMessageRowProps> = React.memo(({
         {visibleSearchImages.length > 0 && (
           <div
             aria-label={t.aiChat.searchImagesHeading(visibleSearchImages.length)}
-            className={`rounded-xl border p-2.5 text-[11.5px] ${
+            className={`rounded-xl border p-2 text-[11.5px] ${
               isDark
-                ? "border-white/[0.08] bg-[#101114]/85"
-                : "border-slate-900/[0.08] bg-[#f6f7f9]/95"
+                ? "border-white/[0.07] bg-white/[0.02]"
+                : "border-slate-900/[0.07] bg-white/75"
             }`}
           >
-            <div className={`mb-2 flex items-center gap-1.5 text-[10.5px] font-semibold ${mutedTextCls}`}>
-              <ImageIcon className="h-3 w-3 shrink-0" />
-              <span>{t.aiChat.searchImagesHeading(visibleSearchImages.length)}</span>
+            <div className={`mb-1.5 flex items-center justify-between gap-1.5 text-[10.5px] font-semibold ${mutedTextCls}`}>
+              <span className="inline-flex items-center gap-1.5">
+                <ImageIcon className="h-3 w-3 shrink-0" />
+                <span>{t.aiChat.searchImagesHeading(visibleSearchImages.length)}</span>
+              </span>
+              {visibleSearchImages.length > 4 && (
+                <button
+                  type="button"
+                  onClick={() => setShowAllImages((v) => !v)}
+                  className="text-[10.5px] font-medium text-[var(--lm-iris)] hover:underline"
+                >
+                  {showAllImages ? t.aiChat.showLess : t.aiChat.showMore(hiddenImageCount)}
+                </button>
+              )}
             </div>
-            <div className="grid grid-cols-2 gap-2">
-              {visibleSearchImages.map((img) => {
+            <div className="grid grid-cols-2 gap-1.5">
+              {displayedImages.map((img) => {
                 const caption = img.title || img.domain || "";
                 const isInserted = insertedImageUrl === img.imageUrl;
                 return (
@@ -485,9 +574,9 @@ const ChatMessageRow: React.FC<ChatMessageRowProps> = React.memo(({
                           onError={() => onMarkImageBroken(img.imageUrl)}
                         />
                       </div>
-                      <div className="px-2 py-1.5">
+                      <div className="px-2 py-1">
                         {img.title && (
-                          <div className="truncate text-[11px] font-medium leading-snug text-[var(--lm-text-primary)]">
+                          <div className="truncate text-[10.5px] font-medium leading-snug text-[var(--lm-text-primary)]">
                             {img.title}
                           </div>
                         )}
@@ -525,18 +614,29 @@ const ChatMessageRow: React.FC<ChatMessageRowProps> = React.memo(({
         {searchSources.length > 0 && (
           <div
             aria-label={t.aiChat.referencesHeading(searchSources.length)}
-            className={`rounded-xl border p-2.5 text-[11.5px] ${
+            className={`rounded-xl border p-2 text-[11.5px] ${
               isDark
-                ? "border-white/[0.08] bg-[#101114]/85"
-                : "border-slate-900/[0.08] bg-[#f6f7f9]/95"
+                ? "border-white/[0.07] bg-white/[0.02]"
+                : "border-slate-900/[0.07] bg-white/75"
             }`}
           >
-            <div className={`mb-2 flex items-center gap-1.5 text-[10.5px] font-semibold ${mutedTextCls}`}>
-              <Globe className="h-3 w-3 shrink-0" />
-              <span>{t.aiChat.referencesHeading(searchSources.length)}</span>
+            <div className={`mb-1.5 flex items-center justify-between gap-1.5 text-[10.5px] font-semibold ${mutedTextCls}`}>
+              <span className="inline-flex items-center gap-1.5">
+                <Globe className="h-3 w-3 shrink-0" />
+                <span>{t.aiChat.referencesHeading(searchSources.length)}</span>
+              </span>
+              {searchSources.length > 3 && (
+                <button
+                  type="button"
+                  onClick={() => setShowAllSources((v) => !v)}
+                  className="text-[10.5px] font-medium text-[var(--lm-iris)] hover:underline"
+                >
+                  {showAllSources ? t.aiChat.showLess : t.aiChat.showMore(hiddenSourceCount)}
+                </button>
+              )}
             </div>
-            <ol className="space-y-1.5">
-              {searchSources.map((source, idx) => {
+            <ol className="space-y-1">
+              {displayedSources.map((source, idx) => {
                 const isOfficial = source.sourceType === "official";
                 const isDocs = source.sourceType === "docs";
                 const badgeLabel = isOfficial
@@ -561,7 +661,7 @@ const ChatMessageRow: React.FC<ChatMessageRowProps> = React.memo(({
                       className={`group flex items-start gap-2 rounded-lg border px-2 py-1.5 transition ${
                         isDark
                           ? "border-white/[0.06] bg-white/[0.02] hover:border-white/[0.16] hover:bg-white/[0.06]"
-                          : "border-slate-900/[0.06] bg-white/85 hover:border-slate-900/[0.16] hover:bg-white"
+                          : "border-slate-900/[0.06] bg-white/90 hover:border-slate-900/[0.16] hover:bg-white"
                       }`}
                     >
                       <span
@@ -592,7 +692,7 @@ const ChatMessageRow: React.FC<ChatMessageRowProps> = React.memo(({
                             </span>
                           )}
                         </span>
-                        <span className={`block truncate text-[10.5px] ${mutedTextCls}`}>{source.domain}</span>
+                        <span className={`block truncate text-[10px] ${mutedTextCls}`}>{source.domain}</span>
                       </span>
                       <ExternalLink className={`mt-0.5 h-3 w-3 shrink-0 opacity-45 transition group-hover:opacity-90 ${mutedTextCls}`} />
                     </a>
@@ -747,72 +847,75 @@ const ChatMessageRow: React.FC<ChatMessageRowProps> = React.memo(({
         )}
 
         {/* Applied Mutation Summary Card */}
-        {(msg.mutation || (msg.outcome?.appliedCount ?? 0) > 0) && !msg.pending && (
-          <div className="rounded-xl border border-[var(--lm-border-subtle)] bg-[var(--lm-bg-canvas)]/90 p-3 text-[11.5px]">
-            <div className="flex items-center gap-1.5 font-medium">
-              <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[var(--lm-status-ok)]" />
-              <span className="truncate">{msg.mutation?.summary || msg.outcome?.summary}</span>
-            </div>
-            {msg.outcome && (
-              <div className={`mt-1.5 flex flex-wrap items-center gap-1.5 text-[10.5px] ${mutedTextCls}`}>
-                {msg.outcome.stats.addedNodes > 0 && (
-                  <span className="rounded bg-[var(--lm-bg-elevated)] px-1.5 py-0.5">
-                    {t.aiChat.statsAdded(msg.outcome.stats.addedNodes)}
-                  </span>
+        {(msg.mutation || (msg.outcome?.appliedCount ?? 0) > 0) && !msg.pending && hasMutationFooterContent && (
+          <div className="rounded-lg border border-[var(--lm-border-subtle)] bg-[var(--lm-bg-canvas)]/75 px-2.5 py-2 text-[11px]">
+            {!hideDuplicateMutationSummary && mutationSummary && (
+              <div className="mb-1.5 flex items-center gap-1.5 font-medium text-[var(--lm-text-primary)]">
+                <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[var(--lm-status-ok)]" />
+                <span className="truncate">{mutationSummary}</span>
+              </div>
+            )}
+            {msg.outcome &&
+              ((!hasTrace && (msg.outcome.stats.addedNodes > 0 || msg.outcome.stats.updatedNodes > 0)) ||
+                hasDistinctLayoutStat) && (
+                <div className={`mb-1.5 flex flex-wrap items-center gap-1 text-[10.5px] ${mutedTextCls}`}>
+                  {!hasTrace && msg.outcome.stats.addedNodes > 0 && (
+                    <span className="rounded bg-[var(--lm-bg-elevated)] px-1.5 py-0.5">
+                      {t.aiChat.statsAdded(msg.outcome.stats.addedNodes)}
+                    </span>
+                  )}
+                  {!hasTrace && msg.outcome.stats.updatedNodes > 0 && (
+                    <span className="rounded bg-[var(--lm-bg-elevated)] px-1.5 py-0.5">
+                      {t.aiChat.statsUpdated(msg.outcome.stats.updatedNodes)}
+                    </span>
+                  )}
+                  {hasDistinctLayoutStat && msg.outcome.stats.layoutChanged && (
+                    <span className="rounded bg-[var(--lm-bg-elevated)] px-1.5 py-0.5">
+                      {t.aiChat.statsLayout(
+                        t.structures[msg.outcome.stats.layoutChanged as keyof typeof t.structures] ??
+                          msg.outcome.stats.layoutChanged,
+                      )}
+                    </span>
+                  )}
+                </div>
+              )}
+            {visibleHighlights.length > 0 && (
+              <div className="mb-1.5 flex flex-wrap gap-1">
+                {visibleHighlights.map((h) => (
+                  <button
+                    key={h.topicId}
+                    type="button"
+                    onClick={() => onFocusTopic(h.topicId)}
+                    className="max-w-[140px] truncate rounded-md border border-[var(--lm-border-subtle)] bg-[var(--lm-bg-elevated)] px-1.5 py-0.5 text-[10.5px] text-[var(--lm-text-secondary)] transition hover:border-[var(--lm-border-strong)] hover:text-[var(--lm-text-primary)]"
+                  >
+                    {h.title}
+                  </button>
+                ))}
+              </div>
+            )}
+            {(canLocateMutation || canShowUndo) && (
+              <div className="flex items-center gap-1.5">
+                {canLocateMutation && (
+                  <button
+                    type="button"
+                    onClick={() => onFocusTopic(msg.mutation!.targetTopicId!)}
+                    className="inline-flex items-center gap-1 rounded-md border border-[var(--lm-border-subtle)] bg-[var(--lm-bg-elevated)] px-2 py-0.5 text-[11px] text-[var(--lm-text-secondary)] transition hover:border-[var(--lm-border-strong)] hover:text-[var(--lm-text-primary)]"
+                  >
+                    <Crosshair className="h-3 w-3" /> {t.aiChat.locateNode}
+                  </button>
                 )}
-                {msg.outcome.stats.updatedNodes > 0 && (
-                  <span className="rounded bg-[var(--lm-bg-elevated)] px-1.5 py-0.5">
-                    {t.aiChat.statsUpdated(msg.outcome.stats.updatedNodes)}
-                  </span>
-                )}
-                {msg.outcome.stats.layoutChanged && (
-                  <span className="rounded bg-[var(--lm-bg-elevated)] px-1.5 py-0.5">
-                    {t.aiChat.statsLayout(
-                      t.structures[msg.outcome.stats.layoutChanged as keyof typeof t.structures] ??
-                        msg.outcome.stats.layoutChanged,
-                    )}
-                  </span>
+                {canShowUndo && (
+                  <button
+                    type="button"
+                    data-ai-undo-btn={msg.id}
+                    onClick={onUndoMutation}
+                    className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] text-[var(--lm-text-secondary)] transition hover:bg-[var(--lm-bg-hover)] hover:text-[var(--lm-text-primary)]"
+                  >
+                    <RotateCcw className="h-3 w-3" /> {t.aiChat.undoChange}
+                  </button>
                 )}
               </div>
             )}
-            {msg.outcome && msg.outcome.highlights.some((h) => hasTopic(h.topicId)) && (
-              <div className="mt-2 flex flex-wrap gap-1">
-                {msg.outcome.highlights
-                  .filter((h) => hasTopic(h.topicId))
-                  .slice(0, 4)
-                  .map((h) => (
-                    <button
-                      key={h.topicId}
-                      type="button"
-                      onClick={() => onFocusTopic(h.topicId)}
-                      className="max-w-[140px] truncate rounded-[5px] border border-[var(--lm-border-subtle)] bg-[var(--lm-bg-elevated)] px-1.5 py-0.5 text-[10.5px] text-[var(--lm-text-secondary)] transition hover:border-[var(--lm-border-strong)] hover:text-[var(--lm-text-primary)]"
-                    >
-                      {h.title}
-                    </button>
-                  ))}
-              </div>
-            )}
-            <div className="mt-2 flex items-center gap-2">
-              {msg.mutation?.targetTopicId && hasTopic(msg.mutation.targetTopicId) && (
-                <button
-                  type="button"
-                  onClick={() => onFocusTopic(msg.mutation!.targetTopicId!)}
-                  className="inline-flex items-center gap-1 rounded-[5px] border border-[var(--lm-border-subtle)] bg-[var(--lm-bg-elevated)] px-2 py-0.5 text-[11px] text-[var(--lm-text-secondary)] transition hover:border-[var(--lm-border-strong)] hover:text-[var(--lm-text-primary)]"
-                >
-                  <Crosshair className="h-3 w-3" /> {t.aiChat.locateNode}
-                </button>
-              )}
-              {canShowUndo && (
-                <button
-                  type="button"
-                  data-ai-undo-btn={msg.id}
-                  onClick={onUndoMutation}
-                  className="inline-flex items-center gap-1 rounded-[5px] px-2 py-0.5 text-[11px] text-[var(--lm-text-secondary)] transition hover:bg-[var(--lm-bg-hover)] hover:text-[var(--lm-text-primary)]"
-                >
-                  <RotateCcw className="h-3 w-3" /> {t.aiChat.undoChange}
-                </button>
-              )}
-            </div>
           </div>
         )}
 
@@ -1869,9 +1972,46 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = React.memo(({
   const isTrialMode = aiRuntime?.tier === "free";
   const trialRemaining = !readOnly && isTrialMode && aiRuntime?.config ? aiRuntime.config.remainingToday : null;
   const trialExhausted = trialRemaining !== null && trialRemaining <= 0;
-  const showStrip = embedded || trialRemaining !== null || readOnly;
   const webSearchRequired = Boolean(aiRuntime?.config?.webSearchRequired);
   const hasSourceSession = Boolean(sourceSession);
+  const showSearchHint = Boolean(
+    sourceSession?.task.mode !== "sources_only" &&
+      aiRuntime?.tier === "pro" &&
+      aiRuntime.config?.available &&
+      !aiRuntime.config.isMock &&
+      aiRuntime.config.webSearchAvailable !== false,
+  );
+  const searchHintText = aiRuntime?.config?.webSearchRequired
+    ? (aiRuntime.config.imageSearchAvailable
+        ? t.aiChat.requiredSearchHint
+        : t.aiChat.requiredWebSearchOnlyHint)
+    : t.aiChat.searchHint;
+  const showDeepResearch = Boolean(
+    aiRuntime?.tier === "pro" &&
+      aiRuntime.config?.available &&
+      sourceSession?.task.mode !== "sources_only" &&
+      aiRuntime.config.webSearchAvailable !== false,
+  );
+  const showCouncil = Boolean(
+    aiRuntime?.tier === "pro" &&
+      aiRuntime.config?.available &&
+      aiRuntime.config.multiModelCouncilAvailable,
+  );
+  const showReviewToggle = Boolean(!isGenerationSeed && onAddProposals);
+  const showCritique = !isGenerationSeed;
+  const showOptionsMenu = showDeepResearch || showCouncil || showReviewToggle || showCritique;
+  const hasActiveModes = Boolean(
+    (showDeepResearch && deepResearchMode) ||
+      (showCouncil && councilMode) ||
+      (showReviewToggle && reviewMode),
+  );
+  const showSourceRestoreAlert = Boolean(
+    sourceLoading ||
+      sourceError ||
+      sourceRequestError ||
+      sourceTaskRestoreRequired ||
+      (messages.some((message) => message.sourceTaskId) && !sourceSession),
+  );
 
   const undoableMsgId = resolveUndoableAiMessageId(messages, {
     canUndo,
@@ -1891,118 +2031,107 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = React.memo(({
 
   const content = (
     <>
-      {/* Header (shown when standalone) */}
-      {!embedded && (
-        <div className={`flex h-10 shrink-0 items-center justify-between border-b px-3 ${borderCls}`}>
-          <div className="flex items-center gap-2">
+      {/* Unified Panel Header */}
+      <div className={`flex h-10 shrink-0 items-center justify-between gap-2 border-b px-3 ${borderCls}`}>
+        <div className="flex min-w-0 items-center gap-1.5">
+          <Sparkles className="h-3.5 w-3.5 shrink-0 text-[var(--lm-iris)]" />
+          <span className="truncate text-[12.5px] font-semibold tracking-[-0.01em] text-[var(--lm-text-primary)]">
+            {t.aiChat.title}
+          </span>
+          {readOnly ? (
             <span
-              className={`inline-flex h-5 w-5 items-center justify-center rounded-[5px] border ${
-                isDark
-                  ? "border-white/[0.1] bg-white/[0.06] text-[#d5d9e2]"
-                  : "border-slate-900/[0.1] bg-slate-900/[0.05] text-[#2c3340]"
-              }`}
+              title={t.aiChat.readOnlyHint}
+              className="inline-flex shrink-0 items-center rounded-full border border-[var(--lm-border-subtle)] bg-[var(--lm-bg-elevated)] px-1.5 py-px text-[10px] font-medium text-[var(--lm-text-secondary)]"
             >
-              <Sparkles className="h-3 w-3" />
+              {t.aiChat.readOnlyBadge}
             </span>
-            <span className="font-medium">{t.aiChat.title}</span>
-          </div>
-          <div className="flex items-center gap-1">
+          ) : trialRemaining !== null ? (
+            <span className="inline-flex shrink-0 items-center rounded-full border border-[var(--lm-border-subtle)] bg-[var(--lm-bg-elevated)] px-2 py-px text-[10.5px] font-medium text-[var(--lm-text-primary)]">
+              {t.aiChat.trialRemaining(trialRemaining)}
+            </span>
+          ) : null}
+        </div>
+        <div className="flex shrink-0 items-center gap-0.5">
+          {!readOnly && !isGenerationSeed && !trialExhausted && (
             <button
               type="button"
-              aria-label={t.aiChat.closeAria}
-              onClick={onClose}
-              className="inline-grid h-6 w-6 place-items-center rounded-[5px] text-[var(--lm-text-secondary)] transition hover:bg-[var(--lm-bg-hover)] hover:text-[var(--lm-text-primary)]"
+              disabled={busy}
+              onClick={() => setRegenerateConfirmOpen(true)}
+              aria-label={t.aiChat.regenerate}
+              title={t.aiChat.regenerate}
+              className="inline-grid h-7 w-7 place-items-center rounded-md text-[var(--lm-text-secondary)] transition hover:bg-[var(--lm-bg-hover)] hover:text-[var(--lm-text-primary)] disabled:opacity-40 max-md:h-8 max-md:w-8"
             >
-              <X className="h-3.5 w-3.5" />
+              <RefreshCw className="h-3.5 w-3.5" />
             </button>
-          </div>
+          )}
+          {embedded && onToggleMobileSheetHeight && (
+            <button
+              type="button"
+              onClick={onToggleMobileSheetHeight}
+              aria-label={mobileSheetHeight === "full" ? t.aiChat.sheetHalf : t.aiChat.sheetExpand}
+              title={mobileSheetHeight === "full" ? t.aiChat.sheetHalf : t.aiChat.sheetExpand}
+              className="inline-grid h-8 w-8 place-items-center rounded-md text-[var(--lm-text-secondary)] transition hover:bg-[var(--lm-bg-hover)] hover:text-[var(--lm-text-primary)] md:hidden"
+            >
+              {mobileSheetHeight === "full" ? (
+                <ChevronDown className="h-4 w-4" />
+              ) : (
+                <ChevronUp className="h-4 w-4" />
+              )}
+            </button>
+          )}
+          <button
+            type="button"
+            aria-label={t.aiChat.closeAria}
+            onClick={onClose}
+            className="inline-grid h-7 w-7 place-items-center rounded-md text-[var(--lm-text-secondary)] transition hover:bg-[var(--lm-bg-hover)] hover:text-[var(--lm-text-primary)] max-md:h-8 max-md:w-8"
+          >
+            <X className="h-3.5 w-3.5 max-md:h-4 max-md:w-4" />
+          </button>
         </div>
-      )}
-
-      {/* Compact Status / Action Strip */}
-      {showStrip && (
-        <div
-          className={`flex shrink-0 items-center justify-between gap-2 border-b px-3 py-1.5 text-[11px] ${borderCls} ${
-            isDark ? "bg-white/[0.02]" : "bg-slate-900/[0.02]"
-          }`}
-        >
-          <div className="flex min-w-0 items-center gap-1.5">
-            {readOnly ? (
-              <span className={`truncate text-[11px] ${mutedTextCls}`}>{t.aiChat.readOnlyHint}</span>
-            ) : trialRemaining !== null ? (
-              <span
-                className="inline-flex items-center rounded-full border border-[var(--lm-border-subtle)] bg-[var(--lm-bg-elevated)] px-2 py-0.5 text-[11px] font-medium text-[var(--lm-text-primary)]"
-              >
-                {t.aiChat.trialRemaining(trialRemaining)}
-              </span>
-            ) : (
-              <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--lm-text-secondary)] md:hidden">
-                <Sparkles className="h-3 w-3 text-[var(--lm-iris)]" />
-                {t.aiChat.title}
-              </span>
-            )}
-          </div>
-          <div className="flex items-center gap-1">
-            {embedded && onToggleMobileSheetHeight && (
-              <button
-                type="button"
-                onClick={onToggleMobileSheetHeight}
-                aria-label={mobileSheetHeight === "full" ? t.aiChat.sheetHalf : t.aiChat.sheetExpand}
-                title={mobileSheetHeight === "full" ? t.aiChat.sheetHalf : t.aiChat.sheetExpand}
-                className="inline-grid h-8 w-8 place-items-center rounded-[6px] text-[var(--lm-text-secondary)] transition hover:bg-[var(--lm-bg-hover)] hover:text-[var(--lm-text-primary)] md:hidden"
-              >
-                {mobileSheetHeight === "full" ? (
-                  <ChevronDown className="h-4 w-4" />
-                ) : (
-                  <ChevronUp className="h-4 w-4" />
-                )}
-              </button>
-            )}
-            {embedded && (
-              <button
-                type="button"
-                aria-label={t.aiChat.closeAria}
-                onClick={onClose}
-                className="inline-grid h-5 w-5 place-items-center rounded-[4px] text-[var(--lm-text-secondary)] transition hover:bg-[var(--lm-bg-hover)] hover:text-[var(--lm-text-primary)] max-md:h-8 max-md:w-8 max-md:rounded-[6px]"
-              >
-                <X className="h-3 w-3 max-md:h-4 max-md:w-4" />
-              </button>
-            )}
-          </div>
-        </div>
-      )}
+      </div>
 
       {/* Message Stream */}
-      <div ref={listRef} onScroll={handleListScroll} className="flex-1 space-y-3 overflow-y-auto p-3.5">
+      <div ref={listRef} onScroll={handleListScroll} className="min-h-0 flex-1 space-y-4 overflow-y-auto px-3.5 py-3.5">
         {messages.length === 0 ? (
           <div
             className={`flex min-h-full flex-col justify-center ${
               readOnly || !isSingleTopicSheet ? "items-center text-center" : ""
             }`}
           >
-            <div className="mb-3 inline-flex h-10 w-10 items-center justify-center rounded-2xl border border-[var(--lm-iris-border)] bg-[var(--lm-iris-soft)] text-[var(--lm-text-primary)] shadow-sm">
+            <div className="mb-3 inline-flex h-9 w-9 items-center justify-center rounded-xl border border-[var(--lm-iris-border)] bg-[var(--lm-iris-soft)] text-[var(--lm-iris)]">
               <Sparkles className="h-4 w-4" />
             </div>
-            <p className="text-[14px] font-semibold">
+            <p className="text-[13.5px] font-semibold tracking-[-0.01em] text-[var(--lm-text-primary)]">
               {readOnly ? t.aiChat.emptyReadOnlyTitle : t.aiChat.emptyTitle}
             </p>
+            {readOnly && (
+              <p className={`mt-1.5 max-w-[260px] text-[11px] leading-relaxed ${mutedTextCls}`}>
+                {t.aiChat.readOnlyHint}
+              </p>
+            )}
             {!readOnly && isTrialMode && (
               <p className={`mt-1.5 text-[11.5px] leading-relaxed ${mutedTextCls}`}>
                 {t.aiChat.trialEmptyHint}
               </p>
             )}
+            {!readOnly && showSearchHint && (
+              <p className={`mt-2 flex items-start gap-1.5 text-[11px] leading-relaxed text-[var(--lm-text-muted)] ${!isSingleTopicSheet ? "max-w-[260px] text-left" : ""}`}>
+                <Globe className="mt-0.5 h-3 w-3 shrink-0 opacity-75" />
+                <span>{searchHintText}</span>
+              </p>
+            )}
             {!readOnly && isGenerationSeed && (
-              <div className="mt-4 grid grid-cols-1 gap-2">
+              <div className="mt-4 grid grid-cols-1 gap-1.5">
                 {t.aiChat.starterIdeas.map((idea) => (
                   <button
                     key={idea}
                     type="button"
                     disabled={busy}
                     onClick={() => void executePrompt(idea)}
-                    className="group flex items-center justify-between gap-2 rounded-xl border border-[var(--lm-border-subtle)] bg-[var(--lm-bg-canvas)]/90 px-3 py-2.5 text-left text-[12px] text-[var(--lm-text-primary)] transition hover:border-[var(--lm-iris-border)] hover:bg-[var(--lm-iris-soft)]"
+                    className="group flex items-center justify-between gap-2 rounded-xl border border-[var(--lm-border-subtle)] bg-[var(--lm-bg-canvas)]/90 px-3 py-2 text-left text-[12px] text-[var(--lm-text-primary)] transition hover:border-[var(--lm-iris-border)] hover:bg-[var(--lm-iris-soft)]"
                   >
                     <span className="flex items-center gap-2">
-                      <Sparkles className="h-3 w-3 shrink-0 opacity-65" />
+                      <Sparkles className="h-3 w-3 shrink-0 opacity-60" />
                       <span>{idea}</span>
                     </span>
                     <ArrowUp className="h-3 w-3 shrink-0 rotate-45 opacity-0 transition group-hover:opacity-60" />
@@ -2021,7 +2150,14 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = React.memo(({
               docVersion === latestMutationMeta.docVersion,
             );
             const isRunning = Boolean(msg.pending || msg.status === "running");
-            const isExpandedRun = expandedRuns[msg.id] ?? isRunning;
+            const visibleSteps = filterVisibleExecutionSteps(msg.steps);
+            const defaultExpandedRun = shouldAutoExpandRunTrace(
+              visibleSteps,
+              Boolean(msg.plan?.goal),
+              isRunning,
+              msg.requestPrompt,
+            );
+            const isExpandedRun = expandedRuns[msg.id] ?? defaultExpandedRun;
             const showPivots =
               !readOnly &&
               !msg.pending &&
@@ -2078,27 +2214,56 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = React.memo(({
 
       {/* Composer Footer (hidden in readOnly viewer mode) */}
       {!readOnly && (
-        <div className={`shrink-0 border-t p-2.5 ${borderCls}`}>
-          {(sourceLoading || sourceError || sourceRequestError || sourceTaskRestoreRequired || (messages.some((message) => message.sourceTaskId) && !sourceSession)) && (
-            <p role="alert" className="mb-2 text-[11px] text-amber-600">{sourceLoading ? t.sourceTask.loading : sourceError ? t.sourceTask.storageError : t.sourceTask.restore}</p>
+        <div className={`shrink-0 space-y-2 border-t p-2.5 ${borderCls}`}>
+          {showSourceRestoreAlert && (
+            <p
+              role="alert"
+              className="rounded-lg border border-amber-500/25 bg-amber-500/[0.08] px-2.5 py-1.5 text-[11px] leading-snug text-amber-700 dark:text-amber-300"
+            >
+              {sourceLoading ? t.sourceTask.loading : sourceError ? t.sourceTask.storageError : t.sourceTask.restore}
+            </p>
           )}
           {sourceSession && (
-            <details className="mb-2 rounded-lg border border-[var(--lm-border-subtle)] p-2 text-[11px]" data-source-task={sourceSession.task.taskId}>
-              <summary>{t.sourceTask.active} · {sourceSession.task.mode === "sources_only" ? t.sourceTask.only : t.sourceTask.withWeb} · {sourceSession.sourcePassages.length}/24</summary>
-              <div className="mt-2 max-h-48 space-y-2 overflow-auto">
-                {sourceSession.task.sources.map((source) => <div key={source.sourceId}>
-                  <p className="font-semibold">{source.displayName} · {source.selectedPassageIds.length}/{source.availablePassageCount}</p>
-                  {sourceSession.sourcePassages.filter((passage) => source.selectedPassageIds.includes(passage.id)).map((passage) => <blockquote key={passage.id} className="mt-1 whitespace-pre-wrap border-l-2 pl-2">{passage.locator} · {passage.quote}</blockquote>)}
-                </div>)}
+            <details
+              className="rounded-lg border border-[var(--lm-border-subtle)] bg-[var(--lm-bg-canvas)]/70 px-2.5 py-1.5 text-[11px]"
+              data-source-task={sourceSession.task.taskId}
+            >
+              <summary className="cursor-pointer select-none font-medium text-[var(--lm-text-secondary)] hover:text-[var(--lm-text-primary)]">
+                {t.sourceTask.active} · {sourceSession.task.mode === "sources_only" ? t.sourceTask.only : t.sourceTask.withWeb} · {sourceSession.sourcePassages.length}/24
+              </summary>
+              <div className="mt-2 max-h-44 space-y-2 overflow-auto border-t border-[var(--lm-border-subtle)] pt-2">
+                {sourceSession.task.sources.map((source) => (
+                  <div key={source.sourceId}>
+                    <p className="font-semibold">
+                      {source.displayName} · {source.selectedPassageIds.length}/{source.availablePassageCount}
+                    </p>
+                    {sourceSession.sourcePassages
+                      .filter((passage) => source.selectedPassageIds.includes(passage.id))
+                      .map((passage) => (
+                        <blockquote
+                          key={passage.id}
+                          className="mt-1 whitespace-pre-wrap border-l-2 border-[var(--lm-border-strong)] pl-2 text-[var(--lm-text-secondary)]"
+                        >
+                          {passage.locator} · {passage.quote}
+                        </blockquote>
+                      ))}
+                  </div>
+                ))}
               </div>
               {!messages.some((message) => message.sourceTaskId === sourceSession.task.taskId) && (
-                <button type="button" disabled={busy || sourceLoading || sourceError || historyLoading} className="mt-2 underline" onClick={() => void executePrompt(sourceSession.prompt, isGenerationSeed ? "generate_map" : undefined)}>{t.sourceTask.resume}</button>
+                <button
+                  type="button"
+                  disabled={busy || sourceLoading || sourceError || historyLoading}
+                  className="mt-2 font-medium text-[var(--lm-iris)] underline underline-offset-2 disabled:opacity-45"
+                  onClick={() => void executePrompt(sourceSession.prompt, isGenerationSeed ? "generate_map" : undefined)}
+                >
+                  {t.sourceTask.resume}
+                </button>
               )}
             </details>
           )}
-          {onConfigureSources && <button type="button" className="mb-2 text-[11px] underline" disabled={busy || sourceLoading} onClick={onConfigureSources}>{t.sourceTask.configure}</button>}
           {trialExhausted && aiRuntime?.onUpgradeToPro ? (
-            <div className="rounded-[8px] border border-[var(--lm-border-subtle)] bg-[var(--lm-bg-surface)] p-3 text-[var(--lm-text-primary)]">
+            <div className="rounded-xl border border-[var(--lm-border-subtle)] bg-[var(--lm-bg-surface)] p-3 text-[var(--lm-text-primary)]">
               <p className="text-[12.5px] font-semibold">{t.aiChat.trialExhaustedTitle}</p>
               <p className={`mt-1 text-[11.5px] leading-relaxed ${mutedTextCls}`}>
                 {t.aiChat.trialExhaustedDesc}
@@ -2106,219 +2271,352 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = React.memo(({
               <button
                 type="button"
                 onClick={aiRuntime.onUpgradeToPro}
-                className="mt-2.5 inline-flex w-full items-center justify-center gap-1.5 rounded-[6px] bg-[var(--lm-button)] px-3 py-1.5 text-[12px] font-medium text-[var(--lm-button-text)] transition hover:bg-[var(--lm-button-hover)]"
+                className="mt-2.5 inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-[var(--lm-button)] px-3 py-1.5 text-[12px] font-medium text-[var(--lm-button-text)] transition hover:bg-[var(--lm-button-hover)]"
               >
                 <Sparkles className="h-3.5 w-3.5" /> {t.aiChat.upgradeCta}
               </button>
             </div>
           ) : (
             <>
-              {/* Context Chip Bar (only when a node is selected) */}
-              {activeTopicTitle && (
-                <div className="mb-2 flex flex-wrap items-center gap-1.5">
-                  <span className="inline-flex max-w-full items-center gap-1 rounded-[5px] border border-[var(--lm-border-strong)] bg-[var(--lm-accent-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--lm-text-primary)]">
-                    <span className="truncate">
-                      @ {activeTopicTitle}
-                      {selectedTopicIds.length > 1 ? ` +${selectedTopicIds.length - 1}` : ""}
-                    </span>
-                    <button
-                      type="button"
-                      aria-label={t.aiChat.resetContextAria}
-                      onClick={() => setIgnoreSelection(true)}
-                      className="ml-0.5 opacity-70 hover:opacity-100"
-                    >
-                      <X className="h-3 w-3" />
-                    </button>
-                  </span>
-                  <Popover.Root>
-                    <Popover.Trigger asChild>
-                      <button
-                        type="button"
-                        disabled={busy}
-                        className={`inline-flex items-center gap-1 rounded px-1.5 py-1 text-[11px] hover:underline disabled:opacity-50 max-md:min-h-11 ${mutedTextCls}`}
-                      >
-                        {t.aiChat.topicActions} <ChevronDown className="h-3 w-3" />
-                      </button>
-                    </Popover.Trigger>
-                    <Popover.Portal>
-                      <Popover.Content
-                        side="top"
-                        align="end"
-                        sideOffset={4}
-                        collisionPadding={8}
-                        aria-label={t.aiChat.topicActions}
-                        data-editor-theme={isDark ? "dark" : "light"}
-                        className="lm-editor-theme z-50 grid max-h-[var(--radix-popover-content-available-height)] min-w-32 overflow-y-auto rounded-lg border border-[var(--lm-border-strong)] bg-[var(--lm-bg-surface)] p-1 text-xs text-[var(--lm-text-primary)] shadow-lg"
-                      >
-                        {(Object.keys(t.aiChat.quickActions) as NodeAiActionKind[]).map((action) => (
-                          <Popover.Close asChild key={action}>
-                            <button
-                              type="button"
-                              onClick={() => void executePrompt(input, action)}
-                              className="rounded px-2 py-1.5 text-left hover:bg-[var(--lm-bg-hover)] max-md:min-h-11"
-                            >
-                              {t.aiChat.quickActions[action].label}
-                            </button>
-                          </Popover.Close>
-                        ))}
-                      </Popover.Content>
-                    </Popover.Portal>
-                  </Popover.Root>
-                </div>
-              )}
-
               {/* Long-text source passage auto-detection pill */}
               {!sourceSession && pastedPreview.sourcePassages && pastedPreview.sourcePassages.length > 0 && (
-                <div className="mb-1.5 flex items-center gap-1.5 rounded-lg border border-sky-500/30 bg-sky-500/[0.08] px-2.5 py-1 text-[10.5px] text-sky-700 dark:text-sky-300">
+                <div className="flex items-center gap-1.5 rounded-lg border border-sky-500/30 bg-sky-500/[0.08] px-2.5 py-1 text-[10.5px] text-sky-700 dark:text-sky-300">
                   <FileText className="h-3 w-3 shrink-0" />
-                  <span>{t.aiChat.pastedSourceHint(pastedPreview.sourcePassages.length)}</span>
+                  <span className="truncate">{t.aiChat.pastedSourceHint(pastedPreview.sourcePassages.length)}</span>
                 </div>
               )}
 
-              {/* Mode toggles: Deep Research & Multi-Model Council */}
-              {aiRuntime?.tier === "pro" && aiRuntime.config?.available && (
-                <div className="mb-1.5 flex flex-wrap items-center gap-1.5">
-                  {sourceSession?.task.mode !== "sources_only" && aiRuntime.config.webSearchAvailable !== false && (
-                    <button
-                      type="button"
-                      aria-pressed={deepResearchMode}
-                      title={t.aiChat.deepResearchTitle}
-                      onClick={() => setDeepResearchMode((v) => !v)}
-                      className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10.5px] font-medium transition ${
-                        deepResearchMode
-                          ? "border-sky-500/50 bg-sky-500/15 text-sky-700 dark:text-sky-300"
-                          : "border-[var(--lm-border-subtle)] text-[var(--lm-text-secondary)] hover:border-[var(--lm-border-strong)] hover:text-[var(--lm-text-primary)]"
-                      }`}
-                    >
-                      <Globe className="h-3 w-3" />
-                      <span>{t.aiChat.deepResearchLabel}</span>
-                    </button>
-                  )}
-                  {aiRuntime.config.multiModelCouncilAvailable && (
-                    <button
-                      type="button"
-                      aria-pressed={councilMode}
-                      title={t.aiChat.councilModeTitle}
-                      onClick={() => setCouncilMode((v) => !v)}
-                      className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10.5px] font-medium transition ${
-                        councilMode
-                          ? "border-violet-500/50 bg-violet-500/15 text-violet-700 dark:text-violet-300"
-                          : "border-[var(--lm-border-subtle)] text-[var(--lm-text-secondary)] hover:border-[var(--lm-border-strong)] hover:text-[var(--lm-text-primary)]"
-                      }`}
-                    >
-                      <Users className="h-3 w-3" />
-                      <span>{t.aiChat.councilModeLabel}</span>
-                    </button>
-                  )}
-                </div>
-              )}
-
-              {/* Input Box */}
-              {sourceSession?.task.mode !== "sources_only" && aiRuntime?.tier === "pro" &&
-                aiRuntime.config?.available &&
-                !aiRuntime.config.isMock &&
-                aiRuntime.config.webSearchAvailable !== false && (
-                  <p className={`mb-1.5 text-[10.5px] ${mutedTextCls}`}>
-                    {aiRuntime.config.webSearchRequired
-                      ? (aiRuntime.config.imageSearchAvailable
-                          ? t.aiChat.requiredSearchHint
-                          : t.aiChat.requiredWebSearchOnlyHint)
-                      : t.aiChat.searchHint}
-                  </p>
+              {/* Unified Composer Card */}
+              <div className="rounded-xl border border-[var(--lm-border-strong)]/70 bg-[var(--lm-bg-canvas)] shadow-[0_1px_2px_rgba(0,0,0,0.03)] transition focus-within:border-[var(--lm-iris-border)] focus-within:ring-2 focus-within:ring-[var(--lm-iris-soft)]">
+                {/* Single-row Topic Context Header (only when editing an existing map with a node selected) */}
+                {!isGenerationSeed && activeTopicTitle && (
+                  <div className="flex flex-nowrap items-center justify-between gap-1.5 rounded-t-[11px] border-b border-[var(--lm-border-subtle)] bg-[var(--lm-bg-sidebar)]/60 px-2 py-1.5">
+                    <div className="flex min-w-0 flex-1 items-center">
+                      <span className="inline-flex min-w-0 max-w-full items-center gap-1 rounded-md bg-[var(--lm-iris-soft)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--lm-text-primary)]">
+                        <span className="truncate">
+                          @ {activeTopicTitle}
+                          {selectedTopicIds.length > 1 ? ` +${selectedTopicIds.length - 1}` : ""}
+                        </span>
+                        <button
+                          type="button"
+                          aria-label={t.aiChat.resetContextAria}
+                          title={t.aiChat.resetContextAria}
+                          onClick={() => setIgnoreSelection(true)}
+                          className="shrink-0 rounded p-0.5 opacity-65 transition hover:bg-black/5 hover:opacity-100 dark:hover:bg-white/10"
+                        >
+                          <X className="h-2.5 w-2.5" />
+                        </button>
+                      </span>
+                    </div>
+                    <Popover.Root>
+                      <Popover.Trigger asChild>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          className={`inline-flex shrink-0 items-center gap-0.5 rounded-md px-1.5 py-0.5 text-[11px] font-medium transition hover:bg-[var(--lm-bg-hover)] hover:text-[var(--lm-text-primary)] disabled:opacity-45 max-md:min-h-8 ${mutedTextCls}`}
+                        >
+                          <span>{t.aiChat.topicActions}</span>
+                          <ChevronDown className="h-3 w-3 opacity-70" />
+                        </button>
+                      </Popover.Trigger>
+                      <Popover.Portal>
+                        <Popover.Content
+                          side="top"
+                          align="end"
+                          sideOffset={6}
+                          collisionPadding={8}
+                          aria-label={t.aiChat.topicActions}
+                          data-editor-theme={isDark ? "dark" : "light"}
+                          className="lm-editor-theme z-50 grid max-h-[var(--radix-popover-content-available-height)] min-w-36 overflow-y-auto rounded-xl border border-[var(--lm-border-strong)] bg-[var(--lm-bg-surface)] p-1 text-xs text-[var(--lm-text-primary)] shadow-xl"
+                        >
+                          {(Object.keys(t.aiChat.quickActions) as NodeAiActionKind[]).map((action) => (
+                            <Popover.Close asChild key={action}>
+                              <button
+                                type="button"
+                                onClick={() => void executePrompt(input, action)}
+                                className="rounded-lg px-2.5 py-1.5 text-left transition hover:bg-[var(--lm-bg-hover)] max-md:min-h-11"
+                              >
+                                {t.aiChat.quickActions[action].label}
+                              </button>
+                            </Popover.Close>
+                          ))}
+                        </Popover.Content>
+                      </Popover.Portal>
+                    </Popover.Root>
+                  </div>
                 )}
-              <div className="flex items-end gap-1.5 rounded-[8px] border border-[var(--lm-border-subtle)] bg-[var(--lm-bg-canvas)] px-2.5 py-2 transition focus-within:border-[var(--lm-accent-border)]">
-                <textarea
-                  ref={inputRef}
-                  rows={2}
-                  value={input}
-                  onChange={(e) => setInput(e.target.value)}
-                  onCompositionStart={() => {
-                    composingRef.current = true;
-                  }}
-                  onCompositionEnd={() => {
-                    composingRef.current = false;
-                  }}
-                  onKeyDown={(e) => {
-                    if (isImeComposingEvent(e, composingRef.current)) return;
-                    if (e.key === "Enter" && !e.shiftKey) {
-                      e.preventDefault();
-                      void executePrompt(input);
+
+                {/* Input Textarea */}
+                <div className="px-2.5 pb-1 pt-2">
+                  <textarea
+                    ref={inputRef}
+                    rows={2}
+                    value={input}
+                    onChange={(e) => setInput(e.target.value)}
+                    onCompositionStart={() => {
+                      composingRef.current = true;
+                    }}
+                    onCompositionEnd={() => {
+                      composingRef.current = false;
+                    }}
+                    onKeyDown={(e) => {
+                      if (isImeComposingEvent(e, composingRef.current)) return;
+                      if (e.key === "Enter" && !e.shiftKey) {
+                        e.preventDefault();
+                        void executePrompt(input);
+                      }
+                    }}
+                    placeholder={
+                      isGenerationSeed
+                        ? t.aiChat.inputPlaceholderNew
+                        : activeTopicTitle
+                          ? formatTopicPlaceholder(activeTopicTitle, t.aiChat.inputPlaceholderTopic)
+                          : t.aiChat.inputPlaceholderFull
                     }
-                  }}
-                  placeholder={
-                    isGenerationSeed
-                      ? t.aiChat.inputPlaceholderNew
-                      : activeTopicTitle
-                        ? t.aiChat.inputPlaceholderTopic(activeTopicTitle)
-                        : t.aiChat.inputPlaceholderFull
-                  }
-                  className="block min-w-0 flex-1 resize-none bg-transparent text-[12.5px] leading-relaxed outline-none placeholder:text-[var(--lm-text-muted)] max-md:text-[16px]"
-                />
-                {busy ? (
-                  <button
-                    type="button"
-                    onClick={() => abortRef.current?.abort()}
-                    aria-label={t.aiChat.stopAria}
-                    title={t.aiChat.stopAria}
-                    className={`inline-grid h-6 w-6 shrink-0 place-items-center rounded-[5px] transition max-md:h-9 max-md:w-9 max-md:rounded-[7px] ${
-                      isDark
-                        ? "bg-red-500/25 text-red-200 hover:bg-red-500/35"
-                        : "bg-red-600 text-white hover:bg-red-700"
-                    }`}
-                  >
-                    <Square className="h-3 w-3 fill-current" />
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    disabled={!input.trim() || historyLoading || sourceLoading || sourceError || sourceTaskRestoreRequired || (!sourceSession && messages.some((message) => message.sourceTaskId))}
-                    onClick={() => void executePrompt(input)}
-                    aria-label={t.aiChat.sendAria}
-                    className="inline-grid h-6 w-6 shrink-0 place-items-center rounded-[5px] bg-[var(--lm-button)] text-[var(--lm-button-text)] transition hover:bg-[var(--lm-button-hover)] disabled:opacity-35 max-md:h-9 max-md:w-9 max-md:rounded-[7px]"
-                  >
-                    <ArrowUp className="h-3.5 w-3.5 max-md:h-4 max-md:w-4" />
-                  </button>
-                )}
-              </div>
-              {!isGenerationSeed && (
-                <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1.5">
-                  <div className="flex items-center gap-1.5">
-                    {onAddProposals && (
+                    className="block w-full resize-none bg-transparent text-[12.5px] leading-relaxed text-[var(--lm-text-primary)] outline-none placeholder:text-[var(--lm-text-muted)] max-md:text-[16px]"
+                  />
+                </div>
+
+                {/* Integrated Bottom Toolbar */}
+                <div className="flex items-end justify-between gap-1.5 px-2 pb-2 pt-0.5">
+                  <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
+                    {onConfigureSources && (
                       <button
                         type="button"
-                        aria-pressed={reviewMode}
-                        title={t.aiChat.reviewModeTitle}
-                        onClick={toggleReviewMode}
-                        className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10.5px] font-medium transition ${
-                          reviewMode
-                            ? "border-emerald-500/50 bg-emerald-500/15 text-emerald-600 dark:text-emerald-300"
-                            : "border-[var(--lm-border-subtle)] text-[var(--lm-text-secondary)] hover:border-[var(--lm-border-strong)] hover:text-[var(--lm-text-primary)]"
+                        disabled={busy || sourceLoading}
+                        onClick={onConfigureSources}
+                        aria-label={t.sourceTask.configure}
+                        title={t.sourceTask.configure}
+                        className={`inline-flex h-7 items-center gap-1 rounded-lg px-1.5 text-[11px] font-medium transition disabled:opacity-40 max-md:h-9 ${
+                          sourceSession
+                            ? "bg-[var(--lm-iris-soft)] text-[var(--lm-iris)] hover:brightness-95"
+                            : "text-[var(--lm-text-secondary)] hover:bg-[var(--lm-bg-hover)] hover:text-[var(--lm-text-primary)]"
                         }`}
                       >
-                        <GitCompare className="h-3 w-3" />
-                        <span>{t.aiChat.reviewModeLabel}</span>
+                        <FileText className="h-3.5 w-3.5 shrink-0" />
+                        {sourceSession && (
+                          <span className="tabular-nums text-[10.5px]">
+                            {sourceSession.sourcePassages.length}
+                          </span>
+                        )}
                       </button>
                     )}
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => void executePrompt(input, "critique")}
-                      className="inline-flex items-center gap-1 rounded-full border border-[var(--lm-border-subtle)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--lm-text-secondary)] transition hover:border-amber-500/50 hover:text-amber-600 disabled:opacity-50 dark:hover:text-amber-300"
-                    >
-                      <ShieldAlert className="h-3 w-3" />
-                      <span>{t.aiChat.redTeamBtn}</span>
-                    </button>
+
+                    {showOptionsMenu && (
+                      <Popover.Root>
+                        <Popover.Trigger asChild>
+                          <button
+                            type="button"
+                            aria-label={t.aiChat.optionsAria}
+                            title={t.aiChat.optionsAria}
+                            className="inline-flex h-7 items-center gap-1 rounded-lg px-1.5 text-[11px] font-medium text-[var(--lm-text-secondary)] transition hover:bg-[var(--lm-bg-hover)] hover:text-[var(--lm-text-primary)] max-md:h-9"
+                          >
+                            <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" />
+                            {!hasActiveModes && <span>{t.aiChat.optionsBtn}</span>}
+                          </button>
+                        </Popover.Trigger>
+                        <Popover.Portal>
+                          <Popover.Content
+                            side="top"
+                            align="start"
+                            sideOffset={6}
+                            collisionPadding={8}
+                            aria-label={t.aiChat.optionsAria}
+                            data-editor-theme={isDark ? "dark" : "light"}
+                            className="lm-editor-theme z-50 w-64 max-w-[calc(100vw-24px)] rounded-xl border border-[var(--lm-border-strong)] bg-[var(--lm-bg-surface)] p-1.5 text-xs text-[var(--lm-text-primary)] shadow-xl"
+                          >
+                            {(showDeepResearch || showCouncil || showReviewToggle) && (
+                              <div className="space-y-0.5">
+                                <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wide text-[var(--lm-text-muted)]">
+                                  {t.aiChat.modesHeading}
+                                </div>
+                                {showDeepResearch && (
+                                  <button
+                                    type="button"
+                                    aria-pressed={deepResearchMode}
+                                    onClick={() => setDeepResearchMode((v) => !v)}
+                                    className="flex w-full items-start justify-between gap-2 rounded-lg px-2 py-1.5 text-left transition hover:bg-[var(--lm-bg-hover)]"
+                                  >
+                                    <span className="flex min-w-0 items-start gap-2">
+                                      <Globe className={`mt-0.5 h-3.5 w-3.5 shrink-0 ${deepResearchMode ? "text-sky-500" : "text-[var(--lm-text-secondary)]"}`} />
+                                      <span className="min-w-0">
+                                        <span className="block text-[11.5px] font-medium text-[var(--lm-text-primary)]">
+                                          {t.aiChat.deepResearchLabel}
+                                        </span>
+                                        <span className="block text-[10px] leading-snug text-[var(--lm-text-secondary)]">
+                                          {t.aiChat.deepResearchTitle}
+                                        </span>
+                                      </span>
+                                    </span>
+                                    <span
+                                      aria-hidden="true"
+                                      className={`mt-0.5 inline-flex h-4 w-7 shrink-0 items-center rounded-full p-0.5 transition ${
+                                        deepResearchMode ? "bg-sky-500 justify-end" : "bg-[var(--lm-border-strong)] justify-start"
+                                      }`}
+                                    >
+                                      <span className="h-3 w-3 rounded-full bg-white shadow-xs" />
+                                    </span>
+                                  </button>
+                                )}
+                                {showCouncil && (
+                                  <button
+                                    type="button"
+                                    aria-pressed={councilMode}
+                                    onClick={() => setCouncilMode((v) => !v)}
+                                    className="flex w-full items-start justify-between gap-2 rounded-lg px-2 py-1.5 text-left transition hover:bg-[var(--lm-bg-hover)]"
+                                  >
+                                    <span className="flex min-w-0 items-start gap-2">
+                                      <Users className={`mt-0.5 h-3.5 w-3.5 shrink-0 ${councilMode ? "text-violet-500" : "text-[var(--lm-text-secondary)]"}`} />
+                                      <span className="min-w-0">
+                                        <span className="block text-[11.5px] font-medium text-[var(--lm-text-primary)]">
+                                          {t.aiChat.councilModeLabel}
+                                        </span>
+                                        <span className="block text-[10px] leading-snug text-[var(--lm-text-secondary)]">
+                                          {t.aiChat.councilModeTitle}
+                                        </span>
+                                      </span>
+                                    </span>
+                                    <span
+                                      aria-hidden="true"
+                                      className={`mt-0.5 inline-flex h-4 w-7 shrink-0 items-center rounded-full p-0.5 transition ${
+                                        councilMode ? "bg-violet-500 justify-end" : "bg-[var(--lm-border-strong)] justify-start"
+                                      }`}
+                                    >
+                                      <span className="h-3 w-3 rounded-full bg-white shadow-xs" />
+                                    </span>
+                                  </button>
+                                )}
+                                {showReviewToggle && (
+                                  <button
+                                    type="button"
+                                    aria-pressed={reviewMode}
+                                    onClick={toggleReviewMode}
+                                    className="flex w-full items-start justify-between gap-2 rounded-lg px-2 py-1.5 text-left transition hover:bg-[var(--lm-bg-hover)]"
+                                  >
+                                    <span className="flex min-w-0 items-start gap-2">
+                                      <GitCompare className={`mt-0.5 h-3.5 w-3.5 shrink-0 ${reviewMode ? "text-emerald-500" : "text-[var(--lm-text-secondary)]"}`} />
+                                      <span className="min-w-0">
+                                        <span className="block text-[11.5px] font-medium text-[var(--lm-text-primary)]">
+                                          {t.aiChat.reviewModeLabel}
+                                        </span>
+                                        <span className="block text-[10px] leading-snug text-[var(--lm-text-secondary)]">
+                                          {t.aiChat.reviewModeTitle}
+                                        </span>
+                                      </span>
+                                    </span>
+                                    <span
+                                      aria-hidden="true"
+                                      className={`mt-0.5 inline-flex h-4 w-7 shrink-0 items-center rounded-full p-0.5 transition ${
+                                        reviewMode ? "bg-emerald-500 justify-end" : "bg-[var(--lm-border-strong)] justify-start"
+                                      }`}
+                                    >
+                                      <span className="h-3 w-3 rounded-full bg-white shadow-xs" />
+                                    </span>
+                                  </button>
+                                )}
+                              </div>
+                            )}
+
+                            {showCritique && (
+                              <div className="mt-1 border-t border-[var(--lm-border-subtle)] pt-1">
+                                <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wide text-[var(--lm-text-muted)]">
+                                  {t.aiChat.mapActionsHeading}
+                                </div>
+                                <Popover.Close asChild>
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() => void executePrompt(input, "critique")}
+                                    className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[11.5px] font-medium text-[var(--lm-text-primary)] transition hover:bg-[var(--lm-bg-hover)] disabled:opacity-45"
+                                  >
+                                    <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-amber-500" />
+                                    <span>{t.aiChat.redTeamBtn}</span>
+                                  </button>
+                                </Popover.Close>
+                              </div>
+                            )}
+
+                            {showSearchHint && (
+                              <div className="mt-1 border-t border-[var(--lm-border-subtle)] px-2 pb-1 pt-1.5 text-[10px] leading-snug text-[var(--lm-text-muted)]">
+                                {searchHintText}
+                              </div>
+                            )}
+                          </Popover.Content>
+                        </Popover.Portal>
+                      </Popover.Root>
+                    )}
+
+                    {/* Active Mode Pills (only rendered when explicitly enabled or auto-active) */}
+                    {showDeepResearch && deepResearchMode && (
+                      <button
+                        type="button"
+                        aria-pressed="true"
+                        title={t.aiChat.deepResearchTitle}
+                        onClick={() => setDeepResearchMode(false)}
+                        className="inline-flex h-6 items-center gap-1 rounded-full border border-sky-500/40 bg-sky-500/12 px-2 text-[10.5px] font-medium text-sky-700 transition hover:bg-sky-500/20 dark:text-sky-300"
+                      >
+                        <Globe className="h-2.5 w-2.5 shrink-0" />
+                        <span>{t.aiChat.deepResearchLabel}</span>
+                        <X className="h-2.5 w-2.5 shrink-0 opacity-65" />
+                      </button>
+                    )}
+                    {showCouncil && councilMode && (
+                      <button
+                        type="button"
+                        aria-pressed="true"
+                        title={t.aiChat.councilModeTitle}
+                        onClick={() => setCouncilMode(false)}
+                        className="inline-flex h-6 items-center gap-1 rounded-full border border-violet-500/40 bg-violet-500/12 px-2 text-[10.5px] font-medium text-violet-700 transition hover:bg-violet-500/20 dark:text-violet-300"
+                      >
+                        <Users className="h-2.5 w-2.5 shrink-0" />
+                        <span>{t.aiChat.councilModeLabel}</span>
+                        <X className="h-2.5 w-2.5 shrink-0 opacity-65" />
+                      </button>
+                    )}
+                    {showReviewToggle && reviewMode && (
+                      <button
+                        type="button"
+                        aria-pressed="true"
+                        title={t.aiChat.reviewModeTitle}
+                        onClick={toggleReviewMode}
+                        className="inline-flex h-6 items-center gap-1 rounded-full border border-emerald-500/40 bg-emerald-500/12 px-2 text-[10.5px] font-medium text-emerald-700 transition hover:bg-emerald-500/20 dark:text-emerald-300"
+                      >
+                        <GitCompare className="h-2.5 w-2.5 shrink-0" />
+                        <span>{t.aiChat.reviewModeLabel}</span>
+                        <X className="h-2.5 w-2.5 shrink-0 opacity-65" />
+                      </button>
+                    )}
                   </div>
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => setRegenerateConfirmOpen(true)}
-                    className={`px-1 py-1 text-[11px] hover:underline disabled:opacity-50 max-md:min-h-11 ${mutedTextCls}`}
-                  >
-                    {t.aiChat.regenerate}
-                  </button>
+
+                  <div className="shrink-0">
+                    {busy ? (
+                      <button
+                        type="button"
+                        onClick={() => abortRef.current?.abort()}
+                        aria-label={t.aiChat.stopAria}
+                        title={t.aiChat.stopAria}
+                        className={`inline-grid h-7 w-7 shrink-0 place-items-center rounded-lg transition max-md:h-9 max-md:w-9 ${
+                          isDark
+                            ? "bg-red-500/25 text-red-200 hover:bg-red-500/35"
+                            : "bg-red-600 text-white hover:bg-red-700"
+                        }`}
+                      >
+                        <Square className="h-3 w-3 fill-current" />
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={!input.trim() || historyLoading || sourceLoading || sourceError || sourceTaskRestoreRequired || (!sourceSession && messages.some((message) => message.sourceTaskId))}
+                        onClick={() => void executePrompt(input)}
+                        aria-label={t.aiChat.sendAria}
+                        className="inline-grid h-7 w-7 shrink-0 place-items-center rounded-lg bg-[var(--lm-button)] text-[var(--lm-button-text)] transition hover:bg-[var(--lm-button-hover)] disabled:opacity-35 max-md:h-9 max-md:w-9"
+                      >
+                        <ArrowUp className="h-3.5 w-3.5 max-md:h-4 max-md:w-4" />
+                      </button>
+                    )}
+                  </div>
                 </div>
-              )}
+              </div>
             </>
           )}
         </div>
@@ -2409,8 +2707,8 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = React.memo(({
                         </>
                       ) : (
                         <>
-                          <ImagePlus className="h-3.5 w-3.5" />
-                          <span>{t.aiChat.searchImageInsertToNode(insertTargetTopicTitle)}</span>
+                          <ImagePlus className="h-3.5 w-3.5 shrink-0" />
+                          <span className="max-w-[260px] truncate">{t.aiChat.searchImageInsertToNode(insertTargetTopicTitle)}</span>
                         </>
                       )}
                     </button>

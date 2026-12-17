@@ -184,6 +184,13 @@ export interface EditorMessages {
     regenerateConfirmBtn: string;
     sheetExpand: string;
     sheetHalf: string;
+    optionsBtn: string;
+    optionsAria: string;
+    modesHeading: string;
+    mapActionsHeading: string;
+    readOnlyBadge: string;
+    showMore: (remaining: number) => string;
+    showLess: string;
     archetypes: Record<string, string>;
     granularities: Record<string, string>;
   };
