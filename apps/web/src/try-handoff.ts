@@ -6,6 +6,22 @@ import type { AiChatMessage } from "@mindmap/editor";
 const TRY_IMPORT_KEY = "loomind:try-import:v1";
 const TRY_CHAT_IMPORT_KEY = "loomind:try-chat-import:v1";
 
+export function stageTryDocument(doc: MindmapDocument, chatMessages?: AiChatMessage[]): boolean {
+  try {
+    const parsed = MindmapDocumentSchema.safeParse(doc);
+    if (!parsed.success) return false;
+    sessionStorage.setItem(TRY_IMPORT_KEY, JSON.stringify(parsed.data));
+    if (chatMessages && chatMessages.length > 0) {
+      sessionStorage.setItem(TRY_CHAT_IMPORT_KEY, JSON.stringify(chatMessages));
+    } else {
+      sessionStorage.removeItem(TRY_CHAT_IMPORT_KEY);
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function readStagedTryDocument(): MindmapDocument | null {
   try {
     const raw = sessionStorage.getItem(TRY_IMPORT_KEY);

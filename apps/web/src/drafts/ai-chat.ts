@@ -392,6 +392,45 @@ export async function clearOwnerSyncedAiChatCaches(owner: string): Promise<void>
   });
 }
 
+export async function clearAllOwnerAiChatCaches(owner: string): Promise<void> {
+  if (!owner) return;
+  ownerEpochs.set(owner, (ownerEpochs.get(owner) ?? 0) + 1);
+  const prefix = `${STORAGE_PREFIX}:${owner}:`;
+  for (const key of [...memoryCache.keys()]) {
+    if (key.startsWith(prefix)) {
+      opEpochs.set(key, (opEpochs.get(key) ?? 0) + 1);
+      freshlyCreatedMapKeys.delete(key);
+      memoryCache.delete(key);
+    }
+  }
+  try {
+    if (typeof localStorage !== "undefined" && typeof localStorage.length === "number") {
+      const toRemove: string[] = [];
+      for (let i = 0; i < localStorage.length; i += 1) {
+        const k = localStorage.key(i);
+        if (k && k.startsWith(prefix)) toRemove.push(k);
+      }
+      for (const k of toRemove) localStorage.removeItem(k);
+    }
+  } catch {
+    // Ignore storage enumeration errors
+  }
+  if (!getIndexedDbFactory()) return;
+  const db = await openChatDb();
+  if (!db) return;
+  await new Promise<void>((resolve, reject) => {
+    try {
+      const tx = db.transaction(AI_CHAT_IDB_STORE, "readwrite");
+      deleteIndexedKeys(tx.objectStore(AI_CHAT_IDB_STORE), [prefix], "prefix");
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(new Error("AI_CHAT_CLEANUP_FAILED"));
+      tx.onabort = () => reject(new Error("AI_CHAT_CLEANUP_FAILED"));
+    } catch {
+      reject(new Error("AI_CHAT_CLEANUP_FAILED"));
+    }
+  });
+}
+
 /** Local evidence selections and bearer continuations never enter shared chat storage. */
 export function projectAiChatForCloud(messages: AiChatMessage[]): AiChatMessage[] {
   return normalizeForPersist(messages).map(({ requestSourcePassages: _sources, proposals: _proposals, clarification, outlineDraft, ...message }) => {

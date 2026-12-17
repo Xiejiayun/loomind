@@ -88,6 +88,7 @@ const NamedSourcePanel = lazyWithChunkRecovery(() =>
 const ShareDialog = lazyWithChunkRecovery(() => import("./ShareDialog.js").then(({ ShareDialog }) => ({ default: ShareDialog })));
 const McpConnectDialog = lazyWithChunkRecovery(() => import("./McpConnectDialog.js").then(({ McpConnectDialog }) => ({ default: McpConnectDialog })));
 const PlanUsageDialog = lazyWithChunkRecovery(() => import("./PlanUsageDialog.js").then(({ PlanUsageDialog }) => ({ default: PlanUsageDialog })));
+const DeleteAccountDialog = lazyWithChunkRecovery(() => import("./DeleteAccountDialog.js").then(({ DeleteAccountDialog }) => ({ default: DeleteAccountDialog })));
 const WorkspaceCommandK = lazyWithChunkRecovery(() => import("./WorkspaceCommandK.js").then(({ WorkspaceCommandK }) => ({ default: WorkspaceCommandK })));
 const TrashMapsView = lazyWithChunkRecovery(() => import("./TrashMapsView.js").then(({ TrashMapsView }) => ({ default: TrashMapsView })));
 const TemplatePickerDialog = lazyWithChunkRecovery(() => import("./TemplatePickerDialog.js").then(({ TemplatePickerDialog }) => ({ default: TemplatePickerDialog })));
@@ -109,6 +110,11 @@ function importStagedTryOnce(owner: string): Promise<{ id: string; doc: MindmapD
       seedLocalAiChatCache(owner, id, importedChat);
     }
     clearStagedTryImport();
+    try {
+      localStorage.removeItem("loomind:sandbox-draft:v1");
+    } catch {
+      // Ignore storage access errors
+    }
     return { id, doc: importedDoc };
   })().finally(() => {
     inFlightTryImport = null;
@@ -217,6 +223,14 @@ export function WorkspaceApp({ route, session, changeSession, theme, toggleTheme
   const editorMatch = /^\/app\/mindmaps\/([^/]+)$/.exec(route.pathname);
   const mapId = editorMatch?.[1] ?? null;
   const searchParams = useMemo(() => new URLSearchParams(route.search), [route.search]);
+  useEffect(() => {
+    if (searchParams.get("billing") !== "success") return;
+    setAccountDialog("plan");
+    const params = new URLSearchParams(window.location.search);
+    params.delete("billing");
+    const q = params.toString();
+    history.replaceState(null, "", `${window.location.pathname}${q ? `?${q}` : ""}`);
+  }, [searchParams]);
   const initialFocusTopicId = searchParams.get("topic") ?? undefined;
   const rawReviewParam = searchParams.get("review");
   const initialReviewThreadId =
@@ -885,6 +899,7 @@ export function WorkspaceApp({ route, session, changeSession, theme, toggleTheme
               pilotJournal={pilotJournal}
               pilotError={pilotError}
               onDecisionTaskEvent={onDecisionTaskEvent}
+              onOpenPlanDialog={() => setAccountDialog("plan")}
             />
           </Suspense>
         ) : MAP_ID.test(mapId) && (!cloudHydrated || lookupFailure?.id !== mapId) ? (
@@ -1013,6 +1028,21 @@ export function WorkspaceApp({ route, session, changeSession, theme, toggleTheme
     )}
     {accountDialog === "journal" && (
       <PilotJournalDialog journal={pilotJournal} error={pilotError} onClose={() => setAccountDialog(null)}/>
+    )}
+    {accountDialog === "delete" && (
+      <Suspense fallback={null}>
+        <DeleteAccountDialog
+          open
+          owner={owner}
+          email={session.user!.email}
+          onDeleted={(guestSession) => {
+            editorCleanupRef.current?.();
+            setAccountDialog(null);
+            changeSession(guestSession);
+          }}
+          onClose={() => setAccountDialog(null)}
+        />
+      </Suspense>
     )}
     {templateDialogOpen && (
       <Suspense fallback={null}>

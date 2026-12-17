@@ -1,11 +1,11 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { ChevronDown, ChevronRight, Gauge, Globe, LogOut, Settings, ShieldCheck, SunMoon, Terminal, X } from "lucide-react";
+import { ChevronDown, ChevronRight, Gauge, Globe, LogOut, Settings, ShieldCheck, SunMoon, Terminal, Trash2, X } from "lucide-react";
 import { getLocaleMeta, LOCALE_LIST, type Locale } from "@mindmap/core/i18n";
 import { useI18n } from "./i18n.js";
 import type { DecisionPilotJournal } from "./sources/pilot-journal.js";
 import type { ThemePreference } from "./ui.js";
 
-export type AccountDialog = "plan" | "mcp" | "journal";
+export type AccountDialog = "plan" | "mcp" | "journal" | "delete";
 
 export function WorkspaceAccountMenu({ email, open, onOpenChange, themePreference, onThemeChange, journal, onDialog, onLogout }: {
   email: string;
@@ -119,6 +119,9 @@ export function WorkspaceAccountMenu({ email, open, onOpenChange, themePreferenc
       <div className="lm-settings-group">
         <button type="button" className="lm-settings-row" disabled={signingOut} aria-busy={signingOut} onClick={() => void signOut()}>
           <LogOut size={15} aria-hidden="true"/>{t.workspace.logoutTitle}
+        </button>
+        <button type="button" className="lm-settings-row" style={{ color: "#ef4444" }} aria-haspopup="dialog" onClick={() => close("delete")}>
+          <Trash2 size={15} aria-hidden="true"/><span>{labels.deleteAccount}</span><ChevronRight size={13} aria-hidden="true"/>
         </button>
         {logoutError && <p className="lm-form-error" role="alert">{logoutError}</p>}
       </div>

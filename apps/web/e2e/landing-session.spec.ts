@@ -229,3 +229,31 @@ test("transitional /app?importTry=1 imports a staged draft and chat once, clears
   await expect(page.locator("#lm-home-prompt")).toBeVisible();
   expect(await countLocalDraftMaps(page)).toBe(1);
 });
+
+test("zero-cost /sandbox renders locally with zero API calls and hands off draft to /login?next=%2Fapp%3FimportTry%3D1", async ({ page }) => {
+  await useLocalFixtures(page);
+  const apiRequests: string[] = [];
+  page.on("request", (request) => {
+    if (/\/api\/(ai|mindmaps|workspaces)(?:[/?]|$)/.test(request.url())) {
+      apiRequests.push(request.url());
+    }
+  });
+
+  await page.goto("/sandbox");
+  const canvas = page.getByRole("application");
+  await expect(canvas).toBeVisible();
+  expect(apiRequests).toEqual([]);
+
+  await page.getByRole("button", { name: "Sign in to save & unlock AI" }).click();
+  await expect(page).toHaveURL("/login?next=%2Fapp%3FimportTry%3D1");
+  expect(await page.evaluate(() => Boolean(sessionStorage.getItem("loomind:try-import:v1")))).toBe(true);
+});
+
+test("public /terms and /privacy legal pages render without requiring sign-in", async ({ page }) => {
+  await useLocalFixtures(page);
+  await page.goto("/terms");
+  await expect(page.getByRole("heading", { name: "Terms of Service" })).toBeVisible();
+  await page.getByRole("link", { name: "Privacy" }).click();
+  await expect(page).toHaveURL("/privacy");
+  await expect(page.getByRole("heading", { name: "Privacy Policy" })).toBeVisible();
+});

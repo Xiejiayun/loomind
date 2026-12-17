@@ -40,6 +40,7 @@ export interface WebMessages {
   landing: {
     navAria: string;
     workspaceCta: string;
+    sandboxCta: string;
     heroPill: string;
     heroTitleLine1: string;
     heroTitleLine2: string;
@@ -494,6 +495,7 @@ export interface WebMessages {
     directEmailPlaceholder: string;
     sendInvite: string;
     directSent: (email: string) => string;
+    directSentInAppOnly: (email: string) => string;
     directInvitesHeading: (count: number) => string;
     revokeDirectConfirm: (email: string) => string;
     directSendError: string;
@@ -642,6 +644,7 @@ export interface WebMessages {
     journalOn: string;
     journalOff: string;
     journalUnknown: string;
+    deleteAccount: string;
   };
   account: {
     googleLogin: string;
@@ -720,6 +723,8 @@ export interface WebMessages {
     copy: string;
     copyJson: string;
     configHeading: string;
+    httpTab: string;
+    stdioTab: string;
     activeTokens: (count: number) => string;
     loading: string;
     empty: string;
@@ -743,5 +748,39 @@ export interface WebMessages {
     capMcp: string;
     capKnowledge: string;
     capPitch: string;
+    upgradeProBtn: string;
+    upgradeTeamBtn: string;
+    manageBillingBtn: string;
+    openingCheckout: string;
+    openingPortal: string;
+    billingError: string;
+    renewsOn: (date: string) => string;
+  };
+  sandbox: {
+    badge: string;
+    localOnlyHint: string;
+    saveToCloudBtn: string;
+    importToWorkspaceBtn: string;
+    saveToCloudHint: string;
+    resetBtn: string;
+    resetTitle: string;
+    resetConfirm: string;
+    aiRequiresSignIn: string;
+  };
+  legal: {
+    termsTitle: string;
+    privacyTitle: string;
+    termsLink: string;
+    privacyLink: string;
+    loginAgreementPrefix: string;
+  };
+  deleteAccountDialog: {
+    eyebrow: string;
+    title: string;
+    desc: string;
+    confirmLabel: (email: string) => string;
+    confirmBtn: string;
+    deletingBtn: string;
+    failed: string;
   };
 }

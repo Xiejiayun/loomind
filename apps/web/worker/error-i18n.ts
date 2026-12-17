@@ -186,6 +186,17 @@ const EN_ERRORS: Readonly<Record<string, string>> = {
   "今日 AI 调用额度已达上限，明天自动重置。": "Daily AI quota reached. It resets automatically tomorrow (UTC).",
   "当前账户方案暂不可调用 AI，请检查账户状态。": "AI access is currently unavailable for your account plan. Please check your plan status.",
   "当前账户方案未启用 MCP / Agent API 访问权限。": "MCP / Agent API access is not enabled for your account plan.",
+  "请先登录后管理订阅方案。": "Please sign in to manage your subscription plan.",
+  "自助订阅结账尚未配置。": "Self-serve billing checkout is not configured yet.",
+  "暂时无法连接支付服务，请稍后重试。": "Unable to reach the billing provider right now. Please try again later.",
+  "暂时无法创建订阅结账会话，请稍后重试。": "Unable to start a checkout session right now. Please try again later.",
+  "未找到关联的订阅账单记录。": "No billing customer record was found for this account.",
+  "暂时无法打开订阅账单管理页面，请稍后重试。": "Unable to open the billing portal right now. Please try again later.",
+  "支付回调签名密钥尚未配置。": "Billing webhook signing secret is not configured.",
+  "Webhook 签名校验失败。": "Invalid webhook signature.",
+  "请先登录后再注销账号。": "Please sign in before deleting your account.",
+  "确认邮箱与当前登录账号不一致。": "Confirmation email does not match the signed-in account.",
+  "Loomind MCP 使用无状态 HTTP POST JSON-RPC 传输。": "Loomind MCP uses stateless HTTP POST JSON-RPC transport.",
   [DRAFT_SIZE_ERROR]: "Mind map exceeds the cloud size limit.",
 };
 

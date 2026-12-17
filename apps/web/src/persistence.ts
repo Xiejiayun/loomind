@@ -1397,6 +1397,32 @@ export async function updateLocalMapWorkspace(owner: string, id: string, workspa
   });
 }
 
+export async function clearAllLocalOwnerData(owner: string): Promise<void> {
+  const db = await openDb();
+  const useMeta = hasMetaStore(db);
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(useMeta ? [STORE_NAME, META_STORE_NAME] : STORE_NAME, "readwrite");
+    const store = tx.objectStore(STORE_NAME);
+    const metaStore = useMeta ? tx.objectStore(META_STORE_NAME) : null;
+    deleteIndexedKeys(
+      store,
+      [
+        `v2:synced:${enc(owner)}:`,
+        `v2:draft:${enc(owner)}:`,
+        `v2:corrupt:${enc(owner)}:`,
+        `v2:migrated:${enc(owner)}:`,
+        `google:${owner}:`,
+      ],
+      "prefix",
+    );
+    if (metaStore) {
+      deleteIndexedKeys(metaStore, [metaOwnerPrefix(owner)], "prefix");
+    }
+    tx.oncomplete = () => resolve();
+    tx.onabort = () => reject(tx.error ?? new Error("本机账号数据清理失败。"));
+  });
+}
+
 export async function detachLocalWorkspace(owner: string, workspaceId: string): Promise<void> {
   const db = await openDb();
   const prefixes = [

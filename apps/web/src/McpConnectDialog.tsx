@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { Check, Copy, KeyRound, Plus, Terminal, Trash2, X } from "lucide-react";
+import { Check, Copy, Globe, KeyRound, Plus, Terminal, Trash2, X } from "lucide-react";
 import { getLocale } from "@mindmap/core/i18n";
 import { captureDbBookmark, dbBookmarkHeaders } from "./db-bookmark.js";
 import { useI18n } from "./i18n.js";
@@ -20,6 +20,7 @@ export function McpConnectDialog({ open, onClose }: { open: boolean; onClose: ()
   const [tokens, setTokens] = useState<ApiTokenItem[]>([]);
   const [name, setName] = useState("");
   const [scope, setScope] = useState<"maps:write" | "maps:read">("maps:write");
+  const [transportTab, setTransportTab] = useState<"http" | "stdio">("http");
   const [createdToken, setCreatedToken] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<"token" | "config" | null>(null);
   const [copyError, setCopyError] = useState("");
@@ -115,22 +116,41 @@ export function McpConnectDialog({ open, onClose }: { open: boolean; onClose: ()
     }
   }
 
-  const mcpSnippet = JSON.stringify(
-    {
-      mcpServers: {
-        loomind: {
-          command: "node",
-          args: ["scripts/loomind-mcp.mjs"],
-          env: {
-            LOOMIND_API_URL: typeof location !== "undefined" ? location.origin : "https://loomind.jeremyxie.com",
-            LOOMIND_API_TOKEN: createdToken ?? "<YOUR_LOOMIND_API_TOKEN>",
+  const origin = typeof location !== "undefined" ? location.origin : "https://loomind.jeremyxie.com";
+  const tokenPlaceholder = createdToken ?? "<YOUR_LOOMIND_API_TOKEN>";
+
+  const mcpSnippet = transportTab === "http"
+    ? JSON.stringify(
+        {
+          mcpServers: {
+            loomind: {
+              type: "http",
+              url: `${origin}/api/mcp`,
+              headers: {
+                Authorization: `Bearer ${tokenPlaceholder}`,
+              },
+            },
           },
         },
-      },
-    },
-    null,
-    2,
-  );
+        null,
+        2,
+      )
+    : JSON.stringify(
+        {
+          mcpServers: {
+            loomind: {
+              command: "node",
+              args: ["scripts/loomind-mcp.mjs"],
+              env: {
+                LOOMIND_API_URL: origin,
+                LOOMIND_API_TOKEN: tokenPlaceholder,
+              },
+            },
+          },
+        },
+        null,
+        2,
+      );
 
   async function copy(text: string, which: "token" | "config") {
     try {
@@ -193,8 +213,29 @@ export function McpConnectDialog({ open, onClose }: { open: boolean; onClose: ()
           )}
 
           <div style={{ marginBottom: 14 }}>
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: 12, fontWeight: 600, marginBottom: 6 }}>
-              <span><Terminal size={13} style={{ display: "inline", marginRight: 4 }} />{m.configHeading}</span>
+            <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 8, fontSize: 12, fontWeight: 600, marginBottom: 8 }}>
+              <div className="lm-outline-mode-switch" role="tablist" aria-label={m.configHeading}>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={transportTab === "http"}
+                  className={transportTab === "http" ? "is-active" : ""}
+                  onClick={() => setTransportTab("http")}
+                >
+                  <Globe size={11} aria-hidden="true" />
+                  {m.httpTab}
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={transportTab === "stdio"}
+                  className={transportTab === "stdio" ? "is-active" : ""}
+                  onClick={() => setTransportTab("stdio")}
+                >
+                  <Terminal size={11} aria-hidden="true" />
+                  {m.stdioTab}
+                </button>
+              </div>
               <button type="button" className="lm-secondary-button" onClick={() => void copy(mcpSnippet, "config")}>
                 {copiedKey === "config" ? <Check size={13} /> : <Copy size={13} />} {copiedKey === "config" ? m.copied : m.copyJson}
               </button>

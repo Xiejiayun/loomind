@@ -532,7 +532,11 @@ export function ShareDialog({ target, owner, onClose, onMemberCountChange, onSha
       setDirectInvites((current) => [invite, ...current.filter((item) => item.id !== invite.id)]);
       onShareActivityRef.current?.(target, true);
       setInviteEmail("");
-      setDirectNotice(t.shareDialog.directSent(invite.email));
+      setDirectNotice(
+        invite.emailDelivery === "in_app_only"
+          ? t.shareDialog.directSentInAppOnly(invite.email)
+          : t.shareDialog.directSent(invite.email),
+      );
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : t.shareDialog.directSendError);
     } finally { setBusy(false); }

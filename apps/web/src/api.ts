@@ -18,7 +18,16 @@ export interface WorkspaceBootstrapResponse {
 }
 export interface ShareSummary { id: string; role: "editor" | "viewer"; expiresAt: string }
 export interface CreatedShare extends ShareSummary { token: string }
-export interface DirectShareSummary { id: string; type: "workspace" | "mindmap"; resourceId: string; email: string; role: "editor" | "viewer"; createdAt: string; expiresAt: string }
+export interface DirectShareSummary {
+  id: string;
+  type: "workspace" | "mindmap";
+  resourceId: string;
+  email: string;
+  role: "editor" | "viewer";
+  createdAt: string;
+  expiresAt: string;
+  emailDelivery?: "sent" | "queued" | "in_app_only";
+}
 export interface InboxInvite { id: string; type: "workspace" | "mindmap"; resourceId: string; name: string; role: "editor" | "viewer"; inviterEmail: string; createdAt: string; expiresAt: string }
 export interface ShareMember { subject: string; email: string | null; role: "editor" | "viewer" }
 export interface DirectoryMember {
@@ -279,6 +288,12 @@ export const acceptInboxInvite = (id: string) =>
   send<{ accepted: boolean; type: "workspace" | "mindmap"; id: string }>(`/api/invites/inbox/${encodeURIComponent(id)}/accept`, {});
 export const declineInboxInvite = (id: string) =>
   send<{ declined: boolean }>(`/api/invites/inbox/${encodeURIComponent(id)}/decline`, {});
+export const deleteAccount = (confirmEmail: string) =>
+  send<{ deleted: boolean; deletedMaps: number; deletedWorkspaces: number }>(
+    "/api/account",
+    { confirmEmail },
+    "DELETE",
+  );
 
 export function nodeReviewApi(owner: string, mapId: string) {
   const path = `/api/mindmaps/${encodeURIComponent(mapId)}/comments`;

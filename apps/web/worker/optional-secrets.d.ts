@@ -38,4 +38,20 @@ interface Env {
   PUBLIC_LINKS_KV?: KVNamespace;
   /** Optional daily AI request limit override for signed-in Free tier accounts without a paid entitlement row (defaults to `AI_PRO_DAILY_LIMIT`). */
   AI_FREE_DAILY_LIMIT?: string;
+  /** Optional Resend API key (`re_...`) for transactional share invite emails. */
+  RESEND_API_KEY?: string;
+  /** Optional verified sender address for transactional emails (e.g. `Loomind <noreply@loomind.jeremyxie.com>`). */
+  EMAIL_FROM?: string;
+  /** Optional Stripe secret key (`sk_live_...` / `sk_test_...`) for self-serve Checkout & Billing Portal. */
+  STRIPE_SECRET_KEY?: string;
+  /** Optional Stripe webhook signing secret (`whsec_...`) for Web Crypto HMAC-SHA256 verification. */
+  STRIPE_WEBHOOK_SECRET?: string;
+  /** Optional Stripe recurring price ID (`price_...`) for Pro subscription checkout. */
+  STRIPE_PRO_PRICE_ID?: string;
+  /** Optional Stripe recurring price ID (`price_...`) for Team subscription checkout. */
+  STRIPE_TEAM_PRICE_ID?: string;
+  /** Optional daily AI request limit for Pro subscribers (default 500). */
+  AI_PRO_SUBSCRIBER_DAILY_LIMIT?: string;
+  /** Optional daily AI request limit for Team subscribers (default 2000). */
+  AI_TEAM_DAILY_LIMIT?: string;
 }
